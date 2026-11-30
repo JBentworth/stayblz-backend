@@ -6,6 +6,7 @@ import publicRacingRoutes from "./routes/publicRacing";
 import workspaceRoutes from "./routes/workspaces";
 import {
   memberInventory,
+  inventoryPhotos,
   memberHorses,
   memberFeed,
 } from "./routes/memberStable";
@@ -192,6 +193,7 @@ app.use("/api/my-racing", myRacingRoutes);
 app.use("/api/paddock/live", paddockLiveRoutes);
 app.use("/api/paddock", paddockRoutes);
 app.use("/api/inventory", memberInventory);
+app.use("/api/inventory-photos", inventoryPhotos);
 app.use("/api/horses", memberHorses);
 app.use("/api/watchlist", watchlistRoutes);
 app.use("/api/marketplace", marketplaceRoutes);

@@ -232,7 +232,7 @@ test("Racing horses: most followed first, distinct people counted, tracking badg
   // The earlier final result is in the log (not today's: it hasn't run).
   const runs = detail.data.entries.filter((e) => e.fromRaceData);
   assert.equal(runs.length, 1);
-  assert.deepEqual([runs[0].entryDate, runs[0].track, runs[0].title, runs[0].finish, runs[0].fieldSize, runs[0].distance], [EARLIER, "Parx", "Maiden Special Weight", 2, 3, "8f (1,609 m)"]);
+  assert.deepEqual([runs[0].entryDate, runs[0].track, runs[0].title, runs[0].finish, runs[0].fieldSize, runs[0].distance], [EARLIER, "Parx", "Maiden Special Weight", 2, 3, "1m"]);
   // Only notes change; removing it isn't possible while linked.
   const noted = await call(ann, `${mine}/entries/${runs[0].id}`, { method: "PATCH", body: { kind: "race", entryDate: "2020-01-01", finish: 1, notes: "Closed well" } });
   assert.equal(noted.status, 200, JSON.stringify(noted.data));
@@ -410,4 +410,14 @@ test("Racing horses have their own 300-horse allowance, apart from the list's", 
   assert.equal((await call(eve, mine, { body: { source: "manual", name: "Still Room" } })).status, 201, "the list is separate");
   const list = (await call(eve, mine)).data;
   assert.deepEqual([list.horses.filter((h) => h.source !== "formfav").length, list.horses.filter((h) => h.source === "formfav").length, list.racingLimit], [1, 300, 300]);
+});
+
+test("race distances are written the US way (furlongs, miles, yards), never metres", () => {
+  const { distanceLabel } = require("../dist/lib/formFavLink");
+  const cases = [
+    ["1207m", "6f"], ["1308m", "6½f"], ["1609m", "1m"], ["1710m", "1 1/16m"], ["1811m", "1 1/8m"], ["2414m", "1 1/2m"],
+    ["1673m", "1m 70y"], ["1646m", "1m 40y"], ["320m", "350y"], ["402m", "440y"], ["914m", "1,000y"], ["1200m", "6f"],
+    ["6f", "6f"], ["", ""],
+  ];
+  for (const [input, want] of cases) assert.equal(distanceLabel(input), want, input);
 });

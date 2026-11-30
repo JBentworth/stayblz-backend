@@ -1,12 +1,15 @@
-import { Router } from "express";
-import { requireAuth } from "../middleware/auth";
+import express, { Router, type NextFunction, type Request, type Response } from "express";
+import { randomUUID } from "node:crypto";
+import { requireAuth, type AuthenticatedRequest } from "../middleware/auth";
 import {
   requireStable,
   requireStableManager,
   isUuid,
 } from "../middleware/stable";
 import { asyncRoute } from "../middleware/asyncRoute";
+import { authLimit } from "../middleware/authLimits";
 import { supabase } from "../lib/supabase";
+import { IMAGE_TYPES, MAX_IMAGE_BYTES, communityStorage } from "../lib/communityStorage";
 import {
   scope,
   text,
@@ -97,9 +100,19 @@ memberInventory.patch(
         .status(400)
         .json({ error: "Enter a horse name and valid horse details." });
     }
+    // Editing the details keeps the horse's photo (it has its own routes below).
+    const current = await supabase
+      .from("member_horses")
+      .select("inventory")
+      .eq("stable_id", scope(req).stable.id)
+      .eq("id", req.params.id)
+      .maybeSingle();
+    if (current.error) return unavailable(res);
+    if (!current.data) return res.status(404).json({ error: "Record not found." });
+    const photo = current.data.inventory?.photo;
     const { data, error } = await supabase
       .from("member_horses")
-      .update({ inventory })
+      .update({ inventory: photo ? { ...inventory, photo } : inventory })
       .eq("stable_id", scope(req).stable.id)
       .eq("id", req.params.id)
       .select("id,inventory")
@@ -109,6 +122,138 @@ memberInventory.patch(
     res.json({ item: inventoryRecord(data) });
   }),
 );
+/* ---------- Horse photos (boss, 2026-11-29: "we also need to be able to add pictures") ----------
+ * One photo per stable horse, kept by communityStorage (R2 under stayblz/community/stable-horses/…, else Supabase).
+ *   POST /api/inventory/:id/photo         owner/manager: raw JPG, PNG or WebP body, up to 6 MB (replaces the old one)
+ *   POST /api/inventory/:id/photo/remove  owner/manager
+ *   GET  /api/inventory-photos/:id/:version   any member of that horse's stable (an <img> can't send X-Stayblz-Stable,
+ *        so membership is checked from the horse itself; everyone else gets the same 404 as a missing photo)
+ */
+export const MAX_STABLE_PHOTO_BYTES = MAX_IMAGE_BYTES;
+const PHOTO_TYPES = ["image/jpeg", "image/png", "image/webp"];
+const rawPhoto = express.raw({ type: () => true, limit: MAX_STABLE_PHOTO_BYTES });
+function readPhoto(req: Request, res: Response, next: NextFunction) {
+  rawPhoto(req, res, (error?: any) => {
+    if (error?.type === "entity.too.large")
+      return res.status(413).json({ error: "Photos can be up to 6 MB.", code: "file_too_large" });
+    if (error) return next(error);
+    next();
+  });
+}
+const photoLimit = authLimit("stable-photo-upload", 30, 10 * 60_000, (req) => (req as Partial<AuthenticatedRequest>).user?.id ?? null);
+const photoUnavailable = (res: Response) =>
+  res.status(503).json({ error: "Photo storage is busy. Try again in a moment." });
+
+memberInventory.post(
+  "/:id/photo",
+  validId,
+  requireStableManager,
+  photoLimit,
+  readPhoto,
+  asyncRoute(async (req, res) => {
+    const type = String(req.headers["content-type"] ?? "").split(";")[0].trim().toLowerCase();
+    const file = req.body;
+    if (!PHOTO_TYPES.includes(type)) return res.status(415).json({ error: "Upload a JPG, PNG or WebP photo.", code: "file_type" });
+    if (!Buffer.isBuffer(file) || !file.length) return res.status(400).json({ error: "That photo couldn't be read." });
+    if (!IMAGE_TYPES[type](file))
+      return res.status(415).json({ error: "That file doesn't look like the type of photo it claims to be.", code: "file_type" });
+    const { stable } = scope(req);
+    const current = await supabase
+      .from("member_horses")
+      .select("id,inventory")
+      .eq("stable_id", stable.id)
+      .eq("id", req.params.id)
+      .maybeSingle();
+    if (current.error) return unavailable(res);
+    if (!current.data) return res.status(404).json({ error: "Record not found." });
+    const version = randomUUID();
+    const path = `stable-horses/${stable.id}/${req.params.id}/${version}`;
+    try {
+      await communityStorage.upload(path, file, type);
+    } catch {
+      return photoUnavailable(res);
+    }
+    const previous: unknown = current.data.inventory?.photo?.path;
+    const { data, error } = await supabase
+      .from("member_horses")
+      .update({ inventory: { ...current.data.inventory, photo: { path, type, version } } })
+      .eq("stable_id", stable.id)
+      .eq("id", req.params.id)
+      .select("id,inventory")
+      .maybeSingle();
+    if (error || !data) {
+      await communityStorage.remove([path]).catch(() => undefined);
+      return error ? unavailable(res) : res.status(404).json({ error: "Record not found." });
+    }
+    if (typeof previous === "string" && previous !== path) await communityStorage.remove([previous]).catch(() => undefined);
+    res.status(201).json({ item: inventoryRecord(data) });
+  }),
+);
+memberInventory.post(
+  "/:id/photo/remove",
+  validId,
+  requireStableManager,
+  asyncRoute(async (req, res) => {
+    const { stable } = scope(req);
+    const current = await supabase
+      .from("member_horses")
+      .select("id,inventory")
+      .eq("stable_id", stable.id)
+      .eq("id", req.params.id)
+      .maybeSingle();
+    if (current.error) return unavailable(res);
+    if (!current.data) return res.status(404).json({ error: "Record not found." });
+    const { photo, ...inventory } = current.data.inventory ?? {};
+    const { data, error } = await supabase
+      .from("member_horses")
+      .update({ inventory })
+      .eq("stable_id", stable.id)
+      .eq("id", req.params.id)
+      .select("id,inventory")
+      .maybeSingle();
+    if (error) return unavailable(res);
+    if (!data) return res.status(404).json({ error: "Record not found." });
+    if (typeof photo?.path === "string") await communityStorage.remove([photo.path]).catch(() => undefined);
+    res.json({ item: inventoryRecord(data) });
+  }),
+);
+
+export const inventoryPhotos = Router();
+inventoryPhotos.use(requireAuth);
+inventoryPhotos.get(
+  "/:id/:version",
+  asyncRoute(async (req, res) => {
+    const { id, version } = req.params;
+    const missing = () => res.status(404).json({ error: "That photo isn't available." });
+    const user = (req as AuthenticatedRequest).user;
+    if (!isUuid(id) || !isUuid(version) || user.passwordSetupRequired) return missing();
+    const horse = await supabase.from("member_horses").select("stable_id,inventory").eq("id", id).maybeSingle();
+    if (horse.error) return unavailable(res);
+    const photo = horse.data?.inventory?.photo;
+    if (!horse.data || !photo || photo.version !== version || typeof photo.path !== "string") return missing();
+    const member = await supabase
+      .from("stable_memberships")
+      .select("role")
+      .eq("stable_id", horse.data.stable_id)
+      .eq("user_id", user.id)
+      .maybeSingle();
+    if (member.error) return unavailable(res);
+    if (!member.data || !["owner", "manager", "member"].includes(member.data.role)) return missing();
+    let file: Buffer;
+    try {
+      file = await communityStorage.download(photo.path);
+    } catch {
+      return missing();
+    }
+    res.setHeader("Content-Type", PHOTO_TYPES.includes(photo.type) ? photo.type : "application/octet-stream");
+    res.setHeader("Content-Length", String(file.length));
+    res.setHeader("Content-Disposition", "inline");
+    // A new photo gets a new address, so this exact file may be kept for a day (private: stable members only).
+    res.setHeader("Cache-Control", "private, max-age=86400");
+    res.end(file);
+  }),
+);
+
 memberHorses.get(
   "/",
   asyncRoute(async (req, res) => {

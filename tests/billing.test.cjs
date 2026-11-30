@@ -10,6 +10,9 @@ process.env.NODE_ENV = "test";
 // Every test pays from 127.0.0.1; the per-address card-testing guard is checked on its own below.
 process.env.BILLING_LINK_PAY_LIMIT = "10000";
 const { app } = require("../dist/app");
+// Never ask the real YouTube whether a track is live: requiring the app loads the local .env (lib/supabase.ts
+// dotenv), which has a real key, and a live Los Alamitos card broke the "off air" check at night. tv.test.cjs does the same.
+delete process.env.YOUTUBE_API_KEY;
 const auth = require("../dist/middleware/auth");
 const { supabase } = require("../dist/lib/supabase");
 const { runBillingSweep } = require("../dist/lib/billing/schedule");
