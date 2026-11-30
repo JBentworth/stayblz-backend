@@ -44,12 +44,22 @@ export function horseInput(value: Record<string, unknown>) {
     new Date(date).toISOString().slice(0, 10) !== date
   )
     throw new Error("invalid_input");
+  // Whose horse it is (boss, 2026-11-29: "label a horse in the stable as a client's horse"). Older clients that don't
+  // send it save the stable's own horse.
+  const ownership = value.ownership === undefined ? "stable" : value.ownership;
+  if (ownership !== "stable" && ownership !== "client") throw new Error("invalid_input");
+  const rawClient = value.clientName;
+  if (rawClient !== undefined && rawClient !== null && typeof rawClient !== "string") throw new Error("invalid_input");
+  // A blank (or spaces-only) client name just means "not added yet".
+  const clientName = ownership === "client" && typeof rawClient === "string" && rawClient.trim() ? text(rawClient, 120) : "";
   return {
     horseName: text(value.horseName, 120),
     breed: text(value.breed, 80, "Thoroughbred"),
     age: number(value.age, 0, 50, 0),
     sex: text(value.sex, 30, "Not recorded"),
     status: text(value.status, 40, "Active"),
+    ownership,
+    clientName,
     stable: text(value.stable, 100, "Stable"),
     valueUsd: number(value.valueUsd, 0, 1e12, 0),
     acquiredAt: date,
@@ -87,10 +97,24 @@ export function trackingInput(value: Record<string, unknown>) {
     location: field(value.location, 120),
   };
 }
-export const inventoryRecord = (row: any) => ({ id: row.id, ...row.inventory });
+/**
+ * A stable horse's details as the browser sees them. Its photo (`inventory.photo` = storage path, type, version) only
+ * goes out as `photoVersion`: the picture is read from /api/inventory-photos/:id/:version. Rows saved before
+ * 2026-11-30 have no ownership: they're the stable's own horses.
+ */
+function shownInventory(inventory: any) {
+  const { photo, ...rest } = inventory ?? {};
+  return {
+    ...rest,
+    ownership: rest.ownership === "client" ? "client" : "stable",
+    clientName: rest.ownership === "client" && typeof rest.clientName === "string" ? rest.clientName : "",
+    photoVersion: typeof photo?.version === "string" ? photo.version : null,
+  };
+}
+export const inventoryRecord = (row: any) => ({ id: row.id, ...shownInventory(row.inventory) });
 export const trackerRecord = (row: any) => ({
   id: row.id,
-  ...row.inventory,
+  ...shownInventory(row.inventory),
   ...row.tracking,
   name: row.inventory.horseName,
 });

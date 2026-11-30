@@ -28,6 +28,7 @@ import {
 import { accountStore, AccountError } from "../lib/accounts";
 import { profileInput, signupDetails, TERMS_VERSION } from "../lib/profileInput";
 import { startSession } from "../lib/session";
+import { memberJoined } from "../lib/memberAlerts";
 import accountSecurity from "./accountSecurity";
 import { supabase } from "../lib/supabase";
 import type { User } from "../types";
@@ -413,7 +414,12 @@ router.post(
         result.data.user,
         result.data.session,
       );
-      if (user) res.json({ user });
+      if (user) {
+        res.json({ user });
+        // A confirmed sign-up (or accepted invitation) = a new member: the admins hear about it once
+        // (boss, 2026-11-29). Password resets and email changes never count; SQL skips older accounts.
+        if (type !== "recovery" && type !== "email_change") memberJoined(String(user.id));
+      }
     } catch {
       res.status(503).json({
         error: "Email confirmation is unavailable. Try again shortly.",

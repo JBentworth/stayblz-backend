@@ -62,3 +62,22 @@ test("members directory hides admin/test/user accounts and pages by 15", async (
 test("members directory rejects bad page numbers", async () => {
   for (const page of ["0", "-1", "1.5", "abc", "501"]) assert.equal((await people("?page=" + page)).status, 400);
 });
+
+test("site search leaves out admin/test/user accounts too", async () => {
+  const originalFrom = supabase.from;
+  // No horses match: only the people part of the search runs.
+  const empty = () => {
+    const chain = { select: () => chain, ilike: () => chain, order: () => chain, limit: () => chain, in: () => chain, eq: () => chain, then: (done) => done({ data: [], error: null }) };
+    return chain;
+  };
+  supabase.from = empty;
+  try {
+    const response = await fetch(origin + "/api/community/search?q=st", { headers: { Authorization: "Bearer " + token } });
+    assert.equal(response.status, 200);
+    const names = (await response.json()).people.map((p) => p.name);
+    assert.ok(names.length > 0);
+    for (const name of names) assert.doesNotMatch(name, /\b(admin|test|user)\b/i);
+  } finally {
+    supabase.from = originalFrom;
+  }
+});
