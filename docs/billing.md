@@ -70,6 +70,11 @@ Payouts to `000111111116` fail (the money returns to the balance).
   Stables refund their clients; admins refund only Stayblz's own sales.
 - **Audit**: every change goes to `billing_events` (append-only). Financial tables have no foreign keys to accounts or
   stables, so records outlive a deleted account or stable.
+- **Deleting a stable** (`delete_member_stable`, 202612020001) is refused while a payment, refund or payout is in
+  progress or its balance isn't zero (1 to 99 cents left over is allowed: payouts start at $1.00). Unpaid invoices become
+  `void`, partly paid ones `uncollectible`; both lose their pay link. Clients, charges, drafts, shares, autopay and
+  payment setup go. `deleted_stables` keeps the name and contact details that receipts show.
+- **Handing a stable over** clears its payout bank; the balance stays with the stable.
 - **Privacy**: admins see stable payments as amount + fee + stable only; who paid a stable and for what stays with the
   stable (rule 3). No platform role opens a stable's invoices.
 
