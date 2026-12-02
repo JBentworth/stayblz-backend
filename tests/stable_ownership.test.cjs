@@ -279,6 +279,39 @@ test("nobody can be handed an eleventh stable", async () => {
   assert.equal((await rows("select owner_id from member_stables where id=$1", [team]))[0].owner_id, olive);
 });
 
+test("managers and members leave on their own; their records stay; an owner can't leave this way", async () => {
+  const team = await newStable("Leavers");
+  const other = await newStable("Stayers", zed);
+  const leave = (user, t = team) => call(user, "/api/workspaces/leave", { team: t, body: {} });
+  for (const t of [team, other])
+    for (const [by, who] of [[mia, "mia"], [olive, "olive"]])
+      await db.query("insert into stable_invitations(stable_id,email,role,token_hash,invited_by) values($1,$2,'member',$3,$4)", [t, `by-${who}@example.test`, randomUUID(), by]);
+  await db.query("insert into stable_invitations(stable_id,email,role,token_hash,invited_by,accepted_at) values($1,'used@example.test','member',$2,$3,now())", [team, randomUUID(), mia]);
+  await db.query("insert into member_horses(stable_id,inventory,tracking,created_by) values($1,'{\"horseName\":\"Mia added\"}','{}',$2)", [team, mia]);
+  ok(await call(gil, "/api/feed", { team, body: { body: "Gil was here" } }), 201);
+
+  const owner = await leave(olive);
+  assert.equal(owner.status, 409);
+  assert.equal(owner.data.code, "owner_must_hand_over");
+  for (const user of [eve, sam]) assert.equal((await leave(user)).status, 403);
+  assert.equal(await count("stable_memberships", team), 3, "nobody left");
+
+  ok(await leave(gil));
+  assert.equal((await call(gil, "/api/inventory", { team })).status, 403);
+  assert.equal((await leave(gil)).status, 403, "a second click finds no membership");
+  ok(await leave(mia));
+  assert.deepEqual((await rows("select user_id,role from stable_memberships where stable_id=$1", [team])).map((m) => [m.user_id, m.role]), [[olive, "owner"]]);
+  assert.equal(ok(await call(olive, "/api/inventory", { team })).items[0].horseName, "Mia added");
+  assert.equal(ok(await call(olive, "/api/feed", { team })).posts[0].body, "Gil was here");
+  assert.deepEqual((await rows("select email from stable_invitations where stable_id=$1 order by email", [team])).map((i) => i.email), ["by-olive@example.test", "used@example.test"], "only Mia's open invitation goes");
+  assert.equal(await count("stable_memberships", other), 3, "other stables are untouched");
+  assert.equal(await count("stable_invitations", other), 2);
+
+  const { token } = ok(await call(olive, "/api/workspaces/invitations", { team, body: { email: "gil@example.test" } }), 201);
+  ok(await call(gil, "/api/workspaces/accept-invitation", { body: { token } }));
+  assert.equal((await call(gil, "/api/inventory", { team })).status, 200, "they can be invited back");
+});
+
 test("browser roles can't read deleted stables or run these functions", async () => {
   for (const role of ["anon", "authenticated"]) {
     await db.exec(`set role ${role}`);
