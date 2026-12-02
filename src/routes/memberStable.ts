@@ -128,10 +128,7 @@ memberInventory.patch(
         .status(400)
         .json({ error: "Enter a horse name and valid horse details." });
     }
-<<<<<<< HEAD
-=======
     if (!(await checkClient(req, res, inventory))) return;
->>>>>>> ad9131490446f6371a2daec6d72160d7e8208509
     // Editing the details keeps the horse's photo (it has its own routes below).
     const current = await supabase
       .from("member_horses")
@@ -218,11 +215,7 @@ memberInventory.post(
       return error ? unavailable(res) : res.status(404).json({ error: "Record not found." });
     }
     if (typeof previous === "string" && previous !== path) await communityStorage.remove([previous]).catch(() => undefined);
-<<<<<<< HEAD
-    res.status(201).json({ item: inventoryRecord(data) });
-=======
     res.status(201).json({ item: await shownItem(req, data) });
->>>>>>> ad9131490446f6371a2daec6d72160d7e8208509
   }),
 );
 memberInventory.post(
@@ -250,11 +243,7 @@ memberInventory.post(
     if (error) return unavailable(res);
     if (!data) return res.status(404).json({ error: "Record not found." });
     if (typeof photo?.path === "string") await communityStorage.remove([photo.path]).catch(() => undefined);
-<<<<<<< HEAD
-    res.json({ item: inventoryRecord(data) });
-=======
     res.json({ item: await shownItem(req, data) });
->>>>>>> ad9131490446f6371a2daec6d72160d7e8208509
   }),
 );
 

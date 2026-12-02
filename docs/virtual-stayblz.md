@@ -39,31 +39,18 @@ RLS is on for all of these, browser roles have no grants, and everything goes th
 - **Owners aren't notified** when someone tracks their horse.
 - **Limits:** 300 horses per list and 2,000 entries per horse, checked in the route.
 
-<<<<<<< HEAD
-## Race data: Racing horses, linked horses, alerts (migration `202611240001_virtual_racing_horses.sql`)
-=======
 ## Race data: race horses, linked horses, alerts (migration `202611240001_virtual_racing_horses.sql`)
->>>>>>> ad9131490446f6371a2daec6d72160d7e8208509
 
 **United States and Canada only.** Every FormFav read is limited to US/Canada: meetings, races, the index, runner search and runner stats (`isNorthAmerica`), and jockey/trainer/track stats (only people and tracks in the US/Canada index). Only US/Canada horses can be tracked: race-data horses come from the index, and `source: "racing"` needs a US/USA/CA/CAN horse (400 `not_north_america`). Horses tracked before this rule stay. The frontend's "+ Add horse" dialog searches US and Canada race data instead of the racing feed.
 
 Race data is FormFav's US/Canada race cards, through the A–Z index (`src/lib/formFavIndex.ts`, today−29 … +2, refreshed every 30 min while the server is awake). The UI never names FormFav in a tab, only in the credit line.
 
-<<<<<<< HEAD
-- **Racing horses tab:** `GET /racing-horses?offset&limit&q&codes&countries&tracking=1`.
-  - Horses from the index, most followed first, then A–Z. Each carries `followers` and `trackingId` (this list's horse, or null).
-  - `tracking=1` keeps only this list's horses, plus `noRecentRuns` ones that have no runs in the window right now.
-  - Shares the per-person 60/min FormFav limit (`formFavAllowed` in `src/lib/formFav.ts`).
-- **Added from Racing horses:** `POST / {source:'formfav', formfavName, formfavCode}`.
-  - The horse shows in that tab (Tracking only) and in `GET /`, which carries `race` (index numbers: starts, wins, places, last start, next entry, trainer; null outside the window) and `racingLimit`. The app puts these horses in their own "Racing horses" section of My tracked horses, under the list's own horses.
-=======
 - **Public horses → Race horses** (the app's Public horses tab shows members' horses and these together; "Show" narrows it to one): `GET /racing-horses?offset&limit&q&codes&countries&tracking=1`.
   - Horses from the index, most followed first, then A–Z. Each carries `followers` and `trackingId` (this list's horse, or null).
   - `tracking=1` keeps only this list's horses, plus `noRecentRuns` ones that have no runs in the window right now.
   - Shares the per-person 60/min FormFav limit (`formFavAllowed` in `src/lib/formFav.ts`).
 - **Tracking a race horse:** `POST / {source:'formfav', formfavName, formfavCode}`.
   - The horse shows under Race horses (Tracking only) and in `GET /`, which carries `race` (index numbers: starts, wins, places, last start, next entry, trainer; null outside the window) and `racingLimit`. The app shows these horses in the one My tracked horses list with the others, newest first (2026-12-01; before that they had their own section).
->>>>>>> ad9131490446f6371a2daec6d72160d7e8208509
   - It has its own 300-horse allowance.
   - Details can't be edited, and it can't be unlinked, only removed.
 - **Linking a hand-typed horse:** `POST /:id/formfav {name, code}` (409 `already_linked` / `already_added`). Unlink with `POST /:id/formfav/remove`.
@@ -78,11 +65,7 @@ Race data is FormFav's US/Canada race cards, through the A–Z index (`src/lib/f
   - **Who:** `formfav_notify` sends to list owners, every stable member and linked-horse owners. Each person gets one alert per event, minus mutes (`virtual_horse_mutes`, `POST /:id/alerts {on}`), the owner's `formfav_alerts`, `racing_preferences` (`race_change` follows the entries switch) and events from before the link.
   - Push goes through `groupedPushes` / `pushSaved` (`src/lib/racingAlerts.ts`).
 - **Follower counts:** distinct people, from the view `virtual_horse_followers` (personal-list owner, or every active member of the stable).
-<<<<<<< HEAD
-  - `formfav_follower_counts()` feeds Racing horses (cached 60 s).
-=======
   - `formfav_follower_counts()` feeds the race horses list (cached 60 s).
->>>>>>> ad9131490446f6371a2daec6d72160d7e8208509
   - `community_public_horses_v2` orders Public horses by it. Its cursor is `{f, name, id}`, and each record has `followers`.
   - The old `community_public_horses` stays for the backend that is live during the release; drop it later.
 

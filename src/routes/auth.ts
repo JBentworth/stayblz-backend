@@ -27,11 +27,7 @@ import {
   tokenAal,
 } from "../lib/identity";
 import { accountStore, AccountError } from "../lib/accounts";
-<<<<<<< HEAD
-import { profileInput, signupDetails, TERMS_VERSION } from "../lib/profileInput";
-=======
 import { profileInput, signupDetails, ACCEPTED_TERMS_VERSIONS } from "../lib/profileInput";
->>>>>>> ad9131490446f6371a2daec6d72160d7e8208509
 import { startSession } from "../lib/session";
 import { memberJoined } from "../lib/memberAlerts";
 import accountSecurity from "./accountSecurity";

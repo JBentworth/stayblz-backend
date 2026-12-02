@@ -67,11 +67,7 @@ test("site search leaves out admin/test/user accounts too", async () => {
   const originalFrom = supabase.from;
   // No horses match: only the people part of the search runs.
   const empty = () => {
-<<<<<<< HEAD
-    const chain = { select: () => chain, ilike: () => chain, order: () => chain, limit: () => chain, in: () => chain, eq: () => chain, then: (done) => done({ data: [], error: null }) };
-=======
     const chain = { select: () => chain, ilike: () => chain, or: () => chain, order: () => chain, limit: () => chain, in: () => chain, eq: () => chain, then: (done) => done({ data: [], error: null }) };
->>>>>>> ad9131490446f6371a2daec6d72160d7e8208509
     return chain;
   };
   supabase.from = empty;
@@ -85,8 +81,6 @@ test("site search leaves out admin/test/user accounts too", async () => {
     supabase.from = originalFrom;
   }
 });
-<<<<<<< HEAD
-=======
 
 test("site search leaves other people's private horses out before picking its 40 horses", async () => {
   const originalFrom = supabase.from;
@@ -112,4 +106,3 @@ test("site search leaves other people's private horses out before picking its 40
     supabase.from = originalFrom;
   }
 });
->>>>>>> ad9131490446f6371a2daec6d72160d7e8208509
