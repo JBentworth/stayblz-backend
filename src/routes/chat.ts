@@ -16,10 +16,7 @@ import {
 import { IMAGE_TYPES } from "../lib/communityStorage";
 import { allow, allowed, isActive, presenceOf, presenceParam, seenAt, setTyping, touch, typers } from "../lib/presence";
 import { bumpChat, bumpPeople, chatVersion, liveParams, membersOf, messageArrived, rememberMembers, waitForChat } from "../lib/chatLive";
-<<<<<<< HEAD
-=======
 import { hasCardNumber, CARD_IN_TEXT } from "../lib/sensitiveText";
->>>>>>> ad9131490446f6371a2daec6d72160d7e8208509
 import { notifyChat } from "../lib/chatAlerts";
 
 /**
