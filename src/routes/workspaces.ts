@@ -460,4 +460,43 @@ router.post(
     bumpPeople([user.id, req.body.memberId]);
   }),
 );
+// Managers and members leave on their own; what they added stays with the stable. An owner can't leave a stable
+// without an owner: they hand it over or delete it (above).
+router.post(
+  "/leave",
+  requireStable,
+  asyncRoute(async (req, res) => {
+    const { stable, user } = scope(req);
+    if (stable.role === "owner")
+      return res.status(409).json({
+        error: "You own this stable. Hand it over or delete it instead.",
+        code: "owner_must_hand_over",
+      });
+    // The role is checked again in the delete itself, in case they were made the owner a moment ago.
+    const { data, error } = await supabase
+      .from("stable_memberships")
+      .delete()
+      .eq("stable_id", stable.id)
+      .eq("user_id", user.id)
+      .neq("role", "owner")
+      .select("user_id")
+      .maybeSingle();
+    if (error) return failure(res);
+    if (!data)
+      return res.status(409).json({
+        error: "Your place on this team just changed. Refresh and try again.",
+        code: "membership_changed",
+      });
+    // Their open invitations can't be accepted any more (the inviter has to be on the team), so they only clutter the list.
+    const invitations = await supabase
+      .from("stable_invitations")
+      .delete()
+      .eq("stable_id", stable.id)
+      .eq("invited_by", user.id)
+      .is("accepted_at", null);
+    if (invitations.error) console.warn("[stables] open invitations of someone who left were not removed");
+    res.json({ ok: true });
+    bumpPeople([user.id]); // its team chats leave their list and badge now
+  }),
+);
 export default router;

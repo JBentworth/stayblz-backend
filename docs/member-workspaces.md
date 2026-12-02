@@ -14,7 +14,11 @@ Messages use database transactions to validate participation and save the messag
 
 `/api/watchlist` is personal to the verified user, independent of any stable. Setting a watched flag is idempotent and persists in PostgreSQL. Available horses come from published records (up to 500 plus the user's saved entries), never the shared mock watchlist. Removed/unpublished public details are not returned as current data. No notifications are promised.
 
-## Leaving or deleting a stable (owner only)
+## Leaving or deleting a stable
+
+Managers and members use `POST /api/workspaces/leave`: their membership and open invitations go, and everything they added stays. An owner gets 409 `owner_must_hand_over`. No migration.
+
+The rest is for the owner only.
 
 Migration `202612020001_stable_ownership.sql`; routes in `src/routes/workspaces.ts`. The SQL functions check `owner_id` and the money rules again, under locks.
 
@@ -22,7 +26,7 @@ Migration `202612020001_stable_ownership.sql`; routes in `src/routes/workspaces.
 - `POST /api/workspaces/delete` `{ name }`: the stable's exact name is required. Removes the team, invitations, inventory (and photos), tracker, feed, team chats (and files not also used in another chat), the stable's Virtual Stayblz list and its Barn office setup. Paddock meetings stay with their host, without the team. What billing keeps is in `billing.md`.
 - `POST /api/workspaces/transfer` `{ memberId }`: a current teammate with an active account and fewer than ten stables becomes the owner at once, and the old owner's membership ends. The payout bank and the old owner's open invitations are removed. Refused while a payout is in progress.
 
-There is no undo, no alert to the team, and no self-service leave for managers and members.
+There is no undo, and nobody is alerted when someone leaves or a stable is handed over or deleted.
 
 ## Database activation
 
