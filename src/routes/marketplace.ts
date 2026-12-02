@@ -10,10 +10,7 @@ import { roleRank } from "../lib/accounts";
 import { listingFilters, listingInput, mediaInput, MediaInputError } from "../lib/marketplaceInput";
 import { notifyChat } from "../lib/chatAlerts";
 import { chatError } from "./chat";
-<<<<<<< HEAD
-=======
 import { hasCardNumber, CARD_IN_TEXT } from "../lib/sensitiveText";
->>>>>>> ad9131490446f6371a2daec6d72160d7e8208509
 import {
   FILE_TYPES,
   MAX_DOCUMENTS,
@@ -341,10 +338,7 @@ router.post(
     const body = typeof req.body?.body === "string" ? req.body.body.trim() : "";
     if (!body || body.length > MAX_INQUIRY || !isUuid(req.body?.clientId))
       return res.status(400).json({ error: `Write a message of up to ${MAX_INQUIRY.toLocaleString("en-US")} characters.` });
-<<<<<<< HEAD
-=======
     if (hasCardNumber(body)) return res.status(422).json(CARD_IN_TEXT);
->>>>>>> ad9131490446f6371a2daec6d72160d7e8208509
     const me = user(req);
     const { data: row, error } = await supabase.from("marketplace_listings").select(COLUMNS).eq("id", req.params.id).maybeSingle();
     if (error) return unavailable(res, error);
