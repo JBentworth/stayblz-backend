@@ -277,3 +277,9 @@ Never include secrets, private data, or copied historical plans.
   - Every inventory/tracker answer goes through `withClientMembers`: one membership query per stable; a linked client shows their current team name. Someone who has left shows the saved name, with `clientUserId: null`. If that lookup fails, the list goes out as saved; it never fails.
   - The link doesn't grant anything: a client on the team already sees the whole Inventory as a member.
   - Checks: `npm run build` OK; `npm test` 379/379 (new test in stable_horses: link, outsider/non-uuid refused, member can't save, list/one/tracker show it, rename follows, typed name or stable horse drops it, someone who left → saved name, unlinked). Not checked: real PostgREST, Render.
+
+- 2026-12-02 (LOCAL, not committed): **An owner can delete a stable, or hand it over and leave** (user request). Migration `202612020001_stable_ownership.sql` (NOT applied anywhere but PGlite). Routes: `GET /api/workspaces/deletion`, `POST /delete`, `POST /transfer`. Rules: `docs/member-workspaces.md`, `docs/billing.md`.
+  - User decisions: unpaid bills are cancelled automatically, but deleting is refused while money is moving or the balance isn't zero; clients keep their receipts with the stable's name. Added: 1–99 cents left over doesn't block, because payouts start at $1.00.
+  - `billing_invoice_json`, `billing_payments_for` and `billing_admin_payments` are redefined there (only the name lookup changed). A later change to them must start from this version.
+  - Checks: `npm test` 386/386 (new tests/stable_ownership.test.cjs 7). Not checked: hosted Supabase/PostgREST, real R2/Supabase file removal.
+  - Ship order: migration → backend → frontend.

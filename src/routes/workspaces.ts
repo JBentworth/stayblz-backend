@@ -1,4 +1,4 @@
-import { Router } from "express";
+import { Router, type NextFunction, type Request, type Response } from "express";
 import { createHash, randomBytes } from "node:crypto";
 import { requireAuth, type AuthenticatedRequest } from "../middleware/auth";
 import {
@@ -9,6 +9,9 @@ import {
 import { asyncRoute } from "../middleware/asyncRoute";
 import { supabase } from "../lib/supabase";
 import { scope, text } from "../lib/workspace";
+import { chatStorage } from "../lib/chatStorage";
+import { communityStorage } from "../lib/communityStorage";
+import { bumpPeople } from "../lib/chatLive";
 const router = Router();
 router.use(requireAuth);
 const failure = (res: any) =>
@@ -374,6 +377,87 @@ router.post(
     const { error } = await query;
     if (error) return failure(res);
     res.json({ ok: true });
+  }),
+);
+/* ---------- The owner's two ways out (user, 2026-12-02) ----------
+ *   GET  /deletion   what deleting would remove, and what stands in the way
+ *   POST /delete     { name }      delete the stable permanently; the name has to match
+ *   POST /transfer   { memberId }  make a teammate the owner and leave
+ * The SQL functions (202612020001_stable_ownership.sql) check ownership and money again, under locks.
+ */
+const EXIT_PROBLEMS: Record<string, [number, string]> = {
+  not_stable_owner: [403, "Only the stable owner can do this."],
+  name_mismatch: [400, "Type the stable's name exactly as shown to delete it."],
+  invalid_new_owner: [400, "Choose someone who is on this team now and has an active account."],
+  stable_limit: [409, "That person already owns ten stables, the most one account can own."],
+  payment_in_progress: [409, "A client's payment is still going through. Try again once it has finished."],
+  refund_in_progress: [409, "A refund is still going through. Try again once it has finished."],
+  payout_in_progress: [409, "A payout to the bank is still going through. Try again once it has finished."],
+  balance_not_zero: [409, "The Barn office balance isn't zero. Settle it before deleting the stable."],
+};
+function exitFailure(res: Response, error: { message?: string }) {
+  for (const [code, [status, words]] of Object.entries(EXIT_PROBLEMS))
+    if (error.message?.includes(code)) return res.status(status).json({ error: words, code });
+  return failure(res);
+}
+function requireStableOwner(req: Request, res: Response, next: NextFunction) {
+  if (scope(req).stable.role !== "owner")
+    return void res.status(403).json({ error: EXIT_PROBLEMS.not_stable_owner[1], code: "not_stable_owner" });
+  next();
+}
+const strings = (value: unknown): string[] =>
+  Array.isArray(value) ? value.filter((v): v is string => typeof v === "string" && v !== "") : [];
+router.get(
+  "/deletion",
+  requireStable,
+  requireStableOwner,
+  asyncRoute(async (req, res) => {
+    const { stable, user } = scope(req);
+    const { data, error } = await supabase.rpc("stable_delete_check", { p_user: user.id, p_stable: stable.id });
+    if (error) return exitFailure(res, error);
+    const blocked = typeof data?.blocked === "string" ? data.blocked : null;
+    res.json({ ...data, blocked, blockedReason: blocked ? (EXIT_PROBLEMS[blocked]?.[1] ?? null) : null });
+  }),
+);
+router.post(
+  "/delete",
+  requireStable,
+  requireStableOwner,
+  asyncRoute(async (req, res) => {
+    const { stable, user } = scope(req);
+    if (typeof req.body?.name !== "string")
+      return res.status(400).json({ error: EXIT_PROBLEMS.name_mismatch[1], code: "name_mismatch" });
+    const { data, error } = await supabase.rpc("delete_member_stable", {
+      p_user: user.id,
+      p_stable: stable.id,
+      p_name: req.body.name,
+    });
+    if (error) return exitFailure(res, error);
+    // The stable is gone either way: a file that can't be removed now is only left over in storage.
+    await Promise.all([
+      communityStorage.remove(strings(data?.photos)).catch(() => console.warn("[stables] some horse photos of a deleted stable were not removed")),
+      chatStorage.remove(strings(data?.chatFiles)).catch(() => console.warn("[stables] some chat files of a deleted stable were not removed")),
+    ]);
+    res.json({ ok: true });
+    bumpPeople(strings(data?.memberIds)); // its team chats leave everyone's list and badge now
+  }),
+);
+router.post(
+  "/transfer",
+  requireStable,
+  requireStableOwner,
+  asyncRoute(async (req, res) => {
+    const { stable, user } = scope(req);
+    if (!isUuid(req.body?.memberId))
+      return res.status(400).json({ error: EXIT_PROBLEMS.invalid_new_owner[1], code: "invalid_new_owner" });
+    const { data, error } = await supabase.rpc("transfer_member_stable", {
+      p_user: user.id,
+      p_stable: stable.id,
+      p_target: req.body.memberId,
+    });
+    if (error) return exitFailure(res, error);
+    res.json({ ok: true, ownerId: data?.ownerId, ownerName: data?.ownerName });
+    bumpPeople([user.id, req.body.memberId]);
   }),
 );
 export default router;
