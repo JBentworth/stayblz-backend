@@ -32,14 +32,9 @@ import { syncLinkedHorse } from "../lib/formFavSync";
  * Live data is read per request and per viewer: community horses go through the same visibility check as their
  * profile page, so a list shared with a team never shows a teammate more than they could already see.
  *
-<<<<<<< HEAD
- * Race data (FormFav, lib/formFavLink.ts + lib/formFavSync.ts): horses added from the "Racing horses" tab
- * (source 'formfav') live in that tab, not in the list; a horse typed in by hand can be linked to one. Linked horses
-=======
  * Race data (FormFav, lib/formFavLink.ts + lib/formFavSync.ts): race horses tracked from Public horses → Race horses
  * (source 'formfav', found with GET /racing-horses) are returned by GET / with the other horses (the app shows one
  * list) and have their own 300-horse allowance; a horse typed in by hand can be linked to one. Linked horses
->>>>>>> ad9131490446f6371a2daec6d72160d7e8208509
  * keep trainer/sire/dam/sex/foaling year/breed from race data (locked here), get every final result in their log
  * (rows with formfav_ref: notes only, removable once unlinked) and send alerts; each person can mute a horse.
  */

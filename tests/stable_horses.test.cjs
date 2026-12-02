@@ -178,8 +178,6 @@ test("stable horse photos: managers upload, members see, others can't, edits kee
   assert.equal(objects.size, 0);
   assert.equal((await call(`/api/inventory-photos/${horse.id}/${v2}`, { as: member })).status, 404);
 });
-<<<<<<< HEAD
-=======
 
 // User, 2026-12-01: the client can be just a name, or someone on the team (a Stayblz account that's a member).
 test("a client horse can be linked to a team member: the server checks the team and keeps their current name", async () => {
@@ -225,4 +223,3 @@ test("a client horse can be linked to a team member: the server checks the team 
   const left = (await call("/api/inventory", { as: owner, stable })).data.items.find((i) => i.id === id);
   assert.deepEqual([left.ownership, left.clientUserId, left.clientName], ["client", null, "Milo Renamed"]);
 });
->>>>>>> ad9131490446f6371a2daec6d72160d7e8208509

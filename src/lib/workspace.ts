@@ -53,13 +53,10 @@ export function horseInput(value: Record<string, unknown>) {
   if (rawClient !== undefined && rawClient !== null && typeof rawClient !== "string") throw new Error("invalid_input");
   // A blank (or spaces-only) client name just means "not added yet".
   const clientName = ownership === "client" && typeof rawClient === "string" && rawClient.trim() ? text(rawClient, 120) : "";
-<<<<<<< HEAD
-=======
   // The client can also be someone on the team (user, 2026-12-01). The route checks membership and sets the name.
   const rawUser = value.clientUserId;
   if (rawUser !== undefined && rawUser !== null && !isUuid(rawUser)) throw new Error("invalid_input");
   const clientUserId = ownership === "client" && typeof rawUser === "string" ? rawUser.toLowerCase() : null;
->>>>>>> ad9131490446f6371a2daec6d72160d7e8208509
   return {
     horseName: text(value.horseName, 120),
     breed: text(value.breed, 80, "Thoroughbred"),
@@ -68,10 +65,7 @@ export function horseInput(value: Record<string, unknown>) {
     status: text(value.status, 40, "Active"),
     ownership,
     clientName,
-<<<<<<< HEAD
-=======
     clientUserId,
->>>>>>> ad9131490446f6371a2daec6d72160d7e8208509
     stable: text(value.stable, 100, "Stable"),
     valueUsd: number(value.valueUsd, 0, 1e12, 0),
     acquiredAt: date,
@@ -120,16 +114,11 @@ function shownInventory(inventory: any) {
     ...rest,
     ownership: rest.ownership === "client" ? "client" : "stable",
     clientName: rest.ownership === "client" && typeof rest.clientName === "string" ? rest.clientName : "",
-<<<<<<< HEAD
-=======
     clientUserId: rest.ownership === "client" && isUuid(rest.clientUserId) ? rest.clientUserId : null,
->>>>>>> ad9131490446f6371a2daec6d72160d7e8208509
     photoVersion: typeof photo?.version === "string" ? photo.version : null,
   };
 }
 export const inventoryRecord = (row: any) => ({ id: row.id, ...shownInventory(row.inventory) });
-<<<<<<< HEAD
-=======
 
 type ClientShown = { clientUserId: string | null; clientName: string };
 /**
@@ -162,7 +151,6 @@ export async function teamMember(stableId: string, userId: string) {
   if (error) throw error;
   return data ? { id: data.user_id as string, displayName: data.display_name as string } : null;
 }
->>>>>>> ad9131490446f6371a2daec6d72160d7e8208509
 export const trackerRecord = (row: any) => ({
   id: row.id,
   ...shownInventory(row.inventory),
