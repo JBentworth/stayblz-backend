@@ -60,6 +60,9 @@ const PUBLIC_ROUTES = [
   'GET /api/public/stallions/media/:file/poster',
   'GET /api/public/stallions/:id',
   'POST /api/public/stallions/:id/mating',
+  // Marketplace cards for the Shopify store: the horse and one photo, nothing about the seller.
+  'GET /api/public/marketplace/',
+  'GET /api/public/marketplace/photos/:file',
   // Published racing data (no login, like any racing site).
   'GET /api/public/racing-overview',
   'GET /api/public/racing/calendar',
@@ -339,6 +342,30 @@ test('direct calls are refused only when switched on, and health/status still an
     delete process.env.STAYBLZ_PROXY_SECRET;
     delete process.env.STAYBLZ_PROXY_REQUIRED;
   }
+});
+
+/* ------------------------------------------------------------ Shopify store */
+
+test('the Shopify store can read only the public stallions and marketplace, Updates and health, without cookies', async () => {
+  const ask = (path, from, init = {}) => fetch(origin + path, { ...init, headers: { Origin: from, ...init.headers } });
+  const allowed = (res) => res.headers.get('access-control-allow-origin');
+  for (const store of ['https://stayblz.com', 'https://www.stayblz.com', 'https://zkk157-ga.myshopify.com']) {
+    for (const path of ['/api/health', '/api/updates?limit=3', '/api/updates/some-post', '/api/public/stallions', '/api/public/stallions/media/x', '/api/public/marketplace', '/api/public/marketplace/photos/x']) {
+      const res = await ask(path, store);
+      assert.equal(allowed(res), store, `${store} ${path}`);
+      assert.equal(res.headers.get('access-control-allow-credentials'), null, `${path}: never with cookies`);
+      assert.match(res.headers.get('vary') ?? '', /Origin/);
+    }
+    for (const path of ['/api/auth/me', '/api/status', '/api/stallions', '/api/marketplace/listings', '/api/public/racing/days', '/api/public/stallions-x', '/api/updatesx', '/api/admin/updates'])
+      assert.equal(allowed(await ask(path, store)), null, `${store} must not read ${path}`);
+  }
+  const preflight = await ask('/api/updates', 'https://stayblz.com', { method: 'OPTIONS', headers: { 'Access-Control-Request-Method': 'GET' } });
+  assert.equal(preflight.status, 204);
+  assert.equal(preflight.headers.get('access-control-allow-methods'), 'GET,HEAD');
+  const write = await ask('/api/updates/some-post/reactions', 'https://stayblz.com', post({ reaction: 'like', on: true }));
+  assert.equal(write.status, 403, 'the store never writes');
+  for (const other of ['https://evil.example', 'http://stayblz.com', 'https://stayblz.com.evil.example', 'https://other.myshopify.com'])
+    assert.equal(allowed(await ask('/api/updates', other)), null, other);
 });
 
 /* ------------------------------------------------------------ sign-in guards */

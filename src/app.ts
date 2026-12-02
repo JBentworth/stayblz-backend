@@ -37,10 +37,11 @@ import payRoutes from "./routes/pay";
 import adminBillingRoutes from "./routes/adminBilling";
 import stallionRoutes from "./routes/stallions";
 import publicStallionRoutes from "./routes/stallionsPublic";
+import publicMarketplaceRoutes from "./routes/marketplacePublic";
 import { supabase } from "./lib/supabase";
 import { createHash } from "node:crypto";
 import { apiLimit } from "./middleware/authLimits";
-import { frontendOrigins, isProduction } from "./lib/site";
+import { frontendOrigins, isProduction, STORE_ORIGINS, storeMayRead } from "./lib/site";
 import { directCallRefused } from "./lib/clientAddress";
 
 export const app = express();
@@ -70,13 +71,21 @@ app.use((_req, res, next) => {
 
 const allowedOrigins = frontendOrigins();
 
-app.use(
-  cors({
-    origin: allowedOrigins,
-    credentials: true,
-    // Lets a cross-origin frontend (local development) read the wait time on "too many attempts".
-    exposedHeaders: ["Retry-After"],
-  }),
+const siteCors = cors({
+  origin: allowedOrigins,
+  credentials: true,
+  // Lets a cross-origin frontend (local development) read the wait time on "too many attempts".
+  exposedHeaders: ["Retry-After"],
+});
+// The Shopify store reads a few public answers (lib/site.ts): no cookies, no writes (the origin check below refuses them).
+const storeCors = cors({
+  origin: STORE_ORIGINS,
+  methods: ["GET", "HEAD"],
+  allowedHeaders: ["Content-Type"],
+  exposedHeaders: ["Retry-After"],
+});
+app.use((req, res, next) =>
+  (storeMayRead(req.headers.origin, req.path) ? storeCors : siteCors)(req, res, next),
 );
 // Optional: once Vercel stamps the proxy secret, calls that skip the website can be refused (docs/security.md).
 app.use((req, res, next) => {
@@ -182,6 +191,8 @@ app.get("/api/status", async (_req: Request, res: Response) => {
 app.use("/api/auth", authRoutes);
 // Stayblz Stallions: the public directory and pages (before the other public routes), and the signed-in side.
 app.use("/api/public/stallions", publicStallionRoutes);
+// Marketplace cards without anything about the seller; the marketplace itself needs sign-in.
+app.use("/api/public/marketplace", publicMarketplaceRoutes);
 app.use("/api/public", publicRacingRoutes);
 app.use("/api/updates", updatesRoutes);
 app.use("/api/racing", racingRoutes);

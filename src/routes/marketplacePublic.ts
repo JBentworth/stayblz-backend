@@ -1,0 +1,119 @@
+import { Router, type Response } from "express";
+import { isUuid } from "../middleware/stable";
+import { asyncRoute } from "../middleware/asyncRoute";
+import { authLimit } from "../middleware/authLimits";
+import { supabase } from "../lib/supabase";
+import { siteOrigin } from "../lib/site";
+import { logStorageFailure, marketplaceFiles } from "../lib/marketplaceMedia";
+import { withoutMetadata } from "../lib/photoMetadata";
+
+/**
+ * Marketplace, public side (/api/public/marketplace): the listings as cards with one photo each, for the Shopify store
+ * and anyone else. No sign-in, and nothing about the seller: no name, no account id, no description or documents (both
+ * often hold phone numbers and names). Messaging a seller stays in routes/marketplace.ts, signed in.
+ */
+const router = Router();
+const PAGE = 60;
+// seller_id, seller_name and description are never read here, so they can't end up in an answer.
+const CARD_COLUMNS = "id,name,price,breed,discipline,horse_type,gender,color,age,height_in,location,featured_until,created_at";
+const readLimit = authLimit("marketplace-public", 300, 60_000);
+
+const unavailable = (res: Response, error: { code?: string; message?: string }) => {
+  console.error(`[marketplace] public ${res.req?.path}: ${error.code ?? "?"} ${error.message ?? ""}`);
+  return res.status(503).json({ error: "The marketplace is temporarily unavailable. Please try again." });
+};
+
+/** The picture for each listing: its first photo, else the still frame of its first video. */
+async function covers(listingIds: string[]) {
+  const found = new Map<string, string>();
+  if (!listingIds.length) return found;
+  const { data, error } = await supabase
+    .from("marketplace_files")
+    .select("id,listing_id,kind,poster_key")
+    .in("listing_id", listingIds)
+    .in("kind", ["photo", "video"])
+    .order("position", { ascending: true })
+    .order("created_at", { ascending: true });
+  // The listings still show without pictures.
+  if (error) console.error(`[marketplace] public photos couldn't be loaded: ${error.code ?? "?"} ${error.message ?? ""}`);
+  const rows = data ?? [];
+  for (const f of [...rows.filter((r) => r.kind === "photo"), ...rows.filter((r) => r.kind === "video" && r.poster_key)])
+    if (!found.has(f.listing_id)) found.set(f.listing_id, f.id);
+  return found;
+}
+
+/** GET /?page=0 — newest first, 60 at a time. A listing is published as soon as it's saved; there are no drafts. */
+router.get(
+  "/",
+  readLimit,
+  asyncRoute(async (req, res) => {
+    const asked = req.query.page ?? "0";
+    if (typeof asked !== "string" || !/^\d{1,3}$/.test(asked)) return res.status(400).json({ error: "That page isn't valid." });
+    const from = Number(asked) * PAGE;
+    // One extra row says whether there's another page.
+    const { data, error } = await supabase
+      .from("marketplace_listings")
+      .select(CARD_COLUMNS)
+      .order("created_at", { ascending: false })
+      .order("id", { ascending: false })
+      .range(from, from + PAGE);
+    if (error) return unavailable(res, error);
+    const rows = (data ?? []).slice(0, PAGE);
+    const photos = await covers(rows.map((r) => r.id));
+    res.json({
+      listings: rows.map((r) => ({
+        id: r.id,
+        name: r.name,
+        price: r.price,
+        breed: r.breed,
+        discipline: r.discipline,
+        type: r.horse_type,
+        gender: r.gender,
+        color: r.color,
+        age: r.age,
+        heightIn: r.height_in,
+        location: r.location,
+        featured: !!r.featured_until && new Date(r.featured_until).getTime() > Date.now(),
+        createdAt: r.created_at,
+        // A full address, so it works on other websites too.
+        photoUrl: photos.has(r.id) ? `${siteOrigin()}/api/public/marketplace/photos/${photos.get(r.id)}` : null,
+      })),
+      more: (data ?? []).length > PAGE,
+    });
+  }),
+);
+
+/** GET /photos/:file — a listing's photo (or a video's still frame). Never documents, videos or unsaved uploads. */
+router.get(
+  "/photos/:file",
+  asyncRoute(async (req, res) => {
+    const missing = () => res.status(404).json({ error: "Photo not found." });
+    if (!isUuid(req.params.file)) return missing();
+    const { data: f, error } = await supabase
+      .from("marketplace_files")
+      .select("listing_id,kind,storage_key,poster_key,content_type")
+      .eq("id", req.params.file)
+      .maybeSingle();
+    if (error) return unavailable(res, error);
+    if (!f?.listing_id) return missing();
+    const key = f.kind === "photo" ? f.storage_key : f.kind === "video" ? f.poster_key : null;
+    if (!key) return missing();
+    const type = f.kind === "photo" ? f.content_type : "image/jpeg";
+    let stored;
+    try {
+      stored = await marketplaceFiles.get(key);
+    } catch (e) {
+      if (logStorageFailure("public photo", e) === "not_found") return missing();
+      return res.status(503).json({ error: "File storage is busy. Try again in a moment." });
+    }
+    const photo = withoutMetadata(stored.body, type);
+    if (!photo) return missing();
+    res.setHeader("Content-Type", type);
+    res.setHeader("Content-Disposition", "inline");
+    res.setHeader("Cache-Control", "private, max-age=3600");
+    res.setHeader("Content-Length", String(photo.length));
+    res.end(photo);
+  }),
+);
+
+export default router;
