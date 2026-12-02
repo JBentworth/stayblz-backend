@@ -239,6 +239,7 @@ const MIGRATIONS = [
   "202611260001_chat_scheduled_updates.sql",
   "202611280001_formfav_history.sql",
   "202611300001_member_joined_alerts.sql",
+  "202612020001_stable_ownership.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */
