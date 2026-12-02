@@ -83,6 +83,11 @@ class Query {
     this.max = n;
     return this;
   }
+  range(from, to) {
+    this.skip = from;
+    this.max = to - from + 1;
+    return this;
+  }
   maybeSingle() {
     this.one = true;
     return this;
@@ -173,6 +178,7 @@ class Query {
       if (this.mode === "select") {
         if (this.orders.length) sql += " order by " + this.orders.join(",");
         if (this.max !== null) sql += " limit " + this.max;
+        if (this.skip) sql += " offset " + this.skip;
       } else sql += " returning *";
       let { rows } = await db.query(sql, values);
       // PostgREST returns timestamps as ISO strings rather than JS Date objects.

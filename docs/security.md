@@ -26,13 +26,17 @@ those are in the [owner checklist](#owner-checklist-things-only-account-owners-c
   `tests/security-headers.spec.ts`.
 - ✔ API headers: JSON-only CSP `default-src 'none'`, `nosniff`, `no-store`, no framing, HSTS in production.
 - ✔ Writes from other websites are refused (Origin check = CSRF protection); cookies are `SameSite=Lax`, `HttpOnly`, `Secure`.
+- ✔ The Shopify store (`STORE_ORIGINS` in `lib/site.ts`) may read `/api/public/stallions`, `/api/public/marketplace`,
+  `/api/updates` and `/api/health` (and what's under them) from the browser: GET only, no cookies. Never add it to `FRONTEND_URL`, which opens the whole API.
 - ✔ No raw HTML from data anywhere in the website (no `dangerouslySetInnerHTML`, `innerHTML`, `eval`); links in messages
   are `http(s)://` only and open with `noopener`.
 - ✔ The browser bundle holds no secrets (`VITE_*` names are checked) and never stores session tokens.
 
 **API**
 - ✔ Every route needs sign-in unless it's on the reviewed public list in `tests/security.test.cjs` (`PUBLIC_ROUTES`).
-  Today that's sign-in, public racing, stallion pages, Updates, pay links (token = permission), Paddock seats, health/status.
+  Today that's sign-in, public racing, stallion pages, Marketplace cards (nothing about the seller), Updates, pay links (token = permission), Paddock seats, health/status.
+- ✔ Photos on public stallion pages and Marketplace cards are sent without GPS position or owner's name
+  (`lib/photoMetadata.ts`). Videos and PDFs are sent as uploaded.
 - Server-side permission checks on every private route (stable membership middleware, owner checks in SQL functions).
 - ✔ Answers never include raw database/provider errors or stack traces; logs never print passwords, cookies or tokens.
 - Request bodies ≤ 32 KB (admin imports read larger bodies only after the admin check); uploads checked by their real

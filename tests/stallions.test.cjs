@@ -10,6 +10,7 @@ process.env.NODE_ENV = "test";
 const { app } = require("../dist/app");
 const auth = require("../dist/middleware/auth");
 const { supabase } = require("../dist/lib/supabase");
+const { marketplaceFiles } = require("../dist/lib/marketplaceMedia");
 
 const owner = "11111111-1111-4111-8111-111111111111",
   breeder = "22222222-2222-4222-8222-222222222222",
@@ -384,6 +385,42 @@ test("an edit without the file lists leaves his photos alone; half a list is ref
   assert.equal(r.status, 400, "a racing record that's gone is a form problem, not an outage");
   assert.match(r.data.error, /Pick it again/);
   await db.query("delete from stallion_files where id = $1", [fileId]);
+});
+
+test("photos and video stills on a public page are sent without GPS or names; PDFs are sent as they are", async () => {
+  const block = (marker, text) => Buffer.concat([Buffer.from([0xff, marker, 0, text.length + 2]), Buffer.from(text, "latin1")]);
+  const photo = Buffer.concat([
+    Buffer.from([0xff, 0xd8]), block(0xe1, "Exif\0\0MM\0*\0\0\0\x08\0\0GPS-SECRET"), block(0xdb, "table"),
+    block(0xda, "scan"), Buffer.from("pixels"), Buffer.from([0xff, 0xd9]),
+  ]);
+  const pdf = Buffer.from("%PDF-1.7 vet report");
+  const stored = { photo, poster: photo, document: pdf, broken: Buffer.from("\xff\xd8\xff\xe1broken GPS", "latin1") };
+  const realGet = marketplaceFiles.get;
+  marketplaceFiles.get = async (key) => ({ body: stored[key.split("/").pop()], contentType: "" });
+  const add = async (kind, type, name, poster = null) =>
+    (await db.query(
+      "insert into stallion_files(stallion_id,owner_id,kind,storage_key,poster_key,content_type,size_bytes) values($1,$2,$3,$4,$5,$6,100) returning id",
+      [ledger.id, owner, kind, `stallions/${owner}/${name}`, poster, type],
+    )).rows[0].id;
+  const open = async (path) => {
+    const res = await fetch(`${origin}/api/public/stallions/media/${path}`);
+    return { status: res.status, length: Number(res.headers.get("content-length")), body: Buffer.from(await res.arrayBuffer()) };
+  };
+  try {
+    const video = await add("video", "video/mp4", "video", `stallions/${owner}/poster`);
+    for (const path of [await add("photo", "image/jpeg", "photo"), `${video}/poster`]) {
+      const r = await open(path);
+      assert.equal(r.status, 200, path);
+      assert.equal(r.body.includes("SECRET"), false, path);
+      assert.ok(r.body.includes("table") && r.body.includes("pixels"), path);
+      assert.equal(r.length, r.body.length);
+    }
+    assert.ok((await open(await add("document", "application/pdf", "document"))).body.equals(pdf));
+    assert.equal((await open(await add("photo", "image/jpeg", "broken"))).status, 404, "a photo that can't be cleaned isn't sent");
+  } finally {
+    marketplaceFiles.get = realGet;
+    await db.query("delete from stallion_files where stallion_id = $1", [ledger.id]);
+  }
 });
 
 test("admins hide a stallion (the owner sees why and can't republish); owners and admins remove", async () => {

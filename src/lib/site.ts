@@ -20,6 +20,17 @@ export function frontendOrigins(): string[] {
   return configured.length ? configured : [isProduction() ? PRODUCTION_SITE : LOCAL_SITE];
 }
 
+/**
+ * The Shopify store. Its pages may read the public stallions, public marketplace, Updates and health answers from the
+ * browser: GET only, never with cookies. Keep these out of FRONTEND_URL, which opens the whole API with the visitor's sign-in.
+ */
+export const STORE_ORIGINS = ["https://stayblz.com", "https://www.stayblz.com", "https://zkk157-ga.myshopify.com"];
+const STORE_PATHS = /^\/api\/(public\/stallions|public\/marketplace|updates|health)(\/|$)/;
+
+/** True when the store is asking for one of the paths it may read. */
+export const storeMayRead = (origin: string | undefined, path: string) =>
+  !!origin && STORE_ORIGINS.includes(origin) && STORE_PATHS.test(path);
+
 /** The site that email redirects point to: AUTH_SITE_URL, else the first frontend origin. */
 export function siteOrigin(): string {
   return clean(process.env.AUTH_SITE_URL ?? "") || frontendOrigins()[0];

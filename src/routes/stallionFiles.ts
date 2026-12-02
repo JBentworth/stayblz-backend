@@ -24,6 +24,7 @@ import {
   logStorageFailure,
   marketplaceFiles,
 } from "../lib/marketplaceMedia";
+import { withoutMetadata } from "../lib/photoMetadata";
 
 /**
  * Stayblz Stallions: photos (up to 8), videos (up to 3) and PDFs (up to 5) on a stallion's page. Same file rules and
@@ -398,10 +399,16 @@ async function sendWhole(res: Response, key: string, contentType: string, cache:
     if (logStorageFailure("stallions download", e) === "not_found") return res.status(404).json({ error: "File not found." });
     return res.status(503).json({ error: "File storage is busy. Try again in a moment." });
   }
+  // Anyone can open these pages, so photos go out without GPS position or owner's name.
+  const body = contentType.startsWith("image/") ? withoutMetadata(stored.body, contentType) : stored.body;
+  if (!body) {
+    console.error(`[stallions] ${res.req?.path}: the photo couldn't be read, so it isn't shown`);
+    return res.status(404).json({ error: "File not found." });
+  }
   res.setHeader("Content-Type", contentType);
   res.setHeader("Cache-Control", cache);
-  res.setHeader("Content-Length", String(stored.body.length));
-  res.end(stored.body);
+  res.setHeader("Content-Length", String(body.length));
+  res.end(body);
 }
 
 /** GET /media/:file and /media/:file/poster (use optionalAuth before these). */
