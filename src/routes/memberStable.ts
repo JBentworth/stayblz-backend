@@ -18,6 +18,8 @@ import {
   inventoryRecord,
   trackerRecord,
   postRecord,
+  withClientMembers,
+  teamMember,
 } from "../lib/workspace";
 export const memberInventory = Router(),
   memberHorses = Router(),
@@ -32,6 +34,31 @@ const validId = (req: any, res: any, next: any) =>
   isUuid(req.params.id)
     ? next()
     : res.status(404).json({ error: "Record not found." });
+/** Stable horses as the browser sees them, with linked clients' current names (see withClientMembers). */
+const shownItems = (req: Request, rows: any[]) => withClientMembers(scope(req).stable.id, rows.map(inventoryRecord));
+const shownItem = async (req: Request, row: any) => (await shownItems(req, [row]))[0];
+const NOT_ON_TEAM = "Pick someone on this team, or type the client's name.";
+/**
+ * A client linked to a team member: they must be on this stable's team, and the horse saves their name as it is now.
+ * Returns false (and answers) when the save can't go ahead.
+ */
+async function checkClient(req: Request, res: Response, inventory: ReturnType<typeof horseInput>) {
+  if (!inventory.clientUserId) return true;
+  let member;
+  try {
+    member = await teamMember(scope(req).stable.id, inventory.clientUserId);
+  } catch {
+    unavailable(res);
+    return false;
+  }
+  if (!member) {
+    res.status(400).json({ error: NOT_ON_TEAM, code: "client_not_on_team" });
+    return false;
+  }
+  inventory.clientUserId = member.id;
+  inventory.clientName = member.displayName.slice(0, 120);
+  return true;
+}
 
 memberInventory.get(
   "/",
@@ -42,7 +69,7 @@ memberInventory.get(
       .eq("stable_id", scope(req).stable.id)
       .order("created_at");
     if (error) return unavailable(res);
-    res.json({ items: (data ?? []).map(inventoryRecord) });
+    res.json({ items: await shownItems(req, data ?? []) });
   }),
 );
 memberInventory.get(
@@ -57,7 +84,7 @@ memberInventory.get(
       .maybeSingle();
     if (error) return unavailable(res);
     if (!data) return res.status(404).json({ error: "Record not found." });
-    res.json({ item: inventoryRecord(data) });
+    res.json({ item: await shownItem(req, data) });
   }),
 );
 memberInventory.post(
@@ -72,6 +99,7 @@ memberInventory.post(
         .status(400)
         .json({ error: "Enter a horse name and valid horse details." });
     }
+    if (!(await checkClient(req, res, inventory))) return;
     const { stable, user } = scope(req);
     const { data, error } = await supabase
       .from("member_horses")
@@ -84,7 +112,7 @@ memberInventory.post(
       .select("id,inventory")
       .single();
     if (error) return unavailable(res);
-    res.status(201).json({ item: inventoryRecord(data) });
+    res.status(201).json({ item: await shownItem(req, data) });
   }),
 );
 memberInventory.patch(
@@ -100,6 +128,10 @@ memberInventory.patch(
         .status(400)
         .json({ error: "Enter a horse name and valid horse details." });
     }
+<<<<<<< HEAD
+=======
+    if (!(await checkClient(req, res, inventory))) return;
+>>>>>>> ad9131490446f6371a2daec6d72160d7e8208509
     // Editing the details keeps the horse's photo (it has its own routes below).
     const current = await supabase
       .from("member_horses")
@@ -119,7 +151,7 @@ memberInventory.patch(
       .maybeSingle();
     if (error) return unavailable(res);
     if (!data) return res.status(404).json({ error: "Record not found." });
-    res.json({ item: inventoryRecord(data) });
+    res.json({ item: await shownItem(req, data) });
   }),
 );
 /* ---------- Horse photos (boss, 2026-11-29: "we also need to be able to add pictures") ----------
@@ -186,7 +218,11 @@ memberInventory.post(
       return error ? unavailable(res) : res.status(404).json({ error: "Record not found." });
     }
     if (typeof previous === "string" && previous !== path) await communityStorage.remove([previous]).catch(() => undefined);
+<<<<<<< HEAD
     res.status(201).json({ item: inventoryRecord(data) });
+=======
+    res.status(201).json({ item: await shownItem(req, data) });
+>>>>>>> ad9131490446f6371a2daec6d72160d7e8208509
   }),
 );
 memberInventory.post(
@@ -214,7 +250,11 @@ memberInventory.post(
     if (error) return unavailable(res);
     if (!data) return res.status(404).json({ error: "Record not found." });
     if (typeof photo?.path === "string") await communityStorage.remove([photo.path]).catch(() => undefined);
+<<<<<<< HEAD
     res.json({ item: inventoryRecord(data) });
+=======
+    res.json({ item: await shownItem(req, data) });
+>>>>>>> ad9131490446f6371a2daec6d72160d7e8208509
   }),
 );
 
@@ -263,7 +303,7 @@ memberHorses.get(
       .eq("stable_id", scope(req).stable.id)
       .order("created_at");
     if (error) return unavailable(res);
-    res.json({ horses: (data ?? []).map(trackerRecord) });
+    res.json({ horses: await withClientMembers(scope(req).stable.id, (data ?? []).map(trackerRecord)) });
   }),
 );
 memberHorses.get(
@@ -278,7 +318,7 @@ memberHorses.get(
       .maybeSingle();
     if (error) return unavailable(res);
     if (!data) return res.status(404).json({ error: "Horse not found." });
-    res.json({ horse: trackerRecord(data) });
+    res.json({ horse: (await withClientMembers(scope(req).stable.id, [trackerRecord(data)]))[0] });
   }),
 );
 memberHorses.patch(
@@ -306,7 +346,7 @@ memberHorses.patch(
       .maybeSingle();
     if (error) return unavailable(res);
     if (!data) return res.status(404).json({ error: "Horse not found." });
-    res.json({ horse: trackerRecord(data) });
+    res.json({ horse: (await withClientMembers(scope(req).stable.id, [trackerRecord(data)]))[0] });
   }),
 );
 memberFeed.get(

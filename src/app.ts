@@ -41,10 +41,13 @@ import { supabase } from "./lib/supabase";
 import { createHash } from "node:crypto";
 import { apiLimit } from "./middleware/authLimits";
 import { frontendOrigins, isProduction } from "./lib/site";
+import { directCallRefused } from "./lib/clientAddress";
 
 export const app = express();
 app.disable("x-powered-by");
-app.set("trust proxy", process.env.RENDER === "true" ? 1 : false);
+// Number of reverse proxies in front of the app (nginx = 1). Never trust headers when not behind one.
+const proxyHops = Number(process.env.TRUST_PROXY ?? (process.env.RENDER === "true" ? 1 : 0));
+app.set("trust proxy", proxyHops > 0 ? proxyHops : false);
 const production = isProduction();
 app.use((_req, res, next) => {
   // The API only ever returns JSON: nothing here may be framed, cached or run as a page.
@@ -75,6 +78,11 @@ app.use(
     exposedHeaders: ["Retry-After"],
   }),
 );
+// Optional: once Vercel stamps the proxy secret, calls that skip the website can be refused (docs/security.md).
+app.use((req, res, next) => {
+  if (!directCallRefused(req)) return next();
+  res.status(403).json({ error: "Use https://stayblz-app.com to reach Stayblz.", code: "direct_call_refused" });
+});
 app.use("/api", (req, res, next) =>
   req.path === "/health" ? next() : apiLimit(req, res, next),
 );

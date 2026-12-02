@@ -11,8 +11,17 @@ export const COMMUNITY_ROLES = [
   "other",
 ] as const;
 
-/** Bump when the Terms or Privacy Notice change in a way people must accept again. */
-export const TERMS_VERSION = "2026-11-10";
+/**
+ * Bump when the Terms or Privacy Notice change in a way people must accept again (same value in the frontend's
+ * content/legal.ts). 2026-12-03: Marketplace and Stallions section (boss's disclaimer) incl. "as it is".
+ */
+export const TERMS_VERSION = "2026-12-03";
+/**
+ * Versions a sign-up may still send: the current one, plus the previous one for a while after a release, so a page
+ * opened before the release can still sign up. The account records the version the person actually saw.
+ * Drop the old one after about a week.
+ */
+export const ACCEPTED_TERMS_VERSIONS: readonly string[] = [TERMS_VERSION, "2026-11-10"];
 
 const unsafe = /[\u0000-\u0008\u000b-\u001f\u007f<>]/;
 const text = (value: unknown, min: number, max: number, multiline = false) =>

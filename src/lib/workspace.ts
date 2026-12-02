@@ -1,5 +1,6 @@
 import type { Request } from "express";
 import { isUuid, type StableRequest } from "../middleware/stable";
+import { supabase } from "./supabase";
 export const scope = (req: Request) => req as StableRequest;
 // Preserve PostgreSQL's microseconds; converting through Date would truncate
 // the cursor and skip messages sharing the same millisecond.
@@ -52,6 +53,13 @@ export function horseInput(value: Record<string, unknown>) {
   if (rawClient !== undefined && rawClient !== null && typeof rawClient !== "string") throw new Error("invalid_input");
   // A blank (or spaces-only) client name just means "not added yet".
   const clientName = ownership === "client" && typeof rawClient === "string" && rawClient.trim() ? text(rawClient, 120) : "";
+<<<<<<< HEAD
+=======
+  // The client can also be someone on the team (user, 2026-12-01). The route checks membership and sets the name.
+  const rawUser = value.clientUserId;
+  if (rawUser !== undefined && rawUser !== null && !isUuid(rawUser)) throw new Error("invalid_input");
+  const clientUserId = ownership === "client" && typeof rawUser === "string" ? rawUser.toLowerCase() : null;
+>>>>>>> ad9131490446f6371a2daec6d72160d7e8208509
   return {
     horseName: text(value.horseName, 120),
     breed: text(value.breed, 80, "Thoroughbred"),
@@ -60,6 +68,10 @@ export function horseInput(value: Record<string, unknown>) {
     status: text(value.status, 40, "Active"),
     ownership,
     clientName,
+<<<<<<< HEAD
+=======
+    clientUserId,
+>>>>>>> ad9131490446f6371a2daec6d72160d7e8208509
     stable: text(value.stable, 100, "Stable"),
     valueUsd: number(value.valueUsd, 0, 1e12, 0),
     acquiredAt: date,
@@ -108,10 +120,49 @@ function shownInventory(inventory: any) {
     ...rest,
     ownership: rest.ownership === "client" ? "client" : "stable",
     clientName: rest.ownership === "client" && typeof rest.clientName === "string" ? rest.clientName : "",
+<<<<<<< HEAD
+=======
+    clientUserId: rest.ownership === "client" && isUuid(rest.clientUserId) ? rest.clientUserId : null,
+>>>>>>> ad9131490446f6371a2daec6d72160d7e8208509
     photoVersion: typeof photo?.version === "string" ? photo.version : null,
   };
 }
 export const inventoryRecord = (row: any) => ({ id: row.id, ...shownInventory(row.inventory) });
+<<<<<<< HEAD
+=======
+
+type ClientShown = { clientUserId: string | null; clientName: string };
+/**
+ * A client linked to a team member shows that member's current name. Someone who has left the team is shown by the
+ * name saved with the horse, no longer linked. If the team can't be read, the records go out as saved: the list never
+ * fails because of this lookup.
+ */
+export async function withClientMembers<T extends ClientShown>(stableId: string, records: T[]): Promise<T[]> {
+  if (!records.some((r) => r.clientUserId)) return records;
+  const { data, error } = await supabase
+    .from("stable_memberships")
+    .select("user_id,display_name")
+    .eq("stable_id", stableId);
+  if (error || !Array.isArray(data)) return records;
+  const names = new Map(data.map((m: any) => [m.user_id as string, m.display_name as string]));
+  return records.map((r) => {
+    if (!r.clientUserId) return r;
+    const name = names.get(r.clientUserId);
+    return name === undefined ? { ...r, clientUserId: null } : { ...r, clientName: name };
+  });
+}
+/** The team member a client horse is linked to, or null when they aren't on this stable's team. */
+export async function teamMember(stableId: string, userId: string) {
+  const { data, error } = await supabase
+    .from("stable_memberships")
+    .select("user_id,display_name")
+    .eq("stable_id", stableId)
+    .eq("user_id", userId)
+    .maybeSingle();
+  if (error) throw error;
+  return data ? { id: data.user_id as string, displayName: data.display_name as string } : null;
+}
+>>>>>>> ad9131490446f6371a2daec6d72160d7e8208509
 export const trackerRecord = (row: any) => ({
   id: row.id,
   ...shownInventory(row.inventory),
