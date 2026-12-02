@@ -44,7 +44,9 @@ import { frontendOrigins, isProduction } from "./lib/site";
 
 export const app = express();
 app.disable("x-powered-by");
-app.set("trust proxy", process.env.RENDER === "true" ? 1 : false);
+// Number of reverse proxies in front of the app (nginx = 1). Never trust headers when not behind one.
+const proxyHops = Number(process.env.TRUST_PROXY ?? (process.env.RENDER === "true" ? 1 : 0));
+app.set("trust proxy", proxyHops > 0 ? proxyHops : false);
 const production = isProduction();
 app.use((_req, res, next) => {
   // The API only ever returns JSON: nothing here may be framed, cached or run as a page.
