@@ -10,7 +10,22 @@ concurrency:
   cancel-in-progress: false # never run two deploys at once
 
 jobs:
+  # The live server only gets code that passes the API tests and security guards (tests/security.test.cjs).
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Tests and security guards
+        run: npm test
+
   deploy:
+    needs: test
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:

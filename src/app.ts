@@ -41,6 +41,7 @@ import { supabase } from "./lib/supabase";
 import { createHash } from "node:crypto";
 import { apiLimit } from "./middleware/authLimits";
 import { frontendOrigins, isProduction } from "./lib/site";
+import { directCallRefused } from "./lib/clientAddress";
 
 export const app = express();
 app.disable("x-powered-by");
@@ -77,6 +78,11 @@ app.use(
     exposedHeaders: ["Retry-After"],
   }),
 );
+// Optional: once Vercel stamps the proxy secret, calls that skip the website can be refused (docs/security.md).
+app.use((req, res, next) => {
+  if (!directCallRefused(req)) return next();
+  res.status(403).json({ error: "Use https://stayblz-app.com to reach Stayblz.", code: "direct_call_refused" });
+});
 app.use("/api", (req, res, next) =>
   req.path === "/health" ? next() : apiLimit(req, res, next),
 );

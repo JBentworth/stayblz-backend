@@ -1,0 +1,16 @@
+# Weekly security and version updates for packages, monthly for GitHub Actions (docs: stayblz-backend/docs/security.md).
+# Dependabot opens pull requests; nothing merges by itself. Review each one and run the tests before merging.
+version: 2
+updates:
+  - package-ecosystem: npm
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    groups:
+      minor-and-patch:
+        update-types: [minor, patch]
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly

@@ -281,4 +281,4 @@ async function installDatabase(supabase) {
   };
 }
 
-module.exports = { installDatabase, param };
+module.exports = { installDatabase, param, MIGRATIONS };

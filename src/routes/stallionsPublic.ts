@@ -9,6 +9,7 @@ import { horseName, mareInput, pedigreeInput, searchInput, StallionInputError } 
 import { matingReport, quickMatch, type MareForMating, type StallionForMating } from "../lib/stallionMating";
 import { MARE_DEPTH, STALLION_DEPTH, nameKey, type Pedigree } from "../lib/stallionPedigree";
 import { cleanGenetics } from "../lib/stallionGenetics";
+import { visitorAddress } from "../lib/clientAddress";
 import { mediaRoutes } from "./stallionFiles";
 
 /**
@@ -25,7 +26,7 @@ const staff = (req: Request) => {
   return !!u && roleRank(u.role) >= roleRank("admin");
 };
 // Signed-in people are counted by account, guests by address (a null key would skip the limit altogether).
-const perPerson = (req: Request) => viewer(req)?.id ?? `ip:${req.ip ?? "unknown"}`;
+const perPerson = (req: Request) => viewer(req)?.id ?? `ip:${visitorAddress(req)}`;
 const readLimit = authLimit("stallions-read", 300, 60_000);
 const checkLimit = authLimit("stallions-check", 40, 5 * 60_000, perPerson);
 
@@ -268,7 +269,7 @@ router.get(
     if (error) return stallionsDown(res, error);
     if (!data) return res.status(404).json({ error: "This stallion isn't listed any more." });
     // A page visit (the page asks once per visit with ?view=1); counting never slows the page down.
-    if (req.query.view === "1" && data.status === "published" && !data.mine && firstViewInWindow(data.id, me ?? `ip:${req.ip ?? "unknown"}`))
+    if (req.query.view === "1" && data.status === "published" && !data.mine && firstViewInWindow(data.id, me ?? `ip:${visitorAddress(req)}`))
       void supabase.rpc("stallion_seen", { p_id: data.id, p_viewer: me }).then(({ error: e }) => e && console.error(`[stallions] view not counted: ${e.code}`));
     res.json({ stallion: data });
   }),

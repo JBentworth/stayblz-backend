@@ -16,6 +16,7 @@ import {
 import { IMAGE_TYPES } from "../lib/communityStorage";
 import { allow, allowed, isActive, presenceOf, presenceParam, seenAt, setTyping, touch, typers } from "../lib/presence";
 import { bumpChat, bumpPeople, chatVersion, liveParams, membersOf, messageArrived, rememberMembers, waitForChat } from "../lib/chatLive";
+import { hasCardNumber, CARD_IN_TEXT } from "../lib/sensitiveText";
 import { notifyChat } from "../lib/chatAlerts";
 
 /**
@@ -243,6 +244,7 @@ export function chatRoutes(kind: ChatKind) {
         (replyTo !== null && !isUuid(replyTo))
       )
         return res.status(400).json({ error: "Use 1–4,000 characters and try again." });
+      if (hasCardNumber(body)) return res.status(422).json(CARD_IN_TEXT);
       setTyping(kind, req.params.id, user(req).id, "", false);
       const { data, error } = await supabase.rpc("chat_send", {
         ...chatScope(req, kind),
@@ -438,6 +440,7 @@ export function chatRoutes(kind: ChatKind) {
       const body = req.body?.body;
       if (typeof body !== "string" || !body.trim() || body.trim().length > 4000)
         return res.status(400).json({ error: "Use 1–4,000 characters and try again." });
+      if (hasCardNumber(body)) return res.status(422).json(CARD_IN_TEXT);
       const { data, error } = await supabase.rpc("chat_edit", {
         ...chatScope(req, kind),
         p_conversation: req.params.id,

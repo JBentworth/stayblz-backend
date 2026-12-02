@@ -1,6 +1,7 @@
 import { Router, type Request, type Response } from "express";
 import { asyncRoute } from "../middleware/asyncRoute";
-import { authLimit } from "../middleware/authLimits";
+import { authLimit, failureGuard } from "../middleware/authLimits";
+import { visitorAddress } from "../lib/clientAddress";
 import {
   MOCK_PASSWORD,
   MOCK_USERNAME,
@@ -26,7 +27,7 @@ import {
   tokenAal,
 } from "../lib/identity";
 import { accountStore, AccountError } from "../lib/accounts";
-import { profileInput, signupDetails, TERMS_VERSION } from "../lib/profileInput";
+import { profileInput, signupDetails, ACCEPTED_TERMS_VERSIONS } from "../lib/profileInput";
 import { startSession } from "../lib/session";
 import { memberJoined } from "../lib/memberAlerts";
 import accountSecurity from "./accountSecurity";
@@ -60,6 +61,14 @@ const genericMail = {
   message:
     "If the address can receive this request, an email will arrive shortly.",
 };
+
+/**
+ * Wrong passwords are counted per account as well as per visitor, so spreading guesses over many addresses
+ * doesn't help (docs/security.md). One device: 10 wrong passwords per 15 min; every device together: 50 per hour.
+ * A correct password clears the count for that device. Tests can tune both with LOGIN_FAILURES_*.
+ */
+const loginFailuresHere = failureGuard("login-account-device", () => Number(process.env.LOGIN_FAILURES_PER_DEVICE ?? 10), 15 * 60_000);
+const loginFailuresAll = failureGuard("login-account", () => Number(process.env.LOGIN_FAILURES_PER_ACCOUNT ?? 50), 60 * 60_000);
 
 router.use((req, res, next) => {
   if (req.method !== "GET" && !req.is("application/json")) {
@@ -100,6 +109,9 @@ router.post(
         res.status(401).json({ error: "Incorrect email or password." });
         return;
       }
+      const account = email.toLowerCase();
+      const here = `${account}|${visitorAddress(req)}`;
+      if (loginFailuresHere.refuse(res, here) || loginFailuresAll.refuse(res, account)) return;
       const { data, error } = await identity
         .client()
         .auth.signInWithPassword({ email, password });
@@ -137,11 +149,16 @@ router.post(
           });
           return;
         }
+        if (error) {
+          loginFailuresHere.fail(here);
+          loginFailuresAll.fail(account);
+        }
         res
           .status(401)
           .json({ error: "Incorrect credentials or email not verified." });
         return;
       }
+      loginFailuresHere.clear(here);
       const user = await startSession(res, data.user, data.session, remember);
       if (!user) return;
       await accountStore.record("auth.signed_in", user.id, user.id, {
@@ -178,7 +195,7 @@ router.post(
     if (
       body.acceptTerms !== true ||
       body.ageConfirmed !== true ||
-      body.termsVersion !== TERMS_VERSION
+      !ACCEPTED_TERMS_VERSIONS.includes(body.termsVersion)
     ) {
       res.status(400).json({
         code: "terms_required",
@@ -225,7 +242,7 @@ router.post(
         options: {
           data: {
             ...details,
-            terms_version: TERMS_VERSION,
+            terms_version: body.termsVersion,
             terms_accepted_at: new Date().toISOString(),
             age_confirmed: true,
             marketing_opt_in: body.marketingOptIn === true,

@@ -19,6 +19,7 @@ import { sireLine } from "../lib/stallionPedigree";
 import { WriterError, draftDescription, writerAvailable, type WriterFacts } from "../lib/stallionWriter";
 import { chatError } from "./chat";
 import { claimAndAttach, fileIds, removeStoredKeys, storedKeys, uploadRoutes } from "./stallionFiles";
+import { hasCardNumber, CARD_IN_TEXT } from "../lib/sensitiveText";
 import { loadProfile, stallionsDown } from "./stallionsPublic";
 
 /**
@@ -293,6 +294,7 @@ router.post(
     } catch (e) {
       return badInput(res, e);
     }
+    if (hasCardNumber(`${input.message} ${input.season ?? ""}`)) return res.status(422).json(CARD_IN_TEXT);
     const { data: s, error } = await loadProfile(req.params.id, me(req).id, false);
     if (error) return stallionsDown(res, error);
     if (!s || s.status !== "published") return res.status(404).json({ error: "This stallion isn't listed any more.", code: "stallion_not_found" });
