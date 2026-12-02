@@ -47,6 +47,10 @@ export const TV_CHANNELS: readonly TvChannel[] = [
   { id: "UCRM026djgG4bvetWOWsR1Og", handle: "@MonmouthPark", name: "Monmouth Park", track: "Monmouth Park", breed: "Thoroughbred", streamsCards: false },
   { id: "UCTgvWN_n-Qk0v5Qtebvq7Mw", handle: null, name: "Delaware Park", track: "Delaware Park", breed: "Thoroughbred", streamsCards: false },
   { id: "UCXV1TTnYiXpUeAQi68YnQ9g", handle: "@CenturyMile", name: "Century Mile", track: "Century Mile", breed: "Thoroughbred", streamsCards: false },
+  // Horse sales (boss, 2026-11-29: "add the Keeneland sales … and Fasig-Tipton"). Keeneland's channel above already
+  // carries its sale livestreams. Fasig-Tipton posts every notable sale (checked 2026-11-30: active, sale clips from
+  // the November Sale 2026-11-12); its live sale broadcasts are on its own website.
+  { id: "UC3bM6RsgOCI6IKlkzOglUPA", handle: "@FasigTiptonCo", name: "Fasig-Tipton", track: "Horse sales · Saratoga · Kentucky", breed: "Thoroughbred", streamsCards: false },
 ];
 
 const BY_ID = new Map(TV_CHANNELS.map((c) => [c.id, c]));

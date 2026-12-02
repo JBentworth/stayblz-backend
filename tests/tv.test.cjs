@@ -228,6 +228,8 @@ test("channels: the built-in tracks plus TV_YOUTUBE_CHANNELS, no cap, no duplica
   assert.ok(ids.length > 5);
   assert.equal(new Set(ids).size, ids.length, "no channel listed twice");
   for (const c of TV_CHANNELS) assert.match(c.id, /^UC[A-Za-z0-9_-]{22}$/, c.name);
+  // Horse sales (boss, 2026-11-29): Keeneland (its sale livestreams) and Fasig-Tipton.
+  for (const handle of ["@keenelandofficial", "@FasigTiptonCo"]) assert.ok(TV_CHANNELS.some((c) => c.handle === handle), handle);
   const extra = "UCaaaaaaaaaaaaaaaaaaaaaa";
   assert.deepEqual(youtubeChannels({}), ids);
   assert.deepEqual(youtubeChannels({ TV_YOUTUBE_CHANNELS: `${CH},${extra}, nope` }), [...ids, extra], "Los Alamitos is already built in");
