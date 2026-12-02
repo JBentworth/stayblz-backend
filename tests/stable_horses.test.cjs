@@ -178,3 +178,51 @@ test("stable horse photos: managers upload, members see, others can't, edits kee
   assert.equal(objects.size, 0);
   assert.equal((await call(`/api/inventory-photos/${horse.id}/${v2}`, { as: member })).status, 404);
 });
+<<<<<<< HEAD
+=======
+
+// User, 2026-12-01: the client can be just a name, or someone on the team (a Stayblz account that's a member).
+test("a client horse can be linked to a team member: the server checks the team and keeps their current name", async () => {
+  const linked = await call("/api/inventory", {
+    as: owner,
+    stable,
+    json: { horseName: "Milo's Mare", ownership: "client", clientUserId: member.toUpperCase(), clientName: "Someone Else" },
+  });
+  assert.equal(linked.status, 201, JSON.stringify(linked.data));
+  assert.equal(linked.data.item.clientUserId, member, "saved as the member's own id");
+  assert.equal(linked.data.item.clientName, "Milo Test", "the name comes from the team, not the browser");
+  const id = linked.data.item.id;
+
+  // Only people on this team, and only real ids.
+  const outside = await call("/api/inventory", { as: owner, stable, json: { horseName: "Otto's", ownership: "client", clientUserId: outsider } });
+  assert.equal(outside.status, 400);
+  assert.equal(outside.data.code, "client_not_on_team");
+  assert.equal((await call("/api/inventory", { as: owner, stable, json: { horseName: "Bad", ownership: "client", clientUserId: "milo" } })).status, 400);
+  assert.equal((await call("/api/inventory", { as: owner, stable, json: { horseName: "Bad", ownership: "client", clientUserId: 7 } })).status, 400);
+  // Plain members still can't save.
+  assert.equal((await call(`/api/inventory/${id}`, { as: member, stable, method: "PATCH", json: { horseName: "Mine", ownership: "client", clientUserId: member } })).status, 403);
+
+  // Everyone on the team sees the link, in the list, one horse and the tracker.
+  const seen = (await call("/api/inventory", { as: member, stable })).data.items.find((i) => i.id === id);
+  assert.deepEqual([seen.clientUserId, seen.clientName], [member, "Milo Test"]);
+  assert.equal((await call(`/api/inventory/${id}`, { as: member, stable })).data.item.clientUserId, member);
+  assert.equal((await call(`/api/horses/${id}`, { as: member, stable })).data.horse.clientUserId, member);
+
+  // A name change on the team shows on the horse.
+  await db.query("update stable_memberships set display_name='Milo Renamed' where stable_id=$1 and user_id=$2", [stable, member]);
+  assert.equal((await call(`/api/inventory/${id}`, { as: owner, stable })).data.item.clientName, "Milo Renamed");
+
+  // Typing a name instead drops the link; so does making it the stable's own horse.
+  const typed = await call(`/api/inventory/${id}`, { as: owner, stable, method: "PATCH", json: { horseName: "Milo's Mare", ownership: "client", clientUserId: null, clientName: "Dana Smith" } });
+  assert.deepEqual([typed.data.item.clientUserId, typed.data.item.clientName], [null, "Dana Smith"]);
+  await call(`/api/inventory/${id}`, { as: owner, stable, method: "PATCH", json: { horseName: "Milo's Mare", ownership: "client", clientUserId: member } });
+  const own = await call(`/api/inventory/${id}`, { as: owner, stable, method: "PATCH", json: { horseName: "Milo's Mare", ownership: "stable", clientUserId: member } });
+  assert.deepEqual([own.data.item.ownership, own.data.item.clientUserId, own.data.item.clientName], ["stable", null, ""]);
+
+  // Someone who leaves the team: the horse keeps the name saved with it, no longer linked.
+  await call(`/api/inventory/${id}`, { as: owner, stable, method: "PATCH", json: { horseName: "Milo's Mare", ownership: "client", clientUserId: member } });
+  await db.query("delete from stable_memberships where stable_id=$1 and user_id=$2", [stable, member]);
+  const left = (await call("/api/inventory", { as: owner, stable })).data.items.find((i) => i.id === id);
+  assert.deepEqual([left.ownership, left.clientUserId, left.clientName], ["client", null, "Milo Renamed"]);
+});
+>>>>>>> ad9131490446f6371a2daec6d72160d7e8208509

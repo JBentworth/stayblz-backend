@@ -1979,6 +1979,11 @@ router.get(
         .from("owner_horses")
         .select("id,owner_id,name,breed,status,visibility,cover_image_id")
         .ilike("name", `%${q}%`)
+<<<<<<< HEAD
+=======
+        // Other people's private horses never show, so they mustn't take up the 40 rows ahead of public ones.
+        .or(`visibility.neq.private,owner_id.eq.${viewer}`)
+>>>>>>> ad9131490446f6371a2daec6d72160d7e8208509
         .order("name")
         .limit(40),
     ]);

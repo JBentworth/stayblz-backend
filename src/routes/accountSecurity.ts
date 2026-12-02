@@ -136,11 +136,18 @@ router.post(
   }),
 );
 
+/**
+ * 6-digit codes are also limited per account (not only per visitor address), so a stolen password can't be
+ * paired with code guesses spread over many addresses: 10 checks per 15 minutes per account.
+ */
+const mfaGuessesPerAccount = authLimit("mfa-verify-account", 10, 15 * 60_000, (req) => (req as AuthenticatedRequest).user?.id ?? null);
+
 /** Checks a 6-digit code: finishes set-up, or completes sign-in when 2-step login is on. */
 router.post(
   "/mfa/verify",
   authLimit("mfa-verify", 10, 10 * 60_000),
   requireSession,
+  mfaGuessesPerAccount,
   asyncRoute(async (req, res) => {
     const request = req as AuthenticatedRequest;
     const provider = request.providerUser;
@@ -192,6 +199,7 @@ router.post(
   "/mfa/disable",
   authLimit("mfa-verify", 10, 10 * 60_000),
   requireAuth,
+  mfaGuessesPerAccount,
   asyncRoute(async (req, res) => {
     const request = req as AuthenticatedRequest;
     const provider = request.providerUser;

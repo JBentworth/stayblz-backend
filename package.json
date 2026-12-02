@@ -6,7 +6,11 @@
     "node": ">=22.12.0"
   },
   "scripts": {
+<<<<<<< HEAD
     "test": "npm run build && node --test tests/*.test.cjs",
+=======
+    "test": "npm run build && node --require ./tests/support/env.cjs --test tests/*.test.cjs",
+>>>>>>> ad9131490446f6371a2daec6d72160d7e8208509
     "racing:check": "npm run build && node scripts/racing-feed-check.cjs",
     "racing:pull": "npm run build && node scripts/racing-pull.cjs",
     "dev": "tsx watch src/index.ts",

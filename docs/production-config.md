@@ -18,6 +18,9 @@ browser only through the same-origin proxy `https://stayblz-app.com/api/*` (`ver
 | `SUPABASE_PUBLISHABLE_KEY` | publishable key | optional | Used for user-facing auth calls instead of the secret key. |
 | `REQUIRE_STAFF_MFA` | `true` once staff have 2-step login | `false` | |
 | `API_RATE_LIMIT_PER_MINUTE` | unset (1200) | unset | |
+| `TRUST_PROXY` | `1` on EC2 (nginx in front) | unset | Number of proxies whose `X-Forwarded-For` is trusted. Unset = Render behaviour (1 on Render, else none). |
+| `STAYBLZ_PROXY_SECRET` | 64 hex characters, **same value in Vercel** | unset | Vercel stamps it on `/api` requests so the API can trust the visitor address. Steps: `docs/security.md`. |
+| `STAYBLZ_PROXY_REQUIRED` | `true` only after the secret works for a day | unset | Refuses calls that skip the website (health/status still answer). |
 | `ENABLE_PUBLIC_DEMO`, `DEMO_ADMIN_PASSWORD` | **unset** | unset | Ignored on Render anyway. |
 | `DATABASE_URL` | **unset** | release tooling only | Not read by the API. |
 | `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_ENDPOINT`, `R2_BUCKET_PRIVATE`, `R2_BUCKET_PUBLIC` | Suprah's values (not yet on Render) | copied from `suprah-backend/.env` | Cloudflare R2, shared with Suprah; Stayblz only uses keys under `stayblz/`. Unset = R2 off. See `r2-storage.md`. |

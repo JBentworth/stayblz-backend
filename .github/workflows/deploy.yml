@@ -1,0 +1,62 @@
+name: Deploy to EC2
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:        # adds a manual "Run workflow" button
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false # never run two deploys at once
+
+jobs:
+  # The live server only gets code that passes the API tests and security guards (tests/security.test.cjs).
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Tests and security guards
+        run: npm test
+
+  deploy:
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Check secrets are visible
+        run: |
+          [ -n "${{ secrets.EC2_HOST }}" ]    && echo "EC2_HOST: set"    || echo "EC2_HOST: EMPTY"
+          [ -n "${{ secrets.EC2_USER }}" ]    && echo "EC2_USER: set"    || echo "EC2_USER: EMPTY"
+          [ -n "${{ secrets.EC2_SSH_KEY }}" ] && echo "EC2_SSH_KEY: set" || echo "EC2_SSH_KEY: EMPTY"
+
+
+      - name: Deploy over SSH
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ${{ secrets.EC2_USER }}
+          key: ${{ secrets.EC2_SSH_KEY }}
+          command_timeout: 10m
+          script: |
+            set -e
+            # Uncomment if you installed Node with nvm:
+            # source ~/.nvm/nvm.sh
+            cd ~/stayblz-backend
+            git fetch origin main
+            git reset --hard origin/main
+            npm ci
+            npm run build
+            RENDER_GIT_COMMIT=${{ github.sha }} pm2 reload ecosystem.config.cjs --update-env
+            pm2 save
+            # The API needs a few seconds after a reload; wait up to a minute for it to answer.
+            for i in $(seq 1 20); do
+              if curl -fsS localhost:4000/api/health; then exit 0; fi
+              sleep 3
+            done
+            echo "The API did not answer /api/health within a minute after the reload"; exit 1
