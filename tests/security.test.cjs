@@ -1,0 +1,445 @@
+// Stayblz security guards (docs/security.md). These fail when a change opens something up by accident:
+// a route that answers without sign-in, a migration that lets the browser reach the database, a secret or
+// a raw error detail in the code, or a customer protection that stopped working. When one fails, fix the
+// change, or (for a deliberately public route) add it to PUBLIC_ROUTES below with a reason.
+const { test, before, after } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { execFileSync } = require('node:child_process');
+
+process.env.SUPABASE_URL = 'http://127.0.0.1:1';
+process.env.SUPABASE_SECRET_KEY = 'test-only-placeholder';
+process.env.NODE_ENV = 'test';
+process.env.ENABLE_PUBLIC_DEMO = 'true';
+const { app } = require('../dist/app');
+const auth = require('../dist/middleware/auth');
+const { identity } = require('../dist/lib/identity');
+const { visitorAddress, viaOurProxy, directCallRefused } = require('../dist/lib/clientAddress');
+const { hasCardNumber } = require('../dist/lib/sensitiveText');
+const { MIGRATIONS } = require('./support/pgrest.cjs');
+
+let server;
+let origin;
+before(async () => {
+  server = app.listen(0, '127.0.0.1');
+  await new Promise((resolve) => server.once('listening', resolve));
+  origin = 'http://127.0.0.1:' + server.address().port;
+});
+after(() => new Promise((resolve) => server.close(resolve)));
+const post = (body, headers = {}) => ({
+  method: 'POST',
+  headers: { 'Content-Type': 'application/json', ...headers },
+  body: JSON.stringify(body),
+});
+
+/* ------------------------------------------------------------------ routes */
+
+/**
+ * Every route that answers without a sign-in cookie. Anything not listed here must answer 401 when signed out.
+ * Adding a line is a security decision: say why it's public, and make sure the handler shows only public data.
+ */
+const PUBLIC_ROUTES = [
+  'GET /api/health', // uptime check (Render + the website's offline notice)
+  'GET /api/db-health', // database reachable yes/no, no details
+  'GET /api/status', // public /status page
+  'POST /api/auth/login',
+  'POST /api/auth/signup',
+  'POST /api/auth/resend',
+  'POST /api/auth/forgot-password',
+  'POST /api/auth/confirm', // email link check (one-time token from the email)
+  'POST /api/auth/not-me', // "this wasn't me" link from the sign-up email (one-time token)
+  'POST /api/auth/logout',
+  // Stallions directory: shareable public pages (published stallions only; optionalAuth adds "mine").
+  'GET /api/public/stallions/',
+  'GET /api/public/stallions/compare',
+  'GET /api/public/stallions/lookup',
+  'POST /api/public/stallions/pedigree-fill',
+  'POST /api/public/stallions/matches',
+  'GET /api/public/stallions/media/:file',
+  'GET /api/public/stallions/media/:file/poster',
+  'GET /api/public/stallions/:id',
+  'POST /api/public/stallions/:id/mating',
+  // Published racing data (no login, like any racing site).
+  'GET /api/public/racing-overview',
+  'GET /api/public/racing/calendar',
+  'GET /api/public/racing/days',
+  'GET /api/public/racing/days/:id',
+  'GET /api/public/racing/races/:id',
+  'GET /api/public/racing/horses/:id',
+  'GET /api/public/racing/people/:id',
+  'GET /api/public/racing/search',
+  'GET /api/public/racing/leaders',
+  'GET /api/public/racing/stakes',
+  'GET /api/public/racing/workouts',
+  // Updates feed (members-only posts need a session inside the handler).
+  'GET /api/updates/',
+  'GET /api/updates/reactions',
+  'GET /api/updates/:slug',
+  // Pay links: the long random token in the link is the permission (card-testing limits inside).
+  'GET /api/pay/:token',
+  'POST /api/pay/:token/pay',
+  // Paddock calls: a seat key (X-Paddock-Seat) or a return pass is the permission, not a cookie.
+  'POST /api/paddock/live/sync',
+  'POST /api/paddock/live/send',
+  'POST /api/paddock/live/chat',
+  'POST /api/paddock/live/react',
+  'POST /api/paddock/live/host',
+  'POST /api/paddock/live/leave',
+  'GET /api/paddock/live/guest/:code',
+  'POST /api/paddock/live/guest/:code/knock',
+  'POST /api/paddock/live/knock/:id',
+  'POST /api/paddock/live/knock/:id/cancel',
+  'POST /api/paddock/live/knock/:id/join',
+  'POST /api/paddock/live/rejoin',
+];
+
+/** Lists every route in the app as "METHOD /path" (Express 4 router stack). */
+function listRoutes() {
+  const BS = String.fromCharCode(92);
+  const mountOf = (layer) => {
+    if (!layer.regexp || layer.regexp.fast_slash) return '';
+    let s = layer.regexp.source;
+    s = s.split(BS + '/?(?=' + BS + '/|$)').join('');
+    s = s.split('(?:([^' + BS + '/]+?))').join(':param');
+    s = s.split(BS + '/').join('/');
+    return s.replace(/^\^/, '');
+  };
+  const out = [];
+  const walk = (stack, prefix) => {
+    for (const layer of stack) {
+      if (layer.route) {
+        for (const method of Object.keys(layer.route.methods)) out.push(`${method.toUpperCase()} ${prefix}${layer.route.path}`);
+      } else if (layer.handle && layer.handle.stack) walk(layer.handle.stack, prefix + mountOf(layer));
+    }
+  };
+  walk(app._router.stack, '');
+  return [...new Set(out)];
+}
+
+test('route list can be read (guards below depend on it)', () => {
+  const routes = listRoutes();
+  assert.ok(routes.length > 300, `only ${routes.length} routes found — the route walker broke`);
+  for (const route of routes) assert.doesNotMatch(route, /\\|\(\?/, `route path not decoded: ${route}`);
+});
+
+test('every public route on the allow-list still exists (keeps the list honest)', () => {
+  const routes = new Set(listRoutes());
+  for (const route of PUBLIC_ROUTES) assert.ok(routes.has(route), `listed as public but no longer exists: ${route}`);
+});
+
+test('every route not on the public list refuses signed-out visitors', async () => {
+  const publicSet = new Set(PUBLIC_ROUTES);
+  const open = [];
+  for (const route of listRoutes()) {
+    if (publicSet.has(route)) continue;
+    const [method, pattern] = route.split(' ');
+    const url = pattern.replace(/:[A-Za-z_]+(\([^)]*\))?\??/g, '00000000-0000-4000-8000-000000000000').replace(/\*/g, 'x');
+    const res = await fetch(origin + url, {
+      method,
+      headers: method === 'GET' ? {} : { 'Content-Type': 'application/json' },
+      body: method === 'GET' ? undefined : '{}',
+    });
+    if (res.status !== 401) open.push(`${route} → ${res.status}`);
+    await res.arrayBuffer();
+  }
+  assert.deepEqual(open, [], 'these routes answer without sign-in (add requireAuth, or list them in PUBLIC_ROUTES with a reason)');
+});
+
+test('writes from another website are refused (CSRF origin check)', async () => {
+  const res = await fetch(origin + '/api/auth/login', post({ username: 'a@b.test', password: 'x' }, { Origin: 'https://evil.example' }));
+  assert.equal(res.status, 403);
+});
+
+test('unknown routes and server errors never show internals', async () => {
+  const res = await fetch(origin + '/api/does-not-exist');
+  assert.equal(res.status, 404);
+  const text = await res.text();
+  assert.doesNotMatch(text, /at \w+ \(|node_modules|stack|supabase|postgres/i);
+});
+
+/* ---------------------------------------------------------------- database */
+
+test('every migration file is loaded by the test database (so the checks below cover it)', () => {
+  const files = fs.readdirSync(path.join(__dirname, '..', 'migrations')).filter((f) => f.endsWith('.sql'));
+  const missing = files.filter((f) => !MIGRATIONS.includes(f));
+  assert.deepEqual(missing, [], 'add new migrations to MIGRATIONS in tests/support/pgrest.cjs');
+});
+
+test('the browser can reach no table, view, function or sequence, even with Supabase default grants', async () => {
+  const { PGlite } = require('@electric-sql/pglite');
+  const db = new PGlite();
+  try {
+    // Same starting point as a Supabase project: new objects in public are granted to anon/authenticated
+    // unless the migration takes that back. Every migration must leave them with nothing.
+    await db.exec(
+      "create schema auth;create table auth.users(id uuid primary key,email text,raw_user_meta_data jsonb not null default '{}',raw_app_meta_data jsonb not null default '{}');" +
+        'create role anon;create role authenticated;create role service_role bypassrls;' +
+        'create schema storage;create table storage.buckets(id text primary key,name text,public boolean,file_size_limit bigint,allowed_mime_types text[]);' +
+        'grant usage on schema public to anon, authenticated, service_role;' +
+        'alter default privileges in schema public grant all on tables to anon, authenticated, service_role;' +
+        'alter default privileges in schema public grant all on functions to anon, authenticated, service_role;' +
+        'alter default privileges in schema public grant all on sequences to anon, authenticated, service_role;',
+    );
+    for (const file of MIGRATIONS) await db.exec(fs.readFileSync(path.join(__dirname, '..', 'migrations', file), 'utf8'));
+    const rows = async (sql) => (await db.query(sql)).rows;
+
+    const noRls = await rows(
+      "select c.relname from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='public' and c.relkind in ('r','p') and not c.relrowsecurity",
+    );
+    assert.deepEqual(noRls, [], 'every table needs: alter table … enable row level security');
+
+    const tableGrants = await rows(
+      "select table_name, grantee, privilege_type from information_schema.role_table_grants where table_schema='public' and grantee in ('anon','authenticated','PUBLIC')",
+    );
+    assert.deepEqual(tableGrants, [], 'revoke all on the table/view from anon, authenticated');
+
+    const functions = await rows(
+      "select p.proname from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='public' and (has_function_privilege('anon', p.oid, 'execute') or has_function_privilege('authenticated', p.oid, 'execute'))",
+    );
+    assert.deepEqual(functions, [], 'revoke execute on the function from public, anon, authenticated; grant it to service_role only');
+
+    const sequences = await rows(
+      "select c.relname from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='public' and c.relkind='S' and (has_sequence_privilege('anon', c.oid, 'usage') or has_sequence_privilege('authenticated', c.oid, 'usage'))",
+    );
+    assert.deepEqual(sequences, [], 'revoke usage on the sequence from anon, authenticated');
+
+    const definerWithoutPath = await rows(
+      "select p.proname from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='public' and p.prosecdef and not exists (select 1 from unnest(coalesce(p.proconfig,'{}')) c where c like 'search_path=%')",
+    );
+    assert.deepEqual(definerWithoutPath, [], "security definer functions need: set search_path = ''");
+  } finally {
+    await db.close();
+  }
+});
+
+/* ------------------------------------------------------------- code scans */
+
+const root = path.join(__dirname, '..');
+function tracked() {
+  try {
+    return execFileSync('git', ['ls-files'], { cwd: root, encoding: 'utf8' }).split('\n').filter(Boolean);
+  } catch {
+    return null; // not a git checkout (e.g. a copied folder): the scan below is skipped
+  }
+}
+const SECRET_PATTERNS = [
+  /sk_live_[A-Za-z0-9]{10,}/,
+  /rk_live_[A-Za-z0-9]{10,}/,
+  /sb_secret_[A-Za-z0-9_-]{10,}/,
+  /eyJhbGciOi[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{10,}/, // a real JWT (Supabase service key, sessions)
+  /AKIA[0-9A-Z]{16}/,
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
+  /postgres(?:ql)?:\/\/[^\s"'`:@/]+:[^\s"'`@]{6,}@/, // database URL with a password
+  /gh[pousr]_[A-Za-z0-9]{30,}/,
+  /xox[abpr]-[A-Za-z0-9-]{10,}/,
+  /AIza[0-9A-Za-z_-]{35}/,
+  /sk-ant-[A-Za-z0-9_-]{20,}/,
+];
+
+test('no secrets or private keys are committed (both GitHub repos are public)', (t) => {
+  const files = tracked();
+  if (!files) return t.skip('not a git checkout');
+  const envFiles = files.filter((f) => /(^|\/)\.env(\.|$)/.test(f) && !f.endsWith('.env.example'));
+  assert.deepEqual(envFiles, [], '.env files must never be committed');
+  const found = [];
+  for (const file of files) {
+    if (/\.(png|jpe?g|gif|webp|ico|mp4|mov|webm|pdf|woff2?|bundle|lock)$/i.test(file) || file === 'package-lock.json') continue;
+    let text;
+    try {
+      text = fs.readFileSync(path.join(root, file), 'utf8');
+    } catch {
+      continue;
+    }
+    for (const pattern of SECRET_PATTERNS) if (pattern.test(text)) found.push(`${file} matches ${pattern}`);
+  }
+  assert.deepEqual(found, [], 'move the secret to .env / Render settings and rotate it — it is already public');
+});
+
+function sourceFiles(dir) {
+  const out = [];
+  for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) out.push(...sourceFiles(full));
+    else if (entry.name.endsWith('.ts')) out.push(full);
+  }
+  return out;
+}
+
+test('API answers never carry raw database/provider errors or stack traces', () => {
+  const bad = [];
+  for (const file of sourceFiles(path.join(root, 'src'))) {
+    const lines = fs.readFileSync(file, 'utf8').split('\n');
+    lines.forEach((line, i) => {
+      // Typed input errors written by us (`x instanceof InputError ? x.message`) are fine; provider errors are not.
+      const leaks = /\.json\([^)]*\b(error|err|dbError|cause)\.(message|stack|details|hint)\b/.test(line) || /\.json\([^)]*\.stack\b/.test(line);
+      // So is a parameter typed as one of our own errors (`(res: Response, error: LinkError) =>`, same or previous line).
+      const typed = /\(\w+: Response, \w+: [A-Z]\w*Error\)/;
+      const ours = /instanceof/.test(line) || typed.test(line) || typed.test(lines[i - 1] ?? '');
+      if (leaks && !ours) bad.push(`${path.relative(root, file)}:${i + 1}`);
+    });
+  }
+  assert.deepEqual(bad, [], 'send a plain message instead; log the detail with console.error if needed');
+});
+
+test('logs never print passwords, cookies, tokens or whole request bodies', () => {
+  const bad = [];
+  for (const file of sourceFiles(path.join(root, 'src'))) {
+    fs.readFileSync(file, 'utf8')
+      .split('\n')
+      .forEach((line, i) => {
+        if (/console\.(log|info|warn|error)\([^)]*(req\.body|req\.headers|req\.cookies|password|access_token|refresh_token|authorization|SECRET|_KEY\b)/i.test(line))
+          bad.push(`${path.relative(root, file)}:${i + 1}`);
+      });
+  }
+  assert.deepEqual(bad, [], 'log what happened, not the private values');
+});
+
+/* ------------------------------------------------- visitor address / proxy */
+
+const fakeReq = (headers, ip = '10.0.0.1', reqPath = '/api/x') => ({
+  ip,
+  path: reqPath,
+  get: (name) => headers[name.toLowerCase()],
+});
+const SECRET = 'a'.repeat(40);
+
+test('visitor address: forwarded headers count only with the proxy secret', () => {
+  delete process.env.STAYBLZ_PROXY_SECRET;
+  const spoofed = fakeReq({ 'x-real-ip': '203.0.113.9', 'x-forwarded-for': '203.0.113.9', 'x-stayblz-proxy': SECRET });
+  assert.equal(visitorAddress(spoofed), '10.0.0.1', 'no secret configured → never trust forwarded headers');
+  process.env.STAYBLZ_PROXY_SECRET = SECRET;
+  try {
+    assert.equal(viaOurProxy(spoofed), true);
+    assert.equal(visitorAddress(spoofed), '203.0.113.9');
+    const wrong = fakeReq({ 'x-real-ip': '203.0.113.9', 'x-stayblz-proxy': 'b'.repeat(40) });
+    assert.equal(visitorAddress(wrong), '10.0.0.1');
+    // Behind nginx: X-Real-IP is Vercel's address, the visitor is X-Forwarded-For's first entry.
+    const nginx = fakeReq({ 'x-real-ip': '76.76.21.1', 'x-forwarded-for': '198.51.100.7, 76.76.21.1', 'x-stayblz-proxy': SECRET });
+    assert.equal(visitorAddress(nginx), '198.51.100.7');
+    const onlyReal = fakeReq({ 'x-real-ip': '198.51.100.8', 'x-forwarded-for': 'junk', 'x-stayblz-proxy': SECRET });
+    assert.equal(visitorAddress(onlyReal), '198.51.100.8');
+    process.env.STAYBLZ_PROXY_SECRET = 'short';
+    assert.equal(viaOurProxy(spoofed), false, 'a weak secret is ignored');
+  } finally {
+    delete process.env.STAYBLZ_PROXY_SECRET;
+  }
+});
+
+test('direct calls are refused only when switched on, and health/status still answer', async () => {
+  assert.equal(directCallRefused(fakeReq({})), false, 'off by default');
+  process.env.STAYBLZ_PROXY_SECRET = SECRET;
+  process.env.STAYBLZ_PROXY_REQUIRED = 'true';
+  try {
+    assert.equal((await fetch(origin + '/api/updates/')).status, 403);
+    assert.equal((await fetch(origin + '/api/health')).status, 200);
+    const viaVercel = await fetch(origin + '/api/does-not-exist', { headers: { 'X-Stayblz-Proxy': SECRET } });
+    assert.equal(viaVercel.status, 404);
+  } finally {
+    delete process.env.STAYBLZ_PROXY_SECRET;
+    delete process.env.STAYBLZ_PROXY_REQUIRED;
+  }
+});
+
+/* ------------------------------------------------------------ sign-in guards */
+
+test('wrong passwords are limited per account, whatever address they come from', async () => {
+  const original = identity.client;
+  let calls = 0;
+  identity.client = () => ({
+    auth: {
+      signInWithPassword: async () => {
+        calls++;
+        return { data: { user: null, session: null }, error: { status: 400, code: 'invalid_credentials', message: 'Invalid login credentials' } };
+      },
+    },
+  });
+  process.env.LOGIN_FAILURES_PER_DEVICE = '3';
+  process.env.LOGIN_FAILURES_PER_ACCOUNT = '5';
+  try {
+    const attempt = (email) => fetch(origin + '/api/auth/login', post({ username: email, password: 'WrongPassword123' }));
+    const statuses = [];
+    for (let i = 0; i < 4; i++) statuses.push((await attempt('target@example.test')).status);
+    assert.deepEqual(statuses, [401, 401, 401, 429]);
+    assert.equal(calls, 3, 'a locked account is not even sent to the sign-in provider');
+    assert.equal((await attempt('someone-else@example.test')).status, 401, 'other accounts are unaffected');
+    // The per-account ceiling holds even when the per-device count is bypassed (simulated by a fresh address).
+    process.env.STAYBLZ_PROXY_SECRET = SECRET;
+    for (const ip of ['198.51.100.1', '198.51.100.2', '198.51.100.3']) {
+      const res = await fetch(origin + '/api/auth/login', post({ username: 'target@example.test', password: 'x' }, { 'X-Stayblz-Proxy': SECRET, 'X-Forwarded-For': ip }));
+      statuses.push(res.status);
+    }
+    assert.deepEqual(statuses.slice(4), [401, 401, 429], 'account total reached (5): locked from every address');
+  } finally {
+    identity.client = original;
+    delete process.env.LOGIN_FAILURES_PER_DEVICE;
+    delete process.env.LOGIN_FAILURES_PER_ACCOUNT;
+    delete process.env.STAYBLZ_PROXY_SECRET;
+  }
+});
+
+/* ------------------------------------------------------ customer protection */
+
+test('card numbers are recognised, ordinary numbers are not', () => {
+  for (const text of [
+    'my card is 4242 4242 4242 4242 exp 12/28',
+    '4111-1111-1111-1111',
+    'mc 5555555555554444',
+    'amex 3782 822463 10005',
+  ])
+    assert.equal(hasCardNumber(text), true, text);
+  for (const text of [
+    'call me on +1 801 555 0199',
+    'race date 2026-12-02 at 13:45',
+    'microchip 985141000123456', // 15 digits but fails the card check
+    '1234 5678 9012 3456', // fails Luhn
+    '4444 4444 4444 4444 4444', // too long and one digit repeated
+    'horse #4 won $12,500 purse',
+    'order 2026120212345678', // fails Luhn
+  ])
+    assert.equal(hasCardNumber(text), false, text);
+});
+
+test('chat refuses to send or edit a message with a card number', async () => {
+  const token = auth.createSession(auth.mockUser);
+  try {
+    const headers = { Authorization: 'Bearer ' + token };
+    const chat = '00000000-0000-4000-8000-000000000001';
+    let res = await fetch(origin + `/api/messages/${chat}/messages`, post({ body: 'here: 4242 4242 4242 4242', clientId: '00000000-0000-4000-8000-000000000002' }, headers));
+    assert.equal(res.status, 422);
+    assert.equal((await res.json()).code, 'card_number_blocked');
+    res = await fetch(origin + `/api/messages/${chat}/messages/00000000-0000-4000-8000-000000000003/edit`, post({ body: '5555 5555 5555 4444' }, headers));
+    assert.equal(res.status, 422);
+  } finally {
+    auth.destroySession(token);
+  }
+});
+
+/* ------------------------------------------------------------------- terms */
+
+test('sign-up needs the current Terms version (or the previous one for a while) and records the one seen', async () => {
+  const { TERMS_VERSION, ACCEPTED_TERMS_VERSIONS } = require('../dist/lib/profileInput');
+  assert.equal(ACCEPTED_TERMS_VERSIONS[0], TERMS_VERSION);
+  assert.ok(ACCEPTED_TERMS_VERSIONS.length <= 2, 'keep at most the previous version');
+  const original = identity.client;
+  const saved = [];
+  identity.client = () => ({ auth: { signUp: async (args) => (saved.push(args.options.data.terms_version), { data: { user: null }, error: null }) } });
+  const originalFetch = global.fetch;
+  global.fetch = (url, options) =>
+    String(url).endsWith('/auth/v1/settings')
+      ? Promise.resolve(new Response(JSON.stringify({ mailer_autoconfirm: false }), { status: 200 }))
+      : originalFetch(url, options);
+  const body = (termsVersion, email) => ({
+    firstName: 'Terms', lastName: 'Check', email, password: 'TestOnlyPassword123', confirmPassword: 'TestOnlyPassword123',
+    acceptTerms: true, ageConfirmed: true, termsVersion,
+  });
+  try {
+    assert.equal((await fetch(origin + '/api/auth/signup', post(body('2020-01-01', 'old@example.test')))).status, 400);
+    for (const [i, version] of ACCEPTED_TERMS_VERSIONS.entries())
+      assert.notEqual((await fetch(origin + '/api/auth/signup', post(body(version, `t${i}@example.test`)))).status, 400, version);
+    assert.deepEqual(saved, [...ACCEPTED_TERMS_VERSIONS]);
+  } finally {
+    identity.client = original;
+    global.fetch = originalFetch;
+  }
+});

@@ -1,6 +1,7 @@
 # Accounts and security
 
-Written 2026-11-09. This is the current model; older docs that mention `app_metadata.stayblz_role`,
+Written 2026-11-09. **The main security guide is now `security.md`** (controls, guards, rules for new features,
+owner checklist); this file keeps the account model. This is the current model; older docs that mention `app_metadata.stayblz_role`,
 `SUPERADMIN_EMAIL` or the `superadmin` username are out of date.
 
 ## Account model
@@ -48,7 +49,7 @@ Every customer-owned table (subscriptions, carts, orders, entitlements, saved ho
 - Logging out ends only this device's session; "Sign out of all devices" (Account → Security) ends every session.
 - "Keep me signed in" off → browser-session cookies that end when the browser closes, also after renewals.
 - Sign-up requires accepting the current Terms version and confirming age 18+; both are stored on the account.
-- Email confirmation and password reset accept a 6-digit code as well as the link (rate-limited, single use).
+- Email confirmation and password reset are link-only (codes removed 2026-11-19; rate-limited, single use).
 - "This wasn't me" in the sign-up email removes an unconfirmed sign-up (<14 days old, customer only) after
   proving control of the inbox with the email's one-time token. It never signs anyone in.
 - Updates posts (`site_updates`) are written only by active admins/superadmins through `save_site_update` /
@@ -68,6 +69,8 @@ Every customer-owned table (subscriptions, carts, orders, entitlements, saved ho
 
 **API**
 - Per-IP rate limits: whole API 1200/min (`API_RATE_LIMIT_PER_MINUTE`), tighter on login, sign-up, email, 2-step.
+- Wrong passwords are also limited per account (10 per device / 15 min, 50 per account / hour) and 2-step codes
+  per account (10 / 15 min), so guesses spread over many addresses don't help (2026-12-02, `security.md`).
 - Origin check on all writes (CSRF), JSON-only auth requests, 32 KB body limit, generic error messages.
 - Headers: `nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, strict CSP for JSON, HSTS in production.
 - Mock/demo endpoints (`/api/betting`, `/api/dashboard`, mock `/api/racing/*`) and legacy admin routes were removed.
@@ -95,8 +98,9 @@ Do these in the Supabase dashboard. They protect accounts beyond our code:
 ## Known limits (honest list)
 
 - Rate limits live in the server's memory: they reset when Render restarts, and they are per server instance.
-- Behind the Vercel proxy, the API may see Vercel's address instead of the visitor's, so per-IP limits can be
-  shared between visitors. Fixing it needs a trusted proxy header; not done yet.
+- Behind the Vercel proxy, the API sees Vercel's address instead of the visitor's, so per-IP limits can be
+  shared between visitors. The API side of the fix (a secret proxy header, `lib/clientAddress.ts`) is built; it switches
+  on when `STAYBLZ_PROXY_SECRET` is set on Render and Vercel (steps in `security.md`). Per-account limits already apply.
 - No CAPTCHA yet on sign-up/login.
 - No "sign out other devices" button or session list yet.
 - Superadmin can't be suspended from the website by design; use the SQL editor if ever needed.

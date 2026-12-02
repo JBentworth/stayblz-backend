@@ -70,15 +70,40 @@ export function foaledFrom(age: unknown, raceDate: string) {
   return year >= 1980 && year <= new Date().getUTCFullYear() ? year : null;
 }
 
-/** "1308m" → "6½f (1,308 m)"; anything else as it is. */
+/**
+ * US racing distances, no metres (boss, 2026-11-29): "1207m" → "6f", "1308m" → "6½f", "1710m" → "1 1/16m",
+ * "1673m" → "1m 70y", "320m" → "350y"; anything else as it is. Same rules as the frontend's
+ * components/stayblz-data/usDistance.ts (which also redraws rows saved earlier as "6½f (1,308 m)") — change both.
+ */
+const HALF_FURLONG = 100.584; // metres; also a sixteenth of a mile
+const YARD = 0.9144;
+/** Within 0.7% of a standard distance = that distance (FormFav's metric buckets sit 0.58% under 6f, 1m…). */
+const NEAR = 0.007;
+function milesText(sixteenths: number) {
+  const whole = Math.floor(sixteenths / 16);
+  let num = sixteenths % 16;
+  let den = 16;
+  while (num && num % 2 === 0) {
+    num /= 2;
+    den /= 2;
+  }
+  return num ? `${whole} ${num}/${den}m` : `${whole}m`;
+}
+const yardsText = (yards: number) => `${(Math.round(yards / 10) * 10).toLocaleString("en-US")}y`;
 export function distanceLabel(d: string | null | undefined) {
   if (!d) return "";
   const m = /^(\d{3,5})\s*m$/i.exec(d.trim());
   if (!m) return d.trim().slice(0, 40);
   const metres = Number(m[1]);
-  const halves = Math.round((metres / 201.168) * 2);
-  const furlongs = `${Math.floor(halves / 2) || ""}${halves % 2 ? "½" : ""}` || "0";
-  return `${furlongs}f (${metres.toLocaleString("en-US")} m)`;
+  const yards = metres / YARD;
+  if (yards < 875) return yardsText(yards);
+  const halves = Math.round(metres / HALF_FURLONG);
+  if (Math.abs(metres - halves * HALF_FURLONG) <= metres * NEAR) {
+    return halves < 16 ? `${Math.floor(halves / 2)}${halves % 2 ? "½" : ""}f` : milesText(halves);
+  }
+  const below = Math.floor(metres / HALF_FURLONG);
+  if (below < 16) return yardsText(yards);
+  return `${milesText(below)} ${Math.round((yards - below * 110) / 10) * 10}y`;
 }
 
 export interface RacingTarget {
