@@ -54,5 +54,9 @@ jobs:
             npm run build
             RENDER_GIT_COMMIT=${{ github.sha }} pm2 reload ecosystem.config.cjs --update-env
             pm2 save
-            sleep 3
-            curl -fsS localhost:4000/api/health
+            # The API needs a few seconds after a reload; wait up to a minute for it to answer.
+            for i in $(seq 1 20); do
+              if curl -fsS localhost:4000/api/health; then exit 0; fi
+              sleep 3
+            done
+            echo "The API did not answer /api/health within a minute after the reload"; exit 1
