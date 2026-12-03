@@ -30,6 +30,11 @@ browser only through the same-origin proxy `https://stayblz-app.com/api/*` (`ver
 | `RACING_API_REGIONS` | unset (every region on the plan) | unset | Optional comma list of provider regions to import (e.g. `gb,ire,fr,hk`). |
 | `RACING_FEED_AUTO` | unset | unset | `off` stops the automatic pulls (manual pulls still work). |
 | `RACING_FEED_LICENSED` | **unset** until the boss confirms a licence for the collected Equibase data | unset | Which *other* sources may be published: comma list (e.g. `equibase`) or `yes` for all (`lib/racingFeed/licence.ts`). The Racing API is allowed by its terms and needs nothing here. Unset = collected Equibase files import as drafts and every publish of them is refused. See `racing-data-feed.md`. |
+| `BILLING_PROVIDER` | **unset** (= Stayblz test processor) until a real processor is connected and tested | unset | Picks the payment processor (`lib/billing/provider.ts` → `PROCESSORS`). Real money needs the processor's LIVE keys **and** a superadmin's "Go live" in Billing admin; the database refuses any mismatch. Guide: `billing-processor-handoff.md`. |
+| `BILLING_TEST_WEBHOOK_SECRET` | **unset** | optional (16+ characters) | Signs the test processor's webhooks (`POST /api/billing/webhook/test`). Unset = off. |
+| `BILLING_SCHEDULE` | unset | unset | `off` stops the every-minute billing schedule on this server (set it on any second copy of the API). |
+| `BILLING_LINK_PAY_LIMIT` | unset (12) | unset | Pay-link tries per address per 10 minutes. |
+| Processor keys (e.g. `STRIPE_SECRET_KEY`, `STRIPE_PUBLISHABLE_KEY`, `STRIPE_WEBHOOK_SECRET`) | only when connecting the processor; test keys first | test keys only | Server only, never `VITE_*`. The publishable key reaches browsers through the API (`GET /api/pay/processor`). |
 | `PORT`, `RENDER`, `RENDER_GIT_COMMIT` | set by Render | — | |
 
 Render service settings: Node 22.12 or newer; build `npm ci --include=dev && npm run build` (TypeScript is a

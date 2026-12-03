@@ -44,10 +44,12 @@ export function visitorAddress(req: Request): string {
 /**
  * With `STAYBLZ_PROXY_REQUIRED=true` (and a secret set), requests that skip the Vercel proxy are refused,
  * so the API's own address (api.stayblz-app.com) can't be used to get around the website's protections. The
- * deploy health check and the status page still answer directly.
+ * deploy health check, the status page and the payment processor's webhooks still answer directly.
  */
 export function directCallRefused(req: Request): boolean {
   if (process.env.STAYBLZ_PROXY_REQUIRED !== "true" || secret().length < 32) return false;
   if (req.path === "/api/health" || req.path === "/api/status") return false;
+  // Payment processors call their webhook on the API directly (signature-checked in routes/billingWebhook.ts).
+  if (req.path.startsWith("/api/billing/webhook/")) return false;
   return !viaOurProxy(req);
 }

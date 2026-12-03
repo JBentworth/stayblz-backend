@@ -7,6 +7,7 @@ import { supabase } from "../lib/supabase";
 import { BillingError, rpc, sendBillingError } from "../lib/billing/errors";
 import { paymentProvider } from "../lib/billing/provider";
 import { payInvoice, payout, refundPayment, type InvoiceJson } from "../lib/billing/engine";
+import { siteOrigin } from "../lib/site";
 import { billingPushSaved } from "../lib/billing/alerts";
 import * as input from "../lib/billing/input";
 
@@ -15,6 +16,10 @@ import * as input from "../lib/billing/input";
  * Owners and managers run it; other members can't see the stable's money. Setting up payments and paying out
  * are for the owner only. Stayblz takes its fee from each card/bank payment (Billing settings); cash and cheques
  * the stable records itself carry no fee.
+ *
+ * Taking card/bank payments needs the stable's account at the payment processor (billing_merchants.account_ref):
+ * the test processor makes one at once; a real one (e.g. Stripe Connect) needs the owner to finish the processor's
+ * own onboarding (POST /setup/onboarding → a link), and its webhook (or POST /setup/refresh) switches payments on.
  */
 const router = Router();
 
@@ -83,8 +88,16 @@ router.get(
     const { data, error } = await supabase.from("billing_merchants").select("*").eq("stable_id", st(req).id).maybeSingle();
     if (error) throw error;
     const name = await stableName(st(req).id);
-    const merchant = data ? (({ payout_ref: _hidden, ...rest }) => rest)(data as Record<string, unknown>) : null;
-    res.json({ merchant, suggested: { legalName: name, statementName: name.slice(0, 22), invoicePrefix: input.prefixFrom(name) } });
+    // The processor's ids stay on the server.
+    const merchant = data ? (({ payout_ref: _hidden, account_ref: _account, ...rest }) => rest)(data as Record<string, unknown>) : null;
+    const p = paymentProvider();
+    res.json({
+      merchant,
+      suggested: { legalName: name, statementName: name.slice(0, 22), invoicePrefix: input.prefixFrom(name) },
+      processor: p.publicConfig(),
+      // Set up with another processor or mode (e.g. before billing went live): it must be set up again.
+      needsNewSetup: !!data && (data.provider !== p.name || data.test !== !p.live),
+    });
   }),
 );
 
@@ -93,7 +106,8 @@ router.put(
   ownerOnly,
   handle(async (req, res) => {
     const b = req.body ?? {};
-    const { data: current } = await supabase.from("billing_merchants").select("stable_id,payout,payout_ref").eq("stable_id", st(req).id).maybeSingle();
+    const provider = paymentProvider();
+    const { data: current } = await supabase.from("billing_merchants").select("stable_id,payout,payout_ref,account_ref,provider,test").eq("stable_id", st(req).id).maybeSingle();
     if (!current && b.acceptTerms !== true)
       throw new BillingError(400, "terms_required", "Agree to the Stayblz payments terms to start taking payments.");
     const businessType = b.businessType === "company" ? "company" : b.businessType === "individual" ? "individual" : null;
@@ -105,8 +119,9 @@ router.put(
       throw new BillingError(400, "invalid_input", "Payment terms are 0 to 120 days.");
     let payout = (current?.payout as Record<string, unknown>) ?? {};
     let payoutRef = (current?.payout_ref as string | null) ?? null;
-    if (b.payoutToken !== undefined && b.payoutToken !== null && b.payoutToken !== "") {
-      const bank = paymentProvider().describe(b.payoutToken, "bank");
+    // Real processors collect the payout bank in their own onboarding; the test processor takes a test bank here.
+    if (provider.payoutBankInStayblz && b.payoutToken !== undefined && b.payoutToken !== null && b.payoutToken !== "") {
+      const bank = typeof b.payoutToken === "string" && b.payoutToken.length <= 200 ? await provider.describe({ token: b.payoutToken, type: "bank" }).catch(() => null) : null;
       if (!bank) throw new BillingError(400, "invalid_method", "Use the Stayblz test bank for payouts while billing is in test mode.");
       payout = { bankName: bank.bankName, last4: bank.last4, holder: input.text(b.payoutHolder, 120, { label: "Account holder" }) };
       payoutRef = b.payoutToken;
@@ -133,9 +148,34 @@ router.put(
     };
     if (row.legal_name.length < 2) throw new BillingError(400, "invalid_input", "Enter the business name.");
     if (row.statement_name.length < 2) throw new BillingError(400, "invalid_input", "Enter a statement name.");
+    // The stable's account at the processor: made once per processor and mode (again after billing goes live).
+    const sameProcessor = !!current && current.provider === provider.name && current.test === !provider.live;
+    let account: { account_ref: string; charges_enabled: boolean; payouts_enabled: boolean; requirements: string[]; status: string; provider: string; test: boolean } | null = null;
+    if (!sameProcessor || !current?.account_ref) {
+      let made;
+      try {
+        made = await provider.createMerchant({ stableId: st(req).id, legalName: row.legal_name, businessType, email: row.email, statementName: row.statement_name });
+      } catch {
+        throw new BillingError(503, "billing_unavailable", "The payment processor isn't answering. Try again in a minute.");
+      }
+      account = {
+        account_ref: made.ref,
+        charges_enabled: made.state.chargesEnabled,
+        payouts_enabled: made.state.payoutsEnabled,
+        requirements: made.state.requirements.slice(0, 20),
+        status: made.state.chargesEnabled ? "active" : "pending",
+        provider: provider.name,
+        test: !provider.live,
+      };
+      // A real processor keeps the payout bank in its own account (collected during its onboarding).
+      if (!provider.payoutBankInStayblz) {
+        row.payout = made.state.payout ?? {};
+        row.payout_ref = null;
+      }
+    }
     const { error } = current
-      ? await supabase.from("billing_merchants").update(row).eq("stable_id", st(req).id)
-      : await supabase.from("billing_merchants").insert({ ...row, status: "active", terms_accepted_at: now, terms_accepted_by: me(req).id, test: !paymentProvider().live });
+      ? await supabase.from("billing_merchants").update({ ...row, ...(account ?? {}) }).eq("stable_id", st(req).id)
+      : await supabase.from("billing_merchants").insert({ ...row, ...(account ?? {}), terms_accepted_at: now, terms_accepted_by: me(req).id });
     if (error) throw error;
     await rpc(supabase, "billing_event", {
       p_actor: me(req).id,
@@ -147,6 +187,84 @@ router.put(
       p_detail: {},
     });
     res.json({ ok: true });
+  }),
+);
+
+/** The stable's account with the processor in use, made from its saved business details if it has none yet
+ *  (e.g. right after billing went live, when every stable sets up again). */
+async function merchantAccount(stableId: string, { create }: { create: boolean }) {
+  const provider = paymentProvider();
+  const { data: m } = await supabase.from("billing_merchants").select("account_ref,provider,test,legal_name,business_type,email,statement_name").eq("stable_id", stableId).maybeSingle();
+  if (!m) throw new BillingError(409, "payments_not_set_up", "Save the payment settings first.");
+  if (m.account_ref && m.provider === provider.name && m.test === !provider.live) return m.account_ref as string;
+  // Only the owner's onboarding step opens an account at the processor.
+  if (!create) throw new BillingError(409, "payments_not_set_up", "The stable's owner needs to finish setting up payments first.");
+  let made;
+  try {
+    made = await provider.createMerchant({ stableId, legalName: m.legal_name, businessType: m.business_type, email: m.email, statementName: m.statement_name });
+  } catch {
+    throw new BillingError(503, "billing_unavailable", "The payment processor isn't answering. Try again in a minute.");
+  }
+  const { error } = await supabase
+    .from("billing_merchants")
+    .update({
+      account_ref: made.ref,
+      provider: provider.name,
+      test: !provider.live,
+      charges_enabled: made.state.chargesEnabled,
+      payouts_enabled: made.state.payoutsEnabled,
+      requirements: made.state.requirements.slice(0, 20),
+      status: made.state.chargesEnabled ? "active" : "pending",
+      ...(provider.payoutBankInStayblz ? {} : { payout: made.state.payout ?? {}, payout_ref: null }),
+      updated_at: new Date().toISOString(),
+    })
+    .eq("stable_id", stableId);
+  if (error) throw error;
+  return made.ref;
+}
+
+// The processor's own onboarding (identity, bank) for the owner. null url = nothing to do (test processor).
+router.post(
+  "/setup/onboarding",
+  ownerOnly,
+  handle(async (req, res) => {
+    const provider = paymentProvider();
+    const m = { account_ref: await merchantAccount(st(req).id, { create: true }) };
+    const back = `${siteOrigin()}/workspace/billing/settings?stable=${st(req).id}`;
+    let url: string | null;
+    try {
+      url = await provider.onboardingLink({ merchantRef: m.account_ref as string, returnUrl: `${back}&onboarding=done`, refreshUrl: `${back}&onboarding=again` });
+    } catch {
+      throw new BillingError(503, "billing_unavailable", "The payment processor isn't answering. Try again in a minute.");
+    }
+    // Only ever send the owner to the processor's own https pages.
+    if (url !== null && !/^https:\/\//.test(url)) throw new BillingError(503, "billing_unavailable", "The payment processor isn't answering. Try again in a minute.");
+    res.json({ url });
+  }),
+);
+
+// Ask the processor whether this stable can take payments now (after onboarding; the webhook normally tells us).
+router.post(
+  "/setup/refresh",
+  takeLimit,
+  handle(async (req, res) => {
+    const provider = paymentProvider();
+    const m = { account_ref: await merchantAccount(st(req).id, { create: false }) };
+    let state;
+    try {
+      state = await provider.merchantStatus(m.account_ref as string);
+    } catch {
+      throw new BillingError(503, "billing_unavailable", "The payment processor isn't answering. Try again in a minute.");
+    }
+    const r = await rpc(supabase, "billing_merchant_status", {
+      p_provider: provider.name,
+      p_account_ref: m.account_ref,
+      p_charges: state.chargesEnabled,
+      p_payouts: state.payoutsEnabled,
+      p_requirements: state.requirements.slice(0, 20),
+      p_payout: state.payout,
+    });
+    res.json(r);
   }),
 );
 
@@ -508,7 +626,8 @@ router.post(
     const result = await payInvoice({ invoiceId: invoice.id, payerId: invoice.accountId, actorId: me(req).id, channel, method, key: input.key(b.key) });
     if (result.payment.status === "failed")
       return res.status(402).json({ code: result.payment.failureCode, error: result.payment.failureMessage ?? "The payment didn't go through.", ...result });
-    res.json(result);
+    // Phone (keyed) and reader payments don't ask the card holder for a bank check; if a processor ever does, say so.
+    res.status(result.action ? 202 : 200).json(result);
   }),
 );
 

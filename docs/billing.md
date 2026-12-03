@@ -20,6 +20,7 @@ Any future expiry (e.g. 12/34), any 3-digit code (4 for American Express), any n
 | 6011 1111 1111 1117 | Pays (Discover) |
 | 4000 0566 5566 5556 | Pays (Visa debit) |
 | 4000 0000 0000 0341 | Saves, then every charge is declined (try failed renewals) |
+| 4000 0025 0000 3155 | The bank asks the payer to confirm each payment (3-D Secure); renewals with it fail |
 | 4000 0000 0000 9995 | Declined: not enough money |
 | 4000 0000 0000 0002 | Declined (refused when saving too) |
 | 4000 0000 0000 0069 | Expired card |
@@ -37,9 +38,11 @@ Payouts to `000111111116` fail (the money returns to the balance).
 
 | Piece | File |
 | --- | --- |
-| Tables + all money-moving SQL | `migrations/202611210002_billing.sql` |
-| Processor interface (the one place a real processor plugs in) | `src/lib/billing/provider.ts` |
-| Test processor | `src/lib/billing/testProcessor.ts` |
+| Tables + all money-moving SQL | `migrations/202611210002_billing.sql` + `202612030001_billing_processor_ready.sql` (processor/mode on every row, interlock, go-live cutover, bank check, webhooks, disputes, late failures) |
+| Processor interface (the one place a real processor plugs in) | `src/lib/billing/provider.ts`; guide: **`docs/billing-processor-handoff.md`** |
+| Test processor (implements the whole interface, incl. a pretend bank check and signed test webhooks) | `src/lib/billing/testProcessor.ts` |
+| Processor webhooks `POST /api/billing/webhook/:provider` | `src/routes/billingWebhook.ts` → `src/lib/billing/events.ts` |
+| Alerts after a payment/refund/dispute changes (shared by API, schedule, webhooks) | `src/lib/billing/outcomes.ts` |
 | Pay / subscribe / purchase / refund / payout steps | `src/lib/billing/engine.ts` |
 | Schedule (renewals, retries, bank clearing, crash recovery, autopay) | `src/lib/billing/schedule.ts` (started in `index.ts`) |
 | Alerts (bell + push, kind `billing`) | `src/lib/billing/alerts.ts`, SQL `billing_alert` |
@@ -47,7 +50,7 @@ Payouts to `000111111116` fail (the money returns to the balance).
 | Stable billing `/api/workspace/billing` (owners + managers) | `src/routes/stableBilling.ts` |
 | Pay links `/api/pay/:token` (no account needed) | `src/routes/pay.ts` |
 | Admin `/api/admin/billing` | `src/routes/adminBilling.ts` |
-| Tests | `tests/billing.test.cjs` (real SQL in PGlite) |
+| Tests | `tests/billing.test.cjs` + `tests/billing_processor.test.cjs` (real SQL in PGlite) |
 | Frontend | `stayblz-frontend/src/components/billing/`, pages `Billing`, `BillingInvoice`, `PayLink`, `StableBilling`, `admin/BillingAdmin` |
 
 ## How money moves (the rules that keep it safe)
@@ -124,34 +127,23 @@ What that means (Billing admin → Fees & settings shows it as a margin table):
   cap ACH; a cap (e.g. $25–$50) may win big stables and horse sales.
 - Card surcharging (passing the fee to the client) is regulated by state and card networks: not built, ask a lawyer.
 
-## Going live (connecting a real processor) — checklist
+## Going live (connecting a real processor)
 
-The processor is not connected on purpose: untested real-money code is worse than none. When the boss picks one
-(Stripe Connect fits: marketplace-style payments, card + ACH + readers, stables onboard themselves, payouts handled):
+Everything around the processor is built and tested (2026-12-03): processor + mode on every row and the interlock,
+the go-live cutover, the bank check (3-D Secure), webhooks, disputes, refunds/payouts that fail later, stable processor
+accounts and onboarding, and the browser's switch to a processor's hosted fields. What's left is the processor's own
+calls (one `PaymentProvider` object) and its hosted card fields. **Step-by-step guide, Stripe mapping, "done when"
+checklist and the boss's open decisions: `docs/billing-processor-handoff.md`.**
 
-1. Create the processor account (business details, bank), get **test** keys first. Decide the fees above.
-2. Backend: add `src/lib/billing/stripeProvider.ts` implementing `PaymentProvider`: `charge` = PaymentIntent
-   (confirm with the saved PaymentMethod, `Idempotency-Key` = our payment id; for stable invoices
-   `application_fee_amount` = our fee and `transfer_data.destination` = the stable's connected account);
-   `retrieve` = PaymentIntent status; `refund` = Refund with `refund_application_fee=false`;
-   `payout` = rely on the processor's automatic payouts for connected accounts (change the payout route to show them).
-   Select it in `paymentProvider()` when `STRIPE_SECRET_KEY` is set; make `liveProviderConfigured()` true.
-3. Webhooks: `POST /api/billing/webhook` (raw body, signature check, store each event id once) for
-   `payment_intent.succeeded/processing/payment_failed`, `charge.refunded`, `charge.dispute.*` → call
-   `billing_pay_finish` / refund finish. Add a `billing_provider_events` table for event idempotency.
-4. Frontend: replace the test-card step in `CardFields.tsx` with the processor's hosted card fields (Stripe Elements /
-   Payment Element) so card numbers go straight to the processor (PCI SAQ-A). Add the processor's script and frames
-   to `vercel.json` CSP. ACH via the processor's bank-link flow (Financial Connections).
-5. Stables: "Set up payments" becomes the processor's onboarding (identity, bank); store the connected account id in
-   `billing_merchants.payout_ref`/`provider`.
-6. Readers: the processor's Terminal SDK (registration + `card_present` PaymentIntents).
-7. Sales tax on Stayblz's own plans (processor tax product) and email receipts (Resend or the processor's).
-8. Legal: payments terms, refund/cancellation policy, privacy update; check dispute handling.
-9. Switch `billing_settings.mode` to `live` only after a full run with test keys; then turn paid access on.
+Test card for the bank check (test processor): **4000 0025 0000 3155** (asks the payer to confirm; automatic
+charges with it fail with "authentication_required").
 
 ## Settings and environment
 
 - `billing_settings` (one row): `mode`, `enforce_paywalls`, `fees`, `costs`, `payout_delay_days`, `bank_settle_minutes`.
+  `mode` changes only through `billing_set_mode` (Billing admin → Go live, superadmin; never back once real money moved).
+- `BILLING_PROVIDER` picks the processor (default the test processor); `BILLING_TEST_WEBHOOK_SECRET` switches on the
+  test processor's signed webhook (development only).
 - `BILLING_SCHEDULE=off` stops the every-minute schedule (e.g. a second server). `BILLING_LINK_PAY_LIMIT`
   (default 12 per 10 minutes per address) is the pay-link card-testing guard; 8 tries per link per 10 minutes.
 - Deploy order: apply the migration **before** the backend (the marketplace list reads `featured_until`).

@@ -246,6 +246,7 @@ const MIGRATIONS = [
   "202611280001_formfav_history.sql",
   "202611300001_member_joined_alerts.sql",
   "202612020001_stable_ownership.sql",
+  "202612030001_billing_processor_ready.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */

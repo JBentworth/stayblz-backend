@@ -56,6 +56,20 @@ those are in the [owner checklist](#owner-checklist-things-only-account-owners-c
 - No real processor is connected yet. Card numbers become test tokens in the browser and real numbers are refused.
   When a real processor arrives, use its **hosted fields / checkout** (PCI SAQ-A): card numbers must never touch our API,
   logs or database. Keep idempotency keys and the one-payment-in-flight index.
+- ✔ **Ready for a real processor** (2026-12-03, `202612030001_billing_processor_ready.sql`, guide `billing-processor-handoff.md`):
+  - *Interlock:* every payment says which processor and mode it used; `billing_pay_start` refuses a payment whose mode
+    isn't billing's mode, a saved card from another processor/mode, and a stable whose processor account can't take payments.
+  - *Test money never becomes real:* balances and payouts count only the current mode's ledger rows; going live
+    (superadmin, `billing_set_mode`) ends test plans, removes test cards and asks stables to set up again; going back
+    to test is refused once real money has moved.
+  - *Webhooks* (`POST /api/billing/webhook/:provider`, public on purpose): signature over the raw body + timestamp
+    window checked by the processor implementation; each event handled once (`billing_provider_events`, no payloads
+    stored); a test-mode event is never applied on a live server.
+  - *Owner change:* a trigger detaches the stable's processor account whenever its owner changes, so a new owner never
+    receives payouts through the previous owner's verified account and bank.
+  - *Disputes, late refund/payout failures* reach the ledger once; refunds are refused on a disputed payment.
+  - The processor's ids (`account_ref`, customer refs, method refs) never reach a browser; the publishable key does,
+    through the API (never a `VITE_*` variable).
 
 **Customer protection**
 - ✔ Chat, Marketplace "Message seller" and stallion requests refuse text that contains a real card number

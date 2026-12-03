@@ -4,7 +4,8 @@ import { asyncRoute } from "../middleware/asyncRoute";
 import { authLimit } from "../middleware/authLimits";
 import { supabase } from "../lib/supabase";
 import { BillingError, rpc, sendBillingError } from "../lib/billing/errors";
-import { payInvoice, savedMethod, type InvoiceJson } from "../lib/billing/engine";
+import { canPayOnline, checkPayment, payInvoice, savedMethod, type InvoiceJson } from "../lib/billing/engine";
+import { paymentProvider } from "../lib/billing/provider";
 import * as input from "../lib/billing/input";
 
 /**
@@ -13,6 +14,8 @@ import * as input from "../lib/billing/input";
  * random hex characters; a new link (or cancelling the invoice) makes the old one stop working.
  *
  * Card-testing guard: few attempts per address and per link.
+ * A card whose bank wants a check (3-D Secure) answers 202 with `action`; the page finishes the check in the browser,
+ * then calls POST /:token/payments/:id/check (that payment must belong to this link's invoice).
  */
 const router = Router();
 router.use(optionalAuth);
@@ -40,13 +43,24 @@ const handle =
     }
   });
 
+// What the browser may know about the payment processor (which card fields to show, its publishable key).
+// Public on purpose: a pay link works without an account. Never a secret.
+router.get(
+  "/processor",
+  viewLimit,
+  asyncRoute(async (_req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    res.json({ processor: paymentProvider().publicConfig() });
+  }),
+);
+
 router.get(
   "/:token",
   viewLimit,
   handle(async (req, res) => {
     const invoice = await rpc<InvoiceJson | null>(supabase, "billing_by_token", { p_token: token(req) });
     if (!invoice) throw new BillingError(404, "link_not_found", "This pay link isn't valid or is no longer active.");
-    res.json({ invoice, signedIn: !!signedIn(req) });
+    res.json({ invoice, signedIn: !!signedIn(req), canPayOnline: await canPayOnline(invoice), processor: paymentProvider().publicConfig() });
   }),
 );
 
@@ -78,10 +92,31 @@ router.post(
     if (user && result.payment.status !== "failed")
       await supabase.from("billing_invoices").update({ account_id: user.id }).eq("id", invoice.id).is("account_id", null);
     const fresh = await rpc<InvoiceJson | null>(supabase, "billing_by_token", { p_token: token(req) });
-    const body = { payment: result.payment, invoice: fresh, paid: result.paid };
+    const body = { payment: result.payment, invoice: fresh, paid: result.paid, ...(result.action ? { action: result.action } : {}) };
     if (result.payment.status === "failed")
       return res.status(402).json({ code: result.payment.failureCode, error: result.payment.failureMessage ?? "The payment didn't go through.", ...body });
-    res.json(body);
+    res.status(result.action ? 202 : 200).json(body);
+  }),
+);
+
+// After the bank check in the browser. Only a payment on THIS link's invoice; `testAction` = the test processor's
+// pretend bank check (a real processor ignores it).
+router.post(
+  "/:token/payments/:id/check",
+  payLimitIp,
+  payLimitLink,
+  handle(async (req, res) => {
+    const invoice = await rpc<InvoiceJson | null>(supabase, "billing_by_token", { p_token: token(req) });
+    if (!invoice || !input.isUuid(req.params.id)) throw new BillingError(404, "link_not_found", "This pay link isn't valid or is no longer active.");
+    const { data: own } = await supabase.from("billing_payments").select("id").eq("id", req.params.id).eq("invoice_id", invoice.id).maybeSingle();
+    if (!own) throw new BillingError(404, "payment_not_found", "That payment wasn't found.");
+    const testAction = req.body?.testAction === "approve" || req.body?.testAction === "fail" ? req.body.testAction : undefined;
+    const result = await checkPayment(own.id as string, testAction ? { testAction } : undefined);
+    const fresh = await rpc<InvoiceJson | null>(supabase, "billing_by_token", { p_token: token(req) });
+    const body = { payment: result.payment, invoice: fresh, paid: result.paid, ...(result.action ? { action: result.action } : {}) };
+    if (result.payment.status === "failed")
+      return res.status(402).json({ code: result.payment.failureCode, error: result.payment.failureMessage ?? "The payment didn't go through.", ...body });
+    res.status(result.action ? 202 : 200).json(body);
   }),
 );
 
