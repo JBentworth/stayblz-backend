@@ -10,6 +10,7 @@ import { matingReport, quickMatch, type MareForMating, type StallionForMating } 
 import { MARE_DEPTH, STALLION_DEPTH, nameKey, type Pedigree } from "../lib/stallionPedigree";
 import { cleanGenetics } from "../lib/stallionGenetics";
 import { visitorAddress } from "../lib/clientAddress";
+import { siteOrigin } from "../lib/site";
 import { mediaRoutes } from "./stallionFiles";
 
 /**
@@ -56,17 +57,28 @@ export async function loadProfile(id: string, viewerId: string | null, isStaff: 
 
 /* ---------- Directory ---------- */
 
+/** The cover as a full address, so it works on other websites too (a video shows its still frame); null without one. */
+function photoUrl(cover: { id: string; kind: string; poster: boolean } | null) {
+  if (!cover || (cover.kind === "video" && !cover.poster)) return null;
+  return `${siteOrigin()}/api/public/stallions/media/${cover.id}${cover.kind === "video" ? "/poster" : ""}`;
+}
+
 router.get(
   "/",
   readLimit,
   asyncRoute(async (req, res) => {
     const q = searchInput(req.query as Record<string, unknown>);
     const [found, facets] = await Promise.all([
-      rpc("stallions_search", { p_viewer: viewer(req)?.id ?? null, p_q: q }),
+      rpc<any>("stallions_search", { p_viewer: viewer(req)?.id ?? null, p_q: q }),
       q.page === "0" ? rpc("stallions_facets", {}) : Promise.resolve({ data: null, error: null }),
     ]);
     if (found.error) return stallionsDown(res, found.error);
-    res.json({ ...(found.data ?? { stallions: [], total: 0, more: false }), facets: facets.data ?? undefined });
+    const page = found.data ?? { stallions: [], total: 0, more: false };
+    res.json({
+      ...page,
+      stallions: page.stallions.map((s: any) => ({ ...s, photoUrl: photoUrl(s.cover) })),
+      facets: facets.data ?? undefined,
+    });
   }),
 );
 
