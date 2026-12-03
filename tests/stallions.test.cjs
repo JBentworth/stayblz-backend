@@ -11,6 +11,7 @@ const { app } = require("../dist/app");
 const auth = require("../dist/middleware/auth");
 const { supabase } = require("../dist/lib/supabase");
 const { marketplaceFiles } = require("../dist/lib/marketplaceMedia");
+const { siteOrigin } = require("../dist/lib/site");
 
 const owner = "11111111-1111-4111-8111-111111111111",
   breeder = "22222222-2222-4222-8222-222222222222",
@@ -419,6 +420,30 @@ test("photos and video stills on a public page are sent without GPS or names; PD
     assert.equal((await open(await add("photo", "image/jpeg", "broken"))).status, 404, "a photo that can't be cleaned isn't sent");
   } finally {
     marketplaceFiles.get = realGet;
+    await db.query("delete from stallion_files where stallion_id = $1", [ledger.id]);
+  }
+});
+
+test("the directory gives each stallion's cover as a full photo address", async () => {
+  const add = (kind, type, position, poster = null) =>
+    db.query(
+      "insert into stallion_files(stallion_id,owner_id,kind,storage_key,poster_key,content_type,size_bytes,position) values($1,$2,$3,$4,$5,$6,100,$7) returning id",
+      [ledger.id, owner, kind, `stallions/${owner}/${randomUUID()}`, poster, type, position],
+    ).then((r) => r.rows[0].id);
+  const url = async () => (await search(null)).data.stallions.find((s) => s.id === ledger.id).photoUrl;
+  const media = `${siteOrigin()}/api/public/stallions/media/`;
+  assert.match(media, /^https?:\/\//, "works on other websites");
+  try {
+    assert.equal(await url(), null, "no photo yet");
+    await add("document", "application/pdf", 0);
+    assert.equal(await url(), null, "a PDF is never the photo");
+    const photo = await add("photo", "image/jpeg", 3);
+    assert.equal(await url(), media + photo);
+    const video = await add("video", "video/mp4", 2, `stallions/${owner}/still.jpg`);
+    assert.equal(await url(), `${media}${video}/poster`, "a video cover gives its still frame");
+    await add("video", "video/mp4", 1);
+    assert.equal(await url(), null, "a video without a still frame has no picture");
+  } finally {
     await db.query("delete from stallion_files where stallion_id = $1", [ledger.id]);
   }
 });
