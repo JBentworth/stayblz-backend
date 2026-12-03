@@ -200,14 +200,14 @@ test("overview: filters by code, country and track; bad values are refused", asy
 
 test("an older saved day without race classes still loads", async () => {
   const saved = new Map();
-  const day = { v: 1, date: shift(TODAY, -10), code: "gallops", complete: true, meetings: [{ track: "Parx", slug: "parx", country: "us", races: [{ number: 1, name: "Pennsylvania Derby", distance: null, startTime: null, status: "final", abandoned: false, runners: [{ name: "Old Timer", jockey: "A", trainer: "B", number: 1, position: 1, scratched: false }] }] }] };
+  const day = { v: 1, date: shift(TODAY, -10), code: "gallops", complete: true, meetings: [{ track: "Old Park", slug: "old-park", country: "us", races: [{ number: 1, name: "Pennsylvania Derby", distance: null, startTime: null, status: "final", abandoned: false, runners: [{ name: "Old Timer", jockey: "A", trainer: "B", number: 1, position: 1, scratched: false }] }] }] };
   saved.set(`gallops/${day.date}`, JSON.stringify(day));
   index.setIndexStore({ get: async (k) => saved.get(k) ?? null, put: async () => {} });
   index.resetIndex();
   await index.refreshIndex();
   try {
     const o = (await call(ann, OV)).data;
-    const derby = o.results.find((x) => x.slug === "parx");
+    const derby = o.results.find((x) => x.slug === "old-park");
     assert.equal(derby.raceClass, null);
     assert.equal(derby.stakes, true, "detected by name");
   } finally {

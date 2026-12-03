@@ -65,6 +65,13 @@ const world = {
       { raceNumber: 2, raceName: "Starter Allowance", distance: "1408m", startTime: `${TOMORROW}T18:30:00Z`, resultStatus: "pending", abandoned: false, placings: [runner("Other One", "A. Rider", "T. Two")] },
     ],
   },
+  [`gallops|${EARLIER}|turf-paradise`]: {
+    track: "Turf Paradise",
+    country: "us",
+    races: [
+      { raceNumber: 1, raceName: "Maiden", distance: "274m", startTime: `${EARLIER}T21:00:00Z`, resultStatus: "final", abandoned: false, placings: [runner("Quick Dash", "Q. Rider", "Q. Trainer", { position: 1 })] },
+    ],
+  },
   [`harness|${YESTERDAY}|mohawk`]: {
     track: "Mohawk",
     country: "ca",
@@ -73,7 +80,7 @@ const world = {
     ],
   },
 };
-const CARDS = { "lucky star": { age: 3, sex: "Colt", sire: "Into Mischief", dam: "Star Dam" }, "pacer uno": { age: 4, sex: "G", sire: "Somebeachsomewhere", dam: "Uno Mom" } };
+const CARDS = { "quick dash": { age: 3, sex: "Filly", sire: "Apollitical Jess", dam: "Bh Inxs" }, "lucky star": { age: 3, sex: "Colt", sire: "Into Mischief", dam: "Star Dam" }, "pacer uno": { age: 4, sex: "G", sire: "Somebeachsomewhere", dam: "Uno Mom" } };
 const race = (code, date, slug, n) => world[`${code}|${date}|${slug}`].races.find((r) => r.raceNumber === n);
 const place = (code, date, slug, n, name) => race(code, date, slug, n).placings.find((p) => p.name === name);
 
@@ -182,7 +189,7 @@ test("Racing horses: most followed first, distinct people counted, tracking badg
   assert.equal(a.data.horse.name, "Lucky Star");
   assert.deepEqual(a.data.horse.formfav && [a.data.horse.formfav.name, a.data.horse.formfav.code, a.data.horse.formfav.runnerId], ["Lucky Star", "gallops", 777]);
   ids.annLucky = a.data.horse.id;
-  // Details from race data straight away: race card (sex, age → foaled, pedigree), latest trainer, breed by code.
+  // Details from race data straight away: race card (sex, age → foaled, pedigree), latest trainer, breed as race data works it out.
   assert.equal(a.data.horse.trainer, "Bob Smith");
   assert.equal(a.data.horse.sire, "Into Mischief");
   assert.equal(a.data.horse.dam, "Star Dam");
@@ -420,4 +427,10 @@ test("race distances are written the US way (furlongs, miles, yards), never metr
     ["6f", "6f"], ["", ""],
   ];
   for (const [input, want] of cases) assert.equal(distanceLabel(input), want, input);
+});
+
+test("a Quarter Horse is added as one (FormFav has it under gallops, like a Thoroughbred)", async () => {
+  const quick = await call(ben, mine, { body: { source: "formfav", formfavName: "Quick Dash", formfavCode: "gallops" } });
+  assert.equal(quick.status, 201, JSON.stringify(quick.data));
+  assert.deepEqual([quick.data.horse.breed, quick.data.horse.sex, quick.data.horse.sire], ["Quarter Horse", "filly", "Apollitical Jess"]);
 });

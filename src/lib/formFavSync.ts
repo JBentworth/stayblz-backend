@@ -10,6 +10,7 @@ import {
   sexFrom,
   startBase,
 } from "./formFavLink";
+import { cardRunner } from "./formFavProfile";
 import { groupedPushes, pushSaved, type SavedRacingAlert } from "./racingAlerts";
 import type { Target } from "./push";
 
@@ -20,7 +21,7 @@ import type { Target } from "./push";
  *
  * For each linked horse found in the index (last 30 days … next 2 days, US/Canada):
  *   - details: trainer from the latest start; sex, foaling year, sire and dam from a race card when the horse has a
- *     new entry (one cached FormFav call); breed from the code. Only values race data has are written.
+ *     new entry (one cached FormFav call); breed as the index works it out. Only values race data has are written.
  *   - log: every final result becomes a race row once (formfav_ref), or completes a hand-written row of that day.
  *   - alerts: entered (first time an entry is seen), jockey/driver or trainer change on an entry, scratched or race
  *     abandoned (from yesterday on), result (final, last 2 days). The SQL picks who hears about it, skips events from
@@ -96,29 +97,16 @@ export function runsOf(h: Horse) {
 
 /** Sex, foaling year, sire and dam from one race card (null when FormFav can't say). */
 async function cardDetails(h: Horse, s: Start) {
-  if (!s.raceNumber) return null;
-  try {
-    const card = await ff.raceCard({
-      date: s.date,
-      track: s.slug,
-      race: s.raceNumber,
-      raceCode: s.code,
-      country: s.country,
-      timezone: s.timezone,
-    });
-    const runner = card.runners.find((r) => r.name && fold(r.name) === fold(h.name));
-    if (!runner) return null;
-    const out: Record<string, unknown> = {};
-    const sex = sexFrom(runner.sex);
-    if (sex) out.sex = sex;
-    const year = foaledFrom(runner.age, s.date);
-    if (year) out.foaledYear = year;
-    if (runner.sire) out.sire = runner.sire;
-    if (runner.dam) out.dam = runner.dam;
-    return out;
-  } catch {
-    return null;
-  }
+  const runner = await cardRunner(h.name, s);
+  if (!runner) return null;
+  const out: Record<string, unknown> = {};
+  const sex = sexFrom(runner.sex);
+  if (sex) out.sex = sex;
+  const year = foaledFrom(runner.age, s.date);
+  if (year) out.foaledYear = year;
+  if (runner.sire) out.sire = runner.sire;
+  if (runner.dam) out.dam = runner.dam;
+  return out;
 }
 
 /** FormFav's runner id (career stats) plus sire/dam, from an exact-name runner search (US and Canada only). */
@@ -141,7 +129,9 @@ async function runnerMatch(h: Horse) {
 
 /** Trainer (latest start) and breed: what the index alone says. */
 function baseFields(h: Horse) {
-  const out: Record<string, unknown> = { breed: breedFor(h.code) };
+  const out: Record<string, unknown> = {};
+  const breed = breedFor(h.breed);
+  if (breed) out.breed = breed;
   if (h.trainer) out.trainer = h.trainer;
   return out;
 }

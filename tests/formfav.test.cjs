@@ -119,7 +119,7 @@ test('meetings: one day, every code and both zones by default, US and Canada onl
     [[TODAY, 'gallops', 'America/New_York', 'ca'], [TODAY, 'gallops', 'America/New_York', 'us'], [TODAY, 'harness', 'America/New_York', 'ca']],
   );
   assert.equal(body.meetings[0].extra, undefined);
-  assert.deepEqual(body.meetings[0].races[0], { number: 1, name: 'Woodbine Opener', distance: '1200m', raceClass: 'MDN', abandoned: false, startTime: TODAY + 'T18:00:00Z', timezone: 'America/New_York', runners: 8 });
+  assert.deepEqual(body.meetings[0].races[0], { number: 1, name: 'Woodbine Opener', distance: '1200m', raceClass: 'MDN', abandoned: false, startTime: TODAY + 'T18:00:00Z', timezone: 'America/New_York', runners: 8, breed: 'thoroughbred' });
   // Same request again: served from the cache, FormFav not asked twice.
   await json('/meetings?from=' + TODAY);
   assert.equal(calls.length, 6);
@@ -151,11 +151,36 @@ test('a race combines form, predictions and results (missing results → null)',
   for (const c of calls) assert.deepEqual(c.params, { date: TODAY, track: 'woodbine', race: '1', race_code: 'gallops', country: 'ca', timezone: 'America/Los_Angeles' });
   assert.equal(body.form.runners.length, 2);
   assert.equal(body.form.runners[0].stats.overall.wins, 5);
-  assert.deepEqual(body.form.runners[0].badges, [{ label: 'First-Up Specialist', sentiment: '+', detail: '40% first-up win rate' }]);
+  assert.deepEqual(body.form.runners[0].badges, [{ type: null, label: 'First-Up Specialist', sentiment: '+', detail: '40% first-up win rate' }]);
   assert.equal(body.form.runners[1].scratched, true);
   assert.equal(body.predictions.runners[0].rank, 1);
   assert.equal(body.predictions.confidence, 'medium');
   assert.equal(body.results, null);
+});
+
+test('a claiming race: conditions and breed; FormFav "Debutant" never shown, a record it lacks is flagged', async () => {
+  const debut = { type: 'debutant', label: 'Debutant', sentiment: '+' }, down = { type: 'class_down', label: 'Down in Class', sentiment: '+' };
+  const mare = (number, name, more) => ({ number, name, sex: 'Mare', age: 4, scratched: false, sire: 'Apollitical Jess', ...more });
+  answers['/v1/form'] = () => reply(200, { date: TODAY, track: 'Turf Paradise', raceNumber: 1, raceName: null, raceClass: 'CLAIMING $10,000 – $8,000', distance: '274m', runners: [
+    // As Xs Nme on 2026-12-02: FormFav knows no earlier start, but the card shows money already earned.
+    mare(1, 'Xs Nme', { careerPrizeMoney: '$709.00', claim: 3, stats: { overall: { starts: 0, wins: 0 } }, decorators: [debut, down] }),
+    mare(2, 'First Timer', { careerPrizeMoney: '$0.00', stats: {}, decorators: [debut, { type: 'lightly_raced', label: 'Lightly Raced' }] }),
+    mare(3, 'Back Again', { stats: {}, decorators: [{ type: 'freshened', label: 'Freshened' }] }),
+    mare(4, 'Going Down', { stats: { overall: { starts: 4, wins: 1 } }, classProfile: { currentRating: 55 }, raceClassFit: { raceClassRating: 42, classDifference: -13, assessment: 'big_drop' } }),
+  ] });
+  const body = await json('/race?date=' + TODAY + '&track=turf-paradise&race=1');
+  assert.deepEqual(body.conditions, {
+    type: 'Claiming', claiming: 'all', claim: { min: 8000, max: 10000, kind: 'claiming' }, priceFrom: 'formfav', purse: null, starterLimit: null,
+    ages: { label: '4-year-olds entered', from: 'entries' }, sex: { label: 'Fillies & mares', from: 'entries' },
+  });
+  assert.equal(body.breed, 'quarter_horse');
+  const [xs, first, back, going] = body.form.runners;
+  assert.deepEqual(body.form.runners.map((r) => r.badges.map((b) => b.type)), [['class_down'], [], ['freshened'], []]);
+  assert.deepEqual([xs.earnings, xs.missingStarts, xs.lastClaim], [709, true, null], "the jockey's weight allowance is not a price");
+  assert.deepEqual([first.earnings, first.missingStarts], [null, false]);
+  assert.equal(back.missingStarts, true);
+  assert.deepEqual(going.drop, { price: false, class: { big: true, from: 55, to: 42 } });
+  assert.deepEqual([going.missingStarts, xs.drop], [false, { price: false, class: null }]);
 });
 
 test('a race FormFav has no form for is a 404; FormFav trouble is a friendly 503', async () => {

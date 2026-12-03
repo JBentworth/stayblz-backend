@@ -421,7 +421,7 @@ export function virtualRouter(mode: Mode) {
           fields = {
             source: "formfav",
             name: target.name.slice(0, 80),
-            breed: breedFor(target.code),
+            breed: breedFor(target.breed),
             trainer: (target.trainer ?? "").slice(0, 80),
             ...linkColumns(target),
             formfav_linked_by: viewer,

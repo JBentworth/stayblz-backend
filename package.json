@@ -13,6 +13,8 @@
     "build": "tsc",
     "start": "node dist/index.js",
     "post-update": "npm run build && node scripts/post-update.cjs",
+    "formfav:sires": "npm run build && node scripts/formfav-sires.cjs",
+    "formfav:classes": "npm run build && node scripts/formfav-classes.cjs",
     "r2:check": "npm run build && node scripts/r2-check.cjs",
     "push:keys": "node scripts/push-keys.cjs"
   },

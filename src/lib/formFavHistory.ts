@@ -14,6 +14,8 @@
  */
 import { supabase } from "./supabase";
 import * as idx from "./formFavIndex";
+import { claimPrice } from "./formFavConditions";
+import { inUsd } from "./cadRate";
 
 /** The first day saved to R2 (nothing earlier exists anywhere). */
 export const FIRST_SAVED_DAY = "2026-10-26";
@@ -59,7 +61,7 @@ export function dayPayload(day: idx.Day) {
             country: m.country,
             number: r.number,
             name: r.name,
-            class: r.raceClass ?? null,
+            class: idx.classWithPrice(day.code, day.date, m.slug, r),
             distance: r.distance ?? null,
             startTime: r.startTime,
             fieldSize: runners.length || null,
@@ -236,7 +238,7 @@ export async function historyHorse(key: string, before: string | null): Promise<
       country: s.country,
       raceNumber: s.raceNumber ?? null,
       raceName: s.raceName ?? null,
-      raceClass: s.raceClass ?? null,
+      raceClass: s.raceClass ?? idx.pastClass(s.code, iso(s.date), s.slug, s.raceNumber ?? null),
       distance: s.distance ?? null,
       startTime: s.startTime ? new Date(s.startTime).toISOString() : null,
       position: s.position ?? null,
@@ -245,6 +247,44 @@ export async function historyHorse(key: string, before: string | null): Promise<
       trainer: s.trainer ?? null,
     })),
   };
+}
+
+/**
+ * The last claiming price known for each of these horses before the window, by idx.horseKey, in US dollars. One race
+ * card's worth of names; a database without the history (or a hiccup) just has none.
+ */
+export async function lastClaimsBefore(code: idx.IndexCode, names: string[]): Promise<Map<string, idx.LastClaim>> {
+  const out = new Map<string, idx.LastClaim>();
+  const keys = [...new Set(names.map((n) => idx.horseKey(n, code)))].slice(0, 40);
+  if (!keys.length || Date.now() < unavailableUntil) return out;
+  const rows = async (q: PromiseLike<{ data: any; error: unknown }>): Promise<any[]> => {
+    const { data, error } = await q;
+    if (error) throw error;
+    return data ?? [];
+  };
+  try {
+    const horses = await rows(supabase.from("formfav_horses").select("id,horse_key").in("horse_key", keys));
+    if (!horses.length) return out;
+    const starts = await rows(supabase.from("formfav_starts").select("horse_id,race_id").in("horse_id", horses.map((h) => h.id)).order("race_id", { ascending: false }).limit(600));
+    const ids = [...new Set(starts.map((s) => s.race_id))];
+    if (!ids.length) return out;
+    const races = await rows(
+      supabase.from("formfav_races").select("id,race_date,slug,track,country,race_number,race_class").in("id", ids).lt("race_date", idx.windowStart()).order("race_date", { ascending: false }).limit(600),
+    );
+    const keyOf = new Map(horses.map((h) => [h.id, h.horse_key as string]));
+    for (const r of races) {
+      const date = iso(r.race_date);
+      const claim = claimPrice(r.race_class ?? idx.pastClass(code, date, r.slug, r.race_number), code);
+      if (!claim) continue;
+      for (const s of starts) {
+        const key = s.race_id === r.id ? keyOf.get(s.horse_id) : undefined;
+        if (key && !out.has(key)) out.set(key, { ...inUsd(claim, r.country, date), date, track: r.track ?? null });
+      }
+    }
+  } catch {
+    unavailableUntil = Date.now() + RETRY_MS;
+  }
+  return out;
 }
 
 export interface HistoryPerson {

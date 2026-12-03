@@ -252,6 +252,19 @@ test("tracking older horses: from the history or FormFav's search (US/Canada onl
   assert.ok(alerts.some((a) => /Kissin Perfect/.test(a.chat_title)), JSON.stringify(alerts));
 });
 
+test("last claiming prices from before the window, for a whole race card at once", async () => {
+  const run = (n, cls, names, country = "us") => ({ slug: "parx", track: "Parx", country, number: n, name: "Claiming", class: cls, runners: names.map((name) => ({ key: index.horseKey(name, "gallops"), name, position: 1 })) });
+  const save = async (date, races) => assert.equal((await supabase.rpc("formfav_history_save_day", { p_code: "gallops", p_date: date, p_races: races })).error, null);
+  await save(shift(TODAY, -60), [run(1, "CLAIMING $20,000", ["Long Memory", "Newer Price"]), run(2, "ALLOWANCE", ["No Price"])]);
+  await save(shift(TODAY, -45), [run(1, "CLAIMING $12,500 – $10,000", ["Newer Price"]), run(2, "CLAIMING", ["Long Memory"])]);
+  await save(shift(TODAY, -3), [run(1, "CLAIMING $1,000", ["Newer Price"])]); // in the window: the index's job
+  const got = await hist.lastClaimsBefore("gallops", ["Long Memory", "newer price", "No Price", "Nobody"]);
+  assert.deepEqual([...got.keys()].sort(), ["gallops|long memory", "gallops|newer price"]);
+  assert.deepEqual(got.get("gallops|long memory"), { min: 20000, max: 20000, kind: "claiming", date: shift(TODAY, -60), track: "Parx" });
+  assert.deepEqual([got.get("gallops|newer price").min, got.get("gallops|newer price").max], [10000, 12500]);
+  assert.equal((await hist.lastClaimsBefore("gallops", [])).size, 0);
+});
+
 test("prune drops races older than the keep limit and the horses/people left with no runs", async () => {
   const ancient = shift(TODAY, -400);
   const { error } = await supabase.rpc("formfav_history_save_day", {

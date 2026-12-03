@@ -260,6 +260,25 @@ export async function meetings(q: MeetingsQuery) {
   return { from: q.from, to: q.to, partial: failed.length > 0, meetings: out.map(({ firstStart: _f, ...m }) => m) };
 }
 
+/** "$24999.00" → 24999 (FormFav writes earnings as text); null without an amount over 0. */
+export function earnings(v: unknown): number | null {
+  const n = typeof v === "number" ? v : typeof v === "string" ? Number(v.replace(/[^0-9.]/g, "")) : NaN;
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+/**
+ * FormFav is missing most earlier starts of US/Canada flat horses: checked against full start lists for 423 horses that
+ * ran on 2026-11-18, it had fewer starts for 390 (about 30% of Thoroughbreds' starts, 12% of Quarter Horses'). So its
+ * record is never a career. This one says it has none at all although the horse has raced: the card shows money already
+ * earned or days since a last start (2026-12-02: Xs Nme, "Debutant", $709 earned).
+ */
+function missingStarts(r: any) {
+  if ((num(r?.stats?.overall?.starts) ?? 0) > 0) return false;
+  return earnings(r?.careerPrizeMoney) !== null || list(r?.decorators, 12).some((d) => d?.type === "freshened");
+}
+
+/** Badges that only mean "few starts in FormFav": 20 of 38 "Debutant" and 82 of 106 "Lightly Raced" weren't (same check). */
+const UNRELIABLE_BADGES = new Set(["debutant", "lightly_raced"]);
+
 const raceParams = (w: RaceWhere): Params => ({ date: w.date, track: w.track, race: w.race, race_code: w.raceCode, country: w.country, timezone: w.timezone });
 
 function form(w: RaceWhere) {
@@ -271,6 +290,7 @@ function form(w: RaceWhere) {
       jockey: str(r?.jockey),
       trainer: str(r?.trainer),
       weight: num(r?.weight),
+      /** The apprentice jockey's weight allowance, not a claiming price (that's lib/formFavConditions.ts). */
       claim: num(r?.claim),
       barrier: num(r?.barrier),
       age: num(r?.age),
@@ -278,13 +298,20 @@ function form(w: RaceWhere) {
       sire: str(r?.sire),
       dam: str(r?.dam),
       careerPrizeMoney: str(r?.careerPrizeMoney),
+      earnings: earnings(r?.careerPrizeMoney),
+      /** Raced before, but FormFav has none of those starts: its record is incomplete. */
+      missingStarts: missingStarts(r),
       form: str(r?.form),
       last20Starts: str(r?.last20Starts),
       scratched: bool(r?.scratched),
       stats: block(r?.stats, 3),
       speedMap: block(r?.speedMap, 1),
       classProfile: block(r?.classProfile, 1),
-      badges: list(r?.decorators, 12).map((d) => ({ label: str(d?.label), sentiment: str(d?.sentiment), detail: str(d?.detail) })),
+      /** This race's class against the horse's current level (classProfile.currentRating): { raceClassRating, classDifference, assessment: "slight_drop" … }. */
+      classFit: block(r?.raceClassFit, 1),
+      badges: list(r?.decorators, 12)
+        .filter((d) => w.raceCode !== "gallops" || !UNRELIABLE_BADGES.has(d?.type))
+        .map((d) => ({ type: str(d?.type), label: str(d?.label), sentiment: str(d?.sentiment), detail: str(d?.detail) })),
     })),
   }));
 }

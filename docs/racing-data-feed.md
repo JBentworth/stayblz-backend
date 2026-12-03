@@ -53,6 +53,30 @@ spotlights, tips, verdicts, bookmaker odds, silks images, links back to the sour
   `-- --yes …` (writes to the database in `.env`, i.e. production).
 - Limits: ≤4 requests a second (the plan allows 5), retries on 429/5xx, 60 s timeout per call.
 
+## Claiming prices in Entries & Results (2026-12-04)
+
+FormFav has sent no claiming price for Thoroughbred and Quarter Horse races since 2026-11-22. Free sources fill part of it:
+
+| Source | Code | Covers |
+|---|---|---|
+| Entry sheets ("overnights", PDFs) on the tracks' own sites: Gulfstream Park, Churchill Downs, Laurel Park, Remington Park, Woodbine | `lib/trackSheets.ts` | Price per horse, purse, sex, ages. 169 of 661 claiming races Nov 23 – Dec 5 |
+| Harness class codes ("15000CLNW2") | `lib/formFavConditions.ts` | 114 of 285 harness claiming races in 30 days |
+| FormFav's own class texts of Nov 3 – 30, saved | `lib/formFavPastClasses.ts` (`npm run formfav:classes`) | Last prices, for days saved without them |
+| Bank of Canada daily rate (free, no key) | `lib/cadRate.ts` | Canadian prices and purses in US dollars |
+
+- **Terms, for the site's owner to know:** Laurel's and Remington's websites ban robots and commercial use; Woodbine's allows
+  personal, non-commercial use only. None were found on Gulfstream's and Churchill's sites, and their robots.txt allow
+  everyone. The co-dev chose to read them all on 2026-12-04, without asking the tracks.
+  `TRACK_SHEETS=off` stops it; `TRACK_SHEETS=gulfstream-park,churchill-downs` leaves out the three above.
+- Kept: facts (price, purse, sex, ages, horse names to match on). Never the PDF, its wording or its layout.
+- Polite: a plain client name, robots.txt followed, 10 s between requests to a site, each PDF once ever, 24 h stop after a
+  refusal. **Never work around a refusal** (no proxies, no browser names).
+- Left out: Equibase (below), also through a track's site that shows Equibase's own data (Tampa Bay Downs); sites that turn
+  automated visits away (NYRA, Del Mar, Mountaineer, Zia Park, Delta Downs, Evangeline Downs, Caesars tracks); Horse Racing
+  Nation (terms, and its robots.txt bars AI tools).
+- To look at when they race again: Keeneland (April) and Lone Star Park list sheets on their own sites; Santa Anita
+  (Dec 26) has a page like Gulfstream's, with old sheets only on 2026-12-04.
+
 ## Rules
 
 - **No scraping equibase.com.** Its Terms of Use ban robots/scrapers and limit reuse to personal, non-commercial use.

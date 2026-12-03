@@ -3,6 +3,7 @@ import { supabase } from "./supabase";
 import { FormFavError, formFavKey, isNorthAmerica, search } from "./formFav";
 import * as idx from "./formFavIndex";
 import { historyHorse } from "./formFavHistory";
+import { BREED_NAMES, breedFromRecord, type Breed } from "./formFavBreed";
 
 /**
  * Linking a Stayblz horse to a race-data horse (FormFav, through the A–Z index in lib/formFavIndex.ts): Virtual
@@ -42,7 +43,8 @@ export function refFor(text: string) {
 /** One race start of one horse. */
 export const startBase = (s: idx.Start, name: string) => `${s.code}|${s.date}|${s.slug}|${s.raceNumber ?? 0}|${fold(name)}`;
 
-export const breedFor = (code: string) => (code === "harness" ? "Standardbred" : "Thoroughbred");
+/** A breed as it's saved on a horse; "" when race data can't tell. */
+export const breedFor = (breed: Breed | null | undefined) => (breed ? BREED_NAMES[breed] : "");
 
 const SEXES: Record<string, string> = {
   c: "colt",
@@ -117,6 +119,8 @@ export interface RacingTarget {
   trainer: string | null;
   /** FormFav's runner id, when the horse was found by FormFav's runner search. */
   runnerId: number | null;
+  /** Worked out by lib/formFavBreed.ts; null when there's nothing to go on. */
+  breed: Breed | null;
 }
 
 /**
@@ -134,11 +138,13 @@ export async function resolveRacingHorse(body: { name?: unknown; code?: unknown;
   idx.ensureIndex();
   if (idx.indexStatus().building) throw new LinkError(503, "Race data is still loading. Try again in a minute.");
   const horse = idx.getHorse(name, c);
-  if (horse) return { name: horse.name, code: c, key: idx.horseKey(horse.name, c), horse, trainer: horse.trainer, runnerId: null };
+  if (horse) return { name: horse.name, code: c, key: idx.horseKey(horse.name, c), horse, trainer: horse.trainer, runnerId: null, breed: horse.breed };
 
+  const flat = (sire: string | null, distances: (string | null)[]): Breed | null =>
+    c === "harness" ? "standardbred" : (breedFromRecord(sire, distances)?.breed ?? null);
   const older = await historyHorse(idx.horseKey(name, c), null);
   if (older)
-    return { name: older.name, code: c, key: idx.horseKey(older.name, c), horse: null, trainer: older.starts[0]?.trainer ?? null, runnerId: null };
+    return { name: older.name, code: c, key: idx.horseKey(older.name, c), horse: null, trainer: older.starts[0]?.trainer ?? null, runnerId: null, breed: flat(null, older.starts.map((s) => s.distance)) };
 
   let found;
   try {
@@ -153,7 +159,7 @@ export async function resolveRacingHorse(body: { name?: unknown; code?: unknown;
     .sort((a, b) => String(b.lastRaceDate ?? "").localeCompare(String(a.lastRaceDate ?? "")));
   const pick = wanted !== null ? exact.find((r) => r.id === wanted) : exact[0];
   if (!pick) throw new LinkError(404, "FormFav has no US or Canada horse by that name.");
-  return { name: pick.name, code: c, key: idx.horseKey(pick.name, c), horse: null, trainer: null, runnerId: pick.id };
+  return { name: pick.name, code: c, key: idx.horseKey(pick.name, c), horse: null, trainer: null, runnerId: pick.id, breed: flat(pick.sire ?? null, []) };
 }
 
 /** The link columns for a newly linked horse. */

@@ -10,9 +10,22 @@
  * (stayblz/formfav/days/<code>/<date>.json, never overwritten) and read back on the next boot instead of calling
  * FormFav — only in production or with FORMFAV_INDEX_PERSIST=on, so local development doesn't write to the shared
  * bucket. FORMFAV_INDEX=off stops the automatic refreshes.
+ *
+ * Breed (lib/formFavBreed.ts): meeting results have no sire, so the card of every flat race up to 1,010 yards is read
+ * once as well (≈ 17 a day; ≈ 500 in a full build, and after a restart for saved days from before sires were kept).
+ * An upcoming card is read again only when a new name is entered.
+ *
+ * Claiming prices: FormFav's class text, and for a few tracks their own entry sheets (lib/trackSheets.ts), which are kept
+ * apart from the days (R2 stayblz/formfav/sheets/<track>/<date>.json) and matched to the races by the horses in them.
+ * Days saved before 2026-11-28 have no class text: lib/formFavPastClasses.ts has it.
  */
 import { FormFavError, bool, fetchJson, formFavKey, list, num, str } from "./formFav";
 import { r2Storage, StorageError } from "./r2Storage";
+import { LONG_YARDS, breedView, fieldBreeds, horseBreed, raceBreed, yards, type Breed, type BreedCall, type FlatBreed } from "./formFavBreed";
+import { claimPrice, raceType, type ClaimPrice } from "./formFavConditions";
+import { ensureRates, inUsd } from "./cadRate";
+import { PAST_CLASSES } from "./formFavPastClasses";
+import { loadSheets, readSheets, sheetRaceOf } from "./trackSheets";
 
 const TZ = "America/New_York";
 const BACK_DAYS = 29;
@@ -33,6 +46,8 @@ interface Runner {
   number: number | null;
   position: number | null;
   scratched: boolean;
+  /** From the race card, for flat races up to LONG_YARDS only: undefined = not read yet, null = FormFav has none. */
+  sire?: string | null;
 }
 interface Race {
   number: number | null;
@@ -66,10 +81,12 @@ export interface IndexStore {
   /** Save a finished day (an existing copy is left as it is). */
   put(key: string, body: string): Promise<void>;
 }
+/** "gallops/2026-11-20" (a day) or "sheets/laurel-park/2026-11-20" (a track's entry sheet). */
+const r2Key = (key: string) => `formfav/${key.startsWith("sheets/") ? "" : "days/"}${key}.json`;
 const r2Store: IndexStore = {
   async get(key) {
     try {
-      return (await r2Storage.get("private", `formfav/days/${key}.json`)).body.toString("utf8");
+      return (await r2Storage.get("private", r2Key(key))).body.toString("utf8");
     } catch (e) {
       if (e instanceof StorageError && e.code === "not_found") return null;
       throw e;
@@ -77,7 +94,7 @@ const r2Store: IndexStore = {
   },
   async put(key, body) {
     try {
-      await r2Storage.put("private", `formfav/days/${key}.json`, Buffer.from(body), "application/json");
+      await r2Storage.put("private", r2Key(key), Buffer.from(body), "application/json");
     } catch (e) {
       if (e instanceof StorageError && e.code === "exists") return;
       throw e;
@@ -113,6 +130,7 @@ export function resetIndex(now?: () => Date) {
   everRefreshed = false;
   updatedAt = null;
   lastRun = null;
+  cardTries.clear();
   clock = now ?? (() => new Date());
   derived = emptyDerived();
 }
@@ -153,9 +171,36 @@ function toRace(r: any, classes: Map<number, string>): Race {
       .filter((p) => p.name),
   };
 }
+/** Cards that couldn't be read, so one that never comes isn't asked for at every refresh. */
+const cardTries = new Map<string, number>();
+const MAX_CARD_TRIES = 3;
+/** Fills in the sires of a meeting's short races (see the top), from the copy read earlier when the names are the same. */
+async function addSires(date: string, m: { slug: string; country: string }, races: Race[], earlier: Race[] | undefined, count: () => void) {
+  let added = false;
+  for (const r of races) {
+    const y = yards(r.distance);
+    if (r.number === null || r.abandoned || y === null || y > LONG_YARDS) continue;
+    const seen = new Map((earlier?.find((e) => e.number === r.number)?.runners ?? []).map((x) => [fold(x.name), x.sire]));
+    for (const x of r.runners) if (x.sire === undefined) x.sire = seen.get(fold(x.name));
+    if (r.runners.every((x) => x.sire !== undefined)) continue;
+    const key = `${date}|${m.slug}|${r.number}|${r.runners.length}`;
+    const tries = cardTries.get(key) ?? 0;
+    if (tries >= MAX_CARD_TRIES) continue;
+    try {
+      count();
+      const card = await fetchJson("/form", { date, track: m.slug, race: r.number, race_code: "gallops", country: m.country, timezone: TZ });
+      const sires = new Map(list(card?.runners, 40).map((x) => [fold(str(x?.name) ?? ""), str(x?.sire)]));
+      for (const x of r.runners) if (x.sire === undefined) x.sire = sires.get(fold(x.name)) ?? null;
+      added = true;
+    } catch {
+      cardTries.set(key, tries + 1); // the breed goes by the field or distance until it can be read
+    }
+  }
+  return added;
+}
 const raceDone = (r: Race) => r.abandoned || r.status === "final" || r.status === "abandoned";
 
-async function readDay(date: string, code: IndexCode, count: () => void): Promise<Day> {
+async function readDay(date: string, code: IndexCode, count: () => void, earlier?: Day): Promise<Day> {
   count();
   const listing = await fetchJson("/form/meetings", { date, race_code: code, timezone: TZ });
   const wanted = list(listing?.meetings, 300).filter((m) => COUNTRIES.has(str(m?.country) ?? "") && str(m?.slug));
@@ -180,6 +225,7 @@ async function readDay(date: string, code: IndexCode, count: () => void): Promis
       if (!(e instanceof FormFavError && e.status === 404)) throw e;
       complete = false; // nothing for this meeting yet
     }
+    if (code === "gallops") await addSires(date, { slug, country }, races, earlier?.meetings.find((x) => x.slug === slug)?.races, count);
     if (!races.length || !races.every(raceDone)) complete = complete && bool(m.abandoned);
     meetings.push({ track: str(m.track), slug, country, races });
   }
@@ -190,6 +236,19 @@ async function readDay(date: string, code: IndexCode, count: () => void): Promis
   if (date >= today) complete = false;
   else if (date < shift(today, -SETTLE_DAYS)) complete = true;
   return { v: 1, date, code, complete, meetings };
+}
+
+let pastClasses: Map<string, Map<number, string>> | null = null;
+/** A race's class text from before saved days kept it (lib/formFavPastClasses.ts), or null. */
+export function pastClass(code: string, date: string, slug: string, number: number | null): string | null {
+  if (!pastClasses) {
+    pastClasses = new Map();
+    for (const line of PAST_CLASSES.split("\n")) {
+      const [c, d, s, ...races] = line.split("|");
+      if (races.length) pastClasses.set(`${c}|${d}|${s}`, new Map(races.map((r) => [Number(r.slice(0, r.indexOf("="))), r.slice(r.indexOf("=") + 1)])));
+    }
+  }
+  return (number !== null && pastClasses.get(`${code}|${date}|${slug}`)?.get(number)) || null;
 }
 
 export function parseSaved(body: string, date: string, code: IndexCode): Day | null {
@@ -209,12 +268,20 @@ export function parseSaved(body: string, date: string, code: IndexCode): Day | n
           number: num(r?.number),
           name: str(r?.name),
           distance: str(r?.distance),
-          raceClass: str(r?.raceClass),
+          raceClass: str(r?.raceClass) ?? pastClass(code, date, str(m?.slug) ?? "", num(r?.number)),
           startTime: str(r?.startTime),
           status: str(r?.status),
           abandoned: bool(r?.abandoned),
           runners: list(r?.runners, 40)
-            .map((p) => ({ name: str(p?.name) ?? "", jockey: str(p?.jockey), trainer: str(p?.trainer), number: num(p?.number), position: num(p?.position), scratched: bool(p?.scratched) }))
+            .map((p) => ({
+              name: str(p?.name) ?? "",
+              jockey: str(p?.jockey),
+              trainer: str(p?.trainer),
+              number: num(p?.number),
+              position: num(p?.position),
+              scratched: bool(p?.scratched),
+              ...(p?.sire === undefined ? {} : { sire: str(p.sire) }),
+            }))
             .filter((p) => p.name),
         })),
       })),
@@ -228,6 +295,7 @@ export function parseSaved(body: string, date: string, code: IndexCode): Day | n
 export function refreshIndex(): Promise<void> {
   if (running) return running;
   running = (async () => {
+    void ensureRates();
     const run = { startedAt: clock().toISOString(), finishedAt: null as string | null, calls: 0, daysRead: 0, daysLoaded: 0, failed: 0 };
     lastRun = run;
     const all = windowDays();
@@ -250,26 +318,42 @@ export function refreshIndex(): Promise<void> {
             if (day) {
               days.set(key, day);
               run.daysLoaded++;
-              rebuild();
+              if (!everRefreshed) rebuild();
               continue;
             }
           }
           try {
-            const day = await readDay(date, code, () => run.calls++);
+            const day = await readDay(date, code, () => run.calls++, have);
             days.set(key, day);
             run.daysRead++;
             if (saved && day.complete && date < yesterday) await saved.put(key, JSON.stringify(day)).catch(() => undefined);
           } catch {
             run.failed++;
           }
-          rebuild();
+          // The first build shows what it has so far; after that once at the end will do (≈ ½ s of CPU each).
+          if (!everRefreshed) rebuild();
         }
       }),
     );
+    await loadSheets(sheetDays(), saved); // those read before
     everRefreshed = true;
     updatedAt = clock().toISOString();
-    run.finishedAt = updatedAt;
     rebuild();
+    // The lists are ready; breeds get better once the sires of days saved without them are in (before the listeners,
+    // which write the breed on linked horses).
+    const cards = [...days.values()].filter((d) => d.code === "gallops").flatMap((d) => d.meetings.map((m) => ({ date: d.date, m })));
+    let added = false;
+    next = 0;
+    await Promise.all(
+      Array.from({ length: PARALLEL }, async () => {
+        while (next < cards.length) {
+          const { date, m } = cards[next++];
+          if (await addSires(date, m, m.races, undefined, () => run.calls++)) added = true;
+        }
+      }),
+    );
+    if (added) rebuild();
+    run.finishedAt = clock().toISOString();
     for (const fn of [...listeners]) {
       try {
         fn();
@@ -277,10 +361,35 @@ export function refreshIndex(): Promise<void> {
         // a listener's problem never fails the refresh
       }
     }
+    // New entry sheets from the tracks, slowly and on their own: nothing waits for them.
+    sheetsRunning = readSheets(sheetDays(), span().today, saved).then(
+      (added) => void (added && rebuild()),
+      () => undefined,
+    );
   })().finally(() => {
     running = null;
   });
   return running;
+}
+
+let sheetsRunning: Promise<void> = Promise.resolve();
+/** For tests: wait for the entry sheets being read. */
+export const sheetsSettled = () => sheetsRunning;
+/** The flat racing days in the window, by track. */
+function sheetDays() {
+  const out = new Map<string, string[]>();
+  for (const day of days.values()) if (day.code === "gallops") for (const m of day.meetings) if (m.races.length) out.set(m.slug, [...(out.get(m.slug) ?? []), day.date]);
+  return out;
+}
+const sheetOf = (code: string, date: string, slug: string, r: Race) => (code === "gallops" ? sheetRaceOf(slug, date, r.runners.map((x) => x.name)) : null);
+/** "CLAIMING" → "CLAIMING $12,500 – $10,000" when only the track's sheet has the price: the race history keeps this text. */
+export function classWithPrice(code: string, date: string, slug: string, r: Race): string | null {
+  const text = r.raceClass ?? null;
+  const claim = sheetOf(code, date, slug, r)?.race.claim;
+  if (!claim || claimPrice(text)) return text;
+  const usd = (n: number) => `$${n.toLocaleString("en-US")}`;
+  const priced = `${text ?? (claim.kind === "optional" ? "OPTIONAL CLAIMING" : "CLAIMING")} ${usd(claim.max)}${claim.min < claim.max ? ` – ${usd(claim.min)}` : ""}`;
+  return claimPrice(priced) ? priced : text;
 }
 
 const listeners = new Set<() => void>();
@@ -324,6 +433,14 @@ export interface Start {
   country: string;
   raceNumber: number | null;
   raceName: string | null;
+  raceClass: string | null;
+  /** "Maiden claiming" … (lib/formFavConditions.ts). */
+  raceType: string | null;
+  /**
+   * The claiming price: the horse's own where the track's entry sheet was read (null when it ran in the race without one),
+   * else the race's from FormFav's class text. In the track's own currency, except in what getHorse and lastClaim return.
+   */
+  claim: ClaimPrice | null;
   /** As FormFav writes it, e.g. "1308m" (null in days saved before it was kept). */
   distance: string | null;
   startTime: string | null;
@@ -340,6 +457,8 @@ interface HorseEntry {
   name: string;
   code: IndexCode;
   starts: Start[];
+  /** Flat horses only (harness = Standardbred). */
+  breed: BreedCall | null;
 }
 interface PersonEntry {
   kind: "jockey" | "trainer";
@@ -348,7 +467,7 @@ interface PersonEntry {
   buckets: Map<string, Bucket>; // `${code}|${country}`
 }
 function emptyDerived() {
-  return { horses: [] as HorseEntry[], horseByKey: new Map<string, HorseEntry>(), jockeys: [] as PersonEntry[], trainers: [] as PersonEntry[] };
+  return { horses: [] as HorseEntry[], horseByKey: new Map<string, HorseEntry>(), jockeys: [] as PersonEntry[], trainers: [] as PersonEntry[], raceBreeds: new Map<string, FlatBreed | "mixed">() };
 }
 let derived = emptyDerived();
 
@@ -370,6 +489,8 @@ export function surnameKey(name: string) {
 const isRide = (s: Start) => !s.scratched && s.status === "final";
 const isUpcoming = (s: Start, today: string) => !s.scratched && s.status !== "final" && s.status !== "abandoned" && s.date >= today;
 
+const raceKey = (code: string, date: string, slug: string, number: number | null) => `${code}|${date}|${slug}|${number}`;
+
 function rebuild() {
   const horseByKey = new Map<string, HorseEntry>();
   const people = new Map<string, PersonEntry>();
@@ -390,11 +511,27 @@ function rebuild() {
       if (!b.last || s.date > b.last) b.last = s.date;
     } else if (isUpcoming(s, today)) b.upcoming++;
   };
+  // Names with a start over LONG_YARDS: what the breed of a short race's runners goes by after their sire.
+  const ranLong = new Set<string>();
+  for (const day of days.values())
+    if (day.code === "gallops")
+      for (const m of day.meetings)
+        for (const r of m.races) if ((yards(r.distance) ?? 0) > LONG_YARDS) for (const p of r.runners) if (!p.scratched) ranLong.add(fold(p.name));
+  const raceBreeds = new Map<string, FlatBreed | "mixed">();
+  const callOf = new Map<Start, BreedCall | null>();
+  const conditions = new Map<string, Pick<Start, "raceType" | "claim">>(); // few different texts, thousands of races
   for (const day of days.values())
     for (const m of day.meetings)
       for (const r of m.races) {
         const fieldSize = r.runners.filter((x) => !x.scratched).length || null;
-        for (const p of r.runners) {
+        const calls = day.code === "gallops" ? fieldBreeds(r.distance, r.runners, (name) => ranLong.has(fold(name))) : [];
+        const whole = raceBreed(calls);
+        if (whole) raceBreeds.set(raceKey(day.code, day.date, m.slug, r.number), whole);
+        const text = `${day.code}|${r.raceClass ?? ""}|${r.name ?? ""}`;
+        let about = conditions.get(text);
+        if (!about) conditions.set(text, (about = { raceType: raceType(r.raceClass, r.name, day.code), claim: claimPrice(r.raceClass, day.code) }));
+        const sheet = sheetOf(day.code, day.date, m.slug, r);
+        for (const [i, p] of r.runners.entries()) {
           const s: Start = {
             date: day.date,
             code: day.code,
@@ -404,6 +541,9 @@ function rebuild() {
             country: m.country,
             raceNumber: r.number,
             raceName: r.name,
+            raceClass: r.raceClass ?? null,
+            ...about,
+            ...(sheet?.race.claim && { claim: ownClaim(sheet, p.name) }),
             distance: r.distance ?? null,
             startTime: r.startTime,
             status: r.abandoned ? "abandoned" : r.status,
@@ -415,8 +555,9 @@ function rebuild() {
           };
           const hk = `${fold(p.name)}|${day.code}`;
           let h = horseByKey.get(hk);
-          if (!h) horseByKey.set(hk, (h = { name: p.name, code: day.code, starts: [] }));
+          if (!h) horseByKey.set(hk, (h = { name: p.name, code: day.code, starts: [], breed: null }));
           h.starts.push(s);
+          callOf.set(s, calls[i] ?? null);
           if (!p.scratched) {
             person("jockey", p.jockey, s);
             person("trainer", p.trainer, s);
@@ -424,11 +565,15 @@ function rebuild() {
         }
       }
   const byTime = (a: Start, b: Start) => (b.date + (b.startTime ?? "")).localeCompare(a.date + (a.startTime ?? ""));
-  for (const h of horseByKey.values()) h.starts.sort(byTime);
+  for (const h of horseByKey.values()) {
+    h.starts.sort(byTime);
+    const ran = h.starts.filter((s) => !s.scratched);
+    h.breed = horseBreed((ran.length ? ran : h.starts).map((s) => callOf.get(s) ?? null));
+  }
   const horses = [...horseByKey.values()].sort((a, b) => collator.compare(a.name, b.name) || a.code.localeCompare(b.code));
   const sortPeople = (kind: "jockey" | "trainer") =>
     [...people.values()].filter((p) => p.kind === kind).sort((a, b) => collator.compare(a.sortKey, b.sortKey) || collator.compare(a.name, b.name));
-  derived = { horses, horseByKey, jockeys: sortPeople("jockey"), trainers: sortPeople("trainer") };
+  derived = { horses, horseByKey, jockeys: sortPeople("jockey"), trainers: sortPeople("trainer"), raceBreeds };
 }
 
 // ── queries ──────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -451,6 +596,7 @@ function horseSummary(h: HorseEntry, today: string) {
   return {
     name: h.name,
     code: h.code,
+    ...breedOf(h),
     countries: [...new Set(h.starts.map((s) => s.country))].sort(),
     starts: rides.length,
     wins: rides.filter((s) => s.position === 1).length,
@@ -479,6 +625,32 @@ function horseSummary(h: HorseEntry, today: string) {
     jockey: latest?.jockey ?? null,
     trainer: latest?.trainer ?? null,
   };
+}
+
+/** A horse's breed for the API: `breedSure` false = only likely. */
+const breedOf = (h: HorseEntry): { breed: Breed | null; breedSure: boolean } =>
+  h.code === "harness" ? { breed: "standardbred", breedSure: true } : breedView(h.breed);
+
+/** What the horses in a flat race are ("mixed": both breeds), or null when the race isn't in the window. */
+export const raceBreedAt = (code: string, date: string, slug: string, number: number | null) =>
+  derived.raceBreeds.get(raceKey(code, date, slug, number)) ?? null;
+
+/** The track's sheet for a race in the window (by the runners FormFav has for it), or null. */
+export function sheetAt(code: string, date: string, slug: string, names: string[]) {
+  return code === "gallops" ? sheetRaceOf(slug, date, names) : null;
+}
+/** What a horse itself ran for, by the sheet. A horse the sheet doesn't have goes by the race's price. */
+export function ownClaim(sheet: NonNullable<ReturnType<typeof sheetRaceOf>>, name: string): ClaimPrice | null {
+  const horse = sheet.horse(name);
+  if (!horse) return sheet.race.claim;
+  return horse.price ? { min: horse.price, max: horse.price, kind: "claiming" } : null;
+}
+
+export type LastClaim = ClaimPrice & { date: string; track: string | null };
+/** The last claiming price known for a horse before a day, in the window (not every race has its price). US dollars. */
+export function lastClaim(name: string, code: string, before: string): LastClaim | null {
+  const s = derived.horseByKey.get(`${fold(name)}|${code}`)?.starts.find((x) => x.claim && !x.scratched && x.date < before);
+  return s ? { ...inUsd(s.claim!, s.country, s.date), date: s.date, track: s.track } : null;
 }
 
 /**
@@ -542,7 +714,7 @@ export const savedDayStore = () => store();
 export function getHorse(name: string, code: IndexCode) {
   const h = derived.horseByKey.get(`${fold(name)}|${code}`);
   if (!h) return null;
-  return { ...horseSummary(h, span().today), history: h.starts };
+  return { ...horseSummary(h, span().today), history: h.starts.map((s) => (s.claim && s.country === "ca" ? { ...s, claim: inUsd(s.claim, s.country, s.date) } : s)) };
 }
 
 type PersonRow = {
@@ -616,6 +788,7 @@ export interface OverviewRace {
   raceName: string | null;
   raceClass: string | null;
   distance: string | null;
+  breed: Breed | "mixed" | null;
   startTime: string | null;
   /** Runners not scratched. */
   runners: number;
@@ -675,6 +848,7 @@ export function overview(q: OverviewQuery) {
           raceName: r.name,
           raceClass: r.raceClass ?? null,
           distance: r.distance ?? null,
+          breed: day.code === "harness" ? "standardbred" : raceBreedAt(day.code, day.date, m.slug, r.number),
           startTime: r.startTime,
           runners: r.runners.filter((x) => !x.scratched).length,
           stakes,
@@ -769,6 +943,8 @@ export function raceStatus(name: string, code: string) {
   if (!h) return null;
   const s = horseSummary(h, span().today);
   return {
+    breed: s.breed,
+    breedSure: s.breedSure,
     starts: s.starts,
     wins: s.wins,
     places: s.places,

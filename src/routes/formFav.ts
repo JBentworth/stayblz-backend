@@ -4,6 +4,10 @@ import { asyncRoute } from "../middleware/asyncRoute";
 import * as ff from "../lib/formFav";
 import * as idx from "../lib/formFavIndex";
 import * as hist from "../lib/formFavHistory";
+import { atMost, breedOfRace, horseProfile, raceView, settledBreed, type HorseProfile } from "../lib/formFavProfile";
+import { sireBreed } from "../lib/formFavBreed";
+import { claimPrice, raceType } from "../lib/formFavConditions";
+import { ensureRates, inUsd } from "../lib/cadRate";
 
 /**
  * Stayblz Data → FormFav (signed in): racing form, results, predictions and stats from FormFav, through our server.
@@ -121,7 +125,19 @@ router.get(
       timezones: someOf(one(req, "timezones"), ff.TIMEZONES),
       countries: someOf(one(req, "countries"), ff.COUNTRIES),
     };
-    return () => ff.meetings(q);
+    return async () => {
+      const found = await ff.meetings(q);
+      return {
+        ...found,
+        meetings: found.meetings.map((m) => ({
+          ...m,
+          races: m.races.map((r) => ({
+            ...r,
+            breed: breedOfRace({ code: m.raceCode, date: m.date, slug: m.slug ?? "", number: r.number, distance: r.distance }),
+          })),
+        })),
+      };
+    };
   }),
 );
 
@@ -136,7 +152,7 @@ router.get(
       country: country(one(req, "country")) ?? "us",
       timezone: timezone(one(req, "timezone")) ?? "America/New_York",
     };
-    return () => ff.race(w);
+    return async () => raceView(w, await ff.race(w));
   }),
 );
 
@@ -265,6 +281,9 @@ router.get(
   }),
 );
 
+/** The card's details are an extra: a slow FormFav doesn't hold up the horse (they're cached for the next time). */
+const PROFILE_WAIT_MS = 3000;
+
 router.get(
   "/horse",
   handle((req) => {
@@ -273,12 +292,16 @@ router.get(
     const code = need(oneOf(one(req, "code"), idx.INDEX_CODES));
     return async () => {
       idx.ensureIndex();
+      await ensureRates();
       const horse = idx.getHorse(name, code);
       // Older runs from the Stayblz race history (before the window, or all of them for a horse not in it).
-      const stored = await hist.historyHorse(idx.horseKey(name, code), horse ? idx.windowStart() : null);
+      const [stored, profile] = await Promise.all([
+        hist.historyHorse(idx.horseKey(name, code), horse ? idx.windowStart() : null),
+        horse ? atMost(PROFILE_WAIT_MS, horseProfile(horse.name, horse.history)) : null,
+      ]);
       const older = stored && stored.starts.length ? stored : null;
       if (!horse && !older) throw new ff.FormFavError(404);
-      return withHistory(horse, older, code);
+      return withHistory(horse, older, code, profile);
     };
   }),
 );
@@ -311,6 +334,9 @@ const asStart = (s: hist.HistoryStart): idx.Start => ({
   country: s.country,
   raceNumber: s.raceNumber,
   raceName: s.raceName,
+  raceClass: s.raceClass,
+  raceType: raceType(s.raceClass, s.raceName, s.code),
+  claim: inUsd(claimPrice(s.raceClass, s.code), s.country, s.date),
   distance: s.distance,
   startTime: s.startTime,
   status: "final",
@@ -324,7 +350,7 @@ const asStart = (s: hist.HistoryStart): idx.Start => ({
  * The window's horse with its older runs appended, or (not in the window) the history's. `inWindow` says which;
  * `archive` = the Stayblz record since the history began (window + older final runs), null without history.
  */
-function withHistory(horse: Window | null, older: hist.HistoryHorse | null, code: idx.IndexCode) {
+function withHistory(horse: Window | null, older: hist.HistoryHorse | null, code: idx.IndexCode, profile: HorseProfile | null) {
   const olderStarts = (older?.starts ?? []).map(asStart);
   const history = [...(horse?.history ?? []), ...olderStarts];
   const runs = history.filter((s) => !s.scratched && s.status === "final");
@@ -348,11 +374,13 @@ function withHistory(horse: Window | null, older: hist.HistoryHorse | null, code
     timezone: last.timezone,
     fieldSize: last.fieldSize,
   };
+  const breed = settledBreed(code, horse, profile?.sire ?? null, history.map((s) => s.distance));
   // In the window only as an entry or a scratching: its last run is an older one.
-  if (horse) return { ...horse, lastStart: horse.lastStart ?? lastStart, history, inWindow: true, archive };
+  if (horse) return { ...horse, ...breed, lastStart: horse.lastStart ?? lastStart, history, inWindow: true, archive, profile };
   return {
     name: older!.name,
     code,
+    ...breed,
     countries: [...new Set(olderStarts.map((s) => s.country))].sort(),
     starts: 0,
     wins: 0,
@@ -364,6 +392,7 @@ function withHistory(horse: Window | null, older: hist.HistoryHorse | null, code
     history,
     inWindow: false,
     archive,
+    profile,
   };
 }
 
@@ -387,7 +416,8 @@ router.get(
         const fromHistory = (await hist.historySearch("horse", q, codes, OLDER_MAX * 2))
           .filter((h) => h.kind === "horse" && !idx.getHorse(h.name, h.code))
           .slice(0, OLDER_MAX)
-          .map((h) => ({ ...h, source: "history" as const, countryConfirmed: true }));
+          // The search has no distances to tell a flat horse's breed by; opening the horse does.
+          .map((h) => ({ ...h, breed: h.kind === "horse" && h.code === "harness" ? "standardbred" : null, source: "history" as const, countryConfirmed: true }));
         const seen = new Set(fromHistory.map((h) => h.key));
         const fromFormFav: Record<string, unknown>[] = [];
         for (const code of codes) {
@@ -413,6 +443,7 @@ router.get(
               country: r.country ?? null,
               sire: r.sire ?? null,
               dam: r.dam ?? null,
+              breed: code === "harness" ? "standardbred" : sireBreed(r.sire),
               source: "formfav",
               countryConfirmed: true,
             });
