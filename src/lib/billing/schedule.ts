@@ -1,89 +1,58 @@
 import { supabase } from "../supabase";
-import { paymentProvider } from "./provider";
+import { providerFor, type ChargeOutcome } from "./provider";
 import { rpc } from "./errors";
-import { payInvoice, type PayResult } from "./engine";
-import { billingAlert, money, stableStaff } from "./alerts";
+import { announceRefund, billingSettings, chargeRequest, finishPayment, payInvoice, type ChargeContext } from "./engine";
+import { afterFailure, afterPayment } from "./outcomes";
+import { billingAlert, money } from "./alerts";
 
 /**
  * The billing schedule (every minute while the server is awake, and once when it starts):
- *   1. reconcile  payments left "pending" by a crash: ask the processor again with the same key
- *   2. settle     bank transfers whose clearing time has come
- *   3. cycle      renewals: end what was cancelled, open the next period's invoice, trial reminders
- *   4. collect    charge invoices due for automatic payment (renewals, client autopay), retry failures
+ *   1. reconcile  payments left "pending": a crash between the processor and finish (ask again with the same key),
+ *                 or a payer who never finished their bank check (given up after 30 minutes)
+ *   2. settle     bank transfers whose clearing time has come (backup for the processor's webhook)
+ *   3. refunds    refunds still pending (backup for the webhook; or re-sent with the same key if never answered)
+ *   4. cycle      renewals: end what was cancelled, open the next period's invoice, trial reminders
+ *   5. collect    charge invoices due for automatic payment (renewals, client autopay), retry failures
  *
- * Render's free plan sleeps; on waking the schedule catches up (everything is "due at or before now").
+ * The server may sleep or restart; on waking the schedule catches up (everything is "due at or before now").
  * Each step claims its rows with a lease in SQL, so two runs at once never handle the same payment.
+ * Rows made by a processor that isn't connected any more can't be asked about: they're counted as errors and logged.
  */
-type Claimed = { id: string; channel?: string; amount?: number; method?: { ref?: string; type?: string }; auto?: boolean; providerRef?: string; invoiceId: string };
+type StaleRow = ChargeContext & { id: string };
 
-const report = () => ({ reconciled: 0, settled: 0, renewalsOpened: 0, ended: 0, collected: 0, failed: 0, errors: 0 });
+const report = () => ({ reconciled: 0, settled: 0, refunds: 0, renewalsOpened: 0, ended: 0, collected: 0, failed: 0, errors: 0 });
 export type SweepReport = ReturnType<typeof report>;
 
-async function afterFailure(invoiceId: string, code: string | null, auto: boolean) {
-  if (!auto) return;
-  const r = await rpc<{ skipped?: boolean; final?: boolean; invoice?: { accountId: string | null; kind: string; number: string; total: number; stableName: string | null; id: string; subscriptionId: string | null }; nextAttemptAt?: string | null }>(
-    supabase,
-    "billing_collect_failed",
-    { p_invoice: invoiceId, p_code: code ?? "declined" },
-  );
-  if (r.skipped || !r.invoice?.accountId) return;
-  const inv = r.invoice;
-  const when = r.nextAttemptAt ? new Date(r.nextAttemptAt).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" }) : null;
-  if (inv.kind === "subscription") {
-    billingAlert(
-      [inv.accountId!],
-      r.final ? "Your plan has ended" : "Payment didn't go through",
-      r.final
-        ? `We couldn't charge ${money(inv.total)} after several tries, so the plan was cancelled. You can subscribe again any time.`
-        : `We couldn't charge ${money(inv.total)} for your plan. We'll try again on ${when}. Update your card to keep access.`,
-      "/billing",
-      inv.id,
-    );
-  } else {
-    billingAlert(
-      [inv.accountId!],
-      "Autopay didn't go through",
-      r.final
-        ? `${inv.number} from ${inv.stableName ?? "your stable"} is still due. Pay it from Billing.`
-        : `${inv.number} from ${inv.stableName ?? "your stable"}: we'll try again on ${when}.`,
-      `/billing/invoices/${inv.id}`,
-      inv.id,
-    );
-  }
-}
-
-async function bankFailed(result: PayResult) {
-  if (result.payment.status !== "failed" || result.payment.channel !== "bank") return;
-  const inv = result.invoice;
-  if (inv.accountId && !result.payment.auto)
-    billingAlert([inv.accountId], "Bank payment didn't clear", `${money(result.payment.amount)} for ${inv.number}: ${result.payment.failureMessage ?? "the bank returned it"}.`, inv.issuer === "stable" ? `/billing/invoices/${inv.id}` : "/billing", inv.id);
-  if (inv.issuer === "stable" && inv.stableId) {
-    const staff = await stableStaff(inv.stableId);
-    billingAlert(staff, "A bank payment was returned", `${inv.billTo?.name || "A client"}'s ${money(result.payment.amount)} for ${inv.number} didn't clear. The invoice is due again.`, `/workspace/billing/invoices/${inv.id}?stable=${inv.stableId}`, inv.id);
-  }
-}
+/** How long a payer has to finish their bank check before the payment is called off. */
+export const ACTION_TIMEOUT_MS = 30 * 60_000;
 
 async function reconcile(out: SweepReport) {
-  const stale = await rpc<Claimed[]>(supabase, "billing_stale_claim", { p_limit: 20 });
+  const s = await billingSettings();
+  const stale = await rpc<StaleRow[]>(supabase, "billing_stale_claim", { p_limit: 20 });
   for (const p of stale) {
     try {
-      const method = (p.method ?? {}) as { ref?: string; type?: string; expMonth?: number; expYear?: number };
-      const outcome = await paymentProvider().charge({
-        token: method.ref ?? "",
-        type: method.type === "bank" ? "bank" : "card",
-        amountCents: p.amount ?? 0,
-        idempotencyKey: p.id,
-      });
-      const result = await rpc<PayResult>(supabase, "billing_pay_finish", {
-        p_payment: p.id,
-        p_status: outcome.status,
-        p_ref: outcome.providerRef,
-        p_code: outcome.status === "failed" ? outcome.failureCode : null,
-        p_message: outcome.status === "failed" ? outcome.failureMessage : null,
-        p_settles_at: outcome.status === "processing" ? new Date(Date.now() + 3 * 60_000).toISOString() : null,
-      });
+      const provider = providerFor(p.provider, s.mode === "live");
+      if (!provider) {
+        out.errors++;
+        console.error(`[billing] pending payment ${p.id} belongs to processor "${p.provider}", which isn't connected`);
+        continue;
+      }
+      let outcome: ChargeOutcome;
+      if (p.providerRef) {
+        // The processor answered before (e.g. waiting for the bank check): ask how it stands now.
+        outcome = await provider.retrieve(p.providerRef);
+        if (outcome.status === "requires_action") {
+          if (Date.now() - new Date(p.createdAt).getTime() < ACTION_TIMEOUT_MS) continue;
+          outcome = await provider.cancel(p.providerRef);
+          if (outcome.status === "requires_action") continue;
+        }
+      } else {
+        // We never heard back: the same request with the same key (never a second charge).
+        outcome = await provider.charge(chargeRequest(p, true));
+      }
+      const result = await finishPayment(p.id, outcome);
       out.reconciled++;
-      if (result.payment.status === "failed") await afterFailure(p.invoiceId, result.payment.failureCode, !!p.auto);
+      if (result.payment.status !== "pending") await afterPayment(result, p.auto);
     } catch {
       out.errors++;
     }
@@ -91,27 +60,54 @@ async function reconcile(out: SweepReport) {
 }
 
 async function settle(out: SweepReport) {
-  const due = await rpc<Claimed[]>(supabase, "billing_settle_claim", { p_limit: 20 });
+  const s = await billingSettings();
+  const due = await rpc<{ id: string; providerRef: string | null; provider: string; auto: boolean; invoiceId: string }[]>(supabase, "billing_settle_claim", { p_limit: 20 });
   for (const p of due) {
     try {
-      const outcome = await paymentProvider().retrieve(p.providerRef ?? "");
-      if (outcome.status === "processing") continue;
-      const result = await rpc<PayResult>(supabase, "billing_pay_finish", {
-        p_payment: p.id,
-        p_status: outcome.status,
-        p_ref: outcome.providerRef,
-        p_code: outcome.status === "failed" ? outcome.failureCode : null,
-        p_message: outcome.status === "failed" ? outcome.failureMessage : null,
-        p_settles_at: null,
-      });
-      out.settled++;
-      if (result.payment.status === "failed") {
-        await bankFailed(result);
-        await afterFailure(p.invoiceId, result.payment.failureCode, !!p.auto);
-      } else if (result.payment.status === "succeeded" && result.invoice.issuer === "stable" && result.invoice.stableId) {
-        const staff = await stableStaff(result.invoice.stableId);
-        billingAlert(staff, result.paid ? "Invoice paid" : "Payment received", `${result.invoice.billTo?.name || "A client"}'s bank payment of ${money(result.payment.amount)} for ${result.invoice.number} cleared`, `/workspace/billing/invoices/${result.invoice.id}?stable=${result.invoice.stableId}`, result.invoice.id);
+      const provider = providerFor(p.provider, s.mode === "live");
+      if (!provider || !p.providerRef) {
+        out.errors++;
+        continue;
       }
+      const outcome = await provider.retrieve(p.providerRef);
+      if (outcome.status === "processing" || outcome.status === "requires_action") continue;
+      const result = await finishPayment(p.id, outcome);
+      out.settled++;
+      await afterPayment(result, p.auto);
+    } catch {
+      out.errors++;
+    }
+  }
+}
+
+async function refunds(out: SweepReport) {
+  const s = await billingSettings();
+  const pending = await rpc<{ id: string; provider: string; providerRef: string | null; amount: number; paymentRef: string | null; merchantRef: string | null }[]>(
+    supabase,
+    "billing_refund_stale_claim",
+    { p_limit: 20 },
+  );
+  for (const r of pending) {
+    try {
+      const provider = providerFor(r.provider, s.mode === "live");
+      if (!provider) {
+        out.errors++;
+        continue;
+      }
+      const outcome = r.providerRef
+        ? await provider.retrieveRefund(r.providerRef)
+        : await provider.refund({ paymentRef: r.paymentRef ?? "", amountCents: r.amount, idempotencyKey: r.id, merchantRef: r.merchantRef });
+      if (outcome.status === "pending") {
+        await rpc(supabase, "billing_refund_pending", { p_refund: r.id, p_ref: outcome.providerRef });
+        continue;
+      }
+      const done = await rpc<{ refund: { status: string; amount_cents: number }; invoice?: { accountId: string | null; id: string; number: string | null } }>(
+        supabase,
+        "billing_refund_finish",
+        { p_refund: r.id, p_ok: outcome.status === "succeeded", p_ref: outcome.providerRef, p_message: outcome.status === "failed" ? outcome.message : null },
+      );
+      out.refunds++;
+      announceRefund(done as never, false);
     } catch {
       out.errors++;
     }
@@ -154,14 +150,13 @@ async function collect(out: SweepReport) {
         key: `auto-${item.invoiceId}-${item.attempts}`,
         auto: true,
       });
-      if (result.payment.status === "failed") {
-        await afterFailure(item.invoiceId, result.payment.failureCode, true);
-        out.failed++;
-      } else out.collected++;
+      // payInvoice already scheduled the retry / sent the alerts for a failure.
+      if (result.payment.status === "failed") out.failed++;
+      else out.collected++;
     } catch (error) {
       const code = (error as { code?: string }).code;
-      // Somebody is paying it right now, or the card was removed: count it as a failed try (not for "in progress").
-      if (code === "method_not_found") {
+      // The card was removed, or was saved with a processor no longer in use: a failed try (not for "in progress").
+      if (code === "method_not_found" || code === "method_other_processor") {
         await afterFailure(item.invoiceId, "no_payment_method", true).catch(() => undefined);
         out.failed++;
       } else out.errors++;
@@ -175,7 +170,7 @@ export function runBillingSweep(): Promise<SweepReport> {
   if (running) return running;
   running = (async () => {
     const out = report();
-    for (const step of [reconcile, settle, cycle, collect]) {
+    for (const step of [reconcile, settle, refunds, cycle, collect]) {
       try {
         await step(out);
       } catch (error) {

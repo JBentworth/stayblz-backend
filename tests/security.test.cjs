@@ -82,6 +82,13 @@ const PUBLIC_ROUTES = [
   // Pay links: the long random token in the link is the permission (card-testing limits inside).
   'GET /api/pay/:token',
   'POST /api/pay/:token/pay',
+  // …and the bank check after paying by link: only a payment on that link's invoice (same limits).
+  'POST /api/pay/:token/payments/:id/check',
+  // Which card fields to show (processor name + publishable key): public config, never a secret.
+  'GET /api/pay/processor',
+  // Payment processor webhooks: the processor's signature over the raw body is the permission
+  // (provider.parseWebhook; bad/old signatures → 400, nothing recorded).
+  'POST /api/billing/webhook/:provider',
   // Paddock calls: a seat key (X-Paddock-Seat) or a return pass is the permission, not a cookie.
   'POST /api/paddock/live/sync',
   'POST /api/paddock/live/send',

@@ -5,13 +5,16 @@ import { authLimit } from "../middleware/authLimits";
 import { supabase } from "../lib/supabase";
 import { BillingError, rpc, sendBillingError } from "../lib/billing/errors";
 import { paymentProvider } from "../lib/billing/provider";
-import { payInvoice, purchase, savedMethod, subscribe, subscriptionJson } from "../lib/billing/engine";
+import { canPayOnline, checkPayment, ensureCustomer, payInvoice, purchase, savedMethod, subscribe, subscriptionJson, type PaymentAction, type PaymentJson } from "../lib/billing/engine";
 import * as input from "../lib/billing/input";
 
 /**
  * Your Billing (signed in): plans, cards and bank accounts, invoices and receipts, bills from stables, autopay.
  * Everything is for the signed-in account only; a stable's bills reach you when they're addressed to your
  * account's email. While billing is in test mode only Stayblz test cards/banks work and nothing real is charged.
+ *
+ * Card payments may need the payer's bank check (3-D Secure): those answer 202 with `action` (a client secret for the
+ * processor's browser library); the browser finishes the check, then calls POST /payments/:id/check.
  */
 const router = Router();
 router.use(requireAuth);
@@ -40,6 +43,14 @@ const handle =
     }
   });
 
+/** 402 = declined (the words are for the payer), 202 = waiting for the payer's bank check, else `ok`. */
+function payResponse(res: Response, body: { payment?: PaymentJson | null; action?: PaymentAction; [key: string]: unknown }, ok: number) {
+  if (body.payment?.status === "failed")
+    return res.status(402).json({ code: body.payment.failureCode ?? "card_declined", error: body.payment.failureMessage ?? "The payment didn't go through.", ...body });
+  if (body.action) return res.status(202).json(body);
+  return res.status(ok).json(body);
+}
+
 const id = (req: Request) => {
   if (!input.isUuid(req.params.id)) throw new BillingError(404, "not_found", "Not found.");
   return req.params.id;
@@ -48,8 +59,12 @@ const id = (req: Request) => {
 router.get(
   "/overview",
   handle(async (req, res) => {
-    const data = await rpc(supabase, "billing_overview", { p_account: me(req).id, p_email: me(req).email ?? "" });
-    res.json({ ...(data as object), provider: { name: paymentProvider().name, live: paymentProvider().live } });
+    const provider = paymentProvider();
+    const data = await rpc<{ methods?: { id: string }[] } & Record<string, unknown>>(supabase, "billing_overview", { p_account: me(req).id, p_email: me(req).email ?? "" });
+    // Cards saved with a processor (or mode) no longer in use can't pay: they aren't offered.
+    const { data: usable } = await supabase.from("billing_methods").select("id").eq("account_id", me(req).id).eq("status", "active").eq("provider", provider.name).eq("test", !provider.live);
+    const ok = new Set((usable ?? []).map((m) => m.id as string));
+    res.json({ ...data, methods: (data.methods ?? []).filter((m) => ok.has(m.id)), provider: { name: provider.name, live: provider.live }, processor: provider.publicConfig() });
   }),
 );
 
@@ -79,35 +94,67 @@ router.put(
 
 /* ---------- Cards and bank accounts ---------- */
 
+const methodType = (value: unknown) => {
+  const type = value === "bank" ? "bank" : value === "card" ? "card" : null;
+  if (!type) throw new BillingError(400, "invalid_input", "Choose a card or a bank account.");
+  return type;
+};
+const customerOf = (req: Request) => ensureCustomer({ id: me(req).id, email: me(req).email, displayName: me(req).displayName });
+
+// Saving a card/bank, step 1: what the processor's card fields need in the browser (null for the test processor).
+router.post(
+  "/methods/setup",
+  methodLimit,
+  handle(async (req, res) => {
+    const type = methodType(req.body?.type);
+    const customerRef = await customerOf(req);
+    let setup;
+    try {
+      setup = await paymentProvider().startSetup({ customerRef, type });
+    } catch {
+      throw new BillingError(503, "billing_unavailable", "Billing is temporarily unavailable. Please try again.");
+    }
+    res.json({ clientSecret: setup.clientSecret, processor: paymentProvider().publicConfig() });
+  }),
+);
+
+// Saving, step 2: the token from the card fields. Brand, last 4 and expiry come from the processor, not the browser.
 router.post(
   "/methods",
   methodLimit,
   handle(async (req, res) => {
     const b = req.body ?? {};
-    const type = b.type === "bank" ? "bank" : b.type === "card" ? "card" : null;
-    if (!type) throw new BillingError(400, "invalid_input", "Choose a card or a bank account.");
+    const type = methodType(b.type);
+    if (typeof b.token !== "string" || b.token.length < 3 || b.token.length > 200) throw new BillingError(400, "invalid_method", "Enter a card or bank account.");
     const provider = paymentProvider();
-    const details = provider.describe(b.token, type);
-    if (!details)
-      throw new BillingError(400, "invalid_method", "Use one of the Stayblz test cards or banks. Real cards can't be used while billing is in test mode.");
-    const expiry = type === "card" ? input.cardExpiry(b.expMonth, b.expYear) : null;
-    const refused = await provider.verify(b.token, type);
-    if (refused) throw new BillingError(402, refused.code, refused.message);
+    // The test processor has no card data, so the browser's (checked) expiry stands in for it.
+    const hint = type === "card" && !provider.live && provider.name === "test" ? input.cardExpiry(b.expMonth, b.expYear) : null;
     const { data: existing, error: countError } = await supabase.from("billing_methods").select("id").eq("account_id", me(req).id).eq("status", "active");
     if (countError) throw countError;
     if ((existing ?? []).length >= MAX_METHODS) throw new BillingError(400, "too_many_methods", `You can save up to ${MAX_METHODS} cards and bank accounts. Remove one first.`);
+    const customerRef = await customerOf(req);
+    let saved;
+    try {
+      saved = await provider.saveMethod({ customerRef, token: b.token, type, hint: hint ?? undefined });
+    } catch {
+      throw new BillingError(503, "billing_unavailable", "Billing is temporarily unavailable. Please try again.");
+    }
+    if (!saved.ok) throw new BillingError(saved.code === "invalid_method" ? 400 : 402, saved.code, saved.message);
+    const d = saved.details;
+    if (!/^[0-9]{4}$/.test(d.last4) || (type === "card" && (!d.expMonth || !d.expYear)))
+      throw new BillingError(400, "invalid_method", "This card or bank account can't be used. Check the details and try again.");
     const { data: created, error } = await supabase
       .from("billing_methods")
       .insert({
         account_id: me(req).id,
         type,
         provider: provider.name,
-        provider_ref: b.token,
-        brand: details.brand,
-        last4: details.last4,
-        exp_month: expiry?.expMonth ?? null,
-        exp_year: expiry?.expYear ?? null,
-        bank_name: details.bankName,
+        provider_ref: saved.ref,
+        brand: d.brand.slice(0, 20),
+        last4: d.last4,
+        exp_month: type === "card" ? d.expMonth : null,
+        exp_year: type === "card" ? d.expYear : null,
+        bank_name: d.bankName.slice(0, 80),
         holder_name: input.text(b.holderName, 120, { label: "Name on the card" }),
         test: !provider.live,
       })
@@ -115,7 +162,7 @@ router.post(
       .single();
     if (error || !created) throw error ?? new Error("insert failed");
     await setDefaultIfNeeded(me(req).id, created.id, b.makeDefault === true || !(existing ?? []).length);
-    res.status(201).json({ method: { id: created.id, ...details, expMonth: expiry?.expMonth ?? null, expYear: expiry?.expYear ?? null } });
+    res.status(201).json({ method: { id: created.id, type, brand: d.brand, last4: d.last4, bankName: d.bankName, expMonth: d.expMonth, expYear: d.expYear } });
   }),
 );
 
@@ -150,7 +197,7 @@ router.post(
   "/methods/:id/remove",
   handle(async (req, res) => {
     const account = me(req).id;
-    const method = await savedMethod(account, id(req));
+    const method = await savedMethod(account, id(req), { anyProcessor: true });
     const { data: others } = await supabase.from("billing_methods").select("id,created_at").eq("account_id", account).eq("status", "active").order("created_at", { ascending: false });
     const replacement = (others ?? []).find((m) => m.id !== method.id)?.id ?? null;
     const { data: subs } = await supabase.from("billing_subscriptions").select("id,status,method_id").eq("account_id", account).eq("method_id", method.id);
@@ -160,6 +207,11 @@ router.post(
     const now = new Date().toISOString();
     const { error } = await supabase.from("billing_methods").update({ status: "removed", removed_at: now }).eq("id", method.id).eq("account_id", account);
     if (error) throw error;
+    // Also forget it at the processor (best effort: it's already unusable in Stayblz).
+    if (method.provider === paymentProvider().name) {
+      const { data: customer } = await supabase.from("billing_provider_customers").select("ref").eq("account_id", account).eq("provider", method.provider).eq("test", !paymentProvider().live).maybeSingle();
+      await paymentProvider().removeMethod({ customerRef: (customer?.ref as string) ?? null, ref: method.provider_ref }).catch(() => console.error("[billing] processor didn't remove a card"));
+    }
     for (const s of live) await supabase.from("billing_subscriptions").update({ method_id: replacement, updated_at: now }).eq("id", s.id);
     await supabase.from("billing_autopay").delete().eq("account_id", account).eq("method_id", method.id);
     const { data: profile } = await supabase.from("billing_profiles").select("default_method_id").eq("account_id", account).maybeSingle();
@@ -180,9 +232,7 @@ router.post(
     if (!input.isUuid(b.methodId)) throw new BillingError(400, "invalid_input", "Choose a card or bank account.");
     const coupon = input.text(b.coupon, 24, { label: "Code" }) || null;
     const result = await subscribe({ accountId: me(req).id, planId: b.planId, methodId: b.methodId, coupon, key: input.key(b.key) });
-    if (result.payment?.status === "failed")
-      return res.status(402).json({ code: result.payment.failureCode ?? "card_declined", error: result.payment.failureMessage ?? "The payment didn't go through.", ...result });
-    res.status(201).json(result);
+    payResponse(res, result, 201);
   }),
 );
 
@@ -235,9 +285,7 @@ router.post(
     if (result.payment.status !== "failed")
       await rpc(supabase, "billing_sub_change", { p_sub: id(req), p_account: me(req).id, p_plan: null, p_method: method.id, p_actor: me(req).id }).catch(() => undefined);
     const subscription = await subscriptionJson(id(req));
-    if (result.payment.status === "failed")
-      return res.status(402).json({ code: result.payment.failureCode, error: result.payment.failureMessage ?? "The payment didn't go through.", payment: result.payment, subscription });
-    res.json({ payment: result.payment, subscription });
+    payResponse(res, { payment: result.payment, subscription, ...(result.action ? { action: result.action } : {}) }, 200);
   }),
 );
 
@@ -288,9 +336,7 @@ router.post(
     else if (input.isUuid(b.listingId)) target = { listingId: b.listingId };
     else throw new BillingError(400, "invalid_target", "Choose what to feature.");
     const result = await purchase({ accountId: me(req).id, productId: b.productId, target, methodId: b.methodId, key: input.key(b.key) });
-    if (result.payment.status === "failed")
-      return res.status(402).json({ code: result.payment.failureCode, error: result.payment.failureMessage ?? "The payment didn't go through.", ...result });
-    res.status(201).json(result);
+    payResponse(res, { ...result }, 201);
   }),
 );
 
@@ -307,9 +353,9 @@ router.get(
 router.get(
   "/invoices/:id",
   handle(async (req, res) => {
-    const invoice = await rpc(supabase, "billing_payer_invoice", { p_invoice: id(req), p_account: me(req).id, p_email: me(req).email ?? "" });
+    const invoice = await rpc<{ issuer: string; stableId: string | null } | null>(supabase, "billing_payer_invoice", { p_invoice: id(req), p_account: me(req).id, p_email: me(req).email ?? "" });
     if (!invoice) throw new BillingError(404, "invoice_not_found", "That bill wasn't found.");
-    res.json({ invoice });
+    res.json({ invoice, canPayOnline: await canPayOnline(invoice) });
   }),
 );
 
@@ -332,9 +378,21 @@ router.post(
     });
     // Paying it yourself also claims the bill for your account (so it shows here even if your email changes).
     await supabase.from("billing_invoices").update({ account_id: me(req).id }).eq("id", invoice.id).is("account_id", null);
-    if (result.payment.status === "failed")
-      return res.status(402).json({ code: result.payment.failureCode, error: result.payment.failureMessage ?? "The payment didn't go through.", ...result });
-    res.json(result);
+    payResponse(res, { ...result }, 200);
+  }),
+);
+
+// After the bank check (3-D Secure) in the browser: how did the payment end? Your own payments only. The `testAction`
+// is the test processor's pretend bank check; a real processor ignores it and answers from its own records.
+router.post(
+  "/payments/:id/check",
+  payLimit,
+  handle(async (req, res) => {
+    const { data: own } = await supabase.from("billing_payments").select("id").eq("id", id(req)).eq("account_id", me(req).id).maybeSingle();
+    if (!own) throw new BillingError(404, "payment_not_found", "That payment wasn't found.");
+    const action = req.body?.testAction === "approve" || req.body?.testAction === "fail" ? req.body.testAction : undefined;
+    const result = await checkPayment(own.id as string, action ? { testAction: action } : undefined);
+    payResponse(res, { ...result }, 200);
   }),
 );
 

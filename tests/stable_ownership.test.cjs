@@ -265,8 +265,12 @@ test("handing over: the teammate becomes the owner, the old owner is out, and th
   assert.deepEqual((await rows("select email from stable_invitations where stable_id=$1", [team])).map((i) => i.email), ["by-2@example.test"]);
   const merchant = (await rows("select payout,payout_ref,legal_name from billing_merchants where stable_id=$1", [team]))[0];
   assert.deepEqual([merchant.payout, merchant.payout_ref, merchant.legal_name], [{}, null, "Olive Racing LLC"]);
+  // The new owner never inherits the old owner's processor account (identity + bank): payments and payouts wait
+  // until they finish the processor's setup themselves (trigger billing_owner_changed, 202612030001).
+  const account = (await rows("select account_ref,charges_enabled,payouts_enabled,status from billing_merchants where stable_id=$1", [team]))[0];
+  assert.deepEqual(account, { account_ref: null, charges_enabled: false, payouts_enabled: false, status: "pending" });
   const payout = await call(gil, "/api/workspace/billing/payouts", { team, body: { key: key() } });
-  assert.equal(payout.data.code, "no_payout_account");
+  assert.equal(payout.data.code, "payouts_not_enabled");
   ok(await remove(team, "Handover", gil));
 });
 

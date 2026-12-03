@@ -51,7 +51,63 @@ router.get(
         bankSettleMinutes: settings.bank_settle_minutes,
         updatedAt: settings.updated_at,
       },
-      provider: { name: paymentProvider().name, live: paymentProvider().live, liveAvailable: liveProviderConfigured() },
+      provider: { name: paymentProvider().name, label: paymentProvider().label, live: paymentProvider().live, liveAvailable: liveProviderConfigured() },
+    });
+  }),
+);
+
+// Is the processor connected and talking to us? For whoever connects it (and for checking after go-live).
+router.get(
+  "/processor",
+  handle(async (_req, res) => {
+    const p = paymentProvider();
+    const [{ data: settings }, { data: recent }, { count: failed }, { count: openDisputes }, { count: waiting }] = await Promise.all([
+      supabase.from("billing_settings").select("mode").eq("id", true).maybeSingle(),
+      supabase.from("billing_provider_events").select("type,status,note,received_at,processed_at,test").eq("provider", p.name).order("received_at", { ascending: false }).limit(20),
+      supabase.from("billing_provider_events").select("event_id", { count: "exact", head: true }).eq("provider", p.name).eq("status", "failed"),
+      supabase.from("billing_disputes").select("id", { count: "exact", head: true }).in("status", ["needs_response", "under_review"]),
+      supabase.from("billing_payments").select("id", { count: "exact", head: true }).in("status", ["pending", "processing"]).neq("channel", "offline"),
+    ]);
+    const mode = (settings?.mode as string) ?? "test";
+    res.json({
+      processor: { ...p.publicConfig(), publishableKey: p.publicConfig().publishableKey ? "set" : null },
+      mode,
+      // The interlock: payments run only when the processor's mode matches billing's mode.
+      modeMatches: (mode === "live") === p.live,
+      webhookPath: `/api/billing/webhook/${p.name}`,
+      events: (recent ?? []).map((e) => ({ type: e.type, status: e.status, note: e.note, receivedAt: e.received_at, processedAt: e.processed_at, test: e.test })),
+      failedEvents: failed ?? 0,
+      openDisputes: openDisputes ?? 0,
+      paymentsInFlight: waiting ?? 0,
+    });
+  }),
+);
+
+// Disputes (chargebacks). Stayblz's own sales in full; a stable's as amount + status only (rule 3: the stable's
+// client and what they paid for stay with the stable).
+router.get(
+  "/disputes",
+  handle(async (_req, res) => {
+    const { data, error } = await supabase
+      .from("billing_disputes")
+      .select("id,stable_id,invoice_id,status,reason,amount_cents,fee_cents,respond_by,test,created_at,closed_at")
+      .order("created_at", { ascending: false })
+      .limit(200);
+    if (error) throw error;
+    res.json({
+      disputes: (data ?? []).map((d) => ({
+        id: d.id,
+        stableId: d.stable_id,
+        invoiceId: d.stable_id ? null : d.invoice_id,
+        status: d.status,
+        reason: d.reason,
+        amount: d.amount_cents,
+        fee: d.fee_cents,
+        respondBy: d.respond_by,
+        test: d.test,
+        createdAt: d.created_at,
+        closedAt: d.closed_at,
+      })),
     });
   }),
 );
@@ -61,8 +117,13 @@ router.put(
   handle(async (req, res) => {
     superOnly(req);
     const b = req.body ?? {};
-    if (b.mode === "live" && !liveProviderConfigured())
+    if (b.mode !== undefined && b.mode !== "test" && b.mode !== "live") throw new BillingError(400, "invalid_input", "Choose test or live.");
+    const { data: current } = await supabase.from("billing_settings").select("mode").eq("id", true).maybeSingle();
+    const switching = (b.mode === "test" || b.mode === "live") && b.mode !== current?.mode ? (b.mode as "test" | "live") : null;
+    if (switching === "live" && !liveProviderConfigured())
       throw new BillingError(409, "no_live_provider", "No live payment processor is connected yet, so billing stays in test mode.");
+    if (switching === "test" && paymentProvider().live)
+      throw new BillingError(409, "live_keys_in_use", "The server uses the processor's live keys. Switch the server to test keys first.");
     const payoutDelay = b.payoutDelayDays ?? 2;
     const settle = b.bankSettleMinutes ?? 3;
     if (!Number.isInteger(payoutDelay) || payoutDelay < 0 || payoutDelay > 30) throw new BillingError(400, "invalid_input", "Payout delay is 0 to 30 days.");
@@ -76,10 +137,13 @@ router.put(
       updated_at: new Date().toISOString(),
       updated_by: me(req).id,
     };
+    // Test ↔ live first (it refuses while money is moving, and then nothing else changes): ends test plans, removes
+    // test cards, asks every stable to set up payments again (SQL billing_set_mode).
+    const switched = switching ? await rpc(supabase, "billing_set_mode", { p_mode: switching, p_provider: paymentProvider().name, p_actor: me(req).id }) : null;
     const { error } = await supabase.from("billing_settings").update(row).eq("id", true);
     if (error) throw error;
     await audit(req, "settings.updated", { enforcePaywalls: row.enforce_paywalls, fees: row.fees });
-    res.json({ ok: true });
+    res.json({ ok: true, ...(switched ? { mode: switched } : {}) });
   }),
 );
 

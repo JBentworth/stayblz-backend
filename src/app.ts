@@ -32,6 +32,7 @@ import notificationRoutes from "./routes/notifications";
 import stayblzDataRoutes from "./routes/stayblzData";
 import formFavRoutes from "./routes/formFav";
 import billingRoutes from "./routes/billing";
+import billingWebhookRoutes from "./routes/billingWebhook";
 import stableBillingRoutes from "./routes/stableBilling";
 import payRoutes from "./routes/pay";
 import adminBillingRoutes from "./routes/adminBilling";
@@ -101,7 +102,8 @@ app.use("/api", (req, res, next) =>
 const smallJson = express.json({ limit: "32kb" });
 const largeBodyPath = /^\/api\/admin\/(updates(\/[^/]+)?|racing\/days\/[^/]+\/import|racing\/feed\/import)$/;
 app.use((req, res, next) =>
-  largeBodyPath.test(req.path) && req.method !== "GET" ? next() : smallJson(req, res, next),
+  // The processor's webhooks are checked against their raw body, so routes/billingWebhook.ts reads it itself.
+  (largeBodyPath.test(req.path) && req.method !== "GET") || req.path.startsWith("/api/billing/webhook/") ? next() : smallJson(req, res, next),
 );
 app.use("/api", (req, res, next) => {
   if (
@@ -204,6 +206,8 @@ app.use("/api/team-messages", memberMessages);
 app.use("/api/my-racing/virtual", virtualRouter("personal"));
 app.use("/api/workspace/virtual", requireAuth, requireStable, virtualRouter("stable"));
 // Stayblz Billing: your plans, cards and bills; the stable's billing (owners/managers); public pay links.
+// Processor webhooks (no sign-in: signature-checked) come before /api/billing, which needs a signed-in person.
+app.use("/api/billing/webhook", billingWebhookRoutes);
 app.use("/api/billing", billingRoutes);
 app.use("/api/workspace/billing", requireAuth, requireStable, stableBillingRoutes);
 app.use("/api/pay", payRoutes);

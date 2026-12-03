@@ -1,15 +1,19 @@
-import { createHash } from "node:crypto";
+import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+import { WebhookRejected } from "./errors";
+import type { ChargeOutcome, ChargeRequest, MerchantState, MethodDetails, PaymentProvider, ProviderEvent, RefundOutcome } from "./provider";
 
 /**
- * The Stayblz test processor: a stand-in for a real payment processor while Billing runs in test mode.
+ * The Stayblz test processor: a stand-in for a real payment processor while Billing runs in test mode. It implements
+ * the WHOLE PaymentProvider contract (provider.ts), so every path a real processor will take is already exercised:
+ * saving cards, one-off tokens, the payer's bank check (3-D Secure), bank transfers that clear later, refunds,
+ * stable accounts, payouts and signed webhooks.
  *
- * - Only the published test card / bank numbers below work. The browser turns the number someone types into
- *   a test token (frontend components/billing/testCards.ts) and refuses anything else, so a real card number
- *   never leaves the browser and is never stored. The server only ever accepts the tokens below.
- * - Results are decided by the token alone and are deterministic: the same idempotency key always gives the
- *   same reference and result, exactly like a real processor's retry-safe API. That's what makes "ask again
- *   after a crash" (engine.reconcile) safe.
- * - Nothing here moves money. A real processor (e.g. Stripe) replaces this file behind lib/billing/provider.ts.
+ * - Only the published test card / bank numbers below work. The browser turns the number someone types into a test
+ *   token (frontend components/billing/testCards.ts) and refuses anything else, so a real card number never leaves
+ *   the browser and is never stored. The server only ever accepts the tokens below.
+ * - Results are decided by the token and the idempotency key alone: the same key always gives the same reference and
+ *   result, like a real processor's retry-safe API. That's what makes "ask again after a crash" safe.
+ * - Nothing here moves money. `live` is always false, so billing can never go live on it.
  */
 
 export type Outcome = "ok" | "card_declined" | "insufficient_funds" | "expired_card" | "processing_error" | "account_closed";
@@ -19,6 +23,8 @@ interface TestCard {
   last4: string;
   /** What happens when this card is charged. */
   charge: Outcome;
+  /** The card's bank asks the payer to confirm every online payment (3-D Secure). */
+  check?: boolean;
 }
 interface TestBank {
   last4: string;
@@ -39,6 +45,8 @@ export const TEST_CARDS: Record<string, TestCard> = {
   tok_error: { brand: "visa", last4: "0119", charge: "processing_error" },
   // Saves fine, then every charge is declined: for trying failed renewals and retries.
   tok_fail_later: { brand: "visa", last4: "0341", charge: "card_declined" },
+  // The bank asks the payer to confirm (3-D Secure); automatic charges (renewals, autopay) fail: nobody is there.
+  tok_3ds: { brand: "visa", last4: "3155", charge: "ok", check: true },
 };
 
 export const TEST_BANKS: Record<string, TestBank> = {
@@ -57,23 +65,21 @@ export const FAILURE_WORDS: Record<Exclude<Outcome, "ok">, string> = {
   processing_error: "The card couldn't be charged right now. Try again in a moment.",
   account_closed: "This bank account is closed.",
 };
-
-export interface MethodDetails {
-  type: "card" | "bank";
-  brand: string;
-  last4: string;
-  bankName: string;
-}
+const CHECK_WORDS = {
+  authentication_required: "Your bank needs you to confirm this payment. Pay it yourself from Billing to confirm it.",
+  authentication_failed: "The payment wasn't confirmed with your bank.",
+  authentication_timeout: "The payment wasn't confirmed in time. Nothing was charged.",
+};
 
 /** Checks a token and returns what may be shown about it. Null = not a test token we know. */
 export function describeToken(token: unknown, type: "card" | "bank"): MethodDetails | null {
   if (typeof token !== "string") return null;
   if (type === "card") {
     const card = Object.hasOwn(TEST_CARDS, token) ? TEST_CARDS[token] : null;
-    return card ? { type, brand: card.brand, last4: card.last4, bankName: "" } : null;
+    return card ? { type, brand: card.brand, last4: card.last4, bankName: "", expMonth: null, expYear: null } : null;
   }
   const bank = Object.hasOwn(TEST_BANKS, token) ? TEST_BANKS[token] : null;
-  return bank ? { type, brand: "", last4: bank.last4, bankName: bank.bankName } : null;
+  return bank ? { type, brand: "", last4: bank.last4, bankName: bank.bankName, expMonth: null, expYear: null } : null;
 }
 
 /** Saving a card: some test cards are refused right away, like a real processor's check. */
@@ -82,8 +88,8 @@ export function saveCheck(token: string): Exclude<Outcome, "ok"> | null {
   return token === "tok_expired" ? "expired_card" : "card_declined";
 }
 
-const ref = (prefix: string, key: string, suffix = "") =>
-  `${prefix}_${createHash("sha256").update(key).digest("hex").slice(0, 24)}${suffix ? `_${suffix}` : ""}`;
+const hash = (key: string) => createHash("sha256").update(key).digest("hex").slice(0, 24);
+const ref = (prefix: string, key: string, suffix = "") => `${prefix}_${hash(key)}${suffix ? `_${suffix}` : ""}`;
 
 export interface ChargeInput {
   token: string;
@@ -93,12 +99,9 @@ export interface ChargeInput {
   /** Card expiry from the saved method (a saved card can expire after it was added). */
   expMonth?: number | null;
   expYear?: number | null;
+  offSession?: boolean;
   now?: Date;
 }
-export type ChargeOutcome =
-  | { status: "succeeded"; providerRef: string }
-  | { status: "processing"; providerRef: string }
-  | { status: "failed"; providerRef: string; failureCode: string; failureMessage: string };
 
 function expired(expMonth: number | null | undefined, expYear: number | null | undefined, now: Date) {
   if (!expMonth || !expYear) return false;
@@ -116,6 +119,12 @@ export function testCharge(input: ChargeInput): ChargeOutcome {
       return { status: "failed", providerRef, failureCode: "expired_card", failureMessage: FAILURE_WORDS.expired_card };
     if (card.charge !== "ok")
       return { status: "failed", providerRef, failureCode: card.charge, failureMessage: FAILURE_WORDS[card.charge] };
+    if (card.check) {
+      if (input.offSession)
+        return { status: "failed", providerRef, failureCode: "authentication_required", failureMessage: CHECK_WORDS.authentication_required };
+      const waiting = `${providerRef}_3ds`;
+      return { status: "requires_action", providerRef: waiting, clientSecret: `${waiting}_secret_test` };
+    }
     return { status: "succeeded", providerRef };
   }
   const bank = Object.hasOwn(TEST_BANKS, input.token) ? TEST_BANKS[input.token] : null;
@@ -127,8 +136,14 @@ export function testCharge(input: ChargeInput): ChargeOutcome {
   return { status: "processing", providerRef: ref("tpb", input.idempotencyKey, bank.charge === "ok" ? "ok" : "r01") };
 }
 
-/** How a bank transfer ended (asked when its clearing time has come). */
-export function testRetrieve(providerRef: string): ChargeOutcome {
+/** How a payment stands now. A bank check is decided by the browser's test dialog (hint); without one it's still waiting. */
+export function testRetrieve(providerRef: string, hint?: { testAction?: "approve" | "fail" }): ChargeOutcome {
+  if (/^tpc_[0-9a-f]{24}_3ds$/.test(providerRef)) {
+    if (hint?.testAction === "approve") return { status: "succeeded", providerRef };
+    if (hint?.testAction === "fail")
+      return { status: "failed", providerRef, failureCode: "authentication_failed", failureMessage: CHECK_WORDS.authentication_failed };
+    return { status: "requires_action", providerRef, clientSecret: `${providerRef}_secret_test` };
+  }
   if (/^tpb_[0-9a-f]{24}_ok$/.test(providerRef)) return { status: "succeeded", providerRef };
   if (/^tpb_[0-9a-f]{24}_r01$/.test(providerRef))
     return { status: "failed", providerRef, failureCode: "insufficient_funds", failureMessage: FAILURE_WORDS.insufficient_funds };
@@ -136,8 +151,8 @@ export function testRetrieve(providerRef: string): ChargeOutcome {
   return { status: "failed", providerRef, failureCode: "processing_error", failureMessage: FAILURE_WORDS.processing_error };
 }
 
-export function testRefund(idempotencyKey: string) {
-  return { ok: true as const, providerRef: ref("tpr", idempotencyKey) };
+export function testRefund(idempotencyKey: string): RefundOutcome {
+  return { status: "succeeded", providerRef: ref("tpr", idempotencyKey) };
 }
 
 /** Payouts to the test bank. btok_closed fails (the money returns to the balance). */
@@ -156,3 +171,107 @@ export function testPayout(destinationToken: string, idempotencyKey: string, now
   }
   return { ok: true as const, providerRef, arrivesOn: arrives.toISOString().slice(0, 10) };
 }
+
+const READY: MerchantState = { chargesEnabled: true, payoutsEnabled: true, requirements: [], payout: null };
+
+/* ---------- Test webhooks: the same pattern a real processor uses (HMAC of "timestamp.body") ---------- */
+
+export const TEST_SIGNATURE_HEADER = "x-stayblz-test-signature";
+const TOLERANCE_SECONDS = 300;
+
+/** Signs a test event body (tests, and anyone trying the webhook path by hand with BILLING_TEST_WEBHOOK_SECRET). */
+export function signTestWebhook(body: string, secret: string, at = Math.floor(Date.now() / 1000)) {
+  const v1 = createHmac("sha256", secret).update(`${at}.${body}`).digest("hex");
+  return `t=${at},v1=${v1}`;
+}
+
+function parseTestWebhook(raw: Buffer, headers: Record<string, string | string[] | undefined>): ProviderEvent {
+  const secret = process.env.BILLING_TEST_WEBHOOK_SECRET ?? "";
+  // No secret configured = the test webhook is switched off.
+  if (secret.length < 16) throw new WebhookRejected("test webhook off");
+  const header = headers[TEST_SIGNATURE_HEADER];
+  const value = Array.isArray(header) ? header[0] : header;
+  const parts = Object.fromEntries(String(value ?? "").split(",").map((p) => p.split("=", 2) as [string, string]));
+  const at = Number(parts.t);
+  if (!Number.isInteger(at) || Math.abs(Date.now() / 1000 - at) > TOLERANCE_SECONDS) throw new WebhookRejected("timestamp");
+  const expected = Buffer.from(createHmac("sha256", secret).update(`${at}.`).update(raw).digest("hex"));
+  const given = Buffer.from(String(parts.v1 ?? ""));
+  if (given.length !== expected.length || !timingSafeEqual(given, expected)) throw new WebhookRejected("signature");
+  let event: unknown;
+  try {
+    event = JSON.parse(raw.toString("utf8"));
+  } catch {
+    throw new WebhookRejected("body");
+  }
+  const e = event as { id?: unknown; kind?: unknown };
+  if (!e || typeof e.id !== "string" || typeof e.kind !== "string") throw new WebhookRejected("shape");
+  // Test events are already in Stayblz's shape; a real processor maps its own event types here.
+  return { ...(event as ProviderEvent), test: true };
+}
+
+/** The test processor as a PaymentProvider (provider.ts). */
+export const testProvider: PaymentProvider = {
+  name: "test",
+  live: false,
+  label: "Stayblz test processor",
+  payoutBankInStayblz: true,
+  publicConfig() {
+    return { provider: "test", live: false, label: "Stayblz test processor", publishableKey: null, payoutBankInStayblz: true };
+  },
+  async createCustomer(input) {
+    return ref("tcus", input.accountId);
+  },
+  async startSetup() {
+    return { clientSecret: null };
+  },
+  async saveMethod(input) {
+    const details = describeToken(input.token, input.type);
+    if (!details) return { ok: false, code: "invalid_method", message: "Use one of the Stayblz test cards or banks. Real cards can't be used while billing is in test mode." };
+    const refused = input.type === "card" ? saveCheck(input.token) : null;
+    if (refused) return { ok: false, code: refused, message: FAILURE_WORDS[refused] };
+    // Test tokens carry no expiry, so the browser's (checked) expiry is used. A real processor reads its own.
+    return { ok: true, ref: input.token, details: { ...details, expMonth: input.hint?.expMonth ?? null, expYear: input.hint?.expYear ?? null } };
+  },
+  async describe(input) {
+    return describeToken(input.token, input.type);
+  },
+  async removeMethod() {},
+  async charge(request: ChargeRequest) {
+    return testCharge({
+      token: request.method.ref,
+      type: request.method.type,
+      amountCents: request.amountCents,
+      idempotencyKey: request.idempotencyKey,
+      expMonth: request.method.expMonth,
+      expYear: request.method.expYear,
+      offSession: request.offSession,
+    });
+  },
+  async retrieve(providerRef, hint) {
+    return testRetrieve(providerRef, hint);
+  },
+  async cancel(providerRef) {
+    const now = testRetrieve(providerRef);
+    if (now.status !== "requires_action") return now;
+    return { status: "failed", providerRef, failureCode: "authentication_timeout", failureMessage: CHECK_WORDS.authentication_timeout };
+  },
+  async refund(input) {
+    return testRefund(input.idempotencyKey);
+  },
+  async retrieveRefund(providerRef) {
+    return { status: "succeeded", providerRef };
+  },
+  async createMerchant(input) {
+    return { ref: ref("tacct", input.stableId), state: READY };
+  },
+  async onboardingLink() {
+    return null;
+  },
+  async merchantStatus() {
+    return READY;
+  },
+  async payout(input) {
+    return testPayout(input.destinationRef ?? "", input.idempotencyKey);
+  },
+  parseWebhook: parseTestWebhook,
+};

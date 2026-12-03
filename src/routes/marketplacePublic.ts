@@ -17,6 +17,8 @@ const PAGE = 60;
 // seller_id, seller_name and description are never read here, so they can't end up in an answer.
 const CARD_COLUMNS = "id,name,price,breed,discipline,horse_type,gender,color,age,height_in,location,featured_until,created_at";
 const readLimit = authLimit("marketplace-public", 300, 60_000);
+// Each photo is read from storage and rewritten without its metadata: limited per address like the list.
+const photoLimit = authLimit("marketplace-public-photo", 600, 60_000);
 
 const unavailable = (res: Response, error: { code?: string; message?: string }) => {
   console.error(`[marketplace] public ${res.req?.path}: ${error.code ?? "?"} ${error.message ?? ""}`);
@@ -86,6 +88,7 @@ router.get(
 /** GET /photos/:file — a listing's photo (or a video's still frame). Never documents, videos or unsaved uploads. */
 router.get(
   "/photos/:file",
+  photoLimit,
   asyncRoute(async (req, res) => {
     const missing = () => res.status(404).json({ error: "Photo not found." });
     if (!isUuid(req.params.file)) return missing();

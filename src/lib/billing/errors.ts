@@ -11,8 +11,19 @@ export class BillingError extends Error {
   }
 }
 
-/** Codes raised by the SQL functions in 202611210002_billing.sql → status + words. */
+/** A processor webhook that isn't genuine (bad signature, too old, unreadable). Answered 400, nothing recorded. */
+export class WebhookRejected extends Error {}
+
+/** Codes raised by the SQL functions (202611210002_billing.sql, 202612030001_billing_processor_ready.sql) → status + words. */
 const KNOWN: Record<string, [number, string]> = {
+  billing_mode_mismatch: [409, "Card and bank payments are paused for a moment while Stayblz Billing changes over. Please try again later."],
+  method_other_processor: [409, "This card or bank account was saved before Stayblz changed how payments work. Remove it and add it again."],
+  stable_cannot_take_payments: [409, "This stable can't take card or bank payments yet. Ask them for another way to pay."],
+  payouts_not_enabled: [409, "Payouts aren't switched on for this stable yet. Finish setting up payments first."],
+  payment_disputed: [409, "This payment is disputed by the card holder, so it can't be refunded here. The dispute decides where the money goes."],
+  live_money_exists: [409, "Real payments have been taken, so billing can't go back to test mode."],
+  money_in_flight: [409, "Some payments, refunds or payouts are still in progress. Wait a few minutes, then try again."],
+  no_live_provider: [409, "No live payment processor is connected yet, so billing stays in test mode."],
   invoice_not_found: [404, "That bill wasn't found."],
   invoice_not_payable: [409, "This bill can't be paid: it's already paid or was cancelled."],
   invoice_not_draft: [409, "Only draft invoices can be changed. This one has already been sent."],

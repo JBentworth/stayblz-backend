@@ -1,18 +1,20 @@
 import { supabase } from "../supabase";
-import { paymentProvider } from "./provider";
+import { paymentProvider, providerFor, type ChargeOutcome, type ChargeRequest, type PaymentProvider } from "./provider";
 import { BillingError, rpc } from "./errors";
 import { billingAlert, money, stableStaff } from "./alerts";
+import { afterFailure, afterPayment, announcePaid } from "./outcomes";
 
 /**
  * Stayblz Billing engine: the steps between the API and the payment processor.
  *
- *   start (SQL: lock the bill, record a pending payment with its idempotency key)
+ *   start (SQL: lock the bill, check processor + mode, record a pending payment with its idempotency key)
  *     → processor (charge with the payment's id as the processor's idempotency key)
  *     → finish (SQL: apply the result to the bill, the ledger, the subscription)
  *
- * If the server stops between processor and finish, the payment stays "pending" and `reconcile()` asks the
- * processor again with the same key (same answer, never a second charge). Only one payment per bill can be
- * in flight (database index), so two clicks, two tabs or a retry can't pay twice.
+ * If the server stops between processor and finish, the payment stays "pending" and the schedule asks the processor
+ * again with the same key (same answer, never a second charge). Only one payment per bill can be in flight
+ * (database index), so two clicks, two tabs or a retry can't pay twice. A payment waiting for the payer's bank check
+ * also stays "pending" (needsAction) until the payer finishes it, the webhook reports it, or 30 minutes pass.
  */
 
 export type Channel = "card" | "bank" | "keyed" | "reader" | "offline";
@@ -31,6 +33,7 @@ export interface PaymentJson {
   failureCode: string | null;
   failureMessage: string | null;
   auto: boolean;
+  needsAction?: boolean;
   createdAt: string;
 }
 export interface InvoiceJson {
@@ -51,11 +54,46 @@ export interface InvoiceJson {
   dueOn: string | null;
   [key: string]: unknown;
 }
+/** What the browser needs to finish the payer's bank check (never stored by Stayblz). */
+export interface PaymentAction {
+  type: "confirm";
+  paymentId: string;
+  clientSecret: string;
+}
 export interface PayResult {
   payment: PaymentJson;
   invoice: InvoiceJson;
   paid: boolean;
   replayed?: boolean;
+  action?: PaymentAction;
+}
+
+/** Everything SQL knows about a payment that the processor needs (billing_charge_json). Server-only. */
+export interface ChargeContext {
+  paymentId: string;
+  invoiceId: string;
+  amount: number;
+  currency: string;
+  fee: number;
+  channel: Channel;
+  provider: string;
+  test: boolean;
+  auto: boolean;
+  methodRef: string | null;
+  methodType: "card" | "bank";
+  methodId: string | null;
+  accountId: string | null;
+  stableId: string | null;
+  providerRef: string | null;
+  needsAction: boolean;
+  createdAt: string;
+  expMonth: number | null;
+  expYear: number | null;
+  customerRef: string | null;
+  merchantRef: string | null;
+  statementName: string | null;
+  invoiceNumber: string | null;
+  issuer: "stayblz" | "stable";
 }
 
 /** How the person pays. */
@@ -66,36 +104,37 @@ export type PayMethod =
 
 interface Resolved {
   methodId: string | null;
-  token: string | null;
-  type: "card" | "bank" | null;
-  expMonth: number | null;
-  expYear: number | null;
   snapshot: Record<string, unknown>;
 }
 
-async function settings() {
+export async function billingSettings() {
   const { data } = await supabase.from("billing_settings").select("mode,bank_settle_minutes,payout_delay_days,enforce_paywalls").eq("id", true).maybeSingle();
   return {
-    mode: (data?.mode as string) ?? "test",
+    mode: ((data?.mode as string) ?? "test") as "test" | "live",
     bankSettleMinutes: Number(data?.bank_settle_minutes ?? 3),
     enforcePaywalls: data?.enforce_paywalls === true,
   };
 }
 
-/** A saved card/bank that belongs to the payer and is still active. */
-export async function savedMethod(accountId: string, methodId: string) {
+/** A saved card/bank that belongs to the payer, is still active, and was saved with the processor in use. */
+/** `anyProcessor`: also one saved with a processor no longer in use (only for removing it). */
+export async function savedMethod(accountId: string, methodId: string, { anyProcessor = false } = {}) {
   const { data, error } = await supabase
     .from("billing_methods")
-    .select("id,account_id,type,provider_ref,brand,last4,exp_month,exp_year,bank_name,holder_name,status")
+    .select("id,account_id,type,provider,provider_ref,brand,last4,exp_month,exp_year,bank_name,holder_name,status,test")
     .eq("id", methodId)
     .eq("account_id", accountId)
     .eq("status", "active")
     .maybeSingle();
   if (error) throw new BillingError(503, "billing_unavailable", "Billing is temporarily unavailable. Please try again.");
   if (!data) throw new BillingError(404, "method_not_found", "Choose a saved card or bank account.");
+  const p = paymentProvider();
+  if (!anyProcessor && (data.provider !== p.name || data.test !== !p.live))
+    throw new BillingError(409, "method_other_processor", "This card or bank account was saved before Stayblz changed how payments work. Remove it and add it again.");
   return data as {
     id: string;
     type: "card" | "bank";
+    provider: string;
     provider_ref: string;
     brand: string;
     last4: string;
@@ -106,10 +145,24 @@ export async function savedMethod(accountId: string, methodId: string) {
   };
 }
 
+/** The payer's processor customer (created the first time it's needed, once per account and mode). */
+export async function ensureCustomer(account: { id: string; email?: string | null; displayName?: string | null }) {
+  const p = paymentProvider();
+  const { data } = await supabase.from("billing_provider_customers").select("ref").eq("account_id", account.id).eq("provider", p.name).eq("test", !p.live).maybeSingle();
+  if (data?.ref) return data.ref as string;
+  let created: string;
+  try {
+    created = await p.createCustomer({ accountId: account.id, email: account.email ?? "", name: account.displayName ?? "" });
+  } catch {
+    throw new BillingError(503, "billing_unavailable", "Billing is temporarily unavailable. Please try again.");
+  }
+  return rpc<string>(supabase, "billing_customer_save", { p_account: account.id, p_provider: p.name, p_test: !p.live, p_ref: created });
+}
+
 async function resolve(payerId: string | null, channel: Channel, method: PayMethod): Promise<Resolved> {
   if (method.kind === "offline") {
     if (channel !== "offline") throw new BillingError(400, "invalid_channel", "That way of paying isn't available for this bill.");
-    return { methodId: null, token: null, type: null, expMonth: null, expYear: null, snapshot: {} };
+    return { methodId: null, snapshot: {} };
   }
   if (channel === "offline") throw new BillingError(400, "invalid_channel", "That way of paying isn't available for this bill.");
   const wantType = channel === "bank" ? "bank" : "card";
@@ -119,31 +172,49 @@ async function resolve(payerId: string | null, channel: Channel, method: PayMeth
     if (m.type !== wantType) throw new BillingError(400, "invalid_channel", "That card or bank account can't be used this way.");
     return {
       methodId: m.id,
-      token: m.provider_ref,
-      type: m.type,
-      expMonth: m.exp_month,
-      expYear: m.exp_year,
       snapshot: { type: m.type, brand: m.brand, last4: m.last4, bankName: m.bank_name, holder: m.holder_name, ref: m.provider_ref },
     };
   }
   if (method.type !== wantType) throw new BillingError(400, "invalid_channel", "That card or bank account can't be used this way.");
-  const details = paymentProvider().describe(method.token, method.type);
+  const p = paymentProvider();
+  let details;
+  try {
+    details = typeof method.token === "string" && method.token.length <= 200 ? await p.describe({ token: method.token, type: method.type }) : null;
+  } catch {
+    throw new BillingError(503, "billing_unavailable", "Billing is temporarily unavailable. Please try again.");
+  }
   if (!details)
-    throw new BillingError(400, "invalid_method", "Use one of the Stayblz test cards or banks. Real cards can't be used while billing is in test mode.");
+    throw new BillingError(
+      400,
+      "invalid_method",
+      p.live || p.name !== "test"
+        ? "This card or bank account can't be used. Check the details and try again."
+        : "Use one of the Stayblz test cards or banks. Real cards can't be used while billing is in test mode.",
+    );
+  return { methodId: null, snapshot: { type: details.type, brand: details.brand, last4: details.last4, bankName: details.bankName, ref: method.token } };
+}
+
+/** The processor request for a payment SQL has started (same request every time for the same payment). */
+export function chargeRequest(c: ChargeContext, offSession: boolean): ChargeRequest {
+  if (!c.methodRef) throw new BillingError(409, "payment_in_progress", "A payment for this bill is already in progress. Wait for it to finish before trying again.");
   return {
-    methodId: null,
-    token: method.token,
-    type: method.type,
-    expMonth: null,
-    expYear: null,
-    snapshot: { type: details.type, brand: details.brand, last4: details.last4, bankName: details.bankName, ref: method.token },
+    idempotencyKey: c.paymentId,
+    amountCents: c.amount,
+    currency: "usd",
+    channel: c.channel === "offline" ? "card" : c.channel,
+    method: { ref: c.methodRef, type: c.methodType, expMonth: c.expMonth, expYear: c.expYear },
+    customerRef: c.customerRef,
+    offSession,
+    merchant: c.issuer === "stable" ? { ref: c.merchantRef, feeCents: c.fee, statementName: c.statementName ?? "" } : null,
+    description: `Stayblz ${c.issuer === "stable" ? "invoice" : "bill"} ${c.invoiceNumber ?? ""}`.trim(),
+    metadata: { paymentId: c.paymentId, invoiceId: c.invoiceId, ...(c.stableId ? { stableId: c.stableId } : {}) },
   };
 }
 
-/** Records the processor's answer. */
-async function finish(paymentId: string, outcome: Awaited<ReturnType<ReturnType<typeof paymentProvider>["charge"]>>) {
-  const s = await settings();
-  return rpc<PayResult>(supabase, "billing_pay_finish", {
+/** Records the processor's answer (SQL billing_pay_finish; the same answer twice changes nothing). */
+export async function finishPayment(paymentId: string, outcome: ChargeOutcome): Promise<PayResult> {
+  const s = await billingSettings();
+  const result = await rpc<PayResult>(supabase, "billing_pay_finish", {
     p_payment: paymentId,
     p_status: outcome.status,
     p_ref: outcome.providerRef,
@@ -151,31 +222,9 @@ async function finish(paymentId: string, outcome: Awaited<ReturnType<ReturnType<
     p_message: outcome.status === "failed" ? outcome.failureMessage : null,
     p_settles_at: outcome.status === "processing" ? new Date(Date.now() + s.bankSettleMinutes * 60_000).toISOString() : null,
   });
-}
-
-/** Alerts after a payment ends well (fire and forget). */
-async function announcePaid(result: PayResult) {
-  const { invoice, payment } = result;
-  if (payment.status !== "succeeded") return;
-  if (invoice.issuer === "stable" && invoice.stableId) {
-    const staff = await stableStaff(invoice.stableId);
-    const who = invoice.billTo?.name || "A client";
-    billingAlert(
-      staff,
-      result.paid ? "Invoice paid" : "Payment received",
-      `${who} paid ${money(payment.amount)} on ${invoice.number}${payment.channel === "offline" ? " (recorded)" : ""}`,
-      `/workspace/billing/invoices/${invoice.id}?stable=${invoice.stableId}`,
-      invoice.id,
-    );
-    if (payment.auto && invoice.accountId)
-      billingAlert(
-        [invoice.accountId],
-        "Autopay paid a bill",
-        `${money(payment.amount)} to ${invoice.stableName ?? "your stable"} for ${invoice.number}`,
-        `/billing/invoices/${invoice.id}`,
-        invoice.id,
-      );
-  }
+  if (outcome.status === "requires_action" && result.payment.status === "pending")
+    result.action = { type: "confirm", paymentId, clientSecret: outcome.clientSecret };
+  return result;
 }
 
 /**
@@ -191,8 +240,9 @@ export async function payInvoice(opts: {
   key: string;
   auto?: boolean;
 }): Promise<PayResult> {
+  const provider = paymentProvider();
   const resolved = await resolve(opts.payerId, opts.channel, opts.method);
-  const start = await rpc<PayResult & { charge?: { amount: number } }>(supabase, "billing_pay_start", {
+  const start = await rpc<PayResult & { charge?: ChargeContext }>(supabase, "billing_pay_start", {
     p_invoice: opts.invoiceId,
     p_payer: opts.payerId,
     p_channel: opts.channel,
@@ -204,42 +254,75 @@ export async function payInvoice(opts: {
     p_auto: opts.auto ?? false,
     p_offline_kind: opts.method.kind === "offline" ? opts.method.offlineKind : null,
     p_reference: opts.method.kind === "offline" ? opts.method.reference : null,
+    p_provider: provider.name,
+    p_test: !provider.live,
   });
   if (opts.channel === "offline") {
     void announcePaid(start).catch(() => undefined);
     return start;
   }
-  // The same attempt again: report how it ended, or (still pending) finish it with the same key.
+  // The same attempt again: report how it ended, or (still pending) finish it with the same key. A retried attempt is
+  // always sent with the card/bank it started with (never one chosen later), so the processor sees the same request.
   if (start.replayed && start.payment.status !== "pending") return start;
-  // A retried attempt is always finished with the card/bank it started with (never one chosen later),
-  // so the processor sees the same request under the same key.
-  let charge = { token: resolved.token!, type: resolved.type!, expMonth: resolved.expMonth, expYear: resolved.expYear };
-  if (start.replayed) {
-    const { data: original } = await supabase.from("billing_payments").select("method").eq("id", start.payment.id).maybeSingle();
-    const m = (original?.method ?? {}) as { ref?: string; type?: string };
-    if (!m.ref) throw new BillingError(409, "payment_in_progress", "A payment for this bill is already in progress. Wait for it to finish before trying again.");
-    charge = { token: m.ref, type: m.type === "bank" ? "bank" : "card", expMonth: null, expYear: null };
-  }
-  let outcome;
+  const context = start.charge;
+  if (!context) throw new BillingError(409, "payment_in_progress", "A payment for this bill is already in progress. Wait for it to finish before trying again.");
+  // A payment started with a processor that's no longer in use can't be finished from here (the sweep reports it).
+  if (context.provider !== provider.name) throw new BillingError(409, "payment_in_progress", "A payment for this bill is already in progress. Wait for it to finish before trying again.");
+  let outcome: ChargeOutcome;
   try {
-    outcome = await paymentProvider().charge({
-      token: charge.token,
-      type: charge.type,
-      amountCents: start.payment.amount,
-      idempotencyKey: start.payment.id,
-      expMonth: charge.expMonth,
-      expYear: charge.expYear,
-    });
-  } catch {
+    outcome = await provider.charge(chargeRequest(context, opts.auto ?? false));
+  } catch (error) {
+    if (error instanceof BillingError) throw error;
     throw new BillingError(
       503,
       "payment_unconfirmed",
       "We couldn't confirm this payment yet. We'll check again in a minute; please don't pay again in the meantime.",
     );
   }
-  const result = await finish(start.payment.id, outcome);
-  void announcePaid(result).catch(() => undefined);
+  const result = await finishPayment(context.paymentId, outcome);
+  // The payer sees a failure on screen; an automatic attempt schedules its retry before the sweep moves on.
+  if (result.payment.status === "succeeded") void announcePaid(result).catch(() => undefined);
+  else if (result.payment.status === "failed" && opts.auto) await afterFailure(context.invoiceId, result.payment.failureCode, true).catch(() => undefined);
   return result;
+}
+
+/**
+ * The payer finished (or gave up on) their bank check: ask the processor how the payment stands now and record it.
+ * `hint` only matters for the test processor's pretend bank check. Safe to call any number of times.
+ */
+export async function checkPayment(paymentId: string, hint?: { testAction?: "approve" | "fail" }): Promise<PayResult> {
+  const c = await rpc<(ChargeContext & { status: string }) | null>(supabase, "billing_payment_charge", { p_payment: paymentId });
+  if (!c) throw new BillingError(404, "payment_not_found", "That payment wasn't found.");
+  // Finished already, or the processor hasn't answered the first request yet (the sweep will): nothing to ask.
+  if (c.status !== "pending" || !c.providerRef) return currentResult(paymentId);
+  const s = await billingSettings();
+  const provider = providerFor(c.provider, s.mode === "live");
+  if (!provider) return currentResult(paymentId);
+  let outcome: ChargeOutcome;
+  try {
+    outcome = await provider.retrieve(c.providerRef, hint);
+  } catch {
+    throw new BillingError(503, "payment_unconfirmed", "We couldn't check this payment yet. Try again in a minute; you won't be charged twice.");
+  }
+  const result = await finishPayment(paymentId, outcome);
+  void afterPayment(result, c.auto).catch(() => undefined);
+  return result;
+}
+
+/** A payment and its invoice as they are now (read only). */
+export async function currentResult(paymentId: string): Promise<PayResult> {
+  const result = await rpc<PayResult | null>(supabase, "billing_payment_result", { p_payment: paymentId });
+  if (!result) throw new BillingError(404, "payment_not_found", "That payment wasn't found.");
+  return result;
+}
+
+/** Can a bill be paid by card/bank right now? Stayblz's own bills: yes. A stable's: only once its processor account
+ *  takes payments with the processor in use (the same rule billing_pay_start enforces). For the payer's screen. */
+export async function canPayOnline(invoice: { issuer: string; stableId: string | null }) {
+  if (invoice.issuer !== "stable" || !invoice.stableId) return true;
+  const p = paymentProvider();
+  const { data } = await supabase.from("billing_merchants").select("status,charges_enabled,provider,test").eq("stable_id", invoice.stableId).maybeSingle();
+  return !!data && data.status === "active" && data.charges_enabled === true && data.provider === p.name && data.test === !p.live;
 }
 
 /** Subscribe: create the subscription, then pay its first invoice (unless it starts with a free trial). */
@@ -253,6 +336,7 @@ export async function subscribe(opts: { accountId: string; planId: string; metho
     p_actor: opts.accountId,
   });
   let payment: PaymentJson | null = null;
+  let action: PaymentAction | undefined;
   if (made.invoice && made.invoice.status === "open") {
     const paid = await payInvoice({
       invoiceId: made.invoice.id,
@@ -263,9 +347,10 @@ export async function subscribe(opts: { accountId: string; planId: string; metho
       key: opts.key,
     });
     payment = paid.payment;
+    action = paid.action;
   }
   const subscription = await subscriptionJson(String(made.subscription.id));
-  return { subscription, payment };
+  return { subscription, payment, ...(action ? { action } : {}) };
 }
 
 export async function subscriptionJson(id: string) {
@@ -292,6 +377,42 @@ export async function purchase(opts: { accountId: string; productId: string; tar
   });
 }
 
+type RefundStart = {
+  refund: { id: string; status: string; amount_cents: number };
+  replayed: boolean;
+  offline?: boolean;
+  paymentRef?: string | null;
+  provider?: string;
+  test?: boolean;
+  merchantRef?: string | null;
+};
+type RefundDone = { refund: { status: string; amount_cents: number }; invoice?: InvoiceJson; payment?: PaymentJson };
+
+/** Records a refund's answer from the processor (finished, or accepted and finishing later). */
+async function applyRefund(refundId: string, outcome: { status: "succeeded" | "pending" | "failed"; providerRef: string | null; message?: string | null }) {
+  if (outcome.status === "pending") {
+    const r = await rpc<{ refund: { status: string; amount_cents: number } }>(supabase, "billing_refund_pending", { p_refund: refundId, p_ref: outcome.providerRef });
+    return r as RefundDone;
+  }
+  return rpc<RefundDone>(supabase, "billing_refund_finish", {
+    p_refund: refundId,
+    p_ok: outcome.status === "succeeded",
+    p_ref: outcome.providerRef,
+    p_message: outcome.status === "failed" ? (outcome.message ?? null) : null,
+  });
+}
+
+export function announceRefund(done: RefundDone, offline: boolean) {
+  if (done.refund.status === "succeeded" && done.invoice?.accountId && !offline)
+    billingAlert(
+      [done.invoice.accountId],
+      "Refund on its way",
+      `${money(done.refund.amount_cents)} back to your ${done.payment?.method?.type === "bank" ? "bank account" : "card"} for ${done.invoice.number}`,
+      `/billing/invoices/${done.invoice.id}`,
+      done.invoice.id,
+    );
+}
+
 /** Refund all (amountCents null) or part of a payment. stableId null = Stayblz refunding its own sale. */
 export async function refundPayment(opts: {
   paymentId: string;
@@ -302,60 +423,54 @@ export async function refundPayment(opts: {
   key: string;
   actorId: string;
 }) {
-  const start = await rpc<{ refund: { id: string; status: string; amount_cents: number }; replayed: boolean; offline?: boolean; paymentRef?: string | null }>(
-    supabase,
-    "billing_refund_start",
-    {
-      p_payment: opts.paymentId,
-      p_stable: opts.stableId,
-      p_amount: opts.amountCents,
-      p_reason: opts.reason,
-      p_note: opts.note,
-      p_key: opts.key,
-      p_actor: opts.actorId,
-    },
-  );
+  const s = await billingSettings();
+  // Which processor took the money must give it back. Refuse before recording anything if it isn't connected.
+  // (Only a payment this caller may refund is looked at; anything else gets "not found" from billing_refund_start.)
+  const own = supabase.from("billing_payments").select("provider,channel").eq("id", opts.paymentId);
+  const { data: pay } = await (opts.stableId ? own.eq("stable_id", opts.stableId) : own.is("stable_id", null)).maybeSingle();
+  if (pay && pay.channel !== "offline" && !providerFor(pay.provider as string, s.mode === "live"))
+    throw new BillingError(409, "other_processor", "This payment was taken with a processor Stayblz no longer uses, so it can't be refunded here.");
+  const start = await rpc<RefundStart>(supabase, "billing_refund_start", {
+    p_payment: opts.paymentId,
+    p_stable: opts.stableId,
+    p_amount: opts.amountCents,
+    p_reason: opts.reason,
+    p_note: opts.note,
+    p_key: opts.key,
+    p_actor: opts.actorId,
+  });
   if (start.replayed && start.refund.status !== "pending") return { refund: start.refund };
-  let ok = true;
-  let ref: string | null = null;
-  let message: string | null = null;
-  if (!start.offline) {
+  let done: RefundDone;
+  if (start.offline) {
+    done = await applyRefund(start.refund.id, { status: "succeeded", providerRef: null });
+  } else {
+    const provider = providerFor(start.provider, s.mode === "live") as PaymentProvider;
+    let outcome;
     try {
-      const r = await paymentProvider().refund({ paymentRef: start.paymentRef ?? "", amountCents: start.refund.amount_cents, idempotencyKey: start.refund.id });
-      ok = r.ok;
-      ref = r.providerRef;
-      message = r.message ?? null;
+      outcome = await provider.refund({ paymentRef: start.paymentRef ?? "", amountCents: start.refund.amount_cents, idempotencyKey: start.refund.id, merchantRef: start.merchantRef ?? null });
     } catch {
       throw new BillingError(503, "refund_unconfirmed", "We couldn't confirm the refund yet. Try again in a minute; it won't be sent twice.");
     }
+    done = await applyRefund(start.refund.id, outcome.status === "failed" ? { status: "failed", providerRef: outcome.providerRef, message: outcome.message } : outcome);
   }
-  const done = await rpc<{ refund: { status: string; amount_cents: number }; invoice?: InvoiceJson; payment?: PaymentJson }>(
-    supabase,
-    "billing_refund_finish",
-    { p_refund: start.refund.id, p_ok: ok, p_ref: ref, p_message: message },
-  );
-  if (done.refund.status === "succeeded" && done.invoice?.accountId && !start.offline)
-    billingAlert(
-      [done.invoice.accountId],
-      "Refund on its way",
-      `${money(done.refund.amount_cents)} back to your ${done.payment?.method?.type === "bank" ? "bank account" : "card"} for ${done.invoice.number}`,
-      `/billing/invoices/${done.invoice.id}`,
-      done.invoice.id,
-    );
+  announceRefund(done, !!start.offline);
   return done;
 }
 
 /** Pays out (all of) a stable's available balance to its payout bank account. */
 export async function payout(opts: { stableId: string; amountCents: number | null; key: string; actorId: string }) {
-  const start = await rpc<{ payout: { id: string; status: string; amount_cents: number }; replayed: boolean; destinationRef?: string }>(
+  const s = await billingSettings();
+  const start = await rpc<{ payout: { id: string; status: string; amount_cents: number }; replayed: boolean; destinationRef?: string | null; merchantRef?: string | null; provider?: string }>(
     supabase,
     "billing_payout_start",
     { p_stable: opts.stableId, p_amount: opts.amountCents, p_key: opts.key, p_actor: opts.actorId },
   );
   if (start.replayed && start.payout.status !== "pending") return { payout: start.payout };
+  const provider = providerFor(start.provider ?? (start.payout as { provider?: string }).provider, s.mode === "live");
+  if (!provider) throw new BillingError(409, "payments_not_set_up", "Set up payments for this stable first (Billing → Settings).");
   let result;
   try {
-    result = await paymentProvider().payout({ destinationToken: start.destinationRef ?? "", amountCents: start.payout.amount_cents, idempotencyKey: start.payout.id });
+    result = await provider.payout({ merchantRef: start.merchantRef ?? null, destinationRef: start.destinationRef ?? null, amountCents: start.payout.amount_cents, idempotencyKey: start.payout.id });
   } catch {
     throw new BillingError(503, "payout_unconfirmed", "We couldn't confirm the payout yet. Try again in a minute; it won't be sent twice.");
   }
@@ -382,7 +497,7 @@ export async function payout(opts: { stableId: string; amountCents: number | nul
 /** Can this person use a paid feature? Staff can always (to check it); paywalls off = everyone. */
 export async function featureAccess(user: { id: string; role: string }, feature: string) {
   try {
-    const s = await settings();
+    const s = await billingSettings();
     if (!s.enforcePaywalls) return { allowed: true, reason: "open" as const, enforced: false };
     if (user.role === "admin" || user.role === "superadmin") return { allowed: true, reason: "staff" as const, enforced: true };
     const { data, error } = await supabase.rpc("billing_features", { p_account: user.id });
