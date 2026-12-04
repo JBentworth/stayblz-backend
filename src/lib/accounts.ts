@@ -1,3 +1,4 @@
+import { securityAlert } from "./securityAlerts";
 import { supabase } from "./supabase";
 
 /** Database role names. The API reports `customer` as `member` for older clients. */
@@ -140,6 +141,9 @@ export const accountStore = {
       if (error) throw error;
     } catch {
       console.error(`account event not recorded: ${event}`);
+      return;
     }
+    // Security events also tell the account owner (sign-in from a new device, password or 2-step changes).
+    securityAlert(event, accountId, detail);
   },
 };

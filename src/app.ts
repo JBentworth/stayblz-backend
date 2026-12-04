@@ -1,3 +1,4 @@
+import { pushConfig } from "./lib/push";
 import express, { Request, Response, ErrorRequestHandler } from "express";
 import cors from "cors";
 import authRoutes from "./routes/auth";
@@ -186,6 +187,9 @@ app.get("/api/status", async (_req: Request, res: Response) => {
     databaseMs: statusCache.databaseMs,
     uptimeSeconds: Math.round(process.uptime()),
     notice: notice || null,
+    // Phone/computer alerts while Stayblz is closed (Web Push): "off" means the server has no PUSH_VAPID_* keys.
+    // Alerts still reach the bell and open apps. (Production lost them once in a host move, 2026-11-27.)
+    pushAlerts: pushConfig() ? "on" : "off",
     time: new Date().toISOString(),
   });
 });

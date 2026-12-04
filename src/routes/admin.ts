@@ -9,7 +9,7 @@ import { authLimit } from "../middleware/authLimits";
 import { isUuid } from "../middleware/stable";
 import { supabase } from "../lib/supabase";
 import { AccountError, accountStore, toApiRole } from "../lib/accounts";
-import { UpdateError, updateInput, updateStore } from "../lib/updates";
+import { UpdateError, announceUpdate, updateInput, updateStore } from "../lib/updates";
 
 const router = Router();
 // Update posts can be long; read them only once the admin check has passed.
@@ -74,6 +74,7 @@ router.post(
     try {
       const saved = await updateStore.save((req as AuthenticatedRequest).user.id, null, parsed.value);
       res.status(201).json({ update: saved });
+      announceUpdate(saved);
     } catch (error) {
       const failure = updateFailure(error);
       res.status(failure.status).json({ error: failure.error });
@@ -94,6 +95,7 @@ router.put(
     try {
       const saved = await updateStore.save((req as AuthenticatedRequest).user.id, id, parsed.value);
       res.json({ update: saved });
+      announceUpdate(saved);
     } catch (error) {
       const failure = updateFailure(error);
       res.status(failure.status).json({ error: failure.error });

@@ -1,5 +1,6 @@
 import { supabase } from "../supabase";
 import { deliver, pushConfig, type Target } from "../push";
+import { bumpPeople } from "../chatLive";
 
 /**
  * Billing alerts: saved in the bell list (chat_alerts kind "billing", SQL billing_alert) and pushed to the
@@ -27,6 +28,8 @@ export const money = (cents: number) =>
 export async function pushSaved(result: NotifyResult | null | undefined) {
   const alerts = result?.alerts ?? [];
   const targets = result?.targets ?? [];
+  // Open apps update their bell at once (the unread long-poll wakes up).
+  bumpPeople(alerts.map((a) => a.userId).filter(Boolean));
   if (!alerts.length || !targets.length || !pushConfig()) return 0;
   const byId = new Map(alerts.map((a) => [a.id, a]));
   const devices = new Map<string, Target & { alertId: string }>();

@@ -75,6 +75,10 @@ those are in the [owner checklist](#owner-checklist-things-only-account-owners-c
 - ✔ Chat, Marketplace "Message seller" and stallion requests refuse text that contains a real card number
   (Luhn-checked, 13–19 digits), with a warning that Stayblz only takes payments in Billing (`lib/sensitiveText.ts`).
 - Strangers need an accepted request before chatting; blocks are respected everywhere; push endpoints must be real push services.
+- ✔ Alerts only reach the people an action is about (`lib/notify.ts` → SQL `notify_people`): never the actor, never a
+  suspended account, staff-only kinds only for admins, links only to paths on this site, a category set to "off" saves
+  nothing (`tests/notifications_everywhere.test.cjs`). Security alerts (new-device sign-in, password and 2-step changes)
+  can't be turned off. Guide: `docs/notifications.md`.
 
 ## Visitor address (rate limits behind Vercel)
 
@@ -136,15 +140,18 @@ Ordered by impact. None of these can be done from code.
 3. **Delete the old Render services** (`stayblz-backend-gope` and `stayblz-backend-461a`): since the move to AWS they
    still hold every secret, `gope` still answers with older code, and if either wakes up its scheduled jobs (billing
    renewals, racing pulls, scheduled chat notes) run against the live database alongside AWS's.
-4. **Turn on `REQUIRE_STAFF_MFA=true`** in the EC2 `.env` once the admins have set up 2-step login (Profile → Security).
+4. **Web Push keys on EC2** (`PUSH_VAPID_PUBLIC_KEY`, `PUSH_VAPID_PRIVATE_KEY`, `PUSH_CONTACT`): missing since the host
+   move on 2026-11-27, so no phone/computer notification has been sent since. Copy the same pair from the local `.env`
+   (steps in `docs/notifications.md`); `/api/status` then says `"pushAlerts": "on"`.
+5. **Turn on `REQUIRE_STAFF_MFA=true`** in the EC2 `.env` once the admins have set up 2-step login (Profile → Security).
    Admins can see accounts and billing totals; a stolen admin password shouldn't be enough.
-5. **Supabase → Auth**: leaked-password protection on (if the plan has it), minimum password length 12, CAPTCHA
+6. **Supabase → Auth**: leaked-password protection on (if the plan has it), minimum password length 12, CAPTCHA
    (Cloudflare Turnstile) when the sign-up page supports it, rate limits at defaults or lower.
-6. **GitHub → Settings → Code security**: turn on secret scanning + push protection and Dependabot alerts (free for public repos).
+7. **GitHub → Settings → Code security**: turn on secret scanning + push protection and Dependabot alerts (free for public repos).
    The workflows in `.github/` run the tests on every push once committed.
-7. **Rotate keys** if one was ever pasted in a chat, email, screenshot or ticket: Supabase secret key, R2 keys, The Racing API,
+8. **Rotate keys** if one was ever pasted in a chat, email, screenshot or ticket: Supabase secret key, R2 keys, The Racing API,
    FormFav, GIPHY, Anthropic, Web Push keys (rotating push keys means every device re-subscribes).
-8. **Backups**: Supabase free tier keeps little history; export the database before big releases.
+9. **Backups**: Supabase free tier keeps little history; export the database before big releases.
 
 ## If something goes wrong
 

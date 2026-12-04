@@ -32,6 +32,13 @@ if (flag === "--dry-run") {
   });
   if (error) throw new Error("Not posted: " + (error.message ?? "database error"));
   console.log(`${existing.data ? "Updated" : "Posted"}: "${data.title}" (${data.status}) -> /updates/${data.slug}`);
+  // Stayblz news in every member's bell (once per post; device alerts only for people who chose them).
+  const { announceUpdate } = require(path.join(__dirname, "../dist/lib/updates"));
+  const { notifySettled } = require(path.join(__dirname, "../dist/lib/notify"));
+  if (announceUpdate(data)) {
+    await notifySettled();
+    console.log("Announced in members' notifications (Stayblz news).");
+  }
 })().catch((error) => {
   console.error(error.message);
   process.exit(1);

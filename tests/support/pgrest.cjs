@@ -114,6 +114,7 @@ class Query {
     this.mode = "upsert";
     this.input = data;
     this.conflict = options.onConflict;
+    this.ignoreDuplicates = !!options.ignoreDuplicates;
     return this;
   }
   or(value) {
@@ -142,13 +143,13 @@ class Query {
       if (this.mode === "insert" || this.mode === "upsert") {
         const columns = Object.keys(this.input);
         sql = `insert into ${table} (${columns.map(identifier)}) values (${columns.map((k) => bind(this.input[k]))})`;
-        if (this.mode === "upsert")
+        const others = columns.filter((k) => !this.conflict?.split(",").includes(k));
+        if (this.mode === "upsert" && (this.ignoreDuplicates || !others.length))
+          sql += ` on conflict (${this.conflict.split(",").map(identifier)}) do nothing`;
+        else if (this.mode === "upsert")
           sql +=
             ` on conflict (${this.conflict.split(",").map(identifier)}) do update set ` +
-            columns
-              .filter((k) => !this.conflict.split(",").includes(k))
-              .map((k) => `${identifier(k)}=excluded.${identifier(k)}`)
-              .join(",");
+            others.map((k) => `${identifier(k)}=excluded.${identifier(k)}`).join(",");
       } else if (this.mode === "update")
         sql =
           `update ${table} set ` +
@@ -247,6 +248,7 @@ const MIGRATIONS = [
   "202611300001_member_joined_alerts.sql",
   "202612020001_stable_ownership.sql",
   "202612030001_billing_processor_ready.sql",
+  "202612030002_notifications_everywhere.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */

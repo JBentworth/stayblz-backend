@@ -5,10 +5,12 @@
  *  - "invited": someone invited you to a scheduled meeting
  * Each browser keeps one long-poll open (GET /api/paddock/alerts) and shows a ringing card,
  * a system notification or (with Web Push) an alert while Stayblz is closed (lib/push.ts).
- * A restart forgets alerts; that's acceptable for something that lasts under a minute.
+ * A restart forgets alerts; that's acceptable for something that lasts under a minute. What should outlast it — a missed
+ * call, an invitation — is also saved to the bell (kind "call", lib/notify.ts).
  */
 import { randomBytes } from "node:crypto";
 import * as rooms from "./paddockRooms";
+import { notify } from "./notify";
 
 export type AlertKind = "ring" | "started" | "invited";
 export type AlertStatus = "active" | "declined" | "answered" | "missed" | "cancelled";
@@ -102,20 +104,43 @@ export function raise({ kind, meeting, from, to, video = true }: Raise): Paddock
     inbox.alerts.push(alert);
     if (inbox.alerts.length > 30) inbox.alerts.splice(0, inbox.alerts.length - 30);
     if (kind === "ring") rooms.setRinging(meeting.id, person.id, { name: person.name, until: alert.expiresAt });
+    // An invitation is worth keeping: saved to the bell (lib/push.ts already sent it to their devices).
+    if (kind === "invited")
+      notify({
+        kind: "call",
+        to: [person.id],
+        actor: from.id,
+        title: "Meeting invitation",
+        body: `${from.name} invited you to ${meeting.title}`,
+        link: `/paddock/${meeting.code}`,
+        ref: `invited:${meeting.id}`,
+        push: false,
+      });
     bump(inbox);
     made.push(alert);
   }
   return made;
 }
 
-function end(alert: PaddockAlert, status: Exclude<AlertStatus, "active">, notify = true) {
+function end(alert: PaddockAlert, status: Exclude<AlertStatus, "active">, announce = true) {
   if (alert.status !== "active") return;
   alert.status = status;
   alert.changedAt = now();
   if (alert.kind === "ring") {
     rooms.setRinging(alert.meetingId, alert.to, null);
-    if (notify && status === "declined") rooms.roomNotice(alert.meetingId, `${alert.toName} can't join right now`);
-    if (notify && status === "missed") rooms.roomNotice(alert.meetingId, `${alert.toName} didn't answer`);
+    if (announce && status === "declined") rooms.roomNotice(alert.meetingId, `${alert.toName} can't join right now`);
+    if (announce && status === "missed") rooms.roomNotice(alert.meetingId, `${alert.toName} didn't answer`);
+    // A missed call stays in the bell and shows on the phone, like any missed call.
+    if (status === "missed")
+      notify({
+        kind: "call",
+        to: [alert.to],
+        actor: alert.fromId,
+        title: `Missed ${alert.video ? "video" : "voice"} call`,
+        body: `${alert.fromName} called you · ${alert.title}`,
+        link: `/paddock/${alert.code}`,
+        ref: `missed:${alert.id}`,
+      });
   }
   const inbox = inboxes.get(alert.to);
   if (inbox) bump(inbox);

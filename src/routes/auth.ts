@@ -30,6 +30,7 @@ import { accountStore, AccountError } from "../lib/accounts";
 import { profileInput, signupDetails, ACCEPTED_TERMS_VERSIONS } from "../lib/profileInput";
 import { startSession } from "../lib/session";
 import { memberJoined } from "../lib/memberAlerts";
+import { deviceLabel } from "../lib/securityAlerts";
 import accountSecurity from "./accountSecurity";
 import { supabase } from "../lib/supabase";
 import type { User } from "../types";
@@ -164,6 +165,8 @@ router.post(
       await accountStore.record("auth.signed_in", user.id, user.id, {
         mfaPending: !!user.mfaPending,
         remember,
+        // "Chrome on Windows": a new one tells the account owner (lib/securityAlerts.ts).
+        device: deviceLabel(req.headers["user-agent"]),
       });
       res.json({ user });
     } catch {

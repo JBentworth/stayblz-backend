@@ -17,7 +17,8 @@ export interface PushPayload {
   /** Same tag = the phone replaces the earlier alert for that chat instead of stacking them. */
   tag: string;
   url: string;
-  kind: "chat" | "test" | "call" | "meeting" | "racing" | "billing";
+  /** "alert" = any other feature (lib/notify.ts): words, link and tag come from the server. */
+  kind: "chat" | "test" | "call" | "meeting" | "racing" | "billing" | "alert";
   /** Stayblz Chat: what happened (message, mention, reaction…). Racing: race_entry, race_result, workout, digest… */
   alert?: string;
   /** The saved alert (chat) or the call alert (Paddock, so "Decline" on the notification can answer it). */
@@ -185,7 +186,7 @@ export async function pushTest(userId: string) {
     tag: "stayblz-test",
     url: "/account/notifications",
     title: "Stayblz notifications are on",
-    body: "This is how Stayblz Chat messages, mentions and calls will show on this device.",
+    body: "This is how messages, calls and other Stayblz alerts will show on this device.",
   }));
   return { available: true, sent, devices: targets.length };
 }

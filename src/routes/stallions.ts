@@ -7,6 +7,7 @@ import { supabase } from "../lib/supabase";
 import { accountStore, roleRank } from "../lib/accounts";
 import { featureAccess } from "../lib/billing/engine";
 import { notifyChat } from "../lib/chatAlerts";
+import { notify } from "../lib/notify";
 import {
   REQUEST_STATUS,
   StallionInputError,
@@ -247,6 +248,14 @@ router.post(
     // Unhiding a stallion that isn't hidden changes nothing.
     if (!data) return hidden ? notYours(res) : respondWithProfile(req, res, req.params.id);
     void accountStore.record(hidden ? "stallion.hidden" : "stallion.unhidden", data.owner_id, me(req).id, { stallion: data.id, reason });
+    notify({
+      kind: "stallion",
+      to: [data.owner_id],
+      actor: null,
+      title: hidden ? "Stallion hidden" : "Stallion can be published again",
+      body: hidden ? `The Stayblz team hid your stallion from the directory: ${reason}` : "The Stayblz team lifted the hold. Publish it again from Manage.",
+      link: `/stallions/manage/${data.id}`,
+    });
     await respondWithProfile(req, res, data.id);
   }),
 );
@@ -352,6 +361,14 @@ router.get(
   }),
 );
 
+/** What the breeder is told when the owner moves their request on ("new" is the starting state: nothing to say). */
+const REQUEST_WORDS: Record<string, string> = {
+  talking: "{actor} is looking at your request. Talk it through in Stayblz Chat.",
+  booked: "Booked! {actor} marked your breeding request as booked.",
+  declined: "{actor} declined your breeding request.",
+  closed: "{actor} closed your breeding request.",
+};
+
 /** PATCH /requests/:id {status?, ownerNote?} — the stallion's owner only. The breeder sees the status, not the note. */
 router.patch(
   "/requests/:id",
@@ -371,10 +388,22 @@ router.patch(
       .update(change)
       .eq("id", req.params.id)
       .eq("owner_id", me(req).id)
-      .select("id,status,owner_note,updated_at")
+      .select("id,status,owner_note,updated_at,sender_id,stallion_name")
       .maybeSingle();
     if (error) return stallionsDown(res, error);
     if (!data) return res.status(404).json({ error: "Request not found." });
+    // The breeder hears when the status changes (never the owner's private note).
+    const said = REQUEST_WORDS[String(change.status ?? "")];
+    if (said)
+      notify({
+        kind: "stallion",
+        to: [data.sender_id],
+        actor: me(req).id,
+        title: `Request for ${data.stallion_name}`,
+        body: said,
+        link: "/stallions/requests",
+        ref: `request:${data.id}:${data.status}`,
+      });
     res.json({ request: { id: data.id, status: data.status, ownerNote: data.owner_note, updatedAt: data.updated_at } });
   }),
 );

@@ -1,4 +1,5 @@
 import { supabase } from "./supabase";
+import { notifyEveryone } from "./notify";
 import type { UpdateInput } from "./updateInput";
 
 export { UPDATE_KINDS, UPDATE_TAGS, updateInput, slugify, type UpdateKind, type UpdateInput } from "./updateInput";
@@ -67,3 +68,19 @@ export const updateStore = {
 export const UPDATE_REACTIONS = ["like", "celebrate", "love", "horse"] as const;
 export type UpdateReaction = (typeof UPDATE_REACTIONS)[number];
 export type ReactionSummary = { counts: Partial<Record<UpdateReaction, number>>; mine: UpdateReaction[] };
+
+/**
+ * A published post is Stayblz news for every member (bell; device only for people who chose it), once per post.
+ * Drafts, archived posts and posts dated in the future say nothing. Used by the admin editor and post-update script.
+ */
+export function announceUpdate(saved: Record<string, unknown> | null | undefined) {
+  if (!saved || saved.status !== "published" || typeof saved.id !== "string" || typeof saved.slug !== "string") return false;
+  const at = Date.parse(String(saved.publishedAt ?? ""));
+  if (Number.isFinite(at) && at > Date.now() + 60_000) return false;
+  // Older posts edited later aren't news.
+  if (Number.isFinite(at) && at < Date.now() - 3 * 86_400_000) return false;
+  const title = typeof saved.title === "string" ? saved.title : "New on Stayblz";
+  const summary = typeof saved.summary === "string" && saved.summary.trim() ? saved.summary : "Tap to read what's new.";
+  notifyEveryone({ title, body: summary, link: `/updates/${saved.slug}`, ref: `update:${saved.id}` });
+  return true;
+}

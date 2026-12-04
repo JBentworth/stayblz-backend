@@ -8,6 +8,7 @@ import { asyncRoute } from "../middleware/asyncRoute";
 import { authLimit } from "../middleware/authLimits";
 import { isUuid } from "../middleware/stable";
 import { supabase } from "../lib/supabase";
+import { notify } from "../lib/notify";
 import { roleRank } from "../lib/accounts";
 import { LOCKED_COLUMNS, LinkError, bustFollowerCounts, linkColumns, resolveRacingHorse } from "../lib/formFavLink";
 import { syncLinkedHorse } from "../lib/formFavSync";
@@ -131,6 +132,12 @@ function personView(r: any) {
     joinedAt: r.created_at ?? null,
   };
 }
+
+/** A post or comment as one short line for an alert. */
+const postSnippet = (text: string) => {
+  const flat = String(text ?? "").replace(/\s+/g, " ").trim();
+  return flat ? (flat.length > 120 ? `“${flat.slice(0, 119).trimEnd()}…”` : `“${flat}”`) : "Tap to see it.";
+};
 
 function postView(r: any) {
   return {
@@ -2241,6 +2248,8 @@ router.post(
     if (error) return unavailable(res, error);
     const { count } = await supabase.from("community_likes").select("user_id", { count: "exact", head: true }).eq("post_id", post.id);
     res.json({ liked: on, likes: count ?? 0 });
+    // The author hears once per person (unlike + like again doesn't ping them twice).
+    if (on && !post.mine) notify({ kind: "community", to: [post.author?.id], actor: viewer, title: "{actor} liked your post", body: postSnippet(post.body), link: `/community/posts/${post.id}`, ref: `like:${post.id}:${viewer}` });
   }),
 );
 
@@ -2310,6 +2319,8 @@ router.post(
         canRemove: true,
       },
     });
+    if (!post.mine)
+      notify({ kind: "community", to: [post.author?.id], actor: viewer.id, title: "{actor} commented on your post", body: postSnippet(data.body), link: `/community/posts/${post.id}`, ref: `comment:${data.id}` });
   }),
 );
 

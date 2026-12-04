@@ -9,6 +9,7 @@ import { peek } from "../lib/streamPeek";
 import { roleRank } from "../lib/accounts";
 import { listingFilters, listingInput, mediaInput, MediaInputError } from "../lib/marketplaceInput";
 import { notifyChat } from "../lib/chatAlerts";
+import { notify } from "../lib/notify";
 import { chatError } from "./chat";
 import { hasCardNumber, CARD_IN_TEXT } from "../lib/sensitiveText";
 import {
@@ -541,11 +542,14 @@ router.post(
     let query = supabase.from("marketplace_listings").delete().eq("id", req.params.id);
     // Sellers remove their own listings; admins (acting as admin) can remove any.
     if (roleRank(me.role) < roleRank("admin")) query = query.eq("seller_id", me.id);
-    const { data, error } = await query.select("id").maybeSingle();
+    const { data, error } = await query.select("id,seller_id,name").maybeSingle();
     if (error) return unavailable(res, error);
     if (!data) return notFound(res);
     await marketplaceFiles.remove(keysOf(stored ?? [])).catch((e) => logStorageFailure("remove listing", e));
     res.json({ ok: true });
+    // Taken down by an admin: the seller hears it from Stayblz (sellers removing their own hear nothing).
+    if (data.seller_id !== me.id)
+      notify({ kind: "marketplace", to: [data.seller_id], actor: null, title: "Listing removed", body: `Your Marketplace listing “${data.name}” was removed by the Stayblz team.`, link: "/marketplace" });
   }),
 );
 

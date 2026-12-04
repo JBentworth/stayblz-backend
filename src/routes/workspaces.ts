@@ -12,6 +12,7 @@ import { scope, text } from "../lib/workspace";
 import { chatStorage } from "../lib/chatStorage";
 import { communityStorage } from "../lib/communityStorage";
 import { bumpPeople } from "../lib/chatLive";
+import { stableAlerts } from "../lib/stableAlerts";
 const router = Router();
 router.use(requireAuth);
 const failure = (res: any) =>
@@ -91,11 +92,13 @@ router.post(
       return res
         .status(400)
         .json({ error: "This invitation cannot be accepted." });
+    const hash = createHash("sha256").update(token).digest("hex");
+    const { data: invite } = await supabase.from("stable_invitations").select("invited_by").eq("token_hash", hash).maybeSingle();
     const { data, error } = await supabase.rpc("accept_stable_invitation", {
       p_user: user.id,
       p_email: user.email.toLowerCase(),
       p_display: user.displayName,
-      p_hash: createHash("sha256").update(token).digest("hex"),
+      p_hash: hash,
     });
     if (error) {
       if (error.message?.includes("invalid_invitation"))
@@ -108,6 +111,7 @@ router.post(
       return failure(res);
     }
     res.json({ stableId: data });
+    if (typeof data === "string") stableAlerts.joined(data, user.id, invite?.invited_by ?? null);
   }),
 );
 // Invitations addressed to the signed-in account's email. The invitee never
@@ -183,7 +187,7 @@ router.post(
         .json({ error: "This invitation cannot be accepted." });
     const { data: invitation, error: lookup } = await supabase
       .from("stable_invitations")
-      .select("token_hash")
+      .select("token_hash,invited_by")
       .eq("id", req.params.id)
       .eq("email", email)
       .is("accepted_at", null)
@@ -207,6 +211,7 @@ router.post(
         ? invalid()
         : failure(res);
     res.json({ stableId: data });
+    if (typeof data === "string") stableAlerts.joined(data, user.id, invitation.invited_by ?? null);
   }),
 );
 router.post(
@@ -277,6 +282,7 @@ router.patch(
     if (error) return failure(res);
     if (!data) return res.status(404).json({ error: "Team member not found." });
     res.json({ ok: true });
+    stableAlerts.roleChanged(stable.id, req.params.id, user.id, role);
   }),
 );
 router.post(
@@ -284,7 +290,7 @@ router.post(
   requireStable,
   requireStableManager,
   asyncRoute(async (req, res) => {
-    const { stable } = scope(req);
+    const { stable, user } = scope(req);
     if (!isUuid(req.params.id))
       return res.status(400).json({ error: "Invalid team member." });
     // Managers can remove ordinary members only; ownership cannot be removed.
@@ -302,6 +308,7 @@ router.post(
         .status(404)
         .json({ error: "Member not found or role cannot be removed." });
     res.json({ ok: true });
+    stableAlerts.removed(stable.id, req.params.id, user.id);
   }),
 );
 router.get(
@@ -357,6 +364,7 @@ router.post(
       .single();
     if (error) return failure(res);
     res.status(201).json({ invitation: data, token });
+    stableAlerts.invited(stable.id, email, user.id, role, data.id);
   }),
 );
 router.post(
@@ -427,6 +435,7 @@ router.post(
     const { stable, user } = scope(req);
     if (typeof req.body?.name !== "string")
       return res.status(400).json({ error: EXIT_PROBLEMS.name_mismatch[1], code: "name_mismatch" });
+    const before = await supabase.from("member_stables").select("name").eq("id", stable.id).maybeSingle();
     const { data, error } = await supabase.rpc("delete_member_stable", {
       p_user: user.id,
       p_stable: stable.id,
@@ -440,6 +449,7 @@ router.post(
     ]);
     res.json({ ok: true });
     bumpPeople(strings(data?.memberIds)); // its team chats leave everyone's list and badge now
+    stableAlerts.deleted(before.data?.name || "A stable you were on", strings(data?.memberIds), user.id);
   }),
 );
 router.post(
@@ -458,6 +468,7 @@ router.post(
     if (error) return exitFailure(res, error);
     res.json({ ok: true, ownerId: data?.ownerId, ownerName: data?.ownerName });
     bumpPeople([user.id, req.body.memberId]);
+    stableAlerts.handedOver(stable.id, req.body.memberId, user.id);
   }),
 );
 // Managers and members leave on their own; what they added stays with the stable. An owner can't leave a stable
@@ -497,6 +508,7 @@ router.post(
     if (invitations.error) console.warn("[stables] open invitations of someone who left were not removed");
     res.json({ ok: true });
     bumpPeople([user.id]); // its team chats leave their list and badge now
+    stableAlerts.left(stable.id, user.id);
   }),
 );
 export default router;

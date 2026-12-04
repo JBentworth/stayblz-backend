@@ -1,0 +1,97 @@
+# Notifications
+
+Everything Stayblz tells people goes through one list (`chat_alerts`), one registry and one set of settings, and
+reaches them three ways: the **bell** (saved, every device), the **open app** (the unread long-poll wakes up at once),
+and **Web Push** (phone/computer notifications, even with Stayblz closed).
+
+Migration: `202612030002_notifications_everywhere.sql`. Code: `src/lib/notify.ts`. Frontend: `src/notifications/`.
+
+## The rules (user, 2026-12-03)
+
+1. **Only what's yours.** An alert goes to the people an action is about: the post's author, the invited person, the
+   stable's owner and managers… never "everyone who might be interested". The SQL drops the person who did it,
+   suspended accounts, and non-admins for staff-only kinds.
+2. **Every alert has a setting.** Each kind belongs to a category; each person picks per category: *Notify me*
+   (device + bell), *Bell only*, or *Off* (nothing is saved). Chat and calls keep their own switches. Account security
+   can't be lowered; billing can't be turned off. Stayblz news defaults to *Bell only*.
+3. **Never twice.** Pass a `ref` (e.g. `like:<post>:<person>`) when repeating the action would repeat the alert.
+4. **Never slows a request.** `notify()` is fire and forget, ordered, and never throws.
+5. **Words come from the server.** Title + body + link (a path on this site). `{actor}` becomes the actor's name.
+   The app draws any kind it doesn't know with these words, so new kinds need no frontend change.
+
+## Adding notifications to a new feature
+
+1. **Register the kind** in a new migration (pick a category, or add one — it then appears in everyone's settings
+   automatically, and only admins see `audience = 'staff'` ones):
+
+   ```sql
+   insert into public.notification_kinds (kind, category) values ('vet_visit', 'stables')
+     on conflict (kind) do update set category = excluded.category;
+   -- A new category:
+   insert into public.notification_categories (key, label, description, sort, default_level)
+     values ('vets', 'Vet visits', 'Visits booked for your horses.', 65, 'all') on conflict (key) do nothing;
+   ```
+
+2. **Add it to `NOTIFY_KINDS`** in `src/lib/notify.ts` (TypeScript and `tests/notifications_everywhere.test.cjs`
+   check that every `notify()` uses a registered kind).
+3. **Call it right after the action succeeded**, with only the people involved:
+
+   ```ts
+   notify({
+     kind: "vet_visit",
+     to: [horse.owner_id],
+     actor: me.id,
+     title: "Vet visit booked",
+     body: "{actor} booked a vet visit for Fixture Horse on Tuesday.",
+     link: `/inventory/${horse.id}`,
+     ref: `vet:${visit.id}`,
+   });
+   ```
+
+   Need a lookup first (a name, a team list)? Use `notifyAfter(async () => ({ ...notice }))`.
+4. **Optional:** a badge and a fallback page for a new category in the frontend's `chatAlertView.ts`
+   (`CATEGORY_BADGE`, `CATEGORY_HOME`). Without them it shows "•" and opens the link.
+5. Test it: a case in `tests/notifications_everywhere.test.cjs` that the right person gets it and nobody else does.
+
+Security events don't need any of this: add a line to `SECURITY_WORDS` in `src/lib/securityAlerts.ts` and record the
+event with `accountStore.record(...)`.
+
+## What notifies today
+
+| Category | What | Who |
+| --- | --- | --- |
+| Stayblz Chat | messages, requests, mentions, replies, reactions, groups, friends | the chat's members (mute/blocks respected) |
+| Calls and meetings | ringing (Paddock), missed calls, invitations, meeting started | the people called/invited |
+| Account security | new-device sign-in, password changed, 2-step on/off, wrong 2-step code (≤1/hour), signed out everywhere | the account owner |
+| Billing and payments | bills, payments, failed/upcoming charges, refunds, payouts | the client / stable staff / subscriber |
+| Your stables | invited (if they have an account), joined, role changed, removed, left, handed over, deleted | the person it's about, or owner + managers |
+| My horses | co-owner invites, edits, approvals | the horse's owners |
+| Racing you follow | entries, scratches, results, workouts, jockey/trainer changes | followers (chosen in My racing) |
+| Community | likes (once per person) and comments on your post | the post's author |
+| Stallions | your breeding request's status; your listing hidden/unhidden by the team | the breeder / the owner |
+| Marketplace | your listing removed by the team | the seller |
+| Stayblz news | a published Updates post (≤3 days old) | every active member, once |
+| For admins | someone new joined | active admins and superadmins |
+
+## Phones and iPhones
+
+- iPhone/iPad: notifications only work in the Home Screen app (Safari → Share → Add to Home Screen), iOS 16.4+.
+  The setup guide (`NotificationSetup.tsx`) walks people through it. Apple drops a device that gets a push without a
+  visible notification, so `public/sw.js` always shows one there.
+- Devices re-register on every visit, and when the browser renews its push address (`pushsubscriptionchange`).
+- The app-icon badge counts unread chats plus unread non-chat alerts.
+
+## Server settings (owner)
+
+Push needs **`PUSH_VAPID_PUBLIC_KEY`, `PUSH_VAPID_PRIVATE_KEY`, `PUSH_CONTACT`** on the API server — **the same pair
+as before**: every device registered with the public key, so new keys mean everyone has to turn alerts on again.
+The pair is in the local `stayblz-backend/.env` (never print or commit it).
+
+Check: `https://stayblz-app.com/api/status` → `"pushAlerts": "on"`, the `/status` page ("Alerts while Stayblz is
+closed: Working"), and the server log at start ("Web Push on" / "WARNING: Web Push is OFF").
+
+**2026-11-27 → 12-03:** production ran without these keys after the move off the original Render service (gope, then
+EC2): alerts were saved to the bell but no push was delivered and no new device could register.
+
+On EC2 (nginx + pm2): add the three lines to `~/stayblz-backend/.env` (the file `lib/loadEnv.ts` reads; the deploy
+keeps it), then run `cd ~/stayblz-backend && pm2 reload ecosystem.config.cjs --update-env`.

@@ -5,16 +5,18 @@ import { supabase } from "../lib/supabase";
 import { isPushEndpoint, pushConfig, pushTest } from "../lib/push";
 
 /**
- * Notifications (signed in), mounted at /api/notifications. Stayblz Chat is the first thing that notifies.
- *   GET  /settings            your choices + whether alerts-when-closed (Web Push) work on this server
+ * Notifications (signed in), mounted at /api/notifications. Every feature's alerts land here (guide: docs/notifications.md).
+ *   GET  /settings            your choices, your categories (level per category) + whether Web Push works on this server
  *   POST /settings            change choices: enabled, chatMessages, chatRequests, chatMentions, chatReactions, paddockCalls,
- *                             previews, sound, prompted
- *   GET  /alerts              Stayblz Chat alerts for the bell, newest first (+ how many are unread); ?since= for new ones
+ *                             previews, sound, prompted, and `categories: { key: "all" | "bell" | "off" }`
+ *   GET  /alerts              alerts for the bell, newest first (+ how many are unread); ?since= for new ones;
+ *                             ?all=1 = this app draws every kind (older apps send racing=1 and get the kinds they knew)
  *   POST /alerts/read         { ids: [...] } or { all: true }
  *   POST /push/subscribe      save this device's push subscription (from PushManager.subscribe)
  *   POST /push/unsubscribe    forget this device
  *   POST /push/test           send a test alert to your devices
- * Rows: notification_settings + push_subscriptions (202611170002_notifications.sql), chat_alerts (202611190003_chat_alerts.sql).
+ * Rows: notification_settings + push_subscriptions (202611170002_notifications.sql), chat_alerts (202611190003_chat_alerts.sql),
+ * categories/kinds registry (202612030002_notifications_everywhere.sql).
  */
 const router = Router();
 router.use(requireAuth);
@@ -27,30 +29,59 @@ function pushInfo() {
   return { available: !!config, publicKey: config?.publicKey ?? null };
 }
 
+/** The categories this person can set (older databases without the registry: none, and the app hides the section). */
+async function categoriesFor(userId: string) {
+  const { data, error } = await supabase.rpc("notification_categories_for", { p_user: userId });
+  return error || !Array.isArray(data) ? [] : data;
+}
+
 router.get(
   "/settings",
   asyncRoute(async (req, res) => {
-    const { data, error } = await supabase.rpc("notification_settings_get", { p_user: me(req).id });
-    if (error) return unavailable(res);
-    res.json({ settings: data, push: pushInfo() });
+    const [settings, categories] = await Promise.all([
+      supabase.rpc("notification_settings_get", { p_user: me(req).id }),
+      categoriesFor(me(req).id),
+    ]);
+    if (settings.error) return unavailable(res);
+    res.json({ settings: settings.data, categories, push: pushInfo() });
   }),
 );
 
+const refused = (res: Response) => res.status(400).json({ error: "Those settings couldn't be saved." });
+const CATEGORY = /^[a-z][a-z_]{1,29}$/;
+const LEVELS = ["all", "bell", "off"];
 const KEYS = ["enabled", "chatMessages", "chatRequests", "chatMentions", "chatReactions", "paddockCalls", "previews", "sound", "prompted"];
 router.post(
   "/settings",
   asyncRoute(async (req, res) => {
     const body = req.body ?? {};
     const changes: Record<string, boolean> = {};
+    let levels: Record<string, string> | null = null;
     for (const key of Object.keys(body)) {
-      if (!KEYS.includes(key) || typeof body[key] !== "boolean")
-        return res.status(400).json({ error: "Those settings couldn't be saved." });
+      if (key === "categories") {
+        const value = body.categories;
+        if (!value || typeof value !== "object" || Array.isArray(value)) return refused(res);
+        const entries = Object.entries(value);
+        if (!entries.length || entries.length > 30 || entries.some(([k, v]) => !CATEGORY.test(k) || !LEVELS.includes(v as string)))
+          return refused(res);
+        levels = Object.fromEntries(entries) as Record<string, string>;
+        continue;
+      }
+      if (!KEYS.includes(key) || typeof body[key] !== "boolean") return refused(res);
       changes[key] = body[key];
     }
-    if (!Object.keys(changes).length) return res.status(400).json({ error: "Nothing to change." });
-    const { data, error } = await supabase.rpc("notification_settings_set", { p_user: me(req).id, p_changes: changes });
-    if (error) return unavailable(res);
-    res.json({ settings: data, push: pushInfo() });
+    if (!Object.keys(changes).length && !levels) return res.status(400).json({ error: "Nothing to change." });
+    const id = me(req).id;
+    if (levels) {
+      // The SQL refuses unknown categories, Chat/calls (their own switches) and levels below a category's minimum.
+      const { error } = await supabase.rpc("notification_categories_set", { p_user: id, p_changes: levels });
+      if (error) return String(error.message ?? "").includes("invalid_settings") ? refused(res) : unavailable(res);
+    }
+    const settings = Object.keys(changes).length
+      ? await supabase.rpc("notification_settings_set", { p_user: id, p_changes: changes })
+      : await supabase.rpc("notification_settings_get", { p_user: id });
+    if (settings.error) return unavailable(res);
+    res.json({ settings: settings.data, categories: await categoriesFor(id), push: pushInfo() });
   }),
 );
 
@@ -62,8 +93,16 @@ router.get(
   asyncRoute(async (req, res) => {
     const since = typeof req.query.since === "string" && ISO.test(req.query.since) ? req.query.since : null;
     // racing=1: this app knows racing alerts (older apps would show them blank).
-    const racing = req.query.racing === "1";
-    const { data, error } = await supabase.rpc("chat_alerts_list", { p_user: me(req).id, p_since: since, p_limit: 40, p_racing: racing });
+    // all=1: this app draws every kind (stables, community, security, news…).
+    const all = req.query.all === "1";
+    const racing = req.query.racing === "1" || all;
+    const { data, error } = await supabase.rpc("chat_alerts_list", {
+      p_user: me(req).id,
+      p_since: since,
+      p_limit: 40,
+      p_racing: racing,
+      p_all: all,
+    });
     if (error) return unavailable(res);
     res.set("Cache-Control", "no-store");
     res.json(data);
