@@ -1,0 +1,26 @@
+# Fails when a branch's history holds commits with an AI co-author line, e.g. old commits brought back by merging
+# a branch made before the history was cleaned (happened 2026-11 and 2026-12). If this is red: don't merge.
+# Make a fresh clone, start the branch again from origin/main and copy your changes over (never merge an old local branch).
+name: Commit history
+on:
+  pull_request:
+  push:
+permissions:
+  contents: read
+jobs:
+  history:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: No AI co-author lines in the history
+        run: |
+          found=$(git log HEAD --format='%h %an: %s' -i --grep='^co-authored-by:.*\(anthropic\|claude\)')
+          if [ -n "$found" ]; then
+            echo "$found"
+            echo "::error::These commits carry an AI co-author line. Re-clone and redo the branch from origin/main; don't merge it."
+            exit 1
+          fi
+          echo "History is clean."
