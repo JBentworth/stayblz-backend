@@ -10,6 +10,7 @@ import { supabase } from "../lib/supabase";
 import {
   InputError,
   PADDOCK_MAX_PEOPLE,
+  checkRepeat,
   iceServers,
   isCode,
   isPeerId,
@@ -20,6 +21,7 @@ import {
 import * as live from "../lib/paddockRooms";
 import * as alerts from "../lib/paddockAlerts";
 import { pushPaddock } from "../lib/push";
+import { currentStart, lastStart, type Repeat } from "../lib/paddockRepeat";
 
 export interface Meeting {
   id: string;
@@ -40,6 +42,23 @@ export interface Meeting {
   removed: boolean;
   lastJoinedAt: string | null;
   invitees: { id: string; name: string }[] | null;
+  repeat: Repeat | null;
+  repeatUntil: string | null;
+  timeZone: string | null;
+  remindMinutes: number;
+  /** A repeating meeting's first start (`scheduledFor` is then the current or next one). */
+  firstStart?: string | null;
+  /** A repeating meeting whose last date has passed. */
+  seriesEnded?: boolean;
+}
+
+/** A repeating meeting shows its current or next date; the first one stays in `firstStart`. */
+export function present(m: Meeting, now = Date.now()): Meeting {
+  const base = { ...m, repeat: m.repeat ?? null, repeatUntil: m.repeatUntil ?? null, timeZone: m.timeZone ?? null, firstStart: m.scheduledFor };
+  if (!base.repeat || !m.scheduledFor) return base;
+  const next = currentStart(base, now);
+  const at = next ?? lastStart(base, now);
+  return { ...base, scheduledFor: at === null ? m.scheduledFor : new Date(at).toISOString(), seriesEnded: next === null };
 }
 
 const router = Router();
@@ -60,7 +79,7 @@ const notFound = (res: Response) =>
 export async function loadMeeting(code: string, accountId: string | null) {
   const { data, error } = await supabase.rpc("paddock_access", { p_code: code, p_user: accountId });
   if (error) return { error: true as const };
-  return { meeting: (data ?? null) as Meeting | null };
+  return { meeting: data ? present(data as Meeting) : null };
 }
 export const roomInfo = (m: Meeting): live.MeetingInfo => ({
   id: m.id,
@@ -182,7 +201,7 @@ router.get(
   asyncRoute(async (req, res) => {
     const { data, error } = await supabase.rpc("paddock_home", { p_user: user(req).id });
     if (error) return paddockUnavailable(res);
-    res.json({ meetings: ((data ?? []) as Meeting[]).map(withLive), maxPeople: PADDOCK_MAX_PEOPLE });
+    res.json({ meetings: ((data ?? []) as Meeting[]).map((m) => withLive(present(m))), maxPeople: PADDOCK_MAX_PEOPLE });
   }),
 );
 
@@ -193,6 +212,7 @@ router.post(
     let fields: MeetingFields;
     try {
       fields = meetingInput(req.body ?? {}, false);
+      checkRepeat(fields);
       await checkLinks(fields, user(req).id);
     } catch (error) {
       if (error instanceof InputError) return res.status(400).json({ error: error.message });
@@ -244,14 +264,17 @@ router.patch(
     let fields: MeetingFields;
     try {
       fields = meetingInput(req.body ?? {}, true);
+      checkRepeat(fields, { scheduledFor: meeting.firstStart ?? meeting.scheduledFor, repeat: meeting.repeat, repeatUntil: meeting.repeatUntil });
       await checkLinks(fields, user(req).id);
     } catch (reason) {
       if (reason instanceof InputError) return res.status(400).json({ error: reason.message });
       return paddockUnavailable(res);
     }
+    // A new time (or rule) gets its reminder again.
+    const timing = ["scheduled_for", "repeat_rule", "repeat_until", "time_zone"].some((key) => key in fields);
     const { error: saveError } = await supabase
       .from("paddock_meetings")
-      .update({ ...fields, updated_at: new Date().toISOString() })
+      .update({ ...fields, ...(timing ? { reminded_for: null } : {}), updated_at: new Date().toISOString() })
       .eq("id", meeting.id);
     if (saveError) return paddockUnavailable(res);
     const fresh = await loadMeeting(meeting.code, user(req).id);

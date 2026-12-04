@@ -7,7 +7,9 @@ import { startFormFavIndex } from './lib/formFavIndex';
 import { startFormFavSync } from './lib/formFavSync';
 import { startFormFavHistory } from './lib/formFavHistory';
 import { startChatSchedule } from './lib/chatSchedule';
+import { startPaddockReminders } from './lib/paddockReminders';
 import { pushConfig } from './lib/push';
+import { relayConfigured } from './lib/paddock';
 
 const port = Number(process.env.PORT ?? 4000);
 if (!Number.isInteger(port) || port < 1 || port > 65535) {
@@ -19,6 +21,8 @@ app.listen(port, '0.0.0.0', () => {
   // (production ran without them from 2026-11-27 after a host move, and nobody noticed for a week).
   if (pushConfig()) console.log('Web Push on (alerts reach phones and computers while Stayblz is closed).');
   else console.warn('WARNING: Web Push is OFF (the PUSH_VAPID_* settings are missing). Add the SAME pair as before: docs/notifications.md.');
+  // Paddock calls between phones on mobile data / strict networks need a relay (2026-12-04: none on EC2).
+  if (!relayConfigured()) console.warn('WARNING: Paddock call relay is OFF (PADDOCK_TURN_*): calls between some networks will not connect. docs/production-config.md.');
   // Racing data from The Racing API while the server is awake (needs RACING_API_USERNAME/PASSWORD).
   if (startRacingSchedule()) console.log('Racing data schedule on (The Racing API).');
   // Renewals, retries, bank clearing and autopay (Stayblz Billing), every minute while awake.
@@ -33,4 +37,6 @@ app.listen(port, '0.0.0.0', () => {
   }
   // Scheduled updates in Stayblz Chat (Philippine times), checked every minute while awake.
   if (startChatSchedule()) console.log('Chat schedule on.');
+  // Paddock: reminders before scheduled and repeating meetings, every minute.
+  if (startPaddockReminders()) console.log('Paddock reminders on.');
 });

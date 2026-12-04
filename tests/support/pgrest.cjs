@@ -249,6 +249,7 @@ const MIGRATIONS = [
   "202612020001_stable_ownership.sql",
   "202612030001_billing_processor_ready.sql",
   "202612030002_notifications_everywhere.sql",
+  "202612040001_paddock_repeat.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */

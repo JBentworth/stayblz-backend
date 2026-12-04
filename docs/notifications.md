@@ -61,7 +61,7 @@ event with `accountStore.record(...)`.
 | Category | What | Who |
 | --- | --- | --- |
 | Stayblz Chat | messages, requests, mentions, replies, reactions, groups, friends | the chat's members (mute/blocks respected) |
-| Calls and meetings | ringing (Paddock), missed calls, invitations, meeting started | the people called/invited |
+| Calls and meetings | ringing (Paddock), missed calls, invitations, meeting started, **meeting reminders** (`lib/paddockReminders.ts`, every minute, once per date: host, co-hosts, invited people, the linked stable; never removed people) | the people called/invited |
 | Account security | new-device sign-in, password changed, 2-step on/off, wrong 2-step code (≤1/hour), signed out everywhere | the account owner |
 | Billing and payments | bills, payments, failed/upcoming charges, refunds, payouts | the client / stable staff / subscriber |
 | Your stables | invited (if they have an account), joined, role changed, removed, left, handed over, deleted | the person it's about, or owner + managers |

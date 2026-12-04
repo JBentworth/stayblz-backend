@@ -45,6 +45,7 @@ import { createHash } from "node:crypto";
 import { apiLimit } from "./middleware/authLimits";
 import { frontendOrigins, isProduction, STORE_ORIGINS, storeMayRead } from "./lib/site";
 import { directCallRefused } from "./lib/clientAddress";
+import { relayConfigured } from "./lib/paddock";
 
 export const app = express();
 app.disable("x-powered-by");
@@ -190,6 +191,8 @@ app.get("/api/status", async (_req: Request, res: Response) => {
     // Phone/computer alerts while Stayblz is closed (Web Push): "off" means the server has no PUSH_VAPID_* keys.
     // Alerts still reach the bell and open apps. (Production lost them once in a host move, 2026-11-27.)
     pushAlerts: pushConfig() ? "on" : "off",
+    // Paddock calls between phones on mobile data or strict office Wi-Fi need a relay (PADDOCK_TURN_*): "off" = none set.
+    callRelay: relayConfigured() ? "on" : "off",
     time: new Date().toISOString(),
   });
 });

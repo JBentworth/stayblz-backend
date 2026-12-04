@@ -1,5 +1,6 @@
 import { createHmac, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
 import { isUuid } from "../middleware/stable";
+import { isRepeat, isTimeZone, type Repeat } from "./paddockRepeat";
 
 /** Stayblz Paddock: browser-to-browser calls work well for a handful of people. */
 export const PADDOCK_MAX_PEOPLE = 8;
@@ -83,7 +84,14 @@ export interface MeetingFields {
   guests_allowed?: boolean;
   stable_id?: string | null;
   invitee_ids?: string[];
+  repeat_rule?: Repeat | null;
+  repeat_until?: string | null;
+  time_zone?: string | null;
+  remind_minutes?: number;
 }
+
+/** Reminder choices before a scheduled meeting (0 = none, 1440 = a day before). */
+export const REMIND_MINUTES = [0, 5, 10, 15, 30, 60, 1440];
 
 /** Checks the meeting form. `partial` (editing) only reads the fields that were sent. */
 export function meetingInput(body: Record<string, unknown>, partial: boolean): MeetingFields {
@@ -132,7 +140,43 @@ export function meetingInput(body: Record<string, unknown>, partial: boolean): M
     if (unique.length > 50) throw new InputError("Invite up to 50 people.");
     out.invitee_ids = unique;
   }
+  if (has("repeat")) {
+    if (body.repeat === null || body.repeat === "" || body.repeat === "none") out.repeat_rule = null;
+    else if (isRepeat(body.repeat)) out.repeat_rule = body.repeat;
+    else throw new InputError("Choose how often the meeting repeats.");
+  }
+  if (has("repeatUntil")) {
+    if (body.repeatUntil === null || body.repeatUntil === "") out.repeat_until = null;
+    else {
+      const at = typeof body.repeatUntil === "string" ? Date.parse(body.repeatUntil) : NaN;
+      if (!Number.isFinite(at)) throw new InputError("Choose the last day the meeting repeats.");
+      if (at > Date.now() + 2 * 366 * 24 * 3600_000) throw new InputError("Repeats can end up to two years ahead.");
+      out.repeat_until = new Date(at).toISOString();
+    }
+  }
+  if (has("timeZone")) {
+    if (body.timeZone === null) out.time_zone = null;
+    else if (isTimeZone(body.timeZone)) out.time_zone = body.timeZone;
+    else throw new InputError("Your device's time zone wasn't recognised. Check its date and time settings.");
+  }
+  if (has("remindMinutes")) {
+    if (typeof body.remindMinutes !== "number" || !REMIND_MINUTES.includes(body.remindMinutes))
+      throw new InputError("Choose when to send the reminder.");
+    out.remind_minutes = body.remindMinutes;
+  }
   return out;
+}
+
+/** The repeat fields must fit the start: a repeat needs a start time, and an end after it. */
+export function checkRepeat(fields: MeetingFields, saved?: { scheduledFor: string | null; repeat: Repeat | null; repeatUntil: string | null }) {
+  const start = fields.scheduled_for !== undefined ? fields.scheduled_for : saved?.scheduledFor ?? null;
+  // Taking the date off a repeating meeting (back to "any time") also stops it repeating.
+  if (!start && fields.repeat_rule === undefined && saved?.repeat) fields.repeat_rule = null;
+  const repeat = fields.repeat_rule !== undefined ? fields.repeat_rule : saved?.repeat ?? null;
+  const until = fields.repeat_until !== undefined ? fields.repeat_until : saved?.repeatUntil ?? null;
+  if (repeat && !start) throw new InputError("Choose a date and start time for a repeating meeting.");
+  if (!repeat && (fields.repeat_rule !== undefined || fields.repeat_until !== undefined)) fields.repeat_until = null;
+  if (repeat && until && start && Date.parse(until) < Date.parse(start)) throw new InputError("The last day must be after the first meeting.");
 }
 
 export interface IceServer {
@@ -174,6 +218,10 @@ async function cloudflareRelay(keyId: string, token: string): Promise<IceServer[
   }
   throw new Error("relay endpoint missing");
 }
+
+/** True when a call relay (TURN) is set up; without one, calls between some phone/office networks can't connect. */
+export const relayConfigured = () =>
+  !!((process.env.PADDOCK_TURN_KEY_ID?.trim() && process.env.PADDOCK_TURN_KEY_TOKEN?.trim()) || process.env.PADDOCK_TURN_URLS?.trim());
 
 /**
  * How browsers find each other. Always free STUN. A relay (TURN) helps when strict office or
