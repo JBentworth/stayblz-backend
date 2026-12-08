@@ -119,6 +119,7 @@ test("anyone gets the horses with one photo each, and nothing about the seller",
   const r = await list();
   assert.equal(r.status, 200);
   assert.equal(r.headers.get("access-control-allow-origin"), STORE);
+  assert.equal(r.headers.get("cross-origin-resource-policy"), "same-site", "only the photos themselves may be embedded");
   assert.equal(r.data.more, false);
   assert.deepEqual(r.data.listings.map((l) => l.id), [onlyVideo, withPhotos, plain], "newest first");
   const url = (id) => `https://stayblz-app.com/api/public/marketplace/photos/${id}`;
@@ -140,9 +141,11 @@ test("the photo route serves only pictures on listings, without camera data", as
   assert.equal(ok.status, 200);
   assert.equal(ok.headers.get("content-type"), "image/jpeg");
   assert.equal(ok.headers.get("access-control-allow-origin"), STORE, 'works in <img crossorigin="anonymous">');
+  assert.equal(ok.headers.get("cross-origin-resource-policy"), "cross-origin", "works in a plain <img> on the store too");
   assert.equal(ok.text.includes("SECRET"), false);
   const still = await get(`/api/public/marketplace/photos/${await file(id, "video", { type: "video/mp4", body: Buffer.from("the video"), poster: JPEG })}`);
   assert.equal(still.headers.get("content-type"), "image/jpeg", "a video's still frame, never the video");
+  assert.equal(still.headers.get("cross-origin-resource-policy"), "cross-origin");
   for (const [what, hidden] of [
     ["unsaved upload", await file(null, "photo")],
     ["document", await file(id, "document", { type: "application/pdf" })],
@@ -150,8 +153,11 @@ test("the photo route serves only pictures on listings, without camera data", as
     ["photo that can't be cleaned", await file(id, "photo", { body: Buffer.from("\xff\xd8\xff\xe1broken GPS", "latin1") })],
     ["unknown", "99999999-9999-4999-8999-999999999999"],
     ["not an id", "x"],
-  ])
-    assert.equal((await get(`/api/public/marketplace/photos/${hidden}`)).status, 404, what);
+  ]) {
+    const refused = await get(`/api/public/marketplace/photos/${hidden}`);
+    assert.equal(refused.status, 404, what);
+    assert.equal(refused.headers.get("cross-origin-resource-policy"), "same-site", `${what}: errors stay same-site`);
+  }
 });
 
 test("60 listings a page", async () => {

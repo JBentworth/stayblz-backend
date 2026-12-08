@@ -403,9 +403,14 @@ test("photos and video stills on a public page are sent without GPS or names; PD
       "insert into stallion_files(stallion_id,owner_id,kind,storage_key,poster_key,content_type,size_bytes) values($1,$2,$3,$4,$5,$6,100) returning id",
       [ledger.id, owner, kind, `stallions/${owner}/${name}`, poster, type],
     )).rows[0].id;
-  const open = async (path) => {
-    const res = await fetch(`${origin}/api/public/stallions/media/${path}`);
-    return { status: res.status, length: Number(res.headers.get("content-length")), body: Buffer.from(await res.arrayBuffer()) };
+  const open = async (path, user = null) => {
+    const res = await fetch(`${origin}/api/public/stallions/media/${path}`, user ? { headers: { Authorization: "Bearer " + tokens.get(user) } } : {});
+    return {
+      status: res.status,
+      length: Number(res.headers.get("content-length")),
+      corp: res.headers.get("cross-origin-resource-policy"),
+      body: Buffer.from(await res.arrayBuffer()),
+    };
   };
   try {
     const video = await add("video", "video/mp4", "video", `stallions/${owner}/poster`);
@@ -415,12 +420,30 @@ test("photos and video stills on a public page are sent without GPS or names; PD
       assert.equal(r.body.includes("SECRET"), false, path);
       assert.ok(r.body.includes("table") && r.body.includes("pixels"), path);
       assert.equal(r.length, r.body.length);
+      assert.equal(r.corp, "cross-origin", `${path}: a published stallion's picture works in a plain <img> on other sites`);
+      assert.equal((await open(path, owner)).corp, "same-site", `${path}: signed-in answers stay same-site`);
     }
-    assert.ok((await open(await add("document", "application/pdf", "document"))).body.equals(pdf));
-    assert.equal((await open(await add("photo", "image/jpeg", "broken"))).status, 404, "a photo that can't be cleaned isn't sent");
+    const doc = await open(await add("document", "application/pdf", "document"));
+    assert.ok(doc.body.equals(pdf));
+    assert.equal(doc.corp, "same-site", "documents are never embeddable");
+    const broken = await open(await add("photo", "image/jpeg", "broken"));
+    assert.equal(broken.status, 404, "a photo that can't be cleaned isn't sent");
+    assert.equal(broken.corp, "same-site", "errors stay same-site");
+    // A draft's photo: guests can't open it; its owner can, but only same-site. Its own storage key (keys are
+    // unique); the storage stub above still serves the test photo for it (it reads the key's last part).
+    const draftPhoto = (await db.query(
+      "insert into stallion_files(stallion_id,owner_id,kind,storage_key,content_type,size_bytes) values($1,$2,'photo',$3,'image/jpeg',100) returning id",
+      [draft.id, owner, `stallions/${owner}/draft/photo`],
+    )).rows[0].id;
+    const guest = await open(draftPhoto);
+    assert.equal(guest.status, 404, "a draft's photo isn't public");
+    assert.equal(guest.corp, "same-site");
+    const mine = await open(draftPhoto, owner);
+    assert.equal(mine.status, 200, "the owner sees the draft's photo");
+    assert.equal(mine.corp, "same-site", "a draft's photo is never embeddable");
   } finally {
     marketplaceFiles.get = realGet;
-    await db.query("delete from stallion_files where stallion_id = $1", [ledger.id]);
+    await db.query("delete from stallion_files where stallion_id in ($1, $2)", [ledger.id, draft.id]);
   }
 });
 

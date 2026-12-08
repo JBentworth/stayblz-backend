@@ -23,6 +23,10 @@ let server;
 let origin;
 before(async () => {
   server = app.listen(0, '127.0.0.1');
+  // fetch keeps connections open between tests. With Node's 5 s default the server can close one just as a later test
+  // reuses it (ECONNRESET): the database and code-scan tests below hold the process for longer than that, more so when
+  // npm test runs the other test files alongside. Keep idle connections open for the whole file; after() closes them.
+  server.keepAliveTimeout = 120_000;
   await new Promise((resolve) => server.once('listening', resolve));
   origin = 'http://127.0.0.1:' + server.address().port;
 });
@@ -362,6 +366,8 @@ test('the Shopify store can read only the public stallions and marketplace, Upda
       assert.equal(allowed(res), store, `${store} ${path}`);
       assert.equal(res.headers.get('access-control-allow-credentials'), null, `${path}: never with cookies`);
       assert.match(res.headers.get('vary') ?? '', /Origin/);
+      // Only a successful public picture may be embedded on other sites; everything else keeps the API-wide default.
+      assert.equal(res.headers.get('cross-origin-resource-policy'), 'same-site', `${path}: same-site`);
     }
     for (const path of ['/api/auth/me', '/api/status', '/api/stallions', '/api/marketplace/listings', '/api/public/racing/days', '/api/public/stallions-x', '/api/updatesx', '/api/admin/updates'])
       assert.equal(allowed(await ask(path, store)), null, `${store} must not read ${path}`);
