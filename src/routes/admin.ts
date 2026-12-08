@@ -9,6 +9,7 @@ import { authLimit } from "../middleware/authLimits";
 import { isUuid } from "../middleware/stable";
 import { supabase } from "../lib/supabase";
 import { AccountError, accountStore, toApiRole } from "../lib/accounts";
+import { forgetAccount } from "../lib/sessionCache";
 import { UpdateError, announceUpdate, updateInput, updateStore } from "../lib/updates";
 
 const router = Router();
@@ -185,6 +186,8 @@ router.post(
     let account;
     try {
       account = await accountStore.setStatus(actor.id, subject, status, reason ?? "");
+      // A suspension applies on that person's very next request (lib/sessionCache.ts).
+      forgetAccount(subject);
     } catch (error) {
       const code = error instanceof AccountError ? error.code : "unavailable";
       res

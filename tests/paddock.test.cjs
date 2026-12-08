@@ -8,6 +8,8 @@ process.env.SUPABASE_URL = "http://127.0.0.1:1";
 process.env.SUPABASE_SECRET_KEY = "test-only";
 process.env.NODE_ENV = "test";
 process.env.ENABLE_PUBLIC_DEMO = "true";
+// The room size comes from the environment (default 12); 8 keeps the "full" test short.
+process.env.PADDOCK_MAX_PEOPLE = "8";
 const { app } = require("../dist/app");
 const auth = require("../dist/middleware/auth");
 const { supabase } = require("../dist/lib/supabase");
@@ -155,6 +157,7 @@ test("joining: seats, connection servers, and a long-poll that answers as soon a
   assert.equal(h.status, 200);
   assert.equal(h.data.role, "host");
   assert.equal(h.data.maxPeople, 8);
+  assert.equal(h.data.signalBatch, 200_000); // how much call-setup text one request may carry
   assert.equal(h.data.relay, false); // no relay key configured: free STUN only
   assert.ok(h.data.iceServers[0].urls.some((u) => u.startsWith("stun:")));
   hostSeat = h.seat;
@@ -204,6 +207,24 @@ test("call-setup signals go only to the right person, in order, until acknowledg
   assert.equal(again.data.signals.length, 2);
   // Acknowledged for this inbox: gone.
   assert.equal((await sync(ivySeat, { ack: 2, epoch: again.data.you.epoch })).data.signals.length, 0);
+
+  // Joining a call with several people sends one offer (about 11 KB each) per person in a single request.
+  // The API's small-body limit (32 KB) used to refuse that batch, and the browser kept sending the same
+  // batch again: everyone stayed on "Connecting…". Call signals get their own, larger limit.
+  const offer = { type: "offer", sdp: "v=0\r\n" + "a=rtpmap:96 VP8/90000\r\n".repeat(480) };
+  assert.ok(JSON.stringify(offer).length > 10_000);
+  const batch = Array.from({ length: 5 }, () => ({ to: ivyPeer, type: "description", gen: 2, data: offer }));
+  assert.ok(JSON.stringify({ signals: batch }).length > 50_000);
+  const big = await call(null, "/api/paddock/live/send", { seat: hostSeat, body: { signals: batch } });
+  assert.equal(big.status, 200);
+  assert.equal(big.data.delivered, 5);
+  const got = await sync(ivySeat, { ack: 2, epoch: again.data.you.epoch });
+  assert.equal(got.data.signals.length, 5);
+  await sync(ivySeat, { ack: got.data.signals.at(-1).seq, epoch: again.data.you.epoch });
+  // Other routes keep the small limit, and the signal limit is still a limit.
+  assert.equal((await call(null, "/api/paddock/live/chat", { seat: hostSeat, body: { id: "bigbody1", text: "x".repeat(40_000) } })).status, 413);
+  const huge = Array.from({ length: 30 }, () => ({ to: ivyPeer, type: "description", gen: 2, data: offer }));
+  assert.equal((await call(null, "/api/paddock/live/send", { seat: hostSeat, body: { signals: huge } })).status, 413);
 });
 
 test("mic/camera/hand state, chat and reactions reach everyone; newcomers see chat only", async () => {
@@ -398,6 +419,41 @@ test("ending the call sends everyone out; deleting removes the meeting", async (
   assert.equal((await joinAs(host, meeting.code)).status, 200);
   assert.equal((await call(host, `/api/paddock/${meeting.code}`, { method: "DELETE" })).status, 200);
   assert.equal((await call(host, `/api/paddock/${meeting.code}`)).status, 404);
+});
+
+test("room size and relay routes: 12 people by default (2–16), and three relay routes instead of six", () => {
+  const lib = require("../dist/lib/paddock");
+  assert.equal(lib.maxPeopleFrom(undefined), 12);
+  assert.equal(lib.maxPeopleFrom(""), 12);
+  assert.equal(lib.maxPeopleFrom("8"), 8);
+  assert.equal(lib.maxPeopleFrom("500"), 16);
+  assert.equal(lib.maxPeopleFrom("1"), 2);
+  assert.equal(lib.maxPeopleFrom("lots"), 12);
+  assert.equal(lib.PADDOCK_MAX_PEOPLE, 8); // this file sets PADDOCK_MAX_PEOPLE=8
+  const offered = [
+    {
+      urls: [
+        "turn:turn.example.com:3478?transport=udp",
+        "turn:turn.example.com:3478?transport=tcp",
+        "turns:turn.example.com:5349?transport=tcp",
+        "turn:turn.example.com:443?transport=udp",
+        "turn:turn.example.com:80?transport=tcp",
+        "turns:turn.example.com:443?transport=tcp",
+      ],
+      username: "u",
+      credential: "c",
+    },
+  ];
+  assert.deepEqual(lib.leanRelay(offered), [
+    {
+      urls: ["turn:turn.example.com:3478?transport=udp", "turn:turn.example.com:3478?transport=tcp", "turns:turn.example.com:443?transport=tcp"],
+      username: "u",
+      credential: "c",
+    },
+  ]);
+  // A list in another shape is kept (shortened), never emptied.
+  assert.deepEqual(lib.leanRelay([{ urls: "turn:relay.example.com", username: "u", credential: "c" }])[0].urls, ["turn:relay.example.com"]);
+  assert.equal(lib.relayState(), "off"); // no relay keys in tests
 });
 
 // ————— Host rules, spotlight, rings and alerts (2026-11-17) —————

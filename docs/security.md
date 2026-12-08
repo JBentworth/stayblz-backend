@@ -30,7 +30,19 @@ those are in the [owner checklist](#owner-checklist-things-only-account-owners-c
   `/api/updates` and `/api/health` (and what's under them) from the browser: GET only, no cookies. Never add it to `FRONTEND_URL`, which opens the whole API.
 - ✔ No raw HTML from data anywhere in the website (no `dangerouslySetInnerHTML`, `innerHTML`, `eval`); links in messages
   are `http(s)://` only and open with `noopener`.
-- ✔ The browser bundle holds no secrets (`VITE_*` names are checked) and never stores session tokens.
+- ✔ The browser bundle holds no secrets (`VITE_*` names are checked) and never stores session tokens. The only
+  sign-in hint in browser storage is `stayblz.session` = `"1"` or `"0"` ("was signed in last time"), which lets the
+  first screen start the sign-in check early (`public/boot.js`); it grants nothing, the cookie still decides.
+- ✔ Fonts are served from Stayblz itself (`public/fonts/`, OFL): the CSP no longer allows Google's font hosts
+  (`style-src 'self' 'unsafe-inline'; font-src 'self'`), and no visitor address goes to Google.
+- ✔ Request bodies are capped at 32 KB except the listed upload routes and call setup signals
+  (`/api/paddock/live/send`, 256 KB: a batch of WebRTC descriptions, at most 60 signals per request and a per-person
+  rate limit; call chat, reactions and every other call route keep the 32 KB cap). `tests/paddock.test.cjs`.
+- ✔ Checked sign-ins are remembered for ≤ 30 s in memory (`lib/sessionCache.ts`, see `accounts-and-security.md` →
+  "Checked sign-ins"): cleared at once by log out, account changes and admin suspension. `tests/session_cache.test.cjs`.
+- `/api/status` (public) also reports the server's own speed (typical and slow answer times, error share, database
+  time) for the speed check on `/status`: numbers only, never addresses, paths or people (`lib/serverLoad.ts`).
+  The speed check itself only ever calls Stayblz's own addresses (`/speed/*`, `/api/health`).
 
 **API**
 - ✔ Every route needs sign-in unless it's on the reviewed public list in `tests/security.test.cjs` (`PUBLIC_ROUTES`).
@@ -169,4 +181,8 @@ Ordered by impact. None of these can be done from code.
 - No CAPTCHA yet; no session list ("signed in on these devices") yet; no automatic alert to staff on suspicious sign-ins.
 - No virus scanning of uploaded files (type, size and byte checks only). PDFs and Office files in chat download, they don't open inline.
 - One EC2 server with one process (`instances: 1`, scheduled jobs run inside it): a restart briefly drops requests.
+- A role or status changed straight in the SQL editor takes up to `AUTH_CACHE_SECONDS` (30 s) to apply to a session
+  that is already in use. Set `AUTH_CACHE_SECONDS=0` for a moment, or restart the API, when it must apply at once.
+- The API server (AWS us-west-2, Oregon) and the database (Supabase, Paris) are far apart: every database question
+  crosses an ocean (~0.2 s). Moving one beside the other is the remaining big speed step (owner decision).
 - **Deploys:** `.github/workflows/deploy.yml` runs the API tests and security guards first; only then does it deploy to EC2.

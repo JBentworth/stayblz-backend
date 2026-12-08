@@ -45,7 +45,8 @@ import { createHash } from "node:crypto";
 import { apiLimit } from "./middleware/authLimits";
 import { frontendOrigins, isProduction, STORE_ORIGINS, storeMayRead } from "./lib/site";
 import { directCallRefused } from "./lib/clientAddress";
-import { relayConfigured } from "./lib/paddock";
+import { relayState } from "./lib/paddock";
+import { measureRequests, serverSpeed } from "./lib/serverLoad";
 
 export const app = express();
 app.disable("x-powered-by");
@@ -98,15 +99,23 @@ app.use((req, res, next) => {
 app.use("/api", (req, res, next) =>
   req.path === "/health" ? next() : apiLimit(req, res, next),
 );
+// Timings only, for the Status page's speed check (lib/serverLoad.ts).
+app.use(measureRequests);
 // Request bodies stay small. The admin endpoints that need more room (Update posts, race-card imports and
 // racing data-feed files) read their body inside their routes, only after sign-in and the admin check,
 // so nobody can make the server read a large body anonymously.
 const smallJson = express.json({ limit: "32kb" });
 const largeBodyPath = /^\/api\/admin\/(updates(\/[^/]+)?|racing\/days\/[^/]+\/import|racing\/feed\/import)$/;
-app.use((req, res, next) =>
+// Call-setup signals for Stayblz Paddock: one connection offer is about 11 KB and a browser sends one per person
+// in the call in a single request, so the small limit refused them once four people were in a call (and the
+// browser tried the same batch for ever: "Connecting…"). The route still caps the count and size of each signal.
+const callSignals = express.json({ limit: "256kb" });
+app.use((req, res, next) => {
+  if (req.path === "/api/paddock/live/send" && req.method === "POST") return callSignals(req, res, next);
   // The processor's webhooks are checked against their raw body, so routes/billingWebhook.ts reads it itself.
-  (largeBodyPath.test(req.path) && req.method !== "GET") || req.path.startsWith("/api/billing/webhook/") ? next() : smallJson(req, res, next),
-);
+  if ((largeBodyPath.test(req.path) && req.method !== "GET") || req.path.startsWith("/api/billing/webhook/")) return next();
+  smallJson(req, res, next);
+});
 app.use("/api", (req, res, next) => {
   if (
     ["POST", "PUT", "PATCH", "DELETE"].includes(req.method) &&
@@ -192,7 +201,10 @@ app.get("/api/status", async (_req: Request, res: Response) => {
     // Alerts still reach the bell and open apps. (Production lost them once in a host move, 2026-11-27.)
     pushAlerts: pushConfig() ? "on" : "off",
     // Paddock calls between phones on mobile data or strict office Wi-Fi need a relay (PADDOCK_TURN_*): "off" = none set.
-    callRelay: relayConfigured() ? "on" : "off",
+    // "failing" = keys are set but the relay refused the last request for addresses (wrong or expired key).
+    callRelay: relayState(),
+    // How fast the API has been answering in the last five minutes (timings only; lib/serverLoad.ts).
+    speed: serverSpeed(),
     time: new Date().toISOString(),
   });
 });

@@ -225,4 +225,18 @@ test("/api/status answers with the server and database state", async () => {
   assert.ok(["ok", "slow", "down"].includes(data.database));
   assert.equal(data.notice, null);
   assert.equal(typeof data.uptimeSeconds, "number");
+  // The speed check on the Status page: recent answer times, and nothing else about the requests.
+  assert.deepEqual(Object.keys(data.speed).sort(), ["busyMs", "errorPercent", "requests", "slowMs", "typicalMs", "windowMinutes"]);
+  assert.equal(data.speed.windowMinutes, 5);
+  const load = require("../dist/lib/serverLoad");
+  load.resetServerSpeed();
+  assert.equal(load.serverSpeed().typicalMs, null, "no requests yet: no number is invented");
+  await fetch(origin + "/api/auth/me");
+  await fetch(origin + "/api/auth/me");
+  await fetch(origin + "/api/health"); // not counted
+  await fetch(origin + "/api/messages/unread?wait=0"); // a waiting request: not counted
+  const after = (await (await fetch(origin + "/api/status")).json()).speed;
+  assert.equal(after.requests, 2);
+  assert.ok(after.typicalMs >= 0 && after.slowMs >= after.typicalMs);
+  assert.equal(after.errorPercent, 0);
 });

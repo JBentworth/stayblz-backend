@@ -2,8 +2,22 @@ import { createHmac, randomBytes, randomInt, timingSafeEqual } from "node:crypto
 import { isUuid } from "../middleware/stable";
 import { isRepeat, isTimeZone, type Repeat } from "./paddockRepeat";
 
-/** Stayblz Paddock: browser-to-browser calls work well for a handful of people. */
-export const PADDOCK_MAX_PEOPLE = 8;
+/**
+ * Stayblz Paddock: how many people one call holds. Video goes browser to browser (every person sends to every
+ * other person), so the ceiling is what phones and home internet can carry: 12 by default, with video that gets
+ * lighter as the room fills (frontend `camQualityFor`). `PADDOCK_MAX_PEOPLE` tunes it (2–16); going past that
+ * needs a media server, not a bigger number.
+ */
+export function maxPeopleFrom(value: string | undefined): number {
+  const wanted = Number((value ?? "").trim() || 12);
+  return Number.isInteger(wanted) ? Math.min(16, Math.max(2, wanted)) : 12;
+}
+export const PADDOCK_MAX_PEOPLE = maxPeopleFrom(process.env.PADDOCK_MAX_PEOPLE);
+/**
+ * How much call-setup text a browser may put in one request (app.ts reads up to 256 KB on that route).
+ * Sent with every seat, so browsers can send a whole room's offers at once instead of a few at a time.
+ */
+export const SIGNAL_BATCH_CHARS = 200_000;
 
 // No i, l or o: codes are easy to read out loud and type.
 const LETTERS = "abcdefghjkmnpqrstuvwxyz";
@@ -185,10 +199,36 @@ export interface IceServer {
   credential?: string;
 }
 
-// Free public STUN servers: they only tell each browser its own internet address.
-const STUN: IceServer[] = [{ urls: ["stun:stun.cloudflare.com:3478", "stun:stun.l.google.com:19302"] }];
+// A free public STUN server: it only tells each browser its own internet address.
+const STUN: IceServer[] = [{ urls: ["stun:stun.cloudflare.com:3478"] }];
+
+/**
+ * A relay usually offers many ways in (UDP and TCP on several ports). Browsers try every pair of addresses
+ * between two people one after another, so a long list makes "Connecting…" last seconds longer, and the pairs
+ * that work on mobile data (relay to relay) come last. Three cover every network: UDP (fastest), TCP, and
+ * TLS on 443 (gets through strict office and hotel Wi-Fi).
+ */
+const RELAY_ROUTES = [/^turn:[^?]*\?transport=udp$/, /^turn:[^?]*\?transport=tcp$/, /^turns:[^?]*:443\?transport=tcp$/];
+export function leanRelay(servers: IceServer[]): IceServer[] {
+  return servers
+    .map((server) => {
+      const urls = Array.isArray(server.urls) ? server.urls : [server.urls];
+      const picked = RELAY_ROUTES.map((route) => urls.find((u) => route.test(u))).filter((u): u is string => !!u);
+      // An unusual list (none of the usual routes): keep the first three as they came.
+      return { ...server, urls: picked.length ? picked : urls.slice(0, 3) };
+    })
+    .filter((server) => (server.urls as string[]).length > 0);
+}
 const RELAY_CACHE_MS = 5 * 60_000;
+/** Relay credentials last 6 hours. An older set is only handed out while it still has hours left for the call. */
+const RELAY_STALE_OK_MS = 3 * 3600_000;
+/** After the relay's API fails, joins don't each wait for it again straight away. */
+const RELAY_RETRY_MS = 30_000;
 let relayCache: { at: number; servers: IceServer[] } | null = null;
+/** How the last try to get relay addresses went (the Status page shows it): null = not tried since the server started. */
+let relayHealth: { ok: boolean; at: number } | null = null;
+export const relayState = (): "on" | "off" | "failing" =>
+  !relayConfigured() ? "off" : relayHealth && !relayHealth.ok ? "failing" : "on";
 
 function asServers(value: unknown): IceServer[] {
   const list = Array.isArray(value) ? value : value ? [value] : [];
@@ -214,7 +254,7 @@ async function cloudflareRelay(keyId: string, token: string): Promise<IceServer[
     if (response.status === 404) continue;
     if (!response.ok) throw new Error(`relay ${response.status}`);
     const body = (await response.json()) as { iceServers?: unknown };
-    return asServers(body.iceServers).filter((s) => (Array.isArray(s.urls) ? s.urls : [s.urls]).some((u) => u.startsWith("turn")));
+    return leanRelay(asServers(body.iceServers).filter((s) => (Array.isArray(s.urls) ? s.urls : [s.urls]).some((u) => u.startsWith("turn"))));
   }
   throw new Error("relay endpoint missing");
 }
@@ -235,21 +275,28 @@ export async function iceServers(): Promise<{ iceServers: IceServer[]; relay: bo
   const urls = process.env.PADDOCK_TURN_URLS?.trim();
   let relay: IceServer[] = [];
   if (keyId && token) {
+    // The last good set still works while the relay's API has a bad moment.
+    const lastGood = () => (relayCache && Date.now() - relayCache.at < RELAY_STALE_OK_MS ? relayCache.servers : []);
     if (relayCache && Date.now() - relayCache.at < RELAY_CACHE_MS) relay = relayCache.servers;
+    else if (relayHealth && !relayHealth.ok && Date.now() - relayHealth.at < RELAY_RETRY_MS) relay = lastGood();
     else {
       try {
         relay = await cloudflareRelay(keyId, token);
         relayCache = { at: Date.now(), servers: relay };
+        relayHealth = { ok: relay.length > 0, at: Date.now() };
       } catch {
-        relay = [];
+        relay = lastGood();
+        relayHealth = { ok: false, at: Date.now() };
       }
     }
   } else if (urls) {
-    relay = asServers({
-      urls: urls.split(",").map((u) => u.trim()).filter(Boolean),
-      username: process.env.PADDOCK_TURN_USERNAME?.trim(),
-      credential: process.env.PADDOCK_TURN_CREDENTIAL?.trim(),
-    });
+    relay = leanRelay(
+      asServers({
+        urls: urls.split(",").map((u) => u.trim()).filter(Boolean),
+        username: process.env.PADDOCK_TURN_USERNAME?.trim(),
+        credential: process.env.PADDOCK_TURN_CREDENTIAL?.trim(),
+      }),
+    );
   }
   return { iceServers: [...STUN, ...relay], relay: relay.length > 0 };
 }

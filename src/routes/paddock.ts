@@ -10,6 +10,7 @@ import { supabase } from "../lib/supabase";
 import {
   InputError,
   PADDOCK_MAX_PEOPLE,
+  SIGNAL_BATCH_CHARS,
   checkRepeat,
   iceServers,
   isCode,
@@ -311,6 +312,9 @@ router.post(
     const replaces = isPeerId(req.body?.replaces) ? req.body.replaces : undefined;
     if (!isPeerId(peerId)) return res.status(400).json({ error: "Refresh the page and try joining again." });
     const me = user(req);
+    // The relay's addresses are fetched while the database answers, not after. iceServers() handles its own
+    // failures; the catch is only so a surprise there can never take the server down as an unhandled rejection.
+    const ice = iceServers().catch(() => ({ iceServers: [], relay: false }));
     const { meeting, error } = await loadMeeting(req.params.code, me.id);
     if (error) return paddockUnavailable(res);
     if (!meeting) return notFound(res);
@@ -337,15 +341,16 @@ router.post(
     // A host opening a scheduled meeting lets the invited people know (not again on quick re-joins).
     const lastLive = meeting.lastLiveAt ? Date.parse(meeting.lastLiveAt) : 0;
     if (wasEmpty && meeting.scheduledFor && (result.role === "host" || result.role === "cohost") && Date.now() - lastLive > 30 * 60_000) {
-      const named = await namedPeople(meeting.id);
-      if (named) {
+      // Telling the invited people must not keep the host waiting at the door.
+      void (async () => {
+        const named = await namedPeople(meeting.id);
+        if (!named) return;
         const here = live.accountsIn(meeting.id);
         const ids = [...named.invitees, ...named.cohosts, named.hostId].filter((id) => !here.has(id));
-        await alertPeople("started", meeting, { id: me.id, name: me.displayName }, ids).catch(() => undefined);
-      }
+        await alertPeople("started", meeting, { id: me.id, name: me.displayName }, ids);
+      })().catch(() => undefined);
     }
-    const ice = await iceServers();
-    res.json({ seat: result.seat, peerId: result.peerId, role: result.role, ...ice, maxPeople: PADDOCK_MAX_PEOPLE });
+    res.json({ seat: result.seat, peerId: result.peerId, role: result.role, ...(await ice), maxPeople: PADDOCK_MAX_PEOPLE, signalBatch: SIGNAL_BATCH_CHARS });
   }),
 );
 

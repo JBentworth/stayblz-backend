@@ -27,6 +27,7 @@ import {
   tokenAal,
 } from "../lib/identity";
 import { accountStore, AccountError } from "../lib/accounts";
+import { forgetAccount, forgetToken } from "../lib/sessionCache";
 import { profileInput, signupDetails, ACCEPTED_TERMS_VERSIONS } from "../lib/profileInput";
 import { startSession } from "../lib/session";
 import { memberJoined } from "../lib/memberAlerts";
@@ -729,6 +730,8 @@ router.post(
       if (everywhere && !demo)
         signedOutId = (await identity.user(token).catch(() => null))?.data?.user?.id;
       destroySession(token);
+      // This device's checked sign-in is dropped now; "everywhere" drops every device's below.
+      forgetToken(token);
       if (!demo)
         try {
           const result = await supabase.auth.admin.signOut(
@@ -744,6 +747,7 @@ router.post(
           return;
         }
     }
+    forgetAccount(signedOutId);
     if (signedOutId)
       await accountStore.record("auth.signed_out_everywhere", signedOutId, signedOutId);
     res.json({ ok: true });

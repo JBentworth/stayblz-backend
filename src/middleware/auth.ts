@@ -4,6 +4,7 @@ import { User } from '../types';
 import type { User as ProviderUser } from '@supabase/supabase-js';
 import { accessToken, identity, profile, providerUnavailable, tokenAal } from '../lib/identity';
 import { accountStore, roleRank, type AccountRow, type ApiRole } from '../lib/accounts';
+import { checkedSession, forgetAccount } from '../lib/sessionCache';
 
 /**
  * Explicitly enabled local/test sessions only. Production uses verified Supabase
@@ -63,9 +64,18 @@ export function getSessionUser(token: string | undefined): User | undefined {
 export const suspendedMessage =
   'This account is suspended. Contact Stayblz support if you think this is a mistake.';
 
+/** Why a sign-in check refused: carried out of the cached check so each refusal keeps its own answer. */
+class Refused extends Error {
+  constructor(readonly kind: 'unavailable' | 'signed_out') {
+    super(kind);
+  }
+}
+
 /**
- * Verifies the provider session, then loads the account row on every request so a
- * suspension or role change applies immediately, not when the token expires.
+ * Verifies the provider session and loads the account row, so a suspension or role change applies
+ * straight away, not when the token expires. The answer is remembered for a few seconds
+ * (lib/sessionCache.ts: both checks are a long trip to the database) and dropped the moment Stayblz
+ * changes the account or the session.
  */
 function authenticate(allowMfaPending: boolean) {
   return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
@@ -81,31 +91,38 @@ function authenticate(allowMfaPending: boolean) {
       return;
     }
     try {
-      const { data, error } = await identity.user(token);
-      if (providerUnavailable(error)) {
-        res.status(503).json({ error: 'Account verification is unavailable. Try again shortly.' });
-        return;
-      }
-      if (error || !data.user || !data.user.email_confirmed_at) {
-        res.status(401).json({ error: 'Sign in with a verified account to continue.' });
-        return;
-      }
-      const account = await accountStore.load(data.user.id);
+      const checked = await checkedSession(token, async () => {
+        const { data, error } = await identity.user(token);
+        if (providerUnavailable(error)) throw new Refused('unavailable');
+        if (error || !data.user || !data.user.email_confirmed_at) throw new Refused('signed_out');
+        return { user: data.user, account: await accountStore.load(data.user.id) };
+      });
+      const { account } = checked;
       if (account.status !== 'active') {
         res.status(403).json({ code: 'account_suspended', error: suspendedMessage });
         return;
       }
-      const user = profile(data.user, account, tokenAal(token));
+      const user = profile(checked.user, account, tokenAal(token));
       if (user.mfaPending && !allowMfaPending) {
         res.status(403).json({ code: 'mfa_required', error: 'Enter your 2-step login code to continue.' });
         return;
       }
       const request = req as AuthenticatedRequest;
       request.user = user;
-      request.providerUser = data.user;
+      request.providerUser = checked.user;
       request.account = account;
+      // Anything this person changes about their own account or session (profile, password, 2-step login,
+      // "View as", closing the account) is read fresh on their next request.
+      if (req.method !== 'GET' && req.method !== 'HEAD' && req.originalUrl.startsWith('/api/auth/')) {
+        forgetAccount(user.id);
+        res.on('finish', () => forgetAccount(user.id));
+      }
       next();
-    } catch {
+    } catch (reason) {
+      if (reason instanceof Refused && reason.kind === 'signed_out') {
+        res.status(401).json({ error: 'Sign in with a verified account to continue.' });
+        return;
+      }
       res.status(503).json({ error: 'Account verification is unavailable. Try again shortly.' });
     }
   };

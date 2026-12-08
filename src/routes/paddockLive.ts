@@ -11,6 +11,7 @@ import { authLimit } from "../middleware/authLimits";
 import { supabase } from "../lib/supabase";
 import {
   PADDOCK_MAX_PEOPLE,
+  SIGNAL_BATCH_CHARS,
   cleanName,
   iceServers,
   InputError,
@@ -77,7 +78,7 @@ function burstAllowed(key: string, max: number, windowMs: number) {
 
 async function seatAnswer(result: { seat: string; peerId: string; role: live.PeerRole }, pass?: string) {
   const ice = await iceServers();
-  return { seat: result.seat, peerId: result.peerId, role: result.role, ...(pass ? { pass } : {}), ...ice, maxPeople: PADDOCK_MAX_PEOPLE };
+  return { seat: result.seat, peerId: result.peerId, role: result.role, ...(pass ? { pass } : {}), ...ice, maxPeople: PADDOCK_MAX_PEOPLE, signalBatch: SIGNAL_BATCH_CHARS };
 }
 
 router.post(

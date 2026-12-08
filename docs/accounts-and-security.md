@@ -45,7 +45,13 @@ Every customer-owned table (subscriptions, carts, orders, entitlements, saved ho
 - Email-only sign-in; the shared `superadmin` username was removed (a known username helps attackers).
 - Passwords: 12–128 chars with upper, lower and a number. Supabase hashes them; we never see them.
 - Sessions in HttpOnly, Secure, SameSite=Lax cookies; access token ≤ 1 h, refresh token scoped to `/api/auth`.
-- Every request re-reads the account row, so a suspension or role change applies immediately.
+- **Checked sign-ins** (`lib/sessionCache.ts`, 2026-12-08): a sign-in that was just checked (token with the provider +
+  the account row) is remembered in the server's memory for `AUTH_CACHE_SECONDS` (default 30, max 120, `0` = off) and
+  never longer than the token lasts, so a page's requests don't each wait for two trips to Supabase. It is dropped at
+  once on log out (this device or everywhere), on any change under `/api/auth` (profile, password, 2-step login,
+  "View as", closing the account) and when an admin suspends the account from the website. A change made straight in
+  the SQL editor (`set_platform_role()`, a manual suspension) applies within the cache time, not on the next request.
+  Only a hash of the token is kept; suspended or closed accounts are never remembered.
 - Logging out ends only this device's session; "Sign out of all devices" (Account → Security) ends every session.
 - "Keep me signed in" off → browser-session cookies that end when the browser closes, also after renewals.
 - Sign-up requires accepting the current Terms version and confirming age 18+; both are stored on the account.
