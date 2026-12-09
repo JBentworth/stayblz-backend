@@ -2,6 +2,7 @@ import { supabase } from "../supabase";
 import { rpc } from "./errors";
 import { billingAlert, money, stableStaff } from "./alerts";
 import type { PayResult } from "./engine";
+import { shortDay } from "../appTime";
 
 /**
  * What happens after a payment, refund, dispute or payout changes state, whoever noticed first: the API call, the
@@ -56,7 +57,7 @@ export async function afterFailure(invoiceId: string, code: string | null, auto:
   );
   if (r.skipped || !r.invoice?.accountId) return;
   const inv = r.invoice;
-  const when = r.nextAttemptAt ? new Date(r.nextAttemptAt).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" }) : null;
+  const when = r.nextAttemptAt ? shortDay(r.nextAttemptAt) : null;
   // A bank check can't happen while nobody is there: say so, the person can pay it themselves.
   const check = code === "authentication_required" ? " Your bank wants you to confirm it: pay it yourself from Billing." : "";
   if (inv.kind === "subscription") {
@@ -109,7 +110,7 @@ export async function announceDispute(r: {
   const open = dispute.status === "needs_response" || dispute.status === "under_review";
   if (!r.opened && open) return; // only news: a new dispute, or how it ended
   const title = open ? "A payment was disputed" : dispute.status === "won" ? "Dispute won" : dispute.status === "lost" ? "Dispute lost" : "Dispute closed";
-  const by = dispute.respondBy ? ` Reply by ${new Date(dispute.respondBy).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" })}.` : "";
+  const by = dispute.respondBy ? ` Reply by ${shortDay(dispute.respondBy)}.` : "";
   const body = open
     ? `The card holder disputed ${money(dispute.amount)} on ${r.invoiceNumber ?? "an invoice"}. The money is held until the card company decides.${by}`
     : dispute.status === "won"

@@ -250,6 +250,8 @@ const MIGRATIONS = [
   "202612030001_billing_processor_ready.sql",
   "202612030002_notifications_everywhere.sql",
   "202612040001_paddock_repeat.sql",
+  "202612090001_chat_bigger_files.sql",
+  "202612100001_team_tasks.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */

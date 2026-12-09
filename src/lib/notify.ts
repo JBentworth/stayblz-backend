@@ -18,7 +18,7 @@ import { isUuid } from "../middleware/stable";
  * Adding a feature: register its kind in a migration (notification_kinds; a new category if none fits), add it to
  * NOTIFY_KINDS below, then call notify() right after the action succeeds — only with people who are part of it.
  */
-export const NOTIFY_KINDS = ["call", "security", "stable", "community", "stallion", "marketplace", "news"] as const;
+export const NOTIFY_KINDS = ["call", "security", "stable", "community", "stallion", "marketplace", "news", "task"] as const;
 export type NotifyKind = (typeof NOTIFY_KINDS)[number];
 
 export interface Notice {

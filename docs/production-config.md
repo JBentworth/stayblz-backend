@@ -45,6 +45,16 @@ browser only through the same-origin proxy `https://stayblz-app.com/api/*` (`ver
 Render service settings: Node 22.12 or newer; build `npm ci --include=dev && npm run build` (TypeScript is a
 dev dependency, and npm skips those when `NODE_ENV=production`); start `npm start`; health check path `/api/health`.
 
+## API server (AWS EC2, nginx in front)
+
+- **Upload size: nginx needs `client_max_body_size 110m;`.** nginx's default is 1 MB, which refused every chat file,
+  Marketplace video and stallion video over 1 MB after the move to EC2 on 2026-12-02 (nginx answers 413; through
+  Vercel the browser sees a 502). `deploy.yml` writes `/etc/nginx/conf.d/stayblz-uploads.conf` with that line and
+  reloads nginx when the deploy user has passwordless `sudo`; otherwise it prints a warning and the line must be added
+  by hand (in the `server` block for `api.stayblz-app.com` or that conf.d file), then `sudo nginx -t && sudo systemctl reload nginx`.
+  Check (the deploy does it): a 2 MB POST to `https://api.stayblz-app.com/api/health` must answer anything but 413.
+- pm2 runs one process (`ecosystem.config.cjs`); scheduled jobs live inside it.
+
 ## Website (Vercel → Project)
 
 - Environment variables: none needed. `VITE_API_URL` is ignored by production builds; never add secrets to `VITE_*`.

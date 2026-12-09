@@ -40,6 +40,7 @@ import adminBillingRoutes from "./routes/adminBilling";
 import stallionRoutes from "./routes/stallions";
 import publicStallionRoutes from "./routes/stallionsPublic";
 import publicMarketplaceRoutes from "./routes/marketplacePublic";
+import teamTaskRoutes from "./routes/teamTasks";
 import { supabase } from "./lib/supabase";
 import { createHash } from "node:crypto";
 import { apiLimit } from "./middleware/authLimits";
@@ -257,6 +258,7 @@ app.use("/api/admin/racing", adminRacingRoutes);
 app.use("/api/admin/billing", adminBillingRoutes);
 // Cloudflare R2 (shared with Suprah, Stayblz files under stayblz/ only): admin status + connection check.
 app.use("/api/admin/storage", storageRoutes);
+app.use("/api/team-tasks", teamTaskRoutes);
 app.use("/api/admin", adminRoutes);
 
 app.use((_req: Request, res: Response) => {

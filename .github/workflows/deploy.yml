@@ -54,6 +54,22 @@ jobs:
             npm run build
             RENDER_GIT_COMMIT=${{ github.sha }} pm2 reload ecosystem.config.cjs --update-env
             pm2 save
+            # Uploads up to 100 MB (chat files, Marketplace/horse videos). nginx's default is 1 MB, which refused every
+            # file over 1 MB after the move to EC2 (found 2026-12-09). Kept here so a rebuilt server gets it too.
+            # Never fails the deploy; prints what to do when it can't change nginx.
+            UPLOADS_CONF=/etc/nginx/conf.d/stayblz-uploads.conf
+            if sudo -n true 2>/dev/null; then
+              if [ "$(cat "$UPLOADS_CONF" 2>/dev/null)" != "client_max_body_size 110m;" ]; then
+                echo "client_max_body_size 110m;" | sudo tee "$UPLOADS_CONF" >/dev/null || true
+                if sudo nginx -t 2>/dev/null; then sudo systemctl reload nginx || true
+                else sudo rm -f "$UPLOADS_CONF"; echo "WARNING: nginx rejected the upload size setting; uploads stay at 1 MB"; fi
+              fi
+              code=$(head -c 2000000 /dev/zero | curl -s -o /dev/null -w "%{http_code}" -X POST --data-binary @- \
+                --resolve api.stayblz-app.com:443:127.0.0.1 https://api.stayblz-app.com/api/health || true)
+              [ "$code" = "413" ] && echo "WARNING: nginx still refuses 2 MB uploads (a server block sets client_max_body_size; raise it to 110m)" || echo "Uploads over 1 MB: ok ($code)"
+            else
+              echo "WARNING: no passwordless sudo, so nginx's upload size was not checked. Set client_max_body_size 110m (docs/production-config.md)."
+            fi
             # The API needs a few seconds after a reload; wait up to a minute for it to answer.
             for i in $(seq 1 20); do
               if curl -fsS localhost:4000/api/health; then exit 0; fi
