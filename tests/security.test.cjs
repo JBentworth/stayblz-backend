@@ -72,6 +72,8 @@ const PUBLIC_ROUTES = [
   'GET /api/public/racing/calendar',
   'GET /api/public/racing/days',
   'GET /api/public/racing/days/:id',
+  // A date's published meetings with races, entries and official results (also read by the Shopify store).
+  'GET /api/public/racing/meetings',
   'GET /api/public/racing/races/:id',
   'GET /api/public/racing/horses/:id',
   'GET /api/public/racing/people/:id',
@@ -357,11 +359,11 @@ test('direct calls are refused only when switched on, and health/status still an
 
 /* ------------------------------------------------------------ Shopify store */
 
-test('the Shopify store can read only the public stallions and marketplace, Updates and health, without cookies', async () => {
+test('the Shopify store can read only the public stallions and marketplace, racing meetings, Updates and health, without cookies', async () => {
   const ask = (path, from, init = {}) => fetch(origin + path, { ...init, headers: { Origin: from, ...init.headers } });
   const allowed = (res) => res.headers.get('access-control-allow-origin');
   for (const store of ['https://stayblz.com', 'https://www.stayblz.com', 'https://zkk157-ga.myshopify.com']) {
-    for (const path of ['/api/health', '/api/updates?limit=3', '/api/updates/some-post', '/api/public/stallions', '/api/public/stallions/media/x', '/api/public/marketplace', '/api/public/marketplace/photos/x']) {
+    for (const path of ['/api/health', '/api/updates?limit=3', '/api/updates/some-post', '/api/public/stallions', '/api/public/stallions/media/x', '/api/public/marketplace', '/api/public/marketplace/photos/x', '/api/public/racing/meetings', '/api/public/racing/meetings/', '/api/public/racing/meetings?date=2099-06-01']) {
       const res = await ask(path, store);
       assert.equal(allowed(res), store, `${store} ${path}`);
       assert.equal(res.headers.get('access-control-allow-credentials'), null, `${path}: never with cookies`);
@@ -371,14 +373,22 @@ test('the Shopify store can read only the public stallions and marketplace, Upda
     }
     for (const path of ['/api/auth/me', '/api/status', '/api/stallions', '/api/marketplace/listings', '/api/public/racing/days', '/api/public/stallions-x', '/api/updatesx', '/api/admin/updates'])
       assert.equal(allowed(await ask(path, store)), null, `${store} must not read ${path}`);
+    // Only the meetings path is open to the store: every other public racing route, and look-alikes, stay closed.
+    for (const path of ['/api/public/racing-overview', '/api/public/racing/calendar', '/api/public/racing/days?date=2099-06-01', '/api/public/racing/days/x', '/api/public/racing/races/x', '/api/public/racing/horses/x', '/api/public/racing/people/x', '/api/public/racing/search?q=ab', '/api/public/racing/leaders', '/api/public/racing/stakes', '/api/public/racing/workouts', '/api/public/racing/meetings/x', '/api/public/racing/meetingsx', '/api/public/racing', '/api/racing/published/racecards'])
+      assert.equal(allowed(await ask(path, store)), null, `${store} must not read ${path}`);
   }
-  const preflight = await ask('/api/updates', 'https://stayblz.com', { method: 'OPTIONS', headers: { 'Access-Control-Request-Method': 'GET' } });
-  assert.equal(preflight.status, 204);
-  assert.equal(preflight.headers.get('access-control-allow-methods'), 'GET,HEAD');
+  for (const path of ['/api/updates', '/api/public/racing/meetings']) {
+    const preflight = await ask(path, 'https://stayblz.com', { method: 'OPTIONS', headers: { 'Access-Control-Request-Method': 'GET' } });
+    assert.equal(preflight.status, 204, path);
+    assert.equal(preflight.headers.get('access-control-allow-methods'), 'GET,HEAD', path);
+    assert.equal(preflight.headers.get('access-control-allow-credentials'), null, `${path}: never with cookies`);
+  }
   const write = await ask('/api/updates/some-post/reactions', 'https://stayblz.com', post({ reaction: 'like', on: true }));
   assert.equal(write.status, 403, 'the store never writes');
-  for (const other of ['https://evil.example', 'http://stayblz.com', 'https://stayblz.com.evil.example', 'https://other.myshopify.com'])
+  for (const other of ['https://evil.example', 'http://stayblz.com', 'https://stayblz.com.evil.example', 'https://other.myshopify.com']) {
     assert.equal(allowed(await ask('/api/updates', other)), null, other);
+    assert.equal(allowed(await ask('/api/public/racing/meetings?date=2099-06-01', other)), null, `${other} meetings`);
+  }
 });
 
 /* ------------------------------------------------------------ sign-in guards */

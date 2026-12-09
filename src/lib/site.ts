@@ -21,11 +21,14 @@ export function frontendOrigins(): string[] {
 }
 
 /**
- * The Shopify store. Its pages may read the public stallions, public marketplace, Updates and health answers from the
- * browser: GET only, never with cookies. Keep these out of FRONTEND_URL, which opens the whole API with the visitor's sign-in.
+ * The Shopify store. Its pages may read the public stallions, public marketplace, Updates and health answers, and the
+ * day's racing meetings (entries & results), from the browser: GET only, never with cookies. Keep these out of
+ * FRONTEND_URL, which opens the whole API with the visitor's sign-in.
  */
 export const STORE_ORIGINS = ["https://stayblz.com", "https://www.stayblz.com", "https://zkk157-ga.myshopify.com"];
-const STORE_PATHS = /^\/api\/(public\/stallions|public\/marketplace|updates|health)(\/|$)/;
+// Racing is one exact path (/api/public/racing/meetings), not a prefix: the rest of /api/public/racing/* stays closed.
+const STORE_PATHS =
+  /^\/api\/(?:(?:public\/stallions|public\/marketplace|updates|health)(?:\/|$)|public\/racing\/meetings\/?$)/;
 
 /** True when the store is asking for one of the paths it may read. */
 export const storeMayRead = (origin: string | undefined, path: string) =>
