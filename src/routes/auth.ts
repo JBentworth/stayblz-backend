@@ -517,15 +517,17 @@ function passSecondsLeft(token: string | undefined): number {
 /**
  * Start-up checks arrive through Vercel, whose few addresses many visitors share (until STAYBLZ_PROXY_SECRET is set
  * up), so the per-address cap is as wide as the whole API's; each sign-in (its cookie) gets its own small cap.
+ * Anyone can make up cookies, so they fall into 4096 fixed buckets (3 hex digits): made-up cookies can never fill
+ * the limiter's shared table, which would refuse everyone's log-in attempts.
  */
 const sessionKey = (req: Request) => {
   const token = cookie(req, "stayblz_refresh") ?? accessToken(req);
-  return token ? `t:${createHash("sha256").update(token).digest("hex").slice(0, 24)}` : null;
+  return token ? `t:${createHash("sha256").update(token).digest("hex").slice(0, 3)}` : null;
 };
 router.post(
   "/session",
   authLimit("session-address", 1200, 60_000),
-  authLimit("session", 30, 60_000, sessionKey),
+  authLimit("session", 60, 60_000, sessionKey),
   asyncRoute(async (req, res) => {
     res.setHeader("Cache-Control", "no-store");
     if (accessToken(req)) {
