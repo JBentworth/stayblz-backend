@@ -108,5 +108,6 @@ jobs:
             'tail -n 25 /tmp/stayblz-deploy.log 2>/dev/null; echo "-- node $(node -v 2>&1), disk free: $(df -h ~ | awk "NR==2{print \$4}"), memory free: $(free -m | awk "/Mem/{print \$7}") MB"; cd ~/stayblz-backend 2>/dev/null && git status --short | head -8' 2>&1 || true)
           rm -f "$key"
           # Never repeat the server's address or user name in the note (the repository is public).
-          out=$(printf '%s' "$out" | sed -e "s/$HOST/the-server/g" -e "s/$USER_NAME@/user@/g" | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
-          echo "::error title=What the server said::$out"
+          # One line: a note keeps only its first line.
+          out=$(printf '%s' "$out" | grep -v "Permanently added" | sed -e "s/$HOST/the-server/g" -e "s/$USER_NAME@/user@/g" | sed 's/%/%25/g' | tr '\n' '|' | tr -d '\r')
+          echo "::error title=What the server said::${out:-(no answer)}"
