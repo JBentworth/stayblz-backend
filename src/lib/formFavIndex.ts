@@ -26,7 +26,7 @@ export type IndexCode = (typeof INDEX_CODES)[number];
 const COUNTRIES = new Set(["us", "ca"]);
 
 // ── stored shape ─────────────────────────────────────────────────────────────────────────────────────────────────────
-interface Runner {
+export interface Runner {
   name: string;
   jockey: string | null;
   trainer: string | null;
@@ -34,7 +34,7 @@ interface Runner {
   position: number | null;
   scratched: boolean;
 }
-interface Race {
+export interface Race {
   number: number | null;
   name: string | null;
   distance: string | null;
@@ -45,7 +45,7 @@ interface Race {
   abandoned: boolean;
   runners: Runner[];
 }
-interface Meeting {
+export interface Meeting {
   track: string | null;
   slug: string;
   country: string;
@@ -312,6 +312,18 @@ export function startFormFavIndex(): boolean {
 export function indexStatus() {
   const { from, to } = span();
   return { building: !everRefreshed, updatedAt, coverage: { from, to }, lastRun };
+}
+
+/**
+ * A copy of one New York day's meetings as the index holds them, both codes (GET /api/public/racing/meetings). Read
+ * only: it never calls FormFav and never starts a refresh, so public traffic can't spend the shared quota. null when
+ * the index holds neither code for that day (outside the window, or every read of it failed); [] when it holds the day
+ * and there was no racing.
+ */
+export function indexedMeetings(date: string): (Meeting & { code: IndexCode })[] | null {
+  const held = INDEX_CODES.filter((code) => days.has(`${code}/${date}`));
+  if (!held.length) return null;
+  return held.flatMap((code) => days.get(`${code}/${date}`)!.meetings.map((m) => ({ ...structuredClone(m), code })));
 }
 
 // ── derived A–Z lists ────────────────────────────────────────────────────────────────────────────────────────────────
