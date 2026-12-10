@@ -211,8 +211,11 @@ export function chargeRequest(c: ChargeContext, offSession: boolean): ChargeRequ
   };
 }
 
+/** How a payment ends: the processor's answer, or "the processor never received it" (no processor reference). */
+export type PaymentOutcome = ChargeOutcome | { status: "failed"; providerRef: null; failureCode: string; failureMessage: string };
+
 /** Records the processor's answer (SQL billing_pay_finish; the same answer twice changes nothing). */
-export async function finishPayment(paymentId: string, outcome: ChargeOutcome): Promise<PayResult> {
+export async function finishPayment(paymentId: string, outcome: PaymentOutcome): Promise<PayResult> {
   const s = await billingSettings();
   const result = await rpc<PayResult>(supabase, "billing_pay_finish", {
     p_payment: paymentId,
