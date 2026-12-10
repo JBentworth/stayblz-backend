@@ -341,3 +341,18 @@ Never include secrets, private data, or copied historical plans.
   - **401 root cause:** the sign-in pass lasts an hour; every visit after that started with `GET /api/auth/me` → 401 → refresh (a red error in the console; signed-out visitors got two), and requests/`<img>` pictures after the hour hit 401 before renewing. Fix: `POST /api/auth/session` (public on purpose, in `PUBLIC_ROUTES`) = who am I + renews an ended pass on the spot, `{user: null}` when signed out, `passSeconds` left; `/refresh` and `/session` share `renewSession()`; `middleware/auth.ts` → reusable `checkSession()`. Frontend keeper renews 5 min early (see frontend notes).
   - Team tasks v2: `accounts.team_tasks` + SQL `set_team_tasks_access` (admin re-check, `account_events`), `lib/teamTasks.ts` (`requireBoard`, `boardPeople`, history/seen helpers), `routes/teamTaskBoard.ts` (projects, members by email), `routes/teamTasks.ts` rewritten (several people `team_task_assignees`, project, start/due, checklist ≤40, steps later/todo/doing/to_push/check/done, @mentions `mentions uuid[]`, edit/delete own comments, files on comments, MP4/MOV/WebM ≤50 MB + PDF, Range on files, history `team_task_events`, "new activity" `team_task_seen`, `/mentions`), `lib/teamTaskReminders.ts` (due tomorrow/today/overdue, every 15 min from 8 AM Utah, claim-then-send). Alerts: new category `tasks` audience `board` (`notify_people` + `notification_categories_for` re-created with one changed line; helper `notification_audience_ok`). Profile has `teamTasks`.
   - Checks: `npm test` 446/446 (new session test, v2 Team tasks end to end incl. SQL caller check, reminders, Range), audit 0. Not checked: the migration on a copy of production, real uploads, real reminders.
+
+- **2026-12-11 — v0.34 released (Team tasks groups + lists, start-up sign-in; live API a059f06):**
+  - Migration `202612110001_team_tasks_v2.sql` applied to production after a rolled-back rehearsal (100 → 105 tables, RLS on, 0 browser grants).
+    v2 second pass: groups (`team_projects.position`, `only_kind`) with lists (`team_lists`, `team_tasks.list_id`), `place()` keeps list ⊂ group and
+    one-type groups; `/projects/order`, `/projects/:id/lists(+/order)`, `/lists/:id`, `POST /:id/duplicate`; `d3` reminder (open tasks only in the 500);
+    GET reads page past 1000 rows (`allRows`); file limits follow storage (4 MB without R2, `fileLimits` in GET); files stream from R2 with Range;
+    taken-off / files-only / member add+remove alerts; `tests/support/env.cjs` blanks `R2_*` (tests had written small files to the real bucket under
+    `stayblz/tasks/` — left there, not deleted without the user's OK).
+  - Review fix: `/api/auth/session`'s per-sign-in limit keyed by a made-up cookie could fill the limiter's shared 10,000-entry table (= everyone's
+    log-in attempts refused for a minute); now 4096 fixed buckets (3 hex of the hash), 60/min.
+  - **Deploy fix (root cause of the failed deploys f118ee3/8d7f032):** `tsc` ran out of memory on the EC2 box (~570 MB free, "JavaScript heap out of
+    memory", exit 134). `deploy.yml` now builds on GitHub, `scp`s `dist.tgz`, and the server unpacks it into `dist-next` and swaps it in only when whole
+    (no more half-built `dist` under the live process); resets to the tested `github.sha`. A failed deploy leaves a one-line public note on the run
+    ("What the server said": tail of `/tmp/stayblz-deploy.log`, node, disk, memory; host and user removed) — job logs need admin rights.
+  - Checks: `npm test` 456/456, audit 0, live: `/api/health` a059f066e99b, `/session` signed out = 200 `{user:null}`, team-tasks/me 401, status ok.
