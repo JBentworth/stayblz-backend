@@ -115,6 +115,9 @@ router.get(
     res.setHeader("Content-Disposition", "inline");
     res.setHeader("Cache-Control", "private, max-age=3600");
     res.setHeader("Content-Length", String(photo.length));
+    // Listing photos are public: other sites (the Shopify store) may show them in a plain <img>, which the API-wide
+    // same-site rule in app.ts would block. Only this successful photo answer; errors stay same-site.
+    res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
     res.end(photo);
   }),
 );

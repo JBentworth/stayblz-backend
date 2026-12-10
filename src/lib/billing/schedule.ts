@@ -5,6 +5,7 @@ import { announceRefund, billingSettings, chargeRequest, finishPayment, payInvoi
 import { afterFailure, afterPayment } from "./outcomes";
 import { billingAlert, money } from "./alerts";
 import { syncDisputeTransfer } from "./disputeTransfers";
+import { shortDay } from "../appTime";
 
 /**
  * The billing schedule (every minute while the server is awake, and once when it starts):
@@ -164,7 +165,7 @@ async function cycle(out: SweepReport) {
     billingAlert(
       [t.accountId],
       "Your free trial ends soon",
-      `It ends on ${new Date(t.trialEnd).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" })}. Then ${money(t.amount)} is charged unless you cancel.`,
+      `It ends on ${shortDay(t.trialEnd)}. Then ${money(t.amount)} is charged unless you cancel.`,
       "/billing",
       null,
     );

@@ -1,6 +1,7 @@
 import type { Request } from "express";
 import { isUuid, type StableRequest } from "../middleware/stable";
 import { supabase } from "./supabase";
+import { utahToday } from "./appTime";
 export const scope = (req: Request) => req as StableRequest;
 // Preserve PostgreSQL's microseconds; converting through Date would truncate
 // the cursor and skip messages sharing the same millisecond.
@@ -37,7 +38,7 @@ export function horseInput(value: Record<string, unknown>) {
   const date = text(
     value.acquiredAt,
     10,
-    new Date().toISOString().slice(0, 10),
+    utahToday(),
   );
   if (
     !/^\d{4}-\d{2}-\d{2}$/.test(date) ||

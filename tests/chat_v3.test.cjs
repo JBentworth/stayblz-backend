@@ -56,12 +56,14 @@ after(async () => {
   await database.close();
 });
 
-async function call(user, path, { body, raw, type } = {}) {
+async function call(user, path, { body, raw, type, headers = {} } = {}) {
   const response = await fetch(origin + path, {
     method: body || raw ? "POST" : "GET",
-    headers: { Authorization: "Bearer " + tokens.get(user), "Content-Type": raw ? type : "application/json" },
+    headers: { Authorization: "Bearer " + tokens.get(user), "Content-Type": raw ? type : "application/json", ...headers },
     ...(raw ? { body: raw } : body ? { body: JSON.stringify(body) } : {}),
   });
+  if (raw === undefined && !body && /octet|video|application\/vnd|text\/markdown/.test(response.headers.get("content-type") ?? ""))
+    return { status: response.status, data: Buffer.from(await response.arrayBuffer()), headers: response.headers };
   const text = await response.text();
   let data = null;
   try {
@@ -158,7 +160,50 @@ test("voice clips: real audio is accepted with its length; a fake one isn't", as
   assert.equal(r.data.message.attachment.duration, undefined);
 });
 
-test("videos and file limits follow where files are stored: 4 MB on Supabase, 25 MB on R2", async () => {
+/** In-memory R2 that reads streamed bodies and answers byte ranges, like the real one. */
+const { Readable } = require("node:stream");
+const { setR2ClientForTests } = require("../dist/lib/r2Storage");
+const R2_ENV = {
+  R2_ACCESS_KEY_ID: "test-access-key-id-0000000000000",
+  R2_SECRET_ACCESS_KEY: "test-secret-0000000000000000000000000000000000000000000000000000",
+  R2_ENDPOINT: "https://0123456789abcdef0123456789abcdef.r2.cloudflarestorage.com",
+  R2_BUCKET_PRIVATE: "shared-private",
+  R2_BUCKET_PUBLIC: "shared-public",
+};
+const r2Objects = new Map();
+const fakeR2 = {
+  async send(command) {
+    const kind = command.constructor.name;
+    const { Key, Body, ContentType, ContentLength, Range } = command.input;
+    assert.ok(String(Key).startsWith("stayblz/chat/"), "chat files stay in the Stayblz chat folder: " + Key);
+    if (kind === "PutObjectCommand") {
+      const chunks = [];
+      for await (const chunk of Body) chunks.push(Buffer.from(chunk));
+      const body = Buffer.concat(chunks);
+      assert.equal(body.length, ContentLength);
+      r2Objects.set(Key, { body, type: ContentType });
+      return {};
+    }
+    if (kind === "GetObjectCommand") {
+      const found = r2Objects.get(Key);
+      if (!found) throw Object.assign(new Error("NoSuchKey"), { name: "NoSuchKey", $metadata: { httpStatusCode: 404 } });
+      let body = found.body;
+      let ContentRange;
+      if (Range) {
+        const [, a, b] = Range.match(/^bytes=(\d*)-(\d*)$/);
+        const start = Number(a);
+        const end = b ? Math.min(Number(b), body.length - 1) : body.length - 1;
+        body = body.subarray(start, end + 1);
+        ContentRange = `bytes ${start}-${end}/${found.body.length}`;
+      }
+      return { ContentType: found.type, ContentLength: body.length, ContentRange, Body: Readable.from([body]) };
+    }
+    if (kind === "DeleteObjectsCommand" || kind === "DeleteObjectCommand") return {};
+    throw new Error("unexpected " + kind);
+  },
+};
+
+test("videos and file limits follow where files are stored: 4 MB on Supabase, 100 MB streamed to R2", async () => {
   const mp4 = (bytes) => Buffer.concat([Buffer.from([0, 0, 0, 0x18]), Buffer.from("ftypmp42"), Buffer.alloc(bytes, 3)]);
   const send = (file, name = "clip.mp4", type = "video/mp4", extra = "") =>
     call(ann, `/api/messages/${annBen}/attachments?clientId=${crypto.randomUUID()}&name=${name}${extra}`, { raw: file, type });
@@ -176,14 +221,56 @@ test("videos and file limits follow where files are stored: 4 MB on Supabase, 25
   assert.equal((await send(mp4(500), "IMG_0001.MOV", "video/quicktime")).status, 201);
   assert.equal((await send(Buffer.from("definitely not a video file"), "x.mp4")).status, 415);
 
+  // PowerPoint decks and Markdown reports (QA, 2026-12-09); a "deck" that isn't one is refused.
+  const pptx = Buffer.concat([Buffer.from([0x50, 0x4b, 0x03, 0x04]), Buffer.alloc(900, 5)]);
+  const pptxType = "application/vnd.openxmlformats-officedocument.presentationml.presentation";
+  r = await send(pptx, "Q4%20report.pptx", pptxType);
+  assert.equal(r.status, 201);
+  assert.deepEqual(r.data.message.attachment, { name: "Q4 report.pptx", size: 904, type: pptxType });
+  r = await call(ben, `/api/messages/${annBen}/files/${r.data.message.id}`);
+  assert.equal(r.status, 200);
+  assert.match(r.headers.get("content-disposition"), /^attachment/);
+  assert.ok(Buffer.compare(r.data, pptx) === 0);
+  assert.equal((await send(Buffer.from("just some text"), "fake.pptx", pptxType)).status, 415);
+  const ppt = Buffer.concat([Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]), Buffer.alloc(500, 6)]);
+  assert.equal((await send(ppt, "old.ppt", "application/vnd.ms-powerpoint")).status, 201);
+  assert.equal((await send(Buffer.from("# Summary\n\nAll good."), "report.md", "text/markdown")).status, 201);
+
   r2On = true;
+  Object.assign(process.env, R2_ENV);
+  setR2ClientForTests(fakeR2);
   try {
     r = await call(ann, "/api/messages/people/profile");
-    assert.deepEqual(r.data.limits, { storage: "r2", fileBytes: 25 * 1024 * 1024, quotaBytes: 500 * 1024 * 1024 });
-    assert.equal((await send(mp4(5 * 1024 * 1024))).status, 201);
-    assert.equal((await send(mp4(26 * 1024 * 1024))).status, 413);
+    assert.deepEqual(r.data.limits, { storage: "r2", fileBytes: 100 * 1024 * 1024, quotaBytes: 2 * 1024 * 1024 * 1024 });
+    // Bigger than the old 25 MB: streamed into R2, read back whole and in parts.
+    const big = mp4(30 * 1024 * 1024);
+    r = await send(big);
+    assert.equal(r.status, 201);
+    assert.equal(r.data.message.attachment.size, big.length);
+    assert.equal(r2Objects.size, 1);
+    assert.ok(Buffer.compare([...r2Objects.values()][0].body, big) === 0);
+    const id = r.data.message.id;
+    r = await call(ben, `/api/messages/${annBen}/files/${id}`);
+    assert.equal(r.status, 200);
+    assert.equal(r.headers.get("accept-ranges"), "bytes");
+    assert.ok(Buffer.compare(r.data, big) === 0);
+    r = await call(ben, `/api/messages/${annBen}/files/${id}`, { headers: { Range: "bytes=0-99" } });
+    assert.equal(r.status, 206);
+    assert.equal(r.headers.get("content-range"), `bytes 0-99/${big.length}`);
+    assert.equal(r.data.length, 100);
+    assert.equal((await call(cat, `/api/messages/${annBen}/files/${id}`)).status, 404);
+    // Files kept in Supabase before R2 still open.
+    r = await call(ben, `/api/messages/${annBen}/files/${(await send(pptx, "older.pptx", pptxType)).data.message.id}`);
+    assert.equal(r.status, 200);
+    // Over 100 MB: refused from the size it declares, before anything is read or stored.
+    r = await send(mp4(101 * 1024 * 1024));
+    assert.equal(r.status, 413);
+    assert.match(r.data.error, /100 MB/);
+    assert.equal(r2Objects.size, 2);
   } finally {
     r2On = false;
+    for (const key of Object.keys(R2_ENV)) delete process.env[key];
+    setR2ClientForTests(null);
   }
 });
 

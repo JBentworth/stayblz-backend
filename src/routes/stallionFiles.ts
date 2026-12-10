@@ -391,7 +391,7 @@ async function visibleFile(req: Request, res: Response): Promise<FileRow | null>
   return f;
 }
 
-async function sendWhole(res: Response, key: string, contentType: string, cache: string) {
+async function sendWhole(res: Response, key: string, contentType: string, cache: string, embeddable = false) {
   let stored;
   try {
     stored = await marketplaceFiles.get(key);
@@ -408,8 +408,16 @@ async function sendWhole(res: Response, key: string, contentType: string, cache:
   res.setHeader("Content-Type", contentType);
   res.setHeader("Cache-Control", cache);
   res.setHeader("Content-Length", String(body.length));
+  if (embeddable) res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
   res.end(body);
 }
+
+/**
+ * Other sites (the Shopify store) may show a picture in a plain <img> only when a guest got it: visibleFile gives a
+ * guest only files of published stallions (owners and admins also see drafts and hidden ones, so their answers stay
+ * same-site). A sign-in cookie is SameSite=Lax, so another site's <img> always arrives as a guest.
+ */
+const guestPicture = (req: Request) => !viewer(req);
 
 /** GET /media/:file and /media/:file/poster (use optionalAuth before these). */
 export function mediaRoutes(router: Router) {
@@ -450,7 +458,7 @@ export function mediaRoutes(router: Router) {
         const ascii = documentName(f.file_name).replace(/[^\x20-\x7e]+/g, "_").replace(/["\\]/g, "");
         res.setHeader("Content-Disposition", `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(f.file_name)}`);
       } else res.setHeader("Content-Disposition", "inline");
-      await sendWhole(res, f.storage_key, type, cache);
+      await sendWhole(res, f.storage_key, type, cache, f.kind === "photo" && guestPicture(req));
     }),
   );
   router.get(
@@ -461,7 +469,7 @@ export function mediaRoutes(router: Router) {
       if (f.kind !== "video" || !f.poster_key) return res.status(404).json({ error: "File not found." });
       res.setHeader("X-Content-Type-Options", "nosniff");
       res.setHeader("Content-Disposition", "inline");
-      await sendWhole(res, f.poster_key, "image/jpeg", f.stallion_id ? "private, max-age=3600" : "private, max-age=600");
+      await sendWhole(res, f.poster_key, "image/jpeg", f.stallion_id ? "private, max-age=3600" : "private, max-age=600", guestPicture(req));
     }),
   );
 }

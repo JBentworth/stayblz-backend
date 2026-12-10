@@ -1,5 +1,6 @@
+import { Readable } from "node:stream";
 import { mediaStore, supabaseFiles } from "./mediaStore";
-import { r2Storage } from "./r2Storage";
+import { r2Storage, StorageError } from "./r2Storage";
 
 /**
  * Chat attachments: Cloudflare R2 (stayblz/chat/<path>) when it is set up, otherwise the private
@@ -8,14 +9,63 @@ import { r2Storage } from "./r2Storage";
  * chat_* functions have checked membership. Overridable in tests.
  */
 export const CHAT_BUCKET = "chat-files";
-/** Supabase Storage (free plan, 1 GB shared): small files only. */
+/** Supabase Storage (free plan, 1 GB shared; the bucket itself refuses more than 4 MB): small files only. */
 export const MAX_FILE_BYTES = 4 * 1024 * 1024;
 export const QUOTA_BYTES = 50 * 1024 * 1024;
-/** Cloudflare R2 (when the R2_* settings exist): videos and bigger files. Matches r2Storage's 25 MB read limit. */
-export const MAX_R2_FILE_BYTES = 25 * 1024 * 1024;
-export const R2_QUOTA_BYTES = 500 * 1024 * 1024;
+/**
+ * Cloudflare R2 (when the R2_* settings exist, as in production): reports, slide decks, videos. Files are streamed to
+ * and from R2, never held whole in memory. Keep in step with chat_attachment_ok() (202612090001_chat_bigger_files.sql)
+ * and nginx's client_max_body_size on the server (deploy.yml sets 110m).
+ */
+export const MAX_R2_FILE_BYTES = 100 * 1024 * 1024;
+export const R2_QUOTA_BYTES = 2 * 1024 * 1024 * 1024;
 
-export const chatStorage = mediaStore("chat", supabaseFiles(CHAT_BUCKET));
+const r2On = () => r2Storage.isConfigured("private");
+const r2Path = (path: string) => `chat/${path}`;
+
+async function readAll(stream: Readable, limit: number): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of stream) {
+    size += chunk.length;
+    if (size > limit) throw new StorageError("too_large");
+    chunks.push(Buffer.from(chunk));
+  }
+  return Buffer.concat(chunks);
+}
+
+export type OpenedFile = { stream: Readable; size: number | null; partial: boolean; contentRange: string | null };
+
+const store = mediaStore("chat", supabaseFiles(CHAT_BUCKET));
+export const chatStorage = {
+  upload: store.upload,
+  download: store.download,
+  remove: store.remove,
+  /**
+   * Store an upload as it arrives. With R2 the body streams straight there (no copy in memory); without it the body
+   * is read (Supabase files are small) and saved through upload().
+   */
+  async putStream(path: string, body: Readable, length: number, contentType: string): Promise<void> {
+    if (r2On()) return r2Storage.putStream("private", r2Path(path), body, length, contentType, { cacheControl: "private, max-age=86400" });
+    await chatStorage.upload(path, await readAll(body, MAX_FILE_BYTES), contentType);
+  },
+  /**
+   * Read a file as a stream: R2 first (a byte range when asked, so videos start and seek quickly), then the older
+   * Supabase copy through download().
+   */
+  async open(path: string, range?: string): Promise<OpenedFile> {
+    if (r2On()) {
+      try {
+        const file = await r2Storage.open("private", r2Path(path), { range });
+        return { stream: file.stream, size: file.size, partial: file.partial, contentRange: file.contentRange };
+      } catch (error) {
+        if (!(error instanceof StorageError) || error.code !== "not_found") throw error;
+      }
+    }
+    const body = await chatStorage.download(path);
+    return { stream: Readable.from([body]), size: body.length, partial: false, contentRange: null };
+  },
+};
 
 /** What this server can store right now, per file and per person. The chat app shows these exact numbers. */
 export function chatLimits() {
@@ -59,6 +109,10 @@ export const ALLOWED_TYPES: Record<string, { image: boolean; audio?: boolean; vi
   "application/vnd.openxmlformats-officedocument.wordprocessingml.document": { image: false, magic: (b) => b[0] === 0x50 && b[1] === 0x4b },
   "application/vnd.ms-excel": { image: false },
   "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": { image: false, magic: (b) => b[0] === 0x50 && b[1] === 0x4b },
+  // Slide decks (PowerPoint, Keynote/Google Slides exports) and Markdown reports.
+  "application/vnd.ms-powerpoint": { image: false, magic: (b) => b.subarray(0, 4).equals(Buffer.from([0xd0, 0xcf, 0x11, 0xe0])) },
+  "application/vnd.openxmlformats-officedocument.presentationml.presentation": { image: false, magic: (b) => b[0] === 0x50 && b[1] === 0x4b },
+  "text/markdown": { image: false },
 };
 
 /** A file name that is safe to show and to put in a download header. (Express has already decoded the query.) */

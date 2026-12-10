@@ -8,12 +8,14 @@ import { messageCursor } from "../lib/workspace";
 import {
   ALLOWED_TYPES,
   MAX_GROUP_PHOTO_BYTES,
-  MAX_R2_FILE_BYTES,
   chatLimits,
   chatStorage,
   safeFileName,
 } from "../lib/chatStorage";
 import { IMAGE_TYPES } from "../lib/communityStorage";
+import { StorageError } from "../lib/r2Storage";
+import { peek } from "../lib/streamPeek";
+import { Transform } from "node:stream";
 import { allow, allowed, isActive, presenceOf, presenceParam, seenAt, setTyping, touch, typers } from "../lib/presence";
 import { bumpChat, bumpPeople, chatVersion, liveParams, membersOf, messageArrived, rememberMembers, waitForChat } from "../lib/chatLive";
 import { hasCardNumber, CARD_IN_TEXT } from "../lib/sensitiveText";
@@ -119,16 +121,6 @@ function uploadAllowed(id: string) {
 }
 
 const mb = (bytes: number) => `${Math.round(bytes / 1024 / 1024)} MB`;
-// Read up to the R2 size; the real limit (4 MB on Supabase, 25 MB on R2) is checked once the body is in.
-const rawFile = express.raw({ type: () => true, limit: MAX_R2_FILE_BYTES });
-function rawFileOrError(req: Request, res: Response, next: NextFunction) {
-  rawFile(req, res, (error?: any) => {
-    if (error?.type === "entity.too.large")
-      return res.status(413).json({ error: `Files can be up to ${mb(chatLimits().fileBytes)}.`, code: "file_too_large" });
-    if (error) return next(error);
-    next();
-  });
-}
 const rawPhoto = express.raw({ type: () => true, limit: MAX_GROUP_PHOTO_BYTES });
 function rawPhotoOrError(req: Request, res: Response, next: NextFunction) {
   rawPhoto(req, res, (error?: any) => {
@@ -269,33 +261,43 @@ export function chatRoutes(kind: ChatKind) {
     }),
   );
 
-  // One photo or file per message. The body is the raw file; details travel in the query string.
+  // One photo or file per message. The body is the raw file (streamed, never held whole in memory on R2); details
+  // travel in the query string. Everything is checked before the body is read.
   router.post(
     "/:id/attachments",
-    rawFileOrError,
     asyncRoute(async (req, res) => {
       const me = user(req);
+      const drop = () => req.resume();
       const type = String(req.headers["content-type"] ?? "").split(";")[0].trim().toLowerCase();
       const rule = ALLOWED_TYPES[type];
       const name = safeFileName(req.query.name);
       const clientId = req.query.clientId;
       const replyTo = req.query.replyTo ?? null;
-      const file = req.body;
-      if (!rule)
+      if (!rule) {
+        drop();
         return res.status(415).json({
-          error: "Send photos (JPG, PNG, WebP, GIF), videos (MP4, MOV, WebM), voice clips, or PDF, Word, Excel and text files.",
+          error: "Send photos, videos, voice clips, or PDF, Word, Excel, PowerPoint, text and Markdown files.",
           code: "file_type",
         });
-      if (!Buffer.isBuffer(file) || !file.length || !name || !isUuid(clientId) || (replyTo !== null && !isUuid(replyTo)))
+      }
+      const length = Number(req.headers["content-length"]);
+      if (!Number.isSafeInteger(length) || length <= 0 || !name || !isUuid(clientId) || (replyTo !== null && !isUuid(replyTo))) {
+        drop();
         return res.status(400).json({ error: "That file can't be sent." });
+      }
       const limits = chatLimits();
-      if (file.length > limits.fileBytes)
+      if (length > limits.fileBytes) {
+        drop();
         return res.status(413).json({ error: `Files can be up to ${mb(limits.fileBytes)}.`, code: "file_too_large" });
-      if (rule.magic && !rule.magic(file)) return res.status(415).json({ error: "That file doesn't look like the type it claims to be.", code: "file_type" });
-      if (!uploadAllowed(me.id)) return res.status(429).json({ error: "You've sent a lot of files. Wait a few minutes.", retryAfterSeconds: 600 });
+      }
+      if (!uploadAllowed(me.id)) {
+        drop();
+        return res.status(429).json({ error: "You've sent a lot of files. Wait a few minutes.", retryAfterSeconds: 600 });
+      }
 
       const scope = chatScope(req, kind);
       const { data: chat, error: chatErr } = await supabase.rpc("chat_get", { ...scope, p_conversation: req.params.id });
+      if (chatErr || !chat || (chat.requested_ids ?? []).includes(me.id)) drop();
       if (chatErr) return chatError(res, chatErr);
       if (!chat) return res.status(404).json({ error: "Conversation not found." });
       if ((chat.requested_ids ?? []).includes(me.id)) return chatError(res, { message: "request_pending" });
@@ -306,12 +308,23 @@ export function chatRoutes(kind: ChatKind) {
         .eq("sender_id", me.id).eq("client_id", clientId).maybeSingle();
       if (!existing) {
         const { data: used, error: quotaErr } = await supabase.rpc("chat_quota", { p_user: me.id });
-        if (quotaErr) return chatError(res, quotaErr);
-        if (Number(used ?? 0) + file.length > limits.quotaBytes)
+        if (quotaErr) {
+          drop();
+          return chatError(res, quotaErr);
+        }
+        if (Number(used ?? 0) + length > limits.quotaBytes) {
+          drop();
           return res.status(413).json({
             error: `You've used your ${mb(limits.quotaBytes)} of chat files. Unsend some old files to make room.`,
             code: "quota",
           });
+        }
+      }
+
+      const { head, body } = await peek(req, 16);
+      if (rule.magic && !rule.magic(head)) {
+        body.resume();
+        return res.status(415).json({ error: "That file doesn't look like the type it claims to be.", code: "file_type" });
       }
 
       const path = `${kind}/${req.params.id}/${randomUUID()}`;
@@ -322,18 +335,38 @@ export function chatRoutes(kind: ChatKind) {
       const attachment = {
         path,
         name,
-        size: file.length,
+        size: length,
         type,
         ...(rule.image && dims(req.query.width) && dims(req.query.height)
           ? { width: dims(req.query.width), height: dims(req.query.height) }
           : {}),
         ...(seconds >= 1 && seconds <= maxSeconds ? { duration: seconds } : {}),
       };
-      if (!existing) {
+      if (existing) body.resume();
+      else {
+        // Exactly the declared length: a body that runs longer (or stops short) fails instead of being stored.
+        let seen = 0;
+        const limited = body.pipe(
+          new Transform({
+            transform(chunk: Buffer, _enc, done) {
+              seen += chunk.length;
+              if (seen > length) return done(new Error("too_long"));
+              done(null, chunk);
+            },
+            flush(done) {
+              done(seen === length ? null : new Error("short_body"));
+            },
+          }),
+        );
+        body.on("error", (e) => limited.destroy(e));
         try {
-          await chatStorage.upload(path, file, type);
-        } catch {
-          return res.status(503).json({ error: "File storage is busy. Tap Retry in a moment." });
+          await chatStorage.putStream(path, limited, length, type);
+        } catch (e) {
+          body.resume();
+          const tooBig = e instanceof StorageError && e.code === "too_large";
+          return res
+            .status(tooBig ? 413 : 503)
+            .json(tooBig ? { error: `Files can be up to ${mb(limits.fileBytes)}.`, code: "file_too_large" } : { error: "File storage is busy. Tap Retry in a moment." });
         }
       }
       const { data, error } = await supabase.rpc("chat_send", {
@@ -358,7 +391,8 @@ export function chatRoutes(kind: ChatKind) {
     }),
   );
 
-  // Streams a stored file to members only. Same-origin, so the site's image policy doesn't change.
+  // Streams a stored file to members only (in parts when the browser asks, so videos start and seek quickly).
+  // Same-origin, so the site's image policy doesn't change.
   router.get(
     "/:id/files/:message",
     asyncRoute(async (req, res) => {
@@ -369,21 +403,33 @@ export function chatRoutes(kind: ChatKind) {
       });
       if (error) return chatError(res, error);
       const rule = ALLOWED_TYPES[data?.type];
-      let file: Buffer;
+      const range = typeof req.headers.range === "string" ? req.headers.range : undefined;
+      let file;
       try {
-        file = await chatStorage.download(data.path);
-      } catch {
+        file = await chatStorage.open(data.path, range);
+      } catch (e) {
+        if ((e as Error).message === "range_not_satisfiable") {
+          res.setHeader("Content-Range", `bytes */${Number(data.size) || 0}`);
+          return res.status(416).end();
+        }
         return res.status(404).json({ error: "This file is no longer available." });
       }
       const inline = !!rule?.image && req.query.download !== "1";
+      res.status(file.partial ? 206 : 200);
       res.setHeader("Content-Type", rule ? data.type : "application/octet-stream");
-      res.setHeader("Content-Length", String(file.length));
+      res.setHeader("X-Content-Type-Options", "nosniff");
+      res.setHeader("Accept-Ranges", "bytes");
+      if (file.size !== null) res.setHeader("Content-Length", String(file.size));
+      if (file.partial && file.contentRange) res.setHeader("Content-Range", file.contentRange);
       res.setHeader("Cache-Control", "private, max-age=86400");
       res.setHeader(
         "Content-Disposition",
         `${inline ? "inline" : "attachment"}; filename="${String(data.name).replace(/[^\x20-\x7e]|"/g, "_")}"; filename*=UTF-8''${encodeURIComponent(data.name)}`,
       );
-      res.end(file);
+      // Stop reading from storage as soon as the viewer leaves.
+      res.on("close", () => file.stream.destroy());
+      file.stream.on("error", () => res.destroy());
+      file.stream.pipe(res);
     }),
   );
 
