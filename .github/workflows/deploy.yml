@@ -45,14 +45,33 @@ jobs:
           command_timeout: 10m
           script: |
             set -e
+            # Every step's output goes to a log on the server; on a failure the next workflow step reads its end back
+            # (job logs need repository admin rights, the error note it leaves on the run does not).
+            LOG=/tmp/stayblz-deploy.log
+            : > "$LOG"
+            run() {
+              echo "== $*" >> "$LOG"
+              "$@" >> "$LOG" 2>&1 && return 0
+              code=$?
+              echo "== FAILED ($code): $*" >> "$LOG"
+              tail -n 30 "$LOG"
+              exit $code
+            }
             # Uncomment if you installed Node with nvm:
             # source ~/.nvm/nvm.sh
             cd ~/stayblz-backend
-            git fetch origin main
-            git reset --hard origin/main
-            npm ci
-            npm run build
-            RENDER_GIT_COMMIT=${{ github.sha }} pm2 reload ecosystem.config.cjs --update-env
+            run git fetch origin main
+            run git reset --hard origin/main
+            run npm ci
+            # Build beside the running code and swap it in only when the build passed, so a failed build never leaves
+            # half-new files under the live API (pm2 would start them on its next restart).
+            rm -rf dist-next
+            run npx tsc --outDir dist-next
+            rm -rf dist-old
+            if [ -d dist ]; then mv dist dist-old; fi
+            mv dist-next dist
+            export RENDER_GIT_COMMIT=${{ github.sha }}
+            run pm2 reload ecosystem.config.cjs --update-env
             pm2 save
             # Uploads up to 100 MB (chat files, Marketplace/horse videos). nginx's default is 1 MB, which refused every
             # file over 1 MB after the move to EC2 (found 2026-12-09). Kept here so a rebuilt server gets it too.
@@ -76,3 +95,18 @@ jobs:
               sleep 3
             done
             echo "The API did not answer /api/health within a minute after the reload"; exit 1
+
+      - name: Explain a failed deploy
+        if: failure()
+        env:
+          HOST: ${{ secrets.EC2_HOST }}
+          USER_NAME: ${{ secrets.EC2_USER }}
+          KEY: ${{ secrets.EC2_SSH_KEY }}
+        run: |
+          key=$(mktemp); printf '%s\n' "$KEY" > "$key"; chmod 600 "$key"
+          out=$(ssh -i "$key" -o StrictHostKeyChecking=no -o ConnectTimeout=20 -o BatchMode=yes "$USER_NAME@$HOST" \
+            'tail -n 25 /tmp/stayblz-deploy.log 2>/dev/null; echo "-- node $(node -v 2>&1), disk free: $(df -h ~ | awk "NR==2{print \$4}"), memory free: $(free -m | awk "/Mem/{print \$7}") MB"; cd ~/stayblz-backend 2>/dev/null && git status --short | head -8' 2>&1 || true)
+          rm -f "$key"
+          # Never repeat the server's address or user name in the note (the repository is public).
+          out=$(printf '%s' "$out" | sed -e "s/$HOST/the-server/g" -e "s/$USER_NAME@/user@/g" | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')
+          echo "::error title=What the server said::$out"
