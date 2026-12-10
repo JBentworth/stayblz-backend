@@ -38,6 +38,10 @@ those are in the [owner checklist](#owner-checklist-things-only-account-owners-c
 - ✔ Request bodies are capped at 32 KB except the listed upload routes and call setup signals
   (`/api/paddock/live/send`, 256 KB: a batch of WebRTC descriptions, at most 60 signals per request and a per-person
   rate limit; call chat, reactions and every other call route keep the 32 KB cap). `tests/paddock.test.cjs`.
+- ✔ Team tasks (`/api/team-tasks`): `requireBoard` on every route = admins (acting as admin) or accounts with
+  `accounts.team_tasks` (set only by SQL `set_team_tasks_access`, which re-checks the caller is an active admin and logs
+  `account_events`). Members get the board only, no other admin tool. Task files: signature-checked pictures/MP4/MOV/WebM/PDF,
+  non-pictures sent as downloads. `tests/team_tasks.test.cjs`.
 - ✔ Checked sign-ins are remembered for ≤ 30 s in memory (`lib/sessionCache.ts`, see `accounts-and-security.md` →
   "Checked sign-ins"): cleared at once by log out, account changes and admin suspension. `tests/session_cache.test.cjs`.
 - `/api/status` (public) also reports the server's own speed (typical and slow answer times, error share, database
@@ -46,7 +50,7 @@ those are in the [owner checklist](#owner-checklist-things-only-account-owners-c
 
 **API**
 - ✔ Every route needs sign-in unless it's on the reviewed public list in `tests/security.test.cjs` (`PUBLIC_ROUTES`).
-  Today that's sign-in, public racing, stallion pages, Marketplace cards (nothing about the seller), Updates, pay links (token = permission), Paddock seats, health/status.
+  Today that's sign-in (incl. `POST /api/auth/session`, the start-up "who am I" that answers `{user: null}` instead of 401), public racing, stallion pages, Marketplace cards (nothing about the seller), Updates, pay links (token = permission), Paddock seats, health/status.
 - ✔ Photos on public stallion pages and Marketplace cards are sent without GPS position or owner's name
   (`lib/photoMetadata.ts`). Videos and PDFs are sent as uploaded.
 - Server-side permission checks on every private route (stable membership middleware, owner checks in SQL functions).

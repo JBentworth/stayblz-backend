@@ -25,6 +25,7 @@ export interface AccountRow {
   marketing_opt_in: boolean;
   updates_seen_at: string | null;
   updates_popup: boolean;
+  team_tasks?: boolean;
   created_at: string;
   updated_at: string;
 }

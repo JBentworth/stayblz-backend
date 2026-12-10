@@ -5,5 +5,10 @@ process.env.ENABLE_PUBLIC_DEMO = "true";
 // lib/supabase.ts loads the local .env (dotenv), which never overrides a name that's already set, even to "". So
 // settings that make tests depend on this computer are emptied here (2026-12-04: once the real Paddock relay key and
 // the live site address were in a developer's .env, tests called Cloudflare and expected the wrong email links).
-for (const name of ["PADDOCK_TURN_KEY_ID", "PADDOCK_TURN_KEY_TOKEN", "PADDOCK_TURN_URLS", "PADDOCK_TURN_USERNAME", "PADDOCK_TURN_CREDENTIAL", "AUTH_SITE_URL"])
+// 2026-12-11: the real R2_* keys too: without this, any test that saved a file through lib/mediaStore (Team tasks,
+// community photos) wrote it to the real shared bucket under stayblz/. Tests that need R2 set their own fake keys.
+for (const name of [
+  "PADDOCK_TURN_KEY_ID", "PADDOCK_TURN_KEY_TOKEN", "PADDOCK_TURN_URLS", "PADDOCK_TURN_USERNAME", "PADDOCK_TURN_CREDENTIAL", "AUTH_SITE_URL",
+  "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY", "R2_ENDPOINT", "R2_BUCKET_PRIVATE", "R2_BUCKET_PUBLIC", "R2_PUBLIC_URL",
+])
   process.env[name] = "";

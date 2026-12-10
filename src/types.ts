@@ -25,4 +25,6 @@ export interface User {
     bio?: string;
   };
   preferences?: { marketingOptIn: boolean; updatesSeenAt: string; updatesPopup: boolean };
+  /** On the Team tasks board: admins, or a member an admin added (accounts.team_tasks). */
+  teamTasks?: boolean;
 }
