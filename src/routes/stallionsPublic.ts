@@ -32,7 +32,7 @@ const readLimit = authLimit("stallions-read", 300, 60_000);
 const checkLimit = authLimit("stallions-check", 40, 5 * 60_000, perPerson);
 
 export const STALLIONS_SETUP =
-  "Stayblz Stallions isn't set up on this database yet: run migration 202611220001_stallions.sql in the Supabase SQL Editor.";
+  "Stayblz Stallions isn't set up on this database yet: run migrations 202611220001_stallions.sql and 202612110003_unclaimed_stallions.sql in the Supabase SQL Editor.";
 /** Missing tables/functions = the migration hasn't been run; anything else is a temporary problem. */
 export function stallionsDown(res: Response, error?: { code?: string; message?: string } | null) {
   if (error) console.error(`[stallions] ${res.req?.method} ${res.req?.originalUrl}: ${error.code ?? "?"} ${error.message ?? ""}`);
@@ -79,6 +79,25 @@ router.get(
       stallions: page.stallions.map((s: any) => ({ ...s, photoUrl: photoUrl(s.cover) })),
       facets: facets.data ?? undefined,
     });
+  }),
+);
+
+/** GET /farms/:id — the farm's contact details and the stallions standing there. */
+router.get(
+  "/farms/:id",
+  readLimit,
+  asyncRoute(async (req, res) => {
+    if (!isUuid(req.params.id)) return res.status(404).json({ error: "Farm not found." });
+    const page = typeof req.query.page === "string" && /^\d+$/.test(req.query.page) ? Number(req.query.page) : 0;
+    const { data, error } = await rpc("stallion_farm_page", {
+      p_id: req.params.id,
+      p_viewer: viewer(req)?.id ?? null,
+      p_staff: staff(req),
+      p_page: page,
+    });
+    if (error) return stallionsDown(res, error);
+    if (!data) return res.status(404).json({ error: "Farm not found." });
+    res.json({ farm: data });
   }),
 );
 

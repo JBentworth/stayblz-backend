@@ -5,17 +5,21 @@ import { asyncRoute } from "../middleware/asyncRoute";
 import { authLimit } from "../middleware/authLimits";
 import { supabase } from "../lib/supabase";
 import { accountStore, roleRank } from "../lib/accounts";
-import { featureAccess } from "../lib/billing/engine";
 import { notifyChat } from "../lib/chatAlerts";
 import { notify } from "../lib/notify";
 import {
   REQUEST_STATUS,
   StallionInputError,
+  farmContactInput,
   mareInput,
   publishProblem,
   requestInput,
+  sourceInput,
   stallionInput,
 } from "../lib/stallionInput";
+import { linkMemberFarm, linkPlatformFarm } from "../lib/stallionFarms";
+import { listingAccess, needsPlan } from "../lib/stallionAccess";
+import { HELD_NOTICE, mountUnclaimedRoutes } from "./stallionUnclaimed";
 import { sireLine } from "../lib/stallionPedigree";
 import { WriterError, draftDescription, writerAvailable, type WriterFacts } from "../lib/stallionWriter";
 import { chatError } from "./chat";
@@ -48,33 +52,8 @@ const badInput = (res: Response, e: unknown) =>
   res.status(400).json({ error: e instanceof StallionInputError ? e.message : "Check the form and try again." });
 const notYours = (res: Response) => res.status(404).json({ error: "Stallion not found." });
 
-/**
- * Listing is open to everyone until a Stallion Showcase plan is on sale and paywalls are on (Billing). Then
- * owners need that plan; staff always can.
- */
-async function listingAccess(user: AuthenticatedRequest["user"]) {
-  const access = await featureAccess(user, "stallions.list");
-  if (access.allowed) return { allowed: true as const };
-  const { data } = await supabase.from("billing_catalog").select("id,status,features").eq("status", "active").contains("features", ["stallions.list"]).limit(1);
-  if (!data?.length) return { allowed: true as const };
-  return { allowed: false as const, plan: data[0].id as string };
-}
-const needsPlan = (res: Response, plan: string) =>
-  res.status(402).json({ error: "Listing stallions needs the Stallion Showcase plan.", code: "plan_required", plan });
+mountUnclaimedRoutes(router);
 
-async function ownStallion(req: Request, res: Response) {
-  if (!isUuid(req.params.id)) {
-    notYours(res);
-    return null;
-  }
-  const { data, error } = await supabase.from("stallions").select("*").eq("id", req.params.id).eq("owner_id", me(req).id).maybeSingle();
-  if (error) {
-    stallionsDown(res, error);
-    return null;
-  }
-  if (!data) notYours(res);
-  return data;
-}
 async function respondWithProfile(req: Request, res: Response, id: string, status = 200) {
   const { data, error } = await loadProfile(id, me(req).id, isAdmin(req));
   if (error || !data) return stallionsDown(res, error);
@@ -113,9 +92,20 @@ router.post(
     }
     const access = await listingAccess(me(req));
     if (!access.allowed) return needsPlan(res, access.plan);
-    const { data: mine, error: countError } = await supabase.from("stallions").select("id").eq("owner_id", me(req).id).limit(MAX_STALLIONS + 1);
+    // Horses received by claiming a farm don't count towards the cap.
+    const { data: mine, error: countError } = await supabase.from("stallions").select("id").eq("owner_id", me(req).id).eq("acquired_by_claim", false).limit(MAX_STALLIONS + 1);
     if (countError) return stallionsDown(res, countError);
     if ((mine ?? []).length >= MAX_STALLIONS) return res.status(409).json({ error: `You can list up to ${MAX_STALLIONS} stallions.` });
+    let farmId: string | null = null;
+    let source = { source: "", source_url: "" };
+    try {
+      const contact = farmContactInput(req.body);
+      farmId = await linkMemberFarm(me(req).id, { name: input.farm, location: input.location, region: input.region, ...contact });
+      if (req.body?.source !== undefined || req.body?.sourceUrl !== undefined) source = sourceInput(req.body);
+    } catch (e) {
+      if (e instanceof StallionInputError) return badInput(res, e);
+      return stallionsDown(res, e as any);
+    }
     const now = new Date().toISOString();
     const { data, error } = await supabase
       .from("stallions")
@@ -124,6 +114,13 @@ router.post(
         owner_id: me(req).id,
         owner_name: me(req).displayName.slice(0, 120) || "Stayblz member",
         owner_confirmed_at: now,
+        posted_by: me(req).id,
+        claimed: true,
+        acquired_by_claim: false,
+        farm_id: farmId,
+        source: source.source,
+        source_url: source.source_url,
+        source_updated_at: source.source || source.source_url ? now : null,
         status: publish ? "published" : "draft",
         published_at: publish ? now : null,
       })
@@ -149,11 +146,16 @@ router.post(
 router.patch(
   "/:id",
   asyncRoute(async (req, res) => {
-    const own = await ownStallion(req, res);
-    if (!own) return;
+    if (!isUuid(req.params.id)) return notYours(res);
+    const { data: own, error: loadError } = await supabase.from("stallions").select("*").eq("id", req.params.id).maybeSingle();
+    if (loadError) return stallionsDown(res, loadError);
+    if (!own) return notYours(res);
+    const ownerEdit = own.claimed && own.owner_id === me(req).id;
+    const adminEdit = !own.claimed && isAdmin(req);
+    if (!ownerEdit && !adminEdit) return notYours(res);
     let input;
     try {
-      input = stallionInput(req.body);
+      input = stallionInput(req.body, { attest: adminEdit ? "public" : "owner" });
     } catch (e) {
       return badInput(res, e);
     }
@@ -163,11 +165,32 @@ router.patch(
       const problem = publishProblem(input);
       if (problem) return res.status(400).json({ error: problem });
     }
-    const { error } = await supabase
-      .from("stallions")
-      .update({ ...input, owner_name: me(req).displayName.slice(0, 120) || own.owner_name, owner_confirmed_at: new Date().toISOString(), updated_at: new Date().toISOString() })
-      .eq("id", own.id)
-      .eq("owner_id", me(req).id);
+    let farmId: string | null = own.farm_id;
+    let source: { source: string; source_url: string } | null = null;
+    try {
+      const contact = farmContactInput(req.body);
+      const link = { name: input.farm, location: input.location, region: input.region, ...contact };
+      farmId = adminEdit ? await linkPlatformFarm(me(req).id, link, true) : await linkMemberFarm(me(req).id, link);
+      if (adminEdit || req.body?.source !== undefined || req.body?.sourceUrl !== undefined) source = sourceInput(req.body);
+    } catch (e) {
+      if (e instanceof StallionInputError) return badInput(res, e);
+      return stallionsDown(res, e as any);
+    }
+    const now = new Date().toISOString();
+    const patch: Record<string, unknown> = { ...input, farm_id: farmId, updated_at: now };
+    if (ownerEdit) {
+      patch.owner_name = me(req).displayName.slice(0, 120) || own.owner_name;
+      patch.owner_confirmed_at = now;
+    }
+    if (source) {
+      patch.source = source.source;
+      patch.source_url = source.source_url;
+      patch.source_updated_at = now;
+    }
+    let update = supabase.from("stallions").update(patch).eq("id", own.id);
+    if (ownerEdit) update = update.eq("owner_id", me(req).id);
+    if (adminEdit) update = update.eq("claimed", false);
+    const { error } = await update;
     if (error) return stallionsDown(res, error);
     if (files.given)
       try {
@@ -184,8 +207,13 @@ router.patch(
 router.post(
   "/:id/publish",
   asyncRoute(async (req, res) => {
-    const own = await ownStallion(req, res);
-    if (!own) return;
+    if (!isUuid(req.params.id)) return notYours(res);
+    const { data: own, error: loadError } = await supabase.from("stallions").select("*").eq("id", req.params.id).maybeSingle();
+    if (loadError) return stallionsDown(res, loadError);
+    if (!own) return notYours(res);
+    const ownerEdit = own.claimed && own.owner_id === me(req).id;
+    const adminEdit = !own.claimed && isAdmin(req);
+    if (!ownerEdit && !adminEdit) return notYours(res);
     const publish = req.body?.publish === true;
     if (own.status === "hidden")
       return res.status(403).json({ error: `A Stayblz admin hid this stallion${own.hidden_reason ? `: ${own.hidden_reason}` : "."} Contact support to bring him back.`, code: "hidden" });
@@ -196,11 +224,13 @@ router.post(
       if (!access.allowed) return needsPlan(res, access.plan);
     }
     const now = new Date().toISOString();
-    const { error } = await supabase
+    let update = supabase
       .from("stallions")
       .update({ status: publish ? "published" : "draft", published_at: publish ? (own.published_at ?? now) : own.published_at, updated_at: now })
-      .eq("id", own.id)
-      .eq("owner_id", me(req).id);
+      .eq("id", own.id);
+    if (ownerEdit) update = update.eq("owner_id", me(req).id);
+    if (adminEdit) update = update.eq("claimed", false);
+    const { error } = await update;
     if (error) return stallionsDown(res, error);
     void accountStore.record(publish ? "stallion.published" : "stallion.unpublished", me(req).id, me(req).id, { stallion: own.id });
     await respondWithProfile(req, res, own.id);
@@ -345,7 +375,18 @@ router.post(
       if (["PGRST202", "42883"].includes(sendError.code ?? "")) return stallionsDown(res, sendError);
       return chatError(res, sendError);
     }
-    res.status(data?.replayed ? 200 : 201).json({ conversationId: data?.conversationId, requestId: data?.requestId });
+    const held = data?.held === true;
+    res.status(data?.replayed ? 200 : 201).json({
+      conversationId: data?.conversationId ?? null,
+      requestId: data?.requestId,
+      held,
+      ...(held
+        ? {
+            farm: data?.farm ?? null,
+            notice: HELD_NOTICE,
+          }
+        : {}),
+    });
     if (data?.messageId) void notifyChat("personal", data.conversationId, me(req).id, { type: "message", messageId: data.messageId });
   }),
 );

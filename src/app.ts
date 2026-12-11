@@ -108,6 +108,8 @@ app.use(measureRequests);
 // so nobody can make the server read a large body anonymously.
 const smallJson = express.json({ limit: "32kb" });
 const largeBodyPath = /^\/api\/admin\/(updates(\/[^/]+)?|racing\/days\/[^/]+\/import|racing\/feed\/import)$/;
+// Stallion roster import: an admin file of a few thousand horses. The route reads the body only after the admin check.
+const stallionImportPath = /^\/api\/stallions\/import$/;
 // Team tasks: a long description plus a full checklist can pass 32 KB; routes/teamTasks.ts reads up to 48 KB itself,
 // after sign-in and the board check.
 const taskBodyPath = /^\/api\/team-tasks(\/[0-9a-f-]{36})?$/;
@@ -117,6 +119,7 @@ const taskBodyPath = /^\/api\/team-tasks(\/[0-9a-f-]{36})?$/;
 const callSignals = express.json({ limit: "256kb" });
 app.use((req, res, next) => {
   if (req.path === "/api/paddock/live/send" && req.method === "POST") return callSignals(req, res, next);
+  if (req.method === "POST" && stallionImportPath.test(req.path)) return next();
   // The processor's webhooks are checked against their raw body, so routes/billingWebhook.ts reads it itself.
   if (((largeBodyPath.test(req.path) || taskBodyPath.test(req.path)) && req.method !== "GET") || req.path.startsWith("/api/billing/webhook/"))
     return next();

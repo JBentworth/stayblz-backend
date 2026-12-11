@@ -63,6 +63,7 @@ const PUBLIC_ROUTES = [
   'POST /api/public/stallions/matches',
   'GET /api/public/stallions/media/:file',
   'GET /api/public/stallions/media/:file/poster',
+  'GET /api/public/stallions/farms/:id', // farm contact and the published stallions standing there
   'GET /api/public/stallions/:id',
   'POST /api/public/stallions/:id/mating',
   // Marketplace cards for the Shopify store: the horse and one photo, nothing about the seller.
