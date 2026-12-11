@@ -15,6 +15,7 @@ import {
   sourceInput,
   stallionInput,
 } from "./stallionInput";
+import { pedigreePaths } from "./stallionPedigree";
 
 export const IMPORT_BATCH = 200;
 /** One request. Larger rosters are split and run again; matching makes the second run an update. */
@@ -78,14 +79,35 @@ const HEADER: Record<string, string> = {
   shipping_note: "shippingNote", first_season: "firstSeason", programs: "programs",
   description: "description",
   sire: "sire", dam: "dam", dam_sire: "damSire", damsire: "damSire", dams_sire: "damSire",
-  sire_sire: "ss", sire_dam: "sd", dam_dam: "dd", dam_sire_sire: "dds",
-  highlights: "highlights",
-  starts: "starts", wins: "wins", places: "places", seconds: "places", shows: "shows", thirds: "shows", earnings: "earnings",
+  sire_sire: "ss", sire_dam: "sd", dam_dam: "dd",
+  // Three generations (14 names). dam_sire_sire is the dam's sire's sire (dss). It used to be stored as dds.
+  sire_sire_sire: "sss", sire_sire_dam: "ssd", sire_dam_sire: "sds", sire_dam_dam: "sdd",
+  dam_sire_sire: "dss", dam_sire_dam: "dsd", dam_dam_sire: "dds", dam_dam_dam: "ddd",
+  ggp_1: "sss", ggp_2: "ssd", ggp_3: "sds", ggp_4: "sdd", ggp_5: "dss", ggp_6: "dsd", ggp_7: "dds", ggp_8: "ddd",
+  // Fourth generation (16 more names). The short path (ssss, sssd, …) is accepted too.
+  sire_sire_sire_sire: "ssss", sire_sire_sire_dam: "sssd", sire_sire_dam_sire: "ssds", sire_sire_dam_dam: "ssdd",
+  sire_dam_sire_sire: "sdss", sire_dam_sire_dam: "sdsd", sire_dam_dam_sire: "sdds", sire_dam_dam_dam: "sddd",
+  dam_sire_sire_sire: "dsss", dam_sire_sire_dam: "dssd", dam_sire_dam_sire: "dsds", dam_sire_dam_dam: "dsdd",
+  dam_dam_sire_sire: "ddss", dam_dam_sire_dam: "ddsd", dam_dam_dam_sire: "ddds", dam_dam_dam_dam: "dddd",
+  pedigree_json: "pedigreeJson",
+  highlights: "highlights", stakes_graded_wins: "highlights",
+  starts: "starts", wins: "wins", places: "places", seconds: "places", shows: "shows", thirds: "shows",
+  earnings: "earnings", earnings_usd: "earnings",
+  best_speed_figure: "speedFigure", speed_figure: "speedFigure",
+  race_record_source_url: "raceRecordSourceUrl", pedigree_source_url: "pedigreeSourceUrl", record_as_of: "recordAsOf",
+  progeny_stakes_winners: "progenyStakesWinners", progeny_graded_stakes_winners: "progenyGradedWinners",
+  progeny_graded_winners: "progenyGradedWinners", progeny_g1_winners: "progenyG1Winners",
+  progeny_earnings_usd: "progenyEarnings", progeny_note: "progenyNote",
+  video_urls: "videoUrls", brochure_url: "brochureUrl", genetics_note: "geneticsNote",
+  farm_facebook: "farmFacebook", farm_instagram: "farmInstagram", farm_x: "farmX", farm_youtube: "farmYoutube",
   source: "source", source_url: "sourceUrl", source_link: "sourceUrl", attribution: "source",
   photo_url: "photoUrl", photo_credit: "photoCredit", photo_license_url: "photoLicenseUrl",
   photo_page_url: "photoPageUrl", photo_source: "photoSource",
   publish: "publish", inquiries_open: "inquiriesOpen",
 };
+
+// A column named with the path itself (s, ds, dds, ssss) still means that ancestor.
+for (const path of pedigreePaths(4)) HEADER[path] = path;
 
 // "farmPhone" and "farm_phone" are the same column. CSV parsing canonicalizes once, then each row is
 // canonicalized again, so the camelCase form has to map back to itself.
@@ -215,6 +237,33 @@ function flag(value: string, fallback: boolean, label: string) {
   throw bad(`Use yes or no for ${label}.`);
 }
 
+function httpsLink(value: string, label: string) {
+  const clean = value.trim().replace(/^http:\/\//i, "https://");
+  if (!clean) return "";
+  let parsed: URL;
+  try {
+    parsed = new URL(clean);
+  } catch {
+    throw bad(`Check ${label}.`);
+  }
+  if (parsed.protocol !== "https:") throw bad(`${label[0].toUpperCase()}${label.slice(1)} needs to start with https://.`);
+  if (parsed.username || parsed.password || !parsed.hostname.includes(".")) throw bad(`Check ${label}.`);
+  return parsed.toString();
+}
+
+function countOrNull(value: string, label: string) {
+  if (!value.trim()) return null;
+  if (!/^\d{1,6}$/.test(value.trim())) throw bad(`Check ${label}.`);
+  return Number(value.trim());
+}
+
+function linkList(value: string, label: string) {
+  if (!value.trim()) return [] as string[];
+  const parts = value.split(/[|\n]+/).map((part) => part.trim()).filter(Boolean);
+  if (parts.length > 8) throw bad(`Up to 8 ${label}.`);
+  return parts.map((part) => httpsLink(part, label));
+}
+
 function choiceOr(value: string, list: readonly string[], fallback: string, label: string) {
   if (!value.trim()) return fallback;
   const key = value.trim().toLowerCase().replace(/[\s-]+/g, "_");
@@ -265,6 +314,22 @@ export interface ImportReady {
   photo_license_url: string;
   photo_page_url: string;
   photo_source: string;
+  speed_figure: string;
+  race_record_source_url: string;
+  pedigree_source_url: string;
+  record_as_of: string | null;
+  progeny_stakes_winners: number | null;
+  progeny_graded_winners: number | null;
+  progeny_g1_winners: number | null;
+  progeny_earnings_cents: number | null;
+  progeny_note: string;
+  genetics_note: string;
+  video_urls: string[];
+  brochure_url: string;
+  farm_facebook: string;
+  farm_instagram: string;
+  farm_x: string;
+  farm_youtube: string;
   publish: boolean;
   message: string;
 }
@@ -279,13 +344,36 @@ export function normalizeImportRecord(input: unknown, row: number, defaults: { s
     throw bad("Thoroughbreds can only be registered from live cover. Remove cooled and frozen semen.");
   const pedigree: Record<string, string> = {};
   const pedSource = record.pedigree && typeof record.pedigree === "object" && !Array.isArray(record.pedigree) ? (record.pedigree as Record<string, unknown>) : {};
-  for (const [path, column] of [
-    ["s", "sire"], ["d", "dam"], ["ds", "damSire"], ["ss", "ss"], ["sd", "sd"], ["dd", "dd"], ["dds", "dds"],
-  ] as const) {
-    const fromColumn = text(column);
+  const columns: Record<string, string> = { s: "sire", d: "dam", ds: "damSire" };
+  for (const path of pedigreePaths(4)) {
+    const fromColumn = text(columns[path] ?? path);
     const fromObject = typeof pedSource[path] === "string" ? pedSource[path].trim() : "";
     if (fromColumn || fromObject) pedigree[path] = fromColumn || fromObject;
   }
+  // pedigree_json is the full chart. It wins over a column, including the old dam_sire_sire cell.
+  const rawPedigree = record.pedigreeJson;
+  if (rawPedigree !== undefined && rawPedigree !== null && rawPedigree !== "") {
+    let parsed: unknown = rawPedigree;
+    if (typeof rawPedigree === "string") {
+      if (rawPedigree.trim()) {
+        try {
+          parsed = JSON.parse(rawPedigree);
+        } catch {
+          throw bad("Check the pedigree.");
+        }
+      } else parsed = null;
+    }
+    if (parsed) {
+      if (typeof parsed !== "object" || Array.isArray(parsed)) throw bad("Check the pedigree.");
+      const allowed = new Set(pedigreePaths(4));
+      for (const [path, name] of Object.entries(parsed as Record<string, unknown>)) {
+        if (!allowed.has(path) || typeof name !== "string" || !name.trim()) continue;
+        pedigree[path] = name.trim();
+      }
+    }
+  }
+  const recordAsOf = text("recordAsOf");
+  if (recordAsOf && !/^\d{4}-\d{2}-\d{2}$/.test(recordAsOf)) throw bad("Check the record date. Use a date like 2026-12-11.");
   const highlights = text("highlights")
     ? text("highlights").split(/[|;\n]+/).map((h) => h.trim()).filter(Boolean)
     : Array.isArray(record.highlights)
@@ -393,6 +481,22 @@ export function normalizeImportRecord(input: unknown, row: number, defaults: { s
     photo_license_url: photo?.photo_license_url ?? "",
     photo_page_url: photo?.photo_page_url ?? "",
     photo_source: photo?.photo_source ?? "",
+    speed_figure: text("speedFigure").slice(0, 80),
+    race_record_source_url: httpsLink(text("raceRecordSourceUrl"), "the race record source"),
+    pedigree_source_url: httpsLink(text("pedigreeSourceUrl"), "the pedigree source"),
+    record_as_of: recordAsOf || null,
+    progeny_stakes_winners: countOrNull(text("progenyStakesWinners"), "progeny stakes winners"),
+    progeny_graded_winners: countOrNull(text("progenyGradedWinners"), "progeny graded stakes winners"),
+    progeny_g1_winners: countOrNull(text("progenyG1Winners"), "progeny Grade 1 winners"),
+    progeny_earnings_cents: text("progenyEarnings") ? wholeDollars(text("progenyEarnings"), "progeny earnings")! * 100 : null,
+    progeny_note: text("progenyNote").slice(0, 300),
+    genetics_note: text("geneticsNote").slice(0, 300),
+    video_urls: linkList(text("videoUrls"), "video links"),
+    brochure_url: httpsLink(text("brochureUrl"), "the brochure link"),
+    farm_facebook: httpsLink(text("farmFacebook"), "the farm's Facebook link"),
+    farm_instagram: httpsLink(text("farmInstagram"), "the farm's Instagram link"),
+    farm_x: httpsLink(text("farmX"), "the farm's X link"),
+    farm_youtube: httpsLink(text("farmYoutube"), "the farm's YouTube link"),
     publish,
     message,
   };

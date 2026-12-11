@@ -232,3 +232,64 @@ test("an admin can set or clear the photo on an unclaimed listing; the owner of 
   assert.equal(owned.status, 201, JSON.stringify(owned.data));
   assert.equal(owned.data.stallion.photo, null, "a member listing ignores an import photo");
 });
+
+test("import keeps a rehosted photo and stores the 4-generation pedigree and roster details", async () => {
+  const hosted = "https://sxeienenawvnysnrtgyd.supabase.co/storage/v1/object/public/stallion-photos/barue.jpg";
+  const created = await call(admin, "/api/stallions/import", {
+    body: {
+      attestPublic: true,
+      source: "Farm stallion rosters (public)",
+      rows: [row({
+        name: "Barue",
+        farm: "Roster Test Farm",
+        registration: "QH-BARUE",
+        photo_url: hosted,
+        photo_source: "farm",
+        dam_sire_sire: "Wrong Horse",
+        pedigree_json: JSON.stringify({ s: "PYC Paint Your Wagon", d: "First Prize Leesa", dss: "Streakin la Jolla", dds: "Dash for Cash", ssss: "First Down Dash" }),
+        earnings: 52607,
+        highlights: "G3 Easy Jet S.",
+        best_speed_figure: "AQHA SI 90 (farm page)",
+        race_record_source_url: "https://lazyeranch.com/stallions-listing/barue/",
+        pedigree_source_url: "https://www.allbreedpedigree.com/barue",
+        record_as_of: "2026-12-11",
+        progeny_stakes_winners: 8,
+        progeny_note: "Sire of stakes winners",
+        video_urls: "https://vimeo.com/1060255344|https://vimeo.com/866588526",
+        brochure_url: "https://lazyeranch.com/brochure.pdf",
+        genetics_note: "No panel posted",
+        farm_facebook: "http://facebook.com/lazyeranch",
+        farm_instagram: "https://www.instagram.com/lazyeranch",
+      })],
+    },
+  });
+  assert.equal(created.status, 200, JSON.stringify(created.data));
+  assert.equal(created.data.created + created.data.createdAssigned, 1, JSON.stringify(created.data));
+  const id = created.data.results[0].stallionId;
+  let page = await call(null, `/api/public/stallions/${id}`);
+  const stallion = page.data.stallion;
+  assert.equal(stallion.photo.url, hosted);
+  assert.equal(stallion.pedigree.dss, "Streakin la Jolla");
+  assert.equal(stallion.pedigree.dds, "Dash for Cash");
+  assert.equal(stallion.pedigree.ssss, "First Down Dash");
+  assert.equal(stallion.speedFigure, "AQHA SI 90 (farm page)");
+  assert.equal(stallion.raceRecord.earnings, 5260700);
+  assert.deepEqual(stallion.videoUrls, ["https://vimeo.com/1060255344", "https://vimeo.com/866588526"]);
+  assert.equal(stallion.brochureUrl, "https://lazyeranch.com/brochure.pdf");
+  assert.equal(stallion.progenyStakesWinners, 8);
+  assert.equal(stallion.recordAsOf, "2026-12-11");
+  assert.equal(stallion.farmContact.facebook, "https://facebook.com/lazyeranch");
+  assert.equal(stallion.farmContact.instagram, "https://www.instagram.com/lazyeranch");
+
+  const again = await call(admin, "/api/stallions/import", {
+    body: {
+      attestPublic: true,
+      source: "Farm stallion rosters (public)",
+      rows: [row({ name: "Barue", farm: "Roster Test Farm", registration: "QH-BARUE", photo_url: picture, photo_credit: "Should not replace" })],
+    },
+  });
+  assert.equal(again.status, 200, JSON.stringify(again.data));
+  page = await call(null, `/api/public/stallions/${id}`);
+  assert.equal(page.data.stallion.photo.url, hosted);
+  assert.equal(page.data.stallion.photo.credit, "Jane Photographer");
+});
