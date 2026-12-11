@@ -28,6 +28,7 @@ import paddockLiveRoutes from "./routes/paddockLive";
 import communityRoutes from "./routes/community";
 import storageRoutes from "./routes/storage";
 import avatarRoutes from "./routes/avatars";
+import horsePaperRoutes from "./routes/horsePapers";
 import gifRoutes from "./routes/gifs";
 import notificationRoutes from "./routes/notifications";
 import stayblzDataRoutes from "./routes/stayblzData";
@@ -107,6 +108,9 @@ app.use(measureRequests);
 // so nobody can make the server read a large body anonymously.
 const smallJson = express.json({ limit: "32kb" });
 const largeBodyPath = /^\/api\/admin\/(updates(\/[^/]+)?|racing\/days\/[^/]+\/import|racing\/feed\/import)$/;
+// Team tasks: a long description plus a full checklist can pass 32 KB; routes/teamTasks.ts reads up to 48 KB itself,
+// after sign-in and the board check.
+const taskBodyPath = /^\/api\/team-tasks(\/[0-9a-f-]{36})?$/;
 // Call-setup signals for Stayblz Paddock: one connection offer is about 11 KB and a browser sends one per person
 // in the call in a single request, so the small limit refused them once four people were in a call (and the
 // browser tried the same batch for ever: "Connecting…"). The route still caps the count and size of each signal.
@@ -114,7 +118,8 @@ const callSignals = express.json({ limit: "256kb" });
 app.use((req, res, next) => {
   if (req.path === "/api/paddock/live/send" && req.method === "POST") return callSignals(req, res, next);
   // The processor's webhooks are checked against their raw body, so routes/billingWebhook.ts reads it itself.
-  if ((largeBodyPath.test(req.path) && req.method !== "GET") || req.path.startsWith("/api/billing/webhook/")) return next();
+  if (((largeBodyPath.test(req.path) || taskBodyPath.test(req.path)) && req.method !== "GET") || req.path.startsWith("/api/billing/webhook/"))
+    return next();
   smallJson(req, res, next);
 });
 app.use("/api", (req, res, next) => {
@@ -248,6 +253,8 @@ app.use("/api/stayblz-data/formfav", formFavRoutes);
 app.use("/api/stayblz-data", stayblzDataRoutes);
 // Stayblz Community: horse profiles, members, follows and the feed (photos are uploaded as raw image bodies).
 app.use("/api/community", communityRoutes);
+// Horse papers (microchip / ID, Coggins, health certificate, registration): the horse's owners only.
+app.use("/api/horse-papers", horsePaperRoutes);
 // Profile pictures (signed-in members; stored by lib/communityStorage: R2 when set up, else Supabase).
 app.use("/api/avatars", avatarRoutes);
 // GIF search for Stayblz Chat (GIPHY, only when GIPHY_API_KEY is set).

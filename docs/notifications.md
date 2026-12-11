@@ -22,7 +22,7 @@ Migration: `202612030002_notifications_everywhere.sql`. Code: `src/lib/notify.ts
 ## Adding notifications to a new feature
 
 1. **Register the kind** in a new migration (pick a category, or add one — it then appears in everyone's settings
-   automatically, and only admins see `audience = 'staff'` ones):
+   automatically; only admins see `audience = 'staff'` ones, and only admins + Team tasks members see `audience = 'board'` ones):
 
    ```sql
    insert into public.notification_kinds (kind, category) values ('vet_visit', 'stables')
@@ -72,6 +72,7 @@ event with `accountStore.record(...)`.
 | Marketplace | your listing removed by the team | the seller |
 | Stayblz news | a published Updates post (≤3 days old) | every active member, once |
 | For admins | someone new joined | active admins and superadmins |
+| Team tasks (`audience = 'board'`, 2026-12-11) | given a task, comments, @mentions, a step change ("ready for your QA check" to the reporter), due tomorrow / today / overdue (`lib/teamTaskReminders.ts`, every 15 min, from 8 AM Utah, once per step), added to the board | the task's people + its reporter; mentions only to the person named |
 
 ## Phones and iPhones
 

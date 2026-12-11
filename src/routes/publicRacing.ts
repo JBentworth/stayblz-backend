@@ -1,5 +1,8 @@
 import { Router, type Response } from 'express';
+import { formFavKey } from '../lib/formFav';
+import { indexedMeetings, indexStatus, type Meeting, type Race } from '../lib/formFavIndex';
 import { BREEDS, dateRange } from '../lib/racingInput';
+import { instantUtc, postTimeUtc, trackTimeZone } from '../lib/raceTime';
 import { supabase } from '../lib/supabase';
 import { asyncRoute } from '../middleware/asyncRoute';
 import { authLimit } from '../middleware/authLimits';
@@ -203,14 +206,19 @@ const cardOrder = (a: Json, b: Json) =>
   (a.post ?? 99) - (b.post ?? 99) ||
   String(a.program).localeCompare(String(b.program), 'en', { numeric: true });
 
-/** One race of a published card: the entries always; results only once the race is official. */
-function publicRace(race: Json) {
+/**
+ * One race of a published card: the entries always; results only once the race is official. `date` is the meeting's
+ * local date and `zone` its track's IANA time zone (null when unknown), for `postTimeUtc` (lib/raceTime.ts).
+ */
+function publicRace(race: Json, date: unknown, zone: string | null) {
   const runners: Json[] = Array.isArray(race.runners) ? race.runners : [];
   const official = race.status === 'official';
   return {
     id: race.id,
     number: race.number,
     postTime: race.postTime,
+    // The same post time as an exact moment (ISO 8601 UTC), or null when the track's time zone or the time is unknown.
+    postTimeUtc: zone ? postTimeUtc(date, race.postTime, zone) : null,
     name: race.name,
     type: race.type,
     grade: race.grade,
@@ -265,14 +273,89 @@ function publicRace(race: Json) {
 }
 
 /** A published race day (racing_day_json) as a meeting. */
-const publicMeeting = (day: Json) => ({
-  id: day.id,
-  date: day.date,
-  track: day.track,
-  source: day.source ?? '',
-  notes: day.notes ?? '',
-  races: (Array.isArray(day.races) ? day.races : []).map(publicRace),
-});
+const publicMeeting = (day: Json) => {
+  const zone = trackTimeZone(day.track?.country);
+  return {
+    id: day.id,
+    date: day.date,
+    track: day.track,
+    source: day.source ?? '',
+    notes: day.notes ?? '',
+    races: (Array.isArray(day.races) ? day.races : []).map((race: Json) => publicRace(race, day.date, zone)),
+  };
+};
+
+// ----- FormFav US/Canada racing beside the meetings (docs/public-racing.md → "FormFav") -----
+// Off unless FORMFAV_PUBLIC_MEETINGS=on: FormFav's Free/Pro/Premium plans are personal, non-commercial.
+const formFavPublic = () => process.env.FORMFAV_PUBLIC_MEETINGS?.trim().toLowerCase() === 'on';
+type FormFavStatus = 'ok' | 'building' | 'unavailable' | 'disabled';
+const byNumber = (a: { number: number | null }, b: { number: number | null }) => (a.number ?? 999) - (b.number ?? 999);
+const trackOrder = new Intl.Collator('en', { sensitivity: 'base', numeric: true });
+
+/** One indexed FormFav race: entries in program order; results (finishers by position) only once it's final. */
+function formFavRace(r: Race) {
+  const final = r.status === 'final' && !r.abandoned;
+  return {
+    number: r.number,
+    name: r.name,
+    raceClass: r.raceClass ?? null,
+    distance: r.distance ?? null,
+    startTime: r.startTime,
+    postTimeUtc: instantUtc(r.startTime),
+    status: r.status,
+    abandoned: r.abandoned,
+    runnerCount: r.runners.filter((x) => !x.scratched).length,
+    entries: [...r.runners]
+      .sort((a, b) => byNumber(a, b) || a.name.localeCompare(b.name))
+      .map((x) => ({ number: x.number, horse: x.name, jockey: x.jockey, trainer: x.trainer, scratched: x.scratched })),
+    results: final
+      ? r.runners
+          .filter((x) => !x.scratched && x.position !== null)
+          .sort((a, b) => a.position! - b.position!)
+          .map((x) => ({ position: x.position, number: x.number, horse: x.name, jockey: x.jockey, trainer: x.trainer }))
+      : null,
+  };
+}
+
+/**
+ * The `formfav` block for one date, from the background A–Z index only (lib/formFavIndex.ts): no FormFav call and no
+ * refresh per request. Never throws: anything going wrong reads as "unavailable", and the meetings are unaffected.
+ */
+function formFavBlock(date: string) {
+  const answer = (status: FormFavStatus, extra: { updatedAt?: string | null; coverage?: { from: string; to: string } | null } = {}, meetings: unknown[] = []) => ({
+    status,
+    updatedAt: extra.updatedAt ?? null,
+    dateBasis: 'America/New_York',
+    coverage: extra.coverage ?? null,
+    meetings,
+  });
+  if (!formFavPublic()) return answer('disabled');
+  try {
+    // No key, or the index switched off: it will never fill, so it isn't "building".
+    if (!formFavKey() || process.env.FORMFAV_INDEX?.trim().toLowerCase() === 'off') return answer('unavailable');
+    const status = indexStatus();
+    const extra = { updatedAt: status.updatedAt, coverage: status.coverage };
+    if (status.building) return answer('building', extra);
+    const held = indexedMeetings(date);
+    // Nothing held for a day inside the window after a refresh with failures: FormFav didn't answer, not "no racing".
+    const inWindow = date >= status.coverage.from && date <= status.coverage.to;
+    if (!held && inWindow && (status.lastRun?.failed ?? 0) > 0) return answer('unavailable', extra);
+    const meetings = (held ?? [])
+      .sort((a, b) => trackOrder.compare(a.track ?? a.slug, b.track ?? b.slug) || a.code.localeCompare(b.code))
+      .map((m: Meeting & { code: string }) => ({
+        source: 'formfav',
+        track: m.track,
+        slug: m.slug,
+        country: m.country,
+        code: m.code,
+        date,
+        races: [...m.races].sort(byNumber).map(formFavRace),
+      }));
+    return answer('ok', extra, meetings);
+  } catch {
+    return answer('unavailable');
+  }
+}
 
 async function rpcData(name: string, args: Record<string, unknown>) {
   const { data, error } = await supabase.rpc(name, args);
@@ -284,7 +367,8 @@ const meetingsLimit = authLimit('racing-meetings', 300, 60_000);
 /**
  * GET /racing/meetings?date=YYYY-MM-DD — every published meeting on that date (default: today, UTC), each with its
  * races, entries and (for official races) results. Same visibility as the racing pages: racing_days_on only lists
- * published days, and racing_day(id, false) refuses anything else.
+ * published days, and racing_day(id, false) refuses anything else. `formfav` beside them: that New York day's
+ * FormFav US/Canada racing from the index (status "disabled" unless FORMFAV_PUBLIC_MEETINGS=on).
  */
 router.get(
   '/racing/meetings',
@@ -305,7 +389,7 @@ router.get(
     } catch {
       return unavailable(res);
     }
-    res.json({ date, meetings, fetchedAt: new Date().toISOString() });
+    res.json({ date, meetings, fetchedAt: new Date().toISOString(), formfav: formFavBlock(String(date)) });
   }),
 );
 for (const [path, fn, what] of [

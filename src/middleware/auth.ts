@@ -71,60 +71,63 @@ class Refused extends Error {
   }
 }
 
+/** The outcome of one sign-in check: who it is, or the answer to send instead. */
+export type SessionCheck =
+  | { ok: true; user: User; providerUser?: ProviderUser; account?: AccountRow }
+  | { ok: false; status: 401 | 403 | 503; body: { error: string; code?: string } };
+
 /**
  * Verifies the provider session and loads the account row, so a suspension or role change applies
  * straight away, not when the token expires. The answer is remembered for a few seconds
  * (lib/sessionCache.ts: both checks are a long trip to the database) and dropped the moment Stayblz
  * changes the account or the session.
  */
+export async function checkSession(req: Request, allowMfaPending: boolean): Promise<SessionCheck> {
+  const token = accessToken(req);
+  const demo = getSessionUser(token);
+  if (demo) return { ok: true, user: demo };
+  if (!token || !/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(token))
+    return { ok: false, status: 401, body: { error: 'Sign in to continue.' } };
+  try {
+    const checked = await checkedSession(token, async () => {
+      const { data, error } = await identity.user(token);
+      if (providerUnavailable(error)) throw new Refused('unavailable');
+      if (error || !data.user || !data.user.email_confirmed_at) throw new Refused('signed_out');
+      return { user: data.user, account: await accountStore.load(data.user.id) };
+    });
+    const { account } = checked;
+    if (account.status !== 'active')
+      return { ok: false, status: 403, body: { code: 'account_suspended', error: suspendedMessage } };
+    const user = profile(checked.user, account, tokenAal(token));
+    if (user.mfaPending && !allowMfaPending)
+      return { ok: false, status: 403, body: { code: 'mfa_required', error: 'Enter your 2-step login code to continue.' } };
+    return { ok: true, user, providerUser: checked.user, account };
+  } catch (reason) {
+    if (reason instanceof Refused && reason.kind === 'signed_out')
+      return { ok: false, status: 401, body: { error: 'Sign in with a verified account to continue.' } };
+    return { ok: false, status: 503, body: { error: 'Account verification is unavailable. Try again shortly.' } };
+  }
+}
+
 function authenticate(allowMfaPending: boolean) {
   return async (req: Request, res: Response, next: NextFunction): Promise<void> => {
-    const token = accessToken(req);
-    const demo = getSessionUser(token);
-    if (demo) {
-      (req as AuthenticatedRequest).user = demo;
-      next();
+    const checked = await checkSession(req, allowMfaPending);
+    if (!checked.ok) {
+      res.status(checked.status).json(checked.body);
       return;
     }
-    if (!token || !/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(token)) {
-      res.status(401).json({ error: 'Sign in to continue.' });
-      return;
+    const request = req as AuthenticatedRequest;
+    request.user = checked.user;
+    if (checked.providerUser) request.providerUser = checked.providerUser;
+    if (checked.account) request.account = checked.account;
+    // Anything this person changes about their own account or session (profile, password, 2-step login,
+    // "View as", closing the account) is read fresh on their next request.
+    if (checked.account && req.method !== 'GET' && req.method !== 'HEAD' && req.originalUrl.startsWith('/api/auth/')) {
+      const id = checked.user.id;
+      forgetAccount(id);
+      res.on('finish', () => forgetAccount(id));
     }
-    try {
-      const checked = await checkedSession(token, async () => {
-        const { data, error } = await identity.user(token);
-        if (providerUnavailable(error)) throw new Refused('unavailable');
-        if (error || !data.user || !data.user.email_confirmed_at) throw new Refused('signed_out');
-        return { user: data.user, account: await accountStore.load(data.user.id) };
-      });
-      const { account } = checked;
-      if (account.status !== 'active') {
-        res.status(403).json({ code: 'account_suspended', error: suspendedMessage });
-        return;
-      }
-      const user = profile(checked.user, account, tokenAal(token));
-      if (user.mfaPending && !allowMfaPending) {
-        res.status(403).json({ code: 'mfa_required', error: 'Enter your 2-step login code to continue.' });
-        return;
-      }
-      const request = req as AuthenticatedRequest;
-      request.user = user;
-      request.providerUser = checked.user;
-      request.account = account;
-      // Anything this person changes about their own account or session (profile, password, 2-step login,
-      // "View as", closing the account) is read fresh on their next request.
-      if (req.method !== 'GET' && req.method !== 'HEAD' && req.originalUrl.startsWith('/api/auth/')) {
-        forgetAccount(user.id);
-        res.on('finish', () => forgetAccount(user.id));
-      }
-      next();
-    } catch (reason) {
-      if (reason instanceof Refused && reason.kind === 'signed_out') {
-        res.status(401).json({ error: 'Sign in with a verified account to continue.' });
-        return;
-      }
-      res.status(503).json({ error: 'Account verification is unavailable. Try again shortly.' });
-    }
+    next();
   };
 }
 

@@ -252,8 +252,10 @@ const MIGRATIONS = [
   "202612040001_paddock_repeat.sql",
   "202612090001_chat_bigger_files.sql",
   "202612100001_team_tasks.sql",
-  // Goes on live after the two above, which were already live when this branch was merged with main.
+  // Not on live yet: it goes on after every migration above.
   "202612090001_billing_dispute_transfers.sql",
+  "202612110001_team_tasks_v2.sql",
+  "202612110002_horse_papers.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */

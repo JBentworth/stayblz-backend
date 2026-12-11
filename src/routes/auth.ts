@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { Router, type Request, type Response } from "express";
 import { asyncRoute } from "../middleware/asyncRoute";
 import { authLimit, failureGuard } from "../middleware/authLimits";
@@ -5,6 +6,7 @@ import { visitorAddress } from "../lib/clientAddress";
 import {
   MOCK_PASSWORD,
   MOCK_USERNAME,
+  checkSession,
   createSession,
   destroySession,
   getSessionUser,
@@ -449,44 +451,95 @@ router.post(
   }),
 );
 
+/**
+ * Renews the sign-in pass from the refresh cookie. Sends the error answer itself (503, 403 suspended) and returns
+ * null then; returns "signed_out" when there is nothing to renew, so each caller words that its own way.
+ */
+async function renewSession(req: Request, res: Response): Promise<User | "signed_out" | null> {
+  const refreshToken = cookie(req, "stayblz_refresh");
+  if (!refreshToken) return "signed_out";
+  try {
+    const { data, error } = await identity
+      .client()
+      .auth.refreshSession({ refresh_token: refreshToken });
+    if (providerUnavailable(error)) {
+      res.status(503).json({
+        error: "Session renewal is unavailable. Try again shortly.",
+      });
+      return null;
+    }
+    if (error || !data.session || !data.user?.email_confirmed_at) {
+      clearSession(res);
+      return "signed_out";
+    }
+    return await startSession(res, data.user, data.session, persistentSession(req));
+  } catch {
+    res
+      .status(503)
+      .json({ error: "Session renewal is unavailable. Try again shortly." });
+    return null;
+  }
+}
+
 router.post(
   "/refresh",
   authLimit("refresh", 60, 60_000),
   asyncRoute(async (req, res) => {
-    const refreshToken = cookie(req, "stayblz_refresh");
-    if (!refreshToken) {
-      res.status(401).json({ error: "Sign in to continue." });
-      return;
+    const hadPass = !!cookie(req, "stayblz_refresh");
+    const user = await renewSession(req, res);
+    if (user === "signed_out")
+      res.status(401).json({
+        error: hadPass ? "Your session expired. Please log in again." : "Sign in to continue.",
+      });
+    else if (user) res.json({ user });
+  }),
+);
+
+/** A fresh pass lasts this long (the access cookie is capped at an hour in lib/identity.ts). */
+const PASS_SECONDS = 3600;
+/** Seconds until a pass runs out, read from its own expiry (only to time the next renewal; it grants nothing). */
+function passSecondsLeft(token: string | undefined): number {
+  try {
+    const exp = Number(JSON.parse(Buffer.from(String(token).split(".")[1], "base64url").toString("utf8")).exp);
+    if (Number.isFinite(exp)) return Math.max(0, Math.min(PASS_SECONDS, Math.round(exp - Date.now() / 1000)));
+  } catch {
+    /* not a token we can read: assume a full pass */
+  }
+  return PASS_SECONDS;
+}
+
+/**
+ * "Who am I?" for the app's start-up (public/boot.js, auth.tsx). Unlike /me it never answers 401 for an
+ * ordinary visit: a pass that ran out is renewed here on the spot, and a signed-out visitor gets
+ * `{ user: null }` (a 401 shows up as a red error in the browser's console, which QA reported as a bug).
+ * Suspended accounts still get 403 and a server that can't check gets 503.
+ */
+/**
+ * Start-up checks arrive through Vercel, whose few addresses many visitors share (until STAYBLZ_PROXY_SECRET is set
+ * up), so the per-address cap is as wide as the whole API's; each sign-in (its cookie) gets its own small cap.
+ * Anyone can make up cookies, so they fall into 4096 fixed buckets (3 hex digits): made-up cookies can never fill
+ * the limiter's shared table, which would refuse everyone's log-in attempts.
+ */
+const sessionKey = (req: Request) => {
+  const token = cookie(req, "stayblz_refresh") ?? accessToken(req);
+  return token ? `t:${createHash("sha256").update(token).digest("hex").slice(0, 3)}` : null;
+};
+router.post(
+  "/session",
+  authLimit("session-address", 1200, 60_000),
+  authLimit("session", 60, 60_000, sessionKey),
+  asyncRoute(async (req, res) => {
+    res.setHeader("Cache-Control", "no-store");
+    if (accessToken(req)) {
+      const checked = await checkSession(req, true);
+      if (checked.ok) return void res.json({ user: checked.user, passSeconds: passSecondsLeft(accessToken(req)) });
+      if (checked.status !== 401) return void res.status(checked.status).json(checked.body);
     }
-    try {
-      const { data, error } = await identity
-        .client()
-        .auth.refreshSession({ refresh_token: refreshToken });
-      if (providerUnavailable(error)) {
-        res.status(503).json({
-          error: "Session renewal is unavailable. Try again shortly.",
-        });
-        return;
-      }
-      if (error || !data.session || !data.user?.email_confirmed_at) {
-        clearSession(res);
-        res
-          .status(401)
-          .json({ error: "Your session expired. Please log in again." });
-        return;
-      }
-      const user = await startSession(
-        res,
-        data.user,
-        data.session,
-        persistentSession(req),
-      );
-      if (user) res.json({ user });
-    } catch {
-      res
-        .status(503)
-        .json({ error: "Session renewal is unavailable. Try again shortly." });
-    }
+    const user = await renewSession(req, res);
+    if (user === "signed_out") {
+      if (accessToken(req)) clearSession(res);
+      res.json({ user: null });
+    } else if (user) res.json({ user, passSeconds: PASS_SECONDS });
   }),
 );
 

@@ -470,3 +470,38 @@ test('logging out signs out only this device unless every device is asked for', 
     identity.user = originalUser;
   }
 });
+
+test('start-up session check never answers 401: visitors get user null, an ended pass is renewed on the spot', async () => {
+  let fail = false;
+  const restore = mockClient({
+    refreshSession: async () =>
+      fail ? { data: {}, error: { message: 'expired' } } : { data: { user: member, session }, error: null },
+  });
+  const original = identity.user;
+  identity.user = async () => ({ data: { user: null }, error: { status: 401, name: 'AuthApiError' } });
+  const ask = (cookie) =>
+    fetch(origin + '/api/auth/session', { ...post({}), headers: { 'Content-Type': 'application/json', ...(cookie ? { Cookie: cookie } : {}) } });
+  try {
+    // A visitor with no cookies: 200 and no user.
+    let r = await ask();
+    assert.equal(r.status, 200);
+    assert.deepEqual(await r.json(), { user: null });
+    // The one-hour pass ran out but the refresh cookie is good: renewed here, new cookies, the account comes back.
+    r = await ask('stayblz_access=old.pass.token; stayblz_refresh=test-refresh-token');
+    assert.equal(r.status, 200);
+    assert.ok((await r.json()).user);
+    assert.equal(r.headers.getSetCookie().filter((c) => /^stayblz_(access|refresh)=/.test(c) && !c.includes('1970')).length, 2);
+    // The refresh cookie was refused too: still 200, user null, and the dead cookies are cleared.
+    fail = true;
+    r = await ask('stayblz_access=old.pass.token; stayblz_refresh=test-refresh-token');
+    assert.equal(r.status, 200);
+    assert.deepEqual(await r.json(), { user: null });
+    assert.ok(r.headers.getSetCookie().every((c) => c.includes('Expires=Thu, 01 Jan 1970')));
+    // Cross-site pages can't call it.
+    r = await fetch(origin + '/api/auth/session', { ...post({}), headers: { 'Content-Type': 'application/json', Origin: 'https://untrusted.example' } });
+    assert.equal(r.status, 403);
+  } finally {
+    identity.user = original;
+    restore();
+  }
+});

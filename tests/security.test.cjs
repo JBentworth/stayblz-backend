@@ -54,6 +54,7 @@ const PUBLIC_ROUTES = [
   'POST /api/auth/confirm', // email link check (one-time token from the email)
   'POST /api/auth/not-me', // "this wasn't me" link from the sign-up email (one-time token)
   'POST /api/auth/logout',
+  'POST /api/auth/session', // start-up "who am I": {user: null} for visitors, renews an expired pass; nothing private
   // Stallions directory: shareable public pages (published stallions only; optionalAuth adds "mine").
   'GET /api/public/stallions/',
   'GET /api/public/stallions/compare',

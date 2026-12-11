@@ -131,6 +131,9 @@ export function profile(
         new Date(Date.parse(account.created_at || "2026-11-01T00:00:00Z") - 7 * 864e5).toISOString(),
       updatesPopup: account.updates_popup !== false,
     },
+    // Admins acting as a customer ("View as") are off the board, like the rest of the admin tools.
+    teamTasks:
+      role === "admin" || role === "superadmin" || (account.team_tasks === true && (platformRole !== "admin" && platformRole !== "superadmin")),
   };
 }
 
