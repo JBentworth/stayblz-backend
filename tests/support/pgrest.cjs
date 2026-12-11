@@ -256,6 +256,7 @@ const MIGRATIONS = [
   "202612110002_horse_papers.sql",
   "202612110003_unclaimed_stallions.sql",
   "202612110004_stallion_photos.sql",
+  "202612110005_stallion_roster_details.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */

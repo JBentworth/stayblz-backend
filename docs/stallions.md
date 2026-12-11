@@ -226,7 +226,7 @@ Columns (CSV header or JSON field). Spaces and capitals don't matter. `farm_phon
 | `fee` | no | Whole dollars. Blank means a private fee. `fee_currency` defaults to USD. `fee_terms`: `live_foal` (default), `return_privilege`, `no_guarantee`, `other`. |
 | `season_year` | no | Defaults to the current year. |
 | `methods` | no | `live_cover` (default), `cooled`, `frozen`, separated by `\|`, `;`, or `,`. Thoroughbreds are live cover only. |
-| `sire`, `dam`, `dam_sire` | no | Also `ss`, `sd`, `dd`, `dds` for the next generation. Sire and dam are required to publish; without them the row is saved as a draft. |
+| `sire`, `dam`, `dam_sire` | no | Three generations: `sire_sire`, `sire_dam`, `dam_dam`, `sire_sire_sire`, `sire_sire_dam`, `sire_dam_sire`, `sire_dam_dam`, `dam_sire_sire` (the dam's sire's sire), `dam_sire_dam`, `dam_dam_sire`, `dam_dam_dam`. The short paths (`ss`, `dss`, `dds`, …) still work. Fourth generation uses the same pattern (`sire_sire_sire_sire`, …) or `pedigree_json` (30 names). `pedigree_json` wins when a column disagrees. Sire and dam are required to publish. |
 | `color`, `country`, `height_in`, `description`, `first_season`, `availability`, `highlights` | no | Highlights separated by `\|`. Availability: `open`, `limited`, `full`, `private`, `closed`. |
 | `source`, `source_url` | no | Overrides the file-level source for this row. |
 | `photo_url` | no | https URL. A file extension is not required (farm CDNs often omit one). Not downloaded; Stayblz links to it. A blank cell leaves the photo already stored. |
@@ -236,6 +236,10 @@ Columns (CSV header or JSON field). Spaces and capitals don't matter. `farm_phon
 | `photo_source` | with `photo_url` | `wikimedia` or `farm`. |
 | `publish` | no | `yes` or `no`. Default is yes when sire and dam are present. |
 | `inquiries_open` | no | `yes` (default) or `no`. |
+| `best_speed_figure`, `race_record_source_url`, `pedigree_source_url`, `record_as_of` | no | Speed figure is text (`Beyer 103 (farm page)`). Source links are https. `record_as_of` is `YYYY-MM-DD`. A blank cell leaves the stored value. |
+| `progeny_stakes_winners`, `progeny_graded_stakes_winners`, `progeny_g1_winners`, `progeny_earnings_usd`, `progeny_note`, `genetics_note` | no | Counts and whole-dollar progeny earnings. Notes up to 300 characters. |
+| `video_urls`, `brochure_url` | no | Up to 8 https video links, separated by `\|`. Brochure is one https link. Uploaded videos stay in `stallion_files`. |
+| `farm_facebook`, `farm_instagram`, `farm_x`, `farm_youtube` | no | https links stored on the farm, shared by its horses. An `http://` link is saved as `https://`. A blank cell does not clear one. |
 
 ### Cover photo
 
@@ -260,7 +264,8 @@ photo (that file stays the cover: `cover` and, on the directory, `photoUrl`). `c
 are `null` when that part was left blank. `source` is `"wikimedia"` or `"farm"`.
 
 A re-import updates the photo only while the listing is unclaimed. A blank `photo_url` does not remove one. A photo
-file the owner uploaded is never replaced. Admins can set the same fields on an unclaimed listing with
+file the owner uploaded is never replaced. A picture already copied onto the public `stallion-photos` bucket is not
+replaced by a later farm or Wikimedia link. Admins can set the same fields on an unclaimed listing with
 `PATCH /api/stallions/:id` (`photoUrl`, `photoCredit`, `photoLicenseUrl`, `photoPageUrl`, `photoSource`). Sending
 `photoUrl: ""` clears it. The same fields are accepted on `POST /api/stallions/unclaimed`.
 
