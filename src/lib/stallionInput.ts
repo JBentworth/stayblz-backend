@@ -110,16 +110,7 @@ function httpsLink(value: unknown, label: string) {
   return parsed.toString();
 }
 
-/** An https link whose path ends in a picture type. Wikimedia thumb URLs qualify. */
-function httpsImage(value: unknown) {
-  const href = httpsLink(value, "the photo link");
-  if (!href) return "";
-  const path = new URL(href).pathname;
-  // A wiki "File:" page ends in .jpg but is HTML. The image itself lives on upload.wikimedia.org.
-  if (/\/wiki\//i.test(path) || !/\.(jpe?g|png|webp|gif)$/i.test(path))
-    throw bad("The photo link needs to be an https image (JPG, PNG, WebP or GIF).");
-  return href;
-}
+/** https only. Farm CDNs often have no file extension, so the path is not checked. */
 
 function photoSource(value: unknown, required: boolean): PhotoSource | "" {
   const clean = line(value, 20, "the photo source").toLowerCase().replace(/[\s-]+/g, "_");
@@ -153,7 +144,7 @@ export function externalPhotoInput(body: any, mode: "import" | "patch" = "import
     return null;
   }
   return {
-    photo_url: httpsImage(urlText),
+    photo_url: httpsLink(urlText, "the photo link"),
     photo_credit: line(creditValue, 200, "the photo credit"),
     photo_license_url: httpsLink(licenseValue, "the photo licence link"),
     photo_page_url: httpsLink(pageValue, "the photo page link"),

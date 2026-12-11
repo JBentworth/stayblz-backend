@@ -229,7 +229,7 @@ Columns (CSV header or JSON field). Spaces and capitals don't matter. `farm_phon
 | `sire`, `dam`, `dam_sire` | no | Also `ss`, `sd`, `dd`, `dds` for the next generation. Sire and dam are required to publish; without them the row is saved as a draft. |
 | `color`, `country`, `height_in`, `description`, `first_season`, `availability`, `highlights` | no | Highlights separated by `\|`. Availability: `open`, `limited`, `full`, `private`, `closed`. |
 | `source`, `source_url` | no | Overrides the file-level source for this row. |
-| `photo_url` | no | https link to a JPG, PNG, WebP or GIF. Not downloaded; Stayblz links to it. A blank cell leaves the photo already stored. |
+| `photo_url` | no | https URL. A file extension is not required (farm CDNs often omit one). Not downloaded; Stayblz links to it. A blank cell leaves the photo already stored. |
 | `photo_credit` | no | Who took the picture, up to 200 characters. |
 | `photo_license_url` | no | https link to the licence. |
 | `photo_page_url` | no | https link to the page the picture came from. |

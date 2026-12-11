@@ -73,15 +73,14 @@ test("an import photo is an https image and shows on the list, the page and comp
     `Easy Jet,Quarter Horse,1979,111111,Lazy E Ranch,"Guthrie, Oklahoma",US-OK,Jet Deck,Lena,${picture},Jane Photographer,https://creativecommons.org/licenses/by-sa/4.0/,https://commons.wikimedia.org/wiki/File:Easy_Jet.jpg,wikimedia`,
     "No Picture,quarter_horse,1984,222222,Lazy E Ranch,\"Guthrie, Oklahoma\",US-OK,Some Sire,Some Dam,,,,,",
     "Bad Link,quarter_horse,1985,333333,Lazy E Ranch,\"Guthrie, Oklahoma\",US-OK,Some Sire,Some Dam,http://lazye.example/a.jpg,,,,farm",
-    "Not An Image,quarter_horse,1986,444444,Lazy E Ranch,\"Guthrie, Oklahoma\",US-OK,Some Sire,Some Dam,https://commons.wikimedia.org/wiki/File:Easy_Jet.jpg,,,,wikimedia",
+    "Competitive Edge,quarter_horse,1986,444444,Lazy E Ranch,\"Guthrie, Oklahoma\",US-OK,Some Sire,Some Dam,https://images.squarespace-cdn.com/content/v1/abc/Competitive+Edge,,,,farm",
     "Bad Source,quarter_horse,1987,555555,Lazy E Ranch,\"Guthrie, Oklahoma\",US-OK,Some Sire,Some Dam," + picture + ",,,,web",
   ].join("\n");
   const imported = await call(admin, "/api/stallions/import", { body: { attestPublic: true, csv, source: "Lazy E roster" } });
   assert.equal(imported.status, 200, JSON.stringify(imported.data));
-  assert.equal(imported.data.created, 2, JSON.stringify(imported.data.results));
-  assert.equal(imported.data.errors, 3);
+  assert.equal(imported.data.created, 3, JSON.stringify(imported.data.results));
+  assert.equal(imported.data.errors, 2);
   assert.ok(imported.data.results.some((item) => /https:\/\//.test(item.message)));
-  assert.ok(imported.data.results.some((item) => /JPG, PNG/.test(item.message)));
   assert.ok(imported.data.results.some((item) => /wikimedia or farm/.test(item.message)));
 
   const listed = await call(null, "/api/public/stallions?q=Easy%20Jet");
@@ -94,6 +93,9 @@ test("an import photo is an https image and shows on the list, the page and comp
     source: "wikimedia",
   });
   assert.equal(card.photoUrl, picture);
+  const cdn = (await call(null, "/api/public/stallions?q=Competitive%20Edge")).data.stallions[0];
+  assert.equal(cdn.photo.source, "farm");
+  assert.match(cdn.photo.url, /^https:\/\/images\.squarespace-cdn\.com\/.*Competitive(\+|%20|%2B)Edge$/);
   const plain = listed.data.stallions.find((s) => s.name === "No Picture") ?? (await call(null, "/api/public/stallions?q=No%20Picture")).data.stallions[0];
   assert.equal(plain.photo, null);
   assert.equal(plain.photoUrl, null);
