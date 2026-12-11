@@ -10,6 +10,7 @@ import {
   METHODS,
   REGIONS,
   StallionInputError,
+  externalPhotoInput,
   farmContactInput,
   sourceInput,
   stallionInput,
@@ -81,6 +82,8 @@ const HEADER: Record<string, string> = {
   highlights: "highlights",
   starts: "starts", wins: "wins", places: "places", seconds: "places", shows: "shows", thirds: "shows", earnings: "earnings",
   source: "source", source_url: "sourceUrl", source_link: "sourceUrl", attribution: "source",
+  photo_url: "photoUrl", photo_credit: "photoCredit", photo_license_url: "photoLicenseUrl",
+  photo_page_url: "photoPageUrl", photo_source: "photoSource",
   publish: "publish", inquiries_open: "inquiriesOpen",
 };
 
@@ -257,6 +260,11 @@ export interface ImportReady {
   inquiries_open: boolean;
   source: string;
   source_url: string;
+  photo_url: string;
+  photo_credit: string;
+  photo_license_url: string;
+  photo_page_url: string;
+  photo_source: string;
   publish: boolean;
   message: string;
 }
@@ -336,6 +344,13 @@ export function normalizeImportRecord(input: unknown, row: number, defaults: { s
   const fields = stallionInput(body, { attest: "none" });
   const contact = farmContactInput({ farmPhone: text("farmPhone"), farmEmail: text("farmEmail"), farmWebsite: text("farmWebsite") });
   const source = sourceInput({ source: text("source") || defaults.source, sourceUrl: text("sourceUrl") || defaults.sourceUrl });
+  const photo = externalPhotoInput({
+    photoUrl: text("photoUrl"),
+    photoCredit: text("photoCredit"),
+    photoLicenseUrl: text("photoLicenseUrl"),
+    photoPageUrl: text("photoPageUrl"),
+    photoSource: text("photoSource"),
+  });
   return {
     row,
     name: fields.name,
@@ -373,6 +388,11 @@ export function normalizeImportRecord(input: unknown, row: number, defaults: { s
     inquiries_open: fields.inquiries_open,
     source: source.source,
     source_url: source.source_url,
+    photo_url: photo?.photo_url ?? "",
+    photo_credit: photo?.photo_credit ?? "",
+    photo_license_url: photo?.photo_license_url ?? "",
+    photo_page_url: photo?.photo_page_url ?? "",
+    photo_source: photo?.photo_source ?? "",
     publish,
     message,
   };
@@ -416,4 +436,25 @@ export function readImportFile(body: any): ImportFile {
     }
   });
   return { format, rows, errors };
+}
+
+const PHOTO_WRITE = new Set(["created", "created_assigned", "updated", "updated_assigned"]);
+
+/** Photos to store after a batch. Blank links are omitted so a re-import does not clear one. Claimed rows are omitted. */
+export function photosFromImport(rows: ImportReady[], results: { row: number; status: string; stallionId?: string }[]) {
+  const byRow = new Map(results.map((result) => [result.row, result]));
+  return rows.flatMap((row) => {
+    const found = byRow.get(row.row);
+    if (!row.photo_url || !found?.stallionId || !PHOTO_WRITE.has(found.status)) return [];
+    return [{
+      row: row.row,
+      stallionId: found.stallionId,
+      url: row.photo_url,
+      credit: row.photo_credit,
+      licenseUrl: row.photo_license_url,
+      pageUrl: row.photo_page_url,
+      source: row.photo_source,
+      allow: true,
+    }];
+  });
 }

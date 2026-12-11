@@ -58,9 +58,10 @@ export async function loadProfile(id: string, viewerId: string | null, isStaff: 
 /* ---------- Directory ---------- */
 
 /** The cover as a full address, so it works on other websites too (a video shows its still frame); null without one. */
-function photoUrl(cover: { id: string; kind: string; poster: boolean } | null) {
-  if (!cover || (cover.kind === "video" && !cover.poster)) return null;
-  return `${siteOrigin()}/api/public/stallions/media/${cover.id}${cover.kind === "video" ? "/poster" : ""}`;
+function photoUrl(cover: { id: string; kind: string; poster: boolean } | null, external?: { url?: string } | null) {
+  if (cover && !(cover.kind === "video" && !cover.poster))
+    return `${siteOrigin()}/api/public/stallions/media/${cover.id}${cover.kind === "video" ? "/poster" : ""}`;
+  return typeof external?.url === "string" && external.url ? external.url : null;
 }
 
 router.get(
@@ -76,7 +77,7 @@ router.get(
     const page = found.data ?? { stallions: [], total: 0, more: false };
     res.json({
       ...page,
-      stallions: page.stallions.map((s: any) => ({ ...s, photoUrl: photoUrl(s.cover) })),
+      stallions: page.stallions.map((s: any) => ({ ...s, photoUrl: photoUrl(s.cover, s.photo) })),
       facets: facets.data ?? undefined,
     });
   }),

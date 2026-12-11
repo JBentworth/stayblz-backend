@@ -229,8 +229,40 @@ Columns (CSV header or JSON field). Spaces and capitals don't matter. `farm_phon
 | `sire`, `dam`, `dam_sire` | no | Also `ss`, `sd`, `dd`, `dds` for the next generation. Sire and dam are required to publish; without them the row is saved as a draft. |
 | `color`, `country`, `height_in`, `description`, `first_season`, `availability`, `highlights` | no | Highlights separated by `\|`. Availability: `open`, `limited`, `full`, `private`, `closed`. |
 | `source`, `source_url` | no | Overrides the file-level source for this row. |
+| `photo_url` | no | https link to a JPG, PNG, WebP or GIF. Not downloaded; Stayblz links to it. A blank cell leaves the photo already stored. |
+| `photo_credit` | no | Who took the picture, up to 200 characters. |
+| `photo_license_url` | no | https link to the licence. |
+| `photo_page_url` | no | https link to the page the picture came from. |
+| `photo_source` | with `photo_url` | `wikimedia` or `farm`. |
 | `publish` | no | `yes` or `no`. Default is yes when sire and dam are present. |
 | `inquiries_open` | no | `yes` (default) or `no`. |
+
+### Cover photo
+
+Migration `migrations/202612110004_stallion_photos.sql` (apply after the unclaimed-listings migration; not applied
+to production with this change). The picture is not copied onto Stayblz storage.
+
+List (`GET /api/public/stallions`), detail (`GET /api/public/stallions/:id`) and compare
+(`GET /api/public/stallions/compare`) each stallion includes:
+
+```json
+"photo": {
+  "url": "https://upload.wikimedia.org/wikipedia/commons/a/ab/Horse.jpg",
+  "credit": "Jane Photographer",
+  "licenseUrl": "https://creativecommons.org/licenses/by-sa/4.0/",
+  "pageUrl": "https://commons.wikimedia.org/wiki/File:Horse.jpg",
+  "source": "wikimedia"
+}
+```
+
+`photo` is `null` when the listing has no external image, and also when the stallion's owner has uploaded their own
+photo (that file stays the cover: `cover` and, on the directory, `photoUrl`). `credit`, `licenseUrl` and `pageUrl`
+are `null` when that part was left blank. `source` is `"wikimedia"` or `"farm"`.
+
+A re-import updates the photo only while the listing is unclaimed. A blank `photo_url` does not remove one. A photo
+file the owner uploaded is never replaced. Admins can set the same fields on an unclaimed listing with
+`PATCH /api/stallions/:id` (`photoUrl`, `photoCredit`, `photoLicenseUrl`, `photoPageUrl`, `photoSource`). Sending
+`photoUrl: ""` clears it. The same fields are accepted on `POST /api/stallions/unclaimed`.
 
 ## Not done yet
 
