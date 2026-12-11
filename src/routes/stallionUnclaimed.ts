@@ -15,13 +15,14 @@ import {
   claimInput,
   farmContactInput,
   publishProblem,
+  externalPhotoInput,
   sourceInput,
   stallionInput,
   stallionKey,
 } from "../lib/stallionInput";
 import { linkPlatformFarm } from "../lib/stallionFarms";
 import { listingAccess, needsPlan } from "../lib/stallionAccess";
-import { IMPORT_BATCH, readImportFile } from "../lib/stallionImport";
+import { IMPORT_BATCH, photosFromImport, readImportFile } from "../lib/stallionImport";
 import { claimAndAttach, fileIds } from "./stallionFiles";
 import { loadProfile, stallionsDown } from "./stallionsPublic";
 
@@ -142,8 +143,10 @@ export function mountUnclaimedRoutes(router: Router) {
     requireRole("admin"),
     asyncRoute(async (req, res) => {
       let input;
+      let photo;
       try {
         input = stallionInput(req.body, { attest: "public" });
+        photo = externalPhotoInput(req.body);
       } catch (e) {
         return badInput(res, e);
       }
@@ -193,6 +196,7 @@ export function mountUnclaimedRoutes(router: Router) {
           source: source.source,
           source_url: source.source_url,
           source_updated_at: now,
+          ...(photo ?? {}),
           status: publish ? "published" : "draft",
           published_at: publish ? now : null,
         })
@@ -240,7 +244,9 @@ export function mountUnclaimedRoutes(router: Router) {
       } catch (e) {
         return badInput(res, e);
       }
-      const results = [...file.errors.map((e) => ({ row: e.row, status: "error", message: e.message }))];
+      const results: { row: number; status: string; message?: string; stallionId?: string }[] = [
+        ...file.errors.map((e) => ({ row: e.row, status: "error", message: e.message })),
+      ];
       let batches = 0;
       for (let i = 0; i < file.rows.length; i += IMPORT_BATCH) {
         const batch = file.rows.slice(i, i + IMPORT_BATCH);
@@ -254,7 +260,18 @@ export function mountUnclaimedRoutes(router: Router) {
             imported: summary(results),
           });
         }
-        results.push(...((data?.results as any[]) ?? []));
+        const batchResults = (data?.results as { row: number; status: string; stallionId?: string; message?: string }[]) ?? [];
+        const photos = photosFromImport(batch, batchResults);
+        if (photos.length) {
+          const applied = await supabase.rpc("stallion_apply_import_photos", { p_rows: photos });
+          if (applied.error) return stallionsDown(res, applied.error);
+          const kept = new Map<number, string>(((applied.data ?? []) as { row: number; result: string }[]).map((item) => [item.row, item.result]));
+          for (const result of batchResults) {
+            if (kept.get(result.row) === "owner_photo")
+              result.message = result.message ? `${result.message} His uploaded photo was left as it is.` : "His uploaded photo was left as it is.";
+          }
+        }
+        results.push(...batchResults);
       }
       results.sort((a, b) => a.row - b.row);
       const totals = summary(results);

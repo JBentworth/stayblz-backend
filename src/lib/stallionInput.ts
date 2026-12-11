@@ -82,6 +82,76 @@ export function sourceInput(body: any) {
   };
 }
 
+export const PHOTO_SOURCES = ["wikimedia", "farm"] as const;
+export type PhotoSource = (typeof PHOTO_SOURCES)[number];
+
+export interface ExternalPhoto {
+  photo_url: string;
+  photo_credit: string;
+  photo_license_url: string;
+  photo_page_url: string;
+  photo_source: PhotoSource | "";
+}
+
+const PHOTO_KEYS = ["photoUrl", "photo_url", "photoCredit", "photo_credit", "photoLicenseUrl", "photo_license_url", "photoPageUrl", "photo_page_url", "photoSource", "photo_source"];
+
+function httpsLink(value: unknown, label: string) {
+  const clean = line(value, 1000, label);
+  if (!clean) return "";
+  let parsed: URL;
+  try {
+    parsed = new URL(clean);
+  } catch {
+    throw bad(`Check ${label}.`);
+  }
+  if (parsed.protocol !== "https:") throw bad(`${label[0].toUpperCase()}${label.slice(1)} needs to start with https://.`);
+  if (parsed.username || parsed.password) throw bad(`Check ${label}.`);
+  if (!parsed.hostname.includes(".")) throw bad(`Check ${label}.`);
+  return parsed.toString();
+}
+
+/** https only. Farm CDNs often have no file extension, so the path is not checked. */
+
+function photoSource(value: unknown, required: boolean): PhotoSource | "" {
+  const clean = line(value, 20, "the photo source").toLowerCase().replace(/[\s-]+/g, "_");
+  if (!clean) {
+    if (required) throw bad("Say whether the photo is from Wikimedia or the farm (photo_source: wikimedia or farm).");
+    return "";
+  }
+  if (clean === "wikimedia" || clean === "farm") return clean;
+  throw bad("The photo source must be wikimedia or farm.");
+}
+
+/**
+ * Optional licensed cover. Empty means "no photo in this input".
+ * `patch`: the admin sent photo fields. An empty photo link clears the stored photo.
+ * `import`: a blank photo link means leave the stored photo alone (the caller skips the write).
+ */
+export function externalPhotoInput(body: any, mode: "import" | "patch" = "import"): ExternalPhoto | null {
+  const source = body && typeof body === "object" ? body : {};
+  if (mode === "patch" && !PHOTO_KEYS.some((key) => Object.hasOwn(source, key))) return null;
+  const urlValue = source.photoUrl ?? source.photo_url ?? "";
+  const creditValue = source.photoCredit ?? source.photo_credit ?? "";
+  const licenseValue = source.photoLicenseUrl ?? source.photo_license_url ?? "";
+  const pageValue = source.photoPageUrl ?? source.photo_page_url ?? "";
+  const sourceValue = source.photoSource ?? source.photo_source ?? "";
+  const urlText = line(urlValue, 1000, "the photo link");
+  const anyOther = [creditValue, licenseValue, pageValue, sourceValue].some((value) => line(value, 1000, "the photo") !== "");
+  if (!urlText) {
+    if (mode === "patch" && (Object.hasOwn(source, "photoUrl") || Object.hasOwn(source, "photo_url")))
+      return { photo_url: "", photo_credit: "", photo_license_url: "", photo_page_url: "", photo_source: "" };
+    if (anyOther) throw bad("Add the photo link, or leave the photo columns blank.");
+    return null;
+  }
+  return {
+    photo_url: httpsLink(urlText, "the photo link"),
+    photo_credit: line(creditValue, 200, "the photo credit"),
+    photo_license_url: httpsLink(licenseValue, "the photo licence link"),
+    photo_page_url: httpsLink(pageValue, "the photo page link"),
+    photo_source: photoSource(sourceValue, true),
+  };
+}
+
 /**
  * A farm (or one stallion) claim. The person attests they represent the farm, and leaves something
  * an admin can check: a phone, an email, or a short note.

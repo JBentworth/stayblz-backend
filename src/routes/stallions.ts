@@ -10,6 +10,7 @@ import { notify } from "../lib/notify";
 import {
   REQUEST_STATUS,
   StallionInputError,
+  externalPhotoInput,
   farmContactInput,
   mareInput,
   publishProblem,
@@ -167,11 +168,13 @@ router.patch(
     }
     let farmId: string | null = own.farm_id;
     let source: { source: string; source_url: string } | null = null;
+    let photo: ReturnType<typeof externalPhotoInput> = null;
     try {
       const contact = farmContactInput(req.body);
       const link = { name: input.farm, location: input.location, region: input.region, ...contact };
       farmId = adminEdit ? await linkPlatformFarm(me(req).id, link, true) : await linkMemberFarm(me(req).id, link);
       if (adminEdit || req.body?.source !== undefined || req.body?.sourceUrl !== undefined) source = sourceInput(req.body);
+      if (adminEdit) photo = externalPhotoInput(req.body, "patch");
     } catch (e) {
       if (e instanceof StallionInputError) return badInput(res, e);
       return stallionsDown(res, e as any);
@@ -187,6 +190,7 @@ router.patch(
       patch.source_url = source.source_url;
       patch.source_updated_at = now;
     }
+    if (photo) Object.assign(patch, photo);
     let update = supabase.from("stallions").update(patch).eq("id", own.id);
     if (ownerEdit) update = update.eq("owner_id", me(req).id);
     if (adminEdit) update = update.eq("claimed", false);
