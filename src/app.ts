@@ -28,6 +28,7 @@ import paddockLiveRoutes from "./routes/paddockLive";
 import communityRoutes from "./routes/community";
 import storageRoutes from "./routes/storage";
 import avatarRoutes from "./routes/avatars";
+import horsePaperRoutes from "./routes/horsePapers";
 import gifRoutes from "./routes/gifs";
 import notificationRoutes from "./routes/notifications";
 import stayblzDataRoutes from "./routes/stayblzData";
@@ -252,6 +253,8 @@ app.use("/api/stayblz-data/formfav", formFavRoutes);
 app.use("/api/stayblz-data", stayblzDataRoutes);
 // Stayblz Community: horse profiles, members, follows and the feed (photos are uploaded as raw image bodies).
 app.use("/api/community", communityRoutes);
+// Horse papers (microchip / ID, Coggins, health certificate, registration): the horse's owners only.
+app.use("/api/horse-papers", horsePaperRoutes);
 // Profile pictures (signed-in members; stored by lib/communityStorage: R2 when set up, else Supabase).
 app.use("/api/avatars", avatarRoutes);
 // GIF search for Stayblz Chat (GIPHY, only when GIPHY_API_KEY is set).

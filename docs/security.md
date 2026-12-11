@@ -35,6 +35,9 @@ those are in the [owner checklist](#owner-checklist-things-only-account-owners-c
   first screen start the sign-in check early (`public/boot.js`); it grants nothing, the cookie still decides.
 - ✔ Fonts are served from Stayblz itself (`public/fonts/`, OFL): the CSP no longer allows Google's font hosts
   (`style-src 'self' 'unsafe-inline'; font-src 'self'`), and no visitor address goes to Google.
+- ✔ Horse papers (`/api/horse-papers`: microchip, Coggins, health certificate, registration): only the horse's owners (lead + accepted
+  co-owners) read or change them, strangers get 404 even on a public horse; files JPEG/PNG/WebP/PDF ≤10 MB checked by their bytes, served
+  `private, no-store`, PDFs as downloads. `tests/horse_papers.test.cjs`.
 - ✔ Request bodies are capped at 32 KB except the listed upload routes and call setup signals
   (`/api/paddock/live/send`, 256 KB: a batch of WebRTC descriptions, at most 60 signals per request and a per-person
   rate limit; call chat, reactions and every other call route keep the 32 KB cap). `tests/paddock.test.cjs`.

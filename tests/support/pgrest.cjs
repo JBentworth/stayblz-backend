@@ -253,6 +253,7 @@ const MIGRATIONS = [
   "202612090001_chat_bigger_files.sql",
   "202612100001_team_tasks.sql",
   "202612110001_team_tasks_v2.sql",
+  "202612110002_horse_papers.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */

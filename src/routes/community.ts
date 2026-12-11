@@ -787,12 +787,17 @@ router.post(
     const owner = me(req).id;
     const horse = await leadOnly(req, res, "remove this horse");
     if (!horse) return;
-    const { data: images, error: imagesError } = await supabase.from("owner_horse_images").select("path,poster_path").eq("horse_id", horse.id);
-    if (imagesError) return unavailable(res, imagesError);
+    const [{ data: images, error: imagesError }, { data: papers, error: papersError }] = await Promise.all([
+      supabase.from("owner_horse_images").select("path,poster_path").eq("horse_id", horse.id),
+      supabase.from("owner_horse_papers").select("file_path").eq("horse_id", horse.id),
+    ]);
+    if (imagesError || papersError) return unavailable(res, imagesError ?? papersError);
     const owners = await ownerIds(horse).catch(() => [] as string[]);
     const { error } = await supabase.from("owner_horses").delete().eq("id", horse.id).eq("owner_id", owner);
     if (error) return unavailable(res, error);
-    await communityStorage.remove((images ?? []).flatMap((i) => [i.path, i.poster_path]).filter(Boolean)).catch(() => undefined);
+    await communityStorage
+      .remove([...(images ?? []).flatMap((i) => [i.path, i.poster_path]), ...(papers ?? []).map((p) => p.file_path)].filter(Boolean))
+      .catch(() => undefined);
     horseAlert(owners, owner, horse.id, {
       title: `${clipName(horse.name)} was removed`,
       body: "The lead owner removed this horse from Stayblz.",
@@ -1946,7 +1951,7 @@ router.get(
     const tables = [
       "community_profiles", "owner_horses", "owner_horse_images", "owner_horse_records",
       "community_follows", "community_posts", "community_post_images", "community_likes",
-      "community_comments", "owner_horse_stats", "owner_horse_members", "owner_horse_changes",
+      "community_comments", "owner_horse_stats", "owner_horse_members", "owner_horse_changes", "owner_horse_papers",
     ];
     const describe = (error: DbError) => (error ? `${error.code ?? "?"} ${error.message ?? ""}`.trim() : "ok");
     const checks: { name: string; ok: boolean; detail: string }[] = [];
