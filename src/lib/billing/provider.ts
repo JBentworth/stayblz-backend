@@ -1,4 +1,5 @@
 import { testProvider } from "./testProcessor";
+import { stripeProvider } from "./stripeProvider";
 
 /**
  * THE ONE PLACE STAYBLZ TALKS TO A PAYMENT PROCESSOR.
@@ -210,13 +211,14 @@ export interface PaymentProvider {
 }
 
 /**
- * Processors Stayblz can use. BILLING_PROVIDER picks one (default "test"). A real processor goes here, e.g.
- *   stripe: () => stripeProvider(),   // reads STRIPE_SECRET_KEY / STRIPE_WEBHOOK_SECRET / STRIPE_PUBLISHABLE_KEY
+ * Processors Stayblz can use. BILLING_PROVIDER picks one (default "test").
  * A factory may throw when its settings are missing: Stayblz then refuses card/bank payments (it never quietly
  * falls back to test money while billing is live; see `paymentProvider`).
  */
 const PROCESSORS: Record<string, () => PaymentProvider> = {
   test: () => testProvider,
+  // Reads STRIPE_SECRET_KEY, STRIPE_PUBLISHABLE_KEY, STRIPE_WEBHOOK_SECRET (+ STRIPE_CONNECT_WEBHOOK_SECRET).
+  stripe: () => stripeProvider(),
 };
 
 let override: PaymentProvider | null = null;
