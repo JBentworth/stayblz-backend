@@ -23,6 +23,14 @@ test("the registry document migration applies and reverses without touching earl
   assert.equal(up.rows[0].docs, "horse_documents");
   assert.ok(up.rows[0].horses);
   assert.ok(up.rows[0].papers);
+  const reports = await db.query("select to_regclass('public.breeding_reports') as reports, to_regclass('public.breeding_report_agents') as agents");
+  assert.equal(reports.rows[0].reports, "breeding_reports");
+  assert.equal(reports.rows[0].agents, "breeding_report_agents");
+
+  await db.exec(fs.readFileSync(path.join("migrations", "202612120007_stallion_breeding_reports.down.sql"), "utf8"));
+  const reportsDown = await db.query("select to_regclass('public.breeding_reports') as reports, to_regclass('public.registry_document_filings') as filings");
+  assert.equal(reportsDown.rows[0].reports, null);
+  assert.equal(reportsDown.rows[0].filings, "registry_document_filings");
 
   await db.exec(fs.readFileSync(path.join("migrations", "202612120006_registry_document_center.down.sql"), "utf8"));
   const down = await db.query(

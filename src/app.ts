@@ -55,6 +55,7 @@ import { frontendOrigins, isProduction, STORE_ORIGINS, storeMayRead } from "./li
 import { directCallRefused } from "./lib/clientAddress";
 import { relayState } from "./lib/paddock";
 import { measureRequests, serverSpeed } from "./lib/serverLoad";
+import { breedingAgentQueue } from "./routes/breedingReports";
 
 export const app = express();
 app.disable("x-powered-by");
@@ -288,6 +289,7 @@ app.use("/api/admin/billing", adminBillingRoutes);
 app.use("/api/admin/storage", storageRoutes);
 app.use("/api/team-tasks", teamTaskRoutes);
 app.use("/api/admin/care", careAdmin);
+app.use("/api/admin/breeding-report-agents", requireAuth, breedingAgentQueue);
 app.use("/api/admin", adminRoutes);
 
 app.use((_req: Request, res: Response) => {

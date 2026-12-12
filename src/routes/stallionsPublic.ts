@@ -12,6 +12,7 @@ import { cleanGenetics } from "../lib/stallionGenetics";
 import { visitorAddress } from "../lib/clientAddress";
 import { siteOrigin } from "../lib/site";
 import { mediaRoutes } from "./stallionFiles";
+import { mountPublicBreedingReport } from "./breedingReports";
 
 /**
  * Stayblz Stallions, public side (/api/public/stallions): the directory, a stallion's page, compare, the mating check
@@ -290,6 +291,8 @@ function firstViewInWindow(stallionId: string, who: string) {
   lastViews.set(key, now);
   return true;
 }
+
+mountPublicBreedingReport(router);
 
 router.get(
   "/:id",

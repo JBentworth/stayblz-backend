@@ -27,6 +27,7 @@ import { chatError } from "./chat";
 import { claimAndAttach, fileIds, removeStoredKeys, storedKeys, uploadRoutes } from "./stallionFiles";
 import { hasCardNumber, CARD_IN_TEXT } from "../lib/sensitiveText";
 import { loadProfile, stallionsDown } from "./stallionsPublic";
+import { mountBreedingReports } from "./breedingReports";
 
 /**
  * Stayblz Stallions, signed in (/api/stallions): list and manage your stallions, save stallions, send and track
@@ -600,5 +601,6 @@ router.post(
 
 /* ---------- Files ---------- */
 uploadRoutes(router);
+mountBreedingReports(router);
 
 export default router;
