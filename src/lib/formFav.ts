@@ -5,8 +5,10 @@
  *
  * The quota is per FormFav account (Premium: 100,000 requests per rolling 24 h, 250 per 10 s), shared by every
  * member, so answers are cached in memory and identical requests in flight share one call. Live prices are not used.
- * Tests never reach FormFav (see setFormFavFetch).
+ * Each successful body is copied into the private formfav_archive table (lib/formFavArchive.ts) without another
+ * FormFav call. Tests never reach FormFav (see setFormFavFetch).
  */
+import { noteFormFavResponse } from "./formFavArchive";
 const API = "https://api.formfav.com/v1";
 const TIMEOUT_MS = 8000;
 const MAX_CACHE = 500;
@@ -72,8 +74,17 @@ async function fetchUrl(url: string): Promise<any> {
   }
   if (!res.ok) throw new FormFavError(res.status === 404 ? 404 : res.status === 400 || res.status === 422 ? 400 : 503);
   try {
-    return await res.json();
-  } catch {
+    const body = await res.json();
+    // Copy the raw body aside. A failed copy must not turn a good FormFav answer into an error.
+    try {
+      noteFormFavResponse(url, res.status, body);
+    } catch (error) {
+      const detail = ((error as { message?: string })?.message ?? "no detail").replace(/fk_[A-Za-z0-9_-]+/g, "[redacted]");
+      console.error("[formfav-archive] save failed:", detail.slice(0, 180));
+    }
+    return body;
+  } catch (error) {
+    if (error instanceof FormFavError) throw error;
     throw new FormFavError(503);
   }
 }
