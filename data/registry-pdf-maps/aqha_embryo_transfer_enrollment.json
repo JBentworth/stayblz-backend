@@ -1,0 +1,40 @@
+{
+  "text": [
+    {
+      "acroform": "MARE'S NAME",
+      "source": "horse.name",
+      "label": "Mare name"
+    },
+    {
+      "acroform": "REGISTRATION NUMBER",
+      "source": "horse.registration_number",
+      "label": "Registration number"
+    },
+    {
+      "acroform": "AQHA MEMBER ID",
+      "source": "owner.member_id",
+      "label": "Owner AQHA ID"
+    },
+    {
+      "acroform": "CITY STATE",
+      "source": "owner.city_state",
+      "label": "City and state"
+    },
+    {
+      "acroform": "ZIP CODE",
+      "source": "owner.zip",
+      "label": "ZIP"
+    },
+    {
+      "acroform": "PHONE NUMBER",
+      "source": "owner.phone",
+      "label": "Phone"
+    },
+    {
+      "acroform": "EMAIL ADDRESS",
+      "source": "owner.email",
+      "label": "Email"
+    }
+  ],
+  "checks": []
+}

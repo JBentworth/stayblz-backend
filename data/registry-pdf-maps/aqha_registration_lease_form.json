@@ -1,0 +1,45 @@
+{
+  "text": [
+    {
+      "acroform": "S NAME",
+      "source": "horse.name",
+      "label": "Horse name"
+    },
+    {
+      "acroform": "REGISTRATION NUMBER",
+      "source": "horse.registration_number",
+      "label": "Registration number"
+    },
+    {
+      "acroform": "NAME OF OWNER",
+      "source": "owner.full_name",
+      "label": "Owner name"
+    },
+    {
+      "acroform": "AQHA MEMBER ID",
+      "source": "owner.member_id",
+      "label": "Owner AQHA ID"
+    },
+    {
+      "acroform": "CITY STATE",
+      "source": "owner.city_state",
+      "label": "Owner city and state"
+    },
+    {
+      "acroform": "ZIP CODE",
+      "source": "owner.zip",
+      "label": "Owner ZIP"
+    },
+    {
+      "acroform": "NAME OF LESSEE",
+      "source": "lease.lessee_name",
+      "label": "Lessee name"
+    },
+    {
+      "acroform": "AQHA MEMBER ID_2",
+      "source": "lease.lessee_member_id",
+      "label": "Lessee AQHA ID"
+    }
+  ],
+  "checks": []
+}

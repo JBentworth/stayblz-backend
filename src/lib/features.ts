@@ -13,6 +13,7 @@ export const FEATURE_ENV = {
   registryMemberships: "FEATURE_REGISTRY_MEMBERSHIPS",
   registryFilings: "FEATURE_REGISTRY_FILINGS",
   matingMareInventory: "FEATURE_MATING_MARE_INVENTORY",
+  registryDocumentCenter: "FEATURE_REGISTRY_DOCUMENT_CENTER",
 } as const;
 
 export type FeatureName = keyof typeof FEATURE_ENV;
@@ -31,6 +32,7 @@ export function featureFlags() {
     registryMemberships: featureOn("registryMemberships"),
     registryFilings: featureOn("registryFilings"),
     matingMareInventory: featureOn("matingMareInventory"),
+    registryDocumentCenter: featureOn("registryDocumentCenter"),
   };
 }
 

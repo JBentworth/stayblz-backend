@@ -30,6 +30,7 @@ import {
 } from "../lib/careNetwork";
 import { documentClaimAsEvidence, maybeAutoApproveTransfer } from "../lib/registryEvidence";
 import { mountRegistryFilings } from "./registryFilings";
+import { mountRegistryDocuments } from "./registryDocuments";
 import { mountBreedEvidence } from "./breedEvidence";
 import { featureGate, featureGateAny, featureOn } from "../lib/features";
 
@@ -1319,6 +1320,7 @@ careAdmin.post(
 );
 
 mountRegistryFilings(myHorses);
+mountRegistryDocuments(myHorses);
 mountBreedEvidence(myHorses);
 
 /* ============================== Public invite preview ============================== */

@@ -1,0 +1,40 @@
+{
+  "text": [
+    {
+      "acroform": "HORSE NAME",
+      "source": "horse.name",
+      "label": "Horse name"
+    },
+    {
+      "acroform": "REGISTRATION NUMBER",
+      "source": "horse.registration_number",
+      "label": "Registration number"
+    },
+    {
+      "acroform": "Provide the correct horse gender",
+      "source": "horse.sex_label",
+      "label": "Gender"
+    },
+    {
+      "acroform": "List the correct microchip number",
+      "source": "horse.microchip",
+      "label": "Microchip"
+    },
+    {
+      "acroform": "AQHA MEMBERSHIP ID",
+      "source": "owner.member_id",
+      "label": "Owner AQHA ID"
+    },
+    {
+      "acroform": "Color of Horse",
+      "source": "horse.color",
+      "label": "Color"
+    },
+    {
+      "acroform": "DAYTIME PHONE",
+      "source": "owner.phone",
+      "label": "Daytime phone"
+    }
+  ],
+  "checks": []
+}
