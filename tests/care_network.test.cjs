@@ -354,6 +354,36 @@ test("breed is required, must match the registry, and only staff can change a do
   assert.equal(draft.data.filing.status, "draft");
   assert.equal(draft.data.filing.registry, "JC");
   assert.equal((await call(ann, `/api/my-horses/${tb}/filings`, { body: { documentType: "aqha-transfer-report" } })).status, 400);
+  const early = await call(ann, `/api/my-horses/${tb}/filings/${draft.data.filing.id}/submit`, { body: { submittedVia: "portal" } });
+  assert.equal(early.status, 422);
+  assert.equal(early.data.code, "photos_required");
+  assert.deepEqual(early.data.missing, ["front", "rear", "left", "right"]);
+  const checked = await call(ann, `/api/my-horses/${tb}/filing-photos/check?angle=front`, { raw: JPEG, type: "image/jpeg" });
+  assert.equal(checked.status, 200, JSON.stringify(checked.data));
+  assert.equal(checked.data.ok, true);
+  assert.deepEqual(checked.data.issues, []);
+  assert.equal(checked.data.skipped, true);
+  assert.equal(checked.data.markings, undefined);
+  const { parsePhotoIssues, markingsReady } = require("../dist/lib/filingPhotos");
+  assert.deepEqual(parsePhotoIssues("legs hidden. A blanket, wraps, and heavy mud. blurry"), ["legs_hidden", "dirty_or_blanketed", "blurry"]);
+  assert.equal(markingsReady([
+    { angle: "front", check_ok: true, check_skipped: false },
+    { angle: "rear", check_ok: true, check_skipped: false },
+    { angle: "left", check_ok: true, check_skipped: false },
+    { angle: "right", check_ok: true, check_skipped: true },
+  ]), false);
+  assert.equal((await call(ben, `/api/my-horses/${tb}/filing-photos/check?angle=front`, { raw: JPEG, type: "image/jpeg" })).status, 404);
+  for (const angle of ["rear", "left", "right"]) {
+    const up = await call(ann, `/api/my-horses/${tb}/filings/${draft.data.filing.id}/files?angle=${angle}`, { raw: JPEG, type: "image/jpeg" });
+    assert.equal(up.status, 201, JSON.stringify(up.data));
+  }
+  const still = await call(ann, `/api/my-horses/${tb}/filings/${draft.data.filing.id}`, { method: "PATCH", body: { status: "ready_to_sign" } });
+  assert.equal(still.status, 422);
+  assert.deepEqual(still.data.missing, ["front"]);
+  const front = await call(ann, `/api/my-horses/${tb}/filings/${draft.data.filing.id}/files?angle=front`, { raw: JPEG, type: "image/jpeg" });
+  assert.equal(front.status, 201);
+  const ready = await call(ann, `/api/my-horses/${tb}/filings/${draft.data.filing.id}`, { method: "PATCH", body: { status: "ready_to_sign" } });
+  assert.equal(ready.status, 200, JSON.stringify(ready.data));
   const submitted = await call(ann, `/api/my-horses/${tb}/filings/${draft.data.filing.id}/submit`, { body: { submittedVia: "portal" } });
   assert.equal(submitted.status, 200, JSON.stringify(submitted.data));
   const confirmed = await call(ann, `/api/my-horses/${tb}/filings/${draft.data.filing.id}/confirm`, {

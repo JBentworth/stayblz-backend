@@ -216,11 +216,13 @@ Every personal horse can prepare a registry form. Stayblz does not email or mail
 
 `POST /api/my-horses/:id/filings` `{ "documentType": "jc-transfer-of-ownership" }` creates a `draft` with `prefill` taken from the horse and the owner's name. The registry is `JC` or `AQHA` from the breed.
 
-`PATCH /api/my-horses/:id/filings/:filing` updates `prefill` and may set `status` to `draft` or `ready_to_sign`.
+`PATCH /api/my-horses/:id/filings/:filing` updates `prefill` and may set `status` to `draft` or `ready_to_sign`. `ready_to_sign` needs a front, rear, left, and right photo. A three-quarter photo is optional. **422** `{ "code": "photos_required", "missing": ["rear", "left"] }` lists what is still missing.
 
-`POST /api/my-horses/:id/filings/:filing/files` uploads a JPG, PNG, WebP, or PDF (up to 10 MB).
+`POST /api/my-horses/:id/filings/:filing/files?angle=front` uploads a JPG, PNG, WebP, or PDF (up to 10 MB). `angle` is `front`, `rear`, `left`, `right`, or `three_quarter`. Uploading the same angle again replaces that photo.
 
-`POST /api/my-horses/:id/filings/:filing/submit` `{ "submittedVia": "portal" }` — also `mail` or `email`, meaning how the owner sent it. Status becomes `submitted`.
+`POST /api/my-horses/:id/filing-photos/check?angle=front` (lead owner, 30 per 10 minutes) checks one photo. Send the image as the body. **200** `{ "ok": true, "issues": [] }`. `issues` is any of `legs_hidden`, `face_hidden`, `dirty_or_blanketed` (blanket, wraps, boots, fly mask, or heavy mud), `blurry`, `too_dark`, `wrong_angle`. Add `&filing=<id>` to store the photo on that filing. Markings are drawn only after all four required photos passed, and they stay `needs_owner_confirmation`. When no AI key is set, the same call returns `{ "ok": true, "issues": [], "skipped": true }` and draws nothing.
+
+`POST /api/my-horses/:id/filings/:filing/submit` `{ "submittedVia": "portal" }` — also `mail` or `email`, meaning how the owner sent it. The four photos are required. Status becomes `submitted`.
 
 `POST /api/my-horses/:id/filings/:filing/confirm` attaches the registry confirmation and creates `registry_evidence`, then runs the same auto-match. Paste the message as `raw`, or send `registrationNumber`, `ownerNameOnRecord`, and `event`. **200** `{ "filingId", "status": "confirmed", "evidence", "outcome", "disclaimer" }`. `outcome` is `documented`, `transfer_hold`, or `queued`.
 

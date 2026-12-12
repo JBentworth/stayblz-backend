@@ -200,6 +200,8 @@ create table if not exists public.registry_filings (
   submitted_via text check (submitted_via is null or submitted_via in ('portal', 'mail', 'email')),
   submitted_at timestamptz,
   evidence_id uuid references public.registry_evidence(id) on delete set null,
+  markings jsonb,
+  markings_status text check (markings_status is null or markings_status = 'needs_owner_confirmation'),
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
@@ -213,6 +215,10 @@ create table if not exists public.registry_filing_files (
   file_name text not null,
   content_type text not null,
   size_bytes int not null check (size_bytes > 0),
+  angle text check (angle is null or angle in ('front', 'rear', 'left', 'right', 'three_quarter')),
+  check_ok boolean,
+  check_issues text[] not null default '{}',
+  check_skipped boolean not null default false,
   created_at timestamptz not null default now()
 );
 create index if not exists registry_filing_files_filing_idx on public.registry_filing_files (filing_id);
