@@ -1,7 +1,9 @@
+import { featureOn } from "./features";
 import { supabase } from "./supabase";
 import {
   BREED_MATCH_THRESHOLD,
   breedCode,
+  breedFlags,
   breedLabel,
   normalizePersonName,
   normalizeRegistration,
@@ -152,6 +154,49 @@ export async function judgeBreedEvidence(input: {
     summary: reason.slice(0, 300),
   });
   return { confidence, review, applied: !review, ownerMismatch: !review && ownerMismatch, reason, evidenceId: evidence.id as string };
+}
+
+export type BreedConfirmStatus = "confirmed" | "in_review" | "no_match";
+
+type BreedEvidence = { needs_review?: boolean | null; matched_at?: string | null; owner_mismatch?: boolean | null };
+
+/** The label the profile shows after a reload. Confirmed wins. An open review stays in review. */
+export function breedConfirmState(breed: string | null | undefined, source: string | null | undefined, evidence?: BreedEvidence | null) {
+  const flags = breedFlags(breed, source);
+  if (flags.breedConfirmed) {
+    return {
+      ...flags,
+      breedConfirmStatus: "confirmed" as BreedConfirmStatus,
+      breedConfirmReason: evidence?.owner_mismatch
+        ? "The name on the certificate does not match the Stayblz owner, so ownership is unchanged."
+        : null,
+    };
+  }
+  if (evidence?.needs_review && !evidence.matched_at) {
+    return { ...flags, breedConfirmStatus: "in_review" as BreedConfirmStatus, breedConfirmReason: null };
+  }
+  if (evidence && !evidence.matched_at && evidence.needs_review === false) {
+    return { ...flags, breedConfirmStatus: "no_match" as BreedConfirmStatus, breedConfirmReason: "The certificate did not match this horse." };
+  }
+  return { ...flags, breedConfirmStatus: null, breedConfirmReason: null };
+}
+
+/** Newest registry evidence for each horse. The profile uses it to keep the breed label. */
+export async function latestBreedEvidence(horseIds: string[]) {
+  const map = new Map<string, BreedEvidence>();
+  if (!horseIds.length || !featureOn("breedConfirmation")) return map;
+  const { data, error } = await supabase
+    .from("registry_evidence")
+    .select("owner_horse_id,needs_review,matched_at,owner_mismatch,created_at")
+    .in("owner_horse_id", horseIds);
+  if (error) throw error;
+  const rows = [...(data ?? [])].sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
+  for (const row of rows) {
+    const id = row.owner_horse_id as string | null;
+    if (!id || map.has(id)) continue;
+    map.set(id, row);
+  }
+  return map;
 }
 
 export function forwardingAddress(token: string) {
