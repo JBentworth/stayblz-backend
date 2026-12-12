@@ -128,6 +128,16 @@ For a new person, `link` is `https://stayblz-app.com/care/invite/<token>?ref=<se
 
 A trainer's accept adds the horse to their Barn office (`member_horses.owner_horse_id`). A vet or farrier visit stays open until 30 days after the last record (`CARE_VISIT_DAYS`, default 30). After that, papers, records and photos close together. The records remain for the owner.
 
+## Barn inventory
+
+`GET /api/inventory` (stable member, `X-Stayblz-Stable`). Each item is the usual inventory fields plus:
+
+```json
+{ "ownerHorseId": "uuid", "owned": false, "ownerClaim": "unverified" }
+```
+
+`ownerHorseId` is the owner's horse, or `null` when the barn added the horse itself. `owned` is true only when that horse's claim is `verified`. `ownerClaim` is `unverified`, `claimed_pending`, `held`, `verified`, `rejected`, or `null` when there is no owner horse. The barn shows "Sent by owner" when `ownerHorseId` is set.
+
 ## Records
 
 `GET /api/horses/:id/records` — owner, co-owner, or a provider whose access is still open.

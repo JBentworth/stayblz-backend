@@ -57,11 +57,12 @@ after(async () => {
   await database.close();
 });
 
-async function call(user, path, { body, raw, type, method } = {}) {
+async function call(user, path, { body, raw, type, method, stable } = {}) {
   const response = await fetch(origin + path, {
     method: method ?? (body || raw ? "POST" : "GET"),
     headers: {
       ...(user ? { Authorization: "Bearer " + tokens.get(user) } : {}),
+      ...(stable ? { "X-Stayblz-Stable": stable } : {}),
       ...(raw ? { "Content-Type": type } : { "Content-Type": "application/json" }),
     },
     ...(raw ? { body: raw } : body ? { body: JSON.stringify(body) } : {}),
@@ -131,8 +132,25 @@ test("sending a horse notifies an existing trainer and only previews a new perso
   assert.equal(invites.data.invites.length, 1);
   const accepted = await call(ben, `/api/provider-invites/${invites.data.invites[0].id}/accept`, { method: "POST" });
   assert.equal(accepted.status, 200, JSON.stringify(accepted.data));
-  const barn = await db.query("select id from member_horses where owner_horse_id=$1", [id]);
+  const barn = await db.query("select id, stable_id from member_horses where owner_horse_id=$1", [id]);
   assert.equal(barn.rows.length, 1);
+  const stable = barn.rows[0].stable_id;
+  const local = await call(ben, "/api/inventory", { stable, body: { horseName: "Barn Only" } });
+  assert.equal(local.status, 201, JSON.stringify(local.data));
+  const list = await call(ben, "/api/inventory", { stable });
+  assert.equal(list.status, 200, JSON.stringify(list.data));
+  const sentRow = list.data.items.find((item) => item.ownerHorseId === id);
+  const localRow = list.data.items.find((item) => item.horseName === "Barn Only");
+  assert.equal(sentRow.owned, false);
+  assert.equal(sentRow.ownerClaim, "unverified");
+  assert.equal(localRow.ownerHorseId, null);
+  assert.equal(localRow.owned, false);
+  assert.equal(localRow.ownerClaim, null);
+  await db.query("update owner_horses set ownership_status='verified' where id=$1", [id]);
+  const verified = await call(ben, "/api/inventory", { stable });
+  const verifiedRow = verified.data.items.find((item) => item.ownerHorseId === id);
+  assert.equal(verifiedRow.owned, true);
+  assert.equal(verifiedRow.ownerClaim, "verified");
 
   const emailed = await call(ann, `/api/my-horses/${id}/send`, {
     body: { providerType: "vet", email: "new-vet@example.test", access: "view", defaultPayer: "owner" },

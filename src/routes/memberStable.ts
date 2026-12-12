@@ -36,6 +36,25 @@ const validId = (req: any, res: any, next: any) =>
     : res.status(404).json({ error: "Record not found." });
 /** Stable horses as the browser sees them, with linked clients' current names (see withClientMembers). */
 const shownItems = (req: Request, rows: any[]) => withClientMembers(scope(req).stable.id, rows.map(inventoryRecord));
+/**
+ * A barn horse sent from an owner's horse carries that link and whether Stayblz has verified the owner.
+ * `ownerClaim` is the owner horse's ownership_status. A barn-only horse has neither.
+ */
+async function withOwnerClaims<T extends { id: string }>(rows: any[], items: T[]) {
+  const ids = [...new Set(rows.map((row) => row.owner_horse_id).filter((id): id is string => typeof id === "string"))];
+  const claims = new Map<string, string>();
+  if (ids.length) {
+    const { data, error } = await supabase.from("owner_horses").select("id,ownership_status").in("id", ids);
+    if (error) throw error;
+    for (const horse of data ?? []) claims.set(horse.id as string, horse.ownership_status as string);
+  }
+  const linked = new Map(rows.map((row) => [row.id as string, (row.owner_horse_id as string | null) ?? null]));
+  return items.map((item) => {
+    const ownerHorseId = linked.get(item.id) ?? null;
+    const ownerClaim = ownerHorseId ? claims.get(ownerHorseId) ?? null : null;
+    return { ...item, ownerHorseId, owned: ownerClaim === "verified", ownerClaim };
+  });
+}
 const shownItem = async (req: Request, row: any) => (await shownItems(req, [row]))[0];
 const NOT_ON_TEAM = "Pick someone on this team, or type the client's name.";
 /**
@@ -65,11 +84,16 @@ memberInventory.get(
   asyncRoute(async (req, res) => {
     const { data, error } = await supabase
       .from("member_horses")
-      .select("id,inventory")
+      .select("id,inventory,owner_horse_id")
       .eq("stable_id", scope(req).stable.id)
       .order("created_at");
     if (error) return unavailable(res);
-    res.json({ items: await shownItems(req, data ?? []) });
+    const rows = data ?? [];
+    try {
+      res.json({ items: await withOwnerClaims(rows, await shownItems(req, rows)) });
+    } catch {
+      unavailable(res);
+    }
   }),
 );
 memberInventory.get(
