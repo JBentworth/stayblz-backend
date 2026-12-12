@@ -11,13 +11,13 @@ The migration is `migrations/202612120002_public_post_sharing.sql` (Supabase pro
 - `visibility` is `public`, or
 - `shareable` is true and `visibility` is `members`.
 
-Followers-only posts cannot be marked shareable (the database rejects that combination). A members-only post stays inside Stayblz until the author sets `shareable: true`. A missing post, a private post, and a post by a suspended author all answer **404** `{ "error": "That post isn't available." }`.
+Followers-only posts that already exist stay followers-only, and that combination still cannot be marked shareable. New posts do not use that audience: `followers` is saved as `members`, and a new members or public post is shareable even when the client omits `shareable`. A missing post, a post that is not public, and a post by a suspended author all answer **404** `{ "error": "That post isn't available." }`.
 
 Mark it from the signed-in community API:
 
-- `POST /api/community/posts` accepts `shareable` (boolean) and `visibility`: `members` | `followers` | `public`. `visibility: "public"` stores `shareable: true`.
-- `PATCH /api/community/posts/:id` accepts any of `body`, `visibility`, `shareable`, `stallionId` (`null` clears the stallion).
-- `POST /api/community/horses/:id/share` accepts `shareable` the same way. A followers-only horse cannot be shared outside.
+- `POST /api/community/posts` accepts `shareable` (boolean, default true) and `visibility`: `members` | `followers` | `public`. `followers` is stored as `members`. Omitting `shareable`, or sending `visibility: "public"`, stores `shareable: true`.
+- `PATCH /api/community/posts/:id` accepts any of `body`, `visibility`, `shareable`, `stallionId` (`null` clears the stallion). It does not rewrite an existing row's audience unless `visibility` is sent.
+- `POST /api/community/horses/:id/share` accepts `shareable` the same way. A followers-only horse can be shared; the post audience is members and the horse stays hidden from non-followers.
 
 The signed-in post object gains `shareable` (boolean) and `stallion` (`{ id, name, breed }` for a **published** stallion, otherwise `null`). `breed` there is the stored code (`thoroughbred`, `quarter_horse`, …). That object is not the public card below.
 
