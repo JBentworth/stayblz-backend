@@ -1,6 +1,6 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
-const { isMareSex, toInventoryMare } = require("../dist/lib/inventoryMares");
+const { isMareSex, toInventoryMare, uniqueById } = require("../dist/lib/inventoryMares");
 
 test("only mares and fillies are inventory mares", () => {
   assert.equal(isMareSex("mare"), true);
@@ -28,4 +28,14 @@ test("a horse becomes a mating-check mare without writing anything back", () => 
   assert.deepEqual(mare.pedigree, { s: "Khozan" });
   assert.equal(mare.tests, null);
   assert.equal(mare.photo, "/api/community/media/horse/abc");
+});
+
+test("the same horse id is listed once", () => {
+  const rows = uniqueById([
+    { id: "same", name: "Perfect Practice" },
+    { id: "same", name: "Perfect Practice" },
+    { id: "other", name: "April" },
+    { id: "", name: "Blank" },
+  ]);
+  assert.deepEqual(rows.map((row) => row.id), ["same", "other"]);
 });
