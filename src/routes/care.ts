@@ -29,6 +29,7 @@ import {
   tokenHash,
 } from "../lib/careNetwork";
 import { documentClaimAsEvidence, maybeAutoApproveTransfer } from "../lib/registryEvidence";
+import { mountHorseMarkings } from "./horseMarkings";
 import { mountRegistryFilings } from "./registryFilings";
 import { mountRegistryDocuments } from "./registryDocuments";
 import { mountBreedEvidence } from "./breedEvidence";
@@ -1320,6 +1321,7 @@ careAdmin.post(
 );
 
 mountRegistryFilings(myHorses);
+mountHorseMarkings(myHorses);
 mountRegistryDocuments(myHorses);
 mountBreedEvidence(myHorses);
 

@@ -12,7 +12,8 @@ import { documentById, documentsForBreed, membershipStanding, prefillFromHorse, 
 import { featureGate, featureOn } from "../lib/features";
 import { ingestRegistryEvidence } from "../lib/registryEvidence";
 import { IMAGE_TYPES } from "../lib/communityStorage";
-import { checkFilingPhoto, extractMarkings, isPhotoAngle, markingsReady, missingPhotoAngles, type PhotoAngle } from "../lib/filingPhotos";
+import { checkFilingPhoto, isPhotoAngle, missingPhotoAngles } from "../lib/filingPhotos";
+import { rememberAngle, storeSharedAnglePhoto } from "../lib/registrationPhotos";
 
 const me = (req: Request) => (req as AuthenticatedRequest).user;
 const unavailable = (res: Response) => res.status(503).json({ error: "Horse care is temporarily unavailable. Please try again." });
@@ -76,14 +77,28 @@ function photosRequired(res: Response, missing: string[]) {
   });
 }
 
-async function requirePhotos(res: Response, filingId: string) {
+async function horseAngles(horseId: string) {
+  const { data } = await supabase.from("horse_registration_photos").select("id,file_name,content_type,size_bytes,angle").eq("horse_id", horseId);
+  return data ?? [];
+}
+
+function withSharedPhotos(own: any[], shared: any[]) {
+  const angles = new Set(shared.map((row) => row.angle));
+  return [
+    ...own.filter((file) => !file.angle || !angles.has(file.angle)),
+    ...shared.map((row) => ({ id: row.id, file_name: row.file_name, content_type: row.content_type, size_bytes: row.size_bytes, angle: row.angle })),
+  ];
+}
+
+async function requirePhotos(res: Response, filingId: string, horseId: string) {
   const files = await filesFor(filingId);
-  const missing = missingPhotoAngles(files.map((file) => file.angle));
+  const shared = await horseAngles(horseId);
+  const missing = missingPhotoAngles([...files, ...shared].map((file) => file.angle));
   if (missing.length) {
     photosRequired(res, missing);
     return null;
   }
-  return files;
+  return withSharedPhotos(files, shared);
 }
 
 /** Filings the owner prepares and sends themselves. The server does not email a registry. */
@@ -111,54 +126,27 @@ export function mountRegistryFilings(router: Router) {
         return res.status(415).json({ error: "Upload a JPG, PNG, or WebP photo." });
       const result = await checkFilingPhoto(body, type, angle);
       const filingId = typeof req.query.filing === "string" ? req.query.filing : "";
-      let markings = null;
+      let filing: { id: string } | null = null;
       if (isUuid(filingId)) {
-        const { data: filing } = await supabase.from("registry_filings").select("id,status").eq("id", filingId).eq("owner_horse_id", horse.id).maybeSingle();
-        if (!filing || filing.status === "confirmed") return notFound(res);
-        const path = `filings/${horse.id}/${createHash("sha256").update(body).digest("hex").slice(0, 16)}-${angle}.${type === "image/png" ? "png" : type === "image/webp" ? "webp" : "jpg"}`;
-        try {
-          await communityStorage.upload(path, body, type);
-        } catch {
-          return res.status(503).json({ error: "File storage is busy. Try again in a moment." });
-        }
-        const previous = await supabase.from("registry_filing_files").select("id,path").eq("filing_id", filing.id).eq("angle", angle);
-        if (previous.data?.length) {
-          await communityStorage.remove(previous.data.map((file) => file.path)).catch(() => undefined);
-          await supabase.from("registry_filing_files").delete().eq("filing_id", filing.id).eq("angle", angle);
-        }
-        await supabase.from("registry_filing_files").insert({
-          filing_id: filing.id,
-          horse_id: horse.id,
-          path,
-          file_name: `${angle}.${path.split(".").pop()}`,
-          content_type: type,
-          size_bytes: body.length,
-          angle,
-          check_ok: result.ok,
-          check_issues: result.issues,
-          check_skipped: result.skipped === true,
-        });
-        const files = await filesFor(filing.id);
-        if (markingsReady(files) && !result.skipped) {
-          const shots: { file: Buffer; contentType: string; angle: PhotoAngle }[] = [];
-          for (const file of files) {
-            if (!isPhotoAngle(file.angle) || file.angle === "three_quarter") continue;
-            try {
-              shots.push({ file: await communityStorage.download(file.path), contentType: file.content_type, angle: file.angle });
-            } catch {
-              shots.length = 0;
-              break;
-            }
-          }
-          const drawn = shots.length === 4 ? await extractMarkings(shots) : null;
-          if (drawn) {
-            markings = drawn;
-            await supabase.from("registry_filings").update({ markings: { description: drawn.description }, markings_status: drawn.status, updated_at: new Date().toISOString() }).eq("id", filing.id);
-            await log(horse.id, me(req).id, "filing_markings", "Markings drawn from the four photos. The owner still confirms them.");
-          }
-        }
+        const { data } = await supabase.from("registry_filings").select("id,status").eq("id", filingId).eq("owner_horse_id", horse.id).maybeSingle();
+        if (!data || data.status === "confirmed") return notFound(res);
+        filing = data;
       }
-      res.json({ ok: result.ok, issues: result.issues, ...(result.skipped ? { skipped: true } : {}), ...(markings ? { markings } : {}) });
+      try {
+        await storeSharedAnglePhoto({
+          horseId: horse.id,
+          angle,
+          body,
+          contentType: type,
+          filingId: filing?.id,
+          checkOk: result.ok,
+          checkIssues: result.issues,
+          checkSkipped: result.skipped === true,
+        });
+      } catch {
+        return res.status(503).json({ error: "File storage is busy. Try again in a moment." });
+      }
+      res.json({ ok: result.ok, issues: result.issues, ...(result.skipped ? { skipped: true } : {}) });
     }),
   );
   router.get(
@@ -190,8 +178,9 @@ export function mountRegistryFilings(router: Router) {
       if (!horse) return;
       const { data, error } = await supabase.from("registry_filings").select("*").eq("owner_horse_id", horse.id).order("created_at", { ascending: false });
       if (error) return unavailable(res);
+      const shared = await horseAngles(horse.id);
       const filings = [];
-      for (const row of data ?? []) filings.push(filingView(row, await filesFor(row.id)));
+      for (const row of data ?? []) filings.push(filingView(row, withSharedPhotos(await filesFor(row.id), shared)));
       res.json({ filings, disclaimer: OWNERSHIP_DISCLAIMER });
     }),
   );
@@ -248,7 +237,7 @@ export function mountRegistryFilings(router: Router) {
       }
       let status = row.status;
       if (req.body?.status === "draft" || req.body?.status === "ready_to_sign") status = req.body.status;
-      if (status === "ready_to_sign" && !(await requirePhotos(res, row.id))) return;
+      if (status === "ready_to_sign" && !(await requirePhotos(res, row.id, horse.id))) return;
       const { data, error: updateError } = await supabase
         .from("registry_filings")
         .update({ prefill, status, updated_at: new Date().toISOString() })
@@ -289,6 +278,27 @@ export function mountRegistryFilings(router: Router) {
       } catch {
         return res.status(503).json({ error: "File storage is busy. Try again in a moment." });
       }
+      if (angle && IMAGE_TYPES[type]) {
+        try {
+          await rememberAngle({
+            horseId: horse.id,
+            angle,
+            path,
+            fileName: `${angle}.${allowed.extension}`,
+            contentType: type,
+            size: body.length,
+            filingId: row.id,
+            checkOk: null,
+            checkIssues: [],
+            checkSkipped: false,
+          });
+        } catch {
+          await communityStorage.remove([path]).catch(() => undefined);
+          return res.status(503).json({ error: "File storage is busy. Try again in a moment." });
+        }
+        await log(horse.id, me(req).id, "filing_file", "Added a registration photo shared by this horse's filings");
+        return res.status(201).json({ file: { name: `${angle}.${allowed.extension}`, type, size: body.length, angle } });
+      }
       if (angle) {
         const previous = await supabase.from("registry_filing_files").select("id,path").eq("filing_id", row.id).eq("angle", angle);
         if (previous.data?.length) {
@@ -322,7 +332,7 @@ export function mountRegistryFilings(router: Router) {
       const { data: row, error } = await supabase.from("registry_filings").select("*").eq("id", req.params.filing).eq("owner_horse_id", horse.id).maybeSingle();
       if (error) return unavailable(res);
       if (!row || (row.status !== "draft" && row.status !== "ready_to_sign")) return notFound(res);
-      if (!(await requirePhotos(res, row.id))) return;
+      if (!(await requirePhotos(res, row.id, horse.id))) return;
       const breed = breedCode(horse.breed);
       if (!breed || registryForBreed(breed) !== row.registry) return res.status(409).json({ error: "This form no longer matches the horse's breed.", code: "breed_mismatch" });
       const now = new Date().toISOString();

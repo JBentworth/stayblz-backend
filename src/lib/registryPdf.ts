@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { PDFCheckBox, PDFDocument, PDFTextField } from "pdf-lib";
 import type { Resolved } from "./registryCatalog";
+import { stampMarkings, type HorseMarkings } from "./markings";
 
 type MapFile = {
   text: { acroform: string; source: string; label: string }[];
@@ -55,7 +56,7 @@ function lookup(values: Resolved, source: string) {
  * Fill a blank AQHA form. Signature, card, tax, and date boxes stay blank.
  * Rush, overnight, and membership boxes change only when the owner chose them.
  */
-export async function fillRegistryPdf(key: string, values: Resolved, confirmedDates: string[]) {
+export async function fillRegistryPdf(key: string, values: Resolved, confirmedDates: string[], confirmedMarkings?: HorseMarkings | null) {
   const bytes = blankPdf(key);
   const map = pdfMap(key);
   if (!bytes || !map) return null;
@@ -81,5 +82,6 @@ export async function fillRegistryPdf(key: string, values: Resolved, confirmedDa
       : lookup(values, row.source) === row.when;
     if (chosen) field.check();
   }
+  if (key === "aqha_registration_application" && confirmedMarkings) stampMarkings(pdf, confirmedMarkings);
   return Buffer.from(await pdf.save());
 }

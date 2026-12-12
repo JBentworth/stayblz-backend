@@ -378,8 +378,7 @@ test("breed is required, must match the registry, and only staff can change a do
     assert.equal(up.status, 201, JSON.stringify(up.data));
   }
   const still = await call(ann, `/api/my-horses/${tb}/filings/${draft.data.filing.id}`, { method: "PATCH", body: { status: "ready_to_sign" } });
-  assert.equal(still.status, 422);
-  assert.deepEqual(still.data.missing, ["front"]);
+  assert.equal(still.status, 200, JSON.stringify(still.data));
   const front = await call(ann, `/api/my-horses/${tb}/filings/${draft.data.filing.id}/files?angle=front`, { raw: JPEG, type: "image/jpeg" });
   assert.equal(front.status, 201);
   const ready = await call(ann, `/api/my-horses/${tb}/filings/${draft.data.filing.id}`, { method: "PATCH", body: { status: "ready_to_sign" } });

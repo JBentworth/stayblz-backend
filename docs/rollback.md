@@ -19,6 +19,11 @@ Each feature has its own switch. Unset means on. Set the variable to `off` and r
 | Registry filings | `FEATURE_REGISTRY_FILINGS` | The form list, drafts, uploads, and marking a form submitted or confirmed |
 | Registry document center | `FEATURE_REGISTRY_DOCUMENT_CENTER` | The breed-scoped document catalog, PDF prefill, filing status, and the private horse document vault |
 | Stallion breeding report | `FEATURE_STALLION_BREEDING_REPORT` | Preparing an AQHA stallion breeding report or a Jockey Club Report of Mares Bred, agent approval, and the public exists flag |
+| AI markings | `FEATURE_AI_MARKINGS` | Drawing white markings from the four registration photos, confirming them, and stamping them on the AQHA Registration Application |
+
+To take AI markings off without dropping data, set `FEATURE_AI_MARKINGS=off` and restart. `POST /api/my-horses/:id/markings/draw` and `PUT /api/my-horses/:id/markings/confirm` then answer 404. Registration PDFs are filled without a markings stamp. Typed descriptions already confirmed stay in the database.
+
+To remove the markings tables, with Jason's approval, after that flag is off and those routes are no longer deployed: apply `migrations/202612120008_horse_registration_markings.down.sql`. It drops `horse_registration_photos` and `horse_registration_markings` only. It does not delete stored photo files and does not touch `registry_filing_files`. Keep the down file.
 
 To take breeding reports off without dropping data, set `FEATURE_STALLION_BREEDING_REPORT=off` and restart. The stallion report routes and `GET /api/public/stallions/:id/breeding-report` then answer 404.
 
