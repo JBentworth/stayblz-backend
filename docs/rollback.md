@@ -19,6 +19,11 @@ Each feature has its own switch. Unset means on. Set the variable to `off` and r
 | Registry filings | `FEATURE_REGISTRY_FILINGS` | The form list, drafts, uploads, and marking a form submitted or confirmed |
 | Registry document center | `FEATURE_REGISTRY_DOCUMENT_CENTER` | The breed-scoped document catalog, PDF prefill, filing status, and the private horse document vault |
 | Stallion breeding report | `FEATURE_STALLION_BREEDING_REPORT` | Preparing an AQHA stallion breeding report or a Jockey Club Report of Mares Bred, agent approval, and the public exists flag |
+| Workout videos | `FEATURE_WORKOUT_VIDEOS` | Los Alamitos workout clips, the YouTube allowlist, and `/api/tv/workouts` |
+
+To hide workout videos without deleting them, set `FEATURE_WORKOUT_VIDEOS=off` and restart. Those routes then answer 404. One source can be hidden on its own with `WORKOUTS_SOURCE_LOSALAMITOS=off` or `WORKOUTS_SOURCE_YOUTUBE=off`, or with the admin source toggle. A single clip can be hidden without turning the source off.
+
+To remove the tables, with Jason's approval, after the flag is off and the routes are no longer deployed: apply `migrations/202612120009_workout_videos.down.sql`. It drops the workout tables and the `workout` notification kind. It does not delete stored video files. Keep the down file.
 
 To take breeding reports off without dropping data, set `FEATURE_STALLION_BREEDING_REPORT=off` and restart. The stallion report routes and `GET /api/public/stallions/:id/breeding-report` then answer 404.
 

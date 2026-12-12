@@ -15,6 +15,7 @@ export const FEATURE_ENV = {
   matingMareInventory: "FEATURE_MATING_MARE_INVENTORY",
   registryDocumentCenter: "FEATURE_REGISTRY_DOCUMENT_CENTER",
   stallionBreedingReport: "FEATURE_STALLION_BREEDING_REPORT",
+  workoutVideos: "FEATURE_WORKOUT_VIDEOS",
 } as const;
 
 export type FeatureName = keyof typeof FEATURE_ENV;
@@ -35,6 +36,7 @@ export function featureFlags() {
     matingMareInventory: featureOn("matingMareInventory"),
     registryDocumentCenter: featureOn("registryDocumentCenter"),
     stallionBreedingReport: featureOn("stallionBreedingReport"),
+    workoutVideos: featureOn("workoutVideos"),
   };
 }
 

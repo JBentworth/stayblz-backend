@@ -263,6 +263,7 @@ const MIGRATIONS = [
   "202612120005_care_network.sql",
   "202612120006_registry_document_center.sql",
   "202612120007_stallion_breeding_reports.sql",
+  "202612120009_workout_videos.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */
