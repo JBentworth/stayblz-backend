@@ -252,6 +252,8 @@ const MIGRATIONS = [
   "202612040001_paddock_repeat.sql",
   "202612090001_chat_bigger_files.sql",
   "202612100001_team_tasks.sql",
+  // Not on live yet: it goes on after every migration above.
+  "202612090001_billing_dispute_transfers.sql",
   "202612110001_team_tasks_v2.sql",
   "202612110002_horse_papers.sql",
   "202612110003_unclaimed_stallions.sql",

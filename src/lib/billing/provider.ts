@@ -1,4 +1,5 @@
 import { testProvider } from "./testProcessor";
+import { stripeProvider } from "./stripeProvider";
 
 /**
  * THE ONE PLACE STAYBLZ TALKS TO A PAYMENT PROCESSOR.
@@ -11,8 +12,9 @@ import { testProvider } from "./testProcessor";
  * Step-by-step guide: docs/billing-processor-handoff.md.
  *
  * The contract every implementation keeps (the engine relies on each point):
- *  1. IDEMPOTENT: charge / refund / payout get our row id as `idempotencyKey`. Called again with the same key they
- *     must return the SAME object (never a second charge). Pass it as the processor's idempotency key.
+ *  1. IDEMPOTENT: charge / refund / payout / moveDisputeFunds get our row id as `idempotencyKey`. Called again with the
+ *     same key they must return the SAME object (never a second charge). Pass it as the processor's idempotency key.
+ *     A processor that forgets keys after a while (Stripe: 24 hours at the earliest) must also implement `findCharge`.
  *  2. DECLINES ARE ANSWERS, NOT ERRORS: a declined card is `{ status: "failed", failureCode, failureMessage }`.
  *     `failureMessage` is shown to the payer: plain words, never the processor's raw text or codes.
  *  3. THROW = "WE DON'T KNOW": a network error or timeout must throw. The payment then stays "pending" and the
@@ -159,6 +161,12 @@ export interface PaymentProvider {
   /** The current state of a payment (after a bank check, a "processing" bank transfer, or a lost answer).
    *  `hint` is only read by the test processor (its pretend bank check); real processors ignore it. */
   retrieve(providerRef: string, hint?: { testAction?: "approve" | "fail" }): Promise<ChargeOutcome>;
+  /** REQUIRED for a processor that forgets idempotency keys (Stripe: after 24 hours at the earliest); leave it out
+   *  only if a key is never forgotten (the test processor). The charge a payment made, found by our payment id
+   *  (`charge` put it in the processor's metadata); null = the processor never received that payment. A payment that
+   *  never got an answer is sent again with the same key for RESEND_WINDOW_MS (schedule.ts, 12 hours); after that the
+   *  sweep asks this instead, so a forgotten key can't turn a re-send into a second charge. Throw when you don't know. */
+  findCharge?(input: { paymentId: string; customerRef: string | null; createdAt: string }): Promise<ChargeOutcome | null>;
   /** Give up on a payment still waiting for the payer's bank check (after 30 minutes). Returns the final state. */
   cancel(providerRef: string): Promise<ChargeOutcome>;
 
@@ -180,6 +188,21 @@ export interface PaymentProvider {
   /** Pay a stable's available balance to its bank. destinationRef = the bank typed into Stayblz (test processor);
    *  merchantRef = the stable's processor account (real processors pay out from it). */
   payout(input: { merchantRef: string | null; destinationRef: string | null; amountCents: number; idempotencyKey: string }): Promise<PayoutOutcome>;
+  /** REQUIRED for a processor that takes a dispute on a stable's payment from Stayblz's own balance (Stripe
+   *  destination charges); leave it out if the processor takes it from the stable's account itself (the test
+   *  processor: a stable's money is only in Stayblz's books). Stayblz's books take the disputed money and the dispute
+   *  fee from the stable's balance (and give back what a won dispute returns); this makes the stable's processor
+   *  account match. "recover" = move amountCents from the stable's account (merchantRef) to Stayblz's; "return" = move
+   *  it back. paymentRef = the disputed payment. Idempotent on `idempotencyKey` (our row id), like `charge`. The paying
+   *  side doesn't have the money → { ok: false, message } in plain words (tried again an hour later). Throw when you
+   *  don't know (sent again with the same key a few minutes later). */
+  moveDisputeFunds?(input: {
+    direction: "recover" | "return";
+    merchantRef: string;
+    paymentRef: string;
+    amountCents: number;
+    idempotencyKey: string;
+  }): Promise<{ ok: true; providerRef: string } | { ok: false; message: string }>;
 
   /* ---- Webhooks: POST /api/billing/webhook/<name> ---- */
   /** Check the signature (and its timestamp) against the RAW body, then return the event in Stayblz's shape.
@@ -188,13 +211,14 @@ export interface PaymentProvider {
 }
 
 /**
- * Processors Stayblz can use. BILLING_PROVIDER picks one (default "test"). A real processor goes here, e.g.
- *   stripe: () => stripeProvider(),   // reads STRIPE_SECRET_KEY / STRIPE_WEBHOOK_SECRET / STRIPE_PUBLISHABLE_KEY
+ * Processors Stayblz can use. BILLING_PROVIDER picks one (default "test").
  * A factory may throw when its settings are missing: Stayblz then refuses card/bank payments (it never quietly
  * falls back to test money while billing is live; see `paymentProvider`).
  */
 const PROCESSORS: Record<string, () => PaymentProvider> = {
   test: () => testProvider,
+  // Reads STRIPE_SECRET_KEY, STRIPE_PUBLISHABLE_KEY, STRIPE_WEBHOOK_SECRET (+ STRIPE_CONNECT_WEBHOOK_SECRET).
+  stripe: () => stripeProvider(),
 };
 
 let override: PaymentProvider | null = null;

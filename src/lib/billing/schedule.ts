@@ -1,19 +1,23 @@
 import { supabase } from "../supabase";
-import { providerFor, type ChargeOutcome } from "./provider";
+import { paymentProvider, providerFor, type PaymentProvider } from "./provider";
 import { rpc } from "./errors";
-import { announceRefund, billingSettings, chargeRequest, finishPayment, payInvoice, type ChargeContext } from "./engine";
+import { announceRefund, billingSettings, chargeRequest, finishPayment, payInvoice, type ChargeContext, type PaymentOutcome } from "./engine";
 import { afterFailure, afterPayment } from "./outcomes";
 import { billingAlert, money } from "./alerts";
+import { syncDisputeTransfer } from "./disputeTransfers";
 import { shortDay } from "../appTime";
 
 /**
  * The billing schedule (every minute while the server is awake, and once when it starts):
- *   1. reconcile  payments left "pending": a crash between the processor and finish (ask again with the same key),
- *                 or a payer who never finished their bank check (given up after 30 minutes)
+ *   1. reconcile  payments left "pending": a crash between the processor and finish (ask again with the same key,
+ *                 or look it up once the key may be forgotten), or a payer who never finished their bank check
+ *                 (given up after 30 minutes)
  *   2. settle     bank transfers whose clearing time has come (backup for the processor's webhook)
  *   3. refunds    refunds still pending (backup for the webhook; or re-sent with the same key if never answered)
- *   4. cycle      renewals: end what was cancelled, open the next period's invoice, trial reminders
- *   5. collect    charge invoices due for automatic payment (renewals, client autopay), retry failures
+ *   4. disputes   a stable's processor account brought in step with the books after a dispute (processors that take
+ *                 disputes from Stayblz's balance only; see disputeTransfers.ts)
+ *   5. cycle      renewals: end what was cancelled, open the next period's invoice, trial reminders
+ *   6. collect    charge invoices due for automatic payment (renewals, client autopay), retry failures
  *
  * The server may sleep or restart; on waking the schedule catches up (everything is "due at or before now").
  * Each step claims its rows with a lease in SQL, so two runs at once never handle the same payment.
@@ -21,11 +25,35 @@ import { shortDay } from "../appTime";
  */
 type StaleRow = ChargeContext & { id: string };
 
-const report = () => ({ reconciled: 0, settled: 0, refunds: 0, renewalsOpened: 0, ended: 0, collected: 0, failed: 0, errors: 0 });
+const report = () => ({ reconciled: 0, settled: 0, refunds: 0, disputeTransfers: 0, renewalsOpened: 0, ended: 0, collected: 0, failed: 0, errors: 0 });
 export type SweepReport = ReturnType<typeof report>;
 
 /** How long a payer has to finish their bank check before the payment is called off. */
 export const ACTION_TIMEOUT_MS = 30 * 60_000;
+
+/** How long a payment that never got an answer is sent again with the same key. Processors forget keys after a while
+ *  (Stripe: 24 hours at the earliest), and a forgotten key would make a re-send a second charge; so after this the
+ *  sweep looks the payment up instead (`provider.findCharge`). Half of Stripe's minimum, to stay well clear of it. */
+export const RESEND_WINDOW_MS = 12 * 60 * 60_000;
+
+/** A payment the processor never received (it found nothing under our id): failed, nothing charged. */
+const NEVER_RECEIVED: PaymentOutcome = {
+  status: "failed",
+  providerRef: null,
+  failureCode: "processing_error",
+  failureMessage: "The payment didn't go through, and nothing was charged. Try again.",
+};
+
+/** A pending payment the processor never answered (a crash or a lost connection between charge and finish). */
+async function neverAnswered(provider: PaymentProvider, p: StaleRow): Promise<PaymentOutcome> {
+  // The processor may have forgotten the key by now: look the payment up, never send it again.
+  if (provider.findCharge && Date.now() - new Date(p.createdAt).getTime() >= RESEND_WINDOW_MS)
+    return (await provider.findCharge({ paymentId: p.paymentId, customerRef: p.customerRef, createdAt: p.createdAt })) ?? NEVER_RECEIVED;
+  // The same request with the same key (never a second charge). It must be the SAME request as the first try,
+  // off-session flag included (p.auto, as payInvoice sent it): a processor that gets a different request under a used
+  // key refuses it instead of answering, and the payment would stay pending until the key is forgotten.
+  return provider.charge(chargeRequest(p, p.auto));
+}
 
 async function reconcile(out: SweepReport) {
   const s = await billingSettings();
@@ -38,7 +66,7 @@ async function reconcile(out: SweepReport) {
         console.error(`[billing] pending payment ${p.id} belongs to processor "${p.provider}", which isn't connected`);
         continue;
       }
-      let outcome: ChargeOutcome;
+      let outcome: PaymentOutcome;
       if (p.providerRef) {
         // The processor answered before (e.g. waiting for the bank check): ask how it stands now.
         outcome = await provider.retrieve(p.providerRef);
@@ -48,8 +76,7 @@ async function reconcile(out: SweepReport) {
           if (outcome.status === "requires_action") continue;
         }
       } else {
-        // We never heard back: the same request with the same key (never a second charge).
-        outcome = await provider.charge(chargeRequest(p, true));
+        outcome = await neverAnswered(provider, p);
       }
       const result = await finishPayment(p.id, outcome);
       out.reconciled++;
@@ -115,6 +142,21 @@ async function refunds(out: SweepReport) {
   }
 }
 
+async function disputes(out: SweepReport) {
+  const provider = paymentProvider();
+  if (!provider.moveDisputeFunds) return;
+  const ids = await rpc<string[]>(supabase, "billing_dispute_transfer_claim", { p_provider: provider.name, p_test: !provider.live, p_limit: 20 });
+  for (const id of ids) {
+    try {
+      const result = await syncDisputeTransfer(provider, id);
+      if (result === "done") out.disputeTransfers++;
+      else if (result === "no_answer") out.errors++;
+    } catch {
+      out.errors++;
+    }
+  }
+}
+
 async function cycle(out: SweepReport) {
   const r = await rpc<{ created: unknown[]; ended: unknown[]; trialsEnding: { accountId: string; trialEnd: string; amount: number }[] }>(supabase, "billing_cycle", { p_limit: 100 });
   out.renewalsOpened += r.created.length;
@@ -171,7 +213,7 @@ export function runBillingSweep(): Promise<SweepReport> {
   if (running) return running;
   running = (async () => {
     const out = report();
-    for (const step of [reconcile, settle, refunds, cycle, collect]) {
+    for (const step of [reconcile, settle, refunds, disputes, cycle, collect]) {
       try {
         await step(out);
       } catch (error) {
