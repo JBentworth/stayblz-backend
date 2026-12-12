@@ -69,6 +69,11 @@ const PUBLIC_ROUTES = [
   // Marketplace cards for the Shopify store: the horse and one photo, nothing about the seller.
   'GET /api/public/marketplace/',
   'GET /api/public/marketplace/photos/:file',
+  // A community post the author marked shareable (or already set to public). Private posts are 404.
+  'GET /api/public/posts/:id',
+  'GET /api/public/posts/:id/avatar',
+  'GET /api/public/posts/:id/images/:image',
+  'POST /api/public/posts/:id/share',
   // Published racing data (no login, like any racing site).
   'GET /api/public/racing-overview',
   'GET /api/public/racing/calendar',

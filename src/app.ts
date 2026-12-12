@@ -41,6 +41,7 @@ import adminBillingRoutes from "./routes/adminBilling";
 import stallionRoutes from "./routes/stallions";
 import publicStallionRoutes from "./routes/stallionsPublic";
 import publicMarketplaceRoutes from "./routes/marketplacePublic";
+import publicPostRoutes from "./routes/publicPosts";
 import teamTaskRoutes from "./routes/teamTasks";
 import { supabase } from "./lib/supabase";
 import { createHash } from "node:crypto";
@@ -223,6 +224,8 @@ app.use("/api/auth", authRoutes);
 app.use("/api/public/stallions", publicStallionRoutes);
 // Marketplace cards without anything about the seller; the marketplace itself needs sign-in.
 app.use("/api/public/marketplace", publicMarketplaceRoutes);
+// Community posts the author has opened to the web (share links). Private posts stay 404.
+app.use("/api/public/posts", publicPostRoutes);
 app.use("/api/public", publicRacingRoutes);
 app.use("/api/updates", updatesRoutes);
 app.use("/api/racing", racingRoutes);

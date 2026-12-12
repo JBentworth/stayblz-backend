@@ -13,7 +13,7 @@ export const HORSE_SEXES = ["", "colt", "filly", "mare", "stallion", "gelding", 
 export const HORSE_STATUSES = ["racing", "training", "resting", "injured", "retired", "for_sale", "breeding"] as const;
 export const HORSE_VISIBILITY = ["inherit", "members", "followers", "private"] as const;
 export const INVENTORY_VISIBILITY = ["members", "followers", "private"] as const;
-export const POST_VISIBILITY = ["members", "followers"] as const;
+export const POST_VISIBILITY = ["members", "followers", "public"] as const;
 export const POST_KINDS = ["update", "horse_update", "announcement"] as const;
 export const SURFACES = ["", "dirt", "turf", "synthetic"] as const;
 
@@ -103,6 +103,22 @@ export function recordInput(body: Record<string, unknown>) {
   };
 }
 
+const FOLLOWERS_SHARE = "A followers-only post can't be shared outside Stayblz. Change who can see it first.";
+
+/** Outside the app only when the author asks, and never while the audience is followers-only. */
+function shareFlag(body: Record<string, unknown>, visibility: (typeof POST_VISIBILITY)[number]) {
+  if ("shareable" in body && typeof body.shareable !== "boolean") throw new InputError("Those settings couldn't be saved.");
+  const shareable = body.shareable === true || visibility === "public";
+  if (shareable && visibility === "followers") throw new InputError(FOLLOWERS_SHARE);
+  return shareable;
+}
+
+function stallionIdOf(body: Record<string, unknown>): string | null {
+  if (body.stallionId === undefined || body.stallionId === null) return null;
+  if (!isUuidValue(body.stallionId)) throw new InputError("Choose a published stallion.");
+  return body.stallionId;
+}
+
 export function postInput(body: Record<string, unknown>) {
   const imageIds = body.imageIds ?? [];
   if (!Array.isArray(imageIds) || imageIds.length > 4 || !imageIds.every(isUuidValue) || new Set(imageIds).size !== imageIds.length)
@@ -111,27 +127,47 @@ export function postInput(body: Record<string, unknown>) {
   if (horseId !== null && !isUuidValue(horseId)) throw new InputError("Choose one of your horses.");
   const text = clean(body.body, 2000, "post", 0, true);
   if (!text && !imageIds.length) throw new InputError("Write something or add a photo.");
+  const visibility = oneOf(body.visibility, POST_VISIBILITY, "audience", "members");
   return {
     body: text,
     kind: oneOf(body.kind, POST_KINDS, "post type", "update"),
     horse_id: horseId as string | null,
-    visibility: oneOf(body.visibility, POST_VISIBILITY, "audience", "members"),
+    stallion_id: stallionIdOf(body),
+    visibility,
+    shareable: shareFlag(body, visibility),
     imageIds: imageIds as string[],
   };
 }
 
 /** Sharing one of your horses to the Feed: an optional caption and who sees the post. */
 export function horseShareInput(body: Record<string, unknown>) {
+  const visibility = oneOf(body.visibility, POST_VISIBILITY, "audience", "members");
   return {
     body: clean(body.body, 2000, "caption", 0, true),
-    visibility: oneOf(body.visibility, POST_VISIBILITY, "audience", "members"),
+    visibility,
+    shareable: shareFlag(body, visibility),
     /** Switch a private horse to "Everyone" first (the owner said yes in the share dialog). */
     makeVisible: body.makeVisible === true,
   };
 }
 
+/** A partial edit. Omitted keys stay as they are. An empty body is allowed when photos remain. */
 export function postEditInput(body: Record<string, unknown>) {
-  return { body: clean(body.body, 2000, "post", 0, true) };
+  const out: {
+    body?: string;
+    visibility?: (typeof POST_VISIBILITY)[number];
+    shareable?: boolean;
+    stallion_id?: string | null;
+  } = {};
+  if ("body" in body) out.body = clean(body.body, 2000, "post", 0, true);
+  if ("visibility" in body) out.visibility = oneOf(body.visibility, POST_VISIBILITY, "audience");
+  if ("shareable" in body) {
+    if (typeof body.shareable !== "boolean") throw new InputError("Those settings couldn't be saved.");
+    out.shareable = body.shareable;
+  }
+  if ("stallionId" in body) out.stallion_id = stallionIdOf(body);
+  if (!Object.keys(out).length) throw new InputError("Nothing to save.");
+  return out;
 }
 
 export function commentInput(body: Record<string, unknown>) {
