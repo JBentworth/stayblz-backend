@@ -1,5 +1,5 @@
 -- Public sharing of community feed posts (customer acquisition).
--- Apply after 202612110005_stallion_roster_details.sql. Safe to run again.
+-- Apply after 202612120001_formfav_archive.sql. Safe to run again.
 -- Supabase project sxeienenawvnysnrtgyd.
 --
 -- A post stays inside Stayblz until the author publishes it outward:

@@ -2,7 +2,7 @@
 
 A community post can be opened on the web, and counted when someone shares it, so a link from another network can bring a new member back to Stayblz. Nothing here is visible until the author publishes it outward.
 
-The migration is `migrations/202612120001_public_post_sharing.sql` (Supabase project `sxeienenawvnysnrtgyd`). It is not applied by opening the pull request.
+The migration is `migrations/202612120002_public_post_sharing.sql` (Supabase project `sxeienenawvnysnrtgyd`). It is not applied by opening the pull request. It follows `202612120001_formfav_archive.sql` on main. Open PR #45 uses `202612120001_auction_archive.sql`; this file does not reuse that name.
 
 ## Who can be seen without signing in
 
