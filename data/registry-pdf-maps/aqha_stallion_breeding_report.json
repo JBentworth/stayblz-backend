@@ -1,6 +1,11 @@
 {
   "text": [
     {
+      "acroform": "BREEDING YEAR",
+      "source": "breeding.year",
+      "label": "Breeding year"
+    },
+    {
       "acroform": "STALLION NAME",
       "source": "horse.name",
       "label": "Stallion name"
