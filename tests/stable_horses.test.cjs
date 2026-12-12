@@ -93,38 +93,38 @@ test("set up: a stable with an owner and a plain member", async () => {
 });
 
 test("a stable horse can be marked as a client's horse, with the client's name", async () => {
-  const own = await call("/api/inventory", { as: owner, stable, json: { horseName: "Home Bred", clientName: "Ignored" } });
+  const own = await call("/api/inventory", { as: owner, stable, json: { breed: "Thoroughbred", horseName: "Home Bred", clientName: "Ignored" } });
   assert.equal(own.status, 201, JSON.stringify(own.data));
   assert.equal(own.data.item.ownership, "stable");
   assert.equal(own.data.item.clientName, "", "the stable's own horse never keeps a client name");
   assert.equal(own.data.item.photoVersion, null);
 
-  const client = await call("/api/inventory", { as: owner, stable, json: { horseName: "Boarder", ownership: "client", clientName: "  Dana Smith  " } });
+  const client = await call("/api/inventory", { as: owner, stable, json: { breed: "Thoroughbred", horseName: "Boarder", ownership: "client", clientName: "  Dana Smith  " } });
   assert.equal(client.status, 201);
   assert.equal(client.data.item.ownership, "client");
   assert.equal(client.data.item.clientName, "Dana Smith");
 
   // Switching back to the stable's own horse drops the client name.
-  const back = await call(`/api/inventory/${client.data.item.id}`, { as: owner, stable, method: "PATCH", json: { horseName: "Boarder", ownership: "stable", clientName: "Dana Smith" } });
+  const back = await call(`/api/inventory/${client.data.item.id}`, { as: owner, stable, method: "PATCH", json: { breed: "Thoroughbred", horseName: "Boarder", ownership: "stable", clientName: "Dana Smith" } });
   assert.equal(back.status, 200);
   assert.deepEqual([back.data.item.ownership, back.data.item.clientName], ["stable", ""]);
 
-  assert.equal((await call("/api/inventory", { as: owner, stable, json: { horseName: "Bad", ownership: "partner" } })).status, 400);
-  assert.equal((await call("/api/inventory", { as: owner, stable, json: { horseName: "Bad", ownership: "client", clientName: 42 } })).status, 400);
+  assert.equal((await call("/api/inventory", { as: owner, stable, json: { breed: "Thoroughbred", horseName: "Bad", ownership: "partner" } })).status, 400);
+  assert.equal((await call("/api/inventory", { as: owner, stable, json: { breed: "Thoroughbred", horseName: "Bad", ownership: "client", clientName: 42 } })).status, 400);
   // Spaces only = no name yet (not an error).
-  const blank = await call("/api/inventory", { as: owner, stable, json: { horseName: "Unnamed Client", ownership: "client", clientName: "   " } });
+  const blank = await call("/api/inventory", { as: owner, stable, json: { breed: "Thoroughbred", horseName: "Unnamed Client", ownership: "client", clientName: "   " } });
   assert.equal(blank.status, 201);
   assert.deepEqual([blank.data.item.ownership, blank.data.item.clientName], ["client", ""]);
-  assert.equal((await call("/api/inventory", { as: owner, stable, json: { horseName: "Long", ownership: "client", clientName: "x".repeat(121) } })).status, 400);
+  assert.equal((await call("/api/inventory", { as: owner, stable, json: { breed: "Thoroughbred", horseName: "Long", ownership: "client", clientName: "x".repeat(121) } })).status, 400);
   // Plain members can't change records.
-  assert.equal((await call("/api/inventory", { as: member, stable, json: { horseName: "Nope", ownership: "client" } })).status, 403);
+  assert.equal((await call("/api/inventory", { as: member, stable, json: { breed: "Thoroughbred", horseName: "Nope", ownership: "client" } })).status, 403);
   // Both show in the list with their labels.
   const list = await call("/api/inventory", { as: member, stable });
   assert.deepEqual(list.data.items.map((i) => [i.horseName, i.ownership]), [["Home Bred", "stable"], ["Boarder", "stable"], ["Unnamed Client", "client"]]);
 });
 
 test("stable horse photos: managers upload, members see, others can't, edits keep it, replace and remove clean up", async () => {
-  const horse = (await call("/api/inventory", { as: owner, stable, json: { horseName: "Photo Star", ownership: "client", clientName: "Dana Smith" } })).data.item;
+  const horse = (await call("/api/inventory", { as: owner, stable, json: { breed: "Thoroughbred", horseName: "Photo Star", ownership: "client", clientName: "Dana Smith" } })).data.item;
 
   // Only real photos, within the size limit, and only from the owner or a manager.
   const svg = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"></svg>');
@@ -154,7 +154,7 @@ test("stable horse photos: managers upload, members see, others can't, edits kee
   assert.equal((await call(`/api/inventory-photos/${horse.id}/not-a-uuid`, { as: member })).status, 404);
 
   // Editing the details keeps the photo and the client label.
-  const edited = await call(`/api/inventory/${horse.id}`, { as: owner, stable, method: "PATCH", json: { horseName: "Photo Star II", ownership: "client", clientName: "Dana Smith" } });
+  const edited = await call(`/api/inventory/${horse.id}`, { as: owner, stable, method: "PATCH", json: { breed: "Thoroughbred", horseName: "Photo Star II", ownership: "client", clientName: "Dana Smith" } });
   assert.equal(edited.status, 200);
   assert.equal(edited.data.item.photoVersion, v1);
   assert.equal(edited.data.item.horseName, "Photo Star II");
@@ -184,7 +184,7 @@ test("a client horse can be linked to a team member: the server checks the team 
   const linked = await call("/api/inventory", {
     as: owner,
     stable,
-    json: { horseName: "Milo's Mare", ownership: "client", clientUserId: member.toUpperCase(), clientName: "Someone Else" },
+    json: { breed: "Thoroughbred", horseName: "Milo's Mare", ownership: "client", clientUserId: member.toUpperCase(), clientName: "Someone Else" },
   });
   assert.equal(linked.status, 201, JSON.stringify(linked.data));
   assert.equal(linked.data.item.clientUserId, member, "saved as the member's own id");
@@ -192,13 +192,13 @@ test("a client horse can be linked to a team member: the server checks the team 
   const id = linked.data.item.id;
 
   // Only people on this team, and only real ids.
-  const outside = await call("/api/inventory", { as: owner, stable, json: { horseName: "Otto's", ownership: "client", clientUserId: outsider } });
+  const outside = await call("/api/inventory", { as: owner, stable, json: { breed: "Thoroughbred", horseName: "Otto's", ownership: "client", clientUserId: outsider } });
   assert.equal(outside.status, 400);
   assert.equal(outside.data.code, "client_not_on_team");
-  assert.equal((await call("/api/inventory", { as: owner, stable, json: { horseName: "Bad", ownership: "client", clientUserId: "milo" } })).status, 400);
-  assert.equal((await call("/api/inventory", { as: owner, stable, json: { horseName: "Bad", ownership: "client", clientUserId: 7 } })).status, 400);
+  assert.equal((await call("/api/inventory", { as: owner, stable, json: { breed: "Thoroughbred", horseName: "Bad", ownership: "client", clientUserId: "milo" } })).status, 400);
+  assert.equal((await call("/api/inventory", { as: owner, stable, json: { breed: "Thoroughbred", horseName: "Bad", ownership: "client", clientUserId: 7 } })).status, 400);
   // Plain members still can't save.
-  assert.equal((await call(`/api/inventory/${id}`, { as: member, stable, method: "PATCH", json: { horseName: "Mine", ownership: "client", clientUserId: member } })).status, 403);
+  assert.equal((await call(`/api/inventory/${id}`, { as: member, stable, method: "PATCH", json: { breed: "Thoroughbred", horseName: "Mine", ownership: "client", clientUserId: member } })).status, 403);
 
   // Everyone on the team sees the link, in the list, one horse and the tracker.
   const seen = (await call("/api/inventory", { as: member, stable })).data.items.find((i) => i.id === id);
@@ -211,14 +211,14 @@ test("a client horse can be linked to a team member: the server checks the team 
   assert.equal((await call(`/api/inventory/${id}`, { as: owner, stable })).data.item.clientName, "Milo Renamed");
 
   // Typing a name instead drops the link; so does making it the stable's own horse.
-  const typed = await call(`/api/inventory/${id}`, { as: owner, stable, method: "PATCH", json: { horseName: "Milo's Mare", ownership: "client", clientUserId: null, clientName: "Dana Smith" } });
+  const typed = await call(`/api/inventory/${id}`, { as: owner, stable, method: "PATCH", json: { breed: "Thoroughbred", horseName: "Milo's Mare", ownership: "client", clientUserId: null, clientName: "Dana Smith" } });
   assert.deepEqual([typed.data.item.clientUserId, typed.data.item.clientName], [null, "Dana Smith"]);
-  await call(`/api/inventory/${id}`, { as: owner, stable, method: "PATCH", json: { horseName: "Milo's Mare", ownership: "client", clientUserId: member } });
-  const own = await call(`/api/inventory/${id}`, { as: owner, stable, method: "PATCH", json: { horseName: "Milo's Mare", ownership: "stable", clientUserId: member } });
+  await call(`/api/inventory/${id}`, { as: owner, stable, method: "PATCH", json: { breed: "Thoroughbred", horseName: "Milo's Mare", ownership: "client", clientUserId: member } });
+  const own = await call(`/api/inventory/${id}`, { as: owner, stable, method: "PATCH", json: { breed: "Thoroughbred", horseName: "Milo's Mare", ownership: "stable", clientUserId: member } });
   assert.deepEqual([own.data.item.ownership, own.data.item.clientUserId, own.data.item.clientName], ["stable", null, ""]);
 
   // Someone who leaves the team: the horse keeps the name saved with it, no longer linked.
-  await call(`/api/inventory/${id}`, { as: owner, stable, method: "PATCH", json: { horseName: "Milo's Mare", ownership: "client", clientUserId: member } });
+  await call(`/api/inventory/${id}`, { as: owner, stable, method: "PATCH", json: { breed: "Thoroughbred", horseName: "Milo's Mare", ownership: "client", clientUserId: member } });
   await db.query("delete from stable_memberships where stable_id=$1 and user_id=$2", [stable, member]);
   const left = (await call("/api/inventory", { as: owner, stable })).data.items.find((i) => i.id === id);
   assert.deepEqual([left.ownership, left.clientUserId, left.clientName], ["client", null, "Milo Renamed"]);

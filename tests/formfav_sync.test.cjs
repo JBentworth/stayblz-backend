@@ -279,7 +279,7 @@ test("a hand-typed horse links to race data: its race row is completed, details 
 });
 
 test("owned horses: one owner per racing horse, locked details, records from race data, no alerts from before the link", async () => {
-  const horse = await call(ann, "/api/community/horses", { body: { name: "Uno", breed: "", status: "racing" } });
+  const horse = await call(ann, "/api/community/horses", { body: { name: "Uno", breed: "Standardbred", status: "racing" } });
   assert.equal(horse.status, 201);
   ids.annUno = horse.data.horse.id;
   const linked = await call(ann, `/api/community/horses/${ids.annUno}/formfav`, { body: { name: "Pacer Uno", code: "harness" } });
@@ -290,13 +290,13 @@ test("owned horses: one owner per racing horse, locked details, records from rac
   assert.equal(h.records.length, 1);
   assert.deepEqual([String(h.records[0].raceDate).slice(0, 10), h.records[0].track, h.records[0].finish, h.records[0].fieldSize, h.records[0].fromRaceData], [YESTERDAY, "Mohawk", 1, 2, true]);
 
-  const bens = await call(ben, "/api/community/horses", { body: { name: "Also Uno", status: "racing" } });
+  const bens = await call(ben, "/api/community/horses", { body: { name: "Also Uno", breed: "Standardbred", status: "racing" } });
   const claimed = await call(ben, `/api/community/horses/${bens.data.horse.id}/formfav`, { body: { name: "Pacer Uno", code: "harness" } });
   assert.equal(claimed.status, 409);
   assert.equal(claimed.data.code, "formfav_claimed");
   assert.equal((await call(ben, `/api/community/horses/${ids.annUno}/formfav`, { body: { name: "Pacer Uno", code: "harness" } })).status, 404);
 
-  const edit = await call(ann, `/api/community/horses/${ids.annUno}`, { method: "PATCH", body: { name: "Uno", sire: "Mine", sex: "mare", color: "Bay", status: "racing" } });
+  const edit = await call(ann, `/api/community/horses/${ids.annUno}`, { method: "PATCH", body: { name: "Uno", breed: "Standardbred", sire: "Mine", sex: "mare", color: "Bay", status: "racing" } });
   assert.equal(edit.status, 200);
   assert.deepEqual([edit.data.horse.sire, edit.data.horse.sex, edit.data.horse.color], ["Somebeachsomewhere", "gelding", "Bay"]);
   const rec = h.records[0].id;

@@ -81,7 +81,7 @@ test("ordinary accounts create owned stables without gaining platform admin", as
 test("membership is required for every stable route including direct IDs and superadmins", async () => {
   const r = await call(alice, "/api/inventory", {
     stable: stableA,
-    body: { horseName: "Owned Horse", stable_id: stableB, created_by: bob },
+    body: { breed: "Thoroughbred", horseName: "Owned Horse", stable_id: stableB, created_by: bob },
   });
   assert.equal(r.status, 201);
   horseA = r.data.item.id;
@@ -174,7 +174,7 @@ test("invites are email-bound, one-use and never expose stored tokens; members c
     (
       await call(bob, "/api/inventory", {
         stable: stableA,
-        body: { horseName: "No permission" },
+        body: { breed: "Thoroughbred", horseName: "No permission" },
       })
     ).status,
     403,

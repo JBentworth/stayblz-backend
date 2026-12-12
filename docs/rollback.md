@@ -1,0 +1,37 @@
+# Pulling a care-network feature back
+
+Each feature has its own switch. Unset means on. Set the variable to `off` and restart the API. That feature's routes answer 404, and its fields are left out of horse and barn responses. The other features keep working. Nothing is deleted.
+
+`GET /api/features` returns the five booleans so the website can hide the matching screens.
+
+| Feature | Env var | What switches off |
+|---|---|---|
+| Ownership states | `FEATURE_OWNERSHIP_STATES` | Claims, staff claim decisions, staff breed changes, registry ingest, and the horse fields `registryDocumented`, `owned`, `disclaimer`, and barn `ownerClaim` |
+| Transfers | `FEATURE_TRANSFERS` | Starting, confirming, disputing, and settling a transfer, and the staff transfer queue |
+| Breed confirmation | `FEATURE_BREED_CONFIRMATION` | Certificate upload, the registry inbox address, inbound registry mail, and the fields `breedConfirmed` and `breedConfirmationNeeded` |
+| Registry memberships | `FEATURE_REGISTRY_MEMBERSHIPS` | Saved memberships, member vs non-member filing fees, renewal cost, and the expiry bell |
+| Registry filings | `FEATURE_REGISTRY_FILINGS` | The form list, drafts, uploads, and marking a form submitted or confirmed |
+
+Sending a horse to a trainer, vet, or farrier is not behind one of these switches.
+
+## Switch one feature off
+
+1. On the API host, set that one variable to `off`. Leave the others unset.
+2. Restart the API.
+3. Check `GET /api/features`. Only that boolean is false.
+
+Example: `FEATURE_TRANSFERS=off`
+
+## Switch everything in this release off
+
+Set all five variables to `off` and restart. The new screens disappear. Horses, barns, and the rest of Stayblz stay as they were.
+
+## Remove the release completely
+
+Do this only with Jason's approval. The up migration has not been applied until he says so.
+
+1. Revert the squash commit of this pull request on `main` and deploy that API. The flags are then gone with the code, so do not leave the new routes running against a database that still has the tables, and do not drop the tables while the new code is still running.
+2. Apply `migrations/202612120005_care_network.down.sql` to the database. It deletes the `care` alerts, drops the tables this release added, and drops the columns it added on `owner_horses` and `member_horses`. It does not drop or rename columns that existed before this release.
+3. Reload the API schema cache (the down file sends that notice).
+
+The forward test suite does not run `*.down.sql`.

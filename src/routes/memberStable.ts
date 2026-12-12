@@ -10,6 +10,8 @@ import { asyncRoute } from "../middleware/asyncRoute";
 import { authLimit } from "../middleware/authLimits";
 import { supabase } from "../lib/supabase";
 import { IMAGE_TYPES, MAX_IMAGE_BYTES, communityStorage } from "../lib/communityStorage";
+import { breedCode, breedFlags } from "../lib/careNetwork";
+import { featureOn } from "../lib/features";
 import {
   scope,
   text,
@@ -21,6 +23,15 @@ import {
   withClientMembers,
   teamMember,
 } from "../lib/workspace";
+function breedsDiffer(current: unknown, next: unknown) {
+  const left = typeof current === "string" ? current : "";
+  const right = typeof next === "string" ? next : "";
+  const a = breedCode(left);
+  const b = breedCode(right);
+  if (a && b) return a !== b;
+  return left.trim().toLowerCase() !== right.trim().toLowerCase();
+}
+
 export const memberInventory = Router(),
   memberHorses = Router(),
   memberFeed = Router();
@@ -36,6 +47,35 @@ const validId = (req: any, res: any, next: any) =>
     : res.status(404).json({ error: "Record not found." });
 /** Stable horses as the browser sees them, with linked clients' current names (see withClientMembers). */
 const shownItems = (req: Request, rows: any[]) => withClientMembers(scope(req).stable.id, rows.map(inventoryRecord));
+/**
+ * A barn horse sent from an owner's horse carries that link and the registry state.
+ * `owned` is the old name for `registryDocumented`. A barn-only horse has neither.
+ */
+async function withOwnerClaims<T extends { id: string }>(rows: any[], items: T[]) {
+  const ids = [...new Set(rows.map((row) => row.owner_horse_id).filter((id): id is string => typeof id === "string"))];
+  const claims = new Map<string, { ownership_status: string; breed_source: string; breed: string }>();
+  if (ids.length) {
+    const { data, error } = await supabase.from("owner_horses").select("id,ownership_status,breed_source,breed").in("id", ids);
+    if (error) throw error;
+    for (const horse of data ?? []) claims.set(horse.id as string, horse);
+  }
+  const linked = new Map(rows.map((row) => [row.id as string, (row.owner_horse_id as string | null) ?? null]));
+  return items.map((item) => {
+    const ownerHorseId = linked.get(item.id) ?? null;
+    const horse = ownerHorseId ? claims.get(ownerHorseId) : undefined;
+    const extra: Record<string, unknown> = { ownerHorseId };
+    if (featureOn("ownershipStates")) {
+      const ownerClaim = horse?.ownership_status ?? null;
+      extra.ownerClaim = ownerClaim;
+      extra.registryDocumented = ownerClaim === "registry_documented";
+      extra.owned = extra.registryDocumented;
+    }
+    if (featureOn("breedConfirmation")) {
+      Object.assign(extra, horse ? breedFlags(horse.breed, horse.breed_source) : breedFlags((item as { breed?: string }).breed, "owner_entered"));
+    }
+    return { ...item, ...extra };
+  });
+}
 const shownItem = async (req: Request, row: any) => (await shownItems(req, [row]))[0];
 const NOT_ON_TEAM = "Pick someone on this team, or type the client's name.";
 /**
@@ -65,11 +105,18 @@ memberInventory.get(
   asyncRoute(async (req, res) => {
     const { data, error } = await supabase
       .from("member_horses")
-      .select("id,inventory")
+      .select("id,inventory,owner_horse_id")
       .eq("stable_id", scope(req).stable.id)
       .order("created_at");
     if (error) return unavailable(res);
-    res.json({ items: await shownItems(req, data ?? []) });
+    const rows = data ?? [];
+    try {
+      const body: Record<string, unknown> = { items: await withOwnerClaims(rows, await shownItems(req, rows)) };
+      if (featureOn("ownershipStates")) body.disclaimer = "Stayblz does not establish legal ownership. Ownership is recorded by The Jockey Club (Thoroughbreds) and AQHA (Quarter Horses).";
+      res.json(body);
+    } catch {
+      unavailable(res);
+    }
   }),
 );
 memberInventory.get(
@@ -132,12 +179,17 @@ memberInventory.patch(
     // Editing the details keeps the horse's photo (it has its own routes below).
     const current = await supabase
       .from("member_horses")
-      .select("inventory")
+      .select("inventory,owner_horse_id")
       .eq("stable_id", scope(req).stable.id)
       .eq("id", req.params.id)
       .maybeSingle();
     if (current.error) return unavailable(res);
     if (!current.data) return res.status(404).json({ error: "Record not found." });
+    if (featureOn("ownershipStates") && current.data.owner_horse_id && breedsDiffer(current.data.inventory?.breed, inventory.breed)) {
+      const linked = await supabase.from("owner_horses").select("ownership_status").eq("id", current.data.owner_horse_id).maybeSingle();
+      if (linked.data?.ownership_status === "registry_documented")
+        return res.status(409).json({ error: "This horse's breed is locked.", code: "breed_locked" });
+    }
     const photo = current.data.inventory?.photo;
     const { data, error } = await supabase
       .from("member_horses")

@@ -1,6 +1,6 @@
 import type { ProfileDetails } from "./accounts";
 
-/** Keys match public.stayblz_community_roles(). They describe people; they never grant access. */
+/** Keys match public.stayblz_community_roles(). They describe people; they never grant access. Vet and farrier are labels only. */
 export const COMMUNITY_ROLES = [
   "owner", "syndicate", "breeder", "bloodstock",
   "trainer", "assistant_trainer", "jockey", "apprentice", "exercise_rider", "jockey_agent",

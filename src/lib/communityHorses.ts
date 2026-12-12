@@ -1,3 +1,5 @@
+import { breedFlags } from "./careNetwork";
+import { featureOn } from "./features";
 import { supabase } from "./supabase";
 import { linkView } from "./formFavLink";
 
@@ -10,12 +12,38 @@ import { linkView } from "./formFavLink";
 const num = (v: unknown) => (typeof v === "number" ? v : Number(v ?? 0));
 
 export const HORSE_COLUMNS =
-  "id,owner_id,name,breed,sex,foaled_year,color,sire,dam,status,trainer,location,description,visibility,cover_image_id,created_at,updated_at,formfav_name,formfav_code,formfav_key,formfav_runner_id,formfav_linked_at,formfav_synced_at,formfav_alerts,require_approval,owner_share_bps";
+  "id,owner_id,name,breed,sex,foaled_year,color,sire,dam,status,trainer,location,description,visibility,cover_image_id,created_at,updated_at,formfav_name,formfav_code,formfav_key,formfav_runner_id,formfav_linked_at,formfav_synced_at,formfav_alerts,require_approval,owner_share_bps,ownership_status,ownership_breed,registry,registration_number,breed_source";
 
 export type Stats = { starts: number; wins: number; places: number; shows: number; earnings_cents: number; last_race: string | null };
 const noStats: Stats = { starts: 0, wins: 0, places: 0, shows: 0, earnings_cents: 0, last_race: null };
 
 export type HorseRole = "lead" | "coowner";
+
+export type CareLevel = "owner" | "view" | "edit_records" | "edit_records_and_bill";
+
+/** One access decision for papers, records and photos. Providers are never owners. */
+export type HorseAccess = {
+  role: HorseRole | "provider";
+  level: CareLevel;
+  providerId?: string;
+  providerType?: "trainer" | "vet" | "farrier";
+  paperIds?: string[];
+  /** Stored for a later billing phase. This phase never charges. */
+  canBill: boolean;
+};
+
+const visitDays = () => {
+  const n = Number(process.env.CARE_VISIT_DAYS ?? 30);
+  return Number.isFinite(n) && n >= 1 && n <= 365 ? n : 30;
+};
+
+/** Vet and farrier visits end this many days after the last record (or after they accepted, if none yet). */
+export function careVisitOpen(row: { provider_type: string; last_record_at?: string | null; accepted_at?: string | null; created_at?: string | null }) {
+  if (row.provider_type === "trainer") return true;
+  const start = row.last_record_at || row.accepted_at || row.created_at;
+  if (!start) return false;
+  return Date.now() <= Date.parse(start) + visitDays() * 864e5;
+}
 
 export function horseView(
   h: any,
@@ -37,6 +65,14 @@ export function horseView(
     trainer: h.trainer,
     location: h.location,
     description: h.description,
+    ...(featureOn("ownershipStates")
+      ? {
+          registryDocumented: h.ownership_status === "registry_documented",
+          owned: h.ownership_status === "registry_documented",
+          disclaimer: "Stayblz does not establish legal ownership. Ownership is recorded by The Jockey Club (Thoroughbreds) and AQHA (Quarter Horses).",
+        }
+      : {}),
+    ...(featureOn("breedConfirmation") ? breedFlags(h.breed, h.breed_source) : {}),
     // Only the owner needs to know the privacy setting.
     visibility: opts.mine ? h.visibility : undefined,
     coverImageId: h.cover_image_id,
@@ -136,17 +172,53 @@ export async function accountActive(id: string) {
 const fullName = (a: { first_name?: string | null; last_name?: string | null } | undefined) =>
   `${a?.first_name ?? ""} ${a?.last_name ?? ""}`.trim() || "Stayblz member";
 
-/** The viewer's role on a horse: its lead owner, an accepted co-owner, or null. */
-export async function horseRole(horse: { id: string; owner_id: string }, viewer: string): Promise<HorseRole | null> {
-  if (viewer === horse.owner_id) return "lead";
-  const { data, error } = await supabase
+/**
+ * Who may open this horse's private records right now.
+ * Lead and accepted co-owners have owner access. An active provider has only the access they were sent.
+ * A vet or farrier whose visit has ended is closed out here, which cuts papers, records and photos together.
+ */
+export async function horseAccess(horse: { id: string; owner_id: string }, viewer: string): Promise<HorseAccess | null> {
+  if (viewer === horse.owner_id) return { role: "lead", level: "owner", canBill: false };
+  const { data: member, error } = await supabase
     .from("owner_horse_members")
     .select("status")
     .eq("horse_id", horse.id)
     .eq("account_id", viewer)
     .maybeSingle();
   if (error) throw error;
-  return data?.status === "accepted" ? "coowner" : null;
+  if (member?.status === "accepted") return { role: "coowner", level: "owner", canBill: false };
+  const { data: grant, error: grantError } = await supabase
+    .from("care_providers")
+    .select("id,provider_type,access,paper_ids,status,last_record_at,accepted_at,created_at")
+    .eq("horse_id", horse.id)
+    .eq("account_id", viewer)
+    .eq("status", "active")
+    .maybeSingle();
+  if (grantError) throw grantError;
+  if (!grant) return null;
+  if (!careVisitOpen(grant)) {
+    await supabase
+      .from("care_providers")
+      .update({ status: "ended", ended_at: new Date().toISOString() })
+      .eq("id", grant.id)
+      .eq("status", "active");
+    return null;
+  }
+  const paperIds = Array.isArray(grant.paper_ids) ? (grant.paper_ids as string[]) : [];
+  return {
+    role: "provider",
+    level: grant.access as CareLevel,
+    providerId: grant.id as string,
+    providerType: grant.provider_type as HorseAccess["providerType"],
+    paperIds,
+    canBill: grant.access === "edit_records_and_bill",
+  };
+}
+
+/** The viewer's ownership role: lead, accepted co-owner, or null. Providers are not owners. */
+export async function horseRole(horse: { id: string; owner_id: string }, viewer: string): Promise<HorseRole | null> {
+  const access = await horseAccess(horse, viewer);
+  return access && access.role !== "provider" ? access.role : null;
 }
 
 /** Ids of the horses this member co-owns (accepted, not their own). */
