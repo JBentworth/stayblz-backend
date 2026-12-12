@@ -7,7 +7,7 @@ import { supabase } from "../lib/supabase";
 import { communityStorage } from "../lib/communityStorage";
 import { PAPER_FILE_TYPES } from "../lib/horsePapers";
 import { CareInputError, OWNERSHIP_DISCLAIMER, breedCode, registryForBreed } from "../lib/careNetwork";
-import { documentById, documentsForBreed, prefillFromHorse, publicDocument } from "../lib/registryFilings";
+import { documentById, documentsForBreed, membershipStanding, prefillFromHorse, publicDocument, type MembershipStanding } from "../lib/registryFilings";
 import { ingestRegistryEvidence } from "../lib/registryEvidence";
 
 const me = (req: Request) => (req as AuthenticatedRequest).user;
@@ -70,10 +70,17 @@ export function mountRegistryFilings(router: Router) {
       const horse = await leadHorse(res, req.params.id, me(req).id);
       if (!horse) return;
       const breed = breedCode(horse.breed);
+      const registry = breed ? registryForBreed(breed) : null;
+      let standing: MembershipStanding = "none";
+      if (registry) {
+        const { data } = await supabase.from("registry_memberships").select("expires_on,term").eq("account_id", me(req).id).eq("registry", registry).maybeSingle();
+        if (data) standing = membershipStanding(data.expires_on, data.term);
+      }
       res.json({
         breed: horse.breed,
-        registry: breed ? registryForBreed(breed) : null,
-        documents: documentsForBreed(horse.breed).map(publicDocument),
+        registry,
+        membershipStatus: standing,
+        documents: documentsForBreed(horse.breed).map((doc) => publicDocument(doc, standing)),
         disclaimer: OWNERSHIP_DISCLAIMER,
       });
     }),

@@ -10,7 +10,7 @@ import { asyncRoute } from "../middleware/asyncRoute";
 import { authLimit } from "../middleware/authLimits";
 import { supabase } from "../lib/supabase";
 import { IMAGE_TYPES, MAX_IMAGE_BYTES, communityStorage } from "../lib/communityStorage";
-import { breedCode } from "../lib/careNetwork";
+import { breedCode, breedFlags } from "../lib/careNetwork";
 import {
   scope,
   text,
@@ -52,18 +52,20 @@ const shownItems = (req: Request, rows: any[]) => withClientMembers(scope(req).s
  */
 async function withOwnerClaims<T extends { id: string }>(rows: any[], items: T[]) {
   const ids = [...new Set(rows.map((row) => row.owner_horse_id).filter((id): id is string => typeof id === "string"))];
-  const claims = new Map<string, string>();
+  const claims = new Map<string, { ownership_status: string; breed_source: string; breed: string }>();
   if (ids.length) {
-    const { data, error } = await supabase.from("owner_horses").select("id,ownership_status").in("id", ids);
+    const { data, error } = await supabase.from("owner_horses").select("id,ownership_status,breed_source,breed").in("id", ids);
     if (error) throw error;
-    for (const horse of data ?? []) claims.set(horse.id as string, horse.ownership_status as string);
+    for (const horse of data ?? []) claims.set(horse.id as string, horse);
   }
   const linked = new Map(rows.map((row) => [row.id as string, (row.owner_horse_id as string | null) ?? null]));
   return items.map((item) => {
     const ownerHorseId = linked.get(item.id) ?? null;
-    const ownerClaim = ownerHorseId ? claims.get(ownerHorseId) ?? null : null;
+    const horse = ownerHorseId ? claims.get(ownerHorseId) : undefined;
+    const ownerClaim = horse?.ownership_status ?? null;
     const registryDocumented = ownerClaim === "registry_documented";
-    return { ...item, ownerHorseId, registryDocumented, owned: registryDocumented, ownerClaim };
+    const flags = horse ? breedFlags(horse.breed, horse.breed_source) : breedFlags((item as { breed?: string }).breed, "owner_entered");
+    return { ...item, ownerHorseId, registryDocumented, owned: registryDocumented, ownerClaim, ...flags };
   });
 }
 const shownItem = async (req: Request, row: any) => (await shownItems(req, [row]))[0];

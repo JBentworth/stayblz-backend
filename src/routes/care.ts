@@ -29,6 +29,7 @@ import {
 } from "../lib/careNetwork";
 import { documentClaimAsEvidence, maybeAutoApproveTransfer } from "../lib/registryEvidence";
 import { mountRegistryFilings } from "./registryFilings";
+import { mountBreedEvidence } from "./breedEvidence";
 
 /**
  * Care network, phase 1. No bills are created and nothing is emailed or texted.
@@ -1167,7 +1168,7 @@ careAdmin.get(
 careAdmin.get(
   "/evidence",
   asyncRoute(async (req, res) => {
-    const { data, error } = await supabase.from("registry_evidence").select("id,registry,registration_number,owner_name_on_record,event,source,match_confidence,matched_at,owner_horse_id,created_at").is("matched_at", null).order("created_at").limit(100);
+    const { data, error } = await supabase.from("registry_evidence").select("id,registry,registration_number,owner_name_on_record,event,source,match_confidence,matched_at,owner_horse_id,needs_review,owner_mismatch,auth_strength,created_at").is("matched_at", null).order("created_at").limit(100);
     if (error) return unavailable(res, error);
     res.json({
       evidence: (data ?? []).map((row) => ({
@@ -1179,6 +1180,9 @@ careAdmin.get(
         source: row.source,
         matchConfidence: Number(row.match_confidence),
         ownerHorseId: row.owner_horse_id,
+        needsReview: row.needs_review === true,
+        ownerMismatch: row.owner_mismatch === true,
+        authStrength: row.auth_strength,
         createdAt: row.created_at,
       })),
       disclaimer: OWNERSHIP_DISCLAIMER,
@@ -1270,6 +1274,7 @@ careAdmin.post(
 );
 
 mountRegistryFilings(myHorses);
+mountBreedEvidence(myHorses);
 
 /* ============================== Public invite preview ============================== */
 

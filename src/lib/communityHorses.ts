@@ -1,3 +1,4 @@
+import { breedFlags } from "./careNetwork";
 import { supabase } from "./supabase";
 import { linkView } from "./formFavLink";
 
@@ -10,7 +11,7 @@ import { linkView } from "./formFavLink";
 const num = (v: unknown) => (typeof v === "number" ? v : Number(v ?? 0));
 
 export const HORSE_COLUMNS =
-  "id,owner_id,name,breed,sex,foaled_year,color,sire,dam,status,trainer,location,description,visibility,cover_image_id,created_at,updated_at,formfav_name,formfav_code,formfav_key,formfav_runner_id,formfav_linked_at,formfav_synced_at,formfav_alerts,require_approval,owner_share_bps,ownership_status,ownership_breed,registry,registration_number";
+  "id,owner_id,name,breed,sex,foaled_year,color,sire,dam,status,trainer,location,description,visibility,cover_image_id,created_at,updated_at,formfav_name,formfav_code,formfav_key,formfav_runner_id,formfav_linked_at,formfav_synced_at,formfav_alerts,require_approval,owner_share_bps,ownership_status,ownership_breed,registry,registration_number,breed_source";
 
 export type Stats = { starts: number; wins: number; places: number; shows: number; earnings_cents: number; last_race: string | null };
 const noStats: Stats = { starts: 0, wins: 0, places: 0, shows: 0, earnings_cents: 0, last_race: null };
@@ -54,6 +55,7 @@ export function horseView(
     ownerId: h.owner_id,
     name: h.name,
     breed: h.breed,
+    ...breedFlags(h.breed, h.breed_source),
     sex: h.sex,
     foaledYear: h.foaled_year,
     color: h.color,

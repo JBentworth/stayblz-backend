@@ -7,6 +7,7 @@ process.env.SUPABASE_URL = "http://127.0.0.1:1";
 process.env.SUPABASE_SECRET_KEY = "test-only";
 process.env.NODE_ENV = "test";
 process.env.REGISTRY_INGEST_SECRET = "test-registry-ingest-secret-32chars";
+process.env.REGISTRY_INBOUND_SECRET = "test-registry-inbound-secret-32ch";
 const { app } = require("../dist/app");
 const auth = require("../dist/middleware/auth");
 const { supabase } = require("../dist/lib/supabase");
@@ -343,7 +344,7 @@ test("breed is required, must match the registry, and only staff can change a do
   assert.ok(docs.data.documents.every((doc) => doc.registry === "AQHA"));
   assert.equal(docs.data.documents.some((doc) => /embryo|artificial/i.test(doc.title + doc.category)), true);
   const transferDoc = docs.data.documents.find((doc) => doc.id === "aqha-transfer-report");
-  assert.match(transferDoc.fee, /Transfer/);
+  assert.match(transferDoc.fee, /Transfer|non-member|\$40|\$110/);
   const tb = await horse(ann, { name: "TB Forms", breed: "Thoroughbred" });
   const tbDocs = await call(ann, `/api/my-horses/${tb}/filings/documents`);
   assert.equal(tbDocs.data.documents.some((doc) => doc.id === "jc-not-eligible-ai-et-frozen"), false);
@@ -361,6 +362,124 @@ test("breed is required, must match the registry, and only staff can change a do
   assert.equal(confirmed.status, 200, JSON.stringify(confirmed.data));
   assert.equal(confirmed.data.status, "confirmed");
   assert.ok(confirmed.data.evidence.id);
+});
+
+function certificatePdf(lines) {
+  return Buffer.concat([Buffer.from("%PDF-1.4\n"), Buffer.from(lines.join("\n")), Buffer.from("\n%%EOF")]);
+}
+
+test("a certificate or a verified registry email confirms the breed, and a mismatch waits for staff", async () => {
+  const id = await horse(ann, { name: "Cert Horse", breed: "Quarter Horse", foaledYear: 2019, sire: "Easy Jet", dam: "Public Dam" });
+  assert.equal((await call(ann, `/api/community/horses/${id}`)).data.horse.breedConfirmationNeeded, true);
+  assert.equal((await call(ann, `/api/community/horses/${id}`)).data.horse.breedConfirmed, false);
+  const file = certificatePdf([
+    "Registry: AQHA",
+    "Registration: 1234567",
+    "Horse: Cert Horse",
+    "Breed: Quarter Horse",
+    "Sire: Easy Jet",
+    "Dam: Public Dam",
+    "Foal year: 2019",
+    "Owner: Ann Archer",
+  ]);
+  const uploaded = await call(ann, `/api/my-horses/${id}/certificate`, { raw: file, type: "application/pdf" });
+  assert.equal(uploaded.status, 201, JSON.stringify(uploaded.data));
+  assert.equal(uploaded.data.breedConfirmed, true);
+  assert.equal(uploaded.data.ownerMismatch, false);
+  const shown = await call(ann, `/api/community/horses/${id}`);
+  assert.equal(shown.data.horse.breedConfirmed, true);
+  assert.equal(shown.data.horse.breedConfirmationNeeded, false);
+  assert.equal(shown.data.horse.registryDocumented, true);
+  assert.equal((await call(ann, `/api/my-horses/${id}/certificate`)).status, 200);
+
+  const other = await horse(ben, { name: "Second Cert", breed: "Quarter Horse", foaledYear: 2018, sire: "Easy Jet", dam: "Public Dam" });
+  const clash = await call(ben, `/api/my-horses/${other}/certificate`, {
+    raw: certificatePdf([
+      "Registry: AQHA", "Registration: 1234567", "Horse: Second Cert", "Breed: Quarter Horse",
+      "Sire: Easy Jet", "Dam: Public Dam", "Foal year: 2018", "Owner: Ben Bishop",
+    ]),
+    type: "application/pdf",
+  });
+  assert.equal(clash.status, 201, JSON.stringify(clash.data));
+  assert.equal(clash.data.needsReview, true);
+  assert.equal(clash.data.breedConfirmed, false);
+
+  const flagged = await horse(ann, { name: "Flag Horse", breed: "Quarter Horse", foaledYear: 2017, sire: "Easy Jet", dam: "Public Dam" });
+  const mismatch = await call(ann, `/api/my-horses/${flagged}/certificate`, {
+    raw: certificatePdf([
+      "Registry: AQHA", "Registration: 7654321", "Horse: Flag Horse", "Breed: Quarter Horse",
+      "Sire: Easy Jet", "Dam: Public Dam", "Foal year: 2017", "Owner: Someone Else",
+    ]),
+    type: "application/pdf",
+  });
+  assert.equal(mismatch.data.breedConfirmed, true);
+  assert.equal(mismatch.data.ownerMismatch, true);
+  assert.equal((await call(ann, `/api/community/horses/${flagged}`)).data.horse.registryDocumented, false);
+  const queue = await call(staff, "/api/admin/care/evidence");
+  assert.ok(queue.data.evidence.some((row) => row.ownerMismatch === true || row.needsReview === true));
+
+  const mailed = await horse(ann, { name: "Mail Horse", breed: "Quarter Horse", foaledYear: 2016, sire: "Easy Jet", dam: "Public Dam" });
+  const inbox = await call(ann, `/api/my-horses/${mailed}/registry-inbox`);
+  assert.match(inbox.data.address, /^reg-[0-9a-f]{32}@stayblz-app\.com$/);
+  const weak = await fetch(origin + "/api/internal/registry-inbound", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: "Bearer " + process.env.REGISTRY_INBOUND_SECRET },
+    body: JSON.stringify({ to: inbox.data.address, from: "friend@example.test", text: "AQHA\nRegistration: 2222222\nOwner: Ann Archer\nEvent: registration\nHorse: Mail Horse\nSire: Easy Jet\nDam: Public Dam\nBreed: Quarter Horse\n", authenticationResults: "" }),
+  });
+  const weakBody = await weak.json();
+  assert.equal(weak.status, 202);
+  assert.equal(weakBody.needsReview, true);
+  const strong = await fetch(origin + "/api/internal/registry-inbound", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: "Bearer " + process.env.REGISTRY_INBOUND_SECRET },
+    body: JSON.stringify({
+      to: inbox.data.address,
+      originalFrom: "records@aqha.org",
+      text: "AQHA confirmation\nRegistration: 2222222\nOwner: Ann Archer\nEvent: registration\nHorse: Mail Horse\nSire: Easy Jet\nDam: Public Dam\nBreed: Quarter Horse\n",
+      authenticationResults: "dkim=pass header.d=aqha.org",
+    }),
+  });
+  const strongBody = await strong.json();
+  assert.equal(strong.status, 202, JSON.stringify(strongBody));
+  assert.equal(strongBody.breedConfirmed, true);
+  assert.equal((await fetch(origin + "/api/internal/registry-inbound", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" })).status, 401);
+});
+
+test("a registry membership changes the filing fee and reminds the owner in the app", async () => {
+  const id = await horse(ann, { name: "Member Horse", breed: "Quarter Horse" });
+  const isoDays = (n) => {
+    const d = new Date();
+    d.setUTCDate(d.getUTCDate() + n);
+    return d.toISOString().slice(0, 10);
+  };
+  const expires = isoDays(10);
+  const created = await call(ann, "/api/registry-memberships", { body: { registry: "AQHA", memberId: "998877", expiresOn: expires, term: "12-month" } });
+  assert.equal(created.status, 201, JSON.stringify(created.data));
+  assert.equal(created.data.membership.status, "expiring");
+  assert.match(created.data.membership.renewal.cost, /\$70/);
+  assert.equal(created.data.membership.renewal.url, "https://www.aqha.com/aqha-fees");
+  const docs = await call(ann, `/api/my-horses/${id}/filings/documents`);
+  const transfer = docs.data.documents.find((doc) => doc.id === "aqha-transfer-report");
+  assert.match(transfer.fee, /non-member/);
+  assert.ok(transfer.renewal);
+  const current = await call(ann, `/api/registry-memberships/${created.data.membership.id}`, {
+    method: "PATCH",
+    body: { registry: "AQHA", memberId: "998877", expiresOn: isoDays(90), term: "12-month" },
+  });
+  assert.equal(current.data.membership.status, "current");
+  assert.equal(current.data.membership.renewal, null);
+  const memberDocs = await call(ann, `/api/my-horses/${id}/filings/documents`);
+  assert.match(memberDocs.data.documents.find((doc) => doc.id === "aqha-transfer-report").fee, /member/);
+  await call(ann, `/api/registry-memberships/${created.data.membership.id}`, {
+    method: "PATCH",
+    body: { registry: "AQHA", memberId: "998877", expiresOn: isoDays(7), term: "12-month" },
+  });
+  const { remindMemberships } = require("../dist/lib/membershipReminders");
+  const sent = await remindMemberships(new Date());
+  assert.equal(sent, 1);
+  const alerts = await db.query("select chat_title from chat_alerts where user_id=$1 and ref like $2", [ann, `membership-7:${created.data.membership.id}%`]);
+  assert.equal(alerts.rows.length, 1);
+  assert.equal((await call(ann, `/api/registry-memberships/${created.data.membership.id}`, { method: "DELETE" })).status, 200);
 });
 
 test("claims are rate limited", async () => {

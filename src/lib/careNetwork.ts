@@ -17,6 +17,7 @@ export const OWNERSHIP_DISCLAIMER =
 
 export const HOLD_MS = 72 * 60 * 60 * 1000;
 export const MATCH_THRESHOLD = 1;
+export const BREED_MATCH_THRESHOLD = 0.95;
 
 export type RegistryCode = "JC" | "AQHA";
 export type RegistryEvent = "registration" | "transfer" | "ownership_confirmation";
@@ -43,6 +44,43 @@ export function normalizePersonName(value: string) {
 
 export function normalizeRegistration(value: string) {
   return value.trim().toUpperCase().replace(/[\s-]+/g, "");
+}
+
+/** AQHA numbers are digits, sometimes one trailing letter. Jockey Club numbers are up to two letters then digits. */
+export function registrationFits(registry: RegistryCode, number: string) {
+  const n = normalizeRegistration(number);
+  if (!n) return false;
+  if (registry === "AQHA") return /^[0-9]{4,8}[A-Z]?$/.test(n);
+  return /^[A-Z]{0,2}[0-9]{5,10}$/.test(n);
+}
+
+function levenshtein(a: string, b: string) {
+  const row = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    let prev = i - 1;
+    row[0] = i;
+    for (let j = 1; j <= b.length; j++) {
+      const next = a[i - 1] === b[j - 1] ? prev : Math.min(prev, row[j - 1], row[j]) + 1;
+      prev = row[j];
+      row[j] = next;
+    }
+  }
+  return row[b.length];
+}
+
+/** 1 when the names are the same after folding case and punctuation. */
+export function similarity(a: string, b: string) {
+  const left = normalizePersonName(a);
+  const right = normalizePersonName(b);
+  if (!left || !right) return 0;
+  if (left === right) return 1;
+  return 1 - levenshtein(left, right) / Math.max(left.length, right.length);
+}
+
+export function breedFlags(breed: string | null | undefined, source: string | null | undefined) {
+  const entered = (breed ?? "").trim();
+  const breedConfirmed = source === "registry_confirmed";
+  return { breedConfirmed, breedConfirmationNeeded: !breedConfirmed && entered.length > 0 };
 }
 
 /** A filing can document a horse only when the registry matches the breed. */

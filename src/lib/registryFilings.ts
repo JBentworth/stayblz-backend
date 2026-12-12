@@ -34,7 +34,53 @@ export function documentById(id: string): RegistryDocument | undefined {
   return documents.find((doc) => doc.id === id);
 }
 
-export function publicDocument(doc: RegistryDocument) {
+export type MembershipStanding = "current" | "expiring" | "lapsed" | "none";
+
+const AQHA_RENEW_URL = "https://www.aqha.com/aqha-fees";
+const JC_RENEW_URL = "https://registry.jockeyclub.com";
+
+export function membershipStanding(expiresOn: string | null, term: string, today = new Date()): MembershipStanding {
+  if (term === "life") return "current";
+  const day = typeof expiresOn === "string" ? expiresOn.slice(0, 10) : "";
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return "lapsed";
+  const end = Date.parse(`${day}T00:00:00Z`);
+  const start = Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate());
+  const days = Math.round((end - start) / 86400000);
+  if (days < 0) return "lapsed";
+  if (days <= 30) return "expiring";
+  return "current";
+}
+
+function money(fee: string, kind: "member" | "non-member") {
+  if (kind === "member") {
+    const found = fee.match(/\$[\d,]+(?:\.\d+)?(?=\s*(?:\(member\)|member\b))/i);
+    return found ? `${found[0]} member` : null;
+  }
+  const found = fee.match(/\$[\d,]+(?:\.\d+)?(?=\s*non-?member)/i);
+  return found ? `${found[0]} non-member` : null;
+}
+
+export function aqhaRenewal() {
+  const doc = documentById("aqha-membership");
+  const confirmed = doc?.feeStatus === "confirmed";
+  return {
+    cost: confirmed ? "12-month $70; 36-month $180" : "check current fee",
+    savings: confirmed
+      ? "A current membership uses the member fee instead of the non-member fee. 12 months is $70 and 36 months is $180."
+      : "check current fee",
+    url: AQHA_RENEW_URL,
+    feeStatus: confirmed ? "confirmed" : "unconfirmed",
+  };
+}
+
+export function feeForMember(doc: RegistryDocument, standing: MembershipStanding) {
+  if (doc.feeStatus !== "confirmed") return "check current fee";
+  const picked = money(doc.fee, standing === "current" ? "member" : "non-member");
+  return picked ?? doc.fee;
+}
+
+export function publicDocument(doc: RegistryDocument, standing: MembershipStanding = "none") {
+  const renewal = doc.registry === "AQHA" ? aqhaRenewal() : { cost: "check current fee", savings: "check current fee", url: JC_RENEW_URL, feeStatus: "unconfirmed" as const };
   return {
     id: doc.id,
     registry: doc.registry,
@@ -47,7 +93,9 @@ export function publicDocument(doc: RegistryDocument) {
     filing: doc.filing,
     destination: doc.destination,
     prefillFields: doc.prefillFields,
-    fee: doc.feeStatus === "confirmed" ? doc.fee : "check current fee",
+    fee: feeForMember(doc, standing),
+    membershipStatus: standing,
+    renewal: standing === "lapsed" || standing === "expiring" ? renewal : null,
     notes: doc.notes,
   };
 }

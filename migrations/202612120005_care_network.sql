@@ -20,7 +20,15 @@ alter table public.owner_horses
     check (ownership_document_type is null or ownership_document_type in ('registration', 'jc_transfer', 'aqha_transfer', 'ownership_confirmation')),
   add column if not exists ownership_reviewed_by uuid references public.accounts(id) on delete set null,
   add column if not exists ownership_reviewed_at timestamptz,
-  add column if not exists ownership_frozen boolean not null default false;
+  add column if not exists ownership_frozen boolean not null default false,
+  add column if not exists breed_source text not null default 'owner_entered'
+    check (breed_source in ('owner_entered', 'registry_confirmed')),
+  add column if not exists registry_forward_token text unique
+    check (registry_forward_token is null or registry_forward_token ~ '^[0-9a-f]{32}$');
+create unique index if not exists owner_horses_one_registration
+  on public.owner_horses (registry, lower(registration_number))
+  where registration_number <> ''
+    and (ownership_status = 'registry_documented' or breed_source = 'registry_confirmed');
 
 alter table public.member_horses
   add column if not exists owner_horse_id uuid references public.owner_horses(id) on delete set null;
@@ -65,7 +73,10 @@ create table if not exists public.registry_evidence (
   registration_number text not null check (char_length(registration_number) between 1 and 40),
   owner_name_on_record text not null check (char_length(owner_name_on_record) between 1 and 120),
   event text not null check (event in ('registration', 'transfer', 'ownership_confirmation')),
-  source text not null check (source in ('staff_review', 'registry_email', 'registry_feed')),
+  source text not null check (source in ('staff_review', 'registry_email', 'registry_feed', 'certificate_upload')),
+  needs_review boolean not null default false,
+  owner_mismatch boolean not null default false,
+  auth_strength text not null default 'unverified' check (auth_strength in ('strong', 'unverified')),
   raw_reference text not null default '' check (char_length(raw_reference) <= 200),
   parsed jsonb not null default '{}',
   match_confidence numeric not null default 0 check (match_confidence >= 0 and match_confidence <= 1),
@@ -206,6 +217,23 @@ create table if not exists public.registry_filing_files (
 );
 create index if not exists registry_filing_files_filing_idx on public.registry_filing_files (filing_id);
 
+-- ---------- Registry memberships the owner keeps. Stayblz does not pay the registry. ----------
+create table if not exists public.registry_memberships (
+  id uuid primary key default gen_random_uuid(),
+  account_id uuid not null references public.accounts(id) on delete cascade,
+  registry text not null check (registry in ('JC', 'AQHA')),
+  member_id text not null check (char_length(member_id) between 1 and 40),
+  expires_on date,
+  term text not null check (term in ('12-month', '36-month', 'life', 'other')),
+  reminded_30_on date,
+  reminded_7_on date,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  unique (account_id, registry),
+  check (term = 'life' or expires_on is not null)
+);
+create index if not exists registry_memberships_expiry_idx on public.registry_memberships (expires_on) where term <> 'life';
+
 -- ---------- Who did what (append-only) ----------
 create table if not exists public.care_activity (
   id uuid primary key default gen_random_uuid(),
@@ -223,7 +251,7 @@ on conflict (kind) do update set category = excluded.category;
 do $$ declare t text; begin
   foreach t in array array[
     'care_claims', 'care_providers', 'care_records', 'care_record_files', 'care_activity',
-    'ownership_transfers', 'registry_evidence', 'registry_filings', 'registry_filing_files'
+    'ownership_transfers', 'registry_evidence', 'registry_filings', 'registry_filing_files', 'registry_memberships'
   ] loop
     execute format('alter table public.%I enable row level security', t);
     execute format('revoke all on public.%I from public, anon, authenticated', t);

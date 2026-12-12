@@ -158,6 +158,40 @@ Both parties confirm. The buyer uploads registry proof (a JC transfer, an AQHA t
 
 A matching registry transfer email or feed, after both parties have confirmed, does the same hold step without staff (`outcome` `transfer_hold`). The hold and the dispute window still apply.
 
+## Breed confirmation
+
+A hand-entered breed has `breed_source` `owner_entered`. The horse and barn inventory responses include `breedConfirmed` (true only when `breed_source` is `registry_confirmed`) and `breedConfirmationNeeded` (true when a breed is filled in and not yet confirmed). The owner can still edit an unconfirmed breed. The `registry_documented` lock is unchanged.
+
+`GET /api/my-horses/:id/registry-inbox` returns `{ "address": "reg-<32 hex chars>@stayblz-app.com" }`. The token is created once. The domain is `REGISTRY_INBOUND_DOMAIN` (default `stayblz-app.com`).
+
+`POST /api/my-horses/:id/certificate` is the raw certificate (JPG, PNG, WebP, or PDF, up to 10 MB), 10 uploads an hour. It is stored privately and streamed back only to the owner at `GET /api/my-horses/:id/certificate`. There is no public URL. A labeled text layer is read by `extractCertificate` (`src/lib/certificateExtract.ts`); a future OCR adapter uses that same shape. The upload creates `registry_evidence` with source `certificate_upload`.
+
+`POST /api/internal/registry-inbound` accepts forwarded mail. Send `Authorization: Bearer <REGISTRY_INBOUND_SECRET>` (at least 32 characters) or header `x-stayblz-registry-inbound`. A Resend `email.received` body works (`data.to`, `data.from`, `data.text`, `data.email_id`). A generic body with `to`, `from` or `originalFrom`, `text`, and `authenticationResults` works too. DNS is not configured here.
+
+The mail counts as strong evidence only when the original sender domain is `aqha.org`, `jockeyclub.com`, or `registry.jockeyclub.com` and `authenticationResults` contains `dkim=pass` for that domain. Anything else is stored as `registry_email` and left for staff.
+
+Auto-confirm requires all of: the registry matches the breed, the registration number fits that registry (AQHA is 4 to 8 digits with an optional trailing letter; The Jockey Club is up to two letters then 5 to 10 digits), and the horse name, sire, and dam each match at 0.95 or better. One registration number belongs to one horse. A second horse goes to staff review. If the recorded owner does not match the Stayblz owner, the breed is still confirmed and `ownerMismatch` is true, but `ownership_status` is left alone. Anything weaker stays in `GET /api/admin/care/evidence` with `needsReview: true`. Staff see the registry, number, owner on the record, confidence, whether the owner name mismatched, and whether the email authentication was `strong` or `unverified`.
+
+**201** from the certificate route: `{ "breedConfirmed", "needsReview", "ownerMismatch", "confidence", "evidenceId", "disclaimer" }`.
+
+A confirmed certificate is also saved on the horse as a registration document.
+
+## Registry memberships
+
+`GET /api/registry-memberships`, `POST /api/registry-memberships`, `PATCH /api/registry-memberships/:id`, `DELETE /api/registry-memberships/:id`. The signed-in owner only. Stayblz does not pay the registry.
+
+```json
+{ "registry": "AQHA", "memberId": "1234567", "expiresOn": "2027-01-01", "term": "12-month" }
+```
+
+`term` is `12-month`, `36-month`, `life`, or `other`. `life` does not need `expiresOn`. The response `status` is `current`, `expiring` (within 30 days), or `lapsed`.
+
+When the status is `expiring` or `lapsed`, `renewal` is included. For AQHA the cost is `12-month $70; 36-month $180` when that fee is confirmed in `data/registry-documents.json`, otherwise `check current fee`. The link is `https://www.aqha.com/aqha-fees`. A Jockey Club renewal whose fee is not confirmed says `check current fee` and links to `https://registry.jockeyclub.com`.
+
+`GET /api/my-horses/:id/filings/documents` uses the member fee when that registry membership is `current`, and the non-member fee otherwise. An expiring or lapsed membership adds the same `renewal` object on each document.
+
+A bell alert is saved 30 days and 7 days before expiry (`push: false`). No email or SMS is sent.
+
 ## Breed
 
 Creating or editing a personal horse (`POST` or `PATCH /api/community/horses`) requires a breed. Barn inventory (`POST` or `PATCH /api/inventory`) requires `breed` too. It is not filled in as Thoroughbred when the form leaves it out. Stallions already require one of `thoroughbred`, `quarter_horse`, `standardbred`, `arabian`, `paint`, `appaloosa`, `warmblood`, or `other`. If a stallion's registry is The Jockey Club or AQHA, it has to match that breed.
