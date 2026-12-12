@@ -19,6 +19,7 @@ import {
   canSeeHorse,
   coOwnedIds,
   coOwnerCounts,
+  horseAccess,
   horseRole,
   horseView,
   imageView,
@@ -771,6 +772,8 @@ router.patch(
     if (current.formfav_key) for (const column of LOCKED_COLUMNS) update[column] = (current as any)[column];
     // Who can see the horse is the lead owner's choice.
     if (role !== "lead") update.visibility = current.visibility;
+    if (current.ownership_status === "verified" && update.breed !== current.breed)
+      return res.status(409).json({ error: "This horse's breed is locked.", code: "breed_locked" });
     const coOwners = (await coOwnerCounts([current.id]).catch(() => new Map<string, number>())).get(current.id) ?? 0;
     const view = async (row: any) =>
       horseView(row, (await loadStats([row.id])).get(row.id), { mine: true, showEarnings: true, role, coOwners });
@@ -2427,6 +2430,11 @@ async function visibleHorseMedia(req: Request, res: Response) {
   const { data: horse, error: horseError } = await supabase.from("owner_horses").select("owner_id,visibility").eq("id", image.horse_id).maybeSingle();
   if (horseError) return void unavailable(res, horseError);
   if (!horse) return void notFound(res, "That photo");
+  try {
+    if (await horseAccess({ id: image.horse_id, owner_id: horse.owner_id }, viewer)) return image;
+  } catch (err) {
+    return void unavailable(res, err as DbError);
+  }
   if (viewer !== horse.owner_id) {
     if (!(await accountActive(horse.owner_id))) return void notFound(res, "That photo");
     const [ctx, role] = await Promise.all([ownerContext(viewer, horse.owner_id), horseRole({ id: image.horse_id, owner_id: horse.owner_id }, viewer)]);

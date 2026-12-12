@@ -29,6 +29,7 @@ import communityRoutes from "./routes/community";
 import storageRoutes from "./routes/storage";
 import avatarRoutes from "./routes/avatars";
 import horsePaperRoutes from "./routes/horsePapers";
+import { careAdmin, carePublic, careRecords, myHorses, providerInvites } from "./routes/care";
 import gifRoutes from "./routes/gifs";
 import notificationRoutes from "./routes/notifications";
 import stayblzDataRoutes from "./routes/stayblzData";
@@ -226,6 +227,7 @@ app.use("/api/public/stallions", publicStallionRoutes);
 app.use("/api/public/marketplace", publicMarketplaceRoutes);
 // Community posts the author has opened to the web (share links). Private posts stay 404.
 app.use("/api/public/posts", publicPostRoutes);
+app.use("/api/public/invites", carePublic);
 app.use("/api/public", publicRacingRoutes);
 app.use("/api/updates", updatesRoutes);
 app.use("/api/racing", racingRoutes);
@@ -248,6 +250,10 @@ app.use("/api/paddock/live", paddockLiveRoutes);
 app.use("/api/paddock", paddockRoutes);
 app.use("/api/inventory", memberInventory);
 app.use("/api/inventory-photos", inventoryPhotos);
+app.use("/api/my-horses", myHorses);
+app.use("/api/provider-invites", providerInvites);
+// Care records share /api/horses with stable inventory. This router only handles /:id/records.
+app.use("/api/horses", careRecords);
 app.use("/api/horses", memberHorses);
 app.use("/api/watchlist", watchlistRoutes);
 app.use("/api/marketplace", marketplaceRoutes);
@@ -272,6 +278,7 @@ app.use("/api/admin/billing", adminBillingRoutes);
 // Cloudflare R2 (shared with Suprah, Stayblz files under stayblz/ only): admin status + connection check.
 app.use("/api/admin/storage", storageRoutes);
 app.use("/api/team-tasks", teamTaskRoutes);
+app.use("/api/admin/care", careAdmin);
 app.use("/api/admin", adminRoutes);
 
 app.use((_req: Request, res: Response) => {

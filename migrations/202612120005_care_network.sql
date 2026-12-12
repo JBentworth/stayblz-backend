@@ -1,0 +1,129 @@
+-- Stayblz care network, phase 1 (no money). Apply after 202612120003_all_posts_shareable.sql.
+-- 202612120004 is reserved for billing_dispute_transfers. Not applied until Jason approves it.
+--
+-- Who owns a horse is a verified claim, not a provider's word. Sending a horse grants
+-- view or record access; ending that access leaves the history and removes the access.
+-- RLS on, no browser grants, service role only. No email or SMS is sent from here.
+begin;
+
+alter table public.owner_horses
+  add column if not exists ownership_status text not null default 'unverified'
+    check (ownership_status in ('unverified', 'claimed_pending', 'held', 'verified', 'rejected')),
+  add column if not exists ownership_breed text
+    check (ownership_breed is null or ownership_breed in ('thoroughbred', 'quarter_horse')),
+  add column if not exists registry text not null default '' check (char_length(registry) <= 40),
+  add column if not exists registration_number text not null default '' check (char_length(registration_number) <= 40);
+
+alter table public.member_horses
+  add column if not exists owner_horse_id uuid references public.owner_horses(id) on delete set null;
+create index if not exists member_horses_owner_horse_idx on public.member_horses (owner_horse_id) where owner_horse_id is not null;
+
+-- ---------- Claims ----------
+create table if not exists public.care_claims (
+  id uuid primary key default gen_random_uuid(),
+  horse_id uuid not null references public.owner_horses(id) on delete cascade,
+  claimant_id uuid not null references public.accounts(id) on delete cascade,
+  status text not null default 'claimed_pending'
+    check (status in ('claimed_pending', 'held', 'verified', 'rejected')),
+  evidence text not null check (evidence in ('registration', 'bill_of_sale', 'transfer')),
+  registry text not null default '' check (char_length(registry) <= 40),
+  registration_number text not null default '' check (char_length(registration_number) <= 40),
+  breed text not null check (breed in ('thoroughbred', 'quarter_horse')),
+  match_key text not null check (char_length(match_key) between 3 and 200),
+  file_path text,
+  file_name text,
+  file_type text,
+  file_size int,
+  transfer_from uuid references public.accounts(id) on delete set null,
+  decision_note text not null default '' check (char_length(decision_note) <= 500),
+  decided_by uuid references public.accounts(id) on delete set null,
+  decided_at timestamptz,
+  created_at timestamptz not null default now()
+);
+create index if not exists care_claims_horse_idx on public.care_claims (horse_id, created_at desc);
+create index if not exists care_claims_match_idx on public.care_claims (match_key, status);
+create index if not exists care_claims_queue_idx on public.care_claims (status, created_at desc);
+
+-- ---------- Who a horse was sent to ----------
+create table if not exists public.care_providers (
+  id uuid primary key default gen_random_uuid(),
+  horse_id uuid not null references public.owner_horses(id) on delete cascade,
+  provider_type text not null check (provider_type in ('trainer', 'vet', 'farrier')),
+  account_id uuid references public.accounts(id) on delete set null,
+  invite_email text not null default '' check (char_length(invite_email) <= 254),
+  invite_phone text not null default '' check (char_length(invite_phone) <= 40),
+  access text not null check (access in ('view', 'edit_records', 'edit_records_and_bill')),
+  paper_ids uuid[] not null default '{}',
+  default_payer text not null default 'owner' check (default_payer in ('owner', 'trainer')),
+  status text not null default 'pending' check (status in ('pending', 'active', 'ended', 'declined')),
+  token_hash text unique,
+  token_expires timestamptz,
+  member_horse_id uuid references public.member_horses(id) on delete set null,
+  stable_id uuid references public.member_stables(id) on delete set null,
+  last_record_at timestamptz,
+  accepted_at timestamptz,
+  ended_at timestamptz,
+  ended_by uuid references public.accounts(id) on delete set null,
+  created_by uuid not null references public.accounts(id) on delete cascade,
+  created_at timestamptz not null default now()
+);
+create index if not exists care_providers_horse_idx on public.care_providers (horse_id, status);
+create index if not exists care_providers_account_idx on public.care_providers (account_id, status);
+create unique index if not exists care_providers_one_open
+  on public.care_providers (horse_id, account_id)
+  where account_id is not null and status in ('pending', 'active');
+
+-- ---------- Records stay with the horse ----------
+create table if not exists public.care_records (
+  id uuid primary key default gen_random_uuid(),
+  horse_id uuid not null references public.owner_horses(id) on delete cascade,
+  provider_id uuid references public.care_providers(id) on delete set null,
+  author_id uuid not null references public.accounts(id) on delete cascade,
+  kind text not null check (kind in ('exam', 'procedure', 'xray', 'vaccine', 'coggins', 'health', 'shoeing')),
+  record_on date not null,
+  notes text not null default '' check (char_length(notes) <= 4000),
+  expires_on date,
+  shoe_type text not null default '' check (char_length(shoe_type) <= 80),
+  front text not null default '' check (char_length(front) <= 80),
+  hind text not null default '' check (char_length(hind) <= 80),
+  next_due date,
+  created_at timestamptz not null default now()
+);
+create index if not exists care_records_horse_idx on public.care_records (horse_id, record_on desc, id desc);
+
+create table if not exists public.care_record_files (
+  id uuid primary key default gen_random_uuid(),
+  record_id uuid not null references public.care_records(id) on delete cascade,
+  horse_id uuid not null references public.owner_horses(id) on delete cascade,
+  path text not null unique,
+  file_name text not null,
+  content_type text not null,
+  size_bytes int not null check (size_bytes > 0),
+  created_at timestamptz not null default now()
+);
+create index if not exists care_record_files_record_idx on public.care_record_files (record_id);
+
+-- ---------- Who did what (append-only) ----------
+create table if not exists public.care_activity (
+  id uuid primary key default gen_random_uuid(),
+  horse_id uuid not null references public.owner_horses(id) on delete cascade,
+  actor_id uuid references public.accounts(id) on delete set null,
+  action text not null check (char_length(action) between 1 and 40),
+  summary text not null default '' check (char_length(summary) <= 300),
+  created_at timestamptz not null default now()
+);
+create index if not exists care_activity_horse_idx on public.care_activity (horse_id, created_at desc);
+
+insert into public.notification_kinds (kind, category, legacy) values ('care', 'horses', false)
+on conflict (kind) do update set category = excluded.category;
+
+do $$ declare t text; begin
+  foreach t in array array['care_claims', 'care_providers', 'care_records', 'care_record_files', 'care_activity'] loop
+    execute format('alter table public.%I enable row level security', t);
+    execute format('revoke all on public.%I from public, anon, authenticated', t);
+    execute format('grant select, insert, update, delete on public.%I to service_role', t);
+  end loop;
+end $$;
+
+notify pgrst, 'reload schema';
+commit;

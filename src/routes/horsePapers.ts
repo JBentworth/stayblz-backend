@@ -6,7 +6,7 @@ import { authLimit } from "../middleware/authLimits";
 import { isUuid } from "../middleware/stable";
 import { supabase } from "../lib/supabase";
 import { communityStorage } from "../lib/communityStorage";
-import { accountActive, horseRole, ownerIds, type HorseRole } from "../lib/communityHorses";
+import { accountActive, horseAccess, ownerIds, type HorseRole } from "../lib/communityHorses";
 import { horseAlert } from "../lib/horseAlerts";
 import {
   KIND_WORDS,
@@ -65,18 +65,23 @@ const COLUMNS = "id,horse_id,added_by,kind,label,number,issued_on,expires_on,not
 
 type Horse = { id: string; owner_id: string; name: string };
 
-/** The horse and the viewer's role on it, or null after answering 404/503 (strangers never learn it exists). */
-async function ownersOnly(req: Request, res: Response): Promise<{ horse: Horse; role: HorseRole } | null> {
+/** The horse and the viewer's access, or null after answering 404/503 (strangers never learn it exists). */
+async function ownersOnly(req: Request, res: Response): Promise<{ horse: Horse; role: HorseRole | "provider"; paperIds: string[] | null } | null> {
   const viewer = me(req).id;
   try {
     const { data: horse, error } = await supabase.from("owner_horses").select("id,owner_id,name").eq("id", req.params.horse).maybeSingle();
     if (error) throw error;
-    const role = horse ? await horseRole(horse, viewer) : null;
-    if (!horse || !role || (role === "coowner" && !(await accountActive(horse.owner_id)))) {
+    const access = horse ? await horseAccess(horse, viewer) : null;
+    if (!horse || !access || (access.role !== "lead" && !(await accountActive(horse.owner_id)))) {
       notFound(res);
       return null;
     }
-    return { horse, role };
+    // Providers may read the papers they were sent. They never add, change or delete them.
+    if (access.role === "provider" && req.method !== "GET") {
+      notFound(res);
+      return null;
+    }
+    return { horse, role: access.role, paperIds: access.role === "provider" ? (access.paperIds ?? []) : null };
   } catch (error) {
     unavailable(res, error as { code?: string; message?: string });
     return null;
@@ -101,7 +106,7 @@ async function namesOf(ids: (string | null)[]) {
   return new Map((data ?? []).map((a) => [a.id as string, `${a.first_name ?? ""} ${a.last_name ?? ""}`.trim() || "Stayblz member"]));
 }
 
-function paperView(row: any, viewer: string, role: HorseRole, names: Map<string, string>) {
+function paperView(row: any, viewer: string, role: HorseRole | "provider", names: Map<string, string>) {
   return {
     id: row.id as string,
     kind: row.kind as PaperKind,
@@ -112,13 +117,13 @@ function paperView(row: any, viewer: string, role: HorseRole, names: Map<string,
     notes: row.notes as string,
     file: row.file_path ? { name: row.file_name as string, type: row.file_type as string, size: Number(row.file_size) } : null,
     addedBy: row.added_by ? { id: row.added_by as string, name: names.get(row.added_by) ?? "Stayblz member", me: row.added_by === viewer } : null,
-    canRemove: role === "lead" || row.added_by === viewer,
+    canRemove: role === "lead" || (role !== "provider" && row.added_by === viewer),
     createdAt: row.created_at as string,
     updatedAt: row.updated_at as string,
   };
 }
 
-async function view(row: any, viewer: string, role: HorseRole) {
+async function view(row: any, viewer: string, role: HorseRole | "provider") {
   return paperView(row, viewer, role, await namesOf([row.added_by]));
 }
 
@@ -161,8 +166,9 @@ router.get(
       return unavailable(res, e as { message?: string });
     }
     res.setHeader("Cache-Control", "private, no-store");
+    const rows = (data ?? []).filter((r) => found.paperIds === null || found.paperIds.includes(r.id));
     res.json({
-      papers: (data ?? []).map((r) => paperView(r, viewer, found.role, names)),
+      papers: rows.map((r) => paperView(r, viewer, found.role, names)),
       role: found.role,
       limits: { papers: MAX_PAPERS_PER_HORSE, fileBytes: MAX_PAPER_BYTES },
     });
@@ -289,6 +295,7 @@ router.get(
     if (!found) return;
     const paper = await paperOf(res, found.horse.id, req.params.paper);
     if (!paper) return;
+    if (found.paperIds && !found.paperIds.includes(paper.id)) return notFound(res, "That file");
     if (!paper.file_path || !PAPER_FILE_TYPES[paper.file_type]) return notFound(res, "That file");
     let body: Buffer;
     try {
