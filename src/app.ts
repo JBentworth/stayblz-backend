@@ -42,6 +42,7 @@ import stallionRoutes from "./routes/stallions";
 import publicStallionRoutes from "./routes/stallionsPublic";
 import publicMarketplaceRoutes from "./routes/marketplacePublic";
 import teamTaskRoutes from "./routes/teamTasks";
+import auctionPublicRoutes, { auctionAdminRouter, communitySalesHistory, horseSalesHistory, stallionSalesHistory } from "./routes/auction";
 import { supabase } from "./lib/supabase";
 import { createHash } from "node:crypto";
 import { apiLimit } from "./middleware/authLimits";
@@ -219,6 +220,10 @@ app.get("/api/status", async (_req: Request, res: Response) => {
 });
 
 app.use("/api/auth", authRoutes);
+// Auction catalog facts. Registered before the stallion and racing routers so /sales-history is not swallowed.
+app.use("/api/auction", auctionPublicRoutes);
+app.get("/api/public/stallions/:id/sales-history", ...stallionSalesHistory);
+app.get("/api/public/racing/horses/:id/sales-history", ...horseSalesHistory);
 // Stayblz Stallions: the public directory and pages (before the other public routes), and the signed-in side.
 app.use("/api/public/stallions", publicStallionRoutes);
 // Marketplace cards without anything about the seller; the marketplace itself needs sign-in.
@@ -245,9 +250,11 @@ app.use("/api/paddock/live", paddockLiveRoutes);
 app.use("/api/paddock", paddockRoutes);
 app.use("/api/inventory", memberInventory);
 app.use("/api/inventory-photos", inventoryPhotos);
+app.get("/api/horses/:id/sales-history", ...horseSalesHistory);
 app.use("/api/horses", memberHorses);
 app.use("/api/watchlist", watchlistRoutes);
 app.use("/api/marketplace", marketplaceRoutes);
+app.get("/api/stallions/:id/sales-history", ...stallionSalesHistory);
 app.use("/api/stallions", stallionRoutes);
 app.use("/api/tv", tvRoutes);
 // Stayblz Data → FormFav: live form, results, predictions and stats via FormFav (signed in; FORMFAV_API_KEY).
@@ -255,6 +262,7 @@ app.use("/api/stayblz-data/formfav", formFavRoutes);
 // Stayblz Data (Explore): the Equibase race day kept as JSON in data/horse-racing (signed in).
 app.use("/api/stayblz-data", stayblzDataRoutes);
 // Stayblz Community: horse profiles, members, follows and the feed (photos are uploaded as raw image bodies).
+app.get("/api/community/horses/:id/sales-history", ...communitySalesHistory);
 app.use("/api/community", communityRoutes);
 // Horse papers (microchip / ID, Coggins, health certificate, registration): the horse's owners only.
 app.use("/api/horse-papers", horsePaperRoutes);
@@ -269,6 +277,7 @@ app.use("/api/admin/billing", adminBillingRoutes);
 // Cloudflare R2 (shared with Suprah, Stayblz files under stayblz/ only): admin status + connection check.
 app.use("/api/admin/storage", storageRoutes);
 app.use("/api/team-tasks", teamTaskRoutes);
+app.use("/api/admin/auction", auctionAdminRouter);
 app.use("/api/admin", adminRoutes);
 
 app.use((_req: Request, res: Response) => {

@@ -9,6 +9,7 @@
     "test": "npm run build && node --require ./tests/support/env.cjs --test tests/*.test.cjs",
     "racing:check": "npm run build && node scripts/racing-feed-check.cjs",
     "racing:pull": "npm run build && node scripts/racing-pull.cjs",
+    "auction:ingest": "npm run build && node scripts/auction-ingest.cjs",
     "dev": "tsx watch src/index.ts",
     "build": "tsc",
     "start": "node dist/index.js",
@@ -24,6 +25,7 @@
     "cors": "^2.8.5",
     "dotenv": "^18.0.9",
     "express": "^4.21.2",
+    "pdf-parse": "^1.1.1",
     "web-push": "^3.6.7"
   },
   "devDependencies": {

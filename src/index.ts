@@ -9,6 +9,7 @@ import { startFormFavHistory } from './lib/formFavHistory';
 import { startChatSchedule } from './lib/chatSchedule';
 import { startPaddockReminders } from './lib/paddockReminders';
 import { startTaskReminders } from './lib/teamTaskReminders';
+import { startAuctionSchedule } from './lib/auction/schedule';
 import { pushConfig } from './lib/push';
 import { relayConfigured } from './lib/paddock';
 
@@ -42,4 +43,6 @@ app.listen(port, '0.0.0.0', () => {
   if (startPaddockReminders()) console.log('Paddock reminders on.');
   // Team tasks: due tomorrow / today / overdue alerts, every 15 minutes (Utah time, from 8 AM).
   if (startTaskReminders()) console.log('Team task reminders on.');
+  // Auction catalogs stay manual unless AUCTION_INGEST_SCHEDULE=on, and even then a person starts each sale.
+  if (startAuctionSchedule()) console.log('Auction ingest schedule on (no sale runs by itself).');
 });
