@@ -67,6 +67,7 @@ const PUBLIC_ROUTES = [
   'GET /api/public/stallions/farms/:id', // farm contact and the published stallions standing there
   'GET /api/public/stallions/:id',
   'GET /api/public/stallions/:id/breeding-report', // only whether a season's report exists
+  'GET /api/tv/workouts/:id', // share card for Facebook: poster, description, horse, credit, source URL. No private account data.
   'POST /api/public/stallions/:id/mating',
   // Marketplace cards for the Shopify store: the horse and one photo, nothing about the seller.
   'GET /api/public/marketplace/',

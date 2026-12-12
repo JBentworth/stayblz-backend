@@ -23,6 +23,7 @@ import updatesRoutes from "./routes/updates";
 import adminRacingRoutes from "./routes/adminRacing";
 import marketplaceRoutes from "./routes/marketplace";
 import tvRoutes from "./routes/tv";
+import { horseWorkouts, workoutAdmin, workoutShare, workoutVideos } from "./routes/workoutVideos";
 import paddockRoutes from "./routes/paddock";
 import paddockLiveRoutes from "./routes/paddockLive";
 import communityRoutes from "./routes/community";
@@ -263,12 +264,15 @@ app.use("/api/internal/registry-inbound", registryInbound);
 app.use("/api/registry-memberships", registryMembershipRoutes);
 app.use("/api/provider-invites", providerInvites);
 // Care records share /api/horses with stable inventory. This router only handles /:id/records.
+app.use("/api/horses", horseWorkouts);
 app.use("/api/horses", careRecords);
 app.use("/api/horses", memberHorses);
 app.use("/api/watchlist", watchlistRoutes);
 app.use("/api/marketplace", marketplaceRoutes);
 app.use("/api/stallions", stallionRoutes);
+app.use("/api/tv", workoutShare);
 app.use("/api/tv", tvRoutes);
+app.use("/api/tv", workoutVideos);
 // Stayblz Data → FormFav: live form, results, predictions and stats via FormFav (signed in; FORMFAV_API_KEY).
 app.use("/api/stayblz-data/formfav", formFavRoutes);
 // Stayblz Data (Explore): the Equibase race day kept as JSON in data/horse-racing (signed in).
@@ -290,6 +294,7 @@ app.use("/api/admin/storage", storageRoutes);
 app.use("/api/team-tasks", teamTaskRoutes);
 app.use("/api/admin/care", careAdmin);
 app.use("/api/admin/breeding-report-agents", requireAuth, breedingAgentQueue);
+app.use("/api/admin/workout-videos", workoutAdmin);
 app.use("/api/admin", adminRoutes);
 
 app.use((_req: Request, res: Response) => {
