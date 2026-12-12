@@ -12,6 +12,7 @@ export const FEATURE_ENV = {
   breedConfirmation: "FEATURE_BREED_CONFIRMATION",
   registryMemberships: "FEATURE_REGISTRY_MEMBERSHIPS",
   registryFilings: "FEATURE_REGISTRY_FILINGS",
+  matingMareInventory: "FEATURE_MATING_MARE_INVENTORY",
 } as const;
 
 export type FeatureName = keyof typeof FEATURE_ENV;
@@ -29,6 +30,7 @@ export function featureFlags() {
     breedConfirmation: featureOn("breedConfirmation"),
     registryMemberships: featureOn("registryMemberships"),
     registryFilings: featureOn("registryFilings"),
+    matingMareInventory: featureOn("matingMareInventory"),
   };
 }
 
