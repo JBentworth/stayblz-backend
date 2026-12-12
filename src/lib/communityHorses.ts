@@ -63,8 +63,10 @@ export function horseView(
     trainer: h.trainer,
     location: h.location,
     description: h.description,
-    // Verified care-network ownership. A community listing is not the same thing.
-    owned: h.ownership_status === "verified",
+    // True only when a Jockey Club or AQHA filing is on file. `owned` is the old name for the same flag.
+    registryDocumented: h.ownership_status === "registry_documented",
+    owned: h.ownership_status === "registry_documented",
+    disclaimer: "Stayblz does not establish legal ownership. Ownership is recorded by The Jockey Club (Thoroughbreds) and AQHA (Quarter Horses).",
     // Only the owner needs to know the privacy setting.
     visibility: opts.mine ? h.visibility : undefined,
     coverImageId: h.cover_image_id,

@@ -13,15 +13,21 @@ import { PAPER_FILE_TYPES, contentDisposition } from "../lib/horsePapers";
 import { horseAccess } from "../lib/communityHorses";
 import { utahToday } from "../lib/appTime";
 import {
+  HOLD_MS,
+  OWNERSHIP_DISCLAIMER,
   CareInputError,
+  accessGrantError,
   breedCode,
   breedLabel,
   claimMatchKey,
   newToken,
+  normalizeRegistry,
   recordInput,
+  registryMatchesBreed,
   sendInput,
   tokenHash,
 } from "../lib/careNetwork";
+import { documentClaimAsEvidence, maybeAutoApproveTransfer } from "../lib/registryEvidence";
 
 /**
  * Care network, phase 1. No bills are created and nothing is emailed or texted.
@@ -30,6 +36,7 @@ import {
 const claimLimit = authLimit("care-claim", 10, 60 * 60_000, (req) => (req as Partial<AuthenticatedRequest>).user?.id ?? null);
 const sendLimit = authLimit("care-send", 20, 60 * 60_000, (req) => (req as Partial<AuthenticatedRequest>).user?.id ?? null);
 const acceptLimit = authLimit("care-invite", 30, 60 * 60_000, (req) => (req as Partial<AuthenticatedRequest>).user?.id ?? null);
+const transferLimit = authLimit("care-transfer", 10, 60 * 60_000, (req) => (req as Partial<AuthenticatedRequest>).user?.id ?? null);
 
 const me = (req: Request) => (req as AuthenticatedRequest).user;
 const bad = (res: Response, error: unknown) =>
@@ -43,7 +50,7 @@ const notFound = (res: Response, what = "That horse") => res.status(404).json({ 
 async function leadHorse(res: Response, horseId: string, viewer: string) {
   const { data, error } = await supabase
     .from("owner_horses")
-    .select("id,owner_id,name,breed,foaled_year,ownership_status,ownership_breed,registry,registration_number")
+    .select("id,owner_id,name,breed,foaled_year,ownership_status,ownership_breed,ownership_frozen,registry,registration_number")
     .eq("id", horseId)
     .maybeSingle();
   if (error) {
@@ -82,6 +89,8 @@ function claimView(row: any) {
     breed: row.breed as string,
     registry: row.registry as string,
     registrationNumber: row.registration_number as string,
+    documentType: (row.document_type as string | null) ?? null,
+    documentName: (row.document_name as string | null) ?? "",
     hasFile: !!row.file_path,
     createdAt: row.created_at as string,
   };
@@ -92,7 +101,7 @@ async function holdConflicts(claim: { id: string; horse_id: string; match_key: s
     .from("care_claims")
     .select("id,horse_id,claimant_id")
     .eq("match_key", claim.match_key)
-    .in("status", ["claimed_pending", "held", "verified"]);
+    .in("status", ["claim_pending", "held", "registry_documented"]);
   if (error) throw error;
   const rows = data ?? [];
   const claimants = new Set(rows.map((row) => row.claimant_id as string));
@@ -130,19 +139,26 @@ myHorses.post(
     const viewer = me(req).id;
     const horse = await leadHorse(res, req.params.id, viewer);
     if (!horse) return;
-    if (horse.ownership_status === "verified") return res.status(409).json({ error: "This horse is already verified.", code: "already_verified" });
+    if (horse.ownership_status === "registry_documented")
+      return res.status(409).json({ error: "A registry filing is already on file for this horse.", code: "already_documented" });
     const json = !Buffer.isBuffer(req.body);
     const source = json ? (req.body ?? {}) : req.query;
     const evidence = source.evidence;
-    if (evidence !== "registration" && evidence !== "bill_of_sale" && evidence !== "transfer")
-      return res.status(400).json({ error: "Choose a registration certificate, a bill of sale, or a transfer on Stayblz." });
+    const filing = evidence === "registration" || evidence === "jc_transfer" || evidence === "aqha_transfer";
+    if (!filing && evidence !== "bill_of_sale" && evidence !== "transfer")
+      return res.status(400).json({ error: "Choose a registration certificate, a registry transfer, a bill of sale, or a transfer on Stayblz." });
     const breed = breedCode(source.breed) ?? breedCode(horse.breed);
     const onHorse = breedCode(horse.breed);
     if (!breed) return res.status(400).json({ error: "Choose Quarter Horse or Thoroughbred.", code: "breed_required" });
     if (onHorse && onHorse !== breed) return res.status(400).json({ error: "That breed doesn't match this horse.", code: "breed_mismatch" });
-    const registry = typeof source.registry === "string" ? source.registry.trim().slice(0, 40) : "";
+    const registry = normalizeRegistry(source.registry) ?? "";
     const registrationNumber = typeof source.registrationNumber === "string" ? source.registrationNumber.trim().slice(0, 40) : "";
-    if ((evidence === "registration" || evidence === "bill_of_sale") && json)
+    const documentName = typeof source.documentName === "string" ? source.documentName.trim().slice(0, 120) : "";
+    if (filing && (!registry || !registryMatchesBreed(breed, registry)))
+      return res.status(400).json({ error: "Use The Jockey Club for a Thoroughbred and AQHA for a Quarter Horse.", code: "registry_mismatch" });
+    if (filing && (!registrationNumber || !documentName))
+      return res.status(400).json({ error: "Enter the registration number and the name on the document." });
+    if ((filing || evidence === "bill_of_sale") && json)
       return res.status(400).json({ error: "Upload the document with the claim." });
     let file: { path: string; name: string; type: string; size: number } | null = null;
     if (!json) {
@@ -172,17 +188,19 @@ myHorses.post(
         horse_id: horse.id,
         claimant_id: viewer,
         evidence,
+        document_type: filing ? evidence : null,
         registry,
         registration_number: registrationNumber,
+        document_name: documentName,
         breed,
         match_key: matchKey,
         file_path: file?.path ?? null,
         file_name: file?.name ?? null,
         file_type: file?.type ?? null,
         file_size: file?.size ?? null,
-        status: "claimed_pending",
+        status: "claim_pending",
       })
-      .select("id,horse_id,status,evidence,breed,registry,registration_number,file_path,match_key,created_at")
+      .select("id,horse_id,status,evidence,breed,registry,registration_number,document_type,document_name,file_path,match_key,created_at")
       .single();
     if (error || !data) {
       if (file) await communityStorage.remove([file.path]).catch(() => undefined);
@@ -197,7 +215,7 @@ myHorses.post(
     if (!held) {
       await supabase
         .from("owner_horses")
-        .update({ ownership_status: "claimed_pending", registry, registration_number: registrationNumber })
+        .update({ ownership_status: "claim_pending", registry, registration_number: registrationNumber, document_name: documentName, ownership_document_type: filing ? evidence : null })
         .eq("id", horse.id);
     }
     await logActivity(horse.id, viewer, "claim", held ? "Claim held for review" : "Ownership claim submitted");
@@ -211,7 +229,7 @@ myHorses.post(
       ref: `care-claim:${data.id}`,
     });
     const fresh = held ? { ...data, status: "held" } : data;
-    res.status(201).json({ claim: claimView(fresh) });
+    res.status(201).json({ claim: claimView(fresh), disclaimer: OWNERSHIP_DISCLAIMER });
   }),
 );
 
@@ -224,7 +242,7 @@ myHorses.post(
       .select("id,horse_id,claimant_id,evidence,status,match_key")
       .eq("horse_id", req.params.id)
       .eq("evidence", "transfer")
-      .in("status", ["claimed_pending", "held"])
+      .in("status", ["claim_pending", "held"])
       .order("created_at", { ascending: false })
       .limit(1)
       .maybeSingle();
@@ -263,7 +281,7 @@ myHorses.post(
       link: `/community/horses/${claim.horse_id}`,
       ref: `care-transfer:${claim.id}`,
     });
-    res.json({ ok: true });
+    res.json({ ok: true, documentsOwnership: false, disclaimer: OWNERSHIP_DISCLAIMER });
   }),
 );
 
@@ -280,6 +298,8 @@ myHorses.post(
     } catch (error) {
       return bad(res, error);
     }
+    const blocked = accessGrantError(horse.ownership_status, input.access, horse.ownership_frozen === true);
+    if (blocked) return res.status(403).json(blocked);
     if (input.paperIds.length) {
       const { data: papers, error } = await supabase.from("owner_horse_papers").select("id").eq("horse_id", horse.id).in("id", input.paperIds);
       if (error) return unavailable(res, error);
@@ -369,11 +389,20 @@ myHorses.patch(
       patch.ended_at = new Date().toISOString();
       patch.ended_by = me(req).id;
     }
-    if (typeof access === "string") patch.access = access;
+    if (!end && typeof access === "string") {
+      const blocked = accessGrantError(horse.ownership_status, access, horse.ownership_frozen === true);
+      if (blocked) return res.status(403).json(blocked);
+      patch.access = access;
+    }
     if (!Object.keys(patch).length) return res.status(400).json({ error: "Nothing to change." });
     const { data, error: updateError } = await supabase.from("care_providers").update(patch).eq("id", row.id).select("id,status,access,default_payer").single();
     if (updateError || !data) return unavailable(res, updateError);
-    await logActivity(horse.id, me(req).id, end ? "access_ended" : "access_changed", end ? "Provider access ended" : "Provider access changed");
+    await logActivity(
+      horse.id,
+      me(req).id,
+      end ? "access_ended" : "access_changed",
+      end ? "Provider access ended" : `Provider access changed to ${data.access}`,
+    );
     res.json({
       provider: { id: data.id, status: data.status, access: data.access, defaultPayer: data.default_payer, canBill: data.access === "edit_records_and_bill", billingEnabled: false },
     });
@@ -755,10 +784,10 @@ careAdmin.use(requireAuth, requireRole("admin"));
 careAdmin.get(
   "/claims",
   asyncRoute(async (req, res) => {
-    const status = typeof req.query.status === "string" ? req.query.status : "claimed_pending";
-    if (!["claimed_pending", "held", "verified", "rejected"].includes(status))
+    const status = typeof req.query.status === "string" ? req.query.status : "claim_pending";
+    if (!["claim_pending", "held", "registry_documented", "rejected"].includes(status))
       return res.status(400).json({ error: "Choose a claim status." });
-    const { data, error } = await supabase.from("care_claims").select("id,horse_id,claimant_id,status,evidence,breed,registry,registration_number,match_key,file_path,transfer_from,created_at").eq("status", status).order("created_at").limit(100);
+    const { data, error } = await supabase.from("care_claims").select("id,horse_id,claimant_id,status,evidence,breed,registry,registration_number,document_type,document_name,match_key,file_path,transfer_from,created_at").eq("status", status).order("created_at").limit(100);
     if (error) return unavailable(res, error);
     res.json({
       claims: (data ?? []).map((row) => ({
@@ -770,11 +799,14 @@ careAdmin.get(
         breed: row.breed,
         registry: row.registry,
         registrationNumber: row.registration_number,
+        documentType: row.document_type,
+        documentName: row.document_name,
         matchKey: row.match_key,
         hasFile: !!row.file_path,
         transferFrom: row.transfer_from,
         createdAt: row.created_at,
       })),
+      disclaimer: OWNERSHIP_DISCLAIMER,
     });
   }),
 );
@@ -784,41 +816,427 @@ careAdmin.post(
   asyncRoute(async (req, res) => {
     if (!isUuid(req.params.id)) return notFound(res, "That claim");
     const decision = req.body?.decision;
-    if (decision !== "verify" && decision !== "reject") return res.status(400).json({ error: "Choose verify or reject." });
+    if (decision !== "document" && decision !== "reject") return res.status(400).json({ error: "Choose document or reject." });
     const note = typeof req.body?.note === "string" ? req.body.note.trim().slice(0, 500) : "";
     const { data: claim, error } = await supabase.from("care_claims").select("*").eq("id", req.params.id).maybeSingle();
     if (error) return unavailable(res, error);
-    if (!claim || (claim.status !== "claimed_pending" && claim.status !== "held")) return notFound(res, "That claim");
-    const status = decision === "verify" ? "verified" : "rejected";
+    if (!claim || (claim.status !== "claim_pending" && claim.status !== "held")) return notFound(res, "That claim");
+    if (decision === "document") {
+      const evidenceId = await documentClaimAsEvidence(claim, me(req).id, claim.file_path ?? "");
+      if (!evidenceId)
+        return res.status(409).json({
+          error: "A bill of sale or a confirmation on Stayblz does not document ownership. Match a Jockey Club or AQHA filing.",
+          code: "not_registry_filing",
+          disclaimer: OWNERSHIP_DISCLAIMER,
+        });
+      if (note) await supabase.from("care_claims").update({ decision_note: note }).eq("id", claim.id);
+      res.json({ claim: { id: claim.id, status: "registry_documented", breed: claim.breed }, disclaimer: OWNERSHIP_DISCLAIMER });
+      return;
+    }
     const { error: updateError } = await supabase
       .from("care_claims")
-      .update({ status, decision_note: note, decided_by: me(req).id, decided_at: new Date().toISOString() })
+      .update({ status: "rejected", decision_note: note, decided_by: me(req).id, decided_at: new Date().toISOString() })
       .eq("id", claim.id);
     if (updateError) return unavailable(res, updateError);
-    if (decision === "verify") {
-      await supabase
-        .from("owner_horses")
-        .update({ ownership_status: "verified", ownership_breed: claim.breed, breed: breedLabel(claim.breed), registry: claim.registry, registration_number: claim.registration_number })
-        .eq("id", claim.horse_id);
-      const { data: others } = await supabase.from("care_claims").select("id,horse_id").eq("match_key", claim.match_key).neq("id", claim.id).in("status", ["claimed_pending", "held"]);
-      if (others?.length) {
-        await supabase.from("care_claims").update({ status: "rejected", decided_by: me(req).id, decided_at: new Date().toISOString(), decision_note: "Another claim was verified." }).in("id", others.map((row) => row.id));
-        await supabase.from("owner_horses").update({ ownership_status: "rejected" }).in("id", [...new Set(others.map((row) => row.horse_id))]);
-      }
-    } else {
-      await supabase.from("owner_horses").update({ ownership_status: "rejected" }).eq("id", claim.horse_id).in("ownership_status", ["claimed_pending", "held"]);
-    }
-    await logActivity(claim.horse_id, me(req).id, status === "verified" ? "claim_verified" : "claim_rejected", note || status);
+    await supabase.from("owner_horses").update({ ownership_status: "rejected" }).eq("id", claim.horse_id).in("ownership_status", ["claim_pending", "held"]);
+    await logActivity(claim.horse_id, me(req).id, "claim_rejected", note || "rejected");
     notify({
       kind: "care",
       to: [claim.claimant_id],
       actor: me(req).id,
-      title: status === "verified" ? "Ownership verified" : "Ownership claim declined",
-      body: note || (status === "verified" ? "Stayblz verified this horse." : "Stayblz declined this claim."),
+      title: "Ownership claim declined",
+      body: note || "Stayblz declined this claim. A registry filing is still required.",
       link: `/community/horses/${claim.horse_id}`,
       ref: `care-decision:${claim.id}`,
     });
-    res.json({ claim: { id: claim.id, status, breed: claim.breed } });
+    res.json({ claim: { id: claim.id, status: "rejected", breed: claim.breed }, disclaimer: OWNERSHIP_DISCLAIMER });
+  }),
+);
+
+const OPEN_TRANSFER = ["buyer_requested", "owner_started", "both_confirmed", "staff_approved", "disputed"];
+
+function transferView(row: any) {
+  return {
+    id: row.id as string,
+    horseId: row.horse_id as string,
+    sellerId: row.seller_id as string,
+    buyerId: row.buyer_id as string,
+    status: row.status as string,
+    documentType: (row.document_type as string | null) ?? null,
+    registry: (row.registry as string) ?? "",
+    registrationNumber: (row.registration_number as string) ?? "",
+    documentName: (row.document_name as string) ?? "",
+    hasFile: !!row.file_path,
+    sellerConfirmedAt: (row.seller_confirmed_at as string | null) ?? null,
+    buyerConfirmedAt: (row.buyer_confirmed_at as string | null) ?? null,
+    holdUntil: (row.hold_until as string | null) ?? null,
+    completedAt: (row.completed_at as string | null) ?? null,
+    createdAt: row.created_at as string,
+  };
+}
+
+async function proofFromRequest(req: Request, res: Response, horseId: string, breed: "thoroughbred" | "quarter_horse") {
+  const source = Buffer.isBuffer(req.body) ? req.query : (req.body ?? {});
+  const documentType = source.documentType;
+  const registry = normalizeRegistry(source.registry);
+  const registrationNumber = typeof source.registrationNumber === "string" ? source.registrationNumber.trim().slice(0, 40) : "";
+  const documentName = typeof source.documentName === "string" ? source.documentName.trim().slice(0, 120) : "";
+  if (documentType !== "registration" && documentType !== "jc_transfer" && documentType !== "aqha_transfer") {
+    res.status(400).json({ error: "Upload a Jockey Club or AQHA registration or transfer." });
+    return null;
+  }
+  if (!registry || !registryMatchesBreed(breed, registry) || (documentType === "jc_transfer" && breed !== "thoroughbred") || (documentType === "aqha_transfer" && breed !== "quarter_horse")) {
+    res.status(400).json({ error: "Use The Jockey Club for a Thoroughbred and AQHA for a Quarter Horse.", code: "registry_mismatch" });
+    return null;
+  }
+  if (!registrationNumber || !documentName) {
+    res.status(400).json({ error: "Enter the registration number and the name on the document." });
+    return null;
+  }
+  if (!Buffer.isBuffer(req.body)) {
+    res.status(400).json({ error: "Upload the registry transfer proof." });
+    return null;
+  }
+  const type = String(req.headers["content-type"] ?? "").split(";")[0].trim().toLowerCase();
+  const allowed = PAPER_FILE_TYPES[type];
+  if (!allowed || !allowed.looksRight(req.body)) {
+    res.status(415).json({ error: "Upload a JPG, PNG, WebP or PDF." });
+    return null;
+  }
+  const path = `transfers/${horseId}/${createHash("sha256").update(req.body).digest("hex").slice(0, 16)}-${Date.now()}.${allowed.extension}`;
+  try {
+    await communityStorage.upload(path, req.body, type);
+  } catch {
+    res.status(503).json({ error: "File storage is busy. Try again in a moment." });
+    return null;
+  }
+  return { documentType, registry, registrationNumber, documentName, path, name: `${documentType}.${allowed.extension}`, type, size: req.body.length };
+}
+
+myHorses.post(
+  "/:id/transfers",
+  transferLimit,
+  asyncRoute(async (req, res) => {
+    const horse = await leadHorse(res, req.params.id, me(req).id);
+    if (!horse) return;
+    if (horse.ownership_status !== "registry_documented" || horse.ownership_frozen)
+      return res.status(403).json({ error: "Only a registry filing can start a transfer.", code: "registry_required", disclaimer: OWNERSHIP_DISCLAIMER });
+    const buyerId = req.body?.buyerId;
+    if (!isUuid(buyerId) || buyerId === me(req).id) return res.status(400).json({ error: "Choose the buyer." });
+    const { data: buyer } = await supabase.from("accounts").select("id,status").eq("id", buyerId).maybeSingle();
+    if (!buyer || buyer.status !== "active") return res.status(404).json({ error: "That person isn't on Stayblz." });
+    const now = new Date().toISOString();
+    const { data, error } = await supabase
+      .from("ownership_transfers")
+      .insert({
+        horse_id: horse.id,
+        seller_id: me(req).id,
+        buyer_id: buyerId,
+        status: "owner_started",
+        seller_confirmed_at: now,
+      })
+      .select("*")
+      .single();
+    if (error || !data) {
+      if (error?.code === "23505") return res.status(409).json({ error: "A transfer is already open for this horse.", code: "transfer_open" });
+      return unavailable(res, error);
+    }
+    await logActivity(horse.id, me(req).id, "transfer_started", "Documented owner started a transfer");
+    notify({
+      kind: "care",
+      to: [buyerId],
+      actor: me(req).id,
+      title: "Ownership transfer to confirm",
+      body: `${horse.name} was offered to you. Upload the registry transfer proof to confirm. Nothing is emailed.`,
+      link: "/care/transfers",
+      ref: `care-transfer:${data.id}`,
+    });
+    res.status(201).json({ transfer: transferView(data), disclaimer: OWNERSHIP_DISCLAIMER });
+  }),
+);
+
+export const ownershipTransfers = Router();
+ownershipTransfers.use(requireAuth);
+
+const transferFile = express.raw({ type: () => true, limit: 10 * 1024 * 1024 });
+function acceptTransferFile(req: Request, res: Response, next: () => void) {
+  if (String(req.headers["content-type"] ?? "").includes("application/json")) return next();
+  transferFile(req, res, (error?: any) => {
+    if (error?.type === "entity.too.large") return res.status(413).json({ error: "Files can be up to 10 MB." });
+    if (error) return next();
+    next();
+  });
+}
+
+ownershipTransfers.post(
+  "/",
+  transferLimit,
+  acceptTransferFile,
+  asyncRoute(async (req, res) => {
+    const horseId = (Buffer.isBuffer(req.body) ? req.query.horseId : req.body?.horseId) as string;
+    if (!isUuid(horseId)) return notFound(res);
+    const { data: horse, error } = await supabase.from("owner_horses").select("id,owner_id,name,breed,ownership_breed,ownership_status,ownership_frozen").eq("id", horseId).maybeSingle();
+    if (error) return unavailable(res, error);
+    if (!horse || horse.ownership_status !== "registry_documented" || horse.ownership_frozen) return notFound(res);
+    if (horse.owner_id === me(req).id) return res.status(400).json({ error: "The buyer requests a transfer of someone else's horse." });
+    const breed = breedCode(horse.ownership_breed) ?? breedCode(horse.breed);
+    if (!breed) return res.status(400).json({ error: "This horse has no Quarter Horse or Thoroughbred breed." });
+    const proof = await proofFromRequest(req, res, horse.id, breed);
+    if (!proof) return;
+    const now = new Date().toISOString();
+    const { data, error: insertError } = await supabase
+      .from("ownership_transfers")
+      .insert({
+        horse_id: horse.id,
+        seller_id: horse.owner_id,
+        buyer_id: me(req).id,
+        status: "buyer_requested",
+        document_type: proof.documentType,
+        registry: proof.registry,
+        registration_number: proof.registrationNumber,
+        document_name: proof.documentName,
+        file_path: proof.path,
+        file_name: proof.name,
+        file_type: proof.type,
+        file_size: proof.size,
+        buyer_confirmed_at: now,
+      })
+      .select("*")
+      .single();
+    if (insertError || !data) {
+      await communityStorage.remove([proof.path]).catch(() => undefined);
+      if (insertError?.code === "23505") return res.status(409).json({ error: "A transfer is already open for this horse.", code: "transfer_open" });
+      return unavailable(res, insertError);
+    }
+    await logActivity(horse.id, me(req).id, "transfer_requested", "Buyer requested a transfer and uploaded registry proof");
+    notify({
+      kind: "care",
+      to: [horse.owner_id],
+      actor: me(req).id,
+      title: "Transfer request",
+      body: `{actor} asked to take ${horse.name} and uploaded registry proof. You still have to confirm.`,
+      link: "/care/transfers",
+      ref: `care-transfer:${data.id}`,
+    });
+    res.status(201).json({ transfer: transferView(data), disclaimer: OWNERSHIP_DISCLAIMER });
+  }),
+);
+
+ownershipTransfers.post(
+  "/:id/confirm",
+  transferLimit,
+  acceptTransferFile,
+  asyncRoute(async (req, res) => {
+    if (!isUuid(req.params.id)) return notFound(res, "That transfer");
+    const { data: row, error } = await supabase.from("ownership_transfers").select("*").eq("id", req.params.id).maybeSingle();
+    if (error) return unavailable(res, error);
+    if (!row || (row.status !== "owner_started" && row.status !== "buyer_requested")) return notFound(res, "That transfer");
+    const viewer = me(req).id;
+    const now = new Date().toISOString();
+    const patch: Record<string, unknown> = { status: "both_confirmed" };
+    if (row.status === "owner_started") {
+      if (viewer !== row.buyer_id) return res.status(403).json({ error: "The buyer confirms this transfer." });
+      const { data: horse } = await supabase.from("owner_horses").select("breed,ownership_breed").eq("id", row.horse_id).maybeSingle();
+      const breed = breedCode(horse?.ownership_breed) ?? breedCode(horse?.breed);
+      if (!breed) return res.status(400).json({ error: "This horse has no Quarter Horse or Thoroughbred breed." });
+      const proof = await proofFromRequest(req, res, row.horse_id, breed);
+      if (!proof) return;
+      Object.assign(patch, {
+        document_type: proof.documentType,
+        registry: proof.registry,
+        registration_number: proof.registrationNumber,
+        document_name: proof.documentName,
+        file_path: proof.path,
+        file_name: proof.name,
+        file_type: proof.type,
+        file_size: proof.size,
+        buyer_confirmed_at: now,
+      });
+    } else if (viewer !== row.seller_id) {
+      return res.status(403).json({ error: "The current owner confirms this transfer." });
+    } else {
+      patch.seller_confirmed_at = now;
+    }
+    const { data, error: updateError } = await supabase.from("ownership_transfers").update(patch).eq("id", row.id).select("*").single();
+    if (updateError || !data) return unavailable(res, updateError);
+    await logActivity(row.horse_id, viewer, "transfer_confirmed", "Both parties confirmed the transfer");
+    const auto = await maybeAutoApproveTransfer(data.id).catch(() => false);
+    const { data: fresh } = await supabase.from("ownership_transfers").select("*").eq("id", data.id).maybeSingle();
+    notify({
+      kind: "care",
+      to: auto ? [] : await staffIds(),
+      actor: viewer,
+      title: auto ? "Transfer hold started" : "Transfer ready for review",
+      body: auto ? "A registry filing matched the buyer. The 72-hour hold has started." : "Both parties confirmed a transfer. Staff review is the fallback.",
+      link: "/admin/care",
+      ref: `care-transfer-review:${data.id}`,
+    });
+    res.json({ transfer: transferView(fresh ?? data), disclaimer: OWNERSHIP_DISCLAIMER });
+  }),
+);
+
+ownershipTransfers.post(
+  "/:id/dispute",
+  asyncRoute(async (req, res) => {
+    if (!isUuid(req.params.id)) return notFound(res, "That transfer");
+    const { data: row, error } = await supabase.from("ownership_transfers").select("*").eq("id", req.params.id).maybeSingle();
+    if (error) return unavailable(res, error);
+    if (!row || row.status !== "staff_approved") return notFound(res, "That transfer");
+    const viewer = me(req).id;
+    if (viewer !== row.seller_id && viewer !== row.buyer_id) return res.status(403).json({ error: "Only the two parties can dispute this hold." });
+    const note = typeof req.body?.note === "string" ? req.body.note.trim().slice(0, 500) : "";
+    const now = new Date().toISOString();
+    await supabase.from("ownership_transfers").update({ status: "disputed", disputed_by: viewer, disputed_at: now, dispute_note: note }).eq("id", row.id);
+    await supabase.from("owner_horses").update({ ownership_frozen: true }).eq("id", row.horse_id);
+    await logActivity(row.horse_id, viewer, "transfer_disputed", note || "Transfer disputed during the hold");
+    notify({
+      kind: "care",
+      to: [row.seller_id, row.buyer_id, ...(await staffIds())],
+      actor: viewer,
+      title: "Transfer disputed",
+      body: "The horse is frozen. Ownership does not change until staff review the dispute.",
+      link: `/community/horses/${row.horse_id}`,
+      ref: `care-transfer-dispute:${row.id}`,
+    });
+    res.json({ ok: true, status: "disputed", disclaimer: OWNERSHIP_DISCLAIMER });
+  }),
+);
+
+ownershipTransfers.post(
+  "/:id/settle",
+  asyncRoute(async (req, res) => {
+    if (!isUuid(req.params.id)) return notFound(res, "That transfer");
+    const { data: row, error } = await supabase.from("ownership_transfers").select("*").eq("id", req.params.id).maybeSingle();
+    if (error) return unavailable(res, error);
+    if (!row) return notFound(res, "That transfer");
+    const viewer = me(req).id;
+    if (viewer !== row.seller_id && viewer !== row.buyer_id) return res.status(403).json({ error: "Only the two parties can settle this transfer." });
+    if (row.status === "completed") return res.json({ transfer: transferView(row), disclaimer: OWNERSHIP_DISCLAIMER });
+    if (row.status === "disputed") return res.status(409).json({ error: "This transfer is frozen by a dispute.", code: "ownership_frozen" });
+    if (row.status !== "staff_approved" || !row.hold_until || Date.parse(row.hold_until) > Date.now())
+      return res.status(409).json({ error: "The 72-hour hold has not finished.", code: "hold", holdUntil: row.hold_until });
+    const { data: horse } = await supabase.from("owner_horses").select("id,owner_id,ownership_frozen").eq("id", row.horse_id).maybeSingle();
+    if (!horse || horse.ownership_frozen || horse.owner_id !== row.seller_id)
+      return res.status(409).json({ error: "This horse can no longer change hands.", code: "ownership_frozen" });
+    const now = new Date().toISOString();
+    const { error: horseError } = await supabase
+      .from("owner_horses")
+      .update({
+        owner_id: row.buyer_id,
+        ownership_status: "registry_documented",
+        registry: row.registry,
+        registration_number: row.registration_number,
+        document_name: row.document_name,
+        ownership_document_type: row.document_type,
+        ownership_reviewed_by: row.approved_by,
+        ownership_reviewed_at: now,
+        ownership_frozen: false,
+      })
+      .eq("id", row.horse_id)
+      .eq("owner_id", row.seller_id);
+    if (horseError) return unavailable(res, horseError);
+    await supabase.from("ownership_transfers").update({ status: "completed", completed_at: now }).eq("id", row.id);
+    await logActivity(row.horse_id, viewer, "transfer_completed", "Hold finished. The registry filing now names the buyer.");
+    notify({
+      kind: "care",
+      to: [row.seller_id, row.buyer_id],
+      actor: viewer,
+      title: "Transfer recorded",
+      body: "The hold finished with no dispute. Stayblz recorded the registry filing. It does not establish legal ownership.",
+      link: `/community/horses/${row.horse_id}`,
+      ref: `care-transfer-done:${row.id}`,
+    });
+    const { data: fresh } = await supabase.from("ownership_transfers").select("*").eq("id", row.id).maybeSingle();
+    res.json({ transfer: transferView(fresh ?? row), disclaimer: OWNERSHIP_DISCLAIMER });
+  }),
+);
+
+careAdmin.get(
+  "/transfers",
+  asyncRoute(async (req, res) => {
+    const status = typeof req.query.status === "string" ? req.query.status : "both_confirmed";
+    if (!["buyer_requested", "owner_started", "both_confirmed", "staff_approved", "disputed", "completed", "rejected", "cancelled"].includes(status))
+      return res.status(400).json({ error: "Choose a transfer status." });
+    const { data, error } = await supabase.from("ownership_transfers").select("*").eq("status", status).order("created_at").limit(100);
+    if (error) return unavailable(res, error);
+    res.json({ transfers: (data ?? []).map(transferView), disclaimer: OWNERSHIP_DISCLAIMER });
+  }),
+);
+
+careAdmin.get(
+  "/evidence",
+  asyncRoute(async (req, res) => {
+    const { data, error } = await supabase.from("registry_evidence").select("id,registry,registration_number,owner_name_on_record,event,source,match_confidence,matched_at,owner_horse_id,created_at").is("matched_at", null).order("created_at").limit(100);
+    if (error) return unavailable(res, error);
+    res.json({
+      evidence: (data ?? []).map((row) => ({
+        id: row.id,
+        registry: row.registry,
+        registrationNumber: row.registration_number,
+        ownerNameOnRecord: row.owner_name_on_record,
+        event: row.event,
+        source: row.source,
+        matchConfidence: Number(row.match_confidence),
+        ownerHorseId: row.owner_horse_id,
+        createdAt: row.created_at,
+      })),
+      disclaimer: OWNERSHIP_DISCLAIMER,
+    });
+  }),
+);
+
+careAdmin.post(
+  "/transfers/:id",
+  asyncRoute(async (req, res) => {
+    if (!isUuid(req.params.id)) return notFound(res, "That transfer");
+    const decision = req.body?.decision;
+    const { data: row, error } = await supabase.from("ownership_transfers").select("*").eq("id", req.params.id).maybeSingle();
+    if (error) return unavailable(res, error);
+    if (!row) return notFound(res, "That transfer");
+    const now = new Date().toISOString();
+    if (decision === "approve") {
+      if (row.status !== "both_confirmed" || !row.file_path) return res.status(409).json({ error: "Both parties and a registry filing are required.", code: "not_ready" });
+      await supabase.from("registry_evidence").insert({
+        owner_horse_id: row.horse_id,
+        transfer_id: row.id,
+        registry: row.registry,
+        registration_number: row.registration_number,
+        owner_name_on_record: row.document_name,
+        event: "transfer",
+        source: "staff_review",
+        raw_reference: row.file_path,
+        parsed: { documentType: row.document_type },
+        match_confidence: 1,
+        matched_at: now,
+        reviewer: me(req).id,
+      });
+      const holdUntil = new Date(Date.now() + HOLD_MS).toISOString();
+      await supabase.from("ownership_transfers").update({ status: "staff_approved", approved_by: me(req).id, approved_at: now, hold_until: holdUntil }).eq("id", row.id);
+      await logActivity(row.horse_id, me(req).id, "transfer_approved", "Staff accepted the registry filing. The 72-hour hold has started.");
+      notify({ kind: "care", to: [row.seller_id, row.buyer_id], actor: me(req).id, title: "Transfer hold started", body: "Staff accepted the filing. Either of you can dispute it during the next 72 hours.", link: `/community/horses/${row.horse_id}`, ref: `care-transfer-hold:${row.id}` });
+      const { data: fresh } = await supabase.from("ownership_transfers").select("*").eq("id", row.id).maybeSingle();
+      res.json({ transfer: transferView(fresh ?? row), disclaimer: OWNERSHIP_DISCLAIMER });
+      return;
+    }
+    if (decision === "reject" || decision === "cancel") {
+      if (!OPEN_TRANSFER.includes(row.status) && row.status !== "disputed") return notFound(res, "That transfer");
+      await supabase.from("ownership_transfers").update({ status: decision === "reject" ? "rejected" : "cancelled" }).eq("id", row.id);
+      await supabase.from("owner_horses").update({ ownership_frozen: false }).eq("id", row.horse_id);
+      await logActivity(row.horse_id, me(req).id, decision === "reject" ? "transfer_rejected" : "transfer_cancelled", "Staff stopped the transfer. The current filing stays.");
+      notify({ kind: "care", to: [row.seller_id, row.buyer_id], actor: me(req).id, title: "Transfer stopped", body: "Staff stopped this transfer. Ownership is unchanged.", link: `/community/horses/${row.horse_id}`, ref: `care-transfer-stop:${row.id}` });
+      res.json({ ok: true, status: decision === "reject" ? "rejected" : "cancelled", disclaimer: OWNERSHIP_DISCLAIMER });
+      return;
+    }
+    if (decision === "dispute") {
+      if (row.status !== "staff_approved") return notFound(res, "That transfer");
+      await supabase.from("ownership_transfers").update({ status: "disputed", disputed_by: me(req).id, disputed_at: now, dispute_note: "Staff disputed the hold." }).eq("id", row.id);
+      await supabase.from("owner_horses").update({ ownership_frozen: true }).eq("id", row.horse_id);
+      await logActivity(row.horse_id, me(req).id, "transfer_disputed", "Staff disputed the hold");
+      notify({ kind: "care", to: [row.seller_id, row.buyer_id], actor: me(req).id, title: "Transfer disputed", body: "Staff froze this horse. Ownership does not change.", link: `/community/horses/${row.horse_id}`, ref: `care-transfer-dispute:${row.id}` });
+      res.json({ ok: true, status: "disputed", disclaimer: OWNERSHIP_DISCLAIMER });
+      return;
+    }
+    res.status(400).json({ error: "Choose approve, reject, cancel, or dispute." });
   }),
 );
 

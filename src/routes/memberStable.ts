@@ -37,8 +37,8 @@ const validId = (req: any, res: any, next: any) =>
 /** Stable horses as the browser sees them, with linked clients' current names (see withClientMembers). */
 const shownItems = (req: Request, rows: any[]) => withClientMembers(scope(req).stable.id, rows.map(inventoryRecord));
 /**
- * A barn horse sent from an owner's horse carries that link and whether Stayblz has verified the owner.
- * `ownerClaim` is the owner horse's ownership_status. A barn-only horse has neither.
+ * A barn horse sent from an owner's horse carries that link and the registry state.
+ * `owned` is the old name for `registryDocumented`. A barn-only horse has neither.
  */
 async function withOwnerClaims<T extends { id: string }>(rows: any[], items: T[]) {
   const ids = [...new Set(rows.map((row) => row.owner_horse_id).filter((id): id is string => typeof id === "string"))];
@@ -52,7 +52,8 @@ async function withOwnerClaims<T extends { id: string }>(rows: any[], items: T[]
   return items.map((item) => {
     const ownerHorseId = linked.get(item.id) ?? null;
     const ownerClaim = ownerHorseId ? claims.get(ownerHorseId) ?? null : null;
-    return { ...item, ownerHorseId, owned: ownerClaim === "verified", ownerClaim };
+    const registryDocumented = ownerClaim === "registry_documented";
+    return { ...item, ownerHorseId, registryDocumented, owned: registryDocumented, ownerClaim };
   });
 }
 const shownItem = async (req: Request, row: any) => (await shownItems(req, [row]))[0];
@@ -90,7 +91,10 @@ memberInventory.get(
     if (error) return unavailable(res);
     const rows = data ?? [];
     try {
-      res.json({ items: await withOwnerClaims(rows, await shownItems(req, rows)) });
+      res.json({
+        items: await withOwnerClaims(rows, await shownItems(req, rows)),
+        disclaimer: "Stayblz does not establish legal ownership. Ownership is recorded by The Jockey Club (Thoroughbreds) and AQHA (Quarter Horses).",
+      });
     } catch {
       unavailable(res);
     }

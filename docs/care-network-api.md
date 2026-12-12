@@ -1,58 +1,162 @@
 # Care network API (phase 1)
 
-Stayblz records who owns a horse and who is allowed to work on it. This phase does not create bills, charge cards, or send email or SMS. `defaultPayer` and `canBill` are stored for a later billing phase. `billingEnabled` is always `false`.
+Stayblz records who may work on a horse. It does not establish legal ownership. This phase does not create bills, charge cards, or send email or SMS. `defaultPayer` and `canBill` are stored for a later billing phase. `billingEnabled` is always `false`.
+
+Every ownership response includes:
+
+```text
+Stayblz does not establish legal ownership. Ownership is recorded by The Jockey Club (Thoroughbreds) and AQHA (Quarter Horses).
+```
+
+The field is `disclaimer`.
 
 Vet and farrier are profile labels (`communityRoles`), not permissions. Access comes only from a send.
 
-A horse is **owned** on public pages only when `owned` is `true` (`ownership_status = verified`). A provider is never returned as an owner.
+`registryDocumented` is true only when a Jockey Club (Thoroughbred) or AQHA (Quarter Horse) filing has been matched. `owned` is the old name for that same flag. A bill of sale, a self-attested claim, or a previous owner's confirmation on Stayblz never sets it. A provider is never returned as an owner.
 
-Breed is `thoroughbred` or `quarter_horse` on claims. Once a claim is verified, the horse's breed text is locked.
+Breed is `thoroughbred` or `quarter_horse`. Once a filing is documented, the horse's breed text is locked. Registry is `JC` or `AQHA` and must match the breed.
+
+Horse states: `unverified`, `claim_pending`, `held`, `registry_documented`, `rejected`. The documented state is copied from a `registry_evidence` row. Staff do not type it in.
 
 ## Claim
 
 `POST /api/my-horses/:id/claim` (the lead owner). 10 per hour.
 
-JSON, for a transfer already on Stayblz:
+JSON, for a note that is not a registry filing:
 
 ```json
-{ "evidence": "transfer", "breed": "quarter_horse", "registry": "AQHA", "registrationNumber": "123" }
+{ "evidence": "transfer", "breed": "quarter_horse" }
 ```
 
-A registration certificate or bill of sale is the raw file (JPG, PNG, WebP or PDF, up to 10 MB). The same fields go on the query string: `?evidence=registration&breed=thoroughbred&registry=Jockey%20Club&registrationNumber=ABC`.
+`evidence` may also be `bill_of_sale` (a file upload). Those stay `claim_pending` until a registry filing matches. Staff `document` on them returns **409** `{ "error": "...", "code": "not_registry_filing", "disclaimer": "..." }`.
 
-`breed` is `thoroughbred` or `quarter_horse`. It must match the horse when the horse already says which of those it is.
+A registry filing is the raw file (JPG, PNG, WebP or PDF, up to 10 MB). Fields go on the query string:
+
+`?evidence=registration&breed=thoroughbred&registry=JC&registrationNumber=ABC&documentName=Ann%20Archer`
+
+`evidence` for a filing is `registration`, `jc_transfer`, or `aqha_transfer`. `registry` is `JC` or `AQHA` (or "Jockey Club" / "AQHA"). `documentName` is the name printed on the document.
 
 **201**
 
 ```json
-{ "claim": { "id": "uuid", "horseId": "uuid", "status": "claimed_pending", "evidence": "transfer", "breed": "quarter_horse", "registry": "AQHA", "registrationNumber": "123", "hasFile": false, "createdAt": "2026-12-12T00:00:00.000Z" } }
+{
+  "claim": {
+    "id": "uuid", "horseId": "uuid", "status": "claim_pending", "evidence": "registration",
+    "breed": "thoroughbred", "registry": "JC", "registrationNumber": "ABC",
+    "documentType": "registration", "documentName": "Ann Archer", "hasFile": true,
+    "createdAt": "2026-12-12T00:00:00.000Z"
+  },
+  "disclaimer": "Stayblz does not establish legal ownership. Ownership is recorded by The Jockey Club (Thoroughbreds) and AQHA (Quarter Horses)."
+}
 ```
 
-`status` is `held` when another person has a claim with the same registration number, or the same name, foal year and breed. Neither horse is `owned` until staff verify one.
+`status` is `held` when another person has a claim with the same registration number, or the same name, foal year and breed. Neither horse is `registryDocumented` until one filing is matched.
 
-`POST /api/my-horses/:id/claim/confirm` — the previous owner confirms a transfer. They must lead a different horse with the same registration number, or the same name, foal year and breed. The claimant cannot confirm their own claim. Staff still verify it. **200** `{ "ok": true }`. **403** `{ "error": "The previous owner confirms a transfer." }` or `{ "error": "Only the previous owner of this horse can confirm the transfer." }`.
+`POST /api/my-horses/:id/claim/confirm` — the previous owner confirms a Stayblz transfer note. This does not document ownership. **200** `{ "ok": true, "documentsOwnership": false, "disclaimer": "..." }`.
+
+A community horse includes `registryDocumented`, `owned` (same boolean), and `disclaimer`.
+
+## Registry evidence
+
+`registry_documented` is set from a row in `registry_evidence`, not from a typed status.
+
+Columns: `owner_horse_id`, `registry` (`JC`|`AQHA`), `registration_number`, `owner_name_on_record`, `event` (`registration`|`transfer`|`ownership_confirmation`), `source` (`staff_review`|`registry_email`|`registry_feed`), `raw_reference` (message id or file), `parsed`, `match_confidence` (0 to 1), `matched_at`, `reviewer`.
+
+Automatic match: `registry_email` or `registry_feed` with registry, registration number, and owner name equal to the claimant (names compared with case, accents, and punctuation folded), and the registry matching the breed. Confidence is 1. The horse becomes `registry_documented`, an activity row `registry_matched` is written, and the claimant gets a bell alert. Anything lower, or two claims on the same number, stays unmatched for staff. Those claims are `held`.
+
+`POST /api/internal/registry-evidence` — server only. Header `Authorization: Bearer <REGISTRY_INGEST_SECRET>` (at least 32 characters) or `x-stayblz-registry-secret`. No mailbox and no registry client are connected. A missing or wrong secret is **401**.
+
+Email stub (the parsers in `src/lib/registryParsers.ts` read only this labeled shape):
+
+```json
+{
+  "source": "registry_email",
+  "messageId": "jc-msg-1",
+  "raw": "The Jockey Club confirmation\nRegistration: TB123\nOwner: Ann Archer\nEvent: registration\n"
+}
+```
+
+`Event` is `registration`, `transfer`, or `ownership_confirmation`. A Jockey Club message must mention "Jockey Club". An AQHA message must mention "AQHA".
+
+Feed stub, already parsed:
+
+```json
+{
+  "source": "registry_feed",
+  "registry": "AQHA",
+  "registrationNumber": "123",
+  "ownerNameOnRecord": "Ann Archer",
+  "event": "registration",
+  "messageId": "feed-1",
+  "parsed": {}
+}
+```
+
+**201**
+
+```json
+{
+  "evidence": {
+    "id": "uuid", "registry": "JC", "registrationNumber": "TB123", "ownerNameOnRecord": "Ann Archer",
+    "event": "registration", "source": "registry_email", "matchConfidence": 1,
+    "matchedAt": "2026-12-12T00:00:00.000Z", "ownerHorseId": "uuid"
+  },
+  "outcome": "documented",
+  "disclaimer": "..."
+}
+```
+
+`outcome` is `documented`, `transfer_hold`, or `queued`.
 
 ## Staff
 
-Admin or superadmin.
+Admin or superadmin. This is the fallback when an automatic match does not land.
 
-`GET /api/admin/care/claims?status=claimed_pending` — also `held`, `verified`, `rejected`.
+`GET /api/admin/care/claims?status=claim_pending` — also `held`, `registry_documented`, `rejected`.
 
-```json
-{ "claims": [{ "id": "uuid", "horseId": "uuid", "claimantId": "uuid", "status": "held", "evidence": "registration", "breed": "quarter_horse", "registry": "", "registrationNumber": "QH1", "matchKey": "name:quarter_horse:shared name:2019", "hasFile": true, "transferFrom": null, "createdAt": "2026-12-12T00:00:00.000Z" }] }
-```
+`GET /api/admin/care/evidence` — filings with no `matched_at`.
 
 `POST /api/admin/care/claims/:id`
 
 ```json
-{ "decision": "verify", "note": "Papers match." }
+{ "decision": "document", "note": "Certificate matches." }
 ```
 
-`decision` is `verify` or `reject`.
+`decision` is `document` or `reject`. `document` writes a `staff_review` evidence row from the uploaded JC or AQHA filing (certificate or filed transfer, in the claimant's document name, breed-correct registry and number) and derives `registry_documented` from that row. **200** `{ "claim": { "id": "uuid", "status": "registry_documented", "breed": "quarter_horse" }, "disclaimer": "..." }`.
 
-**200** `{ "claim": { "id": "uuid", "status": "verified", "breed": "quarter_horse" } }`
+Documenting one claim rejects the other claims with the same match key. The documented horse's breed is locked.
 
-Verifying one claim rejects the other claims with the same match key. The verified horse's breed is locked.
+## Transfers
+
+Both parties confirm. The buyer uploads registry proof (a JC transfer, an AQHA transfer report, or a new certificate in the buyer's name). Then either a matching `transfer` evidence row from `registry_email` or `registry_feed` starts the hold, or staff approve as the fallback. Ownership changes only after 72 hours with no dispute. A dispute freezes the horse. No email or SMS. The audit is `GET /api/my-horses/:id/activity`.
+
+`POST /api/my-horses/:id/transfers` — the current documented owner starts it. 10 per hour.
+
+```json
+{ "buyerId": "uuid" }
+```
+
+**201** `{ "transfer": { "id": "uuid", "horseId": "uuid", "sellerId": "uuid", "buyerId": "uuid", "status": "owner_started", "documentType": null, "registry": "", "registrationNumber": "", "documentName": "", "hasFile": false, "sellerConfirmedAt": "...", "buyerConfirmedAt": null, "holdUntil": null, "completedAt": null, "createdAt": "..." }, "disclaimer": "..." }`
+
+`POST /api/ownership-transfers` — the buyer requests it and uploads the proof (raw file, query string `horseId`, `documentType`, `registry`, `registrationNumber`, `documentName`). Status `buyer_requested`.
+
+`POST /api/ownership-transfers/:id/confirm` — the other party. The buyer, confirming an owner-started transfer, uploads the proof the same way. The current owner, confirming a buyer request, sends JSON `{}`. Status becomes `both_confirmed`. If transfer evidence already matches the buyer, the response status is `staff_approved` and `holdUntil` is 72 hours out.
+
+`POST /api/ownership-transfers/:id/dispute` `{ "note": "Wrong buyer." }` — either party during the hold. Staff use `POST /api/admin/care/transfers/:id` `{ "decision": "dispute" }`. The horse's `ownership_frozen` flag is set. **200** `{ "ok": true, "status": "disputed", "disclaimer": "..." }`.
+
+`POST /api/ownership-transfers/:id/settle` — either party, after `holdUntil`. **409** `{ "code": "hold", "holdUntil": "..." }` before that, and **409** `{ "code": "ownership_frozen" }` when disputed. On success the buyer becomes the lead owner and the filing on the horse is the buyer's. Status `completed`.
+
+`GET /api/admin/care/transfers?status=both_confirmed` — also `buyer_requested`, `owner_started`, `staff_approved`, `disputed`, `completed`, `rejected`, `cancelled`.
+
+`POST /api/admin/care/transfers/:id`
+
+```json
+{ "decision": "approve" }
+```
+
+`approve` (only from `both_confirmed`, with the buyer's file) writes `staff_review` evidence and starts the 72-hour hold. It does not change the owner yet. `reject` and `cancel` stop the transfer and unfreeze the horse. The current filing stays.
+
+A matching registry transfer email or feed, after both parties have confirmed, does the same hold step without staff (`outcome` `transfer_hold`). The hold and the dispute window still apply.
 
 ## Send
 
@@ -72,6 +176,15 @@ Verifying one claim rejects the other claims with the same match key. The verifi
 
 `providerType` is `trainer`, `vet` or `farrier`. `access` is `view`, `edit_records` or `edit_records_and_bill`. `defaultPayer` is `owner` or `trainer`. Pass `providerId` or an email or phone. An email that already belongs to a member is treated as that member. Nothing is emailed or texted.
 
+Who can grant access:
+
+- `registry_documented`: `view`, `edit_records`, or `edit_records_and_bill`
+- `claim_pending`: `view` only (**403** `registry_required` for anything higher)
+- `unverified`, `held`, or `rejected`: `view` is **403** `not_documented`. Edit access is **403** `registry_required`
+- a frozen horse: no new edit access (**403** `ownership_frozen`)
+
+Ending access is always allowed. Changing the level writes `access_changed` on the activity log.
+
 **201** for someone already on Stayblz: `link` and `suggestedText` are null. They get a bell alert.
 
 ```json
@@ -82,7 +195,7 @@ Verifying one claim rejects the other claims with the same match key. The verifi
 }
 ```
 
-For a new person, `link` is `https://stayblz-app.com/care/invite/<token>?ref=<sender id>&utm_source=care&utm_medium=invite&utm_campaign=horse`. Signup already stores `ref` and the UTM fields (the share-card signup). `suggestedText` is a sentence the sender copies into their own phone. The token lasts 14 days.
+For a new person, `link` is `https://stayblz-app.com/care/invite/<token>?ref=<sender id>&utm_source=care&utm_medium=invite&utm_campaign=horse`. Signup already stores `ref` and the UTM fields. `suggestedText` is a sentence the sender copies into their own phone. The token lasts 14 days.
 
 `canBill` is true only for `edit_records_and_bill`. No charge is made.
 
@@ -130,13 +243,13 @@ A trainer's accept adds the horse to their Barn office (`member_horses.owner_hor
 
 ## Barn inventory
 
-`GET /api/inventory` (stable member, `X-Stayblz-Stable`). Each item is the usual inventory fields plus:
+`GET /api/inventory` (stable member, `X-Stayblz-Stable`). The list includes `disclaimer`. Each item is the usual inventory fields plus:
 
 ```json
-{ "ownerHorseId": "uuid", "owned": false, "ownerClaim": "unverified" }
+{ "ownerHorseId": "uuid", "registryDocumented": false, "owned": false, "ownerClaim": "claim_pending" }
 ```
 
-`ownerHorseId` is the owner's horse, or `null` when the barn added the horse itself. `owned` is true only when that horse's claim is `verified`. `ownerClaim` is `unverified`, `claimed_pending`, `held`, `verified`, `rejected`, or `null` when there is no owner horse. The barn shows "Sent by owner" when `ownerHorseId` is set.
+`ownerHorseId` is the owner's horse, or `null` when the barn added the horse itself. `registryDocumented` and `owned` are true only when `ownerClaim` is `registry_documented`. `ownerClaim` is `unverified`, `claim_pending`, `held`, `registry_documented`, `rejected`, or `null`. The barn shows "Sent by owner" when `ownerHorseId` is set.
 
 ## Records
 

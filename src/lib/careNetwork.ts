@@ -12,6 +12,56 @@ export function breedCode(value: unknown): "thoroughbred" | "quarter_horse" | nu
 
 export const breedLabel = (code: "thoroughbred" | "quarter_horse") => (code === "quarter_horse" ? "Quarter Horse" : "Thoroughbred");
 
+export const OWNERSHIP_DISCLAIMER =
+  "Stayblz does not establish legal ownership. Ownership is recorded by The Jockey Club (Thoroughbreds) and AQHA (Quarter Horses).";
+
+export const HOLD_MS = 72 * 60 * 60 * 1000;
+export const MATCH_THRESHOLD = 1;
+
+export type RegistryCode = "JC" | "AQHA";
+export type RegistryEvent = "registration" | "transfer" | "ownership_confirmation";
+
+export const registryForBreed = (breed: "thoroughbred" | "quarter_horse"): RegistryCode => (breed === "thoroughbred" ? "JC" : "AQHA");
+
+export function normalizeRegistry(value: unknown): RegistryCode | null {
+  if (typeof value !== "string") return null;
+  const v = value.trim().toLowerCase().replace(/[_-]+/g, " ");
+  if (["jc", "jockey club", "the jockey club"].includes(v)) return "JC";
+  if (v === "aqha") return "AQHA";
+  return null;
+}
+
+export function normalizePersonName(value: string) {
+  return value
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function normalizeRegistration(value: string) {
+  return value.trim().toUpperCase().replace(/[\s-]+/g, "");
+}
+
+/** A filing can document a horse only when the registry matches the breed. */
+export function registryMatchesBreed(breed: "thoroughbred" | "quarter_horse", registry: RegistryCode) {
+  return registryForBreed(breed) === registry;
+}
+
+export function accessGrantError(status: string, access: string, frozen: boolean): { error: string; code: string } | null {
+  if (frozen && access !== "view")
+    return { error: "This horse is frozen while an ownership transfer is disputed.", code: "ownership_frozen" };
+  if (access === "view") {
+    if (status === "claim_pending" || status === "registry_documented") return null;
+    return { error: "View access needs a pending claim. Edit access needs a Jockey Club or AQHA filing.", code: "not_documented" };
+  }
+  if (status !== "registry_documented")
+    return { error: "Only a Jockey Club or AQHA filing can grant edit access.", code: "registry_required" };
+  return null;
+}
+
 const norm = (value: string) => value.trim().toLowerCase().replace(/\s+/g, " ");
 
 /** Same horse, same breed. A Thoroughbred never matches a Quarter Horse. */

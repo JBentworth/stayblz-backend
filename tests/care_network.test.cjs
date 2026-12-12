@@ -6,6 +6,7 @@ const { installDatabase } = require("./support/pgrest.cjs");
 process.env.SUPABASE_URL = "http://127.0.0.1:1";
 process.env.SUPABASE_SECRET_KEY = "test-only";
 process.env.NODE_ENV = "test";
+process.env.REGISTRY_INGEST_SECRET = "test-registry-ingest-secret-32chars";
 const { app } = require("../dist/app");
 const auth = require("../dist/middleware/auth");
 const { supabase } = require("../dist/lib/supabase");
@@ -81,32 +82,45 @@ async function horse(owner, fields = {}) {
   return created.data.horse.id;
 }
 
-test("a claim stays unverified until staff decide, and a second matching claim holds both", async () => {
+const DISCLAIMER = "Stayblz does not establish legal ownership. Ownership is recorded by The Jockey Club (Thoroughbreds) and AQHA (Quarter Horses).";
+const filingQuery = "evidence=registration&breed=quarter_horse&registry=AQHA&registrationNumber=QH1&documentName=Shared%20Name";
+
+test("a registry filing is the only way a claim is documented, and a second match is held", async () => {
   const id = await horse(ann, { name: "Shared Name", breed: "Quarter Horse", foaledYear: 2019 });
   const other = await horse(ben, { name: "Shared Name", breed: "Quarter Horse", foaledYear: 2019 });
-  const first = await call(ann, `/api/my-horses/${id}/claim`, { body: { evidence: "transfer", breed: "quarter_horse" } });
+  const first = await call(ann, `/api/my-horses/${id}/claim?${filingQuery}`, { raw: JPEG, type: "image/jpeg" });
   assert.equal(first.status, 201, JSON.stringify(first.data));
-  assert.equal(first.data.claim.status, "claimed_pending");
+  assert.equal(first.data.claim.status, "claim_pending");
+  assert.equal(first.data.disclaimer, DISCLAIMER);
+  assert.equal((await call(ann, `/api/community/horses/${id}`)).data.horse.registryDocumented, false);
   assert.equal((await call(ann, `/api/community/horses/${id}`)).data.horse.owned, false);
 
-  const second = await call(ben, `/api/my-horses/${other}/claim?evidence=registration&breed=quarter_horse`, {
-    raw: JPEG, type: "image/jpeg",
-  });
+  const second = await call(ben, `/api/my-horses/${other}/claim?${filingQuery}`, { raw: JPEG, type: "image/jpeg" });
   assert.equal(second.status, 201, JSON.stringify(second.data));
   assert.equal(second.data.claim.status, "held");
-  assert.equal((await call(ann, `/api/community/horses/${id}`)).data.horse.owned, false);
-  assert.equal((await call(ben, `/api/community/horses/${other}`)).data.horse.owned, false);
+  assert.equal((await call(ann, `/api/community/horses/${id}`)).data.horse.registryDocumented, false);
+  assert.equal((await call(ben, `/api/community/horses/${other}`)).data.horse.registryDocumented, false);
 
   const queue = await call(staff, "/api/admin/care/claims?status=held");
   assert.equal(queue.status, 200);
   assert.ok(queue.data.claims.length >= 2);
   assert.equal((await call(ann, "/api/admin/care/claims")).status, 403);
 
-  const decided = await call(staff, `/api/admin/care/claims/${second.data.claim.id}`, { body: { decision: "verify", note: "Papers match." } });
-  assert.equal(decided.status, 200);
-  assert.equal(decided.data.claim.status, "verified");
+  const word = await horse(ann, { name: "Word Only", breed: "Thoroughbred", foaledYear: 2017 });
+  const talk = await call(ann, `/api/my-horses/${word}/claim`, { body: { evidence: "transfer", breed: "thoroughbred" } });
+  assert.equal(talk.status, 201, JSON.stringify(talk.data));
+  const refused = await call(staff, `/api/admin/care/claims/${talk.data.claim.id}`, { body: { decision: "document" } });
+  assert.equal(refused.status, 409);
+  assert.equal(refused.data.code, "not_registry_filing");
+  assert.equal((await call(ann, `/api/community/horses/${word}`)).data.horse.registryDocumented, false);
+
+  const decided = await call(staff, `/api/admin/care/claims/${second.data.claim.id}`, { body: { decision: "document", note: "AQHA certificate matches." } });
+  assert.equal(decided.status, 200, JSON.stringify(decided.data));
+  assert.equal(decided.data.claim.status, "registry_documented");
   const shown = await call(ben, `/api/community/horses/${other}`);
+  assert.equal(shown.data.horse.registryDocumented, true);
   assert.equal(shown.data.horse.owned, true);
+  assert.equal(shown.data.horse.disclaimer, DISCLAIMER);
   assert.equal(shown.data.horse.breed, "Quarter Horse");
   const locked = await call(ben, `/api/community/horses/${other}`, {
     method: "PATCH",
@@ -121,6 +135,22 @@ test("a claim stays unverified until staff decide, and a second matching claim h
 
 test("sending a horse notifies an existing trainer and only previews a new person's invite", async () => {
   const id = await horse(ann, { name: "Visit Horse", breed: "Thoroughbred" });
+  const blocked = await call(ann, `/api/my-horses/${id}/send`, {
+    body: { providerType: "trainer", providerId: ben, access: "edit_records", defaultPayer: "trainer", paperIds: [] },
+  });
+  assert.equal(blocked.status, 403);
+  assert.equal(blocked.data.code, "registry_required");
+  await db.query("update owner_horses set ownership_status='claim_pending' where id=$1", [id]);
+  const viewOnly = await call(ann, `/api/my-horses/${id}/send`, {
+    body: { providerType: "trainer", providerId: ben, access: "edit_records", defaultPayer: "owner", paperIds: [] },
+  });
+  assert.equal(viewOnly.status, 403);
+  assert.equal(viewOnly.data.code, "registry_required");
+  const peek = await call(ann, `/api/my-horses/${id}/send`, {
+    body: { providerType: "vet", providerId: staff, access: "view", defaultPayer: "owner", paperIds: [] },
+  });
+  assert.equal(peek.status, 201, JSON.stringify(peek.data));
+  await db.query("update owner_horses set ownership_status='registry_documented', registry='JC', ownership_breed='thoroughbred' where id=$1", [id]);
   const sent = await call(ann, `/api/my-horses/${id}/send`, {
     body: { providerType: "trainer", providerId: ben, access: "edit_records", defaultPayer: "trainer", paperIds: [] },
   });
@@ -141,16 +171,14 @@ test("sending a horse notifies an existing trainer and only previews a new perso
   assert.equal(list.status, 200, JSON.stringify(list.data));
   const sentRow = list.data.items.find((item) => item.ownerHorseId === id);
   const localRow = list.data.items.find((item) => item.horseName === "Barn Only");
-  assert.equal(sentRow.owned, false);
-  assert.equal(sentRow.ownerClaim, "unverified");
+  assert.equal(sentRow.registryDocumented, true);
+  assert.equal(sentRow.owned, true);
+  assert.equal(sentRow.ownerClaim, "registry_documented");
   assert.equal(localRow.ownerHorseId, null);
+  assert.equal(localRow.registryDocumented, false);
   assert.equal(localRow.owned, false);
   assert.equal(localRow.ownerClaim, null);
-  await db.query("update owner_horses set ownership_status='verified' where id=$1", [id]);
-  const verified = await call(ben, "/api/inventory", { stable });
-  const verifiedRow = verified.data.items.find((item) => item.ownerHorseId === id);
-  assert.equal(verifiedRow.owned, true);
-  assert.equal(verifiedRow.ownerClaim, "verified");
+  assert.equal(list.data.disclaimer, DISCLAIMER);
 
   const emailed = await call(ann, `/api/my-horses/${id}/send`, {
     body: { providerType: "vet", email: "new-vet@example.test", access: "view", defaultPayer: "owner" },
@@ -170,12 +198,15 @@ test("sending a horse notifies an existing trainer and only previews a new perso
     body: { kind: "shoeing", recordOn: "2026-12-12", shoeType: "steel", front: "plain", hind: "plain", nextDue: "2027-02-12", notes: "Reset" },
   });
   assert.equal(record.status, 201, JSON.stringify(record.data));
+  const lowered = await call(ann, `/api/my-horses/${id}/providers/${sent.data.provider.id}`, { method: "PATCH", body: { access: "view" } });
+  assert.equal(lowered.status, 200, JSON.stringify(lowered.data));
   const ended = await call(ann, `/api/my-horses/${id}/providers/${sent.data.provider.id}`, { method: "PATCH", body: { end: true } });
   assert.equal(ended.status, 200);
   assert.equal((await call(ben, `/api/horses/${id}/records`)).status, 404);
   assert.equal((await call(ann, `/api/horses/${id}/records`)).data.records.length, 1);
   const activity = await call(ann, `/api/my-horses/${id}/activity`);
   assert.ok(activity.data.activity.some((row) => row.action === "access_ended"));
+  assert.ok(activity.data.activity.some((row) => row.action === "access_changed"));
 });
 
 test("the previous owner confirms a transfer and the claimant cannot", async () => {
@@ -189,7 +220,97 @@ test("the previous owner confirms a transfer and the claimant cannot", async () 
   assert.equal(confirmed.status, 200, JSON.stringify(confirmed.data));
   const row = await db.query("select transfer_from from care_claims where id=$1", [claim.data.claim.id]);
   assert.equal(row.rows[0].transfer_from, ann);
-  assert.equal((await call(ben, `/api/community/horses/${next}`)).data.horse.owned, false);
+  assert.equal((await call(ben, `/api/community/horses/${next}`)).data.horse.registryDocumented, false);
+  const still = await call(staff, `/api/admin/care/claims/${claim.data.claim.id}`, { body: { decision: "document" } });
+  assert.equal(still.status, 409);
+  assert.equal(still.data.code, "not_registry_filing");
+});
+
+async function ingest(body, secret = process.env.REGISTRY_INGEST_SECRET) {
+  const response = await fetch(origin + "/api/internal/registry-evidence", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", ...(secret ? { Authorization: "Bearer " + secret } : {}) },
+    body: JSON.stringify(body),
+  });
+  const data = await response.json().catch(() => null);
+  return { status: response.status, data };
+}
+
+test("a matching registry email documents a claim, and a mismatch waits for staff", async () => {
+  assert.equal((await ingest({ source: "registry_email", raw: "nope" }, "")).status, 401);
+  const id = await horse(ann, { name: "Mail Horse", breed: "Thoroughbred", foaledYear: 2016 });
+  const claim = await call(ann, `/api/my-horses/${id}/claim?evidence=registration&breed=thoroughbred&registry=JC&registrationNumber=TB123&documentName=Ann%20Archer`, {
+    raw: JPEG, type: "image/jpeg",
+  });
+  assert.equal(claim.status, 201, JSON.stringify(claim.data));
+  const matched = await ingest({
+    source: "registry_email",
+    messageId: "jc-msg-1",
+    raw: "The Jockey Club confirmation\nRegistration: TB123\nOwner: Ann Archer\nEvent: registration\n",
+  });
+  assert.equal(matched.status, 201, JSON.stringify(matched.data));
+  assert.equal(matched.data.outcome, "documented");
+  assert.equal(matched.data.disclaimer, DISCLAIMER);
+  assert.equal((await call(ann, `/api/community/horses/${id}`)).data.horse.registryDocumented, true);
+  const missed = await ingest({
+    source: "registry_feed",
+    registry: "JC",
+    registrationNumber: "TB999",
+    ownerNameOnRecord: "Not Ann",
+    event: "registration",
+    messageId: "feed-miss",
+  });
+  assert.equal(missed.status, 201, JSON.stringify(missed.data));
+  assert.equal(missed.data.outcome, "queued");
+  const queue = await call(staff, "/api/admin/care/evidence");
+  assert.equal(queue.status, 200);
+  assert.ok(queue.data.evidence.some((row) => row.registrationNumber === "TB999"));
+});
+
+test("a transfer needs both parties and a 72-hour hold, and a registry filing can start that hold", async () => {
+  const id = await horse(ann, { name: "Sold Horse", breed: "Thoroughbred", foaledYear: 2015 });
+  await db.query("update owner_horses set ownership_status='registry_documented', registry='JC', registration_number='TB50', ownership_breed='thoroughbred' where id=$1", [id]);
+  const started = await call(ann, `/api/my-horses/${id}/transfers`, { body: { buyerId: ben } });
+  assert.equal(started.status, 201, JSON.stringify(started.data));
+  assert.equal(started.data.transfer.status, "owner_started");
+  const confirmed = await call(ben, `/api/ownership-transfers/${started.data.transfer.id}/confirm?documentType=jc_transfer&registry=JC&registrationNumber=TB50&documentName=Ben%20Bishop`, {
+    raw: JPEG, type: "image/jpeg",
+  });
+  assert.equal(confirmed.status, 200, JSON.stringify(confirmed.data));
+  assert.equal(confirmed.data.transfer.status, "both_confirmed");
+  const held = await ingest({
+    source: "registry_email",
+    messageId: "jc-transfer-1",
+    raw: "The Jockey Club confirmation\nRegistration: TB50\nOwner: Ben Bishop\nEvent: transfer\n",
+  });
+  assert.equal(held.status, 201, JSON.stringify(held.data));
+  assert.equal(held.data.outcome, "transfer_hold");
+  const during = await call(ben, `/api/ownership-transfers/${started.data.transfer.id}/settle`, { method: "POST" });
+  assert.equal(during.status, 409);
+  assert.equal(during.data.code, "hold");
+  assert.equal((await db.query("select owner_id from owner_horses where id=$1", [id])).rows[0].owner_id, ann);
+  const disputed = await call(ann, `/api/ownership-transfers/${started.data.transfer.id}/dispute`, { body: { note: "Wrong buyer." } });
+  assert.equal(disputed.status, 200, JSON.stringify(disputed.data));
+  assert.equal((await call(ben, `/api/ownership-transfers/${started.data.transfer.id}/settle`, { method: "POST" })).status, 409);
+  const stopped = await call(staff, `/api/admin/care/transfers/${started.data.transfer.id}`, { body: { decision: "cancel" } });
+  assert.equal(stopped.status, 200, JSON.stringify(stopped.data));
+
+  const again = await call(ann, `/api/my-horses/${id}/transfers`, { body: { buyerId: ben } });
+  assert.equal(again.status, 201, JSON.stringify(again.data));
+  const proof = await call(ben, `/api/ownership-transfers/${again.data.transfer.id}/confirm?documentType=jc_transfer&registry=JC&registrationNumber=TB50&documentName=Ben%20Bishop`, {
+    raw: JPEG, type: "image/jpeg",
+  });
+  assert.equal(proof.status, 200, JSON.stringify(proof.data));
+  const approved = await call(staff, `/api/admin/care/transfers/${again.data.transfer.id}`, { body: { decision: "approve" } });
+  assert.equal(approved.status, 200, JSON.stringify(approved.data));
+  assert.equal(approved.data.transfer.status, "staff_approved");
+  await db.query("update ownership_transfers set hold_until = now() - interval '1 minute' where id=$1", [again.data.transfer.id]);
+  const settled = await call(ann, `/api/ownership-transfers/${again.data.transfer.id}/settle`, { method: "POST" });
+  assert.equal(settled.status, 200, JSON.stringify(settled.data));
+  assert.equal(settled.data.transfer.status, "completed");
+  assert.equal((await db.query("select owner_id, ownership_status from owner_horses where id=$1", [id])).rows[0].owner_id, ben);
+  const trail = await call(ben, `/api/my-horses/${id}/activity`);
+  assert.ok(trail.data.activity.some((row) => row.action === "transfer_completed"));
 });
 
 test("claims are rate limited", async () => {

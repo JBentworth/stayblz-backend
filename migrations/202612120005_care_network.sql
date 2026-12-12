@@ -1,18 +1,26 @@
 -- Stayblz care network, phase 1 (no money). Apply after 202612120003_all_posts_shareable.sql.
 -- 202612120004 is reserved for billing_dispute_transfers. Not applied until Jason approves it.
 --
--- Who owns a horse is a verified claim, not a provider's word. Sending a horse grants
--- view or record access; ending that access leaves the history and removes the access.
--- RLS on, no browser grants, service role only. No email or SMS is sent from here.
+-- Stayblz does not establish legal ownership. registry_documented is set only from a
+-- Jockey Club or AQHA evidence row (an automatic match, or staff review as the fallback).
+-- A transfer still needs both parties and a 72-hour hold. No email or SMS is sent from here.
+-- RLS on, no browser grants, service role only.
 begin;
 
 alter table public.owner_horses
   add column if not exists ownership_status text not null default 'unverified'
-    check (ownership_status in ('unverified', 'claimed_pending', 'held', 'verified', 'rejected')),
+    check (ownership_status in ('unverified', 'claim_pending', 'held', 'registry_documented', 'rejected')),
   add column if not exists ownership_breed text
     check (ownership_breed is null or ownership_breed in ('thoroughbred', 'quarter_horse')),
-  add column if not exists registry text not null default '' check (char_length(registry) <= 40),
-  add column if not exists registration_number text not null default '' check (char_length(registration_number) <= 40);
+  add column if not exists registry text not null default ''
+    check (registry in ('', 'JC', 'AQHA')),
+  add column if not exists registration_number text not null default '' check (char_length(registration_number) <= 40),
+  add column if not exists document_name text not null default '' check (char_length(document_name) <= 120),
+  add column if not exists ownership_document_type text
+    check (ownership_document_type is null or ownership_document_type in ('registration', 'jc_transfer', 'aqha_transfer', 'ownership_confirmation')),
+  add column if not exists ownership_reviewed_by uuid references public.accounts(id) on delete set null,
+  add column if not exists ownership_reviewed_at timestamptz,
+  add column if not exists ownership_frozen boolean not null default false;
 
 alter table public.member_horses
   add column if not exists owner_horse_id uuid references public.owner_horses(id) on delete set null;
@@ -23,11 +31,14 @@ create table if not exists public.care_claims (
   id uuid primary key default gen_random_uuid(),
   horse_id uuid not null references public.owner_horses(id) on delete cascade,
   claimant_id uuid not null references public.accounts(id) on delete cascade,
-  status text not null default 'claimed_pending'
-    check (status in ('claimed_pending', 'held', 'verified', 'rejected')),
-  evidence text not null check (evidence in ('registration', 'bill_of_sale', 'transfer')),
-  registry text not null default '' check (char_length(registry) <= 40),
+  status text not null default 'claim_pending'
+    check (status in ('claim_pending', 'held', 'registry_documented', 'rejected')),
+  evidence text not null check (evidence in ('registration', 'jc_transfer', 'aqha_transfer', 'bill_of_sale', 'transfer')),
+  document_type text
+    check (document_type is null or document_type in ('registration', 'jc_transfer', 'aqha_transfer', 'ownership_confirmation')),
+  registry text not null default '' check (registry in ('', 'JC', 'AQHA')),
   registration_number text not null default '' check (char_length(registration_number) <= 40),
+  document_name text not null default '' check (char_length(document_name) <= 120),
   breed text not null check (breed in ('thoroughbred', 'quarter_horse')),
   match_key text not null check (char_length(match_key) between 3 and 200),
   file_path text,
@@ -43,6 +54,27 @@ create table if not exists public.care_claims (
 create index if not exists care_claims_horse_idx on public.care_claims (horse_id, created_at desc);
 create index if not exists care_claims_match_idx on public.care_claims (match_key, status);
 create index if not exists care_claims_queue_idx on public.care_claims (status, created_at desc);
+
+-- ---------- Registry evidence (the only way a horse becomes registry_documented) ----------
+create table if not exists public.registry_evidence (
+  id uuid primary key default gen_random_uuid(),
+  owner_horse_id uuid references public.owner_horses(id) on delete set null,
+  claim_id uuid references public.care_claims(id) on delete set null,
+  transfer_id uuid,
+  registry text not null check (registry in ('JC', 'AQHA')),
+  registration_number text not null check (char_length(registration_number) between 1 and 40),
+  owner_name_on_record text not null check (char_length(owner_name_on_record) between 1 and 120),
+  event text not null check (event in ('registration', 'transfer', 'ownership_confirmation')),
+  source text not null check (source in ('staff_review', 'registry_email', 'registry_feed')),
+  raw_reference text not null default '' check (char_length(raw_reference) <= 200),
+  parsed jsonb not null default '{}',
+  match_confidence numeric not null default 0 check (match_confidence >= 0 and match_confidence <= 1),
+  matched_at timestamptz,
+  reviewer uuid references public.accounts(id) on delete set null,
+  created_at timestamptz not null default now()
+);
+create index if not exists registry_evidence_horse_idx on public.registry_evidence (owner_horse_id, created_at desc);
+create index if not exists registry_evidence_queue_idx on public.registry_evidence (created_at desc) where matched_at is null;
 
 -- ---------- Who a horse was sent to ----------
 create table if not exists public.care_providers (
@@ -103,6 +135,47 @@ create table if not exists public.care_record_files (
 );
 create index if not exists care_record_files_record_idx on public.care_record_files (record_id);
 
+-- ---------- Ownership transfers (both parties, then a 72-hour hold) ----------
+create table if not exists public.ownership_transfers (
+  id uuid primary key default gen_random_uuid(),
+  horse_id uuid not null references public.owner_horses(id) on delete cascade,
+  seller_id uuid not null references public.accounts(id) on delete cascade,
+  buyer_id uuid not null references public.accounts(id) on delete cascade,
+  status text not null check (status in (
+    'buyer_requested', 'owner_started', 'both_confirmed', 'staff_approved', 'disputed', 'completed', 'rejected', 'cancelled'
+  )),
+  document_type text
+    check (document_type is null or document_type in ('registration', 'jc_transfer', 'aqha_transfer')),
+  registry text not null default '' check (registry in ('', 'JC', 'AQHA')),
+  registration_number text not null default '' check (char_length(registration_number) <= 40),
+  document_name text not null default '' check (char_length(document_name) <= 120),
+  file_path text,
+  file_name text,
+  file_type text,
+  file_size int,
+  seller_confirmed_at timestamptz,
+  buyer_confirmed_at timestamptz,
+  approved_by uuid references public.accounts(id) on delete set null,
+  approved_at timestamptz,
+  hold_until timestamptz,
+  disputed_by uuid references public.accounts(id) on delete set null,
+  disputed_at timestamptz,
+  dispute_note text not null default '' check (char_length(dispute_note) <= 500),
+  completed_at timestamptz,
+  created_at timestamptz not null default now()
+);
+create index if not exists ownership_transfers_horse_idx on public.ownership_transfers (horse_id, created_at desc);
+create index if not exists ownership_transfers_queue_idx on public.ownership_transfers (status, created_at desc);
+create unique index if not exists ownership_transfers_one_open
+  on public.ownership_transfers (horse_id)
+  where status in ('buyer_requested', 'owner_started', 'both_confirmed', 'staff_approved', 'disputed');
+
+alter table public.registry_evidence
+  drop constraint if exists registry_evidence_transfer_id_fkey;
+alter table public.registry_evidence
+  add constraint registry_evidence_transfer_id_fkey
+  foreign key (transfer_id) references public.ownership_transfers(id) on delete set null;
+
 -- ---------- Who did what (append-only) ----------
 create table if not exists public.care_activity (
   id uuid primary key default gen_random_uuid(),
@@ -118,7 +191,10 @@ insert into public.notification_kinds (kind, category, legacy) values ('care', '
 on conflict (kind) do update set category = excluded.category;
 
 do $$ declare t text; begin
-  foreach t in array array['care_claims', 'care_providers', 'care_records', 'care_record_files', 'care_activity'] loop
+  foreach t in array array[
+    'care_claims', 'care_providers', 'care_records', 'care_record_files', 'care_activity',
+    'ownership_transfers', 'registry_evidence'
+  ] loop
     execute format('alter table public.%I enable row level security', t);
     execute format('revoke all on public.%I from public, anon, authenticated', t);
     execute format('grant select, insert, update, delete on public.%I to service_role', t);
