@@ -118,6 +118,15 @@ class Query {
     return this;
   }
   or(value) {
+    // Auction hip search: horse_name.ilike.%term%,sire.ilike.%term%,dam.ilike.%term%
+    const ilike = String(value).split(",");
+    if (ilike.length > 1 && ilike.every((part) => /^[a-z_]+\.ilike\..+$/.test(part))) {
+      this.orIlike = ilike.map((part) => {
+        const cut = part.indexOf(".ilike.");
+        return [part.slice(0, cut), part.slice(cut + 7)];
+      });
+      return this;
+    }
     // "listing_id.is.null,listing_id.eq.<id>" (marketplace files: unsaved, or already on this listing)
     const nullOr = value.match(/^([a-z_]+)\.is\.null,\1\.eq\.([0-9a-f-]+)$/);
     if (nullOr) {
@@ -170,6 +179,8 @@ class Query {
       );
       if (this.nullOr)
         where.push(`(${identifier(this.nullOr[0])} is null or ${identifier(this.nullOr[0])}::text = ${bind(this.nullOr[1])})`);
+      if (this.orIlike)
+        where.push("(" + this.orIlike.map(([key, value]) => `${identifier(key)} ilike ${bind(value)}`).join(" or ") + ")");
       if (this.cursor) {
         const time = bind(this.cursor[0]),
           id = bind(this.cursor[1]);
@@ -257,6 +268,7 @@ const MIGRATIONS = [
   "202612110003_unclaimed_stallions.sql",
   "202612110004_stallion_photos.sql",
   "202612110005_stallion_roster_details.sql",
+  "202612120001_auction_archive.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */

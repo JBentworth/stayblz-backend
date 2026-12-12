@@ -1,0 +1,463 @@
+import { Router, type Request, type Response } from "express";
+import { optionalAuth, requireAuth, requireRole, type AuthenticatedRequest } from "../middleware/auth";
+import { asyncRoute } from "../middleware/asyncRoute";
+import { authLimit } from "../middleware/authLimits";
+import { isUuid } from "../middleware/stable";
+import { roleRank } from "../lib/accounts";
+import { supabase } from "../lib/supabase";
+import { loadCommunityHorse } from "../lib/communityHorses";
+import { ingestJob, parseIngestRequest, startIngestJob } from "../lib/auction/ingest";
+import { auctionStore, PHOTO_BUCKET, SIGNED_URL_SECONDS } from "../lib/auction/storage";
+
+const readLimit = authLimit("auction-read", 120, 60_000);
+const ingestLimit = authLimit("auction-ingest", 10, 60 * 60_000);
+
+export const AUCTION_SETUP =
+  "The auction archive isn't set up on this database yet: run migrations/202612120001_auction_archive.sql in the Supabase SQL Editor.";
+
+function down(res: Response, error?: { code?: string; message?: string } | null) {
+  if (error && ["PGRST205", "42P01", "42703"].includes(error.code ?? ""))
+    return res.status(503).json({ error: AUCTION_SETUP, code: "setup_database" });
+  return res.status(503).json({ error: "The auction archive is temporarily unavailable. Please try again." });
+}
+
+const money = (value: unknown) => (value == null || value === "" ? null : Number(value));
+const day = (value: unknown) => (typeof value === "string" && value ? value.slice(0, 10) : null);
+
+type House = { id: string; name: string; slug: string; breed: "TB" | "QH"; website?: string };
+type Sale = {
+  id: string;
+  house_id: string;
+  breed: "TB" | "QH";
+  sale_code: string;
+  name: string;
+  year: number;
+  start_date: string | null;
+  end_date: string | null;
+  catalog_url: string;
+  results_url: string;
+  source: string;
+};
+
+function houseJson(house: House) {
+  return { id: house.id, name: house.name, slug: house.slug, breed: house.breed };
+}
+
+function saleJson(sale: Sale, house: House | null | undefined) {
+  return {
+    id: sale.id,
+    name: sale.name,
+    year: sale.year,
+    breed: sale.breed,
+    saleCode: sale.sale_code,
+    startDate: day(sale.start_date),
+    endDate: day(sale.end_date),
+    catalogUrl: sale.catalog_url || null,
+    resultsUrl: sale.results_url || null,
+    source: sale.source,
+    house: house ? houseJson(house) : null,
+  };
+}
+
+async function housesById(ids: string[]) {
+  const unique = [...new Set(ids)];
+  if (!unique.length) return new Map<string, House>();
+  const { data, error } = await supabase.from("auction_houses").select("id,name,slug,breed,website").in("id", unique);
+  if (error) throw error;
+  return new Map((data ?? []).map((row: House) => [row.id, row]));
+}
+
+async function salesById(ids: string[]) {
+  const unique = [...new Set(ids)];
+  if (!unique.length) return new Map<string, Sale>();
+  const { data, error } = await supabase.from("auction_sales").select("id,house_id,breed,sale_code,name,year,start_date,end_date,catalog_url,results_url,source").in("id", unique);
+  if (error) throw error;
+  return new Map((data ?? []).map((row: Sale) => [row.id, row]));
+}
+
+function historyItem(row: any, sale: Sale | undefined, house: House | undefined) {
+  return {
+    id: row.id,
+    saleName: sale?.name ?? "",
+    house: house ? houseJson(house) : null,
+    date: day(row.sale_date),
+    hip: row.hip,
+    hipId: row.hip_id,
+    status: row.status,
+    price: money(row.price),
+    currency: row.currency || "USD",
+    buyer: row.buyer ?? "",
+    consignor: row.consignor ?? "",
+    source: row.source,
+    sourceUrl: row.source_url || null,
+  };
+}
+
+async function historyFor(column: "horse_id" | "stallion_id" | "owner_horse_id", id: string, res: Response) {
+  const { data, error } = await supabase.from("sales_history").select("id,hip_id,sale_id,sale_date,hip,status,price,currency,buyer,consignor,source,source_url").eq(column, id).limit(100);
+  if (error) return down(res, error);
+  const sales = await salesById((data ?? []).map((row: { sale_id: string }) => row.sale_id)).catch((reason) => {
+    down(res, reason);
+    return null;
+  });
+  if (!sales) return;
+  const houses = await housesById([...sales.values()].map((sale) => sale.house_id)).catch((reason) => {
+    down(res, reason);
+    return null;
+  });
+  if (!houses) return;
+  const salesOut = (data ?? [])
+    .map((row: any) => historyItem(row, sales.get(row.sale_id), houses.get(sales.get(row.sale_id)?.house_id ?? "")))
+    .sort((a, b) => (b.date ?? "").localeCompare(a.date ?? "") || b.id.localeCompare(a.id));
+  res.json({ [column === "horse_id" ? "horseId" : column === "stallion_id" ? "stallionId" : "ownerHorseId"]: id, sales: salesOut });
+}
+
+/** GET /api/horses/:id/sales-history and GET /api/public/racing/horses/:id/sales-history. id is a racing horse. */
+export const horseSalesHistory = [
+  readLimit,
+  asyncRoute(async (req: Request, res: Response) => {
+    if (!isUuid(req.params.id)) return res.status(404).json({ error: "Horse not found." });
+    const horse = await supabase.from("racing_horses").select("id").eq("id", req.params.id).maybeSingle();
+    if (horse.error) return down(res, horse.error);
+    if (!horse.data) return res.status(404).json({ error: "Horse not found." });
+    await historyFor("horse_id", req.params.id, res);
+  }),
+];
+
+/** GET /api/stallions/:id/sales-history and the public stallion page. Drafts stay with the owner and staff. */
+export const stallionSalesHistory = [
+  optionalAuth,
+  readLimit,
+  asyncRoute(async (req: Request, res: Response) => {
+    if (!isUuid(req.params.id)) return res.status(404).json({ error: "Stallion not found." });
+    const stallion = await supabase.from("stallions").select("id,status,owner_id").eq("id", req.params.id).maybeSingle();
+    if (stallion.error) return down(res, stallion.error);
+    if (!stallion.data) return res.status(404).json({ error: "Stallion not found." });
+    const viewer = (req as Partial<AuthenticatedRequest>).user;
+    const staff = !!viewer && roleRank(viewer.role) >= roleRank("admin");
+    if (stallion.data.status !== "published" && stallion.data.owner_id !== viewer?.id && !staff)
+      return res.status(404).json({ error: "Stallion not found." });
+    await historyFor("stallion_id", req.params.id, res);
+  }),
+];
+
+/** GET /api/community/horses/:id/sales-history. Same visibility as the horse profile. */
+export const communitySalesHistory = [
+  requireAuth,
+  readLimit,
+  asyncRoute(async (req: Request, res: Response) => {
+    if (!isUuid(req.params.id)) return res.status(404).json({ error: "That horse" });
+    let horse;
+    try {
+      horse = await loadCommunityHorse((req as AuthenticatedRequest).user.id, req.params.id);
+    } catch (error) {
+      return down(res, error as { code?: string });
+    }
+    if (!horse) return res.status(404).json({ error: "That horse" });
+    await historyFor("owner_horse_id", req.params.id, res);
+  }),
+];
+
+const publicRouter = Router();
+
+publicRouter.get(
+  "/sales",
+  readLimit,
+  asyncRoute(async (req, res) => {
+    const breed = req.query.breed == null || req.query.breed === "" ? null : String(req.query.breed);
+    if (breed && breed !== "TB" && breed !== "QH") return res.status(400).json({ error: "Breed is TB or QH." });
+    const page = pageOf(req);
+    if (page == null) return res.status(400).json({ error: "Page isn't valid." });
+    let query = supabase.from("auction_sales").select("id,house_id,breed,sale_code,name,year,start_date,end_date,catalog_url,results_url,source").order("year", { ascending: false }).order("name");
+    if (breed) query = query.eq("breed", breed);
+    const { data, error } = await query.range(page.index * page.size, page.index * page.size + page.size);
+    if (error) return down(res, error);
+    const rows = data ?? [];
+    const more = rows.length > page.size;
+    const slice = more ? rows.slice(0, page.size) : rows;
+    const houses = await housesById(slice.map((row: Sale) => row.house_id));
+    res.json({ sales: slice.map((row: Sale) => saleJson(row, houses.get(row.house_id))), page: page.index, pageSize: page.size, more });
+  }),
+);
+
+publicRouter.get(
+  "/sales/:id/hips",
+  readLimit,
+  asyncRoute(async (req, res) => {
+    if (!isUuid(req.params.id)) return res.status(404).json({ error: "Sale not found." });
+    const sale = await supabase.from("auction_sales").select("id").eq("id", req.params.id).maybeSingle();
+    if (sale.error) return down(res, sale.error);
+    if (!sale.data) return res.status(404).json({ error: "Sale not found." });
+    const page = pageOf(req);
+    if (page == null) return res.status(400).json({ error: "Page isn't valid." });
+    const q = typeof req.query.q === "string" ? req.query.q.replace(/[%_\\,()*]/g, " ").replace(/\s+/g, " ").trim().slice(0, 60) : "";
+    let query = supabase
+      .from("auction_hips")
+      .select("id,hip,horse_name,sire,dam,damsire,sex,color,foaling_date,consignor,hip_num")
+      .eq("sale_id", req.params.id)
+      .order("hip_num")
+      .order("hip");
+    if (q) query = query.or(`horse_name.ilike.%${q}%,sire.ilike.%${q}%,dam.ilike.%${q}%`);
+    const { data, error } = await query.range(page.index * page.size, page.index * page.size + page.size);
+    if (error) return down(res, error);
+    const rows = data ?? [];
+    const more = rows.length > page.size;
+    res.json({
+      saleId: req.params.id,
+      hips: (more ? rows.slice(0, page.size) : rows).map(hipSummary),
+      page: page.index,
+      pageSize: page.size,
+      more,
+    });
+  }),
+);
+
+publicRouter.get(
+  "/hips/:id",
+  readLimit,
+  asyncRoute(async (req, res) => {
+    if (!isUuid(req.params.id)) return res.status(404).json({ error: "Hip not found." });
+    const hip = await supabase
+      .from("auction_hips")
+      .select("id,sale_id,breed,hip,horse_name,registration_number,sex,color,foaling_date,sire,dam,damsire,state_bred,consignor,barn,in_foal_to,cover_date,sire_summary,dam_produce,family_black_type,source_pdf_url,parse_version,fetched_at")
+      .eq("id", req.params.id)
+      .maybeSingle();
+    if (hip.error) return down(res, hip.error);
+    if (!hip.data) return res.status(404).json({ error: "Hip not found." });
+    const sale = await supabase.from("auction_sales").select("id,house_id,breed,sale_code,name,year,start_date,end_date,catalog_url,results_url,source").eq("id", hip.data.sale_id).maybeSingle();
+    if (sale.error) return down(res, sale.error);
+    const house = sale.data ? await supabase.from("auction_houses").select("id,name,slug,breed").eq("id", sale.data.house_id).maybeSingle() : { data: null, error: null };
+    if (house.error) return down(res, house.error);
+    const media = await supabase.from("auction_media_links").select("id,type,url,host,credit,public_ok").eq("hip_id", hip.data.id).eq("public_ok", true);
+    if (media.error) return down(res, media.error);
+    const row = hip.data;
+    res.json({
+      hip: {
+        id: row.id,
+        saleId: row.sale_id,
+        breed: row.breed,
+        hip: row.hip,
+        horseName: row.horse_name,
+        registrationNumber: row.registration_number,
+        sex: row.sex,
+        color: row.color,
+        foalingDate: day(row.foaling_date),
+        sire: row.sire,
+        dam: row.dam,
+        damsire: row.damsire,
+        stateBred: row.state_bred,
+        consignor: row.consignor,
+        barn: row.barn,
+        inFoalTo: row.in_foal_to,
+        coverDate: day(row.cover_date),
+        sireSummary: row.sire_summary ?? {},
+        damProduce: row.dam_produce ?? {},
+        familyBlackType: row.family_black_type ?? [],
+        sourcePdfUrl: row.source_pdf_url || null,
+        sourceUrl: row.source_pdf_url || sale.data?.catalog_url || sale.data?.results_url || null,
+        parseVersion: row.parse_version,
+        fetchedAt: row.fetched_at,
+        sale: sale.data ? saleJson(sale.data, house.data) : null,
+        media: (media.data ?? []).map((item: { id: string; type: string; url: string; host: string; credit: string }) => ({
+          id: item.id,
+          type: item.type,
+          url: item.url,
+          host: item.host,
+          credit: item.credit,
+        })),
+      },
+    });
+  }),
+);
+
+function hipSummary(row: any) {
+  return {
+    id: row.id,
+    hip: row.hip,
+    horseName: row.horse_name,
+    sire: row.sire,
+    dam: row.dam,
+    damsire: row.damsire,
+    sex: row.sex,
+    color: row.color,
+    foalingDate: day(row.foaling_date),
+    consignor: row.consignor,
+  };
+}
+
+function pageOf(req: Request): { index: number; size: number } | null {
+  const index = req.query.page == null || req.query.page === "" ? 0 : Number(req.query.page);
+  const size = req.query.pageSize == null || req.query.pageSize === "" ? 40 : Number(req.query.pageSize);
+  if (!Number.isInteger(index) || index < 0 || index > 10000) return null;
+  if (!Number.isInteger(size) || size < 1 || size > 100) return null;
+  return { index, size };
+}
+
+const adminRouter = Router();
+adminRouter.use(requireAuth, requireRole("superadmin"));
+
+adminRouter.get(
+  "/matches",
+  asyncRoute(async (_req, res) => {
+    const { data, error } = await supabase
+      .from("hip_matches")
+      .select("id,hip_id,horse_id,stallion_id,owner_horse_id,score,method,confirmed,rejected,reviewed_by,reviewed_at")
+      .eq("confirmed", false)
+      .eq("rejected", false)
+      .order("score", { ascending: false })
+      .limit(100);
+    if (error) return down(res, error);
+    const hipIds = [...new Set((data ?? []).map((row: { hip_id: string }) => row.hip_id))];
+    const hips = hipIds.length
+      ? await supabase.from("auction_hips").select("id,hip,horse_name,breed,foaling_date,sire,dam,registration_number,sale_id").in("id", hipIds)
+      : { data: [], error: null };
+    if (hips.error) return down(res, hips.error);
+    const hipMap = new Map((hips.data ?? []).map((row: any) => [row.id, row]));
+    const sales = await salesById((hips.data ?? []).map((row: { sale_id: string }) => row.sale_id));
+    const names = await subjectNames(data ?? []);
+    res.json({
+      matches: (data ?? []).map((row: any) => {
+        const hip = hipMap.get(row.hip_id);
+        return {
+          id: row.id,
+          hipId: row.hip_id,
+          horseId: row.horse_id,
+          stallionId: row.stallion_id,
+          ownerHorseId: row.owner_horse_id,
+          score: Number(row.score),
+          method: row.method,
+          confirmed: row.confirmed,
+          rejected: row.rejected,
+          reviewedBy: row.reviewed_by,
+          reviewedAt: row.reviewed_at,
+          subjectName: names.get(row.horse_id || row.stallion_id || row.owner_horse_id) ?? "",
+          saleName: hip ? (sales.get(hip.sale_id)?.name ?? "") : "",
+          hip: hip
+            ? {
+                hip: hip.hip,
+                horseName: hip.horse_name,
+                breed: hip.breed,
+                foalingDate: day(hip.foaling_date),
+                sire: hip.sire,
+                dam: hip.dam,
+                registrationNumber: hip.registration_number,
+              }
+            : null,
+        };
+      }),
+    });
+  }),
+);
+
+adminRouter.post(
+  "/matches/:id",
+  asyncRoute(async (req, res) => {
+    if (!isUuid(req.params.id)) return res.status(404).json({ error: "That match is no longer in the queue." });
+    const decision = req.body?.decision;
+    if (decision !== "confirm" && decision !== "reject") return res.status(400).json({ error: "Choose confirm or reject." });
+    const match = await supabase.from("hip_matches").select("id,hip_id,horse_id,stallion_id,owner_horse_id,confirmed,rejected").eq("id", req.params.id).maybeSingle();
+    if (match.error) return down(res, match.error);
+    if (!match.data) return res.status(404).json({ error: "That match is no longer in the queue." });
+    const reviewer = (req as AuthenticatedRequest).user.id;
+    const now = new Date().toISOString();
+    const column = match.data.horse_id ? "horse_id" : match.data.stallion_id ? "stallion_id" : "owner_horse_id";
+    const subjectId = match.data[column];
+    const updated = await supabase
+      .from("hip_matches")
+      .update({ confirmed: decision === "confirm", rejected: decision === "reject", reviewed_by: reviewer, reviewed_at: now })
+      .eq("id", match.data.id)
+      .select("id,hip_id,horse_id,stallion_id,owner_horse_id,score,method,confirmed,rejected,reviewed_by,reviewed_at")
+      .single();
+    if (updated.error || !updated.data) return down(res, updated.error);
+    if (decision === "confirm") {
+      const linked = await supabase.from("sales_history").update({ [column]: subjectId }).eq("hip_id", match.data.hip_id);
+      if (linked.error) return down(res, linked.error);
+    } else {
+      const cleared = await supabase.from("sales_history").update({ [column]: null }).eq("hip_id", match.data.hip_id).eq(column, subjectId);
+      if (cleared.error) return down(res, cleared.error);
+    }
+    const row = updated.data;
+    res.json({
+      match: {
+        id: row.id,
+        hipId: row.hip_id,
+        horseId: row.horse_id,
+        stallionId: row.stallion_id,
+        ownerHorseId: row.owner_horse_id,
+        score: Number(row.score),
+        method: row.method,
+        confirmed: row.confirmed,
+        rejected: row.rejected,
+        reviewedBy: row.reviewed_by,
+        reviewedAt: row.reviewed_at,
+      },
+    });
+  }),
+);
+
+adminRouter.post(
+  "/ingest",
+  ingestLimit,
+  asyncRoute(async (req, res) => {
+    const parsed = parseIngestRequest(req.body ?? {});
+    if ("error" in parsed) return res.status(400).json({ error: parsed.error });
+    const job = startIngestJob(parsed.value);
+    res.status(202).json({ jobId: job.id, status: job.status });
+  }),
+);
+
+adminRouter.get(
+  "/ingest/:id",
+  asyncRoute(async (req, res) => {
+    if (!isUuid(req.params.id)) return res.status(404).json({ error: "That ingest is not on this server." });
+    const job = ingestJob(req.params.id);
+    if (!job) return res.status(404).json({ error: "That ingest is not on this server." });
+    res.json({
+      jobId: job.id,
+      status: job.status,
+      source: job.source,
+      saleId: job.saleId,
+      startedAt: job.startedAt,
+      finishedAt: job.finishedAt,
+      counts: job.counts,
+      messages: job.messages,
+    });
+  }),
+);
+
+adminRouter.get(
+  "/media/:id/url",
+  asyncRoute(async (req, res) => {
+    if (!isUuid(req.params.id)) return res.status(404).json({ error: "That photo is not in the archive." });
+    const media = await supabase.from("auction_media_links").select("id,type,private_storage_path").eq("id", req.params.id).maybeSingle();
+    if (media.error) return down(res, media.error);
+    if (!media.data || media.data.type !== "photo" || !media.data.private_storage_path)
+      return res.status(404).json({ error: "That photo is not in the archive." });
+    const url = await auctionStore().signedUrl(PHOTO_BUCKET, media.data.private_storage_path, SIGNED_URL_SECONDS);
+    if (!url) return res.status(503).json({ error: "A signed link for that photo could not be made." });
+    res.json({ url, expiresIn: SIGNED_URL_SECONDS, expiresAt: new Date(Date.now() + SIGNED_URL_SECONDS * 1000).toISOString() });
+  }),
+);
+
+async function subjectNames(rows: { horse_id: string | null; stallion_id: string | null; owner_horse_id: string | null }[]) {
+  const names = new Map<string, string>();
+  const stallions = rows.map((row) => row.stallion_id).filter((id): id is string => !!id);
+  const horses = rows.map((row) => row.horse_id).filter((id): id is string => !!id);
+  const owners = rows.map((row) => row.owner_horse_id).filter((id): id is string => !!id);
+  if (stallions.length) {
+    const { data } = await supabase.from("stallions").select("id,name").in("id", stallions);
+    for (const row of data ?? []) names.set(row.id, row.name);
+  }
+  if (horses.length) {
+    const { data } = await supabase.from("racing_horses").select("id,name").in("id", horses);
+    for (const row of data ?? []) names.set(row.id, row.name);
+  }
+  if (owners.length) {
+    const { data } = await supabase.from("owner_horses").select("id,name").in("id", owners);
+    for (const row of data ?? []) names.set(row.id, row.name);
+  }
+  return names;
+}
+
+export default publicRouter;
+export { adminRouter as auctionAdminRouter };

@@ -27,6 +27,7 @@ import { chatError } from "./chat";
 import { claimAndAttach, fileIds, removeStoredKeys, storedKeys, uploadRoutes } from "./stallionFiles";
 import { hasCardNumber, CARD_IN_TEXT } from "../lib/sensitiveText";
 import { loadProfile, stallionsDown } from "./stallionsPublic";
+import { rememberAuctionMatch } from "../lib/auction/match";
 
 /**
  * Stayblz Stallions, signed in (/api/stallions): list and manage your stallions, save stallions, send and track
@@ -140,6 +141,7 @@ router.post(
       return stallionsDown(res, e as any);
     }
     void accountStore.record(publish ? "stallion.published" : "stallion.created", me(req).id, me(req).id, { stallion: data.id });
+    await rememberAuctionMatch("stallion", data.id);
     await respondWithProfile(req, res, data.id, 201);
   }),
 );
@@ -196,6 +198,7 @@ router.patch(
     if (adminEdit) update = update.eq("claimed", false);
     const { error } = await update;
     if (error) return stallionsDown(res, error);
+    await rememberAuctionMatch("stallion", own.id);
     if (files.given)
       try {
         const problem = await claimAndAttach(me(req).id, own.id, files.mediaIds, files.documentIds, true);

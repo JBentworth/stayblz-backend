@@ -32,6 +32,7 @@ import {
   type OwnerContext,
 } from "../lib/communityHorses";
 import { horseAlert } from "../lib/horseAlerts";
+import { rememberAuctionMatch } from "../lib/auction/match";
 import {
   InputError,
   commentInput,
@@ -723,6 +724,7 @@ router.post(
     if ((count ?? 0) >= 500) return res.status(409).json({ error: "You can register up to 500 horses." });
     const { data, error } = await supabase.from("owner_horses").insert({ ...input, owner_id: owner }).select(HORSE_COLUMNS).single();
     if (error || !data) return unavailable(res, error);
+    await rememberAuctionMatch("owner_horse", data.id);
     let shared = false;
     if (req.body?.share === true) {
       const audience = await shareAudience(owner, data.visibility);
@@ -776,6 +778,7 @@ router.patch(
 
     const data = await applyDetails(current, update);
     if (!data) return unavailable(res);
+    await rememberAuctionMatch("owner_horse", data.id);
     tellOwners(current, viewer, `${clipName(current.name)} was updated`, "Another owner changed its details. Tap to see the horse.", undefined, true);
     res.json({ horse: await view(data) });
   }),
