@@ -21,6 +21,7 @@ Each feature has its own switch. Unset means on. Set the variable to `off` and r
 | Stallion breeding report | `FEATURE_STALLION_BREEDING_REPORT` | Preparing an AQHA stallion breeding report or a Jockey Club Report of Mares Bred, agent approval, and the public exists flag |
 | Workout videos | `FEATURE_WORKOUT_VIDEOS` | Los Alamitos workout clips, the YouTube allowlist, and `/api/tv/workouts` |
 | Workout horse index | `FEATURE_WORKOUT_HORSE_INDEX` | Unclaimed workout-name stubs, their follows, and `/api/workout-horses` |
+| Filing wizard | `FEATURE_FILING_WIZARD` | The filing wizard on the website. No routes or tables of its own |
 
 To hide workout videos without deleting them, set `FEATURE_WORKOUT_VIDEOS=off` and restart. Those routes then answer 404. One source can be hidden on its own with `WORKOUTS_SOURCE_LOSALAMITOS=off` or `WORKOUTS_SOURCE_YOUTUBE=off`, or with the admin source toggle. A single clip can be hidden without turning the source off.
 
@@ -31,6 +32,7 @@ To remove the tables, with Jason's approval, after the flag is off and the route
 To hide the workout horse index, set `FEATURE_WORKOUT_HORSE_INDEX=off` and restart. `/api/workout-horses` then answers 404 and ingest does not create stubs. Staff `GET /api/admin/workout-videos/name-reviews` also answers 404. To remove it, with Jason's approval, after the flag is off: apply `migrations/202612130004_workout_horse_index.down.sql`. It drops the index horses, their follows, the near-name review queue, and the clip pointer. Confirmed links on Stayblz horses stay.
 
 `migrations/202612130006_workout_clip_horse_stub_idx.sql` adds an index on `workout_clip_horses.workout_index_horse_id` and the `workout_horse_page` function the horse page reads. It is applied. Its down file drops the function and the index only. Run that down before the workout-horse-index down file, and only after the horse-page route is no longer deployed.
+`FEATURE_FILING_WIZARD` defaults on. Set it to `off` and restart the API. `GET /api/features` then reports `filingWizard: false`. Nothing is deleted.
 
 To take breeding reports off without dropping data, set `FEATURE_STALLION_BREEDING_REPORT=off` and restart. The stallion report routes and `GET /api/public/stallions/:id/breeding-report` then answer 404.
 
