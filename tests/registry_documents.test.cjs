@@ -127,8 +127,17 @@ test("Quarter Horses see only AQHA documents and Thoroughbreds never see embryo 
   assert.equal(flat.length, 31);
   assert.ok(flat.every((doc) => doc.fees.length === 0 ? doc.feeNote === "Check current fee" : doc.fees.every((fee) => fee.sourceUrl && fee.verifiedOn === "2026-12-12")));
   const transfer = flat.find((doc) => doc.key === "aqha_transfer_report");
+  assert.equal(transfer.submission.methods.some((method) => method.type === "email"), false);
+  assert.ok(transfer.submission.methods.some((method) => method.type === "mail" && /original Certificate/.test(method.notes)));
   assert.match(transfer.submission.steps.join(" "), /Mail to AQHA/);
-  assert.match(transfer.submission.steps.join(" "), /original Certificate/);
+  const registration = flat.find((doc) => doc.key === "aqha_registration_application");
+  const emailed = registration.submission.methods.find((method) => method.type === "email");
+  assert.equal(emailed.to, "registration@aqha.org");
+  assert.match(emailed.mailto, /^mailto:registration@aqha\.org\?subject=/);
+  assert.match(decodeURIComponent(emailed.mailto), /Test Horse/);
+  assert.equal(emailed.mailto.includes("body="), false);
+  const breeding = flat.find((doc) => doc.key === "aqha_stallion_breeding_report");
+  assert.equal(breeding.submission.methods.find((method) => method.type === "email").to, "sbr@aqha.org");
   assert.equal((await call(ben, `/api/my-horses/${id}/registry-documents`)).status, 404);
   assert.equal((await call(null, `/api/my-horses/${id}/registry-documents`)).status, 401);
 
@@ -153,6 +162,13 @@ test("Quarter Horses see only AQHA documents and Thoroughbreds never see embryo 
   assert.equal(marked.status, 200, JSON.stringify(marked.data));
   assert.equal(marked.data.filing.status, "submitted");
   assert.equal(marked.data.filing.trackingNumber, "IR-1");
+  const sent = await call(ann, `/api/my-horses/${id}/registry-documents/aqha_registration_application/status`, {
+    body: { status: "submitted", method: "email", submittedOn: "2026-12-12" },
+  });
+  assert.equal(sent.status, 200, JSON.stringify(sent.data));
+  assert.equal(sent.data.filing.method, "email");
+  assert.equal(sent.data.filing.submittedOn, "2026-12-12");
+  assert.equal(sent.data.filing.trackingNumber, null);
 
   process.env.FEATURE_REGISTRY_DOCUMENT_CENTER = "off";
   assert.equal((await call(ann, `/api/my-horses/${id}/registry-documents`)).status, 404);

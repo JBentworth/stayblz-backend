@@ -19,6 +19,7 @@ import {
   prefillCoverage,
   publicFees,
   registryOf,
+  submissionMethods,
   submissionSteps,
   valueRows,
   type CatalogDocument,
@@ -108,9 +109,10 @@ function expiring(expiresOn: string | null) {
   return { expiring: days >= 0 && days <= 30, expired: days < 0 };
 }
 
-function documentView(doc: CatalogDocument, values: Record<string, string>, filing: Record<string, unknown> | null) {
+function documentView(doc: CatalogDocument, values: Record<string, string>, filing: Record<string, unknown> | null, horseName: string) {
   const fees = publicFees(doc);
   const coverage = prefillCoverage(doc, values);
+  const methods = submissionMethods(doc, horseName);
   return {
     key: doc.key,
     title: doc.title,
@@ -123,11 +125,12 @@ function documentView(doc: CatalogDocument, values: Record<string, string>, fili
     whoSigns: doc.who_signs,
     notarizationRequired: doc.notarization_required,
     submission: {
-      steps: submissionSteps(doc),
-      methods: doc.submission.methods ?? [],
+      methods,
+      methodTypes: methods.map((method) => method.type),
+      steps: submissionSteps(doc, horseName),
       mailAddress: doc.submission.mail_address ?? null,
       fax: doc.submission.fax ?? null,
-      email: doc.submission.email ?? null,
+      email: methods.find((method) => method.type === "email")?.to ?? null,
       notes: doc.submission.notes ?? "",
     },
     fees: fees.fees,
@@ -145,7 +148,7 @@ function filingView(row: Record<string, unknown>) {
   return {
     status: row.status,
     method: row.method ?? null,
-    submittedOn: row.submitted_on ?? null,
+    submittedOn: typeof row.submitted_on === "string" ? row.submitted_on.slice(0, 10) : row.submitted_on ?? null,
     trackingNumber: row.tracking_number || null,
     updatedAt: row.updated_at,
   };
@@ -253,7 +256,7 @@ export function mountRegistryDocuments(router: Router) {
       const groups = new Map<string, ReturnType<typeof documentView>[]>();
       for (const doc of documentsForHorseBreed(opened.horse.breed)) {
         const list = groups.get(doc.category) ?? [];
-        list.push(documentView(doc, values, (byKey.get(doc.key) as Record<string, unknown> | undefined) ?? null));
+        list.push(documentView(doc, values, (byKey.get(doc.key) as Record<string, unknown> | undefined) ?? null, opened.horse.name));
         groups.set(doc.category, list);
       }
       res.json({

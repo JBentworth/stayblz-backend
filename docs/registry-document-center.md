@@ -36,8 +36,19 @@ Otherwise:
           "whoSigns": "The recorded owner signs.",
           "notarizationRequired": false,
           "submission": {
-            "steps": ["Mail to AQHA, P.O. Box 200, Amarillo, TX 79168", "Include the original Certificate of Registration."],
-            "methods": ["mail"],
+            "methods": [
+              {
+                "type": "mail",
+                "to": null,
+                "address": "AQHA, P.O. Box 200, Amarillo, TX 79168",
+                "notes": "The original Certificate of Registration still has to be mailed with this form.",
+                "sourceUrl": "https://www.aqha.com/-/aqha-transfer-faqs",
+                "verifiedOn": "2026-12-12",
+                "steps": ["Mail to AQHA, P.O. Box 200, Amarillo, TX 79168"]
+              }
+            ],
+            "methodTypes": ["mail"],
+            "steps": ["Mail to AQHA, P.O. Box 200, Amarillo, TX 79168"],
             "mailAddress": "AQHA, P.O. Box 200, Amarillo, TX 79168",
             "fax": null,
             "email": null
@@ -56,7 +67,9 @@ Otherwise:
 }
 ```
 
-`filing` is `{ "status", "method", "submittedOn", "trackingNumber", "updatedAt" }` or null. Status moves `draft` → `downloaded` → `signed_uploaded` → `submitted` → `accepted` or `returned`.
+`filing` is `{ "status", "method", "submittedOn", "trackingNumber", "updatedAt" }` or null. Status moves `draft` → `downloaded` → `signed_uploaded` → `submitted` → `accepted` or `returned`. `method` may be `email`. `submittedOn` is the date the owner sent it. `trackingNumber` is optional.
+
+`submission.methods` is a list of `{ type, to, address, notes, sourceUrl, verifiedOn, steps, mailto? }`. `type` is `online`, `mail`, or `email`. `mailto` is set only for email, with the subject set to the horse name and the form title, and no body. `methodTypes`, `steps`, `mailAddress`, `fax`, and `email` stay for older clients. An email address is included only when an AQHA page or form names it. A transfer stays mail-only because AQHA requires the original certificate. AQHA did not publish a rule that a scanned signature is enough on every form; the registration page says to email a scanned application.
 
 ## Prefill
 

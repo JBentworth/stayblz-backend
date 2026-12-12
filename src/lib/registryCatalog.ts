@@ -81,16 +81,118 @@ export function cardSurcharge(doc: CatalogDocument) {
   return line ?? null;
 }
 
-export function submissionSteps(doc: CatalogDocument) {
-  const steps: string[] = [];
+const VERIFIED_ON = "2026-12-12";
+
+/** Email filing addresses read from aqha.com or an AQHA form this session. Anything else stays mail or online. */
+const EMAIL_FILING: Record<string, { to: string; notes: string; sourceUrl: string }> = {
+  aqha_registration_application: {
+    to: "registration@aqha.org",
+    notes: "AQHA lists a scanned registration application emailed here as the second way to file, after online registration. Photo attachments to this address must total 10 MB or smaller.",
+    sourceUrl: "https://www.aqha.com/-/how-to-register-your-aqha-foal",
+  },
+  aqha_stallion_breeding_report: {
+    to: "sbr@aqha.org",
+    notes: "If you cannot file online, AQHA says a written stallion breeding report can be emailed here.",
+    sourceUrl: "https://www.aqha.com/-/how-to-file-a-stallion-breeding-report-online",
+  },
+  aqha_corrected_certificate: {
+    to: "registration@aqha.org",
+    notes: "Emailing the correction holds the date AQHA received it. The original certificate still has to be mailed. Photos may be mailed or emailed.",
+    sourceUrl: "https://www.aqha.com/-/free-corrections",
+  },
+  aqha_international_registration_application: {
+    to: "internationalreg@aqha.org",
+    notes: "The form says completed forms and questions can be sent here. AQHA processes an international application that comes from the approved affiliate that issued the certificate.",
+    sourceUrl: "https://newprod.aqha.com/documents/82601/5438048/International%20Registration%20Application.pdf/a45fdc37-ddad-c6ba-d13f-64d030b64976",
+  },
+  aqha_dna_identity_form: {
+    to: "registration@aqha.org",
+    notes: "The form says to send the completed form to AQHA, P.O. Box 200, Amarillo, TX 79168, or to this address.",
+    sourceUrl: "https://newprod.aqha.com/documents/82601/5438048/DNA%20Identity%20Form.pdf/beb95a18-d1a7-7cef-5f42-03efc38d7988",
+  },
+  aqha_brazilian_foal_registration_permit: {
+    to: "international@aqha.org",
+    notes: "AQHA says the current stallion owner emails the signed permit here. AQHA then sends it to ABQM.",
+    sourceUrl: "https://www.aqha.com/brazilian-foal-authorization",
+  },
+};
+
+export type SubmissionMethod = {
+  type: "online" | "mail" | "email";
+  to: string | null;
+  address: string | null;
+  notes: string;
+  sourceUrl: string;
+  verifiedOn: string;
+  steps: string[];
+  mailto?: string;
+};
+
+function mailto(to: string, horseName: string, title: string) {
+  const subject = [horseName, title].filter(Boolean).join(" — ").slice(0, 140);
+  return `mailto:${to}?subject=${encodeURIComponent(subject)}`;
+}
+
+const listed = (doc: CatalogDocument) => new Set(doc.submission.methods ?? []);
+
+/** One entry per way AQHA or the Jockey Club actually publishes. Email is included only when an official page names the address. */
+export function submissionMethods(doc: CatalogDocument, horseName = ""): SubmissionMethod[] {
+  const out: SubmissionMethod[] = [];
+  const page = doc.official_page_url || doc.source_urls[0] || "";
   const online = doc.online_option_url || null;
-  if (online && doc.submission.methods?.includes("online")) steps.push(`File online at ${online}`);
-  if (doc.submission.mail_address) steps.push(`Mail to ${doc.submission.mail_address}`);
+  if (online && listed(doc).has("online")) {
+    out.push({
+      type: "online",
+      to: null,
+      address: null,
+      notes: "",
+      sourceUrl: online,
+      verifiedOn: doc.verified_on || VERIFIED_ON,
+      steps: [`File online at ${online}`],
+    });
+  }
+  const wantsMail = listed(doc).has("mail") || (listed(doc).size === 0 && !!doc.submission.mail_address);
+  if (doc.submission.mail_address && wantsMail) {
+    const original = /original certificate/i.test(`${doc.submission.notes ?? ""} ${doc.key}`);
+    const notes = doc.key === "aqha_transfer_report" || doc.key === "aqha_corrected_certificate"
+      ? "The original Certificate of Registration still has to be mailed with this form."
+      : original
+        ? "Include the original Certificate of Registration."
+        : "";
+    const steps = [`Mail to ${doc.submission.mail_address}`];
+    if (notes) steps.push(notes);
+    out.push({
+      type: "mail",
+      to: null,
+      address: doc.submission.mail_address,
+      notes,
+      sourceUrl: doc.key === "aqha_transfer_report" ? "https://www.aqha.com/-/aqha-transfer-faqs" : page,
+      verifiedOn: VERIFIED_ON,
+      steps,
+    });
+  }
+  const email = EMAIL_FILING[doc.key];
+  if (email) {
+    const link = mailto(email.to, horseName, doc.title);
+    out.push({
+      type: "email",
+      to: email.to,
+      address: null,
+      notes: email.notes,
+      sourceUrl: email.sourceUrl,
+      verifiedOn: VERIFIED_ON,
+      steps: [`Email a scan of the signed form to ${email.to}`, email.notes],
+      mailto: link,
+    });
+  }
+  return out;
+}
+
+export function submissionSteps(doc: CatalogDocument, horseName = "") {
+  const steps = submissionMethods(doc, horseName).flatMap((method) => method.steps);
   if (doc.submission.fax) steps.push(`Fax ${doc.submission.fax}`);
-  if (doc.submission.email && !/not documented/i.test(doc.submission.email)) steps.push(`Email ${doc.submission.email}`);
   if (doc.who_signs) steps.push(`Who signs: ${doc.who_signs}`);
   if (doc.notarization_required) steps.push("This form must be notarized.");
-  if (/original certificate/i.test(doc.submission.notes ?? "")) steps.push("Include the original Certificate of Registration.");
   return steps;
 }
 
