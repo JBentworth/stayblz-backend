@@ -2,6 +2,8 @@
 
 `FEATURE_MATING_MARE_INVENTORY` defaults on. Set it to `off` and restart the API. `GET /api/my-horses/mares` then answers 404, and `GET /api/features` reports `matingMareInventory: false`. The mating check goes back to typing a mare in (and saved My mares). No tables or columns were added.
 
+The list returns each horse id once. A mare who is both owned and co-owned is not repeated. That dedupe has no migration. Revert the mares-list squash on `main` and deploy to put the repeated row back.
+
 # Pulling a care-network feature back
 
 Each feature has its own switch. Unset means on. Set the variable to `off` and restart the API. That feature's routes answer 404, and its fields are left out of horse and barn responses. The other features keep working. Nothing is deleted.
@@ -16,6 +18,10 @@ Each feature has its own switch. Unset means on. Set the variable to `off` and r
 | Registry memberships | `FEATURE_REGISTRY_MEMBERSHIPS` | Saved memberships, member vs non-member filing fees, renewal cost, and the expiry bell |
 | Registry filings | `FEATURE_REGISTRY_FILINGS` | The form list, drafts, uploads, and marking a form submitted or confirmed |
 | Registry document center | `FEATURE_REGISTRY_DOCUMENT_CENTER` | The breed-scoped document catalog, PDF prefill, filing status, and the private horse document vault |
+
+To take the document center off without dropping data, set `FEATURE_REGISTRY_DOCUMENT_CENTER=off` and restart. `GET /api/my-horses/:id/registry-documents` and `GET /api/my-horses/:id/documents` then answer 404.
+
+To remove the document-center tables, with Jason's approval, after that flag is off and the new routes are no longer deployed: apply `migrations/202612120006_registry_document_center.down.sql`. It drops `registry_document_filings` and `horse_documents` only. It does not touch `owner_horse_papers`. Keep the down file. Do not run it while the document-center code is still serving.
 
 Sending a horse to a trainer, vet, or farrier is not behind one of these switches.
 
@@ -33,7 +39,7 @@ Set all five variables to `off` and restart. The new screens disappear. Horses, 
 
 ## Remove the release completely
 
-Do this only with Jason's approval. The up migration has not been applied until he says so.
+Do this only with Jason's approval. Care-network migration `202612120005_care_network.sql` is already applied on production. Do not apply it again.
 
 1. Revert the squash commit of this pull request on `main` and deploy that API. The flags are then gone with the code, so do not leave the new routes running against a database that still has the tables, and do not drop the tables while the new code is still running.
 2. Apply `migrations/202612120005_care_network.down.sql` to the database. It deletes the `care` alerts, drops the tables this release added, and drops the columns it added on `owner_horses` and `member_horses`. It does not drop or rename columns that existed before this release.
