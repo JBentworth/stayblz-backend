@@ -13,6 +13,7 @@ import { suggestIndexForOwnerHorse } from "../lib/workoutIndex";
 import { roleRank } from "../lib/accounts";
 import { LOCKED_COLUMNS, LinkError, bustFollowerCounts, linkColumns, resolveRacingHorse } from "../lib/formFavLink";
 import { syncLinkedHorse } from "../lib/formFavSync";
+import { latestBreedEvidence } from "../lib/breedConfirm";
 import {
   HORSE_COLUMNS,
   IMAGE_COLUMNS,
@@ -486,7 +487,7 @@ router.get(
     } catch (err) {
       return unavailable(res, err as DbError);
     }
-    const [stats, images, changes] = await Promise.all([
+    const [stats, images, changes, breedEvidence] = await Promise.all([
       loadStats(ids),
       ids.length
         ? supabase.from("owner_horse_images").select("horse_id").in("horse_id", ids)
@@ -494,6 +495,7 @@ router.get(
       self && ids.length
         ? supabase.from("owner_horse_changes").select("horse_id").in("horse_id", ids).eq("status", "pending")
         : Promise.resolve({ data: [] as { horse_id: string }[], error: null }),
+      latestBreedEvidence(ids),
     ]);
     if (images.error || changes.error) return unavailable(res, images.error, changes.error);
     const counts = new Map<string, number>();
@@ -511,6 +513,7 @@ router.get(
             coOwners: coCounts.get(h.id) ?? 0,
             showEarnings: ctx.showEarnings,
             imageCount: counts.get(h.id) ?? 0,
+            breedEvidence: mine ? breedEvidence.get(h.id) ?? null : null,
           }),
           pendingChanges: mine ? (waiting.get(h.id) ?? 0) : undefined,
         };
@@ -783,7 +786,13 @@ router.patch(
       return res.status(409).json({ error: "This horse's breed is locked.", code: "breed_locked" });
     const coOwners = (await coOwnerCounts([current.id]).catch(() => new Map<string, number>())).get(current.id) ?? 0;
     const view = async (row: any) =>
-      horseView(row, (await loadStats([row.id])).get(row.id), { mine: true, showEarnings: true, role, coOwners });
+      horseView(row, (await loadStats([row.id])).get(row.id), {
+        mine: true,
+        showEarnings: true,
+        role,
+        coOwners,
+        breedEvidence: (await latestBreedEvidence([row.id])).get(row.id) ?? null,
+      });
 
     if (role === "coowner" && current.require_approval) {
       const fields = changedFields(current, update);

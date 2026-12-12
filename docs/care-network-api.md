@@ -130,6 +130,8 @@ Documenting one claim rejects the other claims with the same match key. The docu
 
 Both parties confirm. The buyer uploads registry proof (a JC transfer, an AQHA transfer report, or a new certificate in the buyer's name). Then either a matching `transfer` evidence row from `registry_email` or `registry_feed` starts the hold, or staff approve as the fallback. Ownership changes only after 72 hours with no dispute. A dispute freezes the horse. No email or SMS. The audit is `GET /api/my-horses/:id/activity`.
 
+`GET /api/my-horses/:id/transfers` — the lead owner. **200** `{ "transfer": null }` when nothing is open, or the newest transfer still in `buyer_requested`, `owner_started`, `both_confirmed`, `staff_approved`, or `disputed`.
+
 `POST /api/my-horses/:id/transfers` — the current documented owner starts it. 10 per hour.
 
 ```json
@@ -160,7 +162,7 @@ A matching registry transfer email or feed, after both parties have confirmed, d
 
 ## Breed confirmation
 
-A hand-entered breed has `breed_source` `owner_entered`. The horse and barn inventory responses include `breedConfirmed` (true only when `breed_source` is `registry_confirmed`) and `breedConfirmationNeeded` (true when a breed is filled in and not yet confirmed). The owner can still edit an unconfirmed breed. The `registry_documented` lock is unchanged.
+A hand-entered breed has `breed_source` `owner_entered`. The horse and barn inventory responses include `breedConfirmed` (true only when `breed_source` is `registry_confirmed`) and `breedConfirmationNeeded` (true when a breed is filled in and not yet confirmed). A community horse also includes `breedConfirmStatus`: `confirmed`, `in_review` while the newest certificate is still with staff, `no_match` when it was refused without a review, or `null` when nothing has been sent. `breedConfirmReason` is set when the owner name on a confirmed certificate does not match. The owner can still edit an unconfirmed breed. The `registry_documented` lock is unchanged.
 
 `GET /api/my-horses/:id/registry-inbox` returns `{ "address": "reg-<32 hex chars>@stayblz-app.com" }`. The token is created once. The domain is `REGISTRY_INBOUND_DOMAIN` (default `stayblz-app.com`).
 
@@ -212,7 +214,7 @@ The reason is required and is written on the horse's activity as `breed_changed`
 
 Every personal horse can prepare a registry form. Stayblz does not email or mail it. The owner submits it, then attaches the registry's confirmation.
 
-`GET /api/my-horses/:id/filings/documents` lists the forms for that horse's breed. Thoroughbreds do not see artificial insemination or embryo-transfer forms. Quarter Horses do. A fee is the confirmed amount, or the words `check current fee`.
+`GET /api/my-horses/:id/filings/documents` lists the forms for that horse's breed. Thoroughbreds do not see artificial insemination or embryo-transfer forms. Quarter Horses do. Each document uses the names the profile reads: `breed` is `Quarter Horse` or `Thoroughbred`, `document` is the form name, and `fees` is the confirmed amount or `null` (the screen then says check current fee). `rush` is `{ "usd": 100, "feeStatus": "confirmed" }` only when that dollar amount is in the confirmed AQHA schedule. The Jockey Club rule book does not publish a rush registration fee, so Jockey Club documents have `rush: null`.
 
 `POST /api/my-horses/:id/filings` `{ "documentType": "jc-transfer-of-ownership" }` creates a `draft` with `prefill` taken from the horse and the owner's name. The registry is `JC` or `AQHA` from the breed.
 

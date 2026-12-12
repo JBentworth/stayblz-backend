@@ -75,27 +75,50 @@ export function aqhaRenewal() {
 }
 
 export function feeForMember(doc: RegistryDocument, standing: MembershipStanding) {
-  if (doc.feeStatus !== "confirmed") return "check current fee";
+  if (doc.feeStatus !== "confirmed") return null;
   const picked = money(doc.fee, standing === "current" ? "member" : "non-member");
   return picked ?? doc.fee;
+}
+
+const BREED_NAME = { thoroughbred: "Thoroughbred", quarter_horse: "Quarter Horse" } as const;
+
+/** A rush add-on only when the confirmed schedule states the dollar amount. */
+export function rushFee(doc: RegistryDocument): { usd: number; feeStatus: "confirmed" } | null {
+  if (doc.feeStatus !== "confirmed") return null;
+  const match = /Rush \+\$(\d+)/.exec(doc.fee);
+  if (!match) return null;
+  return { usd: Number(match[1]), feeStatus: "confirmed" };
+}
+
+function officialLink(doc: RegistryDocument) {
+  const blob = `${doc.destination.portal} ${doc.filing.portal} ${doc.notes.join(" ")}`;
+  const found = blob.match(/https?:\/\/[^\s)]+/);
+  if (found) return found[0].replace(/[.,;]+$/, "");
+  return doc.registry === "AQHA" ? AQHA_RENEW_URL : JC_RENEW_URL;
 }
 
 export function publicDocument(doc: RegistryDocument, standing: MembershipStanding = "none") {
   const memberships = featureOn("registryMemberships");
   const renewal = doc.registry === "AQHA" ? aqhaRenewal() : { cost: "check current fee", savings: "check current fee", url: JC_RENEW_URL, feeStatus: "unconfirmed" as const };
+  const fee = memberships ? feeForMember(doc, standing) : doc.feeStatus === "confirmed" ? doc.fee : null;
   return {
     id: doc.id,
     registry: doc.registry,
-    breed: doc.breed,
+    breed: BREED_NAME[doc.breed],
+    document: doc.title,
     title: doc.title,
     category: doc.category,
+    officialLink: officialLink(doc),
     whoSigns: doc.whoSigns,
     attachments: doc.attachments,
     deadlines: doc.deadlines,
     filing: doc.filing,
     destination: doc.destination,
     prefillFields: doc.prefillFields,
-    fee: memberships ? feeForMember(doc, standing) : doc.feeStatus === "confirmed" ? doc.fee : "check current fee",
+    fees: fee,
+    fee,
+    confidence: doc.feeStatus === "confirmed" ? "confirmed" : "unconfirmed",
+    rush: rushFee(doc),
     ...(memberships
       ? { membershipStatus: standing, renewal: standing === "lapsed" || standing === "expiring" ? renewal : null }
       : {}),

@@ -271,9 +271,16 @@ test("a matching registry email documents a claim, and a mismatch waits for staf
 test("a transfer needs both parties and a 72-hour hold, and a registry filing can start that hold", async () => {
   const id = await horse(ann, { name: "Sold Horse", breed: "Thoroughbred", foaledYear: 2015 });
   await db.query("update owner_horses set ownership_status='registry_documented', registry='JC', registration_number='TB50', ownership_breed='thoroughbred' where id=$1", [id]);
+  const none = await call(ann, `/api/my-horses/${id}/transfers`);
+  assert.equal(none.status, 200, JSON.stringify(none.data));
+  assert.equal(none.data.transfer, null);
   const started = await call(ann, `/api/my-horses/${id}/transfers`, { body: { buyerId: ben } });
   assert.equal(started.status, 201, JSON.stringify(started.data));
   assert.equal(started.data.transfer.status, "owner_started");
+  const open = await call(ann, `/api/my-horses/${id}/transfers`);
+  assert.equal(open.status, 200, JSON.stringify(open.data));
+  assert.equal(open.data.transfer.id, started.data.transfer.id);
+  assert.equal((await call(ben, `/api/my-horses/${id}/transfers`)).status, 404);
   const confirmed = await call(ben, `/api/ownership-transfers/${started.data.transfer.id}/confirm?documentType=jc_transfer&registry=JC&registrationNumber=TB50&documentName=Ben%20Bishop`, {
     raw: JPEG, type: "image/jpeg",
   });
@@ -343,12 +350,24 @@ test("breed is required, must match the registry, and only staff can change a do
   assert.ok(docs.data.documents.length > 0);
   assert.ok(docs.data.documents.every((doc) => doc.registry === "AQHA"));
   assert.equal(docs.data.documents.some((doc) => /embryo|artificial/i.test(doc.title + doc.category)), true);
+  const registration = docs.data.documents.find((doc) => doc.id === "aqha-registration-application");
   const transferDoc = docs.data.documents.find((doc) => doc.id === "aqha-transfer-report");
+  assert.equal(registration.breed, "Quarter Horse");
+  assert.ok(registration.document);
+  assert.equal(registration.confidence, "confirmed");
+  assert.equal(registration.rush.usd, 100);
   assert.match(transferDoc.fee, /Transfer|non-member|\$40|\$110/);
+  assert.equal(transferDoc.breed, "Quarter Horse");
+  assert.match(transferDoc.category, /transfer/i);
   const tb = await horse(ann, { name: "TB Forms", breed: "Thoroughbred" });
   const tbDocs = await call(ann, `/api/my-horses/${tb}/filings/documents`);
   assert.equal(tbDocs.data.documents.some((doc) => doc.id === "jc-not-eligible-ai-et-frozen"), false);
-  assert.equal(tbDocs.data.documents.find((doc) => doc.id === "jc-foal-registration").fee, "check current fee");
+  const foal = tbDocs.data.documents.find((doc) => doc.id === "jc-foal-registration");
+  assert.equal(foal.breed, "Thoroughbred");
+  assert.equal(foal.fee, null);
+  assert.equal(foal.fees, null);
+  assert.equal(foal.rush, null);
+  assert.ok(tbDocs.data.documents.some((doc) => doc.id === "jc-transfer-of-ownership" && /transfer/i.test(doc.category)));
   const draft = await call(ann, `/api/my-horses/${tb}/filings`, { body: { documentType: "jc-transfer-of-ownership" } });
   assert.equal(draft.status, 201, JSON.stringify(draft.data));
   assert.equal(draft.data.filing.status, "draft");
@@ -402,6 +421,7 @@ test("a certificate or a verified registry email confirms the breed, and a misma
   const id = await horse(ann, { name: "Cert Horse", breed: "Quarter Horse", foaledYear: 2019, sire: "Easy Jet", dam: "Public Dam" });
   assert.equal((await call(ann, `/api/community/horses/${id}`)).data.horse.breedConfirmationNeeded, true);
   assert.equal((await call(ann, `/api/community/horses/${id}`)).data.horse.breedConfirmed, false);
+  assert.equal((await call(ann, `/api/community/horses/${id}`)).data.horse.breedConfirmStatus, null);
   const file = certificatePdf([
     "Registry: AQHA",
     "Registration: 1234567",
@@ -419,6 +439,7 @@ test("a certificate or a verified registry email confirms the breed, and a misma
   const shown = await call(ann, `/api/community/horses/${id}`);
   assert.equal(shown.data.horse.breedConfirmed, true);
   assert.equal(shown.data.horse.breedConfirmationNeeded, false);
+  assert.equal(shown.data.horse.breedConfirmStatus, "confirmed");
   assert.equal(shown.data.horse.registryDocumented, true);
   assert.equal((await call(ann, `/api/my-horses/${id}/certificate`)).status, 200);
 
@@ -433,6 +454,7 @@ test("a certificate or a verified registry email confirms the breed, and a misma
   assert.equal(clash.status, 201, JSON.stringify(clash.data));
   assert.equal(clash.data.needsReview, true);
   assert.equal(clash.data.breedConfirmed, false);
+  assert.equal((await call(ben, `/api/community/horses/${other}`)).data.horse.breedConfirmStatus, "in_review");
 
   const flagged = await horse(ann, { name: "Flag Horse", breed: "Quarter Horse", foaledYear: 2017, sire: "Easy Jet", dam: "Public Dam" });
   const mismatch = await call(ann, `/api/my-horses/${flagged}/certificate`, {
