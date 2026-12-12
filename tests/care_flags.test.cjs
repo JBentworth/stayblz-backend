@@ -7,6 +7,7 @@ for (const name of [
   "FEATURE_BREED_CONFIRMATION",
   "FEATURE_REGISTRY_MEMBERSHIPS",
   "FEATURE_REGISTRY_FILINGS",
+  "FEATURE_REGISTRY_DOCUMENT_CENTER",
 ]) process.env[name] = "off";
 const { installDatabase } = require("./support/pgrest.cjs");
 process.env.SUPABASE_URL = "http://127.0.0.1:1";
@@ -61,6 +62,7 @@ test("switched-off features are hidden and the rest of a horse still works", asy
     registryMemberships: false,
     registryFilings: false,
     matingMareInventory: true,
+    registryDocumentCenter: false,
   });
   const created = await call("/api/community/horses", { method: "POST", body: { name: "Plain Horse", breed: "Thoroughbred", status: "racing", visibility: "members" } });
   assert.equal(created.status, 201, JSON.stringify(created.data));
@@ -74,6 +76,7 @@ test("switched-off features are hidden and the rest of a horse still works", asy
   assert.equal((await call(`/api/my-horses/${horseId}/registry-inbox`)).status, 404);
   assert.equal((await call("/api/registry-memberships")).status, 404);
   assert.equal((await call(`/api/my-horses/${horseId}/filings/documents`)).status, 404);
+  assert.equal((await call(`/api/my-horses/${horseId}/registry-documents`)).status, 404);
   assert.equal((await call(`/api/my-horses/${horseId}/filing-photos/check?angle=front`, { method: "POST", body: {} })).status, 404);
   assert.equal((await fetch(origin + "/api/internal/registry-inbound", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" })).status, 404);
 

@@ -15,6 +15,7 @@ Each feature has its own switch. Unset means on. Set the variable to `off` and r
 | Breed confirmation | `FEATURE_BREED_CONFIRMATION` | Certificate upload, the registry inbox address, inbound registry mail, and the fields `breedConfirmed` and `breedConfirmationNeeded` |
 | Registry memberships | `FEATURE_REGISTRY_MEMBERSHIPS` | Saved memberships, member vs non-member filing fees, renewal cost, and the expiry bell |
 | Registry filings | `FEATURE_REGISTRY_FILINGS` | The form list, drafts, uploads, and marking a form submitted or confirmed |
+| Registry document center | `FEATURE_REGISTRY_DOCUMENT_CENTER` | The breed-scoped document catalog, PDF prefill, filing status, and the private horse document vault |
 
 Sending a horse to a trainer, vet, or farrier is not behind one of these switches.
 

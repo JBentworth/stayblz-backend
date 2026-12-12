@@ -1,0 +1,129 @@
+# Registry Document Center
+
+Stayblz lists the official AQHA and Jockey Club forms for a horse's breed, prefills what it already knows, and keeps the owner's copies. Stayblz does not send the form to a registry.
+
+`FEATURE_REGISTRY_DOCUMENT_CENTER` defaults to on. Set it to `off` and these routes answer 404. See `docs/rollback.md`.
+
+The catalog is `data/registry-catalog.json` (31 AQHA, 21 Jockey Club, verified 2026-12-12). Quarter Horses see only AQHA. Thoroughbreds see only Jockey Club forms, and never an embryo, frozen-semen, or artificial-insemination form. A fee is a published amount with `sourceUrl` and `verifiedOn`, or the screen is told `feeNote: "Check current fee"`. The older filing ids in `data/registry-documents.json` are unchanged.
+
+## List
+
+`GET /api/my-horses/:id/registry-documents` — lead owner, co-owner, or someone the horse was sent to.
+
+Breed missing:
+
+```json
+{ "error": "Set this horse to Quarter Horse or Thoroughbred.", "code": "breed_required" }
+```
+
+Otherwise:
+
+```json
+{
+  "breed": "Quarter Horse",
+  "registry": "AQHA",
+  "groups": [
+    {
+      "category": "transfer of ownership",
+      "documents": [
+        {
+          "key": "aqha_transfer_report",
+          "title": "TRANSFER REPORT",
+          "officialPageUrl": "https://www.aqha.com/transfer",
+          "onlineUrl": null,
+          "pdfUrl": "https://...",
+          "fillable": true,
+          "whoSigns": "The recorded owner signs.",
+          "notarizationRequired": false,
+          "submission": {
+            "steps": ["Mail to AQHA, P.O. Box 200, Amarillo, TX 79168", "Include the original Certificate of Registration."],
+            "methods": ["mail"],
+            "mailAddress": "AQHA, P.O. Box 200, Amarillo, TX 79168",
+            "fax": null,
+            "email": null
+          },
+          "fees": [{ "label": "Transfer", "amountUsd": 40, "memberOrNot": "member", "sourceUrl": "https://www.aqha.com/aqha-fees", "verifiedOn": "2026-12-12" }],
+          "feeNote": null,
+          "rush": { "amountUsd": 100, "label": "$100 RUSH FEE", "sourceUrl": "https://...", "verifiedOn": "2026-12-12" },
+          "cardSurcharge": "Paying by credit card adds a nonrefundable 3% transaction fee.",
+          "prefill": { "total": 16, "filled": 4, "missing": ["Buyer address", "Buyer ZIP code"] },
+          "filing": null,
+          "verifiedOn": "2026-12-12"
+        }
+      ]
+    }
+  ]
+}
+```
+
+`filing` is `{ "status", "method", "submittedOn", "trackingNumber", "updatedAt" }` or null. Status moves `draft` → `downloaded` → `signed_uploaded` → `submitted` → `accepted` or `returned`.
+
+## Prefill
+
+`POST /api/my-horses/:id/registry-documents/:key/prefill` (owner).
+
+```json
+{
+  "proposedNames": ["First Choice", "Second Choice"],
+  "choices": { "rush": false, "overnight": null, "membership": null },
+  "confirmedDates": [],
+  "breeding": { "mares": [{ "name": "Mare Name", "registrationNumber": "1234567" }] },
+  "lease": { "lesseeName": "Lessee", "lesseeMemberId": "555" }
+}
+```
+
+A stored fillable PDF comes back as `application/pdf`. It is not flattened. Signature, card, tax, and date boxes stay empty unless `confirmedDates` names a date Stayblz already stored. Rush, overnight, and membership boxes are checked only when `choices` says so.
+
+A form without a stored PDF:
+
+```json
+{
+  "mode": "values",
+  "officialUrl": "https://registry.jockeyclub.com",
+  "pdfUrl": null,
+  "values": [{ "label": "Horse name", "value": "Test Horse", "source": "horse.name" }],
+  "missing": ["Buyer address"],
+  "submission": { "steps": ["File online at https://registry.jockeyclub.com"] }
+}
+```
+
+## Status
+
+`POST /api/my-horses/:id/registry-documents/:key/status`
+
+```json
+{ "status": "submitted", "method": "mail", "submittedOn": "2026-12-12", "trackingNumber": "9400..." }
+```
+
+`method` is `online`, `mail`, `fax`, or `email`, and is required when status is `submitted`.
+
+## Vault
+
+Other papers live in `horse_documents` and are streamed only after an access check. There is no public URL.
+
+`GET /api/my-horses/:id/documents`
+
+`POST /api/my-horses/:id/documents?type=coggins&title=Coggins%202026&expiresOn=2026-12-20&visibility=owner` with the file as the body. Types: `registration_certificate`, `coggins`, `health_certificate`, `vet_record`, `bill_of_sale`, `lease`, `insurance`, `other`. PDF, JPG, PNG, or HEIC, up to 20 MB. `visibility` is `owner` (default) or `care` (people the horse was sent to).
+
+```json
+{
+  "document": {
+    "id": "uuid",
+    "type": "coggins",
+    "title": "Coggins 2026",
+    "documentOn": null,
+    "expiresOn": "2026-12-20",
+    "expiring": true,
+    "expired": false,
+    "notes": "",
+    "visibility": "owner",
+    "file": { "name": "Coggins 2026.jpg", "type": "image/jpeg", "size": 6 }
+  }
+}
+```
+
+`PATCH /api/my-horses/:id/documents/:doc` `{ "title", "notes", "type", "visibility", "documentOn", "expiresOn" }`.
+
+`DELETE /api/my-horses/:id/documents/:doc` hides it. The row stays.
+
+`GET /api/my-horses/:id/documents/:doc/file` streams the file. `Cache-Control: private, no-store`.

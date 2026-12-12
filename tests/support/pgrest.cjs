@@ -261,6 +261,7 @@ const MIGRATIONS = [
   "202612120002_public_post_sharing.sql",
   "202612120003_all_posts_shareable.sql",
   "202612120005_care_network.sql",
+  "202612120006_registry_document_center.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */

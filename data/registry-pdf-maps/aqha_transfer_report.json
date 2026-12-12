@@ -1,0 +1,101 @@
+{
+  "text": [
+    {
+      "acroform": "HORSE NAME",
+      "source": "horse.name",
+      "label": "Horse name"
+    },
+    {
+      "acroform": "REGISTRATION NUMBER",
+      "source": "horse.registration_number",
+      "label": "Registration number"
+    },
+    {
+      "acroform": "S NAME AND REGISTRATION NUMBER",
+      "source": "horse.dam_line",
+      "label": "Dam name and number"
+    },
+    {
+      "acroform": "SIRES NAME AND REGISTRATION NUMBER",
+      "source": "horse.sire_line",
+      "label": "Sire name and number"
+    },
+    {
+      "acroform": "NAME OF BUYER",
+      "source": "buyer.full_name",
+      "label": "Buyer name"
+    },
+    {
+      "acroform": "AQHA MEMBER ID",
+      "source": "buyer.member_id",
+      "label": "Buyer AQHA ID"
+    },
+    {
+      "acroform": "CITY STATE",
+      "source": "buyer.city_state",
+      "label": "Buyer city and state"
+    },
+    {
+      "acroform": "ZIP CODE",
+      "source": "buyer.zip",
+      "label": "Buyer ZIP"
+    },
+    {
+      "acroform": "PHONE NUMBER",
+      "source": "buyer.phone",
+      "label": "Buyer phone"
+    },
+    {
+      "acroform": "EMAIL ADDRESS",
+      "source": "buyer.email",
+      "label": "Buyer email"
+    },
+    {
+      "acroform": "PRINTED NAME",
+      "source": "owner.full_name",
+      "label": "Owner name"
+    },
+    {
+      "acroform": "AQHA MEMBER ID_2",
+      "source": "owner.member_id",
+      "label": "Owner AQHA ID"
+    },
+    {
+      "acroform": "CITY STATE_2",
+      "source": "owner.city_state",
+      "label": "Owner city and state"
+    },
+    {
+      "acroform": "PHONE NUMBER_2",
+      "source": "owner.phone",
+      "label": "Owner phone"
+    },
+    {
+      "acroform": "EMAIL ADDRESS_2",
+      "source": "owner.email",
+      "label": "Owner email"
+    }
+  ],
+  "checks": [
+    {
+      "acroform": "100 RUSH FEE for expedited service",
+      "source": "choice.rush",
+      "when": "rush"
+    },
+    {
+      "acroform": "OVERNIGHT mail for US",
+      "source": "choice.overnight",
+      "when": "us"
+    },
+    {
+      "acroform": "OVERNIGHT mail for International   75",
+      "source": "choice.overnight",
+      "when": "international"
+    },
+    {
+      "acroform": "2DAY mailing within the US",
+      "source": "choice.overnight",
+      "when": "two_day"
+    }
+  ]
+}
