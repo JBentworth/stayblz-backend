@@ -130,14 +130,35 @@ test("Quarter Horses see only AQHA documents and Thoroughbreds never see embryo 
   assert.equal(transfer.submission.methods.some((method) => method.type === "email"), false);
   assert.ok(transfer.submission.methods.some((method) => method.type === "mail" && /original Certificate/.test(method.notes)));
   assert.match(transfer.submission.steps.join(" "), /Mail to AQHA/);
-  const registration = flat.find((doc) => doc.key === "aqha_registration_application");
-  const emailed = registration.submission.methods.find((method) => method.type === "email");
-  assert.equal(emailed.to, "registration@aqha.org");
-  assert.match(emailed.mailto, /^mailto:registration@aqha\.org\?subject=/);
-  assert.match(decodeURIComponent(emailed.mailto), /Test Horse/);
-  assert.equal(emailed.mailto.includes("body="), false);
-  const breeding = flat.find((doc) => doc.key === "aqha_stallion_breeding_report");
-  assert.equal(breeding.submission.methods.find((method) => method.type === "email").to, "sbr@aqha.org");
+  const expectedEmail = {
+    aqha_registration_application: "registration@aqha.org",
+    aqha_stallion_breeding_report: "sbr@aqha.org",
+    aqha_corrected_certificate: "registration@aqha.org",
+    aqha_international_registration_application: "internationalreg@aqha.org",
+    aqha_dna_identity_form: "registration@aqha.org",
+    aqha_brazilian_foal_registration_permit: "international@aqha.org",
+  };
+  for (const [key, address] of Object.entries(expectedEmail)) {
+    const doc = flat.find((item) => item.key === key);
+    const email = doc.submission.methods.find((method) => method.type === "email");
+    assert.equal(email.to, address, key);
+    const link = new URL(email.mailto);
+    assert.equal(link.protocol, "mailto:");
+    assert.deepEqual([...link.searchParams.keys()], ["subject"]);
+    assert.match(link.searchParams.get("subject"), /Test Horse/);
+    assert.match(link.searchParams.get("subject"), new RegExp(doc.title.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+    const host = new URL(email.sourceUrl).hostname;
+    assert.match(host, /(^|\.)aqha\.com$/, key);
+  }
+  const catalog = require("../data/registry-catalog.json");
+  const catalogEmails = catalog.filter((doc) => doc.submission && doc.submission.email);
+  assert.equal(catalogEmails.length, Object.keys(expectedEmail).length);
+  for (const doc of catalogEmails) {
+    assert.match(doc.submission.email, /@aqha\.org$/i, doc.key);
+    assert.equal(doc.submission.email, expectedEmail[doc.key], doc.key);
+    const host = new URL(doc.submission.email_source_url).hostname;
+    assert.match(host, /(^|\.)aqha\.com$/, doc.key);
+  }
   assert.equal((await call(ben, `/api/my-horses/${id}/registry-documents`)).status, 404);
   assert.equal((await call(null, `/api/my-horses/${id}/registry-documents`)).status, 401);
 
@@ -169,6 +190,11 @@ test("Quarter Horses see only AQHA documents and Thoroughbreds never see embryo 
   assert.equal(sent.data.filing.method, "email");
   assert.equal(sent.data.filing.submittedOn, "2026-12-12");
   assert.equal(sent.data.filing.trackingNumber, null);
+  const refused = await call(ann, `/api/my-horses/${id}/registry-documents/aqha_transfer_report/status`, {
+    body: { status: "submitted", method: "email", submittedOn: "2026-12-12" },
+  });
+  assert.equal(refused.status, 422);
+  assert.equal(refused.data.code, "method_not_allowed");
 
   process.env.FEATURE_REGISTRY_DOCUMENT_CENTER = "off";
   assert.equal((await call(ann, `/api/my-horses/${id}/registry-documents`)).status, 404);

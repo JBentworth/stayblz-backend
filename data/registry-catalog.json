@@ -329,7 +329,8 @@
       "mail_address": "AQHA, P.O. Box 200, Amarillo, TX 79168 (overnight/courier: American Quarter Horse Association, 1600 Quarter Horse Drive, Amarillo, TX 79104)",
       "fax": null,
       "email": "registration@aqha.org",
-      "notes": "AQHA ranks online registration (myAQHA) fastest, then scanned application emailed to registration@aqha.org, then mail (aqha.com 'How To Register Your AQHA Foal', updated Dec 8, 2026). Foal photos (left, right, front, back) required; payment before processing; dam owner at foaling must be a current member for member fees."
+      "notes": "AQHA ranks online registration (myAQHA) fastest, then scanned application emailed to registration@aqha.org, then mail (aqha.com 'How To Register Your AQHA Foal', updated Dec 8, 2026). Foal photos (left, right, front, back) required; payment before processing; dam owner at foaling must be a current member for member fees.",
+      "email_source_url": "https://www.aqha.com/-/how-to-register-your-aqha-foal"
     },
     "source_urls": [
       "https://www.aqha.com/documents/82601/5438048/Registration%20Application/be6976b6-db21-7baf-b062-e82b7bb94fa3",
@@ -464,7 +465,8 @@
       "mail_address": "AQHA, P.O. Box 200, Amarillo, TX 79168 (overnight/courier: American Quarter Horse Association, 1600 Quarter Horse Drive, Amarillo, TX 79104)",
       "fax": null,
       "email": "internationalreg@aqha.org",
-      "notes": "Form text: 'Completed forms and questions can be sent to internationalreg@aqha.org'. But the process is: send copy of the International Certificate, 5 photos (or markings drawing), the completed application and fee to the INTERNATIONAL AFFILIATE that issued the certificate; AQHA processes only applications received from approved affiliates."
+      "notes": "Form text: 'Completed forms and questions can be sent to internationalreg@aqha.org'. But the process is: send copy of the International Certificate, 5 photos (or markings drawing), the completed application and fee to the INTERNATIONAL AFFILIATE that issued the certificate; AQHA processes only applications received from approved affiliates.",
+      "email_source_url": "https://newprod.aqha.com/documents/82601/5438048/International%20Registration%20Application.pdf/a45fdc37-ddad-c6ba-d13f-64d030b64976"
     },
     "source_urls": [
       "https://www.aqha.com/documents/82601/5438048/International%20Registration%20Application/a45fdc37-ddad-c6ba-d13f-64d030b64976",
@@ -1081,7 +1083,8 @@
       "mail_address": "AQHA, P.O. Box 200, Amarillo, TX 79168 (overnight/courier: American Quarter Horse Association, 1600 Quarter Horse Drive, Amarillo, TX 79104)",
       "fax": "806-349-6407",
       "email": "sbr@aqha.org",
-      "notes": "Due November 30 of the breeding year (June 30 if stallion stands south of the equator); AQHA accepts postmark for mail, and email/fax/online before midnight (deadlines page; SBR Guide says received/date-stamped by 11:59 p.m. Central). Online in myAQHA > My Work > Stallion Breeding Report (also CSV upload of mares). Stallion owner must hold an active membership. Exposure dates must be within the same calendar year; if unsure list Jan 1 - Dec 31."
+      "notes": "Due November 30 of the breeding year (June 30 if stallion stands south of the equator); AQHA accepts postmark for mail, and email/fax/online before midnight (deadlines page; SBR Guide says received/date-stamped by 11:59 p.m. Central). Online in myAQHA > My Work > Stallion Breeding Report (also CSV upload of mares). Stallion owner must hold an active membership. Exposure dates must be within the same calendar year; if unsure list Jan 1 - Dec 31.",
+      "email_source_url": "https://www.aqha.com/-/how-to-file-a-stallion-breeding-report-online"
     },
     "source_urls": [
       "https://www.aqha.com/documents/82601/5438048/Stallion%20Breeding%20Report/fc6edfd4-33da-9a93-67bd-973db053ad7a",
@@ -2587,7 +2590,8 @@
       "mail_address": "AQHA, P.O. Box 200, Amarillo, TX 79168 (overnight/courier: American Quarter Horse Association, 1600 Quarter Horse Drive, Amarillo, TX 79104)",
       "fax": "806-349-6407",
       "email": "registration@aqha.org",
-      "notes": "Email/fax can hold a correction's timing (to beat the 12-month/6-month free window) while the certificate and photos are mailed - per aqha.com 'Corrections to Certificate of Registration' (updated May 1, 2024). Original certificate must be returned. Gelding, adding a brand: free (a signed statement suffices)."
+      "notes": "Email/fax can hold a correction's timing (to beat the 12-month/6-month free window) while the certificate and photos are mailed - per aqha.com 'Corrections to Certificate of Registration' (updated May 1, 2024). Original certificate must be returned. Gelding, adding a brand: free (a signed statement suffices).",
+      "email_source_url": "https://www.aqha.com/-/free-corrections"
     },
     "source_urls": [
       "https://www.aqha.com/documents/82601/5438048/Corrected%20Certificate%20Form/5ff6bc89-86dd-fb7b-22c7-aa11215e0d07",
@@ -3128,7 +3132,8 @@
       "mail_address": "AQHA, P.O. Box 200, Amarillo, TX 79168 (overnight/courier: American Quarter Horse Association, 1600 Quarter Horse Drive, Amarillo, TX 79104)",
       "fax": null,
       "email": "registration@aqha.org",
-      "notes": "Form text: send completed form to AQHA, PO Box 200, Amarillo, TX 79168 or registration@aqha.org. Online version link taken from archived forms page (2026-03-15) - a Cognito/AQHA web form."
+      "notes": "Form text: send completed form to AQHA, PO Box 200, Amarillo, TX 79168 or registration@aqha.org. Online version link taken from archived forms page (2026-03-15) - a Cognito/AQHA web form.",
+      "email_source_url": "https://newprod.aqha.com/documents/82601/5438048/DNA%20Identity%20Form.pdf/beb95a18-d1a7-7cef-5f42-03efc38d7988"
     },
     "source_urls": [
       "https://www.aqha.com/documents/82601/5438048/DNA%20Identity%20Form/beb95a18-d1a7-7cef-5f42-03efc38d7988",
@@ -3754,7 +3759,8 @@
       "mail_address": "AQHA, P.O. Box 200, Amarillo, TX 79168 (overnight/courier: American Quarter Horse Association, 1600 Quarter Horse Drive, Amarillo, TX 79104)",
       "fax": null,
       "email": "international@aqha.org",
-      "notes": "'Please return this signed document to international@aqha.org'; AQHA completes the authorization (registrar seal)."
+      "notes": "'Please return this signed document to international@aqha.org'; AQHA completes the authorization (registrar seal).",
+      "email_source_url": "https://www.aqha.com/brazilian-foal-authorization"
     },
     "source_urls": [
       "https://www.aqha.com/documents/82601/195411534/Brazil%20Foal%20Authorization%20Permit.pdf/77937f17-7a26-13d2-2ba6-fc384630d506"

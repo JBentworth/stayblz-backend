@@ -108,7 +108,7 @@ A form without a stored PDF:
 { "status": "submitted", "method": "mail", "submittedOn": "2026-12-12", "trackingNumber": "9400..." }
 ```
 
-`method` is `online`, `mail`, `fax`, or `email`, and is required when status is `submitted`.
+`method` is `online`, `mail`, `fax`, or `email`, and is required when status is `submitted`. If that form does not offer the method, the response is **422** `{ "code": "method_not_allowed" }`.
 
 ## Vault
 

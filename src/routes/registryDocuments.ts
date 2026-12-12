@@ -210,6 +210,11 @@ async function contextFor(horse: Horse, body: PrefillBody) {
   });
 }
 
+function methodAllowed(doc: CatalogDocument, method: string) {
+  if (method === "fax") return !!doc.submission.fax;
+  return submissionMethods(doc).some((item) => item.type === method);
+}
+
 function readBody(req: Request): PrefillBody {
   const body = (req.body ?? {}) as PrefillBody;
   const names = Array.isArray(body.proposedNames) ? body.proposedNames.filter((item) => typeof item === "string") : [];
@@ -311,6 +316,9 @@ export function mountRegistryDocuments(router: Router) {
       if (!STATUSES.includes(status)) return res.status(400).json({ error: "Choose a filing status." });
       const method = req.body?.method;
       if (status === "submitted" && !METHODS.includes(method)) return res.status(400).json({ error: "Choose how you sent it: online, mail, fax, or email." });
+      if (status === "submitted" && !methodAllowed(doc, method)) {
+        return res.status(422).json({ error: "That form is not sent that way.", code: "method_not_allowed" });
+      }
       const submittedOn = day(req.body?.submittedOn);
       if (submittedOn === undefined) return res.status(400).json({ error: "Check the date." });
       const now = new Date().toISOString();
