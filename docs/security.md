@@ -28,6 +28,7 @@ those are in the [owner checklist](#owner-checklist-things-only-account-owners-c
 - ✔ Writes from other websites are refused (Origin check = CSRF protection); cookies are `SameSite=Lax`, `HttpOnly`, `Secure`.
 - ✔ The Shopify store (`STORE_ORIGINS` in `lib/site.ts`) may read `/api/public/stallions`, `/api/public/marketplace`,
   `/api/updates` and `/api/health` (and what's under them) from the browser: GET only, no cookies. Never add it to `FRONTEND_URL`, which opens the whole API.
+- ✔ A community post is on the open web only when its author is active and the post is `public`, or `members` and marked shareable (`GET /api/public/posts/:id`). Followers-only posts, private horses, emails, and stable or farm contact stay off that response (`docs/public-posts.md`).
 - ✔ No raw HTML from data anywhere in the website (no `dangerouslySetInnerHTML`, `innerHTML`, `eval`); links in messages
   are `http(s)://` only and open with `noopener`.
 - ✔ The browser bundle holds no secrets (`VITE_*` names are checked) and never stores session tokens. The only

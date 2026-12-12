@@ -31,6 +31,7 @@ import {
 import { accountStore, AccountError } from "../lib/accounts";
 import { forgetAccount, forgetToken } from "../lib/sessionCache";
 import { profileInput, signupDetails, ACCEPTED_TERMS_VERSIONS } from "../lib/profileInput";
+import { signupReferral } from "../lib/referral";
 import { startSession } from "../lib/session";
 import { memberJoined } from "../lib/memberAlerts";
 import { deviceLabel } from "../lib/securityAlerts";
@@ -242,12 +243,14 @@ router.post(
           .json({ error: "Verified registration is not available right now." });
         return;
       }
+      const referral = await signupReferral(body);
       const { error } = await identity.client().auth.signUp({
         email: body.email.trim().toLowerCase(),
         password: body.password,
         options: {
           data: {
             ...details,
+            ...referral,
             terms_version: body.termsVersion,
             terms_accepted_at: new Date().toISOString(),
             age_confirmed: true,

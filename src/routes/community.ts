@@ -146,11 +146,13 @@ function postView(r: any) {
     body: r.body ?? "",
     result: r.result ?? null,
     visibility: r.visibility,
+    shareable: !!r.shareable,
     createdAt: r.created_at,
     editedAt: r.edited_at ?? null,
     mine: !!r.mine,
     author: r.author,
     horse: r.horse ?? null,
+    stallion: r.stallion ?? null,
     images: r.images ?? [],
     likes: num(r.likes),
     liked: !!r.liked,
@@ -241,6 +243,21 @@ async function feedPage(viewer: string, scope: string, target: string | null, re
   const page = rows.slice(0, limit);
   const last = page[page.length - 1];
   return { posts: page, next: rows.length > limit && last ? `${last.createdAt}~${last.id}` : null };
+}
+
+/** A published stallion may be linked on a post. Missing, draft and hidden listings get the same answer. */
+async function publishedStallion(res: Response, id: string | null) {
+  if (!id) return true;
+  const { data, error } = await supabase.from("stallions").select("status").eq("id", id).maybeSingle();
+  if (error) {
+    unavailable(res, error);
+    return false;
+  }
+  if (data?.status !== "published") {
+    res.status(400).json({ error: "Choose a published stallion." });
+    return false;
+  }
+  return true;
 }
 
 /** Auto-post when a member adds a horse or a race result, if they chose to share it. */
@@ -1253,9 +1270,18 @@ router.post(
       audience = "members";
     }
     const visibility = audience === "followers" ? "followers" : input.visibility;
+    if (visibility === "followers" && input.shareable)
+      return res.status(400).json({ error: "A followers-only post can't be shared outside Stayblz. Change who can see it first." });
     const { data: post, error } = await supabase
       .from("community_posts")
-      .insert({ author_id: author, kind: "horse_share", body: input.body, horse_id: horse.id, visibility })
+      .insert({
+        author_id: author,
+        kind: "horse_share",
+        body: input.body,
+        horse_id: horse.id,
+        visibility,
+        shareable: visibility === "public" || input.shareable,
+      })
       .select("id")
       .single();
     if (error || !post) return unavailable(res, error);
@@ -1951,7 +1977,7 @@ router.get(
     const tables = [
       "community_profiles", "owner_horses", "owner_horse_images", "owner_horse_records",
       "community_follows", "community_posts", "community_post_images", "community_likes",
-      "community_comments", "owner_horse_stats", "owner_horse_members", "owner_horse_changes", "owner_horse_papers",
+      "community_comments", "community_post_shares", "owner_horse_stats", "owner_horse_members", "owner_horse_changes", "owner_horse_papers",
     ];
     const describe = (error: DbError) => (error ? `${error.code ?? "?"} ${error.message ?? ""}`.trim() : "ok");
     const checks: { name: string; ok: boolean; detail: string }[] = [];
@@ -1962,6 +1988,8 @@ router.get(
     const rpcs: [string, Record<string, unknown>][] = [
       ["community_people", { p_viewer: viewer, p_query: null, p_sort: null, p_limit: 1, p_offset: 0, p_only: viewer }],
       ["community_feed", { p_viewer: viewer, p_scope: "all", p_target: null, p_before_time: null, p_before_id: null, p_after: null, p_limit: 1 }],
+      ["community_public_post", { p_id: "00000000-0000-4000-8000-000000000000" }],
+      ["community_post_is_public", { p_id: "00000000-0000-4000-8000-000000000000" }],
     ];
     for (const [fn, args] of rpcs) {
       const { error } = await supabase.rpc(fn, args);
@@ -2160,6 +2188,7 @@ router.post(
       return res.status(403).json({ error: "Only Stayblz staff can post announcements." });
     if (input.horse_id && !(await editableHorse(input.horse_id, user.id)))
       return res.status(400).json({ error: "You can only tag your own horses." });
+    if (!(await publishedStallion(res, input.stallion_id))) return;
     if (input.imageIds.length) {
       const { data: pending, error } = await supabase
         .from("community_post_images")
@@ -2178,7 +2207,9 @@ router.post(
         kind: input.horse_id && input.kind === "update" ? "horse_update" : input.kind,
         body: input.body,
         horse_id: input.horse_id,
+        stallion_id: input.stallion_id,
         visibility: input.visibility,
+        shareable: input.shareable,
       })
       .select("id")
       .single();
@@ -2207,11 +2238,36 @@ router.patch(
       return bad(res, error);
     }
     const user = me(req);
-    const { data: images } = await supabase.from("community_post_images").select("id").eq("post_id", req.params.id).limit(1);
-    if (!input.body && !(images ?? []).length) return res.status(400).json({ error: "Write something or add a photo." });
+    const { data: current, error: currentError } = await supabase
+      .from("community_posts")
+      .select("id,visibility,shareable")
+      .eq("id", req.params.id)
+      .eq("author_id", user.id)
+      .maybeSingle();
+    if (currentError) return unavailable(res, currentError);
+    if (!current) return notFound(res, "That post");
+    const visibility = input.visibility ?? current.visibility;
+    let shareable = input.shareable ?? !!current.shareable;
+    if (visibility === "public") shareable = true;
+    if (visibility === "followers") {
+      if (input.shareable === true || input.visibility === "public")
+        return res.status(400).json({ error: "A followers-only post can't be shared outside Stayblz. Change who can see it first." });
+      shareable = false;
+    }
+    if ("stallion_id" in input && !(await publishedStallion(res, input.stallion_id ?? null))) return;
+    if ("body" in input) {
+      const { data: images } = await supabase.from("community_post_images").select("id").eq("post_id", req.params.id).limit(1);
+      if (!input.body && !(images ?? []).length) return res.status(400).json({ error: "Write something or add a photo." });
+    }
+    const fields: Record<string, unknown> = { visibility, shareable };
+    if ("body" in input) {
+      fields.body = input.body;
+      fields.edited_at = new Date().toISOString();
+    }
+    if ("stallion_id" in input) fields.stallion_id = input.stallion_id;
     const { data, error } = await supabase
       .from("community_posts")
-      .update({ body: input.body, edited_at: new Date().toISOString() })
+      .update(fields)
       .eq("id", req.params.id)
       .eq("author_id", user.id)
       .select("id")
