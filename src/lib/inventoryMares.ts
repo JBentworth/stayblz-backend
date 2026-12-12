@@ -17,6 +17,19 @@ export function isMareSex(sex: string | null | undefined) {
   return FEMALE.has((sex ?? "").trim().toLowerCase());
 }
 
+/** One row per horse. Co-ownership can list the same id twice. */
+export function uniqueById<T extends { id: string }>(rows: T[]): T[] {
+  const seen = new Set<string>();
+  const out: T[] = [];
+  for (const row of rows) {
+    const id = (row.id ?? "").trim();
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    out.push(row);
+  }
+  return out;
+}
+
 export function toInventoryMare(row: InventoryHorseRow) {
   const sire = (row.sire ?? "").trim();
   const dam = (row.dam ?? "").trim();

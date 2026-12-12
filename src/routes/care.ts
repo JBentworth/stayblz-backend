@@ -11,7 +11,7 @@ import { siteOrigin } from "../lib/site";
 import { communityStorage } from "../lib/communityStorage";
 import { PAPER_FILE_TYPES, contentDisposition } from "../lib/horsePapers";
 import { coOwnedIds, horseAccess } from "../lib/communityHorses";
-import { isMareSex, toInventoryMare } from "../lib/inventoryMares";
+import { isMareSex, toInventoryMare, uniqueById } from "../lib/inventoryMares";
 import { utahToday } from "../lib/appTime";
 import {
   HOLD_MS,
@@ -145,7 +145,7 @@ myHorses.get(
       if (more.error) return unavailable(res, more.error);
       extra = more.data ?? [];
     }
-    const mares = [...(owned.data ?? []), ...(extra ?? [])]
+    const mares = uniqueById([...(owned.data ?? []), ...(extra ?? [])])
       .filter((row) => isMareSex(row.sex))
       .map((row) => toInventoryMare(row))
       .sort((a, b) => a.name.localeCompare(b.name));
