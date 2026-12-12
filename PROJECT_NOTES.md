@@ -10,6 +10,9 @@ Existing application source remains in place; this setup does not rebuild the ap
 - Decide architecture, data, theme, and UI/UX as the relevant work begins.
 
 ## Verified implementation
+2026-12-12: Mating check can list the caller's female My horses from `GET /api/my-horses/mares` (read only: id, name, breed, foaled, photo, sire, dam, empty damSire, pedigree from sire and dam, tests null). No migration. `FEATURE_MATING_MARE_INVENTORY` defaults on; `off` makes that route 404.
+
+
 2026-10-31: Audited the current mock backend without remote schema or data changes.
 - Added async error forwarding and safe JSON error responses, bounded JSON bodies, and no-store/nosniff response headers.
 - Tracking tolerates a missing linked inventory row.

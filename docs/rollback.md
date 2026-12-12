@@ -1,8 +1,12 @@
+# Mating check: mares from My horses
+
+`FEATURE_MATING_MARE_INVENTORY` defaults on. Set it to `off` and restart the API. `GET /api/my-horses/mares` then answers 404, and `GET /api/features` reports `matingMareInventory: false`. The mating check goes back to typing a mare in (and saved My mares). No tables or columns were added.
+
 # Pulling a care-network feature back
 
 Each feature has its own switch. Unset means on. Set the variable to `off` and restart the API. That feature's routes answer 404, and its fields are left out of horse and barn responses. The other features keep working. Nothing is deleted.
 
-`GET /api/features` returns the five booleans so the website can hide the matching screens.
+`GET /api/features` returns each switch so the website can hide the matching screens. The mating-check inventory switch is listed at the top of this file.
 
 | Feature | Env var | What switches off |
 |---|---|---|

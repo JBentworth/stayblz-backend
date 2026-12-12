@@ -10,7 +10,8 @@ import { accountStore } from "../lib/accounts";
 import { siteOrigin } from "../lib/site";
 import { communityStorage } from "../lib/communityStorage";
 import { PAPER_FILE_TYPES, contentDisposition } from "../lib/horsePapers";
-import { horseAccess } from "../lib/communityHorses";
+import { coOwnedIds, horseAccess } from "../lib/communityHorses";
+import { isMareSex, toInventoryMare } from "../lib/inventoryMares";
 import { utahToday } from "../lib/appTime";
 import {
   HOLD_MS,
@@ -122,6 +123,35 @@ async function holdConflicts(claim: { id: string; horse_id: string; match_key: s
 
 export const myHorses = Router();
 myHorses.use(requireAuth);
+
+/** Female horses this member owns or co-owns. Read only. Off means 404, and the site keeps the typed-in mare. */
+myHorses.get(
+  "/mares",
+  featureGate("matingMareInventory"),
+  asyncRoute(async (req, res) => {
+    const viewer = me(req).id;
+    let shared: string[] = [];
+    try {
+      shared = await coOwnedIds(viewer);
+    } catch (err) {
+      return unavailable(res, err as { code?: string; message?: string });
+    }
+    const columns = "id,name,breed,sex,foaled_year,sire,dam,cover_image_id";
+    const owned = await supabase.from("owner_horses").select(columns).eq("owner_id", viewer).limit(500);
+    if (owned.error) return unavailable(res, owned.error);
+    let extra: typeof owned.data = [];
+    if (shared.length) {
+      const more = await supabase.from("owner_horses").select(columns).in("id", shared).neq("owner_id", viewer);
+      if (more.error) return unavailable(res, more.error);
+      extra = more.data ?? [];
+    }
+    const mares = [...(owned.data ?? []), ...(extra ?? [])]
+      .filter((row) => isMareSex(row.sex))
+      .map((row) => toInventoryMare(row))
+      .sort((a, b) => a.name.localeCompare(b.name));
+    res.json({ mares });
+  }),
+);
 myHorses.param("id", (req, res, next, id) => (isUuid(id) ? next() : notFound(res)));
 myHorses.param("pid", (req, res, next, id) => (isUuid(id) ? next() : notFound(res, "That provider")));
 
