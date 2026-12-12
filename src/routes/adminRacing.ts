@@ -4,6 +4,7 @@ import { asyncRoute } from "../middleware/asyncRoute";
 import { authLimit } from "../middleware/authLimits";
 import { isUuid } from "../middleware/stable";
 import { supabase } from "../lib/supabase";
+import { rememberAuctionMatch } from "../lib/auction/match";
 import { accountStore } from "../lib/accounts";
 import { notifyRacing } from "../lib/racingAlerts";
 import { cardsFromFile, importCards } from "../lib/racingFeed/importCards";
@@ -143,6 +144,7 @@ const saveEntity = (table: "racing_horses" | "racing_people", parse: typeof hors
             key === "horses" ? "A horse with that name and country already exists." : "Someone with that name and role already exists.",
           );
         if (!data) return res.status(404).json({ error: "That record no longer exists." });
+        if (table === "racing_horses") await rememberAuctionMatch("horse", data.id);
         await audit(req, `racing.${key === "horses" ? "horse" : "person"}_${method === "post" ? "created" : "edited"}`, {
           id: data.id,
         });

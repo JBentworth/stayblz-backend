@@ -68,6 +68,13 @@ const PUBLIC_ROUTES = [
   'GET /api/public/stallions/:id',
   'GET /api/public/stallions/:id/breeding-report', // only whether a season's report exists
   'GET /api/tv/workouts/:id', // share card for Facebook: poster, description, horse, credit, source URL. No private account data.
+  'GET /api/public/stallions/:id/sales-history', // auction results already linked to a visible stallion
+  'GET /api/auction/sales', // public catalog facts (no stored files, no review queue)
+  'GET /api/auction/sales/:id/hips',
+  'GET /api/auction/hips/:id',
+  'GET /api/public/racing/horses/:id/sales-history', // auction results for a published racing horse
+  'GET /api/horses/:id/sales-history', // same, racing horse id (not a stable inventory horse)
+  'GET /api/stallions/:id/sales-history', // draft stallions 404 for anyone but the owner and staff
   'POST /api/public/stallions/:id/mating',
   // Marketplace cards for the Shopify store: the horse and one photo, nothing about the seller.
   'GET /api/public/marketplace/',
