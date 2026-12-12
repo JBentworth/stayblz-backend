@@ -103,14 +103,20 @@ export function recordInput(body: Record<string, unknown>) {
   };
 }
 
-const FOLLOWERS_SHARE = "A followers-only post can't be shared outside Stayblz. Change who can see it first.";
+/** Followers-only is no longer a post audience. Older clients that still send it get members. */
+function postAudience(value: unknown, fallback?: (typeof POST_VISIBILITY)[number]): "members" | "public" {
+  const chosen = oneOf(value, POST_VISIBILITY, "audience", fallback);
+  return chosen === "followers" ? "members" : chosen;
+}
 
-/** Outside the app only when the author asks, and never while the audience is followers-only. */
-function shareFlag(body: Record<string, unknown>, visibility: (typeof POST_VISIBILITY)[number]) {
+/**
+ * New posts are shareable unless the client explicitly turns it off. A public audience
+ * stays shareable. The insert trigger also sets the flag for members and public posts.
+ */
+function shareFlag(body: Record<string, unknown>, visibility: "members" | "public") {
   if ("shareable" in body && typeof body.shareable !== "boolean") throw new InputError("Those settings couldn't be saved.");
-  const shareable = body.shareable === true || visibility === "public";
-  if (shareable && visibility === "followers") throw new InputError(FOLLOWERS_SHARE);
-  return shareable;
+  if (visibility === "public" || !("shareable" in body)) return true;
+  return body.shareable === true;
 }
 
 function stallionIdOf(body: Record<string, unknown>): string | null {
@@ -127,7 +133,7 @@ export function postInput(body: Record<string, unknown>) {
   if (horseId !== null && !isUuidValue(horseId)) throw new InputError("Choose one of your horses.");
   const text = clean(body.body, 2000, "post", 0, true);
   if (!text && !imageIds.length) throw new InputError("Write something or add a photo.");
-  const visibility = oneOf(body.visibility, POST_VISIBILITY, "audience", "members");
+  const visibility = postAudience(body.visibility, "members");
   return {
     body: text,
     kind: oneOf(body.kind, POST_KINDS, "post type", "update"),
@@ -141,7 +147,7 @@ export function postInput(body: Record<string, unknown>) {
 
 /** Sharing one of your horses to the Feed: an optional caption and who sees the post. */
 export function horseShareInput(body: Record<string, unknown>) {
-  const visibility = oneOf(body.visibility, POST_VISIBILITY, "audience", "members");
+  const visibility = postAudience(body.visibility, "members");
   return {
     body: clean(body.body, 2000, "caption", 0, true),
     visibility,
@@ -155,12 +161,12 @@ export function horseShareInput(body: Record<string, unknown>) {
 export function postEditInput(body: Record<string, unknown>) {
   const out: {
     body?: string;
-    visibility?: (typeof POST_VISIBILITY)[number];
+    visibility?: "members" | "public";
     shareable?: boolean;
     stallion_id?: string | null;
   } = {};
   if ("body" in body) out.body = clean(body.body, 2000, "post", 0, true);
-  if ("visibility" in body) out.visibility = oneOf(body.visibility, POST_VISIBILITY, "audience");
+  if ("visibility" in body) out.visibility = postAudience(body.visibility);
   if ("shareable" in body) {
     if (typeof body.shareable !== "boolean") throw new InputError("Those settings couldn't be saved.");
     out.shareable = body.shareable;

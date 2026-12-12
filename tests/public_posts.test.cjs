@@ -126,7 +126,7 @@ async function stallion(owner, name, breed, status) {
   return rows[0].id;
 }
 
-test("a members post stays private until the author marks it shareable, and the card has only public fields", async () => {
+test("a new members post is shareable, followers maps to members, and the card has only public fields", async () => {
   const openHorse = await horse(ann, { name: "Bold Ruler", breed: "Thoroughbred" });
   const hidden = await horse(ann, { name: SECRET_HORSE, breed: "Thoroughbred", visibility: "private", description: "SECRET-BARN-LOCATION" });
   const followersHorse = await horse(ann, { name: "Inner Circle", breed: "Quarter Horse", visibility: "followers" });
@@ -141,15 +141,20 @@ test("a members post stays private until the author marks it shareable, and the 
   );
 
   const closed = await post(ann, { visibility: "members" });
-  assert.equal(closed.shareable, false);
+  assert.equal(closed.shareable, true);
+  assert.equal(closed.visibility, "members");
+  assert.equal((await pub(closed.id)).status, 200);
+  // An older members post can still be unshared by a direct update. New inserts cannot.
+  await db.query("update community_posts set shareable = false where id = $1", [closed.id]);
   assert.equal((await pub(closed.id)).status, 404);
   assert.equal((await call(null, `/api/public/posts/${closed.id}/share`, { body: { network: "facebook" } })).status, 404);
 
-  const refused = await call(ann, "/api/community/posts", { body: { body: "circle only", visibility: "followers", shareable: true } });
-  assert.equal(refused.status, 400);
-  const followersPost = await post(ann, { body: "circle only", visibility: "followers" });
-  assert.equal((await pub(followersPost.id)).status, 404);
-  await assert.rejects(db.query("update community_posts set shareable = true where id = $1", [followersPost.id]));
+  const mapped = await post(ann, { body: "circle only", visibility: "followers" });
+  assert.equal(mapped.visibility, "members");
+  assert.equal(mapped.shareable, true);
+  assert.equal((await pub(mapped.id)).status, 200);
+  await db.query("update community_posts set visibility = 'followers', shareable = false where id = $1", [mapped.id]);
+  await assert.rejects(db.query("update community_posts set shareable = true where id = $1", [mapped.id]));
 
   const upload = await call(ann, "/api/community/uploads?width=800&height=600", { raw: JPEG, type: "image/jpeg" });
   assert.equal(upload.status, 201, JSON.stringify(upload.data));
@@ -258,6 +263,7 @@ test("share taps count only on a public post, and a public audience is public ev
 test("signup stores a public post or an active member as the referral, and drops a private post", async () => {
   const shared = await post(ann, { body: "Come see this", shareable: true });
   const quiet = await post(ann, { body: "members only", visibility: "members" });
+  await db.query("update community_posts set shareable = false where id = $1", [quiet.id]);
 
   const originalFetch = global.fetch;
   let saved;

@@ -1238,7 +1238,7 @@ router.post(
  * POST /horses/:id/share  { body?, visibility?: "members" | "followers", makeVisible?: true }
  * Posts the owner's horse to the Feed. The post shows the horse's current photos and videos.
  * A private horse can't be shared unless the owner agrees to make it visible to everyone
- * (makeVisible); a followers-only horse is always shared to followers.
+ * (makeVisible). A followers-only horse is still shared: the post audience is members, not followers.
  */
 router.post(
   "/horses/:id/share",
@@ -1269,9 +1269,7 @@ router.post(
       if (error) return unavailable(res, error);
       audience = "members";
     }
-    const visibility = audience === "followers" ? "followers" : input.visibility;
-    if (visibility === "followers" && input.shareable)
-      return res.status(400).json({ error: "A followers-only post can't be shared outside Stayblz. Change who can see it first." });
+    const visibility = audience === "followers" ? "members" : input.visibility;
     const { data: post, error } = await supabase
       .from("community_posts")
       .insert({
@@ -2249,11 +2247,6 @@ router.patch(
     const visibility = input.visibility ?? current.visibility;
     let shareable = input.shareable ?? !!current.shareable;
     if (visibility === "public") shareable = true;
-    if (visibility === "followers") {
-      if (input.shareable === true || input.visibility === "public")
-        return res.status(400).json({ error: "A followers-only post can't be shared outside Stayblz. Change who can see it first." });
-      shareable = false;
-    }
     if ("stallion_id" in input && !(await publishedStallion(res, input.stallion_id ?? null))) return;
     if ("body" in input) {
       const { data: images } = await supabase.from("community_post_images").select("id").eq("post_id", req.params.id).limit(1);
