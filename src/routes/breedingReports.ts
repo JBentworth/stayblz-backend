@@ -5,7 +5,8 @@ import { asyncRoute } from "../middleware/asyncRoute";
 import { authLimit } from "../middleware/authLimits";
 import { isUuid } from "../middleware/stable";
 import { supabase } from "../lib/supabase";
-import { communityStorage } from "../lib/communityStorage";
+import { COMMUNITY_BUCKET, communityStorage } from "../lib/communityStorage";
+import { r2Storage } from "../lib/r2Storage";
 import { contentDisposition, PAPER_FILE_TYPES } from "../lib/horsePapers";
 import { featureGate } from "../lib/features";
 import { breedCode } from "../lib/careNetwork";
@@ -78,6 +79,14 @@ async function accessFor(viewer: string, stallion: Stallion) {
     if (farm?.length) return "agent" as const;
   }
   return null;
+}
+
+async function proofUrl(path: string | null) {
+  if (!path) return null;
+  if (r2Storage.isConfigured("private")) return r2Storage.signedUrl(`community/${path}`, { seconds: 300 });
+  const { data, error } = await supabase.storage.from(COMMUNITY_BUCKET).createSignedUrl(path, 300);
+  if (error || !data?.signedUrl) return null;
+  return data.signedUrl as string;
 }
 
 function seasonOf(value: unknown) {
@@ -331,6 +340,44 @@ export function mountBreedingReports(router: Router) {
     }),
   );
 }
+
+const QUEUE_STATUS = ["pending", "approved", "revoked"] as const;
+
+/** Staff queue for agent requests. Mounted at /api/admin/breeding-report-agents. */
+export const breedingAgentQueue = Router();
+breedingAgentQueue.use(featureGate("stallionBreedingReport"));
+breedingAgentQueue.use(requireRole("admin"));
+breedingAgentQueue.get(
+  "/",
+  asyncRoute(async (req, res) => {
+    const status = typeof req.query.status === "string" ? req.query.status : "pending";
+    if (!QUEUE_STATUS.includes(status as (typeof QUEUE_STATUS)[number])) return res.status(400).json({ error: "Choose pending, approved, or revoked." });
+    const { data, error } = await supabase.from("breeding_report_agents").select("id,user_id,stallion_id,farm_id,status,proof_path,created_at").eq("status", status).order("created_at");
+    if (error) return res.status(503).json({ error: "The agent queue is unavailable." });
+    const rows = data ?? [];
+    const userIds = [...new Set(rows.map((row) => row.user_id).filter(Boolean))];
+    const stallionIds = [...new Set(rows.map((row) => row.stallion_id).filter(Boolean))];
+    const farmIds = [...new Set(rows.map((row) => row.farm_id).filter(Boolean))];
+    const [{ data: people }, { data: stallions }, { data: farms }] = await Promise.all([
+      userIds.length ? supabase.from("accounts").select("id,first_name,last_name").in("id", userIds) : Promise.resolve({ data: [] }),
+      stallionIds.length ? supabase.from("stallions").select("id,name").in("id", stallionIds) : Promise.resolve({ data: [] }),
+      farmIds.length ? supabase.from("stallion_farms").select("id,name").in("id", farmIds) : Promise.resolve({ data: [] }),
+    ]);
+    const person = new Map((people ?? []).map((row) => [row.id, `${row.first_name ?? ""} ${row.last_name ?? ""}`.replace(/\s+/g, " ").trim()]));
+    const stallionName = new Map((stallions ?? []).map((row) => [row.id, row.name]));
+    const farmName = new Map((farms ?? []).map((row) => [row.id, row.name]));
+    const agents = await Promise.all(rows.map(async (row) => ({
+      id: row.id,
+      status: row.status,
+      requestedAt: row.created_at,
+      requester: { id: row.user_id, name: person.get(row.user_id) || "Stayblz member" },
+      stallion: row.stallion_id ? { id: row.stallion_id, name: stallionName.get(row.stallion_id) ?? "" } : null,
+      farm: row.farm_id ? { id: row.farm_id, name: farmName.get(row.farm_id) ?? "" } : null,
+      proofUrl: await proofUrl(row.proof_path),
+    })));
+    res.json({ agents });
+  }),
+);
 
 export function mountPublicBreedingReport(router: Router) {
   router.get(

@@ -64,6 +64,26 @@ A row with `confirmed: false` is left out. Cover dates are stored only when `dat
 
 `POST /api/stallions/breeding-agents/:id` `{ "decision": "approve" }` or `"revoke"`, staff only, and never the person who asked.
 
+`GET /api/admin/breeding-report-agents?status=pending` is staff only. Anyone else gets **403**. `status` is `pending` (the default), `approved`, or `revoked`.
+
+```json
+{
+  "agents": [
+    {
+      "id": "uuid",
+      "status": "pending",
+      "requestedAt": "2026-12-12T19:00:00.000Z",
+      "requester": { "id": "uuid", "name": "Ben Bishop" },
+      "stallion": { "id": "uuid", "name": "Unverified Sire" },
+      "farm": null,
+      "proofUrl": "https://...signed..."
+    }
+  ]
+}
+```
+
+`proofUrl` is a short-lived signed link to the proof file, created only after the staff check. It is not a public URL.
+
 ## Public
 
 `GET /api/public/stallions/:id/breeding-report?season=2026` returns `{ "exists": true }` or `{ "exists": false }`. No mare list.

@@ -42,6 +42,7 @@ before(async () => {
         return { data: new Blob([file.body], { type: file.type }), error: null };
       },
       async remove() { return { data: [], error: null }; },
+      async createSignedUrl(path) { return { data: { signedUrl: `https://files.example/signed/${path}?exp=300` }, error: null }; },
     }) },
   });
   server = app.listen(0, "127.0.0.1");
@@ -166,6 +167,31 @@ test("only a documented owner or an approved agent can file, and unconfirmed mar
   const values = await call(ann, `/api/stallions/${tb}/breeding-reports/prefill`, { body: { seasonYear: 2026 } });
   assert.equal(values.data.mode, "values");
   assert.equal(values.data.openLabel, "Open on Jockey Club");
+
+  const queued = await call(staff, "/api/admin/breeding-report-agents?status=pending");
+  assert.equal(queued.status, 200, JSON.stringify(queued.data));
+  assert.ok(queued.data.agents.every((row) => row.status === "pending"));
+  assert.equal(queued.data.agents.some((row) => row.id === claim.data.agent.id), false);
+  const again = await call(ben, `/api/stallions/${plain}/breeding-agents`, { raw: JPEG, type: "image/jpeg" });
+  assert.equal(again.status, 201, JSON.stringify(again.data));
+  const pending = await call(staff, "/api/admin/breeding-report-agents?status=pending");
+  const item = pending.data.agents.find((row) => row.id === again.data.agent.id);
+  assert.ok(item, JSON.stringify(pending.data));
+  assert.equal(item.status, "pending");
+  assert.equal(item.requester.id, ben);
+  assert.equal(item.requester.name, "Ben Bishop");
+  assert.equal(item.stallion.id, plain);
+  assert.equal(item.stallion.name, "Unverified Sire");
+  assert.ok(item.requestedAt);
+  assert.match(item.proofUrl, /^https:\/\/files\.example\/signed\/breeding-agents\//);
+  assert.equal((await call(ann, "/api/admin/breeding-report-agents?status=pending")).status, 403);
+  assert.equal((await call(staff, `/api/stallions/breeding-agents/${again.data.agent.id}`, { body: { decision: "approve" } })).status, 200);
+  const pendingAfter = await call(staff, "/api/admin/breeding-report-agents?status=pending");
+  assert.equal(pendingAfter.data.agents.some((row) => row.id === again.data.agent.id), false);
+  const approvedOnly = await call(staff, "/api/admin/breeding-report-agents?status=approved");
+  assert.equal(approvedOnly.status, 200, JSON.stringify(approvedOnly.data));
+  assert.ok(approvedOnly.data.agents.every((row) => row.status === "approved"));
+  assert.equal(approvedOnly.data.agents.some((row) => row.id === again.data.agent.id), true);
 
   process.env.FEATURE_STALLION_BREEDING_REPORT = "off";
   assert.equal((await call(ann, `/api/stallions/${qh}/breeding-reports?season=2026`)).status, 404);
