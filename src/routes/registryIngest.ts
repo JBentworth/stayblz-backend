@@ -4,6 +4,7 @@ import { asyncRoute } from "../middleware/asyncRoute";
 import { authLimit } from "../middleware/authLimits";
 import { CareInputError } from "../lib/careNetwork";
 import { ingestRegistryEvidence } from "../lib/registryEvidence";
+import { featureGate } from "../lib/features";
 
 /**
  * Internal ingest for a future Jockey Club or AQHA mailbox or feed.
@@ -25,6 +26,7 @@ const limit = authLimit("registry-ingest", 60, 60_000);
 
 router.post(
   "/",
+  featureGate("ownershipStates"),
   limit,
   asyncRoute(async (req, res) => {
     if (!ingestSecretOk(req)) return res.status(401).json({ error: "Registry ingest is not authorized." });

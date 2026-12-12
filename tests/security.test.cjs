@@ -44,6 +44,7 @@ const post = (body, headers = {}) => ({
  * Adding a line is a security decision: say why it's public, and make sure the handler shows only public data.
  */
 const PUBLIC_ROUTES = [
+  'GET /api/features/', // which care-network features are switched on; booleans only, no private data
   'GET /api/health', // uptime check (Render + the website's offline notice)
   'GET /api/db-health', // database reachable yes/no, no details
   'GET /api/status', // public /status page
@@ -186,7 +187,7 @@ test('unknown routes and server errors never show internals', async () => {
 /* ---------------------------------------------------------------- database */
 
 test('every migration file is loaded by the test database (so the checks below cover it)', () => {
-  const files = fs.readdirSync(path.join(__dirname, '..', 'migrations')).filter((f) => f.endsWith('.sql'));
+  const files = fs.readdirSync(path.join(__dirname, '..', 'migrations')).filter((f) => f.endsWith('.sql') && !f.endsWith('.down.sql'));
   const missing = files.filter((f) => !MIGRATIONS.includes(f));
   assert.deepEqual(missing, [], 'add new migrations to MIGRATIONS in tests/support/pgrest.cjs');
 });

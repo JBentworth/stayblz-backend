@@ -33,6 +33,7 @@ import { careAdmin, carePublic, careRecords, myHorses, ownershipTransfers, provi
 import registryIngestRoutes from "./routes/registryIngest";
 import { registryInbound } from "./routes/breedEvidence";
 import registryMembershipRoutes from "./routes/registryMemberships";
+import featureRoutes from "./routes/features";
 import gifRoutes from "./routes/gifs";
 import notificationRoutes from "./routes/notifications";
 import stayblzDataRoutes from "./routes/stayblzData";
@@ -230,6 +231,7 @@ app.use("/api/public/stallions", publicStallionRoutes);
 app.use("/api/public/marketplace", publicMarketplaceRoutes);
 // Community posts the author has opened to the web (share links). Private posts stay 404.
 app.use("/api/public/posts", publicPostRoutes);
+app.use("/api/features", featureRoutes);
 app.use("/api/public/invites", carePublic);
 app.use("/api/public", publicRacingRoutes);
 app.use("/api/updates", updatesRoutes);

@@ -1,11 +1,13 @@
 import { supabase } from "./supabase";
 import { sendNotice } from "./notify";
 import { membershipStanding } from "./registryFilings";
+import { featureOn } from "./features";
 
 let timer: ReturnType<typeof setInterval> | null = null;
 
 /** Bell alerts only. Stayblz does not email or text the owner, and it does not pay the registry. */
 export async function remindMemberships(today = new Date()) {
+  if (!featureOn("registryMemberships")) return 0;
   const { data, error } = await supabase
     .from("registry_memberships")
     .select("id,account_id,registry,expires_on,term,reminded_30_on,reminded_7_on")
@@ -40,7 +42,7 @@ export async function remindMemberships(today = new Date()) {
 }
 
 export function startMembershipReminders() {
-  if (timer || process.env.NODE_ENV === "test") return false;
+  if (timer || process.env.NODE_ENV === "test" || !featureOn("registryMemberships")) return false;
   timer = setInterval(() => {
     remindMemberships().catch(() => undefined);
   }, 60 * 60_000);

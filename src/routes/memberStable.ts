@@ -11,6 +11,7 @@ import { authLimit } from "../middleware/authLimits";
 import { supabase } from "../lib/supabase";
 import { IMAGE_TYPES, MAX_IMAGE_BYTES, communityStorage } from "../lib/communityStorage";
 import { breedCode, breedFlags } from "../lib/careNetwork";
+import { featureOn } from "../lib/features";
 import {
   scope,
   text,
@@ -62,10 +63,17 @@ async function withOwnerClaims<T extends { id: string }>(rows: any[], items: T[]
   return items.map((item) => {
     const ownerHorseId = linked.get(item.id) ?? null;
     const horse = ownerHorseId ? claims.get(ownerHorseId) : undefined;
-    const ownerClaim = horse?.ownership_status ?? null;
-    const registryDocumented = ownerClaim === "registry_documented";
-    const flags = horse ? breedFlags(horse.breed, horse.breed_source) : breedFlags((item as { breed?: string }).breed, "owner_entered");
-    return { ...item, ownerHorseId, registryDocumented, owned: registryDocumented, ownerClaim, ...flags };
+    const extra: Record<string, unknown> = { ownerHorseId };
+    if (featureOn("ownershipStates")) {
+      const ownerClaim = horse?.ownership_status ?? null;
+      extra.ownerClaim = ownerClaim;
+      extra.registryDocumented = ownerClaim === "registry_documented";
+      extra.owned = extra.registryDocumented;
+    }
+    if (featureOn("breedConfirmation")) {
+      Object.assign(extra, horse ? breedFlags(horse.breed, horse.breed_source) : breedFlags((item as { breed?: string }).breed, "owner_entered"));
+    }
+    return { ...item, ...extra };
   });
 }
 const shownItem = async (req: Request, row: any) => (await shownItems(req, [row]))[0];
@@ -103,10 +111,9 @@ memberInventory.get(
     if (error) return unavailable(res);
     const rows = data ?? [];
     try {
-      res.json({
-        items: await withOwnerClaims(rows, await shownItems(req, rows)),
-        disclaimer: "Stayblz does not establish legal ownership. Ownership is recorded by The Jockey Club (Thoroughbreds) and AQHA (Quarter Horses).",
-      });
+      const body: Record<string, unknown> = { items: await withOwnerClaims(rows, await shownItems(req, rows)) };
+      if (featureOn("ownershipStates")) body.disclaimer = "Stayblz does not establish legal ownership. Ownership is recorded by The Jockey Club (Thoroughbreds) and AQHA (Quarter Horses).";
+      res.json(body);
     } catch {
       unavailable(res);
     }
@@ -178,7 +185,7 @@ memberInventory.patch(
       .maybeSingle();
     if (current.error) return unavailable(res);
     if (!current.data) return res.status(404).json({ error: "Record not found." });
-    if (current.data.owner_horse_id && breedsDiffer(current.data.inventory?.breed, inventory.breed)) {
+    if (featureOn("ownershipStates") && current.data.owner_horse_id && breedsDiffer(current.data.inventory?.breed, inventory.breed)) {
       const linked = await supabase.from("owner_horses").select("ownership_status").eq("id", current.data.owner_horse_id).maybeSingle();
       if (linked.data?.ownership_status === "registry_documented")
         return res.status(409).json({ error: "This horse's breed is locked.", code: "breed_locked" });

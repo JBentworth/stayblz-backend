@@ -5,8 +5,10 @@ import { isUuid } from "../middleware/stable";
 import { supabase } from "../lib/supabase";
 import { normalizeRegistry } from "../lib/careNetwork";
 import { aqhaRenewal, membershipStanding } from "../lib/registryFilings";
+import { featureGate } from "../lib/features";
 
 const router = Router();
+router.use(featureGate("registryMemberships"));
 router.use(requireAuth);
 const me = (req: AuthenticatedRequest) => req.user.id;
 const unavailable = (res: import("express").Response) => res.status(503).json({ error: "Memberships are temporarily unavailable. Please try again." });

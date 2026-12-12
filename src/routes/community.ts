@@ -33,6 +33,7 @@ import {
   type OwnerContext,
 } from "../lib/communityHorses";
 import { horseAlert } from "../lib/horseAlerts";
+import { featureOn } from "../lib/features";
 import {
   InputError,
   commentInput,
@@ -772,7 +773,7 @@ router.patch(
     if (current.formfav_key) for (const column of LOCKED_COLUMNS) update[column] = (current as any)[column];
     // Who can see the horse is the lead owner's choice.
     if (role !== "lead") update.visibility = current.visibility;
-    if (current.ownership_status === "registry_documented" && update.breed !== current.breed)
+    if (featureOn("ownershipStates") && current.ownership_status === "registry_documented" && update.breed !== current.breed)
       return res.status(409).json({ error: "This horse's breed is locked.", code: "breed_locked" });
     const coOwners = (await coOwnerCounts([current.id]).catch(() => new Map<string, number>())).get(current.id) ?? 0;
     const view = async (row: any) =>

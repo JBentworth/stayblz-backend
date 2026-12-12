@@ -8,6 +8,7 @@ import { communityStorage } from "../lib/communityStorage";
 import { PAPER_FILE_TYPES } from "../lib/horsePapers";
 import { CareInputError, OWNERSHIP_DISCLAIMER, breedCode, registryForBreed } from "../lib/careNetwork";
 import { documentById, documentsForBreed, membershipStanding, prefillFromHorse, publicDocument, type MembershipStanding } from "../lib/registryFilings";
+import { featureGate, featureOn } from "../lib/features";
 import { ingestRegistryEvidence } from "../lib/registryEvidence";
 
 const me = (req: Request) => (req as AuthenticatedRequest).user;
@@ -64,6 +65,7 @@ const upload = express.raw({ type: () => true, limit: 10 * 1024 * 1024 });
 
 /** Filings the owner prepares and sends themselves. The server does not email a registry. */
 export function mountRegistryFilings(router: Router) {
+  router.use("/:id/filings", featureGate("registryFilings"));
   router.get(
     "/:id/filings/documents",
     asyncRoute(async (req, res) => {
@@ -72,7 +74,7 @@ export function mountRegistryFilings(router: Router) {
       const breed = breedCode(horse.breed);
       const registry = breed ? registryForBreed(breed) : null;
       let standing: MembershipStanding = "none";
-      if (registry) {
+      if (featureOn("registryMemberships") && registry) {
         const { data } = await supabase.from("registry_memberships").select("expires_on,term").eq("account_id", me(req).id).eq("registry", registry).maybeSingle();
         if (data) standing = membershipStanding(data.expires_on, data.term);
       }

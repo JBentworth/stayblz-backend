@@ -1,4 +1,5 @@
 import { breedFlags } from "./careNetwork";
+import { featureOn } from "./features";
 import { supabase } from "./supabase";
 import { linkView } from "./formFavLink";
 
@@ -55,7 +56,6 @@ export function horseView(
     ownerId: h.owner_id,
     name: h.name,
     breed: h.breed,
-    ...breedFlags(h.breed, h.breed_source),
     sex: h.sex,
     foaledYear: h.foaled_year,
     color: h.color,
@@ -65,10 +65,14 @@ export function horseView(
     trainer: h.trainer,
     location: h.location,
     description: h.description,
-    // True only when a Jockey Club or AQHA filing is on file. `owned` is the old name for the same flag.
-    registryDocumented: h.ownership_status === "registry_documented",
-    owned: h.ownership_status === "registry_documented",
-    disclaimer: "Stayblz does not establish legal ownership. Ownership is recorded by The Jockey Club (Thoroughbreds) and AQHA (Quarter Horses).",
+    ...(featureOn("ownershipStates")
+      ? {
+          registryDocumented: h.ownership_status === "registry_documented",
+          owned: h.ownership_status === "registry_documented",
+          disclaimer: "Stayblz does not establish legal ownership. Ownership is recorded by The Jockey Club (Thoroughbreds) and AQHA (Quarter Horses).",
+        }
+      : {}),
+    ...(featureOn("breedConfirmation") ? breedFlags(h.breed, h.breed_source) : {}),
     // Only the owner needs to know the privacy setting.
     visibility: opts.mine ? h.visibility : undefined,
     coverImageId: h.cover_image_id,

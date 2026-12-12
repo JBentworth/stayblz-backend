@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { breedCode, registryForBreed, type RegistryCode } from "./careNetwork";
+import { featureOn } from "./features";
 
 export type RegistryDocument = {
   id: string;
@@ -80,6 +81,7 @@ export function feeForMember(doc: RegistryDocument, standing: MembershipStanding
 }
 
 export function publicDocument(doc: RegistryDocument, standing: MembershipStanding = "none") {
+  const memberships = featureOn("registryMemberships");
   const renewal = doc.registry === "AQHA" ? aqhaRenewal() : { cost: "check current fee", savings: "check current fee", url: JC_RENEW_URL, feeStatus: "unconfirmed" as const };
   return {
     id: doc.id,
@@ -93,9 +95,10 @@ export function publicDocument(doc: RegistryDocument, standing: MembershipStandi
     filing: doc.filing,
     destination: doc.destination,
     prefillFields: doc.prefillFields,
-    fee: feeForMember(doc, standing),
-    membershipStatus: standing,
-    renewal: standing === "lapsed" || standing === "expiring" ? renewal : null,
+    fee: memberships ? feeForMember(doc, standing) : doc.feeStatus === "confirmed" ? doc.fee : "check current fee",
+    ...(memberships
+      ? { membershipStatus: standing, renewal: standing === "lapsed" || standing === "expiring" ? renewal : null }
+      : {}),
     notes: doc.notes,
   };
 }

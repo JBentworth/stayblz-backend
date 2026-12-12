@@ -10,6 +10,7 @@ import { OWNERSHIP_DISCLAIMER } from "../lib/careNetwork";
 import { extractCertificate } from "../lib/certificateExtract";
 import { forwardingAddress, inboundStrength, judgeBreedEvidence, tokenFromAddress } from "../lib/breedConfirm";
 import { parseRegistryMessage } from "../lib/registryParsers";
+import { featureGate } from "../lib/features";
 
 const me = (req: Request) => (req as AuthenticatedRequest).user;
 const unavailable = (res: Response) => res.status(503).json({ error: "Horse care is temporarily unavailable. Please try again." });
@@ -35,6 +36,8 @@ async function leadHorse(res: Response, id: string, viewer: string) {
 
 /** Certificate upload and the horse's registry forwarding address. */
 export function mountBreedEvidence(router: Router) {
+  router.use("/:id/registry-inbox", featureGate("breedConfirmation"));
+  router.use("/:id/certificate", featureGate("breedConfirmation"));
   router.get(
     "/:id/registry-inbox",
     asyncRoute(async (req, res) => {
@@ -136,6 +139,7 @@ export function mountBreedEvidence(router: Router) {
 
 /** Provider-agnostic inbound mail. Resend can post email.received here. DNS is not set by this server. */
 export const registryInbound = Router();
+registryInbound.use(featureGate("breedConfirmation"));
 
 function inboundSecretOk(req: Request) {
   const expected = (process.env.REGISTRY_INBOUND_SECRET ?? "").trim();

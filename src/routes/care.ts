@@ -30,6 +30,7 @@ import {
 import { documentClaimAsEvidence, maybeAutoApproveTransfer } from "../lib/registryEvidence";
 import { mountRegistryFilings } from "./registryFilings";
 import { mountBreedEvidence } from "./breedEvidence";
+import { featureGate, featureGateAny, featureOn } from "../lib/features";
 
 /**
  * Care network, phase 1. No bills are created and nothing is emailed or texted.
@@ -128,6 +129,7 @@ const claimFile = express.raw({ type: () => true, limit: 10 * 1024 * 1024 });
 
 myHorses.post(
   "/:id/claim",
+  featureGate("ownershipStates"),
   claimLimit,
   (req, res, next) => {
     if (String(req.headers["content-type"] ?? "").includes("application/json")) return next();
@@ -237,6 +239,7 @@ myHorses.post(
 
 myHorses.post(
   "/:id/claim/confirm",
+  featureGate("ownershipStates"),
   asyncRoute(async (req, res) => {
     const viewer = me(req).id;
     const { data: claim, error } = await supabase
@@ -300,8 +303,10 @@ myHorses.post(
     } catch (error) {
       return bad(res, error);
     }
-    const blocked = accessGrantError(horse.ownership_status, input.access, horse.ownership_frozen === true);
-    if (blocked) return res.status(403).json(blocked);
+    if (featureOn("ownershipStates")) {
+      const blocked = accessGrantError(horse.ownership_status, input.access, horse.ownership_frozen === true);
+      if (blocked) return res.status(403).json(blocked);
+    }
     if (input.paperIds.length) {
       const { data: papers, error } = await supabase.from("owner_horse_papers").select("id").eq("horse_id", horse.id).in("id", input.paperIds);
       if (error) return unavailable(res, error);
@@ -392,8 +397,10 @@ myHorses.patch(
       patch.ended_by = me(req).id;
     }
     if (!end && typeof access === "string") {
-      const blocked = accessGrantError(horse.ownership_status, access, horse.ownership_frozen === true);
-      if (blocked) return res.status(403).json(blocked);
+      if (featureOn("ownershipStates")) {
+        const blocked = accessGrantError(horse.ownership_status, access, horse.ownership_frozen === true);
+        if (blocked) return res.status(403).json(blocked);
+      }
       patch.access = access;
     }
     if (!Object.keys(patch).length) return res.status(400).json({ error: "Nothing to change." });
@@ -785,6 +792,7 @@ careAdmin.use(requireAuth, requireRole("admin"));
 
 careAdmin.get(
   "/claims",
+  featureGate("ownershipStates"),
   asyncRoute(async (req, res) => {
     const status = typeof req.query.status === "string" ? req.query.status : "claim_pending";
     if (!["claim_pending", "held", "registry_documented", "rejected"].includes(status))
@@ -815,6 +823,7 @@ careAdmin.get(
 
 careAdmin.post(
   "/claims/:id",
+  featureGate("ownershipStates"),
   asyncRoute(async (req, res) => {
     if (!isUuid(req.params.id)) return notFound(res, "That claim");
     const decision = req.body?.decision;
@@ -917,6 +926,7 @@ async function proofFromRequest(req: Request, res: Response, horseId: string, br
 
 myHorses.post(
   "/:id/transfers",
+  featureGate("transfers"),
   transferLimit,
   asyncRoute(async (req, res) => {
     const horse = await leadHorse(res, req.params.id, me(req).id);
@@ -958,6 +968,7 @@ myHorses.post(
 );
 
 export const ownershipTransfers = Router();
+ownershipTransfers.use(featureGate("transfers"));
 ownershipTransfers.use(requireAuth);
 
 const transferFile = express.raw({ type: () => true, limit: 10 * 1024 * 1024 });
@@ -1155,6 +1166,7 @@ ownershipTransfers.post(
 
 careAdmin.get(
   "/transfers",
+  featureGate("transfers"),
   asyncRoute(async (req, res) => {
     const status = typeof req.query.status === "string" ? req.query.status : "both_confirmed";
     if (!["buyer_requested", "owner_started", "both_confirmed", "staff_approved", "disputed", "completed", "rejected", "cancelled"].includes(status))
@@ -1167,6 +1179,7 @@ careAdmin.get(
 
 careAdmin.get(
   "/evidence",
+  featureGateAny(["ownershipStates", "breedConfirmation"]),
   asyncRoute(async (req, res) => {
     const { data, error } = await supabase.from("registry_evidence").select("id,registry,registration_number,owner_name_on_record,event,source,match_confidence,matched_at,owner_horse_id,needs_review,owner_mismatch,auth_strength,created_at").is("matched_at", null).order("created_at").limit(100);
     if (error) return unavailable(res, error);
@@ -1192,6 +1205,7 @@ careAdmin.get(
 
 careAdmin.post(
   "/transfers/:id",
+  featureGate("transfers"),
   asyncRoute(async (req, res) => {
     if (!isUuid(req.params.id)) return notFound(res, "That transfer");
     const decision = req.body?.decision;
@@ -1247,6 +1261,7 @@ careAdmin.post(
 
 careAdmin.post(
   "/horses/:id/breed",
+  featureGate("ownershipStates"),
   asyncRoute(async (req, res) => {
     if (!isUuid(req.params.id)) return notFound(res);
     const breed = typeof req.body?.breed === "string" ? req.body.breed.trim() : "";

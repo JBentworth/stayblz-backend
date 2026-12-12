@@ -1,0 +1,43 @@
+import type { NextFunction, Request, Response } from "express";
+
+/**
+ * One switch per care-network feature. Unset means on.
+ * Set the env var to off, false, 0, or no to hide that feature's routes and fields.
+ */
+const OFF = new Set(["off", "false", "0", "no"]);
+
+export const FEATURE_ENV = {
+  ownershipStates: "FEATURE_OWNERSHIP_STATES",
+  transfers: "FEATURE_TRANSFERS",
+  breedConfirmation: "FEATURE_BREED_CONFIRMATION",
+  registryMemberships: "FEATURE_REGISTRY_MEMBERSHIPS",
+  registryFilings: "FEATURE_REGISTRY_FILINGS",
+} as const;
+
+export type FeatureName = keyof typeof FEATURE_ENV;
+
+export function featureOn(name: FeatureName) {
+  const raw = (process.env[FEATURE_ENV[name]] ?? "").trim().toLowerCase();
+  if (!raw) return true;
+  return !OFF.has(raw);
+}
+
+export function featureFlags() {
+  return {
+    ownershipStates: featureOn("ownershipStates"),
+    transfers: featureOn("transfers"),
+    breedConfirmation: featureOn("breedConfirmation"),
+    registryMemberships: featureOn("registryMemberships"),
+    registryFilings: featureOn("registryFilings"),
+  };
+}
+
+const hidden = (res: Response) => res.status(404).json({ error: "Route not found.", code: "route_not_found" });
+
+export function featureGate(name: FeatureName) {
+  return (_req: Request, res: Response, next: NextFunction) => (featureOn(name) ? next() : hidden(res));
+}
+
+export function featureGateAny(names: FeatureName[]) {
+  return (_req: Request, res: Response, next: NextFunction) => (names.some(featureOn) ? next() : hidden(res));
+}
