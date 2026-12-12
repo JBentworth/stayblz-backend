@@ -51,6 +51,36 @@
       "label": "Color"
     },
     {
+      "acroform": "Head",
+      "source": "horse.markings.head",
+      "label": "Head markings"
+    },
+    {
+      "acroform": "Left Fore Leg",
+      "source": "horse.markings.left_fore",
+      "label": "Left fore leg"
+    },
+    {
+      "acroform": "Right Fore Leg",
+      "source": "horse.markings.right_fore",
+      "label": "Right fore leg"
+    },
+    {
+      "acroform": "Left Hind Leg",
+      "source": "horse.markings.left_hind",
+      "label": "Left hind leg"
+    },
+    {
+      "acroform": "Right Hind Leg",
+      "source": "horse.markings.right_hind",
+      "label": "Right hind leg"
+    },
+    {
+      "acroform": "Other unusual markings or color",
+      "source": "horse.markings.other",
+      "label": "Other markings"
+    },
+    {
       "acroform": "Microchip number place manufacturer label HERE if possible",
       "source": "horse.microchip",
       "label": "Microchip"
@@ -106,6 +136,11 @@
       "acroform": "Life  1500",
       "source": "choice.membership",
       "when": "life"
+    },
+    {
+      "acroform": "Horse has NO MARKINGS",
+      "source": "horse.markings.none",
+      "when": "yes"
     }
   ]
 }

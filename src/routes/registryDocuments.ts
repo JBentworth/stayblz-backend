@@ -24,6 +24,7 @@ import {
   valueRows,
   type CatalogDocument,
 } from "../lib/registryCatalog";
+import { markingsFieldValues, type HorseMarkings } from "../lib/markings";
 import { fillRegistryPdf, pdfAsset } from "../lib/registryPdf";
 import { prefillValues, type PrefillBody } from "../lib/registryPrefill";
 
@@ -233,6 +234,26 @@ function readBody(req: Request): PrefillBody {
   };
 }
 
+async function confirmedMarkings(horseId: string): Promise<HorseMarkings | null> {
+  const { data } = await supabase
+    .from("horse_registration_markings")
+    .select("status,face,left_fore,right_fore,left_hind,right_hind,description")
+    .eq("horse_id", horseId)
+    .maybeSingle();
+  if (!data || data.status !== "confirmed") return null;
+  const face = Array.isArray(data.face) ? data.face : [];
+  return {
+    face,
+    legs: {
+      leftFore: data.left_fore,
+      rightFore: data.right_fore,
+      leftHind: data.left_hind,
+      rightHind: data.right_hind,
+    },
+    description: data.description ?? "",
+  };
+}
+
 async function remember(horseId: string, key: string, userId: string, status: string) {
   const now = new Date().toISOString();
   const { data: existing } = await supabase.from("registry_document_filings").select("id,status").eq("horse_id", horseId).eq("document_key", key).maybeSingle();
@@ -283,6 +304,8 @@ export function mountRegistryDocuments(router: Router) {
       if (!doc || !code || (doc.breed === "Quarter Horse") !== (code === "quarter_horse")) return notFound(res);
       const body = readBody(req);
       const values = await contextFor(opened.horse, body);
+      const markings = doc.key === "aqha_registration_application" ? await confirmedMarkings(opened.horse.id) : null;
+      if (markings) Object.assign(values, markingsFieldValues(markings));
       await remember(opened.horse.id, doc.key, me(req).id, "downloaded");
       if (!pdfAsset(doc.key)) {
         return res.json({
@@ -294,7 +317,7 @@ export function mountRegistryDocuments(router: Router) {
           submission: { steps: submissionSteps(doc) },
         });
       }
-      const pdf = await fillRegistryPdf(doc.key, values, body.confirmedDates ?? []);
+      const pdf = await fillRegistryPdf(doc.key, values, body.confirmedDates ?? [], markings);
       if (!pdf) return unavailable(res);
       res.setHeader("Content-Type", "application/pdf");
       res.setHeader("Content-Disposition", contentDisposition("attachment", `${doc.key}.pdf`));

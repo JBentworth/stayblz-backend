@@ -40,10 +40,10 @@ const MODEL = process.env.STALLION_AI_MODEL || "claude-haiku-5-5";
 let client: Anthropic | null = null;
 const api = () => (client ??= new Anthropic({ maxRetries: 1 }));
 
-async function look(photos: { file: Buffer; contentType: string }[], instruction: string) {
+export async function visionText(photos: { file: Buffer; contentType: string }[], instruction: string, maxTokens = 400) {
   const response = await api().messages.create({
     model: MODEL,
-    max_tokens: 400,
+    max_tokens: maxTokens,
     messages: [{
       role: "user",
       content: [
@@ -60,6 +60,10 @@ async function look(photos: { file: Buffer; contentType: string }[], instruction
     }],
   });
   return response.content.filter((block) => block.type === "text").map((block) => block.text).join("\n");
+}
+
+async function look(photos: { file: Buffer; contentType: string }[], instruction: string) {
+  return visionText(photos, instruction, 400);
 }
 
 export async function checkFilingPhoto(file: Buffer, contentType: string, angle: PhotoAngle) {
