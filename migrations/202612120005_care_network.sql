@@ -176,6 +176,36 @@ alter table public.registry_evidence
   add constraint registry_evidence_transfer_id_fkey
   foreign key (transfer_id) references public.ownership_transfers(id) on delete set null;
 
+-- ---------- Registry filings the owner prepares. Stayblz does not send them. ----------
+create table if not exists public.registry_filings (
+  id uuid primary key default gen_random_uuid(),
+  owner_horse_id uuid not null references public.owner_horses(id) on delete cascade,
+  created_by uuid not null references public.accounts(id) on delete cascade,
+  registry text not null check (registry in ('JC', 'AQHA')),
+  document_type text not null check (char_length(document_type) between 1 and 80),
+  status text not null default 'draft'
+    check (status in ('draft', 'ready_to_sign', 'submitted', 'confirmed', 'rejected')),
+  prefill jsonb not null default '{}',
+  submitted_via text check (submitted_via is null or submitted_via in ('portal', 'mail', 'email')),
+  submitted_at timestamptz,
+  evidence_id uuid references public.registry_evidence(id) on delete set null,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+create index if not exists registry_filings_horse_idx on public.registry_filings (owner_horse_id, created_at desc);
+
+create table if not exists public.registry_filing_files (
+  id uuid primary key default gen_random_uuid(),
+  filing_id uuid not null references public.registry_filings(id) on delete cascade,
+  horse_id uuid not null references public.owner_horses(id) on delete cascade,
+  path text not null unique,
+  file_name text not null,
+  content_type text not null,
+  size_bytes int not null check (size_bytes > 0),
+  created_at timestamptz not null default now()
+);
+create index if not exists registry_filing_files_filing_idx on public.registry_filing_files (filing_id);
+
 -- ---------- Who did what (append-only) ----------
 create table if not exists public.care_activity (
   id uuid primary key default gen_random_uuid(),
@@ -193,7 +223,7 @@ on conflict (kind) do update set category = excluded.category;
 do $$ declare t text; begin
   foreach t in array array[
     'care_claims', 'care_providers', 'care_records', 'care_record_files', 'care_activity',
-    'ownership_transfers', 'registry_evidence'
+    'ownership_transfers', 'registry_evidence', 'registry_filings', 'registry_filing_files'
   ] loop
     execute format('alter table public.%I enable row level security', t);
     execute format('revoke all on public.%I from public, anon, authenticated', t);

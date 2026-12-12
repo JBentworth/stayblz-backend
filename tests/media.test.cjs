@@ -177,7 +177,7 @@ async function call(path, { as, method = "GET", json, body, type } = {}) {
 }
 
 test("horse photos: saved in R2 under stayblz/community/, shown to members, removed with the horse", async () => {
-  const horse = await call("/api/community/horses", { as: owner, method: "POST", json: { name: "Storage Star" } });
+  const horse = await call("/api/community/horses", { as: owner, method: "POST", json: { name: "Storage Star", breed: "Thoroughbred" } });
   assert.equal(horse.status, 201, JSON.stringify(horse.data));
   const id = horse.data.horse.id;
   const up = await call(`/api/community/horses/${id}/images?width=800&height=600`, { as: owner, method: "POST", body: JPEG, type: "image/jpeg" });
@@ -192,7 +192,7 @@ test("horse photos: saved in R2 under stayblz/community/, shown to members, remo
   assert.equal(seen.headers.get("content-type"), "image/jpeg");
 
   // Private horse: other members get 404, the owner still sees it.
-  await call(`/api/community/horses/${id}`, { as: owner, method: "PATCH", json: { name: "Storage Star", visibility: "private" } });
+  await call(`/api/community/horses/${id}`, { as: owner, method: "PATCH", json: { name: "Storage Star", breed: "Thoroughbred", visibility: "private" } });
   assert.equal((await call(`/api/community/media/horse/${up.data.image.id}`, { as: viewer })).status, 404);
   assert.equal((await call(`/api/community/media/horse/${up.data.image.id}`, { as: owner })).status, 200);
 

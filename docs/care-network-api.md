@@ -158,6 +158,40 @@ Both parties confirm. The buyer uploads registry proof (a JC transfer, an AQHA t
 
 A matching registry transfer email or feed, after both parties have confirmed, does the same hold step without staff (`outcome` `transfer_hold`). The hold and the dispute window still apply.
 
+## Breed
+
+Creating or editing a personal horse (`POST` or `PATCH /api/community/horses`) requires a breed. Barn inventory (`POST` or `PATCH /api/inventory`) requires `breed` too. It is not filled in as Thoroughbred when the form leaves it out. Stallions already require one of `thoroughbred`, `quarter_horse`, `standardbred`, `arabian`, `paint`, `appaloosa`, `warmblood`, or `other`. If a stallion's registry is The Jockey Club or AQHA, it has to match that breed.
+
+A claim, transfer proof, or registry evidence row is refused when the registry does not match the breed (`JC` with a Thoroughbred, `AQHA` with a Quarter Horse). **400** `registry_mismatch`.
+
+Once `ownership_status` is `registry_documented`, the owner cannot change the breed (**409** `breed_locked`). Staff can:
+
+`POST /api/admin/care/horses/:id/breed`
+
+```json
+{ "breed": "American Quarter Horse", "reason": "The certificate spells the breed out." }
+```
+
+The reason is required and is written on the horse's activity as `breed_changed`. The new breed still has to match the registry already on the horse. Linked barn rows are updated to the same breed.
+
+## Registry filings
+
+Every personal horse can prepare a registry form. Stayblz does not email or mail it. The owner submits it, then attaches the registry's confirmation.
+
+`GET /api/my-horses/:id/filings/documents` lists the forms for that horse's breed. Thoroughbreds do not see artificial insemination or embryo-transfer forms. Quarter Horses do. A fee is the confirmed amount, or the words `check current fee`.
+
+`POST /api/my-horses/:id/filings` `{ "documentType": "jc-transfer-of-ownership" }` creates a `draft` with `prefill` taken from the horse and the owner's name. The registry is `JC` or `AQHA` from the breed.
+
+`PATCH /api/my-horses/:id/filings/:filing` updates `prefill` and may set `status` to `draft` or `ready_to_sign`.
+
+`POST /api/my-horses/:id/filings/:filing/files` uploads a JPG, PNG, WebP, or PDF (up to 10 MB).
+
+`POST /api/my-horses/:id/filings/:filing/submit` `{ "submittedVia": "portal" }` — also `mail` or `email`, meaning how the owner sent it. Status becomes `submitted`.
+
+`POST /api/my-horses/:id/filings/:filing/confirm` attaches the registry confirmation and creates `registry_evidence`, then runs the same auto-match. Paste the message as `raw`, or send `registrationNumber`, `ownerNameOnRecord`, and `event`. **200** `{ "filingId", "status": "confirmed", "evidence", "outcome", "disclaimer" }`. `outcome` is `documented`, `transfer_hold`, or `queued`.
+
+`GET /api/my-horses/:id/filings` lists the horse's filings.
+
 ## Send
 
 `POST /api/my-horses/:id/send` (lead owner). 20 per hour.

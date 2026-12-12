@@ -165,7 +165,7 @@ test("sending a horse notifies an existing trainer and only previews a new perso
   const barn = await db.query("select id, stable_id from member_horses where owner_horse_id=$1", [id]);
   assert.equal(barn.rows.length, 1);
   const stable = barn.rows[0].stable_id;
-  const local = await call(ben, "/api/inventory", { stable, body: { horseName: "Barn Only" } });
+  const local = await call(ben, "/api/inventory", { stable, body: { horseName: "Barn Only", breed: "Thoroughbred" } });
   assert.equal(local.status, 201, JSON.stringify(local.data));
   const list = await call(ben, "/api/inventory", { stable });
   assert.equal(list.status, 200, JSON.stringify(list.data));
@@ -311,6 +311,56 @@ test("a transfer needs both parties and a 72-hour hold, and a registry filing ca
   assert.equal((await db.query("select owner_id, ownership_status from owner_horses where id=$1", [id])).rows[0].owner_id, ben);
   const trail = await call(ben, `/api/my-horses/${id}/activity`);
   assert.ok(trail.data.activity.some((row) => row.action === "transfer_completed"));
+});
+
+test("breed is required, must match the registry, and only staff can change a documented breed", async () => {
+  assert.equal((await call(ann, "/api/community/horses", { body: { name: "No Breed", status: "racing" } })).status, 400);
+  const id = await horse(ann, { name: "Locked Breed", breed: "Quarter Horse" });
+  const wrong = await call(ann, `/api/my-horses/${id}/claim?evidence=registration&breed=quarter_horse&registry=JC&registrationNumber=QH9&documentName=Ann%20Archer`, {
+    raw: JPEG, type: "image/jpeg",
+  });
+  assert.equal(wrong.status, 400);
+  assert.equal(wrong.data.code, "registry_mismatch");
+  await db.query("update owner_horses set ownership_status='registry_documented', registry='AQHA', ownership_breed='quarter_horse' where id=$1", [id]);
+  const ownerEdit = await call(ann, `/api/community/horses/${id}`, {
+    method: "PATCH",
+    body: { name: "Locked Breed", breed: "Thoroughbred", status: "racing", visibility: "members" },
+  });
+  assert.equal(ownerEdit.status, 409);
+  assert.equal(ownerEdit.data.code, "breed_locked");
+  assert.equal((await call(staff, `/api/admin/care/horses/${id}/breed`, { body: { breed: "Quarter Horse" } })).status, 400);
+  const changed = await call(staff, `/api/admin/care/horses/${id}/breed`, { body: { breed: "American Quarter Horse", reason: "Certificate spells the breed out." } });
+  assert.equal(changed.status, 200, JSON.stringify(changed.data));
+  const conflict = await call(staff, `/api/admin/care/horses/${id}/breed`, { body: { breed: "Thoroughbred", reason: "Trying the other registry." } });
+  assert.equal(conflict.status, 400);
+  assert.equal(conflict.data.code, "registry_mismatch");
+  const activity = await call(ann, `/api/my-horses/${id}/activity`);
+  assert.ok(activity.data.activity.some((row) => row.action === "breed_changed" && row.summary.includes("Certificate spells")));
+
+  const docs = await call(ann, `/api/my-horses/${id}/filings/documents`);
+  assert.equal(docs.status, 200, JSON.stringify(docs.data));
+  assert.ok(docs.data.documents.length > 0);
+  assert.ok(docs.data.documents.every((doc) => doc.registry === "AQHA"));
+  assert.equal(docs.data.documents.some((doc) => /embryo|artificial/i.test(doc.title + doc.category)), true);
+  const transferDoc = docs.data.documents.find((doc) => doc.id === "aqha-transfer-report");
+  assert.match(transferDoc.fee, /Transfer/);
+  const tb = await horse(ann, { name: "TB Forms", breed: "Thoroughbred" });
+  const tbDocs = await call(ann, `/api/my-horses/${tb}/filings/documents`);
+  assert.equal(tbDocs.data.documents.some((doc) => doc.id === "jc-not-eligible-ai-et-frozen"), false);
+  assert.equal(tbDocs.data.documents.find((doc) => doc.id === "jc-foal-registration").fee, "check current fee");
+  const draft = await call(ann, `/api/my-horses/${tb}/filings`, { body: { documentType: "jc-transfer-of-ownership" } });
+  assert.equal(draft.status, 201, JSON.stringify(draft.data));
+  assert.equal(draft.data.filing.status, "draft");
+  assert.equal(draft.data.filing.registry, "JC");
+  assert.equal((await call(ann, `/api/my-horses/${tb}/filings`, { body: { documentType: "aqha-transfer-report" } })).status, 400);
+  const submitted = await call(ann, `/api/my-horses/${tb}/filings/${draft.data.filing.id}/submit`, { body: { submittedVia: "portal" } });
+  assert.equal(submitted.status, 200, JSON.stringify(submitted.data));
+  const confirmed = await call(ann, `/api/my-horses/${tb}/filings/${draft.data.filing.id}/confirm`, {
+    body: { raw: "The Jockey Club confirmation\nRegistration: TB777\nOwner: Ann Archer\nEvent: transfer\n" },
+  });
+  assert.equal(confirmed.status, 200, JSON.stringify(confirmed.data));
+  assert.equal(confirmed.data.status, "confirmed");
+  assert.ok(confirmed.data.evidence.id);
 });
 
 test("claims are rate limited", async () => {

@@ -48,7 +48,7 @@ export function horseInput(body: Record<string, unknown>) {
   const thisYear = new Date().getUTCFullYear();
   return {
     name: clean(body.name, 80, "horse's name", 1),
-    breed: clean(body.breed, 60, "breed"),
+    breed: clean(body.breed, 60, "breed", 1),
     sex: oneOf(body.sex, HORSE_SEXES, "sex", ""),
     foaled_year: optionalInt(body.foaledYear, 1980, thisYear, "foaling year"),
     color: clean(body.color, 40, "colour"),

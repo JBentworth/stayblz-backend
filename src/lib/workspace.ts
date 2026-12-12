@@ -60,7 +60,7 @@ export function horseInput(value: Record<string, unknown>) {
   const clientUserId = ownership === "client" && typeof rawUser === "string" ? rawUser.toLowerCase() : null;
   return {
     horseName: text(value.horseName, 120),
-    breed: text(value.breed, 80, "Thoroughbred"),
+    breed: text(value.breed, 80),
     age: number(value.age, 0, 50, 0),
     sex: text(value.sex, 30, "Not recorded"),
     status: text(value.status, 40, "Active"),

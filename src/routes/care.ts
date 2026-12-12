@@ -28,6 +28,7 @@ import {
   tokenHash,
 } from "../lib/careNetwork";
 import { documentClaimAsEvidence, maybeAutoApproveTransfer } from "../lib/registryEvidence";
+import { mountRegistryFilings } from "./registryFilings";
 
 /**
  * Care network, phase 1. No bills are created and nothing is emailed or texted.
@@ -1239,6 +1240,36 @@ careAdmin.post(
     res.status(400).json({ error: "Choose approve, reject, cancel, or dispute." });
   }),
 );
+
+careAdmin.post(
+  "/horses/:id/breed",
+  asyncRoute(async (req, res) => {
+    if (!isUuid(req.params.id)) return notFound(res);
+    const breed = typeof req.body?.breed === "string" ? req.body.breed.trim() : "";
+    const reason = typeof req.body?.reason === "string" ? req.body.reason.trim() : "";
+    if (!breed || breed.length > 60) return res.status(400).json({ error: "Enter the breed." });
+    if (!reason || reason.length > 300) return res.status(400).json({ error: "Enter the reason for the breed change." });
+    const { data: horse, error } = await supabase.from("owner_horses").select("id,name,breed,registry,ownership_status").eq("id", req.params.id).maybeSingle();
+    if (error) return unavailable(res, error);
+    if (!horse) return notFound(res);
+    const code = breedCode(breed);
+    const registry = normalizeRegistry(horse.registry);
+    if (registry && (!code || !registryMatchesBreed(code, registry)))
+      return res.status(400).json({ error: "That breed does not match this horse's registry.", code: "registry_mismatch" });
+    const patch: Record<string, unknown> = { breed };
+    if (code) patch.ownership_breed = code;
+    const { error: updateError } = await supabase.from("owner_horses").update(patch).eq("id", horse.id);
+    if (updateError) return unavailable(res, updateError);
+    const { data: barns } = await supabase.from("member_horses").select("id,inventory").eq("owner_horse_id", horse.id);
+    for (const barn of barns ?? []) {
+      await supabase.from("member_horses").update({ inventory: { ...(barn.inventory ?? {}), breed } }).eq("id", barn.id);
+    }
+    await logActivity(horse.id, me(req).id, "breed_changed", `Breed changed from ${horse.breed || "blank"} to ${breed}. ${reason}`);
+    res.json({ horseId: horse.id, breed, disclaimer: OWNERSHIP_DISCLAIMER });
+  }),
+);
+
+mountRegistryFilings(myHorses);
 
 /* ============================== Public invite preview ============================== */
 

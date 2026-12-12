@@ -10,6 +10,7 @@ import { asyncRoute } from "../middleware/asyncRoute";
 import { authLimit } from "../middleware/authLimits";
 import { supabase } from "../lib/supabase";
 import { IMAGE_TYPES, MAX_IMAGE_BYTES, communityStorage } from "../lib/communityStorage";
+import { breedCode } from "../lib/careNetwork";
 import {
   scope,
   text,
@@ -21,6 +22,15 @@ import {
   withClientMembers,
   teamMember,
 } from "../lib/workspace";
+function breedsDiffer(current: unknown, next: unknown) {
+  const left = typeof current === "string" ? current : "";
+  const right = typeof next === "string" ? next : "";
+  const a = breedCode(left);
+  const b = breedCode(right);
+  if (a && b) return a !== b;
+  return left.trim().toLowerCase() !== right.trim().toLowerCase();
+}
+
 export const memberInventory = Router(),
   memberHorses = Router(),
   memberFeed = Router();
@@ -160,12 +170,17 @@ memberInventory.patch(
     // Editing the details keeps the horse's photo (it has its own routes below).
     const current = await supabase
       .from("member_horses")
-      .select("inventory")
+      .select("inventory,owner_horse_id")
       .eq("stable_id", scope(req).stable.id)
       .eq("id", req.params.id)
       .maybeSingle();
     if (current.error) return unavailable(res);
     if (!current.data) return res.status(404).json({ error: "Record not found." });
+    if (current.data.owner_horse_id && breedsDiffer(current.data.inventory?.breed, inventory.breed)) {
+      const linked = await supabase.from("owner_horses").select("ownership_status").eq("id", current.data.owner_horse_id).maybeSingle();
+      if (linked.data?.ownership_status === "registry_documented")
+        return res.status(409).json({ error: "This horse's breed is locked.", code: "breed_locked" });
+    }
     const photo = current.data.inventory?.photo;
     const { data, error } = await supabase
       .from("member_horses")

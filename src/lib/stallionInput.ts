@@ -1,6 +1,7 @@
 // Stayblz Stallions: fixed choice lists and input checks. Keep the keys in step with the frontend
 // (src/components/stallions/options.ts).
 import { isUuid } from "../middleware/stable";
+import { normalizeRegistry } from "./careNetwork";
 import { cleanGenetics, type Genetics } from "./stallionGenetics";
 import { MARE_DEPTH, STALLION_DEPTH, pedigreePaths, type Pedigree } from "./stallionPedigree";
 
@@ -234,6 +235,10 @@ export function stallionInput(body: any, options?: { attest?: "owner" | "public"
   if (!body || typeof body !== "object") throw bad("Fill in the form.");
   const name = line(body.name, 60, "the stallion's name", 1);
   const breed = choice(body.breed, BREEDS, "a breed");
+  const registryName = line(body.registry, 60, "the registry");
+  const registryCode = normalizeRegistry(registryName);
+  if (registryCode === "JC" && breed !== "thoroughbred") throw bad("Use The Jockey Club only for a Thoroughbred.");
+  if (registryCode === "AQHA" && breed !== "quarter_horse") throw bad("Use AQHA only for a Quarter Horse.");
   const methods = Array.isArray(body.methods)
     ? [...new Set((body.methods as unknown[]).filter((m): m is (typeof METHODS)[number] => METHODS.includes(m as any)))]
     : ["live_cover" as const];
@@ -285,7 +290,7 @@ export function stallionInput(body: any, options?: { attest?: "owner" | "public"
   return {
     name,
     breed,
-    registry: line(body.registry, 60, "the registry"),
+    registry: registryName,
     registration: line(body.registration, 40, "the registration number"),
     foaled_year: foaled,
     country,
