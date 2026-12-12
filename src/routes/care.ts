@@ -924,6 +924,25 @@ async function proofFromRequest(req: Request, res: Response, horseId: string, br
   return { documentType, registry, registrationNumber, documentName, path, name: `${documentType}.${allowed.extension}`, type, size: req.body.length };
 }
 
+myHorses.get(
+  "/:id/transfers",
+  featureGate("transfers"),
+  asyncRoute(async (req, res) => {
+    const horse = await leadHorse(res, req.params.id, me(req).id);
+    if (!horse) return;
+    const { data, error } = await supabase
+      .from("ownership_transfers")
+      .select("*")
+      .eq("horse_id", horse.id)
+      .in("status", OPEN_TRANSFER)
+      .order("created_at", { ascending: false })
+      .limit(1);
+    if (error) return unavailable(res, error);
+    const row = data?.[0] ?? null;
+    res.json({ transfer: row ? transferView(row) : null, disclaimer: OWNERSHIP_DISCLAIMER });
+  }),
+);
+
 myHorses.post(
   "/:id/transfers",
   featureGate("transfers"),

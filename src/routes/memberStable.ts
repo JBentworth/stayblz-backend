@@ -10,7 +10,8 @@ import { asyncRoute } from "../middleware/asyncRoute";
 import { authLimit } from "../middleware/authLimits";
 import { supabase } from "../lib/supabase";
 import { IMAGE_TYPES, MAX_IMAGE_BYTES, communityStorage } from "../lib/communityStorage";
-import { breedCode, breedFlags } from "../lib/careNetwork";
+import { breedConfirmState } from "../lib/breedConfirm";
+import { breedCode } from "../lib/careNetwork";
 import { featureOn } from "../lib/features";
 import {
   scope,
@@ -71,7 +72,7 @@ async function withOwnerClaims<T extends { id: string }>(rows: any[], items: T[]
       extra.owned = extra.registryDocumented;
     }
     if (featureOn("breedConfirmation")) {
-      Object.assign(extra, horse ? breedFlags(horse.breed, horse.breed_source) : breedFlags((item as { breed?: string }).breed, "owner_entered"));
+      Object.assign(extra, horse ? breedConfirmState(horse.breed, horse.breed_source) : breedConfirmState((item as { breed?: string }).breed, "owner_entered"));
     }
     return { ...item, ...extra };
   });
