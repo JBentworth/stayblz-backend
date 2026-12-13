@@ -59,6 +59,11 @@ test("the Dec 12 sheet parses without odds, and titles and post offsets match", 
   assert.equal(card.races[2].breed, "quarter_horse");
   assert.equal(card.races[2].distanceValue, 350);
   assert.equal(card.races[2].runners.some((row) => row.horse === "Solve It"), true);
+  const tempting = card.races[2].runners.find((row) => row.horse === "Aint It Tempting");
+  assert.equal(tempting?.trainer, "James J. Gonzales II");
+  const lethal = card.races[7].runners.find((row) => row.program === "7");
+  assert.equal(lethal?.horse, "Lethal Cowboy 123");
+  assert.equal(lethal?.trainer, "Marc E. Barton and Jimmy Jungers");
   assert.deepEqual(titleRace("Gulfstream Park December 12, 2026 Race 11"), { track: "Gulfstream Park", date: "2026-12-12", raceNumber: 11 });
   assert.deepEqual(titleRace("Mohawk, Sbred, December 12, 2026 Race 8"), { track: "Mohawk, Sbred", date: "2026-12-12", raceNumber: 8 });
   const offset = postOffsetStart({

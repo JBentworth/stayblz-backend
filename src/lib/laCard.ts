@@ -86,6 +86,37 @@ const ODDS = /^\d{1,3}[-/]\d{1,2}$/;
 const LAST4 = /^\d+(?:-\d+){1,8}$/;
 const COLOR = /^(?:dk\b|ch\.|b\.|sor\.|gr\.|blk\.|br\.|bl\.)/i;
 
+/** A trainer column that wrapped under the runner, not a new program number. */
+function wrappedTrainer(line: string) {
+  if (!/^\s{8,}\S/.test(line)) return "";
+  const text = line.trim().split(/\s{2,}/)[0] ?? "";
+  if (!text || /^\d/.test(text) || ODDS.test(text) || LAST4.test(text)) return "";
+  return text;
+}
+
+function spaceGlued(value: string) {
+  return value.replace(/([a-z.,])([A-Z])/g, "$1 $2").replace(/\s+/g, " ").trim();
+}
+
+/**
+ * pdftotext stacks an overlapping trainer column onto extra lines and drops spaces.
+ * One clean wrap stays in order. The overlapping form "Marc / andE.Barton, / JungersJimmy"
+ * is read back as first, middle, last, and the second person.
+ */
+function unwrapTrainer(fragments: string[]) {
+  const tokens = fragments.flatMap((part) => spaceGlued(part).split(/\s+/)).filter(Boolean);
+  const initialAt = tokens.findIndex((token) => /^[A-Z]\.$/.test(token));
+  const andAt = tokens.findIndex((token) => token.toLowerCase() === "and");
+  if (fragments.length > 1 && initialAt > 0 && andAt >= 0 && tokens[initialAt + 1]) {
+    const skip = new Set([0, initialAt, initialAt + 1, andAt]);
+    const rest = tokens.filter((_, index) => !skip.has(index)).map((token) => token.replace(/,$/, ""));
+    const last = tokens[initialAt + 1].replace(/,$/, "");
+    const second = rest.length === 2 && rest[0].length > rest[1].length ? `${rest[1]} ${rest[0]}` : rest.join(" ");
+    return `${tokens[0]} ${tokens[initialAt]} ${last}${second ? ` and ${second}` : ""}`;
+  }
+  return fragments.map(spaceGlued).join(" ");
+}
+
 function person(value: string) {
   return /[A-Za-z]\s|[A-Za-z],/.test(value) && !value.startsWith("$") && !COLOR.test(value);
 }
@@ -136,11 +167,28 @@ export function parseLarcCard(text: string): ParsedCard {
     const distance = distanceOf(info);
     const postTime = clock24(post[1], post[2], post[3]);
     const runners: ParsedRunner[] = [];
+    let last: ParsedRunner | null = null;
+    const wrapped: string[] = [];
+    const flushWrap = () => {
+      if (!last || !wrapped.length) return;
+      if (!last.trainer) last.trainer = unwrapTrainer(wrapped).slice(0, 80);
+      wrapped.length = 0;
+    };
     for (const line of chunk.split("\n")) {
       if (/Approx Post|PURSE|Prg#|Exacta|Trifecta/i.test(line) && !/^\s*\d{1,2}\s+\S/.test(line)) continue;
+      const extra = wrappedTrainer(line);
+      if (extra && last && !last.trainer) {
+        wrapped.push(extra);
+        continue;
+      }
+      flushWrap();
       const runner = runnerFrom(line);
-      if (runner) runners.push(runner);
+      if (runner) {
+        runners.push(runner);
+        last = runner;
+      }
     }
+    flushWrap();
     races.push({
       number: index + 1,
       postTime,
