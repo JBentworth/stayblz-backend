@@ -8,6 +8,8 @@ import { auctionBreed } from "./facts";
 import { matchHip } from "./match";
 import type { CatalogPage } from "./catalogPage";
 import { catalogFamilyNames } from "./pdfEmphasis";
+import { featureOn } from "../features";
+import { searchHipIndex } from "./catalogLookup";
 
 export type CatalogHit = {
   catalogPageId: string;
@@ -19,6 +21,8 @@ export type CatalogHit = {
   sire: string;
   dam: string;
   matchReason: "name" | "sire_dam" | "hip" | "family" | "title" | "consignor" | "sale";
+  source: "page" | "index";
+  hipIndexId?: string | null;
 };
 
 export type CatalogSearch = { q: string; results: CatalogHit[]; suggestions: string[] };
@@ -138,6 +142,7 @@ function hit(row: Row, reason: CatalogHit["matchReason"]): CatalogHit {
     sire: row.sire,
     dam: row.dam,
     matchReason: reason,
+    source: "page",
   };
 }
 
@@ -226,8 +231,30 @@ export async function searchCatalog(raw: string): Promise<CatalogSearch> {
     .slice(0, 8);
   const ids = await pageIds(ranked.map((row) => row.row.hip_id));
   const results = ranked.map((row) => ({ ...hit(row.row, row.reason), catalogPageId: ids.get(row.row.hip_id) ?? row.row.hip_id }));
-  const suggestions = results.length ? [] : await suggestNames(q);
-  return { q, results, suggestions };
+  const indexHits = featureOn("catalogLookup") ? await indexResults(q) : [];
+  const suggestions = results.length || indexHits.length ? [] : await suggestNames(q);
+  return { q, results: [...results, ...indexHits].slice(0, 12), suggestions };
+}
+
+async function indexResults(q: string): Promise<CatalogHit[]> {
+  try {
+    const rows = await searchHipIndex(q);
+    return rows.slice(0, 8).map((row) => ({
+      catalogPageId: "",
+      hipIndexId: row.id,
+      horseId: null,
+      displayName: `${row.sire} – ${row.dam}${row.foaling_year ? `, ${row.foaling_year}` : ""}`,
+      hip: row.hip,
+      sale: row.sale_name,
+      saleDate: row.sale_date ? String(row.sale_date).slice(0, 10) : null,
+      sire: row.sire,
+      dam: row.dam,
+      matchReason: "sire_dam" as const,
+      source: "index" as const,
+    }));
+  } catch {
+    return [];
+  }
 }
 
 /** Up to five closest names when nothing matched. Horses, stallions, and catalog names. */

@@ -8,6 +8,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 
+process.env.FEATURE_CATALOG_LOOKUP = 'on';
 process.env.SUPABASE_URL = 'http://127.0.0.1:1';
 process.env.SUPABASE_SECRET_KEY = 'test-only-placeholder';
 process.env.NODE_ENV = 'test';
@@ -77,6 +78,7 @@ const PUBLIC_ROUTES = [
   'GET /api/horses/:id/catalog-pages', // rebuilt catalog pages. Off when FEATURE_AUCTION_ARCHIVE=off (404).
   'GET /api/public/racing/horses/:id/catalog-pages',
   'GET /api/search/catalog', // catalog search. Off when FEATURE_AUCTION_ARCHIVE=off (404).
+  'GET /api/catalog-hips/:id/page', // free preview or an already bought page. Off when FEATURE_CATALOG_LOOKUP=off (404).
   'GET /api/stallions/:id/sales-history', // draft stallions 404 for anyone but the owner and staff
   'POST /api/public/stallions/:id/mating',
   // Marketplace cards for the Shopify store: the horse and one photo, nothing about the seller.

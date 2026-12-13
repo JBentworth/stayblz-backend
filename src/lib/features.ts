@@ -18,11 +18,13 @@ export const FEATURE_ENV = {
   workoutVideos: "FEATURE_WORKOUT_VIDEOS",
   workoutHorseIndex: "FEATURE_WORKOUT_HORSE_INDEX",
   auctionArchive: "FEATURE_AUCTION_ARCHIVE",
+  catalogLookup: "FEATURE_CATALOG_LOOKUP",
 } as const;
 
 export type FeatureName = keyof typeof FEATURE_ENV;
 
 export function featureOn(name: FeatureName) {
+  if (name === "catalogLookup") return catalogLookupOn();
   const raw = (process.env[FEATURE_ENV[name]] ?? "").trim().toLowerCase();
   if (!raw) return true;
   return !OFF.has(raw);
@@ -41,7 +43,19 @@ export function featureFlags() {
     workoutVideos: featureOn("workoutVideos"),
     workoutHorseIndex: featureOn("workoutHorseIndex"),
     auctionArchive: featureOn("auctionArchive"),
+    catalogLookup: catalogLookupOn(),
+    catalogPaywall: catalogPaywallOn(),
   };
+}
+
+/** Off unless set to on. An unset lookup hides the hip index and the new catalog routes. */
+export function catalogLookupOn() {
+  return (process.env.FEATURE_CATALOG_LOOKUP ?? "").trim().toLowerCase() === "on";
+}
+
+/** Off unless set to on. An unset paywall leaves catalog pages free and never calls Stripe. */
+export function catalogPaywallOn() {
+  return (process.env.FEATURE_CATALOG_PAYWALL ?? "").trim().toLowerCase() === "on";
 }
 
 const hidden = (res: Response) => res.status(404).json({ error: "Route not found.", code: "route_not_found" });

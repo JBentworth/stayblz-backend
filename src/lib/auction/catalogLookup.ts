@@ -1,0 +1,331 @@
+/**
+ * Hip index, suggested matches, and a paid or free open of one catalog page.
+ * A card is captured only after the accuracy gate accepts the page.
+ */
+import { supabase } from "../supabase";
+import { auctionNameKey } from "./facts";
+import { catalogFetch } from "./http";
+import { rankHipMatches, type HipIdentity } from "./hipMatch";
+import { prepareCatalogPdf, previewOf } from "./catalogOpen";
+import { BLACK_TYPE_NOTE, type IndexFacts } from "./catalogAccuracy";
+import { catalogChargeCents, catalogPriceCents, catalogStripe, takeCatalogSlot } from "./catalogPay";
+import { CATALOG_PARSER_VERSION } from "./catalogAccuracy";
+import { catalogPaywallOn } from "../features";
+import type { CatalogSource } from "./catalogPage";
+
+export type IndexRow = {
+  id: string;
+  house: CatalogSource;
+  sale_code: string;
+  sale_name: string;
+  sale_date: string | null;
+  hip: string;
+  sire: string;
+  dam: string;
+  sire_key: string;
+  dam_key: string;
+  foaling_year: number | null;
+  sex: string;
+  color: string;
+  consignor: string;
+  catalog_url: string;
+  source_url: string;
+};
+
+const INDEX_COLS =
+  "id,house,sale_code,sale_name,sale_date,hip,sire,dam,sire_key,dam_key,foaling_year,sex,color,consignor,catalog_url,source_url";
+
+export async function suggestionsForHorse(horse: { id: string; sire: string; dam: string; year: number | null }) {
+  const sire = auctionNameKey(horse.sire);
+  const dam = auctionNameKey(horse.dam);
+  if (!sire || !dam) return [];
+  const found = await supabase.from("auction_hip_index").select(INDEX_COLS).eq("sire_key", sire).eq("dam_key", dam).limit(20);
+  if (found.error) return [];
+  const rows = (found.data ?? []) as IndexRow[];
+  const saved = await supabase.from("auction_hip_suggestions").select("hip_index_id,status").eq("horse_id", horse.id).limit(20);
+  const status = new Map((saved.data ?? []).map((row: { hip_index_id: string; status: string }) => [row.hip_index_id, row.status]));
+  return rankHipMatches(
+    horse,
+    rows.map((row) => identity(row)),
+  ).map((hip) => ({
+    hipIndexId: hip.id,
+    sale: hip.saleName,
+    saleDate: hip.saleDate,
+    hip: hip.hip,
+    sire: hip.sire,
+    dam: hip.dam,
+    foalingYear: hip.foalingYear,
+    sex: hip.sex,
+    officialUrl: hip.catalogUrl,
+    status: status.get(hip.id) === "confirmed" ? "confirmed" : "suggested",
+    yearMatch: hip.yearMatch,
+  }));
+}
+
+function identity(row: IndexRow): HipIdentity {
+  return {
+    id: row.id,
+    sire: row.sire,
+    dam: row.dam,
+    sireKey: row.sire_key,
+    damKey: row.dam_key,
+    foalingYear: row.foaling_year,
+    sex: row.sex,
+    hip: row.hip,
+    saleName: row.sale_name,
+    saleDate: row.sale_date,
+    catalogUrl: row.catalog_url,
+    house: row.house,
+  };
+}
+
+export async function searchHipIndex(q: string) {
+  const text = q.trim().slice(0, 80);
+  const tokens = text.toLowerCase().split(/\s+/).filter((token) => token.length >= 3).slice(0, 3);
+  if (!tokens.length) return [];
+  const like = `%${tokens[0]!.replace(/[%_]/g, "")}%`;
+  const [sire, dam] = await Promise.all([
+    supabase.from("auction_hip_index").select(INDEX_COLS).ilike("sire", like).limit(20),
+    supabase.from("auction_hip_index").select(INDEX_COLS).ilike("dam", like).limit(20),
+  ]);
+  const rows = [...((sire.data ?? []) as IndexRow[]), ...((dam.data ?? []) as IndexRow[])];
+  const seen = new Set<string>();
+  return rows.filter((row) => {
+    if (seen.has(row.id)) return false;
+    const hay = `${row.sire} ${row.dam} ${row.hip} ${row.sale_name}`.toLowerCase();
+    if (!tokens.every((token) => hay.includes(token))) return false;
+    seen.add(row.id);
+    return true;
+  });
+}
+
+export async function confirmHip(userId: string, hipIndexId: string, horseId: string): Promise<{ ok: true } | { ok: false; status: number; error: string }> {
+  const horse = await supabase.from("racing_horses").select("id,sire,dam").eq("id", horseId).maybeSingle();
+  if (horse.error) return { ok: false, status: 503, error: "The catalog could not be saved." };
+  if (!horse.data) return { ok: false, status: 404, error: "That horse is not on file." };
+  const owned = await supabase.from("owner_horses").select("id").eq("owner_id", userId).eq("sire", horse.data.sire).eq("dam", horse.data.dam).limit(1);
+  if (owned.error) return { ok: false, status: 503, error: "The catalog could not be saved." };
+  if (!owned.data?.length) return { ok: false, status: 403, error: "Only the horse's owner can confirm a catalog." };
+  const index = await supabase.from("auction_hip_index").select("id,sire_key,dam_key").eq("id", hipIndexId).maybeSingle();
+  if (!index.data) return { ok: false, status: 404, error: "That catalog hip is not on file." };
+  if (auctionNameKey(horse.data.sire) !== index.data.sire_key || auctionNameKey(horse.data.dam) !== index.data.dam_key)
+    return { ok: false, status: 409, error: "That hip is not a sire and dam match for this horse." };
+  const existing = await supabase.from("auction_hip_suggestions").select("id").eq("hip_index_id", hipIndexId).eq("horse_id", horseId).maybeSingle();
+  const fields = { status: "confirmed", confirmed_by: userId, confirmed_at: new Date().toISOString() };
+  const saved = existing.data
+    ? await supabase.from("auction_hip_suggestions").update(fields).eq("id", existing.data.id)
+    : await supabase.from("auction_hip_suggestions").insert({ hip_index_id: hipIndexId, horse_id: horseId, ...fields });
+  if (saved.error) return { ok: false, status: 503, error: "The catalog could not be saved." };
+  return { ok: true };
+}
+
+export type OpenResult =
+  | { state: "page"; page: Record<string, unknown>; charged: boolean; blackTypeNote?: string }
+  | { state: "preview"; preview: true; sale: string; hip: string; sire: string; dam: string; foalingYear: number | null; officialUrl: string; priceCents?: number; feeCents?: number; totalCents?: number }
+  | { state: "unavailable"; charged: false; sale: string; hip: string; sire: string; dam: string; foalingYear: number | null; officialUrl: string; warnings: string[] };
+
+export async function openIndexedHip(input: { hipIndexId: string; buyerId: string | null; idempotencyKey: string | null; unlock: boolean }): Promise<OpenResult | { error: string; status: number }> {
+  const index = await supabase.from("auction_hip_index").select(INDEX_COLS).eq("id", input.hipIndexId).maybeSingle();
+  if (index.error) return { error: "The catalog could not be opened.", status: 503 };
+  const row = index.data as IndexRow | null;
+  if (!row) return { error: "That catalog hip is not on file.", status: 404 };
+  const preview = previewOf({ saleName: row.sale_name, hip: row.hip, sire: row.sire, dam: row.dam, foalingYear: row.foaling_year, catalogUrl: row.catalog_url });
+  const paywall = catalogPaywallOn();
+  const owned = input.buyerId ? await capturedPurchase(input.buyerId, row.id) : null;
+  if (paywall && input.unlock && !input.buyerId) return { error: "Sign in to continue.", status: 401 };
+  if (paywall && input.unlock && !input.idempotencyKey) return { error: "Send an idempotency key.", status: 400 };
+  if (paywall && input.unlock && input.idempotencyKey) {
+    const prior = await supabase.from("catalog_page_purchases").select("id,status,stripe_payment_intent_id").eq("idempotency_key", input.idempotencyKey).maybeSingle();
+    if (prior.data?.status === "captured") return finishOwned(row, prior.data.stripe_payment_intent_id);
+  }
+
+  const prepared = await fetchAndGate(row);
+  if (!prepared.ok) return { state: "unavailable", charged: false, ...stripPreview(preview), warnings: prepared.warnings };
+  const stored = await storePage(row, prepared);
+  if (!stored) return { state: "unavailable", charged: false, ...stripPreview(preview), warnings: ["The catalog page could not be saved."] };
+  const note = prepared.emphasisKnown ? undefined : BLACK_TYPE_NOTE;
+  if (!prepared.emphasisKnown || !paywall || owned) return { state: "page", page: stored.page, charged: false, ...(note ? { blackTypeNote: note } : {}) };
+  if (!input.unlock) {
+    const price = catalogChargeCents();
+    return { state: "preview", ...preview, priceCents: price.amountCents, feeCents: price.feeCents, totalCents: price.totalCents };
+  }
+
+  const price = catalogChargeCents(catalogPriceCents());
+  let payment: { id: string; intent: string } | null = null;
+  try {
+    const intent = await catalogStripe().authorize({ totalCents: price.totalCents, idempotencyKey: input.idempotencyKey!, hipIndexId: row.id });
+    const inserted = await supabase.from("catalog_page_purchases").insert({
+      buyer_id: input.buyerId,
+      hip_index_id: row.id,
+      amount_cents: price.amountCents,
+      fee_cents: price.feeCents,
+      total_cents: price.totalCents,
+      status: "authorized",
+      stripe_payment_intent_id: intent.id,
+      idempotency_key: input.idempotencyKey,
+    }).select("id").single();
+    if (inserted.error || !inserted.data) {
+      await catalogStripe().cancel(intent.id).catch(() => undefined);
+      return { state: "unavailable", charged: false, ...stripPreview(preview), warnings: ["The payment could not be recorded."] };
+    }
+    payment = { id: inserted.data.id, intent: intent.id };
+  } catch {
+    return { state: "unavailable", charged: false, ...stripPreview(preview), warnings: ["The card was not authorized."] };
+  }
+  try {
+    await catalogStripe().capture(payment.intent);
+    await supabase.from("catalog_page_purchases").update({ status: "captured", captured_at: new Date().toISOString(), catalog_page_id: stored.pageId }).eq("id", payment.id);
+  } catch {
+    await catalogStripe().cancel(payment.intent).catch(() => undefined);
+    await supabase.from("catalog_page_purchases").update({ status: "cancelled" }).eq("id", payment.id);
+    return { state: "unavailable", charged: false, ...stripPreview(preview), warnings: ["The card was not captured."] };
+  }
+  return { state: "page", page: stored.page, charged: true };
+}
+
+async function finishOwned(row: IndexRow, _intent: string): Promise<OpenResult> {
+  const prepared = await fetchAndGate(row);
+  const preview = previewOf({ saleName: row.sale_name, hip: row.hip, sire: row.sire, dam: row.dam, foalingYear: row.foaling_year, catalogUrl: row.catalog_url });
+  if (!prepared.ok) return { state: "unavailable", charged: false, ...stripPreview(preview), warnings: prepared.warnings };
+  const stored = await storePage(row, prepared);
+  if (!stored) return { state: "unavailable", charged: false, ...stripPreview(preview), warnings: ["The catalog page could not be saved."] };
+  return { state: "page", page: stored.page, charged: false, ...(prepared.emphasisKnown ? {} : { blackTypeNote: BLACK_TYPE_NOTE }) };
+}
+
+async function capturedPurchase(buyerId: string, hipIndexId: string) {
+  const found = await supabase.from("catalog_page_purchases").select("id").eq("buyer_id", buyerId).eq("hip_index_id", hipIndexId).eq("status", "captured").maybeSingle();
+  return found.data ?? null;
+}
+
+async function fetchAndGate(row: IndexRow) {
+  if (!row.catalog_url.startsWith("https://")) return { ok: false as const, warnings: ["This hip has no official catalog link."] };
+  let host = "";
+  try {
+    host = new URL(row.catalog_url).hostname;
+  } catch {
+    return { ok: false as const, warnings: ["This hip has no official catalog link."] };
+  }
+  if (!takeCatalogSlot(host)) return { ok: false as const, warnings: ["That catalog house is busy. Try again in a moment."] };
+  let body: Buffer;
+  try {
+    const file = await catalogFetch(row.catalog_url);
+    if (file.status !== 200 || file.body.subarray(0, 4).toString("latin1") !== "%PDF") return { ok: false as const, warnings: ["The official catalog did not return a page."] };
+    body = file.body;
+  } catch {
+    return { ok: false as const, warnings: ["The official catalog did not respond."] };
+  }
+  const facts: IndexFacts = { hip: row.hip, sire: row.sire, dam: row.dam, sex: row.sex, foalingYear: row.foaling_year };
+  const prepared = await prepareCatalogPdf(body, facts, row.house, row.catalog_url);
+  if (!prepared.ok) return prepared;
+  const cached = await supabase.from("auction_catalog_pages").select("source_sha256,parser_version").eq("source_sha256", prepared.sha256).eq("parser_version", CATALOG_PARSER_VERSION).limit(1);
+  if (cached.error) return { ok: false as const, warnings: ["The saved catalog page could not be checked."] };
+  // A matching checksum and parser version means these bytes were already gated. A different PDF
+  // (a catalog update) falls through and is stored only after the gate above accepts it.
+  return prepared;
+}
+
+async function storePage(row: IndexRow, prepared: Extract<Awaited<ReturnType<typeof prepareCatalogPdf>>, { ok: true }>) {
+  const sale = await ensureSale(row);
+  if (!sale) return null;
+  const hip = await ensureHip(row, sale);
+  if (!hip) return null;
+  const fields = {
+    source: row.house,
+    document: prepared.page,
+    source_sha256: prepared.sha256,
+    parser_version: prepared.parserVersion,
+    updated_at: new Date().toISOString(),
+  };
+  const existing = await supabase.from("auction_catalog_pages").select("id,hip_id").eq("hip_id", hip).maybeSingle();
+  if (existing.data) {
+    const updated = await supabase.from("auction_catalog_pages").update(fields).eq("hip_id", hip).select("id").single();
+    if (updated.error || !updated.data) return null;
+    return { pageId: updated.data.id as string, page: { ...prepared.page, id: updated.data.id, officialUrl: row.catalog_url } };
+  }
+  const inserted = await supabase.from("auction_catalog_pages").insert({ hip_id: hip, ...fields }).select("id").single();
+  if (inserted.error || !inserted.data) return null;
+  return { pageId: inserted.data.id as string, page: { ...prepared.page, id: inserted.data.id, officialUrl: row.catalog_url } };
+}
+
+async function ensureSale(row: IndexRow): Promise<string | null> {
+  const house = await supabase.from("auction_houses").select("id").eq("slug", slugFor(row.house)).maybeSingle();
+  let houseId = house.data?.id as string | undefined;
+  if (!houseId) {
+    const inserted = await supabase.from("auction_houses").insert({
+      name: houseName(row.house),
+      slug: slugFor(row.house),
+      breed: "TB",
+      website: websiteFor(row.house),
+    }).select("id").single();
+    if (inserted.error || !inserted.data) return null;
+    houseId = inserted.data.id;
+  }
+  const year = row.sale_date ? Number(row.sale_date.slice(0, 4)) : new Date().getUTCFullYear();
+  const code = row.sale_code.slice(0, 32);
+  const existing = await supabase.from("auction_sales").select("id").eq("house_id", houseId).eq("year", year).eq("sale_code", code).maybeSingle();
+  if (existing.data) return existing.data.id as string;
+  const inserted = await supabase.from("auction_sales").insert({
+    house_id: houseId,
+    breed: "TB",
+    sale_code: code,
+    name: row.sale_name,
+    year,
+    start_date: row.sale_date,
+    catalog_url: row.source_url || row.catalog_url,
+    source: row.house,
+  }).select("id").single();
+  return (inserted.data?.id as string) ?? null;
+}
+
+async function ensureHip(row: IndexRow, saleId: string): Promise<string | null> {
+  const existing = await supabase.from("auction_hips").select("id").eq("sale_id", saleId).eq("hip", row.hip).maybeSingle();
+  if (existing.data) return existing.data.id as string;
+  const inserted = await supabase.from("auction_hips").insert({
+    sale_id: saleId,
+    breed: "TB",
+    hip: row.hip,
+    hip_num: Number(row.hip.replace(/\D/g, "")) || null,
+    sex: row.sex,
+    color: row.color,
+    foaling_year: row.foaling_year,
+    sire: row.sire,
+    dam: row.dam,
+    sire_key: row.sire_key,
+    dam_key: row.dam_key,
+    consignor: row.consignor,
+    source_pdf_url: row.catalog_url,
+  }).select("id").single();
+  return (inserted.data?.id as string) ?? null;
+}
+
+function slugFor(house: string): string {
+  if (house === "fasig") return "fasig-tipton";
+  if (house === "keeneland") return "keeneland";
+  return "obs";
+}
+
+function houseName(house: string): string {
+  if (house === "fasig") return "Fasig-Tipton";
+  if (house === "keeneland") return "Keeneland";
+  return "Ocala Breeders' Sales";
+}
+
+function websiteFor(house: string): string {
+  if (house === "fasig") return "https://www.fasigtipton.com";
+  if (house === "keeneland") return "https://www.keeneland.com";
+  return "https://obssales.com";
+}
+
+function stripPreview(preview: ReturnType<typeof previewOf>) {
+  return { sale: preview.sale, hip: preview.hip, sire: preview.sire, dam: preview.dam, foalingYear: preview.foalingYear, officialUrl: preview.officialUrl };
+}
+
+export async function refundPurchase(purchaseId: string): Promise<{ ok: true } | { ok: false; error: string }> {
+  const row = await supabase.from("catalog_page_purchases").select("id,status,stripe_payment_intent_id").eq("id", purchaseId).maybeSingle();
+  if (!row.data) return { ok: false, error: "That purchase is not on file." };
+  if (row.data.status !== "captured") return { ok: false, error: "Only a captured purchase can be refunded." };
+  await catalogStripe().refund(row.data.stripe_payment_intent_id);
+  const updated = await supabase.from("catalog_page_purchases").update({ status: "refunded", refunded_at: new Date().toISOString() }).eq("id", purchaseId);
+  if (updated.error) return { ok: false, error: "The refund could not be recorded." };
+  return { ok: true };
+}

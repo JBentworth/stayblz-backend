@@ -6,9 +6,11 @@ import { isUuid } from "../middleware/stable";
 import { roleRank } from "../lib/accounts";
 import { supabase } from "../lib/supabase";
 import { loadCommunityHorse } from "../lib/communityHorses";
-import { featureGate } from "../lib/features";
+import { featureGate, featureOn } from "../lib/features";
 import { ingestJob, parseIngestRequest, startIngestJob } from "../lib/auction/ingest";
+import { samplePublicIndexes } from "../lib/auction/hipCrawl";
 import { catalogSheet, type CatalogParagraph } from "../lib/auction/pdfEmphasis";
+import { suggestionsForHorse } from "../lib/auction/catalogLookup";
 import { auctionStore, PHOTO_BUCKET, SIGNED_URL_SECONDS } from "../lib/auction/storage";
 
 const readLimit = authLimit("auction-read", 120, 60_000);
@@ -132,7 +134,7 @@ export const horseCatalogPages = [
   readLimit,
   asyncRoute(async (req: Request, res: Response) => {
     if (!isUuid(req.params.id)) return res.status(404).json({ error: "Horse not found." });
-    const horse = await supabase.from("racing_horses").select("id").eq("id", req.params.id).maybeSingle();
+    const horse = await supabase.from("racing_horses").select("id,sire,dam,foaled_year").eq("id", req.params.id).maybeSingle();
     if (horse.error) return down(res, horse.error);
     if (!horse.data) return res.status(404).json({ error: "Horse not found." });
     const record = await stayblzRaceRecord(req.params.id);
@@ -141,8 +143,11 @@ export const horseCatalogPages = [
     if (history.error) return down(res, history.error);
     const matches = await supabase.from("hip_matches").select("hip_id").eq("horse_id", req.params.id).eq("confirmed", true).eq("rejected", false).limit(50);
     if (matches.error) return down(res, matches.error);
+    const suggestions = featureOn("catalogLookup")
+      ? await suggestionsForHorse({ id: req.params.id, sire: horse.data.sire ?? "", dam: horse.data.dam ?? "", year: horse.data.foaled_year ?? null })
+      : [];
     const hipIds = [...new Set([...(history.data ?? []).map((row: { hip_id: string }) => row.hip_id), ...(matches.data ?? []).map((row: { hip_id: string }) => row.hip_id)])];
-    if (!hipIds.length) return res.json({ horseId: req.params.id, raceRecord: record.record, pages: [] });
+    if (!hipIds.length) return res.json({ horseId: req.params.id, raceRecord: record.record, pages: [], suggestions });
     const pages = await supabase.from("auction_catalog_pages").select("id,hip_id,source,document").in("hip_id", hipIds).limit(50);
     if (pages.error) return down(res, pages.error);
     const hips = await supabase.from("auction_hips").select("id,sale_id,hip,source_pdf_url").in("id", hipIds).limit(50);
@@ -195,7 +200,7 @@ export const horseCatalogPages = [
         };
       })
       .sort((a, b) => ((b.sale?.year ?? 0) - (a.sale?.year ?? 0)) || String(a.hipId).localeCompare(String(b.hipId)));
-    res.json({ horseId: req.params.id, raceRecord: record.record, pages: pagesOut });
+    res.json({ horseId: req.params.id, raceRecord: record.record, pages: pagesOut, suggestions });
   }),
 ];
 
@@ -494,6 +499,16 @@ adminRouter.post(
         reviewedAt: row.reviewed_at,
       },
     });
+  }),
+);
+
+adminRouter.post(
+  "/hip-index",
+  ingestLimit,
+  asyncRoute(async (_req, res) => {
+    if (!featureOn("catalogLookup")) return res.status(404).json({ error: "Route not found.", code: "route_not_found" });
+    const counts = await samplePublicIndexes();
+    res.json({ counts });
   }),
 );
 

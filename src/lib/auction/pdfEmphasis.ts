@@ -34,8 +34,8 @@ export function catalogParagraphsFromPdf(body: Buffer): { known: boolean; paragr
   const fonts = fontMap(decoded);
   const known = Object.keys(fonts).length > 0;
   const content = decoded
-    .filter((text) => text.includes("BT\n") && text.includes("Tj") && text.includes(" Tm\n"))
-    .sort((a, b) => b.split("Tj").length - a.split("Tj").length)[0];
+    .filter((text) => text.includes("BT") && (text.includes("Tj") || text.includes("TJ")))
+    .sort((a, b) => contentRank(b) - contentRank(a))[0];
   if (!content) return { known: false, paragraphs: [] };
   const raw = readRuns(content);
   if (raw.runs.length === 0) return { known: false, paragraphs: [] };
@@ -46,8 +46,13 @@ export function catalogParagraphsFromPdf(body: Buffer): { known: boolean; paragr
   return { known, paragraphs };
 }
 
-function toRun(run: RawRun, fonts: Record<string, string>, known: boolean): CatalogRun {
-  const face = run.font ? fonts[run.font] ?? "" : "";
+function contentRank(text: string): number {
+  const ops = text.match(/\b(?:Tj|TJ)\b/g)?.length ?? 0;
+  return (/\bBy [A-Z]/.test(text) ? 1_000_000 : 0) + ops;
+}
+
+function toRun(run: RawRun, fonts: Record<string, Face>, known: boolean): CatalogRun {
+  const face = run.font ? fonts[run.font] : undefined;
   const bold = face ? fontBold(face) : null;
   const grade = gradeOf(run.text);
   const caps = isCaps(run.text);
@@ -63,10 +68,15 @@ function toRun(run: RawRun, fonts: Record<string, string>, known: boolean): Cata
   };
 }
 
-function fontBold(face: string): boolean | null {
-  const name = face.toLowerCase();
-  if (/bold|black|heavy|demi/.test(name)) return true;
-  if (/helvetica|times|roman|light|narrow|regular|arial|courier/.test(name)) return false;
+type Face = { name: string; forceBold: boolean; stemV: number };
+
+function fontBold(face: Face): boolean | null {
+  const name = face.name.toLowerCase();
+  if (/bold|black|heavy|demi/.test(name) || face.forceBold) return true;
+  if (/light/.test(name)) return false;
+  if (face.stemV >= 130) return true;
+  if (face.stemV > 0 && face.stemV < 90) return false;
+  if (/helvetica|times|roman|narrow|regular|arial|courier/.test(name)) return false;
   return null;
 }
 
@@ -128,7 +138,7 @@ function groupParagraphs(runs: CatalogRun[], raw: RawRun[]): CatalogParagraph[] 
       let kept = line.runs.filter((run) => run.text !== "" && !/^\d{1,2}-\d{2}$/.test(run.text.trim()));
       const lastRun = previous.runs[previous.runs.length - 1];
       const next = kept[0]?.text ?? "";
-      if (lastRun && next && lastRun.text.endsWith("-") && /^[A-Za-z]/.test(next)) {
+      if (lastRun && next && /[A-Za-z]-$/.test(lastRun.text) && /^[A-Za-z]/.test(next)) {
         lastRun.text = lastRun.text.slice(0, -1) + next;
         lastRun.caps = isCaps(lastRun.text);
         lastRun.emphasis = emphasisOf(lastRun.bold, lastRun.caps, lastRun.grade);
@@ -394,34 +404,51 @@ function decompressStreams(body: Buffer): string[] {
   return out;
 }
 
-function fontMap(streams: string[]): Record<string, string> {
-  const objectBases: Record<string, string> = {};
+function fontMap(streams: string[]): Record<string, Face> {
+  const objects: Record<string, string> = {};
   for (const text of streams) {
-    if (/^\d+(?:\s+\d+)+\s*</.test(text)) readObjectStream(text, objectBases);
-    for (const match of text.matchAll(/(\d+)\s+0\s+obj[\s\S]{0,400}?\/BaseFont\s*\/([^\s/>]+)/g)) objectBases[match[1]!] = cleanFont(match[2]!);
+    readObjectStream(text, objects);
+    if (!text.includes("/BaseFont") && !text.includes("/FontDescriptor") && !text.includes("/Font")) continue;
+    for (const match of text.matchAll(/(\d+)\s+0\s+obj\b([\s\S]*?)\bendobj\b/g)) objects[match[1]!] = match[2] ?? "";
   }
-  const map: Record<string, string> = {};
+  const faces: Record<string, Face> = {};
+  for (const [id, body] of Object.entries(objects)) {
+    const base = body.match(/\/BaseFont\s*\/([^\s/>]+)/);
+    if (!base) continue;
+    const descId = body.match(/\/FontDescriptor\s+(\d+)\s+0\s+R/)?.[1];
+    const desc = descId ? (objects[descId] ?? body) : body;
+    const flags = Number(desc.match(/\/Flags\s+(\d+)/)?.[1] ?? 0);
+    const stemV = Number(desc.match(/\/StemV\s+(\d+)/)?.[1] ?? 0);
+    faces[id] = { name: cleanFont(base[1]!), forceBold: (flags & 262144) !== 0, stemV };
+  }
+  const map: Record<string, Face> = {};
   for (const text of streams) {
-    for (const match of text.matchAll(/\/(F\d+)\s+(\d+)\s+0\s+R/g)) {
-      const base = objectBases[match[2]!];
-      if (base) map[match[1]!] = base;
+    for (const block of text.matchAll(/\/Font\s*<<([\s\S]*?)>>/g)) {
+      for (const ref of block[1]!.matchAll(/\/([A-Za-z][A-Za-z0-9_]*)\s+(\d+)\s+0\s+R/g)) {
+        const direct = faces[ref[2]!];
+        if (direct) {
+          map[ref[1]!] = direct;
+          continue;
+        }
+        const child = objects[ref[2]!]?.match(/\/DescendantFonts\s*\[\s*(\d+)\s+0\s+R/)?.[1];
+        if (child && faces[child]) map[ref[1]!] = faces[child]!;
+      }
     }
   }
   return map;
 }
 
-function readObjectStream(text: string, into: Record<string, string>) {
+function readObjectStream(text: string, objects: Record<string, string>) {
   const header = text.split("<<", 1)[0] ?? "";
-  const nums = header.trim().split(/\s+/);
-  if (nums.length < 4 || nums.length % 2) return;
-  const body = text.slice(header.length);
+  const nums = header.trim().split(/\s+/).filter(Boolean);
+  if (nums.length < 4 || nums.length % 2 || nums.some((part) => !/^\d+$/.test(part))) return;
+  const data = text.slice(header.length);
   for (let i = 0; i < nums.length; i += 2) {
-    const obj = nums[i]!;
+    const id = nums[i]!;
     const offset = Number(nums[i + 1]);
-    if (!/^\d+$/.test(obj) || !Number.isFinite(offset)) return;
-    const slice = body.slice(offset, offset + 240);
-    const base = slice.match(/\/BaseFont\s*\/([^\s/>]+)/);
-    if (base) into[obj] = cleanFont(base[1]!);
+    if (!Number.isFinite(offset) || offset < 0 || offset >= data.length) continue;
+    const slice = data.slice(offset, offset + 1800);
+    if (slice.includes("/BaseFont") || slice.includes("/FontDescriptor") || slice.includes("/Flags")) objects[id] = slice;
   }
 }
 

@@ -186,11 +186,13 @@ function pedigreeFrom(beforeBy: string, whole: string): CatalogPage["pedigree"] 
   const sire = named(chart[4] ?? "");
   const dam = named(chart[5] ?? "");
   if (yearOnDam) dam.year = yearOnDam;
-  const by = whole.match(/\nBy\s+([A-Z0-9'’ .-]{2,60}?)\s*\((\d{4})\)/);
+  const by = whole.match(/\n\s*By\s+([A-Z0-9'’ .-]{2,80}?)\s*\((\d{4})\)/);
   if (by) {
-    if (!sire.name) sire.name = titleCase(by[1]!);
+    sire.name = titleCase(by[1]!.replace(/\s+/g, " "));
     sire.year = Number(by[2]);
   }
+  const firstDam = whole.match(/\n\s*1st dam\s*\n\s*([A-Z0-9'’ .()-]{2,80}?)\s*,\s*by\s+/i);
+  if (firstDam) dam.name = titleCase(firstDam[1]!.replace(/\s+/g, " "));
   const great = plain.slice(-8).map((name) => named(name));
   return { sire, dam, grandparents, greatGrandparents: great };
 }
@@ -205,7 +207,7 @@ function damSections(text: string): DamSection[] {
     const after = start + marker[0].length;
     const stop = text.slice(after).search(/\n(?:1st|2nd|3rd) dam\b|\nBreeders' Cup nominated|\nEngagements:|\nAccredited |\nFoaled in |\nRegistered |\nBarn\s*\n/i);
     const chunk = text.slice(start, stop < 0 ? text.length : after + stop);
-    const head = chunk.match(new RegExp(`${label} dam\\s+([A-Z0-9'’ .-]{2,60}?),\\s+by\\s+([^.\\n]+)\\.`, "i"));
+    const head = chunk.match(new RegExp(`${label} dam\\s+([A-Z0-9'’ .()-]{2,80}?),\\s+by\\s+([^\\n.]{2,80})\\.?`, "i"));
     const introEnd = head ? (head.index ?? 0) + head[0].length : chunk.indexOf("\n");
     const intro = clip(chunk.slice(introEnd).split(/\n(?=[A-Z])/)[0] ?? "", 500);
     out.push({
@@ -289,7 +291,10 @@ function named(value: string): PedigreeHorse {
 
 function firstDate(text: string): string | null {
   const match = text.match(new RegExp(`(?:Foaled\\s+)?(${MONTHS.join("|")})\\s+(\\d{1,2}),\\s+(\\d{4})`, "i"));
-  if (!match) return null;
+  if (!match) {
+    const yearOnly = text.match(/\bfoaled\s+(\d{4})\b/i);
+    return yearOnly ? yearOnly[1]! : null;
+  }
   const month = MONTHS.indexOf(match[1]!.toLowerCase()) + 1;
   const day = Number(match[2]);
   if (month < 1 || day < 1 || day > 31) return null;
