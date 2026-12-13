@@ -183,10 +183,17 @@ test("a workout stub is included when that table exists, and an auction sale whe
   const before = await call("/api/tv/search?q=" + encodeURIComponent("cheap lil"));
   assert.equal(before.status, 200, JSON.stringify(before.data));
   assert.equal(Object.hasOwn(before.data, "horses"), false);
-  await database.db.query(
-    "create table workout_index_horses (id uuid primary key default gen_random_uuid(), name text not null, breed text not null, status text not null)",
-  );
-  await database.db.query("insert into workout_index_horses (name, breed, status) values ('Cheap Lil PYC', 'paint', 'unclaimed')");
+  const present = await database.db.query("select to_regclass('public.workout_index_horses') as name");
+  if (!present.rows[0].name) {
+    await database.db.query(
+      "create table workout_index_horses (id uuid primary key default gen_random_uuid(), name text not null, breed text not null, status text not null)",
+    );
+    await database.db.query("insert into workout_index_horses (name, breed, status) values ('Cheap Lil PYC', 'paint', 'unclaimed')");
+  } else {
+    await database.db.query(
+      "insert into workout_index_horses (name, name_key, breed, status) values ('Cheap Lil PYC', 'cheaplilpyc', 'paint', 'unclaimed')",
+    );
+  }
   await database.db.query(
     "insert into workout_clips (id, source, external_id, title, horse_name, track, breed, category, work_date, credit, source_url) values ($1, 'losalamitos', '20261202-1', 'Cheap Lil PYC', 'Cheap Lil PYC', 'Los Alamitos', 'Quarter Horse', 'workouts', '2026-12-02', 'Video: Los Alamitos Race Course', 'https://larc.biz/workouts/20261202-1.mov')",
     ["c3333333-3333-4333-8333-333333333333"],
