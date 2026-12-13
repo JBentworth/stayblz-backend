@@ -3,11 +3,10 @@ const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
-const { PGlite } = require("@electric-sql/pglite");
-const { MIGRATIONS } = require("./support/pgrest.cjs");
+const { MIGRATIONS, openDatabase } = require("./support/pgrest.cjs");
 
 test("the registry document migration applies and reverses without touching earlier tables", async () => {
-  const db = new PGlite();
+  const db = openDatabase();
   await db.exec(
     "create schema auth; create table auth.users(id uuid primary key, email text, raw_user_meta_data jsonb not null default '{}', raw_app_meta_data jsonb not null default '{}');" +
       "create role anon; create role authenticated; create role service_role bypassrls;" +

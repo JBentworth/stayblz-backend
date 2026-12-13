@@ -195,8 +195,8 @@ test('every migration file is loaded by the test database (so the checks below c
 });
 
 test('the browser can reach no table, view, function or sequence, even with Supabase default grants', async () => {
-  const { PGlite } = require('@electric-sql/pglite');
-  const db = new PGlite();
+  const { openDatabase } = require('./support/pgrest.cjs');
+  const db = openDatabase();
   try {
     // Same starting point as a Supabase project: new objects in public are granted to anon/authenticated
     // unless the migration takes that back. Every migration must leave them with nothing.
