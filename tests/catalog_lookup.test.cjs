@@ -14,6 +14,7 @@ const { app } = require("../dist/app");
 const auth = require("../dist/middleware/auth");
 const { supabase } = require("../dist/lib/supabase");
 const { rankHipMatches } = require("../dist/lib/auction/hipMatch");
+const { catalogParentScore } = require("../dist/lib/auction/catalogLookup");
 const { cardFeeCents, catalogChargeCents, useCatalogStripe, resetCatalogSlots, takeCatalogSlot } = require("../dist/lib/auction/catalogPay");
 const { accuracyGate, headerFromPdfText, foalingYearOf } = require("../dist/lib/auction/catalogAccuracy");
 const { parseCatalogPage } = require("../dist/lib/auction/catalogPage");
@@ -170,6 +171,76 @@ test("a public hip table becomes index rows", () => {
   assert.equal(rows[0].sex, "filly");
   const meta = fasigSaleMeta('{"sale_identifier":"K24C","sale_name":"Kentucky October Yearlings","sale_start_date":"10-21-2024"}');
   assert.equal(meta.saleDate, "2024-10-21");
+});
+
+test("a parent name ignores case, punctuation, spacing, and a short partial", () => {
+  assert.ok(catalogParentScore("AP Indy", "A.P. Indy") >= 0.98);
+  assert.ok(catalogParentScore("gunrunner", "Gun Runner") >= 0.98);
+  assert.ok(catalogParentScore("I'm A Dixie Girl", "Im A Dixie Girl") >= 0.98);
+  assert.ok(catalogParentScore("Dixie Girl", "Im A Dixie Girl") >= 0.85);
+  assert.ok(catalogParentScore("misch", "Into Mischief") >= 0.62);
+  assert.ok(catalogParentScore("Tapit", "Tapiture") < 0.85);
+  assert.ok(catalogParentScore("Perfect Practice", "Perfect Timber") < 0.62);
+});
+
+describe("catalog search over the hip index", { concurrency: false }, () => {
+  test("sire and dam find the hip, and a mashed name does not hide it", async () => {
+    await database.db.query(
+      `insert into auction_hip_index (house, sale_code, sale_name, hip, sire, dam, sire_key, dam_key, foaling_year, catalog_url, source_url) values
+       ('keeneland', 'k-gun', 'September Yearling', '12', 'Gun Runner', 'Design Mine', 'gun runner', 'design mine', 2020, 'https://secure.keeneland.com/sales/k225/pdfs/12.pdf', 'https://www.keeneland.com/sales'),
+       ('fasig', 'nov', 'The November Sale', '205', 'A.P. Indy', 'Lacadena', 'ap indy', 'lacadena', 2006, 'https://www.fasigtipton.com/catalogs/2024/1103/205.pdf', 'https://www.fasigtipton.com/catalogs'),
+       ('keeneland', 'k-tap', 'September Yearling', '40', 'Tapit', 'Take Charge Brandi', 'tapit', 'take charge brandi', 2018, 'https://secure.keeneland.com/sales/k225/pdfs/40.pdf', 'https://www.keeneland.com/sales'),
+       ('keeneland', 'k-ture', 'September Yearling', '41', 'Tapiture', 'Hello Gypsy', 'tapiture', 'hello gypsy', 2019, 'https://secure.keeneland.com/sales/k225/pdfs/41.pdf', 'https://www.keeneland.com/sales'),
+       ('obs', 'dixie', 'March', '77', 'Perfect Timber', 'Im A Dixie Girl', 'perfect timber', 'im a dixie girl', 2021, 'https://obscatalog.com/2021/77.pdf', 'https://obssales.com/catalogs'),
+       ('obs', 'misch', 'March', '10', 'Into Mischief', 'Island Escape', 'into mischief', 'island escape', 2019, 'https://obscatalog.com/2021/10.pdf', 'https://obssales.com/catalogs'),
+       ('keeneland', 'k223', 'September Yearling', '802', 'Omaha Beach', 'Blenheim Palace', 'omaha beach', 'blenheim palace', 2021, 'https://secure.keeneland.com/sales/k223/pdfs/802.pdf', 'https://www.keeneland.com/sales'),
+       ('obs', 'charge', 'October', '15', 'Take Charge Indy', 'Ribbing', 'take charge indy', 'ribbing', 2020, 'https://obscatalog.com/2022/15.pdf', 'https://obssales.com/catalogs')`,
+    );
+
+    async function search(query) {
+      const response = await fetch(origin + "/api/search/catalog?" + query);
+      assert.equal(response.status, 200);
+      return response.json();
+    }
+
+    const parents = await search("sire=" + encodeURIComponent("Omaha Beach") + "&dam=" + encodeURIComponent("Blenheim Palace") + "&name=" + encodeURIComponent("Sota Summers") + "&year=2022");
+    assert.equal(parents.results[0].hip, "155");
+    assert.equal(parents.results[0].sire, "Omaha Beach");
+    assert.equal(parents.results[0].dam, "Blenheim Palace");
+    assert.equal(parents.results[0].source, "index");
+    assert.equal(parents.results[0].matchReason, "sire_dam");
+    assert.equal(parents.results[0].foalingYear, 2022);
+    assert.ok(parents.results.every((row) => row.sire === "Omaha Beach" && row.dam === "Blenheim Palace"));
+
+    const mashed = await search("q=" + encodeURIComponent("Sota Summers Omaha Beach Blenheim Palace"));
+    assert.ok(mashed.results.some((row) => row.hip === "155" && row.sire === "Omaha Beach"));
+
+    const cross = await search("q=" + encodeURIComponent("Omaha Beach x Blenheim Palace"));
+    assert.ok(cross.results.some((row) => row.hip === "155"));
+
+    const spaced = await search("q=" + encodeURIComponent("gunrunner"));
+    assert.equal(spaced.results[0].sire, "Gun Runner");
+
+    const periods = await search("q=" + encodeURIComponent("AP Indy"));
+    assert.equal(periods.results[0].sire, "A.P. Indy");
+    assert.equal(periods.results.some((row) => row.sire === "Take Charge Indy"), false);
+
+    const apostrophe = await search("q=" + encodeURIComponent("I'm A Dixie Girl"));
+    assert.equal(apostrophe.results[0].dam, "Im A Dixie Girl");
+
+    const partial = await search("q=" + encodeURIComponent("Dixie Girl"));
+    assert.ok(partial.results.some((row) => row.dam === "Im A Dixie Girl"));
+
+    const tapit = await search("q=" + encodeURIComponent("Tapit"));
+    assert.equal(tapit.results[0].sire, "Tapit");
+    assert.equal(tapit.results.some((row) => row.sire === "Tapiture"), false);
+
+    const stem = await search("q=" + encodeURIComponent("misch"));
+    assert.ok(stem.results.some((row) => row.sire === "Into Mischief"));
+
+    const missing = await search("q=" + encodeURIComponent("Perfect Practice Golden Boi Jess Mas"));
+    assert.deepEqual(missing.results, []);
+  });
 });
 
 describe("catalog paywall", { concurrency: false }, () => {
