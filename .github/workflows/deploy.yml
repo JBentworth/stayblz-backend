@@ -81,11 +81,13 @@ jobs:
             # Uncomment if you installed Node with nvm:
             # source ~/.nvm/nvm.sh
             cd ~/stayblz-backend
-            if command -v ffmpeg >/dev/null 2>&1; then echo "ffmpeg: $(command -v ffmpeg)"; else echo "WARNING: ffmpeg is not on PATH. Los Alamitos workout clips cannot be stored until ffmpeg is installed."; fi
             run git fetch origin main
             # The commit that was tested and built, even if main moved on meanwhile (that push deploys next).
             run git reset --hard ${{ github.sha }}
             run npm ci
+            # ffmpeg-static is a production dependency. Its install script downloads the linux binary;
+            # chmod again so a dropped execute bit cannot leave Los Alamitos unable to encode.
+            run node -e 'const fs=require("fs"); const path=require("path"); const root=path.dirname(require.resolve("ffmpeg-static/package.json")); const bin=path.join(root, process.platform==="win32"?"ffmpeg.exe":"ffmpeg"); if(!fs.existsSync(bin)){console.error("ffmpeg-static binary missing after npm ci"); process.exit(1);} fs.chmodSync(bin, 0o755); fs.accessSync(bin, fs.constants.X_OK); console.log("ffmpeg-static: "+bin);'
             # Unpack the build (made by the step before) beside the running code and swap it in only when it's whole,
             # so a failed deploy never leaves half-new files under the live API (pm2 would start them on its next restart).
             rm -rf dist-next

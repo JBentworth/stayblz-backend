@@ -7,6 +7,7 @@ import { featureGate } from "../lib/features";
 import { supabase } from "../lib/supabase";
 import { startIngestJob, workoutStorage } from "../lib/workoutIngest";
 import { sourceLive } from "../lib/workoutSources";
+import { SUGGESTED_LABEL, horseSlug, normalizeHorseName } from "../lib/workoutMatch";
 import { youtubeEmbedUrl, YOUTUBE_CATEGORIES } from "../lib/youtubeWorkouts";
 import { uploadsPlaylistId } from "../lib/youtubeWorkouts";
 
@@ -30,6 +31,7 @@ type ClipRow = {
   time_text: string;
   trainer: string;
   credit: string;
+  horse_name?: string;
   source_url: string;
   page_url: string;
   youtube_id: string | null;
@@ -119,11 +121,12 @@ function view(clip: ClipRow, links: HorseLink[], viewer: string | null, ownerId:
   const horse = pickHorse(links, viewer);
   const horseId = horse?.owner_horse_id ?? horse?.racing_horse_id ?? null;
   const suggested = !!horse && horse.match_status === "suggested" && !!horse.owner_horse_id && ownerId === viewer;
+  const horseName = clip.horse_name || horse?.horse_name || "";
   return {
     id: clip.id,
     title: clip.title,
     description: describe(clip, horse),
-    posterUrl: clip.youtube_id ? `https://i.ytimg.com/vi/${clip.youtube_id}/hqdefault.jpg` : "",
+    posterUrl: clip.youtube_id ? `https://i.ytimg.com/vi/${clip.youtube_id}/hqdefault.jpg` : clip.poster_path ? `/api/tv/workouts/${clip.id}/poster` : "",
     youtubeId: clip.youtube_id ?? "",
     sourceName: sourceName(clip.credit),
     sourceUrl: clip.page_url || clip.source_url,
@@ -135,8 +138,11 @@ function view(clip: ClipRow, links: HorseLink[], viewer: string | null, ownerId:
     trainer: clip.trainer || null,
     sire: horse?.sire || null,
     dam: horse?.dam || null,
+    horse_name: horseName,
     horseId,
-    horseName: horse?.horse_name ?? "",
+    horseSlug: horseId && horse?.horse_name ? horseSlug(horse.horse_name) : null,
+    horseName,
+    matchLabel: horse?.match_status === "suggested" ? SUGGESTED_LABEL : null,
     ownerId,
     following,
     suggested,
@@ -152,20 +158,23 @@ function view(clip: ClipRow, links: HorseLink[], viewer: string | null, ownerId:
         confidence: Number(link.confidence),
         secondKey: link.second_key,
         horseId: link.owner_horse_id ?? link.racing_horse_id ?? null,
+        horseSlug: link.owner_horse_id || link.racing_horse_id ? horseSlug(link.horse_name) : null,
+        label: link.match_status === "suggested" ? SUGGESTED_LABEL : null,
         verified: false,
       },
     })),
   };
 }
 
-async function listClips(query: { track?: string; date?: string; breed?: string; category?: string; followed?: boolean; viewer?: string; limit?: number }) {
+async function listClips(query: { track?: string; date?: string; since?: string; breed?: string; category?: string; followed?: boolean; viewer?: string; limit?: number }) {
   const live = await liveSources();
-  let request = supabase.from("workout_clips").select("*").eq("hidden", false).order("created_at", { ascending: false }).limit(query.limit ?? 20);
+  let request = supabase.from("workout_clips").select("*").eq("hidden", false);
   if (query.track) request = request.ilike("track", `%${query.track}%`);
   if (query.date) request = request.eq("work_date", query.date);
+  if (query.since) request = request.gte("work_date", query.since);
   if (query.breed) request = request.ilike("breed", `%${query.breed}%`);
   if (query.category) request = request.eq("category", query.category);
-  const { data } = await request;
+  const { data } = await request.order("work_date", { ascending: false }).order("created_at", { ascending: false }).limit(query.limit ?? 20);
   let clips = ((data ?? []) as ClipRow[]).filter((clip) => live.has(clip.source));
   if (query.followed && query.viewer) {
     const links = await horsesFor(clips.map((clip) => clip.id));
@@ -223,15 +232,30 @@ workoutVideos.get(
   }),
 );
 
+const SHELF = 20;
+
+function daysAgo(days: number) {
+  const date = new Date();
+  date.setUTCDate(date.getUTCDate() - days);
+  return date.toISOString().slice(0, 10);
+}
+
+/** Newest workout clips from the last 14 days. If that window is empty, the newest 20 of any date. */
+async function recentWorkouts(viewer: string) {
+  const recent = await listClips({ category: "workouts", since: daysAgo(14), viewer, limit: SHELF });
+  if (recent.length) return recent;
+  return listClips({ category: "workouts", viewer, limit: SHELF });
+}
+
 workoutVideos.get(
   "/rows",
   asyncRoute(async (req, res) => {
     const viewer = me(req).id;
-    const today = new Date().toISOString().slice(0, 10);
-    const [yours, los, day, sales, shows] = await Promise.all([
+    const [yours, los, recent, races, sales, shows] = await Promise.all([
       listClips({ followed: true, viewer, limit: 8 }),
       listClips({ track: "Los Alamitos", category: "workouts", limit: 8 }),
-      listClips({ category: "workouts", date: today, limit: 8 }),
+      recentWorkouts(viewer),
+      listClips({ category: "races", viewer, limit: SHELF }),
       listClips({ category: "sales", limit: 8 }),
       listClips({ category: "shows", limit: 8 }),
     ]);
@@ -239,11 +263,72 @@ workoutVideos.get(
       rows: [
         { id: "your-horses", key: "your-horses", title: "Your horses", workouts: yours },
         { id: "los-alamitos", key: "los-alamitos", title: "Los Alamitos morning works", workouts: los },
-        { id: "workouts-of-the-day", key: "workouts-of-the-day", title: "Workouts of the day", workouts: day },
+        { id: "recent-workouts", key: "recent-workouts", title: "Recent workouts", workouts: recent },
+        { id: "races", key: "races", title: "Races", workouts: races },
         { id: "sales", key: "sales", title: "Sales under tack", workouts: sales },
         { id: "shows", key: "shows", title: "Shows", workouts: shows },
       ],
     });
+  }),
+);
+
+function posterOf(clip: ClipRow) {
+  if (clip.youtube_id) return `https://i.ytimg.com/vi/${clip.youtube_id}/hqdefault.jpg`;
+  if (clip.poster_path) return `/api/tv/workouts/${clip.id}/poster`;
+  return "";
+}
+
+workoutVideos.get(
+  "/horses",
+  asyncRoute(async (req, res) => {
+    const q = typeof req.query.q === "string" ? normalizeHorseName(req.query.q).slice(0, 80) : "";
+    const live = await liveSources();
+    const [{ data: clips }, { data: links }] = await Promise.all([
+      supabase.from("workout_clips").select("id,source,work_date,created_at,youtube_id,poster_path,hidden").eq("hidden", false).limit(2000),
+      supabase.from("workout_clip_horses").select("clip_id,horse_name,owner_horse_id,racing_horse_id,match_status").limit(5000),
+    ]);
+    const byId = new Map<string, ClipRow>();
+    for (const clip of (clips ?? []) as ClipRow[]) {
+      if (live.has(clip.source)) byId.set(clip.id, clip);
+    }
+    type Group = { name: string; horseId: string | null; confirmed: boolean; clipIds: Set<string>; latest: string; latestId: string };
+    const groups = new Map<string, Group>();
+    for (const link of links ?? []) {
+      const clip = byId.get(link.clip_id as string);
+      const name = String(link.horse_name ?? "").trim();
+      if (!clip || !name) continue;
+      const key = normalizeHorseName(name);
+      if (!key || (q && !key.includes(q))) continue;
+      const when = clip.work_date || clip.created_at || "";
+      const horseId = (link.owner_horse_id as string | null) ?? (link.racing_horse_id as string | null);
+      const group = groups.get(key) ?? { name, horseId: null, confirmed: false, clipIds: new Set<string>(), latest: "", latestId: clip.id };
+      group.clipIds.add(clip.id);
+      if (horseId && link.match_status === "confirmed") {
+        group.horseId = horseId;
+        group.confirmed = true;
+      } else if (horseId && link.match_status === "suggested" && !group.confirmed) group.horseId = horseId;
+      if (when >= group.latest) {
+        group.latest = when;
+        group.latestId = clip.id;
+        group.name = name;
+      }
+      groups.set(key, group);
+    }
+    const horses = [...groups.values()]
+      .map((group) => {
+        const clip = byId.get(group.latestId);
+        return {
+          name: group.name,
+          horseId: group.horseId,
+          horseSlug: group.horseId ? horseSlug(group.name) : null,
+          matchLabel: group.horseId && !group.confirmed ? SUGGESTED_LABEL : null,
+          clipCount: group.clipIds.size,
+          latestClipDate: /^\d{4}-\d{2}-\d{2}/.test(group.latest) ? group.latest.slice(0, 10) : null,
+          posterUrl: clip ? posterOf(clip) : "",
+        };
+      })
+      .sort((a, b) => (b.latestClipDate ?? "").localeCompare(a.latestClipDate ?? "") || a.name.localeCompare(b.name));
+    res.json({ horses });
   }),
 );
 

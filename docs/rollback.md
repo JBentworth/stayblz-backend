@@ -25,7 +25,7 @@ To hide workout videos without deleting them, set `FEATURE_WORKOUT_VIDEOS=off` a
 
 To remove the tables, with Jason's approval, after the flag is off and the routes are no longer deployed: apply `migrations/202612120009_workout_videos.down.sql`. It drops the workout tables. It does not delete stored video files or the `workout` notification kind. Keep the down file.
 
-`migrations/202612130001_workout_ingest_errors.sql` adds `workout_ingest_state.last_error`. Its down file drops that column only. Run that down before the workout-videos down file. The staff route `POST /api/admin/workouts/ingest` goes away with the workout-videos code. Nothing else is deleted.
+`migrations/202612130001_workout_ingest_errors.sql` adds `workout_ingest_state.last_error` and `workout_clips.horse_name`. Its down file drops those columns only. Run that down before the workout-videos down file. The staff route `POST /api/admin/workouts/ingest` goes away with the workout-videos code. Nothing else is deleted.
 
 To take breeding reports off without dropping data, set `FEATURE_STALLION_BREEDING_REPORT=off` and restart. The stallion report routes and `GET /api/public/stallions/:id/breeding-report` then answer 404.
 

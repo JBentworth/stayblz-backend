@@ -70,7 +70,7 @@ test("live: status names the broadcast but never the stream; playback hands it o
   assert.equal(JSON.stringify(status.data).includes("m3u8"), false);
   const playback = await call("/api/tv/playback");
   assert.equal(playback.status, 200);
-  assert.deepEqual(playback.data, { url: STREAM, title: "Keeneland Race 7", kind: "hls" });
+  assert.deepEqual(playback.data, { url: STREAM, title: "Keeneland Race 7", kind: "hls", horse_name: null, horseId: null, horseSlug: null });
 });
 
 test("the on-air switch without a valid stream is not live", async () => {
@@ -120,7 +120,7 @@ test("demo YouTube embed: live with kind embed; the HLS stream wins when both ar
     "https://www.youtube-nocookie.com/embed/cJA4RJ5teuw?autoplay=1&playsinline=1&rel=0&start=600",
   );
   process.env.TV_STREAM_URL = STREAM;
-  assert.deepEqual((await call("/api/tv/playback")).data, { url: STREAM, title: "Los Alamitos", kind: "hls" });
+  assert.deepEqual((await call("/api/tv/playback")).data, { url: STREAM, title: "Los Alamitos", kind: "hls", horse_name: null, horseId: null, horseSlug: null });
   delete process.env.TV_STREAM_URL;
   process.env.TV_ON_AIR = "false";
   assert.equal((await call("/api/tv/status")).data.state, "off_air");
@@ -426,6 +426,9 @@ test("live tracks: /status lists them without stream addresses; /playback?channe
       kind: "embed",
       embeddable: true,
       watchUrl: "https://www.youtube.com/watch?v=LIVEvideo01",
+      horse_name: null,
+      horseId: null,
+      horseSlug: null,
     });
     assert.equal((await call("/api/tv/playback?channel=" + CH2)).data.embeddable, false);
     assert.equal((await call("/api/tv/playback?channel=UCaaaaaaaaaaaaaaaaaaaaaa")).status, 404, "not one of ours");

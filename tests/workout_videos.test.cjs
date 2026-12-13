@@ -11,8 +11,8 @@ const { app } = require("../dist/app");
 const auth = require("../dist/middleware/auth");
 const { supabase } = require("../dist/lib/supabase");
 const { parseLosAlamitosVideos, robotsAllowsWorkouts } = require("../dist/lib/losAlamitos");
-const { chooseMatch, namesFromTitle } = require("../dist/lib/workoutMatch");
-const { mp4Args, posterArgs, transcodeWorkout, runCommand } = require("../dist/lib/workoutTranscode");
+const { chooseMatch, namesFromTitle, broadcastHorseName, SUGGESTED_LABEL } = require("../dist/lib/workoutMatch");
+const { mp4Args, posterArgs, transcodeWorkout, runCommand, resolveFfmpeg, logFfmpeg } = require("../dist/lib/workoutTranscode");
 const { ingestLosAlamitos, syncYoutubeChannels, useWorkoutIngestJob, resetWorkoutIngestJob, whenWorkoutIngestIdle } = require("../dist/lib/workoutIngest");
 const { parsePlaylistItems, embedStillThere } = require("../dist/lib/youtubeWorkouts");
 const { sourceLive } = require("../dist/lib/workoutSources");
@@ -49,6 +49,8 @@ test("the Los Alamitos page parser keeps both horses on one clip", () => {
   assert.equal(clips[0].setNumber, 1);
   assert.equal(clips[0].movUrl, "https://larc.biz/workouts/20261010-1.mov");
   assert.equal(clips[0].horses[0].name, "Seperate Foosie");
+  assert.match(clips[0].movUrl, /20261010-1\.mov$/);
+  assert.doesNotMatch(clips[0].movUrl, /Foosie/, "the file name is a date and set number, not the horse");
   assert.equal(clips[0].horses[0].gate, "inside");
   assert.equal(clips[0].horses[0].time, ":13.2");
   assert.equal(clips[0].horses[0].trainer, "Jorge Farias");
@@ -64,6 +66,8 @@ test("transcode asks ffmpeg for 720p H.264 faststart and a poster", async () => 
   assert.ok(mp4Args("in.bin", "out.mp4").includes("scale=-2:720"));
   assert.ok(mp4Args("in.bin", "out.mp4").includes("+faststart"));
   assert.ok(mp4Args("in.bin", "out.mp4").includes("libx264"));
+  assert.ok(mp4Args("in.bin", "out.mp4").includes("threads=2:lookahead-threads=1"));
+  assert.ok(posterArgs("in.bin", "poster.jpg").includes("-threads"));
   assert.deepEqual(posterArgs("in.bin", "poster.jpg").slice(-2), ["1", "poster.jpg"]);
   let saw = 0;
   const result = await transcodeWorkout(Buffer.from("source"), async (source) => {
@@ -90,6 +94,10 @@ test("a name match stays suggested until the owner confirms it", () => {
   assert.notEqual(one.status, "confirmed");
   assert.equal(chooseMatch({ name: "Nobody" }, horses).status, "unmatched");
   assert.deepEqual(namesFromTitle("Santa Anita Work of the Day: Flightline"), ["Flightline"]);
+  assert.equal(broadcastHorseName("Work of the Day: Flightline"), "Flightline");
+  assert.equal(broadcastHorseName("Los Alamitos NIGHTTIME Full Card & Replays - Sunday, November 15"), null);
+  assert.equal(one.status, "suggested");
+  assert.equal(SUGGESTED_LABEL, "Suggested match · Not verified");
 });
 
 test("playlist items keep the video id and a missing embed is dropped", () => {
@@ -119,7 +127,7 @@ test("a killed source and a switched-off feature disappear", async () => {
   delete process.env.WORKOUTS_SOURCE_LOSALAMITOS;
   const rows = await call("/api/tv/rows");
   assert.equal(rows.status, 200);
-  assert.deepEqual(rows.data.rows.map((row) => row.key), ["your-horses", "los-alamitos", "workouts-of-the-day", "sales", "shows"]);
+  assert.deepEqual(rows.data.rows.map((row) => row.key), ["your-horses", "los-alamitos", "recent-workouts", "races", "sales", "shows"]);
   process.env.FEATURE_WORKOUT_VIDEOS = "off";
   assert.equal((await call("/api/tv/workouts")).status, 404);
   delete process.env.FEATURE_WORKOUT_VIDEOS;
@@ -207,10 +215,10 @@ test("a hung command is killed, and a missing ffmpeg does not download", async (
     assert.equal(result.saved, 0);
     assert.equal(called, false);
     const state = await database.db.query("select last_error, last_run_at, backfill_done from workout_ingest_state where source='losalamitos'");
-    assert.match(state.rows[0].last_error, /ffmpeg is not on PATH/);
+    assert.match(state.rows[0].last_error, /ffmpeg is not available/);
     assert.ok(state.rows[0].last_run_at);
     assert.equal(state.rows[0].backfill_done, false);
-    assert.match(lines.join("\n"), /\[workout-ingest\] losalamitos: ffmpeg is not on PATH/);
+    assert.match(lines.join("\n"), /\[workout-ingest\] losalamitos: ffmpeg is not available/);
     delete process.env.YOUTUBE_API_KEY;
     const youtube = await syncYoutubeChannels({
       fetch: async () => { throw new Error("should not fetch"); },
@@ -266,6 +274,13 @@ test("one timed-out download is recorded and the next clip is stored", async () 
     assert.match(lines.join("\n"), /https:\/\/larc\.biz\/workouts\/20261010-1\.mov/);
     const stored = await database.db.query("select external_id from workout_clips where source='losalamitos' order by external_id");
     assert.deepEqual(stored.rows.map((row) => row.external_id), ["20261010-2", "20261010-3", "20261010-4", "20261010-5"]);
+    const named = await database.db.query("select horse_name from workout_clips where external_id='20261010-2'");
+    assert.equal(named.rows[0].horse_name, "Moon Burn & Solve It");
+    const linked = await database.db.query(
+      "select horse_name, match_status from workout_clip_horses where clip_id = (select id from workout_clips where external_id='20261010-2') order by horse_name",
+    );
+    assert.deepEqual(linked.rows.map((row) => row.horse_name), ["Moon Burn", "Solve It"]);
+    assert.equal(linked.rows.every((row) => row.match_status === "unmatched"), true);
   } finally {
     console.error = orig;
     await database.db.query("delete from workout_clip_horses where clip_id in (select id from workout_clips where source='losalamitos')");
@@ -311,5 +326,145 @@ test("staff can start one ingest, and a second start waits", async () => {
     await whenWorkoutIngestIdle();
     resetWorkoutIngestJob();
     auth.destroySession(admin);
+  }
+});
+
+test("recent workouts cover the last 14 days and races get their own row", async () => {
+  const recentId = "11111111-1111-4111-8111-111111111111";
+  const edgeId = "22222222-2222-4222-8222-222222222222";
+  const oldId = "33333333-3333-4333-8333-333333333333";
+  const raceId = "44444444-4444-4444-8444-444444444444";
+  const day = (delta) => {
+    const date = new Date();
+    date.setUTCDate(date.getUTCDate() + delta);
+    return date.toISOString().slice(0, 10);
+  };
+  const insert = (id, externalId, title, category, workDate) =>
+    database.db.query(
+      "insert into workout_clips (id, source, external_id, title, track, breed, category, work_date, credit, source_url, page_url, youtube_id) values ($1, 'youtube', $2, $3, 'Santa Anita', '', $4, $5, 'Video: Santa Anita', $6, 'https://www.youtube.com/channel/UCwfDNxjL1VPZ8iFyAVUQqZA', $2)",
+      [id, externalId, title, category, workDate, `https://www.youtube.com/watch?v=${externalId}`],
+    );
+  try {
+    await insert(recentId, "recentclip1", "Recent work", "workouts", day(0));
+    await insert(edgeId, "edgeclip111", "Edge work", "workouts", day(-14));
+    await insert(oldId, "oldclip1111", "Old work", "workouts", day(-40));
+    await insert(raceId, "raceclip111", "A race", "races", day(-1));
+    const rows = await call("/api/tv/rows");
+    assert.equal(rows.status, 200, JSON.stringify(rows.data));
+    const byKey = Object.fromEntries(rows.data.rows.map((row) => [row.key, row]));
+    assert.equal(byKey["recent-workouts"].title, "Recent workouts");
+    assert.equal(byKey.races.title, "Races");
+    const recentIds = byKey["recent-workouts"].workouts.map((clip) => clip.id);
+    assert.equal(recentIds.includes(recentId), true);
+    assert.equal(recentIds.includes(edgeId), true);
+    assert.ok(recentIds.indexOf(recentId) < recentIds.indexOf(edgeId));
+    assert.equal(recentIds.includes(oldId), false);
+    assert.equal(recentIds.includes(raceId), false);
+    assert.equal(byKey.races.workouts.some((clip) => clip.id === raceId), true);
+    assert.equal(byKey.races.workouts.some((clip) => clip.id === recentId), false);
+    await database.db.query("delete from workout_clips where category = 'workouts' and work_date >= $1::date", [day(-14)]);
+    const fallback = await call("/api/tv/rows");
+    const shelf = fallback.data.rows.find((row) => row.key === "recent-workouts");
+    assert.equal(shelf.workouts.some((clip) => clip.id === oldId), true);
+    assert.equal(shelf.workouts.some((clip) => clip.id === recentId), false);
+  } finally {
+    await database.db.query("delete from workout_clips where id = any($1::uuid[])", [[recentId, edgeId, oldId, raceId]]);
+  }
+});
+
+test("a video row with a blank Horse cell has no horse name", () => {
+  const html = `<tr><td><a href="https://larc.biz/workouts/20261010-9.mov">play</a></td><td> 9 </td><td style="font-family: Arial; font-size: .85em">  </td><td style="font-family: Arial; font-size: .85em">  </td><td style="font-family: Arial; font-size: .85em">  </td></tr>`;
+  assert.deepEqual(parseLosAlamitosVideos(html, "https://www.losalamitos.com/WorkVideos.aspx?wdate=10%2F10%2F2026"), []);
+});
+
+test("members can list the horses that have clips", async () => {
+  const ownerHorse = "55555555-5555-4555-8555-555555555555";
+  const newer = "66666666-6666-4666-8666-666666666666";
+  const older = "77777777-7777-4777-8777-777777777777";
+  const other = "88888888-8888-4888-8888-888888888888";
+  await database.db.query("insert into owner_horses (id, owner_id, name, sire) values ($1, $2, 'Seperate Foosie', 'Golden Boi')", [ownerHorse, ann]);
+  const insert = (id, externalId, title, date, youtube) =>
+    database.db.query(
+      "insert into workout_clips (id, source, external_id, title, horse_name, track, breed, category, work_date, credit, source_url, page_url, youtube_id) values ($1,'youtube',$2,$3,$3,'Santa Anita','','workouts',$4,'Video: Santa Anita',$5,'https://www.youtube.com/channel/UCwfDNxjL1VPZ8iFyAVUQqZA',$6)",
+      [id, externalId, title, date, `https://www.youtube.com/watch?v=${youtube}`, youtube],
+    );
+  try {
+    await insert(newer, "foosienew1", "Seperate Foosie", "2026-12-08", "foosienew11");
+    await insert(older, "foosieold11", "Seperate Foosie", "2026-11-01", "foosieold11");
+    await insert(other, "nobodyclip1", "Nobody Special", "2026-12-09", "nobodyclip1");
+    await database.db.query(
+      "insert into workout_clip_horses (clip_id, horse_name, owner_horse_id, match_status, confidence, second_key) values ($1, 'Seperate Foosie', $2, 'suggested', 0.95, 'sire'), ($3, 'Seperate Foosie', $2, 'suggested', 0.95, 'sire'), ($4, 'Nobody Special', null, 'unmatched', 0, '')",
+      [newer, ownerHorse, older, other],
+    );
+    const list = await call("/api/tv/horses");
+    assert.equal(list.status, 200, JSON.stringify(list.data));
+    const foosie = list.data.horses.find((horse) => horse.name === "Seperate Foosie");
+    const nobody = list.data.horses.find((horse) => horse.name === "Nobody Special");
+    assert.equal(foosie.horseId, ownerHorse);
+    assert.equal(foosie.horseSlug, "seperate-foosie");
+    assert.equal(foosie.matchLabel, "Suggested match · Not verified");
+    assert.equal(foosie.clipCount, 2);
+    assert.equal(foosie.latestClipDate, "2026-12-08");
+    assert.equal(foosie.posterUrl, "https://i.ytimg.com/vi/foosienew11/hqdefault.jpg");
+    assert.equal(nobody.horseId, null);
+    assert.equal(nobody.horseSlug, null);
+    assert.ok(list.data.horses.findIndex((horse) => horse.name === "Nobody Special") < list.data.horses.findIndex((horse) => horse.name === "Seperate Foosie"));
+    const search = await call("/api/tv/horses?q=foos");
+    assert.deepEqual(search.data.horses.map((horse) => horse.name), ["Seperate Foosie"]);
+    assert.equal((await fetch(origin + "/api/tv/horses")).status, 401);
+    process.env.FEATURE_WORKOUT_VIDEOS = "off";
+    assert.equal((await call("/api/tv/horses")).status, 404);
+    delete process.env.FEATURE_WORKOUT_VIDEOS;
+    const rows = await call("/api/tv/rows");
+    const shown = rows.data.rows.flatMap((row) => row.workouts).find((clip) => clip.id === newer);
+    assert.equal(shown.horse_name, "Seperate Foosie");
+    assert.equal(shown.horseId, ownerHorse);
+    assert.equal(shown.horseSlug, "seperate-foosie");
+    assert.equal(shown.matchLabel, "Suggested match · Not verified");
+  } finally {
+    delete process.env.FEATURE_WORKOUT_VIDEOS;
+    await database.db.query("delete from workout_clips where id = any($1::uuid[])", [[newer, older, other]]);
+    await database.db.query("delete from owner_horses where id=$1", [ownerHorse]);
+  }
+});
+
+test("ffmpeg is FFMPEG_PATH, then PATH, then the bundled binary", () => {
+  const os = require("os");
+  const path = require("path");
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "stayblz-ff-"));
+  const custom = path.join(dir, "custom-ffmpeg");
+  const packed = path.join(dir, "packed-ffmpeg");
+  fs.writeFileSync(custom, "");
+  fs.chmodSync(custom, 0o755);
+  fs.writeFileSync(packed, "");
+  fs.chmodSync(packed, 0o644);
+  try {
+    const chosen = resolveFfmpeg({ env: { FFMPEG_PATH: custom }, which: () => "/usr/bin/ffmpeg", staticPath: packed });
+    assert.equal(chosen.source, "FFMPEG_PATH");
+    assert.equal(chosen.path, custom);
+    const blank = resolveFfmpeg({ env: { FFMPEG_PATH: "  " }, which: () => "/usr/bin/ffmpeg", staticPath: packed });
+    assert.equal(blank.source, "PATH");
+    assert.equal(blank.path, "/usr/bin/ffmpeg");
+    const missing = resolveFfmpeg({ env: { FFMPEG_PATH: path.join(dir, "missing") }, which: () => "/usr/bin/ffmpeg", staticPath: packed });
+    assert.equal(missing.source, "PATH");
+    const bundled = resolveFfmpeg({ env: {}, which: () => null, staticPath: packed });
+    assert.equal(bundled.source, "ffmpeg-static");
+    assert.equal(bundled.path, packed);
+    assert.ok(fs.statSync(packed).mode & 0o111);
+    const real = resolveFfmpeg({ env: { PATH: "" }, which: () => null });
+    assert.equal(real.source, "ffmpeg-static");
+    assert.match(real.path, /ffmpeg-static/);
+    assert.ok(fs.statSync(real.path).mode & 0o111);
+    const lines = [];
+    const orig = console.log;
+    console.log = (...args) => lines.push(args.join(" "));
+    try {
+      logFfmpeg({ env: { FFMPEG_PATH: custom }, which: () => null, staticPath: packed });
+    } finally {
+      console.log = orig;
+    }
+    assert.equal(lines[0], `ffmpeg: FFMPEG_PATH (${custom})`);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });

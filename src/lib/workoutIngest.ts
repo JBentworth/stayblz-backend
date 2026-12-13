@@ -12,7 +12,7 @@ import {
   type LaClip,
 } from "./losAlamitos";
 import { chooseMatch, namesFromTitle, type MatchHorse } from "./workoutMatch";
-import { runCommand, transcodeWorkout, type TranscodeResult } from "./workoutTranscode";
+import { resolveFfmpeg, runCommand, transcodeWorkout, type TranscodeResult } from "./workoutTranscode";
 import { embedStillThere, oembedUrl, parsePlaylistItems, uploadsPlaylistId } from "./youtubeWorkouts";
 import { youtubeKey } from "./youtubeLive";
 
@@ -33,10 +33,10 @@ export type IngestDeps = {
   pageTimeoutMs?: number;
 };
 
-/** `ffmpeg` on PATH. The EC2 deploy does not install it; a missing binary used to die inside the first clip. */
+/** The same binary the encoder will spawn. A missing file used to die inside the first clip. */
 export async function ffmpegAvailable() {
   try {
-    await runCommand("ffmpeg", ["-version"], 15_000);
+    await runCommand(resolveFfmpeg().path, ["-version"], 15_000);
     return true;
   } catch {
     return false;
@@ -54,7 +54,7 @@ const realDeps = (): IngestDeps => ({
 
 export function ingestFailureDetail(error: unknown) {
   const code = error && typeof error === "object" && "code" in error ? String((error as { code?: unknown }).code ?? "") : "";
-  if (code === "ENOENT") return "ffmpeg is not on PATH";
+  if (code === "ENOENT") return "ffmpeg is not available";
   if (error instanceof Error) {
     if (error.name === "TimeoutError" || error.name === "AbortError") return "download timed out";
     return error.message.replace(/key=[^&\s]+/gi, "key=redacted").replace(/\s+/g, " ").slice(0, 240);
@@ -70,7 +70,7 @@ function failureLine(source: string, url: string | null, error: unknown) {
 
 function missingFfmpeg(error: unknown) {
   const code = error && typeof error === "object" && "code" in error ? (error as { code?: string }).code : "";
-  return code === "ENOENT" || ingestFailureDetail(error).includes("ffmpeg is not on PATH");
+  return code === "ENOENT" || ingestFailureDetail(error).includes("ffmpeg is not available");
 }
 
 /** Bound one request. A stalled body used to sit in `arrayBuffer()` until the process was restarted. */
@@ -92,7 +92,7 @@ async function stampSource(
   else await supabase.from("workout_ingest_state").insert({ backfill_done: false, ...row });
 }
 
-async function loadHorses(): Promise<MatchHorse[]> {
+export async function loadHorses(): Promise<MatchHorse[]> {
   const [{ data: owned }, { data: racing }] = await Promise.all([
     supabase.from("owner_horses").select("id,name,sire,dam,trainer,location").limit(2000),
     supabase.from("racing_horses").select("id,name,sire,dam").limit(5000),
@@ -140,6 +140,7 @@ export async function storeLosAlamitosClip(clip: LaClip, horses: MatchHorse[], d
       source: "losalamitos",
       external_id: externalId,
       title: clip.horses.map((horse) => horse.name).join(" & "),
+      horse_name: clip.horses.map((horse) => horse.name).join(" & ").slice(0, 200),
       track: "Los Alamitos",
       breed: "Quarter Horse",
       category: "workouts",
@@ -193,7 +194,7 @@ export async function ingestLosAlamitos(deps: IngestDeps = realDeps(), dates?: s
   if (!featureOn("workoutVideos")) return { skipped: "flag" as const, saved: 0 };
   const ffmpegOk = await (deps.ffmpegOk ?? ffmpegAvailable)();
   if (!ffmpegOk) {
-    const line = failureLine("losalamitos", null, new Error("ffmpeg is not on PATH"));
+    const line = failureLine("losalamitos", null, new Error("ffmpeg is not available"));
     await stampSource("losalamitos", { last_error: line }, deps.now);
     return { skipped: "no_ffmpeg" as const, saved: 0 };
   }
@@ -298,6 +299,7 @@ export async function syncYoutubeChannels(deps: Pick<IngestDeps, "fetch" | "now"
             source: "youtube",
             external_id: video.videoId,
             title: video.title,
+            horse_name: namesFromTitle(video.title).join(" & ").slice(0, 200),
             track: channel.name,
             breed: "",
             category: channel.category,

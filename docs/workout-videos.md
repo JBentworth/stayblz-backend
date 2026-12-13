@@ -12,7 +12,7 @@ A name match is `suggested` until the horse's owner confirms it. The API never m
 
 The daily job and `POST /api/admin/workouts/ingest` (staff only, 8 starts an hour) share one run. A second start while that run is going answers 409. Each video download gives up after 2 minutes, and ffmpeg gives up after 3 minutes, so one stuck file does not block the rest. A failed clip is logged with its URL and saved on `workout_ingest_state.last_error` with `last_run_at`. The 90-day walk stays unfinished until a run completes with no clip errors, so those files are tried again. Clips already stored are not downloaded again.
 
-`ffmpeg` must be on the server's PATH. The deploy does not install it. When it is missing, the Los Alamitos run records `ffmpeg is not on PATH` and does not download files. A missing `YOUTUBE_API_KEY` is recorded the same way for the YouTube source and is not printed.
+Los Alamitos encodes use `FFMPEG_PATH` when that file exists, otherwise `ffmpeg` on `PATH`, otherwise the `ffmpeg-static` binary installed with the API (`npm ci` downloads the linux build and the deploy marks it executable). Startup logs which one is used. The encode is capped at two threads. If none of the three can run, the Los Alamitos run records that and does not download files. A missing `YOUTUBE_API_KEY` is recorded the same way for the YouTube source and is not printed.
 
 ## Storage
 
@@ -24,7 +24,11 @@ On Cloudflare R2 (the store Stayblz uses when `R2_*` is set) storage is about $0
 
 `GET /api/tv/workouts?track=&date=&breed=&followed=true&limit=`
 
-`GET /api/tv/rows` — Your horses, Los Alamitos morning works, Workouts of the day, Sales under tack, Shows.
+`GET /api/tv/rows` — Your horses, Los Alamitos morning works, Recent workouts (the last 14 days, or the newest 20 workout clips when that window is empty), Races, Sales under tack, Shows. Each clip includes `horse_name`, and `horseId` / `horseSlug` when a Stayblz horse is a suggested match. A suggestion is labeled `Suggested match · Not verified` and is never stored as confirmed by the ingest.
+
+`GET /api/tv/horses?q=` — signed-in members. Horses that have at least one clip: name, matched horse id (or null), clip count, latest clip date, and the poster of that clip. Newest clip first. `q` filters the name. Off with `FEATURE_WORKOUT_VIDEOS` (404).
+
+`GET /api/tv/youtube` and `GET /api/tv/playback` include `horse_name`, `horseId`, and `horseSlug`. A race-card title has no horse name, so those fields are null. A title that names a workout horse is matched the same way, still only as a suggestion.
 
 `GET /api/horses/:id/workouts`
 

@@ -10,7 +10,7 @@ Existing application source remains in place; this setup does not rebuild the ap
 - Decide architecture, data, theme, and UI/UX as the relevant work begins.
 
 ## Verified implementation
-2026-12-13: Los Alamitos ingest was storing nothing because the first real clip's failure was discarded and `workout_ingest_state` was only written after a perfect run. The file itself is a normal 34-second 1080p QuickTime. `ffmpeg` is not installed by the deploy. Migration `202612130001_workout_ingest_errors.sql` adds `last_error` and is not applied to production. Local suite 532/532. Not merged.
+2026-12-13: Los Alamitos ingest records `last_error` and uses `ffmpeg-static` (linux x64, installed by `npm ci`, not the EC2 image). Encodes use two threads. `GET /api/tv/rows` Recent workouts is the last 14 days (or the newest 20), and Races is its own row. Horse names come from the Los Alamitos Horse column (the file name has none) or a YouTube title, stored on `workout_clips.horse_name`, and matched only as a suggestion. `GET /api/tv/horses` lists horses that have a clip. Migration `202612130001_workout_ingest_errors.sql` is not applied. Not merged.
 
 2026-12-12: `GET /api/my-horses/mares` returns each horse id once, so a co-owned row is not listed again. 2026-12-12: Mating check can list the caller's female My horses from `GET /api/my-horses/mares` (read only: id, name, breed, foaled, photo, sire, dam, empty damSire, pedigree from sire and dam, tests null). No migration. `FEATURE_MATING_MARE_INVENTORY` defaults on; `off` makes that route 404.
 

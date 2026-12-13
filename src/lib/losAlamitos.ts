@@ -70,7 +70,11 @@ function people(raw: string) {
   return { trainer: text, owner: "" };
 }
 
-/** One WorkVideos.aspx page → clips. A set with two horses shares one file and keeps each gate side. */
+/**
+ * One WorkVideos.aspx page → clips. A set with two horses shares one file and keeps each gate side.
+ * The horse's name is the Horse column ("Seperate Foosie (inside) :13.2"). The file name is only
+ * YYYYMMDD-set, so a row with a video and a blank Horse cell has no name.
+ */
 export function parseLosAlamitosVideos(html: string, pageUrl: string): LaClip[] {
   const workDate = laWorkDate(html, pageUrl);
   const blocks = html.split(/bgcolor="#E17546"/i);
