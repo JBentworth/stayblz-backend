@@ -17,8 +17,11 @@ import {
   robotsAllow,
   sourceCredit,
   type ListedStallion,
+  type RosterPlan,
 } from "../lib/stallionRoster";
 import { featureOn } from "../lib/features";
+import { regionCode } from "../lib/stallionImport";
+import { linkPlatformFarm } from "../lib/stallionFarms";
 
 const me = (req: Request) => (req as AuthenticatedRequest).user;
 
@@ -67,10 +70,15 @@ stallionRosterAdmin.post(
     const parsed = parseRosterCsv(csv);
     const existing = await listedFor(source);
     const plan = planRoster(existing, parsed.rows, source);
-    await applyPlan(plan, source);
+    const written = await applyPlan(plan, source, me(req).id);
     const targets = await indexTargets();
     const found = { quarter_horse: parsed.rows.filter((row) => row.breed === "quarter_horse").length, thoroughbred: parsed.rows.filter((row) => row.breed === "thoroughbred").length };
-    const report = monthlyReport(plan, parsed.skipped, targets, found);
+    const report = monthlyReport(
+      { ...plan, added: written.added, changed: written.changed, notListed: written.notListed },
+      parsed.skipped + written.failed,
+      targets,
+      found,
+    );
     await supabase.from("stallion_roster_runs").insert({
       added: report.added,
       changed: report.changed,
@@ -147,20 +155,87 @@ async function listedFor(source: string): Promise<ListedStallion[]> {
   }));
 }
 
-async function applyPlan(plan: ReturnType<typeof planRoster>, source: string) {
+async function applyPlan(plan: RosterPlan, source: string, actorId: string) {
+  const added = [];
+  let failed = 0;
+  for (const row of plan.added) {
+    const id = await insertUnclaimed(row, source, actorId);
+    if (id) added.push(row);
+    else failed += 1;
+  }
+  const changed = [];
   for (const item of plan.changed) {
-    await supabase.from("stallions").update({
+    const { data, error } = await supabase.from("stallions").update({
       fee_cents: dollars(item.row.fee),
       source,
-      source_url: item.row.sourceUrl,
+      source_url: httpsOrEmpty(item.row.sourceUrl),
       photo_credit: item.row.photoOk ? photoCredit(item.row.farm) : "",
-      photo_embed_url: item.row.photoEmbedUrl,
+      photo_embed_url: httpsOrEmpty(item.row.photoEmbedUrl),
       listing_state: "listed",
-    }).eq("id", item.id).eq("claimed", false);
+    }).eq("id", item.id).eq("claimed", false).select("id");
+    if (error || !data?.length) failed += 1;
+    else changed.push(item);
   }
+  const notListed = [];
   for (const missing of plan.notListed) {
-    await supabase.from("stallions").update({ listing_state: "not_currently_listed" }).eq("id", missing.id).eq("claimed", false);
+    const { data, error } = await supabase.from("stallions").update({ listing_state: "not_currently_listed" }).eq("id", missing.id).eq("claimed", false).select("id");
+    if (error || !data?.length) failed += 1;
+    else notListed.push(missing);
   }
+  return { added, changed, notListed, failed };
+}
+
+function httpsOrEmpty(value: string) {
+  return /^https?:\/\//i.test(value) ? value : "";
+}
+
+function placeOf(state: string) {
+  const region = regionCode(state);
+  const usable = /^[A-Z]{2}(-[A-Z]{2})?$/.test(region) ? region : "US";
+  const location = state.trim().slice(0, 80) || usable;
+  return { region: usable, location: location.slice(0, 80) };
+}
+
+/** A roster name that is not already listed becomes an unclaimed farm stallion. A claimed listing is never written. */
+async function insertUnclaimed(row: RosterPlan["added"][number], source: string, actorId: string) {
+  const farmName = (row.farm || source).slice(0, 80);
+  const place = placeOf(row.state);
+  let farmId: string | null = null;
+  try {
+    farmId = await linkPlatformFarm(actorId, { name: farmName, location: place.location, region: place.region, phone: "", email: "", website: "" }, false);
+  } catch {
+    farmId = null;
+  }
+  const year = Number(row.year);
+  const { data, error } = await supabase.from("stallions").insert({
+    owner_id: null,
+    owner_name: "",
+    owner_confirmed_at: null,
+    claimed: false,
+    posted_by: actorId,
+    acquired_by_claim: false,
+    farm_id: farmId,
+    farm: farmName,
+    status: "published",
+    published_at: new Date().toISOString(),
+    name: row.name.slice(0, 60),
+    breed: row.breed,
+    foaled_year: year >= 1900 && year <= 2100 ? year : null,
+    color: row.color.slice(0, 30),
+    location: place.location,
+    region: place.region,
+    season_year: new Date().getFullYear(),
+    fee_cents: dollars(row.fee),
+    pedigree: { s: row.sire, d: row.dam },
+    source,
+    source_url: httpsOrEmpty(row.sourceUrl),
+    source_updated_at: new Date().toISOString(),
+    photo_credit: row.photoOk ? photoCredit(farmName) : "",
+    photo_embed_url: httpsOrEmpty(row.photoEmbedUrl),
+    listing_state: "listed",
+  }).select("id").single();
+  if (error || !data) return null;
+  return data.id as string;
 }
 
 function dollars(fee: string) {

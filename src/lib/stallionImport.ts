@@ -196,7 +196,7 @@ function canonicalize(input: unknown): Record<string, unknown> {
   return out;
 }
 
-function regionCode(value: string) {
+export function regionCode(value: string) {
   const direct = value.trim().toUpperCase().replace(/\s+/g, "");
   const dashed = direct.replace(/_/g, "-");
   if (REGIONS.has(dashed)) return dashed;
