@@ -11,6 +11,7 @@ const { installDatabase } = require("./support/pgrest.cjs");
 const { app } = require("../dist/app");
 const { supabase } = require("../dist/lib/supabase");
 const { parseCatalogPage } = require("../dist/lib/auction/catalogPage");
+const { catalogParagraphsFromPdf, withPdfEmphasis } = require("../dist/lib/auction/pdfEmphasis");
 
 const fasig = fs.readFileSync("tests/fixtures/catalog/fasig-2023-1023-155.txt", "utf8");
 const keeneland = fs.readFileSync("tests/fixtures/catalog/keeneland-k223-802.txt", "utf8");
@@ -67,7 +68,8 @@ test("a Fasig-Tipton page becomes a catalog, including updates and the pedigree"
   assert.equal(page.dams[0].name, "Blenheim Palace");
   assert.equal(page.dams[0].by, "Medaglia d'Oro");
   const beatbox = page.dams[1].entries.find((entry) => entry.name === "BEATBOX");
-  assert.equal(beatbox.blackType, true);
+  assert.equal(beatbox.blackType, false);
+  assert.equal(page.paragraphs.every((paragraph) => paragraph.emphasis === "unknown" && paragraph.runs.every((run) => run.bold === null)), true);
   assert.equal(beatbox.sexSire, "(c. by Pioneerof the Nile)");
   assert.equal(beatbox.indent, 1);
   assert.equal(beatbox.earnings, 254248);
@@ -80,6 +82,52 @@ test("a Fasig-Tipton page becomes a catalog, including updates and the pedigree"
   assert.ok(page.flags.includes("KTDF"));
   assert.equal(page.pageCode, "7-23");
   assert.equal(JSON.stringify(page).includes("private_storage_path"), false);
+});
+
+test("Fasig-Tipton hip 155 keeps black type from the PDF fonts", () => {
+  const pdf = fs.readFileSync("tests/fixtures/catalog/fasig-2023-1023-155.pdf");
+  const parsed = catalogParagraphsFromPdf(pdf);
+  assert.equal(parsed.known, true);
+  const runs = parsed.paragraphs.flatMap((paragraph) => paragraph.runs);
+  const exact = (text) => runs.find((run) => run.text === text);
+  const home = exact("PLEASANT HOME");
+  assert.equal(home.bold, true);
+  assert.equal(home.caps, true);
+  assert.equal(home.emphasis, "winner");
+  const hereditary = exact("Hereditary");
+  assert.equal(hereditary.bold, true);
+  assert.equal(hereditary.caps, false);
+  assert.equal(hereditary.emphasis, "placed");
+  const orb = runs.find((run) => run.text.startsWith("Pleasant Orb"));
+  assert.equal(orb.bold, true);
+  assert.equal(orb.caps, false);
+  assert.equal(orb.emphasis, "placed");
+  const magical = runs.find((run) => run.text.startsWith("Magical World"));
+  assert.equal(magical.bold, false);
+  assert.equal(magical.emphasis, "none");
+  const blenheim = exact("BLENHEIM PALACE");
+  assert.equal(blenheim.bold, false);
+  assert.equal(blenheim.caps, true);
+  assert.equal(blenheim.emphasis, "none");
+  const beat = parsed.paragraphs.find((paragraph) => paragraph.runs.some((run) => run.text === "BEATBOX"));
+  assert.equal(beat.kind, "produce");
+  assert.equal(beat.updatedMarker, true);
+  assert.equal(beat.runs.find((run) => run.text === "BEATBOX").bold, true);
+  assert.equal(beat.runs.find((run) => run.text === "BEATBOX").caps, true);
+  assert.equal(beat.runs.find((run) => run.text === "$244,536").strike, true);
+  assert.equal(beat.runs.find((run) => run.text === "$254,248").updated, true);
+  assert.equal(beat.runs.find((run) => run.text === "$254,248").strike, false);
+  assert.equal(runs.find((run) => run.grade === "G1").bold, true);
+  assert.equal(runs.find((run) => run.grade === "L").bold, false);
+  const unlabeled = catalogParagraphsFromPdf(Buffer.from("%PDF-1.4\n"));
+  assert.equal(unlabeled.known, false);
+  assert.equal(unlabeled.paragraphs.some((paragraph) => paragraph.runs.some((run) => run.bold === true)), false);
+  const page = parseCatalogPage(fasig, "fasig", "https://www.fasigtipton.com/catalogs/2023/1023/155.pdf");
+  withPdfEmphasis(page, pdf);
+  assert.equal(page.dams[1].entries.find((entry) => entry.name === "BEATBOX").blackType, true);
+  assert.equal(page.dams[1].entries.find((entry) => entry.name === "Pleasant Orb").blackType, true);
+  assert.equal(page.dams[1].entries.find((entry) => entry.name === "Magical World").blackType, false);
+  assert.equal(page.paragraphs.some((paragraph) => paragraph.emphasis === "unknown"), false);
 });
 
 test("Keeneland and OBS catalog pages use the same family list", () => {
@@ -99,7 +147,8 @@ test("Keeneland and OBS catalog pages use the same family list", () => {
   assert.match(obsPage.consignor, /Kaizen Sales/);
   assert.equal(obsPage.pedigree.sire.name, "Pappacap");
   const flash = obsPage.dams[0].entries.find((entry) => entry.name === "DISTORTED FLASH");
-  assert.equal(flash.blackType, true);
+  assert.equal(flash.blackType, false);
+  assert.equal(obsPage.paragraphs.every((paragraph) => paragraph.emphasis === "unknown"), true);
   assert.ok(obsPage.flags.some((flag) => /Louisiana/i.test(flag)));
 });
 
