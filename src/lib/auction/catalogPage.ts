@@ -1,7 +1,9 @@
 /**
  * A catalog page rebuilt from the words on the page. The auction house's picture of the page is never stored
  * for display. Race-record totals from the sale company, Equibase, or DRF are not read here.
+ * Black type is not guessed from capital letters. A text-only page marks emphasis unknown until a PDF supplies font weight.
  */
+import { unknownCatalogParagraphs, type CatalogParagraph } from "./pdfEmphasis";
 
 export const CATALOG_SOURCES = ["fasig", "keeneland", "obs", "heritage", "losalamitos"] as const;
 export type CatalogSource = (typeof CATALOG_SOURCES)[number];
@@ -48,6 +50,7 @@ export type CatalogPage = {
   flags: string[];
   pageCode: string;
   officialUrl: string;
+  paragraphs: CatalogParagraph[];
 };
 
 const MONTHS = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
@@ -86,7 +89,7 @@ function parseThoroughbredPage(text: string, source: CatalogSource, officialUrl:
   const flags = footerFlags(body);
   const pageCode = body.match(/\b(\d{1,2}-\d{2})\b(?![\s\S]*\b\d{1,2}-\d{2}\b)/)?.[1] ?? "";
   if (!consignor && !pedigree.sire.name) return null;
-  return {
+  const page: CatalogPage = {
     source,
     hip,
     barn,
@@ -101,7 +104,10 @@ function parseThoroughbredPage(text: string, source: CatalogSource, officialUrl:
     flags,
     pageCode,
     officialUrl,
+    paragraphs: [],
   };
+  page.paragraphs = unknownCatalogParagraphs(page);
+  return page;
 }
 
 function parseQuarterHorsePage(text: string, source: CatalogSource, officialUrl: string): CatalogPage | null {
@@ -128,7 +134,7 @@ function parseQuarterHorsePage(text: string, source: CatalogSource, officialUrl:
       entries: [],
     });
   }
-  return {
+  const page: CatalogPage = {
     source,
     hip,
     barn,
@@ -148,7 +154,10 @@ function parseQuarterHorsePage(text: string, source: CatalogSource, officialUrl:
     flags,
     pageCode: text.match(/\b(\d{1,2}-\d{2})\b/)?.[1] ?? "",
     officialUrl,
+    paragraphs: [],
   };
+  page.paragraphs = unknownCatalogParagraphs(page);
+  return page;
 }
 
 function pedigreeFrom(beforeBy: string, whole: string): CatalogPage["pedigree"] {
@@ -236,8 +245,7 @@ function produceEntries(section: string): ProduceEntry[] {
     const amounts = [...outside.matchAll(/\$([0-9,]{3,})/g)].map((item) => Number(item[1]!.replace(/,/g, "")));
     const earnings = updates.length ? Number(updates[updates.length - 1]!.current) : amounts[0] ?? null;
     const grades = [...new Set([...raw.matchAll(/\[(G[123]|L)\]/g)].map((item) => item[1]!))];
-    const letters = start.name.replace(/[^A-Za-z]/g, "");
-    const blackType = letters.length >= 3 && letters === letters.toUpperCase();
+    const blackType = false;
     const indent = start.sexSire ? pending : 0;
     if (/great-granddam of/i.test(raw)) pending = Math.min(3, indent + 1);
     else if (/g'dam of|granddam of/i.test(raw)) pending = Math.min(3, indent + 1);

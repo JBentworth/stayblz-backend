@@ -19,6 +19,7 @@ import {
   type CatalogFacts,
 } from "./parse";
 import { parseCatalogPage, type CatalogPage, type CatalogSource } from "./catalogPage";
+import { useKnownParagraphs, withPdfEmphasis } from "./pdfEmphasis";
 import { refreshCatalogIndex } from "./catalogSearch";
 import { extractPdfText } from "./pdfText";
 import { auctionStore, CATALOG_BUCKET, imageType, PHOTO_BUCKET, sha256 } from "./storage";
@@ -254,6 +255,7 @@ async function ingestHip(saleId: string, spec: IngestSpec, row: CatalogFacts, co
   let facts = row;
   const pdfUrl = spec.pdfFor?.(row.hip) ?? "";
   let pdfPath: string | null = null;
+  let pdfBody: Buffer | null = null;
   let extracted = "";
   const existing = await supabase.from("auction_hips").select("id,private_storage_path,parse_version,extracted_text").eq("sale_id", saleId).eq("hip", row.hip).maybeSingle();
   if (existing.error) throw existing.error;
@@ -263,6 +265,7 @@ async function ingestHip(saleId: string, spec: IngestSpec, row: CatalogFacts, co
       const file = await catalogFetch(pdfUrl);
       if (file.status === 200 && file.body.subarray(0, 4).toString("latin1") === "%PDF") {
         pdfPath = `${saleId}/${row.hip}.pdf`;
+        pdfBody = file.body;
         await auctionStore().put(CATALOG_BUCKET, pdfPath, file.body, "application/pdf");
         extracted = await extractPdfText(file.body);
         facts = mergeFacts(row, factsFromCatalogText(extracted));
@@ -299,7 +302,14 @@ async function ingestHip(saleId: string, spec: IngestSpec, row: CatalogFacts, co
   if (kind && pageText) {
     try {
       const page = parseCatalogPage(pageText, kind, pdfUrl);
-      if (page) await saveCatalogPage(saved.id, page);
+      if (page) {
+        if (pdfBody) withPdfEmphasis(page, pdfBody);
+        else {
+          const prior = await supabase.from("auction_catalog_pages").select("document").eq("hip_id", saved.id).maybeSingle();
+          if (!prior.error) useKnownParagraphs(page, (prior.data?.document as CatalogPage | undefined)?.paragraphs);
+        }
+        await saveCatalogPage(saved.id, page);
+      }
     } catch (error) {
       const code = (error as { code?: string }).code ?? "";
       const message = (error as { message?: string }).message ?? "";

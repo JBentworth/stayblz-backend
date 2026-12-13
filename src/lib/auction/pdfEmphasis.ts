@@ -1,0 +1,503 @@
+/**
+ * Black type comes from the catalog's own fonts and strike lines, not from guessing at capital letters.
+ * Helvetica-Bold / Helvetica-Black are bold. A source with no font names is emphasis "unknown".
+ */
+import { inflateRawSync, inflateSync } from "node:zlib";
+
+export type GradeTag = "G1" | "G2" | "G3" | "L";
+export type Emphasis = "winner" | "placed" | "none" | "unknown";
+
+export type CatalogRun = {
+  text: string;
+  bold: boolean | null;
+  caps: boolean;
+  strike: boolean;
+  updated: boolean;
+  emphasis: Emphasis;
+  grade?: GradeTag;
+};
+
+export type CatalogParagraph = {
+  kind: "sire" | "damHeading" | "dam" | "produce" | "footer";
+  indentLevel: number;
+  updatedMarker: boolean;
+  emphasis: Emphasis;
+  runs: CatalogRun[];
+};
+
+type RawRun = { text: string; font: string | null; x: number; y: number; strike: boolean; red: boolean; updated: boolean };
+type Rule = { x: number; y: number; x2: number };
+
+export function catalogParagraphsFromPdf(body: Buffer): { known: boolean; paragraphs: CatalogParagraph[] } | null {
+  if (body.length < 5 || body.subarray(0, 4).toString("latin1") !== "%PDF") return null;
+  const decoded = decompressStreams(body);
+  const fonts = fontMap(decoded);
+  const known = Object.keys(fonts).length > 0;
+  const content = decoded
+    .filter((text) => text.includes("BT\n") && text.includes("Tj") && text.includes(" Tm\n"))
+    .sort((a, b) => b.split("Tj").length - a.split("Tj").length)[0];
+  if (!content) return { known: false, paragraphs: [] };
+  const raw = readRuns(content);
+  if (raw.runs.length === 0) return { known: false, paragraphs: [] };
+  markStrikes(raw.runs, raw.rules);
+  const runs = raw.runs.map((run) => toRun(run, fonts, known));
+  const paragraphs = groupParagraphs(runs, raw.runs);
+  if (paragraphs.length === 0) return { known: false, paragraphs: [] };
+  return { known, paragraphs };
+}
+
+function toRun(run: RawRun, fonts: Record<string, string>, known: boolean): CatalogRun {
+  const face = run.font ? fonts[run.font] ?? "" : "";
+  const bold = face ? fontBold(face) : null;
+  const grade = gradeOf(run.text);
+  const caps = isCaps(run.text);
+  const emphasis = emphasisOf(bold, caps, grade);
+  return {
+    text: run.text,
+    bold: known && bold !== null ? bold : null,
+    caps,
+    strike: run.strike,
+    updated: run.updated,
+    emphasis: known && bold !== null ? emphasis : "unknown",
+    ...(grade ? { grade } : {}),
+  };
+}
+
+function fontBold(face: string): boolean | null {
+  const name = face.toLowerCase();
+  if (/bold|black|heavy|demi/.test(name)) return true;
+  if (/helvetica|times|roman|light|narrow|regular|arial|courier/.test(name)) return false;
+  return null;
+}
+
+function isCaps(text: string): boolean {
+  const letters = text.replace(/[^A-Za-z]/g, "");
+  return letters.length > 0 && letters === letters.toUpperCase();
+}
+
+function gradeOf(text: string): GradeTag | undefined {
+  const match = text.trim().match(/^\[?(G[123]|L)\]?$/);
+  return match ? (match[1] as GradeTag) : undefined;
+}
+
+function emphasisOf(bold: boolean | null, caps: boolean, grade?: GradeTag): Emphasis {
+  if (grade) return "none";
+  if (bold === null) return "unknown";
+  if (bold && caps) return "winner";
+  if (bold) return "placed";
+  return "none";
+}
+
+function markStrikes(runs: RawRun[], rules: Rule[]) {
+  for (const run of runs) {
+    if (!/^\$[\d,]+$/.test(run.text.trim())) continue;
+    const width = Math.max(12, run.text.length * 5.2);
+    run.strike = rules.some((rule) => Math.abs(rule.y - run.y) <= 6 && rule.x < run.x + width && rule.x2 > run.x - 1);
+  }
+  let struckMoney = false;
+  for (let i = 0; i < runs.length; i++) {
+    const run = runs[i]!;
+    if (!/^\$[\d,]+$/.test(run.text.trim())) continue;
+    if (run.strike) struckMoney = true;
+    else if (struckMoney || run.red) {
+      run.updated = true;
+      struckMoney = false;
+    }
+  }
+}
+
+function groupParagraphs(runs: CatalogRun[], raw: RawRun[]): CatalogParagraph[] {
+  const lines: { runs: CatalogRun[]; x: number; y: number }[] = [];
+  for (let i = 0; i < runs.length; i++) {
+    const run = runs[i]!;
+    const at = raw[i]!;
+    const line = lines[lines.length - 1];
+    if (line && Math.abs(line.y - at.y) < 2) line.runs.push(run);
+    else lines.push({ runs: [run], x: at.x, y: at.y });
+  }
+  const start = lines.findIndex((line) => /^By [A-Z]/.test(lineText(line.runs).trim()));
+  if (start < 0) return [];
+  const paragraphs: CatalogParagraph[] = [];
+  let baseX = lines[start]?.x ?? 0;
+  for (const line of lines.slice(start)) {
+    const text = lineText(line.runs).trim();
+    const previous = paragraphs[paragraphs.length - 1];
+    const kind = classifyLine(text, previous);
+    if (kind === "skip") continue;
+    if (kind === null && previous) {
+      const kept = line.runs.filter((run) => run.text !== "" && !/^\d{1,2}-\d{2}$/.test(run.text.trim()));
+      const last = previous.runs[previous.runs.length - 1]?.text ?? "";
+      const next = kept[0]?.text ?? "";
+      if (last && next && !/[\s-]$/.test(last) && !/^[\s,.;:)\]]/.test(next)) {
+        const sample = previous.runs[previous.runs.length - 1]!;
+        previous.runs.push({ text: " ", bold: sample.bold, caps: false, strike: false, updated: false, emphasis: "none" });
+      }
+      previous.runs.push(...kept);
+      previous.updatedMarker = previous.updatedMarker || kept.some((run) => run.strike || run.updated);
+      continue;
+    }
+    if (!kind) continue;
+    if (kind === "damHeading") baseX = line.x;
+    const indentLevel = kind === "produce" ? indentFrom(line.x, baseX) : 0;
+    paragraphs.push({
+      kind,
+      indentLevel,
+      updatedMarker: line.runs.some((run) => run.strike || run.updated),
+      emphasis: kind === "footer" ? "none" : paragraphEmphasis(line.runs, text),
+      runs: line.runs.filter((run) => run.text !== "" && !/^\d{1,2}-\d{2}$/.test(run.text.trim())),
+    });
+  }
+  return paragraphs.filter((paragraph) => paragraph.runs.length > 0);
+}
+
+function classifyLine(text: string, previous: CatalogParagraph | undefined): CatalogParagraph["kind"] | "skip" | null {
+  if (!text || /^\{+$/.test(text)) return "skip";
+  if (/^\d{1,2}-\d{2}$/.test(text) || /^Hip No/.test(text) || /^Barn\b/.test(text) || /^Consigned by/.test(text) || /^\d{1,5}$/.test(text)) return "skip";
+  if (/^By [A-Z]/.test(text)) return "sire";
+  if (/^(1st|2nd|3rd) dam$/i.test(text)) return "damHeading";
+  if (/^Breeders['’'\u0092] Cup nominated|^KTDF\b|^Engagements:|^Accredited |^Foaled in |^Registered /.test(text)) return "footer";
+  if (/^[A-Z][A-Za-z0-9'’. -]{1,48},\s+by\s+/.test(text)) return "damHeading";
+  if (/^[A-Z][A-Za-z0-9'’. -]{1,48}(?:\s+\([a-z]\.\s+by\b|\.\s+(?:Winner|Unraced|Placed|\d+\s+wins)\b)/.test(text)) return "produce";
+  if (previous && /[A-Z]{3,}$/.test(lineText(previous.runs).trim()) && /^[A-Z]{2,}(?:\s|\[|$)/.test(text)) return null;
+  if (previous?.kind === "damHeading" && !/^(1st|2nd|3rd) dam$/i.test(lineText(previous.runs).trim())) return "dam";
+  if (!previous) return "sire";
+  return null;
+}
+
+function indentFrom(x: number, baseX: number): number {
+  const delta = x - baseX;
+  if (delta > 22) return 2;
+  if (delta > 8) return 1;
+  return 0;
+}
+
+function paragraphEmphasis(runs: CatalogRun[], text: string): Emphasis {
+  if (/^(1st|2nd|3rd) dam$/i.test(text.trim())) return "none";
+  const named = runs.find((run) => /[A-Za-z]{3,}/.test(run.text) && !run.grade);
+  return named?.emphasis ?? "unknown";
+}
+
+function lineText(runs: CatalogRun[]): string {
+  return runs.map((run) => run.text).join("");
+}
+
+function readRuns(content: string): { runs: RawRun[]; rules: Rule[] } {
+  const tokens = tokenize(content);
+  const runs: RawRun[] = [];
+  const rules: Rule[] = [];
+  let font: string | null = null;
+  let tm = [1, 0, 0, 1, 0, 0];
+  let leading = 0;
+  let fill = [0, 0, 0];
+  const stack: { fill: number[] }[] = [];
+  let path: { x: number; y: number } | null = null;
+  const ctm = [1, 0, 0, 1, 0, 0];
+  for (let i = 0; i < tokens.length; i++) {
+    const token = tokens[i]!;
+    if (token.kind === "name" && tokens[i + 1]?.kind === "num" && tokens[i + 2]?.value === "Tf") {
+      font = token.value.slice(1);
+      i += 2;
+      continue;
+    }
+    if (token.value === "Tm" && i >= 6) {
+      const n = nums(tokens, i, 6);
+      if (n) tm = n;
+      continue;
+    }
+    if ((token.value === "Td" || token.value === "TD") && i >= 2) {
+      const tx = number(tokens[i - 2]);
+      const ty = number(tokens[i - 1]);
+      if (tx != null && ty != null) {
+        tm = [tm[0]!, tm[1]!, tm[2]!, tm[3]!, tm[4]! + tx * tm[0]! + ty * tm[2]!, tm[5]! + tx * tm[1]! + ty * tm[3]!];
+        if (token.value === "TD") leading = -ty;
+      }
+      continue;
+    }
+    if (token.value === "T*") {
+      tm = [tm[0]!, tm[1]!, tm[2]!, tm[3]!, tm[4]! + -leading * tm[2]!, tm[5]! + -leading * tm[3]!];
+      continue;
+    }
+    if (token.value === "Tj" && tokens[i - 1]?.kind === "str") {
+      emit(runs, decodePdfString(tokens[i - 1]!.value), font, tm, fill);
+      continue;
+    }
+    if (token.value === "TJ" && tokens[i - 1]?.value === "]") {
+      const parts: string[] = [];
+      for (let j = i - 2; j >= 0 && tokens[j]!.value !== "["; j--) if (tokens[j]!.kind === "str") parts.push(decodePdfString(tokens[j]!.value));
+      emit(runs, parts.reverse().join(""), font, tm, fill);
+      continue;
+    }
+    if (token.value === "rg" && i >= 3) {
+      const n = nums(tokens, i, 3);
+      if (n) fill = n;
+      continue;
+    }
+    if (token.value === "q") stack.push({ fill: [...fill] });
+    if (token.value === "Q" && stack.length) fill = stack.pop()!.fill;
+    if (token.value === "cm" && i >= 6) {
+      const n = nums(tokens, i, 6);
+      if (n) {
+        ctm[0] = n[0]!;
+        ctm[1] = n[1]!;
+        ctm[2] = n[2]!;
+        ctm[3] = n[3]!;
+        ctm[4] = n[4]!;
+        ctm[5] = n[5]!;
+      }
+      continue;
+    }
+    if (token.value === "m" && i >= 2) {
+      const x = number(tokens[i - 2]);
+      const y = number(tokens[i - 1]);
+      if (x != null && y != null) path = { x: ctm[4]! + x, y: ctm[5]! + y };
+      continue;
+    }
+    if (token.value === "l" && path && i >= 2) {
+      const x = number(tokens[i - 2]);
+      const y = number(tokens[i - 1]);
+      if (x != null && y != null && Math.abs(y) < 0.5) rules.push({ x: path.x, y: path.y, x2: ctm[4]! + x });
+      path = null;
+      continue;
+    }
+  }
+  return { runs, rules };
+}
+
+function emit(runs: RawRun[], text: string, font: string | null, tm: number[], fill: number[]) {
+  if (!text) return;
+  const red = fill[0]! > 0.8 && fill[1]! < 0.2 && fill[2]! < 0.2;
+  const pieces = splitGrade(text);
+  let x = tm[4]!;
+  for (const piece of pieces) {
+    for (const part of splitLeadingName(piece)) {
+      runs.push({ text: part, font, x, y: tm[5]!, strike: false, red, updated: false });
+      x += part.length * 4;
+    }
+  }
+}
+
+function splitLeadingName(text: string): string[] {
+  const match = text.match(/^([A-Z][A-Z .']{2,40}?),\s+by\s+/);
+  if (!match) return [text];
+  return [match[1]!, text.slice(match[1]!.length)];
+}
+
+function splitGrade(text: string): string[] {
+  const parts = text.split(/(\[G[123]\]|\[L\])/g).filter((part) => part !== "");
+  return parts.length ? parts : [text];
+}
+
+function nums(tokens: { kind: string; value: string }[], op: number, count: number): number[] | null {
+  const out: number[] = [];
+  for (let i = op - count; i < op; i++) {
+    const n = number(tokens[i]);
+    if (n == null) return null;
+    out.push(n);
+  }
+  return out;
+}
+
+function number(token: { kind: string; value: string } | undefined): number | null {
+  if (!token || token.kind !== "num") return null;
+  const n = Number(token.value);
+  return Number.isFinite(n) ? n : null;
+}
+
+function tokenize(source: string): { kind: "name" | "str" | "num" | "op"; value: string }[] {
+  const tokens: { kind: "name" | "str" | "num" | "op"; value: string }[] = [];
+  let i = 0;
+  while (i < source.length) {
+    const ch = source[i]!;
+    if (/\s/.test(ch)) {
+      i++;
+      continue;
+    }
+    if (ch === "%") {
+      while (i < source.length && source[i] !== "\n") i++;
+      continue;
+    }
+    if (ch === "(") {
+      let j = i + 1;
+      let value = "";
+      while (j < source.length) {
+        if (source[j] === "\\") {
+          value += source[j]! + (source[j + 1] ?? "");
+          j += 2;
+          continue;
+        }
+        if (source[j] === ")") break;
+        value += source[j];
+        j++;
+      }
+      tokens.push({ kind: "str", value });
+      i = j + 1;
+      continue;
+    }
+    if (ch === "/") {
+      let j = i + 1;
+      while (j < source.length && /[A-Za-z0-9]/.test(source[j]!)) j++;
+      tokens.push({ kind: "name", value: source.slice(i, j) });
+      i = j;
+      continue;
+    }
+    if (/[0-9.+\-]/.test(ch)) {
+      let j = i + 1;
+      while (j < source.length && /[0-9.]/.test(source[j]!)) j++;
+      tokens.push({ kind: "num", value: source.slice(i, j) });
+      i = j;
+      continue;
+    }
+    if (/[A-Za-z*]/.test(ch)) {
+      let j = i + 1;
+      while (j < source.length && /[A-Za-z*]/.test(source[j]!)) j++;
+      tokens.push({ kind: "op", value: source.slice(i, j) });
+      i = j;
+      continue;
+    }
+    tokens.push({ kind: "op", value: ch });
+    i++;
+  }
+  return tokens;
+}
+
+function decodePdfString(value: string): string {
+  return value.replace(/\\([()\\])/g, "$1").replace(/\\n/g, "\n");
+}
+
+function decompressStreams(body: Buffer): string[] {
+  const data = body.toString("latin1");
+  const out: string[] = [data];
+  const bytes = body;
+  let i = 0;
+  while (i < bytes.length) {
+    const j = bytes.indexOf("stream", i);
+    if (j < 0) break;
+    const start = bytes.indexOf(0x0a, j) + 1;
+    const end = bytes.indexOf("endstream", start);
+    if (start <= 0 || end < 0) break;
+    const chunk = bytes.subarray(start, end);
+    i = end + 9;
+    for (const inflate of [inflateSync, inflateRawSync]) {
+      try {
+        out.push(inflate(chunk).toString("latin1"));
+        break;
+      } catch {
+        /* not this wrapper */
+      }
+    }
+  }
+  return out;
+}
+
+function fontMap(streams: string[]): Record<string, string> {
+  const objectBases: Record<string, string> = {};
+  for (const text of streams) {
+    if (/^\d+(?:\s+\d+)+\s*</.test(text)) readObjectStream(text, objectBases);
+    for (const match of text.matchAll(/(\d+)\s+0\s+obj[\s\S]{0,400}?\/BaseFont\s*\/([^\s/>]+)/g)) objectBases[match[1]!] = cleanFont(match[2]!);
+  }
+  const map: Record<string, string> = {};
+  for (const text of streams) {
+    for (const match of text.matchAll(/\/(F\d+)\s+(\d+)\s+0\s+R/g)) {
+      const base = objectBases[match[2]!];
+      if (base) map[match[1]!] = base;
+    }
+  }
+  return map;
+}
+
+function readObjectStream(text: string, into: Record<string, string>) {
+  const header = text.split("<<", 1)[0] ?? "";
+  const nums = header.trim().split(/\s+/);
+  if (nums.length < 4 || nums.length % 2) return;
+  const body = text.slice(header.length);
+  for (let i = 0; i < nums.length; i += 2) {
+    const obj = nums[i]!;
+    const offset = Number(nums[i + 1]);
+    if (!/^\d+$/.test(obj) || !Number.isFinite(offset)) return;
+    const slice = body.slice(offset, offset + 240);
+    const base = slice.match(/\/BaseFont\s*\/([^\s/>]+)/);
+    if (base) into[obj] = cleanFont(base[1]!);
+  }
+}
+
+function cleanFont(name: string): string {
+  return name.replace(/^[A-Z]{6}\+/, "");
+}
+
+type ParagraphSource = {
+  sireParagraph?: string;
+  dams?: { generation: 1 | 2 | 3; name: string; intro: string; entries: { name: string; sexSire: string }[] }[];
+  flags?: string[];
+};
+
+/** A catalog we can read as words but not as fonts. Bold stays unset. */
+export function unknownCatalogParagraphs(page: ParagraphSource): CatalogParagraph[] {
+  const paragraphs: CatalogParagraph[] = [];
+  if (page.sireParagraph) paragraphs.push(unknownParagraph("sire", page.sireParagraph));
+  for (const dam of page.dams ?? []) {
+    const label = dam.generation === 1 ? "1st dam" : dam.generation === 2 ? "2nd dam" : "3rd dam";
+    paragraphs.push(unknownParagraph("damHeading", label));
+    if (dam.name) paragraphs.push(unknownParagraph("damHeading", dam.name));
+    if (dam.intro) paragraphs.push(unknownParagraph("dam", dam.intro));
+    for (const entry of dam.entries) paragraphs.push(unknownParagraph("produce", [entry.name, entry.sexSire].filter(Boolean).join(" ")));
+  }
+  for (const flag of page.flags ?? []) paragraphs.push(unknownParagraph("footer", flag));
+  return paragraphs;
+}
+
+function unknownParagraph(kind: CatalogParagraph["kind"], text: string): CatalogParagraph {
+  return {
+    kind,
+    indentLevel: 0,
+    updatedMarker: false,
+    emphasis: "unknown",
+    runs: [{ text, bold: null, caps: isCaps(text), strike: false, updated: false, emphasis: "unknown" }],
+  };
+}
+
+type Paintable = {
+  paragraphs?: CatalogParagraph[];
+  dams?: { entries: { name: string; blackType: boolean }[] }[];
+};
+
+/** Replace unknown paragraphs when the PDF names its fonts. Leave the page unknown when it does not. */
+export function withPdfEmphasis(page: Paintable, body: Buffer): void {
+  const parsed = catalogParagraphsFromPdf(body);
+  if (!parsed?.known || parsed.paragraphs.length === 0) return;
+  page.paragraphs = parsed.paragraphs;
+  paintBlackType(page);
+}
+
+export function useKnownParagraphs(page: Paintable, paragraphs: CatalogParagraph[] | undefined): void {
+  if (!paragraphs?.some((paragraph) => paragraph.emphasis !== "unknown")) return;
+  page.paragraphs = paragraphs;
+  paintBlackType(page);
+}
+
+export function catalogFamilyNames(paragraphs: CatalogParagraph[] | undefined): string[] {
+  const names: string[] = [];
+  for (const paragraph of paragraphs ?? []) {
+    if (paragraph.emphasis !== "winner" && paragraph.emphasis !== "placed") continue;
+    if (paragraph.kind !== "produce" && paragraph.kind !== "damHeading") continue;
+    const run = paragraph.runs.find((item) => (item.emphasis === "winner" || item.emphasis === "placed") && !item.grade);
+    const name = nameOf(run?.text ?? "");
+    if (name.length < 3 || /^(1st|2nd|3rd) dam$/i.test(name)) continue;
+    names.push(name);
+  }
+  return [...new Set(names)];
+}
+
+function paintBlackType(page: Paintable) {
+  for (const dam of page.dams ?? []) {
+    for (const entry of dam.entries) {
+      const match = (page.paragraphs ?? []).find(
+        (paragraph) => paragraph.kind === "produce" && paragraph.runs.some((run) => nameOf(run.text) === entry.name),
+      );
+      entry.blackType = !!match && (match.emphasis === "winner" || match.emphasis === "placed");
+    }
+  }
+}
+
+function nameOf(text: string): string {
+  return text.replace(/\s*\(.*$/, "").replace(/[,.].*$/, "").trim();
+}

@@ -12,6 +12,7 @@ const { app } = require("../dist/app");
 const auth = require("../dist/middleware/auth");
 const { supabase } = require("../dist/lib/supabase");
 const { parseCatalogPage } = require("../dist/lib/auction/catalogPage");
+const { withPdfEmphasis } = require("../dist/lib/auction/pdfEmphasis");
 const { refreshCatalogIndex, trigramScore } = require("../dist/lib/auction/catalogSearch");
 
 const fasig = fs.readFileSync("tests/fixtures/catalog/fasig-2023-1023-155.txt", "utf8");
@@ -32,6 +33,7 @@ before(async () => {
     [house],
   )).rows[0].id;
   const page = parseCatalogPage(fasig, "fasig", "https://www.fasigtipton.com/catalogs/2023/1023/155.pdf");
+  withPdfEmphasis(page, fs.readFileSync("tests/fixtures/catalog/fasig-2023-1023-155.pdf"));
   hipId = (await db.query(
     `insert into auction_hips (sale_id, breed, hip, hip_num, sire, dam, foaling_date, foaling_year, sire_key, dam_key, source_pdf_url)
      values ($1, 'TB', '155', 155, 'Omaha Beach', 'Blenheim Palace', '2022-04-26', 2022, 'omaha beach', 'blenheim palace', $2) returning id`,

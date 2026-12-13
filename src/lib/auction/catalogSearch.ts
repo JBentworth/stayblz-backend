@@ -7,6 +7,7 @@ import { sendNotice } from "../notify";
 import { auctionBreed } from "./facts";
 import { matchHip } from "./match";
 import type { CatalogPage } from "./catalogPage";
+import { catalogFamilyNames } from "./pdfEmphasis";
 
 export type CatalogHit = {
   catalogPageId: string;
@@ -273,7 +274,7 @@ export async function refreshCatalogIndex(hipId: string): Promise<void> {
     if (horse.data?.name) registered = String(horse.data.name);
   }
   const doc = page.data.document as CatalogPage;
-  const family = (doc.dams ?? []).flatMap((dam) => dam.entries.filter((entry) => entry.blackType).map((entry) => entry.name));
+  const family = catalogFamilyNames(doc.paragraphs);
   const parsedYear = doc.foalingDate ? Number(doc.foalingDate.slice(0, 4)) : hip.data.foaling_year;
   const year = Number.isInteger(parsedYear) ? parsedYear : null;
   const row = {
