@@ -89,3 +89,20 @@ Undo, with Jason's approval, after the flag is off:
 `migrations/202612130006_auction_catalog_search.down.sql`
 
 The down file drops the search index and `search_alerts`, and the `search` notification kind. It does not delete catalog pages or horses.
+
+## Upcoming Auctions hub
+
+Apply, after the auction archive migration:
+
+`migrations/202612130001_auction_hub.sql`
+
+Undo when no one needs the hub rows. Catalog pages and catalog search are separate and can stay.
+
+`migrations/202612130001_auction_hub.down.sql`
+
+The down file removes the hub tables, the auctions notification category, and the Featured auction products.
+It puts the billing purchase functions back to the stallion/marketplace versions. It does not delete catalog PDFs
+or conformation photos already stored for the auction archive. Seller-uploaded featured photos under `hub/` in
+`auction-photos` are left in the bucket; remove those objects only if you mean to delete the pictures.
+
+Set `FEATURE_AUCTIONS_HUB=off` to hide the hub (every hub route answers 404) without dropping tables.

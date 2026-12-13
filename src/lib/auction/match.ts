@@ -171,6 +171,28 @@ export async function rematchSubject(kind: "horse" | "stallion" | "owner_horse",
     if (!others.some((item) => item.id === subject.id && item.kind === subject.kind)) others.push(subject);
     await saveScores(hip.id, others);
   }
+  await rematchHubHips(subject);
+}
+
+async function rematchHubHips(subject: Tagged) {
+  if (subject.year == null || subject.nameKey.length < 3) return;
+  const { data, error } = await supabase.from("hub_hips").select("id,name_key,sire_key,dam_key,foaling_year").eq("name_key", subject.nameKey).eq("foaling_year", subject.year).limit(20);
+  if (error) return;
+  for (const hip of data ?? []) {
+    const decisions = await findSubjectMatches({
+      id: hip.id,
+      breed: subject.breed,
+      nameKey: hip.name_key,
+      year: hip.foaling_year,
+      sireKey: hip.sire_key,
+      damKey: hip.dam_key,
+      registrationKey: subject.registrationKey,
+    });
+    const winner = decisions.find((row) => row.confirmed && row.id === subject.id);
+    if (!winner) continue;
+    const column = winner.kind === "stallion" ? "stallion_id" : winner.kind === "owner_horse" ? "owner_horse_id" : "horse_id";
+    await supabase.from("hub_hips").update({ [column]: subject.id }).eq("id", hip.id);
+  }
 }
 
 async function candidateHips(subject: Tagged): Promise<HipRow[]> {
@@ -234,6 +256,16 @@ async function loadOne(kind: "horse" | "stallion" | "owner_horse", id: string): 
   const breed = auctionBreed(data.breed);
   if (!breed) return null;
   return { id, kind: "owner_horse", breed, nameKey: auctionNameKey(data.name), year: data.foaled_year ?? null, sireKey: auctionNameKey(data.sire), damKey: auctionNameKey(data.dam), registrationKey: "" };
+}
+
+/** Same scorer the catalog archive uses, for a hip that is only a link on the Upcoming Auctions hub. */
+export async function findSubjectMatches(side: MatchSide) {
+  const subjects = await subjectsForHip(side.breed, side.year, side.registrationKey);
+  const scored = subjects.flatMap((subject) => {
+    const score = matchScore(side, subject);
+    return score ? [{ ...score, kind: subject.kind }] : [];
+  });
+  return decideMatches(scored).map((row) => ({ ...row, kind: scored.find((item) => item.id === row.id)?.kind ?? "horse" }));
 }
 
 /** Called when a horse or stallion is saved. A missing auction table must not fail that save. */

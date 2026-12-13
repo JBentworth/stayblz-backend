@@ -277,6 +277,7 @@ const MIGRATIONS = [
   "202612120007_stallion_breeding_reports.sql",
   "202612120009_workout_videos.sql",
   "202612130001_workout_ingest_errors.sql",
+  "202612130001_auction_hub.sql",
   "202612130004_workout_horse_index.sql",
   "202612130005_auction_catalog_pages.sql",
   "202612130006_auction_catalog_search.sql",

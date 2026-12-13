@@ -78,6 +78,13 @@ const PUBLIC_ROUTES = [
   'GET /api/public/racing/horses/:id/catalog-pages',
   'GET /api/search/catalog', // catalog search. Off when FEATURE_AUCTION_ARCHIVE=off (404).
   'GET /api/stallions/:id/sales-history', // draft stallions 404 for anyone but the owner and staff
+  // Upcoming Auctions hub: sale facts and link-outs. Off when FEATURE_AUCTIONS_HUB=off (404).
+  'GET /api/auctions/',
+  'GET /api/auctions/featured',
+  'GET /api/auctions/:id',
+  'GET /api/auctions/:id/hips',
+  'GET /api/auctions/hips/:id',
+  'GET /api/auctions/hips/:id/photos/:photoId',
   'POST /api/public/stallions/:id/mating',
   // Marketplace cards for the Shopify store: the horse and one photo, nothing about the seller.
   'GET /api/public/marketplace/',
