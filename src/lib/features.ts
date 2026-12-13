@@ -17,6 +17,7 @@ export const FEATURE_ENV = {
   stallionBreedingReport: "FEATURE_STALLION_BREEDING_REPORT",
   workoutVideos: "FEATURE_WORKOUT_VIDEOS",
   workoutHorseIndex: "FEATURE_WORKOUT_HORSE_INDEX",
+  raceBroadcastLinks: "FEATURE_RACE_BROADCAST_LINKS",
 } as const;
 
 export type FeatureName = keyof typeof FEATURE_ENV;
@@ -39,6 +40,7 @@ export function featureFlags() {
     stallionBreedingReport: featureOn("stallionBreedingReport"),
     workoutVideos: featureOn("workoutVideos"),
     workoutHorseIndex: featureOn("workoutHorseIndex"),
+    raceBroadcastLinks: featureOn("raceBroadcastLinks"),
   };
 }
 
