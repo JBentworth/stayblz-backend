@@ -1,6 +1,7 @@
 import { mediaStore, supabaseFiles } from "./mediaStore";
 import { supabase } from "./supabase";
 import { notify } from "./notify";
+import { offerConfirmedWorkout } from "./tvAlertSend";
 import { featureOn } from "./features";
 import {
   LA_CREDIT,
@@ -173,6 +174,9 @@ export async function storeLosAlamitosClip(clip: LaClip, horses: MatchHorse[], d
       confidence: match.confidence,
       second_key: match.secondKey,
     });
+    if (match.status === "confirmed" && match.horse) {
+      await offerConfirmedWorkout({ horseId: match.horse.id, horseName: horse.name, clipId: data.id as string, track: "Los Alamitos" });
+    }
     if (match.horse && match.status === "suggested" && clip.workDate && withinWeek(clip.workDate, deps.now)) {
       const people = await followersOf(match.horse);
       if (people.length) {
@@ -328,6 +332,9 @@ export async function syncYoutubeChannels(deps: Pick<IngestDeps, "fetch" | "now"
             confidence: match.confidence,
             second_key: match.secondKey,
           });
+          if (match.status === "confirmed" && match.horse) {
+            await offerConfirmedWorkout({ horseId: match.horse.id, horseName: name, clipId: data.id as string, track: channel.name });
+          }
         }
       } catch (error) {
         lastError = failureLine("youtube", watchUrl, error);
