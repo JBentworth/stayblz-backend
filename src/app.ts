@@ -52,6 +52,7 @@ import publicPostRoutes from "./routes/publicPosts";
 import teamTaskRoutes from "./routes/teamTasks";
 import auctionPublicRoutes, { auctionAdminRouter, communitySalesHistory, horseCatalogPages, horseSalesHistory, stallionSalesHistory } from "./routes/auction";
 import catalogSearchRoutes, { catalogStubHorse } from "./routes/catalogSearch";
+import catalogHipRoutes, { catalogRefund } from "./routes/catalogLookup";
 import { supabase } from "./lib/supabase";
 import { createHash } from "node:crypto";
 import { apiLimit } from "./middleware/authLimits";
@@ -233,6 +234,8 @@ app.use("/api/auth", authRoutes);
 // Auction catalog facts. Registered before the stallion and racing routers so /sales-history is not swallowed.
 app.use("/api/auction", auctionPublicRoutes);
 app.use("/api/search", catalogSearchRoutes);
+app.use("/api/catalog-hips", catalogHipRoutes);
+app.post("/api/admin/catalog-purchases/:id/refund", ...catalogRefund);
 app.post("/api/catalog-pages/:id/horse", ...catalogStubHorse);
 app.get("/api/public/stallions/:id/sales-history", ...stallionSalesHistory);
 app.get("/api/public/racing/horses/:id/sales-history", ...horseSalesHistory);

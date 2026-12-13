@@ -18,6 +18,7 @@ export const FEATURE_ENV = {
   workoutVideos: "FEATURE_WORKOUT_VIDEOS",
   workoutHorseIndex: "FEATURE_WORKOUT_HORSE_INDEX",
   auctionArchive: "FEATURE_AUCTION_ARCHIVE",
+  catalogLookup: "FEATURE_CATALOG_LOOKUP",
 } as const;
 
 export type FeatureName = keyof typeof FEATURE_ENV;
@@ -41,7 +42,14 @@ export function featureFlags() {
     workoutVideos: featureOn("workoutVideos"),
     workoutHorseIndex: featureOn("workoutHorseIndex"),
     auctionArchive: featureOn("auctionArchive"),
+    catalogLookup: featureOn("catalogLookup"),
+    catalogPaywall: catalogPaywallOn(),
   };
+}
+
+/** Off unless set to on. An unset paywall leaves catalog pages free and never calls Stripe. */
+export function catalogPaywallOn() {
+  return (process.env.FEATURE_CATALOG_PAYWALL ?? "").trim().toLowerCase() === "on";
 }
 
 const hidden = (res: Response) => res.status(404).json({ error: "Route not found.", code: "route_not_found" });
