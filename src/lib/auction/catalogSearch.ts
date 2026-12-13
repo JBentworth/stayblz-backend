@@ -1,0 +1,391 @@
+/**
+ * Catalog search sits behind the horse search. Names are matched without accents, then by trigram.
+ * A black-type relative is a family hit, not the horse. Race stats are never read from a catalog.
+ */
+import { supabase } from "../supabase";
+import { sendNotice } from "../notify";
+import { auctionBreed } from "./facts";
+import { matchHip } from "./match";
+import type { CatalogPage } from "./catalogPage";
+import { catalogFamilyNames } from "./pdfEmphasis";
+
+export type CatalogHit = {
+  catalogPageId: string;
+  horseId: string | null;
+  displayName: string;
+  hip: string;
+  sale: string;
+  saleDate: string | null;
+  sire: string;
+  dam: string;
+  matchReason: "name" | "sire_dam" | "hip" | "family" | "title" | "consignor" | "sale";
+};
+
+export type CatalogSearch = { q: string; results: CatalogHit[]; suggestions: string[] };
+
+type Row = {
+  hip_id: string;
+  registered_name: string;
+  title: string;
+  sire: string;
+  dam: string;
+  damsire: string;
+  sex: string;
+  foaling_year: number | null;
+  sale_name: string;
+  sale_date: string | null;
+  hip: string;
+  consignor: string;
+  source: string;
+  family_names: string;
+  identity_text: string;
+  family_text: string;
+  horse_id: string | null;
+};
+
+const HOUSES: Record<string, string> = {
+  fasig: "fasig",
+  tipton: "fasig",
+  keeneland: "keeneland",
+  obs: "obs",
+  ocala: "obs",
+  heritage: "heritage",
+  losalamitos: "losalamitos",
+};
+
+const RESULT_SCORE = 0.55;
+
+export function unaccent(value: string): string {
+  return value.normalize("NFD").replace(/\p{M}/gu, "");
+}
+
+/** Lower case, accents dropped, punctuation turned into spaces. */
+export function normalizeQuery(value: string): string {
+  return unaccent(value).toLowerCase().replace(/[^a-z0-9]+/g, " ").replace(/\s+/g, " ").trim();
+}
+
+export function trigramScore(left: string, right: string): number {
+  const a = trigrams(normalizeQuery(left));
+  const b = trigrams(normalizeQuery(right));
+  if (!a.size || !b.size) return 0;
+  let shared = 0;
+  for (const gram of a) if (b.has(gram)) shared += 1;
+  return (2 * shared) / (a.size + b.size);
+}
+
+function trigrams(value: string): Set<string> {
+  const padded = `  ${value}  `;
+  const grams = new Set<string>();
+  for (let i = 0; i < padded.length - 2; i++) grams.add(padded.slice(i, i + 3));
+  return grams;
+}
+
+function fieldScore(query: string, field: string): number {
+  const q = normalizeQuery(query);
+  const f = normalizeQuery(field);
+  if (!q || !f) return 0;
+  if (f === q) return 1;
+  if (f.includes(q) || q.includes(f)) return 0.92;
+  return trigramScore(q, f);
+}
+
+function parseAsk(raw: string): { text: string; hip: string; source: string; sire: string; dam: string } {
+  const text = normalizeQuery(raw);
+  const hip = text.match(/\bhip\s*#?\s*(\d{1,5}[a-z]?)\b/)?.[1] ?? "";
+  let source = "";
+  const compact = text.replace(/\s+/g, "");
+  for (const [word, code] of Object.entries(HOUSES)) {
+    if (text.includes(word) || compact.includes(word.replace(/\s+/g, ""))) source = code;
+  }
+  const cross = text.match(/^(.+?)\s+x\s+(.+)$/);
+  return { text, hip, source, sire: cross?.[1]?.trim() ?? "", dam: cross?.[2]?.trim() ?? "" };
+}
+
+function sireDamSplit(text: string): { sire: string; dam: string } | null {
+  const words = text.split(" ").filter(Boolean);
+  if (words.length < 2) return null;
+  let best: { sire: string; dam: string; score: number } | null = null;
+  for (let i = 1; i < words.length; i++) {
+    const sire = words.slice(0, i).join(" ");
+    const dam = words.slice(i).join(" ");
+    if (sire.length < 3 || dam.length < 3) continue;
+    const score = sire.length + dam.length;
+    if (!best || score > best.score) best = { sire, dam, score };
+  }
+  return best ? { sire: best.sire, dam: best.dam } : null;
+}
+
+function displayName(row: Row): string {
+  if (row.registered_name.trim()) return row.registered_name.trim();
+  const sex = row.sex ? ` ${row.sex}` : "";
+  const year = row.foaling_year ? `, ${row.foaling_year}` : "";
+  const parents = [row.sire, row.dam].filter(Boolean).join(" – ");
+  return `${parents}${sex}${year}`.trim() || row.title || `Hip ${row.hip}`;
+}
+
+function day(value: string | null): string | null {
+  return value ? String(value).slice(0, 10) : null;
+}
+
+function hit(row: Row, reason: CatalogHit["matchReason"]): CatalogHit {
+  return {
+    catalogPageId: "",
+    horseId: row.horse_id,
+    displayName: displayName(row),
+    hip: row.hip,
+    sale: row.sale_name,
+    saleDate: day(row.sale_date),
+    sire: row.sire,
+    dam: row.dam,
+    matchReason: reason,
+  };
+}
+
+type Scored = { row: Row; score: number; reason: CatalogHit["matchReason"] };
+
+function scoreRow(row: Row, ask: ReturnType<typeof parseAsk>): Scored | null {
+  if (ask.hip && row.hip.toLowerCase() === ask.hip && (!ask.source || row.source === ask.source)) {
+    return { row, score: 1, reason: "hip" };
+  }
+  if (ask.hip && row.hip.toLowerCase() !== ask.hip) return null;
+  const name = fieldScore(ask.text, row.registered_name);
+  const title = fieldScore(ask.text, row.title);
+  const sireQ = ask.sire || sireDamSplit(ask.text)?.sire || "";
+  const damQ = ask.dam || sireDamSplit(ask.text)?.dam || "";
+  const sire = fieldScore(sireQ, row.sire);
+  const dam = fieldScore(damQ, row.dam);
+  const parents = sireQ && damQ ? Math.min(sire, dam) : 0;
+  const consignor = fieldScore(ask.text, row.consignor);
+  const sale = fieldScore(ask.text, row.sale_name);
+  const family = Math.max(
+    ...row.family_names.split("\n").map((name) => fieldScore(ask.text, name)),
+    0,
+  );
+  const horseScore = Math.max(name, title, parents, consignor, sale);
+  if (family >= RESULT_SCORE && family > horseScore) return { row, score: family, reason: "family" };
+  if (ask.hip) return null;
+  if (parents >= 0.5 && parents >= name && parents >= title) return { row, score: parents, reason: "sire_dam" };
+  if (name >= RESULT_SCORE) return { row, score: name, reason: "name" };
+  if (title >= RESULT_SCORE) return { row, score: title, reason: "title" };
+  if (consignor >= 0.7) return { row, score: consignor, reason: "consignor" };
+  if (sale >= 0.7) return { row, score: sale, reason: "sale" };
+  return null;
+}
+
+const SEARCH_COLS =
+  "hip_id,registered_name,title,sire,dam,damsire,sex,foaling_year,sale_name,sale_date,hip,consignor,source,family_names,identity_text,family_text,horse_id";
+
+async function candidates(ask: ReturnType<typeof parseAsk>): Promise<Row[]> {
+  const found = new Map<string, Row>();
+  const take = (data: Row[] | null) => {
+    for (const row of data ?? []) found.set(row.hip_id, row);
+  };
+  if (ask.hip) {
+    const exact = await supabase.from("auction_catalog_search").select(SEARCH_COLS).eq("hip", ask.hip.toUpperCase()).limit(20);
+    if (!exact.error) take(exact.data as Row[]);
+  }
+  const tokens = ask.text.split(" ").filter((token) => token.length >= 3).slice(0, 4);
+  for (const token of tokens) {
+    const like = `%${token.replace(/[%_]/g, "")}%`;
+    const [identity, family] = await Promise.all([
+      supabase.from("auction_catalog_search").select(SEARCH_COLS).ilike("identity_text", like).limit(40),
+      supabase.from("auction_catalog_search").select(SEARCH_COLS).ilike("family_text", like).limit(40),
+    ]);
+    if (!identity.error) take(identity.data as Row[]);
+    if (!family.error) take(family.data as Row[]);
+  }
+  const letter = ask.text[0];
+  if (letter && /[a-z]/.test(letter)) {
+    const prefix = await supabase.from("auction_catalog_search").select(SEARCH_COLS).ilike("identity_text", `${letter}%`).limit(80);
+    if (!prefix.error) take(prefix.data as Row[]);
+  }
+  return [...found.values()];
+}
+
+async function pageIds(hipIds: string[]): Promise<Map<string, string>> {
+  if (!hipIds.length) return new Map();
+  const { data, error } = await supabase.from("auction_catalog_pages").select("id,hip_id").in("hip_id", hipIds).limit(50);
+  if (error || !data) return new Map();
+  return new Map(data.map((row: { id: string; hip_id: string }) => [row.hip_id, row.id]));
+}
+
+export async function searchCatalog(raw: string): Promise<CatalogSearch> {
+  const q = raw.trim().slice(0, 80);
+  if (normalizeQuery(q).length < 2) return { q, results: [], suggestions: [] };
+  const ask = parseAsk(q);
+  let rows: Row[] = [];
+  try {
+    rows = await candidates(ask);
+  } catch {
+    return { q, results: [], suggestions: [] };
+  }
+  const ranked = rows
+    .map((row) => scoreRow(row, ask))
+    .filter((row): row is Scored => !!row && row.score >= RESULT_SCORE)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 8);
+  const ids = await pageIds(ranked.map((row) => row.row.hip_id));
+  const results = ranked.map((row) => ({ ...hit(row.row, row.reason), catalogPageId: ids.get(row.row.hip_id) ?? row.row.hip_id }));
+  const suggestions = results.length ? [] : await suggestNames(q);
+  return { q, results, suggestions };
+}
+
+/** Up to five closest names when nothing matched. Horses, stallions, and catalog names. */
+export async function suggestNames(raw: string): Promise<string[]> {
+  const q = normalizeQuery(raw);
+  if (q.length < 2) return [];
+  const letter = q[0] ?? "";
+  const like = `${letter}%`;
+  const names: string[] = [];
+  const horses = await supabase.from("racing_horses").select("name").ilike("name", like).limit(80);
+  const stallions = await supabase.from("stallions").select("name").ilike("name", like).limit(80);
+  const pages = await Promise.all(
+    ["registered_name", "sire", "dam", "title"].map((column) =>
+      supabase.from("auction_catalog_search").select("registered_name,sire,dam,title").ilike(column, like).limit(40),
+    ),
+  );
+  for (const row of horses.data ?? []) names.push(row.name);
+  for (const row of stallions.data ?? []) names.push(row.name);
+  for (const page of pages) for (const row of page.data ?? []) names.push(row.registered_name, row.sire, row.dam, row.title);
+  const best = new Map<string, { name: string; score: number }>();
+  for (const name of names) {
+    const clean = name?.trim();
+    if (!clean) continue;
+    const score = trigramScore(q, clean);
+    if (score < 0.3) continue;
+    const key = normalizeQuery(clean);
+    const have = best.get(key);
+    if (!have || score > have.score) best.set(key, { name: clean, score });
+  }
+  return [...best.values()].sort((a, b) => b.score - a.score).slice(0, 5).map((row) => row.name);
+}
+
+export async function refreshCatalogIndex(hipId: string): Promise<void> {
+  const page = await supabase.from("auction_catalog_pages").select("hip_id,document,linked_horse_id").eq("hip_id", hipId).maybeSingle();
+  if (page.error || !page.data) return;
+  const hip = await supabase.from("auction_hips").select("sale_id,horse_name,foaling_year").eq("id", hipId).maybeSingle();
+  if (hip.error || !hip.data) return;
+  const sale = await supabase.from("auction_sales").select("name,start_date,breed").eq("id", hip.data.sale_id).maybeSingle();
+  const confirmed = await supabase.from("hip_matches").select("horse_id").eq("hip_id", hipId).eq("confirmed", true).eq("rejected", false).limit(1);
+  const horseId = (page.data.linked_horse_id as string | null) || (confirmed.data?.[0]?.horse_id as string | undefined) || null;
+  let registered = String(hip.data.horse_name ?? "");
+  if (horseId) {
+    const horse = await supabase.from("racing_horses").select("name").eq("id", horseId).maybeSingle();
+    if (horse.data?.name) registered = String(horse.data.name);
+  }
+  const doc = page.data.document as CatalogPage;
+  const family = catalogFamilyNames(doc.paragraphs);
+  const parsedYear = doc.foalingDate ? Number(doc.foalingDate.slice(0, 4)) : hip.data.foaling_year;
+  const year = Number.isInteger(parsedYear) ? parsedYear : null;
+  const row = {
+    registered_name: registered.slice(0, 80),
+    title: (doc.title ?? "").slice(0, 80),
+    sire: (doc.pedigree?.sire?.name ?? "").slice(0, 80),
+    dam: (doc.pedigree?.dam?.name ?? "").slice(0, 80),
+    damsire: (doc.pedigree?.grandparents?.[2]?.name || doc.dams?.[0]?.by || "").slice(0, 80),
+    sex: (doc.sex ?? "").slice(0, 20),
+    foaling_year: year,
+    sale_name: String(sale.data?.name ?? "").slice(0, 160),
+    sale_date: sale.data?.start_date ?? null,
+    hip: doc.hip,
+    consignor: (doc.consignor ?? "").slice(0, 160),
+    source: doc.source,
+    family_names: family.join("\n").slice(0, 4000),
+    identity_text: "",
+    family_text: normalizeQuery(family.join(" ")),
+    horse_id: horseId,
+  };
+  row.identity_text = normalizeQuery(
+    [row.registered_name, row.title, row.sire, row.dam, row.damsire, row.foaling_year ?? "", row.sale_name, row.hip, row.consignor, row.source].join(" "),
+  );
+  const existing = await supabase.from("auction_catalog_search").select("hip_id").eq("hip_id", hipId).maybeSingle();
+  if (existing.data) await supabase.from("auction_catalog_search").update(row).eq("hip_id", hipId);
+  else await supabase.from("auction_catalog_search").insert({ hip_id: hipId, ...row });
+  if (registered.trim()) await notifySearchAlerts(registered.trim(), horseId ? `/racing/horses/${horseId}` : `/search/catalog?q=${encodeURIComponent(registered.trim())}`);
+}
+
+/** One bell per saved search, the first time that name appears. */
+export async function notifySearchAlerts(name: string, link: string): Promise<void> {
+  const key = normalizeQuery(name).slice(0, 80);
+  if (key.length < 2) return;
+  const waiting = await supabase.from("search_alerts").select("id,user_id").eq("normalized_query", key).is("notified_at", null).limit(50);
+  if (waiting.error || !waiting.data?.length) return;
+  const stamp = new Date().toISOString();
+  for (const row of waiting.data) {
+    await supabase.from("search_alerts").update({ notified_at: stamp }).eq("id", row.id).is("notified_at", null);
+  }
+  await sendNotice({
+    kind: "search",
+    to: waiting.data.map((row: { user_id: string }) => row.user_id),
+    title: `Now on Stayblz: ${name}`,
+    body: `${name} is on Stayblz.`,
+    link,
+    ref: `search:${key}`,
+  });
+}
+
+export async function ensureCatalogHorse(pageId: string): Promise<{ horseId: string; created: boolean; claimed: false } | null> {
+  const page = await supabase.from("auction_catalog_pages").select("id,hip_id,document,linked_horse_id").eq("id", pageId).maybeSingle();
+  if (page.error || !page.data) return null;
+  if (page.data.linked_horse_id) return { horseId: page.data.linked_horse_id, created: false, claimed: false };
+  await matchHip(page.data.hip_id);
+  const confirmed = await supabase.from("hip_matches").select("horse_id").eq("hip_id", page.data.hip_id).eq("confirmed", true).eq("rejected", false).limit(1);
+  const already = confirmed.data?.[0]?.horse_id as string | undefined;
+  if (already) {
+    await supabase.from("auction_catalog_pages").update({ linked_horse_id: already }).eq("hip_id", page.data.hip_id);
+    await refreshCatalogIndex(page.data.hip_id);
+    return { horseId: already, created: false, claimed: false };
+  }
+  const doc = page.data.document as CatalogPage;
+  const hip = await supabase.from("auction_hips").select("sale_id,horse_name,foaling_year,sire,dam").eq("id", page.data.hip_id).maybeSingle();
+  const sale = hip.data ? await supabase.from("auction_sales").select("breed").eq("id", hip.data.sale_id).maybeSingle() : null;
+  const breed = auctionBreed(sale?.data?.breed) === "QH" ? "quarter_horse" : "thoroughbred";
+  const sire = doc.pedigree?.sire?.name || hip.data?.sire || "";
+  const dam = doc.pedigree?.dam?.name || hip.data?.dam || "";
+  const registered = String(hip.data?.horse_name ?? "").trim();
+  let name = (registered || `${sire} x ${dam}` || doc.title || `Hip ${doc.hip}`).replace(/\s+/g, " ").trim().slice(0, 40);
+  if (!name) name = `Hip ${doc.hip}`;
+  const year = doc.foalingDate ? Number(doc.foalingDate.slice(0, 4)) : hip.data?.foaling_year ?? null;
+  const sex = ["colt", "filly", "gelding", "horse", "mare", "ridgling"].includes(doc.sex) ? doc.sex : "";
+  const inserted = await supabase
+    .from("racing_horses")
+    .insert({
+      name,
+      country: "",
+      foaled_year: year,
+      sex,
+      color: (doc.color ?? "").slice(0, 30),
+      sire: sire.slice(0, 40),
+      dam: dam.slice(0, 40),
+      breed,
+    })
+    .select("id")
+    .single();
+  if (inserted.error || !inserted.data) return null;
+  const horseId = inserted.data.id as string;
+  await supabase.from("hip_matches").insert({
+    hip_id: page.data.hip_id,
+    horse_id: horseId,
+    score: 0.96,
+    method: "sire_dam_year",
+    confirmed: true,
+  });
+  await supabase.from("sales_history").update({ horse_id: horseId }).eq("hip_id", page.data.hip_id);
+  await supabase.from("auction_catalog_pages").update({ linked_horse_id: horseId }).eq("hip_id", page.data.hip_id);
+  await refreshCatalogIndex(page.data.hip_id);
+  return { horseId, created: true, claimed: false };
+}
+
+export async function saveSearchAlert(userId: string, raw: string): Promise<{ id: string; created: boolean; count: number } | { error: "too_many" | "short" }> {
+  const normalized = normalizeQuery(raw).slice(0, 80);
+  if (normalized.length < 2) return { error: "short" };
+  const existing = await supabase.from("search_alerts").select("id").eq("user_id", userId).eq("normalized_query", normalized).maybeSingle();
+  const count = await supabase.from("search_alerts").select("id").eq("user_id", userId).limit(21);
+  const total = count.data?.length ?? 0;
+  if (existing.data) return { id: existing.data.id, created: false, count: total };
+  if (total >= 20) return { error: "too_many" };
+  const inserted = await supabase.from("search_alerts").insert({ user_id: userId, normalized_query: normalized }).select("id").single();
+  if (inserted.error || !inserted.data) return { error: "short" };
+  return { id: inserted.data.id, created: true, count: total + 1 };
+}
+

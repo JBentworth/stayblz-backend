@@ -35,6 +35,8 @@ import {
 } from "../lib/communityHorses";
 import { horseAlert } from "../lib/horseAlerts";
 import { featureOn } from "../lib/features";
+import { rememberAuctionMatch } from "../lib/auction/match";
+import { notifySearchAlerts, searchCatalog } from "../lib/auction/catalogSearch";
 import {
   InputError,
   commentInput,
@@ -744,6 +746,8 @@ router.post(
     const { data, error } = await supabase.from("owner_horses").insert({ ...input, owner_id: owner }).select(HORSE_COLUMNS).single();
     if (error || !data) return unavailable(res, error);
     await suggestIndexForOwnerHorse({ id: data.id as string, name: String(data.name), breed: String(data.breed ?? "") }).catch(() => undefined);
+    await rememberAuctionMatch("owner_horse", data.id);
+    if (featureOn("auctionArchive")) await notifySearchAlerts(String(data.name), `/community/horses/${data.id}`).catch(() => undefined);
     let shared = false;
     if (req.body?.share === true) {
       const audience = await shareAudience(owner, data.visibility);
@@ -799,6 +803,7 @@ router.patch(
 
     const data = await applyDetails(current, update);
     if (!data) return unavailable(res);
+    await rememberAuctionMatch("owner_horse", data.id);
     tellOwners(current, viewer, `${clipName(current.name)} was updated`, "Another owner changed its details. Tap to see the horse.", undefined, true);
     res.json({ horse: await view(data) });
   }),
@@ -2056,6 +2061,8 @@ router.get(
     const lower = q.replace(/\\/g, "").toLowerCase();
     visible.sort((a, b) => Number(!a.name.toLowerCase().startsWith(lower)) - Number(!b.name.toLowerCase().startsWith(lower)));
 
+    const horseHits = visible.slice(0, 6);
+    const catalog = featureOn("auctionArchive") && horseHits.length < 2 ? await searchCatalog(lower) : { q: lower, results: [], suggestions: [] as string[] };
     res.json({
       // Placeholder/test accounts stay out of the site search too, like the Members list (boss: hide test profiles).
       people: (Array.isArray(people.data) ? people.data : []).filter(listedMember).map((r: any) => ({
@@ -2065,7 +2072,7 @@ router.get(
         horses: num(r.horses),
         me: !!r.me,
       })),
-      horses: visible.slice(0, 6).map((h) => ({
+      horses: horseHits.map((h) => ({
         id: h.id,
         name: h.name,
         breed: h.breed,
@@ -2074,6 +2081,8 @@ router.get(
         owner: { id: h.owner_id, name: names.get(h.owner_id) ?? "Stayblz member" },
         mine: h.owner_id === viewer,
       })),
+      catalog: catalog.results,
+      suggestions: horseHits.length === 0 && catalog.results.length === 0 ? catalog.suggestions : [],
     });
   }),
 );
