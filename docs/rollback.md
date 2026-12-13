@@ -111,3 +111,17 @@ Undo, with Jason's approval, after the lookup flag is off:
 `migrations/202612140001_catalog_hip_index.down.sql`
 
 The down files drop the hip index, suggestions, purchases, and the checksum columns on catalog pages. They do not delete catalog pages or horses.
+
+## Catalog page for any horse
+
+`FEATURE_CATALOG_ANY_HORSE` is off unless it is exactly `on`. Off, `GET /api/horses/:id/catalog-page` answers 404. The weekly hip-index refresh does not run unless `AUCTION_INGEST_SCHEDULE=on`, and even then the CLI starts it. This change does not turn the flag on and does not write production.
+
+Apply, after the catalog lookup migrations, only when Jason says so:
+
+`migrations/202612150002_catalog_any_horse.sql`
+
+Undo, with Jason's approval, after the flag is off:
+
+`migrations/202612150002_catalog_any_horse.down.sql`
+
+The down file deletes Heritage Place, Ruidoso, and TQHA rows from the hip index, then restores the thoroughbred house check and drops the catalogued-horse name columns. It does not delete horses or catalog pages.

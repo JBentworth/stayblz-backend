@@ -5,7 +5,7 @@
  */
 import { unknownCatalogParagraphs, type CatalogParagraph } from "./pdfEmphasis";
 
-export const CATALOG_SOURCES = ["fasig", "keeneland", "obs", "heritage", "losalamitos"] as const;
+export const CATALOG_SOURCES = ["fasig", "keeneland", "obs", "heritage", "ruidoso", "tqha", "losalamitos"] as const;
 export type CatalogSource = (typeof CATALOG_SOURCES)[number];
 
 export type PedigreeHorse = { name: string; year: number | null; country: string };
@@ -62,7 +62,7 @@ const emptyHorse = (): PedigreeHorse => ({ name: "", year: null, country: "" });
 export function parseCatalogPage(text: string, source: CatalogSource, officialUrl = ""): CatalogPage | null {
   const clean = normalize(text);
   if (/\b1st dam\b/i.test(clean) && /\bBy [A-Z]/.test(clean)) return parseThoroughbredPage(clean, source, officialUrl);
-  if (source === "heritage" || source === "losalamitos") return parseQuarterHorsePage(clean, source, officialUrl);
+  if (source === "heritage" || source === "ruidoso" || source === "tqha" || source === "losalamitos") return parseQuarterHorsePage(clean, source, officialUrl);
   return null;
 }
 

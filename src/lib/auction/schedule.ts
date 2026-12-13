@@ -5,6 +5,11 @@
  */
 export function startAuctionSchedule(): boolean {
   if (process.env.AUCTION_INGEST_SCHEDULE !== "on" || process.env.NODE_ENV === "test") return false;
-  console.log("Auction ingest schedule is armed. No sale runs until an admin or the CLI starts one.");
+  console.log("Auction ingest schedule is armed. Weekly hip-index refresh (Fasig, Keeneland, OBS, Heritage Place, Ruidoso, TQHA) waits for the CLI.");
   return true;
+}
+
+/** Weekly refresh of upcoming and recent sale indexes. Off unless AUCTION_INGEST_SCHEDULE=on, and off in tests. */
+export function catalogIndexRefreshArmed(): boolean {
+  return process.env.AUCTION_INGEST_SCHEDULE === "on" && process.env.NODE_ENV !== "test";
 }
