@@ -6,6 +6,7 @@ import { authLimit } from "../middleware/authLimits";
 import { isUuid } from "../middleware/stable";
 import { supabase } from "../lib/supabase";
 import { notify } from "../lib/notify";
+import { suggestIndexForOwnerHorse } from "../lib/workoutIndex";
 import { accountStore } from "../lib/accounts";
 import { siteOrigin } from "../lib/site";
 import { communityStorage } from "../lib/communityStorage";
@@ -252,6 +253,7 @@ myHorses.post(
         .from("owner_horses")
         .update({ ownership_status: "claim_pending", registry, registration_number: registrationNumber, document_name: documentName, ownership_document_type: filing ? evidence : null })
         .eq("id", horse.id);
+      await suggestIndexForOwnerHorse({ id: horse.id, name: horse.name, breed: horse.breed }).catch(() => undefined);
     }
     await logActivity(horse.id, viewer, "claim", held ? "Claim held for review" : "Ownership claim submitted");
     notify({
