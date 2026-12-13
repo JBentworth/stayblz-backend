@@ -2,7 +2,7 @@ import { supabase } from "./supabase";
 import { tvSettings } from "./tv";
 import { sourceLive } from "./workoutSources";
 import { youtubeStatus, type YouTubeStatus } from "./youtubeLive";
-import { textMatches } from "./tvSearchRank";
+import { searchKey, textMatches } from "./tvSearchRank";
 
 const EMPTY_STATUS: YouTubeStatus = { live: [], upcoming: null, latest: null };
 
@@ -12,9 +12,26 @@ function asRows(value: unknown): Row[] {
   return Array.isArray(value) ? (value as Row[]) : [];
 }
 
-function dropScore(row: Row) {
+function presentRow(row: Row) {
   const { score: _score, ...rest } = row;
+  if (typeof rest.clipCount === "number") rest.showCount = rest.clipCount >= 3;
   return rest;
+}
+
+/** The card names the horse the query found. Every horse on the line stays in horseNames. */
+function labelClips(rows: Row[], horses: Row[], query: string) {
+  const canonical = new Map(horses.map((horse) => [searchKey(String(horse.name ?? "")), String(horse.name ?? "")]));
+  return rows.map((row) => {
+    if (!Array.isArray(row.horseNames)) return row;
+    const names = row.horseNames.map((name) => String(name));
+    let horseName: string | null = null;
+    for (const name of names) {
+      if (!textMatches(query, name)) continue;
+      const chosen = canonical.get(searchKey(name)) ?? name;
+      if (!horseName || chosen.length < horseName.length) horseName = chosen;
+    }
+    return { ...row, horseNames: names, horseName };
+  });
 }
 
 /** Live leads. A group with nothing in it is left out. */
@@ -69,16 +86,17 @@ export async function searchCatalog(query: string, limit: number) {
   if (error || !data || typeof data !== "object") return null;
   const body = data as Record<string, unknown>;
   const live = await liveSources();
-  const on = (rows: Row[]) => rows.filter((row) => clipVisible(row, live)).map(dropScore);
+  const on = (rows: Row[]) => rows.filter((row) => clipVisible(row, live)).map(presentRow);
+  const horses = on(asRows(body.horses));
   const air = await streams(query);
   return presentGroups(
     {
       live: air.live,
       upcoming: air.upcoming,
-      horses: on(asRows(body.horses)),
-      workouts: on(asRows(body.workouts)),
-      replays: on(asRows(body.replays)),
-      sales: on(asRows(body.sales)),
+      horses,
+      workouts: labelClips(on(asRows(body.workouts)), horses, query),
+      replays: labelClips(on(asRows(body.replays)), horses, query),
+      sales: labelClips(on(asRows(body.sales)), horses, query),
     },
     ["live", "upcoming", "horses", "workouts", "replays", "sales"],
   );
@@ -92,8 +110,8 @@ export async function searchSuggest(limit: number, recent: string) {
   return presentGroups(
     {
       live: air.live,
-      trending: asRows(body.trending).map(dropScore),
-      tracks: asRows(body.tracks),
+      trending: asRows(body.trending).map(presentRow),
+      tracks: asRows(body.tracks).map(presentRow),
       recent: asRows(body.recent),
     },
     ["live", "trending", "tracks", "recent"],

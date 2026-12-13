@@ -10,6 +10,29 @@ create or replace function public.tv_search_key(p text) returns text
 language sql immutable strict
 as $$ select regexp_replace(lower(p), '[^a-z0-9]+', '', 'g') $$;
 
+-- Split a listing on "&". Also split on "and" when the line is long enough that "and" is a joiner
+-- ("Leaving London and Hendry") and not the middle of a three-word name ("Gunz And Roses").
+create or replace function public.tv_horse_names(raw text) returns text[]
+language sql immutable
+as $$
+  select coalesce(array_agg(name order by ord), '{}'::text[])
+  from (
+    select ord, btrim(regexp_replace(regexp_replace(regexp_replace(
+      part, '\(\s*(middle|outside|inside|rail|post)\s*\)', '', 'gi'),
+      ':\d+(\.\d+)?', '', 'g'),
+      '\(\s*paint\s*\)', '', 'gi')) as name
+    from unnest(regexp_split_to_array(
+      case
+        when array_length(regexp_split_to_array(btrim(coalesce(raw, '')), '\s+'), 1) >= 4
+          then regexp_replace(coalesce(raw, ''), '\s+[Aa][Nn][Dd]\s+', ' & ', 'g')
+        else coalesce(raw, '')
+      end,
+      '\s*&\s*'
+    )) with ordinality as parts(part, ord)
+  ) cleaned
+  where name <> ''
+$$;
+
 create index if not exists owner_horses_name_trgm
   on public.owner_horses using gin (public.tv_search_key(name) extensions.gin_trgm_ops);
 create index if not exists workout_clips_horse_trgm
@@ -100,10 +123,87 @@ begin
     ) picked;
   end if;
 
+  for stubs in
+    select to_jsonb(s) from (
+      select public.tv_search_key(part) as key,
+        (array_agg(part order by length(part), part))[1] as name,
+        count(distinct clip_id)::int as clips,
+        max(score) as score
+      from (
+        select c.id as clip_id, part,
+          case
+            when public.tv_search_key(part) = qk then 1
+            when public.tv_search_key(part) like '%' || qk || '%' then 0.8
+            else extensions.similarity(public.tv_search_key(part), qk)
+          end as score
+        from public.workout_clips c
+        cross join lateral unnest(public.tv_horse_names(c.horse_name)) as part
+        where c.hidden = false and c.category = 'workouts' and c.source = 'losalamitos' and part <> ''
+          and (
+            public.tv_search_key(part) like '%' || qk || '%'
+            or extensions.similarity(public.tv_search_key(part), qk) >= 0.4
+          )
+        union
+        select c.id, part,
+          case
+            when public.tv_search_key(part) = qk then 1
+            when public.tv_search_key(part) like '%' || qk || '%' then 0.8
+            else extensions.similarity(public.tv_search_key(part), qk)
+          end
+        from public.workout_clips c
+        join public.workout_clip_horses l on l.clip_id = c.id
+        cross join lateral unnest(public.tv_horse_names(l.horse_name)) as part
+        where c.hidden = false and c.category = 'workouts' and c.source = 'losalamitos' and part <> ''
+          and (
+            public.tv_search_key(part) like '%' || qk || '%'
+            or extensions.similarity(public.tv_search_key(part), qk) >= 0.4
+          )
+      ) parts
+      group by public.tv_search_key(part)
+    ) s
+  loop
+    if exists (
+      select 1 from jsonb_array_elements(horses) item
+      where public.tv_search_key(item->>'name') = stubs->>'key'
+    ) then
+      select coalesce(jsonb_agg(
+        case
+          when public.tv_search_key(item->>'name') = stubs->>'key' then item || jsonb_build_object(
+            'clipCount', greatest(coalesce((item->>'clipCount')::int, 0), (stubs->>'clips')::int),
+            'score', greatest(coalesce((item->>'score')::numeric, 0), (stubs->>'score')::numeric)
+          )
+          else item
+        end
+        order by coalesce((item->>'score')::numeric, 0) desc, item->>'name'
+      ), '[]'::jsonb)
+      into horses
+      from jsonb_array_elements(horses) item;
+    else
+      horses := horses || jsonb_build_array(jsonb_build_object(
+        'id', 'clip:' || (stubs->>'key'),
+        'name', stubs->>'name',
+        'breed', 'Quarter Horse',
+        'claimed', false,
+        'clipCount', (stubs->>'clips')::int,
+        'source', 'clip',
+        'score', (stubs->>'score')::numeric
+      ));
+    end if;
+  end loop;
+
+  select coalesce(jsonb_agg(item order by (item->>'score')::numeric desc, item->>'name'), '[]'::jsonb)
+    into horses
+  from (
+    select item from jsonb_array_elements(horses) item
+    order by (item->>'score')::numeric desc, item->>'name'
+    limit lim
+  ) picked;
+
   select coalesce(jsonb_agg(to_jsonb(s) order by s."workDate" desc nulls last, s.title), '[]'::jsonb) into workouts
   from (
-    select c.id::text as id, c.title, c.horse_name as "horseName", c.track, c.breed,
-      c.work_date as "workDate", c.credit, c.source, c.category
+    select c.id::text as id, c.title, c.track, c.breed,
+      c.work_date as "workDate", c.credit, c.source, c.category,
+      public.tv_horse_names(c.horse_name) as "horseNames"
     from public.workout_clips c
     where c.hidden = false and c.category = 'workouts'
       and (
@@ -228,24 +328,27 @@ begin
   from (
     select name, breed, claimed, clips as "clipCount", follows as "followCount", clips + follows as score
     from (
-      select l.horse_name as name,
-        coalesce(max(h.breed), '') as breed,
-        bool_or(l.match_status = 'confirmed' or h.id is not null) as claimed,
-        count(distinct l.clip_id)::int as clips,
-        coalesce(max((stub_follows->>public.tv_search_key(l.horse_name))::int), 0)
+      select name, 'Quarter Horse' as breed, claimed, clips,
+        coalesce((stub_follows->>public.tv_search_key(name))::int, 0)
           + coalesce((
             select count(*)::int from public.racing_follows f
             join public.racing_horses rh on rh.id = f.horse_id
-            where f.kind = 'horse' and public.tv_search_key(rh.name) = public.tv_search_key(l.horse_name)
+            where f.kind = 'horse' and public.tv_search_key(rh.name) = public.tv_search_key(g.name)
           ), 0) as follows
-      from public.workout_clip_horses l
-      join public.workout_clips c on c.id = l.clip_id
-      left join public.owner_horses h on h.id = l.owner_horse_id
-      where c.hidden = false
-        and c.source = 'losalamitos'
-        and btrim(l.horse_name) <> ''
-        and coalesce(c.work_date, c.created_at::date) >= current_date - 30
-      group by l.horse_name
+      from (
+        select (array_agg(part order by length(part), part))[1] as name,
+          bool_or(l.match_status = 'confirmed' or h.id is not null) as claimed,
+          count(distinct l.clip_id)::int as clips
+        from public.workout_clip_horses l
+        join public.workout_clips c on c.id = l.clip_id
+        left join public.owner_horses h on h.id = l.owner_horse_id
+        cross join lateral unnest(public.tv_horse_names(l.horse_name)) as part
+        where c.hidden = false
+          and c.source = 'losalamitos'
+          and part <> ''
+          and coalesce(c.work_date, c.created_at::date) >= current_date - 30
+        group by public.tv_search_key(part)
+      ) g
     ) ranked
     order by clips + follows desc, name
     limit lim
@@ -289,9 +392,11 @@ end;
 $$;
 
 revoke all on function public.tv_search_key(text) from public, anon, authenticated;
+revoke all on function public.tv_horse_names(text) from public, anon, authenticated;
 revoke all on function public.tv_search_catalog(text, int) from public, anon, authenticated;
 revoke all on function public.tv_search_suggest(int, text) from public, anon, authenticated;
 grant execute on function public.tv_search_key(text) to service_role;
+grant execute on function public.tv_horse_names(text) to service_role;
 grant execute on function public.tv_search_catalog(text, int) to service_role;
 grant execute on function public.tv_search_suggest(int, text) to service_role;
 

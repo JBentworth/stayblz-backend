@@ -9,5 +9,6 @@ drop index if exists public.owner_horses_name_trgm;
 drop function if exists public.tv_search_suggest(int, text);
 drop function if exists public.tv_search_catalog(text, int);
 drop function if exists public.tv_search_key(text);
+drop function if exists public.tv_horse_names(text);
 notify pgrst, 'reload schema';
 commit;

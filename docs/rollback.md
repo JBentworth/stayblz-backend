@@ -2,6 +2,8 @@
 
 `FEATURE_TV_SEARCH` defaults on. Set it to `off` and restart the API. `GET /api/tv/search` and `GET /api/tv/search/suggest` then answer 404, and `GET /api/features` reports `tvSearch: false`. Nothing is deleted.
 
+Each result keeps `clipCount`. `showCount` is false when that count is under 3, so a screen can hide a "1 clip" label and still read the number.
+
 To remove the indexes and functions, with Jason's approval, after the flag is off: apply `migrations/202612130005_tv_search.down.sql`. It drops the trigram indexes and the search functions. It does not drop `pg_trgm` and it does not delete horses, clips, or follows.
 
 # Mating check: mares from My horses
