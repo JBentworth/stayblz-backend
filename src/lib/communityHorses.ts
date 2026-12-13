@@ -1,4 +1,4 @@
-import { breedFlags } from "./careNetwork";
+import { breedConfirmState, latestBreedEvidence } from "./breedConfirm";
 import { featureOn } from "./features";
 import { supabase } from "./supabase";
 import { linkView } from "./formFavLink";
@@ -48,7 +48,14 @@ export function careVisitOpen(row: { provider_type: string; last_record_at?: str
 export function horseView(
   h: any,
   stats: Stats | undefined,
-  opts: { mine: boolean; showEarnings: boolean; imageCount?: number; role?: HorseRole | null; coOwners?: number },
+  opts: {
+    mine: boolean;
+    showEarnings: boolean;
+    imageCount?: number;
+    role?: HorseRole | null;
+    coOwners?: number;
+    breedEvidence?: { needs_review?: boolean | null; matched_at?: string | null; owner_mismatch?: boolean | null } | null;
+  },
 ) {
   const s = stats ?? noStats;
   return {
@@ -72,7 +79,7 @@ export function horseView(
           disclaimer: "Stayblz does not establish legal ownership. Ownership is recorded by The Jockey Club (Thoroughbreds) and AQHA (Quarter Horses).",
         }
       : {}),
-    ...(featureOn("breedConfirmation") ? breedFlags(h.breed, h.breed_source) : {}),
+    ...(featureOn("breedConfirmation") ? breedConfirmState(h.breed, h.breed_source, opts.breedEvidence) : {}),
     // Only the owner needs to know the privacy setting.
     visibility: opts.mine ? h.visibility : undefined,
     coverImageId: h.cover_image_id,
@@ -283,6 +290,7 @@ export async function loadCommunityHorse(viewer: string, id: string) {
   if (!canSeeHorse(viewer, horse, ctx, role === "coowner")) return null;
   const mine = role !== null;
   const showEarnings = mine || ctx.showEarnings;
+  const breedEvidence = featureOn("breedConfirmation") ? (await latestBreedEvidence([horse.id])).get(horse.id) ?? null : null;
   const [stats, images, records, owner, everyOwner, pending] = await Promise.all([
     loadStats([horse.id]),
     supabase.from("owner_horse_images").select(IMAGE_COLUMNS).eq("horse_id", horse.id).order("position").order("created_at"),
@@ -308,6 +316,7 @@ export async function loadCommunityHorse(viewer: string, id: string) {
       imageCount: images.data?.length ?? 0,
       role,
       coOwners: accepted.length - 1,
+      breedEvidence,
     }),
     images: (images.data ?? []).map(imageView),
     records: (records.data ?? []).map((r) => recordView(r, showEarnings)),

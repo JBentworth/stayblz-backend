@@ -13,10 +13,10 @@ Each feature has its own switch. Unset means on. Set the variable to `off` and r
 | Feature | Env var | What switches off |
 |---|---|---|
 | Ownership states | `FEATURE_OWNERSHIP_STATES` | Claims, staff claim decisions, staff breed changes, registry ingest, and the horse fields `registryDocumented`, `owned`, `disclaimer`, and barn `ownerClaim` |
-| Transfers | `FEATURE_TRANSFERS` | Starting, confirming, disputing, and settling a transfer, and the staff transfer queue |
-| Breed confirmation | `FEATURE_BREED_CONFIRMATION` | Certificate upload, the registry inbox address, inbound registry mail, and the fields `breedConfirmed` and `breedConfirmationNeeded` |
+| Transfers | `FEATURE_TRANSFERS` | Reading, starting, confirming, disputing, and settling a transfer, and the staff transfer queue |
+| Breed confirmation | `FEATURE_BREED_CONFIRMATION` | Certificate upload, the registry inbox address, inbound registry mail, and the fields `breedConfirmed`, `breedConfirmationNeeded`, `breedConfirmStatus`, and `breedConfirmReason` |
 | Registry memberships | `FEATURE_REGISTRY_MEMBERSHIPS` | Saved memberships, member vs non-member filing fees, renewal cost, and the expiry bell |
-| Registry filings | `FEATURE_REGISTRY_FILINGS` | The form list, drafts, uploads, and marking a form submitted or confirmed |
+| Registry filings | `FEATURE_REGISTRY_FILINGS` | The form list (Quarter Horse or Thoroughbred name, document title, confirmed fee or null, AQHA rush when published), drafts, uploads, and marking a form submitted or confirmed |
 | Registry document center | `FEATURE_REGISTRY_DOCUMENT_CENTER` | The breed-scoped document catalog, PDF prefill, filing status, and the private horse document vault |
 | Stallion breeding report | `FEATURE_STALLION_BREEDING_REPORT` | Preparing an AQHA stallion breeding report or a Jockey Club Report of Mares Bred, agent approval, and the public exists flag |
 | Workout videos | `FEATURE_WORKOUT_VIDEOS` | Los Alamitos workout clips, the YouTube allowlist, and `/api/tv/workouts` |
@@ -39,7 +39,6 @@ To remove the breeding-report tables, with Jason's approval, after that flag is 
 To take the document center off without dropping data, set `FEATURE_REGISTRY_DOCUMENT_CENTER=off` and restart. `GET /api/my-horses/:id/registry-documents` and `GET /api/my-horses/:id/documents` then answer 404.
 
 To remove the document-center tables, with Jason's approval, after that flag is off and the new routes are no longer deployed: apply `migrations/202612120006_registry_document_center.down.sql`. It drops `registry_document_filings` and `horse_documents` only. It does not touch `owner_horse_papers`. Keep the down file. Do not run it while the document-center code is still serving.
-
 Sending a horse to a trainer, vet, or farrier is not behind one of these switches.
 
 ## Switch one feature off
