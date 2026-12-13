@@ -1,10 +1,11 @@
 import { Router, type Request, type Response } from "express";
 import { optionalAuth, requireAuth, requireRole, type AuthenticatedRequest } from "../middleware/auth";
 import { asyncRoute } from "../middleware/asyncRoute";
+import { authLimit } from "../middleware/authLimits";
 import { isUuid } from "../middleware/stable";
 import { featureGate } from "../lib/features";
 import { supabase } from "../lib/supabase";
-import { workoutStorage } from "../lib/workoutIngest";
+import { startIngestJob, workoutStorage } from "../lib/workoutIngest";
 import { sourceLive } from "../lib/workoutSources";
 import { youtubeEmbedUrl, YOUTUBE_CATEGORIES } from "../lib/youtubeWorkouts";
 import { uploadsPlaylistId } from "../lib/youtubeWorkouts";
@@ -316,6 +317,19 @@ horseWorkouts.get(
     const { data } = await supabase.from("workout_clips").select("*").in("id", ids).eq("hidden", false);
     const clips = ((data ?? []) as ClipRow[]).filter((clip) => live.has(clip.source));
     res.json({ workouts: await present(clips, me(req).id) });
+  }),
+);
+
+const ingestLimit = authLimit("workout-ingest", 8, 60 * 60_000, (req) => (req as Partial<AuthenticatedRequest>).user?.id ?? null);
+
+export const workoutIngestAdmin = Router();
+workoutIngestAdmin.use(requireAuth, requireRole("admin"), featureGate("workoutVideos"));
+workoutIngestAdmin.post(
+  "/ingest",
+  ingestLimit,
+  asyncRoute(async (_req, res) => {
+    if (!startIngestJob()) return res.status(409).json({ error: "A workout ingest is already running." });
+    res.status(202).json({ started: true });
   }),
 );
 

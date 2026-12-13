@@ -14,12 +14,35 @@ export function posterArgs(input: string, output: string) {
 
 export type TranscodeResult = { mp4: Buffer; poster: Buffer };
 
-function runFfmpeg(args: string[]) {
+/** A missing `ffmpeg` rejects (ENOENT). A hung encode is killed so one file cannot block the ingest. */
+export function runCommand(command: string, args: string[], timeoutMs: number) {
   return new Promise<void>((resolve, reject) => {
-    const child = spawn("ffmpeg", args, { stdio: "ignore" });
-    child.on("error", reject);
-    child.on("close", (code) => (code === 0 ? resolve() : reject(new Error(`ffmpeg ${code}`))));
+    const child = spawn(command, args, { stdio: "ignore" });
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const finish = (error?: Error) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (error) reject(error);
+      else resolve();
+    };
+    timer = setTimeout(() => {
+      child.kill("SIGKILL");
+      finish(new Error(`${command} timed out`));
+    }, timeoutMs);
+    child.on("error", (error) => finish(error));
+    child.on("close", (code, signal) => {
+      if (code === 0) finish();
+      else finish(new Error(signal ? `${command} killed (${signal})` : `${command} ${code}`));
+    });
   });
+}
+
+const FFMPEG_MS = 180_000;
+
+function runFfmpeg(args: string[]) {
+  return runCommand("ffmpeg", args, FFMPEG_MS);
 }
 
 export async function transcodeWorkout(source: Buffer, run?: (source: Buffer) => Promise<TranscodeResult>): Promise<TranscodeResult> {

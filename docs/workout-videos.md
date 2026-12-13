@@ -10,6 +10,10 @@ A name match is `suggested` until the horse's owner confirms it. The API never m
 
 `WORKOUTS_SOURCE_LOSALAMITOS=off` or `WORKOUTS_SOURCE_YOUTUBE=off` hides that source at once. Admins can toggle a source or hide one clip.
 
+The daily job and `POST /api/admin/workouts/ingest` (staff only, 8 starts an hour) share one run. A second start while that run is going answers 409. Each video download gives up after 2 minutes, and ffmpeg gives up after 3 minutes, so one stuck file does not block the rest. A failed clip is logged with its URL and saved on `workout_ingest_state.last_error` with `last_run_at`. The 90-day walk stays unfinished until a run completes with no clip errors, so those files are tried again. Clips already stored are not downloaded again.
+
+`ffmpeg` must be on the server's PATH. The deploy does not install it. When it is missing, the Los Alamitos run records `ffmpeg is not on PATH` and does not download files. A missing `YOUTUBE_API_KEY` is recorded the same way for the YouTube source and is not printed.
+
 ## Storage
 
 A Los Alamitos source clip is about 29 MB. The 720p file is estimated at 12 MB, plus an 80 KB poster. Forty clips a day for 90 days is about 3,600 files and about 43 GB. After that, about 40 new clips a day is about 0.5 GB a day.

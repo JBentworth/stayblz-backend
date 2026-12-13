@@ -12,7 +12,8 @@ const auth = require("../dist/middleware/auth");
 const { supabase } = require("../dist/lib/supabase");
 const { parseLosAlamitosVideos, robotsAllowsWorkouts } = require("../dist/lib/losAlamitos");
 const { chooseMatch, namesFromTitle } = require("../dist/lib/workoutMatch");
-const { mp4Args, posterArgs, transcodeWorkout } = require("../dist/lib/workoutTranscode");
+const { mp4Args, posterArgs, transcodeWorkout, runCommand } = require("../dist/lib/workoutTranscode");
+const { ingestLosAlamitos, syncYoutubeChannels, useWorkoutIngestJob, resetWorkoutIngestJob, whenWorkoutIngestIdle } = require("../dist/lib/workoutIngest");
 const { parsePlaylistItems, embedStillThere } = require("../dist/lib/youtubeWorkouts");
 const { sourceLive } = require("../dist/lib/workoutSources");
 
@@ -178,4 +179,137 @@ test("the share card is public, and only the lead owner confirms a suggestion", 
   assert.equal(saved.workout.verified, false);
   const row = await database.db.query("select match_status from workout_clip_horses where clip_id=$1", [clip]);
   assert.equal(row.rows[0].match_status, "confirmed");
+});
+
+test("a hung command is killed, and a missing ffmpeg does not download", async () => {
+  const start = Date.now();
+  await assert.rejects(() => runCommand("sleep", ["30"], 200), /timed out/);
+  assert.ok(Date.now() - start < 5000);
+  await assert.rejects(() => runCommand("stayblz-ffmpeg-missing", ["-version"], 1000), (error) => error.code === "ENOENT");
+
+  let called = false;
+  const lines = [];
+  const orig = console.error;
+  console.error = (...args) => lines.push(args.join(" "));
+  try {
+    const result = await ingestLosAlamitos({
+      fetch: async () => {
+        called = true;
+        throw new Error("should not fetch");
+      },
+      sleep: async () => {},
+      transcode: async () => ({ mp4: Buffer.from("a"), poster: Buffer.from("b") }),
+      upload: async () => {},
+      now: new Date("2026-12-13T00:00:00.000Z"),
+      ffmpegOk: async () => false,
+    }, ["2026-11-28"]);
+    assert.equal(result.skipped, "no_ffmpeg");
+    assert.equal(result.saved, 0);
+    assert.equal(called, false);
+    const state = await database.db.query("select last_error, last_run_at, backfill_done from workout_ingest_state where source='losalamitos'");
+    assert.match(state.rows[0].last_error, /ffmpeg is not on PATH/);
+    assert.ok(state.rows[0].last_run_at);
+    assert.equal(state.rows[0].backfill_done, false);
+    assert.match(lines.join("\n"), /\[workout-ingest\] losalamitos: ffmpeg is not on PATH/);
+    delete process.env.YOUTUBE_API_KEY;
+    const youtube = await syncYoutubeChannels({
+      fetch: async () => { throw new Error("should not fetch"); },
+      now: new Date("2026-12-13T00:00:00.000Z"),
+    });
+    assert.equal(youtube.skipped, "no_key");
+    const yt = await database.db.query("select last_error from workout_ingest_state where source='youtube'");
+    assert.match(yt.rows[0].last_error, /YOUTUBE_API_KEY is not set/);
+    assert.doesNotMatch(yt.rows[0].last_error, /AIza|key=/);
+  } finally {
+    console.error = orig;
+    await database.db.query("delete from workout_ingest_state");
+  }
+});
+
+test("one timed-out download is recorded and the next clip is stored", async () => {
+  await database.db.query("delete from workout_clip_horses where clip_id in (select id from workout_clips where source='losalamitos')");
+  await database.db.query("delete from workout_clips where source='losalamitos'");
+  const lines = [];
+  const orig = console.error;
+  console.error = (...args) => lines.push(args.join(" "));
+  const deps = {
+    fetch: async (url, init) => {
+      const address = String(url);
+      if (address.includes("robots.txt")) return new Response("", { status: 404 });
+      if (address.includes("WorkVideos")) return new Response(html, { status: 200 });
+      if (address.endsWith("20261010-1.mov")) {
+        return new Promise((resolve, reject) => {
+          const abort = () => reject(init.signal.reason instanceof Error ? init.signal.reason : Object.assign(new Error("aborted"), { name: "TimeoutError" }));
+          if (init.signal?.aborted) abort();
+          else init.signal.addEventListener("abort", abort, { once: true });
+        });
+      }
+      if (address.includes(".mov")) return new Response("rawvideo");
+      throw new Error("unexpected " + address);
+    },
+    sleep: async () => {},
+    transcode: async () => ({ mp4: Buffer.from("mp4"), poster: Buffer.from("jpg") }),
+    upload: async () => {},
+    now: new Date("2026-12-13T00:00:00.000Z"),
+    ffmpegOk: async () => true,
+    fileTimeoutMs: 30,
+    pageTimeoutMs: 1000,
+  };
+  try {
+    const result = await ingestLosAlamitos(deps, ["2026-10-10"]);
+    assert.equal(result.saved, 4, JSON.stringify(result));
+    const state = await database.db.query("select last_error, last_run_at, backfill_done from workout_ingest_state where source='losalamitos'");
+    assert.match(state.rows[0].last_error, /20261010-1\.mov/);
+    assert.match(state.rows[0].last_error, /download timed out/);
+    assert.equal(state.rows[0].backfill_done, false);
+    assert.ok(state.rows[0].last_run_at);
+    assert.match(lines.join("\n"), /https:\/\/larc\.biz\/workouts\/20261010-1\.mov/);
+    const stored = await database.db.query("select external_id from workout_clips where source='losalamitos' order by external_id");
+    assert.deepEqual(stored.rows.map((row) => row.external_id), ["20261010-2", "20261010-3", "20261010-4", "20261010-5"]);
+  } finally {
+    console.error = orig;
+    await database.db.query("delete from workout_clip_horses where clip_id in (select id from workout_clips where source='losalamitos')");
+    await database.db.query("delete from workout_clips where source='losalamitos'");
+    await database.db.query("delete from workout_ingest_state where source='losalamitos'");
+  }
+});
+
+test("staff can start one ingest, and a second start waits", async () => {
+  let release = () => {};
+  const gate = new Promise((resolve) => { release = resolve; });
+  useWorkoutIngestJob(() => gate);
+  const admin = auth.createSession({ id: ann, username: "ann@example.test", displayName: "Ann Archer", role: "admin", email: "ann@example.test" });
+  const post = (bearer) => fetch(origin + "/api/admin/workouts/ingest", {
+    method: "POST",
+    headers: { Authorization: "Bearer " + bearer, "Content-Type": "application/json" },
+    body: "{}",
+  });
+  try {
+    assert.equal((await fetch(origin + "/api/admin/workouts/ingest", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" })).status, 401);
+    assert.equal((await post(token)).status, 403);
+    const started = await post(admin);
+    assert.equal(started.status, 202, await started.text());
+    const again = await post(admin);
+    const againBody = await again.json();
+    assert.equal(again.status, 409, JSON.stringify(againBody));
+    assert.match(againBody.error, /already running/);
+    release();
+    await whenWorkoutIngestIdle();
+    const other = "e5555555-5555-4555-8555-555555555555";
+    const otherAdmin = auth.createSession({ id: other, username: "other@example.test", displayName: "Other Admin", role: "admin", email: "other@example.test" });
+    useWorkoutIngestJob(async () => {});
+    for (let i = 0; i < 8; i += 1) {
+      const res = await post(otherAdmin);
+      assert.equal(res.status, 202, await res.clone().text());
+      await whenWorkoutIngestIdle();
+    }
+    const limited = await post(otherAdmin);
+    assert.equal(limited.status, 429);
+    auth.destroySession(otherAdmin);
+  } finally {
+    release();
+    await whenWorkoutIngestIdle();
+    resetWorkoutIngestJob();
+    auth.destroySession(admin);
+  }
 });

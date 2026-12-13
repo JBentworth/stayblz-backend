@@ -81,6 +81,7 @@ jobs:
             # Uncomment if you installed Node with nvm:
             # source ~/.nvm/nvm.sh
             cd ~/stayblz-backend
+            if command -v ffmpeg >/dev/null 2>&1; then echo "ffmpeg: $(command -v ffmpeg)"; else echo "WARNING: ffmpeg is not on PATH. Los Alamitos workout clips cannot be stored until ffmpeg is installed."; fi
             run git fetch origin main
             # The commit that was tested and built, even if main moved on meanwhile (that push deploys next).
             run git reset --hard ${{ github.sha }}
