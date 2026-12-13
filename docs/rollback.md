@@ -75,3 +75,17 @@ Undo, with Jason's approval, after the flag is off and those routes are no longe
 `migrations/202612130005_auction_catalog_pages.down.sql`
 
 The down file drops `auction_catalog_pages` only. It does not delete hips, results, or files in `auction-catalogs`.
+
+## Catalog search and search alerts
+
+`FEATURE_AUCTION_ARCHIVE` also covers catalog search. Set it to `off` and `GET /api/search/catalog`, `POST /api/search/alerts`, and `POST /api/catalog-pages/:id/horse` answer 404. The racing and community searches stop adding a catalog group.
+
+Apply, after the catalog-pages migration:
+
+`migrations/202612130006_auction_catalog_search.sql`
+
+Undo, with Jason's approval, after the flag is off:
+
+`migrations/202612130006_auction_catalog_search.down.sql`
+
+The down file drops the search index and `search_alerts`, and the `search` notification kind. It does not delete catalog pages or horses.

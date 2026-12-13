@@ -19,6 +19,7 @@ import {
   type CatalogFacts,
 } from "./parse";
 import { parseCatalogPage, type CatalogPage, type CatalogSource } from "./catalogPage";
+import { refreshCatalogIndex } from "./catalogSearch";
 import { extractPdfText } from "./pdfText";
 import { auctionStore, CATALOG_BUCKET, imageType, PHOTO_BUCKET, sha256 } from "./storage";
 
@@ -308,6 +309,7 @@ async function ingestHip(saleId: string, spec: IngestSpec, row: CatalogFacts, co
   const scored = await matchHip(saved.id);
   counts.matched += scored.matched;
   counts.review += scored.review;
+  if (kind && pageText) await refreshCatalogIndex(saved.id).catch(() => undefined);
 }
 
 function catalogSource(spec: IngestSpec): CatalogSource | null {
