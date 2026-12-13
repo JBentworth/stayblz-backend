@@ -8,6 +8,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { execFileSync } = require('node:child_process');
 
+process.env.FEATURE_CATALOG_LOOKUP = 'on';
 process.env.SUPABASE_URL = 'http://127.0.0.1:1';
 process.env.SUPABASE_SECRET_KEY = 'test-only-placeholder';
 process.env.NODE_ENV = 'test';

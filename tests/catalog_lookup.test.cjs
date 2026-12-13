@@ -15,12 +15,12 @@ const auth = require("../dist/middleware/auth");
 const { supabase } = require("../dist/lib/supabase");
 const { rankHipMatches } = require("../dist/lib/auction/hipMatch");
 const { cardFeeCents, catalogChargeCents, useCatalogStripe, resetCatalogSlots, takeCatalogSlot } = require("../dist/lib/auction/catalogPay");
-const { accuracyGate, headerFromPdfText } = require("../dist/lib/auction/catalogAccuracy");
+const { accuracyGate, headerFromPdfText, foalingYearOf } = require("../dist/lib/auction/catalogAccuracy");
 const { parseCatalogPage } = require("../dist/lib/auction/catalogPage");
 const { withPdfEmphasis } = require("../dist/lib/auction/pdfEmphasis");
 const { extractPdfText } = require("../dist/lib/auction/pdfText");
 const { useAuctionHttp } = require("../dist/lib/auction/http");
-const { hipsFromTable, fasigSaleMeta } = require("../dist/lib/auction/hipCrawl");
+const { hipsFromTable, fasigSaleMeta, hipsFromCatalogText, hipsFromKeenelandIndex } = require("../dist/lib/auction/hipCrawl");
 
 const pdf = fs.readFileSync("tests/fixtures/catalog/fasig-2023-1023-155.pdf");
 const member = "22222222-2222-4222-8222-222222222222";
@@ -86,9 +86,9 @@ test("sire and dam match, and the foaling year only orders the suggestions", () 
   assert.equal(ranked[1].yearMatch, false);
 });
 
-test("the card fee is 2.99 percent, half up, added to the page price", () => {
-  assert.equal(cardFeeCents(1500), 45);
-  assert.deepEqual(catalogChargeCents(1500), { amountCents: 1500, feeCents: 45, totalCents: 1545 });
+test("the card fee is 3.9 percent plus 30 cents, so 15 dollars is 15.89", () => {
+  assert.equal(cardFeeCents(1500), 89);
+  assert.deepEqual(catalogChargeCents(1500), { amountCents: 1500, feeCents: 89, totalCents: 1589 });
 });
 
 test("a catalog host can be asked only once per gap", () => {
@@ -97,6 +97,16 @@ test("a catalog host can be asked only once per gap", () => {
   assert.equal(takeCatalogSlot("www.fasigtipton.com", 10_001_000, 2000), false);
   assert.equal(takeCatalogSlot("www.keeneland.com", 10_001_000, 2000), true);
   resetCatalogSlots();
+});
+
+test("a year-only foaling line is the header year", () => {
+  const text = "Dark Bay or Brown Filly;\nfoaled 2023\nBy IMPROBABLE (2016).\n1st dam\nALL IN TIME, by Curlin.\n";
+  assert.equal(foalingYearOf("foaled 2023"), 2023);
+  const header = headerFromPdfText(text);
+  assert.equal(header.foalingYear, 2023);
+  assert.equal(header.sire, "IMPROBABLE");
+  assert.equal(header.dam, "ALL IN TIME");
+  assert.equal(header.sex, "filly");
 });
 
 test("the accuracy gate accepts hip 155 and rejects a sire that is not on the page", async () => {
@@ -113,6 +123,35 @@ test("the accuracy gate accepts hip 155 and rejects a sire that is not on the pa
   assert.equal(bad.ok, false);
   const missing = accuracyGate({ ...page, dams: page.dams.filter((dam) => dam.generation !== 2) }, text, index);
   assert.equal(missing.ok, false);
+});
+
+test("a catalog book and a Keeneland index become hip rows", () => {
+  const fasig = `Hip No.\nConsigned by Scott Mallory, Agent IV 1\nDark Bay or Brown Filly\nMay 14, 2024\nBy YAUPON (2017), black type winner.\n1st dam\nKADA, by Violence. 3 wins.\n2nd dam\nTAPIT TEN, by Tapit.\n`;
+  const rows = hipsFromCatalogText(fasig, {
+    house: "fasig",
+    saleCode: "1020",
+    saleName: "October",
+    saleDate: "2025-10-20",
+    sourceUrl: "https://www.fasigtipton.com/catalogs/2025/1020/web.pdf",
+    catalogFor: (hip) => `https://www.fasigtipton.com/catalogs/2025/1020/${hip}.pdf`,
+  });
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].sire, "Yaupon");
+  assert.equal(rows[0].dam, "Kada");
+  assert.equal(rows[0].foalingYear, 2024);
+  assert.equal(rows[0].sex, "filly");
+  const keen = hipsFromKeenelandIndex(" 39 gr/ro. c.        Constitution          Memories Prevail        Creative Cause\n", {
+    house: "keeneland",
+    saleCode: "k225",
+    saleName: "September",
+    saleDate: null,
+    sourceUrl: "https://secure.keeneland.com/sales/k225/pdfs/Book1.pdf",
+    catalogFor: (hip) => `https://secure.keeneland.com/sales/k225/pdfs/${hip}.pdf`,
+  });
+  assert.equal(keen.length, 1);
+  assert.equal(keen[0].sire, "Constitution");
+  assert.equal(keen[0].dam, "Memories Prevail");
+  assert.equal(keen[0].sex, "colt");
 });
 
 test("a public hip table becomes index rows", () => {
@@ -164,9 +203,9 @@ describe("catalog paywall", { concurrency: false }, () => {
     assert.equal(body.state, "unavailable");
     assert.equal(body.charged, false);
     assert.equal(body.officialUrl.includes("155.pdf"), true);
-    assert.deepEqual(calls, ["authorize", "cancel"]);
+    assert.deepEqual(calls, []);
     const purchases = await database.db.query("select status from catalog_page_purchases");
-    assert.equal(purchases.rows[0].status, "cancelled");
+    assert.equal(purchases.rows.length, 0);
     await database.db.query("update auction_hip_index set sire='Omaha Beach', sire_key='omaha beach' where id=$1", [hipIndexId]);
     await database.db.query("delete from catalog_page_purchases");
   });
@@ -202,13 +241,15 @@ describe("catalog paywall", { concurrency: false }, () => {
     assert.deepEqual(calls, ["authorize", "capture"]);
     const saved = await database.db.query("select source_sha256, parser_version from auction_catalog_pages");
     assert.equal(saved.rows.length, 1);
-    assert.equal(saved.rows[0].parser_version, "catalog-1");
+    assert.equal(saved.rows[0].parser_version, "catalog-2");
     assert.equal(saved.rows[0].source_sha256.length, 64);
+    resetCatalogSlots();
     const preview = await fetch(origin + "/api/catalog-hips/" + hipIndexId + "/page");
     const shown = await preview.json();
     assert.equal(shown.state, "preview");
     assert.equal(shown.priceCents, 1500);
-    assert.equal(shown.feeCents, 45);
+    assert.equal(shown.feeCents, 89);
+    assert.equal(shown.totalCents, 1589);
   });
 
   test("a changed source PDF is gated again and a miss leaves the saved page", async () => {

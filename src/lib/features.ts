@@ -24,6 +24,7 @@ export const FEATURE_ENV = {
 export type FeatureName = keyof typeof FEATURE_ENV;
 
 export function featureOn(name: FeatureName) {
+  if (name === "catalogLookup") return catalogLookupOn();
   const raw = (process.env[FEATURE_ENV[name]] ?? "").trim().toLowerCase();
   if (!raw) return true;
   return !OFF.has(raw);
@@ -42,9 +43,14 @@ export function featureFlags() {
     workoutVideos: featureOn("workoutVideos"),
     workoutHorseIndex: featureOn("workoutHorseIndex"),
     auctionArchive: featureOn("auctionArchive"),
-    catalogLookup: featureOn("catalogLookup"),
+    catalogLookup: catalogLookupOn(),
     catalogPaywall: catalogPaywallOn(),
   };
+}
+
+/** Off unless set to on. An unset lookup hides the hip index and the new catalog routes. */
+export function catalogLookupOn() {
+  return (process.env.FEATURE_CATALOG_LOOKUP ?? "").trim().toLowerCase() === "on";
 }
 
 /** Off unless set to on. An unset paywall leaves catalog pages free and never calls Stripe. */

@@ -5,6 +5,7 @@
 import { auctionNameKey, tidyName } from "./facts";
 import { blockedCatalogHost } from "./facts";
 import { catalogFetch } from "./http";
+import { foalingYearOf } from "./catalogAccuracy";
 import { fasigHipPdf, keenelandHipPdf, obsHipPdf } from "./parse";
 
 export type ListedHip = {
@@ -54,7 +55,16 @@ function yearOf(text: string): number | null {
 }
 
 function sexOf(text: string): string {
-  return (text.match(/\b(filly|colt|mare|gelding|ridgling|stallion|horse)\b/i)?.[1] ?? "").toLowerCase();
+  const word = text.match(/\b(filly|colt|mare|gelding|ridgling|stallion|horse)\b/i)?.[1];
+  if (word) return word.toLowerCase();
+  const short = text.trim().toUpperCase();
+  if (short === "F") return "filly";
+  if (short === "C") return "colt";
+  if (short === "M") return "mare";
+  if (short === "G") return "gelding";
+  if (short === "H") return "horse";
+  if (short === "R") return "ridgling";
+  return "";
 }
 
 function dateOf(text: string): string | null {
@@ -75,9 +85,9 @@ export function hipsFromTable(html: string, base: Omit<ListedHip, "hip" | "sire"
     const cells = [...row[1]!.matchAll(/<t[dh]\b[^>]*>([\s\S]*?)<\/t[dh]>/gi)].map((cell) => decode(cell[1] ?? ""));
     if (!cells.length) continue;
     const labels = cells.map((cell) => cell.toLowerCase());
-    if (!columns && labels.some((cell) => cell === "hip" || cell.startsWith("hip ")) && labels.some((cell) => cell.includes("sire")) && labels.some((cell) => cell === "dam" || cell.startsWith("dam"))) {
+    if (!columns && labels.some((cell) => cell === "hip" || cell.startsWith("hip")) && labels.some((cell) => cell.includes("sire")) && labels.some((cell) => cell === "dam" || cell.startsWith("dam"))) {
       columns = {
-        hip: labels.findIndex((cell) => cell === "hip" || cell.startsWith("hip ")),
+        hip: labels.findIndex((cell) => cell === "hip" || cell.startsWith("hip")),
         sire: labels.findIndex((cell) => cell.includes("sire") && !cell.includes("dam")),
         dam: labels.findIndex((cell) => cell === "dam" || cell.startsWith("dam")),
         sex: labels.findIndex((cell) => cell === "sex"),
@@ -91,7 +101,7 @@ export function hipsFromTable(html: string, base: Omit<ListedHip, "hip" | "sire"
     const hip = (cells[columns.hip] ?? "").match(/(\d{1,5}[A-Za-z]?)/)?.[1]?.toUpperCase() ?? "";
     const sire = tidyName(cells[columns.sire] ?? "");
     const dam = tidyName(cells[columns.dam] ?? "");
-    if (!hip || !sire || !dam) continue;
+    if (!hip || !sire || !dam || /blank page/i.test(sire) || /blank page/i.test(dam)) continue;
     const yearText = columns.year >= 0 ? cells[columns.year] ?? "" : "";
     out.push({
       house: base.house,
@@ -164,6 +174,72 @@ export function obsSales(html: string): { saleCode: string; name: string; url: s
     if (seen.has(match[1]!)) continue;
     seen.add(match[1]!);
     out.push({ saleCode: `${match[2]}-${match[3]}`, name: `OBS ${match[2]} ${match[3]}`, url: match[1]! });
+  }
+  return out;
+}
+
+type HipBase = Omit<ListedHip, "hip" | "sire" | "dam" | "sireKey" | "damKey" | "foalingYear" | "sex" | "color" | "consignor" | "catalogUrl"> & {
+  catalogFor: (hip: string) => string;
+};
+
+function listedFrom(base: HipBase, hip: string, sire: string, dam: string, sex: string, year: number | null): ListedHip {
+  return {
+    house: base.house,
+    saleCode: base.saleCode,
+    saleName: base.saleName,
+    saleDate: base.saleDate,
+    hip,
+    sire: tidyName(sire),
+    dam: tidyName(dam),
+    sireKey: auctionNameKey(sire),
+    damKey: auctionNameKey(dam),
+    foalingYear: year,
+    sex,
+    color: "",
+    consignor: "",
+    catalogUrl: base.catalogFor(hip),
+    sourceUrl: base.sourceUrl,
+  };
+}
+
+/** A Fasig-Tipton web catalog. The hip number sits on the line under "Hip No.", and the page names sire and dam. */
+export function hipsFromCatalogText(text: string, base: HipBase): ListedHip[] {
+  const seen = new Set<string>();
+  const out: ListedHip[] = [];
+  for (const part of text.split(/Hip No\.?/).slice(1)) {
+    const hip = part
+      .split("\n")
+      .slice(0, 4)
+      .map((line) => line.trim().match(/(\d{1,4}[A-Za-z]?)$/)?.[1]?.toUpperCase())
+      .find(Boolean);
+    if (!hip || seen.has(hip)) continue;
+    const sire = (part.match(/\n\s*By\s+([A-Z][A-Za-z0-9'’ .()-]{2,60}?)\s+\((\d{4})\)/)?.[1] ?? "").replace(/\s+/g, " ").trim();
+    const dam = (part.match(/\n\s*1st dam\s*\n\s*([A-Z][A-Z0-9'’ .()-]{2,80}?)\s*,\s*by\s+/i)?.[1] ?? "").replace(/\s+/g, " ").trim();
+    if (!sire || !dam) continue;
+    seen.add(hip);
+    const sexWord = part.slice(0, 800).match(/\b(Filly|Colt|Mare|Gelding|Ridgling|Stallion|Horse)\b/i)?.[1] ?? "";
+    out.push(listedFrom(base, hip, sire, dam, sexWord.toLowerCase(), foalingYearOf(part.slice(0, 1500))));
+  }
+  return out;
+}
+
+/** Keeneland's Index to Consignors: hip, sex, sire, and dam in columns. */
+export function hipsFromKeenelandIndex(text: string, base: HipBase): ListedHip[] {
+  const seen = new Set<string>();
+  const out: ListedHip[] = [];
+  const sexName: Record<string, string> = { c: "colt", f: "filly", g: "gelding", h: "horse" };
+  for (const raw of text.split("\n")) {
+    const line = raw.replace(/\f/g, "").trim();
+    const match = line.match(/^(\d{1,4})\s+(.+)$/);
+    if (!match || seen.has(match[1]!)) continue;
+    const parts = match[2]!.split(/\s{2,}/).map((item) => item.trim()).filter(Boolean);
+    const sexCode = parts[0]?.match(/([cfgh])\./i)?.[1]?.toLowerCase();
+    if (!sexCode || parts.length < 3) continue;
+    const sire = parts[1] ?? "";
+    const dam = parts[2] ?? "";
+    if (!sire || !dam) continue;
+    seen.add(match[1]!);
+    out.push(listedFrom(base, match[1]!, sire, dam, sexName[sexCode] ?? "", null));
   }
   return out;
 }

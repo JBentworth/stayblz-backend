@@ -94,9 +94,9 @@ The down file drops the search index and `search_alerts`, and the `search` notif
 
 ## Catalog lookup and pay-per-page
 
-`FEATURE_CATALOG_LOOKUP` defaults on. Set it to `off` and restart. `GET /api/catalog-hips/:id/page`, the unlock and confirm routes, and hip-index hits on catalog search then stop. Suggested matches disappear from a horse's catalog pages. Pages already stored stay.
+`FEATURE_CATALOG_LOOKUP` is off unless it is exactly `on`. Off, `GET /api/catalog-hips/:id/page`, the unlock and confirm routes, and hip-index hits on catalog search stop. Suggested matches disappear from a horse's catalog pages. Pages already stored stay.
 
-`FEATURE_CATALOG_PAYWALL` is off unless it is exactly `on`. Off means a page that passes the accuracy gate is free and Stripe is not called. On, the price is `CATALOG_PAGE_PRICE_CENTS` (default 1500) plus the card fee of 2.99 percent, half up, the same rule as `billing_rate`. The card is authorized first and captured only after the gate accepts the page. A failed fetch or a mismatch cancels the authorization.
+`FEATURE_CATALOG_PAYWALL` is off unless it is exactly `on`. Off means a page that passes the accuracy gate is free and Stripe is not called. On, the price is `CATALOG_PAGE_PRICE_CENTS` (default 1500) plus the card fee of 3.9 percent plus 30 cents, the same half-up rule as `billing_rate`. Fifteen dollars is a fee of 89 cents, total $15.89. The card is captured only after the gate accepts the page and font emphasis is known. A page whose emphasis cannot be read is shown free, with a note to see the official catalog, and is never charged. A failed fetch or a mismatch returns the official link and does not charge.
 
 Apply, after catalog search:
 

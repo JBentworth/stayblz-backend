@@ -7,7 +7,7 @@ import { auctionNameKey } from "./facts";
 import { catalogFetch } from "./http";
 import { rankHipMatches, type HipIdentity } from "./hipMatch";
 import { prepareCatalogPdf, previewOf } from "./catalogOpen";
-import type { IndexFacts } from "./catalogAccuracy";
+import { BLACK_TYPE_NOTE, type IndexFacts } from "./catalogAccuracy";
 import { catalogChargeCents, catalogPriceCents, catalogStripe, takeCatalogSlot } from "./catalogPay";
 import { CATALOG_PARSER_VERSION } from "./catalogAccuracy";
 import { catalogPaywallOn } from "../features";
@@ -120,7 +120,7 @@ export async function confirmHip(userId: string, hipIndexId: string, horseId: st
 }
 
 export type OpenResult =
-  | { state: "page"; page: Record<string, unknown>; charged: boolean }
+  | { state: "page"; page: Record<string, unknown>; charged: boolean; blackTypeNote?: string }
   | { state: "preview"; preview: true; sale: string; hip: string; sire: string; dam: string; foalingYear: number | null; officialUrl: string; priceCents?: number; feeCents?: number; totalCents?: number }
   | { state: "unavailable"; charged: false; sale: string; hip: string; sire: string; dam: string; foalingYear: number | null; officialUrl: string; warnings: string[] };
 
@@ -132,67 +132,55 @@ export async function openIndexedHip(input: { hipIndexId: string; buyerId: strin
   const preview = previewOf({ saleName: row.sale_name, hip: row.hip, sire: row.sire, dam: row.dam, foalingYear: row.foaling_year, catalogUrl: row.catalog_url });
   const paywall = catalogPaywallOn();
   const owned = input.buyerId ? await capturedPurchase(input.buyerId, row.id) : null;
-  if (paywall && !owned && !input.unlock) {
-    const price = catalogChargeCents();
-    return { state: "preview", ...preview, priceCents: price.amountCents, feeCents: price.feeCents, totalCents: price.totalCents };
-  }
   if (paywall && input.unlock && !input.buyerId) return { error: "Sign in to continue.", status: 401 };
   if (paywall && input.unlock && !input.idempotencyKey) return { error: "Send an idempotency key.", status: 400 };
-
-  let payment: { id: string; intent: string } | null = null;
-  if (paywall && input.unlock && !owned && input.buyerId && input.idempotencyKey) {
+  if (paywall && input.unlock && input.idempotencyKey) {
     const prior = await supabase.from("catalog_page_purchases").select("id,status,stripe_payment_intent_id").eq("idempotency_key", input.idempotencyKey).maybeSingle();
     if (prior.data?.status === "captured") return finishOwned(row, prior.data.stripe_payment_intent_id);
-    const price = catalogChargeCents(catalogPriceCents());
-    try {
-      const intent = await catalogStripe().authorize({ totalCents: price.totalCents, idempotencyKey: input.idempotencyKey, hipIndexId: row.id });
-      const inserted = await supabase.from("catalog_page_purchases").insert({
-        buyer_id: input.buyerId,
-        hip_index_id: row.id,
-        amount_cents: price.amountCents,
-        fee_cents: price.feeCents,
-        total_cents: price.totalCents,
-        status: "authorized",
-        stripe_payment_intent_id: intent.id,
-        idempotency_key: input.idempotencyKey,
-      }).select("id").single();
-      if (inserted.error || !inserted.data) {
-        await catalogStripe().cancel(intent.id).catch(() => undefined);
-        return { state: "unavailable", charged: false, ...stripPreview(preview), warnings: ["The payment could not be recorded."] };
-      }
-      payment = { id: inserted.data.id, intent: intent.id };
-    } catch {
-      return { state: "unavailable", charged: false, ...stripPreview(preview), warnings: ["The card was not authorized."] };
-    }
   }
 
   const prepared = await fetchAndGate(row);
-  if (!prepared.ok) {
-    if (payment) {
-      await catalogStripe().cancel(payment.intent).catch(() => undefined);
-      await supabase.from("catalog_page_purchases").update({ status: "cancelled" }).eq("id", payment.id);
-    }
-    return { state: "unavailable", charged: false, ...stripPreview(preview), warnings: prepared.warnings };
-  }
+  if (!prepared.ok) return { state: "unavailable", charged: false, ...stripPreview(preview), warnings: prepared.warnings };
   const stored = await storePage(row, prepared);
-  if (!stored) {
-    if (payment) {
-      await catalogStripe().cancel(payment.intent).catch(() => undefined);
-      await supabase.from("catalog_page_purchases").update({ status: "cancelled" }).eq("id", payment.id);
-    }
-    return { state: "unavailable", charged: false, ...stripPreview(preview), warnings: ["The catalog page could not be saved."] };
+  if (!stored) return { state: "unavailable", charged: false, ...stripPreview(preview), warnings: ["The catalog page could not be saved."] };
+  const note = prepared.emphasisKnown ? undefined : BLACK_TYPE_NOTE;
+  if (!prepared.emphasisKnown || !paywall || owned) return { state: "page", page: stored.page, charged: false, ...(note ? { blackTypeNote: note } : {}) };
+  if (!input.unlock) {
+    const price = catalogChargeCents();
+    return { state: "preview", ...preview, priceCents: price.amountCents, feeCents: price.feeCents, totalCents: price.totalCents };
   }
-  if (payment) {
-    try {
-      await catalogStripe().capture(payment.intent);
-      await supabase.from("catalog_page_purchases").update({ status: "captured", captured_at: new Date().toISOString(), catalog_page_id: stored.pageId }).eq("id", payment.id);
-    } catch {
-      await catalogStripe().cancel(payment.intent).catch(() => undefined);
-      await supabase.from("catalog_page_purchases").update({ status: "cancelled" }).eq("id", payment.id);
-      return { state: "unavailable", charged: false, ...stripPreview(preview), warnings: ["The card was not captured."] };
+
+  const price = catalogChargeCents(catalogPriceCents());
+  let payment: { id: string; intent: string } | null = null;
+  try {
+    const intent = await catalogStripe().authorize({ totalCents: price.totalCents, idempotencyKey: input.idempotencyKey!, hipIndexId: row.id });
+    const inserted = await supabase.from("catalog_page_purchases").insert({
+      buyer_id: input.buyerId,
+      hip_index_id: row.id,
+      amount_cents: price.amountCents,
+      fee_cents: price.feeCents,
+      total_cents: price.totalCents,
+      status: "authorized",
+      stripe_payment_intent_id: intent.id,
+      idempotency_key: input.idempotencyKey,
+    }).select("id").single();
+    if (inserted.error || !inserted.data) {
+      await catalogStripe().cancel(intent.id).catch(() => undefined);
+      return { state: "unavailable", charged: false, ...stripPreview(preview), warnings: ["The payment could not be recorded."] };
     }
+    payment = { id: inserted.data.id, intent: intent.id };
+  } catch {
+    return { state: "unavailable", charged: false, ...stripPreview(preview), warnings: ["The card was not authorized."] };
   }
-  return { state: "page", page: stored.page, charged: !!payment };
+  try {
+    await catalogStripe().capture(payment.intent);
+    await supabase.from("catalog_page_purchases").update({ status: "captured", captured_at: new Date().toISOString(), catalog_page_id: stored.pageId }).eq("id", payment.id);
+  } catch {
+    await catalogStripe().cancel(payment.intent).catch(() => undefined);
+    await supabase.from("catalog_page_purchases").update({ status: "cancelled" }).eq("id", payment.id);
+    return { state: "unavailable", charged: false, ...stripPreview(preview), warnings: ["The card was not captured."] };
+  }
+  return { state: "page", page: stored.page, charged: true };
 }
 
 async function finishOwned(row: IndexRow, _intent: string): Promise<OpenResult> {
@@ -201,7 +189,7 @@ async function finishOwned(row: IndexRow, _intent: string): Promise<OpenResult> 
   if (!prepared.ok) return { state: "unavailable", charged: false, ...stripPreview(preview), warnings: prepared.warnings };
   const stored = await storePage(row, prepared);
   if (!stored) return { state: "unavailable", charged: false, ...stripPreview(preview), warnings: ["The catalog page could not be saved."] };
-  return { state: "page", page: stored.page, charged: false };
+  return { state: "page", page: stored.page, charged: false, ...(prepared.emphasisKnown ? {} : { blackTypeNote: BLACK_TYPE_NOTE }) };
 }
 
 async function capturedPurchase(buyerId: string, hipIndexId: string) {

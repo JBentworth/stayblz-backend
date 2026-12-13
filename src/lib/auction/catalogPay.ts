@@ -1,9 +1,11 @@
 /**
- * A catalog page is authorized first and captured only after the accuracy gate accepts it.
+ * A catalog page is captured only after the accuracy gate accepts it and font emphasis is known.
  * Live Stripe keys are refused. Test mode uses sk_test_ only.
  */
+import { billingRateCents } from "../billing/rate";
 
-export const CARD_FEE_BPS = 299;
+/** Card surcharge passed to the customer: 3.9% + 30¢, the Stayblz card rule. */
+export const CATALOG_CARD_RATE = { bps: 390, fixed: 30, cap: 0 };
 
 export function catalogPriceCents(): number {
   const raw = Number(process.env.CATALOG_PAGE_PRICE_CENTS ?? 1500);
@@ -11,10 +13,9 @@ export function catalogPriceCents(): number {
   return raw;
 }
 
-/** Same half-up rule as billing_rate for the card channel (2.99%, no fixed fee, no cap). */
+/** Card fee for a catalog page, from billingRateCents. $15.00 is a fee of $0.89, total $15.89. */
 export function cardFeeCents(priceCents: number): number {
-  if (priceCents <= 0) return 0;
-  return Math.floor((priceCents * CARD_FEE_BPS + 5000) / 10_000);
+  return billingRateCents(priceCents, CATALOG_CARD_RATE);
 }
 
 export function catalogChargeCents(priceCents = catalogPriceCents()): { amountCents: number; feeCents: number; totalCents: number } {
