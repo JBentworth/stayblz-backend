@@ -19,6 +19,7 @@ export const FEATURE_ENV = {
   workoutHorseIndex: "FEATURE_WORKOUT_HORSE_INDEX",
   auctionArchive: "FEATURE_AUCTION_ARCHIVE",
   catalogLookup: "FEATURE_CATALOG_LOOKUP",
+  filingWizard: "FEATURE_FILING_WIZARD",
 } as const;
 
 export type FeatureName = keyof typeof FEATURE_ENV;
@@ -45,6 +46,7 @@ export function featureFlags() {
     auctionArchive: featureOn("auctionArchive"),
     catalogLookup: catalogLookupOn(),
     catalogPaywall: catalogPaywallOn(),
+    filingWizard: featureOn("filingWizard"),
   };
 }
 
