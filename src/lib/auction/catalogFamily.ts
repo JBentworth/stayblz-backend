@@ -126,7 +126,7 @@ function markerAt(text: string, label: string): number {
 
 function tailAt(text: string, from: number): number {
   if (from < 0) return text.length;
-  const rest = text.slice(from).search(/\n\s*(?:ENGAGEMENTS|Engagements|Breeders' Cup nominated|PAGE\s+\d+|Barn\s*\n)/);
+  const rest = text.slice(from).search(/\n\s*(?:ENGAGEMENTS|Engagements|Breeders' Cup nominated|PAGE\s+\d+|Barn\s*\n|Embryo transfer\b|QData\b|Accredited\s)/i);
   return rest < 0 ? text.length : from + rest;
 }
 
@@ -170,51 +170,96 @@ function yearOf(text: string, name: string): number | null {
 
 export type Reconcile = { kind: "same" } | { kind: "newer-adds"; dates: string[] } | { kind: "conflict" };
 
-const PRODUCE = /\b(dam of|foal|winner|stakes|finalist|\[G[123]\]|\[R\]|SI\s*\d{2,3}|\$[0-9])/i;
-
 /**
  * Two wordings of one section. A newer catalog may add produce or raise earnings.
  * Any other change is a conflict.
  */
+/**
+ * Words used to compare two catalogs. Line wrap, a hyphen split across a line, catalog
+ * abbreviations, and page footers do not count. Dollar amounts are kept unless foldMoney is set.
+ */
+export function sectionCompareKey(text: string, foldMoney = false): string {
+  let value = text.replace(/\u00a0/g, " ");
+  value = value.replace(/([A-Za-z0-9])-\s+([A-Za-z])/g, "$1$2");
+  value = value.replace(/([A-Za-z0-9])-([A-Za-z0-9])/g, "$1$2");
+  value = value.replace(/\b(?:embryo transfer|qdata(?:\s+custom\s+catalogs)?\s+\d{1,2}\/\d{4}|accredited\s+[a-z .'-]{2,40}-bred)\b\.?/gi, " ");
+  value = value.replace(/\bFut\./gi, "Futurity");
+  value = value.replace(/\bInv\./gi, "Invitational");
+  value = value.replace(/\bJuv\./gi, "Juvenile");
+  value = value.replace(/\bMem\./gi, "Memorial");
+  value = value.replace(/\bChamp\./gi, "Championship");
+  value = value.replace(/\bFnl\./gi, "finalist");
+  value = value.replace(/\bChlg\./gi, "challenge");
+  if (foldMoney) value = value.replace(/\$[0-9][0-9,]*/g, " ");
+  value = value.replace(/\bdam of \d+ foals?\b/gi, "dam of N foals");
+  value = value.toLowerCase().replace(/[^a-z0-9]+/g, " ").replace(/\s+/g, " ").trim();
+  value = value.replace(/\b(fnl|fut|si)(?=[a-z])/g, "$1 ");
+  value = value
+    .split(" ")
+    .flatMap((token) => {
+      if (token === "fut") return ["futurity"];
+      if (token === "fnl") return ["finalist"];
+      if (token === "chlg") return ["challenge"];
+      if (token === "juv") return ["juvenile"];
+      if (token === "qual") return ["qualified"];
+      if (token === "okbred") return ["oklahoma", "bred"];
+      if (token === "nm") return ["new", "mexico"];
+      if (token === "okla") return ["oklahoma"];
+      return [token];
+    })
+    .join(" ");
+  return value.replace(/\s+/g, " ").trim();
+}
+
+function sameBag(left: string, right: string): boolean {
+  const a = left.split(" ").filter(Boolean).sort();
+  const b = right.split(" ").filter(Boolean).sort();
+  return a.length === b.length && a.every((token, index) => token === b[index]);
+}
+
+function isTokenPrefix(shorter: string[], longer: string[]): boolean {
+  if (!shorter.length || shorter.length >= longer.length) return false;
+  return shorter.every((token, index) => token === longer[index]);
+}
+
 export function reconcileSections(older: { text: string; date: string }, newer: { text: string; date: string }): Reconcile {
-  if (whitespaceNorm(older.text) === whitespaceNorm(newer.text)) return { kind: "same" };
-  const oldLines = linesOf(older.text);
-  const newLines = linesOf(newer.text);
-  let i = 0;
-  let j = 0;
-  let changed = false;
-  while (i < oldLines.length && j < newLines.length) {
-    if (oldLines[i] === newLines[j]) {
-      i += 1;
-      j += 1;
-      continue;
-    }
-    if (stem(oldLines[i]!) === stem(newLines[j]!)) {
-      changed = true;
-      i += 1;
-      j += 1;
-      continue;
-    }
-    return { kind: "conflict" };
+  const olderKey = sectionCompareKey(older.text);
+  const newerKey = sectionCompareKey(newer.text);
+  if (olderKey === newerKey || sameBag(olderKey, newerKey)) return { kind: "same" };
+  const olderMoney = sectionCompareKey(older.text, true);
+  const newerMoney = sectionCompareKey(newer.text, true);
+  if (olderMoney === newerMoney || sameBag(olderMoney, newerMoney)) {
+    return { kind: "newer-adds", dates: uniqueDates(older.date, newer.date) };
   }
-  if (i !== oldLines.length) return { kind: "conflict" };
-  const extra = newLines.slice(j);
-  if (extra.some((line) => !PRODUCE.test(line))) return { kind: "conflict" };
-  if (!changed && extra.length === 0) return { kind: "same" };
+  if (olderMoney.replace(/ /g, "") === newerMoney.replace(/ /g, "")) return { kind: "same" };
+  const olderTokens = olderMoney.split(" ").filter(Boolean);
+  const newerTokens = newerMoney.split(" ").filter(Boolean);
+  if (isTokenPrefix(olderTokens, newerTokens) || isTokenPrefix(newerTokens, olderTokens)) {
+    return { kind: "newer-adds", dates: uniqueDates(older.date, newer.date) };
+  }
+  const aligned = alignTokens(olderTokens, newerTokens);
+  if (aligned === "conflict") return { kind: "conflict" };
+  if (aligned === "same") return { kind: "same" };
   return { kind: "newer-adds", dates: uniqueDates(older.date, newer.date) };
 }
 
-function linesOf(text: string): string[] {
-  return text.split(/\n/).map((line) => line.replace(/[ \t]+/g, " ").trim()).filter(Boolean);
-}
+const FUNCTION_WORD = new Set(["in", "the", "a", "an", "of", "and", "to"]);
 
-function stem(line: string): string {
-  return line
-    .replace(/\$[0-9][0-9,]*/g, "$")
-    .replace(/\bdam of \d+ foals?\b/gi, "dam of N foals")
-    .replace(/\bto \d{1,2}, 20\d{2}\b/gi, "to DATE")
-    .replace(/\bin 20\d{2}\b/gi, "in YEAR")
-    .replace(/\bat \d, 20\d{2}\b/gi, "at AGE");
+function alignTokens(older: string[], newer: string[]): "same" | "adds" | "conflict" {
+  let at = 0;
+  const extra: string[] = [];
+  for (const token of older) {
+    while (at < newer.length && newer[at] !== token) {
+      extra.push(newer[at]!);
+      at += 1;
+    }
+    if (at >= newer.length) return "conflict";
+    at += 1;
+  }
+  extra.push(...newer.slice(at));
+  if (!extra.length) return "same";
+  if (extra.every((token) => FUNCTION_WORD.has(token))) return "same";
+  return "adds";
 }
 
 function uniqueDates(...dates: string[]): string[] {
@@ -242,7 +287,9 @@ export function crossCheckSection(copies: { text: string; source: SectionSource 
     const newer = older === winner ? next : winner;
     const result = reconcileSections({ text: older.text, date: older.source.date }, { text: newer.text, date: newer.source.date });
     if (result.kind === "conflict") return { conflict: true, official: ordered.map((copy) => copy.source) };
-    winner = newer;
+    const olderLen = sectionCompareKey(older.text, true).length;
+    const newerLen = sectionCompareKey(newer.text, true).length;
+    winner = newerLen >= olderLen ? newer : older;
     if (result.kind === "newer-adds") dates.push(...result.dates);
     else dates.push(next.source.date);
   }
@@ -362,7 +409,7 @@ function assemble(
     if ("conflict" in verdict) return { blocked: true, reason: "conflict", official: pages.map(officialOf) };
     sections.push({
       role,
-      text: verdict.text,
+      text: relabelGeneration(verdict.text, role),
       asOf: verdict.provenance.date,
       asOfLabel: asOfLabel(verdict.provenance.date),
       provenance: verdict.provenance,
@@ -414,6 +461,12 @@ function sourceOf(page: CatalogText): SectionSource {
 
 function officialOf(page: CatalogText): { url: string; sale: string; hip: string } {
   return { url: page.url, sale: page.sale, hip: page.hip };
+}
+
+/** The dam heading matches this horse. The rest of the paragraph stays as printed. */
+export function relabelGeneration(text: string, role: "own" | "1st" | "2nd" | "3rd" | "sire"): string {
+  if (role === "sire" || role === "own") return text.replace(/^\s*(?:1st|2nd|3rd)\s+dam\s+/i, "").trim();
+  return text.replace(/^\s*(?:1st|2nd|3rd)\s+dam\s*/i, `${role} dam `);
 }
 
 export function isBlocked(page: BuiltCatalogPage | BlockedCatalogPage): page is BlockedCatalogPage {

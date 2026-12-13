@@ -23,7 +23,8 @@ const {
   reconcileSections,
   whitespaceNorm,
 } = require("../dist/lib/auction/catalogFamily");
-const { heritageCatalogLinks, heritageYearlingCatalog } = require("../dist/lib/auction/qhSales");
+const { heritageCatalogLinks, heritageYearlingCatalog, hipsFromQuarterHorseBook } = require("../dist/lib/auction/qhSales");
+const { catalogBodyCap } = require("../dist/lib/auction/http");
 const { catalogIndexRefreshArmed } = require("../dist/lib/auction/schedule");
 
 const pageText = fs.readFileSync("tests/fixtures/heritage-2025-qhy-hip-383.txt", "utf8");
@@ -82,8 +83,11 @@ test("shift-up copies Little Talks and Babe On The Fly verbatim, with a catalog 
   const first = body.sections.find((section) => section.role === "1st");
   const second = body.sections.find((section) => section.role === "2nd");
   const own = body.sections.find((section) => section.role === "own");
-  assert.equal(whitespaceNorm(first.text), whitespaceNorm(blocks.second));
-  assert.equal(whitespaceNorm(second.text), whitespaceNorm(blocks.third));
+  assert.match(first.text, /^1st dam LITTLE TALKS SI 94/);
+  assert.match(second.text, /^2nd dam Babe On The Fly SI 101/);
+  assert.match(own.text, /^Perfect Practice SI 103/);
+  assert.equal(whitespaceNorm(first.text).replace(/^1st dam/, "2nd dam"), whitespaceNorm(blocks.second));
+  assert.equal(whitespaceNorm(second.text).replace(/^2nd dam/, "3rd dam"), whitespaceNorm(blocks.third));
   assert.match(first.text, /LITTLE TALKS SI 94/);
   assert.match(first.text, /\[G1\]/);
   assert.match(second.text, /Babe On The Fly SI 101/);
@@ -146,6 +150,12 @@ test("a newer catalog may add produce, and any other disagreement blocks the pag
   assert.equal(hidden.reason, "undated");
   assert.equal(reconcileSections({ text: "Dam of 1 foal.", date: "2024-08" }, { text: "Dam of 2 foals.\nNew Foal SI 90. Winner, $1,000.", date: "2025-08" }).kind, "newer-adds");
   assert.equal(reconcileSections({ text: "Winner at 2, $10,000.", date: "2024-08" }, { text: "Unplaced.", date: "2025-08" }).kind, "conflict");
+  assert.equal(reconcileSections({ text: "one 2- year-old", date: "2024-08" }, { text: "one 2-year-old", date: "2025-08" }).kind, "same");
+  assert.equal(reconcileSections({ text: "Kindergarten Fut. [G2]", date: "2024-08" }, { text: "Kindergarten Futurity [G2]", date: "2025-08" }).kind, "same");
+  assert.equal(reconcileSections({ text: "All American Juvenile Inv. [G3]", date: "2024-08" }, { text: "All American Juvenile Juv. [G3]", date: "2025-08" }).kind, "conflict");
+  assert.equal(reconcileSections({ text: "New Mexico bred", date: "2024-08" }, { text: "NM bred", date: "2025-08" }).kind, "same");
+  assert.equal(reconcileSections({ text: "by Maria", date: "2024-08" }, { text: "by Mariah", date: "2025-08" }).kind, "conflict");
+  assert.equal(reconcileSections({ text: "Winner, $10,000.", date: "2024-08" }, { text: "Winner, $12,500.", date: "2025-08" }).kind, "newer-adds");
 });
 
 test("a sibling page keeps the dam section, and the dam's page shifts her family down", () => {
@@ -160,7 +170,8 @@ test("a sibling page keeps the dam section, and the dam's page shifts her family
   );
   const dam = buildFromDam([damPage], { name: "Perfect Practice", sex: "mare", year: 2019, sire: "One Famous Eagle", dam: "Little Talks" }, []);
   assert.equal(dam.source, "dam");
-  assert.match(dam.sections.find((section) => section.role === "2nd").text, /Babe On The Fly SI 101/);
+  assert.match(dam.sections.find((section) => section.role === "2nd").text, /^2nd dam Babe On The Fly SI 101/);
+  assert.match(dam.sections.find((section) => section.role === "3rd").text, /^3rd dam Six On The Beach SI 106/);
   assert.equal(dam.asOfLabel, asOfLabel("2024-08"));
 });
 
@@ -181,4 +192,10 @@ test("Heritage catalog links and the weekly refresh stay off in tests", () => {
   const links = heritageCatalogLinks('<a href="/sales_2025/QHY/2025QHYCatalog.pdf">book</a><a href="/about">no</a>');
   assert.deepEqual(links, ["https://heritageplace.com/sales_2025/QHY/2025QHYCatalog.pdf"]);
   assert.equal(catalogIndexRefreshArmed(), false);
+  assert.equal(catalogBodyCap("heritageplace.com"), 80 * 1024 * 1024);
+  assert.equal(catalogBodyCap("www.fasigtipton.com"), 20 * 1024 * 1024);
+  const hips = hipsFromQuarterHorseBook(pageText);
+  assert.equal(hips[0].hip, "383");
+  assert.equal(hips[0].name, "Daybrake");
+  assert.equal(hips[0].dam.includes("Perfect Practice"), true);
 });

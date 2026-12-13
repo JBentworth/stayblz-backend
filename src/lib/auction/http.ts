@@ -58,6 +58,38 @@ export class CatalogFetchError extends Error {
 
 export type CatalogResponse = { status: number; url: string; contentType: string; body: Buffer };
 
+/** Sale-company book PDFs can be larger than a single hip. Other hosts stay at 20MB. */
+export function catalogBodyCap(hostname: string): number {
+  const host = hostname.toLowerCase().replace(/\.$/, "").replace(/^www\./, "");
+  if (host === "heritageplace.com" || host === "catalogs.robinglenn.com" || host === "raceruidoso.com" || host === "nmhorsebreeders.com") {
+    return 80 * 1024 * 1024;
+  }
+  return 20 * 1024 * 1024;
+}
+
+async function readCapped(response: Response, cap: number): Promise<Buffer> {
+  const stream = response.body;
+  if (!stream || typeof stream.getReader !== "function") {
+    const body = Buffer.from(await response.arrayBuffer());
+    if (body.length > cap) throw new CatalogFetchError("That catalog file is too large.");
+    return body;
+  }
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  while (true) {
+    const step = await reader.read();
+    if (step.done) break;
+    size += step.value.byteLength;
+    if (size > cap) {
+      await reader.cancel();
+      throw new CatalogFetchError("That catalog file is too large.");
+    }
+    chunks.push(step.value);
+  }
+  return Buffer.concat(chunks.map((chunk) => Buffer.from(chunk)));
+}
+
 /**
  * One catalog request at a time, with the Stayblz user agent, and up to three tries on a
  * timeout, a network error, or HTTP 429/5xx. 404 is final. Equibase is refused before the request.
@@ -95,10 +127,17 @@ async function fetchWithRetries(url: string): Promise<CatalogResponse> {
       lastAt = Date.now();
     }
     try {
+      const host = (() => {
+        try {
+          return new URL(url).hostname;
+        } catch {
+          return "";
+        }
+      })();
       const response = await http(url, {
         headers: { "User-Agent": AUCTION_USER_AGENT, Accept: "*/*" },
         redirect: "follow",
-        signal: AbortSignal.timeout(30_000),
+        signal: AbortSignal.timeout(catalogBodyCap(host) > 20 * 1024 * 1024 ? 120_000 : 30_000),
       });
       const finalHost = (() => {
         try {
@@ -108,6 +147,9 @@ async function fetchWithRetries(url: string): Promise<CatalogResponse> {
         }
       })();
       if (blockedCatalogHost(finalHost)) throw new CatalogFetchError("That catalog address is not one Stayblz will fetch.");
+      if (response.status === 403) {
+        return { status: 403, url: response.url || url, contentType: response.headers.get("content-type") ?? "", body: Buffer.alloc(0) };
+      }
       if (response.status === 429 || response.status >= 500) {
         last = `The catalog returned HTTP ${response.status}.`;
         const retryAfter = Number(response.headers.get("retry-after"));
@@ -117,8 +159,8 @@ async function fetchWithRetries(url: string): Promise<CatalogResponse> {
         }
         continue;
       }
-      const body = Buffer.from(await response.arrayBuffer());
-      if (body.length > 20 * 1024 * 1024) throw new CatalogFetchError("That catalog file is too large.");
+      const cap = catalogBodyCap(finalHost);
+      const body = await readCapped(response, cap);
       return {
         status: response.status,
         url: response.url || url,
