@@ -1,6 +1,6 @@
 const { test, before, after } = require("node:test");
 const assert = require("node:assert/strict");
-const { planWorkoutIndex, splitHorseNames, indexBreed, cleanHorseLabel } = require("../dist/lib/workoutIndexPlan");
+const { planWorkoutIndex, planClipLinks, splitHorseNames, indexBreed, cleanHorseLabel } = require("../dist/lib/workoutIndexPlan");
 const { namesFromTitle } = require("../dist/lib/workoutMatch");
 
 test("names collapse and an existing Stayblz horse is only suggested", () => {
@@ -26,6 +26,31 @@ test("names collapse and an existing Stayblz horse is only suggested", () => {
   assert.deepEqual(plan.collapsed, [{ display: "Golden Warfighter", alias: "Golden War Fighter" }]);
   assert.deepEqual(plan.review, [{ name: "CM No Tell Mo Tell", breed: "quarter_horse", near: "CM No Tell Me Tell" }]);
   assert.deepEqual(plan.suggest, [{ name: "Jes Golden", breed: "quarter_horse", ownerHorseId: "owner-1" }]);
+});
+
+test("stored Los Alamitos clips link by compact name, and a near spelling or a YouTube title does not", () => {
+  const stubs = [
+    { id: "stub-gold", name: "Golden Warfighter", nameKey: "goldenwarfighter", breed: "quarter_horse" },
+    { id: "stub-tell", name: "CM No Tell Me Tell", nameKey: "cmnotellmetell", breed: "quarter_horse" },
+  ];
+  const links = [
+    { id: "link-1", clipId: "clip-1", name: "Golden War Fighter", source: "losalamitos", clipBreed: "", linkedStubId: "" },
+    { id: "link-2", clipId: "clip-1", name: "Golden Warfighter", source: "losalamitos", clipBreed: "", linkedStubId: "stub-gold" },
+    { id: "link-3", clipId: "clip-2", name: "CM No Tell Mo Tell", source: "losalamitos", clipBreed: "", linkedStubId: "" },
+    { id: "link-4", clipId: "clip-3", name: "Golden Warfighter", source: "youtube", clipBreed: "", linkedStubId: "" },
+  ];
+  const plan = planClipLinks({ links, stubs });
+  assert.deepEqual(plan.link.map((row) => [row.linkId, row.stubId, row.already]), [
+    ["link-1", "stub-gold", false],
+    ["link-2", "stub-gold", true],
+  ]);
+  assert.deepEqual(plan.review, [{ linkId: "link-3", name: "CM No Tell Mo Tell", near: "CM No Tell Me Tell" }]);
+  assert.equal(plan.skipped, 1);
+  const again = planClipLinks({
+    links: links.map((row) => (row.id === "link-1" ? { ...row, linkedStubId: "stub-gold" } : row)),
+    stubs,
+  });
+  assert.equal(again.link.filter((row) => !row.already).length, 0);
 });
 
 const { installDatabase } = require("./support/pgrest.cjs");

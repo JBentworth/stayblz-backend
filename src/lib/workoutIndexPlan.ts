@@ -147,3 +147,55 @@ export function planWorkoutIndex(input: {
   }
   return { create, suggest, collapsed, review };
 }
+
+export interface ClipLinkRow {
+  id: string;
+  clipId: string;
+  name: string;
+  source: string;
+  clipBreed: string;
+  linkedStubId: string;
+}
+
+export interface ClipLinkPlan {
+  link: { linkId: string; clipId: string; stubId: string; name: string; already: boolean }[];
+  review: { linkId: string; name: string; near: string }[];
+  skipped: number;
+}
+
+/**
+ * Attach stored clip rows the same way ingest does. Los Alamitos names only.
+ * A compact-key match (spaces and apostrophes ignored, including an alias spelling) links.
+ * A one- or two-letter difference stays unlinked. YouTube titles are skipped.
+ */
+export function planClipLinks(input: {
+  links: ClipLinkRow[];
+  stubs: { id: string; name: string; nameKey: string; breed: string }[];
+}): ClipLinkPlan {
+  const link: ClipLinkPlan["link"] = [];
+  const review: ClipLinkPlan["review"] = [];
+  let skipped = 0;
+  for (const row of input.links) {
+    if (row.source !== "losalamitos") {
+      skipped += 1;
+      continue;
+    }
+    const part = splitHorseNames(row.name)[0] ?? "";
+    const cleaned = cleanHorseLabel(part);
+    const compact = compactKey(cleaned.name);
+    if (!cleaned.name || compact.length < 3) {
+      skipped += 1;
+      continue;
+    }
+    const breed = cleaned.breed ?? indexBreed(row.source, row.clipBreed);
+    const exact = input.stubs.find((stub) => stub.breed === breed && stub.nameKey === compact);
+    if (exact) {
+      link.push({ linkId: row.id, clipId: row.clipId, stubId: exact.id, name: cleaned.name, already: row.linkedStubId === exact.id });
+      continue;
+    }
+    const near = input.stubs.find((stub) => stub.breed === breed && editDistance(stub.nameKey, compact) <= 2);
+    if (near) review.push({ linkId: row.id, name: cleaned.name, near: near.name });
+    else skipped += 1;
+  }
+  return { link, review, skipped };
+}
