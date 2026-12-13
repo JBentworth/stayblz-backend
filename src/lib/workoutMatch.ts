@@ -49,6 +49,24 @@ export function chooseMatch(row: NameParts, horses: MatchHorse[]): { horse: Matc
   return { ...best, status: "suggested" };
 }
 
+export const SUGGESTED_LABEL = "Suggested match · Not verified";
+
+/** A web address for a matched horse. Unmatched names have no slug. */
+export function horseSlug(name: string) {
+  const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+  return slug || null;
+}
+
+/**
+ * A horse named on purpose in a title ("Work of the Day: Flightline").
+ * A race-card title such as "Los Alamitos NIGHTTIME Full Card" has no horse name.
+ */
+export function broadcastHorseName(title: string) {
+  const marked = title.match(/(?:workout|work of the day|under tack|breeze)[:\-\s]+([A-Z][A-Za-z0-9'’. -]{1,40})/i);
+  const name = marked?.[1]?.replace(/\s+/g, " ").replace(/[.,]$/, "").trim() ?? "";
+  return name.length > 2 ? name : null;
+}
+
 /** Horse-like names in a YouTube title. "Work of the Day: Flightline" → Flightline. */
 export function namesFromTitle(title: string) {
   const found = new Set<string>();

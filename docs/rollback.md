@@ -23,7 +23,9 @@ Each feature has its own switch. Unset means on. Set the variable to `off` and r
 
 To hide workout videos without deleting them, set `FEATURE_WORKOUT_VIDEOS=off` and restart. Those routes then answer 404. One source can be hidden on its own with `WORKOUTS_SOURCE_LOSALAMITOS=off` or `WORKOUTS_SOURCE_YOUTUBE=off`, or with the admin source toggle. A single clip can be hidden without turning the source off.
 
-To remove the tables, with Jason's approval, after the flag is off and the routes are no longer deployed: apply `migrations/202612120009_workout_videos.down.sql`. It drops the workout tables and the `workout` notification kind. It does not delete stored video files. Keep the down file.
+To remove the tables, with Jason's approval, after the flag is off and the routes are no longer deployed: apply `migrations/202612120009_workout_videos.down.sql`. It drops the workout tables. It does not delete stored video files or the `workout` notification kind. Keep the down file.
+
+`migrations/202612130001_workout_ingest_errors.sql` adds `workout_ingest_state.last_error` and `workout_clips.horse_name`. Its down file drops those columns only. Run that down before the workout-videos down file. The staff route `POST /api/admin/workouts/ingest` goes away with the workout-videos code. Nothing else is deleted.
 
 To take breeding reports off without dropping data, set `FEATURE_STALLION_BREEDING_REPORT=off` and restart. The stallion report routes and `GET /api/public/stallions/:id/breeding-report` then answer 404.
 

@@ -5,6 +5,8 @@ import { featureAccess } from "../lib/billing/engine";
 import { tvSettings, youtubeEmbed } from "../lib/tv";
 import { CHANNEL_ID, youtubeChannels } from "../lib/youtubeFeed";
 import { youtubeBroadcasts, youtubeStatus } from "../lib/youtubeLive";
+import { broadcastHorseName, chooseMatch, horseSlug, type MatchHorse } from "../lib/workoutMatch";
+import { loadHorses } from "../lib/workoutIngest";
 
 /**
  * STAYBLZ TV (signed-in only).
@@ -22,6 +24,19 @@ const router = Router();
 router.use(requireAuth);
 
 const earliest = (...times: (string | null)[]) => times.filter((t): t is string => !!t).sort()[0] ?? null;
+
+function horseOnTitle(title: string | null | undefined, horses: MatchHorse[]) {
+  const horse_name = title ? broadcastHorseName(title) : null;
+  if (!horse_name) return { horse_name: null, horseId: null, horseSlug: null };
+  const match = chooseMatch({ name: horse_name }, horses);
+  if (match.status !== "suggested" || !match.horse) return { horse_name, horseId: null, horseSlug: null };
+  return { horse_name, horseId: match.horse.id, horseSlug: horseSlug(match.horse.name) };
+}
+
+async function horsesForTitles(titles: (string | null | undefined)[]) {
+  if (!titles.some((title) => title && broadcastHorseName(title))) return [];
+  return loadHorses();
+}
 
 // access: whether this person may watch the featured broadcast (always true while paywalls are off).
 router.get(
@@ -77,6 +92,7 @@ router.get(
         kind: "embed",
         embeddable: now.embeddable,
         watchUrl: `https://www.youtube.com/watch?v=${now.videoId}`,
+        ...horseOnTitle(now.title, await horsesForTitles([now.title])),
       });
       return;
     }
@@ -91,7 +107,7 @@ router.get(
       res.status(409).json({ code: "off_air", error: "Nothing is on air right now." });
       return;
     }
-    res.json({ url: streamUrl, title, kind });
+    res.json({ url: streamUrl, title, kind, ...horseOnTitle(title, await horsesForTitles([title])) });
   }),
 );
 
@@ -101,7 +117,8 @@ router.get("/youtube", async (_req, res) => {
     res.status(502).json({ error: "YouTube replays couldn't be loaded right now." });
     return;
   }
-  res.json({ channels, videos });
+  const horses = await horsesForTitles(videos.map((video) => video.title));
+  res.json({ channels, videos: videos.map((video) => ({ ...video, ...horseOnTitle(video.title, horses) })) });
 });
 
 export default router;

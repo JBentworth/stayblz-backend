@@ -23,7 +23,7 @@ import updatesRoutes from "./routes/updates";
 import adminRacingRoutes from "./routes/adminRacing";
 import marketplaceRoutes from "./routes/marketplace";
 import tvRoutes from "./routes/tv";
-import { horseWorkouts, workoutAdmin, workoutShare, workoutVideos } from "./routes/workoutVideos";
+import { horseWorkouts, workoutAdmin, workoutIngestAdmin, workoutShare, workoutVideos } from "./routes/workoutVideos";
 import paddockRoutes from "./routes/paddock";
 import paddockLiveRoutes from "./routes/paddockLive";
 import communityRoutes from "./routes/community";
@@ -294,6 +294,7 @@ app.use("/api/admin/storage", storageRoutes);
 app.use("/api/team-tasks", teamTaskRoutes);
 app.use("/api/admin/care", careAdmin);
 app.use("/api/admin/breeding-report-agents", requireAuth, breedingAgentQueue);
+app.use("/api/admin/workouts", workoutIngestAdmin);
 app.use("/api/admin/workout-videos", workoutAdmin);
 app.use("/api/admin", adminRoutes);
 
