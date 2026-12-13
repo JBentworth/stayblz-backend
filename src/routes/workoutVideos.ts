@@ -5,6 +5,7 @@ import { authLimit } from "../middleware/authLimits";
 import { isUuid } from "../middleware/stable";
 import { featureGate } from "../lib/features";
 import { supabase } from "../lib/supabase";
+import { sendRanged } from "../lib/byteRange";
 import { startIngestJob, workoutStorage } from "../lib/workoutIngest";
 import { sourceLive } from "../lib/workoutSources";
 import { SUGGESTED_LABEL, horseSlug, normalizeHorseName } from "../lib/workoutMatch";
@@ -332,7 +333,7 @@ workoutVideos.get(
   }),
 );
 
-async function sendStored(res: Response, id: string, which: "storage_path" | "poster_path", type: string) {
+async function sendStored(req: Request, res: Response, id: string, which: "storage_path" | "poster_path", type: string) {
   if (!isUuid(id)) return res.status(404).json({ error: "That workout isn't available." });
   const live = await liveSources();
   const { data } = await supabase.from("workout_clips").select("*").eq("id", id).eq("hidden", false).maybeSingle();
@@ -340,6 +341,7 @@ async function sendStored(res: Response, id: string, which: "storage_path" | "po
   if (!clip || !live.has(clip.source) || !clip[which]) return res.status(404).json({ error: "That workout isn't available." });
   try {
     const body = await workoutStorage.download(clip[which] as string);
+    if (which === "storage_path") return sendRanged(req, res, body, type);
     res.setHeader("Content-Type", type);
     res.setHeader("Cache-Control", "private, no-store");
     res.end(body);
@@ -348,8 +350,8 @@ async function sendStored(res: Response, id: string, which: "storage_path" | "po
   }
 }
 
-workoutVideos.get("/workouts/:id/media", asyncRoute(async (req, res) => sendStored(res, req.params.id, "storage_path", "video/mp4")));
-workoutVideos.get("/workouts/:id/poster", asyncRoute(async (req, res) => sendStored(res, req.params.id, "poster_path", "image/jpeg")));
+workoutVideos.get("/workouts/:id/media", asyncRoute(async (req, res) => sendStored(req, res, req.params.id, "storage_path", "video/mp4")));
+workoutVideos.get("/workouts/:id/poster", asyncRoute(async (req, res) => sendStored(req, res, req.params.id, "poster_path", "image/jpeg")));
 
 workoutVideos.post(
   "/workouts/:id/confirm",

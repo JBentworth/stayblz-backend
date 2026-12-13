@@ -13,7 +13,8 @@ const { supabase } = require("../dist/lib/supabase");
 const { parseLosAlamitosVideos, robotsAllowsWorkouts } = require("../dist/lib/losAlamitos");
 const { chooseMatch, namesFromTitle, broadcastHorseName, SUGGESTED_LABEL } = require("../dist/lib/workoutMatch");
 const { mp4Args, posterArgs, transcodeWorkout, runCommand, resolveFfmpeg, logFfmpeg } = require("../dist/lib/workoutTranscode");
-const { ingestLosAlamitos, syncYoutubeChannels, useWorkoutIngestJob, resetWorkoutIngestJob, whenWorkoutIngestIdle } = require("../dist/lib/workoutIngest");
+const { ingestLosAlamitos, syncYoutubeChannels, useWorkoutIngestJob, resetWorkoutIngestJob, whenWorkoutIngestIdle, workoutStorage } = require("../dist/lib/workoutIngest");
+const { byteRange } = require("../dist/lib/byteRange");
 const { parsePlaylistItems, embedStillThere } = require("../dist/lib/youtubeWorkouts");
 const { sourceLive } = require("../dist/lib/workoutSources");
 
@@ -466,5 +467,56 @@ test("ffmpeg is FFMPEG_PATH, then PATH, then the bundled binary", () => {
     assert.equal(lines[0], `ffmpeg: FFMPEG_PATH (${custom})`);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a stored workout answers byte ranges so the scrubber can seek", async () => {
+  assert.deepEqual(byteRange(undefined, 10), "full");
+  assert.deepEqual(byteRange("bytes=0-3", 10), { start: 0, end: 3 });
+  assert.deepEqual(byteRange("bytes=8-", 10), { start: 8, end: 9 });
+  assert.deepEqual(byteRange("bytes=-4", 10), { start: 6, end: 9 });
+  assert.equal(byteRange("bytes=20-30", 10), "unsatisfiable");
+  assert.equal(byteRange("bytes=0-1,2-3", 10), "full");
+
+  const clip = "e5555555-5555-4555-8555-555555555555";
+  const body = Buffer.from("0123456789");
+  const original = workoutStorage.download;
+  workoutStorage.download = async () => body;
+  try {
+    await database.db.query(
+      "insert into workout_clips (id, source, external_id, title, track, breed, category, credit, storage_path) values ($1, 'losalamitos', 'range-1', 'Range', 'Los Alamitos', 'Quarter Horse', 'workouts', 'Video: Los Alamitos Race Course', 'losalamitos/range-1.mp4')",
+      [clip],
+    );
+    const full = await fetch(origin + "/api/tv/workouts/" + clip + "/media", { headers: { Authorization: "Bearer " + token } });
+    assert.equal(full.status, 200);
+    assert.equal(full.headers.get("accept-ranges"), "bytes");
+    assert.equal(full.headers.get("content-type"), "video/mp4");
+    assert.equal(full.headers.get("content-length"), "10");
+    assert.equal(Buffer.from(await full.arrayBuffer()).toString(), "0123456789");
+
+    const partial = await fetch(origin + "/api/tv/workouts/" + clip + "/media", {
+      headers: { Authorization: "Bearer " + token, Range: "bytes=0-3" },
+    });
+    assert.equal(partial.status, 206);
+    assert.equal(partial.headers.get("content-type"), "video/mp4");
+    assert.equal(partial.headers.get("content-range"), "bytes 0-3/10");
+    assert.equal(partial.headers.get("content-length"), "4");
+    assert.equal(Buffer.from(await partial.arrayBuffer()).toString(), "0123");
+
+    const tail = await fetch(origin + "/api/tv/workouts/" + clip + "/media", {
+      headers: { Authorization: "Bearer " + token, Range: "bytes=8-" },
+    });
+    assert.equal(tail.status, 206);
+    assert.equal(tail.headers.get("content-range"), "bytes 8-9/10");
+    assert.equal(Buffer.from(await tail.arrayBuffer()).toString(), "89");
+
+    const miss = await fetch(origin + "/api/tv/workouts/" + clip + "/media", {
+      headers: { Authorization: "Bearer " + token, Range: "bytes=50-60" },
+    });
+    assert.equal(miss.status, 416);
+    assert.equal(miss.headers.get("content-range"), "bytes */10");
+    assert.equal(miss.headers.get("content-type"), "video/mp4");
+  } finally {
+    workoutStorage.download = original;
   }
 });
