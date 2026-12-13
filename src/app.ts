@@ -52,6 +52,7 @@ import publicPostRoutes from "./routes/publicPosts";
 import teamTaskRoutes from "./routes/teamTasks";
 import auctionPublicRoutes, { auctionAdminRouter, communitySalesHistory, horseCatalogPages, horseSalesHistory, stallionSalesHistory } from "./routes/auction";
 import catalogSearchRoutes, { catalogStubHorse } from "./routes/catalogSearch";
+import { auctionHubAdminRouter, auctionHubRouter } from "./routes/auctionHub";
 import { supabase } from "./lib/supabase";
 import { createHash } from "node:crypto";
 import { apiLimit } from "./middleware/authLimits";
@@ -121,6 +122,8 @@ const smallJson = express.json({ limit: "32kb" });
 const largeBodyPath = /^\/api\/admin\/(updates(\/[^/]+)?|racing\/days\/[^/]+\/import|racing\/feed\/import)$/;
 // Stallion roster import: an admin file of a few thousand horses. The route reads the body only after the admin check.
 const stallionImportPath = /^\/api\/stallions\/import$/;
+const auctionCsvPath = /^\/api\/admin\/auctions\/import$/;
+const auctionPhotoPath = /^\/api\/auctions\/hips\/[0-9a-f-]{36}\/photos$/;
 // Team tasks: a long description plus a full checklist can pass 32 KB; routes/teamTasks.ts reads up to 48 KB itself,
 // after sign-in and the board check.
 const taskBodyPath = /^\/api\/team-tasks(\/[0-9a-f-]{36})?$/;
@@ -130,7 +133,7 @@ const taskBodyPath = /^\/api\/team-tasks(\/[0-9a-f-]{36})?$/;
 const callSignals = express.json({ limit: "256kb" });
 app.use((req, res, next) => {
   if (req.path === "/api/paddock/live/send" && req.method === "POST") return callSignals(req, res, next);
-  if (req.method === "POST" && stallionImportPath.test(req.path)) return next();
+  if (req.method === "POST" && (stallionImportPath.test(req.path) || auctionCsvPath.test(req.path) || auctionPhotoPath.test(req.path))) return next();
   // The processor's webhooks are checked against their raw body, so routes/billingWebhook.ts reads it itself.
   if (((largeBodyPath.test(req.path) || taskBodyPath.test(req.path)) && req.method !== "GET") || req.path.startsWith("/api/billing/webhook/"))
     return next();
@@ -231,6 +234,7 @@ app.get("/api/status", async (_req: Request, res: Response) => {
 
 app.use("/api/auth", authRoutes);
 // Auction catalog facts. Registered before the stallion and racing routers so /sales-history is not swallowed.
+app.use("/api/auctions", auctionHubRouter);
 app.use("/api/auction", auctionPublicRoutes);
 app.use("/api/search", catalogSearchRoutes);
 app.post("/api/catalog-pages/:id/horse", ...catalogStubHorse);
@@ -311,6 +315,7 @@ app.use("/api/admin/care", careAdmin);
 app.use("/api/admin/breeding-report-agents", requireAuth, breedingAgentQueue);
 app.use("/api/admin/workouts", workoutIngestAdmin);
 app.use("/api/admin/workout-videos", workoutAdmin);
+app.use("/api/admin/auctions", auctionHubAdminRouter);
 app.use("/api/admin/auction", auctionAdminRouter);
 app.use("/api/admin", adminRoutes);
 

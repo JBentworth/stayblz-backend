@@ -10,6 +10,7 @@
     "racing:check": "npm run build && node scripts/racing-feed-check.cjs",
     "racing:pull": "npm run build && node scripts/racing-pull.cjs",
     "auction:ingest": "npm run build && node scripts/auction-ingest.cjs",
+    "auction:hub": "npm run build && node scripts/auction-hub-crawl.cjs",
     "dev": "tsx watch src/index.ts",
     "build": "tsc",
     "start": "node dist/index.js",
