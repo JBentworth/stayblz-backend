@@ -112,7 +112,7 @@ function fakeFetch(url, init = {}) {
   if (address.includes("Oct.xls") || address.endsWith(".xls"))
     return new Response(Buffer.from(RESULTS), { status: 200, headers: { "content-type": "text/html" } });
   if (address.endsWith(".pdf"))
-    return new Response(require("node:fs").readFileSync(require("node:path").join("node_modules/pdf-parse/test/data/01-valid.pdf")), {
+    return new Response(minimalPdf("Trace-based catalog page"), {
       status: 200,
       headers: { "content-type": "application/pdf" },
     });
@@ -215,8 +215,7 @@ test("OBS rows, a catalog page, and a Robinglenn table become facts", async () =
   assert.equal(page.sireSummary.earnings, 100000);
   assert.ok(page.familyBlackType.some((row) => row.horse === "Sample Foal" && row.wins === 2 && row.earnings === 50000));
 
-  const samplePdf = require("node:fs").readFileSync(require("node:path").join("node_modules/pdf-parse/test/data/01-valid.pdf"));
-  const text = await pdfText.extractPdfText(samplePdf);
+  const text = await pdfText.extractPdfText(minimalPdf("Trace-based catalog page"));
   assert.match(text, /Trace-based/);
   assert.equal(await pdfText.extractPdfText(Buffer.from("not a pdf")), "");
 
