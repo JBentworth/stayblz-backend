@@ -6,8 +6,48 @@ import { featureGate } from "../lib/features";
 import { supabase } from "../lib/supabase";
 import { confirmIndexHorse } from "../lib/workoutIndex";
 import { SUGGESTED_LABEL } from "../lib/workoutMatch";
+import { youtubeEmbedUrl } from "../lib/youtubeWorkouts";
 
 const me = (req: Request) => (req as AuthenticatedRequest).user;
+
+type HorseClip = {
+  id: string;
+  title: string;
+  credit: string;
+  date: string | null;
+  time: string;
+  horse_name: string | null;
+  storage_path: string | null;
+  poster_path: string | null;
+  youtube_id: string | null;
+  source_url: string;
+  match_status: string;
+  owner_horse_id: string | null;
+};
+
+/** Same addresses the workout player already uses, so the horse page can play without a second request. */
+function clipView(clip: HorseClip) {
+  const posterPath = clip.poster_path ? `/api/tv/workouts/${clip.id}/poster` : null;
+  const posterUrl = clip.youtube_id ? `https://i.ytimg.com/vi/${clip.youtube_id}/hqdefault.jpg` : posterPath ?? "";
+  const playback = clip.youtube_id
+    ? { kind: "youtube" as const, videoId: clip.youtube_id, embedUrl: youtubeEmbedUrl(clip.youtube_id), posterPath }
+    : clip.storage_path
+      ? { kind: "file" as const, mediaPath: `/api/tv/workouts/${clip.id}/media`, posterPath: posterPath ?? `/api/tv/workouts/${clip.id}/poster` }
+      : { kind: "link" as const, url: clip.source_url };
+  return {
+    id: clip.id,
+    title: clip.title,
+    credit: clip.credit,
+    date: clip.date,
+    time: clip.time || "",
+    horse_name: clip.horse_name,
+    horseName: clip.horse_name,
+    matchLabel: clip.match_status === "suggested" ? SUGGESTED_LABEL : null,
+    matchedHorseId: clip.match_status === "suggested" ? clip.owner_horse_id : null,
+    posterUrl,
+    playback,
+  };
+}
 
 export const workoutIndexRoutes = Router();
 workoutIndexRoutes.use(requireAuth, featureGate("workoutHorseIndex"));
@@ -16,36 +56,25 @@ workoutIndexRoutes.get(
   "/:id",
   asyncRoute(async (req, res) => {
     if (!isUuid(req.params.id)) return res.status(404).json({ error: "That horse isn't available." });
-    const { data: horse } = await supabase.from("workout_index_horses").select("id,name,breed,source,status,redirect_horse_id").eq("id", req.params.id).maybeSingle();
-    if (!horse) return res.status(404).json({ error: "That horse isn't available." });
-    if (horse.status === "retired" && horse.redirect_horse_id) {
-      return res.json({ redirect: { horseId: horse.redirect_horse_id }, claimCta: false });
+    const { data: page, error } = await supabase.rpc("workout_horse_page", {
+      p_horse: req.params.id,
+      p_viewer: me(req).id,
+    });
+    if (error || !page) return res.status(404).json({ error: "That horse isn't available." });
+    if (page.status === "retired" && page.redirect_horse_id) {
+      return res.json({ redirect: { horseId: page.redirect_horse_id }, claimCta: false });
     }
-    const { data: links } = await supabase.from("workout_clip_horses").select("clip_id,horse_name,match_status,owner_horse_id").eq("workout_index_horse_id", horse.id);
-    const ids = [...new Set((links ?? []).map((link) => link.clip_id as string))];
-    const { data: clips } = ids.length
-      ? await supabase.from("workout_clips").select("id,title,credit,work_date,source,horse_name,hidden").in("id", ids).eq("hidden", false)
-      : { data: [] };
-    const { count } = await supabase.from("workout_index_follows").select("user_id", { count: "exact", head: true }).eq("horse_id", horse.id);
-    const mine = await supabase.from("workout_index_follows").select("user_id").eq("horse_id", horse.id).eq("user_id", me(req).id).maybeSingle();
     res.json({
       horse: {
-        id: horse.id,
-        name: horse.name,
-        breed: horse.breed,
-        source: horse.source,
-        status: horse.status,
-        claimCta: horse.status === "unclaimed",
-        followerCount: count ?? 0,
-        following: !!mine.data,
-        clips: (clips ?? []).map((clip) => ({
-          id: clip.id,
-          title: clip.title,
-          credit: clip.credit,
-          date: clip.work_date,
-          horse_name: clip.horse_name,
-          matchLabel: (links ?? []).some((link) => link.clip_id === clip.id && link.match_status === "suggested") ? SUGGESTED_LABEL : null,
-        })),
+        id: page.id,
+        name: page.name,
+        breed: page.breed,
+        source: page.source,
+        status: page.status,
+        claimCta: page.status === "unclaimed",
+        followerCount: page.follower_count ?? 0,
+        following: page.following === true,
+        clips: (page.clips ?? []).map((clip: HorseClip) => clipView(clip)),
       },
     });
   }),

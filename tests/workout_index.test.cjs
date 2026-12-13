@@ -94,7 +94,7 @@ async function call(path, method = "GET", body) {
 test("an unclaimed stub lists its clips, can be followed, and confirm retires it", async () => {
   const clip = "c3333333-3333-4333-8333-333333333333";
   await database.db.query(
-    "insert into workout_clips (id, source, external_id, title, horse_name, track, breed, category, work_date, credit, source_url) values ($1, 'losalamitos', '20261010-9', 'Bogarts Lil Jessie', 'Bogarts Lil Jessie', 'Los Alamitos', 'Quarter Horse', 'workouts', '2026-10-10', 'Video: Los Alamitos Race Course', 'https://larc.biz/workouts/20261010-9.mov')",
+    "insert into workout_clips (id, source, external_id, title, horse_name, track, breed, category, work_date, time_text, credit, source_url, storage_path, poster_path) values ($1, 'losalamitos', '20261010-9', 'Bogarts Lil Jessie', 'Bogarts Lil Jessie', 'Los Alamitos', 'Quarter Horse', 'workouts', '2026-10-10', ':13.2', 'Video: Los Alamitos Race Course', 'https://larc.biz/workouts/20261010-9.mov', 'losalamitos/20261010-9.mp4', 'losalamitos/20261010-9.jpg')",
     [clip],
   );
   const link = await database.db.query(
@@ -110,6 +110,14 @@ test("an unclaimed stub lists its clips, can be followed, and confirm retires it
   assert.equal(page.data.horse.breed, "quarter_horse");
   assert.equal(page.data.horse.claimCta, true);
   assert.equal(page.data.horse.clips[0].credit, "Video: Los Alamitos Race Course");
+  assert.equal(page.data.horse.clips[0].time, ":13.2");
+  assert.equal(page.data.horse.clips[0].horseName, "Bogarts Lil Jessie");
+  assert.equal(page.data.horse.clips[0].posterUrl, "/api/tv/workouts/" + clip + "/poster");
+  assert.deepEqual(page.data.horse.clips[0].playback, {
+    kind: "file",
+    mediaPath: "/api/tv/workouts/" + clip + "/media",
+    posterPath: "/api/tv/workouts/" + clip + "/poster",
+  });
   assert.equal((await call("/api/workout-horses/" + stub.id + "/follow", "POST", {})).status, 200);
   const followed = await call("/api/workout-horses/" + stub.id);
   assert.equal(followed.data.horse.following, true);
