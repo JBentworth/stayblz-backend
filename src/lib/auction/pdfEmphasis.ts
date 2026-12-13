@@ -521,7 +521,7 @@ export type ClientBlock = { indentLevel: number; updatedMarker: boolean; runs: C
 
 /** The blocks Stayblz's catalog sheet reads: a sire block, then each dam's paragraphs. */
 export function catalogSheet(paragraphs: CatalogParagraph[] | undefined): { sireParagraph: ClientBlock; dams: { label: string; paragraphs: ClientBlock[] }[] } | null {
-  if (!paragraphs?.length || paragraphs.every((paragraph) => paragraph.emphasis === "unknown")) return null;
+  if (!paragraphs?.length) return null;
   const sireRuns = paragraphs.filter((paragraph) => paragraph.kind === "sire").flatMap((paragraph) => paragraph.runs.map(clientRun));
   const dams: { label: string; paragraphs: ClientBlock[] }[] = [];
   let current: { label: string; paragraphs: ClientBlock[] } | null = null;
