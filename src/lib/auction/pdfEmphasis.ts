@@ -125,12 +125,16 @@ function groupParagraphs(runs: CatalogRun[], raw: RawRun[]): CatalogParagraph[] 
     const kind = classifyLine(text, previous);
     if (kind === "skip") continue;
     if (kind === null && previous) {
-      const kept = line.runs.filter((run) => run.text !== "" && !/^\d{1,2}-\d{2}$/.test(run.text.trim()));
-      const last = previous.runs[previous.runs.length - 1]?.text ?? "";
+      let kept = line.runs.filter((run) => run.text !== "" && !/^\d{1,2}-\d{2}$/.test(run.text.trim()));
+      const lastRun = previous.runs[previous.runs.length - 1];
       const next = kept[0]?.text ?? "";
-      if (last && next && !/[\s-]$/.test(last) && !/^[\s,.;:)\]]/.test(next)) {
-        const sample = previous.runs[previous.runs.length - 1]!;
-        previous.runs.push({ text: " ", bold: sample.bold, caps: false, strike: false, updated: false, emphasis: "none" });
+      if (lastRun && next && lastRun.text.endsWith("-") && /^[A-Za-z]/.test(next)) {
+        lastRun.text = lastRun.text.slice(0, -1) + next;
+        lastRun.caps = isCaps(lastRun.text);
+        lastRun.emphasis = emphasisOf(lastRun.bold, lastRun.caps, lastRun.grade);
+        kept = kept.slice(1);
+      } else if (lastRun && next && !/[\s-]$/.test(lastRun.text) && !/^[\s,.;:)\]]/.test(next)) {
+        previous.runs.push({ text: " ", bold: lastRun.bold, caps: false, strike: false, updated: false, emphasis: "none" });
       }
       previous.runs.push(...kept);
       previous.updatedMarker = previous.updatedMarker || kept.some((run) => run.strike || run.updated);
@@ -158,6 +162,7 @@ function classifyLine(text: string, previous: CatalogParagraph | undefined): Cat
   if (/^Breeders['’'\u0092] Cup nominated|^KTDF\b|^Engagements:|^Accredited |^Foaled in |^Registered /.test(text)) return "footer";
   if (/^[A-Z][A-Za-z0-9'’. -]{1,48},\s+by\s+/.test(text)) return "damHeading";
   if (/^[A-Z][A-Za-z0-9'’. -]{1,48}(?:\s+\([a-z]\.\s+by\b|\.\s+(?:Winner|Unraced|Placed|\d+\s+wins)\b)/.test(text)) return "produce";
+  if (previous && /-$/.test(lineText(previous.runs).trim())) return null;
   if (previous && /[A-Z]{3,}$/.test(lineText(previous.runs).trim()) && /^[A-Z]{2,}(?:\s|\[|$)/.test(text)) return null;
   if (previous?.kind === "damHeading" && !/^(1st|2nd|3rd) dam$/i.test(lineText(previous.runs).trim())) return "dam";
   if (!previous) return "sire";
@@ -500,4 +505,53 @@ function paintBlackType(page: Paintable) {
 
 function nameOf(text: string): string {
   return text.replace(/\s*\(.*$/, "").replace(/[,.].*$/, "").trim();
+}
+
+export type ClientRun = {
+  text: string;
+  bold: boolean;
+  caps: boolean;
+  strike: boolean;
+  updated: boolean;
+  grade?: GradeTag;
+  emphasis: Emphasis;
+};
+
+export type ClientBlock = { indentLevel: number; updatedMarker: boolean; runs: ClientRun[] };
+
+/** The blocks Stayblz's catalog sheet reads: a sire block, then each dam's paragraphs. */
+export function catalogSheet(paragraphs: CatalogParagraph[] | undefined): { sireParagraph: ClientBlock; dams: { label: string; paragraphs: ClientBlock[] }[] } | null {
+  if (!paragraphs?.length || paragraphs.every((paragraph) => paragraph.emphasis === "unknown")) return null;
+  const sireRuns = paragraphs.filter((paragraph) => paragraph.kind === "sire").flatMap((paragraph) => paragraph.runs.map(clientRun));
+  const dams: { label: string; paragraphs: ClientBlock[] }[] = [];
+  let current: { label: string; paragraphs: ClientBlock[] } | null = null;
+  for (const paragraph of paragraphs) {
+    const text = paragraph.runs.map((run) => run.text).join("").trim();
+    const label = text.match(/^(1st|2nd|3rd) dam$/i);
+    if (label && paragraph.kind === "damHeading") {
+      current = { label: label[0], paragraphs: [] };
+      dams.push(current);
+      continue;
+    }
+    if (!current || paragraph.kind === "sire" || paragraph.kind === "footer") continue;
+    current.paragraphs.push({
+      indentLevel: paragraph.indentLevel,
+      updatedMarker: paragraph.updatedMarker,
+      runs: paragraph.runs.map(clientRun),
+    });
+  }
+  if (!sireRuns.length && !dams.length) return null;
+  return { sireParagraph: { indentLevel: 0, updatedMarker: false, runs: sireRuns }, dams };
+}
+
+function clientRun(run: CatalogRun): ClientRun {
+  return {
+    text: run.text,
+    bold: run.bold === true,
+    caps: run.caps,
+    strike: run.strike,
+    updated: run.updated,
+    emphasis: run.emphasis,
+    ...(run.grade ? { grade: run.grade } : {}),
+  };
 }

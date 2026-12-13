@@ -8,6 +8,7 @@ import { supabase } from "../lib/supabase";
 import { loadCommunityHorse } from "../lib/communityHorses";
 import { featureGate } from "../lib/features";
 import { ingestJob, parseIngestRequest, startIngestJob } from "../lib/auction/ingest";
+import { catalogSheet, type CatalogParagraph } from "../lib/auction/pdfEmphasis";
 import { auctionStore, PHOTO_BUCKET, SIGNED_URL_SECONDS } from "../lib/auction/storage";
 
 const readLimit = authLimit("auction-read", 120, 60_000);
@@ -142,7 +143,7 @@ export const horseCatalogPages = [
     if (matches.error) return down(res, matches.error);
     const hipIds = [...new Set([...(history.data ?? []).map((row: { hip_id: string }) => row.hip_id), ...(matches.data ?? []).map((row: { hip_id: string }) => row.hip_id)])];
     if (!hipIds.length) return res.json({ horseId: req.params.id, raceRecord: record.record, pages: [] });
-    const pages = await supabase.from("auction_catalog_pages").select("hip_id,source,document").in("hip_id", hipIds).limit(50);
+    const pages = await supabase.from("auction_catalog_pages").select("id,hip_id,source,document").in("hip_id", hipIds).limit(50);
     if (pages.error) return down(res, pages.error);
     const hips = await supabase.from("auction_hips").select("id,sale_id,hip,source_pdf_url").in("id", hipIds).limit(50);
     if (hips.error) return down(res, hips.error);
@@ -159,16 +160,35 @@ export const horseCatalogPages = [
     const resultByHip = new Map((history.data ?? []).map((row: { hip_id: string }) => [row.hip_id, row]));
     const hipById = new Map((hips.data ?? []).map((row: { id: string }) => [row.id, row]));
     const pagesOut = (pages.data ?? [])
-      .map((row: { hip_id: string; document: Record<string, unknown> }) => {
+      .map((row: { id: string; hip_id: string; document: Record<string, unknown> }) => {
         const hip = hipById.get(row.hip_id) as { sale_id: string; source_pdf_url?: string } | undefined;
         const sale = hip ? sales.get(hip.sale_id) : undefined;
         const result = resultByHip.get(row.hip_id) as { status?: string; price?: unknown; currency?: string; buyer?: string; consignor?: string } | undefined;
         const document = row.document ?? {};
+        const sheet = catalogSheet(document.paragraphs as CatalogParagraph[] | undefined);
+        const dams = Array.isArray(document.dams) ? document.dams : [];
+        const saleView = sale ? saleJson(sale, houses.get(sale.house_id)) : null;
         return {
           ...document,
+          ...(sheet
+            ? {
+                sireParagraph: sheet.sireParagraph.runs.length ? sheet.sireParagraph : document.sireParagraph,
+                dams: dams.map((dam, index) => {
+                  const blocks = sheet.dams[index]?.paragraphs ?? [];
+                  return blocks.length ? { ...dam, label: sheet.dams[index]!.label, paragraphs: blocks } : dam;
+                }),
+              }
+            : {}),
+          id: row.id,
+          horseId: req.params.id,
           hipId: row.hip_id,
           officialUrl: (document.officialUrl as string) || hip?.source_pdf_url || null,
-          sale: sale ? saleJson(sale, houses.get(sale.house_id)) : null,
+          officialCatalogUrl: (document.officialUrl as string) || hip?.source_pdf_url || null,
+          footerFlags: Array.isArray(document.flags) ? document.flags : [],
+          dateCode: typeof document.pageCode === "string" ? document.pageCode : "",
+          saleName: saleView?.name ?? "",
+          saleDate: saleView?.startDate ?? null,
+          sale: saleView,
           result: result
             ? { status: result.status, price: money(result.price), currency: result.currency || "USD", buyer: result.buyer ?? "", consignor: result.consignor ?? "" }
             : null,
