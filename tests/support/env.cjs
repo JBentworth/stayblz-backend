@@ -13,3 +13,22 @@ for (const name of [
   "REGISTRY_INGEST_SECRET", "REGISTRY_INBOUND_SECRET",
 ])
   process.env[name] = "";
+// These flags are on only when the value is "on". They used to be on when unset, and the rest of the suite
+// still exercises them that way. An empty value is filled in here. A test that proves unset is off deletes it.
+// Catalog lookup and the paywall stay off unless that test sets them.
+for (const name of [
+  "FEATURE_OWNERSHIP_STATES",
+  "FEATURE_TRANSFERS",
+  "FEATURE_BREED_CONFIRMATION",
+  "FEATURE_REGISTRY_MEMBERSHIPS",
+  "FEATURE_REGISTRY_FILINGS",
+  "FEATURE_MATING_MARE_INVENTORY",
+  "FEATURE_REGISTRY_DOCUMENT_CENTER",
+  "FEATURE_STALLION_BREEDING_REPORT",
+  "FEATURE_WORKOUT_VIDEOS",
+  "FEATURE_WORKOUT_HORSE_INDEX",
+  "FEATURE_AUCTION_ARCHIVE",
+  "FEATURE_FILING_WIZARD",
+]) {
+  if (!process.env[name]) process.env[name] = "on";
+}

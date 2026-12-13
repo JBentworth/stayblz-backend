@@ -2,7 +2,7 @@
 
 Stayblz lists the official AQHA and Jockey Club forms for a horse's breed, prefills what it already knows, and keeps the owner's copies. Stayblz does not send the form to a registry.
 
-`FEATURE_REGISTRY_DOCUMENT_CENTER` defaults to on. Set it to `off` and these routes answer 404. See `docs/rollback.md`.
+`FEATURE_REGISTRY_DOCUMENT_CENTER` is on only when it is `on`. Anything else and these routes answer 404. See `docs/rollback.md`.
 
 The catalog is `data/registry-catalog.json` (31 AQHA, 21 Jockey Club, verified 2026-12-12). Quarter Horses see only AQHA. Thoroughbreds see only Jockey Club forms, and never an embryo, frozen-semen, or artificial-insemination form. A fee is a published amount with `sourceUrl` and `verifiedOn`, or the screen is told `feeNote: "Check current fee"`. The older filing ids in `data/registry-documents.json` are unchanged.
 
