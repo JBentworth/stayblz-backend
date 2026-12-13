@@ -93,8 +93,13 @@ test("a registry filing is the only way a claim is documented, and a second matc
   assert.equal(first.status, 201, JSON.stringify(first.data));
   assert.equal(first.data.claim.status, "claim_pending");
   assert.equal(first.data.disclaimer, DISCLAIMER);
-  assert.equal((await call(ann, `/api/community/horses/${id}`)).data.horse.registryDocumented, false);
-  assert.equal((await call(ann, `/api/community/horses/${id}`)).data.horse.owned, false);
+  const pendingHorse = (await call(ann, `/api/community/horses/${id}`)).data.horse;
+  assert.equal(pendingHorse.registryDocumented, false);
+  assert.equal(pendingHorse.owned, false);
+  assert.equal(pendingHorse.ownershipStatus, "claim_pending");
+  assert.equal(pendingHorse.registry, "AQHA");
+  assert.equal(pendingHorse.registrationNumber, "QH1");
+  assert.equal(pendingHorse.ownershipFrozen, false);
 
   const second = await call(ben, `/api/my-horses/${other}/claim?${filingQuery}`, { raw: JPEG, type: "image/jpeg" });
   assert.equal(second.status, 201, JSON.stringify(second.data));
@@ -121,6 +126,10 @@ test("a registry filing is the only way a claim is documented, and a second matc
   const shown = await call(ben, `/api/community/horses/${other}`);
   assert.equal(shown.data.horse.registryDocumented, true);
   assert.equal(shown.data.horse.owned, true);
+  assert.equal(shown.data.horse.ownershipStatus, "registry_documented");
+  assert.equal(shown.data.horse.registry, "AQHA");
+  assert.equal(shown.data.horse.registrationNumber, "QH1");
+  assert.equal(shown.data.horse.ownershipFrozen, false);
   assert.equal(shown.data.horse.disclaimer, DISCLAIMER);
   assert.equal(shown.data.horse.breed, "Quarter Horse");
   const locked = await call(ben, `/api/community/horses/${other}`, {

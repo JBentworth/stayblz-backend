@@ -74,7 +74,7 @@ test("switched-off features are hidden and the rest of a horse still works", asy
   const created = await call("/api/community/horses", { method: "POST", body: { name: "Plain Horse", breed: "Thoroughbred", status: "racing", visibility: "members" } });
   assert.equal(created.status, 201, JSON.stringify(created.data));
   horseId = created.data.horse.id;
-  for (const key of ["registryDocumented", "owned", "disclaimer", "breedConfirmed", "breedConfirmationNeeded", "breedConfirmStatus"]) {
+  for (const key of ["registryDocumented", "owned", "disclaimer", "ownershipStatus", "registry", "registrationNumber", "ownershipFrozen", "breedConfirmed", "breedConfirmationNeeded", "breedConfirmStatus"]) {
     assert.equal(Object.hasOwn(created.data.horse, key), false, key);
   }
   assert.equal((await call(`/api/my-horses/${horseId}/claim`, { method: "POST", body: { evidence: "transfer", breed: "thoroughbred" } })).status, 404);

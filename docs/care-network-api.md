@@ -54,7 +54,7 @@ A registry filing is the raw file (JPG, PNG, WebP or PDF, up to 10 MB). Fields g
 
 `POST /api/my-horses/:id/claim/confirm` — the previous owner confirms a Stayblz transfer note. This does not document ownership. **200** `{ "ok": true, "documentsOwnership": false, "disclaimer": "..." }`.
 
-A community horse includes `registryDocumented`, `owned` (same boolean), and `disclaimer`.
+A community horse includes `ownershipStatus` (`unverified`, `claim_pending`, `held`, `registry_documented`, or `rejected`), `registryDocumented`, `owned` (same boolean as `registryDocumented`), `registry`, `registrationNumber`, `ownershipFrozen`, and `disclaimer`. Those fields are left out when `FEATURE_OWNERSHIP_STATES` is off.
 
 ## Registry evidence
 
