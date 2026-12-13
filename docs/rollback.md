@@ -1,3 +1,9 @@
+# Race broadcast links
+
+`FEATURE_RACE_BROADCAST_LINKS` defaults on. Set it to `off` and restart the API. `GET /api/tv/races`, `GET /api/tv/replays`, `GET /api/horses/:id/races`, and the staff mark route then answer 404. `LA_ENTRIES_INGEST=off` stops the daily Los Alamitos fetch and makes staff run-now answer 409. FormFav cards stay behind `FORMFAV_PUBLIC_MEETINGS` and that switch is unchanged.
+
+To remove the link table, with Jason's approval, after the flag is off: apply `migrations/202612140001_race_broadcast_links.down.sql`. It drops `race_video_segments` and the time zone and suggestion columns. Race cards that were already stored stay.
+
 # Mating check: mares from My horses
 
 `FEATURE_MATING_MARE_INVENTORY` defaults on. Set it to `off` and restart the API. `GET /api/my-horses/mares` then answers 404, and `GET /api/features` reports `matingMareInventory: false`. The mating check goes back to typing a mare in (and saved My mares). No tables or columns were added.

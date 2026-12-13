@@ -14,6 +14,8 @@ Existing application source remains in place; this setup does not rebuild the ap
 
 2026-12-13: Los Alamitos ingest records `last_error` and uses `ffmpeg-static` (linux x64, installed by `npm ci`, not the EC2 image). Encodes use two threads. `GET /api/tv/rows` Recent workouts is the last 14 days (or the newest 20), and Races is its own row. Los Alamitos horse names come from the Horse column (the file name has none). A YouTube title is not stored as a horse name. Matches stay suggestions until confirmed. `GET /api/tv/horses` lists horses that have a clip. Migration `202612130001_workout_ingest_errors.sql` is applied. #59 is merged.
 
+2026-12-13: Race broadcast links are a separate PR, not merged, and `202612140001_race_broadcast_links.sql` is not applied. FormFav's index is US/Canada thoroughbred (`gallops`) and harness only, today−29 through today+2, with upcoming entries as well as results. It has no quarter-horse code, so Los Alamitos QH cards fall back to the wagering PDF. Matches to Stayblz horses stay suggested. `FORMFAV_PUBLIC_MEETINGS` is unchanged.
+
 2026-12-12: `GET /api/my-horses/mares` returns each horse id once, so a co-owned row is not listed again. 2026-12-12: Mating check can list the caller's female My horses from `GET /api/my-horses/mares` (read only: id, name, breed, foaled, photo, sire, dam, empty damSire, pedigree from sire and dam, tests null). No migration. `FEATURE_MATING_MARE_INVENTORY` defaults on; `off` makes that route 404.
 
 
