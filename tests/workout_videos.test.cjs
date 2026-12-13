@@ -6,7 +6,7 @@ process.env.SUPABASE_URL = "http://127.0.0.1:1";
 process.env.SUPABASE_SECRET_KEY = "test-only";
 process.env.NODE_ENV = "test";
 delete process.env.WORKOUTS_SOURCE_LOSALAMITOS;
-delete process.env.FEATURE_WORKOUT_VIDEOS;
+process.env.FEATURE_WORKOUT_VIDEOS = "on";
 const { app } = require("../dist/app");
 const auth = require("../dist/middleware/auth");
 const { supabase } = require("../dist/lib/supabase");
@@ -131,7 +131,7 @@ test("a killed source and a switched-off feature disappear", async () => {
   assert.deepEqual(rows.data.rows.map((row) => row.key), ["your-horses", "los-alamitos", "recent-workouts", "races", "sales", "shows"]);
   process.env.FEATURE_WORKOUT_VIDEOS = "off";
   assert.equal((await call("/api/tv/workouts")).status, 404);
-  delete process.env.FEATURE_WORKOUT_VIDEOS;
+  process.env.FEATURE_WORKOUT_VIDEOS = "on";
 });
 
 test("the share card is public, and only the lead owner confirms a suggestion", async () => {
@@ -415,7 +415,7 @@ test("members can list the horses that have clips", async () => {
     assert.equal((await fetch(origin + "/api/tv/horses")).status, 401);
     process.env.FEATURE_WORKOUT_VIDEOS = "off";
     assert.equal((await call("/api/tv/horses")).status, 404);
-    delete process.env.FEATURE_WORKOUT_VIDEOS;
+    process.env.FEATURE_WORKOUT_VIDEOS = "on";
     const rows = await call("/api/tv/rows");
     const shown = rows.data.rows.flatMap((row) => row.workouts).find((clip) => clip.id === newer);
     assert.equal(shown.horse_name, "Seperate Foosie");
@@ -423,7 +423,7 @@ test("members can list the horses that have clips", async () => {
     assert.equal(shown.horseSlug, "seperate-foosie");
     assert.equal(shown.matchLabel, "Suggested match · Not verified");
   } finally {
-    delete process.env.FEATURE_WORKOUT_VIDEOS;
+    process.env.FEATURE_WORKOUT_VIDEOS = "on";
     await database.db.query("delete from workout_clips where id = any($1::uuid[])", [[newer, older, other]]);
     await database.db.query("delete from owner_horses where id=$1", [ownerHorse]);
   }

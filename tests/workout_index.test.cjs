@@ -57,7 +57,7 @@ const { installDatabase } = require("./support/pgrest.cjs");
 process.env.SUPABASE_URL = "http://127.0.0.1:1";
 process.env.SUPABASE_SECRET_KEY = "test-only";
 process.env.NODE_ENV = "test";
-delete process.env.FEATURE_WORKOUT_HORSE_INDEX;
+process.env.FEATURE_WORKOUT_HORSE_INDEX = "on";
 const { app } = require("../dist/app");
 const auth = require("../dist/middleware/auth");
 const { supabase } = require("../dist/lib/supabase");
@@ -134,6 +134,6 @@ test("an unclaimed stub lists its clips, can be followed, and confirm retires it
   assert.equal(linkRow.owner_horse_id, horse);
   process.env.FEATURE_WORKOUT_HORSE_INDEX = "off";
   assert.equal((await call("/api/workout-horses/" + stub.id)).status, 404);
-  delete process.env.FEATURE_WORKOUT_HORSE_INDEX;
+  process.env.FEATURE_WORKOUT_HORSE_INDEX = "on";
   await confirmIndexHorse(stub.id, horse);
 });

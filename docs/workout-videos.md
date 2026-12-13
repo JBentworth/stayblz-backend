@@ -1,6 +1,6 @@
 # Stayblz TV workout videos
 
-`FEATURE_WORKOUT_VIDEOS` defaults on. Off means the workout routes answer 404. See `docs/rollback.md`.
+`FEATURE_WORKOUT_VIDEOS` is on only when it is `on`. Anything else means the workout routes answer 404. See `docs/rollback.md`.
 
 Los Alamitos Quarter Horse workout pages (`WorkVideos.aspx`) are read once a day, plus a one-time backfill of the last 90 days. The job sends `StayblzWorkoutBot/1.0 (+https://stayblz-app.com; workout catalog)`, waits two seconds between requests, and stops if `robots.txt` disallows `/WorkVideos` or `/`. A missing robots file is treated as allowed. Each clip is transcoded with ffmpeg to H.264 MP4 at 720p with `+faststart`, plus a poster JPG, and stored in the same private media store as other Stayblz files (`stayblz/workouts/` on R2 when R2 is configured, otherwise the `community-media` bucket). The row keeps the source file URL, the page URL, and the credit `Video: Los Alamitos Race Course`. A set with two horses links both, with inside or outside gate.
 

@@ -198,7 +198,7 @@ test("Quarter Horses see only AQHA documents and Thoroughbreds never see embryo 
 
   process.env.FEATURE_REGISTRY_DOCUMENT_CENTER = "off";
   assert.equal((await call(ann, `/api/my-horses/${id}/registry-documents`)).status, 404);
-  delete process.env.FEATURE_REGISTRY_DOCUMENT_CENTER;
+  process.env.FEATURE_REGISTRY_DOCUMENT_CENTER = "on";
 });
 
 test("a horse document stays private, and a soft delete hides it", async () => {

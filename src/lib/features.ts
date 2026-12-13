@@ -1,10 +1,12 @@
 import type { NextFunction, Request, Response } from "express";
 
 /**
- * One switch per care-network feature. Unset means on.
- * Set the env var to off, false, 0, or no to hide that feature's routes and fields.
+ * One switch per feature. On only when the env value is "on".
+ * Spaces and letter case are ignored. Unset, empty, "true", "1", "off", and anything else are off.
  */
-const OFF = new Set(["off", "false", "0", "no"]);
+export function envFlagOn(value: string | undefined): boolean {
+  return (value ?? "").trim().toLowerCase() === "on";
+}
 
 export const FEATURE_ENV = {
   ownershipStates: "FEATURE_OWNERSHIP_STATES",
@@ -25,10 +27,7 @@ export const FEATURE_ENV = {
 export type FeatureName = keyof typeof FEATURE_ENV;
 
 export function featureOn(name: FeatureName) {
-  if (name === "catalogLookup") return catalogLookupOn();
-  const raw = (process.env[FEATURE_ENV[name]] ?? "").trim().toLowerCase();
-  if (!raw) return true;
-  return !OFF.has(raw);
+  return envFlagOn(process.env[FEATURE_ENV[name]]);
 }
 
 export function featureFlags() {
@@ -44,7 +43,7 @@ export function featureFlags() {
     workoutVideos: featureOn("workoutVideos"),
     workoutHorseIndex: featureOn("workoutHorseIndex"),
     auctionArchive: featureOn("auctionArchive"),
-    catalogLookup: catalogLookupOn(),
+    catalogLookup: featureOn("catalogLookup"),
     catalogPaywall: catalogPaywallOn(),
     filingWizard: featureOn("filingWizard"),
   };
@@ -52,12 +51,12 @@ export function featureFlags() {
 
 /** Off unless set to on. An unset lookup hides the hip index and the new catalog routes. */
 export function catalogLookupOn() {
-  return (process.env.FEATURE_CATALOG_LOOKUP ?? "").trim().toLowerCase() === "on";
+  return featureOn("catalogLookup");
 }
 
 /** Off unless set to on. An unset paywall leaves catalog pages free and never calls Stripe. */
 export function catalogPaywallOn() {
-  return (process.env.FEATURE_CATALOG_PAYWALL ?? "").trim().toLowerCase() === "on";
+  return envFlagOn(process.env.FEATURE_CATALOG_PAYWALL);
 }
 
 const hidden = (res: Response) => res.status(404).json({ error: "Route not found.", code: "route_not_found" });

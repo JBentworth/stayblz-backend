@@ -1,6 +1,6 @@
 # Stallion breeding report
 
-A farm prepares one season's report. Stayblz does not send it. `FEATURE_STALLION_BREEDING_REPORT` defaults to on. Off means these routes answer 404.
+A farm prepares one season's report. Stayblz does not send it. `FEATURE_STALLION_BREEDING_REPORT` is on only when it is `on`. Anything else means these routes answer 404.
 
 Only a registry-documented owner of that stallion, or a staff-approved agent, can open it. Anyone else gets **403** `not_verified`. An agent request stays `pending` until a different staff member approves it.
 

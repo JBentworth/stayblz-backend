@@ -1,12 +1,12 @@
 # Mating check: mares from My horses
 
-`FEATURE_MATING_MARE_INVENTORY` defaults on. Set it to `off` and restart the API. `GET /api/my-horses/mares` then answers 404, and `GET /api/features` reports `matingMareInventory: false`. The mating check goes back to typing a mare in (and saved My mares). No tables or columns were added.
+`FEATURE_MATING_MARE_INVENTORY` is on only when it is `on`. Leave it unset, or set it to anything else, and restart the API. `GET /api/my-horses/mares` then answers 404, and `GET /api/features` reports `matingMareInventory: false`. The mating check goes back to typing a mare in (and saved My mares). No tables or columns were added.
 
 The list returns each horse id once. A mare who is both owned and co-owned is not repeated. That dedupe has no migration. Revert the mares-list squash on `main` and deploy to put the repeated row back.
 
 # Pulling a care-network feature back
 
-Each feature has its own switch. Unset means on. Set the variable to `off` and restart the API. That feature's routes answer 404, and its fields are left out of horse and barn responses. The other features keep working. Nothing is deleted.
+Each feature has its own switch. It is on only when the value is `on` (spaces and letter case ignored). Unset, empty, `true`, `1`, and anything else is off. Restart the API after a change. That feature's routes answer 404, and its fields are left out of horse and barn responses. The other features keep working only while their own variables stay `on`. Nothing is deleted.
 
 `GET /api/features` returns each switch so the website can hide the matching screens. The mating-check inventory switch is listed at the top of this file.
 
@@ -32,7 +32,7 @@ To remove the tables, with Jason's approval, after the flag is off and the route
 To hide the workout horse index, set `FEATURE_WORKOUT_HORSE_INDEX=off` and restart. `/api/workout-horses` then answers 404 and ingest does not create stubs. Staff `GET /api/admin/workout-videos/name-reviews` also answers 404. To remove it, with Jason's approval, after the flag is off: apply `migrations/202612130004_workout_horse_index.down.sql`. It drops the index horses, their follows, the near-name review queue, and the clip pointer. Confirmed links on Stayblz horses stay.
 
 `migrations/202612130006_workout_clip_horse_stub_idx.sql` adds an index on `workout_clip_horses.workout_index_horse_id` and the `workout_horse_page` function the horse page reads. It is applied. Its down file drops the function and the index only. Run that down before the workout-horse-index down file, and only after the horse-page route is no longer deployed.
-`FEATURE_FILING_WIZARD` defaults on. Set it to `off` and restart the API. `GET /api/features` then reports `filingWizard: false`. Nothing is deleted.
+`FEATURE_FILING_WIZARD` is on only when it is `on`. Leave it unset, or set it to anything else, and restart the API. `GET /api/features` then reports `filingWizard: false`. Nothing is deleted. The filing wizard has no routes of its own.
 
 To take breeding reports off without dropping data, set `FEATURE_STALLION_BREEDING_REPORT=off` and restart. The stallion report routes and `GET /api/public/stallions/:id/breeding-report` then answer 404.
 
@@ -45,7 +45,7 @@ Sending a horse to a trainer, vet, or farrier is not behind one of these switche
 
 ## Switch one feature off
 
-1. On the API host, set that one variable to `off`. Leave the others unset.
+1. On the API host, set that one variable to `off`, or remove it. Leave every feature that should stay up set to `on`.
 2. Restart the API.
 3. Check `GET /api/features`. Only that boolean is false.
 
@@ -67,7 +67,7 @@ The forward test suite does not run `*.down.sql`.
 
 ## Auction catalog pages
 
-`FEATURE_AUCTION_ARCHIVE` defaults on. Set it to `off` and restart the API. `GET /api/horses/:id/catalog-pages` and `GET /api/public/racing/horses/:id/catalog-pages` then answer 404, and `GET /api/features` reports `auctionArchive: false`. Sale results and the private catalog PDFs stay.
+`FEATURE_AUCTION_ARCHIVE` is on only when it is `on`. Leave it unset, or set it to anything else, and restart the API. `GET /api/horses/:id/catalog-pages` and `GET /api/public/racing/horses/:id/catalog-pages` then answer 404, and `GET /api/features` reports `auctionArchive: false`. Sale results and the private catalog PDFs stay.
 
 Apply, after the auction archive migration:
 
@@ -112,3 +112,11 @@ Undo, with Jason's approval, after the lookup flag is off:
 `migrations/202612140001_catalog_hip_index.down.sql`
 
 The down files drop the hip index, suggestions, purchases, and the checksum columns on catalog pages. They do not delete catalog pages or horses.
+
+## Roll back the exact-`on` flag rule
+
+A feature flag is on only when its value is `on` (spaces and letter case ignored). Unset, empty, `true`, `1`, and anything else is off, and that feature's routes answer 404. `FEATURE_CATALOG_PAYWALL` and `FEATURE_FILING_WIZARD` have no route of their own: off is the boolean on `GET /api/features`. `FORMFAV_PUBLIC_MEETINGS` uses the same rule and answers `"disabled"` rather than 404.
+
+To put the old rule back (unset means on; only `off`, `false`, `0`, or `no` means off): revert the commit that introduced this rule, deploy that API, and restart. No migration and no data change.
+
+Flags that used to be on when unset stay off after this deploy unless the API env sets them to `on`.

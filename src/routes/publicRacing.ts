@@ -6,7 +6,7 @@ import { instantUtc, postTimeUtc, trackTimeZone } from '../lib/raceTime';
 import { supabase } from '../lib/supabase';
 import { asyncRoute } from '../middleware/asyncRoute';
 import { authLimit } from '../middleware/authLimits';
-import { featureOn } from '../lib/features';
+import { envFlagOn, featureOn } from '../lib/features';
 import { searchCatalog } from '../lib/auction/catalogSearch';
 
 const router = Router();
@@ -289,7 +289,7 @@ const publicMeeting = (day: Json) => {
 
 // ----- FormFav US/Canada racing beside the meetings (docs/public-racing.md → "FormFav") -----
 // Off unless FORMFAV_PUBLIC_MEETINGS=on: FormFav's Free/Pro/Premium plans are personal, non-commercial.
-const formFavPublic = () => process.env.FORMFAV_PUBLIC_MEETINGS?.trim().toLowerCase() === 'on';
+const formFavPublic = () => envFlagOn(process.env.FORMFAV_PUBLIC_MEETINGS);
 type FormFavStatus = 'ok' | 'building' | 'unavailable' | 'disabled';
 const byNumber = (a: { number: number | null }, b: { number: number | null }) => (a.number ?? 999) - (b.number ?? 999);
 const trackOrder = new Intl.Collator('en', { sensitivity: 'base', numeric: true });

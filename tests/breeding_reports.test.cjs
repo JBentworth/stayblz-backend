@@ -195,5 +195,5 @@ test("only a documented owner or an approved agent can file, and unconfirmed mar
 
   process.env.FEATURE_STALLION_BREEDING_REPORT = "off";
   assert.equal((await call(ann, `/api/stallions/${qh}/breeding-reports?season=2026`)).status, 404);
-  delete process.env.FEATURE_STALLION_BREEDING_REPORT;
+  process.env.FEATURE_STALLION_BREEDING_REPORT = "on";
 });
