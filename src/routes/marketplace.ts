@@ -10,6 +10,7 @@ import { roleRank } from "../lib/accounts";
 import { listingFilters, listingInput, mediaInput, MediaInputError } from "../lib/marketplaceInput";
 import { notifyChat } from "../lib/chatAlerts";
 import { notify } from "../lib/notify";
+import { blockedIds } from "../lib/blocks";
 import { chatError } from "./chat";
 import { hasCardNumber, CARD_IN_TEXT } from "../lib/sensitiveText";
 import {
@@ -294,8 +295,11 @@ router.get(
       const { data: top } = await filtered().gt("featured_until", new Date().toISOString()).order("featured_until", { ascending: false }).limit(12);
       featured = top ?? [];
     }
+    const blocked = await blockedIds(me);
     const featuredIds = new Set(featured.map((r) => r.id));
-    const rows = [...featured, ...(data ?? []).filter((r) => !featuredIds.has(r.id))].slice(0, PAGE);
+    const rows = [...featured, ...(data ?? []).filter((r) => !featuredIds.has(r.id))]
+      .filter((row) => !blocked.has(row.seller_id))
+      .slice(0, PAGE);
     // Browsing must keep working even if photos can't be loaded (e.g. the media migrations aren't run yet).
     let media = new Map<string, Media>();
     try {
@@ -317,6 +321,7 @@ router.get(
     const { data, error } = await supabase.from("marketplace_listings").select(COLUMNS).eq("id", req.params.id).maybeSingle();
     if (error) return unavailable(res, error);
     if (!data) return notFound(res);
+    if (data.seller_id !== me && (await blockedIds(me)).has(data.seller_id)) return notFound(res);
     try {
       const media = await loadMedia([data.id]);
       res.json({ listing: view(data, me, media.get(data.id), true) });

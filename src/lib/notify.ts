@@ -1,6 +1,7 @@
 import { supabase } from "./supabase";
 import { bumpPeople } from "./chatLive";
 import { deliver, pushConfig, type Target } from "./push";
+import { pushNativeAlerts } from "./nativePush";
 import { isUuid } from "../middleware/stable";
 
 /**
@@ -95,6 +96,14 @@ export async function sendNotice(notice: Notice) {
     // Open apps update their bell at once (the unread long-poll wakes up).
     bumpPeople(alerts.map((a) => a.userId));
     const pushed = notice.push === false ? 0 : await pushSaved(alerts, Array.isArray(data.targets) ? data.targets : [], notice.kind);
+    if (notice.push !== false) {
+      await pushNativeAlerts(alerts.map((alert) => ({
+        userId: alert.userId,
+        title: alert.title ?? "Stayblz",
+        body: alert.body,
+        url: alert.link ?? "/dashboard",
+      })));
+    }
     return { saved: alerts.length, pushed };
   } catch {
     return { saved: 0, pushed: 0 };
@@ -148,6 +157,12 @@ export function notifyEveryone(notice: { title: string; body: string; link: stri
         title: clip(notice.title, 120),
         body: clip(notice.body, 300),
       }));
+      await pushNativeAlerts([...new Set(targets.map((t) => t.userId).filter((id): id is string => !!id))].map((userId) => ({
+        userId,
+        title: clip(notice.title, 120),
+        body: clip(notice.body, 300),
+        url: notice.link,
+      })));
     } catch {
       /* News is never worth failing a request over. */
     }

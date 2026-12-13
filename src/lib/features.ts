@@ -19,12 +19,17 @@ export const FEATURE_ENV = {
   workoutHorseIndex: "FEATURE_WORKOUT_HORSE_INDEX",
   auctionArchive: "FEATURE_AUCTION_ARCHIVE",
   catalogLookup: "FEATURE_CATALOG_LOOKUP",
+  accountDeletion: "FEATURE_ACCOUNT_DELETION",
+  reports: "FEATURE_REPORTS",
+  nativePush: "FEATURE_NATIVE_PUSH",
 } as const;
 
 export type FeatureName = keyof typeof FEATURE_ENV;
 
+const OPT_IN = new Set<FeatureName>(["catalogLookup", "accountDeletion", "reports", "nativePush"]);
+
 export function featureOn(name: FeatureName) {
-  if (name === "catalogLookup") return catalogLookupOn();
+  if (OPT_IN.has(name)) return (process.env[FEATURE_ENV[name]] ?? "").trim().toLowerCase() === "on";
   const raw = (process.env[FEATURE_ENV[name]] ?? "").trim().toLowerCase();
   if (!raw) return true;
   return !OFF.has(raw);
@@ -43,8 +48,11 @@ export function featureFlags() {
     workoutVideos: featureOn("workoutVideos"),
     workoutHorseIndex: featureOn("workoutHorseIndex"),
     auctionArchive: featureOn("auctionArchive"),
-    catalogLookup: catalogLookupOn(),
+    catalogLookup: featureOn("catalogLookup"),
     catalogPaywall: catalogPaywallOn(),
+    accountDeletion: featureOn("accountDeletion"),
+    reports: featureOn("reports"),
+    nativePush: featureOn("nativePush"),
   };
 }
 
