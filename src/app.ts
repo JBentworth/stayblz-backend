@@ -53,6 +53,7 @@ import teamTaskRoutes from "./routes/teamTasks";
 import auctionPublicRoutes, { auctionAdminRouter, communitySalesHistory, horseCatalogPages, horseSalesHistory, stallionSalesHistory } from "./routes/auction";
 import catalogSearchRoutes, { catalogStubHorse } from "./routes/catalogSearch";
 import catalogHipRoutes, { catalogRefund } from "./routes/catalogLookup";
+import { deleteAccount, nativePushRoutes, reportAdminRoutes, reportRoutes, userBlockRoutes } from "./routes/appStore";
 import { supabase } from "./lib/supabase";
 import { createHash } from "node:crypto";
 import { apiLimit } from "./middleware/authLimits";
@@ -315,6 +316,11 @@ app.use("/api/admin/breeding-report-agents", requireAuth, breedingAgentQueue);
 app.use("/api/admin/workouts", workoutIngestAdmin);
 app.use("/api/admin/workout-videos", workoutAdmin);
 app.use("/api/admin/auction", auctionAdminRouter);
+app.delete("/api/me", ...deleteAccount);
+app.use("/api/reports", reportRoutes);
+app.use("/api/users", userBlockRoutes);
+app.use("/api/push", nativePushRoutes);
+app.use("/api/admin/reports", reportAdminRoutes);
 app.use("/api/admin", adminRoutes);
 
 app.use((_req: Request, res: Response) => {

@@ -97,6 +97,11 @@ test('verified login uses HttpOnly cookies and never returns provider tokens', a
     assert.equal(body.user.role, 'member');
     assert.equal(body.token, undefined);
     assert.equal(body.session, undefined);
+    const native = await fetch(origin + '/api/auth/login', post({ username: member.email, password: 'unused', client: 'native' }));
+    const nativeBody = await native.json();
+    assert.equal(native.status, 200);
+    assert.equal(nativeBody.token, session.access_token);
+    assert.equal(nativeBody.refreshToken, session.refresh_token);
     const cookies = r.headers.getSetCookie();
     assert.ok(
       cookies.some(

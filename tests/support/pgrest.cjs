@@ -283,6 +283,7 @@ const MIGRATIONS = [
   "202612130006_auction_catalog_search.sql",
   "202612140001_catalog_hip_index.sql",
   "202612140002_catalog_page_purchases.sql",
+  "202612150001_app_store.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */

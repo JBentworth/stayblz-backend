@@ -104,6 +104,22 @@ Apply, after catalog search:
 
 `migrations/202612140002_catalog_page_purchases.sql`
 
+## App Store and Google Play
+
+`FEATURE_ACCOUNT_DELETION`, `FEATURE_REPORTS`, and `FEATURE_NATIVE_PUSH` are off unless each one is exactly `on`. Off, `DELETE /api/me`, the report and block routes, and native device tokens answer 404. Web Push and sign-in cookies keep working. A closed account stays closed; turning the flag off does not restore a name.
+
+Apply, after catalog purchases:
+
+`migrations/202612150001_app_store.sql`
+
+Undo, with Jason's approval, after the three flags are off:
+
+`migrations/202612150001_app_store.down.sql`
+
+The down file drops reports, native device tokens, and the close-account function. It does not restore a closed profile or rewrite messages back.
+
+Native alerts also need `APNS_KEY_ID`, `APNS_TEAM_ID`, `APNS_KEY_P8`, and `APNS_BUNDLE_ID` (the iOS app is `com.stayblz.app`), and `FCM_SERVICE_ACCOUNT_JSON` for Android. If a value is missing, that platform is skipped.
+
 Undo, with Jason's approval, after the lookup flag is off:
 
 `migrations/202612140002_catalog_page_purchases.down.sql`

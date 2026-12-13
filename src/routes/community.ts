@@ -9,6 +9,7 @@ import { authLimit } from "../middleware/authLimits";
 import { isUuid } from "../middleware/stable";
 import { supabase } from "../lib/supabase";
 import { notify } from "../lib/notify";
+import { blockedIds } from "../lib/blocks";
 import { suggestIndexForOwnerHorse } from "../lib/workoutIndex";
 import { roleRank } from "../lib/accounts";
 import { LOCKED_COLUMNS, LinkError, bustFollowerCounts, linkColumns, resolveRacingHorse } from "../lib/formFavLink";
@@ -229,11 +230,15 @@ async function visiblePost(viewer: string, postId: string) {
   });
   if (error) throw error;
   const row = Array.isArray(data) ? data[0] : null;
-  return row ? postView(row) : null;
+  if (!row) return null;
+  const view = postView(row);
+  if ((await blockedIds(viewer)).has(view.author?.id)) return null;
+  return view;
 }
 
 async function feedPage(viewer: string, scope: string, target: string | null, req: Request, limit = 20) {
   const cursor = readCursor(req.query.before);
+  const blocked = await blockedIds(viewer);
   const { data, error } = await supabase.rpc("community_feed", {
     p_viewer: viewer,
     p_scope: scope,
@@ -244,7 +249,7 @@ async function feedPage(viewer: string, scope: string, target: string | null, re
     p_limit: limit + 1,
   });
   if (error) throw error;
-  const rows = (Array.isArray(data) ? data : []).map(postView);
+  const rows = (Array.isArray(data) ? data : []).map(postView).filter((post) => !blocked.has(post.author?.id));
   const page = rows.slice(0, limit);
   const last = page[page.length - 1];
   return { posts: page, next: rows.length > limit && last ? `${last.createdAt}~${last.id}` : null };

@@ -37,6 +37,7 @@ import { memberJoined } from "../lib/memberAlerts";
 import { deviceLabel } from "../lib/securityAlerts";
 import accountSecurity from "./accountSecurity";
 import { supabase } from "../lib/supabase";
+import { featureOn } from "../lib/features";
 import type { User } from "../types";
 import { sendAuthEmailError, isUnknownRecipient } from "../lib/authEmailErrors";
 import { siteOrigin } from "../lib/site";
@@ -172,7 +173,8 @@ router.post(
         // "Chrome on Windows": a new one tells the account owner (lib/securityAlerts.ts).
         device: deviceLabel(req.headers["user-agent"]),
       });
-      res.json({ user });
+      const native = req.body?.client === "native";
+      res.json(native ? { user, token: data.session.access_token, refreshToken: data.session.refresh_token } : { user });
     } catch {
       res
         .status(503)
@@ -780,6 +782,12 @@ router.post(
     const everywhere = req.body?.everywhere === true;
     clearSession(res);
     let signedOutId: string | undefined;
+    const nativeToken = typeof req.body?.nativeToken === "string" ? req.body.nativeToken.trim() : "";
+    if (token && nativeToken && featureOn("nativePush") && !getSessionUser(token)) {
+      const who = await identity.user(token).catch(() => null);
+      const owner = who?.data?.user?.id;
+      if (owner) await supabase.from("native_push_tokens").delete().eq("user_id", owner).eq("token", nativeToken);
+    }
     if (token) {
       const demo = !!getSessionUser(token);
       // Look the person up before their sessions are revoked, for the activity log.
