@@ -7,7 +7,7 @@
 const { execFileSync } = require("node:child_process");
 process.env.SUPABASE_URL ||= "http://127.0.0.1:1";
 process.env.SUPABASE_SECRET_KEY ||= "dry-run";
-const { planWorkoutIndex, compactKey } = require("../dist/lib/workoutIndexPlan");
+const { planWorkoutIndex, planClipLinks, compactKey } = require("../dist/lib/workoutIndexPlan");
 
 const apply = process.argv.includes("--apply");
 
@@ -57,6 +57,25 @@ for (const row of plan.review) console.log(`review\t${row.near}\t${row.name}`);
 for (const row of plan.create) console.log(`create\t${row.breed}\t${row.name}`);
 for (const row of plan.suggest) console.log(`suggest\t${row.breed}\t${row.name}\t${row.ownerHorseId}`);
 
+const clipRows = rows(`
+  select h.id::text, h.clip_id::text, h.horse_name, c.source, coalesce(c.breed, ''), coalesce(h.workout_index_horse_id::text, '')
+  from workout_clip_horses h
+  join workout_clips c on c.id = h.clip_id
+`, true);
+const stubRows = rows(`select id::text, name, name_key, breed from workout_index_horses where status = 'unclaimed'`, true);
+const clipPlan = planClipLinks({
+  links: clipRows.map(([id, clipId, name, source, clipBreed, linkedStubId]) => ({ id, clipId, name, source, clipBreed, linkedStubId })),
+  stubs: stubRows.map(([id, name, nameKey, breed]) => ({ id, name, nameKey, breed })),
+});
+const pending = clipPlan.link.filter((row) => !row.already);
+const clipIds = new Set(pending.map((row) => row.clipId));
+const horseIds = new Set(pending.map((row) => row.stubId));
+console.log(`link ${pending.length} rows ${clipIds.size} clips ${horseIds.size} horses`);
+console.log(`link-already ${clipPlan.link.length - pending.length}`);
+console.log(`link-review ${clipPlan.review.length}`);
+console.log(`link-skipped ${clipPlan.skipped}`);
+for (const row of clipPlan.review) console.log(`link-review\t${row.near}\t${row.name}`);
+
 if (!apply) {
   console.log("No rows written. Re-run with --apply after the migration is on this database.");
   process.exit(0);
@@ -80,5 +99,9 @@ for (const row of plan.suggest) {
   sql(`update workout_clip_horses h set match_status = 'suggested', owner_horse_id = ${q(row.ownerHorseId)}::uuid, confidence = 0.8, second_key = 'name'
        from workout_clips c
        where h.clip_id = c.id and h.match_status <> 'confirmed' and lower(h.horse_name) = lower(${q(row.name)})`);
+}
+for (const row of pending) {
+  sql(`update workout_clip_horses set workout_index_horse_id = ${q(row.stubId)}::uuid
+       where id = ${q(row.linkId)}::uuid and workout_index_horse_id is distinct from ${q(row.stubId)}::uuid`);
 }
 console.log("Applied.");
