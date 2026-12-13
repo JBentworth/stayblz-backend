@@ -11,7 +11,7 @@ const { installDatabase } = require("./support/pgrest.cjs");
 const { app } = require("../dist/app");
 const { supabase } = require("../dist/lib/supabase");
 const { parseCatalogPage } = require("../dist/lib/auction/catalogPage");
-const { catalogParagraphsFromPdf, withPdfEmphasis } = require("../dist/lib/auction/pdfEmphasis");
+const { catalogParagraphsFromPdf, catalogSheet, withPdfEmphasis } = require("../dist/lib/auction/pdfEmphasis");
 
 const fasig = fs.readFileSync("tests/fixtures/catalog/fasig-2023-1023-155.txt", "utf8");
 const keeneland = fs.readFileSync("tests/fixtures/catalog/keeneland-k223-802.txt", "utf8");
@@ -109,6 +109,17 @@ test("Fasig-Tipton hip 155 keeps black type from the PDF fonts", () => {
   assert.equal(blenheim.bold, false);
   assert.equal(blenheim.caps, true);
   assert.equal(blenheim.emphasis, "none");
+  const forty = exact("Fortyfiveseventy");
+  assert.equal(forty.bold, true);
+  assert.equal(forty.caps, false);
+  assert.equal(forty.emphasis, "placed");
+  for (const winner of ["HURRICANE CAT", "GROWL", "QUASAR", "BOCA GRANDE", "VACATION"]) {
+    const named = exact(winner);
+    assert.ok(named, winner);
+    assert.equal(named.bold, true, winner);
+    assert.equal(named.caps, true, winner);
+    assert.equal(named.emphasis, "winner", winner);
+  }
   const beat = parsed.paragraphs.find((paragraph) => paragraph.runs.some((run) => run.text === "BEATBOX"));
   assert.equal(beat.kind, "produce");
   assert.equal(beat.updatedMarker, true);
@@ -124,6 +135,12 @@ test("Fasig-Tipton hip 155 keeps black type from the PDF fonts", () => {
   assert.equal(unlabeled.paragraphs.some((paragraph) => paragraph.runs.some((run) => run.bold === true)), false);
   const page = parseCatalogPage(fasig, "fasig", "https://www.fasigtipton.com/catalogs/2023/1023/155.pdf");
   withPdfEmphasis(page, pdf);
+  const sheet = catalogSheet(page.paragraphs);
+  const sheetRuns = sheet.dams.flatMap((dam) => dam.paragraphs.flatMap((block) => block.runs));
+  assert.equal(sheetRuns.find((run) => run.text === "HURRICANE CAT").bold, true);
+  assert.equal(sheetRuns.find((run) => run.text === "Fortyfiveseventy").bold, true);
+  assert.equal(sheetRuns.find((run) => run.text === "Fortyfiveseventy").caps, false);
+  assert.equal(sheet.sireParagraph.runs.some((run) => run.text.includes("Omaha Beach") || run.text.includes("OMAHA BEACH")), true);
   assert.equal(page.dams[1].entries.find((entry) => entry.name === "BEATBOX").blackType, true);
   assert.equal(page.dams[1].entries.find((entry) => entry.name === "Pleasant Orb").blackType, true);
   assert.equal(page.dams[1].entries.find((entry) => entry.name === "Magical World").blackType, false);
@@ -209,6 +226,10 @@ test("a horse gets every catalog page, the sale result, and only a Stayblz race 
   assert.equal(body.pages[0].result.buyer, "Kindred Stables Inc");
   assert.equal(body.pages[0].sale.name, "Kentucky October Yearlings");
   assert.equal(body.pages[0].officialUrl, page.officialUrl);
+  assert.equal(body.pages[0].officialCatalogUrl, page.officialUrl);
+  assert.ok(body.pages[0].id);
+  assert.deepEqual(body.pages[0].footerFlags, page.flags);
+  assert.equal(body.pages[0].saleName, "Kentucky October Yearlings");
   assert.equal(JSON.stringify(body).includes("extracted_text"), false);
   const pub = await fetch(origin + `/api/public/racing/horses/${horse}/catalog-pages`);
   assert.equal(pub.status, 200);
