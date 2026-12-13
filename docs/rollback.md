@@ -125,3 +125,37 @@ Undo, with Jason's approval, after the flag is off:
 `migrations/202612150002_catalog_any_horse.down.sql`
 
 The down file deletes Heritage Place, Ruidoso, and TQHA rows from the hip index, then restores the thoroughbred house check and drops the catalogued-horse name columns. It does not delete horses or catalog pages.
+
+### Go-live, only when Jason says so
+
+The public books were parsed and counted. Those rows are not in production.
+
+1. Leave `FEATURE_CATALOG_ANY_HORSE` unset. The route stays off.
+2. Apply `migrations/202612150002_catalog_any_horse.sql`.
+3. Load the parsed hips. This writes the database, so it is a separate step from this pull request:
+
+```
+AUCTION_FETCH_GAP_MS=2000 node scripts/catalog-qh-count.cjs /tmp/qh-index.json
+CATALOG_INDEX_WRITE=on node scripts/catalog-qh-load.cjs /tmp/qh-index.json
+```
+
+The count command only reads public PDFs. The load command inserts and refuses to run unless `CATALOG_INDEX_WRITE=on`.
+
+Expected new rows, from the polite read on 2026-12-13:
+
+| Sale | House | Rows |
+|---|---|---|
+| 2025 yearling | heritage | 995 |
+| 2025 fall mixed | heritage | 733 |
+| 2025 winter mixed | heritage | 1007 |
+| 2026 yearling | heritage | 1078 |
+| 2026 fall mixed | heritage | 834 |
+| 2027 winter mixed | heritage | 1051 |
+| 2025 Ruidoso Select | ruidoso | 479 |
+
+Total 6,177. The 2024 yearling book was over the 80MB cap and is not in this load. Ruidoso Futurity had no public catalog PDF.
+
+4. Check `select house, count(*) from auction_hip_index where house in ('heritage','ruidoso') group by house`.
+5. Set `FEATURE_CATALOG_ANY_HORSE=on` and restart the API.
+
+Rollback: set the flag off and restart, then apply `migrations/202612150002_catalog_any_horse.down.sql`. That deletes the heritage, ruidoso, and tqha hip-index rows. It does not delete horses or catalog pages.

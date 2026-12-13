@@ -25,6 +25,7 @@ const {
 } = require("../dist/lib/auction/catalogFamily");
 const { heritageCatalogLinks, heritageYearlingCatalog, hipsFromQuarterHorseBook } = require("../dist/lib/auction/qhSales");
 const { catalogBodyCap } = require("../dist/lib/auction/http");
+const { catalogSheet } = require("../dist/lib/auction/catalogSheet");
 const { catalogIndexRefreshArmed } = require("../dist/lib/auction/schedule");
 
 const pageText = fs.readFileSync("tests/fixtures/heritage-2025-qhy-hip-383.txt", "utf8");
@@ -192,6 +193,17 @@ test("Heritage catalog links and the weekly refresh stay off in tests", () => {
   const links = heritageCatalogLinks('<a href="/sales_2025/QHY/2025QHYCatalog.pdf">book</a><a href="/about">no</a>');
   assert.deepEqual(links, ["https://heritageplace.com/sales_2025/QHY/2025QHYCatalog.pdf"]);
   assert.equal(catalogIndexRefreshArmed(), false);
+  const sheet = catalogSheet(
+    buildShift([catalog(pageText)], { name: "Perfect Practice", sex: "mare", year: 2019, sire: "One Famous Eagle", dam: "Little Talks" }, []),
+    null,
+    "https://heritageplace.com/sales_2025/QHY/2025QHYCatalog.pdf",
+  );
+  const shown = sheet.blocks.map((block) => block.spans.map((span) => span.text).join("")).join("\n");
+  assert.match(shown, /By One Famous Eagle/);
+  assert.match(shown, /1st dam LITTLE TALKS SI 94/);
+  assert.match(shown, /2nd dam Babe On The Fly SI 101/);
+  assert.equal(shown.includes("Sire of 322 ROM"), false);
+  assert.equal(/\n2nd dam\s+LITTLE TALKS/.test(shown), false);
   assert.equal(catalogBodyCap("heritageplace.com"), 80 * 1024 * 1024);
   assert.equal(catalogBodyCap("www.fasigtipton.com"), 20 * 1024 * 1024);
   const hips = hipsFromQuarterHorseBook(pageText);
