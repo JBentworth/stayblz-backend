@@ -4,6 +4,7 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const { PGlite } = require("@electric-sql/pglite");
+const { pg_trgm } = require("@electric-sql/pglite/contrib/pg_trgm");
 let db;
 const identifier = (v) => {
   assert.match(v, /^[a-z_][a-z0-9_]*$/);
@@ -266,11 +267,12 @@ const MIGRATIONS = [
   "202612120009_workout_videos.sql",
   "202612130001_workout_ingest_errors.sql",
   "202612130004_workout_horse_index.sql",
+  "202612130005_tv_search.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */
 async function installDatabase(supabase) {
-  db = new PGlite();
+  db = new PGlite({ extensions: { pg_trgm } });
   await db.exec(
     "create schema auth;create table auth.users(id uuid primary key,email text,raw_user_meta_data jsonb not null default '{}',raw_app_meta_data jsonb not null default '{}');" +
       "create role anon;create role authenticated;create role service_role bypassrls;" +
@@ -307,4 +309,8 @@ async function installDatabase(supabase) {
   };
 }
 
-module.exports = { installDatabase, param, MIGRATIONS };
+function openDatabase() {
+  return new PGlite({ extensions: { pg_trgm } });
+}
+
+module.exports = { installDatabase, param, MIGRATIONS, openDatabase };
