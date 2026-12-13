@@ -1,0 +1,55 @@
+import { Router, type Request, type Response } from "express";
+import { featureGate } from "../lib/features";
+import { requireAuth, type AuthenticatedRequest } from "../middleware/auth";
+import { asyncRoute } from "../middleware/asyncRoute";
+import { authLimit } from "../middleware/authLimits";
+import { isUuid } from "../middleware/stable";
+import { ensureCatalogHorse, saveSearchAlert, searchCatalog } from "../lib/auction/catalogSearch";
+
+const searchLimit = authLimit("catalog-search", 60, 60_000);
+const alertLimit = authLimit("catalog-search-alert", 30, 60 * 60_000);
+const stubLimit = authLimit("catalog-stub", 20, 60 * 60_000);
+
+const router = Router();
+
+/** GET /api/search/catalog?q= Catalog pages when a horse search is empty or thin. */
+router.get(
+  "/catalog",
+  featureGate("auctionArchive"),
+  searchLimit,
+  asyncRoute(async (req: Request, res: Response) => {
+    const q = typeof req.query.q === "string" ? req.query.q : "";
+    res.json(await searchCatalog(q));
+  }),
+);
+
+/** POST /api/search/alerts {q} Remember a name. One note when it shows up. At most 20 per person. */
+router.post(
+  "/alerts",
+  featureGate("auctionArchive"),
+  requireAuth,
+  alertLimit,
+  asyncRoute(async (req: Request, res: Response) => {
+    const q = typeof req.body?.q === "string" ? req.body.q : "";
+    const saved = await saveSearchAlert((req as AuthenticatedRequest).user.id, q);
+    if ("error" in saved && saved.error === "too_many")
+      return res.status(409).json({ error: "You can watch up to 20 searches." });
+    if ("error" in saved) return res.status(400).json({ error: "Type at least 2 characters." });
+    res.status(saved.created ? 201 : 200).json({ id: saved.id, created: saved.created, count: saved.count });
+  }),
+);
+
+export default router;
+
+/** POST /api/catalog-pages/:id/horse Create an unclaimed horse from the page, or return the one already linked. */
+export const catalogStubHorse = [
+  featureGate("auctionArchive"),
+  requireAuth,
+  stubLimit,
+  asyncRoute(async (req: Request, res: Response) => {
+    if (!isUuid(req.params.id)) return res.status(404).json({ error: "Catalog page not found." });
+    const made = await ensureCatalogHorse(req.params.id);
+    if (!made) return res.status(404).json({ error: "Catalog page not found." });
+    res.status(made.created ? 201 : 200).json(made);
+  }),
+];

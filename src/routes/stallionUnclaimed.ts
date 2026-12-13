@@ -25,6 +25,7 @@ import { listingAccess, needsPlan } from "../lib/stallionAccess";
 import { IMPORT_BATCH, photosFromImport, readImportFile } from "../lib/stallionImport";
 import { claimAndAttach, fileIds } from "./stallionFiles";
 import { loadProfile, stallionsDown } from "./stallionsPublic";
+import { rememberAuctionMatches, rememberAuctionMatch } from "../lib/auction/match";
 
 const me = (req: Request) => (req as AuthenticatedRequest).user;
 const isAdmin = (req: Request) => roleRank(me(req).role) >= roleRank("admin");
@@ -215,6 +216,7 @@ export function mountUnclaimedRoutes(router: Router) {
         return stallionsDown(res, e as any);
       }
       void accountStore.record("stallion.unclaimed_created", null, me(req).id, { stallion: data.id, farm: farmId });
+      await rememberAuctionMatch("stallion", data.id);
       await show(req, res, data.id, 201);
     }),
   );
@@ -274,6 +276,10 @@ export function mountUnclaimedRoutes(router: Router) {
         results.push(...batchResults);
       }
       results.sort((a, b) => a.row - b.row);
+      await rememberAuctionMatches(
+        "stallion",
+        results.map((row) => row.stallionId).filter((id): id is string => !!id),
+      );
       const totals = summary(results);
       void accountStore.record("stallion.imported", null, me(req).id, { ...totals, batches });
       res.status(file.errors.length && !file.rows.length ? 400 : 200).json({ format: file.format, batches, ...totals, results });

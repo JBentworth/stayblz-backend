@@ -30,7 +30,7 @@ To remove the tables, with Jason's approval, after the flag is off and the route
 
 To hide the workout horse index, set `FEATURE_WORKOUT_HORSE_INDEX=off` and restart. `/api/workout-horses` then answers 404 and ingest does not create stubs. Staff `GET /api/admin/workout-videos/name-reviews` also answers 404. To remove it, with Jason's approval, after the flag is off: apply `migrations/202612130004_workout_horse_index.down.sql`. It drops the index horses, their follows, the near-name review queue, and the clip pointer. Confirmed links on Stayblz horses stay.
 
-`migrations/202612130006_workout_clip_horse_stub_idx.sql` adds an index on `workout_clip_horses.workout_index_horse_id` and the `workout_horse_page` function the horse page reads. It is not applied until Jason approves that file. Apply it before deploying the route that calls the function. Its down file drops the function and the index only. Run that down before the workout-horse-index down file, and only after this route is no longer deployed.
+`migrations/202612130006_workout_clip_horse_stub_idx.sql` adds an index on `workout_clip_horses.workout_index_horse_id` and the `workout_horse_page` function the horse page reads. It is applied. Its down file drops the function and the index only. Run that down before the workout-horse-index down file, and only after the horse-page route is no longer deployed.
 
 To take breeding reports off without dropping data, set `FEATURE_STALLION_BREEDING_REPORT=off` and restart. The stallion report routes and `GET /api/public/stallions/:id/breeding-report` then answer 404.
 
@@ -63,3 +63,31 @@ Do this only with Jason's approval. Care-network migration `202612120005_care_ne
 3. Reload the API schema cache (the down file sends that notice).
 
 The forward test suite does not run `*.down.sql`.
+
+## Auction catalog pages
+
+`FEATURE_AUCTION_ARCHIVE` defaults on. Set it to `off` and restart the API. `GET /api/horses/:id/catalog-pages` and `GET /api/public/racing/horses/:id/catalog-pages` then answer 404, and `GET /api/features` reports `auctionArchive: false`. Sale results and the private catalog PDFs stay.
+
+Apply, after the auction archive migration:
+
+`migrations/202612130005_auction_catalog_pages.sql`
+
+Undo, with Jason's approval, after the flag is off and those routes are no longer deployed:
+
+`migrations/202612130005_auction_catalog_pages.down.sql`
+
+The down file drops `auction_catalog_pages` only. It does not delete hips, results, or files in `auction-catalogs`.
+
+## Catalog search and search alerts
+
+`FEATURE_AUCTION_ARCHIVE` also covers catalog search. Set it to `off` and `GET /api/search/catalog`, `POST /api/search/alerts`, and `POST /api/catalog-pages/:id/horse` answer 404. The racing and community searches stop adding a catalog group.
+
+Apply, after the catalog-pages migration:
+
+`migrations/202612130006_auction_catalog_search.sql`
+
+Undo, with Jason's approval, after the flag is off:
+
+`migrations/202612130006_auction_catalog_search.down.sql`
+
+The down file drops the search index and `search_alerts`, and the `search` notification kind. It does not delete catalog pages or horses.
