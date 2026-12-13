@@ -6,6 +6,8 @@ import { instantUtc, postTimeUtc, trackTimeZone } from '../lib/raceTime';
 import { supabase } from '../lib/supabase';
 import { asyncRoute } from '../middleware/asyncRoute';
 import { authLimit } from '../middleware/authLimits';
+import { featureOn } from '../lib/features';
+import { searchCatalog } from '../lib/auction/catalogSearch';
 
 const router = Router();
 export const kinds = [
@@ -407,7 +409,14 @@ for (const [path, fn, what] of [
 router.get('/racing/search', async (req, res) => {
   const q = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 60) : '';
   const data = await rpc(res, 'racing_search', { p_query: q });
-  if (data !== undefined) res.json(data);
+  if (data === undefined) return;
+  const horses = Array.isArray(data.horses) ? data.horses : [];
+  if (featureOn('auctionArchive') && horses.length < 2) {
+    const catalog = await searchCatalog(q);
+    data.catalog = catalog.results;
+    data.suggestions = horses.length === 0 && catalog.results.length === 0 ? catalog.suggestions : [];
+  }
+  res.json(data);
 });
 router.get('/racing/leaders', async (req, res) => {
   const role = String(req.query.role ?? 'jockey');

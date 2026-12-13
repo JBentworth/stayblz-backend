@@ -76,6 +76,7 @@ const PUBLIC_ROUTES = [
   'GET /api/horses/:id/sales-history', // same, racing horse id (not a stable inventory horse)
   'GET /api/horses/:id/catalog-pages', // rebuilt catalog pages. Off when FEATURE_AUCTION_ARCHIVE=off (404).
   'GET /api/public/racing/horses/:id/catalog-pages',
+  'GET /api/search/catalog', // catalog search. Off when FEATURE_AUCTION_ARCHIVE=off (404).
   'GET /api/stallions/:id/sales-history', // draft stallions 404 for anyone but the owner and staff
   'POST /api/public/stallions/:id/mating',
   // Marketplace cards for the Shopify store: the horse and one photo, nothing about the seller.
