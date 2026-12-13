@@ -16,6 +16,7 @@ export const FEATURE_ENV = {
   registryDocumentCenter: "FEATURE_REGISTRY_DOCUMENT_CENTER",
   stallionBreedingReport: "FEATURE_STALLION_BREEDING_REPORT",
   workoutVideos: "FEATURE_WORKOUT_VIDEOS",
+  stallionImporter: "FEATURE_STALLION_IMPORTER",
   workoutHorseIndex: "FEATURE_WORKOUT_HORSE_INDEX",
 } as const;
 
@@ -38,6 +39,7 @@ export function featureFlags() {
     registryDocumentCenter: featureOn("registryDocumentCenter"),
     stallionBreedingReport: featureOn("stallionBreedingReport"),
     workoutVideos: featureOn("workoutVideos"),
+    stallionImporter: featureOn("stallionImporter"),
     workoutHorseIndex: featureOn("workoutHorseIndex"),
   };
 }
