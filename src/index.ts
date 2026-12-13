@@ -11,6 +11,7 @@ import { startPaddockReminders } from './lib/paddockReminders';
 import { startTaskReminders } from './lib/teamTaskReminders';
 import { startMembershipReminders } from './lib/membershipReminders';
 import { startWorkoutIngest } from './lib/workoutIngest';
+import { startStallionRoster } from './routes/stallionRoster';
 import { logFfmpeg } from './lib/workoutTranscode';
 import { pushConfig } from './lib/push';
 import { relayConfigured } from './lib/paddock';
@@ -48,4 +49,5 @@ app.listen(port, '0.0.0.0', () => {
   // Team tasks: due tomorrow / today / overdue alerts, every 15 minutes (Utah time, from 8 AM).
   if (startTaskReminders()) console.log('Team task reminders on.');
   if (startWorkoutIngest()) console.log('Workout video ingest on (daily).');
+  if (startStallionRoster()) console.log('Stallion roster check on (daily, monthly sources).');
 });
