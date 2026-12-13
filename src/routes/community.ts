@@ -9,6 +9,7 @@ import { authLimit } from "../middleware/authLimits";
 import { isUuid } from "../middleware/stable";
 import { supabase } from "../lib/supabase";
 import { notify } from "../lib/notify";
+import { suggestIndexForOwnerHorse } from "../lib/workoutIndex";
 import { roleRank } from "../lib/accounts";
 import { LOCKED_COLUMNS, LinkError, bustFollowerCounts, linkColumns, resolveRacingHorse } from "../lib/formFavLink";
 import { syncLinkedHorse } from "../lib/formFavSync";
@@ -742,6 +743,7 @@ router.post(
     if ((count ?? 0) >= 500) return res.status(409).json({ error: "You can register up to 500 horses." });
     const { data, error } = await supabase.from("owner_horses").insert({ ...input, owner_id: owner }).select(HORSE_COLUMNS).single();
     if (error || !data) return unavailable(res, error);
+    await suggestIndexForOwnerHorse({ id: data.id as string, name: String(data.name), breed: String(data.breed ?? "") }).catch(() => undefined);
     let shared = false;
     if (req.body?.share === true) {
       const audience = await shareAudience(owner, data.visibility);

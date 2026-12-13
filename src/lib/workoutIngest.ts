@@ -11,7 +11,8 @@ import {
   workVideosUrl,
   type LaClip,
 } from "./losAlamitos";
-import { chooseMatch, namesFromTitle, type MatchHorse } from "./workoutMatch";
+import { chooseMatch, type MatchHorse } from "./workoutMatch";
+import { rememberWorkoutHorse } from "./workoutIndex";
 import { resolveFfmpeg, runCommand, transcodeWorkout, type TranscodeResult } from "./workoutTranscode";
 import { embedStillThere, oembedUrl, parsePlaylistItems, uploadsPlaylistId } from "./youtubeWorkouts";
 import { youtubeKey } from "./youtubeLive";
@@ -161,7 +162,7 @@ export async function storeLosAlamitosClip(clip: LaClip, horses: MatchHorse[], d
   if (error || !data) return null;
   for (const horse of clip.horses) {
     const match = chooseMatch({ name: horse.name, sire: horse.sire, dam: horse.dam, trainer: horse.trainer, track: "los alamitos" }, horses);
-    await supabase.from("workout_clip_horses").insert({
+    const linked = await supabase.from("workout_clip_horses").insert({
       clip_id: data.id,
       horse_name: horse.name,
       gate: horse.gate ?? "",
@@ -172,7 +173,16 @@ export async function storeLosAlamitosClip(clip: LaClip, horses: MatchHorse[], d
       match_status: match.status,
       confidence: match.confidence,
       second_key: match.secondKey,
-    });
+    }).select("id").single();
+    if (linked.data?.id) {
+      await rememberWorkoutHorse({
+        linkId: linked.data.id as string,
+        name: horse.name,
+        source: "losalamitos",
+        clipBreed: horse.breed ?? "Quarter Horse",
+        alreadyLinked: match.status !== "unmatched" && !!match.horse,
+      });
+    }
     if (match.horse && match.status === "suggested" && clip.workDate && withinWeek(clip.workDate, deps.now)) {
       const people = await followersOf(match.horse);
       if (people.length) {
@@ -299,7 +309,7 @@ export async function syncYoutubeChannels(deps: Pick<IngestDeps, "fetch" | "now"
             source: "youtube",
             external_id: video.videoId,
             title: video.title,
-            horse_name: namesFromTitle(video.title).join(" & ").slice(0, 200),
+            horse_name: "",
             track: channel.name,
             breed: "",
             category: channel.category,
@@ -316,19 +326,7 @@ export async function syncYoutubeChannels(deps: Pick<IngestDeps, "fetch" | "now"
           .single();
         if (!data) continue;
         saved += 1;
-        for (const name of namesFromTitle(video.title)) {
-          const match = chooseMatch({ name, track: channel.name }, horses);
-          await supabase.from("workout_clip_horses").insert({
-            clip_id: data.id,
-            horse_name: name,
-            gate: "",
-            owner_horse_id: match.horse?.kind === "owner" ? match.horse.id : null,
-            racing_horse_id: match.horse?.kind === "racing" ? match.horse.id : null,
-            match_status: match.status,
-            confidence: match.confidence,
-            second_key: match.secondKey,
-          });
-        }
+        // A YouTube title is not a horse listing. It stays unparsed until a staff member or owner confirms a name.
       } catch (error) {
         lastError = failureLine("youtube", watchUrl, error);
       }

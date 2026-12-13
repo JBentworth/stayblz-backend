@@ -443,6 +443,15 @@ workoutAdmin.patch(
 );
 
 workoutAdmin.get(
+  "/name-reviews",
+  featureGate("workoutHorseIndex"),
+  asyncRoute(async (_req, res) => {
+    const { data } = await supabase.from("workout_index_reviews").select("id,name,breed,near_name,status").eq("status", "pending").order("name");
+    res.json({ reviews: data ?? [] });
+  }),
+);
+
+workoutAdmin.get(
   "/channels",
   asyncRoute(async (_req, res) => {
     const { data } = await supabase.from("youtube_channels").select("channel_id,name,category,enabled,embed_ok").order("name");

@@ -24,6 +24,7 @@ import adminRacingRoutes from "./routes/adminRacing";
 import marketplaceRoutes from "./routes/marketplace";
 import tvRoutes from "./routes/tv";
 import { horseWorkouts, workoutAdmin, workoutIngestAdmin, workoutShare, workoutVideos } from "./routes/workoutVideos";
+import { workoutIndexRoutes } from "./routes/workoutIndex";
 import paddockRoutes from "./routes/paddock";
 import paddockLiveRoutes from "./routes/paddockLive";
 import communityRoutes from "./routes/community";
@@ -273,6 +274,7 @@ app.use("/api/stallions", stallionRoutes);
 app.use("/api/tv", workoutShare);
 app.use("/api/tv", tvRoutes);
 app.use("/api/tv", workoutVideos);
+app.use("/api/workout-horses", workoutIndexRoutes);
 // Stayblz Data → FormFav: live form, results, predictions and stats via FormFav (signed in; FORMFAV_API_KEY).
 app.use("/api/stayblz-data/formfav", formFavRoutes);
 // Stayblz Data (Explore): the Equibase race day kept as JSON in data/horse-racing (signed in).
