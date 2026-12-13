@@ -50,7 +50,7 @@ import publicStallionRoutes from "./routes/stallionsPublic";
 import publicMarketplaceRoutes from "./routes/marketplacePublic";
 import publicPostRoutes from "./routes/publicPosts";
 import teamTaskRoutes from "./routes/teamTasks";
-import auctionPublicRoutes, { auctionAdminRouter, communitySalesHistory, horseSalesHistory, stallionSalesHistory } from "./routes/auction";
+import auctionPublicRoutes, { auctionAdminRouter, communitySalesHistory, horseCatalogPages, horseSalesHistory, stallionSalesHistory } from "./routes/auction";
 import { supabase } from "./lib/supabase";
 import { createHash } from "node:crypto";
 import { apiLimit } from "./middleware/authLimits";
@@ -233,6 +233,7 @@ app.use("/api/auth", authRoutes);
 app.use("/api/auction", auctionPublicRoutes);
 app.get("/api/public/stallions/:id/sales-history", ...stallionSalesHistory);
 app.get("/api/public/racing/horses/:id/sales-history", ...horseSalesHistory);
+app.get("/api/public/racing/horses/:id/catalog-pages", ...horseCatalogPages);
 // Stayblz Stallions: the public directory and pages (before the other public routes), and the signed-in side.
 app.use("/api/public/stallions", publicStallionRoutes);
 // Marketplace cards without anything about the seller; the marketplace itself needs sign-in.
@@ -271,6 +272,7 @@ app.use("/api/registry-memberships", registryMembershipRoutes);
 app.use("/api/provider-invites", providerInvites);
 // Care records share /api/horses with stable inventory. This router only handles /:id/records.
 app.get("/api/horses/:id/sales-history", ...horseSalesHistory);
+app.get("/api/horses/:id/catalog-pages", ...horseCatalogPages);
 app.use("/api/horses", horseWorkouts);
 app.use("/api/horses", careRecords);
 app.use("/api/horses", memberHorses);

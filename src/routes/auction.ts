@@ -6,6 +6,7 @@ import { isUuid } from "../middleware/stable";
 import { roleRank } from "../lib/accounts";
 import { supabase } from "../lib/supabase";
 import { loadCommunityHorse } from "../lib/communityHorses";
+import { featureGate } from "../lib/features";
 import { ingestJob, parseIngestRequest, startIngestJob } from "../lib/auction/ingest";
 import { auctionStore, PHOTO_BUCKET, SIGNED_URL_SECONDS } from "../lib/auction/storage";
 
@@ -123,6 +124,87 @@ export const horseSalesHistory = [
     await historyFor("horse_id", req.params.id, res);
   }),
 ];
+
+/** GET /api/horses/:id/catalog-pages and the public racing horse page. Off means 404. */
+export const horseCatalogPages = [
+  featureGate("auctionArchive"),
+  readLimit,
+  asyncRoute(async (req: Request, res: Response) => {
+    if (!isUuid(req.params.id)) return res.status(404).json({ error: "Horse not found." });
+    const horse = await supabase.from("racing_horses").select("id").eq("id", req.params.id).maybeSingle();
+    if (horse.error) return down(res, horse.error);
+    if (!horse.data) return res.status(404).json({ error: "Horse not found." });
+    const record = await stayblzRaceRecord(req.params.id);
+    if (record.error) return down(res, record.error);
+    const history = await supabase.from("sales_history").select("hip_id,status,price,currency,buyer,consignor").eq("horse_id", req.params.id).limit(50);
+    if (history.error) return down(res, history.error);
+    const matches = await supabase.from("hip_matches").select("hip_id").eq("horse_id", req.params.id).eq("confirmed", true).eq("rejected", false).limit(50);
+    if (matches.error) return down(res, matches.error);
+    const hipIds = [...new Set([...(history.data ?? []).map((row: { hip_id: string }) => row.hip_id), ...(matches.data ?? []).map((row: { hip_id: string }) => row.hip_id)])];
+    if (!hipIds.length) return res.json({ horseId: req.params.id, raceRecord: record.record, pages: [] });
+    const pages = await supabase.from("auction_catalog_pages").select("hip_id,source,document").in("hip_id", hipIds).limit(50);
+    if (pages.error) return down(res, pages.error);
+    const hips = await supabase.from("auction_hips").select("id,sale_id,hip,source_pdf_url").in("id", hipIds).limit(50);
+    if (hips.error) return down(res, hips.error);
+    const sales = await salesById((hips.data ?? []).map((row: { sale_id: string }) => row.sale_id)).catch((reason) => {
+      down(res, reason);
+      return null;
+    });
+    if (!sales) return;
+    const houses = await housesById([...sales.values()].map((sale) => sale.house_id)).catch((reason) => {
+      down(res, reason);
+      return null;
+    });
+    if (!houses) return;
+    const resultByHip = new Map((history.data ?? []).map((row: { hip_id: string }) => [row.hip_id, row]));
+    const hipById = new Map((hips.data ?? []).map((row: { id: string }) => [row.id, row]));
+    const pagesOut = (pages.data ?? [])
+      .map((row: { hip_id: string; document: Record<string, unknown> }) => {
+        const hip = hipById.get(row.hip_id) as { sale_id: string; source_pdf_url?: string } | undefined;
+        const sale = hip ? sales.get(hip.sale_id) : undefined;
+        const result = resultByHip.get(row.hip_id) as { status?: string; price?: unknown; currency?: string; buyer?: string; consignor?: string } | undefined;
+        const document = row.document ?? {};
+        return {
+          ...document,
+          hipId: row.hip_id,
+          officialUrl: (document.officialUrl as string) || hip?.source_pdf_url || null,
+          sale: sale ? saleJson(sale, houses.get(sale.house_id)) : null,
+          result: result
+            ? { status: result.status, price: money(result.price), currency: result.currency || "USD", buyer: result.buyer ?? "", consignor: result.consignor ?? "" }
+            : null,
+        };
+      })
+      .sort((a, b) => ((b.sale?.year ?? 0) - (a.sale?.year ?? 0)) || String(a.hipId).localeCompare(String(b.hipId)));
+    res.json({ horseId: req.params.id, raceRecord: record.record, pages: pagesOut });
+  }),
+];
+
+async function stayblzRaceRecord(horseId: string): Promise<{ error: { code?: string; message?: string } | null; record: { starts: number; wins: number; places: number; shows: number; earnings: number; currency: string } | null }> {
+  const runners = await supabase.from("racing_runners").select("race_id,finish_position,earnings,scratched").eq("horse_id", horseId).limit(200);
+  if (runners.error) return { error: runners.error, record: null };
+  const rows = (runners.data ?? []).filter((row: { scratched?: boolean }) => !row.scratched);
+  if (!rows.length) return { error: null, record: null };
+  const races = await supabase.from("racing_races").select("id,status,day_id").in("id", [...new Set(rows.map((row: { race_id: string }) => row.race_id))]).limit(200);
+  if (races.error) return { error: races.error, record: null };
+  const official = new Map((races.data ?? []).filter((row: { status: string }) => row.status === "official").map((row: { id: string; day_id: string }) => [row.id, row.day_id]));
+  if (!official.size) return { error: null, record: null };
+  const days = await supabase.from("racing_days").select("id,status").in("id", [...new Set([...official.values()])]).limit(200);
+  if (days.error) return { error: days.error, record: null };
+  const published = new Set((days.data ?? []).filter((row: { status: string }) => row.status === "published").map((row: { id: string }) => row.id));
+  const counted = rows.filter((row: { race_id: string }) => published.has(official.get(row.race_id) ?? ""));
+  if (!counted.length) return { error: null, record: null };
+  return {
+    error: null,
+    record: {
+      starts: counted.length,
+      wins: counted.filter((row: { finish_position?: number }) => row.finish_position === 1).length,
+      places: counted.filter((row: { finish_position?: number }) => row.finish_position === 2).length,
+      shows: counted.filter((row: { finish_position?: number }) => row.finish_position === 3).length,
+      earnings: counted.reduce((sum: number, row: { earnings?: number | null }) => sum + (Number(row.earnings) || 0), 0),
+      currency: "USD",
+    },
+  };
+}
 
 /** GET /api/stallions/:id/sales-history and the public stallion page. Drafts stay with the owner and staff. */
 export const stallionSalesHistory = [

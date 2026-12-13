@@ -176,6 +176,7 @@ test("name keys, breeds, and scores keep TB and QH apart", () => {
   assert.equal(facts.matchScore(hip, { ...same, breed: "TB" }), null);
   assert.equal(facts.matchScore({ ...hip, registrationKey: "" }, { ...same, registrationKey: "" }).method, "name_year");
   assert.equal(facts.matchScore({ ...hip, nameKey: "other", registrationKey: "" }, { ...same, nameKey: "dash queen", registrationKey: "" }).score, 0.9);
+  assert.equal(facts.matchScore({ ...hip, nameKey: "", registrationKey: "" }, { ...same, nameKey: "dash queen", registrationKey: "" }).score, 0.96);
   const decided = facts.decideMatches([
     { id: "a", score: 0.96, method: "name_year" },
     { id: "b", score: 0.96, method: "name_year" },
