@@ -187,8 +187,9 @@ export type ScoredMatch = { id: string; score: number; method: MatchMethod };
 
 /**
  * One candidate. Breed is already required to be equal by the caller; a mismatch scores nothing.
- * AQHA number (QH only) is 1. Name + foaling year is at least 0.96. Sire + dam + year without the
- * name is 0.90, which waits for a person.
+ * AQHA number (QH only) is 1. Name + foaling year is at least 0.96. An unnamed hip with the same
+ * sire, dam, and foaling year is 0.96, so the later registered name can attach when it is the only one.
+ * A named hip that only shares sire and dam is 0.90 and waits for a person.
  */
 export function matchScore(hip: MatchSide, subject: MatchSide): ScoredMatch | null {
   if (hip.breed !== subject.breed) return null;
@@ -203,6 +204,7 @@ export function matchScore(hip: MatchSide, subject: MatchSide): ScoredMatch | nu
   if (name && sire && dam) return { id: subject.id, score: 0.99, method: "name_year" };
   if (name && (sire || dam)) return { id: subject.id, score: 0.97, method: "name_year" };
   if (name) return { id: subject.id, score: 0.96, method: "name_year" };
+  if (sire && dam && !hip.nameKey) return { id: subject.id, score: 0.96, method: "sire_dam_year" };
   if (sire && dam) return { id: subject.id, score: 0.9, method: "sire_dam_year" };
   return null;
 }

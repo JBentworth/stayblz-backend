@@ -61,3 +61,17 @@ Do this only with Jason's approval. Care-network migration `202612120005_care_ne
 3. Reload the API schema cache (the down file sends that notice).
 
 The forward test suite does not run `*.down.sql`.
+
+## Auction catalog pages
+
+`FEATURE_AUCTION_ARCHIVE` defaults on. Set it to `off` and restart the API. `GET /api/horses/:id/catalog-pages` and `GET /api/public/racing/horses/:id/catalog-pages` then answer 404, and `GET /api/features` reports `auctionArchive: false`. Sale results and the private catalog PDFs stay.
+
+Apply, after the auction archive migration:
+
+`migrations/202612130005_auction_catalog_pages.sql`
+
+Undo, with Jason's approval, after the flag is off and those routes are no longer deployed:
+
+`migrations/202612130005_auction_catalog_pages.down.sql`
+
+The down file drops `auction_catalog_pages` only. It does not delete hips, results, or files in `auction-catalogs`.

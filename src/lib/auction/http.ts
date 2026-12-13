@@ -1,4 +1,5 @@
 import { blockedCatalogHost } from "./facts";
+import { crawlBlocked, robotsAllows } from "./robots";
 
 export const AUCTION_USER_AGENT = "StayblzArchiveBot/1.0 (+https://stayblz-app.com)";
 
@@ -12,6 +13,34 @@ export function auctionGapMs(): number {
 let http: typeof fetch = globalThis.fetch.bind(globalThis);
 let chain: Promise<void> = Promise.resolve();
 let lastAt = 0;
+const robotsDecisions = new Map<string, (path: string) => boolean>();
+
+async function robotsAllow(url: URL): Promise<boolean> {
+  const key = url.origin;
+  let decide = robotsDecisions.get(key);
+  if (!decide) {
+    const wait = Math.max(0, lastAt + auctionGapMs() - Date.now());
+    if (wait) await sleep(wait);
+    lastAt = Date.now();
+    let status = 0;
+    let body = "";
+    try {
+      const response = await http(key + "/robots.txt", {
+        headers: { "User-Agent": AUCTION_USER_AGENT, Accept: "text/plain" },
+        redirect: "follow",
+        signal: AbortSignal.timeout(20_000),
+      });
+      status = response.status;
+      body = status === 200 ? (await response.text()).slice(0, 100_000) : "";
+    } catch {
+      status = 0;
+    }
+    if (crawlBlocked(status, body)) decide = () => false;
+    else decide = (path: string) => robotsAllows(body, AUCTION_USER_AGENT, path);
+    robotsDecisions.set(key, decide);
+  }
+  return decide(url.pathname);
+}
 
 /** Tests pass a stand-in. Pass null to put the real fetch back. */
 export function useAuctionHttp(next: typeof fetch | null) {
@@ -43,6 +72,8 @@ export async function catalogFetch(url: string): Promise<CatalogResponse> {
   if (parsed.protocol !== "https:" || blockedCatalogHost(parsed.hostname))
     throw new CatalogFetchError("That catalog address is not one Stayblz will fetch.");
   const run = async () => {
+    if (parsed.pathname !== "/robots.txt" && !(await robotsAllow(parsed)))
+      throw new CatalogFetchError("That catalog address is not one Stayblz will fetch.");
     const wait = Math.max(0, lastAt + auctionGapMs() - Date.now());
     if (wait) await sleep(wait);
     lastAt = Date.now();

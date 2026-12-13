@@ -18,6 +18,7 @@ import {
   robinglennPreview,
   type CatalogFacts,
 } from "./parse";
+import { parseCatalogPage, type CatalogPage, type CatalogSource } from "./catalogPage";
 import { extractPdfText } from "./pdfText";
 import { auctionStore, CATALOG_BUCKET, imageType, PHOTO_BUCKET, sha256 } from "./storage";
 
@@ -253,7 +254,7 @@ async function ingestHip(saleId: string, spec: IngestSpec, row: CatalogFacts, co
   const pdfUrl = spec.pdfFor?.(row.hip) ?? "";
   let pdfPath: string | null = null;
   let extracted = "";
-  const existing = await supabase.from("auction_hips").select("id,private_storage_path,parse_version").eq("sale_id", saleId).eq("hip", row.hip).maybeSingle();
+  const existing = await supabase.from("auction_hips").select("id,private_storage_path,parse_version,extracted_text").eq("sale_id", saleId).eq("hip", row.hip).maybeSingle();
   if (existing.error) throw existing.error;
   const havePdf = !!existing.data?.private_storage_path && Number(existing.data.parse_version) >= PARSE_VERSION;
   if (pdfUrl && (!havePdf || spec.refresh)) {
@@ -292,9 +293,40 @@ async function ingestHip(saleId: string, spec: IngestSpec, row: CatalogFacts, co
     const exists = facts.videoUrl ? true : (await catalogHead(linked.url)) === 200;
     if (exists && (await saveVideo(saved.id, linked.url, linked.kind))) counts.videos += 1;
   }
+  const pageText = extracted || (typeof existing.data?.extracted_text === "string" ? existing.data.extracted_text : "");
+  const kind = catalogSource(spec);
+  if (kind && pageText) {
+    try {
+      const page = parseCatalogPage(pageText, kind, pdfUrl);
+      if (page) await saveCatalogPage(saved.id, page);
+    } catch (error) {
+      const code = (error as { code?: string }).code ?? "";
+      const message = (error as { message?: string }).message ?? "";
+      if (code !== "42P01" && code !== "PGRST205" && !/auction_catalog_pages/.test(message)) throw error;
+    }
+  }
   const scored = await matchHip(saved.id);
   counts.matched += scored.matched;
   counts.review += scored.review;
+}
+
+function catalogSource(spec: IngestSpec): CatalogSource | null {
+  if (spec.source === "fasig" || spec.source === "keeneland" || spec.source === "obs" || spec.source === "heritage") return spec.source;
+  if (spec.source === "robinglenn" && spec.house === "los-alamitos") return "losalamitos";
+  return null;
+}
+
+async function saveCatalogPage(hipId: string, page: CatalogPage) {
+  const fields = { source: page.source, document: page, updated_at: new Date().toISOString() };
+  const existing = await supabase.from("auction_catalog_pages").select("hip_id").eq("hip_id", hipId).maybeSingle();
+  if (existing.error) throw existing.error;
+  if (existing.data) {
+    const updated = await supabase.from("auction_catalog_pages").update(fields).eq("hip_id", hipId);
+    if (updated.error) throw updated.error;
+    return;
+  }
+  const inserted = await supabase.from("auction_catalog_pages").insert({ hip_id: hipId, ...fields });
+  if (inserted.error) throw inserted.error;
 }
 
 async function saveHip(
