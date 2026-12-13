@@ -67,14 +67,12 @@ export function broadcastHorseName(title: string) {
   return name.length > 2 ? name : null;
 }
 
-/** Horse-like names in a YouTube title. "Work of the Day: Flightline" → Flightline. */
+/**
+ * A horse a title names on purpose ("Work of the Day: Flightline").
+ * Capitalized phrases that are not labeled as a horse ("RaceView Network", "Drone Footage") are not names.
+ */
 export function namesFromTitle(title: string) {
-  const found = new Set<string>();
   const marked = title.match(/(?:workout|work of the day|under tack|breeze)[:\-\s]+([A-Z][A-Za-z0-9'’. -]{1,40})/i);
-  if (marked?.[1]) found.add(marked[1].replace(/\s+/g, " ").trim());
-  for (const part of title.split(/[|\-–—:]/)) {
-    const words = part.trim().split(/\s+/);
-    if (words.length >= 2 && words.every((word) => /^[A-Z]/.test(word))) found.add(words.join(" "));
-  }
-  return [...found].map((name) => name.replace(/[.,]$/, "")).filter((name) => name.length > 2);
+  const name = marked?.[1]?.replace(/\s+/g, " ").replace(/[.,]$/, "").trim() ?? "";
+  return name.length > 2 ? [name] : [];
 }

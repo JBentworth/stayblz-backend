@@ -7,8 +7,7 @@
 const { execFileSync } = require("node:child_process");
 process.env.SUPABASE_URL ||= "http://127.0.0.1:1";
 process.env.SUPABASE_SECRET_KEY ||= "dry-run";
-const { planWorkoutIndex, indexBreed, splitHorseNames } = require("../dist/lib/workoutIndexPlan");
-const { normalizeHorseName } = require("../dist/lib/workoutMatch");
+const { planWorkoutIndex, compactKey } = require("../dist/lib/workoutIndexPlan");
 
 const apply = process.argv.includes("--apply");
 
@@ -40,20 +39,21 @@ const links = rows(`
 const owners = rows(`select id::text, name, coalesce(breed, '') from owner_horses`);
 const stubs = rows(`select name_key, breed from workout_index_horses`, true);
 
-const names = [];
-for (const [horseName, source, breed] of links) {
-  for (const name of splitHorseNames(horseName)) names.push({ name, breed: indexBreed(source, breed) });
-}
 const plan = planWorkoutIndex({
-  names,
+  names: links.map(([name, source, clipBreed]) => ({ name, source, clipBreed })),
   owners: owners.map(([id, name, breed]) => ({ id, name, breed })),
   stubs: stubs.map(([nameKey, breed]) => ({ nameKey, breed })),
 });
 
+const byBreed = {};
+for (const row of plan.create) byBreed[row.breed] = (byBreed[row.breed] ?? 0) + 1;
 console.log(apply ? "APPLY" : "DRY RUN");
-console.log(`create ${plan.create.length}`);
+console.log(`create ${plan.create.length} ${JSON.stringify(byBreed)}`);
 console.log(`suggest ${plan.suggest.length}`);
-console.log(`collapsed ${plan.collapsed}`);
+console.log(`collapsed ${plan.collapsed.length}`);
+for (const row of plan.collapsed) console.log(`collapsed\t${row.display}\t${row.alias}`);
+console.log(`review ${plan.review.length}`);
+for (const row of plan.review) console.log(`review\t${row.near}\t${row.name}`);
 for (const row of plan.create) console.log(`create\t${row.breed}\t${row.name}`);
 for (const row of plan.suggest) console.log(`suggest\t${row.breed}\t${row.name}\t${row.ownerHorseId}`);
 
@@ -66,8 +66,14 @@ function q(value) {
   return "'" + String(value).replace(/'/g, "''") + "'";
 }
 for (const row of plan.create) {
-  sql(`insert into workout_index_horses (name, name_key, breed, source, status)
-       values (${q(row.name.slice(0, 80))}, ${q(normalizeHorseName(row.name))}, ${q(row.breed)}, 'workout_ingest', 'unclaimed')
+  const aliases = "{" + row.aliases.map((alias) => '"' + alias.replace(/"/g, "") + '"').join(",") + "}";
+  sql(`insert into workout_index_horses (name, name_key, breed, aliases, source, status)
+       values (${q(row.name.slice(0, 80))}, ${q(compactKey(row.name))}, ${q(row.breed)}, ${q(aliases)}::text[], 'workout_ingest', 'unclaimed')
+       on conflict (name_key, breed) do nothing`);
+}
+for (const row of plan.review) {
+  sql(`insert into workout_index_reviews (name, name_key, breed, near_name, near_key)
+       values (${q(row.name.slice(0, 80))}, ${q(compactKey(row.name))}, ${q(row.breed)}, ${q(row.near)}, ${q(compactKey(row.near))})
        on conflict (name_key, breed) do nothing`);
 }
 for (const row of plan.suggest) {

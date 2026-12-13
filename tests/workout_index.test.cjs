@@ -1,22 +1,30 @@
 const { test, before, after } = require("node:test");
 const assert = require("node:assert/strict");
-const { planWorkoutIndex, splitHorseNames, indexBreed } = require("../dist/lib/workoutIndexPlan");
+const { planWorkoutIndex, splitHorseNames, indexBreed, cleanHorseLabel } = require("../dist/lib/workoutIndexPlan");
+const { namesFromTitle } = require("../dist/lib/workoutMatch");
 
 test("names collapse and an existing Stayblz horse is only suggested", () => {
   assert.deepEqual(splitHorseNames("Seperate Foosie & Smashin Diamonds"), ["Seperate Foosie", "Smashin Diamonds"]);
   assert.equal(indexBreed("losalamitos", ""), "quarter_horse");
+  assert.deepEqual(cleanHorseLabel("Cheap Lil PYC (outside) :12.6 (PAINT)"), { name: "Cheap Lil PYC", breed: "paint" });
+  assert.deepEqual(cleanHorseLabel("Hendry (middle)"), { name: "Hendry", breed: null });
+  assert.deepEqual(namesFromTitle("Drone Footage at Santa Anita Park"), []);
   const plan = planWorkoutIndex({
     names: [
-      { name: "Golden  Warfighter!", breed: "quarter_horse" },
-      { name: "golden warfighter", breed: "quarter_horse" },
-      { name: "Jes Golden", breed: "quarter_horse" },
+      { name: "Golden Warfighter", source: "losalamitos", clipBreed: "" },
+      { name: "Golden War Fighter", source: "losalamitos", clipBreed: "" },
+      { name: "Jes Golden", source: "losalamitos", clipBreed: "" },
+      { name: "CM NO TELL MO TELL", source: "losalamitos", clipBreed: "" },
+      { name: "CM NO TELL ME TELL", source: "losalamitos", clipBreed: "" },
+      { name: "RaceView Network", source: "youtube", clipBreed: "" },
+      { name: "Cheap Lil PYC (outside) :12.6 (PAINT)", source: "losalamitos", clipBreed: "" },
     ],
     owners: [{ id: "owner-1", name: "Jes Golden", breed: "Quarter Horse" }],
     stubs: [],
   });
-  assert.equal(plan.create.length, 1);
-  assert.equal(plan.create[0].name, "Golden Warfighter!");
-  assert.equal(plan.collapsed, 1);
+  assert.deepEqual(plan.create.map((row) => `${row.breed}:${row.name}`).sort(), ["paint:Cheap Lil PYC", "quarter_horse:CM No Tell Me Tell", "quarter_horse:Golden Warfighter"]);
+  assert.deepEqual(plan.collapsed, [{ display: "Golden Warfighter", alias: "Golden War Fighter" }]);
+  assert.deepEqual(plan.review, [{ name: "CM No Tell Mo Tell", breed: "quarter_horse", near: "CM No Tell Me Tell" }]);
   assert.deepEqual(plan.suggest, [{ name: "Jes Golden", breed: "quarter_horse", ownerHorseId: "owner-1" }]);
 });
 
@@ -69,7 +77,7 @@ test("an unclaimed stub lists its clips, can be followed, and confirm retires it
     [clip],
   );
   await rememberWorkoutHorse({ linkId: link.rows[0].id, name: "Bogarts Lil Jessie", source: "losalamitos", clipBreed: "Quarter Horse" });
-  const stub = (await database.db.query("select id, status from workout_index_horses where name_key='bogarts lil jessie'")).rows[0];
+  const stub = (await database.db.query("select id, status from workout_index_horses where name_key='bogartsliljessie'")).rows[0];
   assert.equal(stub.status, "unclaimed");
   const page = await call("/api/workout-horses/" + stub.id);
   assert.equal(page.status, 200, JSON.stringify(page.data));

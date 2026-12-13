@@ -1,4 +1,5 @@
 /** Los Alamitos morning-work video pages. Stayblz credits the track and does not claim the footage. */
+import { cleanHorseLabel } from "./workoutIndexPlan";
 
 export const LA_USER_AGENT = "StayblzWorkoutBot/1.0 (+https://stayblz-app.com; workout catalog)";
 export const LA_CREDIT = "Video: Los Alamitos Race Course";
@@ -15,6 +16,7 @@ export type LaHorse = {
   dam: string;
   trainer: string;
   owner: string;
+  breed: string | null;
 };
 
 export type LaClip = {
@@ -48,12 +50,16 @@ export function laWorkDate(html: string, pageUrl: string) {
 function horseCell(raw: string): Omit<LaHorse, "breeding" | "sire" | "dam" | "trainer" | "owner"> | null {
   const text = raw.replace(/\s+/g, " ").trim();
   if (!text) return null;
-  const match = /^(.*?)\s*(?:\((inside|outside)\))?\s*(:\d+\.\d+)?$/i.exec(text);
-  if (!match) return null;
-  const name = match[1].trim();
-  if (!name) return null;
-  const gate = match[2] ? (match[2].toLowerCase() as GateSide) : null;
-  return { name, gate, time: match[3] ?? "" };
+  const gateMatch = /\(\s*(inside|outside)\s*\)/i.exec(text);
+  const timeMatch = /:\d+\.\d+/.exec(text);
+  const cleaned = cleanHorseLabel(text);
+  if (!cleaned.name) return null;
+  return {
+    name: cleaned.name,
+    gate: gateMatch ? (gateMatch[1].toLowerCase() as GateSide) : null,
+    time: timeMatch?.[0] ?? "",
+    breed: cleaned.breed,
+  };
 }
 
 function breedingParts(raw: string) {
