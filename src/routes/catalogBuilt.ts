@@ -107,7 +107,18 @@ router.get("/built", optionalAuth, builtLimit, asyncRoute(async (req: Request, r
         citation: built.header.source.citation || [source.company, source.sale, source.hip ? `Hip ${source.hip}` : ""].filter(Boolean).join(" · "),
       },
     };
-    res.json({ built: { ...built, header, sales, source, provenance: source, saleCompany: source.company, sourceDate: source.sourceDate } });
+    res.json({
+      built: {
+        ...built,
+        header,
+        sales,
+        source,
+        provenance: source,
+        saleCompany: source.company,
+        sourceDate: source.sourceDate,
+        officialCatalogUrl: source.officialCatalogUrl,
+      },
+    });
   } catch (error) {
     if (!(error instanceof CatalogBusyError)) throw error;
     res.status(503).json({ error: "The sale catalogs are busy. Try again in a moment.", code: "catalog_busy" });

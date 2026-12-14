@@ -54,7 +54,8 @@ export async function resolveOnline(ask: ResolveAsk): Promise<ResolveHit[]> {
   const key = queryKey(ask);
   if (keyOk(key)) {
     const cached = await readCache(key).catch(() => null);
-    if (cached) return cached;
+    // An empty list is a miss that used to be stored for a day. It is not an answer.
+    if (cached?.length) return cached;
   }
   const fetched = await fetchCatalogs(ask);
   if (keyOk(key) && fetched.hits.length) {
@@ -139,7 +140,7 @@ async function fetchCatalogs(ask: ResolveAsk): Promise<{ hits: ResolveHit[]; saw
         year: page.year,
         hip: page.hip,
         sale: printed.sale,
-        url: printed.url,
+        url: page.url || printed.url,
         fetchedAt,
         namedOnPage: page.namedOnPage,
       });
@@ -151,7 +152,7 @@ async function fetchCatalogs(ask: ResolveAsk): Promise<{ hits: ResolveHit[]; saw
   return { hits: [hitFrom(chosen.fact, chosen.kind, extra, fetchedAt, ask)], sawCatalog };
 }
 
-async function octoberYearlings(saleYear: number): Promise<{ sale: string; url: string; pages: PrintedPage[]; saw: boolean }> {
+async function octoberYearlings(saleYear: number): Promise<{ sale: string; url: string; pages: (PrintedPage & { url?: string })[]; saw: boolean }> {
   const empty = { sale: "", url: "", pages: [] as PrintedPage[], saw: false };
   let code = "";
   let sale = "Kentucky October Yearlings";
@@ -162,20 +163,32 @@ async function octoberYearlings(saleYear: number): Promise<{ sale: string; url: 
     code = saleCodeFromOctoberPage(html);
     const named = html.match(/"sale_name"\s*:\s*"([^"]+)"/);
     if (named?.[1]) sale = named[1];
-  } catch {
+  } catch (error) {
+    console.error("catalog resolve october page", saleYear, error instanceof Error ? error.message : "failed");
     return empty;
   }
   if (!code) return empty;
   const url = `https://www.fasigtipton.com/catalogs/${saleYear}/${code}/web.pdf`;
   try {
-    const book = await catalogGet(url, 20_000);
-    if (book.status !== 200 || book.body.subarray(0, 4).toString("latin1") !== "%PDF") return empty;
-    // Hip 98 sits past the first 200,000 characters of this book. Keep the later pages.
-    const text = await extractPdfText(book.body, 6_000_000);
-    return { sale, url, pages: printedPagesFrom(text), saw: true };
-  } catch {
+    const book = await catalogGet(url, 25_000);
+    if (book.status !== 200 || book.body.subarray(0, 4).toString("latin1") !== "%PDF") {
+      console.error("catalog resolve october book", saleYear, code, book.status);
+      return empty;
+    }
+    // The whole book. Cutting the text at 200,000 characters dropped hip 98.
+    const text = await extractPdfText(book.body, 8_000_000);
+    const pages = printedPagesFrom(text).map((page) => ({ ...page, url: fasigHipPdf(saleYear, code, page.hip) }));
+    return { sale, url, pages, saw: true };
+  } catch (error) {
+    console.error("catalog resolve october book", saleYear, code, error instanceof Error ? error.message : "failed");
     return empty;
   }
+}
+
+/** One hip's PDF. Fasig does not zero-pad: hip 98 is 98.pdf. 098.pdf is not a file. */
+export function fasigHipPdf(saleYear: number, code: string, hip: string): string {
+  const number = String(hip).replace(/\D/g, "").replace(/^0+/, "") || String(hip);
+  return `https://www.fasigtipton.com/catalogs/${saleYear}/${code}/${number}.pdf`;
 }
 
 function hitFrom(
