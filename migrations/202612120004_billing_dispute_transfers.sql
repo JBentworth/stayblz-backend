@@ -1,5 +1,7 @@
--- LOCAL until a release is approved. Apply after 202612040001_paddock_repeat.sql, BEFORE the backend that uses it
--- (the API calls billing_dispute_transfer_next / _finish / _claim). Runs once, in one transaction. Adds one table, one
+-- LOCAL until a release is approved. Number 202612120004 is reserved for it. Needs only the billing migrations
+-- (202611210002_billing.sql, 202612030001_billing_processor_ready.sql). Apply it BEFORE the server uses a processor
+-- that moves dispute money (BILLING_PROVIDER=stripe): only then does the API call billing_dispute_transfer_next /
+-- _finish / _claim, so the backend is safe on live without it. Runs once, in one transaction. Adds one table, one
 -- index and four functions; changes and removes nothing.
 --
 -- Disputes on a stable's payment when the processor takes the money from Stayblz's own balance (Stripe destination

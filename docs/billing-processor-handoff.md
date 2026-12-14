@@ -20,7 +20,7 @@ dialogs. Then you test with the processor's **test keys** until everything below
 | Bank check / 3-D Secure flow (pending + `needsAction`, browser check, 30-minute timeout) | Done, tested | engine `checkPayment`, schedule `reconcile`, `/payments/:id/check` routes |
 | Webhook route: raw body, signature check hook, once-only events, handlers for payments / refunds / disputes / stable accounts / payouts | Done, tested | `routes/billingWebhook.ts`, `lib/billing/events.ts` |
 | Disputes (chargebacks) on the ledger, refunds refused while disputed | Done, tested | `billing_dispute_update` |
-| A stable's processor account kept in step with the books after a dispute (processors that take disputes from Stayblz's balance) | Done, tested (pretend processor) | `lib/billing/disputeTransfers.ts`, `migrations/202612090001_billing_dispute_transfers.sql` |
+| A stable's processor account kept in step with the books after a dispute (processors that take disputes from Stayblz's balance) | Done, tested (pretend processor) | `lib/billing/disputeTransfers.ts`, `migrations/202612120004_billing_dispute_transfers.sql` |
 | Refunds and payouts that fail days later | Done, tested | `billing_refund_update`, `billing_payout_update` |
 | Stable processor accounts: create, onboarding link, status, pause/resume | Done (test processor), tested | `routes/stableBilling.ts` (`/setup`, `/setup/onboarding`, `/setup/refresh`) |
 | New stable owner never inherits the old owner's processor account | Done, tested | trigger `billing_owner_changed` |

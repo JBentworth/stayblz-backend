@@ -1,4 +1,4 @@
-// Stayblz Billing, recovery paths (202612090001): a payment that never got an answer is sent again exactly as it was
+// Stayblz Billing, recovery paths (202612120004): a payment that never got an answer is sent again exactly as it was
 // sent the first time, and looked up (never sent again) once the processor may have forgotten its key; a dispute on a
 // stable's payment moves the money from the stable's processor account in step with the books, exactly once.
 // Real SQL (PGlite with every migration) through the real API; nothing external.

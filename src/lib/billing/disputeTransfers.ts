@@ -7,7 +7,7 @@ import { billingAdmins } from "./outcomes";
 /**
  * Disputes on a stable's payment, with a processor that takes the money from Stayblz's own balance (Stripe destination
  * charges, `provider.moveDisputeFunds`): keeps the stable's processor account in step with Stayblz's books
- * (migration 202612090001_billing_dispute_transfers.sql).
+ * (migration 202612120004_billing_dispute_transfers.sql).
  *
  * The books already took the disputed money (and the fee) from the stable's balance, or gave it back. SQL works out the
  * one move that brings the processor in step (from the books, never from the event), records it, and leases it; this
