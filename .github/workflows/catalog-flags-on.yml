@@ -1,0 +1,45 @@
+# Turns any-horse, Quarter Horse catalogs, and online resolve on in the API server's .env and reloads pm2. Lookup stays on. Paywall stays unset.
+name: Turn on catalog flags
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/catalog-flags-on.yml
+
+jobs:
+  flag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Set the catalog flags and reload
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ${{ secrets.EC2_USER }}
+          key: ${{ secrets.EC2_SSH_KEY }}
+          command_timeout: 5m
+          script: |
+            set -e
+            cd ~/stayblz-backend
+            touch .env
+            for key in FEATURE_CATALOG_ANY_HORSE FEATURE_QH_CATALOGS CATALOG_RESOLVE_ONLINE FEATURE_CATALOG_LOOKUP; do
+              if grep -q "^${key}=" .env; then
+                sed -i "s/^${key}=.*/${key}=on/" .env
+              else
+                printf '\n%s=on\n' "$key" >> .env
+              fi
+            done
+            sed -i '/^FEATURE_CATALOG_PAYWALL=/d' .env
+            export RENDER_GIT_COMMIT=$(git rev-parse HEAD)
+            pm2 reload ecosystem.config.cjs --update-env
+            pm2 save
+            for i in 1 2 3 4 5 6 7 8 9 10; do
+              if curl -fsS localhost:4000/api/health >/dev/null; then break; fi
+              sleep 3
+            done
+            curl -fsS localhost:4000/api/health
+            echo
+            curl -fsS localhost:4000/api/features
+            echo

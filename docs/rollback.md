@@ -156,3 +156,17 @@ Undo, with Jason's approval, after the flag is off:
 `migrations/202612160001_qh_catalogs.down.sql`
 
 The down file drops `catalog_qh_pages`, deletes Quarter Horse rows from the hip index, and drops the breed, sale year, and page columns. It does not delete user accounts, horse records, or thoroughbred catalog pages. Heritage and Ruidoso stay in the house list.
+
+## Live catalog flags
+
+`.github/workflows/catalog-flags-on.yml` sets `FEATURE_CATALOG_ANY_HORSE`, `FEATURE_QH_CATALOGS`, and `CATALOG_RESOLVE_ONLINE` to `on` on the API server. It leaves `FEATURE_CATALOG_LOOKUP` on and deletes any `FEATURE_CATALOG_PAYWALL` line.
+
+To turn those three off, edit `~/stayblz-backend/.env`. Set `FEATURE_CATALOG_ANY_HORSE`, `FEATURE_QH_CATALOGS`, and `CATALOG_RESOLVE_ONLINE` to `off`, or delete those lines, then reload:
+
+```
+cd ~/stayblz-backend
+pm2 reload ecosystem.config.cjs --update-env
+pm2 save
+```
+
+`FEATURE_CATALOG_ANY_HORSE` and `FEATURE_QH_CATALOGS` stay off when the line is missing. Online Fasig fetches stop only when `CATALOG_RESOLVE_ONLINE` is `off`. Deleting that line turns Quarter Horse catalogs off and leaves online resolve on. Leave `FEATURE_CATALOG_LOOKUP` as `on`, and do not put `FEATURE_CATALOG_PAYWALL` back.
