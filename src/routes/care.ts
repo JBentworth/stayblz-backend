@@ -11,7 +11,7 @@ import { accountStore } from "../lib/accounts";
 import { siteOrigin } from "../lib/site";
 import { communityStorage } from "../lib/communityStorage";
 import { PAPER_FILE_TYPES, contentDisposition } from "../lib/horsePapers";
-import { careVisitOpen, coOwnedIds, horseAccess, horseRole, type HorseAccess } from "../lib/communityHorses";
+import { canSeeHorse, careVisitOpen, coOwnedIds, horseAccess, horseRole, ownerContext, type HorseAccess } from "../lib/communityHorses";
 import { isMareSex, toInventoryMare, uniqueById } from "../lib/inventoryMares";
 import { utahToday } from "../lib/appTime";
 import {
@@ -184,11 +184,17 @@ myHorses.param("pid", (req, res, next, id) => (isUuid(id) ? next() : notFound(re
 myHorses.get(
   "/:id/markings",
   asyncRoute(async (req, res) => {
-    const horse = await viewHorse(res, req.params.id, me(req).id);
-    if (!horse) return;
-    const found = await supabase.from("registry_filings").select("markings,markings_status").eq("owner_horse_id", horse.id).order("updated_at", { ascending: false }).limit(1);
+    const viewer = me(req).id;
+    const horse = await supabase.from("owner_horses").select("id,owner_id,visibility").eq("id", req.params.id).maybeSingle();
+    if (horse.error) return unavailable(res, horse.error);
+    if (!horse.data) return notFound(res);
+    if (horse.data.owner_id !== viewer) {
+      const ctx = await ownerContext(viewer, horse.data.owner_id).catch(() => null);
+      if (!ctx || !canSeeHorse(viewer, horse.data, ctx)) return notFound(res);
+    }
+    const found = await supabase.from("registry_filings").select("markings,markings_status").eq("owner_horse_id", horse.data.id).order("updated_at", { ascending: false }).limit(1);
     const row = found.error ? null : found.data?.[0];
-    if (!row?.markings) return res.json({ status: null, markings: null, svg: "" });
+    if (!row?.markings) return res.json({ status: null, markings: [], svg: "" });
     res.json({ status: row.markings_status ?? null, markings: row.markings, svg: "" });
   }),
 );

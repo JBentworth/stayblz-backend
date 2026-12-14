@@ -37,6 +37,7 @@ type HipRow = {
   foaling_year: number | null;
   consignor: string;
   catalog_url: string;
+  registered_name?: string;
 };
 
 /** Who the printed page says it is about. `name` is empty when the horse was sold unnamed. */
@@ -165,6 +166,11 @@ export async function findBuiltCatalog(raw: BuiltAsk): Promise<BuiltCatalog | nu
   const reads = { left: MAX_READS };
 
   const own = [...(wantsHip ? [] : await rowsByName(ask)), ...(ask.sire && ask.dam ? await rowsByParents(ask) : [])];
+  for (const row of nearestYear(own, ask.year).slice(0, 4)) {
+    const saved = await savedPage(storedKey(row));
+    if (!saved || Date.now() - saved.at >= FRESH_MS || thinCatalog(saved.page)) continue;
+    return applyHorseName(saved.page.built, row);
+  }
   const siblings: { row: HipRow; page: HipPage }[] = [];
   let busy: CatalogBusyError | null = null;
   for (const row of nearestYear(own, ask.year)) {
@@ -363,7 +369,7 @@ async function readHip(row: HipRow, reads: { left: number }): Promise<HipPage | 
   if (!row.catalog_url.startsWith("https://")) return null;
   const key = pageKey(row);
   const saved = await savedPage(key);
-  if (saved && Date.now() - saved.at < FRESH_MS) return saved.page;
+  if (saved && Date.now() - saved.at < FRESH_MS && !thinCatalog(saved.page)) return saved.page;
   if ((misses.get(key) ?? 0) > Date.now()) return saved?.page ?? null;
   if (reads.left <= 0) return saved?.page ?? null;
   reads.left -= 1;
@@ -389,14 +395,32 @@ async function readHip(row: HipRow, reads: { left: number }): Promise<HipPage | 
  * The sale company's file is read only while the page is being generated, then the official URL stays a source link.
  */
 function storedKey(row: Pick<HipRow, "house" | "sale_code" | "hip">): string {
-  return `stayblz:v1:${row.house}:${row.sale_code}:${row.hip}`.slice(0, 200);
+  return `stayblz:v2:${row.house}:${row.sale_code}:${row.hip}`.slice(0, 200);
+}
+
+/** A named horse keeps that name. An unnamed yearling page says so, instead of titling itself by the parents. */
+export function applyHorseName(built: BuiltCatalog, row: { registered_name?: string }): BuiltCatalog {
+  const name = row.registered_name?.trim() ?? "";
+  if (name.length < 2) return built;
+  if (auctionNameKey(built.title) === auctionNameKey(name)) return built;
+  return {
+    ...built,
+    title: name,
+    note: built.note || "Sold as an unnamed yearling",
+    header: { ...built.header, name },
+  };
+}
+
+function thinCatalog(page: HipPage): boolean {
+  const sire = page.built.sections.find((section) => section.id === "sire");
+  return !sire || sire.text.trim().length < 40;
 }
 
 export async function serveStoredCatalog(row: HipRow & { id?: string; sire_key?: string; dam_key?: string; registered_name?: string }): Promise<BuiltCatalog> {
   const key = storedKey(row);
   const saved = await savedPage(key);
-  if (saved && Date.now() - saved.at < FRESH_MS && saved.page.built.sections.some((section) => section.text)) {
-    return withSales(saved.page.built, row);
+  if (saved && Date.now() - saved.at < FRESH_MS && saved.page.built.sections.some((section) => section.text) && !thinCatalog(saved.page)) {
+    return withSales(applyHorseName(saved.page.built, row), row);
   }
   const own = await fetchHip(row, key).catch((error: unknown) => {
     if (error instanceof CatalogBusyError) throw error;
@@ -408,7 +432,7 @@ export async function serveStoredCatalog(row: HipRow & { id?: string; sire_key?:
     const relatives = await gapRelatives(row);
     built = fillCatalogGaps(built, relatives);
   }
-  built = await withSales(built, row);
+  built = applyHorseName(await withSales(built, row), row);
   const stored: HipPage = own
     ? { ...own, built }
     : {
@@ -536,14 +560,23 @@ function pageFromListing(listing: DigitalListing, row: HipRow): HipPage | null {
   if (!same(listing.sire, row.sire) || !same(listing.dam, row.dam)) return null;
   const year = listing.year ?? row.foaling_year;
   const fetchedAt = new Date().toISOString();
+  const lines = listing.callout.split("\n").map((line) => line.trim()).filter(Boolean);
+  const aboutSire = new RegExp(`^by\\s+${listing.sire.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\b`, "i");
+  const sireLines: string[] = [];
+  const damLines: string[] = [];
+  for (const line of lines) {
+    if (!damLines.length && aboutSire.test(line)) sireLines.push(line.replace(aboutSire, "").replace(/^[,:\s]+/, ""));
+    else damLines.push(line);
+  }
+  const damBy = listing.sireOfDam ? `, by ${listing.sireOfDam}` : "";
   const text = [
     listing.name,
     [listing.color, listing.sex].filter(Boolean).join(" "),
     year ? `foaled ${year}` : "",
-    `By ${listing.sire.toUpperCase()}`,
+    ...(sireLines.length ? sireLines : [`By ${listing.sire.toUpperCase()}`]),
     "1st dam",
-    `${listing.dam.toUpperCase()}.`,
-    listing.callout,
+    `${listing.dam.toUpperCase()}${damBy}.`,
+    ...damLines,
   ].filter(Boolean).join("\n");
   const sale: CatalogSale = {
     sale: row.sale_name,

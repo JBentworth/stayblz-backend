@@ -176,6 +176,25 @@ export function buildOwnCatalog(
   };
 }
 
+/** The hip viewer's sire paragraph and dam sections, taken from the generated page. */
+export function pedigreeFrom(built: Pick<BuiltCatalog, "sections">): {
+  sireParagraph: string;
+  dams: { label: string; paragraphs: { indentLevel: number; runs: { text: string; bold: boolean }[] }[]; sourceUrl: string }[];
+} {
+  const section = (id: string) => built.sections.find((row) => row.id === id && row.text.trim());
+  const sire = section("sire");
+  const dams = ["dam-1", "dam-2", "dam-3", "dam-4"].flatMap((id) => {
+    const row = section(id);
+    if (!row) return [];
+    return [{
+      label: row.label,
+      paragraphs: [{ indentLevel: 0, runs: [{ text: row.text, bold: false }] }],
+      sourceUrl: row.source.sourceUrl,
+    }];
+  });
+  return { sireParagraph: sire?.text ?? "", dams };
+}
+
 export function rebuildCatalog(ask: CatalogAsk, pages: CatalogTextPage[], sale?: CatalogSale | null): BuiltCatalog | null {
   const own = pages.find((page) => page.relation === "self" || (page.namedOnPage && namesMatch(page.name, ask.name)));
   if (own) return buildOwnCatalog(own.text, { name: ask.name || own.name, sourceUrl: own.sourceUrl, fetchedAt: own.fetchedAt, sale });

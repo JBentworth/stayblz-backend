@@ -4,9 +4,7 @@ import { optionalAuth, requireAuth, requireRole, type AuthenticatedRequest } fro
 import { asyncRoute } from "../middleware/asyncRoute";
 import { authLimit } from "../middleware/authLimits";
 import { isUuid } from "../middleware/stable";
-import { confirmHip, findIndexedHipId, openIndexedHip, refundPurchase } from "../lib/auction/catalogLookup";
-import { sourceLine } from "../lib/auction/catalogMatch";
-import { supabase } from "../lib/supabase";
+import { catalogHipRecord, confirmHip, findIndexedHipId, openIndexedHip, refundPurchase } from "../lib/auction/catalogLookup";
 
 const readLimit = authLimit("catalog-lookup", 30, 60_000);
 const unlockLimit = authLimit("catalog-unlock", 10, 60 * 60_000);
@@ -22,27 +20,9 @@ router.get(
   asyncRoute(async (req: Request, res: Response) => {
     const hipId = await findIndexedHipId(req.params.id);
     if (!hipId) return res.status(404).json({ error: "That catalog hip is not on file." });
-    const found = await supabase
-      .from("auction_hip_index")
-      .select("id,house,sale_name,sale_date,hip,sire,dam,foaling_year,catalog_url")
-      .eq("id", hipId)
-      .maybeSingle();
-    if (found.error) return res.status(503).json({ error: "The catalog could not be opened." });
-    const row = found.data;
-    if (!row) return res.status(404).json({ error: "That catalog hip is not on file." });
-    const officialCatalogUrl = typeof row.catalog_url === "string" && row.catalog_url.startsWith("https://") ? row.catalog_url : "";
-    const saleDate = row.sale_date ? String(row.sale_date).slice(0, 10) : null;
-    res.json({
-      id: row.id,
-      hip: row.hip,
-      sire: row.sire,
-      dam: row.dam,
-      saleName: row.sale_name,
-      saleDate,
-      year: row.foaling_year,
-      officialCatalogUrl,
-      source: sourceLine({ url: officialCatalogUrl, house: row.house, sale: row.sale_name, hip: row.hip, saleDate }),
-    });
+    const record = await catalogHipRecord(hipId);
+    if (!record) return res.status(404).json({ error: "That catalog hip is not on file." });
+    res.json(record);
   }),
 );
 
