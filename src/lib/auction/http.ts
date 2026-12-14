@@ -15,7 +15,7 @@ let chain: Promise<void> = Promise.resolve();
 let lastAt = 0;
 const robotsDecisions = new Map<string, (path: string) => boolean>();
 
-async function robotsAllow(url: URL): Promise<boolean> {
+export async function robotsAllow(url: URL): Promise<boolean> {
   const key = url.origin;
   let decide = robotsDecisions.get(key);
   if (!decide) {
@@ -135,6 +135,43 @@ async function fetchWithRetries(url: string): Promise<CatalogResponse> {
     }
   }
   throw new CatalogFetchError(last);
+}
+
+/**
+ * One catalog read that does not wait on the shared queue.
+ * A hung book download must not keep every other horse pending.
+ */
+export async function catalogGet(url: string, timeoutMs = 12_000): Promise<CatalogResponse> {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    throw new CatalogFetchError("That catalog address is not a URL.");
+  }
+  if (parsed.protocol !== "https:" || blockedCatalogHost(parsed.hostname))
+    throw new CatalogFetchError("That catalog address is not one Stayblz will fetch.");
+  if (!(await robotsAllow(parsed))) throw new CatalogFetchError("That catalog address is not one Stayblz will fetch.");
+  const response = await http(url, {
+    headers: { "User-Agent": AUCTION_USER_AGENT, Accept: "*/*" },
+    redirect: "follow",
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  const finalHost = (() => {
+    try {
+      return new URL(response.url || url).hostname;
+    } catch {
+      return "";
+    }
+  })();
+  if (blockedCatalogHost(finalHost)) throw new CatalogFetchError("That catalog address is not one Stayblz will fetch.");
+  const body = Buffer.from(await response.arrayBuffer());
+  if (body.length > 12 * 1024 * 1024) throw new CatalogFetchError("That catalog file is too large.");
+  return {
+    status: response.status,
+    url: response.url || url,
+    contentType: response.headers.get("content-type") ?? "",
+    body,
+  };
 }
 
 /** A HEAD, still through the same polite queue. Used to see if a walk video exists without downloading it. */

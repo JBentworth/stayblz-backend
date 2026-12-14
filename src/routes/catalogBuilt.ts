@@ -37,6 +37,33 @@ async function privateNote(viewer: string, ownerId: string, horseId: string, nam
  * Public sale facts for any visitor. 404 when no catalog page fits the horse, never an empty page.
  * Private notes are a separate read and are refused unless the viewer is the owner or someone that owner granted.
  */
+/** GET /api/catalog/recent Pages opened lately. A signed-out caller gets the same public list. */
+router.get("/recent", optionalAuth, asyncRoute(async (_req: Request, res: Response) => {
+  const found = await supabase
+    .from("auction_hip_index")
+    .select("id,registered_name,sale_name,sale_date,hip,sire,dam,foaling_year,catalog_url,house")
+    .neq("catalog_url", "")
+    .order("fetched_at", { ascending: false })
+    .limit(12);
+  if (found.error) return res.json({ recent: [] });
+  const recent = (found.data ?? []).map((row) => ({
+    hipIndexId: row.id,
+    catalogPageId: row.id,
+    displayName: row.registered_name || [row.sire, row.dam].filter(Boolean).join(" – ") || `Hip ${row.hip}`,
+    hip: row.hip,
+    sale: row.sale_name,
+    saleDate: row.sale_date ? String(row.sale_date).slice(0, 10) : "",
+    sire: row.sire,
+    dam: row.dam,
+    foalingYear: row.foaling_year,
+    officialCatalogUrl: typeof row.catalog_url === "string" && row.catalog_url.startsWith("https://") ? row.catalog_url : "",
+    source: "index",
+    identity: row.registered_name ? "exact" : "suggested",
+    matchReason: "name",
+  }));
+  res.json({ recent });
+}));
+
 router.get("/built", optionalAuth, builtLimit, asyncRoute(async (req: Request, res: Response) => {
   const name = nameOf(req.query.name);
   const sire = nameOf(req.query.sire);
@@ -56,7 +83,31 @@ router.get("/built", optionalAuth, builtLimit, asyncRoute(async (req: Request, r
     const built = await findBuiltCatalog({ name, sire, dam, year: Number.isInteger(year) && year >= 1980 && year <= 2100 ? year : null });
     if (!built) return res.status(404).json({ error: "No sale catalog page is on file for this horse.", code: "catalog_not_on_file" });
     const source = provenanceOf(built);
-    res.json({ built: { ...built, source, provenance: source } });
+    const fetchedAt = source.fetchedAt || built.header.source.fetchedAt || new Date().toISOString();
+    const sales = built.sales.length
+      ? built.sales.map((sale, index) => index === 0
+        ? {
+            ...sale,
+            sale: sale.sale || source.sale,
+            hip: sale.hip || source.hip,
+            date: sale.date || source.sourceDate,
+            sourceUrl: sale.sourceUrl || source.officialCatalogUrl,
+            fetchedAt: sale.fetchedAt || fetchedAt,
+          }
+        : sale)
+      : built.identity === "exact" && source.officialCatalogUrl
+        ? [{ sale: source.sale, hip: source.hip, date: source.sourceDate, price: "", buyer: "", consignor: "", inFoalTo: "", sourceUrl: source.officialCatalogUrl, fetchedAt }]
+        : built.sales;
+    const header = {
+      ...built.header,
+      source: {
+        ...built.header.source,
+        sourceUrl: built.header.source.sourceUrl || source.officialCatalogUrl,
+        fetchedAt: built.header.source.fetchedAt || fetchedAt,
+        citation: built.header.source.citation || [source.company, source.sale, source.hip ? `Hip ${source.hip}` : ""].filter(Boolean).join(" · "),
+      },
+    };
+    res.json({ built: { ...built, header, sales, source, provenance: source, saleCompany: source.company, sourceDate: source.sourceDate } });
   } catch (error) {
     if (!(error instanceof CatalogBusyError)) throw error;
     res.status(503).json({ error: "The sale catalogs are busy. Try again in a moment.", code: "catalog_busy" });

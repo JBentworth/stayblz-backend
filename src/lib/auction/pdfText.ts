@@ -7,24 +7,24 @@ import pdfParse from "pdf-parse";
  * pdf-parse 1.1 reads the underlying ArrayBuffer and ignores a Node Buffer's place in the pool,
  * so a small catalog file is parsed from the wrong bytes. Hand it a copy that starts at byte 0.
  */
-export async function extractPdfText(body: Buffer): Promise<string> {
+export async function extractPdfText(body: Buffer, maxChars = 200_000): Promise<string> {
   if (body.length < 5 || body.subarray(0, 4).toString("latin1") !== "%PDF") return "";
-  // A whole sale book is parsed off the request thread so a long read cannot stall the other API calls.
-  if (body.length > 400_000 && process.env.NODE_ENV !== "test") {
+  // The worker only returns the short slice. A sale book needs the later hips, so it stays on this thread.
+  if (maxChars <= 200_000 && body.length > 400_000 && process.env.NODE_ENV !== "test") {
     const text = await extractPdfOffThread(body);
-    if (text != null) return text;
+    if (text != null) return text.slice(0, maxChars);
   }
-  return extractPdfInline(body);
+  return extractPdfInline(body, maxChars);
 }
 
 /** Used by the worker. A live request should call extractPdfText so a large file leaves the event loop. */
-export async function extractPdfInline(body: Buffer): Promise<string> {
+export async function extractPdfInline(body: Buffer, maxChars = 200_000): Promise<string> {
   if (body.length < 5 || body.subarray(0, 4).toString("latin1") !== "%PDF") return "";
   try {
     const bytes = new Uint8Array(body.byteLength);
     bytes.set(body);
     const parsed = await pdfParse(bytes);
-    return (parsed.text ?? "").replace(/\u0000/g, "").slice(0, 200_000);
+    return (parsed.text ?? "").replace(/\u0000/g, "").slice(0, maxChars);
   } catch {
     return "";
   }

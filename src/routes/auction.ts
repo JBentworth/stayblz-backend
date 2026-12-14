@@ -247,6 +247,7 @@ export const horseCatalogPages = [
         const sheet = catalogSheet(document.paragraphs as CatalogParagraph[] | undefined);
         const dams = Array.isArray(document.dams) ? document.dams : [];
         const saleView = sale ? saleJson(sale, houses.get(sale.house_id)) : null;
+        const provenance = pageSource(saleView, houses.get(sale?.house_id ?? ""), document, hip);
         return {
           ...document,
           ...(sheet
@@ -271,7 +272,9 @@ export const horseCatalogPages = [
           result: result
             ? { status: result.status, price: money(result.price), currency: result.currency || "USD", buyer: result.buyer ?? "", consignor: result.consignor ?? "" }
             : null,
-          source: pageSource(saleView, houses.get(sale?.house_id ?? ""), document, hip),
+          saleCompany: provenance.company,
+          sourceDate: provenance.sourceDate,
+          source: provenance,
         };
       })
       .sort((a, b) => ((b.sale?.year ?? 0) - (a.sale?.year ?? 0)) || String(a.hipId).localeCompare(String(b.hipId)));

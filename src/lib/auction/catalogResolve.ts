@@ -5,7 +5,7 @@
  */
 import { supabase } from "../supabase";
 import { auctionNameKey } from "./facts";
-import { catalogFetch } from "./http";
+import { catalogGet } from "./http";
 import { crawlBlocked } from "./robots";
 import { extractPdfText } from "./pdfText";
 import { chooseCatalog, type CatalogFact } from "./catalogFallback";
@@ -57,7 +57,7 @@ export async function resolveOnline(ask: ResolveAsk): Promise<ResolveHit[]> {
     if (cached) return cached;
   }
   const fetched = await fetchCatalogs(ask);
-  if (keyOk(key) && fetched.sawCatalog) {
+  if (keyOk(key) && fetched.hits.length) {
     await writeCache(key, fetched.hits).catch(() => undefined);
     await rememberExact(fetched.hits).catch(() => undefined);
   }
@@ -73,7 +73,7 @@ async function fetchCatalogs(ask: ResolveAsk): Promise<{ hits: ResolveHit[]; saw
   for (const eventYear of [year, year - 1]) {
     let events: { id: string; title: string }[] = [];
     try {
-      const page = await catalogFetch(`${DIGITAL}/results/${eventYear}`);
+      const page = await catalogGet(`${DIGITAL}/results/${eventYear}`);
       const text = page.body.toString("utf8");
       if (page.status === 200 && !crawlBlocked(page.status, text)) {
         sawCatalog = true;
@@ -85,7 +85,7 @@ async function fetchCatalogs(ask: ResolveAsk): Promise<{ hits: ResolveHit[]; saw
     for (const event of events.filter((row) => /digital/i.test(row.title)).slice(0, 3)) {
       let listings: DigitalListing[] = [];
       try {
-        const catalog = await catalogFetch(`${DIGITAL}/events/catalog/${event.id}`);
+        const catalog = await catalogGet(`${DIGITAL}/events/catalog/${event.id}`, 20_000);
         const body = catalog.body.toString("utf8");
         if (catalog.status === 200 && !crawlBlocked(catalog.status, body)) {
           sawCatalog = true;
@@ -120,7 +120,9 @@ async function fetchCatalogs(ask: ResolveAsk): Promise<{ hits: ResolveHit[]; saw
           seller: row.seller,
         });
       }
+      if (facts.some((fact) => chooseCatalog(ask, [fact])?.kind === "exact")) break;
     }
+    if (facts.some((fact) => chooseCatalog(ask, [fact])?.kind === "exact")) break;
   }
   if (!facts.some((fact) => chooseCatalog(ask, [fact])?.kind === "exact") && ask.sire && ask.dam && ask.year) {
     const printed = await octoberYearlings(ask.year + 1);
@@ -152,7 +154,7 @@ async function octoberYearlings(saleYear: number): Promise<{ sale: string; url: 
   let code = "";
   let sale = "Kentucky October Yearlings";
   try {
-    const page = await catalogFetch(`https://www.fasigtipton.com/${saleYear}/Kentucky-October-Yearlings`);
+    const page = await catalogGet(`https://www.fasigtipton.com/${saleYear}/Kentucky-October-Yearlings`);
     if (page.status !== 200 || crawlBlocked(page.status, page.body.toString("utf8"))) return empty;
     const html = page.body.toString("utf8");
     code = saleCodeFromOctoberPage(html);
@@ -164,9 +166,10 @@ async function octoberYearlings(saleYear: number): Promise<{ sale: string; url: 
   if (!code) return empty;
   const url = `https://www.fasigtipton.com/catalogs/${saleYear}/${code}/web.pdf`;
   try {
-    const book = await catalogFetch(url);
+    const book = await catalogGet(url, 20_000);
     if (book.status !== 200 || book.body.subarray(0, 4).toString("latin1") !== "%PDF") return empty;
-    const text = await extractPdfText(book.body);
+    // Hip 98 sits past the first 200,000 characters of this book. Keep the later pages.
+    const text = await extractPdfText(book.body, 6_000_000);
     return { sale, url, pages: printedPagesFrom(text), saw: true };
   } catch {
     return empty;
@@ -241,7 +244,10 @@ export function resolveOnRequest(): boolean {
 export async function peekResolve(ask: ResolveAsk): Promise<ResolveHit[] | null> {
   const key = queryKey(ask);
   if (!keyOk(key)) return null;
-  return readCache(key).catch(() => null);
+  const cached = await readCache(key).catch(() => null);
+  // An empty cache used to stick for a day after a book was cut short. Try again.
+  if (!cached?.length) return null;
+  return cached;
 }
 
 const resolving = new Map<string, Promise<void>>();
