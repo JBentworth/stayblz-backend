@@ -10,8 +10,10 @@ import { prepareCatalogPdf, previewOf } from "./catalogOpen";
 import { BLACK_TYPE_NOTE, type IndexFacts } from "./catalogAccuracy";
 import { catalogChargeCents, catalogPriceCents, catalogStripe, takeCatalogSlot } from "./catalogPay";
 import { CATALOG_PARSER_VERSION } from "./catalogAccuracy";
-import { catalogPaywallOn } from "../features";
+import { catalogPaywallOn, qhCatalogsOn } from "../features";
 import type { CatalogSource } from "./catalogPage";
+import { breedForHouse, isQhHouse, qhHouseName, qhSlug, qhWebsite } from "./qhHouses";
+import { builtQhForRow } from "./qhIndex";
 
 export type IndexRow = {
   id: string;
@@ -307,6 +309,12 @@ export async function openIndexedHip(input: { hipIndexId: string; buyerId: strin
   const row = index.data as IndexRow | null;
   if (!row) return { error: "That catalog hip is not on file.", status: 404 };
   const preview = previewOf({ saleName: row.sale_name, hip: row.hip, sire: row.sire, dam: row.dam, foalingYear: row.foaling_year, catalogUrl: row.catalog_url });
+  if (isQhHouse(row.house)) {
+    if (!qhCatalogsOn()) return { state: "unavailable", charged: false, ...stripPreview(preview), warnings: ["Quarter Horse catalogs are turned off."] };
+    const built = await builtQhForRow(row).catch(() => null);
+    if (!built) return { state: "unavailable", charged: false, ...stripPreview(preview), warnings: ["That Quarter Horse catalog page is not on file."] };
+    return { state: "page", page: built as unknown as Record<string, unknown>, charged: false };
+  }
   const paywall = catalogPaywallOn();
   const owned = input.buyerId ? await capturedPurchase(input.buyerId, row.id) : null;
   if (paywall && input.unlock && !input.buyerId) return { error: "Sign in to continue.", status: 401 };
@@ -431,7 +439,7 @@ async function ensureSale(row: IndexRow): Promise<string | null> {
     const inserted = await supabase.from("auction_houses").insert({
       name: houseName(row.house),
       slug: slugFor(row.house),
-      breed: "TB",
+      breed: breedForHouse(row.house),
       website: websiteFor(row.house),
     }).select("id").single();
     if (inserted.error || !inserted.data) return null;
@@ -443,7 +451,7 @@ async function ensureSale(row: IndexRow): Promise<string | null> {
   if (existing.data) return existing.data.id as string;
   const inserted = await supabase.from("auction_sales").insert({
     house_id: houseId,
-    breed: "TB",
+    breed: breedForHouse(row.house),
     sale_code: code,
     name: row.sale_name,
     year,
@@ -459,7 +467,7 @@ async function ensureHip(row: IndexRow, saleId: string): Promise<string | null> 
   if (existing.data) return existing.data.id as string;
   const inserted = await supabase.from("auction_hips").insert({
     sale_id: saleId,
-    breed: "TB",
+    breed: breedForHouse(row.house),
     hip: row.hip,
     hip_num: Number(row.hip.replace(/\D/g, "")) || null,
     sex: row.sex,
@@ -476,21 +484,15 @@ async function ensureHip(row: IndexRow, saleId: string): Promise<string | null> 
 }
 
 function slugFor(house: string): string {
-  if (house === "fasig") return "fasig-tipton";
-  if (house === "keeneland") return "keeneland";
-  return "obs";
+  return qhSlug(house) ?? (house === "fasig" ? "fasig-tipton" : house === "keeneland" ? "keeneland" : "obs");
 }
 
 function houseName(house: string): string {
-  if (house === "fasig") return "Fasig-Tipton";
-  if (house === "keeneland") return "Keeneland";
-  return "Ocala Breeders' Sales";
+  return qhHouseName(house) ?? (house === "fasig" ? "Fasig-Tipton" : house === "keeneland" ? "Keeneland" : "Ocala Breeders' Sales");
 }
 
 function websiteFor(house: string): string {
-  if (house === "fasig") return "https://www.fasigtipton.com";
-  if (house === "keeneland") return "https://www.keeneland.com";
-  return "https://obssales.com";
+  return qhWebsite(house) ?? (house === "fasig" ? "https://www.fasigtipton.com" : house === "keeneland" ? "https://www.keeneland.com" : "https://obssales.com");
 }
 
 function stripPreview(preview: ReturnType<typeof previewOf>) {

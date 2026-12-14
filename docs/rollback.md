@@ -140,3 +140,17 @@ Undo, with Jason's approval, after the flag is off:
 `migrations/202612150002_catalog_any_horse.down.sql`
 
 The down file drops `catalog_built_pages` and `catalog_sale_history` only. It does not delete user accounts, horse records, or auction catalog pages.
+
+## Quarter Horse catalogs
+
+`FEATURE_QH_CATALOGS` is off unless it is exactly `on`, and `CATALOG_RESOLVE_ONLINE` must also be exactly `on`. Off means catalog search does not read Quarter Horse hips and does not fetch those books. Thoroughbred search is unchanged. Set either flag to anything other than `on` and restart.
+
+Apply, after the Stayblz catalog page migration:
+
+`migrations/202612160001_qh_catalogs.sql`
+
+Undo, with Jason's approval, after the flag is off:
+
+`migrations/202612160001_qh_catalogs.down.sql`
+
+The down file drops `catalog_qh_pages`, deletes Quarter Horse rows from the hip index, and drops the breed, sale year, and page columns. It does not delete user accounts, horse records, or thoroughbred catalog pages. Heritage and Ruidoso stay in the house list.

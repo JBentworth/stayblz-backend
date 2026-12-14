@@ -16,6 +16,13 @@ function text(value: unknown): string {
   return typeof value === "string" ? value : "";
 }
 
+function breedOf(value: unknown): "" | "TB" | "QH" {
+  const raw = typeof value === "string" ? value.trim().toUpperCase().replace(/[^A-Z]/g, "") : "";
+  if (raw === "QH" || raw === "QUARTERHORSE") return "QH";
+  if (raw === "TB" || raw === "THOROUGHBRED") return "TB";
+  return "";
+}
+
 function yearOf(value: unknown): number | null {
   if (typeof value !== "string" || !value.trim()) return null;
   const year = Number(value);
@@ -35,6 +42,7 @@ router.get(
       sire: text(req.query.sire),
       dam: text(req.query.dam),
       year: yearOf(req.query.year),
+      breed: breedOf(req.query.breed),
     }));
   }),
 );
