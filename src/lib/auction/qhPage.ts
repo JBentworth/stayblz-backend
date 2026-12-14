@@ -59,18 +59,18 @@ export function buildQhOwn(entry: QhEntry, sale?: CatalogSale | null): BuiltCata
   return page;
 }
 
-export function qhBracket(text: string): { role: string; name: string }[] {
+export function qhBracket(text: string): { role: string; name: string; year: string }[] {
   const flat = normalizeCatalogText(text);
   const sire = flat.match(/\bBy\s+(.+?)\s+\(\d{4}\)/)?.[1]?.replace(/\s+/g, " ").trim() ?? "";
   const dam = flat.match(/\b1st dam\s+([^,]+),\s+by\s+([^.]{2,80})/i);
   const second = flat.match(/\b2nd dam\s+([^,]+),\s+by\s+/i);
   const third = flat.match(/\b3rd dam\s+([^,]+),\s+by\s+/i);
-  const rows: { role: string; name: string }[] = [];
-  if (sire) rows.push({ role: "sire", name: sire });
-  if (dam?.[1]) rows.push({ role: "dam", name: dam[1].replace(/\s+/g, " ").trim() });
-  if (dam?.[2]) rows.push({ role: "ds", name: dam[2].replace(/\s+/g, " ").trim() });
-  if (second?.[1]) rows.push({ role: "dd", name: second[1].replace(/\s+/g, " ").trim() });
-  if (third?.[1]) rows.push({ role: "ddd", name: third[1].replace(/\s+/g, " ").trim() });
+  const rows: { role: string; name: string; year: string }[] = [];
+  if (sire) rows.push({ role: "sire", name: sire, year: "" });
+  if (dam?.[1]) rows.push({ role: "dam", name: dam[1].replace(/\s+/g, " ").trim(), year: "" });
+  if (dam?.[2]) rows.push({ role: "ds", name: dam[2].replace(/\s+/g, " ").trim(), year: "" });
+  if (second?.[1]) rows.push({ role: "dd", name: second[1].replace(/\s+/g, " ").trim(), year: "" });
+  if (third?.[1]) rows.push({ role: "ddd", name: third[1].replace(/\s+/g, " ").trim(), year: "" });
   return rows;
 }
 
@@ -86,7 +86,12 @@ export function qhDamLines(text: string): BuiltLine[] {
     cursor = at;
   }
   parts.push(body.slice(cursor).trim());
-  return parts.filter(Boolean).map((line) => ({ text: line, caps: lineIsBlackType(line) }));
+  return parts.filter(Boolean).map((line, index) => ({
+    text: line,
+    caps: lineIsBlackType(line),
+    kind: index === 0 ? "lead" as const : "entry" as const,
+    spans: [{ text: line, bold: false, italic: false }],
+  }));
 }
 
 function foalStarts(body: string): number[] {
@@ -135,6 +140,7 @@ function sectionFrom(id: string, label: string, text: string, entry: QhEntry) {
     text,
     lines: qhDamLines(text),
     missing: "",
+    asOf: "",
     source: {
       sourceUrl: entry.sourceUrl,
       fetchedAt: entry.fetchedAt,
@@ -249,6 +255,7 @@ function refreshFirstDam(page: BuiltCatalog, ask: CatalogAsk, entries: QhEntry[]
     text: fresh.text,
     lines: qhDamLines(fresh.text),
     missing: "",
+    asOf: "",
     source: {
       sourceUrl: newest.sourceUrl,
       fetchedAt: newest.fetchedAt,
