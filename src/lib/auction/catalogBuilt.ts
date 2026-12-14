@@ -11,7 +11,7 @@ import { supabase } from "../supabase";
 import { auctionNameKey } from "./facts";
 import { saleYearOf, sourceLine, type CatalogSourceLine } from "./catalogMatch";
 import { headerFromPdfText } from "./catalogAccuracy";
-import { buildOwnCatalog, fillCatalogGaps, rebuildCatalog, type BuiltCatalog, type CatalogSale, type CatalogTextPage } from "./catalogBuild";
+import { buildOwnCatalog, completeFromFamily, fillCatalogGaps, rebuildCatalog, type BuiltCatalog, type CatalogSale, type CatalogTextPage, type FamilySource } from "./catalogBuild";
 import { CatalogFetchError, catalogGet } from "./http";
 import { digitalEntryFrom, printedPagesFrom, type DigitalListing } from "./fasigDigital";
 import { extractPdfText } from "./pdfText";
@@ -395,7 +395,7 @@ async function readHip(row: HipRow, reads: { left: number }): Promise<HipPage | 
  * The sale company's file is read only while the page is being generated, then the official URL stays a source link.
  */
 function storedKey(row: Pick<HipRow, "house" | "sale_code" | "hip">): string {
-  return `stayblz:v2:${row.house}:${row.sale_code}:${row.hip}`.slice(0, 200);
+  return `stayblz:v3:${row.house}:${row.sale_code}:${row.hip}`.slice(0, 200);
 }
 
 /** A named horse keeps that name. An unnamed yearling page says so, instead of titling itself by the parents. */
@@ -427,10 +427,9 @@ export async function serveStoredCatalog(row: HipRow & { id?: string; sire_key?:
     return null;
   });
   let built = own?.built ?? skeleton(row);
-  const needs = ["sire", "dam-2", "dam-3", "produce"].some((id) => !built.sections.some((section) => section.id === id && section.text && !section.missing));
-  if (needs && row.sire && row.dam) {
-    const relatives = await gapRelatives(row);
-    built = fillCatalogGaps(built, relatives);
+  if (row.sire && row.dam) {
+    const family = await familySources(row);
+    if (family.length) built = completeFromFamily(built, family);
   }
   built = applyHorseName(await withSales(built, row), row);
   const stored: HipPage = own
@@ -462,15 +461,53 @@ export function ensureStoredCatalogById(id: string): void {
     );
 }
 
-async function gapRelatives(row: HipRow & { registered_name?: string }): Promise<CatalogTextPage[]> {
-  const ask = { name: row.registered_name || "", sire: row.sire, dam: row.dam, year: row.foaling_year };
-  const reads = { left: 2 };
-  const pages: CatalogTextPage[] = [];
-  const maternal = await firstReadable(await rowsByDam(ask), reads, (subject) => same(subject.dam, row.dam) && !same(subject.sire, row.sire));
-  if (maternal) pages.push(relative(maternal.page, maternal.row, "maternal_half"));
-  const paternal = await firstReadable(await rowsBySire(ask), reads, (subject) => same(subject.sire, row.sire) && !same(subject.dam, row.dam));
-  if (paternal) pages.push(relative(paternal.page, paternal.row, "paternal_half"));
-  return pages;
+async function familySources(row: HipRow & { sire_key?: string; dam_key?: string; registered_name?: string }): Promise<FamilySource[]> {
+  const sireKey = row.sire_key || auctionNameKey(row.sire);
+  const damKey = row.dam_key || auctionNameKey(row.dam);
+  const cols = "house,sale_code,sale_name,sale_date,hip,sire,dam,foaling_year,consignor,catalog_url,registered_name,sire_key,dam_key,name_key";
+  const [byDam, bySire, byName] = await Promise.all([
+    supabase.from("auction_hip_index").select(cols).eq("dam_key", damKey).limit(12),
+    supabase.from("auction_hip_index").select(cols).eq("sire_key", sireKey).ilike("sale_name", "%earling%").limit(8),
+    supabase.from("auction_hip_index").select(cols).eq("name_key", damKey).limit(4),
+  ]);
+  const candidates = [...(byDam.data ?? []), ...(bySire.data ?? []), ...(byName.data ?? [])] as (HipRow & { sire_key?: string; dam_key?: string; name_key?: string; registered_name?: string })[];
+  const seen = new Set<string>();
+  const picked: { row: HipRow & { registered_name?: string }; relation: FamilySource["relation"] }[] = [];
+  const dated = (candidate: { catalog_url: string; sale_date: string | null }) =>
+    candidate.sale_date ? String(candidate.sale_date).slice(0, 10) : (candidate.catalog_url.match(/\/(?:catalogs\/)?(20\d{2})\//)?.[1] ?? "");
+  const ranked = [...candidates].sort((a, b) => dated(b).localeCompare(dated(a)));
+  const take = (relation: FamilySource["relation"], match: (candidate: (typeof ranked)[number]) => boolean, limit: number) => {
+    let left = limit;
+    for (const candidate of ranked) {
+      if (left <= 0) break;
+      if (!candidate.catalog_url?.startsWith("https://") || candidate.catalog_url === row.catalog_url) continue;
+      if (seen.has(candidate.catalog_url) || !match(candidate)) continue;
+      seen.add(candidate.catalog_url);
+      picked.push({ row: candidate, relation });
+      left -= 1;
+    }
+  };
+  take("full_sibling", (candidate) => auctionNameKey(candidate.sire) === sireKey && auctionNameKey(candidate.dam) === damKey, 1);
+  take("maternal_half", (candidate) => auctionNameKey(candidate.dam) === damKey && auctionNameKey(candidate.sire) !== sireKey, 2);
+  take("dam", (candidate) => auctionNameKey(candidate.registered_name || candidate.name_key || "") === damKey, 1);
+  take("sire_book", (candidate) => auctionNameKey(candidate.sire) === sireKey && /yearling/i.test(candidate.sale_name) && !/obscatalog\.com/i.test(candidate.catalog_url), 1);
+  const sources: FamilySource[] = [];
+  for (const item of picked) {
+    const page = await fetchHip(item.row, pageKey(item.row)).catch(() => null);
+    if (!page) continue;
+    const when = item.row.sale_date ? String(item.row.sale_date).slice(0, 10) : (item.row.catalog_url.match(/\/(?:catalogs\/)?(20\d{2})\//)?.[1] ?? "");
+    sources.push({
+      relation: item.relation,
+      name: page.subject.name || `${item.row.sire} – ${item.row.dam}`,
+      sire: page.subject.sire,
+      dam: page.subject.dam,
+      sourceUrl: item.row.catalog_url,
+      sourceDate: when,
+      sections: page.built.sections,
+      bracket: page.built.bracket,
+    });
+  }
+  return sources;
 }
 
 async function withSales(built: BuiltCatalog, row: HipRow & { sire_key?: string; dam_key?: string }): Promise<BuiltCatalog> {
@@ -528,10 +565,21 @@ export async function loadOwnCatalogPage(row: HipRow & { id?: string }): Promise
   };
 }
 
+/** The indexed OBS link is `2023/maroverl/85.pdf`. The file that exists is `mar/2023/85.PDF`. */
+function obsCatalogPdf(url: string): string | null {
+  const match = url.match(/obscatalog\.com\/(\d{4})\/([a-z]+)overl\/(\d+)\.pdf/i);
+  if (!match) return null;
+  return `https://obscatalog.com/${match[2]}/${match[1]}/${match[3]}.PDF`;
+}
+
 async function fetchHip(row: HipRow, key: string): Promise<HipPage | null> {
   let body: Buffer;
   try {
-    const file = await catalogGet(row.catalog_url, 15_000);
+    let file = await catalogGet(row.catalog_url, 15_000);
+    if (file.status !== 200) {
+      const alt = obsCatalogPdf(row.catalog_url);
+      file = alt ? await catalogGet(alt, 15_000) : file;
+    }
     if (file.status !== 200) return miss(key);
     body = file.body;
   } catch (error) {

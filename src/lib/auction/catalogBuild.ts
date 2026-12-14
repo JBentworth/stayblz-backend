@@ -297,6 +297,122 @@ export function rebuildCatalog(ask: CatalogAsk, pages: CatalogTextPage[], sale?:
   };
 }
 
+export type FamilySource = {
+  relation: "full_sibling" | "maternal_half" | "paternal_half" | "dam" | "sire_book";
+  name: string;
+  sire: string;
+  dam: string;
+  sourceUrl: string;
+  /** Sale date `YYYY-MM-DD`, or a sale year `YYYY` when the book has no day. */
+  sourceDate: string;
+  sections: BuiltSection[];
+  bracket: BuiltCatalog["bracket"];
+};
+
+const BRACKET_ROLES = ["sire", "ss", "sss", "ssd", "sd", "sds", "sdd", "dam", "ds", "dss", "dsd", "dd", "dds", "ddd"];
+const SIRE_ROLES = new Set(["sire", "ss", "sss", "ssd", "sd", "sds", "sdd"]);
+
+/**
+ * A full printed page. The horse's own words stay. A thin sire line is replaced by the newest
+ * yearling book of that sire. A maternal half or full sibling supplies the dam sections, and the
+ * newest of those refreshes the 1st dam's produce record. The dam's own page moves each dam
+ * section up one generation. A paternal half never supplies a dam section.
+ */
+export function completeFromFamily(page: BuiltCatalog, family: FamilySource[]): BuiltCatalog {
+  const sections = page.sections.map((section) => ({ ...section }));
+  const put = (section: BuiltSection) => {
+    const index = sections.findIndex((row) => row.id === section.id);
+    if (index >= 0) sections[index] = section;
+    else sections.push(section);
+  };
+  const have = (id: string) => sections.some((row) => row.id === id && row.text.trim().length > 40);
+  const newest = (relations: FamilySource["relation"][]) =>
+    family.filter((row) => relations.includes(row.relation)).sort((a, b) => b.sourceDate.localeCompare(a.sourceDate));
+  const copy = (source: FamilySource, section: BuiltSection, id: string, label: string, from: string): BuiltSection => {
+    const text = id === section.id ? section.text : section.text.replace(/^(?:1st|2nd|3rd|4th) dam/i, label);
+    const mark = familyMark(source, from);
+    return {
+      ...section,
+      id,
+      label,
+      text,
+      lines: section.lines.length && id === section.id ? section.lines : [{ text, caps: false, kind: "lead", spans: [{ text, bold: false, italic: false }] }],
+      source: mark,
+      missing: "",
+      asOf: "",
+    };
+  };
+  if (!have("sire")) {
+    for (const source of newest(["sire_book", "paternal_half", "full_sibling"])) {
+      const section = source.sections.find((row) => row.id === "sire" && row.text.trim().length > 40);
+      if (!section) continue;
+      put(copy(source, section, "sire", "Sire", `${source.name} · sire · ${source.sourceDate}`));
+      break;
+    }
+  }
+  const produce = (section: BuiltSection | undefined) => !!section && /dam of|foals|winner|produce/i.test(section.text);
+  const ownDam = sections.find((row) => row.id === "dam-1");
+  for (const source of newest(["full_sibling", "maternal_half"])) {
+    const section = source.sections.find((row) => row.id === "dam-1" && produce(row));
+    if (!section) continue;
+    if (produce(ownDam) && source.sourceDate < (ownDam?.source.fetchedAt ?? "")) continue;
+    put(copy(source, section, "dam-1", "1st dam", `${source.name} · produce · ${source.sourceDate}`));
+    break;
+  }
+  for (const id of ["dam-2", "dam-3"] as const) {
+    if (have(id)) continue;
+    const label = id === "dam-2" ? "2nd dam" : "3rd dam";
+    let placed = false;
+    for (const source of newest(["full_sibling", "maternal_half"])) {
+      const section = source.sections.find((row) => row.id === id && row.text.trim().length > 40);
+      if (!section) continue;
+      put(copy(source, section, id, label, `${source.name} · dam line · ${source.sourceDate}`));
+      placed = true;
+      break;
+    }
+    if (placed) continue;
+    const damPage = newest(["dam"])[0];
+    const shifted = id === "dam-2" ? "dam-1" : "dam-2";
+    const section = damPage?.sections.find((row) => row.id === shifted && row.text.trim().length > 20);
+    if (damPage && section) put(copy(damPage, section, id, label, `${damPage.name} · moved up · ${damPage.sourceDate}`));
+  }
+  const bracket = mergeBracket(page.bracket, page, family);
+  return {
+    ...page,
+    sections,
+    bracket,
+    sectionSources: sections.map((section) => ({
+      section: section.label,
+      relative: section.source.from,
+      sourceUrl: section.source.sourceUrl,
+    })),
+  };
+}
+
+function familyMark(source: FamilySource, from: string): SourceMark {
+  const day = /^\d{4}-\d{2}-\d{2}/.test(source.sourceDate) ? source.sourceDate.slice(0, 10) : /^\d{4}$/.test(source.sourceDate) ? `${source.sourceDate}-01-01` : "";
+  return { sourceUrl: source.sourceUrl, fetchedAt: day ? `${day}T00:00:00.000Z` : source.sourceDate, from, citation: `${from}` };
+}
+
+function mergeBracket(own: BuiltCatalog["bracket"], page: BuiltCatalog, family: FamilySource[]): BuiltCatalog["bracket"] {
+  const byRole = new Map(own.map((row) => [row.role, row]));
+  const sireName = page.sections.find((row) => row.id === "sire")?.text.match(/\bBy\s+([A-Za-z'’ .-]+?)(?:\s+\(|,|\.)/)?.[1] ?? "";
+  const damName = page.sections.find((row) => row.id === "dam-1")?.text.match(/\b(?:1st dam\s+)?([A-Z][A-Za-z'’ .-]+?)\s*,\s*by\b/)?.[1] ?? "";
+  const fits = (source: FamilySource, role: "sire" | "dam", name: string) => {
+    const row = source.bracket.find((item) => item.role === role);
+    if (!row || !name) return source.bracket.some((item) => item.role === role);
+    return row.name.toLowerCase().includes(name.toLowerCase().slice(0, 6));
+  };
+  const sireBook = family.filter((row) => row.relation === "sire_book" || row.relation === "paternal_half" || row.relation === "full_sibling").sort((a, b) => b.sourceDate.localeCompare(a.sourceDate)).find((row) => fits(row, "sire", sireName));
+  const damBook = family.filter((row) => row.relation === "full_sibling" || row.relation === "maternal_half" || row.relation === "dam").sort((a, b) => b.sourceDate.localeCompare(a.sourceDate)).find((row) => fits(row, "dam", damName));
+  for (const role of BRACKET_ROLES) {
+    const book = SIRE_ROLES.has(role) ? sireBook : damBook;
+    const row = book?.bracket.find((item) => item.role === role && item.name);
+    if (row) byRole.set(role, row);
+  }
+  return BRACKET_ROLES.map((role) => byRole.get(role)).filter((row): row is BuiltCatalog["bracket"][number] => !!row?.name);
+}
+
 /**
  * Sections the horse's own page does not have. A paternal half sibling can add only the sire.
  * A maternal half sibling can add only dam sections. Each added section keeps that relative's source.
