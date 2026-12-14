@@ -2,6 +2,7 @@ const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const { normalizeCatalogText, buildOwnCatalog, rebuildCatalog } = require("../dist/lib/auction/catalogBuild");
+const { extractPdfText } = require("../dist/lib/auction/pdfText");
 const { catalogAnyHorseOn: flagOn } = require("../dist/lib/features");
 
 const anonymityText = fs.readFileSync("tests/fixtures/catalog/fasig-digital-659.txt", "utf8");
@@ -22,7 +23,7 @@ const sale = {
 };
 
 test("Anonymity's Stayblz page uses her own catalog words, and the sale stays off the pedigree", () => {
-  const page = buildOwnCatalog(anonymityText, { name: "Anonymity", sourceUrl: entry, fetchedAt, sale });
+  const page = buildOwnCatalog(anonymityText, { name: "Anonymity", sourceUrl: entry, fetchedAt, sale, citation: "Fasig-Tipton December Digital 2026 · Hip 659" });
   const source = normalizeCatalogText(anonymityText);
   assert.equal(page.identity, "exact");
   assert.equal(page.note, "");
@@ -49,32 +50,46 @@ test("Anonymity's Stayblz page uses her own catalog words, and the sale stays of
   assert.equal(page.sections.some((section) => section.id === "dam-3"), false);
   assert.equal(page.bracket.some((row) => row.role === "sire" && row.name === "Tapit"), true);
   assert.equal(page.bracket.some((row) => row.role === "dam" && row.name === "Stormy Sunday"), true);
+  assert.equal(page.bracket.find((row) => row.role === "sss").name, "A.P. Indy");
+  assert.equal(page.bracket.find((row) => row.role === "ssd").name, "Preach");
+  assert.equal(page.bracket.find((row) => row.role === "sds").name, "Unbridled");
+  assert.equal(page.bracket.find((row) => row.role === "sdd").name, "Ruby Slippers");
+  assert.equal(page.bracket.find((row) => row.role === "dss").name, "Storm Cat");
+  assert.equal(page.bracket.find((row) => row.role === "dsd").name, "Desert Run");
+  assert.equal(page.bracket.find((row) => row.role === "dds").name, "Highland Park");
+  assert.equal(page.bracket.find((row) => row.role === "ddd").name, "Tescudera");
+  assert.equal(page.sections[0].source.citation, "Fasig-Tipton December Digital 2026 · Hip 659");
+  for (const section of page.sections) {
+    const body = section.text.replace(/^(?:1st dam|2nd dam|3rd dam|Race Record:|Produce Record:)\s+/i, "");
+    const joined = section.lines.map((line) => line.text).join(" ").replace(/\s+/g, " ").trim();
+    assert.equal(joined, body.replace(/\s+/g, " ").trim(), section.id);
+    assert.equal(section.lines.some((line) => line.text.startsWith(section.label)), false);
+  }
+  assert.equal(first.lines.some((line) => line.caps && line.text.startsWith("HANSEN")), true);
 });
 
-test("hiding Anonymity's page rebuilds her from Hansen, and a dam page shifts generations", () => {
-  const hansen = `
-Hip No.
-1
-Consigned by Test
-Hansen
-Chestnut horse; foaled 2012
-By TAPIT (2001), [G1], $557,300, leading sire.
-1st dam
-STORMY SUNDAY, by Sir Cat. 3 wins in 4 starts at 3, $33,046.
-Hansen (c. by Tapit). Champion.
-2nd dam
-THINKIN'STRAIT, by Highland Park. Winner at 3 and 4, $14,042.
-`;
+test("hiding Anonymity's page rebuilds her from Hansen's public pedigree, and a dam page shifts generations", async () => {
+  const hansen = await extractPdfText(fs.readFileSync("tests/fixtures/catalog/hansen-2011-tdn.pdf"));
+  const hansenUrl = "https://www.thoroughbreddailynews.com/pdf/pedigrees/Hansen.pdf";
   const rebuilt = rebuildCatalog(
-    { name: "Anonymity", sire: "Tapit", dam: "Stormy Sunday", year: 2014, sex: "mare" },
-    [{ name: "Hansen", sire: "Tapit", dam: "Stormy Sunday", year: 2012, namedOnPage: true, relation: "full_sibling", text: hansen, sourceUrl: "https://example.com/hansen", fetchedAt }],
+    { name: "Anonymity", sire: "Tapit", dam: "Stormy Sunday", year: 2014, sex: "mare", color: "Chestnut" },
+    [{ name: "Hansen", sire: "Tapit", dam: "Stormy Sunday", year: 2009, namedOnPage: true, relation: "full_sibling", text: hansen, sourceUrl: hansenUrl, fetchedAt, citation: "Thoroughbred Daily News · Hansen pedigree" }],
   );
   assert.equal(rebuilt.identity, "suggested");
-  assert.match(rebuilt.sections.find((section) => section.id === "sire").text, /^By TAPIT \(2001\), \[G1\], \$557,300, leading sire\./);
+  assert.equal(rebuilt.header.color, "Chestnut");
+  assert.equal(rebuilt.header.sex, "mare");
+  assert.match(rebuilt.sections.find((section) => section.id === "sire").text, /By TAPIT \(2001\), Black type winner, \$557,300/);
   assert.match(rebuilt.sections.find((section) => section.id === "dam-1").text, /STORMY SUNDAY, by Sir Cat/);
+  assert.match(rebuilt.sections.find((section) => section.id === "dam-1").text, /HANSEN/);
   assert.match(rebuilt.sections.find((section) => section.id === "dam-1").text, /Anonymity \(by Tapit\)/);
-  assert.match(rebuilt.sections.find((section) => section.id === "dam-2").text, /THINKIN'STRAIT, by Highland Park/);
-  assert.ok(rebuilt.sectionSources.some((row) => /Hansen · full sibling/.test(row.relative)));
+  assert.match(rebuilt.sections.find((section) => section.id === "dam-3").text, /TESCUDERA/);
+  assert.match(rebuilt.sections.find((section) => section.id === "race").missing, /Not available from relatives/);
+  assert.equal(rebuilt.bracket.find((row) => row.role === "sss").name, "A.P. Indy");
+  assert.equal(rebuilt.bracket.find((row) => row.role === "sire").name, "Tapit");
+  const labels = rebuilt.sectionSources.map((row) => row.section);
+  assert.equal(new Set(labels).size, labels.length);
+  assert.ok(rebuilt.sectionSources.some((row) => row.section === "Sire" && /Hansen/.test(row.relative)));
+  assert.equal(rebuilt.sections[0].source.sourceUrl, hansenUrl);
 
   const stormy = `
 Stormy Sunday

@@ -3,12 +3,19 @@
  * A section's text is a slice of the source, with line breaks and hyphenation joined. Words are not rewritten.
  * Sales stay off the pedigree.
  */
-export type SourceMark = { sourceUrl: string; fetchedAt: string; from: string };
+export type SourceMark = { sourceUrl: string; fetchedAt: string; from: string; citation: string };
+
+export type BuiltLine = { text: string; caps: boolean };
 
 export type BuiltSection = {
   id: string;
   label: string;
+  /** Source slice, including its printed label. */
   text: string;
+  /** Display lines. Joined with a space, they equal `text` once the printed label is removed. */
+  lines: BuiltLine[];
+  /** Set when a relative's page cannot supply this section. */
+  missing: string;
   source: SourceMark;
 };
 
@@ -35,7 +42,7 @@ export type BuiltCatalog = {
   sales: CatalogSale[];
 };
 
-export type CatalogAsk = { name: string; sire: string; dam: string; year: number | null; sex?: string };
+export type CatalogAsk = { name: string; sire: string; dam: string; year: number | null; sex?: string; color?: string };
 
 export type CatalogTextPage = {
   name: string;
@@ -47,6 +54,7 @@ export type CatalogTextPage = {
   text: string;
   sourceUrl: string;
   fetchedAt: string;
+  citation?: string;
 };
 
 const MARKS = ["1st dam", "2nd dam", "3rd dam", "4th dam", "Race Record:", "Produce Record:"] as const;
@@ -57,7 +65,7 @@ export function normalizeCatalogText(text: string): string {
     .replace(/\u0000/g, "")
     .replace(/[’‘]/g, "'")
     .replace(/[“”]/g, '"')
-    .replace(/-\n\s*/g, "")
+    .replace(/-(?=\n\s*[a-z])/g, "")
     .replace(/[ \t]*\n[ \t]*/g, " ")
     .replace(/ {2,}/g, " ")
     .trim();
@@ -103,18 +111,18 @@ export function catalogParts(text: string): Parts {
 
 export function buildOwnCatalog(
   text: string,
-  meta: { name: string; sourceUrl: string; fetchedAt: string; unnamed?: boolean; sale?: CatalogSale | null },
+  meta: { name: string; sourceUrl: string; fetchedAt: string; unnamed?: boolean; sale?: CatalogSale | null; citation?: string; color?: string },
 ): BuiltCatalog {
   const parts = catalogParts(text);
   const from = meta.unnamed ? "This yearling page" : meta.name || "This catalog page";
-  const source = { sourceUrl: meta.sourceUrl, fetchedAt: meta.fetchedAt, from };
+  const source = mark(meta.sourceUrl, meta.fetchedAt, from, meta.citation || "");
   const headerBits = headerFacts(parts.header, meta.name);
   const sections = sectionsFromParts(parts, source);
   return {
     identity: "exact",
     note: meta.unnamed ? "Sold as an unnamed yearling" : "",
     title: meta.name || headerBits.name,
-    header: { ...headerBits, name: meta.name || headerBits.name, source },
+    header: { ...headerBits, name: meta.name || headerBits.name, color: meta.color || headerBits.color, source },
     bracket: bracketNames(text),
     sections,
     sectionSources: sections.map((section) => ({ section: section.label, relative: from, sourceUrl: meta.sourceUrl })),
@@ -138,7 +146,7 @@ export function rebuildCatalog(ask: CatalogAsk, pages: CatalogTextPage[], sale?:
   const sectionSources: BuiltCatalog["sectionSources"] = [];
   const take = (page: CatalogTextPage, ids: string[]) => {
     const parts = catalogParts(page.text);
-    const mark = { sourceUrl: page.sourceUrl, fetchedAt: page.fetchedAt, from: `${page.name} · ${relativeLabel(page.relation)}` };
+    const mark = sourceMark(page, `${page.name} · ${relativeLabel(page.relation)}`);
     for (const section of sectionsFromParts(parts, mark)) {
       if (!ids.includes(section.id)) continue;
       sections.push(section);
@@ -148,9 +156,8 @@ export function rebuildCatalog(ask: CatalogAsk, pages: CatalogTextPage[], sale?:
   };
   let bracket: BuiltCatalog["bracket"] = [];
   if (full) {
-    const parts = take(full, ["sire", "dam-1", "dam-2", "dam-3", "race", "produce"]);
+    take(full, ["sire", "dam-1", "dam-2", "dam-3"]);
     bracket = bracketNames(full.text);
-    void parts;
   } else {
     if (paternal) {
       take(paternal, ["sire"]);
@@ -159,26 +166,30 @@ export function rebuildCatalog(ask: CatalogAsk, pages: CatalogTextPage[], sale?:
     if (maternal) take(maternal, ["dam-1", "dam-2", "dam-3"]);
     if (dam) {
       const parts = catalogParts(dam.text);
-      const mark = { sourceUrl: dam.sourceUrl, fetchedAt: dam.fetchedAt, from: `${dam.name} · dam's page` };
+      const mark = sourceMark(dam, `${dam.name} · dam's page`);
       for (const row of parts.dams) {
         const generation = (row.generation + 1) as 2 | 3 | 4;
         if (generation > 3) continue;
         const label = `${generation === 2 ? "2nd" : "3rd"} dam`;
-        sections.push({ id: `dam-${generation}`, label, text: row.text.replace(/^(1st|2nd|3rd) dam/i, label), source: mark });
+        sections.push(section(`dam-${generation}`, label, row.text.replace(/^(1st|2nd|3rd) dam/i, label), mark));
         sectionSources.push({ section: label, relative: mark.from, sourceUrl: dam.sourceUrl });
       }
       const first = `1st dam ${dam.name}${dam.sire ? `, by ${dam.sire}` : ""}.`;
-      sections.unshift({ id: "dam-1", label: "1st dam", text: first, source: mark });
+      sections.unshift(section("dam-1", "1st dam", first, mark));
       sectionSources.unshift({ section: "1st dam", relative: `${dam.name} · moved up from her own page`, sourceUrl: dam.sourceUrl });
     }
   }
-  const produce = sections.find((section) => section.id === "produce") ?? sections.find((section) => section.id === "dam-1");
+  const produce = sections.find((row) => row.id === "dam-1");
   if (produce && ask.name && !produce.text.toLowerCase().includes(ask.name.toLowerCase())) {
-    produce.text = `${produce.text} ${ask.name}${ask.sire ? ` (by ${ask.sire})` : ""}.`.trim();
-    sectionSources.push({ section: produce.label, relative: `${ask.name} · added so the produce record includes this horse`, sourceUrl: produce.source.sourceUrl });
+    const added = `${ask.name}${ask.sire ? ` (by ${ask.sire})` : ""}.`;
+    produce.text = `${produce.text} ${added}`.trim();
+    produce.lines = linesFor(produce.id, produce.text);
+    const listed = sectionSources.find((row) => row.section === produce.label);
+    if (listed) listed.relative = `${listed.relative}; ${ask.name} added so the produce record includes this horse`;
   }
-  const headerSource = full?.sourceUrl || maternal?.sourceUrl || paternal?.sourceUrl || dam?.sourceUrl || "";
-  const fetchedAt = full?.fetchedAt || maternal?.fetchedAt || paternal?.fetchedAt || dam?.fetchedAt || "";
+  noteMissing(sections, sectionSources, "race", "Not available from relatives. A relative's race record is not this horse's.");
+  noteMissing(sections, sectionSources, "produce", "Not available from relatives. No relative's page prints this horse's produce record.");
+  const headerPage = full || maternal || paternal || dam;
   return {
     identity: "suggested",
     note: "",
@@ -186,10 +197,10 @@ export function rebuildCatalog(ask: CatalogAsk, pages: CatalogTextPage[], sale?:
     header: {
       name: ask.name,
       sex: ask.sex || "",
-      color: "",
+      color: ask.color || "",
       foaled: ask.year ? String(ask.year) : "",
       state: "",
-      source: { sourceUrl: headerSource, fetchedAt, from: "Rebuilt from a relative" },
+      source: sourceMark(headerPage, "Rebuilt from a relative"),
     },
     bracket,
     sections,
@@ -200,14 +211,72 @@ export function rebuildCatalog(ask: CatalogAsk, pages: CatalogTextPage[], sale?:
 
 function sectionsFromParts(parts: Parts, source: SourceMark): BuiltSection[] {
   const sections: BuiltSection[] = [];
-  if (parts.sire) sections.push({ id: "sire", label: "Sire", text: parts.sire, source });
+  if (parts.sire) sections.push(section("sire", "Sire", parts.sire, source));
   for (const dam of parts.dams) {
     const label = `${dam.generation}${dam.generation === 1 ? "st" : dam.generation === 2 ? "nd" : "rd"} dam`;
-    sections.push({ id: `dam-${dam.generation}`, label, text: dam.text, source });
+    sections.push(section(`dam-${dam.generation}`, label, dam.text, source));
   }
-  if (parts.race) sections.push({ id: "race", label: "Race record", text: parts.race, source });
-  if (parts.produce) sections.push({ id: "produce", label: "Produce record", text: parts.produce, source });
+  if (parts.race) sections.push(section("race", "Race record", parts.race, source));
+  if (parts.produce) sections.push(section("produce", "Produce record", parts.produce, source));
   return sections;
+}
+
+function section(id: string, label: string, text: string, source: SourceMark, missing = ""): BuiltSection {
+  return { id, label, text, lines: linesFor(id, text), missing, source };
+}
+
+function mark(sourceUrl: string, fetchedAt: string, from: string, citation: string): SourceMark {
+  return { sourceUrl, fetchedAt, from, citation };
+}
+
+function sourceMark(page: { sourceUrl: string; fetchedAt: string; citation?: string } | undefined, from: string): SourceMark {
+  return mark(page?.sourceUrl || "", page?.fetchedAt || "", from, page?.citation || "");
+}
+
+function noteMissing(sections: BuiltSection[], sources: BuiltCatalog["sectionSources"], id: string, reason: string) {
+  if (sections.some((row) => row.id === id)) return;
+  const label = id === "race" ? "Race record" : "Produce record";
+  sections.push(section(id, label, "", mark("", "", "", ""), reason));
+  sources.push({ section: label, relative: reason, sourceUrl: "" });
+}
+
+const PRINTED_LABEL = /^(?:1st dam|2nd dam|3rd dam|Race Record:|Produce Record:)\s+/i;
+
+function linesFor(id: string, text: string): BuiltLine[] {
+  const body = text.replace(PRINTED_LABEL, "").trim();
+  if (!body) return [];
+  if (id.startsWith("dam")) return splitDam(body);
+  if (id === "race") return splitOn(body, /(?<=;)\s+(?=at\s+\d|Totals:)/i);
+  if (id === "produce") return splitOn(body, /\s+(?=\d{4}\b)/);
+  return [{ text: body, caps: false }];
+}
+
+function splitOn(body: string, re: RegExp): BuiltLine[] {
+  return body.split(re).map((text) => ({ text, caps: false })).filter((row) => row.text);
+}
+
+function splitDam(body: string): BuiltLine[] {
+  const starts: number[] = [];
+  const re = /\([cfghr][.,]\s+by\s+[^)]+\)\./g;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(body))) {
+    const head = body.slice(0, match.index);
+    const name = head.match(/([A-Z][A-Za-z'’.-]+(?:\s+[A-Z][A-Za-z'’.-]+)*)\s*$/);
+    const at = name ? match.index - name[0].length : match.index;
+    if (at > 0) starts.push(at);
+  }
+  const parts: string[] = [];
+  let cursor = 0;
+  for (const at of starts) {
+    parts.push(body.slice(cursor, at));
+    cursor = at;
+  }
+  parts.push(body.slice(cursor));
+  return parts.map((raw) => raw.trim()).filter(Boolean).map((text) => {
+    const name = text.match(/^([A-Z][A-Za-z'’.-]+(?:\s+[A-Z][A-Za-z'’.-]+)*)\s+\([cfghr][.,]/)?.[1] ?? "";
+    const caps = !!name && name === name.toUpperCase() && /[A-Z]{3,}/.test(name);
+    return { text, caps };
+  });
 }
 
 function headerFacts(header: string, fallbackName: string): { name: string; sex: string; color: string; foaled: string; state: string } {
@@ -222,12 +291,25 @@ function headerFacts(header: string, fallbackName: string): { name: string; sex:
 
 function bracketNames(text: string): { role: string; name: string }[] {
   const lines = text.split(/\n/).map((line) => line.trim()).filter(Boolean);
-  const roles = ["sire-sire", "sire-dam", "dam-sire", "dam-dam", "sire", "dam"];
-  const dotted = lines
-    .filter((line) => /\.{2,}/.test(line) || /(?:\s\.){2,}/.test(line))
-    .map((line) => line.replace(/[’‘]/g, "'").replace(/(?:\s*\.)+\s*$/g, "").replace(/\s+\(\d{4}\)$/, "").trim());
+  const clean = (line: string) => line.replace(/[’‘]/g, "'").replace(/(?:\s*\.)+\s*$/g, "").replace(/\s+\(\d{4}\)$/, "").trim();
+  const dotted = lines.filter((line) => /\.{2,}/.test(line) || /(?:\s\.){2,}/.test(line)).map(clean);
   const chart = (dotted.length > 6 ? dotted.slice(0, -1) : dotted).slice(-6);
-  return chart.map((name, index) => ({ role: roles[index] ?? "family", name }));
+  const close = ["ss", "sd", "ds", "dd", "sire", "dam"];
+  const greatRoles = ["sss", "ssd", "sds", "sdd", "dss", "dsd", "dds", "ddd"];
+  if (chart.length >= 6) {
+    const firstDot = lines.findIndex((line) => /\.{2,}/.test(line) || /(?:\s\.){2,}/.test(line));
+    const before = lines.slice(0, Math.max(0, firstDot)).map(clean).filter((line) => /^[A-Z]/.test(line) && line.length < 40 && !/hip|consign|wednesday|chestnut|foaled|dark bay|barn|mare|colt|filly|gelding/i.test(line));
+    const greats = before.slice(-8);
+    return [
+      ...greats.map((name, index) => ({ role: greatRoles[index] ?? "family", name })),
+      ...chart.map((name, index) => ({ role: close[index] ?? "family", name })),
+    ];
+  }
+  const foaled = lines.findIndex((line) => /^foaled\b/i.test(line));
+  const nested = ["sire", "ss", "sss", "ssd", "sd", "sds", "sdd", "dam", "ds", "dss", "dsd", "dd", "dds", "ddd"];
+  const names = (foaled >= 0 ? lines.slice(foaled + 1) : []).map(clean).filter((line) => /^[A-Z][A-Za-z' .()-]{1,40}$/.test(line) && !/foaled|colt|filly|mare/i.test(line));
+  if (names.length >= 14) return names.slice(0, 14).map((name, index) => ({ role: nested[index] ?? "family", name }));
+  return chart.map((name, index) => ({ role: close[index] ?? "family", name }));
 }
 
 function namesMatch(left: string, right: string): boolean {
