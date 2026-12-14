@@ -278,6 +278,33 @@ export function rebuildCatalog(ask: CatalogAsk, pages: CatalogTextPage[], sale?:
   };
 }
 
+/**
+ * Sections the horse's own page does not have. A paternal half sibling can add only the sire.
+ * A maternal half sibling can add only dam sections. Each added section keeps that relative's source.
+ */
+export function fillCatalogGaps(page: BuiltCatalog, relatives: CatalogTextPage[]): BuiltCatalog {
+  const present = (id: string) =>
+    page.sections.some((section) => section.id === id && section.text && !section.missing) ||
+    added.some((section) => section.id === id && section.text);
+  const added: BuiltSection[] = [];
+  const notes: BuiltCatalog["sectionSources"] = [];
+  const wanted = ["sire", "dam-1", "dam-2", "dam-3", "produce", "race"];
+  for (const relative of relatives) {
+    let ids = wanted.filter((id) => !present(id));
+    if (relative.relation === "paternal_half") ids = ids.filter((id) => id === "sire");
+    if (relative.relation === "maternal_half" || relative.relation === "dam") ids = ids.filter((id) => id.startsWith("dam") || id === "produce");
+    if (!ids.length) continue;
+    const mark = sourceMark(relative, `${relative.name} · ${relativeLabel(relative.relation)}`);
+    for (const section of sectionsFromParts(catalogParts(relative.text), mark)) {
+      if (!ids.includes(section.id) || present(section.id)) continue;
+      added.push(section);
+      notes.push({ section: section.label, relative: mark.from, sourceUrl: relative.sourceUrl });
+    }
+  }
+  if (!added.length) return page;
+  return { ...page, sections: [...page.sections, ...added], sectionSources: [...page.sectionSources, ...notes] };
+}
+
 function damLabel(generation: number): string {
   const suffix = generation === 1 ? "st" : generation === 2 ? "nd" : generation === 3 ? "rd" : "th";
   return `${generation}${suffix} dam`;

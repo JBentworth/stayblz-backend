@@ -17,6 +17,7 @@ const { useAuctionHttp } = require("../dist/lib/auction/http");
 const { hostRobotsAllow } = require("../dist/lib/auction/robots");
 const { siblingNames, chooseCatalog } = require("../dist/lib/auction/catalogFallback");
 const { fasigHipPdf } = require("../dist/lib/auction/catalogResolve");
+const { digitalEntryFrom } = require("../dist/lib/auction/fasigDigital");
 
 const anonymityText = fs.readFileSync("tests/fixtures/catalog/fasig-digital-659.txt", "utf8");
 const digitalCatalog = fs.readFileSync("tests/fixtures/catalog/fasig-digital-december-2026.json");
@@ -71,6 +72,31 @@ async function search(query) {
   assert.equal(response.status, 200);
   return response.json();
 }
+
+test("a Fasig Digital entry page keeps sire and dam from listing.meta, and the covering sire from the description", () => {
+  const listing = {
+    id: 8566,
+    title: "Truge",
+    lot_number: "616",
+    sold_price: "4000.00",
+    seller_name: "Greenfield Farms, Agent III",
+    public_winner_display_name: "J Bentworth",
+    description: "<p>In foal early to promising young sire Rock Your World.</p>",
+    meta: { sire: "Dialed In", dam: "Reggae Queen", dob: "2014-04-06" },
+  };
+  const html = `<div data-page="${JSON.stringify({ props: { listing } }).replace(/"/g, "&quot;")}"></div>`;
+  const row = digitalEntryFrom(html);
+  assert.equal(row.name, "Truge");
+  assert.equal(row.hip, "616");
+  assert.equal(row.sire, "Dialed In");
+  assert.equal(row.dam, "Reggae Queen");
+  assert.equal(row.year, 2014);
+  assert.equal(row.price, "$4,000");
+  assert.equal(row.seller, "Greenfield Farms, Agent III");
+  assert.equal(row.buyer, "J Bentworth");
+  assert.equal(row.coveringSire, "Rock Your World");
+  assert.equal(row.entryUrl, "https://digital.fasigtipton.com/sales/entry/8566");
+});
 
 test("Fasig hip PDFs are not zero-padded", () => {
   assert.equal(fasigHipPdf(2020, "1026", "98"), "https://www.fasigtipton.com/catalogs/2020/1026/98.pdf");
@@ -187,8 +213,15 @@ test("Panther Island resolves to Fasig October 2020 hip 98, and the page does no
   assert.equal(hit.lines.some((line) => line.label === "Name"), false);
   assert.equal(hit.lines.some((line) => line.label === "Why"), false);
   for (const line of hit.lines) assert.equal(line.sourceUrl, hit.officialCatalogUrl);
-  const named = await supabase.from("auction_hip_index").select("registered_name").ilike("registered_name", "%Panther%");
-  assert.equal(named.data.length, 0);
+  const named = await supabase.from("auction_hip_index").select("id,registered_name,catalog_url").ilike("registered_name", "%Panther%");
+  assert.equal(named.data.length, 1);
+  assert.equal(named.data[0].registered_name, "Panther Island");
+  assert.equal(hit.hipIndexId, named.data[0].id);
+  assert.equal(hit.catalogPageId, named.data[0].id);
+  const byName = await search("name=" + encodeURIComponent("Panther Island"));
+  assert.equal(byName.results[0].hip, "98");
+  assert.equal(byName.results[0].identity, "exact");
+  assert.equal(byName.results[0].note, "Sold as an unnamed yearling");
   assert.equal(hit.provenance.company, "Fasig-Tipton");
   assert.equal(hit.provenance.hip, "98");
   assert.equal(hit.provenance.officialCatalogUrl, hit.officialCatalogUrl);

@@ -54,6 +54,34 @@ export function digitalEventsFrom(body: string): { id: string; title: string }[]
     .filter((row) => row.id && row.title);
 }
 
+/** One Fasig Digital entry page. Sire, dam, and foaling date live under `listing.meta`, not on the listing itself. */
+export function digitalEntryFrom(body: string, origin = "https://digital.fasigtipton.com"): DigitalListing | null {
+  const json = jsonFrom(body);
+  const listing = (json?.props?.listing ?? json?.listing) as Record<string, unknown> | undefined;
+  if (!listing || typeof listing !== "object" || Array.isArray(listing)) return null;
+  const meta = listing.meta && typeof listing.meta === "object" && !Array.isArray(listing.meta) ? (listing.meta as Record<string, unknown>) : {};
+  const id = clean(listing.id);
+  const description = plainText(listing.description || meta.description);
+  const row = listingFrom(
+    {
+      ...meta,
+      ...listing,
+      sire: listing.sire || meta.sire,
+      dam: listing.dam || meta.dam,
+      dob: listing.dob || meta.dob,
+      color: listing.color || meta.color,
+      sex: listing.sex || meta.sex,
+      covering_sire: listing.covering_sire || meta.covering_sire || coveringFrom(description),
+      winner_name: listing.winner_name || listing.public_winner_display_name,
+      seller_name: listing.seller_name || meta.seller_name,
+      callout: description,
+      url: listing.url || (id ? `/sales/entry/${id}` : ""),
+    },
+    origin,
+  );
+  return row;
+}
+
 export function digitalListingsFrom(body: string, origin = "https://digital.fasigtipton.com"): DigitalListing[] {
   const json = jsonFrom(body);
   const rows = firstList(json?.listings?.data, json?.listings, json?.props?.listings?.data, json?.props?.listings);
@@ -182,6 +210,21 @@ function money(value: unknown): string {
   const amount = Number(raw);
   if (!Number.isFinite(amount)) return "";
   return `$${Math.round(amount).toLocaleString("en-US")}`;
+}
+
+function plainText(value: unknown): string {
+  return clean(value)
+    .replace(/<[^>]+>/g, " ")
+    .replace(/&amp;/g, "&")
+    .replace(/&nbsp;/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+/** "In foal early to promising young sire Rock Your World." */
+function coveringFrom(text: string): string {
+  const match = text.match(/in foal\b.{0,80}?\bto\s+(?:promising young sire\s+)?([A-Za-z][A-Za-z'’ .-]{1,40})/i);
+  return match?.[1]?.replace(/\s+/g, " ").replace(/[.\s]+$/, "").trim() ?? "";
 }
 
 function titleCase(value: string): string {

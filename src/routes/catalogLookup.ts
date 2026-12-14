@@ -4,7 +4,7 @@ import { optionalAuth, requireAuth, requireRole, type AuthenticatedRequest } fro
 import { asyncRoute } from "../middleware/asyncRoute";
 import { authLimit } from "../middleware/authLimits";
 import { isUuid } from "../middleware/stable";
-import { confirmHip, openIndexedHip, refundPurchase } from "../lib/auction/catalogLookup";
+import { confirmHip, findIndexedHipId, openIndexedHip, refundPurchase } from "../lib/auction/catalogLookup";
 import { sourceLine } from "../lib/auction/catalogMatch";
 import { supabase } from "../lib/supabase";
 
@@ -20,11 +20,12 @@ router.get(
   optionalAuth,
   readLimit,
   asyncRoute(async (req: Request, res: Response) => {
-    if (!isUuid(req.params.id)) return res.status(404).json({ error: "That catalog hip is not on file." });
+    const hipId = await findIndexedHipId(req.params.id);
+    if (!hipId) return res.status(404).json({ error: "That catalog hip is not on file." });
     const found = await supabase
       .from("auction_hip_index")
       .select("id,house,sale_name,sale_date,hip,sire,dam,foaling_year,catalog_url")
-      .eq("id", req.params.id)
+      .eq("id", hipId)
       .maybeSingle();
     if (found.error) return res.status(503).json({ error: "The catalog could not be opened." });
     const row = found.data;
@@ -51,9 +52,10 @@ router.get(
   optionalAuth,
   readLimit,
   asyncRoute(async (req: Request, res: Response) => {
-    if (!isUuid(req.params.id)) return res.status(404).json({ error: "That catalog hip is not on file." });
+    const hipId = await findIndexedHipId(req.params.id);
+    if (!hipId) return res.status(404).json({ error: "That catalog hip is not on file." });
     const buyer = (req as Partial<AuthenticatedRequest>).user?.id ?? null;
-    const opened = await openIndexedHip({ hipIndexId: req.params.id, buyerId: buyer, idempotencyKey: null, unlock: false });
+    const opened = await openIndexedHip({ hipIndexId: hipId, buyerId: buyer, idempotencyKey: null, unlock: false });
     if ("error" in opened) return res.status(opened.status).json({ error: opened.error });
     res.json(opened);
   }),
@@ -65,10 +67,11 @@ router.post(
   requireAuth,
   unlockLimit,
   asyncRoute(async (req: Request, res: Response) => {
-    if (!isUuid(req.params.id)) return res.status(404).json({ error: "That catalog hip is not on file." });
+    const hipId = await findIndexedHipId(req.params.id);
+    if (!hipId) return res.status(404).json({ error: "That catalog hip is not on file." });
     const key = typeof req.body?.idempotencyKey === "string" ? req.body.idempotencyKey.trim() : "";
     const opened = await openIndexedHip({
-      hipIndexId: req.params.id,
+      hipIndexId: hipId,
       buyerId: (req as AuthenticatedRequest).user.id,
       idempotencyKey: key || null,
       unlock: true,
@@ -83,12 +86,13 @@ router.post(
   "/:id/confirm",
   requireAuth,
   asyncRoute(async (req: Request, res: Response) => {
-    if (!isUuid(req.params.id)) return res.status(404).json({ error: "That catalog hip is not on file." });
+    const hipId = await findIndexedHipId(req.params.id);
+    if (!hipId) return res.status(404).json({ error: "That catalog hip is not on file." });
     const horseId = typeof req.body?.horseId === "string" ? req.body.horseId : "";
     if (!isUuid(horseId)) return res.status(400).json({ error: "Choose the horse this catalog belongs to." });
-    const saved = await confirmHip((req as AuthenticatedRequest).user.id, req.params.id, horseId);
+    const saved = await confirmHip((req as AuthenticatedRequest).user.id, hipId, horseId);
     if (!saved.ok) return res.status(saved.status).json({ error: saved.error });
-    res.json({ hipIndexId: req.params.id, horseId, status: "confirmed" });
+    res.json({ hipIndexId: hipId, horseId, status: "confirmed" });
   }),
 );
 

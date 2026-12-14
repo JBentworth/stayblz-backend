@@ -12,9 +12,11 @@ import { catalogChargeCents, catalogPriceCents, catalogStripe, takeCatalogSlot }
 import { CATALOG_PARSER_VERSION } from "./catalogAccuracy";
 import { catalogPaywallOn, qhCatalogsOn } from "../features";
 import { sourceLine } from "./catalogMatch";
+import type { BuiltCatalog } from "./catalogBuild";
 import type { CatalogSource } from "./catalogPage";
 import { breedForHouse, isQhHouse, qhHouseName, qhSlug, qhWebsite } from "./qhHouses";
 import { builtQhForRow } from "./qhIndex";
+import { loadOwnCatalogPage, serveStoredCatalog } from "./catalogBuilt";
 
 export type IndexRow = {
   id: string;
@@ -165,7 +167,12 @@ function scoreIndex(row: IndexRow, ask: HipSearchAsk): ScoredIndex | null {
   const damScore = ask.dam ? catalogParentScore(ask.dam, row.dam) : 0;
   const phrase = ask.name || ask.q;
   const phraseScore = phrase
-    ? Math.max(catalogParentScore(phrase, row.sire), catalogParentScore(phrase, row.dam), parentsInside(phrase, row))
+    ? Math.max(
+        catalogParentScore(phrase, row.sire),
+        catalogParentScore(phrase, row.dam),
+        catalogParentScore(phrase, row.registered_name || ""),
+        parentsInside(phrase, row),
+      )
     : 0;
   let score = 0;
   let matchReason: ScoredIndex["matchReason"] = "name";
@@ -245,6 +252,25 @@ function blankAsk(q: string): HipSearchAsk {
  * A name, or a line that also contains the horse's own name, does not hide the parents.
  * Matches stay suggestions: nothing here confirms the horse.
  */
+/** A hip id, or the official catalog URL an older link still uses. */
+export async function findIndexedHipId(raw: string): Promise<string | null> {
+  let id = raw;
+  for (let i = 0; i < 2; i++) {
+    try {
+      const next = decodeURIComponent(id);
+      if (next === id) break;
+      id = next;
+    } catch {
+      break;
+    }
+  }
+  if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) return id;
+  if (!id.startsWith("https://") || id.length > 500) return null;
+  const found = await supabase.from("auction_hip_index").select("id").eq("catalog_url", id).limit(1);
+  if (found.error || !found.data?.[0]) return null;
+  return found.data[0].id as string;
+}
+
 export async function searchHipIndex(raw: string | HipSearchAsk): Promise<ScoredIndex[]> {
   const ask = typeof raw === "string" ? blankAsk(raw.trim().slice(0, 80)) : raw;
   const found = new Map<string, IndexRow>();
@@ -305,7 +331,7 @@ export type OpenResult =
   | { state: "unavailable"; charged: false; sale: string; hip: string; sire: string; dam: string; foalingYear: number | null; officialUrl: string; warnings: string[] };
 
 export async function openIndexedHip(input: { hipIndexId: string; buyerId: string | null; idempotencyKey: string | null; unlock: boolean }): Promise<OpenResult | { error: string; status: number }> {
-  const index = await supabase.from("auction_hip_index").select(INDEX_COLS).eq("id", input.hipIndexId).maybeSingle();
+  const index = await supabase.from("auction_hip_index").select(INDEX_COLS_NAMED).eq("id", input.hipIndexId).maybeSingle();
   if (index.error) return { error: "The catalog could not be opened.", status: 503 };
   const row = index.data as IndexRow | null;
   if (!row) return { error: "That catalog hip is not on file.", status: 404 };
@@ -318,6 +344,18 @@ export async function openIndexedHip(input: { hipIndexId: string; buyerId: strin
   }
   const paywall = catalogPaywallOn();
   const owned = input.buyerId ? await capturedPurchase(input.buyerId, row.id) : null;
+  // The page we show is the one we generated and stored. The sale company's file is not opened again to draw it.
+  if (!paywall) {
+    const built = await serveStoredCatalog(row).catch(() => null);
+    return { state: "page", page: generatedPage(built, row), charged: false };
+  }
+  if (row.catalog_url.includes("digital.fasigtipton.com")) {
+    const own = await loadOwnCatalogPage(row).catch(() => null);
+    if (!own) return { state: "unavailable", charged: false, ...stripPreview(preview), warnings: ["The official catalog did not return a page."] };
+    if (!paywall || owned) return { state: "page", page: withSource(own, row), charged: false };
+    const price = catalogChargeCents();
+    return { state: "preview", ...preview, priceCents: price.amountCents, feeCents: price.feeCents, totalCents: price.totalCents };
+  }
   if (paywall && input.unlock && !input.buyerId) return { error: "Sign in to continue.", status: 401 };
   if (paywall && input.unlock && !input.idempotencyKey) return { error: "Send an idempotency key.", status: 400 };
   if (paywall && input.unlock && input.idempotencyKey) {
@@ -326,7 +364,11 @@ export async function openIndexedHip(input: { hipIndexId: string; buyerId: strin
   }
 
   const prepared = await fetchAndGate(row);
-  if (!prepared.ok) return { state: "unavailable", charged: false, ...stripPreview(preview), warnings: prepared.warnings };
+  if (!prepared.ok) {
+    const own = await loadOwnCatalogPage(row).catch(() => null);
+    if (own && (!paywall || owned)) return { state: "page", page: withSource(own, row), charged: false };
+    return { state: "unavailable", charged: false, ...stripPreview(preview), warnings: prepared.warnings };
+  }
   const stored = await storePage(row, prepared);
   if (!stored) return { state: "unavailable", charged: false, ...stripPreview(preview), warnings: ["The catalog page could not be saved."] };
   const note = prepared.emphasisKnown ? undefined : BLACK_TYPE_NOTE;
@@ -408,6 +450,29 @@ async function fetchAndGate(row: IndexRow) {
   // A matching checksum and parser version means these bytes were already gated. A different PDF
   // (a catalog update) falls through and is stored only after the gate above accepts it.
   return prepared;
+}
+
+/** The stored Stayblz page. The official catalog URL is the source link, not a file this response has to open. */
+function generatedPage(built: BuiltCatalog | null, row: IndexRow): Record<string, unknown> {
+  const line = sourceLine({
+    url: row.catalog_url,
+    house: row.house,
+    sale: row.sale_name,
+    hip: row.hip,
+    saleDate: row.sale_date ? String(row.sale_date).slice(0, 10) : null,
+  });
+  const title = built?.title || row.registered_name || `Hip ${row.hip}`;
+  return {
+    ...(built ?? {}),
+    id: row.id,
+    title,
+    hip: row.hip,
+    identity: built?.identity ?? "exact",
+    saleCompany: line.company,
+    sourceDate: line.sourceDate || (row.sale_date ? String(row.sale_date).slice(0, 10) : ""),
+    officialCatalogUrl: line.officialCatalogUrl,
+    provenance: line,
+  };
 }
 
 function withSource(page: Record<string, unknown>, row: IndexRow): Record<string, unknown> {

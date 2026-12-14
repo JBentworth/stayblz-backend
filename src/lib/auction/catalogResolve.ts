@@ -55,7 +55,10 @@ export async function resolveOnline(ask: ResolveAsk): Promise<ResolveHit[]> {
   if (keyOk(key)) {
     const cached = await readCache(key).catch(() => null);
     // An empty list is a miss that used to be stored for a day. It is not an answer.
-    if (cached?.length) return cached;
+    if (cached?.length) {
+      await rememberExact(cached).catch(() => undefined);
+      return cached;
+    }
   }
   const fetched = await fetchCatalogs(ask);
   if (keyOk(key) && fetched.hits.length) {
@@ -311,11 +314,21 @@ function hitsFrom(payload: unknown): ResolveHit[] | null {
   return clean;
 }
 
-/** An exact named page is stored on the hip index. A suggestion is not written as that horse's name. */
-async function rememberExact(hits: ResolveHit[]): Promise<void> {
+/** An exact page is stored on the hip index, including an unnamed yearling under the name he was given later. */
+export async function rememberExact(hits: ResolveHit[]): Promise<void> {
   for (const hit of hits) {
-    if (hit.identity !== "exact" || !hit.officialCatalogUrl.startsWith("https://digital.fasigtipton.com/")) continue;
+    if (hit.identity !== "exact" || !hit.officialCatalogUrl.startsWith("https://")) continue;
+    let host = "";
+    try {
+      host = new URL(hit.officialCatalogUrl).hostname;
+    } catch {
+      continue;
+    }
+    if (!host.endsWith("fasigtipton.com")) continue;
     const saleCode = saleCodeFor(hit.officialCatalogUrl, hit.hip);
+    const parents = auctionNameKey(`${hit.sire} ${hit.dam}`);
+    const called = auctionNameKey(hit.displayName);
+    const registered = called && called !== parents && !called.startsWith(`${parents} `) ? hit.displayName : "";
     const line = (label: string) => hit.lines.find((row) => row.label === label)?.value ?? "";
     const image = hit.imageUrl.startsWith("https://") && hit.imageUrl.length <= 500 ? hit.imageUrl : "";
     const row = {
@@ -333,8 +346,7 @@ async function rememberExact(hits: ResolveHit[]): Promise<void> {
       consignor: line("Consignor").slice(0, 160),
       catalog_url: hit.officialCatalogUrl.slice(0, 500),
       source_url: hit.officialCatalogUrl.slice(0, 500),
-      registered_name: hit.displayName.slice(0, 80),
-      name_key: auctionNameKey(hit.displayName).slice(0, 80),
+      ...(registered ? { registered_name: registered.slice(0, 80), name_key: auctionNameKey(registered).slice(0, 80) } : {}),
       page_image_url: image,
       covering_sire: line("In foal to").slice(0, 80),
     };

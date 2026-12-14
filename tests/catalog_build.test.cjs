@@ -1,7 +1,7 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
-const { normalizeCatalogText, buildOwnCatalog, rebuildCatalog } = require("../dist/lib/auction/catalogBuild");
+const { normalizeCatalogText, buildOwnCatalog, fillCatalogGaps, rebuildCatalog } = require("../dist/lib/auction/catalogBuild");
 const { extractPdfText } = require("../dist/lib/auction/pdfText");
 const { catalogAnyHorseOn: flagOn } = require("../dist/lib/features");
 
@@ -21,6 +21,48 @@ const sale = {
   sourceUrl: entry,
   fetchedAt,
 };
+
+test("a gap from a paternal half sibling cannot become a dam section", () => {
+  const own = buildOwnCatalog("Anonymity\nBy TAPIT (2001). Sire of winners.\n1st dam\nSTORMY SUNDAY, by Sir Cat.\n", {
+    name: "Anonymity",
+    sourceUrl: "https://digital.fasigtipton.com/sales/entry/9147/anonymity",
+    fetchedAt: "2026-12-14T00:00:00.000Z",
+  });
+  const filled = fillCatalogGaps(own, [{
+    name: "From The Gods",
+    sire: "Tapit",
+    dam: "Other Mare",
+    year: 2024,
+    namedOnPage: true,
+    relation: "paternal_half",
+    text: "By TAPIT (2001).\n1st dam\nOTHER MARE, by Storm Cat.\n2nd dam\nDESERT RUN, by Private Account.\n",
+    sourceUrl: "https://www.fasigtipton.com/catalogs/2026/1019/365.pdf",
+    fetchedAt: "2026-12-14T00:00:00.000Z",
+  }]);
+  assert.equal(filled.sections.some((section) => section.id === "dam-2"), false);
+  assert.equal(filled.sections.find((section) => section.id === "dam-1").source.sourceUrl, "https://digital.fasigtipton.com/sales/entry/9147/anonymity");
+});
+
+test("a paternal half sibling supplies the sire section only", () => {
+  const page = rebuildCatalog(
+    { name: "Anonymity", sire: "Tapit", dam: "Stormy Sunday", year: 2014 },
+    [{
+      name: "From The Gods",
+      sire: "Tapit",
+      dam: "Other Mare",
+      year: 2024,
+      namedOnPage: true,
+      relation: "paternal_half",
+      text: "By TAPIT (2001). Sire of winners.\n1st dam\nOTHER MARE, by Storm Cat.\n",
+      sourceUrl: "https://www.fasigtipton.com/catalogs/2026/1019/365.pdf",
+      fetchedAt: "2026-12-14T00:00:00.000Z",
+    }],
+  );
+  assert.equal(page.identity, "suggested");
+  assert.equal(page.sections.some((section) => section.id.startsWith("dam")), false);
+  assert.equal(page.sections.some((section) => section.id === "sire"), true);
+  assert.equal(page.sales.length, 0);
+});
 
 test("Anonymity's Stayblz page uses her own catalog words, and the sale stays off the pedigree", () => {
   const page = buildOwnCatalog(anonymityText, { name: "Anonymity", sourceUrl: entry, fetchedAt, sale, citation: "Fasig-Tipton December Digital 2026 · Hip 659" });
