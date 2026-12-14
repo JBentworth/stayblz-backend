@@ -1,7 +1,7 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
-const { normalizeCatalogText, buildOwnCatalog, fillCatalogGaps, pedigreeFrom, rebuildCatalog } = require("../dist/lib/auction/catalogBuild");
+const { normalizeCatalogText, buildOwnCatalog, completeFromFamily, fillCatalogGaps, pedigreeFrom, rebuildCatalog } = require("../dist/lib/auction/catalogBuild");
 const { extractPdfText } = require("../dist/lib/auction/pdfText");
 const { catalogAnyHorseOn: flagOn } = require("../dist/lib/features");
 
@@ -33,6 +33,66 @@ test("the page payload carries the sire paragraph and the dam sections", () => {
   assert.match(sheet.dams[0].paragraphs[0].runs[0].text, /STORMY SUNDAY/);
   assert.match(sheet.dams[1].paragraphs[0].runs[0].text, /THINKIN/);
   assert.equal(sheet.dams[0].sourceUrl, "https://digital.fasigtipton.com/sales/entry/9147/anonymity");
+});
+
+test("siblings and the sire's newest book fill a thin digital page, and a paternal half does not supply dams", () => {
+  const own = buildOwnCatalog("Anonymity\nBy TAPIT\n1st dam\nSTORMY SUNDAY, by Sir Cat.\n", {
+    name: "Anonymity",
+    sourceUrl: "https://digital.fasigtipton.com/sales/entry/9147/anonymity",
+    fetchedAt: "2026-12-01T00:00:00.000Z",
+  });
+  const section = (id, label, text, url, date) => ({
+    id, label, text, missing: "", asOf: "",
+    lines: [{ text, caps: false, kind: "lead", spans: [{ text, bold: true, italic: false }] }],
+    source: { sourceUrl: url, fetchedAt: date, from: label, citation: label },
+  });
+  const names = ["sire", "ss", "sss", "ssd", "sd", "sds", "sdd", "dam", "ds", "dss", "dsd", "dd", "dds", "ddd"];
+  const bracket = (sire, dam) => names.map((role) => ({ role, name: role.startsWith("d") || role === "dam" ? dam + role : sire + role, year: "" }));
+  const page = completeFromFamily(own, [
+    {
+      relation: "maternal_half",
+      name: "Into Mischief – Stormy Sunday",
+      sire: "Into Mischief",
+      dam: "Stormy Sunday",
+      sourceUrl: "https://obscatalog.com/mar/2023/85.PDF",
+      sourceDate: "2023-03-01",
+      sections: [
+        section("dam-1", "1st dam", "1st dam STORMY SUNDAY, by Sir Cat. Dam of 9 registered foals, including HANSEN [G1].", "https://obscatalog.com/mar/2023/85.PDF", "2023-03-01"),
+        section("dam-2", "2nd dam", "2nd dam THINKIN'STRAIT, by Highland Park. Winner at 3 and 4.", "https://obscatalog.com/mar/2023/85.PDF", "2023-03-01"),
+        section("dam-3", "3rd dam", "3rd dam TESCUDERA, by Temperence Hill. Placed at 3.", "https://obscatalog.com/mar/2023/85.PDF", "2023-03-01"),
+      ],
+      bracket: bracket("Into Mischief", "Stormy Sunday"),
+    },
+    {
+      relation: "sire_book",
+      name: "Tapit – Other Mare",
+      sire: "Tapit",
+      dam: "Other Mare",
+      sourceUrl: "https://www.fasigtipton.com/catalogs/2026/1019/365.pdf",
+      sourceDate: "2026-10-19",
+      sections: [section("sire", "Sire", "By TAPIT (2001). Black-type winner of $557,300. Leading sire.", "https://www.fasigtipton.com/catalogs/2026/1019/365.pdf", "2026-10-19")],
+      bracket: bracket("Tapit", "Other Mare"),
+    },
+    {
+      relation: "paternal_half",
+      name: "From The Gods",
+      sire: "Tapit",
+      dam: "Other Mare",
+      sourceUrl: "https://www.fasigtipton.com/catalogs/2026/1019/365.pdf",
+      sourceDate: "2026-10-19",
+      sections: [section("dam-2", "2nd dam", "2nd dam SHOULD NOT APPEAR, by Nobody.", "https://www.fasigtipton.com/catalogs/2026/1019/365.pdf", "2026-10-19")],
+      bracket: [],
+    },
+  ]);
+  assert.match(page.sections.find((row) => row.id === "sire").text, /Leading sire/);
+  assert.match(page.sections.find((row) => row.id === "dam-1").text, /HANSEN/);
+  assert.match(page.sections.find((row) => row.id === "dam-2").text, /THINKIN/);
+  assert.match(page.sections.find((row) => row.id === "dam-3").text, /TESCUDERA/);
+  assert.equal(page.sections.some((row) => /SHOULD NOT APPEAR/.test(row.text)), false);
+  assert.equal(page.bracket.length, 14);
+  assert.equal(page.bracket.find((row) => row.role === "sire").name, "Tapitsire");
+  assert.equal(page.bracket.find((row) => row.role === "dam").name, "Stormy Sundaydam");
+  assert.match(page.sections.find((row) => row.id === "dam-2").source.from, /2023-03-01/);
 });
 
 test("a gap from a paternal half sibling cannot become a dam section", () => {
