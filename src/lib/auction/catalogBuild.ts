@@ -318,7 +318,9 @@ function splitDam(body: string): BuiltLine[] {
     if (/^by\s/i.test(name) || /\bby\s+$/i.test(body.slice(0, at))) return;
     starts.add(at);
   };
-  const paren = /\([cfghr][.,]\s+by\s+[^)]+\)\./g;
+  // A new foal starts at a name, then "(" and "by". Sex may be "c." or "c,", or absent: "Anonymity (by Tapit)".
+  // Nested parentheses such as "(IRE)" must not hide the opening "(c, by".
+  const paren = /\((?:[cfghr][.,]\s*)?by\b/g;
   const plain = /\.\s+(?:Winner|Unraced|\d+\s+wins)/g;
   let match: RegExpExecArray | null;
   while ((match = paren.exec(body))) mark(match.index);

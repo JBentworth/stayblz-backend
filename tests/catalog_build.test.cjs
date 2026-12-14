@@ -102,6 +102,9 @@ test("Anonymity's Stayblz page uses her own catalog words, and the sale stays of
   assert.ok(race.lines.every((line) => line.kind === "lead"));
   assert.ok(produce.lines.every((line) => line.kind === "lead"));
   assert.equal(sire.lines[0].kind, "lead");
+  assert.equal(first.lines.find((line) => line.text.startsWith("Tapanna")).text.startsWith("Tapanna (g. by Tapit)."), true);
+  assert.equal(first.lines.find((line) => line.text.startsWith("Anonymity")).text.startsWith("Anonymity (f. by Tapit)."), true);
+  assert.equal(first.text.includes("(c, by"), false);
 });
 
 test("hiding Anonymity's page rebuilds her from Hansen's public pedigree, and a dam page shifts generations", async () => {
@@ -118,6 +121,22 @@ test("hiding Anonymity's page rebuilds her from Hansen's public pedigree, and a 
   assert.match(rebuilt.sections.find((section) => section.id === "dam-1").text, /STORMY SUNDAY, by Sir Cat/);
   assert.match(rebuilt.sections.find((section) => section.id === "dam-1").text, /HANSEN/);
   assert.match(rebuilt.sections.find((section) => section.id === "dam-1").text, /Anonymity \(by Tapit\)/);
+  const hansenDam = rebuilt.sections.find((section) => section.id === "dam-1");
+  const hansenSecond = rebuilt.sections.find((section) => section.id === "dam-2");
+  const tapanna = hansenDam.lines.find((line) => line.text.startsWith("Tapanna"));
+  const added = hansenDam.lines.find((line) => line.text.startsWith("Anonymity"));
+  assert.equal(tapanna.kind, "entry");
+  assert.equal(tapanna.text.includes("Anonymity"), false);
+  assert.equal(tapanna.text.startsWith("Tapanna (c, by Tapit)."), true);
+  assert.equal(added.kind, "entry");
+  assert.equal(added.text, "Anonymity (by Tapit).");
+  const isabella = hansenSecond.lines.find((line) => line.text.startsWith("Isabella Monique"));
+  const fast = hansenSecond.lines.find((line) => line.text.startsWith("Fast And Strait"));
+  assert.equal(isabella.kind, "entry");
+  assert.equal(isabella.text.includes("Fast And Strait"), false);
+  assert.equal(isabella.text.startsWith("Isabella Monique (f, by Sir Cat)."), true);
+  assert.equal(fast.kind, "entry");
+  assert.equal(fast.text.startsWith("Fast And Strait (c, by Fastness (IRE))."), true);
   assert.match(rebuilt.sections.find((section) => section.id === "dam-3").text, /TESCUDERA/);
   assert.match(rebuilt.sections.find((section) => section.id === "race").missing, /Not available from relatives/);
   assert.equal(rebuilt.bracket.find((row) => row.role === "sss").name, "A.P. Indy");
