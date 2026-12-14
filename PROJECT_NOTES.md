@@ -10,7 +10,7 @@ Existing application source remains in place; this setup does not rebuild the ap
 - Decide architecture, data, theme, and UI/UX as the relevant work begins.
 
 ## Verified implementation
-2026-12-14: Catalog entry points follow the viewer. `GET /api/catalog/built` stays public and omits private notes. `private=notes` is 403 unless the viewer is the owner or an accepted co-owner of that horse. `GET /api/stallions/mares` is the caller's mares only (a visitor is 401). Adding a community horse to Virtual Stayblz is 403 until the owner has an active care grant. Breeding-report reads stay 403 for anyone who is not the documented owner or an approved agent. `FEATURE_CATALOG_ANY_HORSE` stays off until `on`. No migration was applied.
+2026-12-14: Catalog entry points follow the viewer. `GET /api/catalog/built` stays public and omits private notes. `private=notes` is 403 unless the viewer is the owner or an accepted co-owner of that horse. `GET /api/stallions/mares` is the caller's mares only (a visitor is 401). Breeding-report reads stay 403 for anyone who is not the documented owner or an approved agent. Tracking a public horse in Virtual Stayblz stays open to any signed-in member. `FEATURE_CATALOG_ANY_HORSE` stays off until `on`. No migration was applied.
 
 2026-12-14: A Stayblz catalog page is built from catalog words (`FEATURE_CATALOG_ANY_HORSE`, off until `on`). Anonymity's sections are slices of her Fasig Digital text. A hidden own page rebuilds from a full sibling or shifts a dam page up one generation. Sales sit in `catalog_sale_history`, not in the pedigree. An unnamed yearling whose sire, dam, and foal year match is Found, noted "Sold as an unnamed yearling". Migration `202612150002_catalog_any_horse.sql` is not applied to production.
 

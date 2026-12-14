@@ -366,7 +366,6 @@ export function virtualRouter(mode: Mode) {
           const horse = await loadCommunityHorse(viewer, body.communityHorseId);
           if (!horse) return res.status(404).json({ error: "That horse isn't available." });
           if (horse.mine) return res.status(400).json({ error: "That's your own horse. You'll find it in My horses." });
-          if (!horse.granted) return res.status(403).json({ error: "Only someone the owner granted can add this horse.", code: "not_granted" });
           fields = {
             source: "community",
             community_horse_id: horse.id,

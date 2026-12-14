@@ -105,22 +105,7 @@ test("another member's mare inventory omits the stallion owner's mares", async (
   assert.equal(mine.data.mares.some((mare) => mare.name === "Secret Mare" && mare.notes === "barn only"), true);
 });
 
-test("Add to My Horses is refused until the owner grants the member", async () => {
-  const refused = await fetch(origin + "/api/my-racing/virtual", {
-    method: "POST",
-    headers: { Authorization: "Bearer " + otherToken, "Content-Type": "application/json" },
-    body: JSON.stringify({ source: "community", communityHorseId: horse }),
-  });
-  assert.equal(refused.status, 403);
-  const profile = await get(`/api/community/horses/${horse}`, otherToken);
-  assert.equal(profile.status, 200);
-  assert.equal(profile.data.horse.granted, false);
-  await db.query(
-    "insert into care_providers(horse_id, provider_type, account_id, access, status, accepted_at, created_by) values ($1, 'trainer', $2, 'view', 'active', now(), $3)",
-    [horse, other, owner],
-  );
-  const granted = await get(`/api/community/horses/${horse}`, otherToken);
-  assert.equal(granted.data.horse.granted, true);
+test("a signed-in member can track a public horse", async () => {
   const added = await fetch(origin + "/api/my-racing/virtual", {
     method: "POST",
     headers: { Authorization: "Bearer " + otherToken, "Content-Type": "application/json" },

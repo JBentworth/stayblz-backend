@@ -182,13 +182,7 @@ test("community horses: added only when visible, live data follows the owner's p
   assert.equal((await call(dan, mine, { body: { source: "community", communityHorseId: hidden } })).status, 404);
   assert.equal((await call(dan, mine, { body: { source: "community", communityHorseId: followersOnly } })).status, 404);
   assert.equal((await call(dan, "/api/community/people/" + ann + "/follow", { body: {} })).status, 200);
-  assert.equal((await call(dan, mine, { body: { source: "community", communityHorseId: open } })).status, 403, "seeing a horse is not a grant to add it");
-  assert.equal((await call(dan, mine, { body: { source: "community", communityHorseId: followersOnly } })).status, 403);
-  await db.query(
-    "insert into care_providers(horse_id, provider_type, account_id, access, status, accepted_at, created_by) values ($1, 'trainer', $2, 'view', 'active', now(), $3), ($4, 'trainer', $2, 'view', 'active', now(), $3)",
-    [open, dan, ann, followersOnly],
-  );
-  assert.equal((await call(dan, mine, { body: { source: "community", communityHorseId: followersOnly } })).status, 201, "a granted follower may add it");
+  assert.equal((await call(dan, mine, { body: { source: "community", communityHorseId: followersOnly } })).status, 201, "followers may add it");
 
   const added = await call(dan, mine, { body: { source: "community", communityHorseId: open } });
   assert.equal(added.status, 201, JSON.stringify(added.data));
@@ -210,10 +204,6 @@ test("community horses: added only when visible, live data follows the owner's p
 
   // The team list re-checks per viewer: the followers-only horse added by Ben's team...
   await call(ben, "/api/community/people/" + ann + "/follow", { body: {} });
-  await db.query(
-    "insert into care_providers(horse_id, provider_type, account_id, access, status, accepted_at, created_by) values ($1, 'trainer', $2, 'view', 'active', now(), $3)",
-    [followersOnly, ben, ann],
-  );
   const teamCopy = await call(ben, team, { team: stable, body: { source: "community", communityHorseId: followersOnly } });
   assert.equal(teamCopy.status, 201);
   // ...shows Cat (who doesn't follow Ann) only the copied details.
