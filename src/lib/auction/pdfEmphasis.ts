@@ -3,6 +3,7 @@
  * Helvetica-Bold / Helvetica-Black are bold. A source with no font names is emphasis "unknown".
  */
 import { inflateRawSync, inflateSync } from "node:zlib";
+import pdfParse from "pdf-parse";
 
 export type GradeTag = "G1" | "G2" | "G3" | "L";
 export type Emphasis = "winner" | "placed" | "none" | "unknown";
@@ -709,6 +710,118 @@ export function catalogSheet(paragraphs: CatalogParagraph[] | undefined): { sire
   }
   if (!sireRuns.length && !dams.length) return null;
   return { sireParagraph: { indentLevel: 0, updatedMarker: false, runs: sireRuns }, dams };
+}
+
+function decodePdfName(name: string): string {
+  return name.replace(/#([0-9A-Fa-f]{2})/g, (_, hex: string) => String.fromCharCode(parseInt(hex, 16))).replace(/^[A-Z]{6}\+/, "");
+}
+
+function faceIsBold(name: string): boolean {
+  return /bold|black|heavy|demi/i.test(decodePdfName(name));
+}
+
+/** Object streams and ordinary objects, so a BaseFont can be read back by its id. */
+function pdfObjects(body: Buffer): { objects: Record<number, string>; streams: string[] } {
+  const objects: Record<number, string> = {};
+  const streams: string[] = [body.toString("latin1")];
+  let cursor = 0;
+  while (cursor < body.length) {
+    const at = body.indexOf("stream", cursor);
+    if (at < 0) break;
+    const dict = body.subarray(Math.max(0, at - 240), at).toString("latin1");
+    const start = body.indexOf(0x0a, at) + 1;
+    const end = body.indexOf("endstream", start);
+    if (start <= 0 || end < 0) break;
+    cursor = end + 9;
+    let text = "";
+    for (const inflate of [inflateSync, inflateRawSync]) {
+      try {
+        text = inflate(body.subarray(start, end)).toString("latin1");
+        break;
+      } catch {
+        /* this stream is not deflated */
+      }
+    }
+    if (!text) continue;
+    streams.push(text);
+    if (!dict.includes("/ObjStm")) continue;
+    const count = Number(dict.match(/\/N\s+(\d+)/)?.[1] ?? 0);
+    const first = Number(dict.match(/\/First\s+(\d+)/)?.[1] ?? 0);
+    if (!count || !first) continue;
+    const nums = text.slice(0, first).trim().split(/\s+/).map(Number);
+    const pairs: { id: number; at: number }[] = [];
+    for (let i = 0; i < count * 2; i += 2) pairs.push({ id: nums[i] ?? 0, at: first + (nums[i + 1] ?? 0) });
+    pairs.sort((a, b) => a.at - b.at);
+    for (let i = 0; i < pairs.length; i++) {
+      const next = pairs[i + 1]?.at ?? text.length;
+      if (pairs[i]!.id) objects[pairs[i]!.id] = text.slice(pairs[i]!.at, next);
+    }
+  }
+  for (const text of streams) {
+    for (const match of text.matchAll(/(\d+)\s+0\s+obj\b([\s\S]*?)\bendobj\b/g)) {
+      const id = Number(match[1]);
+      if (id && !objects[id]) objects[id] = match[2] ?? "";
+    }
+  }
+  return { objects, streams };
+}
+
+function fontWeightByResource(body: Buffer): Map<string, boolean> | null {
+  const { objects } = pdfObjects(body);
+  const dict = Object.values(objects).find((value) => /\/F\d+\s+\d+\s+0\s+R/.test(value));
+  if (!dict) return null;
+  const weight = new Map<string, boolean>();
+  for (const match of dict.matchAll(/\/(F\d+)\s+(\d+)\s+0\s+R/g)) {
+    const base = objects[Number(match[2])]?.match(/\/BaseFont\s*\/([^\s/>]+)/)?.[1];
+    if (base) weight.set(match[1]!, faceIsBold(base));
+  }
+  return weight.size ? weight : null;
+}
+
+/**
+ * One text item and whether its font is a bold, black, or heavy face.
+ * pdf.js names the face `g_d0_f1`. That id is paired with the page's `/F0` resource in the order each is first used.
+ */
+export async function catalogFontSpans(body: Buffer): Promise<{ text: string; bold: boolean }[] | null> {
+  if (body.length < 5 || body.subarray(0, 4).toString("latin1") !== "%PDF") return null;
+  const parsedPdf = pdfObjects(body);
+  const weight = fontWeightByResource(body);
+  const content = parsedPdf.streams.find((value) => value.includes("BT") && value.includes("Tf"));
+  const resourceOrder: string[] = [];
+  if (content && weight) {
+    for (const match of content.matchAll(/\/(F\d+)\s+[\d.]+\s+Tf/g)) {
+      if (!resourceOrder.includes(match[1]!)) resourceOrder.push(match[1]!);
+    }
+  }
+  try {
+    const seen: string[] = [];
+    const items: { text: string; font: string }[] = [];
+    const parse = pdfParse as (data: Buffer, options: { pagerender: (page: { getTextContent: (options: object) => Promise<{ items: { str?: string; fontName?: string }[] }> }) => Promise<string> }) => Promise<unknown>;
+    await parse(body, {
+      pagerender(page) {
+        return page.getTextContent({ normalizeWhitespace: false, disableCombineTextItems: false }).then((text) => {
+          for (const item of text.items) {
+            const value = item.str ?? "";
+            if (!value) continue;
+            const font = item.fontName ?? "";
+            if (font && !seen.includes(font)) seen.push(font);
+            items.push({ text: value, font });
+          }
+          return "";
+        });
+      },
+    });
+    if (weight && resourceOrder.length && resourceOrder.length === seen.length && [...weight.values()].some(Boolean)) {
+      const boldOf = new Map(seen.map((font, index) => [font, weight.get(resourceOrder[index]!) === true]));
+      return items.map((item) => ({ text: item.text, bold: boldOf.get(item.font) === true }));
+    }
+  } catch {
+    /* the text layer can still come from the catalog parser below */
+  }
+  const parsed = catalogParagraphsFromPdf(body);
+  if (!parsed?.known) return null;
+  const runs = parsed.paragraphs.flatMap((paragraph) => paragraph.runs.filter((run) => run.text).map((run) => ({ text: run.text, bold: run.bold === true })));
+  return runs.some((run) => run.bold) ? runs : null;
 }
 
 function clientRun(run: CatalogRun): ClientRun {

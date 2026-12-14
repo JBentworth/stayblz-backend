@@ -146,6 +146,40 @@ test("a missing 3rd dam comes from the maternal pedigree chart, still in book or
   assert.deepEqual(page.sections.map((row) => row.id).filter((id) => id === "sire" || id.startsWith("dam-")), ["sire", "dam-1", "dam-2", "dam-3"]);
 });
 
+test("black type follows the font, and the sire paragraph stays bold", () => {
+  const { applyBlackType, buildOwnCatalog } = require("../dist/lib/auction/catalogBuild");
+  const page = buildOwnCatalog(
+    "By TAPIT (2001). Leading sire.\n1st dam\nSTORMY SUNDAY, by Sir Cat. Dam of 9 foals. HANSEN(c. by Tapit). Anonymity(f. by Tapit). Tapanna (g. by Tapit).\n",
+    { name: "Anonymity", sourceUrl: "https://example.com/anonymity", fetchedAt: "2026-12-14T00:00:00.000Z" },
+  );
+  const painted = applyBlackType(page, [
+    { text: "HANSEN", bold: true },
+    { text: "Anonymity", bold: true },
+    { text: "Tapanna", bold: false },
+    { text: "By TAPIT", bold: true },
+  ]);
+  const sire = painted.sections.find((row) => row.id === "sire");
+  assert.ok(sire.lines.every((line) => line.spans.every((span) => span.bold)));
+  const dam = painted.sections.find((row) => row.id === "dam-1");
+  const spans = dam.lines.flatMap((line) => line.spans);
+  assert.equal(spans.find((span) => span.text === "HANSEN").bold, true);
+  assert.equal(spans.find((span) => span.text === "Anonymity").bold, true);
+  assert.equal(spans.find((span) => /Tapanna/.test(span.text)).bold, false);
+  const sheet = require("../dist/lib/auction/catalogBuild").pedigreeFrom(painted);
+  assert.equal(sheet.dams[0].paragraphs[0].runs.find((run) => run.text === "HANSEN").bold, true);
+});
+
+test("the OBS and Saratoga PDFs mark Hansen, Perfect Sting, and Celtic New Year bold", async () => {
+  const { catalogFontSpans } = require("../dist/lib/auction/pdfEmphasis");
+  const obs = await catalogFontSpans(fs.readFileSync("tests/fixtures/catalog/obs-2023-85.pdf"));
+  const saratoga = await catalogFontSpans(fs.readFileSync("tests/fixtures/catalog/fasig-2024-1015-159.pdf"));
+  assert.equal(obs.find((item) => item.text === "HANSEN").bold, true);
+  assert.equal(obs.find((item) => item.text === "Anonymity").bold, true);
+  assert.equal(obs.find((item) => item.text.startsWith("Tapanna")).bold, false);
+  assert.equal(saratoga.find((item) => item.text === "CELTIC NEW YEAR").bold, true);
+  assert.equal(saratoga.find((item) => item.text === "PERFECT STING").bold, true);
+});
+
 test("an own page is labeled as the horse's catalog, and the dam text leaves the label off", () => {
   const { ownCatalogFrom, stripCatalogLead } = require("../dist/lib/auction/catalogBuild");
   assert.equal(

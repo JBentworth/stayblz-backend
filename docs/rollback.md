@@ -135,7 +135,7 @@ The down file drops the fetch cache and the name, image, and covering-sire colum
 
 How the page is made (`src/lib/auction/catalogBuilt.ts`): find the horse's hip in `auction_hip_index` (thoroughbred only), read the official PDF through `catalogFetch` (robots.txt, one request at a time), and build the page from its words. The printed page decides who the horse is. It is the horse's own page when the printed name matches, or when it was sold unnamed and the sire, dam, and foal year all match. A relative's page gives a "Suggested match · Not verified". Otherwise the answer is 404 `catalog_not_on_file`. A sale site that does not answer is 503 `catalog_busy`. With `FEATURE_CATALOG_PAYWALL=on` it answers 403, because paid pages are opened from their sale.
 
-Read pages are kept in `catalog_built_pages` under `hip:v1:<house>:<sale>:<hip>` for 7 days, at most 3,000 of them. Deleting rows there is safe: the page is read again. Raise `v1` after a change to the builder that must replace saved pages.
+Read pages are kept in `catalog_built_pages` under `hip:v2:<house>:<sale>:<hip>` for 7 days, at most 3,000 of them. Deleting rows there is safe: the page is read again. Raise the version after a change to the builder that must replace saved pages.
 
 Apply, after catalog resolve:
 

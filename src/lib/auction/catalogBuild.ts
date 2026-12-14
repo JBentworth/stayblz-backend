@@ -195,13 +195,92 @@ export function pedigreeFrom(built: Pick<BuiltCatalog, "sections">): {
   const dams = ["dam-1", "dam-2", "dam-3", "dam-4"].flatMap((id) => {
     const row = section(id);
     if (!row) return [];
+    const runs = runsOf(row);
+    if (!runs.length) return [];
     return [{
       label: row.label,
-      paragraphs: [{ indentLevel: 0, runs: [{ text: stripCatalogLead(row.label, row.text), bold: false }] }],
+      paragraphs: [{ indentLevel: 0, runs }],
       sourceUrl: row.source.sourceUrl,
     }];
   });
   return { sireParagraph: sire?.text ?? "", dams };
+}
+
+const CONVENTION = "black type from all-caps names; no font weight in the file";
+
+function runsOf(section: BuiltSection): { text: string; bold: boolean }[] {
+  const runs: { text: string; bold: boolean }[] = [];
+  const bold = section.id === "sire";
+  for (const line of section.lines) {
+    if (runs.length && line.text) runs.push({ text: " ", bold: false });
+    const spans = line.spans.length ? line.spans : [{ text: line.text, bold: false, italic: false }];
+    for (const span of spans) if (span.text) runs.push({ text: span.text, bold: bold || span.bold });
+  }
+  if (!runs.length && section.text) runs.push({ text: section.text, bold });
+  if (runs[0]) runs[0] = { ...runs[0], text: stripCatalogLead(section.label, runs[0].text) };
+  return runs.filter((run) => run.text);
+}
+
+/** Bold spans from the PDF's font weight. With no font weight, all-caps names in a dam line are black type, and the source says so. The sire paragraph is bold throughout. */
+export function applyBlackType(built: BuiltCatalog, items: { text: string; bold: boolean }[] | null): BuiltCatalog {
+  const needles = [...new Set((items ?? []).filter((item) => item.bold && item.text.trim().length >= 3).map((item) => item.text))];
+  const fonts = needles.length > 0;
+  let convention = false;
+  const sections = built.sections.map((section) => {
+    if (section.id === "sire") return forceBold(section);
+    if (!section.id.startsWith("dam")) return section;
+    if (fonts) return paintNeedles(section, needles);
+    convention = true;
+    return paintNeedles(section, capsNames(section.text), CONVENTION);
+  });
+  return {
+    ...built,
+    sections,
+    ...(convention && !built.note.includes(CONVENTION) ? { note: [built.note, CONVENTION].filter(Boolean).join(" ") } : {}),
+  };
+}
+
+function forceBold(section: BuiltSection): BuiltSection {
+  const lines = (section.lines.length ? section.lines : [{ text: section.text, caps: true, kind: "lead" as const, spans: [] }]).map((line) => ({
+    ...line,
+    spans: [{ text: line.text, bold: true, italic: false }],
+  }));
+  return { ...section, lines };
+}
+
+function paintNeedles(section: BuiltSection, needles: string[], flag = ""): BuiltSection {
+  const lines = section.lines.map((line) => {
+    const spans = splitBold(line.text, needles);
+    return spans.length ? { ...line, spans } : line;
+  });
+  const from = flag && !section.source.from.includes(flag) ? [section.source.from, flag].filter(Boolean).join(" · ") : section.source.from;
+  return { ...section, lines, source: { ...section.source, from } };
+}
+
+function splitBold(text: string, needles: string[]): BuiltSpan[] {
+  const sorted = [...new Set(needles.filter((needle) => needle.trim().length >= 3))].sort((a, b) => b.length - a.length);
+  const spans: BuiltSpan[] = [];
+  let index = 0;
+  while (index < text.length) {
+    const found = sorted.find((needle) => text.startsWith(needle, index));
+    if (found) {
+      spans.push({ text: found, bold: true, italic: false });
+      index += found.length;
+      continue;
+    }
+    let next = text.length;
+    for (const needle of sorted) {
+      const at = text.indexOf(needle, index);
+      if (at >= 0 && at < next) next = at;
+    }
+    spans.push({ text: text.slice(index, next), bold: false, italic: false });
+    index = next;
+  }
+  return spans.filter((span) => span.text);
+}
+
+function capsNames(text: string): string[] {
+  return [...text.matchAll(/\b[A-Z][A-Z'’.-]+(?:\s+[A-Z][A-Z'’.-]+)*\b/g)].map((match) => match[0]).filter((name) => name.length >= 3 && !/^(?:BY|DAM|OF|THE|AND|IN|AT|TO|OR|A)$/.test(name));
 }
 
 export function rebuildCatalog(ask: CatalogAsk, pages: CatalogTextPage[], sale?: CatalogSale | null): BuiltCatalog | null {

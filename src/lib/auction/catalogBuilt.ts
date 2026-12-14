@@ -11,10 +11,11 @@ import { supabase } from "../supabase";
 import { auctionNameKey } from "./facts";
 import { saleYearOf, sourceLine, type CatalogSourceLine } from "./catalogMatch";
 import { headerFromPdfText } from "./catalogAccuracy";
-import { buildOwnCatalog, catalogDate, catalogSort, completeFromFamily, fillCatalogGaps, orderSections, ownCatalogFrom, rebuildCatalog, stripCatalogLead, type BuiltCatalog, type BuiltSection, type CatalogSale, type CatalogTextPage, type FamilySource } from "./catalogBuild";
+import { applyBlackType, buildOwnCatalog, catalogDate, catalogSort, completeFromFamily, fillCatalogGaps, orderSections, ownCatalogFrom, rebuildCatalog, stripCatalogLead, type BuiltCatalog, type BuiltSection, type CatalogSale, type CatalogTextPage, type FamilySource } from "./catalogBuild";
 import { CatalogFetchError, catalogGet } from "./http";
 import { digitalEntryFrom, printedPagesFrom, type DigitalListing } from "./fasigDigital";
 import { extractPdfText } from "./pdfText";
+import { catalogFontSpans } from "./pdfEmphasis";
 
 export type BuiltAsk = { name: string; sire: string; dam: string; year: number | null };
 
@@ -362,7 +363,7 @@ const misses = new Map<string, number>();
 const inFlight = new Map<string, Promise<HipPage | null>>();
 
 function pageKey(row: HipRow): string {
-  return `hip:v1:${row.house}:${row.sale_code}:${row.hip}`.slice(0, 200);
+  return `hip:v2:${row.house}:${row.sale_code}:${row.hip}`.slice(0, 200);
 }
 
 async function readHip(row: HipRow, reads: { left: number }): Promise<HipPage | null> {
@@ -395,7 +396,7 @@ async function readHip(row: HipRow, reads: { left: number }): Promise<HipPage | 
  * The sale company's file is read only while the page is being generated, then the official URL stays a source link.
  */
 function storedKey(row: Pick<HipRow, "house" | "sale_code" | "hip">): string {
-  return `stayblz:v7:${row.house}:${row.sale_code}:${row.hip}`.slice(0, 200);
+  return `stayblz:v8:${row.house}:${row.sale_code}:${row.hip}`.slice(0, 200);
 }
 
 /** A named horse keeps that name. An unnamed yearling page says so, instead of titling itself by the parents. */
@@ -703,6 +704,8 @@ async function fetchHip(row: HipRow, key: string): Promise<HipPage | null> {
     page = null;
   }
   if (!page) return miss(key);
+  const items = pdf ? await catalogFontSpans(body).catch(() => null) : null;
+  page = { ...page, built: applyBlackType(page.built, items) };
   await savePage(key, page).catch(() => undefined);
   return page;
 }
