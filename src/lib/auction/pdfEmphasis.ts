@@ -75,7 +75,8 @@ function contentRank(text: string): number {
 
 function toRun(run: RawRun, fonts: Record<string, Face>, known: boolean): CatalogRun {
   const face = run.font ? fonts[run.font] : undefined;
-  const bold = face ? fontBold(face) : null;
+  const punctuation = /^[\s.,;:)]+$/.test(run.text);
+  const bold = punctuation ? false : face ? fontBold(face) : null;
   const grade = gradeOf(run.text);
   const caps = isCaps(run.text);
   const emphasis = emphasisOf(bold, caps, grade);
@@ -149,14 +150,29 @@ function groupParagraphs(runs: CatalogRun[], raw: RawRun[]): CatalogParagraph[] 
     const run = runs[index]!;
     const at = raw[index]!;
     if (/^(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)$/i.test(run.text.trim())) continue;
-    const line = lines.find((row) => Math.abs(row.y - at.y) < 2 && at.x + 8 >= row.x && at.x - row.end < 55);
+    const damLabel = run.text.match(/^(1st|2nd|3rd|4th) dam\b/i);
+    let piece = run;
+    let place = at;
+    if (damLabel && run.text.trim() !== damLabel[0]) {
+      lines.push({ runs: [{ ...run, text: damLabel[0] }], x: at.x, y: at.y, end: at.x + 40 });
+      const rest = run.text.slice(damLabel[0].length).replace(/^\s+/, "");
+      if (!rest) continue;
+      piece = { ...run, text: rest };
+      place = { ...at, x: at.x + 48, text: rest };
+    } else if (/^(1st|2nd|3rd|4th) dam$/i.test(run.text.trim())) {
+      lines.push({ runs: [run], x: at.x, y: at.y, end: at.x + at.width });
+      continue;
+    }
+    // Same baseline, in stream order. A correction is painted later with an absolute
+    // position that can fall backward over the line, so x proximity is not the join test.
+    const candidate = lines[lines.length - 1];
+    const line = candidate && Math.abs(candidate.y - place.y) < 2 && place.x + 12 >= candidate.x && !/^(1st|2nd|3rd|4th) dam$/i.test(lineText(candidate.runs).trim()) ? candidate : undefined;
     if (line) {
-      line.runs.push(run);
-      line.end = Math.max(line.end, at.x + at.width);
-      line.x = Math.min(line.x, at.x);
-    } else lines.push({ runs: [run], x: at.x, y: at.y, end: at.x + at.width });
+      line.runs.push(piece);
+      line.end = Math.max(line.end, place.x + place.width);
+      line.x = Math.min(line.x, place.x);
+    } else lines.push({ runs: [piece], x: place.x, y: place.y, end: place.x + place.width });
   }
-  for (const line of lines) line.runs.sort((a, b) => raw[runs.indexOf(a)]!.x - raw[runs.indexOf(b)]!.x);
   lines.sort((a, b) => b.y - a.y);
   const start = lines.findIndex((line) => /^By [A-Z]/.test(lineText(line.runs).trim()));
   if (start < 0) return [];
@@ -405,6 +421,8 @@ function emit(runs: RawRun[], text: string, font: string | null, tm: number[], f
       x += width;
     }
   }
+  // Tj does not move the text matrix. A following Td is relative to the Tm that
+  // was set, and a following Tj on this baseline is joined in stream order.
   return clock;
 }
 
@@ -415,7 +433,8 @@ function splitLeadingName(text: string): string[] {
 }
 
 function splitGrade(text: string): string[] {
-  const parts = text.split(/(\[G[123]\]|\[L\])/g).filter((part) => part !== "");
+  const opened = text.replace(/\[RG([123])\]/g, "[R] [G$1]");
+  const parts = opened.split(/(\[G[123]\]|\[L\]|\[R\])/g).filter((part) => part !== "");
   return parts.length ? parts : [text];
 }
 

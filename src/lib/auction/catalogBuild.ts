@@ -562,12 +562,14 @@ function sectionsFromPdf(pdf: Buffer, source: SourceMark): BuiltSection[] | null
       sections.push(ready("sire", "Sire", [line], line.text, source));
       continue;
     }
-    const label = runsText(paragraph.runs).trim().match(/^(1st|2nd|3rd|4th) dam$/i);
+    const label = runsText(paragraph.runs).replace(/\s+/g, " ").trim().match(/^(1st|2nd|3rd|4th) dam\b/i);
     if (label && paragraph.kind === "damHeading") {
       i++;
       const lines: BuiltLine[] = [];
+      const rest = stripLeadingLabel(paragraph.runs, label[0]);
+      if (rest.length) lines.push(lineFromRuns(rest, "lead"));
       while (i < list.length && (list[i]!.kind === "damHeading" || list[i]!.kind === "dam")) {
-        if (/^(1st|2nd|3rd|4th) dam$/i.test(runsText(list[i]!.runs).trim())) break;
+        if (/^(1st|2nd|3rd|4th) dam\b/i.test(runsText(list[i]!.runs).replace(/\s+/g, " ").trim())) break;
         const line = lineFromRuns(list[i]!.runs, "lead");
         if (!lines.length) lines.push(line);
         else appendLine(lines[0]!, line);
@@ -621,6 +623,27 @@ function sectionsFromPdf(pdf: Buffer, source: SourceMark): BuiltSection[] | null
   return sections.length ? sections : null;
 }
 
+function stripLeadingLabel(runs: CatalogRun[], label: string): CatalogRun[] {
+  const out: CatalogRun[] = [];
+  let pending = label;
+  for (const run of runs) {
+    if (!pending) {
+      out.push(run);
+      continue;
+    }
+    const flat = run.text.replace(/\s+/g, " ");
+    if (pending.startsWith(flat.trim()) || flat.trim().startsWith(pending)) {
+      const rest = flat.replace(/^\s*/, "").slice(pending.length).replace(/^\s+/, "");
+      pending = flat.trim().startsWith(pending) ? "" : pending.slice(flat.trim().length).trim();
+      if (rest) out.push({ ...run, text: rest });
+      continue;
+    }
+    pending = "";
+    out.push(run);
+  }
+  return out;
+}
+
 function runsText(runs: CatalogRun[]): string {
   return runs.map((run) => run.text).join("");
 }
@@ -640,7 +663,13 @@ function lineFromRuns(runs: CatalogRun[], kind: BuiltLine["kind"]): BuiltLine {
     if (last && last.bold === bold && last.italic === italic) last.text += text;
     else spans.push({ text, bold, italic });
   }
-  const text = spans.map((span) => span.text).join("").replace(/[ \t]{2,}/g, " ").trim();
+  for (let index = 0; index < spans.length; index++) {
+    const span = spans[index]!;
+    const next = spans[index + 1];
+    span.text = span.text.replace(/ +([,.;:])/g, "$1");
+    if (next && /^[,.;:]/.test(next.text)) span.text = span.text.replace(/ +$/, "");
+  }
+  const text = spans.map((span) => span.text).join("").replace(/[ \t]{2,}/g, " ").replace(/ +([,.;:])/g, "$1").trim();
   const named = spans.find((span) => /[A-Za-z]{3,}/.test(span.text));
   const letters = named?.text.replace(/[^A-Za-z]/g, "") ?? "";
   const caps = !!named && named.bold && letters.length >= 3 && letters === letters.toUpperCase();
@@ -648,8 +677,14 @@ function lineFromRuns(runs: CatalogRun[], kind: BuiltLine["kind"]): BuiltLine {
 }
 
 function appendLine(target: BuiltLine, extra: BuiltLine) {
-  target.text = `${target.text} ${extra.text}`.replace(/\s+/g, " ").trim();
-  target.spans = [...target.spans, { text: " ", bold: false, italic: false }, ...extra.spans];
+  const punct = /^[,.;:]/.test(extra.text);
+  if (punct) {
+    const last = target.spans[target.spans.length - 1];
+    if (last) last.text = last.text.replace(/ +$/, "");
+  }
+  const glue = punct ? "" : " ";
+  target.spans = [...target.spans, ...(glue ? [{ text: glue, bold: false, italic: false }] : []), ...extra.spans];
+  target.text = target.spans.map((span) => span.text).join("").replace(/ +([,.;:])/g, "$1").replace(/[ \t]{2,}/g, " ").trim();
   target.caps = target.caps || extra.caps;
 }
 

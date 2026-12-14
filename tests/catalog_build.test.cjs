@@ -309,12 +309,39 @@ test("catalog bold follows each PDF font run, and every printed dam and footer i
   assert.equal(gun.bracket.find((row) => row.role === "sdd").name, "Send Me The Candy SI 97");
   assert.equal(gun.bracket.find((row) => row.role === "ss").name, "Good Reason Sa SI 102");
   const pistol = gun.sections.flatMap((section) => section.lines).find((line) => line.text.includes("Pistol Petey"));
-  assert.match(pistol.text, /fnl \[RG2\]/);
-  assert.equal(pistol.text.includes("[R] [RG2]"), false);
+  assert.match(pistol.text, /fnl \[R\] \[G2\]\)\./);
+  assert.equal(/\[RG2\]/.test(pistol.text), false);
+  const sunday = gun.sections.flatMap((section) => section.lines).find((line) => line.text.includes("THE SUNDAY ASSASSIN"));
+  assert.match(sunday.text, /Remington Champ\. Challenge \[G2\], Will Rogers Juvenile Challenge S\., 3rd Will Rogers Derby Challenge, finalist in Remington Champ\. \[G1\]\./);
   const hock = gun.sections.flatMap((section) => section.lines).find((line) => line.text.includes("Doc Hockaday"));
   assert.match(hock.text, /\[R\] \[G3\]/);
+  const gradePeriod = gun.sections.flatMap((section) => section.lines).flatMap((line) => line.spans).find((span) => span.text === "[G1]");
+  assert.equal(gradePeriod.bold, true);
+  const period = gun.sections.flatMap((section) => section.lines).flatMap((line) => line.spans).find((span) => span.text === ".");
+  if (period) assert.equal(period.bold, false);
+  for (const span of gun.sections.flatMap((section) => section.lines).flatMap((line) => line.spans)) {
+    if (span.bold && span.text.length < 24) assert.equal(/\[(?:G[123]|R|L)\]\./.test(span.text), false, span.text);
+  }
   assert.equal(panther.header.bookTitle, "Dark Bay or Brown Colt");
   assert.equal(panther.header.breed, "TB");
+});
+
+test("catalog lines do not glue a grade into a word or leave a space before punctuation", async () => {
+  const pages = [
+    buildOwnCatalog(pantherText, { name: "Panther Island", sourceUrl: "https://www.fasigtipton.com/catalogs/2020/1026/web.pdf", fetchedAt }, fs.readFileSync("tests/fixtures/catalog/fasig-2020-1026-98.pdf")),
+    buildOwnCatalog(anonymityText, { name: "Anonymity", sourceUrl: entry, fetchedAt }, fs.readFileSync("tests/fixtures/catalog/fasig-digital-659.pdf")),
+    buildOwnCatalog(await extractPdfText(fs.readFileSync("tests/fixtures/catalog/heritage-2024-qhy-609.pdf")), { name: "Gunsumoke", sourceUrl: "https://heritageplace.com/sales_2024/QHY/SessionThree-Hips609-911.pdf", fetchedAt }, fs.readFileSync("tests/fixtures/catalog/heritage-2024-qhy-609.pdf")),
+    rebuildCatalog(
+      { name: "Anonymity", sire: "Tapit", dam: "Stormy Sunday", year: 2014 },
+      [{ name: "Hansen", sire: "Tapit", dam: "Stormy Sunday", year: 2009, namedOnPage: true, relation: "full_sibling", text: await extractPdfText(fs.readFileSync("tests/fixtures/catalog/hansen-2011-tdn.pdf")), sourceUrl: "https://www.thoroughbreddailynews.com/pdf/pedigrees/Hansen.pdf", fetchedAt }],
+    ),
+  ];
+  const bad = /\[RG[123]\]|[A-Za-z]\[(?:G[123]|R|L)\]|\[(?:G[123]|R|L)\][A-Za-z]| +[,.;]/;
+  for (const page of pages) {
+    for (const line of page.sections.flatMap((section) => section.lines)) {
+      assert.equal(bad.test(line.text), false, line.text.slice(0, 180));
+    }
+  }
 });
 
 test("the Stayblz catalog flag is off until it is turned on", () => {
