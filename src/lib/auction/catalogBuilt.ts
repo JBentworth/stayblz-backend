@@ -395,7 +395,7 @@ async function readHip(row: HipRow, reads: { left: number }): Promise<HipPage | 
  * The sale company's file is read only while the page is being generated, then the official URL stays a source link.
  */
 function storedKey(row: Pick<HipRow, "house" | "sale_code" | "hip">): string {
-  return `stayblz:v5:${row.house}:${row.sale_code}:${row.hip}`.slice(0, 200);
+  return `stayblz:v6:${row.house}:${row.sale_code}:${row.hip}`.slice(0, 200);
 }
 
 /** A named horse keeps that name. An unnamed yearling page says so, instead of titling itself by the parents. */
@@ -441,7 +441,7 @@ async function buildStoredCatalog(row: HipRow & { id?: string; sire_key?: string
     if (error instanceof CatalogBusyError) throw error;
     return null;
   });
-  let built = own?.built ?? skeleton(row);
+  let built = stampBookDate(own?.built ?? skeleton(row), row);
   if (row.sire && row.dam) {
     const family = await familySources(row);
     if (family.length) built = completeFromFamily(built, family);
@@ -559,6 +559,19 @@ function orderCatalog(built: BuiltCatalog): BuiltCatalog {
       sourceUrl: section.source.sourceUrl,
     })),
   };
+}
+
+/** The horse's own sections show the catalog date. A later relative label replaces the ones it supplies. */
+function stampBookDate(built: BuiltCatalog, row: HipRow): BuiltCatalog {
+  const when = catalogDate(row);
+  if (!when) return built;
+  const shown = /^\d{4}-\d{2}-\d{2}/.test(when) ? `${when.slice(0, 10)}T00:00:00.000Z` : when;
+  const book = [row.sale_name, row.hip ? `Hip ${row.hip}` : "", when].filter(Boolean).join(" · ");
+  const sections = built.sections.map((section) => {
+    const from = section.source.from.includes(when) ? section.source.from : `${section.source.from} · ${book}`;
+    return { ...section, source: { ...section.source, from, fetchedAt: shown, citation: section.source.citation || from } };
+  });
+  return orderCatalog({ ...built, sections });
 }
 
 function stampConsignor(built: BuiltCatalog, text: string): BuiltCatalog {
