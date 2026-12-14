@@ -60,7 +60,7 @@ test("Anonymity's Stayblz page uses her own catalog words, and the sale stays of
   assert.equal(page.bracket.find((row) => row.role === "ddd").name, "Tescudera");
   assert.equal(page.sections[0].source.citation, "Fasig-Tipton December Digital 2026 · Hip 659");
   for (const section of page.sections) {
-    const body = section.text.replace(/^(?:1st dam|2nd dam|3rd dam|Race Record:|Produce Record:)\s+/i, "");
+    const body = section.text.replace(/^(?:1st dam|2nd dam|3rd dam|4th dam)\s+/i, "");
     const joined = section.lines.map((line) => line.text).join(" ").replace(/\s+/g, " ").trim();
     assert.equal(joined, body.replace(/\s+/g, " ").trim(), section.id);
     assert.equal(section.lines.some((line) => line.text.startsWith(section.label)), false);
@@ -71,11 +71,16 @@ test("Anonymity's Stayblz page uses her own catalog words, and the sale stays of
   assert.equal(second.lines.some((line) => line.text.startsWith("Isabella Monique")), true);
   assert.equal(second.lines.some((line) => line.text.startsWith("Tbtwelve")), true);
   const produceLines = page.sections.find((section) => section.id === "produce");
-  assert.deepEqual(produceLines.lines.map((line) => line.text.slice(0, 4)), ["2024", "2021", "2022", "2023", "2025", "Not "]);
+  assert.match(produceLines.lines[0].text, /^Produce Record: 2024 /);
+  assert.equal(produceLines.lines[0].spans[0].bold, true);
+  assert.deepEqual(produceLines.lines.slice(1).map((line) => line.text.slice(0, 4)), ["2021", "2022", "2023", "2025", "Not "]);
   assert.match(produceLines.lines[2].text, /Winner at 4, 2026, \$79,563\./);
   assert.equal(produceLines.lines.at(-1).text, "Not mated.");
   assert.match(sire.text, /^By TAPIT \(2001\), \[G1\], \$557,300, leading sire\./);
-  assert.equal(race.lines.filter((line) => /at 4,/.test(line.text)).length, 2);
+  assert.equal(race.lines.length, 1);
+  assert.match(race.lines[0].text, /^Race Record:/);
+  assert.equal(race.lines[0].spans[0].bold, true);
+  assert.equal((race.lines[0].text.match(/at 4,/g) || []).length, 2);
   assert.equal(
     race.text,
     "Race Record: At 2, unraced; at 3, one win, once 2nd in 2 starts; at 4, unraced; at 5, twice 2nd (Great Lady M S. [G2], LRC, $40,000, Rancho Bernardo H. [G3], DMR, $20,000), once 3rd (L.A. Woman S. [G3], SA, $12,000); at 4, two wins, twice 2nd (L.A. Woman S. [G3], SA, $20,000, Rancho Bernardo H. [G3], DMR, $20,000), once 3rd (Breeders' Cup Filly and Mare Sprint [G1], CD, $90,000). Totals: 3 wins, 5 times 2nd, twice 3rd, earned $324,200.",
@@ -265,10 +270,13 @@ test("catalog bold follows each PDF font run, and every printed dam and footer i
   assert.equal(boldNames(anon)[0].startsWith("Anonymity"), true);
   assert.equal(plain(stormy.lines.find((line) => line.text.startsWith("Tapanna"))), true);
   const race = anonymity.sections.find((section) => section.id === "race");
-  assert.equal(race.lines.filter((line) => /at 4,/.test(line.text)).length, 2);
+  assert.equal(race.lines.length, 1);
+  assert.match(race.lines[0].text, /^Race Record:/);
+  assert.equal((race.text.match(/at 4,/g) || []).length, 2);
   assert.match(race.text, /Rancho Bernardo H\./);
   const produce = anonymity.sections.find((section) => section.id === "produce");
-  assert.match(produce.lines[0].text, /^2024 bred to Olympiad\./);
+  assert.match(produce.lines[0].text, /^Produce Record: 2024 bred to Olympiad\./);
+  assert.equal(produce.lines[0].spans[0].bold, true);
   assert.equal(produce.lines.some((line) => line.text === "Not mated."), true);
 
   const gunText = await extractPdfText(fs.readFileSync("tests/fixtures/catalog/heritage-2024-qhy-609.pdf"));
@@ -292,6 +300,21 @@ test("catalog bold follows each PDF font run, and every printed dam and footer i
   const flags = gun.sections.find((section) => section.id === "footer");
   assert.equal(flags.lines.some((line) => line.text.startsWith("ENGAGEMENTS:")), true);
   assert.equal(flags.lines.some((line) => line.text === "Embryo transfer."), true);
+  const finalist = sumokin.spans.find((span) => /finalist/.test(span.text));
+  assert.equal(finalist.italic, true);
+  assert.equal(finalist.bold, false);
+  assert.equal(gun.header.registration, "6298955");
+  assert.equal(gun.header.breed, "QH");
+  assert.equal(gun.bracket.find((row) => row.role === "sss").name, "Favorite Trick");
+  assert.equal(gun.bracket.find((row) => row.role === "sdd").name, "Send Me The Candy SI 97");
+  assert.equal(gun.bracket.find((row) => row.role === "ss").name, "Good Reason Sa SI 102");
+  const pistol = gun.sections.flatMap((section) => section.lines).find((line) => line.text.includes("Pistol Petey"));
+  assert.match(pistol.text, /fnl \[RG2\]/);
+  assert.equal(pistol.text.includes("[R] [RG2]"), false);
+  const hock = gun.sections.flatMap((section) => section.lines).find((line) => line.text.includes("Doc Hockaday"));
+  assert.match(hock.text, /\[R\] \[G3\]/);
+  assert.equal(panther.header.bookTitle, "Dark Bay or Brown Colt");
+  assert.equal(panther.header.breed, "TB");
 });
 
 test("the Stayblz catalog flag is off until it is turned on", () => {

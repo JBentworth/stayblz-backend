@@ -10,6 +10,8 @@ export type Emphasis = "winner" | "placed" | "none" | "unknown";
 export type CatalogRun = {
   text: string;
   bold: boolean | null;
+  /** True when this span's font is italic or oblique. */
+  italic: boolean;
   caps: boolean;
   strike: boolean;
   updated: boolean;
@@ -25,7 +27,8 @@ export type CatalogParagraph = {
   runs: CatalogRun[];
 };
 
-type RawRun = { text: string; font: string | null; x: number; y: number; strike: boolean; red: boolean; updated: boolean };
+type RawRun = { text: string; font: string | null; x: number; y: number; width: number; order: number; strike: boolean; red: boolean; updated: boolean };
+type Cover = { x: number; y: number; w: number; h: number; at: number };
 type Rule = { x: number; y: number; x2: number };
 
 /** Line order as the PDF draws it, for tests that check a page was not merged across columns. */
@@ -79,6 +82,7 @@ function toRun(run: RawRun, fonts: Record<string, Face>, known: boolean): Catalo
   return {
     text: run.text,
     bold: known && bold !== null ? bold : null,
+    italic: face ? fontItalic(face) : false,
     caps,
     strike: run.strike,
     updated: run.updated,
@@ -88,6 +92,10 @@ function toRun(run: RawRun, fonts: Record<string, Face>, known: boolean): Catalo
 }
 
 type Face = { name: string; forceBold: boolean; stemV: number };
+
+function fontItalic(face: Face): boolean {
+  return /italic|oblique/.test(face.name.toLowerCase());
+}
 
 function fontBold(face: Face): boolean | null {
   const name = face.name.toLowerCase();
@@ -136,14 +144,20 @@ function markStrikes(runs: RawRun[], rules: Rule[]) {
 }
 
 function groupParagraphs(runs: CatalogRun[], raw: RawRun[]): CatalogParagraph[] {
-  const lines: { runs: CatalogRun[]; x: number; y: number }[] = [];
-  for (let i = 0; i < runs.length; i++) {
-    const run = runs[i]!;
-    const at = raw[i]!;
-    const line = lines[lines.length - 1];
-    if (line && Math.abs(line.y - at.y) < 2) line.runs.push(run);
-    else lines.push({ runs: [run], x: at.x, y: at.y });
+  const lines: { runs: CatalogRun[]; x: number; y: number; end: number }[] = [];
+  for (let index = 0; index < runs.length; index++) {
+    const run = runs[index]!;
+    const at = raw[index]!;
+    if (/^(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)$/i.test(run.text.trim())) continue;
+    const line = lines.find((row) => Math.abs(row.y - at.y) < 2 && at.x + 8 >= row.x && at.x - row.end < 55);
+    if (line) {
+      line.runs.push(run);
+      line.end = Math.max(line.end, at.x + at.width);
+      line.x = Math.min(line.x, at.x);
+    } else lines.push({ runs: [run], x: at.x, y: at.y, end: at.x + at.width });
   }
+  for (const line of lines) line.runs.sort((a, b) => raw[runs.indexOf(a)]!.x - raw[runs.indexOf(b)]!.x);
+  lines.sort((a, b) => b.y - a.y);
   const start = lines.findIndex((line) => /^By [A-Z]/.test(lineText(line.runs).trim()));
   if (start < 0) return [];
   const paragraphs: CatalogParagraph[] = [];
@@ -178,7 +192,7 @@ function groupParagraphs(runs: CatalogRun[], raw: RawRun[]): CatalogParagraph[] 
         }
       }
       if (lastRun && next && !/[\s\-/[]$/.test(lastRun.text) && !/^[\s,.;:)\]]/.test(next)) {
-        previous.runs.push({ text: " ", bold: lastRun.bold, caps: false, strike: false, updated: false, emphasis: "none" });
+        previous.runs.push({ text: " ", bold: lastRun.bold, italic: lastRun.italic, caps: false, strike: false, updated: false, emphasis: "none" });
       }
       previous.runs.push(...kept);
       previous.updatedMarker = previous.updatedMarker || kept.some((run) => run.strike || run.updated);
@@ -244,10 +258,13 @@ function lineText(runs: CatalogRun[]): string {
   return runs.map((run) => run.text).join("");
 }
 
-function readRuns(content: string): { runs: RawRun[]; rules: Rule[] } {
+function readRuns(content: string): { runs: RawRun[]; rules: Rule[]; covers: Cover[] } {
   const tokens = tokenize(content);
   const runs: RawRun[] = [];
   const rules: Rule[] = [];
+  const covers: Cover[] = [];
+  let clock = 0;
+  let pendingRect: { x: number; y: number; w: number; h: number } | null = null;
   let font: string | null = null;
   let tm = [1, 0, 0, 1, 0, 0];
   let leading = 0;
@@ -288,11 +305,25 @@ function readRuns(content: string): { runs: RawRun[]; rules: Rule[] } {
     // Quote shows the preceding string on the next line (T* then Tj).
     if (token.value === "'" && tokens[i - 1]?.kind === "str") {
       tm = [tm[0]!, tm[1]!, tm[2]!, tm[3]!, tm[4]! + -leading * tm[2]!, tm[5]! + -leading * tm[3]!];
-      emit(runs, decodePdfString(tokens[i - 1]!.value), font, tm, fill);
+      clock = emit(runs, decodePdfString(tokens[i - 1]!.value), font, tm, fill, clock);
       continue;
     }
     if (token.value === "Tj" && tokens[i - 1]?.kind === "str") {
-      emit(runs, decodePdfString(tokens[i - 1]!.value), font, tm, fill);
+      clock = emit(runs, decodePdfString(tokens[i - 1]!.value), font, tm, fill, clock);
+      continue;
+    }
+    if (token.value === "re" && i >= 4) {
+      const x = number(tokens[i - 4]);
+      const y = number(tokens[i - 3]);
+      const w = number(tokens[i - 2]);
+      const h = number(tokens[i - 1]);
+      if (x != null && y != null && w != null && h != null) pendingRect = { x, y, w, h };
+      continue;
+    }
+    // A narrow fill painted after the words is the correction bar. The words under it are the old line.
+    if ((token.value === "f" || token.value === "f*") && pendingRect && pendingRect.w > 0 && pendingRect.w < 80) {
+      covers.push({ ...pendingRect, at: clock });
+      pendingRect = null;
       continue;
     }
     if (token.value === "TJ" && tokens[i - 1]?.value === "]") {
@@ -303,7 +334,7 @@ function readRuns(content: string): { runs: RawRun[]; rules: Rule[] } {
         if (part.kind === "op" && part.value === "[") break;
         if (part.kind === "str") parts.push(decodePdfString(part.value));
       }
-      emit(runs, parts.reverse().join(""), font, tm, fill);
+      clock = emit(runs, parts.reverse().join(""), font, tm, fill, clock);
       continue;
     }
     if (token.value === "rg" && i >= 3) {
@@ -345,20 +376,36 @@ function readRuns(content: string): { runs: RawRun[]; rules: Rule[] } {
       continue;
     }
   }
-  return { runs, rules };
+  return { runs, rules, covers };
 }
 
-function emit(runs: RawRun[], text: string, font: string | null, tm: number[], fill: number[]) {
-  if (!text) return;
+function dropCovered(runs: RawRun[], covers: Cover[]): RawRun[] {
+  return runs.filter((run) => {
+    const center = run.x + run.width / 2;
+    return !covers.some((cover) => {
+      if (cover.at <= run.order || cover.w <= 0) return false;
+      const top = Math.max(cover.y, cover.y + cover.h);
+      const bottom = Math.min(cover.y, cover.y + cover.h);
+      return center >= cover.x && center <= cover.x + cover.w && run.y >= bottom - 1 && run.y <= top + 1;
+    });
+  });
+}
+
+function emit(runs: RawRun[], text: string, font: string | null, tm: number[], fill: number[], clock: number): number {
+  if (!text) return clock;
   const red = fill[0]! > 0.8 && fill[1]! < 0.2 && fill[2]! < 0.2;
   const pieces = splitGrade(text);
   let x = tm[4]!;
+  const scale = Math.abs(tm[0] || 1);
   for (const piece of pieces) {
     for (const part of splitLeadingName(piece)) {
-      runs.push({ text: part, font, x, y: tm[5]!, strike: false, red, updated: false });
-      x += part.length * 4;
+      const width = Math.max(scale * 0.4, part.length * scale * 0.48);
+      runs.push({ text: part, font, x, y: tm[5]!, width, order: clock, strike: false, red, updated: false });
+      clock += 1;
+      x += width;
     }
   }
+  return clock;
 }
 
 function splitLeadingName(text: string): string[] {
@@ -556,7 +603,7 @@ function unknownParagraph(kind: CatalogParagraph["kind"], text: string): Catalog
     indentLevel: 0,
     updatedMarker: false,
     emphasis: "unknown",
-    runs: [{ text, bold: null, caps: isCaps(text), strike: false, updated: false, emphasis: "unknown" }],
+    runs: [{ text, bold: null, italic: false, caps: isCaps(text), strike: false, updated: false, emphasis: "unknown" }],
   };
 }
 
@@ -610,6 +657,7 @@ function nameOf(text: string): string {
 export type ClientRun = {
   text: string;
   bold: boolean;
+  italic: boolean;
   caps: boolean;
   strike: boolean;
   updated: boolean;
@@ -648,6 +696,7 @@ function clientRun(run: CatalogRun): ClientRun {
   return {
     text: run.text,
     bold: run.bold === true,
+    italic: run.italic === true,
     caps: run.caps,
     strike: run.strike,
     updated: run.updated,

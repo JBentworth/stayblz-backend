@@ -7,8 +7,8 @@ import { catalogDrawnLines, catalogParagraphsFromPdf, type CatalogRun } from "./
 
 export type SourceMark = { sourceUrl: string; fetchedAt: string; from: string; citation: string };
 
-/** One stretch of a line. `bold` is true only when that stretch's font is a bold face. */
-export type BuiltSpan = { text: string; bold: boolean };
+/** One stretch of a line. Bold and italic come from that stretch's font, not from the words. */
+export type BuiltSpan = { text: string; bold: boolean; italic: boolean };
 
 /** `lead` is flush (the sire, a dam's own record, a race year, a produce year). `entry` is one offspring under a dam. */
 export type BuiltLine = { text: string; caps: boolean; kind: "lead" | "entry" | "footer"; spans: BuiltSpan[] };
@@ -43,7 +43,20 @@ export type BuiltCatalog = {
   identity: "exact" | "suggested";
   note: string;
   title: string;
-  header: { name: string; sex: string; color: string; foaled: string; state: string; printed: string[]; source: SourceMark };
+  header: {
+    name: string;
+    sex: string;
+    color: string;
+    foaled: string;
+    state: string;
+    printed: string[];
+    /** The book's own title line when it is not the registered name, such as "Dark Bay or Brown Colt". */
+    bookTitle: string;
+    /** AQHA number printed under the name. */
+    registration: string;
+    breed: "TB" | "QH";
+    source: SourceMark;
+  };
   bracket: { role: string; name: string; year: string }[];
   sections: BuiltSection[];
   sectionSources: { section: string; relative: string; sourceUrl: string }[];
@@ -141,7 +154,16 @@ export function buildOwnCatalog(
     identity: "exact",
     note: meta.unnamed ? "Sold as an unnamed yearling" : "",
     title: meta.name || headerBits.name,
-    header: { ...headerBits, name: meta.name || headerBits.name, color: meta.color || headerBits.color, printed: printedSubject(text), source },
+    header: {
+      ...headerBits,
+      name: meta.name || headerBits.name,
+      color: meta.color || headerBits.color,
+      printed: printedSubject(text),
+      bookTitle: bookTitleOf(text, meta.name || headerBits.name),
+      registration: registrationOf(pdf),
+      breed: /\bSI\s+\d+\b/.test(text) ? "QH" : "TB",
+      source,
+    },
     bracket: withDamYear(bracketNames(text).length >= 6 ? bracketNames(text) : bracketFromPage(pdf, text), text),
     sections,
     sectionSources: sections.map((section) => ({ section: section.label, relative: from, sourceUrl: meta.sourceUrl })),
@@ -239,6 +261,9 @@ export function rebuildCatalog(ask: CatalogAsk, pages: CatalogTextPage[], sale?:
       foaled: ask.year ? String(ask.year) : "",
       state: "",
       printed: [],
+      bookTitle: "",
+      registration: "",
+      breed: "TB",
       source: sourceMark(headerPage, "Rebuilt from a relative"),
     },
     bracket: bracket.map((row) => ({ ...row, year: row.year || "" })),
@@ -291,19 +316,31 @@ function linesFor(id: string, text: string): BuiltLine[] {
   if (!body) return [];
   if (id.startsWith("dam")) return splitDam(body);
   if (id === "footer") {
-    return body.split(/(?<=\.)\s+/).map((text) => text.trim()).filter(Boolean).map((text) => ({ text, caps: false, kind: "footer" as const, spans: [{ text, bold: false }] }));
+    return body.split(/(?<=\.)\s+/).map((text) => text.trim()).filter(Boolean).map((text) => ({ text, caps: false, kind: "footer" as const, spans: [{ text, bold: false, italic: false }] }));
   }
-  if (id === "race") return splitOn(body, /(?<=;)\s+(?=at\s+\d|Totals:)/i);
-  if (id === "produce") return produceLines(body);
+  if (id === "race") return leadIn("Race Record:", [lead(body)]);
+  if (id === "produce") return leadIn("Produce Record:", produceLines(body));
   return [lead(body, lineCaps(body))];
 }
 
 function lead(text: string, caps = false): BuiltLine {
-  return { text, caps, kind: "lead", spans: [{ text, bold: false }] };
+  return { text, caps, kind: "lead", spans: [{ text, bold: false, italic: false }] };
 }
 
 function entry(text: string, caps: boolean): BuiltLine {
-  return { text, caps, kind: "entry", spans: [{ text, bold: false }] };
+  return { text, caps, kind: "entry", spans: [{ text, bold: false, italic: false }] };
+}
+
+/** The book prints "Race Record:" and "Produce Record:" in bold at the start of the paragraph. */
+function leadIn(label: string, lines: BuiltLine[]): BuiltLine[] {
+  if (!lines.length) return lines;
+  const [first, ...rest] = lines;
+  if (!first) return lines;
+  return [{
+    ...first,
+    text: `${label} ${first.text}`,
+    spans: [{ text: `${label} `, bold: true, italic: false }, ...first.spans],
+  }, ...rest];
 }
 
 function splitOn(body: string, re: RegExp): BuiltLine[] {
@@ -432,22 +469,24 @@ function bracketFromPage(pdf: Buffer | undefined, text: string): { role: string;
   const [inner, middle, outer] = named.slice(-3);
   const clean = (value: string) => value.replace(/\\0{1,3}/g, "").replace(/[\u0000-\u001f^]+/g, "").replace(/\s+/g, " ").replace(/\s+\(\d{4}\)$/, "").trim();
   const at = (rows: { text: string }[] | undefined, index: number) => clean(rows?.[index]?.text ?? "");
-  const outerSi = (outer?.rows ?? []).filter((row) => /\bSI\s+\d+/i.test(row.text));
-  if ((middle?.rows.length ?? 0) < 4 || outerSi.length < 7 || (inner?.rows.length ?? 0) < 2) return dotted;
+  const outerRows = outer?.rows ?? [];
+  if ((middle?.rows.length ?? 0) < 4 || outerRows.length < 8 || (inner?.rows.length ?? 0) < 2) return dotted;
+  // Top branch is the sire, bottom branch is the dam. The outside column is the next generation.
   const roles = [
     ["sire", at(inner?.rows, 0)],
     ["dam", at(inner?.rows, 1)],
-    ["sss", at(middle?.rows, 0)],
-    ["ss", at(middle?.rows, 1)],
+    ["ss", at(middle?.rows, 0)],
+    ["sd", at(middle?.rows, 1)],
     ["ds", at(middle?.rows, 2)],
     ["dd", at(middle?.rows, 3)],
-    ["ssd", clean(outerSi[0]?.text ?? "")],
-    ["sds", clean(outerSi[1]?.text ?? "")],
-    ["sd", clean(outerSi[2]?.text ?? "")],
-    ["dss", clean(outerSi[3]?.text ?? "")],
-    ["dsd", clean(outerSi[4]?.text ?? "")],
-    ["dds", clean(outerSi[5]?.text ?? "")],
-    ["ddd", clean(outerSi[6]?.text ?? "")],
+    ["sss", at(outer?.rows, 0)],
+    ["ssd", at(outer?.rows, 1)],
+    ["sds", at(outer?.rows, 2)],
+    ["sdd", at(outer?.rows, 3)],
+    ["dss", at(outer?.rows, 4)],
+    ["dsd", at(outer?.rows, 5)],
+    ["dds", at(outer?.rows, 6)],
+    ["ddd", at(outer?.rows, 7)],
   ] as const;
   if (roles.some(([, name]) => !name)) return dotted;
   return roles.map(([role, name]) => ({ role, name, year: "" }));
@@ -457,6 +496,33 @@ function withDamYear(rows: { role: string; name: string; year: string }[], text:
   const year = text.split(/\n/).map((line) => line.trim()).find((line) => /^\(\d{4}\)$/.test(line))?.slice(1, -1) ?? "";
   if (!year) return rows;
   return rows.map((row) => (row.role === "dam" ? { ...row, year } : row));
+}
+
+function bookTitleOf(text: string, name: string): string {
+  const lines = text.split(/\n/).map((line) => line.trim()).filter(Boolean);
+  const sex = /\b(colt|filly|mare|gelding|horse|ridgling)\b/i;
+  const color = /\b(bay|chestnut|gray|grey|brown|black|sorrel|roan|buckskin|palomino|grullo|dark)\b/i;
+  const month = /^(January|February|March|April|May|June|July|August|September|October|November|December)\s+\d{1,2},\s+\d{4}\b/;
+  let titled = "";
+  let dated = "";
+  for (const line of lines) {
+    if (/^By [A-Z]/.test(line)) break;
+    const tidy = line.replace(/\s{2,}/g, " ").replace(/\s+\.$/, ".").trim();
+    if (month.test(tidy) && sex.test(tidy) && color.test(tidy)) dated = tidy;
+    else if (sex.test(tidy) && color.test(tidy) && !/\//.test(tidy) && !/;/.test(tidy) && tidy.length < 48) titled = tidy;
+  }
+  const pick = titled || dated;
+  if (!pick || pick.toLowerCase() === name.toLowerCase()) return "";
+  return pick;
+}
+
+function registrationOf(pdf: Buffer | undefined): string {
+  if (!pdf) return "";
+  const drawn = catalogDrawnLines(pdf);
+  const by = drawn.findIndex((line) => /^By [A-Z]/.test(line.text.trim()));
+  const head = drawn.slice(0, by < 0 ? drawn.length : by);
+  const hit = head.find((line) => /^\d{6,8}$/.test(line.text.replace(/[^\d]/g, "")) && line.text.replace(/[^\d]/g, "").length >= 6 && line.text.trim().length <= 10);
+  return hit ? hit.text.replace(/\D/g, "") : "";
 }
 
 function foaledLine(text: string): string {
@@ -516,17 +582,29 @@ function sectionsFromPdf(pdf: Buffer, source: SourceMark): BuiltSection[] | null
       sections.push(ready(`dam-${generation}`, label[0], lines, `${label[0]} ${body}`, source));
       continue;
     }
-    if (paragraph.kind === "race" || paragraph.kind === "record") {
-      const kind = paragraph.kind;
-      const lines: BuiltLine[] = [];
-      while (i < list.length && list[i]!.kind === kind) {
-        lines.push(stripPrinted(lineFromRuns(list[i]!.runs, "lead"), kind === "race" ? /^Race Record:\s*/i : /^Produce Record:\s*/i));
+    if (paragraph.kind === "race") {
+      let merged: BuiltLine | null = null;
+      while (i < list.length && list[i]!.kind === "race") {
+        const line = lineFromRuns(list[i]!.runs, "lead");
+        if (!merged) merged = line;
+        else appendLine(merged, line);
         i++;
       }
-      const prefix = kind === "race" ? "Race Record: " : "Produce Record: ";
-      const id = kind === "race" ? "race" : "produce";
-      const title = kind === "race" ? "Race record" : "Produce record";
-      sections.push(ready(id, title, lines, `${prefix}${lines.map((line) => line.text).join(" ")}`, source));
+      if (merged) sections.push(ready("race", "Race record", [merged], merged.text, source));
+      continue;
+    }
+    if (paragraph.kind === "record") {
+      const lines: BuiltLine[] = [];
+      while (i < list.length && list[i]!.kind === "record") {
+        lines.push(lineFromRuns(list[i]!.runs, "lead"));
+        i++;
+      }
+      if (lines.length > 1 && /^Produce Record:\s*$/i.test(lines[0]?.text ?? "")) {
+        const label = lines.shift()!;
+        lines[0]!.text = `${label.text.replace(/\s+$/, "")} ${lines[0]!.text}`;
+        lines[0]!.spans = [...label.spans, ...lines[0]!.spans];
+      }
+      sections.push(ready("produce", "Produce record", lines, lines.map((line) => line.text).join(" "), source));
       continue;
     }
     if (paragraph.kind === "footer") {
@@ -556,10 +634,11 @@ function lineFromRuns(runs: CatalogRun[], kind: BuiltLine["kind"]): BuiltLine {
   for (const run of runs) {
     if (!run.text) continue;
     const bold = run.bold === true;
+    const italic = run.italic === true;
     const text = tidyCatalog(run.text);
     const last = spans[spans.length - 1];
-    if (last && last.bold === bold) last.text += text;
-    else spans.push({ text, bold });
+    if (last && last.bold === bold && last.italic === italic) last.text += text;
+    else spans.push({ text, bold, italic });
   }
   const text = spans.map((span) => span.text).join("").replace(/[ \t]{2,}/g, " ").trim();
   const named = spans.find((span) => /[A-Za-z]{3,}/.test(span.text));
@@ -570,7 +649,7 @@ function lineFromRuns(runs: CatalogRun[], kind: BuiltLine["kind"]): BuiltLine {
 
 function appendLine(target: BuiltLine, extra: BuiltLine) {
   target.text = `${target.text} ${extra.text}`.replace(/\s+/g, " ").trim();
-  target.spans = [...target.spans, { text: " ", bold: false }, ...extra.spans];
+  target.spans = [...target.spans, { text: " ", bold: false, italic: false }, ...extra.spans];
   target.caps = target.caps || extra.caps;
 }
 
