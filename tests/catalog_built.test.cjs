@@ -93,7 +93,7 @@ test("the second visit uses the saved page and does not ask the sale company aga
   assert.equal(again.data.built.title, "Another Spelling");
   assert.deepEqual(fetched, []);
   const saved = await database.db.query("select query_key from catalog_built_pages where query_key like '%:155'");
-  assert.deepEqual(saved.rows, [{ query_key: "hip:v1:fasig:2023-1023:155" }]);
+  assert.deepEqual(saved.rows, [{ query_key: "hip:v2:fasig:2023-1023:155" }]);
 });
 
 test("a search result for an unnamed hip opens that hip, titled by its parents", async () => {
