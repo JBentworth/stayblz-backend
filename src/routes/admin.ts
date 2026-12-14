@@ -11,6 +11,7 @@ import { supabase } from "../lib/supabase";
 import { AccountError, accountStore, toApiRole } from "../lib/accounts";
 import { forgetAccount } from "../lib/sessionCache";
 import { UpdateError, announceUpdate, updateInput, updateStore } from "../lib/updates";
+import { listFormFavArchive } from "../lib/formFavArchive";
 
 const router = Router();
 // Update posts can be long; read them only once the admin check has passed.
@@ -216,6 +217,72 @@ router.post(
       account: { id: account.id, status: account.status, statusReason: account.status_reason },
       providerUpdated: signInLocked !== null,
     });
+  }),
+);
+
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+function calendarDay(value: string) {
+  const at = Date.parse(`${value}T00:00:00Z`);
+  return !Number.isNaN(at) && new Date(at).toISOString().slice(0, 10) === value;
+}
+/** One query string, or undefined when absent. A repeated value is rejected. */
+function queryText(value: unknown, max: number) {
+  if (value === undefined || value === "") return undefined;
+  if (typeof value !== "string" || value.length > max || /[\u0000-\u001f]/.test(value)) return null;
+  return value;
+}
+function wholeNumber(value: string | null | undefined, fallback: number) {
+  if (value === undefined) return fallback;
+  if (value === null || !/^\d{1,5}$/.test(value)) return Number.NaN;
+  return Number(value);
+}
+
+/**
+ * Private FormFav archive (service role only). Superadmin lookup: exact endpoint, exact entity key,
+ * race-date range, newest first. This does not call FormFav.
+ */
+router.get(
+  "/formfav-archive",
+  requireRole("superadmin"),
+  asyncRoute(async (req, res) => {
+    const endpoint = queryText(req.query.endpoint, 200);
+    const entityKey = queryText(req.query.entity_key, 300);
+    const from = queryText(req.query.from, 10);
+    const to = queryText(req.query.to, 10);
+    const limit = wholeNumber(queryText(req.query.limit, 3), 20);
+    const offset = wholeNumber(queryText(req.query.offset, 5), 0);
+    if (
+      endpoint === null ||
+      (endpoint !== undefined && !/^\/[\p{L}\p{M}0-9 ._~'&(),/-]{1,180}$/u.test(endpoint)) ||
+      entityKey === null ||
+      from === null ||
+      (from !== undefined && (!DAY.test(from) || !calendarDay(from))) ||
+      to === null ||
+      (to !== undefined && (!DAY.test(to) || !calendarDay(to))) ||
+      (from && to && from > to) ||
+      !Number.isInteger(limit) ||
+      limit < 1 ||
+      limit > 50 ||
+      !Number.isInteger(offset) ||
+      offset < 0 ||
+      offset > 10_000
+    ) {
+      return res.status(400).json({ error: "Invalid archive lookup." });
+    }
+    try {
+      res.json(
+        await listFormFavArchive({
+          endpoint,
+          entityKey,
+          from,
+          to,
+          limit,
+          offset,
+        }),
+      );
+    } catch {
+      res.status(503).json({ error: "The FormFav archive isn't available." });
+    }
   }),
 );
 

@@ -1,0 +1,42 @@
+{
+  "aqha_registration_application": {
+    "file": "assets/registry/aqha/aqha_registration_application-2027.pdf",
+    "sha256": "45d4cdc10fccf8ab0a876aabee51de81f672f1d644dbbf208e56ddcd88e5ba53",
+    "formYear": 2027
+  },
+  "aqha_transfer_report": {
+    "file": "assets/registry/aqha/aqha_transfer_report-2027.pdf",
+    "sha256": "8fc8817052ebde1190eb2392af8a02d1c6c5792382639b105b48997b12991747",
+    "formYear": 2027
+  },
+  "aqha_horse_name_change": {
+    "file": "assets/registry/aqha/aqha_horse_name_change-2027.pdf",
+    "sha256": "19de40d0a57defd371fc719820998ec1f8d0739391b75152bfc1084e3eb0f4eb",
+    "formYear": 2027
+  },
+  "aqha_stallion_breeding_report": {
+    "file": "assets/registry/aqha/aqha_stallion_breeding_report-2027.pdf",
+    "sha256": "7ce7db7f93eddf8fc44745e6583c063955970cdff6383ceeba9dee4b44e16936",
+    "formYear": 2027
+  },
+  "aqha_duplicate_certificate": {
+    "file": "assets/registry/aqha/aqha_duplicate_certificate-2027.pdf",
+    "sha256": "e025e50ebc1260860b3f15a37694b86c9715a59e64025bba389c1349c3b41afb",
+    "formYear": 2027
+  },
+  "aqha_corrected_certificate": {
+    "file": "assets/registry/aqha/aqha_corrected_certificate-2027.pdf",
+    "sha256": "2272b6a56feefd34128a56cbbea99062d226e251ebf983e9c46672beb19e271b",
+    "formYear": 2027
+  },
+  "aqha_registration_lease_form": {
+    "file": "assets/registry/aqha/aqha_registration_lease_form-2027.pdf",
+    "sha256": "cdc66ac77728bc59da69f54c3523d73f878fc64ca583d62b12f3bb7ac44e326b",
+    "formYear": 2027
+  },
+  "aqha_embryo_transfer_enrollment": {
+    "file": "assets/registry/aqha/aqha_embryo_transfer_enrollment-2027.pdf",
+    "sha256": "7a145b25c8e940db0bed7b5262fd083ea8ea49fb2a093b4584ae64fa25df170d",
+    "formYear": 2027
+  }
+}

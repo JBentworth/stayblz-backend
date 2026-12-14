@@ -9,6 +9,10 @@ import { startFormFavHistory } from './lib/formFavHistory';
 import { startChatSchedule } from './lib/chatSchedule';
 import { startPaddockReminders } from './lib/paddockReminders';
 import { startTaskReminders } from './lib/teamTaskReminders';
+import { startMembershipReminders } from './lib/membershipReminders';
+import { startWorkoutIngest } from './lib/workoutIngest';
+import { logFfmpeg } from './lib/workoutTranscode';
+import { startAuctionSchedule } from './lib/auction/schedule';
 import { pushConfig } from './lib/push';
 import { relayConfigured } from './lib/paddock';
 
@@ -18,6 +22,7 @@ if (!Number.isInteger(port) || port < 1 || port > 65535) {
 }
 app.listen(port, '0.0.0.0', () => {
   console.log(`Stayblz API running on port ${port}`);
+  logFfmpeg();
   // Phone/computer alerts while Stayblz is closed. Without the keys every push is silently skipped, so say it loudly
   // (production ran without them from 2026-11-27 after a host move, and nobody noticed for a week).
   if (pushConfig()) console.log('Web Push on (alerts reach phones and computers while Stayblz is closed).');
@@ -38,8 +43,12 @@ app.listen(port, '0.0.0.0', () => {
   }
   // Scheduled updates in Stayblz Chat (Philippine times), checked every minute while awake.
   if (startChatSchedule()) console.log('Chat schedule on.');
+  if (startMembershipReminders()) console.log('Registry membership reminders on.');
   // Paddock: reminders before scheduled and repeating meetings, every minute.
   if (startPaddockReminders()) console.log('Paddock reminders on.');
   // Team tasks: due tomorrow / today / overdue alerts, every 15 minutes (Utah time, from 8 AM).
   if (startTaskReminders()) console.log('Team task reminders on.');
+  if (startWorkoutIngest()) console.log('Workout video ingest on (daily).');
+  // Auction catalogs stay manual unless AUCTION_INGEST_SCHEDULE=on, and even then a person starts each sale.
+  if (startAuctionSchedule()) console.log('Auction ingest schedule on (no sale runs by itself).');
 });

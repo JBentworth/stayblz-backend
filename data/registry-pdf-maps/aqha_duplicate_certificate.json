@@ -1,0 +1,66 @@
+{
+  "text": [
+    {
+      "acroform": "HORSE NAME",
+      "source": "horse.name",
+      "label": "Horse name"
+    },
+    {
+      "acroform": "REGISTRATION NUMBER",
+      "source": "horse.registration_number",
+      "label": "Registration number"
+    },
+    {
+      "acroform": "PRINTED NAME",
+      "source": "owner.full_name",
+      "label": "Owner name"
+    },
+    {
+      "acroform": "AQHA MEMBER ID",
+      "source": "owner.member_id",
+      "label": "Owner AQHA ID"
+    },
+    {
+      "acroform": "CITY STATE",
+      "source": "owner.city_state",
+      "label": "City and state"
+    },
+    {
+      "acroform": "ZIP CODE",
+      "source": "owner.zip",
+      "label": "ZIP"
+    },
+    {
+      "acroform": "Color of Horse",
+      "source": "horse.color",
+      "label": "Color"
+    },
+    {
+      "acroform": "MICROCHIP NUMBER PLACE MANUFACTURER LABEL HERE IF POSSIBLE",
+      "source": "horse.microchip",
+      "label": "Microchip"
+    }
+  ],
+  "checks": [
+    {
+      "acroform": "100 RUSH FEE for expedited service",
+      "source": "choice.rush",
+      "when": "rush"
+    },
+    {
+      "acroform": "OVERNIGHT mail for US",
+      "source": "choice.overnight",
+      "when": "us"
+    },
+    {
+      "acroform": "OVERNIGHT mail for International  75",
+      "source": "choice.overnight",
+      "when": "international"
+    },
+    {
+      "acroform": "2DAY mailing within the US",
+      "source": "choice.overnight",
+      "when": "two_day"
+    }
+  ]
+}

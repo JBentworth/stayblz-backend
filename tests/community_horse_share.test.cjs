@@ -152,7 +152,7 @@ test("an owner shares a horse: the post carries the name, breed and live media (
   assert.equal(seen.horse.mediaCount, 9);
 });
 
-test("private horses need the owner's yes; followers-only horses share to followers", async () => {
+test("private horses need the owner's yes; a followers-only horse still gets a members post", async () => {
   const secret = await newHorse(ann, { name: "Hidden Gem", visibility: "private" });
   let r = await call(ann, `/api/community/horses/${secret}/share`, { body: {} });
   assert.equal(r.status, 409);
@@ -164,12 +164,12 @@ test("private horses need the owner's yes; followers-only horses share to follow
   assert.ok((await feed(ben)).some((p) => p.id === r.data.post.id && p.horse?.name === "Hidden Gem"));
 
   const close = await newHorse(ann, { name: "Inner Circle", visibility: "followers" });
-  r = await call(ann, `/api/community/horses/${close}/share`, { body: { visibility: "members" } });
+  r = await call(ann, `/api/community/horses/${close}/share`, { body: { visibility: "followers" } });
   assert.equal(r.status, 201);
-  assert.equal(r.data.post.visibility, "followers");
-  assert.ok(!(await feed(cat)).some((p) => p.id === r.data.post.id), "non-followers don't see it");
-  await call(cat, `/api/community/people/${ann}/follow`, { body: {} });
-  assert.ok((await feed(cat)).some((p) => p.id === r.data.post.id), "followers do");
+  assert.equal(r.data.post.visibility, "members");
+  assert.equal(r.data.post.shareable, true);
+  assert.ok((await feed(cat)).some((p) => p.id === r.data.post.id), "new posts are for every member");
+  assert.equal((await feed(cat)).find((p) => p.id === r.data.post.id).horse, null, "the horse stays followers-only");
 });
 
 test("only the owner can share, and captions have a limit", async () => {

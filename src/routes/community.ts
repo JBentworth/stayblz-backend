@@ -9,9 +9,11 @@ import { authLimit } from "../middleware/authLimits";
 import { isUuid } from "../middleware/stable";
 import { supabase } from "../lib/supabase";
 import { notify } from "../lib/notify";
+import { suggestIndexForOwnerHorse } from "../lib/workoutIndex";
 import { roleRank } from "../lib/accounts";
 import { LOCKED_COLUMNS, LinkError, bustFollowerCounts, linkColumns, resolveRacingHorse } from "../lib/formFavLink";
 import { syncLinkedHorse } from "../lib/formFavSync";
+import { latestBreedEvidence } from "../lib/breedConfirm";
 import {
   HORSE_COLUMNS,
   IMAGE_COLUMNS,
@@ -19,6 +21,7 @@ import {
   canSeeHorse,
   coOwnedIds,
   coOwnerCounts,
+  horseAccess,
   horseRole,
   horseView,
   imageView,
@@ -32,6 +35,9 @@ import {
   type OwnerContext,
 } from "../lib/communityHorses";
 import { horseAlert } from "../lib/horseAlerts";
+import { featureOn } from "../lib/features";
+import { rememberAuctionMatch } from "../lib/auction/match";
+import { notifySearchAlerts, searchCatalog } from "../lib/auction/catalogSearch";
 import {
   InputError,
   commentInput,
@@ -146,11 +152,13 @@ function postView(r: any) {
     body: r.body ?? "",
     result: r.result ?? null,
     visibility: r.visibility,
+    shareable: !!r.shareable,
     createdAt: r.created_at,
     editedAt: r.edited_at ?? null,
     mine: !!r.mine,
     author: r.author,
     horse: r.horse ?? null,
+    stallion: r.stallion ?? null,
     images: r.images ?? [],
     likes: num(r.likes),
     liked: !!r.liked,
@@ -241,6 +249,21 @@ async function feedPage(viewer: string, scope: string, target: string | null, re
   const page = rows.slice(0, limit);
   const last = page[page.length - 1];
   return { posts: page, next: rows.length > limit && last ? `${last.createdAt}~${last.id}` : null };
+}
+
+/** A published stallion may be linked on a post. Missing, draft and hidden listings get the same answer. */
+async function publishedStallion(res: Response, id: string | null) {
+  if (!id) return true;
+  const { data, error } = await supabase.from("stallions").select("status").eq("id", id).maybeSingle();
+  if (error) {
+    unavailable(res, error);
+    return false;
+  }
+  if (data?.status !== "published") {
+    res.status(400).json({ error: "Choose a published stallion." });
+    return false;
+  }
+  return true;
 }
 
 /** Auto-post when a member adds a horse or a race result, if they chose to share it. */
@@ -464,7 +487,7 @@ router.get(
     } catch (err) {
       return unavailable(res, err as DbError);
     }
-    const [stats, images, changes] = await Promise.all([
+    const [stats, images, changes, breedEvidence] = await Promise.all([
       loadStats(ids),
       ids.length
         ? supabase.from("owner_horse_images").select("horse_id").in("horse_id", ids)
@@ -472,6 +495,7 @@ router.get(
       self && ids.length
         ? supabase.from("owner_horse_changes").select("horse_id").in("horse_id", ids).eq("status", "pending")
         : Promise.resolve({ data: [] as { horse_id: string }[], error: null }),
+      latestBreedEvidence(ids),
     ]);
     if (images.error || changes.error) return unavailable(res, images.error, changes.error);
     const counts = new Map<string, number>();
@@ -489,6 +513,7 @@ router.get(
             coOwners: coCounts.get(h.id) ?? 0,
             showEarnings: ctx.showEarnings,
             imageCount: counts.get(h.id) ?? 0,
+            breedEvidence: mine ? breedEvidence.get(h.id) ?? null : null,
           }),
           pendingChanges: mine ? (waiting.get(h.id) ?? 0) : undefined,
         };
@@ -723,6 +748,9 @@ router.post(
     if ((count ?? 0) >= 500) return res.status(409).json({ error: "You can register up to 500 horses." });
     const { data, error } = await supabase.from("owner_horses").insert({ ...input, owner_id: owner }).select(HORSE_COLUMNS).single();
     if (error || !data) return unavailable(res, error);
+    await suggestIndexForOwnerHorse({ id: data.id as string, name: String(data.name), breed: String(data.breed ?? "") }).catch(() => undefined);
+    await rememberAuctionMatch("owner_horse", data.id);
+    if (featureOn("auctionArchive")) await notifySearchAlerts(String(data.name), `/community/horses/${data.id}`).catch(() => undefined);
     let shared = false;
     if (req.body?.share === true) {
       const audience = await shareAudience(owner, data.visibility);
@@ -754,9 +782,17 @@ router.patch(
     if (current.formfav_key) for (const column of LOCKED_COLUMNS) update[column] = (current as any)[column];
     // Who can see the horse is the lead owner's choice.
     if (role !== "lead") update.visibility = current.visibility;
+    if (featureOn("ownershipStates") && current.ownership_status === "registry_documented" && update.breed !== current.breed)
+      return res.status(409).json({ error: "This horse's breed is locked.", code: "breed_locked" });
     const coOwners = (await coOwnerCounts([current.id]).catch(() => new Map<string, number>())).get(current.id) ?? 0;
     const view = async (row: any) =>
-      horseView(row, (await loadStats([row.id])).get(row.id), { mine: true, showEarnings: true, role, coOwners });
+      horseView(row, (await loadStats([row.id])).get(row.id), {
+        mine: true,
+        showEarnings: true,
+        role,
+        coOwners,
+        breedEvidence: (await latestBreedEvidence([row.id])).get(row.id) ?? null,
+      });
 
     if (role === "coowner" && current.require_approval) {
       const fields = changedFields(current, update);
@@ -776,6 +812,7 @@ router.patch(
 
     const data = await applyDetails(current, update);
     if (!data) return unavailable(res);
+    await rememberAuctionMatch("owner_horse", data.id);
     tellOwners(current, viewer, `${clipName(current.name)} was updated`, "Another owner changed its details. Tap to see the horse.", undefined, true);
     res.json({ horse: await view(data) });
   }),
@@ -1221,7 +1258,7 @@ router.post(
  * POST /horses/:id/share  { body?, visibility?: "members" | "followers", makeVisible?: true }
  * Posts the owner's horse to the Feed. The post shows the horse's current photos and videos.
  * A private horse can't be shared unless the owner agrees to make it visible to everyone
- * (makeVisible); a followers-only horse is always shared to followers.
+ * (makeVisible). A followers-only horse is still shared: the post audience is members, not followers.
  */
 router.post(
   "/horses/:id/share",
@@ -1252,10 +1289,17 @@ router.post(
       if (error) return unavailable(res, error);
       audience = "members";
     }
-    const visibility = audience === "followers" ? "followers" : input.visibility;
+    const visibility = audience === "followers" ? "members" : input.visibility;
     const { data: post, error } = await supabase
       .from("community_posts")
-      .insert({ author_id: author, kind: "horse_share", body: input.body, horse_id: horse.id, visibility })
+      .insert({
+        author_id: author,
+        kind: "horse_share",
+        body: input.body,
+        horse_id: horse.id,
+        visibility,
+        shareable: visibility === "public" || input.shareable,
+      })
       .select("id")
       .single();
     if (error || !post) return unavailable(res, error);
@@ -1951,7 +1995,7 @@ router.get(
     const tables = [
       "community_profiles", "owner_horses", "owner_horse_images", "owner_horse_records",
       "community_follows", "community_posts", "community_post_images", "community_likes",
-      "community_comments", "owner_horse_stats", "owner_horse_members", "owner_horse_changes", "owner_horse_papers",
+      "community_comments", "community_post_shares", "owner_horse_stats", "owner_horse_members", "owner_horse_changes", "owner_horse_papers",
     ];
     const describe = (error: DbError) => (error ? `${error.code ?? "?"} ${error.message ?? ""}`.trim() : "ok");
     const checks: { name: string; ok: boolean; detail: string }[] = [];
@@ -1962,6 +2006,8 @@ router.get(
     const rpcs: [string, Record<string, unknown>][] = [
       ["community_people", { p_viewer: viewer, p_query: null, p_sort: null, p_limit: 1, p_offset: 0, p_only: viewer }],
       ["community_feed", { p_viewer: viewer, p_scope: "all", p_target: null, p_before_time: null, p_before_id: null, p_after: null, p_limit: 1 }],
+      ["community_public_post", { p_id: "00000000-0000-4000-8000-000000000000" }],
+      ["community_post_is_public", { p_id: "00000000-0000-4000-8000-000000000000" }],
     ];
     for (const [fn, args] of rpcs) {
       const { error } = await supabase.rpc(fn, args);
@@ -2024,6 +2070,8 @@ router.get(
     const lower = q.replace(/\\/g, "").toLowerCase();
     visible.sort((a, b) => Number(!a.name.toLowerCase().startsWith(lower)) - Number(!b.name.toLowerCase().startsWith(lower)));
 
+    const horseHits = visible.slice(0, 6);
+    const catalog = featureOn("auctionArchive") && horseHits.length < 2 ? await searchCatalog(lower) : { q: lower, results: [], suggestions: [] as string[] };
     res.json({
       // Placeholder/test accounts stay out of the site search too, like the Members list (boss: hide test profiles).
       people: (Array.isArray(people.data) ? people.data : []).filter(listedMember).map((r: any) => ({
@@ -2033,7 +2081,7 @@ router.get(
         horses: num(r.horses),
         me: !!r.me,
       })),
-      horses: visible.slice(0, 6).map((h) => ({
+      horses: horseHits.map((h) => ({
         id: h.id,
         name: h.name,
         breed: h.breed,
@@ -2042,6 +2090,8 @@ router.get(
         owner: { id: h.owner_id, name: names.get(h.owner_id) ?? "Stayblz member" },
         mine: h.owner_id === viewer,
       })),
+      catalog: catalog.results,
+      suggestions: horseHits.length === 0 && catalog.results.length === 0 ? catalog.suggestions : [],
     });
   }),
 );
@@ -2160,6 +2210,7 @@ router.post(
       return res.status(403).json({ error: "Only Stayblz staff can post announcements." });
     if (input.horse_id && !(await editableHorse(input.horse_id, user.id)))
       return res.status(400).json({ error: "You can only tag your own horses." });
+    if (!(await publishedStallion(res, input.stallion_id))) return;
     if (input.imageIds.length) {
       const { data: pending, error } = await supabase
         .from("community_post_images")
@@ -2178,7 +2229,9 @@ router.post(
         kind: input.horse_id && input.kind === "update" ? "horse_update" : input.kind,
         body: input.body,
         horse_id: input.horse_id,
+        stallion_id: input.stallion_id,
         visibility: input.visibility,
+        shareable: input.shareable,
       })
       .select("id")
       .single();
@@ -2207,11 +2260,31 @@ router.patch(
       return bad(res, error);
     }
     const user = me(req);
-    const { data: images } = await supabase.from("community_post_images").select("id").eq("post_id", req.params.id).limit(1);
-    if (!input.body && !(images ?? []).length) return res.status(400).json({ error: "Write something or add a photo." });
+    const { data: current, error: currentError } = await supabase
+      .from("community_posts")
+      .select("id,visibility,shareable")
+      .eq("id", req.params.id)
+      .eq("author_id", user.id)
+      .maybeSingle();
+    if (currentError) return unavailable(res, currentError);
+    if (!current) return notFound(res, "That post");
+    const visibility = input.visibility ?? current.visibility;
+    let shareable = input.shareable ?? !!current.shareable;
+    if (visibility === "public") shareable = true;
+    if ("stallion_id" in input && !(await publishedStallion(res, input.stallion_id ?? null))) return;
+    if ("body" in input) {
+      const { data: images } = await supabase.from("community_post_images").select("id").eq("post_id", req.params.id).limit(1);
+      if (!input.body && !(images ?? []).length) return res.status(400).json({ error: "Write something or add a photo." });
+    }
+    const fields: Record<string, unknown> = { visibility, shareable };
+    if ("body" in input) {
+      fields.body = input.body;
+      fields.edited_at = new Date().toISOString();
+    }
+    if ("stallion_id" in input) fields.stallion_id = input.stallion_id;
     const { data, error } = await supabase
       .from("community_posts")
-      .update({ body: input.body, edited_at: new Date().toISOString() })
+      .update(fields)
       .eq("id", req.params.id)
       .eq("author_id", user.id)
       .select("id")
@@ -2378,6 +2451,11 @@ async function visibleHorseMedia(req: Request, res: Response) {
   const { data: horse, error: horseError } = await supabase.from("owner_horses").select("owner_id,visibility").eq("id", image.horse_id).maybeSingle();
   if (horseError) return void unavailable(res, horseError);
   if (!horse) return void notFound(res, "That photo");
+  try {
+    if (await horseAccess({ id: image.horse_id, owner_id: horse.owner_id }, viewer)) return image;
+  } catch (err) {
+    return void unavailable(res, err as DbError);
+  }
   if (viewer !== horse.owner_id) {
     if (!(await accountActive(horse.owner_id))) return void notFound(res, "That photo");
     const [ctx, role] = await Promise.all([ownerContext(viewer, horse.owner_id), horseRole({ id: image.horse_id, owner_id: horse.owner_id }, viewer)]);

@@ -1,0 +1,71 @@
+import type { NextFunction, Request, Response } from "express";
+
+/**
+ * One switch per care-network feature. Unset means on.
+ * Set the env var to off, false, 0, or no to hide that feature's routes and fields.
+ */
+const OFF = new Set(["off", "false", "0", "no"]);
+
+export const FEATURE_ENV = {
+  ownershipStates: "FEATURE_OWNERSHIP_STATES",
+  transfers: "FEATURE_TRANSFERS",
+  breedConfirmation: "FEATURE_BREED_CONFIRMATION",
+  registryMemberships: "FEATURE_REGISTRY_MEMBERSHIPS",
+  registryFilings: "FEATURE_REGISTRY_FILINGS",
+  matingMareInventory: "FEATURE_MATING_MARE_INVENTORY",
+  registryDocumentCenter: "FEATURE_REGISTRY_DOCUMENT_CENTER",
+  stallionBreedingReport: "FEATURE_STALLION_BREEDING_REPORT",
+  workoutVideos: "FEATURE_WORKOUT_VIDEOS",
+  workoutHorseIndex: "FEATURE_WORKOUT_HORSE_INDEX",
+  auctionArchive: "FEATURE_AUCTION_ARCHIVE",
+  catalogLookup: "FEATURE_CATALOG_LOOKUP",
+  filingWizard: "FEATURE_FILING_WIZARD",
+} as const;
+
+export type FeatureName = keyof typeof FEATURE_ENV;
+
+export function featureOn(name: FeatureName) {
+  if (name === "catalogLookup") return catalogLookupOn();
+  const raw = (process.env[FEATURE_ENV[name]] ?? "").trim().toLowerCase();
+  if (!raw) return true;
+  return !OFF.has(raw);
+}
+
+export function featureFlags() {
+  return {
+    ownershipStates: featureOn("ownershipStates"),
+    transfers: featureOn("transfers"),
+    breedConfirmation: featureOn("breedConfirmation"),
+    registryMemberships: featureOn("registryMemberships"),
+    registryFilings: featureOn("registryFilings"),
+    matingMareInventory: featureOn("matingMareInventory"),
+    registryDocumentCenter: featureOn("registryDocumentCenter"),
+    stallionBreedingReport: featureOn("stallionBreedingReport"),
+    workoutVideos: featureOn("workoutVideos"),
+    workoutHorseIndex: featureOn("workoutHorseIndex"),
+    auctionArchive: featureOn("auctionArchive"),
+    catalogLookup: catalogLookupOn(),
+    catalogPaywall: catalogPaywallOn(),
+    filingWizard: featureOn("filingWizard"),
+  };
+}
+
+/** Off unless set to on. An unset lookup hides the hip index and the new catalog routes. */
+export function catalogLookupOn() {
+  return (process.env.FEATURE_CATALOG_LOOKUP ?? "").trim().toLowerCase() === "on";
+}
+
+/** Off unless set to on. An unset paywall leaves catalog pages free and never calls Stripe. */
+export function catalogPaywallOn() {
+  return (process.env.FEATURE_CATALOG_PAYWALL ?? "").trim().toLowerCase() === "on";
+}
+
+const hidden = (res: Response) => res.status(404).json({ error: "Route not found.", code: "route_not_found" });
+
+export function featureGate(name: FeatureName) {
+  return (_req: Request, res: Response, next: NextFunction) => (featureOn(name) ? next() : hidden(res));
+}
+
+export function featureGateAny(names: FeatureName[]) {
+  return (_req: Request, res: Response, next: NextFunction) => (names.some(featureOn) ? next() : hidden(res));
+}

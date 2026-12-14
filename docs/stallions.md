@@ -38,10 +38,11 @@ Backend: `routes/stallionsPublic.ts` (`/api/public/stallions`, optionalAuth), `r
 signed in), `routes/stallionFiles.ts` (uploads + media; same storage as Marketplace files: R2 when `R2_*` is set,
 else the private Supabase bucket `marketplace-media`, keys under `stallions/<owner>/`), `lib/stallionInput.ts`,
 `lib/stallionPedigree.ts` + `lib/stallionGenetics.ts` (pure, `tests/stallion_pedigree.test.cjs`),
-`lib/stallionMating.ts`, `lib/stallionWriter.ts`. SQL functions: `stallions_search`, `stallions_facets`,
+`lib/stallionMating.ts`, `lib/stallionWriter.ts`, `lib/stallionFarms.ts`, `lib/stallionImport.ts`.
+Unclaimed listings, claims and import: `routes/stallionUnclaimed.ts`. SQL functions: `stallions_search`, `stallions_facets`,
 `stallion_profile`, `stallions_mine`, `stallion_offspring`, `stallion_cross`, `stallion_cross_counts`,
 `stallion_known_parents` (pedigree auto-fill), `stallion_racing_lookup`, `stallion_inquiry`, `stallion_requests`,
-`stallion_seen`. Tests: `tests/stallions.test.cjs`.
+`stallion_seen`. Tests: `tests/stallions.test.cjs`, `tests/stallion_unclaimed.test.cjs`.
 
 Frontend: `pages/Stallions.tsx` (lazy; signed-out = public header) → `components/stallions/*`; reuses the Marketplace
 `MediaManager`/`DocumentManager` with `STALLION_MEDIA`; chat card = `ListingMessageCard` with `listing.kind = "stallion"`.
@@ -69,6 +70,204 @@ Spec: `tests/stallions.spec.ts`.
    (draft = listing is free).
 5. When US data arrives: update `DATA_COVERAGE` (frontend OffspringPanel.tsx) and the directory's "Under work" line
    (`components/stallions/UnderWork.tsx`).
+
+## Unclaimed listings (farms that are not on Stayblz yet)
+
+Migration `migrations/202612110003_unclaimed_stallions.sql`. A farm is one record shared by every stallion who stands
+there. Stayblz (an admin) can publish horses from a farm's public roster without pretending a person owns them.
+Claimed listings already in the database are unchanged: the owner, the ownership attestation, and breeding-request
+chats stay as they are.
+
+**Breeding requests.** On a claimed listing, a request still opens the owner's Stayblz Chat. On an unclaimed listing
+the request is stored with status `held` and is not sent to the admin who posted it. The response includes the farm's
+phone, email and website so the mare owner can contact the farm directly. When a claim is approved, held requests
+become `new` on the new owner's request board and later requests go to their chat.
+
+**Claims.** One pending farm claim at a time. It covers every unclaimed stallion at that farm. A pending claim on a
+single stallion blocks a farm claim until an admin resolves it, and the other way round. Approval sets the farm's
+owner and transfers only horses that are still unclaimed. A horse the farm has already edited is never overwritten by
+a later import.
+
+**Foaling year.** Listings may now record a year from 1900 (public rosters include older stallions). The previous
+form limit was 1980.
+
+### Public fields (directory card and stallion page)
+
+Every stallion object from `GET /api/public/stallions`, `GET /api/public/stallions/:id`, compare, and mating matches
+includes:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `unclaimed` | boolean | `true` when no Stayblz user owns the listing. |
+| `listedBy` | `"stayblz"` or `"owner"` | Badge: "Listed by Stayblz" when `stayblz`. |
+| `ownerName` | string | Empty when unclaimed. Never an account id. |
+| `claimPending` | boolean | A claim is waiting for an admin. |
+| `farm` | string | Farm name, as before. |
+| `farmContact` | object | `{ id, name, phone, email, website, location, region, claimed }`. `id` is null when the listing has no farm record. `claimed` is whether the farm itself has an owner. |
+| `source` | string | Where the public facts came from. May be empty. |
+| `sourceUrl` | string | Link for that source. May be empty. |
+| `sourceUpdatedAt` | string or null | When those source facts were last applied. |
+| `updatedAt` | string | When the listing row last changed. |
+
+The stallion page (`GET /api/public/stallions/:id`) also has `claim`:
+
+```json
+{ "pending": false, "mine": null }
+```
+
+`mine` is the signed-in viewer's own claim, or null: `{ id, status, scope, createdAt }` with `scope` `"farm"` or
+`"stallion"` and `status` `pending`, `approved`, `rejected`, or `withdrawn`.
+
+`GET /api/public/stallions/farms/:id?page=` returns `{ farm }` with the same contact fields, `listedBy`, `canEdit`,
+`claimPending`, `unclaimedStallions` (published only), `mine`, and a page of published stallions (`total`, `page`,
+`more`, 60 a page).
+
+### Signed-in routes
+
+Roles: **member** is any signed-in account. **admin** is admin or superadmin. Guests get 401.
+
+| Method and path | Who | Body | Result |
+| --- | --- | --- | --- |
+| `POST /api/stallions` | member | Same form as before, plus optional `farmPhone`, `farmEmail`, `farmWebsite`, `source`, `sourceUrl`. `confirm: true` is still required. | 201 `{ stallion }`. A farm name links a platform farm when one already exists (contact stays read-only until they claim it) or creates a farm this member owns. |
+| `POST /api/stallions/unclaimed` | admin | Same stallion form. `attestPublic: true` instead of `confirm`. Farm name required. Optional contact, `source`, `sourceUrl`, `publish`. | 201. No owner. If that farm was already claimed, the new horse is given to the farm's owner. |
+| `GET /api/stallions/unclaimed?q=&page=` | admin | | Drafts and hidden unclaimed listings, 50 a page. |
+| `PATCH /api/stallions/:id` | owner of a claimed listing, or admin if it is unclaimed | Same form. Owner sends `confirm: true`. Admin sends `attestPublic: true`. | Owners cannot edit someone else's claimed listing. |
+| `POST /api/stallions/import` | admin | See the file format below. Body limit 8 MB, up to 8,000 rows. | 200 summary. Writes in batches of 200. |
+| `POST /api/stallions/farms/:id/claim` | member | Claim body below. | 201 `{ claim }`. Claims the farm and every unclaimed stallion there. |
+| `POST /api/stallions/:id/claim` | member | Claim body. `scope: "stallion"` claims only that horse. Omitted scope claims the farm when the horse has one. | 201 `{ claim }`. |
+| `GET /api/stallions/claims?status=` | admin | `status` is `pending` (default), `approved`, `rejected`, or `withdrawn`. Up to 200. | `{ status, claims }`. |
+| `GET /api/stallions/claims/mine` | member | | `{ claims }` for this account. |
+| `POST /api/stallions/claims/:id/decide` | admin | `{ decision: "approve" or "reject", note }`. Reject needs a note of at least 3 characters. | `{ claim, stallionCount, requestCount }`. |
+| `POST /api/stallions/claims/:id/withdraw` | the claimant | | `{ ok: true }` while the claim is pending. |
+| `GET /api/stallions/farms/:id` | member | | Same farm page as the public route, with `canEdit` for the owner or an admin. |
+| `PATCH /api/stallions/farms/:id` | farm owner, or admin | `{ phone, email, website, location }`. An admin may also send `name` while the farm is unclaimed. Omitted contact fields stay as they are. | `{ farm }`. |
+| `POST /api/stallions/:id/request` | member | Unchanged. | Claimed: `{ requestId, conversationId, held: false }`. Unclaimed: `{ requestId, conversationId: null, held: true, farm, notice }`. A retry with the same `clientId` returns the same request. |
+
+Claim body:
+
+```json
+{
+  "confirm": true,
+  "contactName": "Bree Breeder",
+  "roleAtFarm": "Farm manager",
+  "phone": "405-555-0177",
+  "email": "bree@farm.example",
+  "website": "https://farm.example",
+  "evidence": "How Stayblz can confirm this person represents the farm.",
+  "note": ""
+}
+```
+
+`confirm` is required. At least one of `phone`, `email`, or `evidence` is required. Phone is 7–15 digits. Email is a
+normal address. Website is http(s); a bare domain is stored with `https://`.
+
+Claim conflicts use 409 and `code`: `farm_claim_pending`, `stallion_claim_pending`, `stallion_claims_pending`,
+`claim_pending`, `already_owner`, `already_claimed`, `not_unclaimed`, `claim_not_pending`.
+
+The 50-stallion cap counts listings the person created. Horses received by a claim do not count toward it.
+
+### Bulk import file
+
+`POST /api/stallions/import` with JSON:
+
+```json
+{ "attestPublic": true, "source": "Lazy E roster", "sourceUrl": "https://example.com/stallions", "csv": "name,breed,...\n" }
+```
+
+or `"rows": [ { "name": "Easy Jet", "breed": "quarter_horse", ... } ]`. The client reads the file and posts it; this
+is not a multipart upload. `attestPublic: true` is the admin confirming the rows come from public farm information.
+`source` and `sourceUrl` apply to rows that don't set their own. Up to 8,000 rows and 8 MB. Larger files are split
+and posted again: the second run updates the same horses.
+
+Response:
+
+```json
+{
+  "format": "csv",
+  "batches": 1,
+  "rows": 44,
+  "created": 40,
+  "createdAssigned": 0,
+  "updated": 2,
+  "updatedAssigned": 0,
+  "assigned": 0,
+  "skippedClaimed": 1,
+  "duplicates": 0,
+  "errors": 1,
+  "results": [{ "row": 5, "status": "error", "message": "Add the farm where he stands." }]
+}
+```
+
+`createdAssigned` / `updatedAssigned` means the farm already has an owner, so the horse was given to them instead of
+left unclaimed. `skippedClaimed` means the horse is already claimed and the row was not written. `duplicates` means
+the same horse appears twice in this file; the first row is kept. Row numbers are 1-based in a JSON `rows` array.
+In a CSV the header is row 1 and the first horse is row 2. A bad row does not stop the others. If the import stops
+mid-file the response is 503 `import_failed`; posting the same file again is safe.
+
+Matching, in order: breed + registration number (the registry is used only when both sides have one and they differ,
+in which case it is not the same horse), otherwise breed + name + foaling year. A row needs a registration number or
+a foaling year. Two different Stayblz horses matching one row is an error and nothing is written. A claimed horse is
+never updated. Re-import does not unpublish a listing. A hidden listing stays hidden. An empty phone, email, or
+website cell does not wipe a value already on an unclaimed farm. A claimed farm's contact is not changed by import.
+
+Columns (CSV header or JSON field). Spaces and capitals don't matter. `farm_phone` and `farmPhone` are the same.
+
+| Column | Required | Notes |
+| --- | --- | --- |
+| `name` | yes | Up to 60 characters. |
+| `breed` | yes | `thoroughbred` or `quarter_horse` (also TB, QH, "Quarter Horse", "Thoroughbred"), or `standardbred`, `arabian`, `paint`, `appaloosa`, `warmblood`, `other`. |
+| `farm` | yes | Farm name. Same name + region is one farm. |
+| `location` | yes | Town, at least 2 characters. |
+| `region` | yes | `US-OK`, `CA-ON`, `GB`, a state or province name (`Oklahoma`), or a US/Canada abbreviation (`OK` → `US-OK`). `CA` alone is Canada; California is `US-CA` or `California`. |
+| `foaled` | one of foaled or registration | Year from 1900. Also `foaled_year`, `yob`. |
+| `registration` | one of foaled or registration | Registry number. Also `reg`. |
+| `registry` | no | Used to tell two breeds' numbers apart when both sides have a registry. |
+| `farm_phone`, `farm_email`, `farm_website` | no | Shared by every horse at that farm. |
+| `fee` | no | Whole dollars. Blank means a private fee. `fee_currency` defaults to USD. `fee_terms`: `live_foal` (default), `return_privilege`, `no_guarantee`, `other`. |
+| `season_year` | no | Defaults to the current year. |
+| `methods` | no | `live_cover` (default), `cooled`, `frozen`, separated by `\|`, `;`, or `,`. Thoroughbreds are live cover only. |
+| `sire`, `dam`, `dam_sire` | no | Three generations: `sire_sire`, `sire_dam`, `dam_dam`, `sire_sire_sire`, `sire_sire_dam`, `sire_dam_sire`, `sire_dam_dam`, `dam_sire_sire` (the dam's sire's sire), `dam_sire_dam`, `dam_dam_sire`, `dam_dam_dam`. The short paths (`ss`, `dss`, `dds`, …) still work. Fourth generation uses the same pattern (`sire_sire_sire_sire`, …) or `pedigree_json` (30 names). `pedigree_json` wins when a column disagrees. Sire and dam are required to publish. |
+| `color`, `country`, `height_in`, `description`, `first_season`, `availability`, `highlights` | no | Highlights separated by `\|`. Availability: `open`, `limited`, `full`, `private`, `closed`. |
+| `source`, `source_url` | no | Overrides the file-level source for this row. |
+| `photo_url` | no | https URL. A file extension is not required (farm CDNs often omit one). Not downloaded; Stayblz links to it. A blank cell leaves the photo already stored. |
+| `photo_credit` | no | Who took the picture, up to 200 characters. |
+| `photo_license_url` | no | https link to the licence. |
+| `photo_page_url` | no | https link to the page the picture came from. |
+| `photo_source` | with `photo_url` | `wikimedia` or `farm`. |
+| `publish` | no | `yes` or `no`. Default is yes when sire and dam are present. |
+| `inquiries_open` | no | `yes` (default) or `no`. |
+| `best_speed_figure`, `race_record_source_url`, `pedigree_source_url`, `record_as_of` | no | Speed figure is text (`Beyer 103 (farm page)`). Source links are https. `record_as_of` is `YYYY-MM-DD`. A blank cell leaves the stored value. |
+| `progeny_stakes_winners`, `progeny_graded_stakes_winners`, `progeny_g1_winners`, `progeny_earnings_usd`, `progeny_note`, `genetics_note` | no | Counts and whole-dollar progeny earnings. Notes up to 300 characters. |
+| `video_urls`, `brochure_url` | no | Up to 8 https video links, separated by `\|`. Brochure is one https link. Uploaded videos stay in `stallion_files`. |
+| `farm_facebook`, `farm_instagram`, `farm_x`, `farm_youtube` | no | https links stored on the farm, shared by its horses. An `http://` link is saved as `https://`. A blank cell does not clear one. |
+
+### Cover photo
+
+Migration `migrations/202612110004_stallion_photos.sql` (apply after the unclaimed-listings migration; not applied
+to production with this change). The picture is not copied onto Stayblz storage.
+
+List (`GET /api/public/stallions`), detail (`GET /api/public/stallions/:id`) and compare
+(`GET /api/public/stallions/compare`) each stallion includes:
+
+```json
+"photo": {
+  "url": "https://upload.wikimedia.org/wikipedia/commons/a/ab/Horse.jpg",
+  "credit": "Jane Photographer",
+  "licenseUrl": "https://creativecommons.org/licenses/by-sa/4.0/",
+  "pageUrl": "https://commons.wikimedia.org/wiki/File:Horse.jpg",
+  "source": "wikimedia"
+}
+```
+
+`photo` is `null` when the listing has no external image, and also when the stallion's owner has uploaded their own
+photo (that file stays the cover: `cover` and, on the directory, `photoUrl`). `credit`, `licenseUrl` and `pageUrl`
+are `null` when that part was left blank. `source` is `"wikimedia"` or `"farm"`.
+
+A re-import updates the photo only while the listing is unclaimed. A blank `photo_url` does not remove one. A photo
+file the owner uploaded is never replaced. A picture already copied onto the public `stallion-photos` bucket is not
+replaced by a later farm or Wikimedia link. Admins can set the same fields on an unclaimed listing with
+`PATCH /api/stallions/:id` (`photoUrl`, `photoCredit`, `photoLicenseUrl`, `photoPageUrl`, `photoSource`). Sending
+`photoUrl: ""` clears it. The same fields are accepted on `POST /api/stallions/unclaimed`.
 
 ## Not done yet
 

@@ -12,6 +12,7 @@ import { cleanGenetics } from "../lib/stallionGenetics";
 import { visitorAddress } from "../lib/clientAddress";
 import { siteOrigin } from "../lib/site";
 import { mediaRoutes } from "./stallionFiles";
+import { mountPublicBreedingReport } from "./breedingReports";
 
 /**
  * Stayblz Stallions, public side (/api/public/stallions): the directory, a stallion's page, compare, the mating check
@@ -32,7 +33,7 @@ const readLimit = authLimit("stallions-read", 300, 60_000);
 const checkLimit = authLimit("stallions-check", 40, 5 * 60_000, perPerson);
 
 export const STALLIONS_SETUP =
-  "Stayblz Stallions isn't set up on this database yet: run migration 202611220001_stallions.sql in the Supabase SQL Editor.";
+  "Stayblz Stallions isn't set up on this database yet: run migrations 202611220001_stallions.sql and 202612110003_unclaimed_stallions.sql in the Supabase SQL Editor.";
 /** Missing tables/functions = the migration hasn't been run; anything else is a temporary problem. */
 export function stallionsDown(res: Response, error?: { code?: string; message?: string } | null) {
   if (error) console.error(`[stallions] ${res.req?.method} ${res.req?.originalUrl}: ${error.code ?? "?"} ${error.message ?? ""}`);
@@ -58,9 +59,10 @@ export async function loadProfile(id: string, viewerId: string | null, isStaff: 
 /* ---------- Directory ---------- */
 
 /** The cover as a full address, so it works on other websites too (a video shows its still frame); null without one. */
-function photoUrl(cover: { id: string; kind: string; poster: boolean } | null) {
-  if (!cover || (cover.kind === "video" && !cover.poster)) return null;
-  return `${siteOrigin()}/api/public/stallions/media/${cover.id}${cover.kind === "video" ? "/poster" : ""}`;
+function photoUrl(cover: { id: string; kind: string; poster: boolean } | null, external?: { url?: string } | null) {
+  if (cover && !(cover.kind === "video" && !cover.poster))
+    return `${siteOrigin()}/api/public/stallions/media/${cover.id}${cover.kind === "video" ? "/poster" : ""}`;
+  return typeof external?.url === "string" && external.url ? external.url : null;
 }
 
 router.get(
@@ -76,9 +78,28 @@ router.get(
     const page = found.data ?? { stallions: [], total: 0, more: false };
     res.json({
       ...page,
-      stallions: page.stallions.map((s: any) => ({ ...s, photoUrl: photoUrl(s.cover) })),
+      stallions: page.stallions.map((s: any) => ({ ...s, photoUrl: photoUrl(s.cover, s.photo) })),
       facets: facets.data ?? undefined,
     });
+  }),
+);
+
+/** GET /farms/:id — the farm's contact details and the stallions standing there. */
+router.get(
+  "/farms/:id",
+  readLimit,
+  asyncRoute(async (req, res) => {
+    if (!isUuid(req.params.id)) return res.status(404).json({ error: "Farm not found." });
+    const page = typeof req.query.page === "string" && /^\d+$/.test(req.query.page) ? Number(req.query.page) : 0;
+    const { data, error } = await rpc("stallion_farm_page", {
+      p_id: req.params.id,
+      p_viewer: viewer(req)?.id ?? null,
+      p_staff: staff(req),
+      p_page: page,
+    });
+    if (error) return stallionsDown(res, error);
+    if (!data) return res.status(404).json({ error: "Farm not found." });
+    res.json({ farm: data });
   }),
 );
 
@@ -270,6 +291,8 @@ function firstViewInWindow(stallionId: string, who: string) {
   lastViews.set(key, now);
   return true;
 }
+
+mountPublicBreedingReport(router);
 
 router.get(
   "/:id",

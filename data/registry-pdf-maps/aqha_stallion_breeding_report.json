@@ -1,0 +1,50 @@
+{
+  "text": [
+    {
+      "acroform": "BREEDING YEAR",
+      "source": "breeding.year",
+      "label": "Breeding year"
+    },
+    {
+      "acroform": "STALLION NAME",
+      "source": "horse.name",
+      "label": "Stallion name"
+    },
+    {
+      "acroform": "REGISTRATION NUMBER",
+      "source": "horse.registration_number",
+      "label": "Registration number"
+    },
+    {
+      "acroform": "AQHA MEMBERSHIP ID",
+      "source": "owner.member_id",
+      "label": "Owner AQHA ID"
+    },
+    {
+      "acroform": "CITY",
+      "source": "owner.city",
+      "label": "City"
+    },
+    {
+      "acroform": "STATEPROVINCE",
+      "source": "owner.state",
+      "label": "State"
+    },
+    {
+      "acroform": "ZIP CODE",
+      "source": "owner.zip",
+      "label": "ZIP"
+    },
+    {
+      "acroform": "Text1",
+      "source": "breeding.mare_name",
+      "label": "Mare name"
+    },
+    {
+      "acroform": "REGISTRATION",
+      "source": "breeding.mare_reg",
+      "label": "Mare registration number"
+    }
+  ],
+  "checks": []
+}

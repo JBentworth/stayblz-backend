@@ -1,0 +1,1289 @@
+{
+  "generated": "2026-12-12",
+  "note": "Cleaned from the registry guide. Stayblz does not email a registry. Fees are shown only when the source marked them confirmed.",
+  "documents": [
+    {
+      "id": "jc-live-foal-report",
+      "registry": "JC",
+      "breed": "thoroughbred",
+      "title": "Live Foal Report / No Foal Report (mare report)",
+      "category": "foal registration (step 1)",
+      "whoSigns": "Mare owner / breeder / authorized agent signs a paper report; online submission via Interactive Registration. Twins: each twin reported separately.",
+      "attachments": [
+        "Twin birth must be flagged on the report"
+      ],
+      "deadlines": "Live foal: within 30 days after foaling. No foal: within 30 days of projected foaling date; mare not bred: report in January. Report required every year for every broodmare.",
+      "filing": {
+        "online": true,
+        "paper": true,
+        "portal": "registry.jockeyclub.com"
+      },
+      "destination": {
+        "portal": "Interactive Registration, registry.jockeyclub.com",
+        "mail": "The Jockey Club Registry Office, 821 Corporate Drive, Lexington, KY 40503-2794",
+        "email": "inquiries@jockeyclub.com is documented for questions/corrections of mistakes, not documented as a filing channel"
+      },
+      "prefillFields": [
+        "mare registered name & number",
+        "foaling date",
+        "foal sex",
+        "state/province foaled",
+        "twin flag",
+        "breeder name",
+        "owner/mailing address",
+        "person to receive kit"
+      ],
+      "fee": "check current fee",
+      "feeStatus": "unconfirmed",
+      "excluded": false,
+      "notes": [
+        "Foal must be the product of a live cover; AI, embryo transfer and cloning make a foal ineligible (Rule 1D)."
+      ]
+    },
+    {
+      "id": "jc-report-of-mares-bred",
+      "registry": "JC",
+      "breed": "thoroughbred",
+      "title": "Report of Mares Bred (stallion report)",
+      "category": "stallion breeding report",
+      "whoSigns": "Stallion owner, lessee or authorized agent. One report per stallion per year. If stallion leased, tick lessee box (this is also how a stallion lease is reported). If stallion died, also file a Report of Deaths.",
+      "attachments": [
+        "Stallion must be genetically typed / re-DNA typed before service certificates issue"
+      ],
+      "deadlines": "No later than August 1 of the breeding year (Southern Hemisphere breedings: as soon as possible).",
+      "filing": {
+        "online": true,
+        "paper": true,
+        "portal": "registry.jockeyclub.com"
+      },
+      "destination": {
+        "portal": "Interactive Registration, registry.jockeyclub.com",
+        "mail": "The Jockey Club Registry Office, 821 Corporate Drive, Lexington, KY 40503-2794",
+        "email": "inquiries@jockeyclub.com is documented for questions/corrections of mistakes, not documented as a filing channel"
+      },
+      "prefillFields": [
+        "stallion registered name & number",
+        "stallion owner/lessee name & address",
+        "breeding year",
+        "each mare name/number/dam",
+        "last cover date",
+        "lessee flag"
+      ],
+      "fee": "check current fee",
+      "feeStatus": "unconfirmed",
+      "excluded": false,
+      "notes": [
+        "Ownership of stallions should be reported yearly via this form (Rule 7B)."
+      ]
+    },
+    {
+      "id": "jc-service-certificate",
+      "registry": "JC",
+      "breed": "thoroughbred",
+      "title": "Service Certificate (per mare, issued after Report of Mares Bred)",
+      "category": "stallion breeding / foal registration prerequisite",
+      "whoSigns": "Stallion owner, lessee or authorized agent signs the preprinted certificate, then forwards it to the foal's breeder or submits it through Interactive Registration.",
+      "attachments": [
+        "Required with the foal's Registration Application; for twins attach a copy to the second application"
+      ],
+      "deadlines": "Needed by the time of foal registration (one-year clock)",
+      "filing": {
+        "online": true,
+        "paper": true,
+        "portal": "registry.jockeyclub.com"
+      },
+      "destination": {
+        "portal": "Interactive Registration, registry.jockeyclub.com",
+        "mail": "The Jockey Club Registry Office, 821 Corporate Drive, Lexington, KY 40503-2794",
+        "email": "inquiries@jockeyclub.com is documented for questions/corrections of mistakes, not documented as a filing channel"
+      },
+      "prefillFields": [
+        "stallion name",
+        "mare name",
+        "dam of mare",
+        "last cover date"
+      ],
+      "fee": "check current fee",
+      "feeStatus": "unconfirmed",
+      "excluded": false,
+      "notes": [
+        "A missing valid Service Certificate can cause JC to hold issuing the Certificate of Foal Registration (Rule 7C)."
+      ]
+    },
+    {
+      "id": "jc-foal-registration",
+      "registry": "JC",
+      "breed": "thoroughbred",
+      "title": "Foal Registration Application (with genetic typing, markings, photos, microchip)",
+      "category": "foal registration",
+      "whoSigns": "Applicant (foal owner/breeder) signs the Registration Application, which also designates the initial Digital Certificate Manager (foals of 2018+). A signed application is required each time a genetic sample is submitted.",
+      "attachments": [
+        "Genetic typing kit sample (mane hair; use within 45 days of receipt; sample goes to JC-approved lab)",
+        "Four color photographs: front, both sides, rear, clearly showing markings (or lack of)",
+        "Microchip number; microchip implanted (foals of 2017+, chip supplied in kit)",
+        "Valid Service Certificate",
+        "Fee"
+      ],
+      "deadlines": "All requirements complete within one year of foaling date for base fee. Kit/application should arrive; if not received within 180 days of foaling, call JC. Use kit within 45 days of receipt.",
+      "filing": {
+        "online": true,
+        "paper": true,
+        "portal": "registry.jockeyclub.com"
+      },
+      "destination": {
+        "portal": "Interactive Registration, registry.jockeyclub.com",
+        "mail": "The Jockey Club Registry Office, 821 Corporate Drive, Lexington, KY 40503-2794",
+        "email": "inquiries@jockeyclub.com is documented for questions/corrections of mistakes, not documented as a filing channel"
+      },
+      "prefillFields": [
+        "foal sex, color, foaling date, state/province",
+        "sire & dam names/registration numbers",
+        "breeder, owner, mailing address",
+        "microchip number",
+        "marking description (head, legs, body, cowlicks)",
+        "name choices (in order, max 18 chars)",
+        "Digital Certificate Manager account",
+        "twin flag"
+      ],
+      "fee": "check current fee",
+      "feeStatus": "unconfirmed",
+      "excluded": false,
+      "notes": [
+        "Both sire and dam must already be registered in The American Stud Book (Rule 1C).",
+        "Sire and dam must be genetically typed (Rule 1F).",
+        "Foals from AI, embryo transfer or cloning are NOT eligible (Rule 1D). Do not offer ET/AI Thoroughbred registration.",
+        "JC may decline to process material from an owner not in good standing (unpaid fees) (Rule 21H).",
+        "Submission counts only on actual receipt (or carrier-noted mail date) (Rule 21D).",
+        "Official Jockey Club fee schedule page (registry.jockeyclub.com) could not be read: the site returned a bot-protection block to automated fetches. Fee amounts below that are not from the rule book come from secondary sources and must be verified on the live fee schedule."
+      ]
+    },
+    {
+      "id": "jc-genetic-typing-id",
+      "registry": "JC",
+      "breed": "thoroughbred",
+      "title": "Genetic typing kit + Identification form (stallions, mares, horses to export)",
+      "category": "genetic typing",
+      "whoSigns": "Owner completes and signs Identification form each time a sample is submitted",
+      "attachments": [
+        "Four color photographs (front, both sides, rear)",
+        "Sample to lab within 45 days of kit receipt"
+      ],
+      "deadlines": "Use kit within 45 days; restart fee may apply if requirements not met",
+      "filing": {
+        "online": true,
+        "paper": true,
+        "portal": "unconfirmed"
+      },
+      "destination": {
+        "portal": "Interactive Registration, registry.jockeyclub.com",
+        "mail": "The Jockey Club Registry Office, 821 Corporate Drive, Lexington, KY 40503-2794",
+        "email": "inquiries@jockeyclub.com is documented for questions/corrections of mistakes, not documented as a filing channel"
+      },
+      "prefillFields": [
+        "horse name/number",
+        "owner",
+        "markings description",
+        "microchip"
+      ],
+      "fee": "check current fee",
+      "feeStatus": "unconfirmed",
+      "excluded": false,
+      "notes": [
+        "Required for all stallions and broodmares not previously typed; foals entering stud for the first time as stallions (2001+) must be re-DNA typed."
+      ]
+    },
+    {
+      "id": "jc-naming",
+      "registry": "JC",
+      "breed": "thoroughbred",
+      "title": "Name Claiming (on application, Name Claiming form, or Interactive Registration); name reservation; name change",
+      "category": "naming",
+      "whoSigns": "Owner / applicant (signature on form unconfirmed for online flow). Name change request must be accompanied by Certificate of Foal Registration and fee.",
+      "attachments": [
+        "Name choices in order of preference",
+        "English translation for foreign names; explanation for coined names",
+        "For a name change: the Certificate of Foal Registration"
+      ],
+      "deadlines": "Valid attempt by Feb 1 of 2-year-old year; reservations last 1 year unless renewed; changes allowed before first start if horse not used for breeding, otherwise only for good cause.",
+      "filing": {
+        "online": true,
+        "paper": true,
+        "portal": "registry.jockeyclub.com"
+      },
+      "destination": {
+        "portal": "Interactive Registration, registry.jockeyclub.com",
+        "mail": "The Jockey Club Registry Office, 821 Corporate Drive, Lexington, KY 40503-2794",
+        "email": "inquiries@jockeyclub.com is documented for questions/corrections of mistakes, not documented as a filing channel"
+      },
+      "prefillFields": [
+        "horse registration number",
+        "ranked name choices (max 18 letters incl. spaces/punctuation)",
+        "translation/explanation fields"
+      ],
+      "fee": "check current fee",
+      "feeStatus": "unconfirmed",
+      "excluded": false,
+      "notes": [
+        "Max 18 letters; many exclusions (Rule 6F); registrar has final approval."
+      ]
+    },
+    {
+      "id": "jc-transfer-of-ownership",
+      "registry": "JC",
+      "breed": "thoroughbred",
+      "title": "Transfer of Ownership (Interactive Registration) / paper Transfer of Ownership Form; Digital Certificate assignment",
+      "category": "transfer of ownership",
+      "whoSigns": "Rule book: ownership may be reported on a Transfer of Ownership Form or through Interactive Registration; JC also accepts ownership data from recognized racetracks and sales companies. Exact seller/buyer signature requirements are not stated in the sources read -> unconfirmed. Secondary source says both parties need Interactive Registration accounts.",
+      "attachments": [
+        "Paper certificates (pre-2018 foals): the certificate is handled per the form; digital certificates: assigned in Interactive Registration"
+      ],
+      "deadlines": "No deadline stated. Annual stallion/broodmare ownership is reported via Report of Mares Bred / Live Foal-No Foal Report.",
+      "filing": {
+        "online": true,
+        "paper": true,
+        "portal": "registry.jockeyclub.com"
+      },
+      "destination": {
+        "portal": "Interactive Registration, registry.jockeyclub.com",
+        "mail": "The Jockey Club Registry Office, 821 Corporate Drive, Lexington, KY 40503-2794",
+        "email": "inquiries@jockeyclub.com is documented for questions/corrections of mistakes, not documented as a filing channel"
+      },
+      "prefillFields": [
+        "registered horse name & registration number",
+        "new owner / certificate manager name and Interactive Registration account email",
+        "date of sale",
+        "seller name",
+        "address"
+      ],
+      "fee": "check current fee",
+      "feeStatus": "unconfirmed",
+      "excluded": false,
+      "notes": [
+        "The Jockey Club is a pedigree registry, NOT a title registry: ownership shown is based on information from others and is not warranted (JC Digital Certificate FAQ #8). Stayblz must not present JC records as legal proof of title.",
+        "Digital certificates are issued for foals of 2018 and later; the Certificate Manager may not be the owner.",
+        "If an assignment was made in error, assignor contacts inquiries@jockeyclub.com.",
+        "Ownership conflicts: JC may defer action until parties resolve them or a court orders (Rule 7C)."
+      ]
+    },
+    {
+      "id": "jc-retired-from-racing",
+      "registry": "JC",
+      "breed": "thoroughbred",
+      "title": "Transferred as Retired from Racing form",
+      "category": "transfer / status",
+      "whoSigns": "Both the transferee/agent and transferor/agent sign",
+      "attachments": [
+        "Certificate of Foal Registration (JC stamps 'Retired from Racing' and returns it to transferee; copy on registry site)",
+        "Four color photographs (front, both sides, rear)"
+      ],
+      "deadlines": "Within 60 days after the date of transfer",
+      "filing": {
+        "online": true,
+        "paper": true,
+        "portal": "registry.jockeyclub.com"
+      },
+      "destination": {
+        "portal": "Interactive Registration, registry.jockeyclub.com",
+        "mail": "The Jockey Club Registry Office, 821 Corporate Drive, Lexington, KY 40503-2794",
+        "email": "inquiries@jockeyclub.com is documented for questions/corrections of mistakes, not documented as a filing channel"
+      },
+      "prefillFields": [
+        "horse name/number",
+        "transferor and transferee",
+        "transfer date"
+      ],
+      "fee": "check current fee",
+      "feeStatus": "unconfirmed",
+      "excluded": false,
+      "notes": [
+        "Notation like 'not to be raced' does not count; only this process records retirement (Rule 18C)."
+      ]
+    },
+    {
+      "id": "jc-lease-foal-sharing",
+      "registry": "JC",
+      "breed": "thoroughbred",
+      "title": "Lease / foal-sharing report (box on Report of Mares Bred or Live Foal Report)",
+      "category": "lease",
+      "whoSigns": "Signer of the Report of Mares Bred (stallion lease) or Live Foal Report (broodmare lease / foal-sharing)",
+      "attachments": [
+        "No separate lease contract is required by the rule book; foal-sharing terms define the breeder"
+      ],
+      "deadlines": "Reported every year with the stallion report / live foal report",
+      "filing": {
+        "online": true,
+        "paper": true,
+        "portal": "registry.jockeyclub.com"
+      },
+      "destination": {
+        "portal": "Interactive Registration, registry.jockeyclub.com",
+        "mail": "The Jockey Club Registry Office, 821 Corporate Drive, Lexington, KY 40503-2794",
+        "email": "inquiries@jockeyclub.com is documented for questions/corrections of mistakes, not documented as a filing channel"
+      },
+      "prefillFields": [
+        "lessee/foal-sharing partner",
+        "lease period",
+        "breeder designation"
+      ],
+      "fee": "No separate fee found",
+      "feeStatus": "confirmed",
+      "excluded": false,
+      "notes": [
+        "Breeder of foal = owner of the dam at foaling unless a lease/foal-sharing agreement says otherwise."
+      ]
+    },
+    {
+      "id": "jc-corrected-certificate",
+      "registry": "JC",
+      "breed": "thoroughbred",
+      "title": "Corrected Certificate of Foal Registration form",
+      "category": "correction",
+      "whoSigns": "Owner / authorized agent signs the Corrected Certificate form",
+      "attachments": [
+        "Certificate of Foal Registration",
+        "Four color photographs showing any discrepancy",
+        "Written marking description incl. exact cowlick locations and microchip number",
+        "Payment"
+      ],
+      "deadlines": "Free within 6 months of issue; no hard deadline after",
+      "filing": {
+        "online": true,
+        "paper": true,
+        "portal": "registry.jockeyclub.com"
+      },
+      "destination": {
+        "portal": "Interactive Registration, registry.jockeyclub.com",
+        "mail": "The Jockey Club Registry Office, 821 Corporate Drive, Lexington, KY 40503-2794",
+        "email": "inquiries@jockeyclub.com is documented for questions/corrections of mistakes, not documented as a filing channel"
+      },
+      "prefillFields": [
+        "horse name/number",
+        "fields being corrected",
+        "marking description",
+        "microchip"
+      ],
+      "fee": "check current fee",
+      "feeStatus": "unconfirmed",
+      "excluded": false,
+      "notes": [
+        "JC may require genetic typing to re-identify a horse at any time (Rule 8B)."
+      ]
+    },
+    {
+      "id": "jc-duplicate-certificate",
+      "registry": "JC",
+      "breed": "thoroughbred",
+      "title": "Duplicate Certificate form (lost/destroyed certificate)",
+      "category": "duplicate certificate",
+      "whoSigns": "Owner / authorized agent signs the Duplicate Certificate form and a statement",
+      "attachments": [
+        "Payment",
+        "Four color photographs",
+        "Signed form with written marking description incl. cowlicks",
+        "Notarized statement",
+        "Proof of ownership",
+        "Possibly genetic typing/parentage verification"
+      ],
+      "deadlines": "None",
+      "filing": {
+        "online": true,
+        "paper": true,
+        "portal": "unconfirmed"
+      },
+      "destination": {
+        "portal": "Interactive Registration, registry.jockeyclub.com",
+        "mail": "The Jockey Club Registry Office, 821 Corporate Drive, Lexington, KY 40503-2794",
+        "email": "inquiries@jockeyclub.com is documented for questions/corrections of mistakes, not documented as a filing channel"
+      },
+      "prefillFields": [
+        "horse name/number",
+        "owner",
+        "marking description",
+        "loss circumstances narrative (draft only)"
+      ],
+      "fee": "check current fee",
+      "feeStatus": "unconfirmed",
+      "excluded": false,
+      "notes": [
+        "Not issued if the original is known to exist, except sheriff/court sale cases needing attorney opinion (Rule 9B).",
+        "If the original is found it must be returned."
+      ]
+    },
+    {
+      "id": "jc-gelding-report",
+      "registry": "JC",
+      "breed": "thoroughbred",
+      "title": "Gelding Report",
+      "category": "status report",
+      "whoSigns": "Owner or authorized agent (JC also accepts gelding reports from recognized racetracks)",
+      "attachments": [
+        "None stated"
+      ],
+      "deadlines": "Promptly",
+      "filing": {
+        "online": true,
+        "paper": true,
+        "portal": "registry.jockeyclub.com"
+      },
+      "destination": {
+        "portal": "Interactive Registration, registry.jockeyclub.com",
+        "mail": "The Jockey Club Registry Office, 821 Corporate Drive, Lexington, KY 40503-2794",
+        "email": "inquiries@jockeyclub.com is documented for questions/corrections of mistakes, not documented as a filing channel"
+      },
+      "prefillFields": [
+        "horse name/number",
+        "gelding date",
+        "owner"
+      ],
+      "fee": "check current fee",
+      "feeStatus": "unconfirmed",
+      "excluded": false,
+      "notes": []
+    },
+    {
+      "id": "jc-death-report",
+      "registry": "JC",
+      "breed": "thoroughbred",
+      "title": "Report of Deaths",
+      "category": "status report",
+      "whoSigns": "Owner or authorized agent (JC also accepts death reports from recognized racetracks)",
+      "attachments": [
+        "Return the Certificate of Foal Registration if issued"
+      ],
+      "deadlines": "Within 30 days of death for horses not permanently withdrawn from racing/training/breeding, or foals with registration pending; otherwise promptly",
+      "filing": {
+        "online": true,
+        "paper": true,
+        "portal": "registry.jockeyclub.com"
+      },
+      "destination": {
+        "portal": "Interactive Registration, registry.jockeyclub.com",
+        "mail": "The Jockey Club Registry Office, 821 Corporate Drive, Lexington, KY 40503-2794",
+        "email": "inquiries@jockeyclub.com is documented for questions/corrections of mistakes, not documented as a filing channel"
+      },
+      "prefillFields": [
+        "horse name/number",
+        "date of death",
+        "owner"
+      ],
+      "fee": "check current fee",
+      "feeStatus": "unconfirmed",
+      "excluded": false,
+      "notes": [
+        "Death of a foal before certificate issue: fee refunded (minus kit/processing) on written request (Rule 4C)."
+      ]
+    },
+    {
+      "id": "jc-export",
+      "registry": "JC",
+      "breed": "thoroughbred",
+      "title": "Export Identification form -> Certificate of Exportation and passport",
+      "category": "export",
+      "whoSigns": "Owner or authorized agent signs; form states destination country, broker, shipment date, ownership",
+      "attachments": [
+        "Payment",
+        "Four color photographs",
+        "Certificate of Foal Registration / 30-Day Racing Permit / Certificate of Foreign Registration",
+        "Valid Service Certificate for in-foal mares",
+        "Genetic typing (or in process) if not previously typed"
+      ],
+      "deadlines": "Requirements by time of departure; certificate/passport within 60 days after export to avoid an additional fee",
+      "filing": {
+        "online": true,
+        "paper": true,
+        "portal": "registry.jockeyclub.com"
+      },
+      "destination": {
+        "portal": "Interactive Registration, registry.jockeyclub.com",
+        "mail": "The Jockey Club Registry Office, 821 Corporate Drive, Lexington, KY 40503-2794",
+        "email": "inquiries@jockeyclub.com is documented for questions/corrections of mistakes, not documented as a filing channel"
+      },
+      "prefillFields": [
+        "horse name/number",
+        "destination country",
+        "broker",
+        "shipment date",
+        "owner"
+      ],
+      "fee": "check current fee",
+      "feeStatus": "unconfirmed",
+      "excluded": false,
+      "notes": []
+    },
+    {
+      "id": "jc-import",
+      "registry": "JC",
+      "breed": "thoroughbred",
+      "title": "Import Registration form -> Certificate of Foreign Registration",
+      "category": "import",
+      "whoSigns": "Owner or broker signs the Import Registration form",
+      "attachments": [
+        "Payment",
+        "Four photos taken in this country",
+        "Passport book if applicable",
+        "Exporting registry sends stud book/export certificate and certified race record directly to JC"
+      ],
+      "deadlines": "Within 60 days after arrival; ineligible if not complete within one year of arrival (limited late exception)",
+      "filing": {
+        "online": true,
+        "paper": true,
+        "portal": "registry.jockeyclub.com"
+      },
+      "destination": {
+        "portal": "Interactive Registration, registry.jockeyclub.com",
+        "mail": "The Jockey Club Registry Office, 821 Corporate Drive, Lexington, KY 40503-2794",
+        "email": "inquiries@jockeyclub.com is documented for questions/corrections of mistakes, not documented as a filing channel"
+      },
+      "prefillFields": [
+        "horse name",
+        "foreign registration number",
+        "arrival date",
+        "owner"
+      ],
+      "fee": "check current fee",
+      "feeStatus": "unconfirmed",
+      "excluded": false,
+      "notes": []
+    },
+    {
+      "id": "jc-racing-permit",
+      "registry": "JC",
+      "breed": "thoroughbred",
+      "title": "Racing Permit request (written request)",
+      "category": "special",
+      "whoSigns": "Owner submits a written request",
+      "attachments": [
+        "Whatever JC requests"
+      ],
+      "deadlines": "none stated",
+      "filing": {
+        "online": true,
+        "paper": true,
+        "portal": "unconfirmed"
+      },
+      "destination": {
+        "portal": "Interactive Registration, registry.jockeyclub.com",
+        "mail": "The Jockey Club Registry Office, 821 Corporate Drive, Lexington, KY 40503-2794",
+        "email": "inquiries@jockeyclub.com is documented for questions/corrections of mistakes, not documented as a filing channel"
+      },
+      "prefillFields": [
+        "horse name",
+        "owner",
+        "sire/dam"
+      ],
+      "fee": "check current fee",
+      "feeStatus": "unconfirmed",
+      "excluded": false,
+      "notes": [
+        "Rare; horse cannot be used as a Thoroughbred for breeding."
+      ]
+    },
+    {
+      "id": "jc-not-eligible-ai-et-frozen",
+      "registry": "JC",
+      "breed": "thoroughbred",
+      "title": "NO FORM: artificial insemination, embryo transfer, cloning (cooled/frozen semen, embryo permits do not exist)",
+      "category": "embryo / semen",
+      "whoSigns": "n/a",
+      "attachments": [],
+      "deadlines": "n/a",
+      "filing": {
+        "online": false,
+        "paper": false,
+        "portal": "n/a"
+      },
+      "destination": {
+        "portal": "",
+        "mail": "",
+        "email": ""
+      },
+      "prefillFields": [],
+      "fee": "check current fee",
+      "feeStatus": "unconfirmed",
+      "excluded": true,
+      "notes": [
+        "Foals produced by AI, embryo transfer/transplant or cloning are not eligible for registration. Stayblz must not show cooled/frozen semen or embryo-transfer registration options for Thoroughbreds."
+      ]
+    },
+    {
+      "id": "jc-change-of-address",
+      "registry": "JC",
+      "breed": "thoroughbred",
+      "title": "Change of Address form (per horse)",
+      "category": "administrative",
+      "whoSigns": "Owner or authorized agent",
+      "attachments": [],
+      "deadlines": "n/a",
+      "filing": {
+        "online": true,
+        "paper": true,
+        "portal": "registry.jockeyclub.com"
+      },
+      "destination": {
+        "portal": "Interactive Registration, registry.jockeyclub.com",
+        "mail": "The Jockey Club Registry Office, 821 Corporate Drive, Lexington, KY 40503-2794",
+        "email": "inquiries@jockeyclub.com is documented for questions/corrections of mistakes, not documented as a filing channel"
+      },
+      "prefillFields": [
+        "owner name",
+        "new mailing address",
+        "horses affected"
+      ],
+      "fee": "check current fee",
+      "feeStatus": "unconfirmed",
+      "excluded": false,
+      "notes": [
+        "JC mails notices to the last address on file per horse (Rule 21E)."
+      ]
+    },
+    {
+      "id": "aqha-registration-application",
+      "registry": "AQHA",
+      "breed": "quarter_horse",
+      "title": "Registration Application (foal registration, includes Breeder's Certificate)",
+      "category": "foal registration",
+      "whoSigns": "Box 6: owner of the dam at time of foaling (or dam's lessee under a filed lease / authorized agent on file). Box 7: owner/lessee/authorized agent of the stallion at time of breeding (breeder's certificate). Box 8: owner/lessee/agent of the dam at time of breeding. One person may satisfy several boxes if they are the required signatory for each. Online filing: only the owner/lessee of the dam at foaling (or breeding, for embryo transfer) may register online.",
+      "attachments": [
+        "Markings diagram OR quality photos showing all markings (physical media not returned)",
+        "Photos: form guide asks 4 full-view photos (front, rear, both sides); online flow requires photos, AQHA recommends 5 (front, back, left, right, 3/4)",
+        "DNA kit/parentage verification when required (frozen or transported semen, embryo transfer, mare bred to >1 stallion within 30 days, Impressive descendants, parent under 2 at breeding, foal >48 months, ICSI)",
+        "Microchip number optional",
+        "Original signed permit when a frozen semen or frozen embryo permit is used",
+        "Fee"
+      ],
+      "deadlines": "No hard deadline; fee tier is set by horse's age on the date AQHA receives the application (date stamp).",
+      "filing": {
+        "online": true,
+        "paper": true,
+        "portal": "myAQHA Member Services (aqha.com/services); also scanned email to registration@aqha.org"
+      },
+      "destination": {
+        "portal": "myAQHA online registration (dam owner/lessee only)",
+        "mail": "AQHA, PO Box 200, Amarillo, TX 79168",
+        "email": "registration@aqha.org (scanned application; fastest non-online option per AQHA)"
+      },
+      "prefillFields": [
+        "foal name choices (max 20 chars/spaces, no punctuation)",
+        "color, gender, date of birth, state/country foaled",
+        "sire & dam names + registration numbers + owner names",
+        "breeding dates, breeding method, embryo details",
+        "dam-owner-at-foaling name/AQHA ID/address/phone/email",
+        "markings description and marking list, brands, scars, microchip number & location",
+        "photo slots (front, rear, left, right, 3/4)",
+        "AQHA ID of owner; permit numbers"
+      ],
+      "fee": "Member (2027 fees): foaling date to 7-month birthdate $50; to 12 months $75; 13-24 months $170; 25-36 months $300; 37-48 months $400; past 48 months $500. Non-member: $120 / $145 / $240 / $370 / $470 / $570. Rush +$100 (+$35 overnight US, $20 2-day). DNA kit $70; DNA+health panel $160. Embryo foal fee $100. Online saves $5 (promo ONLINEREG per help center). Paper credit-card payments carry a 3% nonrefundable fee.",
+      "feeStatus": "confirmed",
+      "excluded": false,
+      "notes": [
+        "Dam must be enrolled in the embryo program BEFORE breeding if foal is by embryo transfer.",
+        "Stallion owner can release their breeder's certificate online (many no longer sign paper).",
+        "AQHA mails a preprinted application to each stallion owner who files an SBR.",
+        "Foaling YEAR corrections are 're-registration', not corrections."
+      ]
+    },
+    {
+      "id": "aqha-transfer-report",
+      "registry": "AQHA",
+      "breed": "quarter_horse",
+      "title": "Transfer Report (transfer of ownership)",
+      "category": "transfer of ownership",
+      "whoSigns": "Seller = the recorded owner on AQHA records (or authorized agent) signs the Transfer Report. Buyer lists name (must match AQHA membership exactly) and AQHA ID; buyer does not sign the form. Minor buyers: legal guardian signs the minor authorization form. If seller is not the last recorded owner, every intervening owner must supply a signed transfer (one $40 fee only; in-between buyers need not be members).",
+      "attachments": [
+        "ORIGINAL Certificate of Registration (required; digital copy not accepted)",
+        "Duplicate Certificate form + 4 photos + fee if the original is lost",
+        "Registration application first, if the horse is not yet registered",
+        "Fee; consignment details if sold at auction",
+        "Minor authorization form if buyer under 18"
+      ],
+      "deadlines": "None. 'AQHA does not have a deadline ... nor do we charge a late penalty.' Date of sale = date possession actually changed.",
+      "filing": {
+        "online": false,
+        "paper": true,
+        "portal": "None for current horses (AQHA help center: transfers must be mailed with the original certificate). Online transfer by seller in myAQHA is planned only for digital certificates (see unknowns)."
+      },
+      "destination": {
+        "portal": "",
+        "mail": "AQHA, PO Box 200, Amarillo, TX 79168 (mark RUSH on envelope if paying rush)",
+        "email": "transfer@aqha.org (listed for questions; not documented as a filing channel)"
+      },
+      "prefillFields": [
+        "horse name & registration number",
+        "gelded yes/no + date",
+        "date of sale / possession date",
+        "buyer name, AQHA member ID, address, phone, email",
+        "seller name, AQHA ID, address, phone, email",
+        "consignment company/date/address",
+        "buyer youth DOB",
+        "fee selections"
+      ],
+      "fee": "Transfer $40 (member) / $110 non-member (= $40 + $70 one-year membership); youth non-member $25 membership + $40. Rush +$100; overnight US $35 / intl $75; 2-day US $20. Paper credit-card payments carry a nonrefundable 3% fee.",
+      "feeStatus": "confirmed",
+      "excluded": false,
+      "notes": [
+        "Seller must be last recorded owner; otherwise it is a multiple transfer.",
+        "Horse color/markings must match certificate; alterations may require verification.",
+        "Auction sales: sale company generally sends transfer after the check clears."
+      ]
+    },
+    {
+      "id": "aqha-multiple-transfer",
+      "registry": "AQHA",
+      "breed": "quarter_horse",
+      "title": "Multiple transfer (chain of transfer reports when seller is not last recorded owner)",
+      "category": "transfer of ownership",
+      "whoSigns": "Each previous recorded owner signs a transfer report in sequence",
+      "attachments": [
+        "Original certificate",
+        "Each transfer report"
+      ],
+      "deadlines": "None",
+      "filing": {
+        "online": false,
+        "paper": true,
+        "portal": "none"
+      },
+      "destination": {
+        "portal": "",
+        "mail": "AQHA, PO Box 200, Amarillo, TX 79168",
+        "email": ""
+      },
+      "prefillFields": [
+        "chain of owners with sale dates",
+        "horse name/number"
+      ],
+      "fee": "One $40 transfer fee total; only the ultimate buyer must be a member",
+      "feeStatus": "confirmed",
+      "excluded": false,
+      "notes": [
+        "Stayblz chain-of-title view can generate one Transfer Report per hop."
+      ]
+    },
+    {
+      "id": "aqha-lease-breeding",
+      "registry": "AQHA",
+      "breed": "quarter_horse",
+      "title": "Registration Lease Form (breeding lease) and Registration Lease Termination Form",
+      "category": "lease",
+      "whoSigns": "Owner (or authorized agent) AND lessee (or agent) both sign. Termination form: both sign; or a transfer report from lessor to lessee replaces it if the lessee buys the horse.",
+      "attachments": [
+        "Lease dates (1 day to 3 years; no end date defaults to 3 years; indefinite leases cannot be recorded)",
+        "Alterations or added conditions are not permitted"
+      ],
+      "deadlines": "File promptly at lease start; breeding leases have no minimum term; max 3 years",
+      "filing": {
+        "online": true,
+        "paper": true,
+        "portal": "unconfirmed"
+      },
+      "destination": {
+        "portal": "",
+        "mail": "AQHA, PO Box 200, Amarillo, TX 79168",
+        "email": ""
+      },
+      "prefillFields": [
+        "horse name/registration number",
+        "owner name/AQHA ID/address",
+        "lessee name/AQHA ID/address",
+        "lease start/end dates"
+      ],
+      "fee": "check current fee",
+      "feeStatus": "unconfirmed",
+      "excluded": false,
+      "notes": [
+        "During an effective recorded lease only the lessee (or agent) may sign breeder's certificate, SBR or registration application (REG125; confirmed on the form's instructions).",
+        "This form is NOT a show lease form; show lease has its own form and min 1-year term (amateur $100/$180, youth $100/$125 per fee page). English URL for the show lease form was not found -> unconfirmed.",
+        "Show lease early termination penalty $1,000 per AQHA leasing page."
+      ]
+    },
+    {
+      "id": "aqha-stallion-breeding-report",
+      "registry": "AQHA",
+      "breed": "quarter_horse",
+      "title": "Stallion Breeding Report (SBR)",
+      "category": "stallion breeding report",
+      "whoSigns": "Owner of the stallion at time of breeding, or the stallion's lessee / authorized agent, or the owner of a semen permit",
+      "attachments": [
+        "Each mare exposed (name, registration number, exposure dates in same calendar year; Jan 1-Dec 31 allowed if unsure)",
+        "Breeding method (live cover, transported semen, frozen semen, ET, ICSI)",
+        "Payment"
+      ],
+      "deadlines": "Received by AQHA by November 30 of the breeding year (postmark not valid; by 11:59 p.m. Central). Stallions standing south of the equator: June 30.",
+      "filing": {
+        "online": true,
+        "paper": true,
+        "portal": "myAQHA Member Services"
+      },
+      "destination": {
+        "portal": "myAQHA",
+        "mail": "AQHA, PO Box 200, Amarillo, TX 79168",
+        "email": "sbr@aqha.org"
+      },
+      "prefillFields": [
+        "stallion name/number/owner",
+        "breeding year",
+        "each mare name/number",
+        "exposure dates",
+        "breeding method",
+        "embryo counts",
+        "south-of-equator flag",
+        "breeding location if different"
+      ],
+      "fee": "check current fee",
+      "feeStatus": "unconfirmed",
+      "excluded": false,
+      "notes": [
+        "Failure to file/pay can lead to suspension of the recorded stallion owner.",
+        "Mare must be listed once per foal (e.g. embryo transfers listed multiple times).",
+        "A report may be corrected to move a mare to another stallion's SBR for the same season without late fee if the foal is parentage verified (2026 rule change)."
+      ]
+    },
+    {
+      "id": "aqha-embryo-enrollment",
+      "registry": "AQHA",
+      "breed": "quarter_horse",
+      "title": "Embryo Transfer Enrollment Form (donor mare)",
+      "category": "embryo transfer",
+      "whoSigns": "Person agreeing to pay expenses signs (mare owner)",
+      "attachments": [
+        "Mare name/number",
+        "Enrollment year or lifetime"
+      ],
+      "deadlines": "Enroll BEFORE collection of the fertilized egg (before breeding)",
+      "filing": {
+        "online": true,
+        "paper": true,
+        "portal": "AQHA 'Complete Online' (Forms page)"
+      },
+      "destination": {
+        "portal": "",
+        "mail": "AQHA, PO Box 200, Amarillo, TX 79168",
+        "email": ""
+      },
+      "prefillFields": [
+        "mare name/number",
+        "enrollment type/year",
+        "payer name/AQHA ID/address/phone/email"
+      ],
+      "fee": "Annual $200 member / $270 non; lifetime $1,500 / $1,570; late penalty after breeding $100; after foaling $200; DNA kit $70. Plus $100 embryo foal fee at each foal registration. Non-refundable.",
+      "feeStatus": "confirmed",
+      "excluded": false,
+      "notes": [
+        "All offspring of an enrolled mare must be parentage verified, regardless of breeding method.",
+        "Each embryo must be declared to the stallion owner who files the SBR / breeder's certificate."
+      ]
+    },
+    {
+      "id": "aqha-frozen-embryo-permit",
+      "registry": "AQHA",
+      "breed": "quarter_horse",
+      "title": "Frozen Embryo Permit Application (with Transfer Report)",
+      "category": "embryo / frozen",
+      "whoSigns": "CURRENT mare owner/agent/lessee and CURRENT stallion owner/agent/lessee both sign; stallion owner may also sign the optional breeder's certificate release; mare owner signs permit transfer section to move permit to a buyer",
+      "attachments": [
+        "One application per embryo",
+        "Breeding dates must match the stallion breeding report",
+        "Original permit must later accompany the foal's registration application (no copies)"
+      ],
+      "deadlines": "Permit when embryo is frozen; for embryos created in 2026 or earlier, received by Dec 31, 2026 to avoid late fee",
+      "filing": {
+        "online": true,
+        "paper": true,
+        "portal": "unconfirmed"
+      },
+      "destination": {
+        "portal": "",
+        "mail": "AQHA, PO Box 200, Amarillo, TX 79168",
+        "email": ""
+      },
+      "prefillFields": [
+        "mare name/number",
+        "stallion name/number",
+        "breeding dates",
+        "owners' names/AQHA IDs",
+        "buyer details if permit transferred"
+      ],
+      "fee": "Fee page: $25 member / $95 non-member (reduced from $75). Form: permit-and-transfer $65, membership $70 if buyer non-member, late fee $50.",
+      "feeStatus": "confirmed",
+      "excluded": false,
+      "notes": [
+        "Once mare or stallion is sold the former owner cannot obtain a permit retroactively.",
+        "The permit owner at registration is recognized as breeder and owner of the foal.",
+        "A permit allows one foal."
+      ]
+    },
+    {
+      "id": "aqha-semen-permit",
+      "registry": "AQHA",
+      "breed": "quarter_horse",
+      "title": "Application for Retained Semen Rights (frozen semen) Permits; transported/cooled semen has no permit",
+      "category": "semen",
+      "whoSigns": "Current owner/lessee/authorized agent of the stallion. Only the current stallion owner may purchase permits; after the stallion is sold a previous owner may not.",
+      "attachments": [
+        "Number of permits requested",
+        "Original permit must be submitted with each foal's registration application"
+      ],
+      "deadlines": "Buy before selling the stallion",
+      "filing": {
+        "online": true,
+        "paper": true,
+        "portal": "unconfirmed"
+      },
+      "destination": {
+        "portal": "",
+        "mail": "AQHA, PO Box 200, Amarillo, TX 79168",
+        "email": ""
+      },
+      "prefillFields": [
+        "stallion name/number",
+        "number of permits",
+        "owner name/AQHA ID/address"
+      ],
+      "fee": "$75 member / $145 non-member per permit (fee page and form)",
+      "feeStatus": "confirmed",
+      "excluded": false,
+      "notes": [
+        "Each permit registers one foal and serves as breeder's certificate. The permit holder files the SBR (REG110).",
+        "Transported/cooled semen: no permit; SBR must state method; breeder's certificate signed by both mare and stallion owners; parentage verification required; dam-owner at foaling signs box 6.",
+        "Rules limiting frozen semen use after a stallion's death/gelding (REG111.6) and frozen embryos after a mare's death (REG112.10) were repealed at the 2026 convention."
+      ]
+    },
+    {
+      "id": "aqha-name-change",
+      "registry": "AQHA",
+      "breed": "quarter_horse",
+      "title": "Horse Name Change Form (and name reservation)",
+      "category": "name change / reservation",
+      "whoSigns": "Owner / authorized agent signs with date",
+      "attachments": [
+        "Original Certificate of Registration",
+        "New name choices in order (max 20 characters incl. spaces; no punctuation; Arabic numerals allowed at end)",
+        "Fee"
+      ],
+      "deadlines": "None; horse must NOT have competed in an AQHA show/special event, started in a recognized race, earned a special achievement award or affiliate money/award, or appeared on any breeding document.",
+      "filing": {
+        "online": true,
+        "paper": true,
+        "portal": "unconfirmed"
+      },
+      "destination": {
+        "portal": "",
+        "mail": "AQHA, PO Box 200, Amarillo, TX 79168",
+        "email": ""
+      },
+      "prefillFields": [
+        "horse current name & number",
+        "new name choices",
+        "owner name/AQHA ID/address/phone/email"
+      ],
+      "fee": "check current fee",
+      "feeStatus": "unconfirmed",
+      "excluded": false,
+      "notes": [
+        "Reserved names last one year and can be renewed once (secondary read of REG103).",
+        "Foal name rules: AQHA reviews names; celebrity names need written permission."
+      ]
+    },
+    {
+      "id": "aqha-corrected-certificate",
+      "registry": "AQHA",
+      "breed": "quarter_horse",
+      "title": "Corrected Certificate Form (and free corrections: gelding, brand, early marking/color)",
+      "category": "correction",
+      "whoSigns": "Current recorded owner / authorized agent signs, stating the horse is living and the drawings are true",
+      "attachments": [
+        "Original certificate of registration",
+        "Four full-view color photos (non-returnable)",
+        "Completed markings diagram",
+        "Written statement where applicable",
+        "DNA/parentage verification possible if identity in question"
+      ],
+      "deadlines": "Free window = later of 12 months of age or 6 months from certificate issue",
+      "filing": {
+        "online": true,
+        "paper": true,
+        "portal": "unconfirmed"
+      },
+      "destination": {
+        "portal": "",
+        "mail": "AQHA, PO Box 200, Amarillo, TX 79168",
+        "email": "registration@aqha.org (holds your correction date if you are near the deadline; certificate follows by mail)"
+      },
+      "prefillFields": [
+        "horse name/number",
+        "correction type",
+        "correct color/gender/brand/microchip",
+        "marking description",
+        "scar description",
+        "owner AQHA ID"
+      ],
+      "fee": "Correction $30 (member and non-member). FREE: gelding, adding a brand, and most color/marking corrections within the first 12 months of the horse's age or 6 months of certificate issue (whichever is longer). Rush +$100.",
+      "feeStatus": "confirmed",
+      "excluded": false,
+      "notes": [
+        "Foaling YEAR errors are re-registration (fee page: re-registration $50/$120), not a correction.",
+        "Only the current recorded owner may submit."
+      ]
+    },
+    {
+      "id": "aqha-gelding-report",
+      "registry": "AQHA",
+      "breed": "quarter_horse",
+      "title": "Gelding report (statement; or tick 'gelded' on a Transfer Report)",
+      "category": "status report",
+      "whoSigns": "Recorded owner signs a statement with the gelding date (or approximate date)",
+      "attachments": [
+        "Original certificate of registration"
+      ],
+      "deadlines": "None",
+      "filing": {
+        "online": true,
+        "paper": true,
+        "portal": "unconfirmed"
+      },
+      "destination": {
+        "portal": "",
+        "mail": "AQHA, PO Box 200, Amarillo, TX 79168",
+        "email": "registration@aqha.org (documented for corrections)"
+      },
+      "prefillFields": [
+        "horse name/number",
+        "gelding date",
+        "owner name/AQHA ID"
+      ],
+      "fee": "Free (corrected certificate returned at no charge)",
+      "feeStatus": "confirmed",
+      "excluded": false,
+      "notes": []
+    },
+    {
+      "id": "aqha-death-report",
+      "registry": "AQHA",
+      "breed": "quarter_horse",
+      "title": "Death report (written statement + original certificate)",
+      "category": "status report",
+      "whoSigns": "Owner provides a written statement with approximate date of death (form/signature wording unconfirmed)",
+      "attachments": [
+        "Original certificate of registration"
+      ],
+      "deadlines": "None found",
+      "filing": {
+        "online": false,
+        "paper": true,
+        "portal": "none documented"
+      },
+      "destination": {
+        "portal": "",
+        "mail": "AQHA, PO Box 200, Amarillo, TX 79168",
+        "email": ""
+      },
+      "prefillFields": [
+        "horse name/number",
+        "approximate date of death",
+        "owner name"
+      ],
+      "fee": "Free; certificate returned free",
+      "feeStatus": "confirmed",
+      "excluded": false,
+      "notes": [
+        "Postmortem testing exists as a separate paid service ($300/$370) but is not a registry filing."
+      ]
+    },
+    {
+      "id": "aqha-duplicate-certificate",
+      "registry": "AQHA",
+      "breed": "quarter_horse",
+      "title": "Duplicate Certificate Form (lost/destroyed certificate)",
+      "category": "duplicate certificate",
+      "whoSigns": "Part 1: last recorded owner (or authorized agent). Part 2: the person who lost/destroyed it, only if different from the owner. Both include an indemnification statement.",
+      "attachments": [
+        "Four current full-view photos (front, rear, both sides) - non-returnable",
+        "Completed markings diagram incl. microchip/tattoo",
+        "Transfer report if ownership changing",
+        "Fee"
+      ],
+      "deadlines": "None",
+      "filing": {
+        "online": true,
+        "paper": true,
+        "portal": "unconfirmed"
+      },
+      "destination": {
+        "portal": "",
+        "mail": "AQHA, PO Box 200, Amarillo, TX 79168",
+        "email": ""
+      },
+      "prefillFields": [
+        "horse name/number",
+        "record owner name/AQHA ID/address",
+        "loss circumstance checkboxes (owner to choose)",
+        "markings description",
+        "microchip"
+      ],
+      "fee": "$50 member / $120 non-member (includes 1-year membership). Rush +$100. Transfer fee $40 is additional if transferring.",
+      "feeStatus": "confirmed",
+      "excluded": false,
+      "notes": [
+        "Certificate is mailed to record owner's address unless a transfer is submitted or an alternate address is given.",
+        "Needed BEFORE a transfer when the original is lost."
+      ]
+    },
+    {
+      "id": "aqha-affidavit-of-heirship",
+      "registry": "AQHA",
+      "breed": "quarter_horse",
+      "title": "Affidavit of Heirship (deceased owner, no will/administration)",
+      "category": "transfer - special",
+      "whoSigns": "All heirs at law sign as affiants naming an authorized agent/attorney-in-fact",
+      "attachments": [
+        "Transfer report",
+        "Original certificate",
+        "Fee",
+        "Estate documents if requested"
+      ],
+      "deadlines": "None",
+      "filing": {
+        "online": false,
+        "paper": true,
+        "portal": "none"
+      },
+      "destination": {
+        "portal": "",
+        "mail": "AQHA, PO Box 200, Amarillo, TX 79168",
+        "email": ""
+      },
+      "prefillFields": [
+        "record owner name/AQHA ID",
+        "date/place of death",
+        "authorized agent name/address"
+      ],
+      "fee": "check current fee",
+      "feeStatus": "unconfirmed",
+      "excluded": false,
+      "notes": [
+        "Stayblz should draft only; heirs must sign before a notary."
+      ]
+    },
+    {
+      "id": "aqha-genetic-testing",
+      "registry": "AQHA",
+      "breed": "quarter_horse",
+      "title": "DNA / parentage verification kit orders (Genetic Testing Order Form, DNA Identity Form)",
+      "category": "genetic testing",
+      "whoSigns": "Owner orders; hair sample sent to AQHA's lab",
+      "attachments": [
+        "Hair sample per kit instructions"
+      ],
+      "deadlines": "Needed before registering foals in the required cases; all breeding stallions and mares must be DNA typed before offspring can be registered",
+      "filing": {
+        "online": true,
+        "paper": true,
+        "portal": "myAQHA (genetic tests list in foal registration flow)"
+      },
+      "destination": {
+        "portal": "",
+        "mail": "AQHA, PO Box 200, Amarillo, TX 79168",
+        "email": ""
+      },
+      "prefillFields": [
+        "horse name/number",
+        "owner",
+        "kit type"
+      ],
+      "fee": "check current fee",
+      "feeStatus": "unconfirmed",
+      "excluded": false,
+      "notes": []
+    },
+    {
+      "id": "aqha-membership",
+      "registry": "AQHA",
+      "breed": "quarter_horse",
+      "title": "AQHA Membership (prerequisite to own/transfer/register)",
+      "category": "membership",
+      "whoSigns": "Applicant",
+      "attachments": [],
+      "deadlines": "Must be current at time of transfer/registration filing",
+      "filing": {
+        "online": true,
+        "paper": true,
+        "portal": "myAQHA / aqha.com"
+      },
+      "destination": {
+        "portal": "",
+        "mail": "AQHA, PO Box 200, Amarillo, TX 79168",
+        "email": ""
+      },
+      "prefillFields": [
+        "owner legal name exactly as it will appear on papers",
+        "AQHA ID",
+        "address, email, phone"
+      ],
+      "fee": "12-month $70; 36-month $180; life $1,500; Amateur 12-month $80; AQHYA (youth) 12-month $25",
+      "feeStatus": "confirmed",
+      "excluded": false,
+      "notes": [
+        "Buyers must be members to complete a transfer; foal owner must be a member to get member fees; stallion owner must have active membership to file an SBR."
+      ]
+    },
+    {
+      "id": "aqha-reregistration-appendix",
+      "registry": "AQHA",
+      "breed": "quarter_horse",
+      "title": "Re-registration, and Advancement from Appendix registry",
+      "category": "registry changes",
+      "whoSigns": "unconfirmed",
+      "attachments": [
+        "Original certificate plus supporting documents (re-registration is for correcting sire, dam or foaling year)"
+      ],
+      "deadlines": "unconfirmed",
+      "filing": {
+        "online": true,
+        "paper": true,
+        "portal": "unconfirmed"
+      },
+      "destination": {
+        "portal": "",
+        "mail": "AQHA, PO Box 200, Amarillo, TX 79168",
+        "email": ""
+      },
+      "prefillFields": [
+        "horse name/number",
+        "corrected sire/dam/foaling year"
+      ],
+      "fee": "check current fee",
+      "feeStatus": "unconfirmed",
+      "excluded": false,
+      "notes": [
+        "Form/process details not read; flagged for follow-up."
+      ]
+    },
+    {
+      "id": "aqha-export-import",
+      "registry": "AQHA",
+      "breed": "quarter_horse",
+      "title": "Export / import of Quarter Horses",
+      "category": "export / import",
+      "whoSigns": "unconfirmed",
+      "attachments": [],
+      "deadlines": "unconfirmed",
+      "filing": {
+        "online": true,
+        "paper": true,
+        "portal": "unconfirmed"
+      },
+      "destination": {
+        "portal": "",
+        "mail": "",
+        "email": ""
+      },
+      "prefillFields": [],
+      "fee": "check current fee",
+      "feeStatus": "unconfirmed",
+      "excluded": false,
+      "notes": [
+        "No AQHA export report was found in official sources read. Do not build until confirmed."
+      ]
+    }
+  ]
+}

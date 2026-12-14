@@ -23,12 +23,19 @@ import updatesRoutes from "./routes/updates";
 import adminRacingRoutes from "./routes/adminRacing";
 import marketplaceRoutes from "./routes/marketplace";
 import tvRoutes from "./routes/tv";
+import { horseWorkouts, workoutAdmin, workoutIngestAdmin, workoutShare, workoutVideos } from "./routes/workoutVideos";
+import { workoutIndexRoutes } from "./routes/workoutIndex";
 import paddockRoutes from "./routes/paddock";
 import paddockLiveRoutes from "./routes/paddockLive";
 import communityRoutes from "./routes/community";
 import storageRoutes from "./routes/storage";
 import avatarRoutes from "./routes/avatars";
 import horsePaperRoutes from "./routes/horsePapers";
+import { careAdmin, carePublic, careRecords, myHorses, ownershipTransfers, providerInvites } from "./routes/care";
+import registryIngestRoutes from "./routes/registryIngest";
+import { registryInbound } from "./routes/breedEvidence";
+import registryMembershipRoutes from "./routes/registryMemberships";
+import featureRoutes from "./routes/features";
 import gifRoutes from "./routes/gifs";
 import notificationRoutes from "./routes/notifications";
 import stayblzDataRoutes from "./routes/stayblzData";
@@ -41,7 +48,11 @@ import adminBillingRoutes from "./routes/adminBilling";
 import stallionRoutes from "./routes/stallions";
 import publicStallionRoutes from "./routes/stallionsPublic";
 import publicMarketplaceRoutes from "./routes/marketplacePublic";
+import publicPostRoutes from "./routes/publicPosts";
 import teamTaskRoutes from "./routes/teamTasks";
+import auctionPublicRoutes, { auctionAdminRouter, communitySalesHistory, horseCatalogPages, horseSalesHistory, stallionSalesHistory } from "./routes/auction";
+import catalogSearchRoutes, { catalogStubHorse } from "./routes/catalogSearch";
+import catalogHipRoutes, { catalogRefund } from "./routes/catalogLookup";
 import { supabase } from "./lib/supabase";
 import { createHash } from "node:crypto";
 import { apiLimit } from "./middleware/authLimits";
@@ -49,6 +60,7 @@ import { frontendOrigins, isProduction, STORE_ORIGINS, storeMayRead } from "./li
 import { directCallRefused } from "./lib/clientAddress";
 import { relayState } from "./lib/paddock";
 import { measureRequests, serverSpeed } from "./lib/serverLoad";
+import { breedingAgentQueue } from "./routes/breedingReports";
 
 export const app = express();
 app.disable("x-powered-by");
@@ -108,6 +120,8 @@ app.use(measureRequests);
 // so nobody can make the server read a large body anonymously.
 const smallJson = express.json({ limit: "32kb" });
 const largeBodyPath = /^\/api\/admin\/(updates(\/[^/]+)?|racing\/days\/[^/]+\/import|racing\/feed\/import)$/;
+// Stallion roster import: an admin file of a few thousand horses. The route reads the body only after the admin check.
+const stallionImportPath = /^\/api\/stallions\/import$/;
 // Team tasks: a long description plus a full checklist can pass 32 KB; routes/teamTasks.ts reads up to 48 KB itself,
 // after sign-in and the board check.
 const taskBodyPath = /^\/api\/team-tasks(\/[0-9a-f-]{36})?$/;
@@ -117,6 +131,7 @@ const taskBodyPath = /^\/api\/team-tasks(\/[0-9a-f-]{36})?$/;
 const callSignals = express.json({ limit: "256kb" });
 app.use((req, res, next) => {
   if (req.path === "/api/paddock/live/send" && req.method === "POST") return callSignals(req, res, next);
+  if (req.method === "POST" && stallionImportPath.test(req.path)) return next();
   // The processor's webhooks are checked against their raw body, so routes/billingWebhook.ts reads it itself.
   if (((largeBodyPath.test(req.path) || taskBodyPath.test(req.path)) && req.method !== "GET") || req.path.startsWith("/api/billing/webhook/"))
     return next();
@@ -216,10 +231,23 @@ app.get("/api/status", async (_req: Request, res: Response) => {
 });
 
 app.use("/api/auth", authRoutes);
+// Auction catalog facts. Registered before the stallion and racing routers so /sales-history is not swallowed.
+app.use("/api/auction", auctionPublicRoutes);
+app.use("/api/search", catalogSearchRoutes);
+app.use("/api/catalog-hips", catalogHipRoutes);
+app.post("/api/admin/catalog-purchases/:id/refund", ...catalogRefund);
+app.post("/api/catalog-pages/:id/horse", ...catalogStubHorse);
+app.get("/api/public/stallions/:id/sales-history", ...stallionSalesHistory);
+app.get("/api/public/racing/horses/:id/sales-history", ...horseSalesHistory);
+app.get("/api/public/racing/horses/:id/catalog-pages", ...horseCatalogPages);
 // Stayblz Stallions: the public directory and pages (before the other public routes), and the signed-in side.
 app.use("/api/public/stallions", publicStallionRoutes);
 // Marketplace cards without anything about the seller; the marketplace itself needs sign-in.
 app.use("/api/public/marketplace", publicMarketplaceRoutes);
+// Community posts the author has opened to the web (share links). Private posts stay 404.
+app.use("/api/public/posts", publicPostRoutes);
+app.use("/api/features", featureRoutes);
+app.use("/api/public/invites", carePublic);
 app.use("/api/public", publicRacingRoutes);
 app.use("/api/updates", updatesRoutes);
 app.use("/api/racing", racingRoutes);
@@ -242,16 +270,32 @@ app.use("/api/paddock/live", paddockLiveRoutes);
 app.use("/api/paddock", paddockRoutes);
 app.use("/api/inventory", memberInventory);
 app.use("/api/inventory-photos", inventoryPhotos);
+app.use("/api/my-horses", myHorses);
+app.use("/api/ownership-transfers", ownershipTransfers);
+app.use("/api/internal/registry-evidence", registryIngestRoutes);
+app.use("/api/internal/registry-inbound", registryInbound);
+app.use("/api/registry-memberships", registryMembershipRoutes);
+app.use("/api/provider-invites", providerInvites);
+// Care records share /api/horses with stable inventory. This router only handles /:id/records.
+app.get("/api/horses/:id/sales-history", ...horseSalesHistory);
+app.get("/api/horses/:id/catalog-pages", ...horseCatalogPages);
+app.use("/api/horses", horseWorkouts);
+app.use("/api/horses", careRecords);
 app.use("/api/horses", memberHorses);
 app.use("/api/watchlist", watchlistRoutes);
 app.use("/api/marketplace", marketplaceRoutes);
+app.get("/api/stallions/:id/sales-history", ...stallionSalesHistory);
 app.use("/api/stallions", stallionRoutes);
+app.use("/api/tv", workoutShare);
 app.use("/api/tv", tvRoutes);
+app.use("/api/tv", workoutVideos);
+app.use("/api/workout-horses", workoutIndexRoutes);
 // Stayblz Data → FormFav: live form, results, predictions and stats via FormFav (signed in; FORMFAV_API_KEY).
 app.use("/api/stayblz-data/formfav", formFavRoutes);
 // Stayblz Data (Explore): the Equibase race day kept as JSON in data/horse-racing (signed in).
 app.use("/api/stayblz-data", stayblzDataRoutes);
 // Stayblz Community: horse profiles, members, follows and the feed (photos are uploaded as raw image bodies).
+app.get("/api/community/horses/:id/sales-history", ...communitySalesHistory);
 app.use("/api/community", communityRoutes);
 // Horse papers (microchip / ID, Coggins, health certificate, registration): the horse's owners only.
 app.use("/api/horse-papers", horsePaperRoutes);
@@ -266,6 +310,11 @@ app.use("/api/admin/billing", adminBillingRoutes);
 // Cloudflare R2 (shared with Suprah, Stayblz files under stayblz/ only): admin status + connection check.
 app.use("/api/admin/storage", storageRoutes);
 app.use("/api/team-tasks", teamTaskRoutes);
+app.use("/api/admin/care", careAdmin);
+app.use("/api/admin/breeding-report-agents", requireAuth, breedingAgentQueue);
+app.use("/api/admin/workouts", workoutIngestAdmin);
+app.use("/api/admin/workout-videos", workoutAdmin);
+app.use("/api/admin/auction", auctionAdminRouter);
 app.use("/api/admin", adminRoutes);
 
 app.use((_req: Request, res: Response) => {

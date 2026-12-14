@@ -1,6 +1,7 @@
 // Stayblz Stallions: fixed choice lists and input checks. Keep the keys in step with the frontend
 // (src/components/stallions/options.ts).
 import { isUuid } from "../middleware/stable";
+import { normalizeRegistry } from "./careNetwork";
 import { cleanGenetics, type Genetics } from "./stallionGenetics";
 import { MARE_DEPTH, STALLION_DEPTH, pedigreePaths, type Pedigree } from "./stallionPedigree";
 
@@ -24,6 +25,153 @@ export const LIVE_COVER_ONLY = new Set(["thoroughbred"]);
 
 export class StallionInputError extends Error {}
 const bad = (message: string) => new StallionInputError(message);
+
+/** Same horse-name key as SQL `stallion_key`: lower case, single spaces, no "(GB)" suffix. */
+export function stallionKey(name: string) {
+  return name.replace(/\s*\([A-Za-z]{2,3}\)\s*$/, "").replace(/\s+/g, " ").trim().toLowerCase();
+}
+
+function phoneNumber(value: unknown) {
+  const clean = line(value, 30, "the phone number");
+  if (!clean) return "";
+  const digits = clean.replace(/\D/g, "").length;
+  if (!/^[0-9+().\-\s]+$/.test(clean) || digits < 7 || digits > 15) throw bad("Check the phone number.");
+  return clean;
+}
+
+function emailAddress(value: unknown, label: string) {
+  const clean = line(value, 120, label);
+  if (!clean) return "";
+  if (!/^[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/.test(clean)) throw bad(`Check ${label}.`);
+  return clean.toLowerCase();
+}
+
+/** http(s) only. A bare domain gets https://. Empty is allowed. */
+function webAddress(value: unknown, label: string) {
+  const clean = line(value, 300, label);
+  if (!clean) return "";
+  const withScheme = /^https?:\/\//i.test(clean) ? clean : `https://${clean}`;
+  let parsed: URL;
+  try {
+    parsed = new URL(withScheme);
+  } catch {
+    throw bad(`Check ${label}.`);
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") throw bad(`${label[0].toUpperCase()}${label.slice(1)} needs to start with http:// or https://.`);
+  if (!parsed.hostname.includes(".")) throw bad(`Check ${label}.`);
+  const href = parsed.toString();
+  if (href.length > 300) throw bad(`${label[0].toUpperCase()}${label.slice(1)} can be up to 300 characters.`);
+  return href;
+}
+
+/** Phone, email and website for the farm where a stallion stands. Empty fields are allowed. */
+export function farmContactInput(body: any) {
+  const source = body && typeof body === "object" ? body : {};
+  return {
+    phone: phoneNumber(source.farmPhone),
+    email: emailAddress(source.farmEmail, "the farm email"),
+    website: webAddress(source.farmWebsite, "the farm website"),
+  };
+}
+
+/** Where the public facts came from (a roster, a farm site). Both may be empty. */
+export function sourceInput(body: any) {
+  const source = body && typeof body === "object" ? body : {};
+  return {
+    source: line(source.source, 200, "the source"),
+    source_url: webAddress(source.sourceUrl, "the source link"),
+  };
+}
+
+export const PHOTO_SOURCES = ["wikimedia", "farm"] as const;
+export type PhotoSource = (typeof PHOTO_SOURCES)[number];
+
+export interface ExternalPhoto {
+  photo_url: string;
+  photo_credit: string;
+  photo_license_url: string;
+  photo_page_url: string;
+  photo_source: PhotoSource | "";
+}
+
+const PHOTO_KEYS = ["photoUrl", "photo_url", "photoCredit", "photo_credit", "photoLicenseUrl", "photo_license_url", "photoPageUrl", "photo_page_url", "photoSource", "photo_source"];
+
+function httpsLink(value: unknown, label: string) {
+  const clean = line(value, 1000, label);
+  if (!clean) return "";
+  let parsed: URL;
+  try {
+    parsed = new URL(clean);
+  } catch {
+    throw bad(`Check ${label}.`);
+  }
+  if (parsed.protocol !== "https:") throw bad(`${label[0].toUpperCase()}${label.slice(1)} needs to start with https://.`);
+  if (parsed.username || parsed.password) throw bad(`Check ${label}.`);
+  if (!parsed.hostname.includes(".")) throw bad(`Check ${label}.`);
+  return parsed.toString();
+}
+
+/** https only. Farm CDNs often have no file extension, so the path is not checked. */
+
+function photoSource(value: unknown, required: boolean): PhotoSource | "" {
+  const clean = line(value, 20, "the photo source").toLowerCase().replace(/[\s-]+/g, "_");
+  if (!clean) {
+    if (required) throw bad("Say whether the photo is from Wikimedia or the farm (photo_source: wikimedia or farm).");
+    return "";
+  }
+  if (clean === "wikimedia" || clean === "farm") return clean;
+  throw bad("The photo source must be wikimedia or farm.");
+}
+
+/**
+ * Optional licensed cover. Empty means "no photo in this input".
+ * `patch`: the admin sent photo fields. An empty photo link clears the stored photo.
+ * `import`: a blank photo link means leave the stored photo alone (the caller skips the write).
+ */
+export function externalPhotoInput(body: any, mode: "import" | "patch" = "import"): ExternalPhoto | null {
+  const source = body && typeof body === "object" ? body : {};
+  if (mode === "patch" && !PHOTO_KEYS.some((key) => Object.hasOwn(source, key))) return null;
+  const urlValue = source.photoUrl ?? source.photo_url ?? "";
+  const creditValue = source.photoCredit ?? source.photo_credit ?? "";
+  const licenseValue = source.photoLicenseUrl ?? source.photo_license_url ?? "";
+  const pageValue = source.photoPageUrl ?? source.photo_page_url ?? "";
+  const sourceValue = source.photoSource ?? source.photo_source ?? "";
+  const urlText = line(urlValue, 1000, "the photo link");
+  const anyOther = [creditValue, licenseValue, pageValue, sourceValue].some((value) => line(value, 1000, "the photo") !== "");
+  if (!urlText) {
+    if (mode === "patch" && (Object.hasOwn(source, "photoUrl") || Object.hasOwn(source, "photo_url")))
+      return { photo_url: "", photo_credit: "", photo_license_url: "", photo_page_url: "", photo_source: "" };
+    if (anyOther) throw bad("Add the photo link, or leave the photo columns blank.");
+    return null;
+  }
+  return {
+    photo_url: httpsLink(urlText, "the photo link"),
+    photo_credit: line(creditValue, 200, "the photo credit"),
+    photo_license_url: httpsLink(licenseValue, "the photo licence link"),
+    photo_page_url: httpsLink(pageValue, "the photo page link"),
+    photo_source: photoSource(sourceValue, true),
+  };
+}
+
+/**
+ * A farm (or one stallion) claim. The person attests they represent the farm, and leaves something
+ * an admin can check: a phone, an email, or a short note.
+ */
+export function claimInput(body: any) {
+  if (!body || typeof body !== "object") throw bad("Fill in the claim.");
+  if (body.confirm !== true)
+    throw bad("Confirm that you represent this farm and the stallions standing there, and that these details are true.");
+  const contactName = line(body.contactName, 120, "your name", 2);
+  const roleAtFarm = line(body.roleAtFarm, 80, "your role at the farm", 2);
+  const phone = phoneNumber(body.phone);
+  const email = emailAddress(body.email, "your email");
+  const website = webAddress(body.website, "the website");
+  const note = paragraph(body.note, 1000, "the note");
+  const evidence = paragraph(body.evidence, 1000, "how we can confirm this");
+  if (!phone && !email && !evidence.trim())
+    throw bad("Add a phone number, an email, or a short note on how Stayblz can confirm you represent this farm.");
+  return { contactName, roleAtFarm, phone, email, website, note, evidence };
+}
 
 function line(value: unknown, max: number, label: string, min = 0) {
   if (value === undefined || value === null) value = "";
@@ -77,11 +225,20 @@ export function pedigreeInput(value: unknown, depth: number): Pedigree {
 
 const thisYear = () => new Date().getUTCFullYear();
 
-/** The form for one stallion. Returns the database columns. */
-export function stallionInput(body: any) {
+/**
+ * The form for one stallion. Returns the database columns.
+ * `attest`: "owner" requires "I own or manage this stallion" (a normal listing). "public" requires the admin
+ * to confirm the facts come from the farm's public information (an unclaimed listing). "none" is an admin import
+ * row; the upload itself carries that confirmation.
+ */
+export function stallionInput(body: any, options?: { attest?: "owner" | "public" | "none" }) {
   if (!body || typeof body !== "object") throw bad("Fill in the form.");
   const name = line(body.name, 60, "the stallion's name", 1);
   const breed = choice(body.breed, BREEDS, "a breed");
+  const registryName = line(body.registry, 60, "the registry");
+  const registryCode = normalizeRegistry(registryName);
+  if (registryCode === "JC" && breed !== "thoroughbred") throw bad("Use The Jockey Club only for a Thoroughbred.");
+  if (registryCode === "AQHA" && breed !== "quarter_horse") throw bad("Use AQHA only for a Quarter Horse.");
   const methods = Array.isArray(body.methods)
     ? [...new Set((body.methods as unknown[]).filter((m): m is (typeof METHODS)[number] => METHODS.includes(m as any)))]
     : ["live_cover" as const];
@@ -94,8 +251,8 @@ export function stallionInput(body: any) {
   if (seasonYear === null) throw bad("Choose the breeding season.");
   const fee = whole(body.fee, 0, 10_000_000, "the fee (whole amounts, up to 10,000,000)");
   const bookingFee = whole(body.bookingFee, 0, 1_000_000, "the booking fee");
-  const foaled = whole(body.foaled, 1980, thisYear(), "the year he was foaled");
-  const firstSeason = whole(body.firstSeason, 1980, thisYear() + 1, "his first season at stud");
+  const foaled = whole(body.foaled, 1900, thisYear(), "the year he was foaled");
+  const firstSeason = whole(body.firstSeason, 1900, thisYear() + 1, "his first season at stud");
   if (foaled !== null && firstSeason !== null && firstSeason < foaled + 2) throw bad("His first season at stud is before he was 2.");
   const pedigree = pedigreeInput(body.pedigree, STALLION_DEPTH);
   if (pedigree.s && pedigree.s.toLowerCase() === name.toLowerCase()) throw bad("A stallion can't be his own sire.");
@@ -124,18 +281,22 @@ export function stallionInput(body: any) {
   if (racingHorseId !== null && !isUuid(racingHorseId)) throw bad("Pick his racing record again.");
   const country = typeof body.country === "string" ? body.country.trim().toUpperCase() : "";
   if (country && !/^[A-Z]{2}$/.test(country)) throw bad("Check the country he was foaled in.");
-  if (body.confirm !== true) throw bad("Confirm that you own or manage this stallion and the details are true.");
+  const attest = options?.attest ?? "owner";
+  if (attest === "owner" && body.confirm !== true) throw bad("Confirm that you own or manage this stallion and the details are true.");
+  if (attest === "public" && body.attestPublic !== true) throw bad("Confirm that these details come from the farm's public information.");
+  const farm = line(body.farm, 80, "the farm");
+  if (attest !== "owner" && !farm) throw bad("Add the farm where he stands.");
 
   return {
     name,
     breed,
-    registry: line(body.registry, 60, "the registry"),
+    registry: registryName,
     registration: line(body.registration, 40, "the registration number"),
     foaled_year: foaled,
     country,
     color: line(body.color, 30, "the colour"),
     height_in: heightIn,
-    farm: line(body.farm, 80, "the farm"),
+    farm,
     location: line(body.location, 80, "the location (town and state)", 2),
     region,
     season_year: seasonYear,

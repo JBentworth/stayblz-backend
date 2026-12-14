@@ -1,0 +1,239 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { breedCode, type RegistryCode } from "./careNetwork";
+
+export type CatalogFee = {
+  label: string;
+  amount_usd: number | null;
+  member_or_not?: string;
+  source_url?: string;
+  note?: string;
+};
+
+export type CatalogField = { label: string; stayblz_source: string | null; required?: boolean | null };
+
+export type CatalogDocument = {
+  key: string;
+  registry: string;
+  breed: string;
+  title: string;
+  category: string;
+  purpose: string;
+  official_page_url: string | null;
+  online_option_url: string | null;
+  pdf_url: string | null;
+  who_signs: string;
+  notarization_required: boolean;
+  fees: CatalogFee[];
+  fee_note: string | null;
+  rush_option: { amount_usd?: number; label?: string; source_url?: string } | null;
+  verified_on: string;
+  fields: CatalogField[];
+  submission: { methods?: string[]; mail_address?: string | null; fax?: string | null; email?: string | null; notes?: string };
+  caveats: string[];
+  source_urls: string[];
+  form_number_version?: string | null;
+};
+
+const catalog = JSON.parse(readFileSync(path.resolve(__dirname, "../../data/registry-catalog.json"), "utf8")) as CatalogDocument[];
+
+/** Old filing ids stay usable on the document-center routes. */
+const LEGACY: Record<string, string> = {
+  "aqha-registration-application": "aqha_registration_application",
+  "aqha-transfer-report": "aqha_transfer_report",
+  "aqha-stallion-breeding-report": "aqha_stallion_breeding_report",
+  "aqha-registration-lease": "aqha_registration_lease_form",
+  "aqha-embryo-enrollment": "aqha_embryo_transfer_enrollment",
+  "jc-foal-registration": "jc_foal_registration_application",
+  "jc-transfer-of-ownership": "jc_transfer_of_ownership",
+  "jc-live-foal-report": "jc_live_foal_no_foal_report",
+  "jc-report-of-mares-bred": "jc_report_of_mares_bred",
+};
+
+const TB_BLOCK = /embryo|frozen semen|artificial insemination/i;
+
+export function catalogDocument(key: string) {
+  const id = LEGACY[key] ?? key;
+  return catalog.find((doc) => doc.key === id);
+}
+
+export function documentsForHorseBreed(breedText: string) {
+  const code = breedCode(breedText);
+  if (!code) return [];
+  const want = code === "quarter_horse" ? "Quarter Horse" : "Thoroughbred";
+  return catalog.filter((doc) => {
+    if (doc.breed !== want) return false;
+    if (code === "thoroughbred" && TB_BLOCK.test(`${doc.key} ${doc.title} ${doc.category} ${doc.purpose}`)) return false;
+    return true;
+  });
+}
+
+export function registryOf(breedText: string): RegistryCode | null {
+  const code = breedCode(breedText);
+  if (!code) return null;
+  return code === "quarter_horse" ? "AQHA" : "JC";
+}
+
+const CARD_NOTE = /3\s*%/;
+
+export function cardSurcharge(doc: CatalogDocument) {
+  const line = doc.caveats.find((note) => CARD_NOTE.test(note));
+  return line ?? null;
+}
+
+const VERIFIED_ON = "2026-12-12";
+
+/** Email filing addresses read from aqha.com or an AQHA form this session. Anything else stays mail or online. */
+const EMAIL_FILING: Record<string, { to: string; notes: string; sourceUrl: string }> = {
+  aqha_registration_application: {
+    to: "registration@aqha.org",
+    notes: "AQHA lists a scanned registration application emailed here as the second way to file, after online registration. Photo attachments to this address must total 10 MB or smaller.",
+    sourceUrl: "https://www.aqha.com/-/how-to-register-your-aqha-foal",
+  },
+  aqha_stallion_breeding_report: {
+    to: "sbr@aqha.org",
+    notes: "If you cannot file online, AQHA says a written stallion breeding report can be emailed here.",
+    sourceUrl: "https://www.aqha.com/-/how-to-file-a-stallion-breeding-report-online",
+  },
+  aqha_corrected_certificate: {
+    to: "registration@aqha.org",
+    notes: "Emailing the correction holds the date AQHA received it. The original certificate still has to be mailed. Photos may be mailed or emailed.",
+    sourceUrl: "https://www.aqha.com/-/free-corrections",
+  },
+  aqha_international_registration_application: {
+    to: "internationalreg@aqha.org",
+    notes: "The form says completed forms and questions can be sent here. AQHA processes an international application that comes from the approved affiliate that issued the certificate.",
+    sourceUrl: "https://newprod.aqha.com/documents/82601/5438048/International%20Registration%20Application.pdf/a45fdc37-ddad-c6ba-d13f-64d030b64976",
+  },
+  aqha_dna_identity_form: {
+    to: "registration@aqha.org",
+    notes: "The form says to send the completed form to AQHA, P.O. Box 200, Amarillo, TX 79168, or to this address.",
+    sourceUrl: "https://newprod.aqha.com/documents/82601/5438048/DNA%20Identity%20Form.pdf/beb95a18-d1a7-7cef-5f42-03efc38d7988",
+  },
+  aqha_brazilian_foal_registration_permit: {
+    to: "international@aqha.org",
+    notes: "AQHA says the current stallion owner emails the signed permit here. AQHA then sends it to ABQM.",
+    sourceUrl: "https://www.aqha.com/brazilian-foal-authorization",
+  },
+};
+
+export type SubmissionMethod = {
+  type: "online" | "mail" | "email";
+  to: string | null;
+  address: string | null;
+  notes: string;
+  sourceUrl: string;
+  verifiedOn: string;
+  steps: string[];
+  mailto?: string;
+};
+
+function mailto(to: string, horseName: string, title: string) {
+  const subject = [horseName, title].filter(Boolean).join(" — ").slice(0, 140);
+  return `mailto:${to}?subject=${encodeURIComponent(subject)}`;
+}
+
+const listed = (doc: CatalogDocument) => new Set(doc.submission.methods ?? []);
+
+/** One entry per way AQHA or the Jockey Club actually publishes. Email is included only when an official page names the address. */
+export function submissionMethods(doc: CatalogDocument, horseName = ""): SubmissionMethod[] {
+  const out: SubmissionMethod[] = [];
+  const page = doc.official_page_url || doc.source_urls[0] || "";
+  const online = doc.online_option_url || null;
+  if (online && listed(doc).has("online")) {
+    out.push({
+      type: "online",
+      to: null,
+      address: null,
+      notes: "",
+      sourceUrl: online,
+      verifiedOn: doc.verified_on || VERIFIED_ON,
+      steps: [`File online at ${online}`],
+    });
+  }
+  const wantsMail = listed(doc).has("mail") || (listed(doc).size === 0 && !!doc.submission.mail_address);
+  if (doc.submission.mail_address && wantsMail) {
+    const original = /original certificate/i.test(`${doc.submission.notes ?? ""} ${doc.key}`);
+    const notes = doc.key === "aqha_transfer_report" || doc.key === "aqha_corrected_certificate"
+      ? "The original Certificate of Registration still has to be mailed with this form."
+      : original
+        ? "Include the original Certificate of Registration."
+        : "";
+    const steps = [`Mail to ${doc.submission.mail_address}`];
+    if (notes) steps.push(notes);
+    out.push({
+      type: "mail",
+      to: null,
+      address: doc.submission.mail_address,
+      notes,
+      sourceUrl: doc.key === "aqha_transfer_report" ? "https://www.aqha.com/-/aqha-transfer-faqs" : page,
+      verifiedOn: VERIFIED_ON,
+      steps,
+    });
+  }
+  const email = EMAIL_FILING[doc.key];
+  if (email) {
+    const link = mailto(email.to, horseName, doc.title);
+    out.push({
+      type: "email",
+      to: email.to,
+      address: null,
+      notes: email.notes,
+      sourceUrl: email.sourceUrl,
+      verifiedOn: VERIFIED_ON,
+      steps: [`Email a scan of the signed form to ${email.to}`, email.notes],
+      mailto: link,
+    });
+  }
+  return out;
+}
+
+export function submissionSteps(doc: CatalogDocument, horseName = "") {
+  const steps = submissionMethods(doc, horseName).flatMap((method) => method.steps);
+  if (doc.submission.fax) steps.push(`Fax ${doc.submission.fax}`);
+  if (doc.who_signs) steps.push(`Who signs: ${doc.who_signs}`);
+  if (doc.notarization_required) steps.push("This form must be notarized.");
+  return steps;
+}
+
+export type Resolved = Record<string, string>;
+
+/** How many catalog fields already have a Stayblz value, and which labels are still blank. */
+export function prefillCoverage(doc: CatalogDocument, values: Resolved) {
+  const missing: string[] = [];
+  let filled = 0;
+  for (const field of doc.fields) {
+    const source = field.stayblz_source;
+    const value = source ? values[source] : "";
+    if (value) filled += 1;
+    else missing.push(field.label);
+  }
+  return { total: doc.fields.length, filled, missing };
+}
+
+export function valueRows(doc: CatalogDocument, values: Resolved) {
+  const rows: { label: string; value: string; source: string }[] = [];
+  for (const field of doc.fields) {
+    const source = field.stayblz_source;
+    if (!source) continue;
+    const value = values[source];
+    if (!value) continue;
+    rows.push({ label: field.label, value, source });
+  }
+  return rows;
+}
+
+export function publicFees(doc: CatalogDocument) {
+  if (!doc.fees.length) return { fees: [] as { label: string; amountUsd: number | null; memberOrNot: string; sourceUrl: string | null; verifiedOn: string }[], feeNote: "Check current fee" };
+  return {
+    fees: doc.fees.map((fee) => ({
+      label: fee.label,
+      amountUsd: typeof fee.amount_usd === "number" ? fee.amount_usd : null,
+      memberOrNot: fee.member_or_not ?? "all",
+      sourceUrl: fee.source_url ?? null,
+      verifiedOn: doc.verified_on,
+      ...(fee.note ? { note: fee.note } : {}),
+    })),
+    feeNote: null as string | null,
+  };
+}

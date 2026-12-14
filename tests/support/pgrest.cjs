@@ -118,6 +118,15 @@ class Query {
     return this;
   }
   or(value) {
+    // Auction hip search: horse_name.ilike.%term%,sire.ilike.%term%,dam.ilike.%term%
+    const ilike = String(value).split(",");
+    if (ilike.length > 1 && ilike.every((part) => /^[a-z_]+\.ilike\..+$/.test(part))) {
+      this.orIlike = ilike.map((part) => {
+        const cut = part.indexOf(".ilike.");
+        return [part.slice(0, cut), part.slice(cut + 7)];
+      });
+      return this;
+    }
     // "listing_id.is.null,listing_id.eq.<id>" (marketplace files: unsaved, or already on this listing)
     const nullOr = value.match(/^([a-z_]+)\.is\.null,\1\.eq\.([0-9a-f-]+)$/);
     if (nullOr) {
@@ -170,6 +179,8 @@ class Query {
       );
       if (this.nullOr)
         where.push(`(${identifier(this.nullOr[0])} is null or ${identifier(this.nullOr[0])}::text = ${bind(this.nullOr[1])})`);
+      if (this.orIlike)
+        where.push("(" + this.orIlike.map(([key, value]) => `${identifier(key)} ilike ${bind(value)}`).join(" or ") + ")");
       if (this.cursor) {
         const time = bind(this.cursor[0]),
           id = bind(this.cursor[1]);
@@ -256,6 +267,24 @@ const MIGRATIONS = [
   "202612090001_billing_dispute_transfers.sql",
   "202612110001_team_tasks_v2.sql",
   "202612110002_horse_papers.sql",
+  "202612110003_unclaimed_stallions.sql",
+  "202612110004_stallion_photos.sql",
+  "202612110005_stallion_roster_details.sql",
+  "202612120001_auction_archive.sql",
+  "202612120001_formfav_archive.sql",
+  "202612120002_public_post_sharing.sql",
+  "202612120003_all_posts_shareable.sql",
+  "202612120005_care_network.sql",
+  "202612120006_registry_document_center.sql",
+  "202612120007_stallion_breeding_reports.sql",
+  "202612120009_workout_videos.sql",
+  "202612130001_workout_ingest_errors.sql",
+  "202612130004_workout_horse_index.sql",
+  "202612130005_auction_catalog_pages.sql",
+  "202612130006_workout_clip_horse_stub_idx.sql",
+  "202612130006_auction_catalog_search.sql",
+  "202612140001_catalog_hip_index.sql",
+  "202612140002_catalog_page_purchases.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */
