@@ -1,0 +1,430 @@
+/**
+ * The Stayblz catalog page for any horse: finds the sale page in the hip index, reads the official PDF, and builds the
+ * page from its words (catalogBuild.ts).
+ *
+ * Nothing is trusted from the index alone. The printed page decides who the horse is:
+ * - its own page: the printed name is the horse, or the page is unnamed and the sire, dam and foal year all match;
+ * - otherwise a relative's page fills the parts it can, and the result is a suggestion ("Not verified");
+ * - otherwise there is no page. An empty page is never returned.
+ */
+import { supabase } from "../supabase";
+import { auctionNameKey } from "./facts";
+import { headerFromPdfText } from "./catalogAccuracy";
+import { buildOwnCatalog, rebuildCatalog, type BuiltCatalog, type CatalogSale, type CatalogTextPage } from "./catalogBuild";
+import { CatalogFetchError, catalogFetch } from "./http";
+import { extractPdfText } from "./pdfText";
+
+export type BuiltAsk = { name: string; sire: string; dam: string; year: number | null };
+
+/** Too many catalog pages are being read at once, or the sale company's site isn't answering. Try again. */
+export class CatalogBusyError extends Error {
+  constructor() {
+    super("The sale catalogs are busy.");
+    this.name = "CatalogBusyError";
+  }
+}
+
+type HipRow = {
+  house: string;
+  sale_code: string;
+  sale_name: string;
+  sale_date: string | null;
+  hip: string;
+  sire: string;
+  dam: string;
+  foaling_year: number | null;
+  consignor: string;
+  catalog_url: string;
+};
+
+/** Who the printed page says it is about. `name` is empty when the horse was sold unnamed. */
+export type CatalogSubject = { hip: string; name: string; sire: string; dam: string; year: number | null; sex: string };
+
+type HipPage = { subject: CatalogSubject; text: string; built: BuiltCatalog };
+
+const ROW_COLS = "house,sale_code,sale_name,sale_date,hip,sire,dam,foaling_year,consignor,catalog_url";
+/** Each read waits its turn behind the polite gap in http.ts, so one request reads only a few pages. */
+const MAX_READS = 4;
+const MAX_WAITING = 6;
+const FRESH_MS = 7 * 24 * 60 * 60 * 1000;
+const STALE_MS = 30 * 24 * 60 * 60 * 1000;
+const MISS_MS = 60 * 60 * 1000;
+/** The database is small. Past this many saved pages, old ones make room and new ones are read again next time. */
+const MAX_SAVED = 3000;
+
+const COLORS = "dark bay or brown|dark bay\\/br\\.?|dark bay|bay|brown|chestnut|gray or roan|grey or roan|gray|grey|roan|black|white|palomino|buckskin|dun";
+const SEXES = "filly|colt|mare|gelding|ridgling|stallion|horse";
+const COLOR_SEX = new RegExp(`\\b(?:${COLORS})\\b\\.?\\s+(${SEXES})\\b`, "i");
+const ONLY_COLOR_SEX = new RegExp(`^(?:${COLORS})\\.?\\s+(?:${SEXES})\\s*\\.?$`, "i");
+const MONTH = "January|February|March|April|May|June|July|August|September|October|November|December";
+const DOTS = /\.{2,}|(?:\s\.){2,}/;
+
+/** Reads the top of a thoroughbred catalog page. Null when the page doesn't say clearly which horse it is. */
+export function catalogSubject(text: string): CatalogSubject | null {
+  const printed = headerFromPdfText(text);
+  if (!printed.hip || !printed.sire || !printed.dam) return null;
+  const lines = text.split(/\n/).map((line) => line.replace(/[’‘]/g, "'").replace(/\s+/g, " ").trim()).filter(Boolean);
+  const by = lines.findIndex((line) => /^By [A-Z]/.test(line));
+  const head = by >= 0 ? lines.slice(0, by) : lines;
+  const chart = head.findIndex((line) => DOTS.test(line));
+  // The eight great-grandparents sit right above the dotted chart. The line above them is the page's title.
+  if (chart < 9) return null;
+  const above = head.slice(0, chart - 8);
+  let title = above[above.length - 1] ?? "";
+  if (/\bfoaled\b/i.test(title)) title = above[above.length - 2] ?? "";
+  const unnamed = ONLY_COLOR_SEX.test(title);
+  if (!title || title.length > 40 || (!unnamed && /\b(consigned|agent|property of|hip no|barn \d)/i.test(title))) return null;
+  const facts = head.join("\n");
+  const year =
+    facts.match(new RegExp(`\\bfoaled\\s+(?:(?:${MONTH})\\s+\\d{1,2},\\s+)?(\\d{4})\\b`, "i"))?.[1] ??
+    facts.match(new RegExp(`\\b(?:${MONTH})\\s+\\d{1,2},\\s+(\\d{4})\\b`, "i"))?.[1];
+  return {
+    hip: printed.hip,
+    name: unnamed ? "" : nameCase(title),
+    sire: nameCase(printed.sire),
+    dam: nameCase(printed.dam),
+    year: year ? Number(year) : null,
+    sex: facts.match(COLOR_SEX)?.[1]?.toLowerCase() ?? "",
+  };
+}
+
+/** "GIRL WITH A DREAM" → "Girl With A Dream". A name already in mixed case is left as printed. */
+function nameCase(value: string): string {
+  if (/[a-z]/.test(value)) return value;
+  return value.toLowerCase().replace(/(^|[\s(-])([a-z])/g, (_all, before: string, letter: string) => before + letter.toUpperCase()).replace(/\(([a-z]{2,3})\)/gi, (code) => code.toUpperCase());
+}
+
+/**
+ * Keeneland prints the mare's mating, her records and the eligibility lines between the sire and the 1st dam, and the
+ * hip number at the very end. This puts the same lines in the order the builder reads. No word is changed or dropped,
+ * except the hip number, which has its own place on the page. Other pages come back as they were.
+ */
+export function inReadingOrder(text: string): string {
+  const lines = text.split(/\n/);
+  const by = lines.findIndex((line) => /^\s*By\s+[A-Z]/.test(line));
+  const dams = lines.findIndex((line, index) => index > by && /^\s*1st dam\s*$/i.test(line));
+  if (by < 0 || dams < 0) return text;
+  const parts = { sire: [] as string[], race: [] as string[], mated: [] as string[], produce: [] as string[], footer: [] as string[] };
+  let part: keyof typeof parts = "sire";
+  for (const raw of lines.slice(by, dams)) {
+    const line = raw.trim();
+    if (/^RACE RECORD:/.test(line)) part = "race";
+    else if (/^PRODUCE RECORD:/.test(line)) part = "produce";
+    else if (/^(?:Mated to|Not mated)\b/.test(line)) part = "mated";
+    else if (/^(?:Racing prospect|Broodmare prospect|Racing or broodmare prospect|Stallion prospect|Foaled in|Engagements:|Accredited|Registered|Eligible|Nominated)\b/.test(line)) part = "footer";
+    parts[part].push(line.replace(/^RACE RECORD:\s*/, "").replace(/^PRODUCE RECORD:\s*/, ""));
+  }
+  if (part === "sire") return text;
+  const tail = lines.slice(dams).join("\n").replace(/\n\s*Barn\s*\n[^\n]*\n\s*Hip No\.?\s*\n\s*\d+[A-Za-z]?\s*$/i, "\n");
+  const produce = [...parts.produce, ...parts.mated];
+  return [
+    ...lines.slice(0, by),
+    ...parts.sire,
+    tail.trimEnd(),
+    ...(parts.race.length ? ["Race Record:", ...parts.race] : []),
+    ...(produce.length ? ["Produce Record:", ...produce] : []),
+    ...eligibility(parts.footer),
+  ].join("\n");
+}
+
+/** The builder finds the footer by its first known line, so that line goes first. */
+function eligibility(lines: string[]): string[] {
+  const known = lines.findIndex((line) => /^(?:Foaled in|Engagements:|Accredited|Registered) /.test(`${line} `));
+  return known > 0 ? [...lines.slice(known), ...lines.slice(0, known)] : lines;
+}
+
+function same(left: string, right: string): boolean {
+  const key = auctionNameKey(left);
+  return !!key && key === auctionNameKey(right);
+}
+
+/**
+ * Keeneland's mixed-sale list puts "Name, year" in the sire column and the sire in the dam column.
+ * A link made from such a row asks for the same thing, so both are put right here.
+ */
+const SHIFTED = /^(.+), ((?:19|20)\d{2})$/;
+
+/** A search result for an unnamed hip is titled "Sire – Dam, 2022". That is the hip, not a horse's name. */
+function hipTitle(ask: BuiltAsk): boolean {
+  const key = (value: string) => auctionNameKey(value.replace(/\([A-Za-z]{2,3}\)/g, " "));
+  const name = key(ask.name);
+  const pair = `${key(ask.sire)} ${key(ask.dam)}`;
+  return !!ask.sire && !!ask.dam && (name === pair || name.startsWith(`${pair} `));
+}
+
+export async function findBuiltCatalog(raw: BuiltAsk): Promise<BuiltCatalog | null> {
+  let ask = raw;
+  const shifted = raw.sire.match(SHIFTED);
+  if (shifted) {
+    if (/^unnamed$/i.test(shifted[1]!)) return null;
+    ask = { name: shifted[1]!, sire: raw.dam, dam: "", year: Number(shifted[2]) };
+  }
+  const wantsHip = !shifted && hipTitle(ask);
+  const reads = { left: MAX_READS };
+
+  const own = [...(wantsHip ? [] : await rowsByName(ask)), ...(ask.sire && ask.dam ? await rowsByParents(ask) : [])];
+  const siblings: { row: HipRow; page: HipPage }[] = [];
+  let busy: CatalogBusyError | null = null;
+  for (const row of nearestYear(own, ask.year)) {
+    const page = await readHip(row, reads).catch((error: unknown) => {
+      if (!(error instanceof CatalogBusyError)) throw error;
+      busy = error;
+      return null;
+    });
+    if (!page) continue;
+    const { subject } = page;
+    if (ask.sire && !same(subject.sire, ask.sire)) continue;
+    if (ask.dam && !same(subject.dam, ask.dam)) continue;
+    const yearFits = ask.year == null || subject.year == null || subject.year === ask.year;
+    if (wantsHip) {
+      if (yearFits) return ownPage(page, row, hipName(subject), "");
+      continue;
+    }
+    if (subject.name && same(subject.name, ask.name)) {
+      if (yearFits) return ownPage(page, row, ask.name, "");
+      continue;
+    }
+    if (!ask.sire || !ask.dam) continue;
+    if (!subject.name && ask.year != null && subject.year === ask.year)
+      return ownPage(page, row, ask.name, "Sold unnamed. Matched by sire, dam and foal year.");
+    // The same parents and year under another name is a different record of the same foal. It proves nothing here.
+    if (subject.name && ask.year != null && subject.year === ask.year) continue;
+    siblings.push({ row, page });
+  }
+  // The horse's own page may be the one that didn't answer, so don't offer a relative's page instead.
+  if (busy) throw busy;
+  if (wantsHip || !ask.sire) return null;
+
+  const relatives: CatalogTextPage[] = [];
+  if (siblings[0]) {
+    relatives.push(relative(siblings[0].page, siblings[0].row, "full_sibling"));
+  } else {
+    if (ask.dam) {
+      const half = await firstReadable(await rowsByDam(ask), reads, (subject) => same(subject.dam, ask.dam) && !same(subject.sire, ask.sire));
+      if (half) relatives.push(relative(half.page, half.row, "maternal_half"));
+    }
+    const paternal = await firstReadable(await rowsBySire(ask), reads, (subject) => same(subject.sire, ask.sire));
+    if (paternal) relatives.push(relative(paternal.page, paternal.row, "paternal_half"));
+  }
+  if (!relatives.length) return null;
+  // The relative's page never says it is this horse, so the result stays "suggested".
+  const rebuilt = rebuildCatalog({ name: ask.name, sire: ask.sire, dam: ask.dam, year: ask.year }, relatives.map((page) => ({ ...page, namedOnPage: true })));
+  if (!rebuilt || rebuilt.identity !== "suggested" || !rebuilt.sections.some((section) => section.text)) return null;
+  if (siblings[0] && ask.year == null) rebuilt.note = "The foal year is missing, so this may be this horse's own sale page or a full brother's or sister's.";
+  return withPlainNote(rebuilt);
+}
+
+/** Some books give no font details, so black type can't be shown in bold. Say so rather than look like there is none. */
+function withPlainNote(page: BuiltCatalog): BuiltCatalog {
+  const bold = page.sections.some((section) => /^(?:sire|dam-)/.test(section.id) && section.lines.some((line) => line.spans.some((span) => span.bold)));
+  return bold ? page : { ...page, note: [page.note, "Black type isn't in bold on this page. Check the official page for it."].filter(Boolean).join(" ") };
+}
+
+function hipName(subject: CatalogSubject): string {
+  return subject.name || `${subject.sire} – ${subject.dam}${subject.sex ? ` ${subject.sex}` : ""}${subject.year ? `, ${subject.year}` : ""}`;
+}
+
+function citation(row: HipRow): string {
+  return `${row.sale_name || "Sale catalog"} · Hip ${row.hip}`;
+}
+
+function ownPage(page: HipPage, row: HipRow, name: string, note: string): BuiltCatalog {
+  const { built } = page;
+  return withPlainNote({
+    ...built,
+    identity: "exact",
+    note,
+    title: name,
+    header: { ...built.header, name, source: { ...built.header.source, from: name } },
+    sections: built.sections.map((section) => ({ ...section, source: { ...section.source, from: name } })),
+    sectionSources: built.sectionSources.map((source) => ({ ...source, relative: name })),
+    sales: [saleOf(row, built.header.source.fetchedAt)],
+  });
+}
+
+/** What the index knows about the sale. Price and buyer aren't in the catalog, so they stay blank. */
+function saleOf(row: HipRow, fetchedAt: string): CatalogSale {
+  return {
+    sale: row.sale_name,
+    hip: row.hip,
+    date: row.sale_date ? String(row.sale_date).slice(0, 10) : "",
+    price: "",
+    buyer: "",
+    consignor: row.consignor,
+    inFoalTo: "",
+    sourceUrl: row.catalog_url,
+    fetchedAt,
+  };
+}
+
+function relative(page: HipPage, row: HipRow, relation: CatalogTextPage["relation"]): CatalogTextPage {
+  return {
+    name: hipName(page.subject),
+    sire: page.subject.sire,
+    dam: page.subject.dam,
+    year: page.subject.year,
+    namedOnPage: true,
+    relation,
+    text: page.text,
+    sourceUrl: row.catalog_url,
+    fetchedAt: page.built.header.source.fetchedAt,
+    citation: citation(row),
+  };
+}
+
+async function firstReadable(rows: HipRow[], reads: { left: number }, fits: (subject: CatalogSubject) => boolean) {
+  for (const row of rows.slice(0, 2)) {
+    const page = await readHip(row, reads);
+    if (page && fits(page.subject)) return { row, page };
+  }
+  return null;
+}
+
+// ————— The hip index —————
+
+/** Thoroughbred hips only. Quarter Horse books have their own switch. */
+function hips() {
+  return supabase.from("auction_hip_index").select(ROW_COLS).eq("breed", "TB");
+}
+
+async function rows(query: PromiseLike<{ data: unknown; error: unknown }>): Promise<HipRow[]> {
+  const found = await query;
+  if (found.error) throw new Error("The hip index could not be read.");
+  return (found.data ?? []) as HipRow[];
+}
+
+async function rowsByName(ask: BuiltAsk): Promise<HipRow[]> {
+  const key = auctionNameKey(ask.name);
+  if (key.length < 2) return [];
+  const years = ask.year ? [`${key} ${ask.year}`] : recentYears().map((year) => `${key} ${year}`);
+  const [named, listed] = await Promise.all([
+    rows(hips().eq("name_key", key).limit(10)),
+    rows(hips().eq("house", "keeneland").in("sire_key", years).limit(10)),
+  ]);
+  return [...named, ...listed];
+}
+
+function recentYears(): number[] {
+  const now = new Date().getUTCFullYear();
+  return Array.from({ length: 30 }, (_, index) => now - index);
+}
+
+const rowsByParents = (ask: BuiltAsk) => rows(hips().eq("sire_key", auctionNameKey(ask.sire)).eq("dam_key", auctionNameKey(ask.dam)).limit(20));
+const rowsByDam = (ask: BuiltAsk) => rows(hips().eq("dam_key", auctionNameKey(ask.dam)).neq("sire_key", auctionNameKey(ask.sire)).order("foaling_year", { ascending: false, nullsFirst: false }).limit(5));
+const rowsBySire = (ask: BuiltAsk) => rows(hips().eq("sire_key", auctionNameKey(ask.sire)).order("foaling_year", { ascending: false, nullsFirst: false }).limit(5));
+
+/** The asked foal year first, then pages whose year only the PDF knows, then the closest years. */
+function nearestYear(list: HipRow[], year: number | null): HipRow[] {
+  const unique = [...new Map(list.map((row) => [pageKey(row), row])).values()];
+  const rank = (row: HipRow) => (row.foaling_year == null ? 0.5 : year == null ? 1 - row.foaling_year / 10_000 : Math.abs(row.foaling_year - year));
+  return unique.sort((a, b) => rank(a) - rank(b));
+}
+
+// ————— One hip's page: saved copy, else the official PDF —————
+
+const misses = new Map<string, number>();
+const inFlight = new Map<string, Promise<HipPage | null>>();
+
+function pageKey(row: HipRow): string {
+  return `hip:v1:${row.house}:${row.sale_code}:${row.hip}`.slice(0, 200);
+}
+
+async function readHip(row: HipRow, reads: { left: number }): Promise<HipPage | null> {
+  if (!row.catalog_url.startsWith("https://")) return null;
+  const key = pageKey(row);
+  const saved = await savedPage(key);
+  if (saved && Date.now() - saved.at < FRESH_MS) return saved.page;
+  if ((misses.get(key) ?? 0) > Date.now()) return saved?.page ?? null;
+  if (reads.left <= 0) return saved?.page ?? null;
+  reads.left -= 1;
+  let job = inFlight.get(key);
+  if (!job) {
+    if (inFlight.size >= MAX_WAITING) {
+      if (saved) return saved.page;
+      throw new CatalogBusyError();
+    }
+    job = fetchHip(row, key).finally(() => inFlight.delete(key));
+    inFlight.set(key, job);
+  }
+  try {
+    return (await job) ?? saved?.page ?? null;
+  } catch (error) {
+    if (saved) return saved.page;
+    throw error;
+  }
+}
+
+async function fetchHip(row: HipRow, key: string): Promise<HipPage | null> {
+  let body: Buffer;
+  try {
+    const file = await catalogFetch(row.catalog_url);
+    if (file.status !== 200 || file.body.subarray(0, 4).toString("latin1") !== "%PDF") return miss(key);
+    body = file.body;
+  } catch (error) {
+    if (error instanceof CatalogFetchError && /will fetch|too large|not a URL/.test(error.message)) return miss(key);
+    throw new CatalogBusyError();
+  }
+  let page: HipPage | null = null;
+  try {
+    page = pageFromPdf(await extractPdfText(body), body, row);
+  } catch {
+    page = null;
+  }
+  if (!page) return miss(key);
+  await savePage(key, page).catch(() => undefined);
+  return page;
+}
+
+/** The page is used only when it is the hip the index names, and it has a sire paragraph and a first dam. */
+export function pageFromPdf(text: string, pdf: Buffer, row: Pick<HipRow, "hip" | "sire" | "dam" | "sale_name" | "catalog_url"> & Partial<HipRow>): HipPage | null {
+  const subject = catalogSubject(text);
+  if (!subject || subject.hip !== row.hip.toUpperCase()) return null;
+  const listed = row.sire.match(SHIFTED);
+  if (listed ? !same(subject.sire, row.dam) : !same(subject.sire, row.sire) || !same(subject.dam, row.dam)) return null;
+  const ordered = inReadingOrder(text);
+  // The PDF's own font runs are in the printed order, so they are used only when that is the reading order.
+  const built = buildOwnCatalog(ordered, { name: hipName(subject), sourceUrl: row.catalog_url, fetchedAt: new Date().toISOString(), citation: `${row.sale_name || "Sale catalog"} · Hip ${row.hip}` }, ordered === text ? pdf : undefined);
+  const has = (id: string) => built.sections.some((section) => section.id === id && section.text);
+  if (!has("sire") || !has("dam-1")) return null;
+  const chart = (role: string) => built.bracket.find((entry) => entry.role === role)?.name ?? "";
+  // A chart whose parents aren't this horse's was read wrong. No chart is better than a wrong one.
+  if (!same(chart("sire"), subject.sire) || !same(chart("dam"), subject.dam)) built.bracket = [];
+  built.header.sex = subject.sex;
+  built.header.foaled = subject.year ? String(subject.year) : "";
+  // A six-digit number in a thoroughbred PDF is the printer's, not a registration.
+  built.header.registration = "";
+  if (subject.year && built.header.printed.length && !built.header.printed.some((line) => line.includes(String(subject.year))))
+    built.header.printed = [...built.header.printed, `foaled ${subject.year}`];
+  return { subject, text: ordered, built };
+}
+
+function miss(key: string): null {
+  if (misses.size > 2000) misses.clear();
+  misses.set(key, Date.now() + MISS_MS);
+  return null;
+}
+
+/** Tests start without remembered misses. */
+export function forgetCatalogMisses() {
+  misses.clear();
+}
+
+async function savedPage(key: string): Promise<{ at: number; page: HipPage } | null> {
+  const found = await supabase.from("catalog_built_pages").select("payload,fetched_at").eq("query_key", key).maybeSingle();
+  if (found.error || !found.data) return null;
+  const payload = found.data.payload as Partial<HipPage> | null;
+  const at = new Date(found.data.fetched_at).getTime();
+  if (!payload?.subject || !payload.built || typeof payload.text !== "string" || !Number.isFinite(at)) return null;
+  return { at, page: payload as HipPage };
+}
+
+async function savePage(key: string, page: HipPage): Promise<void> {
+  if (Buffer.byteLength(JSON.stringify(page)) > 400_000) return;
+  const { count, error } = await supabase.from("catalog_built_pages").select("query_key", { count: "exact", head: true });
+  if (error) return;
+  if ((count ?? 0) >= MAX_SAVED) {
+    await supabase.from("catalog_built_pages").delete().lt("fetched_at", new Date(Date.now() - STALE_MS).toISOString());
+    return;
+  }
+  await supabase.from("catalog_built_pages").upsert({ query_key: key, identity: "exact", payload: page, fetched_at: new Date().toISOString() }, { onConflict: "query_key" });
+}

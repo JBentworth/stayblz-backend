@@ -79,7 +79,8 @@ export type CatalogTextPage = {
 };
 
 const MARKS = ["1st dam", "2nd dam", "3rd dam", "4th dam", "Race Record:", "Produce Record:"] as const;
-const FOOTER_AT = /Breeders['’] Cup nominated|KTDF\.|Engagements:|Accredited |Foaled in |Registered |Conceived |Embryo transfer\b/i;
+/** The printed capital matters: "Dam of 6 registered foals" belongs to the dam, "Registered Texas-bred" is the footer. */
+const FOOTER_AT = /Breeders['’] Cup nominated|KTDF\.|(?:Engagements|ENGAGEMENTS):|\b(?:Accredited|ACCREDITED|Foaled in|FOALED IN|Registered|REGISTERED|Conceived|CONCEIVED) |(?:Embryo transfer|EMBRYO TRANSFER)\b/;
 
 /**
  * Join a hyphen that exists only because a PDF text run wrapped onto the next line.
@@ -91,6 +92,10 @@ export function normalizeCatalogText(text: string): string {
     .replace(/\u0000/g, "")
     .replace(/[’‘]/g, "'")
     .replace(/[“”]/g, '"')
+    // "2-" + "year-old" and "Half-" + "sister" keep their hyphen. "$641,-" + "700" is one amount, $641,700.
+    .replace(/([\d)]|\b(?:[Hh]alf|[Tt]hree-quarter))-\r?\n\s*(?=[a-z])/g, "$1-")
+    .replace(/,-\r?\n\s*(?=\d{3}\b)/g, ",")
+    .replace(/S\.-\r?\n\s*(?=R\b)/g, "S.-")
     .replace(/-\r?\n\s*(?=[a-z])/g, "")
     .replace(/[ \t]*\r?\n[ \t]*/g, " ")
     .replace(/ {2,}/g, " ")
@@ -356,7 +361,8 @@ function foalNameStart(head: string): number {
       i--;
       continue;
     }
-    const initial = ch === "." && i >= 2 && /[A-Z]/.test(head[i - 2]) && (i < 3 || head[i - 3] === " ");
+    // "J. B." and "MR. COMMONS" are part of the name. Any other full stop ends the sentence before it.
+    const initial = ch === "." && /(?:^|\s)(?:[A-Z]|MRS?|MS|DR|ST|Mrs?|Ms|Dr|St)\.$/.test(head.slice(Math.max(0, i - 5), i));
     if (initial) {
       i--;
       continue;
@@ -433,7 +439,10 @@ function bracketNames(text: string): { role: string; name: string; year: string 
   if (chart.length >= 6) {
     const firstDot = lines.findIndex((line) => /\.{2,}/.test(line) || /(?:\s\.){2,}/.test(line));
     const before = lines.slice(0, Math.max(0, firstDot)).map(clean).filter((line) => /^[A-Z]/.test(line) && line.length < 40 && !/hip|consign|wednesday|chestnut|foaled|dark bay|barn|mare|colt|filly|gelding/i.test(line));
-    const greats = before.slice(-8);
+    // The eight great-grandparents are the eight lines right above the chart. A name such as "Chestnut Lady" stays in,
+    // because dropping one line would move every other horse to the wrong place.
+    const above = lines.slice(Math.max(0, firstDot - 8), Math.max(0, firstDot)).map(clean);
+    const greats = above.length === 8 && above.every((line) => /^[A-Z]/.test(line) && line.length < 40 && !/^(?:hip no|consigned|property of|barn\b)|\bfoaled\b/i.test(line)) ? above : before.slice(-8);
     return [
       ...greats.map((name, index) => ({ role: greatRoles[index] ?? "family", name, year: "" })),
       ...chart.map((name, index) => ({ role: close[index] ?? "family", name, year: "" })),
@@ -666,7 +675,8 @@ function lineFromRuns(runs: CatalogRun[], kind: BuiltLine["kind"]): BuiltLine {
   for (let index = 0; index < spans.length; index++) {
     const span = spans[index]!;
     const next = spans[index + 1];
-    span.text = span.text.replace(/ +([,.;:])/g, "$1");
+    // "$74,-250" is $74,250 wrapped onto the next line.
+    span.text = span.text.replace(/ +([,.;:])/g, "$1").replace(/(\d,)-\s?(?=\d{3}\b)/g, "$1");
     if (next && /^[,.;:]/.test(next.text)) span.text = span.text.replace(/ +$/, "");
   }
   const text = spans.map((span) => span.text).join("").replace(/[ \t]{2,}/g, " ").replace(/ +([,.;:])/g, "$1").trim();
