@@ -12,7 +12,7 @@ import { catalogChargeCents, catalogPriceCents, catalogStripe, takeCatalogSlot }
 import { CATALOG_PARSER_VERSION } from "./catalogAccuracy";
 import { catalogPaywallOn, qhCatalogsOn } from "../features";
 import { sourceLine } from "./catalogMatch";
-import { pedigreeFrom, type BuiltCatalog } from "./catalogBuild";
+import { catalogDate, pedigreeFrom, type BuiltCatalog } from "./catalogBuild";
 import type { CatalogSource } from "./catalogPage";
 import { breedForHouse, isQhHouse, qhHouseName, qhSlug, qhWebsite } from "./qhHouses";
 import { builtQhForRow } from "./qhIndex";
@@ -488,7 +488,7 @@ function generatedPage(built: BuiltCatalog | null, row: IndexRow): Record<string
     house: row.house,
     sale: row.sale_name,
     hip: row.hip,
-    saleDate: row.sale_date ? String(row.sale_date).slice(0, 10) : null,
+    saleDate: row.sale_date ? String(row.sale_date).slice(0, 10) : catalogDate(row),
     fetchedAt,
   });
   const pedigree = page ? pedigreeFrom(page) : { sireParagraph: "", dams: [] };

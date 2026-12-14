@@ -154,7 +154,7 @@ export function buildOwnCatalog(
   const source = mark(meta.sourceUrl, meta.fetchedAt, from, meta.citation || "");
   const headerBits = headerFacts(parts.header, meta.name);
   const fromPdf = pdf ? sectionsFromPdf(pdf, source) : null;
-  const sections = fromPdf ?? sectionsFromParts(parts, source);
+  const sections = orderSections(fromPdf ?? sectionsFromParts(parts, source));
   return {
     identity: "exact",
     note: meta.unnamed ? "Sold as an unnamed yearling" : "",
@@ -298,16 +298,72 @@ export function rebuildCatalog(ask: CatalogAsk, pages: CatalogTextPage[], sale?:
 }
 
 export type FamilySource = {
-  relation: "full_sibling" | "maternal_half" | "paternal_half" | "dam" | "sire_book";
+  relation: "full_sibling" | "maternal_half" | "paternal_half" | "dam" | "sire_book" | "second_dam_foal";
   name: string;
   sire: string;
   dam: string;
   sourceUrl: string;
-  /** Sale date `YYYY-MM-DD`, or a sale year `YYYY` when the book has no day. */
+  /** The date a reader should see: a sale day, or a catalog date such as `March 2023`. Never empty when the book has a year. */
   sourceDate: string;
+  /** `YYYY-MM-DD` or `YYYY-MM`, used only to pick the newer book. */
+  sortDate?: string;
+  sale: string;
+  hip: string;
+  foalingYear: number | null;
   sections: BuiltSection[];
   bracket: BuiltCatalog["bracket"];
 };
+
+const BOOK_ORDER = ["sire", "dam-1", "dam-2", "dam-3", "dam-4", "race", "produce", "footer"];
+
+/** Sire, then 1st dam through 4th dam, no matter which source arrived first. */
+export function orderSections<T extends { id: string }>(sections: T[]): T[] {
+  return [...sections].sort((a, b) => {
+    const left = BOOK_ORDER.indexOf(a.id);
+    const right = BOOK_ORDER.indexOf(b.id);
+    return (left < 0 ? 99 : left) - (right < 0 ? 99 : right);
+  });
+}
+
+const MONTH_NAMES = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+const MONTH_INDEX: Record<string, string> = {
+  jan: "January", feb: "February", mar: "March", apr: "April", may: "May", jun: "June",
+  jul: "July", aug: "August", sep: "September", oct: "October", nov: "November", dec: "December",
+};
+const KEENELAND_MONTH: Record<string, string> = { "2": "September", "3": "November", "4": "January", "6": "April" };
+
+/** The catalog or sale date. A fetched timestamp is not used. */
+export function catalogDate(row: { sale_date?: string | null; sale_name?: string; catalog_url?: string; foaling_year?: number | null }): string {
+  const filed = row.sale_date ? String(row.sale_date).slice(0, 10) : "";
+  if (/^\d{4}-\d{2}-\d{2}$/.test(filed)) return filed;
+  const fasig = (row.catalog_url ?? "").match(/\/catalogs\/(20\d{2})\/(\d{2})(\d{2})\//);
+  if (fasig) {
+    const month = Number(fasig[2]);
+    const day = Number(fasig[3]);
+    if (month >= 1 && month <= 12 && day >= 1 && day <= 31) return `${fasig[1]}-${fasig[2]}-${fasig[3]}`;
+  }
+  const code = `${row.catalog_url ?? ""} ${row.sale_name ?? ""}`.match(/\bk([2346])(\d{2})\b/i);
+  if (code) {
+    const month = KEENELAND_MONTH[code[1]];
+    const year = 2000 + Number(code[2]);
+    if (month && year >= 2000 && year <= 2099) return `${month} ${year}`;
+  }
+  const blob = `${row.sale_name ?? ""} ${row.catalog_url ?? ""}`;
+  const month = blob.match(/\b(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*/i);
+  const year = blob.match(/20\d{2}/)?.[0];
+  if (month && year) return `${MONTH_INDEX[month[1].slice(0, 3).toLowerCase()] ?? ""} ${year}`.trim();
+  if (year) return year;
+  return row.foaling_year ? String(row.foaling_year) : "";
+}
+
+/** `YYYY-MM-DD` or `YYYY-MM` so a March 2023 book sorts before an October 2024 book. */
+export function catalogSort(row: { sale_date?: string | null; sale_name?: string; catalog_url?: string; foaling_year?: number | null }): string {
+  const shown = catalogDate(row);
+  if (/^\d{4}-\d{2}-\d{2}/.test(shown)) return shown.slice(0, 10);
+  const named = shown.match(/^(January|February|March|April|May|June|July|August|September|October|November|December)\s+(20\d{2})$/);
+  if (named) return `${named[2]}-${String(MONTH_NAMES.indexOf(named[1]) + 1).padStart(2, "0")}`;
+  return shown;
+}
 
 const BRACKET_ROLES = ["sire", "ss", "sss", "ssd", "sd", "sds", "sdd", "dam", "ds", "dss", "dsd", "dd", "dds", "ddd"];
 const SIRE_ROLES = new Set(["sire", "ss", "sss", "ssd", "sd", "sds", "sdd"]);
@@ -327,10 +383,10 @@ export function completeFromFamily(page: BuiltCatalog, family: FamilySource[]): 
   };
   const have = (id: string) => sections.some((row) => row.id === id && row.text.trim().length > 40);
   const newest = (relations: FamilySource["relation"][]) =>
-    family.filter((row) => relations.includes(row.relation)).sort((a, b) => b.sourceDate.localeCompare(a.sourceDate));
-  const copy = (source: FamilySource, section: BuiltSection, id: string, label: string, from: string): BuiltSection => {
+    family.filter((row) => relations.includes(row.relation)).sort((a, b) => sortableDate(b).localeCompare(sortableDate(a)));
+  const copy = (source: FamilySource, section: BuiltSection, id: string, label: string): BuiltSection => {
     const text = id === section.id ? section.text : section.text.replace(/^(?:1st|2nd|3rd|4th) dam/i, label);
-    const mark = familyMark(source, from);
+    const mark = familyMark(source);
     return {
       ...section,
       id,
@@ -346,7 +402,7 @@ export function completeFromFamily(page: BuiltCatalog, family: FamilySource[]): 
     for (const source of newest(["sire_book", "paternal_half", "full_sibling"])) {
       const section = source.sections.find((row) => row.id === "sire" && row.text.trim().length > 40);
       if (!section) continue;
-      put(copy(source, section, "sire", "Sire", `${source.name} · sire · ${source.sourceDate}`));
+      put(copy(source, section, "sire", "Sire"));
       break;
     }
   }
@@ -355,8 +411,8 @@ export function completeFromFamily(page: BuiltCatalog, family: FamilySource[]): 
   for (const source of newest(["full_sibling", "maternal_half"])) {
     const section = source.sections.find((row) => row.id === "dam-1" && printedProduce(row));
     if (!section) continue;
-    if (printedProduce(ownDam) && source.sourceDate < (ownDam?.source.fetchedAt ?? "")) continue;
-    put(copy(source, section, "dam-1", "1st dam", `${source.name} · produce · ${source.sourceDate}`));
+    if (printedProduce(ownDam) && sortableDate(source) < (ownDam?.source.fetchedAt ?? "")) continue;
+    put(copy(source, section, "dam-1", "1st dam"));
     break;
   }
   for (const id of ["dam-2", "dam-3"] as const) {
@@ -366,7 +422,7 @@ export function completeFromFamily(page: BuiltCatalog, family: FamilySource[]): 
     for (const source of newest(["full_sibling", "maternal_half"])) {
       const section = source.sections.find((row) => row.id === id && row.text.trim().length > 40);
       if (!section) continue;
-      put(copy(source, section, id, label, `${source.name} · dam line · ${source.sourceDate}`));
+      put(copy(source, section, id, label));
       placed = true;
       break;
     }
@@ -374,14 +430,40 @@ export function completeFromFamily(page: BuiltCatalog, family: FamilySource[]): 
     const damPage = newest(["dam"])[0];
     const shifted = id === "dam-2" ? "dam-1" : "dam-2";
     const section = damPage?.sections.find((row) => row.id === shifted && row.text.trim().length > 20);
-    if (damPage && section) put(copy(damPage, section, id, label, `${damPage.name} · moved up · ${damPage.sourceDate}`));
+    if (damPage && section) put(copy(damPage, section, id, label));
   }
+  for (const [fromId, id, label] of [["dam-2", "dam-3", "3rd dam"], ["dam-3", "dam-4", "4th dam"]] as const) {
+    if (sections.some((row) => row.id === id && row.text.trim().length > 40)) continue;
+    for (const source of newest(["second_dam_foal"])) {
+      const section = source.sections.find((row) => row.id === fromId && row.text.trim().length > 20);
+      if (!section) continue;
+      put(copy(source, section, id, label));
+      break;
+    }
+  }
+  if (!sections.some((row) => row.id === "dam-3" && row.text.trim())) {
+    const chart = newest(["full_sibling", "maternal_half", "dam"])[0];
+    const named = chart?.bracket.find((row) => row.role === "ddd" && row.name.trim());
+    if (chart && named) {
+      const text = `3rd dam ${named.name.toUpperCase()}.`;
+      put({
+        id: "dam-3",
+        label: "3rd dam",
+        text,
+        lines: [{ text, caps: false, kind: "lead", spans: [{ text, bold: false, italic: false }] }],
+        source: familyMark(chart, "pedigree chart"),
+        missing: "",
+        asOf: "",
+      });
+    }
+  }
+  const ordered = orderSections(sections);
   const bracket = mergeBracket(page.bracket, page, family);
   return {
     ...page,
-    sections,
+    sections: ordered,
     bracket,
-    sectionSources: sections.map((section) => ({
+    sectionSources: ordered.map((section) => ({
       section: section.label,
       relative: section.source.from,
       sourceUrl: section.source.sourceUrl,
@@ -389,9 +471,37 @@ export function completeFromFamily(page: BuiltCatalog, family: FamilySource[]): 
   };
 }
 
-function familyMark(source: FamilySource, from: string): SourceMark {
-  const day = /^\d{4}-\d{2}-\d{2}/.test(source.sourceDate) ? source.sourceDate.slice(0, 10) : /^\d{4}$/.test(source.sourceDate) ? `${source.sourceDate}-01-01` : "";
-  return { sourceUrl: source.sourceUrl, fetchedAt: day ? `${day}T00:00:00.000Z` : source.sourceDate, from, citation: `${from}` };
+function familyMark(source: FamilySource, note = ""): SourceMark {
+  const parents = source.sire && source.dam ? `${source.sire} – ${source.dam}` : "";
+  const damBit = source.dam.toLowerCase().slice(0, 8);
+  const titled = parents && damBit && !source.name.toLowerCase().includes(damBit) ? `${source.name} (${parents})` : source.name || parents;
+  const who = source.foalingYear ? `${titled}, ${source.foalingYear}` : titled;
+  const relation = source.relation === "maternal_half"
+    ? "maternal half sibling"
+    : source.relation === "full_sibling"
+      ? "full sibling"
+      : source.relation === "dam"
+        ? "dam's page"
+        : source.relation === "sire_book"
+          ? "sire's yearling page"
+          : source.relation === "second_dam_foal"
+            ? "2nd dam's foal"
+            : "paternal half sibling";
+  const book = [source.sale, source.hip ? `Hip ${source.hip}` : ""].filter(Boolean).join(" ");
+  const from = [who, note, relation, book, source.sourceDate].filter(Boolean).join(" · ");
+  const sort = sortableDate(source);
+  const day = /^\d{4}-\d{2}-\d{2}/.test(sort) ? `${sort.slice(0, 10)}T00:00:00.000Z` : source.sourceDate;
+  return { sourceUrl: source.sourceUrl, fetchedAt: day, from, citation: from };
+}
+
+function sortableDate(source: FamilySource): string {
+  if (source.sortDate) return source.sortDate;
+  const iso = source.sourceDate.match(/^(20\d{2}(?:-\d{2}){0,2})/);
+  if (iso) return iso[1];
+  const named = source.sourceDate.match(/^(January|February|March|April|May|June|July|August|September|October|November|December)\s+(20\d{2})$/);
+  if (!named) return source.sourceDate;
+  const month = String(MONTH_NAMES.indexOf(named[1]) + 1).padStart(2, "0");
+  return `${named[2]}-${month}`;
 }
 
 function mergeBracket(own: BuiltCatalog["bracket"], page: BuiltCatalog, family: FamilySource[]): BuiltCatalog["bracket"] {
