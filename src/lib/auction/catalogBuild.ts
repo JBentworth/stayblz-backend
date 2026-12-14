@@ -350,12 +350,12 @@ export function completeFromFamily(page: BuiltCatalog, family: FamilySource[]): 
       break;
     }
   }
-  const produce = (section: BuiltSection | undefined) => !!section && /dam of|foals|winner|produce/i.test(section.text);
+  const printedProduce = (section: BuiltSection | undefined) => !!section && /dam of \d|registered foals/i.test(section.text);
   const ownDam = sections.find((row) => row.id === "dam-1");
   for (const source of newest(["full_sibling", "maternal_half"])) {
-    const section = source.sections.find((row) => row.id === "dam-1" && produce(row));
+    const section = source.sections.find((row) => row.id === "dam-1" && printedProduce(row));
     if (!section) continue;
-    if (produce(ownDam) && source.sourceDate < (ownDam?.source.fetchedAt ?? "")) continue;
+    if (printedProduce(ownDam) && source.sourceDate < (ownDam?.source.fetchedAt ?? "")) continue;
     put(copy(source, section, "dam-1", "1st dam", `${source.name} · produce · ${source.sourceDate}`));
     break;
   }
