@@ -211,6 +211,89 @@ test("Truge keeps the digital sale off the pedigree, and Panther Island is a fou
   }
 });
 
+test("catalog bold follows each PDF font run, and every printed dam and footer is kept", async () => {
+  const boldNames = (line) => (line.spans || []).filter((span) => span.bold && /[A-Za-z]{3,}/.test(span.text)).map((span) => span.text.trim());
+  const plain = (line) => (line.spans || []).every((span) => !span.bold || !/[A-Za-z]{3,}/.test(span.text));
+  const pantherPdf = fs.readFileSync("tests/fixtures/catalog/fasig-2020-1026-98.pdf");
+  const panther = buildOwnCatalog(pantherText, {
+    name: "Panther Island",
+    sourceUrl: "https://www.fasigtipton.com/catalogs/2020/1026/web.pdf",
+    fetchedAt,
+    unnamed: true,
+    citation: "Fasig-Tipton Kentucky October Yearlings 2020 · Hip 98",
+  }, pantherPdf);
+  assert.deepEqual(panther.header.printed, ["Dark Bay/Br. Colt.", "March 13, 2019"]);
+  assert.equal(panther.bracket.find((row) => row.role === "dam").year, "2013");
+  const sire = panther.sections.find((section) => section.id === "sire").lines[0];
+  assert.equal(sire.spans.every((span) => span.bold || !/[A-Za-z]/.test(span.text)), true);
+  assert.match(sire.text, /^By SPEIGHTSTOWN \(1998\), \$1,258,256/);
+  const holiday = panther.sections.find((section) => section.id === "dam-1").lines[0];
+  assert.equal(plain(holiday), true);
+  assert.match(holiday.text, /^HOLIDAY BLUES, by Ghostzapper\./);
+  const deputy = panther.sections.find((section) => section.id === "dam-2").lines[0];
+  assert.equal(boldNames(deputy).some((name) => name.startsWith("DEPUTY CURES BLUES")), true);
+  assert.equal(/by War Deputy/.test(boldNames(deputy).join(" ")), false);
+  const third = panther.sections.find((section) => section.id === "dam-3");
+  assert.equal(plain(third.lines[0]), true);
+  const seeAbove = third.lines.find((line) => line.text.startsWith("DEPUTY CURES BLUES."));
+  assert.equal(seeAbove.kind, "entry");
+  assert.match(seeAbove.text, /^DEPUTY CURES BLUES\. Black type winner, see above\./);
+  assert.equal(boldNames(seeAbove).some((name) => name.startsWith("DEPUTY CURES BLUES")), true);
+  assert.equal(/Black type/.test(boldNames(seeAbove).join(" ")), false);
+  for (const name of ["NYUK NYUK NYUK", "BUCEPHALUS", "Sun Hawk", "Ida Bambina", "WINE POLICE", "Moon Traveler"]) {
+    const line = panther.sections.flatMap((section) => section.lines).find((row) => row.text.startsWith(name) || row.text.includes(name));
+    assert.ok(line, name);
+    assert.equal(boldNames(line).some((bit) => bit.startsWith(name)), true, name);
+  }
+  const fourth = panther.sections.find((section) => section.id === "dam-4");
+  assert.match(fourth.lines[0].text, /^SHARMOON \(IRE\), by General Assembly\./);
+  assert.equal(fourth.lines.some((line) => line.kind === "entry" && line.text.startsWith("Mooncoin")), true);
+  const footer = panther.sections.find((section) => section.id === "footer");
+  assert.deepEqual(footer.lines.map((line) => line.text), ["Breeders' Cup nominated.", "KTDF."]);
+
+  const anonymityPdf = fs.readFileSync("tests/fixtures/catalog/fasig-digital-659.pdf");
+  const anonymity = buildOwnCatalog(anonymityText, { name: "Anonymity", sourceUrl: entry, fetchedAt, sale, citation: "Fasig-Tipton December Digital 2026 · Hip 659" }, anonymityPdf);
+  const stormy = anonymity.sections.find((section) => section.id === "dam-1");
+  assert.equal(plain(stormy.lines[0]), true);
+  const hansen = stormy.lines.find((line) => line.text.startsWith("HANSEN"));
+  assert.equal(hansen.kind, "entry");
+  assert.equal(boldNames(hansen)[0].startsWith("HANSEN"), true);
+  assert.equal(hansen.text.includes("[ G1]"), false);
+  assert.match(hansen.text, /\[G1\]/);
+  assert.match(stormy.text, /Horseshoe Indianapolis/);
+  const anon = stormy.lines.find((line) => line.text.startsWith("Anonymity"));
+  assert.equal(boldNames(anon)[0].startsWith("Anonymity"), true);
+  assert.equal(plain(stormy.lines.find((line) => line.text.startsWith("Tapanna"))), true);
+  const race = anonymity.sections.find((section) => section.id === "race");
+  assert.equal(race.lines.filter((line) => /at 4,/.test(line.text)).length, 2);
+  assert.match(race.text, /Rancho Bernardo H\./);
+  const produce = anonymity.sections.find((section) => section.id === "produce");
+  assert.match(produce.lines[0].text, /^2024 bred to Olympiad\./);
+  assert.equal(produce.lines.some((line) => line.text === "Not mated."), true);
+
+  const gunText = await extractPdfText(fs.readFileSync("tests/fixtures/catalog/heritage-2024-qhy-609.pdf"));
+  const gun = buildOwnCatalog(gunText, {
+    name: "Gunsumoke",
+    sourceUrl: "https://heritageplace.com/sales_2024/QHY/SessionThree-Hips609-911.pdf",
+    fetchedAt,
+    citation: "Heritage Place Quarter Horse Yearling Sale 2024 · Hip 609",
+  }, fs.readFileSync("tests/fixtures/catalog/heritage-2024-qhy-609.pdf"));
+  assert.match(gun.sections.find((section) => section.id === "sire").text, /JESS GOOD CANDY SI 96/);
+  const sumokin = gun.sections.find((section) => section.id === "dam-1").lines[0];
+  assert.equal(boldNames(sumokin).some((name) => name.startsWith("SUMOKIN")), true);
+  assert.equal(/by Country Chicks Man/.test(boldNames(sumokin).join(" ")), false);
+  const chicks = gun.sections.flatMap((section) => section.lines).find((line) => line.text.startsWith("CHICKS GRAY BLURR"));
+  assert.equal(chicks.kind, "entry");
+  const dash = gun.sections.flatMap((section) => section.lines).find((line) => line.text.startsWith("DASH ON LINE"));
+  assert.equal(dash.kind, "entry");
+  assert.match(dash.text, /\[G1\]/);
+  const placed = gun.sections.flatMap((section) => section.lines).find((line) => line.text.startsWith("Jess Sumokin Hot"));
+  assert.equal(plain(placed), true);
+  const flags = gun.sections.find((section) => section.id === "footer");
+  assert.equal(flags.lines.some((line) => line.text.startsWith("ENGAGEMENTS:")), true);
+  assert.equal(flags.lines.some((line) => line.text === "Embryo transfer."), true);
+});
+
 test("the Stayblz catalog flag is off until it is turned on", () => {
   const previous = process.env.FEATURE_CATALOG_ANY_HORSE;
   delete process.env.FEATURE_CATALOG_ANY_HORSE;

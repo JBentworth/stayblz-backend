@@ -18,7 +18,7 @@ export type CatalogRun = {
 };
 
 export type CatalogParagraph = {
-  kind: "sire" | "damHeading" | "dam" | "produce" | "footer";
+  kind: "sire" | "damHeading" | "dam" | "produce" | "race" | "record" | "footer";
   indentLevel: number;
   updatedMarker: boolean;
   emphasis: Emphasis;
@@ -27,6 +27,25 @@ export type CatalogParagraph = {
 
 type RawRun = { text: string; font: string | null; x: number; y: number; strike: boolean; red: boolean; updated: boolean };
 type Rule = { x: number; y: number; x2: number };
+
+/** Line order as the PDF draws it, for tests that check a page was not merged across columns. */
+export function catalogDrawnLines(body: Buffer): { x: number; y: number; text: string }[] {
+  if (body.length < 5 || body.subarray(0, 4).toString("latin1") !== "%PDF") return [];
+  const decoded = decompressStreams(body);
+  const content = decoded
+    .filter((text) => text.includes("BT") && (text.includes("Tj") || text.includes("TJ")))
+    .sort((a, b) => contentRank(b) - contentRank(a))[0];
+  if (!content) return [];
+  const raw = readRuns(content);
+  const lines: { x: number; y: number; text: string }[] = [];
+  for (const run of raw.runs) {
+    const line = lines[lines.length - 1];
+    const gap = line ? run.x - (line.x + line.text.length * 4) : 0;
+    if (line && Math.abs(line.y - run.y) < 2 && gap < 55 && run.x + 8 >= line.x) line.text += run.text;
+    else lines.push({ x: run.x, y: run.y, text: run.text });
+  }
+  return lines;
+}
 
 export function catalogParagraphsFromPdf(body: Buffer): { known: boolean; paragraphs: CatalogParagraph[] } | null {
   if (body.length < 5 || body.subarray(0, 4).toString("latin1") !== "%PDF") return null;
@@ -138,12 +157,27 @@ function groupParagraphs(runs: CatalogRun[], raw: RawRun[]): CatalogParagraph[] 
       let kept = line.runs.filter((run) => run.text !== "" && !/^\d{1,2}-\d{2}$/.test(run.text.trim()));
       const lastRun = previous.runs[previous.runs.length - 1];
       const next = kept[0]?.text ?? "";
-      if (lastRun && next && /[A-Za-z]-$/.test(lastRun.text) && /^[A-Za-z]/.test(next)) {
+      const hyphen = !!(lastRun && next && /[A-Za-z]-$/.test(lastRun.text) && /^[A-Za-z]/.test(next));
+      if (hyphen && lastRun) {
         lastRun.text = lastRun.text.slice(0, -1) + next;
         lastRun.caps = isCaps(lastRun.text);
         lastRun.emphasis = emphasisOf(lastRun.bold, lastRun.caps, lastRun.grade);
         kept = kept.slice(1);
-      } else if (lastRun && next && !/[\s-]$/.test(lastRun.text) && !/^[\s,.;:)\]]/.test(next)) {
+      } else if (previous.kind === "race" || previous.kind === "record") {
+        const fresh = kept.map((run) => run.text).join("").trim();
+        const nextClause = previous.kind === "record" ? /^(?:\d{4}\s|Not mated\b)/i.test(fresh) : /^(?:at\s+\d|Totals:)/i.test(fresh);
+        if (nextClause && kept.length) {
+          paragraphs.push({
+            kind: previous.kind,
+            indentLevel: 0,
+            updatedMarker: kept.some((run) => run.strike || run.updated),
+            emphasis: "none",
+            runs: kept,
+          });
+          continue;
+        }
+      }
+      if (lastRun && next && !/[\s\-/[]$/.test(lastRun.text) && !/^[\s,.;:)\]]/.test(next)) {
         previous.runs.push({ text: " ", bold: lastRun.bold, caps: false, strike: false, updated: false, emphasis: "none" });
       }
       previous.runs.push(...kept);
@@ -164,17 +198,31 @@ function groupParagraphs(runs: CatalogRun[], raw: RawRun[]): CatalogParagraph[] 
   return paragraphs.filter((paragraph) => paragraph.runs.length > 0);
 }
 
+/** A new offspring line: a name, an optional SI number, an optional parenthetical, then the record. */
+function isProduceStart(text: string): boolean {
+  const head = text.slice(0, 110);
+  if (/,\s+by\s+/.test(head) && !/\)\.\s/.test(head)) return false;
+  if (!/^(?:[A-Z][\w'’]*(?:\s+[A-Z][\w'’]*){0,8})(?:\s+SI\s+\d+)?/.test(text)) return false;
+  return /(?:\)\s*)?\.\s+(?:Winner|Unraced|Unplaced|Placed|Stakes|Black type|\d+\s+wins)\b/.test(head);
+}
+
 function classifyLine(text: string, previous: CatalogParagraph | undefined): CatalogParagraph["kind"] | "skip" | null {
-  if (!text || /^\{+$/.test(text)) return "skip";
+  if (!text || /^\{+$/.test(text) || /^[\u0000-\u001f]+$/.test(text)) return "skip";
   if (/^\d{1,2}-\d{2}$/.test(text) || /^Hip No/.test(text) || /^Barn\b/.test(text) || /^Consigned by/.test(text) || /^\d{1,5}$/.test(text)) return "skip";
   if (/^By [A-Z]/.test(text)) return "sire";
-  if (/^(1st|2nd|3rd) dam$/i.test(text)) return "damHeading";
-  if (/^Breeders['’'\u0092] Cup nominated|^KTDF\b|^Engagements:|^Accredited |^Foaled in |^Registered /.test(text)) return "footer";
-  if (/^[A-Z][A-Za-z0-9'’. -]{1,48},\s+by\s+/.test(text)) return "damHeading";
-  if (/^[A-Z][A-Za-z0-9'’. -]{1,48}(?:\s+\([a-z]\.\s+by\b|\.\s+(?:Winner|Unraced|Placed|\d+\s+wins)\b)/.test(text)) return "produce";
-  if (previous && /-$/.test(lineText(previous.runs).trim())) return null;
+  if (/^(1st|2nd|3rd|4th) dam$/i.test(text)) return "damHeading";
+  if (/^Race Record:/i.test(text)) return "race";
+  if (/^Produce Record:/i.test(text)) return "record";
+  if (/^Breeders['’'\u0092] Cup nominated|^KTDF\b|^Engagements:|^Accredited |^Foaled in |^Registered |^Conceived |^Embryo transfer\b/i.test(text)) return "footer";
+  if (/^QData\b/.test(text)) return "skip";
+  if (isProduceStart(text)) return "produce";
+  if (/^[A-Z][A-Za-z0-9'’ .-]{1,60}(?:\s+\([A-Z]{2,5}\))?,\s+by\s+/.test(text)) return "damHeading";
+  if (previous && /[-–—\u0096]$/.test(lineText(previous.runs).trim())) return null;
   if (previous && /[A-Z]{3,}$/.test(lineText(previous.runs).trim()) && /^[A-Z]{2,}(?:\s|\[|$)/.test(text)) return null;
-  if (previous?.kind === "damHeading" && !/^(1st|2nd|3rd) dam$/i.test(lineText(previous.runs).trim())) return "dam";
+  if (previous?.kind === "damHeading" && !/^(1st|2nd|3rd|4th) dam$/i.test(lineText(previous.runs).trim())) {
+    const prev = lineText(previous.runs).trim();
+    if (!/,\s+by\s+[^.]+\.\s+\S/.test(prev)) return "dam";
+  }
   if (!previous) return "sire";
   return null;
 }
@@ -187,7 +235,7 @@ function indentFrom(x: number, baseX: number): number {
 }
 
 function paragraphEmphasis(runs: CatalogRun[], text: string): Emphasis {
-  if (/^(1st|2nd|3rd) dam$/i.test(text.trim())) return "none";
+  if (/^(1st|2nd|3rd|4th) dam$/i.test(text.trim())) return "none";
   const named = runs.find((run) => /[A-Za-z]{3,}/.test(run.text) && !run.grade);
   return named?.emphasis ?? "unknown";
 }
@@ -204,7 +252,7 @@ function readRuns(content: string): { runs: RawRun[]; rules: Rule[] } {
   let tm = [1, 0, 0, 1, 0, 0];
   let leading = 0;
   let fill = [0, 0, 0];
-  const stack: { fill: number[] }[] = [];
+  const stack: { font: string | null; tm: number[]; leading: number; fill: number[] }[] = [];
   let path: { x: number; y: number } | null = null;
   const ctm = [1, 0, 0, 1, 0, 0];
   for (let i = 0; i < tokens.length; i++) {
@@ -228,8 +276,19 @@ function readRuns(content: string): { runs: RawRun[]; rules: Rule[] } {
       }
       continue;
     }
+    if (token.value === "TL" && tokens[i - 1]?.kind === "num") {
+      const n = number(tokens[i - 1]);
+      if (n != null) leading = n;
+      continue;
+    }
     if (token.value === "T*") {
       tm = [tm[0]!, tm[1]!, tm[2]!, tm[3]!, tm[4]! + -leading * tm[2]!, tm[5]! + -leading * tm[3]!];
+      continue;
+    }
+    // Quote shows the preceding string on the next line (T* then Tj).
+    if (token.value === "'" && tokens[i - 1]?.kind === "str") {
+      tm = [tm[0]!, tm[1]!, tm[2]!, tm[3]!, tm[4]! + -leading * tm[2]!, tm[5]! + -leading * tm[3]!];
+      emit(runs, decodePdfString(tokens[i - 1]!.value), font, tm, fill);
       continue;
     }
     if (token.value === "Tj" && tokens[i - 1]?.kind === "str") {
@@ -238,7 +297,12 @@ function readRuns(content: string): { runs: RawRun[]; rules: Rule[] } {
     }
     if (token.value === "TJ" && tokens[i - 1]?.value === "]") {
       const parts: string[] = [];
-      for (let j = i - 2; j >= 0 && tokens[j]!.value !== "["; j--) if (tokens[j]!.kind === "str") parts.push(decodePdfString(tokens[j]!.value));
+      for (let j = i - 2; j >= 0; j--) {
+        const part = tokens[j]!;
+        // A bracket inside a string is text. Only the array's own "[" ends the operand.
+        if (part.kind === "op" && part.value === "[") break;
+        if (part.kind === "str") parts.push(decodePdfString(part.value));
+      }
       emit(runs, parts.reverse().join(""), font, tm, fill);
       continue;
     }
@@ -247,8 +311,14 @@ function readRuns(content: string): { runs: RawRun[]; rules: Rule[] } {
       if (n) fill = n;
       continue;
     }
-    if (token.value === "q") stack.push({ fill: [...fill] });
-    if (token.value === "Q" && stack.length) fill = stack.pop()!.fill;
+    if (token.value === "q") stack.push({ font, tm: [...tm], leading, fill: [...fill] });
+    if (token.value === "Q" && stack.length) {
+      const saved = stack.pop()!;
+      font = saved.font;
+      tm = saved.tm;
+      leading = saved.leading;
+      fill = saved.fill;
+    }
     if (token.value === "cm" && i >= 6) {
       const n = nums(tokens, i, 6);
       if (n) {
@@ -376,7 +446,10 @@ function tokenize(source: string): { kind: "name" | "str" | "num" | "op"; value:
 }
 
 function decodePdfString(value: string): string {
-  return value.replace(/\\([()\\])/g, "$1").replace(/\\n/g, "\n");
+  return value
+    .replace(/\\([0-7]{1,3})/g, (_, oct: string) => String.fromCharCode(parseInt(oct, 8)))
+    .replace(/\\([()\\])/g, "$1")
+    .replace(/\\n/g, "\n");
 }
 
 function decompressStreams(body: Buffer): string[] {
@@ -513,7 +586,7 @@ export function catalogFamilyNames(paragraphs: CatalogParagraph[] | undefined): 
     if (paragraph.kind !== "produce" && paragraph.kind !== "damHeading") continue;
     const run = paragraph.runs.find((item) => (item.emphasis === "winner" || item.emphasis === "placed") && !item.grade);
     const name = nameOf(run?.text ?? "");
-    if (name.length < 3 || /^(1st|2nd|3rd) dam$/i.test(name)) continue;
+    if (name.length < 3 || /^(1st|2nd|3rd|4th) dam$/i.test(name)) continue;
     names.push(name);
   }
   return [...new Set(names)];
@@ -554,13 +627,13 @@ export function catalogSheet(paragraphs: CatalogParagraph[] | undefined): { sire
   let current: { label: string; paragraphs: ClientBlock[] } | null = null;
   for (const paragraph of paragraphs) {
     const text = paragraph.runs.map((run) => run.text).join("").trim();
-    const label = text.match(/^(1st|2nd|3rd) dam$/i);
+    const label = text.match(/^(1st|2nd|3rd|4th) dam$/i);
     if (label && paragraph.kind === "damHeading") {
       current = { label: label[0], paragraphs: [] };
       dams.push(current);
       continue;
     }
-    if (!current || paragraph.kind === "sire" || paragraph.kind === "footer") continue;
+    if (!current || paragraph.kind === "sire" || paragraph.kind === "footer" || paragraph.kind === "race" || paragraph.kind === "record") continue;
     current.paragraphs.push({
       indentLevel: paragraph.indentLevel,
       updatedMarker: paragraph.updatedMarker,
