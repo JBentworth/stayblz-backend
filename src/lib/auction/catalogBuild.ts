@@ -61,14 +61,18 @@ export type CatalogTextPage = {
 
 const MARKS = ["1st dam", "2nd dam", "3rd dam", "4th dam", "Race Record:", "Produce Record:"] as const;
 
-/** Join a hyphen that exists only because the catalog line wrapped. Collapse the rest of the spacing. */
+/**
+ * Join a hyphen that exists only because a PDF text run wrapped onto the next line.
+ * "Rancho Ber-\nnardo" becomes "Rancho Bernardo". A hyphen that is part of the word stays.
+ * A line break between two real words becomes one space.
+ */
 export function normalizeCatalogText(text: string): string {
   return text
     .replace(/\u0000/g, "")
     .replace(/[’‘]/g, "'")
     .replace(/[“”]/g, '"')
-    .replace(/-(?=\n\s*[a-z])/g, "")
-    .replace(/[ \t]*\n[ \t]*/g, " ")
+    .replace(/-\r?\n\s*(?=[a-z])/g, "")
+    .replace(/[ \t]*\r?\n[ \t]*/g, " ")
     .replace(/ {2,}/g, " ")
     .trim();
 }

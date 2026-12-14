@@ -76,6 +76,16 @@ test("Anonymity's Stayblz page uses her own catalog words, and the sale stays of
   assert.equal(produceLines.lines.at(-1).text, "Not mated.");
   assert.match(sire.text, /^By TAPIT \(2001\), \[G1\], \$557,300, leading sire\./);
   assert.equal(race.lines.filter((line) => /at 4,/.test(line.text)).length, 2);
+  assert.equal(
+    race.text,
+    "Race Record: At 2, unraced; at 3, one win, once 2nd in 2 starts; at 4, unraced; at 5, twice 2nd (Great Lady M S. [G2], LRC, $40,000, Rancho Bernardo H. [G3], DMR, $20,000), once 3rd (L.A. Woman S. [G3], SA, $12,000); at 4, two wins, twice 2nd (L.A. Woman S. [G3], SA, $20,000, Rancho Bernardo H. [G3], DMR, $20,000), once 3rd (Breeders' Cup Filly and Mare Sprint [G1], CD, $90,000). Totals: 3 wins, 5 times 2nd, twice 3rd, earned $324,200.",
+  );
+  assert.match(first.text, /Set ncr at Horseshoe Indianapolis/);
+  assert.match(first.text, /champion at 2/);
+  assert.equal(first.text.includes("Horse shoe"), false);
+  assert.equal(first.text.includes("cham pion"), false);
+  assert.equal(race.text.includes("un raced"), false);
+  assert.equal(race.text.includes("Ber nardo"), false);
 });
 
 test("hiding Anonymity's page rebuilds her from Hansen's public pedigree, and a dam page shifts generations", async () => {
