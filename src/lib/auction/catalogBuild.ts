@@ -487,11 +487,22 @@ function familyMark(source: FamilySource, note = ""): SourceMark {
           : source.relation === "second_dam_foal"
             ? "2nd dam's foal"
             : "paternal half sibling";
-  const book = [source.sale, source.hip ? `Hip ${source.hip}` : ""].filter(Boolean).join(" ");
+  const book = [prettySale(source.sale), source.hip ? `Hip ${source.hip}` : ""].filter(Boolean).join(" ");
   const from = [who, note, relation, book, source.sourceDate].filter(Boolean).join(" · ");
   const sort = sortableDate(source);
   const day = /^\d{4}-\d{2}-\d{2}/.test(sort) ? `${sort.slice(0, 10)}T00:00:00.000Z` : source.sourceDate;
   return { sourceUrl: source.sourceUrl, fetchedAt: day, from, citation: from };
+}
+
+function prettySale(name: string): string {
+  const obs = name.match(/^OBS\s+(20\d{2})\s+([A-Za-z]+)$/);
+  if (obs) return `OBS ${MONTH_INDEX[obs[2].slice(0, 3).toLowerCase()] ?? obs[2]} ${obs[1]}`;
+  const keeneland = name.match(/^Keeneland\s+k([2346])(\d{2})$/i);
+  if (keeneland) {
+    const month = KEENELAND_MONTH[keeneland[1]];
+    return month ? `Keeneland ${month} ${2000 + Number(keeneland[2])}` : name;
+  }
+  return name;
 }
 
 function sortableDate(source: FamilySource): string {
