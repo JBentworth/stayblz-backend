@@ -1,0 +1,39 @@
+name: Check catalog resolve
+
+on:
+  workflow_dispatch:
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Fetch one Fasig page from the API server
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ${{ secrets.EC2_USER }}
+          key: ${{ secrets.EC2_SSH_KEY }}
+          command_timeout: 3m
+          script: |
+            set -e
+            cd ~/stayblz-backend
+            node << 'JS'
+            const { catalogGet } = require("./dist/lib/auction/http");
+            const { digitalEventsFrom, digitalListingsFrom } = require("./dist/lib/auction/fasigDigital");
+            (async () => {
+              try {
+                const page = await catalogGet("https://digital.fasigtipton.com/results/2026", 15000);
+                const text = page.body.toString("utf8");
+                const events = digitalEventsFrom(text).filter((row) => /digital/i.test(row.title)).slice(0, 2);
+                console.log("results", page.status, "bytes", page.body.length, "events", events.map((row) => row.id + " " + row.title).join(" | ") || "(none)");
+                if (!events[0]) return;
+                const catalog = await catalogGet("https://digital.fasigtipton.com/events/catalog/" + events[0].id, 20000);
+                const listings = digitalListingsFrom(catalog.body.toString("utf8"));
+                const anon = listings.find((row) => /anonymity/i.test(row.name));
+                console.log("catalog", catalog.status, "bytes", catalog.body.length, "listings", listings.length, "anonymity", anon ? anon.hip + " " + anon.sire + " x " + anon.dam : "(none)");
+              } catch (error) {
+                console.log("FETCH_ERROR", error && error.message ? error.message : String(error));
+              }
+            })();
+            JS
