@@ -43,6 +43,8 @@ To take the document center off without dropping data, set `FEATURE_REGISTRY_DOC
 To remove the document-center tables, with Jason's approval, after that flag is off and the new routes are no longer deployed: apply `migrations/202612120006_registry_document_center.down.sql`. It drops `registry_document_filings` and `horse_documents` only. It does not touch `owner_horse_papers`. Keep the down file. Do not run it while the document-center code is still serving.
 Sending a horse to a trainer, vet, or farrier is not behind one of these switches.
 
+`migrations/202612140003_care_record_grants.sql` adds `care_providers.record_ids`. A provider's record list is limited to those ids. Apply it with the API that reads the column. Its down file drops only that column. Do not run the down file while that API is still serving. `GET /api/horses/:id/care` and `GET /api/provider-invites/horses` answer 404 when `FEATURE_OWNERSHIP_STATES` is off. The record filter itself stays on, so turning the flag off does not hand a provider every care note.
+
 ## Switch one feature off
 
 1. On the API host, set that one variable to `off`. Leave the others unset.

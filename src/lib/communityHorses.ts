@@ -28,6 +28,8 @@ export type HorseAccess = {
   providerId?: string;
   providerType?: "trainer" | "vet" | "farrier";
   paperIds?: string[];
+  /** Care records named on the invite. Owners are not filtered by this list. */
+  recordIds?: string[];
   /** Stored for a later billing phase. This phase never charges. */
   canBill: boolean;
 };
@@ -53,6 +55,7 @@ export function horseView(
     showEarnings: boolean;
     imageCount?: number;
     role?: HorseRole | null;
+    careAccess?: "lead" | "coowner" | "provider" | null;
     coOwners?: number;
     breedEvidence?: { needs_review?: boolean | null; matched_at?: string | null; owner_mismatch?: boolean | null } | null;
   },
@@ -81,6 +84,7 @@ export function horseView(
           registrationNumber: h.registration_number ?? "",
           ownershipFrozen: h.ownership_frozen === true,
           disclaimer: "Stayblz does not establish legal ownership. Ownership is recorded by The Jockey Club (Thoroughbreds) and AQHA (Quarter Horses).",
+          careAccess: opts.careAccess ?? (opts.mine ? (opts.role ?? "lead") : null),
         }
       : {}),
     ...(featureOn("breedConfirmation") ? breedConfirmState(h.breed, h.breed_source, opts.breedEvidence) : {}),
@@ -200,7 +204,7 @@ export async function horseAccess(horse: { id: string; owner_id: string }, viewe
   if (member?.status === "accepted") return { role: "coowner", level: "owner", canBill: false };
   const { data: grant, error: grantError } = await supabase
     .from("care_providers")
-    .select("id,provider_type,access,paper_ids,status,last_record_at,accepted_at,created_at")
+    .select("id,provider_type,access,paper_ids,record_ids,status,last_record_at,accepted_at,created_at")
     .eq("horse_id", horse.id)
     .eq("account_id", viewer)
     .eq("status", "active")
@@ -216,12 +220,14 @@ export async function horseAccess(horse: { id: string; owner_id: string }, viewe
     return null;
   }
   const paperIds = Array.isArray(grant.paper_ids) ? (grant.paper_ids as string[]) : [];
+  const recordIds = Array.isArray(grant.record_ids) ? (grant.record_ids as string[]) : [];
   return {
     role: "provider",
     level: grant.access as CareLevel,
     providerId: grant.id as string,
     providerType: grant.provider_type as HorseAccess["providerType"],
     paperIds,
+    recordIds,
     canBill: grant.access === "edit_records_and_bill",
   };
 }
@@ -290,9 +296,11 @@ export async function loadCommunityHorse(viewer: string, id: string) {
   const { data: horse, error } = await supabase.from("owner_horses").select(HORSE_COLUMNS).eq("id", id).maybeSingle();
   if (error) throw error;
   if (!horse || !(await accountActive(horse.owner_id))) return null;
-  const [ctx, role] = await Promise.all([ownerContext(viewer, horse.owner_id), horseRole(horse, viewer)]);
+  const [ctx, access] = await Promise.all([ownerContext(viewer, horse.owner_id), horseAccess(horse, viewer)]);
+  const role = access && access.role !== "provider" ? access.role : null;
   if (!canSeeHorse(viewer, horse, ctx, role === "coowner")) return null;
   const mine = role !== null;
+  const careAccess = access?.role === "provider" ? "provider" : role;
   const showEarnings = mine || ctx.showEarnings;
   const breedEvidence = featureOn("breedConfirmation") ? (await latestBreedEvidence([horse.id])).get(horse.id) ?? null : null;
   const [stats, images, records, owner, everyOwner, pending] = await Promise.all([
@@ -319,6 +327,7 @@ export async function loadCommunityHorse(viewer: string, id: string) {
       showEarnings,
       imageCount: images.data?.length ?? 0,
       role,
+      careAccess,
       coOwners: accepted.length - 1,
       breedEvidence,
     }),

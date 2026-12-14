@@ -147,6 +147,9 @@ export function sendInput(body: Record<string, unknown>) {
   const papers = body.paperIds ?? body.papers ?? [];
   if (!Array.isArray(papers) || papers.length > 40 || papers.some((id) => typeof id !== "string"))
     throw new CareInputError("Choose which papers to share.");
+  const records = body.recordIds ?? body.records ?? [];
+  if (!Array.isArray(records) || records.length > 200 || records.some((id) => typeof id !== "string"))
+    throw new CareInputError("Choose which records to share.");
   const email = line(body.email, 254, "email").toLowerCase();
   if (email && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw new CareInputError("Check the email address.");
   const phone = line(body.phone, 40, "phone").replace(/[^\d+().\-\s]/g, "");
@@ -158,6 +161,7 @@ export function sendInput(body: Record<string, unknown>) {
     access: access as (typeof ACCESS_LEVELS)[number],
     defaultPayer: payer as "owner" | "trainer",
     paperIds: [...new Set(papers)] as string[],
+    recordIds: [...new Set(records)] as string[],
     email,
     phone,
     providerId: typeof providerId === "string" ? providerId : null,

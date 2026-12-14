@@ -543,6 +543,94 @@ test("a registry membership changes the filing fee and reminds the owner in the 
   assert.equal((await call(ann, `/api/registry-memberships/${created.data.membership.id}`, { method: "DELETE" })).status, 200);
 });
 
+test("a provider sees only the records named on the invite", async () => {
+  const id = await horse(ann, { name: "Note Horse", breed: "Thoroughbred" });
+  await db.query("update owner_horses set ownership_status='registry_documented', registry='JC', ownership_breed='thoroughbred' where id=$1", [id]);
+  const exam = await call(ann, `/api/horses/${id}/records`, { body: { kind: "exam", recordOn: "2026-12-01", notes: "Sound for the exam." } });
+  assert.equal(exam.status, 201, JSON.stringify(exam.data));
+  const xray = await call(ann, `/api/horses/${id}/records`, { body: { kind: "xray", recordOn: "2026-12-02", notes: "Private x-ray note." } });
+  assert.equal(xray.status, 201, JSON.stringify(xray.data));
+  const paper = await db.query("insert into owner_horse_papers(horse_id, added_by, kind, label, number) values ($1,$2,'coggins','Coggins','C1') returning id", [id, ann]);
+  const hiddenPaper = await db.query("insert into owner_horse_papers(horse_id, added_by, kind, label) values ($1,$2,'registration','Papers') returning id", [id, ann]);
+  await db.query(
+    "insert into registry_document_filings(horse_id, document_key, status, tracking_number, updated_by) values ($1,'jc_foal_registration_application','submitted','TRACK-99',$2)",
+    [id, ann],
+  );
+  const sent = await call(ann, `/api/my-horses/${id}/send`, {
+    body: { providerType: "vet", providerId: ben, access: "edit_records", defaultPayer: "owner", paperIds: [paper.rows[0].id], recordIds: [exam.data.record.id] },
+  });
+  assert.equal(sent.status, 201, JSON.stringify(sent.data));
+  const invites = await call(ben, "/api/provider-invites");
+  const invite = invites.data.invites.find((row) => row.horseId === id);
+  assert.equal((await call(ben, `/api/provider-invites/${invite.id}/accept`, { method: "POST" })).status, 200);
+
+  const seen = await call(ben, `/api/horses/${id}/records`);
+  assert.equal(seen.status, 200, JSON.stringify(seen.data));
+  assert.deepEqual(seen.data.records.map((row) => row.id), [exam.data.record.id]);
+  assert.equal(JSON.stringify(seen.data).includes("Private x-ray"), false);
+  assert.equal((await call(ben, `/api/horses/${id}/records/${xray.data.record.id}/files/00000000-0000-4000-8000-000000000001`)).status, 404);
+  assert.equal((await call(ben, `/api/community/horses/${id}`)).data.horse.careAccess, "provider");
+
+  const viewSent = await call(ann, `/api/my-horses/${id}/send`, {
+    body: { providerType: "farrier", providerId: staff, access: "view", defaultPayer: "owner", paperIds: [paper.rows[0].id], recordIds: [exam.data.record.id] },
+  });
+  assert.equal(viewSent.status, 201, JSON.stringify(viewSent.data));
+  const staffInvite = (await call(staff, "/api/provider-invites")).data.invites.find((row) => row.horseId === id);
+  assert.equal((await call(staff, `/api/provider-invites/${staffInvite.id}/accept`, { method: "POST" })).status, 200);
+  const blocked = await call(staff, `/api/horses/${id}/records`, { body: { kind: "shoeing", recordOn: "2026-12-03", notes: "No", shoeType: "steel" } });
+  assert.equal(blocked.status, 403);
+  assert.deepEqual((await call(staff, `/api/horses/${id}/records`)).data.records.map((row) => row.kind), ["exam"]);
+
+  const docs = await call(ben, `/api/my-horses/${id}/registry-documents`);
+  assert.equal(docs.status, 200, JSON.stringify(docs.data));
+  assert.equal(docs.data.groups.length, 0);
+  assert.deepEqual(docs.data.papers.map((row) => row.id), [paper.rows[0].id]);
+  assert.equal(JSON.stringify(docs.data).includes("TRACK-99"), false);
+  assert.equal(JSON.stringify(docs.data).includes(hiddenPaper.rows[0].id), false);
+  assert.equal(JSON.stringify(await call(ann, `/api/my-horses/${id}/registry-documents`)).includes("TRACK-99"), true);
+
+  const caring = await call(ben, "/api/provider-invites/horses");
+  assert.equal(caring.status, 200);
+  assert.equal(caring.data.horses.find((row) => row.horseId === id).access, "edit_records");
+
+  const door = await call(ann, `/api/horses/${id}/care`);
+  assert.equal(door.data.role, "lead");
+  assert.equal(door.data.canWrite, true);
+  assert.equal(door.data.canTransfer, true);
+
+  const strangerId = "c3333333-3333-4333-8333-333333333333";
+  await db.query("insert into auth.users(id, email) values ($1, $2)", [strangerId, "cara@example.test"]);
+  await db.query("update accounts set email=$2, first_name='Cara', last_name='Cole' where id=$1", [strangerId, "cara@example.test"]);
+  tokens.set(strangerId, auth.createSession({ id: strangerId, username: "cara@example.test", displayName: "Cara Cole", role: "member", email: "cara@example.test" }));
+  assert.equal((await call(strangerId, `/api/horses/${id}/records`)).status, 404);
+  assert.equal((await call(null, `/api/horses/${id}/records`)).status, 401);
+  await db.query("insert into owner_horse_members(horse_id, account_id, status, accepted_at) values ($1,$2,'accepted',now())", [id, strangerId]);
+  const shared = await call(strangerId, `/api/horses/${id}/records`);
+  assert.equal(shared.status, 200, JSON.stringify(shared.data));
+  assert.equal(shared.data.records.length, 2);
+  assert.equal((await call(strangerId, `/api/horses/${id}/records`, { body: { kind: "exam", recordOn: "2026-12-04", notes: "No" } })).status, 403);
+  const coDoor = await call(strangerId, `/api/horses/${id}/care`);
+  assert.equal(coDoor.data.role, "coowner");
+  assert.equal(coDoor.data.canWrite, false);
+  assert.equal(coDoor.data.canTransfer, false);
+  assert.equal((await call(strangerId, `/api/community/horses/${id}`)).data.horse.careAccess, "coowner");
+
+  await db.query("update care_providers set status='ended', ended_at=now() where horse_id=$1 and account_id=$2", [id, ben]);
+  assert.equal((await call(ben, `/api/horses/${id}/records`)).status, 404);
+  const again = await call(ann, `/api/my-horses/${id}/send`, {
+    body: { providerType: "vet", providerId: ben, access: "view", defaultPayer: "owner", recordIds: [exam.data.record.id] },
+  });
+  assert.equal(again.status, 201, JSON.stringify(again.data));
+  const againInvite = (await call(ben, "/api/provider-invites")).data.invites.find((row) => row.horseId === id);
+  assert.equal((await call(ben, `/api/provider-invites/${againInvite.id}/accept`, { method: "POST" })).status, 200);
+  await db.query(
+    "update care_providers set last_record_at = now() - interval '40 days', accepted_at = now() - interval '40 days', created_at = now() - interval '40 days' where horse_id=$1 and account_id=$2 and status='active'",
+    [id, ben],
+  );
+  assert.equal((await call(ben, `/api/horses/${id}/records`)).status, 404);
+  assert.equal((await call(ben, `/api/horses/${id}/care`)).status, 404);
+});
+
 test("claims are rate limited", async () => {
   const id = await horse(ann, { name: "Limit Horse" });
   let last;

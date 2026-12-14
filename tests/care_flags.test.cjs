@@ -85,6 +85,8 @@ test("switched-off features are hidden and the rest of a horse still works", asy
   assert.equal((await call("/api/registry-memberships")).status, 404);
   assert.equal((await call(`/api/my-horses/${horseId}/filings/documents`)).status, 404);
   assert.equal((await call(`/api/my-horses/${horseId}/registry-documents`)).status, 404);
+  assert.equal((await call(`/api/horses/${horseId}/care`)).status, 404);
+  assert.equal((await call("/api/provider-invites/horses")).status, 404);
   assert.equal((await call(`/api/my-horses/${horseId}/filing-photos/check?angle=front`, { method: "POST", body: {} })).status, 404);
   assert.equal((await fetch(origin + "/api/internal/registry-inbound", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" })).status, 404);
 
