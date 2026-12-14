@@ -86,6 +86,22 @@ test("Anonymity's Stayblz page uses her own catalog words, and the sale stays of
   assert.equal(first.text.includes("cham pion"), false);
   assert.equal(race.text.includes("un raced"), false);
   assert.equal(race.text.includes("Ber nardo"), false);
+  const named = (line, name) => line.kind === "entry" && line.text.startsWith(name);
+  assert.equal(first.lines[0].kind, "lead");
+  assert.match(first.lines[0].text, /^STORMY SUNDAY, by Sir Cat\./);
+  assert.deepEqual(first.lines.slice(1).map((line) => line.kind), ["entry", "entry", "entry", "entry", "entry"]);
+  for (const name of ["HANSEN", "Anonymity", "Tapanna", "Gunderson", "Morning Haze"]) {
+    assert.ok(first.lines.some((line) => named(line, name)), name);
+  }
+  assert.equal(second.lines[0].kind, "lead");
+  assert.match(second.lines[0].text, /^THINKIN'STRAIT, by Highland Park\./);
+  for (const name of ["Isabella Monique", "Fast and Strait", "A. P. Indy Lover", "Tbtwelve", "Mr Dewey", "Queen Field", "Too Tall to Call"]) {
+    assert.ok(second.lines.some((line) => named(line, name)), name);
+  }
+  assert.ok(second.lines.slice(1).every((line) => line.kind === "entry"));
+  assert.ok(race.lines.every((line) => line.kind === "lead"));
+  assert.ok(produce.lines.every((line) => line.kind === "lead"));
+  assert.equal(sire.lines[0].kind, "lead");
 });
 
 test("hiding Anonymity's page rebuilds her from Hansen's public pedigree, and a dam page shifts generations", async () => {

@@ -5,7 +5,8 @@
  */
 export type SourceMark = { sourceUrl: string; fetchedAt: string; from: string; citation: string };
 
-export type BuiltLine = { text: string; caps: boolean };
+/** `lead` is flush (the sire, a dam's own record, a race year, a produce year). `entry` is one offspring under a dam. */
+export type BuiltLine = { text: string; caps: boolean; kind: "lead" | "entry" };
 
 export type BuiltSection = {
   id: string;
@@ -273,11 +274,19 @@ function linesFor(id: string, text: string): BuiltLine[] {
   if (id.startsWith("dam")) return splitDam(body);
   if (id === "race") return splitOn(body, /(?<=;)\s+(?=at\s+\d|Totals:)/i);
   if (id === "produce") return produceLines(body);
-  return [{ text: body, caps: lineCaps(body) }];
+  return [lead(body, lineCaps(body))];
+}
+
+function lead(text: string, caps = false): BuiltLine {
+  return { text, caps, kind: "lead" };
+}
+
+function entry(text: string, caps: boolean): BuiltLine {
+  return { text, caps, kind: "entry" };
 }
 
 function splitOn(body: string, re: RegExp): BuiltLine[] {
-  return body.split(re).map((text) => ({ text, caps: false })).filter((row) => row.text);
+  return body.split(re).map((text) => lead(text)).filter((row) => row.text);
 }
 
 function foalNameStart(head: string): number {
@@ -323,7 +332,7 @@ function splitDam(body: string): BuiltLine[] {
     cursor = at;
   }
   parts.push(body.slice(cursor));
-  return parts.map((raw) => raw.trim()).filter(Boolean).map((text) => ({ text, caps: lineCaps(text) }));
+  return parts.map((raw) => raw.trim()).filter(Boolean).map((text, index) => (index === 0 ? lead(text, lineCaps(text)) : entry(text, lineCaps(text))));
 }
 
 function produceLines(body: string): BuiltLine[] {
@@ -332,9 +341,9 @@ function produceLines(body: string): BuiltLine[] {
   for (const part of parts) {
     const note = part.match(/^(.*?\.)\s+(Not mated\.)$/);
     if (note) {
-      lines.push({ text: note[1].trim(), caps: false });
-      lines.push({ text: note[2], caps: false });
-    } else if (part.trim()) lines.push({ text: part.trim(), caps: false });
+      lines.push(lead(note[1].trim()));
+      lines.push(lead(note[2]));
+    } else if (part.trim()) lines.push(lead(part.trim()));
   }
   return lines;
 }
