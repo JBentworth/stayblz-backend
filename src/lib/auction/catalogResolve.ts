@@ -79,7 +79,8 @@ async function fetchCatalogs(ask: ResolveAsk): Promise<{ hits: ResolveHit[]; saw
         sawCatalog = true;
         events = digitalEventsFrom(text);
       }
-    } catch {
+    } catch (error) {
+      console.error("catalog resolve results", eventYear, error instanceof Error ? error.message : "failed");
       events = [];
     }
     for (const event of events.filter((row) => /digital/i.test(row.title)).slice(0, 3)) {
@@ -91,7 +92,8 @@ async function fetchCatalogs(ask: ResolveAsk): Promise<{ hits: ResolveHit[]; saw
           sawCatalog = true;
           listings = digitalListingsFrom(body);
         }
-      } catch {
+      } catch (error) {
+        console.error("catalog resolve digital", event.id, error instanceof Error ? error.message : "failed");
         listings = [];
       }
       for (const row of listings) {

@@ -284,9 +284,8 @@ export async function searchCatalog(raw: string | CatalogFields): Promise<Catalo
     online.status === "pending",
   ).slice(0, 12);
   const suggestions = merged.length ? [] : await suggestNames(fields.name || fields.dam || fields.sire || fields.q || shown);
-  let resolveStatus = online.status;
-  if (!merged.length && resolveStatus !== "pending" && fields.breed !== "TB") resolveStatus = qhResolveStatus();
-  if (resolveStatus === "off" && merged.length) resolveStatus = "ready";
+  let resolveStatus = merged.length ? "ready" : online.status;
+  if (!merged.length && fields.breed === "QH") resolveStatus = qhResolveStatus();
   return { q: shown, results: merged, suggestions, resolveStatus, ...(qh.conflict ? { conflict: qh.conflict } : {}) };
 }
 
