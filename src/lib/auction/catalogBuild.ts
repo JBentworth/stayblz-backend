@@ -61,6 +61,8 @@ export type BuiltCatalog = {
   sections: BuiltSection[];
   sectionSources: { section: string; relative: string; sourceUrl: string }[];
   sales: CatalogSale[];
+  /** Not for the catalog page. The viewer does not render this. */
+  internal?: { blackType?: "convention" };
 };
 
 export type CatalogAsk = { name: string; sire: string; dam: string; year: number | null; sex?: string; color?: string };
@@ -231,12 +233,14 @@ export function applyBlackType(built: BuiltCatalog, items: { text: string; bold:
     if (!section.id.startsWith("dam")) return section;
     if (fonts) return paintNeedles(section, needles);
     convention = true;
-    return paintNeedles(section, capsNames(section.text), CONVENTION);
+    return paintNeedles(section, capsNames(section.text));
   });
+  const note = built.note.split(CONVENTION).join("").replace(/\s{2,}/g, " ").trim();
   return {
     ...built,
+    note,
     sections,
-    ...(convention && !built.note.includes(CONVENTION) ? { note: [built.note, CONVENTION].filter(Boolean).join(" ") } : {}),
+    ...(convention ? { internal: { ...built.internal, blackType: "convention" as const } } : {}),
   };
 }
 
@@ -453,11 +457,19 @@ export function catalogSort(row: { sale_date?: string | null; sale_name?: string
   return shown;
 }
 
-/** A section taken from this hip's own book, not from a relative. */
+const TRAILING_DATE = /\s*·\s*(?:\d{4}-\d{2}-\d{2}|(?:January|February|March|April|May|June|July|August|September|October|November|December)\s+20\d{2}|20\d{2})\s*$/;
+
+/** The sale date stays on fetchedAt. The label the page prints does not repeat it. */
+export function sourceLabel(value: string): string {
+  let next = value.split(CONVENTION).join("");
+  while (TRAILING_DATE.test(next)) next = next.replace(TRAILING_DATE, "");
+  return next.replace(/\s*·\s*$/, "").replace(/\s{2,}/g, " ").trim();
+}
+
+/** A section taken from this hip's own book, not from a relative. The sale date is not in this line. */
 export function ownCatalogFrom(name: string, row: { sale_name?: string; hip?: string; sale_date?: string | null; catalog_url?: string; foaling_year?: number | null }): string {
-  const when = catalogDate(row);
   const book = [prettySale(row.sale_name || ""), row.hip ? `Hip ${row.hip}` : ""].filter(Boolean).join(" ");
-  return [name, "own catalog page", book, when].filter(Boolean).join(" · ");
+  return sourceLabel([name, "own catalog page", book].filter(Boolean).join(" · "));
 }
 
 const BRACKET_ROLES = ["sire", "ss", "sss", "ssd", "sd", "sds", "sdd", "dam", "ds", "dss", "dsd", "dd", "dds", "ddd"];
@@ -548,7 +560,7 @@ export function completeFromFamily(page: BuiltCatalog, family: FamilySource[]): 
     const chart = newest(["full_sibling", "maternal_half", "dam"])[0];
     const named = chart?.bracket.find((row) => row.role === "ddd" && row.name.trim());
     if (chart && named) {
-      const text = `${named.name.toUpperCase()}.`;
+      const text = named.name.trim();
       put({
         id: "dam-3",
         label: "3rd dam",
@@ -596,7 +608,7 @@ function familyMark(source: FamilySource, note = ""): SourceMark {
               ? "3rd dam's foal"
               : "paternal half sibling";
   const book = [prettySale(source.sale), source.hip ? `Hip ${source.hip}` : ""].filter(Boolean).join(" ");
-  const from = [who, note, relation, book, source.sourceDate].filter(Boolean).join(" · ");
+  const from = sourceLabel([who, note, relation, book].filter(Boolean).join(" · "));
   const sort = sortableDate(source);
   const day = /^\d{4}-\d{2}-\d{2}/.test(sort) ? `${sort.slice(0, 10)}T00:00:00.000Z` : source.sourceDate;
   return { sourceUrl: source.sourceUrl, fetchedAt: day, from, citation: from };

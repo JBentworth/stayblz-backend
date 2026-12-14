@@ -12,7 +12,7 @@ import { catalogChargeCents, catalogPriceCents, catalogStripe, takeCatalogSlot }
 import { CATALOG_PARSER_VERSION } from "./catalogAccuracy";
 import { catalogPaywallOn, qhCatalogsOn } from "../features";
 import { sourceLine } from "./catalogMatch";
-import { catalogDate, pedigreeFrom, type BuiltCatalog } from "./catalogBuild";
+import { catalogDate, pedigreeFrom, sourceLabel, type BuiltCatalog } from "./catalogBuild";
 import type { CatalogSource } from "./catalogPage";
 import { breedForHouse, isQhHouse, qhHouseName, qhSlug, qhWebsite } from "./qhHouses";
 import { builtQhForRow } from "./qhIndex";
@@ -490,8 +490,39 @@ async function fetchAndGate(row: IndexRow) {
 }
 
 /** The stored Stayblz page. The official catalog URL is the source link, not a file this response has to open. */
+function publicCatalog(built: BuiltCatalog): BuiltCatalog {
+  const sections = built.sections.map((section) => ({
+    ...section,
+    source: {
+      ...section.source,
+      from: sourceLabel(section.source.from),
+      citation: sourceLabel(section.source.citation),
+    },
+  }));
+  const convention = built.internal?.blackType === "convention" || built.note.includes("no font weight in the file");
+  return {
+    ...built,
+    note: sourceLabel(built.note),
+    header: {
+      ...built.header,
+      source: {
+        ...built.header.source,
+        from: sourceLabel(built.header.source.from),
+        citation: sourceLabel(built.header.source.citation),
+      },
+    },
+    sections,
+    sectionSources: sections.map((section) => ({
+      section: section.label,
+      relative: section.source.from,
+      sourceUrl: section.source.sourceUrl,
+    })),
+    ...(convention ? { internal: { ...built.internal, blackType: "convention" as const } } : {}),
+  };
+}
+
 function generatedPage(built: BuiltCatalog | null, row: IndexRow): Record<string, unknown> {
-  const page = built ? applyHorseName(built, row) : null;
+  const page = built ? publicCatalog(applyHorseName(built, row)) : null;
   const fetchedAt = page?.header.source.fetchedAt || row.fetched_at || "";
   const line = sourceLine({
     url: row.catalog_url,
