@@ -10,7 +10,7 @@ import type { CatalogPage } from "./catalogPage";
 import { catalogFamilyNames } from "./pdfEmphasis";
 import { featureOn } from "../features";
 import { searchHipIndex, type HipSearchAsk } from "./catalogLookup";
-import { onlineResolveOn, peekResolve, resolveOnRequest, resolveOnline, scheduleResolve } from "./catalogResolve";
+import { onlineResolveOn, peekResolve, resolveOnline } from "./catalogResolve";
 import { ownRank, pageKind, saleYearOf, sourceLine, type CatalogSourceLine, type PageKind } from "./catalogMatch";
 import { isQhHouse } from "./qhHouses";
 import { scheduleQhBooks, searchQhCatalog, type QhSearchHit } from "./qhIndex";
@@ -300,13 +300,15 @@ async function onlineHits(fields: { q: string; name: string; sire: string; dam: 
   const ask = { name: fields.name || (!fields.sire && !fields.dam ? fields.q : ""), sire: fields.sire, dam: fields.dam, year: fields.year };
   if (auctionNameKey(ask.name).length < 3 && auctionNameKey(ask.sire).length < 3) return { hits: [], status: "off" };
   const cached = await peekResolve(ask);
-  if (cached) return { hits: cached.map(resolveHit), status: cached.length ? "ready" : "miss" };
-  if (resolveOnRequest()) {
+  if (cached?.length) return { hits: cached.map(resolveHit), status: "ready" };
+  // Wait for this horse. A background job on the shared fetch queue stayed pending on the server
+  // and never wrote the cache. These reads time out on their own and do not share that queue.
+  try {
     const hits = await resolvedHits(fields);
     return { hits, status: hits.length ? "ready" : "miss" };
+  } catch {
+    return { hits: [], status: "miss" };
   }
-  scheduleResolve(ask);
-  return { hits: [], status: "pending" };
 }
 
 /** A title of "Sire – Dam, 2019" is an unnamed hip. A registered name is the horse the page is about. */

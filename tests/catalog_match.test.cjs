@@ -12,7 +12,7 @@ const otherHorse = { name: "Wine Police", sire: "Speightstown", dam: "Deputy Cur
 
 test("Panther Island's yearling page is Found, and the later Gulfstream sale is not the one to lead with", () => {
   assert.equal(pageKind(panther, october), "found");
-  assert.equal(pageKind(panther, gulfstream), "later");
+  assert.equal(pageKind(panther, gulfstream), "found");
   assert.equal(pageKind(panther, otherYear), "reject");
   assert.equal(pageKind(panther, otherHorse), "reject");
   assert.ok(ownRank(panther, october) < ownRank(panther, gulfstream));

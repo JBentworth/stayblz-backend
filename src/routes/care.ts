@@ -157,6 +157,18 @@ myHorses.get(
 myHorses.param("id", (req, res, next, id) => (isUuid(id) ? next() : notFound(res)));
 myHorses.param("pid", (req, res, next, id) => (isUuid(id) ? next() : notFound(res, "That provider")));
 
+myHorses.get(
+  "/:id/markings",
+  asyncRoute(async (req, res) => {
+    const horse = await leadHorse(res, req.params.id, me(req).id);
+    if (!horse) return;
+    const found = await supabase.from("registry_filings").select("markings,markings_status").eq("owner_horse_id", horse.id).order("updated_at", { ascending: false }).limit(1);
+    const row = found.error ? null : found.data?.[0];
+    if (!row?.markings) return res.json({ status: null, markings: null, svg: "" });
+    res.json({ status: row.markings_status ?? null, markings: row.markings, svg: "" });
+  }),
+);
+
 const claimFile = express.raw({ type: () => true, limit: 10 * 1024 * 1024 });
 
 myHorses.post(

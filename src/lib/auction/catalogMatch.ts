@@ -42,10 +42,8 @@ export function pageKind(ask: MatchAsk, page: MatchPage): PageKind {
   const yearExact = ask.year != null && page.foalingYear === ask.year;
   if (named && sireOk && damOk && (ask.year == null || page.foalingYear == null || yearExact)) return "found";
   if (askedParents && sireOk && damOk && ask.year == null) return "later";
-  if (askedParents && yearExact) {
-    if (!pageName && page.saleYear != null && ask.year != null && page.saleYear >= ask.year + 2) return "later";
-    return "found";
-  }
+  // Same sire, dam, and foal year is this horse, including a later sale of that foal.
+  if (askedParents && yearExact) return "found";
   return "reject";
 }
 

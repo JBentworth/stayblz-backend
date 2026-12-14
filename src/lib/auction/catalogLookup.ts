@@ -11,6 +11,7 @@ import { BLACK_TYPE_NOTE, type IndexFacts } from "./catalogAccuracy";
 import { catalogChargeCents, catalogPriceCents, catalogStripe, takeCatalogSlot } from "./catalogPay";
 import { CATALOG_PARSER_VERSION } from "./catalogAccuracy";
 import { catalogPaywallOn, qhCatalogsOn } from "../features";
+import { sourceLine } from "./catalogMatch";
 import type { CatalogSource } from "./catalogPage";
 import { breedForHouse, isQhHouse, qhHouseName, qhSlug, qhWebsite } from "./qhHouses";
 import { builtQhForRow } from "./qhIndex";
@@ -313,7 +314,7 @@ export async function openIndexedHip(input: { hipIndexId: string; buyerId: strin
     if (!qhCatalogsOn()) return { state: "unavailable", charged: false, ...stripPreview(preview), warnings: ["Quarter Horse catalogs are turned off."] };
     const built = await builtQhForRow(row).catch(() => null);
     if (!built) return { state: "unavailable", charged: false, ...stripPreview(preview), warnings: ["That Quarter Horse catalog page is not on file."] };
-    return { state: "page", page: built as unknown as Record<string, unknown>, charged: false };
+    return { state: "page", page: withSource(built as unknown as Record<string, unknown>, row), charged: false };
   }
   const paywall = catalogPaywallOn();
   const owned = input.buyerId ? await capturedPurchase(input.buyerId, row.id) : null;
@@ -329,7 +330,7 @@ export async function openIndexedHip(input: { hipIndexId: string; buyerId: strin
   const stored = await storePage(row, prepared);
   if (!stored) return { state: "unavailable", charged: false, ...stripPreview(preview), warnings: ["The catalog page could not be saved."] };
   const note = prepared.emphasisKnown ? undefined : BLACK_TYPE_NOTE;
-  if (!prepared.emphasisKnown || !paywall || owned) return { state: "page", page: stored.page, charged: false, ...(note ? { blackTypeNote: note } : {}) };
+  if (!prepared.emphasisKnown || !paywall || owned) return { state: "page", page: withSource(stored.page, row), charged: false, ...(note ? { blackTypeNote: note } : {}) };
   if (!input.unlock) {
     const price = catalogChargeCents();
     return { state: "preview", ...preview, priceCents: price.amountCents, feeCents: price.feeCents, totalCents: price.totalCents };
@@ -365,7 +366,7 @@ export async function openIndexedHip(input: { hipIndexId: string; buyerId: strin
     await supabase.from("catalog_page_purchases").update({ status: "cancelled" }).eq("id", payment.id);
     return { state: "unavailable", charged: false, ...stripPreview(preview), warnings: ["The card was not captured."] };
   }
-  return { state: "page", page: stored.page, charged: true };
+  return { state: "page", page: withSource(stored.page, row), charged: true };
 }
 
 async function finishOwned(row: IndexRow, _intent: string): Promise<OpenResult> {
@@ -374,7 +375,7 @@ async function finishOwned(row: IndexRow, _intent: string): Promise<OpenResult> 
   if (!prepared.ok) return { state: "unavailable", charged: false, ...stripPreview(preview), warnings: prepared.warnings };
   const stored = await storePage(row, prepared);
   if (!stored) return { state: "unavailable", charged: false, ...stripPreview(preview), warnings: ["The catalog page could not be saved."] };
-  return { state: "page", page: stored.page, charged: false, ...(prepared.emphasisKnown ? {} : { blackTypeNote: BLACK_TYPE_NOTE }) };
+  return { state: "page", page: withSource(stored.page, row), charged: false, ...(prepared.emphasisKnown ? {} : { blackTypeNote: BLACK_TYPE_NOTE }) };
 }
 
 async function capturedPurchase(buyerId: string, hipIndexId: string) {
@@ -407,6 +408,30 @@ async function fetchAndGate(row: IndexRow) {
   // A matching checksum and parser version means these bytes were already gated. A different PDF
   // (a catalog update) falls through and is stored only after the gate above accepts it.
   return prepared;
+}
+
+function withSource(page: Record<string, unknown>, row: IndexRow): Record<string, unknown> {
+  const saleDate = row.sale_date ? String(row.sale_date).slice(0, 10) : "";
+  const line = sourceLine({
+    url: row.catalog_url,
+    house: row.house,
+    sale: row.sale_name,
+    hip: row.hip,
+    saleDate: saleDate || null,
+    fetchedAt: new Date().toISOString(),
+  });
+  const url = line.officialCatalogUrl || (typeof page.officialUrl === "string" ? page.officialUrl : "");
+  return {
+    ...page,
+    hip: page.hip || row.hip,
+    saleName: page.saleName || row.sale_name,
+    saleCompany: line.company,
+    sourceDate: line.sourceDate,
+    officialCatalogUrl: url,
+    officialUrl: page.officialUrl || url,
+    sale: page.sale ?? { name: row.sale_name, company: line.company, startDate: saleDate || null },
+    provenance: line,
+  };
 }
 
 async function storePage(row: IndexRow, prepared: Extract<Awaited<ReturnType<typeof prepareCatalogPdf>>, { ok: true }>) {

@@ -207,7 +207,7 @@ test("Panther Island's own entry is October 2020 hip 98, not the 2021 Gulfstream
   assert.equal(body.results[0].hip, "98");
   assert.equal(body.results[0].identity, "exact");
   const gulf = body.results.find((row) => row.hip === "124");
-  assert.equal(gulf == null || gulf.identity !== "exact", true);
+  assert.equal(gulf.identity, "exact");
   assert.notEqual(body.results[0].hip, "124");
 });
 
