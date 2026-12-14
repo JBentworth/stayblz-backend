@@ -283,6 +283,7 @@ const MIGRATIONS = [
   "202612130006_auction_catalog_search.sql",
   "202612140001_catalog_hip_index.sql",
   "202612140002_catalog_page_purchases.sql",
+  "202612140003_care_record_grants.sql",
   "202612150001_catalog_resolve.sql",
   "202612150002_catalog_any_horse.sql",
   "202612160001_qh_catalogs.sql",

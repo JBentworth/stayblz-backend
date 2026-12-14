@@ -11,7 +11,7 @@ import { accountStore } from "../lib/accounts";
 import { siteOrigin } from "../lib/site";
 import { communityStorage } from "../lib/communityStorage";
 import { PAPER_FILE_TYPES, contentDisposition } from "../lib/horsePapers";
-import { coOwnedIds, horseAccess } from "../lib/communityHorses";
+import { careVisitOpen, coOwnedIds, horseAccess, type HorseAccess } from "../lib/communityHorses";
 import { isMareSex, toInventoryMare, uniqueById } from "../lib/inventoryMares";
 import { utahToday } from "../lib/appTime";
 import {
@@ -341,9 +341,16 @@ myHorses.post(
       if (blocked) return res.status(403).json(blocked);
     }
     if (input.paperIds.length) {
+      if (input.paperIds.some((id) => !isUuid(id))) return res.status(400).json({ error: "Choose papers that belong to this horse." });
       const { data: papers, error } = await supabase.from("owner_horse_papers").select("id").eq("horse_id", horse.id).in("id", input.paperIds);
       if (error) return unavailable(res, error);
       if ((papers ?? []).length !== input.paperIds.length) return res.status(400).json({ error: "Choose papers that belong to this horse." });
+    }
+    if (input.recordIds.length) {
+      if (input.recordIds.some((id) => !isUuid(id))) return res.status(400).json({ error: "Choose records that belong to this horse." });
+      const { data: named, error } = await supabase.from("care_records").select("id").eq("horse_id", horse.id).in("id", input.recordIds);
+      if (error) return unavailable(res, error);
+      if ((named ?? []).length !== input.recordIds.length) return res.status(400).json({ error: "Choose records that belong to this horse." });
     }
     let accountId: string | null = null;
     if (input.providerId) {
@@ -368,6 +375,7 @@ myHorses.post(
         invite_phone: accountId ? "" : input.phone,
         access: input.access,
         paper_ids: input.paperIds,
+        record_ids: input.recordIds,
         default_payer: input.defaultPayer,
         status: "pending",
         token_hash: invite?.hash ?? null,
@@ -514,6 +522,39 @@ async function myInvites(user: { id: string; email?: string | null }) {
 }
 
 providerInvites.get(
+  "/horses",
+  featureGate("ownershipStates"),
+  asyncRoute(async (req, res) => {
+    const { data, error } = await supabase
+      .from("care_providers")
+      .select("id,horse_id,provider_type,access,status,last_record_at,accepted_at,created_at")
+      .eq("account_id", me(req).id)
+      .eq("status", "active");
+    if (error) return unavailable(res, error);
+    const open = (data ?? []).filter((row) => careVisitOpen(row));
+    const ids = [...new Set(open.map((row) => row.horse_id as string))];
+    const { data: horses, error: horseError } = ids.length
+      ? await supabase.from("owner_horses").select("id,name,breed").in("id", ids)
+      : { data: [], error: null };
+    if (horseError) return unavailable(res, horseError);
+    const byId = new Map((horses ?? []).map((horse) => [horse.id as string, horse]));
+    res.json({
+      horses: open.flatMap((row) => {
+        const horse = byId.get(row.horse_id);
+        if (!horse) return [];
+        return [{
+          horseId: horse.id,
+          name: horse.name,
+          breed: horse.breed,
+          providerType: row.provider_type,
+          access: row.access,
+        }];
+      }),
+    });
+  }),
+);
+
+providerInvites.get(
   "/",
   asyncRoute(async (req, res) => {
     let rows;
@@ -656,6 +697,26 @@ providerInvites.post(
 export const careRecords = Router();
 careRecords.use(requireAuth);
 
+/** Owners see every record. A provider sees only the records named on the invite, plus any they add later. */
+function visibleRecords<T extends { id: string }>(access: HorseAccess, rows: T[]) {
+  if (access.role !== "provider") return rows;
+  const named = new Set(access.recordIds ?? []);
+  return rows.filter((row) => named.has(row.id));
+}
+
+function canReadRecord(access: HorseAccess, recordId: string) {
+  return access.role !== "provider" || (access.recordIds ?? []).includes(recordId);
+}
+
+/** Lead owners and providers sent edit access can add a record. Co-owners and view-only grants cannot. */
+function canWriteRecords(access: HorseAccess) {
+  if (access.role === "lead") return true;
+  if (access.role === "provider") return access.level === "edit_records" || access.level === "edit_records_and_bill";
+  return false;
+}
+
+const readOnly = (res: Response) => res.status(403).json({ error: "You can read this horse's care. Adding a record needs edit access." });
+
 function recordView(row: any) {
   return {
     id: row.id,
@@ -689,7 +750,34 @@ careRecords.get(
     if (!access) return notFound(res);
     const { data, error: listError } = await supabase.from("care_records").select("*").eq("horse_id", horse.id).order("record_on", { ascending: false }).limit(200);
     if (listError) return unavailable(res, listError);
-    res.json({ records: (data ?? []).map(recordView) });
+    res.json({ records: visibleRecords(access, data ?? []).map(recordView) });
+  }),
+);
+
+careRecords.get(
+  "/:id/care",
+  featureGate("ownershipStates"),
+  asyncRoute(async (req, res) => {
+    if (!isUuid(req.params.id)) return notFound(res);
+    const { data: horse, error } = await supabase.from("owner_horses").select("id,owner_id,name,breed").eq("id", req.params.id).maybeSingle();
+    if (error) return unavailable(res, error);
+    if (!horse) return notFound(res);
+    let access;
+    try {
+      access = await horseAccess(horse, me(req).id);
+    } catch (err) {
+      return unavailable(res, err as { message?: string });
+    }
+    if (!access) return notFound(res);
+    res.json({
+      role: access.role,
+      access: access.level,
+      canWrite: canWriteRecords(access),
+      canTransfer: access.role === "lead" && featureOn("transfers"),
+      canSend: access.role === "lead",
+      canClaim: access.role === "lead",
+      horse: { id: horse.id, name: horse.name, breed: horse.breed },
+    });
   }),
 );
 
@@ -712,7 +800,8 @@ careRecords.post(
     } catch (err) {
       return unavailable(res, err as { message?: string });
     }
-    if (!access || (access.role === "provider" && access.level === "view")) return notFound(res);
+    if (!access) return notFound(res);
+    if (!canWriteRecords(access)) return readOnly(res);
     const { data, error: insertError } = await supabase
       .from("care_records")
       .insert({ ...input, horse_id: horse.id, provider_id: access.providerId ?? null, author_id: me(req).id })
@@ -720,7 +809,8 @@ careRecords.post(
       .single();
     if (insertError || !data) return unavailable(res, insertError);
     if (access.providerId) {
-      await supabase.from("care_providers").update({ last_record_at: new Date().toISOString() }).eq("id", access.providerId);
+      const recordIds = [...new Set([...(access.recordIds ?? []), data.id as string])];
+      await supabase.from("care_providers").update({ last_record_at: new Date().toISOString(), record_ids: recordIds }).eq("id", access.providerId);
     }
     await logActivity(horse.id, me(req).id, "record", `Added a ${input.kind} record`);
     if (input.kind === "shoeing" && input.next_due) {
@@ -753,7 +843,9 @@ careRecords.post(
     } catch (err) {
       return unavailable(res, err as { message?: string });
     }
-    if (!access || (access.role === "provider" && access.level === "view")) return notFound(res);
+    if (!access) return notFound(res);
+    if (!canWriteRecords(access)) return readOnly(res);
+    if (!canReadRecord(access, req.params.record)) return notFound(res, "That record");
     const { data: record, error: recordError } = await supabase.from("care_records").select("id").eq("id", req.params.record).eq("horse_id", horse.id).maybeSingle();
     if (recordError) return unavailable(res, recordError);
     if (!record) return notFound(res, "That record");
@@ -793,7 +885,7 @@ careRecords.get(
     } catch (err) {
       return unavailable(res, err as { message?: string });
     }
-    if (!access) return notFound(res, "That file");
+    if (!access || !canReadRecord(access, req.params.record)) return notFound(res, "That file");
     const { data: file, error: fileError } = await supabase
       .from("care_record_files")
       .select("path,content_type,file_name")

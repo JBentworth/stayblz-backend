@@ -12,7 +12,7 @@ import { linkView } from "./formFavLink";
 const num = (v: unknown) => (typeof v === "number" ? v : Number(v ?? 0));
 
 export const HORSE_COLUMNS =
-  "id,owner_id,name,breed,sex,foaled_year,color,sire,dam,status,trainer,location,description,visibility,cover_image_id,created_at,updated_at,formfav_name,formfav_code,formfav_key,formfav_runner_id,formfav_linked_at,formfav_synced_at,formfav_alerts,require_approval,owner_share_bps,ownership_status,ownership_breed,registry,registration_number,breed_source";
+  "id,owner_id,name,breed,sex,foaled_year,color,sire,dam,status,trainer,location,description,visibility,cover_image_id,created_at,updated_at,formfav_name,formfav_code,formfav_key,formfav_runner_id,formfav_linked_at,formfav_synced_at,formfav_alerts,require_approval,owner_share_bps,ownership_status,ownership_breed,ownership_frozen,registry,registration_number,breed_source";
 
 export type Stats = { starts: number; wins: number; places: number; shows: number; earnings_cents: number; last_race: string | null };
 const noStats: Stats = { starts: 0, wins: 0, places: 0, shows: 0, earnings_cents: 0, last_race: null };
@@ -28,6 +28,8 @@ export type HorseAccess = {
   providerId?: string;
   providerType?: "trainer" | "vet" | "farrier";
   paperIds?: string[];
+  /** Care records named on the invite. Owners are not filtered by this list. */
+  recordIds?: string[];
   /** Stored for a later billing phase. This phase never charges. */
   canBill: boolean;
 };
@@ -53,6 +55,7 @@ export function horseView(
     showEarnings: boolean;
     imageCount?: number;
     role?: HorseRole | null;
+    careAccess?: "lead" | "coowner" | "provider" | null;
     coOwners?: number;
     /** A care grant from the owner. Not ownership, and not enough to see a private horse. */
     granted?: boolean;
@@ -78,7 +81,12 @@ export function horseView(
       ? {
           registryDocumented: h.ownership_status === "registry_documented",
           owned: h.ownership_status === "registry_documented",
+          ownershipStatus: h.ownership_status ?? "unverified",
+          registry: h.registry ?? "",
+          registrationNumber: h.registration_number ?? "",
+          ownershipFrozen: h.ownership_frozen === true,
           disclaimer: "Stayblz does not establish legal ownership. Ownership is recorded by The Jockey Club (Thoroughbreds) and AQHA (Quarter Horses).",
+          careAccess: opts.careAccess ?? (opts.mine ? (opts.role ?? "lead") : null),
         }
       : {}),
     ...(featureOn("breedConfirmation") ? breedConfirmState(h.breed, h.breed_source, opts.breedEvidence) : {}),
@@ -199,7 +207,7 @@ export async function horseAccess(horse: { id: string; owner_id: string }, viewe
   if (member?.status === "accepted") return { role: "coowner", level: "owner", canBill: false };
   const { data: grant, error: grantError } = await supabase
     .from("care_providers")
-    .select("id,provider_type,access,paper_ids,status,last_record_at,accepted_at,created_at")
+    .select("id,provider_type,access,paper_ids,record_ids,status,last_record_at,accepted_at,created_at")
     .eq("horse_id", horse.id)
     .eq("account_id", viewer)
     .eq("status", "active")
@@ -215,12 +223,14 @@ export async function horseAccess(horse: { id: string; owner_id: string }, viewe
     return null;
   }
   const paperIds = Array.isArray(grant.paper_ids) ? (grant.paper_ids as string[]) : [];
+  const recordIds = Array.isArray(grant.record_ids) ? (grant.record_ids as string[]) : [];
   return {
     role: "provider",
     level: grant.access as CareLevel,
     providerId: grant.id as string,
     providerType: grant.provider_type as HorseAccess["providerType"],
     paperIds,
+    recordIds,
     canBill: grant.access === "edit_records_and_bill",
   };
 }
@@ -294,6 +304,7 @@ export async function loadCommunityHorse(viewer: string, id: string) {
   if (!canSeeHorse(viewer, horse, ctx, role === "coowner")) return null;
   const mine = role !== null;
   const granted = access?.role === "provider";
+  const careAccess = access?.role === "provider" ? "provider" : role;
   const showEarnings = mine || ctx.showEarnings;
   const breedEvidence = featureOn("breedConfirmation") ? (await latestBreedEvidence([horse.id])).get(horse.id) ?? null : null;
   const [stats, images, records, owner, everyOwner, pending] = await Promise.all([
@@ -320,6 +331,7 @@ export async function loadCommunityHorse(viewer: string, id: string) {
       showEarnings,
       imageCount: images.data?.length ?? 0,
       role,
+      careAccess,
       granted,
       coOwners: accepted.length - 1,
       breedEvidence,

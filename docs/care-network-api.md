@@ -54,7 +54,7 @@ A registry filing is the raw file (JPG, PNG, WebP or PDF, up to 10 MB). Fields g
 
 `POST /api/my-horses/:id/claim/confirm` — the previous owner confirms a Stayblz transfer note. This does not document ownership. **200** `{ "ok": true, "documentsOwnership": false, "disclaimer": "..." }`.
 
-A community horse includes `registryDocumented`, `owned` (same boolean), and `disclaimer`.
+A community horse includes `ownershipStatus` (`unverified`, `claim_pending`, `held`, `registry_documented`, or `rejected`), `registryDocumented`, `owned` (same boolean as `registryDocumented`), `registry`, `registrationNumber`, `ownershipFrozen`, and `disclaimer`. Those fields are left out when `FEATURE_OWNERSHIP_STATES` is off.
 
 ## Registry evidence
 
@@ -242,6 +242,7 @@ Every personal horse can prepare a registry form. Stayblz does not email or mail
   "phone": "",
   "access": "edit_records",
   "paperIds": ["uuid"],
+  "recordIds": ["uuid"],
   "defaultPayer": "trainer"
 }
 ```
@@ -325,9 +326,13 @@ A trainer's accept adds the horse to their Barn office (`member_horses.owner_hor
 
 ## Records
 
-`GET /api/horses/:id/records` — owner, co-owner, or a provider whose access is still open.
+`GET /api/horses/:id/records` — the lead owner and a co-owner see every record. A provider sees only the record ids named on the invite (`recordIds`), plus records they add later. A revoked grant, or a vet or farrier visit that has expired, gets **404**. A signed-in member with no grant gets **404**. No sign-in gets **401**.
 
-`POST /api/horses/:id/records` — not `view` access.
+`POST /api/horses/:id/records` — the lead owner, or a provider whose access is `edit_records` or `edit_records_and_bill`. A co-owner or a view-only grant gets **403**. The new record is added to that provider's invite so they can read it afterwards.
+
+`GET /api/horses/:id/care` — `FEATURE_OWNERSHIP_STATES` off is **404**. Otherwise the lead, a co-owner, or an open grant. `{ role, access, canWrite, canTransfer, canSend, canClaim, horse }`. A co-owner has `canWrite: false` and `canTransfer: false`. Anyone else is **404**.
+
+`GET /api/provider-invites/horses` — horses this member has an open care grant for. The same flag. `{ horses: [{ horseId, name, breed, providerType, access }] }`.
 
 ```json
 { "kind": "shoeing", "recordOn": "2026-12-12", "notes": "Reset", "shoeType": "steel", "front": "plain", "hind": "plain", "nextDue": "2027-02-12", "expiresOn": null }
