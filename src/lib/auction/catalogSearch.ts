@@ -256,6 +256,14 @@ export async function searchCatalog(raw: string | CatalogFields): Promise<Catalo
   const ask = parseAsk(fields.q);
   if (fields.sire) ask.sire = normalizeQuery(fields.sire);
   if (fields.dam) ask.dam = normalizeQuery(fields.dam);
+  if (featureOn("catalogLookup") && !resolveOnRequest()) {
+    const indexed = await indexResults(fields, ask.hip);
+    const exact = indexed.filter((hit) => hit.identity === "exact");
+    if (exact.length) {
+      const merged = arrangeHits(fields, exact.map((hit) => ({ ...hit, breed: "TB" as const })), false).slice(0, 12);
+      return { q: shown, results: merged, suggestions: [], resolveStatus: "ready" };
+    }
+  }
   const extra = [fields.name, fields.sire, fields.dam].flatMap((part) => normalizeQuery(part).split(" ")).filter((token) => token.length >= 3);
   let rows: Row[] = [];
   try {

@@ -11,7 +11,7 @@ import { supabase } from "../supabase";
 import { auctionNameKey } from "./facts";
 import { saleYearOf, sourceLine, type CatalogSourceLine } from "./catalogMatch";
 import { headerFromPdfText } from "./catalogAccuracy";
-import { buildOwnCatalog, completeFromFamily, fillCatalogGaps, rebuildCatalog, type BuiltCatalog, type CatalogSale, type CatalogTextPage, type FamilySource } from "./catalogBuild";
+import { buildOwnCatalog, catalogDate, catalogSort, completeFromFamily, fillCatalogGaps, orderSections, rebuildCatalog, type BuiltCatalog, type CatalogSale, type CatalogTextPage, type FamilySource } from "./catalogBuild";
 import { CatalogFetchError, catalogGet } from "./http";
 import { digitalEntryFrom, printedPagesFrom, type DigitalListing } from "./fasigDigital";
 import { extractPdfText } from "./pdfText";
@@ -267,7 +267,7 @@ function saleOf(row: HipRow, fetchedAt: string): CatalogSale {
   return {
     sale: row.sale_name,
     hip: row.hip,
-    date: row.sale_date ? String(row.sale_date).slice(0, 10) : "",
+    date: catalogDate(row),
     price: "",
     buyer: "",
     consignor: row.consignor,
@@ -395,7 +395,7 @@ async function readHip(row: HipRow, reads: { left: number }): Promise<HipPage | 
  * The sale company's file is read only while the page is being generated, then the official URL stays a source link.
  */
 function storedKey(row: Pick<HipRow, "house" | "sale_code" | "hip">): string {
-  return `stayblz:v4:${row.house}:${row.sale_code}:${row.hip}`.slice(0, 200);
+  return `stayblz:v5:${row.house}:${row.sale_code}:${row.hip}`.slice(0, 200);
 }
 
 /** A named horse keeps that name. An unnamed yearling page says so, instead of titling itself by the parents. */
@@ -416,11 +416,26 @@ function thinCatalog(page: HipPage): boolean {
   return !sire || sire.text.trim().length < 40;
 }
 
+const pageMemory = new Map<string, { at: number; built: BuiltCatalog }>();
+const pageBuilds = new Map<string, Promise<BuiltCatalog>>();
+
 export async function serveStoredCatalog(row: HipRow & { id?: string; sire_key?: string; dam_key?: string; registered_name?: string }): Promise<BuiltCatalog> {
   const key = storedKey(row);
+  const remembered = pageMemory.get(key);
+  if (remembered && Date.now() - remembered.at < FRESH_MS) return remembered.built;
+  const pending = pageBuilds.get(key);
+  if (pending) return pending;
+  const job = buildStoredCatalog(row, key).finally(() => pageBuilds.delete(key));
+  pageBuilds.set(key, job);
+  return job;
+}
+
+async function buildStoredCatalog(row: HipRow & { id?: string; sire_key?: string; dam_key?: string; registered_name?: string }, key: string): Promise<BuiltCatalog> {
   const saved = await savedPage(key);
   if (saved && Date.now() - saved.at < FRESH_MS && saved.page.built.sections.some((section) => section.text) && !thinCatalog(saved.page)) {
-    return withSales(applyHorseName(saved.page.built, row), row);
+    const ready = orderCatalog(applyHorseName(saved.page.built, row));
+    pageMemory.set(key, { at: saved.at, built: ready });
+    return ready;
   }
   const own = await fetchHip(row, key).catch((error: unknown) => {
     if (error instanceof CatalogBusyError) throw error;
@@ -432,6 +447,9 @@ export async function serveStoredCatalog(row: HipRow & { id?: string; sire_key?:
     if (family.length) built = completeFromFamily(built, family);
   }
   built = applyHorseName(await withSales(built, row), row);
+  built = stampConsignor(built, own?.text ?? "");
+  built = orderCatalog(built);
+  pageMemory.set(key, { at: Date.now(), built });
   const stored: HipPage = own
     ? { ...own, built }
     : {
@@ -473,8 +491,7 @@ async function familySources(row: HipRow & { sire_key?: string; dam_key?: string
   const candidates = [...(byDam.data ?? []), ...(bySire.data ?? []), ...(byName.data ?? [])] as (HipRow & { sire_key?: string; dam_key?: string; name_key?: string; registered_name?: string })[];
   const seen = new Set<string>();
   const picked: { row: HipRow & { registered_name?: string }; relation: FamilySource["relation"] }[] = [];
-  const dated = (candidate: { catalog_url: string; sale_date: string | null }) =>
-    candidate.sale_date ? String(candidate.sale_date).slice(0, 10) : (candidate.catalog_url.match(/\/(?:catalogs\/)?(20\d{2})\//)?.[1] ?? "");
+  const dated = (candidate: { catalog_url: string; sale_date: string | null; sale_name: string; foaling_year: number | null }) => catalogSort(candidate);
   const ranked = [...candidates].sort((a, b) => dated(b).localeCompare(dated(a)));
   const take = (relation: FamilySource["relation"], match: (candidate: (typeof ranked)[number]) => boolean, limit: number) => {
     let left = limit;
@@ -495,19 +512,61 @@ async function familySources(row: HipRow & { sire_key?: string; dam_key?: string
   for (const item of picked) {
     const page = await fetchHip(item.row, pageKey(item.row)).catch(() => null);
     if (!page) continue;
-    const when = item.row.sale_date ? String(item.row.sale_date).slice(0, 10) : (item.row.catalog_url.match(/\/(?:catalogs\/)?(20\d{2})\//)?.[1] ?? "");
-    sources.push({
-      relation: item.relation,
-      name: page.subject.name || `${item.row.sire} – ${item.row.dam}`,
-      sire: page.subject.sire,
-      dam: page.subject.dam,
-      sourceUrl: item.row.catalog_url,
-      sourceDate: when,
-      sections: page.built.sections,
-      bracket: page.built.bracket,
-    });
+    const when = catalogDate(item.row);
+    sources.push(familySource(item.row, item.relation, page, when));
+  }
+  const secondDam = sources.find((source) => source.relation === "maternal_half" || source.relation === "full_sibling")?.bracket.find((entry) => entry.role === "dd")?.name ?? "";
+  const hasThird = sources.some((source) => source.sections.some((section) => section.id === "dam-3" && section.text.trim().length > 40));
+  if (secondDam && !hasThird) {
+    const found = await supabase.from("auction_hip_index").select(cols).eq("dam_key", auctionNameKey(secondDam)).limit(4);
+    for (const candidate of (found.data ?? []) as HipRow[]) {
+      if (!candidate.catalog_url?.startsWith("https://") || candidate.catalog_url === row.catalog_url) continue;
+      if (sources.some((source) => source.sourceUrl === candidate.catalog_url)) continue;
+      const page = await fetchHip(candidate, pageKey(candidate)).catch(() => null);
+      if (!page) continue;
+      sources.push(familySource(candidate, "second_dam_foal", page, catalogDate(candidate)));
+      break;
+    }
   }
   return sources;
+}
+
+function familySource(row: HipRow, relation: FamilySource["relation"], page: HipPage, when: string): FamilySource {
+  return {
+    relation,
+    name: page.subject.name || `${row.sire} – ${row.dam}`,
+    sire: page.subject.sire || row.sire,
+    dam: page.subject.dam || row.dam,
+    sourceUrl: row.catalog_url,
+    sourceDate: when,
+    sortDate: catalogSort(row),
+    sale: row.sale_name,
+    hip: row.hip,
+    foalingYear: row.foaling_year,
+    sections: page.built.sections,
+    bracket: page.built.bracket,
+  };
+}
+
+function orderCatalog(built: BuiltCatalog): BuiltCatalog {
+  const sections = orderSections(built.sections);
+  return {
+    ...built,
+    sections,
+    sectionSources: sections.map((section) => ({
+      section: section.label,
+      relative: section.source.from,
+      sourceUrl: section.source.sourceUrl,
+    })),
+  };
+}
+
+function stampConsignor(built: BuiltCatalog, text: string): BuiltCatalog {
+  const sale = built.sales[0];
+  if (!sale || sale.consignor.trim()) return built;
+  const named = text.match(/Consigned by\s+([^\n]+)/i)?.[1]?.replace(/\s+/g, " ").trim() ?? "";
+  if (!named) return built;
+  return { ...built, sales: [{ ...sale, consignor: named }, ...built.sales.slice(1)] };
 }
 
 async function withSales(built: BuiltCatalog, row: HipRow & { sire_key?: string; dam_key?: string }): Promise<BuiltCatalog> {
@@ -526,7 +585,7 @@ async function withSales(built: BuiltCatalog, row: HipRow & { sire_key?: string;
     .map((sale) => ({
       sale: String(sale.sale_name ?? ""),
       hip: String(sale.hip ?? ""),
-      date: sale.sale_date ? String(sale.sale_date).slice(0, 10) : "",
+      date: catalogDate({ sale_date: sale.sale_date ? String(sale.sale_date) : null, sale_name: String(sale.sale_name ?? ""), catalog_url: String(sale.catalog_url ?? "") }),
       price: "",
       buyer: "",
       consignor: String(sale.consignor ?? ""),
@@ -629,7 +688,7 @@ function pageFromListing(listing: DigitalListing, row: HipRow): HipPage | null {
   const sale: CatalogSale = {
     sale: row.sale_name,
     hip: listing.hip || row.hip,
-    date: row.sale_date ? String(row.sale_date).slice(0, 10) : "",
+    date: catalogDate(row),
     price: listing.price,
     buyer: listing.buyer,
     consignor: listing.seller || row.consignor,
@@ -666,7 +725,7 @@ function pageFromPrinted(text: string, row: HipRow): HipPage | null {
     sale: {
       sale: row.sale_name,
       hip: printed.hip,
-      date: row.sale_date ? String(row.sale_date).slice(0, 10) : "",
+      date: catalogDate(row),
       price: "",
       buyer: "",
       consignor: printed.consignor || row.consignor,

@@ -89,7 +89,12 @@ export function sourceLine(input: {
   fetchedAt?: string;
 }): CatalogSourceLine {
   const fetchedAt = input.fetchedAt && !Number.isNaN(Date.parse(input.fetchedAt)) ? input.fetchedAt : "";
-  const saleDate = input.saleDate && /^\d{4}-\d{2}-\d{2}/.test(input.saleDate) ? input.saleDate.slice(0, 10) : "";
+  const filed = input.saleDate?.trim() ?? "";
+  const saleDate = /^\d{4}-\d{2}-\d{2}/.test(filed)
+    ? filed.slice(0, 10)
+    : /^(?:January|February|March|April|May|June|July|August|September|October|November|December)\s+20\d{2}$/.test(filed) || /^20\d{2}$/.test(filed)
+      ? filed
+      : "";
   return {
     company: catalogCompany(input.url, input.house ?? ""),
     sale: input.sale,

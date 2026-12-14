@@ -55,7 +55,10 @@ test("siblings and the sire's newest book fill a thin digital page, and a patern
       sire: "Into Mischief",
       dam: "Stormy Sunday",
       sourceUrl: "https://obscatalog.com/mar/2023/85.PDF",
-      sourceDate: "2023-03-01",
+      sourceDate: "March 2023",
+      sale: "OBS March 2023",
+      hip: "85",
+      foalingYear: 2021,
       sections: [
         section("dam-1", "1st dam", "1st dam STORMY SUNDAY, by Sir Cat. Dam of 9 registered foals, including HANSEN [G1].", "https://obscatalog.com/mar/2023/85.PDF", "2023-03-01"),
         section("dam-2", "2nd dam", "2nd dam THINKIN'STRAIT, by Highland Park. Winner at 3 and 4.", "https://obscatalog.com/mar/2023/85.PDF", "2023-03-01"),
@@ -70,6 +73,9 @@ test("siblings and the sire's newest book fill a thin digital page, and a patern
       dam: "Other Mare",
       sourceUrl: "https://www.fasigtipton.com/catalogs/2026/1019/365.pdf",
       sourceDate: "2026-10-19",
+      sale: "Kentucky October Yearlings",
+      hip: "365",
+      foalingYear: 2025,
       sections: [section("sire", "Sire", "By TAPIT (2001). Black-type winner of $557,300. Leading sire.", "https://www.fasigtipton.com/catalogs/2026/1019/365.pdf", "2026-10-19")],
       bracket: bracket("Tapit", "Other Mare"),
     },
@@ -80,6 +86,9 @@ test("siblings and the sire's newest book fill a thin digital page, and a patern
       dam: "Other Mare",
       sourceUrl: "https://www.fasigtipton.com/catalogs/2026/1019/365.pdf",
       sourceDate: "2026-10-19",
+      sale: "Kentucky October Yearlings",
+      hip: "365",
+      foalingYear: 2025,
       sections: [section("dam-2", "2nd dam", "2nd dam SHOULD NOT APPEAR, by Nobody.", "https://www.fasigtipton.com/catalogs/2026/1019/365.pdf", "2026-10-19")],
       bracket: [],
     },
@@ -92,7 +101,56 @@ test("siblings and the sire's newest book fill a thin digital page, and a patern
   assert.equal(page.bracket.length, 14);
   assert.equal(page.bracket.find((row) => row.role === "sire").name, "Tapitsire");
   assert.equal(page.bracket.find((row) => row.role === "dam").name, "Stormy Sundaydam");
-  assert.match(page.sections.find((row) => row.id === "dam-2").source.from, /2023-03-01/);
+  assert.match(page.sections.find((row) => row.id === "sire").source.from, /sire's yearling page/);
+  assert.match(page.sections.find((row) => row.id === "dam-2").source.from, /maternal half sibling/);
+  assert.match(page.sections.find((row) => row.id === "dam-2").source.from, /March 2023/);
+  assert.deepEqual(page.sections.map((row) => row.id).filter((id) => ["sire", "dam-1", "dam-2", "dam-3"].includes(id)), ["sire", "dam-1", "dam-2", "dam-3"]);
+});
+
+test("a missing 3rd dam comes from the maternal pedigree chart, still in book order", () => {
+  const own = buildOwnCatalog("Truge\nBy DIALED IN\n1st dam\nREGGAE QUEEN, by Dynaformer.\n", {
+    name: "Truge",
+    sourceUrl: "https://digital.fasigtipton.com/sales/entry/8566/truge",
+    fetchedAt: "2026-12-14T00:00:00.000Z",
+  });
+  const section = (id, label, text) => ({
+    id, label, text, missing: "", asOf: "",
+    lines: [{ text, caps: false, kind: "lead", spans: [{ text, bold: false, italic: false }] }],
+    source: { sourceUrl: "https://www.fasigtipton.com/catalogs/2024/1015/159.pdf", fetchedAt: "2024-10-15", from: label, citation: label },
+  });
+  const names = ["sire", "ss", "sss", "ssd", "sd", "sds", "sdd", "dam", "ds", "dss", "dsd", "dd", "dds", "ddd"];
+  const page = completeFromFamily(own, [{
+    relation: "maternal_half",
+    name: "Sailonsilvergirl",
+    sire: "Mizzen Mast",
+    dam: "Reggae Queen",
+    sourceUrl: "https://www.fasigtipton.com/catalogs/2024/1015/159.pdf",
+    sourceDate: "2024-10-15",
+    sale: "The Saratoga Fall Sale",
+    hip: "159",
+    foalingYear: 2017,
+    sections: [
+      section("dam-1", "1st dam", "1st dam REGGAE QUEEN, by Dynaformer. Dam of 6 other foals, including CELTIC NEW YEAR [G2]."),
+      section("dam-2", "2nd dam", "2nd dam VALID VICTRESS, by Valid Appeal. Dam of 8 winners, including PERFECT STING [G1]."),
+    ],
+    bracket: names.map((role) => ({ role, name: role === "ddd" ? "Grecian Victory" : role === "dd" ? "Valid Victress" : "Reggae Queen", year: "" })),
+  }]);
+  assert.match(page.sections.find((row) => row.id === "dam-3").text, /GRECIAN VICTORY/);
+  assert.match(page.sections.find((row) => row.id === "dam-1").source.from, /Sailonsilvergirl \(Mizzen Mast – Reggae Queen\), 2017/);
+  assert.match(page.sections.find((row) => row.id === "dam-1").source.from, /maternal half sibling/);
+  assert.match(page.sections.find((row) => row.id === "dam-1").source.from, /The Saratoga Fall Sale Hip 159/);
+  assert.match(page.sections.find((row) => row.id === "dam-1").source.from, /2024-10-15/);
+  assert.match(page.sections.find((row) => row.id === "dam-3").source.from, /pedigree chart/);
+  assert.deepEqual(page.sections.map((row) => row.id).filter((id) => id === "sire" || id.startsWith("dam-")), ["sire", "dam-1", "dam-2", "dam-3"]);
+});
+
+test("catalog dates come from the sale, not a fetch day", () => {
+  const { catalogDate } = require("../dist/lib/auction/catalogBuild");
+  assert.equal(catalogDate({ sale_date: null, sale_name: "OBS 2023 mar", catalog_url: "https://obscatalog.com/2023/maroverl/85.pdf" }), "March 2023");
+  assert.equal(catalogDate({ sale_date: null, sale_name: "Kentucky October Yearlings", catalog_url: "https://www.fasigtipton.com/catalogs/2020/1026/98.pdf" }), "2020-10-26");
+  assert.equal(catalogDate({ sale_date: null, sale_name: "Keeneland k223", catalog_url: "https://secure.keeneland.com/sales/k223/pdfs/905.pdf" }), "September 2023");
+  assert.equal(catalogDate({ sale_date: "2024-10-15", sale_name: "The Saratoga Fall Sale", catalog_url: "https://www.fasigtipton.com/catalogs/2024/1015/159.pdf" }), "2024-10-15");
+  assert.equal(catalogDate({ sale_date: null, sale_name: "December Digital Sale 2026", catalog_url: "https://digital.fasigtipton.com/sales/entry/9147/anonymity" }), "December 2026");
 });
 
 test("a gap from a paternal half sibling cannot become a dam section", () => {
