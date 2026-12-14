@@ -16,6 +16,7 @@ const { supabase } = require("../dist/lib/supabase");
 const { useAuctionHttp } = require("../dist/lib/auction/http");
 const { hostRobotsAllow } = require("../dist/lib/auction/robots");
 const { siblingNames, chooseCatalog } = require("../dist/lib/auction/catalogFallback");
+const { fasigHipPdf } = require("../dist/lib/auction/catalogResolve");
 
 const anonymityText = fs.readFileSync("tests/fixtures/catalog/fasig-digital-659.txt", "utf8");
 const digitalCatalog = fs.readFileSync("tests/fixtures/catalog/fasig-digital-december-2026.json");
@@ -70,6 +71,11 @@ async function search(query) {
   assert.equal(response.status, 200);
   return response.json();
 }
+
+test("Fasig hip PDFs are not zero-padded", () => {
+  assert.equal(fasigHipPdf(2020, "1026", "98"), "https://www.fasigtipton.com/catalogs/2020/1026/98.pdf");
+  assert.equal(fasigHipPdf(2020, "1026", "098"), "https://www.fasigtipton.com/catalogs/2020/1026/98.pdf");
+});
 
 test("an unreadable robots file is not a disallow, and a real disallow still stops the host", () => {
   assert.equal(hostRobotsAllow(403, "", "StayblzArchiveBot/1.0", "/events/catalog/67"), true);
@@ -177,7 +183,7 @@ test("Panther Island resolves to Fasig October 2020 hip 98, and the page does no
   assert.equal(hit.sire, "Speightstown");
   assert.equal(hit.dam, "Holiday Blues");
   assert.equal(hit.foalingYear, 2019);
-  assert.match(hit.officialCatalogUrl, /\/catalogs\/2020\/1026\/web\.pdf$/);
+  assert.equal(hit.officialCatalogUrl, "https://www.fasigtipton.com/catalogs/2020/1026/98.pdf");
   assert.equal(hit.lines.some((line) => line.label === "Name"), false);
   assert.equal(hit.lines.some((line) => line.label === "Why"), false);
   for (const line of hit.lines) assert.equal(line.sourceUrl, hit.officialCatalogUrl);

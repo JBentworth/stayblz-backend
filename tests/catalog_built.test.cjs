@@ -80,6 +80,9 @@ test("a horse sold unnamed is found by sire, dam and foal year, with the page's 
   assert.match(page.sections.find((row) => row.id === "sire").text, /^By OMAHA BEACH \(2016\)/);
   assert.match(page.sections.find((row) => row.id === "dam-1").text, /BLENHEIM PALACE/);
   assert.deepEqual([page.sales[0].hip, page.sales[0].date, page.sales[0].price, page.sales[0].buyer], ["155", "2023-10-23", "", ""]);
+  assert.equal(page.saleCompany, "Fasig-Tipton");
+  assert.match(page.sourceDate, /^\d{4}-\d{2}-\d{2}/);
+  assert.match(page.officialCatalogUrl, /^https:\/\/www\.fasigtipton\.com\/catalogs\//);
 });
 
 test("the second visit uses the saved page and does not ask the sale company again", async () => {
