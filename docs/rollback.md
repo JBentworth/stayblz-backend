@@ -112,3 +112,17 @@ Undo, with Jason's approval, after the lookup flag is off:
 `migrations/202612140001_catalog_hip_index.down.sql`
 
 The down files drop the hip index, suggestions, purchases, and the checksum columns on catalog pages. They do not delete catalog pages or horses.
+
+## Online catalog resolve
+
+`FEATURE_CATALOG_LOOKUP` still gates the lookup. Set `CATALOG_RESOLVE_ONLINE` to `off` and restart the API. The sale index still answers, and the server stops fetching Fasig Digital and printed Fasig books. Cached rows stay until the down migration runs. A CDN 403 on robots.txt does not block a host. A captcha page, a 401, or a 429 does. Equibase is not requested.
+
+Apply, after the hip index:
+
+`migrations/202612150001_catalog_resolve.sql`
+
+Undo, with Jason's approval, after online resolve is off:
+
+`migrations/202612150001_catalog_resolve.down.sql`
+
+The down file drops the fetch cache and the name, image, and covering-sire columns on the hip index. It does not delete catalog pages, user accounts, or horse records.

@@ -58,3 +58,16 @@ export function crawlBlocked(status: number, body: string): boolean {
   const sample = body.slice(0, 2000).toLowerCase();
   return sample.includes("sgcaptcha") || sample.includes("cf-challenge") || sample.includes("just a moment");
 }
+
+/**
+ * robots.txt decides the host. A captcha, 401, or 429 refuses the host.
+ * A CDN 403 or a missing file is unreadable, so it is not a disallow: the catalog request still goes out,
+ * and that response is kept only when it is a real page.
+ */
+export function hostRobotsAllow(status: number, body: string, userAgent: string, path: string): boolean {
+  const sample = body.slice(0, 2000).toLowerCase();
+  if (sample.includes("sgcaptcha") || sample.includes("cf-challenge") || sample.includes("just a moment")) return false;
+  if (status === 401 || status === 429) return false;
+  if (status !== 200) return true;
+  return robotsAllows(body, userAgent, path);
+}

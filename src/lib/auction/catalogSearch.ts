@@ -10,6 +10,7 @@ import type { CatalogPage } from "./catalogPage";
 import { catalogFamilyNames } from "./pdfEmphasis";
 import { featureOn } from "../features";
 import { searchHipIndex, type HipSearchAsk } from "./catalogLookup";
+import { onlineResolveOn, resolveOnline } from "./catalogResolve";
 
 export type CatalogHit = {
   catalogPageId: string;
@@ -25,6 +26,8 @@ export type CatalogHit = {
   hipIndexId?: string | null;
   foalingYear?: number | null;
   officialCatalogUrl?: string;
+  identity?: "exact" | "suggested";
+  lines?: { label: string; value: string; sourceUrl: string; fetchedAt: string }[];
 };
 
 export type CatalogSearch = { q: string; results: CatalogHit[]; suggestions: string[] };
@@ -248,7 +251,8 @@ export async function searchCatalog(raw: string | CatalogFields): Promise<Catalo
   const ids = await pageIds(ranked.map((row) => row.row.hip_id));
   const results = ranked.map((row) => ({ ...hit(row.row, row.reason), catalogPageId: ids.get(row.row.hip_id) ?? row.row.hip_id }));
   const indexHits = featureOn("catalogLookup") ? await indexResults(fields, ask.hip) : [];
-  const merged = dedupeCatalog([...results, ...indexHits]).slice(0, 12);
+  const resolved = featureOn("catalogLookup") && onlineResolveOn() ? await resolvedHits(fields) : [];
+  const merged = dedupeCatalog([...resolved, ...results, ...indexHits]).slice(0, 12);
   const suggestions = merged.length ? [] : await suggestNames(fields.name || fields.dam || fields.sire || fields.q || shown);
   return { q: shown, results: merged, suggestions };
 }
@@ -262,6 +266,45 @@ function dedupeCatalog(rows: CatalogHit[]): CatalogHit[] {
   return kept;
 }
 
+async function resolvedHits(fields: { q: string; name: string; sire: string; dam: string; year: number | null }): Promise<CatalogHit[]> {
+  const name = fields.name || (!fields.sire && !fields.dam ? fields.q : "");
+  if (auctionNameKey(name).length < 3 && auctionNameKey(fields.sire).length < 3) return [];
+  try {
+    const hits = await resolveOnline({ name, sire: fields.sire, dam: fields.dam, year: fields.year });
+    return hits.map((hit) => ({
+      catalogPageId: "",
+      horseId: null,
+      displayName: hit.displayName,
+      hip: hit.hip,
+      sale: hit.sale,
+      saleDate: hit.saleDate,
+      sire: hit.sire,
+      dam: hit.dam,
+      ...(hit.foalingYear ? { foalingYear: hit.foalingYear } : {}),
+      ...(hit.officialCatalogUrl.startsWith("https://") ? { officialCatalogUrl: hit.officialCatalogUrl } : {}),
+      matchReason: hit.identity === "exact" ? "name" as const : "sire_dam" as const,
+      source: "index" as const,
+      identity: hit.identity,
+      lines: hit.lines,
+    }));
+  } catch {
+    return [];
+  }
+}
+
+function indexIdentity(
+  row: { registered_name?: string; sire: string; dam: string; foaling_year: number | null },
+  fields: { name: string; sire: string; dam: string; year: number | null },
+): "exact" | "suggested" {
+  const named = auctionNameKey(row.registered_name || "");
+  const asked = auctionNameKey(fields.name);
+  if (!named || !asked || named !== asked) return "suggested";
+  if (fields.sire && auctionNameKey(row.sire) !== auctionNameKey(fields.sire)) return "suggested";
+  if (fields.dam && auctionNameKey(row.dam) !== auctionNameKey(fields.dam)) return "suggested";
+  if (fields.year != null && row.foaling_year != null && fields.year !== row.foaling_year) return "suggested";
+  return "exact";
+}
+
 async function indexResults(fields: { q: string; name: string; sire: string; dam: string; year: number | null }, hip: string): Promise<CatalogHit[]> {
   try {
     const ask: HipSearchAsk = { q: fields.q, name: fields.name, sire: fields.sire, dam: fields.dam, hip, year: fields.year };
@@ -270,7 +313,7 @@ async function indexResults(fields: { q: string; name: string; sire: string; dam
       catalogPageId: "",
       hipIndexId: row.id,
       horseId: null,
-      displayName: `${row.sire} – ${row.dam}${row.foaling_year ? `, ${row.foaling_year}` : ""}`,
+      displayName: row.registered_name || `${row.sire} – ${row.dam}${row.foaling_year ? `, ${row.foaling_year}` : ""}`,
       hip: row.hip,
       sale: row.sale_name,
       saleDate: row.sale_date ? String(row.sale_date).slice(0, 10) : null,
@@ -280,6 +323,7 @@ async function indexResults(fields: { q: string; name: string; sire: string; dam
       ...(row.catalog_url.startsWith("https://") ? { officialCatalogUrl: row.catalog_url } : {}),
       matchReason: row.matchReason,
       source: "index" as const,
+      identity: indexIdentity(row, fields),
     }));
   } catch {
     return [];

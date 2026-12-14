@@ -30,10 +30,13 @@ export type IndexRow = {
   consignor: string;
   catalog_url: string;
   source_url: string;
+  registered_name?: string;
+  name_key?: string;
 };
 
 const INDEX_COLS =
   "id,house,sale_code,sale_name,sale_date,hip,sire,dam,sire_key,dam_key,foaling_year,sex,color,consignor,catalog_url,source_url";
+const INDEX_COLS_NAMED = INDEX_COLS + ",registered_name,name_key";
 
 export async function suggestionsForHorse(horse: { id: string; sire: string; dam: string; year: number | null }) {
   const sire = auctionNameKey(horse.sire);
@@ -196,24 +199,35 @@ function trimIndex(rows: ScoredIndex[]): ScoredIndex[] {
   return kept.slice(0, 8);
 }
 
+async function indexRows(column: string, pattern: string, limit: number): Promise<IndexRow[]> {
+  const named = await supabase.from("auction_hip_index").select(INDEX_COLS_NAMED).ilike(column, pattern).limit(limit);
+  if (!named.error && named.data) return named.data as unknown as IndexRow[];
+  if (column === "name_key") return [];
+  const plain = await supabase.from("auction_hip_index").select(INDEX_COLS).ilike(column, pattern).limit(limit);
+  if (plain.error || !plain.data) return [];
+  return plain.data as IndexRow[];
+}
+
 async function byKey(column: "sire_key" | "dam_key", value: string): Promise<IndexRow[]> {
   const pattern = likeFor(value);
   if (!pattern) return [];
-  const found = await supabase.from("auction_hip_index").select(INDEX_COLS).ilike(column, pattern).limit(40);
-  if (found.error || !found.data) return [];
-  return found.data as IndexRow[];
+  return indexRows(column, pattern, 40);
 }
 
 async function byPair(sire: string, dam: string): Promise<IndexRow[]> {
   const sirePattern = likeFor(sire);
   const damPattern = likeFor(dam);
   if (!sirePattern || !damPattern) return [];
+  const named = await supabase.from("auction_hip_index").select(INDEX_COLS_NAMED).ilike("sire_key", sirePattern).ilike("dam_key", damPattern).limit(20);
+  if (!named.error && named.data) return named.data as unknown as IndexRow[];
   const found = await supabase.from("auction_hip_index").select(INDEX_COLS).ilike("sire_key", sirePattern).ilike("dam_key", damPattern).limit(20);
   if (found.error || !found.data) return [];
   return found.data as IndexRow[];
 }
 
 async function byHip(hip: string): Promise<IndexRow[]> {
+  const named = await supabase.from("auction_hip_index").select(INDEX_COLS_NAMED).ilike("hip", hip).limit(20);
+  if (!named.error && named.data) return named.data as unknown as IndexRow[];
   const found = await supabase.from("auction_hip_index").select(INDEX_COLS).ilike("hip", hip).limit(20);
   if (found.error || !found.data) return [];
   return found.data as IndexRow[];
@@ -247,6 +261,8 @@ export async function searchHipIndex(raw: string | HipSearchAsk): Promise<Scored
   if (phrase) {
     take(await byKey("sire_key", phrase));
     take(await byKey("dam_key", phrase));
+    const named = likeFor(phrase);
+    if (named) take(await indexRows("name_key", named, 20));
   }
   if (ranked().some((row) => row.score >= 0.9)) return trimIndex(ranked());
 
