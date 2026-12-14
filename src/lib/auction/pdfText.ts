@@ -10,7 +10,7 @@ import pdfParse from "pdf-parse";
 export async function extractPdfText(body: Buffer, maxChars = 200_000): Promise<string> {
   if (body.length < 5 || body.subarray(0, 4).toString("latin1") !== "%PDF") return "";
   // A multi-megabyte book parsed on this thread stalls every other request, including the long polls.
-  if (body.length > 400_000 && process.env.NODE_ENV !== "test") {
+  if (body.length > 16_000 && process.env.NODE_ENV !== "test") {
     const text = await extractPdfOffThread(body, maxChars);
     if (text != null) return text.slice(0, maxChars);
   }

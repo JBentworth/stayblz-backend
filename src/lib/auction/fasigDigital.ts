@@ -11,6 +11,8 @@ export type DigitalListing = {
   sire: string;
   dam: string;
   coveringSire: string;
+  /** Dam's sire, when the entry prints it. */
+  sireOfDam: string;
   color: string;
   sex: string;
   foaled: string;
@@ -72,6 +74,7 @@ export function digitalEntryFrom(body: string, origin = "https://digital.fasigti
       color: listing.color || meta.color,
       sex: listing.sex || meta.sex,
       covering_sire: listing.covering_sire || meta.covering_sire || coveringFrom(description),
+      sire_of_dam: listing.sire_of_dam || meta.sire_of_dam,
       winner_name: listing.winner_name || listing.public_winner_display_name,
       seller_name: listing.seller_name || meta.seller_name,
       callout: description,
@@ -126,6 +129,7 @@ function listingFrom(row: Record<string, unknown>, origin: string): DigitalListi
     sire,
     dam,
     coveringSire: clean(row.covering_sire),
+    sireOfDam: clean(row.sire_of_dam),
     color: COLOR[colorCode] ?? (colorCode ? colorCode : ""),
     sex: SEX[sexCode] ?? "",
     foaled,
@@ -213,11 +217,25 @@ function money(value: unknown): string {
 }
 
 function plainText(value: unknown): string {
-  return clean(value)
-    .replace(/<[^>]+>/g, " ")
-    .replace(/&amp;/g, "&")
-    .replace(/&nbsp;/g, " ")
-    .replace(/\s+/g, " ")
+  let text = clean(value);
+  for (let pass = 0; pass < 2; pass++) {
+    const next = text
+      .replace(/&lt;/g, "<")
+      .replace(/&gt;/g, ">")
+      .replace(/&amp;/g, "&")
+      .replace(/&quot;/g, '"')
+      .replace(/&#39;|&apos;/g, "'")
+      .replace(/&nbsp;/g, " ");
+    if (next === text) break;
+    text = next;
+  }
+  return text
+    .replace(/<li[^>]*>/gi, "\n")
+    .replace(/<br\s*\/?>/gi, "\n")
+    .replace(/<\/p>/gi, "\n")
+    .replace(/<[^>]+>/g, "")
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{2,}/g, "\n")
     .trim();
 }
 

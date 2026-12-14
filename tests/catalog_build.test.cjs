@@ -1,7 +1,7 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
-const { normalizeCatalogText, buildOwnCatalog, fillCatalogGaps, rebuildCatalog } = require("../dist/lib/auction/catalogBuild");
+const { normalizeCatalogText, buildOwnCatalog, fillCatalogGaps, pedigreeFrom, rebuildCatalog } = require("../dist/lib/auction/catalogBuild");
 const { extractPdfText } = require("../dist/lib/auction/pdfText");
 const { catalogAnyHorseOn: flagOn } = require("../dist/lib/features");
 
@@ -21,6 +21,19 @@ const sale = {
   sourceUrl: entry,
   fetchedAt,
 };
+
+test("the page payload carries the sire paragraph and the dam sections", () => {
+  const page = buildOwnCatalog(
+    "Anonymity\nBy TAPIT (2001). Black type sire. Sire of champions.\n1st dam\nSTORMY SUNDAY, by Sir Cat. 3 wins.\n2nd dam\nTHINKIN'STRAIT, by Highland Park.\n",
+    { name: "Anonymity", sourceUrl: "https://digital.fasigtipton.com/sales/entry/9147/anonymity", fetchedAt: "2026-12-14T00:00:00.000Z" },
+  );
+  const sheet = pedigreeFrom(page);
+  assert.match(sheet.sireParagraph, /Black type sire/);
+  assert.equal(sheet.dams.length, 2);
+  assert.match(sheet.dams[0].paragraphs[0].runs[0].text, /STORMY SUNDAY/);
+  assert.match(sheet.dams[1].paragraphs[0].runs[0].text, /THINKIN/);
+  assert.equal(sheet.dams[0].sourceUrl, "https://digital.fasigtipton.com/sales/entry/9147/anonymity");
+});
 
 test("a gap from a paternal half sibling cannot become a dam section", () => {
   const own = buildOwnCatalog("Anonymity\nBy TAPIT (2001). Sire of winners.\n1st dam\nSTORMY SUNDAY, by Sir Cat.\n", {

@@ -12,11 +12,11 @@ import { catalogChargeCents, catalogPriceCents, catalogStripe, takeCatalogSlot }
 import { CATALOG_PARSER_VERSION } from "./catalogAccuracy";
 import { catalogPaywallOn, qhCatalogsOn } from "../features";
 import { sourceLine } from "./catalogMatch";
-import type { BuiltCatalog } from "./catalogBuild";
+import { pedigreeFrom, type BuiltCatalog } from "./catalogBuild";
 import type { CatalogSource } from "./catalogPage";
 import { breedForHouse, isQhHouse, qhHouseName, qhSlug, qhWebsite } from "./qhHouses";
 import { builtQhForRow } from "./qhIndex";
-import { loadOwnCatalogPage, serveStoredCatalog } from "./catalogBuilt";
+import { applyHorseName, loadOwnCatalogPage, serveStoredCatalog } from "./catalogBuilt";
 
 export type IndexRow = {
   id: string;
@@ -35,12 +35,13 @@ export type IndexRow = {
   consignor: string;
   catalog_url: string;
   source_url: string;
+  fetched_at?: string;
   registered_name?: string;
   name_key?: string;
 };
 
 const INDEX_COLS =
-  "id,house,sale_code,sale_name,sale_date,hip,sire,dam,sire_key,dam_key,foaling_year,sex,color,consignor,catalog_url,source_url";
+  "id,house,sale_code,sale_name,sale_date,hip,sire,dam,sire_key,dam_key,foaling_year,sex,color,consignor,catalog_url,source_url,fetched_at";
 const INDEX_COLS_NAMED = INDEX_COLS + ",registered_name,name_key";
 
 export async function suggestionsForHorse(horse: { id: string; sire: string; dam: string; year: number | null }) {
@@ -253,6 +254,32 @@ function blankAsk(q: string): HipSearchAsk {
  * Matches stay suggestions: nothing here confirms the horse.
  */
 /** A hip id, or the official catalog URL an older link still uses. */
+/** The hip record the catalog page header reads, including the stored page when one has been generated. */
+export async function catalogHipRecord(id: string): Promise<Record<string, unknown> | null> {
+  const found = await supabase.from("auction_hip_index").select(INDEX_COLS_NAMED).eq("id", id).maybeSingle();
+  if (found.error || !found.data) return null;
+  const row = found.data as unknown as IndexRow;
+  const built = await serveStoredCatalog(row).catch(() => null);
+  const page = generatedPage(built, row);
+  return {
+    id: row.id,
+    hip: row.hip,
+    sire: row.sire,
+    dam: row.dam,
+    saleName: row.sale_name,
+    saleDate: row.sale_date ? String(row.sale_date).slice(0, 10) : null,
+    year: row.foaling_year,
+    officialCatalogUrl: page.officialCatalogUrl,
+    source: page.provenance,
+    header: page.header ?? { name: page.title, source: page.provenance },
+    sales: page.sales ?? [],
+    sireParagraph: page.sireParagraph,
+    dams: page.dams,
+    title: page.title,
+    note: page.note ?? "",
+  };
+}
+
 export async function findIndexedHipId(raw: string): Promise<string | null> {
   let id = raw;
   for (let i = 0; i < 2; i++) {
@@ -454,22 +481,26 @@ async function fetchAndGate(row: IndexRow) {
 
 /** The stored Stayblz page. The official catalog URL is the source link, not a file this response has to open. */
 function generatedPage(built: BuiltCatalog | null, row: IndexRow): Record<string, unknown> {
+  const page = built ? applyHorseName(built, row) : null;
+  const fetchedAt = page?.header.source.fetchedAt || row.fetched_at || "";
   const line = sourceLine({
     url: row.catalog_url,
     house: row.house,
     sale: row.sale_name,
     hip: row.hip,
     saleDate: row.sale_date ? String(row.sale_date).slice(0, 10) : null,
+    fetchedAt,
   });
-  const title = built?.title || row.registered_name || `Hip ${row.hip}`;
+  const pedigree = page ? pedigreeFrom(page) : { sireParagraph: "", dams: [] };
   return {
-    ...(built ?? {}),
+    ...(page ?? {}),
     id: row.id,
-    title,
+    title: page?.title || row.registered_name || `Hip ${row.hip}`,
     hip: row.hip,
-    identity: built?.identity ?? "exact",
+    identity: page?.identity ?? "exact",
+    ...pedigree,
     saleCompany: line.company,
-    sourceDate: line.sourceDate || (row.sale_date ? String(row.sale_date).slice(0, 10) : ""),
+    sourceDate: line.sourceDate,
     officialCatalogUrl: line.officialCatalogUrl,
     provenance: line,
   };
