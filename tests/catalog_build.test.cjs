@@ -1,0 +1,138 @@
+const { test } = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const { normalizeCatalogText, buildOwnCatalog, rebuildCatalog } = require("../dist/lib/auction/catalogBuild");
+const { catalogAnyHorseOn: flagOn } = require("../dist/lib/features");
+
+const anonymityText = fs.readFileSync("tests/fixtures/catalog/fasig-digital-659.txt", "utf8");
+const pantherText = fs.readFileSync("tests/fixtures/catalog/fasig-2020-1026-98.txt", "utf8");
+const entry = "https://digital.fasigtipton.com/sales/entry/9147/anonymity";
+const fetchedAt = "2026-12-13T23:45:00.000Z";
+
+const sale = {
+  sale: "December Digital Sale 2026",
+  hip: "659",
+  date: "2026-12-09",
+  price: "$11,000",
+  buyer: "J Bentworth",
+  consignor: "Runnymede Farm LLC, Agent",
+  inFoalTo: "",
+  sourceUrl: entry,
+  fetchedAt,
+};
+
+test("Anonymity's Stayblz page uses her own catalog words, and the sale stays off the pedigree", () => {
+  const page = buildOwnCatalog(anonymityText, { name: "Anonymity", sourceUrl: entry, fetchedAt, sale });
+  const source = normalizeCatalogText(anonymityText);
+  assert.equal(page.identity, "exact");
+  assert.equal(page.note, "");
+  assert.equal(page.sales[0].price, "$11,000");
+  assert.equal(page.sales[0].buyer, "J Bentworth");
+  const sire = page.sections.find((section) => section.id === "sire");
+  const first = page.sections.find((section) => section.id === "dam-1");
+  const second = page.sections.find((section) => section.id === "dam-2");
+  const race = page.sections.find((section) => section.id === "race");
+  const produce = page.sections.find((section) => section.id === "produce");
+  for (const section of [sire, first, second, race, produce]) {
+    assert.ok(section, "missing section");
+    assert.ok(source.includes(section.text), section.id);
+    assert.equal(section.text.includes("$11,000"), false);
+    assert.equal(section.source.sourceUrl, entry);
+    assert.equal(section.source.fetchedAt, fetchedAt);
+  }
+  assert.match(sire.text, /^By TAPIT \(2001\), \[G1\], \$557,300, leading sire\./);
+  assert.match(first.text, /^1st dam STORMY SUNDAY, by Sir Cat\./);
+  assert.match(first.text, /HANSEN \(c\. by Tapit\)/);
+  assert.match(second.text, /^2nd dam THINKIN'STRAIT, by Highland Park\./);
+  assert.match(race.text, /earned \$324,200\./);
+  assert.match(produce.text, /2021 Notoriety, g\. by Quality Road\./);
+  assert.equal(page.sections.some((section) => section.id === "dam-3"), false);
+  assert.equal(page.bracket.some((row) => row.role === "sire" && row.name === "Tapit"), true);
+  assert.equal(page.bracket.some((row) => row.role === "dam" && row.name === "Stormy Sunday"), true);
+});
+
+test("hiding Anonymity's page rebuilds her from Hansen, and a dam page shifts generations", () => {
+  const hansen = `
+Hip No.
+1
+Consigned by Test
+Hansen
+Chestnut horse; foaled 2012
+By TAPIT (2001), [G1], $557,300, leading sire.
+1st dam
+STORMY SUNDAY, by Sir Cat. 3 wins in 4 starts at 3, $33,046.
+Hansen (c. by Tapit). Champion.
+2nd dam
+THINKIN'STRAIT, by Highland Park. Winner at 3 and 4, $14,042.
+`;
+  const rebuilt = rebuildCatalog(
+    { name: "Anonymity", sire: "Tapit", dam: "Stormy Sunday", year: 2014, sex: "mare" },
+    [{ name: "Hansen", sire: "Tapit", dam: "Stormy Sunday", year: 2012, namedOnPage: true, relation: "full_sibling", text: hansen, sourceUrl: "https://example.com/hansen", fetchedAt }],
+  );
+  assert.equal(rebuilt.identity, "suggested");
+  assert.match(rebuilt.sections.find((section) => section.id === "sire").text, /^By TAPIT \(2001\), \[G1\], \$557,300, leading sire\./);
+  assert.match(rebuilt.sections.find((section) => section.id === "dam-1").text, /STORMY SUNDAY, by Sir Cat/);
+  assert.match(rebuilt.sections.find((section) => section.id === "dam-1").text, /Anonymity \(by Tapit\)/);
+  assert.match(rebuilt.sections.find((section) => section.id === "dam-2").text, /THINKIN'STRAIT, by Highland Park/);
+  assert.ok(rebuilt.sectionSources.some((row) => /Hansen · full sibling/.test(row.relative)));
+
+  const stormy = `
+Stormy Sunday
+By SIR CAT (1993). Winner.
+1st dam
+THINKIN'STRAIT, by Highland Park. Winner at 3 and 4, $14,042.
+2nd dam
+TESCUDERA, by Somebody. Winner.
+`;
+  const shifted = rebuildCatalog(
+    { name: "Anonymity", sire: "Tapit", dam: "Stormy Sunday", year: 2014 },
+    [{ name: "Stormy Sunday", sire: "Sir Cat", dam: "Thinkin'strait", year: 2002, namedOnPage: true, relation: "dam", text: stormy, sourceUrl: "https://example.com/stormy", fetchedAt }],
+  );
+  assert.equal(shifted.identity, "suggested");
+  assert.match(shifted.sections.find((section) => section.id === "dam-1").text, /^1st dam Stormy Sunday, by Sir Cat\./);
+  assert.match(shifted.sections.find((section) => section.id === "dam-2").text, /^2nd dam THINKIN'STRAIT, by Highland Park\./);
+  assert.match(shifted.sections.find((section) => section.id === "dam-3").text, /^3rd dam TESCUDERA/);
+  assert.equal(shifted.sections.some((section) => section.id === "sire" && /SIR CAT/.test(section.text)), false);
+});
+
+test("Truge keeps the digital sale off the pedigree, and Panther Island is a found unnamed yearling", () => {
+  const truge = buildOwnCatalog("Truge\nDark Bay mare; foaled 2014\n", {
+    name: "Truge",
+    sourceUrl: "https://digital.fasigtipton.com/sales/entry/8566/truge",
+    fetchedAt,
+    sale: { ...sale, sale: "December Digital Sale 2026", hip: "616", price: "$4,000", buyer: "J Bentworth", consignor: "Greenfield Farms, Agent III", inFoalTo: "Rock Your World", sourceUrl: "https://digital.fasigtipton.com/sales/entry/8566/truge" },
+  });
+  assert.equal(truge.identity, "exact");
+  assert.equal(truge.sales[0].hip, "616");
+  assert.equal(truge.sales[0].inFoalTo, "Rock Your World");
+  assert.equal(truge.sections.some((section) => section.text.includes("Rock Your World")), false);
+  assert.equal(truge.sections.some((section) => section.text.includes("$4,000")), false);
+
+  const panther = buildOwnCatalog(pantherText, {
+    name: "Panther Island",
+    sourceUrl: "https://www.fasigtipton.com/catalogs/2020/1026/web.pdf",
+    fetchedAt,
+    unnamed: true,
+  });
+  const source = normalizeCatalogText(pantherText);
+  assert.equal(panther.identity, "exact");
+  assert.equal(panther.note, "Sold as an unnamed yearling");
+  assert.equal(panther.header.name, "Panther Island");
+  const first = panther.sections.find((section) => section.id === "dam-1");
+  assert.match(first.text, /HOLIDAY BLUES, by Ghostzapper/);
+  assert.match(first.text, /This is her first foal\./);
+  for (const section of panther.sections) {
+    assert.ok(source.includes(section.text), section.id);
+    assert.equal(/panther island/i.test(section.text), false);
+  }
+});
+
+test("the Stayblz catalog flag is off until it is turned on", () => {
+  const previous = process.env.FEATURE_CATALOG_ANY_HORSE;
+  delete process.env.FEATURE_CATALOG_ANY_HORSE;
+  assert.equal(flagOn(), false);
+  process.env.FEATURE_CATALOG_ANY_HORSE = "on";
+  assert.equal(flagOn(), true);
+  if (previous == null) delete process.env.FEATURE_CATALOG_ANY_HORSE;
+  else process.env.FEATURE_CATALOG_ANY_HORSE = previous;
+});

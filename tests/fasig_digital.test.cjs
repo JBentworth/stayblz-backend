@@ -165,13 +165,15 @@ test("Panther Island resolves to Fasig October 2020 hip 98, and the page does no
   const body = await search("name=" + encodeURIComponent("Panther Island") + "&sire=Speightstown&dam=" + encodeURIComponent("Holiday Blues") + "&year=2019");
   const hit = body.results[0];
   assert.equal(hit.hip, "98");
-  assert.equal(hit.identity, "suggested");
+  assert.equal(hit.identity, "exact");
+  assert.equal(hit.displayName, "Panther Island");
+  assert.equal(hit.note, "Sold as an unnamed yearling");
   assert.equal(hit.sire, "Speightstown");
   assert.equal(hit.dam, "Holiday Blues");
   assert.equal(hit.foalingYear, 2019);
   assert.match(hit.officialCatalogUrl, /\/catalogs\/2020\/1026\/web\.pdf$/);
   assert.equal(hit.lines.some((line) => line.label === "Name"), false);
-  assert.match(hit.lines.find((line) => line.label === "Why").value, /does not print this horse's name/);
+  assert.equal(hit.lines.some((line) => line.label === "Why"), false);
   for (const line of hit.lines) assert.equal(line.sourceUrl, hit.officialCatalogUrl);
   const named = await supabase.from("auction_hip_index").select("registered_name").ilike("registered_name", "%Panther%");
   assert.equal(named.data.length, 0);

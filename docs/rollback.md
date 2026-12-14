@@ -126,3 +126,17 @@ Undo, with Jason's approval, after online resolve is off:
 `migrations/202612150001_catalog_resolve.down.sql`
 
 The down file drops the fetch cache and the name, image, and covering-sire columns on the hip index. It does not delete catalog pages, user accounts, or horse records.
+
+## Stayblz catalog page
+
+`FEATURE_CATALOG_ANY_HORSE` is off unless it is exactly `on`. Off means search results do not include a Stayblz-built page. The sale index and the online resolver keep working. Set it to `off` and restart to hide the built page. Nothing is deleted.
+
+Apply, after catalog resolve:
+
+`migrations/202612150002_catalog_any_horse.sql`
+
+Undo, with Jason's approval, after the flag is off:
+
+`migrations/202612150002_catalog_any_horse.down.sql`
+
+The down file drops `catalog_built_pages` and `catalog_sale_history` only. It does not delete user accounts, horse records, or auction catalog pages.

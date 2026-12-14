@@ -19,6 +19,7 @@ export const FEATURE_ENV = {
   workoutHorseIndex: "FEATURE_WORKOUT_HORSE_INDEX",
   auctionArchive: "FEATURE_AUCTION_ARCHIVE",
   catalogLookup: "FEATURE_CATALOG_LOOKUP",
+  catalogAnyHorse: "FEATURE_CATALOG_ANY_HORSE",
   filingWizard: "FEATURE_FILING_WIZARD",
 } as const;
 
@@ -26,6 +27,7 @@ export type FeatureName = keyof typeof FEATURE_ENV;
 
 export function featureOn(name: FeatureName) {
   if (name === "catalogLookup") return catalogLookupOn();
+  if (name === "catalogAnyHorse") return catalogAnyHorseOn();
   const raw = (process.env[FEATURE_ENV[name]] ?? "").trim().toLowerCase();
   if (!raw) return true;
   return !OFF.has(raw);
@@ -46,6 +48,7 @@ export function featureFlags() {
     auctionArchive: featureOn("auctionArchive"),
     catalogLookup: catalogLookupOn(),
     catalogPaywall: catalogPaywallOn(),
+    catalogAnyHorse: catalogAnyHorseOn(),
     filingWizard: featureOn("filingWizard"),
   };
 }
@@ -53,6 +56,11 @@ export function featureFlags() {
 /** Off unless set to on. An unset lookup hides the hip index and the new catalog routes. */
 export function catalogLookupOn() {
   return (process.env.FEATURE_CATALOG_LOOKUP ?? "").trim().toLowerCase() === "on";
+}
+
+/** Off unless set to on. The Stayblz-built catalog page stays hidden until this is on. */
+export function catalogAnyHorseOn() {
+  return (process.env.FEATURE_CATALOG_ANY_HORSE ?? "").trim().toLowerCase() === "on";
 }
 
 /** Off unless set to on. An unset paywall leaves catalog pages free and never calls Stripe. */

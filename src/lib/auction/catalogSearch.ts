@@ -28,6 +28,7 @@ export type CatalogHit = {
   officialCatalogUrl?: string;
   identity?: "exact" | "suggested";
   lines?: { label: string; value: string; sourceUrl: string; fetchedAt: string }[];
+  note?: string;
 };
 
 export type CatalogSearch = { q: string; results: CatalogHit[]; suggestions: string[] };
@@ -286,6 +287,7 @@ async function resolvedHits(fields: { q: string; name: string; sire: string; dam
       source: "index" as const,
       identity: hit.identity,
       lines: hit.lines,
+      ...(hit.note ? { note: hit.note } : {}),
     }));
   } catch {
     return [];

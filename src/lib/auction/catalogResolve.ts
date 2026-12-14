@@ -36,6 +36,8 @@ export type ResolveHit = {
   officialCatalogUrl: string;
   imageUrl: string;
   lines: ResolveLine[];
+  /** Set when the page is this foal but does not print the name. */
+  note: string;
 };
 
 const DIGITAL = "https://digital.fasigtipton.com";
@@ -142,7 +144,7 @@ async function fetchCatalogs(ask: ResolveAsk): Promise<{ hits: ResolveHit[]; saw
   const chosen = chooseCatalog(ask, facts);
   if (!chosen) return { hits: [], sawCatalog };
   const extra = extras.get(chosen.fact.url);
-  return { hits: [hitFrom(chosen.fact, chosen.kind, extra, fetchedAt)], sawCatalog };
+  return { hits: [hitFrom(chosen.fact, chosen.kind, extra, fetchedAt, ask)], sawCatalog };
 }
 
 async function octoberYearlings(saleYear: number): Promise<{ sale: string; url: string; pages: PrintedPage[]; saw: boolean }> {
@@ -176,11 +178,16 @@ function hitFrom(
   kind: string,
   extra: { price: string; buyer: string; coveringSire: string; imageUrl: string; color: string; sex: string; seller: string } | undefined,
   fetchedAt: string,
+  ask: ResolveAsk,
 ): ResolveHit {
-  const exact = kind === "exact";
+  const yearMatches = ask.year != null && fact.year != null && ask.year === fact.year;
+  const unnamedYearling = kind === "parents" && yearMatches;
+  const exact = kind === "exact" || unnamedYearling;
   const displayName = fact.namedOnPage && fact.name
     ? fact.name
-    : [fact.sire, fact.dam].filter(Boolean).join(" – ") + (fact.year ? `, ${fact.year}` : "");
+    : unnamedYearling && ask.name
+      ? ask.name
+      : [fact.sire, fact.dam].filter(Boolean).join(" – ") + (fact.year ? `, ${fact.year}` : "");
   const lines = [
     line("Hip", fact.hip, fact.url, fetchedAt),
     fact.namedOnPage ? line("Name", fact.name, fact.url, fetchedAt) : null,
@@ -198,6 +205,7 @@ function hitFrom(
   ].filter((row): row is ResolveLine => !!row && !!row.value);
   return {
     identity: exact ? "exact" : "suggested",
+    note: unnamedYearling ? "Sold as an unnamed yearling" : "",
     reason: kind,
     displayName,
     hip: fact.hip,
