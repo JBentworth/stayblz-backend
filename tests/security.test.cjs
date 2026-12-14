@@ -77,6 +77,7 @@ const PUBLIC_ROUTES = [
   'GET /api/horses/:id/sales-history', // racing horse, or a community horse the visitor is allowed to see
   'GET /api/horses/:id/catalog-pages', // rebuilt catalog pages. Off when FEATURE_AUCTION_ARCHIVE=off (404).
   'GET /api/public/racing/horses/:id/catalog-pages',
+  'GET /api/search/', // the same catalog search as /api/search/catalog. Off when FEATURE_AUCTION_ARCHIVE=off (404).
   'GET /api/search/catalog', // catalog search. Off when FEATURE_AUCTION_ARCHIVE=off (404).
   'GET /api/catalog-hips/:id', // hip, sale, and official catalog link. Off when FEATURE_CATALOG_LOOKUP=off (404).
   'GET /api/catalog-hips/:id/page', // free preview or an already bought page. Off when FEATURE_CATALOG_LOOKUP=off (404).

@@ -136,12 +136,24 @@ test("a missing 3rd dam comes from the maternal pedigree chart, still in book or
     bracket: names.map((role) => ({ role, name: role === "ddd" ? "Grecian Victory" : role === "dd" ? "Valid Victress" : "Reggae Queen", year: "" })),
   }]);
   assert.match(page.sections.find((row) => row.id === "dam-3").text, /GRECIAN VICTORY/);
+  assert.doesNotMatch(page.sections.find((row) => row.id === "dam-3").text, /^(?:1st|2nd|3rd|4th) dam/i);
+  assert.equal(page.sections.find((row) => row.id === "dam-3").label, "3rd dam");
   assert.match(page.sections.find((row) => row.id === "dam-1").source.from, /Sailonsilvergirl \(Mizzen Mast – Reggae Queen\), 2017/);
   assert.match(page.sections.find((row) => row.id === "dam-1").source.from, /maternal half sibling/);
   assert.match(page.sections.find((row) => row.id === "dam-1").source.from, /The Saratoga Fall Sale Hip 159/);
   assert.match(page.sections.find((row) => row.id === "dam-1").source.from, /2024-10-15/);
   assert.match(page.sections.find((row) => row.id === "dam-3").source.from, /pedigree chart/);
   assert.deepEqual(page.sections.map((row) => row.id).filter((id) => id === "sire" || id.startsWith("dam-")), ["sire", "dam-1", "dam-2", "dam-3"]);
+});
+
+test("an own page is labeled as the horse's catalog, and the dam text leaves the label off", () => {
+  const { ownCatalogFrom, stripCatalogLead } = require("../dist/lib/auction/catalogBuild");
+  assert.equal(
+    ownCatalogFrom("Panther Island", { sale_name: "Kentucky October Yearlings", hip: "98", catalog_url: "https://www.fasigtipton.com/catalogs/2020/1026/98.pdf" }),
+    "Panther Island · own catalog page · Kentucky October Yearlings Hip 98 · 2020-10-26",
+  );
+  assert.equal(stripCatalogLead("3rd dam", "3rd dam GRECIAN VICTORY."), "GRECIAN VICTORY.");
+  assert.equal(stripCatalogLead("1st dam", "1st dam REGGAE QUEEN, by Dynaformer."), "REGGAE QUEEN, by Dynaformer.");
 });
 
 test("catalog dates come from the sale, not a fetch day", () => {

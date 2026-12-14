@@ -257,7 +257,8 @@ export async function searchCatalog(raw: string | CatalogFields): Promise<Catalo
   if (fields.sire) ask.sire = normalizeQuery(fields.sire);
   if (fields.dam) ask.dam = normalizeQuery(fields.dam);
   if (featureOn("catalogLookup") && !resolveOnRequest()) {
-    const indexed = await indexResults(fields, ask.hip);
+    const asked = fields.name || (!fields.sire && !fields.dam ? fields.q : "");
+    const indexed = await indexResults({ ...fields, name: fields.name || asked }, ask.hip);
     const exact = indexed.filter((hit) => hit.identity === "exact");
     if (exact.length) {
       const merged = arrangeHits(fields, exact.map((hit) => ({ ...hit, breed: "TB" as const })), false).slice(0, 12);

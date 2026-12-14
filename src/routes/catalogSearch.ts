@@ -30,22 +30,20 @@ function yearOf(value: unknown): number | null {
   return year;
 }
 
-/** GET /api/search/catalog?q=&name=&sire=&dam=&year= Sale hips. Name, sire, and dam are separate. q still works. */
-router.get(
-  "/catalog",
-  featureGate("auctionArchive"),
-  searchLimit,
-  asyncRoute(async (req: Request, res: Response) => {
-    res.json(await searchCatalog({
-      q: text(req.query.q),
-      name: text(req.query.name),
-      sire: text(req.query.sire),
-      dam: text(req.query.dam),
-      year: yearOf(req.query.year),
-      breed: breedOf(req.query.breed),
-    }));
-  }),
-);
+/** Sale hips. Name, sire, and dam are separate. q still works. The same handler answers /api/search and /api/search/catalog. */
+const catalogQuery = asyncRoute(async (req: Request, res: Response) => {
+  res.json(await searchCatalog({
+    q: text(req.query.q),
+    name: text(req.query.name),
+    sire: text(req.query.sire),
+    dam: text(req.query.dam),
+    year: yearOf(req.query.year),
+    breed: breedOf(req.query.breed),
+  }));
+});
+
+router.get("/", featureGate("auctionArchive"), searchLimit, catalogQuery);
+router.get("/catalog", featureGate("auctionArchive"), searchLimit, catalogQuery);
 
 /** POST /api/search/alerts {q} Remember a name. One note when it shows up. At most 20 per person. */
 router.post(

@@ -287,6 +287,7 @@ const MIGRATIONS = [
   "202612150001_catalog_resolve.sql",
   "202612150002_catalog_any_horse.sql",
   "202612160001_qh_catalogs.sql",
+  "202612170001_catalog_dam_index.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */
