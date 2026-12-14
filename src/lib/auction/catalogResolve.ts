@@ -232,6 +232,34 @@ function keyOk(key: string): boolean {
   return key.replace(/\|/g, "").trim().length >= 2;
 }
 
+/** Tests wait for the fetch. A live request returns the index and cache, and finishes the fetch in the background. */
+export function resolveOnRequest(): boolean {
+  if ((process.env.CATALOG_RESOLVE_ASYNC ?? "").trim().toLowerCase() === "on") return false;
+  return process.env.NODE_ENV === "test";
+}
+
+export async function peekResolve(ask: ResolveAsk): Promise<ResolveHit[] | null> {
+  const key = queryKey(ask);
+  if (!keyOk(key)) return null;
+  return readCache(key).catch(() => null);
+}
+
+const resolving = new Map<string, Promise<void>>();
+
+/** Start one fetch for this horse. A second call while it is running does not fetch again. */
+export function scheduleResolve(ask: ResolveAsk): boolean {
+  if (!onlineResolveOn()) return false;
+  const key = queryKey(ask);
+  if (!keyOk(key)) return false;
+  if (resolving.has(key)) return true;
+  const job = resolveOnline(ask).then(
+    () => undefined,
+    () => undefined,
+  );
+  resolving.set(key, job.finally(() => resolving.delete(key)));
+  return true;
+}
+
 async function readCache(key: string): Promise<ResolveHit[] | null> {
   const found = await supabase.from("catalog_resolve_cache").select("fetched_at,payload").eq("query_key", key).maybeSingle();
   if (found.error || !found.data) return null;

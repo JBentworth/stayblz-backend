@@ -74,17 +74,16 @@ after(async () => {
   if (database) await database.close();
 });
 
-test("sire and dam match, and the foaling year only orders the suggestions", () => {
+test("sire and dam match, and a different foal year is not this horse", () => {
   const hips = [
     { id: "a", sire: "Omaha Beach", dam: "Blenheim Palace", foalingYear: 2021, sex: "filly", hip: "1", saleName: "Later", saleDate: null, catalogUrl: "https://www.fasigtipton.com/a.pdf", house: "fasig" },
     { id: "b", sire: "OMAHA BEACH", dam: "Blenheim Palace", foalingYear: 2022, sex: "filly", hip: "155", saleName: "October", saleDate: "2023-10-23", catalogUrl: "https://www.fasigtipton.com/b.pdf", house: "fasig" },
     { id: "c", sire: "Other", dam: "Blenheim Palace", foalingYear: 2022, sex: "filly", hip: "9", saleName: "No", saleDate: null, catalogUrl: "https://www.fasigtipton.com/c.pdf", house: "fasig" },
   ];
   const ranked = rankHipMatches({ sire: "Omaha Beach", dam: "Blenheim Palace", year: 2022 }, hips);
-  assert.deepEqual(ranked.map((hip) => hip.id), ["b", "a"]);
-  assert.equal(ranked.every((hip) => hip.status === "suggested"), true);
+  assert.deepEqual(ranked.map((hip) => hip.id), ["b"]);
+  assert.equal(ranked[0].status, "suggested");
   assert.equal(ranked[0].yearMatch, true);
-  assert.equal(ranked[1].yearMatch, false);
 });
 
 test("the card fee is 3.9 percent plus 30 cents, so 15 dollars is 15.89", () => {
@@ -341,6 +340,47 @@ describe("catalog paywall", { concurrency: false }, () => {
     const after = await database.db.query("select source_sha256 from auction_catalog_pages");
     assert.equal(after.rows[0].source_sha256, saved);
     useAuctionHttp(async (url) => responseFor(url));
+  });
+
+  test("a community horse id is the horse on catalog pages and sales history", async () => {
+    const owner = (
+      await database.db.query(
+        `insert into owner_horses (owner_id, name, breed, sex, foaled_year, sire, dam, status, visibility)
+         values ($1, 'Anonymity', 'Thoroughbred', 'mare', 2014, 'Tapit', 'Stormy Sunday', 'retired', 'members') returning id`,
+        [member],
+      )
+    ).rows[0].id;
+    const pages = await fetch(origin + "/api/horses/" + owner + "/catalog-pages");
+    assert.equal(pages.status, 200);
+    const pageBody = await pages.json();
+    assert.equal(pageBody.horseId, owner);
+    assert.deepEqual(pageBody.pages, []);
+    const history = await fetch(origin + "/api/horses/" + owner + "/sales-history");
+    assert.equal(history.status, 200);
+    const historyBody = await history.json();
+    assert.equal(historyBody.ownerHorseId, owner);
+    assert.deepEqual(historyBody.sales, []);
+    const hidden = (
+      await database.db.query(
+        `insert into owner_horses (owner_id, name, breed, sex, foaled_year, sire, dam, status, visibility)
+         values ($1, 'Private Mare', 'Thoroughbred', 'mare', 2018, 'Tapit', 'Other', 'retired', 'private') returning id`,
+        [member],
+      )
+    ).rows[0].id;
+    assert.equal((await fetch(origin + "/api/horses/" + hidden + "/catalog-pages")).status, 404);
+  });
+
+  test("GET /api/catalog-hips/:id returns the hip and its source", async () => {
+    const res = await fetch(origin + "/api/catalog-hips/" + hipIndexId);
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.hip, "155");
+    assert.equal(body.sire, "Omaha Beach");
+    assert.equal(body.source.company, "Fasig-Tipton");
+    assert.equal(body.source.sale, "Kentucky October Yearlings");
+    assert.equal(body.source.hip, "155");
+    assert.equal(body.source.officialCatalogUrl, "https://www.fasigtipton.com/catalogs/2023/1023/155.pdf");
+    assert.equal(body.source.sourceDate, "2023-10-23");
   });
 
   test("the lookup flag hides the new route", async () => {

@@ -10,9 +10,10 @@ import type { CatalogPage } from "./catalogPage";
 import { catalogFamilyNames } from "./pdfEmphasis";
 import { featureOn } from "../features";
 import { searchHipIndex, type HipSearchAsk } from "./catalogLookup";
-import { onlineResolveOn, resolveOnline } from "./catalogResolve";
+import { onlineResolveOn, peekResolve, resolveOnRequest, resolveOnline, scheduleResolve } from "./catalogResolve";
+import { ownRank, pageKind, saleYearOf, sourceLine, type CatalogSourceLine, type PageKind } from "./catalogMatch";
 import { isQhHouse } from "./qhHouses";
-import { searchQhCatalog, type QhSearchHit } from "./qhIndex";
+import { scheduleQhBooks, searchQhCatalog, type QhSearchHit } from "./qhIndex";
 import type { QhConflict } from "./qhPage";
 import type { BuiltCatalog } from "./catalogBuild";
 
@@ -35,9 +36,13 @@ export type CatalogHit = {
   note?: string;
   breed?: "TB" | "QH";
   built?: BuiltCatalog;
+  /** Sale company, sale, hip, official URL, and the date that line was taken from. */
+  provenance?: CatalogSourceLine;
 };
 
-export type CatalogSearch = { q: string; results: CatalogHit[]; suggestions: string[]; conflict?: QhConflict };
+export type ResolveStatus = "off" | "pending" | "ready" | "miss";
+
+export type CatalogSearch = { q: string; results: CatalogHit[]; suggestions: string[]; resolveStatus: ResolveStatus; conflict?: QhConflict };
 
 type Row = {
   hip_id: string;
@@ -239,12 +244,13 @@ export async function searchCatalog(raw: string | CatalogFields): Promise<Catalo
     : { q: clip(raw.q), name: clip(raw.name), sire: clip(raw.sire), dam: clip(raw.dam), year: raw.year ?? null, breed: raw.breed === "QH" || raw.breed === "TB" ? raw.breed : "" };
   const shown = fields.q || fields.name || [fields.sire, fields.dam].filter(Boolean).join(" x ");
   const searchable = [fields.q, fields.name, fields.sire, fields.dam].some((part) => normalizeQuery(part).length >= 2);
-  if (!searchable) return { q: shown, results: [], suggestions: [] };
+  if (!searchable) return { q: shown, results: [], suggestions: [], resolveStatus: "off" };
   if (fields.breed === "QH") {
     const qh = await searchQhCatalog(fields);
-    const results = qh.hits.map(qhHit).slice(0, 12);
+    const results = arrangeHits(fields, qh.hits.map(qhHit), false).slice(0, 12);
+    const resolveStatus = results.length ? "ready" : qhResolveStatus();
     const suggestions = results.length ? [] : await suggestNames(fields.name || fields.dam || fields.sire || fields.q || shown);
-    return { q: shown, results, suggestions, ...(qh.conflict ? { conflict: qh.conflict } : {}) };
+    return { q: shown, results, suggestions, resolveStatus, ...(qh.conflict ? { conflict: qh.conflict } : {}) };
   }
   const ask = parseAsk(fields.q);
   if (fields.sire) ask.sire = normalizeQuery(fields.sire);
@@ -254,7 +260,7 @@ export async function searchCatalog(raw: string | CatalogFields): Promise<Catalo
   try {
     rows = await candidates(ask, extra);
   } catch {
-    return { q: shown, results: [], suggestions: [] };
+    return { q: shown, results: [], suggestions: [], resolveStatus: "off" };
   }
   const ranked = rows
     .filter((row) => !isQhHouse(row.source))
@@ -265,11 +271,73 @@ export async function searchCatalog(raw: string | CatalogFields): Promise<Catalo
   const ids = await pageIds(ranked.map((row) => row.row.hip_id));
   const results = ranked.map((row) => ({ ...hit(row.row, row.reason), catalogPageId: ids.get(row.row.hip_id) ?? row.row.hip_id }));
   const indexHits = featureOn("catalogLookup") ? await indexResults(fields, ask.hip) : [];
-  const resolved = featureOn("catalogLookup") && onlineResolveOn() ? await resolvedHits(fields) : [];
+  const online = await onlineHits(fields);
   const qh = fields.breed === "TB" ? { hits: [] as QhSearchHit[], conflict: null } : await searchQhCatalog(fields);
-  const merged = dedupeCatalog([...qh.hits.map(qhHit), ...resolved.map((hit) => ({ ...hit, breed: "TB" as const })), ...results.map((hit) => ({ ...hit, breed: "TB" as const })), ...indexHits.map((hit) => ({ ...hit, breed: "TB" as const }))]).slice(0, 12);
+  const merged = arrangeHits(
+    fields,
+    dedupeCatalog([
+      ...qh.hits.map(qhHit),
+      ...online.hits.map((hit) => ({ ...hit, breed: "TB" as const })),
+      ...results.map((hit) => ({ ...hit, breed: "TB" as const })),
+      ...indexHits.map((hit) => ({ ...hit, breed: "TB" as const })),
+    ]),
+    online.status === "pending",
+  ).slice(0, 12);
   const suggestions = merged.length ? [] : await suggestNames(fields.name || fields.dam || fields.sire || fields.q || shown);
-  return { q: shown, results: merged, suggestions, ...(qh.conflict ? { conflict: qh.conflict } : {}) };
+  let resolveStatus = online.status;
+  if (!merged.length && resolveStatus !== "pending" && fields.breed !== "TB") resolveStatus = qhResolveStatus();
+  if (resolveStatus === "off" && merged.length) resolveStatus = "ready";
+  return { q: shown, results: merged, suggestions, resolveStatus, ...(qh.conflict ? { conflict: qh.conflict } : {}) };
+}
+
+function qhResolveStatus(): ResolveStatus {
+  if (!featureOn("qhCatalogs")) return "off";
+  return scheduleQhBooks() ? "pending" : "miss";
+}
+
+async function onlineHits(fields: { q: string; name: string; sire: string; dam: string; year: number | null }): Promise<{ hits: CatalogHit[]; status: ResolveStatus }> {
+  if (!featureOn("catalogLookup") || !onlineResolveOn()) return { hits: [], status: "off" };
+  const ask = { name: fields.name || (!fields.sire && !fields.dam ? fields.q : ""), sire: fields.sire, dam: fields.dam, year: fields.year };
+  if (auctionNameKey(ask.name).length < 3 && auctionNameKey(ask.sire).length < 3) return { hits: [], status: "off" };
+  const cached = await peekResolve(ask);
+  if (cached) return { hits: cached.map(resolveHit), status: cached.length ? "ready" : "miss" };
+  if (resolveOnRequest()) {
+    const hits = await resolvedHits(fields);
+    return { hits, status: hits.length ? "ready" : "miss" };
+  }
+  scheduleResolve(ask);
+  return { hits: [], status: "pending" };
+}
+
+/** A title of "Sire – Dam, 2019" is an unnamed hip. A registered name is the horse the page is about. */
+function printedName(hit: CatalogHit): string {
+  const title = hit.displayName.trim();
+  const parents = [hit.sire, hit.dam].filter(Boolean).join(" – ");
+  if (!title || (parents && (title === parents || title.startsWith(`${parents},`) || title.startsWith(`${parents} `)))) return "";
+  return title;
+}
+
+function factOf(hit: CatalogHit): { name: string; sire: string; dam: string; foalingYear: number | null; saleYear: number | null } {
+  const foalingYear = hit.foalingYear ?? null;
+  return {
+    name: printedName(hit),
+    sire: hit.sire,
+    dam: hit.dam,
+    foalingYear,
+    saleYear: saleYearOf(hit.officialCatalogUrl || "", hit.saleDate, foalingYear),
+  };
+}
+
+/** Drop another horse and the wrong year. Prefer the yearling page. While a fetch is still running, don't lead with a later sale. */
+function arrangeHits(ask: { name: string; sire: string; dam: string; year: number | null }, hits: CatalogHit[], pending: boolean): CatalogHit[] {
+  if (!auctionNameKey(ask.sire) || !auctionNameKey(ask.dam)) return hits;
+  const tagged = hits.map((hit) => ({ hit, kind: pageKind(ask, factOf(hit)) as PageKind }));
+  const kept = tagged.filter((row) => row.kind !== "reject");
+  const found = kept.some((row) => row.kind === "found");
+  const visible = pending && !found ? [] : kept;
+  return visible
+    .sort((a, b) => ownRank(ask, factOf(a.hit)) - ownRank(ask, factOf(b.hit)) || a.hit.hip.localeCompare(b.hit.hip))
+    .map((row) => ({ ...row.hit, identity: row.kind === "found" ? "exact" as const : "suggested" as const }));
 }
 
 function qhHit(hit: QhSearchHit): CatalogHit {
@@ -290,6 +358,7 @@ function qhHit(hit: QhSearchHit): CatalogHit {
     breed: "QH",
     ...(hit.note ? { note: hit.note } : {}),
     ...(hit.built ? { built: hit.built } : {}),
+    ...provenance(hit.officialCatalogUrl, hit.sale, hit.hip, hit.saleDate),
   };
 }
 
@@ -323,10 +392,38 @@ async function resolvedHits(fields: { q: string; name: string; sire: string; dam
       identity: hit.identity,
       lines: hit.lines,
       ...(hit.note ? { note: hit.note } : {}),
+      ...provenance(hit.officialCatalogUrl, hit.sale, hit.hip, hit.saleDate, hit.lines.find((line) => line.fetchedAt)?.fetchedAt),
     }));
   } catch {
     return [];
   }
+}
+
+function provenance(url: string, sale: string, hip: string, saleDate: string | null, fetchedAt?: string): { provenance: CatalogSourceLine } | Record<string, never> {
+  const line = sourceLine({ url, sale, hip, saleDate, fetchedAt });
+  if (!line.officialCatalogUrl && !line.sale) return {};
+  return { provenance: line };
+}
+
+function resolveHit(hit: Awaited<ReturnType<typeof resolveOnline>>[number]): CatalogHit {
+  return {
+    catalogPageId: "",
+    horseId: null,
+    displayName: hit.displayName,
+    hip: hit.hip,
+    sale: hit.sale,
+    saleDate: hit.saleDate,
+    sire: hit.sire,
+    dam: hit.dam,
+    ...(hit.foalingYear ? { foalingYear: hit.foalingYear } : {}),
+    ...(hit.officialCatalogUrl.startsWith("https://") ? { officialCatalogUrl: hit.officialCatalogUrl } : {}),
+    matchReason: hit.identity === "exact" ? "name" as const : "sire_dam" as const,
+    source: "index" as const,
+    identity: hit.identity,
+    lines: hit.lines,
+    ...(hit.note ? { note: hit.note } : {}),
+    ...provenance(hit.officialCatalogUrl, hit.sale, hit.hip, hit.saleDate, hit.lines.find((line) => line.fetchedAt)?.fetchedAt),
+  };
 }
 
 function indexIdentity(
@@ -361,6 +458,7 @@ async function indexResults(fields: { q: string; name: string; sire: string; dam
       matchReason: row.matchReason,
       source: "index" as const,
       identity: indexIdentity(row, fields),
+      ...provenance(row.catalog_url, row.sale_name, row.hip, row.sale_date ? String(row.sale_date).slice(0, 10) : null),
     }));
   } catch {
     return [];
