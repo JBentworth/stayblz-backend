@@ -9,6 +9,7 @@
  */
 import { supabase } from "../supabase";
 import { auctionNameKey } from "./facts";
+import { saleYearOf, sourceLine, type CatalogSourceLine } from "./catalogMatch";
 import { headerFromPdfText } from "./catalogAccuracy";
 import { buildOwnCatalog, rebuildCatalog, type BuiltCatalog, type CatalogSale, type CatalogTextPage } from "./catalogBuild";
 import { CatalogFetchError, catalogFetch } from "./http";
@@ -317,7 +318,23 @@ const rowsBySire = (ask: BuiltAsk) => rows(hips().eq("sire_key", auctionNameKey(
 function nearestYear(list: HipRow[], year: number | null): HipRow[] {
   const unique = [...new Map(list.map((row) => [pageKey(row), row])).values()];
   const rank = (row: HipRow) => (row.foaling_year == null ? 0.5 : year == null ? 1 - row.foaling_year / 10_000 : Math.abs(row.foaling_year - year));
-  return unique.sort((a, b) => rank(a) - rank(b));
+  // The yearling sale is the year after the foal was born. A later sale of the same foal waits behind it.
+  const yearling = (row: HipRow) => {
+    const saleYear = saleYearOf(row.catalog_url, row.sale_date, row.foaling_year);
+    return year != null && saleYear === year + 1 ? 0 : 1;
+  };
+  return unique.sort((a, b) => rank(a) - rank(b) || yearling(a) - yearling(b) || a.hip.localeCompare(b.hip));
+}
+
+export function provenanceOf(page: BuiltCatalog, sale?: { sale: string; hip: string; date: string; sourceUrl: string; fetchedAt: string } | null): CatalogSourceLine {
+  const book = sale ?? page.sales[0];
+  return sourceLine({
+    url: book?.sourceUrl || page.header.source.sourceUrl,
+    sale: book?.sale || page.header.source.citation,
+    hip: book?.hip || "",
+    saleDate: book?.date || null,
+    fetchedAt: book?.fetchedAt || page.header.source.fetchedAt,
+  });
 }
 
 // ————— One hip's page: saved copy, else the official PDF —————

@@ -374,3 +374,30 @@ export function booksFromText(
 }
 
 export { loginOnlyCatalog };
+
+let qhBooks: Promise<void> | null = null;
+
+/**
+ * The hip index is empty until a book is read. One background pass reads the public Quarter Horse books.
+ * Tests do not start it. It does not write user accounts or horse records.
+ */
+export function scheduleQhBooks(): boolean {
+  if (!qhCatalogsOn()) return false;
+  if (process.env.NODE_ENV === "test" && (process.env.CATALOG_RESOLVE_ASYNC ?? "").trim().toLowerCase() !== "on") return false;
+  if (!qhBooks) qhBooks = indexConfiguredBooks().catch(() => undefined);
+  return true;
+}
+
+async function indexConfiguredBooks(): Promise<void> {
+  const fetchedAt = new Date().toISOString();
+  for (const book of QH_BOOKS) {
+    const texts: { url: string; text: string }[] = [];
+    for (const url of book.urls) {
+      const got = await fetchQhBookText(url);
+      if ("text" in got && got.text) texts.push({ url, text: got.text });
+    }
+    if (!texts.length) continue;
+    const built = booksFromText(book, texts, "", fetchedAt);
+    await saveQhEntries(built.entries, built.sales);
+  }
+}

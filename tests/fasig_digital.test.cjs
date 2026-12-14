@@ -119,6 +119,12 @@ test("Anonymity is hip 659 in the Fasig Digital sale, with every line sourced", 
   assert.equal(hit.foalingYear, 2014);
   assert.equal(hit.sale, "December Digital Sale 2026");
   assert.equal(hit.officialCatalogUrl, "https://digital.fasigtipton.com/sales/entry/9147/anonymity");
+  assert.equal(hit.provenance.company, "Fasig-Tipton Digital");
+  assert.equal(hit.provenance.sale, "December Digital Sale 2026");
+  assert.equal(hit.provenance.hip, "659");
+  assert.equal(hit.provenance.officialCatalogUrl, hit.officialCatalogUrl);
+  assert.match(hit.provenance.sourceDate, /^\d{4}-\d{2}-\d{2}$/);
+  assert.equal(body.resolveStatus, "ready");
   const lines = new Map(hit.lines.map((line) => [line.label, line]));
   assert.equal(lines.get("Buyer").value, "J Bentworth");
   assert.equal(lines.get("Price").value, "$11,000");
@@ -177,6 +183,32 @@ test("Panther Island resolves to Fasig October 2020 hip 98, and the page does no
   for (const line of hit.lines) assert.equal(line.sourceUrl, hit.officialCatalogUrl);
   const named = await supabase.from("auction_hip_index").select("registered_name").ilike("registered_name", "%Panther%");
   assert.equal(named.data.length, 0);
+  assert.equal(hit.provenance.company, "Fasig-Tipton");
+  assert.equal(hit.provenance.hip, "98");
+  assert.equal(hit.provenance.officialCatalogUrl, hit.officialCatalogUrl);
+});
+
+test("Panther Island's own entry is October 2020 hip 98, not the 2021 Gulfstream sale of the same foal", async () => {
+  await supabase.from("auction_hip_index").insert({
+    house: "fasig",
+    sale_code: "0331",
+    sale_name: "The Gulfstream Sale",
+    sale_date: "2021-03-31",
+    hip: "124",
+    sire: "Speightstown",
+    dam: "Holiday Blues",
+    sire_key: "speightstown",
+    dam_key: "holiday blues",
+    foaling_year: 2019,
+    catalog_url: "https://www.fasigtipton.com/catalogs/2021/0331/124.pdf",
+    source_url: "https://www.fasigtipton.com/catalogs/2021/0331/124.pdf",
+  });
+  const body = await search("name=" + encodeURIComponent("Panther Island") + "&sire=Speightstown&dam=" + encodeURIComponent("Holiday Blues") + "&year=2019");
+  assert.equal(body.results[0].hip, "98");
+  assert.equal(body.results[0].identity, "exact");
+  const gulf = body.results.find((row) => row.hip === "124");
+  assert.equal(gulf == null || gulf.identity !== "exact", true);
+  assert.notEqual(body.results[0].hip, "124");
 });
 
 function fact(name, sire, dam, year, hip, named) {

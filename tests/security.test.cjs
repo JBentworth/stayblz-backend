@@ -74,10 +74,11 @@ const PUBLIC_ROUTES = [
   'GET /api/auction/sales/:id/hips',
   'GET /api/auction/hips/:id',
   'GET /api/public/racing/horses/:id/sales-history', // auction results for a published racing horse
-  'GET /api/horses/:id/sales-history', // same, racing horse id (not a stable inventory horse)
+  'GET /api/horses/:id/sales-history', // racing horse, or a community horse the visitor is allowed to see
   'GET /api/horses/:id/catalog-pages', // rebuilt catalog pages. Off when FEATURE_AUCTION_ARCHIVE=off (404).
   'GET /api/public/racing/horses/:id/catalog-pages',
   'GET /api/search/catalog', // catalog search. Off when FEATURE_AUCTION_ARCHIVE=off (404).
+  'GET /api/catalog-hips/:id', // hip, sale, and official catalog link. Off when FEATURE_CATALOG_LOOKUP=off (404).
   'GET /api/catalog-hips/:id/page', // free preview or an already bought page. Off when FEATURE_CATALOG_LOOKUP=off (404).
   'GET /api/catalog/built', // public sale facts only. Private notes are a separate read and stay 403. Off unless FEATURE_CATALOG_ANY_HORSE is exactly on (404).
   'GET /api/stallions/:id/sales-history', // draft stallions 404 for anyone but the owner and staff

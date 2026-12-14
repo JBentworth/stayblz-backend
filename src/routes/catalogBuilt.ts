@@ -1,6 +1,6 @@
 import { Router, type Request, type Response } from "express";
 import { catalogPaywallOn, featureGate } from "../lib/features";
-import { CatalogBusyError, findBuiltCatalog } from "../lib/auction/catalogBuilt";
+import { CatalogBusyError, findBuiltCatalog, provenanceOf } from "../lib/auction/catalogBuilt";
 import { horseAccess } from "../lib/communityHorses";
 import { supabase } from "../lib/supabase";
 import { asyncRoute } from "../middleware/asyncRoute";
@@ -55,7 +55,8 @@ router.get("/built", optionalAuth, builtLimit, asyncRoute(async (req: Request, r
   try {
     const built = await findBuiltCatalog({ name, sire, dam, year: Number.isInteger(year) && year >= 1980 && year <= 2100 ? year : null });
     if (!built) return res.status(404).json({ error: "No sale catalog page is on file for this horse.", code: "catalog_not_on_file" });
-    res.json({ built });
+    const source = provenanceOf(built);
+    res.json({ built: { ...built, source, provenance: source } });
   } catch (error) {
     if (!(error instanceof CatalogBusyError)) throw error;
     res.status(503).json({ error: "The sale catalogs are busy. Try again in a moment.", code: "catalog_busy" });

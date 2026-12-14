@@ -1,3 +1,5 @@
+import path from "node:path";
+import { Worker } from "node:worker_threads";
 import pdfParse from "pdf-parse";
 
 /**
@@ -7,6 +9,17 @@ import pdfParse from "pdf-parse";
  */
 export async function extractPdfText(body: Buffer): Promise<string> {
   if (body.length < 5 || body.subarray(0, 4).toString("latin1") !== "%PDF") return "";
+  // A whole sale book is parsed off the request thread so a long read cannot stall the other API calls.
+  if (body.length > 400_000 && process.env.NODE_ENV !== "test") {
+    const text = await extractPdfOffThread(body);
+    if (text != null) return text;
+  }
+  return extractPdfInline(body);
+}
+
+/** Used by the worker. A live request should call extractPdfText so a large file leaves the event loop. */
+export async function extractPdfInline(body: Buffer): Promise<string> {
+  if (body.length < 5 || body.subarray(0, 4).toString("latin1") !== "%PDF") return "";
   try {
     const bytes = new Uint8Array(body.byteLength);
     bytes.set(body);
@@ -15,4 +28,30 @@ export async function extractPdfText(body: Buffer): Promise<string> {
   } catch {
     return "";
   }
+}
+
+function extractPdfOffThread(body: Buffer): Promise<string | null> {
+  return new Promise((resolve) => {
+    let worker: Worker;
+    try {
+      worker = new Worker(path.join(__dirname, "pdfWorker.js"));
+    } catch {
+      resolve(null);
+      return;
+    }
+    const timer = setTimeout(() => {
+      worker.terminate().catch(() => undefined);
+      resolve(null);
+    }, 25_000);
+    worker.once("message", (text: unknown) => {
+      clearTimeout(timer);
+      worker.terminate().catch(() => undefined);
+      resolve(typeof text === "string" ? text : null);
+    });
+    worker.once("error", () => {
+      clearTimeout(timer);
+      resolve(null);
+    });
+    worker.postMessage(body);
+  });
 }

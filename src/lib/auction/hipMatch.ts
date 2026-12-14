@@ -1,6 +1,6 @@
 /**
  * A Stayblz horse and a catalog hip match on normalized sire + dam.
- * Foaling year only orders the list. Nothing here confirms a match.
+ * A foal year that is not the horse's birth year is not this horse. Nothing here confirms a named horse.
  */
 import { auctionNameKey } from "./facts";
 
@@ -30,6 +30,7 @@ export function rankHipMatches(
   if (!sire || !dam) return [];
   return hips
     .filter((hip) => (hip.sireKey || auctionNameKey(hip.sire)) === sire && (hip.damKey || auctionNameKey(hip.dam)) === dam)
+    .filter((hip) => horse.year == null || hip.foalingYear == null || hip.foalingYear === horse.year)
     .map((hip) => ({
       ...hip,
       status: "suggested" as const,

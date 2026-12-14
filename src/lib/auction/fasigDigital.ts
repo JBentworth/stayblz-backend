@@ -48,7 +48,7 @@ const SEX: Record<string, string> = { M: "mare", F: "filly", C: "colt", G: "geld
 
 export function digitalEventsFrom(body: string): { id: string; title: string }[] {
   const json = jsonFrom(body);
-  const events = arrayAt(json, "events") ?? arrayAt(json?.props, "events") ?? [];
+  const events = firstList(json?.events, json?.props?.events);
   return events
     .map((row) => ({ id: String(row?.id ?? ""), title: String(row?.title ?? "") }))
     .filter((row) => row.id && row.title);
@@ -56,7 +56,7 @@ export function digitalEventsFrom(body: string): { id: string; title: string }[]
 
 export function digitalListingsFrom(body: string, origin = "https://digital.fasigtipton.com"): DigitalListing[] {
   const json = jsonFrom(body);
-  const rows = arrayAt(json?.listings, "data") ?? arrayAt(json, "listings") ?? [];
+  const rows = firstList(json?.listings?.data, json?.listings, json?.props?.listings?.data, json?.props?.listings);
   return rows.map((row) => listingFrom(row, origin)).filter((row): row is DigitalListing => !!row);
 }
 
@@ -157,9 +157,14 @@ function jsonFrom(body: string): any {
   }
 }
 
-function arrayAt(value: any, key: string): Record<string, unknown>[] {
-  const list = value?.[key];
-  return Array.isArray(list) ? list.filter((row) => row && typeof row === "object") : [];
+/** The first list that actually has rows. An empty list is not a hit, so a nested Inertia `props.events` is still read. */
+function firstList(...values: unknown[]): Record<string, unknown>[] {
+  for (const value of values) {
+    if (!Array.isArray(value)) continue;
+    const rows = value.filter((row) => row && typeof row === "object") as Record<string, unknown>[];
+    if (rows.length) return rows;
+  }
+  return [];
 }
 
 function clean(value: unknown): string {

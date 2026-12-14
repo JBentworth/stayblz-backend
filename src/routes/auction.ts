@@ -6,6 +6,7 @@ import { isUuid } from "../middleware/stable";
 import { roleRank } from "../lib/accounts";
 import { supabase } from "../lib/supabase";
 import { loadCommunityHorse } from "../lib/communityHorses";
+import { sourceLine, type CatalogSourceLine } from "../lib/auction/catalogMatch";
 import { featureGate, featureOn } from "../lib/features";
 import { ingestJob, parseIngestRequest, startIngestJob } from "../lib/auction/ingest";
 import { samplePublicIndexes } from "../lib/auction/hipCrawl";
@@ -116,38 +117,111 @@ async function historyFor(column: "horse_id" | "stallion_id" | "owner_horse_id",
   res.json({ [column === "horse_id" ? "horseId" : column === "stallion_id" ? "stallionId" : "ownerHorseId"]: id, sales: salesOut });
 }
 
-/** GET /api/horses/:id/sales-history and GET /api/public/racing/horses/:id/sales-history. id is a racing horse. */
+/** A community horse the caller is not allowed to see stays a 404. An empty viewer is not a uuid. */
+async function communityHorseVisible(viewer: string, horse: { owner_id: string; visibility: string }): Promise<boolean> {
+  if (viewer && viewer === horse.owner_id) return true;
+  let level = horse.visibility;
+  if (level === "inherit") {
+    const profile = await supabase.from("community_profiles").select("inventory_visibility").eq("user_id", horse.owner_id).maybeSingle();
+    if (profile.error) throw profile.error;
+    level = profile.data?.inventory_visibility ?? "members";
+  }
+  if (level === "members") return true;
+  if (level !== "followers" || !isUuid(viewer)) return false;
+  const follow = await supabase.from("community_follows").select("follower_id").eq("follower_id", viewer).eq("followee_id", horse.owner_id).maybeSingle();
+  if (follow.error) throw follow.error;
+  return !!follow.data;
+}
+
+function pageSource(
+  sale: { name?: string; startDate?: string | null } | null,
+  house: House | undefined,
+  document: Record<string, unknown>,
+  hip: { hip?: string; source_pdf_url?: string } | undefined,
+): CatalogSourceLine {
+  const url = (typeof document.officialUrl === "string" && document.officialUrl) || hip?.source_pdf_url || "";
+  const hipNo = (typeof document.hip === "string" && document.hip) || hip?.hip || "";
+  return sourceLine({
+    url,
+    house: house?.name || "",
+    sale: sale?.name || "",
+    hip: hipNo,
+    saleDate: sale?.startDate ?? null,
+  });
+}
+
+type HorseSubject = { kind: "racing" | "owner"; id: string; name: string; sire: string; dam: string; year: number | null };
+
+/**
+ * A profile id is either a racing horse or a community horse (owner_horses).
+ * A private community horse stays hidden. A racing horse stays public, as before.
+ */
+async function horseSubject(req: Request, res: Response): Promise<HorseSubject | null> {
+  if (!isUuid(req.params.id)) {
+    res.status(404).json({ error: "Horse not found." });
+    return null;
+  }
+  const racing = await supabase.from("racing_horses").select("id,name,sire,dam,foaled_year").eq("id", req.params.id).maybeSingle();
+  if (racing.error) {
+    down(res, racing.error);
+    return null;
+  }
+  if (racing.data) {
+    return { kind: "racing", id: racing.data.id, name: racing.data.name ?? "", sire: racing.data.sire ?? "", dam: racing.data.dam ?? "", year: racing.data.foaled_year ?? null };
+  }
+  const owner = await supabase.from("owner_horses").select("id,owner_id,name,sire,dam,foaled_year,visibility").eq("id", req.params.id).maybeSingle();
+  if (owner.error) {
+    down(res, owner.error);
+    return null;
+  }
+  if (!owner.data) {
+    res.status(404).json({ error: "Horse not found." });
+    return null;
+  }
+  const viewer = (req as Partial<AuthenticatedRequest>).user?.id ?? "";
+  const visible = await communityHorseVisible(viewer, owner.data).catch((error: { code?: string }) => {
+    down(res, error);
+    return null;
+  });
+  if (visible == null) return null;
+  if (!visible) {
+    res.status(404).json({ error: "Horse not found." });
+    return null;
+  }
+  return { kind: "owner", id: owner.data.id, name: owner.data.name ?? "", sire: owner.data.sire ?? "", dam: owner.data.dam ?? "", year: owner.data.foaled_year ?? null };
+}
+
+/** GET /api/horses/:id/sales-history and GET /api/public/racing/horses/:id/sales-history. */
 export const horseSalesHistory = [
+  optionalAuth,
   readLimit,
   asyncRoute(async (req: Request, res: Response) => {
-    if (!isUuid(req.params.id)) return res.status(404).json({ error: "Horse not found." });
-    const horse = await supabase.from("racing_horses").select("id").eq("id", req.params.id).maybeSingle();
-    if (horse.error) return down(res, horse.error);
-    if (!horse.data) return res.status(404).json({ error: "Horse not found." });
-    await historyFor("horse_id", req.params.id, res);
+    const horse = await horseSubject(req, res);
+    if (!horse) return;
+    await historyFor(horse.kind === "owner" ? "owner_horse_id" : "horse_id", horse.id, res);
   }),
 ];
 
 /** GET /api/horses/:id/catalog-pages and the public racing horse page. Off means 404. */
 export const horseCatalogPages = [
   featureGate("auctionArchive"),
+  optionalAuth,
   readLimit,
   asyncRoute(async (req: Request, res: Response) => {
-    if (!isUuid(req.params.id)) return res.status(404).json({ error: "Horse not found." });
-    const horse = await supabase.from("racing_horses").select("id,sire,dam,foaled_year").eq("id", req.params.id).maybeSingle();
-    if (horse.error) return down(res, horse.error);
-    if (!horse.data) return res.status(404).json({ error: "Horse not found." });
-    const record = await stayblzRaceRecord(req.params.id);
+    const horse = await horseSubject(req, res);
+    if (!horse) return;
+    const record = horse.kind === "racing" ? await stayblzRaceRecord(horse.id) : { error: null, record: null };
     if (record.error) return down(res, record.error);
-    const history = await supabase.from("sales_history").select("hip_id,status,price,currency,buyer,consignor").eq("horse_id", req.params.id).limit(50);
+    const historyColumn = horse.kind === "owner" ? "owner_horse_id" : "horse_id";
+    const history = await supabase.from("sales_history").select("hip_id,status,price,currency,buyer,consignor").eq(historyColumn, horse.id).limit(50);
     if (history.error) return down(res, history.error);
-    const matches = await supabase.from("hip_matches").select("hip_id").eq("horse_id", req.params.id).eq("confirmed", true).eq("rejected", false).limit(50);
+    const matches = await supabase.from("hip_matches").select("hip_id").eq(historyColumn, horse.id).eq("confirmed", true).eq("rejected", false).limit(50);
     if (matches.error) return down(res, matches.error);
     const suggestions = featureOn("catalogLookup")
-      ? await suggestionsForHorse({ id: req.params.id, sire: horse.data.sire ?? "", dam: horse.data.dam ?? "", year: horse.data.foaled_year ?? null })
+      ? await suggestionsForHorse({ id: horse.id, sire: horse.sire, dam: horse.dam, year: horse.year })
       : [];
     const hipIds = [...new Set([...(history.data ?? []).map((row: { hip_id: string }) => row.hip_id), ...(matches.data ?? []).map((row: { hip_id: string }) => row.hip_id)])];
-    if (!hipIds.length) return res.json({ horseId: req.params.id, raceRecord: record.record, pages: [], suggestions });
+    if (!hipIds.length) return res.json({ horseId: horse.id, raceRecord: record.record, pages: [], suggestions });
     const pages = await supabase.from("auction_catalog_pages").select("id,hip_id,source,document").in("hip_id", hipIds).limit(50);
     if (pages.error) return down(res, pages.error);
     const hips = await supabase.from("auction_hips").select("id,sale_id,hip,source_pdf_url").in("id", hipIds).limit(50);
@@ -166,7 +240,7 @@ export const horseCatalogPages = [
     const hipById = new Map((hips.data ?? []).map((row: { id: string }) => [row.id, row]));
     const pagesOut = (pages.data ?? [])
       .map((row: { id: string; hip_id: string; document: Record<string, unknown> }) => {
-        const hip = hipById.get(row.hip_id) as { sale_id: string; source_pdf_url?: string } | undefined;
+        const hip = hipById.get(row.hip_id) as { sale_id: string; hip?: string; source_pdf_url?: string } | undefined;
         const sale = hip ? sales.get(hip.sale_id) : undefined;
         const result = resultByHip.get(row.hip_id) as { status?: string; price?: unknown; currency?: string; buyer?: string; consignor?: string } | undefined;
         const document = row.document ?? {};
@@ -185,7 +259,7 @@ export const horseCatalogPages = [
               }
             : {}),
           id: row.id,
-          horseId: req.params.id,
+          horseId: horse.id,
           hipId: row.hip_id,
           officialUrl: (document.officialUrl as string) || hip?.source_pdf_url || null,
           officialCatalogUrl: (document.officialUrl as string) || hip?.source_pdf_url || null,
@@ -197,10 +271,11 @@ export const horseCatalogPages = [
           result: result
             ? { status: result.status, price: money(result.price), currency: result.currency || "USD", buyer: result.buyer ?? "", consignor: result.consignor ?? "" }
             : null,
+          source: pageSource(saleView, houses.get(sale?.house_id ?? ""), document, hip),
         };
       })
       .sort((a, b) => ((b.sale?.year ?? 0) - (a.sale?.year ?? 0)) || String(a.hipId).localeCompare(String(b.hipId)));
-    res.json({ horseId: req.params.id, raceRecord: record.record, pages: pagesOut, suggestions });
+    res.json({ horseId: horse.id, raceRecord: record.record, pages: pagesOut, suggestions });
   }),
 ];
 
