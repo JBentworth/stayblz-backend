@@ -79,6 +79,7 @@ const PUBLIC_ROUTES = [
   'GET /api/public/racing/horses/:id/catalog-pages',
   'GET /api/search/catalog', // catalog search. Off when FEATURE_AUCTION_ARCHIVE=off (404).
   'GET /api/catalog-hips/:id/page', // free preview or an already bought page. Off when FEATURE_CATALOG_LOOKUP=off (404).
+  'GET /api/catalog/built', // public sale facts only. Private notes are a separate read and stay 403. Off unless FEATURE_CATALOG_ANY_HORSE is exactly on (404).
   'GET /api/stallions/:id/sales-history', // draft stallions 404 for anyone but the owner and staff
   'POST /api/public/stallions/:id/mating',
   // Marketplace cards for the Shopify store: the horse and one photo, nothing about the seller.
