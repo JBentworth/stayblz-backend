@@ -57,6 +57,8 @@ export function horseView(
     role?: HorseRole | null;
     careAccess?: "lead" | "coowner" | "provider" | null;
     coOwners?: number;
+    /** A care grant from the owner. Not ownership, and not enough to see a private horse. */
+    granted?: boolean;
     breedEvidence?: { needs_review?: boolean | null; matched_at?: string | null; owner_mismatch?: boolean | null } | null;
   },
 ) {
@@ -101,6 +103,7 @@ export function horseView(
       lastRace: s.last_race,
     },
     mine: opts.mine,
+    granted: !!opts.granted,
     // Co-ownership (owners only): the viewer's role, whether co-owner edits need approval, how many co-owners.
     role: opts.mine ? (opts.role ?? "lead") : null,
     requireApproval: opts.mine ? !!h.require_approval : undefined,
@@ -300,6 +303,7 @@ export async function loadCommunityHorse(viewer: string, id: string) {
   const role = access && access.role !== "provider" ? access.role : null;
   if (!canSeeHorse(viewer, horse, ctx, role === "coowner")) return null;
   const mine = role !== null;
+  const granted = access?.role === "provider";
   const careAccess = access?.role === "provider" ? "provider" : role;
   const showEarnings = mine || ctx.showEarnings;
   const breedEvidence = featureOn("breedConfirmation") ? (await latestBreedEvidence([horse.id])).get(horse.id) ?? null : null;
@@ -328,6 +332,7 @@ export async function loadCommunityHorse(viewer: string, id: string) {
       imageCount: images.data?.length ?? 0,
       role,
       careAccess,
+      granted,
       coOwners: accepted.length - 1,
       breedEvidence,
     }),

@@ -1,0 +1,203 @@
+/**
+ * Fasig-Tipton Digital sale catalog (public events/catalog JSON) and a printed Fasig book.
+ * Fields come only from those pages. A missing name stays missing.
+ */
+import { auctionNameKey } from "./facts";
+
+export type DigitalListing = {
+  id: string;
+  hip: string;
+  name: string;
+  sire: string;
+  dam: string;
+  coveringSire: string;
+  color: string;
+  sex: string;
+  foaled: string;
+  year: number | null;
+  price: string;
+  buyer: string;
+  seller: string;
+  callout: string;
+  entryUrl: string;
+  imageUrl: string;
+};
+
+export type PrintedPage = {
+  hip: string;
+  sire: string;
+  dam: string;
+  year: number | null;
+  foaling: string;
+  color: string;
+  sex: string;
+  consignor: string;
+  namedOnPage: boolean;
+  name: string;
+};
+
+const COLOR: Record<string, string> = {
+  CH: "Chestnut",
+  B: "Bay",
+  BL: "Black",
+  GR: "Gray",
+  "DK B/": "Dark bay or brown",
+  "DK B": "Dark bay",
+};
+const SEX: Record<string, string> = { M: "mare", F: "filly", C: "colt", G: "gelding", H: "horse" };
+
+export function digitalEventsFrom(body: string): { id: string; title: string }[] {
+  const json = jsonFrom(body);
+  const events = arrayAt(json, "events") ?? arrayAt(json?.props, "events") ?? [];
+  return events
+    .map((row) => ({ id: String(row?.id ?? ""), title: String(row?.title ?? "") }))
+    .filter((row) => row.id && row.title);
+}
+
+export function digitalListingsFrom(body: string, origin = "https://digital.fasigtipton.com"): DigitalListing[] {
+  const json = jsonFrom(body);
+  const rows = arrayAt(json?.listings, "data") ?? arrayAt(json, "listings") ?? [];
+  return rows.map((row) => listingFrom(row, origin)).filter((row): row is DigitalListing => !!row);
+}
+
+export function printedPagesFrom(text: string): PrintedPage[] {
+  const pages: PrintedPage[] = [];
+  const chunks = text.split(/(?=Hip No\.?)/i).filter((chunk) => /Hip No/i.test(chunk));
+  for (const chunk of chunks) {
+    const page = printedPage(chunk);
+    if (page) pages.push(page);
+  }
+  if (!pages.length) {
+    const page = printedPage(text);
+    if (page) pages.push(page);
+  }
+  return pages;
+}
+
+export function saleCodeFromOctoberPage(body: string): string {
+  const start = body.match(/sale_start_date"\s*:\s*"(\d{2})-(\d{2})-\d{4}"/);
+  return start ? `${start[1]}${start[2]}` : "";
+}
+
+function listingFrom(row: Record<string, unknown>, origin: string): DigitalListing | null {
+  const name = clean(row.title);
+  const hip = clean(row.lot_number);
+  const sire = clean(row.sire);
+  const dam = clean(row.dam);
+  if (!name || !hip || !sire || !dam) return null;
+  const foaled = clean(row.dob);
+  const year = foaled ? Number(foaled.slice(0, 4)) : null;
+  const path = clean(row.url);
+  const entryUrl = path.startsWith("http") ? path : `${origin}${path.startsWith("/") ? "" : "/"}${path}`;
+  const sexCode = clean(row.sex).toUpperCase();
+  const colorCode = clean(row.color).toUpperCase();
+  return {
+    id: clean(row.id),
+    hip,
+    name,
+    sire,
+    dam,
+    coveringSire: clean(row.covering_sire),
+    color: COLOR[colorCode] ?? (colorCode ? colorCode : ""),
+    sex: SEX[sexCode] ?? "",
+    foaled,
+    year: Number.isInteger(year) ? year : null,
+    price: money(row.sold_price),
+    buyer: clean(row.winner_name),
+    seller: clean(row.seller_name),
+    callout: clean(row.callout),
+    entryUrl,
+    imageUrl: httpsOnly(row.hero),
+  };
+}
+
+function printedPage(chunk: string): PrintedPage | null {
+  const flat = chunk.replace(/[ \t]+/g, " ");
+  const hip = flat.match(/Hip No\.?\s*(?:Barn[^\n]*\n)?\s*(\d{1,5})/i)?.[1] ?? "";
+  const sire = flat.match(/\bBy\s+([A-Z][A-Za-z'’ .-]+?)\s+\(\d{4}\)/)?.[1]?.replace(/\s+/g, " ").trim() ?? "";
+  const dam = flat.match(/\b1st dam\s+([A-Z][A-Z'’ .-]+?)\s*,\s*by\b/)?.[1]?.replace(/\s+/g, " ").trim() ?? "";
+  if (!hip || !sire || !dam) return null;
+  const dated = flat.match(/\b(January|February|March|April|May|June|July|August|September|October|November|December)\s+(\d{1,2}),\s+(\d{4})\b/);
+  const foaling = dated ? `${dated[1]} ${dated[2]}, ${dated[3]}` : "";
+  const year = dated ? Number(dated[3]) : null;
+  const title = flat.match(/\b(Dark Bay or Brown|Dark Bay\/Br\.|Bay|Chestnut|Gray|Grey|Black|Brown)\s+(Colt|Filly|Mare|Gelding|Horse)\b/i);
+  const named = flat.match(/\bConsigned by[^\n]*\n\s*([A-Z][A-Za-z'’ .-]{2,40})\n/);
+  const consignor = flat.match(/Consigned by\s+([^\n]+)/i)?.[1]?.replace(/\s+/g, " ").trim() ?? "";
+  const name = named?.[1]?.trim() ?? "";
+  const looksLikeTitle = /colt|filly|mare|gelding|bay|chestnut|gray|brown/i.test(name);
+  return {
+    hip,
+    sire: titleCase(sire),
+    dam: titleCase(dam),
+    year,
+    foaling,
+    color: title?.[1]?.replace(/\s+/g, " ") ?? "",
+    sex: (title?.[2] ?? "").toLowerCase(),
+    consignor: consignor.slice(0, 160),
+    namedOnPage: !!name && !looksLikeTitle,
+    name: name && !looksLikeTitle ? name : "",
+  };
+}
+
+function jsonFrom(body: string): any {
+  const trimmed = body.trim();
+  if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+    try {
+      return JSON.parse(trimmed);
+    } catch {
+      return null;
+    }
+  }
+  const attr = body.match(/data-page="([^"]+)"/);
+  if (!attr) return null;
+  try {
+    return JSON.parse(attr[1].replace(/&quot;/g, '"').replace(/&amp;/g, "&"));
+  } catch {
+    return null;
+  }
+}
+
+function arrayAt(value: any, key: string): Record<string, unknown>[] {
+  const list = value?.[key];
+  return Array.isArray(list) ? list.filter((row) => row && typeof row === "object") : [];
+}
+
+function clean(value: unknown): string {
+  return String(value ?? "").replace(/\s+/g, " ").trim();
+}
+
+function httpsOnly(value: unknown): string {
+  const url = clean(value);
+  return url.startsWith("https://") ? url : "";
+}
+
+function money(value: unknown): string {
+  const raw = clean(value).replace(/,/g, "");
+  if (!raw) return "";
+  const amount = Number(raw);
+  if (!Number.isFinite(amount)) return "";
+  return `$${Math.round(amount).toLocaleString("en-US")}`;
+}
+
+function titleCase(value: string): string {
+  return value
+    .toLowerCase()
+    .replace(/\b[a-z]/g, (letter) => letter.toUpperCase())
+    .replace(/\bOf\b/g, "of");
+}
+
+export function listingMatches(
+  row: DigitalListing,
+  ask: { name: string; sire: string; dam: string; year: number | null },
+): "exact" | "parents" | null {
+  const name = auctionNameKey(ask.name);
+  const sire = auctionNameKey(ask.sire);
+  const dam = auctionNameKey(ask.dam);
+  const sameName = !!name && auctionNameKey(row.name) === name;
+  const sameSire = !!sire && auctionNameKey(row.sire) === sire;
+  const sameDam = !!dam && auctionNameKey(row.dam) === dam;
+  const yearOk = ask.year == null || row.year == null || ask.year === row.year;
+  if (sameName && (!sire || sameSire) && (!dam || sameDam) && yearOk) return "exact";
+  if (sameSire && sameDam && yearOk) return "parents";
+  return null;
+}

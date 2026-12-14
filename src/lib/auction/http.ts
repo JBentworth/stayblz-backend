@@ -1,5 +1,5 @@
 import { blockedCatalogHost } from "./facts";
-import { crawlBlocked, robotsAllows } from "./robots";
+import { hostRobotsAllow } from "./robots";
 
 export const AUCTION_USER_AGENT = "StayblzArchiveBot/1.0 (+https://stayblz-app.com)";
 
@@ -35,11 +35,15 @@ async function robotsAllow(url: URL): Promise<boolean> {
     } catch {
       status = 0;
     }
-    if (crawlBlocked(status, body)) decide = () => false;
-    else decide = (path: string) => robotsAllows(body, AUCTION_USER_AGENT, path);
+    decide = (path: string) => hostRobotsAllow(status, body, AUCTION_USER_AGENT, path);
     robotsDecisions.set(key, decide);
   }
   return decide(url.pathname);
+}
+
+/** Tests drop a remembered robots answer so the next fetch reads robots.txt again. */
+export function clearRobotsCache() {
+  robotsDecisions.clear();
 }
 
 /** Tests pass a stand-in. Pass null to put the real fetch back. */

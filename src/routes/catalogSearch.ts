@@ -12,14 +12,38 @@ const stubLimit = authLimit("catalog-stub", 20, 60 * 60_000);
 
 const router = Router();
 
-/** GET /api/search/catalog?q= Catalog pages when a horse search is empty or thin. */
+function text(value: unknown): string {
+  return typeof value === "string" ? value : "";
+}
+
+function breedOf(value: unknown): "" | "TB" | "QH" {
+  const raw = typeof value === "string" ? value.trim().toUpperCase().replace(/[^A-Z]/g, "") : "";
+  if (raw === "QH" || raw === "QUARTERHORSE") return "QH";
+  if (raw === "TB" || raw === "THOROUGHBRED") return "TB";
+  return "";
+}
+
+function yearOf(value: unknown): number | null {
+  if (typeof value !== "string" || !value.trim()) return null;
+  const year = Number(value);
+  if (!Number.isInteger(year) || year < 1980 || year > 2100) return null;
+  return year;
+}
+
+/** GET /api/search/catalog?q=&name=&sire=&dam=&year= Sale hips. Name, sire, and dam are separate. q still works. */
 router.get(
   "/catalog",
   featureGate("auctionArchive"),
   searchLimit,
   asyncRoute(async (req: Request, res: Response) => {
-    const q = typeof req.query.q === "string" ? req.query.q : "";
-    res.json(await searchCatalog(q));
+    res.json(await searchCatalog({
+      q: text(req.query.q),
+      name: text(req.query.name),
+      sire: text(req.query.sire),
+      dam: text(req.query.dam),
+      year: yearOf(req.query.year),
+      breed: breedOf(req.query.breed),
+    }));
   }),
 );
 

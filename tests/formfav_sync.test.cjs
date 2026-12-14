@@ -375,6 +375,8 @@ test("alerts: entered, rider change (once, spelling ignored), scratched, abandon
 });
 
 test("Public horses: most followed first, then A–Z, across pages", async () => {
+  // Eve has left the stable by the time this list is counted. Say so here too, so the count does not depend on an earlier test.
+  await db.query("delete from stable_memberships where stable_id=$1 and user_id=$2", [stable, eve]);
   // 30 members-visible horses of dan's; a few tracked by others.
   const { rows } = await db.query(
     "insert into owner_horses(owner_id,name,visibility) select $1, 'Public ' || lpad(g::text, 2, '0'), 'members' from generate_series(1, 30) g returning id, name",

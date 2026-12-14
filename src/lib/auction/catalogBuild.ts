@@ -1,0 +1,713 @@
+/**
+ * A Stayblz catalog page is rebuilt from catalog words. The auction house's page image is never the page.
+ * A section's text is a slice of the source, with line breaks and hyphenation joined. Words are not rewritten.
+ * Sales stay off the pedigree. Bold spans come from the PDF's own font names, one span at a time.
+ */
+import { catalogDrawnLines, catalogParagraphsFromPdf, type CatalogRun } from "./pdfEmphasis";
+
+export type SourceMark = { sourceUrl: string; fetchedAt: string; from: string; citation: string };
+
+/** One stretch of a line. Bold and italic come from that stretch's font, not from the words. */
+export type BuiltSpan = { text: string; bold: boolean; italic: boolean };
+
+/** `lead` is flush (the sire, a dam's own record, a race year, a produce year). `entry` is one offspring under a dam. */
+export type BuiltLine = { text: string; caps: boolean; kind: "lead" | "entry" | "footer"; spans: BuiltSpan[] };
+
+export type BuiltSection = {
+  id: string;
+  label: string;
+  /** Source slice, including its printed label. */
+  text: string;
+  /** Display lines. Joined with a space, they equal `text` once the printed label is removed. */
+  lines: BuiltLine[];
+  /** Set when a relative's page cannot supply this section. */
+  missing: string;
+  /** Set when the produce list is from an older catalog and no newer one was found. */
+  asOf: string;
+  source: SourceMark;
+};
+
+export type CatalogSale = {
+  sale: string;
+  hip: string;
+  date: string;
+  price: string;
+  buyer: string;
+  consignor: string;
+  inFoalTo: string;
+  sourceUrl: string;
+  fetchedAt: string;
+};
+
+export type BuiltCatalog = {
+  identity: "exact" | "suggested";
+  note: string;
+  title: string;
+  header: {
+    name: string;
+    sex: string;
+    color: string;
+    foaled: string;
+    state: string;
+    printed: string[];
+    /** The book's own title line when it is not the registered name, such as "Dark Bay or Brown Colt". */
+    bookTitle: string;
+    /** AQHA number printed under the name. */
+    registration: string;
+    breed: "TB" | "QH";
+    source: SourceMark;
+  };
+  bracket: { role: string; name: string; year: string }[];
+  sections: BuiltSection[];
+  sectionSources: { section: string; relative: string; sourceUrl: string }[];
+  sales: CatalogSale[];
+};
+
+export type CatalogAsk = { name: string; sire: string; dam: string; year: number | null; sex?: string; color?: string };
+
+export type CatalogTextPage = {
+  name: string;
+  sire: string;
+  dam: string;
+  year: number | null;
+  namedOnPage: boolean;
+  relation: "self" | "full_sibling" | "maternal_half" | "paternal_half" | "dam";
+  text: string;
+  sourceUrl: string;
+  fetchedAt: string;
+  citation?: string;
+};
+
+const MARKS = ["1st dam", "2nd dam", "3rd dam", "4th dam", "Race Record:", "Produce Record:"] as const;
+const FOOTER_AT = /Breeders['’] Cup nominated|KTDF\.|Engagements:|Accredited |Foaled in |Registered |Conceived |Embryo transfer\b/i;
+
+/**
+ * Join a hyphen that exists only because a PDF text run wrapped onto the next line.
+ * "Rancho Ber-\nnardo" becomes "Rancho Bernardo". A hyphen that is part of the word stays.
+ * A line break between two real words becomes one space.
+ */
+export function normalizeCatalogText(text: string): string {
+  return text
+    .replace(/\u0000/g, "")
+    .replace(/[’‘]/g, "'")
+    .replace(/[“”]/g, '"')
+    .replace(/-\r?\n\s*(?=[a-z])/g, "")
+    .replace(/[ \t]*\r?\n[ \t]*/g, " ")
+    .replace(/ {2,}/g, " ")
+    .trim();
+}
+
+type Parts = {
+  header: string;
+  sire: string;
+  dams: { generation: 1 | 2 | 3 | 4; text: string }[];
+  race: string;
+  produce: string;
+  footer: string;
+};
+
+export function catalogParts(text: string): Parts {
+  const flat = normalizeCatalogText(text);
+  const cuts: { key: string; at: number }[] = [];
+  for (const key of MARKS) {
+    const at = flat.toLowerCase().indexOf(key.toLowerCase());
+    if (at >= 0) cuts.push({ key, at });
+  }
+  cuts.sort((a, b) => a.at - b.at);
+  const byAt = flat.search(/\bBy [A-Z]/);
+  const header = flat.slice(0, byAt >= 0 ? byAt : cuts[0]?.at ?? flat.length).trim();
+  const sireEnd = cuts.find((cut) => cut.key.endsWith("dam"))?.at ?? flat.length;
+  const sire = byAt >= 0 ? flat.slice(byAt, sireEnd).trim() : "";
+  const dams: Parts["dams"] = [];
+  const footerAt = flat.search(FOOTER_AT);
+  const slice = (at: number) => {
+    const nextCut = cuts.find((cut) => cut.at > at)?.at ?? flat.length;
+    const end = footerAt > at ? Math.min(nextCut, footerAt) : nextCut;
+    return flat.slice(at, end).trim();
+  };
+  for (const generation of [1, 2, 3, 4] as const) {
+    const key = damLabel(generation);
+    const start = cuts.find((cut) => cut.key.toLowerCase() === key.toLowerCase());
+    if (!start) continue;
+    dams.push({ generation, text: slice(start.at) });
+  }
+  const raceAt = cuts.find((cut) => cut.key === "Race Record:");
+  const produceAt = cuts.find((cut) => cut.key === "Produce Record:");
+  const race = raceAt ? slice(raceAt.at) : "";
+  const produce = produceAt ? slice(produceAt.at).replace(/\s+\d{1,2}-\d{2}\s*$/, "").trim() : "";
+  const footer = footerAt >= 0 ? flat.slice(footerAt).replace(/\s+\d{1,2}-\d{2}\s*$/, "").replace(/\s+QData\b[\s\S]*$/, "").trim() : "";
+  return { header, sire, dams, race, produce, footer };
+}
+
+export function buildOwnCatalog(
+  text: string,
+  meta: { name: string; sourceUrl: string; fetchedAt: string; unnamed?: boolean; sale?: CatalogSale | null; citation?: string; color?: string },
+  pdf?: Buffer,
+): BuiltCatalog {
+  const parts = catalogParts(text);
+  const from = meta.unnamed ? "This yearling page" : meta.name || "This catalog page";
+  const source = mark(meta.sourceUrl, meta.fetchedAt, from, meta.citation || "");
+  const headerBits = headerFacts(parts.header, meta.name);
+  const fromPdf = pdf ? sectionsFromPdf(pdf, source) : null;
+  const sections = fromPdf ?? sectionsFromParts(parts, source);
+  return {
+    identity: "exact",
+    note: meta.unnamed ? "Sold as an unnamed yearling" : "",
+    title: meta.name || headerBits.name,
+    header: {
+      ...headerBits,
+      name: meta.name || headerBits.name,
+      color: meta.color || headerBits.color,
+      printed: printedSubject(text),
+      bookTitle: bookTitleOf(text, meta.name || headerBits.name),
+      registration: registrationOf(pdf),
+      breed: /\bSI\s+\d+\b/.test(text) ? "QH" : "TB",
+      source,
+    },
+    bracket: withDamYear(bracketNames(text).length >= 6 ? bracketNames(text) : bracketFromPage(pdf, text), text),
+    sections,
+    sectionSources: sections.map((section) => ({ section: section.label, relative: from, sourceUrl: meta.sourceUrl })),
+    sales: meta.sale ? [meta.sale] : [],
+  };
+}
+
+export function rebuildCatalog(ask: CatalogAsk, pages: CatalogTextPage[], sale?: CatalogSale | null): BuiltCatalog | null {
+  const own = pages.find((page) => page.relation === "self" || (page.namedOnPage && namesMatch(page.name, ask.name)));
+  if (own) return buildOwnCatalog(own.text, { name: ask.name || own.name, sourceUrl: own.sourceUrl, fetchedAt: own.fetchedAt, sale });
+  const unnamed = pages.find((page) => !page.namedOnPage && namesMatch(page.sire, ask.sire) && namesMatch(page.dam, ask.dam) && (ask.year == null || page.year == null || page.year === ask.year));
+  if (unnamed) {
+    return buildOwnCatalog(unnamed.text, { name: ask.name, sourceUrl: unnamed.sourceUrl, fetchedAt: unnamed.fetchedAt, unnamed: true, sale });
+  }
+  const full = pages.find((page) => page.relation === "full_sibling");
+  const maternal = pages.find((page) => page.relation === "maternal_half");
+  const paternal = pages.find((page) => page.relation === "paternal_half");
+  const dam = pages.find((page) => page.relation === "dam");
+  if (!full && !maternal && !paternal && !dam) return null;
+  const sections: BuiltSection[] = [];
+  const sectionSources: BuiltCatalog["sectionSources"] = [];
+  const take = (page: CatalogTextPage, ids: string[]) => {
+    const parts = catalogParts(page.text);
+    const mark = sourceMark(page, `${page.name} · ${relativeLabel(page.relation)}`);
+    for (const section of sectionsFromParts(parts, mark)) {
+      if (!ids.includes(section.id)) continue;
+      sections.push(section);
+      sectionSources.push({ section: section.label, relative: mark.from, sourceUrl: page.sourceUrl });
+    }
+    return parts;
+  };
+  let bracket: BuiltCatalog["bracket"] = [];
+  if (full) {
+    take(full, ["sire", "dam-1", "dam-2", "dam-3"]);
+    bracket = bracketNames(full.text);
+  } else {
+    if (paternal) {
+      take(paternal, ["sire"]);
+      bracket = bracketNames(paternal.text).filter((row) => row.role.startsWith("sire"));
+    }
+    if (maternal) take(maternal, ["dam-1", "dam-2", "dam-3"]);
+    if (dam) {
+      const parts = catalogParts(dam.text);
+      const mark = sourceMark(dam, `${dam.name} · dam's page`);
+      for (const row of parts.dams) {
+        const generation = (row.generation + 1) as 2 | 3 | 4 | 5;
+        if (generation > 4) continue;
+        const label = damLabel(generation);
+        sections.push(section(`dam-${generation}`, label, row.text.replace(/^(1st|2nd|3rd) dam/i, label), mark));
+        sectionSources.push({ section: label, relative: mark.from, sourceUrl: dam.sourceUrl });
+      }
+      const first = `1st dam ${dam.name}${dam.sire ? `, by ${dam.sire}` : ""}.`;
+      sections.unshift(section("dam-1", "1st dam", first, mark));
+      sectionSources.unshift({ section: "1st dam", relative: `${dam.name} · moved up from her own page`, sourceUrl: dam.sourceUrl });
+    }
+  }
+  const produce = sections.find((row) => row.id === "dam-1");
+  if (produce && ask.name && !produce.text.toLowerCase().includes(ask.name.toLowerCase())) {
+    const added = `${ask.name}${ask.sire ? ` (by ${ask.sire})` : ""}.`;
+    produce.text = `${produce.text} ${added}`.trim();
+    produce.lines = linesFor(produce.id, produce.text);
+    const listed = sectionSources.find((row) => row.section === produce.label);
+    if (listed) listed.relative = `${listed.relative}; ${ask.name} added so the produce record includes this horse`;
+  }
+  for (const row of sections) {
+    if (row.id === "dam-1" && row.source.fetchedAt.startsWith("2011")) row.asOf = "2011 source";
+  }
+  const newer = pages
+    .filter((page) => page.fetchedAt > (full?.fetchedAt || maternal?.fetchedAt || paternal?.fetchedAt || dam?.fetchedAt || ""))
+    .sort((a, b) => a.fetchedAt.localeCompare(b.fetchedAt));
+  for (const page of newer) {
+    const fresh = catalogParts(page.text).dams.find((row) => row.generation === 1);
+    if (!fresh) continue;
+    const next = section("dam-1", "1st dam", fresh.text, sourceMark(page, `${page.name} · newer produce`));
+    const index = sections.findIndex((row) => row.id === "dam-1");
+    if (index >= 0) sections[index] = next;
+    else sections.push(next);
+    const listed = sectionSources.find((row) => row.section === "1st dam");
+    if (listed) {
+      listed.relative = `${page.name} · newer produce`;
+      listed.sourceUrl = page.sourceUrl;
+    }
+  }
+  noteMissing(sections, sectionSources, "race", "Not available from relatives. A relative's race record is not this horse's.");
+  noteMissing(sections, sectionSources, "produce", "Not available from relatives. No relative's page prints this horse's produce record.");
+  const headerPage = full || maternal || paternal || dam;
+  return {
+    identity: "suggested",
+    note: "",
+    title: ask.name,
+    header: {
+      name: ask.name,
+      sex: ask.sex || "",
+      color: ask.color || "",
+      foaled: ask.year ? String(ask.year) : "",
+      state: "",
+      printed: [],
+      bookTitle: "",
+      registration: "",
+      breed: "TB",
+      source: sourceMark(headerPage, "Rebuilt from a relative"),
+    },
+    bracket: bracket.map((row) => ({ ...row, year: row.year || "" })),
+    sections,
+    sectionSources,
+    sales: sale ? [sale] : [],
+  };
+}
+
+function damLabel(generation: number): string {
+  const suffix = generation === 1 ? "st" : generation === 2 ? "nd" : generation === 3 ? "rd" : "th";
+  return `${generation}${suffix} dam`;
+}
+
+function sectionsFromParts(parts: Parts, source: SourceMark): BuiltSection[] {
+  const sections: BuiltSection[] = [];
+  if (parts.sire) sections.push(section("sire", "Sire", parts.sire, source));
+  for (const dam of parts.dams) {
+    sections.push(section(`dam-${dam.generation}`, damLabel(dam.generation), dam.text, source));
+  }
+  if (parts.race) sections.push(section("race", "Race record", parts.race, source));
+  if (parts.produce) sections.push(section("produce", "Produce record", parts.produce, source));
+  if (parts.footer) sections.push(section("footer", "Eligibility", parts.footer, source));
+  return sections;
+}
+
+function section(id: string, label: string, text: string, source: SourceMark, missing = "", asOf = ""): BuiltSection {
+  return { id, label, text, lines: linesFor(id, text), missing, asOf, source };
+}
+
+function mark(sourceUrl: string, fetchedAt: string, from: string, citation: string): SourceMark {
+  return { sourceUrl, fetchedAt, from, citation };
+}
+
+function sourceMark(page: { sourceUrl: string; fetchedAt: string; citation?: string } | undefined, from: string): SourceMark {
+  return mark(page?.sourceUrl || "", page?.fetchedAt || "", from, page?.citation || "");
+}
+
+function noteMissing(sections: BuiltSection[], sources: BuiltCatalog["sectionSources"], id: string, reason: string) {
+  if (sections.some((row) => row.id === id)) return;
+  const label = id === "race" ? "Race record" : "Produce record";
+  sections.push(section(id, label, "", mark("", "", "", ""), reason));
+  sources.push({ section: label, relative: reason, sourceUrl: "" });
+}
+
+const PRINTED_LABEL = /^(?:1st dam|2nd dam|3rd dam|4th dam|Race Record:|Produce Record:)\s+/i;
+
+function linesFor(id: string, text: string): BuiltLine[] {
+  const body = text.replace(PRINTED_LABEL, "").trim();
+  if (!body) return [];
+  if (id.startsWith("dam")) return splitDam(body);
+  if (id === "footer") {
+    return body.split(/(?<=\.)\s+/).map((text) => text.trim()).filter(Boolean).map((text) => ({ text, caps: false, kind: "footer" as const, spans: [{ text, bold: false, italic: false }] }));
+  }
+  if (id === "race") return leadIn("Race Record:", [lead(body)]);
+  if (id === "produce") return leadIn("Produce Record:", produceLines(body));
+  return [lead(body, lineCaps(body))];
+}
+
+function lead(text: string, caps = false): BuiltLine {
+  return { text, caps, kind: "lead", spans: [{ text, bold: false, italic: false }] };
+}
+
+function entry(text: string, caps: boolean): BuiltLine {
+  return { text, caps, kind: "entry", spans: [{ text, bold: false, italic: false }] };
+}
+
+/** The book prints "Race Record:" and "Produce Record:" in bold at the start of the paragraph. */
+function leadIn(label: string, lines: BuiltLine[]): BuiltLine[] {
+  if (!lines.length) return lines;
+  const [first, ...rest] = lines;
+  if (!first) return lines;
+  return [{
+    ...first,
+    text: `${label} ${first.text}`,
+    spans: [{ text: `${label} `, bold: true, italic: false }, ...first.spans],
+  }, ...rest];
+}
+
+function splitOn(body: string, re: RegExp): BuiltLine[] {
+  return body.split(re).map((text) => lead(text)).filter((row) => row.text);
+}
+
+function foalNameStart(head: string): number {
+  let i = head.length;
+  while (i > 0 && head[i - 1] === " ") i--;
+  while (i > 0) {
+    const ch = head[i - 1];
+    if (/[A-Za-z'’\s]/.test(ch)) {
+      i--;
+      continue;
+    }
+    const initial = ch === "." && i >= 2 && /[A-Z]/.test(head[i - 2]) && (i < 3 || head[i - 3] === " ");
+    if (initial) {
+      i--;
+      continue;
+    }
+    break;
+  }
+  while (i < head.length && head[i] === " ") i++;
+  return i;
+}
+
+function splitDam(body: string): BuiltLine[] {
+  const starts = new Set<number>();
+  const mark = (index: number) => {
+    const at = foalNameStart(body.slice(0, index));
+    if (at <= 0 || at >= index) return;
+    const name = body.slice(at, index);
+    if (/^by\s/i.test(name) || /\bby\s+$/i.test(body.slice(0, at))) return;
+    starts.add(at);
+  };
+  // A new foal starts at a name, then "(" and "by". Sex may be "c." or "c,", or absent: "Anonymity (by Tapit)".
+  // Nested parentheses such as "(IRE)" must not hide the opening "(c, by".
+  const paren = /\((?:[cfghr][.,]\s*)?by\b/g;
+  const plain = /\.\s+(?:Winner|Unraced|Unplaced|Stakes|Black type|\d+\s+wins)/g;
+  let match: RegExpExecArray | null;
+  while ((match = paren.exec(body))) mark(match.index);
+  while ((match = plain.exec(body))) mark(match.index);
+  const ordered = [...starts].sort((a, b) => a - b);
+  const parts: string[] = [];
+  let cursor = 0;
+  for (const at of ordered) {
+    if (at <= cursor) continue;
+    parts.push(body.slice(cursor, at));
+    cursor = at;
+  }
+  parts.push(body.slice(cursor));
+  return parts.map((raw) => raw.trim()).filter(Boolean).map((text, index) => (index === 0 ? lead(text, lineCaps(text)) : entry(text, lineCaps(text))));
+}
+
+function produceLines(body: string): BuiltLine[] {
+  const parts = body.split(/(?<=\.)\s+(?=\d{4}\s)/);
+  const lines: BuiltLine[] = [];
+  for (const part of parts) {
+    const note = part.match(/^(.*?\.)\s+(Not mated\.)$/);
+    if (note) {
+      lines.push(lead(note[1].trim()));
+      lines.push(lead(note[2]));
+    } else if (part.trim()) lines.push(lead(part.trim()));
+  }
+  return lines;
+}
+
+function lineCaps(text: string): boolean {
+  const name = text.match(/^([A-Z][A-Z'’]+(?:\s+[A-Z][A-Z'’]+)*)/)?.[1] ?? "";
+  return name.replace(/[^A-Z]/g, "").length >= 3;
+}
+
+function headerFacts(header: string, fallbackName: string): { name: string; sex: string; color: string; foaled: string; state: string } {
+  const color = header.match(/\b(Chestnut|Dark Bay or Brown|Dark Bay\/Br\.|Bay|Gray|Grey|Black|Brown)\b/i)?.[1] ?? "";
+  const sex = header.match(/\b(mare|filly|colt|gelding|horse|ridgling)\b/i)?.[1]?.toLowerCase() ?? "";
+  const foaled = header.match(/\bfoaled\s+(\d{4})\b/i)?.[1] ?? header.match(/\b(January|February|March|April|May|June|July|August|September|October|November|December)\s+\d{1,2},\s+(\d{4})\b/)?.[2] ?? "";
+  const state = header.match(/\bfoaled\s+(?:in\s+)?([A-Z]{2})\b/)?.[1] ?? "";
+  const named = header.split(/\bBy [A-Z]/)[0] ?? header;
+  const nameLine = named.match(/\b([A-Z][A-Za-z' .-]{2,40})\s+(?:Chestnut|Dark Bay|Bay|Gray|Black|Brown)\b/);
+  return { name: nameLine?.[1]?.trim() || fallbackName, sex, color, foaled, state };
+}
+
+function bracketNames(text: string): { role: string; name: string; year: string }[] {
+  const lines = text.split(/\n/).map((line) => line.trim()).filter(Boolean);
+  const clean = (line: string) => line.replace(/[’‘]/g, "'").replace(/(?:\s*\.)+\s*$/g, "").replace(/\s+\(\d{4}\)$/, "").trim();
+  const dotted = lines.filter((line) => /\.{2,}/.test(line) || /(?:\s\.){2,}/.test(line)).map(clean);
+  const chart = (dotted.length > 6 ? dotted.slice(0, -1) : dotted).slice(-6);
+  const close = ["ss", "sd", "ds", "dd", "sire", "dam"];
+  const greatRoles = ["sss", "ssd", "sds", "sdd", "dss", "dsd", "dds", "ddd"];
+  if (chart.length >= 6) {
+    const firstDot = lines.findIndex((line) => /\.{2,}/.test(line) || /(?:\s\.){2,}/.test(line));
+    const before = lines.slice(0, Math.max(0, firstDot)).map(clean).filter((line) => /^[A-Z]/.test(line) && line.length < 40 && !/hip|consign|wednesday|chestnut|foaled|dark bay|barn|mare|colt|filly|gelding/i.test(line));
+    const greats = before.slice(-8);
+    return [
+      ...greats.map((name, index) => ({ role: greatRoles[index] ?? "family", name, year: "" })),
+      ...chart.map((name, index) => ({ role: close[index] ?? "family", name, year: "" })),
+    ];
+  }
+  const foaled = lines.findIndex((line) => /^foaled\b/i.test(line));
+  const nested = ["sire", "ss", "sss", "ssd", "sd", "sds", "sdd", "dam", "ds", "dss", "dsd", "dd", "dds", "ddd"];
+  const names = (foaled >= 0 ? lines.slice(foaled + 1) : []).map(clean).filter((line) => /^[A-Z][A-Za-z' .()-]{1,40}$/.test(line) && !/foaled|colt|filly|mare/i.test(line));
+  if (names.length >= 14) return names.slice(0, 14).map((name, index) => ({ role: nested[index] ?? "family", name, year: "" }));
+  return chart.map((name, index) => ({ role: close[index] ?? "family", name, year: "" }));
+}
+
+function bracketFromPage(pdf: Buffer | undefined, text: string): { role: string; name: string; year: string }[] {
+  const dotted = bracketNames(text);
+  if (!pdf || dotted.length >= 6) return dotted;
+  const drawn = catalogDrawnLines(pdf);
+  const by = drawn.findIndex((line) => /^By [A-Z]/.test(line.text.trim()));
+  const head = (by >= 0 ? drawn.slice(0, by) : drawn).map((line) => ({
+    x: line.x,
+    y: line.y,
+    text: line.text.replace(/[\u0000-\u001f]/g, "").replace(/\s+/g, " ").trim(),
+  })).filter((line) => /[A-Za-z]{3}/.test(line.text) && !/^(hip no|consigned|page)\b/i.test(line.text) && !/colt|filly|mare|gelding/i.test(line.text));
+  if (head.length < 8) return dotted;
+  const buckets: { x: number; rows: typeof head }[] = [];
+  for (const row of [...head].sort((a, b) => a.x - b.x)) {
+    const last = buckets[buckets.length - 1];
+    if (last && row.x - last.x < 30) last.rows.push(row);
+    else buckets.push({ x: row.x, rows: [row] });
+  }
+  for (const bucket of buckets) bucket.rows.sort((a, b) => b.y - a.y);
+  const named = buckets.filter((bucket) => bucket.rows.some((row) => /\bSI\s+\d+/i.test(row.text) || /\(/.test(row.text)));
+  if (named.length < 3) return dotted;
+  const [inner, middle, outer] = named.slice(-3);
+  const clean = (value: string) => value.replace(/\\0{1,3}/g, "").replace(/[\u0000-\u001f^]+/g, "").replace(/\s+/g, " ").replace(/\s+\(\d{4}\)$/, "").trim();
+  const at = (rows: { text: string }[] | undefined, index: number) => clean(rows?.[index]?.text ?? "");
+  const outerRows = outer?.rows ?? [];
+  if ((middle?.rows.length ?? 0) < 4 || outerRows.length < 8 || (inner?.rows.length ?? 0) < 2) return dotted;
+  // Top branch is the sire, bottom branch is the dam. The outside column is the next generation.
+  const roles = [
+    ["sire", at(inner?.rows, 0)],
+    ["dam", at(inner?.rows, 1)],
+    ["ss", at(middle?.rows, 0)],
+    ["sd", at(middle?.rows, 1)],
+    ["ds", at(middle?.rows, 2)],
+    ["dd", at(middle?.rows, 3)],
+    ["sss", at(outer?.rows, 0)],
+    ["ssd", at(outer?.rows, 1)],
+    ["sds", at(outer?.rows, 2)],
+    ["sdd", at(outer?.rows, 3)],
+    ["dss", at(outer?.rows, 4)],
+    ["dsd", at(outer?.rows, 5)],
+    ["dds", at(outer?.rows, 6)],
+    ["ddd", at(outer?.rows, 7)],
+  ] as const;
+  if (roles.some(([, name]) => !name)) return dotted;
+  return roles.map(([role, name]) => ({ role, name, year: "" }));
+}
+
+function withDamYear(rows: { role: string; name: string; year: string }[], text: string) {
+  const year = text.split(/\n/).map((line) => line.trim()).find((line) => /^\(\d{4}\)$/.test(line))?.slice(1, -1) ?? "";
+  if (!year) return rows;
+  return rows.map((row) => (row.role === "dam" ? { ...row, year } : row));
+}
+
+function bookTitleOf(text: string, name: string): string {
+  const lines = text.split(/\n/).map((line) => line.trim()).filter(Boolean);
+  const sex = /\b(colt|filly|mare|gelding|horse|ridgling)\b/i;
+  const color = /\b(bay|chestnut|gray|grey|brown|black|sorrel|roan|buckskin|palomino|grullo|dark)\b/i;
+  const month = /^(January|February|March|April|May|June|July|August|September|October|November|December)\s+\d{1,2},\s+\d{4}\b/;
+  let titled = "";
+  let dated = "";
+  for (const line of lines) {
+    if (/^By [A-Z]/.test(line)) break;
+    const tidy = line.replace(/\s{2,}/g, " ").replace(/\s+\.$/, ".").trim();
+    if (month.test(tidy) && sex.test(tidy) && color.test(tidy)) dated = tidy;
+    else if (sex.test(tidy) && color.test(tidy) && !/\//.test(tidy) && !/;/.test(tidy) && tidy.length < 48) titled = tidy;
+  }
+  const pick = titled || dated;
+  if (!pick || pick.toLowerCase() === name.toLowerCase()) return "";
+  return pick;
+}
+
+function registrationOf(pdf: Buffer | undefined): string {
+  if (!pdf) return "";
+  const drawn = catalogDrawnLines(pdf);
+  const by = drawn.findIndex((line) => /^By [A-Z]/.test(line.text.trim()));
+  const head = drawn.slice(0, by < 0 ? drawn.length : by);
+  const hit = head.find((line) => /^\d{6,8}$/.test(line.text.replace(/[^\d]/g, "")) && line.text.replace(/[^\d]/g, "").length >= 6 && line.text.trim().length <= 10);
+  return hit ? hit.text.replace(/\D/g, "") : "";
+}
+
+function foaledLine(text: string): string {
+  const line = text.split(/\n/).map((row) => row.trim()).find((row) => /^foaled\s+\d{4}\b/i.test(row));
+  return line ? line.replace(/\s{2,}/g, " ") : "";
+}
+
+function printedSubject(text: string): string[] {
+  const lines = text.split(/\n/).map((line) => line.trim()).filter(Boolean);
+  const sexLines: string[] = [];
+  const dates: string[] = [];
+  const sex = /\b(colt|filly|mare|gelding|horse|ridgling)\b/i;
+  const color = /\b(bay|chestnut|gray|grey|brown|black|sorrel|roan|buckskin|palomino|grullo|dark)\b/i;
+  const month = /^(January|February|March|April|May|June|July|August|September|October|November|December)\s+\d{1,2},\s+\d{4}\b/;
+  for (const line of lines) {
+    if (/^By [A-Z]/.test(line)) break;
+    if (month.test(line) && line.length < 60) dates.push(line.replace(/\s{2,}/g, " "));
+    else if (sex.test(line) && color.test(line) && line.length < 60) sexLines.push(line.replace(/\s+\.$/, ".").replace(/\s+\./g, ".").replace(/\s{2,}/g, " ").trim());
+  }
+  const sexLine = sexLines.find((line) => /\//.test(line) || /\bBr\./.test(line)) ?? sexLines[0] ?? "";
+  const foaled = foaledLine(text);
+  return [sexLine, ...dates, foaled].filter(Boolean);
+}
+
+function sectionsFromPdf(pdf: Buffer, source: SourceMark): BuiltSection[] | null {
+  const parsed = catalogParagraphsFromPdf(pdf);
+  if (!parsed?.known || parsed.paragraphs.length === 0) return null;
+  const sections: BuiltSection[] = [];
+  const list = parsed.paragraphs;
+  let i = 0;
+  while (i < list.length) {
+    const paragraph = list[i]!;
+    if (paragraph.kind === "sire") {
+      const runs: CatalogRun[] = [];
+      while (i < list.length && list[i]!.kind === "sire") runs.push(...list[i]!.runs), i++;
+      const line = lineFromRuns(runs, "lead");
+      sections.push(ready("sire", "Sire", [line], line.text, source));
+      continue;
+    }
+    const label = runsText(paragraph.runs).replace(/\s+/g, " ").trim().match(/^(1st|2nd|3rd|4th) dam\b/i);
+    if (label && paragraph.kind === "damHeading") {
+      i++;
+      const lines: BuiltLine[] = [];
+      const rest = stripLeadingLabel(paragraph.runs, label[0]);
+      if (rest.length) lines.push(lineFromRuns(rest, "lead"));
+      while (i < list.length && (list[i]!.kind === "damHeading" || list[i]!.kind === "dam")) {
+        if (/^(1st|2nd|3rd|4th) dam\b/i.test(runsText(list[i]!.runs).replace(/\s+/g, " ").trim())) break;
+        const line = lineFromRuns(list[i]!.runs, "lead");
+        if (!lines.length) lines.push(line);
+        else appendLine(lines[0]!, line);
+        i++;
+      }
+      while (i < list.length && list[i]!.kind === "produce") {
+        lines.push(lineFromRuns(list[i]!.runs, "entry"));
+        i++;
+      }
+      const generation = label[0].startsWith("1") ? 1 : label[0].startsWith("2") ? 2 : label[0].startsWith("3") ? 3 : 4;
+      const body = lines.map((line) => line.text).join(" ");
+      sections.push(ready(`dam-${generation}`, label[0], lines, `${label[0]} ${body}`, source));
+      continue;
+    }
+    if (paragraph.kind === "race") {
+      let merged: BuiltLine | null = null;
+      while (i < list.length && list[i]!.kind === "race") {
+        const line = lineFromRuns(list[i]!.runs, "lead");
+        if (!merged) merged = line;
+        else appendLine(merged, line);
+        i++;
+      }
+      if (merged) sections.push(ready("race", "Race record", [merged], merged.text, source));
+      continue;
+    }
+    if (paragraph.kind === "record") {
+      const lines: BuiltLine[] = [];
+      while (i < list.length && list[i]!.kind === "record") {
+        lines.push(lineFromRuns(list[i]!.runs, "lead"));
+        i++;
+      }
+      if (lines.length > 1 && /^Produce Record:\s*$/i.test(lines[0]?.text ?? "")) {
+        const label = lines.shift()!;
+        lines[0]!.text = `${label.text.replace(/\s+$/, "")} ${lines[0]!.text}`;
+        lines[0]!.spans = [...label.spans, ...lines[0]!.spans];
+      }
+      sections.push(ready("produce", "Produce record", lines, lines.map((line) => line.text).join(" "), source));
+      continue;
+    }
+    if (paragraph.kind === "footer") {
+      const lines: BuiltLine[] = [];
+      while (i < list.length && list[i]!.kind === "footer") {
+        lines.push(lineFromRuns(list[i]!.runs, "footer"));
+        i++;
+      }
+      sections.push(ready("footer", "Eligibility", lines, lines.map((line) => line.text).join(" "), source));
+      continue;
+    }
+    i++;
+  }
+  return sections.length ? sections : null;
+}
+
+function stripLeadingLabel(runs: CatalogRun[], label: string): CatalogRun[] {
+  const out: CatalogRun[] = [];
+  let pending = label;
+  for (const run of runs) {
+    if (!pending) {
+      out.push(run);
+      continue;
+    }
+    const flat = run.text.replace(/\s+/g, " ");
+    if (pending.startsWith(flat.trim()) || flat.trim().startsWith(pending)) {
+      const rest = flat.replace(/^\s*/, "").slice(pending.length).replace(/^\s+/, "");
+      pending = flat.trim().startsWith(pending) ? "" : pending.slice(flat.trim().length).trim();
+      if (rest) out.push({ ...run, text: rest });
+      continue;
+    }
+    pending = "";
+    out.push(run);
+  }
+  return out;
+}
+
+function runsText(runs: CatalogRun[]): string {
+  return runs.map((run) => run.text).join("");
+}
+
+function tidyCatalog(text: string): string {
+  return text.replace(/\u0000/g, "").replace(/\u0092/g, "'").replace(/\u0096/g, "–").replace(/\u0097/g, "—").replace(/[’‘]/g, "'").replace(/[“”]/g, '"');
+}
+
+function lineFromRuns(runs: CatalogRun[], kind: BuiltLine["kind"]): BuiltLine {
+  const spans: BuiltSpan[] = [];
+  for (const run of runs) {
+    if (!run.text) continue;
+    const bold = run.bold === true;
+    const italic = run.italic === true;
+    const text = tidyCatalog(run.text);
+    const last = spans[spans.length - 1];
+    if (last && last.bold === bold && last.italic === italic) last.text += text;
+    else spans.push({ text, bold, italic });
+  }
+  for (let index = 0; index < spans.length; index++) {
+    const span = spans[index]!;
+    const next = spans[index + 1];
+    span.text = span.text.replace(/ +([,.;:])/g, "$1");
+    if (next && /^[,.;:]/.test(next.text)) span.text = span.text.replace(/ +$/, "");
+  }
+  const text = spans.map((span) => span.text).join("").replace(/[ \t]{2,}/g, " ").replace(/ +([,.;:])/g, "$1").trim();
+  const named = spans.find((span) => /[A-Za-z]{3,}/.test(span.text));
+  const letters = named?.text.replace(/[^A-Za-z]/g, "") ?? "";
+  const caps = !!named && named.bold && letters.length >= 3 && letters === letters.toUpperCase();
+  return { text, caps, kind, spans };
+}
+
+function appendLine(target: BuiltLine, extra: BuiltLine) {
+  const punct = /^[,.;:]/.test(extra.text);
+  if (punct) {
+    const last = target.spans[target.spans.length - 1];
+    if (last) last.text = last.text.replace(/ +$/, "");
+  }
+  const glue = punct ? "" : " ";
+  target.spans = [...target.spans, ...(glue ? [{ text: glue, bold: false, italic: false }] : []), ...extra.spans];
+  target.text = target.spans.map((span) => span.text).join("").replace(/ +([,.;:])/g, "$1").replace(/[ \t]{2,}/g, " ").trim();
+  target.caps = target.caps || extra.caps;
+}
+
+function stripPrinted(line: BuiltLine, label: RegExp): BuiltLine {
+  if (!line.spans.length || !label.test(line.spans[0]!.text)) return line;
+  const text = line.spans[0]!.text.replace(label, "");
+  const spans = text ? [{ ...line.spans[0]!, text }, ...line.spans.slice(1)] : line.spans.slice(1);
+  return { ...line, text: line.text.replace(label, "").trim(), spans };
+}
+
+function ready(id: string, label: string, lines: BuiltLine[], text: string, source: SourceMark): BuiltSection {
+  return { id, label, text, lines, missing: "", asOf: "", source };
+}
+
+function namesMatch(left: string, right: string): boolean {
+  const fold = (value: string) => value.toLowerCase().replace(/[^a-z0-9]+/g, "");
+  return !!fold(left) && fold(left) === fold(right);
+}
+
+function relativeLabel(relation: CatalogTextPage["relation"]): string {
+  if (relation === "full_sibling") return "full sibling";
+  if (relation === "maternal_half") return "maternal half sibling";
+  if (relation === "paternal_half") return "paternal half sibling";
+  if (relation === "dam") return "dam's page";
+  return "this horse's page";
+}

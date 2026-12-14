@@ -114,3 +114,45 @@ Undo, with Jason's approval, after the lookup flag is off:
 `migrations/202612140001_catalog_hip_index.down.sql`
 
 The down files drop the hip index, suggestions, purchases, and the checksum columns on catalog pages. They do not delete catalog pages or horses.
+
+## Online catalog resolve
+
+`FEATURE_CATALOG_LOOKUP` still gates the lookup. Set `CATALOG_RESOLVE_ONLINE` to `off` and restart the API. The sale index still answers, and the server stops fetching Fasig Digital and printed Fasig books. Cached rows stay until the down migration runs. A CDN 403 on robots.txt does not block a host. A captcha page, a 401, or a 429 does. Equibase is not requested.
+
+Apply, after the hip index:
+
+`migrations/202612150001_catalog_resolve.sql`
+
+Undo, with Jason's approval, after online resolve is off:
+
+`migrations/202612150001_catalog_resolve.down.sql`
+
+The down file drops the fetch cache and the name, image, and covering-sire columns on the hip index. It does not delete catalog pages, user accounts, or horse records.
+
+## Stayblz catalog page
+
+`FEATURE_CATALOG_ANY_HORSE` is off unless it is exactly `on`. Off means search results do not include a Stayblz-built page. The sale index and the online resolver keep working. Set it to `off` and restart to hide the built page. Nothing is deleted.
+
+Apply, after catalog resolve:
+
+`migrations/202612150002_catalog_any_horse.sql`
+
+Undo, with Jason's approval, after the flag is off:
+
+`migrations/202612150002_catalog_any_horse.down.sql`
+
+The down file drops `catalog_built_pages` and `catalog_sale_history` only. It does not delete user accounts, horse records, or auction catalog pages.
+
+## Quarter Horse catalogs
+
+`FEATURE_QH_CATALOGS` is off unless it is exactly `on`, and `CATALOG_RESOLVE_ONLINE` must also be exactly `on`. Off means catalog search does not read Quarter Horse hips and does not fetch those books. Thoroughbred search is unchanged. Set either flag to anything other than `on` and restart.
+
+Apply, after the Stayblz catalog page migration:
+
+`migrations/202612160001_qh_catalogs.sql`
+
+Undo, with Jason's approval, after the flag is off:
+
+`migrations/202612160001_qh_catalogs.down.sql`
+
+The down file drops `catalog_qh_pages`, deletes Quarter Horse rows from the hip index, and drops the breed, sale year, and page columns. It does not delete user accounts, horse records, or thoroughbred catalog pages. Heritage and Ruidoso stay in the house list.

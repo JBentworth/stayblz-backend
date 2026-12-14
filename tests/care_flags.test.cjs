@@ -69,6 +69,8 @@ test("switched-off features are hidden and the rest of a horse still works", asy
     auctionArchive: true,
     catalogLookup: false,
     catalogPaywall: false,
+    catalogAnyHorse: false,
+    qhCatalogs: false,
     filingWizard: true,
   });
   const created = await call("/api/community/horses", { method: "POST", body: { name: "Plain Horse", breed: "Thoroughbred", status: "racing", visibility: "members" } });
