@@ -11,6 +11,10 @@ import { catalogFamilyNames } from "./pdfEmphasis";
 import { featureOn } from "../features";
 import { searchHipIndex, type HipSearchAsk } from "./catalogLookup";
 import { onlineResolveOn, resolveOnline } from "./catalogResolve";
+import { isQhHouse } from "./qhHouses";
+import { searchQhCatalog, type QhSearchHit } from "./qhIndex";
+import type { QhConflict } from "./qhPage";
+import type { BuiltCatalog } from "./catalogBuild";
 
 export type CatalogHit = {
   catalogPageId: string;
@@ -29,9 +33,11 @@ export type CatalogHit = {
   identity?: "exact" | "suggested";
   lines?: { label: string; value: string; sourceUrl: string; fetchedAt: string }[];
   note?: string;
+  breed?: "TB" | "QH";
+  built?: BuiltCatalog;
 };
 
-export type CatalogSearch = { q: string; results: CatalogHit[]; suggestions: string[] };
+export type CatalogSearch = { q: string; results: CatalogHit[]; suggestions: string[]; conflict?: QhConflict };
 
 type Row = {
   hip_id: string;
@@ -220,7 +226,7 @@ async function pageIds(hipIds: string[]): Promise<Map<string, string>> {
   return new Map(data.map((row: { id: string; hip_id: string }) => [row.hip_id, row.id]));
 }
 
-export type CatalogFields = { q?: string; name?: string; sire?: string; dam?: string; year?: number | null };
+export type CatalogFields = { q?: string; name?: string; sire?: string; dam?: string; year?: number | null; breed?: string };
 
 function clip(value: string | undefined): string {
   return (value ?? "").trim().slice(0, 80);
@@ -229,11 +235,17 @@ function clip(value: string | undefined): string {
 /** A string is the old single box. Name, sire, and dam are separate when the sheet sends them. */
 export async function searchCatalog(raw: string | CatalogFields): Promise<CatalogSearch> {
   const fields: Required<Omit<CatalogFields, "year">> & { year: number | null } = typeof raw === "string"
-    ? { q: clip(raw), name: "", sire: "", dam: "", year: null }
-    : { q: clip(raw.q), name: clip(raw.name), sire: clip(raw.sire), dam: clip(raw.dam), year: raw.year ?? null };
+    ? { q: clip(raw), name: "", sire: "", dam: "", year: null, breed: "" }
+    : { q: clip(raw.q), name: clip(raw.name), sire: clip(raw.sire), dam: clip(raw.dam), year: raw.year ?? null, breed: raw.breed === "QH" || raw.breed === "TB" ? raw.breed : "" };
   const shown = fields.q || fields.name || [fields.sire, fields.dam].filter(Boolean).join(" x ");
   const searchable = [fields.q, fields.name, fields.sire, fields.dam].some((part) => normalizeQuery(part).length >= 2);
   if (!searchable) return { q: shown, results: [], suggestions: [] };
+  if (fields.breed === "QH") {
+    const qh = await searchQhCatalog(fields);
+    const results = qh.hits.map(qhHit).slice(0, 12);
+    const suggestions = results.length ? [] : await suggestNames(fields.name || fields.dam || fields.sire || fields.q || shown);
+    return { q: shown, results, suggestions, ...(qh.conflict ? { conflict: qh.conflict } : {}) };
+  }
   const ask = parseAsk(fields.q);
   if (fields.sire) ask.sire = normalizeQuery(fields.sire);
   if (fields.dam) ask.dam = normalizeQuery(fields.dam);
@@ -245,6 +257,7 @@ export async function searchCatalog(raw: string | CatalogFields): Promise<Catalo
     return { q: shown, results: [], suggestions: [] };
   }
   const ranked = rows
+    .filter((row) => !isQhHouse(row.source))
     .map((row) => scoreRow(row, ask))
     .filter((row): row is Scored => !!row && row.score >= RESULT_SCORE)
     .sort((a, b) => b.score - a.score)
@@ -253,15 +266,37 @@ export async function searchCatalog(raw: string | CatalogFields): Promise<Catalo
   const results = ranked.map((row) => ({ ...hit(row.row, row.reason), catalogPageId: ids.get(row.row.hip_id) ?? row.row.hip_id }));
   const indexHits = featureOn("catalogLookup") ? await indexResults(fields, ask.hip) : [];
   const resolved = featureOn("catalogLookup") && onlineResolveOn() ? await resolvedHits(fields) : [];
-  const merged = dedupeCatalog([...resolved, ...results, ...indexHits]).slice(0, 12);
+  const qh = fields.breed === "TB" ? { hits: [] as QhSearchHit[], conflict: null } : await searchQhCatalog(fields);
+  const merged = dedupeCatalog([...qh.hits.map(qhHit), ...resolved.map((hit) => ({ ...hit, breed: "TB" as const })), ...results.map((hit) => ({ ...hit, breed: "TB" as const })), ...indexHits.map((hit) => ({ ...hit, breed: "TB" as const }))]).slice(0, 12);
   const suggestions = merged.length ? [] : await suggestNames(fields.name || fields.dam || fields.sire || fields.q || shown);
-  return { q: shown, results: merged, suggestions };
+  return { q: shown, results: merged, suggestions, ...(qh.conflict ? { conflict: qh.conflict } : {}) };
+}
+
+function qhHit(hit: QhSearchHit): CatalogHit {
+  return {
+    catalogPageId: "",
+    horseId: null,
+    displayName: hit.displayName,
+    hip: hit.hip,
+    sale: hit.sale,
+    saleDate: hit.saleDate,
+    sire: hit.sire,
+    dam: hit.dam,
+    ...(hit.foalingYear ? { foalingYear: hit.foalingYear } : {}),
+    ...(hit.officialCatalogUrl.startsWith("https://") ? { officialCatalogUrl: hit.officialCatalogUrl } : {}),
+    matchReason: hit.matchReason,
+    source: "index",
+    identity: hit.identity,
+    breed: "QH",
+    ...(hit.note ? { note: hit.note } : {}),
+    ...(hit.built ? { built: hit.built } : {}),
+  };
 }
 
 function dedupeCatalog(rows: CatalogHit[]): CatalogHit[] {
   const kept: CatalogHit[] = [];
   for (const row of rows) {
-    const same = kept.find((have) => have.hip.toLowerCase() === row.hip.toLowerCase() && auctionNameKey(have.sire) === auctionNameKey(row.sire) && auctionNameKey(have.dam) === auctionNameKey(row.dam));
+    const same = kept.find((have) => (have.breed ?? "TB") === (row.breed ?? "TB") && have.hip.toLowerCase() === row.hip.toLowerCase() && auctionNameKey(have.sire) === auctionNameKey(row.sire) && auctionNameKey(have.dam) === auctionNameKey(row.dam));
     if (!same) kept.push(row);
   }
   return kept;
@@ -310,7 +345,7 @@ function indexIdentity(
 async function indexResults(fields: { q: string; name: string; sire: string; dam: string; year: number | null }, hip: string): Promise<CatalogHit[]> {
   try {
     const ask: HipSearchAsk = { q: fields.q, name: fields.name, sire: fields.sire, dam: fields.dam, hip, year: fields.year };
-    const rows = await searchHipIndex(ask);
+    const rows = (await searchHipIndex(ask)).filter((row) => !isQhHouse(row.house));
     return rows.map((row) => ({
       catalogPageId: "",
       hipIndexId: row.id,

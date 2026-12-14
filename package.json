@@ -12,6 +12,8 @@
     "auction:ingest": "npm run build && node scripts/auction-ingest.cjs",
     "catalog:index": "npm run build && node scripts/catalog-hip-index.cjs",
     "catalog:qa": "npm run build && node scripts/catalog-accuracy.cjs",
+    "qh:index": "npm run build && node scripts/qh-catalog-index.cjs",
+    "qh:spotcheck": "npm run build && node scripts/qh-catalog-spotcheck.cjs",
     "dev": "tsx watch src/index.ts",
     "build": "tsc",
     "start": "node dist/index.js",
