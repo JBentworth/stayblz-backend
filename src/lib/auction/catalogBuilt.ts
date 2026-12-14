@@ -11,8 +11,9 @@ import { supabase } from "../supabase";
 import { auctionNameKey } from "./facts";
 import { saleYearOf, sourceLine, type CatalogSourceLine } from "./catalogMatch";
 import { headerFromPdfText } from "./catalogAccuracy";
-import { buildOwnCatalog, rebuildCatalog, type BuiltCatalog, type CatalogSale, type CatalogTextPage } from "./catalogBuild";
-import { CatalogFetchError, catalogFetch } from "./http";
+import { buildOwnCatalog, fillCatalogGaps, rebuildCatalog, type BuiltCatalog, type CatalogSale, type CatalogTextPage } from "./catalogBuild";
+import { CatalogFetchError, catalogGet } from "./http";
+import { digitalEntryFrom, printedPagesFrom, type DigitalListing } from "./fasigDigital";
 import { extractPdfText } from "./pdfText";
 
 export type BuiltAsk = { name: string; sire: string; dam: string; year: number | null };
@@ -231,15 +232,27 @@ function citation(row: HipRow): string {
 
 function ownPage(page: HipPage, row: HipRow, name: string, note: string): BuiltCatalog {
   const { built } = page;
+  const carried = built.sales[0];
+  const fetchedAt = carried?.fetchedAt || built.header.source.fetchedAt;
+  const sale = saleOf(row, fetchedAt);
+  if (carried?.sourceUrl?.startsWith("https://")) {
+    sale.price = carried.price;
+    sale.buyer = carried.buyer;
+    sale.consignor = carried.consignor || sale.consignor;
+    sale.inFoalTo = carried.inFoalTo;
+    sale.sourceUrl = carried.sourceUrl;
+    sale.hip = carried.hip || sale.hip;
+    sale.sale = carried.sale || sale.sale;
+  }
   return withPlainNote({
     ...built,
     identity: "exact",
-    note,
+    note: note || built.note,
     title: name,
-    header: { ...built.header, name, source: { ...built.header.source, from: name } },
-    sections: built.sections.map((section) => ({ ...section, source: { ...section.source, from: name } })),
-    sectionSources: built.sectionSources.map((source) => ({ ...source, relative: name })),
-    sales: [saleOf(row, built.header.source.fetchedAt)],
+    header: { ...built.header, name, source: { ...built.header.source, from: name, sourceUrl: sale.sourceUrl } },
+    sections: built.sections.map((section) => ({ ...section, source: { ...section.source, from: name, sourceUrl: sale.sourceUrl } })),
+    sectionSources: built.sectionSources.map((source) => ({ ...source, relative: name, sourceUrl: sale.sourceUrl })),
+    sales: [sale],
   });
 }
 
@@ -371,25 +384,224 @@ async function readHip(row: HipRow, reads: { left: number }): Promise<HipPage | 
   }
 }
 
+/**
+ * Our catalog page for this hip. A saved page is returned as it was stored.
+ * The sale company's file is read only while the page is being generated, then the official URL stays a source link.
+ */
+function storedKey(row: Pick<HipRow, "house" | "sale_code" | "hip">): string {
+  return `stayblz:v1:${row.house}:${row.sale_code}:${row.hip}`.slice(0, 200);
+}
+
+export async function serveStoredCatalog(row: HipRow & { id?: string; sire_key?: string; dam_key?: string; registered_name?: string }): Promise<BuiltCatalog> {
+  const key = storedKey(row);
+  const saved = await savedPage(key);
+  if (saved && Date.now() - saved.at < FRESH_MS && saved.page.built.sections.some((section) => section.text)) {
+    return withSales(saved.page.built, row);
+  }
+  const own = await fetchHip(row, key).catch((error: unknown) => {
+    if (error instanceof CatalogBusyError) throw error;
+    return null;
+  });
+  let built = own?.built ?? skeleton(row);
+  const needs = ["sire", "dam-2", "dam-3", "produce"].some((id) => !built.sections.some((section) => section.id === id && section.text && !section.missing));
+  if (needs && row.sire && row.dam) {
+    const relatives = await gapRelatives(row);
+    built = fillCatalogGaps(built, relatives);
+  }
+  built = await withSales(built, row);
+  const stored: HipPage = own
+    ? { ...own, built }
+    : {
+        subject: { hip: row.hip, name: row.registered_name || "", sire: row.sire, dam: row.dam, year: row.foaling_year, sex: "" },
+        text: "",
+        built,
+      };
+  await savePage(key, stored).catch(() => undefined);
+  return built;
+}
+
+const ensuring = new Set<string>();
+
+/** Starts generation when a search has already named this hip. Does not wait, and does not open the sale file if the page is already stored. */
+export function ensureStoredCatalogById(id: string): void {
+  if (!id || ensuring.has(id)) return;
+  ensuring.add(id);
+  void supabase
+    .from("auction_hip_index")
+    .select("id,house,sale_code,sale_name,sale_date,hip,sire,dam,sire_key,dam_key,foaling_year,consignor,catalog_url,registered_name")
+    .eq("id", id)
+    .maybeSingle()
+    .then((found) => (found.data ? serveStoredCatalog(found.data as HipRow & { id: string; sire_key: string; dam_key: string; registered_name: string }) : undefined))
+    .then(
+      () => ensuring.delete(id),
+      () => ensuring.delete(id),
+    );
+}
+
+async function gapRelatives(row: HipRow & { registered_name?: string }): Promise<CatalogTextPage[]> {
+  const ask = { name: row.registered_name || "", sire: row.sire, dam: row.dam, year: row.foaling_year };
+  const reads = { left: 2 };
+  const pages: CatalogTextPage[] = [];
+  const maternal = await firstReadable(await rowsByDam(ask), reads, (subject) => same(subject.dam, row.dam) && !same(subject.sire, row.sire));
+  if (maternal) pages.push(relative(maternal.page, maternal.row, "maternal_half"));
+  const paternal = await firstReadable(await rowsBySire(ask), reads, (subject) => same(subject.sire, row.sire) && !same(subject.dam, row.dam));
+  if (paternal) pages.push(relative(paternal.page, paternal.row, "paternal_half"));
+  return pages;
+}
+
+async function withSales(built: BuiltCatalog, row: HipRow & { sire_key?: string; dam_key?: string }): Promise<BuiltCatalog> {
+  const own = built.sales[0] ?? saleOf(row, built.header.source.fetchedAt);
+  if (!row.sire_key || !row.dam_key) return { ...built, sales: built.sales.length ? built.sales : [own] };
+  let query = supabase
+    .from("auction_hip_index")
+    .select("sale_name,hip,sale_date,consignor,catalog_url")
+    .eq("sire_key", row.sire_key)
+    .eq("dam_key", row.dam_key)
+    .limit(8);
+  if (row.foaling_year != null) query = query.eq("foaling_year", row.foaling_year);
+  const found = await query;
+  const rest = (found.data ?? [])
+    .filter((sale) => sale.catalog_url && sale.catalog_url !== own.sourceUrl)
+    .map((sale) => ({
+      sale: String(sale.sale_name ?? ""),
+      hip: String(sale.hip ?? ""),
+      date: sale.sale_date ? String(sale.sale_date).slice(0, 10) : "",
+      price: "",
+      buyer: "",
+      consignor: String(sale.consignor ?? ""),
+      inFoalTo: "",
+      sourceUrl: String(sale.catalog_url),
+      fetchedAt: own.fetchedAt,
+    }));
+  return { ...built, sales: [own, ...rest] };
+}
+
+function skeleton(row: HipRow & { registered_name?: string }): BuiltCatalog {
+  const fetchedAt = new Date().toISOString();
+  const name = row.registered_name || `${row.sire} – ${row.dam}`;
+  return buildOwnCatalog(
+    [name, `By ${row.sire.toUpperCase()}`, "1st dam", `${row.dam.toUpperCase()}.`].filter(Boolean).join("\n"),
+    { name: row.registered_name || "", unnamed: !row.registered_name, sourceUrl: row.catalog_url, fetchedAt, sale: saleOf(row, fetchedAt) },
+  );
+}
+
+/** The horse's own catalog page, for a hip the index already names. Null when that file cannot be read. */
+export async function loadOwnCatalogPage(row: HipRow & { id?: string }): Promise<Record<string, unknown> | null> {
+  const page = await fetchHip(row, pageKey(row));
+  if (!page) return null;
+  const built = page.built;
+  return {
+    id: row.id || row.catalog_url,
+    title: built.title || page.subject.name || `Hip ${row.hip}`,
+    hip: page.subject.hip || row.hip,
+    sire: page.subject.sire,
+    dam: page.subject.dam,
+    identity: "exact",
+    note: built.note,
+    sales: built.sales,
+    built,
+    officialCatalogUrl: row.catalog_url,
+  };
+}
+
 async function fetchHip(row: HipRow, key: string): Promise<HipPage | null> {
   let body: Buffer;
   try {
-    const file = await catalogFetch(row.catalog_url);
-    if (file.status !== 200 || file.body.subarray(0, 4).toString("latin1") !== "%PDF") return miss(key);
+    const file = await catalogGet(row.catalog_url, 15_000);
+    if (file.status !== 200) return miss(key);
     body = file.body;
   } catch (error) {
     if (error instanceof CatalogFetchError && /will fetch|too large|not a URL/.test(error.message)) return miss(key);
     throw new CatalogBusyError();
   }
+  const pdf = body.subarray(0, 4).toString("latin1") === "%PDF";
   let page: HipPage | null = null;
   try {
-    page = pageFromPdf(await extractPdfText(body), body, row);
+    if (pdf) {
+      const text = await extractPdfText(body, 500_000);
+      page = pageFromPdf(text, body, row) ?? pageFromPrinted(text, row);
+    } else {
+      const listing = digitalEntryFrom(body.toString("utf8"));
+      page = listing ? pageFromListing(listing, row) : null;
+    }
   } catch {
     page = null;
   }
   if (!page) return miss(key);
   await savePage(key, page).catch(() => undefined);
   return page;
+}
+
+function pageFromListing(listing: DigitalListing, row: HipRow): HipPage | null {
+  if (!same(listing.sire, row.sire) || !same(listing.dam, row.dam)) return null;
+  const year = listing.year ?? row.foaling_year;
+  const fetchedAt = new Date().toISOString();
+  const text = [
+    listing.name,
+    [listing.color, listing.sex].filter(Boolean).join(" "),
+    year ? `foaled ${year}` : "",
+    `By ${listing.sire.toUpperCase()}`,
+    "1st dam",
+    `${listing.dam.toUpperCase()}.`,
+    listing.callout,
+  ].filter(Boolean).join("\n");
+  const sale: CatalogSale = {
+    sale: row.sale_name,
+    hip: listing.hip || row.hip,
+    date: row.sale_date ? String(row.sale_date).slice(0, 10) : "",
+    price: listing.price,
+    buyer: listing.buyer,
+    consignor: listing.seller || row.consignor,
+    inFoalTo: listing.coveringSire,
+    sourceUrl: row.catalog_url,
+    fetchedAt,
+  };
+  const built = buildOwnCatalog(text, {
+    name: listing.name,
+    sourceUrl: row.catalog_url,
+    fetchedAt,
+    sale,
+    citation: `${row.sale_name || "Fasig-Tipton Digital"} · Hip ${listing.hip || row.hip}`,
+  });
+  return {
+    subject: { hip: listing.hip || row.hip, name: listing.name, sire: listing.sire, dam: listing.dam, year, sex: listing.sex },
+    text,
+    built,
+  };
+}
+
+/** A one-hip PDF whose chart the older reader skips. The words still have to name this sire and dam. */
+function pageFromPrinted(text: string, row: HipRow): HipPage | null {
+  const pages = printedPagesFrom(text);
+  const hip = row.hip.replace(/^0+/, "") || row.hip;
+  const printed = pages.find((page) => page.hip === hip || page.hip === row.hip) ?? (pages.length === 1 ? pages[0] : undefined);
+  if (!printed || !same(printed.sire, row.sire) || !same(printed.dam, row.dam)) return null;
+  const fetchedAt = new Date().toISOString();
+  const built = buildOwnCatalog(text, {
+    name: printed.name,
+    unnamed: !printed.namedOnPage,
+    sourceUrl: row.catalog_url,
+    fetchedAt,
+    sale: {
+      sale: row.sale_name,
+      hip: printed.hip,
+      date: row.sale_date ? String(row.sale_date).slice(0, 10) : "",
+      price: "",
+      buyer: "",
+      consignor: printed.consignor || row.consignor,
+      inFoalTo: "",
+      sourceUrl: row.catalog_url,
+      fetchedAt,
+    },
+    citation: `${row.sale_name || "Sale catalog"} · Hip ${printed.hip}`,
+  });
+  const has = (id: string) => built.sections.some((section) => section.id === id && section.text);
+  if (!has("sire") || !has("dam-1")) return null;
+  return {
+    subject: { hip: printed.hip, name: printed.name, sire: printed.sire, dam: printed.dam, year: printed.year, sex: printed.sex },
+    text,
+    built,
+  };
 }
 
 /** The page is used only when it is the hip the index names, and it has a sire paragraph and a first dam. */

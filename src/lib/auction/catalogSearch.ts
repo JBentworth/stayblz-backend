@@ -10,7 +10,8 @@ import type { CatalogPage } from "./catalogPage";
 import { catalogFamilyNames } from "./pdfEmphasis";
 import { featureOn } from "../features";
 import { searchHipIndex, type HipSearchAsk } from "./catalogLookup";
-import { onlineResolveOn, peekResolve, resolveOnline } from "./catalogResolve";
+import { ensureStoredCatalogById } from "./catalogBuilt";
+import { onlineResolveOn, peekResolve, rememberExact, resolveOnRequest, resolveOnline, scheduleResolve } from "./catalogResolve";
 import { ownRank, pageKind, saleYearOf, sourceLine, type CatalogSourceLine, type PageKind } from "./catalogMatch";
 import { isQhHouse } from "./qhHouses";
 import { scheduleQhBooks, searchQhCatalog, type QhSearchHit } from "./qhIndex";
@@ -286,6 +287,11 @@ export async function searchCatalog(raw: string | CatalogFields): Promise<Catalo
   const suggestions = merged.length ? [] : await suggestNames(fields.name || fields.dam || fields.sire || fields.q || shown);
   let resolveStatus = merged.length ? "ready" : online.status;
   if (!merged.length && fields.breed === "QH") resolveStatus = qhResolveStatus();
+  if (!resolveOnRequest()) {
+    for (const hit of merged) {
+      if (hit.identity === "exact" && hit.hipIndexId) ensureStoredCatalogById(hit.hipIndexId);
+    }
+  }
   return { q: shown, results: merged, suggestions, resolveStatus, ...(qh.conflict ? { conflict: qh.conflict } : {}) };
 }
 
@@ -299,15 +305,23 @@ async function onlineHits(fields: { q: string; name: string; sire: string; dam: 
   const ask = { name: fields.name || (!fields.sire && !fields.dam ? fields.q : ""), sire: fields.sire, dam: fields.dam, year: fields.year };
   if (auctionNameKey(ask.name).length < 3 && auctionNameKey(ask.sire).length < 3) return { hits: [], status: "off" };
   const cached = await peekResolve(ask);
-  if (cached?.length) return { hits: cached.map(resolveHit), status: "ready" };
-  // Wait for this horse. A background job on the shared fetch queue stayed pending on the server
-  // and never wrote the cache. These reads time out on their own and do not share that queue.
-  try {
-    const hits = await resolvedHits(fields);
-    return { hits, status: hits.length ? "ready" : "miss" };
-  } catch {
-    return { hits: [], status: "miss" };
+  if (cached?.length) {
+    await rememberExact(cached).catch(() => undefined);
+    return { hits: await withIndexIds(cached.map(resolveHit)), status: "ready" };
   }
+  // Tests wait. A live request returns the index immediately and finishes the sale-site read off to the side,
+  // so a book cannot stall paddock alerts and unread messages.
+  if (resolveOnRequest()) {
+    try {
+      const hits = await withIndexIds(await resolvedHits(fields));
+      return { hits, status: hits.length ? "ready" : "miss" };
+    } catch {
+      return { hits: [], status: "miss" };
+    }
+  }
+  if (!ask.sire || !ask.dam) return { hits: [], status: "ready" };
+  scheduleResolve(ask);
+  return { hits: [], status: "pending" };
 }
 
 /** A title of "Sire – Dam, 2019" is an unnamed hip. A registered name is the horse the page is about. */
@@ -427,6 +441,29 @@ function resolveHit(hit: Awaited<ReturnType<typeof resolveOnline>>[number]): Cat
   };
 }
 
+/** The id the catalog page opens. A cached hit learns it from the hip index after the row is stored. */
+async function withIndexIds(hits: CatalogHit[]): Promise<CatalogHit[]> {
+  const urls = [...new Set(hits.map((hit) => hit.officialCatalogUrl).filter((url): url is string => !!url?.startsWith("https://")))];
+  if (!urls.length) return hits;
+  const found = await supabase.from("auction_hip_index").select("id,catalog_url").in("catalog_url", urls);
+  const ids = new Map((found.data ?? []).map((row) => [row.catalog_url as string, row.id as string]));
+  return hits.map((hit) => {
+    const id = hit.hipIndexId || ids.get(hit.officialCatalogUrl || "");
+    return id ? { ...hit, hipIndexId: id, catalogPageId: id } : hit;
+  });
+}
+
+/** A yearling page that does not print the name still belongs to the horse he was named later. */
+function nameNote(
+  row: { registered_name?: string; sale_name: string; catalog_url: string },
+  fields: { name: string },
+): string {
+  if (!fields.name || auctionNameKey(row.registered_name || "") !== auctionNameKey(fields.name)) return "";
+  if (/digital\.fasigtipton\.com/i.test(row.catalog_url)) return "";
+  if (!/yearling/i.test(row.sale_name)) return "";
+  return "Sold as an unnamed yearling";
+}
+
 function indexIdentity(
   row: { registered_name?: string; sire: string; dam: string; foaling_year: number | null },
   fields: { name: string; sire: string; dam: string; year: number | null },
@@ -445,7 +482,7 @@ async function indexResults(fields: { q: string; name: string; sire: string; dam
     const ask: HipSearchAsk = { q: fields.q, name: fields.name, sire: fields.sire, dam: fields.dam, hip, year: fields.year };
     const rows = (await searchHipIndex(ask)).filter((row) => !isQhHouse(row.house));
     return rows.map((row) => ({
-      catalogPageId: "",
+      catalogPageId: row.id,
       hipIndexId: row.id,
       horseId: null,
       displayName: row.registered_name || `${row.sire} – ${row.dam}${row.foaling_year ? `, ${row.foaling_year}` : ""}`,
@@ -459,6 +496,7 @@ async function indexResults(fields: { q: string; name: string; sire: string; dam
       matchReason: row.matchReason,
       source: "index" as const,
       identity: indexIdentity(row, fields),
+      ...(nameNote(row, fields) ? { note: nameNote(row, fields) } : {}),
       ...provenance(row.catalog_url, row.sale_name, row.hip, row.sale_date ? String(row.sale_date).slice(0, 10) : null),
     }));
   } catch {

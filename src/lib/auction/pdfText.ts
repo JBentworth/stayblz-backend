@@ -9,9 +9,9 @@ import pdfParse from "pdf-parse";
  */
 export async function extractPdfText(body: Buffer, maxChars = 200_000): Promise<string> {
   if (body.length < 5 || body.subarray(0, 4).toString("latin1") !== "%PDF") return "";
-  // The worker only returns the short slice. A sale book needs the later hips, so it stays on this thread.
-  if (maxChars <= 200_000 && body.length > 400_000 && process.env.NODE_ENV !== "test") {
-    const text = await extractPdfOffThread(body);
+  // A multi-megabyte book parsed on this thread stalls every other request, including the long polls.
+  if (body.length > 400_000 && process.env.NODE_ENV !== "test") {
+    const text = await extractPdfOffThread(body, maxChars);
     if (text != null) return text.slice(0, maxChars);
   }
   return extractPdfInline(body, maxChars);
@@ -30,7 +30,19 @@ export async function extractPdfInline(body: Buffer, maxChars = 200_000): Promis
   }
 }
 
-function extractPdfOffThread(body: Buffer): Promise<string | null> {
+let pdfChain: Promise<void> = Promise.resolve();
+
+function extractPdfOffThread(body: Buffer, maxChars: number): Promise<string | null> {
+  const run = () => extractPdfOnce(body, maxChars);
+  const job = pdfChain.then(run, run);
+  pdfChain = job.then(
+    () => undefined,
+    () => undefined,
+  );
+  return job;
+}
+
+function extractPdfOnce(body: Buffer, maxChars: number): Promise<string | null> {
   return new Promise((resolve) => {
     let worker: Worker;
     try {
@@ -52,6 +64,6 @@ function extractPdfOffThread(body: Buffer): Promise<string | null> {
       clearTimeout(timer);
       resolve(null);
     });
-    worker.postMessage(body);
+    worker.postMessage({ body, maxChars });
   });
 }

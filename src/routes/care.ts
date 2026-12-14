@@ -11,7 +11,7 @@ import { accountStore } from "../lib/accounts";
 import { siteOrigin } from "../lib/site";
 import { communityStorage } from "../lib/communityStorage";
 import { PAPER_FILE_TYPES, contentDisposition } from "../lib/horsePapers";
-import { careVisitOpen, coOwnedIds, horseAccess, type HorseAccess } from "../lib/communityHorses";
+import { careVisitOpen, coOwnedIds, horseAccess, horseRole, type HorseAccess } from "../lib/communityHorses";
 import { isMareSex, toInventoryMare, uniqueById } from "../lib/inventoryMares";
 import { utahToday } from "../lib/appTime";
 import {
@@ -52,6 +52,30 @@ const unavailable = (res: Response, error?: { code?: string; message?: string } 
   res.status(503).json({ error: "Horse care is temporarily unavailable. Please try again." });
 };
 const notFound = (res: Response, what = "That horse") => res.status(404).json({ error: `${what} isn't available.` });
+
+/** Markings are the owner's record. An accepted co-owner can read them; anyone else is told the horse isn't available. */
+async function viewHorse(res: Response, horseId: string, viewer: string) {
+  const { data, error } = await supabase
+    .from("owner_horses")
+    .select("id,owner_id,name,breed,foaled_year,ownership_status,ownership_breed,ownership_frozen,registry,registration_number")
+    .eq("id", horseId)
+    .maybeSingle();
+  if (error) {
+    unavailable(res, error);
+    return null;
+  }
+  if (!data) {
+    notFound(res);
+    return null;
+  }
+  if (data.owner_id === viewer) return data;
+  const role = await horseRole(data, viewer).catch(() => null);
+  if (!role) {
+    notFound(res);
+    return null;
+  }
+  return data;
+}
 
 async function leadHorse(res: Response, horseId: string, viewer: string) {
   const { data, error } = await supabase
@@ -160,7 +184,7 @@ myHorses.param("pid", (req, res, next, id) => (isUuid(id) ? next() : notFound(re
 myHorses.get(
   "/:id/markings",
   asyncRoute(async (req, res) => {
-    const horse = await leadHorse(res, req.params.id, me(req).id);
+    const horse = await viewHorse(res, req.params.id, me(req).id);
     if (!horse) return;
     const found = await supabase.from("registry_filings").select("markings,markings_status").eq("owner_horse_id", horse.id).order("updated_at", { ascending: false }).limit(1);
     const row = found.error ? null : found.data?.[0];

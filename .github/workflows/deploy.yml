@@ -123,6 +123,7 @@ jobs:
               sleep 3
             done
             curl -fsS localhost:4000/api/health >/dev/null || { echo "The API did not answer /api/health within a minute after the reload"; exit 1; }
+            pm2 jlist | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{try{for(const p of JSON.parse(s)){const m=p.monit||{};console.log("PM2",p.name,"restarts",p.pm2_env&&p.pm2_env.restart_time,"mem",m.memory)}}catch(e){console.log("PM2 unread")}})' || true
             # Clear stale empty catalog answers, then read Anonymity, Truge, and Panther Island once.
             # Writes catalog cache and hip-index rows only. Does not touch user or horse records.
             # A failed read is printed and does not fail the deploy.
