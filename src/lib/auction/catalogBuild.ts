@@ -176,6 +176,15 @@ export function buildOwnCatalog(
   };
 }
 
+/** Drop a leading "1st dam" when the section label already says that. */
+export function stripCatalogLead(label: string, text: string): string {
+  const body = text.replace(/^(?:1st|2nd|3rd|4th)\s+dam\s+/i, "");
+  const lead = label.trim();
+  if (!lead) return body.trim();
+  const escaped = lead.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return body.replace(new RegExp(`^${escaped}\\s+`, "i"), "").trim();
+}
+
 /** The hip viewer's sire paragraph and dam sections, taken from the generated page. */
 export function pedigreeFrom(built: Pick<BuiltCatalog, "sections">): {
   sireParagraph: string;
@@ -188,7 +197,7 @@ export function pedigreeFrom(built: Pick<BuiltCatalog, "sections">): {
     if (!row) return [];
     return [{
       label: row.label,
-      paragraphs: [{ indentLevel: 0, runs: [{ text: row.text, bold: false }] }],
+      paragraphs: [{ indentLevel: 0, runs: [{ text: stripCatalogLead(row.label, row.text), bold: false }] }],
       sourceUrl: row.source.sourceUrl,
     }];
   });
@@ -298,7 +307,7 @@ export function rebuildCatalog(ask: CatalogAsk, pages: CatalogTextPage[], sale?:
 }
 
 export type FamilySource = {
-  relation: "full_sibling" | "maternal_half" | "paternal_half" | "dam" | "sire_book" | "second_dam_foal";
+  relation: "full_sibling" | "maternal_half" | "paternal_half" | "dam" | "sire_book" | "second_dam_foal" | "third_dam_foal";
   name: string;
   sire: string;
   dam: string;
@@ -363,6 +372,13 @@ export function catalogSort(row: { sale_date?: string | null; sale_name?: string
   const named = shown.match(/^(January|February|March|April|May|June|July|August|September|October|November|December)\s+(20\d{2})$/);
   if (named) return `${named[2]}-${String(MONTH_NAMES.indexOf(named[1]) + 1).padStart(2, "0")}`;
   return shown;
+}
+
+/** A section taken from this hip's own book, not from a relative. */
+export function ownCatalogFrom(name: string, row: { sale_name?: string; hip?: string; sale_date?: string | null; catalog_url?: string; foaling_year?: number | null }): string {
+  const when = catalogDate(row);
+  const book = [prettySale(row.sale_name || ""), row.hip ? `Hip ${row.hip}` : ""].filter(Boolean).join(" ");
+  return [name, "own catalog page", book, when].filter(Boolean).join(" · ");
 }
 
 const BRACKET_ROLES = ["sire", "ss", "sss", "ssd", "sd", "sds", "sdd", "dam", "ds", "dss", "dsd", "dd", "dds", "ddd"];
@@ -441,11 +457,19 @@ export function completeFromFamily(page: BuiltCatalog, family: FamilySource[]): 
       break;
     }
   }
+  if (!sections.some((row) => row.id === "dam-3" && row.text.trim().length > 40)) {
+    for (const source of newest(["third_dam_foal"])) {
+      const section = source.sections.find((row) => row.id === "dam-1" && row.text.trim().length > 20);
+      if (!section) continue;
+      put(copy(source, section, "dam-3", "3rd dam"));
+      break;
+    }
+  }
   if (!sections.some((row) => row.id === "dam-3" && row.text.trim())) {
     const chart = newest(["full_sibling", "maternal_half", "dam"])[0];
     const named = chart?.bracket.find((row) => row.role === "ddd" && row.name.trim());
     if (chart && named) {
-      const text = `3rd dam ${named.name.toUpperCase()}.`;
+      const text = `${named.name.toUpperCase()}.`;
       put({
         id: "dam-3",
         label: "3rd dam",
@@ -457,7 +481,10 @@ export function completeFromFamily(page: BuiltCatalog, family: FamilySource[]): 
       });
     }
   }
-  const ordered = orderSections(sections);
+  const ordered = orderSections(sections).map((section) => {
+    const text = stripCatalogLead(section.label, section.text);
+    return text === section.text ? section : { ...section, text };
+  });
   const bracket = mergeBracket(page.bracket, page, family);
   return {
     ...page,
@@ -486,7 +513,9 @@ function familyMark(source: FamilySource, note = ""): SourceMark {
           ? "sire's yearling page"
           : source.relation === "second_dam_foal"
             ? "2nd dam's foal"
-            : "paternal half sibling";
+            : source.relation === "third_dam_foal"
+              ? "3rd dam's foal"
+              : "paternal half sibling";
   const book = [prettySale(source.sale), source.hip ? `Hip ${source.hip}` : ""].filter(Boolean).join(" ");
   const from = [who, note, relation, book, source.sourceDate].filter(Boolean).join(" · ");
   const sort = sortableDate(source);

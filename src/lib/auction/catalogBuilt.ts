@@ -11,7 +11,7 @@ import { supabase } from "../supabase";
 import { auctionNameKey } from "./facts";
 import { saleYearOf, sourceLine, type CatalogSourceLine } from "./catalogMatch";
 import { headerFromPdfText } from "./catalogAccuracy";
-import { buildOwnCatalog, catalogDate, catalogSort, completeFromFamily, fillCatalogGaps, orderSections, rebuildCatalog, type BuiltCatalog, type CatalogSale, type CatalogTextPage, type FamilySource } from "./catalogBuild";
+import { buildOwnCatalog, catalogDate, catalogSort, completeFromFamily, fillCatalogGaps, orderSections, ownCatalogFrom, rebuildCatalog, stripCatalogLead, type BuiltCatalog, type BuiltSection, type CatalogSale, type CatalogTextPage, type FamilySource } from "./catalogBuild";
 import { CatalogFetchError, catalogGet } from "./http";
 import { digitalEntryFrom, printedPagesFrom, type DigitalListing } from "./fasigDigital";
 import { extractPdfText } from "./pdfText";
@@ -395,7 +395,7 @@ async function readHip(row: HipRow, reads: { left: number }): Promise<HipPage | 
  * The sale company's file is read only while the page is being generated, then the official URL stays a source link.
  */
 function storedKey(row: Pick<HipRow, "house" | "sale_code" | "hip">): string {
-  return `stayblz:v6:${row.house}:${row.sale_code}:${row.hip}`.slice(0, 200);
+  return `stayblz:v7:${row.house}:${row.sale_code}:${row.hip}`.slice(0, 200);
 }
 
 /** A named horse keeps that name. An unnamed yearling page says so, instead of titling itself by the parents. */
@@ -441,12 +441,13 @@ async function buildStoredCatalog(row: HipRow & { id?: string; sire_key?: string
     if (error instanceof CatalogBusyError) throw error;
     return null;
   });
-  let built = stampBookDate(own?.built ?? skeleton(row), row);
+  let built = own?.built ?? skeleton(row);
   if (row.sire && row.dam) {
     const family = await familySources(row);
     if (family.length) built = completeFromFamily(built, family);
   }
   built = applyHorseName(await withSales(built, row), row);
+  built = stampBookDate(built, row);
   built = stampConsignor(built, own?.text ?? "");
   built = orderCatalog(built);
   pageMemory.set(key, { at: Date.now(), built });
@@ -528,6 +529,19 @@ async function familySources(row: HipRow & { sire_key?: string; dam_key?: string
       break;
     }
   }
+  const stillThin = !sources.some((source) => source.sections.some((section) => section.id === "dam-3" && section.text.trim().length > 40));
+  const thirdDam = sources.find((source) => source.relation === "maternal_half" || source.relation === "full_sibling" || source.relation === "second_dam_foal")?.bracket.find((entry) => entry.role === "ddd")?.name ?? "";
+  if (thirdDam && stillThin) {
+    const found = await supabase.from("auction_hip_index").select(cols).eq("dam_key", auctionNameKey(thirdDam)).limit(4);
+    for (const candidate of (found.data ?? []) as HipRow[]) {
+      if (!candidate.catalog_url?.startsWith("https://") || candidate.catalog_url === row.catalog_url) continue;
+      if (sources.some((source) => source.sourceUrl === candidate.catalog_url)) continue;
+      const page = await fetchHip(candidate, pageKey(candidate)).catch(() => null);
+      if (!page) continue;
+      sources.push(familySource(candidate, "third_dam_foal", page, catalogDate(candidate)));
+      break;
+    }
+  }
   return sources;
 }
 
@@ -548,8 +562,22 @@ function familySource(row: HipRow, relation: FamilySource["relation"], page: Hip
   };
 }
 
+function presentSection(section: BuiltSection): BuiltSection {
+  const text = stripCatalogLead(section.label, section.text);
+  if (text === section.text) return section;
+  return {
+    ...section,
+    text,
+    lines: section.lines.map((line) => ({
+      ...line,
+      text: stripCatalogLead(section.label, line.text),
+      spans: line.spans.map((span, index) => index === 0 ? { ...span, text: stripCatalogLead(section.label, span.text) } : span),
+    })),
+  };
+}
+
 function orderCatalog(built: BuiltCatalog): BuiltCatalog {
-  const sections = orderSections(built.sections);
+  const sections = orderSections(built.sections).map(presentSection);
   return {
     ...built,
     sections,
@@ -561,15 +589,18 @@ function orderCatalog(built: BuiltCatalog): BuiltCatalog {
   };
 }
 
-/** The horse's own sections show the catalog date. A later relative label replaces the ones it supplies. */
-function stampBookDate(built: BuiltCatalog, row: HipRow): BuiltCatalog {
+/** Sections that still come from this hip say so. A relative's section keeps its own label. */
+function stampBookDate(built: BuiltCatalog, row: HipRow & { registered_name?: string }): BuiltCatalog {
   const when = catalogDate(row);
-  if (!when) return built;
+  const name = row.registered_name?.trim() || built.title;
+  const from = ownCatalogFrom(name, row);
   const shown = /^\d{4}-\d{2}-\d{2}/.test(when) ? `${when.slice(0, 10)}T00:00:00.000Z` : when;
-  const book = [row.sale_name, row.hip ? `Hip ${row.hip}` : "", when].filter(Boolean).join(" · ");
   const sections = built.sections.map((section) => {
-    const from = section.source.from.includes(when) ? section.source.from : `${section.source.from} · ${book}`;
-    return { ...section, source: { ...section.source, from, fetchedAt: shown, citation: section.source.citation || from } };
+    if (section.source.sourceUrl && row.catalog_url && section.source.sourceUrl !== row.catalog_url) return section;
+    return {
+      ...section,
+      source: { ...section.source, from, ...(shown ? { fetchedAt: shown } : {}), citation: section.source.citation || from },
+    };
   });
   return orderCatalog({ ...built, sections });
 }

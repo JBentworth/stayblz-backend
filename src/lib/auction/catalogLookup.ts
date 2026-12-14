@@ -314,6 +314,16 @@ export async function searchHipIndex(raw: string | HipSearchAsk): Promise<Scored
   }
 
   const phrase = (ask.name || ask.q).trim();
+  if (phrase && !ask.sire && !ask.dam && !ask.hip) {
+    const key = auctionNameKey(phrase);
+    if (key.length >= 3) {
+      const named = await supabase.from("auction_hip_index").select(INDEX_COLS_NAMED).eq("name_key", key).limit(8);
+      if (!named.error && named.data?.length) {
+        take(named.data as unknown as IndexRow[]);
+        if (ranked().some((row) => row.score >= 0.9)) return trimIndex(ranked());
+      }
+    }
+  }
   if (phrase) {
     take(await byKey("sire_key", phrase));
     take(await byKey("dam_key", phrase));
