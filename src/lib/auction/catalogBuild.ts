@@ -16,6 +16,8 @@ export type BuiltSection = {
   lines: BuiltLine[];
   /** Set when a relative's page cannot supply this section. */
   missing: string;
+  /** Set when the produce list is from an older catalog and no newer one was found. */
+  asOf: string;
   source: SourceMark;
 };
 
@@ -187,6 +189,25 @@ export function rebuildCatalog(ask: CatalogAsk, pages: CatalogTextPage[], sale?:
     const listed = sectionSources.find((row) => row.section === produce.label);
     if (listed) listed.relative = `${listed.relative}; ${ask.name} added so the produce record includes this horse`;
   }
+  for (const row of sections) {
+    if (row.id === "dam-1" && row.source.fetchedAt.startsWith("2011")) row.asOf = "2011 source";
+  }
+  const newer = pages
+    .filter((page) => page.fetchedAt > (full?.fetchedAt || maternal?.fetchedAt || paternal?.fetchedAt || dam?.fetchedAt || ""))
+    .sort((a, b) => a.fetchedAt.localeCompare(b.fetchedAt));
+  for (const page of newer) {
+    const fresh = catalogParts(page.text).dams.find((row) => row.generation === 1);
+    if (!fresh) continue;
+    const next = section("dam-1", "1st dam", fresh.text, sourceMark(page, `${page.name} · newer produce`));
+    const index = sections.findIndex((row) => row.id === "dam-1");
+    if (index >= 0) sections[index] = next;
+    else sections.push(next);
+    const listed = sectionSources.find((row) => row.section === "1st dam");
+    if (listed) {
+      listed.relative = `${page.name} · newer produce`;
+      listed.sourceUrl = page.sourceUrl;
+    }
+  }
   noteMissing(sections, sectionSources, "race", "Not available from relatives. A relative's race record is not this horse's.");
   noteMissing(sections, sectionSources, "produce", "Not available from relatives. No relative's page prints this horse's produce record.");
   const headerPage = full || maternal || paternal || dam;
@@ -221,8 +242,8 @@ function sectionsFromParts(parts: Parts, source: SourceMark): BuiltSection[] {
   return sections;
 }
 
-function section(id: string, label: string, text: string, source: SourceMark, missing = ""): BuiltSection {
-  return { id, label, text, lines: linesFor(id, text), missing, source };
+function section(id: string, label: string, text: string, source: SourceMark, missing = "", asOf = ""): BuiltSection {
+  return { id, label, text, lines: linesFor(id, text), missing, asOf, source };
 }
 
 function mark(sourceUrl: string, fetchedAt: string, from: string, citation: string): SourceMark {
@@ -247,36 +268,76 @@ function linesFor(id: string, text: string): BuiltLine[] {
   if (!body) return [];
   if (id.startsWith("dam")) return splitDam(body);
   if (id === "race") return splitOn(body, /(?<=;)\s+(?=at\s+\d|Totals:)/i);
-  if (id === "produce") return splitOn(body, /\s+(?=\d{4}\b)/);
-  return [{ text: body, caps: false }];
+  if (id === "produce") return produceLines(body);
+  return [{ text: body, caps: lineCaps(body) }];
 }
 
 function splitOn(body: string, re: RegExp): BuiltLine[] {
   return body.split(re).map((text) => ({ text, caps: false })).filter((row) => row.text);
 }
 
-function splitDam(body: string): BuiltLine[] {
-  const starts: number[] = [];
-  const re = /\([cfghr][.,]\s+by\s+[^)]+\)\./g;
-  let match: RegExpExecArray | null;
-  while ((match = re.exec(body))) {
-    const head = body.slice(0, match.index);
-    const name = head.match(/([A-Z][A-Za-z'’.-]+(?:\s+[A-Z][A-Za-z'’.-]+)*)\s*$/);
-    const at = name ? match.index - name[0].length : match.index;
-    if (at > 0) starts.push(at);
+function foalNameStart(head: string): number {
+  let i = head.length;
+  while (i > 0 && head[i - 1] === " ") i--;
+  while (i > 0) {
+    const ch = head[i - 1];
+    if (/[A-Za-z'’\s]/.test(ch)) {
+      i--;
+      continue;
+    }
+    const initial = ch === "." && i >= 2 && /[A-Z]/.test(head[i - 2]) && (i < 3 || head[i - 3] === " ");
+    if (initial) {
+      i--;
+      continue;
+    }
+    break;
   }
+  while (i < head.length && head[i] === " ") i++;
+  return i;
+}
+
+function splitDam(body: string): BuiltLine[] {
+  const starts = new Set<number>();
+  const mark = (index: number) => {
+    const at = foalNameStart(body.slice(0, index));
+    if (at <= 0 || at >= index) return;
+    const name = body.slice(at, index);
+    if (/^by\s/i.test(name) || /\bby\s+$/i.test(body.slice(0, at))) return;
+    starts.add(at);
+  };
+  const paren = /\([cfghr][.,]\s+by\s+[^)]+\)\./g;
+  const plain = /\.\s+(?:Winner|Unraced|\d+\s+wins)/g;
+  let match: RegExpExecArray | null;
+  while ((match = paren.exec(body))) mark(match.index);
+  while ((match = plain.exec(body))) mark(match.index);
+  const ordered = [...starts].sort((a, b) => a - b);
   const parts: string[] = [];
   let cursor = 0;
-  for (const at of starts) {
+  for (const at of ordered) {
+    if (at <= cursor) continue;
     parts.push(body.slice(cursor, at));
     cursor = at;
   }
   parts.push(body.slice(cursor));
-  return parts.map((raw) => raw.trim()).filter(Boolean).map((text) => {
-    const name = text.match(/^([A-Z][A-Za-z'’.-]+(?:\s+[A-Z][A-Za-z'’.-]+)*)\s+\([cfghr][.,]/)?.[1] ?? "";
-    const caps = !!name && name === name.toUpperCase() && /[A-Z]{3,}/.test(name);
-    return { text, caps };
-  });
+  return parts.map((raw) => raw.trim()).filter(Boolean).map((text) => ({ text, caps: lineCaps(text) }));
+}
+
+function produceLines(body: string): BuiltLine[] {
+  const parts = body.split(/(?<=\.)\s+(?=\d{4}\s)/);
+  const lines: BuiltLine[] = [];
+  for (const part of parts) {
+    const note = part.match(/^(.*?\.)\s+(Not mated\.)$/);
+    if (note) {
+      lines.push({ text: note[1].trim(), caps: false });
+      lines.push({ text: note[2], caps: false });
+    } else if (part.trim()) lines.push({ text: part.trim(), caps: false });
+  }
+  return lines;
+}
+
+function lineCaps(text: string): boolean {
+  const name = text.match(/^([A-Z][A-Z'’]+(?:\s+[A-Z][A-Z'’]+)*)/)?.[1] ?? "";
+  return name.replace(/[^A-Z]/g, "").length >= 3;
 }
 
 function headerFacts(header: string, fallbackName: string): { name: string; sex: string; color: string; foaled: string; state: string } {

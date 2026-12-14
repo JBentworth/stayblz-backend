@@ -375,6 +375,8 @@ test("alerts: entered, rider change (once, spelling ignored), scratched, abandon
 });
 
 test("Public horses: most followed first, then A–Z, across pages", async () => {
+  // Eve has left the stable by the time this list is counted. Say so here too, so the count does not depend on an earlier test.
+  await db.query("delete from stable_memberships where stable_id=$1 and user_id=$2", [stable, eve]);
   // 30 members-visible horses of dan's; a few tracked by others.
   const { rows } = await db.query(
     "insert into owner_horses(owner_id,name,visibility) select $1, 'Public ' || lpad(g::text, 2, '0'), 'members' from generate_series(1, 30) g returning id, name",
@@ -382,6 +384,14 @@ test("Public horses: most followed first, then A–Z, across pages", async () =>
   );
   const byName = Object.fromEntries(rows.map((r) => [r.name, r.id]));
   const track = (user, name) => call(user, mine, { body: { source: "community", communityHorseId: byName[name] } });
+  assert.equal((await track(eve, "Public 30")).status, 403, "a member the owner did not grant cannot add the horse");
+  const grant = (horseId, accountId) => db.query(
+    "insert into care_providers(horse_id, provider_type, account_id, access, status, accepted_at, created_by) values ($1, 'trainer', $2, 'view', 'active', now(), $3)",
+    [horseId, accountId, dan],
+  );
+  for (const u of [ann, ben, cat]) await grant(byName["Public 30"], u);
+  for (const u of [ann, cat]) await grant(byName["Public 07"], u);
+  await grant(byName["Public 15"], cat);
   for (const u of [ann, ben, cat]) assert.equal((await track(u, "Public 30")).status, 201);
   for (const u of [ann, cat]) assert.equal((await track(u, "Public 07")).status, 201);
   assert.equal((await call(cat, team, { team: stable, body: { source: "community", communityHorseId: byName["Public 15"] } })).status, 201); // ben + cat

@@ -54,6 +54,8 @@ export function horseView(
     imageCount?: number;
     role?: HorseRole | null;
     coOwners?: number;
+    /** A care grant from the owner. Not ownership, and not enough to see a private horse. */
+    granted?: boolean;
     breedEvidence?: { needs_review?: boolean | null; matched_at?: string | null; owner_mismatch?: boolean | null } | null;
   },
 ) {
@@ -93,6 +95,7 @@ export function horseView(
       lastRace: s.last_race,
     },
     mine: opts.mine,
+    granted: !!opts.granted,
     // Co-ownership (owners only): the viewer's role, whether co-owner edits need approval, how many co-owners.
     role: opts.mine ? (opts.role ?? "lead") : null,
     requireApproval: opts.mine ? !!h.require_approval : undefined,
@@ -286,9 +289,11 @@ export async function loadCommunityHorse(viewer: string, id: string) {
   const { data: horse, error } = await supabase.from("owner_horses").select(HORSE_COLUMNS).eq("id", id).maybeSingle();
   if (error) throw error;
   if (!horse || !(await accountActive(horse.owner_id))) return null;
-  const [ctx, role] = await Promise.all([ownerContext(viewer, horse.owner_id), horseRole(horse, viewer)]);
+  const [ctx, access] = await Promise.all([ownerContext(viewer, horse.owner_id), horseAccess(horse, viewer)]);
+  const role = access && access.role !== "provider" ? access.role : null;
   if (!canSeeHorse(viewer, horse, ctx, role === "coowner")) return null;
   const mine = role !== null;
+  const granted = access?.role === "provider";
   const showEarnings = mine || ctx.showEarnings;
   const breedEvidence = featureOn("breedConfirmation") ? (await latestBreedEvidence([horse.id])).get(horse.id) ?? null : null;
   const [stats, images, records, owner, everyOwner, pending] = await Promise.all([
@@ -315,6 +320,7 @@ export async function loadCommunityHorse(viewer: string, id: string) {
       showEarnings,
       imageCount: images.data?.length ?? 0,
       role,
+      granted,
       coOwners: accepted.length - 1,
       breedEvidence,
     }),

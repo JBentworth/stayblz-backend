@@ -66,6 +66,16 @@ test("Anonymity's Stayblz page uses her own catalog words, and the sale stays of
     assert.equal(section.lines.some((line) => line.text.startsWith(section.label)), false);
   }
   assert.equal(first.lines.some((line) => line.caps && line.text.startsWith("HANSEN")), true);
+  assert.equal(first.lines.some((line) => line.text.startsWith("Korea.")), false);
+  assert.match(first.lines.find((line) => line.text.startsWith("HANSEN")).text, /Republic of Korea\.$/);
+  assert.equal(second.lines.some((line) => line.text.startsWith("Isabella Monique")), true);
+  assert.equal(second.lines.some((line) => line.text.startsWith("Tbtwelve")), true);
+  const produceLines = page.sections.find((section) => section.id === "produce");
+  assert.deepEqual(produceLines.lines.map((line) => line.text.slice(0, 4)), ["2024", "2021", "2022", "2023", "2025", "Not "]);
+  assert.match(produceLines.lines[2].text, /Winner at 4, 2026, \$79,563\./);
+  assert.equal(produceLines.lines.at(-1).text, "Not mated.");
+  assert.match(sire.text, /^By TAPIT \(2001\), \[G1\], \$557,300, leading sire\./);
+  assert.equal(race.lines.filter((line) => /at 4,/.test(line.text)).length, 2);
 });
 
 test("hiding Anonymity's page rebuilds her from Hansen's public pedigree, and a dam page shifts generations", async () => {
@@ -73,7 +83,7 @@ test("hiding Anonymity's page rebuilds her from Hansen's public pedigree, and a 
   const hansenUrl = "https://www.thoroughbreddailynews.com/pdf/pedigrees/Hansen.pdf";
   const rebuilt = rebuildCatalog(
     { name: "Anonymity", sire: "Tapit", dam: "Stormy Sunday", year: 2014, sex: "mare", color: "Chestnut" },
-    [{ name: "Hansen", sire: "Tapit", dam: "Stormy Sunday", year: 2009, namedOnPage: true, relation: "full_sibling", text: hansen, sourceUrl: hansenUrl, fetchedAt, citation: "Thoroughbred Daily News · Hansen pedigree" }],
+    [{ name: "Hansen", sire: "Tapit", dam: "Stormy Sunday", year: 2009, namedOnPage: true, relation: "full_sibling", text: hansen, sourceUrl: hansenUrl, fetchedAt: "2011-11-05T00:00:00.000Z", citation: "Thoroughbred Daily News · Hansen pedigree" }],
   );
   assert.equal(rebuilt.identity, "suggested");
   assert.equal(rebuilt.header.color, "Chestnut");
@@ -90,6 +100,20 @@ test("hiding Anonymity's page rebuilds her from Hansen's public pedigree, and a 
   assert.equal(new Set(labels).size, labels.length);
   assert.ok(rebuilt.sectionSources.some((row) => row.section === "Sire" && /Hansen/.test(row.relative)));
   assert.equal(rebuilt.sections[0].source.sourceUrl, hansenUrl);
+  assert.equal(rebuilt.sections.find((section) => section.id === "dam-1").asOf, "2011 source");
+  const later = rebuildCatalog(
+    { name: "Anonymity", sire: "Tapit", dam: "Stormy Sunday", year: 2014, sex: "mare", color: "Chestnut" },
+    [
+      { name: "Hansen", sire: "Tapit", dam: "Stormy Sunday", year: 2009, namedOnPage: true, relation: "full_sibling", text: hansen, sourceUrl: hansenUrl, fetchedAt: "2011-11-05T00:00:00.000Z" },
+      { name: "Later sibling", sire: "Tapit", dam: "Stormy Sunday", year: 2014, namedOnPage: true, relation: "full_sibling", text: anonymityText, sourceUrl: entry, fetchedAt, citation: "Fasig-Tipton December Digital 2026 · Hip 659" },
+    ],
+  );
+  const refreshed = later.sections.find((section) => section.id === "dam-1");
+  assert.equal(refreshed.asOf, "");
+  assert.match(refreshed.text, /Tapanna/);
+  assert.match(refreshed.text, /Gunderson/);
+  assert.match(refreshed.text, /Morning Haze/);
+  assert.equal(refreshed.source.sourceUrl, entry);
 
   const stormy = `
 Stormy Sunday
