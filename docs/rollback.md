@@ -161,6 +161,18 @@ Undo, with Jason's approval, after the flag is off:
 
 The down file drops `catalog_qh_pages`, deletes Quarter Horse rows from the hip index, and drops the breed, sale year, and page columns. It does not delete user accounts, horse records, or thoroughbred catalog pages. Heritage and Ruidoso stay in the house list.
 
+Loading the books: the server reads them by itself only when `pdftotext` (poppler-utils) is installed on it; otherwise it logs `[qh-catalogs] … pdftotext is not installed here`. Any computer with `pdftotext` and the production `.env` can load them instead: put the PDFs in one folder, then
+
+```
+npm run build
+QH_CATALOG_DIR=<folder> node scripts/qh-catalog-index.cjs         # counts only
+QH_CATALOG_DIR=<folder> node scripts/qh-catalog-index.cjs --yes   # saves; running it again updates the same rows
+```
+
+## Keeneland mixed-sale rows
+
+Keeneland's January and November books were first indexed as "Name, year" | sire, without the dam. `listedHorse()` in `src/lib/auction/facts.ts` reads such a row the right way round everywhere. `scripts/catalog-mixed-sales-repair.cjs` also puts the saved rows right, with the dam from each horse's own page in the public book: a dry run unless `--yes`, and it first saves the old rows to `hip-index-before-<time>.json` in `CATALOG_BOOK_DIR`. To undo, upsert that file into `auction_hip_index` by `id`.
+
 ## Live catalog flags
 
 `.github/workflows/catalog-flags-on.yml` sets `FEATURE_CATALOG_ANY_HORSE`, `FEATURE_QH_CATALOGS`, and `CATALOG_RESOLVE_ONLINE` to `on` on the API server. It leaves `FEATURE_CATALOG_LOOKUP` on and deletes any `FEATURE_CATALOG_PAYWALL` line.

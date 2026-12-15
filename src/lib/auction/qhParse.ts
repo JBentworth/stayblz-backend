@@ -6,7 +6,7 @@ import { auctionNameKey } from "./facts";
 import type { QhHouse } from "./qhHouses";
 
 const MONTHS = "January|February|March|April|May|June|July|August|September|October|November|December";
-const COLORS = "Dark Bay or Brown|Dark Bay|Bay|Chestnut|Gray|Grey|Roan|Black|Brown|Sorrel|Palomino|Buckskin|Dun|Grullo|Red Dun|Blue Roan";
+const COLORS = "Dark Bay or Brown|Dark Bay|Bay Roan|Blue Roan|Red Roan|Red Dun|Bay|Chestnut|Gray|Grey|Roan|Black|Brown|Sorrel|Palomino|Buckskin|Dun|Grullo|Grulla|Cremello|Perlino|White";
 const SEXES = "Filly|Colt|Mare|Gelding|Horse|Ridgling|Stallion";
 
 export type QhEntry = {
@@ -67,16 +67,21 @@ export function loginOnlyCatalog(url: string, status: number, body: string): boo
 export function parseQhPage(text: string): Omit<QhEntry, "breed" | "house" | "saleCode" | "saleName" | "saleYear" | "saleDate" | "sourceUrl" | "fetchedAt"> | null {
   const raw = text.replace(/\u0000/g, "").replace(/\f/g, "").trim();
   if (!/\b1st dam\b/i.test(raw) || !/\bBy\s+[A-Z]/.test(raw)) return null;
-  const byAt = raw.search(/\bBy\s+[A-Z]/);
+  // The sire paragraph starts its own line. A horse called "BP CK By Design" doesn't start one.
+  const line = raw.search(/^[ \t]*By\s+[A-Z].*\(\d{4}\)/m);
+  const byAt = line >= 0 ? line : raw.search(/\bBy\s+[A-Z]/);
   const header = raw.slice(0, byAt);
   if (new RegExp(`\\b(?:${SEXES})\\s+TB\\b`, "i").test(header)) return null;
   if (/\bThoroughbred\b/.test(header) && !/\bSI\s+\d{2,3}\b/.test(header)) return null;
-  const hip = header.match(/\b(\d{1,4})\b/)?.[1] ?? "";
+  const title = titleLine(header);
+  const hip = title?.hip ?? header.match(/\b(\d{1,4})\b/)?.[1] ?? "";
   if (!hip) return null;
-  const dated = header.match(new RegExp(`\\b(${MONTHS})\\s+(\\d{1,2}),\\s+(\\d{4})\\s+(${COLORS})\\s+(${SEXES})\\b`, "i"));
-  const name = horseName(header, dated?.[0] ?? "");
+  const dated = header.match(new RegExp(`\\b(${MONTHS})\\s+(\\d{1,2}),\\s+(\\d{4})\\s+(?:(${COLORS})\\s+)?(${SEXES})\\b`, "i"));
+  // An older horse's page prints only the year: "2022 Sorrel Mare".
+  const yearOnly = dated ? null : header.match(new RegExp(`\\b((?:19|20)\\d{2})\\s+(${COLORS})\\s+(${SEXES})\\b`, "i"));
+  const name = title?.name || horseName(header, dated?.[0] ?? "");
   if (!name || /\bTB$/i.test(name)) return null;
-  const by = raw.match(/\bBy\s+(.+?)\s+\((\d{4})\)/);
+  const by = raw.slice(byAt).match(/\bBy\s+(.+?)\s+\((\d{4})\)/);
   const damLine = raw.match(/\b1st dam\s+([^,\n]+),\s+by\s+([^.\n]{2,80})/i);
   const sire = (by?.[1] ?? "").replace(/\s+/g, " ").trim();
   const dam = (damLine?.[1] ?? "").replace(/\s+/g, " ").trim();
@@ -92,12 +97,23 @@ export function parseQhPage(text: string): Omit<QhEntry, "breed" | "house" | "sa
     sire,
     dam,
     damsire: (damLine?.[2] ?? "").replace(/\s+/g, " ").trim(),
-    sex: (dated?.[5] ?? "").toLowerCase(),
-    color: (dated?.[4] ?? "").replace(/\s+/g, " ").trim(),
-    foalingYear: dated ? Number(dated[3]) : null,
+    sex: (dated?.[5] ?? yearOnly?.[3] ?? "").toLowerCase(),
+    color: (dated?.[4] ?? yearOnly?.[2] ?? "").replace(/\s+/g, " ").trim(),
+    foalingYear: dated ? Number(dated[3]) : yearOnly ? Number(yearOnly[1]) : null,
     consignor: consignor.slice(0, 160),
     text: raw,
   };
+}
+
+/** The page's title: the horse's name with the hip number on both sides of it. Its own speed index is not part of the name. */
+function titleLine(header: string): { hip: string; name: string } | null {
+  for (const line of header.split(/\n/)) {
+    const found = line.match(/^\s*(\d{1,4})\s+(\S.*?)\s+\1\s*$/);
+    if (!found) continue;
+    const name = found[2]!.replace(/\s+/g, " ").replace(/\s+SI(?:\s+\d{2,3})?$/i, "").trim();
+    if (/^[A-Za-z0-9][A-Za-z0-9' .’&-]{1,60}$/.test(name) && !/hip no|consigned/i.test(name)) return { hip: found[1]!, name };
+  }
+  return null;
 }
 
 function horseName(header: string, dateLine: string): string {

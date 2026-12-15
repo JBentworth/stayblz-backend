@@ -24,6 +24,34 @@ export function auctionNameKey(name: unknown): string {
     .toLowerCase();
 }
 
+type ListedRow = { sire: string; dam: string; registered_name?: string | null; foaling_year?: number | null };
+const NAME_YEAR = /^(.+), ((?:19|20)\d{2})(?: ?([^\d\s].*))?$/;
+
+/**
+ * Keeneland's mixed sales list "Name, year", sire, and dam. An older read of those books saved "Name, year" as the sire
+ * and the sire as the dam (the dam was lost), or ran the name and the sire together.
+ * This puts such a row the right way round. Any other row comes back untouched.
+ */
+export function listedHorse<T extends ListedRow>(row: T): T {
+  const found = row.sire.match(NAME_YEAR);
+  if (!found) return row;
+  const name = /^unnamed$/i.test(found[1]!) ? "" : found[1]!;
+  return {
+    ...row,
+    registered_name: row.registered_name?.trim() || name,
+    foaling_year: row.foaling_year ?? Number(found[2]),
+    sire: found[3] ?? row.dam,
+    dam: found[3] ? row.dam : "",
+  };
+}
+
+/** A name, else "Sire – Dam, 2022". A foal whose dam isn't known is never titled as if the sire were its name. */
+export function listedTitle(row: ListedRow): string {
+  if (row.registered_name?.trim()) return row.registered_name.trim();
+  if (!row.dam) return row.sire ? `Unnamed, by ${row.sire}` : "";
+  return `${[row.sire, row.dam].filter(Boolean).join(" – ")}${row.foaling_year ? `, ${row.foaling_year}` : ""}`;
+}
+
 /** AQHA numbers compared with spaces and dashes removed. Empty stays empty. */
 export function registrationKey(value: unknown): string {
   if (typeof value !== "string" && typeof value !== "number") return "";

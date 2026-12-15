@@ -250,3 +250,61 @@ test("only the last pages opened stay in memory", () => {
   for (let index = 0; index < PAGES_IN_MEMORY + 50; index++) size = rememberPage("test:" + index, { at: Date.now(), built: {} });
   assert.equal(size, PAGES_IN_MEMORY);
 });
+
+// ————— Rows from Keeneland's mixed sales: "Name, year" | sire, with the dam lost —————
+
+const { listedHorse, listedTitle } = require("../dist/lib/auction/facts");
+
+test("a mixed-sale row is put the right way round, and any other row is left alone", () => {
+  assert.deepEqual(listedHorse({ sire: "Vahva, 2020", dam: "Gun Runner", registered_name: "", foaling_year: null }), { sire: "Gun Runner", dam: "", registered_name: "Vahva", foaling_year: 2020 });
+  assert.deepEqual(listedHorse({ sire: "unnamed, 2022", dam: "Vekoma" }), { sire: "Vekoma", dam: "", registered_name: "", foaling_year: 2022 });
+  assert.deepEqual(listedHorse({ sire: "Desert Rose Drive, 2006 A.P. Indy", dam: "Felicita" }), { sire: "A.P. Indy", dam: "Felicita", registered_name: "Desert Rose Drive", foaling_year: 2006 });
+  assert.deepEqual(listedHorse({ sire: "Dreaming of Drew, 2018Speightster", dam: "Dreaming of Liz" }), { sire: "Speightster", dam: "Dreaming of Liz", registered_name: "Dreaming of Drew", foaling_year: 2018 });
+  const plain = { sire: "Omaha Beach", dam: "Blenheim Palace", foaling_year: 2022 };
+  assert.equal(listedHorse(plain), plain);
+  assert.equal(listedTitle(plain), "Omaha Beach – Blenheim Palace, 2022");
+  assert.equal(listedTitle(listedHorse({ sire: "unnamed, 2022", dam: "Vekoma" })), "Unnamed, by Vekoma");
+});
+
+test("an unnamed foal's page never borrows another foal's dam or sales", async () => {
+  const previous = process.env.FEATURE_CATALOG_LOOKUP;
+  process.env.FEATURE_CATALOG_LOOKUP = "on";
+  const add = async (code, no, sire, dam, year = null) =>
+    (await database.db.query(
+      `insert into auction_hip_index (house, sale_code, sale_name, hip, sire, dam, sire_key, dam_key, foaling_year, catalog_url, source_url)
+       values ('keeneland', $1, $2, $3, $4, $5, $6, $7, $8, $9, $9) returning id`,
+      [code, "Keeneland " + code, no, sire, dam, sire.toLowerCase().replace(",", ""), dam.toLowerCase(), year, `https://secure.keeneland.com/sales/${code}/pdfs/${no}.pdf`],
+    )).rows[0].id;
+  try {
+    // The page behind hip 155 says: filly, 2022, by Omaha Beach out of Blenheim Palace. The other two only share her sire.
+    const filly = await add("k322", "155", "unnamed, 2022", "Omaha Beach");
+    await add("k322", "201", "unnamed, 2022", "Omaha Beach");
+    await add("k322", "202", "unnamed, 2022", "Omaha Beach");
+    // Her parents again: a September 2023 yearling is the same foal, a September 2024 yearling is her younger brother.
+    await add("k223", "301", "Omaha Beach", "Blenheim Palace");
+    await add("k224", "302", "Omaha Beach", "Blenheim Palace");
+    const page = await (await fetch(`${origin}/api/catalog-hips/${filly}/page`)).json();
+    assert.equal(page.state, "page", JSON.stringify(page).slice(0, 300));
+    assert.equal(page.page.bracket.find((row) => row.role === "dam").name, "Blenheim Palace");
+    assert.match(page.page.sections.find((row) => row.id === "dam-1").text, /BLENHEIM PALACE/);
+    assert.deepEqual(page.page.sales.map((sale) => `${sale.sale} ${sale.hip}`).sort(), ["Keeneland k223 301", "Keeneland k322 155", "Kentucky October Yearlings 155"]);
+    const record = await (await fetch(`${origin}/api/catalog-hips/${filly}`)).json();
+    assert.deepEqual([record.sire, record.dam, record.year], ["Omaha Beach", "Blenheim Palace", 2022]);
+
+    // No page could be read for hip 201: it still says who the sire is, and doesn't call him the dam.
+    const other = (await database.db.query("select id from auction_hip_index where hip = '201'")).rows[0].id;
+    const thin = await (await fetch(`${origin}/api/catalog-hips/${other}/page`)).json();
+    assert.doesNotMatch(JSON.stringify(thin), /unnamed, 2022|1st dam[^a-z]*OMAHA BEACH/i);
+
+    const found = await (await fetch(`${origin}/api/search/catalog?q=omaha%20beach`)).json();
+    const rows = found.results.filter((row) => ["201", "202"].includes(row.hip));
+    assert.ok(rows.length, JSON.stringify(found.results.map((row) => row.displayName)));
+    for (const row of rows) assert.deepEqual([row.sire, row.dam, row.displayName, row.foalingYear], ["Omaha Beach", "", "Unnamed, by Omaha Beach", 2022]);
+    const recent = await (await fetch(`${origin}/api/catalog/recent`)).json();
+    assert.equal(recent.recent.some((row) => /, 20\d\d$/.test(row.sire)), false);
+  } finally {
+    if (previous === undefined) delete process.env.FEATURE_CATALOG_LOOKUP;
+    else process.env.FEATURE_CATALOG_LOOKUP = previous;
+    await database.db.query("delete from auction_hip_index where house = 'keeneland'");
+  }
+});

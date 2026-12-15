@@ -222,6 +222,11 @@ Read `hosted.ts`; its comments are the spec.
 5. **Staging/production with TEST keys** (billing stays in test mode): run §6 again on the real site. Check Billing
    admin → Fees & settings → **Payment processor** shows "Stripe · test keys", "Ready", and events arriving.
 6. **Boss decisions** (§9) settled, legal pages updated (payments terms, refunds, privacy).
+   **Before step 7, invoices must stop saying "Test"** (found 2026-12-16): `billing_invoice_json` always answers
+   `'test', true`, and the website prints a "Test" tag and "No real money moved" on every invoice, receipt and PDF
+   (`InvoiceView.tsx`, `invoicePdf.ts`, `testNote` in `billingApi.ts`). Give each invoice its own test/live mark in a small
+   migration, and show the words only on test ones. Also check that the dispute migration(s) are applied:
+   `202612120004` was not on production on 2026-12-16.
 7. **Go live:** put the **live** keys on the server (payments now refuse: mode mismatch, on purpose), then a
    superadmin clicks **Go live** in Billing admin. Every stable owner then clicks **Finish setup with Stripe**.
 8. Watch the processor panel and `billing_events` for the first days.

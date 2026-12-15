@@ -4,7 +4,7 @@
  */
 import { supabase } from "../supabase";
 import { sendNotice } from "../notify";
-import { auctionBreed, auctionNameKey } from "./facts";
+import { auctionBreed, auctionNameKey, listedTitle } from "./facts";
 import { matchHip } from "./match";
 import type { CatalogPage } from "./catalogPage";
 import { catalogFamilyNames } from "./pdfEmphasis";
@@ -298,7 +298,7 @@ export async function searchCatalog(raw: string | CatalogFields): Promise<Catalo
   if (!merged.length && fields.breed === "QH") resolveStatus = qhResolveStatus();
   if (!resolveOnRequest()) {
     for (const hit of merged) {
-      if (hit.identity === "exact" && hit.hipIndexId) ensureStoredCatalogById(hit.hipIndexId);
+      if (hit.breed !== "QH" && hit.identity === "exact" && hit.hipIndexId) ensureStoredCatalogById(hit.hipIndexId);
     }
   }
   return { q: shown, results: merged, suggestions, resolveStatus, ...(qh.conflict ? { conflict: qh.conflict } : {}) };
@@ -337,6 +337,7 @@ async function onlineHits(fields: { q: string; name: string; sire: string; dam: 
 function printedName(hit: CatalogHit): string {
   const title = hit.displayName.trim();
   const parents = [hit.sire, hit.dam].filter(Boolean).join(" – ");
+  if (title.startsWith("Unnamed, by ")) return "";
   if (!title || (parents && (title === parents || title.startsWith(`${parents},`) || title.startsWith(`${parents} `)))) return "";
   return title;
 }
@@ -366,7 +367,8 @@ function arrangeHits(ask: { name: string; sire: string; dam: string; year: numbe
 
 function qhHit(hit: QhSearchHit): CatalogHit {
   return {
-    catalogPageId: "",
+    catalogPageId: hit.id,
+    hipIndexId: hit.id,
     horseId: null,
     displayName: hit.displayName,
     hip: hit.hip,
@@ -494,7 +496,7 @@ async function indexResults(fields: { q: string; name: string; sire: string; dam
       catalogPageId: row.id,
       hipIndexId: row.id,
       horseId: null,
-      displayName: row.registered_name || `${row.sire} – ${row.dam}${row.foaling_year ? `, ${row.foaling_year}` : ""}`,
+      displayName: listedTitle(row),
       hip: row.hip,
       sale: row.sale_name,
       saleDate: row.sale_date ? String(row.sale_date).slice(0, 10) : null,

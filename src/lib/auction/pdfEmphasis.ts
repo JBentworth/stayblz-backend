@@ -796,8 +796,9 @@ export async function catalogFontSpans(body: Buffer): Promise<{ text: string; bo
   try {
     const seen: string[] = [];
     const items: { text: string; font: string }[] = [];
-    const parse = pdfParse as (data: Buffer, options: { pagerender: (page: { getTextContent: (options: object) => Promise<{ items: { str?: string; fontName?: string }[] }> }) => Promise<string> }) => Promise<unknown>;
-    await parse(body, {
+    const parse = pdfParse as (data: Uint8Array, options: { pagerender: (page: { getTextContent: (options: object) => Promise<{ items: { str?: string; fontName?: string }[] }> }) => Promise<string> }) => Promise<unknown>;
+    // As in pdfText.ts: pdf-parse ignores a Buffer's place in Node's pool, so it gets a copy that starts at byte 0.
+    await parse(new Uint8Array(body), {
       pagerender(page) {
         return page.getTextContent({ normalizeWhitespace: false, disableCombineTextItems: false }).then((text) => {
           for (const item of text.items) {

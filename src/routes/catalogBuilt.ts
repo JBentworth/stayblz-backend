@@ -1,6 +1,7 @@
 import { Router, type Request, type Response } from "express";
 import { catalogPaywallOn, featureGate } from "../lib/features";
 import { CatalogBusyError, findBuiltCatalog, provenanceOf } from "../lib/auction/catalogBuilt";
+import { listedHorse, listedTitle } from "../lib/auction/facts";
 import { horseAccess } from "../lib/communityHorses";
 import { supabase } from "../lib/supabase";
 import { asyncRoute } from "../middleware/asyncRoute";
@@ -46,10 +47,10 @@ router.get("/recent", optionalAuth, asyncRoute(async (_req: Request, res: Respon
     .order("fetched_at", { ascending: false })
     .limit(12);
   if (found.error) return res.json({ recent: [] });
-  const recent = (found.data ?? []).map((row) => ({
+  const recent = (found.data ?? []).map((row) => listedHorse(row)).map((row) => ({
     hipIndexId: row.id,
     catalogPageId: row.id,
-    displayName: row.registered_name || [row.sire, row.dam].filter(Boolean).join(" – ") || `Hip ${row.hip}`,
+    displayName: listedTitle({ ...row, foaling_year: null }) || `Hip ${row.hip}`,
     hip: row.hip,
     sale: row.sale_name,
     saleDate: row.sale_date ? String(row.sale_date).slice(0, 10) : "",

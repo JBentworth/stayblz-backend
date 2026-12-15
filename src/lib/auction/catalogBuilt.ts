@@ -8,7 +8,7 @@
  * - otherwise there is no page. An empty page is never returned.
  */
 import { supabase } from "../supabase";
-import { auctionNameKey } from "./facts";
+import { auctionNameKey, listedHorse, listedTitle } from "./facts";
 import { saleYearOf, sourceLine, type CatalogSourceLine } from "./catalogMatch";
 import { headerFromPdfText } from "./catalogAccuracy";
 import { applyBlackType, buildOwnCatalog, catalogDate, catalogSort, completeFromFamily, fillCatalogGaps, orderSections, ownCatalogFrom, rebuildCatalog, stripCatalogLead, type BuiltCatalog, type BuiltSection, type CatalogSale, type CatalogTextPage, type FamilySource } from "./catalogBuild";
@@ -396,7 +396,7 @@ async function readHip(row: HipRow, reads: { left: number }): Promise<HipPage | 
  * The sale company's file is read only while the page is being generated, then the official URL stays a source link.
  */
 function storedKey(row: Pick<HipRow, "house" | "sale_code" | "hip">): string {
-  return `stayblz:v9:${row.house}:${row.sale_code}:${row.hip}`.slice(0, 200);
+  return `stayblz:v10:${row.house}:${row.sale_code}:${row.hip}`.slice(0, 200);
 }
 
 /** A named horse keeps that name. An unnamed yearling page says so, instead of titling itself by the parents. */
@@ -447,23 +447,33 @@ export async function serveStoredCatalog(row: HipRow & { id?: string; sire_key?:
   return job;
 }
 
-async function buildStoredCatalog(row: HipRow & { id?: string; sire_key?: string; dam_key?: string; registered_name?: string }, key: string): Promise<BuiltCatalog> {
+/** The row with its real parents. A swapped row has lost the dam, so the printed page names her. */
+function withParents<T extends HipRow & { sire_key?: string; dam_key?: string }>(row: T, subject?: CatalogSubject): T {
+  const horse = listedHorse(row);
+  if (horse === row) return row;
+  const dam = horse.dam || subject?.dam || "";
+  return { ...horse, dam, sire_key: auctionNameKey(horse.sire), dam_key: auctionNameKey(dam) };
+}
+
+async function buildStoredCatalog(listed: HipRow & { id?: string; sire_key?: string; dam_key?: string; registered_name?: string }, key: string): Promise<BuiltCatalog> {
   const saved = await savedPage(key);
   if (saved && Date.now() - saved.at < FRESH_MS && saved.page.built.sections.some((section) => section.text) && !thinCatalog(saved.page)) {
-    const ready = orderCatalog(applyHorseName(saved.page.built, row));
+    const ready = orderCatalog(applyHorseName(saved.page.built, listedHorse(listed)));
     rememberPage(key, { at: saved.at, built: ready });
     return ready;
   }
-  const own = await fetchHip(row, key).catch((error: unknown) => {
+  const own = await fetchHip(listed, key).catch((error: unknown) => {
     if (error instanceof CatalogBusyError) throw error;
     return null;
   });
+  // Family and other sales are looked up by the parents, so a swapped row must be put right first.
+  const row = withParents(listed, own?.subject);
   let built = own?.built ?? skeleton(row);
   if (row.sire && row.dam) {
     const family = await familySources(row);
     if (family.length) built = completeFromFamily(built, family);
   }
-  built = applyHorseName(await withSales(built, row), row);
+  built = applyHorseName(await withSales(built, row, row.foaling_year ?? own?.subject.year ?? null), row);
   built = stampBookDate(built, row);
   built = stampConsignor(built, own?.text ?? "");
   built = orderCatalog(built);
@@ -502,9 +512,9 @@ async function familySources(row: HipRow & { sire_key?: string; dam_key?: string
   const damKey = row.dam_key || auctionNameKey(row.dam);
   const cols = "house,sale_code,sale_name,sale_date,hip,sire,dam,foaling_year,consignor,catalog_url,registered_name,sire_key,dam_key,name_key";
   const [byDam, bySire, byName] = await Promise.all([
-    supabase.from("auction_hip_index").select(cols).eq("dam_key", damKey).limit(12),
-    supabase.from("auction_hip_index").select(cols).eq("sire_key", sireKey).ilike("sale_name", "%earling%").limit(8),
-    supabase.from("auction_hip_index").select(cols).eq("name_key", damKey).limit(4),
+    supabase.from("auction_hip_index").select(cols).eq("breed", "TB").eq("dam_key", damKey).limit(12),
+    supabase.from("auction_hip_index").select(cols).eq("breed", "TB").eq("sire_key", sireKey).ilike("sale_name", "%earling%").limit(8),
+    supabase.from("auction_hip_index").select(cols).eq("breed", "TB").eq("name_key", damKey).limit(4),
   ]);
   const candidates = [...(byDam.data ?? []), ...(bySire.data ?? []), ...(byName.data ?? [])] as (HipRow & { sire_key?: string; dam_key?: string; name_key?: string; registered_name?: string })[];
   const seen = new Set<string>();
@@ -536,7 +546,7 @@ async function familySources(row: HipRow & { sire_key?: string; dam_key?: string
   const secondDam = sources.find((source) => source.relation === "maternal_half" || source.relation === "full_sibling")?.bracket.find((entry) => entry.role === "dd")?.name ?? "";
   const hasThird = sources.some((source) => source.sections.some((section) => section.id === "dam-3" && section.text.trim().length > 40));
   if (secondDam && !hasThird) {
-    const found = await supabase.from("auction_hip_index").select(cols).eq("dam_key", auctionNameKey(secondDam)).limit(4);
+    const found = await supabase.from("auction_hip_index").select(cols).eq("breed", "TB").eq("dam_key", auctionNameKey(secondDam)).limit(4);
     for (const candidate of (found.data ?? []) as HipRow[]) {
       if (!candidate.catalog_url?.startsWith("https://") || candidate.catalog_url === row.catalog_url) continue;
       if (sources.some((source) => source.sourceUrl === candidate.catalog_url)) continue;
@@ -549,7 +559,7 @@ async function familySources(row: HipRow & { sire_key?: string; dam_key?: string
   const stillThin = !sources.some((source) => source.sections.some((section) => section.id === "dam-3" && section.text.trim().length > 40));
   const thirdDam = sources.find((source) => source.relation === "maternal_half" || source.relation === "full_sibling" || source.relation === "second_dam_foal")?.bracket.find((entry) => entry.role === "ddd")?.name ?? "";
   if (thirdDam && stillThin) {
-    const found = await supabase.from("auction_hip_index").select(cols).eq("dam_key", auctionNameKey(thirdDam)).limit(4);
+    const found = await supabase.from("auction_hip_index").select(cols).eq("breed", "TB").eq("dam_key", auctionNameKey(thirdDam)).limit(4);
     for (const candidate of (found.data ?? []) as HipRow[]) {
       if (!candidate.catalog_url?.startsWith("https://") || candidate.catalog_url === row.catalog_url) continue;
       if (sources.some((source) => source.sourceUrl === candidate.catalog_url)) continue;
@@ -565,7 +575,7 @@ async function familySources(row: HipRow & { sire_key?: string; dam_key?: string
 function familySource(row: HipRow, relation: FamilySource["relation"], page: HipPage, when: string): FamilySource {
   return {
     relation,
-    name: page.subject.name || `${row.sire} – ${row.dam}`,
+    name: page.subject.name || listedTitle(listedHorse({ ...row, foaling_year: null })),
     sire: page.subject.sire || row.sire,
     dam: page.subject.dam || row.dam,
     sourceUrl: row.catalog_url,
@@ -630,19 +640,28 @@ function stampConsignor(built: BuiltCatalog, text: string): BuiltCatalog {
   return { ...built, sales: [{ ...sale, consignor: named }, ...built.sales.slice(1)] };
 }
 
-async function withSales(built: BuiltCatalog, row: HipRow & { sire_key?: string; dam_key?: string }): Promise<BuiltCatalog> {
+/** Keeneland's September books list yearlings without their foal year: they were born the year before. */
+function foalYearOf(row: { house: string; sale_code: string; foaling_year: number | null }): number | null {
+  if (row.foaling_year != null) return row.foaling_year;
+  const september = row.house === "keeneland" ? row.sale_code.match(/^k2(\d{2})$/) : null;
+  return september ? 1999 + Number(september[1]) : null;
+}
+
+/** The same horse's other sales. The same parents alone could be a brother or sister, so the foal year has to match too. */
+async function withSales(built: BuiltCatalog, row: HipRow & { sire_key?: string; dam_key?: string }, printedYear: number | null): Promise<BuiltCatalog> {
   const own = built.sales[0] ?? saleOf(row, built.header.source.fetchedAt);
-  if (!row.sire_key || !row.dam_key) return { ...built, sales: built.sales.length ? built.sales : [own] };
-  let query = supabase
+  const year = printedYear ?? foalYearOf(row);
+  if (!row.sire_key || !row.dam_key || year == null) return { ...built, sales: built.sales.length ? built.sales : [own] };
+  const found = await supabase
     .from("auction_hip_index")
-    .select("sale_name,hip,sale_date,consignor,catalog_url")
+    .select("house,sale_code,sale_name,hip,sale_date,consignor,catalog_url,foaling_year")
+    .eq("breed", "TB")
     .eq("sire_key", row.sire_key)
     .eq("dam_key", row.dam_key)
-    .limit(8);
-  if (row.foaling_year != null) query = query.eq("foaling_year", row.foaling_year);
-  const found = await query;
+    .limit(24);
   const rest = (found.data ?? [])
-    .filter((sale) => sale.catalog_url && sale.catalog_url !== own.sourceUrl)
+    .filter((sale) => sale.catalog_url && sale.catalog_url !== own.sourceUrl && sale.catalog_url !== row.catalog_url && foalYearOf(sale) === year)
+    .slice(0, 8)
     .map((sale) => ({
       sale: String(sale.sale_name ?? ""),
       hip: String(sale.hip ?? ""),
@@ -659,9 +678,9 @@ async function withSales(built: BuiltCatalog, row: HipRow & { sire_key?: string;
 
 function skeleton(row: HipRow & { registered_name?: string }): BuiltCatalog {
   const fetchedAt = new Date().toISOString();
-  const name = row.registered_name || `${row.sire} – ${row.dam}`;
+  const name = row.dam ? row.registered_name || `${row.sire} – ${row.dam}` : listedTitle(row);
   return buildOwnCatalog(
-    [name, `By ${row.sire.toUpperCase()}`, "1st dam", `${row.dam.toUpperCase()}.`].filter(Boolean).join("\n"),
+    [name, `By ${row.sire.toUpperCase()}`, ...(row.dam ? ["1st dam", `${row.dam.toUpperCase()}.`] : [])].filter(Boolean).join("\n"),
     { name: row.registered_name || "", unnamed: !row.registered_name, sourceUrl: row.catalog_url, fetchedAt, sale: saleOf(row, fetchedAt) },
   );
 }

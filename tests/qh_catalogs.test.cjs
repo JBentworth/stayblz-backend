@@ -236,3 +236,59 @@ test("a book splits into hips and skips a thoroughbred page", () => {
   assert.equal(hips[0].breed, "QH");
   assert.equal(hips[0].page, 732);
 });
+
+test("the name comes from the page's title line, not from the line nearest the date", () => {
+  const page = (title, dateLine, left) => `Hip No.   Consigned by Lazy E Ranch LLC, Agent 12     Hip No.\n\n86        ${title}        86\n\n${dateLine}\n${left}\n\n6458475\n\nBy BOGART SI 98 (2013). Winner.\n1st dam\nBig Dream Baby SI 98, by Apollitical Jess SI 107. Winner.\n2nd dam\nKates Dynasty SI 99, by FDD Dynasty SI 102. Winner.\n`;
+  const walkers = parseQhPage(page("Walkers Dream", "   Bogart SI 98  March 13, 2025 Red Roan Colt   {Corona Chick SI 113", "Walkers Dream"));
+  assert.deepEqual([walkers.hip, walkers.name, walkers.sire, walkers.foalingYear, walkers.color, walkers.sex], ["86", "Walkers Dream", "BOGART SI 98", 2025, "Red Roan", "colt"]);
+  const design = parseQhPage(page("BP CK By Design", "   April 19, 2025 Colt", "BP CK By Design"));
+  assert.deepEqual([design.name, design.foalingYear, design.sex, design.color], ["BP CK By Design", 2025, "colt", ""]);
+  const mare = parseQhPage(page("W R Cactus Candy SI      97", "   2022 Sorrel Mare      Favorite Trick", "W R Cactus Candy SI 97"));
+  assert.deepEqual([mare.name, mare.foalingYear, mare.sex, mare.color], ["W R Cactus Candy", 2022, "mare", "Sorrel"]);
+  const pending = parseQhPage(page("Name Pending", "   April 16, 2025 Bay Colt", "Name Pending"));
+  assert.equal(pending.namedOnPage, false);
+});
+
+test("a Quarter Horse result opens its own page, and 'Name Pending' is never a name", async () => {
+  const { installDatabase } = require("./support/pgrest.cjs");
+  const { supabase } = require("../dist/lib/supabase");
+  const { saveQhEntries, qhBookLoaded } = require("../dist/lib/auction/qhIndex");
+  const { searchCatalog } = require("../dist/lib/auction/catalogSearch");
+  const { openIndexedHip, catalogHipRecord } = require("../dist/lib/auction/catalogLookup");
+  const { useAuctionHttp } = require("../dist/lib/auction/http");
+  const keys = ["FEATURE_QH_CATALOGS", "CATALOG_RESOLVE_ONLINE", "FEATURE_CATALOG_LOOKUP"];
+  const previous = keys.map((key) => process.env[key]);
+  for (const key of keys) process.env[key] = "on";
+  const database = await installDatabase(supabase);
+  const asked = [];
+  useAuctionHttp(async (url) => {
+    asked.push(String(url));
+    throw new Error("offline");
+  });
+  try {
+    assert.equal(await qhBookLoaded(heritage), false);
+    const unnamed = { ...entry(tarz, heritage), name: "Name Pending", namedOnPage: false };
+    assert.equal(await saveQhEntries([entry(gun, heritage), unnamed], []), 2);
+    assert.equal(await qhBookLoaded(heritage), true);
+    const stored = await database.db.query("select hip, registered_name, name_key from auction_hip_index where breed = 'QH' order by hip");
+    assert.deepEqual(stored.rows, [{ hip: "609", registered_name: "Gunsumoke", name_key: "gunsumoke" }, { hip: "610", registered_name: "", name_key: "" }]);
+    const found = await searchCatalog({ name: "Gunsumoke", breed: "" });
+    const hit = found.results.find((row) => row.hip === "609");
+    assert.ok(hit?.hipIndexId, JSON.stringify(found.results));
+    const opened = await openIndexedHip({ hipIndexId: hit.hipIndexId, buyerId: null, idempotencyKey: null, unlock: false });
+    assert.equal(opened.state, "page");
+    assert.match(JSON.stringify(opened.page.sections), /SUMOKIN SI 103/);
+    const record = await catalogHipRecord(hit.hipIndexId);
+    assert.equal(record.title, "Gunsumoke");
+    assert.equal((await searchCatalog({ name: "Name Pending", breed: "QH" })).results.length, 0);
+    // The link is the whole sale book. Opening one horse never downloads it.
+    assert.equal(asked.some((url) => url.endsWith(".pdf")), false, asked.join(" "));
+  } finally {
+    useAuctionHttp(null);
+    await database.close();
+    keys.forEach((key, index) => {
+      if (previous[index] === undefined) delete process.env[key];
+      else process.env[key] = previous[index];
+    });
+  }
+});

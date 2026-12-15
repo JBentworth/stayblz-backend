@@ -3,7 +3,7 @@
  * A card is captured only after the accuracy gate accepts the page.
  */
 import { supabase } from "../supabase";
-import { auctionNameKey } from "./facts";
+import { auctionNameKey, listedHorse } from "./facts";
 import { catalogFetch } from "./http";
 import { rankHipMatches, type HipIdentity } from "./hipMatch";
 import { prepareCatalogPdf, previewOf } from "./catalogOpen";
@@ -163,7 +163,8 @@ function parentsInside(query: string, row: IndexRow): number {
   return 0.96;
 }
 
-function scoreIndex(row: IndexRow, ask: HipSearchAsk): ScoredIndex | null {
+function scoreIndex(listed: IndexRow, ask: HipSearchAsk): ScoredIndex | null {
+  const row = listedHorse(listed);
   const sireScore = ask.sire ? catalogParentScore(ask.sire, row.sire) : 0;
   const damScore = ask.dam ? catalogParentScore(ask.dam, row.dam) : 0;
   const phrase = ask.name || ask.q;
@@ -260,16 +261,18 @@ export async function catalogHipRecord(id: string): Promise<Record<string, unkno
   if (found.error || !found.data) return null;
   const row = found.data as unknown as IndexRow;
   // With the paywall on, the page's words are opened (and paid for) at /:id/page. This record says only which hip it is.
-  const built = catalogPaywallOn() ? null : await serveStoredCatalog(row).catch(() => null);
-  const page = generatedPage(built, row);
+  // A Quarter Horse page is already on file. Its link is the whole sale book, which is never read for one horse.
+  const built = catalogPaywallOn() ? null : await (isQhHouse(row.house) ? builtQhForRow(row) : serveStoredCatalog(row)).catch(() => null);
+  const horse = listedHorse(row);
+  const page = generatedPage(built, horse);
   return {
     id: row.id,
     hip: row.hip,
-    sire: row.sire,
-    dam: row.dam,
+    sire: horse.sire,
+    dam: horse.dam || (built?.bracket.find((entry) => entry.role === "dam")?.name ?? ""),
     saleName: row.sale_name,
     saleDate: row.sale_date ? String(row.sale_date).slice(0, 10) : null,
-    year: row.foaling_year,
+    year: horse.foaling_year,
     officialCatalogUrl: page.officialCatalogUrl,
     source: page.provenance,
     header: page.header ?? { name: page.title, source: page.provenance },
@@ -334,6 +337,8 @@ export async function searchHipIndex(raw: string | HipSearchAsk): Promise<Scored
   if (ranked().some((row) => row.score >= 0.9)) return trimIndex(ranked());
 
   if (ask.sire) take(await byKey("sire_key", ask.sire));
+  // A swapped row keeps its sire in the dam column. scoreIndex puts it right and drops the others.
+  if (ask.sire && !ask.dam) take(await byKey("dam_key", ask.sire));
   if (ask.dam) take(await byKey("dam_key", ask.dam));
   const tokens = auctionNameKey(phrase).split(" ").filter((word) => word.length >= 4).sort((a, b) => b.length - a.length).slice(0, 4);
   for (const token of tokens) {
@@ -373,7 +378,7 @@ export async function openIndexedHip(input: { hipIndexId: string; buyerId: strin
   if (index.error) return { error: "The catalog could not be opened.", status: 503 };
   const row = index.data as IndexRow | null;
   if (!row) return { error: "That catalog hip is not on file.", status: 404 };
-  const preview = previewOf({ saleName: row.sale_name, hip: row.hip, sire: row.sire, dam: row.dam, foalingYear: row.foaling_year, catalogUrl: row.catalog_url });
+  const preview = previewFor(row);
   if (isQhHouse(row.house)) {
     if (!qhCatalogsOn()) return { state: "unavailable", charged: false, ...stripPreview(preview), warnings: ["Quarter Horse catalogs are turned off."] };
     const built = await builtQhForRow(row).catch(() => null);
@@ -385,7 +390,7 @@ export async function openIndexedHip(input: { hipIndexId: string; buyerId: strin
   // The page we show is the one we generated and stored. The sale company's file is not opened again to draw it.
   if (!paywall) {
     const built = await serveStoredCatalog(row).catch(() => null);
-    return { state: "page", page: generatedPage(built, row), charged: false };
+    return { state: "page", page: generatedPage(built, listedHorse(row)), charged: false };
   }
   if (row.catalog_url.includes("digital.fasigtipton.com")) {
     const own = await loadOwnCatalogPage(row).catch(() => null);
@@ -449,9 +454,14 @@ export async function openIndexedHip(input: { hipIndexId: string; buyerId: strin
   return { state: "page", page: withSource(stored.page, row), charged: true };
 }
 
+function previewFor(row: IndexRow) {
+  const horse = listedHorse(row);
+  return previewOf({ saleName: row.sale_name, hip: row.hip, sire: horse.sire, dam: horse.dam, foalingYear: horse.foaling_year, catalogUrl: row.catalog_url });
+}
+
 async function finishOwned(row: IndexRow, _intent: string): Promise<OpenResult> {
   const prepared = await fetchAndGate(row);
-  const preview = previewOf({ saleName: row.sale_name, hip: row.hip, sire: row.sire, dam: row.dam, foalingYear: row.foaling_year, catalogUrl: row.catalog_url });
+  const preview = previewFor(row);
   if (!prepared.ok) return { state: "unavailable", charged: false, ...stripPreview(preview), warnings: prepared.warnings };
   const stored = await storePage(row, prepared);
   if (!stored) return { state: "unavailable", charged: false, ...stripPreview(preview), warnings: ["The catalog page could not be saved."] };

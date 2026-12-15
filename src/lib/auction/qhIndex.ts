@@ -84,6 +84,8 @@ const INDEX_COLS =
   "id,house,sale_code,sale_name,sale_date,hip,sire,dam,foaling_year,sex,color,consignor,catalog_url,source_url,registered_name,fetched_at,breed,sale_year,page_no";
 
 export type QhSearchHit = {
+  /** The index row, so a result opens its own page. */
+  id: string;
   displayName: string;
   hip: string;
   sale: string;
@@ -207,6 +209,7 @@ function hitFrom(row: IndexHit, ask: { name: string; sire: string; dam: string; 
   const parents = !!ask.sire && !!ask.dam && qhNameKey(row.sire) === qhNameKey(ask.sire) && qhNameKey(row.dam) === qhNameKey(ask.dam);
   const exact = resolved?.status === "found" && named;
   return {
+    id: row.id,
     displayName: row.registered_name || `${row.sire} – ${row.dam}`,
     hip: row.hip,
     sale: row.sale_name,
@@ -275,8 +278,9 @@ export async function saveQhEntries(entries: QhEntry[], sales: QhSaleRow[] = [])
       consignor: entry.consignor.slice(0, 160),
       catalog_url: entry.sourceUrl,
       source_url: entry.sourceUrl,
-      registered_name: entry.name.slice(0, 80),
-      name_key: qhNameKey(entry.name).slice(0, 80),
+      // "Name Pending" is printed where a name will go. It isn't one, and dozens of horses share it.
+      registered_name: entry.namedOnPage ? entry.name.slice(0, 80) : "",
+      name_key: entry.namedOnPage ? qhNameKey(entry.name).slice(0, 80) : "",
       fetched_at: entry.fetchedAt,
       breed: "QH",
       sale_year: entry.saleYear,
@@ -326,8 +330,9 @@ export async function saveQhEntries(entries: QhEntry[], sales: QhSaleRow[] = [])
 export async function fetchQhBookText(url: string): Promise<{ text: string; skipped: string } | { error: string }> {
   if (loginOnlyCatalog(url, 200, "")) return { text: "", skipped: "login" };
   try {
-    const file = await catalogFetch(url);
-    const body = file.body.toString("utf8");
+    // A whole book: up to 47 MB so far.
+    const file = await catalogFetch(url, { timeoutMs: 180_000, maxBytes: 64 * 1024 * 1024 });
+    const body = file.body.subarray(0, 4000).toString("latin1");
     if (loginOnlyCatalog(url, file.status, body)) return { text: "", skipped: "login" };
     if (file.status !== 200) return { error: `HTTP ${file.status}` };
     if (file.body.subarray(0, 4).toString("latin1") !== "%PDF") return { error: "not a pdf" };
@@ -339,19 +344,18 @@ export async function fetchQhBookText(url: string): Promise<{ text: string; skip
 
 export async function pdfLayoutText(body: Buffer): Promise<string> {
   const { execFile } = await import("node:child_process");
-  const { writeFile, mkdtemp } = await import("node:fs/promises");
+  const { writeFile, mkdtemp, rm } = await import("node:fs/promises");
   const { tmpdir } = await import("node:os");
   const path = await import("node:path");
   const dir = await mkdtemp(path.join(tmpdir(), "qh-catalog-"));
   const file = path.join(dir, "book.pdf");
   await writeFile(file, body);
-  const text = await new Promise<string>((resolve, reject) => {
+  return new Promise<string>((resolve, reject) => {
     execFile("pdftotext", ["-layout", file, "-"], { maxBuffer: 80_000_000 }, (error, stdout) => {
-      if (error) reject(error);
+      if (error) reject(new Error((error as NodeJS.ErrnoException).code === "ENOENT" ? "pdftotext is not installed here" : "the book could not be read"));
       else resolve(stdout);
     });
-  });
-  return text;
+  }).finally(() => rm(dir, { recursive: true, force: true }).catch(() => undefined));
 }
 
 export function booksFromText(
@@ -376,27 +380,57 @@ export function booksFromText(
 export { loginOnlyCatalog };
 
 let qhBooks: Promise<void> | null = null;
+let qhBooksDone = false;
 
 /**
- * The hip index is empty until a book is read. One background pass reads the public Quarter Horse books.
+ * Reads the public Quarter Horse books that aren't in the index yet, in one background pass per start of the server.
+ * True while that pass is running. A book that is already loaded is not downloaded again, and a book that can't be
+ * read is named in the log (`scripts/qh-catalog-index.cjs --yes` loads it from a computer with pdftotext).
  * Tests do not start it. It does not write user accounts or horse records.
  */
 export function scheduleQhBooks(): boolean {
   if (!qhCatalogsOn()) return false;
   if (process.env.NODE_ENV === "test" && (process.env.CATALOG_RESOLVE_ASYNC ?? "").trim().toLowerCase() !== "on") return false;
-  if (!qhBooks) qhBooks = indexConfiguredBooks().catch(() => undefined);
-  return true;
+  if (!qhBooks) {
+    qhBooks = indexConfiguredBooks()
+      .catch((error: unknown) => console.error("[qh-catalogs] stopped:", error instanceof Error ? error.message : "failed"))
+      .finally(() => {
+        qhBooksDone = true;
+      });
+  }
+  return !qhBooksDone;
+}
+
+/** A sale with rows in the index has been read. */
+export async function qhBookLoaded(book: Pick<QhBook, "house" | "saleCode">): Promise<boolean> {
+  const found = await supabase.from("auction_hip_index").select("id").eq("house", book.house).eq("sale_code", book.saleCode).limit(1);
+  // When the index can't be read, don't start large downloads that couldn't be saved either.
+  return !!found.error || !!found.data?.length;
+}
+
+async function canReadBooks(): Promise<boolean> {
+  const { execFile } = await import("node:child_process");
+  return new Promise((resolve) => {
+    execFile("pdftotext", ["-v"], (error) => resolve((error as NodeJS.ErrnoException | null)?.code !== "ENOENT"));
+  });
 }
 
 async function indexConfiguredBooks(): Promise<void> {
   const fetchedAt = new Date().toISOString();
-  for (const book of QH_BOOKS) {
+  const waiting: QhBook[] = [];
+  for (const book of QH_BOOKS) if (!(await qhBookLoaded(book))) waiting.push(book);
+  if (!waiting.length) return;
+  // Don't download a book this machine can't read.
+  if (!(await canReadBooks())) return console.error(`[qh-catalogs] ${waiting.length} sale books are not loaded: pdftotext is not installed here`);
+  for (const book of waiting) {
     const texts: { url: string; text: string }[] = [];
     for (const url of book.urls) {
       const got = await fetchQhBookText(url);
       if ("text" in got && got.text) texts.push({ url, text: got.text });
+      else console.error(`[qh-catalogs] ${book.saleName}: ${"error" in got ? got.error : `skipped (${got.skipped || "no text"})`}`);
     }
-    if (!texts.length) continue;
+    // Part of a sale would look complete and never be read again.
+    if (texts.length < book.urls.length) continue;
     const built = booksFromText(book, texts, "", fetchedAt);
     await saveQhEntries(built.entries, built.sales);
   }
