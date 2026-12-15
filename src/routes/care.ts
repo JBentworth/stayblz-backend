@@ -33,7 +33,7 @@ import { documentClaimAsEvidence, maybeAutoApproveTransfer } from "../lib/regist
 import { mountRegistryFilings } from "./registryFilings";
 import { mountRegistryDocuments } from "./registryDocuments";
 import { mountBreedEvidence } from "./breedEvidence";
-import { featureGate, featureGateAny, featureOn } from "../lib/features";
+import { careSimpleShareOn, featureGate, featureGateAny, featureOn } from "../lib/features";
 
 /**
  * Care network, phase 1. No bills are created and nothing is emailed or texted.
@@ -741,13 +741,13 @@ careRecords.use(requireAuth);
 
 /** Owners see every record. A provider sees only the records named on the invite, plus any they add later. */
 function visibleRecords<T extends { id: string }>(access: HorseAccess, rows: T[]) {
-  if (access.role !== "provider") return rows;
+  if (access.role !== "provider" || access.fullRecords) return rows;
   const named = new Set(access.recordIds ?? []);
   return rows.filter((row) => named.has(row.id));
 }
 
 function canReadRecord(access: HorseAccess, recordId: string) {
-  return access.role !== "provider" || (access.recordIds ?? []).includes(recordId);
+  return access.role !== "provider" || access.fullRecords === true || (access.recordIds ?? []).includes(recordId);
 }
 
 /** Lead owners and providers sent edit access can add a record. Co-owners and view-only grants cannot. */
@@ -798,8 +798,8 @@ careRecords.get(
 
 careRecords.get(
   "/:id/care",
-  featureGate("ownershipStates"),
   asyncRoute(async (req, res) => {
+    if (!featureOn("ownershipStates") && !careSimpleShareOn()) return res.status(404).json({ error: "Route not found.", code: "route_not_found" });
     if (!isUuid(req.params.id)) return notFound(res);
     const { data: horse, error } = await supabase.from("owner_horses").select("id,owner_id,name,breed").eq("id", req.params.id).maybeSingle();
     if (error) return unavailable(res, error);
@@ -817,6 +817,7 @@ careRecords.get(
       canWrite: canWriteRecords(access),
       canTransfer: access.role === "lead" && featureOn("transfers"),
       canSend: access.role === "lead",
+      canInvite: careSimpleShareOn() && (access.role === "lead" || access.role === "coowner"),
       canClaim: access.role === "lead",
       horse: { id: horse.id, name: horse.name, breed: horse.breed },
     });

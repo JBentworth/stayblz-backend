@@ -110,7 +110,7 @@ export function claimMatchKey(input: { name: string; foaledYear: number | null; 
 
 export class CareInputError extends Error {}
 
-const line = (value: unknown, max: number, label: string) => {
+export const line = (value: unknown, max: number, label: string) => {
   if (value === undefined || value === null || value === "") return "";
   if (typeof value !== "string") throw new CareInputError(`Check the ${label}.`);
   const clean = value.replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim();

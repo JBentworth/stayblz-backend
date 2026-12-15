@@ -53,7 +53,13 @@ export function featureFlags() {
     catalogAnyHorse: catalogAnyHorseOn(),
     qhCatalogs: qhCatalogsOn(),
     filingWizard: featureOn("filingWizard"),
+    careSimpleShare: careSimpleShareOn(),
   };
+}
+
+/** Off unless the value is exactly "on". Unset leaves the current Care send flow in place. */
+export function careSimpleShareOn() {
+  return (process.env.FEATURE_CARE_SIMPLE_SHARE ?? "").trim() === "on";
 }
 
 /** Off unless both flags are exactly on. Quarter Horse catalog fetches stay off otherwise. */

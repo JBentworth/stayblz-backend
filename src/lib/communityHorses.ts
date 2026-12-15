@@ -1,5 +1,5 @@
 import { breedConfirmState, latestBreedEvidence } from "./breedConfirm";
-import { featureOn } from "./features";
+import { careSimpleShareOn, featureOn } from "./features";
 import { supabase } from "./supabase";
 import { linkView } from "./formFavLink";
 
@@ -30,6 +30,8 @@ export type HorseAccess = {
   paperIds?: string[];
   /** Care records named on the invite. Owners are not filtered by this list. */
   recordIds?: string[];
+  /** A simple-share assignment sees the horse's care records, not a named subset. */
+  fullRecords?: boolean;
   /** Stored for a later billing phase. This phase never charges. */
   canBill: boolean;
 };
@@ -213,7 +215,7 @@ export async function horseAccess(horse: { id: string; owner_id: string }, viewe
     .eq("status", "active")
     .maybeSingle();
   if (grantError) throw grantError;
-  if (!grant) return null;
+  if (!grant) return careSimpleShareOn() ? shareGrant(horse.id, viewer) : null;
   if (!careVisitOpen(grant)) {
     await supabase
       .from("care_providers")
@@ -232,6 +234,27 @@ export async function horseAccess(horse: { id: string; owner_id: string }, viewe
     paperIds,
     recordIds,
     canBill: grant.access === "edit_records_and_bill",
+  };
+}
+
+/** An accepted simple-share assignment. Ended and still-invited rows grant nothing. */
+async function shareGrant(horseId: string, viewer: string): Promise<HorseAccess | null> {
+  const { data, error } = await supabase
+    .from("care_shares")
+    .select("id,role,permission,status")
+    .eq("horse_id", horseId)
+    .eq("invitee_account_id", viewer)
+    .eq("status", "active")
+    .maybeSingle();
+  if (error) throw error;
+  if (!data) return null;
+  return {
+    role: "provider",
+    level: data.permission === "add_records" ? "edit_records" : "view",
+    providerType: data.role as HorseAccess["providerType"],
+    paperIds: [],
+    fullRecords: true,
+    canBill: false,
   };
 }
 
@@ -301,7 +324,8 @@ export async function loadCommunityHorse(viewer: string, id: string) {
   if (!horse || !(await accountActive(horse.owner_id))) return null;
   const [ctx, access] = await Promise.all([ownerContext(viewer, horse.owner_id), horseAccess(horse, viewer)]);
   const role = access && access.role !== "provider" ? access.role : null;
-  if (!canSeeHorse(viewer, horse, ctx, role === "coowner")) return null;
+  const shared = careSimpleShareOn() && access?.fullRecords === true;
+  if (!canSeeHorse(viewer, horse, ctx, role === "coowner") && !shared) return null;
   const mine = role !== null;
   const granted = access?.role === "provider";
   const careAccess = access?.role === "provider" ? "provider" : role;

@@ -43,6 +43,10 @@ To take the document center off without dropping data, set `FEATURE_REGISTRY_DOC
 To remove the document-center tables, with Jason's approval, after that flag is off and the new routes are no longer deployed: apply `migrations/202612120006_registry_document_center.down.sql`. It drops `registry_document_filings` and `horse_documents` only. It does not touch `owner_horse_papers`. Keep the down file. Do not run it while the document-center code is still serving.
 Sending a horse to a trainer, vet, or farrier is not behind one of these switches.
 
+`FEATURE_CARE_SIMPLE_SHARE` is off unless the value is exactly `on`. Unset leaves Care on the claim and Send flow. Set it to `on` and restart to open Share without a claim, the stay log, and the day-rate bill. `GET /api/features` then reports `careSimpleShare: true`. No email or SMS is sent, and no payment is taken. To turn it off, delete the variable or set it to anything other than `on`, then restart. The old Care screens come back. The share tables stay, but the routes answer 404 and a share no longer opens a horse.
+
+To remove the tables, with Jason's approval, after the flag is off and those routes are no longer deployed: apply `migrations/202612190001_care_simple_share.down.sql`. It drops `care_shares`, `care_stay_events`, and `care_charges` only. It does not delete users, horses, claims, or care records.
+
 `migrations/202612140003_care_record_grants.sql` adds `care_providers.record_ids`. A provider's record list is limited to those ids. Apply it with the API that reads the column. Its down file drops only that column. Do not run the down file while that API is still serving. `GET /api/horses/:id/care` and `GET /api/provider-invites/horses` answer 404 when `FEATURE_OWNERSHIP_STATES` is off. The record filter itself stays on, so turning the flag off does not hand a provider every care note.
 
 ## Switch one feature off
