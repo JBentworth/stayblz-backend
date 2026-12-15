@@ -1,0 +1,617 @@
+# Nominations calendar API
+
+Phase 1. The calendar, horse nominations, paid marks, suggestions, schedules, and bell reminders. There is no pay button and no card or bank charge.
+
+The flag is `FEATURE_NOMINATIONS_CALENDAR`. It is on only when the value is exactly `on` after trimming. Unset, empty, `ON`, `off`, or anything else is off. While it is off every route below answers **404** `{ "error": "Route not found.", "code": "route_not_found" }`, including for a signed-out visitor. `GET /api/features` includes `nominationsCalendar` (`true` only when the flag is exactly `on`).
+
+When the flag is on, a signed-out visitor gets **401** `{ "error": "Sign in to continue." }` on these routes. The calendar is not public.
+
+Dates are `YYYY-MM-DD`. Money is integer cents. Ids are uuids. A missing database table answers **503** `{ "error": "Nominations are unavailable.", "code": "unavailable" }`.
+
+## Who can see a horse's nominations
+
+Access reuses `horseAccess()` in `src/lib/communityHorses.ts`. A person with no tie to the horse gets **404** `{ "error": "That horse was not found.", "code": "not_found" }`. That includes a stranger, a pending co-owner, and a member who can see the horse's public page but does not own it or hold care access. There is no public "Nominated" chip.
+
+| Person | See nominations and paid marks | Mark nominated or paid |
+| --- | --- | --- |
+| Lead owner | Yes | Yes, saved at once |
+| Accepted co-owner | Yes | Yes. If the horse has `require_approval`, the save waits (see Pending changes) |
+| Trainer, active, `edit_records` or `edit_records_and_bill` | Yes | Yes, saved at once |
+| Trainer, active, `view` | Yes | **403** `{ "error": "You can look, not change nominations.", "code": "nomination_access" }` |
+| Vet or farrier, any access | **403** `nomination_access` | **403** `nomination_access` |
+| Anyone else | **404** `not_found` | **404** `not_found` |
+
+An ended or expired care grant is already closed by `horseAccess()`.
+
+Every horse in the person's inventory is included: foals, weanlings, yearlings, racehorses, breeding stock, and an in-foal mare's expected foal. Nothing is limited to racing age.
+
+## What a member is allowed to see
+
+A member sees a race only when `status` is `published` and it has at least one deadline with `verification` `verified` and `status` `published`. Other deadlines on that race are left out. Drafts, unverified rows, and calendar leads are admin-only.
+
+Each race and deadline includes:
+
+```json
+{
+  "disclaimer": "As published, verify with the track.",
+  "provenance": {
+    "sourceKind": "official",
+    "sourceLabel": "Los Alamitos",
+    "sourceUrl": "https://losalamitos.com/Stakes.aspx",
+    "lastVerifiedOn": "2026-12-01",
+    "line": "Source · Los Alamitos · Last verified 2026-12-01"
+  }
+}
+```
+
+`formUrl` and `officialPageUrl` are the official page, opened by the client. Stayblz does not store or return a form file.
+
+`paySupported` is `false` and `payNote` is `null` unless an admin set them. There is no pay route. A client must not send `feeCents`, `stayblzFeeCents`, `stripePaymentIntentId`, or `stripeChargeId`.
+
+## Eligibility inputs
+
+Suggestions read facts already stored. These routes never ask for a breed, year, sex, sire, dam, state, or in-foal status in the body.
+
+| Fact | Read from | Ignored |
+| --- | --- | --- |
+| Breed | `owner_horses.breed`. If that is empty, a confirmed catalog hip's `breed` (`TB` or `QH`) | Free text that is not a Quarter Horse or Thoroughbred is a known other breed, not a blank |
+| Sex | `owner_horses.sex` (`colt`, `filly`, `mare`, `stallion`, `gelding`, `ridgling`). If empty, the confirmed hip's `sex` when it maps to that list | |
+| Foaling year | `owner_horses.foaled_year`. If empty, the year of the confirmed hip's `foaling_date`, else `foaling_year` | There is no foaling day on the horse row |
+| Sire, dam | `owner_horses.sire` and `dam`. If empty, the confirmed hip | |
+| Foaling state | Confirmed `auction_hips.state_bred` only | `owner_horses.location` is not a state |
+| In foal and covering stallion | Confirmed `auction_hips.in_foal_to` | |
+| Cover date | Confirmed `auction_hips.cover_date` | |
+
+A confirmed hip is `hip_matches.confirmed = true` and `rejected = false` for that `owner_horse_id`. Two confirmed hips that disagree on a fact leave that fact blank. Catalog prose, rules text, and `eligibility_note` are not eligibility rules. `eligibility_note` is a short label an admin typed, shown on the race, and is never parsed.
+
+An unborn foal is a schedule and suggestion subject only when the horse's sex is `mare` or `filly`, `in_foal_to` is set, and `cover_date` is set. The foal year is the cover date's year plus one (a cover in 2026 is a 2027 foal). The label is `{dam name} {year} foal`, for example `Royal Mare 2027 foal`. The foal's sire is the covering stallion, the dam is the mare, and the breed is the mare's. Sex and foaling state of the unborn foal are unknown. If `in_foal_to` is set and the cover date is not, no foal year is invented.
+
+## Race rules
+
+Admins store these on the race. A blank rule is not a rule.
+
+- `eligibilityBreed`: `quarter_horse` or `thoroughbred`
+- `eligibilitySexes`: any of `filly`, `colt`, `mare`, `stallion`, `gelding`, `ridgling`. Empty means no sex rule
+- `foalYearMin`, `foalYearMax`: the foal crop
+- `ageMin`, `ageMax`: age in the race year (`race.year - foaled year`). Age 0 is a foal of that year
+- `stateBred`: a two-letter US state for a state-bred program
+- `requiredSire`: the foal or horse must be by this sire (name match)
+- `requiresSireNomination`: the sire's own nomination. Stayblz only looks at nominations the viewer can already see. It does not read anyone else's horses. If none of those is a pointed nomination whose horse name matches the sire, the race is `unknown`
+- `nominatesUnborn`: the deadline is for a foal that is not born yet
+
+A deadline can set `appliesTo` to `horse` or `foal_crop`, and `foalCropYear`.
+
+A race is **eligible** only when every rule that is set was checked against a fact and passed. A missing fact puts the race in **unknown** with a reason. A fact that fails a rule omits the race. Unknown reasons look like:
+
+```json
+{
+  "text": "Add foaling state to check eligibility",
+  "field": "stateBred",
+  "href": "/community/horses/HORSE_ID"
+}
+```
+
+`field` is `breed`, `sex`, `foaledYear`, `sire`, `dam`, `stateBred`, `inFoal`, `coverDate`, or `sireNomination`. `href` is the horse page. Passing reasons stay in the list too, for example `Foaled 2024 -> 2-year-old race` and `Open deadline in 9 days`. `Open deadline in N days` uses today's date in America/Denver. It does not, by itself, make a race eligible.
+
+A race with no rules set is **unknown**: `Eligibility is not on file for this race.`
+
+## Shared shapes
+
+```json
+{
+  "id": "uuid",
+  "name": "Southern California Derby",
+  "year": 2027,
+  "grade": "G1",
+  "distance": "440y",
+  "purseAddedCents": null,
+  "purseEstimatedCents": null,
+  "trialsText": "",
+  "finalsText": "",
+  "raceDateStart": null,
+  "raceDateEnd": null,
+  "eligibilityNote": "",
+  "formUrl": "https://example.com/form",
+  "officialPageUrl": "https://example.com/stakes",
+  "track": { "id": "uuid", "name": "Los Alamitos", "shortName": "LA", "city": "Cypress", "state": "CA", "timezone": "America/Los_Angeles" },
+  "regions": [{ "id": "uuid", "slug": "california", "name": "California" }],
+  "eligibility": {
+    "breed": "quarter_horse",
+    "sexes": [],
+    "foalYearMin": 2025,
+    "foalYearMax": 2025,
+    "ageMin": null,
+    "ageMax": null,
+    "stateBred": null,
+    "requiredSire": null,
+    "requiresSireNomination": false,
+    "nominatesUnborn": false
+  },
+  "disclaimer": "As published, verify with the track.",
+  "provenance": { "sourceKind": "official", "sourceLabel": "", "sourceUrl": "https://example.com/stakes", "lastVerifiedOn": "2026-12-01", "line": "Source · Last verified 2026-12-01" }
+}
+```
+
+Deadline:
+
+```json
+{
+  "id": "uuid",
+  "seq": 1,
+  "kind": "sustaining",
+  "label": "Sustaining payment",
+  "dueOn": "2026-12-15",
+  "dueNote": "",
+  "deadlineBasis": "postmark",
+  "postmarkGraceDays": 2,
+  "postmarkGraceNote": "",
+  "latestPostmarkOn": "2026-12-17",
+  "amountCents": 25000,
+  "amountNote": "",
+  "condition": "only_if_nominated",
+  "lateOptionNote": "",
+  "payableToOverride": "",
+  "howToPay": "Check by mail",
+  "howToPaySourceUrl": "https://example.com/form",
+  "formUrl": "https://example.com/form",
+  "appliesTo": "horse",
+  "foalCropYear": null,
+  "payee": {
+    "id": "uuid",
+    "name": "LAQHRA",
+    "payableTo": "2027 Southern California Derby",
+    "addressLine1": "4961 Katella Ave",
+    "addressLine2": "",
+    "city": "Cypress",
+    "state": "CA",
+    "zip": "90630",
+    "phone": "",
+    "acceptedMethods": ["check_mail"]
+  },
+  "paySupported": false,
+  "payNote": null,
+  "verification": "verified",
+  "status": "published",
+  "disclaimer": "As published, verify with the track.",
+  "provenance": { "sourceKind": "official", "sourceLabel": "", "sourceUrl": "https://example.com/form", "lastVerifiedOn": "2026-12-01", "line": "Source · Last verified 2026-12-01" }
+}
+```
+
+`kind` is `original_nomination`, `new_nomination`, `sustaining`, `late_nomination`, `late_payment`, `double_payment`, `double_late`, `supplement`, `entry_fee`, `trial_entry_fee`, or `other`.
+
+`deadlineBasis` is `postmark`, `received`, `postmark_or_walk_in`, or `unknown`.
+
+`condition` is `always`, `only_if_nominated`, `only_if_missed_prior`, `optional`, or `late_only`.
+
+`acceptedMethods` values are `check_mail`, `walk_in`, `card`, `ach`, `online`, `horsemens_account`.
+
+Nomination:
+
+```json
+{
+  "id": "uuid",
+  "horseId": "uuid",
+  "raceId": "uuid",
+  "subject": "horse",
+  "foalYear": null,
+  "label": "Royal Mare",
+  "status": "nominated",
+  "nominatedOn": "2026-12-01",
+  "note": "",
+  "updatedAt": "2026-12-15T00:00:00.000Z"
+}
+```
+
+`subject` is `horse` or `expected_foal`. For `expected_foal`, `foalYear` is set and `label` is `{dam name} {year} foal`.
+
+`status` is `nominated`, `considering`, `late_nominated`, `supplemented`, `withdrawn`, or `ineligible`. Pointed means the first four.
+
+Payment mark (what the owner recorded; Stayblz does not check with the track):
+
+```json
+{
+  "id": "uuid",
+  "nominationId": "uuid",
+  "deadlineId": "uuid",
+  "status": "unpaid",
+  "paidOn": null,
+  "amountCents": null,
+  "feeCents": null,
+  "stayblzFeeCents": null,
+  "method": null,
+  "reference": "",
+  "proofDocumentId": null,
+  "note": "",
+  "stripePaymentIntentId": null,
+  "stripeChargeId": null,
+  "markedAt": null
+}
+```
+
+`status` is `unpaid`, `planned`, `mailed`, `paid`, `confirmed`, `not_applicable`, or `unknown`. `method`, when set, is `card`, `ach`, `check`, or `manual`. `feeCents`, `stayblzFeeCents`, and the Stripe ids are always null in this phase.
+
+## Member routes
+
+### `GET /api/nominations/regions`
+
+```json
+{ "regions": [{ "id": "uuid", "slug": "california", "name": "California", "sort": 1 }] }
+```
+
+Seeded slugs: `california`, `oklahoma`, `texas`, `louisiana`, `arizona-new-mexico`, `minnesota-iowa-indiana`, `wyoming-idaho-utah-pnw`.
+
+### `GET /api/nominations/tracks`
+
+Tracks that have a race the member can see.
+
+```json
+{ "tracks": [{ "id": "uuid", "name": "Los Alamitos", "shortName": "LA", "city": "Cypress", "state": "CA", "timezone": "America/Los_Angeles", "officialUrl": "https://losalamitos.com/" }] }
+```
+
+### `GET /api/nominations/races`
+
+Query: `region` (slug), `track` (uuid), `month` (`YYYY-MM`), `from`, `to` (`YYYY-MM-DD`). A race matches when a visible deadline `dueOn`, or `raceDateStart` / `raceDateEnd`, falls in the range. `month` is that calendar month. `from` and `to` are inclusive. When more than one is set, all of them must match. At most 200 races, soonest next deadline first.
+
+```json
+{
+  "races": [
+    {
+      "id": "uuid",
+      "name": "Southern California Derby",
+      "year": 2027,
+      "grade": "G1",
+      "track": { "id": "uuid", "name": "Los Alamitos", "shortName": "LA" },
+      "regions": [{ "slug": "california", "name": "California" }],
+      "raceDateStart": null,
+      "nextDeadline": { "id": "uuid", "kind": "sustaining", "label": "Sustaining payment", "dueOn": "2026-12-15", "amountCents": 25000 },
+      "deadlineCount": 3,
+      "disclaimer": "As published, verify with the track.",
+      "provenance": { "sourceKind": "official", "sourceLabel": "", "sourceUrl": "https://example.com/stakes", "lastVerifiedOn": "2026-12-01", "line": "Source · Last verified 2026-12-01" }
+    }
+  ]
+}
+```
+
+### `GET /api/nominations/races/:raceId`
+
+**404** `not_found` when the member cannot see it.
+
+```json
+{ "race": {}, "deadlines": [] }
+```
+
+`race` is the shared race shape. `deadlines` are the visible ones, ordered by `seq`.
+
+### `GET /api/nominations/horses/:horseId`
+
+Nominations and payment marks for that horse, including an expected-foal nomination. `pendingChanges` is empty for a trainer.
+
+```json
+{
+  "horse": { "id": "uuid", "name": "Royal Mare", "breed": "Quarter Horse", "sex": "mare", "foaledYear": 2018, "sire": "Dash", "dam": "Queen" },
+  "nominations": [
+    {
+      "id": "uuid",
+      "raceId": "uuid",
+      "subject": "horse",
+      "foalYear": null,
+      "label": "Royal Mare",
+      "status": "nominated",
+      "nominatedOn": "2026-12-01",
+      "note": "",
+      "race": { "id": "uuid", "name": "Derby", "year": 2027 },
+      "payments": []
+    }
+  ],
+  "pendingChanges": []
+}
+```
+
+### `PUT /api/nominations/horses/:horseId/races/:raceId`
+
+```json
+{ "status": "nominated", "nominatedOn": "2026-12-01", "note": "", "subject": "horse" }
+```
+
+`subject` defaults to `horse`. `expected_foal` is **409** `{ "error": "This mare has no expected foal on file.", "code": "no_expected_foal" }` unless an expected foal can be built. The server stores that foal year. The client does not send the year.
+
+**200** `{ "nomination": {} }` when it is saved. **202** `{ "pending": true, "change": {} }` when a co-owner must wait. The horse's other owners get a bell alert either way, and not the person who made the change.
+
+### `PUT /api/nominations/horses/:horseId/deadlines/:deadlineId`
+
+The horse must already have a nomination to that deadline's race. Body:
+
+```json
+{
+  "subject": "horse",
+  "status": "mailed",
+  "paidOn": "2026-12-14",
+  "amountCents": 25000,
+  "method": "check",
+  "reference": "1042",
+  "proofDocumentId": null,
+  "note": ""
+}
+```
+
+`proofDocumentId` must be a document already stored on that horse, or null. **400** `invalid` if the body contains `feeCents`, `stayblzFeeCents`, `stripePaymentIntentId`, or `stripeChargeId`.
+
+**200** `{ "payment": {} }`. **202** when approval is required. **404** when the deadline is not visible or the nomination does not exist.
+
+### `GET /api/nominations/upcoming`
+
+Pointed nominations across every horse this person can see, all ages, plus expected foals. Visible deadlines only. Due dates from today (America/Denver) forward, then undated ones. At most 200.
+
+```json
+{
+  "deadlines": [
+    {
+      "date": "2026-12-15",
+      "subject": { "kind": "expected_foal", "horseId": "uuid", "name": "Royal Mare", "label": "Royal Mare 2027 foal", "foalYear": 2027 },
+      "race": { "id": "uuid", "name": "Futurity", "year": 2027 },
+      "nominationStatus": "nominated",
+      "deadline": { "id": "uuid", "label": "Original nomination", "kind": "original_nomination", "dueOn": "2026-12-15", "amountCents": 50000 },
+      "paymentStatus": "unpaid",
+      "amountDueCents": 50000
+    }
+  ]
+}
+```
+
+### `GET /api/nominations/horses/:horseId/suggestions`
+
+Published races for this horse. `eligible` and `unknown` are sorted by the next open deadline, undated last. Ineligible races are omitted. `alreadyNominated` is true when a pointed nomination exists for that subject and race.
+
+```json
+{
+  "horse": { "id": "uuid", "name": "Colt", "foaledYear": 2024 },
+  "eligible": [
+    {
+      "race": { "id": "uuid", "name": "Futurity", "year": 2026 },
+      "reasons": [
+        { "text": "Foaled 2024 -> 2-year-old race" },
+        { "text": "Open deadline in 9 days" }
+      ],
+      "alreadyNominated": false,
+      "nextDeadline": { "id": "uuid", "label": "Sustaining payment", "dueOn": "2026-12-24", "daysUntil": 9 }
+    }
+  ],
+  "unknown": [
+    {
+      "race": { "id": "uuid", "name": "State Futurity", "year": 2026 },
+      "reasons": [
+        { "text": "Foaled 2024 -> 2-year-old race" },
+        { "text": "Add foaling state to check eligibility", "field": "stateBred", "href": "/community/horses/HORSE_ID" }
+      ],
+      "alreadyNominated": false,
+      "nextDeadline": null
+    }
+  ],
+  "expectedFoal": {
+    "label": "Royal Mare 2027 foal",
+    "damName": "Royal Mare",
+    "foalYear": 2027,
+    "coveringStallion": "Dash",
+    "eligible": [],
+    "unknown": []
+  },
+  "gaps": []
+}
+```
+
+`expectedFoal` is `null` when one cannot be built. `gaps` is a short list, not one row per race:
+
+- In-foal name is on file and the cover date is not: `{ "text": "Add a cover date to check the foal crop", "field": "coverDate", "href": "/community/horses/HORSE_ID" }`
+- The mare or filly has no in-foal fact: `{ "text": "In-foal status is not on file, so foal-crop races stay off this list", "field": "inFoal", "href": "/community/horses/HORSE_ID" }`
+
+Foal-crop races are judged as the expected foal, not as the mare. A mare foaled in 2018 is not eligible for a 2027 crop.
+
+### `GET /api/nominations/horses/:horseId/schedule`
+
+### `GET /api/nominations/my-schedule`
+
+`my-schedule` is every horse this person can see, all ages, not only racing-age horses.
+
+`schedule` is pointed races and their upcoming deadlines (due today or later, plus the race date), sorted by `date`, undated last. An expected foal that is pointed uses `label` `{dam name} {year} foal`.
+
+Open foal-crop deadlines for an expected foal are included even when not pointed yet, with `pointed: false`, at most 40 per mare, soonest first, and only when that foal's suggestion is `eligible` or `unknown`.
+
+```json
+{
+  "schedule": [
+    {
+      "date": "2026-12-15",
+      "kind": "deadline",
+      "pointed": true,
+      "subject": { "kind": "expected_foal", "horseId": "uuid", "name": "Royal Mare", "label": "Royal Mare 2027 foal", "foalYear": 2027 },
+      "race": { "id": "uuid", "name": "Futurity", "year": 2027, "grade": "", "trackName": "Los Alamitos" },
+      "nominationStatus": "nominated",
+      "deadline": { "id": "uuid", "label": "Original nomination", "kind": "original_nomination", "dueOn": "2026-12-15", "amountCents": 50000 },
+      "paymentStatus": "unpaid",
+      "amountDueCents": 50000
+    }
+  ]
+}
+```
+
+`kind` `race` has `deadline: null` and uses `raceDateStart`.
+
+### `GET /api/nominations/reminders`
+
+### `PUT /api/nominations/reminders`
+
+```json
+{ "enabled": true, "daysBefore": [14, 5, 1], "remindTrainers": false }
+```
+
+`daysBefore` may only contain `14`, `5`, `1`, and `0`. Default for a new account is enabled, `[14, 5, 1]`, trainers off. **200** returns the same shape.
+
+Reminders are bell and Web Push through `notify()` only. No email and no SMS. The timer runs every 15 minutes, sends nothing before 8:00 America/Denver, claims the step before sending, and sends each step once. `NOMINATION_REMINDERS=off` stops the timer. The flag being off also sends nothing.
+
+A step is `d14`, `d5`, `d1`, or `d0` when that day is in `daysBefore`, counted back from `dueOn`. `sendby` is the morning of `latestPostmarkOn` when that date is set and is not the same as `dueOn`. Reminders cover every pointed nomination the account should hear about, including foals, yearlings, and `{dam} {year} foal`. They stop for `withdrawn`, `ineligible`, and payment `paid`, `confirmed`, or `not_applicable`.
+
+Who is told: the lead owner and accepted co-owners whose own reminder switch is on, for their horses. A trainer with `edit_records` or `edit_records_and_bill` is told when their own switch is on, or when the lead owner's `remindTrainers` is on. Vets and farriers are not told.
+
+### `POST /api/nominations/corrections`
+
+Any signed-in member. One of `raceId` or `deadlineId` is required.
+
+```json
+{ "deadlineId": "uuid", "message": "The sustaining date on the form is December 15.", "suggestedFields": { "dueOn": "2026-12-15" } }
+```
+
+`message` is 1 to 500 characters. `suggestedFields` is a small object of factual keys only (`dueOn`, `amountCents`, `label`, `formUrl`, `payableTo`). **201**
+
+```json
+{ "correction": { "id": "uuid", "status": "open", "createdAt": "2026-12-15T00:00:00.000Z" } }
+```
+
+### Pending changes
+
+When `require_approval` is on, an accepted co-owner's nomination or payment write is stored and not applied.
+
+```json
+{
+  "pending": true,
+  "change": {
+    "id": "uuid",
+    "horseId": "uuid",
+    "raceId": "uuid",
+    "deadlineId": null,
+    "kind": "nomination",
+    "subject": "horse",
+    "payload": { "status": "nominated" },
+    "createdAt": "2026-12-15T00:00:00.000Z"
+  }
+}
+```
+
+`kind` is `nomination` or `payment`.
+
+`POST /api/nominations/horses/:horseId/changes/:changeId/accept` — another owner (lead or a different accepted co-owner). The proposer gets **403** `{ "error": "Another owner needs to accept your change.", "code": "not_your_decision" }`. A trainer gets **403** `nomination_access`. **200** `{ "ok": true, "nomination": {} }` or `{ "ok": true, "payment": {} }`. **409** `answered` if it was already decided.
+
+`POST /api/nominations/horses/:horseId/changes/:changeId/decline` — another owner, or the proposer withdrawing it. **200** `{ "ok": true }`.
+
+## Admin routes
+
+`/api/admin/nominations` uses the same admin guard as the rest of admin (`requireAuth` and `requireRole("admin")`, including 2-step login when `REQUIRE_STAFF_MFA=true`). A member gets **403**. The flag still 404s the whole tree when it is off.
+
+Admins see drafts, unverified rows, and calendar leads here. Member routes do not.
+
+Every create, update, delete, verify, promote, and correction decision appends `nomination_change_log` (`entity`, `entityId`, `changedBy`, `before`, `after`, `reason`).
+
+### Races
+
+`GET /api/admin/nominations/races?status=&q=` — at most 200.
+
+`POST /api/admin/nominations/races` creates a draft. Body is the race fields: `name`, `year`, `grade`, `trackId`, `payeeId`, `regionIds`, `distance`, `purseAddedCents`, `purseEstimatedCents`, `trialsText`, `finalsText`, `raceDateStart`, `raceDateEnd`, `eligibilityNote` (at most 200 characters), `formUrl`, `officialPageUrl`, `status`, and the eligibility object. **201** `{ "race": {} }`.
+
+`GET /api/admin/nominations/races/:id` — `{ "race": {}, "deadlines": [] }` including unverified deadlines.
+
+`PATCH /api/admin/nominations/races/:id` — same fields, partial.
+
+`DELETE /api/admin/nominations/races/:id` — **409** `in_use` when a horse nomination points at it. Otherwise **200** `{ "ok": true }`.
+
+### Deadlines
+
+`POST /api/admin/nominations/races/:id/deadlines` — the deadline fields. `sourceKind` may be `official`, `association_email`, `calendar_lead`, `owner_suggested`, or `admin`. New rows start `verification: unverified` and `status: draft` unless the body says otherwise. **201** `{ "deadline": {} }`.
+
+`PATCH /api/admin/nominations/deadlines/:id`
+
+`DELETE /api/admin/nominations/deadlines/:id` — **409** `in_use` when a payment mark points at it.
+
+### `POST /api/admin/nominations/deadlines/:id/verify`
+
+```json
+{ "officialUrl": "https://example.com/form", "lastVerifiedOn": "2026-12-01", "sourceLabel": "Los Alamitos", "publish": false }
+```
+
+Sets `sourceKind` to `official`, `sourceUrl` to that URL, `lastVerifiedOn`, `verifiedBy` to the admin, and `verification` to `verified`. `publish: true` also sets `status` to `published`. The default is `false`, so a check does not show the row to members until it is published. The race itself must be `published` before members see it. **200** `{ "deadline": {} }`. **400** when the URL is not `https`.
+
+### Payees and tracks
+
+`GET /api/admin/nominations/payees`
+
+`POST /api/admin/nominations/payees`
+
+`PATCH /api/admin/nominations/payees/:id`
+
+`DELETE /api/admin/nominations/payees/:id` — **409** `in_use` when a race or deadline points at it.
+
+Payee fields: `name`, `payableTo`, `addressLine1`, `addressLine2`, `city`, `state`, `zip`, `phone`, `email`, `acceptedMethods`, `cardFeeNote`, `certifiedRecommended`, `notes` (at most 500 characters), `sourceUrl`, `status` (`draft`, `verified`, `retired`).
+
+`GET /api/admin/nominations/tracks`
+
+`POST /api/admin/nominations/tracks`
+
+`PATCH /api/admin/nominations/tracks/:id`
+
+Track fields: `name`, `shortName`, `city`, `state`, `timezone`, `officialUrl`.
+
+`DELETE` is not offered for a track that a race uses (**409** `in_use` on `DELETE /api/admin/nominations/tracks/:id`).
+
+### Import and staging
+
+`POST /api/admin/nominations/import`
+
+`Content-Type: text/csv`, or JSON `{ "csv": "...", "sheetTab": "Calendar Deadlines" }`. The body is read only after the admin check. Limit 1 MB. Nothing is published. Rows land in `nomination_import_staging` with `source` treated as a lead.
+
+Columns that are kept: `race_name`, `year`, `grade`, `track_name`, `region_slugs` (pipe-separated slugs), `kind`, `label`, `due_on`, `due_note`, `amount_cents`, `deadline_basis`, `postmark_grace_days`, `latest_postmark_on`, `condition`, `payee_name`, `payable_to`, `address_line1`, `address_line2`, `city`, `state`, `zip`, `phone`, `form_url`, `source_url`, `eligibility_breed`, `foal_year_min`, `foal_year_max`, `age_min`, `age_max`, `state_bred`, `required_sire`, `nominates_unborn`, `applies_to`, `foal_crop_year`, `how_to_pay` (only when 200 characters or fewer).
+
+Columns that are dropped and not stored, in `raw` or `normalized`: `description`, `details`, `rules`, `eligibility`, `notes`, `summary`, `body`. A longer `how_to_pay` is dropped the same way.
+
+**201** `{ "batchId": "uuid", "imported": 12, "droppedColumns": ["description"] }`.
+
+`GET /api/admin/nominations/staging?batch=&state=` — `state` is `new`, `matched`, `conflict`, or `skipped`.
+
+```json
+{
+  "rows": [
+    {
+      "id": "uuid",
+      "batchId": "uuid",
+      "sheetTab": "Calendar Deadlines",
+      "rowNumber": 2,
+      "raw": {},
+      "normalized": {},
+      "matchRaceId": null,
+      "matchDeadlineId": null,
+      "state": "new",
+      "note": ""
+    }
+  ]
+}
+```
+
+`PATCH /api/admin/nominations/staging/:id` — `state`, `note`, `matchRaceId`, `matchDeadlineId`.
+
+`POST /api/admin/nominations/staging/:id/promote` — copies factual fields into a **draft** race and deadline, `sourceKind` `calendar_lead`, `verification` `unverified`. It does not publish. **200** `{ "raceId": "uuid", "deadlineId": "uuid" }`. **400** when the row has no race name.
+
+### Corrections and the change log
+
+`GET /api/admin/nominations/corrections?status=open` — `open`, `applied`, or `declined`.
+
+`POST /api/admin/nominations/corrections/:id/apply` — `{ "reason": "Matched the form." }`. Sets the correction to `applied`. It does not by itself publish a deadline. **200** `{ "correction": {} }`.
+
+`POST /api/admin/nominations/corrections/:id/decline` — `{ "reason": "The form still shows the old date." }`.
+
+`GET /api/admin/nominations/changes?entity=&entityId=` — newest first, at most 100.
+
+```json
+{
+  "changes": [
+    {
+      "id": "uuid",
+      "entity": "deadline",
+      "entityId": "uuid",
+      "changedBy": "uuid",
+      "changedAt": "2026-12-15T00:00:00.000Z",
+      "before": {},
+      "after": {},
+      "reason": ""
+    }
+  ]
+}
+```
+
+`entity` is `race`, `deadline`, `payee`, `track`, `staging`, or `correction`.
