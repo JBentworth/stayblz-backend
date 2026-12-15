@@ -16,6 +16,7 @@ import { CatalogFetchError, catalogGet } from "./http";
 import { digitalEntryFrom, printedPagesFrom, type DigitalListing } from "./fasigDigital";
 import { extractPdfText } from "./pdfText";
 import { catalogFontSpans } from "./pdfEmphasis";
+import { blocksActive, fillFromStoredBlocks, rememberCatalogBlocks } from "./catalogBlocks";
 
 export type BuiltAsk = { name: string; sire: string; dam: string; year: number | null };
 
@@ -436,6 +437,7 @@ async function buildStoredCatalog(row: HipRow & { id?: string; sire_key?: string
   if (saved && Date.now() - saved.at < FRESH_MS && saved.page.built.sections.some((section) => section.text) && !thinCatalog(saved.page)) {
     const ready = orderCatalog(applyHorseName(saved.page.built, row));
     pageMemory.set(key, { at: saved.at, built: ready });
+    if (blocksActive()) void rememberCatalogBlocks(ready, row).catch(() => undefined);
     return ready;
   }
   const own = await fetchHip(row, key).catch((error: unknown) => {
@@ -451,6 +453,10 @@ async function buildStoredCatalog(row: HipRow & { id?: string; sire_key?: string
   built = stampBookDate(built, row);
   built = stampConsignor(built, own?.text ?? "");
   built = orderCatalog(built);
+  if (blocksActive()) {
+    await rememberCatalogBlocks(built, row).catch(() => undefined);
+    built = await fillFromStoredBlocks(built, row).catch(() => built);
+  }
   pageMemory.set(key, { at: Date.now(), built });
   const stored: HipPage = own
     ? { ...own, built }

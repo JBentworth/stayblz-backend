@@ -13,6 +13,7 @@ import { startMembershipReminders } from './lib/membershipReminders';
 import { startWorkoutIngest } from './lib/workoutIngest';
 import { logFfmpeg } from './lib/workoutTranscode';
 import { startAuctionSchedule } from './lib/auction/schedule';
+import { startCatalogBlockSchedule } from './lib/auction/catalogBlocks';
 import { pushConfig } from './lib/push';
 import { relayConfigured } from './lib/paddock';
 
@@ -51,4 +52,5 @@ app.listen(port, '0.0.0.0', () => {
   if (startWorkoutIngest()) console.log('Workout video ingest on (daily).');
   // Auction catalogs stay manual unless AUCTION_INGEST_SCHEDULE=on, and even then a person starts each sale.
   if (startAuctionSchedule()) console.log('Auction ingest schedule on (no sale runs by itself).');
+  if (startCatalogBlockSchedule()) console.log('Catalog sire and dam blocks refresh weekly.');
 });

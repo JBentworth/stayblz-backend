@@ -54,6 +54,7 @@ import auctionPublicRoutes, { auctionAdminRouter, communitySalesHistory, horseCa
 import catalogSearchRoutes, { catalogStubHorse } from "./routes/catalogSearch";
 import catalogHipRoutes, { catalogRefund } from "./routes/catalogLookup";
 import catalogBuiltRoutes from "./routes/catalogBuilt";
+import catalogBlockRoutes from "./routes/catalogBlocks";
 import { supabase } from "./lib/supabase";
 import { createHash } from "node:crypto";
 import { apiLimit } from "./middleware/authLimits";
@@ -236,6 +237,7 @@ app.use("/api/auth", authRoutes);
 app.use("/api/auction", auctionPublicRoutes);
 app.use("/api/search", catalogSearchRoutes);
 app.use("/api/catalog-hips", catalogHipRoutes);
+app.use("/api/catalog", catalogBlockRoutes);
 app.use("/api/catalog", catalogBuiltRoutes);
 app.post("/api/admin/catalog-purchases/:id/refund", ...catalogRefund);
 app.post("/api/catalog-pages/:id/horse", ...catalogStubHorse);

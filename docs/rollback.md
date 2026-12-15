@@ -161,6 +161,20 @@ Undo, with Jason's approval, after the flag is off:
 
 The down file drops `catalog_qh_pages`, deletes Quarter Horse rows from the hip index, and drops the breed, sale year, and page columns. It does not delete user accounts, horse records, or thoroughbred catalog pages. Heritage and Ruidoso stay in the house list.
 
+## Sire and dam blocks
+
+`FEATURE_CATALOG_SIRE_DAM_BLOCKS` is off unless it is exactly `on`. Off means catalog pages are built exactly as before, `GET /api/catalog/by-parents` is 404, and the weekly refresh does not start. Set it to `off` and restart. Nothing on a user or horse row changes.
+
+Apply, after the dam index:
+
+`migrations/202612180001_catalog_sire_dam_blocks.sql`
+
+Undo, with Jason's approval, after the flag is off:
+
+`migrations/202612180001_catalog_sire_dam_blocks.down.sql`
+
+The down file drops `catalog_sire_blocks`, `catalog_dam_blocks`, and `catalog_block_runs`. It does not delete user accounts, horse records, or catalog pages.
+
 ## Live catalog flags
 
 `.github/workflows/catalog-flags-on.yml` sets `FEATURE_CATALOG_ANY_HORSE`, `FEATURE_QH_CATALOGS`, and `CATALOG_RESOLVE_ONLINE` to `on` on the API server. It leaves `FEATURE_CATALOG_LOOKUP` on and deletes any `FEATURE_CATALOG_PAYWALL` line.
