@@ -1,0 +1,26 @@
+-- Reverses 202612200001_nominations_calendar.sql.
+-- Drops only the tables that file added. The nomination alert kind is removed only when no alert uses it.
+begin;
+
+drop table if exists public.nomination_reminders_sent;
+drop table if exists public.nomination_reminder_prefs;
+drop table if exists public.horse_nomination_changes;
+drop table if exists public.horse_nomination_payments;
+drop table if exists public.horse_nominations;
+drop table if exists public.nomination_import_staging;
+drop table if exists public.nomination_corrections;
+drop table if exists public.nomination_change_log;
+drop table if exists public.nomination_deadline_sources;
+drop table if exists public.nomination_deadlines;
+drop table if exists public.nomination_race_regions;
+drop table if exists public.nomination_races;
+drop table if exists public.nomination_payees;
+drop table if exists public.nomination_tracks;
+drop table if exists public.nomination_regions;
+
+delete from public.notification_kinds
+ where kind = 'nomination'
+   and not exists (select 1 from public.chat_alerts where kind = 'nomination');
+
+notify pgrst, 'reload schema';
+commit;

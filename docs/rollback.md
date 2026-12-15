@@ -188,3 +188,15 @@ pm2 save
 ```
 
 `FEATURE_CATALOG_ANY_HORSE` and `FEATURE_QH_CATALOGS` stay off when the line is missing. Online Fasig fetches stop only when `CATALOG_RESOLVE_ONLINE` is `off`. Deleting that line turns Quarter Horse catalogs off and leaves online resolve on. Do not put `FEATURE_CATALOG_PAYWALL` back. Lookup stays off until `catalog-flags-on.yml` is run by hand.
+
+## Nominations calendar
+
+`FEATURE_NOMINATIONS_CALENDAR` is off unless it is exactly `on`. Off means a signed-in caller gets 404 from `/api/nominations` and `/api/admin/nominations`, and `GET /api/features` reports `nominationsCalendar: false`. Set it to `off` or delete the line, then reload:
+
+```
+cd ~/stayblz-backend
+pm2 reload ecosystem.config.cjs --update-env
+pm2 save
+```
+
+The tables can stay. They are additive. To remove them, with Jason's approval, after the flag is off and these routes are no longer deployed: apply `migrations/202612200001_nominations_calendar.down.sql`. It drops only the nominations tables. It removes the `nomination` notification kind only when no alert uses it. It does not delete horses, accounts, or catalog rows.

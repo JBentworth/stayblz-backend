@@ -36,6 +36,8 @@ import registryIngestRoutes from "./routes/registryIngest";
 import { registryInbound } from "./routes/breedEvidence";
 import registryMembershipRoutes from "./routes/registryMemberships";
 import featureRoutes from "./routes/features";
+import nominationRoutes from "./routes/nominations";
+import adminNominationRoutes from "./routes/adminNominations";
 import gifRoutes from "./routes/gifs";
 import notificationRoutes from "./routes/notifications";
 import stayblzDataRoutes from "./routes/stayblzData";
@@ -123,6 +125,7 @@ const smallJson = express.json({ limit: "32kb" });
 const largeBodyPath = /^\/api\/admin\/(updates(\/[^/]+)?|racing\/days\/[^/]+\/import|racing\/feed\/import)$/;
 // Stallion roster import: an admin file of a few thousand horses. The route reads the body only after the admin check.
 const stallionImportPath = /^\/api\/stallions\/import$/;
+const nominationImportPath = /^\/api\/admin\/nominations\/import$/;
 // Team tasks: a long description plus a full checklist can pass 32 KB; routes/teamTasks.ts reads up to 48 KB itself,
 // after sign-in and the board check.
 const taskBodyPath = /^\/api\/team-tasks(\/[0-9a-f-]{36})?$/;
@@ -132,7 +135,7 @@ const taskBodyPath = /^\/api\/team-tasks(\/[0-9a-f-]{36})?$/;
 const callSignals = express.json({ limit: "256kb" });
 app.use((req, res, next) => {
   if (req.path === "/api/paddock/live/send" && req.method === "POST") return callSignals(req, res, next);
-  if (req.method === "POST" && stallionImportPath.test(req.path)) return next();
+  if (req.method === "POST" && (stallionImportPath.test(req.path) || nominationImportPath.test(req.path))) return next();
   // The processor's webhooks are checked against their raw body, so routes/billingWebhook.ts reads it itself.
   if (((largeBodyPath.test(req.path) || taskBodyPath.test(req.path)) && req.method !== "GET") || req.path.startsWith("/api/billing/webhook/"))
     return next();
@@ -307,6 +310,8 @@ app.use("/api/avatars", avatarRoutes);
 app.use("/api/gifs", gifRoutes);
 // Notification settings + Web Push devices (signed in). Stayblz Chat is the first feature that notifies.
 app.use("/api/notifications", notificationRoutes);
+app.use("/api/nominations", nominationRoutes);
+app.use("/api/admin/nominations", adminNominationRoutes);
 app.use("/api/admin/racing", adminRacingRoutes);
 app.use("/api/admin/billing", adminBillingRoutes);
 // Cloudflare R2 (shared with Suprah, Stayblz files under stayblz/ only): admin status + connection check.

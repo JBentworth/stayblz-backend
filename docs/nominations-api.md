@@ -2,9 +2,22 @@
 
 Phase 1. The calendar, horse nominations, paid marks, suggestions, schedules, and bell reminders. There is no pay button and no card or bank charge.
 
-The flag is `FEATURE_NOMINATIONS_CALENDAR`. It is on only when the value is exactly `on` after trimming. Unset, empty, `ON`, `off`, or anything else is off. While it is off every route below answers **404** `{ "error": "Route not found.", "code": "route_not_found" }`, including for a signed-out visitor. `GET /api/features` includes `nominationsCalendar` (`true` only when the flag is exactly `on`).
+The flag is `FEATURE_NOMINATIONS_CALENDAR`. It is on only when the value is exactly `on` after trimming. Unset, empty, `ON`, `off`, or anything else is off. `GET /api/features` includes `nominationsCalendar` (`true` only when the flag is exactly `on`).
 
-When the flag is on, a signed-out visitor gets **401** `{ "error": "Sign in to continue." }` on these routes. The calendar is not public.
+A signed-out caller gets **401** `{ "error": "Sign in to continue." }`. The calendar is not public. A signed-in caller gets **404** `{ "error": "Route not found.", "code": "route_not_found" }` on every route below while the flag is off.
+
+## Paths the website calls
+
+These are the paths in the website client. Older aliases (`PUT .../races/:raceId`, `PUT .../deadlines/:deadlineId`, `GET .../horses/:horseId`) still answer.
+
+- `GET /api/nominations/my-schedule?window=week|month|unpaid` — `week` is the next 7 days, `month` the next 31, `unpaid` is deadlines not marked paid, confirmed, or not applicable. Each item includes `horseId`, `horseName`, `expectedFoal`, `damName`, `foalYear`, `raceId`, `raceName`, `deadlineId`, `dueOn`, `amountCents`, `payeeName`, `paymentUrl`, `howToPay`, and `paymentStatus`. `paymentUrl` is set only when the payee link is marked verified.
+- `GET /api/nominations/horses/:horseId/schedule` — the same item shape, with no window.
+- `GET /api/nominations/horses/:horseId/suggestions` — `{ eligible, unclear, fixes }`. `unclear` is the same list as `unknown`. Each race has `raceId`, `raceName`, `trackName`, `year`, `reasons` (strings), and `fixes: [{ horseId, field, label }]`. An in-foal mare also returns `expectedFoal: { expectedFoal, label, damName, foalYear, coveringStallion, eligible, unclear }`.
+- `GET /api/nominations/horses/:horseId/nominations` — `{ canEdit, nominations: [{ raceId, raceName, trackName, status, deadlines }] }`.
+- `PUT /api/nominations/horses/:horseId/nominations/:raceId` — `{ "status": "nominated" }`.
+- `PUT /api/nominations/horses/:horseId/payments/:deadlineId` — `{ "status": "paid" }`.
+- `GET /api/nominations/regions`, `GET /api/nominations/tracks`, `GET /api/nominations/races`, `GET /api/nominations/races/:raceId` (deadlines are on `race.deadlines`), `GET` and `PUT /api/nominations/reminders`, `POST /api/nominations/corrections`.
+- Admin: `GET/POST /api/admin/nominations/races`, `GET/POST /api/admin/nominations/deadlines` (`raceId` query or body), `GET/POST /api/admin/nominations/payees` (`paymentUrl` is returned to members only when `paymentUrlVerified` is true or the payee `status` is `verified`), `POST /api/admin/nominations/import`, `GET /api/admin/nominations/staging`, `POST /api/admin/nominations/staging/:id/verify`, `GET /api/admin/nominations/corrections`, `POST /api/admin/nominations/corrections/:id` with `{ "status": "applied" }` or `"declined"`.
 
 Dates are `YYYY-MM-DD`. Money is integer cents. Ids are uuids. A missing database table answers **503** `{ "error": "Nominations are unavailable.", "code": "unavailable" }`.
 

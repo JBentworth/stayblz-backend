@@ -1,0 +1,691 @@
+/**
+ * Admin writes for the nominations calendar. Nothing imported here is published.
+ * A deadline reaches members only after it is verified and both it and its race are published.
+ */
+import { randomUUID } from "crypto";
+import { NominationError, dbProblem, loadCatalog, presentDeadline, presentRace } from "./nominations";
+import { SEXES, type Breed } from "./nominationEligibility";
+import { supabase } from "./supabase";
+import { isUuid } from "../middleware/stable";
+
+const text = (value: unknown) => (typeof value === "string" ? value.trim() : "");
+const KINDS = ["original_nomination", "new_nomination", "sustaining", "late_nomination", "late_payment", "double_payment", "double_late", "supplement", "entry_fee", "trial_entry_fee", "other"];
+const SOURCES = ["official", "association_email", "calendar_lead", "owner_suggested", "admin"];
+const BASES = ["postmark", "received", "postmark_or_walk_in", "unknown"];
+const CONDITIONS = ["always", "only_if_nominated", "only_if_missed_prior", "optional", "late_only"];
+const METHODS = ["check_mail", "walk_in", "card", "ach", "online", "horsemens_account"];
+const DROP = new Set(["description", "details", "rules", "eligibility", "notes", "summary", "body"]);
+const KEEP = [
+  "race_name", "year", "grade", "track_name", "region_slugs", "kind", "label", "due_on", "due_note", "amount_cents",
+  "deadline_basis", "postmark_grace_days", "latest_postmark_on", "condition", "payee_name", "payable_to",
+  "address_line1", "address_line2", "city", "state", "zip", "phone", "form_url", "source_url", "eligibility_breed",
+  "foal_year_min", "foal_year_max", "age_min", "age_max", "state_bred", "required_sire", "nominates_unborn",
+  "applies_to", "foal_crop_year", "how_to_pay",
+];
+
+function bad(message: string): never {
+  throw new NominationError(400, message, "invalid");
+}
+
+function https(value: unknown, label: string) {
+  const url = text(value);
+  if (!url) return "";
+  if (!/^https:\/\//.test(url) || url.length > 500) bad(`${label} needs an https link.`);
+  return url;
+}
+
+function optionalDay(value: unknown, label: string) {
+  if (value == null || value === "") return null;
+  const day = text(value).slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) bad(`${label} is YYYY-MM-DD.`);
+  return day;
+}
+
+function optionalInt(value: unknown, min: number, max: number, label: string) {
+  if (value == null || value === "") return null;
+  const number = Number(value);
+  if (!Number.isInteger(number) || number < min || number > max) bad(`${label} is out of range.`);
+  return number;
+}
+
+function short(value: unknown, max: number, label: string, required = false) {
+  const clean = text(value);
+  if (required && !clean) bad(`${label} is required.`);
+  if (clean.length > max) bad(`${label} is too long.`);
+  return clean;
+}
+
+async function logChange(entity: string, entityId: string, by: string, before: unknown, after: unknown, reason = "") {
+  const { error } = await supabase.from("nomination_change_log").insert({
+    entity,
+    entity_id: entityId,
+    changed_by: by,
+    before: before ?? {},
+    after: after ?? {},
+    reason: reason.slice(0, 300),
+  });
+  if (error && dbProblem(error) !== "duplicate") throw new NominationError(503, "Nominations are unavailable.", "unavailable");
+}
+
+function raceFields(body: Record<string, unknown>, creating: boolean) {
+  const fields: Record<string, unknown> = {};
+  if (creating || "name" in body) fields.name = short(body.name, 160, "Name", true);
+  if (creating || "year" in body) {
+    const year = optionalInt(body.year, 1980, 2100, "Year");
+    if (year == null) bad("Year is required.");
+    fields.year = year;
+  }
+  if ("grade" in body || creating) fields.grade = short(body.grade, 20, "Grade");
+  if ("trackId" in body) fields.track_id = body.trackId && isUuid(body.trackId) ? body.trackId : body.trackId ? bad("That track was not found.") : null;
+  if ("payeeId" in body) fields.payee_id = body.payeeId && isUuid(body.payeeId) ? body.payeeId : body.payeeId ? bad("That payee was not found.") : null;
+  if ("distance" in body || creating) fields.distance = short(body.distance, 40, "Distance");
+  if ("purseAddedCents" in body) fields.purse_added_cents = optionalInt(body.purseAddedCents, 0, 2_000_000_000, "Purse");
+  if ("purseEstimatedCents" in body) fields.purse_estimated_cents = optionalInt(body.purseEstimatedCents, 0, 2_000_000_000, "Purse");
+  if ("trialsText" in body || creating) fields.trials_text = short(body.trialsText, 120, "Trials");
+  if ("finalsText" in body || creating) fields.finals_text = short(body.finalsText, 120, "Finals");
+  if ("raceDateStart" in body) fields.race_date_start = optionalDay(body.raceDateStart, "Start date");
+  if ("raceDateEnd" in body) fields.race_date_end = optionalDay(body.raceDateEnd, "End date");
+  if ("eligibilityNote" in body || creating) fields.eligibility_note = short(body.eligibilityNote, 200, "Eligibility note");
+  if ("formUrl" in body || creating) fields.form_url = https(body.formUrl, "Form link");
+  if ("officialPageUrl" in body || creating) fields.official_page_url = https(body.officialPageUrl, "Official page");
+  if ("status" in body || creating) {
+    const status = text(body.status) || "draft";
+    if (!["draft", "published", "archived", "cancelled"].includes(status)) bad("Status is not recognized.");
+    fields.status = status;
+  }
+  if ("sourceKind" in body || creating) {
+    const source = text(body.sourceKind) || "admin";
+    if (!SOURCES.includes(source)) bad("Source is not recognized.");
+    fields.source_kind = source;
+  }
+  if ("sourceUrl" in body) fields.source_url = https(body.sourceUrl, "Source link");
+  if ("sourceLabel" in body) fields.source_label = short(body.sourceLabel, 120, "Source label");
+  const eligibility = body.eligibility && typeof body.eligibility === "object" ? (body.eligibility as Record<string, unknown>) : body;
+  if ("eligibility" in body || "eligibilityBreed" in eligibility) {
+    const breed = text(eligibility.breed ?? eligibility.eligibilityBreed);
+    if (breed && breed !== "quarter_horse" && breed !== "thoroughbred") bad("Breed is quarter_horse or thoroughbred.");
+    fields.eligibility_breed = breed || null;
+  }
+  if ("eligibility" in body || "eligibilitySexes" in body || "sexes" in eligibility) {
+    const sexes = (eligibility.sexes ?? eligibility.eligibilitySexes ?? []) as unknown;
+    if (!Array.isArray(sexes) || sexes.some((item) => !(SEXES as readonly string[]).includes(String(item)))) bad("Sex list is not recognized.");
+    fields.eligibility_sexes = sexes;
+  }
+  for (const [key, column, min, max] of [
+    ["foalYearMin", "foal_year_min", 1980, 2100],
+    ["foalYearMax", "foal_year_max", 1980, 2100],
+    ["ageMin", "age_min", 0, 30],
+    ["ageMax", "age_max", 0, 30],
+  ] as const) {
+    if (key in eligibility || key in body) fields[column] = optionalInt(eligibility[key] ?? body[key], min, max, key);
+  }
+  if ("stateBred" in eligibility || "stateBred" in body) {
+    const state = text(eligibility.stateBred ?? body.stateBred).toUpperCase();
+    if (state && !/^[A-Z]{2}$/.test(state)) bad("State-bred is a two-letter code.");
+    fields.state_bred = state || null;
+  }
+  if ("requiredSire" in eligibility || "requiredSire" in body) fields.required_sire = short(eligibility.requiredSire ?? body.requiredSire, 80, "Sire");
+  if ("requiresSireNomination" in eligibility || "requiresSireNomination" in body) fields.requires_sire_nomination = (eligibility.requiresSireNomination ?? body.requiresSireNomination) === true;
+  if ("nominatesUnborn" in eligibility || "nominatesUnborn" in body) fields.nominates_unborn = (eligibility.nominatesUnborn ?? body.nominatesUnborn) === true;
+  return fields;
+}
+
+async function setRegions(raceId: string, regionIds: unknown) {
+  if (!Array.isArray(regionIds)) return;
+  if (regionIds.some((id) => !isUuid(id))) bad("A region was not found.");
+  const { error: cleared } = await supabase.from("nomination_race_regions").delete().eq("race_id", raceId);
+  if (cleared) throw new NominationError(503, "Nominations are unavailable.", "unavailable");
+  for (const regionId of regionIds) {
+    const { error } = await supabase.from("nomination_race_regions").insert({ race_id: raceId, region_id: regionId });
+    if (error) throw new NominationError(503, "Nominations are unavailable.", "unavailable");
+  }
+}
+
+export async function createRace(adminId: string, body: Record<string, unknown>) {
+  const fields = raceFields(body, true);
+  const { data, error } = await supabase.from("nomination_races").insert({ ...fields, created_by: adminId, updated_at: new Date().toISOString() }).select("*").single();
+  if (error || !data) throw new NominationError(503, "Nominations are unavailable.", "unavailable");
+  if ("regionIds" in body) await setRegions(data.id as string, body.regionIds);
+  await logChange("race", data.id as string, adminId, {}, data, "created");
+  const saved = await adminRace(data.id as string);
+  return { race: saved.race };
+}
+
+export async function updateRace(adminId: string, raceId: string, body: Record<string, unknown>) {
+  if (!isUuid(raceId)) throw new NominationError(404, "That race was not found.", "not_found");
+  const current = await supabase.from("nomination_races").select("*").eq("id", raceId).maybeSingle();
+  if (current.error) throw new NominationError(503, "Nominations are unavailable.", "unavailable");
+  if (!current.data) throw new NominationError(404, "That race was not found.", "not_found");
+  const fields = raceFields(body, false);
+  const { data, error } = await supabase.from("nomination_races").update({ ...fields, updated_at: new Date().toISOString() }).eq("id", raceId).select("*").single();
+  if (error || !data) throw new NominationError(503, "Nominations are unavailable.", "unavailable");
+  if ("regionIds" in body) await setRegions(raceId, body.regionIds);
+  await logChange("race", raceId, adminId, current.data, data, text(body.reason));
+  const saved = await adminRace(raceId);
+  return { race: saved.race };
+}
+
+export async function deleteRace(adminId: string, raceId: string) {
+  if (!isUuid(raceId)) throw new NominationError(404, "That race was not found.", "not_found");
+  const used = await supabase.from("horse_nominations").select("id").eq("race_id", raceId).limit(1);
+  if (used.error) throw new NominationError(503, "Nominations are unavailable.", "unavailable");
+  if (used.data?.length) throw new NominationError(409, "A horse is nominated to this race.", "in_use");
+  const current = await supabase.from("nomination_races").select("*").eq("id", raceId).maybeSingle();
+  if (!current.data) throw new NominationError(404, "That race was not found.", "not_found");
+  const { error } = await supabase.from("nomination_races").delete().eq("id", raceId);
+  if (error) throw new NominationError(503, "Nominations are unavailable.", "unavailable");
+  await logChange("race", raceId, adminId, current.data, {}, "deleted");
+  return { ok: true };
+}
+
+function deadlineFields(body: Record<string, unknown>, creating: boolean) {
+  const fields: Record<string, unknown> = {};
+  if (creating || "kind" in body) {
+    if (!KINDS.includes(text(body.kind))) bad("Deadline kind is not recognized.");
+    fields.kind = text(body.kind);
+  }
+  if (creating || "label" in body) fields.label = short(body.label, 120, "Label");
+  if ("seq" in body || creating) fields.seq = optionalInt(body.seq ?? 1, 1, 100, "Order") ?? 1;
+  if ("dueOn" in body) fields.due_on = optionalDay(body.dueOn, "Due date");
+  if ("dueNote" in body || creating) fields.due_note = short(body.dueNote, 120, "Due note");
+  if ("deadlineBasis" in body || creating) {
+    const basis = text(body.deadlineBasis) || "unknown";
+    if (!BASES.includes(basis)) bad("Deadline basis is not recognized.");
+    fields.deadline_basis = basis;
+  }
+  if ("postmarkGraceDays" in body) fields.postmark_grace_days = optionalInt(body.postmarkGraceDays, 0, 30, "Grace days");
+  if ("postmarkGraceNote" in body) fields.postmark_grace_note = short(body.postmarkGraceNote, 200, "Grace note");
+  if ("latestPostmarkOn" in body) fields.latest_postmark_on = optionalDay(body.latestPostmarkOn, "Latest postmark");
+  if ("amountCents" in body) fields.amount_cents = optionalInt(body.amountCents, 0, 100_000_000, "Amount");
+  if ("amountNote" in body) fields.amount_note = short(body.amountNote, 120, "Amount note");
+  if ("condition" in body || creating) {
+    const condition = text(body.condition) || "always";
+    if (!CONDITIONS.includes(condition)) bad("Condition is not recognized.");
+    fields.condition = condition;
+  }
+  if ("lateOptionNote" in body) fields.late_option_note = short(body.lateOptionNote, 200, "Late note");
+  if ("payeeId" in body) fields.payee_id = body.payeeId && isUuid(body.payeeId) ? body.payeeId : body.payeeId ? bad("That payee was not found.") : null;
+  if ("payableToOverride" in body) fields.payable_to_override = short(body.payableToOverride, 160, "Payable to");
+  if ("howToPay" in body) fields.how_to_pay = short(body.howToPay, 200, "How to pay");
+  if ("howToPaySourceUrl" in body) fields.how_to_pay_source_url = https(body.howToPaySourceUrl, "How to pay link");
+  if ("formUrl" in body) fields.form_url = https(body.formUrl, "Form link");
+  if ("appliesTo" in body || creating) {
+    const applies = text(body.appliesTo) || "horse";
+    if (applies !== "horse" && applies !== "foal_crop") bad("appliesTo is horse or foal_crop.");
+    fields.applies_to = applies;
+  }
+  if ("foalCropYear" in body) fields.foal_crop_year = optionalInt(body.foalCropYear, 1980, 2100, "Foal crop");
+  if ("paySupported" in body) fields.pay_supported = body.paySupported === true;
+  if ("payNote" in body) fields.pay_note = body.payNote == null || body.payNote === "" ? null : short(body.payNote, 200, "Pay note");
+  if ("sourceKind" in body || creating) {
+    const source = text(body.sourceKind) || "admin";
+    if (!SOURCES.includes(source)) bad("Source is not recognized.");
+    fields.source_kind = source;
+  }
+  if ("sourceUrl" in body) fields.source_url = https(body.sourceUrl, "Source link");
+  if ("sourceLabel" in body) fields.source_label = short(body.sourceLabel, 120, "Source label");
+  if ("verification" in body) {
+    if (!["unverified", "verified", "disputed"].includes(text(body.verification))) bad("Verification is not recognized.");
+    fields.verification = text(body.verification);
+  }
+  if ("status" in body) {
+    if (!["draft", "published", "superseded", "cancelled"].includes(text(body.status))) bad("Status is not recognized.");
+    fields.status = text(body.status);
+  }
+  return fields;
+}
+
+export async function createDeadline(adminId: string, raceId: string, body: Record<string, unknown>) {
+  if (!isUuid(raceId)) throw new NominationError(404, "That race was not found.", "not_found");
+  const race = await supabase.from("nomination_races").select("id").eq("id", raceId).maybeSingle();
+  if (!race.data) throw new NominationError(404, "That race was not found.", "not_found");
+  const fields = deadlineFields(body, true);
+  const { data, error } = await supabase
+    .from("nomination_deadlines")
+    .insert({ ...fields, race_id: raceId, created_by: adminId, verification: fields.verification ?? "unverified", status: fields.status ?? "draft", updated_at: new Date().toISOString() })
+    .select("*")
+    .single();
+  if (error || !data) throw new NominationError(503, "Nominations are unavailable.", "unavailable");
+  await logChange("deadline", data.id as string, adminId, {}, data, "created");
+  return { deadline: presentDeadline(data, undefined, undefined) };
+}
+
+export async function updateDeadline(adminId: string, deadlineId: string, body: Record<string, unknown>) {
+  if (!isUuid(deadlineId)) throw new NominationError(404, "That deadline was not found.", "not_found");
+  const current = await supabase.from("nomination_deadlines").select("*").eq("id", deadlineId).maybeSingle();
+  if (!current.data) throw new NominationError(404, "That deadline was not found.", "not_found");
+  const fields = deadlineFields(body, false);
+  const { data, error } = await supabase.from("nomination_deadlines").update({ ...fields, updated_at: new Date().toISOString() }).eq("id", deadlineId).select("*").single();
+  if (error || !data) throw new NominationError(503, "Nominations are unavailable.", "unavailable");
+  await logChange("deadline", deadlineId, adminId, current.data, data, text(body.reason));
+  return { deadline: presentDeadline(data, undefined, undefined) };
+}
+
+export async function deleteDeadline(adminId: string, deadlineId: string) {
+  if (!isUuid(deadlineId)) throw new NominationError(404, "That deadline was not found.", "not_found");
+  const used = await supabase.from("horse_nomination_payments").select("id").eq("deadline_id", deadlineId).limit(1);
+  if (used.data?.length) throw new NominationError(409, "A payment mark uses this deadline.", "in_use");
+  const current = await supabase.from("nomination_deadlines").select("*").eq("id", deadlineId).maybeSingle();
+  if (!current.data) throw new NominationError(404, "That deadline was not found.", "not_found");
+  const { error } = await supabase.from("nomination_deadlines").delete().eq("id", deadlineId);
+  if (error) throw new NominationError(503, "Nominations are unavailable.", "unavailable");
+  await logChange("deadline", deadlineId, adminId, current.data, {}, "deleted");
+  return { ok: true };
+}
+
+export async function verifyDeadline(adminId: string, deadlineId: string, body: Record<string, unknown>) {
+  const officialUrl = https(body.officialUrl, "Official link");
+  if (!officialUrl) bad("The official link is required.");
+  const lastVerifiedOn = optionalDay(body.lastVerifiedOn, "Last verified");
+  if (!lastVerifiedOn) bad("Last verified is required.");
+  const current = await supabase.from("nomination_deadlines").select("*").eq("id", deadlineId).maybeSingle();
+  if (!current.data) throw new NominationError(404, "That deadline was not found.", "not_found");
+  const publish = body.publish === true;
+  const fields = {
+    source_kind: "official",
+    source_url: officialUrl,
+    form_url: current.data.form_url || officialUrl,
+    source_label: short(body.sourceLabel ?? current.data.source_label, 120, "Source label"),
+    last_verified_on: lastVerifiedOn,
+    verified_by: adminId,
+    verification: "verified",
+    status: publish ? "published" : current.data.status,
+    updated_at: new Date().toISOString(),
+  };
+  const { data, error } = await supabase.from("nomination_deadlines").update(fields).eq("id", deadlineId).select("*").single();
+  if (error || !data) throw new NominationError(503, "Nominations are unavailable.", "unavailable");
+  await supabase.from("nomination_deadline_sources").insert({
+    deadline_id: deadlineId,
+    source_kind: "official",
+    source_url: officialUrl,
+    source_label: fields.source_label,
+    observed_on: lastVerifiedOn,
+    fields: { publish },
+    note: "verified",
+  });
+  await logChange("deadline", deadlineId, adminId, current.data, data, "verified");
+  return { deadline: presentDeadline(data, undefined, undefined) };
+}
+
+function payeeFields(body: Record<string, unknown>, creating: boolean) {
+  const fields: Record<string, unknown> = {};
+  if (creating || "name" in body) fields.name = short(body.name, 160, "Name", true);
+  if ("payableTo" in body || creating) fields.payable_to = short(body.payableTo, 160, "Payable to");
+  for (const [key, column, max] of [
+    ["addressLine1", "address_line1", 120],
+    ["addressLine2", "address_line2", 120],
+    ["city", "city", 80],
+    ["state", "state", 40],
+    ["zip", "zip", 20],
+    ["phone", "phone", 40],
+    ["email", "email", 120],
+    ["cardFeeNote", "card_fee_note", 200],
+  ] as const) {
+    if (key in body || creating) fields[column] = short(body[key], max, key);
+  }
+  if ("acceptedMethods" in body || creating) {
+    const methods = Array.isArray(body.acceptedMethods) ? body.acceptedMethods.map(String) : [];
+    if (methods.some((method) => !METHODS.includes(method))) bad("A payment method is not recognized.");
+    fields.accepted_methods = methods;
+  }
+  if ("certifiedRecommended" in body) fields.certified_recommended = body.certifiedRecommended === true;
+  if ("notes" in body || creating) fields.notes = short(body.notes, 500, "Notes");
+  if ("sourceUrl" in body) fields.source_url = https(body.sourceUrl, "Source link");
+  if ("paymentUrl" in body || creating) fields.payment_url = https(body.paymentUrl, "Payment link");
+  if ("paymentUrlVerified" in body) fields.payment_url_verified = body.paymentUrlVerified === true;
+  if ("howToPay" in body || creating) fields.notes = short(body.howToPay ?? body.notes, 500, "How to pay");
+  if ("status" in body || creating) {
+    const status = text(body.status) || "draft";
+    if (!["draft", "verified", "retired"].includes(status)) bad("Status is not recognized.");
+    fields.status = status;
+  }
+  return fields;
+}
+
+export async function createPayee(adminId: string, body: Record<string, unknown>) {
+  const { data, error } = await supabase.from("nomination_payees").insert({ ...payeeFields(body, true), updated_at: new Date().toISOString() }).select("*").single();
+  if (error || !data) throw new NominationError(503, "Nominations are unavailable.", "unavailable");
+  await logChange("payee", data.id as string, adminId, {}, data, "created");
+  return { payee: data };
+}
+
+export async function updatePayee(adminId: string, id: string, body: Record<string, unknown>) {
+  if (!isUuid(id)) throw new NominationError(404, "That payee was not found.", "not_found");
+  const current = await supabase.from("nomination_payees").select("*").eq("id", id).maybeSingle();
+  if (!current.data) throw new NominationError(404, "That payee was not found.", "not_found");
+  const { data, error } = await supabase.from("nomination_payees").update({ ...payeeFields(body, false), updated_at: new Date().toISOString() }).eq("id", id).select("*").single();
+  if (error || !data) throw new NominationError(503, "Nominations are unavailable.", "unavailable");
+  await logChange("payee", id, adminId, current.data, data, text(body.reason));
+  return { payee: data };
+}
+
+export async function deletePayee(adminId: string, id: string) {
+  if (!isUuid(id)) throw new NominationError(404, "That payee was not found.", "not_found");
+  const [races, deadlines] = await Promise.all([
+    supabase.from("nomination_races").select("id").eq("payee_id", id).limit(1),
+    supabase.from("nomination_deadlines").select("id").eq("payee_id", id).limit(1),
+  ]);
+  if (races.data?.length || deadlines.data?.length) throw new NominationError(409, "A race or deadline uses this payee.", "in_use");
+  const current = await supabase.from("nomination_payees").select("*").eq("id", id).maybeSingle();
+  if (!current.data) throw new NominationError(404, "That payee was not found.", "not_found");
+  const { error } = await supabase.from("nomination_payees").delete().eq("id", id);
+  if (error) throw new NominationError(503, "Nominations are unavailable.", "unavailable");
+  await logChange("payee", id, adminId, current.data, {}, "deleted");
+  return { ok: true };
+}
+
+function trackFields(body: Record<string, unknown>, creating: boolean) {
+  const fields: Record<string, unknown> = {};
+  if (creating || "name" in body) fields.name = short(body.name, 120, "Name", true);
+  if ("shortName" in body || creating) fields.short_name = short(body.shortName, 20, "Short name");
+  if ("city" in body || creating) fields.city = short(body.city, 80, "City");
+  if ("state" in body || creating) fields.state = short(body.state, 40, "State");
+  if ("timezone" in body || creating) fields.timezone = short(body.timezone, 64, "Timezone");
+  if ("officialUrl" in body || creating) fields.official_url = https(body.officialUrl, "Official page");
+  return fields;
+}
+
+export async function createTrack(adminId: string, body: Record<string, unknown>) {
+  const { data, error } = await supabase.from("nomination_tracks").insert(trackFields(body, true)).select("*").single();
+  if (error || !data) throw new NominationError(503, "Nominations are unavailable.", "unavailable");
+  await logChange("track", data.id as string, adminId, {}, data, "created");
+  return { track: data };
+}
+
+export async function updateTrack(adminId: string, id: string, body: Record<string, unknown>) {
+  if (!isUuid(id)) throw new NominationError(404, "That track was not found.", "not_found");
+  const current = await supabase.from("nomination_tracks").select("*").eq("id", id).maybeSingle();
+  if (!current.data) throw new NominationError(404, "That track was not found.", "not_found");
+  const { data, error } = await supabase.from("nomination_tracks").update(trackFields(body, false)).eq("id", id).select("*").single();
+  if (error || !data) throw new NominationError(503, "Nominations are unavailable.", "unavailable");
+  await logChange("track", id, adminId, current.data, data, text(body.reason));
+  return { track: data };
+}
+
+export async function deleteTrack(adminId: string, id: string) {
+  if (!isUuid(id)) throw new NominationError(404, "That track was not found.", "not_found");
+  const used = await supabase.from("nomination_races").select("id").eq("track_id", id).limit(1);
+  if (used.data?.length) throw new NominationError(409, "A race uses this track.", "in_use");
+  const current = await supabase.from("nomination_tracks").select("*").eq("id", id).maybeSingle();
+  if (!current.data) throw new NominationError(404, "That track was not found.", "not_found");
+  const { error } = await supabase.from("nomination_tracks").delete().eq("id", id);
+  if (error) throw new NominationError(503, "Nominations are unavailable.", "unavailable");
+  await logChange("track", id, adminId, current.data, {}, "deleted");
+  return { ok: true };
+}
+
+export function parseCsv(input: string) {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let cell = "";
+  let quoted = false;
+  for (let i = 0; i < input.length; i++) {
+    const char = input[i];
+    if (quoted) {
+      if (char === '"') {
+        if (input[i + 1] === '"') {
+          cell += '"';
+          i += 1;
+        } else quoted = false;
+      } else cell += char;
+    } else if (char === '"') quoted = true;
+    else if (char === ",") {
+      row.push(cell);
+      cell = "";
+    } else if (char === "\n" || char === "\r") {
+      if (char === "\r" && input[i + 1] === "\n") i += 1;
+      row.push(cell);
+      cell = "";
+      if (row.some((value) => value.trim())) rows.push(row);
+      row = [];
+    } else cell += char;
+  }
+  if (cell || row.length) {
+    row.push(cell);
+    if (row.some((value) => value.trim())) rows.push(row);
+  }
+  return rows;
+}
+
+export async function importCsv(adminId: string, csv: string, sheetTab: string) {
+  if (csv.length > 1_000_000) bad("The file is too large.");
+  const rows = parseCsv(csv);
+  if (rows.length < 2) bad("The file needs a header and one row.");
+  const header = rows[0].map((column) => column.trim().toLowerCase());
+  const dropped = [...new Set(header.filter((column) => DROP.has(column)))];
+  const batchId = randomUUID();
+  let imported = 0;
+  for (let index = 1; index < rows.length; index++) {
+    const raw: Record<string, string> = {};
+    const normalized: Record<string, string> = {};
+    header.forEach((column, columnIndex) => {
+      if (DROP.has(column)) return;
+      const value = (rows[index][columnIndex] ?? "").trim();
+      if (!KEEP.includes(column)) return;
+      if (column === "how_to_pay" && value.length > 200) {
+        dropped.push("how_to_pay");
+        return;
+      }
+      raw[column] = value;
+      if (value) normalized[column] = value;
+    });
+    let state = "new";
+    let matchRaceId: string | null = null;
+    const name = normalized.race_name ?? "";
+    const year = Number(normalized.year);
+    if (name && Number.isInteger(year)) {
+      const found = await supabase.from("nomination_races").select("id,name,year").eq("year", year).limit(20);
+      const match = (found.data ?? []).find((row) => text(row.name).toLowerCase() === name.toLowerCase());
+      if (match) {
+        matchRaceId = match.id as string;
+        state = "matched";
+      }
+    }
+    const { error } = await supabase.from("nomination_import_staging").insert({
+      batch_id: batchId,
+      sheet_tab: sheetTab.slice(0, 80),
+      row_number: index + 1,
+      raw,
+      normalized,
+      match_race_id: matchRaceId,
+      state,
+    });
+    if (error) throw new NominationError(503, "Nominations are unavailable.", "unavailable");
+    imported += 1;
+  }
+  await logChange("staging", batchId, adminId, {}, { imported }, "import");
+  return { batchId, imported, droppedColumns: [...new Set(dropped)] };
+}
+
+export async function listStaging(batch: string, state: string) {
+  let query = supabase.from("nomination_import_staging").select("*").order("row_number").limit(200);
+  if (batch) {
+    if (!isUuid(batch)) bad("Batch was not found.");
+    query = query.eq("batch_id", batch);
+  }
+  if (state) {
+    if (!["new", "matched", "conflict", "skipped"].includes(state)) bad("State is not recognized.");
+    query = query.eq("state", state);
+  }
+  const { data, error } = await query;
+  if (error) throw new NominationError(503, "Nominations are unavailable.", "unavailable");
+  return {
+    rows: (data ?? []).map((row) => ({
+      id: row.id,
+      batchId: row.batch_id,
+      sheetTab: row.sheet_tab,
+      rowNumber: row.row_number,
+      raw: row.raw,
+      normalized: row.normalized,
+      matchRaceId: row.match_race_id,
+      matchDeadlineId: row.match_deadline_id,
+      state: row.state,
+      note: row.note,
+    })),
+  };
+}
+
+export async function updateStaging(adminId: string, id: string, body: Record<string, unknown>) {
+  if (!isUuid(id)) throw new NominationError(404, "That row was not found.", "not_found");
+  const current = await supabase.from("nomination_import_staging").select("*").eq("id", id).maybeSingle();
+  if (!current.data) throw new NominationError(404, "That row was not found.", "not_found");
+  const fields: Record<string, unknown> = {};
+  if ("state" in body) {
+    if (!["new", "matched", "conflict", "skipped"].includes(text(body.state))) bad("State is not recognized.");
+    fields.state = text(body.state);
+  }
+  if ("note" in body) fields.note = short(body.note, 300, "Note");
+  if ("matchRaceId" in body) fields.match_race_id = body.matchRaceId && isUuid(body.matchRaceId) ? body.matchRaceId : body.matchRaceId ? bad("That race was not found.") : null;
+  if ("matchDeadlineId" in body) fields.match_deadline_id = body.matchDeadlineId && isUuid(body.matchDeadlineId) ? body.matchDeadlineId : body.matchDeadlineId ? bad("That deadline was not found.") : null;
+  const { data, error } = await supabase.from("nomination_import_staging").update(fields).eq("id", id).select("*").single();
+  if (error || !data) throw new NominationError(503, "Nominations are unavailable.", "unavailable");
+  await logChange("staging", id, adminId, current.data, data, "reviewed");
+  return { row: data };
+}
+
+export async function promoteStaging(adminId: string, id: string) {
+  if (!isUuid(id)) throw new NominationError(404, "That row was not found.", "not_found");
+  const current = await supabase.from("nomination_import_staging").select("*").eq("id", id).maybeSingle();
+  if (!current.data) throw new NominationError(404, "That row was not found.", "not_found");
+  const normalized = (current.data.normalized ?? {}) as Record<string, string>;
+  if (!text(normalized.race_name)) bad("The row has no race name.");
+  const year = Number(normalized.year);
+  if (!Number.isInteger(year) || year < 1980 || year > 2100) bad("The row needs a year.");
+  let raceId = current.data.match_race_id as string | null;
+  if (!raceId) {
+    let trackId: string | null = null;
+    if (normalized.track_name) {
+      const tracks = await supabase.from("nomination_tracks").select("id,name").limit(200);
+      const found = (tracks.data ?? []).find((row) => text(row.name).toLowerCase() === normalized.track_name.toLowerCase());
+      if (found) trackId = found.id as string;
+      else {
+        const created = await supabase.from("nomination_tracks").insert({ name: normalized.track_name.slice(0, 120) }).select("id").single();
+        if (created.error || !created.data) throw new NominationError(503, "Nominations are unavailable.", "unavailable");
+        trackId = created.data.id as string;
+      }
+    }
+    const breed = normalized.eligibility_breed === "quarter_horse" || normalized.eligibility_breed === "thoroughbred" ? normalized.eligibility_breed : null;
+    const created = await supabase
+      .from("nomination_races")
+      .insert({
+        name: normalized.race_name.slice(0, 160),
+        year,
+        grade: (normalized.grade ?? "").slice(0, 20),
+        track_id: trackId,
+        eligibility_breed: breed as Breed | null,
+        foal_year_min: normalized.foal_year_min ? Number(normalized.foal_year_min) : null,
+        foal_year_max: normalized.foal_year_max ? Number(normalized.foal_year_max) : null,
+        age_min: normalized.age_min ? Number(normalized.age_min) : null,
+        age_max: normalized.age_max ? Number(normalized.age_max) : null,
+        state_bred: /^[A-Z]{2}$/.test(normalized.state_bred ?? "") ? normalized.state_bred : null,
+        required_sire: (normalized.required_sire ?? "").slice(0, 80),
+        nominates_unborn: normalized.nominates_unborn === "true" || normalized.nominates_unborn === "1",
+        form_url: /^https:\/\//.test(normalized.form_url ?? "") ? normalized.form_url : "",
+        source_kind: "calendar_lead",
+        source_url: /^https:\/\//.test(normalized.source_url ?? "") ? normalized.source_url : "",
+        status: "draft",
+        created_by: adminId,
+      })
+      .select("id")
+      .single();
+    if (created.error || !created.data) throw new NominationError(503, "Nominations are unavailable.", "unavailable");
+    raceId = created.data.id as string;
+    const slugs = (normalized.region_slugs ?? "").split("|").map((slug) => slug.trim()).filter(Boolean);
+    if (slugs.length) {
+      const regions = await supabase.from("nomination_regions").select("id,slug").limit(50);
+      for (const slug of slugs) {
+        const region = (regions.data ?? []).find((row) => row.slug === slug);
+        if (region) await supabase.from("nomination_race_regions").insert({ race_id: raceId, region_id: region.id });
+      }
+    }
+  }
+  const kind = KINDS.includes(normalized.kind) ? normalized.kind : "other";
+  const deadline = await supabase
+    .from("nomination_deadlines")
+    .insert({
+      race_id: raceId,
+      kind,
+      label: (normalized.label ?? "").slice(0, 120),
+      due_on: /^\d{4}-\d{2}-\d{2}$/.test(normalized.due_on ?? "") ? normalized.due_on : null,
+      due_note: (normalized.due_note ?? "").slice(0, 120),
+      amount_cents: normalized.amount_cents ? Number(normalized.amount_cents) : null,
+      deadline_basis: BASES.includes(normalized.deadline_basis) ? normalized.deadline_basis : "unknown",
+      postmark_grace_days: normalized.postmark_grace_days ? Number(normalized.postmark_grace_days) : null,
+      latest_postmark_on: /^\d{4}-\d{2}-\d{2}$/.test(normalized.latest_postmark_on ?? "") ? normalized.latest_postmark_on : null,
+      condition: CONDITIONS.includes(normalized.condition) ? normalized.condition : "always",
+      how_to_pay: (normalized.how_to_pay ?? "").slice(0, 200),
+      form_url: /^https:\/\//.test(normalized.form_url ?? "") ? normalized.form_url : "",
+      applies_to: normalized.applies_to === "foal_crop" ? "foal_crop" : "horse",
+      foal_crop_year: normalized.foal_crop_year ? Number(normalized.foal_crop_year) : null,
+      source_kind: "calendar_lead",
+      source_url: /^https:\/\//.test(normalized.source_url ?? "") ? normalized.source_url : "",
+      verification: "unverified",
+      status: "draft",
+      created_by: adminId,
+    })
+    .select("id")
+    .single();
+  if (deadline.error || !deadline.data) throw new NominationError(503, "Nominations are unavailable.", "unavailable");
+  await supabase.from("nomination_import_staging").update({ state: "matched", match_race_id: raceId, match_deadline_id: deadline.data.id }).eq("id", id);
+  await logChange("staging", id, adminId, current.data, { raceId, deadlineId: deadline.data.id }, "promoted to draft");
+  return { raceId, deadlineId: deadline.data.id };
+}
+
+export async function listCorrections(status: string) {
+  const wanted = status || "open";
+  if (!["open", "applied", "declined"].includes(wanted)) bad("Status is not recognized.");
+  const { data, error } = await supabase.from("nomination_corrections").select("*").eq("status", wanted).order("created_at", { ascending: false }).limit(100);
+  if (error) throw new NominationError(503, "Nominations are unavailable.", "unavailable");
+  return { corrections: data ?? [] };
+}
+
+export async function decideCorrection(adminId: string, id: string, apply: boolean, reason: string) {
+  if (!isUuid(id)) throw new NominationError(404, "That correction was not found.", "not_found");
+  const current = await supabase.from("nomination_corrections").select("*").eq("id", id).maybeSingle();
+  if (!current.data || current.data.status !== "open") throw new NominationError(409, "This correction has already been answered.", "answered");
+  const { data, error } = await supabase
+    .from("nomination_corrections")
+    .update({ status: apply ? "applied" : "declined", decided_by: adminId, decided_at: new Date().toISOString(), decision_reason: reason.slice(0, 300) })
+    .eq("id", id)
+    .eq("status", "open")
+    .select("*")
+    .maybeSingle();
+  if (error || !data) throw new NominationError(503, "Nominations are unavailable.", "unavailable");
+  await logChange("correction", id, adminId, current.data, data, reason);
+  return { correction: data };
+}
+
+export async function listChanges(entity: string, entityId: string) {
+  let query = supabase.from("nomination_change_log").select("*").order("changed_at", { ascending: false }).limit(100);
+  if (entity) query = query.eq("entity", entity);
+  if (entityId) {
+    if (!isUuid(entityId)) bad("That record was not found.");
+    query = query.eq("entity_id", entityId);
+  }
+  const { data, error } = await query;
+  if (error) throw new NominationError(503, "Nominations are unavailable.", "unavailable");
+  return {
+    changes: (data ?? []).map((row) => ({
+      id: row.id,
+      entity: row.entity,
+      entityId: row.entity_id,
+      changedBy: row.changed_by,
+      changedAt: row.changed_at,
+      before: row.before,
+      after: row.after,
+      reason: row.reason,
+    })),
+  };
+}
+
+export async function adminRace(id: string) {
+  const catalog = await loadCatalog(true);
+  const race = catalog.races.find((row) => row.id === id);
+  if (!race) throw new NominationError(404, "That race was not found.", "not_found");
+  const track = race.track_id ? catalog.tracks.get(race.track_id as string) : undefined;
+  const regions = (catalog.regionIds.get(id) ?? []).map((regionId) => catalog.regions.get(regionId)).filter((row): row is NonNullable<typeof row> => !!row);
+  return {
+    race: presentRace(race, track, regions),
+    deadlines: catalog.deadlines.filter((row) => row.race_id === id).map((row) => presentDeadline(row, undefined, undefined)),
+  };
+}
