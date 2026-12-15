@@ -3,10 +3,6 @@ name: Turn on catalog flags
 
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - .github/workflows/catalog-flags-on.yml
 
 jobs:
   flag:

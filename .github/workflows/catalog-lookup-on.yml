@@ -3,10 +3,6 @@ name: Turn on catalog lookup
 
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - .github/workflows/catalog-lookup-on.yml
 
 jobs:
   flag:

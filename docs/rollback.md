@@ -175,7 +175,9 @@ Keeneland's January and November books were first indexed as "Name, year" | sire
 
 ## Live catalog flags
 
-`.github/workflows/catalog-flags-on.yml` sets `FEATURE_CATALOG_ANY_HORSE`, `FEATURE_QH_CATALOGS`, and `CATALOG_RESOLVE_ONLINE` to `on` on the API server. It leaves `FEATURE_CATALOG_LOOKUP` on and deletes any `FEATURE_CATALOG_PAYWALL` line.
+On Dec 15, 2026 the catalog was pulled back on the live server. `.github/workflows/catalog-flags-off.yml` sets `FEATURE_CATALOG_LOOKUP`, `FEATURE_CATALOG_ANY_HORSE`, `FEATURE_QH_CATALOGS`, and `CATALOG_RESOLVE_ONLINE` to `off`. Running `.github/workflows/catalog-flags-on.yml` by hand restores it.
+
+`.github/workflows/catalog-flags-on.yml` sets `FEATURE_CATALOG_ANY_HORSE`, `FEATURE_QH_CATALOGS`, and `CATALOG_RESOLVE_ONLINE` to `on` on the API server. It leaves `FEATURE_CATALOG_LOOKUP` on and deletes any `FEATURE_CATALOG_PAYWALL` line. `catalog-flags-on.yml` and `catalog-lookup-on.yml` run only when someone starts them.
 
 To turn those three off, edit `~/stayblz-backend/.env`. Set `FEATURE_CATALOG_ANY_HORSE`, `FEATURE_QH_CATALOGS`, and `CATALOG_RESOLVE_ONLINE` to `off`, or delete those lines, then reload:
 
@@ -185,4 +187,4 @@ pm2 reload ecosystem.config.cjs --update-env
 pm2 save
 ```
 
-`FEATURE_CATALOG_ANY_HORSE` and `FEATURE_QH_CATALOGS` stay off when the line is missing. Online Fasig fetches stop only when `CATALOG_RESOLVE_ONLINE` is `off`. Deleting that line turns Quarter Horse catalogs off and leaves online resolve on. Leave `FEATURE_CATALOG_LOOKUP` as `on`, and do not put `FEATURE_CATALOG_PAYWALL` back.
+`FEATURE_CATALOG_ANY_HORSE` and `FEATURE_QH_CATALOGS` stay off when the line is missing. Online Fasig fetches stop only when `CATALOG_RESOLVE_ONLINE` is `off`. Deleting that line turns Quarter Horse catalogs off and leaves online resolve on. Do not put `FEATURE_CATALOG_PAYWALL` back. Lookup stays off until `catalog-flags-on.yml` is run by hand.
