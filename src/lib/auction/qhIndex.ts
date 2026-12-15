@@ -160,26 +160,24 @@ async function qhRows(name: string, sire: string, dam: string): Promise<IndexHit
   const nameKey = qhNameKey(name);
   const sireKey = qhNameKey(sire);
   const damKey = qhNameKey(dam);
-  if (nameKey) {
-    const named = await supabase.from("auction_hip_index").select(INDEX_COLS).eq("breed", "QH").eq("name_key", nameKey).limit(20);
-    if (!named.error) take(named.data as IndexHit[]);
-  }
-  if (sireKey && damKey) {
-    const parents = await supabase.from("auction_hip_index").select(INDEX_COLS).eq("breed", "QH").eq("sire_key", sireKey).eq("dam_key", damKey).limit(20);
-    if (!parents.error) take(parents.data as IndexHit[]);
-  } else if (sireKey) {
-    const bySire = await supabase.from("auction_hip_index").select(INDEX_COLS).eq("breed", "QH").eq("sire_key", sireKey).limit(20);
-    if (!bySire.error) take(bySire.data as IndexHit[]);
-  } else if (damKey) {
-    const byDam = await supabase.from("auction_hip_index").select(INDEX_COLS).eq("breed", "QH").eq("dam_key", damKey).limit(20);
-    if (!byDam.error) take(byDam.data as IndexHit[]);
-  }
+  const horses = () => supabase.from("auction_hip_index").select(INDEX_COLS).eq("breed", "QH");
+  const [named, parents] = await Promise.all([
+    nameKey ? horses().eq("name_key", nameKey).limit(20) : null,
+    sireKey && damKey ? horses().eq("sire_key", sireKey).eq("dam_key", damKey).limit(20)
+      : sireKey ? horses().eq("sire_key", sireKey).limit(20)
+      : damKey ? horses().eq("dam_key", damKey).limit(20)
+      : null,
+  ]);
+  if (named && !named.error) take(named.data as IndexHit[]);
+  if (parents && !parents.error) take(parents.data as IndexHit[]);
   return [...found.values()];
 }
 
 async function entriesFor(rows: IndexHit[]): Promise<QhEntry[]> {
   const hips = [...new Set(rows.map((row) => row.hip))];
-  const pages = await supabase.from("catalog_qh_pages").select("house,sale_code,hip,page_text,source_url,fetched_at,page_no").in("hip", hips).limit(40);
+  const sales = [...new Set(rows.map((row) => row.sale_code))];
+  // Every sale numbers its hips from 1, so one hip number has a page in several books.
+  const pages = await supabase.from("catalog_qh_pages").select("house,sale_code,hip,page_text,source_url,fetched_at,page_no").in("hip", hips).in("sale_code", sales).limit(200);
   if (pages.error || !pages.data) return [];
   const out: QhEntry[] = [];
   for (const row of rows) {

@@ -308,6 +308,10 @@ export async function searchHipIndex(raw: string | HipSearchAsk): Promise<Scored
   const take = (rows: IndexRow[]) => {
     for (const row of rows) found.set(row.id, row);
   };
+  /** Asked together (the database is a long trip away), kept in the order they are listed. */
+  const takeAll = async (lookups: Promise<IndexRow[]>[]) => {
+    for (const rows of await Promise.all(lookups)) take(rows);
+  };
   const ranked = () => [...found.values()].map((row) => scoreIndex(row, ask)).filter((row): row is ScoredIndex => !!row);
 
   if (ask.hip) take(await byHip(ask.hip));
@@ -329,22 +333,21 @@ export async function searchHipIndex(raw: string | HipSearchAsk): Promise<Scored
     }
   }
   if (phrase) {
-    take(await byKey("sire_key", phrase));
-    take(await byKey("dam_key", phrase));
     const named = likeFor(phrase);
-    if (named) take(await indexRows("name_key", named, 20));
+    await takeAll([byKey("sire_key", phrase), byKey("dam_key", phrase), ...(named ? [indexRows("name_key", named, 20)] : [])]);
   }
   if (ranked().some((row) => row.score >= 0.9)) return trimIndex(ranked());
 
-  if (ask.sire) take(await byKey("sire_key", ask.sire));
-  // A swapped row keeps its sire in the dam column. scoreIndex puts it right and drops the others.
-  if (ask.sire && !ask.dam) take(await byKey("dam_key", ask.sire));
-  if (ask.dam) take(await byKey("dam_key", ask.dam));
-  const tokens = auctionNameKey(phrase).split(" ").filter((word) => word.length >= 4).sort((a, b) => b.length - a.length).slice(0, 4);
-  for (const token of tokens) {
-    take(await byKey("sire_key", token));
-    take(await byKey("dam_key", token));
-  }
+  const key = auctionNameKey(phrase);
+  // A name of one word was already looked up above.
+  const tokens = key.split(" ").filter((word) => word.length >= 4).sort((a, b) => b.length - a.length).slice(0, 4).filter((word) => word !== key);
+  await takeAll([
+    ...(ask.sire ? [byKey("sire_key", ask.sire)] : []),
+    // A swapped row keeps its sire in the dam column. scoreIndex puts it right and drops the others.
+    ...(ask.sire && !ask.dam ? [byKey("dam_key", ask.sire)] : []),
+    ...(ask.dam ? [byKey("dam_key", ask.dam)] : []),
+    ...tokens.flatMap((token) => [byKey("sire_key", token), byKey("dam_key", token)]),
+  ]);
   return trimIndex(ranked());
 }
 

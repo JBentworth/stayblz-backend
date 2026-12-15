@@ -9,7 +9,7 @@ import { matchHip } from "./match";
 import type { CatalogPage } from "./catalogPage";
 import { catalogFamilyNames } from "./pdfEmphasis";
 import { featureOn } from "../features";
-import { searchHipIndex, type HipSearchAsk } from "./catalogLookup";
+import { searchHipIndex, type ScoredIndex } from "./catalogLookup";
 import { ensureStoredCatalogById } from "./catalogBuilt";
 import { onlineResolveOn, peekResolve, rememberExact, resolveOnRequest, resolveOnline, scheduleResolve } from "./catalogResolve";
 import { ownRank, pageKind, saleYearOf, sourceLine, type CatalogSourceLine, type PageKind } from "./catalogMatch";
@@ -207,21 +207,16 @@ async function candidates(ask: ReturnType<typeof parseAsk>, extra: string[] = []
     const exact = await supabase.from("auction_catalog_search").select(SEARCH_COLS).eq("hip", ask.hip.toUpperCase()).limit(20);
     if (!exact.error) take(exact.data as Row[]);
   }
-  const tokens = [...ask.text.split(" "), ...extra].filter((token) => token.length >= 3).slice(0, 6);
-  for (const token of tokens) {
-    const like = `%${token.replace(/[%_]/g, "")}%`;
-    const [identity, family] = await Promise.all([
-      supabase.from("auction_catalog_search").select(SEARCH_COLS).ilike("identity_text", like).limit(40),
-      supabase.from("auction_catalog_search").select(SEARCH_COLS).ilike("family_text", like).limit(40),
-    ]);
-    if (!identity.error) take(identity.data as Row[]);
-    if (!family.error) take(family.data as Row[]);
-  }
-  const letter = ask.text[0];
-  if (letter && /[a-z]/.test(letter)) {
-    const prefix = await supabase.from("auction_catalog_search").select(SEARCH_COLS).ilike("identity_text", `${letter}%`).limit(80);
-    if (!prefix.error) take(prefix.data as Row[]);
-  }
+  const pages = (column: "identity_text" | "family_text", like: string, limit: number) =>
+    supabase.from("auction_catalog_search").select(SEARCH_COLS).ilike(column, like).limit(limit);
+  const tokens = [...new Set([...ask.text.split(" "), ...extra].filter((token) => token.length >= 3).slice(0, 6))];
+  const letter = ask.text[0] ?? "";
+  // Asked together, kept in this order.
+  const answers = await Promise.all([
+    ...tokens.flatMap((token) => [pages("identity_text", `%${token}%`, 40), pages("family_text", `%${token}%`, 40)]),
+    ...(/[a-z]/.test(letter) ? [pages("identity_text", `${letter}%`, 80)] : []),
+  ]);
+  for (const answer of answers) if (!answer.error) take(answer.data as Row[]);
   return [...found.values()];
 }
 
@@ -256,22 +251,21 @@ export async function searchCatalog(raw: string | CatalogFields): Promise<Catalo
   const ask = parseAsk(fields.q);
   if (fields.sire) ask.sire = normalizeQuery(fields.sire);
   if (fields.dam) ask.dam = normalizeQuery(fields.dam);
+  const quarter = fields.breed === "TB" ? Promise.resolve({ hits: [] as QhSearchHit[], conflict: null }) : searchQhCatalog(fields);
+  const indexed = featureOn("catalogLookup") ? await indexedRows(fields, ask.hip) : [];
   if (featureOn("catalogLookup") && !resolveOnRequest()) {
     const asked = fields.name || (!fields.sire && !fields.dam ? fields.q : "");
-    const indexed = await indexResults({ ...fields, name: fields.name || asked }, ask.hip);
-    const exact = indexed.filter((hit) => hit.identity === "exact");
+    const exact = indexResults(indexed, { ...fields, name: asked }).filter((hit) => hit.identity === "exact");
     if (exact.length) {
-      const merged = arrangeHits(fields, exact.map((hit) => ({ ...hit, breed: "TB" as const })), false).slice(0, 12);
+      // A Quarter Horse and a Thoroughbred can carry the same name. Both are shown.
+      const alsoQh = (await quarter).hits.filter((hit) => hit.identity === "exact").map(qhHit);
+      const merged = arrangeHits(fields, [...exact.map((hit) => ({ ...hit, breed: "TB" as const })), ...alsoQh], false).slice(0, 12);
       return { q: shown, results: merged, suggestions: [], resolveStatus: "ready" };
     }
   }
   const extra = [fields.name, fields.sire, fields.dam].flatMap((part) => normalizeQuery(part).split(" ")).filter((token) => token.length >= 3);
-  let rows: Row[] = [];
-  try {
-    rows = await candidates(ask, extra);
-  } catch {
-    return { q: shown, results: [], suggestions: [], resolveStatus: "off" };
-  }
+  const [rows, online, qh] = await Promise.all([candidates(ask, extra).catch(() => null), onlineHits(fields), quarter]);
+  if (!rows) return { q: shown, results: [], suggestions: [], resolveStatus: "off" };
   const ranked = rows
     .filter((row) => !isQhHouse(row.source))
     .map((row) => scoreRow(row, ask))
@@ -280,9 +274,7 @@ export async function searchCatalog(raw: string | CatalogFields): Promise<Catalo
     .slice(0, 8);
   const ids = await pageIds(ranked.map((row) => row.row.hip_id));
   const results = ranked.map((row) => ({ ...hit(row.row, row.reason), catalogPageId: ids.get(row.row.hip_id) ?? row.row.hip_id }));
-  const indexHits = featureOn("catalogLookup") ? await indexResults(fields, ask.hip) : [];
-  const online = await onlineHits(fields);
-  const qh = fields.breed === "TB" ? { hits: [] as QhSearchHit[], conflict: null } : await searchQhCatalog(fields);
+  const indexHits = indexResults(indexed, fields);
   const merged = arrangeHits(
     fields,
     dedupeCatalog([
@@ -488,31 +480,37 @@ function indexIdentity(
   return "exact";
 }
 
-async function indexResults(fields: { q: string; name: string; sire: string; dam: string; year: number | null }, hip: string): Promise<CatalogHit[]> {
+type IndexAsk = { q: string; name: string; sire: string; dam: string; year: number | null };
+
+/** The Thoroughbred index rows that fit what was typed. Read once for each search. */
+async function indexedRows(fields: IndexAsk, hip: string): Promise<ScoredIndex[]> {
   try {
-    const ask: HipSearchAsk = { q: fields.q, name: fields.name, sire: fields.sire, dam: fields.dam, hip, year: fields.year };
-    const rows = (await searchHipIndex(ask)).filter((row) => !isQhHouse(row.house));
-    return rows.map((row) => ({
-      catalogPageId: row.id,
-      hipIndexId: row.id,
-      horseId: null,
-      displayName: listedTitle(row),
-      hip: row.hip,
-      sale: row.sale_name,
-      saleDate: row.sale_date ? String(row.sale_date).slice(0, 10) : null,
-      sire: row.sire,
-      dam: row.dam,
-      ...(row.foaling_year ? { foalingYear: row.foaling_year } : {}),
-      ...(row.catalog_url.startsWith("https://") ? { officialCatalogUrl: row.catalog_url } : {}),
-      matchReason: row.matchReason,
-      source: "index" as const,
-      identity: indexIdentity(row, fields),
-      ...(nameNote(row, fields) ? { note: nameNote(row, fields) } : {}),
-      ...provenance(row.catalog_url, row.sale_name, row.hip, row.sale_date ? String(row.sale_date).slice(0, 10) : null),
-    }));
+    const rows = await searchHipIndex({ q: fields.q, name: fields.name, sire: fields.sire, dam: fields.dam, hip, year: fields.year });
+    return rows.filter((row) => !isQhHouse(row.house));
   } catch {
     return [];
   }
+}
+
+function indexResults(rows: ScoredIndex[], fields: IndexAsk): CatalogHit[] {
+  return rows.map((row) => ({
+    catalogPageId: row.id,
+    hipIndexId: row.id,
+    horseId: null,
+    displayName: listedTitle(row),
+    hip: row.hip,
+    sale: row.sale_name,
+    saleDate: row.sale_date ? String(row.sale_date).slice(0, 10) : null,
+    sire: row.sire,
+    dam: row.dam,
+    ...(row.foaling_year ? { foalingYear: row.foaling_year } : {}),
+    ...(row.catalog_url.startsWith("https://") ? { officialCatalogUrl: row.catalog_url } : {}),
+    matchReason: row.matchReason,
+    source: "index" as const,
+    identity: indexIdentity(row, fields),
+    ...(nameNote(row, fields) ? { note: nameNote(row, fields) } : {}),
+    ...provenance(row.catalog_url, row.sale_name, row.hip, row.sale_date ? String(row.sale_date).slice(0, 10) : null),
+  }));
 }
 
 /** Up to five closest names when nothing matched. Horses, stallions, and catalog names. */
@@ -522,13 +520,15 @@ export async function suggestNames(raw: string): Promise<string[]> {
   const letter = q[0] ?? "";
   const like = `${letter}%`;
   const names: string[] = [];
-  const horses = await supabase.from("racing_horses").select("name").ilike("name", like).limit(80);
-  const stallions = await supabase.from("stallions").select("name").ilike("name", like).limit(80);
-  const pages = await Promise.all(
-    ["registered_name", "sire", "dam", "title"].map((column) =>
-      supabase.from("auction_catalog_search").select("registered_name,sire,dam,title").ilike(column, like).limit(40),
+  const [horses, stallions, pages] = await Promise.all([
+    supabase.from("racing_horses").select("name").ilike("name", like).limit(80),
+    supabase.from("stallions").select("name").ilike("name", like).limit(80),
+    Promise.all(
+      ["registered_name", "sire", "dam", "title"].map((column) =>
+        supabase.from("auction_catalog_search").select("registered_name,sire,dam,title").ilike(column, like).limit(40),
+      ),
     ),
-  );
+  ]);
   for (const row of horses.data ?? []) names.push(row.name);
   for (const row of stallions.data ?? []) names.push(row.name);
   for (const page of pages) for (const row of page.data ?? []) names.push(row.registered_name, row.sire, row.dam, row.title);

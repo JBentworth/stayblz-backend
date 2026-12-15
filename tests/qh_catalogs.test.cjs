@@ -292,3 +292,46 @@ test("a Quarter Horse result opens its own page, and 'Name Pending' is never a n
     });
   }
 });
+
+test("a name used in both breeds shows both horses, and a hip number shared with other sales still finds its page", async () => {
+  const { installDatabase } = require("./support/pgrest.cjs");
+  const { supabase } = require("../dist/lib/supabase");
+  const { saveQhEntries } = require("../dist/lib/auction/qhIndex");
+  const { searchCatalog } = require("../dist/lib/auction/catalogSearch");
+  const { useAuctionHttp } = require("../dist/lib/auction/http");
+  // "async" is how the live site answers: the index first, without waiting for a sale company's website.
+  const keys = ["FEATURE_QH_CATALOGS", "CATALOG_RESOLVE_ONLINE", "FEATURE_CATALOG_LOOKUP", "CATALOG_RESOLVE_ASYNC"];
+  const previous = keys.map((key) => process.env[key]);
+  for (const key of keys) process.env[key] = "on";
+  const database = await installDatabase(supabase);
+  useAuctionHttp(async () => {
+    throw new Error("offline");
+  });
+  try {
+    await database.db.query(
+      `insert into catalog_qh_pages (house, sale_code, hip, page_text, source_url)
+       select 'heritage', 'other-' || n, '609', 'A page from another sale.', 'https://heritageplace.com/other.pdf' from generate_series(1, 60) n`,
+    );
+    assert.equal(await saveQhEntries([entry(gun, heritage)], []), 1);
+    const page = (await searchCatalog({ name: "Gunsumoke", breed: "QH" })).results;
+    assert.equal(page.length, 1);
+    assert.ok(page[0].built, "the page of the right sale was not found");
+    await database.db.query(
+      `insert into auction_hip_index (house, sale_code, sale_name, hip, sire, dam, sire_key, dam_key, registered_name, name_key, breed)
+       values ('keeneland', 'k325', 'Keeneland k325', '1270', 'Olympiad', 'Kitzys Rocket', 'olympiad', 'kitzys rocket', 'Gunsumoke', 'gunsumoke', 'TB')`,
+    );
+    const breeds = async (ask) => (await searchCatalog(ask)).results.map((row) => [row.breed, row.hip, row.identity]);
+    assert.deepEqual(await breeds("Gunsumoke"), [["TB", "1270", "exact"], ["QH", "609", "exact"]]);
+    assert.deepEqual(await breeds({ name: "Gunsumoke", breed: "TB" }), [["TB", "1270", "exact"]]);
+    assert.deepEqual(await breeds({ name: "Gunsumoke", breed: "QH" }), [["QH", "609", "exact"]]);
+    // Both parents typed: only the horse they belong to.
+    assert.deepEqual(await breeds({ name: "Gunsumoke", sire: "Olympiad", dam: "Kitzys Rocket" }), [["TB", "1270", "exact"]]);
+  } finally {
+    useAuctionHttp(null);
+    await database.close();
+    keys.forEach((key, index) => {
+      if (previous[index] === undefined) delete process.env[key];
+      else process.env[key] = previous[index];
+    });
+  }
+});
