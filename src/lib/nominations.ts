@@ -80,6 +80,9 @@ export type OpenHorse = {
     foaled_year: number | null;
     sire: string;
     dam: string;
+    state_bred: string | null;
+    in_foal_to: string | null;
+    cover_date: string | null;
     require_approval: boolean;
   };
   access: HorseAccess;
@@ -90,7 +93,7 @@ export async function openHorse(horseId: string, viewer: string): Promise<OpenHo
   if (!isUuid(horseId)) throw notFound();
   const { data, error } = await supabase
     .from("owner_horses")
-    .select("id,owner_id,name,breed,sex,foaled_year,sire,dam,require_approval")
+    .select("id,owner_id,name,breed,sex,foaled_year,sire,dam,state_bred,in_foal_to,cover_date,require_approval")
     .eq("id", horseId)
     .maybeSingle();
   if (error) throwDb(error);
@@ -179,9 +182,12 @@ export async function loadFacts(horse: OpenHorse["horse"]): Promise<HorseFacts> 
   const foaledYear = horse.foaled_year ?? (yearAgree.conflict ? null : yearAgree.value ? Number(yearAgree.value) : null);
   const sireAgree = agree(hips.map((row) => text(row.sire)), nameKey);
   const damAgree = agree(hips.map((row) => text(row.dam)), nameKey);
+  const ownerState = stateCode(text(horse.state_bred));
   const states = hips.map((row) => stateCode(text(row.state_bred))).filter((value): value is string => !!value);
   const stateUnique = [...new Set(states)];
+  const ownerInFoal = text(horse.in_foal_to);
   const inFoal = agree(hips.map((row) => text(row.in_foal_to)), nameKey);
+  const ownerCover = day(horse.cover_date);
   const covers = agree(hips.map((row) => day(row.cover_date) ?? ""), (value) => value);
   return {
     id: horse.id,
@@ -191,12 +197,12 @@ export async function loadFacts(horse: OpenHorse["horse"]): Promise<HorseFacts> 
     foaledYear,
     sire: text(horse.sire) || (sireAgree.conflict ? "" : sireAgree.value ?? ""),
     dam: text(horse.dam) || (damAgree.conflict ? "" : damAgree.value ?? ""),
-    stateBred: stateUnique.length === 1 ? stateUnique[0] : null,
-    stateConflict: stateUnique.length > 1,
-    inFoalTo: inFoal.conflict ? null : inFoal.value,
-    coverDate: covers.conflict ? null : covers.value,
-    inFoalConflict: inFoal.conflict,
-    coverConflict: covers.conflict,
+    stateBred: ownerState ?? (stateUnique.length === 1 ? stateUnique[0] : null),
+    stateConflict: !ownerState && stateUnique.length > 1,
+    inFoalTo: ownerInFoal || (inFoal.conflict ? null : inFoal.value),
+    coverDate: ownerCover || (covers.conflict ? null : covers.value),
+    inFoalConflict: !ownerInFoal && inFoal.conflict,
+    coverConflict: !ownerCover && covers.conflict,
   };
 }
 
@@ -993,14 +999,15 @@ export async function suggestions(viewer: string, horseId: string) {
   }
   const eligible = sort("eligible");
   const unclear = sort("unknown");
+  const profileFixes = foalGaps(facts, href).map((gap) => ({ horseId, field: gap.field ?? "", label: gap.text }));
   return {
     horse: { id: opened.horse.id, name: opened.horse.name, foaledYear: opened.horse.foaled_year },
     eligible,
     unclear,
     unknown: unclear,
-    fixes: [...eligible, ...unclear].flatMap((row) => row.fixes),
+    fixes: [...profileFixes, ...[...eligible, ...unclear].flatMap((row) => row.fixes)],
     expectedFoal: expected,
-    gaps: foalGaps(facts, href).map((gap) => ({ horseId, field: gap.field, label: gap.text })),
+    gaps: profileFixes,
   };
 }
 

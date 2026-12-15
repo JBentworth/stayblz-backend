@@ -12,7 +12,7 @@ import { linkView } from "./formFavLink";
 const num = (v: unknown) => (typeof v === "number" ? v : Number(v ?? 0));
 
 export const HORSE_COLUMNS =
-  "id,owner_id,name,breed,sex,foaled_year,color,sire,dam,status,trainer,location,description,visibility,cover_image_id,created_at,updated_at,formfav_name,formfav_code,formfav_key,formfav_runner_id,formfav_linked_at,formfav_synced_at,formfav_alerts,require_approval,owner_share_bps,ownership_status,ownership_breed,ownership_frozen,registry,registration_number,breed_source";
+  "id,owner_id,name,breed,sex,foaled_year,color,sire,dam,state_bred,in_foal_to,cover_date,status,trainer,location,description,visibility,cover_image_id,created_at,updated_at,formfav_name,formfav_code,formfav_key,formfav_runner_id,formfav_linked_at,formfav_synced_at,formfav_alerts,require_approval,owner_share_bps,ownership_status,ownership_breed,ownership_frozen,registry,registration_number,breed_source";
 
 export type Stats = { starts: number; wins: number; places: number; shows: number; earnings_cents: number; last_race: string | null };
 const noStats: Stats = { starts: 0, wins: 0, places: 0, shows: 0, earnings_cents: 0, last_race: null };
@@ -73,6 +73,9 @@ export function horseView(
     color: h.color,
     sire: h.sire,
     dam: h.dam,
+    stateBred: h.state_bred ?? null,
+    inFoalTo: h.in_foal_to ?? null,
+    coverDate: h.cover_date ? String(h.cover_date).slice(0, 10) : null,
     status: h.status,
     trainer: h.trainer,
     location: h.location,

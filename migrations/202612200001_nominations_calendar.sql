@@ -3,6 +3,12 @@
 -- No race rows are seeded. Region names are filter labels only.
 begin;
 
+-- Foaling state and in-foal facts live on the member horse. A confirmed catalog hip is only a fallback.
+alter table public.owner_horses
+  add column if not exists state_bred text check (state_bred is null or state_bred ~ '^[A-Z]{2}$'),
+  add column if not exists in_foal_to text check (in_foal_to is null or char_length(in_foal_to) <= 80),
+  add column if not exists cover_date date;
+
 create table if not exists public.nomination_regions (
   id uuid primary key default gen_random_uuid(),
   slug text not null unique check (slug ~ '^[a-z0-9-]{2,40}$'),

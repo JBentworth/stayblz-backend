@@ -248,8 +248,7 @@ router.patch("/staging/:id", asyncRoute(async (req, res) => {
 
 router.post("/staging/:id/verify", asyncRoute(async (req, res) => {
   try {
-    const promoted = await admin.promoteStaging(me(req), req.params.id);
-    res.json(await admin.verifyDeadline(me(req), promoted.deadlineId as string, req.body ?? {}));
+    res.json(await admin.verifyStaging(me(req), req.params.id, req.body ?? {}));
   } catch (err) {
     fail(res, err);
   }

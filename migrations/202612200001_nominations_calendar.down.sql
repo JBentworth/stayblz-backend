@@ -2,6 +2,11 @@
 -- Drops only the tables that file added. The nomination alert kind is removed only when no alert uses it.
 begin;
 
+alter table public.owner_horses
+  drop column if exists cover_date,
+  drop column if exists in_foal_to,
+  drop column if exists state_bred;
+
 drop table if exists public.nomination_reminders_sent;
 drop table if exists public.nomination_reminder_prefs;
 drop table if exists public.horse_nomination_changes;

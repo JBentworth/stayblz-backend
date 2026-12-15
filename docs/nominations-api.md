@@ -17,7 +17,7 @@ These are the paths in the website client. Older aliases (`PUT .../races/:raceId
 - `PUT /api/nominations/horses/:horseId/nominations/:raceId` — `{ "status": "nominated" }`.
 - `PUT /api/nominations/horses/:horseId/payments/:deadlineId` — `{ "status": "paid" }`.
 - `GET /api/nominations/regions`, `GET /api/nominations/tracks`, `GET /api/nominations/races`, `GET /api/nominations/races/:raceId` (deadlines are on `race.deadlines`), `GET` and `PUT /api/nominations/reminders`, `POST /api/nominations/corrections`.
-- Admin: `GET/POST /api/admin/nominations/races`, `GET/POST /api/admin/nominations/deadlines` (`raceId` query or body), `GET/POST /api/admin/nominations/payees` (`paymentUrl` is returned to members only when `paymentUrlVerified` is true or the payee `status` is `verified`), `POST /api/admin/nominations/import`, `GET /api/admin/nominations/staging`, `POST /api/admin/nominations/staging/:id/verify`, `GET /api/admin/nominations/corrections`, `POST /api/admin/nominations/corrections/:id` with `{ "status": "applied" }` or `"declined"`.
+- Admin: `GET/POST /api/admin/nominations/races`, `GET/POST /api/admin/nominations/deadlines` (`raceId` query or body), `GET/POST /api/admin/nominations/payees` (`paymentUrl` is returned to members only when `paymentUrlVerified` is true or the payee `status` is `verified`), `POST /api/admin/nominations/import`, `GET /api/admin/nominations/staging`, `POST /api/admin/nominations/staging/:id/verify` (`publish: true` also publishes the race), `GET /api/admin/nominations/corrections`, `POST /api/admin/nominations/corrections/:id` with `{ "status": "applied" }` or `"declined"`.
 
 Dates are `YYYY-MM-DD`. Money is integer cents. Ids are uuids. A missing database table answers **503** `{ "error": "Nominations are unavailable.", "code": "unavailable" }`.
 
@@ -71,13 +71,19 @@ Suggestions read facts already stored. These routes never ask for a breed, year,
 | Sex | `owner_horses.sex` (`colt`, `filly`, `mare`, `stallion`, `gelding`, `ridgling`). If empty, the confirmed hip's `sex` when it maps to that list | |
 | Foaling year | `owner_horses.foaled_year`. If empty, the year of the confirmed hip's `foaling_date`, else `foaling_year` | There is no foaling day on the horse row |
 | Sire, dam | `owner_horses.sire` and `dam`. If empty, the confirmed hip | |
-| Foaling state | Confirmed `auction_hips.state_bred` only | `owner_horses.location` is not a state |
-| In foal and covering stallion | Confirmed `auction_hips.in_foal_to` | |
-| Cover date | Confirmed `auction_hips.cover_date` | |
+| Foaling state | `owner_horses.state_bred` (`stateBred` on the horse). If that is empty, a confirmed catalog hip's `state_bred` | `owner_horses.location` is not a state |
+| In foal and covering stallion | `owner_horses.in_foal_to` (`inFoalTo`). If that is empty, a confirmed catalog hip's `in_foal_to` | |
+| Cover date | `owner_horses.cover_date` (`coverDate`, `YYYY-MM-DD`). If that is empty, a confirmed catalog hip's `cover_date` | |
 
 A confirmed hip is `hip_matches.confirmed = true` and `rejected = false` for that `owner_horse_id`. Two confirmed hips that disagree on a fact leave that fact blank. Catalog prose, rules text, and `eligibility_note` are not eligibility rules. `eligibility_note` is a short label an admin typed, shown on the race, and is never parsed.
 
-An unborn foal is a schedule and suggestion subject only when the horse's sex is `mare` or `filly`, `in_foal_to` is set, and `cover_date` is set. The foal year is the cover date's year plus one (a cover in 2026 is a 2027 foal). The label is `{dam name} {year} foal`, for example `Royal Mare 2027 foal`. The foal's sire is the covering stallion, the dam is the mare, and the breed is the mare's. Sex and foaling state of the unborn foal are unknown. If `in_foal_to` is set and the cover date is not, no foal year is invented.
+The horse editor saves these on the member horse, next to sire and dam. Leave a key out and the stored value stays. An empty string clears it.
+
+- `stateBred`: two-letter foaling state, such as `CA`
+- `inFoalTo`: covering stallion, up to 80 characters. Set when the mare or filly is in foal
+- `coverDate`: `YYYY-MM-DD`. Required before an expected foal can be named
+
+An unborn foal is a schedule and suggestion subject only when the horse's sex is `mare` or `filly`, `inFoalTo` is set, and `coverDate` is set. The horse's own values are used first. A confirmed catalog hip fills a blank. The foal year is the cover date's year plus one (a cover in 2026 is a 2027 foal). The label is `{dam name} {year} foal`, for example `Royal Mare 2027 foal`. The foal's sire is the covering stallion, the dam is the mare, and the breed is the mare's. Sex and foaling state of the unborn foal are unknown. If `in_foal_to` is set and the cover date is not, no foal year is invented.
 
 ## Race rules
 
@@ -599,6 +605,14 @@ Columns that are dropped and not stored, in `raw` or `normalized`: `description`
 `PATCH /api/admin/nominations/staging/:id` — `state`, `note`, `matchRaceId`, `matchDeadlineId`.
 
 `POST /api/admin/nominations/staging/:id/promote` — copies factual fields into a **draft** race and deadline, `sourceKind` `calendar_lead`, `verification` `unverified`. It does not publish. **200** `{ "raceId": "uuid", "deadlineId": "uuid" }`. **400** when the row has no race name.
+
+`POST /api/admin/nominations/staging/:id/verify`
+
+```json
+{ "officialUrl": "https://example.com/form", "lastVerifiedOn": "2026-12-01", "sourceLabel": "Los Alamitos", "publish": true }
+```
+
+Verifies the lead against that official URL and records `lastVerifiedOn`. `publish: true` sets the deadline to `published` and sets the race's `status` to `published`, so members can see it without a separate race update. Without `publish`, a new race stays `draft`. **200** `{ "deadline": {}, "raceId": "uuid", "published": true }`.
 
 ### Corrections and the change log
 

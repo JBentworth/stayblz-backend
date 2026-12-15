@@ -199,4 +199,4 @@ pm2 reload ecosystem.config.cjs --update-env
 pm2 save
 ```
 
-The tables can stay. They are additive. To remove them, with Jason's approval, after the flag is off and these routes are no longer deployed: apply `migrations/202612200001_nominations_calendar.down.sql`. It drops only the nominations tables. It removes the `nomination` notification kind only when no alert uses it. It does not delete horses, accounts, or catalog rows.
+The tables can stay. They are additive. To remove them, with Jason's approval, after the flag is off and these routes are no longer deployed: apply `migrations/202612200001_nominations_calendar.down.sql`. It drops the nominations tables and the `state_bred`, `in_foal_to`, and `cover_date` columns on `owner_horses`. It removes the `nomination` notification kind only when no alert uses it. It does not delete horses, accounts, or catalog rows.

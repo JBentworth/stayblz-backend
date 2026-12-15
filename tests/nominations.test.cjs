@@ -287,3 +287,70 @@ test("a member cannot open the admin list", async () => {
   const denied = await call("/api/admin/nominations/races", tokens.owner);
   assert.equal(denied.status, 403);
 });
+
+test("saving a foaling state clears the unclear state-bred reason", async () => {
+  const made = await call("/api/community/horses", tokens.owner, {
+    method: "POST",
+    body: { name: "State Colt", breed: "Quarter Horse", sex: "colt", foaledYear: 2024, sire: "Dash", dam: "Queen" },
+  });
+  assert.equal(made.status, 201, JSON.stringify(made.data));
+  const id = made.data.horse.id;
+  assert.equal(made.data.horse.stateBred, null);
+  const before = await call(`/api/nominations/horses/${id}/suggestions`, tokens.owner);
+  assert.equal(before.data.unclear.some((row) => row.raceName === "California Futurity" && row.fixes.some((fix) => fix.field === "stateBred")), true);
+  const saved = await call(`/api/community/horses/${id}`, tokens.owner, {
+    method: "PATCH",
+    body: { name: "State Colt", breed: "Quarter Horse", sex: "colt", foaledYear: 2024, stateBred: "CA" },
+  });
+  assert.equal(saved.status, 200);
+  assert.equal(saved.data.horse.stateBred, "CA");
+  const after = await call(`/api/nominations/horses/${id}/suggestions`, tokens.owner);
+  assert.equal(after.data.eligible.some((row) => row.raceName === "California Futurity"), true);
+  assert.equal(after.data.unclear.some((row) => row.raceName === "California Futurity"), false);
+  assert.equal(after.data.fixes.some((fix) => fix.field === "stateBred"), false);
+});
+
+test("an expected foal comes from the horse, and a missing cover date is a fix", async () => {
+  const ready = await call("/api/community/horses", tokens.owner, {
+    method: "POST",
+    body: { name: "Inventory Mare", breed: "Quarter Horse", sex: "mare", foaledYear: 2018, inFoalTo: "Dash", coverDate: "2026-03-01" },
+  });
+  assert.equal(ready.status, 201, JSON.stringify(ready.data));
+  assert.equal(ready.data.horse.inFoalTo, "Dash");
+  assert.equal(ready.data.horse.coverDate, "2026-03-01");
+  const suggestions = await call(`/api/nominations/horses/${ready.data.horse.id}/suggestions`, tokens.owner);
+  assert.equal(suggestions.data.expectedFoal.label, "Inventory Mare 2027 foal");
+  assert.equal(suggestions.data.expectedFoal.damName, "Inventory Mare");
+  assert.equal(suggestions.data.expectedFoal.foalYear, 2027);
+
+  const waiting = await call("/api/community/horses", tokens.owner, {
+    method: "POST",
+    body: { name: "Open Mare", breed: "Quarter Horse", sex: "mare", foaledYear: 2018, inFoalTo: "Dash" },
+  });
+  const open = await call(`/api/nominations/horses/${waiting.data.horse.id}/suggestions`, tokens.owner);
+  assert.equal(open.data.expectedFoal, null);
+  assert.equal(open.data.fixes.some((fix) => fix.field === "coverDate" && fix.horseId === waiting.data.horse.id), true);
+});
+
+test("verifying a staging row with publish also publishes the race", async () => {
+  const admin = "a7777777-7777-4777-8777-777777777777";
+  await db.query("insert into auth.users(id, email) values ($1, $2)", [admin, "nom-admin@example.test"]);
+  const adminToken = session(admin, "nom-admin@example.test", "admin");
+  const staged = await db.query(
+    `insert into nomination_import_staging (batch_id, sheet_tab, row_number, raw, normalized, state)
+     values (gen_random_uuid(), 'Calendar Deadlines', 2, '{}'::jsonb, $1::jsonb, 'new') returning id`,
+    [JSON.stringify({ race_name: "Verified Futurity", year: "2027", kind: "original_nomination", label: "Original nomination", due_on: "2027-01-15" })],
+  );
+  const verified = await call(`/api/admin/nominations/staging/${staged.rows[0].id}/verify`, adminToken, {
+    method: "POST",
+    body: { officialUrl: "https://example.com/verified", lastVerifiedOn: "2026-12-01", sourceLabel: "Track", publish: true },
+  });
+  assert.equal(verified.status, 200, JSON.stringify(verified.data));
+  assert.equal(verified.data.published, true);
+  const race = await db.query("select status from nomination_races where id = $1", [verified.data.raceId]);
+  assert.equal(race.rows[0].status, "published");
+  const seen = await call(`/api/nominations/races/${verified.data.raceId}`, tokens.owner);
+  assert.equal(seen.status, 200);
+  assert.equal(seen.data.race.name, "Verified Futurity");
+  auth.destroySession(adminToken);
+});

@@ -631,6 +631,20 @@ export async function promoteStaging(adminId: string, id: string) {
   return { raceId, deadlineId: deadline.data.id };
 }
 
+/** Verify a staging lead. publish:true also publishes the race, so members can see it. */
+export async function verifyStaging(adminId: string, id: string, body: Record<string, unknown>) {
+  const promoted = await promoteStaging(adminId, id);
+  const verified = await verifyDeadline(adminId, promoted.deadlineId, body);
+  if (body.publish === true) {
+    const { error } = await supabase
+      .from("nomination_races")
+      .update({ status: "published", updated_at: new Date().toISOString() })
+      .eq("id", promoted.raceId);
+    if (error) throw new NominationError(503, "Nominations are unavailable.", "unavailable");
+  }
+  return { ...verified, raceId: promoted.raceId, published: body.publish === true };
+}
+
 export async function listCorrections(status: string) {
   const wanted = status || "open";
   if (!["open", "applied", "declined"].includes(wanted)) bad("Status is not recognized.");
