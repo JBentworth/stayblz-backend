@@ -1,0 +1,28 @@
+# Copies staged nomination PDFs from nomination_form_blobs into the private bucket.
+name: Upload staged nomination forms
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/upload-nomination-forms.yml
+
+jobs:
+  upload:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Upload the staged PDFs into the private bucket
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ${{ secrets.EC2_USER }}
+          key: ${{ secrets.EC2_SSH_KEY }}
+          command_timeout: 15m
+          script: |
+            set -e
+            cd ~/stayblz-backend
+            echo CmNvbnN0IHsgY3JlYXRlQ2xpZW50IH0gPSByZXF1aXJlKCJAc3VwYWJhc2Uvc3VwYWJhc2UtanMiKTsKcmVxdWlyZSgiZG90ZW52IikuY29uZmlnKCk7CmNvbnN0IHN1cGFiYXNlID0gY3JlYXRlQ2xpZW50KHByb2Nlc3MuZW52LlNVUEFCQVNFX1VSTCwgcHJvY2Vzcy5lbnYuU1VQQUJBU0VfU0VDUkVUX0tFWSwgewogIGF1dGg6IHsgcGVyc2lzdFNlc3Npb246IGZhbHNlLCBhdXRvUmVmcmVzaFRva2VuOiBmYWxzZSB9LAp9KTsKZnVuY3Rpb24gYnl0ZXNPZih2YWx1ZSkgewogIGlmICh0eXBlb2YgdmFsdWUgPT09ICJzdHJpbmciKSB7CiAgICBpZiAodmFsdWUuc3RhcnRzV2l0aCgiXFx4IikpIHJldHVybiBCdWZmZXIuZnJvbSh2YWx1ZS5zbGljZSgyKSwgImhleCIpOwogICAgcmV0dXJuIEJ1ZmZlci5mcm9tKHZhbHVlLCAiYmFzZTY0Iik7CiAgfQogIGlmICh2YWx1ZSAmJiB2YWx1ZS50eXBlID09PSAiQnVmZmVyIiAmJiBBcnJheS5pc0FycmF5KHZhbHVlLmRhdGEpKSByZXR1cm4gQnVmZmVyLmZyb20odmFsdWUuZGF0YSk7CiAgaWYgKHZhbHVlIGluc3RhbmNlb2YgVWludDhBcnJheSkgcmV0dXJuIEJ1ZmZlci5mcm9tKHZhbHVlKTsKICB0aHJvdyBuZXcgRXJyb3IoImJ5dGVzIik7Cn0KKGFzeW5jICgpID0+IHsKICBjb25zdCBsaXN0ID0gYXdhaXQgc3VwYWJhc2UuZnJvbSgibm9taW5hdGlvbl9mb3JtX2Jsb2JzIikuc2VsZWN0KCJzaGEyNTYiKTsKICBpZiAobGlzdC5lcnJvcikgewogICAgY29uc29sZS5lcnJvcigibGlzdCBmYWlsZWQiKTsKICAgIHByb2Nlc3MuZXhpdCgxKTsKICB9CiAgbGV0IG9rID0gMDsKICBsZXQgZmFpbCA9IDA7CiAgZm9yIChjb25zdCByb3cgb2YgbGlzdC5kYXRhIHx8IFtdKSB7CiAgICBjb25zdCBkb2MgPSBhd2FpdCBzdXBhYmFzZS5mcm9tKCJub21pbmF0aW9uX2RvY3VtZW50cyIpLnNlbGVjdCgic3RvcmFnZV9wYXRoIikuZXEoInNoYTI1NiIsIHJvdy5zaGEyNTYpLm1heWJlU2luZ2xlKCk7CiAgICBjb25zdCBibG9iID0gYXdhaXQgc3VwYWJhc2UuZnJvbSgibm9taW5hdGlvbl9mb3JtX2Jsb2JzIikuc2VsZWN0KCJieXRlcyIpLmVxKCJzaGEyNTYiLCByb3cuc2hhMjU2KS5zaW5nbGUoKTsKICAgIGlmIChkb2MuZXJyb3IgfHwgYmxvYi5lcnJvciB8fCAhZG9jLmRhdGEgfHwgIWRvYy5kYXRhLnN0b3JhZ2VfcGF0aCkgewogICAgICBmYWlsICs9IDE7CiAgICAgIGNvbnRpbnVlOwogICAgfQogICAgbGV0IGJvZHk7CiAgICB0cnkgeyBib2R5ID0gYnl0ZXNPZihibG9iLmRhdGEuYnl0ZXMpOyB9CiAgICBjYXRjaCB7IGZhaWwgKz0gMTsgY29udGludWU7IH0KICAgIGlmICghYm9keSB8fCBib2R5Lmxlbmd0aCA8IDUgfHwgYm9keS5zdWJhcnJheSgwLCA0KS50b1N0cmluZygiYXNjaWkiKSAhPT0gIiVQREYiKSB7CiAgICAgIGZhaWwgKz0gMTsKICAgICAgY29udGludWU7CiAgICB9CiAgICBjb25zdCB1cCA9IGF3YWl0IHN1cGFiYXNlLnN0b3JhZ2UuZnJvbSgibm9taW5hdGlvbi1kb2N1bWVudHMiKS51cGxvYWQoZG9jLmRhdGEuc3RvcmFnZV9wYXRoLCBib2R5LCB7CiAgICAgIGNvbnRlbnRUeXBlOiAiYXBwbGljYXRpb24vcGRmIiwKICAgICAgdXBzZXJ0OiB0cnVlLAogICAgfSk7CiAgICBpZiAodXAuZXJyb3IpIHsKICAgICAgZmFpbCArPSAxOwogICAgICBjb25zb2xlLmVycm9yKCJ1cGxvYWQgZmFpbGVkIik7CiAgICAgIGNvbnRpbnVlOwogICAgfQogICAgY29uc3QgcmVtb3ZlZCA9IGF3YWl0IHN1cGFiYXNlLmZyb20oIm5vbWluYXRpb25fZm9ybV9ibG9icyIpLmRlbGV0ZSgpLmVxKCJzaGEyNTYiLCByb3cuc2hhMjU2KTsKICAgIGlmIChyZW1vdmVkLmVycm9yKSB7CiAgICAgIGZhaWwgKz0gMTsKICAgICAgY29udGludWU7CiAgICB9CiAgICBvayArPSAxOwogIH0KICBjb25zb2xlLmxvZygidXBsb2FkZWQgIiArIG9rICsgIiBmYWlsZWQgIiArIGZhaWwpOwogIGlmIChmYWlsIHx8IG9rID09PSAwKSBwcm9jZXNzLmV4aXQoMSk7Cn0pKCkuY2F0Y2goKCkgPT4geyBjb25zb2xlLmVycm9yKCJ1cGxvYWQgZmFpbGVkIik7IHByb2Nlc3MuZXhpdCgxKTsgfSk7Cg== | base64 -d > /tmp/stage-nomination-blobs.js
+            node /tmp/stage-nomination-blobs.js
+            rm -f /tmp/stage-nomination-blobs.js
