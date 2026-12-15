@@ -383,6 +383,22 @@ describe("catalog paywall", { concurrency: false }, () => {
     assert.equal(body.source.sourceDate, "2023-10-23");
   });
 
+  test("with the paywall on, the hip record names the hip but gives away none of the page", async () => {
+    process.env.FEATURE_CATALOG_PAYWALL = "on";
+    try {
+      const res = await fetch(origin + "/api/catalog-hips/" + hipIndexId);
+      assert.equal(res.status, 200);
+      const body = await res.json();
+      assert.equal(body.hip, "155");
+      assert.equal(body.source.company, "Fasig-Tipton");
+      assert.equal(body.sireParagraph, "");
+      assert.deepEqual(body.dams, []);
+      assert.deepEqual(body.sales, []);
+    } finally {
+      process.env.FEATURE_CATALOG_PAYWALL = "";
+    }
+  });
+
   test("the lookup flag hides the new route", async () => {
     process.env.FEATURE_CATALOG_LOOKUP = "off";
     const hidden = await fetch(origin + "/api/catalog-hips/" + hipIndexId + "/page");

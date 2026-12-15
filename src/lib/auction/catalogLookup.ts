@@ -259,7 +259,8 @@ export async function catalogHipRecord(id: string): Promise<Record<string, unkno
   const found = await supabase.from("auction_hip_index").select(INDEX_COLS_NAMED).eq("id", id).maybeSingle();
   if (found.error || !found.data) return null;
   const row = found.data as unknown as IndexRow;
-  const built = await serveStoredCatalog(row).catch(() => null);
+  // With the paywall on, the page's words are opened (and paid for) at /:id/page. This record says only which hip it is.
+  const built = catalogPaywallOn() ? null : await serveStoredCatalog(row).catch(() => null);
   const page = generatedPage(built, row);
   return {
     id: row.id,

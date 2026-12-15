@@ -11,7 +11,7 @@ const { installDatabase } = require("./support/pgrest.cjs");
 const { app } = require("../dist/app");
 const { supabase } = require("../dist/lib/supabase");
 const { useAuctionHttp, clearRobotsCache } = require("../dist/lib/auction/http");
-const { catalogSubject, inReadingOrder, pageFromPdf, forgetCatalogMisses } = require("../dist/lib/auction/catalogBuilt");
+const { catalogSubject, inReadingOrder, pageFromPdf, forgetCatalogMisses, rememberPage, PAGES_IN_MEMORY } = require("../dist/lib/auction/catalogBuilt");
 const { buildOwnCatalog } = require("../dist/lib/auction/catalogBuild");
 
 const filly = fs.readFileSync("tests/fixtures/catalog/fasig-2023-1023-155.pdf");
@@ -243,4 +243,10 @@ test("a Keeneland row with the name in the sire column is read the right way rou
   assert.equal(pageFromPdf(text, Buffer.from(""), row).subject.name, "Test Mare");
   assert.equal(pageFromPdf(text, Buffer.from(""), { ...row, dam: "Other Sire" }), null);
   assert.equal(pageFromPdf(text, Buffer.from(""), { ...row, hip: "13" }), null);
+});
+
+test("only the last pages opened stay in memory", () => {
+  let size = 0;
+  for (let index = 0; index < PAGES_IN_MEMORY + 50; index++) size = rememberPage("test:" + index, { at: Date.now(), built: {} });
+  assert.equal(size, PAGES_IN_MEMORY);
 });

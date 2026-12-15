@@ -418,12 +418,28 @@ function thinCatalog(page: HipPage): boolean {
 }
 
 const pageMemory = new Map<string, { at: number; built: BuiltCatalog }>();
+/** The API server is small and the index has 72,000 hips. Older pages are read from catalog_built_pages again. */
+export const PAGES_IN_MEMORY = 200;
+
+/** Keeps the pages opened last: a Map lists its keys in the order they were added. */
+export function rememberPage(key: string, page: { at: number; built: BuiltCatalog }): number {
+  pageMemory.delete(key);
+  pageMemory.set(key, page);
+  for (const oldest of pageMemory.keys()) {
+    if (pageMemory.size <= PAGES_IN_MEMORY) break;
+    pageMemory.delete(oldest);
+  }
+  return pageMemory.size;
+}
 const pageBuilds = new Map<string, Promise<BuiltCatalog>>();
 
 export async function serveStoredCatalog(row: HipRow & { id?: string; sire_key?: string; dam_key?: string; registered_name?: string }): Promise<BuiltCatalog> {
   const key = storedKey(row);
   const remembered = pageMemory.get(key);
-  if (remembered && Date.now() - remembered.at < FRESH_MS) return remembered.built;
+  if (remembered && Date.now() - remembered.at < FRESH_MS) {
+    rememberPage(key, remembered);
+    return remembered.built;
+  }
   const pending = pageBuilds.get(key);
   if (pending) return pending;
   const job = buildStoredCatalog(row, key).finally(() => pageBuilds.delete(key));
@@ -435,7 +451,7 @@ async function buildStoredCatalog(row: HipRow & { id?: string; sire_key?: string
   const saved = await savedPage(key);
   if (saved && Date.now() - saved.at < FRESH_MS && saved.page.built.sections.some((section) => section.text) && !thinCatalog(saved.page)) {
     const ready = orderCatalog(applyHorseName(saved.page.built, row));
-    pageMemory.set(key, { at: saved.at, built: ready });
+    rememberPage(key, { at: saved.at, built: ready });
     return ready;
   }
   const own = await fetchHip(row, key).catch((error: unknown) => {
@@ -451,7 +467,7 @@ async function buildStoredCatalog(row: HipRow & { id?: string; sire_key?: string
   built = stampBookDate(built, row);
   built = stampConsignor(built, own?.text ?? "");
   built = orderCatalog(built);
-  pageMemory.set(key, { at: Date.now(), built });
+  rememberPage(key, { at: Date.now(), built });
   const stored: HipPage = own
     ? { ...own, built }
     : {
