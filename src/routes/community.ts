@@ -21,6 +21,7 @@ import {
   canSeeHorse,
   coOwnedIds,
   coOwnerCounts,
+  damSiresFor,
   horseAccess,
   horseRole,
   horseView,
@@ -487,6 +488,7 @@ router.get(
     } catch (err) {
       return unavailable(res, err as DbError);
     }
+    const damSires = await damSiresFor(horses).catch(() => new Map<string, string>());
     const [stats, images, changes, breedEvidence] = await Promise.all([
       loadStats(ids),
       ids.length
@@ -515,6 +517,7 @@ router.get(
             imageCount: counts.get(h.id) ?? 0,
             breedEvidence: mine ? breedEvidence.get(h.id) ?? null : null,
           }),
+          damSire: damSires.get(h.id) ?? "",
           pendingChanges: mine ? (waiting.get(h.id) ?? 0) : undefined,
         };
       }),
