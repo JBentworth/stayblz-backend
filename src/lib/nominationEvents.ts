@@ -1,0 +1,60 @@
+/**
+ * Race-day events on the nominations calendar: trials, the final, a consolation,
+ * the entry box, or a stakes day. Members only see a published row.
+ * `stakes_day` is returned as type `stakes` so the calendar filter can say `stakes`.
+ */
+import { supabase } from "./supabase";
+
+export const EVENT_KINDS = ["trial", "final", "consolation", "stakes_day", "entry_box"] as const;
+
+const TYPE_NAMES = new Set(["deadline", "trial", "final", "stakes", "consolation", "entry_box", "race"]);
+
+export function eventType(kind: string) {
+  return kind === "stakes_day" ? "stakes" : kind;
+}
+
+export function eventLabel(kind: string) {
+  if (kind === "trial") return "Trials";
+  if (kind === "final") return "Final";
+  if (kind === "consolation") return "Consolation";
+  if (kind === "entry_box") return "Entry box";
+  return "Stakes";
+}
+
+/** null means every type. A bad list is returned as an error string. */
+export function parseTypes(raw: string): { types: Set<string> | null; error: string } {
+  if (!raw) return { types: null, error: "" };
+  const parts = [...new Set(raw.split(",").map((part) => part.trim()).filter(Boolean))];
+  if (!parts.length || parts.some((part) => !TYPE_NAMES.has(part))) {
+    return { types: null, error: "types is deadline, trial, final, stakes, consolation, or entry_box." };
+  }
+  return { types: new Set(parts), error: "" };
+}
+
+export function eventDate(value: unknown) {
+  return typeof value === "string" && /^\d{4}-\d{2}-\d{2}/.test(value) ? value.slice(0, 10) : null;
+}
+
+export function presentEvent(row: Record<string, unknown>) {
+  const kind = String(row.kind);
+  return {
+    id: row.id,
+    raceId: row.race_id,
+    type: eventType(kind),
+    kind,
+    date: eventDate(row.event_date),
+    track: row.track ?? "",
+    notes: row.notes ?? "",
+    sourceUrl: row.source_url || null,
+    sourceLabel: row.source_label ?? "",
+    lastVerifiedAt: row.last_verified_at ?? null,
+    status: row.status,
+  };
+}
+
+export async function eventsFor(raceIds: string[], publishedOnly: boolean) {
+  if (!raceIds.length) return { rows: [] as Record<string, unknown>[], error: null as unknown };
+  const query = supabase.from("nomination_race_events").select("*").in("race_id", raceIds).limit(2000);
+  const { data, error } = publishedOnly ? await query.eq("status", "published") : await query;
+  return { rows: (data ?? []) as Record<string, unknown>[], error };
+}

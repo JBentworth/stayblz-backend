@@ -7,6 +7,11 @@ alter table public.owner_horses
   drop column if exists in_foal_to,
   drop column if exists state_bred;
 
+drop table if exists public.nomination_owner_documents;
+drop table if exists public.nomination_documents;
+drop table if exists public.nomination_event_reminders_sent;
+drop table if exists public.nomination_race_events;
+drop table if exists public.nomination_reminders;
 drop table if exists public.nomination_reminders_sent;
 drop table if exists public.nomination_reminder_prefs;
 drop table if exists public.horse_nomination_changes;
@@ -22,6 +27,12 @@ drop table if exists public.nomination_races;
 drop table if exists public.nomination_payees;
 drop table if exists public.nomination_tracks;
 drop table if exists public.nomination_regions;
+
+do $$ begin
+  if to_regclass('storage.buckets') is not null then
+    delete from storage.buckets where id = 'nomination-documents';
+  end if;
+end $$;
 
 delete from public.notification_kinds
  where kind = 'nomination'

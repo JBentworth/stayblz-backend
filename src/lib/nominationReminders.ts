@@ -1,45 +1,69 @@
 /**
- * Nomination reminders. Bell and Web Push only, through notify(). Nothing before 8 AM America/Denver.
- * Each step is claimed in nomination_reminders_sent before it is sent, and notify() saves once per ref.
+ * Nomination reminders. Bell and Web Push only, through notify().
+ * Automatic reminders go out at 9 AM in the person's timezone (America/Denver when they have not chosen one),
+ * 14, 7, and 1 days before an unpaid deadline. Each person, deadline, and offset is sent once.
+ * Extra reminders are rows the person sets, claimed by sent_at before they are sent.
  */
-import { APP_ZONE, utahToday } from "./appTime";
 import { nominationsOn } from "./features";
-import { DONE_PAY, POINTED } from "./nominations";
+import { DONE_PAY, NominationError, POINTED, openHorse } from "./nominations";
 import { notify } from "./notify";
 import { supabase } from "./supabase";
+import { isUuid } from "../middleware/stable";
 
 const DAY = 86_400_000;
+const AUTOMATIC = [14, 7, 1] as const;
 const shift = (day: string, days: number) => new Date(Date.parse(`${day}T12:00:00Z`) + days * DAY).toISOString().slice(0, 10);
-const utahHour = (now: number) => Number(new Intl.DateTimeFormat("en-US", { timeZone: APP_ZONE, hour: "numeric", hourCycle: "h23" }).format(now));
 
-const OFFSETS: [string, number][] = [
-  ["d14", 14],
-  ["d5", 5],
-  ["d1", 1],
-  ["d0", 0],
-];
+export function zoneParts(now: number, timeZone: string) {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "numeric",
+    hourCycle: "h23",
+  }).formatToParts(new Date(now));
+  const get = (type: string) => parts.find((part) => part.type === type)?.value ?? "";
+  return { today: `${get("year")}-${get("month")}-${get("day")}`, hour: Number(get("hour")) };
+}
 
-function stepFor(due: string | null, latest: string | null, today: string, days: number[]) {
-  if (due) {
-    for (const [step, offset] of OFFSETS) {
-      if (days.includes(offset) && shift(due, -offset) === today) return step;
-    }
+export function zoneOk(timeZone: string) {
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone }).format(new Date());
+    return true;
+  } catch {
+    return false;
   }
-  if (latest && latest !== due && latest === today) return "sendby";
+}
+
+/** 9:00 on a calendar day in a timezone, as an ISO instant. */
+export function nineAm(day: string, timeZone: string) {
+  const guess = Date.parse(`${day}T09:00:00Z`);
+  const parts = zoneParts(guess, timeZone);
+  const got = Date.parse(`${parts.today}T${String(parts.hour).padStart(2, "0")}:00:00Z`);
+  const want = Date.parse(`${day}T09:00:00Z`);
+  return new Date(guess + (want - got)).toISOString();
+}
+
+function stepFor(due: string, today: string) {
+  for (const offset of AUTOMATIC) if (shift(due, -offset) === today) return { step: `d${offset}`, offset };
   return null;
 }
 
-function daysOf(value: unknown) {
-  if (Array.isArray(value)) return value.map(Number);
-  if (typeof value === "string") return value.replace(/[{}]/g, "").split(",").filter(Boolean).map(Number);
-  return [14, 5, 1];
+function eventStep(due: string, today: string) {
+  for (const offset of [7, 1] as const) if (shift(due, -offset) === today) return { step: `d${offset}`, offset };
+  return null;
 }
 
 /** One pass. Returns how many reminders were claimed. */
 export async function runNominationReminders(now = Date.now()): Promise<number> {
   if (!nominationsOn()) return 0;
-  if (utahHour(now) < 8) return 0;
-  const today = utahToday(now);
+  let sent = await automatic(now);
+  sent += await extras(now);
+  return sent;
+}
+
+async function automatic(now: number) {
   const nominations = await supabase.from("horse_nominations").select("id,horse_id,race_id,subject,foal_year,status").in("status", [...POINTED]).limit(500);
   if (nominations.error || !nominations.data?.length) return 0;
   const raceIds = [...new Set(nominations.data.map((row) => row.race_id as string))];
@@ -47,11 +71,11 @@ export async function runNominationReminders(now = Date.now()): Promise<number> 
   const nomIds = nominations.data.map((row) => row.id as string);
   const [races, deadlines, horses, payments, members, prefs, trainers] = await Promise.all([
     supabase.from("nomination_races").select("id,name,status").in("id", raceIds).eq("status", "published").limit(500),
-    supabase.from("nomination_deadlines").select("id,race_id,label,due_on,latest_postmark_on,status,verification").in("race_id", raceIds).eq("status", "published").eq("verification", "verified").limit(2000),
+    supabase.from("nomination_deadlines").select("id,race_id,label,due_on,status,verification").in("race_id", raceIds).eq("status", "published").eq("verification", "verified").limit(2000),
     supabase.from("owner_horses").select("id,owner_id,name").in("id", horseIds).limit(500),
     supabase.from("horse_nomination_payments").select("nomination_id,deadline_id,status").in("nomination_id", nomIds).limit(2000),
     supabase.from("owner_horse_members").select("horse_id,account_id").in("horse_id", horseIds).eq("status", "accepted").limit(500),
-    supabase.from("nomination_reminder_prefs").select("account_id,enabled,days_before,remind_trainers").limit(500),
+    supabase.from("nomination_reminder_prefs").select("account_id,enabled,timezone").limit(500),
     supabase.from("care_providers").select("horse_id,account_id,provider_type,access,status").in("horse_id", horseIds).eq("status", "active").eq("provider_type", "trainer").limit(500),
   ]);
   if (races.error || deadlines.error || horses.error) return 0;
@@ -60,57 +84,135 @@ export async function runNominationReminders(now = Date.now()): Promise<number> 
   const prefById = new Map((prefs.data ?? []).map((row) => [row.account_id as string, row]));
   const prefFor = (accountId: string) => {
     const row = prefById.get(accountId);
-    if (!row) return { enabled: true, days: [14, 5, 1], remindTrainers: false };
-    return { enabled: row.enabled !== false, days: daysOf(row.days_before), remindTrainers: row.remind_trainers === true };
+    return { enabled: !row || row.enabled !== false, timezone: (row?.timezone as string) || "America/Denver" };
   };
   let sent = 0;
   for (const nomination of nominations.data) {
     const race = raceById.get(nomination.race_id as string);
     const horse = horseById.get(nomination.horse_id as string);
     if (!race || !horse) continue;
-    const lead = prefFor(horse.owner_id as string);
     const coowners = (members.data ?? []).filter((row) => row.horse_id === horse.id).map((row) => row.account_id as string);
     const editors = (trainers.data ?? [])
       .filter((row) => row.horse_id === horse.id && (row.access === "edit_records" || row.access === "edit_records_and_bill"))
       .map((row) => row.account_id as string);
-    const recipients = new Set<string>();
-    if (lead.enabled) recipients.add(horse.owner_id as string);
-    for (const id of coowners) if (prefFor(id).enabled) recipients.add(id);
-    for (const id of editors) if (prefFor(id).enabled || lead.remindTrainers) recipients.add(id);
+    const recipients = [horse.owner_id as string, ...coowners, ...editors].filter((id) => prefFor(id).enabled);
     const label = nomination.subject === "expected_foal" ? `${horse.name} ${nomination.foal_year} foal` : String(horse.name);
     for (const deadline of (deadlines.data ?? []).filter((row) => row.race_id === race.id)) {
       const payment = (payments.data ?? []).find((row) => row.nomination_id === nomination.id && row.deadline_id === deadline.id);
       if (payment && DONE_PAY.has(String(payment.status))) continue;
       const due = deadline.due_on ? String(deadline.due_on).slice(0, 10) : null;
-      const latest = deadline.latest_postmark_on ? String(deadline.latest_postmark_on).slice(0, 10) : null;
-      for (const accountId of recipients) {
-        const step = stepFor(due, latest, today, prefFor(accountId).days);
+      if (!due) continue;
+      for (const accountId of new Set(recipients)) {
+        const pref = prefFor(accountId);
+        const zone = zoneOk(pref.timezone) ? pref.timezone : "America/Denver";
+        const local = zoneParts(now, zone);
+        if (local.hour < 9) continue;
+        const step = stepFor(due, local.today);
         if (!step) continue;
         const claimed = await supabase
           .from("nomination_reminders_sent")
-          .insert({
-            account_id: accountId,
-            horse_id: horse.id,
-            deadline_id: deadline.id,
-            step,
-            subject: nomination.subject,
-          })
+          .insert({ account_id: accountId, horse_id: horse.id, deadline_id: deadline.id, step: step.step })
           .select("account_id")
           .maybeSingle();
         if (claimed.error || !claimed.data) continue;
-        const when = step === "d0" ? "today" : step === "d1" ? "tomorrow" : step === "sendby" ? "the last postmark day" : `in ${step.slice(1)} days`;
         notify({
           kind: "nomination",
           to: [accountId],
           actor: null,
-          title: step === "d0" ? "A nomination payment is due today" : "A nomination payment is coming up",
-          body: `${label}: ${deadline.label || "payment"} is due ${when}.`,
+          title: step.offset === 1 ? "A nomination payment is due tomorrow" : "A nomination payment is coming up",
+          body: `${label}: ${deadline.label || "payment"} is due in ${step.offset} day${step.offset === 1 ? "" : "s"}.`,
           link: `/nominations/races/${race.id}`,
-          ref: `nomdue:${deadline.id}:${horse.id}:${nomination.subject}:${step}`,
+          ref: `nomdue:${accountId}:${deadline.id}:${step.step}`,
         });
         sent += 1;
       }
     }
+  }
+  const publishedRaceIds = [...raceById.keys()];
+  if (!publishedRaceIds.length) return sent;
+  const events = await supabase.from("nomination_race_events").select("id,race_id,kind,event_date").in("race_id", publishedRaceIds).eq("status", "published").limit(500);
+  if (events.error || !events.data?.length) return sent;
+  for (const event of events.data.filter((row) => row.kind === "trial" || row.kind === "final")) {
+    const race = raceById.get(event.race_id as string);
+    const due = event.event_date ? String(event.event_date).slice(0, 10) : "";
+    if (!race || !/^\d{4}-\d{2}-\d{2}/.test(due)) continue;
+    const names = new Map<string, string[]>();
+    for (const nomination of nominations.data.filter((row) => row.race_id === race.id)) {
+      const horse = horseById.get(nomination.horse_id as string);
+      if (!horse) continue;
+      const label = nomination.subject === "expected_foal" ? `${horse.name} ${nomination.foal_year} foal` : String(horse.name);
+      const coowners = (members.data ?? []).filter((row) => row.horse_id === horse.id).map((row) => row.account_id as string);
+      const editors = (trainers.data ?? [])
+        .filter((row) => row.horse_id === horse.id && (row.access === "edit_records" || row.access === "edit_records_and_bill"))
+        .map((row) => row.account_id as string);
+      for (const accountId of new Set([horse.owner_id as string, ...coowners, ...editors].filter((id) => prefFor(id).enabled))) {
+        const list = names.get(accountId) ?? [];
+        if (!list.includes(label)) list.push(label);
+        names.set(accountId, list);
+      }
+    }
+    for (const [accountId, labels] of names) {
+      const pref = prefFor(accountId);
+      const zone = zoneOk(pref.timezone) ? pref.timezone : "America/Denver";
+      const local = zoneParts(now, zone);
+      if (local.hour < 9) continue;
+      const step = eventStep(due, local.today);
+      if (!step) continue;
+      const claimed = await supabase
+        .from("nomination_event_reminders_sent")
+        .insert({ account_id: accountId, event_id: event.id, step: step.step })
+        .select("account_id")
+        .maybeSingle();
+      if (claimed.error || !claimed.data) continue;
+      const title = event.kind === "final"
+        ? (step.offset === 1 ? "The final is tomorrow" : "The final is in 7 days")
+        : (step.offset === 1 ? "Trials are tomorrow" : "Trials are in 7 days");
+      notify({
+        kind: "nomination",
+        to: [accountId],
+        actor: null,
+        title,
+        body: `${labels.slice(0, 3).join(", ")}: ${race.name}.`,
+        link: `/nominations/races/${race.id}`,
+        ref: `nomevent:${accountId}:${event.id}:${step.step}`,
+      });
+      sent += 1;
+    }
+  }
+  return sent;
+}
+
+async function extras(now: number) {
+  const due = await supabase.from("nomination_reminders").select("*").is("sent_at", null).lte("remind_at", new Date(now).toISOString()).limit(200);
+  if (due.error || !due.data?.length) return 0;
+  let sent = 0;
+  for (const row of due.data) {
+    const nomination = await supabase.from("horse_nominations").select("id").eq("horse_id", row.horse_id).limit(10);
+    const nomIds = (nomination.data ?? []).map((item) => item.id as string);
+    const payment = nomIds.length
+      ? await supabase.from("horse_nomination_payments").select("status,nomination_id").eq("deadline_id", row.deadline_id).in("nomination_id", nomIds).limit(10)
+      : { data: [] };
+    if ((payment.data ?? []).some((item) => DONE_PAY.has(String(item.status)))) continue;
+    const claimed = await supabase
+      .from("nomination_reminders")
+      .update({ sent_at: new Date(now).toISOString() })
+      .eq("id", row.id)
+      .is("sent_at", null)
+      .select("id")
+      .maybeSingle();
+    if (claimed.error || !claimed.data) continue;
+    const horse = await supabase.from("owner_horses").select("name").eq("id", row.horse_id).maybeSingle();
+    const deadline = await supabase.from("nomination_deadlines").select("race_id").eq("id", row.deadline_id).maybeSingle();
+    notify({
+      kind: "nomination",
+      to: [row.user_id as string],
+      actor: null,
+      title: "Nomination reminder",
+      body: `${horse.data?.name ?? "Your horse"}: ${row.note || "a payment reminder you set."}`,
+      link: `/nominations/races/${deadline.data?.race_id ?? row.deadline_id}`,
+      ref: `nomextra:${row.id}`,
+    });
+    sent += 1;
   }
   return sent;
 }
@@ -127,4 +229,80 @@ export function startNominationReminders(): boolean {
   }, 90_000);
   timer.unref();
   return true;
+}
+
+async function editable(viewer: string, horseId: string) {
+  const opened = await openHorse(horseId, viewer);
+  if (opened.level !== "edit") throw new NominationError(403, "You can look, not change nominations.", "nomination_access");
+  return opened;
+}
+
+export async function listExtraReminders(viewer: string, horseId: string, deadlineId: string) {
+  await openHorse(horseId, viewer);
+  if (!isUuid(deadlineId)) throw new NominationError(404, "That deadline was not found.", "not_found");
+  const { data, error } = await supabase
+    .from("nomination_reminders")
+    .select("*")
+    .eq("user_id", viewer)
+    .eq("horse_id", horseId)
+    .eq("deadline_id", deadlineId)
+    .order("remind_at")
+    .limit(5);
+  if (error) throw new NominationError(503, "Nominations are unavailable.", "unavailable");
+  return { reminders: (data ?? []).map(extraView) };
+}
+
+function extraView(row: Record<string, unknown>) {
+  return {
+    id: row.id,
+    horseId: row.horse_id,
+    deadlineId: row.deadline_id,
+    remindAt: row.remind_at,
+    note: row.note ?? null,
+    sentAt: row.sent_at ?? null,
+  };
+}
+
+export async function addExtraReminder(viewer: string, horseId: string, deadlineId: string, body: Record<string, unknown>) {
+  await editable(viewer, horseId);
+  if (!isUuid(deadlineId)) throw new NominationError(404, "That deadline was not found.", "not_found");
+  const deadline = await supabase.from("nomination_deadlines").select("id,due_on,status,verification").eq("id", deadlineId).maybeSingle();
+  if (deadline.error) throw new NominationError(503, "Nominations are unavailable.", "unavailable");
+  if (!deadline.data || deadline.data.status !== "published" || deadline.data.verification !== "verified") {
+    throw new NominationError(404, "That deadline was not found.", "not_found");
+  }
+  const existing = await supabase.from("nomination_reminders").select("id").eq("user_id", viewer).eq("deadline_id", deadlineId).limit(6);
+  if ((existing.data ?? []).length >= 5) throw new NominationError(409, "You can set 5 reminders on a deadline.", "limit");
+  const note = typeof body.note === "string" && body.note.trim() ? body.note.trim().slice(0, 200) : null;
+  let remindAt: string;
+  if (typeof body.remindAt === "string" && !Number.isNaN(Date.parse(body.remindAt))) remindAt = new Date(body.remindAt).toISOString();
+  else if ([14, 7, 1].includes(Number(body.daysBefore)) && deadline.data.due_on) {
+    const prefs = await supabase.from("nomination_reminder_prefs").select("timezone").eq("account_id", viewer).maybeSingle();
+    const zone = zoneOk(String(prefs.data?.timezone ?? "")) ? String(prefs.data?.timezone) : "America/Denver";
+    remindAt = nineAm(shift(String(deadline.data.due_on).slice(0, 10), -Number(body.daysBefore)), zone);
+  } else throw new NominationError(400, "Choose 14, 7, or 1 day before, or an exact time.", "invalid");
+  const { data, error } = await supabase
+    .from("nomination_reminders")
+    .insert({ user_id: viewer, horse_id: horseId, deadline_id: deadlineId, remind_at: remindAt, note })
+    .select("*")
+    .single();
+  if (error || !data) throw new NominationError(503, "Nominations are unavailable.", "unavailable");
+  return { reminder: extraView(data) };
+}
+
+export async function deleteExtraReminder(viewer: string, horseId: string, deadlineId: string, reminderId: string) {
+  await editable(viewer, horseId);
+  if (!isUuid(reminderId)) throw new NominationError(404, "That reminder was not found.", "not_found");
+  const { data, error } = await supabase
+    .from("nomination_reminders")
+    .delete()
+    .eq("id", reminderId)
+    .eq("user_id", viewer)
+    .eq("horse_id", horseId)
+    .eq("deadline_id", deadlineId)
+    .select("id")
+    .maybeSingle();
+  if (error) throw new NominationError(503, "Nominations are unavailable.", "unavailable");
+  if (!data) throw new NominationError(404, "That reminder was not found.", "not_found");
+  return { ok: true };
 }

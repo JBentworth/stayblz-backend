@@ -3,6 +3,7 @@
  * A deadline reaches members only after it is verified and both it and its race are published.
  */
 import { randomUUID } from "crypto";
+import { EVENT_KINDS, presentEvent } from "./nominationEvents";
 import { NominationError, dbProblem, loadCatalog, presentDeadline, presentRace } from "./nominations";
 import { SEXES, type Breed } from "./nominationEligibility";
 import { supabase } from "./supabase";
@@ -127,7 +128,51 @@ function raceFields(body: Record<string, unknown>, creating: boolean) {
   if ("requiredSire" in eligibility || "requiredSire" in body) fields.required_sire = short(eligibility.requiredSire ?? body.requiredSire, 80, "Sire");
   if ("requiresSireNomination" in eligibility || "requiresSireNomination" in body) fields.requires_sire_nomination = (eligibility.requiresSireNomination ?? body.requiresSireNomination) === true;
   if ("nominatesUnborn" in eligibility || "nominatesUnborn" in body) fields.nominates_unborn = (eligibility.nominatesUnborn ?? body.nominatesUnborn) === true;
+  if ("seriesKey" in body || creating) {
+    const key = text(body.seriesKey).toLowerCase();
+    if (key && !/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(key)) bad("Series key uses lowercase letters, numbers, and hyphens.");
+    if (key.length > 80) bad("Series key is too long.");
+    fields.series_key = key;
+  }
   return fields;
+}
+
+/** A stakes race with a date and no trials gets one staged stakes-day row. A trial removes that staged row. */
+async function ensureStakesDay(race: Record<string, unknown>) {
+  const date = typeof race.race_date_start === "string" ? race.race_date_start.slice(0, 10) : "";
+  if (!/^\d{4}-\d{2}-\d{2}/.test(date)) return;
+  const key = text(race.series_key);
+  let raceIds = [race.id as string];
+  if (key) {
+    const series = await supabase.from("nomination_races").select("id").eq("series_key", key).limit(50);
+    if (series.error) throw new NominationError(503, "Nominations are unavailable.", "unavailable");
+    raceIds = (series.data ?? []).map((row) => row.id as string);
+  }
+  const trials = await supabase.from("nomination_race_events").select("id").in("race_id", raceIds).eq("kind", "trial").limit(1);
+  if (trials.error) throw new NominationError(503, "Nominations are unavailable.", "unavailable");
+  if (trials.data?.length) {
+    const removed = await supabase.from("nomination_race_events").delete().eq("race_id", race.id).eq("kind", "stakes_day").eq("status", "staged").eq("source_url", "");
+    if (removed.error) throw new NominationError(503, "Nominations are unavailable.", "unavailable");
+    return;
+  }
+  const existing = await supabase.from("nomination_race_events").select("id").eq("race_id", race.id).eq("kind", "stakes_day").limit(1);
+  if (existing.error) throw new NominationError(503, "Nominations are unavailable.", "unavailable");
+  if (existing.data?.length) return;
+  let trackName = "";
+  if (race.track_id) {
+    const track = await supabase.from("nomination_tracks").select("name").eq("id", race.track_id).maybeSingle();
+    trackName = text(track.data?.name);
+  }
+  const { error } = await supabase.from("nomination_race_events").insert({
+    race_id: race.id,
+    kind: "stakes_day",
+    event_date: date,
+    track: trackName,
+    notes: "",
+    source_url: "",
+    status: "staged",
+  });
+  if (error) throw new NominationError(503, "Nominations are unavailable.", "unavailable");
 }
 
 async function setRegions(raceId: string, regionIds: unknown) {
@@ -146,6 +191,7 @@ export async function createRace(adminId: string, body: Record<string, unknown>)
   const { data, error } = await supabase.from("nomination_races").insert({ ...fields, created_by: adminId, updated_at: new Date().toISOString() }).select("*").single();
   if (error || !data) throw new NominationError(503, "Nominations are unavailable.", "unavailable");
   if ("regionIds" in body) await setRegions(data.id as string, body.regionIds);
+  await ensureStakesDay(data);
   await logChange("race", data.id as string, adminId, {}, data, "created");
   const saved = await adminRace(data.id as string);
   return { race: saved.race };
@@ -160,6 +206,7 @@ export async function updateRace(adminId: string, raceId: string, body: Record<s
   const { data, error } = await supabase.from("nomination_races").update({ ...fields, updated_at: new Date().toISOString() }).eq("id", raceId).select("*").single();
   if (error || !data) throw new NominationError(503, "Nominations are unavailable.", "unavailable");
   if ("regionIds" in body) await setRegions(raceId, body.regionIds);
+  await ensureStakesDay(data);
   await logChange("race", raceId, adminId, current.data, data, text(body.reason));
   const saved = await adminRace(raceId);
   return { race: saved.race };
@@ -702,4 +749,95 @@ export async function adminRace(id: string) {
     race: presentRace(race, track, regions),
     deadlines: catalog.deadlines.filter((row) => row.race_id === id).map((row) => presentDeadline(row, undefined, undefined)),
   };
+}
+
+async function raceRow(raceId: string) {
+  if (!isUuid(raceId)) throw new NominationError(404, "That race was not found.", "not_found");
+  const { data, error } = await supabase.from("nomination_races").select("*").eq("id", raceId).maybeSingle();
+  if (error) throw new NominationError(503, "Nominations are unavailable.", "unavailable");
+  if (!data) throw new NominationError(404, "That race was not found.", "not_found");
+  return data;
+}
+
+function eventFields(body: Record<string, unknown>, creating: boolean) {
+  const fields: Record<string, unknown> = {};
+  if (creating || "kind" in body) {
+    const kind = text(body.kind);
+    if (!(EVENT_KINDS as readonly string[]).includes(kind)) bad("Event kind is trial, final, consolation, stakes_day, or entry_box.");
+    fields.kind = kind;
+  }
+  if (creating || "eventDate" in body) fields.event_date = optionalDay(body.eventDate, "Event date");
+  if ("track" in body || creating) fields.track = short(body.track, 120, "Track");
+  if ("notes" in body || creating) fields.notes = short(body.notes, 300, "Notes");
+  if ("sourceUrl" in body || creating) fields.source_url = https(body.sourceUrl, "Source link");
+  return fields;
+}
+
+export async function listEvents(raceId: string) {
+  await raceRow(raceId);
+  const { data, error } = await supabase.from("nomination_race_events").select("*").eq("race_id", raceId).order("event_date").limit(100);
+  if (error) throw new NominationError(503, "Nominations are unavailable.", "unavailable");
+  return { events: (data ?? []).map(presentEvent) };
+}
+
+export async function createEvent(adminId: string, raceId: string, body: Record<string, unknown>) {
+  const race = await raceRow(raceId);
+  const fields = eventFields(body, true);
+  const { data, error } = await supabase.from("nomination_race_events").insert({ ...fields, race_id: raceId, status: "staged" }).select("*").single();
+  if (error || !data) throw new NominationError(503, "Nominations are unavailable.", "unavailable");
+  if (data.kind === "trial") await ensureStakesDay(race);
+  await logChange("race_event", data.id as string, adminId, {}, data, "created");
+  return { event: presentEvent(data) };
+}
+
+export async function updateEvent(adminId: string, raceId: string, eventId: string, body: Record<string, unknown>) {
+  await raceRow(raceId);
+  if (!isUuid(eventId)) throw new NominationError(404, "That event was not found.", "not_found");
+  const current = await supabase.from("nomination_race_events").select("*").eq("id", eventId).eq("race_id", raceId).maybeSingle();
+  if (current.error) throw new NominationError(503, "Nominations are unavailable.", "unavailable");
+  if (!current.data) throw new NominationError(404, "That event was not found.", "not_found");
+  const fields = eventFields(body, false);
+  const { data, error } = await supabase.from("nomination_race_events").update({ ...fields, updated_at: new Date().toISOString() }).eq("id", eventId).select("*").single();
+  if (error || !data) throw new NominationError(503, "Nominations are unavailable.", "unavailable");
+  await logChange("race_event", eventId, adminId, current.data, data, text(body.reason));
+  return { event: presentEvent(data) };
+}
+
+export async function deleteEvent(adminId: string, raceId: string, eventId: string) {
+  await raceRow(raceId);
+  if (!isUuid(eventId)) throw new NominationError(404, "That event was not found.", "not_found");
+  const current = await supabase.from("nomination_race_events").select("*").eq("id", eventId).eq("race_id", raceId).maybeSingle();
+  if (!current.data) throw new NominationError(404, "That event was not found.", "not_found");
+  const { error } = await supabase.from("nomination_race_events").delete().eq("id", eventId);
+  if (error) throw new NominationError(503, "Nominations are unavailable.", "unavailable");
+  await logChange("race_event", eventId, adminId, current.data, {}, "deleted");
+  return { ok: true };
+}
+
+export async function verifyEvent(adminId: string, raceId: string, eventId: string, body: Record<string, unknown>) {
+  await raceRow(raceId);
+  if (!isUuid(eventId)) throw new NominationError(404, "That event was not found.", "not_found");
+  const officialUrl = https(body.officialUrl, "Official link");
+  if (!officialUrl) bad("The official link is required.");
+  let lastVerifiedAt = "";
+  if (typeof body.lastVerifiedAt === "string" && !Number.isNaN(Date.parse(body.lastVerifiedAt))) lastVerifiedAt = new Date(body.lastVerifiedAt).toISOString();
+  else {
+    const day = optionalDay(body.lastVerifiedOn, "Last verified");
+    if (day) lastVerifiedAt = `${day}T12:00:00.000Z`;
+  }
+  if (!lastVerifiedAt) bad("Last verified is required.");
+  const current = await supabase.from("nomination_race_events").select("*").eq("id", eventId).eq("race_id", raceId).maybeSingle();
+  if (!current.data) throw new NominationError(404, "That event was not found.", "not_found");
+  const fields = {
+    source_url: officialUrl,
+    source_label: short(body.sourceLabel ?? current.data.source_label, 120, "Source label"),
+    last_verified_at: lastVerifiedAt,
+    verified_by: adminId,
+    status: body.publish === true ? "published" : "verified",
+    updated_at: new Date().toISOString(),
+  };
+  const { data, error } = await supabase.from("nomination_race_events").update(fields).eq("id", eventId).select("*").single();
+  if (error || !data) throw new NominationError(503, "Nominations are unavailable.", "unavailable");
+  await logChange("race_event", eventId, adminId, current.data, data, "verified");
+  return { event: presentEvent(data), published: data.status === "published" };
 }

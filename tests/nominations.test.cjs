@@ -12,6 +12,7 @@ const auth = require("../dist/middleware/auth");
 const { supabase } = require("../dist/lib/supabase");
 const { nominationsOn } = require("../dist/lib/features");
 const { runNominationReminders } = require("../dist/lib/nominationReminders");
+const { setNominationDocStore, setNominationDocHttp, memoryDocStore } = require("../dist/lib/nominationDocuments");
 const { notifySettled } = require("../dist/lib/notify");
 const { judge } = require("../dist/lib/nominationEligibility");
 
@@ -57,6 +58,7 @@ async function call(path, token, options = {}) {
 }
 
 before(async () => {
+  setNominationDocStore(memoryDocStore());
   database = await installDatabase(supabase);
   db = database.db;
   const people = [
@@ -94,7 +96,7 @@ before(async () => {
     );
   }
   await db.query(
-    "insert into nomination_reminder_prefs (account_id, enabled, days_before, remind_trainers) values ($1, false, '{14,5,1}', false), ($2, false, '{14,5,1}', false)",
+    "insert into nomination_reminder_prefs (account_id, enabled, days_before, remind_trainers) values ($1, false, '{14,7,1}', false), ($2, false, '{14,7,1}', false)",
     [trainer, viewer],
   );
   await db.query(
@@ -177,6 +179,8 @@ before(async () => {
 });
 
 after(async () => {
+  setNominationDocStore(null);
+  setNominationDocHttp(null);
   delete process.env.FEATURE_NOMINATIONS_CALENDAR;
   for (const token of Object.values(tokens ?? {})) auth.destroySession(token);
   if (server) await new Promise((resolve) => server.close(resolve));
@@ -270,17 +274,18 @@ test("a rule that fails is not called eligible", () => {
   assert.equal(ruled.bucket, "ineligible");
 });
 
-test("a reminder is sent once, and not before 8 AM Denver", async () => {
-  const early = await runNominationReminders(Date.parse("2026-12-15T14:00:00Z"));
+test("a reminder is sent once, at 9 AM Denver and not before", async () => {
+  const early = await runNominationReminders(Date.parse("2026-12-15T15:00:00Z"));
   assert.equal(early, 0);
-  const first = await runNominationReminders(Date.parse("2026-12-15T15:00:00Z"));
+  await runNominationReminders(Date.parse("2026-12-15T16:00:00Z"));
   await notifySettled();
-  assert.equal(first, 1);
-  const again = await runNominationReminders(Date.parse("2026-12-15T15:30:00Z"));
-  await notifySettled();
-  assert.equal(again, 0);
-  const alerts = await db.query("select count(*)::int as n from chat_alerts where kind = 'nomination' and ref like 'nomdue:%'");
+  const ref = `nomdue:${owner}:${ageDeadline}:d14`;
+  const alerts = await db.query("select count(*)::int as n from chat_alerts where ref = $1", [ref]);
   assert.equal(alerts.rows[0].n, 1);
+  await runNominationReminders(Date.parse("2026-12-15T16:30:00Z"));
+  await notifySettled();
+  const again = await db.query("select count(*)::int as n from chat_alerts where ref = $1", [ref]);
+  assert.equal(again.rows[0].n, 1);
 });
 
 test("a member cannot open the admin list", async () => {
@@ -353,4 +358,340 @@ test("verifying a staging row with publish also publishes the race", async () =>
   assert.equal(seen.status, 200);
   assert.equal(seen.data.race.name, "Verified Futurity");
   auth.destroySession(adminToken);
+});
+
+async function pointedHorse(accountId, name, dueOn) {
+  const horseId = crypto.randomUUID();
+  const raceId = crypto.randomUUID();
+  const deadlineId = crypto.randomUUID();
+  await db.query(
+    "insert into owner_horses (id, owner_id, name, breed, sex, foaled_year) values ($1, $2, $3, 'Quarter Horse', 'colt', 2024)",
+    [horseId, accountId, name],
+  );
+  await db.query(
+    "insert into nomination_races (id, name, year, track_id, status, source_kind) values ($1, $2, 2027, $3, 'published', 'official')",
+    [raceId, name + " race", track],
+  );
+  await db.query(
+    `insert into nomination_deadlines (id, race_id, seq, kind, label, due_on, status, verification, source_kind, last_verified_on)
+     values ($1, $2, 1, 'sustaining', 'Payment', $3, 'published', 'verified', 'official', '2026-12-01')`,
+    [deadlineId, raceId, dueOn],
+  );
+  const nomination = await db.query(
+    "insert into horse_nominations (horse_id, race_id, subject, status, created_by) values ($1, $2, 'horse', 'nominated', $3) returning id",
+    [horseId, raceId, accountId],
+  );
+  return { horseId, raceId, deadlineId, nominationId: nomination.rows[0].id };
+}
+
+test("a paid deadline is skipped and an unpaid one is sent once", async () => {
+  const paid = await pointedHorse(owner, "Paid Colt", "2027-02-10");
+  await db.query(
+    "insert into horse_nomination_payments (nomination_id, deadline_id, status) values ($1, $2, 'paid')",
+    [paid.nominationId, paid.deadlineId],
+  );
+  await runNominationReminders(Date.parse("2027-01-27T16:00:00Z"));
+  await notifySettled();
+  const skipped = await db.query("select count(*)::int as n from chat_alerts where ref = $1", [`nomdue:${owner}:${paid.deadlineId}:d14`]);
+  assert.equal(skipped.rows[0].n, 0);
+
+  const open = await pointedHorse(owner, "Open Colt", "2027-01-20");
+  const ref = `nomdue:${owner}:${open.deadlineId}:d14`;
+  await runNominationReminders(Date.parse("2027-01-06T16:00:00Z"));
+  await notifySettled();
+  const first = await db.query("select count(*)::int as n from chat_alerts where ref = $1", [ref]);
+  assert.equal(first.rows[0].n, 1);
+  await runNominationReminders(Date.parse("2027-01-06T16:20:00Z"));
+  await notifySettled();
+  const second = await db.query("select count(*)::int as n from chat_alerts where ref = $1", [ref]);
+  assert.equal(second.rows[0].n, 1);
+});
+
+test("automatic reminders stay off when that person turns them off", async () => {
+  const quiet = "ab111111-1111-4111-8111-1111111111ab";
+  await db.query("insert into auth.users(id, email) values ($1, $2)", [quiet, "quiet@example.test"]);
+  await db.query("select public.ensure_account($1)", [quiet]);
+  const row = await pointedHorse(quiet, "Quiet Colt", "2027-01-25");
+  await db.query(
+    "insert into nomination_reminder_prefs (account_id, enabled, days_before, timezone) values ($1, false, '{14,7,1}', 'America/Denver')",
+    [quiet],
+  );
+  const ref = `nomdue:${quiet}:${row.deadlineId}:d14`;
+  await runNominationReminders(Date.parse("2027-01-11T16:00:00Z"));
+  await notifySettled();
+  const quietRun = await db.query("select count(*)::int as n from chat_alerts where ref = $1", [ref]);
+  assert.equal(quietRun.rows[0].n, 0);
+  await db.query("update nomination_reminder_prefs set enabled = true where account_id = $1", [quiet]);
+  await runNominationReminders(Date.parse("2027-01-11T15:00:00Z"));
+  await notifySettled();
+  const tooEarly = await db.query("select count(*)::int as n from chat_alerts where ref = $1", [ref]);
+  assert.equal(tooEarly.rows[0].n, 0);
+  await runNominationReminders(Date.parse("2027-01-11T16:00:00Z"));
+  await notifySettled();
+  const alerts = await db.query("select count(*)::int as n from chat_alerts where ref = $1", [ref]);
+  assert.equal(alerts.rows[0].n, 1);
+});
+
+test("extra reminders are limited to five and follow horse access", async () => {
+  const denied = await call(`/api/nominations/horses/${colt}/deadlines/${ageDeadline}/reminders`, tokens.stranger, {
+    method: "POST",
+    body: { daysBefore: 7 },
+  });
+  assert.equal(denied.status, 404);
+  const viewerDenied = await call(`/api/nominations/horses/${colt}/deadlines/${ageDeadline}/reminders`, tokens.viewer, {
+    method: "POST",
+    body: { daysBefore: 7 },
+  });
+  assert.equal(viewerDenied.status, 403);
+  assert.equal(viewerDenied.data.code, "nomination_access");
+
+  const later = await pointedHorse(owner, "Later Colt", "2031-01-15");
+  const made = await call(`/api/nominations/horses/${later.horseId}/deadlines/${later.deadlineId}/reminders`, tokens.owner, {
+    method: "POST",
+    body: { daysBefore: 14, note: "Mail the check" },
+  });
+  assert.equal(made.status, 201, JSON.stringify(made.data));
+  assert.equal(made.data.reminder.remindAt, "2031-01-01T16:00:00.000Z");
+  assert.equal(made.data.reminder.note, "Mail the check");
+  for (let n = 0; n < 4; n += 1) {
+    const extra = await call(`/api/nominations/horses/${later.horseId}/deadlines/${later.deadlineId}/reminders`, tokens.owner, {
+      method: "POST",
+      body: { remindAt: `2031-02-0${n + 1}T16:00:00.000Z` },
+    });
+    assert.equal(extra.status, 201, JSON.stringify(extra.data));
+  }
+  const full = await call(`/api/nominations/horses/${later.horseId}/deadlines/${later.deadlineId}/reminders`, tokens.owner, {
+    method: "POST",
+    body: { daysBefore: 1 },
+  });
+  assert.equal(full.status, 409);
+  assert.equal(full.data.code, "limit");
+  const listed = await call(`/api/nominations/horses/${later.horseId}/deadlines/${later.deadlineId}/reminders`, tokens.owner);
+  assert.equal(listed.data.reminders.length, 5);
+  assert.equal((await call(`/api/nominations/horses/${later.horseId}/deadlines/${later.deadlineId}/reminders`, tokens.stranger)).status, 404);
+
+  const once = await call(`/api/nominations/horses/${colt}/deadlines/${ageDeadline}/reminders`, tokens.owner, {
+    method: "POST",
+    body: { remindAt: "2028-06-01T16:00:00.000Z", note: "One extra" },
+  });
+  assert.equal(once.status, 201, JSON.stringify(once.data));
+  await runNominationReminders(Date.parse("2028-06-01T16:00:00.000Z"));
+  await notifySettled();
+  const ref = `nomextra:${once.data.reminder.id}`;
+  const alerts = await db.query("select count(*)::int as n from chat_alerts where ref = $1", [ref]);
+  assert.equal(alerts.rows[0].n, 1);
+  await runNominationReminders(Date.parse("2028-06-01T16:05:00.000Z"));
+  await notifySettled();
+  const again = await db.query("select count(*)::int as n from chat_alerts where ref = $1", [ref]);
+  assert.equal(again.rows[0].n, 1);
+  const removed = await call(
+    `/api/nominations/horses/${later.horseId}/deadlines/${later.deadlineId}/reminders/${made.data.reminder.id}`,
+    tokens.owner,
+    { method: "DELETE" },
+  );
+  assert.equal(removed.status, 200);
+  assert.equal(
+    (await call(
+      `/api/nominations/horses/${later.horseId}/deadlines/${later.deadlineId}/reminders/${made.data.reminder.id}`,
+      tokens.stranger,
+      { method: "DELETE" },
+    )).status,
+    404,
+  );
+});
+
+test("official copies stay hidden until the race is published, and a horse's copies are private", async () => {
+  const draft = crypto.randomUUID();
+  await db.query(
+    "insert into nomination_races (id, name, year, track_id, status, source_kind) values ($1, 'Draft Only', 2026, $2, 'draft', 'official')",
+    [draft, track],
+  );
+  assert.equal((await call(`/api/nominations/races/${draft}/documents`, tokens.owner)).status, 404);
+
+  const admin = "c8888888-8888-4888-8888-888888888888";
+  await db.query("insert into auth.users(id, email) values ($1, $2)", [admin, "nom-docs@example.test"]);
+  await db.query("select public.ensure_account($1)", [admin]);
+  const adminToken = session(admin, "nom-docs@example.test", "admin");
+  const pdf = Buffer.from("%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n%%EOF");
+  const uploaded = await fetch(
+    `${origin}/api/admin/nominations/races/${ageRace}/documents?title=${encodeURIComponent("Sustaining form")}&kind=nomination_form`,
+    { method: "POST", headers: { Authorization: "Bearer " + adminToken, "Content-Type": "application/pdf" }, body: pdf },
+  );
+  const uploadedBody = await uploaded.json();
+  assert.equal(uploaded.status, 201, JSON.stringify(uploadedBody));
+  assert.equal(uploadedBody.document.disclaimer, "As published, verify with the track.");
+  assert.match(uploadedBody.document.url, /^https:\/\/files\.test\//);
+
+  const listed = await call(`/api/nominations/races/${ageRace}/documents`, tokens.owner);
+  assert.equal(listed.status, 200);
+  assert.equal(listed.data.documentCount, 1);
+  assert.equal(listed.data.documents[0].title, "Sustaining form");
+  const detail = await call(`/api/nominations/races/${ageRace}`, tokens.owner);
+  assert.equal(detail.data.race.documentCount, 1);
+
+  setNominationDocHttp(async (url) => {
+    if (String(url).endsWith("/robots.txt")) {
+      return { status: 200, text: async () => "User-agent: *\nDisallow: /\n", arrayBuffer: async () => new ArrayBuffer(0) };
+    }
+    return { status: 200, text: async () => "", arrayBuffer: async () => pdf.buffer };
+  });
+  const blocked = await call(`/api/admin/nominations/races/${ageRace}/documents`, adminToken, {
+    method: "POST",
+    body: { fetchFromUrl: "https://example.com/age", title: "Fetched form", kind: "nomination_form" },
+  });
+  assert.equal(blocked.status, 403, JSON.stringify(blocked.data));
+  assert.equal(blocked.data.code, "robots");
+  setNominationDocHttp(null);
+
+  const own = await fetch(
+    `${origin}/api/nominations/horses/${colt}/nominations/${ageRace}/documents?title=${encodeURIComponent("My receipt")}&kind=receipt`,
+    { method: "POST", headers: { Authorization: "Bearer " + tokens.owner, "Content-Type": "application/pdf" }, body: pdf },
+  );
+  const ownBody = await own.json();
+  assert.equal(own.status, 201, JSON.stringify(ownBody));
+  assert.equal((await call(`/api/nominations/horses/${colt}/nominations/${ageRace}/documents`, tokens.stranger)).status, 403);
+  assert.equal((await call(`/api/nominations/horses/${colt}/nominations/${ageRace}/documents`, tokens.viewer)).status, 403);
+  const mine = await call(`/api/nominations/horses/${colt}/nominations/${ageRace}/documents`, tokens.owner);
+  assert.equal(mine.status, 200);
+  assert.equal(mine.data.documents.length, 1);
+  assert.equal(
+    (await call(`/api/nominations/horses/${colt}/nominations/${ageRace}/documents/${ownBody.document.id}`, tokens.stranger, { method: "DELETE" })).status,
+    403,
+  );
+  const gone = await call(`/api/nominations/horses/${colt}/nominations/${ageRace}/documents/${ownBody.document.id}`, tokens.owner, { method: "DELETE" });
+  assert.equal(gone.status, 200);
+  auth.destroySession(adminToken);
+});
+
+test("race-day events stay staged until verified, then show on the timeline and calendar", async () => {
+  const admin = crypto.randomUUID();
+  await db.query("insert into auth.users(id, email) values ($1, $2)", [admin, "nom-events@example.test"]);
+  await db.query("select public.ensure_account($1)", [admin]);
+  const adminToken = session(admin, "nom-events@example.test", "admin");
+  const made = await call("/api/admin/nominations/races", adminToken, {
+    method: "POST",
+    body: { name: "Dash Stakes", year: 2027, raceDateStart: "2027-12-18", seriesKey: "dash-2027", status: "published" },
+  });
+  assert.equal(made.status, 201, JSON.stringify(made.data));
+  assert.equal(made.data.race.seriesKey, "dash-2027");
+  const raceId = made.data.race.id;
+  const staged = await call(`/api/admin/nominations/races/${raceId}/events`, adminToken);
+  assert.equal(staged.data.events.length, 1);
+  assert.equal(staged.data.events[0].kind, "stakes_day");
+  assert.equal(staged.data.events[0].type, "stakes");
+  assert.equal(staged.data.events[0].status, "staged");
+  assert.equal((await call(`/api/nominations/races/${raceId}/timeline`, tokens.owner)).status, 404);
+
+  const trial = await call(`/api/admin/nominations/races/${raceId}/events`, adminToken, {
+    method: "POST",
+    body: { kind: "trial", eventDate: "2027-12-04", track: "Los Alamitos", notes: "Trials" },
+  });
+  assert.equal(trial.status, 201, JSON.stringify(trial.data));
+  const afterTrial = await call(`/api/admin/nominations/races/${raceId}/events`, adminToken);
+  assert.equal(afterTrial.data.events.some((row) => row.kind === "stakes_day"), false);
+  assert.equal(afterTrial.data.events.some((row) => row.kind === "trial" && row.status === "staged"), true);
+
+  const deadline = await call("/api/admin/nominations/deadlines", adminToken, {
+    method: "POST",
+    body: { raceId, kind: "sustaining", label: "Sustaining", dueOn: "2027-11-01", amountCents: 10000 },
+  });
+  assert.equal(deadline.status, 201, JSON.stringify(deadline.data));
+  const verifiedDeadline = await call(`/api/admin/nominations/deadlines/${deadline.data.deadline.id}/verify`, adminToken, {
+    method: "POST",
+    body: { officialUrl: "https://example.com/dash", lastVerifiedOn: "2026-12-01", sourceLabel: "Track", publish: true },
+  });
+  assert.equal(verifiedDeadline.status, 200, JSON.stringify(verifiedDeadline.data));
+  const beforePublish = await call(`/api/nominations/races/${raceId}/timeline`, tokens.owner);
+  assert.equal(beforePublish.status, 200, JSON.stringify(beforePublish.data));
+  assert.equal(beforePublish.data.timeline.some((row) => row.type === "deadline"), true);
+  assert.equal(beforePublish.data.timeline.some((row) => row.type === "trial"), false);
+
+  const published = await call(`/api/admin/nominations/races/${raceId}/events/${trial.data.event.id}/verify`, adminToken, {
+    method: "POST",
+    body: { officialUrl: "https://example.com/dash-trials", lastVerifiedOn: "2026-12-01", publish: true },
+  });
+  assert.equal(published.status, 200, JSON.stringify(published.data));
+  assert.equal(published.data.published, true);
+  assert.equal(published.data.event.type, "trial");
+
+  const sibling = await call("/api/admin/nominations/races", adminToken, {
+    method: "POST",
+    body: { name: "Dash Final", year: 2027, raceDateStart: "2027-12-18", seriesKey: "dash-2027", status: "published" },
+  });
+  assert.equal(sibling.status, 201, JSON.stringify(sibling.data));
+  const siblingDeadline = await call("/api/admin/nominations/deadlines", adminToken, {
+    method: "POST",
+    body: { raceId: sibling.data.race.id, kind: "entry_fee", label: "Entry", dueOn: "2027-12-10", amountCents: 20000 },
+  });
+  await call(`/api/admin/nominations/deadlines/${siblingDeadline.data.deadline.id}/verify`, adminToken, {
+    method: "POST",
+    body: { officialUrl: "https://example.com/dash-final", lastVerifiedOn: "2026-12-01", publish: true },
+  });
+  const finalEvent = await call(`/api/admin/nominations/races/${sibling.data.race.id}/events`, adminToken, {
+    method: "POST",
+    body: { kind: "final", eventDate: "2027-12-18", track: "Los Alamitos" },
+  });
+  await call(`/api/admin/nominations/races/${sibling.data.race.id}/events/${finalEvent.data.event.id}/verify`, adminToken, {
+    method: "POST",
+    body: { officialUrl: "https://example.com/dash-final-day", lastVerifiedAt: "2026-12-01T12:00:00.000Z", publish: true },
+  });
+
+  const timeline = await call(`/api/nominations/races/${raceId}/timeline`, tokens.owner);
+  assert.equal(timeline.status, 200, JSON.stringify(timeline.data));
+  assert.equal(timeline.data.seriesKey, "dash-2027");
+  const dates = timeline.data.timeline.map((row) => row.date);
+  assert.deepEqual(dates, [...dates].sort());
+  assert.equal(timeline.data.timeline.some((row) => row.type === "trial" && row.date === "2027-12-04"), true);
+  assert.equal(timeline.data.timeline.some((row) => row.type === "final" && row.raceId === sibling.data.race.id), true);
+
+  const horse = await call("/api/community/horses", tokens.owner, {
+    method: "POST",
+    body: { name: "Dash Colt", breed: "Quarter Horse", sex: "colt", foaledYear: 2025 },
+  });
+  const nominated = await call(`/api/nominations/horses/${horse.data.horse.id}/nominations/${raceId}`, tokens.owner, {
+    method: "PUT",
+    body: { status: "nominated" },
+  });
+  assert.equal(nominated.status, 200, JSON.stringify(nominated.data));
+  const trialsOnly = await call(`/api/nominations/horses/${horse.data.horse.id}/schedule?types=trial`, tokens.owner);
+  assert.equal(trialsOnly.status, 200, JSON.stringify(trialsOnly.data));
+  assert.equal(trialsOnly.data.schedule.length > 0, true);
+  assert.equal(trialsOnly.data.schedule.every((row) => row.type === "trial"), true);
+
+  const month = await call("/api/nominations/races?month=2027-12&types=trial", tokens.owner);
+  assert.equal(month.status, 200, JSON.stringify(month.data));
+  assert.equal(month.data.items.length > 0, true);
+  assert.equal(month.data.items.every((row) => row.type === "trial"), true);
+  const bad = await call("/api/nominations/races?types=nope", tokens.owner);
+  assert.equal(bad.status, 400);
+  auth.destroySession(adminToken);
+});
+
+test("a trial reminder is sent once, 7 days before, and the off switch skips it", async () => {
+  const quiet = crypto.randomUUID();
+  await db.query("insert into auth.users(id, email) values ($1, $2)", [quiet, "trial-quiet@example.test"]);
+  await db.query("select public.ensure_account($1)", [quiet]);
+  const row = await pointedHorse(quiet, "Trial Colt", "2027-03-01");
+  const event = await db.query(
+    "insert into nomination_race_events (race_id, kind, event_date, track, status) values ($1, 'trial', '2027-02-28', 'Los Alamitos', 'published') returning id",
+    [row.raceId],
+  );
+  const ref = `nomevent:${quiet}:${event.rows[0].id}:d7`;
+  await db.query(
+    "insert into nomination_reminder_prefs (account_id, enabled, days_before, timezone) values ($1, false, '{14,7,1}', 'America/Denver')",
+    [quiet],
+  );
+  await runNominationReminders(Date.parse("2027-02-21T16:00:00Z"));
+  await notifySettled();
+  assert.equal((await db.query("select count(*)::int as n from chat_alerts where ref = $1", [ref])).rows[0].n, 0);
+  await db.query("update nomination_reminder_prefs set enabled = true where account_id = $1", [quiet]);
+  await runNominationReminders(Date.parse("2027-02-21T15:00:00Z"));
+  await notifySettled();
+  assert.equal((await db.query("select count(*)::int as n from chat_alerts where ref = $1", [ref])).rows[0].n, 0);
+  await runNominationReminders(Date.parse("2027-02-21T16:00:00Z"));
+  await notifySettled();
+  assert.equal((await db.query("select count(*)::int as n from chat_alerts where ref = $1", [ref])).rows[0].n, 1);
+  await runNominationReminders(Date.parse("2027-02-21T16:10:00Z"));
+  await notifySettled();
+  assert.equal((await db.query("select count(*)::int as n from chat_alerts where ref = $1", [ref])).rows[0].n, 1);
 });

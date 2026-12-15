@@ -10,14 +10,14 @@ A signed-out caller gets **401** `{ "error": "Sign in to continue." }`. The cale
 
 These are the paths in the website client. Older aliases (`PUT .../races/:raceId`, `PUT .../deadlines/:deadlineId`, `GET .../horses/:horseId`) still answer.
 
-- `GET /api/nominations/my-schedule?window=week|month|unpaid` — `week` is the next 7 days, `month` the next 31, `unpaid` is deadlines not marked paid, confirmed, or not applicable. Each item includes `horseId`, `horseName`, `expectedFoal`, `damName`, `foalYear`, `raceId`, `raceName`, `deadlineId`, `dueOn`, `amountCents`, `payeeName`, `paymentUrl`, `howToPay`, and `paymentStatus`. `paymentUrl` is set only when the payee link is marked verified.
+- `GET /api/nominations/my-schedule?window=week|month|unpaid&types=deadline,trial,final,stakes` — `week` is the next 7 days, `month` the next 31, `unpaid` is deadlines not marked paid, confirmed, or not applicable. Each item includes `type`, `horseId`, `horseName`, `expectedFoal`, `damName`, `foalYear`, `raceId`, `raceName`, `deadlineId`, `dueOn`, `deadlineDate`, `documentCount`, `amountCents`, `payeeName`, `paymentUrl`, `howToPay`, and `paymentStatus`. `type` is `deadline`, `trial`, `final`, `stakes`, `consolation`, `entry_box`, or `race` (the race date). `paymentUrl` is set only when the payee link is marked verified. `deadlineDate` is the deadline's due date, or the event date for a race-day row. `documentCount` is how many official copies are stored for that race. `types` keeps only those types. Omit it to return every type.
 - `GET /api/nominations/horses/:horseId/schedule` — the same item shape, with no window.
 - `GET /api/nominations/horses/:horseId/suggestions` — `{ eligible, unclear, fixes }`. `unclear` is the same list as `unknown`. Each race has `raceId`, `raceName`, `trackName`, `year`, `reasons` (strings), and `fixes: [{ horseId, field, label }]`. An in-foal mare also returns `expectedFoal: { expectedFoal, label, damName, foalYear, coveringStallion, eligible, unclear }`.
 - `GET /api/nominations/horses/:horseId/nominations` — `{ canEdit, nominations: [{ raceId, raceName, trackName, status, deadlines }] }`.
 - `PUT /api/nominations/horses/:horseId/nominations/:raceId` — `{ "status": "nominated" }`.
 - `PUT /api/nominations/horses/:horseId/payments/:deadlineId` — `{ "status": "paid" }`.
-- `GET /api/nominations/regions`, `GET /api/nominations/tracks`, `GET /api/nominations/races`, `GET /api/nominations/races/:raceId` (deadlines are on `race.deadlines`), `GET` and `PUT /api/nominations/reminders`, `POST /api/nominations/corrections`.
-- Admin: `GET/POST /api/admin/nominations/races`, `GET/POST /api/admin/nominations/deadlines` (`raceId` query or body), `GET/POST /api/admin/nominations/payees` (`paymentUrl` is returned to members only when `paymentUrlVerified` is true or the payee `status` is `verified`), `POST /api/admin/nominations/import`, `GET /api/admin/nominations/staging`, `POST /api/admin/nominations/staging/:id/verify` (`publish: true` also publishes the race), `GET /api/admin/nominations/corrections`, `POST /api/admin/nominations/corrections/:id` with `{ "status": "applied" }` or `"declined"`.
+- `GET /api/nominations/regions`, `GET /api/nominations/tracks`, `GET /api/nominations/races` (race cards, plus `items` for deadlines and race-day events), `GET /api/nominations/races/:raceId` (deadlines are on `race.deadlines`, published events on `race.events`; `documentCount` is on the race and on each race card), `GET /api/nominations/races/:raceId/timeline`, `GET /api/nominations/races/:raceId/documents`, `GET` and `PUT /api/nominations/reminders`, `GET/POST/DELETE /api/nominations/horses/:horseId/deadlines/:deadlineId/reminders`, `POST /api/nominations/corrections`.
+- Admin: `GET/POST /api/admin/nominations/races`, `GET/POST /api/admin/nominations/deadlines` (`raceId` query or body), `GET/POST /api/admin/nominations/payees` (`paymentUrl` is returned to members only when `paymentUrlVerified` is true or the payee `status` is `verified`), `POST /api/admin/nominations/import`, `GET /api/admin/nominations/staging`, `POST /api/admin/nominations/staging/:id/verify` (`publish: true` also publishes the race), `GET/POST /api/admin/nominations/races/:raceId/events`, `PATCH/DELETE /api/admin/nominations/races/:raceId/events/:eventId`, `POST /api/admin/nominations/races/:raceId/events/:eventId/verify`, `POST /api/admin/nominations/races/:raceId/documents`, `DELETE /api/admin/nominations/races/:raceId/documents/:documentId`, `GET /api/admin/nominations/corrections`, `POST /api/admin/nominations/corrections/:id` with `{ "status": "applied" }` or `"declined"`.
 
 Dates are `YYYY-MM-DD`. Money is integer cents. Ids are uuids. A missing database table answers **503** `{ "error": "Nominations are unavailable.", "code": "unavailable" }`.
 
@@ -455,21 +455,97 @@ Open foal-crop deadlines for an expected foal are included even when not pointed
 
 `kind` `race` has `deadline: null` and uses `raceDateStart`.
 
+### Official copies
+
+`GET /api/nominations/races/:raceId/documents` lists the copies stored for a race a member can already see (published, with a verified published deadline). A draft or unpublished race is **404**. Each document has `id`, `raceId`, `deadlineId`, `title`, `kind` (`nomination_form`, `conditions`, `payment_form`), `sourceUrl`, `fetchedAt`, `verifiedAt`, `contentType`, `byteSize`, a short-lived `url`, and `disclaimer`. The storage path is not returned.
+
+`documentCount` on a race card, a race detail, and a schedule item is the number of those copies.
+
+`POST /api/admin/nominations/races/:raceId/documents` stores one copy. Send JSON `{ "fetchFromUrl", "title", "kind", "deadlineId" }` or the raw PDF or image with `title`, `kind`, and optional `deadlineId` on the query string. `fetchFromUrl` must be an `https` link already saved as a verified official URL on that race or on one of its verified deadlines. The fetch uses `StayblzArchiveBot/1.0` and stops with **403** `{ "code": "robots" }` when the site's robots.txt disallows it or answers 401 or 403. Only PDF, JPEG, PNG, WebP, and GIF, at most 20 MB. A title or file that looks like it contains a Social Security number is **400**. Nothing is written into the form.
+
+`DELETE /api/admin/nominations/races/:raceId/documents/:documentId` removes the row and the file.
+
+### A horse's own copies
+
+`GET /api/nominations/horses/:horseId/nominations/:raceId/documents`
+
+`POST` the same path with the raw file and query `title`, `kind` (`filled_form`, `receipt`, or `check_photo`), and optional `deadlineId`.
+
+`DELETE .../documents/:documentId`
+
+The horse must already be nominated to that race. An owner or a trainer who can mark paid can add a copy. A view-only trainer, a vet, a farrier, or anyone with no tie to the horse gets **403** `nomination_access`. The person who uploaded it, or an owner, can delete it. These files stay private. The response is a short-lived `url`, not a public link.
+
+### Race-day events
+
+A race can carry a `seriesKey` (lowercase letters, numbers, and hyphens). Races that share a key are one series, such as futurity trials and the final. The key is on the race card and on `GET /api/nominations/races/:raceId`.
+
+`GET /api/nominations/races` still returns `races`. It also returns `items`: deadlines and published race-day events in the same `month`, `from`, or `to` window, sorted by date. Each item has `type`, `date`, `raceId`, `raceName`, `seriesKey`, `trackName`, `id`, `kind`, and `label`. `type` is `deadline`, `trial`, `final`, `stakes`, `consolation`, or `entry_box`. `kind` for an event is the stored value, so a stakes day is `type: "stakes"` and `kind: "stakes_day"`.
+
+`types` is a comma-separated filter on that list and on both schedule routes. Allowed values are `deadline`, `trial`, `final`, `stakes`, `consolation`, `entry_box`, and `race`. An unknown value is **400** `invalid`. The month list stays signed in. It is not a public page.
+
+`GET /api/nominations/races/:raceId/timeline` returns `{ raceId, seriesKey, timeline }`. The timeline is that race's verified published deadlines and published events, in date order. When `seriesKey` is set, it also includes the other published races in the series. A draft race, or a race with no verified published deadline, is **404**. A staged or verified event is not in this list.
+
+Schedule rows for a horse the person has nominated include those published events. `type` is set on every schedule row. An event row has `eventId`, `kind: "event"`, and `paymentStatus: null`.
+
+A race saved with a start date and no trial in its series gets one staged `stakes_day` event on that date. Adding a trial removes that staged row when it has no source link. It is not shown to members until an admin verifies and publishes it.
+
+### Admin events
+
+`GET /api/admin/nominations/races/:raceId/events` lists every status.
+
+`POST` the same path:
+
+```json
+{ "kind": "trial", "eventDate": "2027-11-20", "track": "Los Alamitos", "notes": "Trials", "sourceUrl": "https://example.com/trials" }
+```
+
+`kind` is `trial`, `final`, `consolation`, `stakes_day`, or `entry_box`. The row starts as `staged`. **201** `{ event }`.
+
+`PATCH /api/admin/nominations/races/:raceId/events/:eventId` changes `kind`, `eventDate`, `track`, `notes`, or `sourceUrl`. It does not publish.
+
+`DELETE` the same path removes the row.
+
+`POST .../events/:eventId/verify` matches deadline verify:
+
+```json
+{ "officialUrl": "https://example.com/trials", "lastVerifiedOn": "2026-12-01", "sourceLabel": "Track", "publish": true }
+```
+
+`lastVerifiedAt` (an ISO time) can be sent instead of `lastVerifiedOn`. Without `publish`, status becomes `verified`. With `publish: true`, status becomes `published` and members can see it. **200** `{ event, published }`.
+
 ### `GET /api/nominations/reminders`
 
 ### `PUT /api/nominations/reminders`
 
 ```json
-{ "enabled": true, "daysBefore": [14, 5, 1], "remindTrainers": false }
+{ "enabled": true, "daysBefore": [14, 7, 1], "timezone": "America/Denver", "remindTrainers": false }
 ```
 
-`daysBefore` may only contain `14`, `5`, `1`, and `0`. Default for a new account is enabled, `[14, 5, 1]`, trainers off. **200** returns the same shape.
+Automatic reminders are 14, 7, and 1 day before. `daysBefore` may only contain those three. They are on for an account with no row. `enabled: false` turns them off for that person. `timezone` is an IANA name, default `America/Denver`. **200** returns `enabled`, `daysBefore`, `remindTrainers`, and `timezone`.
 
-Reminders are bell and Web Push through `notify()` only. No email and no SMS. The timer runs every 15 minutes, sends nothing before 8:00 America/Denver, claims the step before sending, and sends each step once. `NOMINATION_REMINDERS=off` stops the timer. The flag being off also sends nothing.
+Reminders are bell and Web Push through `notify()` only. No email and no SMS. The timer runs every 15 minutes. It sends once the local time in that person's timezone is 9:00 or later, claims the step before sending, and sends each person, deadline, and offset once. `NOMINATION_REMINDERS=off` stops the timer. The flag being off also sends nothing.
 
-A step is `d14`, `d5`, `d1`, or `d0` when that day is in `daysBefore`, counted back from `dueOn`. `sendby` is the morning of `latestPostmarkOn` when that date is set and is not the same as `dueOn`. Reminders cover every pointed nomination the account should hear about, including foals, yearlings, and `{dam} {year} foal`. They stop for `withdrawn`, `ineligible`, and payment `paid`, `confirmed`, or `not_applicable`.
+Steps are `d14`, `d7`, and `d1`, counted back from `dueOn`. They cover every pointed nomination the account owns or trains, including foals, yearlings, and `{dam} {year} foal`. They stop for `withdrawn`, `ineligible`, and payment `paid`, `confirmed`, or `not_applicable`.
 
-Who is told: the lead owner and accepted co-owners whose own reminder switch is on, for their horses. A trainer with `edit_records` or `edit_records_and_bill` is told when their own switch is on, or when the lead owner's `remindTrainers` is on. Vets and farriers are not told.
+Published trials and finals use the same on/off switch and the same 9:00 local send. Those steps are 7 days and 1 day before the event, once per person, event, and offset. A paid mark does not stop a trial or final reminder. The horse has to be nominated (pointed).
+
+Who is told: the lead owner and accepted co-owners, when their own switch is on. A trainer with `edit_records` or `edit_records_and_bill` is told when their own switch is on. Vets and farriers are not told.
+
+### Extra reminders
+
+`GET /api/nominations/horses/:horseId/deadlines/:deadlineId/reminders` lists only the caller's rows.
+
+`POST` the same path:
+
+```json
+{ "daysBefore": 7, "note": "Mail the check" }
+```
+
+or `{ "remindAt": "2026-12-22T16:00:00.000Z", "note": "Mail the check" }`. `daysBefore` is `14`, `7`, or `1`, and the time is 9:00 in the caller's timezone on that day. `note` is optional, at most 200 characters. A person can keep 5 on one deadline (**409** `limit` after that). The deadline must be verified and published.
+
+`DELETE .../reminders/:reminderId` removes one of the caller's rows. A stranger gets **404**. A view-only trainer, vet, or farrier gets **403**.
+
+The same timer sends a row once `remindAt` has passed and `sent_at` is still empty, then sets `sent_at`. A paid, confirmed, or not-applicable mark skips it.
 
 ### `POST /api/nominations/corrections`
 

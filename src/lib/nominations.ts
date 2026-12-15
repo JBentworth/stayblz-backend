@@ -3,6 +3,7 @@
  * Members only receive published races and verified, published deadlines.
  */
 import { utahToday } from "./appTime";
+import { eventDate, eventLabel, eventType, eventsFor, parseTypes, presentEvent } from "./nominationEvents";
 import { horseAccess, ownerIds, type HorseAccess } from "./communityHorses";
 import {
   DISCLAIMER,
@@ -283,6 +284,7 @@ export function presentRace(race: Record<string, unknown>, track: Record<string,
     formUrl: orNull(text(race.form_url)),
     officialPageUrl: orNull(text(race.official_page_url)),
     track: trackView(track, true),
+    seriesKey: text(race.series_key),
     regions,
     eligibility: eligibilityView(race),
     status: race.status,
@@ -430,6 +432,7 @@ function card(catalog: Catalog, race: Record<string, unknown>, today: string) {
     trackId: track?.id ?? "",
     trackName: track?.name ?? "",
     track: track ? { id: track.id, name: track.name, shortName: track.short_name ?? "" } : null,
+    seriesKey: text(race.series_key),
     regionIds: regionsOf(catalog, race.id as string).map((region) => region.id),
     regions: regionsOf(catalog, race.id as string),
     raceDateStart: day(race.race_date_start),
@@ -447,10 +450,20 @@ function card(catalog: Catalog, race: Record<string, unknown>, today: string) {
   };
 }
 
-function inRange(race: Record<string, unknown>, deadlines: Record<string, unknown>[], from: string, to: string) {
+function inRange(race: Record<string, unknown>, deadlines: Record<string, unknown>[], events: Record<string, unknown>[], from: string, to: string) {
   if (!from && !to) return true;
-  const dates = [day(race.race_date_start), day(race.race_date_end), ...deadlines.map((row) => day(row.due_on))].filter((value): value is string => !!value);
+  const dates = [
+    day(race.race_date_start),
+    day(race.race_date_end),
+    ...deadlines.map((row) => day(row.due_on)),
+    ...events.map((row) => eventDate(row.event_date)),
+  ].filter((value): value is string => !!value);
   return dates.some((date) => (!from || date >= from) && (!to || date <= to));
+}
+
+function inWindow(date: string | null, from: string, to: string) {
+  if (!from && !to) return true;
+  return !!date && (!from || date >= from) && (!to || date <= to);
 }
 
 export async function listRegions() {
@@ -486,20 +499,59 @@ export async function listRaces(query: Record<string, unknown>) {
   const region = text(query.region);
   const track = text(query.track);
   if (track && !isUuid(track)) throw new NominationError(400, "Track was not found.", "invalid");
+  const picked = parseTypes(text(query.types));
+  if (picked.error) throw new NominationError(400, picked.error, "invalid");
   const catalog = await loadCatalog(false);
   const today = utahToday();
+  const loaded = await eventsFor(catalog.races.map((race) => race.id as string), true);
+  if (loaded.error) throwDb(loaded.error);
   const races = catalog.races
     .filter((race) => {
       const deadlines = catalog.deadlines.filter((row) => row.race_id === race.id);
+      const events = loaded.rows.filter((row) => row.race_id === race.id);
       if (track && race.track_id !== track) return false;
       if (region && !regionsOf(catalog, race.id as string).some((item) => item.slug === region)) return false;
-      return inRange(race, deadlines, from, to);
+      return inRange(race, deadlines, events, from, to);
     })
     .map((race) => card(catalog, race, today))
     .sort((a, b) => a.sort.localeCompare(b.sort) || String(a.name).localeCompare(String(b.name)))
     .slice(0, 200)
     .map(({ sort: _sort, ...race }) => race);
-  return { races };
+  const counts = await raceDocumentCounts(races.map((race) => race.id as string));
+  const withCounts = races.map((race) => ({ ...race, documentCount: counts.get(race.id as string) ?? 0 }));
+  const items = calendarItems(catalog, loaded.rows, withCounts.map((race) => race.id as string), from, to)
+    .filter((item) => !picked.types || picked.types.has(item.type));
+  return { races: withCounts, items };
+}
+
+function calendarItems(catalog: Catalog, events: Record<string, unknown>[], raceIds: string[], from: string, to: string) {
+  const wanted = new Set(raceIds);
+  const items: { type: string; date: string; raceId: string; raceName: string; seriesKey: string; trackName: string; id: string; kind: string; label: string }[] = [];
+  for (const race of catalog.races) {
+    if (!wanted.has(race.id as string)) continue;
+    const track = race.track_id ? catalog.tracks.get(race.track_id as string) : undefined;
+    const base = { raceId: race.id as string, raceName: String(race.name), seriesKey: text(race.series_key), trackName: text(track?.name) };
+    for (const deadline of catalog.deadlines.filter((row) => row.race_id === race.id)) {
+      const date = day(deadline.due_on);
+      if (!inWindow(date, from, to) || !date) continue;
+      items.push({ ...base, type: "deadline", date, id: deadline.id as string, kind: String(deadline.kind), label: String(deadline.label ?? "") });
+    }
+    for (const event of events.filter((row) => row.race_id === race.id)) {
+      const date = eventDate(event.event_date);
+      if (!inWindow(date, from, to) || !date) continue;
+      items.push({ ...base, type: eventType(String(event.kind)), date, id: event.id as string, kind: String(event.kind), label: eventLabel(String(event.kind)), trackName: text(event.track) || base.trackName });
+    }
+  }
+  return items.sort((a, b) => a.date.localeCompare(b.date) || a.raceName.localeCompare(b.raceName));
+}
+
+async function raceDocumentCounts(raceIds: string[]) {
+  const counts = new Map<string, number>();
+  if (!raceIds.length) return counts;
+  const { data, error } = await supabase.from("nomination_documents").select("race_id").in("race_id", raceIds).limit(5000);
+  if (error) throwDb(error);
+  for (const row of data ?? []) counts.set(row.race_id as string, (counts.get(row.race_id as string) ?? 0) + 1);
+  return counts;
 }
 
 export async function raceDetail(raceId: string, admin: boolean) {
@@ -513,7 +565,53 @@ export async function raceDetail(raceId: string, admin: boolean) {
     .map((row) => presentDeadline(row, row.payee_id ? catalog.payees.get(row.payee_id as string) : undefined, race.payee_id ? catalog.payees.get(race.payee_id as string) : undefined));
   const track = race.track_id ? catalog.tracks.get(race.track_id as string) : undefined;
   const presented = presentRace(race, track, regionsOf(catalog, raceId));
-  return { race: { ...presented, deadlines }, deadlines };
+  const counts = await raceDocumentCounts([raceId]);
+  const loaded = await eventsFor([raceId], !admin);
+  if (loaded.error) throwDb(loaded.error);
+  const events = loaded.rows.map(presentEvent);
+  return { race: { ...presented, deadlines, events, documentCount: counts.get(raceId) ?? 0 }, deadlines, events };
+}
+
+export async function raceTimeline(raceId: string) {
+  if (!isUuid(raceId)) throw new NominationError(404, "That race was not found.", "not_found");
+  const catalog = await loadCatalog(false);
+  const race = catalog.races.find((row) => row.id === raceId);
+  if (!race) throw new NominationError(404, "That race was not found.", "not_found");
+  const seriesKey = text(race.series_key);
+  const series = seriesKey ? catalog.races.filter((row) => text(row.series_key) === seriesKey) : [race];
+  const loaded = await eventsFor(series.map((row) => row.id as string), true);
+  if (loaded.error) throwDb(loaded.error);
+  const timeline: { type: string; date: string | null; id: string; raceId: string; raceName: string; kind: string; label: string; amountCents?: number | null; track?: string; notes?: string }[] = [];
+  for (const member of series) {
+    for (const deadline of catalog.deadlines.filter((row) => row.race_id === member.id)) {
+      timeline.push({
+        type: "deadline",
+        date: day(deadline.due_on),
+        id: deadline.id as string,
+        raceId: member.id as string,
+        raceName: String(member.name),
+        kind: String(deadline.kind),
+        label: String(deadline.label ?? ""),
+        amountCents: (deadline.amount_cents as number | null) ?? null,
+      });
+    }
+  }
+  for (const event of loaded.rows) {
+    const member = series.find((row) => row.id === event.race_id);
+    timeline.push({
+      type: eventType(String(event.kind)),
+      date: eventDate(event.event_date),
+      id: event.id as string,
+      raceId: String(event.race_id),
+      raceName: String(member?.name ?? ""),
+      kind: String(event.kind),
+      label: eventLabel(String(event.kind)),
+      track: text(event.track),
+      notes: text(event.notes),
+    });
+  }
+  timeline.sort((a, b) => String(a.date ?? "9999-99-99").localeCompare(String(b.date ?? "9999-99-99")) || a.label.localeCompare(b.label));
+  return { raceId, seriesKey, timeline };
 }
 
 function presentNomination(row: Record<string, unknown>, horseName: string, race?: Record<string, unknown>, payments: Record<string, unknown>[] = []) {
@@ -1047,17 +1145,18 @@ function flatItem(
     raceId: race.id,
     raceName: race.name,
     deadlineId: deadline?.id ?? "",
-    label: deadline?.label || race.name,
+    label: deadline?.label || (typeof item.label === "string" && item.label ? item.label : race.name),
     dueOn: (item.date as string | null) ?? null,
+    deadlineDate: deadline?.dueOn ?? (item.kind === "event" ? (item.date as string | null) : null),
     amountCents: deadline?.amountCents ?? null,
     payeeName: text(payee?.name),
     paymentUrl: verifiedPayUrl(payee),
     howToPay: text(payee?.notes) || "",
-    paymentStatus: item.paymentStatus ?? "unpaid",
+    paymentStatus: item.kind === "event" ? null : (item.paymentStatus ?? "unpaid"),
   };
 }
 
-export async function scheduleFor(viewer: string, horseId: string | null, window = "") {
+export async function scheduleFor(viewer: string, horseId: string | null, window = "", types = "") {
   const horses = horseId ? [await openHorse(horseId, viewer)] : await visibleHorses(viewer);
   const catalog = await loadCatalog(false);
   const today = utahToday();
@@ -1072,6 +1171,9 @@ export async function scheduleFor(viewer: string, horseId: string | null, window
     ? await supabase.from("horse_nomination_payments").select("*").in("nomination_id", nomIds).limit(1000)
     : { data: [], error: null };
   if (payments.error) throwDb(payments.error);
+  const pointedRaceIds = [...new Set((nominations.data ?? []).filter((row) => POINTED.has(String(row.status))).map((row) => row.race_id as string))];
+  const loadedEvents = await eventsFor(pointedRaceIds, true);
+  if (loadedEvents.error) throwDb(loadedEvents.error);
   for (const opened of horses) {
     const facts = await loadFacts(opened.horse);
     const foal = expectedFoal(facts);
@@ -1088,6 +1190,7 @@ export async function scheduleFor(viewer: string, horseId: string | null, window
         const payee = (deadline.payee_id ? catalog.payees.get(deadline.payee_id as string) : undefined) ?? (race.payee_id ? catalog.payees.get(race.payee_id as string) : undefined);
         items.push(flatItem({
           date: day(deadline.due_on),
+          type: "deadline",
           kind: "deadline",
           pointed: true,
           subject,
@@ -1102,6 +1205,7 @@ export async function scheduleFor(viewer: string, horseId: string | null, window
       if (start && start >= today) {
         items.push({
           date: start,
+          type: "race",
           kind: "race",
           pointed: true,
           subject,
@@ -1111,6 +1215,25 @@ export async function scheduleFor(viewer: string, horseId: string | null, window
           paymentStatus: null,
           amountDueCents: null,
         });
+      }
+      for (const event of loadedEvents.rows.filter((row) => row.race_id === race.id)) {
+        const when = eventDate(event.event_date);
+        items.push(flatItem({
+          date: when,
+          type: eventType(String(event.kind)),
+          kind: "event",
+          pointed: true,
+          subject,
+          race: { id: race.id, name: race.name, year: race.year, grade: race.grade ?? "", trackName: text(event.track) || track?.name || "" },
+          nominationStatus: nomination.status,
+          deadline: null,
+          eventId: event.id,
+          label: eventLabel(String(event.kind)),
+          notes: text(event.notes),
+          seriesKey: text(race.series_key),
+          paymentStatus: null,
+          amountDueCents: null,
+        }, opened.horse, nomination.subject === "expected_foal", foal?.damName ?? opened.horse.name, (nomination.foal_year as number | null) ?? foal?.foalYear ?? null, undefined));
       }
     }
     if (!foal) continue;
@@ -1137,6 +1260,7 @@ export async function scheduleFor(viewer: string, horseId: string | null, window
         const payee = (deadline.payee_id ? catalog.payees.get(deadline.payee_id as string) : undefined) ?? (entry.race.payee_id ? catalog.payees.get(entry.race.payee_id as string) : undefined);
         items.push(flatItem({
           date: due,
+          type: "deadline",
           kind: "deadline",
           pointed: false,
           subject: { kind: "expected_foal", horseId: opened.horse.id, name: opened.horse.name, label: foal.label, foalYear: foal.foalYear },
@@ -1151,15 +1275,25 @@ export async function scheduleFor(viewer: string, horseId: string | null, window
     }
   }
   items.sort((a, b) => String(a.date ?? "9999-99-99").localeCompare(String(b.date ?? "9999-99-99")));
+  const picked = parseTypes(types);
+  if (picked.error) throw new NominationError(400, picked.error, "invalid");
   const wanted = window === "week" || window === "month" || window === "unpaid" ? window : "";
   if (window && !wanted) throw new NominationError(400, "Window is week, month, or unpaid.", "invalid");
   const end = wanted === "week" ? shiftDay(today, 6) : wanted === "month" ? shiftDay(today, 30) : "";
-  const schedule = items.filter((item) => {
+  const filtered = items.filter((item) => {
+    if (picked.types && !picked.types.has(String(item.type ?? ""))) return false;
     if (!wanted) return true;
     if (wanted === "unpaid") return item.kind === "deadline" && !DONE_PAY.has(String(item.paymentStatus ?? "unpaid"));
     const due = item.date as string | null;
     return !!due && due >= today && due <= end;
   });
+  const raceKey = (item: Record<string, unknown>) => {
+    if (typeof item.raceId === "string" && item.raceId) return item.raceId;
+    const race = item.race as { id?: string } | null;
+    return race?.id ?? "";
+  };
+  const counts = await raceDocumentCounts(filtered.map(raceKey));
+  const schedule: Record<string, unknown>[] = filtered.map((item) => ({ ...item, documentCount: counts.get(raceKey(item)) ?? 0 }));
   return { schedule, items: schedule };
 }
 
@@ -1184,24 +1318,36 @@ export async function upcoming(viewer: string) {
 export async function getReminders(accountId: string) {
   const { data, error } = await supabase.from("nomination_reminder_prefs").select("*").eq("account_id", accountId).maybeSingle();
   if (error) throwDb(error);
-  if (!data) return { enabled: true, daysBefore: [14, 5, 1], remindTrainers: false };
-  return { enabled: data.enabled !== false, daysBefore: list(data.days_before).map(Number), remindTrainers: data.remind_trainers === true };
+  if (!data) return { enabled: true, daysBefore: [14, 7, 1], remindTrainers: false, timezone: "America/Denver" };
+  return {
+    enabled: data.enabled !== false,
+    daysBefore: [14, 7, 1],
+    remindTrainers: data.remind_trainers === true,
+    timezone: data.timezone || "America/Denver",
+  };
 }
 
 export async function setReminders(accountId: string, body: Record<string, unknown>) {
-  const days = Array.isArray(body.daysBefore) ? body.daysBefore.map(Number) : null;
-  if (!days || days.some((day) => ![0, 1, 5, 14].includes(day)) || days.length > 4) {
-    throw new NominationError(400, "Days before can be 14, 5, 1, and 0.", "invalid");
+  const days = Array.isArray(body.daysBefore) ? body.daysBefore.map(Number) : [14, 7, 1];
+  if (days.some((day) => ![1, 7, 14].includes(day)) || days.length > 3) {
+    throw new NominationError(400, "Automatic reminders are 14, 7, and 1 day before.", "invalid");
   }
   const enabled = body.enabled !== false;
   const remindTrainers = body.remindTrainers === true;
+  const timezone = typeof body.timezone === "string" && body.timezone.trim() ? body.timezone.trim() : "America/Denver";
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: timezone }).format();
+  } catch {
+    throw new NominationError(400, "That timezone was not recognized.", "invalid");
+  }
   const existing = await supabase.from("nomination_reminder_prefs").select("account_id").eq("account_id", accountId).maybeSingle();
   if (existing.error) throwDb(existing.error);
+  const fields = { enabled, days_before: [14, 7, 1], remind_trainers: remindTrainers, timezone, updated_at: new Date().toISOString() };
   const saved = existing.data
-    ? await supabase.from("nomination_reminder_prefs").update({ enabled, days_before: days, remind_trainers: remindTrainers, updated_at: new Date().toISOString() }).eq("account_id", accountId).select("*").single()
-    : await supabase.from("nomination_reminder_prefs").insert({ account_id: accountId, enabled, days_before: days, remind_trainers: remindTrainers }).select("*").single();
+    ? await supabase.from("nomination_reminder_prefs").update(fields).eq("account_id", accountId).select("*").single()
+    : await supabase.from("nomination_reminder_prefs").insert({ account_id: accountId, ...fields }).select("*").single();
   if (saved.error || !saved.data) throwDb(saved.error);
-  return { enabled: saved.data.enabled !== false, daysBefore: list(saved.data.days_before).map(Number), remindTrainers: saved.data.remind_trainers === true };
+  return { enabled: saved.data.enabled !== false, daysBefore: [14, 7, 1], remindTrainers: saved.data.remind_trainers === true, timezone: saved.data.timezone };
 }
 
 const CORRECTION_FIELDS = new Set(["dueOn", "amountCents", "label", "formUrl", "payableTo"]);

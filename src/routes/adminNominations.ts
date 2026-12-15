@@ -5,6 +5,7 @@ import { nominationsOn } from "../lib/features";
 import { NominationError, loadCatalog } from "../lib/nominations";
 import { supabase } from "../lib/supabase";
 import * as admin from "../lib/nominationAdmin";
+import * as docs from "../lib/nominationDocuments";
 
 const router = Router();
 const hidden = (res: Response) => res.status(404).json({ error: "Route not found.", code: "route_not_found" });
@@ -104,6 +105,81 @@ router.post("/deadlines", asyncRoute(async (req, res) => {
   try {
     const raceId = typeof req.body?.raceId === "string" ? req.body.raceId : "";
     res.status(201).json(await admin.createDeadline(me(req), raceId, req.body ?? {}));
+  } catch (err) {
+    fail(res, err);
+  }
+}));
+
+const raceFile = express.raw({ type: () => true, limit: "21mb" });
+
+router.post("/races/:raceId/documents", raceFile, asyncRoute(async (req, res) => {
+  try {
+    const raw = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+    const json = raw.length && raw[0] === 0x7b ? (JSON.parse(raw.toString("utf8")) as Record<string, unknown>) : null;
+    res.status(201).json(
+      await docs.addRaceDocument(me(req), req.params.raceId, json
+        ? {
+            title: String(json.title ?? ""),
+            kind: String(json.kind ?? ""),
+            deadlineId: typeof json.deadlineId === "string" ? json.deadlineId : null,
+            fetchFromUrl: typeof json.fetchFromUrl === "string" ? json.fetchFromUrl : undefined,
+          }
+        : {
+            title: String(req.query.title ?? ""),
+            kind: String(req.query.kind ?? ""),
+            deadlineId: typeof req.query.deadlineId === "string" ? req.query.deadlineId : null,
+            body: raw,
+          }),
+    );
+  } catch (err) {
+    if (err instanceof SyntaxError) return res.status(400).json({ error: "That file could not be read.", code: "invalid" });
+    fail(res, err);
+  }
+}));
+
+router.delete("/races/:raceId/documents/:documentId", asyncRoute(async (req, res) => {
+  try {
+    res.json(await docs.deleteRaceDocument(req.params.raceId, req.params.documentId));
+  } catch (err) {
+    fail(res, err);
+  }
+}));
+
+router.get("/races/:raceId/events", asyncRoute(async (req, res) => {
+  try {
+    res.json(await admin.listEvents(req.params.raceId));
+  } catch (err) {
+    fail(res, err);
+  }
+}));
+
+router.post("/races/:raceId/events", asyncRoute(async (req, res) => {
+  try {
+    res.status(201).json(await admin.createEvent(me(req), req.params.raceId, req.body ?? {}));
+  } catch (err) {
+    fail(res, err);
+  }
+}));
+
+router.patch("/races/:raceId/events/:eventId", asyncRoute(async (req, res) => {
+  try {
+    res.json(await admin.updateEvent(me(req), req.params.raceId, req.params.eventId, req.body ?? {}));
+  } catch (err) {
+    fail(res, err);
+  }
+}));
+
+router.delete("/races/:raceId/events/:eventId", asyncRoute(async (req, res) => {
+  try {
+    res.json(await admin.deleteEvent(me(req), req.params.raceId, req.params.eventId));
+  } catch (err) {
+    fail(res, err);
+  }
+}));
+
+router.post("/races/:raceId/events/:eventId/verify", asyncRoute(async (req, res) => {
+  try {
+    res.json(await admin.verifyEvent(me(req), req.params.raceId, req.params.eventId, req.body ?? {}));
   } catch (err) {
     fail(res, err);
   }
