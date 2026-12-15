@@ -36,6 +36,22 @@ function oneOf<T extends readonly string[]>(value: unknown, options: T, label: s
   return value as T[number];
 }
 
+function foalingState(value: unknown): string | null {
+  if (value === undefined || value === null || value === "") return null;
+  if (typeof value !== "string") throw new InputError("Check the foaling state.");
+  const code = value.trim().toUpperCase();
+  if (!/^[A-Z]{2}$/.test(code)) throw new InputError("Foaling state is a two-letter code.");
+  return code;
+}
+
+function coverDay(value: unknown): string | null {
+  if (value === undefined || value === null || value === "") return null;
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) throw new InputError("Cover date is YYYY-MM-DD.");
+  const parsed = Date.parse(`${value}T00:00:00Z`);
+  if (!Number.isFinite(parsed) || new Date(parsed).toISOString().slice(0, 10) !== value) throw new InputError("Enter a valid cover date.");
+  return value;
+}
+
 function optionalInt(value: unknown, min: number, max: number, label: string): number | null {
   if (value === undefined || value === null || value === "") return null;
   const n = typeof value === "string" ? Number(value) : value;
@@ -54,8 +70,11 @@ export function horseInput(body: Record<string, unknown>) {
     color: clean(body.color, 40, "colour"),
     sire: clean(body.sire, 80, "sire"),
     dam: clean(body.dam, 80, "dam"),
-    // Left out when the client does not send it, so an older save does not clear it.
+    // Omitted keys are left unchanged, so an older client does not clear them.
     ...("damSire" in body ? { dam_sire: clean(body.damSire, 80, "dam's sire") || null } : {}),
+    ...("stateBred" in body ? { state_bred: foalingState(body.stateBred) } : {}),
+    ...("inFoalTo" in body ? { in_foal_to: clean(body.inFoalTo, 80, "covering stallion") || null } : {}),
+    ...("coverDate" in body ? { cover_date: coverDay(body.coverDate) } : {}),
     status: oneOf(body.status, HORSE_STATUSES, "status", "racing"),
     trainer: clean(body.trainer, 80, "trainer"),
     location: clean(body.location, 80, "location"),

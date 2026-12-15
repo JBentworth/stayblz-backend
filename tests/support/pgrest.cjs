@@ -290,6 +290,7 @@ const MIGRATIONS = [
   "202612150002_catalog_any_horse.sql",
   "202612160001_qh_catalogs.sql",
   "202612170001_catalog_dam_index.sql",
+  "202612200001_nominations_calendar.sql",
   "202612210001_horse_dam_sire.sql",
 ];
 

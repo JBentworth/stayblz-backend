@@ -72,6 +72,7 @@ test("switched-off features are hidden and the rest of a horse still works", asy
     catalogAnyHorse: false,
     qhCatalogs: false,
     filingWizard: true,
+    nominationsCalendar: false,
   });
   const created = await call("/api/community/horses", { method: "POST", body: { name: "Plain Horse", breed: "Thoroughbred", status: "racing", visibility: "members" } });
   assert.equal(created.status, 201, JSON.stringify(created.data));

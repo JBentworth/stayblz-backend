@@ -53,6 +53,7 @@ export function featureFlags() {
     catalogAnyHorse: catalogAnyHorseOn(),
     qhCatalogs: qhCatalogsOn(),
     filingWizard: featureOn("filingWizard"),
+    nominationsCalendar: nominationsOn(),
   };
 }
 
@@ -74,6 +75,11 @@ export function catalogAnyHorseOn() {
 /** Off unless set to on. An unset paywall leaves catalog pages free and never calls Stripe. */
 export function catalogPaywallOn() {
   return (process.env.FEATURE_CATALOG_PAYWALL ?? "").trim().toLowerCase() === "on";
+}
+
+/** Off unless the value is exactly "on". Anything else hides the nominations calendar. */
+export function nominationsOn() {
+  return (process.env.FEATURE_NOMINATIONS_CALENDAR ?? "").trim() === "on";
 }
 
 const hidden = (res: Response) => res.status(404).json({ error: "Route not found.", code: "route_not_found" });

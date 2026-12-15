@@ -73,6 +73,7 @@ event with `accountStore.record(...)`.
 | Stayblz news | a published Updates post (≤3 days old) | every active member, once |
 | For admins | someone new joined | active admins and superadmins |
 | Team tasks (`audience = 'board'`, 2026-12-11) | given a task, comments, @mentions, a step change ("ready for your QA check" to the reporter), due tomorrow / today / overdue (`lib/teamTaskReminders.ts`, every 15 min, from 8 AM Utah, once per step), added to the board | the task's people + its reporter; mentions only to the person named |
+| My horses | a nomination or payment mark changed by someone else; a payment coming up (`lib/nominationReminders.ts`, every 15 min, at 9 AM in the person's timezone, default America/Denver, 14, 7, and 1 days before, once per person and deadline and offset; trials and finals 7 and 1 days before; plus extra reminders they set; bell and Web Push only) | the horse's owners and trainers who can mark a nomination, when their own switch is on |
 
 ## Phones and iPhones
 
