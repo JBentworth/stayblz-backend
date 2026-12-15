@@ -54,6 +54,8 @@ export function horseInput(body: Record<string, unknown>) {
     color: clean(body.color, 40, "colour"),
     sire: clean(body.sire, 80, "sire"),
     dam: clean(body.dam, 80, "dam"),
+    // Left out when the client does not send it, so an older save does not clear it.
+    ...("damSire" in body ? { dam_sire: clean(body.damSire, 80, "dam's sire") || null } : {}),
     status: oneOf(body.status, HORSE_STATUSES, "status", "racing"),
     trainer: clean(body.trainer, 80, "trainer"),
     location: clean(body.location, 80, "location"),

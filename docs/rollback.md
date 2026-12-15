@@ -188,3 +188,7 @@ pm2 save
 ```
 
 `FEATURE_CATALOG_ANY_HORSE` and `FEATURE_QH_CATALOGS` stay off when the line is missing. Online Fasig fetches stop only when `CATALOG_RESOLVE_ONLINE` is `off`. Deleting that line turns Quarter Horse catalogs off and leaves online resolve on. Do not put `FEATURE_CATALOG_PAYWALL` back. Lookup stays off until `catalog-flags-on.yml` is run by hand.
+
+## Dam's sire
+
+`owner_horses.dam_sire` is a nullable name, up to 80 characters, the same limit as sire and dam. The horse read returns it as `damSire`. A save that leaves `damSire` out does not change it. To remove the column, with Jason's approval, after this API is no longer deployed: apply `migrations/202612210001_horse_dam_sire.down.sql`. It drops only that column.
