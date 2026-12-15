@@ -81,6 +81,39 @@ test("an exact page keeps a short dam line when blocks are merged", () => {
   assert.equal(merged.identity, "exact");
 });
 
+test("a sale note is a produce update and does not replace the dam paragraph", () => {
+  const { buildOwnCatalog } = require("../dist/lib/auction/catalogBuild");
+  const { blocksFromCatalog, composeFromBlocks } = require("../dist/lib/auction/catalogBlocks");
+  const note = "1st dam has a '25 TACITUS, '24 MANDALOUN sold for $150k as yearling 2nd dam has a '26 FLIGHTLINE bought for $500k";
+  const digital = buildOwnCatalog(note, { name: "Santa Luzia", sourceUrl: "https://digital.fasigtipton.com/sales/entry/8629/santa-luzia", fetchedAt: "2026-12-01T00:00:00.000Z" });
+  assert.equal(digital.sections.some((section) => section.id === "dam-1" || section.id === "dam-2"), false);
+  const update = digital.sections.find((section) => section.id === "produce");
+  assert.match(update.text, /Update · 2026-12-01/);
+  assert.match(update.text, /TACITUS/);
+  const stored = blocksFromCatalog(digital, { sire: "Silver State", dam: "Send Me On My Way" });
+  assert.equal(stored.dams.length, 0);
+  const catalog = buildOwnCatalog("1st dam SEND ME ON MY WAY, by Silver Deputy. Dam of 4 foals.", { name: "Half", sourceUrl: "https://www.fasigtipton.com/catalogs/2024/1021/827.pdf", fetchedAt: "2024-10-21T00:00:00.000Z" });
+  const blocks = blocksFromCatalog(catalog, { sire: "Silver State", dam: "Send Me On My Way" });
+  const merged = composeFromBlocks({
+    sire: "Silver State",
+    dam: "Send Me On My Way",
+    own: null,
+    sireBlock: null,
+    damBlocks: [...blocks.dams, { ...blocks.dams[0], generation: 0, body: note, sort_date: "2026-12-01", source_date: "2026-12-01", source_url: digital.sections[0] ? "https://digital.fasigtipton.com/sales/entry/8629/santa-luzia" : "https://digital.fasigtipton.com/sales/entry/8629/santa-luzia" }],
+  });
+  const dam = merged.sections.find((section) => section.id === "dam-1");
+  assert.match(dam.text, /SEND ME ON MY WAY/);
+  assert.match(dam.text, /TACITUS/);
+  const older = composeFromBlocks({
+    sire: "Silver State",
+    dam: "Send Me On My Way",
+    own: null,
+    sireBlock: null,
+    damBlocks: [...blocks.dams, { ...blocks.dams[0], generation: 0, body: note, sort_date: "2020-01-01", source_date: "2020-01-01", source_url: "https://digital.fasigtipton.com/sales/entry/8629/santa-luzia" }],
+  });
+  assert.equal(older.sections.find((section) => section.id === "dam-1").text.includes("TACITUS"), false);
+});
+
 test("catalog block health lists each sale site", async () => {
   const { catalogBlockHealth, recordBlockRun } = require("../dist/lib/auction/catalogBlocks");
   await recordBlockRun("fasig", "failed", "parser returned no text", 0);

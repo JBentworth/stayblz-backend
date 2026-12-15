@@ -11,6 +11,8 @@ import { auctionNameKey } from "./facts";
 import {
   buildOwnCatalog,
   catalogSort,
+  isSaleUpdateNote,
+  produceRecord,
   type BuiltCatalog,
   type BuiltSection,
   type BuiltSpan,
@@ -43,6 +45,16 @@ function sortOf(fetchedAt: string, url: string): string {
   const iso = fetchedAt.match(/^(20\d{2}-\d{2}-\d{2})/);
   if (iso) return iso[1];
   return catalogSort({ sale_date: null, sale_name: fetchedAt, catalog_url: url }).slice(0, 20);
+}
+
+/** Catalog wording only. A sale-update line is not part of the stored paragraph. */
+function catalogBody(text: string): string {
+  return text
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line && !isSaleUpdateNote(line))
+    .join("\n")
+    .trim();
 }
 
 function spansOf(section: BuiltSection): StoredSpan[] {
@@ -88,12 +100,13 @@ export function blocksFromCatalog(built: BuiltCatalog, parents: { sire: string; 
   const damName = parents.dam.trim();
   const sireKey = auctionNameKey(sireName);
   const damKey = auctionNameKey(damName);
-  const sire = built.sections.find((section) => section.id === "sire" && section.text.trim().length > 40);
+  const sireText = catalogBody(built.sections.find((section) => section.id === "sire")?.text ?? "");
+  const sire = sireText.length > 40 ? built.sections.find((section) => section.id === "sire") : undefined;
   const sireRow = sire && sireKey.length >= 2
     ? {
         sire_key: sireKey,
         sire: sireName,
-        body: sire.text,
+        body: sireText,
         spans: spansOf(sire),
         source_url: sire.source.sourceUrl,
         source_date: sire.source.fetchedAt.slice(0, 40),
@@ -107,14 +120,15 @@ export function blocksFromCatalog(built: BuiltCatalog, parents: { sire: string; 
   if (damKey.length < 2) return { sire: sireRow, dams };
   for (const section of built.sections) {
     const generation = generationOf(section.id);
-    if (generation == null || section.text.trim().length < 2) continue;
+    const body = catalogBody(section.text);
+    if (generation == null || body.length < 2 || isSaleUpdateNote(body)) continue;
     dams.push({
       dam_key: damKey,
       generation,
       dam: damName,
       sire_key: sireKey,
       sire: sireName,
-      body: section.text,
+      body,
       spans: spansOf(section),
       source_url: section.source.sourceUrl,
       source_date: section.source.fetchedAt.slice(0, 40),
@@ -173,6 +187,22 @@ function shouldFill(section: BuiltSection | undefined, blockSort: string, keepEx
   return blockSort >= current;
 }
 
+/** A newer sale note is one dated line under the produce record. It does not replace the catalog paragraph. */
+function attachProduceUpdate(sections: BuiltSection[], update: { text: string; sort: string; url: string; from: string }, put: (section: BuiltSection) => void) {
+  const host = sections.find((section) => section.id === "produce" && catalogBody(section.text))
+    ?? sections.find((section) => section.id === "dam-1" && catalogBody(section.text));
+  const hostSort = sortOf(host?.source.fetchedAt ?? "", host?.source.sourceUrl ?? "");
+  if (host && hostSort && update.sort < hostSort) return;
+  const note = update.text.replace(/^Update · [^:\n]*:\s*/i, "").trim();
+  if (!note || (host && host.text.includes(note.slice(0, 48)))) return;
+  const text = produceRecord(host ? catalogBody(host.text) : "", [note], update.sort);
+  if (host) {
+    put({ ...host, text, lines: [{ text, caps: false, kind: "lead", spans: [{ text, bold: false, italic: false }] }] });
+    return;
+  }
+  put(asSection("produce", "Produce record", text, [], update.url, update.sort, update.from));
+}
+
 /** A page for these parents. The horse's own words stay. A block fills a section that is still short. */
 export function composeFromBlocks(input: {
   sire: string;
@@ -194,15 +224,23 @@ export function composeFromBlocks(input: {
     if (index >= 0) sections[index] = section;
     else sections.push(section);
   };
-  if (input.sireBlock && shouldFill(sections.find((section) => section.id === "sire"), input.sireBlock.sort_date, keepExact)) {
+  const updates: { text: string; sort: string; url: string; from: string }[] = [];
+  if (input.sireBlock && !isSaleUpdateNote(input.sireBlock.body) && shouldFill(sections.find((section) => section.id === "sire"), input.sireBlock.sort_date, keepExact)) {
     const row = input.sireBlock;
     put(asSection("sire", "Sire", row.body, row.spans, row.source_url, row.source_date, row.provenance || row.sire));
+  } else if (input.sireBlock && isSaleUpdateNote(input.sireBlock.body)) {
+    updates.push({ text: input.sireBlock.body, sort: input.sireBlock.sort_date, url: input.sireBlock.source_url, from: input.sireBlock.provenance || input.sireBlock.sire });
   }
   for (const row of input.damBlocks) {
+    if (isSaleUpdateNote(row.body)) {
+      updates.push({ text: row.body, sort: row.sort_date, url: row.source_url, from: row.provenance || row.dam });
+      continue;
+    }
     const id = sectionId(row.generation);
     if (!shouldFill(sections.find((section) => section.id === id), row.sort_date, keepExact)) continue;
     put(asSection(id, sectionLabel(row.generation), row.body, row.spans, row.source_url, row.source_date, row.provenance || row.dam));
   }
+  for (const update of updates) attachProduceUpdate(sections, update, put);
   for (const section of sections) {
     if (section.source.sourceUrl) continue;
     section.lines = section.lines.map((line) => ({ ...line, spans: line.spans.map((span) => ({ ...span, bold: false })) }));
