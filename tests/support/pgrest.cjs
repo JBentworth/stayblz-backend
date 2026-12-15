@@ -272,6 +272,8 @@ const MIGRATIONS = [
   "202612120001_formfav_archive.sql",
   "202612120002_public_post_sharing.sql",
   "202612120003_all_posts_shareable.sql",
+  // Not on live yet (waits for approval). Needs only the billing migrations above.
+  "202612120004_billing_dispute_transfers.sql",
   "202612120005_care_network.sql",
   "202612120006_registry_document_center.sql",
   "202612120007_stallion_breeding_reports.sql",

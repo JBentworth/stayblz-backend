@@ -3,6 +3,7 @@ import type { PaymentProvider, ProviderEvent } from "./provider";
 import { rpc } from "./errors";
 import { finishPayment } from "./engine";
 import { afterPayment, announceDispute, billingAdmins } from "./outcomes";
+import { syncDisputeTransfer } from "./disputeTransfers";
 import { billingAlert, money, stableStaff } from "./alerts";
 import { isUuid } from "./input";
 
@@ -40,7 +41,7 @@ export async function handleProviderEvent(provider: PaymentProvider, event: Prov
       return { status: "processed", note: r.returned ? "refund returned" : "refund updated" };
     }
     case "dispute": {
-      const r = await rpc<{ skipped?: string; dispute: { status: string; amount: number; respondBy: string | null }; opened: boolean; stableId: string | null; invoiceId: string; invoiceNumber: string | null }>(
+      const r = await rpc<{ skipped?: string; dispute: { id: string; status: string; amount: number; respondBy: string | null }; opened: boolean; stableId: string | null; invoiceId: string; invoiceNumber: string | null }>(
         supabase,
         "billing_dispute_update",
         {
@@ -59,6 +60,10 @@ export async function handleProviderEvent(provider: PaymentProvider, event: Prov
       );
       if (r.skipped) return { status: "ignored", note: r.skipped };
       await announceDispute(r);
+      // A stable's dispute, with a processor that took the money from Stayblz's balance: move it from the stable's
+      // processor account too. Never fails the webhook (a resend would repeat the alerts above): a move that doesn't go
+      // through now is kept, and the schedule finishes it.
+      if (r.stableId && provider.moveDisputeFunds) await syncDisputeTransfer(provider, r.dispute.id).catch(() => undefined);
       return { status: "processed", note: `dispute ${r.dispute.status}` };
     }
     case "merchant": {
