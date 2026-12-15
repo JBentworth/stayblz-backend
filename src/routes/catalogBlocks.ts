@@ -1,10 +1,12 @@
 import { Router, type Request, type Response } from "express";
 import { catalogSireDamBlocksOn } from "../lib/features";
-import { catalogBlockHealth, pageFromParents } from "../lib/auction/catalogBlocks";
-import { pedigreeFrom } from "../lib/auction/catalogBuild";
+import { catalogBlockHealth, exactParentHip, pageFromParents } from "../lib/auction/catalogBlocks";
+import { pedigreeFrom, type BuiltCatalog } from "../lib/auction/catalogBuild";
+import { loadOwnCatalogPage } from "../lib/auction/catalogBuilt";
 import { asyncRoute } from "../middleware/asyncRoute";
-import { requireAuth, requireRole } from "../middleware/auth";
+import { optionalAuth, requireAuth, requireRole, type AuthenticatedRequest } from "../middleware/auth";
 import { authLimit } from "../middleware/authLimits";
+import { horseForCatalog } from "./auction";
 
 const router = Router();
 const limit = authLimit("catalog-blocks", 30, 60_000);
@@ -33,6 +35,40 @@ router.get(
       ...pedigreeFrom(page),
       identity: page.identity,
       note: page.note,
+    });
+  }),
+);
+
+/**
+ * GET /api/catalog/by-horse/:horseId
+ * The profile catalog card. Uses the horse's stored sire and dam. Same visibility as the horse's catalog pages.
+ * 404 unless FEATURE_CATALOG_SIRE_DAM_BLOCKS is exactly "on".
+ * An exact sire + dam + foal-year hip is Found. Anything else stays "Suggested match · Not verified".
+ */
+router.get(
+  "/by-horse/:horseId",
+  limit,
+  optionalAuth,
+  asyncRoute(async (req: Request, res: Response) => {
+    if (!catalogSireDamBlocksOn()) return res.status(404).json({ error: "Route not found.", code: "route_not_found" });
+    const viewer = (req as AuthenticatedRequest).user?.id ?? "";
+    const horse = await horseForCatalog(req.params.horseId, viewer);
+    if (!horse) return res.status(404).json({ error: "Horse not found." });
+    if ("error" in horse) return res.status(503).json({ error: "The catalog is temporarily unavailable." });
+    const exact = await exactParentHip(horse.sire, horse.dam, horse.year);
+    if (exact) {
+      const opened = await loadOwnCatalogPage(exact as Parameters<typeof loadOwnCatalogPage>[0]).catch(() => null);
+      const built = opened && "built" in opened ? (opened.built as BuiltCatalog) : null;
+      if (built) return res.json({ ...built, ...pedigreeFrom(built), identity: "exact", note: built.note });
+    }
+    const page = await pageFromParents(horse.sire, horse.dam, horse.name);
+    if (!page) return res.status(404).json({ error: "No catalog block is on file for that sire and dam." });
+    const found = !!exact;
+    res.json({
+      ...page,
+      ...pedigreeFrom(page),
+      identity: found ? "exact" : "suggested",
+      note: found ? "" : "Suggested match · Not verified",
     });
   }),
 );

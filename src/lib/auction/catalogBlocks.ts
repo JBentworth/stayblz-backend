@@ -4,7 +4,8 @@
  * Nothing here writes a user account or a horse record.
  */
 import { supabase } from "../supabase";
-import { catalogGet } from "./http";
+import { catalogHead } from "./http";
+import { refreshCatalogSources } from "./catalogRefresh";
 import { catalogSireDamBlocksOn } from "../features";
 import { auctionNameKey } from "./facts";
 import {
@@ -32,7 +33,7 @@ type SireRow = {
 
 type DamRow = SireRow & { dam_key: string; dam: string; generation: number };
 
-const HOUSES = ["fasig", "fasig-digital", "keeneland", "obs", "heritage", "ruidoso", "losalamitos"] as const;
+const HOUSES = ["fasig", "fasig-digital", "keeneland", "obs", "heritage", "ruidoso", "nmhb", "losalamitos"] as const;
 
 export function blocksActive(): boolean {
   return catalogSireDamBlocksOn();
@@ -163,8 +164,13 @@ export async function loadDamBlocks(dam: string): Promise<DamRow[]> {
   return (found.data ?? []) as DamRow[];
 }
 
-function thin(section: BuiltSection | undefined): boolean {
-  return !section || section.text.trim().length < 40;
+/** An exact own page keeps every line it already has. A suggested page takes a newer block. */
+function shouldFill(section: BuiltSection | undefined, blockSort: string, keepExact: boolean): boolean {
+  const text = section?.text.trim() ?? "";
+  if (!text) return true;
+  if (keepExact) return false;
+  const current = sortOf(section?.source.fetchedAt ?? "", section?.source.sourceUrl ?? "");
+  return blockSort >= current;
 }
 
 /** A page for these parents. The horse's own words stay. A block fills a section that is still short. */
@@ -181,19 +187,20 @@ export function composeFromBlocks(input: {
     [input.name || "", `By ${input.sire.toUpperCase()}`, "1st dam", `${input.dam.toUpperCase()}.`].filter(Boolean).join("\n"),
     { name: input.name || "", sourceUrl: "", fetchedAt: "", unnamed: !input.name },
   );
+  const keepExact = !!input.own && input.own.identity !== "suggested";
   const sections = page.sections.map((section) => ({ ...section }));
   const put = (section: BuiltSection) => {
     const index = sections.findIndex((row) => row.id === section.id);
     if (index >= 0) sections[index] = section;
     else sections.push(section);
   };
-  if (input.sireBlock && thin(sections.find((section) => section.id === "sire"))) {
+  if (input.sireBlock && shouldFill(sections.find((section) => section.id === "sire"), input.sireBlock.sort_date, keepExact)) {
     const row = input.sireBlock;
     put(asSection("sire", "Sire", row.body, row.spans, row.source_url, row.source_date, row.provenance || row.sire));
   }
   for (const row of input.damBlocks) {
     const id = sectionId(row.generation);
-    if (!thin(sections.find((section) => section.id === id))) continue;
+    if (!shouldFill(sections.find((section) => section.id === id), row.sort_date, keepExact)) continue;
     put(asSection(id, sectionLabel(row.generation), row.body, row.spans, row.source_url, row.source_date, row.provenance || row.dam));
   }
   for (const section of sections) {
@@ -226,9 +233,9 @@ export async function pageFromParents(sire: string, dam: string, name = ""): Pro
 }
 
 /** Copy blocks out of pages already stored. Does not download a sale file and does not touch user or horse rows. */
-export async function backfillCatalogBlocks(limit = 200): Promise<number> {
+export async function backfillCatalogBlocks(limit = 200, offset = 0): Promise<number> {
   if (!blocksActive()) return 0;
-  const found = await supabase.from("catalog_built_pages").select("query_key,payload").like("query_key", "stayblz:%").limit(limit);
+  const found = await supabase.from("catalog_built_pages").select("query_key,payload").like("query_key", "stayblz:%").range(offset, offset + limit - 1);
   let saved = 0;
   for (const row of found.data ?? []) {
     const payload = row.payload as { built?: BuiltCatalog; subject?: { sire?: string; dam?: string } } | null;
@@ -240,6 +247,60 @@ export async function backfillCatalogBlocks(limit = 200): Promise<number> {
     saved += 1;
   }
   return saved;
+}
+
+/** Every stored catalog page, in batches. Not capped at one week's 200. */
+export async function backfillAllCatalogBlocks(): Promise<number> {
+  let saved = 0;
+  for (let offset = 0; offset < 20000; offset += 100) {
+    const batch = await backfillCatalogBlocks(100, offset);
+    saved += batch;
+    if (batch < 100) break;
+  }
+  return saved;
+}
+
+/** Suggested pages take the newest blocks. An exact own page is left as the builder wrote it. */
+export async function recomposeStoredPages(): Promise<number> {
+  if (!blocksActive()) return 0;
+  let updated = 0;
+  for (let offset = 0; offset < 20000; offset += 50) {
+    const found = await supabase.from("catalog_built_pages").select("query_key,payload").like("query_key", "stayblz:%").range(offset, offset + 49);
+    const rows = found.data ?? [];
+    if (!rows.length) break;
+    for (const row of rows) {
+      const payload = row.payload as { built?: BuiltCatalog; subject?: { sire?: string; dam?: string } } | null;
+      const built = payload?.built;
+      const sire = payload?.subject?.sire ?? "";
+      const dam = payload?.subject?.dam ?? "";
+      if (!built || built.identity === "exact" || !sire || !dam) continue;
+      const next = await fillFromStoredBlocks(built, { sire, dam });
+      if (JSON.stringify(sectionBodies(next)) === JSON.stringify(sectionBodies(built))) continue;
+      const saved = await supabase.from("catalog_built_pages").update({ payload: { ...payload, built: next } }).eq("query_key", row.query_key);
+      if (!saved.error) updated += 1;
+    }
+    if (rows.length < 50) break;
+  }
+  return updated;
+}
+
+function sectionBodies(page: BuiltCatalog): string[] {
+  return page.sections.map((section) => `${section.id}:${section.text}`);
+}
+
+const INDEX_COLS = "house,sale_code,sale_name,sale_date,hip,sire,dam,foaling_year,consignor,catalog_url,registered_name";
+
+/** An indexed hip with this sire, dam, and foal year. That match is Found. */
+export async function exactParentHip(sire: string, dam: string, year: number | null): Promise<Record<string, unknown> | null> {
+  if (!year || year < 1980 || year > 2100) return null;
+  const sireKey = auctionNameKey(sire);
+  const damKey = auctionNameKey(dam);
+  if (sireKey.length < 2 || damKey.length < 2) return null;
+  const found = await supabase.from("auction_hip_index").select(INDEX_COLS).eq("sire_key", sireKey).eq("dam_key", damKey).eq("foaling_year", year).limit(8);
+  if (found.error || !found.data?.length) return null;
+  const rows = found.data as { sale_date?: string | null; catalog_url?: string }[];
+  rows.sort((a, b) => String(a.sale_date ?? "").localeCompare(String(b.sale_date ?? "")));
+  return (rows.find((row) => String(row.catalog_url ?? "").startsWith("https://")) ?? rows[0]) as Record<string, unknown>;
 }
 
 type RunRow = { house: string; status: "ok" | "failed" | "idle"; started_at: string; finished_at: string | null; detail: string; pages: number };
@@ -301,15 +362,18 @@ const PROBES: { house: string; url: string }[] = [
   { house: "fasig", url: "https://www.fasigtipton.com/catalogs/2020/1026/98.pdf" },
   { house: "fasig-digital", url: "https://digital.fasigtipton.com/sales/entry/9147/anonymity" },
   { house: "keeneland", url: "https://secure.keeneland.com/sales/k225/pdfs/114.pdf" },
-  { house: "obs", url: "https://obscatalog.com/oct/2022/127.PDF" },
+  { house: "obs", url: "https://obscatalog.com/2026/149/228.pdf" },
+  { house: "heritage", url: "https://heritageplace.com/sales_2024/QHY/SessionOne-Hips1-304.pdf" },
+  { house: "ruidoso", url: "https://catalogs.robinglenn.com/Support/3010/SalePDF/RUI26SEL_web.pdf" },
+  { house: "losalamitos", url: "https://www.losalamitosequinesale.com/pdfs/2026/catalog.pdf" },
 ];
 
 async function probeSaleSites(): Promise<void> {
   for (const probe of PROBES) {
     try {
-      const file = await catalogGet(probe.url, 15_000);
-      const ok = file.status === 200 && file.body.length > 100;
-      await recordBlockRun(probe.house, ok ? "ok" : "failed", ok ? "Sample page answered" : `HTTP ${file.status}`);
+      const status = await catalogHead(probe.url);
+      const ok = status === 200;
+      await recordBlockRun(probe.house, ok ? "ok" : "failed", ok ? "Sample page answered" : status ? `HTTP ${status}` : "The sale site did not answer");
     } catch (error) {
       const message = error instanceof Error ? error.message : "The sale site did not answer";
       await recordBlockRun(probe.house, "failed", message);
@@ -319,7 +383,10 @@ async function probeSaleSites(): Promise<void> {
 
 export async function runCatalogBlockRefresh(): Promise<void> {
   if (!blocksActive()) return;
+  const notes = await refreshCatalogSources().catch(() => []);
+  for (const note of notes) await recordBlockRun(note.house, note.status, note.detail, note.pages);
+  const pages = await backfillAllCatalogBlocks().catch(() => 0);
+  const recomposed = await recomposeStoredPages().catch(() => 0);
+  await recordBlockRun("all", "ok", "Refreshed blocks from stored pages", pages + recomposed);
   await probeSaleSites();
-  const pages = await backfillCatalogBlocks(200).catch(() => 0);
-  await recordBlockRun("all", "ok", "Refreshed blocks from stored pages", pages);
 }

@@ -63,6 +63,24 @@ test("a finished page keeps its own sections when blocks are merged", () => {
   assert.equal(texts(merged)["dam-1"], texts(built)["dam-1"]);
 });
 
+test("an exact page keeps a short dam line when blocks are merged", () => {
+  const { buildOwnCatalog } = require("../dist/lib/auction/catalogBuild");
+  const { blocksFromCatalog, composeFromBlocks } = require("../dist/lib/auction/catalogBlocks");
+  const built = buildOwnCatalog(panther, { name: "Panther Island", sourceUrl: "https://www.fasigtipton.com/catalogs/2020/1026/98.pdf", fetchedAt: "2020-10-26T00:00:00.000Z" });
+  built.identity = "exact";
+  const third = built.sections.find((section) => section.id === "dam-3");
+  assert.ok(third);
+  third.text = "Grecian Victory";
+  const blocks = blocksFromCatalog(built, { sire: "Speightstown", dam: "Holiday Blues" });
+  const longer = blocks.dams.find((row) => row.generation === 3);
+  assert.ok(longer);
+  longer.body = "Grecian Victory. A later book invented a paragraph.";
+  const merged = composeFromBlocks({ sire: "Speightstown", dam: "Holiday Blues", name: "Panther Island", own: built, sireBlock: blocks.sire, damBlocks: blocks.dams });
+  const again = merged.sections.find((section) => section.id === "dam-3");
+  assert.equal(again.text, "Grecian Victory");
+  assert.equal(merged.identity, "exact");
+});
+
 test("catalog block health lists each sale site", async () => {
   const { catalogBlockHealth, recordBlockRun } = require("../dist/lib/auction/catalogBlocks");
   await recordBlockRun("fasig", "failed", "parser returned no text", 0);

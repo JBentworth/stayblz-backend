@@ -78,6 +78,8 @@ export const QH_NOT_FETCHED: { host: string; reason: string }[] = [
   { host: "equineline.com", reason: "Equineline is never fetched. A Los Alamitos link to the Equineline catalog app is not followed." },
   { host: "catalogs.robinglenn.com /Account/", reason: "Login and account pages are skipped. Public SalePDF files are read." },
   { host: "www.raceruidoso.com /search", reason: "robots.txt disallows /search. The Select catalog PDF is on Robin Glenn." },
+  { host: "Texas Quarter Horse sales", reason: "Heritage Place, Robin Glenn, and Los Alamitos do not publish a Texas sale catalog. No other public PDF is configured, so none is fetched." },
+  { host: "heritageplace.com 2026QHY-1-1084-1.pdf", reason: "The file linked from the 2026 yearling sale page has no hip pages, so it is not indexed." },
 ];
 
 const INDEX_COLS =
@@ -326,7 +328,7 @@ export async function saveQhEntries(entries: QhEntry[], sales: QhSaleRow[] = [])
 export async function fetchQhBookText(url: string): Promise<{ text: string; skipped: string } | { error: string }> {
   if (loginOnlyCatalog(url, 200, "")) return { text: "", skipped: "login" };
   try {
-    const file = await catalogFetch(url);
+    const file = await catalogFetch(url, { maxBytes: 60 * 1024 * 1024, timeoutMs: 90_000 });
     const body = file.body.toString("utf8");
     if (loginOnlyCatalog(url, file.status, body)) return { text: "", skipped: "login" };
     if (file.status !== 200) return { error: `HTTP ${file.status}` };
@@ -384,20 +386,30 @@ let qhBooks: Promise<void> | null = null;
 export function scheduleQhBooks(): boolean {
   if (!qhCatalogsOn()) return false;
   if (process.env.NODE_ENV === "test" && (process.env.CATALOG_RESOLVE_ASYNC ?? "").trim().toLowerCase() !== "on") return false;
-  if (!qhBooks) qhBooks = indexConfiguredBooks().catch(() => undefined);
+  if (!qhBooks) qhBooks = indexConfiguredBooks().then(() => undefined, () => undefined);
   return true;
 }
 
-async function indexConfiguredBooks(): Promise<void> {
+export async function indexConfiguredBooks(): Promise<{ house: string; saved: number; detail: string }[]> {
+  if (!qhCatalogsOn()) return QH_BOOKS.map((book) => ({ house: book.house, saved: 0, detail: "Quarter Horse catalogs are off" }));
   const fetchedAt = new Date().toISOString();
+  const out: { house: string; saved: number; detail: string }[] = [];
   for (const book of QH_BOOKS) {
     const texts: { url: string; text: string }[] = [];
+    const problems: string[] = [];
     for (const url of book.urls) {
       const got = await fetchQhBookText(url);
       if ("text" in got && got.text) texts.push({ url, text: got.text });
+      else if ("error" in got) problems.push(got.error);
+      else if ("skipped" in got && got.skipped) problems.push(got.skipped);
     }
-    if (!texts.length) continue;
+    if (!texts.length) {
+      out.push({ house: book.house, saved: 0, detail: problems[0] || "No catalog file could be read" });
+      continue;
+    }
     const built = booksFromText(book, texts, "", fetchedAt);
-    await saveQhEntries(built.entries, built.sales);
+    const saved = await saveQhEntries(built.entries, built.sales);
+    out.push({ house: book.house, saved, detail: `Indexed ${saved} hips` });
   }
+  return out;
 }

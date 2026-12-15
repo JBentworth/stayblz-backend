@@ -175,6 +175,8 @@ Undo, with Jason's approval, after the flag is off:
 
 The down file drops `catalog_sire_blocks`, `catalog_dam_blocks`, and `catalog_block_runs`. It does not delete user accounts, horse records, or catalog pages.
 
+While the flag is exactly `on`, a weekly job reads new public sale lists (OBS horse-sales, Fasig Digital, one new Keeneland or Fasig book, and the Quarter Horse books) and writes hip-index rows only. `GET /api/catalog/by-horse/:horseId` reads a horse's stored sire and dam. It does not write that horse. Set the flag to `off` and restart to stop both.
+
 ## Live catalog flags
 
 `.github/workflows/catalog-flags-on.yml` sets `FEATURE_CATALOG_ANY_HORSE`, `FEATURE_QH_CATALOGS`, and `CATALOG_RESOLVE_ONLINE` to `on` on the API server. It leaves `FEATURE_CATALOG_LOOKUP` on and deletes any `FEATURE_CATALOG_PAYWALL` line.

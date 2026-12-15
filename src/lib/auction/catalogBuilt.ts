@@ -13,6 +13,7 @@ import { saleYearOf, sourceLine, type CatalogSourceLine } from "./catalogMatch";
 import { headerFromPdfText } from "./catalogAccuracy";
 import { applyBlackType, buildOwnCatalog, catalogDate, catalogSort, completeFromFamily, fillCatalogGaps, orderSections, ownCatalogFrom, rebuildCatalog, stripCatalogLead, type BuiltCatalog, type BuiltSection, type CatalogSale, type CatalogTextPage, type FamilySource } from "./catalogBuild";
 import { CatalogFetchError, catalogGet } from "./http";
+import { obsCatalogCandidates } from "./obsUrls";
 import { digitalEntryFrom, printedPagesFrom, type DigitalListing } from "./fasigDigital";
 import { extractPdfText } from "./pdfText";
 import { catalogFontSpans } from "./pdfEmphasis";
@@ -675,20 +676,14 @@ export async function loadOwnCatalogPage(row: HipRow & { id?: string }): Promise
   };
 }
 
-/** The indexed OBS link is `2023/maroverl/85.pdf`. The file that exists is `mar/2023/85.PDF`. */
-function obsCatalogPdf(url: string): string | null {
-  const match = url.match(/obscatalog\.com\/(\d{4})\/([a-z]+)overl\/(\d+)\.pdf/i);
-  if (!match) return null;
-  return `https://obscatalog.com/${match[2]}/${match[1]}/${match[3]}.PDF`;
-}
-
 async function fetchHip(row: HipRow, key: string): Promise<HipPage | null> {
   let body: Buffer;
   try {
-    let file = await catalogGet(row.catalog_url, 15_000);
-    if (file.status !== 200) {
-      const alt = obsCatalogPdf(row.catalog_url);
-      file = alt ? await catalogGet(alt, 15_000) : file;
+    const urls = /obscatalog\.com/i.test(row.catalog_url) ? obsCatalogCandidates(row.catalog_url) : [row.catalog_url];
+    let file = await catalogGet(urls[0] ?? row.catalog_url, 15_000);
+    for (const url of urls.slice(1)) {
+      if (file.status === 200) break;
+      file = await catalogGet(url, 15_000);
     }
     if (file.status !== 200) return miss(key);
     body = file.body;

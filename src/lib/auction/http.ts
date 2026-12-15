@@ -66,7 +66,7 @@ export type CatalogResponse = { status: number; url: string; contentType: string
  * One catalog request at a time, with the Stayblz user agent, and up to three tries on a
  * timeout, a network error, or HTTP 429/5xx. 404 is final. Equibase is refused before the request.
  */
-export async function catalogFetch(url: string): Promise<CatalogResponse> {
+export async function catalogFetch(url: string, options?: { maxBytes?: number; timeoutMs?: number }): Promise<CatalogResponse> {
   let parsed: URL;
   try {
     parsed = new URL(url);
@@ -81,7 +81,7 @@ export async function catalogFetch(url: string): Promise<CatalogResponse> {
     const wait = Math.max(0, lastAt + auctionGapMs() - Date.now());
     if (wait) await sleep(wait);
     lastAt = Date.now();
-    return fetchWithRetries(url);
+    return fetchWithRetries(url, options);
   };
   const job = chain.then(run, run);
   chain = job.then(
@@ -91,7 +91,9 @@ export async function catalogFetch(url: string): Promise<CatalogResponse> {
   return job;
 }
 
-async function fetchWithRetries(url: string): Promise<CatalogResponse> {
+async function fetchWithRetries(url: string, options?: { maxBytes?: number; timeoutMs?: number }): Promise<CatalogResponse> {
+  const maxBytes = options?.maxBytes ?? 20 * 1024 * 1024;
+  const timeoutMs = options?.timeoutMs ?? 30_000;
   let last = "The catalog did not respond.";
   for (let attempt = 1; attempt <= 3; attempt++) {
     if (attempt > 1) {
@@ -102,7 +104,7 @@ async function fetchWithRetries(url: string): Promise<CatalogResponse> {
       const response = await http(url, {
         headers: { "User-Agent": AUCTION_USER_AGENT, Accept: "*/*" },
         redirect: "follow",
-        signal: AbortSignal.timeout(30_000),
+        signal: AbortSignal.timeout(timeoutMs),
       });
       const finalHost = (() => {
         try {
@@ -122,7 +124,7 @@ async function fetchWithRetries(url: string): Promise<CatalogResponse> {
         continue;
       }
       const body = Buffer.from(await response.arrayBuffer());
-      if (body.length > 20 * 1024 * 1024) throw new CatalogFetchError("That catalog file is too large.");
+      if (body.length > maxBytes) throw new CatalogFetchError("That catalog file is too large.");
       return {
         status: response.status,
         url: response.url || url,
