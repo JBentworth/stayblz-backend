@@ -4,6 +4,7 @@
  * Nothing here writes a user account or a horse record.
  */
 import { supabase } from "../supabase";
+import { catalogGet } from "./http";
 import { catalogSireDamBlocksOn } from "../features";
 import { auctionNameKey } from "./facts";
 import {
@@ -296,8 +297,29 @@ export function startCatalogBlockSchedule(): boolean {
   return true;
 }
 
+const PROBES: { house: string; url: string }[] = [
+  { house: "fasig", url: "https://www.fasigtipton.com/catalogs/2020/1026/98.pdf" },
+  { house: "fasig-digital", url: "https://digital.fasigtipton.com/sales/entry/9147/anonymity" },
+  { house: "keeneland", url: "https://secure.keeneland.com/sales/k225/pdfs/114.pdf" },
+  { house: "obs", url: "https://obscatalog.com/oct/2022/127.PDF" },
+];
+
+async function probeSaleSites(): Promise<void> {
+  for (const probe of PROBES) {
+    try {
+      const file = await catalogGet(probe.url, 15_000);
+      const ok = file.status === 200 && file.body.length > 100;
+      await recordBlockRun(probe.house, ok ? "ok" : "failed", ok ? "Sample page answered" : `HTTP ${file.status}`);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "The sale site did not answer";
+      await recordBlockRun(probe.house, "failed", message);
+    }
+  }
+}
+
 export async function runCatalogBlockRefresh(): Promise<void> {
   if (!blocksActive()) return;
+  await probeSaleSites();
   const pages = await backfillCatalogBlocks(200).catch(() => 0);
   await recordBlockRun("all", "ok", "Refreshed blocks from stored pages", pages);
 }
