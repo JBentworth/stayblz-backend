@@ -14,7 +14,7 @@ import { ensureStoredCatalogById } from "./catalogBuilt";
 import { onlineResolveOn, peekResolve, rememberExact, resolveOnRequest, resolveOnline, scheduleResolve } from "./catalogResolve";
 import { ownRank, pageKind, saleYearOf, sourceLine, type CatalogSourceLine, type PageKind } from "./catalogMatch";
 import { isQhHouse } from "./qhHouses";
-import { scheduleQhBooks, searchQhCatalog, type QhSearchHit } from "./qhIndex";
+import { qhFoalsOf, scheduleQhBooks, searchQhCatalog, type QhSearchHit } from "./qhIndex";
 import type { QhConflict } from "./qhPage";
 import type { BuiltCatalog } from "./catalogBuild";
 
@@ -241,9 +241,11 @@ export async function searchCatalog(raw: string | CatalogFields): Promise<Catalo
   const shown = fields.q || fields.name || [fields.sire, fields.dam].filter(Boolean).join(" x ");
   const searchable = [fields.q, fields.name, fields.sire, fields.dam].some((part) => normalizeQuery(part).length >= 2);
   if (!searchable) return { q: shown, results: [], suggestions: [], resolveStatus: "off" };
+  // The single box takes a horse, a sire or a dam.
+  const parent = fields.name || fields.sire || fields.dam || fields.breed === "TB" ? "" : fields.q;
   if (fields.breed === "QH") {
-    const qh = await searchQhCatalog(fields);
-    const results = arrangeHits(fields, qh.hits.map(qhHit), false).slice(0, 12);
+    const [qh, foals] = await Promise.all([searchQhCatalog(fields), qhFoalsOf(parent)]);
+    const results = arrangeHits(fields, dedupeCatalog([...qh.hits, ...foals].map(qhHit)), false).slice(0, 12);
     const resolveStatus = results.length ? "ready" : qhResolveStatus();
     const suggestions = results.length ? [] : await suggestNames(fields.name || fields.dam || fields.sire || fields.q || shown);
     return { q: shown, results, suggestions, resolveStatus, ...(qh.conflict ? { conflict: qh.conflict } : {}) };
@@ -264,7 +266,7 @@ export async function searchCatalog(raw: string | CatalogFields): Promise<Catalo
     }
   }
   const extra = [fields.name, fields.sire, fields.dam].flatMap((part) => normalizeQuery(part).split(" ")).filter((token) => token.length >= 3);
-  const [rows, online, qh] = await Promise.all([candidates(ask, extra).catch(() => null), onlineHits(fields), quarter]);
+  const [rows, online, qh, foals] = await Promise.all([candidates(ask, extra).catch(() => null), onlineHits(fields), quarter, qhFoalsOf(parent)]);
   if (!rows) return { q: shown, results: [], suggestions: [], resolveStatus: "off" };
   const ranked = rows
     .filter((row) => !isQhHouse(row.source))
@@ -282,6 +284,7 @@ export async function searchCatalog(raw: string | CatalogFields): Promise<Catalo
       ...online.hits.map((hit) => ({ ...hit, breed: "TB" as const })),
       ...results.map((hit) => ({ ...hit, breed: "TB" as const })),
       ...indexHits.map((hit) => ({ ...hit, breed: "TB" as const })),
+      ...foals.map(qhHit),
     ]),
     online.status === "pending",
   ).slice(0, 12);
@@ -321,8 +324,7 @@ async function onlineHits(fields: { q: string; name: string; sire: string; dam: 
     }
   }
   if (!ask.sire || !ask.dam) return { hits: [], status: "ready" };
-  scheduleResolve(ask);
-  return { hits: [], status: "pending" };
+  return { hits: [], status: scheduleResolve(ask) ? "pending" : "miss" };
 }
 
 /** A title of "Sire – Dam, 2019" is an unnamed hip. A registered name is the horse the page is about. */

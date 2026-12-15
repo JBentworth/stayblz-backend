@@ -131,6 +131,23 @@ export async function searchQhCatalog(fields: {
   }
 }
 
+/** Quarter Horses whose sire or dam is the name typed. "Flying Cowboy" also finds the foals of Flying Cowboy 123. */
+export async function qhFoalsOf(parent: string): Promise<QhSearchHit[]> {
+  const key = qhNameKey(parent);
+  if (!qhCatalogsOn() || key.length < 4) return [];
+  try {
+    const answers = await Promise.all(
+      ["sire_key", "dam_key"].map((column) =>
+        supabase.from("auction_hip_index").select(INDEX_COLS).eq("breed", "QH").ilike(column, `${key}%`).order("sale_date", { ascending: false }).limit(8),
+      ),
+    );
+    const rows = answers.flatMap((answer) => (answer.error ? [] : (answer.data as IndexHit[])));
+    return rows.slice(0, 8).map((row) => ({ ...hitFrom(row, { name: "", sire: "", dam: "", year: null }, null), matchReason: "sire_dam", note: "" }));
+  } catch {
+    return [];
+  }
+}
+
 type IndexHit = {
   id: string;
   house: string;

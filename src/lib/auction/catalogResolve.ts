@@ -268,19 +268,39 @@ export async function peekResolve(ask: ResolveAsk): Promise<ResolveHit[] | null>
   return cached;
 }
 
-const resolving = new Map<string, Promise<void>>();
+/** A search waits this long for the sale company's website. The page stops asking after 15 seconds. */
+const LOOK_MS = 12_000;
+/** A horse that website does not have is not asked for again for this long. */
+const NOTHING_MS = 10 * 60_000;
+const NOTHING_KEPT = 500;
 
-/** Start one fetch for this horse. A second call while it is running does not fetch again. */
+/** When each running fetch began, and when a fetch last ended with nothing. */
+const resolving = new Map<string, number>();
+const nothing = new Map<string, number>();
+
+/**
+ * Start one fetch for this horse. A second call while it is running does not fetch again.
+ * True while the answer is worth waiting for. False once it ended with nothing or takes too long,
+ * so the search can show what is already on file.
+ */
 export function scheduleResolve(ask: ResolveAsk): boolean {
   if (!onlineResolveOn()) return false;
   const key = queryKey(ask);
   if (!keyOk(key)) return false;
-  if (resolving.has(key)) return true;
-  const job = resolveOnline(ask).then(
-    () => undefined,
-    () => undefined,
-  );
-  resolving.set(key, job.finally(() => resolving.delete(key)));
+  const now = Date.now();
+  const began = resolving.get(key);
+  if (began !== undefined) return now - began < LOOK_MS;
+  if (now - (nothing.get(key) ?? 0) < NOTHING_MS) return false;
+  resolving.set(key, now);
+  void resolveOnline(ask)
+    .catch(() => [] as ResolveHit[])
+    .then((hits) => {
+      resolving.delete(key);
+      nothing.delete(key);
+      if (hits.length) return;
+      nothing.set(key, Date.now());
+      if (nothing.size > NOTHING_KEPT) nothing.delete(nothing.keys().next().value!);
+    });
   return true;
 }
 

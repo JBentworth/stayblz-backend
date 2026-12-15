@@ -324,9 +324,77 @@ test("a name used in both breeds shows both horses, and a hip number shared with
     assert.deepEqual(await breeds("Gunsumoke"), [["TB", "1270", "exact"], ["QH", "609", "exact"]]);
     assert.deepEqual(await breeds({ name: "Gunsumoke", breed: "TB" }), [["TB", "1270", "exact"]]);
     assert.deepEqual(await breeds({ name: "Gunsumoke", breed: "QH" }), [["QH", "609", "exact"]]);
+    // The single box also takes a sire or a dam, with or without the rest of the name.
+    assert.deepEqual(await breeds("Jess Good Candy"), [["QH", "609", "suggested"]]);
+    assert.deepEqual(await breeds({ q: "Jess Good", breed: "QH" }), [["QH", "609", "suggested"]]);
+    assert.deepEqual(await breeds({ q: "Jess Good Candy", breed: "TB" }), []);
     // Both parents typed: only the horse they belong to.
     assert.deepEqual(await breeds({ name: "Gunsumoke", sire: "Olympiad", dam: "Kitzys Rocket" }), [["TB", "1270", "exact"]]);
   } finally {
+    useAuctionHttp(null);
+    await database.close();
+    keys.forEach((key, index) => {
+      if (previous[index] === undefined) delete process.env[key];
+      else process.env[key] = previous[index];
+    });
+  }
+});
+
+test("a search by sire and dam stops waiting for the sale company's website and shows what is on file", async () => {
+  const { installDatabase } = require("./support/pgrest.cjs");
+  const { supabase } = require("../dist/lib/supabase");
+  const { searchCatalog } = require("../dist/lib/auction/catalogSearch");
+  const { useAuctionHttp } = require("../dist/lib/auction/http");
+  const keys = ["CATALOG_RESOLVE_ONLINE", "FEATURE_CATALOG_LOOKUP", "CATALOG_RESOLVE_ASYNC"];
+  const previous = keys.map((key) => process.env[key]);
+  for (const key of keys) process.env[key] = "on";
+  const clock = Date.now;
+  const database = await installDatabase(supabase);
+  let asked = 0;
+  useAuctionHttp(async () => {
+    asked += 1;
+    throw new Error("offline");
+  });
+  const settled = async (ask) => {
+    for (let i = 0; i < 100; i++) {
+      const found = await searchCatalog(ask);
+      if (found.resolveStatus !== "pending") return found;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    throw new Error("still pending");
+  };
+  try {
+    await database.db.query(
+      `insert into auction_hip_index (house, sale_code, sale_name, hip, sire, dam, sire_key, dam_key, breed)
+       values ('keeneland', 'k322', 'Keeneland k322', '1000', 'Vekoma', 'Zeyna', 'vekoma', 'zeyna', 'TB')`,
+    );
+    const ask = { sire: "Vekoma", dam: "Zeyna" };
+    assert.equal((await searchCatalog(ask)).resolveStatus, "pending");
+    const found = await settled(ask);
+    assert.equal(found.resolveStatus, "ready");
+    assert.deepEqual(found.results.map((row) => row.hip), ["1000"]);
+    // Nothing was there, so the website is left alone for a while.
+    const before = asked;
+    assert.ok(before > 0);
+    assert.equal((await searchCatalog(ask)).resolveStatus, "ready");
+    assert.equal(asked, before);
+    assert.equal((await settled({ sire: "No Such Sire", dam: "No Such Dam" })).resolveStatus, "miss");
+    // A website that never answers does not hold the search either.
+    let release = () => undefined;
+    const held = new Promise((resolve, reject) => {
+      release = () => reject(new Error("offline"));
+    });
+    held.catch(() => undefined);
+    useAuctionHttp(() => held);
+    const slow = { sire: "Vekoma", dam: "Zeyna", name: "Not Printed" };
+    assert.equal((await searchCatalog(slow)).resolveStatus, "pending");
+    Date.now = () => clock() + 13_000;
+    const late = await searchCatalog(slow);
+    assert.equal(late.resolveStatus, "ready");
+    assert.deepEqual(late.results.map((row) => row.hip), ["1000"]);
+    release();
+  } finally {
+    Date.now = clock;
     useAuctionHttp(null);
     await database.close();
     keys.forEach((key, index) => {
