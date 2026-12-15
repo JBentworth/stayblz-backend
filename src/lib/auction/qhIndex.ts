@@ -78,10 +78,12 @@ export const QH_NOT_FETCHED: { host: string; reason: string }[] = [
   { host: "equineline.com", reason: "Equineline is never fetched. A Los Alamitos link to the Equineline catalog app is not followed." },
   { host: "catalogs.robinglenn.com /Account/", reason: "Login and account pages are skipped. Public SalePDF files are read." },
   { host: "www.raceruidoso.com /search", reason: "robots.txt disallows /search. The Select catalog PDF is on Robin Glenn." },
+  { host: "Texas Quarter Horse sales", reason: "Heritage Place, Robin Glenn, and Los Alamitos do not publish a Texas sale catalog. No other public PDF is configured, so none is fetched." },
+  { host: "heritageplace.com 2026QHY-1-1084-1.pdf", reason: "The file linked from the 2026 yearling sale page has no hip pages, so it is not indexed." },
 ];
 
 const INDEX_COLS =
-  "id,house,sale_code,sale_name,sale_date,hip,sire,dam,foaling_year,sex,color,consignor,catalog_url,source_url,registered_name,fetched_at,breed,sale_year,page_no";
+  "id,house,sale_code,session,sale_name,sale_date,hip,sire,dam,foaling_year,sex,color,consignor,catalog_url,source_url,registered_name,fetched_at,breed,sale_year,page_no";
 
 export type QhSearchHit = {
   displayName: string;
@@ -133,6 +135,7 @@ type IndexHit = {
   id: string;
   house: string;
   sale_code: string;
+  session?: string;
   sale_name: string;
   sale_date: string | null;
   hip: string;
@@ -153,7 +156,7 @@ type IndexHit = {
 async function qhRows(name: string, sire: string, dam: string): Promise<IndexHit[]> {
   const found = new Map<string, IndexHit>();
   const take = (rows: IndexHit[] | null) => {
-    for (const row of rows ?? []) found.set(`${row.house}:${row.sale_code}:${row.hip}`, row);
+    for (const row of rows ?? []) found.set(`${row.house}:${row.sale_code}:${row.session ?? ""}:${row.hip}`, row);
   };
   const nameKey = qhNameKey(name);
   const sireKey = qhNameKey(sire);
@@ -177,12 +180,12 @@ async function qhRows(name: string, sire: string, dam: string): Promise<IndexHit
 
 async function entriesFor(rows: IndexHit[]): Promise<QhEntry[]> {
   const hips = [...new Set(rows.map((row) => row.hip))];
-  const pages = await supabase.from("catalog_qh_pages").select("house,sale_code,hip,page_text,source_url,fetched_at,page_no").in("hip", hips).limit(40);
+  const pages = await supabase.from("catalog_qh_pages").select("house,sale_code,session,hip,page_text,source_url,fetched_at,page_no").in("hip", hips).limit(40);
   if (pages.error || !pages.data) return [];
   const out: QhEntry[] = [];
   for (const row of rows) {
-    const page = (pages.data as { house: string; sale_code: string; hip: string; page_text: string; source_url: string; fetched_at: string; page_no: number | null }[])
-      .find((item) => item.house === row.house && item.sale_code === row.sale_code && item.hip === row.hip);
+    const page = (pages.data as { house: string; sale_code: string; session?: string; hip: string; page_text: string; source_url: string; fetched_at: string; page_no: number | null }[])
+      .find((item) => item.house === row.house && item.sale_code === row.sale_code && (item.session ?? "") === (row.session ?? "") && item.hip === row.hip);
     if (!page?.page_text) continue;
     const parsed = parseQhPage(page.page_text);
     if (!parsed) continue;
@@ -197,6 +200,7 @@ async function entriesFor(rows: IndexHit[]): Promise<QhEntry[]> {
       fetchedAt: page.fetched_at || row.fetched_at,
       ...parsed,
       name: parsed.name || row.registered_name,
+      session: row.session ?? "",
     });
   }
   return out;
@@ -223,9 +227,9 @@ function hitFrom(row: IndexHit, ask: { name: string; sire: string; dam: string; 
   };
 }
 
-export async function builtQhForRow(row: { house: string; sale_code: string; hip: string; sale_name: string; source_url: string; catalog_url: string; sire: string; dam: string; registered_name?: string; fetched_at?: string; sale_date?: string | null; foaling_year?: number | null; sex?: string; color?: string; consignor?: string; page_no?: number | null; sale_year?: number | null }): Promise<BuiltCatalog | null> {
+export async function builtQhForRow(row: { house: string; sale_code: string; session?: string; hip: string; sale_name: string; source_url: string; catalog_url: string; sire: string; dam: string; registered_name?: string; fetched_at?: string; sale_date?: string | null; foaling_year?: number | null; sex?: string; color?: string; consignor?: string; page_no?: number | null; sale_year?: number | null }): Promise<BuiltCatalog | null> {
   if (!qhCatalogsOn()) return null;
-  const page = await supabase.from("catalog_qh_pages").select("page_text,source_url,fetched_at,page_no").eq("house", row.house).eq("sale_code", row.sale_code).eq("hip", row.hip).maybeSingle();
+  const page = await supabase.from("catalog_qh_pages").select("page_text,source_url,fetched_at,page_no").eq("house", row.house).eq("sale_code", row.sale_code).eq("session", row.session ?? "").eq("hip", row.hip).maybeSingle();
   if (page.error || !page.data?.page_text) return null;
   const parsed = parseQhPage(page.data.page_text);
   if (!parsed) return null;
@@ -239,6 +243,8 @@ export async function builtQhForRow(row: { house: string; sale_code: string; hip
     sourceUrl: page.data.source_url || row.source_url || row.catalog_url,
     fetchedAt: page.data.fetched_at || row.fetched_at || new Date().toISOString(),
     ...parsed,
+    name: parsed.name || row.registered_name || "",
+    session: row.session ?? "",
   };
   const saleRow = await supabase.from("catalog_sale_history").select("sale,hip,sale_date,price,buyer,consignor,source_url,fetched_at").eq("hip", row.hip).eq("source_url", entry.sourceUrl).limit(1);
   const sale = saleRow.data?.[0];
@@ -262,6 +268,7 @@ export async function saveQhEntries(entries: QhEntry[], sales: QhSaleRow[] = [])
     const row = {
       house: entry.house,
       sale_code: entry.saleCode,
+      session: (entry.session ?? "").slice(0, 8),
       sale_name: entry.saleName.slice(0, 160),
       sale_date: entry.saleDate,
       hip: entry.hip,
@@ -282,7 +289,7 @@ export async function saveQhEntries(entries: QhEntry[], sales: QhSaleRow[] = [])
       sale_year: entry.saleYear,
       page_no: entry.page,
     };
-    const existing = await supabase.from("auction_hip_index").select("id").eq("house", entry.house).eq("sale_code", entry.saleCode).eq("hip", entry.hip).maybeSingle();
+    const existing = await supabase.from("auction_hip_index").select("id").eq("house", entry.house).eq("sale_code", entry.saleCode).eq("session", entry.session ?? "").eq("hip", entry.hip).maybeSingle();
     if (existing.error) continue;
     const written = existing.data
       ? await supabase.from("auction_hip_index").update(row).eq("id", existing.data.id)
@@ -291,13 +298,14 @@ export async function saveQhEntries(entries: QhEntry[], sales: QhSaleRow[] = [])
     const page = {
       house: entry.house,
       sale_code: entry.saleCode,
+      session: (entry.session ?? "").slice(0, 8),
       hip: entry.hip,
       page_no: entry.page,
       page_text: entry.text.slice(0, 100_000),
       source_url: entry.sourceUrl,
       fetched_at: entry.fetchedAt,
     };
-    const have = await supabase.from("catalog_qh_pages").select("id").eq("house", entry.house).eq("sale_code", entry.saleCode).eq("hip", entry.hip).maybeSingle();
+    const have = await supabase.from("catalog_qh_pages").select("id").eq("house", entry.house).eq("sale_code", entry.saleCode).eq("session", entry.session ?? "").eq("hip", entry.hip).maybeSingle();
     if (!have.error) {
       if (have.data) await supabase.from("catalog_qh_pages").update(page).eq("id", have.data.id);
       else await supabase.from("catalog_qh_pages").insert(page);
@@ -326,7 +334,7 @@ export async function saveQhEntries(entries: QhEntry[], sales: QhSaleRow[] = [])
 export async function fetchQhBookText(url: string): Promise<{ text: string; skipped: string } | { error: string }> {
   if (loginOnlyCatalog(url, 200, "")) return { text: "", skipped: "login" };
   try {
-    const file = await catalogFetch(url);
+    const file = await catalogFetch(url, { maxBytes: 60 * 1024 * 1024, timeoutMs: 90_000 });
     const body = file.body.toString("utf8");
     if (loginOnlyCatalog(url, file.status, body)) return { text: "", skipped: "login" };
     if (file.status !== 200) return { error: `HTTP ${file.status}` };
@@ -354,15 +362,25 @@ export async function pdfLayoutText(body: Buffer): Promise<string> {
   return text;
 }
 
+/** Heritage session books repeat hip numbers. The session is part of the hip key. */
+export function qhSession(url: string): string {
+  if (/sessionone/i.test(url)) return "1";
+  if (/sessiontwo/i.test(url)) return "2";
+  if (/sessionthree/i.test(url)) return "3";
+  return "";
+}
+
 export function booksFromText(
   book: QhBook,
-  texts: { url: string; text: string }[],
+  texts: { url: string; text: string; session?: string }[],
   resultsText: string,
   fetchedAt: string,
 ): { entries: QhEntry[]; sales: QhSaleRow[] } {
   const entries: QhEntry[] = [];
   for (const file of texts) {
-    entries.push(...hipsFromQhBook(file.text, { ...book, sourceUrl: file.url, fetchedAt }));
+    const { urls: _urls, ...sale } = book;
+    void _urls;
+    entries.push(...hipsFromQhBook(file.text, { ...sale, session: file.session ?? qhSession(file.url), sourceUrl: file.url, fetchedAt }));
   }
   const sales = resultsText
     ? salesFromQhResults(resultsText, { sale: book.saleName, sourceUrl: book.resultsUrl || "", fetchedAt }).map((sale) => {
@@ -384,20 +402,30 @@ let qhBooks: Promise<void> | null = null;
 export function scheduleQhBooks(): boolean {
   if (!qhCatalogsOn()) return false;
   if (process.env.NODE_ENV === "test" && (process.env.CATALOG_RESOLVE_ASYNC ?? "").trim().toLowerCase() !== "on") return false;
-  if (!qhBooks) qhBooks = indexConfiguredBooks().catch(() => undefined);
+  if (!qhBooks) qhBooks = indexConfiguredBooks().then(() => undefined, () => undefined);
   return true;
 }
 
-async function indexConfiguredBooks(): Promise<void> {
+export async function indexConfiguredBooks(): Promise<{ house: string; saved: number; detail: string }[]> {
+  if (!qhCatalogsOn()) return QH_BOOKS.map((book) => ({ house: book.house, saved: 0, detail: "Quarter Horse catalogs are off" }));
   const fetchedAt = new Date().toISOString();
+  const out: { house: string; saved: number; detail: string }[] = [];
   for (const book of QH_BOOKS) {
-    const texts: { url: string; text: string }[] = [];
+    const texts: { url: string; text: string; session?: string }[] = [];
+    const problems: string[] = [];
     for (const url of book.urls) {
       const got = await fetchQhBookText(url);
-      if ("text" in got && got.text) texts.push({ url, text: got.text });
+      if ("text" in got && got.text) texts.push({ url, text: got.text, session: qhSession(url) });
+      else if ("error" in got) problems.push(got.error);
+      else if ("skipped" in got && got.skipped) problems.push(got.skipped);
     }
-    if (!texts.length) continue;
+    if (!texts.length) {
+      out.push({ house: book.house, saved: 0, detail: problems[0] || "No catalog file could be read" });
+      continue;
+    }
     const built = booksFromText(book, texts, "", fetchedAt);
-    await saveQhEntries(built.entries, built.sales);
+    const saved = await saveQhEntries(built.entries, built.sales);
+    out.push({ house: book.house, saved, detail: `Indexed ${saved} hips` });
   }
+  return out;
 }

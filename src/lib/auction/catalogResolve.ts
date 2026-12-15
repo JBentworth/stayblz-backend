@@ -334,6 +334,7 @@ export async function rememberExact(hits: ResolveHit[]): Promise<void> {
     const row = {
       house: "fasig",
       sale_code: saleCode,
+      session: "",
       sale_name: hit.sale.slice(0, 160),
       hip: hit.hip,
       sire: hit.sire.slice(0, 80),
@@ -350,14 +351,14 @@ export async function rememberExact(hits: ResolveHit[]): Promise<void> {
       page_image_url: image,
       covering_sire: line("In foal to").slice(0, 80),
     };
-    const saved = await supabase.from("auction_hip_index").upsert(row, { onConflict: "house,sale_code,hip" });
+    const saved = await supabase.from("auction_hip_index").upsert(row, { onConflict: "house,sale_code,session,hip" });
     if (!saved.error) continue;
     const { registered_name, name_key, page_image_url, covering_sire, ...plain } = row;
     void registered_name;
     void name_key;
     void page_image_url;
     void covering_sire;
-    await supabase.from("auction_hip_index").upsert(plain, { onConflict: "house,sale_code,hip" });
+    await supabase.from("auction_hip_index").upsert(plain, { onConflict: "house,sale_code,session,hip" });
   }
 }
 

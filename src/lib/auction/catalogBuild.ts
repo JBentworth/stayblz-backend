@@ -110,8 +110,18 @@ type Parts = {
   dams: { generation: 1 | 2 | 3 | 4; text: string }[];
   race: string;
   produce: string;
+  /** Sale notes such as "1st dam has a '25 TACITUS". Not a catalog paragraph. */
+  updates: string[];
   footer: string;
 };
+
+/** A sale-update note, not a printed catalog paragraph. "1st dam has a '25 TACITUS" is a note. "WATER LILY, by Riverman" is the book. */
+export function isSaleUpdateNote(text: string): boolean {
+  const flat = text.replace(/\s+/g, " ").trim();
+  if (!flat) return false;
+  if (/^Update · /i.test(flat)) return true;
+  return /(?:^|\s)(?:1st|2nd|3rd|4th)\s+dam\s+has a\b/i.test(flat) && !/^(?:1st|2nd|3rd|4th)\s+dam\s+[A-Z][^,]{1,60},\s+by\s+/i.test(flat);
+}
 
 export function catalogParts(text: string): Parts {
   const flat = normalizeCatalogText(text);
@@ -126,6 +136,7 @@ export function catalogParts(text: string): Parts {
   const sireEnd = cuts.find((cut) => cut.key.endsWith("dam"))?.at ?? flat.length;
   const sire = byAt >= 0 ? flat.slice(byAt, sireEnd).trim() : "";
   const dams: Parts["dams"] = [];
+  const updates: string[] = [];
   const footerAt = flat.search(FOOTER_AT);
   const slice = (at: number) => {
     const nextCut = cuts.find((cut) => cut.at > at)?.at ?? flat.length;
@@ -136,14 +147,17 @@ export function catalogParts(text: string): Parts {
     const key = damLabel(generation);
     const start = cuts.find((cut) => cut.key.toLowerCase() === key.toLowerCase());
     if (!start) continue;
-    dams.push({ generation, text: slice(start.at) });
+    const text = slice(start.at);
+    if (isSaleUpdateNote(text)) updates.push(text.trim());
+    else dams.push({ generation, text });
   }
   const raceAt = cuts.find((cut) => cut.key === "Race Record:");
   const produceAt = cuts.find((cut) => cut.key === "Produce Record:");
   const race = raceAt ? slice(raceAt.at) : "";
   const produce = produceAt ? slice(produceAt.at).replace(/\s+\d{1,2}-\d{2}\s*$/, "").trim() : "";
   const footer = footerAt >= 0 ? flat.slice(footerAt).replace(/\s+\d{1,2}-\d{2}\s*$/, "").replace(/\s+QData\b[\s\S]*$/, "").trim() : "";
-  return { header, sire, dams, race, produce, footer };
+  const sireNote = isSaleUpdateNote(sire);
+  return { header, sire: sireNote ? "" : sire, dams, race, produce, updates: sireNote ? [sire, ...updates] : updates, footer };
 }
 
 export function buildOwnCatalog(
@@ -522,9 +536,9 @@ export function completeFromFamily(page: BuiltCatalog, family: FamilySource[]): 
     put(copy(source, section, "dam-1", "1st dam"));
     break;
   }
-  for (const id of ["dam-2", "dam-3"] as const) {
+  for (const id of ["dam-2", "dam-3", "dam-4"] as const) {
     if (have(id)) continue;
-    const label = id === "dam-2" ? "2nd dam" : "3rd dam";
+    const label = id === "dam-2" ? "2nd dam" : id === "dam-3" ? "3rd dam" : "4th dam";
     let placed = false;
     for (const source of newest(["full_sibling", "maternal_half"])) {
       const section = source.sections.find((row) => row.id === id && row.text.trim().length > 40);
@@ -535,7 +549,7 @@ export function completeFromFamily(page: BuiltCatalog, family: FamilySource[]): 
     }
     if (placed) continue;
     const damPage = newest(["dam"])[0];
-    const shifted = id === "dam-2" ? "dam-1" : "dam-2";
+    const shifted = id === "dam-2" ? "dam-1" : id === "dam-3" ? "dam-2" : "dam-3";
     const section = damPage?.sections.find((row) => row.id === shifted && row.text.trim().length > 20);
     if (damPage && section) put(copy(damPage, section, id, label));
   }
@@ -686,6 +700,14 @@ function damLabel(generation: number): string {
   return `${generation}${suffix} dam`;
 }
 
+/** The catalog produce paragraph stays. A sale note is one dated line under it, and only when that note is the text we were given. */
+export function produceRecord(catalog: string, updates: string[], fetchedAt: string): string {
+  const note = updates.map((line) => line.replace(/\s+/g, " ").trim()).filter(Boolean);
+  if (!note.length) return catalog.trim();
+  const day = fetchedAt.match(/20\d{2}-\d{2}-\d{2}/)?.[0] || fetchedAt.replace(/\s+/g, " ").trim().slice(0, 40);
+  return [catalog.trim(), `Update · ${day}: ${note.join(" ")}`].filter(Boolean).join("\n");
+}
+
 function sectionsFromParts(parts: Parts, source: SourceMark): BuiltSection[] {
   const sections: BuiltSection[] = [];
   if (parts.sire) sections.push(section("sire", "Sire", parts.sire, source));
@@ -693,7 +715,8 @@ function sectionsFromParts(parts: Parts, source: SourceMark): BuiltSection[] {
     sections.push(section(`dam-${dam.generation}`, damLabel(dam.generation), dam.text, source));
   }
   if (parts.race) sections.push(section("race", "Race record", parts.race, source));
-  if (parts.produce) sections.push(section("produce", "Produce record", parts.produce, source));
+  const produce = produceRecord(parts.produce, parts.updates, source.fetchedAt);
+  if (produce) sections.push(section("produce", "Produce record", produce, source));
   if (parts.footer) sections.push(section("footer", "Eligibility", parts.footer, source));
   return sections;
 }

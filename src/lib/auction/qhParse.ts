@@ -13,6 +13,8 @@ export type QhEntry = {
   breed: "QH";
   house: QhHouse;
   saleCode: string;
+  /** Empty for a one-session book. Heritage sessions are "1", "2", and "3". */
+  session: string;
   saleName: string;
   saleYear: number;
   saleDate: string | null;
@@ -64,7 +66,7 @@ export function loginOnlyCatalog(url: string, status: number, body: string): boo
 }
 
 /** One hip page from a QData-style book. Thoroughbred pages in a mixed book are left out. */
-export function parseQhPage(text: string): Omit<QhEntry, "breed" | "house" | "saleCode" | "saleName" | "saleYear" | "saleDate" | "sourceUrl" | "fetchedAt"> | null {
+export function parseQhPage(text: string): Omit<QhEntry, "breed" | "house" | "saleCode" | "session" | "saleName" | "saleYear" | "saleDate" | "sourceUrl" | "fetchedAt"> | null {
   const raw = text.replace(/\u0000/g, "").replace(/\f/g, "").trim();
   if (!/\b1st dam\b/i.test(raw) || !/\bBy\s+[A-Z]/.test(raw)) return null;
   const byAt = raw.search(/\bBy\s+[A-Z]/);
@@ -113,7 +115,7 @@ function horseName(header: string, dateLine: string): string {
 
 export function hipsFromQhBook(
   book: string,
-  meta: { house: QhHouse; saleCode: string; saleName: string; saleYear: number; saleDate: string | null; sourceUrl: string; fetchedAt: string; minHip?: number },
+  meta: { house: QhHouse; saleCode: string; session?: string; saleName: string; saleYear: number; saleDate: string | null; sourceUrl: string; fetchedAt: string; minHip?: number },
 ): QhEntry[] {
   const pages = book.split(/\f/).map((page) => page.trim()).filter(Boolean);
   const chunks = pages.length > 1 ? pages : book.split(/(?=Hip No\.)/i);
@@ -121,7 +123,7 @@ export function hipsFromQhBook(
   for (const chunk of chunks) {
     const parsed = parseQhPage(chunk);
     if (!parsed || (meta.minHip != null && Number(parsed.hip) < meta.minHip)) continue;
-    const entry: QhEntry = { breed: "QH", ...meta, ...parsed };
+    const entry: QhEntry = { breed: "QH", ...meta, ...parsed, session: meta.session ?? "" };
     const prev = byHip.get(parsed.hip);
     if (!prev || parsed.text.length > prev.text.length) byHip.set(parsed.hip, entry);
   }

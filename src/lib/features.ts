@@ -76,6 +76,11 @@ export function catalogPaywallOn() {
   return (process.env.FEATURE_CATALOG_PAYWALL ?? "").trim().toLowerCase() === "on";
 }
 
+/** Off unless the value is exactly "on". Sire and dam blocks stay unused until then. */
+export function catalogSireDamBlocksOn() {
+  return (process.env.FEATURE_CATALOG_SIRE_DAM_BLOCKS ?? "").trim() === "on";
+}
+
 const hidden = (res: Response) => res.status(404).json({ error: "Route not found.", code: "route_not_found" });
 
 export function featureGate(name: FeatureName) {

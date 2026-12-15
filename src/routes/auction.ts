@@ -117,6 +117,32 @@ async function historyFor(column: "horse_id" | "stallion_id" | "owner_horse_id",
   res.json({ [column === "horse_id" ? "horseId" : column === "stallion_id" ? "stallionId" : "ownerHorseId"]: id, sales: salesOut });
 }
 
+/**
+ * The horse a catalog card may read. A private community horse is null.
+ * A database failure is `{ error: "down" }`. This does not write a horse row.
+ */
+export async function horseForCatalog(
+  id: string,
+  viewer: string,
+): Promise<{ id: string; name: string; sire: string; dam: string; year: number | null } | { error: "down" } | null> {
+  if (!isUuid(id)) return null;
+  const racing = await supabase.from("racing_horses").select("id,name,sire,dam,foaled_year").eq("id", id).maybeSingle();
+  if (racing.error) return { error: "down" };
+  if (racing.data) {
+    return { id: racing.data.id, name: racing.data.name ?? "", sire: racing.data.sire ?? "", dam: racing.data.dam ?? "", year: racing.data.foaled_year ?? null };
+  }
+  const owner = await supabase.from("owner_horses").select("id,owner_id,name,sire,dam,foaled_year,visibility").eq("id", id).maybeSingle();
+  if (owner.error) return { error: "down" };
+  if (!owner.data) return null;
+  try {
+    const visible = await communityHorseVisible(viewer, owner.data);
+    if (!visible) return null;
+  } catch {
+    return { error: "down" };
+  }
+  return { id: owner.data.id, name: owner.data.name ?? "", sire: owner.data.sire ?? "", dam: owner.data.dam ?? "", year: owner.data.foaled_year ?? null };
+}
+
 /** A community horse the caller is not allowed to see stays a 404. An empty viewer is not a uuid. */
 async function communityHorseVisible(viewer: string, horse: { owner_id: string; visibility: string }): Promise<boolean> {
   if (viewer && viewer === horse.owner_id) return true;
