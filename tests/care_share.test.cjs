@@ -92,6 +92,17 @@ test("share stays hidden unless the flag is exactly on, then an owner can invite
   assert.equal(fresh.status, 201, JSON.stringify(fresh.data));
   assert.match(fresh.data.link, /\/care\/share\/[0-9a-f]{64}$/);
   assert.match(fresh.data.suggestedText, /April Foal/);
+  assert.equal(fresh.data.share.permission, "add_records");
+  const token = fresh.data.link.split("/").pop();
+  await db.query("update care_shares set token_expires = now() - interval '1 day' where id = $1", [fresh.data.share.id]);
+  const expired = await call("dee", "/api/care-shares/accept", { method: "POST", body: { token } });
+  assert.equal(expired.status, 410, JSON.stringify(expired.data));
+  await db.query("update care_shares set token_expires = now() + interval '14 days' where id = $1", [fresh.data.share.id]);
+  const once = await call("dee", "/api/care-shares/accept", { method: "POST", body: { token } });
+  assert.equal(once.status, 200, JSON.stringify(once.data));
+  assert.equal(once.data.share.permission, "add_records");
+  const twice = await call("dee", "/api/care-shares/accept", { method: "POST", body: { token } });
+  assert.equal(twice.status, 404);
 
   assert.equal((await call("cal", `/api/community/horses/${horseId}`)).status, 404);
   const accepted = await call("cal", `/api/horses/${horseId}/shares/${shareId}/accept`, { method: "POST", body: {} });
@@ -176,4 +187,22 @@ test("share stays hidden unless the flag is exactly on, then an owner can invite
   assert.equal((await call("cal", `/api/community/horses/${horseId}`)).status, 404);
   assert.equal((await call("cal", `/api/horses/${horseId}/records`)).status, 404);
   assert.equal((await call("cal", "/api/care-shares/assigned")).data.horses.length, 0);
+
+  const viewOnly = await call("ann", `/api/horses/${horseId}/shares`, {
+    method: "POST",
+    body: { role: "farrier", email: "cal@example.test", permission: "view" },
+  });
+  assert.equal(viewOnly.status, 201, JSON.stringify(viewOnly.data));
+  assert.equal(viewOnly.data.share.permission, "view");
+  const viewAccept = await call("cal", `/api/horses/${horseId}/shares/${viewOnly.data.share.id}/accept`, { method: "POST", body: {} });
+  assert.equal(viewAccept.status, 200, JSON.stringify(viewAccept.data));
+  const denied = await call("cal", `/api/horses/${horseId}/records`, {
+    method: "POST",
+    body: { kind: "exam", recordOn: "2026-12-05", notes: "No." },
+  });
+  assert.equal(denied.status, 403);
+  assert.equal((await call("cal", `/api/horses/${horseId}/records`)).status, 200);
+  assert.equal((await call("ann", `/api/horses/${horseId}/shares/${viewOnly.data.share.id}`, { method: "DELETE" })).status, 200);
+  assert.equal((await call("cal", `/api/community/horses/${horseId}`)).status, 404);
+  assert.equal((await call("cal", `/api/horses/${horseId}/records`)).status, 404);
 });

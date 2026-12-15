@@ -344,8 +344,14 @@ careShareRoutes.post(
   }),
 );
 
+function expired(value: string | Date | null) {
+  if (!value) return false;
+  const time = value instanceof Date ? value.getTime() : Date.parse(String(value));
+  return Number.isFinite(time) && time < Date.now();
+}
+
 async function activate(res: Response, row: ShareRow, viewer: string) {
-  if (row.token_expires && Date.parse(row.token_expires) < Date.now()) return res.status(410).json({ error: "This invite has expired." });
+  if (expired(row.token_expires as string | Date | null)) return res.status(410).json({ error: "This invite has expired." });
   const { data, error } = await supabase
     .from("care_shares")
     .update({ status: "active", invitee_account_id: viewer, token_hash: null })
