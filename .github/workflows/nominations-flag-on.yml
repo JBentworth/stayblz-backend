@@ -3,6 +3,10 @@ name: Turn on nominations calendar
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/nominations-flag-on.yml
 
 jobs:
   flag:
