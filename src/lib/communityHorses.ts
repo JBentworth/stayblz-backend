@@ -10,6 +10,40 @@ import { linkView } from "./formFavLink";
  */
 
 const num = (v: unknown) => (typeof v === "number" ? v : Number(v ?? 0));
+const foldName = (value: unknown) => (typeof value === "string" ? value.trim().replace(/\s+/g, " ").toLowerCase() : "");
+
+/**
+ * Dam's sire from a racing horse that matches this name and, when more than one
+ * racing horse shares the name, the same sire and dam. Read only. No row is written.
+ */
+export function damSireFromRacing(
+  horse: { name?: string; sire?: string; dam?: string },
+  racing: { name?: string; sire?: string; dam?: string; dam_sire?: string }[],
+): string {
+  const name = foldName(horse.name);
+  if (!name) return "";
+  const named = racing.filter((row) => foldName(row.name) === name && foldName(row.dam_sire));
+  const parents = named.filter((row) => foldName(row.sire) === foldName(horse.sire) && foldName(row.dam) === foldName(horse.dam));
+  const picked = parents[0] ?? (named.length === 1 ? named[0] : undefined);
+  return picked ? String(picked.dam_sire).trim() : "";
+}
+
+/** One read of racing horses for this list. A miss leaves dam's sire blank. Names match ignoring case. */
+export async function damSiresFor(horses: { id: string; name?: string; sire?: string; dam?: string }[]): Promise<Map<string, string>> {
+  const names = [...new Set(horses.map((horse) => (horse.name ?? "").trim()).filter((name) => name.length >= 1 && name.length <= 80))];
+  const found = new Map<string, string>();
+  if (!names.length) return found;
+  const filter = names
+    .map((name) => `name.ilike.${JSON.stringify(name.replace(/[%_\\]/g, (mark) => `\\${mark}`))}`)
+    .join(",");
+  const { data, error } = await supabase.from("racing_horses").select("name,sire,dam,dam_sire").or(filter);
+  if (error || !data) return found;
+  for (const horse of horses) {
+    const damSire = damSireFromRacing(horse, data);
+    if (damSire) found.set(horse.id, damSire);
+  }
+  return found;
+}
 
 export const HORSE_COLUMNS =
   "id,owner_id,name,breed,sex,foaled_year,color,sire,dam,status,trainer,location,description,visibility,cover_image_id,created_at,updated_at,formfav_name,formfav_code,formfav_key,formfav_runner_id,formfav_linked_at,formfav_synced_at,formfav_alerts,require_approval,owner_share_bps,ownership_status,ownership_breed,ownership_frozen,registry,registration_number,breed_source";
