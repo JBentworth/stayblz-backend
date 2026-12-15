@@ -71,6 +71,7 @@ export function horseInput(body: Record<string, unknown>) {
     sire: clean(body.sire, 80, "sire"),
     dam: clean(body.dam, 80, "dam"),
     // Omitted keys are left unchanged, so an older client does not clear them.
+    ...("damSire" in body ? { dam_sire: clean(body.damSire, 80, "dam's sire") || null } : {}),
     ...("stateBred" in body ? { state_bred: foalingState(body.stateBred) } : {}),
     ...("inFoalTo" in body ? { in_foal_to: clean(body.inFoalTo, 80, "covering stallion") || null } : {}),
     ...("coverDate" in body ? { cover_date: coverDay(body.coverDate) } : {}),
