@@ -32,6 +32,7 @@ import storageRoutes from "./routes/storage";
 import avatarRoutes from "./routes/avatars";
 import horsePaperRoutes from "./routes/horsePapers";
 import { careAdmin, carePublic, careRecords, myHorses, ownershipTransfers, providerInvites } from "./routes/care";
+import { careShareRoutes } from "./routes/careShare";
 import registryIngestRoutes from "./routes/registryIngest";
 import { registryInbound } from "./routes/breedEvidence";
 import registryMembershipRoutes from "./routes/registryMemberships";
@@ -278,6 +279,7 @@ app.use("/api/internal/registry-evidence", registryIngestRoutes);
 app.use("/api/internal/registry-inbound", registryInbound);
 app.use("/api/registry-memberships", registryMembershipRoutes);
 app.use("/api/provider-invites", providerInvites);
+app.use("/api", careShareRoutes);
 // Care records share /api/horses with stable inventory. This router only handles /:id/records.
 app.get("/api/horses/:id/sales-history", ...horseSalesHistory);
 app.get("/api/horses/:id/catalog-pages", ...horseCatalogPages);
