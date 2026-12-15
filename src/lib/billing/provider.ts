@@ -175,6 +175,11 @@ export interface PaymentProvider {
    *  (Stripe: reverse_transfer = true) and keep Stayblz's fee (refund_application_fee = false). */
   refund(input: { paymentRef: string; amountCents: number; idempotencyKey: string; merchantRef: string | null }): Promise<RefundOutcome>;
   retrieveRefund(providerRef: string): Promise<RefundOutcome>;
+  /** REQUIRED for a processor that forgets idempotency keys (like `findCharge`). The refund `refund` made under this
+   *  idempotencyKey (our refund id), found at the processor; null = it never received that refund. The refund sweep
+   *  asks this before sending a never-answered refund again, so a forgotten key can't refund twice. Throw when you
+   *  don't know. */
+  findRefund?(input: { paymentRef: string; idempotencyKey: string }): Promise<RefundOutcome | null>;
 
   /* ---- Stables (the people who get paid) ---- */
   /** A processor account for a stable (e.g. a Stripe Connect Express account). Called once per stable and mode. */
@@ -193,16 +198,22 @@ export interface PaymentProvider {
    *  processor: a stable's money is only in Stayblz's books). Stayblz's books take the disputed money and the dispute
    *  fee from the stable's balance (and give back what a won dispute returns); this makes the stable's processor
    *  account match. "recover" = move amountCents from the stable's account (merchantRef) to Stayblz's; "return" = move
-   *  it back. paymentRef = the disputed payment. Idempotent on `idempotencyKey` (our row id), like `charge`. The paying
-   *  side doesn't have the money → { ok: false, message } in plain words (tried again an hour later). Throw when you
-   *  don't know (sent again with the same key a few minutes later). */
+   *  it back. paymentRef = the disputed payment. At most ONE movement of money per call, so an answer is always the
+   *  whole truth:
+   *    { ok: true, providerRef, amountCents? } = moved amountCents (1..the amount asked; left out = all of it). Less
+   *      than asked is fine: Stayblz records it and asks for the rest as a new move.
+   *    { ok: false, message } = nothing moved (e.g. the paying side doesn't have the money), in plain words. Tried again
+   *      an hour later as a new move with a new key.
+   *  Throw when you don't know: sent again with the SAME key a few minutes later, for as long as it takes. Idempotent on
+   *  `idempotencyKey` (our row id), and a processor that forgets keys must also find a movement the key already made
+   *  before sending again (Stripe: by the key in its metadata). */
   moveDisputeFunds?(input: {
     direction: "recover" | "return";
     merchantRef: string;
     paymentRef: string;
     amountCents: number;
     idempotencyKey: string;
-  }): Promise<{ ok: true; providerRef: string } | { ok: false; message: string }>;
+  }): Promise<{ ok: true; providerRef: string; amountCents?: number } | { ok: false; message: string }>;
 
   /* ---- Webhooks: POST /api/billing/webhook/<name> ---- */
   /** Check the signature (and its timestamp) against the RAW body, then return the event in Stayblz's shape.

@@ -112,3 +112,21 @@ Undo, with Jason's approval, after the lookup flag is off:
 `migrations/202612140001_catalog_hip_index.down.sql`
 
 The down files drop the hip index, suggestions, purchases, and the checksum columns on catalog pages. They do not delete catalog pages or horses.
+
+## Billing: dispute money with Stripe
+
+Nothing to switch off. These run only while `BILLING_PROVIDER=stripe`. With the test processor (the default), no dispute money is moved and these functions are never called.
+
+Apply, after the billing migrations and before setting `BILLING_PROVIDER=stripe`:
+
+`migrations/202612120004_billing_dispute_transfers.sql`
+
+`migrations/202612140004_billing_dispute_retries.sql`
+
+Undo, with Jason's approval, after `BILLING_PROVIDER` is no longer `stripe` and that API is no longer deployed:
+
+`migrations/202612140004_billing_dispute_retries.down.sql`
+
+`migrations/202612120004_billing_dispute_transfers.down.sql`
+
+The first puts the earlier dispute functions back. The second drops the record of dispute money moves. Any dispute still open then has to be matched by hand between the stable's Stripe account and the books. Disputes, the books and billing events stay.

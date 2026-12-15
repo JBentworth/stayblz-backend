@@ -38,7 +38,7 @@ Payouts to `000111111116` fail (the money returns to the balance).
 
 | Piece | File |
 | --- | --- |
-| Tables + all money-moving SQL | `migrations/202611210002_billing.sql` + `202612030001_billing_processor_ready.sql` (processor/mode on every row, interlock, go-live cutover, bank check, webhooks, disputes, late failures) + `202612120004_billing_dispute_transfers.sql` (a stable's processor account in step after a dispute) |
+| Tables + all money-moving SQL | `migrations/202611210002_billing.sql` + `202612030001_billing_processor_ready.sql` (processor/mode on every row, interlock, go-live cutover, bank check, webhooks, disputes, late failures) + `202612120004_billing_dispute_transfers.sql` (a stable's processor account in step after a dispute) + `202612140004_billing_dispute_retries.sql` (refused moves tried again under a new key; moves that go through in part) |
 | Processor interface (the one place a real processor plugs in) | `src/lib/billing/provider.ts`; guide: **`docs/billing-processor-handoff.md`** |
 | Test processor (implements the whole interface, incl. a pretend bank check and signed test webhooks) | `src/lib/billing/testProcessor.ts` |
 | Processor webhooks `POST /api/billing/webhook/:provider` | `src/routes/billingWebhook.ts` → `src/lib/billing/events.ts` |
@@ -65,11 +65,14 @@ Payouts to `000111111116` fail (the money returns to the balance).
 - **Crash recovery.** If the server stops between processor and finish, the payment stays pending; the schedule's
   `reconcile` asks the processor again with the same key and the same request after 2 minutes (same answer, never a
   second charge). After 12 hours, when the processor may have forgotten the key, it looks the payment up instead
-  (`findCharge`) and never sends it again.
+  (`findCharge`) and never sends it again. A refund that never got an answer is looked up first (`findRefund`) and sent
+  again, with the same key, only if the processor never received it.
 - **Disputes on a stable's payment.** The books take the disputed money and the fee from the stable's balance. With a
   processor that takes disputes from Stayblz's own balance (Stripe destination charges), the same amount is then moved
   from the stable's processor account to Stayblz's (and back after a win), once, by the webhook or the schedule
-  (`disputeTransfers.ts`, `billing_dispute_transfers`).
+  (`disputeTransfers.ts`, `billing_dispute_transfers`). One movement per try, each recorded for what it moved, so a part
+  that went through is never sent again. A refused move is tried again an hour later as a new move (a new key);
+  admins hear once while it's stuck.
 - **Bank transfers** are `processing` until they clear; nothing reaches the balance until then; a returned transfer
   makes the bill due again and tells the stable and the payer.
 - **Ledger** (`billing_ledger`, append-only): stable `payment` (+), `fee` (−), `refund` (−), `payout` (−),

@@ -47,14 +47,17 @@ const STRIPE_CALLS = [
   "paymentIntents.search",
   "refunds.create",
   "refunds.retrieve",
+  "refunds.list",
   "accounts.retrieve",
   "balanceSettings.update",
   "payouts.create",
   "transfers.create",
   "transfers.retrieve",
+  "transfers.list",
   "transfers.listReversals",
   "transfers.createReversal",
   "charges.create",
+  "charges.search",
   "v2.core.accounts.create",
   "v2.core.accountLinks.create",
 ];
@@ -328,6 +331,34 @@ test("refunds: a stable's refund comes back out of the stable's account and Stay
   assert.match(later.message, /couldn't reach the card/);
 });
 
+test("refunds: one Stripe never answered is found by our id (listed exactly) before anything is sent again", async () => {
+  const mine = { id: "re_1TestRefund000001", status: "pending", metadata: { refundId: REFUND_ROW } };
+  const other = { id: "re_1TestOther0000001", status: "succeeded", metadata: { refundId: PAYOUT_ROW } };
+  let pages = [];
+  const { stripe, called } = make({ "refunds.list": async () => pages.shift() });
+
+  // Found on the second page, past another refund of the same payment.
+  pages = [{ data: [other], has_more: true }, { data: [mine], has_more: false }];
+  assert.deepEqual(await stripe.findRefund({ paymentRef: PI, idempotencyKey: REFUND_ROW }), { status: "pending", providerRef: "re_1TestRefund000001" });
+  assert.deepEqual(
+    called("refunds.list").map((c) => c.args[0]),
+    [
+      { payment_intent: PI, limit: 100 },
+      { payment_intent: PI, limit: 100, starting_after: "re_1TestOther0000001" },
+    ],
+  );
+
+  // Stripe never received it: null, so the sweep sends it.
+  pages = [{ data: [other], has_more: false }];
+  assert.equal(await stripe.findRefund({ paymentRef: PI, idempotencyKey: REFUND_ROW }), null);
+
+  // A payment that isn't Stripe's has no refunds there (refund() never sends one); a bad id is never looked up.
+  assert.equal(await stripe.findRefund({ paymentRef: "", idempotencyKey: REFUND_ROW }), null);
+  assert.equal(called("refunds.list").length, 3);
+  await assert.rejects(stripe.findRefund({ paymentRef: PI, idempotencyKey: "not-a-refund-id" }));
+  assert.equal(called("refunds.list").length, 3);
+});
+
 /* ---------------------------------------------------------------- stables */
 
 const v1Account = (extra = {}) => ({
@@ -419,72 +450,112 @@ test("payouts come from the stable's own Stripe account, once per payout", async
 
 /* ------------------------------------------------------------ dispute moves */
 
-function disputeStripe({ reversals = [], room = 10_000, debitFails = null, reversalFails = null } = {}) {
+function disputeStripe({ reversals = [], room = 10_000, debits = [], returns = [], debitFails = null, debitStatus = "succeeded", reversalFails = null } = {}) {
   return make({
     "paymentIntents.retrieve": async () => ({ id: PI, latest_charge: { id: "ch_3TestCharge0000001", transfer: TR } }),
     "transfers.listReversals": async () => ({ data: reversals, has_more: false }),
     "transfers.retrieve": async () => ({ id: TR, amount: 10_000, amount_reversed: 10_000 - room }),
-    "charges.create": async () => {
+    "charges.search": async () => ({ data: debits, has_more: false }),
+    "charges.create": async (params) => {
       if (debitFails) throw debitFails;
-      return { id: "py_1TestDebit0000001" };
+      return { id: "py_1TestDebit0000001", amount: params.amount, status: debitStatus, failure_code: debitStatus === "failed" ? "insufficient_funds" : null };
     },
     "transfers.createReversal": async (_id, params) => {
       if (reversalFails) throw reversalFails;
       return { id: "trr_1TestReversal0001", amount: params.amount, metadata: params.metadata };
     },
-    "transfers.create": async () => ({ id: "tr_1TestReturn0000001" }),
+    "transfers.list": async () => ({ data: returns, has_more: false }),
+    "transfers.create": async (params) => ({ id: "tr_1TestReturn0000001", amount: params.amount, metadata: params.metadata }),
   });
 }
 const move = (direction, amountCents) => ({ direction, merchantRef: ACCT, paymentRef: PI, amountCents, idempotencyKey: MOVE });
+const moneyCalls = (s) => s.calls.map((c) => c.name).filter((n) => ["charges.create", "transfers.createReversal", "transfers.create"].includes(n));
 
-test("dispute money: taken back from the stable's account all or nothing, and never twice", async () => {
-  // $100 payment disputed: the books take $100 + the $15 dispute fee from the stable.
+test("dispute money: taken back one movement per call, each one reported in full, and never made twice", async () => {
+  // $100 payment disputed: the books take $100 + the $15 dispute fee from the stable. First the payment's transfer.
   let s = disputeStripe();
-  assert.deepEqual(await s.stripe.moveDisputeFunds(move("recover", 11_500)), { ok: true, providerRef: "py_1TestDebit0000001 trr_1TestReversal0001" });
-  assert.deepEqual(
-    s.calls.map((c) => c.name).filter((n) => n === "charges.create" || n === "transfers.createReversal"),
-    ["charges.create", "transfers.createReversal"],
-    "the part that can be refused goes first",
-  );
-  assert.deepEqual(s.called("charges.create")[0].args, [
-    { amount: 1_500, currency: "usd", source: ACCT, description: "Stayblz: disputed payment", metadata: { stayblzMove: MOVE } },
-    { idempotencyKey: `stayblz-move-${MOVE}-debit` },
-  ]);
+  assert.deepEqual(await s.stripe.moveDisputeFunds(move("recover", 11_500)), { ok: true, providerRef: "trr_1TestReversal0001", amountCents: 10_000 });
+  assert.deepEqual(moneyCalls(s), ["transfers.createReversal"], "one movement only");
   assert.deepEqual(s.called("transfers.createReversal")[0].args, [
     TR,
     { amount: 10_000, description: "Stayblz: disputed payment", metadata: { stayblzMove: MOVE } },
     { idempotencyKey: `stayblz-move-${MOVE}-reversal` },
   ]);
+  assert.deepEqual(s.called("charges.search")[0].args[0], { query: `metadata['stayblzMove']:'${MOVE}'`, limit: 10 });
 
-  // Sent again after a lost answer: the reversal is found, never made twice; the debit goes under the same key.
-  s = disputeStripe({ reversals: [{ id: "trr_1TestReversal0001", amount: 10_000, metadata: { stayblzMove: MOVE } }] });
-  assert.equal((await s.stripe.moveDisputeFunds(move("recover", 11_500))).ok, true);
-  assert.equal(s.called("transfers.createReversal").length, 0);
-  assert.deepEqual(s.called("charges.create")[0].args[0].amount, 1_500);
-  assert.equal(s.called("charges.create")[0].args[1].idempotencyKey, `stayblz-move-${MOVE}-debit`);
+  // Then the rest (a new move, so in real life a new id) from the stable's balance, once the transfer is used up.
+  s = disputeStripe({ room: 0 });
+  assert.deepEqual(await s.stripe.moveDisputeFunds(move("recover", 1_500)), { ok: true, providerRef: "py_1TestDebit0000001", amountCents: 1_500 });
+  assert.deepEqual(moneyCalls(s), ["charges.create"]);
+  assert.deepEqual(s.called("charges.create")[0].args, [
+    { amount: 1_500, currency: "usd", source: ACCT, description: "Stayblz: disputed payment", metadata: { stayblzMove: MOVE } },
+    { idempotencyKey: `stayblz-move-${MOVE}-debit` },
+  ]);
 
-  // The stable's balance is too low: refused, and nothing moved at all.
-  s = disputeStripe({ debitFails: invalid({ code: "balance_insufficient" }) });
-  assert.deepEqual(await s.stripe.moveDisputeFunds(move("recover", 11_500)), { ok: false, message: "There isn't enough money in the stable's Stripe balance yet." });
-  assert.equal(s.called("transfers.createReversal").length, 0);
-
-  // Covered by the transfer alone: one reversal, no debit.
+  // Covered by the transfer alone: one reversal of just that.
   s = disputeStripe();
-  assert.equal((await s.stripe.moveDisputeFunds(move("recover", 5_000))).ok, true);
-  assert.equal(s.called("charges.create").length, 0);
+  assert.deepEqual(await s.stripe.moveDisputeFunds(move("recover", 5_000)), { ok: true, providerRef: "trr_1TestReversal0001", amountCents: 5_000 });
   assert.equal(s.called("transfers.createReversal")[0].args[1].amount, 5_000);
 
-  // No answer from Stripe: throws, and Stayblz sends it again later with the same keys.
+  // Sent again after a lost answer: what this move already made is found and reported, nothing is made again.
+  s = disputeStripe({ reversals: [{ id: "trr_1TestReversal0001", amount: 10_000, metadata: { stayblzMove: MOVE } }] });
+  assert.deepEqual(await s.stripe.moveDisputeFunds(move("recover", 11_500)), { ok: true, providerRef: "trr_1TestReversal0001", amountCents: 10_000 });
+  assert.deepEqual(moneyCalls(s), []);
+  const otherMove = { id: "py_1TestOtherDebit001", amount: 900, status: "succeeded", metadata: { stayblzMove: PAYOUT_ROW } };
+  const debit = { id: "py_1TestDebit0000001", amount: 1_500, status: "succeeded", metadata: { stayblzMove: MOVE } };
+  s = disputeStripe({ room: 0, debits: [otherMove, debit] });
+  assert.deepEqual(await s.stripe.moveDisputeFunds(move("recover", 1_500)), { ok: true, providerRef: "py_1TestDebit0000001", amountCents: 1_500 });
+  assert.deepEqual(moneyCalls(s), [], "a debit found by our id (after Stripe may have forgotten the key) isn't made again");
+  s = disputeStripe({ room: 0, debits: [otherMove] });
+  assert.equal((await s.stripe.moveDisputeFunds(move("recover", 1_500))).ok, true);
+  assert.deepEqual(moneyCalls(s), ["charges.create"], "another move's debit is not this one");
+
+  // The stable's balance is too low: refused, nothing moved.
+  const tooLow = { ok: false, message: "There isn't enough money in the stable's Stripe balance yet." };
+  s = disputeStripe({ room: 0, debitFails: invalid({ code: "balance_insufficient" }) });
+  assert.deepEqual(await s.stripe.moveDisputeFunds(move("recover", 1_500)), tooLow);
+  s = disputeStripe({ room: 0, debitStatus: "failed" });
+  assert.deepEqual(await s.stripe.moveDisputeFunds(move("recover", 1_500)), tooLow);
+
+  // No answer from Stripe: throws, and Stayblz sends it again later with the same key.
   s = disputeStripe({ reversalFails: new Stripe.errors.StripeConnectionError({ message: RAW }) });
   await assert.rejects(s.stripe.moveDisputeFunds(move("recover", 11_500)));
 
-  // A won dispute: the money goes back to the stable's account.
+  // Only checked ids reach Stripe (the move's id goes into a search).
   s = disputeStripe();
-  assert.deepEqual(await s.stripe.moveDisputeFunds(move("return", 11_500)), { ok: true, providerRef: "tr_1TestReturn0000001" });
+  await assert.rejects(s.stripe.moveDisputeFunds({ ...move("recover", 1_500), idempotencyKey: "x' OR metadata['a']:'b" }));
+  assert.equal(s.calls.length, 0);
+});
+
+test("dispute money: a won dispute's money goes back to the stable's account once", async () => {
+  let s = disputeStripe();
+  assert.deepEqual(await s.stripe.moveDisputeFunds(move("return", 11_500)), { ok: true, providerRef: "tr_1TestReturn0000001", amountCents: 11_500 });
+  assert.deepEqual(s.called("transfers.list")[0].args[0], { destination: ACCT, transfer_group: `stayblz-move-${MOVE}`, limit: 10 });
   assert.deepEqual(s.called("transfers.create")[0].args, [
-    { amount: 11_500, currency: "usd", destination: ACCT, description: "Stayblz: disputed payment returned", metadata: { stayblzMove: MOVE } },
+    {
+      amount: 11_500,
+      currency: "usd",
+      destination: ACCT,
+      description: "Stayblz: disputed payment returned",
+      metadata: { stayblzMove: MOVE },
+      transfer_group: `stayblz-move-${MOVE}`,
+    },
     { idempotencyKey: `stayblz-move-${MOVE}` },
   ]);
+
+  // Sent again after a lost answer: found by its group, not sent twice.
+  s = disputeStripe({ returns: [{ id: "tr_1TestReturn0000001", amount: 11_500, metadata: { stayblzMove: MOVE } }] });
+  assert.deepEqual(await s.stripe.moveDisputeFunds(move("return", 11_500)), { ok: true, providerRef: "tr_1TestReturn0000001", amountCents: 11_500 });
+  assert.deepEqual(moneyCalls(s), []);
+
+  // Stayblz's own balance is too low: refused, in plain words.
+  s = make({
+    "transfers.list": async () => ({ data: [], has_more: false }),
+    "transfers.create": async () => {
+      throw invalid({ code: "balance_insufficient" });
+    },
+  });
+  assert.deepEqual(await s.stripe.moveDisputeFunds(move("return", 11_500)), { ok: false, message: "There isn't enough money in Stayblz's Stripe balance yet." });
 });
 
 /* ------------------------------------------------------- saving cards */

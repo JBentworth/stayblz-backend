@@ -20,7 +20,7 @@ dialogs. Then you test with the processor's **test keys** until everything below
 | Bank check / 3-D Secure flow (pending + `needsAction`, browser check, 30-minute timeout) | Done, tested | engine `checkPayment`, schedule `reconcile`, `/payments/:id/check` routes |
 | Webhook route: raw body, signature check hook, once-only events, handlers for payments / refunds / disputes / stable accounts / payouts | Done, tested | `routes/billingWebhook.ts`, `lib/billing/events.ts` |
 | Disputes (chargebacks) on the ledger, refunds refused while disputed | Done, tested | `billing_dispute_update` |
-| A stable's processor account kept in step with the books after a dispute (processors that take disputes from Stayblz's balance) | Done, tested (pretend processor) | `lib/billing/disputeTransfers.ts`, `migrations/202612120004_billing_dispute_transfers.sql` |
+| A stable's processor account kept in step with the books after a dispute (processors that take disputes from Stayblz's balance) | Done, tested (pretend processor) | `lib/billing/disputeTransfers.ts`, `migrations/202612120004_billing_dispute_transfers.sql`, `migrations/202612140004_billing_dispute_retries.sql` |
 | Refunds and payouts that fail days later | Done, tested | `billing_refund_update`, `billing_payout_update` |
 | Stable processor accounts: create, onboarding link, status, pause/resume | Done (test processor), tested | `routes/stableBilling.ts` (`/setup`, `/setup/onboarding`, `/setup/refresh`) |
 | New stable owner never inherits the old owner's processor account | Done, tested | trigger `billing_owner_changed` |
@@ -140,7 +140,8 @@ Read the comments in `provider.ts`; they are the spec. The five rules:
 
 1. **Idempotent.** `charge` / `refund` / `payout` / `moveDisputeFunds` get our row id as `idempotencyKey`. Pass it as
    the processor's idempotency key. The same call again must return the same object. A processor that forgets keys
-   (Stripe) must also implement `findCharge`.
+   (Stripe) must also implement `findCharge` and `findRefund`, and `moveDisputeFunds` must find a movement its key
+   already made before sending again.
 2. **Declines are answers.** A declined card → `{ status: "failed", failureCode, failureMessage }`. The message is
    shown to the payer: plain English, never the processor's raw text.
 3. **Throw = "we don't know".** Network errors and timeouts must throw. Never guess "failed".
@@ -175,11 +176,12 @@ const PROCESSORS: Record<string, () => PaymentProvider> = {
 | `cancel` | `paymentIntents.cancel(ref)` → failed `"authentication_timeout"` (if it had already succeeded, return succeeded) |
 | `refund` | `refunds.create({ payment_intent: paymentRef, amount, refund_application_fee: false, ...(merchantRef && { reverse_transfer: true }) }, { idempotencyKey })` → `succeeded` / `pending` / `failed` |
 | `retrieveRefund` | `refunds.retrieve(ref)` |
+| `findRefund` | Asked before a never-answered refund is sent again: `refunds.list({ payment_intent })` (listed exactly, paged), the refund whose `metadata.refundId` is our id → same mapping; none → `null` |
 | `createMerchant` | `accounts.create({ type: "express", country: "US", email, business_type, business_profile: { name: legalName }, capabilities: { card_payments: { requested: true }, transfers: { requested: true }, us_bank_account_ach_payments: { requested: true } }, settings: { payouts: { schedule: { interval: "manual" } }, payments: { statement_descriptor } }, metadata: { stableId } })` → `{ ref: account.id, state }` |
 | `onboardingLink` | `accountLinks.create({ account, refresh_url, return_url, type: "account_onboarding" })` → `url` |
 | `merchantStatus` | `accounts.retrieve(ref)` → `charges_enabled`, `payouts_enabled`, `requirements.currently_due` turned into plain words ("Confirm the owner's identity", "Add a bank account"), payout bank from `external_accounts` (bank name + last 4) |
 | `payout` | `payouts.create({ amount, currency: "usd" }, { stripeAccount: merchantRef, idempotencyKey })` → `arrivesOn` from `arrival_date` |
-| `moveDisputeFunds` | With destination charges Stripe takes a dispute (amount + fee) from Stayblz's platform balance, while the books take it from the stable. `recover`: reverse the payment's transfer to the stable's account, plus a debit of the stable's account for any part beyond the transfer (Stayblz's fee + the dispute fee); `return`: a transfer to the stable's account. Idempotency key derived from `idempotencyKey` per call. Not enough available on the paying side → `{ ok: false }` (tried again hourly). Check reversals, account debits and negative-balance rules against Stripe's current Connect docs. |
+| `moveDisputeFunds` | With destination charges Stripe takes a dispute (amount + fee) from Stayblz's platform balance, while the books take it from the stable. One movement per call, reported with `amountCents` (Stayblz records it and asks for the rest as a new move). `recover`: reverse the payment's transfer to the stable's account as far as it goes; when nothing is left to reverse, a debit of the stable's account for the rest (Stayblz's fee + the dispute fee). `return`: a transfer to the stable's account (`transfer_group` = the key). Idempotency key derived from `idempotencyKey`. Before sending, find what this key already made: its reversal (`listReversals`, metadata), its debit (`charges.search` by metadata), its transfer (`transfers.list` by group). Not enough available on the paying side → `{ ok: false }` (nothing moved; tried again hourly as a new move). Check reversals, account debits and negative-balance rules against Stripe's current Connect docs. |
 | `parseWebhook` | `stripe.webhooks.constructEvent(raw, headers["stripe-signature"], secret)` (try the account secret, then the Connect secret). `test = !event.livemode`. Map: `payment_intent.succeeded/processing/payment_failed/requires_action` → `payment` (`paymentId` from `metadata.paymentId`); `refund.updated`/`refund.failed`/`charge.refund.updated` → `refund` (final states only); `charge.dispute.*` → `dispute` (`warning_needs_response`/`needs_response` → needs_response, `warning_under_review`/`under_review` → under_review, `won`, `lost`, `warning_closed` → closed; `fundsWithdrawn`/`fundsReturned` from `charge.dispute.funds_withdrawn` / `funds_reinstated`); `account.updated` → `merchant`; `payout.paid`/`payout.failed` → `payout`; anything else → `ignored`. Throw `WebhookRejected` on a bad signature. |
 
 Stripe Dashboard → Developers → Webhooks: endpoint `https://api.stayblz-app.com/api/billing/webhook/stripe`, both

@@ -1,6 +1,8 @@
-// Stayblz Billing, recovery paths (202612120004): a payment that never got an answer is sent again exactly as it was
-// sent the first time, and looked up (never sent again) once the processor may have forgotten its key; a dispute on a
-// stable's payment moves the money from the stable's processor account in step with the books, exactly once.
+// Stayblz Billing, recovery paths (202612120004, 202612140004): a payment that never got an answer is sent again exactly
+// as it was sent the first time, and looked up (never sent again) once the processor may have forgotten its key; a refund
+// that never got an answer is looked up before it is sent again; a dispute on a stable's payment moves the money from
+// the stable's processor account in step with the books, exactly once, a refused move is tried again as a new move, and
+// a move that goes through in part is recorded for that part.
 // Real SQL (PGlite with every migration) through the real API; nothing external.
 const { test, before, after, afterEach } = require("node:test");
 const assert = require("node:assert/strict");
@@ -148,7 +150,8 @@ function disputeProcessor(answer = () => ({ ok: true })) {
     async moveDisputeFunds(input) {
       moves.push(input);
       const a = await answer(input, moves.length);
-      return a.ok ? { ok: true, providerRef: "tdt_" + input.idempotencyKey.slice(0, 12) } : a;
+      if (!a.ok) return a;
+      return { ok: true, providerRef: "tdt_" + input.idempotencyKey.slice(0, 12), ...(a.amountCents ? { amountCents: a.amountCents } : {}) };
     },
   });
   return moves;
@@ -252,6 +255,49 @@ test("a processor that never forgets a key (no findCharge, like the test process
   assert.equal((await one("select status from billing_invoices where id=$1", [inv.id])).status, "paid");
 });
 
+test("a refund that never got an answer is looked up first: found → finished with that, never sent again; not found → sent again with the same key", async () => {
+  /** A paid payment, refunded while the processor doesn't answer: the refund stays pending with no reference. */
+  async function unansweredRefund(cents) {
+    const pay = await payLink(await invoice(cents), { type: "card", token: "tok_visa" });
+    assert.equal(pay.status, 200, JSON.stringify(pay.data));
+    provider.setPaymentProviderForTests({
+      ...testProvider,
+      async refund() {
+        throw new Error("network down");
+      },
+    });
+    const r = await sb(ben, `/payments/${pay.data.payment.id}/refund`, { body: { reason: "other", key: key() } });
+    assert.equal(r.status, 503, JSON.stringify(r.data));
+    provider.setPaymentProviderForTests(null);
+    const row = await one("select id, status, provider_ref from billing_refunds where payment_id=$1", [pay.data.payment.id]);
+    assert.deepEqual({ status: row.status, ref: row.provider_ref }, { status: "pending", ref: null });
+    await db.query("update billing_refunds set created_at = now() - interval '11 minutes', check_after = null where id=$1", [row.id]);
+    return { refundId: row.id, paymentRef: (await one("select provider_ref from billing_payments where id=$1", [pay.data.payment.id])).provider_ref };
+  }
+  const found = await unansweredRefund(4400);
+  const lost = await unansweredRefund(5500);
+  const asked = [];
+  const sent = [];
+  provider.setPaymentProviderForTests({
+    ...testProvider,
+    async findRefund(input) {
+      asked.push(input);
+      return input.idempotencyKey === found.refundId ? { status: "succeeded", providerRef: "tpr_found_" + input.idempotencyKey.slice(0, 8) } : null;
+    },
+    async refund(input) {
+      sent.push(input.idempotencyKey);
+      return testProvider.refund(input);
+    },
+  });
+  const report = await runBillingSweep();
+  assert.equal(report.refunds, 2);
+  assert.deepEqual(asked.map((a) => [a.idempotencyKey, a.paymentRef]).sort(), [[found.refundId, found.paymentRef], [lost.refundId, lost.paymentRef]].sort());
+  assert.deepEqual(sent, [lost.refundId], "only the refund the processor never received is sent, with the same key");
+  const r1 = await one("select status, provider_ref from billing_refunds where id=$1", [found.refundId]);
+  assert.deepEqual({ status: r1.status, ref: r1.provider_ref }, { status: "succeeded", ref: "tpr_found_" + found.refundId.slice(0, 8) });
+  assert.equal((await one("select status from billing_refunds where id=$1", [lost.refundId])).status, "succeeded");
+});
+
 test("a dispute on a stable's payment: the stable's processor account pays back what the books took, once; a win gives back what the books give back", async () => {
   const ref = await paidPayment(50000);
   const moves = disputeProcessor();
@@ -279,7 +325,7 @@ test("a dispute on a stable's payment: the stable's processor account pays back 
   assert.deepEqual(events.map((e) => e.event), ["dispute.recovered", "dispute.returned"]);
 });
 
-test("a refused move is tried again after an hour (admins told once); if the books change first it is replaced, never added to", async () => {
+test("a refused move is tried again after an hour as a new move with a new key (admins told once); if the books change first it is replaced, never added to", async () => {
   const ref = await paidPayment(50000);
   let accept = false;
   const moves = disputeProcessor(() => (accept ? { ok: true } : { ok: false, message: "The stable's account doesn't have enough money." }));
@@ -296,9 +342,15 @@ test("a refused move is tried again after an hour (admins told once); if the boo
   await db.query("update billing_dispute_transfers set check_after = now() - interval '1 minute' where id=$1", [t.id]);
   await runBillingSweep();
   assert.equal(moves.length, 2);
-  assert.equal(moves[1].idempotencyKey, t.id, "the same move, the same key");
-  [t] = await transfers("dp_n1");
-  assert.deepEqual({ status: t.status, attempts: t.attempts }, { status: "declined", attempts: 2 });
+  assert.notEqual(moves[1].idempotencyKey, t.id, "a new key: a processor answers a key it has seen with its first answer");
+  assert.equal(moves[1].amountCents, 51500);
+  assert.deepEqual(
+    (await transfers("dp_n1")).map((x) => [x.amount, x.status, x.attempts]),
+    [
+      [51500, "cancelled", 1],
+      [51500, "declined", 1],
+    ],
+  );
   await billingAlertsSettled();
   assert.equal(await alerts(), 1, "told once");
 
@@ -312,10 +364,83 @@ test("a refused move is tried again after an hour (admins told once); if the boo
     all.map((x) => [x.direction, x.amount, x.status]),
     [
       ["recover", 51500, "cancelled"],
+      ["recover", 51500, "cancelled"],
       ["recover", 1500, "done"],
     ],
   );
   assert.equal(await gap("dp_n1"), 0);
+});
+
+test("a move that goes through in part is recorded for that part, and the rest is moved straight after as a new move", async () => {
+  const ref = await paidPayment(50000);
+  // The payment's transfer covers the $500; the $15 fee then comes from the stable's balance.
+  const moves = disputeProcessor((_, n) => (n === 1 ? { ok: true, amountCents: 50000 } : { ok: true }));
+  assert.equal((await hook({ id: "evt_p_1", ...dispute(ref, "dp_p1") })).status, 200);
+  assert.deepEqual(
+    moves.map((m) => [m.direction, m.amountCents]),
+    [
+      ["recover", 51500],
+      ["recover", 1500],
+    ],
+  );
+  assert.notEqual(moves[1].idempotencyKey, moves[0].idempotencyKey);
+  assert.deepEqual(
+    (await transfers("dp_p1")).map((x) => [x.amount, x.status]),
+    [
+      [50000, "done"],
+      [1500, "done"],
+    ],
+  );
+  assert.equal(await gap("dp_p1"), 0);
+  const events = await rows("select detail->>'amount' as amount from billing_events where payment_id=(select payment_id from billing_disputes where provider_ref='dp_p1') and event='dispute.recovered' order by id");
+  assert.deepEqual(events.map((e) => Number(e.amount)), [50000, 1500]);
+});
+
+test("the part that moved is never sent again when the rest is refused; admins hear once until something moves", async () => {
+  const ref = await paidPayment(50000);
+  await billingAlertsSettled();
+  const alerts = async () => (await one("select count(*)::int n from chat_alerts where user_id=$1 and chat_title='Dispute money not moved yet'", [gus])).n;
+  const before = await alerts();
+  const moves = disputeProcessor((_, n) => (n === 1 ? { ok: true, amountCents: 50000 } : { ok: false, message: "There isn't enough money in the stable's balance yet." }));
+  assert.equal((await hook({ id: "evt_q_1", ...dispute(ref, "dp_q1") })).status, 200);
+  let all = await transfers("dp_q1");
+  assert.deepEqual(
+    all.map((x) => [x.amount, x.status]),
+    [
+      [50000, "done"],
+      [1500, "declined"],
+    ],
+  );
+  await billingAlertsSettled();
+  assert.equal(await alerts(), before + 1);
+  const owed = await one("select count(*)::int n from chat_alerts where user_id=$1 and chat_title='Dispute money not moved yet' and body like '$15.00 for a disputed payment%'", [fay]);
+  assert.equal(owed.n, 1, "the admins hear what is still owed");
+
+  // An hour on, refused again: a new move for the $15 only; the $500 that moved is never asked for again.
+  await db.query("update billing_dispute_transfers set check_after = now() - interval '1 minute' where id=$1", [all[1].id]);
+  await runBillingSweep();
+  assert.deepEqual(
+    moves.map((m) => m.amountCents),
+    [51500, 1500, 1500],
+  );
+  all = await transfers("dp_q1");
+  assert.deepEqual(
+    all.map((x) => [x.amount, x.status]),
+    [
+      [50000, "done"],
+      [1500, "cancelled"],
+      [1500, "declined"],
+    ],
+  );
+  await billingAlertsSettled();
+  assert.equal(await alerts(), before + 1, "not told again while it's the same stuck money");
+
+  // The database never records more than a move asked for, or nothing at all, as moved.
+  const open = all[2].id;
+  await assert.rejects(db.query("select public.billing_dispute_transfer_finish($1, true, 'tdt_x', null, 1501::bigint)", [open]), /invalid_amount/);
+  await assert.rejects(db.query("select public.billing_dispute_transfer_finish($1, true, 'tdt_x', null, 0::bigint)", [open]), /invalid_amount/);
+  assert.equal((await transfers("dp_q1"))[2].status, "declined");
+  assert.equal(await gap("dp_q1"), 1500);
 });
 
 test("no answer from the processor: the webhook still succeeds, the move stays pending, the schedule resends it with the same key", async () => {

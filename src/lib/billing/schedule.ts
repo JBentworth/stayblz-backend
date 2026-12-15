@@ -1,5 +1,5 @@
 import { supabase } from "../supabase";
-import { paymentProvider, providerFor, type PaymentProvider } from "./provider";
+import { paymentProvider, providerFor, type PaymentProvider, type RefundOutcome } from "./provider";
 import { rpc } from "./errors";
 import { announceRefund, billingSettings, chargeRequest, finishPayment, payInvoice, type ChargeContext, type PaymentOutcome } from "./engine";
 import { afterFailure, afterPayment } from "./outcomes";
@@ -13,7 +13,8 @@ import { shortDay } from "../appTime";
  *                 or look it up once the key may be forgotten), or a payer who never finished their bank check
  *                 (given up after 30 minutes)
  *   2. settle     bank transfers whose clearing time has come (backup for the processor's webhook)
- *   3. refunds    refunds still pending (backup for the webhook; or re-sent with the same key if never answered)
+ *   3. refunds    refunds still pending (backup for the webhook; one never answered is looked up, and re-sent
+ *                 with the same key only if the processor never received it)
  *   4. disputes   a stable's processor account brought in step with the books after a dispute (processors that take
  *                 disputes from Stayblz's balance only; see disputeTransfers.ts)
  *   5. cycle      renewals: end what was cancelled, open the next period's invoice, trial reminders
@@ -108,9 +109,20 @@ async function settle(out: SweepReport) {
   }
 }
 
+type StaleRefund = { id: string; provider: string; providerRef: string | null; amount: number; paymentRef: string | null; merchantRef: string | null };
+
+/** A refund the processor never answered. It may have been made anyway, and the processor may have forgotten the key
+ *  since (Stripe: after a day at the earliest), so it's looked up first (`provider.findRefund`); only a refund the
+ *  processor never received is sent again (same key, same request). */
+async function refundNeverAnswered(provider: PaymentProvider, r: StaleRefund): Promise<RefundOutcome> {
+  const paymentRef = r.paymentRef ?? "";
+  const found = provider.findRefund ? await provider.findRefund({ paymentRef, idempotencyKey: r.id }) : null;
+  return found ?? provider.refund({ paymentRef, amountCents: r.amount, idempotencyKey: r.id, merchantRef: r.merchantRef });
+}
+
 async function refunds(out: SweepReport) {
   const s = await billingSettings();
-  const pending = await rpc<{ id: string; provider: string; providerRef: string | null; amount: number; paymentRef: string | null; merchantRef: string | null }[]>(
+  const pending = await rpc<StaleRefund[]>(
     supabase,
     "billing_refund_stale_claim",
     { p_limit: 20 },
@@ -122,9 +134,7 @@ async function refunds(out: SweepReport) {
         out.errors++;
         continue;
       }
-      const outcome = r.providerRef
-        ? await provider.retrieveRefund(r.providerRef)
-        : await provider.refund({ paymentRef: r.paymentRef ?? "", amountCents: r.amount, idempotencyKey: r.id, merchantRef: r.merchantRef });
+      const outcome = r.providerRef ? await provider.retrieveRefund(r.providerRef) : await refundNeverAnswered(provider, r);
       if (outcome.status === "pending") {
         await rpc(supabase, "billing_refund_pending", { p_refund: r.id, p_ref: outcome.providerRef });
         continue;

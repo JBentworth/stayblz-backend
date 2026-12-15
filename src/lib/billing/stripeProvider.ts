@@ -509,6 +509,22 @@ export function stripeProvider(options: { env?: NodeJS.ProcessEnv; client?: Stri
       return mapRefund(await stripe.refunds.retrieve(providerRef));
     },
 
+    async findRefund({ paymentRef, idempotencyKey }) {
+      if (!UUID.test(idempotencyKey)) throw new Error("not a Stayblz refund id");
+      // refund() sends nothing for a payment that isn't Stripe's, so there's nothing to find.
+      if (!isId(PAYMENT_INTENT, paymentRef)) return null;
+      // The payment's refunds, listed exactly (not a search, so a refund made a moment ago is there too).
+      let after: string | undefined;
+      for (let page = 0; page < 10; page++) {
+        const list = await stripe.refunds.list({ payment_intent: paymentRef, limit: 100, ...(after ? { starting_after: after } : {}) });
+        const mine = list.data.find((re) => re.metadata?.refundId === idempotencyKey);
+        if (mine) return mapRefund(mine);
+        after = list.data.at(-1)?.id;
+        if (!list.has_more || !after) return null;
+      }
+      throw new Error("too many refunds to check");
+    },
+
     /* ---- Stables ---- */
 
     async createMerchant({ stableId, legalName, businessType, email }) {
@@ -563,13 +579,14 @@ export function stripeProvider(options: { env?: NodeJS.ProcessEnv; client?: Stri
 
     /**
      * Stripe takes a disputed destination charge (and its fee) from Stayblz's balance; Stayblz's books take it from
-     * the stable. This makes the stable's Stripe account match, all or nothing:
-     *   recover: first a debit of the stable's account for the part the payment's transfer can't cover (the dispute
-     *            fee), which Stripe refuses when the stable's balance is too low (then nothing has moved); then a
-     *            reversal of the payment's transfer for the rest.
+     * the stable. This makes the stable's Stripe account match, ONE movement per call (Stayblz records each one, so a
+     * movement that went through is never sent again, whatever happens to the rest):
+     *   recover: a reversal of the payment's transfer, as far as it goes; when nothing is left to reverse, a debit of
+     *            the stable's account for the rest (the dispute fee, or all of it), which Stripe refuses when the
+     *            stable's balance is too low (then nothing has moved).
      *   return:  a transfer from Stayblz's balance to the stable's account.
-     * Each piece has its own idempotency key from our move's id, and a reversal this move already made is found again
-     * (by its metadata), so a re-send after a lost answer never moves money twice.
+     * The idempotency keys come from our move's id, and a movement this move already made is found again first (by the
+     * move's id in Stripe), so a re-send after a lost answer never moves money twice, even after Stripe forgot the key.
      */
     async moveDisputeFunds(move) {
       if (!UUID.test(move.idempotencyKey) || !isId(ACCOUNT, move.merchantRef) || !Number.isInteger(move.amountCents) || move.amountCents < 1)
@@ -698,16 +715,28 @@ async function intentsForPayment(stripe: StripeClient, paymentId: string, custom
 /* ---------- Dispute money ---------- */
 
 type DisputeMove = Parameters<NonNullable<PaymentProvider["moveDisputeFunds"]>>[0];
-type MoveAnswer = { ok: true; providerRef: string } | { ok: false; message: string };
+type MoveAnswer = Awaited<ReturnType<NonNullable<PaymentProvider["moveDisputeFunds"]>>>;
 
-/** A won dispute: the money goes back from Stayblz's balance to the stable's account. */
+/** A won dispute: the money goes back from Stayblz's balance to the stable's account, in one transfer. */
 async function returnDisputeFunds(stripe: StripeClient, move: DisputeMove): Promise<MoveAnswer> {
+  const group = `stayblz-move-${move.idempotencyKey}`;
+  // Made already (an answer that got lost): found by its group, listed exactly.
+  const made = await stripe.transfers.list({ destination: move.merchantRef, transfer_group: group, limit: 10 });
+  const mine = made.data.find((t) => t.metadata?.stayblzMove === move.idempotencyKey);
+  if (mine) return { ok: true, providerRef: mine.id, amountCents: mine.amount };
   try {
     const tr = await stripe.transfers.create(
-      { amount: move.amountCents, currency: "usd", destination: move.merchantRef, description: "Stayblz: disputed payment returned", metadata: { stayblzMove: move.idempotencyKey } },
-      { idempotencyKey: `stayblz-move-${move.idempotencyKey}` },
+      {
+        amount: move.amountCents,
+        currency: "usd",
+        destination: move.merchantRef,
+        description: "Stayblz: disputed payment returned",
+        metadata: { stayblzMove: move.idempotencyKey },
+        transfer_group: group,
+      },
+      { idempotencyKey: group },
     );
-    return { ok: true, providerRef: tr.id };
+    return { ok: true, providerRef: tr.id, amountCents: move.amountCents };
   } catch (e) {
     const no = refusal(e);
     if (!no) throw e;
@@ -715,36 +744,49 @@ async function returnDisputeFunds(stripe: StripeClient, move: DisputeMove): Prom
   }
 }
 
-/** The disputed money (and fee) back from the stable's account: debit first (can be refused), then the reversal. */
+/** The disputed money (and fee) back from the stable's account, one movement per call: the payment's transfer reversed
+ *  as far as it goes, else a debit of the stable's account (the part that can be refused for a low balance). */
 async function recoverDisputeFunds(stripe: StripeClient, move: DisputeMove): Promise<MoveAnswer> {
   const metadata = { stayblzMove: move.idempotencyKey };
+  const description = "Stayblz: disputed payment";
+  // Made already (an answer that got lost): never made twice.
   const transfer = await paymentTransfer(stripe, move.paymentRef, move.idempotencyKey);
-  const reverseAmount = transfer.reversal ? transfer.reversal.amount : Math.min(move.amountCents, transfer.room);
-  const debitAmount = move.amountCents - reverseAmount;
-  const refs: string[] = [];
+  if (transfer.reversal) return { ok: true, providerRef: transfer.reversal.id, amountCents: transfer.reversal.amount };
+  const debit = await findDebit(stripe, move.idempotencyKey);
+  if (debit) return debitAnswer(debit, debit.amount);
   try {
-    if (debitAmount > 0) {
-      const debit = await stripe.charges.create(
-        { amount: debitAmount, currency: "usd", source: move.merchantRef, description: "Stayblz: disputed payment", metadata },
-        { idempotencyKey: `stayblz-move-${move.idempotencyKey}-debit` },
-      );
-      refs.push(debit.id);
-    }
-    if (transfer.reversal) refs.push(transfer.reversal.id);
-    else if (transfer.id && reverseAmount > 0) {
-      const made = await stripe.transfers.createReversal(
+    if (transfer.id && transfer.room > 0) {
+      const amount = Math.min(move.amountCents, transfer.room);
+      const reversal = await stripe.transfers.createReversal(
         transfer.id,
-        { amount: reverseAmount, description: "Stayblz: disputed payment", metadata },
+        { amount, description, metadata },
         { idempotencyKey: `stayblz-move-${move.idempotencyKey}-reversal` },
       );
-      refs.push(made.id);
+      return { ok: true, providerRef: reversal.id, amountCents: amount };
     }
+    const made = await stripe.charges.create(
+      { amount: move.amountCents, currency: "usd", source: move.merchantRef, description, metadata },
+      { idempotencyKey: `stayblz-move-${move.idempotencyKey}-debit` },
+    );
+    return debitAnswer(made, move.amountCents);
   } catch (e) {
     const no = refusal(e);
     if (!no) throw e;
     return { ok: false, message: moveWords(no.code, "stable") };
   }
-  return { ok: true, providerRef: refs.join(" ").slice(0, 200) };
+}
+
+/** A debit of the stable's account: a failed one moved nothing. */
+function debitAnswer(debit: Stripe.Charge, amountCents: number): MoveAnswer {
+  if (debit.status === "failed") return { ok: false, message: moveWords(debit.failure_code, "stable") };
+  return { ok: true, providerRef: debit.id, amountCents };
+}
+
+/** A debit this move already made (by the move's id in its metadata; the caller checked the id). Stripe's search can
+ *  lag behind by a minute; a debit that recent is still covered by its idempotency key, which Stripe keeps a day. */
+async function findDebit(stripe: StripeClient, moveId: string): Promise<Stripe.Charge | null> {
+  const found = await stripe.charges.search({ query: `metadata['stayblzMove']:'${moveId}'`, limit: 10 });
+  return found.data.find((c) => c.metadata?.stayblzMove === moveId) ?? null;
 }
 
 /** The payment's transfer to the stable: a reversal this move already made on it, or how much can still be reversed. */
