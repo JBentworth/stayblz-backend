@@ -173,7 +173,7 @@ Undo, with Jason's approval, after the flag is off:
 
 `migrations/202612180001_catalog_sire_dam_blocks.down.sql`
 
-The down file drops `catalog_sire_blocks`, `catalog_dam_blocks`, and `catalog_block_runs`. It does not delete user accounts, horse records, or catalog pages.
+The down file drops `catalog_sire_blocks`, `catalog_dam_blocks`, and `catalog_block_runs`. It also removes `session` from the hip index and Quarter Horse pages and puts the old sale-and-hip key back. It does not delete user accounts, horse records, or catalog pages.
 
 While the flag is exactly `on`, a weekly job reads new public sale lists (OBS horse-sales, Fasig Digital, one new Keeneland or Fasig book, and the Quarter Horse books) and writes hip-index rows only. `GET /api/catalog/by-horse/:horseId` reads a horse's stored sire and dam. It does not write that horse. Set the flag to `off` and restart to stop both.
 

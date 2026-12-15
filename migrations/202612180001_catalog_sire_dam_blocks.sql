@@ -53,5 +53,22 @@ grant select, insert, update, delete on public.catalog_sire_blocks to service_ro
 grant select, insert, update, delete on public.catalog_dam_blocks to service_role;
 grant select, insert, update, delete on public.catalog_block_runs to service_role;
 
+-- Quarter Horse sessions. Heritage repeats hip numbers across sessions of one sale.
+-- The key is sale (sale_code, which includes the year) + session + hip.
+-- Thoroughbred rows keep session '' so their existing sale and hip still identify them.
+alter table public.auction_hip_index
+  add column if not exists session text not null default '' check (session ~ '^[A-Za-z0-9_-]{0,8}$');
+
+alter table public.auction_hip_index drop constraint if exists auction_hip_index_house_sale_code_hip_key;
+alter table public.auction_hip_index
+  add constraint auction_hip_index_house_sale_session_hip_key unique (house, sale_code, session, hip);
+
+alter table public.catalog_qh_pages
+  add column if not exists session text not null default '' check (session ~ '^[A-Za-z0-9_-]{0,8}$');
+
+alter table public.catalog_qh_pages drop constraint if exists catalog_qh_pages_house_sale_code_hip_key;
+alter table public.catalog_qh_pages
+  add constraint catalog_qh_pages_house_sale_session_hip_key unique (house, sale_code, session, hip);
+
 notify pgrst, 'reload schema';
 commit;

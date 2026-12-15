@@ -55,9 +55,10 @@ export function scoreCatalogText(book: string, composed: string): SectionVerdict
 
 /** The stallion after "By", or the mare at the start of a dam line. */
 function leadName(text: string): string {
+  const cleaned = text.replace(/\s+si\s+\d{2,3}\b/gi, "");
   const stop = String.raw`(?:\s*\(|,|\.)`;
-  const by = text.match(new RegExp(`^by\\s+([a-z][a-z'’. -]{2,40}?)${stop}`, "i"));
-  const raw = by?.[1] ?? text.match(new RegExp(`^(?:(?:1st|2nd|3rd|4th)\\s+dam\\s+)?([a-z][a-z'’. -]{2,40}?)${stop}`, "i"))?.[1] ?? "";
+  const by = cleaned.match(new RegExp(`^by\\s+([a-z][a-z'’. -]{2,40}?)${stop}`, "i"));
+  const raw = by?.[1] ?? cleaned.match(new RegExp(`^(?:(?:1st|2nd|3rd|4th)\\s+dam\\s+)?([a-z][a-z'’. -]{2,40}?)${stop}`, "i"))?.[1] ?? "";
   return raw.replace(/\s+/g, " ").trim().toLowerCase();
 }
 

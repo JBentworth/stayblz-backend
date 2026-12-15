@@ -522,9 +522,9 @@ export function completeFromFamily(page: BuiltCatalog, family: FamilySource[]): 
     put(copy(source, section, "dam-1", "1st dam"));
     break;
   }
-  for (const id of ["dam-2", "dam-3"] as const) {
+  for (const id of ["dam-2", "dam-3", "dam-4"] as const) {
     if (have(id)) continue;
-    const label = id === "dam-2" ? "2nd dam" : "3rd dam";
+    const label = id === "dam-2" ? "2nd dam" : id === "dam-3" ? "3rd dam" : "4th dam";
     let placed = false;
     for (const source of newest(["full_sibling", "maternal_half"])) {
       const section = source.sections.find((row) => row.id === id && row.text.trim().length > 40);
@@ -535,7 +535,7 @@ export function completeFromFamily(page: BuiltCatalog, family: FamilySource[]): 
     }
     if (placed) continue;
     const damPage = newest(["dam"])[0];
-    const shifted = id === "dam-2" ? "dam-1" : "dam-2";
+    const shifted = id === "dam-2" ? "dam-1" : id === "dam-3" ? "dam-2" : "dam-3";
     const section = damPage?.sections.find((row) => row.id === shifted && row.text.trim().length > 20);
     if (damPage && section) put(copy(damPage, section, id, label));
   }

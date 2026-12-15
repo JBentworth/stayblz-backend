@@ -26,7 +26,9 @@ function entry(text, extra) {
     saleDate: extra.saleDate,
     sourceUrl: extra.sourceUrl,
     fetchedAt: extra.fetchedAt || fetchedAt,
+    session: extra.session || "",
     ...parsed,
+    session: extra.session || "",
   };
 }
 
@@ -185,6 +187,36 @@ test("login pages and Equibase are not catalog sources, and the flag is exact", 
   else process.env.FEATURE_QH_CATALOGS = feature;
   if (online === undefined) delete process.env.CATALOG_RESOLVE_ONLINE;
   else process.env.CATALOG_RESOLVE_ONLINE = online;
+});
+
+test("the same Heritage hip number in two sessions is two horses", async () => {
+  process.env.SUPABASE_URL = process.env.SUPABASE_URL || "http://127.0.0.1:1";
+  process.env.SUPABASE_SECRET_KEY = process.env.SUPABASE_SECRET_KEY || "test-only";
+  process.env.NODE_ENV = "test";
+  const { installDatabase } = require("./support/pgrest.cjs");
+  const { supabase } = require("../dist/lib/supabase");
+  const { saveQhEntries } = require("../dist/lib/auction/qhIndex");
+  const previous = { feature: process.env.FEATURE_QH_CATALOGS, online: process.env.CATALOG_RESOLVE_ONLINE };
+  process.env.FEATURE_QH_CATALOGS = "on";
+  process.env.CATALOG_RESOLVE_ONLINE = "on";
+  const database = await installDatabase(supabase);
+  try {
+    const first = entry(gun, { ...heritage, session: "1", sourceUrl: "https://heritageplace.com/sales_2024/QHY/SessionOne-Hips1-304.pdf" });
+    const second = entry(tarz, { ...heritage, session: "2", sourceUrl: "https://heritageplace.com/sales_2024/QHY/SessionTwo-Hips305-608-090624.pdf" });
+    first.hip = "7";
+    second.hip = "7";
+    const saved = await saveQhEntries([first, second], []);
+    assert.equal(saved, 2);
+    const rows = await supabase.from("auction_hip_index").select("hip,session,registered_name").eq("house", "heritage").eq("sale_code", "2024-qhy").eq("hip", "7");
+    assert.equal(rows.data.length, 2);
+    assert.deepEqual(rows.data.map((row) => row.session).sort(), ["1", "2"]);
+  } finally {
+    await database.close();
+    if (previous.feature === undefined) delete process.env.FEATURE_QH_CATALOGS;
+    else process.env.FEATURE_QH_CATALOGS = previous.feature;
+    if (previous.online === undefined) delete process.env.CATALOG_RESOLVE_ONLINE;
+    else process.env.CATALOG_RESOLVE_ONLINE = previous.online;
+  }
 });
 
 test("search keeps Quarter Horses and Thoroughbreds on separate filters", async () => {
