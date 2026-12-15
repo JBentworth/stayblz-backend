@@ -1494,6 +1494,7 @@ const DETAIL_FIELDS: Record<string, string> = {
   color: "color",
   sire: "sire",
   dam: "dam",
+  dam_sire: "damSire",
   status: "status",
   trainer: "trainer",
   location: "location",
