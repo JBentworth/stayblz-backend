@@ -634,6 +634,39 @@ test("official copies stay hidden until the race is published, and a horse's cop
   auth.destroySession(adminToken);
 });
 
+test("a futurity trial finds the nomination saved on the series, and an unknown nomination stays missing", async () => {
+  const futurity = crypto.randomUUID();
+  const trial = crypto.randomUUID();
+  await db.query(
+    `insert into nomination_races (id, name, year, track_id, status, source_kind, series_key)
+     values ($1, '2027 New Mexican Spring Futurity', 2027, $3, 'published', 'official', 'nm-spring-2027'),
+            ($2, '2027 New Mexican Spring Futurity (RG2)', 2027, $3, 'published', 'official', 'nm-spring-2027')`,
+    [futurity, trial, track],
+  );
+  const inserted = await db.query(
+    "insert into horse_nominations (horse_id, race_id, subject, status, created_by) values ($1, $2, 'horse', 'nominated', $3) returning id",
+    [colt, futurity, owner],
+  );
+  const nominationId = inserted.rows[0].id;
+  const pdf = Buffer.from("%PDF-1.4\n1 0 obj\n<<>>\nendobj\ntrailer\n%%EOF");
+  const posted = await fetch(
+    `${origin}/api/nominations/horses/${colt}/nominations/${trial}/documents?title=${encodeURIComponent("RG2 copy")}&kind=receipt`,
+    { method: "POST", headers: { Authorization: "Bearer " + tokens.owner, "Content-Type": "application/pdf" }, body: pdf },
+  );
+  const postedBody = await posted.json();
+  assert.equal(posted.status, 201, JSON.stringify(postedBody));
+  const listed = await call(`/api/nominations/horses/${colt}/nominations/${trial}/documents`, tokens.owner);
+  assert.equal(listed.status, 200, JSON.stringify(listed.data));
+  assert.equal(listed.data.documents.length, 1);
+  assert.equal(listed.data.documents[0].title, "RG2 copy");
+  const byNomination = await call(`/api/nominations/horses/${colt}/nominations/${nominationId}/documents`, tokens.owner);
+  assert.equal(byNomination.status, 200);
+  assert.equal(byNomination.data.documents[0].id, postedBody.document.id);
+  const missing = await call(`/api/nominations/horses/${colt}/nominations/${crypto.randomUUID()}/documents`, tokens.owner);
+  assert.equal(missing.status, 404);
+  assert.equal(missing.data.error, "That nomination was not found.");
+});
+
 test("race-day events stay staged until verified, then show on the timeline and calendar", async () => {
   const admin = crypto.randomUUID();
   await db.query("insert into auth.users(id, email) values ($1, $2)", [admin, "nom-events@example.test"]);

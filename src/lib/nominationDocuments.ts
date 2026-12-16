@@ -261,11 +261,49 @@ export async function deleteRaceDocument(raceId: string, documentId: string) {
   return { ok: true };
 }
 
-async function nominationFor(horseId: string, raceId: string) {
-  const { data, error } = await supabase.from("horse_nominations").select("id,horse_id,race_id").eq("horse_id", horseId).eq("race_id", raceId).eq("subject", "horse").maybeSingle();
-  if (error) throw new NominationError(503, "Nominations are unavailable.", "unavailable");
-  if (!data) throw new NominationError(404, "That nomination was not found.", "not_found");
-  return data;
+function preferredNomination(rows: Record<string, unknown>[], key: string) {
+  const onKey = (row: Record<string, unknown>) => row.race_id === key || row.id === key;
+  return (
+    rows.find((row) => row.subject === "horse" && onKey(row)) ??
+    rows.find(onKey) ??
+    rows.find((row) => row.subject === "horse") ??
+    rows[0]
+  );
+}
+
+/**
+ * The page can ask with the race id, the nomination id, or another race in the same
+ * series (a futurity and its trial). An expected-foal nomination counts. A horse
+ * nomination wins when both exist.
+ */
+async function nominationRows(horseId: string, column: "id" | "race_id", value: string) {
+  const result = await supabase.from("horse_nominations").select("id,horse_id,race_id,subject").eq("horse_id", horseId).eq(column, value).limit(4);
+  if (result.error) throw new NominationError(503, "Nominations are unavailable.", "unavailable");
+  return result.data ?? [];
+}
+
+async function nominationFor(horseId: string, key: string) {
+  if (!isUuid(horseId) || !isUuid(key)) throw new NominationError(404, "That nomination was not found.", "not_found");
+  const found = preferredNomination([...(await nominationRows(horseId, "id", key)), ...(await nominationRows(horseId, "race_id", key))], key);
+  if (found) return found;
+  const race = await supabase.from("nomination_races").select("series_key").eq("id", key).maybeSingle();
+  if (race.error) throw new NominationError(503, "Nominations are unavailable.", "unavailable");
+  const seriesKey = typeof race.data?.series_key === "string" ? race.data.series_key.trim() : "";
+  if (!seriesKey) throw new NominationError(404, "That nomination was not found.", "not_found");
+  const siblings = await supabase.from("nomination_races").select("id").eq("series_key", seriesKey).limit(20);
+  if (siblings.error) throw new NominationError(503, "Nominations are unavailable.", "unavailable");
+  const ids = (siblings.data ?? []).map((row) => String(row.id)).filter((id) => id !== key);
+  if (!ids.length) throw new NominationError(404, "That nomination was not found.", "not_found");
+  const series = await supabase
+    .from("horse_nominations")
+    .select("id,horse_id,race_id,subject")
+    .eq("horse_id", horseId)
+    .in("race_id", ids)
+    .limit(4);
+  if (series.error) throw new NominationError(503, "Nominations are unavailable.", "unavailable");
+  const row = preferredNomination(series.data ?? [], key);
+  if (!row) throw new NominationError(404, "That nomination was not found.", "not_found");
+  return row;
 }
 
 /** Owners and trainers who can mark paid. Anyone else who is signed in is refused. */
