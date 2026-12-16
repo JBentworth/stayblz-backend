@@ -14,6 +14,7 @@ import {
   isFoalCrop,
   judge,
   nameKey,
+  withFuturityAge,
   namesMatch,
   readBreed,
   readSex,
@@ -1168,7 +1169,18 @@ function suggestionRow(
   unborn: boolean,
 ) {
   const deadlines = deadlinesFor(catalog, race.id as string);
-  const rules = rulesOf(race);
+  const rules = withFuturityAge(rulesOf(race), String(race.name ?? ""));
+  // A race that only nominates a foal is not a suggestion for the horse already on the ground.
+  if (
+    !unborn &&
+    rules.nominatesUnborn &&
+    rules.foalYearMin == null &&
+    rules.foalYearMax == null &&
+    rules.ageMin == null &&
+    rules.ageMax == null
+  ) {
+    return null;
+  }
   const sireNominated = (sireNames.get(race.id as string) ?? []).some((name) => namesMatch(name, facts.sire));
   const judged = judge(facts, rules, href, sireNominated, unborn);
   if (judged.bucket === "ineligible") return null;

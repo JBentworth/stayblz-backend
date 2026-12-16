@@ -250,6 +250,39 @@ test("suggestions use foaling year and leave a missing state unknown", async () 
   assert.equal(body.data.unclear.some((row) => row.raceName === "Filly Futurity"), false);
 });
 
+test("a stallion is not offered a 2-year-old futurity", async () => {
+  const open = "12121212-1212-4212-8212-121212121212";
+  const youngStallion = "15151515-1515-4515-8515-151515151515";
+  const coltId = "14141414-1414-4414-8414-141414141414";
+  const race = "13131313-1313-4313-8313-131313131313";
+  await db.query(
+    `insert into owner_horses (id, owner_id, name, breed, sex, foaled_year) values
+      ($1, $2, 'Open Me', 'Quarter Horse', 'stallion', 2010),
+      ($3, $2, 'Young Stallion', 'Quarter Horse', 'stallion', 2025),
+      ($4, $2, 'Next Colt', 'Quarter Horse', 'colt', 2025)`,
+    [open, owner, youngStallion, coltId],
+  );
+  await db.query(
+    `insert into nomination_races (id, name, year, track_id, status, eligibility_breed, source_kind)
+     values ($1, '2027 Rainbow Futurity', 2027, $2, 'published', 'quarter_horse', 'official')`,
+    [race, track],
+  );
+  await db.query(
+    `insert into nomination_deadlines (id, race_id, seq, kind, label, due_on, amount_cents, status, verification, source_kind)
+     values ($1, $2, 1, 'original_nomination', 'Original nomination', '2027-01-15', 50000, 'published', 'verified', 'official')`,
+    ["16161616-1616-4616-8616-161616161616", race],
+  );
+  const names = async (horse) => {
+    const body = await call(`/api/nominations/horses/${horse}/suggestions`, tokens.owner);
+    assert.equal(body.status, 200, JSON.stringify(body.data));
+    return [...body.data.eligible, ...body.data.unclear].map((row) => row.raceName);
+  };
+  assert.equal((await names(open)).includes("2027 Rainbow Futurity"), false);
+  assert.equal((await names(open)).includes("Two Year Old"), false);
+  assert.equal((await names(youngStallion)).includes("2027 Rainbow Futurity"), false);
+  assert.equal((await names(coltId)).includes("2027 Rainbow Futurity"), true);
+});
+
 test("an in-foal mare's expected foal is labeled from the cover date", async () => {
   const body = await call(`/api/nominations/horses/${mare}/suggestions`, tokens.owner);
   assert.equal(body.status, 200);

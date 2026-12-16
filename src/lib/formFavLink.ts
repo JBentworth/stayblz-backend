@@ -42,6 +42,12 @@ export function refFor(text: string) {
 /** One race start of one horse. */
 export const startBase = (s: idx.Start, name: string) => `${s.code}|${s.date}|${s.slug}|${s.raceNumber ?? 0}|${fold(name)}`;
 
+/**
+ * Harness is Standardbred. Gallops is not a breed: FormFav files Thoroughbreds and Quarter Horses
+ * together, and the horse page label for that code is chosen in the website
+ * (stayblz-frontend src/components/community/RaceDataLink.tsx, CODE_LABEL.gallops = "Thoroughbreds").
+ * Sync does not copy this onto an owned horse.
+ */
 export const breedFor = (code: string) => (code === "harness" ? "Standardbred" : "Thoroughbred");
 
 const SEXES: Record<string, string> = {
