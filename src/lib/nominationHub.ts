@@ -172,7 +172,7 @@ export function trackDisplayName(name: string) {
 export function listHubTracks(query: string, meetings: StoredMeeting[]) {
   const needle = fold(query);
   return seed
-    .filter((track) => !needle || fold(track.name).includes(needle) || fold(track.state ?? "").includes(needle))
+    .filter((track) => !needle || fold(track.name).includes(needle) || fold(track.city ?? "").includes(needle) || fold(track.state ?? "").includes(needle))
     .map((row) => viewTrack(row))
     .map((track) => ({
       id: track.id,

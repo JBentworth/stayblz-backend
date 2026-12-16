@@ -99,6 +99,8 @@ test("the hub flag is exact, and a track page lists only links read from the tra
   assert.equal((await get("/api/nominations/tracks/not-a-track")).status, 404);
   const state = await get("/api/nominations/tracks?q=ky");
   assert.ok(state.body.tracks.some((row) => row.id === "churchill-downs"));
+  const city = await get("/api/nominations/tracks?q=aurora");
+  assert.ok(city.body.tracks.some((row) => row.id === "arapahoe-park"));
 
   const days = hub.nextRaceDays(
     hub.hubTracks.find((row) => row.id === "churchill-downs"),
