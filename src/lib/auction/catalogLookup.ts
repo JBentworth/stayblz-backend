@@ -391,9 +391,12 @@ export async function openIndexedHip(input: { hipIndexId: string; buyerId: strin
   const paywall = catalogPaywallOn();
   const owned = input.buyerId ? await capturedPurchase(input.buyerId, row.id) : null;
   // The page we show is the one we generated and stored. The sale company's file is not opened again to draw it.
-  if (!paywall) {
-    const built = await serveStoredCatalog(row).catch(() => null);
-    return { state: "page", page: generatedPage(built, listedHorse(row)), charged: false };
+  const builtPage = await serveStoredCatalog(row).catch(() => null);
+  const shown = generatedPage(builtPage, listedHorse(row));
+  const unverified = shown.status === "emphasis-unknown" || shown.status === "blocked" || (builtPage != null && shown.chargeable === false);
+  if (!paywall || unverified) {
+    const note = shown.status === "emphasis-unknown" ? BLACK_TYPE_NOTE : undefined;
+    return { state: "page", page: shown, charged: false, ...(note ? { blackTypeNote: note } : {}) };
   }
   if (row.catalog_url.includes("digital.fasigtipton.com")) {
     const own = await loadOwnCatalogPage(row).catch(() => null);
@@ -513,10 +516,9 @@ function publicCatalog(built: BuiltCatalog): BuiltCatalog {
       citation: sourceLabel(section.source.citation),
     },
   }));
-  const convention = built.internal?.blackType === "convention" || built.note.includes("no font weight in the file");
   return {
     ...built,
-    note: sourceLabel(built.note),
+    note: built.note,
     header: {
       ...built.header,
       source: {
@@ -531,7 +533,6 @@ function publicCatalog(built: BuiltCatalog): BuiltCatalog {
       relative: section.source.from,
       sourceUrl: section.source.sourceUrl,
     })),
-    ...(convention ? { internal: { ...built.internal, blackType: "convention" as const } } : {}),
   };
 }
 
@@ -552,6 +553,9 @@ function generatedPage(built: BuiltCatalog | null, row: IndexRow): Record<string
     id: row.id,
     title: page?.title || row.registered_name || `Hip ${row.hip}`,
     hip: row.hip,
+    status: page?.status ?? "ok",
+    emphasisKnown: page?.emphasisKnown !== false && page?.status !== "emphasis-unknown" && page?.status !== "blocked",
+    chargeable: page?.chargeable === true && page?.status === "ok",
     identity: page?.identity ?? "exact",
     ...pedigree,
     saleCompany: line.company,

@@ -135,7 +135,20 @@ The down file drops the fetch cache and the name, image, and covering-sire colum
 
 How the page is made (`src/lib/auction/catalogBuilt.ts`): find the horse's hip in `auction_hip_index` (thoroughbred only), read the official PDF through `catalogFetch` (robots.txt, one request at a time), and build the page from its words. The printed page decides who the horse is. It is the horse's own page when the printed name matches, or when it was sold unnamed and the sire, dam, and foal year all match. A relative's page gives a "Suggested match · Not verified". Otherwise the answer is 404 `catalog_not_on_file`. A sale site that does not answer is 503 `catalog_busy`. With `FEATURE_CATALOG_PAYWALL=on` it answers 403, because paid pages are opened from their sale.
 
-Read pages are kept in `catalog_built_pages` under `hip:v2:<house>:<sale>:<hip>` for 7 days, at most 3,000 of them. Deleting rows there is safe: the page is read again. Raise the version after a change to the builder that must replace saved pages.
+Read pages are kept in `catalog_built_pages` for 7 days, at most 3,000 of them. A parsed hip is `hip:v3:<house>:<sale>:<hip>`. The page Stayblz shows is `stayblz:v11:<house>:<sale>:<hip>`. Deleting rows there is safe: the page is read again. Raise the version after a change to the builder that must replace saved pages.
+
+Black type is taken from the PDF font. When the font weight cannot be read, the page is plain text, `status` is `emphasis-unknown`, and it is not charged. Two catalogs that cover one section must agree. A newer catalog that only adds produce or earnings is kept, with both dates. A real disagreement, a missing catalog date, or a Keeneland row that still has no dam (`shifted-index`) returns `status` `blocked` and the official link only.
+
+### Go live
+
+Do this after this change is on the server. Do not turn the paywall on. Quarter Horse books stay off until those catalogs are complete.
+
+1. Deploy this API. No migration.
+2. Run `.github/workflows/catalog-relaunch.yml` by hand (or `.github/workflows/catalog-flags-on.yml` with `quarter_horse` left false). That sets `FEATURE_CATALOG_LOOKUP`, `FEATURE_CATALOG_ANY_HORSE`, and `CATALOG_RESOLVE_ONLINE` to `on`, sets `FEATURE_QH_CATALOGS` to `off`, and deletes any `FEATURE_CATALOG_PAYWALL` line.
+3. Reload is part of that workflow. Then `GET /api/features` should report `catalogLookup: true`, `catalogAnyHorse: true`, `qhCatalogs: false`, and `catalogPaywall: false`.
+4. Open one known hip and one horse that is only on a sibling's page. An `ok` page shows each section's `source.sourceUrl`, `source.date`, and `asOfLabel`. An `emphasis-unknown` page is free and names the official catalog. A `blocked` page has no pedigree text.
+
+To pull the catalog back, run `.github/workflows/catalog-flags-off.yml`. It sets lookup, any-horse, Quarter Horse catalogs, and online resolve to `off` and deletes `FEATURE_CATALOG_PAYWALL`. Nothing is deleted from the database.
 
 Apply, after catalog resolve:
 
@@ -171,13 +184,13 @@ QH_CATALOG_DIR=<folder> node scripts/qh-catalog-index.cjs --yes   # saves; runni
 
 ## Keeneland mixed-sale rows
 
-Keeneland's January and November books were first indexed as "Name, year" | sire, without the dam. `listedHorse()` in `src/lib/auction/facts.ts` reads such a row the right way round everywhere. `scripts/catalog-mixed-sales-repair.cjs` also puts the saved rows right, with the dam from each horse's own page in the public book: a dry run unless `--yes`, and it first saves the old rows to `hip-index-before-<time>.json` in `CATALOG_BOOK_DIR`. To undo, upsert that file into `auction_hip_index` by `id`.
+Keeneland's January and November books were first indexed as "Name, year" | sire, without the dam. `listedHorse()` in `src/lib/auction/facts.ts` reads such a row the right way round everywhere. `scripts/catalog-mixed-sales-repair.cjs` also puts the saved rows right, with the dam from each horse's own page in the public book: a dry run unless `--yes`, and it first saves the old rows to `hip-index-before-<time>.json` in `CATALOG_BOOK_DIR`. To undo, upsert that file into `auction_hip_index` by `id`. A row that is still in that old form, and whose printed page does not name the dam, is `status` `blocked` with the official link. It is not given the sire column as a 1st dam.
 
 ## Live catalog flags
 
-On Dec 15, 2026 the catalog was pulled back on the live server. `.github/workflows/catalog-flags-off.yml` sets `FEATURE_CATALOG_LOOKUP`, `FEATURE_CATALOG_ANY_HORSE`, `FEATURE_QH_CATALOGS`, and `CATALOG_RESOLVE_ONLINE` to `off`. Running `.github/workflows/catalog-flags-on.yml` by hand restores it.
+On Dec 15, 2026 the catalog was pulled back on the live server. `.github/workflows/catalog-flags-off.yml` sets `FEATURE_CATALOG_LOOKUP`, `FEATURE_CATALOG_ANY_HORSE`, `FEATURE_QH_CATALOGS`, and `CATALOG_RESOLVE_ONLINE` to `off`.
 
-`.github/workflows/catalog-flags-on.yml` sets `FEATURE_CATALOG_ANY_HORSE`, `FEATURE_QH_CATALOGS`, and `CATALOG_RESOLVE_ONLINE` to `on` on the API server. It leaves `FEATURE_CATALOG_LOOKUP` on and deletes any `FEATURE_CATALOG_PAYWALL` line. `catalog-flags-on.yml` and `catalog-lookup-on.yml` run only when someone starts them.
+To bring thoroughbred pages back, run `.github/workflows/catalog-relaunch.yml`. It turns on `FEATURE_CATALOG_LOOKUP`, `FEATURE_CATALOG_ANY_HORSE`, and `CATALOG_RESOLVE_ONLINE`, sets `FEATURE_QH_CATALOGS` to `off`, and deletes `FEATURE_CATALOG_PAYWALL`. `.github/workflows/catalog-flags-on.yml` does the same unless its `quarter_horse` input is true. Leave that input off until the Quarter Horse books are complete. `catalog-flags-on.yml`, `catalog-relaunch.yml`, and `catalog-lookup-on.yml` run only when someone starts them. Do not put `FEATURE_CATALOG_PAYWALL` back until Stripe is charging for these pages.
 
 To turn those three off, edit `~/stayblz-backend/.env`. Set `FEATURE_CATALOG_ANY_HORSE`, `FEATURE_QH_CATALOGS`, and `CATALOG_RESOLVE_ONLINE` to `off`, or delete those lines, then reload:
 
@@ -187,7 +200,7 @@ pm2 reload ecosystem.config.cjs --update-env
 pm2 save
 ```
 
-`FEATURE_CATALOG_ANY_HORSE` and `FEATURE_QH_CATALOGS` stay off when the line is missing. Online Fasig fetches stop only when `CATALOG_RESOLVE_ONLINE` is `off`. Deleting that line turns Quarter Horse catalogs off and leaves online resolve on. Do not put `FEATURE_CATALOG_PAYWALL` back. Lookup stays off until `catalog-flags-on.yml` is run by hand.
+`FEATURE_CATALOG_ANY_HORSE` and `FEATURE_QH_CATALOGS` stay off when the line is missing. Online Fasig fetches stop only when `CATALOG_RESOLVE_ONLINE` is `off`. Deleting that line turns Quarter Horse catalogs off and leaves online resolve on. Do not put `FEATURE_CATALOG_PAYWALL` back until Stripe is charging for these pages. Lookup stays off until `catalog-relaunch.yml` (or `catalog-flags-on.yml` with Quarter Horse catalogs left off) is run by hand.
 
 ## Nominations calendar
 
