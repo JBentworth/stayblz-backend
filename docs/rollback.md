@@ -228,6 +228,22 @@ The columns can stay. To remove them, with Jason's approval, after the bulk flag
 
 The tables can stay. They are additive. To remove them, with Jason's approval, after the flag is off and these routes are no longer deployed: apply `migrations/202612200001_nominations_calendar.down.sql`. It drops the nominations tables, including reminder prefs, sent rows, extra reminders, race-day events, event reminder rows, official document rows, and owner document rows. `series_key` is on `nomination_races` and goes away with that table. It drops the private `nomination-documents` storage bucket when that table exists. It drops the `state_bred`, `in_foal_to`, and `cover_date` columns on `owner_horses`. It removes the `nomination` notification kind only when no alert uses it. It does not delete horses, accounts, catalog rows, or files that were already removed with their rows.
 
+## Nomination mail
+
+`FEATURE_NOMINATION_MAIL` is off unless it is exactly `on`. Missing, empty, `ON`, or `true` leaves it off. `GET /api/features` reports `nominationMail`. While it is off, a signed-in caller gets 404 from `GET /api/nominations/mail/quote`, `POST /api/nominations/mail`, `GET /api/nominations/mail/:id`, the PostGrid webhook, and `GET /api/admin/nominations/mailings`. No charge is opened and no cheque is created.
+
+Turn it on by hand with `.github/workflows/nomination-mail-flag-on.yml` (`Turn on nomination mail`). To turn it off, run `.github/workflows/nomination-mail-flag-off.yml` (`Turn off nomination mail`), or set `FEATURE_NOMINATION_MAIL` to anything other than `on`, or delete it, and reload:
+
+```
+cd ~/stayblz-backend
+pm2 reload ecosystem.config.cjs --update-env
+pm2 save
+```
+
+`POSTGRID_API_KEY` and `POSTGRID_BANK_ACCOUNT_ID` stay in the server environment. They are not in this repo. Delete those lines to stop new cheques. `POSTGRID_WEBHOOK_SECRET` checks the PostGrid signature. Without it, the webhook answers 400 and changes nothing.
+
+The table can stay. To remove it, with Jason's approval, after the flag is off and these routes are no longer deployed: apply `migrations/202612250004_nomination_mailings.down.sql`. It drops `nomination_mailings`. It does not delete horses, races, payees, or other payments.
+
 ## Nomination pay
 
 `FEATURE_NOMINATION_PAY` (the fill-and-mail kit) and `NOMINATION_CHECKS` (the payment hook) are off unless each value is exactly `on`. Off means a signed-in caller gets 404 from those routes, and `GET /api/features` reports `nominationPay: false` and `nominationChecks: false`. No payment processor is called. Set either line to `off` or delete it, then reload:

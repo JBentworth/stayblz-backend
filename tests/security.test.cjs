@@ -123,6 +123,8 @@ const PUBLIC_ROUTES = [
   // Payment processor webhooks: the processor's signature over the raw body is the permission
   // (provider.parseWebhook; bad/old signatures → 400, nothing recorded).
   'POST /api/billing/webhook/:provider',
+  // PostGrid cheque updates. The PostGrid-Signature header is the permission. A bad signature is 400.
+  'POST /api/nominations/mail/postgrid',
   // Paddock calls: a seat key (X-Paddock-Seat) or a return pass is the permission, not a cookie.
   'POST /api/paddock/live/sync',
   'POST /api/paddock/live/send',

@@ -297,6 +297,8 @@ const MIGRATIONS = [
   "202612230001_nomination_bulk_search.sql",
   "202612240001_nomination_reminder_days.sql",
   "202612250001_read_indexes.sql",
+  // Not applied to production. The mail table waits for approval.
+  "202612250004_nomination_mailings.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */
