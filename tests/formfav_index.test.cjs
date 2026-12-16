@@ -248,6 +248,36 @@ test('a day FormFav fails on keeps what we had', async () => {
   assert.deepEqual((await json('/horses?codes=gallops&countries=ca')).records.map(h => h.name), before);
 });
 
+test('a month of distinct jockeys still groups a reversed surname without stalling the rebuild', async () => {
+  const runners = [];
+  for (let i = 0; i < 2480; i++) runners.push({ name: `Horse ${i}`, jockey: `Rider${i} Surname${i % 400}`, trainer: `Trainer${i} Barn${i % 350}`, number: 1, position: 1, scratched: false });
+  runners.push(
+    { name: 'Hyphen One', jockey: 'Jose Arriola-Serrano', trainer: 'Bob Baffert', number: 1, position: 1, scratched: false },
+    { name: 'Hyphen Two', jockey: 'Serrano Arriola', trainer: 'Bob Baffert', number: 2, position: 2, scratched: false },
+  );
+  const races = [];
+  for (let r = 0; r < runners.length; r += 40) {
+    races.push({ number: races.length + 1, name: 'R', distance: '6f', raceClass: null, startTime: '2026-11-01T20:00:00Z', status: 'final', abandoned: false, runners: runners.slice(r, r + 40) });
+  }
+  const meetings = [];
+  for (let m = 0; m < races.length; m += 30) {
+    meetings.push({ track: 'Del Mar', slug: 'del-mar', country: 'us', races: races.slice(m, m + 30) });
+  }
+  const day = JSON.stringify({ v: 1, date: '2026-11-01', code: 'gallops', complete: true, meetings });
+  index.setIndexStore({
+    async get(key) { return key === 'gallops/2026-11-01' ? day : null; },
+    async put() {},
+  });
+  const started = Date.now();
+  await index.refreshIndex();
+  const elapsed = Date.now() - started;
+  assert.ok(elapsed < 5000, `rebuild took ${elapsed}ms`);
+  const found = await json('/people?kind=jockey&q=arriola&limit=20');
+  assert.equal(found.total, 1);
+  assert.equal(found.records[0].name, 'Jose Arriola-Serrano');
+  assert.equal(found.records[0].rides, 2);
+});
+
 test('bad list requests are 400', async () => {
   for (const p of ['/horses?limit=0', '/horses?limit=51', '/horses?offset=-1', '/horses?offset=abc', '/horses?codes=greyhounds', '/horses?countries=au',
     '/horses?q=a&q=b', '/people', '/people?kind=owner', '/horse?name=Zephyr', '/horse?code=gallops', '/horse?name=Zephyr&code=camels'])

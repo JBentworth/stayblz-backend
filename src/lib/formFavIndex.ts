@@ -12,7 +12,7 @@
  * bucket. FORMFAV_INDEX=off stops the automatic refreshes.
  */
 import { FormFavError, bool, fetchJson, formFavKey, list, num, str } from "./formFav";
-import { equivalentNames, personGroup, richerPersonName } from "./personName";
+import { equivalentNames, nameParts, personGroup, richerPersonName } from "./personName";
 import { r2Storage, StorageError } from "./r2Storage";
 
 const TZ = "America/New_York";
@@ -410,6 +410,16 @@ export function surnameKey(name: string) {
   if (i <= 0) return name.trim();
   return `${words[i]}, ${[...words.slice(0, i), ...words.slice(i + 1)].join(" ")}`;
 }
+/** Sorted tokens plus the suffix. Two names with this signature are the same set. */
+function tokenSignature(tokens: string[], suffix: string) {
+  return `${suffix}\n${[...tokens].sort().join("\u0001")}`;
+}
+/**
+ * Fold hyphenated and reversed surnames onto one row.
+ * A full scan of every pair blocks the process: about 8s for 2,500 names, and rebuild()
+ * runs this after every day of the 32-day window. Names only match when the token sets
+ * are equal or a longer name's tail equals a shorter name, so those signatures are enough.
+ */
 function mergeEquivalent(people: Map<string, PersonEntry>) {
   const entries = [...people.entries()];
   const gone = new Set<string>();
@@ -421,22 +431,35 @@ function mergeEquivalent(people: Map<string, PersonEntry>) {
     for (const track of from.tracks) into.tracks.add(track);
     if (from.last && (!into.last || from.last > into.last)) into.last = from.last;
   };
-  for (let i = 0; i < entries.length; i++) {
-    if (gone.has(entries[i]![0])) continue;
-    for (let j = i + 1; j < entries.length; j++) {
-      if (gone.has(entries[j]![0])) continue;
-      const left = entries[i]![1];
-      const right = entries[j]![1];
-      if (left.kind !== right.kind || !equivalentNames(left.name, right.name)) continue;
-      const shown = richerPersonName(left.name, right.name);
-      left.name = shown;
-      left.sortKey = surnameKey(shown);
-      for (const [key, bucket] of right.buckets) {
-        const dest = left.buckets.get(key);
-        if (!dest) left.buckets.set(key, bucket);
-        else add(dest, bucket);
-      }
-      gone.add(entries[j]![0]);
+  const foldInto = (keep: PersonEntry, dropKey: string, drop: PersonEntry) => {
+    const shown = richerPersonName(keep.name, drop.name);
+    keep.name = shown;
+    keep.sortKey = surnameKey(shown);
+    for (const [key, bucket] of drop.buckets) {
+      const dest = keep.buckets.get(key);
+      if (!dest) keep.buckets.set(key, bucket);
+      else add(dest, bucket);
+    }
+    gone.add(dropKey);
+  };
+  const bySet = new Map<string, { key: string; person: PersonEntry }>();
+  for (const [key, person] of entries) {
+    const parts = nameParts(person.name);
+    if (parts.tokens.length < 2) continue;
+    const sig = `${person.kind}|${tokenSignature(parts.tokens, parts.suffix)}`;
+    const prev = bySet.get(sig);
+    if (!prev) bySet.set(sig, { key, person });
+    else foldInto(prev.person, key, person);
+  }
+  for (const [key, person] of entries) {
+    if (gone.has(key)) continue;
+    const parts = nameParts(person.name);
+    if (parts.tokens.length < 3) continue;
+    for (let drop = 1; drop <= parts.tokens.length - 2; drop++) {
+      const sig = `${person.kind}|${tokenSignature(parts.tokens.slice(drop), parts.suffix)}`;
+      const prev = bySet.get(sig);
+      if (!prev || prev.key === key || gone.has(prev.key) || !equivalentNames(person.name, prev.person.name)) continue;
+      foldInto(person, prev.key, prev.person);
     }
   }
   for (const key of gone) people.delete(key);
