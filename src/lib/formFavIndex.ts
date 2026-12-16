@@ -12,6 +12,7 @@
  * bucket. FORMFAV_INDEX=off stops the automatic refreshes.
  */
 import { FormFavError, bool, fetchJson, formFavKey, list, num, str } from "./formFav";
+import { personGroup, richerPersonName } from "./personName";
 import { r2Storage, StorageError } from "./r2Storage";
 
 const TZ = "America/New_York";
@@ -388,9 +389,17 @@ function rebuild() {
   const { today } = span();
   const person = (kind: "jockey" | "trainer", name: string | null, s: Start) => {
     if (!name) return;
-    const key = `${kind}|${fold(name)}`;
+    // Punctuation, spacing, and a middle name are one person. Nothing on disk is renamed.
+    const key = `${kind}|${personGroup(name)}`;
     let p = people.get(key);
     if (!p) people.set(key, (p = { kind, name, sortKey: surnameKey(name), buckets: new Map() }));
+    else {
+      const shown = richerPersonName(p.name, name);
+      if (shown !== p.name) {
+        p.name = shown;
+        p.sortKey = surnameKey(shown);
+      }
+    }
     const bk = `${s.code}|${s.country}`;
     let b = p.buckets.get(bk);
     if (!b) p.buckets.set(bk, (b = { rides: 0, wins: 0, places: 0, upcoming: 0, tracks: new Set(), last: null }));
@@ -528,8 +537,8 @@ export function listHorses(q: ListQuery, opts: { rank?: Map<string, number>; onl
 
 /** Did this jockey/driver or trainer ride or train in the US/Canada window? (Their FormFav stats are shown only then.) */
 export function knownPerson(kind: "jockey" | "trainer", name: string) {
-  const needle = fold(name);
-  return (kind === "jockey" ? derived.jockeys : derived.trainers).some((p) => fold(p.name) === needle);
+  const needle = personGroup(name);
+  return (kind === "jockey" ? derived.jockeys : derived.trainers).some((p) => personGroup(p.name) === needle);
 }
 /** Is this a US/Canada track in the window (by FormFav slug)? */
 export function knownTrack(slug: string) {
@@ -570,14 +579,14 @@ type PersonRow = {
 };
 /** Jockeys/drivers or trainers with rides or entries for these codes and countries, A–Z. */
 function personRows(kind: "jockey" | "trainer", q: { q?: string; codes: readonly string[]; countries: readonly string[] }): PersonRow[] {
-  const needle = q.q ? fold(q.q) : "";
+  const needle = q.q ? personKey(q.q) : "";
   const wanted = (bk: string) => {
     const [code, country] = bk.split("|");
     return q.codes.includes(code) && q.countries.includes(country);
   };
   const rows: PersonRow[] = [];
   for (const p of kind === "jockey" ? derived.jockeys : derived.trainers) {
-    if (needle && !fold(p.name).includes(needle)) continue;
+    if (needle && !personKey(p.name).includes(needle)) continue;
     const picked = [...p.buckets.entries()].filter(([bk]) => wanted(bk)).map(([, b]) => b);
     if (!picked.length) continue;
     const rides = picked.reduce((n, b) => n + b.rides, 0);
