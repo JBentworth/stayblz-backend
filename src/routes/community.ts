@@ -25,6 +25,7 @@ import {
   horseRole,
   horseView,
   imageView,
+  LIST_COLUMNS,
   loadCommunityHorse,
   loadOwners,
   loadStats,
@@ -34,6 +35,8 @@ import {
   type HorseRole,
   type OwnerContext,
 } from "../lib/communityHorses";
+import { isEarningsSummary, presentPost } from "../lib/earningsRecord";
+import { preserveEnteredParentage } from "../lib/parentage";
 import { horseAlert } from "../lib/horseAlerts";
 import { featureOn } from "../lib/features";
 import { rememberAuctionMatch } from "../lib/auction/match";
@@ -146,7 +149,7 @@ const postSnippet = (text: string) => {
 };
 
 function postView(r: any) {
-  return {
+  return presentPost({
     id: r.id,
     kind: r.kind,
     body: r.body ?? "",
@@ -163,7 +166,7 @@ function postView(r: any) {
     likes: num(r.likes),
     liked: !!r.liked,
     comments: num(r.comments),
-  };
+  });
 }
 
 /** A horse this member is the lead owner of (only the lead deletes it, manages owners and links race data). */
@@ -455,48 +458,60 @@ router.get(
   asyncRoute(async (req, res) => {
     const viewer = me(req).id;
     const owner = req.params.id;
-    if (!(await accountActive(owner))) return notFound(res, "That member");
-    const ctx = await ownerContext(viewer, owner);
     const self = viewer === owner;
+    let ctx;
     let coOwned: Set<string>;
+    let data;
     try {
-      coOwned = new Set(await coOwnedIds(viewer));
+      const [active, context, sharedIds, owned] = await Promise.all([
+        accountActive(owner),
+        ownerContext(viewer, owner),
+        coOwnedIds(viewer),
+        supabase.from("owner_horses").select(LIST_COLUMNS).eq("owner_id", owner).order("created_at", { ascending: false }).limit(500),
+      ]);
+      if (!active) return notFound(res, "That member");
+      if (owned.error) return unavailable(res, owned.error);
+      ctx = context;
+      coOwned = new Set(sharedIds);
+      data = owned.data;
     } catch (err) {
       return unavailable(res, err as DbError);
     }
-    const { data, error } = await supabase
-      .from("owner_horses")
-      .select(HORSE_COLUMNS)
-      .eq("owner_id", owner)
-      .order("created_at", { ascending: false })
-      .limit(500);
-    if (error) return unavailable(res, error);
     const horses = (data ?? []).filter((h) => canSeeHorse(viewer, h, ctx, coOwned.has(h.id)));
     // My horses: the horses I co-own with other members are mine too.
     if (self && coOwned.size) {
-      const shared = await supabase.from("owner_horses").select(HORSE_COLUMNS).in("id", [...coOwned]).neq("owner_id", viewer);
+      const shared = await supabase.from("owner_horses").select(LIST_COLUMNS).in("id", [...coOwned]).neq("owner_id", viewer);
       if (shared.error) return unavailable(res, shared.error);
-      const active = await Promise.all((shared.data ?? []).map((h) => accountActive(h.owner_id)));
-      horses.push(...(shared.data ?? []).filter((_, i) => active[i]));
+      const ownerIds = [...new Set((shared.data ?? []).map((h) => h.owner_id as string))];
+      const accounts = ownerIds.length
+        ? await supabase.from("accounts").select("id,status").in("id", ownerIds)
+        : { data: [] as { id: string; status: string }[], error: null };
+      if (accounts.error) return unavailable(res, accounts.error);
+      const active = new Set((accounts.data ?? []).filter((row) => row.status === "active").map((row) => row.id));
+      horses.push(...(shared.data ?? []).filter((h) => active.has(h.owner_id)));
       horses.sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
     }
     const ids = horses.map((h) => h.id);
     let coCounts: Map<string, number>;
+    let stats;
+    let images;
+    let changes;
+    let breedEvidence;
     try {
-      coCounts = await coOwnerCounts(ids);
+      [coCounts, stats, images, changes, breedEvidence] = await Promise.all([
+        coOwnerCounts(ids),
+        loadStats(ids),
+        ids.length
+          ? supabase.from("owner_horse_images").select("horse_id").in("horse_id", ids)
+          : Promise.resolve({ data: [] as { horse_id: string }[], error: null }),
+        self && ids.length
+          ? supabase.from("owner_horse_changes").select("horse_id").in("horse_id", ids).eq("status", "pending")
+          : Promise.resolve({ data: [] as { horse_id: string }[], error: null }),
+        latestBreedEvidence(ids),
+      ]);
     } catch (err) {
       return unavailable(res, err as DbError);
     }
-    const [stats, images, changes, breedEvidence] = await Promise.all([
-      loadStats(ids),
-      ids.length
-        ? supabase.from("owner_horse_images").select("horse_id").in("horse_id", ids)
-        : Promise.resolve({ data: [] as { horse_id: string }[], error: null }),
-      self && ids.length
-        ? supabase.from("owner_horse_changes").select("horse_id").in("horse_id", ids).eq("status", "pending")
-        : Promise.resolve({ data: [] as { horse_id: string }[], error: null }),
-      latestBreedEvidence(ids),
-    ]);
     if (images.error || changes.error) return unavailable(res, images.error, changes.error);
     const counts = new Map<string, number>();
     for (const i of images.data ?? []) counts.set(i.horse_id, (counts.get(i.horse_id) ?? 0) + 1);
@@ -780,6 +795,7 @@ router.patch(
     // Linked to race data: what race data keeps up to date stays as it is.
     const update: Record<string, unknown> = { ...input };
     if (current.formfav_key) for (const column of LOCKED_COLUMNS) update[column] = (current as any)[column];
+    preserveEnteredParentage(String(current.name), current, update);
     // Who can see the horse is the lead owner's choice.
     if (role !== "lead") update.visibility = current.visibility;
     if (featureOn("ownershipStates") && current.ownership_status === "registry_documented" && update.breed !== current.breed)
@@ -1341,22 +1357,28 @@ async function addRecord(horse: any, input: Record<string, unknown>, author: str
     if (audience) {
       const { data: profile } = await supabase.from("community_profiles").select("show_earnings").eq("user_id", horse.owner_id).maybeSingle();
       const showEarnings = profile?.show_earnings ?? true;
+      const earningsNote = isEarningsSummary(data.race_name);
+      const caption = shareText.trim().slice(0, 2000);
       await sharePost({
         author_id: author,
-        kind: data.finish === 1 ? "achievement" : "result",
-        body: shareText.trim().slice(0, 2000),
+        kind: earningsNote ? "horse_update" : data.finish === 1 ? "achievement" : "result",
+        body: earningsNote ? caption || String(data.race_name) : caption,
         horse_id: horse.id,
         visibility: audience,
-        result: {
-          raceDate: data.race_date,
-          track: data.track,
-          raceName: data.race_name,
-          distance: data.distance,
-          surface: data.surface,
-          finish: data.finish,
-          fieldSize: data.field_size,
-          ...(showEarnings ? { earningsCents: Number(data.earnings_cents) } : {}),
-        },
+        ...(earningsNote
+          ? {}
+          : {
+              result: {
+                raceDate: data.race_date,
+                track: data.track,
+                raceName: data.race_name,
+                distance: data.distance,
+                surface: data.surface,
+                finish: data.finish,
+                fieldSize: data.field_size,
+                ...(showEarnings ? { earningsCents: Number(data.earnings_cents) } : {}),
+              },
+            }),
       }).catch(() => undefined);
       shared = true;
     }

@@ -1,5 +1,7 @@
 import { breedConfirmState, latestBreedEvidence } from "./breedConfirm";
+import { isEarningsSummary, statsFromRaces } from "./earningsRecord";
 import { featureOn } from "./features";
+import { parentForDisplay } from "./parentage";
 import { supabase } from "./supabase";
 import { linkView } from "./formFavLink";
 
@@ -13,6 +15,10 @@ const num = (v: unknown) => (typeof v === "number" ? v : Number(v ?? 0));
 
 export const HORSE_COLUMNS =
   "id,owner_id,name,breed,sex,foaled_year,color,sire,dam,dam_sire,state_bred,in_foal_to,cover_date,status,trainer,location,description,visibility,cover_image_id,created_at,updated_at,formfav_name,formfav_code,formfav_key,formfav_runner_id,formfav_linked_at,formfav_synced_at,formfav_alerts,require_approval,owner_share_bps,ownership_status,ownership_breed,ownership_frozen,registry,registration_number,breed_source";
+
+/** List cards don't render the long description, so the My horses query leaves it out. */
+export const LIST_COLUMNS =
+  "id,owner_id,name,breed,sex,foaled_year,color,sire,dam,dam_sire,state_bred,in_foal_to,cover_date,status,trainer,location,visibility,cover_image_id,created_at,updated_at,formfav_name,formfav_code,formfav_key,formfav_runner_id,formfav_linked_at,formfav_synced_at,formfav_alerts,require_approval,owner_share_bps,ownership_status,ownership_breed,ownership_frozen,registry,registration_number,breed_source";
 
 export type Stats = { starts: number; wins: number; places: number; shows: number; earnings_cents: number; last_race: string | null };
 const noStats: Stats = { starts: 0, wins: 0, places: 0, shows: 0, earnings_cents: 0, last_race: null };
@@ -71,9 +77,9 @@ export function horseView(
     sex: h.sex,
     foaledYear: h.foaled_year,
     color: h.color,
-    sire: h.sire,
-    dam: h.dam,
-    damSire: h.dam_sire ?? null,
+    sire: parentForDisplay(h.name, h.sire),
+    dam: parentForDisplay(h.name, h.dam),
+    damSire: parentForDisplay(h.name, h.dam_sire) || null,
     stateBred: h.state_bred ?? null,
     inFoalTo: h.in_foal_to ?? null,
     coverDate: h.cover_date ? String(h.cover_date).slice(0, 10) : null,
@@ -132,6 +138,7 @@ export function recordView(r: any, showEarnings: boolean) {
     earningsCents: showEarnings ? num(r.earnings_cents) : null,
     notes: r.notes,
     fromRaceData: !!r.formfav_ref,
+    earningsSummary: isEarningsSummary(r.race_name),
   };
 }
 
@@ -295,61 +302,125 @@ export async function loadOwners(horse: { id: string; owner_id: string; owner_sh
   ];
 }
 
+const RECORD_FIELDS = "id,race_date,track,race_name,distance,surface,finish,field_size,earnings_cents,notes,formfav_ref";
+const GRANT_FIELDS = "id,provider_type,access,paper_ids,record_ids,status,last_record_at,accepted_at,created_at";
+
 /**
  * A community horse with photos, race records and owner, exactly as `viewer` may see it.
  * Returns null when it doesn't exist, the owner isn't active, or the viewer can't see it. Throws on database errors.
+ * The horse row is one round trip. Everything else for that row goes out together.
  */
 export async function loadCommunityHorse(viewer: string, id: string) {
   const { data: horse, error } = await supabase.from("owner_horses").select(HORSE_COLUMNS).eq("id", id).maybeSingle();
   if (error) throw error;
-  if (!horse || !(await accountActive(horse.owner_id))) return null;
-  const [ctx, access] = await Promise.all([ownerContext(viewer, horse.owner_id), horseAccess(horse, viewer)]);
+  if (!horse) return null;
+  const ownerId = horse.owner_id as string;
+  const [account, profile, follow, members, grant, stats, images, records, pending, breedMap] = await Promise.all([
+    supabase.from("accounts").select("id,first_name,last_name,status").eq("id", ownerId).maybeSingle(),
+    supabase.from("community_profiles").select("inventory_visibility,show_earnings,headline").eq("user_id", ownerId).maybeSingle(),
+    viewer === ownerId
+      ? Promise.resolve({ data: null, error: null })
+      : supabase.from("community_follows").select("follower_id").eq("follower_id", viewer).eq("followee_id", ownerId).maybeSingle(),
+    supabase
+      .from("owner_horse_members")
+      .select("account_id,status,share_bps,invited_at")
+      .eq("horse_id", horse.id)
+      .order("invited_at"),
+    viewer === ownerId
+      ? Promise.resolve({ data: null, error: null })
+      : supabase
+          .from("care_providers")
+          .select(GRANT_FIELDS)
+          .eq("horse_id", horse.id)
+          .eq("account_id", viewer)
+          .eq("status", "active")
+          .maybeSingle(),
+    loadStats([horse.id]),
+    supabase.from("owner_horse_images").select(IMAGE_COLUMNS).eq("horse_id", horse.id).order("position").order("created_at"),
+    supabase.from("owner_horse_records").select(RECORD_FIELDS).eq("horse_id", horse.id).order("race_date", { ascending: false }).limit(500),
+    supabase.from("owner_horse_changes").select("id", { count: "exact", head: true }).eq("horse_id", horse.id).eq("status", "pending"),
+    featureOn("breedConfirmation") ? latestBreedEvidence([horse.id]) : Promise.resolve(new Map()),
+  ]);
+  const failed = account.error ?? profile.error ?? follow.error ?? members.error ?? grant.error ?? images.error ?? records.error ?? pending.error;
+  if (failed) throw failed;
+  if (!account.data || account.data.status !== "active") return null;
+  const ctx: OwnerContext = {
+    level: (profile.data?.inventory_visibility as OwnerContext["level"]) ?? "members",
+    showEarnings: profile.data?.show_earnings ?? true,
+    follows: !!follow.data,
+    headline: profile.data?.headline ?? "",
+  };
+  const memberRows = members.data ?? [];
+  const mineMember = memberRows.find((row) => row.account_id === viewer);
+  let access: HorseAccess | null = null;
+  if (viewer === ownerId) access = { role: "lead", level: "owner", canBill: false };
+  else if (mineMember?.status === "accepted") access = { role: "coowner", level: "owner", canBill: false };
+  else if (grant.data && careVisitOpen(grant.data)) {
+    const paperIds = Array.isArray(grant.data.paper_ids) ? (grant.data.paper_ids as string[]) : [];
+    const recordIds = Array.isArray(grant.data.record_ids) ? (grant.data.record_ids as string[]) : [];
+    access = {
+      role: "provider",
+      level: grant.data.access as CareLevel,
+      providerId: grant.data.id as string,
+      providerType: grant.data.provider_type as HorseAccess["providerType"],
+      paperIds,
+      recordIds,
+      canBill: grant.data.access === "edit_records_and_bill",
+    };
+  } else if (grant.data) {
+    const ended = await supabase
+      .from("care_providers")
+      .update({ status: "ended", ended_at: new Date().toISOString() })
+      .eq("id", grant.data.id)
+      .eq("status", "active");
+    if (ended.error) throw ended.error;
+  }
   const role = access && access.role !== "provider" ? access.role : null;
   if (!canSeeHorse(viewer, horse, ctx, role === "coowner")) return null;
   const mine = role !== null;
-  const granted = access?.role === "provider";
-  const careAccess = access?.role === "provider" ? "provider" : role;
-  const showEarnings = mine || ctx.showEarnings;
-  const breedEvidence = featureOn("breedConfirmation") ? (await latestBreedEvidence([horse.id])).get(horse.id) ?? null : null;
-  const [stats, images, records, owner, everyOwner, pending] = await Promise.all([
-    loadStats([horse.id]),
-    supabase.from("owner_horse_images").select(IMAGE_COLUMNS).eq("horse_id", horse.id).order("position").order("created_at"),
-    supabase
-      .from("owner_horse_records")
-      .select("id,race_date,track,race_name,distance,surface,finish,field_size,earnings_cents,notes,formfav_ref")
-      .eq("horse_id", horse.id)
-      .order("race_date", { ascending: false })
-      .limit(500),
-    supabase.from("accounts").select("id,first_name,last_name").eq("id", horse.owner_id).maybeSingle(),
-    loadOwners(horse),
-    mine
-      ? supabase.from("owner_horse_changes").select("id", { count: "exact", head: true }).eq("horse_id", horse.id).eq("status", "pending")
-      : Promise.resolve({ count: 0, error: null }),
-  ]);
-  const failed = images.error ?? records.error ?? owner.error ?? pending.error;
-  if (failed) throw failed;
+  const names = new Map<string, string>([[ownerId, fullName(account.data)]]);
+  const otherIds = [...new Set(memberRows.map((row) => row.account_id as string))].filter((id) => id !== ownerId);
+  if (otherIds.length) {
+    const extra = await supabase.from("accounts").select("id,first_name,last_name").in("id", otherIds);
+    if (extra.error) throw extra.error;
+    for (const row of extra.data ?? []) names.set(row.id as string, fullName(row));
+  }
+  const everyOwner: OwnerEntry[] = [
+    { id: ownerId, name: names.get(ownerId) ?? "Stayblz member", lead: true, status: "accepted", shareBps: horse.owner_share_bps ?? null },
+    ...memberRows.map((row) => ({
+      id: row.account_id as string,
+      name: names.get(row.account_id) ?? "Stayblz member",
+      lead: false,
+      status: row.status as "accepted" | "pending",
+      shareBps: row.share_bps ?? null,
+    })),
+  ];
   const accepted = everyOwner.filter((o) => o.status === "accepted");
+  const rows = records.data ?? [];
+  // The stats view adds every row, including an earnings note. The page total is the race purses.
+  // A full 500-row page may be truncated, so that horse keeps the view total.
+  const pageStats = rows.length >= 500 ? stats.get(horse.id) : statsFromRaces(rows);
+  const showEarnings = mine || ctx.showEarnings;
   return {
-    ...horseView(horse, stats.get(horse.id), {
+    ...horseView(horse, pageStats, {
       mine,
       showEarnings,
       imageCount: images.data?.length ?? 0,
       role,
-      careAccess,
-      granted,
+      careAccess: access?.role === "provider" ? "provider" : role,
+      granted: access?.role === "provider",
       coOwners: accepted.length - 1,
-      breedEvidence,
+      breedEvidence: breedMap.get(horse.id) ?? null,
     }),
     images: (images.data ?? []).map(imageView),
-    records: (records.data ?? []).map((r) => recordView(r, showEarnings)),
+    records: rows.map((r) => recordView(r, showEarnings)),
     owner: {
-      id: horse.owner_id,
-      name: `${owner.data?.first_name ?? ""} ${owner.data?.last_name ?? ""}`.trim() || "Stayblz member",
+      id: ownerId,
+      name: fullName(account.data),
       headline: ctx.headline,
       isFollowing: ctx.follows,
-      me: viewer === horse.owner_id,
+      me: viewer === ownerId,
     },
-    // Everyone who may see the horse sees who owns it; shares and pending invites only its owners.
     owners: mine
       ? everyOwner.map((o) => ({ ...o, me: o.id === viewer }))
       : accepted.map((o) => ({ id: o.id, name: o.name, lead: o.lead, me: false })),

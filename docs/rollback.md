@@ -233,6 +233,14 @@ pm2 save
 
 No tables change.
 
+## Horse page speed
+
+No new table. `DB_REQUEST_GATE=off` and a restart turns off the cap on in-flight database calls and the one retry of a failed read. Unset, or any value other than `off`, leaves both on. `DB_REQUEST_GATE_LIMIT` is how many calls may be in flight at once (unset means 16). Writes are never retried.
+
+The horse page and the My horses list read their rows together instead of one after another. That change has no switch. To put the old round trips back, deploy the previous API commit and reload.
+
+`migrations/202612230001_horse_workout_lookup.sql` adds indexes on `workout_clip_horses.owner_horse_id` and `workout_clip_horses.racing_horse_id`. It is not applied. The workout section works without it. Apply it with the API that reads those columns. Its down file drops only those two indexes.
+
 ## Dam's sire
 
 `owner_horses.dam_sire` is a nullable name, up to 80 characters, the same limit as sire and dam. The horse read returns it as `damSire`. A save that leaves `damSire` out does not change it. To remove the column, with Jason's approval, after this API is no longer deployed: apply `migrations/202612210001_horse_dam_sire.down.sql`. It drops only that column.

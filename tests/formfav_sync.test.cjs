@@ -414,6 +414,16 @@ test("Racing horses have their own 300-horse allowance, apart from the list's", 
   assert.deepEqual([list.horses.filter((h) => h.source !== "formfav").length, list.horses.filter((h) => h.source === "formfav").length, list.racingLimit], [1, 300, 300]);
 });
 
+test("a Quarter Horse linked to gallops keeps the breed its owner entered", async () => {
+  const horse = await call(ann, "/api/community/horses", { body: { name: "One Famous Star", breed: "Quarter Horse", status: "racing" } });
+  assert.equal(horse.status, 201, JSON.stringify(horse.data));
+  const linked = await call(ann, `/api/community/horses/${horse.data.horse.id}/formfav`, { body: { name: "Third Horse", code: "gallops" } });
+  assert.equal(linked.status, 200, JSON.stringify(linked.data));
+  assert.equal(linked.data.horse.breed, "Quarter Horse");
+  assert.equal(linked.data.horse.raceData.code, "gallops");
+  assert.equal(linked.data.horse.raceData.name, "Third Horse");
+});
+
 test("race distances are written the US way (furlongs, miles, yards), never metres", () => {
   const { distanceLabel } = require("../dist/lib/formFavLink");
   const cases = [

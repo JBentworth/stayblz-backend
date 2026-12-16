@@ -162,6 +162,32 @@ export function foalGaps(mare: HorseFacts, href: string): Reason[] {
   return [];
 }
 
+const MATURE_SEX = new Set(["stallion", "mare", "gelding", "ridgling"]);
+
+/** A futurity is a 2-year-old race unless the published row already gives an age or a foal year. */
+export function isFuturityName(name: string) {
+  return /\bfuturit/i.test(name);
+}
+
+export function isTwoYearOldRace(rules: RaceRules) {
+  if (rules.ageMin === 2 && rules.ageMax === 2) return true;
+  return (
+    rules.foalYearMin != null &&
+    rules.foalYearMin === rules.foalYearMax &&
+    rules.year - rules.foalYearMin === 2
+  );
+}
+
+/**
+ * A futurity with no age and no foal year is judged as a 2-year-old race.
+ * A race that nominates an unborn foal keeps its own rules. Explicit ages are not replaced.
+ */
+export function withFuturityAge(rules: RaceRules, raceName: string): RaceRules {
+  if (!isFuturityName(raceName) || rules.nominatesUnborn) return rules;
+  if (rules.ageMin != null || rules.ageMax != null || rules.foalYearMin != null || rules.foalYearMax != null) return rules;
+  return { ...rules, ageMin: 2, ageMax: 2 };
+}
+
 function hasRules(rules: RaceRules) {
   return !!(
     rules.eligibilityBreed ||
@@ -243,6 +269,9 @@ export function judge(
     if (!facts.sire) miss("Add the sire to check eligibility", "sire");
     else if (!namesMatch(facts.sire, rules.requiredSire)) failed = true;
     else ok(`By ${facts.sire}`);
+  }
+  if (!failed && isTwoYearOldRace(rules) && !rules.eligibilitySexes.length && MATURE_SEX.has(facts.sex)) {
+    failed = true;
   }
   if (!failed && rules.requiresSireNomination) {
     if (!facts.sire) miss("Add the sire to check eligibility", "sire");
