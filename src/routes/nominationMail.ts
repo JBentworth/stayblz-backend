@@ -34,7 +34,7 @@ router.post("/mail", requireAuth, asyncRoute(async (req, res) => {
   try {
     const horseId = typeof req.body?.horseId === "string" ? req.body.horseId : "";
     const raceId = typeof req.body?.raceId === "string" ? req.body.raceId : "";
-    const started = await startMail(me(req), horseId, raceId);
+    const started = await startMail(me(req), horseId, raceId, req.body?.acknowledgedFinalAt);
     res.status(201).json({
       mailingId: started.mailingId,
       ...(started.checkoutUrl ? { checkoutUrl: started.checkoutUrl } : {}),

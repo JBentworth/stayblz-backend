@@ -10,6 +10,7 @@ import {
   chequeIdempotencyKey,
   estimateDelivery,
   mailAvailability,
+  finalAcknowledgement,
   mailTotals,
   nextMailStatus,
   quoteAmounts,
@@ -51,6 +52,7 @@ export type MailRow = {
   mailedAt: string | null;
   deliveredAt: string | null;
   refundedAt: string | null;
+  acknowledgedFinalAt: string;
   createdAt: string;
 };
 
@@ -141,7 +143,7 @@ export async function mailQuote(viewer: string, horseId: string, raceId: string)
   return presentQuote(context, open && open.accountId === viewer ? open : null);
 }
 
-export async function startMail(viewer: string, horseId: string, raceId: string) {
+export async function startMail(viewer: string, horseId: string, raceId: string, acknowledgedFinalAt: unknown) {
   const context = await store().context(viewer, horseId, raceId);
   const gate = mailAvailability({ payee: context.payee, amountCents: context.amountCents });
   if (!gate.available || context.amountCents == null) {
@@ -149,6 +151,10 @@ export async function startMail(viewer: string, horseId: string, raceId: string)
   }
   const totals = mailTotals(context.amountCents);
   if (!totals) throw new NominationError(400, "The nomination amount isn't set.", "mail_unavailable");
+  const acknowledged = finalAcknowledgement(acknowledgedFinalAt);
+  if (!acknowledged) {
+    throw new NominationError(400, "Confirm that this payment is final once the check is mailed.", "final_not_acknowledged");
+  }
   const existing = await store().findOpen(horseId, raceId);
   if (existing) {
     if (existing.accountId !== viewer) throw new NominationError(404, "That nomination was not found.", "not_found");
@@ -190,6 +196,7 @@ export async function startMail(viewer: string, horseId: string, raceId: string)
     mailedAt: null,
     deliveredAt: null,
     refundedAt: null,
+    acknowledgedFinalAt: acknowledged,
   });
   const session = await charger().start({
     mailingId: row.id,
@@ -215,6 +222,7 @@ export function presentStatus(row: MailRow) {
       refunded: row.refundedAt,
     }),
     mailingId: row.id,
+    acknowledgedFinalAt: row.acknowledgedFinalAt,
   };
 }
 
@@ -427,6 +435,7 @@ function rowFrom(record: Record<string, unknown>): MailRow {
     mailedAt: (record.mailed_at as string | null) ?? null,
     deliveredAt: (record.delivered_at as string | null) ?? null,
     refundedAt: (record.refunded_at as string | null) ?? null,
+    acknowledgedFinalAt: String(record.acknowledged_final_at ?? ""),
     createdAt: String(record.created_at ?? new Date().toISOString()),
   };
 }
@@ -462,6 +471,7 @@ function rowTo(row: MailRow) {
     mailed_at: row.mailedAt,
     delivered_at: row.deliveredAt,
     refunded_at: row.refundedAt,
+    acknowledged_final_at: row.acknowledgedFinalAt,
   };
 }
 

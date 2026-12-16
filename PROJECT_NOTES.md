@@ -6,7 +6,7 @@ We will build step by step. Previous plans and design decisions are not carried 
 Existing application source remains in place; this setup does not rebuild the application.
 
 ## Agreed decisions
-- 2026-12-16: Mail my nomination is off unless `FEATURE_NOMINATION_MAIL` is exactly `on`. The owner pays the nomination plus a $9 fee. The cheque is created only after that charge succeeds, to the verified payee and mailing address already on file. The migration `202612250004_nomination_mailings.sql` is not applied.
+- 2026-12-16: Mail my nomination is off unless `FEATURE_NOMINATION_MAIL` is exactly `on`. The owner pays the nomination plus a $9 fee. `POST /api/nominations/mail` requires `acknowledgedFinalAt` from the last two hours. The cheque is created only after that charge succeeds, to the verified payee and mailing address already on file. The migration `202612250004_nomination_mailings.sql` is not applied.
 - Begin with only essential setup files.
 - Decide architecture, data, theme, and UI/UX as the relevant work begins.
 

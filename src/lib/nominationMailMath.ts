@@ -106,6 +106,16 @@ export function memoLine(horseName: string, raceName: string) {
   return `${horseName} ${raceName}`.replace(/\s+/g, " ").trim().slice(0, 40);
 }
 
+/** A real acknowledgement from the last two hours. Missing or stale is not accepted. */
+export function finalAcknowledgement(value: unknown, now = Date.now()): string | null {
+  if (typeof value !== "string" || !value.trim()) return null;
+  const time = Date.parse(value);
+  if (!Number.isFinite(time)) return null;
+  if (time > now + 2 * 60 * 1000) return null;
+  if (now - time > 2 * 60 * 60 * 1000) return null;
+  return new Date(time).toISOString();
+}
+
 export function estimateDelivery(from = new Date()) {
   const day = new Date(from.getTime());
   day.setUTCDate(day.getUTCDate() + 6);

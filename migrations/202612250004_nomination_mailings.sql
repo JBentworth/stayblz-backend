@@ -33,6 +33,7 @@ create table if not exists public.nomination_mailings (
   mailed_at timestamptz,
   delivered_at timestamptz,
   refunded_at timestamptz,
+  acknowledged_final_at timestamptz not null,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );

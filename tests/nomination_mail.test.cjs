@@ -190,15 +190,19 @@ test("mail stays off unless the flag is exactly on, and a missing address is not
 
 test("a second try reuses the mailing, and a cheque is not created without an address", async () => {
   process.env.FEATURE_NOMINATION_MAIL = "on";
-  const blocked = await call("/api/nominations/mail", { method: "POST", body: { horseId: horse, raceId: otherRace } });
+  const now = new Date().toISOString();
+  const missing = await call("/api/nominations/mail", { method: "POST", body: { horseId: horse, raceId: race } });
+  assert.equal(missing.status, 400);
+  assert.match(missing.data.error, /final/);
+  const blocked = await call("/api/nominations/mail", { method: "POST", body: { horseId: horse, raceId: otherRace, acknowledgedFinalAt: now } });
   assert.equal(blocked.status, 400);
   assert.match(blocked.data.error, /mailing address/);
   assert.equal(cheques.length, 0);
 
-  const first = await call("/api/nominations/mail", { method: "POST", body: { horseId: horse, raceId: race } });
+  const first = await call("/api/nominations/mail", { method: "POST", body: { horseId: horse, raceId: race, acknowledgedFinalAt: now } });
   assert.equal(first.status, 201);
   assert.equal(first.data.checkoutUrl, "https://checkout.test/pay");
-  const second = await call("/api/nominations/mail", { method: "POST", body: { horseId: horse, raceId: race } });
+  const second = await call("/api/nominations/mail", { method: "POST", body: { horseId: horse, raceId: race, acknowledgedFinalAt: now } });
   assert.equal(second.status, 201);
   assert.equal(second.data.mailingId, first.data.mailingId);
   assert.equal(starts, 1);
@@ -208,7 +212,7 @@ test("a failed cheque is retried and then refunded, and the cheque amount is onl
   process.env.FEATURE_NOMINATION_MAIL = "on";
   const boomHorse = "22222222-2222-4222-8222-222222222222";
   store.context = async (_viewer, horseId, raceId) => context({ horseId, raceId, raceName: "Boom" });
-  const started = await call("/api/nominations/mail", { method: "POST", body: { horseId: boomHorse, raceId: race } });
+  const started = await call("/api/nominations/mail", { method: "POST", body: { horseId: boomHorse, raceId: race, acknowledgedFinalAt: new Date().toISOString() } });
   assert.equal(started.status, 201);
   const status = await call("/api/nominations/mail/" + started.data.mailingId);
   assert.equal(status.status, 200);
@@ -226,7 +230,7 @@ test("a signed PostGrid webhook moves the cheque forward", async () => {
   process.env.POSTGRID_WEBHOOK_SECRET = "hook-secret";
   store.context = async (_viewer, horseId, raceId) => context({ horseId, raceId, raceName: "Two Year Old" });
   const freshHorse = "33333333-3333-4333-8333-333333333333";
-  const started = await call("/api/nominations/mail", { method: "POST", body: { horseId: freshHorse, raceId: race } });
+  const started = await call("/api/nominations/mail", { method: "POST", body: { horseId: freshHorse, raceId: race, acknowledgedFinalAt: new Date().toISOString() } });
   const viewed = await call("/api/nominations/mail/" + started.data.mailingId);
   assert.equal(viewed.data.status, "mailing");
   const body = JSON.stringify({ data: { id: "cheque_test", status: "processed_for_delivery", trackingNumber: "9400" } });
