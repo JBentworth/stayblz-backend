@@ -284,18 +284,20 @@ test("account security: password and 2-step changes always alert; a sign-in only
   assert.equal(deviceLabel("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1"), "Safari on iPhone");
   assert.equal(deviceLabel("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36 Edg/131.0"), "Edge on Windows");
   const signIn = (device) => accountStore.record("auth.signed_in", cat, cat, { device });
+  // A device name unique to this test, so another file that shares the process cannot have already recorded it.
+  const phone = `Safari on iPhone ${process.pid}`;
   // Sign-ins from before this release recorded no device: they don't make every device look new.
   await accountStore.record("auth.signed_in", cat, cat, { remember: true });
   await signIn("Chrome on Windows"); // first with a device: starts the list, nothing
   await signIn("Chrome on Windows"); // same device: nothing
-  await signIn("Safari on iPhone"); // new device
+  await signIn(phone); // new device
   await accountStore.record("auth.password_changed", cat, cat);
   await accountStore.record("auth.mfa_failed", cat, cat);
   await accountStore.record("auth.mfa_failed", cat, cat); // once an hour
   await notifySettled();
   const got = await alertsOf(cat, "security");
   assert.deepEqual(got.map((a) => a.chat_title), ["New sign-in", "Your password was changed", "Wrong 2-step code"]);
-  assert.match(got[0].body, /Safari on iPhone/);
+  assert.ok(got[0].body.includes(phone));
   assert.equal(got[0].link, "/account/security");
   // Can't be turned down.
   assert.equal((await call(cat, "/api/notifications/settings", { body: { categories: { security: "off" } } })).status, 400);

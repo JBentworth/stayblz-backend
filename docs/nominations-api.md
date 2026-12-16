@@ -10,7 +10,7 @@ A signed-out caller gets **401** `{ "error": "Sign in to continue." }`. The cale
 
 These are the paths in the website client. Older aliases (`PUT .../races/:raceId`, `PUT .../deadlines/:deadlineId`, `GET .../horses/:horseId`) still answer.
 
-- `GET /api/nominations/my-schedule?window=week|month|unpaid&types=deadline,trial,final,stakes` — `week` is the next 7 days, `month` the next 31, `unpaid` is deadlines not marked paid, confirmed, or not applicable. Each item includes `type`, `horseId`, `horseName`, `expectedFoal`, `damName`, `foalYear`, `raceId`, `raceName`, `deadlineId`, `dueOn`, `deadlineDate`, `documentCount`, `amountCents`, `payeeName`, `paymentUrl`, `howToPay`, and `paymentStatus`. `type` is `deadline`, `trial`, `final`, `stakes`, `consolation`, `entry_box`, or `race` (the race date). `paymentUrl` is set only when the payee link is marked verified. `deadlineDate` is the deadline's due date, or the event date for a race-day row. `documentCount` is how many official copies are stored for that race. `types` keeps only those types. Omit it to return every type.
+- `GET /api/nominations/my-schedule?window=week|month|unpaid&month=YYYY-MM&types=deadline,trial,final,stakes` — `week` is today through 7 days ahead, `month` is today through 30 days ahead, and `unpaid` is the next payment on a race the horse is already nominated for and has not paid. A date before today is never due on those three. `month=YYYY-MM` returns that whole calendar month for the calendar, and a date before today has `status: "passed"`. Each deadline is one row per race and day, with `eligibleHorses` (`id`, `name`, `status` of `nominated`, `eligible`, or `paid`) and `count`. `skipped` counts horses left out because breed or foaling year is not set. `types` keeps only those types.
 - `GET /api/nominations/horses/:horseId/schedule` — the same item shape, with no window.
 - `GET /api/nominations/horses/:horseId/suggestions` — `{ eligible, unclear, fixes }`. `unclear` is the same list as `unknown`. Each race has `raceId`, `raceName`, `trackName`, `year`, `reasons` (strings), and `fixes: [{ horseId, field, label }]`. An in-foal mare also returns `expectedFoal: { expectedFoal, label, damName, foalYear, coveringStallion, eligible, unclear }`.
 - `GET /api/nominations/horses/:horseId/nominations` — `{ canEdit, nominations: [{ raceId, raceName, trackName, status, deadlines }] }`.
@@ -459,7 +459,9 @@ Foal-crop races are judged as the expected foal, not as the mare. A mare foaled 
 
 `my-schedule` is every horse this person can see, all ages, not only racing-age horses.
 
-`schedule` is pointed races and their upcoming deadlines (due today or later, plus the race date), sorted by `date`, undated last. An expected foal that is pointed uses `label` `{dam name} {year} foal`.
+Each race has `eligibilitySummary`, such as `2-year-olds · Fillies`. A futurity is 2-year-olds in the race year, a derby is 3-year-olds, and an oaks is 3-year-old fillies. A horse with no breed is not matched. A missing foaling year or sex is not matched to races that restrict age or sex. A state-bred race the horse might fit is not called eligible; the reason is `Check state-bred eligibility`. Race cards include `fitsHorseCount` and `fitsYourHorses` for the signed-in member.
+
+`schedule` groups one row per race deadline. `eligibleHorses` lists each horse with `status` `nominated`, `eligible`, or `paid`, and `count` is that list's length. Week and the month window show the next payment that is still due, today through 7 days and today through 30 days. Unpaid is only horses already nominated and not paid. `month=YYYY-MM` returns every deadline in that calendar month; a date before today has `status` `passed`. Horses with no breed or no foaling year are not suggested; `skipped.unsetBreed` and `skipped.unsetFoalYear` count them. An expected foal that is eligible sets `expectedFoal`, `damName`, and `foalYear` on the row.
 
 Open foal-crop deadlines for an expected foal are included even when not pointed yet, with `pointed: false`, at most 40 per mare, soonest first, and only when that foal's suggestion is `eligible` or `unknown`.
 
@@ -549,7 +551,7 @@ A race saved with a start date and no trial in its series gets one staged `stake
 { "enabled": true, "daysBefore": [14, 7, 1], "timezone": "America/Denver", "remindTrainers": false }
 ```
 
-Automatic reminders are 14, 7, and 1 day before. `daysBefore` may only contain those three. They are on for an account with no row. `enabled: false` turns them off for that person. `timezone` is an IANA name, default `America/Denver`. **200** returns `enabled`, `daysBefore`, `remindTrainers`, and `timezone`.
+Automatic reminders may be any of 14, 7, 2, 1, and 0 days before. `0` is the day of the deadline, at 9:00 in the caller's timezone. An account with no row, and a save that leaves `daysBefore` out, keeps `[14, 7, 1]`. A save that sends `daysBefore` stores that subset, largest first. Anything else is **400**. They are on for an account with no row. `enabled: false` turns them off for that person. `timezone` is an IANA name, default `America/Denver`. **200** returns `enabled`, `daysBefore`, `remindTrainers`, and `timezone`. The job sends only the stored leads. Existing rows stay on 14, 7, and 1 until that person saves a new list.
 
 Reminders are bell and Web Push through `notify()` only. No email and no SMS. The timer runs every 15 minutes. It sends once the local time in that person's timezone is 9:00 or later, claims the step before sending, and sends each person, deadline, and offset once. `NOMINATION_REMINDERS=off` stops the timer. The flag being off also sends nothing.
 

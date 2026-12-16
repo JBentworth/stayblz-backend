@@ -56,7 +56,7 @@ router.get("/filters", asyncRoute(async (req, res) => {
 
 router.get("/races", asyncRoute(async (req, res) => {
   try {
-    const body = await nominations.listRaces(req.query as Record<string, unknown>);
+    const body = await nominations.listRaces(req.query as Record<string, unknown>, me(req).id);
     sharedList(res);
     res.json(body);
   } catch (err) {
@@ -100,7 +100,8 @@ router.get("/my-schedule", asyncRoute(async (req, res) => {
   try {
     const window = typeof req.query.window === "string" ? req.query.window : "";
     const types = typeof req.query.types === "string" ? req.query.types : "";
-    res.json(await nominations.scheduleFor(me(req).id, null, window, types));
+    const month = typeof req.query.month === "string" ? req.query.month : "";
+    res.json(await nominations.scheduleFor(me(req).id, null, window, types, month));
   } catch (err) {
     fail(res, err);
   }

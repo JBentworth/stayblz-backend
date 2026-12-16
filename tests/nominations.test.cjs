@@ -245,7 +245,7 @@ test("suggestions use foaling year and leave a missing state unknown", async () 
   assert.equal(eligible.alreadyNominated, true);
   const unclear = body.data.unclear.find((row) => row.raceName === "California Futurity");
   assert.ok(unclear);
-  assert.equal(unclear.fixes.some((fix) => fix.horseId === colt && fix.field === "stateBred" && fix.label === "Add foaling state to check eligibility"), true);
+  assert.equal(unclear.fixes.some((fix) => fix.horseId === colt && fix.field === "stateBred" && fix.label === "Check state-bred eligibility"), true);
   assert.equal(body.data.eligible.some((row) => row.raceName === "Filly Futurity"), false);
   assert.equal(body.data.unclear.some((row) => row.raceName === "Filly Futurity"), false);
 });
@@ -293,6 +293,44 @@ test("an in-foal mare's expected foal is labeled from the cover date", async () 
   const schedule = await call(`/api/nominations/horses/${mare}/schedule`, tokens.owner);
   assert.equal(schedule.status, 200);
   assert.equal(schedule.data.schedule.some((row) => row.expectedFoal === true && row.damName === "Royal Mare" && row.foalYear === 2027), true);
+});
+
+test("age, sex, and breed come from the race name when the fields are empty", () => {
+  const { judge } = require("../dist/lib/nominationEligibility");
+  const base = {
+    eligibilitySexes: [], foalYearMin: null, foalYearMax: null, ageMin: null, ageMax: null, stateBred: null,
+    requiredSire: "", requiresSireNomination: false, nominatesUnborn: false,
+  };
+  const horse = (over) => ({
+    id: "h", name: "XS NME", breed: "quarter_horse", sex: "filly", foaledYear: 2023, sire: "", dam: "",
+    stateBred: null, stateConflict: false, inFoalTo: null, coverDate: null, inFoalConflict: false, coverConflict: false,
+    ...over,
+  });
+  const race = (name, over = {}) => ({ year: 2027, name, eligibilityBreed: "quarter_horse", ...base, ...over });
+  const futurities = ["Black Gold Futurity", "Ed Burke Memorial Futurity", "LQHBA Louisiana Million Futurity", "Mardi Gras Futurity"];
+  for (const name of futurities) {
+    assert.equal(judge(horse({}), race(name), "", false).bucket, "ineligible", name);
+  }
+  assert.equal(judge(horse({}), race("Black Gold Futurity"), "", false).summary, "2-year-olds");
+  assert.equal(judge(horse({ foaledYear: 2025, sex: "filly", breed: "thoroughbred" }), race("Kentucky Oaks", { eligibilityBreed: "thoroughbred" }), "", false).bucket, "ineligible");
+  assert.equal(judge(horse({ foaledYear: 2024, sex: "filly", breed: "thoroughbred" }), race("Kentucky Oaks", { eligibilityBreed: "thoroughbred" }), "", false).bucket, "eligible");
+  assert.equal(judge(horse({ foaledYear: 2024, sex: "colt", breed: "thoroughbred" }), race("Kentucky Oaks", { eligibilityBreed: "thoroughbred" }), "", false).bucket, "ineligible");
+  assert.equal(judge(horse({ foaledYear: 2024, sex: "colt" }), race("Black Gold Fillies"), "", false).bucket, "ineligible");
+  assert.equal(judge(horse({ foaledYear: 2024, sex: "gelding" }), race("Rainbow Derby"), "", false).bucket, "eligible");
+  assert.equal(judge(horse({ foaledYear: 2024, sex: "gelding" }), race("Rainbow Derby Colts & Geldings"), "", false).bucket, "eligible");
+  assert.equal(judge(horse({ foaledYear: 2024, sex: "filly" }), race("Rainbow Derby Colts & Geldings"), "", false).bucket, "ineligible");
+  assert.equal(judge(horse({ foaledYear: 2022, sex: "mare" }), race("Fillies & Mares 3 & up"), "", false).bucket, "eligible");
+  assert.equal(judge(horse({ foaledYear: null, sex: "filly" }), race("Black Gold Futurity"), "", false).bucket, "unknown");
+  assert.equal(judge(horse({ breed: null }), race("Black Gold Futurity"), "", false).reasons.some((row) => row.text === "Set breed to see races"), true);
+  const division = judge(horse({ foaledYear: 2025, sex: "filly" }), race("Black Gold Championship Futurity/Fillies"), "", false);
+  assert.equal(division.bucket, "eligible");
+  assert.equal(division.summary, "2-year-olds · Open and Fillies");
+  assert.equal(judge(horse({ foaledYear: 2025, sex: "colt" }), race("Black Gold Championship Futurity/Fillies"), "", false).bucket, "eligible");
+  const louisiana = judge(horse({ foaledYear: 2025, sex: "filly", stateBred: null }), race("LQHBA Futurity"), "", false);
+  assert.equal(louisiana.checkState, true);
+  assert.equal(louisiana.bucket, "unknown");
+  assert.equal(judge(horse({ foaledYear: 2025, sex: "filly", stateBred: "TX" }), race("LQHBA Futurity"), "", false).bucket, "ineligible");
+  assert.equal(judge(horse({ foaledYear: 2025, sex: "filly", stateBred: "LA" }), race("LQHBA Futurity"), "", false).bucket, "eligible");
 });
 
 test("a rule that fails is not called eligible", () => {
@@ -729,4 +767,152 @@ test("a trial reminder is sent once, 7 days before, and the off switch skips it"
   await runNominationReminders(Date.parse("2027-02-21T16:10:00Z"));
   await notifySettled();
   assert.equal((await db.query("select count(*)::int as n from chat_alerts where ref = $1", [ref])).rows[0].n, 1);
+});
+
+test("a horse that matches a race shows on the week, the month, and the calendar month", async () => {
+  const { utahToday } = require("../dist/lib/appTime");
+  const today = utahToday();
+  const [year, month, day] = today.split("-").map(Number);
+  const due = new Date(Date.UTC(year, month - 1, day + 2)).toISOString().slice(0, 10);
+  const age = Number(today.slice(0, 4)) - 2024;
+  const dash = crypto.randomUUID();
+  const dashDue = crypto.randomUUID();
+  const hidden = crypto.randomUUID();
+  const tbRace = crypto.randomUUID();
+  const tbDue = crypto.randomUUID();
+  await db.query(
+    `insert into nomination_races (id, name, year, track_id, status, eligibility_breed, age_min, age_max, source_kind, last_verified_on, source_label)
+     values ($1, 'Week Dash', $2, $3, 'published', 'quarter_horse', $4, $4, 'official', $5, 'Los Alamitos'),
+            ($6, 'Week Thoroughbred', $2, $3, 'published', 'thoroughbred', $4, $4, 'official', $5, 'Los Alamitos')`,
+    [dash, Number(today.slice(0, 4)), track, age, today, tbRace],
+  );
+  await db.query(
+    `insert into nomination_deadlines (id, race_id, seq, kind, label, due_on, amount_cents, status, verification, source_kind, source_url, last_verified_on)
+     values
+      ($1, $2, 1, 'sustaining', 'Sustaining payment', $3, 20000, 'published', 'verified', 'official', 'https://example.com/week-dash', $4),
+      ($5, $2, 2, 'late_payment', 'Not checked yet', $3, 10000, 'draft', 'unverified', 'calendar_lead', '', null),
+      ($6, $7, 1, 'sustaining', 'Sustaining payment', $3, 20000, 'published', 'verified', 'official', 'https://example.com/week-tb', $4)`,
+    [dashDue, dash, due, today, hidden, tbDue, tbRace],
+  );
+  const owed = crypto.randomUUID();
+  const owedDue = crypto.randomUUID();
+  const owedOn = new Date(Date.UTC(year, month - 1, day + 3)).toISOString().slice(0, 10);
+  await db.query(
+    `insert into nomination_races (id, name, year, track_id, status, eligibility_breed, age_min, age_max, source_kind, last_verified_on, source_label)
+     values ($1, 'Owed Dash', $2, $3, 'published', 'quarter_horse', $4, $4, 'official', $5, 'Los Alamitos')`,
+    [owed, Number(today.slice(0, 4)), track, age, today],
+  );
+  await db.query(
+    `insert into nomination_deadlines (id, race_id, seq, kind, label, due_on, amount_cents, status, verification, source_kind, source_url, last_verified_on)
+     values ($1, $2, 1, 'sustaining', 'Sustaining payment', $3, 20000, 'published', 'verified', 'official', 'https://example.com/owed-dash', $4)`,
+    [owedDue, owed, owedOn, today],
+  );
+  await db.query(
+    "insert into horse_nominations (horse_id, race_id, subject, status, created_by) values ($1, $2, 'horse', 'nominated', $3)",
+    [colt, owed, owner],
+  );
+  const passedId = crypto.randomUUID();
+  const passedDueId = crypto.randomUUID();
+  const passedOn = new Date(Date.UTC(year, month - 1, day - 5)).toISOString().slice(0, 10);
+  await db.query(
+    `insert into nomination_races (id, name, year, track_id, status, eligibility_breed, age_min, age_max, source_kind, last_verified_on, source_label)
+     values ($1, 'Passed Dash', $2, $3, 'published', 'quarter_horse', $4, $4, 'official', $5, 'Los Alamitos')`,
+    [passedId, Number(today.slice(0, 4)), track, age, today],
+  );
+  await db.query(
+    `insert into nomination_deadlines (id, race_id, seq, kind, label, due_on, amount_cents, status, verification, source_kind, source_url, last_verified_on)
+     values ($1, $2, 1, 'sustaining', 'Sustaining payment', $3, 20000, 'published', 'verified', 'official', 'https://example.com/passed-dash', $4)`,
+    [passedDueId, passedId, passedOn, today],
+  );
+  await db.query(
+    `insert into owner_horses (id, owner_id, name, breed, sex, foaled_year) values
+      ($1, $2, 'No Breed', '', 'colt', $3),
+      ($4, $2, 'No Year', 'Quarter Horse', 'colt', null)`,
+    [crypto.randomUUID(), owner, Number(today.slice(0, 4)) - age, crypto.randomUUID()],
+  );
+  const horsesNamed = (row, horseName) => (row.eligibleHorses ?? []).filter((horse) => horse.name === horseName);
+  const week = await call("/api/nominations/my-schedule?window=week", tokens.owner);
+  assert.equal(week.status, 200, JSON.stringify(week.data));
+  const weekDash = (week.data.schedule ?? []).filter((row) => row.raceName === "Week Dash");
+  assert.equal(weekDash.length, 1);
+  assert.equal(weekDash[0].date, due);
+  assert.equal(weekDash[0].count, weekDash[0].eligibleHorses.length);
+  assert.equal(weekDash[0].count >= 1, true);
+  assert.deepEqual(horsesNamed(weekDash[0], "Fast Colt"), [{ id: colt, name: "Fast Colt", status: "eligible" }]);
+  assert.equal(horsesNamed(weekDash[0], "No Breed").length, 0);
+  assert.equal(horsesNamed(weekDash[0], "No Year").length, 0);
+  assert.equal((week.data.schedule ?? []).some((row) => row.raceName === "Week Thoroughbred" || row.raceName === "Passed Dash"), false);
+  assert.equal(week.data.skipped.unsetBreed >= 1, true);
+  assert.equal(week.data.skipped.unsetFoalYear >= 1, true);
+  const monthView = await call("/api/nominations/my-schedule?window=month", tokens.owner);
+  assert.equal(monthView.status, 200, JSON.stringify(monthView.data));
+  assert.equal((monthView.data.schedule ?? []).filter((row) => row.raceName === "Week Dash").length, 1);
+  assert.equal((monthView.data.schedule ?? []).some((row) => row.date < today), false);
+  const unpaid = await call("/api/nominations/my-schedule?window=unpaid", tokens.owner);
+  assert.equal((unpaid.data.schedule ?? []).some((row) => row.raceName === "Week Dash" || row.raceName === "Passed Dash"), false);
+  const owedRow = (unpaid.data.schedule ?? []).find((row) => row.raceName === "Owed Dash");
+  assert.ok(owedRow);
+  assert.deepEqual(horsesNamed(owedRow, "Fast Colt"), [{ id: colt, name: "Fast Colt", status: "nominated" }]);
+  assert.equal((unpaid.data.schedule ?? []).some((row) => row.date < today), false);
+  const calendar = await call(`/api/nominations/races?month=${due.slice(0, 7)}`, tokens.owner);
+  assert.equal(calendar.status, 200, JSON.stringify(calendar.data));
+  assert.equal(calendar.headers.get("cache-control"), "private, max-age=15");
+  assert.equal((calendar.data.items ?? []).some((row) => row.raceId === dash && row.date === due && row.trackName === "Los Alamitos"), true);
+  assert.equal((calendar.data.items ?? []).some((row) => row.id === hidden), false);
+  const monthBoard = await call(`/api/nominations/my-schedule?month=${passedOn.slice(0, 7)}`, tokens.owner);
+  assert.equal(monthBoard.status, 200, JSON.stringify(monthBoard.data));
+  const passed = (monthBoard.data.schedule ?? []).find((row) => row.raceName === "Passed Dash");
+  assert.ok(passed);
+  assert.equal(passed.status, "passed");
+  assert.equal(passed.date, passedOn);
+  const upcoming = (monthBoard.data.schedule ?? []).find((row) => row.raceName === "Week Dash");
+  assert.ok(upcoming);
+  assert.equal(upcoming.status, undefined);
+  const stranger = await call("/api/nominations/my-schedule?window=week", tokens.stranger);
+  assert.equal((stranger.data.schedule ?? []).some((row) => row.raceName === "Week Dash"), false);
+});
+
+test("account reminders can add a 2 day lead and the day of the deadline", async () => {
+  const untouched = await call("/api/nominations/reminders", tokens.stranger);
+  assert.equal(untouched.status, 200);
+  assert.deepEqual(untouched.data.daysBefore, [14, 7, 1]);
+  const saved = await call("/api/nominations/reminders", tokens.stranger, {
+    method: "PUT",
+    body: { daysBefore: [0, 1, 2, 7, 14] },
+  });
+  assert.equal(saved.status, 200, JSON.stringify(saved.data));
+  assert.deepEqual(saved.data.daysBefore, [14, 7, 2, 1, 0]);
+  const kept = await call("/api/nominations/reminders", tokens.stranger, {
+    method: "PUT",
+    body: { enabled: true },
+  });
+  assert.deepEqual(kept.data.daysBefore, [14, 7, 2, 1, 0]);
+  const bad = await call("/api/nominations/reminders", tokens.stranger, {
+    method: "PUT",
+    body: { daysBefore: [3] },
+  });
+  assert.equal(bad.status, 400);
+
+  const person = crypto.randomUUID();
+  await db.query("insert into auth.users(id, email) values ($1, $2)", [person, "leads@example.test"]);
+  await db.query("select public.ensure_account($1)", [person]);
+  const row = await pointedHorse(person, "Lead Colt", "2027-02-20");
+  const twoDays = `nomdue:${person}:${row.deadlineId}:d2`;
+  const dayOf = `nomdue:${person}:${row.deadlineId}:d0`;
+  await runNominationReminders(Date.parse("2027-02-18T16:00:00Z"));
+  await notifySettled();
+  assert.equal((await db.query("select count(*)::int as n from chat_alerts where ref = $1", [twoDays])).rows[0].n, 0);
+  await db.query(
+    "insert into nomination_reminder_prefs (account_id, enabled, days_before) values ($1, true, '{14,7,2,1,0}')",
+    [person],
+  );
+  await runNominationReminders(Date.parse("2027-02-18T16:00:00Z"));
+  await notifySettled();
+  assert.equal((await db.query("select count(*)::int as n from chat_alerts where ref = $1", [twoDays])).rows[0].n, 1);
+  await runNominationReminders(Date.parse("2027-02-18T16:20:00Z"));
+  await notifySettled();
+  assert.equal((await db.query("select count(*)::int as n from chat_alerts where ref = $1", [twoDays])).rows[0].n, 1);
+  await runNominationReminders(Date.parse("2027-02-20T16:00:00Z"));
+  await notifySettled();
+  assert.equal((await db.query("select count(*)::int as n from chat_alerts where ref = $1", [dayOf])).rows[0].n, 1);
 });

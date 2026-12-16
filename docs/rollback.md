@@ -242,6 +242,16 @@ pm2 save
 
 The tables can stay. To remove them, with Jason's approval, after both flags are off and these routes are no longer deployed: apply `migrations/202612220001_nomination_pay.down.sql`. It drops `nomination_payments`, `nomination_filled_forms`, and `nomination_form_templates`, and drops `verified_at` on `nomination_payees`. It does not delete horses, races, official forms, or payee rows.
 
+## Nomination reminder leads
+
+`nomination_reminder_prefs.days_before` may include 2 and 0 as well as 14, 7, and 1. The column default is still `{14,7,1}`. Sent payment reminders may use steps `d2` and `d0`. To put the old check back, with Jason's approval, after this API is no longer deployed: apply `migrations/202612240001_nomination_reminder_days.down.sql`. It removes 2 and 0 from stored lists, deletes `d2` and `d0` sent rows, and restores the 14, 7, and 1 check. It does not delete accounts or nominations.
+
+## Nomination schedule markers
+
+No flag and no migration. My schedule lists the next verified payment for a race when the horse is eligible, grouped as one row per deadline with `eligibleHorses`. Week is today through 7 days ahead. The month window is today through 30 days ahead. Unpaid is nominated and not yet paid. `month=YYYY-MM` is the calendar month, and a date before today is `passed`. A horse with no breed or no foaling year is counted in `skipped` and is not suggested.
+
+To roll back, deploy the previous API commit and reload. The schedule goes back to pointed horses and expected foals only. No tables change.
+
 ## Nomination schedule speed
 
 No flag and no migration. `GET /api/nominations/my-schedule` reads the member's horses in one query and the published race list in parallel with that, and remembers the published list in the API process for 15 seconds. `GET /api/nominations/regions`, `/tracks`, and `/races` send `Cache-Control: private, max-age=15`. The schedule answer stays uncached because it includes which payments are marked paid.

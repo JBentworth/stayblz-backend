@@ -40,6 +40,8 @@ export type HorseFacts = {
 
 export type RaceRules = {
   year: number;
+  name?: string;
+  note?: string;
   eligibilityBreed: Breed | null;
   eligibilitySexes: string[];
   foalYearMin: number | null;
@@ -50,6 +52,19 @@ export type RaceRules = {
   requiredSire: string;
   requiresSireNomination: boolean;
   nominatesUnborn: boolean;
+};
+
+export type SexRule = "open" | "female" | "filly" | "mare" | "male" | "colt" | "gelding" | "two_division";
+
+/** What a race asks for. Structured age, sex, breed, and state win. The name and conditions fill the gaps. */
+export type DescribedRace = {
+  breed: Breed | null;
+  ageMin: number | null;
+  ageMax: number | null;
+  sex: SexRule;
+  state: string | null;
+  stateUnspecified: boolean;
+  summary: string;
 };
 
 export type Reason = { text: string; field?: string; href?: string };
@@ -217,9 +232,141 @@ function ageText(foaled: number, age: number) {
   return `Foaled ${foaled} -> ${age}-year-old race`;
 }
 
+const STATE_CHECK = "Check state-bred eligibility";
+
+function parseAge(text: string): { min: number; max: number | null } | null {
+  const t = text.toLowerCase();
+  if (/\b4\s*(?:&|and)\s*up\b|\b4[\s-]*year[\s-]*olds?\s+(?:and|&)\s*up\b/.test(t)) return { min: 4, max: null };
+  if (/\b3\s*(?:&|and)\s*up\b|\b3[\s-]*year[\s-]*olds?\s+(?:and|&)\s*up\b|\b3yo\s*(?:&|and)\s*up\b/.test(t)) return { min: 3, max: null };
+  if (/\b2\s*(?:&|and)\s*up\b|\b2yo\s*(?:&|and)\s*up\b/.test(t)) return { min: 2, max: null };
+  if (/\bmaturity\b/.test(t)) return { min: 4, max: null };
+  if (/\boaks\b/.test(t)) return { min: 3, max: 3 };
+  if (/\bfuturity\b|\bjuvenile\b|\b2yo\b|\b2[\s-]*year[\s-]*olds?\b/.test(t)) return { min: 2, max: 2 };
+  if (/\bderby\b|\b3yo\b|\b3[\s-]*year[\s-]*olds?\b/.test(t)) return { min: 3, max: 3 };
+  const exact = t.match(/\b([2-9])[\s-]*year[\s-]*olds?\b/);
+  if (exact) return { min: Number(exact[1]), max: Number(exact[1]) };
+  return null;
+}
+
+function parseSex(text: string): SexRule {
+  const t = text.toLowerCase();
+  if (/\/\s*fillies?\b/.test(t)) return "two_division";
+  if (/\bfillies?\s*(?:&|and)\s*mares?\b|\bf\s*&\s*m\b|\bf&m\b/.test(t)) return "female";
+  if (/\bcolts?\s*(?:&|and)\s*geldings?\b|\bc\s*&\s*g\b|\bc&g\b/.test(t)) return "male";
+  if (/\boaks\b/.test(t) || (/\bfillies?\b/.test(t) && !/\bmares?\b/.test(t))) return "filly";
+  if (/\bmares?\b/.test(t)) return "mare";
+  if (/\bgeldings?\b/.test(t)) return "gelding";
+  if (/\bcolts?\b/.test(t)) return "colt";
+  return "open";
+}
+
+function sexesFromFields(sexes: string[]): SexRule | null {
+  if (!sexes.length) return null;
+  const set = new Set(sexes.map((sex) => sex.toLowerCase()));
+  const female = set.has("filly") || set.has("mare");
+  const male = set.has("colt") || set.has("gelding") || set.has("stallion") || set.has("horse") || set.has("ridgling");
+  if (female && male) return "open";
+  if (set.has("filly") && set.has("mare")) return "female";
+  if (set.has("filly")) return "filly";
+  if (set.has("mare")) return "mare";
+  if (set.has("colt") && set.has("gelding")) return "male";
+  if (set.has("gelding")) return "gelding";
+  if (male) return "male";
+  return "open";
+}
+
+function parseState(text: string): { state: string | null; unspecified: boolean } {
+  const t = text.toLowerCase();
+  if (/\blqhba\b|\blouisiana[\s-]*bred\b/.test(t)) return { state: "LA", unspecified: false };
+  if (/\boqhra\b|\boklahoma[\s-]*bred\b/.test(t)) return { state: "OK", unspecified: false };
+  if (/\bpcqhra\b|\bcqhra\b|\bcalifornia[\s-]*bred\b/.test(t)) return { state: "CA", unspecified: false };
+  if (/\btexas[\s-]*bred\b/.test(t)) return { state: "TX", unspecified: false };
+  if (/\bstate[\s-]*bred\b|\baccredited\b/.test(t)) return { state: null, unspecified: true };
+  return { state: null, unspecified: false };
+}
+
+function agePhrase(min: number | null, max: number | null) {
+  if (min == null && max == null) return "";
+  if (min != null && max != null && min === max) return min === 2 ? "2-year-olds" : min === 3 ? "3-year-olds" : `${min}-year-olds`;
+  if (min != null && max == null) return `${min} & up`;
+  if (min != null && max != null) return `${min} to ${max}`;
+  return max != null ? `up to ${max}` : "";
+}
+
+function sexPhrase(sex: SexRule) {
+  if (sex === "filly") return "Fillies";
+  if (sex === "mare") return "Mares";
+  if (sex === "female") return "Fillies & Mares";
+  if (sex === "male") return "Colts & Geldings";
+  if (sex === "gelding") return "Geldings";
+  if (sex === "colt") return "Colts";
+  if (sex === "two_division") return "Open and Fillies";
+  return "";
+}
+
+/** Racing age is race year minus foal year. Horses age on January 1 of the race year. */
+export function racingAge(raceYear: number, foaledYear: number | null) {
+  return foaledYear == null ? null : raceYear - foaledYear;
+}
+
+export function describeRace(rules: RaceRules): DescribedRace {
+  const blob = `${rules.name ?? ""} ${rules.note ?? ""}`;
+  let ageMin = rules.ageMin;
+  let ageMax = rules.ageMax;
+  if (ageMin == null && ageMax == null && (rules.foalYearMin != null || rules.foalYearMax != null)) {
+    if (rules.foalYearMax != null) ageMin = rules.year - rules.foalYearMax;
+    if (rules.foalYearMin != null) ageMax = rules.year - rules.foalYearMin;
+  }
+  if (ageMin == null && ageMax == null) {
+    const parsed = parseAge(blob);
+    if (parsed) {
+      ageMin = parsed.min;
+      ageMax = parsed.max;
+    }
+  }
+  const sex = sexesFromFields(rules.eligibilitySexes) ?? parseSex(blob);
+  let state = rules.stateBred;
+  let stateUnspecified = false;
+  if (!state) {
+    const parsed = parseState(blob);
+    state = parsed.state;
+    stateUnspecified = parsed.unspecified;
+  }
+  const summary = [agePhrase(ageMin, ageMax), sexPhrase(sex)].filter(Boolean).join(" · ") || "Open";
+  return { breed: rules.eligibilityBreed, ageMin, ageMax, sex, state, stateUnspecified, summary };
+}
+
+function female(sex: string) {
+  return sex === "filly" || sex === "mare";
+}
+
+function intactMale(sex: string) {
+  return sex === "colt" || sex === "stallion" || sex === "horse" || sex === "ridgling";
+}
+
+function sexFits(rule: SexRule, stored: string, age: number | null): "yes" | "no" | "missing" {
+  if (rule === "open" || rule === "two_division") return stored ? "yes" : rule === "open" ? "yes" : "missing";
+  if (!stored) return "missing";
+  if (rule === "gelding") return stored === "gelding" ? "yes" : "no";
+  if (rule === "female" || rule === "filly" || rule === "mare") {
+    if (!female(stored)) return "no";
+    if (rule === "female") return "yes";
+    if (age == null) return "missing";
+    if (rule === "filly") return age <= 4 ? "yes" : "no";
+    return age >= 5 ? "yes" : "no";
+  }
+  if (stored === "gelding") return rule === "male" ? "yes" : "no";
+  if (!intactMale(stored)) return "no";
+  if (rule === "male") return "yes";
+  if (age == null) return "missing";
+  if (rule === "colt") return age <= 4 ? "yes" : "no";
+  return "no";
+}
+
 /**
  * Judge one subject against one race. `unborn` changes the wording when sex or foaling state is unknown.
  * `sireNominated` is true only when the viewer can already see a pointed nomination whose horse name matches the sire.
+ * `checkState` is a race the horse may run if the state-bred fact checks out. It is not a plain eligible.
  */
 export function judge(
   facts: HorseFacts,
@@ -227,51 +374,40 @@ export function judge(
   href: string,
   sireNominated: boolean,
   unborn = false,
-): { bucket: Bucket; reasons: Reason[] } {
-  if (!hasRules(rules)) {
-    return { bucket: "unknown", reasons: [{ text: "Eligibility is not on file for this race." }] };
-  }
+): { bucket: Bucket; reasons: Reason[]; checkState: boolean; summary: string } {
+  const described = describeRace(rules);
+  const summary = described.summary;
+  if (!described.breed) return { bucket: "ineligible", reasons: [], checkState: false, summary };
   const reasons: Reason[] = [];
   let failed = false;
   const miss = (text: string, field: string) => reasons.push({ text, field, href });
   const ok = (text: string) => reasons.push({ text });
+  const age = racingAge(rules.year, facts.foaledYear);
+  const ageRestricted = described.ageMin != null || described.ageMax != null;
 
-  if (rules.eligibilityBreed) {
-    if (!facts.breed) miss("Add breed to check eligibility", "breed");
-    else if (facts.breed !== rules.eligibilityBreed) failed = true;
-    else ok(rules.eligibilityBreed === "quarter_horse" ? "Breed is Quarter Horse" : "Breed is Thoroughbred");
+  if (!facts.breed || facts.breed === "other") {
+    return { bucket: "unknown", reasons: [{ text: "Set breed to see races", field: "breed", href }], checkState: false, summary };
   }
-  if (!failed && rules.eligibilitySexes.length) {
-    if (!facts.sex) miss(unborn ? "Sex is not known for this foal" : "Add sex to check eligibility", "sex");
-    else if (!rules.eligibilitySexes.includes(facts.sex)) failed = true;
-    else ok(`Sex is ${facts.sex}`);
+  if (facts.breed !== described.breed) return { bucket: "ineligible", reasons: [], checkState: false, summary };
+  ok(described.breed === "quarter_horse" ? "Breed is Quarter Horse" : "Breed is Thoroughbred");
+
+  if (!failed && ageRestricted) {
+    if (age == null) miss(unborn ? "Foal year is not known for this foal" : "Add foaling year to see age-restricted races", "foaledYear");
+    else if (age < 0 || (described.ageMin != null && age < described.ageMin) || (described.ageMax != null && age > described.ageMax)) failed = true;
+    else if (described.ageMin != null && described.ageMin === described.ageMax) ok(ageText(facts.foaledYear as number, age));
+    else ok(`Foaled ${facts.foaledYear} -> age ${age} is inside ${described.ageMin ?? 0}-${described.ageMax ?? ""}`);
   }
-  if (!failed && (rules.foalYearMin != null || rules.foalYearMax != null)) {
-    if (facts.foaledYear == null) miss(unborn ? "Foal year is not known for this foal" : "Add foaling year to check eligibility", "foaledYear");
-    else if (
-      (rules.foalYearMin != null && facts.foaledYear < rules.foalYearMin) ||
-      (rules.foalYearMax != null && facts.foaledYear > rules.foalYearMax)
-    ) failed = true;
-    else {
-      const crop = rules.foalYearMin != null && rules.foalYearMin === rules.foalYearMax
-        ? String(rules.foalYearMin)
-        : `${rules.foalYearMin ?? ""}${rules.foalYearMin != null && rules.foalYearMax != null ? "-" : ""}${rules.foalYearMax ?? ""}`;
-      ok(`Foaled ${facts.foaledYear} -> ${crop} crop`);
-    }
+  if (!failed) {
+    const sex = sexFits(described.sex, facts.sex, age);
+    if (sex === "missing") miss(unborn ? "Sex is not known for this foal" : "Add sex to see sex-restricted races", "sex");
+    else if (sex === "no") failed = true;
+    else if (described.sex !== "open") ok(`Sex is ${facts.sex || "open"}`);
   }
-  if (!failed && (rules.ageMin != null || rules.ageMax != null)) {
-    if (facts.foaledYear == null) miss("Add foaling year to check eligibility", "foaledYear");
-    else {
-      const age = rules.year - facts.foaledYear;
-      if (age < 0 || (rules.ageMin != null && age < rules.ageMin) || (rules.ageMax != null && age > rules.ageMax)) failed = true;
-      else if (rules.ageMin != null && rules.ageMin === rules.ageMax) ok(ageText(facts.foaledYear, age));
-      else ok(`Foaled ${facts.foaledYear} -> age ${age} is inside ${rules.ageMin ?? 0}-${rules.ageMax ?? ""}`);
-    }
-  }
-  if (!failed && rules.stateBred) {
+  let checkState = false;
+  if (!failed && (described.state || described.stateUnspecified)) {
     if (facts.stateConflict) miss("Foaling state differs across linked records", "stateBred");
-    else if (!facts.stateBred) miss(unborn ? "Add foaling state to check eligibility" : "Add foaling state to check eligibility", "stateBred");
-    else if (facts.stateBred !== rules.stateBred) failed = true;
+    else if (described.state && facts.stateBred && facts.stateBred !== described.state) failed = true;
+    else if (!facts.stateBred || described.stateUnspecified) checkState = true;
     else ok(`State-bred ${facts.stateBred}`);
   }
   if (!failed && rules.requiredSire) {
@@ -287,9 +423,10 @@ export function judge(
     else if (!sireNominated) miss("Sire nomination is not on file", "sireNomination");
     else ok("Sire is nominated");
   }
-  if (failed) return { bucket: "ineligible", reasons: [] };
-  if (reasons.some((reason) => reason.field)) return { bucket: "unknown", reasons };
-  return { bucket: "eligible", reasons };
+  if (failed) return { bucket: "ineligible", reasons: [], checkState: false, summary };
+  if (checkState && !reasons.some((reason) => reason.field)) reasons.push({ text: STATE_CHECK, field: "stateBred", href });
+  if (reasons.some((reason) => reason.field)) return { bucket: "unknown", reasons, checkState, summary };
+  return { bucket: "eligible", reasons, checkState: false, summary };
 }
 
 /** A race whose deadlines are for a crop, including one that nominates a foal before it is born. */
