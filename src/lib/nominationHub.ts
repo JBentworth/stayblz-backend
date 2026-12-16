@@ -1,0 +1,162 @@
+/**
+ * Nominations hub track pages. Links were read from each track's own site (robots.txt, then the page,
+ * one request about every 2 seconds, user agent StayblzNominations/1.0). A field that was not on that
+ * site is null. Odds are not stored. Photos are null until a licensed file is on record.
+ */
+import tracks from "../data/nominationHubTracks.json";
+import type { Catalog } from "./nominations";
+import { indexedMeetings, type IndexCode } from "./formFavIndex";
+
+export type HubTrack = {
+  id: string;
+  name: string;
+  city: string | null;
+  state: string | null;
+  surfaces: string[] | null;
+  photo: null | {
+    url: string;
+    credit: string | null;
+    creditUrl: string | null;
+    licence: string | null;
+    takedown: boolean;
+  };
+  website: string | null;
+  racingOffice: string | null;
+  horsemen: string | null;
+  conditionBook: string | null;
+  stallApplication: string | null;
+  stakes: string | null;
+  association: string | null;
+  phone: string | null;
+};
+
+export type StoredMeeting = {
+  date: string;
+  name: string | null;
+  slug: string;
+  country: string;
+  code: string;
+};
+
+const seed = tracks as HubTrack[];
+
+const fold = (value: string) => value.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+
+export function trackMatchesMeeting(track: HubTrack, meeting: { name: string | null; slug: string }): boolean {
+  const name = fold(meeting.name ?? "");
+  const slug = fold(meeting.slug);
+  const ours = fold(track.name);
+  const id = fold(track.id);
+  if (slug && (slug === id || slug === ours)) return true;
+  if (name && ours && (name === ours || name.includes(ours) || ours.includes(name))) return true;
+  return false;
+}
+
+export function nextRaceDays(track: HubTrack, meetings: StoredMeeting[]) {
+  const seen = new Set<string>();
+  const days = [];
+  for (const meeting of meetings) {
+    if (!trackMatchesMeeting(track, meeting)) continue;
+    const key = `${meeting.date}|${meeting.slug}|${meeting.code}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    days.push({ date: meeting.date, name: meeting.name, slug: meeting.slug, country: meeting.country, code: meeting.code });
+  }
+  days.sort((a, b) => a.date.localeCompare(b.date) || a.slug.localeCompare(b.slug));
+  return days;
+}
+
+function iso(offset: number) {
+  const at = new Date();
+  at.setUTCDate(at.getUTCDate() + offset);
+  return at.toISOString().slice(0, 10);
+}
+
+/** Upcoming days already held in the FormFav index. This does not call FormFav. */
+export function storedMeetings(days = 16): StoredMeeting[] {
+  const out: StoredMeeting[] = [];
+  for (let i = 0; i < days; i++) {
+    const date = iso(i);
+    const held = indexedMeetings(date);
+    if (!held) continue;
+    for (const meeting of held) {
+      out.push({
+        date,
+        name: meeting.track,
+        slug: meeting.slug,
+        country: meeting.country,
+        code: meeting.code as IndexCode,
+      });
+    }
+  }
+  return out;
+}
+
+function hasLink(track: HubTrack) {
+  return [track.website, track.racingOffice, track.horsemen, track.conditionBook, track.stallApplication, track.stakes, track.association, track.phone].some(Boolean);
+}
+
+export function filledLinkCount(rows: HubTrack[] = seed) {
+  return rows.filter(hasLink).length;
+}
+
+export function listHubTracks(query: string, meetings: StoredMeeting[]) {
+  const needle = fold(query);
+  return seed
+    .filter((track) => !needle || fold(track.name).includes(needle) || fold(track.state ?? "").includes(needle))
+    .map((track) => ({
+      id: track.id,
+      name: track.name,
+      city: track.city,
+      state: track.state,
+      surfaces: track.surfaces,
+      photo: track.photo,
+      nextRaceDays: nextRaceDays(track, meetings),
+    }));
+}
+
+function day(value: unknown) {
+  return typeof value === "string" && value ? value.slice(0, 10) : null;
+}
+
+export function upcomingStakes(track: HubTrack, catalog: Catalog, today: string) {
+  const stakes = [];
+  for (const race of catalog.races) {
+    const stored = race.track_id ? catalog.tracks.get(String(race.track_id)) : undefined;
+    const name = String(stored?.name ?? "");
+    if (!trackMatchesMeeting(track, { name, slug: String(stored?.slug ?? "") })) continue;
+    const deadlines = (catalog.deadlinesByRace.get(String(race.id)) ?? [])
+      .map((row) => ({ id: String(row.id), label: String(row.label ?? ""), dueOn: day(row.due_on) }))
+      .filter((row) => row.dueOn && row.dueOn >= today);
+    if (!deadlines.length) continue;
+    deadlines.sort((a, b) => String(a.dueOn).localeCompare(String(b.dueOn)));
+    stakes.push({ id: String(race.id), name: String(race.name ?? ""), deadlines });
+  }
+  stakes.sort((a, b) => String(a.deadlines[0]?.dueOn).localeCompare(String(b.deadlines[0]?.dueOn)) || a.name.localeCompare(b.name));
+  return stakes;
+}
+
+export function hubTrackDetail(id: string, catalog: Catalog, meetings: StoredMeeting[], today: string) {
+  const track = seed.find((row) => row.id === id);
+  if (!track) return null;
+  return {
+    id: track.id,
+    name: track.name,
+    city: track.city,
+    state: track.state,
+    surfaces: track.surfaces,
+    photo: track.photo,
+    website: track.website,
+    racingOffice: track.racingOffice,
+    horsemen: track.horsemen,
+    conditionBook: track.conditionBook,
+    stallApplication: track.stallApplication,
+    stakes: track.stakes,
+    association: track.association,
+    phone: track.phone,
+    nextRaceDays: nextRaceDays(track, meetings),
+    upcomingStakes: upcomingStakes(track, catalog, today),
+  };
+}
+
+export { seed as hubTracks };

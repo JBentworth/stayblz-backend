@@ -252,6 +252,12 @@ No flag and no migration. My schedule lists the next verified payment for a race
 
 To roll back, deploy the previous API commit and reload. The schedule goes back to pointed horses and expected foals only. No tables change.
 
+## Nominations hub tracks
+
+`FEATURE_NOMINATIONS_HUB` is off unless it is exactly `on`. Missing, empty, `ON`, or `off` leaves it off. `GET /api/features` reports `nominationsHub`. While it is off, `GET /api/nominations/tracks/:id` answers 404 and `GET /api/nominations/tracks` stays the calendar track list.
+
+The track pages are the seed `src/data/nominationHubTracks.json`. A link is there only when it was read from that track's own site. Unknown fields are null. There is no new table. To turn the hub off, set the variable to anything other than `on`, or delete it, and reload. To remove the pages, deploy the previous API commit. No database change.
+
 ## Nomination schedule speed
 
 No flag and no migration. `GET /api/nominations/my-schedule` reads the member's horses in one query and the published race list in parallel with that, and remembers the published list in the API process for 15 seconds. `GET /api/nominations/regions`, `/tracks`, and `/races` send `Cache-Control: private, max-age=15`. The schedule answer stays uncached because it includes which payments are marked paid.
