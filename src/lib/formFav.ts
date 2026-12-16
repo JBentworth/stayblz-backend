@@ -9,6 +9,7 @@
  * FormFav call. Tests never reach FormFav (see setFormFavFetch).
  */
 import { noteFormFavResponse } from "./formFavArchive";
+import { logIngestFailure, persistFormFav } from "./formfavIngest";
 const API = "https://api.formfav.com/v1";
 const TIMEOUT_MS = 8000;
 const MAX_CACHE = 500;
@@ -81,6 +82,11 @@ async function fetchUrl(url: string): Promise<any> {
     } catch (error) {
       const detail = ((error as { message?: string })?.message ?? "no detail").replace(/fk_[A-Za-z0-9_-]+/g, "[redacted]");
       console.error("[formfav-archive] save failed:", detail.slice(0, 180));
+    }
+    try {
+      await persistFormFav(url, body);
+    } catch (error) {
+      logIngestFailure(error);
     }
     return body;
   } catch (error) {

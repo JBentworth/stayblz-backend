@@ -1,7 +1,8 @@
 import { Router, type Request, type Response } from "express";
-import { catalogPaywallOn, featureGate } from "../lib/features";
+import { catalogPaywallOn, featureGate, pedigreeDbOn } from "../lib/features";
 import { CatalogBusyError, catalogChoices, findBuiltCatalog, hipChoiceRow, provenanceOf } from "../lib/auction/catalogBuilt";
 import { publishCatalog } from "../lib/auction/catalogBuild";
+import { pedigreeChoices } from "../lib/pedigree";
 import { listedHorse, listedTitle } from "../lib/auction/facts";
 import { isQhHouse } from "../lib/auction/qhHouses";
 import { builtQhForRow } from "../lib/auction/qhIndex";
@@ -158,6 +159,10 @@ router.get("/built", optionalAuth, builtLimit, asyncRoute(async (req: Request, r
     }
     const choose = name.length >= 2 ? await catalogChoices(name, { sire, dam, year }) : [];
     if (choose.length > 1) return res.json({ choose });
+    if (pedigreeDbOn() && !sire && !dam && year == null && name.length >= 2) {
+      const pedigree = await pedigreeChoices(name);
+      if (pedigree.length > 1) return res.json({ choose: pedigree });
+    }
     const built = await findBuiltCatalog({ name, sire, dam, year });
     if (!built) return res.status(404).json({ error: "No sale catalog page is on file for this horse.", code: "catalog_not_on_file" });
     sendBuilt(res, built);
