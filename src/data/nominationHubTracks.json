@@ -5,13 +5,7 @@
     "city": "Aurora",
     "state": "CO",
     "surfaces": null,
-    "photo": {
-      "url": "https://upload.wikimedia.org/wikipedia/commons/6/66/Bally%27s_Arapahoe_Park_logo.png?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
-      "credit": "Bally's Corporation",
-      "creditUrl": "https://commons.wikimedia.org/wiki/File:Bally%27s_Arapahoe_Park_logo.png",
-      "licence": "Public domain",
-      "takedown": false
-    },
+    "photo": null,
     "website": "https://casinos.ballys.com/arapahoe-park/",
     "racingOffice": null,
     "horsemen": null,
@@ -60,10 +54,10 @@
       "dirt"
     ],
     "photo": {
-      "url": "https://upload.wikimedia.org/wikipedia/commons/9/97/Belmont_Park_aerial_2021.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
-      "credit": "Antony-22",
-      "creditUrl": "https://commons.wikimedia.org/wiki/File:Belmont_Park_aerial_2021.jpg",
-      "licence": "CC BY-SA 4.0",
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Belmont_Park_grandstand.jpg?width=960",
+      "credit": "nakashi",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Belmont_Park_grandstand.jpg",
+      "licence": "CC BY-SA 2.0",
       "takedown": false
     },
     "website": "https://www.nyra.com/belmont/",
@@ -90,13 +84,7 @@
     "surfaces": [
       "turf"
     ],
-    "photo": {
-      "url": "https://upload.wikimedia.org/wikipedia/commons/9/9e/Belterra_Park_logo.svg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
-      "credit": "Belterra Park Gaming & Entertainment Center",
-      "creditUrl": "https://commons.wikimedia.org/wiki/File:Belterra_Park_logo.svg",
-      "licence": "Public domain",
-      "takedown": false
-    },
+    "photo": null,
     "website": null,
     "racingOffice": null,
     "horsemen": null,
@@ -120,7 +108,7 @@
     "state": "MN",
     "surfaces": null,
     "photo": {
-      "url": "https://upload.wikimedia.org/wikipedia/commons/6/62/Canterburyparkfront.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Canterburyparkfront.jpg?width=960",
       "credit": "RxS at English Wikipedia",
       "creditUrl": "https://commons.wikimedia.org/wiki/File:Canterburyparkfront.jpg",
       "licence": "Public domain",
@@ -149,10 +137,10 @@
     "state": "KY",
     "surfaces": null,
     "photo": {
-      "url": "https://upload.wikimedia.org/wikipedia/commons/1/19/Churchill_Downs_-_Louisville_Kentucky.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
-      "credit": "TEDD LiGGETT",
-      "creditUrl": "https://commons.wikimedia.org/wiki/File:Churchill_Downs_-_Louisville_Kentucky.jpg",
-      "licence": "CC BY-SA 4.0",
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/University_of_Louisville_marching_band,_Churchill_Downs_Twin_Spires.jpg?width=960",
+      "credit": "Richard Hurt",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:University_of_Louisville_marching_band,_Churchill_Downs_Twin_Spires.jpg",
+      "licence": "CC BY 2.0",
       "takedown": false
     },
     "website": "https://www.churchilldowns.com/",
@@ -180,10 +168,10 @@
       "turf"
     ],
     "photo": {
-      "url": "https://upload.wikimedia.org/wikipedia/commons/d/d5/Colonial_Downs.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
-      "credit": "tvnewsbadge",
-      "creditUrl": "https://commons.wikimedia.org/wiki/File:Colonial_Downs.jpg",
-      "licence": "CC BY 2.0",
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/A_race_at_Colonial_Downs_in_New_Kent_County,_Virginia_2019.jpg?width=960",
+      "credit": "Calstanhope",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:A_race_at_Colonial_Downs_in_New_Kent_County,_Virginia_2019.jpg",
+      "licence": "CC BY-SA 4.0",
       "takedown": false
     },
     "website": "https://rosiesgaming.com/racing/",
@@ -211,9 +199,9 @@
       "turf"
     ],
     "photo": {
-      "url": "https://upload.wikimedia.org/wikipedia/commons/5/5a/Del-Mar-Race-Track.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
-      "credit": "No machine-readable author provided. Intersofia assumed (based on copyright claims).",
-      "creditUrl": "https://commons.wikimedia.org/wiki/File:Del-Mar-Race-Track.jpg",
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Del_Mar_Racetrack,_July_2008.jpg?width=960",
+      "credit": "Andrew Chen",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Del_Mar_Racetrack,_July_2008.jpg",
       "licence": "CC BY-SA 3.0",
       "takedown": false
     },
@@ -240,7 +228,7 @@
     "state": "DE",
     "surfaces": null,
     "photo": {
-      "url": "https://upload.wikimedia.org/wikipedia/commons/8/81/Delaware_Park_Race_Track%2C_Stanton%2C_Delaware_%282893900563%29.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Delaware_Park_Race_Track,_Stanton,_Delaware_(2893900563).jpg?width=960",
       "credit": "Ken Lund from Reno, Nevada, USA",
       "creditUrl": "https://commons.wikimedia.org/wiki/File:Delaware_Park_Race_Track,_Stanton,_Delaware_(2893900563).jpg",
       "licence": "CC BY-SA 2.0",
@@ -319,10 +307,10 @@
       "turf"
     ],
     "photo": {
-      "url": "https://upload.wikimedia.org/wikipedia/commons/a/a8/Emerald_Downs.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
-      "credit": "Tim from Seattle, WA, USA",
-      "creditUrl": "https://commons.wikimedia.org/wiki/File:Emerald_Downs.jpg",
-      "licence": "CC BY-SA 2.0",
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Emerald_Downs_Grandstand_pre-live_racing_-_30_June_2021.jpg?width=960",
+      "credit": "Tanis Coralee Leonhardi",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Emerald_Downs_Grandstand_pre-live_racing_-_30_June_2021.jpg",
+      "licence": "CC BY-SA 4.0",
       "takedown": false
     },
     "website": null,
@@ -348,7 +336,7 @@
     "state": "LA",
     "surfaces": null,
     "photo": {
-      "url": "https://upload.wikimedia.org/wikipedia/commons/f/f6/Chadjthiele_-_Lafayette_Stakes_at_Evangeline_Downs_%E2%80%93_Opelousas%2C_Louisiana_%28September_7%2C_2009%29.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Chadjthiele_-_Lafayette_Stakes_at_Evangeline_Downs_%E2%80%93_Opelousas,_Louisiana_(September_7,_2009).jpg?width=960",
       "credit": "Chad Thiele",
       "creditUrl": "https://commons.wikimedia.org/wiki/File:Chadjthiele_-_Lafayette_Stakes_at_Evangeline_Downs_%E2%80%93_Opelousas,_Louisiana_(September_7,_2009).jpg",
       "licence": "CC BY-SA 2.0",
@@ -376,13 +364,7 @@
     "city": "New Orleans",
     "state": "LA",
     "surfaces": null,
-    "photo": {
-      "url": "https://upload.wikimedia.org/wikipedia/commons/e/e2/Fair_Grounds_Race_Course_and_Slots_logo.svg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
-      "credit": "\u2122/\u00aeChurchill Downs Incorporated",
-      "creditUrl": "https://commons.wikimedia.org/wiki/File:Fair_Grounds_Race_Course_and_Slots_logo.svg",
-      "licence": "Public domain",
-      "takedown": false
-    },
+    "photo": null,
     "website": "https://www.fairgroundsracecourse.com/",
     "racingOffice": null,
     "horsemen": "https://www.fairgroundsracecourse.com/racing-information/horsemen-information/",
@@ -431,9 +413,9 @@
       "dirt"
     ],
     "photo": {
-      "url": "https://upload.wikimedia.org/wikipedia/commons/d/d3/Paddock_at_Fairmount_Park_Horse_Race_Track_in_Collinsville%2C_Illinois.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Fairmount_Park_Racetrack,_Illinois.jpg?width=960",
       "credit": "Gvolk",
-      "creditUrl": "https://commons.wikimedia.org/wiki/File:Paddock_at_Fairmount_Park_Horse_Race_Track_in_Collinsville,_Illinois.jpg",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Fairmount_Park_Racetrack,_Illinois.jpg",
       "licence": "CC BY-SA 3.0",
       "takedown": false
     },
@@ -459,7 +441,13 @@
     "city": "Farmington",
     "state": "NY",
     "surfaces": null,
-    "photo": null,
+    "photo": {
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Finger_Lakes_Racetrack_scoreboard_by_tmaioli.jpg?width=960",
+      "credit": "tmaioli",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Finger_Lakes_Racetrack_scoreboard_by_tmaioli.jpg",
+      "licence": "CC BY-SA 2.0",
+      "takedown": false
+    },
     "website": "https://www.fingerlakesgaming.com/",
     "racingOffice": null,
     "horsemen": null,
@@ -485,7 +473,7 @@
       "dirt"
     ],
     "photo": {
-      "url": "https://upload.wikimedia.org/wikipedia/commons/c/c1/Fonner_Park%2C_Grand_Island%2C_Nebraska.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Fonner_Park,_Grand_Island,_Nebraska.jpg?width=960",
       "credit": "Grand Island Tourism",
       "creditUrl": "https://commons.wikimedia.org/wiki/File:Fonner_Park,_Grand_Island,_Nebraska.jpg",
       "licence": "CC BY 2.0",
@@ -540,7 +528,13 @@
     "city": "Charles Town",
     "state": "WV",
     "surfaces": null,
-    "photo": null,
+    "photo": {
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Charles_Town_Races_WV2.jpg?width=960",
+      "credit": "Acroterion",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Charles_Town_Races_WV2.jpg",
+      "licence": "CC BY-SA 4.0",
+      "takedown": false
+    },
     "website": null,
     "racingOffice": null,
     "horsemen": null,
@@ -567,7 +561,7 @@
       "turf"
     ],
     "photo": {
-      "url": "https://upload.wikimedia.org/wikipedia/commons/7/74/Hollywood_Casino_at_Penn_National_Race_Course.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Hollywood_Casino_at_Penn_National_Race_Course.jpg?width=960",
       "credit": "Ii2nmd",
       "creditUrl": "https://commons.wikimedia.org/wiki/File:Hollywood_Casino_at_Penn_National_Race_Course.jpg",
       "licence": "CC BY-SA 4.0",
@@ -598,7 +592,7 @@
       "dirt"
     ],
     "photo": {
-      "url": "https://upload.wikimedia.org/wikipedia/commons/e/e0/Hollywood_Gaming_at_Mahoning_Valley_Race_Course_aerial.png?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Hollywood_Gaming_at_Mahoning_Valley_Race_Course_aerial.png?width=960",
       "credit": "Designism",
       "creditUrl": "https://commons.wikimedia.org/wiki/File:Hollywood_Gaming_at_Mahoning_Valley_Race_Course_aerial.png",
       "licence": "CC0",
@@ -627,7 +621,7 @@
     "state": "IN",
     "surfaces": null,
     "photo": {
-      "url": "https://upload.wikimedia.org/wikipedia/commons/b/b7/Horseshoe_Indianapolis_post_3.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Horseshoe_Indianapolis_post_3.jpg?width=960",
       "credit": "Wowzers122",
       "creditUrl": "https://commons.wikimedia.org/wiki/File:Horseshoe_Indianapolis_post_3.jpg",
       "licence": "CC BY-SA 4.0",
@@ -656,10 +650,10 @@
     "state": "OH",
     "surfaces": null,
     "photo": {
-      "url": "https://upload.wikimedia.org/wikipedia/commons/5/5b/Jack_Thistledown_Racino_Logo.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
-      "credit": "Jack Thistledown Racino",
-      "creditUrl": "https://commons.wikimedia.org/wiki/File:Jack_Thistledown_Racino_Logo.jpg",
-      "licence": "Public domain",
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Thistledown_Racino,_North_Randall,_Ohio.jpg?width=960",
+      "credit": "Nicholas Eckhart",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Thistledown_Racino,_North_Randall,_Ohio.jpg",
+      "licence": "CC BY 2.0",
       "takedown": false
     },
     "website": null,
@@ -689,10 +683,10 @@
       "synthetic"
     ],
     "photo": {
-      "url": "https://upload.wikimedia.org/wikipedia/commons/d/dc/Keeneland_Race_Course.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
-      "credit": "Jason Phillips ( user:Wildcat~commonswiki )",
-      "creditUrl": "https://commons.wikimedia.org/wiki/File:Keeneland_Race_Course.jpg",
-      "licence": "CC BY 2.5",
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Keeneland_racetrack.JPG?width=960",
+      "credit": "Kaplansa",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Keeneland_racetrack.JPG",
+      "licence": "Public domain",
       "takedown": false
     },
     "website": "https://www.keeneland.com/",
@@ -746,10 +740,10 @@
       "turf"
     ],
     "photo": {
-      "url": "https://upload.wikimedia.org/wikipedia/commons/b/b4/Laurel_Racetrack_1998.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
-      "credit": "FlugKerl2",
-      "creditUrl": "https://commons.wikimedia.org/wiki/File:Laurel_Racetrack_1998.jpg",
-      "licence": "CC BY-SA 3.0",
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Laurel_Park_Racecourse_MD1.jpg?width=960",
+      "credit": "Acroterion",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Laurel_Park_Racecourse_MD1.jpg",
+      "licence": "CC BY-SA 4.0",
       "takedown": false
     },
     "website": "https://laurelpark.com/",
@@ -778,10 +772,10 @@
       "turf"
     ],
     "photo": {
-      "url": "https://upload.wikimedia.org/wikipedia/commons/a/a9/Lone_Star_Park_horse_race.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
-      "credit": "R Hensley",
-      "creditUrl": "https://commons.wikimedia.org/wiki/File:Lone_Star_Park_horse_race.jpg",
-      "licence": "CC BY 2.0",
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Lone_Star_Park,_Track_and_Scoreboard.jpg?width=960",
+      "credit": "HeatherBuen",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Lone_Star_Park,_Track_and_Scoreboard.jpg",
+      "licence": "CC BY-SA 4.0",
       "takedown": false
     },
     "website": "https://www.lonestarpark.com/",
@@ -807,10 +801,10 @@
     "state": "CA",
     "surfaces": null,
     "photo": {
-      "url": "https://upload.wikimedia.org/wikipedia/commons/a/ae/Los_Alamitos_track_2016_14.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
-      "credit": "Montanabw",
-      "creditUrl": "https://commons.wikimedia.org/wiki/File:Los_Alamitos_track_2016_14.jpg",
-      "licence": "CC BY-SA 4.0",
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/LosAlamitosRaceCourse01.jpg?width=960",
+      "credit": "Traveler100",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:LosAlamitosRaceCourse01.jpg",
+      "licence": "CC BY-SA 3.0",
       "takedown": false
     },
     "website": "https://www.losalamitos.com/",
@@ -839,7 +833,7 @@
       "turf"
     ],
     "photo": {
-      "url": "https://upload.wikimedia.org/wikipedia/commons/6/69/Spectator_stands_at_Louisiana_Downs_IMG_1410.JPG?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Spectator_stands_at_Louisiana_Downs_IMG_1410.JPG?width=960",
       "credit": "Billy Hathorn at en.wikipedia",
       "creditUrl": "https://commons.wikimedia.org/wiki/File:Spectator_stands_at_Louisiana_Downs_IMG_1410.JPG",
       "licence": "CC BY-SA 3.0",
@@ -868,7 +862,7 @@
     "state": "NJ",
     "surfaces": null,
     "photo": {
-      "url": "https://upload.wikimedia.org/wikipedia/commons/f/fb/0531_14_BLDG_9982.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/0531_14_BLDG_9982.jpg?width=960",
       "credit": "Meadowlandsracetrack",
       "creditUrl": "https://commons.wikimedia.org/wiki/File:0531_14_BLDG_9982.jpg",
       "licence": "CC BY-SA 4.0",
@@ -896,7 +890,13 @@
     "city": "Oceanport",
     "state": "NJ",
     "surfaces": null,
-    "photo": null,
+    "photo": {
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Grandstand,_Monmouth_Park_Race_Track,_Oceanport,_N._J._(8510353556).jpg?width=960",
+      "credit": "Boston Public Library",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Grandstand,_Monmouth_Park_Race_Track,_Oceanport,_N._J._(8510353556).jpg",
+      "licence": "CC BY 2.0",
+      "takedown": false
+    },
     "website": "https://www.monmouthpark.com/",
     "racingOffice": null,
     "horsemen": "https://www.monmouthpark.com/horsemen/",
@@ -923,10 +923,10 @@
       "dirt"
     ],
     "photo": {
-      "url": "https://upload.wikimedia.org/wikipedia/commons/5/51/Waterford_Park_from_the_highway.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
-      "credit": "Nyttend",
-      "creditUrl": "https://commons.wikimedia.org/wiki/File:Waterford_Park_from_the_highway.jpg",
-      "licence": "Public domain",
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Mountaineer_Park_backstretches.jpg?width=960",
+      "credit": "Calstanhope",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Mountaineer_Park_backstretches.jpg",
+      "licence": "CC BY-SA 4.0",
       "takedown": false
     },
     "website": null,
@@ -952,10 +952,10 @@
     "state": "AR",
     "surfaces": null,
     "photo": {
-      "url": "https://upload.wikimedia.org/wikipedia/commons/2/2f/Arkansas_Derby_logo.png?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
-      "credit": "Oaklawn Racing Casino Resort",
-      "creditUrl": "https://commons.wikimedia.org/wiki/File:Arkansas_Derby_logo.png",
-      "licence": "Public domain",
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Oaklawn_002.jpg?width=960",
+      "credit": "Brandonrush",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Oaklawn_002.jpg",
+      "licence": "CC BY-SA 4.0",
       "takedown": false
     },
     "website": "https://www.oaklawn.com/",
@@ -983,7 +983,7 @@
       "turf"
     ],
     "photo": {
-      "url": "https://upload.wikimedia.org/wikipedia/commons/d/db/Parx_Casino_main_entrance.jpeg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Parx_Casino_main_entrance.jpeg?width=960",
       "credit": "Dough4872",
       "creditUrl": "https://commons.wikimedia.org/wiki/File:Parx_Casino_main_entrance.jpeg",
       "licence": "CC BY-SA 4.0",
@@ -1014,10 +1014,10 @@
       "dirt"
     ],
     "photo": {
-      "url": "https://upload.wikimedia.org/wikipedia/commons/e/eb/147th_Preakness_Stakes_%2852093518043%29.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
-      "credit": "Maryland GovPics",
-      "creditUrl": "https://commons.wikimedia.org/wiki/File:147th_Preakness_Stakes_(52093518043).jpg",
-      "licence": "CC BY 2.0",
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Pimlico_clubhouse_and_grandstands_MD1.jpg?width=960",
+      "credit": "Acroterion",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Pimlico_clubhouse_and_grandstands_MD1.jpg",
+      "licence": "CC BY-SA 4.0",
       "takedown": false
     },
     "website": "https://www.pimlico.com/",
@@ -1043,7 +1043,7 @@
     "state": "CA",
     "surfaces": null,
     "photo": {
-      "url": "https://upload.wikimedia.org/wikipedia/commons/1/13/Photo_Quarter_Horse_Racing.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Photo_Quarter_Horse_Racing.jpg?width=960",
       "credit": "billypoonphotos",
       "creditUrl": "https://commons.wikimedia.org/wiki/File:Photo_Quarter_Horse_Racing.jpg",
       "licence": "CC BY-SA 2.0",
@@ -1099,7 +1099,7 @@
       "synthetic"
     ],
     "photo": {
-      "url": "https://upload.wikimedia.org/wikipedia/commons/4/4e/Presque_Isle_Downs_and_Casino_Sparkling_at_Night.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Presque_Isle_Downs_and_Casino_Sparkling_at_Night.jpg?width=960",
       "credit": "Nycerie",
       "creditUrl": "https://commons.wikimedia.org/wiki/File:Presque_Isle_Downs_and_Casino_Sparkling_at_Night.jpg",
       "licence": "CC BY-SA 4.0",
@@ -1133,7 +1133,7 @@
       "turf"
     ],
     "photo": {
-      "url": "https://upload.wikimedia.org/wikipedia/commons/0/0d/Remington_Park_%28Oklahoma_City%2C_Oklahoma%29.JPG?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Remington_Park_(Oklahoma_City,_Oklahoma).JPG?width=960",
       "credit": "Kiddo27",
       "creditUrl": "https://commons.wikimedia.org/wiki/File:Remington_Park_(Oklahoma_City,_Oklahoma).JPG",
       "licence": "CC BY-SA 3.0",
@@ -1188,10 +1188,10 @@
       "turf"
     ],
     "photo": {
-      "url": "https://upload.wikimedia.org/wikipedia/commons/e/e6/Sam_Houston_logo.png?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
-      "credit": "Sam Houston Race Park",
-      "creditUrl": "https://commons.wikimedia.org/wiki/File:Sam_Houston_logo.png",
-      "licence": "Public domain",
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Sam_Houston_Race_Park_(2014).JPG?width=960",
+      "credit": "Another Believer",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Sam_Houston_Race_Park_(2014).JPG",
+      "licence": "CC BY-SA 3.0",
       "takedown": false
     },
     "website": null,
@@ -1220,10 +1220,10 @@
       "dirt"
     ],
     "photo": {
-      "url": "https://upload.wikimedia.org/wikipedia/commons/c/c7/Going_to_the_Whip_%283432322625%29.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
-      "credit": "Rennett Stowe from USA",
-      "creditUrl": "https://commons.wikimedia.org/wiki/File:Going_to_the_Whip_(3432322625).jpg",
-      "licence": "CC BY 2.0",
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/SantaAnitaTrackMtns_wb.jpg?width=960",
+      "credit": "Ellen Levy Finch",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:SantaAnitaTrackMtns_wb.jpg",
+      "licence": "CC BY-SA 3.0",
       "takedown": false
     },
     "website": "https://www.santaanita.com/",
@@ -1249,10 +1249,10 @@
     "state": "NY",
     "surfaces": null,
     "photo": {
-      "url": "https://upload.wikimedia.org/wikipedia/commons/f/f8/Saratoga_Race_Course_aerial_2025.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
-      "credit": "Hayden Soloviev",
-      "creditUrl": "https://commons.wikimedia.org/wiki/File:Saratoga_Race_Course_aerial_2025.jpg",
-      "licence": "CC BY 4.0",
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/SaratogaRaceCourse.JPG?width=960",
+      "credit": "UpstateNYer",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:SaratogaRaceCourse.JPG",
+      "licence": "CC BY-SA 3.0",
       "takedown": false
     },
     "website": "https://www.nyra.com/saratoga/",
@@ -1278,7 +1278,7 @@
     "state": "NM",
     "surfaces": null,
     "photo": {
-      "url": "https://upload.wikimedia.org/wikipedia/commons/0/03/Sunland_Park_Racetrack.jpeg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Sunland_Park_Racetrack.jpeg?width=960",
       "credit": "B575",
       "creditUrl": "https://commons.wikimedia.org/wiki/File:Sunland_Park_Racetrack.jpeg",
       "licence": "CC BY-SA 3.0",
@@ -1310,7 +1310,7 @@
       "turf"
     ],
     "photo": {
-      "url": "https://upload.wikimedia.org/wikipedia/commons/2/2f/Aerial_view_of_Tampa_Bay_Downs_racetrack%2C_Florida.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Aerial_view_of_Tampa_Bay_Downs_racetrack,_Florida.jpg?width=960",
       "credit": "Wknight94 talk",
       "creditUrl": "https://commons.wikimedia.org/wiki/File:Aerial_view_of_Tampa_Bay_Downs_racetrack,_Florida.jpg",
       "licence": "CC BY-SA 3.0",
@@ -1365,7 +1365,13 @@
     "surfaces": [
       "turf"
     ],
-    "photo": null,
+    "photo": {
+      "url": "https://live.staticflickr.com/1263/1309779298_324d835ffb_b.jpg",
+      "credit": "neepster",
+      "creditUrl": "https://www.flickr.com/photos/38722562@N00/1309779298",
+      "licence": "CC BY-SA 2.0",
+      "takedown": false
+    },
     "website": "https://sedo.com/search/details/?domain=www.turfparadise.com&campaignId=329145&origin=sales_lander_15",
     "racingOffice": null,
     "horsemen": null,
@@ -1414,7 +1420,13 @@
     "city": null,
     "state": "OK",
     "surfaces": null,
-    "photo": null,
+    "photo": {
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Oaklahoma_(5173920694).jpg?width=960",
+      "credit": "Dorian Wallender",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Oaklahoma_(5173920694).jpg",
+      "licence": "CC BY-SA 2.0",
+      "takedown": false
+    },
     "website": "https://www.cherokeecasino.com/casinos/will-rogers-downs",
     "racingOffice": null,
     "horsemen": null,

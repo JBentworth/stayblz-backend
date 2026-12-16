@@ -53,6 +53,8 @@ test("the hub flag is exact, and a track page lists only links read from the tra
   assert.equal(list.body.tracks[0].state, "KY");
   assert.match(list.body.tracks[0].sources.city, /^https:\/\/en\.wikipedia\.org\//);
   assert.equal(list.body.tracks[0].photo.takedown, false);
+  assert.ok(list.body.tracks[0].photo.url);
+  assert.ok(list.body.tracks[0].photo.credit);
   assert.match(list.body.tracks[0].photo.licence, /^(CC BY|CC BY-SA|CC0|Public domain)/);
   assert.match(list.body.tracks[0].photo.creditUrl, /^https:\/\/commons\.wikimedia\.org\//);
   assert.equal(list.body.tracks[0].lastVerified, "2026-12-16");
@@ -99,8 +101,14 @@ test("the hub flag is exact, and a track page lists only links read from the tra
     assert.equal(row.lastVerified, "2026-12-16");
     if (!row.photo) continue;
     assert.equal(row.photo.takedown, false);
+    assert.match(row.photo.url, /^https:\/\//);
+    assert.equal(typeof row.photo.credit, "string");
+    assert.ok(row.photo.credit.length > 1);
     assert.match(row.photo.licence, /^(CC BY|CC BY-SA|CC0|Public domain)/);
-    assert.match(row.photo.creditUrl, /^https:\/\/commons\.wikimedia\.org\//);
+    assert.match(row.photo.creditUrl, /^https:\/\/(commons\.wikimedia\.org|www\.flickr\.com)\//);
+    if (row.photo.url.includes("commons.wikimedia.org")) {
+      assert.match(row.photo.url, /[?&]width=960$/);
+    }
   }
 
   process.env.FEATURE_NOMINATIONS_HUB = "off";
