@@ -54,6 +54,8 @@ export function featureFlags() {
     qhCatalogs: qhCatalogsOn(),
     filingWizard: featureOn("filingWizard"),
     nominationsCalendar: nominationsOn(),
+    nominationPay: nominationPayOn(),
+    nominationChecks: nominationChecksOn(),
   };
 }
 
@@ -80,6 +82,16 @@ export function catalogPaywallOn() {
 /** Off unless the value is exactly "on". Anything else hides the nominations calendar. */
 export function nominationsOn() {
   return (process.env.FEATURE_NOMINATIONS_CALENDAR ?? "").trim() === "on";
+}
+
+/** Off unless the value is exactly "on". The fill-and-mail kit stays hidden otherwise. */
+export function nominationPayOn() {
+  return (process.env.FEATURE_NOMINATION_PAY ?? "").trim() === "on";
+}
+
+/** Off unless the value is exactly "on". No payment processor is called either way. */
+export function nominationChecksOn() {
+  return (process.env.NOMINATION_CHECKS ?? "").trim() === "on";
 }
 
 const hidden = (res: Response) => res.status(404).json({ error: "Route not found.", code: "route_not_found" });

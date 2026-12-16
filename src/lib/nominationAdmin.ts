@@ -390,7 +390,9 @@ function payeeFields(body: Record<string, unknown>, creating: boolean) {
 }
 
 export async function createPayee(adminId: string, body: Record<string, unknown>) {
-  const { data, error } = await supabase.from("nomination_payees").insert({ ...payeeFields(body, true), updated_at: new Date().toISOString() }).select("*").single();
+  const fields: Record<string, unknown> = { ...payeeFields(body, true), updated_at: new Date().toISOString() };
+  if (fields.status === "verified") Object.assign(fields, { verified_at: new Date().toISOString(), verified_by: adminId });
+  const { data, error } = await supabase.from("nomination_payees").insert(fields).select("*").single();
   if (error || !data) throw new NominationError(503, "Nominations are unavailable.", "unavailable");
   await logChange("payee", data.id as string, adminId, {}, data, "created");
   return { payee: data };
@@ -400,7 +402,10 @@ export async function updatePayee(adminId: string, id: string, body: Record<stri
   if (!isUuid(id)) throw new NominationError(404, "That payee was not found.", "not_found");
   const current = await supabase.from("nomination_payees").select("*").eq("id", id).maybeSingle();
   if (!current.data) throw new NominationError(404, "That payee was not found.", "not_found");
-  const { data, error } = await supabase.from("nomination_payees").update({ ...payeeFields(body, false), updated_at: new Date().toISOString() }).eq("id", id).select("*").single();
+  const fields: Record<string, unknown> = { ...payeeFields(body, false), updated_at: new Date().toISOString() };
+  if (fields.status === "verified") Object.assign(fields, { verified_at: new Date().toISOString(), verified_by: adminId });
+  else if (fields.status) Object.assign(fields, { verified_at: null });
+  const { data, error } = await supabase.from("nomination_payees").update(fields).eq("id", id).select("*").single();
   if (error || !data) throw new NominationError(503, "Nominations are unavailable.", "unavailable");
   await logChange("payee", id, adminId, current.data, data, text(body.reason));
   return { payee: data };

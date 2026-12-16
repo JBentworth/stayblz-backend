@@ -201,6 +201,20 @@ pm2 save
 
 The tables can stay. They are additive. To remove them, with Jason's approval, after the flag is off and these routes are no longer deployed: apply `migrations/202612200001_nominations_calendar.down.sql`. It drops the nominations tables, including reminder prefs, sent rows, extra reminders, race-day events, event reminder rows, official document rows, and owner document rows. `series_key` is on `nomination_races` and goes away with that table. It drops the private `nomination-documents` storage bucket when that table exists. It drops the `state_bred`, `in_foal_to`, and `cover_date` columns on `owner_horses`. It removes the `nomination` notification kind only when no alert uses it. It does not delete horses, accounts, catalog rows, or files that were already removed with their rows.
 
+## Nomination pay
+
+`FEATURE_NOMINATION_PAY` (the fill-and-mail kit) and `NOMINATION_CHECKS` (the payment hook) are off unless each value is exactly `on`. Off means a signed-in caller gets 404 from those routes, and `GET /api/features` reports `nominationPay: false` and `nominationChecks: false`. No payment processor is called. Set either line to `off` or delete it, then reload:
+
+```
+cd ~/stayblz-backend
+pm2 reload ecosystem.config.cjs --update-env
+pm2 save
+```
+
+`NOMINATION_CHECK_FEE_CENTS` is the Stayblz fee in cents, copied onto a payment row when one is opened. Delete the line and new rows record no fee. It does not change rows already written.
+
+The tables can stay. To remove them, with Jason's approval, after both flags are off and these routes are no longer deployed: apply `migrations/202612220001_nomination_pay.down.sql`. It drops `nomination_payments`, `nomination_filled_forms`, and `nomination_form_templates`, and drops `verified_at` on `nomination_payees`. It does not delete horses, races, official forms, or payee rows.
+
 ## Dam's sire
 
 `owner_horses.dam_sire` is a nullable name, up to 80 characters, the same limit as sire and dam. The horse read returns it as `damSire`. A save that leaves `damSire` out does not change it. To remove the column, with Jason's approval, after this API is no longer deployed: apply `migrations/202612210001_horse_dam_sire.down.sql`. It drops only that column.
