@@ -9,6 +9,7 @@ import { isProduction } from "./site";
 import {
   DISCLAIMER,
   deadlineReason,
+  describeRace,
   expectedFoal,
   foalGaps,
   isFoalCrop,
@@ -320,6 +321,8 @@ function rulesOf(race: Record<string, unknown>): RaceRules {
     requiredSire: text(race.required_sire),
     requiresSireNomination: race.requires_sire_nomination === true,
     nominatesUnborn: race.nominates_unborn === true,
+    name: String(race.name ?? ""),
+    note: text(race.eligibility_note),
   };
 }
 
@@ -388,6 +391,7 @@ export function presentRace(race: Record<string, unknown>, track: Record<string,
     seriesKey: text(race.series_key),
     regions,
     eligibility: eligibilityView(race),
+    eligibilitySummary: describeRace(rulesOf(race)).summary,
     status: race.status,
     disclaimer: DISCLAIMER,
     provenance: provenance(race, text(race.official_page_url) || text(race.form_url)),
@@ -607,6 +611,7 @@ function card(catalog: Catalog, race: Record<string, unknown>, today: string) {
       : null,
     deadlineCount: deadlines.length,
     ...listedFacts(race),
+    eligibilitySummary: describeRace(rulesOf(race)).summary,
     disclaimer: DISCLAIMER,
     provenance: provenance(race, text(race.official_page_url) || text(race.form_url)),
     sort: day(next?.due_on) ?? "9999-99-99",
@@ -707,7 +712,7 @@ export async function listFilters(query: Record<string, unknown> = {}) {
   };
 }
 
-export async function listRaces(query: Record<string, unknown>) {
+export async function listRaces(query: Record<string, unknown>, viewer = "") {
   const month = text(query.month);
   let from = text(query.from);
   let to = text(query.to);
@@ -776,7 +781,13 @@ export async function listRaces(query: Record<string, unknown>) {
     .sort((a, b) => a.sort.localeCompare(b.sort) || String(a.name).localeCompare(String(b.name)));
   const page = ordered.slice(offset, offset + limit).map(({ sort: _sort, ...race }) => race);
   const counts = await raceDocumentCounts(page.map((race) => race.id as string));
-  const withCounts = page.map((race) => ({ ...race, documentCount: counts.get(race.id as string) ?? 0 }));
+  const fits = await fitsByRace(viewer, catalog, page.map((race) => race.id as string));
+  const withCounts = page.map((race) => ({
+    ...race,
+    documentCount: counts.get(race.id as string) ?? 0,
+    fitsHorseCount: fits.get(race.id as string)?.eligible ?? 0,
+    fitsYourHorses: (fits.get(race.id as string)?.eligible ?? 0) > 0,
+  }));
   const items = calendarItems(catalog, loaded.rows, matched.map((race) => race.id as string), from, to)
     .filter((item) => !picked.types || picked.types.has(item.type))
     .slice(0, 500);
@@ -789,7 +800,13 @@ function calendarItems(catalog: Catalog, events: Record<string, unknown>[], race
   for (const race of catalog.races) {
     if (!wanted.has(race.id as string)) continue;
     const track = race.track_id ? catalog.tracks.get(race.track_id as string) : undefined;
-    const base = { raceId: race.id as string, raceName: String(race.name), seriesKey: text(race.series_key), trackName: text(track?.name) };
+    const base = {
+      raceId: race.id as string,
+      raceName: String(race.name),
+      seriesKey: text(race.series_key),
+      trackName: text(track?.name),
+      eligibilitySummary: describeRace(rulesOf(race)).summary,
+    };
     for (const deadline of deadlinesFor(catalog, race.id as string)) {
       const date = day(deadline.due_on);
       if (!inWindow(date, from, to) || !date) continue;
@@ -802,6 +819,26 @@ function calendarItems(catalog: Catalog, events: Record<string, unknown>[], race
     }
   }
   return items.sort((a, b) => a.date.localeCompare(b.date) || a.raceName.localeCompare(b.raceName));
+}
+
+async function fitsByRace(viewer: string, catalog: Catalog, raceIds: string[]) {
+  const counts = new Map<string, { eligible: number }>();
+  for (const id of raceIds) counts.set(id, { eligible: 0 });
+  if (!viewer || !raceIds.length) return counts;
+  const horses = await visibleHorses(viewer);
+  const facts = await loadFactsMany(horses.map((opened) => opened.horse));
+  const wanted = new Set(raceIds);
+  for (const opened of horses) {
+    const fact = facts.get(String(opened.horse.id));
+    if (!fact) continue;
+    for (const race of catalog.races) {
+      if (!wanted.has(race.id as string)) continue;
+      if (judge(fact, rulesOf(race), "", false, false).bucket !== "eligible") continue;
+      const row = counts.get(race.id as string);
+      if (row) row.eligible += 1;
+    }
+  }
+  return counts;
 }
 
 async function raceDocumentCounts(raceIds: string[]) {
@@ -1301,6 +1338,7 @@ function suggestionRow(
     year: race.year,
     race: { id: race.id, name: race.name, year: race.year },
     reasons,
+    summary: judged.summary,
     alreadyNominated,
     nextDeadline: next
       ? { id: next.id, label: next.label ?? "", dueOn: day(next.due_on), daysUntil: day(next.due_on) ? Math.max(0, Math.round((Date.parse(`${day(next.due_on)}T12:00:00Z`) - Date.parse(`${today}T12:00:00Z`)) / 86_400_000)) : null }
@@ -1330,6 +1368,7 @@ export async function suggestions(viewer: string, horseId: string) {
       trackName: row.trackName,
       year: row.year,
       reasons: row.reasons.map((reason) => reason.text),
+      eligibilitySummary: row.summary,
       fixes,
       alreadyNominated: row.alreadyNominated,
       nextDeadline: row.nextDeadline,
@@ -1462,6 +1501,7 @@ export async function scheduleFor(viewer: string, horseId: string | null, window
     id: string;
     name: string;
     status: "nominated" | "eligible" | "paid";
+    check?: string;
     expectedFoal?: boolean;
     foalYear?: number | null;
     damName?: string;
@@ -1472,9 +1512,17 @@ export async function scheduleFor(viewer: string, horseId: string | null, window
     deadline: { id: string; label: string; kind: unknown; dueOn: string; amountCents: unknown };
     payee: Record<string, unknown> | undefined;
     horses: Map<string, HorseMark>;
+    summary: string;
   };
   const groups = new Map<string, DeadlineGroup>();
   const skipped = { unsetBreed: 0, unsetFoalYear: 0 };
+  const prompts = new Map<string, { horseId: string; name: string; field: string; text: string }>();
+  const remember = (horseId: string, name: string, judged: { reasons: { field?: string; text: string }[] }) => {
+    for (const reason of judged.reasons) {
+      if (!reason.field || reason.field === "stateBred") continue;
+      prompts.set(`${horseId}:${reason.field}`, { horseId, name, field: reason.field, text: reason.text });
+    }
+  };
   const knownBreed = (facts: HorseFacts) => facts.breed === "quarter_horse" || facts.breed === "thoroughbred";
   const payStatus = (nominationId: string, deadlineId: string) => {
     const payment = (payments.data ?? []).find((row) => row.nomination_id === nominationId && row.deadline_id === deadlineId);
@@ -1519,6 +1567,7 @@ export async function scheduleFor(viewer: string, horseId: string | null, window
         },
         payee,
         horses: new Map(),
+        summary: describeRace(rulesOf(race)).summary,
       };
       groups.set(id, group);
     }
@@ -1589,18 +1638,23 @@ export async function scheduleFor(viewer: string, horseId: string | null, window
         }
       }
     }
-    if (breedOk && yearOk) {
+    if (breedOk) {
       for (const race of catalog.races) {
         if (mine.some((row) => row.race_id === race.id && row.subject !== "expected_foal" && POINTED.has(String(row.status)))) continue;
-        const rules = rulesOf(race);
-        if (rules.eligibilityBreed !== facts.breed) continue;
-        if (judge(facts, rules, href, false, false).bucket !== "eligible") continue;
+        const judged = judge(facts, rulesOf(race), href, false, false);
+        if (judged.bucket === "unknown") remember(opened.horse.id as string, opened.horse.name, judged);
+        if (judged.bucket !== "eligible" && !judged.checkState) continue;
         for (const step of stepsFor(race, false)) {
-          addHorse(race, step.row, step.due, { id: opened.horse.id as string, name: opened.horse.name, status: "eligible" });
+          addHorse(race, step.row, step.due, {
+            id: opened.horse.id as string,
+            name: opened.horse.name,
+            status: "eligible",
+            ...(judged.checkState ? { check: "Check state-bred eligibility" } : {}),
+          });
         }
       }
     }
-    if (foal && knownBreed(foal.facts) && foal.facts.foaledYear != null) {
+    if (foal && knownBreed(foal.facts)) {
       let extra = 0;
       for (const race of catalog.races) {
         if (extra >= 40) break;
@@ -1608,8 +1662,8 @@ export async function scheduleFor(viewer: string, horseId: string | null, window
         const rules = rulesOf(race);
         const shaped = deadlinesFor(catalog, race.id as string).map((row) => ({ appliesTo: String(row.applies_to), foalCropYear: row.foal_crop_year == null ? null : Number(row.foal_crop_year) }));
         if (!isFoalCrop(rules, shaped)) continue;
-        if (rules.eligibilityBreed !== foal.facts.breed) continue;
-        if (judge(foal.facts, rules, href, false, true).bucket !== "eligible") continue;
+        const judged = judge(foal.facts, rules, href, false, true);
+        if (judged.bucket !== "eligible" && !judged.checkState) continue;
         const steps = stepsFor(race, true);
         if (!steps.length) continue;
         for (const step of steps) {
@@ -1617,6 +1671,7 @@ export async function scheduleFor(viewer: string, horseId: string | null, window
             id: opened.horse.id as string,
             name: foal.label,
             status: "eligible",
+            ...(judged.checkState ? { check: "Check state-bred eligibility" } : {}),
             expectedFoal: true,
             foalYear: foal.foalYear,
             damName: foal.damName,
@@ -1653,6 +1708,7 @@ export async function scheduleFor(viewer: string, horseId: string | null, window
       amountCents: group.deadline.amountCents,
       race: group.race,
       deadline: group.deadline,
+      eligibilitySummary: group.summary,
       eligibleHorses: horsesOn,
       count: horsesOn.length,
       ...(itemStatus ? { status: itemStatus } : {}),
@@ -1683,7 +1739,7 @@ export async function scheduleFor(viewer: string, horseId: string | null, window
   };
   const counts = await raceDocumentCounts(filtered.map(raceKey));
   const schedule: Record<string, unknown>[] = filtered.map((item) => ({ ...item, documentCount: counts.get(raceKey(item)) ?? 0 }));
-  return { schedule, items: schedule, skipped };
+  return { schedule, items: schedule, skipped, prompts: [...prompts.values()] };
 }
 
 export async function upcoming(viewer: string) {

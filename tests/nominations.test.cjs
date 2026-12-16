@@ -245,7 +245,7 @@ test("suggestions use foaling year and leave a missing state unknown", async () 
   assert.equal(eligible.alreadyNominated, true);
   const unclear = body.data.unclear.find((row) => row.raceName === "California Futurity");
   assert.ok(unclear);
-  assert.equal(unclear.fixes.some((fix) => fix.horseId === colt && fix.field === "stateBred" && fix.label === "Add foaling state to check eligibility"), true);
+  assert.equal(unclear.fixes.some((fix) => fix.horseId === colt && fix.field === "stateBred" && fix.label === "Check state-bred eligibility"), true);
   assert.equal(body.data.eligible.some((row) => row.raceName === "Filly Futurity"), false);
   assert.equal(body.data.unclear.some((row) => row.raceName === "Filly Futurity"), false);
 });
@@ -293,6 +293,44 @@ test("an in-foal mare's expected foal is labeled from the cover date", async () 
   const schedule = await call(`/api/nominations/horses/${mare}/schedule`, tokens.owner);
   assert.equal(schedule.status, 200);
   assert.equal(schedule.data.schedule.some((row) => row.expectedFoal === true && row.damName === "Royal Mare" && row.foalYear === 2027), true);
+});
+
+test("age, sex, and breed come from the race name when the fields are empty", () => {
+  const { judge } = require("../dist/lib/nominationEligibility");
+  const base = {
+    eligibilitySexes: [], foalYearMin: null, foalYearMax: null, ageMin: null, ageMax: null, stateBred: null,
+    requiredSire: "", requiresSireNomination: false, nominatesUnborn: false,
+  };
+  const horse = (over) => ({
+    id: "h", name: "XS NME", breed: "quarter_horse", sex: "filly", foaledYear: 2023, sire: "", dam: "",
+    stateBred: null, stateConflict: false, inFoalTo: null, coverDate: null, inFoalConflict: false, coverConflict: false,
+    ...over,
+  });
+  const race = (name, over = {}) => ({ year: 2027, name, eligibilityBreed: "quarter_horse", ...base, ...over });
+  const futurities = ["Black Gold Futurity", "Ed Burke Memorial Futurity", "LQHBA Louisiana Million Futurity", "Mardi Gras Futurity"];
+  for (const name of futurities) {
+    assert.equal(judge(horse({}), race(name), "", false).bucket, "ineligible", name);
+  }
+  assert.equal(judge(horse({}), race("Black Gold Futurity"), "", false).summary, "2-year-olds");
+  assert.equal(judge(horse({ foaledYear: 2025, sex: "filly", breed: "thoroughbred" }), race("Kentucky Oaks", { eligibilityBreed: "thoroughbred" }), "", false).bucket, "ineligible");
+  assert.equal(judge(horse({ foaledYear: 2024, sex: "filly", breed: "thoroughbred" }), race("Kentucky Oaks", { eligibilityBreed: "thoroughbred" }), "", false).bucket, "eligible");
+  assert.equal(judge(horse({ foaledYear: 2024, sex: "colt", breed: "thoroughbred" }), race("Kentucky Oaks", { eligibilityBreed: "thoroughbred" }), "", false).bucket, "ineligible");
+  assert.equal(judge(horse({ foaledYear: 2024, sex: "colt" }), race("Black Gold Fillies"), "", false).bucket, "ineligible");
+  assert.equal(judge(horse({ foaledYear: 2024, sex: "gelding" }), race("Rainbow Derby"), "", false).bucket, "eligible");
+  assert.equal(judge(horse({ foaledYear: 2024, sex: "gelding" }), race("Rainbow Derby Colts & Geldings"), "", false).bucket, "eligible");
+  assert.equal(judge(horse({ foaledYear: 2024, sex: "filly" }), race("Rainbow Derby Colts & Geldings"), "", false).bucket, "ineligible");
+  assert.equal(judge(horse({ foaledYear: 2022, sex: "mare" }), race("Fillies & Mares 3 & up"), "", false).bucket, "eligible");
+  assert.equal(judge(horse({ foaledYear: null, sex: "filly" }), race("Black Gold Futurity"), "", false).bucket, "unknown");
+  assert.equal(judge(horse({ breed: null }), race("Black Gold Futurity"), "", false).reasons.some((row) => row.text === "Set breed to see races"), true);
+  const division = judge(horse({ foaledYear: 2025, sex: "filly" }), race("Black Gold Championship Futurity/Fillies"), "", false);
+  assert.equal(division.bucket, "eligible");
+  assert.equal(division.summary, "2-year-olds · Open and Fillies");
+  assert.equal(judge(horse({ foaledYear: 2025, sex: "colt" }), race("Black Gold Championship Futurity/Fillies"), "", false).bucket, "eligible");
+  const louisiana = judge(horse({ foaledYear: 2025, sex: "filly", stateBred: null }), race("LQHBA Futurity"), "", false);
+  assert.equal(louisiana.checkState, true);
+  assert.equal(louisiana.bucket, "unknown");
+  assert.equal(judge(horse({ foaledYear: 2025, sex: "filly", stateBred: "TX" }), race("LQHBA Futurity"), "", false).bucket, "ineligible");
+  assert.equal(judge(horse({ foaledYear: 2025, sex: "filly", stateBred: "LA" }), race("LQHBA Futurity"), "", false).bucket, "eligible");
 });
 
 test("a rule that fails is not called eligible", () => {

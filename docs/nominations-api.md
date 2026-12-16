@@ -459,6 +459,8 @@ Foal-crop races are judged as the expected foal, not as the mare. A mare foaled 
 
 `my-schedule` is every horse this person can see, all ages, not only racing-age horses.
 
+Each race has `eligibilitySummary`, such as `2-year-olds · Fillies`. A futurity is 2-year-olds in the race year, a derby is 3-year-olds, and an oaks is 3-year-old fillies. A horse with no breed is not matched. A missing foaling year or sex is not matched to races that restrict age or sex. A state-bred race the horse might fit is not called eligible; the reason is `Check state-bred eligibility`. Race cards include `fitsHorseCount` and `fitsYourHorses` for the signed-in member.
+
 `schedule` groups one row per race deadline. `eligibleHorses` lists each horse with `status` `nominated`, `eligible`, or `paid`, and `count` is that list's length. Week and the month window show the next payment that is still due, today through 7 days and today through 30 days. Unpaid is only horses already nominated and not paid. `month=YYYY-MM` returns every deadline in that calendar month; a date before today has `status` `passed`. Horses with no breed or no foaling year are not suggested; `skipped.unsetBreed` and `skipped.unsetFoalYear` count them. An expected foal that is eligible sets `expectedFoal`, `damName`, and `foalYear` on the row.
 
 Open foal-crop deadlines for an expected foal are included even when not pointed yet, with `pointed: false`, at most 40 per mare, soonest first, and only when that foal's suggestion is `eligible` or `unknown`.
