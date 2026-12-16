@@ -756,21 +756,80 @@ test("a horse that matches a race shows on the week, the month, and the calendar
       ($6, $7, 1, 'sustaining', 'Sustaining payment', $3, 20000, 'published', 'verified', 'official', 'https://example.com/week-tb', $4)`,
     [dashDue, dash, due, today, hidden, tbDue, tbRace],
   );
-  const named = (body, raceName) => (body.schedule ?? []).filter((row) => row.raceName === raceName && row.horseName === "Fast Colt");
+  const owed = crypto.randomUUID();
+  const owedDue = crypto.randomUUID();
+  const owedOn = new Date(Date.UTC(year, month - 1, day + 3)).toISOString().slice(0, 10);
+  await db.query(
+    `insert into nomination_races (id, name, year, track_id, status, eligibility_breed, age_min, age_max, source_kind, last_verified_on, source_label)
+     values ($1, 'Owed Dash', $2, $3, 'published', 'quarter_horse', $4, $4, 'official', $5, 'Los Alamitos')`,
+    [owed, Number(today.slice(0, 4)), track, age, today],
+  );
+  await db.query(
+    `insert into nomination_deadlines (id, race_id, seq, kind, label, due_on, amount_cents, status, verification, source_kind, source_url, last_verified_on)
+     values ($1, $2, 1, 'sustaining', 'Sustaining payment', $3, 20000, 'published', 'verified', 'official', 'https://example.com/owed-dash', $4)`,
+    [owedDue, owed, owedOn, today],
+  );
+  await db.query(
+    "insert into horse_nominations (horse_id, race_id, subject, status, created_by) values ($1, $2, 'horse', 'nominated', $3)",
+    [colt, owed, owner],
+  );
+  const passedId = crypto.randomUUID();
+  const passedDueId = crypto.randomUUID();
+  const passedOn = new Date(Date.UTC(year, month - 1, day - 5)).toISOString().slice(0, 10);
+  await db.query(
+    `insert into nomination_races (id, name, year, track_id, status, eligibility_breed, age_min, age_max, source_kind, last_verified_on, source_label)
+     values ($1, 'Passed Dash', $2, $3, 'published', 'quarter_horse', $4, $4, 'official', $5, 'Los Alamitos')`,
+    [passedId, Number(today.slice(0, 4)), track, age, today],
+  );
+  await db.query(
+    `insert into nomination_deadlines (id, race_id, seq, kind, label, due_on, amount_cents, status, verification, source_kind, source_url, last_verified_on)
+     values ($1, $2, 1, 'sustaining', 'Sustaining payment', $3, 20000, 'published', 'verified', 'official', 'https://example.com/passed-dash', $4)`,
+    [passedDueId, passedId, passedOn, today],
+  );
+  await db.query(
+    `insert into owner_horses (id, owner_id, name, breed, sex, foaled_year) values
+      ($1, $2, 'No Breed', '', 'colt', $3),
+      ($4, $2, 'No Year', 'Quarter Horse', 'colt', null)`,
+    [crypto.randomUUID(), owner, Number(today.slice(0, 4)) - age, crypto.randomUUID()],
+  );
+  const horsesNamed = (row, horseName) => (row.eligibleHorses ?? []).filter((horse) => horse.name === horseName);
   const week = await call("/api/nominations/my-schedule?window=week", tokens.owner);
   assert.equal(week.status, 200, JSON.stringify(week.data));
-  assert.equal(named(week.data, "Week Dash").length, 1);
-  assert.equal(named(week.data, "Week Dash")[0].date, due);
-  assert.equal(named(week.data, "Week Thoroughbred").length, 0);
-  assert.equal((week.data.schedule ?? []).some((row) => row.deadlineId === hidden), false);
+  const weekDash = (week.data.schedule ?? []).filter((row) => row.raceName === "Week Dash");
+  assert.equal(weekDash.length, 1);
+  assert.equal(weekDash[0].date, due);
+  assert.equal(weekDash[0].count, weekDash[0].eligibleHorses.length);
+  assert.equal(weekDash[0].count >= 1, true);
+  assert.deepEqual(horsesNamed(weekDash[0], "Fast Colt"), [{ id: colt, name: "Fast Colt", status: "eligible" }]);
+  assert.equal(horsesNamed(weekDash[0], "No Breed").length, 0);
+  assert.equal(horsesNamed(weekDash[0], "No Year").length, 0);
+  assert.equal((week.data.schedule ?? []).some((row) => row.raceName === "Week Thoroughbred" || row.raceName === "Passed Dash"), false);
+  assert.equal(week.data.skipped.unsetBreed >= 1, true);
+  assert.equal(week.data.skipped.unsetFoalYear >= 1, true);
   const monthView = await call("/api/nominations/my-schedule?window=month", tokens.owner);
   assert.equal(monthView.status, 200, JSON.stringify(monthView.data));
-  assert.equal(named(monthView.data, "Week Dash").length, 1);
+  assert.equal((monthView.data.schedule ?? []).filter((row) => row.raceName === "Week Dash").length, 1);
+  assert.equal((monthView.data.schedule ?? []).some((row) => row.date < today), false);
+  const unpaid = await call("/api/nominations/my-schedule?window=unpaid", tokens.owner);
+  assert.equal((unpaid.data.schedule ?? []).some((row) => row.raceName === "Week Dash" || row.raceName === "Passed Dash"), false);
+  const owedRow = (unpaid.data.schedule ?? []).find((row) => row.raceName === "Owed Dash");
+  assert.ok(owedRow);
+  assert.deepEqual(horsesNamed(owedRow, "Fast Colt"), [{ id: colt, name: "Fast Colt", status: "nominated" }]);
+  assert.equal((unpaid.data.schedule ?? []).some((row) => row.date < today), false);
   const calendar = await call(`/api/nominations/races?month=${due.slice(0, 7)}`, tokens.owner);
   assert.equal(calendar.status, 200, JSON.stringify(calendar.data));
   assert.equal(calendar.headers.get("cache-control"), "private, max-age=15");
   assert.equal((calendar.data.items ?? []).some((row) => row.raceId === dash && row.date === due && row.trackName === "Los Alamitos"), true);
   assert.equal((calendar.data.items ?? []).some((row) => row.id === hidden), false);
+  const monthBoard = await call(`/api/nominations/my-schedule?month=${passedOn.slice(0, 7)}`, tokens.owner);
+  assert.equal(monthBoard.status, 200, JSON.stringify(monthBoard.data));
+  const passed = (monthBoard.data.schedule ?? []).find((row) => row.raceName === "Passed Dash");
+  assert.ok(passed);
+  assert.equal(passed.status, "passed");
+  assert.equal(passed.date, passedOn);
+  const upcoming = (monthBoard.data.schedule ?? []).find((row) => row.raceName === "Week Dash");
+  assert.ok(upcoming);
+  assert.equal(upcoming.status, undefined);
   const stranger = await call("/api/nominations/my-schedule?window=week", tokens.stranger);
   assert.equal((stranger.data.schedule ?? []).some((row) => row.raceName === "Week Dash"), false);
 });

@@ -100,7 +100,8 @@ router.get("/my-schedule", asyncRoute(async (req, res) => {
   try {
     const window = typeof req.query.window === "string" ? req.query.window : "";
     const types = typeof req.query.types === "string" ? req.query.types : "";
-    res.json(await nominations.scheduleFor(me(req).id, null, window, types));
+    const month = typeof req.query.month === "string" ? req.query.month : "";
+    res.json(await nominations.scheduleFor(me(req).id, null, window, types, month));
   } catch (err) {
     fail(res, err);
   }

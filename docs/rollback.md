@@ -244,7 +244,7 @@ The tables can stay. To remove them, with Jason's approval, after both flags are
 
 ## Nomination schedule markers
 
-No flag and no migration. My schedule also lists a verified deadline when one of the member's horses is eligible for that race by the rules on file (breed and age, and the other rules when they are set) and the date falls in the current month or the next one. Races the horse is already pointed at stay as they were.
+No flag and no migration. My schedule lists the next verified payment for a race when the horse is eligible, grouped as one row per deadline with `eligibleHorses`. Week is today through 7 days ahead. The month window is today through 30 days ahead. Unpaid is nominated and not yet paid. `month=YYYY-MM` is the calendar month, and a date before today is `passed`. A horse with no breed or no foaling year is counted in `skipped` and is not suggested.
 
 To roll back, deploy the previous API commit and reload. The schedule goes back to pointed horses and expected foals only. No tables change.
 

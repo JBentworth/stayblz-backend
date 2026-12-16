@@ -1424,7 +1424,7 @@ function flatItem(
   };
 }
 
-export async function scheduleFor(viewer: string, horseId: string | null, window = "", types = "") {
+export async function scheduleFor(viewer: string, horseId: string | null, window = "", types = "", month = "") {
   const horsesPromise = horseId ? openHorse(horseId, viewer).then((opened) => [opened]) : visibleHorses(viewer);
   const catalogPromise = loadCatalog(false);
   const horses = await horsesPromise.catch((err) => {
@@ -1450,36 +1450,110 @@ export async function scheduleFor(viewer: string, horseId: string | null, window
   ]);
   if (payments.error) throwDb(payments.error);
   if (loadedEvents.error) throwDb(loadedEvents.error);
+  const calendarMonth = /^\d{4}-\d{2}$/.test(month) ? month : "";
+  if (month && !calendarMonth) throw new NominationError(400, "Month is YYYY-MM.", "invalid");
+  const picked = parseTypes(types);
+  if (picked.error) throw new NominationError(400, picked.error, "invalid");
+  const wanted = window === "week" || window === "month" || window === "unpaid" ? window : "";
+  if (window && !wanted) throw new NominationError(400, "Window is week, month, or unpaid.", "invalid");
+  const weekEnd = shiftDay(today, 7);
+  const monthEnd = shiftDay(today, 30);
+  type HorseMark = {
+    id: string;
+    name: string;
+    status: "nominated" | "eligible" | "paid";
+    expectedFoal?: boolean;
+    foalYear?: number | null;
+    damName?: string;
+  };
+  type DeadlineGroup = {
+    date: string;
+    race: { id: string; name: string; year: unknown; grade: string; trackName: string };
+    deadline: { id: string; label: string; kind: unknown; dueOn: string; amountCents: unknown };
+    payee: Record<string, unknown> | undefined;
+    horses: Map<string, HorseMark>;
+  };
+  const groups = new Map<string, DeadlineGroup>();
+  const skipped = { unsetBreed: 0, unsetFoalYear: 0 };
+  const knownBreed = (facts: HorseFacts) => facts.breed === "quarter_horse" || facts.breed === "thoroughbred";
+  const payStatus = (nominationId: string, deadlineId: string) => {
+    const payment = (payments.data ?? []).find((row) => row.nomination_id === nominationId && row.deadline_id === deadlineId);
+    const status = String(payment?.status ?? "unpaid");
+    return DONE_PAY.has(status) ? "paid" : "nominated";
+  };
+  const stepsFor = (race: Record<string, unknown>, foalOnly: boolean) => {
+    const rows = deadlinesFor(catalog, race.id as string).filter((row) => {
+      if (!foalOnly) return true;
+      return row.applies_to === "foal_crop" || row.foal_crop_year != null || rulesOf(race).nominatesUnborn;
+    });
+    const dated = rows
+      .map((row) => ({ row, due: day(row.due_on) }))
+      .filter((entry): entry is { row: Record<string, unknown>; due: string } => !!entry.due)
+      .sort((a, b) => a.due.localeCompare(b.due));
+    if (calendarMonth) return dated.filter((entry) => entry.due.startsWith(calendarMonth));
+    const next = dated.find((entry) => entry.due >= today);
+    return next ? [next] : [];
+  };
+  const addHorse = (
+    race: Record<string, unknown>,
+    deadline: Record<string, unknown>,
+    due: string,
+    mark: HorseMark,
+  ) => {
+    const id = String(deadline.id);
+    let group = groups.get(id);
+    if (!group) {
+      const track = race.track_id ? catalog.tracks.get(race.track_id as string) : undefined;
+      const payee =
+        (deadline.payee_id ? catalog.payees.get(deadline.payee_id as string) : undefined) ??
+        (race.payee_id ? catalog.payees.get(race.payee_id as string) : undefined);
+      group = {
+        date: due,
+        race: { id: race.id as string, name: String(race.name), year: race.year, grade: String(race.grade ?? ""), trackName: text(track?.name) },
+        deadline: {
+          id,
+          label: String(deadline.label ?? ""),
+          kind: deadline.kind,
+          dueOn: due,
+          amountCents: deadline.amount_cents ?? null,
+        },
+        payee,
+        horses: new Map(),
+      };
+      groups.set(id, group);
+    }
+    const key = mark.expectedFoal ? `${mark.id}:foal` : mark.id;
+    const rank = { eligible: 0, nominated: 1, paid: 2 };
+    const previous = group.horses.get(key);
+    if (!previous || rank[mark.status] >= rank[previous.status]) group.horses.set(key, mark);
+  };
   for (const opened of horses) {
     const facts = factsByHorse.get(String(opened.horse.id));
     if (!facts) continue;
+    const breedOk = knownBreed(facts);
+    const yearOk = facts.foaledYear != null;
+    if (!breedOk) skipped.unsetBreed += 1;
+    if (!yearOk) skipped.unsetFoalYear += 1;
     const foal = expectedFoal(facts);
     const mine = (nominations.data ?? []).filter((row) => row.horse_id === opened.horse.id);
+    const href = `/community/horses/${opened.horse.id}`;
     for (const nomination of mine.filter((row) => POINTED.has(String(row.status)))) {
       const race = catalog.races.find((row) => row.id === nomination.race_id);
       if (!race) continue;
       const track = race.track_id ? catalog.tracks.get(race.track_id as string) : undefined;
-      const deadlines = deadlinesFor(catalog, race.id as string).filter((row) => !day(row.due_on) || day(row.due_on)! >= today);
       const subject = subjectView(opened.horse, nomination, foal?.label ?? null);
-      for (const deadline of deadlines) {
-        if (nomination.subject === "expected_foal" && deadline.applies_to === "horse" && !isFoalCrop(rulesOf(race), [deadline].map((row) => ({ appliesTo: String(row.applies_to), foalCropYear: row.foal_crop_year == null ? null : Number(row.foal_crop_year) })))) continue;
-        const payment = (payments.data ?? []).find((row) => row.nomination_id === nomination.id && row.deadline_id === deadline.id);
-        const payee = (deadline.payee_id ? catalog.payees.get(deadline.payee_id as string) : undefined) ?? (race.payee_id ? catalog.payees.get(race.payee_id as string) : undefined);
-        items.push(flatItem({
-          date: day(deadline.due_on),
-          type: "deadline",
-          kind: "deadline",
-          pointed: true,
-          subject,
-          race: { id: race.id, name: race.name, year: race.year, grade: race.grade ?? "", trackName: track?.name ?? "" },
-          nominationStatus: nomination.status,
-          deadline: { id: deadline.id, label: deadline.label ?? "", kind: deadline.kind, dueOn: day(deadline.due_on), amountCents: deadline.amount_cents ?? null },
-          paymentStatus: payment?.status ?? "unpaid",
-          amountDueCents: deadline.amount_cents ?? null,
-        }, opened.horse, nomination.subject === "expected_foal", foal?.damName ?? opened.horse.name, (nomination.foal_year as number | null) ?? foal?.foalYear ?? null, payee));
+      const foalNom = nomination.subject === "expected_foal";
+      for (const step of stepsFor(race, foalNom)) {
+        if (foalNom && step.row.applies_to === "horse" && !isFoalCrop(rulesOf(race), [{ appliesTo: String(step.row.applies_to), foalCropYear: step.row.foal_crop_year == null ? null : Number(step.row.foal_crop_year) }])) continue;
+        addHorse(race, step.row, step.due, {
+          id: opened.horse.id as string,
+          name: foalNom ? foal?.label ?? opened.horse.name : opened.horse.name,
+          status: payStatus(nomination.id as string, step.row.id as string) as HorseMark["status"],
+          ...(foalNom ? { expectedFoal: true, foalYear: (nomination.foal_year as number | null) ?? foal?.foalYear ?? null, damName: foal?.damName ?? opened.horse.name } : {}),
+        });
       }
       const start = day(race.race_date_start);
-      if (start && start >= today) {
+      if (start && start >= today && !calendarMonth) {
         items.push({
           date: start,
           type: "race",
@@ -1493,102 +1567,114 @@ export async function scheduleFor(viewer: string, horseId: string | null, window
           amountDueCents: null,
         });
       }
-      for (const event of loadedEvents.rows.filter((row) => row.race_id === race.id)) {
-        const when = eventDate(event.event_date);
-        items.push(flatItem({
-          date: when,
-          type: eventType(String(event.kind)),
-          kind: "event",
-          pointed: true,
-          subject,
-          race: { id: race.id, name: race.name, year: race.year, grade: race.grade ?? "", trackName: text(event.track) || track?.name || "" },
-          nominationStatus: nomination.status,
-          deadline: null,
-          eventId: event.id,
-          label: eventLabel(String(event.kind)),
-          notes: text(event.notes),
-          seriesKey: text(race.series_key),
-          paymentStatus: null,
-          amountDueCents: null,
-        }, opened.horse, nomination.subject === "expected_foal", foal?.damName ?? opened.horse.name, (nomination.foal_year as number | null) ?? foal?.foalYear ?? null, undefined));
+      if (!calendarMonth) {
+        for (const event of loadedEvents.rows.filter((row) => row.race_id === race.id)) {
+          const when = eventDate(event.event_date);
+          items.push(flatItem({
+            date: when,
+            type: eventType(String(event.kind)),
+            kind: "event",
+            pointed: true,
+            subject,
+            race: { id: race.id, name: race.name, year: race.year, grade: race.grade ?? "", trackName: text(event.track) || track?.name || "" },
+            nominationStatus: nomination.status,
+            deadline: null,
+            eventId: event.id,
+            label: eventLabel(String(event.kind)),
+            notes: text(event.notes),
+            seriesKey: text(race.series_key),
+            paymentStatus: null,
+            amountDueCents: null,
+          }, opened.horse, foalNom, foal?.damName ?? opened.horse.name, (nomination.foal_year as number | null) ?? foal?.foalYear ?? null, undefined));
+        }
       }
     }
-    const href = `/community/horses/${opened.horse.id}`;
-    // The schedule calendar is drawn from this response. Keep the current month and the next one,
-    // which is what This month and the following calendar page ask for, and leave older seasons out.
-    const monthStart = `${today.slice(0, 7)}-01`;
-    const horizon = shiftDay(monthStart, 62);
-    for (const race of catalog.races) {
-      if (mine.some((row) => row.race_id === race.id && row.subject !== "expected_foal" && POINTED.has(String(row.status)))) continue;
-      if (judge(facts, rulesOf(race), href, false, false).bucket !== "eligible") continue;
-      const track = race.track_id ? catalog.tracks.get(race.track_id as string) : undefined;
-      for (const deadline of deadlinesFor(catalog, race.id as string)) {
-        const due = day(deadline.due_on);
-        if (!due || due < monthStart || due > horizon) continue;
-        const payee = (deadline.payee_id ? catalog.payees.get(deadline.payee_id as string) : undefined) ?? (race.payee_id ? catalog.payees.get(race.payee_id as string) : undefined);
-        items.push(flatItem({
-          date: due,
-          type: "deadline",
-          kind: "deadline",
-          pointed: false,
-          subject: subjectView(opened.horse, null, null),
-          race: { id: race.id, name: race.name, year: race.year, grade: race.grade ?? "", trackName: track?.name ?? "" },
-          nominationStatus: null,
-          deadline: { id: deadline.id, label: deadline.label ?? "", kind: deadline.kind, dueOn: due, amountCents: deadline.amount_cents ?? null },
-          paymentStatus: "unpaid",
-          amountDueCents: deadline.amount_cents ?? null,
-        }, opened.horse, false, "", null, payee));
+    if (breedOk && yearOk) {
+      for (const race of catalog.races) {
+        if (mine.some((row) => row.race_id === race.id && row.subject !== "expected_foal" && POINTED.has(String(row.status)))) continue;
+        const rules = rulesOf(race);
+        if (rules.eligibilityBreed !== facts.breed) continue;
+        if (judge(facts, rules, href, false, false).bucket !== "eligible") continue;
+        for (const step of stepsFor(race, false)) {
+          addHorse(race, step.row, step.due, { id: opened.horse.id as string, name: opened.horse.name, status: "eligible" });
+        }
       }
     }
-    if (!foal) continue;
-    let extra = 0;
-    const foalRaces = catalog.races
-      .map((race) => {
-        const deadlines = deadlinesFor(catalog, race.id as string);
-        const shaped = deadlines.map((row) => ({ appliesTo: String(row.applies_to), foalCropYear: row.foal_crop_year == null ? null : Number(row.foal_crop_year) }));
-        if (!isFoalCrop(rulesOf(race), shaped)) return null;
-        const row = suggestionRow(catalog, race, foal.facts, href, new Map(), mine, today, "expected_foal", true);
-        return row ? { race, deadlines, row } : null;
-      })
-      .filter((row): row is NonNullable<typeof row> => !!row)
-      .sort((a, b) => a.row.sort.localeCompare(b.row.sort));
-    for (const entry of foalRaces) {
-      if (mine.some((row) => row.race_id === entry.race.id && row.subject === "expected_foal" && POINTED.has(String(row.status)))) continue;
-      for (const deadline of entry.deadlines) {
+    if (foal && knownBreed(foal.facts) && foal.facts.foaledYear != null) {
+      let extra = 0;
+      for (const race of catalog.races) {
         if (extra >= 40) break;
-        const due = day(deadline.due_on);
-        if (!due || due < today) continue;
-        if (deadline.applies_to !== "foal_crop" && !rulesOf(entry.race).nominatesUnborn && deadline.foal_crop_year == null) continue;
-        const track = entry.race.track_id ? catalog.tracks.get(entry.race.track_id as string) : undefined;
-        const payee = (deadline.payee_id ? catalog.payees.get(deadline.payee_id as string) : undefined) ?? (entry.race.payee_id ? catalog.payees.get(entry.race.payee_id as string) : undefined);
-        items.push(flatItem({
-          date: due,
-          type: "deadline",
-          kind: "deadline",
-          pointed: false,
-          subject: { kind: "expected_foal", horseId: opened.horse.id, name: opened.horse.name, label: foal.label, foalYear: foal.foalYear },
-          race: { id: entry.race.id, name: entry.race.name, year: entry.race.year, grade: entry.race.grade ?? "", trackName: track?.name ?? "" },
-          nominationStatus: null,
-          deadline: { id: deadline.id, label: deadline.label ?? "", kind: deadline.kind, dueOn: due, amountCents: deadline.amount_cents ?? null },
-          paymentStatus: "unpaid",
-          amountDueCents: deadline.amount_cents ?? null,
-        }, opened.horse, true, foal.damName, foal.foalYear, payee));
+        if (mine.some((row) => row.race_id === race.id && row.subject === "expected_foal" && POINTED.has(String(row.status)))) continue;
+        const rules = rulesOf(race);
+        const shaped = deadlinesFor(catalog, race.id as string).map((row) => ({ appliesTo: String(row.applies_to), foalCropYear: row.foal_crop_year == null ? null : Number(row.foal_crop_year) }));
+        if (!isFoalCrop(rules, shaped)) continue;
+        if (rules.eligibilityBreed !== foal.facts.breed) continue;
+        if (judge(foal.facts, rules, href, false, true).bucket !== "eligible") continue;
+        const steps = stepsFor(race, true);
+        if (!steps.length) continue;
+        for (const step of steps) {
+          addHorse(race, step.row, step.due, {
+            id: opened.horse.id as string,
+            name: foal.label,
+            status: "eligible",
+            expectedFoal: true,
+            foalYear: foal.foalYear,
+            damName: foal.damName,
+          });
+        }
         extra += 1;
       }
     }
   }
-  items.sort((a, b) => String(a.date ?? "9999-99-99").localeCompare(String(b.date ?? "9999-99-99")));
-  const picked = parseTypes(types);
-  if (picked.error) throw new NominationError(400, picked.error, "invalid");
-  const wanted = window === "week" || window === "month" || window === "unpaid" ? window : "";
-  if (window && !wanted) throw new NominationError(400, "Window is week, month, or unpaid.", "invalid");
-  const end = wanted === "week" ? shiftDay(today, 6) : wanted === "month" ? shiftDay(today, 30) : "";
+  const deadlineItems = [...groups.values()].flatMap((group) => {
+    let horsesOn = [...group.horses.values()];
+    let itemStatus: "passed" | undefined;
+    if (calendarMonth) {
+      if (!group.date.startsWith(calendarMonth)) return [];
+      if (group.date < today) itemStatus = "passed";
+    } else if (group.date < today) return [];
+    else if (wanted === "week" && group.date > weekEnd) return [];
+    else if (wanted === "month" && group.date > monthEnd) return [];
+    if (wanted === "unpaid" && !calendarMonth) horsesOn = horsesOn.filter((horse) => horse.status === "nominated");
+    if (!horsesOn.length) return [];
+    horsesOn.sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+    const foalHorse = horsesOn.find((horse) => horse.expectedFoal);
+    const payee = group.payee;
+    return [{
+      date: group.date,
+      dueOn: group.date,
+      type: "deadline",
+      kind: "deadline",
+      pointed: horsesOn.some((horse) => horse.status !== "eligible"),
+      raceId: group.race.id,
+      raceName: group.race.name,
+      deadlineId: group.deadline.id,
+      label: group.deadline.label,
+      amountCents: group.deadline.amountCents,
+      race: group.race,
+      deadline: group.deadline,
+      eligibleHorses: horsesOn,
+      count: horsesOn.length,
+      ...(itemStatus ? { status: itemStatus } : {}),
+      ...(foalHorse ? { expectedFoal: true, damName: foalHorse.damName ?? "", foalYear: foalHorse.foalYear ?? null } : {}),
+      paymentStatus: horsesOn.every((horse) => horse.status === "paid") ? "paid" : "unpaid",
+      payeeName: text(payee?.name),
+      paymentUrl: verifiedPayUrl(payee),
+      howToPay: text(payee?.notes) || "",
+    }];
+  });
+  items.push(...deadlineItems);
+  items.sort((a, b) => String(a.date ?? "9999-99-99").localeCompare(String(b.date ?? "9999-99-99")) || String(a.raceName ?? "").localeCompare(String(b.raceName ?? "")));
   const filtered = items.filter((item) => {
     if (picked.types && !picked.types.has(String(item.type ?? ""))) return false;
-    if (!wanted) return true;
-    if (wanted === "unpaid") return item.kind === "deadline" && !DONE_PAY.has(String(item.paymentStatus ?? "unpaid"));
+    if (item.kind === "deadline") return true;
+    if (calendarMonth) return false;
+    if (wanted === "unpaid") return false;
     const due = item.date as string | null;
-    return !!due && due >= today && due <= end;
+    if (!due || due < today) return false;
+    if (wanted === "week") return due <= weekEnd;
+    if (wanted === "month") return due <= monthEnd;
+    return true;
   });
   const raceKey = (item: Record<string, unknown>) => {
     if (typeof item.raceId === "string" && item.raceId) return item.raceId;
@@ -1597,7 +1683,7 @@ export async function scheduleFor(viewer: string, horseId: string | null, window
   };
   const counts = await raceDocumentCounts(filtered.map(raceKey));
   const schedule: Record<string, unknown>[] = filtered.map((item) => ({ ...item, documentCount: counts.get(raceKey(item)) ?? 0 }));
-  return { schedule, items: schedule };
+  return { schedule, items: schedule, skipped };
 }
 
 export async function upcoming(viewer: string) {
