@@ -3,7 +3,7 @@
  * Members only receive published races and verified, published deadlines.
  */
 import { utahToday } from "./appTime";
-import { eventDate, eventLabel, eventType, eventsFor, parseTypes, presentEvent } from "./nominationEvents";
+import { eventDate, eventLabel, eventType, eventsFor, inRaceIdChunks, parseTypes, presentEvent } from "./nominationEvents";
 import { careVisitOpen, horseAccess, ownerIds, type HorseAccess } from "./communityHorses";
 import { isProduction } from "./site";
 import {
@@ -505,7 +505,8 @@ export async function loadCatalog(admin: boolean): Promise<Catalog> {
 }
 
 async function readCatalog(admin: boolean): Promise<Catalog> {
-  const raceQuery = supabase.from("nomination_races").select("*").limit(500);
+  // id is unique, so a table larger than this cap still returns the same races.
+  const raceQuery = supabase.from("nomination_races").select("*").order("id").limit(500);
   const [raceResult, regionResult] = await Promise.all([
     admin ? raceQuery : raceQuery.eq("status", "published"),
     supabase.from("nomination_regions").select("id,slug,name,sort").limit(50),
@@ -532,10 +533,12 @@ async function readCatalog(admin: boolean): Promise<Catalog> {
     });
   }
   if (!ids.length) return catalog;
-  const deadlineQuery = supabase.from("nomination_deadlines").select("*").in("race_id", ids).limit(2000);
   const [deadlines, links, tracks] = await Promise.all([
-    admin ? deadlineQuery : deadlineQuery.eq("status", "published").eq("verification", "verified"),
-    supabase.from("nomination_race_regions").select("race_id,region_id").in("race_id", ids).limit(2000),
+    inRaceIdChunks(ids, (chunk) => {
+      const deadlineQuery = supabase.from("nomination_deadlines").select("*").in("race_id", chunk).limit(2000);
+      return admin ? deadlineQuery : deadlineQuery.eq("status", "published").eq("verification", "verified");
+    }),
+    inRaceIdChunks(ids, (chunk) => supabase.from("nomination_race_regions").select("race_id,region_id").in("race_id", chunk).limit(2000)),
     supabase.from("nomination_tracks").select("*").limit(500),
   ]);
   if (deadlines.error) throwDb(deadlines.error);
@@ -712,10 +715,15 @@ export async function listFilters(query: Record<string, unknown> = {}) {
   };
 }
 
+/** Dates from today still fit. The rows that used to fill this cap were older than today. */
+const CALENDAR_ITEM_CAP = 500;
+
 export async function listRaces(query: Record<string, unknown>, viewer = "") {
   const month = text(query.month);
-  let from = text(query.from);
-  let to = text(query.to);
+  const askedFrom = text(query.from);
+  const askedTo = text(query.to);
+  let from = askedFrom;
+  let to = askedTo;
   if (month && !/^\d{4}-\d{2}$/.test(month)) throw new NominationError(400, "Month is YYYY-MM.", "invalid");
   if ((from && !/^\d{4}-\d{2}-\d{2}$/.test(from)) || (to && !/^\d{4}-\d{2}-\d{2}$/.test(to))) {
     throw new NominationError(400, "Dates are YYYY-MM-DD.", "invalid");
@@ -788,9 +796,17 @@ export async function listRaces(query: Record<string, unknown>, viewer = "") {
     fitsHorseCount: fits.get(race.id as string)?.eligible ?? 0,
     fitsYourHorses: (fits.get(race.id as string)?.eligible ?? 0) > 0,
   }));
-  const items = calendarItems(catalog, loaded.rows, matched.map((race) => race.id as string), from, to)
+  // A from, to, or month keeps that window. Otherwise items start today, so the cap is the next dates.
+  const windowAsked = Boolean(month || askedFrom || askedTo);
+  const items = calendarItems(
+    catalog,
+    loaded.rows,
+    matched.map((race) => race.id as string),
+    windowAsked ? from : today,
+    windowAsked ? to : "",
+  )
     .filter((item) => !picked.types || picked.types.has(item.type))
-    .slice(0, 500);
+    .slice(0, CALENDAR_ITEM_CAP);
   return { races: withCounts, items, total: matched.length, limit, offset };
 }
 

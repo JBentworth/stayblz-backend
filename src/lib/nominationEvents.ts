@@ -52,9 +52,35 @@ export function presentEvent(row: Record<string, unknown>) {
   };
 }
 
-export async function eventsFor(raceIds: string[], publishedOnly: boolean) {
-  if (!raceIds.length) return { rows: [] as Record<string, unknown>[], error: null as unknown };
-  const query = supabase.from("nomination_race_events").select("*").in("race_id", raceIds).limit(2000);
-  const { data, error } = publishedOnly ? await query.eq("status", "published") : await query;
-  return { rows: (data ?? []) as Record<string, unknown>[], error };
+/** PostgREST sends `.in("race_id")` in the URL. A few hundred uuids can exceed that limit. */
+export const RACE_ID_CHUNK = 100;
+
+type ChunkError = { code?: string; message?: string } | null;
+type ChunkPage = { data: any[] | null; error: ChunkError };
+
+export async function inRaceIdChunks(
+  raceIds: string[],
+  load: (chunk: string[]) => PromiseLike<ChunkPage>,
+): Promise<{ data: any[]; error: ChunkError }> {
+  const chunks: string[][] = [];
+  for (let start = 0; start < raceIds.length; start += RACE_ID_CHUNK) chunks.push(raceIds.slice(start, start + RACE_ID_CHUNK));
+  const parts = await Promise.all(chunks.map((chunk) => load(chunk)));
+  const data: any[] = [];
+  for (const part of parts) {
+    if (part.error) return { data, error: part.error };
+    if (part.data) data.push(...part.data);
+  }
+  return { data, error: null };
+}
+
+export async function eventsFor(
+  raceIds: string[],
+  publishedOnly: boolean,
+): Promise<{ rows: Record<string, unknown>[]; error: ChunkError }> {
+  if (!raceIds.length) return { rows: [], error: null };
+  const loaded = await inRaceIdChunks(raceIds, (chunk) => {
+    const query = supabase.from("nomination_race_events").select("*").in("race_id", chunk).limit(2000);
+    return publishedOnly ? query.eq("status", "published") : query;
+  });
+  return { rows: (loaded.data ?? []) as Record<string, unknown>[], error: loaded.error };
 }

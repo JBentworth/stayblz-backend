@@ -293,7 +293,7 @@ Query:
 - `region` (slug), `month` (`YYYY-MM`), `from`, `to` (`YYYY-MM-DD`) stay as before. A race matches when a visible deadline `dueOn`, or `raceDateStart` / `raceDateEnd`, falls in the range. When more than one filter is set, all of them must match.
 - `limit` is 1 to 100, default 50. `offset` is zero or more, default 0.
 
-Only published races with a verified published deadline are returned. Soonest next deadline first, then name. `total` is the match count before the page. `items` is the calendar rows for every match, not only the page, capped at 500. Each race card includes `state` and `track.slug`. `purseCents` is the added purse, or the estimated purse when the added purse is empty, and it is left off when neither is on file. `distance`, `formUrl` (the official form), `age` (`min` and `max`), and `sex` are included only when that fact is on file.
+Only published races with a verified published deadline are returned. Soonest next deadline first, then name. `total` is the match count before the page. `items` is the calendar rows for every match, not only the page, capped at 500. When `month`, `from`, and `to` are all omitted, those rows start at today in Utah (America/Denver) and run forward, so the cap keeps upcoming dates. Sending any of those three keeps that window, including past dates. Which races match does not change: with no window, every visible race still matches. Each race card includes `state` and `track.slug`. `purseCents` is the added purse, or the estimated purse when the added purse is empty, and it is left off when neither is on file. `distance`, `formUrl` (the official form), `age` (`min` and `max`), and `sex` are included only when that fact is on file.
 
 ```json
 {
@@ -509,7 +509,7 @@ The horse must already be nominated to that race. An owner or a trainer who can 
 
 A race can carry a `seriesKey` (lowercase letters, numbers, and hyphens). Races that share a key are one series, such as futurity trials and the final. The key is on the race card and on `GET /api/nominations/races/:raceId`.
 
-`GET /api/nominations/races` still returns `races`. It also returns `items`: deadlines and published race-day events in the same `month`, `from`, or `to` window, sorted by date. Each item has `type`, `date`, `raceId`, `raceName`, `seriesKey`, `trackName`, `id`, `kind`, and `label`. `type` is `deadline`, `trial`, `final`, `stakes`, `consolation`, or `entry_box`. `kind` for an event is the stored value, so a stakes day is `type: "stakes"` and `kind: "stakes_day"`.
+`GET /api/nominations/races` still returns `races`. It also returns `items`: deadlines and published race-day events, sorted by date. With `month`, `from`, or `to`, `items` uses that window. With none of them, `items` starts at today in Utah and runs forward. The list is capped at 500. Each item has `type`, `date`, `raceId`, `raceName`, `seriesKey`, `trackName`, `id`, `kind`, and `label`. `type` is `deadline`, `trial`, `final`, `stakes`, `consolation`, or `entry_box`. `kind` for an event is the stored value, so a stakes day is `type: "stakes"` and `kind: "stakes_day"`.
 
 `types` is a comma-separated filter on that list and on both schedule routes. Allowed values are `deadline`, `trial`, `final`, `stakes`, `consolation`, `entry_box`, and `race`. An unknown value is **400** `invalid`. The month list stays signed in. It is not a public page.
 
