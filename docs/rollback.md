@@ -214,6 +214,18 @@ pm2 reload ecosystem.config.cjs --update-env
 pm2 save
 ```
 
+## Nomination bulk verify and search
+
+`NOMINATIONS_BULK_VERIFY` is off unless it is exactly `on`. Off means a signed-in admin gets 404 from `GET /api/admin/nominations/drafts`, `POST /api/admin/nominations/verify-bulk`, and `POST /api/admin/nominations/unverify-bulk`. `GET /api/features` reports `nominationsBulkVerify: false`. Member search (`GET /api/nominations/races` and `GET /api/nominations/filters`) stays with the nominations calendar flag. Set the bulk line to `off` or delete it, then reload:
+
+```
+cd ~/stayblz-backend
+pm2 reload ecosystem.config.cjs --update-env
+pm2 save
+```
+
+The columns can stay. To remove them, with Jason's approval, after the bulk flag is off and this API is no longer deployed: apply `migrations/202612230001_nomination_bulk_search.down.sql`. It drops the verify-batch tables, `nomination_tracks.slug`, `nomination_races.state`, and `verified_at` on races and deadlines. It does not delete races, deadlines, documents, or tracks.
+
 The tables can stay. They are additive. To remove them, with Jason's approval, after the flag is off and these routes are no longer deployed: apply `migrations/202612200001_nominations_calendar.down.sql`. It drops the nominations tables, including reminder prefs, sent rows, extra reminders, race-day events, event reminder rows, official document rows, and owner document rows. `series_key` is on `nomination_races` and goes away with that table. It drops the private `nomination-documents` storage bucket when that table exists. It drops the `state_bred`, `in_foal_to`, and `cover_date` columns on `owner_horses`. It removes the `nomination` notification kind only when no alert uses it. It does not delete horses, accounts, catalog rows, or files that were already removed with their rows.
 
 ## Nomination pay

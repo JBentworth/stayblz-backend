@@ -1,10 +1,11 @@
 import express, { Router, type Request, type Response } from "express";
 import { requireAuth, requireRole, type AuthenticatedRequest } from "../middleware/auth";
 import { asyncRoute } from "../middleware/asyncRoute";
-import { nominationsOn } from "../lib/features";
+import { nominationsBulkVerifyOn, nominationsOn } from "../lib/features";
 import { NominationError, loadCatalog } from "../lib/nominations";
 import { supabase } from "../lib/supabase";
 import * as admin from "../lib/nominationAdmin";
+import * as bulk from "../lib/nominationBulk";
 import * as docs from "../lib/nominationDocuments";
 
 const router = Router();
@@ -15,6 +16,34 @@ router.use((_req, res, next) => (nominationsOn() ? next() : hidden(res)));
 router.use(requireRole("admin"));
 
 const me = (req: Request) => (req as AuthenticatedRequest).user.id;
+const bulkHidden = (res: Response) => res.status(404).json({ error: "Route not found.", code: "route_not_found" });
+
+router.get("/drafts", asyncRoute(async (req, res) => {
+  if (!nominationsBulkVerifyOn()) return bulkHidden(res);
+  try {
+    res.json(await bulk.draftCounts(me(req)));
+  } catch (err) {
+    fail(res, err);
+  }
+}));
+
+router.post("/verify-bulk", asyncRoute(async (req, res) => {
+  if (!nominationsBulkVerifyOn()) return bulkHidden(res);
+  try {
+    res.json(await bulk.verifyBulk(me(req), req.body ?? {}));
+  } catch (err) {
+    fail(res, err);
+  }
+}));
+
+router.post("/unverify-bulk", asyncRoute(async (req, res) => {
+  if (!nominationsBulkVerifyOn()) return bulkHidden(res);
+  try {
+    res.json(await bulk.unverifyBulk(me(req), req.body ?? {}));
+  } catch (err) {
+    fail(res, err);
+  }
+}));
 
 function fail(res: Response, err: unknown) {
   if (err instanceof NominationError) return res.status(err.status).json({ error: err.message, code: err.code });
