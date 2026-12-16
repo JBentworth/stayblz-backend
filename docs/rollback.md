@@ -242,6 +242,12 @@ pm2 save
 
 The tables can stay. To remove them, with Jason's approval, after both flags are off and these routes are no longer deployed: apply `migrations/202612220001_nomination_pay.down.sql`. It drops `nomination_payments`, `nomination_filled_forms`, and `nomination_form_templates`, and drops `verified_at` on `nomination_payees`. It does not delete horses, races, official forms, or payee rows.
 
+## Nomination schedule markers
+
+No flag and no migration. My schedule also lists a verified deadline when one of the member's horses is eligible for that race by the rules on file (breed and age, and the other rules when they are set) and the date falls in the current month or the next one. Races the horse is already pointed at stay as they were.
+
+To roll back, deploy the previous API commit and reload. The schedule goes back to pointed horses and expected foals only. No tables change.
+
 ## Nomination schedule speed
 
 No flag and no migration. `GET /api/nominations/my-schedule` reads the member's horses in one query and the published race list in parallel with that, and remembers the published list in the API process for 15 seconds. `GET /api/nominations/regions`, `/tracks`, and `/races` send `Cache-Control: private, max-age=15`. The schedule answer stays uncached because it includes which payments are marked paid.

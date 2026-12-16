@@ -1513,8 +1513,34 @@ export async function scheduleFor(viewer: string, horseId: string | null, window
         }, opened.horse, nomination.subject === "expected_foal", foal?.damName ?? opened.horse.name, (nomination.foal_year as number | null) ?? foal?.foalYear ?? null, undefined));
       }
     }
-    if (!foal) continue;
     const href = `/community/horses/${opened.horse.id}`;
+    // The schedule calendar is drawn from this response. Keep the current month and the next one,
+    // which is what This month and the following calendar page ask for, and leave older seasons out.
+    const monthStart = `${today.slice(0, 7)}-01`;
+    const horizon = shiftDay(monthStart, 62);
+    for (const race of catalog.races) {
+      if (mine.some((row) => row.race_id === race.id && row.subject !== "expected_foal" && POINTED.has(String(row.status)))) continue;
+      if (judge(facts, rulesOf(race), href, false, false).bucket !== "eligible") continue;
+      const track = race.track_id ? catalog.tracks.get(race.track_id as string) : undefined;
+      for (const deadline of deadlinesFor(catalog, race.id as string)) {
+        const due = day(deadline.due_on);
+        if (!due || due < monthStart || due > horizon) continue;
+        const payee = (deadline.payee_id ? catalog.payees.get(deadline.payee_id as string) : undefined) ?? (race.payee_id ? catalog.payees.get(race.payee_id as string) : undefined);
+        items.push(flatItem({
+          date: due,
+          type: "deadline",
+          kind: "deadline",
+          pointed: false,
+          subject: subjectView(opened.horse, null, null),
+          race: { id: race.id, name: race.name, year: race.year, grade: race.grade ?? "", trackName: track?.name ?? "" },
+          nominationStatus: null,
+          deadline: { id: deadline.id, label: deadline.label ?? "", kind: deadline.kind, dueOn: due, amountCents: deadline.amount_cents ?? null },
+          paymentStatus: "unpaid",
+          amountDueCents: deadline.amount_cents ?? null,
+        }, opened.horse, false, "", null, payee));
+      }
+    }
+    if (!foal) continue;
     let extra = 0;
     const foalRaces = catalog.races
       .map((race) => {

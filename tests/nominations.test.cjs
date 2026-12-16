@@ -730,3 +730,47 @@ test("a trial reminder is sent once, 7 days before, and the off switch skips it"
   await notifySettled();
   assert.equal((await db.query("select count(*)::int as n from chat_alerts where ref = $1", [ref])).rows[0].n, 1);
 });
+
+test("a horse that matches a race shows on the week, the month, and the calendar month", async () => {
+  const { utahToday } = require("../dist/lib/appTime");
+  const today = utahToday();
+  const [year, month, day] = today.split("-").map(Number);
+  const due = new Date(Date.UTC(year, month - 1, day + 2)).toISOString().slice(0, 10);
+  const age = Number(today.slice(0, 4)) - 2024;
+  const dash = crypto.randomUUID();
+  const dashDue = crypto.randomUUID();
+  const hidden = crypto.randomUUID();
+  const tbRace = crypto.randomUUID();
+  const tbDue = crypto.randomUUID();
+  await db.query(
+    `insert into nomination_races (id, name, year, track_id, status, eligibility_breed, age_min, age_max, source_kind, last_verified_on, source_label)
+     values ($1, 'Week Dash', $2, $3, 'published', 'quarter_horse', $4, $4, 'official', $5, 'Los Alamitos'),
+            ($6, 'Week Thoroughbred', $2, $3, 'published', 'thoroughbred', $4, $4, 'official', $5, 'Los Alamitos')`,
+    [dash, Number(today.slice(0, 4)), track, age, today, tbRace],
+  );
+  await db.query(
+    `insert into nomination_deadlines (id, race_id, seq, kind, label, due_on, amount_cents, status, verification, source_kind, source_url, last_verified_on)
+     values
+      ($1, $2, 1, 'sustaining', 'Sustaining payment', $3, 20000, 'published', 'verified', 'official', 'https://example.com/week-dash', $4),
+      ($5, $2, 2, 'late_payment', 'Not checked yet', $3, 10000, 'draft', 'unverified', 'calendar_lead', '', null),
+      ($6, $7, 1, 'sustaining', 'Sustaining payment', $3, 20000, 'published', 'verified', 'official', 'https://example.com/week-tb', $4)`,
+    [dashDue, dash, due, today, hidden, tbDue, tbRace],
+  );
+  const named = (body, raceName) => (body.schedule ?? []).filter((row) => row.raceName === raceName && row.horseName === "Fast Colt");
+  const week = await call("/api/nominations/my-schedule?window=week", tokens.owner);
+  assert.equal(week.status, 200, JSON.stringify(week.data));
+  assert.equal(named(week.data, "Week Dash").length, 1);
+  assert.equal(named(week.data, "Week Dash")[0].date, due);
+  assert.equal(named(week.data, "Week Thoroughbred").length, 0);
+  assert.equal((week.data.schedule ?? []).some((row) => row.deadlineId === hidden), false);
+  const monthView = await call("/api/nominations/my-schedule?window=month", tokens.owner);
+  assert.equal(monthView.status, 200, JSON.stringify(monthView.data));
+  assert.equal(named(monthView.data, "Week Dash").length, 1);
+  const calendar = await call(`/api/nominations/races?month=${due.slice(0, 7)}`, tokens.owner);
+  assert.equal(calendar.status, 200, JSON.stringify(calendar.data));
+  assert.equal(calendar.headers.get("cache-control"), "private, max-age=15");
+  assert.equal((calendar.data.items ?? []).some((row) => row.raceId === dash && row.date === due && row.trackName === "Los Alamitos"), true);
+  assert.equal((calendar.data.items ?? []).some((row) => row.id === hidden), false);
+  const stranger = await call("/api/nominations/my-schedule?window=week", tokens.stranger);
+  assert.equal((stranger.data.schedule ?? []).some((row) => row.raceName === "Week Dash"), false);
+});
