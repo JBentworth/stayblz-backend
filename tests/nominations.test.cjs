@@ -667,6 +667,20 @@ test("a futurity trial finds the nomination saved on the series, and an unknown 
   assert.equal(missing.data.error, "That nomination was not found.");
 });
 
+test("the race page asks for copies with the horse id and that race id, even when no nomination row is stored", async () => {
+  const raceId = crypto.randomUUID();
+  await db.query(
+    "insert into nomination_races (id, name, year, track_id, status, source_kind) values ($1, '2027 New Mexican Spring Futurity (RG2)', 2027, $2, 'published', 'official')",
+    [raceId, track],
+  );
+  const listed = await call(`/api/nominations/horses/${colt}/nominations/${raceId}/documents`, tokens.owner);
+  assert.equal(listed.status, 200, JSON.stringify(listed.data));
+  assert.deepEqual(listed.data.documents, []);
+  const unknown = await call(`/api/nominations/horses/${colt}/nominations/${crypto.randomUUID()}/documents`, tokens.owner);
+  assert.equal(unknown.status, 404);
+  assert.equal(unknown.data.error, "That nomination was not found.");
+});
+
 test("race-day events stay staged until verified, then show on the timeline and calendar", async () => {
   const admin = crypto.randomUUID();
   await db.query("insert into auth.users(id, email) values ($1, $2)", [admin, "nom-events@example.test"]);

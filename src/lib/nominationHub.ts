@@ -105,13 +105,19 @@ export function filledLinkCount(rows: HubTrack[] = seed) {
   return rows.filter(hasLink).length;
 }
 
+/** Wikipedia titles carry a qualifier such as "(race track)" or "(casino)". The source URL stays on `sources`. */
+export function trackDisplayName(name: string) {
+  const stripped = name.replace(/\s+\([^)]*\)\s*$/, "").trim();
+  return stripped || name;
+}
+
 export function listHubTracks(query: string, meetings: StoredMeeting[]) {
   const needle = fold(query);
   return seed
     .filter((track) => !needle || fold(track.name).includes(needle) || fold(track.state ?? "").includes(needle))
     .map((track) => ({
       id: track.id,
-      name: track.name,
+      name: trackDisplayName(track.name),
       city: track.city,
       state: track.state,
       surfaces: track.surfaces,
@@ -148,7 +154,7 @@ export function hubTrackDetail(id: string, catalog: Catalog, meetings: StoredMee
   if (!track) return null;
   return {
     id: track.id,
-    name: track.name,
+    name: trackDisplayName(track.name),
     city: track.city,
     state: track.state,
     surfaces: track.surfaces,

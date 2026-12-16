@@ -77,6 +77,12 @@ test("the hub flag is exact, and a track page lists only links read from the tra
   assert.equal(quiet.body.track.state, "CA");
   assert.equal(quiet.body.track.association, null);
 
+  const laurel = await get("/api/nominations/tracks?q=laurel");
+  assert.equal(laurel.body.tracks[0].name, "Laurel Park");
+  assert.match(laurel.body.tracks[0].sources.city, /^https:\/\/en\.wikipedia\.org\//);
+  const delaware = await get("/api/nominations/tracks/delaware-park-casino");
+  assert.equal(delaware.body.track.name, "Delaware Park");
+
   assert.equal((await get("/api/nominations/tracks/not-a-track")).status, 404);
   const state = await get("/api/nominations/tracks?q=ky");
   assert.ok(state.body.tracks.some((row) => row.id === "churchill-downs"));
