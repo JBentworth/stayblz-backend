@@ -215,6 +215,18 @@ pm2 save
 
 The tables can stay. To remove them, with Jason's approval, after both flags are off and these routes are no longer deployed: apply `migrations/202612220001_nomination_pay.down.sql`. It drops `nomination_payments`, `nomination_filled_forms`, and `nomination_form_templates`, and drops `verified_at` on `nomination_payees`. It does not delete horses, races, official forms, or payee rows.
 
+## Stable Inventory cards
+
+`FEATURE_STABLE_INVENTORY_CARDS` is off unless it is exactly `on`. Missing, empty, `ON`, or `off` leaves it off. `GET /api/features` reports `stableInventoryCards`. To turn the new Inventory card grid off, set the line to `off` or delete it, then reload:
+
+```
+cd ~/stayblz-backend
+pm2 reload ecosystem.config.cjs --update-env
+pm2 save
+```
+
+No tables change.
+
 ## Dam's sire
 
 `owner_horses.dam_sire` is a nullable name, up to 80 characters, the same limit as sire and dam. The horse read returns it as `damSire`. A save that leaves `damSire` out does not change it. To remove the column, with Jason's approval, after this API is no longer deployed: apply `migrations/202612210001_horse_dam_sire.down.sql`. It drops only that column.

@@ -56,6 +56,7 @@ export function featureFlags() {
     nominationsCalendar: nominationsOn(),
     nominationPay: nominationPayOn(),
     nominationChecks: nominationChecksOn(),
+    stableInventoryCards: stableInventoryCardsOn(),
   };
 }
 
@@ -92,6 +93,11 @@ export function nominationPayOn() {
 /** Off unless the value is exactly "on". No payment processor is called either way. */
 export function nominationChecksOn() {
   return (process.env.NOMINATION_CHECKS ?? "").trim() === "on";
+}
+
+/** Off unless the value is exactly "on". Missing leaves the stable Inventory card grid off. */
+export function stableInventoryCardsOn() {
+  return (process.env.FEATURE_STABLE_INVENTORY_CARDS ?? "").trim() === "on";
 }
 
 const hidden = (res: Response) => res.status(404).json({ error: "Route not found.", code: "route_not_found" });
