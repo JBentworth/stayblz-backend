@@ -54,7 +54,7 @@ async function call(path, token, options = {}) {
     body: options.body ? JSON.stringify(options.body) : undefined,
   });
   const data = await response.json().catch(() => null);
-  return { status: response.status, data };
+  return { status: response.status, data, headers: response.headers };
 }
 
 before(async () => {
@@ -662,6 +662,8 @@ test("race-day events stay staged until verified, then show on the timeline and 
   assert.equal(month.status, 200, JSON.stringify(month.data));
   assert.equal(month.data.items.length > 0, true);
   assert.equal(month.data.items.every((row) => row.type === "trial"), true);
+  assert.equal(month.headers.get("cache-control"), "private, max-age=15");
+  assert.equal(trialsOnly.headers.get("cache-control"), "no-store");
   const bad = await call("/api/nominations/races?types=nope", tokens.owner);
   assert.equal(bad.status, 400);
   auth.destroySession(adminToken);
