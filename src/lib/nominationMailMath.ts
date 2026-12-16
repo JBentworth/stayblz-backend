@@ -1,10 +1,11 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { PDFDocument, StandardFonts } from "pdf-lib";
 
-/** The owner pays this on top of the nomination. PostGrid's own price comes out of it. */
+/** Stayblz's fee, on top of the nomination and on top of PostGrid's price. */
 export const MAILING_FEE_CENTS = 900;
-/** About $1.18, recorded as our cost. It is not added to the owner's total. */
-export const POSTGRID_CHEQUE_COST_CENTS = 118;
+/** The cheque itself. Each letter page beyond the cheque is EXTRA_PAGE_CENTS. */
+export const CHEQUE_CENTS = 118;
+export const EXTRA_PAGE_CENTS = 21;
 
 export const MAIL_STATUSES = [
   "pending_payment",
@@ -43,24 +44,48 @@ export type PayeeAddress = {
   zip?: string | null;
 };
 
-export function mailTotals(nominationCents: number) {
+/** Pages in the letter: the cover, then each page of the official form. */
+export async function extraLetterPages(formPdf: Buffer | null): Promise<number> {
+  let formPages = 0;
+  if (formPdf && formPdf.length) {
+    try {
+      const doc = await PDFDocument.load(formPdf);
+      formPages = doc.getPageCount();
+    } catch {
+      formPages = 0;
+    }
+  }
+  return 1 + Math.max(0, formPages);
+}
+
+/** Cheque at $1.18, plus $0.21 for every letter page. */
+export function mailingCostCents(extraPages: number) {
+  const extra = Number.isInteger(extraPages) && extraPages > 0 ? extraPages : 0;
+  return CHEQUE_CENTS + EXTRA_PAGE_CENTS * extra;
+}
+
+export function mailTotals(nominationCents: number, extraPages = 1) {
   if (!Number.isInteger(nominationCents) || nominationCents < 50 || nominationCents > 2_000_000_00) {
     return null;
   }
+  const mailingCents = mailingCostCents(extraPages);
   return {
     nominationCents,
+    mailingCents,
     feeCents: MAILING_FEE_CENTS,
-    totalCents: nominationCents + MAILING_FEE_CENTS,
-    providerCostCents: POSTGRID_CHEQUE_COST_CENTS,
+    totalCents: nominationCents + mailingCents + MAILING_FEE_CENTS,
+    providerCostCents: mailingCents,
   };
 }
 
-/** Dollars for the quote. The fee is 9, not 900. */
-export function quoteAmounts(nominationCents: number | null) {
-  const totals = nominationCents == null ? null : mailTotals(nominationCents);
-  if (!totals) return { nominationAmount: null as number | null, fee: 9, total: null as number | null };
+/** Dollars for the quote. The fee is 9, not 900. Postage is separate. */
+export function quoteAmounts(nominationCents: number | null, extraPages = 1) {
+  const mailingCost = mailingCostCents(extraPages) / 100;
+  const totals = nominationCents == null ? null : mailTotals(nominationCents, extraPages);
+  if (!totals) return { nominationAmount: null as number | null, mailingCost, fee: 9, total: null as number | null };
   return {
     nominationAmount: totals.nominationCents / 100,
+    mailingCost,
     fee: 9,
     total: totals.totalCents / 100,
   };

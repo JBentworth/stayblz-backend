@@ -154,16 +154,20 @@ after(async () => {
   if (server) await new Promise((resolve) => server.close(resolve));
 });
 
-test("the mailing fee is $9 and the cheque cost stays inside that fee", () => {
-  const totals = math.mailTotals(25000);
-  assert.equal(totals.feeCents, 900);
-  assert.equal(totals.totalCents, 25900);
-  assert.equal(totals.providerCostCents, 118);
-  assert.equal(totals.totalCents, totals.nominationCents + totals.feeCents);
-  const quote = math.quoteAmounts(25000);
+test("the $9 fee sits on top of the cheque and each extra page", () => {
+  const cover = math.mailTotals(25000, 1);
+  assert.equal(cover.feeCents, 900);
+  assert.equal(cover.mailingCents, 118 + 21);
+  assert.equal(cover.providerCostCents, cover.mailingCents);
+  assert.equal(cover.totalCents, 25000 + 139 + 900);
+  const longer = math.mailTotals(25000, 3);
+  assert.equal(longer.mailingCents, 118 + 63);
+  assert.equal(longer.totalCents, 25000 + longer.mailingCents + 900);
+  const quote = math.quoteAmounts(25000, 1);
   assert.equal(quote.fee, 9);
   assert.equal(quote.nominationAmount, 250);
-  assert.equal(quote.total, 259);
+  assert.equal(quote.mailingCost, 1.39);
+  assert.equal(quote.total, 260.39);
 });
 
 test("mail stays off unless the flag is exactly on, and a missing address is not guessed", async () => {

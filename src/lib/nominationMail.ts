@@ -11,6 +11,7 @@ import {
   estimateDelivery,
   mailAvailability,
   finalAcknowledgement,
+  extraLetterPages,
   mailTotals,
   nextMailStatus,
   quoteAmounts,
@@ -79,7 +80,7 @@ export type MailStore = {
 };
 
 export type MailCharger = {
-  start(input: { mailingId: string; nominationCents: number; feeCents: number; raceName: string; raceId: string }): Promise<{ checkoutUrl: string | null; clientSecret: string | null; providerRef: string }>;
+  start(input: { mailingId: string; nominationCents: number; mailingCents: number; feeCents: number; raceName: string; raceId: string }): Promise<{ checkoutUrl: string | null; clientSecret: string | null; providerRef: string }>;
   paid(providerRef: string): Promise<boolean>;
   refund(input: { providerRef: string; amountCents: number; idempotencyKey: string }): Promise<void>;
 };
@@ -121,13 +122,15 @@ function dollars(cents: number) {
   return (cents / 100).toLocaleString("en-US", { style: "currency", currency: "USD" });
 }
 
-export function presentQuote(context: MailContext, open: MailRow | null) {
+export async function presentQuote(context: MailContext, open: MailRow | null) {
   const gate = mailAvailability({ payee: context.payee, amountCents: context.amountCents });
-  const amounts = quoteAmounts(gate.available ? context.amountCents : null);
+  const extra = await extraLetterPages(context.formPdf);
+  const amounts = quoteAmounts(gate.available ? context.amountCents : null, extra);
   return {
     available: gate.available,
     ...(gate.available ? {} : { reason: gate.reason }),
     nominationAmount: amounts.nominationAmount,
+    mailingCost: amounts.mailingCost,
     fee: amounts.fee,
     total: amounts.total,
     payee: gate.available ? gate.payee : null,
@@ -140,7 +143,7 @@ export function presentQuote(context: MailContext, open: MailRow | null) {
 export async function mailQuote(viewer: string, horseId: string, raceId: string) {
   const context = await store().context(viewer, horseId, raceId);
   const open = await store().findOpen(horseId, raceId);
-  return presentQuote(context, open && open.accountId === viewer ? open : null);
+  return await presentQuote(context, open && open.accountId === viewer ? open : null);
 }
 
 export async function startMail(viewer: string, horseId: string, raceId: string, acknowledgedFinalAt: unknown) {
@@ -149,7 +152,7 @@ export async function startMail(viewer: string, horseId: string, raceId: string,
   if (!gate.available || context.amountCents == null) {
     throw new NominationError(400, gate.available ? "The nomination amount isn't set." : gate.reason, "mail_unavailable");
   }
-  const totals = mailTotals(context.amountCents);
+  const totals = mailTotals(context.amountCents, await extraLetterPages(context.formPdf));
   if (!totals) throw new NominationError(400, "The nomination amount isn't set.", "mail_unavailable");
   const acknowledged = finalAcknowledgement(acknowledgedFinalAt);
   if (!acknowledged) {
@@ -201,6 +204,7 @@ export async function startMail(viewer: string, horseId: string, raceId: string,
   const session = await charger().start({
     mailingId: row.id,
     nominationCents: row.nominationCents,
+    mailingCents: row.providerCostCents ?? 0,
     feeCents: row.feeCents,
     raceName: row.raceName,
     raceId: row.raceId,
@@ -353,8 +357,12 @@ const stripeCheckout: MailCharger = {
     body.set("line_items[0][price_data][product_data][name]", `Nomination — ${input.raceName}`.slice(0, 120));
     body.set("line_items[1][quantity]", "1");
     body.set("line_items[1][price_data][currency]", "usd");
-    body.set("line_items[1][price_data][unit_amount]", String(input.feeCents));
-    body.set("line_items[1][price_data][product_data][name]", "Stayblz mailing fee $9.00");
+    body.set("line_items[1][price_data][unit_amount]", String(input.mailingCents));
+    body.set("line_items[1][price_data][product_data][name]", "Mailing & postage");
+    body.set("line_items[2][quantity]", "1");
+    body.set("line_items[2][price_data][currency]", "usd");
+    body.set("line_items[2][price_data][unit_amount]", String(input.feeCents));
+    body.set("line_items[2][price_data][product_data][name]", "Stayblz mailing fee $9.00");
     body.set("metadata[mailingId]", input.mailingId);
     body.set("payment_intent_data[metadata][mailingId]", input.mailingId);
     const response = await fetch("https://api.stripe.com/v1/checkout/sessions", {
