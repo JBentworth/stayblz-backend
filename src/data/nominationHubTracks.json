@@ -1,75 +1,222 @@
 [
   {
-    "id": "los-alamitos",
-    "name": "Los Alamitos",
-    "city": null,
-    "state": null,
+    "id": "arapahoe-park",
+    "name": "Arapahoe Park",
+    "city": "Aurora",
+    "state": "CO",
     "surfaces": null,
-    "photo": null,
-    "website": "https://www.losalamitos.com/",
+    "photo": {
+      "url": "https://upload.wikimedia.org/wikipedia/commons/6/66/Bally%27s_Arapahoe_Park_logo.png?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+      "credit": "Bally's Corporation",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Bally%27s_Arapahoe_Park_logo.png",
+      "licence": "Public domain",
+      "takedown": false
+    },
+    "website": "https://casinos.ballys.com/arapahoe-park/",
     "racingOffice": null,
     "horsemen": null,
     "conditionBook": null,
     "stallApplication": null,
     "stakes": null,
+    "association": "https://nationalhbpa.com/affiliate-directory/colorado-hbpa/",
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": "https://en.wikipedia.org/wiki/Arapahoe_Park",
+      "state": "https://en.wikipedia.org/wiki/Arapahoe_Park",
+      "surfaces": null
+    },
+    "lastVerified": "2026-12-16"
+  },
+  {
+    "id": "arizona-downs",
+    "name": "Arizona Downs",
+    "city": "Prescott Valley",
+    "state": "AZ",
+    "surfaces": null,
+    "photo": null,
+    "website": null,
+    "racingOffice": null,
+    "horsemen": null,
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": null,
+    "association": "https://nationalhbpa.com/arizona-hbpa/",
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": "https://en.wikipedia.org/wiki/Arizona_Downs",
+      "state": "https://en.wikipedia.org/wiki/Arizona_Downs",
+      "surfaces": null
+    },
+    "lastVerified": "2026-12-16"
+  },
+  {
+    "id": "belmont",
+    "name": "Belmont Park",
+    "city": "Elmont",
+    "state": "NY",
+    "surfaces": [
+      "dirt"
+    ],
+    "photo": {
+      "url": "https://upload.wikimedia.org/wikipedia/commons/9/97/Belmont_Park_aerial_2021.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+      "credit": "Antony-22",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Belmont_Park_aerial_2021.jpg",
+      "licence": "CC BY-SA 4.0",
+      "takedown": false
+    },
+    "website": "https://www.nyra.com/belmont/",
+    "racingOffice": null,
+    "horsemen": "https://www.nyra.com/belmont/horsemen",
+    "conditionBook": null,
+    "stallApplication": "https://www.nyra.com/filer/canonical/1791899000/59374/",
+    "stakes": "https://www.nyra.com/belmont/racing/stakes-schedule",
     "association": null,
-    "phone": null
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": "https://en.wikipedia.org/wiki/Belmont_Park",
+      "state": "https://en.wikipedia.org/wiki/Belmont_Park",
+      "surfaces": "https://en.wikipedia.org/wiki/Belmont_Park"
+    },
+    "lastVerified": "2026-12-16"
+  },
+  {
+    "id": "belterra-park-gaming-and-entertainment-center",
+    "name": "Belterra Park Gaming & Entertainment Center",
+    "city": "Cincinnati",
+    "state": "OH",
+    "surfaces": [
+      "turf"
+    ],
+    "photo": {
+      "url": "https://upload.wikimedia.org/wikipedia/commons/9/9e/Belterra_Park_logo.svg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+      "credit": "Belterra Park Gaming & Entertainment Center",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Belterra_Park_logo.svg",
+      "licence": "Public domain",
+      "takedown": false
+    },
+    "website": null,
+    "racingOffice": null,
+    "horsemen": null,
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": null,
+    "association": "https://nationalhbpa.com/ohio-hbpa/",
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": "https://en.wikipedia.org/wiki/Belterra_Park_Gaming_%26_Entertainment_Center",
+      "state": "https://en.wikipedia.org/wiki/Belterra_Park_Gaming_%26_Entertainment_Center",
+      "surfaces": "https://en.wikipedia.org/wiki/Belterra_Park_Gaming_%26_Entertainment_Center"
+    },
+    "lastVerified": "2026-12-16"
+  },
+  {
+    "id": "canterbury-park",
+    "name": "Canterbury Park",
+    "city": "Shakopee",
+    "state": "MN",
+    "surfaces": null,
+    "photo": {
+      "url": "https://upload.wikimedia.org/wikipedia/commons/6/62/Canterburyparkfront.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+      "credit": "RxS at English Wikipedia",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Canterburyparkfront.jpg",
+      "licence": "Public domain",
+      "takedown": false
+    },
+    "website": "https://www.canterburypark.com/",
+    "racingOffice": null,
+    "horsemen": null,
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": null,
+    "association": "https://nationalhbpa.com/affiliate-directory/minnesota-hbpa/",
+    "bookkeeper": null,
+    "phone": "9524457223",
+    "sources": {
+      "city": "https://en.wikipedia.org/wiki/Canterbury_Park",
+      "state": "https://en.wikipedia.org/wiki/Canterbury_Park",
+      "surfaces": null
+    },
+    "lastVerified": "2026-12-16"
   },
   {
     "id": "churchill-downs",
     "name": "Churchill Downs",
-    "city": null,
-    "state": null,
+    "city": "Louisville",
+    "state": "KY",
     "surfaces": null,
-    "photo": null,
+    "photo": {
+      "url": "https://upload.wikimedia.org/wikipedia/commons/1/19/Churchill_Downs_-_Louisville_Kentucky.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+      "credit": "TEDD LiGGETT",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Churchill_Downs_-_Louisville_Kentucky.jpg",
+      "licence": "CC BY-SA 4.0",
+      "takedown": false
+    },
     "website": "https://www.churchilldowns.com/",
     "racingOffice": null,
     "horsemen": "https://www.churchilldowns.com/horsemen/",
     "conditionBook": "https://www.churchilldowns.com/wp-content/uploads/sites/3/2026/10/RACE-2277_2026-Fall-Meet-Condition-Book_FINAL_nc32.pdf",
     "stallApplication": null,
     "stakes": "https://www.churchilldowns.com/wp-content/uploads/sites/3/2026/09/Fall-Stakes.pdf",
-    "association": null,
-    "phone": "+15026364400"
+    "association": "https://nationalhbpa.com/kentucky-hbpa/",
+    "bookkeeper": "https://www.churchilldowns.com/wp-content/uploads/sites/3/2024/10/Horsemens-Bookkeeper-1-v4_1.pdf",
+    "phone": "+15026364400",
+    "sources": {
+      "city": "https://en.wikipedia.org/wiki/Churchill_Downs",
+      "state": "https://en.wikipedia.org/wiki/Churchill_Downs",
+      "surfaces": null
+    },
+    "lastVerified": "2026-12-16"
   },
   {
-    "id": "keeneland",
-    "name": "Keeneland",
+    "id": "colonial-downs",
+    "name": "Colonial Downs",
     "city": null,
-    "state": null,
-    "surfaces": null,
-    "photo": null,
-    "website": "https://www.keeneland.com/",
+    "state": "VA",
+    "surfaces": [
+      "turf"
+    ],
+    "photo": {
+      "url": "https://upload.wikimedia.org/wikipedia/commons/d/d5/Colonial_Downs.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+      "credit": "tvnewsbadge",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Colonial_Downs.jpg",
+      "licence": "CC BY 2.0",
+      "takedown": false
+    },
+    "website": "https://rosiesgaming.com/racing/",
     "racingOffice": null,
-    "horsemen": "https://www.keeneland.com/horsemen",
+    "horsemen": "https://rosiesgaming.com/horsemen/",
     "conditionBook": null,
     "stallApplication": null,
-    "stakes": "https://www.keeneland.com/racing/horsemen/stakes-schedule",
-    "association": null,
-    "phone": null
-  },
-  {
-    "id": "santa-anita",
-    "name": "Santa Anita Park",
-    "city": null,
-    "state": null,
-    "surfaces": null,
-    "photo": null,
-    "website": "https://www.santaanita.com/",
-    "racingOffice": "https://www.santaanita.com/racing-office/",
-    "horsemen": null,
-    "conditionBook": null,
-    "stallApplication": null,
-    "stakes": "https://www.santaanita.com/racing-information/stakes/2026-12-26/",
-    "association": null,
-    "phone": null
+    "stakes": null,
+    "association": "https://nationalhbpa.com/affiliate-directory/virginia-hbpa/",
+    "bookkeeper": "https://rosiesgaming.com/horsemens-bookkeeper/",
+    "phone": "8045575684",
+    "sources": {
+      "city": null,
+      "state": "https://en.wikipedia.org/wiki/Colonial_Downs",
+      "surfaces": "https://en.wikipedia.org/wiki/Colonial_Downs"
+    },
+    "lastVerified": "2026-12-16"
   },
   {
     "id": "del-mar",
     "name": "Del Mar",
-    "city": null,
-    "state": null,
-    "surfaces": null,
-    "photo": null,
+    "city": "Del Mar",
+    "state": "CA",
+    "surfaces": [
+      "turf"
+    ],
+    "photo": {
+      "url": "https://upload.wikimedia.org/wikipedia/commons/5/5a/Del-Mar-Race-Track.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+      "credit": "No machine-readable author provided. Intersofia assumed (based on copyright claims).",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Del-Mar-Race-Track.jpg",
+      "licence": "CC BY-SA 3.0",
+      "takedown": false
+    },
     "website": "https://www.dmtc.com/",
     "racingOffice": null,
     "horsemen": "https://www.dmtc.com/horsemen",
@@ -77,62 +224,299 @@
     "stallApplication": null,
     "stakes": "https://www.dmtc.com/racing/stakes",
     "association": null,
-    "phone": null
+    "bookkeeper": null,
+    "phone": "+18587924230",
+    "sources": {
+      "city": "https://en.wikipedia.org/wiki/Del_Mar_Fairgrounds",
+      "state": "https://en.wikipedia.org/wiki/Del_Mar_Fairgrounds",
+      "surfaces": "https://en.wikipedia.org/wiki/Del_Mar_Fairgrounds"
+    },
+    "lastVerified": "2026-12-16"
   },
   {
-    "id": "saratoga",
-    "name": "Saratoga",
-    "city": null,
-    "state": null,
+    "id": "delaware-park-casino",
+    "name": "Delaware Park (casino)",
+    "city": "Stanton",
+    "state": "DE",
     "surfaces": null,
-    "photo": null,
-    "website": "https://www.nyra.com/saratoga/",
-    "racingOffice": null,
-    "horsemen": "https://www.nyra.com/saratoga/horsemen/horsemen-services",
-    "conditionBook": null,
-    "stallApplication": null,
-    "stakes": "https://www.nyra.com/saratoga/racing/stakes-schedule/",
-    "association": null,
-    "phone": null
-  },
-  {
-    "id": "aqueduct",
-    "name": "Aqueduct",
-    "city": null,
-    "state": null,
-    "surfaces": null,
-    "photo": null,
-    "website": "https://www.nyra.com/aqueduct/",
+    "photo": {
+      "url": "https://upload.wikimedia.org/wikipedia/commons/8/81/Delaware_Park_Race_Track%2C_Stanton%2C_Delaware_%282893900563%29.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+      "credit": "Ken Lund from Reno, Nevada, USA",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Delaware_Park_Race_Track,_Stanton,_Delaware_(2893900563).jpg",
+      "licence": "CC BY-SA 2.0",
+      "takedown": false
+    },
+    "website": null,
     "racingOffice": null,
     "horsemen": null,
     "conditionBook": null,
     "stallApplication": null,
     "stakes": null,
     "association": null,
-    "phone": null
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": "https://en.wikipedia.org/wiki/Delaware_Park_(casino)",
+      "state": "https://en.wikipedia.org/wiki/Delaware_Park_(casino)",
+      "surfaces": null
+    },
+    "lastVerified": "2026-12-16"
   },
   {
-    "id": "belmont",
-    "name": "Belmont Park",
-    "city": null,
-    "state": null,
+    "id": "delta-downs",
+    "name": "Delta Downs",
+    "city": "Vinton",
+    "state": "LA",
     "surfaces": null,
     "photo": null,
-    "website": "https://www.nyra.com/belmont/",
+    "website": null,
     "racingOffice": null,
-    "horsemen": "https://www.nyra.com/belmont/horsemen",
+    "horsemen": null,
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": null,
+    "association": "https://nationalhbpa.com/affiliate-directory/louisiana-hbpa/",
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": "https://en.wikipedia.org/wiki/Delta_Downs",
+      "state": "https://en.wikipedia.org/wiki/Delta_Downs",
+      "surfaces": null
+    },
+    "lastVerified": "2026-12-16"
+  },
+  {
+    "id": "ellis-park-race-course",
+    "name": "Ellis Park Race Course",
+    "city": "Henderson",
+    "state": "KY",
+    "surfaces": [
+      "turf"
+    ],
+    "photo": null,
+    "website": "https://www.ellisparkowensborogaming.com/",
+    "racingOffice": null,
+    "horsemen": null,
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": null,
+    "association": "https://nationalhbpa.com/kentucky-hbpa/",
+    "bookkeeper": null,
+    "phone": "8124251456",
+    "sources": {
+      "city": "https://en.wikipedia.org/wiki/Ellis_Park_Race_Course",
+      "state": "https://en.wikipedia.org/wiki/Ellis_Park_Race_Course",
+      "surfaces": "https://en.wikipedia.org/wiki/Ellis_Park_Race_Course"
+    },
+    "lastVerified": "2026-12-16"
+  },
+  {
+    "id": "emerald-downs",
+    "name": "Emerald Downs",
+    "city": "Auburn",
+    "state": "WA",
+    "surfaces": [
+      "turf"
+    ],
+    "photo": {
+      "url": "https://upload.wikimedia.org/wikipedia/commons/a/a8/Emerald_Downs.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+      "credit": "Tim from Seattle, WA, USA",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Emerald_Downs.jpg",
+      "licence": "CC BY-SA 2.0",
+      "takedown": false
+    },
+    "website": null,
+    "racingOffice": null,
+    "horsemen": null,
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": null,
+    "association": "https://nationalhbpa.com/affiliate-directory/washington-hbpa/",
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": "https://en.wikipedia.org/wiki/Emerald_Downs",
+      "state": "https://en.wikipedia.org/wiki/Emerald_Downs",
+      "surfaces": "https://en.wikipedia.org/wiki/Emerald_Downs"
+    },
+    "lastVerified": "2026-12-16"
+  },
+  {
+    "id": "evangeline-downs",
+    "name": "Evangeline Downs",
+    "city": null,
+    "state": "LA",
+    "surfaces": null,
+    "photo": {
+      "url": "https://upload.wikimedia.org/wikipedia/commons/f/f6/Chadjthiele_-_Lafayette_Stakes_at_Evangeline_Downs_%E2%80%93_Opelousas%2C_Louisiana_%28September_7%2C_2009%29.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+      "credit": "Chad Thiele",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Chadjthiele_-_Lafayette_Stakes_at_Evangeline_Downs_%E2%80%93_Opelousas,_Louisiana_(September_7,_2009).jpg",
+      "licence": "CC BY-SA 2.0",
+      "takedown": false
+    },
+    "website": null,
+    "racingOffice": null,
+    "horsemen": null,
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": null,
+    "association": "https://nationalhbpa.com/affiliate-directory/louisiana-hbpa/",
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": null,
+      "state": "https://en.wikipedia.org/wiki/Evangeline_Downs",
+      "surfaces": null
+    },
+    "lastVerified": "2026-12-16"
+  },
+  {
+    "id": "fair-grounds-race-course",
+    "name": "Fair Grounds Race Course",
+    "city": "New Orleans",
+    "state": "LA",
+    "surfaces": null,
+    "photo": {
+      "url": "https://upload.wikimedia.org/wikipedia/commons/e/e2/Fair_Grounds_Race_Course_and_Slots_logo.svg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+      "credit": "\u2122/\u00aeChurchill Downs Incorporated",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Fair_Grounds_Race_Course_and_Slots_logo.svg",
+      "licence": "Public domain",
+      "takedown": false
+    },
+    "website": "https://www.fairgroundsracecourse.com/",
+    "racingOffice": null,
+    "horsemen": "https://www.fairgroundsracecourse.com/racing-information/horsemen-information/",
+    "conditionBook": "https://www.fairgroundsracecourse.com/wp-content/uploads/2026/12/Book-Two-Complete.pdf",
+    "stallApplication": "https://www.fairgroundsracecourse.com/wp-content/uploads/2026/09/753598-TB-Horse-Stall-App-14in-2026-27.pdf",
+    "stakes": "https://www.fairgroundsracecourse.com/wp-content/uploads/2026/09/Stakes-for-website.pdf",
+    "association": "https://nationalhbpa.com/affiliate-directory/louisiana-hbpa/",
+    "bookkeeper": null,
+    "phone": "+15049445515",
+    "sources": {
+      "city": "https://en.wikipedia.org/wiki/Fair_Grounds_Race_Course",
+      "state": "https://en.wikipedia.org/wiki/Fair_Grounds_Race_Course",
+      "surfaces": null
+    },
+    "lastVerified": "2026-12-16"
+  },
+  {
+    "id": "fair-meadows-race-track",
+    "name": "Fair Meadows Race Track",
+    "city": "Tulsa",
+    "state": "OK",
+    "surfaces": null,
+    "photo": null,
+    "website": null,
+    "racingOffice": null,
+    "horsemen": null,
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": null,
+    "association": "https://nationalhbpa.com/affiliate-directory/oklahoma-hbpa/",
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": "https://en.wikipedia.org/wiki/Fair_Meadows_Race_Track",
+      "state": "https://en.wikipedia.org/wiki/Fair_Meadows_Race_Track",
+      "surfaces": null
+    },
+    "lastVerified": "2026-12-16"
+  },
+  {
+    "id": "fairmount-park-racetrack",
+    "name": "Fairmount Park Racetrack",
+    "city": "Collinsville",
+    "state": "IL",
+    "surfaces": [
+      "dirt"
+    ],
+    "photo": {
+      "url": "https://upload.wikimedia.org/wikipedia/commons/d/d3/Paddock_at_Fairmount_Park_Horse_Race_Track_in_Collinsville%2C_Illinois.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+      "credit": "Gvolk",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Paddock_at_Fairmount_Park_Horse_Race_Track_in_Collinsville,_Illinois.jpg",
+      "licence": "CC BY-SA 3.0",
+      "takedown": false
+    },
+    "website": "https://fairmountpark.com/",
+    "racingOffice": null,
+    "horsemen": "https://fairmountpark.com/",
+    "conditionBook": "https://fairmountpark.com/wp-content/uploads/2026/08/2026-Condition-Book-4.pdf",
+    "stallApplication": "https://fairmountpark.com/wp-content/uploads/2026/03/2026-Stall-Application.pdf",
+    "stakes": null,
+    "association": "https://nationalhbpa.com/affiliate-directory/illinois-hbpa/",
+    "bookkeeper": null,
+    "phone": "3149497225",
+    "sources": {
+      "city": "https://en.wikipedia.org/wiki/Fairmount_Park_Racetrack",
+      "state": "https://en.wikipedia.org/wiki/Fairmount_Park_Racetrack",
+      "surfaces": "https://en.wikipedia.org/wiki/Fairmount_Park_Racetrack"
+    },
+    "lastVerified": "2026-12-16"
+  },
+  {
+    "id": "finger-lakes-gaming-and-race-track",
+    "name": "Finger Lakes Gaming and Race Track",
+    "city": "Farmington",
+    "state": "NY",
+    "surfaces": null,
+    "photo": null,
+    "website": "https://www.fingerlakesgaming.com/",
+    "racingOffice": null,
+    "horsemen": null,
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": null,
+    "association": "https://nationalhbpa.com/affiliate-directory/finger-lakes-hbpa/",
+    "bookkeeper": null,
+    "phone": "(585)924-3232",
+    "sources": {
+      "city": "https://en.wikipedia.org/wiki/Finger_Lakes_Gaming_and_Race_Track",
+      "state": "https://en.wikipedia.org/wiki/Finger_Lakes_Gaming_and_Race_Track",
+      "surfaces": null
+    },
+    "lastVerified": "2026-12-16"
+  },
+  {
+    "id": "fonner-park",
+    "name": "Fonner Park",
+    "city": "Grand Island",
+    "state": "NE",
+    "surfaces": [
+      "dirt"
+    ],
+    "photo": {
+      "url": "https://upload.wikimedia.org/wikipedia/commons/c/c1/Fonner_Park%2C_Grand_Island%2C_Nebraska.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+      "credit": "Grand Island Tourism",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Fonner_Park,_Grand_Island,_Nebraska.jpg",
+      "licence": "CC BY 2.0",
+      "takedown": false
+    },
+    "website": null,
+    "racingOffice": null,
+    "horsemen": null,
     "conditionBook": null,
     "stallApplication": null,
     "stakes": null,
     "association": null,
-    "phone": null
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": "https://en.wikipedia.org/wiki/Fonner_Park",
+      "state": "https://en.wikipedia.org/wiki/Fonner_Park",
+      "surfaces": "https://en.wikipedia.org/wiki/Fonner_Park"
+    },
+    "lastVerified": "2026-12-16"
   },
   {
     "id": "gulfstream",
     "name": "Gulfstream Park",
-    "city": null,
-    "state": null,
-    "surfaces": null,
+    "city": "Hallandale Beach",
+    "state": "FL",
+    "surfaces": [
+      "dirt",
+      "synthetic",
+      "turf"
+    ],
     "photo": null,
     "website": "https://www.gulfstreampark.com/",
     "racingOffice": null,
@@ -140,64 +524,502 @@
     "conditionBook": null,
     "stallApplication": null,
     "stakes": "https://www.gulfstreampark.com/assets/71tzd15sgbj0/61qoIIDLvq1sjxvsNKFMH4/bc0f72e745ba1e1ad3ffdfb780445fdb/26-27_ChampMeet_Stakes_Schedule-v4.pdf",
+    "association": "https://nationalhbpa.com/affiliate-directory/florida-hbpa/",
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": "https://en.wikipedia.org/wiki/Gulfstream_Park",
+      "state": "https://en.wikipedia.org/wiki/Gulfstream_Park",
+      "surfaces": "https://en.wikipedia.org/wiki/Gulfstream_Park"
+    },
+    "lastVerified": "2026-12-16"
+  },
+  {
+    "id": "hollywood-casino-at-charles-town-races",
+    "name": "Hollywood Casino at Charles Town Races",
+    "city": "Charles Town",
+    "state": "WV",
+    "surfaces": null,
+    "photo": null,
+    "website": null,
+    "racingOffice": null,
+    "horsemen": null,
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": null,
+    "association": "https://nationalhbpa.com/affiliate-directory/charles-town-hbpa/",
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": "https://en.wikipedia.org/wiki/Hollywood_Casino_at_Charles_Town_Races",
+      "state": "https://en.wikipedia.org/wiki/Hollywood_Casino_at_Charles_Town_Races",
+      "surfaces": null
+    },
+    "lastVerified": "2026-12-16"
+  },
+  {
+    "id": "hollywood-casino-at-penn-national-race-course",
+    "name": "Hollywood Casino at Penn National Race Course",
+    "city": "Grantville",
+    "state": "PA",
+    "surfaces": [
+      "dirt",
+      "turf"
+    ],
+    "photo": {
+      "url": "https://upload.wikimedia.org/wikipedia/commons/7/74/Hollywood_Casino_at_Penn_National_Race_Course.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+      "credit": "Ii2nmd",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Hollywood_Casino_at_Penn_National_Race_Course.jpg",
+      "licence": "CC BY-SA 4.0",
+      "takedown": false
+    },
+    "website": null,
+    "racingOffice": null,
+    "horsemen": null,
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": null,
+    "association": "https://nationalhbpa.com/affiliate-directory/pennsylvania-hbpa/",
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": "https://en.wikipedia.org/wiki/Hollywood_Casino_at_Penn_National_Race_Course",
+      "state": "https://en.wikipedia.org/wiki/Hollywood_Casino_at_Penn_National_Race_Course",
+      "surfaces": "https://en.wikipedia.org/wiki/Hollywood_Casino_at_Penn_National_Race_Course"
+    },
+    "lastVerified": "2026-12-16"
+  },
+  {
+    "id": "hollywood-gaming-at-mahoning-valley-race-course",
+    "name": "Hollywood Gaming at Mahoning Valley Race Course",
+    "city": "Austintown",
+    "state": "OH",
+    "surfaces": [
+      "dirt"
+    ],
+    "photo": {
+      "url": "https://upload.wikimedia.org/wikipedia/commons/e/e0/Hollywood_Gaming_at_Mahoning_Valley_Race_Course_aerial.png?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+      "credit": "Designism",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Hollywood_Gaming_at_Mahoning_Valley_Race_Course_aerial.png",
+      "licence": "CC0",
+      "takedown": false
+    },
+    "website": null,
+    "racingOffice": null,
+    "horsemen": null,
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": null,
+    "association": "https://nationalhbpa.com/ohio-hbpa/",
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": "https://en.wikipedia.org/wiki/Hollywood_Gaming_at_Mahoning_Valley_Race_Course",
+      "state": "https://en.wikipedia.org/wiki/Hollywood_Gaming_at_Mahoning_Valley_Race_Course",
+      "surfaces": "https://en.wikipedia.org/wiki/Hollywood_Gaming_at_Mahoning_Valley_Race_Course"
+    },
+    "lastVerified": "2026-12-16"
+  },
+  {
+    "id": "horseshoe-indianapolis",
+    "name": "Horseshoe Indianapolis",
+    "city": "Shelbyville",
+    "state": "IN",
+    "surfaces": null,
+    "photo": {
+      "url": "https://upload.wikimedia.org/wikipedia/commons/b/b7/Horseshoe_Indianapolis_post_3.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+      "credit": "Wowzers122",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Horseshoe_Indianapolis_post_3.jpg",
+      "licence": "CC BY-SA 4.0",
+      "takedown": false
+    },
+    "website": null,
+    "racingOffice": null,
+    "horsemen": null,
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": null,
+    "association": "https://nationalhbpa.com/affiliate-directory/indiana-hbpa/",
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": "https://en.wikipedia.org/wiki/Horseshoe_Indianapolis",
+      "state": "https://en.wikipedia.org/wiki/Horseshoe_Indianapolis",
+      "surfaces": null
+    },
+    "lastVerified": "2026-12-16"
+  },
+  {
+    "id": "jack-thistledown-racino",
+    "name": "Jack Thistledown Racino",
+    "city": "North Randall",
+    "state": "OH",
+    "surfaces": null,
+    "photo": {
+      "url": "https://upload.wikimedia.org/wikipedia/commons/5/5b/Jack_Thistledown_Racino_Logo.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+      "credit": "Jack Thistledown Racino",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Jack_Thistledown_Racino_Logo.jpg",
+      "licence": "Public domain",
+      "takedown": false
+    },
+    "website": null,
+    "racingOffice": null,
+    "horsemen": null,
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": null,
+    "association": "https://nationalhbpa.com/ohio-hbpa/",
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": "https://en.wikipedia.org/wiki/Jack_Thistledown_Racino",
+      "state": "https://en.wikipedia.org/wiki/Jack_Thistledown_Racino",
+      "surfaces": null
+    },
+    "lastVerified": "2026-12-16"
+  },
+  {
+    "id": "keeneland",
+    "name": "Keeneland",
+    "city": "Lexington",
+    "state": "KY",
+    "surfaces": [
+      "turf",
+      "dirt",
+      "synthetic"
+    ],
+    "photo": {
+      "url": "https://upload.wikimedia.org/wikipedia/commons/d/dc/Keeneland_Race_Course.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+      "credit": "Jason Phillips ( user:Wildcat~commonswiki )",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Keeneland_Race_Course.jpg",
+      "licence": "CC BY 2.5",
+      "takedown": false
+    },
+    "website": "https://www.keeneland.com/",
+    "racingOffice": null,
+    "horsemen": "https://www.keeneland.com/horsemen",
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": "https://www.keeneland.com/racing/horsemen/stakes-schedule",
+    "association": "https://nationalhbpa.com/kentucky-hbpa/",
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": "https://en.wikipedia.org/wiki/Keeneland",
+      "state": "https://en.wikipedia.org/wiki/Keeneland",
+      "surfaces": "https://en.wikipedia.org/wiki/Keeneland"
+    },
+    "lastVerified": "2026-12-16"
+  },
+  {
+    "id": "kentucky-downs",
+    "name": "Kentucky Downs",
+    "city": "Franklin",
+    "state": "KY",
+    "surfaces": [
+      "turf",
+      "dirt"
+    ],
+    "photo": null,
+    "website": "https://themintgaming.com/",
+    "racingOffice": null,
+    "horsemen": "https://themintgaming.com/horsemen/",
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": null,
+    "association": "https://nationalhbpa.com/kentucky-hbpa/",
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": "https://en.wikipedia.org/wiki/Kentucky_Downs",
+      "state": "https://en.wikipedia.org/wiki/Kentucky_Downs",
+      "surfaces": "https://en.wikipedia.org/wiki/Kentucky_Downs"
+    },
+    "lastVerified": "2026-12-16"
+  },
+  {
+    "id": "laurel-park-race-track",
+    "name": "Laurel Park (race track)",
+    "city": "Laurel",
+    "state": "MD",
+    "surfaces": [
+      "turf"
+    ],
+    "photo": {
+      "url": "https://upload.wikimedia.org/wikipedia/commons/b/b4/Laurel_Racetrack_1998.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+      "credit": "FlugKerl2",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Laurel_Racetrack_1998.jpg",
+      "licence": "CC BY-SA 3.0",
+      "takedown": false
+    },
+    "website": "https://laurelpark.com/",
+    "racingOffice": "https://laurelpark.com/horsemen/contact-racing-office",
+    "horsemen": "https://laurelpark.com/horsemen/results",
+    "conditionBook": "https://laurelpark.com/wp-content/uploads/2026/11/2026-December-Final-Condition-Book.pdf",
+    "stallApplication": "https://laurelpark.com/horsemen/stall-app",
+    "stakes": "https://laurelpark.com/stake-schedule-nominations/",
     "association": null,
-    "phone": null
+    "bookkeeper": "https://laurelpark.com/horsemen/bookkeeper-account-access",
+    "phone": null,
+    "sources": {
+      "city": "https://en.wikipedia.org/wiki/Laurel_Park_(race_track)",
+      "state": "https://en.wikipedia.org/wiki/Laurel_Park_(race_track)",
+      "surfaces": "https://en.wikipedia.org/wiki/Laurel_Park_(race_track)"
+    },
+    "lastVerified": "2026-12-16"
   },
   {
     "id": "lone-star",
     "name": "Lone Star Park",
-    "city": null,
-    "state": null,
-    "surfaces": null,
-    "photo": null,
+    "city": "Grand Prairie",
+    "state": "TX",
+    "surfaces": [
+      "dirt",
+      "turf"
+    ],
+    "photo": {
+      "url": "https://upload.wikimedia.org/wikipedia/commons/a/a9/Lone_Star_Park_horse_race.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+      "credit": "R Hensley",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Lone_Star_Park_horse_race.jpg",
+      "licence": "CC BY 2.0",
+      "takedown": false
+    },
     "website": "https://www.lonestarpark.com/",
     "racingOffice": null,
     "horsemen": "https://www.lonestarpark.com/horsemen-information/",
     "conditionBook": "https://www.lonestarpark.com/condition-book/",
-    "stallApplication": null,
+    "stallApplication": "https://www.lonestarpark.com/wp-content/uploads/2026/07/Stall-Application-Fall-2026.pdf",
     "stakes": "https://www.lonestarpark.com/live-racing/qh-stakes-schedule/",
     "association": null,
-    "phone": null
+    "bookkeeper": "https://www.lonestarpark.com/wp-content/uploads/2026/09/hbkrhours2609-sept.pdf",
+    "phone": null,
+    "sources": {
+      "city": "https://en.wikipedia.org/wiki/Lone_Star_Park",
+      "state": "https://en.wikipedia.org/wiki/Lone_Star_Park",
+      "surfaces": "https://en.wikipedia.org/wiki/Lone_Star_Park"
+    },
+    "lastVerified": "2026-12-16"
   },
   {
-    "id": "remington",
-    "name": "Remington Park",
-    "city": null,
-    "state": null,
+    "id": "los-alamitos",
+    "name": "Los Alamitos",
+    "city": "Cypress",
+    "state": "CA",
     "surfaces": null,
-    "photo": null,
-    "website": "https://www.remingtonpark.com/",
-    "racingOffice": null,
-    "horsemen": "https://www.remingtonpark.com/horsemen/",
-    "conditionBook": "https://www.remingtonpark.com/condition-book/",
-    "stallApplication": null,
-    "stakes": "https://www.remingtonpark.com/thoroughbred-stakes-2026/",
-    "association": null,
-    "phone": null
-  },
-  {
-    "id": "ruidoso",
-    "name": "Ruidoso Downs",
-    "city": null,
-    "state": null,
-    "surfaces": null,
-    "photo": null,
-    "website": "https://www.ruidosodowns.com/",
+    "photo": {
+      "url": "https://upload.wikimedia.org/wikipedia/commons/a/ae/Los_Alamitos_track_2016_14.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+      "credit": "Montanabw",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Los_Alamitos_track_2016_14.jpg",
+      "licence": "CC BY-SA 4.0",
+      "takedown": false
+    },
+    "website": "https://www.losalamitos.com/",
     "racingOffice": null,
     "horsemen": null,
     "conditionBook": null,
     "stallApplication": null,
     "stakes": null,
     "association": null,
-    "phone": null
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": "https://en.wikipedia.org/wiki/Los_Alamitos_Race_Course",
+      "state": "https://en.wikipedia.org/wiki/Los_Alamitos_Race_Course",
+      "surfaces": null
+    },
+    "lastVerified": "2026-12-16"
+  },
+  {
+    "id": "louisiana-downs",
+    "name": "Louisiana Downs",
+    "city": "Bossier City",
+    "state": "LA",
+    "surfaces": [
+      "dirt",
+      "turf"
+    ],
+    "photo": {
+      "url": "https://upload.wikimedia.org/wikipedia/commons/6/69/Spectator_stands_at_Louisiana_Downs_IMG_1410.JPG?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+      "credit": "Billy Hathorn at en.wikipedia",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Spectator_stands_at_Louisiana_Downs_IMG_1410.JPG",
+      "licence": "CC BY-SA 3.0",
+      "takedown": false
+    },
+    "website": null,
+    "racingOffice": null,
+    "horsemen": null,
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": null,
+    "association": "https://nationalhbpa.com/affiliate-directory/louisiana-hbpa/",
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": "https://en.wikipedia.org/wiki/Louisiana_Downs",
+      "state": "https://en.wikipedia.org/wiki/Louisiana_Downs",
+      "surfaces": "https://en.wikipedia.org/wiki/Louisiana_Downs"
+    },
+    "lastVerified": "2026-12-16"
+  },
+  {
+    "id": "meadowlands-racetrack",
+    "name": "Meadowlands Racetrack",
+    "city": "East Rutherford",
+    "state": "NJ",
+    "surfaces": null,
+    "photo": {
+      "url": "https://upload.wikimedia.org/wikipedia/commons/f/fb/0531_14_BLDG_9982.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+      "credit": "Meadowlandsracetrack",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:0531_14_BLDG_9982.jpg",
+      "licence": "CC BY-SA 4.0",
+      "takedown": false
+    },
+    "website": null,
+    "racingOffice": null,
+    "horsemen": null,
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": null,
+    "association": null,
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": "https://en.wikipedia.org/wiki/Meadowlands_Racetrack",
+      "state": "https://en.wikipedia.org/wiki/Meadowlands_Racetrack",
+      "surfaces": null
+    },
+    "lastVerified": "2026-12-16"
+  },
+  {
+    "id": "monmouth-park-racetrack",
+    "name": "Monmouth Park Racetrack",
+    "city": "Oceanport",
+    "state": "NJ",
+    "surfaces": null,
+    "photo": null,
+    "website": "https://www.monmouthpark.com/",
+    "racingOffice": null,
+    "horsemen": "https://www.monmouthpark.com/horsemen/",
+    "conditionBook": "https://www.monmouthpark.com/horsemen/condition-book/",
+    "stallApplication": "https://www.monmouthpark.com/horsemen/stall-application/",
+    "stakes": null,
+    "association": null,
+    "bookkeeper": "https://www.monmouthpark.com/horsemen/horsemens-bookkeeper/",
+    "phone": "732-222-5100",
+    "sources": {
+      "city": "https://en.wikipedia.org/wiki/Monmouth_Park_Racetrack",
+      "state": "https://en.wikipedia.org/wiki/Monmouth_Park_Racetrack",
+      "surfaces": null
+    },
+    "lastVerified": "2026-12-16"
+  },
+  {
+    "id": "mountaineer-casino-resort",
+    "name": "Mountaineer Casino Resort",
+    "city": "New Cumberland",
+    "state": "WV",
+    "surfaces": [
+      "turf",
+      "dirt"
+    ],
+    "photo": {
+      "url": "https://upload.wikimedia.org/wikipedia/commons/5/51/Waterford_Park_from_the_highway.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+      "credit": "Nyttend",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Waterford_Park_from_the_highway.jpg",
+      "licence": "Public domain",
+      "takedown": false
+    },
+    "website": null,
+    "racingOffice": null,
+    "horsemen": null,
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": null,
+    "association": null,
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": "https://en.wikipedia.org/wiki/Mountaineer_Casino_Resort",
+      "state": "https://en.wikipedia.org/wiki/Mountaineer_Casino_Resort",
+      "surfaces": "https://en.wikipedia.org/wiki/Mountaineer_Casino_Resort"
+    },
+    "lastVerified": "2026-12-16"
+  },
+  {
+    "id": "oaklawn-racing-casino-resort",
+    "name": "Oaklawn Racing Casino Resort",
+    "city": "Hot Springs",
+    "state": "AR",
+    "surfaces": null,
+    "photo": {
+      "url": "https://upload.wikimedia.org/wikipedia/commons/2/2f/Arkansas_Derby_logo.png?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+      "credit": "Oaklawn Racing Casino Resort",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Arkansas_Derby_logo.png",
+      "licence": "Public domain",
+      "takedown": false
+    },
+    "website": "https://www.oaklawn.com/",
+    "racingOffice": null,
+    "horsemen": null,
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": null,
+    "association": "https://nationalhbpa.com/arkansas-hbpa/",
+    "bookkeeper": null,
+    "phone": "18005224700",
+    "sources": {
+      "city": "https://en.wikipedia.org/wiki/Oaklawn_Racing_Casino_Resort",
+      "state": "https://en.wikipedia.org/wiki/Oaklawn_Racing_Casino_Resort",
+      "surfaces": null
+    },
+    "lastVerified": "2026-12-16"
+  },
+  {
+    "id": "parx-casino-and-racing",
+    "name": "Parx Casino and Racing",
+    "city": null,
+    "state": "PA",
+    "surfaces": [
+      "turf"
+    ],
+    "photo": {
+      "url": "https://upload.wikimedia.org/wikipedia/commons/d/db/Parx_Casino_main_entrance.jpeg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+      "credit": "Dough4872",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Parx_Casino_main_entrance.jpeg",
+      "licence": "CC BY-SA 4.0",
+      "takedown": false
+    },
+    "website": null,
+    "racingOffice": null,
+    "horsemen": null,
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": null,
+    "association": "https://nationalhbpa.com/affiliate-directory/pennsylvania-hbpa/",
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": null,
+      "state": "https://en.wikipedia.org/wiki/Parx_Casino_and_Racing",
+      "surfaces": "https://en.wikipedia.org/wiki/Parx_Casino_and_Racing"
+    },
+    "lastVerified": "2026-12-16"
   },
   {
     "id": "pimlico",
     "name": "Pimlico",
-    "city": null,
-    "state": null,
-    "surfaces": null,
-    "photo": null,
+    "city": "Baltimore",
+    "state": "MD",
+    "surfaces": [
+      "dirt"
+    ],
+    "photo": {
+      "url": "https://upload.wikimedia.org/wikipedia/commons/e/eb/147th_Preakness_Stakes_%2852093518043%29.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+      "credit": "Maryland GovPics",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:147th_Preakness_Stakes_(52093518043).jpg",
+      "licence": "CC BY 2.0",
+      "takedown": false
+    },
     "website": "https://www.pimlico.com/",
     "racingOffice": null,
     "horsemen": null,
@@ -205,6 +1027,408 @@
     "stallApplication": null,
     "stakes": null,
     "association": null,
-    "phone": null
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": "https://en.wikipedia.org/wiki/Pimlico_Race_Course",
+      "state": "https://en.wikipedia.org/wiki/Pimlico_Race_Course",
+      "surfaces": "https://en.wikipedia.org/wiki/Pimlico_Race_Course"
+    },
+    "lastVerified": "2026-12-16"
+  },
+  {
+    "id": "pleasanton-fairgrounds-racetrack",
+    "name": "Pleasanton Fairgrounds Racetrack",
+    "city": "Pleasanton",
+    "state": "CA",
+    "surfaces": null,
+    "photo": {
+      "url": "https://upload.wikimedia.org/wikipedia/commons/1/13/Photo_Quarter_Horse_Racing.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+      "credit": "billypoonphotos",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Photo_Quarter_Horse_Racing.jpg",
+      "licence": "CC BY-SA 2.0",
+      "takedown": false
+    },
+    "website": null,
+    "racingOffice": null,
+    "horsemen": null,
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": null,
+    "association": null,
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": "https://en.wikipedia.org/wiki/Pleasanton_Fairgrounds_Racetrack",
+      "state": "https://en.wikipedia.org/wiki/Pleasanton_Fairgrounds_Racetrack",
+      "surfaces": null
+    },
+    "lastVerified": "2026-12-16"
+  },
+  {
+    "id": "prairie-meadows",
+    "name": "Prairie Meadows",
+    "city": "Altoona",
+    "state": "IA",
+    "surfaces": [
+      "dirt"
+    ],
+    "photo": null,
+    "website": "https://www.prairiemeadows.com/",
+    "racingOffice": null,
+    "horsemen": "https://www.prairiemeadows.com/racing/horsemens-info",
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": null,
+    "association": "https://nationalhbpa.com/affiliate-directory/iowa-hbpa/",
+    "bookkeeper": "https://www.prairiemeadows.com/racing/horsemens-info/horsemens-bookkeeper",
+    "phone": "15159671000",
+    "sources": {
+      "city": "https://en.wikipedia.org/wiki/Prairie_Meadows",
+      "state": "https://en.wikipedia.org/wiki/Prairie_Meadows",
+      "surfaces": "https://en.wikipedia.org/wiki/Prairie_Meadows"
+    },
+    "lastVerified": "2026-12-16"
+  },
+  {
+    "id": "presque-isle-downs-and-casino",
+    "name": "Presque Isle Downs & Casino",
+    "city": "Erie",
+    "state": "PA",
+    "surfaces": [
+      "synthetic"
+    ],
+    "photo": {
+      "url": "https://upload.wikimedia.org/wikipedia/commons/4/4e/Presque_Isle_Downs_and_Casino_Sparkling_at_Night.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+      "credit": "Nycerie",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Presque_Isle_Downs_and_Casino_Sparkling_at_Night.jpg",
+      "licence": "CC BY-SA 4.0",
+      "takedown": false
+    },
+    "website": null,
+    "racingOffice": null,
+    "horsemen": null,
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": null,
+    "association": "https://nationalhbpa.com/affiliate-directory/pennsylvania-hbpa/",
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": "https://en.wikipedia.org/wiki/Presque_Isle_Downs_%26_Casino",
+      "state": "https://en.wikipedia.org/wiki/Presque_Isle_Downs_%26_Casino",
+      "surfaces": "https://en.wikipedia.org/wiki/Presque_Isle_Downs_%26_Casino"
+    },
+    "lastVerified": "2026-12-16"
+  },
+  {
+    "id": "remington",
+    "name": "Remington Park",
+    "city": "Oklahoma City",
+    "state": "OK",
+    "surfaces": [
+      "synthetic",
+      "all-weather",
+      "dirt",
+      "turf"
+    ],
+    "photo": {
+      "url": "https://upload.wikimedia.org/wikipedia/commons/0/0d/Remington_Park_%28Oklahoma_City%2C_Oklahoma%29.JPG?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+      "credit": "Kiddo27",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Remington_Park_(Oklahoma_City,_Oklahoma).JPG",
+      "licence": "CC BY-SA 3.0",
+      "takedown": false
+    },
+    "website": "https://www.remingtonpark.com/",
+    "racingOffice": null,
+    "horsemen": "https://www.remingtonpark.com/horsemen/",
+    "conditionBook": "https://www.remingtonpark.com/condition-book/",
+    "stallApplication": null,
+    "stakes": "https://www.remingtonpark.com/thoroughbred-stakes-2026/",
+    "association": "https://nationalhbpa.com/affiliate-directory/oklahoma-hbpa/",
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": "https://en.wikipedia.org/wiki/Remington_Park",
+      "state": "https://en.wikipedia.org/wiki/Remington_Park",
+      "surfaces": "https://en.wikipedia.org/wiki/Remington_Park"
+    },
+    "lastVerified": "2026-12-16"
+  },
+  {
+    "id": "retama-park",
+    "name": "Retama Park",
+    "city": "Selma",
+    "state": "TX",
+    "surfaces": null,
+    "photo": null,
+    "website": null,
+    "racingOffice": null,
+    "horsemen": null,
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": null,
+    "association": null,
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": "https://en.wikipedia.org/wiki/Retama_Park",
+      "state": "https://en.wikipedia.org/wiki/Retama_Park",
+      "surfaces": null
+    },
+    "lastVerified": "2026-12-16"
+  },
+  {
+    "id": "sam-houston-race-park",
+    "name": "Sam Houston Race Park",
+    "city": "Houston",
+    "state": "TX",
+    "surfaces": [
+      "dirt",
+      "turf"
+    ],
+    "photo": {
+      "url": "https://upload.wikimedia.org/wikipedia/commons/e/e6/Sam_Houston_logo.png?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+      "credit": "Sam Houston Race Park",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Sam_Houston_logo.png",
+      "licence": "Public domain",
+      "takedown": false
+    },
+    "website": null,
+    "racingOffice": null,
+    "horsemen": null,
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": null,
+    "association": null,
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": "https://en.wikipedia.org/wiki/Sam_Houston_Race_Park",
+      "state": "https://en.wikipedia.org/wiki/Sam_Houston_Race_Park",
+      "surfaces": "https://en.wikipedia.org/wiki/Sam_Houston_Race_Park"
+    },
+    "lastVerified": "2026-12-16"
+  },
+  {
+    "id": "santa-anita",
+    "name": "Santa Anita Park",
+    "city": "Arcadia",
+    "state": "CA",
+    "surfaces": [
+      "turf",
+      "dirt"
+    ],
+    "photo": {
+      "url": "https://upload.wikimedia.org/wikipedia/commons/c/c7/Going_to_the_Whip_%283432322625%29.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+      "credit": "Rennett Stowe from USA",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Going_to_the_Whip_(3432322625).jpg",
+      "licence": "CC BY 2.0",
+      "takedown": false
+    },
+    "website": "https://www.santaanita.com/",
+    "racingOffice": "https://www.santaanita.com/racing-office/",
+    "horsemen": null,
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": null,
+    "association": null,
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": "https://en.wikipedia.org/wiki/Santa_Anita_Park",
+      "state": "https://en.wikipedia.org/wiki/Santa_Anita_Park",
+      "surfaces": "https://en.wikipedia.org/wiki/Santa_Anita_Park"
+    },
+    "lastVerified": "2026-12-16"
+  },
+  {
+    "id": "saratoga",
+    "name": "Saratoga",
+    "city": "Saratoga Springs",
+    "state": "NY",
+    "surfaces": null,
+    "photo": {
+      "url": "https://upload.wikimedia.org/wikipedia/commons/f/f8/Saratoga_Race_Course_aerial_2025.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+      "credit": "Hayden Soloviev",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Saratoga_Race_Course_aerial_2025.jpg",
+      "licence": "CC BY 4.0",
+      "takedown": false
+    },
+    "website": "https://www.nyra.com/saratoga/",
+    "racingOffice": null,
+    "horsemen": "https://www.nyra.com/saratoga/horsemen/horsemen-services",
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": "https://www.nyra.com/saratoga/racing/stakes-schedule/",
+    "association": null,
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": "https://en.wikipedia.org/wiki/Saratoga_Race_Course",
+      "state": "https://en.wikipedia.org/wiki/Saratoga_Race_Course",
+      "surfaces": null
+    },
+    "lastVerified": "2026-12-16"
+  },
+  {
+    "id": "sunland-park-racetrack-and-casino",
+    "name": "Sunland Park Racetrack & Casino",
+    "city": "Sunland Park",
+    "state": "NM",
+    "surfaces": null,
+    "photo": {
+      "url": "https://upload.wikimedia.org/wikipedia/commons/0/03/Sunland_Park_Racetrack.jpeg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+      "credit": "B575",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Sunland_Park_Racetrack.jpeg",
+      "licence": "CC BY-SA 3.0",
+      "takedown": false
+    },
+    "website": null,
+    "racingOffice": null,
+    "horsemen": null,
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": null,
+    "association": "https://nationalhbpa.com/affiliate-directory/new-mexico-horsemens-association/",
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": "https://en.wikipedia.org/wiki/Sunland_Park_Racetrack_%26_Casino",
+      "state": "https://en.wikipedia.org/wiki/Sunland_Park_Racetrack_%26_Casino",
+      "surfaces": null
+    },
+    "lastVerified": "2026-12-16"
+  },
+  {
+    "id": "tampa-bay-downs",
+    "name": "Tampa Bay Downs",
+    "city": "Westchase",
+    "state": "FL",
+    "surfaces": [
+      "dirt",
+      "turf"
+    ],
+    "photo": {
+      "url": "https://upload.wikimedia.org/wikipedia/commons/2/2f/Aerial_view_of_Tampa_Bay_Downs_racetrack%2C_Florida.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+      "credit": "Wknight94 talk",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Aerial_view_of_Tampa_Bay_Downs_racetrack,_Florida.jpg",
+      "licence": "CC BY-SA 3.0",
+      "takedown": false
+    },
+    "website": null,
+    "racingOffice": null,
+    "horsemen": null,
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": null,
+    "association": "https://nationalhbpa.com/tampa-bay-hbpa/",
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": "https://en.wikipedia.org/wiki/Tampa_Bay_Downs",
+      "state": "https://en.wikipedia.org/wiki/Tampa_Bay_Downs",
+      "surfaces": "https://en.wikipedia.org/wiki/Tampa_Bay_Downs"
+    },
+    "lastVerified": "2026-12-16"
+  },
+  {
+    "id": "the-downs-at-albuquerque",
+    "name": "The Downs at Albuquerque",
+    "city": "Albuquerque",
+    "state": "NM",
+    "surfaces": [
+      "dirt"
+    ],
+    "photo": null,
+    "website": "https://abqdowns.com/",
+    "racingOffice": null,
+    "horsemen": null,
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": null,
+    "association": "https://nationalhbpa.com/affiliate-directory/new-mexico-horsemens-association/",
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": "https://en.wikipedia.org/wiki/The_Downs_at_Albuquerque",
+      "state": "https://en.wikipedia.org/wiki/The_Downs_at_Albuquerque",
+      "surfaces": "https://en.wikipedia.org/wiki/The_Downs_at_Albuquerque"
+    },
+    "lastVerified": "2026-12-16"
+  },
+  {
+    "id": "turf-paradise-race-course",
+    "name": "Turf Paradise Race Course",
+    "city": "Phoenix",
+    "state": "AZ",
+    "surfaces": [
+      "turf"
+    ],
+    "photo": null,
+    "website": "https://sedo.com/search/details/?domain=www.turfparadise.com&campaignId=329145&origin=sales_lander_15",
+    "racingOffice": null,
+    "horsemen": null,
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": null,
+    "association": "https://nationalhbpa.com/arizona-hbpa/",
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": "https://en.wikipedia.org/wiki/Turf_Paradise_Race_Course",
+      "state": "https://en.wikipedia.org/wiki/Turf_Paradise_Race_Course",
+      "surfaces": "https://en.wikipedia.org/wiki/Turf_Paradise_Race_Course"
+    },
+    "lastVerified": "2026-12-16"
+  },
+  {
+    "id": "turfway-park",
+    "name": "Turfway Park",
+    "city": "Florence",
+    "state": "KY",
+    "surfaces": [
+      "synthetic",
+      "all-weather"
+    ],
+    "photo": null,
+    "website": "https://www.turfway.com/",
+    "racingOffice": null,
+    "horsemen": null,
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": null,
+    "association": "https://nationalhbpa.com/kentucky-hbpa/",
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": "https://en.wikipedia.org/wiki/Turfway_Park",
+      "state": "https://en.wikipedia.org/wiki/Turfway_Park",
+      "surfaces": "https://en.wikipedia.org/wiki/Turfway_Park"
+    },
+    "lastVerified": "2026-12-16"
+  },
+  {
+    "id": "will-rogers-downs",
+    "name": "Will Rogers Downs",
+    "city": null,
+    "state": "OK",
+    "surfaces": null,
+    "photo": null,
+    "website": "https://www.cherokeecasino.com/casinos/will-rogers-downs",
+    "racingOffice": null,
+    "horsemen": null,
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": null,
+    "association": "https://nationalhbpa.com/affiliate-directory/oklahoma-hbpa/",
+    "bookkeeper": null,
+    "phone": "+19182838800",
+    "sources": {
+      "city": null,
+      "state": "https://en.wikipedia.org/wiki/Will_Rogers_Downs",
+      "surfaces": null
+    },
+    "lastVerified": "2026-12-16"
   }
 ]

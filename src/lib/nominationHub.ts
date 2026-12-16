@@ -1,7 +1,9 @@
 /**
- * Nominations hub track pages. Links were read from each track's own site (robots.txt, then the page,
- * one request about every 2 seconds, user agent StayblzNominations/1.0). A field that was not on that
- * site is null. Odds are not stored. Photos are null until a licensed file is on record.
+ * Nominations hub track pages. City, state, and surfaces come from the English Wikipedia with the
+ * article URL kept on `sources`. Photos are Wikimedia Commons files whose licence is CC BY, CC BY-SA,
+ * CC0, or public domain. Horsemen links were read from each track's own site (robots.txt, then the page,
+ * one request about every 2 seconds, user agent StayblzNominations/1.0). A field that was not found is
+ * null. Odds are not stored.
  */
 import tracks from "../data/nominationHubTracks.json";
 import type { Catalog } from "./nominations";
@@ -27,7 +29,10 @@ export type HubTrack = {
   stallApplication: string | null;
   stakes: string | null;
   association: string | null;
+  bookkeeper: string | null;
   phone: string | null;
+  sources: { city: string | null; state: string | null; surfaces: string | null };
+  lastVerified: string | null;
 };
 
 export type StoredMeeting = {
@@ -93,7 +98,7 @@ export function storedMeetings(days = 16): StoredMeeting[] {
 }
 
 function hasLink(track: HubTrack) {
-  return [track.website, track.racingOffice, track.horsemen, track.conditionBook, track.stallApplication, track.stakes, track.association, track.phone].some(Boolean);
+  return [track.website, track.racingOffice, track.horsemen, track.conditionBook, track.stallApplication, track.stakes, track.association, track.bookkeeper, track.phone].some(Boolean);
 }
 
 export function filledLinkCount(rows: HubTrack[] = seed) {
@@ -111,6 +116,8 @@ export function listHubTracks(query: string, meetings: StoredMeeting[]) {
       state: track.state,
       surfaces: track.surfaces,
       photo: track.photo,
+      sources: track.sources,
+      lastVerified: track.lastVerified,
       nextRaceDays: nextRaceDays(track, meetings),
     }));
 }
@@ -153,7 +160,10 @@ export function hubTrackDetail(id: string, catalog: Catalog, meetings: StoredMee
     stallApplication: track.stallApplication,
     stakes: track.stakes,
     association: track.association,
+    bookkeeper: track.bookkeeper,
     phone: track.phone,
+    sources: track.sources,
+    lastVerified: track.lastVerified,
     nextRaceDays: nextRaceDays(track, meetings),
     upcomingStakes: upcomingStakes(track, catalog, today),
   };

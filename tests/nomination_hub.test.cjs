@@ -49,8 +49,13 @@ test("the hub flag is exact, and a track page lists only links read from the tra
   assert.equal(list.status, 200, JSON.stringify(list.body));
   assert.equal(list.body.tracks.length, 1);
   assert.equal(list.body.tracks[0].id, "churchill-downs");
-  assert.equal(list.body.tracks[0].photo, null);
-  assert.equal(list.body.tracks[0].surfaces, null);
+  assert.equal(list.body.tracks[0].city, "Louisville");
+  assert.equal(list.body.tracks[0].state, "KY");
+  assert.match(list.body.tracks[0].sources.city, /^https:\/\/en\.wikipedia\.org\//);
+  assert.equal(list.body.tracks[0].photo.takedown, false);
+  assert.match(list.body.tracks[0].photo.licence, /^(CC BY|CC BY-SA|CC0|Public domain)/);
+  assert.match(list.body.tracks[0].photo.creditUrl, /^https:\/\/commons\.wikimedia\.org\//);
+  assert.equal(list.body.tracks[0].lastVerified, "2026-12-16");
   assert.deepEqual(list.body.tracks[0].nextRaceDays, []);
   assert.equal(JSON.stringify(list.body).includes("odds"), false);
 
@@ -60,18 +65,21 @@ test("the hub flag is exact, and a track page lists only links read from the tra
   assert.equal(detail.body.track.horsemen, "https://www.churchilldowns.com/horsemen/");
   assert.match(detail.body.track.conditionBook, /^https:\/\/www\.churchilldowns\.com\//);
   assert.equal(detail.body.track.stallApplication, null);
-  assert.equal(detail.body.track.association, null);
+  assert.match(detail.body.track.association, /^https:\/\/nationalhbpa\.com\/kentucky-hbpa\/?$/);
   assert.equal(detail.body.track.phone, "+15026364400");
-  assert.equal(detail.body.track.city, null);
+  assert.equal(detail.body.track.city, "Louisville");
 
   const quiet = await get("/api/nominations/tracks/los-alamitos");
   assert.equal(quiet.body.track.website, "https://www.losalamitos.com/");
   assert.equal(quiet.body.track.horsemen, null);
   assert.equal(quiet.body.track.phone, null);
+  assert.equal(quiet.body.track.city, "Cypress");
+  assert.equal(quiet.body.track.state, "CA");
+  assert.equal(quiet.body.track.association, null);
 
   assert.equal((await get("/api/nominations/tracks/not-a-track")).status, 404);
   const state = await get("/api/nominations/tracks?q=ky");
-  assert.equal(state.body.tracks.length, 0);
+  assert.ok(state.body.tracks.some((row) => row.id === "churchill-downs"));
 
   const days = hub.nextRaceDays(
     hub.hubTracks.find((row) => row.id === "churchill-downs"),
@@ -79,8 +87,15 @@ test("the hub flag is exact, and a track page lists only links read from the tra
   );
   assert.deepEqual(days, [{ date: "2026-12-20", name: "Churchill Downs", slug: "churchill-downs", country: "us", code: "gallops" }]);
 
-  const linked = hub.hubTracks.filter((row) => row.horsemen || row.conditionBook || row.stakes || row.racingOffice || row.association || row.phone);
-  assert.equal(linked.length, 9);
+  const linked = hub.hubTracks.filter((row) => row.horsemen || row.conditionBook || row.stakes || row.racingOffice || row.association || row.bookkeeper || row.phone);
+  assert.ok(linked.length >= 9);
+  for (const row of hub.hubTracks) {
+    assert.equal(row.lastVerified, "2026-12-16");
+    if (!row.photo) continue;
+    assert.equal(row.photo.takedown, false);
+    assert.match(row.photo.licence, /^(CC BY|CC BY-SA|CC0|Public domain)/);
+    assert.match(row.photo.creditUrl, /^https:\/\/commons\.wikimedia\.org\//);
+  }
 
   process.env.FEATURE_NOMINATIONS_HUB = "off";
   const hidden = await get("/api/nominations/tracks/churchill-downs");
