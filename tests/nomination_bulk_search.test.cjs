@@ -85,6 +85,10 @@ before(async () => {
     [dash, trackCa, oklahoma, trackOk, unmapped],
   );
   await db.query(
+    `update nomination_races set eligibility_sexes = '{colt,filly}', age_min = 2, age_max = 2, distance = '440 yards', purse_added_cents = 500000, form_url = 'https://example.com/dash-form' where id = $1`,
+    [dash],
+  );
+  await db.query(
     `insert into nomination_deadlines (race_id, kind, label, due_on, verification, status) values
       ($1, 'original_nomination', 'Dash payment', '2027-02-01', 'verified', 'published'),
       ($2, 'original_nomination', 'Oklahoma payment', '2027-03-01', 'verified', 'published'),
@@ -166,6 +170,12 @@ test("verified races filter by state, track, breed, and text", async () => {
   assert.equal(filters.data.unmapped.length, 1);
   assert.equal(filters.data.unmapped[0].id, unmapped);
   assert.deepEqual(filters.data.unmapped[0].missing.sort(), ["state", "track"]);
+  assert.equal(filters.data.unsetBreed, 1);
+  const quarter = await call("/api/nominations/filters?breed=quarter_horse", tokens.member);
+  assert.equal(quarter.status, 200);
+  assert.deepEqual(quarter.data.states.map((row) => row.state), ["CA"]);
+  assert.equal(quarter.data.unsetBreed, 1);
+  assert.equal((await call("/api/nominations/filters?breed=paint", tokens.member)).status, 400);
 
   const all = await call("/api/nominations/races?limit=10", tokens.member);
   assert.equal(all.status, 200);
@@ -173,6 +183,12 @@ test("verified races filter by state, track, breed, and text", async () => {
   assert.equal(all.data.total, 3);
   assert.equal(all.data.races[1].state, "CA");
   assert.equal(all.data.races[1].track.slug, "los-alamitos");
+  assert.equal(all.data.races[1].purseCents, 500000);
+  assert.equal(all.data.races[1].distance, "440 yards");
+  assert.equal(all.data.races[1].formUrl, "https://example.com/dash-form");
+  assert.deepEqual(all.data.races[1].age, { min: 2, max: 2 });
+  assert.deepEqual(all.data.races[1].sex, ["colt", "filly"]);
+  assert.equal(all.data.races.find((row) => row.name === "Oklahoma Derby").purseCents, undefined);
 
   const page = await call("/api/nominations/races?limit=1&offset=1", tokens.member);
   assert.equal(page.data.total, 3);

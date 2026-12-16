@@ -271,11 +271,14 @@ Tracks that have a race the member can see.
 
 States and tracks that have a race the member can see (published, with a verified published deadline), each with a race count. `unmapped` is those races that still have no track or no two-letter state.
 
+`breed` is optional: `quarter_horse` or `thoroughbred`. When it is set, the state and track counts include only that breed. `unsetBreed` is how many visible races have no breed on file, whether or not `breed` is set.
+
 ```json
 {
   "states": [{ "state": "CA", "name": "California", "count": 4 }],
   "tracks": [{ "id": "uuid", "slug": "los-alamitos", "name": "Los Alamitos", "state": "CA", "count": 4 }],
-  "unmapped": [{ "id": "uuid", "name": "Unmapped Stakes", "year": 2026, "missing": ["track", "state"] }]
+  "unmapped": [{ "id": "uuid", "name": "Unmapped Stakes", "year": 2026, "missing": ["track", "state"] }],
+  "unsetBreed": 1
 }
 ```
 
@@ -290,7 +293,7 @@ Query:
 - `region` (slug), `month` (`YYYY-MM`), `from`, `to` (`YYYY-MM-DD`) stay as before. A race matches when a visible deadline `dueOn`, or `raceDateStart` / `raceDateEnd`, falls in the range. When more than one filter is set, all of them must match.
 - `limit` is 1 to 100, default 50. `offset` is zero or more, default 0.
 
-Only published races with a verified published deadline are returned. Soonest next deadline first, then name. `total` is the match count before the page. `items` is the calendar rows for every match, not only the page, capped at 500. Each race card includes `state` and `track.slug`.
+Only published races with a verified published deadline are returned. Soonest next deadline first, then name. `total` is the match count before the page. `items` is the calendar rows for every match, not only the page, capped at 500. Each race card includes `state` and `track.slug`. `purseCents` is the added purse, or the estimated purse when the added purse is empty, and it is left off when neither is on file. `distance`, `formUrl` (the official form), `age` (`min` and `max`), and `sex` are included only when that fact is on file.
 
 ```json
 {

@@ -46,9 +46,9 @@ router.get("/tracks", asyncRoute(async (_req, res) => {
   }
 }));
 
-router.get("/filters", asyncRoute(async (_req, res) => {
+router.get("/filters", asyncRoute(async (req, res) => {
   try {
-    res.json(await nominations.listFilters());
+    res.json(await nominations.listFilters(req.query as Record<string, unknown>));
   } catch (err) {
     fail(res, err);
   }

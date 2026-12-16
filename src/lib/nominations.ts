@@ -606,10 +606,23 @@ function card(catalog: Catalog, race: Record<string, unknown>, today: string) {
       ? { id: next.id, kind: next.kind, label: next.label ?? "", dueOn: day(next.due_on), amountCents: next.amount_cents ?? null }
       : null,
     deadlineCount: deadlines.length,
+    ...listedFacts(race),
     disclaimer: DISCLAIMER,
     provenance: provenance(race, text(race.official_page_url) || text(race.form_url)),
     sort: day(next?.due_on) ?? "9999-99-99",
   };
+}
+
+function listedFacts(race: Record<string, unknown>) {
+  const rules = rulesOf(race);
+  const facts: Record<string, unknown> = {};
+  if (race.purse_added_cents != null) facts.purseCents = Number(race.purse_added_cents);
+  else if (race.purse_estimated_cents != null) facts.purseCents = Number(race.purse_estimated_cents);
+  if (text(race.distance)) facts.distance = text(race.distance);
+  if (text(race.form_url)) facts.formUrl = text(race.form_url);
+  if (rules.ageMin != null || rules.ageMax != null) facts.age = { min: rules.ageMin, max: rules.ageMax };
+  if (rules.eligibilitySexes.length) facts.sex = rules.eligibilitySexes;
+  return facts;
 }
 
 function inRange(race: Record<string, unknown>, deadlines: Record<string, unknown>[], events: Record<string, unknown>[], from: string, to: string) {
@@ -652,12 +665,20 @@ function raceState(catalog: Catalog, race: Record<string, unknown>) {
   return text(race.state) || stateCode(text(track?.state)) || "";
 }
 
-export async function listFilters() {
+export async function listFilters(query: Record<string, unknown> = {}) {
+  const breed = text(query.breed);
+  if (breed && breed !== "quarter_horse" && breed !== "thoroughbred") {
+    throw new NominationError(400, "Breed is quarter_horse or thoroughbred.", "invalid");
+  }
   const catalog = await loadCatalog(false);
   const states = new Map<string, number>();
   const tracks = new Map<string, number>();
   const unmapped: { id: string; name: string; year: number; missing: string[] }[] = [];
+  let unsetBreed = 0;
   for (const race of catalog.races) {
+    const raceBreed = text(race.eligibility_breed);
+    if (!raceBreed) unsetBreed += 1;
+    if (breed && raceBreed !== breed) continue;
     const code = raceState(catalog, race);
     const track = race.track_id ? catalog.tracks.get(race.track_id as string) : undefined;
     const missing = [...(!track ? ["track"] : []), ...(!code ? ["state"] : [])];
@@ -682,6 +703,7 @@ export async function listFilters() {
       })
       .sort((a, b) => a.name.localeCompare(b.name)),
     unmapped,
+    unsetBreed,
   };
 }
 
