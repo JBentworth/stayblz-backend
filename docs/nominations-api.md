@@ -1,6 +1,6 @@
 # Nominations calendar API
 
-Phase 1. The calendar, horse nominations, paid marks, suggestions, schedules, and bell reminders. There is no pay button and no card or bank charge.
+Phase 1. The calendar, horse nominations, paid marks, suggestions, schedules, and bell reminders. The calendar has no charge. The fill-and-mail kit and the unused payment hook are separate flags, at the end of this file. Both are off.
 
 The flag is `FEATURE_NOMINATIONS_CALENDAR`. It is on only when the value is exactly `on` after trimming. Unset, empty, `ON`, `off`, or anything else is off. `GET /api/features` includes `nominationsCalendar` (`true` only when the flag is exactly `on`).
 
@@ -718,3 +718,87 @@ Verifies the lead against that official URL and records `lastVerifiedOn`. `publi
 ```
 
 `entity` is `race`, `deadline`, `payee`, `track`, `staging`, or `correction`.
+
+## Fill-and-mail kit
+
+`FEATURE_NOMINATION_PAY` is on only when the value is exactly `on`. `GET /api/features` includes `nominationPay`. While it is off, a signed-in caller gets **404** `route_not_found` from the kit and template routes. A signed-out caller gets **401**.
+
+The kit is a PDF the member prints and mails. Stayblz does not send the payment. A signature is a PNG drawing sent with the print request. It is painted on that PDF and is not stored.
+
+Facts that can be filled, from the horse and the member profile: `horseName`, `sire`, `dam`, `foalYear`, `color`, `sex`, `registrationNumber`, `ownerName`, `ownerAddress`, `ownerPhone`, `ownerEmail`. Card numbers, tax ids, and signature fields stay blank. A field map that names one is **400**.
+
+The official form has to be a verified `nomination_form` on a published race. The payee name and mailing address are printed only when that payee's `status` is `verified`. A deadline amount and date are printed only when that deadline's `verification` is `verified`.
+
+`strategy` is `acroform` (fill the PDF's text fields), `overlay` (draw at coordinates an admin set), or `sheet` (the original file plus a typed details page). A file that cannot be filled uses `sheet`.
+
+Who can prepare a kit is the same as who can change a nomination: the lead owner, an accepted co-owner, or a trainer with edit access. A view-only trainer gets **403** `nomination_access`. A vet or farrier gets **403**. Anyone else gets **404**.
+
+`GET /api/nominations/races/:raceId/kit?horseId=&documentId=&deadlineId=`
+
+```json
+{
+  "facts": { "horseName": "", "sire": "", "dam": "", "foalYear": "", "color": "", "sex": "", "registrationNumber": "", "ownerName": "", "ownerAddress": "", "ownerPhone": "", "ownerEmail": "" },
+  "strategy": "sheet",
+  "cover": {
+    "payableTo": null,
+    "addressLines": [],
+    "payeeVerified": false,
+    "deadlineLabel": null,
+    "dueOn": null,
+    "amountCents": null,
+    "certifiedMail": false,
+    "email": null,
+    "fax": null
+  },
+  "blocked": ["cardNumber", "ssn", "taxId", "signature"],
+  "document": { "id": "uuid", "title": "Official form" }
+}
+```
+
+`POST /api/nominations/races/:raceId/kit` — body `{ "horseId", "documentId", "deadlineId", "signaturePng" }`. `signaturePng` is a base64 PNG, with or without a `data:image/png;base64,` prefix. **201**
+
+```json
+{
+  "filledForm": { "id": "uuid", "strategy": "acroform", "signedAt": "2026-12-16T00:00:00.000Z" },
+  "cover": {},
+  "pdfBase64": ""
+}
+```
+
+The PDF is a cover sheet, the form, and the signature drawing. `pdfBase64` is the only copy of that drawing.
+
+Admin, while the kit flag is on:
+
+- `GET /api/admin/nominations/races/:raceId/templates`
+- `POST /api/admin/nominations/templates` — `{ "documentId", "strategy", "fieldMap", "mailMethod", "contactEmail", "contactFax" }`
+- `PATCH /api/admin/nominations/templates/:id` — the same fields, except `documentId`
+- `GET /api/admin/nominations/templates/:id/fields` — `{ "fields": ["HorseName"] }`, the text-field names in that PDF
+
+`fieldMap` is `{ "fields": [{ "key", "acroName", "page", "x", "y", "size" }] }`. `key` is one of the facts above. `mailMethod` is `""`, `mail`, `certified`, `registered`, `email`, or `fax`.
+
+## Payment hook
+
+`NOMINATION_CHECKS` is on only when the value is exactly `on`. `GET /api/features` includes `nominationChecks`. It is off. No payment processor is registered, and these routes do not call one.
+
+`NominationPaymentProvider` (`src/lib/nominationPayProvider.ts`) is the seam a later per-check adapter would implement: `createPayment`, `getStatus`, and `webhook`. The request carries the amount, currency, Stayblz fee, the payee's name and address or email, and an optional PDF. It does not carry a bank account number, a card number, or a tax id. The interface does not assume a monthly platform fee and does not name a vendor.
+
+`POST /api/nominations/filled-forms/:id/payments` — the body is ignored except that a card, tax, or signature key is **400**. The amount is copied from the form's verified deadline. The Stayblz fee is copied from `NOMINATION_CHECK_FEE_CENTS` (integer cents). Unset, empty, or not a number records no fee. About $9 is `900`. The processor's own cost stays empty until an adapter exists. **201**
+
+```json
+{
+  "payment": {
+    "id": "uuid",
+    "status": "unstarted",
+    "provider": null,
+    "providerRef": null,
+    "amountCents": 25000,
+    "providerCostCents": null,
+    "stayblzFeeCents": 900,
+    "currency": "usd"
+  }
+}
+```
+
+`status` is `unstarted`, `created`, `pending`, or `canceled`. `GET /api/nominations/payments/:id` returns the same object for someone who can see that horse. `POST /api/nominations/payments/webhook` answers **404** `{ "code": "no_provider" }` while no adapter is connected.
+
+Migration `202612220001_nomination_pay.sql` adds `nomination_form_templates`, `nomination_filled_forms`, `nomination_payments` (`amount_cents`, `provider_cost_cents`, `stayblz_fee_cents`, `currency`), and `nomination_payees.verified_at`. It is not applied to production. See `docs/rollback.md`.
