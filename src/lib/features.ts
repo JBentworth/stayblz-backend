@@ -22,6 +22,8 @@ export const FEATURE_ENV = {
   catalogAnyHorse: "FEATURE_CATALOG_ANY_HORSE",
   qhCatalogs: "FEATURE_QH_CATALOGS",
   filingWizard: "FEATURE_FILING_WIZARD",
+  formfavIngest: "FEATURE_FORMFAV_INGEST",
+  pedigreeDb: "FEATURE_PEDIGREE_DB",
 } as const;
 
 export type FeatureName = keyof typeof FEATURE_ENV;
@@ -30,6 +32,8 @@ export function featureOn(name: FeatureName) {
   if (name === "catalogLookup") return catalogLookupOn();
   if (name === "catalogAnyHorse") return catalogAnyHorseOn();
   if (name === "qhCatalogs") return qhCatalogsOn();
+  if (name === "formfavIngest") return formfavIngestOn();
+  if (name === "pedigreeDb") return pedigreeDbOn();
   const raw = (process.env[FEATURE_ENV[name]] ?? "").trim().toLowerCase();
   if (!raw) return true;
   return !OFF.has(raw);
@@ -58,6 +62,8 @@ export function featureFlags() {
     nominationChecks: nominationChecksOn(),
     stableInventoryCards: stableInventoryCardsOn(),
     nominationsBulkVerify: nominationsBulkVerifyOn(),
+    formfavIngest: formfavIngestOn(),
+    pedigreeDb: pedigreeDbOn(),
   };
 }
 
@@ -104,6 +110,16 @@ export function stableInventoryCardsOn() {
 /** Off unless the value is exactly "on". Bulk verify of nomination drafts stays hidden otherwise. */
 export function nominationsBulkVerifyOn() {
   return (process.env.NOMINATIONS_BULK_VERIFY ?? "").trim() === "on";
+}
+
+/** Off unless the value is exactly "on". FormFav answers are not copied into the horse database otherwise. */
+export function formfavIngestOn() {
+  return (process.env.FEATURE_FORMFAV_INGEST ?? "").trim() === "on";
+}
+
+/** Off unless the value is exactly "on". Pedigree routes answer 404 otherwise. */
+export function pedigreeDbOn() {
+  return (process.env.FEATURE_PEDIGREE_DB ?? "").trim() === "on";
 }
 
 const hidden = (res: Response) => res.status(404).json({ error: "Route not found.", code: "route_not_found" });

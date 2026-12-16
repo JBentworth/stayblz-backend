@@ -281,3 +281,37 @@ The horse page and the My horses list read their rows together instead of one af
 ## Dam's sire
 
 `owner_horses.dam_sire` is a nullable name, up to 80 characters, the same limit as sire and dam. The horse read returns it as `damSire`. A save that leaves `damSire` out does not change it. To remove the column, with Jason's approval, after this API is no longer deployed: apply `migrations/202612210001_horse_dam_sire.down.sql`. It drops only that column.
+
+## Horse database
+
+`FEATURE_FORMFAV_INGEST` and `FEATURE_PEDIGREE_DB` are off unless each is exactly `on`. Off, `GET /api/pedigree/lookup`, `GET /api/pedigree/suggest`, and `POST /api/pedigree/confirm` answer 404, and FormFav answers are not copied into the horse tables. `GET /api/features` reports `formfavIngest` and `pedigreeDb`.
+
+The copy reads `FORMFAV_API_KEY` from the environment. The key is not stored and not written to logs. Bookmaker prices and odds are not stored. A 429 waits for `Retry-After` and tries again.
+
+Do not run these until Jason says so:
+
+```
+node scripts/formfav-backfill.cjs --dry-run
+node scripts/pedigree-seed.cjs --dry-run
+node scripts/wikidata-pedigree.cjs --dry-run
+```
+
+A dry run does not write. Leave `--dry-run` off only when the matching flag is `on`.
+
+Apply, after `202612250001_read_indexes.sql` if that file is applied, otherwise after `202612240001_nomination_reminder_days.sql`. This number is `202612250002` so it does not collide with `202612240001_nomination_reminder_days`.
+
+`migrations/202612250002_horse_database.sql`
+
+Undo, with Jason's approval, after both flags are off and these routes are no longer deployed:
+
+`migrations/202612250002_horse_database.down.sql`
+
+The down file drops the FormFav copy tables and the pedigree tables only. It does not delete owner horses, racing horses, or catalog rows.
+
+To turn both off, set the two lines to `off` or delete them, then reload:
+
+```
+cd ~/stayblz-backend
+pm2 reload ecosystem.config.cjs --update-env
+pm2 save
+```
