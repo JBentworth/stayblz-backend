@@ -1,0 +1,50 @@
+# Turns the fill-and-mail kit on in the API server's .env and reloads pm2.
+# NOMINATION_CHECKS stays unset. The Stayblz fee is 900 cents.
+name: Turn on nomination pay
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/nomination-pay-flag-on.yml
+
+jobs:
+  flag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Set FEATURE_NOMINATION_PAY and reload
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ${{ secrets.EC2_USER }}
+          key: ${{ secrets.EC2_SSH_KEY }}
+          command_timeout: 5m
+          script: |
+            set -e
+            cd ~/stayblz-backend
+            touch .env
+            set_key() {
+              key="$1"
+              value="$2"
+              if grep -q "^${key}=" .env; then
+                sed -i "s/^${key}=.*/${key}=${value}/" .env
+              else
+                printf '\n%s=%s\n' "$key" "$value" >> .env
+              fi
+              grep -q "^${key}=${value}$" .env
+            }
+            set_key FEATURE_NOMINATION_PAY on
+            set_key NOMINATION_CHECK_FEE_CENTS 900
+            export RENDER_GIT_COMMIT=$(git rev-parse HEAD)
+            pm2 reload ecosystem.config.cjs --update-env
+            pm2 save
+            for i in 1 2 3 4 5 6 7 8 9 10; do
+              if curl -fsS localhost:4000/api/health >/dev/null; then break; fi
+              sleep 3
+            done
+            curl -fsS localhost:4000/api/health
+            echo
+            curl -fsS localhost:4000/api/features
+            echo
