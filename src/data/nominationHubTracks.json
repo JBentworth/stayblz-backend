@@ -667,7 +667,13 @@
       "synthetic",
       "turf"
     ],
-    "photo": null,
+    "photo": {
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Gulfstream_Sunshine_Millions_2006.jpg?width=960",
+      "credit": "Aht820",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Gulfstream_Sunshine_Millions_2006.jpg",
+      "licence": "Public domain",
+      "takedown": false
+    },
     "website": "https://www.gulfstreampark.com/",
     "racingOffice": null,
     "horsemen": null,
@@ -905,7 +911,13 @@
       "turf",
       "dirt"
     ],
-    "photo": null,
+    "photo": {
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Kentucky-Downs-Franklin-ky1.jpg?width=960",
+      "credit": "Brian Stansberry",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Kentucky-Downs-Franklin-ky1.jpg",
+      "licence": "CC BY 4.0",
+      "takedown": false
+    },
     "website": "https://themintgaming.com/",
     "racingOffice": null,
     "horsemen": "https://themintgaming.com/horsemen/",
