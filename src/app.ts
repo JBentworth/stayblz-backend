@@ -1,3 +1,4 @@
+import { remember } from "./lib/freshCache";
 import { pushConfig } from "./lib/push";
 import express, { Request, Response, ErrorRequestHandler } from "express";
 import cors from "cors";
@@ -171,17 +172,12 @@ app.get("/api/health", (_req: Request, res: Response) => {
 
 app.get("/api/db-health", async (_req: Request, res: Response) => {
   try {
-    const { error } = await supabase
-      .from("accounts")
-      .select("id", { count: "exact", head: true });
-
-    if (error) {
-      return res.status(500).json({
-        ok: false,
-        error: "Database connection failed",
-      });
-    }
-
+    // One row, not a full count. Counting every account held this check for tens of seconds.
+    await remember("db-health", { ttlMs: 15_000, staleMs: 120_000, timeoutMs: 2_000 }, async () => {
+      const { error } = await supabase.from("accounts").select("id").limit(1);
+      if (error) throw error;
+      return true;
+    });
     return res.json({ ok: true, database: "connected" });
   } catch {
     return res.status(500).json({
@@ -202,21 +198,26 @@ app.get("/api/status", async (_req: Request, res: Response) => {
     const started = Date.now();
     let database: "ok" | "slow" | "down" = "down";
     let databaseMs: number | null = null;
+    let kept = false;
     try {
-      const check = Promise.resolve(supabase.from("accounts").select("id", { count: "exact", head: true }));
+      const check = Promise.resolve(supabase.from("accounts").select("id").limit(1));
       const result = await Promise.race([
         check,
-        new Promise<"timeout">((resolve) => setTimeout(() => resolve("timeout"), 5_000).unref()),
+        new Promise<"timeout">((resolve) => setTimeout(() => resolve("timeout"), 2_000).unref()),
       ]);
       if (result !== "timeout" && !result.error) {
         databaseMs = Date.now() - started;
         database = databaseMs > 2_000 ? "slow" : "ok";
+      } else if (result === "timeout" && statusCache && statusCache.database !== "down" && Date.now() - statusCache.at < 60_000) {
+        kept = true;
+        statusCache = { ...statusCache, at: Date.now() };
       }
     } catch {
       /* down */
     }
-    statusCache = { at: Date.now(), database, databaseMs };
+    if (!kept) statusCache = { at: Date.now(), database, databaseMs };
   }
+  if (!statusCache) statusCache = { at: Date.now(), database: "down", databaseMs: null };
   const notice = (process.env.STATUS_NOTICE ?? "").trim().slice(0, 400);
   res.json({
     ok: true,

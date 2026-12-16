@@ -3,6 +3,7 @@ import { formFavKey } from '../lib/formFav';
 import { indexedMeetings, indexStatus, type Meeting, type Race } from '../lib/formFavIndex';
 import { BREEDS, dateRange } from '../lib/racingInput';
 import { instantUtc, postTimeUtc, trackTimeZone } from '../lib/raceTime';
+import { remember } from '../lib/freshCache';
 import { supabase } from '../lib/supabase';
 import { asyncRoute } from '../middleware/asyncRoute';
 import { authLimit } from '../middleware/authLimits';
@@ -114,8 +115,23 @@ export function publicRecord(
   return record;
 }
 
+const RACING = { ttlMs: 20_000, staleMs: 10 * 60_000, timeoutMs: 12_000 };
+
+function rpcKey(name: string, args: Record<string, unknown>) {
+  const keys = Object.keys(args).sort();
+  return `racing:${name}:${JSON.stringify(args, keys)}`;
+}
+
+async function loadRpc(name: string, args: Record<string, unknown>) {
+  return remember(rpcKey(name, args), RACING, async () => {
+    const { data, error } = await supabase.rpc(name, args);
+    if (error) throw error;
+    return data ?? null;
+  });
+}
+
 /** Overview rows. Racing sections come from published race days; racing notes from site records. */
-export async function racingSection(kind: Kind, offset: number, limit: number) {
+async function loadRacingSection(kind: Kind, offset: number, limit: number) {
   if (kind === 'notes') {
     const { data, error } = await supabase
       .from('site_racing_records')
@@ -141,13 +157,19 @@ export async function racingSection(kind: Kind, offset: number, limit: number) {
   return Array.isArray(data) ? data : [];
 }
 
+export async function racingSection(kind: Kind, offset: number, limit: number) {
+  return remember(`racing-section:${kind}:${offset}:${limit}`, RACING, () => loadRacingSection(kind, offset, limit));
+}
+
 router.get('/racing-overview', async (_req, res) => {
   try {
-    const now = new Date().toISOString();
-    const sections = await Promise.all(
-      kinds.map(async (kind) => [kind, await racingSection(kind, 0, 30)] as const),
-    );
-    res.json({ sections: Object.fromEntries(sections), fetchedAt: now });
+    const body = await remember('racing-overview', RACING, async () => {
+      const sections = await Promise.all(
+        kinds.map(async (kind) => [kind, await racingSection(kind, 0, 30)] as const),
+      );
+      return { sections: Object.fromEntries(sections), fetchedAt: new Date().toISOString() };
+    });
+    res.json(body);
   } catch {
     res
       .status(503)
@@ -167,15 +189,10 @@ const isDay = (value: unknown): value is string =>
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 async function rpc(res: Response, name: string, args: Record<string, unknown>, what?: string) {
-  let result;
+  let data;
   try {
-    result = await supabase.rpc(name, args);
+    data = await loadRpc(name, args);
   } catch {
-    unavailable(res);
-    return undefined;
-  }
-  const { data, error } = result;
-  if (error) {
     unavailable(res);
     return undefined;
   }
@@ -360,9 +377,7 @@ function formFavBlock(date: string) {
 }
 
 async function rpcData(name: string, args: Record<string, unknown>) {
-  const { data, error } = await supabase.rpc(name, args);
-  if (error) throw error;
-  return data;
+  return loadRpc(name, args);
 }
 const meetingsLimit = authLimit('racing-meetings', 300, 60_000);
 
@@ -378,20 +393,23 @@ router.get(
   asyncRoute(async (req, res) => {
     const date = req.query.date ?? new Date().toISOString().slice(0, 10);
     if (!isDay(date)) return res.status(400).json({ error: 'Choose a valid date.' });
-    let meetings: Json[];
+    let packed: { meetings: Json[]; fetchedAt: string };
     try {
-      const days = (await rpcData('racing_days_on', { p_date: date })) ?? [];
-      const cards = await Promise.all(
-        (Array.isArray(days) ? days : [])
-          .filter((d: Json) => typeof d?.id === 'string' && uuidPattern.test(d.id))
-          .map((d: Json) => rpcData('racing_day', { p_id: d.id, p_admin: false })),
-      );
-      // A day unpublished between the two reads comes back null and is left out.
-      meetings = cards.filter((c): c is Json => !!c && typeof c === 'object').map(publicMeeting);
+      packed = await remember(`racing-meetings:${date}`, RACING, async () => {
+        const days = (await rpcData('racing_days_on', { p_date: date })) ?? [];
+        const cards = await Promise.all(
+          (Array.isArray(days) ? days : [])
+            .filter((d: Json) => typeof d?.id === 'string' && uuidPattern.test(d.id))
+            .map((d: Json) => rpcData('racing_day', { p_id: d.id, p_admin: false })),
+        );
+        // A day unpublished between the two reads comes back null and is left out.
+        const meetings = cards.filter((c): c is Json => !!c && typeof c === 'object').map(publicMeeting);
+        return { meetings, fetchedAt: new Date().toISOString() };
+      });
     } catch {
       return unavailable(res);
     }
-    res.json({ date, meetings, fetchedAt: new Date().toISOString(), formfav: formFavBlock(String(date)) });
+    res.json({ date, meetings: packed.meetings, fetchedAt: packed.fetchedAt, formfav: formFavBlock(String(date)) });
   }),
 );
 for (const [path, fn, what] of [

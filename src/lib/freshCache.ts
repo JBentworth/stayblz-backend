@@ -1,0 +1,112 @@
+/**
+ * Short answers for public reads. A fresh hit is returned as stored. A stale hit is returned at once
+ * and refreshed in the background. A cold miss waits up to timeoutMs. If that wait fails and an older
+ * value is still inside staleMs, that value is returned. Tests skip this unless FRESH_CACHE=on, so a
+ * database failure in the suite still surfaces instead of a remembered row.
+ */
+
+type Slot<T> = { value: T; at: number; pending?: Promise<unknown> };
+
+const slots = new Map<string, Slot<unknown>>();
+const inflight = new Map<string, Promise<unknown>>();
+const MAX_SLOTS = 400;
+
+export type FreshOptions = { ttlMs: number; staleMs: number; timeoutMs: number };
+
+export class FreshTimeout extends Error {
+  constructor() {
+    super("fresh_timeout");
+    this.name = "FreshTimeout";
+  }
+}
+
+function withTimeout<T>(work: Promise<T>, ms: number): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new FreshTimeout()), ms);
+    if (typeof timer.unref === "function") timer.unref();
+    work.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (error) => {
+        clearTimeout(timer);
+        reject(error);
+      },
+    );
+  });
+}
+
+function evict() {
+  while (slots.size > MAX_SLOTS) {
+    const oldest = slots.keys().next().value;
+    if (oldest === undefined) break;
+    slots.delete(oldest);
+  }
+}
+
+function keep<T>(key: string, value: T) {
+  if (value == null) return;
+  slots.set(key, { value, at: Date.now() });
+  evict();
+}
+
+function start<T>(key: string, load: () => Promise<T>): Promise<T> {
+  const running = inflight.get(key) as Promise<T> | undefined;
+  if (running) return running;
+  const work = load().then(
+    (value) => {
+      keep(key, value);
+      return value;
+    },
+    (error) => {
+      throw error;
+    },
+  );
+  inflight.set(key, work);
+  work.then(
+    () => inflight.delete(key),
+    () => inflight.delete(key),
+  );
+  return work;
+}
+
+/** Remember a successful load. A late success after a timeout still fills the slot for the next caller. */
+export async function fresh<T>(key: string, opts: FreshOptions, load: () => Promise<T>): Promise<T> {
+  const now = Date.now();
+  const slot = slots.get(key) as Slot<T> | undefined;
+  if (slot && now - slot.at <= opts.ttlMs) return slot.value;
+  if (slot && now - slot.at <= opts.staleMs) {
+    refresh(key, opts, load);
+    return slot.value;
+  }
+  try {
+    return await withTimeout(start(key, load), opts.timeoutMs);
+  } catch (error) {
+    const kept = slots.get(key) as Slot<T> | undefined;
+    if (kept && Date.now() - kept.at <= opts.staleMs) return kept.value;
+    throw error;
+  }
+}
+
+function refresh<T>(key: string, opts: FreshOptions, load: () => Promise<T>) {
+  const slot = slots.get(key) as Slot<T> | undefined;
+  if (!slot || slot.pending) return;
+  slot.pending = withTimeout(start(key, load), opts.timeoutMs)
+    .catch(() => undefined)
+    .finally(() => {
+      const current = slots.get(key) as Slot<T> | undefined;
+      if (current) delete current.pending;
+    });
+}
+
+/** Routes call this. The test suite calls load() directly unless FRESH_CACHE=on. */
+export function remember<T>(key: string, opts: FreshOptions, load: () => Promise<T>): Promise<T> {
+  if (process.env.NODE_ENV === "test" && process.env.FRESH_CACHE !== "on") return load();
+  return fresh(key, opts, load);
+}
+
+export function clearFreshCache() {
+  slots.clear();
+  inflight.clear();
+}

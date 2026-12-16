@@ -278,6 +278,16 @@ The horse page and the My horses list read their rows together instead of one af
 
 `migrations/202612230001_horse_workout_lookup.sql` adds indexes on `workout_clip_horses.owner_horse_id` and `workout_clip_horses.racing_horse_id`. It is not applied. The workout section works without it. Apply it with the API that reads those columns. Its down file drops only those two indexes.
 
+## Public read cache and read indexes
+
+No flag. Public racing (`/api/public/racing-overview`, meetings, calendar, leaders, stakes, workouts, and a race day or horse), catalog recent, catalog lookup, catalog search, auction sales, the marketplace list, and the stallions directory keep a short answer in the API process: about 20 seconds fresh, then the last good answer for a few minutes while a refresh runs. A database read that hits the 15 second limit is not tried a second time. `/api/db-health` and `/api/status` read one account row instead of counting every account. `/api/catalog/recent` answers 503 `catalog_unavailable` when that read fails. It does not answer `{ recent: [] }` for a database error. An empty index still answers `{ recent: [] }`. FormFav, when a call times out after a good answer, serves that answer for 10 minutes.
+
+The remembered answers live in the process. Deploy the previous API commit and reload to drop them. Nothing stored is rewritten.
+
+`migrations/202612250001_read_indexes.sql` adds `auction_hip_index_recent`, `auction_sales_year_name`, and `racing_runners_race_finish`. It is not applied. The routes work without it. Apply it only with Jason's approval, with the API that reads those tables. Its down file drops only those three indexes:
+
+`migrations/202612250001_read_indexes.down.sql`
+
 ## Dam's sire
 
 `owner_horses.dam_sire` is a nullable name, up to 80 characters, the same limit as sire and dam. The horse read returns it as `damSire`. A save that leaves `damSire` out does not change it. To remove the column, with Jason's approval, after this API is no longer deployed: apply `migrations/202612210001_horse_dam_sire.down.sql`. It drops only that column.

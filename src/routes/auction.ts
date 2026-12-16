@@ -4,6 +4,7 @@ import { asyncRoute } from "../middleware/asyncRoute";
 import { authLimit } from "../middleware/authLimits";
 import { isUuid } from "../middleware/stable";
 import { roleRank } from "../lib/accounts";
+import { remember } from "../lib/freshCache";
 import { supabase } from "../lib/supabase";
 import { loadCommunityHorse } from "../lib/communityHorses";
 import { sourceLine, type CatalogSourceLine } from "../lib/auction/catalogMatch";
@@ -353,15 +354,22 @@ publicRouter.get(
     if (breed && breed !== "TB" && breed !== "QH") return res.status(400).json({ error: "Breed is TB or QH." });
     const page = pageOf(req);
     if (page == null) return res.status(400).json({ error: "Page isn't valid." });
-    let query = supabase.from("auction_sales").select("id,house_id,breed,sale_code,name,year,start_date,end_date,catalog_url,results_url,source").order("year", { ascending: false }).order("name");
-    if (breed) query = query.eq("breed", breed);
-    const { data, error } = await query.range(page.index * page.size, page.index * page.size + page.size);
-    if (error) return down(res, error);
-    const rows = data ?? [];
-    const more = rows.length > page.size;
-    const slice = more ? rows.slice(0, page.size) : rows;
-    const houses = await housesById(slice.map((row: Sale) => row.house_id));
-    res.json({ sales: slice.map((row: Sale) => saleJson(row, houses.get(row.house_id))), page: page.index, pageSize: page.size, more });
+    try {
+      const body = await remember(`auction-sales:${breed ?? ""}:${page.index}:${page.size}`, { ttlMs: 30_000, staleMs: 5 * 60_000, timeoutMs: 8_000 }, async () => {
+        let query = supabase.from("auction_sales").select("id,house_id,breed,sale_code,name,year,start_date,end_date,catalog_url,results_url,source").order("year", { ascending: false }).order("name");
+        if (breed) query = query.eq("breed", breed);
+        const { data, error } = await query.range(page.index * page.size, page.index * page.size + page.size);
+        if (error) throw error;
+        const rows = data ?? [];
+        const more = rows.length > page.size;
+        const slice = more ? rows.slice(0, page.size) : rows;
+        const houses = await housesById(slice.map((row: Sale) => row.house_id));
+        return { sales: slice.map((row: Sale) => saleJson(row, houses.get(row.house_id))), page: page.index, pageSize: page.size, more };
+      });
+      res.json(body);
+    } catch (error) {
+      return down(res, error as { code?: string; message?: string });
+    }
   }),
 );
 
