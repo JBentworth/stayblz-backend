@@ -4,7 +4,8 @@
  */
 import { utahToday } from "./appTime";
 import { eventDate, eventLabel, eventType, eventsFor, parseTypes, presentEvent } from "./nominationEvents";
-import { horseAccess, ownerIds, type HorseAccess } from "./communityHorses";
+import { careVisitOpen, horseAccess, ownerIds, type HorseAccess } from "./communityHorses";
+import { isProduction } from "./site";
 import {
   DISCLAIMER,
   deadlineReason,
@@ -90,13 +91,12 @@ export type OpenHorse = {
   level: "edit" | "view";
 };
 
+const HORSE_LIST =
+  "id,owner_id,name,breed,sex,foaled_year,sire,dam,state_bred,in_foal_to,cover_date,require_approval";
+
 export async function openHorse(horseId: string, viewer: string): Promise<OpenHorse> {
   if (!isUuid(horseId)) throw notFound();
-  const { data, error } = await supabase
-    .from("owner_horses")
-    .select("id,owner_id,name,breed,sex,foaled_year,sire,dam,state_bred,in_foal_to,cover_date,require_approval")
-    .eq("id", horseId)
-    .maybeSingle();
+  const { data, error } = await supabase.from("owner_horses").select(HORSE_LIST).eq("id", horseId).maybeSingle();
   if (error) throwDb(error);
   if (!data) throw notFound();
   const access = await horseAccess(data, viewer);
@@ -126,17 +126,85 @@ async function candidateIds(viewer: string) {
   ].slice(0, 80);
 }
 
+function openedHorse(horse: OpenHorse["horse"], access: HorseAccess): OpenHorse {
+  const level = access.role === "provider" && access.level === "view" ? "view" : "edit";
+  return { horse, access, level };
+}
+
 /** Every inventory horse this person can see nominations for, foals included. */
 export async function visibleHorses(viewer: string) {
   const ids = await candidateIds(viewer);
+  if (!ids.length) return [];
+  const { data, error } = await supabase.from("owner_horses").select(HORSE_LIST).in("id", ids).limit(80);
+  if (error) throwDb(error);
+  const byId = new Map((data ?? []).map((row) => [String(row.id), row]));
+  const others = ids.filter((id) => {
+    const horse = byId.get(id);
+    return !!horse && horse.owner_id !== viewer;
+  });
+  const memberIds = new Set<string>();
+  const grantByHorse = new Map<string, Record<string, unknown>>();
+  if (others.length) {
+    const [members, care] = await Promise.all([
+      supabase.from("owner_horse_members").select("horse_id").in("horse_id", others).eq("account_id", viewer).eq("status", "accepted").limit(80),
+      supabase
+        .from("care_providers")
+        .select("id,horse_id,provider_type,access,paper_ids,record_ids,status,last_record_at,accepted_at,created_at")
+        .in("horse_id", others)
+        .eq("account_id", viewer)
+        .eq("status", "active")
+        .limit(80),
+    ]);
+    if (members.error) throwDb(members.error);
+    if (care.error) throwDb(care.error);
+    for (const row of members.data ?? []) memberIds.add(String(row.horse_id));
+    for (const row of care.data ?? []) grantByHorse.set(String(row.horse_id), row);
+  }
   const opened: OpenHorse[] = [];
   for (const id of ids) {
-    try {
-      opened.push(await openHorse(id, viewer));
-    } catch (err) {
-      if (err instanceof NominationError && (err.status === 404 || err.status === 403)) continue;
-      throw err;
+    const horse = byId.get(id);
+    if (!horse) continue;
+    if (horse.owner_id === viewer) {
+      opened.push(openedHorse(horse, { role: "lead", level: "owner", canBill: false }));
+      continue;
     }
+    if (memberIds.has(id)) {
+      opened.push(openedHorse(horse, { role: "coowner", level: "owner", canBill: false }));
+      continue;
+    }
+    const grant = grantByHorse.get(id);
+    if (!grant) continue;
+    if (
+      !careVisitOpen(
+        grant as {
+          provider_type: string;
+          last_record_at?: string | null;
+          accepted_at?: string | null;
+          created_at?: string | null;
+        },
+      )
+    ) {
+      await supabase
+        .from("care_providers")
+        .update({ status: "ended", ended_at: new Date().toISOString() })
+        .eq("id", grant.id as string)
+        .eq("status", "active");
+      continue;
+    }
+    if (grant.provider_type !== "trainer") continue;
+    const paperIds = Array.isArray(grant.paper_ids) ? (grant.paper_ids as string[]) : [];
+    const recordIds = Array.isArray(grant.record_ids) ? (grant.record_ids as string[]) : [];
+    opened.push(
+      openedHorse(horse, {
+        role: "provider",
+        level: grant.access as HorseAccess["level"],
+        providerId: String(grant.id),
+        providerType: grant.provider_type as HorseAccess["providerType"],
+        paperIds,
+        recordIds,
+        canBill: grant.access === "edit_records_and_bill",
+      }),
+    );
   }
   return opened;
 }
@@ -148,25 +216,7 @@ function agree(values: string[], keyOf: (value: string) => string) {
   return { value: cleaned[0] ?? null, conflict: false };
 }
 
-export async function loadFacts(horse: OpenHorse["horse"]): Promise<HorseFacts> {
-  const { data: matches, error } = await supabase
-    .from("hip_matches")
-    .select("hip_id,confirmed,rejected")
-    .eq("owner_horse_id", horse.id)
-    .eq("confirmed", true)
-    .limit(20);
-  if (error) throwDb(error);
-  const hipIds = (matches ?? []).filter((row) => row.rejected !== true).map((row) => row.hip_id as string);
-  let hips: Record<string, unknown>[] = [];
-  if (hipIds.length) {
-    const found = await supabase
-      .from("auction_hips")
-      .select("breed,sex,foaling_date,foaling_year,sire,dam,state_bred,in_foal_to,cover_date")
-      .in("id", hipIds)
-      .limit(20);
-    if (found.error) throwDb(found.error);
-    hips = found.data ?? [];
-  }
+function factsFrom(horse: OpenHorse["horse"], hips: Record<string, unknown>[]): HorseFacts {
   const hipBreed = agree(
     hips.map((row) => (row.breed === "QH" ? "Quarter Horse" : row.breed === "TB" ? "Thoroughbred" : "")),
     (value) => readBreed(value) ?? "",
@@ -205,6 +255,54 @@ export async function loadFacts(horse: OpenHorse["horse"]): Promise<HorseFacts> 
     inFoalConflict: !ownerInFoal && inFoal.conflict,
     coverConflict: !ownerCover && covers.conflict,
   };
+}
+
+export async function loadFacts(horse: OpenHorse["horse"]): Promise<HorseFacts> {
+  const facts = await loadFactsMany([horse]);
+  const row = facts.get(String(horse.id));
+  if (!row) throw new NominationError(503, "Nominations are unavailable.", "unavailable");
+  return row;
+}
+
+/** Confirmed catalog hips for every horse in one read, capped at 20 hips each. */
+export async function loadFactsMany(horses: OpenHorse["horse"][]): Promise<Map<string, HorseFacts>> {
+  const out = new Map<string, HorseFacts>();
+  if (!horses.length) return out;
+  const ids = horses.map((horse) => String(horse.id));
+  const { data: matches, error } = await supabase
+    .from("hip_matches")
+    .select("owner_horse_id,hip_id,confirmed,rejected")
+    .in("owner_horse_id", ids)
+    .eq("confirmed", true)
+    .limit(1600);
+  if (error) throwDb(error);
+  const hipIdsByHorse = new Map<string, string[]>();
+  for (const row of matches ?? []) {
+    if (row.rejected === true) continue;
+    const horseId = String(row.owner_horse_id);
+    const list = hipIdsByHorse.get(horseId) ?? [];
+    if (list.length >= 20) continue;
+    list.push(String(row.hip_id));
+    hipIdsByHorse.set(horseId, list);
+  }
+  const hipIds = [...new Set([...hipIdsByHorse.values()].flat())];
+  const hipById = new Map<string, Record<string, unknown>>();
+  if (hipIds.length) {
+    const found = await supabase
+      .from("auction_hips")
+      .select("id,breed,sex,foaling_date,foaling_year,sire,dam,state_bred,in_foal_to,cover_date")
+      .in("id", hipIds)
+      .limit(hipIds.length);
+    if (found.error) throwDb(found.error);
+    for (const row of found.data ?? []) hipById.set(String(row.id), row);
+  }
+  for (const horse of horses) {
+    const hips = (hipIdsByHorse.get(String(horse.id)) ?? [])
+      .map((id) => hipById.get(id))
+      .filter((row): row is Record<string, unknown> => !!row);
+    out.set(String(horse.id), factsFrom(horse, hips));
+  }
+  return out;
 }
 
 function rulesOf(race: Record<string, unknown>): RaceRules {
@@ -360,24 +458,73 @@ export function presentDeadline(row: Record<string, unknown>, payee: Record<stri
 export type Catalog = {
   races: Record<string, unknown>[];
   deadlines: Record<string, unknown>[];
+  deadlinesByRace: Map<string, Record<string, unknown>[]>;
   tracks: Map<string, Record<string, unknown>>;
   regions: Map<string, { id: string; slug: string; name: string; sort: number }>;
   regionIds: Map<string, string[]>;
   payees: Map<string, Record<string, unknown>>;
 };
 
-export async function loadCatalog(admin: boolean): Promise<Catalog> {
-  const raceQuery = supabase.from("nomination_races").select("*").limit(500);
-  const { data: races, error } = admin ? await raceQuery : await raceQuery.eq("status", "published");
-  if (error) throwDb(error);
-  const ids = (races ?? []).map((row) => row.id as string);
-  const empty: Catalog = { races: races ?? [], deadlines: [], tracks: new Map(), regions: new Map(), regionIds: new Map(), payees: new Map() };
-  const { data: regionRows, error: regionError } = await supabase.from("nomination_regions").select("id,slug,name,sort").limit(50);
-  if (regionError) throwDb(regionError);
-  for (const row of regionRows ?? []) {
-    empty.regions.set(row.id as string, { id: row.id as string, slug: row.slug as string, name: row.name as string, sort: Number(row.sort ?? 0) });
+function byRace(rows: Record<string, unknown>[]) {
+  const map = new Map<string, Record<string, unknown>[]>();
+  for (const row of rows) {
+    const id = String(row.race_id);
+    const list = map.get(id);
+    if (list) list.push(row);
+    else map.set(id, [row]);
   }
-  if (!ids.length) return empty;
+  return map;
+}
+
+const MEMBER_CATALOG_MS = 15_000;
+let memberCatalog: { at: number; value: Catalog } | null = null;
+let memberCatalogLoad: Promise<Catalog> | null = null;
+
+export async function loadCatalog(admin: boolean): Promise<Catalog> {
+  if (admin || !isProduction()) return readCatalog(admin);
+  const hit = memberCatalog;
+  if (hit && Date.now() - hit.at < MEMBER_CATALOG_MS) return hit.value;
+  if (!memberCatalogLoad) {
+    memberCatalogLoad = readCatalog(false)
+      .then((value) => {
+        memberCatalog = { at: Date.now(), value };
+        return value;
+      })
+      .finally(() => {
+        memberCatalogLoad = null;
+      });
+  }
+  return memberCatalogLoad;
+}
+
+async function readCatalog(admin: boolean): Promise<Catalog> {
+  const raceQuery = supabase.from("nomination_races").select("*").limit(500);
+  const [raceResult, regionResult] = await Promise.all([
+    admin ? raceQuery : raceQuery.eq("status", "published"),
+    supabase.from("nomination_regions").select("id,slug,name,sort").limit(50),
+  ]);
+  if (raceResult.error) throwDb(raceResult.error);
+  if (regionResult.error) throwDb(regionResult.error);
+  const races = raceResult.data ?? [];
+  const ids = races.map((row) => row.id as string);
+  const catalog: Catalog = {
+    races,
+    deadlines: [],
+    deadlinesByRace: new Map(),
+    tracks: new Map(),
+    regions: new Map(),
+    regionIds: new Map(),
+    payees: new Map(),
+  };
+  for (const row of regionResult.data ?? []) {
+    catalog.regions.set(row.id as string, {
+      id: row.id as string,
+      slug: row.slug as string,
+      name: row.name as string,
+      sort: Number(row.sort ?? 0),
+    });
+  }
+  if (!ids.length) return catalog;
   const deadlineQuery = supabase.from("nomination_deadlines").select("*").in("race_id", ids).limit(2000);
   const [deadlines, links, tracks] = await Promise.all([
     admin ? deadlineQuery : deadlineQuery.eq("status", "published").eq("verification", "verified"),
@@ -389,21 +536,30 @@ export async function loadCatalog(admin: boolean): Promise<Catalog> {
   if (tracks.error) throwDb(tracks.error);
   const visible = new Set(ids);
   const deadlineRows = (deadlines.data ?? []).filter((row) => visible.has(row.race_id));
-  const payeeIds = [...new Set(deadlineRows.map((row) => row.payee_id).concat((races ?? []).map((row) => row.payee_id)).filter(Boolean))] as string[];
+  const payeeIds = [
+    ...new Set(deadlineRows.map((row) => row.payee_id).concat(races.map((row) => row.payee_id)).filter(Boolean)),
+  ] as string[];
   if (payeeIds.length) {
     const payees = await supabase.from("nomination_payees").select("*").in("id", payeeIds).limit(500);
     if (payees.error) throwDb(payees.error);
-    for (const row of payees.data ?? []) empty.payees.set(row.id as string, row);
+    for (const row of payees.data ?? []) catalog.payees.set(row.id as string, row);
   }
-  for (const row of tracks.data ?? []) empty.tracks.set(row.id as string, row);
+  for (const row of tracks.data ?? []) catalog.tracks.set(row.id as string, row);
   for (const link of links.data ?? []) {
-    const listFor = empty.regionIds.get(link.race_id) ?? [];
+    const listFor = catalog.regionIds.get(link.race_id) ?? [];
     listFor.push(link.region_id);
-    empty.regionIds.set(link.race_id, listFor);
+    catalog.regionIds.set(link.race_id, listFor);
   }
-  empty.races = admin ? (races ?? []) : (races ?? []).filter((race) => deadlineRows.some((row) => row.race_id === race.id));
-  empty.deadlines = deadlineRows.filter((row) => empty.races.some((race) => race.id === row.race_id));
-  return empty;
+  const withDeadline = new Set(deadlineRows.map((row) => row.race_id));
+  catalog.races = admin ? races : races.filter((race) => withDeadline.has(race.id));
+  const raceIds = new Set(catalog.races.map((race) => race.id));
+  catalog.deadlines = deadlineRows.filter((row) => raceIds.has(row.race_id));
+  catalog.deadlinesByRace = byRace(catalog.deadlines);
+  return catalog;
+}
+
+function deadlinesFor(catalog: Catalog, raceId: string) {
+  return catalog.deadlinesByRace.get(raceId) ?? [];
 }
 
 function regionsOf(catalog: Catalog, raceId: string) {
@@ -421,7 +577,7 @@ function nextOpen(deadlines: Record<string, unknown>[], today: string) {
 }
 
 function card(catalog: Catalog, race: Record<string, unknown>, today: string) {
-  const deadlines = catalog.deadlines.filter((row) => row.race_id === race.id);
+  const deadlines = deadlinesFor(catalog, race.id as string);
   const next = nextOpen(deadlines, today);
   const track = race.track_id ? catalog.tracks.get(race.track_id as string) : undefined;
   return {
@@ -507,7 +663,7 @@ export async function listRaces(query: Record<string, unknown>) {
   if (loaded.error) throwDb(loaded.error);
   const races = catalog.races
     .filter((race) => {
-      const deadlines = catalog.deadlines.filter((row) => row.race_id === race.id);
+      const deadlines = deadlinesFor(catalog, race.id as string);
       const events = loaded.rows.filter((row) => row.race_id === race.id);
       if (track && race.track_id !== track) return false;
       if (region && !regionsOf(catalog, race.id as string).some((item) => item.slug === region)) return false;
@@ -531,7 +687,7 @@ function calendarItems(catalog: Catalog, events: Record<string, unknown>[], race
     if (!wanted.has(race.id as string)) continue;
     const track = race.track_id ? catalog.tracks.get(race.track_id as string) : undefined;
     const base = { raceId: race.id as string, raceName: String(race.name), seriesKey: text(race.series_key), trackName: text(track?.name) };
-    for (const deadline of catalog.deadlines.filter((row) => row.race_id === race.id)) {
+    for (const deadline of deadlinesFor(catalog, race.id as string)) {
       const date = day(deadline.due_on);
       if (!inWindow(date, from, to) || !date) continue;
       items.push({ ...base, type: "deadline", date, id: deadline.id as string, kind: String(deadline.kind), label: String(deadline.label ?? "") });
@@ -559,8 +715,7 @@ export async function raceDetail(raceId: string, admin: boolean) {
   const catalog = await loadCatalog(admin);
   const race = catalog.races.find((row) => row.id === raceId);
   if (!race) throw new NominationError(404, "That race was not found.", "not_found");
-  const deadlines = catalog.deadlines
-    .filter((row) => row.race_id === raceId)
+  const deadlines = deadlinesFor(catalog, raceId)
     .sort((a, b) => Number(a.seq) - Number(b.seq))
     .map((row) => presentDeadline(row, row.payee_id ? catalog.payees.get(row.payee_id as string) : undefined, race.payee_id ? catalog.payees.get(race.payee_id as string) : undefined));
   const track = race.track_id ? catalog.tracks.get(race.track_id as string) : undefined;
@@ -583,7 +738,7 @@ export async function raceTimeline(raceId: string) {
   if (loaded.error) throwDb(loaded.error);
   const timeline: { type: string; date: string | null; id: string; raceId: string; raceName: string; kind: string; label: string; amountCents?: number | null; track?: string; notes?: string }[] = [];
   for (const member of series) {
-    for (const deadline of catalog.deadlines.filter((row) => row.race_id === member.id)) {
+    for (const deadline of deadlinesFor(catalog, member.id as string)) {
       timeline.push({
         type: "deadline",
         date: day(deadline.due_on),
@@ -866,8 +1021,7 @@ export async function listHorseNominations(viewer: string, horseId: string) {
       const race = catalog.races.find((row) => row.id === nomination.raceId);
       const track = race?.track_id ? catalog.tracks.get(race.track_id as string) : undefined;
       const payments = new Map((nomination.payments ?? []).map((payment) => [payment.deadlineId, payment.status]));
-      const deadlines = catalog.deadlines
-        .filter((row) => row.race_id === nomination.raceId)
+      const deadlines = deadlinesFor(catalog, String(nomination.raceId))
         .map((row) => ({
           ...presentDeadline(row, row.payee_id ? catalog.payees.get(row.payee_id as string) : undefined, race?.payee_id ? catalog.payees.get(race.payee_id as string) : undefined),
           paymentStatus: payments.get(row.id as string) ?? "unpaid",
@@ -1013,7 +1167,7 @@ function suggestionRow(
   subject: "horse" | "expected_foal",
   unborn: boolean,
 ) {
-  const deadlines = catalog.deadlines.filter((row) => row.race_id === race.id);
+  const deadlines = deadlinesFor(catalog, race.id as string);
   const rules = rulesOf(race);
   const sireNominated = (sireNames.get(race.id as string) ?? []).some((name) => namesMatch(name, facts.sire));
   const judged = judge(facts, rules, href, sireNominated, unborn);
@@ -1077,7 +1231,7 @@ export async function suggestions(viewer: string, horseId: string) {
   let expected: Record<string, unknown> | null = null;
   if (foal) {
     const foalRows = catalog.races
-      .filter((race) => isFoalCrop(rulesOf(race), catalog.deadlines.filter((row) => row.race_id === race.id).map((row) => ({ appliesTo: String(row.applies_to), foalCropYear: row.foal_crop_year == null ? null : Number(row.foal_crop_year) }))))
+      .filter((race) => isFoalCrop(rulesOf(race), deadlinesFor(catalog, race.id as string).map((row) => ({ appliesTo: String(row.applies_to), foalCropYear: row.foal_crop_year == null ? null : Number(row.foal_crop_year) }))))
       .map((race) => suggestionRow(catalog, race, foal.facts, href, sireNames, noms.data ?? [], today, "expected_foal", true))
       .filter((row): row is NonNullable<typeof row> => !!row);
     const take = (bucket: "eligible" | "unknown") =>
@@ -1157,32 +1311,41 @@ function flatItem(
 }
 
 export async function scheduleFor(viewer: string, horseId: string | null, window = "", types = "") {
-  const horses = horseId ? [await openHorse(horseId, viewer)] : await visibleHorses(viewer);
-  const catalog = await loadCatalog(false);
+  const horsesPromise = horseId ? openHorse(horseId, viewer).then((opened) => [opened]) : visibleHorses(viewer);
+  const catalogPromise = loadCatalog(false);
+  const horses = await horsesPromise.catch((err) => {
+    catalogPromise.catch(() => undefined);
+    throw err;
+  });
   const today = utahToday();
   const items: Record<string, unknown>[] = [];
-  const horseIds = horses.map((opened) => opened.horse.id);
-  const nominations = horseIds.length
-    ? await supabase.from("horse_nominations").select("*").in("horse_id", horseIds).limit(500)
-    : { data: [], error: null };
+  const horseIds = horses.map((opened) => opened.horse.id as string);
+  const factsPromise = loadFactsMany(horses.map((opened) => opened.horse));
+  const nominationsPromise = horseIds.length
+    ? supabase.from("horse_nominations").select("*").in("horse_id", horseIds).limit(500)
+    : Promise.resolve({ data: [] as Record<string, unknown>[], error: null });
+  const [catalog, factsByHorse, nominations] = await Promise.all([catalogPromise, factsPromise, nominationsPromise]);
   if (nominations.error) throwDb(nominations.error);
   const nomIds = (nominations.data ?? []).map((row) => row.id as string);
-  const payments = nomIds.length
-    ? await supabase.from("horse_nomination_payments").select("*").in("nomination_id", nomIds).limit(1000)
-    : { data: [], error: null };
-  if (payments.error) throwDb(payments.error);
   const pointedRaceIds = [...new Set((nominations.data ?? []).filter((row) => POINTED.has(String(row.status))).map((row) => row.race_id as string))];
-  const loadedEvents = await eventsFor(pointedRaceIds, true);
+  const [payments, loadedEvents] = await Promise.all([
+    nomIds.length
+      ? supabase.from("horse_nomination_payments").select("*").in("nomination_id", nomIds).limit(1000)
+      : Promise.resolve({ data: [] as Record<string, unknown>[], error: null }),
+    eventsFor(pointedRaceIds, true),
+  ]);
+  if (payments.error) throwDb(payments.error);
   if (loadedEvents.error) throwDb(loadedEvents.error);
   for (const opened of horses) {
-    const facts = await loadFacts(opened.horse);
+    const facts = factsByHorse.get(String(opened.horse.id));
+    if (!facts) continue;
     const foal = expectedFoal(facts);
     const mine = (nominations.data ?? []).filter((row) => row.horse_id === opened.horse.id);
     for (const nomination of mine.filter((row) => POINTED.has(String(row.status)))) {
       const race = catalog.races.find((row) => row.id === nomination.race_id);
       if (!race) continue;
       const track = race.track_id ? catalog.tracks.get(race.track_id as string) : undefined;
-      const deadlines = catalog.deadlines.filter((row) => row.race_id === race.id && (!day(row.due_on) || day(row.due_on)! >= today));
+      const deadlines = deadlinesFor(catalog, race.id as string).filter((row) => !day(row.due_on) || day(row.due_on)! >= today);
       const subject = subjectView(opened.horse, nomination, foal?.label ?? null);
       for (const deadline of deadlines) {
         if (nomination.subject === "expected_foal" && deadline.applies_to === "horse" && !isFoalCrop(rulesOf(race), [deadline].map((row) => ({ appliesTo: String(row.applies_to), foalCropYear: row.foal_crop_year == null ? null : Number(row.foal_crop_year) })))) continue;
@@ -1241,7 +1404,7 @@ export async function scheduleFor(viewer: string, horseId: string | null, window
     let extra = 0;
     const foalRaces = catalog.races
       .map((race) => {
-        const deadlines = catalog.deadlines.filter((row) => row.race_id === race.id);
+        const deadlines = deadlinesFor(catalog, race.id as string);
         const shaped = deadlines.map((row) => ({ appliesTo: String(row.applies_to), foalCropYear: row.foal_crop_year == null ? null : Number(row.foal_crop_year) }));
         if (!isFoalCrop(rulesOf(race), shaped)) return null;
         const row = suggestionRow(catalog, race, foal.facts, href, new Map(), mine, today, "expected_foal", true);

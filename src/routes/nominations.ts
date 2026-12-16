@@ -15,6 +15,11 @@ router.use((_req, res, next) => (nominationsOn() ? next() : hidden(res)));
 
 const me = (req: Request) => (req as AuthenticatedRequest).user;
 
+/** Published race lists are the same for every member. Payment status is not in these answers. */
+function sharedList(res: Response) {
+  res.set("Cache-Control", "private, max-age=15");
+}
+
 function fail(res: Response, err: unknown) {
   if (err instanceof NominationError) return res.status(err.status).json({ error: err.message, code: err.code });
   console.error("[nominations] database error");
@@ -23,7 +28,9 @@ function fail(res: Response, err: unknown) {
 
 router.get("/regions", asyncRoute(async (_req, res) => {
   try {
-    res.json(await nominations.listRegions());
+    const body = await nominations.listRegions();
+    sharedList(res);
+    res.json(body);
   } catch (err) {
     fail(res, err);
   }
@@ -31,7 +38,9 @@ router.get("/regions", asyncRoute(async (_req, res) => {
 
 router.get("/tracks", asyncRoute(async (_req, res) => {
   try {
-    res.json(await nominations.listTracks());
+    const body = await nominations.listTracks();
+    sharedList(res);
+    res.json(body);
   } catch (err) {
     fail(res, err);
   }
@@ -39,7 +48,9 @@ router.get("/tracks", asyncRoute(async (_req, res) => {
 
 router.get("/races", asyncRoute(async (req, res) => {
   try {
-    res.json(await nominations.listRaces(req.query as Record<string, unknown>));
+    const body = await nominations.listRaces(req.query as Record<string, unknown>);
+    sharedList(res);
+    res.json(body);
   } catch (err) {
     fail(res, err);
   }

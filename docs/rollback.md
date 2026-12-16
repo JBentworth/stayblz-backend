@@ -215,6 +215,12 @@ pm2 save
 
 The tables can stay. To remove them, with Jason's approval, after both flags are off and these routes are no longer deployed: apply `migrations/202612220001_nomination_pay.down.sql`. It drops `nomination_payments`, `nomination_filled_forms`, and `nomination_form_templates`, and drops `verified_at` on `nomination_payees`. It does not delete horses, races, official forms, or payee rows.
 
+## Nomination schedule speed
+
+No flag and no migration. `GET /api/nominations/my-schedule` reads the member's horses in one query and the published race list in parallel with that, and remembers the published list in the API process for 15 seconds. `GET /api/nominations/regions`, `/tracks`, and `/races` send `Cache-Control: private, max-age=15`. The schedule answer stays uncached because it includes which payments are marked paid.
+
+To roll back, deploy the previous API commit and reload. The remembered race list goes away with the process. No table changes.
+
 ## Stable Inventory cards
 
 `FEATURE_STABLE_INVENTORY_CARDS` is off unless it is exactly `on`. Missing, empty, `ON`, or `off` leaves it off. `GET /api/features` reports `stableInventoryCards`. To turn the new Inventory card grid off, set the line to `off` or delete it, then reload:
