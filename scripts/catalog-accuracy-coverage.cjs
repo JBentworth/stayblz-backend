@@ -7,6 +7,8 @@
 const { readdirSync, readFileSync } = require("node:fs");
 const path = require("node:path");
 const { buildOwnCatalog, applyBlackType, publishCatalog, normalizeCatalogText } = require("../dist/lib/auction/catalogBuild");
+const { extractPdfText } = require("../dist/lib/auction/pdfText");
+const { catalogFontSpans } = require("../dist/lib/auction/pdfEmphasis");
 
 function words(text) {
   return text.toLowerCase().replace(/([a-z])-\s+(?=[a-z])/g, "$1").split(/[^a-z0-9']+/).filter((word) => word.length >= 4);
@@ -34,7 +36,7 @@ function wrongLines(page, source) {
   return wrong;
 }
 
-function classify(text, name) {
+function classify(text, name, fonts = null) {
   const built = publishCatalog(applyBlackType(buildOwnCatalog(text, {
     name,
     sourceUrl: "https://example.com/fixture",
@@ -50,18 +52,26 @@ function classify(text, name) {
       sourceUrl: "https://example.com/fixture",
       fetchedAt: "2026-12-16T00:00:00.000Z",
     },
-  }), null));
+  }), fonts));
   return { status: built.status, wrong: wrongLines(built, text).length };
 }
 
-function fixtures() {
+async function fixtures() {
   const dir = path.join("tests", "fixtures", "catalog");
   const counts = { ok: 0, "emphasis-unknown": 0, blocked: 0, wrongLines: 0, pages: 0 };
   for (const name of readdirSync(dir)) {
-    if (!name.endsWith(".txt")) continue;
-    const text = readFileSync(path.join(dir, name), "utf8");
+    if (!name.endsWith(".txt") && !name.endsWith(".pdf")) continue;
+    let text = "";
+    let fonts = null;
+    if (name.endsWith(".pdf")) {
+      const body = readFileSync(path.join(dir, name));
+      text = await extractPdfText(body);
+      fonts = await catalogFontSpans(body).catch(() => null);
+    } else {
+      text = readFileSync(path.join(dir, name), "utf8");
+    }
     if (!/\b1st dam\b/i.test(text) && !/\bBy [A-Z]/.test(text)) continue;
-    const row = classify(text, name);
+    const row = classify(text, name, fonts);
     counts.pages += 1;
     counts[row.status] = (counts[row.status] || 0) + 1;
     counts.wrongLines += row.wrong;
@@ -78,7 +88,7 @@ async function ownerHorses() {
 }
 
 async function main() {
-  const coverage = fixtures();
+  const coverage = await fixtures();
   const owners = await ownerHorses();
   console.log(JSON.stringify({
     fixtures: coverage,
