@@ -12,7 +12,7 @@
  * bucket. FORMFAV_INDEX=off stops the automatic refreshes.
  */
 import { FormFavError, bool, fetchJson, formFavKey, list, num, str } from "./formFav";
-import { personGroup, richerPersonName } from "./personName";
+import { equivalentNames, personGroup, richerPersonName } from "./personName";
 import { r2Storage, StorageError } from "./r2Storage";
 
 const TZ = "America/New_York";
@@ -404,11 +404,42 @@ const collator = new Intl.Collator("en", { sensitivity: "base", numeric: true })
 const SUFFIX = /^\(?(jr|jnr|sr|snr|ii|iii|iv)\.?\)?$/i;
 /** "Joel Rosario" → "Rosario, Joel"; "Robert Medina Jr." / "Andres Adame (Jnr)" → "Medina, Robert Jr." (for sorting only). */
 export function surnameKey(name: string) {
-  const words = name.trim().split(/\s+/);
+  const words = name.replace(/,/g, " ").trim().split(/\s+/).filter(Boolean);
   let i = words.length - 1;
   while (i > 0 && SUFFIX.test(words[i])) i--;
   if (i <= 0) return name.trim();
   return `${words[i]}, ${[...words.slice(0, i), ...words.slice(i + 1)].join(" ")}`;
+}
+function mergeEquivalent(people: Map<string, PersonEntry>) {
+  const entries = [...people.entries()];
+  const gone = new Set<string>();
+  const add = (into: Bucket, from: Bucket) => {
+    into.rides += from.rides;
+    into.wins += from.wins;
+    into.places += from.places;
+    into.upcoming += from.upcoming;
+    for (const track of from.tracks) into.tracks.add(track);
+    if (from.last && (!into.last || from.last > into.last)) into.last = from.last;
+  };
+  for (let i = 0; i < entries.length; i++) {
+    if (gone.has(entries[i]![0])) continue;
+    for (let j = i + 1; j < entries.length; j++) {
+      if (gone.has(entries[j]![0])) continue;
+      const left = entries[i]![1];
+      const right = entries[j]![1];
+      if (left.kind !== right.kind || !equivalentNames(left.name, right.name)) continue;
+      const shown = richerPersonName(left.name, right.name);
+      left.name = shown;
+      left.sortKey = surnameKey(shown);
+      for (const [key, bucket] of right.buckets) {
+        const dest = left.buckets.get(key);
+        if (!dest) left.buckets.set(key, bucket);
+        else add(dest, bucket);
+      }
+      gone.add(entries[j]![0]);
+    }
+  }
+  for (const key of gone) people.delete(key);
 }
 const isRide = (s: Start) => !s.scratched && s.status === "final";
 const isUpcoming = (s: Start, today: string) => !s.scratched && s.status !== "final" && s.status !== "abandoned" && s.date >= today;
@@ -474,6 +505,7 @@ function rebuild() {
           }
         }
       }
+  mergeEquivalent(people);
   const byTime = (a: Start, b: Start) => (b.date + (b.startTime ?? "")).localeCompare(a.date + (a.startTime ?? ""));
   for (const h of horseByKey.values()) h.starts.sort(byTime);
   const horses = [...horseByKey.values()].sort((a, b) => collator.compare(a.name, b.name) || a.code.localeCompare(b.code));
