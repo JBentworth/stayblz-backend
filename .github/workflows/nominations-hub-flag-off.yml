@@ -1,0 +1,40 @@
+# Turns the nominations hub off in the API server's .env and reloads pm2.
+name: Turn off nominations hub
+
+on:
+  workflow_dispatch:
+
+jobs:
+  flag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Set FEATURE_NOMINATIONS_HUB off and reload
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ${{ secrets.EC2_USER }}
+          key: ${{ secrets.EC2_SSH_KEY }}
+          command_timeout: 5m
+          script: |
+            set -e
+            cd ~/stayblz-backend
+            touch .env
+            key=FEATURE_NOMINATIONS_HUB
+            if grep -q "^${key}=" .env; then
+              sed -i "s/^${key}=.*/${key}=off/" .env
+            else
+              printf '\n%s=off\n' "$key" >> .env
+            fi
+            grep -q '^FEATURE_NOMINATIONS_HUB=off$' .env
+            export RENDER_GIT_COMMIT=$(git rev-parse HEAD)
+            pm2 reload ecosystem.config.cjs --update-env
+            pm2 save
+            for i in 1 2 3 4 5 6 7 8 9 10; do
+              if curl -fsS localhost:4000/api/health >/dev/null; then break; fi
+              sleep 3
+            done
+            curl -fsS localhost:4000/api/health
+            echo
+            curl -fsS localhost:4000/api/features
+            echo

@@ -1,0 +1,105 @@
+const { test, before, after } = require("node:test");
+const assert = require("node:assert/strict");
+process.env.SUPABASE_URL = "http://127.0.0.1:1";
+process.env.SUPABASE_SECRET_KEY = "test-only";
+process.env.NODE_ENV = "test";
+process.env.FEATURE_NOMINATIONS_CALENDAR = "on";
+process.env.FEATURE_NOMINATIONS_HUB = "on";
+
+const { installDatabase } = require("./support/pgrest.cjs");
+const { app } = require("../dist/app");
+const auth = require("../dist/middleware/auth");
+const { supabase } = require("../dist/lib/supabase");
+const { nominationsHubOn } = require("../dist/lib/features");
+const hub = require("../dist/lib/nominationHub");
+
+const owner = "a1111111-1111-4111-8111-111111111111";
+let server;
+let origin;
+let token;
+
+before(async () => {
+  const database = await installDatabase(supabase);
+  await database.db.query("insert into auth.users(id, email) values ($1, $2)", [owner, "owner@example.test"]);
+  await database.db.query("select public.ensure_account($1)", [owner]);
+  server = app.listen(0, "127.0.0.1");
+  await new Promise((resolve) => server.once("listening", resolve));
+  origin = "http://127.0.0.1:" + server.address().port;
+  token = auth.createSession({ id: owner, username: "owner@example.test", displayName: "Owner", role: "member", email: "owner@example.test" });
+});
+
+after(() => {
+  auth.destroySession(token);
+  return new Promise((resolve) => server.close(resolve));
+});
+
+async function get(path) {
+  const response = await fetch(origin + path, { headers: { Authorization: "Bearer " + token } });
+  const body = await response.json();
+  return { status: response.status, body };
+}
+
+test("the hub flag is exact, and a track page lists only links read from the track", async () => {
+  assert.equal(nominationsHubOn(), true);
+  process.env.FEATURE_NOMINATIONS_HUB = "ON";
+  assert.equal(nominationsHubOn(), false);
+  process.env.FEATURE_NOMINATIONS_HUB = "on";
+
+  const list = await get("/api/nominations/tracks?q=churchill");
+  assert.equal(list.status, 200, JSON.stringify(list.body));
+  assert.equal(list.body.tracks.length, 1);
+  assert.equal(list.body.tracks[0].id, "churchill-downs");
+  assert.equal(list.body.tracks[0].city, "Louisville");
+  assert.equal(list.body.tracks[0].state, "KY");
+  assert.match(list.body.tracks[0].sources.city, /^https:\/\/en\.wikipedia\.org\//);
+  assert.equal(list.body.tracks[0].photo.takedown, false);
+  assert.match(list.body.tracks[0].photo.licence, /^(CC BY|CC BY-SA|CC0|Public domain)/);
+  assert.match(list.body.tracks[0].photo.creditUrl, /^https:\/\/commons\.wikimedia\.org\//);
+  assert.equal(list.body.tracks[0].lastVerified, "2026-12-16");
+  assert.deepEqual(list.body.tracks[0].nextRaceDays, []);
+  assert.equal(JSON.stringify(list.body).includes("odds"), false);
+
+  const detail = await get("/api/nominations/tracks/churchill-downs");
+  assert.equal(detail.status, 200, JSON.stringify(detail.body));
+  assert.equal(detail.body.track.website, "https://www.churchilldowns.com/");
+  assert.equal(detail.body.track.horsemen, "https://www.churchilldowns.com/horsemen/");
+  assert.match(detail.body.track.conditionBook, /^https:\/\/www\.churchilldowns\.com\//);
+  assert.equal(detail.body.track.stallApplication, null);
+  assert.match(detail.body.track.association, /^https:\/\/nationalhbpa\.com\/kentucky-hbpa\/?$/);
+  assert.equal(detail.body.track.phone, "+15026364400");
+  assert.equal(detail.body.track.city, "Louisville");
+
+  const quiet = await get("/api/nominations/tracks/los-alamitos");
+  assert.equal(quiet.body.track.website, "https://www.losalamitos.com/");
+  assert.equal(quiet.body.track.horsemen, null);
+  assert.equal(quiet.body.track.phone, null);
+  assert.equal(quiet.body.track.city, "Cypress");
+  assert.equal(quiet.body.track.state, "CA");
+  assert.equal(quiet.body.track.association, null);
+
+  assert.equal((await get("/api/nominations/tracks/not-a-track")).status, 404);
+  const state = await get("/api/nominations/tracks?q=ky");
+  assert.ok(state.body.tracks.some((row) => row.id === "churchill-downs"));
+
+  const days = hub.nextRaceDays(
+    hub.hubTracks.find((row) => row.id === "churchill-downs"),
+    [{ date: "2026-12-20", name: "Churchill Downs", slug: "churchill-downs", country: "us", code: "gallops" }],
+  );
+  assert.deepEqual(days, [{ date: "2026-12-20", name: "Churchill Downs", slug: "churchill-downs", country: "us", code: "gallops" }]);
+
+  const linked = hub.hubTracks.filter((row) => row.horsemen || row.conditionBook || row.stakes || row.racingOffice || row.association || row.bookkeeper || row.phone);
+  assert.ok(linked.length >= 9);
+  for (const row of hub.hubTracks) {
+    assert.equal(row.lastVerified, "2026-12-16");
+    if (!row.photo) continue;
+    assert.equal(row.photo.takedown, false);
+    assert.match(row.photo.licence, /^(CC BY|CC BY-SA|CC0|Public domain)/);
+    assert.match(row.photo.creditUrl, /^https:\/\/commons\.wikimedia\.org\//);
+  }
+
+  process.env.FEATURE_NOMINATIONS_HUB = "off";
+  const hidden = await get("/api/nominations/tracks/churchill-downs");
+  assert.equal(hidden.status, 404);
+  assert.equal(hidden.body.error, "Route not found.");
+  process.env.FEATURE_NOMINATIONS_HUB = "on";
+});

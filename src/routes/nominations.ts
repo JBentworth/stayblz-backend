@@ -2,7 +2,9 @@ import express, { Router, type Request, type Response } from "express";
 import { requireAuth, type AuthenticatedRequest } from "../middleware/auth";
 import { asyncRoute } from "../middleware/asyncRoute";
 import { remember } from "../lib/freshCache";
-import { nominationsOn } from "../lib/features";
+import { nominationsHubOn, nominationsOn } from "../lib/features";
+import { hubTrackDetail, listHubTracks, storedMeetings } from "../lib/nominationHub";
+import { utahToday } from "../lib/appTime";
 import { NominationError } from "../lib/nominations";
 import * as nominations from "../lib/nominations";
 import * as docs from "../lib/nominationDocuments";
@@ -37,11 +39,28 @@ router.get("/regions", asyncRoute(async (_req, res) => {
   }
 }));
 
-router.get("/tracks", asyncRoute(async (_req, res) => {
+router.get("/tracks", asyncRoute(async (req, res) => {
   try {
+    if (nominationsHubOn()) {
+      const q = typeof req.query.q === "string" ? req.query.q : "";
+      sharedList(res);
+      res.json({ tracks: listHubTracks(q, storedMeetings()) });
+      return;
+    }
     const body = await nominations.listTracks();
     sharedList(res);
     res.json(body);
+  } catch (err) {
+    fail(res, err);
+  }
+}));
+
+router.get("/tracks/:id", asyncRoute(async (req, res) => {
+  if (!nominationsHubOn()) return hidden(res);
+  try {
+    const track = hubTrackDetail(req.params.id, await nominations.loadCatalog(false), storedMeetings(), utahToday());
+    if (!track) return res.status(404).json({ error: "That track was not found.", code: "not_found" });
+    res.json({ track });
   } catch (err) {
     fail(res, err);
   }
