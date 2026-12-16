@@ -59,6 +59,7 @@ export function featureFlags() {
     stableInventoryCards: stableInventoryCardsOn(),
     nominationsBulkVerify: nominationsBulkVerifyOn(),
     nominationsHub: nominationsHubOn(),
+    nominationsHubRefresh: nominationsHubRefreshOn(),
   };
 }
 
@@ -110,6 +111,11 @@ export function nominationsBulkVerifyOn() {
 /** Off unless the value is exactly "on". The track hub stays hidden otherwise. */
 export function nominationsHubOn() {
   return (process.env.FEATURE_NOMINATIONS_HUB ?? "").trim() === "on";
+}
+
+/** Off unless the value is exactly "on". The twice-weekly hub refresh stays idle otherwise. */
+export function nominationsHubRefreshOn() {
+  return (process.env.NOMINATIONS_HUB_REFRESH ?? "").trim() === "on";
 }
 
 const hidden = (res: Response) => res.status(404).json({ error: "Route not found.", code: "route_not_found" });

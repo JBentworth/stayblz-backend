@@ -46,7 +46,52 @@ export type HubContact = {
   hours?: string;
   sourceUrl: string;
   lastVerified: string;
+  hidden?: boolean;
 };
+
+type FieldState = { value: string; hidden: boolean; misses: number };
+
+const overrides = new Map<string, FieldState>();
+
+const overrideKey = (trackId: string, field: string) => `${trackId}\0${field}`;
+
+export function hubOverride(trackId: string, field: string) {
+  return overrides.get(overrideKey(trackId, field));
+}
+
+export function rememberHubField(trackId: string, field: string, state: FieldState) {
+  overrides.set(overrideKey(trackId, field), state);
+}
+
+export function resetHubOverrides() {
+  overrides.clear();
+}
+
+const LINK_FIELDS = ["website", "racingOffice", "horsemen", "conditionBook", "stallApplication", "stakes", "association", "bookkeeper"] as const;
+
+/** The seed plus anything a refresh confirmed. A link hidden after two 404s is left off. */
+export function viewTrack(track: HubTrack): HubTrack {
+  const next: HubTrack = {
+    ...track,
+    photo: track.photo ? { ...track.photo } : null,
+    contacts: (track.contacts ?? []).map((row) => ({ ...row })),
+  };
+  const verified = hubOverride(track.id, "lastVerified");
+  if (verified?.value) next.lastVerified = verified.value;
+  for (const field of LINK_FIELDS) {
+    const state = hubOverride(track.id, field);
+    if (!state) continue;
+    if (state.hidden) (next as Record<string, unknown>)[field] = null;
+    else if (state.value) (next as Record<string, unknown>)[field] = state.value;
+  }
+  const photo = hubOverride(track.id, "photo");
+  if (photo?.hidden) next.photo = null;
+  next.contacts = (next.contacts ?? []).map((row, index) => {
+    const state = hubOverride(track.id, `contact:${index}`);
+    return state?.hidden ? { ...row, hidden: true } : row;
+  });
+  return next;
+}
 
 export type StoredMeeting = {
   date: string;
@@ -128,6 +173,7 @@ export function listHubTracks(query: string, meetings: StoredMeeting[]) {
   const needle = fold(query);
   return seed
     .filter((track) => !needle || fold(track.name).includes(needle) || fold(track.state ?? "").includes(needle))
+    .map((row) => viewTrack(row))
     .map((track) => ({
       id: track.id,
       name: trackDisplayName(track.name),
@@ -167,7 +213,7 @@ const contactFields = ["name", "phone", "email", "fax", "address", "hours"] as c
 /** Published contacts only. A blank field is left off the response. */
 export function publicContacts(track: HubTrack) {
   return (track.contacts ?? [])
-    .filter((row) => row.role && row.sourceUrl && (row.phone || row.email || row.address))
+    .filter((row) => !row.hidden && row.role && row.sourceUrl && (row.phone || row.email || row.address))
     .map((row) => {
       const out: Record<string, string> = { role: row.role, sourceUrl: row.sourceUrl, lastVerified: row.lastVerified };
       for (const key of contactFields) {
@@ -179,8 +225,9 @@ export function publicContacts(track: HubTrack) {
 }
 
 export function hubTrackDetail(id: string, catalog: Catalog, meetings: StoredMeeting[], today: string) {
-  const track = seed.find((row) => row.id === id);
-  if (!track) return null;
+  const found = seed.find((row) => row.id === id);
+  if (!found) return null;
+  const track = viewTrack(found);
   return {
     id: track.id,
     name: trackDisplayName(track.name),
