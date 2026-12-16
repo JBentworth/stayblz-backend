@@ -916,3 +916,75 @@ test("account reminders can add a 2 day lead and the day of the deadline", async
   await notifySettled();
   assert.equal((await db.query("select count(*)::int as n from chat_alerts where ref = $1", [dayOf])).rows[0].n, 1);
 });
+
+test("an open calendar keeps tomorrow after more than 500 past deadlines", async () => {
+  const { utahToday } = require("../dist/lib/appTime");
+  const today = utahToday();
+  const shift = (days) => {
+    const [year, month, day] = today.split("-").map(Number);
+    return new Date(Date.UTC(year, month - 1, day + days)).toISOString().slice(0, 10);
+  };
+  const past = shift(-400);
+  const yesterday = shift(-1);
+  const tomorrow = shift(1);
+  const lastRace = "00000000-0000-4000-8000-000000000101";
+  try {
+    await db.query(
+      `insert into nomination_races (id, name, year, track_id, status, eligibility_breed, source_kind)
+       select ('00000000-0000-4000-8000-' || lpad(i::text, 12, '0'))::uuid,
+              'Bulk past ' || lpad(i::text, 3, '0'),
+              2026, $1, 'published', 'quarter_horse', 'official'
+       from generate_series(1, 101) i`,
+      [track],
+    );
+    await db.query(
+      `insert into nomination_deadlines (race_id, seq, kind, label, due_on, amount_cents, status, verification, source_kind)
+       select ('00000000-0000-4000-8000-' || lpad(i::text, 12, '0'))::uuid,
+              s, 'sustaining', 'Past ' || s, $1::date, 1000, 'published', 'verified', 'official'
+       from generate_series(1, 101) i
+       cross join generate_series(1, 5) s`,
+      [past],
+    );
+    await db.query(
+      `insert into nomination_deadlines (race_id, seq, kind, label, due_on, amount_cents, status, verification, source_kind) values
+        ('00000000-0000-4000-8000-000000000001', 6, 'sustaining', 'Yesterday payment', $1, 1100, 'published', 'verified', 'official'),
+        ($2, 6, 'sustaining', 'Today payment', $3, 1200, 'published', 'verified', 'official'),
+        ($2, 7, 'sustaining', 'Tomorrow payment', $4, 1300, 'published', 'verified', 'official')`,
+      [yesterday, lastRace, today, tomorrow],
+    );
+
+    const open = await call("/api/nominations/races", tokens.owner);
+    assert.equal(open.status, 200, JSON.stringify(open.data));
+    const openItems = open.data.items ?? [];
+    assert.equal(openItems.some((row) => row.label === "Tomorrow payment" && row.date === tomorrow), true);
+    assert.equal(openItems.some((row) => row.label === "Today payment" && row.date === today), true);
+    assert.equal(openItems.some((row) => row.date < today), false);
+
+    const names = [];
+    let total = 0;
+    for (let offset = 0; ; offset += 100) {
+      const page = await call(`/api/nominations/races?limit=100&offset=${offset}`, tokens.owner);
+      assert.equal(page.status, 200, JSON.stringify(page.data));
+      total = page.data.total;
+      for (const race of page.data.races ?? []) {
+        if (String(race.name).startsWith("Bulk past ")) names.push(race.name);
+      }
+      if (offset + 100 >= total) break;
+    }
+    assert.equal(names.length, 101);
+    assert.equal(names.includes("Bulk past 001"), true);
+    assert.equal(names.includes("Bulk past 101"), true);
+
+    const pastWindow = await call(`/api/nominations/races?from=${past}&to=${past}`, tokens.owner);
+    assert.equal(pastWindow.status, 200, JSON.stringify(pastWindow.data));
+    assert.equal((pastWindow.data.items ?? []).some((row) => row.date === past), true);
+    assert.equal((pastWindow.data.items ?? []).some((row) => row.date === tomorrow), false);
+
+    const pastMonth = await call(`/api/nominations/races?month=${past.slice(0, 7)}`, tokens.owner);
+    assert.equal(pastMonth.status, 200, JSON.stringify(pastMonth.data));
+    assert.equal((pastMonth.data.items ?? []).some((row) => row.date === past), true);
+    assert.equal((pastMonth.data.items ?? []).some((row) => row.date < `${past.slice(0, 7)}-01`), false);
+  } finally {
+    await db.query("delete from nomination_races where name like 'Bulk past %'");
+  }
+});
