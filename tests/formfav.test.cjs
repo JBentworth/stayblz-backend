@@ -158,6 +158,38 @@ test('meetings: a range, chosen codes, one zone and one country', async () => {
   assert.deepEqual([...new Set(body.meetings.map(m => m.date))].sort(), [TODAY, iso(1), to]);
 });
 
+test('meetings: one day is read together, and a later outage serves that day marked stale', async () => {
+  const day = iso(-4);
+  let open = 0;
+  let max = 0;
+  const saved = answers['/v1/form/meetings'];
+  answers['/v1/form/meetings'] = async (u) => {
+    open += 1;
+    max = Math.max(max, open);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    open -= 1;
+    return saved(u);
+  };
+  const first = await json('/meetings?from=' + day + '&race_codes=gallops&timezones=America/New_York,America/Los_Angeles');
+  assert.ok(max >= 2, 'the zones for one day overlap');
+  assert.equal(first.stale, undefined);
+  assert.equal(JSON.stringify(first).includes('odds'), false);
+  assert.equal(JSON.stringify(first).includes('price'), false);
+  const slugs = first.meetings.map((m) => m.slug);
+  answers['/v1/form/meetings'] = saved;
+  formFav.clearFormFavReadCache();
+  answers['/v1/form/meetings'] = () => reply(503, { detail: 'down', odds: 4.5, price: 12 });
+  const again = await json('/meetings?from=' + day + '&race_codes=gallops&timezones=America/New_York,America/Los_Angeles');
+  assert.equal(again.stale, true);
+  assert.equal(again.partial, true);
+  assert.deepEqual(again.meetings.map((m) => m.slug), slugs);
+  assert.equal(JSON.stringify(again).includes('odds'), false);
+  assert.equal(JSON.stringify(again).includes('price'), false);
+  const unseen = await json('/meetings?from=' + iso(-9) + '&race_codes=gallops&timezones=America/New_York', 503);
+  assert.equal(unseen.error, "FormFav data isn't available right now.");
+  answers['/v1/form/meetings'] = saved;
+});
+
 test('meetings: some FormFav lookups failing still lists the rest', async () => {
   const meetings = answers['/v1/form/meetings'];
   answers['/v1/form/meetings'] = (u) => (u.searchParams.get('race_code') === 'harness' ? reply(500, { detail: 'boom' }) : meetings(u));

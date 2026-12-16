@@ -278,6 +278,12 @@ The horse page and the My horses list read their rows together instead of one af
 
 `migrations/202612230001_horse_workout_lookup.sql` adds indexes on `workout_clip_horses.owner_horse_id` and `workout_clip_horses.racing_horse_id`. It is not applied. The workout section works without it. Apply it with the API that reads those columns. Its down file drops only those two indexes.
 
+## Meetings and schedule memory
+
+No flag and no migration. `GET /api/stayblz-data/formfav/meetings` remembers each day's public meetings in the API process for 24 hours. When every FormFav call for that request fails, the last good day is sent with `stale: true`. A day that has never succeeded still answers 503. Odds and prices are not in that memory. `GET /api/nominations/my-schedule` remembers each member's answer for 60 seconds and sends it while a refresh runs. The race list it reads is the catalog memory already used by the calendar.
+
+To roll back, deploy the previous API commit and reload. The remembered answers go away with the process. No table changes.
+
 ## Public read cache and read indexes
 
 No flag. Public racing (`/api/public/racing-overview`, meetings, calendar, leaders, stakes, workouts, and a race day or horse), catalog recent, catalog lookup, catalog search, auction sales, the marketplace list, and the stallions directory keep a short answer in the API process: about 20 seconds fresh, then the last good answer for a few minutes while a refresh runs. A database read that hits the 15 second limit is not tried a second time. `/api/db-health` and `/api/status` read one account row instead of counting every account. `/api/catalog/recent` answers 503 `catalog_unavailable` when that read fails. It does not answer `{ recent: [] }` for a database error. An empty index still answers `{ recent: [] }`. FormFav, when a call times out after a good answer, serves that answer for 10 minutes.

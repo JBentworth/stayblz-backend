@@ -1,6 +1,7 @@
 import express, { Router, type Request, type Response } from "express";
 import { requireAuth, type AuthenticatedRequest } from "../middleware/auth";
 import { asyncRoute } from "../middleware/asyncRoute";
+import { remember } from "../lib/freshCache";
 import { nominationsOn } from "../lib/features";
 import { NominationError } from "../lib/nominations";
 import * as nominations from "../lib/nominations";
@@ -101,7 +102,14 @@ router.get("/my-schedule", asyncRoute(async (req, res) => {
     const window = typeof req.query.window === "string" ? req.query.window : "";
     const types = typeof req.query.types === "string" ? req.query.types : "";
     const month = typeof req.query.month === "string" ? req.query.month : "";
-    res.json(await nominations.scheduleFor(me(req).id, null, window, types, month));
+    const freshMs = Number(process.env.SCHEDULE_CACHE_FRESH_MS ?? 60_000);
+    const staleMs = Number(process.env.SCHEDULE_CACHE_STALE_MS ?? 10 * 60_000);
+    const key = `my-schedule:${me(req).id}:${window}:${types}:${month}`;
+    // The race list is the one loadCatalog already keeps. This remembers the member's answer on top of that.
+    const body = await remember(key, { ttlMs: freshMs, staleMs, timeoutMs: 12_000 }, () =>
+      nominations.scheduleFor(me(req).id, null, window, types, month),
+    );
+    res.json(body);
   } catch (err) {
     fail(res, err);
   }
