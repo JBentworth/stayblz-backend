@@ -3,14 +3,15 @@
  * horses also asked for posts, notifications and updates. The pool answers 503 when it is full, and
  * the routes say "temporarily unavailable".
  *
- * `DB_REQUEST_GATE=off` turns the cap and the read retry off. Anything else, including unset, leaves
- * them on. `DB_REQUEST_GATE_LIMIT` is how many database calls may be in flight (default 16).
+ * The cap and the read retry run only when `DB_REQUEST_GATE` is exactly `on`.
+ * Unset, empty, `off`, or `ON` leaves every call through. `DB_REQUEST_GATE_LIMIT` is how many
+ * database calls may be in flight once the gate is on (default 16). It is turned on separately, after approval.
  */
 
 type Fetch = typeof globalThis.fetch;
 
 function limit() {
-  if ((process.env.DB_REQUEST_GATE ?? "").trim() === "off") return 0;
+  if ((process.env.DB_REQUEST_GATE ?? "").trim() !== "on") return 0;
   const n = Number(process.env.DB_REQUEST_GATE_LIMIT ?? 16);
   return Number.isFinite(n) && n >= 1 ? Math.floor(n) : 16;
 }

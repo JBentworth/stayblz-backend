@@ -315,7 +315,7 @@ export async function loadCommunityHorse(viewer: string, id: string) {
   if (error) throw error;
   if (!horse) return null;
   const ownerId = horse.owner_id as string;
-  const [account, profile, follow, members, grant, stats, images, records, pending, breedMap] = await Promise.all([
+  const [account, profile, follow, members, grant, raceRows, images, records, pending, breedMap] = await Promise.all([
     supabase.from("accounts").select("id,first_name,last_name,status").eq("id", ownerId).maybeSingle(),
     supabase.from("community_profiles").select("inventory_visibility,show_earnings,headline").eq("user_id", ownerId).maybeSingle(),
     viewer === ownerId
@@ -335,13 +335,13 @@ export async function loadCommunityHorse(viewer: string, id: string) {
           .eq("account_id", viewer)
           .eq("status", "active")
           .maybeSingle(),
-    loadStats([horse.id]),
+    supabase.from("owner_horse_records").select("race_name,finish,earnings_cents,race_date").eq("horse_id", horse.id).limit(5000),
     supabase.from("owner_horse_images").select(IMAGE_COLUMNS).eq("horse_id", horse.id).order("position").order("created_at"),
     supabase.from("owner_horse_records").select(RECORD_FIELDS).eq("horse_id", horse.id).order("race_date", { ascending: false }).limit(500),
     supabase.from("owner_horse_changes").select("id", { count: "exact", head: true }).eq("horse_id", horse.id).eq("status", "pending"),
     featureOn("breedConfirmation") ? latestBreedEvidence([horse.id]) : Promise.resolve(new Map()),
   ]);
-  const failed = account.error ?? profile.error ?? follow.error ?? members.error ?? grant.error ?? images.error ?? records.error ?? pending.error;
+  const failed = account.error ?? profile.error ?? follow.error ?? members.error ?? grant.error ?? raceRows.error ?? images.error ?? records.error ?? pending.error;
   if (failed) throw failed;
   if (!account.data || account.data.status !== "active") return null;
   const ctx: OwnerContext = {
@@ -397,9 +397,8 @@ export async function loadCommunityHorse(viewer: string, id: string) {
   ];
   const accepted = everyOwner.filter((o) => o.status === "accepted");
   const rows = records.data ?? [];
-  // The stats view adds every row, including an earnings note. The page total is the race purses.
-  // A full 500-row page may be truncated, so that horse keeps the view total.
-  const pageStats = rows.length >= 500 ? stats.get(horse.id) : statsFromRaces(rows);
+  // Race purses only, including rows past the 500 shown on the page. An earnings note is not a start.
+  const pageStats = statsFromRaces(raceRows.data ?? []);
   const showEarnings = mine || ctx.showEarnings;
   return {
     ...horseView(horse, pageStats, {

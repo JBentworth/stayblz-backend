@@ -1,12 +1,19 @@
 /**
- * An owner note of career money ("Life Time Earnings"), not a race.
- * A stakes name that merely contains the word is still a race ("Earnings Stakes" is not this).
+ * An owner note of career money ("Life Time Earnings", "Lifetime Earnings 2024"), not a race.
+ * Spaces and a trailing colon or year do not make it a race. A stakes name that merely contains
+ * the word is still a race ("Earnings Stakes" is not this).
  */
-const EARNINGS_TITLE =
-  /^(?:life[\s-]*time|lifetime|career|total|overall)\s+earnings\.?$|^earnings\.?$/i;
+const EARNINGS_TITLE = /^(?:life[\s-]*time|career|total|overall)\s*earnings$|^earnings$/i;
 
 export function isEarningsSummary(raceName: unknown): boolean {
-  return typeof raceName === "string" && EARNINGS_TITLE.test(raceName.trim());
+  if (typeof raceName !== "string") return false;
+  const title = raceName
+    .trim()
+    .replace(/[:.]+$/g, "")
+    .replace(/\s+/g, " ")
+    .replace(/\s+\d{4}$/g, "")
+    .trim();
+  return EARNINGS_TITLE.test(title);
 }
 
 export type RaceStatRow = {

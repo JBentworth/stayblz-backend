@@ -235,7 +235,7 @@ No tables change.
 
 ## Horse page speed
 
-No new table. `DB_REQUEST_GATE=off` and a restart turns off the cap on in-flight database calls and the one retry of a failed read. Unset, or any value other than `off`, leaves both on. `DB_REQUEST_GATE_LIMIT` is how many calls may be in flight at once (unset means 16). Writes are never retried.
+No new table. The cap on in-flight database calls, and the one retry of a failed read, run only when `DB_REQUEST_GATE` is exactly `on`. Unset, empty, `off`, or `ON` leaves them off. It is flipped on separately, after approval, then the API is reloaded. `DB_REQUEST_GATE_LIMIT` is how many calls may be in flight once it is on (unset means 16). Writes are never retried. To turn it off again, set the line to anything other than `on`, or delete it, and reload.
 
 The horse page and the My horses list read their rows together instead of one after another. That change has no switch. To put the old round trips back, deploy the previous API commit and reload.
 

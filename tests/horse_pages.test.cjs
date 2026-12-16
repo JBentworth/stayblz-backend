@@ -12,6 +12,7 @@ const auth = require("../dist/middleware/auth");
 const { supabase } = require("../dist/lib/supabase");
 const { parentForDisplay, withoutSelfParent } = require("../dist/lib/parentage");
 const { isEarningsSummary, presentPost } = require("../dist/lib/earningsRecord");
+const { quarterHorseOverwritten, damIsSelf } = require("../dist/lib/horseBackfill");
 const { databaseFetch, resetDatabaseGate } = require("../dist/lib/dbGate");
 const { judge, withFuturityAge } = require("../dist/lib/nominationEligibility");
 
@@ -104,11 +105,21 @@ test("a horse is not shown as its own sire or dam", () => {
 });
 
 test("an earnings title is not a race result", () => {
-  for (const title of ["Life Time Earnings", "Lifetime Earnings", "Career Earnings", "Earnings"]) {
+  for (const title of [
+    "Life Time Earnings",
+    "Lifetime Earnings",
+    "Lifetime Earnings 2024",
+    "Life Time Earnings:",
+    "Career Earnings",
+    "CAREER EARNINGS",
+    "life-time earnings",
+    "Earnings",
+  ]) {
     assert.equal(isEarningsSummary(title), true, title);
   }
   assert.equal(isEarningsSummary("Earnings Stakes"), false);
   assert.equal(isEarningsSummary("Golden Hour Stakes"), false);
+  assert.equal(isEarningsSummary("Career Earnings Stakes"), false);
   const shown = presentPost({
     kind: "result",
     body: "",
@@ -141,11 +152,25 @@ test("a futurity with no age on file is a 2-year-old race, and a stallion is not
   assert.equal(withFuturityAge({ ...rules, ageMin: 3, ageMax: 3 }, "Futurity").ageMin, 3);
 });
 
+test("a stored self dam and an overwritten Quarter Horse breed are the backfill rows", () => {
+  assert.equal(damIsSelf({ name: "XS NME", dam: "XS NME" }), true);
+  assert.equal(damIsSelf({ name: "XS NME", dam: "xs  nme" }), true);
+  assert.equal(damIsSelf({ name: "XS NME", dam: "" }), false);
+  assert.equal(damIsSelf({ name: "XS NME", dam: "Real Dam" }), false);
+  const linked = { breed: "Thoroughbred", formfav_code: "gallops", ownership_breed: null, registry: "", qhCatalog: false };
+  assert.equal(quarterHorseOverwritten({ ...linked, ownership_breed: "quarter_horse" }), true);
+  assert.equal(quarterHorseOverwritten({ ...linked, registry: "AQHA" }), true);
+  assert.equal(quarterHorseOverwritten({ ...linked, qhCatalog: true }), true);
+  assert.equal(quarterHorseOverwritten(linked), false);
+  assert.equal(quarterHorseOverwritten({ ...linked, breed: "Quarter Horse", registry: "AQHA" }), false);
+});
+
 test("reads wait for a free database call, and a failed read is tried once", async () => {
   resetDatabaseGate();
+  const previousGate = process.env.DB_REQUEST_GATE;
   const previous = process.env.DB_REQUEST_GATE_LIMIT;
+  process.env.DB_REQUEST_GATE = "on";
   process.env.DB_REQUEST_GATE_LIMIT = "4";
-  delete process.env.DB_REQUEST_GATE;
   let inflight = 0;
   let max = 0;
   const limited = databaseFetch(async () => {
@@ -169,8 +194,25 @@ test("reads wait for a free database call, and a failed read is tried once", asy
   assert.equal((await flaky("http://db.example/rest")).status, 200);
   assert.equal(gets, 2);
   assert.equal((await flaky("http://db.example/rest", { method: "POST" })).status, 503);
+
+  resetDatabaseGate();
+  process.env.DB_REQUEST_GATE = "ON";
+  let open = 0;
+  let openMax = 0;
+  const uncapped = databaseFetch(async () => {
+    open += 1;
+    openMax = Math.max(openMax, open);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    open -= 1;
+    return new Response("ok", { status: 200 });
+  });
+  await Promise.all(Array.from({ length: 8 }, () => uncapped("http://db.example/rest")));
+  assert.equal(openMax, 8);
+
   if (previous === undefined) delete process.env.DB_REQUEST_GATE_LIMIT;
   else process.env.DB_REQUEST_GATE_LIMIT = previous;
+  if (previousGate === undefined) delete process.env.DB_REQUEST_GATE;
+  else process.env.DB_REQUEST_GATE = previousGate;
   resetDatabaseGate();
 });
 
