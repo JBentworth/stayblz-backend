@@ -228,8 +228,9 @@ async function refreshOne(track: HubTrack, catalog: Awaited<ReturnType<typeof lo
     if (outcome === "failed") failed += 1;
     if (outcome === "hidden") hidden += 1;
   }
-  if (track.photo?.url) {
-    const url = currentUrl(track, "photo", track.photo.url);
+  const photoUrl = track.photo && "url" in track.photo ? track.photo.url : null;
+  if (photoUrl) {
+    const url = currentUrl(track, "photo", photoUrl);
     const outcome = await inspect(track, "photo", url, verified);
     if (outcome === "failed") failed += 1;
     if (outcome === "hidden") hidden += 1;

@@ -9,19 +9,34 @@ import tracks from "../data/nominationHubTracks.json";
 import type { Catalog } from "./nominations";
 import { indexedMeetings, type IndexCode } from "./formFavIndex";
 
+/** A Commons or Flickr file, or an official social post embedded in the hero. */
+export type HubPhoto =
+  | {
+      type?: "file";
+      url: string;
+      credit: string | null;
+      creditUrl: string | null;
+      licence: string | null;
+      takedown: boolean;
+    }
+  | {
+      type: "social_embed";
+      platform: "x" | "instagram" | "facebook";
+      postUrl: string;
+      handle: string;
+      credit: string;
+      creditUrl?: string | null;
+      licence?: string | null;
+      takedown: boolean;
+    };
+
 export type HubTrack = {
   id: string;
   name: string;
   city: string | null;
   state: string | null;
   surfaces: string[] | null;
-  photo: null | {
-    url: string;
-    credit: string | null;
-    creditUrl: string | null;
-    licence: string | null;
-    takedown: boolean;
-  };
+  photo: null | HubPhoto;
   website: string | null;
   racingOffice: string | null;
   horsemen: string | null;

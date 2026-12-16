@@ -127,7 +127,15 @@
     "surfaces": [
       "turf"
     ],
-    "photo": null,
+    "photo": {
+      "type": "social_embed",
+      "platform": "x",
+      "postUrl": "https://x.com/BelterraPark/status/2102471013346767317",
+      "handle": "BelterraPark",
+      "credit": "Photo: @BelterraPark on X",
+      "creditUrl": "https://x.com/BelterraPark/status/2102471013346767317",
+      "takedown": false
+    },
     "website": null,
     "racingOffice": null,
     "horsemen": null,

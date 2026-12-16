@@ -114,6 +114,13 @@ test("the hub flag is exact, and a track page lists only links read from the tra
     assert.equal(row.lastVerified, "2026-12-16");
     if (!row.photo) continue;
     assert.equal(row.photo.takedown, false);
+    if (row.photo.type === "social_embed") {
+      assert.equal(row.photo.platform, "x");
+      assert.match(row.photo.postUrl, /^https:\/\/(x\.com|twitter\.com)\//);
+      assert.match(row.photo.handle, /^[A-Za-z0-9_]+$/);
+      assert.match(row.photo.credit, /^Photo: @/);
+      continue;
+    }
     assert.match(row.photo.url, /^https:\/\//);
     assert.equal(typeof row.photo.credit, "string");
     assert.ok(row.photo.credit.length > 1);
