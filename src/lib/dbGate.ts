@@ -48,6 +48,12 @@ function methodOf(input: RequestInfo | URL, init?: RequestInit) {
 
 const read = (method: string) => method === "GET" || method === "HEAD";
 
+/** A 15s abort that is tried again makes one slow read take about 30s. Timeouts are not retried. */
+function timedOut(error: unknown) {
+  const name = (error as { name?: string } | null)?.name ?? "";
+  return name === "TimeoutError" || name === "AbortError";
+}
+
 function withTimeout(init: RequestInit | undefined, own: boolean): RequestInit | undefined {
   if (!own) return init;
   return { ...init, signal: AbortSignal.timeout(15_000) };
@@ -74,7 +80,7 @@ export function databaseFetch(base: Fetch): Fetch {
       await first.body?.cancel().catch(() => undefined);
       return send();
     } catch (error) {
-      if (!read(method)) throw error;
+      if (!read(method) || timedOut(error)) throw error;
       return send();
     }
   };

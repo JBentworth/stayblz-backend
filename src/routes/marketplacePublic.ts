@@ -2,6 +2,7 @@ import { Router, type Response } from "express";
 import { isUuid } from "../middleware/stable";
 import { asyncRoute } from "../middleware/asyncRoute";
 import { authLimit } from "../middleware/authLimits";
+import { remember } from "../lib/freshCache";
 import { supabase } from "../lib/supabase";
 import { siteOrigin } from "../lib/site";
 import { logStorageFailure, marketplaceFiles } from "../lib/marketplaceMedia";
@@ -52,17 +53,19 @@ router.get(
     const asked = req.query.page ?? "0";
     if (typeof asked !== "string" || !/^\d{1,3}$/.test(asked)) return res.status(400).json({ error: "That page isn't valid." });
     const from = Number(asked) * PAGE;
-    // One extra row says whether there's another page.
-    const { data, error } = await supabase
-      .from("marketplace_listings")
-      .select(CARD_COLUMNS)
-      .order("created_at", { ascending: false })
-      .order("id", { ascending: false })
-      .range(from, from + PAGE);
-    if (error) return unavailable(res, error);
-    const rows = (data ?? []).slice(0, PAGE);
-    const photos = await covers(rows.map((r) => r.id));
-    res.json({
+    try {
+      const body = await remember(`marketplace:${asked}`, { ttlMs: 20_000, staleMs: 5 * 60_000, timeoutMs: 8_000 }, async () => {
+        // One extra row says whether there's another page.
+        const { data, error } = await supabase
+          .from("marketplace_listings")
+          .select(CARD_COLUMNS)
+          .order("created_at", { ascending: false })
+          .order("id", { ascending: false })
+          .range(from, from + PAGE);
+        if (error) throw error;
+        const rows = (data ?? []).slice(0, PAGE);
+        const photos = await covers(rows.map((r) => r.id));
+        return {
       listings: rows.map((r) => ({
         id: r.id,
         name: r.name,
@@ -78,10 +81,15 @@ router.get(
         featured: !!r.featured_until && new Date(r.featured_until).getTime() > Date.now(),
         createdAt: r.created_at,
         // A full address, so it works on other websites too.
-        photoUrl: photos.has(r.id) ? `${siteOrigin()}/api/public/marketplace/photos/${photos.get(r.id)}` : null,
-      })),
-      more: (data ?? []).length > PAGE,
+          photoUrl: photos.has(r.id) ? `${siteOrigin()}/api/public/marketplace/photos/${photos.get(r.id)}` : null,
+        })),
+        more: (data ?? []).length > PAGE,
+      };
     });
+      res.json(body);
+    } catch (error) {
+      return unavailable(res, error as { code?: string; message?: string });
+    }
   }),
 );
 

@@ -4,6 +4,7 @@ import { requireAuth, type AuthenticatedRequest } from "../middleware/auth";
 import { asyncRoute } from "../middleware/asyncRoute";
 import { authLimit } from "../middleware/authLimits";
 import { isUuid } from "../middleware/stable";
+import { remember } from "../lib/freshCache";
 import { ensureCatalogHorse, saveSearchAlert, searchCatalog } from "../lib/auction/catalogSearch";
 
 const searchLimit = authLimit("catalog-search", 60, 60_000);
@@ -32,14 +33,20 @@ function yearOf(value: unknown): number | null {
 
 /** Sale hips. Name, sire, and dam are separate. q still works. The same handler answers /api/search and /api/search/catalog. */
 const catalogQuery = asyncRoute(async (req: Request, res: Response) => {
-  res.json(await searchCatalog({
+  const fields = {
     q: text(req.query.q),
     name: text(req.query.name),
     sire: text(req.query.sire),
     dam: text(req.query.dam),
     year: yearOf(req.query.year),
     breed: breedOf(req.query.breed),
-  }));
+  };
+  try {
+    const body = await remember(`catalog-search:${JSON.stringify(fields)}`, { ttlMs: 20_000, staleMs: 3 * 60_000, timeoutMs: 8_000 }, () => searchCatalog(fields));
+    res.json(body);
+  } catch {
+    res.status(503).json({ error: "Search isn't available right now.", code: "search_unavailable" });
+  }
 });
 
 router.get("/", featureGate("auctionArchive"), searchLimit, catalogQuery);

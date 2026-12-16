@@ -6,6 +6,7 @@ import { listedHorse, listedTitle } from "../lib/auction/facts";
 import { isQhHouse } from "../lib/auction/qhHouses";
 import { builtQhForRow } from "../lib/auction/qhIndex";
 import { horseAccess } from "../lib/communityHorses";
+import { remember } from "../lib/freshCache";
 import { supabase } from "../lib/supabase";
 import { asyncRoute } from "../middleware/asyncRoute";
 import { optionalAuth, type AuthenticatedRequest } from "../middleware/auth";
@@ -44,30 +45,38 @@ async function privateNote(viewer: string, ownerId: string, horseId: string, nam
  * Private notes are a separate read and are refused unless the viewer is the owner or someone that owner granted.
  */
 /** GET /api/catalog/recent Pages opened lately. A signed-out caller gets the same public list. */
+const CATALOG = { ttlMs: 20_000, staleMs: 5 * 60_000, timeoutMs: 8_000 };
+
 router.get("/recent", optionalAuth, asyncRoute(async (_req: Request, res: Response) => {
-  const found = await supabase
-    .from("auction_hip_index")
-    .select("id,registered_name,sale_name,sale_date,hip,sire,dam,foaling_year,catalog_url,house")
-    .neq("catalog_url", "")
-    .order("fetched_at", { ascending: false })
-    .limit(12);
-  if (found.error) return res.json({ recent: [] });
-  const recent = (found.data ?? []).map((row) => listedHorse(row)).map((row) => ({
-    hipIndexId: row.id,
-    catalogPageId: row.id,
-    displayName: listedTitle({ ...row, foaling_year: null }) || `Hip ${row.hip}`,
-    hip: row.hip,
-    sale: row.sale_name,
-    saleDate: row.sale_date ? String(row.sale_date).slice(0, 10) : "",
-    sire: row.sire,
-    dam: row.dam,
-    foalingYear: row.foaling_year,
-    officialCatalogUrl: typeof row.catalog_url === "string" && row.catalog_url.startsWith("https://") ? row.catalog_url : "",
-    source: "index",
-    identity: row.registered_name ? "exact" : "suggested",
-    matchReason: "name",
-  }));
-  res.json({ recent });
+  try {
+    const recent = await remember("catalog-recent", CATALOG, async () => {
+      const found = await supabase
+        .from("auction_hip_index")
+        .select("id,registered_name,sale_name,sale_date,hip,sire,dam,foaling_year,catalog_url,house")
+        .neq("catalog_url", "")
+        .order("fetched_at", { ascending: false })
+        .limit(12);
+      if (found.error) throw found.error;
+      return (found.data ?? []).map((row) => listedHorse(row)).map((row) => ({
+        hipIndexId: row.id,
+        catalogPageId: row.id,
+        displayName: listedTitle({ ...row, foaling_year: null }) || `Hip ${row.hip}`,
+        hip: row.hip,
+        sale: row.sale_name,
+        saleDate: row.sale_date ? String(row.sale_date).slice(0, 10) : "",
+        sire: row.sire,
+        dam: row.dam,
+        foalingYear: row.foaling_year,
+        officialCatalogUrl: typeof row.catalog_url === "string" && row.catalog_url.startsWith("https://") ? row.catalog_url : "",
+        source: "index",
+        identity: row.registered_name ? "exact" : "suggested",
+        matchReason: "name",
+      }));
+    });
+    res.json({ recent });
+  } catch {
+    res.status(503).json({ error: "Recent catalog pages aren't available right now.", code: "catalog_unavailable" });
+  }
 }));
 
 function sendBuilt(res: Response, built: NonNullable<Awaited<ReturnType<typeof findBuiltCatalog>>>) {
@@ -133,7 +142,7 @@ router.get("/built", optionalAuth, builtLimit, asyncRoute(async (req: Request, r
       const row = await hipChoiceRow(hipId);
       if (!row) return res.status(404).json({ error: "No sale catalog page is on file for this horse.", code: "catalog_not_on_file" });
       const horse = listedHorse(row);
-      const built = row.breed === "QH" || isQhHouse(row.house)
+      const built = await remember(`catalog-hip:${hipId}`, CATALOG, async () => row.breed === "QH" || isQhHouse(row.house)
         ? await builtQhForRow({
             house: row.house,
             sale_code: row.sale_code,
@@ -152,13 +161,15 @@ router.get("/built", optionalAuth, builtLimit, asyncRoute(async (req: Request, r
             sire: horse.sire,
             dam: horse.dam,
             year: horse.foaling_year,
-          });
+          }));
       if (!built) return res.status(404).json({ error: "No sale catalog page is on file for this horse.", code: "catalog_not_on_file" });
       return sendBuilt(res, built);
     }
-    const choose = name.length >= 2 ? await catalogChoices(name, { sire, dam, year }) : [];
+    const choose = name.length >= 2
+      ? await remember(`catalog-choices:${name}|${sire}|${dam}|${year ?? ""}`, CATALOG, () => catalogChoices(name, { sire, dam, year }))
+      : [];
     if (choose.length > 1) return res.json({ choose });
-    const built = await findBuiltCatalog({ name, sire, dam, year });
+    const built = await remember(`catalog-built:${name}|${sire}|${dam}|${year ?? ""}`, CATALOG, () => findBuiltCatalog({ name, sire, dam, year }));
     if (!built) return res.status(404).json({ error: "No sale catalog page is on file for this horse.", code: "catalog_not_on_file" });
     sendBuilt(res, built);
   } catch (error) {

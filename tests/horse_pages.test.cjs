@@ -195,6 +195,16 @@ test("reads wait for a free database call, and a failed read is tried once", asy
   assert.equal(gets, 2);
   assert.equal((await flaky("http://db.example/rest", { method: "POST" })).status, 503);
 
+  let timeouts = 0;
+  const aborting = databaseFetch(async () => {
+    timeouts += 1;
+    const error = new Error("The operation was aborted due to timeout");
+    error.name = "TimeoutError";
+    throw error;
+  });
+  await assert.rejects(() => aborting("http://db.example/rest"), /aborted due to timeout/);
+  assert.equal(timeouts, 1, "a timed-out read is not issued a second time");
+
   resetDatabaseGate();
   process.env.DB_REQUEST_GATE = "ON";
   let open = 0;

@@ -51,7 +51,8 @@ export function formFavKey() {
   return key || null;
 }
 
-const cache = new Map<string, { until: number; value: unknown }>();
+const STALE_MS = 10 * 60_000;
+const cache = new Map<string, { at: number; until: number; value: unknown }>();
 const inflight = new Map<string, Promise<unknown>>();
 
 export type Params = Record<string, string | number | undefined>;
@@ -103,13 +104,19 @@ async function call<T>(path: string, params: Params, ttl: number | ((body: any) 
   const job = (async () => {
     const body = await fetchUrl(url);
     const value = shape(body);
-    cache.set(url, { until: Date.now() + (typeof ttl === "function" ? ttl(body) : ttl), value });
+    const life = typeof ttl === "function" ? ttl(body) : ttl;
+    cache.set(url, { at: Date.now(), until: Date.now() + life, value });
     while (cache.size > MAX_CACHE) cache.delete(cache.keys().next().value as string);
     return value;
   })();
   inflight.set(url, job);
   try {
     return await job;
+  } catch (error) {
+    // Upstream timeout or quota: serve the last good body for a few minutes instead of 503.
+    const stale = cache.get(url);
+    if (error instanceof FormFavError && error.status === 503 && stale && Date.now() - stale.at < STALE_MS) return stale.value as T;
+    throw error;
   } finally {
     inflight.delete(url);
   }
