@@ -1,9 +1,10 @@
 import express, { Router, type Request, type Response } from "express";
 import { requireAuth, type AuthenticatedRequest } from "../middleware/auth";
 import { asyncRoute } from "../middleware/asyncRoute";
-import { nominationChecksOn, nominationPayOn } from "../lib/features";
+import { nominationChecksOn, nominationMailOn, nominationPayOn } from "../lib/features";
 import { NominationError } from "../lib/nominations";
 import * as kit from "../lib/nominationKit";
+import { mailNomination, quoteMail } from "../lib/nominationMail";
 
 const router = Router();
 const hidden = (res: Response) => res.status(404).json({ error: "Route not found.", code: "route_not_found" });
@@ -33,6 +34,24 @@ router.post("/races/:raceId/kit", requireAuth, kitBody, asyncRoute(async (req, r
   if (!nominationPayOn()) return hidden(res);
   try {
     res.status(201).json(await kit.createKit(me(req), req.params.raceId, req.body ?? {}));
+  } catch (err) {
+    fail(res, err);
+  }
+}));
+
+router.post("/mail/quote", requireAuth, asyncRoute(async (req, res) => {
+  if (!nominationMailOn()) return hidden(res);
+  try {
+    res.json(await quoteMail(me(req), req.body ?? {}));
+  } catch (err) {
+    fail(res, err);
+  }
+}));
+
+router.post("/mail", requireAuth, asyncRoute(async (req, res) => {
+  if (!nominationMailOn()) return hidden(res);
+  try {
+    res.status(201).json(await mailNomination(me(req), req.body ?? {}));
   } catch (err) {
     fail(res, err);
   }

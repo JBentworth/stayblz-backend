@@ -833,6 +833,35 @@ Admin, while the kit flag is on:
 
 Migration `202612220001_nomination_pay.sql` adds `nomination_form_templates`, `nomination_filled_forms`, `nomination_payments` (`amount_cents`, `provider_cost_cents`, `stayblz_fee_cents`, `currency`), and `nomination_payees.verified_at`. It is applied on production. See `docs/rollback.md`.
 
+## Mail a nomination check
+
+`FEATURE_NOMINATION_MAIL` is on only when the value is exactly `on`. `GET /api/features` includes `nominationMail`. It is off. While it is off, both routes answer **404**.
+
+`POST /api/nominations/mail/quote` — `{ "filledFormId", "pages" }`. `pages` is the whole mailing, at least 1. Postage is `POSTGRID_CHECK_RATE` (default `1.18`) plus `POSTGRID_PAGE_RATE` (default `0.21`) for each page after the first. A PostGrid price, when that call returns one, replaces the rate card. The Stayblz fee is $9 on top. **200**
+
+```json
+{ "nominationAmount": 250, "mailingCost": 1.18, "fee": 9, "total": 260.18 }
+```
+
+`POST /api/nominations/mail` — the same body plus `acknowledgedFinalAt`, an ISO time. Missing or unreadable acknowledgement is **400** `acknowledgement_required`. The card is charged as three lines: the nomination, the postage, and the $9 fee. The description, the receipt, and the processor metadata include the final-payment terms (`2026-12-16`). The check amount mailed to the payee is the nomination only. If PostGrid fails before anything is sent, the charge is refunded and the route answers **502** `mailing_failed`. A mailed check is not refunded. **201**
+
+```json
+{
+  "mailing": {
+    "id": "uuid",
+    "status": "mailed",
+    "nominationAmount": 250,
+    "mailingCost": 2.5,
+    "fee": 9,
+    "total": 261.5,
+    "acknowledgedFinalAt": "2026-12-16T18:00:00.000Z",
+    "termsVersion": "2026-12-16"
+  }
+}
+```
+
+The stored row keeps the three amounts in cents, the acknowledgement time, and the terms version and text. No card number is stored. PostGrid and the card charger run only when they are connected. Migration `202612250004_nomination_mail.sql` is not applied. See `docs/rollback.md`.
+
 ## Bulk verify
 
 `NOMINATIONS_BULK_VERIFY` is on only when the value is exactly `on`. `GET /api/features` includes `nominationsBulkVerify`. While it is off, a signed-in admin gets **404** `route_not_found` from the three routes below. A signed-out caller gets **401**. A member gets **403**. The nominations calendar flag still has to be on, or the whole admin nominations router is **404**.

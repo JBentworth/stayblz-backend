@@ -242,6 +242,10 @@ pm2 save
 
 The tables can stay. To remove them, with Jason's approval, after both flags are off and these routes are no longer deployed: apply `migrations/202612220001_nomination_pay.down.sql`. It drops `nomination_payments`, `nomination_filled_forms`, and `nomination_form_templates`, and drops `verified_at` on `nomination_payees`. It does not delete horses, races, official forms, or payee rows.
 
+## Nomination mail
+
+`FEATURE_NOMINATION_MAIL` is off unless it is exactly `on`. Off means a signed-in caller gets 404 from `POST /api/nominations/mail` and `POST /api/nominations/mail/quote`, and `GET /api/features` reports `nominationMail: false`. The $9 fee is on top of the nomination and the postage. A charge is refunded only when PostGrid fails before the check is sent. Set the flag to `off` or delete it, then reload. Migration `migrations/202612250004_nomination_mail.sql` is additive and is not applied until someone applies it. To drop the table, with Jason's approval, after the flag is off: apply `migrations/202612250004_nomination_mail.down.sql`. It drops `nomination_mailings` only.
+
 ## Nomination reminder leads
 
 `nomination_reminder_prefs.days_before` may include 2 and 0 as well as 14, 7, and 1. The column default is still `{14,7,1}`. Sent payment reminders may use steps `d2` and `d0`. To put the old check back, with Jason's approval, after this API is no longer deployed: apply `migrations/202612240001_nomination_reminder_days.down.sql`. It removes 2 and 0 from stored lists, deletes `d2` and `d0` sent rows, and restores the 14, 7, and 1 check. It does not delete accounts or nominations.

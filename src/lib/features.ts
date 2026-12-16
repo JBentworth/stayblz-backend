@@ -59,6 +59,7 @@ export function featureFlags() {
     stableInventoryCards: stableInventoryCardsOn(),
     nominationsBulkVerify: nominationsBulkVerifyOn(),
     nominationsHub: nominationsHubOn(),
+    nominationMail: nominationMailOn(),
   };
 }
 
@@ -110,6 +111,11 @@ export function nominationsBulkVerifyOn() {
 /** Off unless the value is exactly "on". The track hub stays hidden otherwise. */
 export function nominationsHubOn() {
   return (process.env.FEATURE_NOMINATIONS_HUB ?? "").trim() === "on";
+}
+
+/** Off unless the value is exactly "on". Mailing a nomination check stays hidden otherwise. */
+export function nominationMailOn() {
+  return (process.env.FEATURE_NOMINATION_MAIL ?? "").trim() === "on";
 }
 
 const hidden = (res: Response) => res.status(404).json({ error: "Route not found.", code: "route_not_found" });
