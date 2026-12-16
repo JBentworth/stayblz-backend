@@ -33,6 +33,7 @@ browser only through the same-origin proxy `https://stayblz-app.com/api/*` (`ver
 | `PADDOCK_MAX_PEOPLE` | unset (12) | unset | People in one call, 2–16. Calls are browser to browser: video gets lighter as a room fills (`camQualityFor` in the frontend). More than 16 needs a media server (SFU). **If the server still has an old `PADDOCK_MAX_PEOPLE=8`, remove it.** |
 | `AUTH_CACHE_SECONDS` | unset (30) | unset | How long a checked sign-in is remembered in memory (`lib/sessionCache.ts`); max 120, `0` = off. Saves two trips to Supabase on every signed-in request. Log out, account changes under `/api/auth` and admin suspensions clear it at once; a change made in the SQL editor applies within this many seconds. |
 | `RACING_API_USERNAME`, `RACING_API_PASSWORD` | **add on Render** (the login the boss gave; it is The Racing API's, not Equibase's) | in local `.env` since 2026-11-19 | Turns on The Racing API: automatic pulls every 20 min while awake + Publishing → Data feed → Pull now (`lib/racingFeed/pull.ts`). Pro plan; no North America add-on. Never print or commit. |
+| `FORMFAV_API_KEY` | set on EC2 | set | US/Canada race data (Entries & Results, Virtual Stayblz). `GET /api/status` → `raceData`: `on`, `checking` (not used yet since the start), `failing` (FormFav refuses the key), `off` (no key). Replacing it: "Changing a setting" below. |
 | `RACING_API_REGIONS` | unset (every region on the plan) | unset | Optional comma list of provider regions to import (e.g. `gb,ire,fr,hk`). |
 | `RACING_FEED_AUTO` | unset | unset | `off` stops the automatic pulls (manual pulls still work). |
 | `RACING_FEED_LICENSED` | **unset** until the boss confirms a licence for the collected Equibase data | unset | Which *other* sources may be published: comma list (e.g. `equibase`) or `yes` for all (`lib/racingFeed/licence.ts`). The Racing API is allowed by its terms and needs nothing here. Unset = collected Equibase files import as drafts and every publish of them is refused. See `racing-data-feed.md`. |
@@ -57,6 +58,10 @@ dev dependency, and npm skips those when `NODE_ENV=production`); start `npm star
   by hand (in the `server` block for `api.stayblz-app.com` or that conf.d file), then `sudo nginx -t && sudo systemctl reload nginx`.
   Check (the deploy does it): a 2 MB POST to `https://api.stayblz-app.com/api/health` must answer anything but 413.
 - pm2 runs one process (`ecosystem.config.cjs`); scheduled jobs live inside it.
+- **Changing a setting:** edit `~/stayblz-backend/.env`, then `pm2 reload ecosystem.config.cjs --update-env && pm2 save`.
+  pm2 can hold an old copy of a setting, and that copy wins over `.env`. The API's start-up log then says
+  `[env] … has a different value for NAME`. If it does, start it once with a clean environment (a few seconds offline):
+  `env -u NAME pm2 delete stayblz-api; env -u NAME pm2 start ecosystem.config.cjs && pm2 save`.
 
 ## Website (Vercel → Project)
 

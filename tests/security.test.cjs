@@ -271,6 +271,7 @@ const SECRET_PATTERNS = [
   /sk_live_[A-Za-z0-9]{10,}/,
   /rk_live_[A-Za-z0-9]{10,}/,
   /sb_secret_[A-Za-z0-9_-]{10,}/,
+  /fk_[a-f0-9]{40,}/, // FormFav
   /eyJhbGciOi[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{10,}/, // a real JWT (Supabase service key, sessions)
   /AKIA[0-9A-Z]{16}/,
   /-----BEGIN [A-Z ]*PRIVATE KEY-----/,

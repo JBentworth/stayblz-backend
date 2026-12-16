@@ -45,6 +45,7 @@ import gifRoutes from "./routes/gifs";
 import notificationRoutes from "./routes/notifications";
 import stayblzDataRoutes from "./routes/stayblzData";
 import formFavRoutes from "./routes/formFav";
+import { raceDataState } from "./lib/formFav";
 import billingRoutes from "./routes/billing";
 import billingWebhookRoutes from "./routes/billingWebhook";
 import stableBillingRoutes from "./routes/stableBilling";
@@ -232,6 +233,8 @@ app.get("/api/status", async (_req: Request, res: Response) => {
     // Paddock calls between phones on mobile data or strict office Wi-Fi need a relay (PADDOCK_TURN_*): "off" = none set.
     // "failing" = keys are set but the relay refused the last request for addresses (wrong or expired key).
     callRelay: relayState(),
+    // US/Canada race data (FORMFAV_API_KEY): "off" = no key, "failing" = FormFav refuses the key, "checking" = not used yet.
+    raceData: raceDataState(),
     // How fast the API has been answering in the last five minutes (timings only; lib/serverLoad.ts).
     speed: serverSpeed(),
     time: new Date().toISOString(),

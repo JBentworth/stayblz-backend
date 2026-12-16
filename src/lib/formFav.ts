@@ -26,6 +26,7 @@ let fetcher: Fetcher | null = null;
 /** For tests: stand in for FormFav. */
 export function setFormFavFetch(fn: Fetcher | null) {
   fetcher = fn;
+  keyAnswer = null;
   cache.clear();
   inflight.clear();
 }
@@ -51,6 +52,21 @@ export function formFavKey() {
   return key || null;
 }
 
+/**
+ * What FormFav last said about our key: "refused" after a 401 (wrong, expired or switched off), "ok" after any good
+ * answer, null before the first one. A dead key used to look fine ("enabled") while every page failed (2026-12-16).
+ */
+let keyAnswer: "ok" | "refused" | null = null;
+function noteKeyAnswer(status: number, ok: boolean) {
+  const next = ok ? "ok" : status === 401 ? "refused" : keyAnswer;
+  if (next === "refused" && keyAnswer !== "refused")
+    console.error("[formfav] FormFav refuses our access (401). How to replace it: docs/production-config.md, Changing a setting.");
+  keyAnswer = next;
+}
+/** For GET /api/status: off = no key, checking = not used yet since the start, failing = FormFav refuses the key. */
+export const raceDataState = (): "on" | "off" | "checking" | "failing" =>
+  !formFavKey() ? "off" : keyAnswer === "refused" ? "failing" : keyAnswer === "ok" ? "on" : "checking";
+
 const STALE_MS = 10 * 60_000;
 const cache = new Map<string, { at: number; until: number; value: unknown }>();
 const inflight = new Map<string, Promise<unknown>>();
@@ -73,6 +89,7 @@ async function fetchUrl(url: string): Promise<any> {
   } catch {
     throw new FormFavError(503);
   }
+  noteKeyAnswer(res.status, res.ok);
   if (!res.ok) throw new FormFavError(res.status === 404 ? 404 : res.status === 400 || res.status === 422 ? 400 : 503);
   try {
     const body = await res.json();
@@ -174,7 +191,8 @@ function raceHead(b: any) {
 }
 
 export async function status() {
-  return { enabled: !!formFavKey() };
+  // A key FormFav refuses is as good as none. The index keeps trying, so this turns back on by itself.
+  return { enabled: !!formFavKey() && keyAnswer !== "refused" };
 }
 
 /** Meetings on a day for one race code; `timezone` decides which racing falls on `date`. */

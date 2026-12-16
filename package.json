@@ -9,6 +9,7 @@
     "test": "npm run build && node --require ./tests/support/env.cjs --test tests/*.test.cjs",
     "racing:check": "npm run build && node scripts/racing-feed-check.cjs",
     "racing:pull": "npm run build && node scripts/racing-pull.cjs",
+    "formfav:repair": "npm run build && node scripts/formfav-history-repair.cjs",
     "auction:ingest": "npm run build && node scripts/auction-ingest.cjs",
     "catalog:index": "npm run build && node scripts/catalog-hip-index.cjs",
     "catalog:qa": "npm run build && node scripts/catalog-accuracy.cjs",

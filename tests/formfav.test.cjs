@@ -101,6 +101,27 @@ test('without a key the section is off and reads are a friendly 503', async () =
   assert.equal(calls.length, 0);
 });
 
+test('a key FormFav refuses: the section is off, the public status says failing, a good answer turns it back on', async () => {
+  const state = async () => (await (await fetch(origin + '/api/status')).json()).raceData;
+  const good = answers['/v1/form/meetings'];
+  formFav.setFormFavFetch(async (url) => {
+    const u = new URL(url);
+    return (answers[decodeURIComponent(u.pathname)] ?? (() => reply(404, {})))(u);
+  });
+  assert.equal(await state(), 'checking', 'not proven before the first answer');
+  answers['/v1/form/meetings'] = () => reply(500, {});
+  await json('/meetings?from=' + TODAY, 503);
+  assert.equal(await state(), 'checking', 'FormFav trouble is not a bad key');
+  answers['/v1/form/meetings'] = () => reply(401, { detail: 'Invalid or inactive API key' });
+  await json('/meetings?from=' + TODAY, 503);
+  assert.equal(await state(), 'failing');
+  assert.deepEqual(await json('/status'), { enabled: false });
+  answers['/v1/form/meetings'] = good;
+  await json('/meetings?from=' + TODAY);
+  assert.equal(await state(), 'on');
+  assert.deepEqual(await json('/status'), { enabled: true });
+});
+
 test('meetings: one day, every code and both zones by default, US and Canada only, merged once', async () => {
   assert.deepEqual(await json('/status'), { enabled: true });
   const body = await json('/meetings?from=' + TODAY);
