@@ -29,6 +29,13 @@ export function setFormFavFetch(fn: Fetcher | null) {
   keyAnswer = null;
   cache.clear();
   inflight.clear();
+  dayHold.clear();
+}
+
+/** Drop the short FormFav answers. The last good meeting day is kept. */
+export function clearFormFavReadCache() {
+  cache.clear();
+  inflight.clear();
 }
 
 /**
@@ -232,7 +239,60 @@ export const TIMEZONES = ["America/New_York", "America/Los_Angeles"] as const;
 export const RACE_CODES = ["gallops", "harness", "greyhounds"] as const;
 /** Longest range of days one request may cover (days × codes × zones FormFav calls). */
 export const MAX_RANGE_DAYS = 7;
-const PARALLEL = 6;
+const DAY_HOLD_MS = 24 * 60 * 60 * 1000;
+type HeldMeeting = {
+  track: string | null;
+  slug: string;
+  country: string;
+  abandoned: boolean;
+  races: unknown[];
+  date: string;
+  raceCode: string;
+  timezone: string;
+};
+type DayHold = { at: number; meetings: HeldMeeting[] };
+const dayHold = new Map<string, DayHold>();
+
+function dayKey(date: string, q: MeetingsQuery) {
+  return [date, [...q.raceCodes].join(","), [...q.timezones].join(","), [...q.countries].join(",")].join("|");
+}
+
+/** The public meeting only. Odds, prices and anything else FormFav sent are not kept. */
+function heldMeetings(rows: HeldMeeting[]): HeldMeeting[] {
+  return rows.map((row) => ({
+    track: row.track,
+    slug: row.slug,
+    country: row.country,
+    abandoned: row.abandoned,
+    races: row.races.map((race) => {
+      const item = race as Record<string, unknown>;
+      return {
+        number: item.number ?? null,
+        name: item.name ?? null,
+        distance: item.distance ?? null,
+        raceClass: item.raceClass ?? null,
+        abandoned: item.abandoned === true,
+        startTime: item.startTime ?? null,
+        timezone: item.timezone ?? null,
+        runners: item.runners ?? null,
+      };
+    }),
+    date: row.date,
+    raceCode: row.raceCode,
+    timezone: row.timezone,
+  }));
+}
+
+function rememberDay(date: string, q: MeetingsQuery, meetings: HeldMeeting[]) {
+  dayHold.set(dayKey(date, q), { at: Date.now(), meetings: heldMeetings(meetings) });
+  while (dayHold.size > 400) dayHold.delete(dayHold.keys().next().value as string);
+}
+
+function heldDay(date: string, q: MeetingsQuery): HeldMeeting[] | null {
+  const hit = dayHold.get(dayKey(date, q));
+  if (!hit || Date.now() - hit.at > DAY_HOLD_MS) return null;
+  return hit.meetings;
+}
 
 export interface MeetingsQuery {
   from: string;
@@ -262,38 +322,62 @@ export async function meetings(q: MeetingsQuery) {
   const jobs: Where[] = [];
   for (const date of days(q.from, q.to))
     for (const raceCode of q.raceCodes) for (const timezone of q.timezones) jobs.push({ date, raceCode, timezone });
-  const settled: PromiseSettledResult<Awaited<ReturnType<typeof meetingsOn>>>[] = new Array(jobs.length);
-  let next = 0;
-  await Promise.all(
-    Array.from({ length: Math.min(PARALLEL, jobs.length) }, async () => {
-      while (next < jobs.length) {
-        const i = next++;
-        settled[i] = await meetingsOn(jobs[i]).then(
-          (value) => ({ status: "fulfilled" as const, value }),
-          (reason) => ({ status: "rejected" as const, reason }),
-        );
-      }
-    }),
+  // Every code and zone for these days starts together. A pool that waited on each call made one slow day block the next.
+  const settled = await Promise.all(
+    jobs.map((job) =>
+      meetingsOn(job).then(
+        (value) => ({ status: "fulfilled" as const, value, job }),
+        (reason) => ({ status: "rejected" as const, reason, job }),
+      ),
+    ),
   );
-  const failed = settled.filter((s) => s.status === "rejected");
-  if (jobs.length && failed.length === jobs.length) throw (failed[0] as PromiseRejectedResult).reason;
+  const failed = settled.filter((row) => row.status === "rejected");
+  if (jobs.length && failed.length === jobs.length) {
+    const recovered: HeldMeeting[] = [];
+    for (const date of days(q.from, q.to)) {
+      const held = heldDay(date, q);
+      if (held) recovered.push(...held);
+    }
+    if (!recovered.length) throw (failed[0] as { reason: unknown }).reason;
+    return { from: q.from, to: q.to, partial: true, stale: true, meetings: recovered };
+  }
 
   const seen = new Set<string>();
-  const out = [];
-  for (let i = 0; i < jobs.length; i++) {
-    const s = settled[i];
-    if (s.status !== "fulfilled") continue;
-    for (const m of s.value.meetings) {
+  const out: Array<HeldMeeting & { slug: string; country: string; firstStart: string }> = [];
+  for (const row of settled) {
+    if (row.status !== "fulfilled") continue;
+    for (const m of row.value.meetings) {
       if (!m.slug || !m.country || !q.countries.includes(m.country)) continue;
-      const first = m.races.find((r) => r.startTime)?.startTime ?? jobs[i].date;
-      const key = `${jobs[i].raceCode}|${m.country}|${m.slug}|${first.slice(0, 13)}`;
+      const first = m.races.find((r) => r.startTime)?.startTime ?? row.job.date;
+      const key = `${row.job.raceCode}|${m.country}|${m.slug}|${first.slice(0, 13)}`;
       if (seen.has(key)) continue;
       seen.add(key);
-      out.push({ ...m, date: jobs[i].date, raceCode: jobs[i].raceCode, timezone: jobs[i].timezone, firstStart: first });
+      out.push({
+        track: m.track,
+        slug: m.slug,
+        country: m.country,
+        abandoned: m.abandoned,
+        races: m.races,
+        date: row.job.date,
+        raceCode: row.job.raceCode,
+        timezone: row.job.timezone,
+        firstStart: first,
+      });
     }
   }
   out.sort((a, b) => a.firstStart.localeCompare(b.firstStart) || (a.track ?? "").localeCompare(b.track ?? ""));
-  return { from: q.from, to: q.to, partial: failed.length > 0, meetings: out.map(({ firstStart: _f, ...m }) => m) };
+  const byDate = new Map<string, HeldMeeting[]>();
+  for (const row of out) {
+    const { firstStart: _first, ...meeting } = row;
+    const list = byDate.get(meeting.date) ?? [];
+    list.push(meeting);
+    byDate.set(meeting.date, list);
+  }
+  for (const date of days(q.from, q.to)) {
+    const dayJobs = settled.filter((row) => row.job.date === date);
+    if (dayJobs.some((row) => row.status === "fulfilled")) rememberDay(date, q, byDate.get(date) ?? []);
+  }
+  return { from: q.from, to: q.to, partial: failed.length > 0, meetings: out.map(({ firstStart: _first, ...meeting }) => meeting) };
 }
 
 const raceParams = (w: RaceWhere): Params => ({ date: w.date, track: w.track, race: w.race, race_code: w.raceCode, country: w.country, timezone: w.timezone });
