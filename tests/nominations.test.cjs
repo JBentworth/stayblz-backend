@@ -833,3 +833,48 @@ test("a horse that matches a race shows on the week, the month, and the calendar
   const stranger = await call("/api/nominations/my-schedule?window=week", tokens.stranger);
   assert.equal((stranger.data.schedule ?? []).some((row) => row.raceName === "Week Dash"), false);
 });
+
+test("account reminders can add a 2 day lead and the day of the deadline", async () => {
+  const untouched = await call("/api/nominations/reminders", tokens.stranger);
+  assert.equal(untouched.status, 200);
+  assert.deepEqual(untouched.data.daysBefore, [14, 7, 1]);
+  const saved = await call("/api/nominations/reminders", tokens.stranger, {
+    method: "PUT",
+    body: { daysBefore: [0, 1, 2, 7, 14] },
+  });
+  assert.equal(saved.status, 200, JSON.stringify(saved.data));
+  assert.deepEqual(saved.data.daysBefore, [14, 7, 2, 1, 0]);
+  const kept = await call("/api/nominations/reminders", tokens.stranger, {
+    method: "PUT",
+    body: { enabled: true },
+  });
+  assert.deepEqual(kept.data.daysBefore, [14, 7, 2, 1, 0]);
+  const bad = await call("/api/nominations/reminders", tokens.stranger, {
+    method: "PUT",
+    body: { daysBefore: [3] },
+  });
+  assert.equal(bad.status, 400);
+
+  const person = crypto.randomUUID();
+  await db.query("insert into auth.users(id, email) values ($1, $2)", [person, "leads@example.test"]);
+  await db.query("select public.ensure_account($1)", [person]);
+  const row = await pointedHorse(person, "Lead Colt", "2027-02-20");
+  const twoDays = `nomdue:${person}:${row.deadlineId}:d2`;
+  const dayOf = `nomdue:${person}:${row.deadlineId}:d0`;
+  await runNominationReminders(Date.parse("2027-02-18T16:00:00Z"));
+  await notifySettled();
+  assert.equal((await db.query("select count(*)::int as n from chat_alerts where ref = $1", [twoDays])).rows[0].n, 0);
+  await db.query(
+    "insert into nomination_reminder_prefs (account_id, enabled, days_before) values ($1, true, '{14,7,2,1,0}')",
+    [person],
+  );
+  await runNominationReminders(Date.parse("2027-02-18T16:00:00Z"));
+  await notifySettled();
+  assert.equal((await db.query("select count(*)::int as n from chat_alerts where ref = $1", [twoDays])).rows[0].n, 1);
+  await runNominationReminders(Date.parse("2027-02-18T16:20:00Z"));
+  await notifySettled();
+  assert.equal((await db.query("select count(*)::int as n from chat_alerts where ref = $1", [twoDays])).rows[0].n, 1);
+  await runNominationReminders(Date.parse("2027-02-20T16:00:00Z"));
+  await notifySettled();
+  assert.equal((await db.query("select count(*)::int as n from chat_alerts where ref = $1", [dayOf])).rows[0].n, 1);
+});

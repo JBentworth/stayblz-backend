@@ -1704,23 +1704,42 @@ export async function upcoming(viewer: string) {
   };
 }
 
+const REMINDER_DAYS = [14, 7, 2, 1, 0];
+const REMINDER_DEFAULT = [14, 7, 1];
+
+/** Stored lead days, or 14, 7, and 1 when the account has not chosen any. */
+export function reminderDays(value: unknown): number[] {
+  const raw = Array.isArray(value)
+    ? value
+    : typeof value === "string"
+      ? value.replace(/[{}]/g, "").split(",").filter(Boolean)
+      : [];
+  const days = [...new Set(raw.map(Number))].filter((day) => REMINDER_DAYS.includes(day));
+  return days.length ? days.sort((a, b) => b - a) : [...REMINDER_DEFAULT];
+}
+
+function chosenReminderDays(value: unknown): number[] {
+  if (!Array.isArray(value)) throw new NominationError(400, "Automatic reminders are 14, 7, 2, 1, or the day of the deadline.", "invalid");
+  const days = [...new Set(value.map(Number))];
+  if (!days.length || days.length > 5 || days.some((day) => !REMINDER_DAYS.includes(day))) {
+    throw new NominationError(400, "Automatic reminders are 14, 7, 2, 1, or the day of the deadline.", "invalid");
+  }
+  return days.sort((a, b) => b - a);
+}
+
 export async function getReminders(accountId: string) {
   const { data, error } = await supabase.from("nomination_reminder_prefs").select("*").eq("account_id", accountId).maybeSingle();
   if (error) throwDb(error);
-  if (!data) return { enabled: true, daysBefore: [14, 7, 1], remindTrainers: false, timezone: "America/Denver" };
+  if (!data) return { enabled: true, daysBefore: [...REMINDER_DEFAULT], remindTrainers: false, timezone: "America/Denver" };
   return {
     enabled: data.enabled !== false,
-    daysBefore: [14, 7, 1],
+    daysBefore: reminderDays(data.days_before),
     remindTrainers: data.remind_trainers === true,
     timezone: data.timezone || "America/Denver",
   };
 }
 
 export async function setReminders(accountId: string, body: Record<string, unknown>) {
-  const days = Array.isArray(body.daysBefore) ? body.daysBefore.map(Number) : [14, 7, 1];
-  if (days.some((day) => ![1, 7, 14].includes(day)) || days.length > 3) {
-    throw new NominationError(400, "Automatic reminders are 14, 7, and 1 day before.", "invalid");
-  }
   const enabled = body.enabled !== false;
   const remindTrainers = body.remindTrainers === true;
   const timezone = typeof body.timezone === "string" && body.timezone.trim() ? body.timezone.trim() : "America/Denver";
@@ -1729,14 +1748,24 @@ export async function setReminders(accountId: string, body: Record<string, unkno
   } catch {
     throw new NominationError(400, "That timezone was not recognized.", "invalid");
   }
-  const existing = await supabase.from("nomination_reminder_prefs").select("account_id").eq("account_id", accountId).maybeSingle();
+  const existing = await supabase.from("nomination_reminder_prefs").select("account_id,days_before").eq("account_id", accountId).maybeSingle();
   if (existing.error) throwDb(existing.error);
-  const fields = { enabled, days_before: [14, 7, 1], remind_trainers: remindTrainers, timezone, updated_at: new Date().toISOString() };
+  const days = Object.prototype.hasOwnProperty.call(body, "daysBefore")
+    ? chosenReminderDays(body.daysBefore)
+    : existing.data
+      ? reminderDays(existing.data.days_before)
+      : [...REMINDER_DEFAULT];
+  const fields = { enabled, days_before: days, remind_trainers: remindTrainers, timezone, updated_at: new Date().toISOString() };
   const saved = existing.data
     ? await supabase.from("nomination_reminder_prefs").update(fields).eq("account_id", accountId).select("*").single()
     : await supabase.from("nomination_reminder_prefs").insert({ account_id: accountId, ...fields }).select("*").single();
   if (saved.error || !saved.data) throwDb(saved.error);
-  return { enabled: saved.data.enabled !== false, daysBefore: [14, 7, 1], remindTrainers: saved.data.remind_trainers === true, timezone: saved.data.timezone };
+  return {
+    enabled: saved.data.enabled !== false,
+    daysBefore: reminderDays(saved.data.days_before),
+    remindTrainers: saved.data.remind_trainers === true,
+    timezone: saved.data.timezone,
+  };
 }
 
 const CORRECTION_FIELDS = new Set(["dueOn", "amountCents", "label", "formUrl", "payableTo"]);

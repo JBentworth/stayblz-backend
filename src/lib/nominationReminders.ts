@@ -5,13 +5,14 @@
  * Extra reminders are rows the person sets, claimed by sent_at before they are sent.
  */
 import { nominationsOn } from "./features";
-import { DONE_PAY, NominationError, POINTED, openHorse } from "./nominations";
+import { DONE_PAY, NominationError, POINTED, openHorse, reminderDays } from "./nominations";
 import { notify } from "./notify";
 import { supabase } from "./supabase";
 import { isUuid } from "../middleware/stable";
 
 const DAY = 86_400_000;
-const AUTOMATIC = [14, 7, 1] as const;
+const LEAD_DAYS = [14, 7, 2, 1, 0];
+const DEFAULT_DAYS = [14, 7, 1];
 const shift = (day: string, days: number) => new Date(Date.parse(`${day}T12:00:00Z`) + days * DAY).toISOString().slice(0, 10);
 
 export function zoneParts(now: number, timeZone: string) {
@@ -45,8 +46,11 @@ export function nineAm(day: string, timeZone: string) {
   return new Date(guess + (want - got)).toISOString();
 }
 
-function stepFor(due: string, today: string) {
-  for (const offset of AUTOMATIC) if (shift(due, -offset) === today) return { step: `d${offset}`, offset };
+function stepFor(due: string, today: string, days: number[]) {
+  for (const offset of LEAD_DAYS) {
+    if (!days.includes(offset)) continue;
+    if (shift(due, -offset) === today) return { step: `d${offset}`, offset };
+  }
   return null;
 }
 
@@ -75,7 +79,7 @@ async function automatic(now: number) {
     supabase.from("owner_horses").select("id,owner_id,name").in("id", horseIds).limit(500),
     supabase.from("horse_nomination_payments").select("nomination_id,deadline_id,status").in("nomination_id", nomIds).limit(2000),
     supabase.from("owner_horse_members").select("horse_id,account_id").in("horse_id", horseIds).eq("status", "accepted").limit(500),
-    supabase.from("nomination_reminder_prefs").select("account_id,enabled,timezone").limit(500),
+    supabase.from("nomination_reminder_prefs").select("account_id,enabled,timezone,days_before").limit(500),
     supabase.from("care_providers").select("horse_id,account_id,provider_type,access,status").in("horse_id", horseIds).eq("status", "active").eq("provider_type", "trainer").limit(500),
   ]);
   if (races.error || deadlines.error || horses.error) return 0;
@@ -84,7 +88,11 @@ async function automatic(now: number) {
   const prefById = new Map((prefs.data ?? []).map((row) => [row.account_id as string, row]));
   const prefFor = (accountId: string) => {
     const row = prefById.get(accountId);
-    return { enabled: !row || row.enabled !== false, timezone: (row?.timezone as string) || "America/Denver" };
+    return {
+      enabled: !row || row.enabled !== false,
+      timezone: (row?.timezone as string) || "America/Denver",
+      days: row ? reminderDays(row.days_before) : [...DEFAULT_DAYS],
+    };
   };
   let sent = 0;
   for (const nomination of nominations.data) {
@@ -107,7 +115,7 @@ async function automatic(now: number) {
         const zone = zoneOk(pref.timezone) ? pref.timezone : "America/Denver";
         const local = zoneParts(now, zone);
         if (local.hour < 9) continue;
-        const step = stepFor(due, local.today);
+        const step = stepFor(due, local.today, pref.days);
         if (!step) continue;
         const claimed = await supabase
           .from("nomination_reminders_sent")
@@ -119,8 +127,10 @@ async function automatic(now: number) {
           kind: "nomination",
           to: [accountId],
           actor: null,
-          title: step.offset === 1 ? "A nomination payment is due tomorrow" : "A nomination payment is coming up",
-          body: `${label}: ${deadline.label || "payment"} is due in ${step.offset} day${step.offset === 1 ? "" : "s"}.`,
+          title: step.offset === 0 ? "A nomination payment is due today" : step.offset === 1 ? "A nomination payment is due tomorrow" : "A nomination payment is coming up",
+          body: step.offset === 0
+            ? `${label}: ${deadline.label || "payment"} is due today.`
+            : `${label}: ${deadline.label || "payment"} is due in ${step.offset} day${step.offset === 1 ? "" : "s"}.`,
           link: `/nominations/races/${race.id}`,
           ref: `nomdue:${accountId}:${deadline.id}:${step.step}`,
         });

@@ -549,7 +549,7 @@ A race saved with a start date and no trial in its series gets one staged `stake
 { "enabled": true, "daysBefore": [14, 7, 1], "timezone": "America/Denver", "remindTrainers": false }
 ```
 
-Automatic reminders are 14, 7, and 1 day before. `daysBefore` may only contain those three. They are on for an account with no row. `enabled: false` turns them off for that person. `timezone` is an IANA name, default `America/Denver`. **200** returns `enabled`, `daysBefore`, `remindTrainers`, and `timezone`.
+Automatic reminders may be any of 14, 7, 2, 1, and 0 days before. `0` is the day of the deadline, at 9:00 in the caller's timezone. An account with no row, and a save that leaves `daysBefore` out, keeps `[14, 7, 1]`. A save that sends `daysBefore` stores that subset, largest first. Anything else is **400**. They are on for an account with no row. `enabled: false` turns them off for that person. `timezone` is an IANA name, default `America/Denver`. **200** returns `enabled`, `daysBefore`, `remindTrainers`, and `timezone`. The job sends only the stored leads. Existing rows stay on 14, 7, and 1 until that person saves a new list.
 
 Reminders are bell and Web Push through `notify()` only. No email and no SMS. The timer runs every 15 minutes. It sends once the local time in that person's timezone is 9:00 or later, claims the step before sending, and sends each person, deadline, and offset once. `NOMINATION_REMINDERS=off` stops the timer. The flag being off also sends nothing.
 
