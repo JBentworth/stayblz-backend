@@ -57,6 +57,7 @@ export function featureFlags() {
     nominationPay: nominationPayOn(),
     nominationChecks: nominationChecksOn(),
     stableInventoryCards: stableInventoryCardsOn(),
+    nominationsBulkVerify: nominationsBulkVerifyOn(),
   };
 }
 
@@ -98,6 +99,11 @@ export function nominationChecksOn() {
 /** Off unless the value is exactly "on". Missing leaves the stable Inventory card grid off. */
 export function stableInventoryCardsOn() {
   return (process.env.FEATURE_STABLE_INVENTORY_CARDS ?? "").trim() === "on";
+}
+
+/** Off unless the value is exactly "on". Bulk verify of nomination drafts stays hidden otherwise. */
+export function nominationsBulkVerifyOn() {
+  return (process.env.NOMINATIONS_BULK_VERIFY ?? "").trim() === "on";
 }
 
 const hidden = (res: Response) => res.status(404).json({ error: "Route not found.", code: "route_not_found" });

@@ -16,7 +16,7 @@ These are the paths in the website client. Older aliases (`PUT .../races/:raceId
 - `GET /api/nominations/horses/:horseId/nominations` — `{ canEdit, nominations: [{ raceId, raceName, trackName, status, deadlines }] }`.
 - `PUT /api/nominations/horses/:horseId/nominations/:raceId` — `{ "status": "nominated" }`.
 - `PUT /api/nominations/horses/:horseId/payments/:deadlineId` — `{ "status": "paid" }`.
-- `GET /api/nominations/regions`, `GET /api/nominations/tracks`, `GET /api/nominations/races` (race cards, plus `items` for deadlines and race-day events), `GET /api/nominations/races/:raceId` (deadlines are on `race.deadlines`, published events on `race.events`; `documentCount` is on the race and on each race card), `GET /api/nominations/races/:raceId/timeline`, `GET /api/nominations/races/:raceId/documents`, `GET` and `PUT /api/nominations/reminders`, `GET/POST/DELETE /api/nominations/horses/:horseId/deadlines/:deadlineId/reminders`, `POST /api/nominations/corrections`.
+- `GET /api/nominations/regions`, `GET /api/nominations/tracks`, `GET /api/nominations/filters`, `GET /api/nominations/races` (race cards, plus `items` for deadlines and race-day events), `GET /api/nominations/races/:raceId` (deadlines are on `race.deadlines`, published events on `race.events`; `documentCount` is on the race and on each race card), `GET /api/nominations/races/:raceId/timeline`, `GET /api/nominations/races/:raceId/documents`, `GET` and `PUT /api/nominations/reminders`, `GET/POST/DELETE /api/nominations/horses/:horseId/deadlines/:deadlineId/reminders`, `POST /api/nominations/corrections`.
 - Admin: `GET/POST /api/admin/nominations/races`, `GET/POST /api/admin/nominations/deadlines` (`raceId` query or body), `GET/POST /api/admin/nominations/payees` (`paymentUrl` is returned to members only when `paymentUrlVerified` is true or the payee `status` is `verified`), `POST /api/admin/nominations/import`, `GET /api/admin/nominations/staging`, `POST /api/admin/nominations/staging/:id/verify` (`publish: true` also publishes the race), `GET/POST /api/admin/nominations/races/:raceId/events`, `PATCH/DELETE /api/admin/nominations/races/:raceId/events/:eventId`, `POST /api/admin/nominations/races/:raceId/events/:eventId/verify`, `POST /api/admin/nominations/races/:raceId/documents`, `DELETE /api/admin/nominations/races/:raceId/documents/:documentId`, `GET /api/admin/nominations/corrections`, `POST /api/admin/nominations/corrections/:id` with `{ "status": "applied" }` or `"declined"`.
 
 Dates are `YYYY-MM-DD`. Money is integer cents. Ids are uuids. A missing database table answers **503** `{ "error": "Nominations are unavailable.", "code": "unavailable" }`.
@@ -267,19 +267,47 @@ Tracks that have a race the member can see.
 { "tracks": [{ "id": "uuid", "name": "Los Alamitos", "shortName": "LA", "city": "Cypress", "state": "CA", "timezone": "America/Los_Angeles", "officialUrl": "https://losalamitos.com/" }] }
 ```
 
-### `GET /api/nominations/races`
+### `GET /api/nominations/filters`
 
-Query: `region` (slug), `track` (uuid), `month` (`YYYY-MM`), `from`, `to` (`YYYY-MM-DD`). A race matches when a visible deadline `dueOn`, or `raceDateStart` / `raceDateEnd`, falls in the range. `month` is that calendar month. `from` and `to` are inclusive. When more than one is set, all of them must match. At most 200 races, soonest next deadline first.
+States and tracks that have a race the member can see (published, with a verified published deadline), each with a race count. `unmapped` is those races that still have no track or no two-letter state.
+
+`breed` is optional: `quarter_horse` or `thoroughbred`. When it is set, the state and track counts include only that breed. `unsetBreed` is how many visible races have no breed on file, whether or not `breed` is set.
 
 ```json
 {
+  "states": [{ "state": "CA", "name": "California", "count": 4 }],
+  "tracks": [{ "id": "uuid", "slug": "los-alamitos", "name": "Los Alamitos", "state": "CA", "count": 4 }],
+  "unmapped": [{ "id": "uuid", "name": "Unmapped Stakes", "year": 2026, "missing": ["track", "state"] }],
+  "unsetBreed": 1
+}
+```
+
+### `GET /api/nominations/races`
+
+Query:
+
+- `q` matches the race name, track name, track slug, or state (a code or a name such as `california`).
+- `state` is a two-letter code. Repeat it (`state=CA&state=OK`) or send a comma list. A race matches when its state, or its track's state, is one of those codes.
+- `track` is a track id or slug. Repeat it the same way.
+- `breed` is `quarter_horse` or `thoroughbred`.
+- `region` (slug), `month` (`YYYY-MM`), `from`, `to` (`YYYY-MM-DD`) stay as before. A race matches when a visible deadline `dueOn`, or `raceDateStart` / `raceDateEnd`, falls in the range. When more than one filter is set, all of them must match.
+- `limit` is 1 to 100, default 50. `offset` is zero or more, default 0.
+
+Only published races with a verified published deadline are returned. Soonest next deadline first, then name. `total` is the match count before the page. `items` is the calendar rows for every match, not only the page, capped at 500. Each race card includes `state` and `track.slug`. `purseCents` is the added purse, or the estimated purse when the added purse is empty, and it is left off when neither is on file. `distance`, `formUrl` (the official form), `age` (`min` and `max`), and `sex` are included only when that fact is on file.
+
+```json
+{
+  "total": 1,
+  "limit": 50,
+  "offset": 0,
   "races": [
     {
       "id": "uuid",
       "name": "Southern California Derby",
       "year": 2027,
       "grade": "G1",
-      "track": { "id": "uuid", "name": "Los Alamitos", "shortName": "LA" },
+      "state": "CA",
+      "track": { "id": "uuid", "name": "Los Alamitos", "shortName": "LA", "slug": "los-alamitos", "state": "CA" },
       "regions": [{ "slug": "california", "name": "California" }],
       "raceDateStart": null,
       "nextDeadline": { "id": "uuid", "kind": "sustaining", "label": "Sustaining payment", "dueOn": "2026-12-15", "amountCents": 25000 },
@@ -801,4 +829,48 @@ Admin, while the kit flag is on:
 
 `status` is `unstarted`, `created`, `pending`, or `canceled`. `GET /api/nominations/payments/:id` returns the same object for someone who can see that horse. `POST /api/nominations/payments/webhook` answers **404** `{ "code": "no_provider" }` while no adapter is connected.
 
-Migration `202612220001_nomination_pay.sql` adds `nomination_form_templates`, `nomination_filled_forms`, `nomination_payments` (`amount_cents`, `provider_cost_cents`, `stayblz_fee_cents`, `currency`), and `nomination_payees.verified_at`. It is not applied to production. See `docs/rollback.md`.
+Migration `202612220001_nomination_pay.sql` adds `nomination_form_templates`, `nomination_filled_forms`, `nomination_payments` (`amount_cents`, `provider_cost_cents`, `stayblz_fee_cents`, `currency`), and `nomination_payees.verified_at`. It is applied on production. See `docs/rollback.md`.
+
+## Bulk verify
+
+`NOMINATIONS_BULK_VERIFY` is on only when the value is exactly `on`. `GET /api/features` includes `nominationsBulkVerify`. While it is off, a signed-in admin gets **404** `route_not_found` from the three routes below. A signed-out caller gets **401**. A member gets **403**. The nominations calendar flag still has to be on, or the whole admin nominations router is **404**.
+
+A draft race is eligible when it has a year, no `http://` link on the race, its deadlines, or its documents, at least one PDF, and at least one deadline with a date. Anything else is listed and left unchanged. A deadline with no date is never verified. Running verify again does not create a second batch for rows already verified.
+
+`GET /api/admin/nominations/drafts`
+
+```json
+{
+  "ready": 140,
+  "attention": 21,
+  "counts": { "races": 140, "deadlines": 100, "documents": 90 },
+  "ineligible": [{ "kind": "race", "id": "uuid", "raceId": "uuid", "name": "Futurity", "reasons": ["missing PDF"] }],
+  "unmapped": [{ "id": "uuid", "name": "Futurity", "year": 2026, "missing": ["state"] }]
+}
+```
+
+`ready` is eligible drafts. `attention` is draft races that are not eligible. `unmapped` is every race, draft or published, that still has no track or no state after the backfill from its track.
+
+`POST /api/admin/nominations/verify-bulk`
+
+```json
+{ "scope": "all_drafts", "dryRun": true }
+```
+
+or `{ "raceIds": ["uuid"], "dryRun": false }`. Send one of `scope` or `raceIds`, and `dryRun` as a boolean. **200**
+
+```json
+{
+  "dryRun": false,
+  "batchId": "uuid",
+  "counts": { "races": 1, "deadlines": 2, "documents": 1 },
+  "alreadyVerified": { "races": 0, "deadlines": 0, "documents": 0 },
+  "ineligible": []
+}
+```
+
+A real run sets the race to `published` and records `verified_by` and `verified_at` on the race, its dated draft deadlines, and its PDFs. Deadlines are marked `verified` and `published`. It does not publish an ineligible race. `batchId` is null on a dry run, and when nothing changed.
+
+`POST /api/admin/nominations/unverify-bulk` takes the same body. It reverts the latest bulk run for that same scope, using the snapshot stored with that batch, and does not touch rows that run did not verify. A second call for a run that is already undone returns `alreadyUndone: true` and zero counts.
+
+Migration `202612230001_nomination_bulk_search.sql` adds `nomination_tracks.slug`, `nomination_races.state`, `verified_at` on races and deadlines, the batch tables, and the indexes. It backfills a race's state from its track when the track's state is a US state. It is applied on production. See `docs/rollback.md`.

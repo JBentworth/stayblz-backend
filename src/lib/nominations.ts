@@ -19,6 +19,7 @@ import {
   readBreed,
   readSex,
   stateCode,
+  stateName,
   type Breed,
   type HorseFacts,
   type RaceRules,
@@ -344,7 +345,8 @@ function trackView(track: Record<string, unknown> | undefined, full: boolean) {
   return {
     ...base,
     city: track.city ?? "",
-    state: track.state ?? "",
+    state: stateCode(text(track.state)) || text(track.state),
+    slug: text(track.slug),
     timezone: track.timezone ?? "",
     officialUrl: orNull(text(track.official_url)),
   };
@@ -588,7 +590,10 @@ function card(catalog: Catalog, race: Record<string, unknown>, today: string) {
     grade: race.grade ?? "",
     trackId: track?.id ?? "",
     trackName: track?.name ?? "",
-    track: track ? { id: track.id, name: track.name, shortName: track.short_name ?? "" } : null,
+    state: text(race.state) || stateCode(text(track?.state)) || null,
+    track: track
+      ? { id: track.id, name: track.name, shortName: track.short_name ?? "", slug: text(track.slug), state: stateCode(text(track.state)) || text(track.state) }
+      : null,
     seriesKey: text(race.series_key),
     regionIds: regionsOf(catalog, race.id as string).map((region) => region.id),
     regions: regionsOf(catalog, race.id as string),
@@ -601,10 +606,23 @@ function card(catalog: Catalog, race: Record<string, unknown>, today: string) {
       ? { id: next.id, kind: next.kind, label: next.label ?? "", dueOn: day(next.due_on), amountCents: next.amount_cents ?? null }
       : null,
     deadlineCount: deadlines.length,
+    ...listedFacts(race),
     disclaimer: DISCLAIMER,
     provenance: provenance(race, text(race.official_page_url) || text(race.form_url)),
     sort: day(next?.due_on) ?? "9999-99-99",
   };
+}
+
+function listedFacts(race: Record<string, unknown>) {
+  const rules = rulesOf(race);
+  const facts: Record<string, unknown> = {};
+  if (race.purse_added_cents != null) facts.purseCents = Number(race.purse_added_cents);
+  else if (race.purse_estimated_cents != null) facts.purseCents = Number(race.purse_estimated_cents);
+  if (text(race.distance)) facts.distance = text(race.distance);
+  if (text(race.form_url)) facts.formUrl = text(race.form_url);
+  if (rules.ageMin != null || rules.ageMax != null) facts.age = { min: rules.ageMin, max: rules.ageMax };
+  if (rules.eligibilitySexes.length) facts.sex = rules.eligibilitySexes;
+  return facts;
 }
 
 function inRange(race: Record<string, unknown>, deadlines: Record<string, unknown>[], events: Record<string, unknown>[], from: string, to: string) {
@@ -637,6 +655,58 @@ export async function listTracks() {
   return { tracks };
 }
 
+function many(value: unknown) {
+  const raw = Array.isArray(value) ? value : value == null || value === "" ? [] : [value];
+  return raw.flatMap((item) => String(item).split(",")).map((item) => item.trim()).filter(Boolean);
+}
+
+function raceState(catalog: Catalog, race: Record<string, unknown>) {
+  const track = race.track_id ? catalog.tracks.get(race.track_id as string) : undefined;
+  return text(race.state) || stateCode(text(track?.state)) || "";
+}
+
+export async function listFilters(query: Record<string, unknown> = {}) {
+  const breed = text(query.breed);
+  if (breed && breed !== "quarter_horse" && breed !== "thoroughbred") {
+    throw new NominationError(400, "Breed is quarter_horse or thoroughbred.", "invalid");
+  }
+  const catalog = await loadCatalog(false);
+  const states = new Map<string, number>();
+  const tracks = new Map<string, number>();
+  const unmapped: { id: string; name: string; year: number; missing: string[] }[] = [];
+  let unsetBreed = 0;
+  for (const race of catalog.races) {
+    const raceBreed = text(race.eligibility_breed);
+    if (!raceBreed) unsetBreed += 1;
+    if (breed && raceBreed !== breed) continue;
+    const code = raceState(catalog, race);
+    const track = race.track_id ? catalog.tracks.get(race.track_id as string) : undefined;
+    const missing = [...(!track ? ["track"] : []), ...(!code ? ["state"] : [])];
+    if (missing.length) unmapped.push({ id: race.id as string, name: String(race.name), year: Number(race.year), missing });
+    if (code) states.set(code, (states.get(code) ?? 0) + 1);
+    if (track) tracks.set(track.id as string, (tracks.get(track.id as string) ?? 0) + 1);
+  }
+  return {
+    states: [...states.entries()]
+      .map(([code, count]) => ({ state: code, name: stateName(code), count }))
+      .sort((a, b) => a.name.localeCompare(b.name)),
+    tracks: [...tracks.entries()]
+      .map(([id, count]) => {
+        const track = catalog.tracks.get(id)!;
+        return {
+          id,
+          slug: text(track.slug),
+          name: String(track.name),
+          state: stateCode(text(track.state)) || text(track.state),
+          count,
+        };
+      })
+      .sort((a, b) => a.name.localeCompare(b.name)),
+    unmapped,
+    unsetBreed,
+  };
+}
+
 export async function listRaces(query: Record<string, unknown>) {
   const month = text(query.month);
   let from = text(query.from);
@@ -654,31 +724,63 @@ export async function listRaces(query: Record<string, unknown>) {
     to = to && to < end ? to : end;
   }
   const region = text(query.region);
-  const track = text(query.track);
-  if (track && !isUuid(track)) throw new NominationError(400, "Track was not found.", "invalid");
+  const trackValues = many(query.track);
+  const trackIds = new Set<string>();
+  const trackSlugs = new Set<string>();
+  for (const value of trackValues) {
+    if (isUuid(value)) trackIds.add(value);
+    else if (/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(value)) trackSlugs.add(value);
+    else throw new NominationError(400, "Track was not found.", "invalid");
+  }
+  const states = many(query.state).map((value) => (/^[A-Za-z]{2}$/.test(value) ? stateCode(value) ?? "" : ""));
+  if (states.some((value) => !value)) throw new NominationError(400, "State is a two-letter code.", "invalid");
+  const stateSet = new Set(states);
+  const breed = text(query.breed);
+  if (breed && breed !== "quarter_horse" && breed !== "thoroughbred") throw new NominationError(400, "Breed is quarter_horse or thoroughbred.", "invalid");
+  const q = text(query.q).toLowerCase();
+  if (q.length > 80) throw new NominationError(400, "Search is too long.", "invalid");
+  const limitRaw = text(query.limit);
+  const offsetRaw = text(query.offset);
+  const limit = limitRaw ? Number(limitRaw) : 50;
+  const offset = offsetRaw ? Number(offsetRaw) : 0;
+  if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new NominationError(400, "Limit is 1 to 100.", "invalid");
+  if (!Number.isInteger(offset) || offset < 0) throw new NominationError(400, "Offset is zero or more.", "invalid");
   const picked = parseTypes(text(query.types));
   if (picked.error) throw new NominationError(400, picked.error, "invalid");
   const catalog = await loadCatalog(false);
   const today = utahToday();
   const loaded = await eventsFor(catalog.races.map((race) => race.id as string), true);
   if (loaded.error) throwDb(loaded.error);
-  const races = catalog.races
-    .filter((race) => {
-      const deadlines = deadlinesFor(catalog, race.id as string);
-      const events = loaded.rows.filter((row) => row.race_id === race.id);
-      if (track && race.track_id !== track) return false;
-      if (region && !regionsOf(catalog, race.id as string).some((item) => item.slug === region)) return false;
-      return inRange(race, deadlines, events, from, to);
-    })
+  const matched = catalog.races.filter((race) => {
+    const deadlines = deadlinesFor(catalog, race.id as string);
+    const events = loaded.rows.filter((row) => row.race_id === race.id);
+    const track = race.track_id ? catalog.tracks.get(race.track_id as string) : undefined;
+    if (trackIds.size || trackSlugs.size) {
+      const idHit = trackIds.size > 0 && trackIds.has(String(race.track_id ?? ""));
+      const slugHit = trackSlugs.size > 0 && trackSlugs.has(text(track?.slug));
+      if (!idHit && !slugHit) return false;
+    }
+    if (stateSet.size && !stateSet.has(raceState(catalog, race))) return false;
+    if (breed && text(race.eligibility_breed) !== breed) return false;
+    if (q) {
+      const hay = [race.name, track?.name, track?.short_name, track?.slug, raceState(catalog, race), stateName(raceState(catalog, race))]
+        .map((value) => text(value).toLowerCase())
+        .join(" ");
+      if (!hay.includes(q)) return false;
+    }
+    if (region && !regionsOf(catalog, race.id as string).some((item) => item.slug === region)) return false;
+    return inRange(race, deadlines, events, from, to);
+  });
+  const ordered = matched
     .map((race) => card(catalog, race, today))
-    .sort((a, b) => a.sort.localeCompare(b.sort) || String(a.name).localeCompare(String(b.name)))
-    .slice(0, 200)
-    .map(({ sort: _sort, ...race }) => race);
-  const counts = await raceDocumentCounts(races.map((race) => race.id as string));
-  const withCounts = races.map((race) => ({ ...race, documentCount: counts.get(race.id as string) ?? 0 }));
-  const items = calendarItems(catalog, loaded.rows, withCounts.map((race) => race.id as string), from, to)
-    .filter((item) => !picked.types || picked.types.has(item.type));
-  return { races: withCounts, items };
+    .sort((a, b) => a.sort.localeCompare(b.sort) || String(a.name).localeCompare(String(b.name)));
+  const page = ordered.slice(offset, offset + limit).map(({ sort: _sort, ...race }) => race);
+  const counts = await raceDocumentCounts(page.map((race) => race.id as string));
+  const withCounts = page.map((race) => ({ ...race, documentCount: counts.get(race.id as string) ?? 0 }));
+  const items = calendarItems(catalog, loaded.rows, matched.map((race) => race.id as string), from, to)
+    .filter((item) => !picked.types || picked.types.has(item.type))
+    .slice(0, 500);
+  return { races: withCounts, items, total: matched.length, limit, offset };
 }
 
 function calendarItems(catalog: Catalog, events: Record<string, unknown>[], raceIds: string[], from: string, to: string) {

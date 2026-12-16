@@ -94,6 +94,15 @@ export function stateCode(value: string): string | null {
   return STATE_NAMES[named] ?? null;
 }
 
+/** The display name for a two-letter code this list knows. */
+export function stateName(code: string): string {
+  const upper = code.trim().toUpperCase();
+  for (const [name, value] of Object.entries(STATE_NAMES)) {
+    if (value === upper) return name.replace(/\b[a-z]/g, (letter) => letter.toUpperCase());
+  }
+  return upper;
+}
+
 export function daysUntil(today: string, dueOn: string) {
   const start = Date.parse(`${today}T12:00:00Z`);
   const end = Date.parse(`${dueOn}T12:00:00Z`);
