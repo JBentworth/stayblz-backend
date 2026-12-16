@@ -20,7 +20,16 @@
       "state": "https://en.wikipedia.org/wiki/Arapahoe_Park",
       "surfaces": null
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": [
+      {
+        "role": "Main office",
+        "sourceUrl": "https://casinos.ballys.com/arapahoe-park/",
+        "lastVerified": "2026-12-16",
+        "phone": "303-690-2400",
+        "address": "26000 East Quincy Avenue, Aurora, Colorado 80016"
+      }
+    ]
   },
   {
     "id": "arizona-downs",
@@ -43,7 +52,8 @@
       "state": "https://en.wikipedia.org/wiki/Arizona_Downs",
       "surfaces": null
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": []
   },
   {
     "id": "belmont",
@@ -74,7 +84,40 @@
       "state": "https://en.wikipedia.org/wiki/Belmont_Park",
       "surfaces": "https://en.wikipedia.org/wiki/Belmont_Park"
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": [
+      {
+        "role": "Racing relations",
+        "sourceUrl": "https://www.nyra.com/belmont/horsemen/racing-relations",
+        "lastVerified": "2026-12-16",
+        "name": "Gabrielle Migliore",
+        "phone": "(518) 974-5327",
+        "email": "gmigliore@nyrainc.com",
+        "hours": "Wednesday through Sunday, opening at 9:00am"
+      },
+      {
+        "role": "Horsemen's bookkeeper",
+        "sourceUrl": "https://www.nyra.com/belmont/horsemen/racing-relations",
+        "lastVerified": "2026-12-16",
+        "phone": "516-274-3088",
+        "email": "hb@nyrainc.com"
+      },
+      {
+        "role": "Horsemen's association",
+        "sourceUrl": "https://www.nyra.com/belmont/horsemen/racing-relations",
+        "lastVerified": "2026-12-16",
+        "name": "New York Thoroughbred Horsemen's Association",
+        "email": "info@nytha.com"
+      },
+      {
+        "role": "Racing commission",
+        "sourceUrl": "https://www.nyra.com/belmont/horsemen/racing-relations",
+        "lastVerified": "2026-12-16",
+        "name": "New York State Gaming Commission",
+        "phone": "(718) 641-6906",
+        "hours": "Wednesday-Sunday, 8:00am-4:00pm"
+      }
+    ]
   },
   {
     "id": "belterra-park-gaming-and-entertainment-center",
@@ -99,7 +142,8 @@
       "state": "https://en.wikipedia.org/wiki/Belterra_Park_Gaming_%26_Entertainment_Center",
       "surfaces": "https://en.wikipedia.org/wiki/Belterra_Park_Gaming_%26_Entertainment_Center"
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": []
   },
   {
     "id": "canterbury-park",
@@ -128,7 +172,18 @@
       "state": "https://en.wikipedia.org/wiki/Canterbury_Park",
       "surfaces": null
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": [
+      {
+        "role": "Main office",
+        "sourceUrl": "https://www.canterburypark.com/",
+        "lastVerified": "2026-12-16",
+        "phone": "952.445.7223",
+        "email": "cby@canterburypark.com",
+        "address": "1100 Canterbury Rd, Shakopee, MN 55379",
+        "hours": "Open 24/7/365"
+      }
+    ]
   },
   {
     "id": "churchill-downs",
@@ -157,7 +212,16 @@
       "state": "https://en.wikipedia.org/wiki/Churchill_Downs",
       "surfaces": null
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": [
+      {
+        "role": "Main office",
+        "sourceUrl": "https://www.churchilldowns.com/",
+        "lastVerified": "2026-12-16",
+        "phone": "502.636.4400",
+        "address": "700 Central Ave, Louisville, KY, 40208"
+      }
+    ]
   },
   {
     "id": "colonial-downs",
@@ -188,7 +252,26 @@
       "state": "https://en.wikipedia.org/wiki/Colonial_Downs",
       "surfaces": "https://en.wikipedia.org/wiki/Colonial_Downs"
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": [
+      {
+        "role": "Main office",
+        "sourceUrl": "https://rosiesgaming.com/racing/",
+        "lastVerified": "2026-12-16",
+        "phone": "804-557-5684",
+        "address": "10515 Colonial Downs Parkway, New Kent, VA 23124"
+      },
+      {
+        "role": "Horsemen's bookkeeper",
+        "sourceUrl": "https://rosiesgaming.com/horsemens-bookkeeper/",
+        "lastVerified": "2026-12-16",
+        "phone": "804-557-5418",
+        "email": "bookkeeping@colonialdowns.com",
+        "fax": "804-557-5494",
+        "address": "10515 Colonial Downs Pkwy, New Kent, VA 23124",
+        "hours": "Non-racing: 9AM until 5PM. Race meet: Tuesday, Wednesday, Thursday and Saturday, 9AM until the last race"
+      }
+    ]
   },
   {
     "id": "del-mar",
@@ -219,7 +302,15 @@
       "state": "https://en.wikipedia.org/wiki/Del_Mar_Fairgrounds",
       "surfaces": "https://en.wikipedia.org/wiki/Del_Mar_Fairgrounds"
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": [
+      {
+        "role": "Racing office",
+        "sourceUrl": "https://www.dmtc.com/horsemen",
+        "lastVerified": "2026-12-16",
+        "phone": "(858) 792-4230"
+      }
+    ]
   },
   {
     "id": "delaware-park-casino",
@@ -248,7 +339,8 @@
       "state": "https://en.wikipedia.org/wiki/Delaware_Park_(casino)",
       "surfaces": null
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": []
   },
   {
     "id": "delta-downs",
@@ -271,7 +363,8 @@
       "state": "https://en.wikipedia.org/wiki/Delta_Downs",
       "surfaces": null
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": []
   },
   {
     "id": "ellis-park-race-course",
@@ -296,7 +389,16 @@
       "state": "https://en.wikipedia.org/wiki/Ellis_Park_Race_Course",
       "surfaces": "https://en.wikipedia.org/wiki/Ellis_Park_Race_Course"
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": [
+      {
+        "role": "Main office",
+        "sourceUrl": "https://www.ellisparkowensborogaming.com/",
+        "lastVerified": "2026-12-16",
+        "phone": "(812) 425-1456",
+        "address": "3300 Highway 41 N, Henderson, Kentucky 42420"
+      }
+    ]
   },
   {
     "id": "emerald-downs",
@@ -327,7 +429,8 @@
       "state": "https://en.wikipedia.org/wiki/Emerald_Downs",
       "surfaces": "https://en.wikipedia.org/wiki/Emerald_Downs"
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": []
   },
   {
     "id": "evangeline-downs",
@@ -356,7 +459,8 @@
       "state": "https://en.wikipedia.org/wiki/Evangeline_Downs",
       "surfaces": null
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": []
   },
   {
     "id": "fair-grounds-race-course",
@@ -379,7 +483,52 @@
       "state": "https://en.wikipedia.org/wiki/Fair_Grounds_Race_Course",
       "surfaces": null
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": [
+      {
+        "role": "Main office",
+        "sourceUrl": "https://www.fairgroundsracecourse.com/contact/",
+        "lastVerified": "2026-12-16",
+        "phone": "(504) 944-5515"
+      },
+      {
+        "role": "Racing office",
+        "sourceUrl": "https://www.fairgroundsracecourse.com/racing-information/horsemen-information/",
+        "lastVerified": "2026-12-16",
+        "phone": "(504) 948-1111 or (800) 786-0010",
+        "fax": "(504) 949-4778",
+        "address": "1751 Gentilly Blvd., New Orleans, LA 70119",
+        "hours": "8:00am through the last post"
+      },
+      {
+        "role": "Senior director of racing",
+        "sourceUrl": "https://www.fairgroundsracecourse.com/racing-information/horsemen-information/",
+        "lastVerified": "2026-12-16",
+        "name": "Jason M. Boulet",
+        "phone": "(504) 948-1246",
+        "email": "Jason.Boulet@fgno.com"
+      },
+      {
+        "role": "Racing secretary",
+        "sourceUrl": "https://www.fairgroundsracecourse.com/racing-information/horsemen-information/",
+        "lastVerified": "2026-12-16",
+        "name": "Scott L. Jones",
+        "phone": "(504) 948-1244",
+        "email": "Scott.Jones@fgno.com"
+      },
+      {
+        "role": "Horsemen's bookkeeper",
+        "sourceUrl": "https://www.fairgroundsracecourse.com/racing-information/horsemen-information/",
+        "lastVerified": "2026-12-16",
+        "phone": "504-948-1254"
+      },
+      {
+        "role": "Security",
+        "sourceUrl": "https://www.fairgroundsracecourse.com/contact/",
+        "lastVerified": "2026-12-16",
+        "phone": "(504) 948-1127"
+      }
+    ]
   },
   {
     "id": "fair-meadows-race-track",
@@ -402,7 +551,8 @@
       "state": "https://en.wikipedia.org/wiki/Fair_Meadows_Race_Track",
       "surfaces": null
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": []
   },
   {
     "id": "fairmount-park-racetrack",
@@ -433,7 +583,8 @@
       "state": "https://en.wikipedia.org/wiki/Fairmount_Park_Racetrack",
       "surfaces": "https://en.wikipedia.org/wiki/Fairmount_Park_Racetrack"
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": []
   },
   {
     "id": "finger-lakes-gaming-and-race-track",
@@ -462,7 +613,17 @@
       "state": "https://en.wikipedia.org/wiki/Finger_Lakes_Gaming_and_Race_Track",
       "surfaces": null
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": [
+      {
+        "role": "Main office",
+        "sourceUrl": "https://www.fingerlakesgaming.com/contact/",
+        "lastVerified": "2026-12-16",
+        "phone": "(585) 924-3232",
+        "address": "5857 State Route 96, Farmington, NY 14425",
+        "hours": "Gaming floor: 8am - 4am, daily"
+      }
+    ]
   },
   {
     "id": "fonner-park",
@@ -493,7 +654,8 @@
       "state": "https://en.wikipedia.org/wiki/Fonner_Park",
       "surfaces": "https://en.wikipedia.org/wiki/Fonner_Park"
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": []
   },
   {
     "id": "gulfstream",
@@ -520,7 +682,16 @@
       "state": "https://en.wikipedia.org/wiki/Gulfstream_Park",
       "surfaces": "https://en.wikipedia.org/wiki/Gulfstream_Park"
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": [
+      {
+        "role": "Main office",
+        "sourceUrl": "https://www.gulfstreampark.com/contact/",
+        "lastVerified": "2026-12-16",
+        "phone": "954.454.7000",
+        "address": "901 S Federal Hwy, Hallandale Beach, FL 33009"
+      }
+    ]
   },
   {
     "id": "hollywood-casino-at-charles-town-races",
@@ -549,7 +720,8 @@
       "state": "https://en.wikipedia.org/wiki/Hollywood_Casino_at_Charles_Town_Races",
       "surfaces": null
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": []
   },
   {
     "id": "hollywood-casino-at-penn-national-race-course",
@@ -581,7 +753,8 @@
       "state": "https://en.wikipedia.org/wiki/Hollywood_Casino_at_Penn_National_Race_Course",
       "surfaces": "https://en.wikipedia.org/wiki/Hollywood_Casino_at_Penn_National_Race_Course"
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": []
   },
   {
     "id": "hollywood-gaming-at-mahoning-valley-race-course",
@@ -612,7 +785,8 @@
       "state": "https://en.wikipedia.org/wiki/Hollywood_Gaming_at_Mahoning_Valley_Race_Course",
       "surfaces": "https://en.wikipedia.org/wiki/Hollywood_Gaming_at_Mahoning_Valley_Race_Course"
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": []
   },
   {
     "id": "horseshoe-indianapolis",
@@ -641,7 +815,8 @@
       "state": "https://en.wikipedia.org/wiki/Horseshoe_Indianapolis",
       "surfaces": null
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": []
   },
   {
     "id": "jack-thistledown-racino",
@@ -670,7 +845,8 @@
       "state": "https://en.wikipedia.org/wiki/Jack_Thistledown_Racino",
       "surfaces": null
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": []
   },
   {
     "id": "keeneland",
@@ -703,7 +879,22 @@
       "state": "https://en.wikipedia.org/wiki/Keeneland",
       "surfaces": "https://en.wikipedia.org/wiki/Keeneland"
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": [
+      {
+        "role": "Main office",
+        "sourceUrl": "https://www.keeneland.com/horsemen",
+        "lastVerified": "2026-12-16",
+        "phone": "859-254-3412 or 800-456-3412",
+        "address": "4201 Versailles Road, Lexington, Kentucky 40510"
+      },
+      {
+        "role": "Security",
+        "sourceUrl": "https://www.keeneland.com/horsemen/shipping-and-stabling",
+        "lastVerified": "2026-12-16",
+        "phone": "(859) 288-4296"
+      }
+    ]
   },
   {
     "id": "kentucky-downs",
@@ -729,7 +920,22 @@
       "state": "https://en.wikipedia.org/wiki/Kentucky_Downs",
       "surfaces": "https://en.wikipedia.org/wiki/Kentucky_Downs"
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": [
+      {
+        "role": "Main office",
+        "sourceUrl": "https://themintgaming.com/horsemen/",
+        "lastVerified": "2026-12-16",
+        "phone": "270.586.7778",
+        "hours": "Monday-Wednesday: 9AM to 5AM. Thursday-Sunday: open 24 hours"
+      },
+      {
+        "role": "Horsemen's bookkeeper",
+        "sourceUrl": "https://themintgaming.com/horsemen/",
+        "lastVerified": "2026-12-16",
+        "phone": "270-598-9827 or 270-715-2317"
+      }
+    ]
   },
   {
     "id": "laurel-park-race-track",
@@ -760,7 +966,46 @@
       "state": "https://en.wikipedia.org/wiki/Laurel_Park_(race_track)",
       "surfaces": "https://en.wikipedia.org/wiki/Laurel_Park_(race_track)"
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": [
+      {
+        "role": "Main office",
+        "sourceUrl": "https://laurelpark.com/horsemen/contact-racing-office",
+        "lastVerified": "2026-12-16",
+        "phone": "(301) 725-0400",
+        "email": "info@laurelpark.com",
+        "address": "RT 198 & Racetrack Road, Laurel, MD 20725. Mailing: P.O. Box 130, Laurel, MD 20725"
+      },
+      {
+        "role": "Racing office",
+        "sourceUrl": "https://laurelpark.com/horsemen/contact-racing-office",
+        "lastVerified": "2026-12-16",
+        "phone": "800-638-1859"
+      },
+      {
+        "role": "Horsemen's bookkeeper",
+        "sourceUrl": "https://laurelpark.com/horsemen/bookkeeper-account-access",
+        "lastVerified": "2026-12-16",
+        "name": "Kathryn Size",
+        "phone": "301-725-0400 x 5659",
+        "email": "ksize@marylandracing.com",
+        "hours": "Wednesday - Saturday from 10am to last live race"
+      },
+      {
+        "role": "Security",
+        "sourceUrl": "https://laurelpark.com/horsemensguide/",
+        "lastVerified": "2026-12-16",
+        "name": "Mike Singletary",
+        "phone": "(240) 786-2576"
+      },
+      {
+        "role": "Racing commission",
+        "sourceUrl": "https://laurelpark.com/horsemensguide/",
+        "lastVerified": "2026-12-16",
+        "phone": "(301) 725-0400 ext. 5455, 5377, or 5376",
+        "fax": "(301) 470-5697"
+      }
+    ]
   },
   {
     "id": "lone-star",
@@ -792,7 +1037,16 @@
       "state": "https://en.wikipedia.org/wiki/Lone_Star_Park",
       "surfaces": "https://en.wikipedia.org/wiki/Lone_Star_Park"
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": [
+      {
+        "role": "Racing office",
+        "sourceUrl": "https://www.lonestarpark.com/horsemen-information/",
+        "lastVerified": "2026-12-16",
+        "phone": "(888) 4RACING or (972) 237-1130",
+        "email": "racing@lonestarpark.com"
+      }
+    ]
   },
   {
     "id": "los-alamitos",
@@ -821,7 +1075,16 @@
       "state": "https://en.wikipedia.org/wiki/Los_Alamitos_Race_Course",
       "surfaces": null
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": [
+      {
+        "role": "Main office",
+        "sourceUrl": "https://www.losalamitos.com/",
+        "lastVerified": "2026-12-16",
+        "phone": "714-820-2800",
+        "email": "larace@losalamitos.com"
+      }
+    ]
   },
   {
     "id": "louisiana-downs",
@@ -853,7 +1116,8 @@
       "state": "https://en.wikipedia.org/wiki/Louisiana_Downs",
       "surfaces": "https://en.wikipedia.org/wiki/Louisiana_Downs"
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": []
   },
   {
     "id": "meadowlands-racetrack",
@@ -882,7 +1146,8 @@
       "state": "https://en.wikipedia.org/wiki/Meadowlands_Racetrack",
       "surfaces": null
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": []
   },
   {
     "id": "monmouth-park-racetrack",
@@ -911,7 +1176,37 @@
       "state": "https://en.wikipedia.org/wiki/Monmouth_Park_Racetrack",
       "surfaces": null
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": [
+      {
+        "role": "Main office",
+        "sourceUrl": "https://www.monmouthpark.com/",
+        "lastVerified": "2026-12-16",
+        "phone": "732-222-5100",
+        "email": "monmouthinfo@monmouthpark.com"
+      },
+      {
+        "role": "Main office",
+        "sourceUrl": "https://www.monmouthpark.com/horsemen/",
+        "lastVerified": "2026-12-16",
+        "address": "Oceanport Avenue, Oceanport, NJ 07757"
+      },
+      {
+        "role": "Racing office",
+        "sourceUrl": "https://www.monmouthpark.com/horsemen/",
+        "lastVerified": "2026-12-16",
+        "phone": "732-571-5530"
+      },
+      {
+        "role": "Horsemen's bookkeeper",
+        "sourceUrl": "https://www.monmouthpark.com/horsemen/horsemens-bookkeeper/",
+        "lastVerified": "2026-12-16",
+        "name": "Barbara Murray",
+        "phone": "732-571-5523",
+        "email": "bmurray@monmouthpark.com",
+        "fax": "732-571-6422"
+      }
+    ]
   },
   {
     "id": "mountaineer-casino-resort",
@@ -943,7 +1238,8 @@
       "state": "https://en.wikipedia.org/wiki/Mountaineer_Casino_Resort",
       "surfaces": "https://en.wikipedia.org/wiki/Mountaineer_Casino_Resort"
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": []
   },
   {
     "id": "oaklawn-racing-casino-resort",
@@ -972,7 +1268,16 @@
       "state": "https://en.wikipedia.org/wiki/Oaklawn_Racing_Casino_Resort",
       "surfaces": null
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": [
+      {
+        "role": "Main office",
+        "sourceUrl": "https://www.oaklawn.com/about/contact/",
+        "lastVerified": "2026-12-16",
+        "phone": "501-623-4411 or 1-800-OAKLAWN",
+        "address": "2705 Central Ave., Hot Springs, AR 71901"
+      }
+    ]
   },
   {
     "id": "parx-casino-and-racing",
@@ -1003,7 +1308,8 @@
       "state": "https://en.wikipedia.org/wiki/Parx_Casino_and_Racing",
       "surfaces": "https://en.wikipedia.org/wiki/Parx_Casino_and_Racing"
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": []
   },
   {
     "id": "pimlico",
@@ -1034,7 +1340,29 @@
       "state": "https://en.wikipedia.org/wiki/Pimlico_Race_Course",
       "surfaces": "https://en.wikipedia.org/wiki/Pimlico_Race_Course"
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": [
+      {
+        "role": "Main office",
+        "sourceUrl": "https://www.pimlico.com/contact-us/",
+        "lastVerified": "2026-12-16",
+        "phone": "(410) 542-9400",
+        "email": "info@marylandracing.com"
+      },
+      {
+        "role": "Main office",
+        "sourceUrl": "https://laurelpark.com/horsemensguide/",
+        "lastVerified": "2026-12-16",
+        "phone": "(410) 542-9400",
+        "address": "Hayward & Winner Avenues, Baltimore, MD 21215"
+      },
+      {
+        "role": "Racing office",
+        "sourceUrl": "https://laurelpark.com/horsemensguide/",
+        "lastVerified": "2026-12-16",
+        "phone": "1-800-638-1859"
+      }
+    ]
   },
   {
     "id": "pleasanton-fairgrounds-racetrack",
@@ -1063,7 +1391,8 @@
       "state": "https://en.wikipedia.org/wiki/Pleasanton_Fairgrounds_Racetrack",
       "surfaces": null
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": []
   },
   {
     "id": "prairie-meadows",
@@ -1088,7 +1417,25 @@
       "state": "https://en.wikipedia.org/wiki/Prairie_Meadows",
       "surfaces": "https://en.wikipedia.org/wiki/Prairie_Meadows"
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": [
+      {
+        "role": "Main office",
+        "sourceUrl": "https://www.prairiemeadows.com/about-us/contact-us",
+        "lastVerified": "2026-12-16",
+        "phone": "(515) 967-1000",
+        "address": "1 Prairie Meadows Dr, Altoona, IA 50009"
+      },
+      {
+        "role": "Horsemen's bookkeeper",
+        "sourceUrl": "https://www.prairiemeadows.com/racing/horsemens-info/horsemens-bookkeeper",
+        "lastVerified": "2026-12-16",
+        "phone": "515-967-1298",
+        "email": "Lori.Thornburg@prairiemeadows.com",
+        "address": "Across from the Paddock, below the grandstand",
+        "hours": "Sunday and Monday, 3pm until the start of the last race. Closed on dark days and during the off-season"
+      }
+    ]
   },
   {
     "id": "presque-isle-downs-and-casino",
@@ -1119,7 +1466,8 @@
       "state": "https://en.wikipedia.org/wiki/Presque_Isle_Downs_%26_Casino",
       "surfaces": "https://en.wikipedia.org/wiki/Presque_Isle_Downs_%26_Casino"
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": []
   },
   {
     "id": "remington",
@@ -1153,7 +1501,81 @@
       "state": "https://en.wikipedia.org/wiki/Remington_Park",
       "surfaces": "https://en.wikipedia.org/wiki/Remington_Park"
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": [
+      {
+        "role": "Main office",
+        "sourceUrl": "https://www.remingtonpark.com/contact/",
+        "lastVerified": "2026-12-16",
+        "phone": "(405) 424-1000",
+        "address": "One Remington Place, Oklahoma City, OK 73111"
+      },
+      {
+        "role": "Racing office",
+        "sourceUrl": "https://www.remingtonpark.com/horsemen/",
+        "lastVerified": "2026-12-16",
+        "phone": "405-425-3271",
+        "fax": "405-425-3219",
+        "address": "One Remington Place, Oklahoma City, OK 73111"
+      },
+      {
+        "role": "Director of racing",
+        "sourceUrl": "https://www.remingtonpark.com/horsemen/",
+        "lastVerified": "2026-12-16",
+        "name": "Kelly Cathey",
+        "phone": "405-425-3235",
+        "email": "kelly.cathey@remingtonpark.com"
+      },
+      {
+        "role": "Assistant racing secretary",
+        "sourceUrl": "https://www.remingtonpark.com/horsemen/",
+        "lastVerified": "2026-12-16",
+        "name": "Vicky Grothaus",
+        "email": "vickey.grothaus@remingtonpark.com"
+      },
+      {
+        "role": "Horsemen's liaison",
+        "sourceUrl": "https://www.remingtonpark.com/horsemen/",
+        "lastVerified": "2026-12-16",
+        "name": "Cristina Soto",
+        "email": "cristina.soto@remingtonpark.com"
+      },
+      {
+        "role": "Stall office",
+        "sourceUrl": "https://www.remingtonpark.com/horsemen/",
+        "lastVerified": "2026-12-16",
+        "phone": "405-425-4090, ext. 4115, 4117",
+        "email": "debbie.holland@remingtonpark.com"
+      },
+      {
+        "role": "Stable gate",
+        "sourceUrl": "https://www.remingtonpark.com/horsemen/",
+        "lastVerified": "2026-12-16",
+        "phone": "405-425-3284"
+      },
+      {
+        "role": "State veterinarian",
+        "sourceUrl": "https://www.remingtonpark.com/horsemen/",
+        "lastVerified": "2026-12-16",
+        "name": "Oklahoma Horse Racing Commission state veterinarian",
+        "phone": "405-419-4496 or 405-424-1000 ext. 3244"
+      },
+      {
+        "role": "Racing commission",
+        "sourceUrl": "https://www.remingtonpark.com/horsemen/",
+        "lastVerified": "2026-12-16",
+        "name": "Oklahoma Horse Racing Commission",
+        "phone": "405-419-4441"
+      },
+      {
+        "role": "Horsemen's bookkeeper",
+        "sourceUrl": "https://www.remingtonpark.com/horsemen/",
+        "lastVerified": "2026-12-16",
+        "name": "Gedda Qui\u00f1\u00f3nez",
+        "phone": "405-419-4424",
+        "email": "horsemensbookkeeper@remingtonpark.com"
+      }
+    ]
   },
   {
     "id": "retama-park",
@@ -1176,7 +1598,8 @@
       "state": "https://en.wikipedia.org/wiki/Retama_Park",
       "surfaces": null
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": []
   },
   {
     "id": "sam-houston-race-park",
@@ -1208,7 +1631,8 @@
       "state": "https://en.wikipedia.org/wiki/Sam_Houston_Race_Park",
       "surfaces": "https://en.wikipedia.org/wiki/Sam_Houston_Race_Park"
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": []
   },
   {
     "id": "santa-anita",
@@ -1240,7 +1664,16 @@
       "state": "https://en.wikipedia.org/wiki/Santa_Anita_Park",
       "surfaces": "https://en.wikipedia.org/wiki/Santa_Anita_Park"
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": [
+      {
+        "role": "Main office",
+        "sourceUrl": "https://www.santaanita.com/contact/",
+        "lastVerified": "2026-12-16",
+        "phone": "+1 (626) 574-7223",
+        "address": "285 W Huntington Drive, Arcadia, CA 91007"
+      }
+    ]
   },
   {
     "id": "saratoga",
@@ -1269,7 +1702,58 @@
       "state": "https://en.wikipedia.org/wiki/Saratoga_Race_Course",
       "surfaces": null
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": [
+      {
+        "role": "Racing relations",
+        "sourceUrl": "https://www.nyra.com/saratoga/horsemen/horsemen-services",
+        "lastVerified": "2026-12-16",
+        "name": "Davis Klein",
+        "phone": "(646) 772-5983",
+        "email": "dklein@nyrainc.com",
+        "hours": "Wednesday through Sunday, plus Labor Day, opening at 9:00am"
+      },
+      {
+        "role": "Racing relations",
+        "sourceUrl": "https://www.nyra.com/saratoga/horsemen/horsemen-services",
+        "lastVerified": "2026-12-16",
+        "name": "Gabrielle Migliore",
+        "phone": "(518) 974-5327",
+        "email": "gmigliore@nyrainc.com"
+      },
+      {
+        "role": "Security",
+        "sourceUrl": "https://www.nyra.com/saratoga/horsemen/horsemen-services",
+        "lastVerified": "2026-12-16",
+        "name": "Jill Willis",
+        "email": "jwillis@nyrainc.com",
+        "address": "Security Office, Grandstand above First Aid"
+      },
+      {
+        "role": "Horsemen's bookkeeper",
+        "sourceUrl": "https://www.nyra.com/saratoga/horsemen/horsemen-services",
+        "lastVerified": "2026-12-16",
+        "phone": "516-274-3088",
+        "email": "hb@nyrainc.com",
+        "address": "Backyard, near the jockeys' room"
+      },
+      {
+        "role": "Horsemen's association",
+        "sourceUrl": "https://www.nyra.com/saratoga/horsemen/horsemen-services",
+        "lastVerified": "2026-12-16",
+        "name": "New York Thoroughbred Horsemen's Association",
+        "email": "info@nytha.com"
+      },
+      {
+        "role": "Racing commission",
+        "sourceUrl": "https://www.nyra.com/saratoga/horsemen/horsemen-services",
+        "lastVerified": "2026-12-16",
+        "name": "New York State Gaming Commission",
+        "phone": "(718) 641-6906",
+        "address": "Backyard, to the left of Dunkin'",
+        "hours": "Wednesday-Sunday, 8:00am-4:00pm"
+      }
+    ]
   },
   {
     "id": "sunland-park-racetrack-and-casino",
@@ -1298,7 +1782,8 @@
       "state": "https://en.wikipedia.org/wiki/Sunland_Park_Racetrack_%26_Casino",
       "surfaces": null
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": []
   },
   {
     "id": "tampa-bay-downs",
@@ -1330,7 +1815,8 @@
       "state": "https://en.wikipedia.org/wiki/Tampa_Bay_Downs",
       "surfaces": "https://en.wikipedia.org/wiki/Tampa_Bay_Downs"
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": []
   },
   {
     "id": "the-downs-at-albuquerque",
@@ -1355,7 +1841,16 @@
       "state": "https://en.wikipedia.org/wiki/The_Downs_at_Albuquerque",
       "surfaces": "https://en.wikipedia.org/wiki/The_Downs_at_Albuquerque"
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": [
+      {
+        "role": "Main office",
+        "sourceUrl": "https://abqdowns.com/contact/",
+        "lastVerified": "2026-12-16",
+        "phone": "505.767.7171",
+        "address": "145 Louisiana Blvd. NE, Albuquerque, NM 87108"
+      }
+    ]
   },
   {
     "id": "turf-paradise-race-course",
@@ -1386,7 +1881,8 @@
       "state": "https://en.wikipedia.org/wiki/Turf_Paradise_Race_Course",
       "surfaces": "https://en.wikipedia.org/wiki/Turf_Paradise_Race_Course"
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": []
   },
   {
     "id": "turfway-park",
@@ -1412,7 +1908,18 @@
       "state": "https://en.wikipedia.org/wiki/Turfway_Park",
       "surfaces": "https://en.wikipedia.org/wiki/Turfway_Park"
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": [
+      {
+        "role": "Main office",
+        "sourceUrl": "https://www.turfway.com/contact/",
+        "lastVerified": "2026-12-16",
+        "phone": "(859) 371-0200",
+        "email": "Turfwayinfo@turfwaypark.com",
+        "address": "7500 Turfway Road, Florence, KY 41042",
+        "hours": "Open 24 hours"
+      }
+    ]
   },
   {
     "id": "will-rogers-downs",
@@ -1441,6 +1948,14 @@
       "state": "https://en.wikipedia.org/wiki/Will_Rogers_Downs",
       "surfaces": null
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": [
+      {
+        "role": "Main office",
+        "sourceUrl": "https://www.cherokeecasino.com/casinos/will-rogers-downs",
+        "lastVerified": "2026-12-16",
+        "phone": "918.774.1601"
+      }
+    ]
   }
 ]

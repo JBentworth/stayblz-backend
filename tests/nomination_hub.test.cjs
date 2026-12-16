@@ -69,6 +69,11 @@ test("the hub flag is exact, and a track page lists only links read from the tra
   assert.equal(detail.body.track.stallApplication, null);
   assert.match(detail.body.track.association, /^https:\/\/nationalhbpa\.com\/kentucky-hbpa\/?$/);
   assert.equal(detail.body.track.phone, "+15026364400");
+  const churchillOffice = detail.body.track.contacts.find((row) => row.role === "Main office");
+  assert.equal(churchillOffice.phone, "502.636.4400");
+  assert.match(churchillOffice.address, /700 Central Ave/);
+  assert.match(churchillOffice.sourceUrl, /^https:\/\/www\.churchilldowns\.com\//);
+  assert.equal(JSON.stringify(detail.body.track.contacts).includes("null"), false);
   assert.equal(detail.body.track.city, "Louisville");
 
   const quiet = await get("/api/nominations/tracks/los-alamitos");
@@ -78,6 +83,12 @@ test("the hub flag is exact, and a track page lists only links read from the tra
   assert.equal(quiet.body.track.city, "Cypress");
   assert.equal(quiet.body.track.state, "CA");
   assert.equal(quiet.body.track.association, null);
+
+  const laurelDetail = await get("/api/nominations/tracks/laurel-park-race-track");
+  const bookkeeper = laurelDetail.body.track.contacts.find((row) => row.role === "Horsemen's bookkeeper");
+  assert.equal(bookkeeper.name, "Kathryn Size");
+  assert.equal(bookkeeper.email, "ksize@marylandracing.com");
+  assert.match(bookkeeper.sourceUrl, /^https:\/\/laurelpark\.com\//);
 
   const laurel = await get("/api/nominations/tracks?q=laurel");
   assert.equal(laurel.body.tracks[0].name, "Laurel Park");
@@ -108,6 +119,16 @@ test("the hub flag is exact, and a track page lists only links read from the tra
     assert.match(row.photo.creditUrl, /^https:\/\/(commons\.wikimedia\.org|www\.flickr\.com)\//);
     if (row.photo.url.includes("commons.wikimedia.org")) {
       assert.match(row.photo.url, /[?&]width=960$/);
+    }
+  }
+  for (const row of hub.hubTracks) {
+    assert.ok(Array.isArray(row.contacts));
+    for (const contact of row.contacts) {
+      assert.equal(typeof contact.role, "string");
+      assert.ok(contact.role.length > 1);
+      assert.match(contact.sourceUrl, /^https:\/\//);
+      assert.ok(contact.phone || contact.email || contact.address);
+      assert.equal(JSON.stringify(contact).includes("null"), false);
     }
   }
 

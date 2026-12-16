@@ -31,8 +31,21 @@ export type HubTrack = {
   association: string | null;
   bookkeeper: string | null;
   phone: string | null;
+  contacts?: HubContact[];
   sources: { city: string | null; state: string | null; surfaces: string | null };
   lastVerified: string | null;
+};
+
+export type HubContact = {
+  role: string;
+  name?: string;
+  phone?: string;
+  email?: string;
+  fax?: string;
+  address?: string;
+  hours?: string;
+  sourceUrl: string;
+  lastVerified: string;
 };
 
 export type StoredMeeting = {
@@ -149,6 +162,22 @@ export function upcomingStakes(track: HubTrack, catalog: Catalog, today: string)
   return stakes;
 }
 
+const contactFields = ["name", "phone", "email", "fax", "address", "hours"] as const;
+
+/** Published contacts only. A blank field is left off the response. */
+export function publicContacts(track: HubTrack) {
+  return (track.contacts ?? [])
+    .filter((row) => row.role && row.sourceUrl && (row.phone || row.email || row.address))
+    .map((row) => {
+      const out: Record<string, string> = { role: row.role, sourceUrl: row.sourceUrl, lastVerified: row.lastVerified };
+      for (const key of contactFields) {
+        const value = row[key];
+        if (typeof value === "string" && value.trim()) out[key] = value.trim();
+      }
+      return out;
+    });
+}
+
 export function hubTrackDetail(id: string, catalog: Catalog, meetings: StoredMeeting[], today: string) {
   const track = seed.find((row) => row.id === id);
   if (!track) return null;
@@ -168,6 +197,7 @@ export function hubTrackDetail(id: string, catalog: Catalog, meetings: StoredMee
     association: track.association,
     bookkeeper: track.bookkeeper,
     phone: track.phone,
+    contacts: publicContacts(track),
     sources: track.sources,
     lastVerified: track.lastVerified,
     nextRaceDays: nextRaceDays(track, meetings),
