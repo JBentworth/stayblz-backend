@@ -158,6 +158,10 @@ test("two sources that disagree block Found and show the conflict", () => {
   right.text = right.text.replace("By JESS GOOD CANDY SI 96 (2013).", "By APOLLITICAL JESS SI 107 (2007).");
   const conflict = qhConflict("Gunsumoke", [left, right]);
   assert.equal(conflict.sources.length, 2);
+  assert.deepEqual(Object.keys(conflict.sources[0]).sort(), ["hip", "sale", "url"]);
+  assert.equal(conflict.sources[0].url, heritageUrl);
+  assert.equal(conflict.sources[0].sale, heritage.saleName);
+  assert.equal(conflict.sources[1].url, right.sourceUrl);
   assert.equal(resolveQh({ name: "Gunsumoke", sire: "Jess Good Candy", dam: "Sumokin", year: 2023 }, [left, right]).status, "conflict");
   assert.equal(qhNameKey("Sumokin SI 103"), qhNameKey("Sumokin"));
 });

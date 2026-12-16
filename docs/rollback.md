@@ -133,6 +133,8 @@ The down file drops the fetch cache and the name, image, and covering-sire colum
 
 `FEATURE_CATALOG_ANY_HORSE` is off unless it is exactly `on`. Off means `GET /api/catalog/built` answers 404. The sale index and the online resolver keep working. Set it to `off` and restart to hide the built page. Nothing is deleted.
 
+A bare `GET /api/catalog/built?name=` that matches more than one horse (distinct by sire, dam, and foal year) returns `{ choose: [{ name, sire, dam, foalYear, breed, hipId }] }` and no pedigree. The same call with `sire`, `dam`, and `year`, or with `hipId`, opens that horse. One match is the catalog page, as before.
+
 How the page is made (`src/lib/auction/catalogBuilt.ts`): find the horse's hip in `auction_hip_index` (thoroughbred only), read the official PDF through `catalogFetch` (robots.txt, one request at a time), and build the page from its words. The printed page decides who the horse is. It is the horse's own page when the printed name matches, or when it was sold unnamed and the sire, dam, and foal year all match. A relative's page gives a "Suggested match · Not verified". Otherwise the answer is 404 `catalog_not_on_file`. A sale site that does not answer is 503 `catalog_busy`. With `FEATURE_CATALOG_PAYWALL=on` it answers 403, because paid pages are opened from their sale.
 
 Read pages are kept in `catalog_built_pages` for 7 days, at most 3,000 of them. A parsed hip is `hip:v3:<house>:<sale>:<hip>`. The page Stayblz shows is `stayblz:v11:<house>:<sale>:<hip>`. Deleting rows there is safe: the page is read again. Raise the version after a change to the builder that must replace saved pages.

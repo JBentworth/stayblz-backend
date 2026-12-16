@@ -297,14 +297,43 @@ test("an unnamed foal's page never borrows another foal's dam or sales", async (
     assert.doesNotMatch(JSON.stringify(thin), /unnamed, 2022|1st dam[^a-z]*OMAHA BEACH/i);
 
     const found = await (await fetch(`${origin}/api/search/catalog?q=omaha%20beach`)).json();
-    const rows = found.results.filter((row) => ["201", "202"].includes(row.hip));
-    assert.ok(rows.length, JSON.stringify(found.results.map((row) => row.displayName)));
-    for (const row of rows) assert.deepEqual([row.sire, row.dam, row.displayName, row.foalingYear], ["Omaha Beach", "", "Unnamed, by Omaha Beach", 2022]);
+    const unnamed = found.results.filter((row) => row.displayName === "Unnamed, by Omaha Beach");
+    assert.equal(unnamed.length, 1, JSON.stringify(found.results.map((row) => [row.hip, row.displayName])));
+    assert.deepEqual([unnamed[0].sire, unnamed[0].dam, unnamed[0].foalingYear], ["Omaha Beach", "", 2022]);
     const recent = await (await fetch(`${origin}/api/catalog/recent`)).json();
     assert.equal(recent.recent.some((row) => /, 20\d\d$/.test(row.sire)), false);
   } finally {
     if (previous === undefined) delete process.env.FEATURE_CATALOG_LOOKUP;
     else process.env.FEATURE_CATALOG_LOOKUP = previous;
     await database.db.query("delete from auction_hip_index where house = 'keeneland'");
+  }
+});
+
+test("a shared name returns a chooser, and sire or hipId does not", async () => {
+  const insert = (id, sire, dam, year, hip) =>
+    database.db.query(
+      `insert into auction_hip_index (id, house, sale_code, sale_name, hip, sire, dam, sire_key, dam_key, foaling_year, catalog_url, source_url, registered_name, name_key, breed)
+       values ($1, 'fasig', $2, 'October', $3, $4, $5, $6, $7, $8, $9, $9, 'Shared Name', 'shared name', 'TB')`,
+      [id, `sale-${hip}`, hip, sire, dam, sire.toLowerCase(), dam.toLowerCase(), year, `https://www.fasigtipton.com/catalogs/shared/${hip}.pdf`],
+    );
+  const tapit = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
+  const curlin = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
+  await insert(tapit, "Tapit", "Stormy Sunday", 2014, "11");
+  await insert(curlin, "Curlin", "Bea", 2018, "22");
+  try {
+    fetched = [];
+    const many = await built({ name: "Shared Name" });
+    assert.equal(many.status, 200, JSON.stringify(many.data));
+    assert.equal(many.data.built, undefined);
+    assert.equal(many.data.choose.length, 2);
+    assert.deepEqual(Object.keys(many.data.choose[0]).sort(), ["breed", "dam", "foalYear", "hipId", "name", "sire"]);
+    assert.deepEqual(fetched, []);
+    const narrowed = await built({ name: "Shared Name", sire: "Tapit", dam: "Stormy Sunday", year: "2014" });
+    assert.equal(narrowed.data.choose, undefined);
+    const byHip = await built({ hipId: curlin });
+    assert.equal(byHip.data.choose, undefined);
+    assert.notEqual(byHip.data.choose?.length, 2);
+  } finally {
+    await database.db.query("delete from auction_hip_index where name_key = 'shared name'");
   }
 });

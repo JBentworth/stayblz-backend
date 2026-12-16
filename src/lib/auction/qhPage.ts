@@ -4,19 +4,12 @@
  * Printed capitals, speed index, and ROM are not rewritten.
  * A rebuilt page is used only when the horse's own page is missing.
  */
-import { buildOwnCatalog, catalogParts, normalizeCatalogText, rebuildCatalog, type BuiltCatalog, type BuiltLine, type CatalogAsk, type CatalogSale, type CatalogTextPage } from "./catalogBuild";
+import { buildOwnCatalog, catalogParts, normalizeCatalogText, rebuildCatalog, type BuiltCatalog, type BuiltLine, type CatalogAsk, type CatalogSale, type CatalogTextPage, type OfficialLink } from "./catalogBuild";
 import { qhNameKey, type QhEntry } from "./qhParse";
 import { QH_SUGGESTED } from "./qhHouses";
 
-export type QhConflictSource = {
-  sourceUrl: string;
-  sale: string;
-  hip: string;
-  sire: string;
-  dam: string;
-  year: number | null;
-  fetchedAt: string;
-};
+/** Same fields as a Thoroughbred blocked page's `official` links. */
+export type QhConflictSource = OfficialLink;
 
 export type QhConflict = { name: string; sources: QhConflictSource[] };
 
@@ -167,13 +160,9 @@ export function qhConflict(askName: string, entries: QhEntry[]): QhConflict | nu
   return {
     name: askName,
     sources: named.map((entry) => ({
-      sourceUrl: entry.sourceUrl,
+      url: entry.sourceUrl,
       sale: entry.saleName,
       hip: entry.hip,
-      sire: entry.sire,
-      dam: entry.dam,
-      year: entry.foalingYear,
-      fetchedAt: entry.fetchedAt,
     })),
   };
 }

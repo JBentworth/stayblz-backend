@@ -20,6 +20,16 @@ import { catalogFontSpans } from "./pdfEmphasis";
 
 export type BuiltAsk = { name: string; sire: string; dam: string; year: number | null };
 
+/** One horse the caller can pick. No pedigree. */
+export type CatalogChoice = {
+  name: string;
+  sire: string;
+  dam: string;
+  foalYear: number | null;
+  breed: "TB" | "QH";
+  hipId: string;
+};
+
 /** Too many catalog pages are being read at once, or the sale company's site isn't answering. Try again. */
 export class CatalogBusyError extends Error {
   constructor() {
@@ -334,6 +344,69 @@ async function rows(query: PromiseLike<{ data: unknown; error: unknown }>): Prom
   const found = await query;
   if (found.error) throw new Error("The hip index could not be read.");
   return (found.data ?? []) as HipRow[];
+}
+
+type ChoiceRow = {
+  id: string;
+  registered_name?: string | null;
+  sire: string;
+  dam: string;
+  foaling_year: number | null;
+  breed?: string | null;
+  sale_date?: string | null;
+  catalog_url?: string | null;
+};
+
+/** Horses that share a name, one row per sire, dam, and foal year. No catalog file is read. */
+export function choicesFromRows(rows: ChoiceRow[], ask: { sire?: string; dam?: string; year?: number | null } = {}): CatalogChoice[] {
+  const groups = new Map<string, { row: ChoiceRow; horse: ReturnType<typeof listedHorse<ChoiceRow>> }>();
+  for (const row of rows) {
+    if (!row.id) continue;
+    const horse = listedHorse(row);
+    if (ask.sire && auctionNameKey(horse.sire) !== auctionNameKey(ask.sire)) continue;
+    if (ask.dam && auctionNameKey(horse.dam) !== auctionNameKey(ask.dam)) continue;
+    if (ask.year != null && horse.foaling_year != null && horse.foaling_year !== ask.year) continue;
+    const breed = row.breed === "QH" ? "QH" : "TB";
+    const key = [breed, auctionNameKey(horse.sire), auctionNameKey(horse.dam), horse.foaling_year ?? ""].join("|");
+    const have = groups.get(key);
+    if (!have || preferChoice(row, have.row)) groups.set(key, { row, horse });
+  }
+  return [...groups.values()].map(({ row, horse }) => ({
+    name: horse.registered_name?.trim() || listedTitle(horse),
+    sire: horse.sire,
+    dam: horse.dam,
+    foalYear: horse.foaling_year ?? null,
+    breed: row.breed === "QH" ? "QH" : "TB",
+    hipId: row.id,
+  }));
+}
+
+function preferChoice(next: ChoiceRow, current: ChoiceRow): boolean {
+  const nextUrl = (next.catalog_url ?? "").startsWith("https://");
+  const currentUrl = (current.catalog_url ?? "").startsWith("https://");
+  if (nextUrl !== currentUrl) return nextUrl;
+  return String(next.sale_date ?? "") > String(current.sale_date ?? "");
+}
+
+const CHOICE_COLS = "id,registered_name,sire,dam,foaling_year,breed,sale_date,catalog_url,hip,house";
+
+/** Index rows for this name. A shifted Keeneland row is included and read the right way round. */
+export async function catalogChoices(name: string, ask: { sire?: string; dam?: string; year?: number | null } = {}): Promise<CatalogChoice[]> {
+  const key = auctionNameKey(name);
+  if (key.length < 2) return [];
+  const years = ask.year ? [`${key} ${ask.year}`] : recentYears().map((year) => `${key} ${year}`);
+  const [named, listed] = await Promise.all([
+    supabase.from("auction_hip_index").select(CHOICE_COLS).eq("name_key", key).limit(40),
+    supabase.from("auction_hip_index").select(CHOICE_COLS).eq("house", "keeneland").in("sire_key", years).limit(40),
+  ]);
+  if (named.error || listed.error) throw new Error("The hip index could not be read.");
+  return choicesFromRows([...(named.data ?? []), ...(listed.data ?? [])] as ChoiceRow[], ask);
+}
+
+export async function hipChoiceRow(id: string): Promise<(ChoiceRow & HipRow) | null> {
+  const found = await supabase.from("auction_hip_index").select(`${ROW_COLS},id,breed,registered_name,name_key`).eq("id", id).maybeSingle();
+  if (found.error) throw new Error("The hip index could not be read.");
+  return (found.data as (ChoiceRow & HipRow) | null) ?? null;
 }
 
 async function rowsByName(ask: BuiltAsk): Promise<HipRow[]> {

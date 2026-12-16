@@ -1,7 +1,12 @@
 // Catalog accuracy for relaunch: unread emphasis stays plain, catalogs must agree, a newer book may only add.
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
+process.env.SUPABASE_URL = process.env.SUPABASE_URL || "http://127.0.0.1:1";
+process.env.SUPABASE_SECRET_KEY = process.env.SUPABASE_SECRET_KEY || "test-only";
+process.env.NODE_ENV = "test";
 const { applyBlackType, blockCatalog, buildOwnCatalog, completeFromFamily, publishCatalog, reviewHtml } = require("../dist/lib/auction/catalogBuild");
+const { choicesFromRows } = require("../dist/lib/auction/catalogBuilt");
+const { groupCatalogHits } = require("../dist/lib/auction/catalogSearch");
 const { reconcileSections, crossCheckSection } = require("../dist/lib/auction/catalogReconcile");
 const { headerFromPdfText, foalingYearOf } = require("../dist/lib/auction/catalogAccuracy");
 const { parseCatalogPage } = require("../dist/lib/auction/catalogPage");
@@ -110,6 +115,54 @@ test("a mare's breeding date is not her foal year", () => {
   assert.equal(header.sex, "mare");
   const parsed = parseCatalogPage(text, "fasig", "https://example.com/mare");
   assert.equal(parsed.foalingDate, "2012-05-03");
+});
+
+test("a bare name that matches two horses is a chooser, and one horse is not", () => {
+  const rows = [
+    { id: "11111111-1111-4111-8111-111111111111", registered_name: "Texas Tea", sire: "Tapit", dam: "Stormy Sunday", foaling_year: 2014, breed: "TB", catalog_url: "https://example.com/a", sale_date: "2015-10-01" },
+    { id: "22222222-2222-4222-8222-222222222222", registered_name: "Texas Tea", sire: "Tapit", dam: "Stormy Sunday", foaling_year: 2014, breed: "TB", catalog_url: "https://example.com/b", sale_date: "2016-09-01" },
+    { id: "33333333-3333-4333-8333-333333333333", registered_name: "Texas Tea", sire: "Curlin", dam: "Other Dam", foaling_year: 2018, breed: "QH", catalog_url: "https://example.com/c", sale_date: "2019-09-01" },
+  ];
+  const choose = choicesFromRows(rows);
+  assert.equal(choose.length, 2);
+  assert.deepEqual(choose.map((horse) => horse.hipId), ["22222222-2222-4222-8222-222222222222", "33333333-3333-4333-8333-333333333333"]);
+  assert.deepEqual(Object.keys(choose[0]).sort(), ["breed", "dam", "foalYear", "hipId", "name", "sire"]);
+  assert.equal(choose[0].name, "Texas Tea");
+  assert.equal(choose[0].sire, "Tapit");
+  assert.equal(choose[0].dam, "Stormy Sunday");
+  assert.equal(choose[0].foalYear, 2014);
+  assert.equal(choose[0].breed, "TB");
+  assert.equal(choose[1].breed, "QH");
+  assert.equal(JSON.stringify(choose).includes("pedigree"), false);
+  const one = choicesFromRows(rows, { sire: "Curlin", dam: "Other Dam", year: 2018 });
+  assert.equal(one.length, 1);
+  assert.equal(one[0].hipId, "33333333-3333-4333-8333-333333333333");
+});
+
+test("catalog search keeps one row per horse and still names sire, dam, and foal year", () => {
+  const hit = (hip, year) => ({
+    catalogPageId: hip,
+    horseId: null,
+    displayName: "Texas Tea",
+    hip,
+    sale: "October",
+    saleDate: `${year + 1}-10-01`,
+    sire: "Tapit",
+    dam: "Stormy Sunday",
+    foalingYear: year,
+    matchReason: "name",
+    source: "index",
+    breed: "TB",
+  });
+  const grouped = groupCatalogHits([hit("1", 2014), hit("2", 2014), { ...hit("3", 2018), sire: "Curlin", dam: "Other Dam", displayName: "Texas Tea" }]);
+  assert.equal(grouped.length, 2);
+  assert.equal(grouped[0].hip, "1");
+  assert.equal(grouped[0].sire, "Tapit");
+  assert.equal(grouped[0].dam, "Stormy Sunday");
+  assert.equal(grouped[0].foalingYear, 2014);
+  assert.equal(grouped[1].sire, "Curlin");
+  assert.equal(grouped[1].dam, "Other Dam");
+  assert.equal(grouped[1].foalingYear, 2018);
 });
 
 test("a blocked page is not charged", () => {
