@@ -379,12 +379,12 @@ test("hiding Anonymity's page rebuilds her from Hansen's public pedigree, and a 
       { name: "Later sibling", sire: "Tapit", dam: "Stormy Sunday", year: 2014, namedOnPage: true, relation: "full_sibling", text: anonymityText, sourceUrl: entry, fetchedAt, citation: "Fasig-Tipton December Digital 2026 · Hip 659" },
     ],
   );
-  const refreshed = later.sections.find((section) => section.id === "dam-1");
-  assert.equal(refreshed.asOf, "");
-  assert.match(refreshed.text, /Tapanna/);
-  assert.match(refreshed.text, /Gunderson/);
-  assert.match(refreshed.text, /Morning Haze/);
-  assert.equal(refreshed.source.sourceUrl, entry);
+  assert.equal(later.status, "blocked");
+  assert.equal(later.sections.length, 0);
+  assert.equal(later.chargeable, false);
+  assert.equal(JSON.stringify(later.sections).includes("Tapanna"), false);
+  assert.equal(later.official.some((link) => link.url === entry), true);
+  assert.equal(later.official.some((link) => link.url === hansenUrl), true);
 
   const stormy = `
 Stormy Sunday

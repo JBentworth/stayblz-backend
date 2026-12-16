@@ -1,8 +1,13 @@
-# Turns any-horse, Quarter Horse catalogs, and online resolve on in the API server's .env and reloads pm2. Lookup stays on. Paywall stays unset.
+# Turns catalog lookup, any-horse pages, and online resolve on. Quarter Horse catalogs stay off unless quarter_horse is true. Paywall stays unset.
 name: Turn on catalog flags
 
 on:
   workflow_dispatch:
+    inputs:
+      quarter_horse:
+        description: Also turn Quarter Horse catalogs on. Leave this off to relaunch thoroughbred pages only.
+        type: boolean
+        default: false
 
 jobs:
   flag:
@@ -20,13 +25,20 @@ jobs:
             set -e
             cd ~/stayblz-backend
             touch .env
-            for key in FEATURE_CATALOG_ANY_HORSE FEATURE_QH_CATALOGS CATALOG_RESOLVE_ONLINE FEATURE_CATALOG_LOOKUP; do
+            for key in FEATURE_CATALOG_ANY_HORSE CATALOG_RESOLVE_ONLINE FEATURE_CATALOG_LOOKUP; do
               if grep -q "^${key}=" .env; then
                 sed -i "s/^${key}=.*/${key}=on/" .env
               else
                 printf '\n%s=on\n' "$key" >> .env
               fi
             done
+            qh=off
+            if [ "${{ inputs.quarter_horse }}" = "true" ]; then qh=on; fi
+            if grep -q '^FEATURE_QH_CATALOGS=' .env; then
+              sed -i "s/^FEATURE_QH_CATALOGS=.*/FEATURE_QH_CATALOGS=${qh}/" .env
+            else
+              printf '\nFEATURE_QH_CATALOGS=%s\n' "$qh" >> .env
+            fi
             sed -i '/^FEATURE_CATALOG_PAYWALL=/d' .env
             export RENDER_GIT_COMMIT=$(git rev-parse HEAD)
             pm2 reload ecosystem.config.cjs --update-env

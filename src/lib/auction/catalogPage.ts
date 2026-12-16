@@ -290,11 +290,16 @@ function named(value: string): PedigreeHorse {
 }
 
 function firstDate(text: string): string | null {
-  const match = text.match(new RegExp(`(?:Foaled\\s+)?(${MONTHS.join("|")})\\s+(\\d{1,2}),\\s+(\\d{4})`, "i"));
-  if (!match) {
-    const yearOnly = text.match(/\bfoaled\s+(\d{4})\b/i);
-    return yearOnly ? yearOnly[1]! : null;
+  const foaled = text.match(new RegExp(`\\bFoaled\\s+(?:(${MONTHS.join("|")})\\s+(\\d{1,2}),\\s+)?(\\d{4})\\b`, "i"));
+  if (foaled?.[3] && foaled[1] && foaled[2]) {
+    const month = MONTHS.indexOf(foaled[1].toLowerCase()) + 1;
+    const day = Number(foaled[2]);
+    if (month >= 1 && day >= 1 && day <= 31) return `${foaled[3]}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
   }
+  if (foaled?.[3]) return foaled[3];
+  const withoutBreeding = text.replace(/\b(?:bred to|in foal to|last service|believed in foal|not pregnant|barren)[^\n]*/gi, " ");
+  const match = withoutBreeding.match(new RegExp(`(${MONTHS.join("|")})\\s+(\\d{1,2}),\\s+(\\d{4})`, "i"));
+  if (!match) return null;
   const month = MONTHS.indexOf(match[1]!.toLowerCase()) + 1;
   const day = Number(match[2]);
   if (month < 1 || day < 1 || day > 31) return null;

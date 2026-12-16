@@ -9,15 +9,26 @@
  */
 import { supabase } from "../supabase";
 import { auctionNameKey, listedHorse, listedTitle } from "./facts";
+import { asOfLabel, isCatalogDate } from "./catalogReconcile";
 import { saleYearOf, sourceLine, type CatalogSourceLine } from "./catalogMatch";
 import { headerFromPdfText } from "./catalogAccuracy";
-import { applyBlackType, buildOwnCatalog, catalogDate, catalogSort, completeFromFamily, fillCatalogGaps, orderSections, ownCatalogFrom, rebuildCatalog, stripCatalogLead, type BuiltCatalog, type BuiltSection, type CatalogSale, type CatalogTextPage, type FamilySource } from "./catalogBuild";
+import { applyBlackType, blockCatalog, buildOwnCatalog, catalogDate, catalogSort, completeFromFamily, fillCatalogGaps, orderSections, ownCatalogFrom, publishCatalog, rebuildCatalog, stripCatalogLead, type BuiltCatalog, type BuiltSection, type CatalogSale, type CatalogTextPage, type FamilySource, type OfficialLink } from "./catalogBuild";
 import { CatalogFetchError, catalogGet } from "./http";
 import { digitalEntryFrom, printedPagesFrom, type DigitalListing } from "./fasigDigital";
 import { extractPdfText } from "./pdfText";
 import { catalogFontSpans } from "./pdfEmphasis";
 
 export type BuiltAsk = { name: string; sire: string; dam: string; year: number | null };
+
+/** One horse the caller can pick. No pedigree. */
+export type CatalogChoice = {
+  name: string;
+  sire: string;
+  dam: string;
+  foalYear: number | null;
+  breed: "TB" | "QH";
+  hipId: string;
+};
 
 /** Too many catalog pages are being read at once, or the sale company's site isn't answering. Try again. */
 export class CatalogBusyError extends Error {
@@ -202,6 +213,8 @@ export async function findBuiltCatalog(raw: BuiltAsk): Promise<BuiltCatalog | nu
   }
   // The horse's own page may be the one that didn't answer, so don't offer a relative's page instead.
   if (busy) throw busy;
+  // A row that still has no dam must not be filled in from the sire column or from another horse.
+  if (own.length && own.every((row) => indexDamLost(row))) return blockedIndex(ask, own);
   if (wantsHip || !ask.sire) return null;
 
   const relatives: CatalogTextPage[] = [];
@@ -223,10 +236,28 @@ export async function findBuiltCatalog(raw: BuiltAsk): Promise<BuiltCatalog | nu
   return withPlainNote(rebuilt);
 }
 
-/** Some books give no font details, so black type can't be shown in bold. Say so rather than look like there is none. */
+/** Dates, the page status, and the emphasis note. A blocked page stays official links only. */
 function withPlainNote(page: BuiltCatalog): BuiltCatalog {
-  const bold = page.sections.some((section) => /^(?:sire|dam-)/.test(section.id) && section.lines.some((line) => line.spans.some((span) => span.bold)));
-  return bold ? page : { ...page, note: [page.note, "Black type isn't in bold on this page. Check the official page for it."].filter(Boolean).join(" ") };
+  return publishCatalog(page);
+}
+
+/** Keeneland mixed-sale rows still stored as "Name, year" | sire, with the dam lost. */
+function indexDamLost(row: { sire: string; dam: string; registered_name?: string | null }): boolean {
+  const fixed = listedHorse(row);
+  return fixed !== row && !fixed.dam.trim();
+}
+
+function blockedIndex(ask: BuiltAsk, rows: HipRow[]): BuiltCatalog {
+  const first = rows[0];
+  const base = buildOwnCatalog(ask.name || "Catalog", {
+    name: ask.name,
+    sourceUrl: first?.catalog_url || "",
+    fetchedAt: new Date().toISOString(),
+  });
+  const official: OfficialLink[] = rows
+    .filter((row) => row.catalog_url.startsWith("http"))
+    .map((row) => ({ url: row.catalog_url, sale: row.sale_name, hip: row.hip }));
+  return publishCatalog(blockCatalog(base, "shifted-index", official));
 }
 
 function hipName(subject: CatalogSubject): string {
@@ -290,6 +321,7 @@ function relative(page: HipPage, row: HipRow, relation: CatalogTextPage["relatio
     sourceUrl: row.catalog_url,
     fetchedAt: page.built.header.source.fetchedAt,
     citation: citation(row),
+    catalogDate: catalogDate(row),
   };
 }
 
@@ -312,6 +344,69 @@ async function rows(query: PromiseLike<{ data: unknown; error: unknown }>): Prom
   const found = await query;
   if (found.error) throw new Error("The hip index could not be read.");
   return (found.data ?? []) as HipRow[];
+}
+
+type ChoiceRow = {
+  id: string;
+  registered_name?: string | null;
+  sire: string;
+  dam: string;
+  foaling_year: number | null;
+  breed?: string | null;
+  sale_date?: string | null;
+  catalog_url?: string | null;
+};
+
+/** Horses that share a name, one row per sire, dam, and foal year. No catalog file is read. */
+export function choicesFromRows(rows: ChoiceRow[], ask: { sire?: string; dam?: string; year?: number | null } = {}): CatalogChoice[] {
+  const groups = new Map<string, { row: ChoiceRow; horse: ReturnType<typeof listedHorse<ChoiceRow>> }>();
+  for (const row of rows) {
+    if (!row.id) continue;
+    const horse = listedHorse(row);
+    if (ask.sire && auctionNameKey(horse.sire) !== auctionNameKey(ask.sire)) continue;
+    if (ask.dam && auctionNameKey(horse.dam) !== auctionNameKey(ask.dam)) continue;
+    if (ask.year != null && horse.foaling_year != null && horse.foaling_year !== ask.year) continue;
+    const breed = row.breed === "QH" ? "QH" : "TB";
+    const key = [breed, auctionNameKey(horse.sire), auctionNameKey(horse.dam), horse.foaling_year ?? ""].join("|");
+    const have = groups.get(key);
+    if (!have || preferChoice(row, have.row)) groups.set(key, { row, horse });
+  }
+  return [...groups.values()].map(({ row, horse }) => ({
+    name: horse.registered_name?.trim() || listedTitle(horse),
+    sire: horse.sire,
+    dam: horse.dam,
+    foalYear: horse.foaling_year ?? null,
+    breed: row.breed === "QH" ? "QH" : "TB",
+    hipId: row.id,
+  }));
+}
+
+function preferChoice(next: ChoiceRow, current: ChoiceRow): boolean {
+  const nextUrl = (next.catalog_url ?? "").startsWith("https://");
+  const currentUrl = (current.catalog_url ?? "").startsWith("https://");
+  if (nextUrl !== currentUrl) return nextUrl;
+  return String(next.sale_date ?? "") > String(current.sale_date ?? "");
+}
+
+const CHOICE_COLS = "id,registered_name,sire,dam,foaling_year,breed,sale_date,catalog_url,hip,house";
+
+/** Index rows for this name. A shifted Keeneland row is included and read the right way round. */
+export async function catalogChoices(name: string, ask: { sire?: string; dam?: string; year?: number | null } = {}): Promise<CatalogChoice[]> {
+  const key = auctionNameKey(name);
+  if (key.length < 2) return [];
+  const years = ask.year ? [`${key} ${ask.year}`] : recentYears().map((year) => `${key} ${year}`);
+  const [named, listed] = await Promise.all([
+    supabase.from("auction_hip_index").select(CHOICE_COLS).eq("name_key", key).limit(40),
+    supabase.from("auction_hip_index").select(CHOICE_COLS).eq("house", "keeneland").in("sire_key", years).limit(40),
+  ]);
+  if (named.error || listed.error) throw new Error("The hip index could not be read.");
+  return choicesFromRows([...(named.data ?? []), ...(listed.data ?? [])] as ChoiceRow[], ask);
+}
+
+export async function hipChoiceRow(id: string): Promise<(ChoiceRow & HipRow) | null> {
+  const found = await supabase.from("auction_hip_index").select(`${ROW_COLS},id,breed,registered_name,name_key`).eq("id", id).maybeSingle();
+  if (found.error) throw new Error("The hip index could not be read.");
+  return (found.data as (ChoiceRow & HipRow) | null) ?? null;
 }
 
 async function rowsByName(ask: BuiltAsk): Promise<HipRow[]> {
@@ -363,7 +458,7 @@ const misses = new Map<string, number>();
 const inFlight = new Map<string, Promise<HipPage | null>>();
 
 function pageKey(row: HipRow): string {
-  return `hip:v2:${row.house}:${row.sale_code}:${row.hip}`.slice(0, 200);
+  return `hip:v3:${row.house}:${row.sale_code}:${row.hip}`.slice(0, 200);
 }
 
 async function readHip(row: HipRow, reads: { left: number }): Promise<HipPage | null> {
@@ -396,7 +491,7 @@ async function readHip(row: HipRow, reads: { left: number }): Promise<HipPage | 
  * The sale company's file is read only while the page is being generated, then the official URL stays a source link.
  */
 function storedKey(row: Pick<HipRow, "house" | "sale_code" | "hip">): string {
-  return `stayblz:v10:${row.house}:${row.sale_code}:${row.hip}`.slice(0, 200);
+  return `stayblz:v11:${row.house}:${row.sale_code}:${row.hip}`.slice(0, 200);
 }
 
 /** A named horse keeps that name. An unnamed yearling page says so, instead of titling itself by the parents. */
@@ -468,6 +563,21 @@ async function buildStoredCatalog(listed: HipRow & { id?: string; sire_key?: str
   });
   // Family and other sales are looked up by the parents, so a swapped row must be put right first.
   const row = withParents(listed, own?.subject);
+  if (indexDamLost(listed) && !own?.subject.dam) {
+    const horse = listedHorse(listed);
+    const blocked = blockedIndex(
+      { name: horse.registered_name || listedTitle(horse), sire: horse.sire, dam: horse.dam, year: horse.foaling_year },
+      [listed],
+    );
+    rememberPage(key, { at: Date.now(), built: blocked });
+    const stored: HipPage = {
+      subject: { hip: listed.hip, name: listed.registered_name || "", sire: row.sire, dam: "", year: listed.foaling_year, sex: "" },
+      text: "",
+      built: blocked,
+    };
+    await savePage(key, stored).catch(() => undefined);
+    return blocked;
+  }
   let built = own?.built ?? skeleton(row);
   if (row.sire && row.dam) {
     const family = await familySources(row);
@@ -477,6 +587,7 @@ async function buildStoredCatalog(listed: HipRow & { id?: string; sire_key?: str
   built = stampBookDate(built, row);
   built = stampConsignor(built, own?.text ?? "");
   built = orderCatalog(built);
+  built = publishCatalog(built);
   rememberPage(key, { at: Date.now(), built });
   const stored: HipPage = own
     ? { ...own, built }
@@ -624,9 +735,13 @@ function stampBookDate(built: BuiltCatalog, row: HipRow & { registered_name?: st
   const shown = /^\d{4}-\d{2}-\d{2}/.test(when) ? `${when.slice(0, 10)}T00:00:00.000Z` : when;
   const sections = built.sections.map((section) => {
     if (section.source.sourceUrl && row.catalog_url && section.source.sourceUrl !== row.catalog_url) return section;
+    const dated = isCatalogDate(when) ? when : section.asOf;
     return {
       ...section,
-      source: { ...section.source, from, ...(shown ? { fetchedAt: shown } : {}), citation: section.source.citation || from },
+      asOf: dated,
+      asOfLabel: dated ? asOfLabel(dated) : section.asOfLabel,
+      dates: section.dates?.length ? section.dates : dated ? [dated] : [],
+      source: { ...section.source, from, ...(shown ? { fetchedAt: shown } : {}), ...(dated ? { date: dated } : {}), citation: section.source.citation || from },
     };
   });
   return orderCatalog({ ...built, sections });
@@ -830,8 +945,11 @@ function pageFromPrinted(text: string, row: HipRow): HipPage | null {
 export function pageFromPdf(text: string, pdf: Buffer, row: Pick<HipRow, "hip" | "sire" | "dam" | "sale_name" | "catalog_url"> & Partial<HipRow>): HipPage | null {
   const subject = catalogSubject(text);
   if (!subject || subject.hip !== row.hip.toUpperCase()) return null;
-  const listed = row.sire.match(SHIFTED);
-  if (listed ? !same(subject.sire, row.dam) : !same(subject.sire, row.sire) || !same(subject.dam, row.dam)) return null;
+  const shifted = row.sire.match(SHIFTED);
+  if (shifted) {
+    // The dam column on these rows is the sire. The printed page has to name the dam itself.
+    if (!same(subject.sire, row.dam) || !subject.dam.trim()) return null;
+  } else if (!same(subject.sire, row.sire) || !same(subject.dam, row.dam)) return null;
   const ordered = inReadingOrder(text);
   // The PDF's own font runs are in the printed order, so they are used only when that is the reading order.
   const built = buildOwnCatalog(ordered, { name: hipName(subject), sourceUrl: row.catalog_url, fetchedAt: new Date().toISOString(), citation: `${row.sale_name || "Sale catalog"} · Hip ${row.hip}` }, ordered === text ? pdf : undefined);

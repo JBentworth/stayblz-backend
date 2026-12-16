@@ -4,8 +4,22 @@
  * Sales stay off the pedigree. Bold spans come from the PDF's own font names, one span at a time.
  */
 import { catalogDrawnLines, catalogParagraphsFromPdf, type CatalogRun } from "./pdfEmphasis";
+import { asOfLabel, crossCheckSection, isCatalogDate, sectionCompareKey, textIsPrefix, type SectionSourceRef } from "./catalogReconcile";
 
-export type SourceMark = { sourceUrl: string; fetchedAt: string; from: string; citation: string };
+export type SourceMark = {
+  sourceUrl: string;
+  fetchedAt: string;
+  from: string;
+  citation: string;
+  /** Catalog date of this section, `YYYY-MM-DD`, `YYYY-MM`, or `Month YYYY`. */
+  date?: string;
+};
+
+export type PageStatus = "ok" | "emphasis-unknown" | "blocked";
+
+export type OfficialLink = { url: string; sale: string; hip: string };
+
+export const EMPHASIS_UNKNOWN_NOTE = "Black type not verified, see official catalog.";
 
 /** One stretch of a line. Bold and italic come from that stretch's font, not from the words. */
 export type BuiltSpan = { text: string; bold: boolean; italic: boolean };
@@ -22,8 +36,12 @@ export type BuiltSection = {
   lines: BuiltLine[];
   /** Set when a relative's page cannot supply this section. */
   missing: string;
-  /** Set when the produce list is from an older catalog and no newer one was found. */
+  /** Catalog date of the section that won. Empty until a sale date is known. */
   asOf: string;
+  /** "current as of October 15, 2024". */
+  asOfLabel?: string;
+  /** Every catalog date kept when a newer book only added produce or earnings. */
+  dates?: string[];
   source: SourceMark;
 };
 
@@ -61,8 +79,16 @@ export type BuiltCatalog = {
   sections: BuiltSection[];
   sectionSources: { section: string; relative: string; sourceUrl: string }[];
   sales: CatalogSale[];
-  /** Not for the catalog page. The viewer does not render this. */
-  internal?: { blackType?: "convention" };
+  /** ok, a visible emphasis note, or blocked with the official link only. */
+  status?: PageStatus;
+  emphasisKnown?: boolean;
+  /** False when emphasis is unread, the page is blocked, or a catalog date is missing. */
+  chargeable?: boolean;
+  /** Why a blocked page shows no pedigree. Empty when the page is shown. */
+  blockedReason?: "" | "conflict" | "undated" | "shifted-index";
+  official?: OfficialLink[];
+  /** Server bookkeeping. The page the buyer sees uses status, note, and emphasisKnown. */
+  internal?: { blackType?: "unknown" };
 };
 
 export type CatalogAsk = { name: string; sire: string; dam: string; year: number | null; sex?: string; color?: string };
@@ -78,6 +104,8 @@ export type CatalogTextPage = {
   sourceUrl: string;
   fetchedAt: string;
   citation?: string;
+  /** Catalog or sale date, when the caller knows it. A fetch time is not a catalog date. */
+  catalogDate?: string;
 };
 
 const MARKS = ["1st dam", "2nd dam", "3rd dam", "4th dam", "Race Record:", "Produce Record:"] as const;
@@ -208,8 +236,6 @@ export function pedigreeFrom(built: Pick<BuiltCatalog, "sections">): {
   return { sireParagraph: sire?.text ?? "", dams };
 }
 
-const CONVENTION = "black type from all-caps names; no font weight in the file";
-
 function runsOf(section: BuiltSection): { text: string; bold: boolean }[] {
   const runs: { text: string; bold: boolean }[] = [];
   const bold = section.id === "sire";
@@ -223,25 +249,38 @@ function runsOf(section: BuiltSection): { text: string; bold: boolean }[] {
   return runs.filter((run) => run.text);
 }
 
-/** Bold spans from the PDF's font weight. With no font weight, all-caps names in a dam line are black type, and the source says so. The sire paragraph is bold throughout. */
+/**
+ * Bold spans come from the PDF's font weight. When that weight cannot be read, every span stays plain.
+ * All-caps names are not black type. The page then carries a visible note and is never charged.
+ * A sire paragraph whose own font is bold stays bold.
+ */
 export function applyBlackType(built: BuiltCatalog, items: { text: string; bold: boolean }[] | null): BuiltCatalog {
   const needles = [...new Set((items ?? []).filter((item) => item.bold && item.text.trim().length >= 3).map((item) => item.text))];
   const fonts = needles.length > 0;
-  let convention = false;
   const sections = built.sections.map((section) => {
+    if (!fonts) return plainSection(section);
     if (section.id === "sire") return forceBold(section);
     if (!section.id.startsWith("dam")) return section;
-    if (fonts) return paintNeedles(section, needles);
-    convention = true;
-    return paintNeedles(section, capsNames(section.text));
+    return paintNeedles(section, needles);
   });
-  const note = built.note.split(CONVENTION).join("").replace(/\s{2,}/g, " ").trim();
+  const note = built.note.split(EMPHASIS_UNKNOWN_NOTE).join("").replace(/\s{2,}/g, " ").trim();
   return {
     ...built,
-    note,
+    note: fonts ? note : [note, EMPHASIS_UNKNOWN_NOTE].filter(Boolean).join(" "),
     sections,
-    ...(convention ? { internal: { ...built.internal, blackType: "convention" as const } } : {}),
+    status: fonts ? "ok" : "emphasis-unknown",
+    emphasisKnown: fonts,
+    chargeable: fonts && built.status !== "blocked",
+    internal: fonts ? undefined : { blackType: "unknown" },
   };
+}
+
+function plainSection(section: BuiltSection): BuiltSection {
+  const lines = (section.lines.length ? section.lines : [{ text: section.text, caps: false, kind: "lead" as const, spans: [] }]).map((line) => ({
+    ...line,
+    spans: [{ text: line.text, bold: false, italic: false }],
+  }));
+  return { ...section, lines };
 }
 
 function forceBold(section: BuiltSection): BuiltSection {
@@ -281,10 +320,6 @@ function splitBold(text: string, needles: string[]): BuiltSpan[] {
     index = next;
   }
   return spans.filter((span) => span.text);
-}
-
-function capsNames(text: string): string[] {
-  return [...text.matchAll(/\b[A-Z][A-Z'’.-]+(?:\s+[A-Z][A-Z'’.-]+)*\b/g)].map((match) => match[0]).filter((name) => name.length >= 3 && !/^(?:BY|DAM|OF|THE|AND|IN|AT|TO|OR|A)$/.test(name));
 }
 
 export function rebuildCatalog(ask: CatalogAsk, pages: CatalogTextPage[], sale?: CatalogSale | null): BuiltCatalog | null {
@@ -355,8 +390,42 @@ export function rebuildCatalog(ask: CatalogAsk, pages: CatalogTextPage[], sale?:
     if (!fresh) continue;
     const next = section("dam-1", "1st dam", fresh.text, sourceMark(page, `${page.name} · newer produce`));
     const index = sections.findIndex((row) => row.id === "dam-1");
-    if (index >= 0) sections[index] = next;
-    else sections.push(next);
+    const current = index >= 0 ? sections[index] : undefined;
+    const agreed = agreeSection(
+      current,
+      next,
+      catalogDay(current?.source.date || current?.asOf || "") || catalogDay(current?.source.fetchedAt || ""),
+      catalogDay(page.catalogDate || "") || catalogDay(page.fetchedAt),
+    );
+    if ("block" in agreed) {
+      return blockCatalog(
+        {
+          identity: "suggested",
+          note: "",
+          title: ask.name,
+          header: {
+            name: ask.name,
+            sex: ask.sex || "",
+            color: ask.color || "",
+            foaled: ask.year ? String(ask.year) : "",
+            state: "",
+            printed: [],
+            bookTitle: "",
+            registration: "",
+            breed: "TB",
+            source: sourceMark(full || maternal || paternal || dam, "Rebuilt from a relative"),
+          },
+          bracket: [],
+          sections: [],
+          sectionSources: [],
+          sales: sale ? [sale] : [],
+        },
+        agreed.block,
+        pages.map((item) => ({ url: item.sourceUrl, sale: item.citation || item.name, hip: "" })),
+      );
+    }
+    if (index >= 0) sections[index] = agreed.section;
+    else sections.push(agreed.section);
     const listed = sectionSources.find((row) => row.section === "1st dam");
     if (listed) {
       listed.relative = `${page.name} · newer produce`;
@@ -461,7 +530,7 @@ const TRAILING_DATE = /\s*·\s*(?:\d{4}-\d{2}-\d{2}|(?:January|February|March|Ap
 
 /** The sale date stays on fetchedAt. The label the page prints does not repeat it. */
 export function sourceLabel(value: string): string {
-  let next = value.split(CONVENTION).join("");
+  let next = value.split(EMPHASIS_UNKNOWN_NOTE).join("");
   while (TRAILING_DATE.test(next)) next = next.replace(TRAILING_DATE, "");
   return next.replace(/\s*·\s*$/, "").replace(/\s{2,}/g, " ").trim();
 }
@@ -494,6 +563,7 @@ export function completeFromFamily(page: BuiltCatalog, family: FamilySource[]): 
   const copy = (source: FamilySource, section: BuiltSection, id: string, label: string): BuiltSection => {
     const text = id === section.id ? section.text : section.text.replace(/^(?:1st|2nd|3rd|4th) dam/i, label);
     const mark = familyMark(source);
+    const when = mark.date || "";
     return {
       ...section,
       id,
@@ -502,7 +572,9 @@ export function completeFromFamily(page: BuiltCatalog, family: FamilySource[]): 
       lines: section.lines.length && id === section.id ? section.lines : [{ text, caps: false, kind: "lead", spans: [{ text, bold: false, italic: false }] }],
       source: mark,
       missing: "",
-      asOf: "",
+      asOf: when,
+      asOfLabel: when ? asOfLabel(when) : "",
+      dates: when ? [when] : [],
     };
   };
   if (!have("sire")) {
@@ -576,17 +648,202 @@ export function completeFromFamily(page: BuiltCatalog, family: FamilySource[]): 
     const text = stripCatalogLead(section.label, section.text);
     return text === section.text ? section : { ...section, text };
   });
-  const bracket = mergeBracket(page.bracket, page, family);
+  const audited = auditFamily(page, ordered, family);
+  if ("block" in audited) return blockCatalog(page, audited.block, audited.official);
+  const bracket = mergeBracket(page.bracket, { ...page, sections: audited.sections }, family);
   return {
     ...page,
-    sections: ordered,
+    sections: audited.sections,
     bracket,
-    sectionSources: ordered.map((section) => ({
+    sectionSources: audited.sections.map((section) => ({
       section: section.label,
       relative: section.source.from,
       sourceUrl: section.source.sourceUrl,
     })),
   };
+}
+
+const BLOCK_NOTE: Record<"conflict" | "undated" | "shifted-index", string> = {
+  conflict: "Two catalogs disagree on this page. See the official catalog.",
+  undated: "This page has no catalog date. See the official catalog.",
+  "shifted-index": "This catalog listing does not name the dam. See the official catalog.",
+};
+
+/** A page that must not show pedigree text. The official catalog links are the whole answer. */
+export function blockCatalog(page: BuiltCatalog, reason: "conflict" | "undated" | "shifted-index", official: OfficialLink[]): BuiltCatalog {
+  const links = official.filter((link) => link.url.startsWith("https://") || link.url.startsWith("http://"));
+  return {
+    ...page,
+    status: "blocked",
+    emphasisKnown: false,
+    chargeable: false,
+    blockedReason: reason,
+    note: BLOCK_NOTE[reason],
+    official: links,
+    sections: [],
+    sectionSources: [],
+    bracket: [],
+  };
+}
+
+function catalogDay(value: string): string {
+  const date = value.trim();
+  if (isCatalogDate(date)) return date;
+  const day = date.slice(0, 10);
+  return isCatalogDate(day) && !date.includes("T") ? day : "";
+}
+
+function withSectionDates(section: BuiltSection, dates: string[], asOf: string): BuiltSection {
+  const when = asOf && isCatalogDate(asOf) ? asOf : dates.find((date) => isCatalogDate(date)) || "";
+  const kept = [...new Set(dates.filter((date) => isCatalogDate(date)))];
+  return {
+    ...section,
+    asOf: when,
+    asOfLabel: when ? asOfLabel(when) : "",
+    dates: kept.length ? kept : when ? [when] : [],
+    source: { ...section.source, ...(when ? { date: when } : {}) },
+  };
+}
+
+function agreeSection(
+  current: BuiltSection | undefined,
+  incoming: BuiltSection,
+  currentDate: string,
+  incomingDate: string,
+): { section: BuiltSection } | { block: "conflict" | "undated" } {
+  if (!current?.text.trim()) return { section: withSectionDates(incoming, incomingDate ? [incomingDate] : [], incomingDate) };
+  const dated = [
+    currentDate ? { text: current.text, source: { sale: "", hip: "", date: currentDate, url: current.source.sourceUrl } } : null,
+    incomingDate ? { text: incoming.text, source: { sale: "", hip: "", date: incomingDate, url: incoming.source.sourceUrl } } : null,
+  ].filter((copy): copy is { text: string; source: SectionSourceRef } => !!copy);
+  const undated = [!currentDate ? current.text : "", !incomingDate ? incoming.text : ""].filter(Boolean);
+  if (dated.length >= 2) {
+    const verdict = crossCheckSection(dated);
+    if ("conflict" in verdict) return { block: "conflict" };
+    if (undated.some((text) => !textIsPrefix(text, verdict.text))) return { block: "undated" };
+    const chosen = sectionCompareKey(incoming.text) === sectionCompareKey(verdict.text) ? incoming : current;
+    return { section: withSectionDates({ ...chosen, text: verdict.text }, verdict.dates, verdict.provenance.date) };
+  }
+  if (dated.length === 1) {
+    const datedText = currentDate ? current.text : incoming.text;
+    const datedSection = currentDate ? current : incoming;
+    const datedValue = currentDate || incomingDate;
+    if (undated.some((text) => sectionCompareKey(text, true).length > sectionCompareKey(datedText, true).length)) return { block: "undated" };
+    if (undated.some((text) => !textIsPrefix(text, datedText))) return { block: "undated" };
+    return { section: withSectionDates(datedSection, [datedValue], datedValue) };
+  }
+  if (textIsPrefix(current.text, incoming.text) || textIsPrefix(incoming.text, current.text)) {
+    const chosen = sectionCompareKey(incoming.text, true).length >= sectionCompareKey(current.text, true).length ? incoming : current;
+    return { section: chosen };
+  }
+  return { block: "undated" };
+}
+
+type Covered = { text: string; date: string; url: string; sale: string; hip: string };
+
+/** Every catalog that prints this section. A paternal half sibling never covers a dam section. */
+function copiesFor(id: string, page: BuiltCatalog, family: FamilySource[]): Covered[] {
+  const own = page.sections.find((section) => section.id === id && section.text.trim().length > 20);
+  const copies: Covered[] = [];
+  if (own) copies.push({ text: own.text, date: catalogDay(own.asOf || own.source.date || ""), url: own.source.sourceUrl, sale: "", hip: "" });
+  const label = id === "sire" ? "Sire" : id === "dam-1" ? "1st dam" : id === "dam-2" ? "2nd dam" : id === "dam-3" ? "3rd dam" : "4th dam";
+  for (const source of family) {
+    const fromId = sourceSectionId(source.relation, id);
+    if (!fromId) continue;
+    const section = source.sections.find((row) => row.id === fromId && row.text.trim().length > 20);
+    if (!section) continue;
+    const text = fromId === id ? section.text : section.text.replace(/^(?:1st|2nd|3rd|4th) dam/i, label);
+    const when = catalogDay(source.sourceDate) || catalogDay(source.sortDate || "");
+    copies.push({ text, date: when, url: source.sourceUrl, sale: source.sale, hip: source.hip });
+  }
+  return copies;
+}
+
+function sourceSectionId(relation: FamilySource["relation"], id: string): string {
+  if (id === "sire") return relation === "sire_book" || relation === "paternal_half" || relation === "full_sibling" ? "sire" : "";
+  if (relation === "paternal_half" || relation === "sire_book") return "";
+  if (relation === "full_sibling" || relation === "maternal_half") return id;
+  if (relation === "dam") {
+    if (id === "dam-2") return "dam-1";
+    if (id === "dam-3") return "dam-2";
+    if (id === "dam-4") return "dam-3";
+    return "";
+  }
+  if (relation === "second_dam_foal") {
+    if (id === "dam-3") return "dam-2";
+    if (id === "dam-4") return "dam-3";
+    return "";
+  }
+  if (relation === "third_dam_foal") return id === "dam-3" ? "dam-1" : "";
+  return "";
+}
+
+function auditFamily(
+  page: BuiltCatalog,
+  sections: BuiltSection[],
+  family: FamilySource[],
+): { sections: BuiltSection[] } | { block: "conflict" | "undated"; official: OfficialLink[] } {
+  const official = officialLinks(page, family);
+  const next = sections.map((section) => ({ ...section }));
+  for (const id of ["sire", "dam-1", "dam-2", "dam-3", "dam-4"]) {
+    const copies = dedupeCopies(copiesFor(id, page, family));
+    if (copies.length < 2) continue;
+    const dated = copies.filter((copy) => copy.date);
+    const undated = copies.filter((copy) => !copy.date);
+    if (dated.length >= 2) {
+      const verdict = crossCheckSection(dated.map((copy) => ({ text: copy.text, source: { sale: copy.sale, hip: copy.hip, date: copy.date, url: copy.url } })));
+      if ("conflict" in verdict) return { block: "conflict", official };
+      if (undated.some((copy) => !textIsPrefix(copy.text, verdict.text))) return { block: "undated", official };
+      const index = next.findIndex((section) => section.id === id);
+      if (index >= 0) {
+        const winner = dated.find((copy) => sectionCompareKey(copy.text) === sectionCompareKey(verdict.text)) ?? dated[dated.length - 1]!;
+        const placed = next[index]!;
+        next[index] = withSectionDates({
+          ...placed,
+          text: verdict.text,
+          lines: placed.text === verdict.text ? placed.lines : linesFor(id, verdict.text),
+          source: { ...placed.source, sourceUrl: winner.url || placed.source.sourceUrl },
+        }, verdict.dates, verdict.provenance.date);
+      }
+      continue;
+    }
+    if (dated.length === 1) {
+      const winner = dated[0]!;
+      if (undated.some((copy) => sectionCompareKey(copy.text, true).length > sectionCompareKey(winner.text, true).length)) return { block: "undated", official };
+      if (undated.some((copy) => !textIsPrefix(copy.text, winner.text))) return { block: "undated", official };
+      continue;
+    }
+    const first = sectionCompareKey(copies[0]!.text);
+    if (copies.some((copy) => sectionCompareKey(copy.text) !== first && !textIsPrefix(copy.text, copies[0]!.text) && !textIsPrefix(copies[0]!.text, copy.text))) {
+      return { block: "undated", official };
+    }
+  }
+  return { sections: next };
+}
+
+function dedupeCopies(copies: Covered[]): Covered[] {
+  const seen = new Set<string>();
+  const out: Covered[] = [];
+  for (const copy of copies) {
+    const key = `${copy.url}|${sectionCompareKey(copy.text)}|${copy.date}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(copy);
+  }
+  return out;
+}
+
+function officialLinks(page: BuiltCatalog, family: FamilySource[]): OfficialLink[] {
+  const links: OfficialLink[] = [];
+  for (const sale of page.sales) if (sale.sourceUrl) links.push({ url: sale.sourceUrl, sale: sale.sale, hip: sale.hip });
+  if (page.header.source.sourceUrl) links.push({ url: page.header.source.sourceUrl, sale: page.header.source.citation, hip: "" });
+  for (const source of family) links.push({ url: source.sourceUrl, sale: source.sale, hip: source.hip });
+  const seen = new Set<string>();
+  return links.filter((link) => {
+    if (!link.url.startsWith("http") || seen.has(link.url)) return false;
+    seen.add(link.url);
+    return true;
+  });
 }
 
 function familyMark(source: FamilySource, note = ""): SourceMark {
@@ -611,7 +868,8 @@ function familyMark(source: FamilySource, note = ""): SourceMark {
   const from = sourceLabel([who, note, relation, book].filter(Boolean).join(" · "));
   const sort = sortableDate(source);
   const day = /^\d{4}-\d{2}-\d{2}/.test(sort) ? `${sort.slice(0, 10)}T00:00:00.000Z` : source.sourceDate;
-  return { sourceUrl: source.sourceUrl, fetchedAt: day, from, citation: from };
+  const date = catalogDay(source.sourceDate) || catalogDay(sort);
+  return { sourceUrl: source.sourceUrl, fetchedAt: day, from, citation: from, ...(date ? { date } : {}) };
 }
 
 function prettySale(name: string): string {
@@ -706,8 +964,9 @@ function mark(sourceUrl: string, fetchedAt: string, from: string, citation: stri
   return { sourceUrl, fetchedAt, from, citation };
 }
 
-function sourceMark(page: { sourceUrl: string; fetchedAt: string; citation?: string } | undefined, from: string): SourceMark {
-  return mark(page?.sourceUrl || "", page?.fetchedAt || "", from, page?.citation || "");
+function sourceMark(page: { sourceUrl: string; fetchedAt: string; citation?: string; catalogDate?: string } | undefined, from: string): SourceMark {
+  const date = catalogDay(page?.catalogDate || "");
+  return { ...mark(page?.sourceUrl || "", page?.fetchedAt || "", from, page?.citation || ""), ...(date ? { date } : {}) };
 }
 
 function noteMissing(sections: BuiltSection[], sources: BuiltCatalog["sectionSources"], id: string, reason: string) {
@@ -1123,4 +1382,80 @@ function relativeLabel(relation: CatalogTextPage["relation"]): string {
   if (relation === "paternal_half") return "paternal half sibling";
   if (relation === "dam") return "dam's page";
   return "this horse's page";
+}
+
+function sectionCatalogDate(page: BuiltCatalog, section: BuiltSection): string {
+  const direct = catalogDay(section.asOf || "") || catalogDay(section.source.date || "");
+  if (direct) return direct;
+  const sale = page.sales.find((row) => row.sourceUrl && row.sourceUrl === section.source.sourceUrl);
+  if (sale && catalogDay(sale.date)) return catalogDay(sale.date);
+  return catalogDay(section.source.fetchedAt || "");
+}
+
+/**
+ * The payload the catalog page returns. Every shown section carries its source and a current-as-of date.
+ * A section with no catalog date, or a page whose emphasis was not read, is not charged.
+ */
+export function publishCatalog(page: BuiltCatalog): BuiltCatalog {
+  if (page.status === "blocked") {
+    return {
+      ...page,
+      sections: [],
+      sectionSources: [],
+      bracket: [],
+      emphasisKnown: false,
+      chargeable: false,
+      official: page.official ?? [],
+      blockedReason: page.blockedReason || "conflict",
+    };
+  }
+  const sections = page.sections.map((section) => {
+    const date = sectionCatalogDate(page, section);
+    const dates = [...new Set([...(section.dates ?? []), date].filter((item) => isCatalogDate(item)))];
+    return {
+      ...section,
+      asOf: date,
+      asOfLabel: date ? asOfLabel(date) : "",
+      dates,
+      source: { ...section.source, ...(date ? { date } : {}) },
+    };
+  });
+  const shown = sections.filter((section) => (section.id === "sire" || section.id.startsWith("dam-")) && section.text.trim() && !section.missing);
+  if (shown.some((section) => !section.asOf)) {
+    return blockCatalog({ ...page, sections }, "undated", page.official?.length ? page.official : officialLinks(page, []));
+  }
+  const unknown = page.status === "emphasis-unknown" || page.emphasisKnown === false || page.note.includes(EMPHASIS_UNKNOWN_NOTE);
+  const note = unknown && !page.note.includes(EMPHASIS_UNKNOWN_NOTE) ? [page.note, EMPHASIS_UNKNOWN_NOTE].filter(Boolean).join(" ") : page.note;
+  return {
+    ...page,
+    sections,
+    sectionSources: sections.map((section) => ({ section: section.label, relative: section.source.from, sourceUrl: section.source.sourceUrl })),
+    status: unknown ? "emphasis-unknown" : "ok",
+    emphasisKnown: !unknown,
+    chargeable: !unknown,
+    blockedReason: "",
+    note,
+    official: page.official?.length ? page.official : officialLinks({ ...page, sections }, []),
+  };
+}
+
+function escapeHtml(value: string): string {
+  return value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+/** The review sheet is the page the API returns: status, provenance, and bold only where the PDF font was bold. */
+export function reviewHtml(page: BuiltCatalog): string {
+  const published = publishCatalog(page);
+  const official = (published.official ?? []).map((link) => `<li><a href="${escapeHtml(link.url)}">${escapeHtml([link.sale, link.hip ? `Hip ${link.hip}` : ""].filter(Boolean).join(" · ") || link.url)}</a></li>`).join("");
+  if (published.status === "blocked") {
+    return `<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtml(published.title)}</title></head><body><p>Stayblz</p><h1>${escapeHtml(published.title)}</h1><p data-status="blocked">${escapeHtml(published.note)}</p><ul>${official}</ul></body></html>`;
+  }
+  const sections = published.sections.map((section) => {
+    const body = section.lines.map((line) => line.spans.map((span) => span.bold ? `<strong>${escapeHtml(span.text)}</strong>` : escapeHtml(span.text)).join("")).join("<br>");
+    const when = section.asOfLabel || section.asOf || "";
+    const from = section.source.from || section.source.citation || "";
+    return `<section data-section="${escapeHtml(section.id)}"><h2>${escapeHtml(section.label)}</h2><p>${escapeHtml(when)}</p><p>${escapeHtml(from)}</p><p>${body}</p></section>`;
+  }).join("\n");
+  const note = published.note ? `<p data-note="true">${escapeHtml(published.note)}</p>` : "";
+  return `<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtml(published.title)}</title></head><body><p>Stayblz</p><h1>${escapeHtml(published.title)}</h1><p data-status="${escapeHtml(published.status || "ok")}">${escapeHtml(published.status || "ok")}</p>${note}${sections}<ul>${official}</ul></body></html>`;
 }

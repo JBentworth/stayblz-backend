@@ -245,7 +245,7 @@ export async function searchCatalog(raw: string | CatalogFields): Promise<Catalo
   const parent = fields.name || fields.sire || fields.dam || fields.breed === "TB" ? "" : fields.q;
   if (fields.breed === "QH") {
     const [qh, foals] = await Promise.all([searchQhCatalog(fields), qhFoalsOf(parent)]);
-    const results = arrangeHits(fields, dedupeCatalog([...qh.hits, ...foals].map(qhHit)), false).slice(0, 12);
+    const results = groupCatalogHits(arrangeHits(fields, dedupeCatalog([...qh.hits, ...foals].map(qhHit)), false)).slice(0, 12);
     const resolveStatus = results.length ? "ready" : qhResolveStatus();
     const suggestions = results.length ? [] : await suggestNames(fields.name || fields.dam || fields.sire || fields.q || shown);
     return { q: shown, results, suggestions, resolveStatus, ...(qh.conflict ? { conflict: qh.conflict } : {}) };
@@ -261,7 +261,7 @@ export async function searchCatalog(raw: string | CatalogFields): Promise<Catalo
     if (exact.length) {
       // A Quarter Horse and a Thoroughbred can carry the same name. Both are shown.
       const alsoQh = (await quarter).hits.filter((hit) => hit.identity === "exact").map(qhHit);
-      const merged = arrangeHits(fields, [...exact.map((hit) => ({ ...hit, breed: "TB" as const })), ...alsoQh], false).slice(0, 12);
+      const merged = groupCatalogHits(arrangeHits(fields, [...exact.map((hit) => ({ ...hit, breed: "TB" as const })), ...alsoQh], false)).slice(0, 12);
       return { q: shown, results: merged, suggestions: [], resolveStatus: "ready" };
     }
   }
@@ -277,7 +277,7 @@ export async function searchCatalog(raw: string | CatalogFields): Promise<Catalo
   const ids = await pageIds(ranked.map((row) => row.row.hip_id));
   const results = ranked.map((row) => ({ ...hit(row.row, row.reason), catalogPageId: ids.get(row.row.hip_id) ?? row.row.hip_id }));
   const indexHits = indexResults(indexed, fields);
-  const merged = arrangeHits(
+  const merged = groupCatalogHits(arrangeHits(
     fields,
     dedupeCatalog([
       ...qh.hits.map(qhHit),
@@ -287,7 +287,7 @@ export async function searchCatalog(raw: string | CatalogFields): Promise<Catalo
       ...foals.map(qhHit),
     ]),
     online.status === "pending",
-  ).slice(0, 12);
+  )).slice(0, 12);
   const suggestions = merged.length ? [] : await suggestNames(fields.name || fields.dam || fields.sire || fields.q || shown);
   let resolveStatus = merged.length ? "ready" : online.status;
   if (!merged.length && fields.breed === "QH") resolveStatus = qhResolveStatus();
@@ -380,6 +380,31 @@ function qhHit(hit: QhSearchHit): CatalogHit {
     ...(hit.built ? { built: hit.built } : {}),
     ...provenance(hit.officialCatalogUrl, hit.sale, hit.hip, hit.saleDate),
   };
+}
+
+/** One search row per horse. A later sale of the same sire, dam, and foal year stays behind the first hit. */
+export function groupCatalogHits(hits: CatalogHit[]): CatalogHit[] {
+  const order: string[] = [];
+  const byKey = new Map<string, CatalogHit>();
+  for (const hit of hits) {
+    const key = [
+      hit.breed ?? "TB",
+      auctionNameKey(printedName(hit)),
+      auctionNameKey(hit.sire),
+      auctionNameKey(hit.dam),
+      hit.foalingYear ?? "",
+    ].join("|");
+    const have = byKey.get(key);
+    if (!have) {
+      order.push(key);
+      byKey.set(key, { ...hit, sire: hit.sire || "", dam: hit.dam || "", foalingYear: hit.foalingYear ?? null });
+      continue;
+    }
+    if (have.foalingYear == null && hit.foalingYear != null) have.foalingYear = hit.foalingYear;
+    if (!have.sire && hit.sire) have.sire = hit.sire;
+    if (!have.dam && hit.dam) have.dam = hit.dam;
+  }
+  return order.map((key) => byKey.get(key)!);
 }
 
 function dedupeCatalog(rows: CatalogHit[]): CatalogHit[] {
