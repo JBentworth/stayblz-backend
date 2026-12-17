@@ -61,6 +61,7 @@ import publicMarketplaceRoutes from "./routes/marketplacePublic";
 import publicPostRoutes from "./routes/publicPosts";
 import teamTaskRoutes from "./routes/teamTasks";
 import auctionPublicRoutes, { auctionAdminRouter, communitySalesHistory, horseCatalogPages, horseSalesHistory, stallionSalesHistory } from "./routes/auction";
+import shortlistWorkbookRoutes, { auctionShortlistRoutes } from "./routes/shortlistWorkbooks";
 import catalogSearchRoutes, { catalogStubHorse } from "./routes/catalogSearch";
 import catalogHipRoutes, { catalogRefund } from "./routes/catalogLookup";
 import catalogBuiltRoutes from "./routes/catalogBuilt";
@@ -252,6 +253,8 @@ app.get("/api/status", async (_req: Request, res: Response) => {
 app.use("/api/auth", authRoutes);
 // Auction catalog facts. Registered before the stallion and racing routers so /sales-history is not swallowed.
 app.use("/api/auction", auctionPublicRoutes);
+app.use("/api/shortlist-workbooks", shortlistWorkbookRoutes);
+app.use("/api/auctions", auctionShortlistRoutes);
 app.use("/api/search", catalogSearchRoutes);
 app.use("/api/catalog-hips", catalogHipRoutes);
 app.use("/api/catalog", catalogBuiltRoutes);

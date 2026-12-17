@@ -313,6 +313,8 @@ const MIGRATIONS = [
   "202612260005_bank_link_consent.sql",
   // Not applied to production. Telnyx numbers, opt-outs, and usage wait for approval.
   "202612260007_sms_telnyx.sql",
+  // Not applied to production. Sale-Day Shortlist workbooks wait for approval.
+  "202612260010_sale_shortlist_workbooks.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */

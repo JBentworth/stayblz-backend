@@ -1,3 +1,9 @@
+# Sale-Day Shortlist workbook
+
+`SALE_SHORTLIST_PRICE_CENTS` defaults to `4900` ($49 per sale workbook). That price is Stayblz pricing for the workbook. Creating a workbook stores a row in `paid_feature_consents` and requires a saved card or US bank account. It does not send a charge to the processor. If no method is on file, `POST /api/auctions/:auctionId/shortlist-workbooks` answers 402 `PAYMENT_METHOD_REQUIRED` with `setupUrl` `/billing/methods`.
+
+Migration `migrations/202612260010_sale_shortlist_workbooks.sql` is not applied. It creates `paid_feature_consents` if that table is not already there, plus `sale_shortlist_workbooks` and `sale_shortlist_items`. To remove the workbook tables, with approval, after this code is no longer deployed: apply `migrations/202612260010_sale_shortlist_workbooks.down.sql`. That drops the two workbook tables and deletes consent rows whose `feature_key` is `sale_shortlist_workbook`. It does not drop `paid_feature_consents`.
+
 # Bank linking
 
 `FEATURE_BANK_LINK` is off unless it is exactly `on`. Missing, empty, `ON`, or `true` leaves it off. `GET /api/features` reports `bankLink`. While it is off, `/api/workspace/billing/bank` answers 404. The Plaid webhook at `POST /api/plaid/webhook` answers `{ received: true, ignored: "off" }` and does not sync. Owners and managers are the only roles that can see a stable's bank when the flag is on. Members get 403.
