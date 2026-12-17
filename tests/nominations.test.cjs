@@ -15,6 +15,7 @@ const { runNominationReminders } = require("../dist/lib/nominationReminders");
 const { setNominationDocStore, setNominationDocHttp, memoryDocStore } = require("../dist/lib/nominationDocuments");
 const { notifySettled } = require("../dist/lib/notify");
 const { judge } = require("../dist/lib/nominationEligibility");
+const { paidFeature } = require("../dist/lib/paidFeatures");
 
 const owner = "a1111111-1111-4111-8111-111111111111";
 const stranger = "b2222222-2222-4222-8222-222222222222";
@@ -1063,6 +1064,12 @@ test("a passed deadline cannot be marked paid, and a closed race cannot be maile
   process.env.FEATURE_NOMINATION_MAIL = "on";
   try {
     await db.query("update nomination_deadlines set due_on = '2026-01-02' where id = $1", [ageDeadline]);
+    const mailPrice = paidFeature("postgrid_mail");
+    await db.query(
+      `insert into paid_feature_consents (user_id, feature_key, price_summary, price_cents, billing_unit, terms_version)
+       values ($1, 'postgrid_mail', $2, $3, $4, $5)`,
+      [owner, mailPrice.priceSummary, mailPrice.priceCents, mailPrice.billingUnit, mailPrice.termsVersion],
+    );
     const mailed = await call("/api/nominations/mail", tokens.owner, {
       method: "POST",
       body: { horseId: colt, raceId: ageRace, acknowledgedFinalAt: new Date().toISOString() },

@@ -27,6 +27,7 @@ import {
 import { rewriteCollections } from "./collectionsAi";
 import { smsAvailable } from "./sms";
 import { textClient, SmsError } from "./smsDelivery";
+import { BillingError } from "./billing/errors";
 
 type Row = Record<string, unknown>;
 
@@ -278,11 +279,12 @@ export async function runAutopilot(stableId: string, now = new Date(), actorId?:
           await textClient({ stableId, accountId: payer, clientId: invoice.clientId, invoiceId: invoice.id, text: draft.body });
           channel = "sms";
         } catch (error) {
-          if (error instanceof SmsError) {
+          if (error instanceof BillingError && (error.code === "FEATURE_CONSENT_REQUIRED" || error.code === "PAYMENT_METHOD_REQUIRED")) {
+            channel = "email";
+          } else if (error instanceof SmsError) {
             skipped.push({ invoiceId: invoice.id, reason: error.code });
             continue;
-          }
-          throw error;
+          } else throw error;
         }
       }
     }

@@ -18,6 +18,7 @@ const { app } = require("../dist/app");
 const auth = require("../dist/middleware/auth");
 const { supabase } = require("../dist/lib/supabase");
 const sms = require("../dist/lib/sms");
+const { paidFeature } = require("../dist/lib/paidFeatures");
 
 const owner = "71111111-1111-4111-8111-111111111111";
 const other = "72222222-2222-4222-8222-222222222222";
@@ -39,6 +40,12 @@ before(async () => {
   stableA = (await call("/api/workspaces", { as: owner, json: { name: "Barn A" } })).data.stable.id;
   stableB = (await call("/api/workspaces", { as: other, json: { name: "Barn B" } })).data.stable.id;
   await db.query("insert into billing_methods (account_id,type,provider,provider_ref,last4,exp_month,exp_year,status) values ($1,'card','test','pm_test_card','4242',12,2030,'active')", [owner]);
+  const texting = paidFeature("sms");
+  await db.query(
+    `insert into paid_feature_consents (stable_id, user_id, feature_key, price_summary, price_cents, billing_unit, terms_version)
+     values ($1, $2, 'sms', $3, $4, $5, $6)`,
+    [stableA, owner, texting.priceSummary, texting.priceCents, texting.billingUnit, texting.termsVersion],
+  );
   clientA = (await db.query("insert into billing_clients (stable_id,name,phone) values ($1,'Ada','5055550100') returning id", [stableA])).rows[0].id;
   invoiceA = (await db.query(
     `insert into billing_invoices (issuer,stable_id,kind,status,number,client_id,total_cents,amount_paid_cents,due_on,bill_to)

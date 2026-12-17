@@ -6,6 +6,7 @@ import { randomBytes } from "node:crypto";
 import { supabase } from "./supabase";
 import { siteOrigin } from "./site";
 import { invoiceSmsText, normalizePhoneE164, sendSms, smsAvailable, smsPriceCents } from "./sms";
+import { requirePaidFeatureConsent } from "./paidFeatures";
 
 export class SmsError extends Error {
   status: number;
@@ -79,6 +80,7 @@ export async function deliverText(input: {
   if (!(await hasPaymentMethod(input.accountId))) {
     throw new SmsError(402, "PAYMENT_METHOD_REQUIRED", "Add a card or bank account on file to send text messages.");
   }
+  await requirePaidFeatureConsent({ id: input.accountId, role: "member" }, "sms", input.stableId);
   const text = (await sentBefore(input.stableId, to)) || input.text.includes("Reply STOP") ? input.text : `${input.text} Reply STOP to opt out.`;
   const sent = await sendSms({ to, from: number.from_e164, text, profileId: number.messaging_profile_id });
   if (!sent.sent) throw new SmsError(502, "sms_failed", "The text could not be sent.");

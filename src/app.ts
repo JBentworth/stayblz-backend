@@ -50,6 +50,7 @@ import { raceDataState } from "./lib/formFav";
 import billingRoutes from "./routes/billing";
 import billingWebhookRoutes from "./routes/billingWebhook";
 import stableBillingRoutes from "./routes/stableBilling";
+import featureConsentRoutes from "./routes/featureConsents";
 import bankLinkRoutes, { plaidWebhookRouter } from "./routes/bankLink";
 import smsWebhookRoutes from "./routes/smsWebhook";
 import { adminSmsRouter } from "./routes/smsBilling";
@@ -283,6 +284,7 @@ app.use("/api/workspace/virtual", requireAuth, requireStable, virtualRouter("sta
 app.use("/api/billing/webhook", billingWebhookRoutes);
 app.use("/api/billing", billingRoutes);
 app.use("/api/workspace/billing/bank", requireAuth, requireStable, bankLinkRoutes);
+app.use("/api/workspace/billing/feature-consents", requireAuth, requireStable, featureConsentRoutes);
 app.use("/api/workspace/billing", requireAuth, requireStable, stableBillingRoutes);
 app.use("/api/plaid/webhook", plaidWebhookRouter);
 app.use("/api/sms", smsWebhookRoutes);
