@@ -1,4 +1,5 @@
 import { clean, MAX_RUNNERS, refInput } from "./card";
+import { resolveClaiming } from "../raceMoney";
 
 /**
  * The Racing API (https://api.theracingapi.com, docs/racing-data-feed.md): the racing data login the boss gave us
@@ -380,6 +381,10 @@ function raceOf(number: number, card: any | undefined, result: any | undefined) 
     (result?.runners ?? []).map((r: any) => r.prize_currency).find((c: unknown) => /^[A-Z]{3}$/.test(String(c ?? ""))) ||
     "";
   const purse = amount(card?.prize);
+  const claiming = resolveClaiming({
+    type,
+    texts: [name, src.race_name, src.type, src.pattern, src.race_class ?? src.class, conditionsOf(src, going)],
+  });
   return {
     number,
     ref: refInput(src.race_id),
@@ -394,6 +399,9 @@ function raceOf(number: number, card: any | undefined, result: any | undefined) 
     condition: goingOf(going),
     purse: purse !== null ? Math.round(purse) : null,
     currency,
+    claimingPrice: claiming.race.price,
+    claimingPriceMin: claiming.race.min,
+    claimingPriceMax: claiming.race.max,
     conditions: conditionsOf(src, going),
     status: card?.is_abandoned === true ? "cancelled" : official ? "official" : "scheduled",
     winningTime: winningTime || clean(result?.winning_time_detail, 20),

@@ -2,6 +2,7 @@
 import './lib/loadEnv';
 import { app } from './app';
 import { startRacingSchedule } from './lib/racingFeed/pull';
+import { startRaceMoneyBackfill } from './lib/raceMoneySync';
 import { startBillingSchedule } from './lib/billing/schedule';
 import { startFormFavIndex } from './lib/formFavIndex';
 import { startFormFavSync } from './lib/formFavSync';
@@ -10,13 +11,15 @@ import { startChatSchedule } from './lib/chatSchedule';
 import { startPaddockReminders } from './lib/paddockReminders';
 import { startTaskReminders } from './lib/teamTaskReminders';
 import { startNominationReminders } from './lib/nominationReminders';
+import { startWeeklyDigest } from './lib/weeklyDigest';
 import { startCollectionsAutopilot } from './lib/collectionsJob';
 import { startHubRefresh } from './lib/nominationHubRefresh';
 import { startMembershipReminders } from './lib/membershipReminders';
 import { startWorkoutIngest } from './lib/workoutIngest';
 import { logFfmpeg } from './lib/workoutTranscode';
 import { startAuctionSchedule } from './lib/auction/schedule';
-import { startPublicCalendarSchedule } from './lib/auction/publicCalendar';
+import { onCalendarPass, startPublicCalendarSchedule } from './lib/auction/publicCalendar';
+import { runHouseCatalogs } from './lib/auction/hipSync';
 import { pushConfig } from './lib/push';
 import { relayConfigured } from './lib/paddock';
 
@@ -35,6 +38,7 @@ app.listen(port, '0.0.0.0', () => {
   if (!relayConfigured()) console.warn('WARNING: Paddock call relay is OFF (PADDOCK_TURN_*): calls between some networks will not connect. docs/production-config.md.');
   // Racing data from The Racing API while the server is awake (needs RACING_API_USERNAME/PASSWORD).
   if (startRacingSchedule()) console.log('Racing data schedule on (The Racing API).');
+  if (startRaceMoneyBackfill()) console.log('Race purse and claiming prices refresh on recent cards.');
   // Renewals, retries, bank clearing and autopay (Stayblz Billing), every minute while awake.
   if (startBillingSchedule()) console.log('Billing schedule on.');
   // Stayblz Data's A–Z horses / jockeys / trainers from FormFav (needs FORMFAV_API_KEY), every 30 min while awake.
@@ -53,10 +57,13 @@ app.listen(port, '0.0.0.0', () => {
   // Team tasks: due tomorrow / today / overdue alerts, every 15 minutes (Utah time, from 8 AM).
   if (startTaskReminders()) console.log('Team task reminders on.');
   if (startNominationReminders()) console.log('Nomination reminders on.');
+  // Your racing week: Monday from 8:00 AM Denver, once per member per ISO week. pm2 instances: 1.
+  if (startWeeklyDigest()) console.log('Weekly racing digest on (Monday, 8:00 AM Denver).');
   if (startCollectionsAutopilot()) console.log('Collections autopilot on.');
   if (startHubRefresh()) console.log('Nominations hub refresh on (Monday and Thursday, 3:00 AM Denver).');
   if (startWorkoutIngest()) console.log('Workout video ingest on (daily).');
   // Auction catalogs stay manual unless AUCTION_INGEST_SCHEDULE=on, and even then a person starts each sale.
   if (startAuctionSchedule()) console.log('Auction ingest schedule on (no sale runs by itself).');
+  onCalendarPass(() => runHouseCatalogs());
   if (startPublicCalendarSchedule()) console.log('Public auction calendar checks once a day.');
 });

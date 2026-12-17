@@ -1,3 +1,21 @@
+# Race purse and claiming price
+
+Pre-merge `main` on 2026-12-17 was `dfd630a180e61062a05d54d6438788b24e850fe7`. This release adds the purse and claiming price to race lists, race detail, entries, results, and the FormFav dashboard. They come from FormFav `prizeMoney`, Equibase `purse_usd` and per-runner `claim_price_usd`, and The Racing API `prize` plus unambiguous claiming conditions. The apprentice weight `claim` stays separate.
+
+Migration `migrations/202612260012_race_purse_and_claiming.sql` is not applied by deploy. If it is missing, the money writes are skipped and the endpoints still answer with the new fields null.
+
+To roll this back, deploy `dfd630a180e61062a05d54d6438788b24e850fe7` and reload. To remove the added columns, with approval, after this code is no longer deployed: apply `migrations/202612260012_race_purse_and_claiming.down.sql`.
+
+# Dashboard growth automation
+
+Pre-merge `main` on 2026-12-17 was `d9b04f2bce00b09f82e7051a915b032ba6bb7e98`. This release adds horse-follow pushes, the Monday racing digest, the dashboard visit and checklist routes, and public horse share cards.
+
+Migration `migrations/202612270001_dashboard_growth_automation.sql` is not applied by deploy. It adds the `horse_discovery` and `weekly_racing_digest` notification categories, plus `member_dashboard`, `horse_discovery_receipts`, `weekly_digest_sends`, and `horse_shares`. The API still answers if those tables are missing.
+
+`WEEKLY_DIGEST=off` stops the Monday digest without a deploy. Horse-follow prompts and the share cards have no separate switch.
+
+To roll this back, deploy `d9b04f2bce00b09f82e7051a915b032ba6bb7e98` and reload. Prompts, the digest, `/api/dashboard/growth`, and `/api/public/horses` share cards go away. Alerts already saved stay in `chat_alerts` until someone applies `migrations/202612270001_dashboard_growth_automation.down.sql` after this code is no longer deployed. That down file removes those two notification kinds and drops the new tables. It does not touch other alerts.
+
 # Sale-Day Shortlist workbook
 
 `SALE_SHORTLIST_PRICE_CENTS` defaults to `4900` ($49 per sale workbook). That price is Stayblz pricing for the workbook. Creating a workbook stores a row in `paid_feature_consents` and requires a saved card or US bank account. It does not send a charge to the processor. If no method is on file, `POST /api/auctions/:auctionId/shortlist-workbooks` answers 402 `PAYMENT_METHOD_REQUIRED` with `setupUrl` `/billing/methods`.
@@ -373,6 +391,12 @@ To roll this back, deploy the previous API commit and reload. The extra stakes a
 No flag and no migration. `POST /api/stallions/import` copies a photo into the public bucket `stallion-photos` only when the body sends `rehostPhotos: true`. It replaces a photo already on that bucket only when the body sends `overrideStoredPhotos: true`. Leave both off, or omit them, and the import stores the link the way it did before. An owner-uploaded photo is still left alone. A claimed stallion is still skipped.
 
 To roll back, deploy the previous API commit and reload. Imports stop downloading photos. Files already in `stallion-photos` stay, and a `photo_url` that already points at that bucket still loads. Nothing in the database is dropped. Do not delete objects in that bucket as part of rolling this back: other listings use them.
+
+## House hip indexes
+
+No new table. A daily pass, and `POST /api/admin/auction/catalogs`, read the public index for Keeneland, Fasig-Tipton, OBS, Tattersalls, Ruidoso, Los Alamitos, TQHA, and CTBA. Hips are written only when that page publishes them. A page with no index leaves the sale without new hips.
+
+To roll this back, deploy the previous API. Hips already stored stay in `auction_hips`.
 
 ## Paid feature price approval
 

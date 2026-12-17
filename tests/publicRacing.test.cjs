@@ -334,7 +334,7 @@ describe('entries & results: GET /api/public/racing/meetings', () => {
     assert.deepEqual(r1.entries.map((e) => [e.program, e.horse.name, e.scratched]), [['1', 'Alpha One', false], ['2', 'Alpha Two', false], ['3', 'Alpha Three', true]]);
     const first = r1.entries[0];
     assert.deepEqual(Object.keys(first).sort(),
-      ['equipment', 'horse', 'id', 'jockey', 'medication', 'morningLine', 'owner', 'post', 'program', 'scratchReason', 'scratched', 'trainer', 'weight']);
+      ['claimingPrice', 'equipment', 'horse', 'id', 'jockey', 'medication', 'morningLine', 'owner', 'post', 'program', 'scratchReason', 'scratched', 'trainer', 'weight']);
     assert.deepEqual(first.jockey, { id: first.jockey.id, name: 'Jo Fixture' });
     assert.deepEqual(first.trainer, { id: first.trainer.id, name: 'Tam Fixture' });
     assert.deepEqual(first.owner, { id: first.owner.id, name: 'Fixture Partners' });
@@ -386,7 +386,8 @@ describe('entries & results: GET /api/public/racing/meetings', () => {
     const keys = Object.keys(alpha.races[0]);
     assert.equal(keys[keys.indexOf('postTime') + 1], 'postTimeUtc');
     assert.deepEqual(keys, ['id', 'number', 'postTime', 'postTimeUtc', 'name', 'type', 'grade', 'breed', 'distance', 'distanceValue',
-      'distanceUnit', 'surface', 'condition', 'purse', 'currency', 'conditions', 'status', 'runnerCount', 'entries', 'results']);
+      'distanceUnit', 'surface', 'condition', 'purse', 'currency', 'purseCurrency', 'purseFormatted', 'claimingPrice', 'claimingPriceMin', 'claimingPriceMax',
+      'conditions', 'status', 'runnerCount', 'entries', 'results']);
     // The track is unchanged: no new fields there.
     assert.deepEqual(Object.keys(alpha.track).sort(), ['breed', 'code', 'country', 'id', 'name', 'region']);
   });
@@ -602,8 +603,9 @@ describe('entries & results: GET /api/public/racing/meetings', () => {
       freshIndex();
       set(on);
       await index.refreshIndex();
-      const e = (number, horse, scratched = false) => ({ number, horse, jockey: 'J. ' + horse.split(' ')[0], trainer: 'T. Trainer', scratched });
-      const f = (position, number, horse) => ({ position, number, horse, jockey: 'J. ' + horse.split(' ')[0], trainer: 'T. Trainer' });
+      const blank = { purse: null, purseCurrency: null, purseFormatted: null, claimingPrice: null, claimingPriceMin: null, claimingPriceMax: null };
+      const e = (number, horse, scratched = false) => ({ number, horse, jockey: 'J. ' + horse.split(' ')[0], trainer: 'T. Trainer', scratched, claimingPrice: null });
+      const f = (position, number, horse) => ({ position, number, horse, jockey: 'J. ' + horse.split(' ')[0], trainer: 'T. Trainer', claimingPrice: null });
       const { formfav } = await answer();
       assert.deepEqual(formfav, {
         status: 'ok',
@@ -616,19 +618,19 @@ describe('entries & results: GET /api/public/racing/meetings', () => {
             races: [
               // Final: results are the finishers by position; the scratched runner stays in the entries only.
               { number: 1, name: 'Maiden Claiming', raceClass: 'MCL', distance: '1207m', startTime: `${DAY}T17:50:00Z`,
-                postTimeUtc: `${DAY}T17:50:00.000Z`, status: 'final', abandoned: false, runnerCount: 3,
+                postTimeUtc: `${DAY}T17:50:00.000Z`, status: 'final', abandoned: false, runnerCount: 3, ...blank,
                 entries: [e(1, 'Scratched Fixture', true), e(2, 'Second Fixture'), e(3, 'Third Fixture'), e(4, 'Winner Fixture')],
                 results: [f(1, 4, 'Winner Fixture'), f(2, 2, 'Second Fixture'), f(3, 3, 'Third Fixture')] },
               // An explicit offset: 14:20 at −04:00 is 18:20 UTC. Not final: no results.
               { number: 2, name: 'Allowance', raceClass: 'ALW', distance: '1609m', startTime: `${DAY}T14:20:00-04:00`,
-                postTimeUtc: `${DAY}T18:20:00.000Z`, status: 'pending', abandoned: false, runnerCount: 2,
+                postTimeUtc: `${DAY}T18:20:00.000Z`, status: 'pending', abandoned: false, runnerCount: 2, ...blank,
                 entries: [e(1, 'First Gate'), e(2, 'Gone Lame', true), e(3, 'Third Gate')], results: null },
               // No offset: the moment is unknown, the original text is kept.
               { number: 3, name: 'Claiming', raceClass: null, distance: '1308m', startTime: `${DAY}T15:00:00`,
-                postTimeUtc: null, status: 'pending', abandoned: false, runnerCount: 1, entries: [e(1, 'No Offset')], results: null },
+                postTimeUtc: null, status: 'pending', abandoned: false, runnerCount: 1, ...blank, entries: [e(1, 'No Offset')], results: null },
               // Not a timestamp at all, and an abandoned race.
               { number: 4, name: 'Starter', raceClass: null, distance: '1408m', startTime: 'not a time',
-                postTimeUtc: null, status: 'abandoned', abandoned: true, runnerCount: 1, entries: [e(1, 'Bad Time')], results: null },
+                postTimeUtc: null, status: 'abandoned', abandoned: true, runnerCount: 1, ...blank, entries: [e(1, 'Bad Time')], results: null },
             ],
           },
           {
@@ -636,7 +638,7 @@ describe('entries & results: GET /api/public/racing/meetings', () => {
             races: [
               // Interim positions aren't results yet; no start time at all gives no moment.
               { number: 1, name: 'Pace', raceClass: null, distance: '1609m', startTime: null, postTimeUtc: null,
-                status: 'interim', abandoned: false, runnerCount: 2, entries: [e(1, 'Pacer Interim'), e(2, 'Pacer Two')], results: null },
+                status: 'interim', abandoned: false, runnerCount: 2, ...blank, entries: [e(1, 'Pacer Interim'), e(2, 'Pacer Two')], results: null },
             ],
           },
         ],

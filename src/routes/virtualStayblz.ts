@@ -19,6 +19,7 @@ import {
   resolveRacingHorse,
 } from "../lib/formFavLink";
 import { syncLinkedHorse } from "../lib/formFavSync";
+import { queueHorseDiscovery } from "../lib/horseDiscovery";
 
 /**
  * Virtual Stayblz: horses someone tracks without owning them, plus what they log about them.
@@ -460,6 +461,16 @@ export function virtualRouter(mode: Mode) {
         }
         return unavailable(res, error);
       }
+      queueHorseDiscovery({
+        actor: viewer,
+        verb: "added",
+        name: (data as any).name,
+        racingId: (data as any).racing_horse_id,
+        communityId: (data as any).community_horse_id,
+        formfavKey: (data as any).formfav_key,
+        formfavName: (data as any).formfav_name,
+        formfavCode: (data as any).formfav_code,
+      });
       if (!racing) return void res.status(201).json({ horse: horseView(req, data) });
       // Details and the window's results straight away; the next refresh takes it from there.
       bustFollowerCounts();
