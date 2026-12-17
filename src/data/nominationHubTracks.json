@@ -1622,6 +1622,61 @@
     "contacts": []
   },
   {
+    "id": "ruidoso-downs",
+    "name": "Ruidoso Downs",
+    "city": "Ruidoso Downs",
+    "state": "NM",
+    "surfaces": null,
+    "photo": {
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Ruidoso_Downs_New_Mexico_Racetrack_and_Casino.jpg?width=960",
+      "credit": "AllenS",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Ruidoso_Downs_New_Mexico_Racetrack_and_Casino.jpg",
+      "licence": "Public domain",
+      "takedown": false
+    },
+    "website": "https://www.raceruidoso.com/",
+    "racingOffice": null,
+    "horsemen": "https://www.raceruidoso.com/horsemen-information",
+    "conditionBook": null,
+    "stallApplication": "https://www.raceruidoso.com/info/stall-applications",
+    "stakes": "https://www.raceruidoso.com/info/nomination-forms",
+    "association": null,
+    "bookkeeper": null,
+    "phone": "+15753784431",
+    "sources": {
+      "city": "https://www.raceruidoso.com/",
+      "state": "https://www.raceruidoso.com/",
+      "surfaces": null
+    },
+    "lastVerified": "2026-12-17",
+    "contacts": [
+      {
+        "role": "Main office",
+        "sourceUrl": "https://www.raceruidoso.com/",
+        "lastVerified": "2026-12-17",
+        "phone": "+1 (575) 378-4431",
+        "email": "info@raceruidoso.com",
+        "address": "26225 U.S. 70, Ruidoso Downs, NM, 88346"
+      },
+      {
+        "role": "Nominations secretary",
+        "name": "Doris Alvarez",
+        "sourceUrl": "https://www.raceruidoso.com/info/nomination-forms",
+        "lastVerified": "2026-12-17",
+        "phone": "(575) 378-7316",
+        "email": "dalvarez@raceruidoso.com"
+      },
+      {
+        "role": "Racing secretary",
+        "name": "Jamie Zamora",
+        "sourceUrl": "https://www.raceruidoso.com/info/nomination-forms",
+        "lastVerified": "2026-12-17",
+        "phone": "(505) 328-0303",
+        "email": "jzamora@raceruidoso.com"
+      }
+    ]
+  },
+  {
     "id": "sam-houston-race-park",
     "name": "Sam Houston Race Park",
     "city": "Houston",
@@ -1806,6 +1861,40 @@
     "contacts": []
   },
   {
+    "id": "sweetwater-downs",
+    "name": "Sweetwater Downs",
+    "city": "Rock Springs",
+    "state": "WY",
+    "surfaces": null,
+    "photo": null,
+    "website": "https://www.sweetwaterevents.com/",
+    "racingOffice": null,
+    "horsemen": null,
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": null,
+    "association": null,
+    "bookkeeper": null,
+    "phone": "+13073526789",
+    "sources": {
+      "city": "https://www.sweetwaterevents.com/contact.aspx",
+      "state": "https://www.sweetwaterevents.com/contact.aspx",
+      "surfaces": null
+    },
+    "lastVerified": "2026-12-17",
+    "contacts": [
+      {
+        "role": "Main office",
+        "sourceUrl": "https://www.sweetwaterevents.com/contact.aspx",
+        "lastVerified": "2026-12-17",
+        "phone": "307-352-6789",
+        "fax": "866-899-6787",
+        "email": "info@sweetwaterevents.com",
+        "address": "3320 Yellowstone Road, Rock Springs, WY 82901"
+      }
+    ]
+  },
+  {
     "id": "tampa-bay-downs",
     "name": "Tampa Bay Downs",
     "city": "Westchase",
@@ -1975,6 +2064,88 @@
         "sourceUrl": "https://www.cherokeecasino.com/casinos/will-rogers-downs",
         "lastVerified": "2026-12-16",
         "phone": "918.774.1601"
+      }
+    ]
+  },
+  {
+    "id": "wyoming-downs",
+    "name": "Wyoming Downs",
+    "city": "Evanston",
+    "state": "WY",
+    "surfaces": null,
+    "photo": null,
+    "website": "https://wydowns.com/",
+    "racingOffice": null,
+    "horsemen": "https://wydowns.com/horsemen/",
+    "conditionBook": "https://wydowns.com/wp-content/uploads/2026/05/FinalBook2026WyoDowns.pdf",
+    "stallApplication": "https://wydowns.com/wp-content/uploads/2026/03/Stall-Application.pdf",
+    "stakes": "https://wydowns.com/wp-content/uploads/2026/02/WYD-2026-Stakes-Nomination.pdf",
+    "association": null,
+    "bookkeeper": null,
+    "phone": "+13077897223",
+    "sources": {
+      "city": "https://wydowns.com/contact-wyoming-downs/",
+      "state": "https://wydowns.com/contact-wyoming-downs/",
+      "surfaces": null
+    },
+    "lastVerified": "2026-12-17",
+    "contacts": [
+      {
+        "role": "Race track",
+        "sourceUrl": "https://wydowns.com/contact-wyoming-downs/",
+        "lastVerified": "2026-12-17",
+        "phone": "307.789.7223",
+        "address": "10180 Hwy 89 North, Evanston, WY 82930"
+      },
+      {
+        "role": "Main office",
+        "sourceUrl": "https://wydowns.com/contact-wyoming-downs/",
+        "lastVerified": "2026-12-17",
+        "phone": "307.783.7529",
+        "address": "1925 Harrison Drive, Evanston, WY 82930"
+      },
+      {
+        "role": "Racing office",
+        "sourceUrl": "https://wydowns.com/horsemen/",
+        "lastVerified": "2026-12-17",
+        "email": "raceoffice@wydowns.com"
+      }
+    ]
+  },
+  {
+    "id": "zia-park",
+    "name": "Zia Park",
+    "city": "Hobbs",
+    "state": "NM",
+    "surfaces": null,
+    "photo": null,
+    "website": "https://www.pennentertainment.com/zia-park/",
+    "racingOffice": "https://edge.sitecorecloud.io/pennenterta8e73-pennent3b3e-pennentprodd911-1a51/media/project/pennent/pennent/zia-park/pdfs/racing/2026-contact-list-1.pdf",
+    "horsemen": "https://www.pennentertainment.com/zia-park/racing",
+    "conditionBook": "https://edge.sitecorecloud.io/pennenterta8e73-pennent3b3e-pennentprodd911-1a51/media/project/pennent/pennent/zia-park/pdfs/racing/zia-book-2-rev-20261111-final-v2-with-tb-updates-page-numbers-flattened-fixed-purse-dec-14-race-6.pdf",
+    "stallApplication": "https://edge.sitecorecloud.io/pennenterta8e73-pennent3b3e-pennentprodd911-1a51/media/project/pennent/pennent/zia-park/pdfs/racing/2026-tb-qh-front-page.pdf",
+    "stakes": null,
+    "association": null,
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": "https://www.pennentertainment.com/zia-park/visit-us",
+      "state": "https://www.pennentertainment.com/zia-park/visit-us",
+      "surfaces": null
+    },
+    "lastVerified": "2026-12-17",
+    "contacts": [
+      {
+        "role": "Main office",
+        "sourceUrl": "https://www.pennentertainment.com/zia-park/visit-us",
+        "lastVerified": "2026-12-17",
+        "address": "3901 W. Millen Drive, Hobbs, NM 88240"
+      },
+      {
+        "role": "Turf Club reservations",
+        "sourceUrl": "https://www.pennentertainment.com/zia-park/racing",
+        "lastVerified": "2026-12-17",
+        "phone": "575-492-7125"
       }
     ]
   }
