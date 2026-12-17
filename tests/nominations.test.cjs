@@ -871,6 +871,19 @@ test("a horse that matches a race shows on the week, the month, and the calendar
      values ($1, $2, 1, 'sustaining', 'Sustaining payment', $3, 20000, 'published', 'verified', 'official', 'https://example.com/passed-dash', $4)`,
     [passedDueId, passedId, passedOn, today],
   );
+  const ranId = crypto.randomUUID();
+  const ranDueId = crypto.randomUUID();
+  const ranOn = new Date(Date.UTC(year, month - 1, day - 20)).toISOString().slice(0, 10);
+  await db.query(
+    `insert into nomination_races (id, name, year, track_id, status, eligibility_breed, age_min, age_max, source_kind, last_verified_on, source_label, race_date_end)
+     values ($1, 'Already Ran', $2, $3, 'published', 'quarter_horse', $4, $4, 'official', $5, 'Los Alamitos', $6)`,
+    [ranId, Number(today.slice(0, 4)), track, age, today, ranOn],
+  );
+  await db.query(
+    `insert into nomination_deadlines (id, race_id, seq, kind, label, due_on, amount_cents, status, verification, source_kind, source_url, last_verified_on)
+     values ($1, $2, 1, 'sustaining', 'Sustaining payment', $3, 20000, 'published', 'verified', 'official', 'https://example.com/already-ran', $4)`,
+    [ranDueId, ranId, due, today],
+  );
   await db.query(
     `insert into owner_horses (id, owner_id, name, breed, sex, foaled_year) values
       ($1, $2, 'No Breed', '', 'colt', $3),
@@ -894,6 +907,7 @@ test("a horse that matches a race shows on the week, the month, and the calendar
   const monthView = await call("/api/nominations/my-schedule?window=month", tokens.owner);
   assert.equal(monthView.status, 200, JSON.stringify(monthView.data));
   assert.equal((monthView.data.schedule ?? []).filter((row) => row.raceName === "Week Dash").length, 1);
+  assert.equal((monthView.data.schedule ?? []).some((row) => row.raceName === "Already Ran"), false);
   assert.equal((monthView.data.schedule ?? []).some((row) => row.date < today), false);
   const unpaid = await call("/api/nominations/my-schedule?window=unpaid", tokens.owner);
   assert.equal((unpaid.data.schedule ?? []).some((row) => row.raceName === "Week Dash" || row.raceName === "Passed Dash"), false);
@@ -1033,6 +1047,31 @@ test("an open calendar keeps tomorrow after more than 500 past deadlines", async
     assert.equal((pastMonth.data.items ?? []).some((row) => row.date < `${past.slice(0, 7)}-01`), false);
   } finally {
     await db.query("delete from nomination_races where name like 'Bulk past %'");
+  }
+});
+
+test("a passed deadline cannot be marked paid, and a closed race cannot be mailed", async () => {
+  await db.query("update nomination_deadlines set due_on = '2026-01-02' where id = $1", [ageDeadline]);
+  const marked = await call(`/api/nominations/horses/${colt}/payments/${ageDeadline}`, tokens.owner, {
+    method: "PUT",
+    body: { status: "paid" },
+  });
+  assert.equal(marked.status, 409, JSON.stringify(marked.data));
+  assert.equal(marked.data.code, "deadline_passed");
+  await db.query("update nomination_deadlines set due_on = '2026-12-29' where id = $1", [ageDeadline]);
+
+  process.env.FEATURE_NOMINATION_MAIL = "on";
+  try {
+    await db.query("update nomination_deadlines set due_on = '2026-01-02' where id = $1", [ageDeadline]);
+    const mailed = await call("/api/nominations/mail", tokens.owner, {
+      method: "POST",
+      body: { horseId: colt, raceId: ageRace, acknowledgedFinalAt: new Date().toISOString() },
+    });
+    assert.equal(mailed.status, 409, JSON.stringify(mailed.data));
+    assert.equal(mailed.data.code, "deadline_passed");
+  } finally {
+    await db.query("update nomination_deadlines set due_on = '2026-12-29' where id = $1", [ageDeadline]);
+    delete process.env.FEATURE_NOMINATION_MAIL;
   }
 });
 

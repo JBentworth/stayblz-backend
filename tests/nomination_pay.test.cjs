@@ -192,7 +192,7 @@ before(async () => {
   );
   await db.query(
     `insert into nomination_deadlines (id, race_id, kind, label, due_on, amount_cents, verification, status)
-     values ($1, $2, 'original_nomination', 'Original nomination', '2026-03-01', 25000, 'verified', 'published')`,
+     values ($1, $2, 'original_nomination', 'Original nomination', '2027-06-01', 25000, 'verified', 'published')`,
     [deadline, race],
   );
   const sha = "ab".repeat(32);
@@ -412,4 +412,23 @@ test("the payment hook records the fee from config and calls no processor", asyn
   for (const name of ["amount_cents", "provider_cost_cents", "stayblz_fee_cents", "currency"]) {
     assert.ok(columns.rows.some((row) => row.column_name === name));
   }
+});
+
+test("a passed deadline or a race that already ran cannot start a payment", async () => {
+  await db.query("update nomination_deadlines set due_on = '2026-01-01' where id = $1", [deadline]);
+  const passed = await call(`/api/nominations/filled-forms/${(await db.query("select id from nomination_filled_forms limit 1")).rows[0].id}/payments`, tokens.owner, {
+    method: "POST",
+    body: {},
+  });
+  assert.equal(passed.status, 409, JSON.stringify(passed.data));
+  assert.equal(passed.data.code, "deadline_passed");
+  await db.query("update nomination_deadlines set due_on = '2027-06-01' where id = $1", [deadline]);
+  await db.query("update nomination_races set race_date_end = '2026-08-15' where id = $1", [race]);
+  const ran = await call(`/api/nominations/filled-forms/${(await db.query("select id from nomination_filled_forms limit 1")).rows[0].id}/payments`, tokens.owner, {
+    method: "POST",
+    body: {},
+  });
+  assert.equal(ran.status, 409, JSON.stringify(ran.data));
+  assert.equal(ran.data.code, "race_ran");
+  await db.query("update nomination_races set race_date_end = null where id = $1", [race]);
 });

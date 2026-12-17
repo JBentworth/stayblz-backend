@@ -2,7 +2,9 @@
  * The fill-and-mail kit. A signature drawing is painted onto the PDF for this request
  * and is not saved.
  */
-import { NominationError, openHorse } from "./nominations";
+import { NominationError, loadCatalog, openHorse } from "./nominations";
+import { utahToday } from "./appTime";
+import { calendarDay, paymentBlock } from "./nominationSeason";
 import {
   buildKit,
   coverFrom,
@@ -82,6 +84,15 @@ async function officialForm(raceId: string, documentId: string) {
     throw new NominationError(404, "That form is not a verified official form.", "not_found");
   }
   return { race: race.data, document: doc.data };
+}
+
+async function refuseClosed(raceId: string, deadlineId: string | null) {
+  const catalog = await loadCatalog(false);
+  const race = catalog.races.find((row) => row.id === raceId);
+  const deadlines = catalog.deadlines.filter((row) => row.race_id === raceId);
+  const chosen = deadlineId ? deadlines.find((row) => row.id === deadlineId) : deadlines[0];
+  const block = paymentBlock(race ?? { id: raceId }, deadlines, calendarDay(chosen?.due_on), utahToday());
+  if (block) throw new NominationError(409, block.message, block.code);
 }
 
 async function deadlineOf(raceId: string, deadlineId: string | null) {
@@ -259,6 +270,11 @@ export async function createPaymentHook(viewer: string, filledFormId: string, bo
   if (!form.data) throw new NominationError(404, "That form was not found.", "not_found");
   const opened = await openHorse(form.data.horse_id as string, viewer);
   if (opened.level !== "edit") throw new NominationError(403, "You can look, not prepare this form.", "nomination_access");
+  const filledDeadline = typeof form.data.deadline_id === "string" ? form.data.deadline_id : null;
+  const raceRow = filledDeadline
+    ? await supabase.from("nomination_deadlines").select("race_id").eq("id", filledDeadline).maybeSingle()
+    : { data: null };
+  if (raceRow.data?.race_id) await refuseClosed(String(raceRow.data.race_id), filledDeadline);
   const deadline = form.data.deadline_id
     ? await supabase.from("nomination_deadlines").select("amount_cents").eq("id", form.data.deadline_id).maybeSingle()
     : { data: null };
