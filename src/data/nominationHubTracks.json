@@ -592,7 +592,16 @@
       "surfaces": "https://en.wikipedia.org/wiki/Fairmount_Park_Racetrack"
     },
     "lastVerified": "2026-12-16",
-    "contacts": []
+    "contacts": [],
+    "meets": [
+      {
+        "season": "2027",
+        "start_date": "2027-04-06",
+        "end_date": "2027-11-23",
+        "source_url": "https://irb.illinois.gov/content/dam/soi/en/web/irb/sierra/racing-dates/irb-dates-awarded27.pdf",
+        "verified_at": "2026-12-17"
+      }
+    ]
   },
   {
     "id": "finger-lakes-gaming-and-race-track",
@@ -704,6 +713,16 @@
         "lastVerified": "2026-12-16",
         "phone": "954.454.7000",
         "address": "901 S Federal Hwy, Hallandale Beach, FL 33009"
+      }
+    ],
+    "meets": [
+      {
+        "season": "2026-2027",
+        "start_date": "2026-11-26",
+        "end_date": "2027-03-28",
+        "label": "Championship Meet",
+        "source_url": "https://www.gulfstreampark.com/championship-meet/",
+        "verified_at": "2026-12-17"
       }
     ]
   },
@@ -908,6 +927,24 @@
         "lastVerified": "2026-12-16",
         "phone": "(859) 288-4296"
       }
+    ],
+    "meets": [
+      {
+        "season": "2027",
+        "start_date": "2027-04-02",
+        "end_date": "2027-04-23",
+        "label": "Spring Meet",
+        "source_url": "https://www.keeneland.com/racing",
+        "verified_at": "2026-12-17"
+      },
+      {
+        "season": "2027",
+        "start_date": "2027-10-01",
+        "end_date": "2027-10-23",
+        "label": "Fall Meet",
+        "source_url": "https://www.keeneland.com/racing",
+        "verified_at": "2026-12-17"
+      }
     ]
   },
   {
@@ -1065,6 +1102,16 @@
         "lastVerified": "2026-12-16",
         "phone": "(888) 4RACING or (972) 237-1130",
         "email": "racing@lonestarpark.com"
+      }
+    ],
+    "meets": [
+      {
+        "season": "2027",
+        "start_date": "2027-04-15",
+        "end_date": "2027-07-11",
+        "label": "Thoroughbred",
+        "source_url": "https://www.lonestarpark.com/horsemen-information/",
+        "verified_at": "2026-12-17"
       }
     ]
   },
@@ -1296,6 +1343,16 @@
         "lastVerified": "2026-12-16",
         "phone": "501-623-4411 or 1-800-OAKLAWN",
         "address": "2705 Central Ave., Hot Springs, AR 71901"
+      }
+    ],
+    "meets": [
+      {
+        "season": "2026-2027",
+        "start_date": "2026-11-27",
+        "end_date": "2027-05-01",
+        "label": "2026-2027 racing season",
+        "source_url": "https://oaklawn.com/racing/calendar/",
+        "verified_at": "2026-12-17"
       }
     ]
   },
@@ -1591,7 +1648,7 @@
         "role": "Horsemen's bookkeeper",
         "sourceUrl": "https://www.remingtonpark.com/horsemen/",
         "lastVerified": "2026-12-16",
-        "name": "Gedda Qui\u00f1\u00f3nez",
+        "name": "Gedda Quiñónez",
         "phone": "405-419-4424",
         "email": "horsemensbookkeeper@remingtonpark.com"
       }
@@ -1827,6 +1884,16 @@
         "phone": "(718) 641-6906",
         "address": "Backyard, to the left of Dunkin'",
         "hours": "Wednesday-Sunday, 8:00am-4:00pm"
+      }
+    ],
+    "meets": [
+      {
+        "season": "2027",
+        "start_date": "2027-07-09",
+        "end_date": "2027-09-06",
+        "label": "Summer meet",
+        "source_url": "https://www.nyra.com/saratoga/news/nyra-announces-2027-schedule-for-saratoga-race-course/",
+        "verified_at": "2026-12-17"
       }
     ]
   },

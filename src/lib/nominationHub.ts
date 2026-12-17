@@ -6,6 +6,7 @@
  * null. Odds are not stored.
  */
 import tracks from "../data/nominationHubTracks.json";
+import { meetWindow } from "./nominationMeets";
 import type { Catalog } from "./nominations";
 import { indexedMeetings, type IndexCode } from "./formFavIndex";
 
@@ -30,6 +31,15 @@ export type HubPhoto =
       takedown: boolean;
     };
 
+export type HubMeet = {
+  season: string;
+  start_date: string;
+  end_date: string;
+  label?: string;
+  source_url: string;
+  verified_at: string;
+};
+
 export type HubTrack = {
   id: string;
   name: string;
@@ -47,6 +57,8 @@ export type HubTrack = {
   bookkeeper: string | null;
   phone: string | null;
   contacts?: HubContact[];
+  /** Official meet windows. Absent or empty when no official page published dates. */
+  meets?: HubMeet[];
   sources: { city: string | null; state: string | null; surfaces: string | null };
   lastVerified: string | null;
 };
@@ -90,6 +102,7 @@ export function viewTrack(track: HubTrack): HubTrack {
     ...track,
     photo: track.photo ? { ...track.photo } : null,
     contacts: (track.contacts ?? []).map((row) => ({ ...row })),
+    meets: (track.meets ?? []).map((row) => ({ ...row })),
   };
   const verified = hubOverride(track.id, "lastVerified");
   if (verified?.value) next.lastVerified = verified.value;
@@ -184,7 +197,7 @@ export function trackDisplayName(name: string) {
   return stripped || name;
 }
 
-export function listHubTracks(query: string, meetings: StoredMeeting[]) {
+export function listHubTracks(query: string, meetings: StoredMeeting[], today: string) {
   const needle = fold(query);
   return seed
     .filter((track) => !needle || fold(track.name).includes(needle) || fold(track.city ?? "").includes(needle) || fold(track.state ?? "").includes(needle))
@@ -198,8 +211,18 @@ export function listHubTracks(query: string, meetings: StoredMeeting[]) {
       photo: track.photo,
       sources: track.sources,
       lastVerified: track.lastVerified,
+      meetWindow: meetWindow(track.meets, today),
       nextRaceDays: nextRaceDays(track, meetings),
     }));
+}
+
+/** Confirmed 2027 windows, or an estimate derived from past official seasons. Not stored in the seed. */
+export function publishedMeets(today: string) {
+  return seed.map((track) => ({
+    id: track.id,
+    name: trackDisplayName(track.name),
+    meetWindow: meetWindow(track.meets, today),
+  }));
 }
 
 function day(value: unknown) {
@@ -262,6 +285,7 @@ export function hubTrackDetail(id: string, catalog: Catalog, meetings: StoredMee
     contacts: publicContacts(track),
     sources: track.sources,
     lastVerified: track.lastVerified,
+    meetWindow: meetWindow(track.meets, today),
     nextRaceDays: nextRaceDays(track, meetings),
     upcomingStakes: upcomingStakes(track, catalog, today),
   };

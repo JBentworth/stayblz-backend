@@ -3,7 +3,7 @@ import { requireAuth, requireRole, type AuthenticatedRequest } from "../middlewa
 import { asyncRoute } from "../middleware/asyncRoute";
 import { remember } from "../lib/freshCache";
 import { nominationsHubOn, nominationsOn } from "../lib/features";
-import { hubTrackDetail, listHubTracks, storedMeetings } from "../lib/nominationHub";
+import { hubTrackDetail, listHubTracks, publishedMeets, storedMeetings } from "../lib/nominationHub";
 import { refreshStatus } from "../lib/nominationHubRefresh";
 import { utahToday } from "../lib/appTime";
 import { NominationError } from "../lib/nominations";
@@ -40,12 +40,17 @@ router.get("/regions", asyncRoute(async (_req, res) => {
   }
 }));
 
+router.get("/track-meets", asyncRoute(async (_req, res) => {
+  sharedList(res);
+  res.json({ tracks: publishedMeets(utahToday()) });
+}));
+
 router.get("/tracks", asyncRoute(async (req, res) => {
   try {
     if (nominationsHubOn()) {
       const q = typeof req.query.q === "string" ? req.query.q : "";
       sharedList(res);
-      res.json({ tracks: listHubTracks(q, storedMeetings()) });
+      res.json({ tracks: listHubTracks(q, storedMeetings(), utahToday()) });
       return;
     }
     const body = await nominations.listTracks();

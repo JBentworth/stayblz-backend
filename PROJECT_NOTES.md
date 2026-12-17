@@ -6,6 +6,7 @@ We will build step by step. Previous plans and design decisions are not carried 
 Existing application source remains in place; this setup does not rebuild the application.
 
 ## Agreed decisions
+- 2026-12-17: Official meet dates live on the hub track seed. `meetWindow` is derived: a published meet that reaches 2027 stays confirmed, and otherwise the last one to three past seasons are shifted to 2027 and rounded to early, mid, or late month (`estimated: true`, `basis_years`). Nothing is invented into the seed. Six tracks have a published 2027 window. The other 48 have no official past meet in the seed, so the window is empty.
 - 2026-12-17: Shop race cards read `raceDateStart`, deadline `amountCents`, and, only when `FEATURE_NOMINATION_MANUAL_PAYMENTS` is exactly `on`, a `viewerStatus` of `paid_manual` or `paid_stayblz` on those deadlines. A missing amount stays null.
 - 2026-12-17: Recorded outside payments stay off unless `FEATURE_NOMINATION_MANUAL_PAYMENTS` is exactly `on`. Migration `202612250005_nomination_manual_payments.sql` is not applied. Each installment is due, paid via Stayblz, paid by you, missed, or not eligible when an earlier required payment was missed. Reminders go out 14, 7, and 2 days before a due installment, once each.
 - 2026-12-17: This branch includes main after #115. `migrations/202612250003_nominations_hub_refresh.sql` and `migrations/202612250004_nomination_mailings.sql` both stay. Deploy to EC2 does not run them. `FEATURE_NOMINATION_MAIL` stays off.
