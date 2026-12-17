@@ -282,7 +282,7 @@ The track pages are the seed `src/data/nominationHubTracks.json`. City, state, a
 
 ## Nominations hub tracks added 2026-12-17
 
-The seed `src/data/nominationHubTracks.json` also lists Ruidoso Downs, Zia Park, Sweetwater Downs, and Wyoming Downs. Sweetwater Downs is the name the nominations calendar already uses, and the page is the Sweetwater Events Complex in Rock Springs. City, phone, address, and links are only what that track's own site published. A field the site did not publish stays null. Ruidoso Downs has one public-domain Commons photo. The other three have no free photo, so the page shows pastel initials. No new table. To take these four pages down, remove those four objects from the seed and deploy the previous API commit.
+The seed `src/data/nominationHubTracks.json` also lists Ruidoso Downs, Zia Park, Sweetwater Downs, Wyoming Downs, and Weber Downs. Weber Downs is Ogden, Utah. Its address and UQHRA contacts were read from https://www.uqhra.com/. It has no free photo. Sweetwater Downs is the name the nominations calendar already uses, and the page is the Sweetwater Events Complex in Rock Springs. City, phone, address, and links are only what that track's own site published. A field the site did not publish stays null. Ruidoso Downs has one public-domain Commons photo. Zia Park, Sweetwater Downs, Wyoming Downs, and Weber Downs have no free photo, so those pages show pastel initials. No new table. To take these pages down, remove those objects from the seed and deploy the previous API commit.
 
 ## Nominations hub refresh
 

@@ -113,8 +113,8 @@ test("the hub flag is exact, and a track page lists only links read from the tra
 
   const linked = hub.hubTracks.filter((row) => row.horsemen || row.conditionBook || row.stakes || row.racingOffice || row.association || row.bookkeeper || row.phone);
   assert.ok(linked.length >= 9);
-  assert.equal(hub.hubTracks.length, 54);
-  const addedOn = new Set(["ruidoso-downs", "sweetwater-downs", "wyoming-downs", "zia-park"]);
+  assert.equal(hub.hubTracks.length, 55);
+  const addedOn = new Set(["ruidoso-downs", "sweetwater-downs", "weber-downs", "wyoming-downs", "zia-park"]);
   for (const row of hub.hubTracks) {
     assert.equal(row.lastVerified, addedOn.has(row.id) ? "2026-12-17" : "2026-12-16");
     if (!row.photo) continue;
@@ -147,7 +147,7 @@ test("the hub flag is exact, and a track page lists only links read from the tra
   }
 
   const all = await get("/api/nominations/tracks");
-  assert.equal(all.body.tracks.length, 54);
+  assert.equal(all.body.tracks.length, 55);
   for (const id of addedOn) assert.ok(all.body.tracks.some((row) => row.id === id), id);
 
   process.env.FEATURE_NOMINATIONS_HUB = "off";
@@ -163,6 +163,7 @@ test("the new track pages resolve and list a calendar deadline for that track", 
     ["zia-park", "Zia Park", "2027 Zia Futurity"],
     ["sweetwater-downs", "Sweetwater Downs", "2027 QH Derby"],
     ["wyoming-downs", "Wyoming Downs", "2027 QH Futurity"],
+    ["weber-downs", "Weber Downs", "2026 Hadley/Giles Futurity"],
   ];
   for (const [id, name, raceName] of pages) {
     const trackId = crypto.randomUUID();
