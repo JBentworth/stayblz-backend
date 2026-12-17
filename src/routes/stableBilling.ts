@@ -10,6 +10,7 @@ import { payInvoice, payout, refundPayment, type InvoiceJson } from "../lib/bill
 import { siteOrigin } from "../lib/site";
 import { billingPushSaved } from "../lib/billing/alerts";
 import * as input from "../lib/billing/input";
+import collectionsRoutes from "./collections";
 
 /**
  * Stable billing ("Barn office"), mounted at /api/workspace/billing behind requireAuth + requireStable.
@@ -40,6 +41,7 @@ router.use((req, res, next) => {
   }
   next();
 });
+router.use("/collections", collectionsRoutes);
 const ownerOnly = (req: Request, res: Response, next: NextFunction) => {
   if (st(req).role !== "owner") {
     res.status(403).json({ error: "Only the stable's owner can do this.", code: "owner_only" });

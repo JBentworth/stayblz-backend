@@ -352,6 +352,18 @@ No flag and no migration. `POST /api/stallions/import` copies a photo into the p
 
 To roll back, deploy the previous API commit and reload. Imports stop downloading photos. Files already in `stallion-photos` stay, and a `photo_url` that already points at that bucket still loads. Nothing in the database is dropped. Do not delete objects in that bucket as part of rolling this back: other listings use them.
 
+## Collections assistant
+
+`FEATURE_AI_COLLECTIONS` is off unless the value is exactly `on`. `/api/features` then sends `aiCollections: false`, and the Invoices page hides Collections. The hourly autopilot tick does not start.
+
+Migration `migrations/202612250008_ai_collections.sql` is not applied by deploy. It adds `billing_collection_settings` and `billing_collection_events` only. It does not change `billing_invoices`. To remove those tables after this API is no longer deployed, apply `migrations/202612250008_ai_collections.down.sql`.
+
+Drafts use `ANTHROPIC_API_KEY` when it is already set for stallion writing. No new key is required. `COLLECTIONS_AI_MODEL` is optional. With no key, the reminder is the factual draft and is not sent to a model.
+
+Autopilot stays off for each barn until that barn turns it on. Imported invoices (`source = imported`) and held invoices are skipped unless that barn includes them. A paid invoice, or any succeeded payment on it, is skipped. Quiet hours default to 8:00 PM–8:00 AM America/Denver.
+
+To roll back, set `FEATURE_AI_COLLECTIONS` to anything other than `on`, reload the API, and deploy the previous website. Saved notes stay in the two new tables and are no longer read.
+
 ## Dam's sire
 
 `owner_horses.dam_sire` is a nullable name, up to 80 characters, the same limit as sire and dam. The horse read returns it as `damSire`. A save that leaves `damSire` out does not change it. To remove the column, with Jason's approval, after this API is no longer deployed: apply `migrations/202612210001_horse_dam_sire.down.sql`. It drops only that column.

@@ -303,6 +303,8 @@ const MIGRATIONS = [
   "202612250004_nomination_mailings.sql",
   // Not applied to production. Admin track photo overrides wait for approval.
   "202612250006_track_photo_overrides.sql",
+  // Not applied to production. Collections notes wait for approval.
+  "202612250008_ai_collections.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */
