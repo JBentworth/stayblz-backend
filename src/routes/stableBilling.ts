@@ -1,4 +1,4 @@
-import { Router, type NextFunction, type Request, type Response } from "express";
+import { json, Router, type NextFunction, type Request, type Response } from "express";
 import { randomBytes } from "node:crypto";
 import { asyncRoute } from "../middleware/asyncRoute";
 import { authLimit } from "../middleware/authLimits";
@@ -10,6 +10,7 @@ import { payInvoice, payout, refundPayment, type InvoiceJson } from "../lib/bill
 import { siteOrigin } from "../lib/site";
 import { billingPushSaved } from "../lib/billing/alerts";
 import * as input from "../lib/billing/input";
+import { IMPORT_BATCH, MAX_IMPORT_ROWS, planClients, planInvoices, type ExistingClient, type InvoiceDraft } from "../lib/billing/importRows";
 
 /**
  * Stable billing ("Barn office"), mounted at /api/workspace/billing behind requireAuth + requireStable.
@@ -27,6 +28,7 @@ const st = (req: Request) => (req as StableRequest).stable;
 const me = (req: Request) => (req as StableRequest).user;
 const perUser = (req: Request) => (req as Partial<StableRequest>).user?.id ?? null;
 const takeLimit = authLimit("billing-stable-take", 30, 10 * 60_000, perUser);
+const importBody = json({ limit: "5mb" });
 const sendLimit = authLimit("billing-stable-send", 60, 10 * 60_000, perUser);
 
 router.use((req, res, next) => {
@@ -367,6 +369,44 @@ router.patch(
   }),
 );
 
+async function stableClients(stableId: string) {
+  const { data, error } = await supabase.from("billing_clients").select("id,name,email,phone,archived").eq("stable_id", stableId).limit(5000);
+  if (error) throw error;
+  return (data ?? []) as ExistingClient[];
+}
+
+function importRows(body: { rows?: unknown }) {
+  if (!Array.isArray(body.rows)) throw new BillingError(400, "invalid_import", "The file didn't include any rows.");
+  if (body.rows.length > MAX_IMPORT_ROWS) throw new BillingError(400, "invalid_import", "An import can be up to 5,000 rows.");
+  return body.rows as Record<string, unknown>[];
+}
+
+router.post(
+  "/clients/import",
+  importBody,
+  handle(async (req, res) => {
+    const rows = importRows(req.body ?? {});
+    const plan = planClients(rows, await stableClients(st(req).id));
+    const commit = req.body?.commit === true;
+    let result: { added: number; skipped: number; failed: number } | null = null;
+    if (commit) {
+      const ready = plan.rows.filter((row) => row.status === "ready" && row.client).map((row) => row.client);
+      result = { added: 0, skipped: plan.counts.duplicate, failed: plan.counts.error };
+      for (let i = 0; i < ready.length; i += IMPORT_BATCH) {
+        const part = await rpc<{ added: number; skipped: number; failed: number }>(supabase, "billing_import_clients", {
+          p_stable: st(req).id,
+          p_actor: me(req).id,
+          p_rows: ready.slice(i, i + IMPORT_BATCH),
+        });
+        result.added += part.added;
+        result.skipped += part.skipped;
+        result.failed += part.failed;
+      }
+    }
+    res.json({ rows: plan.rows, counts: plan.counts, result });
+  }),
+);
+
 router.post(
   "/clients/:id/archive",
   handle(async (req, res) => {
@@ -542,9 +582,72 @@ router.get(
   "/invoices",
   handle(async (req, res) => {
     const status = typeof req.query.status === "string" && ["draft", "open", "paid", "void", "uncollectible", "overdue"].includes(req.query.status) ? req.query.status : null;
+    const source = req.query.source === "imported" ? "imported" : null;
     const client = input.isUuid(req.query.clientId) ? req.query.clientId : null;
     const before = typeof req.query.before === "string" && !Number.isNaN(Date.parse(req.query.before)) ? req.query.before : null;
-    res.json({ invoices: await rpc(supabase, "billing_stable_invoices", { p_stable: st(req).id, p_status: status, p_client: client, p_limit: 100, p_before: before }) });
+    res.json({ invoices: await rpc(supabase, "billing_stable_invoices", { p_stable: st(req).id, p_status: status, p_client: client, p_limit: 100, p_before: before, p_source: source }) });
+  }),
+);
+
+router.post(
+  "/invoices/import",
+  importBody,
+  handle(async (req, res) => {
+    const rows = importRows(req.body ?? {});
+    const clients = await stableClients(st(req).id);
+    const { data: numbers, error } = await supabase.from("billing_invoices").select("number,external_number").eq("stable_id", st(req).id).neq("status", "void").limit(5000);
+    if (error) throw error;
+    const known = (numbers ?? []).flatMap((row) => [row.number, row.external_number].filter((value): value is string => !!value));
+    const createClients = req.body?.createClients !== false;
+    const plan = planInvoices(rows, clients, known, createClients);
+    const commit = req.body?.commit === true;
+    let result: { added: number; skipped: number; failed: number } | null = null;
+    if (commit) {
+      const ready: InvoiceDraft[] = plan.invoices.filter((row) => row.status === "ready" && row.invoice).map((row) => row.invoice!);
+      result = { added: 0, skipped: plan.counts.duplicate, failed: plan.counts.error };
+      for (let i = 0; i < ready.length; i += IMPORT_BATCH) {
+        const part = await rpc<{ added: number; skipped: number; failed: number }>(supabase, "billing_import_invoices", {
+          p_stable: st(req).id,
+          p_actor: me(req).id,
+          p_rows: ready.slice(i, i + IMPORT_BATCH).map((invoice) => ({
+            ...(invoice.clientId ? { clientId: invoice.clientId } : { newClient: invoice.newClient }),
+            externalNumber: invoice.externalNumber,
+            issuedOn: `${invoice.issuedOn}T12:00:00Z`,
+            dueOn: invoice.dueOn,
+            notes: invoice.notes,
+            paidCents: invoice.paidCents,
+            lines: invoice.lines,
+          })),
+        });
+        result.added += part.added;
+        result.skipped += part.skipped;
+        result.failed += part.failed;
+      }
+    }
+    res.json({
+      invoices: plan.invoices,
+      counts: plan.counts,
+      totals: plan.totals,
+      result,
+    });
+  }),
+);
+
+router.post(
+  "/invoices/import/release",
+  importBody,
+  handle(async (req, res) => {
+    const ids = Array.isArray(req.body?.ids) ? req.body.ids.filter(input.isUuid) : [];
+    const mode = req.body?.mode === "reminders" ? "reminders" : req.body?.mode === "send" ? "send" : "";
+    if (!mode || !ids.length) throw new BillingError(400, "invalid_import", "Choose the imported invoices first.");
+    const released = await rpc<{ updated: number; notify: { alerts?: unknown[]; targets?: unknown[] } }>(supabase, "billing_import_release", {
+      p_stable: st(req).id,
+      p_actor: me(req).id,
+      p_ids: ids.slice(0, 100),
+      p_mode: mode,
+    });
+    if (mode === "send") billingPushSaved(released.notify as never);
+    res.json({ updated: released.updated });
   }),
 );
 

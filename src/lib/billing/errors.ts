@@ -67,6 +67,7 @@ const KNOWN: Record<string, [number, string]> = {
   no_payment_methods: [400, "Allow card or bank payments for this invoice."],
   has_payments: [409, "This invoice has payments. Refund them before cancelling it."],
   too_many_lines: [400, "An invoice can hold up to 200 lines."],
+  invalid_import: [400, "That import couldn't be read. Use the template and try again."],
   subscription_not_found: [404, "That plan wasn't found."],
   not_resumable: [409, "This plan isn't set to end, so there's nothing to undo."],
   test_mode_only: [409, "That's only available while billing is in test mode."],
