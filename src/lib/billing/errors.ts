@@ -48,6 +48,7 @@ const KNOWN: Record<string, [number, string]> = {
   not_your_stallion: [403, "You can only feature your own stallions."],
   stallion_not_published: [409, "Publish his page first: featured days only count while he is in the directory."],
   payment_not_found: [404, "That payment wasn't found."],
+  payment_not_voidable: [409, "Only a recorded payment that hasn't been refunded can be removed."],
   not_refundable: [409, "Nothing is left to refund on this payment."],
   refund_too_large: [400, "A refund can't be more than what's left of the payment."],
   invalid_reason: [400, "Choose a reason for the refund."],

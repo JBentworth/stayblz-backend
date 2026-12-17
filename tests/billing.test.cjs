@@ -667,6 +667,47 @@ test("taking payments: cash and cheques (part payments, no fee), a card over the
   assert.equal((await sb(ben, `/invoices/${own.id}/payments`, { body: { channel: "offline", offlineKind: "cash", amountCents: 100, key: key() } })).status, 404);
 });
 
+test("a recorded check pays part of a bill, the rest marks it paid and closes the link, and void reopens it", async () => {
+  await setupStable();
+  const c = await client("Cheque Client");
+  const inv = await sentInvoice(c, [{ category: "board", description: "Board", quantity: 1, unitCents: 10000 }]);
+  assert.ok(inv.payToken);
+  const over = await sb(ben, `/invoices/${inv.id}/payments`, { body: { channel: "offline", offlineKind: "check", amountCents: 20000, key: key() } });
+  assert.equal(over.status, 400, JSON.stringify(over.data));
+  const part = await sb(ben, `/invoices/${inv.id}/payments`, {
+    body: { channel: "offline", offlineKind: "check", amountCents: 4000, reference: "1042", note: "Left at the office", receivedOn: "2026-12-01", key: key() },
+  });
+  assert.equal(part.status, 200, JSON.stringify(part.data));
+  assert.equal(part.data.paid, false);
+  assert.equal(part.data.invoice.status, "open");
+  assert.equal(part.data.invoice.due, 6000);
+  assert.equal(part.data.payment.offlineKind, "check");
+  assert.equal(part.data.payment.reference, "1042");
+  assert.equal(part.data.payment.receivedOn, "2026-12-01");
+  assert.equal(part.data.payment.note, "Left at the office");
+  assert.equal(part.data.payment.fee, 0);
+  const app = await sb(ben, `/invoices/${inv.id}/payments`, { body: { channel: "offline", offlineKind: "app", amountCents: 1000, reference: "Zelle", key: key() } });
+  assert.equal(app.status, 200, JSON.stringify(app.data));
+  assert.equal(app.data.invoice.due, 5000);
+  const rest = await sb(ben, `/invoices/${inv.id}/payments`, { body: { channel: "offline", offlineKind: "cash", amountCents: 5000, key: key() } });
+  assert.equal(rest.status, 200, JSON.stringify(rest.data));
+  assert.equal(rest.data.paid, true);
+  assert.equal(rest.data.invoice.status, "paid");
+  const closed = await sb(ben, `/invoices/${inv.id}`);
+  assert.ok(closed.data.invoice.payToken, "the link stays so the client can open the receipt");
+  assert.equal(closed.data.invoice.autoCollect, false);
+  assert.equal((await call(null, `/api/pay/${closed.data.invoice.payToken}`)).status, 200);
+  assert.equal((await call(null, `/api/pay/${closed.data.invoice.payToken}/pay`, { body: { type: "card", token: "tok_visa", key: key() } })).status, 409, "a paid link does not charge again");
+  assert.equal((await sb(ben, `/invoices/${inv.id}/payments`, { body: { channel: "offline", offlineKind: "cash", amountCents: 100, key: key() } })).status, 409);
+  assert.equal((await sb(dan, `/payments/${rest.data.payment.id}/void`, { method: "POST" })).status, 403);
+  const undone = await sb(ben, `/payments/${rest.data.payment.id}/void`, { method: "POST" });
+  assert.equal(undone.status, 200, JSON.stringify(undone.data));
+  assert.equal(undone.data.payment.failureCode, "voided");
+  assert.equal(undone.data.invoice.status, "open");
+  assert.equal(undone.data.invoice.due, 5000);
+  assert.equal((await sb(ben, `/payments/${rest.data.payment.id}/void`, { method: "POST" })).status, 409);
+});
+
 test("refunds: part then the rest, never more; the Stayblz fee isn't returned; admins refund only Stayblz's own sales", async () => {
   const c = await client("Refund Client");
   const inv = await sentInvoice(c, [{ category: "sale", description: "Deposit", quantity: 1, unitCents: 100000 }]);

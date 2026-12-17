@@ -618,9 +618,17 @@ router.post(
     if (!["keyed", "reader", "offline"].includes(channel)) throw new BillingError(400, "invalid_channel", "Choose how the payment was taken.");
     let method;
     if (channel === "offline") {
-      const kind = ["cash", "check", "bank_transfer", "other"].includes(b.offlineKind) ? b.offlineKind : null;
-      if (!kind) throw new BillingError(400, "invalid_channel", "Choose cash, cheque, bank transfer or other.");
-      method = { kind: "offline" as const, offlineKind: kind, reference: input.text(b.reference, 80, { label: "Reference" }), amountCents: input.cents(b.amountCents, { min: 1, max: 100_000_000 }) };
+      const kind = ["cash", "check", "bank_transfer", "app", "other"].includes(b.offlineKind) ? b.offlineKind : null;
+      if (!kind) throw new BillingError(400, "invalid_channel", "Choose check, cash, bank transfer, Zelle or Venmo, or other.");
+      const receivedOn = input.date(b.receivedOn, { label: "Date received" });
+      method = {
+        kind: "offline" as const,
+        offlineKind: kind,
+        reference: input.text(b.reference, 80, { label: "Reference" }),
+        amountCents: input.cents(b.amountCents, { min: 1, max: 100_000_000 }),
+        receivedOn,
+        note: input.text(b.note, 300, { label: "Note" }),
+      };
     } else {
       if (typeof b.token !== "string") throw new BillingError(400, "invalid_method", "Enter the card.");
       method = { kind: "token" as const, token: b.token, type: "card" as const };
@@ -630,6 +638,13 @@ router.post(
       return res.status(402).json({ code: result.payment.failureCode, error: result.payment.failureMessage ?? "The payment didn't go through.", ...result });
     // Phone (keyed) and reader payments don't ask the card holder for a bank check; if a processor ever does, say so.
     res.status(result.action ? 202 : 200).json(result);
+  }),
+);
+
+router.post(
+  "/payments/:id/void",
+  handle(async (req, res) => {
+    res.json(await rpc(supabase, "billing_offline_void", { p_stable: st(req).id, p_payment: id(req), p_actor: me(req).id }));
   }),
 );
 
