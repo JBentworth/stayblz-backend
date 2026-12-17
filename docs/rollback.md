@@ -274,6 +274,10 @@ To roll back, deploy the previous API commit and reload. The schedule goes back 
 
 Migration `migrations/202612250006_track_photo_overrides.sql` is additive and is not applied until someone applies it. The down file drops only `nomination_track_photo_overrides`. Turn the flag on by hand with `.github/workflows/track-photo-upload-on.yml` (`Turn on track photo upload`). That workflow does not run the migration. To turn the upload off, set `FEATURE_TRACK_PHOTO_UPLOAD` to anything other than `on`, or delete it, and reload. Existing overrides stay in the table and are ignored until the flag is `on` again.
 
+## Track photo seed
+
+Six tracks use a new Commons file at 960px (`Special:FilePath?width=960`): Churchill Downs, Del Mar, Keeneland, Los Alamitos, Monmouth Park, and Oaklawn. Finger Lakes, Saratoga, and Tampa Bay Downs use a photo from the track's own site. Those three hosts are not in the website image policy, so `GET /api/nominations/tracks/:id/official-photo` streams that exact seed URL from this site. The page address is same-origin. An admin upload still replaces the seed photo while `FEATURE_TRACK_PHOTO_UPLOAD` is exactly `on`. Thirty-seven tracks have `photo: null` and show the pastel panel, including Belterra's former social post. Nine earlier photos are unchanged: Colonial Downs, Fonner Park, Charles Town, Horseshoe Indianapolis, Meadowlands, Pimlico, Pleasanton, Ruidoso Downs, and Will Rogers Downs. No new table. To put the previous pictures back, deploy the previous API commit.
+
 ## Nominations hub tracks
 
 `FEATURE_NOMINATIONS_HUB` is off unless it is exactly `on`. Missing, empty, `ON`, or `off` leaves it off. `GET /api/features` reports `nominationsHub`. While it is off, `GET /api/nominations/tracks/:id` answers 404 and `GET /api/nominations/tracks` stays the calendar track list.

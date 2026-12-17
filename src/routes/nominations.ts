@@ -13,6 +13,7 @@ import {
   streamTrackPhoto,
   TrackPhotoError,
 } from "../lib/trackPhotoOverrides";
+import { loadOfficialTrackPhoto } from "../lib/officialTrackPhoto";
 import { refreshStatus } from "../lib/nominationHubRefresh";
 import { utahToday } from "../lib/appTime";
 import { NominationError } from "../lib/nominations";
@@ -95,6 +96,22 @@ router.get("/tracks/refresh-status", requireRole("admin"), asyncRoute(async (_re
     res.json(await refreshStatus());
   } catch (err) {
     fail(res, err);
+  }
+}));
+
+router.get("/tracks/:id/official-photo", asyncRoute(async (req, res) => {
+  if (!nominationsHubOn()) return hidden(res);
+  try {
+    const file = await loadOfficialTrackPhoto(req.params.id);
+    if (!file) return res.status(404).json({ error: "That photo was not found.", code: "not_found" });
+    res.setHeader("Content-Type", file.contentType);
+    res.setHeader("Content-Length", String(file.body.length));
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Content-Disposition", "inline");
+    res.setHeader("Cache-Control", "private, max-age=3600");
+    res.end(file.body);
+  } catch {
+    res.status(404).json({ error: "That photo was not found.", code: "not_found" });
   }
 }));
 

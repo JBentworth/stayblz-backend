@@ -60,6 +60,8 @@ test("the hub flag is exact, and a track page lists only links read from the tra
   assert.ok(list.body.tracks[0].photo.credit);
   assert.match(list.body.tracks[0].photo.licence, /^(CC BY|CC BY-SA|CC0|Public domain)/);
   assert.match(list.body.tracks[0].photo.creditUrl, /^https:\/\/commons\.wikimedia\.org\//);
+  assert.equal(list.body.tracks[0].photo.credit, "Jarrett Campbell from Cary, NC, USA");
+  assert.match(list.body.tracks[0].photo.url, /Special:FilePath\/Horse_race,_Churchill_Downs_2008-04-18\.jpg\?width=960$/);
   assert.equal(list.body.tracks[0].lastVerified, "2026-12-16");
   assert.deepEqual(list.body.tracks[0].nextRaceDays, []);
   assert.equal(JSON.stringify(list.body).includes("odds"), false);
@@ -129,8 +131,13 @@ test("the hub flag is exact, and a track page lists only links read from the tra
     assert.match(row.photo.url, /^https:\/\//);
     assert.equal(typeof row.photo.credit, "string");
     assert.ok(row.photo.credit.length > 1);
-    assert.match(row.photo.licence, /^(CC BY|CC BY-SA|CC0|Public domain)/);
-    assert.match(row.photo.creditUrl, /^https:\/\/(commons\.wikimedia\.org|www\.flickr\.com)\//);
+    const official = row.photo.licence.startsWith("Courtesy of ");
+    if (official) {
+      assert.match(row.photo.creditUrl, /^https:\/\/(www\.fingerlakesgaming\.com|www\.nyra\.com|www\.tampabaydowns\.com)\//);
+    } else {
+      assert.match(row.photo.licence, /^(CC BY|CC BY-SA|CC0|Public domain)/);
+      assert.match(row.photo.creditUrl, /^https:\/\/(commons\.wikimedia\.org|www\.flickr\.com)\//);
+    }
     if (row.photo.url.includes("commons.wikimedia.org")) {
       assert.match(row.photo.url, /[?&]width=960$/);
     }
@@ -155,6 +162,48 @@ test("the hub flag is exact, and a track page lists only links read from the tra
   assert.equal(hidden.status, 404);
   assert.equal(hidden.body.error, "Route not found.");
   process.env.FEATURE_NOMINATIONS_HUB = "on";
+});
+
+test("official-site photos are served from this API, and removed photos stay null", async () => {
+  const removed = ["weber-downs", "zia-park", "belterra-park-gaming-and-entertainment-center", "turf-paradise-race-course"];
+  for (const id of removed) {
+    const page = await get(`/api/nominations/tracks/${id}`);
+    assert.equal(page.status, 200, id);
+    assert.equal(page.body.track.photo, null, id);
+  }
+  const kept = hub.hubTracks.find((row) => row.id === "colonial-downs");
+  assert.match(kept.photo.url, /Colonial_Downs/);
+  const finger = await get("/api/nominations/tracks/finger-lakes-gaming-and-race-track");
+  assert.equal(finger.body.track.photo.url, "/api/nominations/tracks/finger-lakes-gaming-and-race-track/official-photo");
+  assert.equal(finger.body.track.photo.credit, "Courtesy of Finger Lakes Gaming and Race Track");
+  assert.equal(finger.body.track.photo.licence, "Courtesy of Finger Lakes Gaming and Race Track (official site)");
+  assert.equal(finger.body.track.photo.takedown, false);
+  const saratoga = await get("/api/nominations/tracks/saratoga");
+  assert.equal(saratoga.body.track.photo.url, "/api/nominations/tracks/saratoga/official-photo");
+  const tampa = await get("/api/nominations/tracks/tampa-bay-downs");
+  assert.equal(tampa.body.track.photo.url, "/api/nominations/tracks/tampa-bay-downs/official-photo");
+
+  const blocked = await get("/api/nominations/tracks/churchill-downs/official-photo");
+  assert.equal(blocked.status, 404);
+
+  const { officialPhotoDeps } = require("../dist/lib/officialTrackPhoto");
+  const jpeg = Buffer.from([0xff, 0xd8, 0xff, 0xd9]);
+  officialPhotoDeps.fetch = async (url) => {
+    assert.equal(url, "https://www.fingerlakesgaming.com/wp-content/uploads/2024/10/HorseGroupRace_AS_271177020-scaled.jpeg.webp");
+    return {
+      ok: true,
+      status: 200,
+      headers: { get: (name) => (name.toLowerCase() === "content-type" ? "image/webp" : null) },
+      arrayBuffer: async () => jpeg.buffer.slice(jpeg.byteOffset, jpeg.byteOffset + jpeg.byteLength),
+    };
+  };
+  const image = await fetch(origin + "/api/nominations/tracks/finger-lakes-gaming-and-race-track/official-photo", {
+    headers: { Authorization: "Bearer " + token },
+  });
+  assert.equal(image.status, 200);
+  assert.equal(image.headers.get("content-type"), "image/webp");
+  const bytes = Buffer.from(await image.arrayBuffer());
+  assert.equal(bytes[0], 0xff);
 });
 
 test("the new track pages resolve and list a calendar deadline for that track", async () => {
