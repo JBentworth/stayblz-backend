@@ -38,6 +38,7 @@ import { registryInbound } from "./routes/breedEvidence";
 import registryMembershipRoutes from "./routes/registryMemberships";
 import featureRoutes from "./routes/features";
 import nominationRoutes from "./routes/nominations";
+import stakesSyncRoutes from "./routes/stakesSync";
 import nominationPayRoutes from "./routes/nominationPay";
 import nominationMailRoutes, { nominationMailAdminRoutes } from "./routes/nominationMail";
 import adminNominationPayRoutes from "./routes/adminNominationPay";
@@ -326,6 +327,7 @@ app.use("/api/nominations", nominationRoutes);
 app.use("/api/admin/nominations", nominationMailAdminRoutes);
 app.use("/api/admin/nominations", adminNominationPayRoutes);
 app.use("/api/admin/nominations", adminNominationRoutes);
+app.use("/api/admin/stakes-sync", stakesSyncRoutes);
 app.use("/api/admin/racing", adminRacingRoutes);
 app.use("/api/admin/billing", adminBillingRoutes);
 // Cloudflare R2 (shared with Suprah, Stayblz files under stayblz/ only): admin status + connection check.

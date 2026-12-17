@@ -268,6 +268,16 @@ No flag and no migration. My schedule lists the next verified payment for a race
 
 To roll back, deploy the previous API commit and reload. The schedule goes back to pointed horses and expected foals only. No tables change.
 
+## Stakes sync
+
+`FEATURE_STAKES_SYNC` is off unless it is exactly `on`. Missing, empty, `ON`, or `true` leaves it off. `GET /api/features` reports `stakesSync`. While it is off, `/api/admin/stakes-sync` answers 404. An admin can add an official https source, run a check, and approve or reject a proposal. Approving writes the nomination race and its deadlines, so the track page updates without a deploy. The hub seed stays the fallback link. A member who calls the route gets 403. The weekly job uses `POST /api/admin/stakes-sync/run` with `Authorization: Bearer` set to `STAKES_SYNC_TOKEN`.
+
+The fetcher reads `robots.txt`, waits about two seconds between requests to the same host, and sends `StayblzBot/1.0 (+https://stayblz-app.com)`. Equibase, DRF, and other non-track hosts are refused. A 401, 403, or challenge page is recorded as blocked and not retried. An unchanged file hash writes no new proposals.
+
+Migration `migrations/202612250007_stakes_sync.sql` is additive and is not applied until someone applies it. The down file drops `stakes_change_proposals`, `stakes_source_snapshots`, and `stakes_sources`. It does not drop nomination races. Turn the flag on by hand with `.github/workflows/stakes-sync-on.yml` (`Turn on stakes sync`). That workflow does not run the migration. `.github/workflows/stakes-sync.yml` (`Weekly stakes sync`) runs on Mondays and on demand. It does not turn the flag on and does not run SQL. To turn the sync off, set `FEATURE_STAKES_SYNC` to anything other than `on`, or delete it, and reload. Pending proposals stay in the table and are ignored until the flag is `on` again.
+
+`node scripts/stakes-sync-seed.cjs sources.json` prints a JSON list of `{ track_slug, url, source_type, title }`. It inserts only when `--yes` is passed.
+
 ## Nominations hub tracks
 
 `FEATURE_NOMINATIONS_HUB` is off unless it is exactly `on`. Missing, empty, `ON`, or `off` leaves it off. `GET /api/features` reports `nominationsHub`. While it is off, `GET /api/nominations/tracks/:id` answers 404 and `GET /api/nominations/tracks` stays the calendar track list.
