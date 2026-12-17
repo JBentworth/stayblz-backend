@@ -1,3 +1,11 @@
+# Bank linking
+
+`FEATURE_BANK_LINK` is off unless it is exactly `on`. Missing, empty, `ON`, or `true` leaves it off. `GET /api/features` reports `bankLink`. While it is off, `/api/workspace/billing/bank` answers 404. The Plaid webhook at `POST /api/plaid/webhook` answers `{ received: true, ignored: "off" }` and does not sync. Owners and managers are the only roles that can see a stable's bank when the flag is on. Members get 403.
+
+The access token is encrypted with AES-GCM. The key is `BANK_TOKEN_ENC_KEY` (32 bytes, base64) from the environment. Plaid uses `PLAID_CLIENT_ID`, `PLAID_SECRET`, `PLAID_ENV` (sandbox when unset), and `PLAID_WEBHOOK_URL`. None of those values belong in the repo. The token is never returned to the browser and is not written to the log.
+
+Migration `migrations/202612260001_bank_link.sql` is not applied. It adds `bank_items`, `bank_accounts`, `bank_transactions`, and `bank_rules`. To remove them, with approval, after the flag is off: apply `migrations/202612260001_bank_link.down.sql`. That drops only those four tables.
+
 # Mating check: mares from My horses
 
 `FEATURE_MATING_MARE_INVENTORY` defaults on. Set it to `off` and restart the API. `GET /api/my-horses/mares` then answers 404, and `GET /api/features` reports `matingMareInventory: false`. The mating check goes back to typing a mare in (and saved My mares). No tables or columns were added.

@@ -50,6 +50,7 @@ import { raceDataState } from "./lib/formFav";
 import billingRoutes from "./routes/billing";
 import billingWebhookRoutes from "./routes/billingWebhook";
 import stableBillingRoutes from "./routes/stableBilling";
+import bankLinkRoutes, { plaidWebhookRouter } from "./routes/bankLink";
 import payRoutes from "./routes/pay";
 import adminBillingRoutes from "./routes/adminBilling";
 import stallionRoutes from "./routes/stallions";
@@ -147,6 +148,7 @@ app.use((req, res, next) => {
     return next();
   // PostGrid signs the raw body. routes/nominationMail.ts reads it itself.
   if (req.path === "/api/nominations/mail/postgrid") return next();
+  if (req.path === "/api/plaid/webhook") return next();
   smallJson(req, res, next);
 });
 app.use("/api", (req, res, next) => {
@@ -277,7 +279,9 @@ app.use("/api/workspace/virtual", requireAuth, requireStable, virtualRouter("sta
 // Processor webhooks (no sign-in: signature-checked) come before /api/billing, which needs a signed-in person.
 app.use("/api/billing/webhook", billingWebhookRoutes);
 app.use("/api/billing", billingRoutes);
+app.use("/api/workspace/billing/bank", requireAuth, requireStable, bankLinkRoutes);
 app.use("/api/workspace/billing", requireAuth, requireStable, stableBillingRoutes);
+app.use("/api/plaid/webhook", plaidWebhookRouter);
 app.use("/api/pay", payRoutes);
 app.use("/api/my-racing", myRacingRoutes);
 // Stayblz Paddock: in-call + guest routes use seats/passes (no cookie); the rest need sign-in.
