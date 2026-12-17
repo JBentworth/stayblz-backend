@@ -258,6 +258,20 @@ pm2 save
 
 The tables can stay. To remove them, with Jason's approval, after both flags are off and these routes are no longer deployed: apply `migrations/202612220001_nomination_pay.down.sql`. It drops `nomination_payments`, `nomination_filled_forms`, and `nomination_form_templates`, and drops `verified_at` on `nomination_payees`. It does not delete horses, races, official forms, or payee rows.
 
+## Nomination payments recorded outside Stayblz
+
+`FEATURE_NOMINATION_MANUAL_PAYMENTS` is off unless it is exactly `on`. Missing, empty, `ON`, or `true` leaves it off. `GET /api/features` reports `nominationManualPayments`. While it is off, a signed-in caller gets 404 from the manual payment routes, and the schedule does not read `nomination_manual_payments`.
+
+Turn it on by hand with `.github/workflows/nomination-manual-payments-on.yml` (`Turn on nomination manual payments`). To turn it off, set `FEATURE_NOMINATION_MANUAL_PAYMENTS` to anything other than `on`, or delete it, and reload:
+
+```
+cd ~/stayblz-backend
+pm2 reload ecosystem.config.cjs --update-env
+pm2 save
+```
+
+The tables can stay. To remove them, with Jason's approval, after the flag is off and these routes are no longer deployed: apply `migrations/202612250005_nomination_manual_payments.down.sql`. It drops `nomination_manual_payments` and `nomination_installment_reminders`. It does not delete horses, races, deadlines, bell alerts already sent, or other payment rows.
+
 ## Nomination reminder leads
 
 `nomination_reminder_prefs.days_before` may include 2 and 0 as well as 14, 7, and 1. The column default is still `{14,7,1}`. Sent payment reminders may use steps `d2` and `d0`. To put the old check back, with Jason's approval, after this API is no longer deployed: apply `migrations/202612240001_nomination_reminder_days.down.sql`. It removes 2 and 0 from stored lists, deletes `d2` and `d0` sent rows, and restores the 14, 7, and 1 check. It does not delete accounts or nominations.

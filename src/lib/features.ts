@@ -61,6 +61,7 @@ export function featureFlags() {
     nominationsHub: nominationsHubOn(),
     nominationsHubRefresh: nominationsHubRefreshOn(),
     nominationMail: nominationMailOn(),
+    nominationManualPayments: nominationManualPaymentsOn(),
     trackPhotoUpload: trackPhotoUploadOn(),
   };
 }
@@ -123,6 +124,11 @@ export function nominationsHubRefreshOn() {
 /** Off unless the value is exactly "on". Mail-my-nomination stays hidden otherwise. */
 export function nominationMailOn() {
   return (process.env.FEATURE_NOMINATION_MAIL ?? "").trim() === "on";
+}
+
+/** Off unless the value is exactly "on". Recorded outside payments stay hidden otherwise. */
+export function nominationManualPaymentsOn() {
+  return (process.env.FEATURE_NOMINATION_MANUAL_PAYMENTS ?? "").trim() === "on";
 }
 
 /** Off unless the value is exactly "on". Admin track photo upload stays hidden otherwise. */

@@ -64,6 +64,8 @@ export async function runNominationReminders(now = Date.now()): Promise<number> 
   if (!nominationsOn()) return 0;
   let sent = await automatic(now);
   sent += await extras(now);
+  const { runInstallmentReminders } = await import("./nominationManualPayments.js");
+  sent += await runInstallmentReminders();
   return sent;
 }
 

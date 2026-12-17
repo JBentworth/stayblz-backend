@@ -3,7 +3,7 @@ import { requireAuth, requireRole, type AuthenticatedRequest } from "../middlewa
 import { asyncRoute } from "../middleware/asyncRoute";
 import { remember } from "../lib/freshCache";
 import { nominationsHubOn, nominationsOn, trackPhotoUploadOn } from "../lib/features";
-import { hubTrackDetail, listHubTracks, storedMeetings } from "../lib/nominationHub";
+import { hubTrackDetail, listHubTracks, publishedMeets, storedMeetings } from "../lib/nominationHub";
 import {
   overridePhoto,
   loadPhotoOverrides,
@@ -19,6 +19,7 @@ import { NominationError } from "../lib/nominations";
 import * as nominations from "../lib/nominations";
 import * as docs from "../lib/nominationDocuments";
 import * as reminders from "../lib/nominationReminders";
+import { reminderBoard, saveReminderPref } from "../lib/nominationManualPayments";
 
 const router = Router();
 const hidden = (res: Response) => res.status(404).json({ error: "Route not found.", code: "route_not_found" });
@@ -74,12 +75,17 @@ router.get("/regions", asyncRoute(async (_req, res) => {
   }
 }));
 
+router.get("/track-meets", asyncRoute(async (_req, res) => {
+  sharedList(res);
+  res.json({ tracks: publishedMeets(utahToday()) });
+}));
+
 router.get("/tracks", asyncRoute(async (req, res) => {
   try {
     if (nominationsHubOn()) {
       const q = typeof req.query.q === "string" ? req.query.q : "";
       sharedList(res);
-      res.json({ tracks: await paintTrackPhotos(listHubTracks(q, storedMeetings())) });
+      res.json({ tracks: await paintTrackPhotos(listHubTracks(q, storedMeetings(), utahToday())) });
       return;
     }
     const body = await nominations.listTracks();
@@ -215,6 +221,23 @@ router.get("/my-schedule", asyncRoute(async (req, res) => {
       nominations.scheduleFor(me(req).id, null, window, types, month),
     );
     res.json(body);
+  } catch (err) {
+    fail(res, err);
+  }
+}));
+
+router.get("/reminder-board", asyncRoute(async (req, res) => {
+  try {
+    const horse = typeof req.query.horse === "string" ? req.query.horse : "";
+    res.json(await reminderBoard(me(req).id, horse));
+  } catch (err) {
+    fail(res, err);
+  }
+}));
+
+router.put("/reminder-board", asyncRoute(async (req, res) => {
+  try {
+    res.json(await saveReminderPref(me(req).id, req.body ?? {}));
   } catch (err) {
     fail(res, err);
   }

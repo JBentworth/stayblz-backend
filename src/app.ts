@@ -39,6 +39,7 @@ import registryMembershipRoutes from "./routes/registryMemberships";
 import featureRoutes from "./routes/features";
 import nominationRoutes from "./routes/nominations";
 import nominationPayRoutes from "./routes/nominationPay";
+import nominationManualPaymentRoutes from "./routes/nominationManualPayments";
 import nominationMailRoutes, { nominationMailAdminRoutes } from "./routes/nominationMail";
 import adminNominationPayRoutes from "./routes/adminNominationPay";
 import adminNominationRoutes from "./routes/adminNominations";
@@ -320,6 +321,7 @@ app.use("/api/avatars", avatarRoutes);
 app.use("/api/gifs", gifRoutes);
 // Notification settings + Web Push devices (signed in). Stayblz Chat is the first feature that notifies.
 app.use("/api/notifications", notificationRoutes);
+app.use("/api/nominations", nominationManualPaymentRoutes);
 app.use("/api/nominations", nominationMailRoutes);
 app.use("/api/nominations", nominationPayRoutes);
 app.use("/api/nominations", nominationRoutes);

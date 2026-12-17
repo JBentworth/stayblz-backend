@@ -301,6 +301,8 @@ const MIGRATIONS = [
   "202612250003_nominations_hub_refresh.sql",
   // Not applied to production. The mail table waits for approval.
   "202612250004_nomination_mailings.sql",
+  // Not applied to production. Recorded outside payments wait for approval.
+  "202612250005_nomination_manual_payments.sql",
   // Not applied to production. Admin track photo overrides wait for approval.
   "202612250006_track_photo_overrides.sql",
 ];
