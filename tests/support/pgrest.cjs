@@ -315,6 +315,8 @@ const MIGRATIONS = [
   "202612260007_sms_telnyx.sql",
   // Not applied to production. Paid-feature price approvals wait for approval.
   "202612260008_paid_feature_consents.sql",
+  // Not applied to production. Public sale place, country, hip count, and the daily sync log.
+  "202612260009_public_sale_calendar.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */

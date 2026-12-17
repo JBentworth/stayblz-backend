@@ -6,6 +6,7 @@ We will build step by step. Previous plans and design decisions are not carried 
 Existing application source remains in place; this setup does not rebuild the application.
 
 ## Agreed decisions
+- 2026-12-17: `/auctions` lists verified Thoroughbred and Quarter Horse sales. A daily pass reads each house's public page and does not duplicate a sale. `AUCTION_CALENDAR=off` stops it. Migration `202612260009_public_sale_calendar.sql` is not applied. Hip counts are stored only when the house published one.
 - 2026-12-17: A paid feature shows the Stayblz price and stores the approval before it runs. Migration `202612260008_paid_feature_consents.sql` is not applied. Prices: texting `$0.05` per segment, bank linking `$9.00` per month per barn, collections `$19.00` per month per barn, mailed checks `$2.50` per item. Paywalls on: card or bank first (`PAYMENT_METHOD_REQUIRED`), then the stored approval (`FEATURE_CONSENT_REQUIRED`). Staff are not blocked. A missing table does not 500.
 - 2026-12-17: Collection settings answer with a plain sentence. The paywall test sends `consentAccepted: true` and expects `402 PAYMENT_METHOD_REQUIRED` on a bank link token.
 - 2026-12-17: Bank Link does not start until the owner accepts the consent line. `consent_accepted_at` and `consent_accepted_by` are stored on `bank_items` by `migrations/202612260005_bank_link_consent.sql`, which is not applied. `202612260004` is reserved for inventory.

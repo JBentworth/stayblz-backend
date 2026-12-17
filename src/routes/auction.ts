@@ -10,6 +10,7 @@ import { loadCommunityHorse } from "../lib/communityHorses";
 import { sourceLine, type CatalogSourceLine } from "../lib/auction/catalogMatch";
 import { featureGate, featureOn } from "../lib/features";
 import { ingestJob, parseIngestRequest, startIngestJob } from "../lib/auction/ingest";
+import { isoToday, latestCalendarRun, runPublicCalendar, saleWindow } from "../lib/auction/publicCalendar";
 import { samplePublicIndexes } from "../lib/auction/hipCrawl";
 import { catalogSheet, type CatalogParagraph } from "../lib/auction/pdfEmphasis";
 import { suggestionsForHorse } from "../lib/auction/catalogLookup";
@@ -43,24 +44,45 @@ type Sale = {
   catalog_url: string;
   results_url: string;
   source: string;
+  location?: string;
+  country?: string;
+  listed_hips?: number | null;
+  last_synced_at?: string | null;
 };
 
 function houseJson(house: House) {
   return { id: house.id, name: house.name, slug: house.slug, breed: house.breed };
 }
 
+const SALE_COLUMNS = "id,house_id,breed,sale_code,name,year,start_date,end_date,catalog_url,results_url,source,location,country,listed_hips,last_synced_at";
+const SALE_COLUMNS_BASE = "id,house_id,breed,sale_code,name,year,start_date,end_date,catalog_url,results_url,source";
+
 function saleJson(sale: Sale, house: House | null | undefined) {
+  const startDate = day(sale.start_date);
+  const endDate = day(sale.end_date);
+  const hips = sale.listed_hips == null || sale.listed_hips === ("" as unknown) ? null : Number(sale.listed_hips);
+  const listedHips = hips != null && Number.isFinite(hips) ? hips : null;
   return {
     id: sale.id,
     name: sale.name,
     year: sale.year,
     breed: sale.breed,
     saleCode: sale.sale_code,
-    startDate: day(sale.start_date),
-    endDate: day(sale.end_date),
+    startDate,
+    endDate,
+    start_date: startDate,
+    end_date: endDate,
     catalogUrl: sale.catalog_url || null,
+    catalog_url: sale.catalog_url || null,
     resultsUrl: sale.results_url || null,
     source: sale.source,
+    location: sale.location || "",
+    country: sale.country || "",
+    listedHips,
+    hip_count: listedHips,
+    lastSyncedAt: sale.last_synced_at ?? null,
+    when: saleWindow(startDate, endDate, isoToday()),
+    houseName: house?.name ?? "",
     house: house ? houseJson(house) : null,
   };
 }
@@ -76,7 +98,10 @@ async function housesById(ids: string[]) {
 async function salesById(ids: string[]) {
   const unique = [...new Set(ids)];
   if (!unique.length) return new Map<string, Sale>();
-  const { data, error } = await supabase.from("auction_sales").select("id,house_id,breed,sale_code,name,year,start_date,end_date,catalog_url,results_url,source").in("id", unique);
+  const full = await supabase.from("auction_sales").select(SALE_COLUMNS).in("id", unique);
+  const { data, error } = full.error && ["42703", "PGRST204"].includes(full.error.code ?? "")
+    ? await supabase.from("auction_sales").select(SALE_COLUMNS_BASE).in("id", unique)
+    : full;
   if (error) throw error;
   return new Map((data ?? []).map((row: Sale) => [row.id, row]));
 }
@@ -356,15 +381,19 @@ publicRouter.get(
     if (page == null) return res.status(400).json({ error: "Page isn't valid." });
     try {
       const body = await remember(`auction-sales:${breed ?? ""}:${page.index}:${page.size}`, { ttlMs: 30_000, staleMs: 5 * 60_000, timeoutMs: 8_000 }, async () => {
-        let query = supabase.from("auction_sales").select("id,house_id,breed,sale_code,name,year,start_date,end_date,catalog_url,results_url,source").order("year", { ascending: false }).order("name");
-        if (breed) query = query.eq("breed", breed);
-        const { data, error } = await query.range(page.index * page.size, page.index * page.size + page.size);
+        const load = async (columns: string) => {
+          let query = supabase.from("auction_sales").select(columns).order("start_date", { ascending: true }).order("name");
+          if (breed) query = query.eq("breed", breed);
+          return query.range(page.index * page.size, page.index * page.size + page.size);
+        };
+        let { data, error } = await load(SALE_COLUMNS);
+        if (error && ["42703", "PGRST204"].includes(error.code ?? "")) ({ data, error } = await load(SALE_COLUMNS_BASE));
         if (error) throw error;
-        const rows = data ?? [];
+        const rows = (data ?? []) as unknown as Sale[];
         const more = rows.length > page.size;
         const slice = more ? rows.slice(0, page.size) : rows;
-        const houses = await housesById(slice.map((row: Sale) => row.house_id));
-        return { sales: slice.map((row: Sale) => saleJson(row, houses.get(row.house_id))), page: page.index, pageSize: page.size, more };
+        const houses = await housesById(slice.map((row) => row.house_id));
+        return { sales: slice.map((row) => saleJson(row, houses.get(row.house_id))), page: page.index, pageSize: page.size, more };
       });
       res.json(body);
     } catch (error) {
@@ -417,7 +446,10 @@ publicRouter.get(
       .maybeSingle();
     if (hip.error) return down(res, hip.error);
     if (!hip.data) return res.status(404).json({ error: "Hip not found." });
-    const sale = await supabase.from("auction_sales").select("id,house_id,breed,sale_code,name,year,start_date,end_date,catalog_url,results_url,source").eq("id", hip.data.sale_id).maybeSingle();
+    const saleFull = await supabase.from("auction_sales").select(SALE_COLUMNS).eq("id", hip.data.sale_id).maybeSingle();
+    const sale = saleFull.error && ["42703", "PGRST204"].includes(saleFull.error.code ?? "")
+      ? await supabase.from("auction_sales").select(SALE_COLUMNS_BASE).eq("id", hip.data.sale_id).maybeSingle()
+      : saleFull;
     if (sale.error) return down(res, sale.error);
     const house = sale.data ? await supabase.from("auction_houses").select("id,name,slug,breed").eq("id", sale.data.house_id).maybeSingle() : { data: null, error: null };
     if (house.error) return down(res, house.error);
@@ -488,6 +520,19 @@ function pageOf(req: Request): { index: number; size: number } | null {
 
 const adminRouter = Router();
 adminRouter.use(requireAuth, requireRole("superadmin"));
+
+adminRouter.get("/calendar", (_req, res) => {
+  res.json(latestCalendarRun());
+});
+
+adminRouter.post(
+  "/calendar",
+  ingestLimit,
+  asyncRoute(async (_req, res) => {
+    const report = await runPublicCalendar();
+    res.json(report);
+  }),
+);
 
 adminRouter.get(
   "/matches",

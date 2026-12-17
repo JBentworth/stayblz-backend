@@ -8,6 +8,10 @@ A link token or a token exchange without `consentAccepted: true` is refused. Whe
 
 Migration `migrations/202612260002_bank_link.sql` is not applied. It adds `bank_items`, `bank_accounts`, `bank_transactions`, and `bank_rules`. `migrations/202612260005_bank_link_consent.sql` is also not applied. It adds the two consent columns. To remove them, with approval, after the flag is off: apply `migrations/202612260005_bank_link_consent.down.sql`, then `migrations/202612260002_bank_link.down.sql`.
 
+# Public auction calendar
+
+`/api/auction/sales` lists Thoroughbred and Quarter Horse sales. A pass every 24 hours reads each house's public page, updates dates and links, and keeps the verified row when a site does not answer. `AUCTION_CALENDAR=off` stops the timer. `POST /api/admin/auction/calendar` runs one pass. The extra columns and `auction_calendar_runs` come from `migrations/202612260009_public_sale_calendar.sql`, which is not applied from here. The down file drops that log and those columns. Sales and hips stay.
+
 # Mating check: mares from My horses
 
 `FEATURE_MATING_MARE_INVENTORY` defaults on. Set it to `off` and restart the API. `GET /api/my-horses/mares` then answers 404, and `GET /api/features` reports `matingMareInventory: false`. The mating check goes back to typing a mare in (and saved My mares). No tables or columns were added.
