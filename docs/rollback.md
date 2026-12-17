@@ -374,6 +374,12 @@ No flag and no migration. `POST /api/stallions/import` copies a photo into the p
 
 To roll back, deploy the previous API commit and reload. Imports stop downloading photos. Files already in `stallion-photos` stay, and a `photo_url` that already points at that bucket still loads. Nothing in the database is dropped. Do not delete objects in that bucket as part of rolling this back: other listings use them.
 
+## House hip indexes
+
+No new table. A daily pass, and `POST /api/admin/auction/catalogs`, read the public index for Keeneland, Fasig-Tipton, OBS, Tattersalls, Ruidoso, Los Alamitos, TQHA, and CTBA. Hips are written only when that page publishes them. A page with no index leaves the sale without new hips.
+
+To roll this back, deploy the previous API. Hips already stored stay in `auction_hips`.
+
 ## Paid feature price approval
 
 Migration `migrations/202612260008_paid_feature_consents.sql` is not applied by deploy. It adds `paid_feature_consents` only. Each row is the price text the person approved, the cents, the billing unit, the terms version (`2026-12-17`), and when they approved it. A later price change keeps the old row.

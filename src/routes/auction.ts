@@ -11,6 +11,7 @@ import { sourceLine, type CatalogSourceLine } from "../lib/auction/catalogMatch"
 import { featureGate, featureOn } from "../lib/features";
 import { ingestJob, parseIngestRequest, startIngestJob } from "../lib/auction/ingest";
 import { houseContact, isoToday, knownSale, latestCalendarRun, orderSales, runPublicCalendar, saleIsShown, saleWindow, VERIFIED_SALES } from "../lib/auction/publicCalendar";
+import { latestCatalogSync, runHouseCatalogs } from "../lib/auction/hipSync";
 import { samplePublicIndexes } from "../lib/auction/hipCrawl";
 import { catalogSheet, type CatalogParagraph } from "../lib/auction/pdfEmphasis";
 import { suggestionsForHorse } from "../lib/auction/catalogLookup";
@@ -677,6 +678,19 @@ adminRouter.post(
   ingestLimit,
   asyncRoute(async (_req, res) => {
     const report = await runPublicCalendar();
+    res.json(report);
+  }),
+);
+
+adminRouter.get("/catalogs", (_req, res) => {
+  res.json(latestCatalogSync());
+});
+
+adminRouter.post(
+  "/catalogs",
+  ingestLimit,
+  asyncRoute(async (_req, res) => {
+    const report = await runHouseCatalogs();
     res.json(report);
   }),
 );
