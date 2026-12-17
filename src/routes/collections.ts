@@ -9,8 +9,8 @@ import type { StableRequest } from "../middleware/stable";
 import { aiCollectionsOn } from "../lib/features";
 import { DEFAULT_CADENCE, type Tone } from "../lib/collectionsMath";
 import * as store from "../lib/collectionsStore";
-import { requirePaymentMethodOnFile } from "../lib/billing/engine";
 import { BillingError } from "../lib/billing/errors";
+import { requirePaidFeatureConsent } from "../lib/paidFeatures";
 
 const router = Router();
 const st = (req: Request) => (req as StableRequest).stable;
@@ -195,7 +195,7 @@ router.put(
   asyncRoute(async (req, res) => {
     try {
       const current = await store.readSettings(st(req).id);
-      if (req.body?.enabled === true && !current.enabled) await requirePaymentMethodOnFile(me(req));
+      if (req.body?.enabled === true && !current.enabled) await requirePaidFeatureConsent(me(req), "ai_collections", st(req).id);
       const cadence = Array.isArray(req.body?.cadenceDays) ? req.body.cadenceDays.map(Number).filter((day: number) => Number.isInteger(day) && day >= -30 && day <= 90) : current.cadenceDays;
       const next = {
         enabled: req.body?.enabled === true,
@@ -212,8 +212,10 @@ router.put(
         console.error("[collections] settings refused", error.code);
         const message = error.code === "PAYMENT_METHOD_REQUIRED"
           ? "Add a card or bank account on file to use this feature."
-          : "Collections settings didn't save. Try again.";
-        res.status(error.status).json({ error: message, code: error.code });
+          : error.code === "FEATURE_CONSENT_REQUIRED"
+            ? error.message
+            : "Collections settings didn't save. Try again.";
+        res.status(error.status).json({ ...error.extra, error: message, code: error.code });
         return;
       }
       fail(res, error);
@@ -225,9 +227,11 @@ router.post(
   "/autopilot/run",
   asyncRoute(async (req, res) => {
     try {
+      await requirePaidFeatureConsent(me(req), "ai_collections", st(req).id);
       const result = await store.runAutopilot(st(req).id, new Date(), me(req).id);
       res.json(result);
     } catch (error) {
+      if (error instanceof BillingError) return res.status(error.status).json({ ...error.extra, error: error.message, code: error.code });
       fail(res, error);
     }
   }),
