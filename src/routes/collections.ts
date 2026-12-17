@@ -208,7 +208,14 @@ router.put(
       await store.writeSettings(st(req).id, next);
       res.json({ settings: { ...next, sms: false } });
     } catch (error) {
-      if (error instanceof BillingError) return res.status(error.status).json({ error: error.message, code: error.code });
+      if (error instanceof BillingError) {
+        console.error("[collections] settings refused", error.code);
+        const message = error.code === "PAYMENT_METHOD_REQUIRED"
+          ? "Add a card or bank account on file to use this feature."
+          : "Collections settings didn't save. Try again.";
+        res.status(error.status).json({ error: message, code: error.code });
+        return;
+      }
       fail(res, error);
     }
   }),

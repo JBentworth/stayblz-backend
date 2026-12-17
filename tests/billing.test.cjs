@@ -923,6 +923,7 @@ test("a paid action needs a card or bank on file once paywalls are on; staff and
     assert.equal((await call(fay, "/api/billing/subscriptions", { body: { planId: "tv_monthly", key: key() } })).status, 400, "staff are not asked for a card");
     const link = await call(cat, "/api/workspace/billing/bank/link-token", { method: "POST", team: stable, body: { consentAccepted: true } });
     assert.equal(link.status, 402, JSON.stringify(link.data));
+    assert.equal(link.data.code, "PAYMENT_METHOD_REQUIRED");
     const collections = await call(cat, "/api/workspace/billing/collections/settings", { method: "PUT", team: stable, body: { enabled: true } });
     assert.equal(collections.status, 402, JSON.stringify(collections.data));
     const mail = await call(cat, "/api/nominations/mail", { method: "POST", body: { horseId: horses["Solo Run"], raceId: horses["Solo Run"] } });
