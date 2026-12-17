@@ -145,7 +145,16 @@ router.get("/tracks/:id", asyncRoute(async (req, res) => {
   try {
     const track = hubTrackDetail(req.params.id, await nominations.loadCatalog(false), storedMeetings(), utahToday());
     if (!track) return res.status(404).json({ error: "That track was not found.", code: "not_found" });
-    const [painted] = await paintTrackPhotos([track]);
+    const raceIds = (track.seasons ?? []).flatMap((season) => season.stakes.map((stake) => stake.sourceRaceId || stake.id));
+    const marks = await nominations.marksForRaces(me(req).id, raceIds);
+    const seasons = (track.seasons ?? []).map((season) => ({
+      ...season,
+      stakes: season.stakes.map((stake) => ({
+        ...stake,
+        horses: marks.filter((mark) => mark.raceId === stake.sourceRaceId || mark.raceId === stake.id),
+      })),
+    }));
+    const [painted] = await paintTrackPhotos([{ ...track, seasons }]);
     res.json({ track: painted });
   } catch (err) {
     fail(res, err);
@@ -306,6 +315,14 @@ router.delete("/horses/:horseId/nominations/:raceId/documents/:documentId", asyn
 router.get("/horses/:horseId/deadlines/:deadlineId/reminders", asyncRoute(async (req, res) => {
   try {
     res.json(await reminders.listExtraReminders(me(req).id, req.params.horseId, req.params.deadlineId));
+  } catch (err) {
+    fail(res, err);
+  }
+}));
+
+router.post("/horses/:horseId/races/:raceId/season-reminder", asyncRoute(async (req, res) => {
+  try {
+    res.status(201).json(await reminders.addSeasonReminder(me(req).id, req.params.horseId, req.params.raceId, req.body ?? {}));
   } catch (err) {
     fail(res, err);
   }

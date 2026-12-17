@@ -1036,6 +1036,35 @@ test("an open calendar keeps tomorrow after more than 500 past deadlines", async
   }
 });
 
+test("a passed deadline cannot be marked paid, and a closed race cannot be mailed", async () => {
+  await db.query("update nomination_deadlines set due_on = '2026-01-02' where id = $1", [ageDeadline]);
+  const marked = await call(`/api/nominations/horses/${colt}/payments/${ageDeadline}`, tokens.owner, {
+    method: "PUT",
+    body: { status: "paid" },
+  });
+  assert.equal(marked.status, 409, JSON.stringify(marked.data));
+  assert.equal(marked.data.code, "deadline_passed");
+  await db.query("update nomination_deadlines set due_on = '2026-12-29' where id = $1", [ageDeadline]);
+
+  const previous = process.env.NOMINATION_STAKES_SEED;
+  process.env.NOMINATION_STAKES_SEED = "on";
+  process.env.FEATURE_NOMINATION_MAIL = "on";
+  try {
+    const seed = require("../src/data/nominationStakesSeed.json");
+    const race = seed.races.find((row) => row.track_slug === "wyoming-downs" && row.deadlines.some((item) => item.due_on));
+    const mailed = await call("/api/nominations/mail", tokens.owner, {
+      method: "POST",
+      body: { horseId: colt, raceId: race.id, acknowledgedFinalAt: new Date().toISOString() },
+    });
+    assert.equal(mailed.status, 409, JSON.stringify(mailed.data));
+    assert.ok(mailed.data.code === "nominations_closed" || mailed.data.code === "deadline_passed");
+  } finally {
+    delete process.env.FEATURE_NOMINATION_MAIL;
+    if (previous === undefined) delete process.env.NOMINATION_STAKES_SEED;
+    else process.env.NOMINATION_STAKES_SEED = previous;
+  }
+});
+
 test("a seed-only race is not saved, and a reminder on it still stores", async () => {
   const previous = process.env.NOMINATION_STAKES_SEED;
   process.env.NOMINATION_STAKES_SEED = "on";

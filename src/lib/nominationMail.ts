@@ -2,7 +2,9 @@
  * Mail a nomination after the owner has paid the nomination amount plus the $9 fee.
  * The cheque is created only once that charge has succeeded.
  */
-import { NominationError, openHorse } from "./nominations";
+import { NominationError, loadCatalog, openHorse } from "./nominations";
+import { utahToday } from "./appTime";
+import { paymentBlock } from "./nominationSeason";
 import { accountStore } from "./accounts";
 import { supabase } from "./supabase";
 import { isUuid } from "../middleware/stable";
@@ -147,6 +149,16 @@ export async function mailQuote(viewer: string, horseId: string, raceId: string)
 }
 
 export async function startMail(viewer: string, horseId: string, raceId: string, acknowledgedFinalAt: unknown) {
+  const catalog = await loadCatalog(false);
+  const race = catalog.races.find((row) => row.id === raceId);
+  if (race) {
+    const deadlines = catalog.deadlines.filter((row) => row.race_id === raceId);
+    const today = utahToday();
+    const dues = deadlines.map((row) => (row.due_on ? String(row.due_on).slice(0, 10) : "")).filter((day) => /^\d{4}-\d{2}-\d{2}$/.test(day)).sort();
+    const open = dues.find((day) => day >= today) ?? dues[dues.length - 1] ?? null;
+    const block = paymentBlock(race, deadlines, open, today);
+    if (block) throw new NominationError(409, block.message, block.code);
+  }
   const context = await store().context(viewer, horseId, raceId);
   const gate = mailAvailability({ payee: context.payee, amountCents: context.amountCents });
   if (!gate.available || context.amountCents == null) {

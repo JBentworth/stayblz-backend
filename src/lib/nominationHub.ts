@@ -7,6 +7,7 @@
  */
 import tracks from "../data/nominationHubTracks.json";
 import type { Catalog } from "./nominations";
+import { trackSeasons, type SeasonRace } from "./nominationSeason";
 import { indexedMeetings, type IndexCode } from "./formFavIndex";
 
 /** A Commons or Flickr file, or an official social post embedded in the hero. */
@@ -264,7 +265,29 @@ export function hubTrackDetail(id: string, catalog: Catalog, meetings: StoredMee
     lastVerified: track.lastVerified,
     nextRaceDays: nextRaceDays(track, meetings),
     upcomingStakes: upcomingStakes(track, catalog, today),
+    ...seasonBoard(track, catalog, today),
   };
+}
+
+function seasonBoard(track: HubTrack, catalog: Catalog, today: string) {
+  const races: SeasonRace[] = [];
+  for (const race of catalog.races) {
+    const stored = race.track_id ? catalog.tracks.get(String(race.track_id)) : undefined;
+    if (!trackMatchesMeeting(track, { name: String(stored?.name ?? ""), slug: String(stored?.slug ?? "") })) continue;
+    races.push({
+      id: race.id,
+      name: race.name,
+      year: race.year,
+      race_date_start: race.race_date_start,
+      race_date_end: race.race_date_end,
+      form_url: race.form_url,
+      purse_added_cents: race.purse_added_cents,
+      purse_estimated_cents: race.purse_estimated_cents,
+      deadlines: catalog.deadlinesByRace.get(String(race.id)) ?? [],
+    });
+  }
+  const board = trackSeasons(races, today);
+  return { defaultSeason: board.defaultYear, seasons: board.seasons };
 }
 
 export { seed as hubTracks };

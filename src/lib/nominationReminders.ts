@@ -248,6 +248,7 @@ async function editable(viewer: string, horseId: string) {
 
 const SEED_ON = "nomination.seed_reminder";
 const SEED_OFF = "nomination.seed_reminder_off";
+const SEASON_ON = "nomination.season_watch";
 
 type SeedEvent = { id?: unknown; account_id?: unknown; event?: unknown; detail?: Record<string, unknown> | null };
 
@@ -264,7 +265,7 @@ function seedDetail(row: SeedEvent) {
 }
 
 async function seedEvents(userId?: string): Promise<SeedEvent[]> {
-  let query = supabase.from("account_events").select("id,account_id,event,detail").in("event", [SEED_ON, SEED_OFF]).order("id", { ascending: false }).limit(1000);
+  let query = supabase.from("account_events").select("id,account_id,event,detail").in("event", [SEED_ON, SEED_OFF, SEASON_ON]).order("id", { ascending: false }).limit(1000);
   if (userId) query = query.eq("account_id", userId);
   const { data, error } = await query;
   if (error) throw new NominationError(503, "Nominations are unavailable.", "unavailable");
@@ -313,7 +314,7 @@ async function seedExtras(now: number) {
   const off = new Set(rows.filter((row) => row.event === SEED_OFF).map((row) => seedDetail(row).id).filter(Boolean));
   let sent = 0;
   for (const row of rows) {
-    if (row.event !== SEED_ON || typeof row.account_id !== "string") continue;
+    if ((row.event !== SEED_ON && row.event !== SEASON_ON) || typeof row.account_id !== "string") continue;
     const detail = seedDetail(row);
     if (!detail.id || off.has(detail.id)) continue;
     const at = Date.parse(detail.remindAt);
@@ -325,7 +326,7 @@ async function seedExtras(now: number) {
       title: "Nomination reminder",
       body: `${detail.horseName || "Your horse"}: ${detail.note || "a payment reminder you set."}`,
       link: detail.raceId ? `/nominations/races/${detail.raceId}` : "/nominations",
-      ref: `nomseed:${detail.id}`,
+      ref: row.event === SEASON_ON ? `nomseason:${detail.id}` : `nomseed:${detail.id}`,
     });
     sent += 1;
   }
@@ -432,4 +433,23 @@ export async function deleteExtraReminder(viewer: string, horseId: string, deadl
   });
   if (off.error) throw new NominationError(503, "Nominations are unavailable.", "unavailable");
   return { ok: true };
+}
+
+/** A reminder for a season that has no published deadline yet. It does not invent a payment date. */
+export async function addSeasonReminder(viewer: string, horseId: string, raceId: string, body: Record<string, unknown>) {
+  const opened = await editable(viewer, horseId);
+  if (!isUuid(raceId)) throw new NominationError(404, "That race was not found.", "not_found");
+  const catalog = await loadCatalog(false);
+  const race = catalog.races.find((row) => row.id === raceId);
+  if (!race) throw new NominationError(404, "That race was not found.", "not_found");
+  const days = Number(body.daysFromNow);
+  let remindAt: string;
+  if (typeof body.remindAt === "string" && !Number.isNaN(Date.parse(body.remindAt))) remindAt = new Date(body.remindAt).toISOString();
+  else if (days === 14 || days === 7 || days === 1) remindAt = new Date(Date.now() + days * 86_400_000).toISOString();
+  else throw new NominationError(400, "Choose 14, 7, or 1 day from today, or an exact time.", "invalid");
+  const id = crypto.randomUUID();
+  const detail = { id, horseId, horseName: String(opened.horse.name ?? ""), raceId, raceName: String(race.name ?? ""), remindAt };
+  const saved = await supabase.from("account_events").insert({ account_id: viewer, actor_id: viewer, event: SEASON_ON, detail });
+  if (saved.error) throw new NominationError(503, "Nominations are unavailable.", "unavailable");
+  return { reminder: { id, horseId, raceId, remindAt } };
 }

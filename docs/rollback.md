@@ -330,6 +330,14 @@ The remembered answers live in the process. Deploy the previous API commit and r
 
 `migrations/202612250001_read_indexes.down.sql`
 
+## Stakes seasons
+
+No migration and no flag. Track pages group stakes by the year the race runs, or by the year of the last deadline when no race date was published. The upcoming season is first. A past season stays on the season switcher with its payment list and any nomination the owner already saved. Those rows are read-only.
+
+A deadline that has passed, or a race whose date is already over, cannot start a payment, a checkout, or a mailed check. The API answers 409. A season with no official next-year form shows "dates not announced yet" and can take a reminder. It does not invent a deadline, a fee, or a payee. A purse carried forward is labelled Est. with the year it came from.
+
+To roll this back, deploy the previous API commit and the previous website. The extra season list leaves the track page. Saved season reminders stay in `account_events` and are no longer read. Nothing in the nomination tables is dropped.
+
 ## Nomination stakes seed
 
 No migration. The shop and the hub track pages read `src/data/nominationStakesSeed.json` in addition to the races already in the database. Seven tracks were added to `src/data/nominationHubTracks.json` with no photo. A race already stored under the same track, name, and year keeps the stored values. Empty fields are filled from the seed in the response only. The seed is not written back to the database.
