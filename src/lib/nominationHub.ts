@@ -8,6 +8,7 @@
 import tracks from "../data/nominationHubTracks.json";
 import type { Catalog } from "./nominations";
 import { indexedMeetings, type IndexCode } from "./formFavIndex";
+import { isOfficialTrackHost, officialPhotoPath } from "./officialTrackPhoto";
 
 /** A Commons or Flickr file, or an official social post embedded in the hero. */
 export type HubPhoto =
@@ -101,6 +102,9 @@ export function viewTrack(track: HubTrack): HubTrack {
   }
   const photo = hubOverride(track.id, "photo");
   if (photo?.hidden) next.photo = null;
+  else if (next.photo && next.photo.type !== "social_embed" && !next.photo.takedown && isOfficialTrackHost(next.photo.url)) {
+    next.photo = { ...next.photo, url: officialPhotoPath(track.id) };
+  }
   next.contacts = (next.contacts ?? []).map((row, index) => {
     const state = hubOverride(track.id, `contact:${index}`);
     return state?.hidden ? { ...row, hidden: true } : row;
