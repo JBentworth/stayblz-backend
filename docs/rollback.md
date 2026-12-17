@@ -4,7 +4,9 @@
 
 The access token is encrypted with AES-GCM. The key is `BANK_TOKEN_ENC_KEY` (32 bytes, base64) from the environment. Plaid uses `PLAID_CLIENT_ID`, `PLAID_SECRET`, `PLAID_ENV` (sandbox when unset), and `PLAID_WEBHOOK_URL`. None of those values belong in the repo. The token is never returned to the browser and is not written to the log.
 
-Migration `migrations/202612260002_bank_link.sql` is not applied. It adds `bank_items`, `bank_accounts`, `bank_transactions`, and `bank_rules`. To remove them, with approval, after the flag is off: apply `migrations/202612260002_bank_link.down.sql`. That drops only those four tables.
+A link token or a token exchange without `consentAccepted: true` is refused. When a bank is saved, `bank_items.consent_accepted_at` and `consent_accepted_by` record that acceptance.
+
+Migration `migrations/202612260002_bank_link.sql` is not applied. It adds `bank_items`, `bank_accounts`, `bank_transactions`, and `bank_rules`. `migrations/202612260005_bank_link_consent.sql` is also not applied. It adds the two consent columns. To remove them, with approval, after the flag is off: apply `migrations/202612260005_bank_link_consent.down.sql`, then `migrations/202612260002_bank_link.down.sql`.
 
 # Mating check: mares from My horses
 
