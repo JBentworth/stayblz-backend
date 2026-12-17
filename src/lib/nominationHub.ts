@@ -47,6 +47,9 @@ export type HubTrack = {
   city: string | null;
   state: string | null;
   surfaces: string[] | null;
+  /** Breeds an official page or condition book stated. Empty when none was found. */
+  breeds?: string[];
+  breeds_source?: string;
   photo: null | HubPhoto;
   website: string | null;
   racingOffice: string | null;
@@ -195,6 +198,14 @@ export function filledLinkCount(rows: HubTrack[] = seed) {
 }
 
 /** Wikipedia titles carry a qualifier such as "(race track)" or "(casino)". The source URL stays on `sources`. */
+const BREED_IDS = new Set(["thoroughbred", "quarter_horse", "paint", "appaloosa", "arabian"]);
+
+export function publishedBreeds(track: { breeds?: string[]; breeds_source?: string }) {
+  const breeds = (track.breeds ?? []).filter((breed) => BREED_IDS.has(breed));
+  const source = typeof track.breeds_source === "string" && track.breeds_source.startsWith("https://") ? track.breeds_source : null;
+  return { breeds, breedsSource: breeds.length ? source : null };
+}
+
 export function trackDisplayName(name: string) {
   const stripped = name.replace(/\s+\([^)]*\)\s*$/, "").trim();
   return stripped || name;
@@ -211,6 +222,7 @@ export function listHubTracks(query: string, meetings: StoredMeeting[], today: s
       city: track.city,
       state: track.state,
       surfaces: track.surfaces,
+      ...publishedBreeds(track),
       photo: track.photo,
       sources: track.sources,
       lastVerified: track.lastVerified,
@@ -279,6 +291,7 @@ export function hubTrackDetail(id: string, catalog: Catalog, meetings: StoredMee
     city: track.city,
     state: track.state,
     surfaces: track.surfaces,
+    ...publishedBreeds(track),
     photo: track.photo,
     website: track.website,
     racingOffice: track.racingOffice,

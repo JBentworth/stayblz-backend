@@ -6,6 +6,7 @@ We will build step by step. Previous plans and design decisions are not carried 
 Existing application source remains in place; this setup does not rebuild the application.
 
 ## Agreed decisions
+- 2026-12-17: Hub track `breeds` is only what an official page or condition book stated, with `breeds_source`. 15 thoroughbred, 2 quarter horse, 6 both, 31 empty. Paint and Appaloosa are on Will Rogers Downs and Wyoming Downs.
 - 2026-12-17: Reminder rows come from the payment timeline. Each due installment can be on or off, defaulting to 14, 7, and 2 days, with 30 and 1 available. The choice is `nomination_installment_reminder_prefs` in migration `202612250005`, which is not applied. Paid rows have no reminder. The sender still claims each lead once.
 - 2026-12-17: A purse estimate is derived when this year's purse is unpublished. It uses the last one to three official years in `nominationPurseHistory.json`. Stable amounts are averaged. A spread uses the latest year. The result is rounded to two significant figures and is not stored on the race. The history file is empty until an official result, condition book, or press page states a past purse. A breed filter still drops a race with no breed.
 - 2026-12-17: A shop race card sends added money and estimated purse separately, a verified payee only, and the late-option note on a deadline. An unverified payee stays off. `bookUrl` is the official page or form. The AZQRA schedule is a program link, not a condition book.
