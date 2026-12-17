@@ -125,6 +125,9 @@ const PUBLIC_ROUTES = [
   'POST /api/billing/webhook/:provider',
   // PostGrid cheque updates. The PostGrid-Signature header is the permission. A bad signature is 400.
   'POST /api/nominations/mail/postgrid',
+  // Plaid bank webhooks. The Plaid-Verification signature over the raw body is the permission.
+  // A bad or old signature is 400 and nothing is synced. While FEATURE_BANK_LINK is not exactly on, the route answers and ignores the event.
+  'POST /api/plaid/webhook/',
   // Paddock calls: a seat key (X-Paddock-Seat) or a return pass is the permission, not a cookie.
   'POST /api/paddock/live/sync',
   'POST /api/paddock/live/send',
