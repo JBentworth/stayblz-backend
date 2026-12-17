@@ -1,3 +1,13 @@
+# Onboarding funnel and return nudges
+
+Pre-merge `main` on 2026-12-17 was `5ab5d7faef91bb9f9e28657dfc7459e52a8f26d2`. This release records Getting Started events and sends a Day 1 and Day 3 reminder only to a member who turned alerts on during setup and has not finished or dismissed it.
+
+Migration `migrations/202612270004_onboarding_funnel_and_hooks.sql` is not applied by deploy. It adds `onboarding_events`, `growth_automation_state` (including `onboarding_share_completed_at`), and the `onboarding_return` notification category. The API still answers if those tables are missing.
+
+`ONBOARDING_NUDGES=off` stops the Day 1 and Day 3 job without a deploy. Race-day entries and results for horses a member follows stay on the existing racing and linked-horse jobs.
+
+To roll this back, deploy `5ab5d7faef91bb9f9e28657dfc7459e52a8f26d2` and reload. To drop the added tables and the nudge kind, with approval, after this code is no longer deployed: apply `migrations/202612270004_onboarding_funnel_and_hooks.down.sql`. That down file does not touch other alerts.
+
 # Permanent FormFav racing archive
 
 Pre-merge `main` on 2026-12-17 was `3e64bbe40794e1d0541d46ebc1aea8a31ab567dd`. Adds deduplicated raw JSONB snapshot storage (`formfav_snapshots`) and 8 structured catalog tables (`formfav_meetings`, `formfav_cards`, `formfav_entries`, `formfav_horse_profiles`, `formfav_person_profiles`, `formfav_predictions`, `formfav_track_bias`, `formfav_workouts`), and disables the 365-day FormFav history prune so historical data is retained permanently.

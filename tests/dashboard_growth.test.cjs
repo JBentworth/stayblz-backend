@@ -1,6 +1,7 @@
 // Dashboard retention, horse-follow prompts, the weekly digest, and public horse share cards.
 const { test, before, after } = require("node:test");
 const assert = require("node:assert/strict");
+const fs = require("node:fs");
 const { installDatabase } = require("./support/pgrest.cjs");
 process.env.SUPABASE_URL = "http://127.0.0.1:1";
 process.env.SUPABASE_SECRET_KEY = "test-only";
@@ -10,6 +11,8 @@ const { app } = require("../dist/app");
 const auth = require("../dist/middleware/auth");
 const { supabase } = require("../dist/lib/supabase");
 const { discoverySettled, runHorseDiscovery } = require("../dist/lib/horseDiscovery");
+const { onboardingHooksSettled } = require("../dist/lib/onboardingFunnel");
+const { runOnboardingNudges } = require("../dist/lib/onboardingNudges");
 const { formfavShareId } = require("../dist/lib/horseShare");
 const { isoWeekRef, runWeeklyDigest } = require("../dist/lib/weeklyDigest");
 const { notifySettled } = require("../dist/lib/notify");
@@ -40,6 +43,7 @@ before(async () => {
     await db.query("update accounts set email=$2, first_name=$3, last_name=$4 where id=$1", [id, email, first, last]);
     tokens.set(id, auth.createSession({ id, username: email, displayName: `${first} ${last}`, role: "member", email }));
   }
+  tokens.set("admin", auth.createSession({ id: ann, username: "ann@example.test", displayName: "Ann Archer", role: "admin", email: "ann@example.test" }));
   await db.query("update accounts set status='suspended' where id=$1", [eve]);
   await db.query(
     "insert into notification_settings (user_id, enabled, categories) values ($1, true, '{\"horse_discovery\":\"off\"}'::jsonb)",
@@ -360,7 +364,166 @@ test("public horse cards cover stable horses and race-data horses, and count a s
   assert.equal(growth.data.checklist.steps.find((step) => step.id === "share_or_invite").completed, true);
 });
 
+test("onboarding events update the share step and the funnel counts only what was stored", async () => {
+  const anon = await call(null, "/api/dashboard/growth/events", { body: { eventType: "step_viewed", stepKey: "profile" } });
+  assert.equal(anon.status, 401);
+  const bad = await call(cat, "/api/dashboard/growth/events", { body: { eventType: "Not an event", metadata: { nested: { no: true } } } });
+  assert.equal(bad.status, 400);
+  const huge = await call(cat, "/api/dashboard/growth/events", { body: { eventType: "step_viewed", completedCount: 21 } });
+  assert.equal(huge.status, 400);
+
+  const beforeShare = await call(cat, "/api/dashboard/growth");
+  assert.equal(beforeShare.data.checklist.steps.find((step) => step.id === "share_or_invite").completed, false);
+  const memberSummary = await call(cat, "/api/dashboard/growth/funnel-summary");
+  assert.equal(memberSummary.status, 403);
+  const empty = await call("admin", "/api/dashboard/growth/funnel-summary");
+  assert.equal(empty.status, 200);
+  assert.equal(empty.data.events, 0);
+  assert.equal(empty.data.views, 0);
+  assert.equal(empty.data.clicks, 0);
+  assert.equal(empty.data.completions, 0);
+  assert.equal(empty.data.dismissals, 0);
+  assert.deepEqual(empty.data.topShareChannels, []);
+  for (const step of ["profile", "follow_horse", "enable_alerts", "share_or_invite"]) {
+    const row = empty.data.steps.find((item) => item.stepKey === step);
+    assert.ok(row, step);
+    assert.equal(row.views + row.clicks + row.completions + row.dismissals, 0);
+  }
+
+  const viewed = await call(cat, "/api/dashboard/growth/events", {
+    body: { eventType: "step_viewed", stepKey: "profile", surface: "getting_started" },
+  });
+  assert.equal(viewed.status, 200, JSON.stringify(viewed.data));
+  assert.equal(viewed.data.saved, true);
+  assert.equal(viewed.data.shareCompleted, false);
+  await call(cat, "/api/dashboard/growth/events", { body: { eventType: "step_clicked", stepKey: "follow_horse", channel: "copy" } });
+  await call(cat, "/api/dashboard/growth/events", { body: { eventType: "step_dismissed", stepKey: "enable_alerts" } });
+  const shared = await call(cat, "/api/dashboard/growth/events", {
+    body: { eventType: "onboarding_share_completed", channel: "whatsapp", surface: "dashboard", completedCount: 1 },
+  });
+  assert.equal(shared.data.saved, true);
+  assert.equal(shared.data.shareCompleted, true);
+  const again = await call(sam, "/api/dashboard/growth/events", {
+    body: { eventType: "step_completed", stepKey: "share_or_invite", channel: "copy" },
+  });
+  assert.equal(again.data.shareCompleted, true);
+  await call(cat, "/api/dashboard/growth/events", {
+    body: { eventType: "onboarding_share_completed", channel: "copy", stepKey: "share_or_invite" },
+  });
+
+  const growth = await call(cat, "/api/dashboard/growth");
+  assert.equal(growth.data.checklist.steps.find((step) => step.id === "share_or_invite").completed, true);
+  const samGrowth = await call(sam, "/api/dashboard/growth");
+  assert.equal(samGrowth.data.checklist.steps.find((step) => step.id === "share_or_invite").completed, true);
+
+  const summary = await call("admin", "/api/dashboard/growth/funnel-summary");
+  assert.equal(summary.status, 200);
+  assert.equal(summary.data.events, 6);
+  assert.equal(summary.data.views, 1);
+  assert.equal(summary.data.clicks, 1);
+  assert.equal(summary.data.dismissals, 1);
+  assert.equal(summary.data.completions, 3);
+  assert.equal(summary.data.steps.find((step) => step.stepKey === "profile").views, 1);
+  assert.equal(summary.data.steps.find((step) => step.stepKey === "follow_horse").clicks, 1);
+  assert.equal(summary.data.steps.find((step) => step.stepKey === "enable_alerts").dismissals, 1);
+  assert.equal(summary.data.steps.find((step) => step.stepKey === "share_or_invite").completions, 3);
+  assert.equal(summary.data.steps.find((step) => step.stepKey === "follow_horse").completions, 0);
+  assert.deepEqual(summary.data.topShareChannels, [
+    { channel: "copy", count: 2 },
+    { channel: "whatsapp", count: 1 },
+  ]);
+  const stored = await db.query("select count(*)::int as n from onboarding_events");
+  assert.equal(stored.rows[0].n, summary.data.events);
+});
+
+test("opt-in Day 1 and Day 3 nudges respect preferences, caps, and finished or dismissed setup", async () => {
+  const stable = (await db.query("insert into member_stables(name, owner_id) values('Client Barn', $1) returning id", [ann])).rows[0].id;
+  await db.query("insert into billing_clients(stable_id, name, email) values($1, 'Secret Client', 'client@example.test')", [stable]);
+
+  const opted = await call(sam, "/api/dashboard/growth/events", {
+    body: { eventType: "onboarding_alerts_enabled", stepKey: "enable_alerts", surface: "getting_started" },
+  });
+  assert.equal(opted.data.saved, true);
+  const settings = await db.query("select categories from notification_settings where user_id=$1", [sam]);
+  assert.equal(settings.rows[0].categories.onboarding_return, "all");
+  assert.equal(await runOnboardingNudges(), 0, "not due on the day they opt in");
+
+  await db.query("update growth_automation_state set alerts_opted_in_at = now() - interval '25 hours' where user_id=$1", [sam]);
+  assert.equal(await runOnboardingNudges(), 1);
+  await notifySettled();
+  const [day1] = (await alerts(sam, "onboarding_nudge")).rows;
+  assert.ok(day1);
+  assert.equal(day1.ref, "onboarding-nudge:day1");
+  assert.equal(day1.link, "/dashboard");
+  assert.match(day1.body, /Getting Started/);
+  assert.equal(day1.body.includes("Secret Client"), false);
+  assert.equal(await runOnboardingNudges(), 0, "Day 1 once");
+  assert.equal((await alerts(sam, "onboarding_nudge")).rows.length, 1);
+  assert.equal((await alerts(ben, "onboarding_nudge")).rows.length, 0, "did not opt in");
+  assert.equal((await alerts(ann, "race_entry")).rows.length, 0, "following is not a made-up race alert");
+
+  const followed = await call(sam, "/api/my-racing/follows", { body: { kind: "horse", id: horseB, on: true } });
+  assert.equal(followed.status, 200);
+  await onboardingHooksSettled();
+  await discoverySettled();
+  const state = await db.query("select first_horse_followed_at, followed_horse_alerts_armed_at from growth_automation_state where user_id=$1", [sam]);
+  assert.ok(state.rows[0].first_horse_followed_at);
+  assert.ok(state.rows[0].followed_horse_alerts_armed_at);
+  assert.equal((await alerts(sam, "race_entry")).rows.length, 0);
+  assert.equal((await alerts(sam, "race_result")).rows.length, 0);
+
+  await call(ben, "/api/dashboard/growth/events", { body: { eventType: "onboarding_alerts_enabled" } });
+  await db.query(
+    "update notification_settings set categories = categories || '{\"onboarding_return\":\"off\"}'::jsonb where user_id=$1",
+    [ben],
+  );
+  await db.query("update growth_automation_state set alerts_opted_in_at = now() - interval '30 hours' where user_id=$1", [ben]);
+  await call(cat, "/api/dashboard/growth/events", { body: { eventType: "onboarding_alerts_enabled" } });
+  await db.query("update growth_automation_state set alerts_opted_in_at = now() - interval '30 hours' where user_id=$1", [cat]);
+  const dismissed = await call(cat, "/api/dashboard/checklist/dismiss", { body: {} });
+  assert.equal(dismissed.data.saved, true);
+  await db.query(
+    `insert into growth_automation_state (user_id, alerts_opted_in_at)
+     values ($1, now() - interval '30 hours')
+     on conflict (user_id) do update set alerts_opted_in_at = excluded.alerts_opted_in_at`,
+    [eve],
+  );
+  await db.query(
+    `insert into notification_settings (user_id, enabled, categories) values ($1, true, '{"onboarding_return":"all"}'::jsonb)
+     on conflict (user_id) do update set categories = notification_settings.categories || excluded.categories`,
+    [eve],
+  );
+  assert.equal(await runOnboardingNudges(), 0);
+  assert.equal((await alerts(ben, "onboarding_nudge")).rows.length, 0, "category off");
+  assert.equal((await alerts(cat, "onboarding_nudge")).rows.length, 0, "dismissed");
+  assert.equal((await alerts(eve, "onboarding_nudge")).rows.length, 0, "suspended");
+
+  await db.query(
+    "update growth_automation_state set alerts_opted_in_at = now() - interval '80 hours', day1_nudge_sent_at = now() - interval '30 hours' where user_id=$1",
+    [sam],
+  );
+  assert.equal(await runOnboardingNudges(), 1);
+  await notifySettled();
+  const samNudges = (await alerts(sam, "onboarding_nudge")).rows;
+  assert.equal(samNudges.length, 2);
+  assert.ok(samNudges.some((row) => row.ref === "onboarding-nudge:day3"));
+  assert.equal(await runOnboardingNudges(), 0, "Day 3 once");
+
+  await db.query("update growth_automation_state set day3_nudge_sent_at = null, onboarding_completed_at = now() where user_id=$1", [sam]);
+  assert.equal(await runOnboardingNudges(), 0, "finished setup");
+  await call(ann, "/api/dashboard/growth/events", { body: { eventType: "onboarding_alerts_enabled" } });
+  await db.query(
+    "update growth_automation_state set alerts_opted_in_at = now() - interval '80 hours', day1_nudge_sent_at = now() - interval '2 hours', day3_nudge_sent_at = null where user_id=$1",
+    [ann],
+  );
+  assert.equal(await runOnboardingNudges(), 0, "Day 3 waits a day after Day 1");
+  assert.equal((await alerts(ann, "onboarding_nudge")).rows.length, 0);
+  const recipients = await db.query("select distinct user_id from chat_alerts where kind='onboarding_nudge'");
+  assert.deepEqual(recipients.rows.map((row) => row.user_id), [sam]);
+});
+
 test("a missing migration does not 500 the new routes", async () => {
+  await db.exec(fs.readFileSync("migrations/202612270004_onboarding_funnel_and_hooks.down.sql", "utf8"));
   await db.query("drop function if exists public.horse_discovery_claim(uuid, text, uuid, uuid, uuid, text, integer)");
   await db.query("drop table if exists public.member_dashboard");
   await db.query("drop table if exists public.horse_shares");
@@ -379,4 +542,15 @@ test("a missing migration does not 500 the new routes", async () => {
   const followed = await call(ben, "/api/my-racing/follows", { body: { kind: "horse", id: horseB, on: true } });
   assert.equal(followed.status, 200);
   await discoverySettled();
+  await onboardingHooksSettled();
+  const recorded = await call(ann, "/api/dashboard/growth/events", { body: { eventType: "onboarding_share_completed", channel: "copy" } });
+  assert.equal(recorded.status, 200);
+  assert.equal(recorded.data.saved, false);
+  assert.equal(recorded.data.shareCompleted, false);
+  const summary = await call("admin", "/api/dashboard/growth/funnel-summary");
+  assert.equal(summary.status, 200);
+  assert.equal(summary.data.events, 0);
+  assert.equal(summary.data.completions, 0);
+  assert.deepEqual(summary.data.topShareChannels, []);
+  assert.equal(await runOnboardingNudges(), 0);
 });

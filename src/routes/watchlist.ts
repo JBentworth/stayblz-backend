@@ -5,6 +5,7 @@ import { asyncRoute } from "../middleware/asyncRoute";
 import { supabase } from "../lib/supabase";
 import { publicRecord } from "./publicRacing";
 import { queueHorseDiscovery } from "../lib/horseDiscovery";
+import { noteHorseFollowed } from "../lib/onboardingFunnel";
 const router = Router();
 router.use(requireAuth);
 const kinds = ["horses", "jockeys", "trainers"] as const;
@@ -123,8 +124,10 @@ router.post(
       return res
         .status(503)
         .json({ error: "Watch preference could not be saved." });
-    if (data!.kind === "horses")
+    if (data!.kind === "horses") {
       queueHorseDiscovery({ actor: user.id, verb: "added", name: String(record.name), watchId: id });
+      noteHorseFollowed(user.id);
+    }
     res.json({ id, watched: true });
   }),
 );
