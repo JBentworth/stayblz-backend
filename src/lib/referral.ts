@@ -8,6 +8,7 @@ const CAMPAIGN = /^[A-Za-z0-9._~-]{1,120}$/;
  * Optional signup fields from a shared post link. Invalid values are dropped so a bad
  * campaign tag never blocks registration. The database checks the ref again when the
  * account row is created (ensure_account): a private post or an unknown id is not stored.
+ * A horse share uses the member's id as ref (`utm_campaign=horse_share`); an invite uses the same member ref.
  */
 export async function signupReferral(body: Record<string, unknown>): Promise<Record<string, string>> {
   const out: Record<string, string> = {};

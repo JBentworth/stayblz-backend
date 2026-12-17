@@ -60,6 +60,8 @@ import stallionRoutes from "./routes/stallions";
 import publicStallionRoutes from "./routes/stallionsPublic";
 import publicMarketplaceRoutes from "./routes/marketplacePublic";
 import publicPostRoutes from "./routes/publicPosts";
+import publicHorseRoutes, { horsePage, racingHorseShare, sendBrand } from "./routes/publicHorses";
+import dashboardGrowthRoutes from "./routes/dashboardGrowth";
 import teamTaskRoutes from "./routes/teamTasks";
 import auctionPublicRoutes, { auctionAdminRouter, communitySalesHistory, horseCatalogPages, horseSalesHistory, stallionSalesHistory } from "./routes/auction";
 import shortlistWorkbookRoutes, { auctionShortlistRoutes } from "./routes/shortlistWorkbooks";
@@ -270,6 +272,10 @@ app.use("/api/public/stallions", publicStallionRoutes);
 app.use("/api/public/marketplace", publicMarketplaceRoutes);
 // Community posts the author has opened to the web (share links). Private posts stay 404.
 app.use("/api/public/posts", publicPostRoutes);
+// Public horse cards (stable horses, racing horses, and Virtual Stable race-data horses) and the unfurl image.
+app.get("/api/public/brand.png", sendBrand);
+app.get("/api/public/racing-horses/share", ...racingHorseShare);
+app.use("/api/public/horses", publicHorseRoutes);
 app.use("/api/features", featureRoutes);
 app.use("/api/public/invites", carePublic);
 app.use("/api/public", publicRacingRoutes);
@@ -294,6 +300,7 @@ app.use("/api/sms", smsWebhookRoutes);
 app.use("/api/admin/sms", requireAuth, requireRole("admin"), adminSmsRouter);
 app.use("/api/pay", payRoutes);
 app.use("/api/my-racing", myRacingRoutes);
+app.use("/api/dashboard", dashboardGrowthRoutes);
 // Stayblz Paddock: in-call + guest routes use seats/passes (no cookie); the rest need sign-in.
 app.use("/api/paddock/live", paddockLiveRoutes);
 app.use("/api/paddock", paddockRoutes);
@@ -351,6 +358,9 @@ app.use("/api/admin/workouts", workoutIngestAdmin);
 app.use("/api/admin/workout-videos", workoutAdmin);
 app.use("/api/admin/auction", auctionAdminRouter);
 app.use("/api/admin", adminRoutes);
+
+// Pretty horse link on this API. The share URL that crawlers fetch is /api/public/horses/:id/card.
+app.get("/h/:id", ...horsePage);
 
 app.use((_req: Request, res: Response) => {
   res.status(404).json({ error: "Route not found.", code: "route_not_found" });

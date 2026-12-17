@@ -72,6 +72,8 @@ event with `accountStore.record(...)`.
 | Marketplace | your listing removed by the team | the seller |
 | Stayblz news | a published Updates post (≤3 days old) | every active member, once |
 | For admins | someone new joined | active admins and superadmins |
+| Horse follow prompts | another member followed a horse, or added one to Virtual Stable (`lib/horseDiscovery.ts`, once per person per 24 hours and once per horse, bell and Web Push only) | active members who have not turned the category off and do not already follow that horse |
+| Your racing week | Monday summary of real entries, results, and stakes or auction dates (`lib/weeklyDigest.ts`, 8:00 AM Denver, once per ISO week). Off until the member turns it on | members who opted in and have something real to report |
 | Team tasks (`audience = 'board'`, 2026-12-11) | given a task, comments, @mentions, a step change ("ready for your QA check" to the reporter), due tomorrow / today / overdue (`lib/teamTaskReminders.ts`, every 15 min, from 8 AM Utah, once per step), added to the board | the task's people + its reporter; mentions only to the person named |
 | My horses | a nomination or payment mark changed by someone else; a payment coming up (`lib/nominationReminders.ts`, every 15 min, at 9 AM in the person's timezone, default America/Denver, 14, 7, and 1 days before, once per person and deadline and offset; trials and finals 7 and 1 days before; plus extra reminders they set; bell and Web Push only) | the horse's owners and trainers who can mark a nomination, when their own switch is on |
 
