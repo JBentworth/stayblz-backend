@@ -24,6 +24,7 @@ import {
   withClientMembers,
   teamMember,
 } from "../lib/workspace";
+import { mergeTrainer, papersLabel } from "../lib/inventoryTrainer";
 function breedsDiffer(current: unknown, next: unknown) {
   const left = typeof current === "string" ? current : "";
   const right = typeof next === "string" ? next : "";
@@ -126,15 +127,87 @@ memberInventory.get(
   asyncRoute(async (req, res) => {
     const { data, error } = await supabase
       .from("member_horses")
-      .select("id,inventory")
+      .select("id,inventory,owner_horse_id,tracking")
       .eq("stable_id", scope(req).stable.id)
       .eq("id", req.params.id)
       .maybeSingle();
     if (error) return unavailable(res);
     if (!data) return res.status(404).json({ error: "Record not found." });
-    res.json({ item: await shownItem(req, data) });
+    const item = await shownItem(req, data);
+    res.json({ item, linked: await linkedHorse(data.owner_horse_id), tracking: trackingView(data.tracking) });
   }),
 );
+memberInventory.patch(
+  "/:id/trainer",
+  validId,
+  requireStableManager,
+  asyncRoute(async (req, res) => {
+    try {
+      mergeTrainer(undefined, req.body ?? {});
+    } catch {
+      return res.status(400).json({ error: "Check the trainer details and try again." });
+    }
+    const current = await supabase
+      .from("member_horses")
+      .select("id,inventory")
+      .eq("stable_id", scope(req).stable.id)
+      .eq("id", req.params.id)
+      .maybeSingle();
+    if (current.error) return unavailable(res);
+    if (!current.data) return res.status(404).json({ error: "Record not found." });
+    const merged = mergeTrainer(current.data.inventory?.trainer, req.body ?? {});
+    const { data, error } = await supabase
+      .from("member_horses")
+      .update({ inventory: { ...current.data.inventory, trainer: merged } })
+      .eq("stable_id", scope(req).stable.id)
+      .eq("id", req.params.id)
+      .select("id,inventory,owner_horse_id,tracking")
+      .maybeSingle();
+    if (error) return unavailable(res);
+    if (!data) return res.status(404).json({ error: "Record not found." });
+    res.json({ item: await shownItem(req, data), linked: await linkedHorse(data.owner_horse_id), tracking: trackingView(data.tracking) });
+  }),
+);
+
+function trackingView(tracking: any) {
+  if (!tracking || typeof tracking !== "object") return null;
+  const pick = (key: string) => (typeof tracking[key] === "string" && tracking[key].trim() ? tracking[key].trim() : "");
+  const view = {
+    status: pick("status"),
+    lastWorkout: pick("lastWorkout"),
+    nextRace: pick("nextRace"),
+    location: pick("location"),
+    trainer: pick("trainer"),
+  };
+  return Object.values(view).some(Boolean) ? view : null;
+}
+
+async function linkedHorse(id: unknown) {
+  if (typeof id !== "string" || !isUuid(id)) return null;
+  const { data, error } = await supabase
+    .from("owner_horses")
+    .select("name,breed,sex,foaled_year,color,sire,dam,registration_number,registry,ownership_status,location,description")
+    .eq("id", id)
+    .maybeSingle();
+  if (error || !data) return null;
+  const textOrNull = (value: unknown) => (typeof value === "string" && value.trim() ? value.trim() : null);
+  const papers = papersLabel(data.ownership_status);
+  return {
+    name: textOrNull(data.name),
+    breed: textOrNull(data.breed),
+    sex: textOrNull(data.sex),
+    foalYear: typeof data.foaled_year === "number" ? data.foaled_year : null,
+    color: textOrNull(data.color),
+    sire: textOrNull(data.sire),
+    dam: textOrNull(data.dam),
+    damSire: null,
+    registrationNumber: textOrNull(data.registration_number),
+    registry: textOrNull(data.registry),
+    papers,
+    location: textOrNull(data.location),
+    about: textOrNull(data.description),
+  };
+}
 memberInventory.post(
   "/",
   requireStableManager,
@@ -192,9 +265,15 @@ memberInventory.patch(
         return res.status(409).json({ error: "This horse's breed is locked.", code: "breed_locked" });
     }
     const photo = current.data.inventory?.photo;
+    const trainer = current.data.inventory?.trainer;
+    const nextInventory = {
+      ...inventory,
+      ...(photo ? { photo } : {}),
+      ...(trainer ? { trainer } : {}),
+    };
     const { data, error } = await supabase
       .from("member_horses")
-      .update({ inventory: photo ? { ...inventory, photo } : inventory })
+      .update({ inventory: nextInventory })
       .eq("stable_id", scope(req).stable.id)
       .eq("id", req.params.id)
       .select("id,inventory")

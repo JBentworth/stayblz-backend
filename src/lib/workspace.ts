@@ -1,4 +1,5 @@
 import type { Request } from "express";
+import { presentTrainer } from "./inventoryTrainer";
 import { isUuid, type StableRequest } from "../middleware/stable";
 import { supabase } from "./supabase";
 import { utahToday } from "./appTime";
@@ -110,13 +111,15 @@ export function trackingInput(value: Record<string, unknown>) {
  * 2026-11-30 have no ownership: they're the stable's own horses.
  */
 function shownInventory(inventory: any) {
-  const { photo, ...rest } = inventory ?? {};
+  const { photo, trainer, ...rest } = inventory ?? {};
+  const details = presentTrainer(trainer);
   return {
     ...rest,
     ownership: rest.ownership === "client" ? "client" : "stable",
     clientName: rest.ownership === "client" && typeof rest.clientName === "string" ? rest.clientName : "",
     clientUserId: rest.ownership === "client" && isUuid(rest.clientUserId) ? rest.clientUserId : null,
     photoVersion: typeof photo?.version === "string" ? photo.version : null,
+    ...(Object.keys(details).length ? { trainer: details } : {}),
   };
 }
 export const inventoryRecord = (row: any) => ({ id: row.id, ...shownInventory(row.inventory) });
