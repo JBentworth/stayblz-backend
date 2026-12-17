@@ -1,4 +1,4 @@
--- Removes the permanent FormFav snapshot and catalog tables added by 202612270001_formfav_archive.sql.
+-- Removes the permanent FormFav snapshot and catalog tables added by 202612270002_formfav_archive.sql.
 -- Restores formfav_history_prune to the year-window delete from 202611280001_formfav_history.sql.
 -- Does not drop formfav_archive or the 2026-11-28 history tables.
 

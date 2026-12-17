@@ -1,4 +1,5 @@
--- Permanent FormFav copy. NOT applied to production. Apply after 202612260011_auction_house_contacts.sql.
+-- Permanent FormFav copy. NOT applied to production. Apply after 202612270001_dashboard_growth_automation.sql.
+-- Also after 202612260012_race_purse_and_claiming.sql, which owns the purse columns on formfav_races.
 -- Safe to re-run. Adds tables and replaces formfav_history_prune with a no-op. It does not delete rows.
 --
 -- formfav_snapshots keeps every distinct FormFav body Stayblz fetched. The same endpoint, entity and

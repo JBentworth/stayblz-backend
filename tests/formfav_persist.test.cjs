@@ -1,4 +1,4 @@
-// Permanent FormFav snapshots and catalog (migration 202612270001). A repeated body is one row with a
+// Permanent FormFav snapshots and catalog (migration 202612270002). A repeated body is one row with a
 // higher fetch count. A changed body is kept beside it. Cards, entries, payouts, predictions, bias and
 // workouts are upserted. A missing function does not fail the FormFav read. The daily capture asks for
 // today's form, predictions, track bias and results.

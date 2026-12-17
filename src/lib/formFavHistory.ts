@@ -7,7 +7,7 @@
  *   backfillFromStore() once after the first refresh: days saved to R2 (lib/formFavIndex.ts) that already left the
  *                       window (they were saved from 2026-10-26).
  *   A finished day can be rewritten when a fuller result arrives. Older days are not removed.
- *   formfav_history_prune keeps every row (migration 202612270001).
+ *   formfav_history_prune keeps every row (migration 202612270002).
  *
  * Writing is on in production, or with FORMFAV_HISTORY=on; FORMFAV_HISTORY=off turns it off everywhere (e.g. if FormFav
  * doesn't allow keeping their data). Reading is always tried; a database without the tables just has no history
@@ -66,6 +66,12 @@ export function dayPayload(day: idx.Day) {
             distance: r.distance ?? null,
             startTime: r.startTime,
             fieldSize: runners.length || null,
+            purse: r.purse ?? null,
+            purseCurrency: r.purseCurrency ?? null,
+            claimingPrice: r.claimingPrice ?? null,
+            claimingPriceMin: r.claimingPriceMin ?? null,
+            claimingPriceMax: r.claimingPriceMax ?? null,
+            purseSeen: day.money === true,
             runners: runners.map((x) => ({
               key: idx.horseKey(x.name, day.code),
               name: x.name,
@@ -74,6 +80,7 @@ export function dayPayload(day: idx.Day) {
               jockeyKey: idx.personKey(x.jockey) || null,
               trainer: x.trainer,
               trainerKey: idx.personKey(x.trainer) || null,
+              claimingPrice: x.claimingPrice ?? null,
             })),
           };
         })
@@ -88,9 +95,18 @@ export async function saveDay(day: idx.Day) {
 
 /** `${code}/${date}` → races held, for every stored day from `from` on. */
 export async function storedDays(from: string) {
-  const { data, error } = await supabase.from("formfav_history_days").select("code,race_date,races").gte("race_date", from).limit(5000);
+  const full = await supabase.from("formfav_history_days").select("code,race_date,races,money_saved").gte("race_date", from).limit(5000);
+  const missing = full.error && /money_saved|does not exist|schema cache|42703|PGRST204/i.test(String(full.error.message ?? full.error.code ?? ""));
+  const { data, error } = missing
+    ? await supabase.from("formfav_history_days").select("code,race_date,races").gte("race_date", from).limit(5000)
+    : full;
   if (error) throw error;
-  return new Map<string, number>((data ?? []).map((d: any) => [`${d.code}/${String(d.race_date).slice(0, 10)}`, Number(d.races) || 0]));
+  return new Map<string, { races: number; moneySaved: boolean }>(
+    (data ?? []).map((d: any) => [
+      `${d.code}/${String(d.race_date).slice(0, 10)}`,
+      { races: Number(d.races) || 0, moneySaved: missing ? true : d.money_saved === true },
+    ]),
+  );
 }
 
 export interface ArchiveResult {
@@ -117,10 +133,11 @@ export function archiveDays(): Promise<ArchiveResult> {
       const key = `${day.code}/${day.date}`;
       const races = dayPayload(day).length;
       const held = have.get(key);
-      if (held !== undefined && races <= held) continue;
+      const moneyReady = day.money === true;
+      if (held && races <= held.races && (held.moneySaved || !moneyReady)) continue;
       try {
         await saveDay(day);
-        have.set(key, races);
+        have.set(key, { races, moneySaved: moneyReady });
         result.saved++;
       } catch (e) {
         console.error("[formfav-history] saving", day.code, day.date, "failed:", (e as { message?: string })?.message ?? "no detail");
@@ -141,7 +158,7 @@ export function archiveDays(): Promise<ArchiveResult> {
 }
 
 /** Days saved to R2 that are already before the window (and so not in memory): from FIRST_SAVED_DAY / the keep limit. */
-export async function backfillFromStore(have?: Map<string, number>) {
+export async function backfillFromStore(have?: Map<string, { races: number; moneySaved: boolean }>) {
   const out = { saved: 0, failed: 0 };
   const store = idx.savedDayStore();
   if (!store || !historyEnabled()) return out;
@@ -155,7 +172,7 @@ export async function backfillFromStore(have?: Map<string, number>) {
         const day = body ? idx.parseSaved(body, date, code) : null;
         if (!day) continue;
         await saveDay(day);
-        known.set(`${code}/${date}`, dayPayload(day).length);
+        known.set(`${code}/${date}`, { races: dayPayload(day).length, moneySaved: day.money === true });
         out.saved++;
       } catch (e) {
         console.error("[formfav-history] backfill", code, date, "failed:", (e as { message?: string })?.message ?? "no detail");
@@ -208,6 +225,11 @@ export interface HistoryStart {
   fieldSize: number | null;
   jockey: string | null;
   trainer: string | null;
+  purse: number | null;
+  purseCurrency: string | null;
+  claimingPrice: number | null;
+  claimingPriceMin: number | null;
+  claimingPriceMax: number | null;
 }
 export interface HistoryHorse {
   key: string;
@@ -242,6 +264,11 @@ export async function historyHorse(key: string, before: string | null): Promise<
       fieldSize: s.fieldSize ?? null,
       jockey: s.jockey ?? null,
       trainer: s.trainer ?? null,
+      purse: s.purse ?? null,
+      purseCurrency: s.purseCurrency ?? null,
+      claimingPrice: s.claimingPrice ?? null,
+      claimingPriceMin: s.claimingPriceMin ?? null,
+      claimingPriceMax: s.claimingPriceMax ?? null,
     })),
   };
 }

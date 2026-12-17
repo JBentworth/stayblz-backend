@@ -140,7 +140,11 @@ test('meetings: one day, every code and both zones by default, US and Canada onl
     [[TODAY, 'gallops', 'America/New_York', 'ca'], [TODAY, 'gallops', 'America/New_York', 'us'], [TODAY, 'harness', 'America/New_York', 'ca']],
   );
   assert.equal(body.meetings[0].extra, undefined);
-  assert.deepEqual(body.meetings[0].races[0], { number: 1, name: 'Woodbine Opener', distance: '1200m', raceClass: 'MDN', abandoned: false, startTime: TODAY + 'T18:00:00Z', timezone: 'America/New_York', runners: 8 });
+  assert.deepEqual(body.meetings[0].races[0], {
+    number: 1, name: 'Woodbine Opener', distance: '1200m', raceClass: 'MDN', abandoned: false,
+    startTime: TODAY + 'T18:00:00Z', timezone: 'America/New_York', runners: 8,
+    purse: null, purseCurrency: null, purseFormatted: null, claimingPrice: null, claimingPriceMin: null, claimingPriceMax: null,
+  });
   // Same request again: served from the cache, FormFav not asked twice.
   await json('/meetings?from=' + TODAY);
   assert.equal(calls.length, 6);
@@ -173,8 +177,8 @@ test('meetings: one day is read together, and a later outage serves that day mar
   const first = await json('/meetings?from=' + day + '&race_codes=gallops&timezones=America/New_York,America/Los_Angeles');
   assert.ok(max >= 2, 'the zones for one day overlap');
   assert.equal(first.stale, undefined);
-  assert.equal(JSON.stringify(first).includes('odds'), false);
-  assert.equal(JSON.stringify(first).includes('price'), false);
+  assert.equal(JSON.stringify(first).includes('"odds"'), false);
+  assert.equal(JSON.stringify(first).includes('"price"'), false);
   const slugs = first.meetings.map((m) => m.slug);
   answers['/v1/form/meetings'] = saved;
   formFav.clearFormFavReadCache();
@@ -183,8 +187,8 @@ test('meetings: one day is read together, and a later outage serves that day mar
   assert.equal(again.stale, true);
   assert.equal(again.partial, true);
   assert.deepEqual(again.meetings.map((m) => m.slug), slugs);
-  assert.equal(JSON.stringify(again).includes('odds'), false);
-  assert.equal(JSON.stringify(again).includes('price'), false);
+  assert.equal(JSON.stringify(again).includes('"odds"'), false);
+  assert.equal(JSON.stringify(again).includes('"price"'), false);
   const unseen = await json('/meetings?from=' + iso(-9) + '&race_codes=gallops&timezones=America/New_York', 503);
   assert.equal(unseen.error, "FormFav data isn't available right now.");
   answers['/v1/form/meetings'] = saved;
