@@ -141,7 +141,9 @@ export async function requirePaymentMethodOnFile(user: { id: string; role: strin
   if (!settings.enforcePaywalls) return;
   const status = await hasActivePaymentMethod(user.id);
   if (!status.hasPaymentMethodOnFile)
-    throw new BillingError(402, "PAYMENT_METHOD_REQUIRED", "Add a card or bank account on file to use this feature.");
+    throw new BillingError(402, "PAYMENT_METHOD_REQUIRED", "Add a card or bank account on file to use this feature.", {
+      billingMethodsPath: "/billing/methods",
+    });
 }
 
 /** The saved method a charge should use when the request didn't name one. */

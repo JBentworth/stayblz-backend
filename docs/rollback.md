@@ -2,7 +2,7 @@
 
 `SALE_SHORTLIST_PRICE_CENTS` defaults to `4900` ($49 per sale workbook). That price is Stayblz pricing for the workbook. Creating a workbook stores a row in `paid_feature_consents` and requires a saved card or US bank account. It does not send a charge to the processor. If no method is on file, `POST /api/auctions/:auctionId/shortlist-workbooks` answers 402 `PAYMENT_METHOD_REQUIRED` with `setupUrl` `/billing/methods`.
 
-Migration `migrations/202612260010_sale_shortlist_workbooks.sql` is not applied. It creates `paid_feature_consents` if that table is not already there, plus `sale_shortlist_workbooks` and `sale_shortlist_items`. To remove the workbook tables, with approval, after this code is no longer deployed: apply `migrations/202612260010_sale_shortlist_workbooks.down.sql`. That drops the two workbook tables and deletes consent rows whose `feature_key` is `sale_shortlist_workbook`. It does not drop `paid_feature_consents`.
+Migration `migrations/202612260010_sale_shortlist_workbooks.sql` is not applied. It creates `paid_feature_consents` if `202612260008_paid_feature_consents.sql` has not created it yet, and otherwise widens that table's feature and billing-unit checks so `sale_shortlist_workbook` and `per sale workbook` are allowed next to texting, bank linking, collections, and mailed checks. It also adds `sale_shortlist_workbooks` and `sale_shortlist_items`. To remove the workbook tables, with approval, after this code is no longer deployed: apply `migrations/202612260010_sale_shortlist_workbooks.down.sql`. That drops the two workbook tables, deletes consent rows whose `feature_key` is `sale_shortlist_workbook`, and puts the shared checks back to the 008 list. It does not drop `paid_feature_consents`.
 
 # Bank linking
 
@@ -367,6 +367,16 @@ To roll this back, deploy the previous API commit and reload. The extra stakes a
 No flag and no migration. `POST /api/stallions/import` copies a photo into the public bucket `stallion-photos` only when the body sends `rehostPhotos: true`. It replaces a photo already on that bucket only when the body sends `overrideStoredPhotos: true`. Leave both off, or omit them, and the import stores the link the way it did before. An owner-uploaded photo is still left alone. A claimed stallion is still skipped.
 
 To roll back, deploy the previous API commit and reload. Imports stop downloading photos. Files already in `stallion-photos` stay, and a `photo_url` that already points at that bucket still loads. Nothing in the database is dropped. Do not delete objects in that bucket as part of rolling this back: other listings use them.
+
+## Paid feature price approval
+
+Migration `migrations/202612260008_paid_feature_consents.sql` is not applied by deploy. It adds `paid_feature_consents` only. Each row is the price text the person approved, the cents, the billing unit, the terms version (`2026-12-17`), and when they approved it. A later price change keeps the old row.
+
+`GET /api/workspace/billing/feature-consents` and `POST /api/workspace/billing/feature-consents` are for any member of the active stable. The prices are Stayblz Texting (`$0.05` per text segment), Stayblz Bank & Profit Linking (`$9.00` per month per barn), Stayblz Automated Collections (`$19.00` per month per barn), and Stayblz Mailed Checks & Notices (`$2.50` per mailed item). `SMS_PRICE_CENTS_PER_SEGMENT`, `BANK_LINK_PRICE_CENTS_MONTHLY`, `AI_COLLECTIONS_PRICE_CENTS_MONTHLY`, and `POSTGRID_PRICE_CENTS_PER_ITEM` change those amounts.
+
+Linking a bank, turning Collections autopilot on, running that autopilot, mailing a nomination, and sending a barn text each ask for a card or bank account when paywalls are on (`402 PAYMENT_METHOD_REQUIRED`, `billingMethodsPath` `/billing/methods`), then a stored approval of the current price (`402 FEATURE_CONSENT_REQUIRED`). Staff are not blocked. If the table is not there yet, those writes continue and the list says nothing is approved. They do not answer 500. A text from autopilot without that approval is sent as email instead.
+
+To roll this back, deploy the previous API and website. Saved rows stay until someone applies `migrations/202612260008_paid_feature_consents.down.sql`, which drops only that table.
 
 ## Payment method on file
 

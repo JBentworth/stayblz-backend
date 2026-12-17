@@ -6,6 +6,7 @@ export class BillingError extends Error {
     readonly status: number,
     readonly code: string,
     message: string,
+    readonly extra: Record<string, unknown> = {},
   ) {
     super(message);
   }
@@ -91,9 +92,13 @@ export function billingErrorFrom(error: unknown): BillingError {
   return new BillingError(503, "billing_unavailable", "Billing is temporarily unavailable. Please try again.");
 }
 
+export function billingErrorJson(error: BillingError) {
+  return { ...error.extra, error: error.message, code: error.code };
+}
+
 export function sendBillingError(res: Response, error: unknown) {
   const e = billingErrorFrom(error);
-  return res.status(e.status).json({ error: e.message, code: e.code });
+  return res.status(e.status).json(billingErrorJson(e));
 }
 
 /** Runs a Supabase RPC and throws a BillingError on failure. */

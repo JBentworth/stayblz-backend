@@ -4,16 +4,17 @@ begin;
 
 create table if not exists public.paid_feature_consents (
   id uuid primary key default gen_random_uuid(),
-  user_id uuid not null references public.accounts(id) on delete cascade,
-  stable_id uuid references public.member_stables(id) on delete set null,
-  feature_key text not null check (char_length(feature_key) between 1 and 80),
-  price_summary text not null check (char_length(price_summary) between 1 and 160),
-  price_cents integer not null check (price_cents >= 0 and price_cents <= 100000000),
-  billing_unit text not null check (char_length(billing_unit) between 1 and 40),
-  terms_version text not null check (char_length(terms_version) between 1 and 40),
+  user_id uuid not null references auth.users(id) on delete cascade,
+  stable_id uuid references public.member_stables(id) on delete cascade,
+  feature_key text not null,
+  price_summary text not null check (char_length(btrim(price_summary)) between 1 and 240),
+  price_cents integer,
+  billing_unit text not null,
+  terms_version text not null check (char_length(btrim(terms_version)) between 1 and 40),
   accepted_at timestamptz not null default now(),
-  ip_address text not null default '' check (char_length(ip_address) <= 80),
-  user_agent text not null default '' check (char_length(user_agent) <= 300)
+  ip_address text check (ip_address is null or char_length(ip_address) <= 80),
+  user_agent text check (user_agent is null or char_length(user_agent) <= 300),
+  revoked_at timestamptz
 );
 
 alter table public.paid_feature_consents add column if not exists user_id uuid;
@@ -26,6 +27,34 @@ alter table public.paid_feature_consents add column if not exists terms_version 
 alter table public.paid_feature_consents add column if not exists accepted_at timestamptz;
 alter table public.paid_feature_consents add column if not exists ip_address text;
 alter table public.paid_feature_consents add column if not exists user_agent text;
+alter table public.paid_feature_consents add column if not exists revoked_at timestamptz;
+
+-- 202612260008 limits feature_key and billing_unit. Widen those checks so this workbook
+-- can be stored beside texting, bank linking, collections, and mailed checks.
+do $$
+declare r record;
+begin
+  for r in
+    select conname
+    from pg_constraint
+    where conrelid = 'public.paid_feature_consents'::regclass
+      and contype = 'c'
+      and (
+        pg_get_constraintdef(oid) ilike '%feature_key%'
+        or pg_get_constraintdef(oid) ilike '%billing_unit%'
+      )
+  loop
+    execute format('alter table public.paid_feature_consents drop constraint %I', r.conname);
+  end loop;
+end $$;
+
+alter table public.paid_feature_consents
+  add constraint paid_feature_consents_feature_key_check
+  check (feature_key in ('sms', 'bank_link', 'ai_collections', 'postgrid_mail', 'sale_shortlist_workbook'));
+
+alter table public.paid_feature_consents
+  add constraint paid_feature_consents_billing_unit_check
+  check (billing_unit in ('per_segment', 'monthly', 'per_piece', 'per sale workbook'));
 
 create index if not exists paid_feature_consents_user on public.paid_feature_consents (user_id, feature_key, accepted_at desc);
 
