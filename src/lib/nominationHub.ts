@@ -217,7 +217,9 @@ export function upcomingStakes(track: HubTrack, catalog: Catalog, today: string)
       .filter((row) => row.dueOn && row.dueOn >= today);
     if (!deadlines.length) continue;
     deadlines.sort((a, b) => String(a.dueOn).localeCompare(String(b.dueOn)));
-    stakes.push({ id: String(race.id), name: String(race.name ?? ""), deadlines });
+    const sourceUrl = typeof race.source_url === "string" && race.source_url ? race.source_url : null;
+    const sourceLabel = typeof race.source_label === "string" && race.source_label ? race.source_label : null;
+    stakes.push({ id: String(race.id), name: String(race.name ?? ""), deadlines, sourceUrl, sourceLabel });
   }
   stakes.sort((a, b) => String(a.deadlines[0]?.dueOn).localeCompare(String(b.deadlines[0]?.dueOn)) || a.name.localeCompare(b.name));
   return stakes;
