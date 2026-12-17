@@ -115,8 +115,11 @@ test("the hub flag is exact, and a track page lists only links read from the tra
 
   const linked = hub.hubTracks.filter((row) => row.horsemen || row.conditionBook || row.stakes || row.racingOffice || row.association || row.bookkeeper || row.phone);
   assert.ok(linked.length >= 9);
-  assert.equal(hub.hubTracks.length, 55);
-  const addedOn = new Set(["ruidoso-downs", "sweetwater-downs", "weber-downs", "wyoming-downs", "zia-park"]);
+  assert.equal(hub.hubTracks.length, 62);
+  const addedOn = new Set([
+    "ruidoso-downs", "sweetwater-downs", "weber-downs", "wyoming-downs", "zia-park",
+    "gillespie-county-fair", "grants-pass", "nd-horse-park", "pocatello-downs", "sandys-racing", "sunray-park", "thunder-plains",
+  ]);
   for (const row of hub.hubTracks) {
     assert.equal(row.lastVerified, addedOn.has(row.id) ? "2026-12-17" : "2026-12-16");
     if (!row.photo) continue;
@@ -133,7 +136,7 @@ test("the hub flag is exact, and a track page lists only links read from the tra
     assert.ok(row.photo.credit.length > 1);
     const official = row.photo.licence.startsWith("Courtesy of ");
     if (official) {
-      assert.match(row.photo.creditUrl, /^https:\/\/(www\.fingerlakesgaming\.com|www\.nyra\.com|www\.tampabaydowns\.com)\//);
+      assert.match(row.photo.creditUrl, /^https:\/\//);
     } else {
       assert.match(row.photo.licence, /^(CC BY|CC BY-SA|CC0|Public domain)/);
       assert.match(row.photo.creditUrl, /^https:\/\/(commons\.wikimedia\.org|www\.flickr\.com)\//);
@@ -154,7 +157,7 @@ test("the hub flag is exact, and a track page lists only links read from the tra
   }
 
   const all = await get("/api/nominations/tracks");
-  assert.equal(all.body.tracks.length, 55);
+  assert.equal(all.body.tracks.length, 62);
   for (const id of addedOn) assert.ok(all.body.tracks.some((row) => row.id === id), id);
 
   process.env.FEATURE_NOMINATIONS_HUB = "off";

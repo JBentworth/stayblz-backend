@@ -13,7 +13,7 @@ import {
   streamTrackPhoto,
   TrackPhotoError,
 } from "../lib/trackPhotoOverrides";
-import { loadOfficialTrackPhoto } from "../lib/officialTrackPhoto";
+import { loadOfficialTrackPhoto, rehostTrackPhoto } from "../lib/officialTrackPhoto";
 import { refreshStatus } from "../lib/nominationHubRefresh";
 import { utahToday } from "../lib/appTime";
 import { NominationError } from "../lib/nominations";
@@ -104,6 +104,8 @@ router.get("/tracks/:id/official-photo", asyncRoute(async (req, res) => {
   try {
     const file = await loadOfficialTrackPhoto(req.params.id);
     if (!file) return res.status(404).json({ error: "That photo was not found.", code: "not_found" });
+    const hosted = await rehostTrackPhoto(req.params.id, file.body, file.contentType);
+    if (hosted) return res.redirect(302, hosted);
     res.setHeader("Content-Type", file.contentType);
     res.setHeader("Content-Length", String(file.body.length));
     res.setHeader("X-Content-Type-Options", "nosniff");

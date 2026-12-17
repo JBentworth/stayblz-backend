@@ -276,7 +276,9 @@ Migration `migrations/202612250006_track_photo_overrides.sql` is additive and is
 
 ## Track photo seed
 
-Six tracks use a new Commons file at 960px (`Special:FilePath?width=960`): Churchill Downs, Del Mar, Keeneland, Los Alamitos, Monmouth Park, and Oaklawn. Finger Lakes, Saratoga, and Tampa Bay Downs use a photo from the track's own site. Those three hosts are not in the website image policy, so `GET /api/nominations/tracks/:id/official-photo` streams that exact seed URL from this site. The page address is same-origin. An admin upload still replaces the seed photo while `FEATURE_TRACK_PHOTO_UPLOAD` is exactly `on`. Thirty-seven tracks have `photo: null` and show the pastel panel, including Belterra's former social post. Nine earlier photos are unchanged: Colonial Downs, Fonner Park, Charles Town, Horseshoe Indianapolis, Meadowlands, Pimlico, Pleasanton, Ruidoso Downs, and Will Rogers Downs. No new table. To put the previous pictures back, deploy the previous API commit.
+Commons files stay on `Special:FilePath?width=960`. A photo from a track's own site, or any other host the website cannot load directly, is streamed by `GET /api/nominations/tracks/:id/official-photo`. When `SUPABASE_URL` and `SUPABASE_SECRET_KEY` are set, that route also copies the file to the public `stallion-photos` bucket at `tracks/<id>.<ext>` and redirects to that public URL. The same host is already allowed for stallion photos. If storage is not set up, the route sends the image itself. Credit, licence, and the source page stay on the photo, and `takedown` still hides it. An admin upload still replaces the seed photo while `FEATURE_TRACK_PHOTO_UPLOAD` is exactly `on`.
+
+Tracks with no decent free or official photograph keep `photo: null` and show the pastel panel. The seven tracks added with this pass are Gillespie County Fair, Grants Pass, North Dakota Horse Park, Pocatello Downs, Sandy's Racing, Sunray Park, and Thunder Plains Park. No new table. To put the previous pictures back, deploy the previous API commit.
 
 ## Nominations hub tracks
 

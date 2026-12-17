@@ -6,15 +6,19 @@
  */
 import tracks from "../data/nominationHubTracks.json";
 
-const HOSTS = new Set([
-  "fingerlakesgaming.com",
-  "www.fingerlakesgaming.com",
-  "nyra.com",
-  "www.nyra.com",
-  "assetsv2.nyra.com",
-  "tampabaydowns.com",
-  "www.tampabaydowns.com",
+import { supabase } from "./supabase";
+
+/** Hosts the website is already allowed to load in an img tag. Everything else is copied or streamed here. */
+const HOTLINK = new Set([
+  "commons.wikimedia.org",
+  "upload.wikimedia.org",
+  "thumb.wikimedia.org",
+  "live.staticflickr.com",
+  "flickr.com",
+  "www.flickr.com",
 ]);
+
+const PUBLIC_BUCKET = "stallion-photos";
 
 const MAX_BYTES = 10 * 1024 * 1024;
 const CACHE_MS = 60 * 60 * 1000;
@@ -36,9 +40,10 @@ export const officialPhotoDeps: { fetch: OfficialFetch; timeoutMs: number } = {
 
 const cache = new Map<string, { at: number; type: string; body: Buffer }>();
 
-export function isOfficialTrackHost(url: string) {
+export function canHotlink(url: string) {
   try {
-    return HOSTS.has(new URL(url).hostname.toLowerCase());
+    const host = new URL(url).hostname.toLowerCase();
+    return HOTLINK.has(host) || host.endsWith(".supabase.co");
   } catch {
     return false;
   }
@@ -49,8 +54,33 @@ export function officialSeedUrl(trackId: string): string | null {
   const track = (tracks as SeedTrack[]).find((row) => row.id === trackId);
   const photo = track?.photo;
   if (!photo || photo.takedown || photo.type === "social_embed" || !photo.url) return null;
-  if (!isOfficialTrackHost(photo.url)) return null;
+  if (canHotlink(photo.url)) return null;
   return photo.url;
+}
+
+function extOf(contentType: string) {
+  if (contentType.includes("png")) return "png";
+  if (contentType.includes("webp")) return "webp";
+  if (contentType.includes("gif")) return "gif";
+  return "jpg";
+}
+
+/** Copy the seed file into the public photo bucket. Null when storage is not set up. */
+export async function rehostTrackPhoto(trackId: string, body: Buffer, contentType: string): Promise<string | null> {
+  const base = (process.env.SUPABASE_URL ?? "").replace(/\/+$/, "");
+  if (!base || !process.env.SUPABASE_SECRET_KEY) return null;
+  const objectPath = `tracks/${trackId}.${extOf(contentType)}`;
+  try {
+    const { error } = await supabase.storage.from(PUBLIC_BUCKET).upload(objectPath, body, {
+      contentType,
+      upsert: true,
+      cacheControl: "public, max-age=86400",
+    });
+    if (error) return null;
+  } catch {
+    return null;
+  }
+  return `${base}/storage/v1/object/public/${PUBLIC_BUCKET}/${objectPath}`;
 }
 
 export function officialPhotoPath(trackId: string) {

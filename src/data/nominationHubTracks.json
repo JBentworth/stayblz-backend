@@ -63,7 +63,13 @@
     "surfaces": [
       "dirt"
     ],
-    "photo": null,
+    "photo": {
+      "url": "https://assetsv2.nyra.com/filer_public/4e/e7/4ee7aec1-4db4-461c-adb2-68915d737ff1/bel26_gallery_turf_racing_grandstand_1500x1000.jpg",
+      "credit": "Courtesy of Belmont Park",
+      "creditUrl": "https://www.nyra.com/belmont/",
+      "licence": "Courtesy of Belmont Park (official site)",
+      "takedown": false
+    },
     "website": "https://www.nyra.com/belmont/",
     "racingOffice": null,
     "horsemen": "https://www.nyra.com/belmont/horsemen",
@@ -145,7 +151,13 @@
     "city": "Shakopee",
     "state": "MN",
     "surfaces": null,
-    "photo": null,
+    "photo": {
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Canterburyparkfront.jpg?width=960",
+      "credit": "RxS",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Canterburyparkfront.jpg",
+      "licence": "Public domain",
+      "takedown": false
+    },
     "website": "https://www.canterburypark.com/",
     "racingOffice": null,
     "horsemen": null,
@@ -306,7 +318,13 @@
     "city": "Stanton",
     "state": "DE",
     "surfaces": null,
-    "photo": null,
+    "photo": {
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Delaware%20Park%20Race%20Track%2C%20Wilmington%2C%20Delaware%20(66690).jpg?width=960",
+      "credit": "Tichnor Brothers, Publisher",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Delaware%20Park%20Race%20Track%2C%20Wilmington%2C%20Delaware%20(66690).jpg",
+      "licence": "Public domain",
+      "takedown": false
+    },
     "website": null,
     "racingOffice": null,
     "horsemen": null,
@@ -356,7 +374,13 @@
     "surfaces": [
       "turf"
     ],
-    "photo": null,
+    "photo": {
+      "url": "https://www.ellisparkowensborogaming.com/wp-content/uploads/2025/04/ORG_PropertyShot-Large.jpeg",
+      "credit": "Courtesy of Ellis Park",
+      "creditUrl": "https://www.ellisparkowensborogaming.com/",
+      "licence": "Courtesy of Ellis Park (official site)",
+      "takedown": false
+    },
     "website": "https://www.ellisparkowensborogaming.com/",
     "racingOffice": null,
     "horsemen": null,
@@ -390,7 +414,13 @@
     "surfaces": [
       "turf"
     ],
-    "photo": null,
+    "photo": {
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Aerial%20view%20of%20Emerald%20Downs%20racetrack%20from%20the%20west%2001%20(9792648315).jpg?width=960",
+      "credit": "Joe Mabel",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Aerial%20view%20of%20Emerald%20Downs%20racetrack%20from%20the%20west%2001%20(9792648315).jpg",
+      "licence": "CC BY-SA 3.0",
+      "takedown": false
+    },
     "website": null,
     "racingOffice": null,
     "horsemen": null,
@@ -622,6 +652,54 @@
     "contacts": []
   },
   {
+    "id": "gillespie-county-fair",
+    "name": "Gillespie County Fair",
+    "city": null,
+    "state": null,
+    "surfaces": null,
+    "photo": null,
+    "website": "https://gillespiefair.com/",
+    "racingOffice": null,
+    "horsemen": null,
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": null,
+    "association": null,
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": null,
+      "state": null,
+      "surfaces": null
+    },
+    "lastVerified": "2026-12-17",
+    "contacts": []
+  },
+  {
+    "id": "grants-pass",
+    "name": "Grants Pass",
+    "city": null,
+    "state": null,
+    "surfaces": null,
+    "photo": null,
+    "website": null,
+    "racingOffice": null,
+    "horsemen": null,
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": null,
+    "association": null,
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": null,
+      "state": null,
+      "surfaces": null
+    },
+    "lastVerified": "2026-12-17",
+    "contacts": []
+  },
+  {
     "id": "gulfstream",
     "name": "Gulfstream Park",
     "city": "Hallandale Beach",
@@ -631,7 +709,13 @@
       "synthetic",
       "turf"
     ],
-    "photo": null,
+    "photo": {
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Gulfstream%20Park%2C%20at%20Hallandale%2C%20near%20Hollywood%2C%20Florida%2C%20the%20track%20by%20the%20sea.%20One%20of%20the%20nations%20most%20scenic%20race%20courses.jpg?width=960",
+      "credit": "Boston Public Library",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Gulfstream%20Park%2C%20at%20Hallandale%2C%20near%20Hollywood%2C%20Florida%2C%20the%20track%20by%20the%20sea.%20One%20of%20the%20nations%20most%20scenic%20race%20courses.jpg",
+      "licence": "Public domain",
+      "takedown": false
+    },
     "website": "https://www.gulfstreampark.com/",
     "racingOffice": null,
     "horsemen": null,
@@ -776,7 +860,13 @@
     "city": "North Randall",
     "state": "OH",
     "surfaces": null,
-    "photo": null,
+    "photo": {
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Thistledown%20Racino%2C%20North%20Randall%2C%20Ohio.jpg?width=960",
+      "credit": "Nicholas Eckhart",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Thistledown%20Racino%2C%20North%20Randall%2C%20Ohio.jpg",
+      "licence": "CC BY 2.0",
+      "takedown": false
+    },
     "website": null,
     "racingOffice": null,
     "horsemen": null,
@@ -891,7 +981,13 @@
     "surfaces": [
       "turf"
     ],
-    "photo": null,
+    "photo": {
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Laurel%20Park%20Racecourse%20MD1.jpg?width=960",
+      "credit": "Acroterion",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Laurel%20Park%20Racecourse%20MD1.jpg",
+      "licence": "CC BY-SA 4.0",
+      "takedown": false
+    },
     "website": "https://laurelpark.com/",
     "racingOffice": "https://laurelpark.com/horsemen/contact-racing-office",
     "horsemen": "https://laurelpark.com/horsemen/results",
@@ -956,7 +1052,13 @@
       "dirt",
       "turf"
     ],
-    "photo": null,
+    "photo": {
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Lone%20Star%20Park%20panorama.jpg?width=960",
+      "credit": "Allspamme",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Lone%20Star%20Park%20panorama.jpg",
+      "licence": "CC BY-SA 3.0",
+      "takedown": false
+    },
     "website": "https://www.lonestarpark.com/",
     "racingOffice": null,
     "horsemen": "https://www.lonestarpark.com/horsemen-information/",
@@ -1029,7 +1131,13 @@
       "dirt",
       "turf"
     ],
-    "photo": null,
+    "photo": {
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Louisiana%20Downs%20IMG%201409.JPG?width=960",
+      "credit": "Billy Hathorn",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Louisiana%20Downs%20IMG%201409.JPG",
+      "licence": "CC BY-SA 3.0",
+      "takedown": false
+    },
     "website": null,
     "racingOffice": null,
     "horsemen": null,
@@ -1164,6 +1272,37 @@
     "contacts": []
   },
   {
+    "id": "nd-horse-park",
+    "name": "North Dakota Horse Park",
+    "city": "Fargo",
+    "state": "ND",
+    "surfaces": null,
+    "photo": null,
+    "website": "https://www.hrnd.org/",
+    "racingOffice": null,
+    "horsemen": null,
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": null,
+    "association": null,
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": "https://www.hrnd.org/info",
+      "state": "https://www.hrnd.org/info",
+      "surfaces": null
+    },
+    "lastVerified": "2026-12-17",
+    "contacts": [
+      {
+        "role": "Main office",
+        "sourceUrl": "https://www.hrnd.org/info",
+        "lastVerified": "2026-12-17",
+        "address": "5180 19th Ave. N., Fargo, ND"
+      }
+    ]
+  },
+  {
     "id": "oaklawn-racing-casino-resort",
     "name": "Oaklawn Racing Casino Resort",
     "city": "Hot Springs",
@@ -1209,7 +1348,13 @@
     "surfaces": [
       "turf"
     ],
-    "photo": null,
+    "photo": {
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Philadelphia%20Park%20Racetrack%202006.jpg?width=960",
+      "credit": "MikeRa",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Philadelphia%20Park%20Racetrack%202006.jpg",
+      "licence": "CC0",
+      "takedown": false
+    },
     "website": null,
     "racingOffice": null,
     "horsemen": null,
@@ -1311,6 +1456,30 @@
     "contacts": []
   },
   {
+    "id": "pocatello-downs",
+    "name": "Pocatello Downs",
+    "city": "Pocatello",
+    "state": "ID",
+    "surfaces": null,
+    "photo": null,
+    "website": "https://www.idhorseracing.com/",
+    "racingOffice": null,
+    "horsemen": null,
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": null,
+    "association": null,
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": "https://www.idhorseracing.com/",
+      "state": "https://www.idhorseracing.com/",
+      "surfaces": null
+    },
+    "lastVerified": "2026-12-17",
+    "contacts": []
+  },
+  {
     "id": "prairie-meadows",
     "name": "Prairie Meadows",
     "city": "Altoona",
@@ -1390,7 +1559,13 @@
       "dirt",
       "turf"
     ],
-    "photo": null,
+    "photo": {
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Remington%20Park%20Building%20Front.jpg?width=960",
+      "credit": "AveryO",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Remington%20Park%20Building%20Front.jpg",
+      "licence": "CC BY-SA 3.0",
+      "takedown": false
+    },
     "website": "https://www.remingtonpark.com/",
     "racingOffice": null,
     "horsemen": "https://www.remingtonpark.com/horsemen/",
@@ -1569,7 +1744,13 @@
       "dirt",
       "turf"
     ],
-    "photo": null,
+    "photo": {
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/North%20entrance%20Sam%20Houston%20Race%20Park.jpg?width=960",
+      "credit": "FunFindsCitations",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:North%20entrance%20Sam%20Houston%20Race%20Park.jpg",
+      "licence": "CC BY-SA 4.0",
+      "takedown": false
+    },
     "website": null,
     "racingOffice": null,
     "horsemen": null,
@@ -1588,6 +1769,38 @@
     "contacts": []
   },
   {
+    "id": "sandys-racing",
+    "name": "Sandy's Racing",
+    "city": "Ashland",
+    "state": "KY",
+    "surfaces": null,
+    "photo": null,
+    "website": "https://sandyridge.com/",
+    "racingOffice": null,
+    "horsemen": null,
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": null,
+    "association": null,
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": "https://sandyridge.com/",
+      "state": "https://sandyridge.com/",
+      "surfaces": null
+    },
+    "lastVerified": "2026-12-17",
+    "contacts": [
+      {
+        "role": "Race track",
+        "sourceUrl": "https://sandyridge.com/",
+        "lastVerified": "2026-12-17",
+        "address": "11000 Paul Coffey Blvd, Ashland, KY 41102",
+        "phone": "844-726-3971"
+      }
+    ]
+  },
+  {
     "id": "santa-anita",
     "name": "Santa Anita Park",
     "city": "Arcadia",
@@ -1596,7 +1809,13 @@
       "turf",
       "dirt"
     ],
-    "photo": null,
+    "photo": {
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/A%20Close%20Finish%20at%20Santa%20Anita%2C%20Arcadia%2C%20California%20(62704).jpg?width=960",
+      "credit": "Tichnor Brothers, Publisher",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:A%20Close%20Finish%20at%20Santa%20Anita%2C%20Arcadia%2C%20California%20(62704).jpg",
+      "licence": "Public domain",
+      "takedown": false
+    },
     "website": "https://www.santaanita.com/",
     "racingOffice": "https://www.santaanita.com/racing-office/",
     "horsemen": null,
@@ -1708,7 +1927,13 @@
     "city": "Sunland Park",
     "state": "NM",
     "surfaces": null,
-    "photo": null,
+    "photo": {
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Sunland%20Park%20Racetrack.jpeg?width=960",
+      "credit": "B575",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Sunland%20Park%20Racetrack.jpeg",
+      "licence": "CC BY-SA 3.0",
+      "takedown": false
+    },
     "website": null,
     "racingOffice": null,
     "horsemen": null,
@@ -1724,6 +1949,30 @@
       "surfaces": null
     },
     "lastVerified": "2026-12-16",
+    "contacts": []
+  },
+  {
+    "id": "sunray-park",
+    "name": "Sunray Park",
+    "city": null,
+    "state": null,
+    "surfaces": null,
+    "photo": null,
+    "website": "https://www.sunraygaming.com/",
+    "racingOffice": null,
+    "horsemen": null,
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": null,
+    "association": null,
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": null,
+      "state": null,
+      "surfaces": null
+    },
+    "lastVerified": "2026-12-17",
     "contacts": []
   },
   {
@@ -1801,7 +2050,13 @@
     "surfaces": [
       "dirt"
     ],
-    "photo": null,
+    "photo": {
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Downs%20at%20Albuquerque.jpg?width=960",
+      "credit": "Mark O'Keeffe",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Downs%20at%20Albuquerque.jpg",
+      "licence": "CC BY-SA 4.0",
+      "takedown": false
+    },
     "website": "https://abqdowns.com/",
     "racingOffice": null,
     "horsemen": null,
@@ -1824,6 +2079,37 @@
         "lastVerified": "2026-12-16",
         "phone": "505.767.7171",
         "address": "145 Louisiana Blvd. NE, Albuquerque, NM 87108"
+      }
+    ]
+  },
+  {
+    "id": "thunder-plains",
+    "name": "Thunder Plains Park",
+    "city": "Hillsdale",
+    "state": "WY",
+    "surfaces": null,
+    "photo": null,
+    "website": "https://thunderplains.com/",
+    "racingOffice": null,
+    "horsemen": null,
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": null,
+    "association": null,
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": "https://gaming.wyo.gov/pari-mutuel/live-racing/facilities",
+      "state": "https://gaming.wyo.gov/pari-mutuel/live-racing/facilities",
+      "surfaces": null
+    },
+    "lastVerified": "2026-12-17",
+    "contacts": [
+      {
+        "role": "Race track",
+        "sourceUrl": "https://gaming.wyo.gov/pari-mutuel/live-racing/facilities",
+        "lastVerified": "2026-12-17",
+        "address": "1158 County Rd 140, Hillsdale, WY 82002"
       }
     ]
   },
