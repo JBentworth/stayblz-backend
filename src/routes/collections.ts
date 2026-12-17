@@ -208,10 +208,7 @@ router.put(
       await store.writeSettings(st(req).id, next);
       res.json({ settings: { ...next, sms: false } });
     } catch (error) {
-      if (error instanceof BillingError) {
-        res.status(error.status).json({ error: error.message, code: error.code });
-        return;
-      }
+      if (error instanceof BillingError) return res.status(error.status).json({ error: error.message, code: error.code });
       fail(res, error);
     }
   }),
