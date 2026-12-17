@@ -62,6 +62,7 @@ export function featureFlags() {
     nominationsHubRefresh: nominationsHubRefreshOn(),
     nominationMail: nominationMailOn(),
     trackPhotoUpload: trackPhotoUploadOn(),
+    aiCollections: aiCollectionsOn(),
     bankLink: bankLinkOn(),
   };
 }
@@ -129,6 +130,11 @@ export function nominationMailOn() {
 /** Off unless the value is exactly "on". Admin track photo upload stays hidden otherwise. */
 export function trackPhotoUploadOn() {
   return (process.env.FEATURE_TRACK_PHOTO_UPLOAD ?? "").trim() === "on";
+}
+
+/** Off unless the value is exactly "on". Collections stays hidden otherwise. */
+export function aiCollectionsOn() {
+  return (process.env.FEATURE_AI_COLLECTIONS ?? "").trim() === "on";
 }
 
 /** Off unless the value is exactly "on". Bank linking stays hidden otherwise. */
