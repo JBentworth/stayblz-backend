@@ -71,6 +71,7 @@ const PUBLIC_ROUTES = [
   'GET /api/tv/workouts/:id', // share card for Facebook: poster, description, horse, credit, source URL. No private account data.
   'GET /api/public/stallions/:id/sales-history', // auction results already linked to a visible stallion
   'GET /api/auction/sales', // public catalog facts (no stored files, no review queue)
+  'GET /api/auction/sales/:id', // one public sale: dates, house website, and published contact details
   'GET /api/auction/sales/:id/hips',
   'GET /api/auction/hips/:id',
   'GET /api/public/racing/horses/:id/sales-history', // auction results for a published racing horse
