@@ -290,7 +290,7 @@ The track pages are the seed `src/data/nominationHubTracks.json`. City, state, a
 
 ## Nominations hub tracks added 2026-12-17
 
-The seed `src/data/nominationHubTracks.json` also lists Ruidoso Downs, Zia Park, Sweetwater Downs, and Wyoming Downs. Sweetwater Downs is the name the nominations calendar already uses, and the page is the Sweetwater Events Complex in Rock Springs. City, phone, address, and links are only what that track's own site published. A field the site did not publish stays null. Ruidoso Downs has one public-domain Commons photo. The other three have no free photo, so the page shows pastel initials. No new table. To take these four pages down, remove those four objects from the seed and deploy the previous API commit.
+The seed `src/data/nominationHubTracks.json` also lists Ruidoso Downs, Zia Park, Sweetwater Downs, Wyoming Downs, and Weber Downs. Weber Downs is Ogden, Utah. Its address and UQHRA contacts were read from https://www.uqhra.com/. It has no free photo. Sweetwater Downs is the name the nominations calendar already uses, and the page is the Sweetwater Events Complex in Rock Springs. City, phone, address, and links are only what that track's own site published. A field the site did not publish stays null. Ruidoso Downs has one public-domain Commons photo. Zia Park, Sweetwater Downs, Wyoming Downs, and Weber Downs have no free photo, so those pages show pastel initials. No new table. To take these pages down, remove those objects from the seed and deploy the previous API commit.
 
 ## Nominations hub refresh
 
@@ -337,6 +337,12 @@ The remembered answers live in the process. Deploy the previous API commit and r
 `migrations/202612250001_read_indexes.sql` adds `auction_hip_index_recent`, `auction_sales_year_name`, and `racing_runners_race_finish`. It is not applied. The routes work without it. Apply it only with Jason's approval, with the API that reads those tables. Its down file drops only those three indexes:
 
 `migrations/202612250001_read_indexes.down.sql`
+
+## Stallion import photos
+
+No flag and no migration. `POST /api/stallions/import` copies a photo into the public bucket `stallion-photos` only when the body sends `rehostPhotos: true`. It replaces a photo already on that bucket only when the body sends `overrideStoredPhotos: true`. Leave both off, or omit them, and the import stores the link the way it did before. An owner-uploaded photo is still left alone. A claimed stallion is still skipped.
+
+To roll back, deploy the previous API commit and reload. Imports stop downloading photos. Files already in `stallion-photos` stay, and a `photo_url` that already points at that bucket still loads. Nothing in the database is dropped. Do not delete objects in that bucket as part of rolling this back: other listings use them.
 
 ## Dam's sire
 
