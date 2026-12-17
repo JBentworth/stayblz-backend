@@ -79,6 +79,7 @@ test("switched-off features are hidden and the rest of a horse still works", asy
     nominationsBulkVerify: false,
     nominationsHub: false,
     nominationsHubRefresh: false,
+    nominationMail: false,
   });
   const { stableInventoryCardsOn } = require("../dist/lib/features");
   process.env.FEATURE_STABLE_INVENTORY_CARDS = "ON";

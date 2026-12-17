@@ -15,5 +15,6 @@ for (const name of [
   "REGISTRY_INGEST_SECRET", "REGISTRY_INBOUND_SECRET",
   // 2026-12-16: the payment processor too: tests use the Stayblz test processor or a pretend Stripe, never a real key.
   "BILLING_PROVIDER", "STRIPE_SECRET_KEY", "STRIPE_PUBLISHABLE_KEY", "STRIPE_WEBHOOK_SECRET", "STRIPE_CONNECT_WEBHOOK_SECRET",
+  "POSTGRID_API_KEY", "POSTGRID_BANK_ACCOUNT_ID", "POSTGRID_WEBHOOK_SECRET", "FEATURE_NOMINATION_MAIL",
 ])
   process.env[name] = "";

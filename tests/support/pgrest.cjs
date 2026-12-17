@@ -299,6 +299,8 @@ const MIGRATIONS = [
   "202612250001_read_indexes.sql",
   // Not applied to production. The hub refresh reads these tables only after someone applies the migration.
   "202612250003_nominations_hub_refresh.sql",
+  // Not applied to production. The mail table waits for approval.
+  "202612250004_nomination_mailings.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */

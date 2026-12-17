@@ -39,6 +39,7 @@ import registryMembershipRoutes from "./routes/registryMemberships";
 import featureRoutes from "./routes/features";
 import nominationRoutes from "./routes/nominations";
 import nominationPayRoutes from "./routes/nominationPay";
+import nominationMailRoutes, { nominationMailAdminRoutes } from "./routes/nominationMail";
 import adminNominationPayRoutes from "./routes/adminNominationPay";
 import adminNominationRoutes from "./routes/adminNominations";
 import gifRoutes from "./routes/gifs";
@@ -144,6 +145,8 @@ app.use((req, res, next) => {
   // The processor's webhooks are checked against their raw body, so routes/billingWebhook.ts reads it itself.
   if (((largeBodyPath.test(req.path) || taskBodyPath.test(req.path)) && req.method !== "GET") || req.path.startsWith("/api/billing/webhook/"))
     return next();
+  // PostGrid signs the raw body. routes/nominationMail.ts reads it itself.
+  if (req.path === "/api/nominations/mail/postgrid") return next();
   smallJson(req, res, next);
 });
 app.use("/api", (req, res, next) => {
@@ -317,8 +320,10 @@ app.use("/api/avatars", avatarRoutes);
 app.use("/api/gifs", gifRoutes);
 // Notification settings + Web Push devices (signed in). Stayblz Chat is the first feature that notifies.
 app.use("/api/notifications", notificationRoutes);
+app.use("/api/nominations", nominationMailRoutes);
 app.use("/api/nominations", nominationPayRoutes);
 app.use("/api/nominations", nominationRoutes);
+app.use("/api/admin/nominations", nominationMailAdminRoutes);
 app.use("/api/admin/nominations", adminNominationPayRoutes);
 app.use("/api/admin/nominations", adminNominationRoutes);
 app.use("/api/admin/racing", adminRacingRoutes);

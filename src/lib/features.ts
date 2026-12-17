@@ -60,6 +60,7 @@ export function featureFlags() {
     nominationsBulkVerify: nominationsBulkVerifyOn(),
     nominationsHub: nominationsHubOn(),
     nominationsHubRefresh: nominationsHubRefreshOn(),
+    nominationMail: nominationMailOn(),
   };
 }
 
@@ -116,6 +117,11 @@ export function nominationsHubOn() {
 /** Off unless the value is exactly "on". The twice-weekly hub refresh stays idle otherwise. */
 export function nominationsHubRefreshOn() {
   return (process.env.NOMINATIONS_HUB_REFRESH ?? "").trim() === "on";
+}
+
+/** Off unless the value is exactly "on". Mail-my-nomination stays hidden otherwise. */
+export function nominationMailOn() {
+  return (process.env.FEATURE_NOMINATION_MAIL ?? "").trim() === "on";
 }
 
 const hidden = (res: Response) => res.status(404).json({ error: "Route not found.", code: "route_not_found" });
