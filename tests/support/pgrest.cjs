@@ -321,6 +321,8 @@ const MIGRATIONS = [
   "202612260011_auction_house_contacts.sql",
   // Not applied to production. Sale-Day Shortlist workbooks wait for approval.
   "202612260010_sale_shortlist_workbooks.sql",
+  // Not applied to production. Dashboard visits, horse-follow prompts, the weekly digest, and horse share counts.
+  "202612270001_dashboard_growth_automation.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */

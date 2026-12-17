@@ -7,6 +7,7 @@ import { text } from "../lib/workspace";
 import { accountActive, coOwnedIds } from "../lib/communityHorses";
 import * as idx from "../lib/formFavIndex";
 import { historyHorse } from "../lib/formFavHistory";
+import { queueHorseDiscovery } from "../lib/horseDiscovery";
 const router = Router();
 router.use(requireAuth);
 router.use((req, res, next) => {
@@ -379,6 +380,7 @@ router.post(
       if (known) return res.status(followFailures[known][0]).json({ error: followFailures[known][1] });
       return res.status(503).json({ error: "Your follow could not be saved. Please try again." });
     }
+    if (kind === "horse" && on) queueHorseDiscovery({ actor: userId(req), verb: "followed", racingId: id });
     res.json({ state: data });
   }),
 );

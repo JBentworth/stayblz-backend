@@ -96,6 +96,14 @@ const PUBLIC_ROUTES = [
   'GET /api/public/posts/:id/avatar',
   'GET /api/public/posts/:id/images/:image',
   'POST /api/public/posts/:id/share',
+  // Horse share cards: public fields only. Private horses, care notes, and owner contact stay 404.
+  'GET /api/public/brand.png', // Stayblz card used when a horse has no photo
+  'GET /api/public/horses/:id/share',
+  'GET /api/public/horses/:id/card', // Open Graph / Twitter card HTML
+  'GET /api/public/horses/:id/photo', // cover photo of a members-visible horse only
+  'POST /api/public/horses/:id/share',
+  'GET /api/public/racing-horses/share', // race-data horse by code and name
+  'GET /h/:id', // same HTML card on the short link
   // Published racing data (no login, like any racing site).
   'GET /api/public/racing-overview',
   'GET /api/public/racing/calendar',

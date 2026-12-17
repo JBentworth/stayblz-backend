@@ -1,0 +1,192 @@
+/**
+ * Public horse share cards. No sign-in for the preview.
+ * Stable horses that every member can see, published racing horses, and Virtual Stable
+ * race-data horses (uuid, racing horse id, `ff_` base64url JSON, or `gallops|name`).
+ *   GET  /api/public/horses/:id/share
+ *   GET  /api/public/horses/:id/card     HTML unfurl (og + twitter)
+ *   GET  /api/public/horses/:id/photo    cover photo, public horses only
+ *   POST /api/public/horses/:id/share    { network } counts one share
+ *   GET  /api/public/racing-horses/share?code=&name=
+ *   GET  /h/:id                          same HTML card. Share links use https://stayblz-app.com/h/<id>
+ */
+import { Router, type Request, type Response } from "express";
+import { asyncRoute } from "../middleware/asyncRoute";
+import { authLimit } from "../middleware/authLimits";
+import { optionalAuth, type AuthenticatedRequest } from "../middleware/auth";
+import { isUuid } from "../middleware/stable";
+import { communityStorage, IMAGE_TYPES } from "../lib/communityStorage";
+import { withoutMetadata } from "../lib/photoMetadata";
+import { brandPng } from "../lib/brandMark";
+import { schemaMissing, warnOnce } from "../lib/schemaGap";
+import { supabase } from "../lib/supabase";
+import {
+  horseCardHtml,
+  horseShareUrl,
+  publicHorse,
+  publicRaceByName,
+  SHARE_NETWORKS,
+  type HorseCard,
+} from "../lib/horseShare";
+
+const router = Router();
+const readLimit = authLimit("public-horse", 300, 60_000);
+const photoLimit = authLimit("public-horse-photo", 600, 60_000);
+const shareLimit = authLimit("public-horse-share", 30, 10 * 60_000);
+
+const missing = (res: Response) => res.status(404).json({ error: "That horse isn't available." });
+
+function refOf(req: Request) {
+  const ref = req.query.ref;
+  return typeof ref === "string" ? ref : null;
+}
+
+function sourceOf(req: Request) {
+  const source = req.query.utm_source;
+  return typeof source === "string" ? source : null;
+}
+
+export function cardJson(card: HorseCard, ref: string | null) {
+  return {
+    id: card.id,
+    source: card.source,
+    name: card.name,
+    photoUrl: card.photoUrl,
+    breed: card.breed,
+    sex: card.sex,
+    age: card.age,
+    foalYear: card.foalYear,
+    color: card.color,
+    status: card.status,
+    sire: card.sire,
+    dam: card.dam,
+    damSire: card.damSire,
+    trainer: card.trainer,
+    starts: card.starts,
+    wins: card.wins,
+    places: card.top3,
+    earnings: card.earnings,
+    earningsCents: card.earnings == null ? null : card.earnings * 100,
+    top3: card.top3,
+    recentRaces: card.recentRaces,
+    logCount: card.statsWindow === "career" ? card.starts : card.recentRaces,
+    statsWindow: card.statsWindow,
+    formfavKey: card.formfavKey,
+    formfavCode: card.formfavCode,
+    code: card.formfavCode,
+    profilePath: card.profilePath,
+    sharedBy: card.sharedBy,
+    shareUrl: horseShareUrl(card.id, ref, null),
+  };
+}
+
+export async function sendHorseCard(req: Request, res: Response) {
+  const card = await publicHorse(req.params.id, refOf(req));
+  if (!card) return missing(res);
+  const page = horseShareUrl(card.id, refOf(req), sourceOf(req));
+  res.setHeader("Content-Type", "text/html; charset=utf-8");
+  res.setHeader("Cache-Control", "public, max-age=300");
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.send(horseCardHtml(card, page));
+}
+
+router.get(
+  "/:id/share",
+  readLimit,
+  asyncRoute(async (req, res) => {
+    const card = await publicHorse(req.params.id, refOf(req));
+    if (!card) return missing(res);
+    res.set("Cache-Control", "public, max-age=60");
+    res.json(cardJson(card, refOf(req)));
+  }),
+);
+
+router.get("/:id/card", readLimit, asyncRoute(sendHorseCard));
+
+router.get(
+  "/:id/photo",
+  photoLimit,
+  asyncRoute(async (req, res) => {
+    if (!isUuid(req.params.id)) return missing(res);
+    const card = await publicHorse(req.params.id, null);
+    if (!card?.photoUrl || card.source !== "stable") return missing(res);
+    const { data: horse } = await supabase.from("owner_horses").select("cover_image_id").eq("id", req.params.id).maybeSingle();
+    if (!horse?.cover_image_id) return missing(res);
+    const { data: image } = await supabase
+      .from("owner_horse_images")
+      .select("path,content_type,kind")
+      .eq("id", horse.cover_image_id)
+      .eq("horse_id", req.params.id)
+      .maybeSingle();
+    const type = image?.content_type ?? "";
+    const check = IMAGE_TYPES[type];
+    if (!image?.path || image.kind === "video" || !check) return missing(res);
+    let file: Buffer;
+    try {
+      file = await communityStorage.download(image.path);
+    } catch {
+      return missing(res);
+    }
+    if (!check(file)) return missing(res);
+    const picture = type === "image/gif" ? file : withoutMetadata(file, type);
+    if (!picture) return missing(res);
+    res.setHeader("Content-Type", type);
+    res.setHeader("Content-Disposition", "inline");
+    res.setHeader("Content-Length", String(picture.length));
+    res.setHeader("Cache-Control", "public, max-age=3600");
+    res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
+    res.end(picture);
+  }),
+);
+
+router.post(
+  "/:id/share",
+  shareLimit,
+  optionalAuth,
+  asyncRoute(async (req, res) => {
+    const network = typeof req.body?.network === "string" ? req.body.network.trim().toLowerCase() : "";
+    if (!(SHARE_NETWORKS as readonly string[]).includes(network))
+      return res.status(400).json({ error: "Choose where you're sharing this." });
+    const card = await publicHorse(req.params.id, null);
+    if (!card) return missing(res);
+    const sharer = (req as AuthenticatedRequest).user?.id;
+    const row: { horse_key: string; network: string; sharer_id?: string } = { horse_key: card.horseKey, network };
+    if (isUuid(sharer)) row.sharer_id = sharer;
+    const saved = await supabase.from("horse_shares").insert(row).select("id");
+    if (saved.error) {
+      if (schemaMissing(saved.error)) {
+        warnOnce("horse-shares", "[horse-share] share count skipped (migration not applied)");
+        return res.json({ ok: true, shares: 0, saved: false });
+      }
+      return res.status(503).json({ error: "That share couldn't be counted. Try again." });
+    }
+    const total = await supabase.from("horse_shares").select("id", { count: "exact", head: true }).eq("horse_key", card.horseKey);
+    const shares = typeof total.count === "number" ? total.count : (total.data?.length ?? 1);
+    res.json({ ok: true, shares, saved: true });
+  }),
+);
+
+export const horsePage = [readLimit, asyncRoute(sendHorseCard)] as const;
+
+/** GET /api/public/racing-horses/share?code=&name= — a race-data horse when the id is not a uuid. */
+export const racingHorseShare = [
+  readLimit,
+  asyncRoute(async (req: Request, res: Response) => {
+    const code = typeof req.query.code === "string" ? req.query.code : "";
+    const name = typeof req.query.name === "string" ? req.query.name : "";
+    const card = await publicRaceByName(code, name, refOf(req));
+    if (!card) return missing(res);
+    res.set("Cache-Control", "public, max-age=60");
+    res.json(cardJson(card, refOf(req)));
+  }),
+] as const;
+
+export function sendBrand(_req: Request, res: Response) {
+  const png = brandPng();
+  res.setHeader("Content-Type", "image/png");
+  res.setHeader("Content-Length", String(png.length));
+  res.setHeader("Cache-Control", "public, max-age=86400");
+  res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
+  res.end(png);
+}
+
+export default router;
