@@ -282,6 +282,15 @@ test("a Quarter Horse result opens its own page, and 'Name Pending' is never a n
     const opened = await openIndexedHip({ hipIndexId: hit.hipIndexId, buyerId: null, idempotencyKey: null, unlock: false });
     assert.equal(opened.state, "page");
     assert.match(JSON.stringify(opened.page.sections), /SUMOKIN SI 103/);
+    delete process.env.FEATURE_QH_CATALOGS;
+    delete process.env.CATALOG_RESOLVE_ONLINE;
+    const direct = await openIndexedHip({ hipIndexId: hit.hipIndexId, buyerId: null, idempotencyKey: null, unlock: false });
+    assert.equal(direct.state, "page");
+    assert.match(JSON.stringify(direct.page.sections), /SUMOKIN SI 103/);
+    const hidden = await searchCatalog({ name: "Gunsumoke", breed: "QH" });
+    assert.equal(hidden.results.length, 0);
+    process.env.FEATURE_QH_CATALOGS = "on";
+    process.env.CATALOG_RESOLVE_ONLINE = "on";
     const record = await catalogHipRecord(hit.hipIndexId);
     assert.equal(record.title, "Gunsumoke");
     assert.equal((await searchCatalog({ name: "Name Pending", breed: "QH" })).results.length, 0);
