@@ -323,6 +323,8 @@ const MIGRATIONS = [
   "202612260010_sale_shortlist_workbooks.sql",
   // Not applied to production. Dashboard visits, horse-follow prompts, the weekly digest, and horse share counts.
   "202612270001_dashboard_growth_automation.sql",
+  // Not applied to production. Barn-client Stayblz invites and the linked member column.
+  "202612280001_billing_client_stayblz_invites.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */
