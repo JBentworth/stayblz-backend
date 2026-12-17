@@ -282,6 +282,12 @@ No flag and no migration. My schedule lists the next verified payment for a race
 
 To roll back, deploy the previous API commit and reload. The schedule goes back to pointed horses and expected foals only. No tables change.
 
+## Track photo upload
+
+`FEATURE_TRACK_PHOTO_UPLOAD` is off unless it is exactly `on`. Missing, empty, `ON`, or `true` leaves it off. `GET /api/features` reports `trackPhotoUpload`. While it is off, `POST` and `DELETE /api/nominations/tracks/:id/photo` answer 404 and the track pages keep the seed photo. An admin (the role the person is acting with) can upload a JPG, PNG, or WebP up to 10 MB, with an optional credit and an optional https source link. The file is stored the same way other member uploads are stored: the private R2 folder when that is configured, otherwise the private Supabase bucket. The page loads it from `/api/nominations/tracks/:id/photo`, which is same-origin. Removing the override deletes that row and the stored file. The page then shows the seed photo, or the pastel panel when the seed has none.
+
+Migration `migrations/202612250006_track_photo_overrides.sql` is additive and is not applied until someone applies it. The down file drops only `nomination_track_photo_overrides`. Turn the flag on by hand with `.github/workflows/track-photo-upload-on.yml` (`Turn on track photo upload`). That workflow does not run the migration. To turn the upload off, set `FEATURE_TRACK_PHOTO_UPLOAD` to anything other than `on`, or delete it, and reload. Existing overrides stay in the table and are ignored until the flag is `on` again.
+
 ## Nominations hub tracks
 
 `FEATURE_NOMINATIONS_HUB` is off unless it is exactly `on`. Missing, empty, `ON`, or `off` leaves it off. `GET /api/features` reports `nominationsHub`. While it is off, `GET /api/nominations/tracks/:id` answers 404 and `GET /api/nominations/tracks` stays the calendar track list.

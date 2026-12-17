@@ -62,6 +62,7 @@ export function featureFlags() {
     nominationsHubRefresh: nominationsHubRefreshOn(),
     nominationMail: nominationMailOn(),
     nominationManualPayments: nominationManualPaymentsOn(),
+    trackPhotoUpload: trackPhotoUploadOn(),
   };
 }
 
@@ -128,6 +129,11 @@ export function nominationMailOn() {
 /** Off unless the value is exactly "on". Recorded outside payments stay hidden otherwise. */
 export function nominationManualPaymentsOn() {
   return (process.env.FEATURE_NOMINATION_MANUAL_PAYMENTS ?? "").trim() === "on";
+}
+
+/** Off unless the value is exactly "on". Admin track photo upload stays hidden otherwise. */
+export function trackPhotoUploadOn() {
+  return (process.env.FEATURE_TRACK_PHOTO_UPLOAD ?? "").trim() === "on";
 }
 
 const hidden = (res: Response) => res.status(404).json({ error: "Route not found.", code: "route_not_found" });
