@@ -609,7 +609,13 @@ function card(catalog: Catalog, race: Record<string, unknown>, today: string) {
     nextDueOn: day(next?.due_on),
     nextLabel: next?.label ?? "",
     nextAmountCents: next?.amount_cents ?? null,
-    deadlines: deadlines.map((row) => ({ dueOn: day(row.due_on), label: row.label ?? "" })),
+    deadlines: deadlines.map((row) => ({
+      id: row.id,
+      kind: row.kind ?? "",
+      label: row.label ?? "",
+      dueOn: day(row.due_on),
+      amountCents: typeof row.amount_cents === "number" ? row.amount_cents : null,
+    })),
     nextDeadline: next
       ? { id: next.id, kind: next.kind, label: next.label ?? "", dueOn: day(next.due_on), amountCents: next.amount_cents ?? null }
       : null,
@@ -719,6 +725,33 @@ export async function listFilters(query: Record<string, unknown> = {}) {
 /** Dates from today still fit. The rows that used to fill this cap were older than today. */
 const CALENDAR_ITEM_CAP = 500;
 
+/** Paid marks for the signed-in owner's horses. Empty unless the manual-payments flag is exactly on. */
+async function viewerPaidMarks(viewer: string): Promise<Map<string, "paid_manual" | "paid_stayblz">> {
+  const marks = new Map<string, "paid_manual" | "paid_stayblz">();
+  if (!nominationManualPaymentsOn() || !isUuid(viewer)) return marks;
+  const owned = await supabase.from("owner_horses").select("id").eq("owner_id", viewer).limit(80);
+  if (owned.error || !owned.data?.length) return marks;
+  const horseIds = owned.data.map((row) => String(row.id));
+  const [manual, nominations] = await Promise.all([
+    supabase.from("nomination_manual_payments").select("deadline_id").in("horse_id", horseIds).limit(500),
+    supabase.from("horse_nominations").select("id").in("horse_id", horseIds).limit(200),
+  ]);
+  if (!manual.error) {
+    for (const row of manual.data ?? []) if (row.deadline_id) marks.set(String(row.deadline_id), "paid_manual");
+  } else if (dbProblem(manual.error) !== "missing") {
+    return marks;
+  }
+  const nominationIds = nominations.error ? [] : (nominations.data ?? []).map((row) => String(row.id));
+  if (!nominationIds.length) return marks;
+  const payments = await supabase.from("horse_nomination_payments").select("deadline_id,status").in("nomination_id", nominationIds).limit(500);
+  if (payments.error) return marks;
+  for (const row of payments.data ?? []) {
+    if (!row.deadline_id || !["paid", "confirmed", "mailed"].includes(String(row.status))) continue;
+    marks.set(String(row.deadline_id), "paid_stayblz");
+  }
+  return marks;
+}
+
 export async function listRaces(query: Record<string, unknown>, viewer = "") {
   const month = text(query.month);
   const askedFrom = text(query.from);
@@ -789,9 +822,17 @@ export async function listRaces(query: Record<string, unknown>, viewer = "") {
     .map((race) => card(catalog, race, today))
     .sort((a, b) => a.sort.localeCompare(b.sort) || String(a.name).localeCompare(String(b.name)));
   const page = ordered.slice(offset, offset + limit).map(({ sort: _sort, ...race }) => race);
+  const paid = await viewerPaidMarks(viewer);
+  const marked = page.map((race) => ({
+    ...race,
+    deadlines: (race.deadlines as { id?: string }[]).map((row) => {
+      const status = row.id ? paid.get(String(row.id)) : undefined;
+      return status ? { ...row, viewerStatus: status } : row;
+    }),
+  }));
   const counts = await raceDocumentCounts(page.map((race) => race.id as string));
   const fits = await fitsByRace(viewer, catalog, page.map((race) => race.id as string));
-  const withCounts = page.map((race) => ({
+  const withCounts = marked.map((race) => ({
     ...race,
     documentCount: counts.get(race.id as string) ?? 0,
     fitsHorseCount: fits.get(race.id as string)?.eligible ?? 0,
