@@ -310,14 +310,17 @@ test("public pages return facts only, and a new stallion is matched without cros
   assert.equal(page.data.hip.sale.breed, "TB");
   assert.equal(page.data.hip.sourceUrl, "https://obscatalog.com/2026/147/83.pdf");
 
-  const sales = await call(null, "/api/auction/sales?breed=TB");
+  const sales = await call(null, "/api/auction/sales?breed=TB&pageSize=200");
   assert.equal(sales.status, 200);
-  assert.equal(sales.data.sales.length, 1);
-  assert.equal(sales.data.sales[0].name, "OBS Winter Mixed");
-  const found = await call(null, `/api/auction/sales/${sales.data.sales[0].id}/hips?q=catalog`);
+  const obs = sales.data.sales.find((sale) => sale.name === "OBS Winter Mixed");
+  assert.ok(obs, "a past sale with imported hips stays on the list");
+  assert.ok(sales.data.sales[0].when === "upcoming" || sales.data.sales[0].when === "live");
+  const found = await call(null, `/api/auction/sales/${obs.id}/hips?q=catalog`);
   assert.equal(found.data.hips.length, 1);
   assert.equal(found.data.hips[0].horseName, "Catalog Star (IRE)");
-  assert.equal((await call(null, "/api/auction/sales?breed=QH")).data.sales.length, 0);
+  const quarter = await call(null, "/api/auction/sales?breed=QH&pageSize=200");
+  assert.ok(quarter.data.sales.some((sale) => sale.name === "Winter Mixed Sale" && sale.start_date === "2027-01-14" && sale.hipCount === 1063));
+  assert.equal(quarter.data.sales.some((sale) => sale.name === "Los Alamitos Equine Sale"), false);
 
   const horse = await db.query(
     `insert into racing_horses (name, country, foaled_year, sex, sire, dam, breed)
