@@ -1,0 +1,89 @@
+{
+  "trackSlugs": ["turf-paradise-azqra"],
+  "sourceUrl": "https://www.azqra.com/pdf/2026-27/2026-27%20TUP%20QH%20time%20of%20entry%20Stake%20Schedule.pdf",
+  "sourceLabel": "2026/27 Turf Paradise QH stakes schedule",
+  "races": [
+    {
+      "name": "Wayne Brasher Memorial",
+      "year": 2026,
+      "raceDateStart": "2026-11-28",
+      "distance": "300 yards",
+      "purseAddedCents": 2500000,
+      "eligibilityBreed": "quarter_horse",
+      "ageMin": 3,
+      "eligibilitySexes": [],
+      "eligibilityNote": "Time of entry. $700 ($500 purse, $200 hair testing)."
+    },
+    {
+      "name": "Mike Hastings Memorial",
+      "year": 2027,
+      "raceDateStart": "2027-01-02",
+      "distance": "300 yards",
+      "purseAddedCents": 2500000,
+      "eligibilityBreed": "quarter_horse",
+      "ageMin": 3,
+      "eligibilitySexes": ["filly", "mare"],
+      "eligibilityNote": "Time of entry. $700 ($500 purse, $200 hair testing)."
+    },
+    {
+      "name": "Mark Villa Maiden Stake",
+      "year": 2027,
+      "raceDateStart": "2027-01-30",
+      "trialsText": "January 9, 2027",
+      "finalsText": "January 30, 2027",
+      "distance": "300 yards",
+      "purseAddedCents": 1500000,
+      "eligibilityBreed": "quarter_horse",
+      "ageMin": 3,
+      "ageMax": 3,
+      "eligibilitySexes": [],
+      "eligibilityNote": "Time of entry. Trials January 9, 2027. Finals January 30, 2027. $700 ($500 purse, $200 hair testing)."
+    },
+    {
+      "name": "Allred Brothers Stake",
+      "year": 2027,
+      "raceDateStart": "2027-02-06",
+      "distance": "350 yards",
+      "purseAddedCents": 2500000,
+      "eligibilityBreed": "quarter_horse",
+      "ageMin": 3,
+      "eligibilitySexes": [],
+      "eligibilityNote": "Time of entry. $700 ($500 purse, $200 hair testing)."
+    },
+    {
+      "name": "Desert Classic Derby",
+      "year": 2027,
+      "raceDateStart": "2027-02-20",
+      "distance": "350 yards",
+      "purseAddedCents": 2500000,
+      "eligibilityBreed": "quarter_horse",
+      "ageMin": 3,
+      "ageMax": 3,
+      "eligibilitySexes": [],
+      "eligibilityNote": "Time of entry. For a list of eligible stallions, contact AQRA. $700 ($500 purse, $200 hair testing)."
+    },
+    {
+      "name": "The Spring Fling",
+      "year": 2027,
+      "raceDateStart": "2027-03-21",
+      "distance": "350 yards",
+      "purseAddedCents": 2500000,
+      "eligibilityBreed": "quarter_horse",
+      "ageMin": 3,
+      "eligibilitySexes": ["filly", "mare"],
+      "eligibilityNote": "Time of entry. $700 ($500 purse, $200 hair testing)."
+    },
+    {
+      "name": "Mark T Bars Stake",
+      "year": 2027,
+      "raceDateStart": "2027-04-24",
+      "distance": "350 yards",
+      "purseAddedCents": 2500000,
+      "eligibilityBreed": "quarter_horse",
+      "ageMin": 3,
+      "stateBred": "AZ",
+      "eligibilitySexes": [],
+      "eligibilityNote": "Time of entry. Arizona-bred. $700 ($500 purse, $200 hair testing)."
+    }
+  ]
+}

@@ -28,6 +28,7 @@ import {
 } from "./nominationEligibility";
 import { notifyAfter } from "./notify";
 import { nominationManualPaymentsOn } from "./features";
+import { applyProgram, horseEligibilityLine, horsePaymentLine } from "./nominationProgram";
 import { supabase } from "./supabase";
 import { isUuid } from "../middleware/stable";
 
@@ -588,9 +589,12 @@ function nextOpen(deadlines: Record<string, unknown>[], today: string) {
 }
 
 function card(catalog: Catalog, race: Record<string, unknown>, today: string) {
+  const track = race.track_id ? catalog.tracks.get(race.track_id as string) : undefined;
+  const programmed = applyProgram(track, race);
+  const shown = programmed.race;
   const deadlines = deadlinesFor(catalog, race.id as string);
   const next = nextOpen(deadlines, today);
-  const track = race.track_id ? catalog.tracks.get(race.track_id as string) : undefined;
+  const rules = rulesOf(shown);
   return {
     id: race.id,
     name: race.name,
@@ -605,7 +609,12 @@ function card(catalog: Catalog, race: Record<string, unknown>, today: string) {
     seriesKey: text(race.series_key),
     regionIds: regionsOf(catalog, race.id as string).map((region) => region.id),
     regions: regionsOf(catalog, race.id as string),
-    raceDateStart: day(race.race_date_start),
+    raceDateStart: day(shown.race_date_start),
+    trialsText: text(shown.trials_text),
+    finalsText: text(shown.finals_text),
+    eligibilityNote: text(shown.eligibility_note),
+    eligibilityBreed: rules.eligibilityBreed,
+    programUrl: programmed.programUrl,
     nextDueOn: day(next?.due_on),
     nextLabel: next?.label ?? "",
     nextAmountCents: next?.amount_cents ?? null,
@@ -620,8 +629,8 @@ function card(catalog: Catalog, race: Record<string, unknown>, today: string) {
       ? { id: next.id, kind: next.kind, label: next.label ?? "", dueOn: day(next.due_on), amountCents: next.amount_cents ?? null }
       : null,
     deadlineCount: deadlines.length,
-    ...listedFacts(race),
-    eligibilitySummary: describeRace(rulesOf(race)).summary,
+    ...listedFacts(shown),
+    eligibilitySummary: describeRace(rules).summary,
     disclaimer: DISCLAIMER,
     provenance: provenance(race, text(race.official_page_url) || text(race.form_url)),
     sort: day(next?.due_on) ?? "9999-99-99",
@@ -808,7 +817,8 @@ export async function listRaces(query: Record<string, unknown>, viewer = "") {
       if (!idHit && !slugHit) return false;
     }
     if (stateSet.size && !stateSet.has(raceState(catalog, race))) return false;
-    if (breed && text(race.eligibility_breed) !== breed) return false;
+    const programmed = applyProgram(track, race).race;
+    if (breed && text(programmed.eligibility_breed) && text(programmed.eligibility_breed) !== breed) return false;
     if (q) {
       const hay = [race.name, track?.name, track?.short_name, track?.slug, raceState(catalog, race), stateName(raceState(catalog, race))]
         .map((value) => text(value).toLowerCase())
@@ -831,10 +841,14 @@ export async function listRaces(query: Record<string, unknown>, viewer = "") {
     }),
   }));
   const counts = await raceDocumentCounts(page.map((race) => race.id as string));
+  const horseId = text(query.horse);
+  if (horseId && !isUuid(horseId)) throw new NominationError(400, "Horse was not found.", "invalid");
+  const horseNotes = horseId ? await shopHorseNotes(viewer, horseId, catalog, page) : new Map<string, { name: string; eligibility: string; payment: string }>();
   const fits = await fitsByRace(viewer, catalog, page.map((race) => race.id as string));
   const withCounts = marked.map((race) => ({
     ...race,
     documentCount: counts.get(race.id as string) ?? 0,
+    ...(horseNotes.get(race.id as string) ? { horse: horseNotes.get(race.id as string) } : {}),
     fitsHorseCount: fits.get(race.id as string)?.eligible ?? 0,
     fitsYourHorses: (fits.get(race.id as string)?.eligible ?? 0) > 0,
   }));
@@ -877,6 +891,60 @@ function calendarItems(catalog: Catalog, events: Record<string, unknown>[], race
     }
   }
   return items.sort((a, b) => a.date.localeCompare(b.date) || a.raceName.localeCompare(b.raceName));
+}
+
+async function shopHorseNotes(
+  viewer: string,
+  horseId: string,
+  catalog: Catalog,
+  races: { id?: unknown }[],
+) {
+  const notes = new Map<string, { name: string; eligibility: string; payment: string }>();
+  let opened: OpenHorse;
+  try {
+    opened = await openHorse(horseId, viewer);
+  } catch {
+    return notes;
+  }
+  const facts = await loadFacts(opened.horse);
+  const noms = await supabase.from("horse_nominations").select("id,race_id").eq("horse_id", horseId).limit(200);
+  if (noms.error) throwDb(noms.error);
+  const nomIds = (noms.data ?? []).map((row) => row.id as string);
+  const payments = nomIds.length
+    ? await supabase.from("horse_nomination_payments").select("nomination_id,deadline_id,status").in("nomination_id", nomIds).limit(500)
+    : { data: [] as Record<string, unknown>[], error: null };
+  if (payments.error) throwDb(payments.error);
+  const manual = await manualPaidKeys([horseId]);
+  const paidByNom = new Map<string, Set<string>>();
+  for (const row of payments.data ?? []) {
+    if (!["paid", "confirmed", "mailed"].includes(String(row.status))) continue;
+    const set = paidByNom.get(String(row.nomination_id)) ?? new Set<string>();
+    set.add(String(row.deadline_id));
+    paidByNom.set(String(row.nomination_id), set);
+  }
+  const nomByRace = new Map((noms.data ?? []).map((row) => [String(row.race_id), String(row.id)]));
+  for (const listed of races) {
+    const id = String(listed.id ?? "");
+    const source = catalog.races.find((row) => row.id === id);
+    if (!source) continue;
+    const track = source.track_id ? catalog.tracks.get(source.track_id as string) : undefined;
+    const shown = applyProgram(track, source).race;
+    const deadlines = deadlinesFor(catalog, id).map((row) => ({
+      id: String(row.id),
+      label: text(row.label) || "Payment",
+      dueOn: day(row.due_on),
+    }));
+    const paid = new Set(paidByNom.get(nomByRace.get(id) ?? "") ?? []);
+    for (const row of deadlines) {
+      if (manual.has(`${horseId}:${row.id}`)) paid.add(row.id);
+    }
+    notes.set(id, {
+      name: text(opened.horse.name) || "Horse",
+      eligibility: horseEligibilityLine(facts, rulesOf(shown)),
+      payment: horsePaymentLine(deadlines, paid),
+    });
+  }
+  return notes;
 }
 
 async function fitsByRace(viewer: string, catalog: Catalog, raceIds: string[]) {

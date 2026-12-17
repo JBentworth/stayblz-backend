@@ -6,6 +6,7 @@ We will build step by step. Previous plans and design decisions are not carried 
 Existing application source remains in place; this setup does not rebuild the application.
 
 ## Agreed decisions
+- 2026-12-17: The Turf Paradise AZQRA shop fills blank race fields from the AZQRA 2026/27 time-of-entry schedule only. A stored distance, date, or condition stays. Races that PDF does not name keep the program link and no invented date. `GET /api/nominations/races?horse=` adds that horse's eligibility line and payment line. A race with no breed is not dropped by the breed filter.
 - 2026-12-17: A hub track joins a STAYBLZ TV channel in `trackTv`. Nineteen tracks match a channel. `official_stream_url` is set only when that track's own site published a live or replay page: ten tracks. The other 32 have neither. Live-now comes from `GET /api/tv/status`, not the seed.
 - 2026-12-17: Official meet dates live on the hub track seed. `meetWindow` is derived: a published meet that reaches 2027 stays confirmed, and otherwise the last one to three past seasons are shifted to 2027 and rounded to early, mid, or late month (`estimated: true`, `basis_years`). Nothing is invented into the seed. Six tracks have a published 2027 window. The other 48 have no official past meet in the seed, so the window is empty.
 - 2026-12-17: Shop race cards read `raceDateStart`, deadline `amountCents`, and, only when `FEATURE_NOMINATION_MANUAL_PAYMENTS` is exactly `on`, a `viewerStatus` of `paid_manual` or `paid_stayblz` on those deadlines. A missing amount stays null.
