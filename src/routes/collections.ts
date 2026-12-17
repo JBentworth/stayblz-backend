@@ -9,7 +9,9 @@ import type { StableRequest } from "../middleware/stable";
 import { aiCollectionsOn } from "../lib/features";
 import { DEFAULT_CADENCE, type Tone } from "../lib/collectionsMath";
 import * as store from "../lib/collectionsStore";
-import { BillingError } from "../lib/billing/errors";
+import { smsAvailable } from "../lib/sms";
+import { textClient, SmsError } from "../lib/smsDelivery";
+import { BillingError, billingErrorJson } from "../lib/billing/errors";
 import { requirePaidFeatureConsent } from "../lib/paidFeatures";
 
 const router = Router();
@@ -31,6 +33,7 @@ function toneOf(value: unknown): Tone {
 }
 
 function fail(res: Response, error: unknown) {
+  if (error instanceof BillingError) return res.status(error.status).json(billingErrorJson(error));
   const code = (error as { code?: string }).code;
   if (code === "rate_limited") {
     res.status(429).json({ error: "Collections help is busy. Try again in an hour.", code });
@@ -69,7 +72,7 @@ router.post(
         res.status(404).json({ error: "That client has no open balance.", code: "not_found" });
         return;
       }
-      res.json({ subject: draft.subject, body: draft.body, channel: "email", sms: false, clientId: draft.clientId, invoiceIds: draft.invoiceIds });
+      res.json({ subject: draft.subject, body: draft.body, channel: "email", sms: smsAvailable(), clientId: draft.clientId, invoiceIds: draft.invoiceIds });
     } catch (error) {
       fail(res, error);
     }
@@ -91,16 +94,28 @@ router.post(
         res.status(404).json({ error: "That client is not in this barn.", code: "not_found" });
         return;
       }
+      if (req.body?.channel === "sms") {
+        try {
+          await textClient({ stableId: st(req).id, accountId: me(req).id, clientId, invoiceId: invoices[0]?.id ?? null, text: body });
+        } catch (error) {
+          if (error instanceof SmsError) {
+            const blocked = error;
+            res.status(blocked.status).json({ error: blocked.message, message: blocked.message, code: blocked.code });
+            return;
+          }
+          throw error;
+        }
+      }
       await store.addEvent({
         stableId: st(req).id,
         clientId,
         invoiceId: invoices[0]?.id ?? null,
         kind: "sent",
-        channel: "email",
+        channel: req.body?.channel === "sms" ? "sms" : "email",
         body,
         actorId: me(req).id,
       });
-      res.json({ sent: true, channel: "email", sms: false });
+      res.json({ sent: true, channel: req.body?.channel === "sms" ? "sms" : "email", sms: smsAvailable() });
     } catch (error) {
       fail(res, error);
     }
@@ -206,7 +221,7 @@ router.put(
         quietEndHour: Number.isInteger(req.body?.quietEndHour) ? Number(req.body.quietEndHour) : current.quietEndHour,
       };
       await store.writeSettings(st(req).id, next);
-      res.json({ settings: { ...next, sms: false } });
+      res.json({ settings: { ...next, sms: smsAvailable() } });
     } catch (error) {
       if (error instanceof BillingError) {
         console.error("[collections] settings refused", error.code);

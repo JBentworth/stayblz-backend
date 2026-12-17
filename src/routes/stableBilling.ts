@@ -11,6 +11,7 @@ import { siteOrigin } from "../lib/site";
 import { billingPushSaved } from "../lib/billing/alerts";
 import * as input from "../lib/billing/input";
 import collectionsRoutes from "./collections";
+import smsBillingRoutes from "./smsBilling";
 
 /**
  * Stable billing ("Barn office"), mounted at /api/workspace/billing behind requireAuth + requireStable.
@@ -42,6 +43,7 @@ router.use((req, res, next) => {
   next();
 });
 router.use("/collections", collectionsRoutes);
+router.use(smsBillingRoutes);
 const ownerOnly = (req: Request, res: Response, next: NextFunction) => {
   if (st(req).role !== "owner") {
     res.status(403).json({ error: "Only the stable's owner can do this.", code: "owner_only" });

@@ -64,6 +64,7 @@ export function featureFlags() {
     trackPhotoUpload: trackPhotoUploadOn(),
     aiCollections: aiCollectionsOn(),
     bankLink: bankLinkOn(),
+    sms: smsOn(),
   };
 }
 
@@ -140,6 +141,11 @@ export function aiCollectionsOn() {
 /** Off unless the value is exactly "on". Bank linking stays hidden otherwise. */
 export function bankLinkOn() {
   return (process.env.FEATURE_BANK_LINK ?? "").trim() === "on";
+}
+
+/** Off unless the value is exactly "on". Texting stays hidden otherwise. */
+export function smsOn() {
+  return (process.env.FEATURE_SMS ?? "").trim() === "on";
 }
 
 const hidden = (res: Response) => res.status(404).json({ error: "Route not found.", code: "route_not_found" });

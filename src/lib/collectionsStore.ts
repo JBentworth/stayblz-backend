@@ -25,6 +25,9 @@ import {
   type Tone,
 } from "./collectionsMath";
 import { rewriteCollections } from "./collectionsAi";
+import { smsAvailable } from "./sms";
+import { textClient, SmsError } from "./smsDelivery";
+import { BillingError } from "./billing/errors";
 
 type Row = Record<string, unknown>;
 
@@ -156,7 +159,7 @@ export async function collectionBoard(stableId: string, now = new Date()) {
     aging: totals.buckets,
     trend: trendLabel(totals.outstanding, prior),
     chase,
-    settings: { ...settings, sms: false },
+    settings: { ...settings, sms: smsAvailable() },
     digest: sentence,
   };
 }
@@ -267,12 +270,30 @@ export async function runAutopilot(stableId: string, now = new Date(), actorId?:
       clientName: invoice.clientName,
       invoices: [{ number: invoice.number || "Invoice", dueOn: invoice.dueOn, balanceCents: balanceCents(invoice), payPath: invoice.payPath }],
     });
+    let channel = "email";
+    if (smsAvailable()) {
+      const phone = await clientPhone(stableId, invoice.clientId);
+      const payer = actorId || (await stableOwner(stableId));
+      if (phone && payer) {
+        try {
+          await textClient({ stableId, accountId: payer, clientId: invoice.clientId, invoiceId: invoice.id, text: draft.body });
+          channel = "sms";
+        } catch (error) {
+          if (error instanceof BillingError && (error.code === "FEATURE_CONSENT_REQUIRED" || error.code === "PAYMENT_METHOD_REQUIRED")) {
+            channel = "email";
+          } else if (error instanceof SmsError) {
+            skipped.push({ invoiceId: invoice.id, reason: error.code });
+            continue;
+          } else throw error;
+        }
+      }
+    }
     await addEvent({
       stableId,
       clientId: invoice.clientId,
       invoiceId: invoice.id,
       kind: "sent",
-      channel: "email",
+      channel,
       amountCents: balanceCents(invoice),
       body: draft.body,
       actorId,
@@ -280,6 +301,16 @@ export async function runAutopilot(stableId: string, now = new Date(), actorId?:
     sent.push(invoice.id);
   }
   return { sent, skipped };
+}
+
+async function clientPhone(stableId: string, clientId: string) {
+  const { data } = await supabase.from("billing_clients").select("phone").eq("id", clientId).eq("stable_id", stableId).maybeSingle();
+  return typeof data?.phone === "string" ? data.phone : "";
+}
+
+async function stableOwner(stableId: string) {
+  const { data } = await supabase.from("member_stables").select("owner_id").eq("id", stableId).maybeSingle();
+  return typeof data?.owner_id === "string" ? data.owner_id : "";
 }
 
 export async function weeklyDigest(stableId: string, actorId: string) {

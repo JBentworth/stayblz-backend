@@ -217,7 +217,7 @@ export async function acceptPaidFeatureConsent(input: {
  * A paid write needs a card or bank on file (once paywalls are on), then a stored approval of the current price.
  * Staff skip both, matching the payment-method gate, so existing staff tests stay open.
  * A missing table does not block the feature and does not answer 500.
- * Texting has no send route on this API yet; the catalog and these routes are ready for it.
+ * Barn text sends go through the same check. A missing approval there is a 402, and autopilot sends the reminder as email instead.
  */
 export async function requirePaidFeatureConsent(
   user: { id: string; role: string },

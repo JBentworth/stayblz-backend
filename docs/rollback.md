@@ -368,7 +368,7 @@ Migration `migrations/202612260008_paid_feature_consents.sql` is not applied by 
 
 `GET /api/workspace/billing/feature-consents` and `POST /api/workspace/billing/feature-consents` are for any member of the active stable. The prices are Stayblz Texting (`$0.05` per text segment), Stayblz Bank & Profit Linking (`$9.00` per month per barn), Stayblz Automated Collections (`$19.00` per month per barn), and Stayblz Mailed Checks & Notices (`$2.50` per mailed item). `SMS_PRICE_CENTS_PER_SEGMENT`, `BANK_LINK_PRICE_CENTS_MONTHLY`, `AI_COLLECTIONS_PRICE_CENTS_MONTHLY`, and `POSTGRID_PRICE_CENTS_PER_ITEM` change those amounts.
 
-Linking a bank, turning Collections autopilot on, running that autopilot, and mailing a nomination each ask for a card or bank account when paywalls are on (`402 PAYMENT_METHOD_REQUIRED`, `billingMethodsPath` `/billing/methods`), then a stored approval of the current price (`402 FEATURE_CONSENT_REQUIRED`). Staff are not blocked. If the table is not there yet, those writes continue and the list says nothing is approved. They do not answer 500. Texting has no send route yet; the catalog is ready for it.
+Linking a bank, turning Collections autopilot on, running that autopilot, mailing a nomination, and sending a barn text each ask for a card or bank account when paywalls are on (`402 PAYMENT_METHOD_REQUIRED`, `billingMethodsPath` `/billing/methods`), then a stored approval of the current price (`402 FEATURE_CONSENT_REQUIRED`). Staff are not blocked. If the table is not there yet, those writes continue and the list says nothing is approved. They do not answer 500. A text from autopilot without that approval is sent as email instead.
 
 To roll this back, deploy the previous API and website. Saved rows stay until someone applies `migrations/202612260008_paid_feature_consents.down.sql`, which drops only that table.
 
@@ -399,6 +399,16 @@ No new table. A barn's trainer notes live on the existing `member_horses.invento
 A linked owner's horse can add registration, color, pedigree, and the line "Registry papers on file" when that horse is `registry_documented`. The page never says "Verified owner".
 
 To roll back, deploy the previous API commit and the previous website. Saved `trainer` objects stay in `inventory` and are no longer read. Nothing is dropped.
+
+## Texting
+
+`FEATURE_SMS` is off unless the value is exactly `on`. `/api/features` then sends `sms: false`, and the barn office hides texting.
+
+Migration `migrations/202612260007_sms_telnyx.sql` is not applied by deploy. It adds `stable_sms_numbers`, `sms_opt_outs`, `sms_messages`, and `sms_usage_charges`. A STOP reply is stored for that barn's number only. To remove the tables after this API is no longer deployed, apply `migrations/202612260007_sms_telnyx.down.sql`.
+
+Sends use `TELNYX_API_KEY`, `TELNYX_MESSAGING_PROFILE_ID`, and the barn's own `from_e164`. A barn with no assigned number is refused. `TELNYX_PUBLIC_KEY` checks the webhook. No key is stored in the repo.
+
+To roll back, set `FEATURE_SMS` to anything other than `on` and deploy the previous API and website. Saved rows stay and are no longer read.
 
 ## Dam's sire
 
