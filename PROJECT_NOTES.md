@@ -6,7 +6,7 @@ We will build step by step. Previous plans and design decisions are not carried 
 Existing application source remains in place; this setup does not rebuild the application.
 
 ## Agreed decisions
-- 2026-12-17: Bank linking is off unless `FEATURE_BANK_LINK` is exactly `on`. Access tokens are AES-GCM encrypted with `BANK_TOKEN_ENC_KEY` and are never sent to the browser. Plaid uses `PLAID_CLIENT_ID`, `PLAID_SECRET`, `PLAID_ENV`, and `PLAID_WEBHOOK_URL` from the environment. Migration `202612260001_bank_link.sql` is not applied. Owners and managers only.
+- 2026-12-17: Bank linking is off unless `FEATURE_BANK_LINK` is exactly `on`. Access tokens are AES-GCM encrypted with `BANK_TOKEN_ENC_KEY` and are never sent to the browser. Plaid uses `PLAID_CLIENT_ID`, `PLAID_SECRET`, `PLAID_ENV`, and `PLAID_WEBHOOK_URL` from the environment. Migration `202612260002_bank_link.sql` is not applied. Owners and managers only.
 - 2026-12-17: This branch includes main after #115. `migrations/202612250003_nominations_hub_refresh.sql` and `migrations/202612250004_nomination_mailings.sql` both stay. Deploy to EC2 does not run them. `FEATURE_NOMINATION_MAIL` stays off.
 - 2026-12-16: Mail my nomination is off unless `FEATURE_NOMINATION_MAIL` is exactly `on`. The owner pays the nomination, PostGrid's price (cheque $1.18 plus $0.21 a letter page), and a $9 fee on top. `POST /api/nominations/mail` requires `acknowledgedFinalAt` from the last two hours. The cheque is created only after that charge succeeds, to the verified payee and mailing address already on file. The migration `202612250004_nomination_mailings.sql` is not applied.
 - Begin with only essential setup files.
