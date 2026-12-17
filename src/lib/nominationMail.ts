@@ -147,6 +147,10 @@ export async function mailQuote(viewer: string, horseId: string, raceId: string)
 }
 
 export async function startMail(viewer: string, horseId: string, raceId: string, acknowledgedFinalAt: unknown) {
+  const { mailBlocked } = await import("./nominationManualPayments.js");
+  if (await mailBlocked(horseId, raceId)) {
+    throw new NominationError(409, "That payment was already recorded.", "already_paid");
+  }
   const context = await store().context(viewer, horseId, raceId);
   const gate = mailAvailability({ payee: context.payee, amountCents: context.amountCents });
   if (!gate.available || context.amountCents == null) {

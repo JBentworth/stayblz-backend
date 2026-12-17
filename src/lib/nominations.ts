@@ -27,6 +27,7 @@ import {
   type Reason,
 } from "./nominationEligibility";
 import { notifyAfter } from "./notify";
+import { nominationManualPaymentsOn } from "./features";
 import { supabase } from "./supabase";
 import { isUuid } from "../middleware/stable";
 
@@ -1171,6 +1172,7 @@ export async function listHorseNominations(viewer: string, horseId: string) {
   const opened = await openHorse(horseId, viewer);
   const bundle = await horseBundle(viewer, horseId);
   const catalog = await loadCatalog(false);
+  const manual = await manualPaidKeys([horseId]);
   return {
     canEdit: opened.level === "edit",
     nominations: bundle.nominations.map((nomination) => {
@@ -1178,10 +1180,15 @@ export async function listHorseNominations(viewer: string, horseId: string) {
       const track = race?.track_id ? catalog.tracks.get(race.track_id as string) : undefined;
       const payments = new Map((nomination.payments ?? []).map((payment) => [payment.deadlineId, payment.status]));
       const deadlines = deadlinesFor(catalog, String(nomination.raceId))
-        .map((row) => ({
-          ...presentDeadline(row, row.payee_id ? catalog.payees.get(row.payee_id as string) : undefined, race?.payee_id ? catalog.payees.get(race.payee_id as string) : undefined),
-          paymentStatus: payments.get(row.id as string) ?? "unpaid",
-        }));
+        .map((row) => {
+          const manualPaid = manual.has(`${horseId}:${row.id}`);
+          const status = manualPaid ? "paid" : (payments.get(row.id as string) ?? "unpaid");
+          return {
+            ...presentDeadline(row, row.payee_id ? catalog.payees.get(row.payee_id as string) : undefined, race?.payee_id ? catalog.payees.get(race.payee_id as string) : undefined),
+            paymentStatus: status,
+            ...(manualPaid ? { manualPaid: true } : {}),
+          };
+        });
       return {
         raceId: nomination.raceId,
         raceName: nomination.race?.name ?? "",
@@ -1493,7 +1500,12 @@ export async function scheduleFor(viewer: string, horseId: string | null, window
   const nominationsPromise = horseIds.length
     ? supabase.from("horse_nominations").select("*").in("horse_id", horseIds).limit(500)
     : Promise.resolve({ data: [] as Record<string, unknown>[], error: null });
-  const [catalog, factsByHorse, nominations] = await Promise.all([catalogPromise, factsPromise, nominationsPromise]);
+  const [catalog, factsByHorse, nominations, manualPaid] = await Promise.all([
+    catalogPromise,
+    factsPromise,
+    nominationsPromise,
+    manualPaidKeys(horseIds),
+  ]);
   if (nominations.error) throwDb(nominations.error);
   const nomIds = (nominations.data ?? []).map((row) => row.id as string);
   const pointedRaceIds = [...new Set((nominations.data ?? []).filter((row) => POINTED.has(String(row.status))).map((row) => row.race_id as string))];
@@ -1517,6 +1529,7 @@ export async function scheduleFor(viewer: string, horseId: string | null, window
     id: string;
     name: string;
     status: "nominated" | "eligible" | "paid";
+    manual?: boolean;
     check?: string;
     expectedFoal?: boolean;
     foalYear?: number | null;
@@ -1706,6 +1719,10 @@ export async function scheduleFor(viewer: string, horseId: string | null, window
     } else if (group.date < today) return [];
     else if (wanted === "week" && group.date > weekEnd) return [];
     else if (wanted === "month" && group.date > monthEnd) return [];
+    horsesOn = horsesOn.map((horse) => {
+      if (!manualPaid.has(`${horse.id}:${group.deadline.id}`)) return horse;
+      return { ...horse, status: "paid" as const, manual: true };
+    });
     if (wanted === "unpaid" && !calendarMonth) horsesOn = horsesOn.filter((horse) => horse.status === "nominated");
     if (!horsesOn.length) return [];
     horsesOn.sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
@@ -1788,6 +1805,16 @@ export function reminderDays(value: unknown): number[] {
       : [];
   const days = [...new Set(raw.map(Number))].filter((day) => REMINDER_DAYS.includes(day));
   return days.length ? days.sort((a, b) => b - a) : [...REMINDER_DEFAULT];
+}
+
+async function manualPaidKeys(horseIds: string[]): Promise<Set<string>> {
+  if (!nominationManualPaymentsOn() || horseIds.length === 0) return new Set();
+  const found = await supabase.from("nomination_manual_payments").select("horse_id,deadline_id").in("horse_id", horseIds).limit(1000);
+  if (found.error) {
+    if (dbProblem(found.error) === "missing") return new Set();
+    throwDb(found.error);
+  }
+  return new Set((found.data ?? []).map((row) => `${row.horse_id}:${row.deadline_id}`));
 }
 
 function chosenReminderDays(value: unknown): number[] {
