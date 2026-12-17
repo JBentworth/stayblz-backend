@@ -330,6 +330,12 @@ The remembered answers live in the process. Deploy the previous API commit and r
 
 `migrations/202612250001_read_indexes.down.sql`
 
+## Nomination stakes seed
+
+No migration. The shop and the hub track pages read `src/data/nominationStakesSeed.json` in addition to the races already in the database. Seven tracks were added to `src/data/nominationHubTracks.json` with no photo. A race already stored under the same track, name, and year keeps the stored values. Empty fields are filled from the seed in the response only. The seed is not written back to the database.
+
+To roll this back, deploy the previous API commit and reload. The extra stakes and the seven track pages leave the site. Nothing in the database is dropped or rewritten.
+
 ## Stallion import photos
 
 No flag and no migration. `POST /api/stallions/import` copies a photo into the public bucket `stallion-photos` only when the body sends `rehostPhotos: true`. It replaces a photo already on that bucket only when the body sends `overrideStoredPhotos: true`. Leave both off, or omit them, and the import stores the link the way it did before. An owner-uploaded photo is still left alone. A claimed stallion is still skipped.

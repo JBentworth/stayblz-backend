@@ -113,9 +113,15 @@ test("the hub flag is exact, and a track page lists only links read from the tra
 
   const linked = hub.hubTracks.filter((row) => row.horsemen || row.conditionBook || row.stakes || row.racingOffice || row.association || row.bookkeeper || row.phone);
   assert.ok(linked.length >= 9);
-  assert.equal(hub.hubTracks.length, 55);
+  assert.equal(hub.hubTracks.length, 62);
   const addedOn = new Set(["ruidoso-downs", "sweetwater-downs", "weber-downs", "wyoming-downs", "zia-park"]);
+  const stakesAdded = new Set(["gillespie-county-fair", "grants-pass", "nd-horse-park", "pocatello-downs", "sandys-racing", "sunray-park", "thunder-plains"]);
   for (const row of hub.hubTracks) {
+    if (stakesAdded.has(row.id)) {
+      assert.equal(row.photo, null);
+      assert.equal(row.lastVerified, null);
+      continue;
+    }
     assert.equal(row.lastVerified, addedOn.has(row.id) ? "2026-12-17" : "2026-12-16");
     if (!row.photo) continue;
     assert.equal(row.photo.takedown, false);
@@ -147,7 +153,8 @@ test("the hub flag is exact, and a track page lists only links read from the tra
   }
 
   const all = await get("/api/nominations/tracks");
-  assert.equal(all.body.tracks.length, 55);
+  assert.equal(all.body.tracks.length, 62);
+  for (const id of stakesAdded) assert.ok(all.body.tracks.some((row) => row.id === id), id);
   for (const id of addedOn) assert.ok(all.body.tracks.some((row) => row.id === id), id);
 
   process.env.FEATURE_NOMINATIONS_HUB = "off";

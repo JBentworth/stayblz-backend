@@ -29,6 +29,7 @@ import {
 import { notifyAfter } from "./notify";
 import { supabase } from "./supabase";
 import { isUuid } from "../middleware/stable";
+import { applyNominationSeed } from "./nominationStakesSeed";
 
 export const POINTED = new Set(["nominated", "considering", "late_nominated", "supplemented"]);
 const NOM_STATUS = ["nominated", "considering", "late_nominated", "supplemented", "withdrawn", "ineligible"];
@@ -532,7 +533,7 @@ async function readCatalog(admin: boolean): Promise<Catalog> {
       sort: Number(row.sort ?? 0),
     });
   }
-  if (!ids.length) return catalog;
+  if (!ids.length) return applyNominationSeed(catalog);
   const [deadlines, links, tracks] = await Promise.all([
     inRaceIdChunks(ids, (chunk) => {
       const deadlineQuery = supabase.from("nomination_deadlines").select("*").in("race_id", chunk).limit(2000);
@@ -565,7 +566,7 @@ async function readCatalog(admin: boolean): Promise<Catalog> {
   const raceIds = new Set(catalog.races.map((race) => race.id));
   catalog.deadlines = deadlineRows.filter((row) => raceIds.has(row.race_id));
   catalog.deadlinesByRace = byRace(catalog.deadlines);
-  return catalog;
+  return applyNominationSeed(catalog);
 }
 
 function deadlinesFor(catalog: Catalog, raceId: string) {
@@ -1039,6 +1040,7 @@ export async function saveNomination(viewer: string, horseId: string, raceId: st
   const catalog = await loadCatalog(false);
   const race = catalog.races.find((row) => row.id === raceId);
   if (!race) throw new NominationError(404, "That race was not found.", "not_found");
+  if (race.seed === true) throw new NominationError(400, "This race is listed from its nomination form. Saving it on a horse isn't open yet.", "seed_race");
   const facts = await loadFacts(opened.horse);
   const input = nominationInput(body, facts);
   if (!force && opened.access.role === "coowner" && opened.horse.require_approval) {
