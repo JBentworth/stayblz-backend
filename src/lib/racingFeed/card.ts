@@ -5,6 +5,8 @@
  * cardInput() checks and cleans a card so every value fits the racing tables' rules; anything that can't be fixed is
  * dropped (a runner without a program number, a bad workout) and counted in `skipped`, never guessed.
  */
+import { moneyAmount, resolveClaiming } from "../raceMoney";
+
 export type Breed = "thoroughbred" | "harness" | "quarter_horse";
 export interface CardHorse {
   ref: string | null;
@@ -37,6 +39,8 @@ export interface CardRunner {
   finish: number | null;
   odds: number | null;
   earnings: number | null;
+  /** This runner's claiming tag. Null when the horse is not entered to be claimed. */
+  claimingPrice: number | null;
 }
 export interface CardRace {
   number: number;
@@ -54,6 +58,9 @@ export interface CardRace {
   purse: number | null;
   currency: string;
   conditions: string;
+  claimingPrice: number | null;
+  claimingPriceMin: number | null;
+  claimingPriceMax: number | null;
   status: "scheduled" | "official" | "cancelled";
   winningTime: string;
   payouts: { pool: string; combination: string; amount: number }[];
@@ -210,26 +217,39 @@ export function cardInput(raw: any): { value: Card; skipped: number } | { error:
         finish: scratched ? null : int(x?.finish, 1, MAX_RUNNERS),
         odds: num(x?.odds, 0, 99999),
         earnings: int(x?.earnings, 0, 2_000_000_000),
+        claimingPrice: moneyAmount(x?.claimingPrice),
       });
     }
     // An official result needs a winner; without one the race stays scheduled.
     const official = status === "official" && runners.some((x) => x.finish === 1);
     const postTime = typeof r?.postTime === "string" && /^([01]?[0-9]|2[0-3]):[0-5][0-9]$/.test(r.postTime) ? r.postTime : "";
+    const raceType = oneOf(r?.type, RACE_TYPES, "other");
+    const claiming = resolveClaiming({
+      type: raceType,
+      texts: [r?.name, r?.conditions, r?.type],
+      runnerPrices: runners.map((x) => x.claimingPrice),
+    });
+    runners.forEach((runner, index) => {
+      runner.claimingPrice = claiming.perRunner[index] ?? null;
+    });
     races.push({
       number,
       ref: refInput(r?.ref),
       postTime,
       name: clean(r?.name, 100),
-      type: oneOf(r?.type, RACE_TYPES, "other"),
+      type: raceType,
       grade: int(r?.grade, 1, 3),
       breed: oneOf(r?.breed, BREEDS, track.breed),
       distanceValue: num(r?.distanceValue, 0.01, 9999),
       distanceUnit: oneOf(r?.distanceUnit, UNITS, "furlongs"),
       surface: oneOf(r?.surface, SURFACES, "dirt"),
       condition: oneOf(r?.condition, CONDITIONS, ""),
-      purse: int(r?.purse, 0, 2_000_000_000),
+      purse: moneyAmount(r?.purse),
       currency: typeof r?.currency === "string" && /^[A-Z]{3}$/.test(r.currency) ? r.currency : "USD",
       conditions: clean(r?.conditions, 500),
+      claimingPrice: claiming.race.price,
+      claimingPriceMin: claiming.race.min,
+      claimingPriceMax: claiming.race.max,
       status: status === "official" && !official ? "scheduled" : status,
       winningTime: clean(r?.winningTime, 20),
       payouts: (Array.isArray(r?.payouts) ? r.payouts : [])

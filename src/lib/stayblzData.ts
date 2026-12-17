@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
+import { presentRaceMoney, resolveClaiming, type RaceMoneyFields } from './raceMoney';
 
 /**
  * Stayblz Data: the Equibase race day scraped through Apify and kept as JSON in data/horse-racing.
@@ -30,6 +31,12 @@ export interface RaceSummary {
   distance: string | null;
   surface: string | null;
   purse_usd: number | null;
+  purse: number | null;
+  purseCurrency: string | null;
+  purseFormatted: string | null;
+  claimingPrice: number | null;
+  claimingPriceMin: number | null;
+  claimingPriceMax: number | null;
   post_time: string | null;
   track_condition: string | null;
   entries_count: number;
@@ -65,6 +72,24 @@ const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : n
 const arr = (v: unknown): Raw[] => (Array.isArray(v) ? (v as Raw[]) : []);
 export const trackName = (code: string, name: unknown) =>
   TRACK_NAMES[code] ?? (str(name) && name !== code ? (name as string) : code);
+
+function equibaseMoney(race: Raw): { money: RaceMoneyFields; perRunner: Array<number | null> } {
+  const runners = arr(race.entries_detail);
+  const claiming = resolveClaiming({
+    texts: [race.race_name, race.race_type],
+    runnerPrices: runners.map((entry) => entry.claim_price_usd),
+  });
+  return {
+    money: presentRaceMoney({
+      purse: race.purse_usd,
+      currency: 'USD',
+      claimingPrice: claiming.race.price,
+      claimingPriceMin: claiming.race.min,
+      claimingPriceMax: claiming.race.max,
+    }),
+    perRunner: claiming.perRunner,
+  };
+}
 
 function load(): Store {
   if (store) return store;
@@ -102,6 +127,7 @@ function load(): Store {
     distance: str(r.distance),
     surface: str(r.surface),
     purse_usd: num(r.purse_usd),
+    ...equibaseMoney(r).money,
     post_time: str(r.post_time),
     track_condition: str(r.track_condition),
     entries_count: num(r.entries_count) ?? arr(r.entries_detail).length,
@@ -192,8 +218,13 @@ export function getRace(id: string) {
   const race = load().races.find((r) => r.race_id === id);
   if (!race) return null;
   // The pipe-delimited entries and the JSON-string payouts repeat the structured fields.
+  const priced = equibaseMoney(race);
+  const entries = arr(race.entries_detail).map((entry, index) => ({
+    ...entry,
+    claimingPrice: priced.perRunner[index] ?? null,
+  }));
   const { entries: _entries, exotic_payouts: _exotic, ...rest } = race;
-  return rest;
+  return { ...rest, ...priced.money, entries_detail: entries };
 }
 
 export function getHorse(refno: string) {

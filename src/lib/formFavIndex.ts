@@ -12,6 +12,7 @@
  * bucket. FORMFAV_INDEX=off stops the automatic refreshes.
  */
 import { FormFavError, bool, fetchJson, formFavKey, list, num, str } from "./formFav";
+import { moneyAmount, presentRaceMoney, purseFromFormFav, resolveClaiming } from "./raceMoney";
 import { personGroup, richerPersonName } from "./personName";
 import { r2Storage, StorageError } from "./r2Storage";
 
@@ -34,6 +35,8 @@ export interface Runner {
   number: number | null;
   position: number | null;
   scratched: boolean;
+  /** This runner's claiming tag, when the race is a claimer and the source published one. */
+  claimingPrice?: number | null;
 }
 export interface Race {
   number: number | null;
@@ -45,6 +48,12 @@ export interface Race {
   status: string | null;
   abandoned: boolean;
   runners: Runner[];
+  purse?: number | null;
+  purseCurrency?: string | null;
+  purseFormatted?: string | null;
+  claimingPrice?: number | null;
+  claimingPriceMin?: number | null;
+  claimingPriceMax?: number | null;
 }
 export interface Meeting {
   track: string | null;
@@ -57,6 +66,8 @@ export interface Day {
   date: string;
   code: IndexCode;
   complete: boolean;
+  /** True once prize money was read from a FormFav payload, including when FormFav published none. */
+  money?: boolean;
   meetings: Meeting[];
 }
 
@@ -132,26 +143,80 @@ function windowDays() {
 }
 
 // ── reading FormFav ──────────────────────────────────────────────────────────────────────────────────────────────────
-function toRace(r: any, classes: Map<number, string>): Race {
+/** A claiming tag on a placing. FormFav's `claim` is an apprentice weight allowance and is not a price. */
+function placingClaim(p: any): number | null {
+  if (!p || typeof p !== "object") return null;
+  for (const key of ["claimingPrice", "claimPrice", "claim_price", "claim_price_usd"]) {
+    if (key in p) return moneyAmount(p[key]);
+  }
+  return null;
+}
+
+interface ListingFacts {
+  classes: Map<number, string>;
+  purses: Map<number, unknown>;
+  names: Map<number, string>;
+}
+
+function listingFacts(listing: any): ListingFacts {
+  const classes = new Map<number, string>();
+  const purses = new Map<number, unknown>();
+  const names = new Map<number, string>();
+  for (const lr of list(listing?.races, 30)) {
+    const n = num(lr?.raceNumber);
+    if (n === null) continue;
+    const c = str(lr?.raceClass);
+    if (c) classes.set(n, c);
+    if (lr && typeof lr === "object" && "prizeMoney" in lr) purses.set(n, lr.prizeMoney);
+    const name = str(lr?.raceName);
+    if (name) names.set(n, name);
+  }
+  return { classes, purses, names };
+}
+
+function toRace(r: any, facts: ListingFacts, country: string): Race {
   const number = num(r?.raceNumber);
+  const raceClass = str(r?.raceClass) ?? (number !== null ? (facts.classes.get(number) ?? null) : null);
+  const name = str(r?.raceName) ?? (number !== null ? (facts.names.get(number) ?? null) : null);
+  const prize = r && typeof r === "object" && "prizeMoney" in r ? r.prizeMoney : number !== null && facts.purses.has(number) ? facts.purses.get(number) : null;
+  const raw = list(r?.placings, 40)
+    .map((p) => ({
+      name: str(p?.name) ?? "",
+      jockey: str(p?.jockey),
+      trainer: str(p?.trainer),
+      number: num(p?.number),
+      position: num(p?.position),
+      scratched: bool(p?.scratched),
+      claimTag: placingClaim(p),
+    }))
+    .filter((p) => p.name);
+  const purse = purseFromFormFav(prize, country);
+  const claiming = resolveClaiming({ texts: [raceClass, name], runnerPrices: raw.map((p) => p.claimTag) });
+  const fields = presentRaceMoney({
+    purse: purse.amount,
+    purseCurrency: purse.currency,
+    claimingPrice: claiming.race.price,
+    claimingPriceMin: claiming.race.min,
+    claimingPriceMax: claiming.race.max,
+  });
   return {
     number,
-    name: str(r?.raceName),
+    name,
     distance: str(r?.distance),
-    raceClass: str(r?.raceClass) ?? (number !== null ? (classes.get(number) ?? null) : null),
+    raceClass,
     startTime: str(r?.startTime),
     status: str(r?.resultStatus),
     abandoned: bool(r?.abandoned),
-    runners: list(r?.placings, 40)
-      .map((p) => ({
-        name: str(p?.name) ?? "",
-        jockey: str(p?.jockey),
-        trainer: str(p?.trainer),
-        number: num(p?.number),
-        position: num(p?.position),
-        scratched: bool(p?.scratched),
-      }))
-      .filter((p) => p.name),
+    ...fields,
+    runners: raw.map((p, index) => ({
+      name: p.name,
+      jockey: p.jockey,
+      trainer: p.trainer,
+      number: p.number,
+      position: p.position,
+      scratched: p.scratched,
+      claimingPrice: claiming.perRunner[index] ?? null,
+    })),
   };
 }
 const raceDone = (r: Race) => r.abandoned || r.status === "final" || r.status === "abandoned";
@@ -172,24 +237,19 @@ const settleMeeting = (m: Meeting): Meeting => ({ ...m, races: m.races.map(settl
 
 /** A meeting from FormFav's listing (which has each race's class; the results call may not) and its results answer. */
 function toMeeting(listing: any, results: any): Meeting {
-  const classes = new Map<number, string>();
-  for (const lr of list(listing?.races, 30)) {
-    const n = num(lr?.raceNumber);
-    const c = str(lr?.raceClass);
-    if (n !== null && c) classes.set(n, c);
-  }
+  const country = str(listing?.country) ?? "";
   return {
     track: str(listing?.track),
     slug: str(listing?.slug) ?? "",
-    country: str(listing?.country) ?? "",
-    races: list(results?.races, 30).map((r) => toRace(r, classes)),
+    country,
+    races: list(results?.races, 30).map((r) => toRace(r, listingFacts(listing), country)),
   };
 }
 
 /** A settled day from kept FormFav answers (scripts/formfav-history-repair.cjs). */
 export function dayFromAnswers(date: string, code: IndexCode, answers: { listing: unknown; results: unknown }[]): Day {
   const meetings = answers.map((a) => toMeeting(a.listing, a.results)).filter((m) => m.slug && COUNTRIES.has(m.country));
-  return { v: 1, date, code, complete: true, meetings: meetings.map(settleMeeting) };
+  return { v: 1, date, code, complete: true, money: true, meetings: meetings.map(settleMeeting) };
 }
 
 async function readDay(date: string, code: IndexCode, count: () => void): Promise<Day> {
@@ -218,19 +278,21 @@ async function readDay(date: string, code: IndexCode, count: () => void): Promis
   // so refreshes don't keep re-reading them.
   const { today } = span();
   if (date >= today) complete = false;
-  else if (date < shift(today, -SETTLE_DAYS)) return { v: 1, date, code, complete: true, meetings: meetings.map(settleMeeting) };
-  return { v: 1, date, code, complete, meetings };
+  else if (date < shift(today, -SETTLE_DAYS)) return { v: 1, date, code, complete: true, money: true, meetings: meetings.map(settleMeeting) };
+  return { v: 1, date, code, complete, money: true, meetings };
 }
 
 export function parseSaved(body: string, date: string, code: IndexCode): Day | null {
   try {
     const d = JSON.parse(body);
     if (d?.v !== 1 || d.date !== date || d.code !== code || !Array.isArray(d.meetings)) return null;
+    const money = d.money === true;
     return {
       v: 1,
       date,
       code,
       complete: true,
+      money,
       // Only finished days are saved, so an interim race in one has settled.
       meetings: list(d.meetings, 300).map((m) => settleMeeting({
         track: str(m?.track),
@@ -244,8 +306,22 @@ export function parseSaved(body: string, date: string, code: IndexCode): Day | n
           startTime: str(r?.startTime),
           status: str(r?.status),
           abandoned: bool(r?.abandoned),
+          purse: money ? moneyAmount(r?.purse) : null,
+          purseCurrency: money && typeof r?.purseCurrency === "string" ? r.purseCurrency : null,
+          purseFormatted: money && typeof r?.purseFormatted === "string" ? r.purseFormatted : null,
+          claimingPrice: money ? moneyAmount(r?.claimingPrice) : null,
+          claimingPriceMin: money ? moneyAmount(r?.claimingPriceMin) : null,
+          claimingPriceMax: money ? moneyAmount(r?.claimingPriceMax) : null,
           runners: list(r?.runners, 40)
-            .map((p) => ({ name: str(p?.name) ?? "", jockey: str(p?.jockey), trainer: str(p?.trainer), number: num(p?.number), position: num(p?.position), scratched: bool(p?.scratched) }))
+            .map((p) => ({
+              name: str(p?.name) ?? "",
+              jockey: str(p?.jockey),
+              trainer: str(p?.trainer),
+              number: num(p?.number),
+              position: num(p?.position),
+              scratched: bool(p?.scratched),
+              claimingPrice: money ? moneyAmount(p?.claimingPrice) : null,
+            }))
             .filter((p) => p.name),
         })),
       })),
@@ -253,6 +329,37 @@ export function parseSaved(body: string, date: string, code: IndexCode): Day | n
   } catch {
     return null;
   }
+}
+
+/** Copies purse and claiming prices onto a saved day, matched by track and race number. Results already stored stay. */
+function mergeMoney(saved: Day, live: Day): Day {
+  const liveRace = new Map<string, Race>();
+  for (const meeting of live.meetings) for (const race of meeting.races) if (race.number != null) liveRace.set(`${meeting.slug}|${race.number}`, race);
+  return {
+    ...saved,
+    money: true,
+    meetings: saved.meetings.map((meeting) => ({
+      ...meeting,
+      races: meeting.races.map((race) => {
+        const fresh = race.number == null ? undefined : liveRace.get(`${meeting.slug}|${race.number}`);
+        if (!fresh) return race;
+        const tags = new Map(fresh.runners.map((runner) => [runner.number, runner.claimingPrice ?? null]));
+        return {
+          ...race,
+          purse: fresh.purse ?? null,
+          purseCurrency: fresh.purseCurrency ?? null,
+          purseFormatted: fresh.purseFormatted ?? null,
+          claimingPrice: fresh.claimingPrice ?? null,
+          claimingPriceMin: fresh.claimingPriceMin ?? null,
+          claimingPriceMax: fresh.claimingPriceMax ?? null,
+          runners: race.runners.map((runner) => ({
+            ...runner,
+            claimingPrice: runner.number != null && tags.has(runner.number) ? (tags.get(runner.number) ?? null) : (runner.claimingPrice ?? null),
+          })),
+        };
+      }),
+    })),
+  };
 }
 
 /** Reads what's due (unfinished days, yesterday … +2, anything missing), keeping old data for days that fail. */
@@ -277,7 +384,23 @@ export function refreshIndex(): Promise<void> {
           if (have?.complete && date < yesterday) continue;
           if (!have && saved && date < yesterday) {
             const body = await saved.get(key).catch(() => null);
-            const day = body ? parseSaved(body, date, code) : null;
+            let day = body ? parseSaved(body, date, code) : null;
+            if (day && !day.money) {
+              const side = await saved.get(`money/${key}`).catch(() => null);
+              const overlay = side ? parseSaved(side, date, code) : null;
+              if (overlay?.money) day = mergeMoney(day, overlay);
+              else {
+                try {
+                  // Finished days stay as saved. Prices are copied on by race number, once, into a separate key.
+                  const live = await readDay(date, code, () => run.calls++);
+                  day = mergeMoney(day, live);
+                  run.daysRead++;
+                  await saved.put(`money/${key}`, JSON.stringify(day)).catch(() => undefined);
+                } catch {
+                  // The saved results stay. The next refresh tries the prices again.
+                }
+              }
+            }
             if (day) {
               days.set(key, day);
               run.daysLoaded++;
@@ -377,6 +500,12 @@ export interface Start {
   scratched: boolean;
   jockey: string | null;
   trainer: string | null;
+  purse?: number | null;
+  purseCurrency?: string | null;
+  purseFormatted?: string | null;
+  claimingPrice?: number | null;
+  claimingPriceMin?: number | null;
+  claimingPriceMax?: number | null;
 }
 type Bucket = { rides: number; wins: number; places: number; upcoming: number; tracks: Set<string>; last: string | null };
 interface HorseEntry {
@@ -463,6 +592,12 @@ function rebuild() {
             scratched: p.scratched,
             jockey: p.jockey,
             trainer: p.trainer,
+            purse: r.purse ?? null,
+            purseCurrency: r.purseCurrency ?? null,
+            purseFormatted: r.purseFormatted ?? null,
+            claimingPrice: p.claimingPrice ?? null,
+            claimingPriceMin: r.claimingPriceMin ?? null,
+            claimingPriceMax: r.claimingPriceMax ?? null,
           };
           const hk = `${fold(p.name)}|${day.code}`;
           let h = horseByKey.get(hk);
@@ -516,6 +651,12 @@ function horseSummary(h: HorseEntry, today: string) {
       country: last.country,
       timezone: last.timezone,
       fieldSize: last.fieldSize,
+      purse: last.purse ?? null,
+      purseCurrency: last.purseCurrency ?? null,
+      purseFormatted: last.purseFormatted ?? null,
+      claimingPrice: last.claimingPrice ?? null,
+      claimingPriceMin: last.claimingPriceMin ?? null,
+      claimingPriceMax: last.claimingPriceMax ?? null,
     },
     nextEntry: next && {
       date: next.date,
@@ -526,6 +667,12 @@ function horseSummary(h: HorseEntry, today: string) {
       timezone: next.timezone,
       raceNumber: next.raceNumber,
       startTime: next.startTime,
+      purse: next.purse ?? null,
+      purseCurrency: next.purseCurrency ?? null,
+      purseFormatted: next.purseFormatted ?? null,
+      claimingPrice: next.claimingPrice ?? null,
+      claimingPriceMin: next.claimingPriceMin ?? null,
+      claimingPriceMax: next.claimingPriceMax ?? null,
     },
     jockey: latest?.jockey ?? null,
     trainer: latest?.trainer ?? null,
@@ -671,9 +818,15 @@ export interface OverviewRace {
   /** Runners not scratched. */
   runners: number;
   stakes: boolean;
+  purse: number | null;
+  purseCurrency: string | null;
+  purseFormatted: string | null;
+  claimingPrice: number | null;
+  claimingPriceMin: number | null;
+  claimingPriceMax: number | null;
 }
 export interface OverviewResult extends OverviewRace {
-  placings: { position: number; name: string; jockey: string | null; trainer: string | null }[];
+  placings: { position: number; name: string; jockey: string | null; trainer: string | null; claimingPrice: number | null }[];
 }
 
 const UPCOMING_MAX = 40;
@@ -729,6 +882,12 @@ export function overview(q: OverviewQuery) {
           startTime: r.startTime,
           runners: r.runners.filter((x) => !x.scratched).length,
           stakes,
+          purse: r.purse ?? null,
+          purseCurrency: r.purseCurrency ?? null,
+          purseFormatted: r.purseFormatted ?? null,
+          claimingPrice: r.claimingPrice ?? null,
+          claimingPriceMin: r.claimingPriceMin ?? null,
+          claimingPriceMax: r.claimingPriceMax ?? null,
         };
         if (ahead) {
           const at = r.startTime ? Date.parse(r.startTime) : NaN;
@@ -737,7 +896,7 @@ export function overview(q: OverviewQuery) {
           const placings = r.runners
             .filter((x) => !x.scratched && x.position !== null && x.position <= 3)
             .sort((a, b) => a.position! - b.position!)
-            .map((x) => ({ position: x.position!, name: x.name, jockey: x.jockey, trainer: x.trainer }));
+            .map((x) => ({ position: x.position!, name: x.name, jockey: x.jockey, trainer: x.trainer, claimingPrice: x.claimingPrice ?? null }));
           if (placings.length) results.push({ ...base, placings });
         }
       }
@@ -830,6 +989,17 @@ export function raceStatus(name: string, code: string) {
     recent: h.starts
       .filter(isRide)
       .slice(0, 3)
-      .map((x) => ({ date: x.date, position: x.position, track: x.track, fieldSize: x.fieldSize })),
+      .map((x) => ({
+        date: x.date,
+        position: x.position,
+        track: x.track,
+        fieldSize: x.fieldSize,
+        purse: x.purse ?? null,
+        purseCurrency: x.purseCurrency ?? null,
+        purseFormatted: x.purseFormatted ?? null,
+        claimingPrice: x.claimingPrice ?? null,
+        claimingPriceMin: x.claimingPriceMin ?? null,
+        claimingPriceMax: x.claimingPriceMax ?? null,
+      })),
   };
 }

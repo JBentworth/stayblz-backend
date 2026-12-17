@@ -7,6 +7,7 @@ import { text } from "../lib/workspace";
 import { accountActive, coOwnedIds } from "../lib/communityHorses";
 import * as idx from "../lib/formFavIndex";
 import { historyHorse } from "../lib/formFavHistory";
+import { presentRaceMoney } from "../lib/raceMoney";
 const router = Router();
 router.use(requireAuth);
 router.use((req, res, next) => {
@@ -103,8 +104,15 @@ async function raceWithHistory(name: string, code: string) {
       country: last.country,
       timezone: "America/New_York",
       fieldSize: last.fieldSize,
+      ...presentRaceMoney(last),
     },
-    recent: runs.slice(0, 3).map((x) => ({ date: x.date, position: x.position, track: x.track, fieldSize: x.fieldSize })),
+    recent: runs.slice(0, 3).map((x) => ({
+      date: x.date,
+      position: x.position,
+      track: x.track,
+      fieldSize: x.fieldSize,
+      ...presentRaceMoney(x),
+    })),
     fromHistory: true,
   };
 }

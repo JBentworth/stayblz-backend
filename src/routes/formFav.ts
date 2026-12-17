@@ -4,6 +4,7 @@ import { asyncRoute } from "../middleware/asyncRoute";
 import * as ff from "../lib/formFav";
 import * as idx from "../lib/formFavIndex";
 import * as hist from "../lib/formFavHistory";
+import { presentRaceMoney } from "../lib/raceMoney";
 
 /**
  * Stayblz Data → FormFav (signed in): racing form, results, predictions and stats from FormFav, through our server.
@@ -302,24 +303,33 @@ router.get(
 type Window = NonNullable<ReturnType<typeof idx.getHorse>>;
 const TZ = "America/New_York";
 /** A history run in the index's start shape (always a final run; scratchings aren't stored). */
-const asStart = (s: hist.HistoryStart): idx.Start => ({
-  date: s.date,
-  code: s.code,
-  timezone: TZ,
-  track: s.track,
-  slug: s.slug,
-  country: s.country,
-  raceNumber: s.raceNumber,
-  raceName: s.raceName,
-  distance: s.distance,
-  startTime: s.startTime,
-  status: "final",
-  position: s.position,
-  fieldSize: s.fieldSize,
-  scratched: false,
-  jockey: s.jockey,
-  trainer: s.trainer,
-});
+const asStart = (s: hist.HistoryStart): idx.Start => {
+  const money = presentRaceMoney(s);
+  return {
+    date: s.date,
+    code: s.code,
+    timezone: TZ,
+    track: s.track,
+    slug: s.slug,
+    country: s.country,
+    raceNumber: s.raceNumber,
+    raceName: s.raceName,
+    distance: s.distance,
+    startTime: s.startTime,
+    status: "final",
+    position: s.position,
+    fieldSize: s.fieldSize,
+    scratched: false,
+    jockey: s.jockey,
+    trainer: s.trainer,
+    purse: money.purse,
+    purseCurrency: money.purseCurrency,
+    purseFormatted: money.purseFormatted,
+    claimingPrice: money.claimingPrice,
+    claimingPriceMin: money.claimingPriceMin,
+    claimingPriceMax: money.claimingPriceMax,
+  };
+};
 /**
  * The window's horse with its older runs appended, or (not in the window) the history's. `inWindow` says which;
  * `archive` = the Stayblz record since the history began (window + older final runs), null without history.
