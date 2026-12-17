@@ -157,7 +157,7 @@ test("archive: finished days once, final races only, no scratchings; the saved d
   const finished = index.finishedDays().length;
   assert.equal(first.saved, finished, "every finished window day (empty ones too, so they aren't re-read)");
   assert.equal(first.backfilled, 1, "the saved day before the window");
-  assert.equal(first.pruned, true);
+  assert.equal(first.pruned, false, "finished days are kept; nothing is pruned");
   assert.deepEqual(
     (await db.query("select race_date::text d, runners from formfav_history_days where runners > 0 order by race_date")).rows.map((x) => [x.d, x.runners]),
     [[OLD, 2], [RECENT, 2]],
@@ -165,7 +165,7 @@ test("archive: finished days once, final races only, no scratchings; the saved d
   assert.equal(await count("select count(*) n from formfav_horses where horse_name in ('Scratchy','Interim Ida')"), 0);
   assert.equal(await count("select count(*) n from formfav_races where race_name = 'Old Stakes' and race_class = 'STAKES'"), 1);
   const again = await hist.archiveDays();
-  assert.deepEqual([again.saved, again.backfilled, again.pruned], [0, 0, false], "nothing twice; prune at most daily");
+  assert.deepEqual([again.saved, again.backfilled, again.pruned], [0, 0, false], "nothing twice, and nothing is deleted");
 });
 
 test("a settled interim race with its first three known is kept; a day held with fewer races is filled in, never cut down", async () => {
@@ -286,7 +286,7 @@ test("tracking older horses: from the history or FormFav's search (US/Canada onl
   assert.ok(alerts.some((a) => /Kissin Perfect/.test(a.chat_title)), JSON.stringify(alerts));
 });
 
-test("prune drops races older than the keep limit and the horses/people left with no runs", async () => {
+test("prune keeps historical rows, including a day older than a year", async () => {
   const ancient = shift(TODAY, -400);
   const { error } = await supabase.rpc("formfav_history_save_day", {
     p_code: "harness",
@@ -296,9 +296,11 @@ test("prune drops races older than the keep limit and the horses/people left wit
   assert.equal(error, null);
   assert.equal(await count("select count(*) n from formfav_horses where horse_name='Ghost'"), 1);
   const { data } = await supabase.rpc("formfav_history_prune", { p_keep_days: 365 });
-  assert.deepEqual([data.races, data.horses, data.people], [1, 1, 1]);
-  assert.equal(await count("select count(*) n from formfav_history_days where race_date < $1", [shift(TODAY, -365)]), 0);
-  assert.equal(await count("select count(*) n from formfav_horses where horse_name='Old Timer'"), 1, "inside the year stays");
+  assert.equal(data.kept, true);
+  assert.deepEqual([data.races, data.horses, data.people], [0, 0, 0]);
+  assert.equal(await count("select count(*) n from formfav_history_days where race_date < $1", [shift(TODAY, -365)]), 1);
+  assert.equal(await count("select count(*) n from formfav_horses where horse_name='Ghost'"), 1);
+  assert.equal(await count("select count(*) n from formfav_horses where horse_name='Old Timer'"), 1);
 });
 
 test("writing is off unless switched on (FORMFAV_HISTORY / production)", async () => {

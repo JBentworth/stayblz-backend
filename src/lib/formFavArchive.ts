@@ -6,6 +6,7 @@
  * Off in tests unless FORMFAV_ARCHIVE=on, and anywhere FORMFAV_ARCHIVE=off. The API key is not stored.
  */
 import { createHash } from "crypto";
+import { catalogDocument } from "./formFavCatalog";
 import { supabase } from "./supabase";
 
 const CONCURRENCY = 2;
@@ -37,11 +38,15 @@ let running = 0;
 const inflight = new Set<Promise<void>>();
 let logUntil = 0;
 let mutedUntil = 0;
+let snapshotMutedUntil = 0;
+let catalogMutedUntil = 0;
 
 /** For tests: allow the next save after a simulated outage. */
 export function resetFormFavArchive() {
   logUntil = 0;
   mutedUntil = 0;
+  snapshotMutedUntil = 0;
+  catalogMutedUntil = 0;
 }
 
 function clip(value: string | null | undefined, max: number) {
@@ -81,6 +86,11 @@ export function archiveHash(endpoint: string, params: Record<string, string>, re
   return createHash("sha256")
     .update(JSON.stringify({ endpoint, params: stable(params), response: stable(response) }))
     .digest("hex");
+}
+
+/** Hash of the body only, so the same payload is one snapshot whatever the key order was. */
+export function payloadHash(response: unknown) {
+  return createHash("sha256").update(JSON.stringify(stable(response))).digest("hex");
 }
 
 function joinKey(parts: Array<string | undefined>) {
@@ -149,29 +159,72 @@ function safeDetail(error: { message?: string; code?: string }) {
   return error.code ? `${error.code} ${message}` : message;
 }
 
-function missingTable(error: { message?: string; code?: string }) {
+function missingObject(error: { message?: string; code?: string }, name: string) {
   const message = error.message ?? "";
   return (
     error.code === "42P01" ||
+    error.code === "42883" ||
+    error.code === "PGRST202" ||
     error.code === "PGRST205" ||
-    (/formfav_archive/i.test(message) && /does not exist|schema cache|could not find/i.test(message))
+    (new RegExp(name, "i").test(message) && /does not exist|schema cache|could not find/i.test(message))
   );
 }
 
 function noteFailure(endpoint: string, error: { message?: string; code?: string }) {
   const now = Date.now();
-  const missing = missingTable(error);
-  if (missing) mutedUntil = now + MISSING_GAP_MS;
   if (now < logUntil) return;
   logUntil = now + LOG_GAP_MS;
   console.error("[formfav-archive] save failed:", endpoint, safeDetail(error));
 }
 
 async function writeRow(row: Row) {
+  await writeArchive(row);
+  await writeSnapshot(row);
+  await writeCatalog(row);
+}
+
+async function writeArchive(row: Row) {
   if (Date.now() < mutedUntil) return;
   try {
     const { error } = await supabase.from("formfav_archive").upsert(row, { onConflict: "sha256", ignoreDuplicates: true });
-    if (error) noteFailure(row.endpoint, error);
+    if (error) {
+      if (missingObject(error, "formfav_archive")) mutedUntil = Date.now() + MISSING_GAP_MS;
+      noteFailure(row.endpoint, error);
+    }
+  } catch (error) {
+    noteFailure(row.endpoint, error as { message?: string; code?: string });
+  }
+}
+
+async function writeSnapshot(row: Row) {
+  if (Date.now() < snapshotMutedUntil) return;
+  try {
+    const { error } = await supabase.rpc("formfav_snapshot_touch", {
+      p_endpoint: row.endpoint,
+      p_entity_key: row.entity_key ?? row.endpoint,
+      p_race_date: row.race_date,
+      p_hash: payloadHash(row.response),
+      p_payload: row.response,
+    });
+    if (error) {
+      if (missingObject(error, "formfav_snapshot")) snapshotMutedUntil = Date.now() + MISSING_GAP_MS;
+      noteFailure(row.endpoint, error);
+    }
+  } catch (error) {
+    noteFailure(row.endpoint, error as { message?: string; code?: string });
+  }
+}
+
+async function writeCatalog(row: Row) {
+  if (Date.now() < catalogMutedUntil) return;
+  try {
+    const doc = catalogDocument(row.endpoint, row.request_params, row.response);
+    if (!doc) return;
+    const { error } = await supabase.rpc("formfav_catalog_upsert", { p_doc: doc });
+    if (error) {
+      if (missingObject(error, "formfav_catalog")) catalogMutedUntil = Date.now() + MISSING_GAP_MS;
+      noteFailure(row.endpoint, error);
+    }
   } catch (error) {
     noteFailure(row.endpoint, error as { message?: string; code?: string });
   }

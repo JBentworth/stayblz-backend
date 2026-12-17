@@ -325,6 +325,8 @@ const MIGRATIONS = [
   "202612260012_race_purse_and_claiming.sql",
   // Not applied to production. Dashboard visits, horse-follow prompts, the weekly digest, and horse share counts.
   "202612270001_dashboard_growth_automation.sql",
+  // Not applied to production. Permanent FormFav snapshots and catalog. Does not delete history.
+  "202612270002_formfav_archive.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */
