@@ -5,6 +5,7 @@ const {
   buildTimeline,
   claimOnce,
   installmentKey,
+  installmentTitle,
   reminderHits,
   reminderKey,
   stayblzDeadlineIds,
@@ -95,6 +96,12 @@ test("reminders are 14, 7, and 2 days before a due installment, once each", () =
   const dropped = buildTimeline(schedule, [], "2026-12-20");
   assert.equal(dropped.find((item) => item.id === entry).status, "not_eligible");
   assert.deepEqual(reminderHits(dropped, "2026-12-27"), []);
+  assert.equal(installmentTitle("original_nomination", 1), "Nomination");
+  assert.equal(installmentTitle("sustaining", 2), "Sustaining #2");
+  assert.equal(installmentTitle("entry_fee", 1), "Entry");
+  assert.equal(installmentTitle("supplement", 1), "Supplement");
+  assert.deepEqual(reminderHits(items, "2026-11-29", () => [30]), [{ deadlineId: sustaining, step: "d30", offset: 30 }]);
+  assert.deepEqual(reminderHits(items, "2026-12-15", () => []), []);
 
   const seen = new Set();
   const key = reminderKey("owner", "horse", sustaining, "d14");

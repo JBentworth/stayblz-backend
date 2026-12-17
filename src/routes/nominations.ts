@@ -10,6 +10,7 @@ import { NominationError } from "../lib/nominations";
 import * as nominations from "../lib/nominations";
 import * as docs from "../lib/nominationDocuments";
 import * as reminders from "../lib/nominationReminders";
+import { reminderBoard, saveReminderPref } from "../lib/nominationManualPayments";
 
 const router = Router();
 const hidden = (res: Response) => res.status(404).json({ error: "Route not found.", code: "route_not_found" });
@@ -143,6 +144,23 @@ router.get("/my-schedule", asyncRoute(async (req, res) => {
       nominations.scheduleFor(me(req).id, null, window, types, month),
     );
     res.json(body);
+  } catch (err) {
+    fail(res, err);
+  }
+}));
+
+router.get("/reminder-board", asyncRoute(async (req, res) => {
+  try {
+    const horse = typeof req.query.horse === "string" ? req.query.horse : "";
+    res.json(await reminderBoard(me(req).id, horse));
+  } catch (err) {
+    fail(res, err);
+  }
+}));
+
+router.put("/reminder-board", asyncRoute(async (req, res) => {
+  try {
+    res.json(await saveReminderPref(me(req).id, req.body ?? {}));
   } catch (err) {
     fail(res, err);
   }

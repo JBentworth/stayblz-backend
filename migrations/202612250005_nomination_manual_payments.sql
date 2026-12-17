@@ -25,14 +25,25 @@ create unique index if not exists nomination_manual_payments_installment_idx
 create index if not exists nomination_manual_payments_horse_idx
   on public.nomination_manual_payments (horse_id, deadline_id);
 
--- One row per person, horse, installment, and lead, so 14, 7, and 2 day reminders are sent once.
+-- One row per person, horse, installment, and lead. The default leads are 14, 7, and 2 days.
+-- 30 and 1 are there when the owner picks those chips.
 create table if not exists public.nomination_installment_reminders (
   account_id uuid not null references public.accounts(id) on delete cascade,
   horse_id uuid not null references public.owner_horses(id) on delete cascade,
   deadline_id uuid not null references public.nomination_deadlines(id) on delete cascade,
-  step text not null check (step in ('d14', 'd7', 'd2')),
+  step text not null check (step in ('d30', 'd14', 'd7', 'd2', 'd1')),
   sent_at timestamptz not null default now(),
   primary key (account_id, horse_id, deadline_id, step)
+);
+
+-- Per installment. Missing row means on, at 14, 7, and 2 days.
+create table if not exists public.nomination_installment_reminder_prefs (
+  user_id uuid not null references public.accounts(id) on delete cascade,
+  horse_id uuid not null references public.owner_horses(id) on delete cascade,
+  deadline_id uuid not null references public.nomination_deadlines(id) on delete cascade,
+  enabled boolean not null default true,
+  days int[] not null default '{14,7,2}',
+  primary key (user_id, horse_id, deadline_id)
 );
 
 commit;

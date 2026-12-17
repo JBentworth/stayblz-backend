@@ -6,9 +6,12 @@ import { isUuid } from "../middleware/stable";
 import { utahToday } from "./appTime";
 import { nominationManualPaymentsOn } from "./features";
 import {
+  DEFAULT_REMINDER_DAYS,
+  REMINDER_DAY_CHOICES,
   buildTimeline,
   daysBetween,
   installmentKey,
+  installmentTitle,
   nextInstallment,
   reminderHits,
   reminderKey,
@@ -406,6 +409,92 @@ export async function mailBlocked(horseId: string, raceId: string) {
   return !!target && target.status !== "due" && target.status !== "missed";
 }
 
+const DAY_SET = new Set<number>(REMINDER_DAY_CHOICES);
+
+function cleanDays(value: unknown) {
+  const raw = Array.isArray(value) ? value.map(Number) : [...DEFAULT_REMINDER_DAYS];
+  const days = [...new Set(raw.filter((day) => DAY_SET.has(day)))].sort((a, b) => b - a);
+  return days.length ? days : [...DEFAULT_REMINDER_DAYS];
+}
+
+async function reminderPrefs(userId: string, horseId: string) {
+  const found = await supabase
+    .from("nomination_installment_reminder_prefs")
+    .select("deadline_id,enabled,days")
+    .eq("user_id", userId)
+    .eq("horse_id", horseId)
+    .limit(500);
+  const map = new Map<string, { enabled: boolean; days: number[] }>();
+  if (found.error) {
+    if (quietMissing(found.error)) return map;
+    throw new NominationError(503, "Nominations are unavailable.", "unavailable");
+  }
+  for (const row of found.data ?? []) {
+    map.set(String(row.deadline_id), { enabled: row.enabled !== false, days: cleanDays(row.days) });
+  }
+  return map;
+}
+
+export async function reminderBoard(viewer: string, horseId: string, today = utahToday()) {
+  const owned = await supabase.from("owner_horses").select("id,name,owner_id").eq("owner_id", viewer).limit(80);
+  if (owned.error) throw new NominationError(503, "Nominations are unavailable.", "unavailable");
+  let horses = (owned.data ?? []) as HorseRow[];
+  if (horseId) {
+    if (!isUuid(horseId)) throw new NominationError(400, "Horse was not found.", "invalid");
+    await openOwned(horseId, viewer);
+    horses = horses.filter((horse) => horse.id === horseId);
+  }
+  const bundle = horses.length ? await loadBundle(horses.map((horse) => horse.id)) : null;
+  const rows = [];
+  for (const horse of horses) {
+    const prefs = await reminderPrefs(viewer, horse.id);
+    const stakes = bundle ? timelineForHorse(horse.id, bundle, today) : [];
+    for (const stake of stakes) {
+      let sustaining = 0;
+      for (const item of stake.installments) {
+        if (item.kind === "sustaining") sustaining += 1;
+        const pref = prefs.get(item.id);
+        rows.push({
+          horseId: horse.id,
+          horseName: horse.name,
+          raceId: stake.raceId,
+          raceName: stake.raceName,
+          trackName: stake.trackName,
+          deadlineId: item.id,
+          kind: item.kind,
+          title: installmentTitle(item.kind, sustaining),
+          amountCents: item.amountCents,
+          dueOn: item.dueOn,
+          daysLeft: item.dueOn ? daysBetween(today, item.dueOn) : null,
+          status: item.status,
+          reminder: item.status === "due" ? { enabled: pref?.enabled ?? true, days: pref?.days ?? [...DEFAULT_REMINDER_DAYS] } : null,
+        });
+      }
+    }
+  }
+  rows.sort((a, b) => String(a.dueOn ?? "9999").localeCompare(String(b.dueOn ?? "9999")) || a.horseName.localeCompare(b.horseName));
+  return { rows };
+}
+
+export async function saveReminderPref(viewer: string, body: Record<string, unknown>) {
+  const horseId = typeof body.horseId === "string" ? body.horseId : "";
+  const deadlineId = typeof body.deadlineId === "string" ? body.deadlineId : "";
+  if (!isUuid(horseId) || !isUuid(deadlineId)) throw new NominationError(400, "That installment was not found.", "invalid");
+  await openOwned(horseId, viewer);
+  const enabled = body.enabled !== false;
+  const days = cleanDays(body.days);
+  const saved = await supabase
+    .from("nomination_installment_reminder_prefs")
+    .upsert({ user_id: viewer, horse_id: horseId, deadline_id: deadlineId, enabled, days }, { onConflict: "user_id,horse_id,deadline_id" })
+    .select("enabled,days")
+    .maybeSingle();
+  if (saved.error) {
+    if (quietMissing(saved.error)) throw new NominationError(503, "Reminders aren't ready yet.", "unavailable");
+    throw new NominationError(503, "Nominations are unavailable.", "unavailable");
+  }
+  return { enabled, days };
+}
+
 export async function runInstallmentReminders(today = utahToday()) {
   if (!nominationManualPaymentsOn()) return 0;
   const nominations = await supabase.from("horse_nominations").select("horse_id").in("status", [...POINTED]).limit(500);
@@ -418,7 +507,12 @@ export async function runInstallmentReminders(today = utahToday()) {
   let sent = 0;
   for (const horse of (horses.data ?? []) as HorseRow[]) {
     const stakes = timelineForHorse(horse.id, bundle, today);
-    const hits = reminderHits(stakes.flatMap((stake) => stake.installments), today);
+    const prefs = await reminderPrefs(horse.owner_id, horse.id);
+    const hits = reminderHits(stakes.flatMap((stake) => stake.installments), today, (deadlineId) => {
+      const pref = prefs.get(deadlineId);
+      if (!pref) return undefined;
+      return pref.enabled ? pref.days : [];
+    });
     for (const hit of hits) {
       const claimed = await supabase
         .from("nomination_installment_reminders")
@@ -432,7 +526,7 @@ export async function runInstallmentReminders(today = utahToday()) {
         to: [horse.owner_id],
         actor: null,
         title: "A nomination payment is coming up",
-        body: `${horse.name}: ${item?.row.label || "payment"} is due in ${hit.offset} days.`,
+        body: `${horse.name}: ${item?.stake.raceName || "A stakes"} at ${item?.stake.trackName || "the track"}. ${item?.row.label || "Payment"} is due in ${hit.offset} days.`,
         link: `/community/horses/${horse.id}#nominations`,
         ref: `manualdue:${reminderKey(horse.owner_id, horse.id, hit.deadlineId, hit.step)}`,
       });

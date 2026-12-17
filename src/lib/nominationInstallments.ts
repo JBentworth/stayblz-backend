@@ -9,15 +9,16 @@ export const INSTALLMENT_KINDS = new Set([
   "sustaining",
   "entry_fee",
   "trial_entry_fee",
+  "supplement",
 ]);
 
 const REQUIRED = new Set(["always", "only_if_nominated"]);
 const STAYBLZ_PAYMENT = new Set(["paid", "confirmed", "mailed"]);
 const STAYBLZ_MAIL = new Set(["paid", "mailing", "mailed", "in_transit", "delivered"]);
-const REMINDER_OFFSETS = [14, 7, 2] as const;
-
 export type InstallmentStatus = "due" | "paid_stayblz" | "paid_manual" | "missed" | "not_eligible";
-export type ReminderStep = "d14" | "d7" | "d2";
+export type ReminderStep = "d30" | "d14" | "d7" | "d2" | "d1";
+export const REMINDER_DAY_CHOICES = [30, 14, 7, 2, 1] as const;
+export const DEFAULT_REMINDER_DAYS = [14, 7, 2] as const;
 
 export type InstallmentRow = {
   id: string;
@@ -142,14 +143,29 @@ export function upcomingInstallments(items: TimelineItem[], today: string, windo
   };
 }
 
-/** 14, 7, and 2 days before a due installment. Paid, missed, and not-eligible rows are skipped. */
-export function reminderHits(items: TimelineItem[], today: string): ReminderHit[] {
+/** The name on a reminder row. Sustaining payments are numbered in due order. */
+export function installmentTitle(kind: string, sustainingNumber: number) {
+  if (kind === "sustaining") return `Sustaining #${sustainingNumber}`;
+  if (kind === "entry_fee" || kind === "trial_entry_fee") return "Entry";
+  if (kind === "supplement") return "Supplement";
+  if (kind === "original_nomination" || kind === "new_nomination") return "Nomination";
+  return "Payment";
+}
+
+/**
+ * Leads before a due installment. Paid, missed, and not-eligible rows are skipped.
+ * `daysFor` returns the owner's chips. Undefined keeps 14, 7, and 2. An empty list is off.
+ */
+export function reminderHits(items: TimelineItem[], today: string, daysFor?: (deadlineId: string) => number[] | undefined): ReminderHit[] {
   const day = today.slice(0, 10);
+  const allowed = new Set<number>(REMINDER_DAY_CHOICES);
   const hits: ReminderHit[] = [];
   for (const item of items) {
     if (item.status !== "due" || !item.dueOn) continue;
-    for (const offset of REMINDER_OFFSETS) {
-      if (shiftDay(item.dueOn, -offset) === day) hits.push({ deadlineId: item.id, step: `d${offset}`, offset });
+    const chosen = daysFor ? daysFor(item.id) : undefined;
+    const offsets = (chosen ?? DEFAULT_REMINDER_DAYS).filter((offset) => allowed.has(offset));
+    for (const offset of offsets) {
+      if (shiftDay(item.dueOn, -offset) === day) hits.push({ deadlineId: item.id, step: `d${offset}` as ReminderStep, offset });
     }
   }
   return hits;
