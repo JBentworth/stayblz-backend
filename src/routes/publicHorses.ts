@@ -10,6 +10,7 @@
  *   GET  /h/:id                          same HTML card. Share links use https://stayblz-app.com/h/<id>
  */
 import { Router, type Request, type Response } from "express";
+import rateLimit from "express-rate-limit";
 import { asyncRoute } from "../middleware/asyncRoute";
 import { authLimit } from "../middleware/authLimits";
 import { optionalAuth, type AuthenticatedRequest } from "../middleware/auth";
@@ -31,8 +32,6 @@ import {
 const router = Router();
 const readLimit = authLimit("public-horse", 300, 60_000);
 const photoLimit = authLimit("public-horse-photo", 600, 60_000);
-const shareLimit = authLimit("public-horse-share", 30, 10 * 60_000);
-
 const missing = (res: Response) => res.status(404).json({ error: "That horse isn't available." });
 
 function refOf(req: Request) {
@@ -140,7 +139,16 @@ router.get(
 
 router.post(
   "/:id/share",
-  shareLimit,
+  rateLimit({
+    windowMs: 10 * 60_000,
+    limit: 30,
+    standardHeaders: false,
+    legacyHeaders: false,
+    validate: { trustProxy: false, xForwardedForHeader: false },
+    handler: (_req, res) => {
+      res.status(429).json({ error: "Too many attempts. Please try again later.", code: "auth_rate_limited" });
+    },
+  }),
   optionalAuth,
   asyncRoute(async (req, res) => {
     const network = typeof req.body?.network === "string" ? req.body.network.trim().toLowerCase() : "";

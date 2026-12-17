@@ -6,11 +6,24 @@
  * A missing migration answers 200 with empty defaults, not 500.
  */
 import { Router } from "express";
+import rateLimit from "express-rate-limit";
 import { requireAuth, type AuthenticatedRequest } from "../middleware/auth";
 import { asyncRoute } from "../middleware/asyncRoute";
 import { dismissChecklist, emptyGrowth, growthFor, recordVisit } from "../lib/dashboardGrowth";
 
 const router = Router();
+router.use(
+  rateLimit({
+    windowMs: 60_000,
+    limit: 120,
+    standardHeaders: false,
+    legacyHeaders: false,
+    validate: { trustProxy: false, xForwardedForHeader: false },
+    handler: (_req, res) => {
+      res.status(429).json({ error: "Too many attempts. Please try again later.", code: "auth_rate_limited" });
+    },
+  }),
+);
 router.use(requireAuth);
 
 router.get(
