@@ -5,7 +5,7 @@ const tracks = require("../src/data/nominationHubTracks.json");
 const ALLOWED = new Set(["thoroughbred", "quarter_horse", "paint", "appaloosa", "arabian"]);
 
 test("every track has a breed list, and a source only when a breed was read", () => {
-  assert.equal(tracks.length, 54);
+  assert.equal(tracks.length, 55);
   let thoroughbred = 0;
   let quarter = 0;
   let both = 0;
@@ -25,7 +25,7 @@ test("every track has a breed list, and a source only when a breed was read", ()
   assert.equal(thoroughbred, 15);
   assert.equal(quarter, 2);
   assert.equal(both, 6);
-  assert.equal(unknown, 31);
+  assert.equal(unknown, 32);
   assert.deepEqual(tracks.find((track) => track.id === "keeneland").breeds, ["thoroughbred"]);
   assert.deepEqual(tracks.find((track) => track.id === "ruidoso-downs").breeds, ["quarter_horse"]);
   assert.deepEqual(tracks.find((track) => track.id === "los-alamitos").breeds, ["thoroughbred", "quarter_horse"]);

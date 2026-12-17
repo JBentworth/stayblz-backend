@@ -40,5 +40,5 @@ test("the seed stores an official stream page only where one was read from the t
   for (const track of withStream) assert.equal(officialStreamUrl(track.official_stream_url), track.official_stream_url);
   const mapped = tracks.filter((track) => trackTv(track.id));
   assert.equal(mapped.length, 19);
-  assert.equal(tracks.filter((track) => !trackTv(track.id) && !track.official_stream_url).length, 32);
+  assert.equal(tracks.filter((track) => !trackTv(track.id) && !track.official_stream_url).length, 33);
 });
