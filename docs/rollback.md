@@ -1,3 +1,13 @@
+# Dashboard growth automation
+
+Pre-merge `main` on 2026-12-17 was `d9b04f2bce00b09f82e7051a915b032ba6bb7e98`. This release adds horse-follow pushes, the Monday racing digest, the dashboard visit and checklist routes, and public horse share cards.
+
+Migration `migrations/202612270001_dashboard_growth_automation.sql` is not applied by deploy. It adds the `horse_discovery` and `weekly_racing_digest` notification categories, plus `member_dashboard`, `horse_discovery_receipts`, `weekly_digest_sends`, and `horse_shares`. The API still answers if those tables are missing.
+
+`WEEKLY_DIGEST=off` stops the Monday digest without a deploy. Horse-follow prompts and the share cards have no separate switch.
+
+To roll this back, deploy `d9b04f2bce00b09f82e7051a915b032ba6bb7e98` and reload. Prompts, the digest, `/api/dashboard/growth`, and `/api/public/horses` share cards go away. Alerts already saved stay in `chat_alerts` until someone applies `migrations/202612270001_dashboard_growth_automation.down.sql` after this code is no longer deployed. That down file removes those two notification kinds and drops the new tables. It does not touch other alerts.
+
 # Sale-Day Shortlist workbook
 
 `SALE_SHORTLIST_PRICE_CENTS` defaults to `4900` ($49 per sale workbook). That price is Stayblz pricing for the workbook. Creating a workbook stores a row in `paid_feature_consents` and requires a saved card or US bank account. It does not send a charge to the processor. If no method is on file, `POST /api/auctions/:auctionId/shortlist-workbooks` answers 402 `PAYMENT_METHOD_REQUIRED` with `setupUrl` `/billing/methods`.
