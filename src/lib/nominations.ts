@@ -29,6 +29,7 @@ import {
 import { notifyAfter } from "./notify";
 import { supabase } from "./supabase";
 import { isUuid } from "../middleware/stable";
+import { applyNominationSeed } from "./nominationStakesSeed";
 
 export const POINTED = new Set(["nominated", "considering", "late_nominated", "supplemented"]);
 const NOM_STATUS = ["nominated", "considering", "late_nominated", "supplemented", "withdrawn", "ineligible"];
@@ -386,6 +387,7 @@ export function presentRace(race: Record<string, unknown>, track: Record<string,
     raceDateEnd: day(race.race_date_end),
     eligibilityNote: race.eligibility_note ?? "",
     formUrl: orNull(text(race.form_url)),
+    seedOnly: race.seed === true,
     officialPageUrl: orNull(text(race.official_page_url)),
     track: trackView(track, true),
     seriesKey: text(race.series_key),
@@ -532,7 +534,7 @@ async function readCatalog(admin: boolean): Promise<Catalog> {
       sort: Number(row.sort ?? 0),
     });
   }
-  if (!ids.length) return catalog;
+  if (!ids.length) return applyNominationSeed(catalog);
   const [deadlines, links, tracks] = await Promise.all([
     inRaceIdChunks(ids, (chunk) => {
       const deadlineQuery = supabase.from("nomination_deadlines").select("*").in("race_id", chunk).limit(2000);
@@ -565,7 +567,7 @@ async function readCatalog(admin: boolean): Promise<Catalog> {
   const raceIds = new Set(catalog.races.map((race) => race.id));
   catalog.deadlines = deadlineRows.filter((row) => raceIds.has(row.race_id));
   catalog.deadlinesByRace = byRace(catalog.deadlines);
-  return catalog;
+  return applyNominationSeed(catalog);
 }
 
 function deadlinesFor(catalog: Catalog, raceId: string) {
@@ -613,6 +615,7 @@ function card(catalog: Catalog, race: Record<string, unknown>, today: string) {
       ? { id: next.id, kind: next.kind, label: next.label ?? "", dueOn: day(next.due_on), amountCents: next.amount_cents ?? null }
       : null,
     deadlineCount: deadlines.length,
+    seedOnly: race.seed === true,
     ...listedFacts(race),
     eligibilitySummary: describeRace(rulesOf(race)).summary,
     disclaimer: DISCLAIMER,
@@ -1039,6 +1042,7 @@ export async function saveNomination(viewer: string, horseId: string, raceId: st
   const catalog = await loadCatalog(false);
   const race = catalog.races.find((row) => row.id === raceId);
   if (!race) throw new NominationError(404, "That race was not found.", "not_found");
+  if (race.seed === true) return { seedOnly: true as const, formUrl: orNull(text(race.form_url)) };
   const facts = await loadFacts(opened.horse);
   const input = nominationInput(body, facts);
   if (!force && opened.access.role === "coowner" && opened.horse.require_approval) {
@@ -1356,6 +1360,8 @@ function suggestionRow(
     reasons,
     summary: judged.summary,
     alreadyNominated,
+    seedOnly: race.seed === true,
+    formUrl: orNull(text(race.form_url)),
     nextDeadline: next
       ? { id: next.id, label: next.label ?? "", dueOn: day(next.due_on), daysUntil: day(next.due_on) ? Math.max(0, Math.round((Date.parse(`${day(next.due_on)}T12:00:00Z`) - Date.parse(`${today}T12:00:00Z`)) / 86_400_000)) : null }
       : null,
@@ -1387,6 +1393,8 @@ export async function suggestions(viewer: string, horseId: string) {
       eligibilitySummary: row.summary,
       fixes,
       alreadyNominated: row.alreadyNominated,
+      seedOnly: row.seedOnly === true,
+      formUrl: row.formUrl,
       nextDeadline: row.nextDeadline,
       race: row.race,
     };
@@ -1522,13 +1530,15 @@ export async function scheduleFor(viewer: string, horseId: string | null, window
     foalYear?: number | null;
     damName?: string;
   };
-  type DeadlineGroup = {
+    type DeadlineGroup = {
     date: string;
     race: { id: string; name: string; year: unknown; grade: string; trackName: string };
     deadline: { id: string; label: string; kind: unknown; dueOn: string; amountCents: unknown };
     payee: Record<string, unknown> | undefined;
     horses: Map<string, HorseMark>;
     summary: string;
+    seedOnly: boolean;
+    formUrl: string | null;
   };
   const groups = new Map<string, DeadlineGroup>();
   const skipped = { unsetBreed: 0, unsetFoalYear: 0 };
@@ -1584,6 +1594,8 @@ export async function scheduleFor(viewer: string, horseId: string | null, window
         payee,
         horses: new Map(),
         summary: describeRace(rulesOf(race)).summary,
+        seedOnly: race.seed === true,
+        formUrl: orNull(text(race.form_url)),
       };
       groups.set(id, group);
     }
@@ -1733,6 +1745,8 @@ export async function scheduleFor(viewer: string, horseId: string | null, window
       payeeName: text(payee?.name),
       paymentUrl: verifiedPayUrl(payee),
       howToPay: text(payee?.notes) || "",
+      seedOnly: group.seedOnly === true,
+      formUrl: group.formUrl,
     }];
   });
   items.push(...deadlineItems);

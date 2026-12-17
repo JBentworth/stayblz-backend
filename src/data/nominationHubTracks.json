@@ -2195,5 +2195,173 @@
         "phone": "575-492-7125"
       }
     ]
+  },
+  {
+    "id": "gillespie-county-fair",
+    "name": "Gillespie County Fair",
+    "city": "Fredericksburg",
+    "state": "TX",
+    "surfaces": null,
+    "photo": null,
+    "website": null,
+    "racingOffice": null,
+    "horsemen": null,
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": null,
+    "association": null,
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": null,
+      "state": null,
+      "surfaces": null
+    },
+    "lastVerified": null,
+    "contacts": []
+  },
+  {
+    "id": "grants-pass",
+    "name": "Grants Pass",
+    "city": "Grants Pass",
+    "state": "OR",
+    "surfaces": null,
+    "photo": null,
+    "website": null,
+    "racingOffice": null,
+    "horsemen": null,
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": null,
+    "association": null,
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": null,
+      "state": null,
+      "surfaces": null
+    },
+    "lastVerified": null,
+    "contacts": []
+  },
+  {
+    "id": "nd-horse-park",
+    "name": "ND Horse Park",
+    "city": "Fargo",
+    "state": "ND",
+    "surfaces": null,
+    "photo": null,
+    "website": null,
+    "racingOffice": null,
+    "horsemen": null,
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": null,
+    "association": null,
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": null,
+      "state": null,
+      "surfaces": null
+    },
+    "lastVerified": null,
+    "contacts": []
+  },
+  {
+    "id": "pocatello-downs",
+    "name": "Pocatello Downs",
+    "city": "Pocatello",
+    "state": "ID",
+    "surfaces": null,
+    "photo": null,
+    "website": null,
+    "racingOffice": null,
+    "horsemen": null,
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": null,
+    "association": null,
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": null,
+      "state": null,
+      "surfaces": null
+    },
+    "lastVerified": null,
+    "contacts": []
+  },
+  {
+    "id": "sandys-racing",
+    "name": "Sandy's Racing",
+    "city": "Ashland",
+    "state": "KY",
+    "surfaces": null,
+    "photo": null,
+    "website": null,
+    "racingOffice": null,
+    "horsemen": null,
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": null,
+    "association": null,
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": null,
+      "state": null,
+      "surfaces": null
+    },
+    "lastVerified": null,
+    "contacts": []
+  },
+  {
+    "id": "sunray-park",
+    "name": "SunRay Park",
+    "city": "Farmington",
+    "state": "NM",
+    "surfaces": null,
+    "photo": null,
+    "website": null,
+    "racingOffice": null,
+    "horsemen": null,
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": null,
+    "association": null,
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": null,
+      "state": null,
+      "surfaces": null
+    },
+    "lastVerified": null,
+    "contacts": []
+  },
+  {
+    "id": "thunder-plains",
+    "name": "Thunder Plains",
+    "city": "Cheyenne",
+    "state": "WY",
+    "surfaces": null,
+    "photo": null,
+    "website": null,
+    "racingOffice": null,
+    "horsemen": null,
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": null,
+    "association": null,
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": null,
+      "state": null,
+      "surfaces": null
+    },
+    "lastVerified": null,
+    "contacts": []
   }
 ]
