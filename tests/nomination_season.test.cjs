@@ -1,7 +1,11 @@
+process.env.SUPABASE_URL = process.env.SUPABASE_URL || "http://127.0.0.1:1";
+process.env.SUPABASE_SECRET_KEY = process.env.SUPABASE_SECRET_KEY || "test-only";
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const seed = require("../src/data/nominationStakesSeed.json");
 const { raceTiming, paymentBlock, trackSeasons, stakesNameKey } = require("../dist/lib/nominationSeason");
+const { applyNominationSeed } = require("../dist/lib/nominationStakesSeed");
+const { hubTrackDetail } = require("../dist/lib/nominationHub");
 
 const TODAY = "2026-12-17";
 
@@ -46,6 +50,43 @@ test("payment is refused after the deadline or after the race has run", () => {
   assert.equal(open.payable, true);
   assert.equal(open.closedLabel, "");
   assert.equal(raceTiming({ year: 2026, race_date_start: "2026-08-02" }, [{ due_on: "2026-06-01" }], TODAY).closedLabel, "Ran Aug 2026");
+});
+
+test("the track page lists every Wyoming Downs stake in both seasons, and three other tracks keep the same rules", () => {
+  process.env.NOMINATION_STAKES_SEED = "on";
+  const catalog = applyNominationSeed({
+    races: [],
+    deadlines: [],
+    deadlinesByRace: new Map(),
+    tracks: new Map(),
+    regions: new Map(),
+    regionIds: new Map(),
+    payees: new Map(),
+  });
+  const wyd = hubTrackDetail("wyoming-downs", catalog, [], TODAY);
+  assert.equal(wyd.defaultSeason, 2027);
+  const past = wyd.seasons.find((season) => season.year === 2026);
+  const next = wyd.seasons.find((season) => season.year === 2027);
+  assert.equal(past.stakes.length, 13);
+  assert.equal(next.stakes.length, 13);
+  assert.ok(past.stakes.every((stake) => stake.payable === false && stake.closedLabel));
+  assert.ok(next.stakes.every((stake) => stake.placeholder && stake.notice === "2027 dates not announced yet" && stake.deadlines.length === 0));
+  for (const id of ["ruidoso-downs", "los-alamitos", "pocatello-downs"]) {
+    const track = hubTrackDetail(id, catalog, [], TODAY);
+    assert.ok(track && track.seasons.some((season) => season.year === track.defaultSeason), id);
+    for (const stake of track.seasons.flatMap((season) => season.stakes)) {
+      if (stake.placeholder) {
+        assert.equal(stake.deadlines.length, 0, `${id} ${stake.name}`);
+        assert.equal(stake.formUrl, null);
+        assert.match(stake.notice, /dates not announced yet/);
+        assert.equal(stake.payable, false);
+      } else if (!stake.payable) {
+        assert.ok(stake.closedLabel, `${id} ${stake.name}`);
+      } else {
+        assert.equal(stake.closedLabel, "");
+      }
+    }
+  }
 });
 
 test("tracks whose every deadline is already past are the ones the shop's first page used to hide", () => {

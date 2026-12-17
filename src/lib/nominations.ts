@@ -1764,8 +1764,9 @@ export async function scheduleFor(viewer: string, horseId: string | null, window
     let itemStatus: "passed" | undefined;
     if (calendarMonth) {
       if (!group.date.startsWith(calendarMonth)) return [];
+      if (group.payable === false && group.date >= today) return [];
       if (group.date < today) itemStatus = "passed";
-    } else if (group.date < today) return [];
+    } else if (group.date < today || group.payable === false) return [];
     else if (wanted === "week" && group.date > weekEnd) return [];
     else if (wanted === "month" && group.date > monthEnd) return [];
     if (wanted === "unpaid" && !calendarMonth) horsesOn = horsesOn.filter((horse) => horse.status === "nominated");

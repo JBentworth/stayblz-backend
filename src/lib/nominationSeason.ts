@@ -59,12 +59,13 @@ export function raceTiming(race: SeasonRace, deadlines: SeasonDeadline[], today:
   const seasonYear = yearOf(start) ?? yearOf(end) ?? yearOf(finalDueOn) ?? (Number.isInteger(Number(race.year)) ? Number(race.year) : null);
   const openDue = dues.some((day) => day >= today);
   const nominationsClosed = !ranOn && !!finalDueOn && finalDueOn < today;
-  const seasonClosed = !!ranOn || (seasonIsPast && nominationsClosed);
+  const seasonClosed = !!ranOn || (seasonIsPast && !openDue);
   const payable = !ranOn && openDue;
   let closedLabel = "";
   if (ranOn) closedLabel = `Ran ${MONTHS[Number(ranOn.slice(5, 7)) - 1]} ${ranOn.slice(0, 4)}`;
   else if (seasonClosed) closedLabel = "Season closed";
   else if (nominationsClosed) closedLabel = "Nominations closed";
+  else if (!openDue && seasonYear != null) closedLabel = `${seasonYear} dates not announced yet`;
   return { seasonYear, ranOn, finalDueOn, nominationsClosed, seasonClosed, payable, closedLabel };
 }
 
