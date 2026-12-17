@@ -100,7 +100,7 @@ export interface ChargeContext {
 export type PayMethod =
   | { kind: "saved"; methodId: string }
   | { kind: "token"; token: string; type: "card" | "bank" }
-  | { kind: "offline"; offlineKind: "cash" | "check" | "bank_transfer" | "other"; reference: string; amountCents: number };
+  | { kind: "offline"; offlineKind: "cash" | "check" | "bank_transfer" | "app" | "other"; reference: string; amountCents: number; receivedOn?: string | null; note?: string };
 
 interface Resolved {
   methodId: string | null;
@@ -162,7 +162,7 @@ export async function ensureCustomer(account: { id: string; email?: string | nul
 async function resolve(payerId: string | null, channel: Channel, method: PayMethod): Promise<Resolved> {
   if (method.kind === "offline") {
     if (channel !== "offline") throw new BillingError(400, "invalid_channel", "That way of paying isn't available for this bill.");
-    return { methodId: null, snapshot: {} };
+    return { methodId: null, snapshot: { receivedOn: method.receivedOn ?? null, note: method.note ?? "" } };
   }
   if (channel === "offline") throw new BillingError(400, "invalid_channel", "That way of paying isn't available for this bill.");
   const wantType = channel === "bank" ? "bank" : "card";
