@@ -36,8 +36,8 @@ const world = {
     country: "us",
     races: [
       { raceNumber: 1, raceName: "Allowance", distance: "1609m", startTime: `${RECENT}T18:00:00Z`, resultStatus: "final", placings: [r("Fresh Horse", "A. Rider", "T. One", 1), r("Both Ways", "B. Rider", "T. Two", 2), r("Scratchy", "A. Rider", "T. One", null, { scratched: true })] },
-      // Never shows final: not archived (the day still counts as finished: it's older than 3 days).
-      { raceNumber: 2, raceName: "Claiming", distance: "1207m", startTime: `${RECENT}T18:30:00Z`, resultStatus: "interim", placings: [r("Interim Ida", "A. Rider", "T. One", 1)] },
+      // Never shows final, and its second and third aren't known: not archived (the day still counts as finished).
+      { raceNumber: 2, raceName: "Claiming", distance: "1207m", startTime: `${RECENT}T18:30:00Z`, resultStatus: "interim", placings: [r("Interim Ida", "A. Rider", "T. One", 1), r("Gap Two", null, null), r("Gap Three", null, null)] },
     ],
   },
   [`gallops|${TOMORROW}|parx`]: {
@@ -166,6 +166,40 @@ test("archive: finished days once, final races only, no scratchings; the saved d
   assert.equal(await count("select count(*) n from formfav_races where race_name = 'Old Stakes' and race_class = 'STAKES'"), 1);
   const again = await hist.archiveDays();
   assert.deepEqual([again.saved, again.backfilled, again.pruned], [0, 0, false], "nothing twice; prune at most daily");
+});
+
+test("a settled interim race with its first three known is kept; a day held with fewer races is filled in, never cut down", async () => {
+  const key = `harness|${RECENT}|yonkers`;
+  const stored = async () => (await db.query("select races, runners from formfav_history_days where code='harness' and race_date=$1", [RECENT])).rows[0];
+  const before = await stored();
+  assert.equal(before.races, 0, "stored as an empty day first");
+  const body = {
+    track: "Yonkers",
+    country: "us",
+    races: [{ raceNumber: 1, raceName: "Pace", distance: "1609m", startTime: `${RECENT}T23:00:00Z`, resultStatus: "interim", placings: [
+      r("Pacer One", "D. One", "T. One", 1), r("Pacer Two", "D. Two", "T. Two", 2), r("Pacer Three", "D. Three", "T. Three", 3), r("Pacer Last", "D. Four", "T. Four"),
+    ] }],
+  };
+  const kept = [{ listing: { track: "Yonkers", slug: "yonkers", country: "us", races: [] }, results: body }];
+  assert.equal(hist.dayPayload(index.dayFromAnswers(RECENT, "harness", kept)).length, 1);
+
+  world[key] = body;
+  index.setIndexStore(null);
+  index.resetIndex();
+  await index.refreshIndex();
+  try {
+    assert.equal((await hist.archiveDays()).failed, 0);
+    assert.deepEqual(await stored(), { races: 1, runners: 4 });
+    assert.equal(await count("select count(*) n from formfav_starts s join formfav_horses h on h.id=s.horse_id where h.horse_name='Pacer Last' and s.position is null"), 1, "a place FormFav never gave stays unknown");
+    assert.equal(index.getHorse("Pacer One", "harness").wins, 1);
+  } finally {
+    delete world[key];
+    index.resetIndex();
+    await index.refreshIndex();
+  }
+  assert.equal((await hist.archiveDays()).saved, 0);
+  assert.deepEqual(await stored(), { races: 1, runners: 4 }, "fewer races known now: what's held stays");
+  index.setIndexStore(memoryStore);
 });
 
 test("/horse: window runs then older ones; a horse only in the history is still found", async () => {

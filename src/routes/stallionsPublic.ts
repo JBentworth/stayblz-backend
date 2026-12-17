@@ -3,6 +3,7 @@ import { optionalAuth, type AuthenticatedRequest } from "../middleware/auth";
 import { isUuid } from "../middleware/stable";
 import { asyncRoute } from "../middleware/asyncRoute";
 import { authLimit } from "../middleware/authLimits";
+import { remember } from "../lib/freshCache";
 import { supabase } from "../lib/supabase";
 import { roleRank } from "../lib/accounts";
 import { horseName, mareInput, pedigreeInput, searchInput, StallionInputError } from "../lib/stallionInput";
@@ -70,17 +71,25 @@ router.get(
   readLimit,
   asyncRoute(async (req, res) => {
     const q = searchInput(req.query as Record<string, unknown>);
-    const [found, facets] = await Promise.all([
-      rpc<any>("stallions_search", { p_viewer: viewer(req)?.id ?? null, p_q: q }),
-      q.page === "0" ? rpc("stallions_facets", {}) : Promise.resolve({ data: null, error: null }),
-    ]);
-    if (found.error) return stallionsDown(res, found.error);
-    const page = found.data ?? { stallions: [], total: 0, more: false };
-    res.json({
-      ...page,
-      stallions: page.stallions.map((s: any) => ({ ...s, photoUrl: photoUrl(s.cover, s.photo) })),
-      facets: facets.data ?? undefined,
-    });
+    const who = viewer(req)?.id ?? "";
+    try {
+      const body = await remember(`stallions:${who}:${JSON.stringify(q)}`, { ttlMs: 20_000, staleMs: 3 * 60_000, timeoutMs: 6_000 }, async () => {
+        const [found, facets] = await Promise.all([
+          rpc<any>("stallions_search", { p_viewer: who || null, p_q: q }),
+          q.page === "0" ? rpc("stallions_facets", {}) : Promise.resolve({ data: null, error: null }),
+        ]);
+        if (found.error) throw found.error;
+        const page = found.data ?? { stallions: [], total: 0, more: false };
+        return {
+          ...page,
+          stallions: page.stallions.map((s: any) => ({ ...s, photoUrl: photoUrl(s.cover, s.photo) })),
+          facets: facets.data ?? undefined,
+        };
+      });
+      res.json(body);
+    } catch (error) {
+      return stallionsDown(res, error as { code?: string; message?: string });
+    }
   }),
 );
 

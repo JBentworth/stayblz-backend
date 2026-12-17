@@ -1,0 +1,2 @@
+# Sample catalog pages are compared letter for letter, so they keep the same line endings on Windows too.
+tests/fixtures/** text=auto eol=lf

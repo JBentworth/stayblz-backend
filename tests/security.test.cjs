@@ -74,11 +74,15 @@ const PUBLIC_ROUTES = [
   'GET /api/auction/sales/:id/hips',
   'GET /api/auction/hips/:id',
   'GET /api/public/racing/horses/:id/sales-history', // auction results for a published racing horse
-  'GET /api/horses/:id/sales-history', // same, racing horse id (not a stable inventory horse)
+  'GET /api/horses/:id/sales-history', // racing horse, or a community horse the visitor is allowed to see
   'GET /api/horses/:id/catalog-pages', // rebuilt catalog pages. Off when FEATURE_AUCTION_ARCHIVE=off (404).
   'GET /api/public/racing/horses/:id/catalog-pages',
+  'GET /api/search/', // the same catalog search as /api/search/catalog. Off when FEATURE_AUCTION_ARCHIVE=off (404).
   'GET /api/search/catalog', // catalog search. Off when FEATURE_AUCTION_ARCHIVE=off (404).
+  'GET /api/catalog-hips/:id', // hip, sale, and official catalog link. Off when FEATURE_CATALOG_LOOKUP=off (404).
   'GET /api/catalog-hips/:id/page', // free preview or an already bought page. Off when FEATURE_CATALOG_LOOKUP=off (404).
+  'GET /api/catalog/built', // public sale facts only. Private notes are a separate read and stay 403. Off unless FEATURE_CATALOG_ANY_HORSE is exactly on (404).
+  'GET /api/catalog/recent', // lately opened catalog hips. Empty when none are stored. Same flag as the built page.
   'GET /api/stallions/:id/sales-history', // draft stallions 404 for anyone but the owner and staff
   'POST /api/public/stallions/:id/mating',
   // Marketplace cards for the Shopify store: the horse and one photo, nothing about the seller.
@@ -119,6 +123,11 @@ const PUBLIC_ROUTES = [
   // Payment processor webhooks: the processor's signature over the raw body is the permission
   // (provider.parseWebhook; bad/old signatures → 400, nothing recorded).
   'POST /api/billing/webhook/:provider',
+  // PostGrid cheque updates. The PostGrid-Signature header is the permission. A bad signature is 400.
+  'POST /api/nominations/mail/postgrid',
+  // Plaid bank webhooks. The Plaid-Verification signature over the raw body is the permission.
+  // A bad or old signature is 400 and nothing is synced. While FEATURE_BANK_LINK is not exactly on, the route answers and ignores the event.
+  'POST /api/plaid/webhook/',
   // Paddock calls: a seat key (X-Paddock-Seat) or a return pass is the permission, not a cookie.
   'POST /api/paddock/live/sync',
   'POST /api/paddock/live/send',
@@ -267,6 +276,7 @@ const SECRET_PATTERNS = [
   /sk_live_[A-Za-z0-9]{10,}/,
   /rk_live_[A-Za-z0-9]{10,}/,
   /sb_secret_[A-Za-z0-9_-]{10,}/,
+  /fk_[a-f0-9]{40,}/, // FormFav
   /eyJhbGciOi[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{20,}\.[A-Za-z0-9_-]{10,}/, // a real JWT (Supabase service key, sessions)
   /AKIA[0-9A-Z]{16}/,
   /-----BEGIN [A-Z ]*PRIVATE KEY-----/,

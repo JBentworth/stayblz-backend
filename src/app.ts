@@ -1,3 +1,4 @@
+import { remember } from "./lib/freshCache";
 import { pushConfig } from "./lib/push";
 import express, { Request, Response, ErrorRequestHandler } from "express";
 import cors from "cors";
@@ -36,13 +37,20 @@ import registryIngestRoutes from "./routes/registryIngest";
 import { registryInbound } from "./routes/breedEvidence";
 import registryMembershipRoutes from "./routes/registryMemberships";
 import featureRoutes from "./routes/features";
+import nominationRoutes from "./routes/nominations";
+import nominationPayRoutes from "./routes/nominationPay";
+import nominationMailRoutes, { nominationMailAdminRoutes } from "./routes/nominationMail";
+import adminNominationPayRoutes from "./routes/adminNominationPay";
+import adminNominationRoutes from "./routes/adminNominations";
 import gifRoutes from "./routes/gifs";
 import notificationRoutes from "./routes/notifications";
 import stayblzDataRoutes from "./routes/stayblzData";
 import formFavRoutes from "./routes/formFav";
+import { raceDataState } from "./lib/formFav";
 import billingRoutes from "./routes/billing";
 import billingWebhookRoutes from "./routes/billingWebhook";
 import stableBillingRoutes from "./routes/stableBilling";
+import bankLinkRoutes, { plaidWebhookRouter } from "./routes/bankLink";
 import payRoutes from "./routes/pay";
 import adminBillingRoutes from "./routes/adminBilling";
 import stallionRoutes from "./routes/stallions";
@@ -53,6 +61,7 @@ import teamTaskRoutes from "./routes/teamTasks";
 import auctionPublicRoutes, { auctionAdminRouter, communitySalesHistory, horseCatalogPages, horseSalesHistory, stallionSalesHistory } from "./routes/auction";
 import catalogSearchRoutes, { catalogStubHorse } from "./routes/catalogSearch";
 import catalogHipRoutes, { catalogRefund } from "./routes/catalogLookup";
+import catalogBuiltRoutes from "./routes/catalogBuilt";
 import { supabase } from "./lib/supabase";
 import { createHash } from "node:crypto";
 import { apiLimit } from "./middleware/authLimits";
@@ -122,6 +131,8 @@ const smallJson = express.json({ limit: "32kb" });
 const largeBodyPath = /^\/api\/admin\/(updates(\/[^/]+)?|racing\/days\/[^/]+\/import|racing\/feed\/import)$/;
 // Stallion roster import: an admin file of a few thousand horses. The route reads the body only after the admin check.
 const stallionImportPath = /^\/api\/stallions\/import$/;
+const nominationImportPath = /^\/api\/admin\/nominations\/import$/;
+const nominationDocPath = /^\/api\/(?:admin\/nominations\/races\/[^/]+\/documents|nominations\/horses\/[^/]+\/nominations\/[^/]+\/documents|nominations\/races\/[^/]+\/kit)$/;
 // Team tasks: a long description plus a full checklist can pass 32 KB; routes/teamTasks.ts reads up to 48 KB itself,
 // after sign-in and the board check.
 const taskBodyPath = /^\/api\/team-tasks(\/[0-9a-f-]{36})?$/;
@@ -131,10 +142,13 @@ const taskBodyPath = /^\/api\/team-tasks(\/[0-9a-f-]{36})?$/;
 const callSignals = express.json({ limit: "256kb" });
 app.use((req, res, next) => {
   if (req.path === "/api/paddock/live/send" && req.method === "POST") return callSignals(req, res, next);
-  if (req.method === "POST" && stallionImportPath.test(req.path)) return next();
+  if (req.method === "POST" && (stallionImportPath.test(req.path) || nominationImportPath.test(req.path) || nominationDocPath.test(req.path))) return next();
   // The processor's webhooks are checked against their raw body, so routes/billingWebhook.ts reads it itself.
   if (((largeBodyPath.test(req.path) || taskBodyPath.test(req.path)) && req.method !== "GET") || req.path.startsWith("/api/billing/webhook/"))
     return next();
+  // PostGrid signs the raw body. routes/nominationMail.ts reads it itself.
+  if (req.path === "/api/nominations/mail/postgrid") return next();
+  if (req.path === "/api/plaid/webhook") return next();
   smallJson(req, res, next);
 });
 app.use("/api", (req, res, next) => {
@@ -164,17 +178,12 @@ app.get("/api/health", (_req: Request, res: Response) => {
 
 app.get("/api/db-health", async (_req: Request, res: Response) => {
   try {
-    const { error } = await supabase
-      .from("accounts")
-      .select("id", { count: "exact", head: true });
-
-    if (error) {
-      return res.status(500).json({
-        ok: false,
-        error: "Database connection failed",
-      });
-    }
-
+    // One row, not a full count. Counting every account held this check for tens of seconds.
+    await remember("db-health", { ttlMs: 15_000, staleMs: 120_000, timeoutMs: 2_000 }, async () => {
+      const { error } = await supabase.from("accounts").select("id").limit(1);
+      if (error) throw error;
+      return true;
+    });
     return res.json({ ok: true, database: "connected" });
   } catch {
     return res.status(500).json({
@@ -195,21 +204,26 @@ app.get("/api/status", async (_req: Request, res: Response) => {
     const started = Date.now();
     let database: "ok" | "slow" | "down" = "down";
     let databaseMs: number | null = null;
+    let kept = false;
     try {
-      const check = Promise.resolve(supabase.from("accounts").select("id", { count: "exact", head: true }));
+      const check = Promise.resolve(supabase.from("accounts").select("id").limit(1));
       const result = await Promise.race([
         check,
-        new Promise<"timeout">((resolve) => setTimeout(() => resolve("timeout"), 5_000).unref()),
+        new Promise<"timeout">((resolve) => setTimeout(() => resolve("timeout"), 2_000).unref()),
       ]);
       if (result !== "timeout" && !result.error) {
         databaseMs = Date.now() - started;
         database = databaseMs > 2_000 ? "slow" : "ok";
+      } else if (result === "timeout" && statusCache && statusCache.database !== "down" && Date.now() - statusCache.at < 60_000) {
+        kept = true;
+        statusCache = { ...statusCache, at: Date.now() };
       }
     } catch {
       /* down */
     }
-    statusCache = { at: Date.now(), database, databaseMs };
+    if (!kept) statusCache = { at: Date.now(), database, databaseMs };
   }
+  if (!statusCache) statusCache = { at: Date.now(), database: "down", databaseMs: null };
   const notice = (process.env.STATUS_NOTICE ?? "").trim().slice(0, 400);
   res.json({
     ok: true,
@@ -224,6 +238,8 @@ app.get("/api/status", async (_req: Request, res: Response) => {
     // Paddock calls between phones on mobile data or strict office Wi-Fi need a relay (PADDOCK_TURN_*): "off" = none set.
     // "failing" = keys are set but the relay refused the last request for addresses (wrong or expired key).
     callRelay: relayState(),
+    // US/Canada race data (FORMFAV_API_KEY): "off" = no key, "failing" = FormFav refuses the key, "checking" = not used yet.
+    raceData: raceDataState(),
     // How fast the API has been answering in the last five minutes (timings only; lib/serverLoad.ts).
     speed: serverSpeed(),
     time: new Date().toISOString(),
@@ -235,6 +251,7 @@ app.use("/api/auth", authRoutes);
 app.use("/api/auction", auctionPublicRoutes);
 app.use("/api/search", catalogSearchRoutes);
 app.use("/api/catalog-hips", catalogHipRoutes);
+app.use("/api/catalog", catalogBuiltRoutes);
 app.post("/api/admin/catalog-purchases/:id/refund", ...catalogRefund);
 app.post("/api/catalog-pages/:id/horse", ...catalogStubHorse);
 app.get("/api/public/stallions/:id/sales-history", ...stallionSalesHistory);
@@ -262,7 +279,9 @@ app.use("/api/workspace/virtual", requireAuth, requireStable, virtualRouter("sta
 // Processor webhooks (no sign-in: signature-checked) come before /api/billing, which needs a signed-in person.
 app.use("/api/billing/webhook", billingWebhookRoutes);
 app.use("/api/billing", billingRoutes);
+app.use("/api/workspace/billing/bank", requireAuth, requireStable, bankLinkRoutes);
 app.use("/api/workspace/billing", requireAuth, requireStable, stableBillingRoutes);
+app.use("/api/plaid/webhook", plaidWebhookRouter);
 app.use("/api/pay", payRoutes);
 app.use("/api/my-racing", myRacingRoutes);
 // Stayblz Paddock: in-call + guest routes use seats/passes (no cookie); the rest need sign-in.
@@ -305,6 +324,12 @@ app.use("/api/avatars", avatarRoutes);
 app.use("/api/gifs", gifRoutes);
 // Notification settings + Web Push devices (signed in). Stayblz Chat is the first feature that notifies.
 app.use("/api/notifications", notificationRoutes);
+app.use("/api/nominations", nominationMailRoutes);
+app.use("/api/nominations", nominationPayRoutes);
+app.use("/api/nominations", nominationRoutes);
+app.use("/api/admin/nominations", nominationMailAdminRoutes);
+app.use("/api/admin/nominations", adminNominationPayRoutes);
+app.use("/api/admin/nominations", adminNominationRoutes);
 app.use("/api/admin/racing", adminRacingRoutes);
 app.use("/api/admin/billing", adminBillingRoutes);
 // Cloudflare R2 (shared with Suprah, Stayblz files under stayblz/ only): admin status + connection check.

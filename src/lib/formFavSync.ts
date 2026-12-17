@@ -10,6 +10,7 @@ import {
   sexFrom,
   startBase,
 } from "./formFavLink";
+import { withoutSelfParent } from "./parentage";
 import { groupedPushes, pushSaved, type SavedRacingAlert } from "./racingAlerts";
 import type { Target } from "./push";
 
@@ -115,7 +116,7 @@ async function cardDetails(h: Horse, s: Start) {
     if (year) out.foaledYear = year;
     if (runner.sire) out.sire = runner.sire;
     if (runner.dam) out.dam = runner.dam;
-    return out;
+    return withoutSelfParent(h.name, out);
   } catch {
     return null;
   }
@@ -133,15 +134,19 @@ async function runnerMatch(h: Horse) {
     const out: Record<string, unknown> = { runnerId: pick.id };
     if (pick.sire) out.sire = pick.sire;
     if (pick.dam) out.dam = pick.dam;
-    return out;
+    return withoutSelfParent(h.name, out);
   } catch {
     return null;
   }
 }
 
-/** Trainer (latest start) and breed: what the index alone says. */
+/**
+ * Trainer, and breed when the code says harness. Gallops covers Thoroughbreds and Quarter Horses,
+ * so a gallops link does not rewrite the breed the owner entered.
+ */
 function baseFields(h: Horse) {
-  const out: Record<string, unknown> = { breed: breedFor(h.code) };
+  const out: Record<string, unknown> = {};
+  if (h.code === "harness") out.breed = breedFor(h.code);
   if (h.trainer) out.trainer = h.trainer;
   return out;
 }
@@ -163,7 +168,7 @@ export async function syncLinkedHorse(kind: Linked["kind"], id: string, link: { 
     const latest = h.history.find((s) => !s.scratched && s.raceNumber);
     const [card, runner] = await Promise.all([latest ? cardDetails(h, latest) : null, runnerMatch(h)]);
     // The race card is the better source for the pedigree; the runner search fills in what it doesn't have.
-    return await apply(kind, id, { ...baseFields(h), ...(runner ?? {}), ...(card ?? {}) }, runsOf(h));
+    return await apply(kind, id, withoutSelfParent(h.name, { ...baseFields(h), ...(runner ?? {}), ...(card ?? {}) }), runsOf(h));
   } catch {
     return null;
   }
@@ -317,7 +322,7 @@ async function runSync(): Promise<SyncResult> {
     }
 
     const runs = runsOf(horse);
-    const fields = { ...baseFields(horse), ...(card ?? {}) };
+    const fields = withoutSelfParent(horse.name, { ...baseFields(horse), ...(card ?? {}) });
     for (const l of links) {
       try {
         if (await apply(l.kind, l.id, fields, runs)) result.applied++;

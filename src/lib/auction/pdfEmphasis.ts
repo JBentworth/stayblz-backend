@@ -3,6 +3,7 @@
  * Helvetica-Bold / Helvetica-Black are bold. A source with no font names is emphasis "unknown".
  */
 import { inflateRawSync, inflateSync } from "node:zlib";
+import pdfParse from "pdf-parse";
 
 export type GradeTag = "G1" | "G2" | "G3" | "L";
 export type Emphasis = "winner" | "placed" | "none" | "unknown";
@@ -10,6 +11,8 @@ export type Emphasis = "winner" | "placed" | "none" | "unknown";
 export type CatalogRun = {
   text: string;
   bold: boolean | null;
+  /** True when this span's font is italic or oblique. */
+  italic: boolean;
   caps: boolean;
   strike: boolean;
   updated: boolean;
@@ -18,15 +21,35 @@ export type CatalogRun = {
 };
 
 export type CatalogParagraph = {
-  kind: "sire" | "damHeading" | "dam" | "produce" | "footer";
+  kind: "sire" | "damHeading" | "dam" | "produce" | "race" | "record" | "footer";
   indentLevel: number;
   updatedMarker: boolean;
   emphasis: Emphasis;
   runs: CatalogRun[];
 };
 
-type RawRun = { text: string; font: string | null; x: number; y: number; strike: boolean; red: boolean; updated: boolean };
+type RawRun = { text: string; font: string | null; x: number; y: number; width: number; order: number; strike: boolean; red: boolean; updated: boolean };
+type Cover = { x: number; y: number; w: number; h: number; at: number };
 type Rule = { x: number; y: number; x2: number };
+
+/** Line order as the PDF draws it, for tests that check a page was not merged across columns. */
+export function catalogDrawnLines(body: Buffer): { x: number; y: number; text: string }[] {
+  if (body.length < 5 || body.subarray(0, 4).toString("latin1") !== "%PDF") return [];
+  const decoded = decompressStreams(body);
+  const content = decoded
+    .filter((text) => text.includes("BT") && (text.includes("Tj") || text.includes("TJ")))
+    .sort((a, b) => contentRank(b) - contentRank(a))[0];
+  if (!content) return [];
+  const raw = readRuns(content);
+  const lines: { x: number; y: number; text: string }[] = [];
+  for (const run of raw.runs) {
+    const line = lines[lines.length - 1];
+    const gap = line ? run.x - (line.x + line.text.length * 4) : 0;
+    if (line && Math.abs(line.y - run.y) < 2 && gap < 55 && run.x + 8 >= line.x) line.text += run.text;
+    else lines.push({ x: run.x, y: run.y, text: run.text });
+  }
+  return lines;
+}
 
 export function catalogParagraphsFromPdf(body: Buffer): { known: boolean; paragraphs: CatalogParagraph[] } | null {
   if (body.length < 5 || body.subarray(0, 4).toString("latin1") !== "%PDF") return null;
@@ -53,13 +76,15 @@ function contentRank(text: string): number {
 
 function toRun(run: RawRun, fonts: Record<string, Face>, known: boolean): CatalogRun {
   const face = run.font ? fonts[run.font] : undefined;
-  const bold = face ? fontBold(face) : null;
+  const punctuation = /^[\s.,;:)]+$/.test(run.text);
+  const bold = punctuation ? false : face ? fontBold(face) : null;
   const grade = gradeOf(run.text);
   const caps = isCaps(run.text);
   const emphasis = emphasisOf(bold, caps, grade);
   return {
     text: run.text,
     bold: known && bold !== null ? bold : null,
+    italic: face ? fontItalic(face) : false,
     caps,
     strike: run.strike,
     updated: run.updated,
@@ -69,6 +94,10 @@ function toRun(run: RawRun, fonts: Record<string, Face>, known: boolean): Catalo
 }
 
 type Face = { name: string; forceBold: boolean; stemV: number };
+
+function fontItalic(face: Face): boolean {
+  return /italic|oblique/.test(face.name.toLowerCase());
+}
 
 function fontBold(face: Face): boolean | null {
   const name = face.name.toLowerCase();
@@ -117,14 +146,35 @@ function markStrikes(runs: RawRun[], rules: Rule[]) {
 }
 
 function groupParagraphs(runs: CatalogRun[], raw: RawRun[]): CatalogParagraph[] {
-  const lines: { runs: CatalogRun[]; x: number; y: number }[] = [];
-  for (let i = 0; i < runs.length; i++) {
-    const run = runs[i]!;
-    const at = raw[i]!;
-    const line = lines[lines.length - 1];
-    if (line && Math.abs(line.y - at.y) < 2) line.runs.push(run);
-    else lines.push({ runs: [run], x: at.x, y: at.y });
+  const lines: { runs: CatalogRun[]; x: number; y: number; end: number }[] = [];
+  for (let index = 0; index < runs.length; index++) {
+    const run = runs[index]!;
+    const at = raw[index]!;
+    if (/^(Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)$/i.test(run.text.trim())) continue;
+    const damLabel = run.text.match(/^(1st|2nd|3rd|4th) dam\b/i);
+    let piece = run;
+    let place = at;
+    if (damLabel && run.text.trim() !== damLabel[0]) {
+      lines.push({ runs: [{ ...run, text: damLabel[0] }], x: at.x, y: at.y, end: at.x + 40 });
+      const rest = run.text.slice(damLabel[0].length).replace(/^\s+/, "");
+      if (!rest) continue;
+      piece = { ...run, text: rest };
+      place = { ...at, x: at.x + 48, text: rest };
+    } else if (/^(1st|2nd|3rd|4th) dam$/i.test(run.text.trim())) {
+      lines.push({ runs: [run], x: at.x, y: at.y, end: at.x + at.width });
+      continue;
+    }
+    // Same baseline, in stream order. A correction is painted later with an absolute
+    // position that can fall backward over the line, so x proximity is not the join test.
+    const candidate = lines[lines.length - 1];
+    const line = candidate && Math.abs(candidate.y - place.y) < 2 && place.x + 12 >= candidate.x && !/^(1st|2nd|3rd|4th) dam$/i.test(lineText(candidate.runs).trim()) ? candidate : undefined;
+    if (line) {
+      line.runs.push(piece);
+      line.end = Math.max(line.end, place.x + place.width);
+      line.x = Math.min(line.x, place.x);
+    } else lines.push({ runs: [piece], x: place.x, y: place.y, end: place.x + place.width });
   }
+  lines.sort((a, b) => b.y - a.y);
   const start = lines.findIndex((line) => /^By [A-Z]/.test(lineText(line.runs).trim()));
   if (start < 0) return [];
   const paragraphs: CatalogParagraph[] = [];
@@ -138,13 +188,28 @@ function groupParagraphs(runs: CatalogRun[], raw: RawRun[]): CatalogParagraph[] 
       let kept = line.runs.filter((run) => run.text !== "" && !/^\d{1,2}-\d{2}$/.test(run.text.trim()));
       const lastRun = previous.runs[previous.runs.length - 1];
       const next = kept[0]?.text ?? "";
-      if (lastRun && next && /[A-Za-z]-$/.test(lastRun.text) && /^[A-Za-z]/.test(next)) {
+      const hyphen = !!(lastRun && next && /[A-Za-z]-$/.test(lastRun.text) && /^[A-Za-z]/.test(next));
+      if (hyphen && lastRun) {
         lastRun.text = lastRun.text.slice(0, -1) + next;
         lastRun.caps = isCaps(lastRun.text);
         lastRun.emphasis = emphasisOf(lastRun.bold, lastRun.caps, lastRun.grade);
         kept = kept.slice(1);
-      } else if (lastRun && next && !/[\s-]$/.test(lastRun.text) && !/^[\s,.;:)\]]/.test(next)) {
-        previous.runs.push({ text: " ", bold: lastRun.bold, caps: false, strike: false, updated: false, emphasis: "none" });
+      } else if (previous.kind === "race" || previous.kind === "record") {
+        const fresh = kept.map((run) => run.text).join("").trim();
+        const nextClause = previous.kind === "record" ? /^(?:\d{4}\s|Not mated\b)/i.test(fresh) : /^(?:at\s+\d|Totals:)/i.test(fresh);
+        if (nextClause && kept.length) {
+          paragraphs.push({
+            kind: previous.kind,
+            indentLevel: 0,
+            updatedMarker: kept.some((run) => run.strike || run.updated),
+            emphasis: "none",
+            runs: kept,
+          });
+          continue;
+        }
+      }
+      if (lastRun && next && !/[\s\-/[]$/.test(lastRun.text) && !/^[\s,.;:)\]]/.test(next)) {
+        previous.runs.push({ text: " ", bold: lastRun.bold, italic: lastRun.italic, caps: false, strike: false, updated: false, emphasis: "none" });
       }
       previous.runs.push(...kept);
       previous.updatedMarker = previous.updatedMarker || kept.some((run) => run.strike || run.updated);
@@ -164,17 +229,31 @@ function groupParagraphs(runs: CatalogRun[], raw: RawRun[]): CatalogParagraph[] 
   return paragraphs.filter((paragraph) => paragraph.runs.length > 0);
 }
 
+/** A new offspring line: a name, an optional SI number, an optional parenthetical, then the record. */
+function isProduceStart(text: string): boolean {
+  const head = text.slice(0, 110);
+  if (/,\s+by\s+/.test(head) && !/\)\.\s/.test(head)) return false;
+  if (!/^(?:[A-Z][\w'’]*(?:\s+[A-Z][\w'’]*){0,8})(?:\s+SI\s+\d+)?/.test(text)) return false;
+  return /(?:\)\s*)?\.\s+(?:Winner|Unraced|Unplaced|Placed|Stakes|Black type|\d+\s+wins)\b/.test(head);
+}
+
 function classifyLine(text: string, previous: CatalogParagraph | undefined): CatalogParagraph["kind"] | "skip" | null {
-  if (!text || /^\{+$/.test(text)) return "skip";
+  if (!text || /^\{+$/.test(text) || /^[\u0000-\u001f]+$/.test(text)) return "skip";
   if (/^\d{1,2}-\d{2}$/.test(text) || /^Hip No/.test(text) || /^Barn\b/.test(text) || /^Consigned by/.test(text) || /^\d{1,5}$/.test(text)) return "skip";
   if (/^By [A-Z]/.test(text)) return "sire";
-  if (/^(1st|2nd|3rd) dam$/i.test(text)) return "damHeading";
-  if (/^Breeders['’'\u0092] Cup nominated|^KTDF\b|^Engagements:|^Accredited |^Foaled in |^Registered /.test(text)) return "footer";
-  if (/^[A-Z][A-Za-z0-9'’. -]{1,48},\s+by\s+/.test(text)) return "damHeading";
-  if (/^[A-Z][A-Za-z0-9'’. -]{1,48}(?:\s+\([a-z]\.\s+by\b|\.\s+(?:Winner|Unraced|Placed|\d+\s+wins)\b)/.test(text)) return "produce";
-  if (previous && /-$/.test(lineText(previous.runs).trim())) return null;
+  if (/^(1st|2nd|3rd|4th) dam$/i.test(text)) return "damHeading";
+  if (/^Race Record:/i.test(text)) return "race";
+  if (/^Produce Record:/i.test(text)) return "record";
+  if (/^Breeders['’'\u0092] Cup nominated|^KTDF\b|^Engagements:|^Accredited |^Foaled in |^Registered |^Conceived |^Embryo transfer\b/i.test(text)) return "footer";
+  if (/^QData\b/.test(text)) return "skip";
+  if (isProduceStart(text)) return "produce";
+  if (/^[A-Z][A-Za-z0-9'’ .-]{1,60}(?:\s+\([A-Z]{2,5}\))?,\s+by\s+/.test(text)) return "damHeading";
+  if (previous && /[-–—\u0096]$/.test(lineText(previous.runs).trim())) return null;
   if (previous && /[A-Z]{3,}$/.test(lineText(previous.runs).trim()) && /^[A-Z]{2,}(?:\s|\[|$)/.test(text)) return null;
-  if (previous?.kind === "damHeading" && !/^(1st|2nd|3rd) dam$/i.test(lineText(previous.runs).trim())) return "dam";
+  if (previous?.kind === "damHeading" && !/^(1st|2nd|3rd|4th) dam$/i.test(lineText(previous.runs).trim())) {
+    const prev = lineText(previous.runs).trim();
+    if (!/,\s+by\s+[^.]+\.\s+\S/.test(prev)) return "dam";
+  }
   if (!previous) return "sire";
   return null;
 }
@@ -187,7 +266,7 @@ function indentFrom(x: number, baseX: number): number {
 }
 
 function paragraphEmphasis(runs: CatalogRun[], text: string): Emphasis {
-  if (/^(1st|2nd|3rd) dam$/i.test(text.trim())) return "none";
+  if (/^(1st|2nd|3rd|4th) dam$/i.test(text.trim())) return "none";
   const named = runs.find((run) => /[A-Za-z]{3,}/.test(run.text) && !run.grade);
   return named?.emphasis ?? "unknown";
 }
@@ -196,15 +275,18 @@ function lineText(runs: CatalogRun[]): string {
   return runs.map((run) => run.text).join("");
 }
 
-function readRuns(content: string): { runs: RawRun[]; rules: Rule[] } {
+function readRuns(content: string): { runs: RawRun[]; rules: Rule[]; covers: Cover[] } {
   const tokens = tokenize(content);
   const runs: RawRun[] = [];
   const rules: Rule[] = [];
+  const covers: Cover[] = [];
+  let clock = 0;
+  let pendingRect: { x: number; y: number; w: number; h: number } | null = null;
   let font: string | null = null;
   let tm = [1, 0, 0, 1, 0, 0];
   let leading = 0;
   let fill = [0, 0, 0];
-  const stack: { fill: number[] }[] = [];
+  const stack: { font: string | null; tm: number[]; leading: number; fill: number[] }[] = [];
   let path: { x: number; y: number } | null = null;
   const ctm = [1, 0, 0, 1, 0, 0];
   for (let i = 0; i < tokens.length; i++) {
@@ -228,18 +310,48 @@ function readRuns(content: string): { runs: RawRun[]; rules: Rule[] } {
       }
       continue;
     }
+    if (token.value === "TL" && tokens[i - 1]?.kind === "num") {
+      const n = number(tokens[i - 1]);
+      if (n != null) leading = n;
+      continue;
+    }
     if (token.value === "T*") {
       tm = [tm[0]!, tm[1]!, tm[2]!, tm[3]!, tm[4]! + -leading * tm[2]!, tm[5]! + -leading * tm[3]!];
       continue;
     }
+    // Quote shows the preceding string on the next line (T* then Tj).
+    if (token.value === "'" && tokens[i - 1]?.kind === "str") {
+      tm = [tm[0]!, tm[1]!, tm[2]!, tm[3]!, tm[4]! + -leading * tm[2]!, tm[5]! + -leading * tm[3]!];
+      clock = emit(runs, decodePdfString(tokens[i - 1]!.value), font, tm, fill, clock);
+      continue;
+    }
     if (token.value === "Tj" && tokens[i - 1]?.kind === "str") {
-      emit(runs, decodePdfString(tokens[i - 1]!.value), font, tm, fill);
+      clock = emit(runs, decodePdfString(tokens[i - 1]!.value), font, tm, fill, clock);
+      continue;
+    }
+    if (token.value === "re" && i >= 4) {
+      const x = number(tokens[i - 4]);
+      const y = number(tokens[i - 3]);
+      const w = number(tokens[i - 2]);
+      const h = number(tokens[i - 1]);
+      if (x != null && y != null && w != null && h != null) pendingRect = { x, y, w, h };
+      continue;
+    }
+    // A narrow fill painted after the words is the correction bar. The words under it are the old line.
+    if ((token.value === "f" || token.value === "f*") && pendingRect && pendingRect.w > 0 && pendingRect.w < 80) {
+      covers.push({ ...pendingRect, at: clock });
+      pendingRect = null;
       continue;
     }
     if (token.value === "TJ" && tokens[i - 1]?.value === "]") {
       const parts: string[] = [];
-      for (let j = i - 2; j >= 0 && tokens[j]!.value !== "["; j--) if (tokens[j]!.kind === "str") parts.push(decodePdfString(tokens[j]!.value));
-      emit(runs, parts.reverse().join(""), font, tm, fill);
+      for (let j = i - 2; j >= 0; j--) {
+        const part = tokens[j]!;
+        // A bracket inside a string is text. Only the array's own "[" ends the operand.
+        if (part.kind === "op" && part.value === "[") break;
+        if (part.kind === "str") parts.push(decodePdfString(part.value));
+      }
+      clock = emit(runs, parts.reverse().join(""), font, tm, fill, clock);
       continue;
     }
     if (token.value === "rg" && i >= 3) {
@@ -247,8 +359,14 @@ function readRuns(content: string): { runs: RawRun[]; rules: Rule[] } {
       if (n) fill = n;
       continue;
     }
-    if (token.value === "q") stack.push({ fill: [...fill] });
-    if (token.value === "Q" && stack.length) fill = stack.pop()!.fill;
+    if (token.value === "q") stack.push({ font, tm: [...tm], leading, fill: [...fill] });
+    if (token.value === "Q" && stack.length) {
+      const saved = stack.pop()!;
+      font = saved.font;
+      tm = saved.tm;
+      leading = saved.leading;
+      fill = saved.fill;
+    }
     if (token.value === "cm" && i >= 6) {
       const n = nums(tokens, i, 6);
       if (n) {
@@ -275,20 +393,38 @@ function readRuns(content: string): { runs: RawRun[]; rules: Rule[] } {
       continue;
     }
   }
-  return { runs, rules };
+  return { runs, rules, covers };
 }
 
-function emit(runs: RawRun[], text: string, font: string | null, tm: number[], fill: number[]) {
-  if (!text) return;
+function dropCovered(runs: RawRun[], covers: Cover[]): RawRun[] {
+  return runs.filter((run) => {
+    const center = run.x + run.width / 2;
+    return !covers.some((cover) => {
+      if (cover.at <= run.order || cover.w <= 0) return false;
+      const top = Math.max(cover.y, cover.y + cover.h);
+      const bottom = Math.min(cover.y, cover.y + cover.h);
+      return center >= cover.x && center <= cover.x + cover.w && run.y >= bottom - 1 && run.y <= top + 1;
+    });
+  });
+}
+
+function emit(runs: RawRun[], text: string, font: string | null, tm: number[], fill: number[], clock: number): number {
+  if (!text) return clock;
   const red = fill[0]! > 0.8 && fill[1]! < 0.2 && fill[2]! < 0.2;
   const pieces = splitGrade(text);
   let x = tm[4]!;
+  const scale = Math.abs(tm[0] || 1);
   for (const piece of pieces) {
     for (const part of splitLeadingName(piece)) {
-      runs.push({ text: part, font, x, y: tm[5]!, strike: false, red, updated: false });
-      x += part.length * 4;
+      const width = Math.max(scale * 0.4, part.length * scale * 0.48);
+      runs.push({ text: part, font, x, y: tm[5]!, width, order: clock, strike: false, red, updated: false });
+      clock += 1;
+      x += width;
     }
   }
+  // Tj does not move the text matrix. A following Td is relative to the Tm that
+  // was set, and a following Tj on this baseline is joined in stream order.
+  return clock;
 }
 
 function splitLeadingName(text: string): string[] {
@@ -298,7 +434,8 @@ function splitLeadingName(text: string): string[] {
 }
 
 function splitGrade(text: string): string[] {
-  const parts = text.split(/(\[G[123]\]|\[L\])/g).filter((part) => part !== "");
+  const opened = text.replace(/\[RG([123])\]/g, "[R] [G$1]");
+  const parts = opened.split(/(\[G[123]\]|\[L\]|\[R\])/g).filter((part) => part !== "");
   return parts.length ? parts : [text];
 }
 
@@ -376,7 +513,10 @@ function tokenize(source: string): { kind: "name" | "str" | "num" | "op"; value:
 }
 
 function decodePdfString(value: string): string {
-  return value.replace(/\\([()\\])/g, "$1").replace(/\\n/g, "\n");
+  return value
+    .replace(/\\([0-7]{1,3})/g, (_, oct: string) => String.fromCharCode(parseInt(oct, 8)))
+    .replace(/\\([()\\])/g, "$1")
+    .replace(/\\n/g, "\n");
 }
 
 function decompressStreams(body: Buffer): string[] {
@@ -483,7 +623,7 @@ function unknownParagraph(kind: CatalogParagraph["kind"], text: string): Catalog
     indentLevel: 0,
     updatedMarker: false,
     emphasis: "unknown",
-    runs: [{ text, bold: null, caps: isCaps(text), strike: false, updated: false, emphasis: "unknown" }],
+    runs: [{ text, bold: null, italic: false, caps: isCaps(text), strike: false, updated: false, emphasis: "unknown" }],
   };
 }
 
@@ -513,7 +653,7 @@ export function catalogFamilyNames(paragraphs: CatalogParagraph[] | undefined): 
     if (paragraph.kind !== "produce" && paragraph.kind !== "damHeading") continue;
     const run = paragraph.runs.find((item) => (item.emphasis === "winner" || item.emphasis === "placed") && !item.grade);
     const name = nameOf(run?.text ?? "");
-    if (name.length < 3 || /^(1st|2nd|3rd) dam$/i.test(name)) continue;
+    if (name.length < 3 || /^(1st|2nd|3rd|4th) dam$/i.test(name)) continue;
     names.push(name);
   }
   return [...new Set(names)];
@@ -537,6 +677,7 @@ function nameOf(text: string): string {
 export type ClientRun = {
   text: string;
   bold: boolean;
+  italic: boolean;
   caps: boolean;
   strike: boolean;
   updated: boolean;
@@ -554,13 +695,13 @@ export function catalogSheet(paragraphs: CatalogParagraph[] | undefined): { sire
   let current: { label: string; paragraphs: ClientBlock[] } | null = null;
   for (const paragraph of paragraphs) {
     const text = paragraph.runs.map((run) => run.text).join("").trim();
-    const label = text.match(/^(1st|2nd|3rd) dam$/i);
+    const label = text.match(/^(1st|2nd|3rd|4th) dam$/i);
     if (label && paragraph.kind === "damHeading") {
       current = { label: label[0], paragraphs: [] };
       dams.push(current);
       continue;
     }
-    if (!current || paragraph.kind === "sire" || paragraph.kind === "footer") continue;
+    if (!current || paragraph.kind === "sire" || paragraph.kind === "footer" || paragraph.kind === "race" || paragraph.kind === "record") continue;
     current.paragraphs.push({
       indentLevel: paragraph.indentLevel,
       updatedMarker: paragraph.updatedMarker,
@@ -571,10 +712,124 @@ export function catalogSheet(paragraphs: CatalogParagraph[] | undefined): { sire
   return { sireParagraph: { indentLevel: 0, updatedMarker: false, runs: sireRuns }, dams };
 }
 
+function decodePdfName(name: string): string {
+  return name.replace(/#([0-9A-Fa-f]{2})/g, (_, hex: string) => String.fromCharCode(parseInt(hex, 16))).replace(/^[A-Z]{6}\+/, "");
+}
+
+function faceIsBold(name: string): boolean {
+  return /bold|black|heavy|demi/i.test(decodePdfName(name));
+}
+
+/** Object streams and ordinary objects, so a BaseFont can be read back by its id. */
+function pdfObjects(body: Buffer): { objects: Record<number, string>; streams: string[] } {
+  const objects: Record<number, string> = {};
+  const streams: string[] = [body.toString("latin1")];
+  let cursor = 0;
+  while (cursor < body.length) {
+    const at = body.indexOf("stream", cursor);
+    if (at < 0) break;
+    const dict = body.subarray(Math.max(0, at - 240), at).toString("latin1");
+    const start = body.indexOf(0x0a, at) + 1;
+    const end = body.indexOf("endstream", start);
+    if (start <= 0 || end < 0) break;
+    cursor = end + 9;
+    let text = "";
+    for (const inflate of [inflateSync, inflateRawSync]) {
+      try {
+        text = inflate(body.subarray(start, end)).toString("latin1");
+        break;
+      } catch {
+        /* this stream is not deflated */
+      }
+    }
+    if (!text) continue;
+    streams.push(text);
+    if (!dict.includes("/ObjStm")) continue;
+    const count = Number(dict.match(/\/N\s+(\d+)/)?.[1] ?? 0);
+    const first = Number(dict.match(/\/First\s+(\d+)/)?.[1] ?? 0);
+    if (!count || !first) continue;
+    const nums = text.slice(0, first).trim().split(/\s+/).map(Number);
+    const pairs: { id: number; at: number }[] = [];
+    for (let i = 0; i < count * 2; i += 2) pairs.push({ id: nums[i] ?? 0, at: first + (nums[i + 1] ?? 0) });
+    pairs.sort((a, b) => a.at - b.at);
+    for (let i = 0; i < pairs.length; i++) {
+      const next = pairs[i + 1]?.at ?? text.length;
+      if (pairs[i]!.id) objects[pairs[i]!.id] = text.slice(pairs[i]!.at, next);
+    }
+  }
+  for (const text of streams) {
+    for (const match of text.matchAll(/(\d+)\s+0\s+obj\b([\s\S]*?)\bendobj\b/g)) {
+      const id = Number(match[1]);
+      if (id && !objects[id]) objects[id] = match[2] ?? "";
+    }
+  }
+  return { objects, streams };
+}
+
+function fontWeightByResource(body: Buffer): Map<string, boolean> | null {
+  const { objects } = pdfObjects(body);
+  const dict = Object.values(objects).find((value) => /\/F\d+\s+\d+\s+0\s+R/.test(value));
+  if (!dict) return null;
+  const weight = new Map<string, boolean>();
+  for (const match of dict.matchAll(/\/(F\d+)\s+(\d+)\s+0\s+R/g)) {
+    const base = objects[Number(match[2])]?.match(/\/BaseFont\s*\/([^\s/>]+)/)?.[1];
+    if (base) weight.set(match[1]!, faceIsBold(base));
+  }
+  return weight.size ? weight : null;
+}
+
+/**
+ * One text item and whether its font is a bold, black, or heavy face.
+ * pdf.js names the face `g_d0_f1`. That id is paired with the page's `/F0` resource in the order each is first used.
+ */
+export async function catalogFontSpans(body: Buffer): Promise<{ text: string; bold: boolean }[] | null> {
+  if (body.length < 5 || body.subarray(0, 4).toString("latin1") !== "%PDF") return null;
+  const parsedPdf = pdfObjects(body);
+  const weight = fontWeightByResource(body);
+  const content = parsedPdf.streams.find((value) => value.includes("BT") && value.includes("Tf"));
+  const resourceOrder: string[] = [];
+  if (content && weight) {
+    for (const match of content.matchAll(/\/(F\d+)\s+[\d.]+\s+Tf/g)) {
+      if (!resourceOrder.includes(match[1]!)) resourceOrder.push(match[1]!);
+    }
+  }
+  try {
+    const seen: string[] = [];
+    const items: { text: string; font: string }[] = [];
+    const parse = pdfParse as (data: Uint8Array, options: { pagerender: (page: { getTextContent: (options: object) => Promise<{ items: { str?: string; fontName?: string }[] }> }) => Promise<string> }) => Promise<unknown>;
+    // As in pdfText.ts: pdf-parse ignores a Buffer's place in Node's pool, so it gets a copy that starts at byte 0.
+    await parse(new Uint8Array(body), {
+      pagerender(page) {
+        return page.getTextContent({ normalizeWhitespace: false, disableCombineTextItems: false }).then((text) => {
+          for (const item of text.items) {
+            const value = item.str ?? "";
+            if (!value) continue;
+            const font = item.fontName ?? "";
+            if (font && !seen.includes(font)) seen.push(font);
+            items.push({ text: value, font });
+          }
+          return "";
+        });
+      },
+    });
+    if (weight && resourceOrder.length && resourceOrder.length === seen.length && [...weight.values()].some(Boolean)) {
+      const boldOf = new Map(seen.map((font, index) => [font, weight.get(resourceOrder[index]!) === true]));
+      return items.map((item) => ({ text: item.text, bold: boldOf.get(item.font) === true }));
+    }
+  } catch {
+    /* the text layer can still come from the catalog parser below */
+  }
+  const parsed = catalogParagraphsFromPdf(body);
+  if (!parsed?.known) return null;
+  const runs = parsed.paragraphs.flatMap((paragraph) => paragraph.runs.filter((run) => run.text).map((run) => ({ text: run.text, bold: run.bold === true })));
+  return runs.some((run) => run.bold) ? runs : null;
+}
+
 function clientRun(run: CatalogRun): ClientRun {
   return {
     text: run.text,
     bold: run.bold === true,
+    italic: run.italic === true,
     caps: run.caps,
     strike: run.strike,
     updated: run.updated,

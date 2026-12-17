@@ -14,6 +14,7 @@ const { app } = require("../dist/app");
 const auth = require("../dist/middleware/auth");
 const { supabase } = require("../dist/lib/supabase");
 const { rankHipMatches } = require("../dist/lib/auction/hipMatch");
+const { catalogParentScore } = require("../dist/lib/auction/catalogLookup");
 const { cardFeeCents, catalogChargeCents, useCatalogStripe, resetCatalogSlots, takeCatalogSlot } = require("../dist/lib/auction/catalogPay");
 const { accuracyGate, headerFromPdfText, foalingYearOf } = require("../dist/lib/auction/catalogAccuracy");
 const { parseCatalogPage } = require("../dist/lib/auction/catalogPage");
@@ -73,17 +74,16 @@ after(async () => {
   if (database) await database.close();
 });
 
-test("sire and dam match, and the foaling year only orders the suggestions", () => {
+test("sire and dam match, and a different foal year is not this horse", () => {
   const hips = [
     { id: "a", sire: "Omaha Beach", dam: "Blenheim Palace", foalingYear: 2021, sex: "filly", hip: "1", saleName: "Later", saleDate: null, catalogUrl: "https://www.fasigtipton.com/a.pdf", house: "fasig" },
     { id: "b", sire: "OMAHA BEACH", dam: "Blenheim Palace", foalingYear: 2022, sex: "filly", hip: "155", saleName: "October", saleDate: "2023-10-23", catalogUrl: "https://www.fasigtipton.com/b.pdf", house: "fasig" },
     { id: "c", sire: "Other", dam: "Blenheim Palace", foalingYear: 2022, sex: "filly", hip: "9", saleName: "No", saleDate: null, catalogUrl: "https://www.fasigtipton.com/c.pdf", house: "fasig" },
   ];
   const ranked = rankHipMatches({ sire: "Omaha Beach", dam: "Blenheim Palace", year: 2022 }, hips);
-  assert.deepEqual(ranked.map((hip) => hip.id), ["b", "a"]);
-  assert.equal(ranked.every((hip) => hip.status === "suggested"), true);
+  assert.deepEqual(ranked.map((hip) => hip.id), ["b"]);
+  assert.equal(ranked[0].status, "suggested");
   assert.equal(ranked[0].yearMatch, true);
-  assert.equal(ranked[1].yearMatch, false);
 });
 
 test("the card fee is 3.9 percent plus 30 cents, so 15 dollars is 15.89", () => {
@@ -170,6 +170,76 @@ test("a public hip table becomes index rows", () => {
   assert.equal(rows[0].sex, "filly");
   const meta = fasigSaleMeta('{"sale_identifier":"K24C","sale_name":"Kentucky October Yearlings","sale_start_date":"10-21-2024"}');
   assert.equal(meta.saleDate, "2024-10-21");
+});
+
+test("a parent name ignores case, punctuation, spacing, and a short partial", () => {
+  assert.ok(catalogParentScore("AP Indy", "A.P. Indy") >= 0.98);
+  assert.ok(catalogParentScore("gunrunner", "Gun Runner") >= 0.98);
+  assert.ok(catalogParentScore("I'm A Dixie Girl", "Im A Dixie Girl") >= 0.98);
+  assert.ok(catalogParentScore("Dixie Girl", "Im A Dixie Girl") >= 0.85);
+  assert.ok(catalogParentScore("misch", "Into Mischief") >= 0.62);
+  assert.ok(catalogParentScore("Tapit", "Tapiture") < 0.85);
+  assert.ok(catalogParentScore("Perfect Practice", "Perfect Timber") < 0.62);
+});
+
+describe("catalog search over the hip index", { concurrency: false }, () => {
+  test("sire and dam find the hip, and a mashed name does not hide it", async () => {
+    await database.db.query(
+      `insert into auction_hip_index (house, sale_code, sale_name, hip, sire, dam, sire_key, dam_key, foaling_year, catalog_url, source_url) values
+       ('keeneland', 'k-gun', 'September Yearling', '12', 'Gun Runner', 'Design Mine', 'gun runner', 'design mine', 2020, 'https://secure.keeneland.com/sales/k225/pdfs/12.pdf', 'https://www.keeneland.com/sales'),
+       ('fasig', 'nov', 'The November Sale', '205', 'A.P. Indy', 'Lacadena', 'ap indy', 'lacadena', 2006, 'https://www.fasigtipton.com/catalogs/2024/1103/205.pdf', 'https://www.fasigtipton.com/catalogs'),
+       ('keeneland', 'k-tap', 'September Yearling', '40', 'Tapit', 'Take Charge Brandi', 'tapit', 'take charge brandi', 2018, 'https://secure.keeneland.com/sales/k225/pdfs/40.pdf', 'https://www.keeneland.com/sales'),
+       ('keeneland', 'k-ture', 'September Yearling', '41', 'Tapiture', 'Hello Gypsy', 'tapiture', 'hello gypsy', 2019, 'https://secure.keeneland.com/sales/k225/pdfs/41.pdf', 'https://www.keeneland.com/sales'),
+       ('obs', 'dixie', 'March', '77', 'Perfect Timber', 'Im A Dixie Girl', 'perfect timber', 'im a dixie girl', 2021, 'https://obscatalog.com/2021/77.pdf', 'https://obssales.com/catalogs'),
+       ('obs', 'misch', 'March', '10', 'Into Mischief', 'Island Escape', 'into mischief', 'island escape', 2019, 'https://obscatalog.com/2021/10.pdf', 'https://obssales.com/catalogs'),
+       ('keeneland', 'k223', 'September Yearling', '802', 'Omaha Beach', 'Blenheim Palace', 'omaha beach', 'blenheim palace', 2021, 'https://secure.keeneland.com/sales/k223/pdfs/802.pdf', 'https://www.keeneland.com/sales'),
+       ('obs', 'charge', 'October', '15', 'Take Charge Indy', 'Ribbing', 'take charge indy', 'ribbing', 2020, 'https://obscatalog.com/2022/15.pdf', 'https://obssales.com/catalogs')`,
+    );
+
+    async function search(query) {
+      const response = await fetch(origin + "/api/search/catalog?" + query);
+      assert.equal(response.status, 200);
+      return response.json();
+    }
+
+    const parents = await search("sire=" + encodeURIComponent("Omaha Beach") + "&dam=" + encodeURIComponent("Blenheim Palace") + "&name=" + encodeURIComponent("Sota Summers") + "&year=2022");
+    assert.equal(parents.results[0].hip, "155");
+    assert.equal(parents.results[0].sire, "Omaha Beach");
+    assert.equal(parents.results[0].dam, "Blenheim Palace");
+    assert.equal(parents.results[0].source, "index");
+    assert.equal(parents.results[0].matchReason, "sire_dam");
+    assert.equal(parents.results[0].foalingYear, 2022);
+    assert.ok(parents.results.every((row) => row.sire === "Omaha Beach" && row.dam === "Blenheim Palace"));
+
+    const mashed = await search("q=" + encodeURIComponent("Sota Summers Omaha Beach Blenheim Palace"));
+    assert.ok(mashed.results.some((row) => row.hip === "155" && row.sire === "Omaha Beach"));
+
+    const cross = await search("q=" + encodeURIComponent("Omaha Beach x Blenheim Palace"));
+    assert.ok(cross.results.some((row) => row.hip === "155"));
+
+    const spaced = await search("q=" + encodeURIComponent("gunrunner"));
+    assert.equal(spaced.results[0].sire, "Gun Runner");
+
+    const periods = await search("q=" + encodeURIComponent("AP Indy"));
+    assert.equal(periods.results[0].sire, "A.P. Indy");
+    assert.equal(periods.results.some((row) => row.sire === "Take Charge Indy"), false);
+
+    const apostrophe = await search("q=" + encodeURIComponent("I'm A Dixie Girl"));
+    assert.equal(apostrophe.results[0].dam, "Im A Dixie Girl");
+
+    const partial = await search("q=" + encodeURIComponent("Dixie Girl"));
+    assert.ok(partial.results.some((row) => row.dam === "Im A Dixie Girl"));
+
+    const tapit = await search("q=" + encodeURIComponent("Tapit"));
+    assert.equal(tapit.results[0].sire, "Tapit");
+    assert.equal(tapit.results.some((row) => row.sire === "Tapiture"), false);
+
+    const stem = await search("q=" + encodeURIComponent("misch"));
+    assert.ok(stem.results.some((row) => row.sire === "Into Mischief"));
+
+    const missing = await search("q=" + encodeURIComponent("Perfect Practice Golden Boi Jess Mas"));
+    assert.deepEqual(missing.results, []);
+  });
 });
 
 describe("catalog paywall", { concurrency: false }, () => {
@@ -270,6 +340,63 @@ describe("catalog paywall", { concurrency: false }, () => {
     const after = await database.db.query("select source_sha256 from auction_catalog_pages");
     assert.equal(after.rows[0].source_sha256, saved);
     useAuctionHttp(async (url) => responseFor(url));
+  });
+
+  test("a community horse id is the horse on catalog pages and sales history", async () => {
+    const owner = (
+      await database.db.query(
+        `insert into owner_horses (owner_id, name, breed, sex, foaled_year, sire, dam, status, visibility)
+         values ($1, 'Anonymity', 'Thoroughbred', 'mare', 2014, 'Tapit', 'Stormy Sunday', 'retired', 'members') returning id`,
+        [member],
+      )
+    ).rows[0].id;
+    const pages = await fetch(origin + "/api/horses/" + owner + "/catalog-pages");
+    assert.equal(pages.status, 200);
+    const pageBody = await pages.json();
+    assert.equal(pageBody.horseId, owner);
+    assert.deepEqual(pageBody.pages, []);
+    const history = await fetch(origin + "/api/horses/" + owner + "/sales-history");
+    assert.equal(history.status, 200);
+    const historyBody = await history.json();
+    assert.equal(historyBody.ownerHorseId, owner);
+    assert.deepEqual(historyBody.sales, []);
+    const hidden = (
+      await database.db.query(
+        `insert into owner_horses (owner_id, name, breed, sex, foaled_year, sire, dam, status, visibility)
+         values ($1, 'Private Mare', 'Thoroughbred', 'mare', 2018, 'Tapit', 'Other', 'retired', 'private') returning id`,
+        [member],
+      )
+    ).rows[0].id;
+    assert.equal((await fetch(origin + "/api/horses/" + hidden + "/catalog-pages")).status, 404);
+  });
+
+  test("GET /api/catalog-hips/:id returns the hip and its source", async () => {
+    const res = await fetch(origin + "/api/catalog-hips/" + hipIndexId);
+    assert.equal(res.status, 200);
+    const body = await res.json();
+    assert.equal(body.hip, "155");
+    assert.equal(body.sire, "Omaha Beach");
+    assert.equal(body.source.company, "Fasig-Tipton");
+    assert.equal(body.source.sale, "Kentucky October Yearlings");
+    assert.equal(body.source.hip, "155");
+    assert.equal(body.source.officialCatalogUrl, "https://www.fasigtipton.com/catalogs/2023/1023/155.pdf");
+    assert.equal(body.source.sourceDate, "2023-10-23");
+  });
+
+  test("with the paywall on, the hip record names the hip but gives away none of the page", async () => {
+    process.env.FEATURE_CATALOG_PAYWALL = "on";
+    try {
+      const res = await fetch(origin + "/api/catalog-hips/" + hipIndexId);
+      assert.equal(res.status, 200);
+      const body = await res.json();
+      assert.equal(body.hip, "155");
+      assert.equal(body.source.company, "Fasig-Tipton");
+      assert.equal(body.sireParagraph, "");
+      assert.deepEqual(body.dams, []);
+      assert.deepEqual(body.sales, []);
+    } finally {
+      process.env.FEATURE_CATALOG_PAYWALL = "";
+    }
   });
 
   test("the lookup flag hides the new route", async () => {

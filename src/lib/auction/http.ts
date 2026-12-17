@@ -1,5 +1,5 @@
 import { blockedCatalogHost } from "./facts";
-import { crawlBlocked, robotsAllows } from "./robots";
+import { hostRobotsAllow } from "./robots";
 
 export const AUCTION_USER_AGENT = "StayblzArchiveBot/1.0 (+https://stayblz-app.com)";
 
@@ -15,7 +15,7 @@ let chain: Promise<void> = Promise.resolve();
 let lastAt = 0;
 const robotsDecisions = new Map<string, (path: string) => boolean>();
 
-async function robotsAllow(url: URL): Promise<boolean> {
+export async function robotsAllow(url: URL): Promise<boolean> {
   const key = url.origin;
   let decide = robotsDecisions.get(key);
   if (!decide) {
@@ -35,11 +35,15 @@ async function robotsAllow(url: URL): Promise<boolean> {
     } catch {
       status = 0;
     }
-    if (crawlBlocked(status, body)) decide = () => false;
-    else decide = (path: string) => robotsAllows(body, AUCTION_USER_AGENT, path);
+    decide = (path: string) => hostRobotsAllow(status, body, AUCTION_USER_AGENT, path);
     robotsDecisions.set(key, decide);
   }
   return decide(url.pathname);
+}
+
+/** Tests drop a remembered robots answer so the next fetch reads robots.txt again. */
+export function clearRobotsCache() {
+  robotsDecisions.clear();
 }
 
 /** Tests pass a stand-in. Pass null to put the real fetch back. */
@@ -62,7 +66,7 @@ export type CatalogResponse = { status: number; url: string; contentType: string
  * One catalog request at a time, with the Stayblz user agent, and up to three tries on a
  * timeout, a network error, or HTTP 429/5xx. 404 is final. Equibase is refused before the request.
  */
-export async function catalogFetch(url: string): Promise<CatalogResponse> {
+export async function catalogFetch(url: string, limits: { timeoutMs?: number; maxBytes?: number } = {}): Promise<CatalogResponse> {
   let parsed: URL;
   try {
     parsed = new URL(url);
@@ -77,7 +81,7 @@ export async function catalogFetch(url: string): Promise<CatalogResponse> {
     const wait = Math.max(0, lastAt + auctionGapMs() - Date.now());
     if (wait) await sleep(wait);
     lastAt = Date.now();
-    return fetchWithRetries(url);
+    return fetchWithRetries(url, limits.timeoutMs ?? 30_000, limits.maxBytes ?? 20 * 1024 * 1024);
   };
   const job = chain.then(run, run);
   chain = job.then(
@@ -87,7 +91,7 @@ export async function catalogFetch(url: string): Promise<CatalogResponse> {
   return job;
 }
 
-async function fetchWithRetries(url: string): Promise<CatalogResponse> {
+async function fetchWithRetries(url: string, timeoutMs: number, maxBytes: number): Promise<CatalogResponse> {
   let last = "The catalog did not respond.";
   for (let attempt = 1; attempt <= 3; attempt++) {
     if (attempt > 1) {
@@ -98,7 +102,7 @@ async function fetchWithRetries(url: string): Promise<CatalogResponse> {
       const response = await http(url, {
         headers: { "User-Agent": AUCTION_USER_AGENT, Accept: "*/*" },
         redirect: "follow",
-        signal: AbortSignal.timeout(30_000),
+        signal: AbortSignal.timeout(timeoutMs),
       });
       const finalHost = (() => {
         try {
@@ -118,7 +122,7 @@ async function fetchWithRetries(url: string): Promise<CatalogResponse> {
         continue;
       }
       const body = Buffer.from(await response.arrayBuffer());
-      if (body.length > 20 * 1024 * 1024) throw new CatalogFetchError("That catalog file is too large.");
+      if (body.length > maxBytes) throw new CatalogFetchError("That catalog file is too large.");
       return {
         status: response.status,
         url: response.url || url,
@@ -131,6 +135,43 @@ async function fetchWithRetries(url: string): Promise<CatalogResponse> {
     }
   }
   throw new CatalogFetchError(last);
+}
+
+/**
+ * One catalog read that does not wait on the shared queue.
+ * A hung book download must not keep every other horse pending.
+ */
+export async function catalogGet(url: string, timeoutMs = 12_000): Promise<CatalogResponse> {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    throw new CatalogFetchError("That catalog address is not a URL.");
+  }
+  if (parsed.protocol !== "https:" || blockedCatalogHost(parsed.hostname))
+    throw new CatalogFetchError("That catalog address is not one Stayblz will fetch.");
+  if (!(await robotsAllow(parsed))) throw new CatalogFetchError("That catalog address is not one Stayblz will fetch.");
+  const response = await http(url, {
+    headers: { "User-Agent": AUCTION_USER_AGENT, Accept: "*/*" },
+    redirect: "follow",
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  const finalHost = (() => {
+    try {
+      return new URL(response.url || url).hostname;
+    } catch {
+      return "";
+    }
+  })();
+  if (blockedCatalogHost(finalHost)) throw new CatalogFetchError("That catalog address is not one Stayblz will fetch.");
+  const body = Buffer.from(await response.arrayBuffer());
+  if (body.length > 12 * 1024 * 1024) throw new CatalogFetchError("That catalog file is too large.");
+  return {
+    status: response.status,
+    url: response.url || url,
+    contentType: response.headers.get("content-type") ?? "",
+    body,
+  };
 }
 
 /** A HEAD, still through the same polite queue. Used to see if a walk video exists without downloading it. */

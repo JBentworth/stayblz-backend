@@ -285,6 +285,28 @@ const MIGRATIONS = [
   "202612130006_auction_catalog_search.sql",
   "202612140001_catalog_hip_index.sql",
   "202612140002_catalog_page_purchases.sql",
+  "202612140003_care_record_grants.sql",
+  "202612150001_catalog_resolve.sql",
+  "202612150002_catalog_any_horse.sql",
+  "202612160001_qh_catalogs.sql",
+  "202612170001_catalog_dam_index.sql",
+  "202612200001_nominations_calendar.sql",
+  "202612210001_horse_dam_sire.sql",
+  "202612220001_nomination_pay.sql",
+  "202612230001_horse_workout_lookup.sql",
+  "202612230001_nomination_bulk_search.sql",
+  "202612240001_nomination_reminder_days.sql",
+  "202612250001_read_indexes.sql",
+  // Not applied to production. The hub refresh reads these tables only after someone applies the migration.
+  "202612250003_nominations_hub_refresh.sql",
+  // Not applied to production. The mail table waits for approval.
+  "202612250004_nomination_mailings.sql",
+  // Not applied to production. Admin track photo overrides wait for approval.
+  "202612250006_track_photo_overrides.sql",
+  // Not applied to production. Collections notes wait for approval.
+  "202612250008_ai_collections.sql",
+  // Not applied to production. Bank linking reads these tables only after someone applies the migration.
+  "202612260002_bank_link.sql",
   // Not on live yet (waits for approval). Needs 202612120004 above.
   "202612140004_billing_dispute_retries.sql",
 ];

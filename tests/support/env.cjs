@@ -2,6 +2,8 @@
 // any computer, with or without a local .env. GitHub Actions has no .env: without this, every test that signs in with
 // the local test login failed there (2026-12-03). That login only ever works with NODE_ENV=test, never in production.
 process.env.ENABLE_PUBLIC_DEMO = "true";
+// Public read caches stay off in the suite (src/lib/freshCache.ts). Production sets NODE_ENV=production.
+if (!process.env.NODE_ENV) process.env.NODE_ENV = "test";
 // lib/supabase.ts loads the local .env (dotenv), which never overrides a name that's already set, even to "". So
 // settings that make tests depend on this computer are emptied here (2026-12-04: once the real Paddock relay key and
 // the live site address were in a developer's .env, tests called Cloudflare and expected the wrong email links).
@@ -11,5 +13,8 @@ for (const name of [
   "PADDOCK_TURN_KEY_ID", "PADDOCK_TURN_KEY_TOKEN", "PADDOCK_TURN_URLS", "PADDOCK_TURN_USERNAME", "PADDOCK_TURN_CREDENTIAL", "AUTH_SITE_URL",
   "R2_ACCESS_KEY_ID", "R2_SECRET_ACCESS_KEY", "R2_ENDPOINT", "R2_BUCKET_PRIVATE", "R2_BUCKET_PUBLIC", "R2_PUBLIC_URL",
   "REGISTRY_INGEST_SECRET", "REGISTRY_INBOUND_SECRET",
+  // 2026-12-16: the payment processor too: tests use the Stayblz test processor or a pretend Stripe, never a real key.
+  "BILLING_PROVIDER", "STRIPE_SECRET_KEY", "STRIPE_PUBLISHABLE_KEY", "STRIPE_WEBHOOK_SECRET", "STRIPE_CONNECT_WEBHOOK_SECRET",
+  "POSTGRID_API_KEY", "POSTGRID_BANK_ACCOUNT_ID", "POSTGRID_WEBHOOK_SECRET", "FEATURE_NOMINATION_MAIL",
 ])
   process.env[name] = "";

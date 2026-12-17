@@ -1,3 +1,11 @@
+# Bank linking
+
+`FEATURE_BANK_LINK` is off unless it is exactly `on`. Missing, empty, `ON`, or `true` leaves it off. `GET /api/features` reports `bankLink`. While it is off, `/api/workspace/billing/bank` answers 404. The Plaid webhook at `POST /api/plaid/webhook` answers `{ received: true, ignored: "off" }` and does not sync. Owners and managers are the only roles that can see a stable's bank when the flag is on. Members get 403.
+
+The access token is encrypted with AES-GCM. The key is `BANK_TOKEN_ENC_KEY` (32 bytes, base64) from the environment. Plaid uses `PLAID_CLIENT_ID`, `PLAID_SECRET`, `PLAID_ENV` (sandbox when unset), and `PLAID_WEBHOOK_URL`. None of those values belong in the repo. The token is never returned to the browser and is not written to the log.
+
+Migration `migrations/202612260002_bank_link.sql` is not applied. It adds `bank_items`, `bank_accounts`, `bank_transactions`, and `bank_rules`. To remove them, with approval, after the flag is off: apply `migrations/202612260002_bank_link.down.sql`. That drops only those four tables.
+
 # Mating check: mares from My horses
 
 `FEATURE_MATING_MARE_INVENTORY` defaults on. Set it to `off` and restart the API. `GET /api/my-horses/mares` then answers 404, and `GET /api/features` reports `matingMareInventory: false`. The mating check goes back to typing a mare in (and saved My mares). No tables or columns were added.
@@ -42,6 +50,8 @@ To take the document center off without dropping data, set `FEATURE_REGISTRY_DOC
 
 To remove the document-center tables, with Jason's approval, after that flag is off and the new routes are no longer deployed: apply `migrations/202612120006_registry_document_center.down.sql`. It drops `registry_document_filings` and `horse_documents` only. It does not touch `owner_horse_papers`. Keep the down file. Do not run it while the document-center code is still serving.
 Sending a horse to a trainer, vet, or farrier is not behind one of these switches.
+
+`migrations/202612140003_care_record_grants.sql` adds `care_providers.record_ids`. A provider's record list is limited to those ids. Apply it with the API that reads the column. Its down file drops only that column. Do not run the down file while that API is still serving. `GET /api/horses/:id/care` and `GET /api/provider-invites/horses` answer 404 when `FEATURE_OWNERSHIP_STATES` is off. The record filter itself stays on, so turning the flag off does not hand a provider every care note.
 
 ## Switch one feature off
 
@@ -112,6 +122,259 @@ Undo, with Jason's approval, after the lookup flag is off:
 `migrations/202612140001_catalog_hip_index.down.sql`
 
 The down files drop the hip index, suggestions, purchases, and the checksum columns on catalog pages. They do not delete catalog pages or horses.
+
+## Online catalog resolve
+
+`FEATURE_CATALOG_LOOKUP` still gates the lookup. Set `CATALOG_RESOLVE_ONLINE` to `off` and restart the API. The sale index still answers, and the server stops fetching Fasig Digital and printed Fasig books. Cached rows stay until the down migration runs. A CDN 403 on robots.txt does not block a host. A captcha page, a 401, or a 429 does. Equibase is not requested.
+
+Apply, after the hip index:
+
+`migrations/202612150001_catalog_resolve.sql`
+
+Undo, with Jason's approval, after online resolve is off:
+
+`migrations/202612150001_catalog_resolve.down.sql`
+
+The down file drops the fetch cache and the name, image, and covering-sire columns on the hip index. It does not delete catalog pages, user accounts, or horse records.
+
+## Stayblz catalog page
+
+`FEATURE_CATALOG_ANY_HORSE` is off unless it is exactly `on`. Off means `GET /api/catalog/built` answers 404. The sale index and the online resolver keep working. Set it to `off` and restart to hide the built page. Nothing is deleted.
+
+A bare `GET /api/catalog/built?name=` that matches more than one horse (distinct by sire, dam, and foal year) returns `{ choose: [{ name, sire, dam, foalYear, breed, hipId }] }` and no pedigree. The same call with `sire`, `dam`, and `year`, or with `hipId`, opens that horse. One match is the catalog page, as before.
+
+How the page is made (`src/lib/auction/catalogBuilt.ts`): find the horse's hip in `auction_hip_index` (thoroughbred only), read the official PDF through `catalogFetch` (robots.txt, one request at a time), and build the page from its words. The printed page decides who the horse is. It is the horse's own page when the printed name matches, or when it was sold unnamed and the sire, dam, and foal year all match. A relative's page gives a "Suggested match · Not verified". Otherwise the answer is 404 `catalog_not_on_file`. A sale site that does not answer is 503 `catalog_busy`. With `FEATURE_CATALOG_PAYWALL=on` it answers 403, because paid pages are opened from their sale.
+
+Read pages are kept in `catalog_built_pages` for 7 days, at most 3,000 of them. A parsed hip is `hip:v3:<house>:<sale>:<hip>`. The page Stayblz shows is `stayblz:v11:<house>:<sale>:<hip>`. Deleting rows there is safe: the page is read again. Raise the version after a change to the builder that must replace saved pages.
+
+Black type is taken from the PDF font. When the font weight cannot be read, the page is plain text, `status` is `emphasis-unknown`, and it is not charged. Two catalogs that cover one section must agree. A newer catalog that only adds produce or earnings is kept, with both dates. A real disagreement, a missing catalog date, or a Keeneland row that still has no dam (`shifted-index`) returns `status` `blocked` and the official link only.
+
+### Go live
+
+Do this after this change is on the server. Do not turn the paywall on. Quarter Horse books stay off until those catalogs are complete.
+
+1. Deploy this API. No migration.
+2. Run `.github/workflows/catalog-relaunch.yml` by hand (or `.github/workflows/catalog-flags-on.yml` with `quarter_horse` left false). That sets `FEATURE_CATALOG_LOOKUP`, `FEATURE_CATALOG_ANY_HORSE`, and `CATALOG_RESOLVE_ONLINE` to `on`, sets `FEATURE_QH_CATALOGS` to `off`, and deletes any `FEATURE_CATALOG_PAYWALL` line.
+3. Reload is part of that workflow. Then `GET /api/features` should report `catalogLookup: true`, `catalogAnyHorse: true`, `qhCatalogs: false`, and `catalogPaywall: false`.
+4. Open one known hip and one horse that is only on a sibling's page. An `ok` page shows each section's `source.sourceUrl`, `source.date`, and `asOfLabel`. An `emphasis-unknown` page is free and names the official catalog. A `blocked` page has no pedigree text.
+
+To pull the catalog back, run `.github/workflows/catalog-flags-off.yml`. It sets lookup, any-horse, Quarter Horse catalogs, and online resolve to `off` and deletes `FEATURE_CATALOG_PAYWALL`. Nothing is deleted from the database.
+
+Apply, after catalog resolve:
+
+`migrations/202612150002_catalog_any_horse.sql`
+
+Undo, with Jason's approval, after the flag is off:
+
+`migrations/202612150002_catalog_any_horse.down.sql`
+
+The down file drops `catalog_built_pages` and `catalog_sale_history` only. It does not delete user accounts, horse records, or auction catalog pages.
+
+## Quarter Horse catalogs
+
+`FEATURE_QH_CATALOGS` is off unless it is exactly `on`, and `CATALOG_RESOLVE_ONLINE` must also be exactly `on`. Off means catalog search does not read Quarter Horse hips and does not fetch those books. Thoroughbred search is unchanged. Set either flag to anything other than `on` and restart.
+
+Apply, after the Stayblz catalog page migration:
+
+`migrations/202612160001_qh_catalogs.sql`
+
+Undo, with Jason's approval, after the flag is off:
+
+`migrations/202612160001_qh_catalogs.down.sql`
+
+The down file drops `catalog_qh_pages`, deletes Quarter Horse rows from the hip index, and drops the breed, sale year, and page columns. It does not delete user accounts, horse records, or thoroughbred catalog pages. Heritage and Ruidoso stay in the house list.
+
+Loading the books: the server reads them by itself only when `pdftotext` (poppler-utils) is installed on it; otherwise it logs `[qh-catalogs] … pdftotext is not installed here`. Any computer with `pdftotext` and the production `.env` can load them instead: put the PDFs in one folder, then
+
+```
+npm run build
+QH_CATALOG_DIR=<folder> node scripts/qh-catalog-index.cjs         # counts only
+QH_CATALOG_DIR=<folder> node scripts/qh-catalog-index.cjs --yes   # saves; running it again updates the same rows
+```
+
+## Keeneland mixed-sale rows
+
+Keeneland's January and November books were first indexed as "Name, year" | sire, without the dam. `listedHorse()` in `src/lib/auction/facts.ts` reads such a row the right way round everywhere. `scripts/catalog-mixed-sales-repair.cjs` also puts the saved rows right, with the dam from each horse's own page in the public book: a dry run unless `--yes`, and it first saves the old rows to `hip-index-before-<time>.json` in `CATALOG_BOOK_DIR`. To undo, upsert that file into `auction_hip_index` by `id`. A row that is still in that old form, and whose printed page does not name the dam, is `status` `blocked` with the official link. It is not given the sire column as a 1st dam.
+
+## Live catalog flags
+
+On Dec 15, 2026 the catalog was pulled back on the live server. `.github/workflows/catalog-flags-off.yml` sets `FEATURE_CATALOG_LOOKUP`, `FEATURE_CATALOG_ANY_HORSE`, `FEATURE_QH_CATALOGS`, and `CATALOG_RESOLVE_ONLINE` to `off`.
+
+To bring thoroughbred pages back, run `.github/workflows/catalog-relaunch.yml`. It turns on `FEATURE_CATALOG_LOOKUP`, `FEATURE_CATALOG_ANY_HORSE`, and `CATALOG_RESOLVE_ONLINE`, sets `FEATURE_QH_CATALOGS` to `off`, and deletes `FEATURE_CATALOG_PAYWALL`. `.github/workflows/catalog-flags-on.yml` does the same unless its `quarter_horse` input is true. Leave that input off until the Quarter Horse books are complete. `catalog-flags-on.yml`, `catalog-relaunch.yml`, and `catalog-lookup-on.yml` run only when someone starts them. Do not put `FEATURE_CATALOG_PAYWALL` back until Stripe is charging for these pages.
+
+To turn those three off, edit `~/stayblz-backend/.env`. Set `FEATURE_CATALOG_ANY_HORSE`, `FEATURE_QH_CATALOGS`, and `CATALOG_RESOLVE_ONLINE` to `off`, or delete those lines, then reload:
+
+```
+cd ~/stayblz-backend
+pm2 reload ecosystem.config.cjs --update-env
+pm2 save
+```
+
+`FEATURE_CATALOG_ANY_HORSE` and `FEATURE_QH_CATALOGS` stay off when the line is missing. Online Fasig fetches stop only when `CATALOG_RESOLVE_ONLINE` is `off`. Deleting that line turns Quarter Horse catalogs off and leaves online resolve on. Do not put `FEATURE_CATALOG_PAYWALL` back until Stripe is charging for these pages. Lookup stays off until `catalog-relaunch.yml` (or `catalog-flags-on.yml` with Quarter Horse catalogs left off) is run by hand.
+
+## Nominations calendar
+
+`FEATURE_NOMINATIONS_CALENDAR` is off unless it is exactly `on`. Off means a signed-in caller gets 404 from `/api/nominations` and `/api/admin/nominations`, and `GET /api/features` reports `nominationsCalendar: false`. Set it to `off` or delete the line, then reload:
+
+```
+cd ~/stayblz-backend
+pm2 reload ecosystem.config.cjs --update-env
+pm2 save
+```
+
+## Nomination bulk verify and search
+
+`NOMINATIONS_BULK_VERIFY` is off unless it is exactly `on`. Off means a signed-in admin gets 404 from `GET /api/admin/nominations/drafts`, `POST /api/admin/nominations/verify-bulk`, and `POST /api/admin/nominations/unverify-bulk`. `GET /api/features` reports `nominationsBulkVerify: false`. Member search (`GET /api/nominations/races` and `GET /api/nominations/filters`) stays with the nominations calendar flag. Set the bulk line to `off` or delete it, then reload:
+
+```
+cd ~/stayblz-backend
+pm2 reload ecosystem.config.cjs --update-env
+pm2 save
+```
+
+The columns can stay. To remove them, with Jason's approval, after the bulk flag is off and this API is no longer deployed: apply `migrations/202612230001_nomination_bulk_search.down.sql`. It drops the verify-batch tables, `nomination_tracks.slug`, `nomination_races.state`, and `verified_at` on races and deadlines. It does not delete races, deadlines, documents, or tracks.
+
+The tables can stay. They are additive. To remove them, with Jason's approval, after the flag is off and these routes are no longer deployed: apply `migrations/202612200001_nominations_calendar.down.sql`. It drops the nominations tables, including reminder prefs, sent rows, extra reminders, race-day events, event reminder rows, official document rows, and owner document rows. `series_key` is on `nomination_races` and goes away with that table. It drops the private `nomination-documents` storage bucket when that table exists. It drops the `state_bred`, `in_foal_to`, and `cover_date` columns on `owner_horses`. It removes the `nomination` notification kind only when no alert uses it. It does not delete horses, accounts, catalog rows, or files that were already removed with their rows.
+
+## Nomination mail
+
+`FEATURE_NOMINATION_MAIL` is off unless it is exactly `on`. Missing, empty, `ON`, or `true` leaves it off. `GET /api/features` reports `nominationMail`. While it is off, a signed-in caller gets 404 from `GET /api/nominations/mail/quote`, `POST /api/nominations/mail`, `GET /api/nominations/mail/:id`, the PostGrid webhook, and `GET /api/admin/nominations/mailings`. No charge is opened and no cheque is created.
+
+Turn it on by hand with `.github/workflows/nomination-mail-flag-on.yml` (`Turn on nomination mail`). To turn it off, run `.github/workflows/nomination-mail-flag-off.yml` (`Turn off nomination mail`), or set `FEATURE_NOMINATION_MAIL` to anything other than `on`, or delete it, and reload:
+
+```
+cd ~/stayblz-backend
+pm2 reload ecosystem.config.cjs --update-env
+pm2 save
+```
+
+`POSTGRID_API_KEY` and `POSTGRID_BANK_ACCOUNT_ID` stay in the server environment. They are not in this repo. Delete those lines to stop new cheques. `POSTGRID_WEBHOOK_SECRET` checks the PostGrid signature. Without it, the webhook answers 400 and changes nothing.
+
+The table can stay. To remove it, with Jason's approval, after the flag is off and these routes are no longer deployed: apply `migrations/202612250004_nomination_mailings.down.sql`. It drops `nomination_mailings`. It does not delete horses, races, payees, or other payments.
+
+## Nomination pay
+
+`FEATURE_NOMINATION_PAY` (the fill-and-mail kit) and `NOMINATION_CHECKS` (the payment hook) are off unless each value is exactly `on`. Off means a signed-in caller gets 404 from those routes, and `GET /api/features` reports `nominationPay: false` and `nominationChecks: false`. No payment processor is called. Set either line to `off` or delete it, then reload:
+
+```
+cd ~/stayblz-backend
+pm2 reload ecosystem.config.cjs --update-env
+pm2 save
+```
+
+`NOMINATION_CHECK_FEE_CENTS` is the Stayblz fee in cents, copied onto a payment row when one is opened. Delete the line and new rows record no fee. It does not change rows already written.
+
+The tables can stay. To remove them, with Jason's approval, after both flags are off and these routes are no longer deployed: apply `migrations/202612220001_nomination_pay.down.sql`. It drops `nomination_payments`, `nomination_filled_forms`, and `nomination_form_templates`, and drops `verified_at` on `nomination_payees`. It does not delete horses, races, official forms, or payee rows.
+
+## Nomination reminder leads
+
+`nomination_reminder_prefs.days_before` may include 2 and 0 as well as 14, 7, and 1. The column default is still `{14,7,1}`. Sent payment reminders may use steps `d2` and `d0`. To put the old check back, with Jason's approval, after this API is no longer deployed: apply `migrations/202612240001_nomination_reminder_days.down.sql`. It removes 2 and 0 from stored lists, deletes `d2` and `d0` sent rows, and restores the 14, 7, and 1 check. It does not delete accounts or nominations.
+
+## Nomination schedule markers
+
+No flag and no migration. My schedule lists the next verified payment for a race when the horse is eligible, grouped as one row per deadline with `eligibleHorses`. Week is today through 7 days ahead. The month window is today through 30 days ahead. Unpaid is nominated and not yet paid. `month=YYYY-MM` is the calendar month, and a date before today is `passed`. A horse with no breed or no foaling year is counted in `skipped` and is not suggested.
+
+To roll back, deploy the previous API commit and reload. The schedule goes back to pointed horses and expected foals only. No tables change.
+
+## Track photo upload
+
+`FEATURE_TRACK_PHOTO_UPLOAD` is off unless it is exactly `on`. Missing, empty, `ON`, or `true` leaves it off. `GET /api/features` reports `trackPhotoUpload`. While it is off, `POST` and `DELETE /api/nominations/tracks/:id/photo` answer 404 and the track pages keep the seed photo. An admin (the role the person is acting with) can upload a JPG, PNG, or WebP up to 10 MB, with an optional credit and an optional https source link. The file is stored the same way other member uploads are stored: the private R2 folder when that is configured, otherwise the private Supabase bucket. The page loads it from `/api/nominations/tracks/:id/photo`, which is same-origin. Removing the override deletes that row and the stored file. The page then shows the seed photo, or the pastel panel when the seed has none.
+
+Migration `migrations/202612250006_track_photo_overrides.sql` is additive and is not applied until someone applies it. The down file drops only `nomination_track_photo_overrides`. Turn the flag on by hand with `.github/workflows/track-photo-upload-on.yml` (`Turn on track photo upload`). That workflow does not run the migration. To turn the upload off, set `FEATURE_TRACK_PHOTO_UPLOAD` to anything other than `on`, or delete it, and reload. Existing overrides stay in the table and are ignored until the flag is `on` again.
+
+## Nominations hub tracks
+
+`FEATURE_NOMINATIONS_HUB` is off unless it is exactly `on`. Missing, empty, `ON`, or `off` leaves it off. `GET /api/features` reports `nominationsHub`. While it is off, `GET /api/nominations/tracks/:id` answers 404 and `GET /api/nominations/tracks` stays the calendar track list.
+
+The track pages are the seed `src/data/nominationHubTracks.json`. City, state, and surfaces are filled only from the English Wikipedia, with that article URL on `sources`. A photo is a Wikimedia Commons file with a free licence, or null. A horsemen link is there only when it was read from that track's own site or from the National HBPA affiliate directory. Unknown fields are null. `GET /api/nominations/tracks/:id` adds `contacts` from the track's own site, with a blank field left off. `lastVerified` is the day those links were read. `node scripts/nomination-hub-links.cjs` checks the stored https links again and does not change the file. There is no new table. Turn it on by hand with `.github/workflows/nominations-hub-flag-on.yml` (`Turn on nominations hub`). To turn the hub off, run `.github/workflows/nominations-hub-flag-off.yml` (`Turn off nominations hub`), or set `FEATURE_NOMINATIONS_HUB` to anything other than `on`, or delete it, and reload. To remove the pages, deploy the previous API commit. No database change.
+
+## Nominations hub tracks added 2026-12-17
+
+The seed `src/data/nominationHubTracks.json` also lists Ruidoso Downs, Zia Park, Sweetwater Downs, Wyoming Downs, and Weber Downs. Weber Downs is Ogden, Utah. Its address and UQHRA contacts were read from https://www.uqhra.com/. It has no free photo. Sweetwater Downs is the name the nominations calendar already uses, and the page is the Sweetwater Events Complex in Rock Springs. City, phone, address, and links are only what that track's own site published. A field the site did not publish stays null. Ruidoso Downs has one public-domain Commons photo. Zia Park, Sweetwater Downs, Wyoming Downs, and Weber Downs have no free photo, so those pages show pastel initials. No new table. To take these pages down, remove those objects from the seed and deploy the previous API commit.
+
+## Nominations hub refresh
+
+`NOMINATIONS_HUB_REFRESH` is off unless it is exactly `on`. The refresh also stays idle unless `FEATURE_NOMINATIONS_HUB` is exactly `on`. `GET /api/features` reports `nominationsHubRefresh`. While the server is awake it checks once a minute and, on Monday and Thursday from 3:00 to 3:30 AM America/Denver, re-reads each track's official links. One slot runs once. A failed fetch keeps the last good value. A link that answers 404 twice in a row is hidden. The change log is `nomination_hub_refresh_changes`. The other tables are `nomination_hub_refresh_runs`, `nomination_hub_refresh_tracks`, and `nomination_hub_fields`. Migration `migrations/202612250003_nominations_hub_refresh.sql` is additive and is not applied until someone applies it. Turn the refresh on by hand with `.github/workflows/nominations-hub-refresh-on.yml` (`Turn on nominations hub refresh`) and off with `.github/workflows/nominations-hub-refresh-off.yml` (`Turn off nominations hub refresh`). To remove the refresh, set the flag to anything other than `on` and reload. To drop the tables, run `migrations/202612250003_nominations_hub_refresh.down.sql`. The track pages keep the seed.
+
+## Nomination schedule speed
+
+No flag and no migration. `GET /api/nominations/my-schedule` reads the member's horses in one query and the published race list in parallel with that, and remembers the published list in the API process for 15 seconds. `GET /api/nominations/regions`, `/tracks`, and `/races` send `Cache-Control: private, max-age=15`. The schedule answer stays uncached because it includes which payments are marked paid.
+
+To roll back, deploy the previous API commit and reload. The remembered race list goes away with the process. No table changes.
+
+## Stable Inventory cards
+
+`FEATURE_STABLE_INVENTORY_CARDS` is off unless it is exactly `on`. Missing, empty, `ON`, or `off` leaves it off. `GET /api/features` reports `stableInventoryCards`. To turn the new Inventory card grid off, set the line to `off` or delete it, then reload:
+
+```
+cd ~/stayblz-backend
+pm2 reload ecosystem.config.cjs --update-env
+pm2 save
+```
+
+No tables change.
+
+## Horse page speed
+
+No new table. The cap on in-flight database calls, and the one retry of a failed read, run only when `DB_REQUEST_GATE` is exactly `on`. Unset, empty, `off`, or `ON` leaves them off. It is flipped on separately, after approval, then the API is reloaded. `DB_REQUEST_GATE_LIMIT` is how many calls may be in flight once it is on (unset means 16). Writes are never retried. To turn it off again, set the line to anything other than `on`, or delete it, and reload.
+
+The horse page and the My horses list read their rows together instead of one after another. That change has no switch. To put the old round trips back, deploy the previous API commit and reload.
+
+`migrations/202612230001_horse_workout_lookup.sql` adds indexes on `workout_clip_horses.owner_horse_id` and `workout_clip_horses.racing_horse_id`. It is not applied. The workout section works without it. Apply it with the API that reads those columns. Its down file drops only those two indexes.
+
+## Meetings and schedule memory
+
+No flag and no migration. `GET /api/stayblz-data/formfav/meetings` remembers each day's public meetings in the API process for 24 hours. When every FormFav call for that request fails, the last good day is sent with `stale: true`. A day that has never succeeded still answers 503. Odds and prices are not in that memory. `GET /api/nominations/my-schedule` remembers each member's answer for 60 seconds and sends it while a refresh runs. The race list it reads is the catalog memory already used by the calendar.
+
+To roll back, deploy the previous API commit and reload. The remembered answers go away with the process. No table changes.
+
+## Public read cache and read indexes
+
+No flag. Public racing (`/api/public/racing-overview`, meetings, calendar, leaders, stakes, workouts, and a race day or horse), catalog recent, catalog lookup, catalog search, auction sales, the marketplace list, and the stallions directory keep a short answer in the API process: about 20 seconds fresh, then the last good answer for a few minutes while a refresh runs. A database read that hits the 15 second limit is not tried a second time. `/api/db-health` and `/api/status` read one account row instead of counting every account. `/api/catalog/recent` answers 503 `catalog_unavailable` when that read fails. It does not answer `{ recent: [] }` for a database error. An empty index still answers `{ recent: [] }`. FormFav, when a call times out after a good answer, serves that answer for 10 minutes.
+
+The remembered answers live in the process. Deploy the previous API commit and reload to drop them. Nothing stored is rewritten.
+
+`migrations/202612250001_read_indexes.sql` adds `auction_hip_index_recent`, `auction_sales_year_name`, and `racing_runners_race_finish`. It is not applied. The routes work without it. Apply it only with Jason's approval, with the API that reads those tables. Its down file drops only those three indexes:
+
+`migrations/202612250001_read_indexes.down.sql`
+
+## Stakes seasons
+
+No migration and no flag. Track pages group stakes by the year the race runs, or by the year of the last deadline when no race date was published. The upcoming season is first. A past season stays on the season switcher with its payment list and any nomination the owner already saved. Those rows are read-only.
+
+A deadline that has passed, or a race whose date is already over, cannot start a payment, a checkout, or a mailed check. The API answers 409. A past season with no open deadline is labelled Season closed. A race that has already run is labelled Ran and the month. A deadline that passed in the current season is labelled Nominations closed. A season with no official next-year form shows "dates not announced yet" and can take a reminder. It does not invent a deadline, a fee, or a payee. A purse carried forward is labelled Est. purse with the year it came from. Closed races stay out of upcoming payments and the next-30-days list.
+
+To roll this back, deploy the previous API commit and the previous website. The extra season list leaves the track page. Saved season reminders stay in `account_events` and are no longer read. Nothing in the nomination tables is dropped.
+
+## Nomination stakes seed
+
+No migration. The shop and the hub track pages read `src/data/nominationStakesSeed.json` in addition to the races already in the database. Seven tracks were added to `src/data/nominationHubTracks.json` with no photo. A race already stored under the same track, name, and year keeps the stored values. Empty fields are filled from the seed in the response only. The seed is not written back to the database.
+
+A race that exists only in that file is `seedOnly: true` and includes `formUrl` when the form has an https link. Saving it on a horse answers 200 with `{ seedOnly, formUrl }` and does not insert a nomination. A reminder on one of its deadlines is an `account_events` row (`nomination.seed_reminder`, or `nomination.seed_reminder_off` when removed). The reminder job sends it once. Those events are not nomination rows.
+
+To roll this back, deploy the previous API commit and reload. The extra stakes and the seven track pages leave the site. Nothing in the nomination tables is dropped or rewritten. Reminder events already stored stay in `account_events` and are no longer read.
+
+## Stallion import photos
+
+No flag and no migration. `POST /api/stallions/import` copies a photo into the public bucket `stallion-photos` only when the body sends `rehostPhotos: true`. It replaces a photo already on that bucket only when the body sends `overrideStoredPhotos: true`. Leave both off, or omit them, and the import stores the link the way it did before. An owner-uploaded photo is still left alone. A claimed stallion is still skipped.
+
+To roll back, deploy the previous API commit and reload. Imports stop downloading photos. Files already in `stallion-photos` stay, and a `photo_url` that already points at that bucket still loads. Nothing in the database is dropped. Do not delete objects in that bucket as part of rolling this back: other listings use them.
+
+## Collections assistant
+
+`FEATURE_AI_COLLECTIONS` is off unless the value is exactly `on`. `/api/features` then sends `aiCollections: false`, and the Invoices page hides Collections. The hourly autopilot tick does not start.
+
+Migration `migrations/202612250008_ai_collections.sql` is not applied by deploy. It adds `billing_collection_settings` and `billing_collection_events` only. It does not change `billing_invoices`. To remove those tables after this API is no longer deployed, apply `migrations/202612250008_ai_collections.down.sql`.
+
+Drafts use `ANTHROPIC_API_KEY` when it is already set for stallion writing. No new key is required. `COLLECTIONS_AI_MODEL` is optional. With no key, the reminder is the factual draft and is not sent to a model.
+
+Autopilot stays off for each barn until that barn turns it on. Imported invoices (`source = imported`) and held invoices are skipped unless that barn includes them. A paid invoice, or any succeeded payment on it, is skipped. Quiet hours default to 8:00 PM–8:00 AM America/Denver.
+
+To roll back, set `FEATURE_AI_COLLECTIONS` to anything other than `on`, reload the API, and deploy the previous website. Saved notes stay in the two new tables and are no longer read.
+
+## Dam's sire
+
+`owner_horses.dam_sire` is a nullable name, up to 80 characters, the same limit as sire and dam. The horse read returns it as `damSire`. A save that leaves `damSire` out does not change it. To remove the column, with Jason's approval, after this API is no longer deployed: apply `migrations/202612210001_horse_dam_sire.down.sql`. It drops only that column.
 
 ## Billing: dispute money with Stripe
 

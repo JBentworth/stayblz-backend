@@ -44,7 +44,7 @@ export function historySince() {
 }
 
 // ── writing ─────────────────────────────────────────────────────────────────────────────────────────────────────────
-/** One finished day as formfav_history_save_day takes it: final races only, scratchings left out. */
+/** One finished day as formfav_history_save_day takes it: final races only (the index settles old interim ones), scratchings left out. */
 export function dayPayload(day: idx.Day) {
   return day.meetings
     .filter((m) => m.country === "us" || m.country === "ca")
@@ -78,16 +78,16 @@ export function dayPayload(day: idx.Day) {
     );
 }
 
-async function saveDay(day: idx.Day) {
+export async function saveDay(day: idx.Day) {
   const { error } = await supabase.rpc("formfav_history_save_day", { p_code: day.code, p_date: day.date, p_races: dayPayload(day) });
   if (error) throw error;
 }
 
-/** `${code}/${date}` of every stored day from `from` on. */
-async function storedDays(from: string) {
-  const { data, error } = await supabase.from("formfav_history_days").select("code,race_date").gte("race_date", from).limit(5000);
+/** `${code}/${date}` → races held, for every stored day from `from` on. */
+export async function storedDays(from: string) {
+  const { data, error } = await supabase.from("formfav_history_days").select("code,race_date,races").gte("race_date", from).limit(5000);
   if (error) throw error;
-  return new Set((data ?? []).map((d: any) => `${d.code}/${String(d.race_date).slice(0, 10)}`));
+  return new Map<string, number>((data ?? []).map((d: any) => [`${d.code}/${String(d.race_date).slice(0, 10)}`, Number(d.races) || 0]));
 }
 
 export interface ArchiveResult {
@@ -100,7 +100,7 @@ let running: Promise<ArchiveResult> | null = null;
 let backfillDone = false;
 let lastPrune = 0;
 
-/** Stores finished days not stored yet (and, the first time, the R2 backfill; at most daily, the prune). */
+/** Stores finished days not stored yet or held with fewer races than are known now (and, the first time, the R2 backfill; at most daily, the prune). */
 export function archiveDays(): Promise<ArchiveResult> {
   if (running) return running;
   running = (async () => {
@@ -110,10 +110,14 @@ export function archiveDays(): Promise<ArchiveResult> {
     const have = await storedDays(since);
     for (const day of idx.finishedDays()) {
       if (result.saved >= DAYS_PER_RUN) break;
-      if (day.date < since || have.has(`${day.code}/${day.date}`)) continue;
+      if (day.date < since) continue;
+      const key = `${day.code}/${day.date}`;
+      const races = dayPayload(day).length;
+      const held = have.get(key);
+      if (held !== undefined && races <= held) continue;
       try {
         await saveDay(day);
-        have.add(`${day.code}/${day.date}`);
+        have.set(key, races);
         result.saved++;
       } catch (e) {
         console.error("[formfav-history] saving", day.code, day.date, "failed:", (e as { message?: string })?.message ?? "no detail");
@@ -141,7 +145,7 @@ export function archiveDays(): Promise<ArchiveResult> {
 }
 
 /** Days saved to R2 that are already before the window (and so not in memory): from FIRST_SAVED_DAY / the keep limit. */
-export async function backfillFromStore(have?: Set<string>) {
+export async function backfillFromStore(have?: Map<string, number>) {
   const out = { saved: 0, failed: 0 };
   const store = idx.savedDayStore();
   if (!store || !historyEnabled()) return out;
@@ -155,7 +159,7 @@ export async function backfillFromStore(have?: Set<string>) {
         const day = body ? idx.parseSaved(body, date, code) : null;
         if (!day) continue;
         await saveDay(day);
-        known.add(`${code}/${date}`);
+        known.set(`${code}/${date}`, dayPayload(day).length);
         out.saved++;
       } catch (e) {
         console.error("[formfav-history] backfill", code, date, "failed:", (e as { message?: string })?.message ?? "no detail");

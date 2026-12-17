@@ -4,6 +4,7 @@ import { requireAuth, type AuthenticatedRequest } from "../middleware/auth";
 import { asyncRoute } from "../middleware/asyncRoute";
 import { authLimit } from "../middleware/authLimits";
 import { isUuid } from "../middleware/stable";
+import { remember } from "../lib/freshCache";
 import { ensureCatalogHorse, saveSearchAlert, searchCatalog } from "../lib/auction/catalogSearch";
 
 const searchLimit = authLimit("catalog-search", 60, 60_000);
@@ -12,16 +13,44 @@ const stubLimit = authLimit("catalog-stub", 20, 60 * 60_000);
 
 const router = Router();
 
-/** GET /api/search/catalog?q= Catalog pages when a horse search is empty or thin. */
-router.get(
-  "/catalog",
-  featureGate("auctionArchive"),
-  searchLimit,
-  asyncRoute(async (req: Request, res: Response) => {
-    const q = typeof req.query.q === "string" ? req.query.q : "";
-    res.json(await searchCatalog(q));
-  }),
-);
+function text(value: unknown): string {
+  return typeof value === "string" ? value : "";
+}
+
+function breedOf(value: unknown): "" | "TB" | "QH" {
+  const raw = typeof value === "string" ? value.trim().toUpperCase().replace(/[^A-Z]/g, "") : "";
+  if (raw === "QH" || raw === "QUARTERHORSE") return "QH";
+  if (raw === "TB" || raw === "THOROUGHBRED") return "TB";
+  return "";
+}
+
+function yearOf(value: unknown): number | null {
+  if (typeof value !== "string" || !value.trim()) return null;
+  const year = Number(value);
+  if (!Number.isInteger(year) || year < 1980 || year > 2100) return null;
+  return year;
+}
+
+/** Sale hips. Name, sire, and dam are separate. q still works. The same handler answers /api/search and /api/search/catalog. */
+const catalogQuery = asyncRoute(async (req: Request, res: Response) => {
+  const fields = {
+    q: text(req.query.q),
+    name: text(req.query.name),
+    sire: text(req.query.sire),
+    dam: text(req.query.dam),
+    year: yearOf(req.query.year),
+    breed: breedOf(req.query.breed),
+  };
+  try {
+    const body = await remember(`catalog-search:${JSON.stringify(fields)}`, { ttlMs: 20_000, staleMs: 3 * 60_000, timeoutMs: 8_000 }, () => searchCatalog(fields));
+    res.json(body);
+  } catch {
+    res.status(503).json({ error: "Search isn't available right now.", code: "search_unavailable" });
+  }
+});
+
+router.get("/", featureGate("auctionArchive"), searchLimit, catalogQuery);
+router.get("/catalog", featureGate("auctionArchive"), searchLimit, catalogQuery);
 
 /** POST /api/search/alerts {q} Remember a name. One note when it shows up. At most 20 per person. */
 router.post(

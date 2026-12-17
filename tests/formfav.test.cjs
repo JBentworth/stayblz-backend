@@ -101,6 +101,27 @@ test('without a key the section is off and reads are a friendly 503', async () =
   assert.equal(calls.length, 0);
 });
 
+test('a key FormFav refuses: the section is off, the public status says failing, a good answer turns it back on', async () => {
+  const state = async () => (await (await fetch(origin + '/api/status')).json()).raceData;
+  const good = answers['/v1/form/meetings'];
+  formFav.setFormFavFetch(async (url) => {
+    const u = new URL(url);
+    return (answers[decodeURIComponent(u.pathname)] ?? (() => reply(404, {})))(u);
+  });
+  assert.equal(await state(), 'checking', 'not proven before the first answer');
+  answers['/v1/form/meetings'] = () => reply(500, {});
+  await json('/meetings?from=' + TODAY, 503);
+  assert.equal(await state(), 'checking', 'FormFav trouble is not a bad key');
+  answers['/v1/form/meetings'] = () => reply(401, { detail: 'Invalid or inactive API key' });
+  await json('/meetings?from=' + TODAY, 503);
+  assert.equal(await state(), 'failing');
+  assert.deepEqual(await json('/status'), { enabled: false });
+  answers['/v1/form/meetings'] = good;
+  await json('/meetings?from=' + TODAY);
+  assert.equal(await state(), 'on');
+  assert.deepEqual(await json('/status'), { enabled: true });
+});
+
 test('meetings: one day, every code and both zones by default, US and Canada only, merged once', async () => {
   assert.deepEqual(await json('/status'), { enabled: true });
   const body = await json('/meetings?from=' + TODAY);
@@ -135,6 +156,38 @@ test('meetings: a range, chosen codes, one zone and one country', async () => {
   assert.ok(body.meetings.every(m => m.country === 'ca'));
   assert.equal(body.meetings.length, 6, 'Woodbine and Mohawk on each of 3 days');
   assert.deepEqual([...new Set(body.meetings.map(m => m.date))].sort(), [TODAY, iso(1), to]);
+});
+
+test('meetings: one day is read together, and a later outage serves that day marked stale', async () => {
+  const day = iso(-4);
+  let open = 0;
+  let max = 0;
+  const saved = answers['/v1/form/meetings'];
+  answers['/v1/form/meetings'] = async (u) => {
+    open += 1;
+    max = Math.max(max, open);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    open -= 1;
+    return saved(u);
+  };
+  const first = await json('/meetings?from=' + day + '&race_codes=gallops&timezones=America/New_York,America/Los_Angeles');
+  assert.ok(max >= 2, 'the zones for one day overlap');
+  assert.equal(first.stale, undefined);
+  assert.equal(JSON.stringify(first).includes('odds'), false);
+  assert.equal(JSON.stringify(first).includes('price'), false);
+  const slugs = first.meetings.map((m) => m.slug);
+  answers['/v1/form/meetings'] = saved;
+  formFav.clearFormFavReadCache();
+  answers['/v1/form/meetings'] = () => reply(503, { detail: 'down', odds: 4.5, price: 12 });
+  const again = await json('/meetings?from=' + day + '&race_codes=gallops&timezones=America/New_York,America/Los_Angeles');
+  assert.equal(again.stale, true);
+  assert.equal(again.partial, true);
+  assert.deepEqual(again.meetings.map((m) => m.slug), slugs);
+  assert.equal(JSON.stringify(again).includes('odds'), false);
+  assert.equal(JSON.stringify(again).includes('price'), false);
+  const unseen = await json('/meetings?from=' + iso(-9) + '&race_codes=gallops&timezones=America/New_York', 503);
+  assert.equal(unseen.error, "FormFav data isn't available right now.");
+  answers['/v1/form/meetings'] = saved;
 });
 
 test('meetings: some FormFav lookups failing still lists the rest', async () => {

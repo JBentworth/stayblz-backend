@@ -3,15 +3,20 @@
  * A card is captured only after the accuracy gate accepts the page.
  */
 import { supabase } from "../supabase";
-import { auctionNameKey } from "./facts";
+import { auctionNameKey, listedHorse } from "./facts";
 import { catalogFetch } from "./http";
 import { rankHipMatches, type HipIdentity } from "./hipMatch";
 import { prepareCatalogPdf, previewOf } from "./catalogOpen";
 import { BLACK_TYPE_NOTE, type IndexFacts } from "./catalogAccuracy";
 import { catalogChargeCents, catalogPriceCents, catalogStripe, takeCatalogSlot } from "./catalogPay";
 import { CATALOG_PARSER_VERSION } from "./catalogAccuracy";
-import { catalogPaywallOn } from "../features";
+import { catalogPaywallOn, qhCatalogsOn } from "../features";
+import { sourceLine } from "./catalogMatch";
+import { catalogDate, pedigreeFrom, sourceLabel, type BuiltCatalog } from "./catalogBuild";
 import type { CatalogSource } from "./catalogPage";
+import { breedForHouse, isQhHouse, qhHouseName, qhSlug, qhWebsite } from "./qhHouses";
+import { builtQhForRow } from "./qhIndex";
+import { applyHorseName, loadOwnCatalogPage, serveStoredCatalog } from "./catalogBuilt";
 
 export type IndexRow = {
   id: string;
@@ -30,10 +35,14 @@ export type IndexRow = {
   consignor: string;
   catalog_url: string;
   source_url: string;
+  fetched_at?: string;
+  registered_name?: string;
+  name_key?: string;
 };
 
 const INDEX_COLS =
-  "id,house,sale_code,sale_name,sale_date,hip,sire,dam,sire_key,dam_key,foaling_year,sex,color,consignor,catalog_url,source_url";
+  "id,house,sale_code,sale_name,sale_date,hip,sire,dam,sire_key,dam_key,foaling_year,sex,color,consignor,catalog_url,source_url,fetched_at";
+const INDEX_COLS_NAMED = INDEX_COLS + ",registered_name,name_key";
 
 export async function suggestionsForHorse(horse: { id: string; sire: string; dam: string; year: number | null }) {
   const sire = auctionNameKey(horse.sire);
@@ -79,24 +88,267 @@ function identity(row: IndexRow): HipIdentity {
   };
 }
 
-export async function searchHipIndex(q: string) {
-  const text = q.trim().slice(0, 80);
-  const tokens = text.toLowerCase().split(/\s+/).filter((token) => token.length >= 3).slice(0, 3);
-  if (!tokens.length) return [];
-  const like = `%${tokens[0]!.replace(/[%_]/g, "")}%`;
-  const [sire, dam] = await Promise.all([
-    supabase.from("auction_hip_index").select(INDEX_COLS).ilike("sire", like).limit(20),
-    supabase.from("auction_hip_index").select(INDEX_COLS).ilike("dam", like).limit(20),
+const PARENT_STRONG = 0.85;
+const PARENT_KEEP = 0.62;
+
+export type HipSearchAsk = {
+  q: string;
+  name: string;
+  sire: string;
+  dam: string;
+  hip: string;
+  year: number | null;
+};
+
+export type ScoredIndex = IndexRow & { score: number; matchReason: "sire_dam" | "name" | "hip" };
+
+/** How well a typed name fits one parent. Case, apostrophes, periods, and missing spaces still match. */
+export function catalogParentScore(query: string, field: string): number {
+  const q = auctionNameKey(query);
+  const f = auctionNameKey(field);
+  if (!q || !f) return 0;
+  if (q === f) return 1;
+  const qc = q.replace(/ /g, "");
+  const fc = f.replace(/ /g, "");
+  if (qc.length >= 4 && qc === fc) return 0.98;
+  const qWords = q.split(" ").filter(Boolean);
+  const fWords = f.split(" ").filter(Boolean);
+  if (qWords.length && qWords.every((word) => fWords.includes(word))) return qWords.length === fWords.length ? 1 : 0.9;
+  if (qWords.length === 1) {
+    const word = qWords[0]!;
+    if (word.length >= 3 && fWords.some((item) => item.startsWith(word) && item !== word)) return 0.72;
+  }
+  if (qc.length >= 4 && (fc.includes(qc) || (qc.includes(fc) && fc.length >= 4))) {
+    return fWords.some((item) => item.startsWith(qc) && item !== qc) ? 0.66 : 0.8;
+  }
+  const tri = nameTrigram(q, f);
+  return tri >= 0.72 ? tri : 0;
+}
+
+function nameTrigram(left: string, right: string): number {
+  const grams = (value: string) => {
+    const padded = `  ${value}  `;
+    const set = new Set<string>();
+    for (let i = 0; i < padded.length - 2; i++) set.add(padded.slice(i, i + 3));
+    return set;
+  };
+  const a = grams(left);
+  const b = grams(right);
+  if (!a.size || !b.size) return 0;
+  let shared = 0;
+  for (const gram of a) if (b.has(gram)) shared += 1;
+  return (2 * shared) / (a.size + b.size);
+}
+
+/** A stored key keeps spaces. A typed "gunrunner" still matches "gun runner". */
+function likeFor(value: string): string {
+  const key = auctionNameKey(value).replace(/[%_]/g, "");
+  if (key.length < 3) return "";
+  if (key.includes(" ")) return `%${key}%`;
+  if (key.length >= 7) return `${key.slice(0, 3)}%${key.slice(-4)}`;
+  return `%${key}%`;
+}
+
+function wordsOf(value: string): string[] {
+  return auctionNameKey(value).split(" ").filter((word) => word.length >= 3);
+}
+
+/** Both parents' names appear in one typed line, even with the horse's own name mixed in. */
+function parentsInside(query: string, row: IndexRow): number {
+  const words = new Set(wordsOf(query));
+  const sireWords = wordsOf(row.sire);
+  const damWords = wordsOf(row.dam);
+  if (!sireWords.length || !damWords.length) return 0;
+  if (!sireWords.every((word) => words.has(word)) || !damWords.every((word) => words.has(word))) return 0;
+  return 0.96;
+}
+
+function scoreIndex(listed: IndexRow, ask: HipSearchAsk): ScoredIndex | null {
+  const row = listedHorse(listed);
+  const sireScore = ask.sire ? catalogParentScore(ask.sire, row.sire) : 0;
+  const damScore = ask.dam ? catalogParentScore(ask.dam, row.dam) : 0;
+  const phrase = ask.name || ask.q;
+  const phraseScore = phrase
+    ? Math.max(
+        catalogParentScore(phrase, row.sire),
+        catalogParentScore(phrase, row.dam),
+        catalogParentScore(phrase, row.registered_name || ""),
+        parentsInside(phrase, row),
+      )
+    : 0;
+  let score = 0;
+  let matchReason: ScoredIndex["matchReason"] = "name";
+  if (ask.hip && row.hip.toLowerCase() === ask.hip.toLowerCase()) {
+    score = 1;
+    matchReason = "hip";
+  }
+  if (ask.sire && ask.dam) {
+    const both = Math.min(sireScore, damScore);
+    if (both > score) {
+      score = both;
+      matchReason = "sire_dam";
+    }
+  } else if (ask.sire && sireScore > score) {
+    score = sireScore;
+    matchReason = "sire_dam";
+  } else if (ask.dam && damScore > score) {
+    score = damScore;
+    matchReason = "sire_dam";
+  }
+  if (phraseScore > score) {
+    score = phraseScore;
+    matchReason = parentsInside(phrase, row) >= PARENT_STRONG && parentsInside(phrase, row) >= phraseScore ? "sire_dam" : "name";
+  }
+  if (score < PARENT_KEEP) return null;
+  if (ask.year != null && row.foaling_year === ask.year) score += 0.01;
+  return { ...row, score, matchReason };
+}
+
+function trimIndex(rows: ScoredIndex[]): ScoredIndex[] {
+  const sorted = [...rows].sort((a, b) => b.score - a.score || a.hip.localeCompare(b.hip));
+  const best = sorted[0]?.score ?? 0;
+  const kept = best >= 0.95 ? sorted.filter((row) => row.score >= PARENT_STRONG) : sorted;
+  return kept.slice(0, 8);
+}
+
+async function indexRows(column: string, pattern: string, limit: number): Promise<IndexRow[]> {
+  const named = await supabase.from("auction_hip_index").select(INDEX_COLS_NAMED).ilike(column, pattern).limit(limit);
+  if (!named.error && named.data) return named.data as unknown as IndexRow[];
+  if (column === "name_key") return [];
+  const plain = await supabase.from("auction_hip_index").select(INDEX_COLS).ilike(column, pattern).limit(limit);
+  if (plain.error || !plain.data) return [];
+  return plain.data as IndexRow[];
+}
+
+async function byKey(column: "sire_key" | "dam_key", value: string): Promise<IndexRow[]> {
+  const pattern = likeFor(value);
+  if (!pattern) return [];
+  return indexRows(column, pattern, 40);
+}
+
+async function byPair(sire: string, dam: string): Promise<IndexRow[]> {
+  const sirePattern = likeFor(sire);
+  const damPattern = likeFor(dam);
+  if (!sirePattern || !damPattern) return [];
+  const named = await supabase.from("auction_hip_index").select(INDEX_COLS_NAMED).ilike("sire_key", sirePattern).ilike("dam_key", damPattern).limit(20);
+  if (!named.error && named.data) return named.data as unknown as IndexRow[];
+  const found = await supabase.from("auction_hip_index").select(INDEX_COLS).ilike("sire_key", sirePattern).ilike("dam_key", damPattern).limit(20);
+  if (found.error || !found.data) return [];
+  return found.data as IndexRow[];
+}
+
+async function byHip(hip: string): Promise<IndexRow[]> {
+  const named = await supabase.from("auction_hip_index").select(INDEX_COLS_NAMED).ilike("hip", hip).limit(20);
+  if (!named.error && named.data) return named.data as unknown as IndexRow[];
+  const found = await supabase.from("auction_hip_index").select(INDEX_COLS).ilike("hip", hip).limit(20);
+  if (found.error || !found.data) return [];
+  return found.data as IndexRow[];
+}
+
+function blankAsk(q: string): HipSearchAsk {
+  return { q, name: "", sire: "", dam: "", hip: "", year: null };
+}
+
+/**
+ * Hip-index search. A sire and dam together find that mating.
+ * A name, or a line that also contains the horse's own name, does not hide the parents.
+ * Matches stay suggestions: nothing here confirms the horse.
+ */
+/** A hip id, or the official catalog URL an older link still uses. */
+/** The hip record the catalog page header reads, including the stored page when one has been generated. */
+export async function catalogHipRecord(id: string): Promise<Record<string, unknown> | null> {
+  const found = await supabase.from("auction_hip_index").select(INDEX_COLS_NAMED).eq("id", id).maybeSingle();
+  if (found.error || !found.data) return null;
+  const row = found.data as unknown as IndexRow;
+  // With the paywall on, the page's words are opened (and paid for) at /:id/page. This record says only which hip it is.
+  // A Quarter Horse page is already on file. Its link is the whole sale book, which is never read for one horse.
+  const built = catalogPaywallOn() ? null : await (isQhHouse(row.house) ? builtQhForRow(row) : serveStoredCatalog(row)).catch(() => null);
+  const horse = listedHorse(row);
+  const page = generatedPage(built, horse);
+  return {
+    id: row.id,
+    hip: row.hip,
+    sire: horse.sire,
+    dam: horse.dam || (built?.bracket.find((entry) => entry.role === "dam")?.name ?? ""),
+    saleName: row.sale_name,
+    saleDate: row.sale_date ? String(row.sale_date).slice(0, 10) : null,
+    year: horse.foaling_year,
+    officialCatalogUrl: page.officialCatalogUrl,
+    source: page.provenance,
+    header: page.header ?? { name: page.title, source: page.provenance },
+    sales: page.sales ?? [],
+    sireParagraph: page.sireParagraph,
+    dams: page.dams,
+    title: page.title,
+    note: page.note ?? "",
+  };
+}
+
+export async function findIndexedHipId(raw: string): Promise<string | null> {
+  let id = raw;
+  for (let i = 0; i < 2; i++) {
+    try {
+      const next = decodeURIComponent(id);
+      if (next === id) break;
+      id = next;
+    } catch {
+      break;
+    }
+  }
+  if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) return id;
+  if (!id.startsWith("https://") || id.length > 500) return null;
+  const found = await supabase.from("auction_hip_index").select("id").eq("catalog_url", id).limit(1);
+  if (found.error || !found.data?.[0]) return null;
+  return found.data[0].id as string;
+}
+
+export async function searchHipIndex(raw: string | HipSearchAsk): Promise<ScoredIndex[]> {
+  const ask = typeof raw === "string" ? blankAsk(raw.trim().slice(0, 80)) : raw;
+  const found = new Map<string, IndexRow>();
+  const take = (rows: IndexRow[]) => {
+    for (const row of rows) found.set(row.id, row);
+  };
+  /** Asked together (the database is a long trip away), kept in the order they are listed. */
+  const takeAll = async (lookups: Promise<IndexRow[]>[]) => {
+    for (const rows of await Promise.all(lookups)) take(rows);
+  };
+  const ranked = () => [...found.values()].map((row) => scoreIndex(row, ask)).filter((row): row is ScoredIndex => !!row);
+
+  if (ask.hip) take(await byHip(ask.hip));
+  if (ask.sire && ask.dam) {
+    take(await byPair(ask.sire, ask.dam));
+    const strong = ranked().filter((row) => catalogParentScore(ask.sire, row.sire) >= PARENT_STRONG && catalogParentScore(ask.dam, row.dam) >= PARENT_STRONG);
+    if (strong.length) return trimIndex(strong);
+  }
+
+  const phrase = (ask.name || ask.q).trim();
+  if (phrase && !ask.sire && !ask.dam && !ask.hip) {
+    const key = auctionNameKey(phrase);
+    if (key.length >= 3) {
+      const named = await supabase.from("auction_hip_index").select(INDEX_COLS_NAMED).eq("name_key", key).limit(8);
+      if (!named.error && named.data?.length) {
+        take(named.data as unknown as IndexRow[]);
+        if (ranked().some((row) => row.score >= 0.9)) return trimIndex(ranked());
+      }
+    }
+  }
+  if (phrase) {
+    const named = likeFor(phrase);
+    await takeAll([byKey("sire_key", phrase), byKey("dam_key", phrase), ...(named ? [indexRows("name_key", named, 20)] : [])]);
+  }
+  if (ranked().some((row) => row.score >= 0.9)) return trimIndex(ranked());
+
+  const key = auctionNameKey(phrase);
+  // A name of one word was already looked up above.
+  const tokens = key.split(" ").filter((word) => word.length >= 4).sort((a, b) => b.length - a.length).slice(0, 4).filter((word) => word !== key);
+  await takeAll([
+    ...(ask.sire ? [byKey("sire_key", ask.sire)] : []),
+    // A swapped row keeps its sire in the dam column. scoreIndex puts it right and drops the others.
+    ...(ask.sire && !ask.dam ? [byKey("dam_key", ask.sire)] : []),
+    ...(ask.dam ? [byKey("dam_key", ask.dam)] : []),
+    ...tokens.flatMap((token) => [byKey("sire_key", token), byKey("dam_key", token)]),
   ]);
-  const rows = [...((sire.data ?? []) as IndexRow[]), ...((dam.data ?? []) as IndexRow[])];
-  const seen = new Set<string>();
-  return rows.filter((row) => {
-    if (seen.has(row.id)) return false;
-    const hay = `${row.sire} ${row.dam} ${row.hip} ${row.sale_name}`.toLowerCase();
-    if (!tokens.every((token) => hay.includes(token))) return false;
-    seen.add(row.id);
-    return true;
-  });
+  return trimIndex(ranked());
 }
 
 export async function confirmHip(userId: string, hipIndexId: string, horseId: string): Promise<{ ok: true } | { ok: false; status: number; error: string }> {
@@ -125,13 +377,34 @@ export type OpenResult =
   | { state: "unavailable"; charged: false; sale: string; hip: string; sire: string; dam: string; foalingYear: number | null; officialUrl: string; warnings: string[] };
 
 export async function openIndexedHip(input: { hipIndexId: string; buyerId: string | null; idempotencyKey: string | null; unlock: boolean }): Promise<OpenResult | { error: string; status: number }> {
-  const index = await supabase.from("auction_hip_index").select(INDEX_COLS).eq("id", input.hipIndexId).maybeSingle();
+  const index = await supabase.from("auction_hip_index").select(INDEX_COLS_NAMED).eq("id", input.hipIndexId).maybeSingle();
   if (index.error) return { error: "The catalog could not be opened.", status: 503 };
   const row = index.data as IndexRow | null;
   if (!row) return { error: "That catalog hip is not on file.", status: 404 };
-  const preview = previewOf({ saleName: row.sale_name, hip: row.hip, sire: row.sire, dam: row.dam, foalingYear: row.foaling_year, catalogUrl: row.catalog_url });
+  const preview = previewFor(row);
+  if (isQhHouse(row.house)) {
+    if (!qhCatalogsOn()) return { state: "unavailable", charged: false, ...stripPreview(preview), warnings: ["Quarter Horse catalogs are turned off."] };
+    const built = await builtQhForRow(row).catch(() => null);
+    if (!built) return { state: "unavailable", charged: false, ...stripPreview(preview), warnings: ["That Quarter Horse catalog page is not on file."] };
+    return { state: "page", page: withSource(built as unknown as Record<string, unknown>, row), charged: false };
+  }
   const paywall = catalogPaywallOn();
   const owned = input.buyerId ? await capturedPurchase(input.buyerId, row.id) : null;
+  // The page we show is the one we generated and stored. The sale company's file is not opened again to draw it.
+  const builtPage = await serveStoredCatalog(row).catch(() => null);
+  const shown = generatedPage(builtPage, listedHorse(row));
+  const unverified = shown.status === "emphasis-unknown" || shown.status === "blocked" || (builtPage != null && shown.chargeable === false);
+  if (!paywall || unverified) {
+    const note = shown.status === "emphasis-unknown" ? BLACK_TYPE_NOTE : undefined;
+    return { state: "page", page: shown, charged: false, ...(note ? { blackTypeNote: note } : {}) };
+  }
+  if (row.catalog_url.includes("digital.fasigtipton.com")) {
+    const own = await loadOwnCatalogPage(row).catch(() => null);
+    if (!own) return { state: "unavailable", charged: false, ...stripPreview(preview), warnings: ["The official catalog did not return a page."] };
+    if (!paywall || owned) return { state: "page", page: withSource(own, row), charged: false };
+    const price = catalogChargeCents();
+    return { state: "preview", ...preview, priceCents: price.amountCents, feeCents: price.feeCents, totalCents: price.totalCents };
+  }
   if (paywall && input.unlock && !input.buyerId) return { error: "Sign in to continue.", status: 401 };
   if (paywall && input.unlock && !input.idempotencyKey) return { error: "Send an idempotency key.", status: 400 };
   if (paywall && input.unlock && input.idempotencyKey) {
@@ -140,11 +413,15 @@ export async function openIndexedHip(input: { hipIndexId: string; buyerId: strin
   }
 
   const prepared = await fetchAndGate(row);
-  if (!prepared.ok) return { state: "unavailable", charged: false, ...stripPreview(preview), warnings: prepared.warnings };
+  if (!prepared.ok) {
+    const own = await loadOwnCatalogPage(row).catch(() => null);
+    if (own && (!paywall || owned)) return { state: "page", page: withSource(own, row), charged: false };
+    return { state: "unavailable", charged: false, ...stripPreview(preview), warnings: prepared.warnings };
+  }
   const stored = await storePage(row, prepared);
   if (!stored) return { state: "unavailable", charged: false, ...stripPreview(preview), warnings: ["The catalog page could not be saved."] };
   const note = prepared.emphasisKnown ? undefined : BLACK_TYPE_NOTE;
-  if (!prepared.emphasisKnown || !paywall || owned) return { state: "page", page: stored.page, charged: false, ...(note ? { blackTypeNote: note } : {}) };
+  if (!prepared.emphasisKnown || !paywall || owned) return { state: "page", page: withSource(stored.page, row), charged: false, ...(note ? { blackTypeNote: note } : {}) };
   if (!input.unlock) {
     const price = catalogChargeCents();
     return { state: "preview", ...preview, priceCents: price.amountCents, feeCents: price.feeCents, totalCents: price.totalCents };
@@ -180,16 +457,21 @@ export async function openIndexedHip(input: { hipIndexId: string; buyerId: strin
     await supabase.from("catalog_page_purchases").update({ status: "cancelled" }).eq("id", payment.id);
     return { state: "unavailable", charged: false, ...stripPreview(preview), warnings: ["The card was not captured."] };
   }
-  return { state: "page", page: stored.page, charged: true };
+  return { state: "page", page: withSource(stored.page, row), charged: true };
+}
+
+function previewFor(row: IndexRow) {
+  const horse = listedHorse(row);
+  return previewOf({ saleName: row.sale_name, hip: row.hip, sire: horse.sire, dam: horse.dam, foalingYear: horse.foaling_year, catalogUrl: row.catalog_url });
 }
 
 async function finishOwned(row: IndexRow, _intent: string): Promise<OpenResult> {
   const prepared = await fetchAndGate(row);
-  const preview = previewOf({ saleName: row.sale_name, hip: row.hip, sire: row.sire, dam: row.dam, foalingYear: row.foaling_year, catalogUrl: row.catalog_url });
+  const preview = previewFor(row);
   if (!prepared.ok) return { state: "unavailable", charged: false, ...stripPreview(preview), warnings: prepared.warnings };
   const stored = await storePage(row, prepared);
   if (!stored) return { state: "unavailable", charged: false, ...stripPreview(preview), warnings: ["The catalog page could not be saved."] };
-  return { state: "page", page: stored.page, charged: false, ...(prepared.emphasisKnown ? {} : { blackTypeNote: BLACK_TYPE_NOTE }) };
+  return { state: "page", page: withSource(stored.page, row), charged: false, ...(prepared.emphasisKnown ? {} : { blackTypeNote: BLACK_TYPE_NOTE }) };
 }
 
 async function capturedPurchase(buyerId: string, hipIndexId: string) {
@@ -224,6 +506,89 @@ async function fetchAndGate(row: IndexRow) {
   return prepared;
 }
 
+/** The stored Stayblz page. The official catalog URL is the source link, not a file this response has to open. */
+function publicCatalog(built: BuiltCatalog): BuiltCatalog {
+  const sections = built.sections.map((section) => ({
+    ...section,
+    source: {
+      ...section.source,
+      from: sourceLabel(section.source.from),
+      citation: sourceLabel(section.source.citation),
+    },
+  }));
+  return {
+    ...built,
+    note: built.note,
+    header: {
+      ...built.header,
+      source: {
+        ...built.header.source,
+        from: sourceLabel(built.header.source.from),
+        citation: sourceLabel(built.header.source.citation),
+      },
+    },
+    sections,
+    sectionSources: sections.map((section) => ({
+      section: section.label,
+      relative: section.source.from,
+      sourceUrl: section.source.sourceUrl,
+    })),
+  };
+}
+
+function generatedPage(built: BuiltCatalog | null, row: IndexRow): Record<string, unknown> {
+  const page = built ? publicCatalog(applyHorseName(built, row)) : null;
+  const fetchedAt = page?.header.source.fetchedAt || row.fetched_at || "";
+  const line = sourceLine({
+    url: row.catalog_url,
+    house: row.house,
+    sale: row.sale_name,
+    hip: row.hip,
+    saleDate: row.sale_date ? String(row.sale_date).slice(0, 10) : catalogDate(row),
+    fetchedAt,
+  });
+  const pedigree = page ? pedigreeFrom(page) : { sireParagraph: "", dams: [] };
+  return {
+    ...(page ?? {}),
+    id: row.id,
+    title: page?.title || row.registered_name || `Hip ${row.hip}`,
+    hip: row.hip,
+    status: page?.status ?? "ok",
+    emphasisKnown: page?.emphasisKnown !== false && page?.status !== "emphasis-unknown" && page?.status !== "blocked",
+    chargeable: page?.chargeable === true && page?.status === "ok",
+    identity: page?.identity ?? "exact",
+    ...pedigree,
+    saleCompany: line.company,
+    sourceDate: line.sourceDate,
+    officialCatalogUrl: line.officialCatalogUrl,
+    provenance: line,
+  };
+}
+
+function withSource(page: Record<string, unknown>, row: IndexRow): Record<string, unknown> {
+  const saleDate = row.sale_date ? String(row.sale_date).slice(0, 10) : "";
+  const line = sourceLine({
+    url: row.catalog_url,
+    house: row.house,
+    sale: row.sale_name,
+    hip: row.hip,
+    saleDate: saleDate || null,
+    fetchedAt: new Date().toISOString(),
+  });
+  const url = line.officialCatalogUrl || (typeof page.officialUrl === "string" ? page.officialUrl : "");
+  return {
+    ...page,
+    hip: page.hip || row.hip,
+    saleName: page.saleName || row.sale_name,
+    saleCompany: line.company,
+    sourceDate: line.sourceDate,
+    officialCatalogUrl: url,
+    officialUrl: page.officialUrl || url,
+    sale: page.sale ?? { name: row.sale_name, company: line.company, startDate: saleDate || null },
+    provenance: line,
+  };
+}
+
 async function storePage(row: IndexRow, prepared: Extract<Awaited<ReturnType<typeof prepareCatalogPdf>>, { ok: true }>) {
   const sale = await ensureSale(row);
   if (!sale) return null;
@@ -254,7 +619,7 @@ async function ensureSale(row: IndexRow): Promise<string | null> {
     const inserted = await supabase.from("auction_houses").insert({
       name: houseName(row.house),
       slug: slugFor(row.house),
-      breed: "TB",
+      breed: breedForHouse(row.house),
       website: websiteFor(row.house),
     }).select("id").single();
     if (inserted.error || !inserted.data) return null;
@@ -266,7 +631,7 @@ async function ensureSale(row: IndexRow): Promise<string | null> {
   if (existing.data) return existing.data.id as string;
   const inserted = await supabase.from("auction_sales").insert({
     house_id: houseId,
-    breed: "TB",
+    breed: breedForHouse(row.house),
     sale_code: code,
     name: row.sale_name,
     year,
@@ -282,7 +647,7 @@ async function ensureHip(row: IndexRow, saleId: string): Promise<string | null> 
   if (existing.data) return existing.data.id as string;
   const inserted = await supabase.from("auction_hips").insert({
     sale_id: saleId,
-    breed: "TB",
+    breed: breedForHouse(row.house),
     hip: row.hip,
     hip_num: Number(row.hip.replace(/\D/g, "")) || null,
     sex: row.sex,
@@ -299,21 +664,15 @@ async function ensureHip(row: IndexRow, saleId: string): Promise<string | null> 
 }
 
 function slugFor(house: string): string {
-  if (house === "fasig") return "fasig-tipton";
-  if (house === "keeneland") return "keeneland";
-  return "obs";
+  return qhSlug(house) ?? (house === "fasig" ? "fasig-tipton" : house === "keeneland" ? "keeneland" : "obs");
 }
 
 function houseName(house: string): string {
-  if (house === "fasig") return "Fasig-Tipton";
-  if (house === "keeneland") return "Keeneland";
-  return "Ocala Breeders' Sales";
+  return qhHouseName(house) ?? (house === "fasig" ? "Fasig-Tipton" : house === "keeneland" ? "Keeneland" : "Ocala Breeders' Sales");
 }
 
 function websiteFor(house: string): string {
-  if (house === "fasig") return "https://www.fasigtipton.com";
-  if (house === "keeneland") return "https://www.keeneland.com";
-  return "https://obssales.com";
+  return qhWebsite(house) ?? (house === "fasig" ? "https://www.fasigtipton.com" : house === "keeneland" ? "https://www.keeneland.com" : "https://obssales.com");
 }
 
 function stripPreview(preview: ReturnType<typeof previewOf>) {

@@ -255,6 +255,19 @@ export function mountRegistryDocuments(router: Router) {
       const opened = await openHorse(res, req.params.id, me(req).id, false);
       if (!opened) return;
       if (!breedCode(opened.horse.breed)) return res.status(422).json({ error: "Set this horse to Quarter Horse or Thoroughbred.", code: "breed_required" });
+      if (opened.access.role === "provider") {
+        const ids = opened.access.paperIds ?? [];
+        const { data, error } = ids.length
+          ? await supabase.from("owner_horse_papers").select("id,kind,label,number").eq("horse_id", opened.horse.id).in("id", ids)
+          : { data: [], error: null };
+        if (error) return unavailable(res);
+        return res.json({
+          breed: breedCode(opened.horse.breed) === "quarter_horse" ? "Quarter Horse" : "Thoroughbred",
+          registry: registryOf(opened.horse.breed),
+          groups: [],
+          papers: (data ?? []).map((row) => ({ id: row.id, kind: row.kind, label: row.label, number: row.number })),
+        });
+      }
       const values = await contextFor(opened.horse, {});
       const { data: filings } = await supabase.from("registry_document_filings").select("*").eq("horse_id", opened.horse.id);
       const byKey = new Map((filings ?? []).map((row) => [row.document_key as string, row]));

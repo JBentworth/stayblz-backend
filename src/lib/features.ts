@@ -19,6 +19,8 @@ export const FEATURE_ENV = {
   workoutHorseIndex: "FEATURE_WORKOUT_HORSE_INDEX",
   auctionArchive: "FEATURE_AUCTION_ARCHIVE",
   catalogLookup: "FEATURE_CATALOG_LOOKUP",
+  catalogAnyHorse: "FEATURE_CATALOG_ANY_HORSE",
+  qhCatalogs: "FEATURE_QH_CATALOGS",
   filingWizard: "FEATURE_FILING_WIZARD",
 } as const;
 
@@ -26,6 +28,8 @@ export type FeatureName = keyof typeof FEATURE_ENV;
 
 export function featureOn(name: FeatureName) {
   if (name === "catalogLookup") return catalogLookupOn();
+  if (name === "catalogAnyHorse") return catalogAnyHorseOn();
+  if (name === "qhCatalogs") return qhCatalogsOn();
   const raw = (process.env[FEATURE_ENV[name]] ?? "").trim().toLowerCase();
   if (!raw) return true;
   return !OFF.has(raw);
@@ -46,8 +50,26 @@ export function featureFlags() {
     auctionArchive: featureOn("auctionArchive"),
     catalogLookup: catalogLookupOn(),
     catalogPaywall: catalogPaywallOn(),
+    catalogAnyHorse: catalogAnyHorseOn(),
+    qhCatalogs: qhCatalogsOn(),
     filingWizard: featureOn("filingWizard"),
+    nominationsCalendar: nominationsOn(),
+    nominationPay: nominationPayOn(),
+    nominationChecks: nominationChecksOn(),
+    stableInventoryCards: stableInventoryCardsOn(),
+    nominationsBulkVerify: nominationsBulkVerifyOn(),
+    nominationsHub: nominationsHubOn(),
+    nominationsHubRefresh: nominationsHubRefreshOn(),
+    nominationMail: nominationMailOn(),
+    trackPhotoUpload: trackPhotoUploadOn(),
+    aiCollections: aiCollectionsOn(),
+    bankLink: bankLinkOn(),
   };
+}
+
+/** Off unless both flags are exactly on. Quarter Horse catalog fetches stay off otherwise. */
+export function qhCatalogsOn() {
+  return (process.env.FEATURE_QH_CATALOGS ?? "").trim() === "on" && (process.env.CATALOG_RESOLVE_ONLINE ?? "").trim() === "on";
 }
 
 /** Off unless set to on. An unset lookup hides the hip index and the new catalog routes. */
@@ -55,9 +77,69 @@ export function catalogLookupOn() {
   return (process.env.FEATURE_CATALOG_LOOKUP ?? "").trim().toLowerCase() === "on";
 }
 
+/** Off unless set to on. The Stayblz-built catalog page stays hidden until this is on. */
+export function catalogAnyHorseOn() {
+  return (process.env.FEATURE_CATALOG_ANY_HORSE ?? "").trim().toLowerCase() === "on";
+}
+
 /** Off unless set to on. An unset paywall leaves catalog pages free and never calls Stripe. */
 export function catalogPaywallOn() {
   return (process.env.FEATURE_CATALOG_PAYWALL ?? "").trim().toLowerCase() === "on";
+}
+
+/** Off unless the value is exactly "on". Anything else hides the nominations calendar. */
+export function nominationsOn() {
+  return (process.env.FEATURE_NOMINATIONS_CALENDAR ?? "").trim() === "on";
+}
+
+/** Off unless the value is exactly "on". The fill-and-mail kit stays hidden otherwise. */
+export function nominationPayOn() {
+  return (process.env.FEATURE_NOMINATION_PAY ?? "").trim() === "on";
+}
+
+/** Off unless the value is exactly "on". No payment processor is called either way. */
+export function nominationChecksOn() {
+  return (process.env.NOMINATION_CHECKS ?? "").trim() === "on";
+}
+
+/** Off unless the value is exactly "on". Missing leaves the stable Inventory card grid off. */
+export function stableInventoryCardsOn() {
+  return (process.env.FEATURE_STABLE_INVENTORY_CARDS ?? "").trim() === "on";
+}
+
+/** Off unless the value is exactly "on". Bulk verify of nomination drafts stays hidden otherwise. */
+export function nominationsBulkVerifyOn() {
+  return (process.env.NOMINATIONS_BULK_VERIFY ?? "").trim() === "on";
+}
+
+/** Off unless the value is exactly "on". The track hub stays hidden otherwise. */
+export function nominationsHubOn() {
+  return (process.env.FEATURE_NOMINATIONS_HUB ?? "").trim() === "on";
+}
+
+/** Off unless the value is exactly "on". The twice-weekly hub refresh stays idle otherwise. */
+export function nominationsHubRefreshOn() {
+  return (process.env.NOMINATIONS_HUB_REFRESH ?? "").trim() === "on";
+}
+
+/** Off unless the value is exactly "on". Mail-my-nomination stays hidden otherwise. */
+export function nominationMailOn() {
+  return (process.env.FEATURE_NOMINATION_MAIL ?? "").trim() === "on";
+}
+
+/** Off unless the value is exactly "on". Admin track photo upload stays hidden otherwise. */
+export function trackPhotoUploadOn() {
+  return (process.env.FEATURE_TRACK_PHOTO_UPLOAD ?? "").trim() === "on";
+}
+
+/** Off unless the value is exactly "on". Collections stays hidden otherwise. */
+export function aiCollectionsOn() {
+  return (process.env.FEATURE_AI_COLLECTIONS ?? "").trim() === "on";
+}
+
+/** Off unless the value is exactly "on". Bank linking stays hidden otherwise. */
+export function bankLinkOn() {
+  return (process.env.FEATURE_BANK_LINK ?? "").trim() === "on";
 }
 
 const hidden = (res: Response) => res.status(404).json({ error: "Route not found.", code: "route_not_found" });

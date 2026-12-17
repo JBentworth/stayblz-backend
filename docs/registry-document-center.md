@@ -8,7 +8,7 @@ The catalog is `data/registry-catalog.json` (31 AQHA, 21 Jockey Club, verified 2
 
 ## List
 
-`GET /api/my-horses/:id/registry-documents` — lead owner, co-owner, or someone the horse was sent to.
+`GET /api/my-horses/:id/registry-documents` — lead owner and co-owner see the breed's forms, including filing status and tracking numbers. Someone the horse was sent to gets only the papers named on the invite (`papers`), with `groups` empty. Filing status and tracking numbers are left out.
 
 Breed missing:
 

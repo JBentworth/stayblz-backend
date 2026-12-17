@@ -26,12 +26,14 @@ export function sourceChecksum(body: Buffer): string {
 
 const MONTH = "January|February|March|April|May|June|July|August|September|October|November|December";
 
-/** The foaling year printed on the page, not a later race date in the sire paragraph. */
+/** The foaling year printed on the page. A breeding date (bred to, last service) is not a foal year. */
 export function foalingYearOf(text: string): number | null {
-  const dated = text.match(new RegExp(`\\b(?:${MONTH})\\s+\\d{1,2},\\s*(\\d{4})\\b`, "i"));
+  const foaled = text.match(new RegExp(`\\bfoaled\\s+(?:(?:${MONTH})\\s+\\d{1,2},\\s+)?(\\d{4})\\b`, "i"));
+  if (foaled) return Number(foaled[1]);
+  const withoutBreeding = text.replace(/\b(?:bred to|in foal to|last service|believed in foal|not pregnant|barren)[^\n]*/gi, " ");
+  const dated = withoutBreeding.match(new RegExp(`\\b(?:${MONTH})\\s+\\d{1,2},\\s*(\\d{4})\\b`, "i"));
   if (dated) return Number(dated[1]);
-  const foaled = text.match(/\bfoaled\s+(\d{4})\b/i);
-  return foaled ? Number(foaled[1]) : null;
+  return null;
 }
 
 /** Identity printed on the catalog page itself, read from the text layer, not from the index. */

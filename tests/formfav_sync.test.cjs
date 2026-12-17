@@ -375,6 +375,8 @@ test("alerts: entered, rider change (once, spelling ignored), scratched, abandon
 });
 
 test("Public horses: most followed first, then A–Z, across pages", async () => {
+  // Eve has left the stable by the time this list is counted. Say so here too, so the count does not depend on an earlier test.
+  await db.query("delete from stable_memberships where stable_id=$1 and user_id=$2", [stable, eve]);
   // 30 members-visible horses of dan's; a few tracked by others.
   const { rows } = await db.query(
     "insert into owner_horses(owner_id,name,visibility) select $1, 'Public ' || lpad(g::text, 2, '0'), 'members' from generate_series(1, 30) g returning id, name",
@@ -410,6 +412,16 @@ test("Racing horses have their own 300-horse allowance, apart from the list's", 
   assert.equal((await call(eve, mine, { body: { source: "manual", name: "Still Room" } })).status, 201, "the list is separate");
   const list = (await call(eve, mine)).data;
   assert.deepEqual([list.horses.filter((h) => h.source !== "formfav").length, list.horses.filter((h) => h.source === "formfav").length, list.racingLimit], [1, 300, 300]);
+});
+
+test("a Quarter Horse linked to gallops keeps the breed its owner entered", async () => {
+  const horse = await call(ann, "/api/community/horses", { body: { name: "One Famous Star", breed: "Quarter Horse", status: "racing" } });
+  assert.equal(horse.status, 201, JSON.stringify(horse.data));
+  const linked = await call(ann, `/api/community/horses/${horse.data.horse.id}/formfav`, { body: { name: "Third Horse", code: "gallops" } });
+  assert.equal(linked.status, 200, JSON.stringify(linked.data));
+  assert.equal(linked.data.horse.breed, "Quarter Horse");
+  assert.equal(linked.data.horse.raceData.code, "gallops");
+  assert.equal(linked.data.horse.raceData.name, "Third Horse");
 });
 
 test("race distances are written the US way (furlongs, miles, yards), never metres", () => {

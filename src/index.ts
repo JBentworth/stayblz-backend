@@ -9,6 +9,9 @@ import { startFormFavHistory } from './lib/formFavHistory';
 import { startChatSchedule } from './lib/chatSchedule';
 import { startPaddockReminders } from './lib/paddockReminders';
 import { startTaskReminders } from './lib/teamTaskReminders';
+import { startNominationReminders } from './lib/nominationReminders';
+import { startCollectionsAutopilot } from './lib/collectionsJob';
+import { startHubRefresh } from './lib/nominationHubRefresh';
 import { startMembershipReminders } from './lib/membershipReminders';
 import { startWorkoutIngest } from './lib/workoutIngest';
 import { logFfmpeg } from './lib/workoutTranscode';
@@ -48,6 +51,9 @@ app.listen(port, '0.0.0.0', () => {
   if (startPaddockReminders()) console.log('Paddock reminders on.');
   // Team tasks: due tomorrow / today / overdue alerts, every 15 minutes (Utah time, from 8 AM).
   if (startTaskReminders()) console.log('Team task reminders on.');
+  if (startNominationReminders()) console.log('Nomination reminders on.');
+  if (startCollectionsAutopilot()) console.log('Collections autopilot on.');
+  if (startHubRefresh()) console.log('Nominations hub refresh on (Monday and Thursday, 3:00 AM Denver).');
   if (startWorkoutIngest()) console.log('Workout video ingest on (daily).');
   // Auction catalogs stay manual unless AUCTION_INGEST_SCHEDULE=on, and even then a person starts each sale.
   if (startAuctionSchedule()) console.log('Auction ingest schedule on (no sale runs by itself).');

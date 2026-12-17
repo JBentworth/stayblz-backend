@@ -1,0 +1,2367 @@
+[
+  {
+    "id": "arapahoe-park",
+    "name": "Arapahoe Park",
+    "city": "Aurora",
+    "state": "CO",
+    "surfaces": null,
+    "photo": null,
+    "website": "https://casinos.ballys.com/arapahoe-park/",
+    "racingOffice": null,
+    "horsemen": null,
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": null,
+    "association": "https://nationalhbpa.com/affiliate-directory/colorado-hbpa/",
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": "https://en.wikipedia.org/wiki/Arapahoe_Park",
+      "state": "https://en.wikipedia.org/wiki/Arapahoe_Park",
+      "surfaces": null
+    },
+    "lastVerified": "2026-12-16",
+    "contacts": [
+      {
+        "role": "Main office",
+        "sourceUrl": "https://casinos.ballys.com/arapahoe-park/",
+        "lastVerified": "2026-12-16",
+        "phone": "303-690-2400",
+        "address": "26000 East Quincy Avenue, Aurora, Colorado 80016"
+      }
+    ]
+  },
+  {
+    "id": "arizona-downs",
+    "name": "Arizona Downs",
+    "city": "Prescott Valley",
+    "state": "AZ",
+    "surfaces": null,
+    "photo": null,
+    "website": null,
+    "racingOffice": null,
+    "horsemen": null,
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": null,
+    "association": "https://nationalhbpa.com/arizona-hbpa/",
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": "https://en.wikipedia.org/wiki/Arizona_Downs",
+      "state": "https://en.wikipedia.org/wiki/Arizona_Downs",
+      "surfaces": null
+    },
+    "lastVerified": "2026-12-16",
+    "contacts": []
+  },
+  {
+    "id": "belmont",
+    "name": "Belmont Park",
+    "city": "Elmont",
+    "state": "NY",
+    "surfaces": [
+      "dirt"
+    ],
+    "photo": {
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Belmont_Park_grandstand.jpg?width=960",
+      "credit": "nakashi",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Belmont_Park_grandstand.jpg",
+      "licence": "CC BY-SA 2.0",
+      "takedown": false
+    },
+    "website": "https://www.nyra.com/belmont/",
+    "racingOffice": null,
+    "horsemen": "https://www.nyra.com/belmont/horsemen",
+    "conditionBook": null,
+    "stallApplication": "https://www.nyra.com/filer/canonical/1791899000/59374/",
+    "stakes": "https://www.nyra.com/belmont/racing/stakes-schedule",
+    "association": null,
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": "https://en.wikipedia.org/wiki/Belmont_Park",
+      "state": "https://en.wikipedia.org/wiki/Belmont_Park",
+      "surfaces": "https://en.wikipedia.org/wiki/Belmont_Park"
+    },
+    "lastVerified": "2026-12-16",
+    "contacts": [
+      {
+        "role": "Racing relations",
+        "sourceUrl": "https://www.nyra.com/belmont/horsemen/racing-relations",
+        "lastVerified": "2026-12-16",
+        "name": "Gabrielle Migliore",
+        "phone": "(518) 974-5327",
+        "email": "gmigliore@nyrainc.com",
+        "hours": "Wednesday through Sunday, opening at 9:00am"
+      },
+      {
+        "role": "Horsemen's bookkeeper",
+        "sourceUrl": "https://www.nyra.com/belmont/horsemen/racing-relations",
+        "lastVerified": "2026-12-16",
+        "phone": "516-274-3088",
+        "email": "hb@nyrainc.com"
+      },
+      {
+        "role": "Horsemen's association",
+        "sourceUrl": "https://www.nyra.com/belmont/horsemen/racing-relations",
+        "lastVerified": "2026-12-16",
+        "name": "New York Thoroughbred Horsemen's Association",
+        "email": "info@nytha.com"
+      },
+      {
+        "role": "Racing commission",
+        "sourceUrl": "https://www.nyra.com/belmont/horsemen/racing-relations",
+        "lastVerified": "2026-12-16",
+        "name": "New York State Gaming Commission",
+        "phone": "(718) 641-6906",
+        "hours": "Wednesday-Sunday, 8:00am-4:00pm"
+      }
+    ]
+  },
+  {
+    "id": "belterra-park-gaming-and-entertainment-center",
+    "name": "Belterra Park Gaming & Entertainment Center",
+    "city": "Cincinnati",
+    "state": "OH",
+    "surfaces": [
+      "turf"
+    ],
+    "photo": {
+      "type": "social_embed",
+      "platform": "x",
+      "postUrl": "https://x.com/BelterraPark/status/2102471013346767317",
+      "handle": "BelterraPark",
+      "credit": "Photo: @BelterraPark on X",
+      "creditUrl": "https://x.com/BelterraPark/status/2102471013346767317",
+      "takedown": false
+    },
+    "website": null,
+    "racingOffice": null,
+    "horsemen": null,
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": null,
+    "association": "https://nationalhbpa.com/ohio-hbpa/",
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": "https://en.wikipedia.org/wiki/Belterra_Park_Gaming_%26_Entertainment_Center",
+      "state": "https://en.wikipedia.org/wiki/Belterra_Park_Gaming_%26_Entertainment_Center",
+      "surfaces": "https://en.wikipedia.org/wiki/Belterra_Park_Gaming_%26_Entertainment_Center"
+    },
+    "lastVerified": "2026-12-16",
+    "contacts": []
+  },
+  {
+    "id": "canterbury-park",
+    "name": "Canterbury Park",
+    "city": "Shakopee",
+    "state": "MN",
+    "surfaces": null,
+    "photo": {
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Canterburyparkfront.jpg?width=960",
+      "credit": "RxS at English Wikipedia",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Canterburyparkfront.jpg",
+      "licence": "Public domain",
+      "takedown": false
+    },
+    "website": "https://www.canterburypark.com/",
+    "racingOffice": null,
+    "horsemen": null,
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": null,
+    "association": "https://nationalhbpa.com/affiliate-directory/minnesota-hbpa/",
+    "bookkeeper": null,
+    "phone": "9524457223",
+    "sources": {
+      "city": "https://en.wikipedia.org/wiki/Canterbury_Park",
+      "state": "https://en.wikipedia.org/wiki/Canterbury_Park",
+      "surfaces": null
+    },
+    "lastVerified": "2026-12-16",
+    "contacts": [
+      {
+        "role": "Main office",
+        "sourceUrl": "https://www.canterburypark.com/",
+        "lastVerified": "2026-12-16",
+        "phone": "952.445.7223",
+        "email": "cby@canterburypark.com",
+        "address": "1100 Canterbury Rd, Shakopee, MN 55379",
+        "hours": "Open 24/7/365"
+      }
+    ]
+  },
+  {
+    "id": "churchill-downs",
+    "name": "Churchill Downs",
+    "city": "Louisville",
+    "state": "KY",
+    "surfaces": null,
+    "photo": {
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/University_of_Louisville_marching_band,_Churchill_Downs_Twin_Spires.jpg?width=960",
+      "credit": "Richard Hurt",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:University_of_Louisville_marching_band,_Churchill_Downs_Twin_Spires.jpg",
+      "licence": "CC BY 2.0",
+      "takedown": false
+    },
+    "website": "https://www.churchilldowns.com/",
+    "racingOffice": null,
+    "horsemen": "https://www.churchilldowns.com/horsemen/",
+    "conditionBook": "https://www.churchilldowns.com/wp-content/uploads/sites/3/2026/10/RACE-2277_2026-Fall-Meet-Condition-Book_FINAL_nc32.pdf",
+    "stallApplication": null,
+    "stakes": "https://www.churchilldowns.com/wp-content/uploads/sites/3/2026/09/Fall-Stakes.pdf",
+    "association": "https://nationalhbpa.com/kentucky-hbpa/",
+    "bookkeeper": "https://www.churchilldowns.com/wp-content/uploads/sites/3/2024/10/Horsemens-Bookkeeper-1-v4_1.pdf",
+    "phone": "+15026364400",
+    "sources": {
+      "city": "https://en.wikipedia.org/wiki/Churchill_Downs",
+      "state": "https://en.wikipedia.org/wiki/Churchill_Downs",
+      "surfaces": null
+    },
+    "lastVerified": "2026-12-16",
+    "contacts": [
+      {
+        "role": "Main office",
+        "sourceUrl": "https://www.churchilldowns.com/",
+        "lastVerified": "2026-12-16",
+        "phone": "502.636.4400",
+        "address": "700 Central Ave, Louisville, KY, 40208"
+      }
+    ]
+  },
+  {
+    "id": "colonial-downs",
+    "name": "Colonial Downs",
+    "city": null,
+    "state": "VA",
+    "surfaces": [
+      "turf"
+    ],
+    "photo": {
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/A_race_at_Colonial_Downs_in_New_Kent_County,_Virginia_2019.jpg?width=960",
+      "credit": "Calstanhope",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:A_race_at_Colonial_Downs_in_New_Kent_County,_Virginia_2019.jpg",
+      "licence": "CC BY-SA 4.0",
+      "takedown": false
+    },
+    "website": "https://rosiesgaming.com/racing/",
+    "racingOffice": null,
+    "horsemen": "https://rosiesgaming.com/horsemen/",
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": null,
+    "association": "https://nationalhbpa.com/affiliate-directory/virginia-hbpa/",
+    "bookkeeper": "https://rosiesgaming.com/horsemens-bookkeeper/",
+    "phone": "8045575684",
+    "sources": {
+      "city": null,
+      "state": "https://en.wikipedia.org/wiki/Colonial_Downs",
+      "surfaces": "https://en.wikipedia.org/wiki/Colonial_Downs"
+    },
+    "lastVerified": "2026-12-16",
+    "contacts": [
+      {
+        "role": "Main office",
+        "sourceUrl": "https://rosiesgaming.com/racing/",
+        "lastVerified": "2026-12-16",
+        "phone": "804-557-5684",
+        "address": "10515 Colonial Downs Parkway, New Kent, VA 23124"
+      },
+      {
+        "role": "Horsemen's bookkeeper",
+        "sourceUrl": "https://rosiesgaming.com/horsemens-bookkeeper/",
+        "lastVerified": "2026-12-16",
+        "phone": "804-557-5418",
+        "email": "bookkeeping@colonialdowns.com",
+        "fax": "804-557-5494",
+        "address": "10515 Colonial Downs Pkwy, New Kent, VA 23124",
+        "hours": "Non-racing: 9AM until 5PM. Race meet: Tuesday, Wednesday, Thursday and Saturday, 9AM until the last race"
+      }
+    ]
+  },
+  {
+    "id": "del-mar",
+    "name": "Del Mar",
+    "city": "Del Mar",
+    "state": "CA",
+    "surfaces": [
+      "turf"
+    ],
+    "photo": {
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Del_Mar_Racetrack,_July_2008.jpg?width=960",
+      "credit": "Andrew Chen",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Del_Mar_Racetrack,_July_2008.jpg",
+      "licence": "CC BY-SA 3.0",
+      "takedown": false
+    },
+    "website": "https://www.dmtc.com/",
+    "racingOffice": null,
+    "horsemen": "https://www.dmtc.com/horsemen",
+    "conditionBook": "https://www.dmtc.com/horsemen/condition-book",
+    "stallApplication": null,
+    "stakes": "https://www.dmtc.com/racing/stakes",
+    "association": null,
+    "bookkeeper": null,
+    "phone": "+18587924230",
+    "sources": {
+      "city": "https://en.wikipedia.org/wiki/Del_Mar_Fairgrounds",
+      "state": "https://en.wikipedia.org/wiki/Del_Mar_Fairgrounds",
+      "surfaces": "https://en.wikipedia.org/wiki/Del_Mar_Fairgrounds"
+    },
+    "lastVerified": "2026-12-16",
+    "contacts": [
+      {
+        "role": "Racing office",
+        "sourceUrl": "https://www.dmtc.com/horsemen",
+        "lastVerified": "2026-12-16",
+        "phone": "(858) 792-4230"
+      }
+    ]
+  },
+  {
+    "id": "delaware-park-casino",
+    "name": "Delaware Park (casino)",
+    "city": "Stanton",
+    "state": "DE",
+    "surfaces": null,
+    "photo": {
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Delaware_Park_Race_Track,_Stanton,_Delaware_(2893900563).jpg?width=960",
+      "credit": "Ken Lund from Reno, Nevada, USA",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Delaware_Park_Race_Track,_Stanton,_Delaware_(2893900563).jpg",
+      "licence": "CC BY-SA 2.0",
+      "takedown": false
+    },
+    "website": null,
+    "racingOffice": null,
+    "horsemen": null,
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": null,
+    "association": null,
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": "https://en.wikipedia.org/wiki/Delaware_Park_(casino)",
+      "state": "https://en.wikipedia.org/wiki/Delaware_Park_(casino)",
+      "surfaces": null
+    },
+    "lastVerified": "2026-12-16",
+    "contacts": []
+  },
+  {
+    "id": "delta-downs",
+    "name": "Delta Downs",
+    "city": "Vinton",
+    "state": "LA",
+    "surfaces": null,
+    "photo": null,
+    "website": null,
+    "racingOffice": null,
+    "horsemen": null,
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": null,
+    "association": "https://nationalhbpa.com/affiliate-directory/louisiana-hbpa/",
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": "https://en.wikipedia.org/wiki/Delta_Downs",
+      "state": "https://en.wikipedia.org/wiki/Delta_Downs",
+      "surfaces": null
+    },
+    "lastVerified": "2026-12-16",
+    "contacts": []
+  },
+  {
+    "id": "ellis-park-race-course",
+    "name": "Ellis Park Race Course",
+    "city": "Henderson",
+    "state": "KY",
+    "surfaces": [
+      "turf"
+    ],
+    "photo": null,
+    "website": "https://www.ellisparkowensborogaming.com/",
+    "racingOffice": null,
+    "horsemen": null,
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": null,
+    "association": "https://nationalhbpa.com/kentucky-hbpa/",
+    "bookkeeper": null,
+    "phone": "8124251456",
+    "sources": {
+      "city": "https://en.wikipedia.org/wiki/Ellis_Park_Race_Course",
+      "state": "https://en.wikipedia.org/wiki/Ellis_Park_Race_Course",
+      "surfaces": "https://en.wikipedia.org/wiki/Ellis_Park_Race_Course"
+    },
+    "lastVerified": "2026-12-16",
+    "contacts": [
+      {
+        "role": "Main office",
+        "sourceUrl": "https://www.ellisparkowensborogaming.com/",
+        "lastVerified": "2026-12-16",
+        "phone": "(812) 425-1456",
+        "address": "3300 Highway 41 N, Henderson, Kentucky 42420"
+      }
+    ]
+  },
+  {
+    "id": "emerald-downs",
+    "name": "Emerald Downs",
+    "city": "Auburn",
+    "state": "WA",
+    "surfaces": [
+      "turf"
+    ],
+    "photo": {
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Emerald_Downs_Grandstand_pre-live_racing_-_30_June_2021.jpg?width=960",
+      "credit": "Tanis Coralee Leonhardi",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Emerald_Downs_Grandstand_pre-live_racing_-_30_June_2021.jpg",
+      "licence": "CC BY-SA 4.0",
+      "takedown": false
+    },
+    "website": null,
+    "racingOffice": null,
+    "horsemen": null,
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": null,
+    "association": "https://nationalhbpa.com/affiliate-directory/washington-hbpa/",
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": "https://en.wikipedia.org/wiki/Emerald_Downs",
+      "state": "https://en.wikipedia.org/wiki/Emerald_Downs",
+      "surfaces": "https://en.wikipedia.org/wiki/Emerald_Downs"
+    },
+    "lastVerified": "2026-12-16",
+    "contacts": []
+  },
+  {
+    "id": "evangeline-downs",
+    "name": "Evangeline Downs",
+    "city": null,
+    "state": "LA",
+    "surfaces": null,
+    "photo": {
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Chadjthiele_-_Lafayette_Stakes_at_Evangeline_Downs_%E2%80%93_Opelousas,_Louisiana_(September_7,_2009).jpg?width=960",
+      "credit": "Chad Thiele",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Chadjthiele_-_Lafayette_Stakes_at_Evangeline_Downs_%E2%80%93_Opelousas,_Louisiana_(September_7,_2009).jpg",
+      "licence": "CC BY-SA 2.0",
+      "takedown": false
+    },
+    "website": null,
+    "racingOffice": null,
+    "horsemen": null,
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": null,
+    "association": "https://nationalhbpa.com/affiliate-directory/louisiana-hbpa/",
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": null,
+      "state": "https://en.wikipedia.org/wiki/Evangeline_Downs",
+      "surfaces": null
+    },
+    "lastVerified": "2026-12-16",
+    "contacts": []
+  },
+  {
+    "id": "fair-grounds-race-course",
+    "name": "Fair Grounds Race Course",
+    "city": "New Orleans",
+    "state": "LA",
+    "surfaces": null,
+    "photo": null,
+    "website": "https://www.fairgroundsracecourse.com/",
+    "racingOffice": null,
+    "horsemen": "https://www.fairgroundsracecourse.com/racing-information/horsemen-information/",
+    "conditionBook": "https://www.fairgroundsracecourse.com/wp-content/uploads/2026/12/Book-Two-Complete.pdf",
+    "stallApplication": "https://www.fairgroundsracecourse.com/wp-content/uploads/2026/09/753598-TB-Horse-Stall-App-14in-2026-27.pdf",
+    "stakes": "https://www.fairgroundsracecourse.com/wp-content/uploads/2026/09/Stakes-for-website.pdf",
+    "association": "https://nationalhbpa.com/affiliate-directory/louisiana-hbpa/",
+    "bookkeeper": null,
+    "phone": "+15049445515",
+    "sources": {
+      "city": "https://en.wikipedia.org/wiki/Fair_Grounds_Race_Course",
+      "state": "https://en.wikipedia.org/wiki/Fair_Grounds_Race_Course",
+      "surfaces": null
+    },
+    "lastVerified": "2026-12-16",
+    "contacts": [
+      {
+        "role": "Main office",
+        "sourceUrl": "https://www.fairgroundsracecourse.com/contact/",
+        "lastVerified": "2026-12-16",
+        "phone": "(504) 944-5515"
+      },
+      {
+        "role": "Racing office",
+        "sourceUrl": "https://www.fairgroundsracecourse.com/racing-information/horsemen-information/",
+        "lastVerified": "2026-12-16",
+        "phone": "(504) 948-1111 or (800) 786-0010",
+        "fax": "(504) 949-4778",
+        "address": "1751 Gentilly Blvd., New Orleans, LA 70119",
+        "hours": "8:00am through the last post"
+      },
+      {
+        "role": "Senior director of racing",
+        "sourceUrl": "https://www.fairgroundsracecourse.com/racing-information/horsemen-information/",
+        "lastVerified": "2026-12-16",
+        "name": "Jason M. Boulet",
+        "phone": "(504) 948-1246",
+        "email": "Jason.Boulet@fgno.com"
+      },
+      {
+        "role": "Racing secretary",
+        "sourceUrl": "https://www.fairgroundsracecourse.com/racing-information/horsemen-information/",
+        "lastVerified": "2026-12-16",
+        "name": "Scott L. Jones",
+        "phone": "(504) 948-1244",
+        "email": "Scott.Jones@fgno.com"
+      },
+      {
+        "role": "Horsemen's bookkeeper",
+        "sourceUrl": "https://www.fairgroundsracecourse.com/racing-information/horsemen-information/",
+        "lastVerified": "2026-12-16",
+        "phone": "504-948-1254"
+      },
+      {
+        "role": "Security",
+        "sourceUrl": "https://www.fairgroundsracecourse.com/contact/",
+        "lastVerified": "2026-12-16",
+        "phone": "(504) 948-1127"
+      }
+    ]
+  },
+  {
+    "id": "fair-meadows-race-track",
+    "name": "Fair Meadows Race Track",
+    "city": "Tulsa",
+    "state": "OK",
+    "surfaces": null,
+    "photo": null,
+    "website": null,
+    "racingOffice": null,
+    "horsemen": null,
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": null,
+    "association": "https://nationalhbpa.com/affiliate-directory/oklahoma-hbpa/",
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": "https://en.wikipedia.org/wiki/Fair_Meadows_Race_Track",
+      "state": "https://en.wikipedia.org/wiki/Fair_Meadows_Race_Track",
+      "surfaces": null
+    },
+    "lastVerified": "2026-12-16",
+    "contacts": []
+  },
+  {
+    "id": "fairmount-park-racetrack",
+    "name": "Fairmount Park Racetrack",
+    "city": "Collinsville",
+    "state": "IL",
+    "surfaces": [
+      "dirt"
+    ],
+    "photo": {
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Fairmount_Park_Racetrack,_Illinois.jpg?width=960",
+      "credit": "Gvolk",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Fairmount_Park_Racetrack,_Illinois.jpg",
+      "licence": "CC BY-SA 3.0",
+      "takedown": false
+    },
+    "website": "https://fairmountpark.com/",
+    "racingOffice": null,
+    "horsemen": "https://fairmountpark.com/",
+    "conditionBook": "https://fairmountpark.com/wp-content/uploads/2026/08/2026-Condition-Book-4.pdf",
+    "stallApplication": "https://fairmountpark.com/wp-content/uploads/2026/03/2026-Stall-Application.pdf",
+    "stakes": null,
+    "association": "https://nationalhbpa.com/affiliate-directory/illinois-hbpa/",
+    "bookkeeper": null,
+    "phone": "3149497225",
+    "sources": {
+      "city": "https://en.wikipedia.org/wiki/Fairmount_Park_Racetrack",
+      "state": "https://en.wikipedia.org/wiki/Fairmount_Park_Racetrack",
+      "surfaces": "https://en.wikipedia.org/wiki/Fairmount_Park_Racetrack"
+    },
+    "lastVerified": "2026-12-16",
+    "contacts": []
+  },
+  {
+    "id": "finger-lakes-gaming-and-race-track",
+    "name": "Finger Lakes Gaming and Race Track",
+    "city": "Farmington",
+    "state": "NY",
+    "surfaces": null,
+    "photo": {
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Finger_Lakes_Racetrack_scoreboard_by_tmaioli.jpg?width=960",
+      "credit": "tmaioli",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Finger_Lakes_Racetrack_scoreboard_by_tmaioli.jpg",
+      "licence": "CC BY-SA 2.0",
+      "takedown": false
+    },
+    "website": "https://www.fingerlakesgaming.com/",
+    "racingOffice": null,
+    "horsemen": null,
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": null,
+    "association": "https://nationalhbpa.com/affiliate-directory/finger-lakes-hbpa/",
+    "bookkeeper": null,
+    "phone": "(585)924-3232",
+    "sources": {
+      "city": "https://en.wikipedia.org/wiki/Finger_Lakes_Gaming_and_Race_Track",
+      "state": "https://en.wikipedia.org/wiki/Finger_Lakes_Gaming_and_Race_Track",
+      "surfaces": null
+    },
+    "lastVerified": "2026-12-16",
+    "contacts": [
+      {
+        "role": "Main office",
+        "sourceUrl": "https://www.fingerlakesgaming.com/contact/",
+        "lastVerified": "2026-12-16",
+        "phone": "(585) 924-3232",
+        "address": "5857 State Route 96, Farmington, NY 14425",
+        "hours": "Gaming floor: 8am - 4am, daily"
+      }
+    ]
+  },
+  {
+    "id": "fonner-park",
+    "name": "Fonner Park",
+    "city": "Grand Island",
+    "state": "NE",
+    "surfaces": [
+      "dirt"
+    ],
+    "photo": {
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Fonner_Park,_Grand_Island,_Nebraska.jpg?width=960",
+      "credit": "Grand Island Tourism",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Fonner_Park,_Grand_Island,_Nebraska.jpg",
+      "licence": "CC BY 2.0",
+      "takedown": false
+    },
+    "website": null,
+    "racingOffice": null,
+    "horsemen": null,
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": null,
+    "association": null,
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": "https://en.wikipedia.org/wiki/Fonner_Park",
+      "state": "https://en.wikipedia.org/wiki/Fonner_Park",
+      "surfaces": "https://en.wikipedia.org/wiki/Fonner_Park"
+    },
+    "lastVerified": "2026-12-16",
+    "contacts": []
+  },
+  {
+    "id": "gulfstream",
+    "name": "Gulfstream Park",
+    "city": "Hallandale Beach",
+    "state": "FL",
+    "surfaces": [
+      "dirt",
+      "synthetic",
+      "turf"
+    ],
+    "photo": {
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Gulfstream_Sunshine_Millions_2006.jpg?width=960",
+      "credit": "Aht820",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Gulfstream_Sunshine_Millions_2006.jpg",
+      "licence": "Public domain",
+      "takedown": false
+    },
+    "website": "https://www.gulfstreampark.com/",
+    "racingOffice": null,
+    "horsemen": null,
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": "https://www.gulfstreampark.com/assets/71tzd15sgbj0/61qoIIDLvq1sjxvsNKFMH4/bc0f72e745ba1e1ad3ffdfb780445fdb/26-27_ChampMeet_Stakes_Schedule-v4.pdf",
+    "association": "https://nationalhbpa.com/affiliate-directory/florida-hbpa/",
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": "https://en.wikipedia.org/wiki/Gulfstream_Park",
+      "state": "https://en.wikipedia.org/wiki/Gulfstream_Park",
+      "surfaces": "https://en.wikipedia.org/wiki/Gulfstream_Park"
+    },
+    "lastVerified": "2026-12-16",
+    "contacts": [
+      {
+        "role": "Main office",
+        "sourceUrl": "https://www.gulfstreampark.com/contact/",
+        "lastVerified": "2026-12-16",
+        "phone": "954.454.7000",
+        "address": "901 S Federal Hwy, Hallandale Beach, FL 33009"
+      }
+    ]
+  },
+  {
+    "id": "hollywood-casino-at-charles-town-races",
+    "name": "Hollywood Casino at Charles Town Races",
+    "city": "Charles Town",
+    "state": "WV",
+    "surfaces": null,
+    "photo": {
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Charles_Town_Races_WV2.jpg?width=960",
+      "credit": "Acroterion",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Charles_Town_Races_WV2.jpg",
+      "licence": "CC BY-SA 4.0",
+      "takedown": false
+    },
+    "website": null,
+    "racingOffice": null,
+    "horsemen": null,
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": null,
+    "association": "https://nationalhbpa.com/affiliate-directory/charles-town-hbpa/",
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": "https://en.wikipedia.org/wiki/Hollywood_Casino_at_Charles_Town_Races",
+      "state": "https://en.wikipedia.org/wiki/Hollywood_Casino_at_Charles_Town_Races",
+      "surfaces": null
+    },
+    "lastVerified": "2026-12-16",
+    "contacts": []
+  },
+  {
+    "id": "hollywood-casino-at-penn-national-race-course",
+    "name": "Hollywood Casino at Penn National Race Course",
+    "city": "Grantville",
+    "state": "PA",
+    "surfaces": [
+      "dirt",
+      "turf"
+    ],
+    "photo": {
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Hollywood_Casino_at_Penn_National_Race_Course.jpg?width=960",
+      "credit": "Ii2nmd",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Hollywood_Casino_at_Penn_National_Race_Course.jpg",
+      "licence": "CC BY-SA 4.0",
+      "takedown": false
+    },
+    "website": null,
+    "racingOffice": null,
+    "horsemen": null,
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": null,
+    "association": "https://nationalhbpa.com/affiliate-directory/pennsylvania-hbpa/",
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": "https://en.wikipedia.org/wiki/Hollywood_Casino_at_Penn_National_Race_Course",
+      "state": "https://en.wikipedia.org/wiki/Hollywood_Casino_at_Penn_National_Race_Course",
+      "surfaces": "https://en.wikipedia.org/wiki/Hollywood_Casino_at_Penn_National_Race_Course"
+    },
+    "lastVerified": "2026-12-16",
+    "contacts": []
+  },
+  {
+    "id": "hollywood-gaming-at-mahoning-valley-race-course",
+    "name": "Hollywood Gaming at Mahoning Valley Race Course",
+    "city": "Austintown",
+    "state": "OH",
+    "surfaces": [
+      "dirt"
+    ],
+    "photo": {
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Hollywood_Gaming_at_Mahoning_Valley_Race_Course_aerial.png?width=960",
+      "credit": "Designism",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Hollywood_Gaming_at_Mahoning_Valley_Race_Course_aerial.png",
+      "licence": "CC0",
+      "takedown": false
+    },
+    "website": null,
+    "racingOffice": null,
+    "horsemen": null,
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": null,
+    "association": "https://nationalhbpa.com/ohio-hbpa/",
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": "https://en.wikipedia.org/wiki/Hollywood_Gaming_at_Mahoning_Valley_Race_Course",
+      "state": "https://en.wikipedia.org/wiki/Hollywood_Gaming_at_Mahoning_Valley_Race_Course",
+      "surfaces": "https://en.wikipedia.org/wiki/Hollywood_Gaming_at_Mahoning_Valley_Race_Course"
+    },
+    "lastVerified": "2026-12-16",
+    "contacts": []
+  },
+  {
+    "id": "horseshoe-indianapolis",
+    "name": "Horseshoe Indianapolis",
+    "city": "Shelbyville",
+    "state": "IN",
+    "surfaces": null,
+    "photo": {
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Horseshoe_Indianapolis_post_3.jpg?width=960",
+      "credit": "Wowzers122",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Horseshoe_Indianapolis_post_3.jpg",
+      "licence": "CC BY-SA 4.0",
+      "takedown": false
+    },
+    "website": null,
+    "racingOffice": null,
+    "horsemen": null,
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": null,
+    "association": "https://nationalhbpa.com/affiliate-directory/indiana-hbpa/",
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": "https://en.wikipedia.org/wiki/Horseshoe_Indianapolis",
+      "state": "https://en.wikipedia.org/wiki/Horseshoe_Indianapolis",
+      "surfaces": null
+    },
+    "lastVerified": "2026-12-16",
+    "contacts": []
+  },
+  {
+    "id": "jack-thistledown-racino",
+    "name": "Jack Thistledown Racino",
+    "city": "North Randall",
+    "state": "OH",
+    "surfaces": null,
+    "photo": {
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Thistledown_Racino,_North_Randall,_Ohio.jpg?width=960",
+      "credit": "Nicholas Eckhart",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Thistledown_Racino,_North_Randall,_Ohio.jpg",
+      "licence": "CC BY 2.0",
+      "takedown": false
+    },
+    "website": null,
+    "racingOffice": null,
+    "horsemen": null,
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": null,
+    "association": "https://nationalhbpa.com/ohio-hbpa/",
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": "https://en.wikipedia.org/wiki/Jack_Thistledown_Racino",
+      "state": "https://en.wikipedia.org/wiki/Jack_Thistledown_Racino",
+      "surfaces": null
+    },
+    "lastVerified": "2026-12-16",
+    "contacts": []
+  },
+  {
+    "id": "keeneland",
+    "name": "Keeneland",
+    "city": "Lexington",
+    "state": "KY",
+    "surfaces": [
+      "turf",
+      "dirt",
+      "synthetic"
+    ],
+    "photo": {
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Keeneland_racetrack.JPG?width=960",
+      "credit": "Kaplansa",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Keeneland_racetrack.JPG",
+      "licence": "Public domain",
+      "takedown": false
+    },
+    "website": "https://www.keeneland.com/",
+    "racingOffice": null,
+    "horsemen": "https://www.keeneland.com/horsemen",
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": "https://www.keeneland.com/racing/horsemen/stakes-schedule",
+    "association": "https://nationalhbpa.com/kentucky-hbpa/",
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": "https://en.wikipedia.org/wiki/Keeneland",
+      "state": "https://en.wikipedia.org/wiki/Keeneland",
+      "surfaces": "https://en.wikipedia.org/wiki/Keeneland"
+    },
+    "lastVerified": "2026-12-16",
+    "contacts": [
+      {
+        "role": "Main office",
+        "sourceUrl": "https://www.keeneland.com/horsemen",
+        "lastVerified": "2026-12-16",
+        "phone": "859-254-3412 or 800-456-3412",
+        "address": "4201 Versailles Road, Lexington, Kentucky 40510"
+      },
+      {
+        "role": "Security",
+        "sourceUrl": "https://www.keeneland.com/horsemen/shipping-and-stabling",
+        "lastVerified": "2026-12-16",
+        "phone": "(859) 288-4296"
+      }
+    ]
+  },
+  {
+    "id": "kentucky-downs",
+    "name": "Kentucky Downs",
+    "city": "Franklin",
+    "state": "KY",
+    "surfaces": [
+      "turf",
+      "dirt"
+    ],
+    "photo": {
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Kentucky-Downs-Franklin-ky1.jpg?width=960",
+      "credit": "Brian Stansberry",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Kentucky-Downs-Franklin-ky1.jpg",
+      "licence": "CC BY 4.0",
+      "takedown": false
+    },
+    "website": "https://themintgaming.com/",
+    "racingOffice": null,
+    "horsemen": "https://themintgaming.com/horsemen/",
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": null,
+    "association": "https://nationalhbpa.com/kentucky-hbpa/",
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": "https://en.wikipedia.org/wiki/Kentucky_Downs",
+      "state": "https://en.wikipedia.org/wiki/Kentucky_Downs",
+      "surfaces": "https://en.wikipedia.org/wiki/Kentucky_Downs"
+    },
+    "lastVerified": "2026-12-16",
+    "contacts": [
+      {
+        "role": "Main office",
+        "sourceUrl": "https://themintgaming.com/horsemen/",
+        "lastVerified": "2026-12-16",
+        "phone": "270.586.7778",
+        "hours": "Monday-Wednesday: 9AM to 5AM. Thursday-Sunday: open 24 hours"
+      },
+      {
+        "role": "Horsemen's bookkeeper",
+        "sourceUrl": "https://themintgaming.com/horsemen/",
+        "lastVerified": "2026-12-16",
+        "phone": "270-598-9827 or 270-715-2317"
+      }
+    ]
+  },
+  {
+    "id": "laurel-park-race-track",
+    "name": "Laurel Park (race track)",
+    "city": "Laurel",
+    "state": "MD",
+    "surfaces": [
+      "turf"
+    ],
+    "photo": {
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Laurel_Park_Racecourse_MD1.jpg?width=960",
+      "credit": "Acroterion",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Laurel_Park_Racecourse_MD1.jpg",
+      "licence": "CC BY-SA 4.0",
+      "takedown": false
+    },
+    "website": "https://laurelpark.com/",
+    "racingOffice": "https://laurelpark.com/horsemen/contact-racing-office",
+    "horsemen": "https://laurelpark.com/horsemen/results",
+    "conditionBook": "https://laurelpark.com/wp-content/uploads/2026/11/2026-December-Final-Condition-Book.pdf",
+    "stallApplication": "https://laurelpark.com/horsemen/stall-app",
+    "stakes": "https://laurelpark.com/stake-schedule-nominations/",
+    "association": null,
+    "bookkeeper": "https://laurelpark.com/horsemen/bookkeeper-account-access",
+    "phone": null,
+    "sources": {
+      "city": "https://en.wikipedia.org/wiki/Laurel_Park_(race_track)",
+      "state": "https://en.wikipedia.org/wiki/Laurel_Park_(race_track)",
+      "surfaces": "https://en.wikipedia.org/wiki/Laurel_Park_(race_track)"
+    },
+    "lastVerified": "2026-12-16",
+    "contacts": [
+      {
+        "role": "Main office",
+        "sourceUrl": "https://laurelpark.com/horsemen/contact-racing-office",
+        "lastVerified": "2026-12-16",
+        "phone": "(301) 725-0400",
+        "email": "info@laurelpark.com",
+        "address": "RT 198 & Racetrack Road, Laurel, MD 20725. Mailing: P.O. Box 130, Laurel, MD 20725"
+      },
+      {
+        "role": "Racing office",
+        "sourceUrl": "https://laurelpark.com/horsemen/contact-racing-office",
+        "lastVerified": "2026-12-16",
+        "phone": "800-638-1859"
+      },
+      {
+        "role": "Horsemen's bookkeeper",
+        "sourceUrl": "https://laurelpark.com/horsemen/bookkeeper-account-access",
+        "lastVerified": "2026-12-16",
+        "name": "Kathryn Size",
+        "phone": "301-725-0400 x 5659",
+        "email": "ksize@marylandracing.com",
+        "hours": "Wednesday - Saturday from 10am to last live race"
+      },
+      {
+        "role": "Security",
+        "sourceUrl": "https://laurelpark.com/horsemensguide/",
+        "lastVerified": "2026-12-16",
+        "name": "Mike Singletary",
+        "phone": "(240) 786-2576"
+      },
+      {
+        "role": "Racing commission",
+        "sourceUrl": "https://laurelpark.com/horsemensguide/",
+        "lastVerified": "2026-12-16",
+        "phone": "(301) 725-0400 ext. 5455, 5377, or 5376",
+        "fax": "(301) 470-5697"
+      }
+    ]
+  },
+  {
+    "id": "lone-star",
+    "name": "Lone Star Park",
+    "city": "Grand Prairie",
+    "state": "TX",
+    "surfaces": [
+      "dirt",
+      "turf"
+    ],
+    "photo": {
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Lone_Star_Park,_Track_and_Scoreboard.jpg?width=960",
+      "credit": "HeatherBuen",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Lone_Star_Park,_Track_and_Scoreboard.jpg",
+      "licence": "CC BY-SA 4.0",
+      "takedown": false
+    },
+    "website": "https://www.lonestarpark.com/",
+    "racingOffice": null,
+    "horsemen": "https://www.lonestarpark.com/horsemen-information/",
+    "conditionBook": "https://www.lonestarpark.com/condition-book/",
+    "stallApplication": "https://www.lonestarpark.com/wp-content/uploads/2026/07/Stall-Application-Fall-2026.pdf",
+    "stakes": "https://www.lonestarpark.com/live-racing/qh-stakes-schedule/",
+    "association": null,
+    "bookkeeper": "https://www.lonestarpark.com/wp-content/uploads/2026/09/hbkrhours2609-sept.pdf",
+    "phone": null,
+    "sources": {
+      "city": "https://en.wikipedia.org/wiki/Lone_Star_Park",
+      "state": "https://en.wikipedia.org/wiki/Lone_Star_Park",
+      "surfaces": "https://en.wikipedia.org/wiki/Lone_Star_Park"
+    },
+    "lastVerified": "2026-12-16",
+    "contacts": [
+      {
+        "role": "Racing office",
+        "sourceUrl": "https://www.lonestarpark.com/horsemen-information/",
+        "lastVerified": "2026-12-16",
+        "phone": "(888) 4RACING or (972) 237-1130",
+        "email": "racing@lonestarpark.com"
+      }
+    ]
+  },
+  {
+    "id": "los-alamitos",
+    "name": "Los Alamitos",
+    "city": "Cypress",
+    "state": "CA",
+    "surfaces": null,
+    "photo": {
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/LosAlamitosRaceCourse01.jpg?width=960",
+      "credit": "Traveler100",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:LosAlamitosRaceCourse01.jpg",
+      "licence": "CC BY-SA 3.0",
+      "takedown": false
+    },
+    "website": "https://www.losalamitos.com/",
+    "racingOffice": null,
+    "horsemen": null,
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": null,
+    "association": null,
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": "https://en.wikipedia.org/wiki/Los_Alamitos_Race_Course",
+      "state": "https://en.wikipedia.org/wiki/Los_Alamitos_Race_Course",
+      "surfaces": null
+    },
+    "lastVerified": "2026-12-16",
+    "contacts": [
+      {
+        "role": "Main office",
+        "sourceUrl": "https://www.losalamitos.com/",
+        "lastVerified": "2026-12-16",
+        "phone": "714-820-2800",
+        "email": "larace@losalamitos.com"
+      }
+    ]
+  },
+  {
+    "id": "louisiana-downs",
+    "name": "Louisiana Downs",
+    "city": "Bossier City",
+    "state": "LA",
+    "surfaces": [
+      "dirt",
+      "turf"
+    ],
+    "photo": {
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Spectator_stands_at_Louisiana_Downs_IMG_1410.JPG?width=960",
+      "credit": "Billy Hathorn at en.wikipedia",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Spectator_stands_at_Louisiana_Downs_IMG_1410.JPG",
+      "licence": "CC BY-SA 3.0",
+      "takedown": false
+    },
+    "website": null,
+    "racingOffice": null,
+    "horsemen": null,
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": null,
+    "association": "https://nationalhbpa.com/affiliate-directory/louisiana-hbpa/",
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": "https://en.wikipedia.org/wiki/Louisiana_Downs",
+      "state": "https://en.wikipedia.org/wiki/Louisiana_Downs",
+      "surfaces": "https://en.wikipedia.org/wiki/Louisiana_Downs"
+    },
+    "lastVerified": "2026-12-16",
+    "contacts": []
+  },
+  {
+    "id": "meadowlands-racetrack",
+    "name": "Meadowlands Racetrack",
+    "city": "East Rutherford",
+    "state": "NJ",
+    "surfaces": null,
+    "photo": {
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/0531_14_BLDG_9982.jpg?width=960",
+      "credit": "Meadowlandsracetrack",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:0531_14_BLDG_9982.jpg",
+      "licence": "CC BY-SA 4.0",
+      "takedown": false
+    },
+    "website": null,
+    "racingOffice": null,
+    "horsemen": null,
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": null,
+    "association": null,
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": "https://en.wikipedia.org/wiki/Meadowlands_Racetrack",
+      "state": "https://en.wikipedia.org/wiki/Meadowlands_Racetrack",
+      "surfaces": null
+    },
+    "lastVerified": "2026-12-16",
+    "contacts": []
+  },
+  {
+    "id": "monmouth-park-racetrack",
+    "name": "Monmouth Park Racetrack",
+    "city": "Oceanport",
+    "state": "NJ",
+    "surfaces": null,
+    "photo": {
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Grandstand,_Monmouth_Park_Race_Track,_Oceanport,_N._J._(8510353556).jpg?width=960",
+      "credit": "Boston Public Library",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Grandstand,_Monmouth_Park_Race_Track,_Oceanport,_N._J._(8510353556).jpg",
+      "licence": "CC BY 2.0",
+      "takedown": false
+    },
+    "website": "https://www.monmouthpark.com/",
+    "racingOffice": null,
+    "horsemen": "https://www.monmouthpark.com/horsemen/",
+    "conditionBook": "https://www.monmouthpark.com/horsemen/condition-book/",
+    "stallApplication": "https://www.monmouthpark.com/horsemen/stall-application/",
+    "stakes": null,
+    "association": null,
+    "bookkeeper": "https://www.monmouthpark.com/horsemen/horsemens-bookkeeper/",
+    "phone": "732-222-5100",
+    "sources": {
+      "city": "https://en.wikipedia.org/wiki/Monmouth_Park_Racetrack",
+      "state": "https://en.wikipedia.org/wiki/Monmouth_Park_Racetrack",
+      "surfaces": null
+    },
+    "lastVerified": "2026-12-16",
+    "contacts": [
+      {
+        "role": "Main office",
+        "sourceUrl": "https://www.monmouthpark.com/",
+        "lastVerified": "2026-12-16",
+        "phone": "732-222-5100",
+        "email": "monmouthinfo@monmouthpark.com"
+      },
+      {
+        "role": "Main office",
+        "sourceUrl": "https://www.monmouthpark.com/horsemen/",
+        "lastVerified": "2026-12-16",
+        "address": "Oceanport Avenue, Oceanport, NJ 07757"
+      },
+      {
+        "role": "Racing office",
+        "sourceUrl": "https://www.monmouthpark.com/horsemen/",
+        "lastVerified": "2026-12-16",
+        "phone": "732-571-5530"
+      },
+      {
+        "role": "Horsemen's bookkeeper",
+        "sourceUrl": "https://www.monmouthpark.com/horsemen/horsemens-bookkeeper/",
+        "lastVerified": "2026-12-16",
+        "name": "Barbara Murray",
+        "phone": "732-571-5523",
+        "email": "bmurray@monmouthpark.com",
+        "fax": "732-571-6422"
+      }
+    ]
+  },
+  {
+    "id": "mountaineer-casino-resort",
+    "name": "Mountaineer Casino Resort",
+    "city": "New Cumberland",
+    "state": "WV",
+    "surfaces": [
+      "turf",
+      "dirt"
+    ],
+    "photo": {
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Mountaineer_Park_backstretches.jpg?width=960",
+      "credit": "Calstanhope",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Mountaineer_Park_backstretches.jpg",
+      "licence": "CC BY-SA 4.0",
+      "takedown": false
+    },
+    "website": null,
+    "racingOffice": null,
+    "horsemen": null,
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": null,
+    "association": null,
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": "https://en.wikipedia.org/wiki/Mountaineer_Casino_Resort",
+      "state": "https://en.wikipedia.org/wiki/Mountaineer_Casino_Resort",
+      "surfaces": "https://en.wikipedia.org/wiki/Mountaineer_Casino_Resort"
+    },
+    "lastVerified": "2026-12-16",
+    "contacts": []
+  },
+  {
+    "id": "oaklawn-racing-casino-resort",
+    "name": "Oaklawn Racing Casino Resort",
+    "city": "Hot Springs",
+    "state": "AR",
+    "surfaces": null,
+    "photo": {
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Oaklawn_002.jpg?width=960",
+      "credit": "Brandonrush",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Oaklawn_002.jpg",
+      "licence": "CC BY-SA 4.0",
+      "takedown": false
+    },
+    "website": "https://www.oaklawn.com/",
+    "racingOffice": null,
+    "horsemen": null,
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": null,
+    "association": "https://nationalhbpa.com/arkansas-hbpa/",
+    "bookkeeper": null,
+    "phone": "18005224700",
+    "sources": {
+      "city": "https://en.wikipedia.org/wiki/Oaklawn_Racing_Casino_Resort",
+      "state": "https://en.wikipedia.org/wiki/Oaklawn_Racing_Casino_Resort",
+      "surfaces": null
+    },
+    "lastVerified": "2026-12-16",
+    "contacts": [
+      {
+        "role": "Main office",
+        "sourceUrl": "https://www.oaklawn.com/about/contact/",
+        "lastVerified": "2026-12-16",
+        "phone": "501-623-4411 or 1-800-OAKLAWN",
+        "address": "2705 Central Ave., Hot Springs, AR 71901"
+      }
+    ]
+  },
+  {
+    "id": "parx-casino-and-racing",
+    "name": "Parx Casino and Racing",
+    "city": null,
+    "state": "PA",
+    "surfaces": [
+      "turf"
+    ],
+    "photo": {
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Parx_Casino_main_entrance.jpeg?width=960",
+      "credit": "Dough4872",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Parx_Casino_main_entrance.jpeg",
+      "licence": "CC BY-SA 4.0",
+      "takedown": false
+    },
+    "website": null,
+    "racingOffice": null,
+    "horsemen": null,
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": null,
+    "association": "https://nationalhbpa.com/affiliate-directory/pennsylvania-hbpa/",
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": null,
+      "state": "https://en.wikipedia.org/wiki/Parx_Casino_and_Racing",
+      "surfaces": "https://en.wikipedia.org/wiki/Parx_Casino_and_Racing"
+    },
+    "lastVerified": "2026-12-16",
+    "contacts": []
+  },
+  {
+    "id": "pimlico",
+    "name": "Pimlico",
+    "city": "Baltimore",
+    "state": "MD",
+    "surfaces": [
+      "dirt"
+    ],
+    "photo": {
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Pimlico_clubhouse_and_grandstands_MD1.jpg?width=960",
+      "credit": "Acroterion",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Pimlico_clubhouse_and_grandstands_MD1.jpg",
+      "licence": "CC BY-SA 4.0",
+      "takedown": false
+    },
+    "website": "https://www.pimlico.com/",
+    "racingOffice": null,
+    "horsemen": null,
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": null,
+    "association": null,
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": "https://en.wikipedia.org/wiki/Pimlico_Race_Course",
+      "state": "https://en.wikipedia.org/wiki/Pimlico_Race_Course",
+      "surfaces": "https://en.wikipedia.org/wiki/Pimlico_Race_Course"
+    },
+    "lastVerified": "2026-12-16",
+    "contacts": [
+      {
+        "role": "Main office",
+        "sourceUrl": "https://www.pimlico.com/contact-us/",
+        "lastVerified": "2026-12-16",
+        "phone": "(410) 542-9400",
+        "email": "info@marylandracing.com"
+      },
+      {
+        "role": "Main office",
+        "sourceUrl": "https://laurelpark.com/horsemensguide/",
+        "lastVerified": "2026-12-16",
+        "phone": "(410) 542-9400",
+        "address": "Hayward & Winner Avenues, Baltimore, MD 21215"
+      },
+      {
+        "role": "Racing office",
+        "sourceUrl": "https://laurelpark.com/horsemensguide/",
+        "lastVerified": "2026-12-16",
+        "phone": "1-800-638-1859"
+      }
+    ]
+  },
+  {
+    "id": "pleasanton-fairgrounds-racetrack",
+    "name": "Pleasanton Fairgrounds Racetrack",
+    "city": "Pleasanton",
+    "state": "CA",
+    "surfaces": null,
+    "photo": {
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Photo_Quarter_Horse_Racing.jpg?width=960",
+      "credit": "billypoonphotos",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Photo_Quarter_Horse_Racing.jpg",
+      "licence": "CC BY-SA 2.0",
+      "takedown": false
+    },
+    "website": null,
+    "racingOffice": null,
+    "horsemen": null,
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": null,
+    "association": null,
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": "https://en.wikipedia.org/wiki/Pleasanton_Fairgrounds_Racetrack",
+      "state": "https://en.wikipedia.org/wiki/Pleasanton_Fairgrounds_Racetrack",
+      "surfaces": null
+    },
+    "lastVerified": "2026-12-16",
+    "contacts": []
+  },
+  {
+    "id": "prairie-meadows",
+    "name": "Prairie Meadows",
+    "city": "Altoona",
+    "state": "IA",
+    "surfaces": [
+      "dirt"
+    ],
+    "photo": null,
+    "website": "https://www.prairiemeadows.com/",
+    "racingOffice": null,
+    "horsemen": "https://www.prairiemeadows.com/racing/horsemens-info",
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": null,
+    "association": "https://nationalhbpa.com/affiliate-directory/iowa-hbpa/",
+    "bookkeeper": "https://www.prairiemeadows.com/racing/horsemens-info/horsemens-bookkeeper",
+    "phone": "15159671000",
+    "sources": {
+      "city": "https://en.wikipedia.org/wiki/Prairie_Meadows",
+      "state": "https://en.wikipedia.org/wiki/Prairie_Meadows",
+      "surfaces": "https://en.wikipedia.org/wiki/Prairie_Meadows"
+    },
+    "lastVerified": "2026-12-16",
+    "contacts": [
+      {
+        "role": "Main office",
+        "sourceUrl": "https://www.prairiemeadows.com/about-us/contact-us",
+        "lastVerified": "2026-12-16",
+        "phone": "(515) 967-1000",
+        "address": "1 Prairie Meadows Dr, Altoona, IA 50009"
+      },
+      {
+        "role": "Horsemen's bookkeeper",
+        "sourceUrl": "https://www.prairiemeadows.com/racing/horsemens-info/horsemens-bookkeeper",
+        "lastVerified": "2026-12-16",
+        "phone": "515-967-1298",
+        "email": "Lori.Thornburg@prairiemeadows.com",
+        "address": "Across from the Paddock, below the grandstand",
+        "hours": "Sunday and Monday, 3pm until the start of the last race. Closed on dark days and during the off-season"
+      }
+    ]
+  },
+  {
+    "id": "presque-isle-downs-and-casino",
+    "name": "Presque Isle Downs & Casino",
+    "city": "Erie",
+    "state": "PA",
+    "surfaces": [
+      "synthetic"
+    ],
+    "photo": {
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Presque_Isle_Downs_and_Casino_Sparkling_at_Night.jpg?width=960",
+      "credit": "Nycerie",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Presque_Isle_Downs_and_Casino_Sparkling_at_Night.jpg",
+      "licence": "CC BY-SA 4.0",
+      "takedown": false
+    },
+    "website": null,
+    "racingOffice": null,
+    "horsemen": null,
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": null,
+    "association": "https://nationalhbpa.com/affiliate-directory/pennsylvania-hbpa/",
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": "https://en.wikipedia.org/wiki/Presque_Isle_Downs_%26_Casino",
+      "state": "https://en.wikipedia.org/wiki/Presque_Isle_Downs_%26_Casino",
+      "surfaces": "https://en.wikipedia.org/wiki/Presque_Isle_Downs_%26_Casino"
+    },
+    "lastVerified": "2026-12-16",
+    "contacts": []
+  },
+  {
+    "id": "remington",
+    "name": "Remington Park",
+    "city": "Oklahoma City",
+    "state": "OK",
+    "surfaces": [
+      "synthetic",
+      "all-weather",
+      "dirt",
+      "turf"
+    ],
+    "photo": {
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Remington_Park_(Oklahoma_City,_Oklahoma).JPG?width=960",
+      "credit": "Kiddo27",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Remington_Park_(Oklahoma_City,_Oklahoma).JPG",
+      "licence": "CC BY-SA 3.0",
+      "takedown": false
+    },
+    "website": "https://www.remingtonpark.com/",
+    "racingOffice": null,
+    "horsemen": "https://www.remingtonpark.com/horsemen/",
+    "conditionBook": "https://www.remingtonpark.com/condition-book/",
+    "stallApplication": null,
+    "stakes": "https://www.remingtonpark.com/thoroughbred-stakes-2026/",
+    "association": "https://nationalhbpa.com/affiliate-directory/oklahoma-hbpa/",
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": "https://en.wikipedia.org/wiki/Remington_Park",
+      "state": "https://en.wikipedia.org/wiki/Remington_Park",
+      "surfaces": "https://en.wikipedia.org/wiki/Remington_Park"
+    },
+    "lastVerified": "2026-12-16",
+    "contacts": [
+      {
+        "role": "Main office",
+        "sourceUrl": "https://www.remingtonpark.com/contact/",
+        "lastVerified": "2026-12-16",
+        "phone": "(405) 424-1000",
+        "address": "One Remington Place, Oklahoma City, OK 73111"
+      },
+      {
+        "role": "Racing office",
+        "sourceUrl": "https://www.remingtonpark.com/horsemen/",
+        "lastVerified": "2026-12-16",
+        "phone": "405-425-3271",
+        "fax": "405-425-3219",
+        "address": "One Remington Place, Oklahoma City, OK 73111"
+      },
+      {
+        "role": "Director of racing",
+        "sourceUrl": "https://www.remingtonpark.com/horsemen/",
+        "lastVerified": "2026-12-16",
+        "name": "Kelly Cathey",
+        "phone": "405-425-3235",
+        "email": "kelly.cathey@remingtonpark.com"
+      },
+      {
+        "role": "Assistant racing secretary",
+        "sourceUrl": "https://www.remingtonpark.com/horsemen/",
+        "lastVerified": "2026-12-16",
+        "name": "Vicky Grothaus",
+        "email": "vickey.grothaus@remingtonpark.com"
+      },
+      {
+        "role": "Horsemen's liaison",
+        "sourceUrl": "https://www.remingtonpark.com/horsemen/",
+        "lastVerified": "2026-12-16",
+        "name": "Cristina Soto",
+        "email": "cristina.soto@remingtonpark.com"
+      },
+      {
+        "role": "Stall office",
+        "sourceUrl": "https://www.remingtonpark.com/horsemen/",
+        "lastVerified": "2026-12-16",
+        "phone": "405-425-4090, ext. 4115, 4117",
+        "email": "debbie.holland@remingtonpark.com"
+      },
+      {
+        "role": "Stable gate",
+        "sourceUrl": "https://www.remingtonpark.com/horsemen/",
+        "lastVerified": "2026-12-16",
+        "phone": "405-425-3284"
+      },
+      {
+        "role": "State veterinarian",
+        "sourceUrl": "https://www.remingtonpark.com/horsemen/",
+        "lastVerified": "2026-12-16",
+        "name": "Oklahoma Horse Racing Commission state veterinarian",
+        "phone": "405-419-4496 or 405-424-1000 ext. 3244"
+      },
+      {
+        "role": "Racing commission",
+        "sourceUrl": "https://www.remingtonpark.com/horsemen/",
+        "lastVerified": "2026-12-16",
+        "name": "Oklahoma Horse Racing Commission",
+        "phone": "405-419-4441"
+      },
+      {
+        "role": "Horsemen's bookkeeper",
+        "sourceUrl": "https://www.remingtonpark.com/horsemen/",
+        "lastVerified": "2026-12-16",
+        "name": "Gedda Qui\u00f1\u00f3nez",
+        "phone": "405-419-4424",
+        "email": "horsemensbookkeeper@remingtonpark.com"
+      }
+    ]
+  },
+  {
+    "id": "retama-park",
+    "name": "Retama Park",
+    "city": "Selma",
+    "state": "TX",
+    "surfaces": null,
+    "photo": null,
+    "website": null,
+    "racingOffice": null,
+    "horsemen": null,
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": null,
+    "association": null,
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": "https://en.wikipedia.org/wiki/Retama_Park",
+      "state": "https://en.wikipedia.org/wiki/Retama_Park",
+      "surfaces": null
+    },
+    "lastVerified": "2026-12-16",
+    "contacts": []
+  },
+  {
+    "id": "ruidoso-downs",
+    "name": "Ruidoso Downs",
+    "city": "Ruidoso Downs",
+    "state": "NM",
+    "surfaces": null,
+    "photo": {
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Ruidoso_Downs_New_Mexico_Racetrack_and_Casino.jpg?width=960",
+      "credit": "AllenS",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Ruidoso_Downs_New_Mexico_Racetrack_and_Casino.jpg",
+      "licence": "Public domain",
+      "takedown": false
+    },
+    "website": "https://www.raceruidoso.com/",
+    "racingOffice": null,
+    "horsemen": "https://www.raceruidoso.com/horsemen-information",
+    "conditionBook": null,
+    "stallApplication": "https://www.raceruidoso.com/info/stall-applications",
+    "stakes": "https://www.raceruidoso.com/info/nomination-forms",
+    "association": null,
+    "bookkeeper": null,
+    "phone": "+15753784431",
+    "sources": {
+      "city": "https://www.raceruidoso.com/",
+      "state": "https://www.raceruidoso.com/",
+      "surfaces": null
+    },
+    "lastVerified": "2026-12-17",
+    "contacts": [
+      {
+        "role": "Main office",
+        "sourceUrl": "https://www.raceruidoso.com/",
+        "lastVerified": "2026-12-17",
+        "phone": "+1 (575) 378-4431",
+        "email": "info@raceruidoso.com",
+        "address": "26225 U.S. 70, Ruidoso Downs, NM, 88346"
+      },
+      {
+        "role": "Nominations secretary",
+        "name": "Doris Alvarez",
+        "sourceUrl": "https://www.raceruidoso.com/info/nomination-forms",
+        "lastVerified": "2026-12-17",
+        "phone": "(575) 378-7316",
+        "email": "dalvarez@raceruidoso.com"
+      },
+      {
+        "role": "Racing secretary",
+        "name": "Jamie Zamora",
+        "sourceUrl": "https://www.raceruidoso.com/info/nomination-forms",
+        "lastVerified": "2026-12-17",
+        "phone": "(505) 328-0303",
+        "email": "jzamora@raceruidoso.com"
+      }
+    ]
+  },
+  {
+    "id": "sam-houston-race-park",
+    "name": "Sam Houston Race Park",
+    "city": "Houston",
+    "state": "TX",
+    "surfaces": [
+      "dirt",
+      "turf"
+    ],
+    "photo": {
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Sam_Houston_Race_Park_(2014).JPG?width=960",
+      "credit": "Another Believer",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Sam_Houston_Race_Park_(2014).JPG",
+      "licence": "CC BY-SA 3.0",
+      "takedown": false
+    },
+    "website": null,
+    "racingOffice": null,
+    "horsemen": null,
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": null,
+    "association": null,
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": "https://en.wikipedia.org/wiki/Sam_Houston_Race_Park",
+      "state": "https://en.wikipedia.org/wiki/Sam_Houston_Race_Park",
+      "surfaces": "https://en.wikipedia.org/wiki/Sam_Houston_Race_Park"
+    },
+    "lastVerified": "2026-12-16",
+    "contacts": []
+  },
+  {
+    "id": "santa-anita",
+    "name": "Santa Anita Park",
+    "city": "Arcadia",
+    "state": "CA",
+    "surfaces": [
+      "turf",
+      "dirt"
+    ],
+    "photo": {
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/SantaAnitaTrackMtns_wb.jpg?width=960",
+      "credit": "Ellen Levy Finch",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:SantaAnitaTrackMtns_wb.jpg",
+      "licence": "CC BY-SA 3.0",
+      "takedown": false
+    },
+    "website": "https://www.santaanita.com/",
+    "racingOffice": "https://www.santaanita.com/racing-office/",
+    "horsemen": null,
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": null,
+    "association": null,
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": "https://en.wikipedia.org/wiki/Santa_Anita_Park",
+      "state": "https://en.wikipedia.org/wiki/Santa_Anita_Park",
+      "surfaces": "https://en.wikipedia.org/wiki/Santa_Anita_Park"
+    },
+    "lastVerified": "2026-12-16",
+    "contacts": [
+      {
+        "role": "Main office",
+        "sourceUrl": "https://www.santaanita.com/contact/",
+        "lastVerified": "2026-12-16",
+        "phone": "+1 (626) 574-7223",
+        "address": "285 W Huntington Drive, Arcadia, CA 91007"
+      }
+    ]
+  },
+  {
+    "id": "saratoga",
+    "name": "Saratoga",
+    "city": "Saratoga Springs",
+    "state": "NY",
+    "surfaces": null,
+    "photo": {
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/SaratogaRaceCourse.JPG?width=960",
+      "credit": "UpstateNYer",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:SaratogaRaceCourse.JPG",
+      "licence": "CC BY-SA 3.0",
+      "takedown": false
+    },
+    "website": "https://www.nyra.com/saratoga/",
+    "racingOffice": null,
+    "horsemen": "https://www.nyra.com/saratoga/horsemen/horsemen-services",
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": "https://www.nyra.com/saratoga/racing/stakes-schedule/",
+    "association": null,
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": "https://en.wikipedia.org/wiki/Saratoga_Race_Course",
+      "state": "https://en.wikipedia.org/wiki/Saratoga_Race_Course",
+      "surfaces": null
+    },
+    "lastVerified": "2026-12-16",
+    "contacts": [
+      {
+        "role": "Racing relations",
+        "sourceUrl": "https://www.nyra.com/saratoga/horsemen/horsemen-services",
+        "lastVerified": "2026-12-16",
+        "name": "Davis Klein",
+        "phone": "(646) 772-5983",
+        "email": "dklein@nyrainc.com",
+        "hours": "Wednesday through Sunday, plus Labor Day, opening at 9:00am"
+      },
+      {
+        "role": "Racing relations",
+        "sourceUrl": "https://www.nyra.com/saratoga/horsemen/horsemen-services",
+        "lastVerified": "2026-12-16",
+        "name": "Gabrielle Migliore",
+        "phone": "(518) 974-5327",
+        "email": "gmigliore@nyrainc.com"
+      },
+      {
+        "role": "Security",
+        "sourceUrl": "https://www.nyra.com/saratoga/horsemen/horsemen-services",
+        "lastVerified": "2026-12-16",
+        "name": "Jill Willis",
+        "email": "jwillis@nyrainc.com",
+        "address": "Security Office, Grandstand above First Aid"
+      },
+      {
+        "role": "Horsemen's bookkeeper",
+        "sourceUrl": "https://www.nyra.com/saratoga/horsemen/horsemen-services",
+        "lastVerified": "2026-12-16",
+        "phone": "516-274-3088",
+        "email": "hb@nyrainc.com",
+        "address": "Backyard, near the jockeys' room"
+      },
+      {
+        "role": "Horsemen's association",
+        "sourceUrl": "https://www.nyra.com/saratoga/horsemen/horsemen-services",
+        "lastVerified": "2026-12-16",
+        "name": "New York Thoroughbred Horsemen's Association",
+        "email": "info@nytha.com"
+      },
+      {
+        "role": "Racing commission",
+        "sourceUrl": "https://www.nyra.com/saratoga/horsemen/horsemen-services",
+        "lastVerified": "2026-12-16",
+        "name": "New York State Gaming Commission",
+        "phone": "(718) 641-6906",
+        "address": "Backyard, to the left of Dunkin'",
+        "hours": "Wednesday-Sunday, 8:00am-4:00pm"
+      }
+    ]
+  },
+  {
+    "id": "sunland-park-racetrack-and-casino",
+    "name": "Sunland Park Racetrack & Casino",
+    "city": "Sunland Park",
+    "state": "NM",
+    "surfaces": null,
+    "photo": {
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Sunland_Park_Racetrack.jpeg?width=960",
+      "credit": "B575",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Sunland_Park_Racetrack.jpeg",
+      "licence": "CC BY-SA 3.0",
+      "takedown": false
+    },
+    "website": null,
+    "racingOffice": null,
+    "horsemen": null,
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": null,
+    "association": "https://nationalhbpa.com/affiliate-directory/new-mexico-horsemens-association/",
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": "https://en.wikipedia.org/wiki/Sunland_Park_Racetrack_%26_Casino",
+      "state": "https://en.wikipedia.org/wiki/Sunland_Park_Racetrack_%26_Casino",
+      "surfaces": null
+    },
+    "lastVerified": "2026-12-16",
+    "contacts": []
+  },
+  {
+    "id": "sweetwater-downs",
+    "name": "Sweetwater Downs",
+    "city": "Rock Springs",
+    "state": "WY",
+    "surfaces": null,
+    "photo": null,
+    "website": "https://www.sweetwaterevents.com/",
+    "racingOffice": null,
+    "horsemen": null,
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": null,
+    "association": null,
+    "bookkeeper": null,
+    "phone": "+13073526789",
+    "sources": {
+      "city": "https://www.sweetwaterevents.com/contact.aspx",
+      "state": "https://www.sweetwaterevents.com/contact.aspx",
+      "surfaces": null
+    },
+    "lastVerified": "2026-12-17",
+    "contacts": [
+      {
+        "role": "Main office",
+        "sourceUrl": "https://www.sweetwaterevents.com/contact.aspx",
+        "lastVerified": "2026-12-17",
+        "phone": "307-352-6789",
+        "fax": "866-899-6787",
+        "email": "info@sweetwaterevents.com",
+        "address": "3320 Yellowstone Road, Rock Springs, WY 82901"
+      }
+    ]
+  },
+  {
+    "id": "tampa-bay-downs",
+    "name": "Tampa Bay Downs",
+    "city": "Westchase",
+    "state": "FL",
+    "surfaces": [
+      "dirt",
+      "turf"
+    ],
+    "photo": {
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Aerial_view_of_Tampa_Bay_Downs_racetrack,_Florida.jpg?width=960",
+      "credit": "Wknight94 talk",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Aerial_view_of_Tampa_Bay_Downs_racetrack,_Florida.jpg",
+      "licence": "CC BY-SA 3.0",
+      "takedown": false
+    },
+    "website": null,
+    "racingOffice": null,
+    "horsemen": null,
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": null,
+    "association": "https://nationalhbpa.com/tampa-bay-hbpa/",
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": "https://en.wikipedia.org/wiki/Tampa_Bay_Downs",
+      "state": "https://en.wikipedia.org/wiki/Tampa_Bay_Downs",
+      "surfaces": "https://en.wikipedia.org/wiki/Tampa_Bay_Downs"
+    },
+    "lastVerified": "2026-12-16",
+    "contacts": []
+  },
+  {
+    "id": "the-downs-at-albuquerque",
+    "name": "The Downs at Albuquerque",
+    "city": "Albuquerque",
+    "state": "NM",
+    "surfaces": [
+      "dirt"
+    ],
+    "photo": null,
+    "website": "https://abqdowns.com/",
+    "racingOffice": null,
+    "horsemen": null,
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": null,
+    "association": "https://nationalhbpa.com/affiliate-directory/new-mexico-horsemens-association/",
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": "https://en.wikipedia.org/wiki/The_Downs_at_Albuquerque",
+      "state": "https://en.wikipedia.org/wiki/The_Downs_at_Albuquerque",
+      "surfaces": "https://en.wikipedia.org/wiki/The_Downs_at_Albuquerque"
+    },
+    "lastVerified": "2026-12-16",
+    "contacts": [
+      {
+        "role": "Main office",
+        "sourceUrl": "https://abqdowns.com/contact/",
+        "lastVerified": "2026-12-16",
+        "phone": "505.767.7171",
+        "address": "145 Louisiana Blvd. NE, Albuquerque, NM 87108"
+      }
+    ]
+  },
+  {
+    "id": "turf-paradise-race-course",
+    "name": "Turf Paradise Race Course",
+    "city": "Phoenix",
+    "state": "AZ",
+    "surfaces": [
+      "turf"
+    ],
+    "photo": {
+      "url": "https://live.staticflickr.com/1263/1309779298_324d835ffb_b.jpg",
+      "credit": "neepster",
+      "creditUrl": "https://www.flickr.com/photos/38722562@N00/1309779298",
+      "licence": "CC BY-SA 2.0",
+      "takedown": false
+    },
+    "website": "https://sedo.com/search/details/?domain=www.turfparadise.com&campaignId=329145&origin=sales_lander_15",
+    "racingOffice": null,
+    "horsemen": null,
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": null,
+    "association": "https://nationalhbpa.com/arizona-hbpa/",
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": "https://en.wikipedia.org/wiki/Turf_Paradise_Race_Course",
+      "state": "https://en.wikipedia.org/wiki/Turf_Paradise_Race_Course",
+      "surfaces": "https://en.wikipedia.org/wiki/Turf_Paradise_Race_Course"
+    },
+    "lastVerified": "2026-12-16",
+    "contacts": []
+  },
+  {
+    "id": "turfway-park",
+    "name": "Turfway Park",
+    "city": "Florence",
+    "state": "KY",
+    "surfaces": [
+      "synthetic",
+      "all-weather"
+    ],
+    "photo": null,
+    "website": "https://www.turfway.com/",
+    "racingOffice": null,
+    "horsemen": null,
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": null,
+    "association": "https://nationalhbpa.com/kentucky-hbpa/",
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": "https://en.wikipedia.org/wiki/Turfway_Park",
+      "state": "https://en.wikipedia.org/wiki/Turfway_Park",
+      "surfaces": "https://en.wikipedia.org/wiki/Turfway_Park"
+    },
+    "lastVerified": "2026-12-16",
+    "contacts": [
+      {
+        "role": "Main office",
+        "sourceUrl": "https://www.turfway.com/contact/",
+        "lastVerified": "2026-12-16",
+        "phone": "(859) 371-0200",
+        "email": "Turfwayinfo@turfwaypark.com",
+        "address": "7500 Turfway Road, Florence, KY 41042",
+        "hours": "Open 24 hours"
+      }
+    ]
+  },
+  {
+    "id": "weber-downs",
+    "name": "Weber Downs",
+    "city": "Ogden",
+    "state": "UT",
+    "surfaces": null,
+    "photo": null,
+    "website": null,
+    "racingOffice": null,
+    "horsemen": null,
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": "https://www.uqhra.com/nominations",
+    "association": "https://www.uqhra.com/",
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": "https://www.uqhra.com/racing-information",
+      "state": "https://www.uqhra.com/racing-information",
+      "surfaces": null
+    },
+    "lastVerified": "2026-12-17",
+    "contacts": [
+      {
+        "role": "Race track",
+        "sourceUrl": "https://www.uqhra.com/racing-information",
+        "lastVerified": "2026-12-17",
+        "address": "1000 N. 1200 W., Ogden, UT 84404"
+      },
+      {
+        "role": "UQHRA Secretary",
+        "name": "Haddie Hadley",
+        "sourceUrl": "https://www.uqhra.com/contact",
+        "lastVerified": "2026-12-17",
+        "phone": "(801) 389-5056",
+        "email": "Utahhorseracing@gmail.com"
+      },
+      {
+        "role": "UQHRA Treasurer",
+        "name": "Angi Kellett",
+        "sourceUrl": "https://www.uqhra.com/contact",
+        "lastVerified": "2026-12-17",
+        "phone": "(801) 391-8345",
+        "email": "akellettuqhra@gmail.com"
+      }
+    ]
+  },
+  {
+    "id": "will-rogers-downs",
+    "name": "Will Rogers Downs",
+    "city": null,
+    "state": "OK",
+    "surfaces": null,
+    "photo": {
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Oaklahoma_(5173920694).jpg?width=960",
+      "credit": "Dorian Wallender",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Oaklahoma_(5173920694).jpg",
+      "licence": "CC BY-SA 2.0",
+      "takedown": false
+    },
+    "website": "https://www.cherokeecasino.com/casinos/will-rogers-downs",
+    "racingOffice": null,
+    "horsemen": null,
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": null,
+    "association": "https://nationalhbpa.com/affiliate-directory/oklahoma-hbpa/",
+    "bookkeeper": null,
+    "phone": "+19182838800",
+    "sources": {
+      "city": null,
+      "state": "https://en.wikipedia.org/wiki/Will_Rogers_Downs",
+      "surfaces": null
+    },
+    "lastVerified": "2026-12-16",
+    "contacts": [
+      {
+        "role": "Main office",
+        "sourceUrl": "https://www.cherokeecasino.com/casinos/will-rogers-downs",
+        "lastVerified": "2026-12-16",
+        "phone": "918.774.1601"
+      }
+    ]
+  },
+  {
+    "id": "wyoming-downs",
+    "name": "Wyoming Downs",
+    "city": "Evanston",
+    "state": "WY",
+    "surfaces": null,
+    "photo": null,
+    "website": "https://wydowns.com/",
+    "racingOffice": null,
+    "horsemen": "https://wydowns.com/horsemen/",
+    "conditionBook": "https://wydowns.com/wp-content/uploads/2026/05/FinalBook2026WyoDowns.pdf",
+    "stallApplication": "https://wydowns.com/wp-content/uploads/2026/03/Stall-Application.pdf",
+    "stakes": "https://wydowns.com/wp-content/uploads/2026/02/WYD-2026-Stakes-Nomination.pdf",
+    "association": null,
+    "bookkeeper": null,
+    "phone": "+13077897223",
+    "sources": {
+      "city": "https://wydowns.com/contact-wyoming-downs/",
+      "state": "https://wydowns.com/contact-wyoming-downs/",
+      "surfaces": null
+    },
+    "lastVerified": "2026-12-17",
+    "contacts": [
+      {
+        "role": "Race track",
+        "sourceUrl": "https://wydowns.com/contact-wyoming-downs/",
+        "lastVerified": "2026-12-17",
+        "phone": "307.789.7223",
+        "address": "10180 Hwy 89 North, Evanston, WY 82930"
+      },
+      {
+        "role": "Main office",
+        "sourceUrl": "https://wydowns.com/contact-wyoming-downs/",
+        "lastVerified": "2026-12-17",
+        "phone": "307.783.7529",
+        "address": "1925 Harrison Drive, Evanston, WY 82930"
+      },
+      {
+        "role": "Racing office",
+        "sourceUrl": "https://wydowns.com/horsemen/",
+        "lastVerified": "2026-12-17",
+        "email": "raceoffice@wydowns.com"
+      }
+    ]
+  },
+  {
+    "id": "zia-park",
+    "name": "Zia Park",
+    "city": "Hobbs",
+    "state": "NM",
+    "surfaces": null,
+    "photo": null,
+    "website": "https://www.pennentertainment.com/zia-park/",
+    "racingOffice": "https://edge.sitecorecloud.io/pennenterta8e73-pennent3b3e-pennentprodd911-1a51/media/project/pennent/pennent/zia-park/pdfs/racing/2026-contact-list-1.pdf",
+    "horsemen": "https://www.pennentertainment.com/zia-park/racing",
+    "conditionBook": "https://edge.sitecorecloud.io/pennenterta8e73-pennent3b3e-pennentprodd911-1a51/media/project/pennent/pennent/zia-park/pdfs/racing/zia-book-2-rev-20261111-final-v2-with-tb-updates-page-numbers-flattened-fixed-purse-dec-14-race-6.pdf",
+    "stallApplication": "https://edge.sitecorecloud.io/pennenterta8e73-pennent3b3e-pennentprodd911-1a51/media/project/pennent/pennent/zia-park/pdfs/racing/2026-tb-qh-front-page.pdf",
+    "stakes": null,
+    "association": null,
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": "https://www.pennentertainment.com/zia-park/visit-us",
+      "state": "https://www.pennentertainment.com/zia-park/visit-us",
+      "surfaces": null
+    },
+    "lastVerified": "2026-12-17",
+    "contacts": [
+      {
+        "role": "Main office",
+        "sourceUrl": "https://www.pennentertainment.com/zia-park/visit-us",
+        "lastVerified": "2026-12-17",
+        "address": "3901 W. Millen Drive, Hobbs, NM 88240"
+      },
+      {
+        "role": "Turf Club reservations",
+        "sourceUrl": "https://www.pennentertainment.com/zia-park/racing",
+        "lastVerified": "2026-12-17",
+        "phone": "575-492-7125"
+      }
+    ]
+  },
+  {
+    "id": "gillespie-county-fair",
+    "name": "Gillespie County Fair",
+    "city": "Fredericksburg",
+    "state": "TX",
+    "surfaces": null,
+    "photo": null,
+    "website": null,
+    "racingOffice": null,
+    "horsemen": null,
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": null,
+    "association": null,
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": null,
+      "state": null,
+      "surfaces": null
+    },
+    "lastVerified": null,
+    "contacts": []
+  },
+  {
+    "id": "grants-pass",
+    "name": "Grants Pass",
+    "city": "Grants Pass",
+    "state": "OR",
+    "surfaces": null,
+    "photo": null,
+    "website": null,
+    "racingOffice": null,
+    "horsemen": null,
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": null,
+    "association": null,
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": null,
+      "state": null,
+      "surfaces": null
+    },
+    "lastVerified": null,
+    "contacts": []
+  },
+  {
+    "id": "nd-horse-park",
+    "name": "ND Horse Park",
+    "city": "Fargo",
+    "state": "ND",
+    "surfaces": null,
+    "photo": null,
+    "website": null,
+    "racingOffice": null,
+    "horsemen": null,
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": null,
+    "association": null,
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": null,
+      "state": null,
+      "surfaces": null
+    },
+    "lastVerified": null,
+    "contacts": []
+  },
+  {
+    "id": "pocatello-downs",
+    "name": "Pocatello Downs",
+    "city": "Pocatello",
+    "state": "ID",
+    "surfaces": null,
+    "photo": null,
+    "website": null,
+    "racingOffice": null,
+    "horsemen": null,
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": null,
+    "association": null,
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": null,
+      "state": null,
+      "surfaces": null
+    },
+    "lastVerified": null,
+    "contacts": []
+  },
+  {
+    "id": "sandys-racing",
+    "name": "Sandy's Racing",
+    "city": "Ashland",
+    "state": "KY",
+    "surfaces": null,
+    "photo": null,
+    "website": null,
+    "racingOffice": null,
+    "horsemen": null,
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": null,
+    "association": null,
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": null,
+      "state": null,
+      "surfaces": null
+    },
+    "lastVerified": null,
+    "contacts": []
+  },
+  {
+    "id": "sunray-park",
+    "name": "SunRay Park",
+    "city": "Farmington",
+    "state": "NM",
+    "surfaces": null,
+    "photo": null,
+    "website": null,
+    "racingOffice": null,
+    "horsemen": null,
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": null,
+    "association": null,
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": null,
+      "state": null,
+      "surfaces": null
+    },
+    "lastVerified": null,
+    "contacts": []
+  },
+  {
+    "id": "thunder-plains",
+    "name": "Thunder Plains",
+    "city": "Cheyenne",
+    "state": "WY",
+    "surfaces": null,
+    "photo": null,
+    "website": null,
+    "racingOffice": null,
+    "horsemen": null,
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": null,
+    "association": null,
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": null,
+      "state": null,
+      "surfaces": null
+    },
+    "lastVerified": null,
+    "contacts": []
+  }
+]

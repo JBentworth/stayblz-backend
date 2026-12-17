@@ -12,6 +12,7 @@
  * bucket. FORMFAV_INDEX=off stops the automatic refreshes.
  */
 import { FormFavError, bool, fetchJson, formFavKey, list, num, str } from "./formFav";
+import { personGroup, richerPersonName } from "./personName";
 import { r2Storage, StorageError } from "./r2Storage";
 
 const TZ = "America/New_York";
@@ -155,6 +156,42 @@ function toRace(r: any, classes: Map<number, string>): Race {
 }
 const raceDone = (r: Race) => r.abandoned || r.status === "final" || r.status === "abandoned";
 
+/**
+ * FormFav leaves most US/Canada harness results (and a few others) on "interim" for good: 623 of 877 harness races from
+ * 2026-11-16 to 12-15, against 48 of 2,551 gallops ones. Once a day has settled (older than SETTLE_DAYS), an interim race
+ * whose first three are known (all of them in a smaller field) counts as final. Places FormFav never gave stay null.
+ */
+function settleRace(r: Race): Race {
+  if (r.abandoned || r.status !== "interim") return r;
+  const ran = r.runners.filter((x) => !x.scratched);
+  const top = ran.filter((x) => x.position !== null && x.position >= 1 && x.position <= 3);
+  if (!top.some((x) => x.position === 1) || top.length < Math.min(3, ran.length)) return r;
+  return { ...r, status: "final" };
+}
+const settleMeeting = (m: Meeting): Meeting => ({ ...m, races: m.races.map(settleRace) });
+
+/** A meeting from FormFav's listing (which has each race's class; the results call may not) and its results answer. */
+function toMeeting(listing: any, results: any): Meeting {
+  const classes = new Map<number, string>();
+  for (const lr of list(listing?.races, 30)) {
+    const n = num(lr?.raceNumber);
+    const c = str(lr?.raceClass);
+    if (n !== null && c) classes.set(n, c);
+  }
+  return {
+    track: str(listing?.track),
+    slug: str(listing?.slug) ?? "",
+    country: str(listing?.country) ?? "",
+    races: list(results?.races, 30).map((r) => toRace(r, classes)),
+  };
+}
+
+/** A settled day from kept FormFav answers (scripts/formfav-history-repair.cjs). */
+export function dayFromAnswers(date: string, code: IndexCode, answers: { listing: unknown; results: unknown }[]): Day {
+  const meetings = answers.map((a) => toMeeting(a.listing, a.results)).filter((m) => m.slug && COUNTRIES.has(m.country));
+  return { v: 1, date, code, complete: true, meetings: meetings.map(settleMeeting) };
+}
+
 async function readDay(date: string, code: IndexCode, count: () => void): Promise<Day> {
   count();
   const listing = await fetchJson("/form/meetings", { date, race_code: code, timezone: TZ });
@@ -164,31 +201,24 @@ async function readDay(date: string, code: IndexCode, count: () => void): Promis
   for (const m of wanted) {
     const slug = str(m.slug)!;
     const country = str(m.country)!;
-    // The listing carries each race's class; the results call may not.
-    const classes = new Map<number, string>();
-    for (const lr of list(m?.races, 30)) {
-      const n = num(lr?.raceNumber);
-      const c = str(lr?.raceClass);
-      if (n !== null && c) classes.set(n, c);
-    }
-    let races: Race[] = [];
+    let body: any = null;
     try {
       count();
-      const body = await fetchJson("/results/meeting", { date, track: slug, country, race_code: code, timezone: TZ });
-      races = list(body?.races, 30).map((r) => toRace(r, classes));
+      body = await fetchJson("/results/meeting", { date, track: slug, country, race_code: code, timezone: TZ });
     } catch (e) {
       if (!(e instanceof FormFavError && e.status === 404)) throw e;
       complete = false; // nothing for this meeting yet
     }
-    if (!races.length || !races.every(raceDone)) complete = complete && bool(m.abandoned);
-    meetings.push({ track: str(m.track), slug, country, races });
+    const meeting = toMeeting(m, body);
+    if (!meeting.races.length || !meeting.races.every(raceDone)) complete = complete && bool(m.abandoned);
+    meetings.push(meeting);
   }
   // Today and later can still change even when every race shows final. Some races never show final in FormFav
   // (a race taken off the card, a result that never arrives): days older than SETTLE_DAYS count as finished anyway,
   // so refreshes don't keep re-reading them.
   const { today } = span();
   if (date >= today) complete = false;
-  else if (date < shift(today, -SETTLE_DAYS)) complete = true;
+  else if (date < shift(today, -SETTLE_DAYS)) return { v: 1, date, code, complete: true, meetings: meetings.map(settleMeeting) };
   return { v: 1, date, code, complete, meetings };
 }
 
@@ -201,7 +231,8 @@ export function parseSaved(body: string, date: string, code: IndexCode): Day | n
       date,
       code,
       complete: true,
-      meetings: list(d.meetings, 300).map((m) => ({
+      // Only finished days are saved, so an interim race in one has settled.
+      meetings: list(d.meetings, 300).map((m) => settleMeeting({
         track: str(m?.track),
         slug: str(m?.slug) ?? "",
         country: str(m?.country) ?? "",
@@ -388,9 +419,17 @@ function rebuild() {
   const { today } = span();
   const person = (kind: "jockey" | "trainer", name: string | null, s: Start) => {
     if (!name) return;
-    const key = `${kind}|${fold(name)}`;
+    // Punctuation, spacing, and a middle name are one person. Nothing on disk is renamed.
+    const key = `${kind}|${personGroup(name)}`;
     let p = people.get(key);
     if (!p) people.set(key, (p = { kind, name, sortKey: surnameKey(name), buckets: new Map() }));
+    else {
+      const shown = richerPersonName(p.name, name);
+      if (shown !== p.name) {
+        p.name = shown;
+        p.sortKey = surnameKey(shown);
+      }
+    }
     const bk = `${s.code}|${s.country}`;
     let b = p.buckets.get(bk);
     if (!b) p.buckets.set(bk, (b = { rides: 0, wins: 0, places: 0, upcoming: 0, tracks: new Set(), last: null }));
@@ -528,8 +567,8 @@ export function listHorses(q: ListQuery, opts: { rank?: Map<string, number>; onl
 
 /** Did this jockey/driver or trainer ride or train in the US/Canada window? (Their FormFav stats are shown only then.) */
 export function knownPerson(kind: "jockey" | "trainer", name: string) {
-  const needle = fold(name);
-  return (kind === "jockey" ? derived.jockeys : derived.trainers).some((p) => fold(p.name) === needle);
+  const needle = personGroup(name);
+  return (kind === "jockey" ? derived.jockeys : derived.trainers).some((p) => personGroup(p.name) === needle);
 }
 /** Is this a US/Canada track in the window (by FormFav slug)? */
 export function knownTrack(slug: string) {
@@ -570,14 +609,14 @@ type PersonRow = {
 };
 /** Jockeys/drivers or trainers with rides or entries for these codes and countries, A–Z. */
 function personRows(kind: "jockey" | "trainer", q: { q?: string; codes: readonly string[]; countries: readonly string[] }): PersonRow[] {
-  const needle = q.q ? fold(q.q) : "";
+  const needle = q.q ? personKey(q.q) : "";
   const wanted = (bk: string) => {
     const [code, country] = bk.split("|");
     return q.codes.includes(code) && q.countries.includes(country);
   };
   const rows: PersonRow[] = [];
   for (const p of kind === "jockey" ? derived.jockeys : derived.trainers) {
-    if (needle && !fold(p.name).includes(needle)) continue;
+    if (needle && !personKey(p.name).includes(needle)) continue;
     const picked = [...p.buckets.entries()].filter(([bk]) => wanted(bk)).map(([, b]) => b);
     if (!picked.length) continue;
     const rides = picked.reduce((n, b) => n + b.rides, 0);

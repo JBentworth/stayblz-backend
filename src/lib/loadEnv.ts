@@ -40,13 +40,16 @@ for (const file of FILES) {
   try {
     const values = parse(readFileSync(file, "utf8"));
     let added = 0;
+    const kept: string[] = [];
     for (const [name, value] of Object.entries(values)) {
       if (process.env[name] === undefined || process.env[name] === "") {
         process.env[name] = value;
         added++;
-      }
+      } else if (process.env[name] !== value) kept.push(name);
     }
     console.info(`[env] loaded ${added} setting${added === 1 ? "" : "s"} from ${file}`);
+    // An edited .env does nothing while the environment (e.g. pm2's saved copy) still holds the old value. Names only.
+    if (kept.length) console.warn(`[env] ${file} has a different value for ${kept.join(", ")}; the one already in the environment is used`);
   } catch {
     console.warn(`[env] couldn't read ${file}`);
   }
