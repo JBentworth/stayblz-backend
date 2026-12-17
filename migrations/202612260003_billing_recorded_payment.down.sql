@@ -3,8 +3,7 @@
 
 drop function if exists public.billing_offline_void(uuid, uuid, uuid);
 
--- Restore the payment start/finish from 202612030001 so they no longer read received_on or note,
--- and a paid invoice keeps its pay link the way it did before this change.
+-- Restore payment start from 202612030001 so it no longer reads received_on or note.
 create or replace function public.billing_pay_start(p_invoice uuid, p_payer uuid, p_channel text, p_method_id uuid,
   p_method jsonb, p_amount bigint, p_key text, p_actor uuid, p_auto boolean, p_offline_kind text, p_reference text,
   p_provider text, p_test boolean)
@@ -72,86 +71,6 @@ begin
   end if;
   return jsonb_build_object('payment', public.billing_payment_json(pay), 'invoice', public.billing_invoice_json(inv, false),
                             'replayed', false, 'paid', false, 'charge', public.billing_charge_json(pay));
-end $$;
-
-create or replace function public.billing_pay_finish(p_payment uuid, p_status text, p_ref text, p_code text, p_message text,
-  p_settles_at timestamptz) returns jsonb
-language plpgsql security definer set search_path = '' as $$
-declare pay public.billing_payments; inv public.billing_invoices; s public.billing_settings; avail timestamptz; fully boolean := false;
-begin
-  select * into pay from public.billing_payments where id = p_payment for update;
-  if not found then raise exception 'payment_not_found'; end if;
-  if pay.status in ('succeeded', 'failed') then
-    select * into inv from public.billing_invoices where id = pay.invoice_id;
-    return jsonb_build_object('payment', public.billing_payment_json(pay), 'invoice', public.billing_invoice_json(inv, false),
-                              'paid', inv.status = 'paid', 'already', true);
-  end if;
-  if p_status = 'requires_action' then
-    if pay.status = 'pending' then
-      fully := pay.needs_action;
-      update public.billing_payments set needs_action = true, provider_ref = coalesce(p_ref, provider_ref),
-        settles_at = now() + interval '2 minutes' where id = p_payment returning * into pay;
-      if not fully then
-        perform public.billing_event(pay.created_by, pay.account_id, pay.stable_id, pay.invoice_id, pay.id, 'payment.needs_action',
-          jsonb_build_object('amount', pay.amount_cents, 'channel', pay.channel));
-      end if;
-    end if;
-    select * into inv from public.billing_invoices where id = pay.invoice_id;
-    return jsonb_build_object('payment', public.billing_payment_json(pay), 'invoice', public.billing_invoice_json(inv, false), 'paid', false);
-  end if;
-  if p_status = 'processing' then
-    update public.billing_payments set status = 'processing', needs_action = false, provider_ref = coalesce(p_ref, provider_ref),
-      settles_at = coalesce(p_settles_at, now()) where id = p_payment returning * into pay;
-    select * into inv from public.billing_invoices where id = pay.invoice_id;
-    perform public.billing_event(pay.created_by, pay.account_id, pay.stable_id, pay.invoice_id, pay.id, 'payment.processing',
-      jsonb_build_object('amount', pay.amount_cents, 'channel', pay.channel));
-    return jsonb_build_object('payment', public.billing_payment_json(pay), 'invoice', public.billing_invoice_json(inv, false), 'paid', false);
-  end if;
-  if p_status = 'failed' then
-    update public.billing_payments set status = 'failed', needs_action = false, provider_ref = coalesce(p_ref, provider_ref),
-      failure_code = left(coalesce(p_code, 'processing_error'), 60), failure_message = left(p_message, 300), finished_at = now()
-      where id = p_payment returning * into pay;
-    select * into inv from public.billing_invoices where id = pay.invoice_id;
-    perform public.billing_event(pay.created_by, pay.account_id, pay.stable_id, pay.invoice_id, pay.id, 'payment.failed',
-      jsonb_build_object('amount', pay.amount_cents, 'channel', pay.channel, 'code', pay.failure_code));
-    return jsonb_build_object('payment', public.billing_payment_json(pay), 'invoice', public.billing_invoice_json(inv, false), 'paid', false);
-  end if;
-  if p_status <> 'succeeded' then raise exception 'invalid_status'; end if;
-  select * into inv from public.billing_invoices where id = pay.invoice_id for update;
-  update public.billing_payments set status = 'succeeded', needs_action = false, provider_ref = coalesce(p_ref, provider_ref),
-    finished_at = now() where id = p_payment returning * into pay;
-  fully := inv.amount_paid_cents + pay.amount_cents >= inv.total_cents;
-  update public.billing_invoices set
-    amount_paid_cents = amount_paid_cents + pay.amount_cents,
-    status = case when fully then 'paid' else status end,
-    paid_at = case when fully then now() else paid_at end,
-    auto_collect = case when fully then false else auto_collect end,
-    next_attempt_at = case when fully then null else next_attempt_at end,
-    lock_until = null,
-    updated_at = now()
-  where id = inv.id returning * into inv;
-  if pay.channel <> 'offline' then
-    select * into s from public.billing_settings where id;
-    if inv.issuer = 'stable' then
-      avail := now() + make_interval(days => s.payout_delay_days);
-      insert into public.billing_ledger (holder, stable_id, entry, amount_cents, invoice_id, payment_id, available_at, test)
-        values ('stable', inv.stable_id, 'payment', pay.amount_cents, inv.id, pay.id, avail, pay.test);
-      if pay.fee_cents > 0 then
-        insert into public.billing_ledger (holder, stable_id, entry, amount_cents, invoice_id, payment_id, available_at, test)
-          values ('stable', inv.stable_id, 'fee', -pay.fee_cents, inv.id, pay.id, avail, pay.test);
-        insert into public.billing_ledger (holder, entry, amount_cents, invoice_id, payment_id, test)
-          values ('platform', 'fee_income', pay.fee_cents, inv.id, pay.id, pay.test);
-      end if;
-    else
-      insert into public.billing_ledger (holder, entry, amount_cents, invoice_id, payment_id, test)
-        values ('platform', 'sale', pay.amount_cents, inv.id, pay.id, pay.test);
-    end if;
-  end if;
-  if fully then perform public.billing_after_paid(inv.id); end if;
-  perform public.billing_event(pay.created_by, pay.account_id, pay.stable_id, inv.id, pay.id, 'payment.succeeded',
-    jsonb_build_object('amount', pay.amount_cents, 'fee', pay.fee_cents, 'channel', pay.channel, 'paid', fully));
-  select * into inv from public.billing_invoices where id = inv.id;
-  return jsonb_build_object('payment', public.billing_payment_json(pay), 'invoice', public.billing_invoice_json(inv, false), 'paid', fully);
 end $$;
 
 create or replace function public.billing_payment_json(p public.billing_payments) returns jsonb

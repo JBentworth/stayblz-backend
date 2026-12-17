@@ -354,7 +354,7 @@ To roll back, deploy the previous API commit and reload. Imports stop downloadin
 
 ## Recorded invoice payments
 
-No flag. `migrations/202612260003_billing_recorded_payment.sql` adds `billing_payments.received_on` and `note`, and allows `offline_kind` `app` (Zelle or Venmo). It is additive and not applied. A recorded payment uses the same stable billing permission as taking a payment. It cannot be more than the balance. When the balance hits zero the pay link is cleared and autopay is turned off. Removing a recorded payment puts that amount back on an open invoice. Card and bank payments are not removed this way.
+No flag. `migrations/202612260003_billing_recorded_payment.sql` adds `billing_payments.received_on` and `note`, and allows `offline_kind` `app` (Zelle or Venmo). It is additive and not applied. A recorded payment uses the same stable billing permission as taking a payment. It cannot be more than the balance. When the balance hits zero, autopay is turned off. The pay link stays open as a receipt and will not take another payment. Removing a recorded payment puts that amount back on an open invoice. Card and bank payments are not removed this way.
 
 To roll this back, deploy the previous API and website, then, with Jason's approval, apply `migrations/202612260003_billing_recorded_payment.down.sql`. Recorded payments stay. Their received date and note are dropped. A payment already removed stays marked voided.
 

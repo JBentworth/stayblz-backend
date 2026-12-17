@@ -694,8 +694,11 @@ test("a recorded check pays part of a bill, the rest marks it paid and closes th
   assert.equal(rest.data.paid, true);
   assert.equal(rest.data.invoice.status, "paid");
   const closed = await sb(ben, `/invoices/${inv.id}`);
-  assert.equal(closed.data.invoice.payToken, null);
+  assert.ok(closed.data.invoice.payToken, "the link stays so the client can open the receipt");
   assert.equal(closed.data.invoice.autoCollect, false);
+  assert.equal((await call(null, `/api/pay/${closed.data.invoice.payToken}`)).status, 200);
+  assert.equal((await call(null, `/api/pay/${closed.data.invoice.payToken}/pay`, { body: { type: "card", token: "tok_visa", key: key() } })).status, 409, "a paid link does not charge again");
+  assert.equal((await sb(ben, `/invoices/${inv.id}/payments`, { body: { channel: "offline", offlineKind: "cash", amountCents: 100, key: key() } })).status, 409);
   assert.equal((await sb(dan, `/payments/${rest.data.payment.id}/void`, { method: "POST" })).status, 403);
   const undone = await sb(ben, `/payments/${rest.data.payment.id}/void`, { method: "POST" });
   assert.equal(undone.status, 200, JSON.stringify(undone.data));
