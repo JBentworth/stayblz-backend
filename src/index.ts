@@ -2,10 +2,12 @@
 import './lib/loadEnv';
 import { app } from './app';
 import { startRacingSchedule } from './lib/racingFeed/pull';
+import { startRaceMoneyBackfill } from './lib/raceMoneySync';
 import { startBillingSchedule } from './lib/billing/schedule';
 import { startFormFavIndex } from './lib/formFavIndex';
 import { startFormFavSync } from './lib/formFavSync';
 import { startFormFavHistory } from './lib/formFavHistory';
+import { startFormFavCapture } from './lib/formFavCapture';
 import { startChatSchedule } from './lib/chatSchedule';
 import { startPaddockReminders } from './lib/paddockReminders';
 import { startTaskReminders } from './lib/teamTaskReminders';
@@ -37,6 +39,7 @@ app.listen(port, '0.0.0.0', () => {
   if (!relayConfigured()) console.warn('WARNING: Paddock call relay is OFF (PADDOCK_TURN_*): calls between some networks will not connect. docs/production-config.md.');
   // Racing data from The Racing API while the server is awake (needs RACING_API_USERNAME/PASSWORD).
   if (startRacingSchedule()) console.log('Racing data schedule on (The Racing API).');
+  if (startRaceMoneyBackfill()) console.log('Race purse and claiming prices refresh on recent cards.');
   // Renewals, retries, bank clearing and autopay (Stayblz Billing), every minute while awake.
   if (startBillingSchedule()) console.log('Billing schedule on.');
   // Stayblz Data's A–Z horses / jockeys / trainers from FormFav (needs FORMFAV_API_KEY), every 30 min while awake.
@@ -44,8 +47,10 @@ app.listen(port, '0.0.0.0', () => {
     console.log('FormFav index schedule on.');
     // After each refresh: linked horses' details, race logs and alerts (Virtual Stayblz / owned horses).
     startFormFavSync();
-    // After each refresh: finished days into the year-long race history (production, or FORMFAV_HISTORY=on).
+    // After each refresh: finished days into the permanent race history (production, or FORMFAV_HISTORY=on).
     if (startFormFavHistory()) console.log('FormFav race history on.');
+    // After each refresh: today's cards, predictions, track bias and results into the snapshot archive.
+    if (startFormFavCapture()) console.log('FormFav card capture on.');
   }
   // Scheduled updates in Stayblz Chat (Philippine times), checked every minute while awake.
   if (startChatSchedule()) console.log('Chat schedule on.');

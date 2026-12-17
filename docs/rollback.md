@@ -6,6 +6,22 @@ Nothing is sent when a client is created or edited. `POST /api/workspace/billing
 
 To roll this back, deploy the previous API. Saved rows stay until someone applies `migrations/202612280001_billing_client_stayblz_invites.down.sql` after this code is no longer deployed. That drops the invite table and the linked-member column. It does not delete clients.
 
+# Permanent FormFav racing archive
+
+Pre-merge `main` on 2026-12-17 was `3e64bbe40794e1d0541d46ebc1aea8a31ab567dd`. Adds deduplicated raw JSONB snapshot storage (`formfav_snapshots`) and 8 structured catalog tables (`formfav_meetings`, `formfav_cards`, `formfav_entries`, `formfav_horse_profiles`, `formfav_person_profiles`, `formfav_predictions`, `formfav_track_bias`, `formfav_workouts`), and disables the 365-day FormFav history prune so historical data is retained permanently.
+
+Migration `migrations/202612270002_formfav_archive.sql` is not applied by deploy and degrades gracefully (logging once and continuing without 500s) until applied on EC2.
+
+To roll this back, deploy `3e64bbe40794e1d0541d46ebc1aea8a31ab567dd` and reload. To drop the added archive tables after rollback, apply the matching `.down.sql` migration with approval.
+
+# Race purse and claiming price
+
+Pre-merge `main` on 2026-12-17 was `dfd630a180e61062a05d54d6438788b24e850fe7`. This release adds the purse and claiming price to race lists, race detail, entries, results, and the FormFav dashboard. They come from FormFav `prizeMoney`, Equibase `purse_usd` and per-runner `claim_price_usd`, and The Racing API `prize` plus unambiguous claiming conditions. The apprentice weight `claim` stays separate.
+
+Migration `migrations/202612260012_race_purse_and_claiming.sql` is not applied by deploy. If it is missing, the money writes are skipped and the endpoints still answer with the new fields null.
+
+To roll this back, deploy `dfd630a180e61062a05d54d6438788b24e850fe7` and reload. To remove the added columns, with approval, after this code is no longer deployed: apply `migrations/202612260012_race_purse_and_claiming.down.sql`.
+
 # Dashboard growth automation
 
 Pre-merge `main` on 2026-12-17 was `d9b04f2bce00b09f82e7051a915b032ba6bb7e98`. This release adds horse-follow pushes, the Monday racing digest, the dashboard visit and checklist routes, and public horse share cards.

@@ -321,8 +321,12 @@ const MIGRATIONS = [
   "202612260011_auction_house_contacts.sql",
   // Not applied to production. Sale-Day Shortlist workbooks wait for approval.
   "202612260010_sale_shortlist_workbooks.sql",
+  // Not applied to production. Purse is already on racing_races; this adds claiming prices and FormFav purse columns.
+  "202612260012_race_purse_and_claiming.sql",
   // Not applied to production. Dashboard visits, horse-follow prompts, the weekly digest, and horse share counts.
   "202612270001_dashboard_growth_automation.sql",
+  // Not applied to production. Permanent FormFav snapshots and catalog. Does not delete history.
+  "202612270002_formfav_archive.sql",
   // Not applied to production. Barn-client Stayblz invites and the linked member column.
   "202612280001_billing_client_stayblz_invites.sql",
 ];

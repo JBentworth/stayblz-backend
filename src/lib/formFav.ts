@@ -5,10 +5,12 @@
  *
  * The quota is per FormFav account (Premium: 100,000 requests per rolling 24 h, 250 per 10 s), shared by every
  * member, so answers are cached in memory and identical requests in flight share one call. Live prices are not used.
- * Each successful body is copied into the private formfav_archive table (lib/formFavArchive.ts) without another
- * FormFav call. Tests never reach FormFav (see setFormFavFetch).
+ * Each successful body is copied into the private formfav_archive and formfav_snapshots tables
+ * (lib/formFavArchive.ts) without another FormFav call, and the races, entries and people in it are upserted.
+ * Tests never reach FormFav (see setFormFavFetch).
  */
 import { noteFormFavResponse } from "./formFavArchive";
+import { moneyAmount, presentRaceMoney, purseFromFormFav, resolveClaiming } from "./raceMoney";
 const API = "https://api.formfav.com/v1";
 const TIMEOUT_MS = 8000;
 const MAX_CACHE = 500;
@@ -179,6 +181,33 @@ export interface RaceWhere extends Where {
   country: string;
 }
 
+/** A published claiming tag on a runner. FormFav's `claim` is an apprentice weight allowance and is not read here. */
+function runnerClaimTag(r: any): number | null {
+  if (!r || typeof r !== "object") return null;
+  for (const key of ["claimingPrice", "claimPrice", "claim_price", "claim_price_usd"]) {
+    if (key in r) return moneyAmount(r[key]);
+  }
+  return null;
+}
+
+function raceMoneyFields(input: { prizeMoney: unknown; country?: string | null; raceClass?: unknown; name?: unknown; runnerPrices?: unknown[] }) {
+  const purse = purseFromFormFav(input.prizeMoney, input.country);
+  const claiming = resolveClaiming({
+    texts: [input.raceClass, input.name],
+    runnerPrices: input.runnerPrices ?? [],
+  });
+  return {
+    fields: presentRaceMoney({
+      purse: purse.amount,
+      purseCurrency: purse.currency,
+      claimingPrice: claiming.race.price,
+      claimingPriceMin: claiming.race.min,
+      claimingPriceMax: claiming.race.max,
+    }),
+    perRunner: claiming.perRunner,
+  };
+}
+
 function raceHead(b: any) {
   return {
     date: str(b?.date),
@@ -223,6 +252,12 @@ function meetingsOn(w: Where) {
         startTime: str(r?.startTime),
         timezone: str(r?.timezone),
         runners: num(r?.numberOfRunners),
+        ...raceMoneyFields({
+          prizeMoney: r?.prizeMoney,
+          country: str(m?.country),
+          raceClass: r?.raceClass,
+          name: r?.raceName,
+        }).fields,
       })),
     })),
   }));
@@ -275,6 +310,12 @@ function heldMeetings(rows: HeldMeeting[]): HeldMeeting[] {
         startTime: item.startTime ?? null,
         timezone: item.timezone ?? null,
         runners: item.runners ?? null,
+        purse: item.purse ?? null,
+        purseCurrency: item.purseCurrency ?? null,
+        purseFormatted: item.purseFormatted ?? null,
+        claimingPrice: item.claimingPrice ?? null,
+        claimingPriceMin: item.claimingPriceMin ?? null,
+        claimingPriceMax: item.claimingPriceMax ?? null,
       };
     }),
     date: row.date,
@@ -383,15 +424,26 @@ export async function meetings(q: MeetingsQuery) {
 const raceParams = (w: RaceWhere): Params => ({ date: w.date, track: w.track, race: w.race, race_code: w.raceCode, country: w.country, timezone: w.timezone });
 
 function form(w: RaceWhere) {
-  return call("/form", raceParams(w), 5 * MIN, (b) => ({
+  return call("/form", raceParams(w), 5 * MIN, (b) => {
+    const rawRunners = list(b?.runners, 40);
+    const money = raceMoneyFields({
+      prizeMoney: b?.prizeMoney,
+      country: w.country,
+      raceClass: b?.raceClass,
+      name: b?.raceName,
+      runnerPrices: rawRunners.map(runnerClaimTag),
+    });
+    return {
     ...raceHead(b),
-    runners: list(b?.runners, 40).map((r) => ({
+    ...money.fields,
+    runners: rawRunners.map((r, index) => ({
       number: num(r?.number),
       name: str(r?.name),
       jockey: str(r?.jockey),
       trainer: str(r?.trainer),
       weight: num(r?.weight),
       claim: num(r?.claim),
+      claimingPrice: money.perRunner[index] ?? null,
       barrier: num(r?.barrier),
       age: num(r?.age),
       sex: str(r?.sex),
@@ -406,7 +458,8 @@ function form(w: RaceWhere) {
       classProfile: block(r?.classProfile, 1),
       badges: list(r?.decorators, 12).map((d) => ({ label: str(d?.label), sentiment: str(d?.sentiment), detail: str(d?.detail) })),
     })),
-  }));
+  };
+  });
 }
 
 function predictions(w: RaceWhere) {
@@ -427,11 +480,21 @@ function predictions(w: RaceWhere) {
 function results(w: RaceWhere) {
   // A race still running changes quickly; a final result practically never does.
   const ttl = (b: any) => (b?.resultStatus === "final" ? 60 * MIN : MIN);
-  return call("/results", raceParams(w), ttl, (b) => ({
+  return call("/results", raceParams(w), ttl, (b) => {
+    const placings = list(b?.placings, 40);
+    const money = raceMoneyFields({
+      prizeMoney: b?.prizeMoney,
+      country: w.country,
+      raceClass: b?.raceClass,
+      name: b?.raceName,
+      runnerPrices: placings.map(runnerClaimTag),
+    });
+    return {
     status: str(b?.resultStatus),
     updatedAt: str(b?.resultUpdatedAt),
     revised: bool(b?.resultRevised),
-    placings: list(b?.placings, 40).map((p) => ({
+    ...money.fields,
+    placings: placings.map((p, index) => ({
       number: num(p?.number),
       name: str(p?.name),
       jockey: str(p?.jockey),
@@ -441,8 +504,10 @@ function results(w: RaceWhere) {
       margin: str(p?.margin),
       scratched: bool(p?.scratched),
       startingPrice: num(p?.startingPrice),
+      claimingPrice: money.perRunner[index] ?? null,
     })),
-  }));
+  };
+  });
 }
 
 /** The race card alone (cached like the rest): what lib/formFavSync.ts reads a horse's sex, age and pedigree from. */
