@@ -230,6 +230,17 @@ function mapRefund(re: Stripe.Refund): RefundOutcome {
   return { status: "pending", providerRef: re.id };
 }
 
+function bankDetails(bank: NonNullable<Stripe.PaymentMethod["us_bank_account"]>): MethodDetails {
+  return {
+    type: "bank",
+    brand: "",
+    last4: String(bank.last4 ?? ""),
+    bankName: String(bank.bank_name ?? "Bank account").slice(0, 80),
+    expMonth: null,
+    expYear: null,
+  };
+}
+
 function cardDetails(card: Stripe.PaymentMethod.Card): MethodDetails {
   return {
     type: "card",
@@ -374,15 +385,25 @@ export function stripeProvider(options: { env?: NodeJS.ProcessEnv; client?: Stri
     },
 
     async startSetup({ customerRef, type }) {
-      if (type !== "card") throw new Error("bank accounts aren't available with Stripe yet");
       if (!isId(CUSTOMER, customerRef)) throw new Error("not a Stripe customer");
-      const setup = await stripe.setupIntents.create({ customer: customerRef, usage: "off_session", allowed_payment_method_types: ["card"] });
+      // This Stripe SDK names the list allowed_payment_method_types. A US bank uses the same
+      // Financial Connections setup the browser finishes with collectBankAccountForSetup.
+      const setup = await stripe.setupIntents.create(
+        type === "bank"
+          ? {
+              customer: customerRef,
+              usage: "off_session",
+              allowed_payment_method_types: ["us_bank_account"],
+              payment_method_options: { us_bank_account: { financial_connections: { permissions: ["payment_method"] } } },
+            }
+          : { customer: customerRef, usage: "off_session", allowed_payment_method_types: ["card"] },
+      );
       return { clientSecret: setup.client_secret };
     },
 
     async saveMethod({ customerRef, token, type }) {
-      const unusable = { ok: false as const, code: "invalid_method", message: "This card can't be used. Check the details and try again." };
-      if (type !== "card") return { ok: false, code: "invalid_method", message: "Bank accounts can't be added yet. Add a card instead." };
+      const unusable = { ok: false as const, code: "invalid_method", message: type === "bank" ? "This bank account can't be used. Check the details and try again." : "This card can't be used. Check the details and try again." };
+      if (type !== "card" && type !== "bank") return unusable;
       if (!isId(PAYMENT_METHOD, token) || !isId(CUSTOMER, customerRef)) return unusable;
       let pm: Stripe.PaymentMethod;
       try {
@@ -391,7 +412,12 @@ export function stripeProvider(options: { env?: NodeJS.ProcessEnv; client?: Stri
         if (notFound(e)) return unusable;
         throw e;
       }
-      if (pm.type !== "card" || !pm.card) return unusable;
+      if (type === "bank") {
+        if (pm.type !== "us_bank_account" || !pm.us_bank_account) return unusable;
+        const verified = (pm.us_bank_account as { status?: string | null }).status;
+        if (verified && verified !== "verified" && verified !== "validated")
+          return { ok: false, code: "invalid_method", message: "This bank account isn't verified yet. Finish the bank's check, then save it." };
+      } else if (pm.type !== "card" || !pm.card) return unusable;
       const owner = typeof pm.customer === "string" ? pm.customer : (pm.customer?.id ?? null);
       // Someone else's card (or a card from another Stripe account) is never saved here.
       if (owner && owner !== customerRef) return unusable;
@@ -407,13 +433,14 @@ export function stripeProvider(options: { env?: NodeJS.ProcessEnv; client?: Stri
           if (notFound(e)) return unusable;
           throw e;
         }
-        if (!pm.card) return unusable;
+        if (type === "card" && !pm.card) return unusable;
+        if (type === "bank" && !pm.us_bank_account) return unusable;
       }
-      return { ok: true, ref: pm.id, details: cardDetails(pm.card) };
+      return { ok: true, ref: pm.id, details: type === "bank" ? bankDetails(pm.us_bank_account!) : cardDetails(pm.card!) };
     },
 
     async describe({ token, type }) {
-      if (type !== "card" || !isId(PAYMENT_METHOD, token)) return null;
+      if ((type !== "card" && type !== "bank") || !isId(PAYMENT_METHOD, token)) return null;
       let pm: Stripe.PaymentMethod;
       try {
         pm = await stripe.paymentMethods.retrieve(token);
@@ -421,8 +448,10 @@ export function stripeProvider(options: { env?: NodeJS.ProcessEnv; client?: Stri
         if (notFound(e)) return null;
         throw e;
       }
-      // A one-off card is fresh from the browser: one already saved to a customer isn't accepted as a one-off token.
-      if (pm.type !== "card" || !pm.card || pm.customer) return null;
+      // A one-off method is fresh from the browser: one already saved to a customer isn't accepted as a one-off token.
+      if (pm.customer) return null;
+      if (type === "bank") return pm.type === "us_bank_account" && pm.us_bank_account ? bankDetails(pm.us_bank_account) : null;
+      if (pm.type !== "card" || !pm.card) return null;
       return cardDetails(pm.card);
     },
 
@@ -639,7 +668,10 @@ const STABLE_NOT_READY = "This stable can't take card payments yet. The stable's
 
 /** Why a charge can't go to Stripe at all (then nothing is sent), or null when it can. */
 function chargeProblem(request: ChargeRequest): Failure | null {
-  if (request.method.type !== "card") return { failureCode: "invalid_method", failureMessage: "Bank payments aren't available yet. Pay by card instead." };
+  const bank = request.method.type === "bank";
+  if (bank && request.channel !== "bank") return { failureCode: "invalid_method", failureMessage: "Use this bank account only for a bank payment." };
+  if (!bank && request.method.type !== "card") return { failureCode: "invalid_method", failureMessage: "This payment method can't be used." };
+  if (!bank && request.channel === "bank") return { failureCode: "invalid_method", failureMessage: "A card can't be used for a bank payment." };
   if (request.channel === "reader") return { failureCode: "invalid_method", failureMessage: "Card readers aren't available yet." };
   if (!isId(PAYMENT_METHOD, request.method.ref)) return { failureCode: "invalid_method", failureMessage: CARD_UNUSABLE };
   if (request.customerRef !== null && !isId(CUSTOMER, request.customerRef)) return { failureCode: "invalid_method", failureMessage: CARD_UNUSABLE };
@@ -657,20 +689,26 @@ function chargeProblem(request: ChargeRequest): Failure | null {
 function paymentParams(request: ChargeRequest): Stripe.PaymentIntentCreateParams {
   const merchant = request.merchant;
   const suffix = merchant ? descriptorSuffix(merchant.statementName) : null;
+  const bank = request.method.type === "bank";
   return {
     amount: request.amountCents,
     currency: "usd",
     payment_method: request.method.ref,
     confirm: true,
-    allowed_payment_method_types: ["card"],
+    // A saved US bank account is charged off session. ACH stays "processing" until the bank settles;
+    // payment_intent.processing, payment_intent.succeeded and payment_intent.payment_failed finish it.
+    allowed_payment_method_types: [bank ? "us_bank_account" : "card"],
     description: request.description.slice(0, 200),
     metadata: request.metadata,
     ...(request.customerRef ? { customer: request.customerRef } : {}),
-    // Nobody at the screen: Stripe declines instead of asking for a bank check. At the screen: the browser's
-    // Stripe.js finishes any bank check (HOSTED_ACTIONS.stripe on the website).
-    ...(request.offSession ? { off_session: true } : { use_stripe_sdk: true }),
-    // A card typed in by a stable during a phone call (Stripe must switch MOTO on for Stayblz's account).
-    ...(request.channel === "keyed" ? { payment_method_options: { card: { moto: true } } } : {}),
+    ...(bank
+      ? { off_session: true }
+      : {
+          // Nobody at the screen: Stripe declines instead of asking for a bank check. At the screen: the browser's
+          // Stripe.js finishes any bank check (HOSTED_ACTIONS.stripe on the website).
+          ...(request.offSession ? { off_session: true } : { use_stripe_sdk: true }),
+          ...(request.channel === "keyed" ? { payment_method_options: { card: { moto: true } } } : {}),
+        }),
     ...(merchant
       ? {
           transfer_data: { destination: merchant.ref as string },

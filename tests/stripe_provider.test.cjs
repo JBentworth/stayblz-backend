@@ -569,7 +569,6 @@ test("saving a card: details come from Stripe; someone else's card or a bank isn
   });
   assert.deepEqual(await stripe.startSetup({ customerRef: CUS, type: "card" }), { clientSecret: "seti_123_secret_456" });
   assert.deepEqual(called("setupIntents.create")[0].args[0], { customer: CUS, usage: "off_session", allowed_payment_method_types: ["card"] });
-  await assert.rejects(stripe.startSetup({ customerRef: CUS, type: "bank" }));
 
   const details = { type: "card", brand: "visa", last4: "4242", bankName: "", expMonth: 12, expYear: 2030 };
   assert.deepEqual(await stripe.saveMethod({ customerRef: CUS, token: PM, type: "card" }), { ok: true, ref: PM, details });
@@ -595,6 +594,37 @@ test("saving a card: details come from Stripe; someone else's card or a bank isn
   fail = new Stripe.errors.StripeAuthenticationError({ statusCode: 401, message: RAW });
   await assert.rejects(broken.describe({ token: PM, type: "card" }));
   await assert.rejects(broken.saveMethod({ customerRef: CUS, token: PM, type: "card" }));
+});
+
+test("a US bank account is set up, saved from Stripe, and charged off session until it settles", async () => {
+  const bankPm = "pm_1TestBank000000001";
+  const bank = { bank_name: "Chase", last4: "6789", status: "verified" };
+  let pm = { id: bankPm, type: "us_bank_account", customer: null, us_bank_account: bank };
+  const { stripe, called } = make({
+    "setupIntents.create": async () => ({ client_secret: "seti_123_secret_456" }),
+    "paymentMethods.retrieve": async () => pm,
+    "paymentMethods.attach": async () => ({ ...pm, customer: CUS }),
+    "paymentIntents.create": async () => intent("processing"),
+  });
+  assert.deepEqual(await stripe.startSetup({ customerRef: CUS, type: "bank" }), { clientSecret: "seti_123_secret_456" });
+  assert.deepEqual(called("setupIntents.create")[0].args[0], {
+    customer: CUS,
+    usage: "off_session",
+    allowed_payment_method_types: ["us_bank_account"],
+    payment_method_options: { us_bank_account: { financial_connections: { permissions: ["payment_method"] } } },
+  });
+  const details = { type: "bank", brand: "", last4: "6789", bankName: "Chase", expMonth: null, expYear: null };
+  assert.deepEqual(await stripe.saveMethod({ customerRef: CUS, token: bankPm, type: "bank" }), { ok: true, ref: bankPm, details });
+  assert.deepEqual(called("paymentMethods.attach")[0].args, [bankPm, { customer: CUS }]);
+  pm = { ...pm, customer: CUS, us_bank_account: { ...bank, status: "verification_failed" } };
+  assert.equal((await stripe.saveMethod({ customerRef: CUS, token: bankPm, type: "bank" })).ok, false);
+  const charged = await stripe.charge(chargeRequest({ channel: "bank", method: { ref: bankPm, type: "bank" }, offSession: false }));
+  assert.deepEqual(charged, { status: "processing", providerRef: PI });
+  const [params] = called("paymentIntents.create")[0].args;
+  assert.equal(params.allowed_payment_method_types[0], "us_bank_account");
+  assert.equal(params.off_session, true);
+  assert.equal(params.confirm, true);
+  assert.equal(params.use_stripe_sdk, undefined);
 });
 
 /* ---------------------------------------------------------------- webhooks */

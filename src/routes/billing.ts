@@ -5,7 +5,7 @@ import { authLimit } from "../middleware/authLimits";
 import { supabase } from "../lib/supabase";
 import { BillingError, rpc, sendBillingError } from "../lib/billing/errors";
 import { paymentProvider } from "../lib/billing/provider";
-import { canPayOnline, checkPayment, ensureCustomer, payInvoice, purchase, savedMethod, subscribe, subscriptionJson, type PaymentAction, type PaymentJson } from "../lib/billing/engine";
+import { canPayOnline, checkPayment, defaultPaymentMethodId, ensureCustomer, hasActivePaymentMethod, payInvoice, purchase, requirePaymentMethodOnFile, savedMethod, subscribe, subscriptionJson, type PaymentAction, type PaymentJson } from "../lib/billing/engine";
 import * as input from "../lib/billing/input";
 
 /**
@@ -64,7 +64,15 @@ router.get(
     // Cards saved with a processor (or mode) no longer in use can't pay: they aren't offered.
     const { data: usable } = await supabase.from("billing_methods").select("id").eq("account_id", me(req).id).eq("status", "active").eq("provider", provider.name).eq("test", !provider.live);
     const ok = new Set((usable ?? []).map((m) => m.id as string));
-    res.json({ ...data, methods: (data.methods ?? []).filter((m) => ok.has(m.id)), provider: { name: provider.name, live: provider.live }, processor: provider.publicConfig() });
+    const methods = (data.methods ?? []).filter((m) => ok.has(m.id));
+    res.json({
+      ...data,
+      methods,
+      hasPaymentMethodOnFile: methods.length > 0,
+      paymentMethodCount: methods.length,
+      provider: { name: provider.name, live: provider.live },
+      processor: provider.publicConfig(),
+    });
   }),
 );
 
@@ -89,6 +97,13 @@ router.put(
     const { error } = await supabase.from("billing_profiles").upsert(row, { onConflict: "account_id" });
     if (error) throw error;
     res.json({ ok: true });
+  }),
+);
+
+router.get(
+  "/payment-method-status",
+  handle(async (req, res) => {
+    res.json(await hasActivePaymentMethod(me(req).id));
   }),
 );
 
@@ -166,6 +181,16 @@ router.post(
   }),
 );
 
+/** A method named on the request, or the one already on file. No method and paywalls on is 402. */
+async function methodOnFile(req: Request, given: unknown) {
+  if (input.isUuid(given)) return given;
+  const user = me(req);
+  await requirePaymentMethodOnFile(user);
+  const fallback = await defaultPaymentMethodId(user.id);
+  if (!fallback) throw new BillingError(400, "invalid_input", "Choose a card or bank account.");
+  return fallback;
+}
+
 async function setDefaultIfNeeded(accountId: string, methodId: string, force: boolean) {
   const { data: profile } = await supabase.from("billing_profiles").select("account_id,default_method_id").eq("account_id", accountId).maybeSingle();
   if (!profile) {
@@ -229,9 +254,9 @@ router.post(
   handle(async (req, res) => {
     const b = req.body ?? {};
     if (typeof b.planId !== "string" || !/^[a-z][a-z0-9_]{1,39}$/.test(b.planId)) throw new BillingError(400, "invalid_input", "Choose a plan.");
-    if (!input.isUuid(b.methodId)) throw new BillingError(400, "invalid_input", "Choose a card or bank account.");
+    const methodId = await methodOnFile(req, b.methodId);
     const coupon = input.text(b.coupon, 24, { label: "Code" }) || null;
-    const result = await subscribe({ accountId: me(req).id, planId: b.planId, methodId: b.methodId, coupon, key: input.key(b.key) });
+    const result = await subscribe({ accountId: me(req).id, planId: b.planId, methodId, coupon, key: input.key(b.key) });
     payResponse(res, result, 201);
   }),
 );
@@ -329,13 +354,13 @@ router.post(
   handle(async (req, res) => {
     const b = req.body ?? {};
     if (typeof b.productId !== "string" || !/^[a-z][a-z0-9_]{1,39}$/.test(b.productId)) throw new BillingError(400, "invalid_input", "Choose what to buy.");
-    if (!input.isUuid(b.methodId)) throw new BillingError(400, "invalid_input", "Choose a card or bank account.");
+    const methodId = await methodOnFile(req, b.methodId);
     // What the purchase is for: a Marketplace listing or a Stayblz Stallions stallion (the SQL checks it's yours).
     let target: Record<string, string>;
     if (input.isUuid(b.stallionId)) target = { stallionId: b.stallionId };
     else if (input.isUuid(b.listingId)) target = { listingId: b.listingId };
     else throw new BillingError(400, "invalid_target", "Choose what to feature.");
-    const result = await purchase({ accountId: me(req).id, productId: b.productId, target, methodId: b.methodId, key: input.key(b.key) });
+    const result = await purchase({ accountId: me(req).id, productId: b.productId, target, methodId, key: input.key(b.key) });
     payResponse(res, { ...result }, 201);
   }),
 );

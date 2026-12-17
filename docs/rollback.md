@@ -362,6 +362,14 @@ No flag and no migration. `POST /api/stallions/import` copies a photo into the p
 
 To roll back, deploy the previous API commit and reload. Imports stop downloading photos. Files already in `stallion-photos` stay, and a `photo_url` that already points at that bucket still loads. Nothing in the database is dropped. Do not delete objects in that bucket as part of rolling this back: other listings use them.
 
+## Payment method on file
+
+No migration. Stripe can save a US bank account (`us_bank_account`) next to a card, using the existing `billing_methods` columns. A saved bank is charged off session and stays processing until the bank settles.
+
+Once a superadmin turns paywalls on, a plan, a purchase, a Plaid bank link, turning Collections autopilot on, and mailing a nomination each need an active card or bank account. The answer is HTTP 402 `PAYMENT_METHOD_REQUIRED`. Staff are not blocked. Paywalls off (the default, and how tests run) does not ask.
+
+To roll this back, deploy the previous API and website. Saved bank rows stay in `billing_methods` and can still be removed from Billing.
+
 ## Collections assistant
 
 `FEATURE_AI_COLLECTIONS` is off unless the value is exactly `on`. `/api/features` then sends `aiCollections: false`, and the Invoices page hides Collections. The hourly autopilot tick does not start.
