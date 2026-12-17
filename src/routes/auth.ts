@@ -32,6 +32,7 @@ import { accountStore, AccountError } from "../lib/accounts";
 import { forgetAccount, forgetToken } from "../lib/sessionCache";
 import { profileInput, signupDetails, ACCEPTED_TERMS_VERSIONS } from "../lib/profileInput";
 import { signupReferral } from "../lib/referral";
+import { claimClientInvite, clientInviteToken } from "../lib/clientInvites";
 import { startSession } from "../lib/session";
 import { memberJoined } from "../lib/memberAlerts";
 import { deviceLabel } from "../lib/securityAlerts";
@@ -66,6 +67,13 @@ const genericMail = {
   message:
     "If the address can receive this request, an email will arrive shortly.",
 };
+
+/** Links a barn client after this person signs in with an invite token. Never blocks sign-in. */
+async function keepClientInvite(userId: string, ...candidates: unknown[]) {
+  const token = candidates.reduce<string | null>((found, value) => found ?? clientInviteToken(value), null);
+  if (!token) return;
+  await claimClientInvite(userId, token).catch(() => undefined);
+}
 
 /**
  * Wrong passwords are counted per account as well as per visitor, so spreading guesses over many addresses
@@ -166,6 +174,7 @@ router.post(
       loginFailuresHere.clear(here);
       const user = await startSession(res, data.user, data.session, remember);
       if (!user) return;
+      await keepClientInvite(user.id, req.body?.clientInvite);
       await accountStore.record("auth.signed_in", user.id, user.id, {
         mfaPending: !!user.mfaPending,
         remember,
@@ -244,6 +253,7 @@ router.post(
         return;
       }
       const referral = await signupReferral(body);
+      const clientInvite = clientInviteToken(body.clientInvite);
       const { error } = await identity.client().auth.signUp({
         email: body.email.trim().toLowerCase(),
         password: body.password,
@@ -251,6 +261,7 @@ router.post(
           data: {
             ...details,
             ...referral,
+            ...(clientInvite ? { client_invite: clientInvite } : {}),
             terms_version: body.termsVersion,
             terms_accepted_at: new Date().toISOString(),
             age_confirmed: true,
@@ -441,6 +452,8 @@ router.post(
         result.data.session,
       );
       if (user) {
+        const meta = result.data.user.user_metadata;
+        await keepClientInvite(user.id, req.body?.clientInvite, meta && typeof meta === "object" ? (meta as { client_invite?: unknown }).client_invite : undefined);
         res.json({ user });
         // A confirmed sign-up (or accepted invitation) = a new member: the admins hear about it once
         // (boss, 2026-11-29). Password resets and email changes never count; SQL skips older accounts.

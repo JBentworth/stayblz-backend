@@ -1,3 +1,11 @@
+# Barn client Stayblz invites
+
+Migration `migrations/202612280001_billing_client_stayblz_invites.sql` is not applied by deploy. It adds `billing_clients.linked_user_id`, `billing_client_invites`, and `billing_user_contacts_json`. The client list still answers if those are missing: `stayblzMember` and `stayblzInvite` are null. Inviting then answers 503 `invites_unavailable` and sends nothing.
+
+Nothing is sent when a client is created or edited. `POST /api/workspace/billing/clients/:id/invite` is the only send. `link` sends nothing. Email is not configured for barn invites, so that channel returns the link with `delivered: false`. A text is sent only through the existing Telnyx helper when texting is already on.
+
+To roll this back, deploy the previous API. Saved rows stay until someone applies `migrations/202612280001_billing_client_stayblz_invites.down.sql` after this code is no longer deployed. That drops the invite table and the linked-member column. It does not delete clients.
+
 # Permanent FormFav racing archive
 
 Pre-merge `main` on 2026-12-17 was `3e64bbe40794e1d0541d46ebc1aea8a31ab567dd`. Adds deduplicated raw JSONB snapshot storage (`formfav_snapshots`) and 8 structured catalog tables (`formfav_meetings`, `formfav_cards`, `formfav_entries`, `formfav_horse_profiles`, `formfav_person_profiles`, `formfav_predictions`, `formfav_track_bias`, `formfav_workouts`), and disables the 365-day FormFav history prune so historical data is retained permanently.
