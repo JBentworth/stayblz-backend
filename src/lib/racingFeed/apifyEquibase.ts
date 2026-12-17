@@ -1,4 +1,5 @@
 import type { Breed } from "./card";
+import { moneyAmount } from "../raceMoney";
 
 /**
  * Converts the co-dev's collected files (data/horse-racing/*.json, made with the Apify actor
@@ -65,11 +66,11 @@ export function oddsValue(raw: unknown) {
 }
 export function raceType(raw: unknown) {
   const t = String(raw ?? "").toLowerCase();
-  if (/stakes|grade|derby|oaks|futurity|handicap stakes/.test(t)) return "stakes";
-  if (/maiden/.test(t)) return /claim/.test(t) ? "maiden_claiming" : "maiden";
   if (/optional claim/.test(t)) return "optional_claiming";
-  if (/starter/.test(t)) return "starter";
-  if (/claim/.test(t)) return "claiming";
+  if (/stakes|grade|derby|oaks|futurity|handicap stakes/.test(t) && !/claim|selling|seller/.test(t)) return "stakes";
+  if (/maiden/.test(t)) return /claim/.test(t) ? "maiden_claiming" : "maiden";
+  if (/starter/.test(t) && !/claim/.test(t)) return "starter";
+  if (/claim|selling|seller/.test(t)) return "claiming";
   if (/allowance/.test(t)) return "allowance";
   if (/handicap/.test(t)) return "handicap";
   if (/trial/.test(t)) return "trial";
@@ -135,6 +136,7 @@ function runnerOf(e: any, race: any) {
     scratched: e?.is_scratched === true,
     finish: e?.finish_position ?? null,
     odds: race.live_odds_final ? oddsValue(e?.live_odds) : null,
+    claimingPrice: moneyAmount(e?.claim_price_usd),
   };
 }
 
@@ -155,7 +157,7 @@ function raceOf(r: any) {
     number: r?.race_number,
     postTime: clock(r?.post_time),
     name: name.toLowerCase() === String(r?.race_type ?? "").trim().toLowerCase() ? "" : name,
-    type: raceType(r?.race_type ?? r?.race_name),
+    type: raceType([r?.race_name, r?.race_type].filter(Boolean).join(" ")),
     breed,
     ...distance(r?.distance_furlongs),
     surface: surface(r?.surface),

@@ -1,6 +1,7 @@
 import { supabase } from "../supabase";
 import { notifyRacing } from "../racingAlerts";
 import { cardInput } from "./card";
+import { applyCardMoney } from "../raceMoneySync";
 import { cardsFromApifyEquibase, isApifyEquibase } from "./apifyEquibase";
 
 /**
@@ -68,6 +69,7 @@ export async function importCards(actor: string | null, cards: unknown[], publis
       continue;
     }
     const { officialRaceIds = [], scratchedRunnerIds = [], workoutIds = [], ...summary } = data as Record<string, any>;
+    await applyCardMoney(parsed.value);
     results.push({ ok: true, ...label, ...summary, skipped: parsed.skipped });
     // Alerts: the SQL skips drafts, old history and anything already sent.
     if (summary.published) notifyRacing("day", summary.dayId);

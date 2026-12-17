@@ -1,3 +1,11 @@
+# Race purse and claiming price
+
+Pre-merge `main` on 2026-12-17 was `dfd630a180e61062a05d54d6438788b24e850fe7`. This release adds the purse and claiming price to race lists, race detail, entries, results, and the FormFav dashboard. They come from FormFav `prizeMoney`, Equibase `purse_usd` and per-runner `claim_price_usd`, and The Racing API `prize` plus unambiguous claiming conditions. The apprentice weight `claim` stays separate.
+
+Migration `migrations/202612260012_race_purse_and_claiming.sql` is not applied by deploy. If it is missing, the money writes are skipped and the endpoints still answer with the new fields null.
+
+To roll this back, deploy `dfd630a180e61062a05d54d6438788b24e850fe7` and reload. To remove the added columns, with approval, after this code is no longer deployed: apply `migrations/202612260012_race_purse_and_claiming.down.sql`.
+
 # Dashboard growth automation
 
 Pre-merge `main` on 2026-12-17 was `d9b04f2bce00b09f82e7051a915b032ba6bb7e98`. This release adds horse-follow pushes, the Monday racing digest, the dashboard visit and checklist routes, and public horse share cards.

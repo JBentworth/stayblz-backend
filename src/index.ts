@@ -2,6 +2,7 @@
 import './lib/loadEnv';
 import { app } from './app';
 import { startRacingSchedule } from './lib/racingFeed/pull';
+import { startRaceMoneyBackfill } from './lib/raceMoneySync';
 import { startBillingSchedule } from './lib/billing/schedule';
 import { startFormFavIndex } from './lib/formFavIndex';
 import { startFormFavSync } from './lib/formFavSync';
@@ -37,6 +38,7 @@ app.listen(port, '0.0.0.0', () => {
   if (!relayConfigured()) console.warn('WARNING: Paddock call relay is OFF (PADDOCK_TURN_*): calls between some networks will not connect. docs/production-config.md.');
   // Racing data from The Racing API while the server is awake (needs RACING_API_USERNAME/PASSWORD).
   if (startRacingSchedule()) console.log('Racing data schedule on (The Racing API).');
+  if (startRaceMoneyBackfill()) console.log('Race purse and claiming prices refresh on recent cards.');
   // Renewals, retries, bank clearing and autopay (Stayblz Billing), every minute while awake.
   if (startBillingSchedule()) console.log('Billing schedule on.');
   // Stayblz Data's A–Z horses / jockeys / trainers from FormFav (needs FORMFAV_API_KEY), every 30 min while awake.

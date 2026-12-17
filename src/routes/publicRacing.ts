@@ -9,6 +9,7 @@ import { asyncRoute } from '../middleware/asyncRoute';
 import { authLimit } from '../middleware/authLimits';
 import { featureOn } from '../lib/features';
 import { searchCatalog } from '../lib/auction/catalogSearch';
+import { moneyAmount, presentRaceMoney } from '../lib/raceMoney';
 
 const router = Router();
 export const kinds = [
@@ -213,7 +214,7 @@ router.get('/racing/days', async (req, res) => {
   const date = req.query.date ?? new Date().toISOString().slice(0, 10);
   if (!isDay(date)) return res.status(400).json({ error: 'Choose a valid date.' });
   const data = await rpc(res, 'racing_days_on', { p_date: date });
-  if (data !== undefined) res.json({ date, days: data ?? [] });
+  if (data !== undefined) res.json({ date, days: (Array.isArray(data) ? data : []).map(decorateDay) });
 });
 
 // ----- Entries & results for one date (also read by the Shopify store: lib/site.ts STORE_PATHS) -----
@@ -232,6 +233,7 @@ const cardOrder = (a: Json, b: Json) =>
 function publicRace(race: Json, date: unknown, zone: string | null) {
   const runners: Json[] = Array.isArray(race.runners) ? race.runners : [];
   const official = race.status === 'official';
+  const money = presentRaceMoney(race);
   return {
     id: race.id,
     number: race.number,
@@ -247,8 +249,13 @@ function publicRace(race: Json, date: unknown, zone: string | null) {
     distanceUnit: race.distanceUnit,
     surface: race.surface,
     condition: race.condition,
-    purse: race.purse,
+    purse: money.purse,
     currency: race.currency,
+    purseCurrency: money.purseCurrency,
+    purseFormatted: money.purseFormatted,
+    claimingPrice: money.claimingPrice,
+    claimingPriceMin: money.claimingPriceMin,
+    claimingPriceMax: money.claimingPriceMax,
     conditions: race.conditions,
     status: race.status,
     runnerCount: race.runnerCount,
@@ -266,6 +273,7 @@ function publicRace(race: Json, date: unknown, zone: string | null) {
       morningLine: r.morningLine,
       scratched: r.scratched,
       scratchReason: r.scratchReason,
+      claimingPrice: moneyAmount(r.claimingPrice),
     })),
     // racing_race_json already withholds finishing order, odds, time and payouts until a race is official.
     results: official
@@ -285,6 +293,7 @@ function publicRace(race: Json, date: unknown, zone: string | null) {
               odds: r.odds,
               earnings: r.earnings,
               comment: r.comment,
+              claimingPrice: moneyAmount(r.claimingPrice),
             })),
         }
       : null,
@@ -324,14 +333,29 @@ function formFavRace(r: Race) {
     status: r.status,
     abandoned: r.abandoned,
     runnerCount: r.runners.filter((x) => !x.scratched).length,
+    ...presentRaceMoney(r),
     entries: [...r.runners]
       .sort((a, b) => byNumber(a, b) || a.name.localeCompare(b.name))
-      .map((x) => ({ number: x.number, horse: x.name, jockey: x.jockey, trainer: x.trainer, scratched: x.scratched })),
+      .map((x) => ({
+        number: x.number,
+        horse: x.name,
+        jockey: x.jockey,
+        trainer: x.trainer,
+        scratched: x.scratched,
+        claimingPrice: moneyAmount(x.claimingPrice),
+      })),
     results: final
       ? r.runners
           .filter((x) => !x.scratched && x.position !== null)
           .sort((a, b) => a.position! - b.position!)
-          .map((x) => ({ position: x.position, number: x.number, horse: x.name, jockey: x.jockey, trainer: x.trainer }))
+          .map((x) => ({
+            position: x.position,
+            number: x.number,
+            horse: x.name,
+            jockey: x.jockey,
+            trainer: x.trainer,
+            claimingPrice: moneyAmount(x.claimingPrice),
+          }))
       : null,
   };
 }
@@ -374,6 +398,42 @@ function formFavBlock(date: string) {
   } catch {
     return answer('unavailable');
   }
+}
+
+function decorateRunner(runner: Json): Json {
+  return { ...runner, claimingPrice: moneyAmount(runner.claimingPrice) };
+}
+function decorateRace(race: Json): Json {
+  if (!race || typeof race !== 'object') return race;
+  const next: Json = { ...race, ...presentRaceMoney(race) };
+  if (Array.isArray(race.runners)) next.runners = race.runners.map(decorateRunner);
+  if (Array.isArray(race.entries)) next.entries = race.entries.map(decorateRunner);
+  return next;
+}
+function decorateDay(day: Json): Json {
+  if (!day || typeof day !== 'object') return day;
+  const next: Json = { ...day };
+  if (Array.isArray(day.races) && day.races.some((race: Json) => race && typeof race === 'object' && 'id' in race))
+    next.races = day.races.map(decorateRace);
+  if (Array.isArray(day.raceList)) next.raceList = day.raceList.map(decorateRace);
+  return next;
+}
+function decorateStarts(body: Json): Json {
+  if (!body || typeof body !== 'object' || !Array.isArray(body.starts)) return body;
+  return {
+    ...body,
+    starts: body.starts.map((start: Json) => ({
+      ...start,
+      ...presentRaceMoney({
+        purse: start.purse,
+        currency: start.currency,
+        purseCurrency: start.purseCurrency,
+        claimingPrice: start.claimingPrice,
+        claimingPriceMin: start.claimingPriceMin,
+        claimingPriceMax: start.claimingPriceMax,
+      }),
+    })),
+  };
 }
 
 async function rpcData(name: string, args: Record<string, unknown>) {
@@ -422,7 +482,12 @@ for (const [path, fn, what] of [
     const id = String(req.params.id);
     if (!uuidPattern.test(id)) return notFound(res, what);
     const data = await rpc(res, fn, fn === 'racing_day' ? { p_id: id, p_admin: false } : { p_id: id }, what);
-    if (data !== undefined) res.json(fn === 'racing_day' ? { day: data } : data);
+    if (data !== undefined) {
+      if (fn === 'racing_day') res.json({ day: decorateDay(data as Json) });
+      else if (fn === 'racing_race') res.json({ ...(data as Json), race: decorateRace((data as Json).race) });
+      else if (fn === 'racing_horse' || fn === 'racing_person') res.json(decorateStarts(data as Json));
+      else res.json(data);
+    }
   });
 router.get('/racing/search', async (req, res) => {
   const q = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 60) : '';
