@@ -330,6 +330,12 @@ The remembered answers live in the process. Deploy the previous API commit and r
 
 `migrations/202612250001_read_indexes.down.sql`
 
+## Billing client and invoice import
+
+No flag. `migrations/202612260001_billing_imports.sql` adds `billing_invoices.source`, `external_number`, and `reminders_on`. It is not applied from this branch. Imported invoices are open records with no pay link, no email, and autopay off until the stable chooses Send or Enable reminders. An amount already paid is an offline payment on that invoice (`other`, reference `Imported`). Client import only inserts `billing_clients` rows.
+
+To roll this back, deploy the previous API and website, then, with Jason's approval, apply `migrations/202612260001_billing_imports.down.sql`. The down file drops the three columns and the import functions. Invoices and clients already imported stay, including recorded payments. Their original-number column goes away with the down file.
+
 ## Stakes seasons
 
 No migration and no flag. Track pages group stakes by the year the race runs, or by the year of the last deadline when no race date was published. The upcoming season is first. A past season stays on the season switcher with its payment list and any nomination the owner already saved. Those rows are read-only.
