@@ -1,9 +1,10 @@
 import express, { Router, type Request, type Response } from "express";
-import { requireAuth, type AuthenticatedRequest } from "../middleware/auth";
+import { requireAuth, requireRole, type AuthenticatedRequest } from "../middleware/auth";
 import { asyncRoute } from "../middleware/asyncRoute";
 import { remember } from "../lib/freshCache";
 import { nominationsHubOn, nominationsOn } from "../lib/features";
 import { hubTrackDetail, listHubTracks, storedMeetings } from "../lib/nominationHub";
+import { refreshStatus } from "../lib/nominationHubRefresh";
 import { utahToday } from "../lib/appTime";
 import { NominationError } from "../lib/nominations";
 import * as nominations from "../lib/nominations";
@@ -50,6 +51,14 @@ router.get("/tracks", asyncRoute(async (req, res) => {
     const body = await nominations.listTracks();
     sharedList(res);
     res.json(body);
+  } catch (err) {
+    fail(res, err);
+  }
+}));
+
+router.get("/tracks/refresh-status", requireRole("admin"), asyncRoute(async (_req, res) => {
+  try {
+    res.json(await refreshStatus());
   } catch (err) {
     fail(res, err);
   }
