@@ -1035,3 +1035,70 @@ test("an open calendar keeps tomorrow after more than 500 past deadlines", async
     await db.query("delete from nomination_races where name like 'Bulk past %'");
   }
 });
+
+test("a seed-only race is not saved, and a reminder on it still stores", async () => {
+  const previous = process.env.NOMINATION_STAKES_SEED;
+  process.env.NOMINATION_STAKES_SEED = "on";
+  try {
+    const seed = require("../src/data/nominationStakesSeed.json");
+    const race = seed.races.find((row) => row.form_url && row.deadlines.some((item) => item.due_on));
+    const deadline = race.deadlines.find((item) => item.due_on);
+    const detail = await call(`/api/nominations/races/${race.id}`, tokens.owner);
+    assert.equal(detail.status, 200, JSON.stringify(detail.data));
+    assert.equal(detail.data.race.seedOnly, true);
+    assert.equal(detail.data.race.formUrl, race.form_url);
+
+    const saved = await call(`/api/nominations/horses/${colt}/nominations/${race.id}`, tokens.owner, {
+      method: "PUT",
+      body: { status: "nominated" },
+    });
+    assert.equal(saved.status, 200, JSON.stringify(saved.data));
+    assert.equal(saved.data.seedOnly, true);
+    assert.equal(saved.data.formUrl, race.form_url);
+    assert.equal((await db.query("select id from horse_nominations where horse_id=$1 and race_id=$2", [colt, race.id])).rows.length, 0);
+
+    const missed = await call(`/api/nominations/horses/${colt}/deadlines/12345678-1234-4234-8234-123456789012/reminders`, tokens.owner, {
+      method: "POST",
+      body: { remindAt: new Date().toISOString() },
+    });
+    assert.equal(missed.status, 404);
+
+    const remindAt = new Date(Date.now() - 60_000).toISOString();
+    const made = await call(`/api/nominations/horses/${colt}/deadlines/${deadline.id}/reminders`, tokens.owner, {
+      method: "POST",
+      body: { remindAt, note: "Seed form reminder" },
+    });
+    assert.equal(made.status, 201, JSON.stringify(made.data));
+    assert.equal(made.data.seedOnly, true);
+    assert.equal(made.data.formUrl, race.form_url);
+    assert.equal(made.data.reminder.deadlineId, deadline.id);
+
+    const listed = await call(`/api/nominations/horses/${colt}/deadlines/${deadline.id}/reminders`, tokens.owner);
+    assert.equal(listed.status, 200, JSON.stringify(listed.data));
+    assert.equal(listed.data.reminders.length, 1);
+    assert.equal(listed.data.reminders[0].note, "Seed form reminder");
+
+    await runNominationReminders(Date.now());
+    await notifySettled();
+    const alerts = async () =>
+      (await db.query("select body from chat_alerts where user_id=$1 and kind='nomination' and ref=$2", [owner, `nomseed:${made.data.reminder.id}`])).rows;
+    assert.equal((await alerts()).length, 1);
+    assert.match((await alerts())[0].body, /Fast Colt/);
+    assert.match((await alerts())[0].body, /Seed form reminder/);
+    await runNominationReminders(Date.now());
+    await notifySettled();
+    assert.equal((await alerts()).length, 1);
+
+    const removed = await call(
+      `/api/nominations/horses/${colt}/deadlines/${deadline.id}/reminders/${made.data.reminder.id}`,
+      tokens.owner,
+      { method: "DELETE" },
+    );
+    assert.equal(removed.status, 200, JSON.stringify(removed.data));
+    const again = await call(`/api/nominations/horses/${colt}/deadlines/${deadline.id}/reminders`, tokens.owner);
+    assert.equal(again.data.reminders.length, 0);
+  } finally {
+    if (previous === undefined) delete process.env.NOMINATION_STAKES_SEED;
+    else process.env.NOMINATION_STAKES_SEED = previous;
+  }
+});

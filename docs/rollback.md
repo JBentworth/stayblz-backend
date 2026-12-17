@@ -334,7 +334,9 @@ The remembered answers live in the process. Deploy the previous API commit and r
 
 No migration. The shop and the hub track pages read `src/data/nominationStakesSeed.json` in addition to the races already in the database. Seven tracks were added to `src/data/nominationHubTracks.json` with no photo. A race already stored under the same track, name, and year keeps the stored values. Empty fields are filled from the seed in the response only. The seed is not written back to the database.
 
-To roll this back, deploy the previous API commit and reload. The extra stakes and the seven track pages leave the site. Nothing in the database is dropped or rewritten.
+A race that exists only in that file is `seedOnly: true` and includes `formUrl` when the form has an https link. Saving it on a horse answers 200 with `{ seedOnly, formUrl }` and does not insert a nomination. A reminder on one of its deadlines is an `account_events` row (`nomination.seed_reminder`, or `nomination.seed_reminder_off` when removed). The reminder job sends it once. Those events are not nomination rows.
+
+To roll this back, deploy the previous API commit and reload. The extra stakes and the seven track pages leave the site. Nothing in the nomination tables is dropped or rewritten. Reminder events already stored stay in `account_events` and are no longer read.
 
 ## Stallion import photos
 

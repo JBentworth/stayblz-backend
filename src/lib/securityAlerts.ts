@@ -80,14 +80,20 @@ export function securityAlert(event: string, accountId: string | null, detail: R
         .order("created_at", { ascending: false })
         .limit(50);
       if (error || !Array.isArray(data)) return null;
-      // data[0] is this sign-in. Only sign-ins that recorded a device count (older ones, from before 2026-12-04,
-      // didn't): with none of those yet, this sign-in starts the list instead of alarming everyone after the release.
-      // The same device before = nothing new.
-      const known = data
-        .slice(1)
-        .map((row: { detail?: { device?: unknown } }) => row.detail?.device)
-        .filter((d): d is string => typeof d === "string" && d.length > 0);
-      if (!known.length || known.includes(device)) return null;
+      // Sign-ins that recorded a device count (older ones, from before 2026-12-04, didn't). With none of those
+      // yet, this sign-in starts the list instead of alarming everyone after the release. created_at can tie, so
+      // the row just written is not always first: drop one copy of this device, then any earlier copy is known.
+      const known: string[] = [];
+      let skipped = false;
+      for (const seen of data.map((row: { detail?: { device?: unknown } }) => row.detail?.device)) {
+        if (typeof seen !== "string" || !seen) continue;
+        if (!skipped && seen === device) {
+          skipped = true;
+          continue;
+        }
+        known.push(seen);
+      }
+      if (!skipped || !known.length || known.includes(device)) return null;
       body = `Someone signed in to your account from ${device}. If this was you, there's nothing to do. If not, change your password now.`;
     }
     if (words.once === "hour") ref = `${event}:${new Date().toISOString().slice(0, 13)}`;

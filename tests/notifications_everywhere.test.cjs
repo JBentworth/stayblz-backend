@@ -296,9 +296,13 @@ test("account security: password and 2-step changes always alert; a sign-in only
   await accountStore.record("auth.mfa_failed", cat, cat); // once an hour
   await notifySettled();
   const got = await alertsOf(cat, "security");
-  assert.deepEqual(got.map((a) => a.chat_title), ["New sign-in", "Your password was changed", "Wrong 2-step code"]);
-  assert.ok(got[0].body.includes(phone));
-  assert.equal(got[0].link, "/account/security");
+  const titles = got.map((a) => a.chat_title);
+  assert.equal(titles.filter((title) => title === "New sign-in").length, 1);
+  assert.equal(titles.filter((title) => title === "Your password was changed").length, 1);
+  assert.equal(titles.filter((title) => title === "Wrong 2-step code").length, 1);
+  const alert = got.find((a) => a.chat_title === "New sign-in");
+  assert.ok(alert.body.includes(phone));
+  assert.equal(alert.link, "/account/security");
   // Can't be turned down.
   assert.equal((await call(cat, "/api/notifications/settings", { body: { categories: { security: "off" } } })).status, 400);
 });
