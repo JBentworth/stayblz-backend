@@ -2031,6 +2031,53 @@
     ]
   },
   {
+    "id": "weber-downs",
+    "name": "Weber Downs",
+    "city": "Ogden",
+    "state": "UT",
+    "surfaces": null,
+    "photo": null,
+    "website": null,
+    "racingOffice": null,
+    "horsemen": null,
+    "conditionBook": null,
+    "stallApplication": null,
+    "stakes": "https://www.uqhra.com/nominations",
+    "association": "https://www.uqhra.com/",
+    "bookkeeper": null,
+    "phone": null,
+    "sources": {
+      "city": "https://www.uqhra.com/racing-information",
+      "state": "https://www.uqhra.com/racing-information",
+      "surfaces": null
+    },
+    "lastVerified": "2026-12-17",
+    "contacts": [
+      {
+        "role": "Race track",
+        "sourceUrl": "https://www.uqhra.com/racing-information",
+        "lastVerified": "2026-12-17",
+        "address": "1000 N. 1200 W., Ogden, UT 84404"
+      },
+      {
+        "role": "UQHRA Secretary",
+        "name": "Haddie Hadley",
+        "sourceUrl": "https://www.uqhra.com/contact",
+        "lastVerified": "2026-12-17",
+        "phone": "(801) 389-5056",
+        "email": "Utahhorseracing@gmail.com"
+      },
+      {
+        "role": "UQHRA Treasurer",
+        "name": "Angi Kellett",
+        "sourceUrl": "https://www.uqhra.com/contact",
+        "lastVerified": "2026-12-17",
+        "phone": "(801) 391-8345",
+        "email": "akellettuqhra@gmail.com"
+      }
+    ]
+  },
+  {
     "id": "will-rogers-downs",
     "name": "Will Rogers Downs",
     "city": null,
