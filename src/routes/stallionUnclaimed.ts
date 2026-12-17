@@ -23,6 +23,7 @@ import {
 import { linkPlatformFarm } from "../lib/stallionFarms";
 import { listingAccess, needsPlan } from "../lib/stallionAccess";
 import { IMPORT_BATCH, photosFromImport, readImportFile } from "../lib/stallionImport";
+import { applyImportPhotos, importPhotoOptions, photoTotals } from "../lib/stallionPhotoRehost";
 import { claimAndAttach, fileIds } from "./stallionFiles";
 import { loadProfile, stallionsDown } from "./stallionsPublic";
 import { rememberAuctionMatches, rememberAuctionMatch } from "../lib/auction/match";
@@ -246,7 +247,8 @@ export function mountUnclaimedRoutes(router: Router) {
       } catch (e) {
         return badInput(res, e);
       }
-      const results: { row: number; status: string; message?: string; stallionId?: string }[] = [
+      const photoOptions = importPhotoOptions(req.body);
+      const results: { row: number; status: string; message?: string; stallionId?: string; photo?: string; photoReason?: string }[] = [
         ...file.errors.map((e) => ({ row: e.row, status: "error", message: e.message })),
       ];
       let batches = 0;
@@ -259,18 +261,31 @@ export function mountUnclaimedRoutes(router: Router) {
           return res.status(503).json({
             error: "The import stopped part way through. Run the same file again: horses already saved are updated, not duplicated.",
             code: "import_failed",
-            imported: summary(results),
+            imported: { ...summary(results), ...photoTotals(results) },
           });
         }
-        const batchResults = (data?.results as { row: number; status: string; stallionId?: string; message?: string }[]) ?? [];
+        const batchResults = (data?.results as { row: number; status: string; stallionId?: string; message?: string; photo?: string; photoReason?: string }[]) ?? [];
         const photos = photosFromImport(batch, batchResults);
         if (photos.length) {
-          const applied = await supabase.rpc("stallion_apply_import_photos", { p_rows: photos });
-          if (applied.error) return stallionsDown(res, applied.error);
-          const kept = new Map<number, string>(((applied.data ?? []) as { row: number; result: string }[]).map((item) => [item.row, item.result]));
+          let outcomes;
+          try {
+            outcomes = await applyImportPhotos(photos, photoOptions);
+          } catch (photoError) {
+            return stallionsDown(res, photoError as { code?: string; message?: string });
+          }
+          const byRow = new Map(outcomes.map((item) => [item.row, item]));
           for (const result of batchResults) {
-            if (kept.get(result.row) === "owner_photo")
-              result.message = result.message ? `${result.message} His uploaded photo was left as it is.` : "His uploaded photo was left as it is.";
+            const outcome = byRow.get(result.row);
+            if (!outcome || outcome.result === "blank") continue;
+            result.photo = outcome.result;
+            if (outcome.reason) result.photoReason = outcome.reason;
+            if (outcome.result === "skipped_owner_photo") {
+              const note = "His uploaded photo was left as it is.";
+              result.message = result.message ? `${result.message} ${note}` : note;
+            } else if (outcome.result === "failed" && outcome.reason) {
+              const note = `The photo was not copied (${outcome.reason}).`;
+              result.message = result.message ? `${result.message} ${note}` : note;
+            }
           }
         }
         results.push(...batchResults);
@@ -281,8 +296,14 @@ export function mountUnclaimedRoutes(router: Router) {
         results.map((row) => row.stallionId).filter((id): id is string => !!id),
       );
       const totals = summary(results);
-      void accountStore.record("stallion.imported", null, me(req).id, { ...totals, batches });
-      res.status(file.errors.length && !file.rows.length ? 400 : 200).json({ format: file.format, batches, ...totals, results });
+      void accountStore.record("stallion.imported", null, me(req).id, { ...totals, batches, ...photoTotals(results) });
+      res.status(file.errors.length && !file.rows.length ? 400 : 200).json({
+        format: file.format,
+        batches,
+        ...totals,
+        ...photoTotals(results),
+        results,
+      });
     }),
   );
 
