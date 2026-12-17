@@ -54,6 +54,31 @@ export function isoToday(now = new Date()) {
   return new Intl.DateTimeFormat("en-CA", { timeZone: "America/Denver", year: "numeric", month: "2-digit", day: "2-digit" }).format(now);
 }
 
+export function knownSale(slug: string, year: number, code: string) {
+  return VERIFIED_SALES.find((item) => item.houseSlug === slug && item.year === year && item.saleCode === code);
+}
+
+/** A directory card needs a date, and a finished sale also needs horses or a results link. */
+export function saleIsShown(sale: { when: string | null; startDate: string | null; hipCount: number | null; resultsUrl: string | null }) {
+  const horses = typeof sale.hipCount === "number" && sale.hipCount > 0;
+  const results = !!sale.resultsUrl;
+  if (!sale.startDate && !horses && !results) return false;
+  if (sale.when === "past" || sale.when == null) return horses || results;
+  return true;
+}
+
+export function orderSales<T extends { when: string | null; startDate: string | null; name: string }>(rows: T[]) {
+  const rank = (row: T) => (row.when === "upcoming" || row.when === "live" ? 0 : row.when === "past" ? 1 : 2);
+  return [...rows].sort((a, b) => {
+    const group = rank(a) - rank(b);
+    if (group) return group;
+    const as = a.startDate || "";
+    const bs = b.startDate || "";
+    if (rank(a) === 0) return as.localeCompare(bs) || a.name.localeCompare(b.name);
+    return bs.localeCompare(as) || a.name.localeCompare(b.name);
+  });
+}
+
 export function saleWindow(start: string | null, end: string | null, today: string): "upcoming" | "live" | "past" | null {
   if (!start || !/^\d{4}-\d{2}-\d{2}$/.test(start)) return null;
   const last = end && /^\d{4}-\d{2}-\d{2}$/.test(end) ? end : start;
@@ -162,8 +187,9 @@ export const VERIFIED_SALES: CalendarSale[] = [
 
   sale({ source: "heritage-place", houseSlug: "heritage-place", houseName: "Heritage Place", breed: "QH", website: "https://heritageplace.com", saleCode: "winter", name: "Winter Mixed Sale", start: "2027-01-14", end: "2027-01-16", location: "Oklahoma City, Oklahoma", country: "US", catalogUrl: "https://heritageplace.com/services/49th-annual-winter-mixed-sale/", listedHips: 1063 }),
   sale({ source: "heritage-place", houseSlug: "heritage-place", houseName: "Heritage Place", breed: "QH", website: "https://heritageplace.com", saleCode: "summer", name: "Summer Mixed Online Sale", start: "2027-06-01", end: "2027-06-03", location: "Online", country: "US", catalogUrl: "https://heritageplace.com/", listedHips: null }),
-  sale({ source: "heritage-place", houseSlug: "heritage-place", houseName: "Heritage Place", breed: "QH", website: "https://heritageplace.com", saleCode: "yearling", name: "Quarter Horse Yearling Sale", start: "2026-09-16", end: "2026-09-19", location: "Oklahoma City, Oklahoma", country: "US", catalogUrl: "https://heritageplace.com/", listedHips: null }),
-  sale({ source: "heritage-place", houseSlug: "heritage-place", houseName: "Heritage Place", breed: "QH", website: "https://heritageplace.com", saleCode: "fall", name: "Fall Mixed Sale", start: "2026-11-05", end: "2026-11-07", location: "Oklahoma City, Oklahoma", country: "US", catalogUrl: "https://heritageplace.com/", listedHips: null }),
+  sale({ source: "heritage-place", houseSlug: "heritage-place", houseName: "Heritage Place", breed: "QH", website: "https://heritageplace.com", saleCode: "yearling", name: "Quarter Horse Yearling Sale", start: "2027-09-22", end: "2027-09-25", location: "Oklahoma City, Oklahoma", country: "US", catalogUrl: "https://heritageplace.com/", listedHips: null }),
+  sale({ source: "heritage-place", houseSlug: "heritage-place", houseName: "Heritage Place", breed: "QH", website: "https://heritageplace.com", saleCode: "fall", name: "Fall Mixed Sale", start: "2027-11-04", end: "2027-11-06", location: "Oklahoma City, Oklahoma", country: "US", catalogUrl: "https://heritageplace.com/", listedHips: null }),
+  sale({ source: "heritage-place", houseSlug: "heritage-place", houseName: "Heritage Place", breed: "QH", website: "https://heritageplace.com", saleCode: "champions", name: "Champions of the Future Online Sale", start: "2027-12-07", end: "2027-12-09", location: "Online", country: "US", catalogUrl: "https://heritageplace.com/", listedHips: null }),
 
   sale({ source: "ruidoso", houseSlug: "ruidoso", houseName: "Ruidoso Horse Sales", breed: "QH", website: "https://www.raceruidoso.com", saleCode: "nm-bred", name: "New Mexico-Bred Yearling Sale", start: "2026-08-15", end: "2026-08-15", location: "Ruidoso Downs, New Mexico", country: "US", catalogUrl: "https://www.raceruidoso.com/horse-sales", listedHips: null }),
   sale({ source: "ruidoso", houseSlug: "ruidoso", houseName: "Ruidoso Horse Sales", breed: "QH", website: "https://www.raceruidoso.com", saleCode: "select", name: "Ruidoso Select Yearling Sale", start: "2026-09-04", end: "2026-09-05", location: "Ruidoso Downs, New Mexico", country: "US", catalogUrl: "https://www.raceruidoso.com/horse-sales", listedHips: null }),
@@ -186,6 +212,125 @@ export const CALENDAR_SOURCES: { id: string; url: string }[] = [
   { id: "los-alamitos", url: "https://www.losalamitosequinesale.com/" },
   { id: "tqha", url: "https://www.tqha.com/events/annual-yearling-sale/" },
 ];
+
+export type HouseContact = {
+  websiteUrl: string;
+  phone: string | null;
+  email: string | null;
+  fax: string | null;
+  address: string | null;
+  mailingAddress: string | null;
+  consignmentUrl: string | null;
+  contactNotes: string | null;
+};
+
+/** Official contacts read from each house's own site. A missing field was not published there. */
+export const HOUSE_CONTACTS: Record<string, HouseContact> = {
+  keeneland: {
+    websiteUrl: "https://www.keeneland.com/sales",
+    phone: "859-254-3412",
+    email: null,
+    fax: null,
+    address: "4201 Versailles Road, Lexington, Kentucky 40510",
+    mailingAddress: null,
+    consignmentUrl: "https://www.keeneland.com/sales",
+    contactNotes: "Toll free 800-456-3412",
+  },
+  "fasig-tipton": {
+    websiteUrl: "https://www.fasigtipton.com",
+    phone: "859-255-1555",
+    email: "info@fasigtipton.com",
+    fax: "859-254-0794",
+    address: "2400 Newtown Pike, Lexington, KY 40511",
+    mailingAddress: null,
+    consignmentUrl: "https://www.fasigtipton.com",
+    contactNotes: null,
+  },
+  obs: {
+    websiteUrl: "https://obssales.com",
+    phone: "352-237-2154",
+    email: "obs@obssales.com",
+    fax: null,
+    address: "1701 SW 60th Avenue, Ocala, FL 34474",
+    mailingAddress: null,
+    consignmentUrl: "https://obssales.com/sales-calendar/",
+    contactNotes: null,
+  },
+  ctba: {
+    websiteUrl: "https://www.ctba.com",
+    phone: null,
+    email: null,
+    fax: null,
+    address: null,
+    mailingAddress: null,
+    consignmentUrl: null,
+    contactNotes: null,
+  },
+  tattersalls: {
+    websiteUrl: "https://www.tattersalls.com",
+    phone: null,
+    email: null,
+    fax: null,
+    address: "Newmarket, England",
+    mailingAddress: null,
+    consignmentUrl: "https://www.tattersalls.com",
+    contactNotes: null,
+  },
+  "magic-millions": {
+    websiteUrl: "https://www.magicmillions.com.au",
+    phone: null,
+    email: null,
+    fax: null,
+    address: null,
+    mailingAddress: null,
+    consignmentUrl: "https://www.magicmillions.com.au/sales-list/",
+    contactNotes: null,
+  },
+  "heritage-place": {
+    websiteUrl: "https://heritageplace.com",
+    phone: "405-682-4551",
+    email: "info@heritageplace.com",
+    fax: "405-686-1267",
+    address: "2829 S. MacArthur Blvd., Oklahoma City, Oklahoma 73128",
+    mailingAddress: null,
+    consignmentUrl: "https://heritageplace.com/",
+    contactNotes: "Consignments: Leslie@heritageplace.com",
+  },
+  ruidoso: {
+    websiteUrl: "https://www.raceruidoso.com/horse-sales",
+    phone: "575-378-4474",
+    email: "dreed@raceruidoso.com",
+    fax: "575-378-4788",
+    address: null,
+    mailingAddress: null,
+    consignmentUrl: "https://www.raceruidoso.com/horse-sales",
+    contactNotes: "Also wwiggins@raceruidoso.com",
+  },
+  "los-alamitos": {
+    websiteUrl: "https://www.losalamitosequinesale.com",
+    phone: "714-236-1755",
+    email: "office@pcqhra.com",
+    fax: null,
+    address: "Los Alamitos Race Course, Cypress, California",
+    mailingAddress: "P.O. Box 919, Los Alamitos, CA 90720",
+    consignmentUrl: "https://www.losalamitosequinesale.com",
+    contactNotes: null,
+  },
+  tqha: {
+    websiteUrl: "https://www.tqha.com",
+    phone: "512-458-5202",
+    email: null,
+    fax: "512-458-1713",
+    address: "14 N Main Street, Suite B, Elgin, TX 78621",
+    mailingAddress: null,
+    consignmentUrl: "https://www.tqha.com/events/annual-yearling-sale/",
+    contactNotes: "Toll free 800-945-6157. Sale ring: Exposition Hall at The Freeman, San Antonio, Texas",
+  },
+};
+
+export function houseContact(slug: string) {
+  return HOUSE_CONTACTS[slug] ?? null;
+}
 
 function codeFrom(name: string) {
   const code = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 32);
