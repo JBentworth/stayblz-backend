@@ -374,6 +374,32 @@ Autopilot stays off for each barn until that barn turns it on. Imported invoices
 
 To roll back, set `FEATURE_AI_COLLECTIONS` to anything other than `on`, reload the API, and deploy the previous website. Saved notes stay in the two new tables and are no longer read.
 
+## Inventory trainer details
+
+No new table. A barn's trainer notes live on the existing `member_horses.inventory` JSON, under `trainer`. `PATCH /api/inventory/:id/trainer` is for that stable's owner or manager. Members of the stable can read it. Another stable cannot. Private notes are stored and are not emailed.
+
+A linked owner's horse can add registration, color, pedigree, and the line "Registry papers on file" when that horse is `registry_documented`. The page never says "Verified owner".
+
+To roll back, deploy the previous API commit and the previous website. Saved `trainer` objects stay in `inventory` and are no longer read. Nothing is dropped.
+
 ## Dam's sire
 
 `owner_horses.dam_sire` is a nullable name, up to 80 characters, the same limit as sire and dam. The horse read returns it as `damSire`. A save that leaves `damSire` out does not change it. To remove the column, with Jason's approval, after this API is no longer deployed: apply `migrations/202612210001_horse_dam_sire.down.sql`. It drops only that column.
+
+## Billing: dispute money with Stripe
+
+Nothing to switch off. These run only while `BILLING_PROVIDER=stripe`. With the test processor (the default), no dispute money is moved and these functions are never called.
+
+Apply, after the billing migrations and before setting `BILLING_PROVIDER=stripe`:
+
+`migrations/202612120004_billing_dispute_transfers.sql`
+
+`migrations/202612140004_billing_dispute_retries.sql`
+
+Undo, with Jason's approval, after `BILLING_PROVIDER` is no longer `stripe` and that API is no longer deployed:
+
+`migrations/202612140004_billing_dispute_retries.down.sql`
+
+`migrations/202612120004_billing_dispute_transfers.down.sql`
+
+The first puts the earlier dispute functions back. The second drops the record of dispute money moves. Any dispute still open then has to be matched by hand between the stable's Stripe account and the books. Disputes, the books and billing events stay.
