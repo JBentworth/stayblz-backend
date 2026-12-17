@@ -904,3 +904,44 @@ test("customer page: totals, horses and shares, every invoice, charges waiting; 
   assert.equal((await call(ann, `/api/workspace/billing/clients/${c}`, { team: other.data.stable.id })).status, 404);
   assert.equal((await sb(dan, `/clients/${c}`)).status, 403, "members can't");
 });
+
+test("a paid action needs a card or bank on file once paywalls are on; staff and test mode are not blocked", async () => {
+  await db.query("update billing_settings set enforce_paywalls = true");
+  process.env.FEATURE_BANK_LINK = "on";
+  process.env.FEATURE_AI_COLLECTIONS = "on";
+  process.env.FEATURE_NOMINATION_MAIL = "on";
+  try {
+    const blocked = await call(cat, "/api/billing/subscriptions", { body: { planId: "tv_monthly", key: key() } });
+    assert.equal(blocked.status, 402, JSON.stringify(blocked.data));
+    assert.equal(blocked.data.code, "PAYMENT_METHOD_REQUIRED");
+    assert.match(blocked.data.error, /card or bank account/);
+    const buy = await call(cat, "/api/billing/purchases", { body: { productId: "feature_listing", key: key() } });
+    assert.equal(buy.status, 402, JSON.stringify(buy.data));
+    const status = await call(cat, "/api/billing/payment-method-status");
+    assert.deepEqual(status.data, { hasPaymentMethodOnFile: false, paymentMethodCount: 0 });
+    assert.equal((await call(cat, "/api/billing/overview")).data.hasPaymentMethodOnFile, false);
+    assert.equal((await call(fay, "/api/billing/subscriptions", { body: { planId: "tv_monthly", key: key() } })).status, 400, "staff are not asked for a card");
+    const link = await call(cat, "/api/workspace/billing/bank/link-token", { method: "POST", team: stable, body: {} });
+    assert.equal(link.status, 402, JSON.stringify(link.data));
+    const collections = await call(cat, "/api/workspace/billing/collections/settings", { method: "PUT", team: stable, body: { enabled: true } });
+    assert.equal(collections.status, 402, JSON.stringify(collections.data));
+    const mail = await call(cat, "/api/nominations/mail", { method: "POST", body: { horseId: horses["Solo Run"], raceId: horses["Solo Run"] } });
+    assert.equal(mail.status, 402, JSON.stringify(mail.data));
+    const card = await call(cat, "/api/billing/methods", { body: { type: "card", token: "tok_visa", expMonth: 12, expYear: 2030, holderName: "Cat Carter" } });
+    assert.equal(card.status, 201, JSON.stringify(card.data));
+    const bank = await call(cat, "/api/billing/methods", { body: { type: "bank", token: "btok_ok", holderName: "Cat Carter" } });
+    assert.equal(bank.status, 201, JSON.stringify(bank.data));
+    assert.equal(bank.data.method.type, "bank");
+    assert.equal(bank.data.method.last4, "6789");
+    const ready = await call(cat, "/api/billing/payment-method-status");
+    assert.equal(ready.data.hasPaymentMethodOnFile, true);
+    assert.equal(ready.data.paymentMethodCount, 2);
+    const sub = await call(cat, "/api/billing/subscriptions", { body: { planId: "tv_monthly", key: key() } });
+    assert.equal(sub.status, 201, JSON.stringify(sub.data));
+  } finally {
+    await db.query("update billing_settings set enforce_paywalls = false");
+    delete process.env.FEATURE_BANK_LINK;
+    delete process.env.FEATURE_AI_COLLECTIONS;
+    delete process.env.FEATURE_NOMINATION_MAIL;
+  }
+});
