@@ -7,6 +7,7 @@ import { startBillingSchedule } from './lib/billing/schedule';
 import { startFormFavIndex } from './lib/formFavIndex';
 import { startFormFavSync } from './lib/formFavSync';
 import { startFormFavHistory } from './lib/formFavHistory';
+import { startFormFavCapture } from './lib/formFavCapture';
 import { startChatSchedule } from './lib/chatSchedule';
 import { startPaddockReminders } from './lib/paddockReminders';
 import { startTaskReminders } from './lib/teamTaskReminders';
@@ -46,8 +47,10 @@ app.listen(port, '0.0.0.0', () => {
     console.log('FormFav index schedule on.');
     // After each refresh: linked horses' details, race logs and alerts (Virtual Stayblz / owned horses).
     startFormFavSync();
-    // After each refresh: finished days into the year-long race history (production, or FORMFAV_HISTORY=on).
+    // After each refresh: finished days into the permanent race history (production, or FORMFAV_HISTORY=on).
     if (startFormFavHistory()) console.log('FormFav race history on.');
+    // After each refresh: today's cards, predictions, track bias and results into the snapshot archive.
+    if (startFormFavCapture()) console.log('FormFav card capture on.');
   }
   // Scheduled updates in Stayblz Chat (Philippine times), checked every minute while awake.
   if (startChatSchedule()) console.log('Chat schedule on.');

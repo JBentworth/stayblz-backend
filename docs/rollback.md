@@ -1,3 +1,11 @@
+# Permanent FormFav racing archive
+
+Pre-merge `main` on 2026-12-17 was `3e64bbe40794e1d0541d46ebc1aea8a31ab567dd`. Adds deduplicated raw JSONB snapshot storage (`formfav_snapshots`) and 8 structured catalog tables (`formfav_meetings`, `formfav_cards`, `formfav_entries`, `formfav_horse_profiles`, `formfav_person_profiles`, `formfav_predictions`, `formfav_track_bias`, `formfav_workouts`), and disables the 365-day FormFav history prune so historical data is retained permanently.
+
+Migration `migrations/202612270002_formfav_archive.sql` is not applied by deploy and degrades gracefully (logging once and continuing without 500s) until applied on EC2.
+
+To roll this back, deploy `3e64bbe40794e1d0541d46ebc1aea8a31ab567dd` and reload. To drop the added archive tables after rollback, apply the matching `.down.sql` migration with approval.
+
 # Race purse and claiming price
 
 Pre-merge `main` on 2026-12-17 was `dfd630a180e61062a05d54d6438788b24e850fe7`. This release adds the purse and claiming price to race lists, race detail, entries, results, and the FormFav dashboard. They come from FormFav `prizeMoney`, Equibase `purse_usd` and per-runner `claim_price_usd`, and The Racing API `prize` plus unambiguous claiming conditions. The apprentice weight `claim` stays separate.
