@@ -311,6 +311,8 @@ const MIGRATIONS = [
   "202612140004_billing_dispute_retries.sql",
   // Not applied to production. Records who accepted the bank-link consent.
   "202612260005_bank_link_consent.sql",
+  // Not applied to production. Telnyx numbers, opt-outs, and usage wait for approval.
+  "202612260007_sms_telnyx.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */
