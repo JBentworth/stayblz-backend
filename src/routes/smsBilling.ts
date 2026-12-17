@@ -7,6 +7,7 @@ import { asyncRoute } from "../middleware/asyncRoute";
 import { isUuid as uuidOk } from "../middleware/stable";
 import type { StableRequest } from "../middleware/stable";
 import { assignNumber, clientThread, deliverText, smsUsage, textInvoice, SmsError } from "../lib/smsDelivery";
+import { BillingError, billingErrorJson } from "../lib/billing/errors";
 
 const router = Router();
 const st = (req: Request) => (req as StableRequest).stable;
@@ -26,6 +27,7 @@ router.use((req, res, next) => {
 });
 
 function fail(res: Response, error: unknown) {
+  if (error instanceof BillingError) return res.status(error.status).json(billingErrorJson(error));
   if (error instanceof SmsError) {
     const blocked = error;
     res.status(blocked.status).json({ error: blocked.message, message: blocked.message, code: blocked.code });
