@@ -53,6 +53,8 @@ test("the hub flag is exact, and a track page lists only links read from the tra
   assert.equal(list.body.tracks[0].state, "KY");
   assert.match(list.body.tracks[0].sources.city, /^https:\/\/en\.wikipedia\.org\//);
   assert.equal(list.body.tracks[0].photo.takedown, false);
+  assert.ok(list.body.tracks[0].photo.url);
+  assert.ok(list.body.tracks[0].photo.credit);
   assert.match(list.body.tracks[0].photo.licence, /^(CC BY|CC BY-SA|CC0|Public domain)/);
   assert.match(list.body.tracks[0].photo.creditUrl, /^https:\/\/commons\.wikimedia\.org\//);
   assert.equal(list.body.tracks[0].lastVerified, "2026-12-16");
@@ -67,6 +69,11 @@ test("the hub flag is exact, and a track page lists only links read from the tra
   assert.equal(detail.body.track.stallApplication, null);
   assert.match(detail.body.track.association, /^https:\/\/nationalhbpa\.com\/kentucky-hbpa\/?$/);
   assert.equal(detail.body.track.phone, "+15026364400");
+  const churchillOffice = detail.body.track.contacts.find((row) => row.role === "Main office");
+  assert.equal(churchillOffice.phone, "502.636.4400");
+  assert.match(churchillOffice.address, /700 Central Ave/);
+  assert.match(churchillOffice.sourceUrl, /^https:\/\/www\.churchilldowns\.com\//);
+  assert.equal(JSON.stringify(detail.body.track.contacts).includes("null"), false);
   assert.equal(detail.body.track.city, "Louisville");
 
   const quiet = await get("/api/nominations/tracks/los-alamitos");
@@ -77,9 +84,23 @@ test("the hub flag is exact, and a track page lists only links read from the tra
   assert.equal(quiet.body.track.state, "CA");
   assert.equal(quiet.body.track.association, null);
 
+  const laurelDetail = await get("/api/nominations/tracks/laurel-park-race-track");
+  const bookkeeper = laurelDetail.body.track.contacts.find((row) => row.role === "Horsemen's bookkeeper");
+  assert.equal(bookkeeper.name, "Kathryn Size");
+  assert.equal(bookkeeper.email, "ksize@marylandracing.com");
+  assert.match(bookkeeper.sourceUrl, /^https:\/\/laurelpark\.com\//);
+
+  const laurel = await get("/api/nominations/tracks?q=laurel");
+  assert.equal(laurel.body.tracks[0].name, "Laurel Park");
+  assert.match(laurel.body.tracks[0].sources.city, /^https:\/\/en\.wikipedia\.org\//);
+  const delaware = await get("/api/nominations/tracks/delaware-park-casino");
+  assert.equal(delaware.body.track.name, "Delaware Park");
+
   assert.equal((await get("/api/nominations/tracks/not-a-track")).status, 404);
   const state = await get("/api/nominations/tracks?q=ky");
   assert.ok(state.body.tracks.some((row) => row.id === "churchill-downs"));
+  const city = await get("/api/nominations/tracks?q=aurora");
+  assert.ok(city.body.tracks.some((row) => row.id === "arapahoe-park"));
 
   const days = hub.nextRaceDays(
     hub.hubTracks.find((row) => row.id === "churchill-downs"),
@@ -93,8 +114,31 @@ test("the hub flag is exact, and a track page lists only links read from the tra
     assert.equal(row.lastVerified, "2026-12-16");
     if (!row.photo) continue;
     assert.equal(row.photo.takedown, false);
+    if (row.photo.type === "social_embed") {
+      assert.equal(row.photo.platform, "x");
+      assert.match(row.photo.postUrl, /^https:\/\/(x\.com|twitter\.com)\//);
+      assert.match(row.photo.handle, /^[A-Za-z0-9_]+$/);
+      assert.match(row.photo.credit, /^Photo: @/);
+      continue;
+    }
+    assert.match(row.photo.url, /^https:\/\//);
+    assert.equal(typeof row.photo.credit, "string");
+    assert.ok(row.photo.credit.length > 1);
     assert.match(row.photo.licence, /^(CC BY|CC BY-SA|CC0|Public domain)/);
-    assert.match(row.photo.creditUrl, /^https:\/\/commons\.wikimedia\.org\//);
+    assert.match(row.photo.creditUrl, /^https:\/\/(commons\.wikimedia\.org|www\.flickr\.com)\//);
+    if (row.photo.url.includes("commons.wikimedia.org")) {
+      assert.match(row.photo.url, /[?&]width=960$/);
+    }
+  }
+  for (const row of hub.hubTracks) {
+    assert.ok(Array.isArray(row.contacts));
+    for (const contact of row.contacts) {
+      assert.equal(typeof contact.role, "string");
+      assert.ok(contact.role.length > 1);
+      assert.match(contact.sourceUrl, /^https:\/\//);
+      assert.ok(contact.phone || contact.email || contact.address);
+      assert.equal(JSON.stringify(contact).includes("null"), false);
+    }
   }
 
   process.env.FEATURE_NOMINATIONS_HUB = "off";

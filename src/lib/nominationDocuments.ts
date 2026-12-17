@@ -324,12 +324,39 @@ async function paperAccess(horseId: string, viewer: string, write: boolean) {
   return opened;
 }
 
+async function ownerCopies(filter: { nomination_id?: string; horse_id?: string; race_id?: string }) {
+  let query = supabase.from("nomination_owner_documents").select("*").order("created_at", { ascending: false }).limit(50);
+  if (filter.nomination_id) query = query.eq("nomination_id", filter.nomination_id);
+  if (filter.horse_id) query = query.eq("horse_id", filter.horse_id);
+  if (filter.race_id) query = query.eq("race_id", filter.race_id);
+  const { data, error } = await query;
+  if (error) throw new NominationError(503, "Nominations are unavailable.", "unavailable");
+  return data ?? [];
+}
+
+/**
+ * The race page calls this with the same race id as GET /api/nominations/races/:id
+ * and the schedule horse id (an owner horse). That horse is often eligible for the
+ * race without a horse_nominations row. Paperwork and reminders do not need one.
+ * Copies already saved for this horse and race are returned either way.
+ */
 export async function listOwnerDocuments(viewer: string, horseId: string, raceId: string) {
   const opened = await paperAccess(horseId, viewer, false);
-  const nomination = await nominationFor(horseId, raceId);
-  const { data, error } = await supabase.from("nomination_owner_documents").select("*").eq("nomination_id", nomination.id).order("created_at", { ascending: false }).limit(50);
-  if (error) throw new NominationError(503, "Nominations are unavailable.", "unavailable");
-  return { documents: await withUrl(data ?? [], ownerView), canDelete: opened.level === "edit" || opened.access.role !== "provider" };
+  const canDelete = opened.level === "edit" || opened.access.role !== "provider";
+  let nomination: Record<string, unknown> | null = null;
+  try {
+    nomination = await nominationFor(horseId, raceId);
+  } catch (err) {
+    if (!(err instanceof NominationError) || err.status !== 404) throw err;
+  }
+  if (nomination) {
+    return { documents: await withUrl(await ownerCopies({ nomination_id: String(nomination.id) }), ownerView), canDelete };
+  }
+  if (!isUuid(raceId)) throw new NominationError(404, "That nomination was not found.", "not_found");
+  const race = await supabase.from("nomination_races").select("id").eq("id", raceId).maybeSingle();
+  if (race.error) throw new NominationError(503, "Nominations are unavailable.", "unavailable");
+  if (!race.data) throw new NominationError(404, "That nomination was not found.", "not_found");
+  return { documents: await withUrl(await ownerCopies({ horse_id: horseId, race_id: raceId }), ownerView), canDelete };
 }
 
 export async function addOwnerDocument(viewer: string, horseId: string, raceId: string, input: { title: string; kind: string; deadlineId?: string | null; body: Buffer }) {

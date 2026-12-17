@@ -5,13 +5,7 @@
     "city": "Aurora",
     "state": "CO",
     "surfaces": null,
-    "photo": {
-      "url": "https://upload.wikimedia.org/wikipedia/commons/6/66/Bally%27s_Arapahoe_Park_logo.png?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
-      "credit": "Bally's Corporation",
-      "creditUrl": "https://commons.wikimedia.org/wiki/File:Bally%27s_Arapahoe_Park_logo.png",
-      "licence": "Public domain",
-      "takedown": false
-    },
+    "photo": null,
     "website": "https://casinos.ballys.com/arapahoe-park/",
     "racingOffice": null,
     "horsemen": null,
@@ -26,7 +20,16 @@
       "state": "https://en.wikipedia.org/wiki/Arapahoe_Park",
       "surfaces": null
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": [
+      {
+        "role": "Main office",
+        "sourceUrl": "https://casinos.ballys.com/arapahoe-park/",
+        "lastVerified": "2026-12-16",
+        "phone": "303-690-2400",
+        "address": "26000 East Quincy Avenue, Aurora, Colorado 80016"
+      }
+    ]
   },
   {
     "id": "arizona-downs",
@@ -49,7 +52,8 @@
       "state": "https://en.wikipedia.org/wiki/Arizona_Downs",
       "surfaces": null
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": []
   },
   {
     "id": "belmont",
@@ -60,10 +64,10 @@
       "dirt"
     ],
     "photo": {
-      "url": "https://upload.wikimedia.org/wikipedia/commons/9/97/Belmont_Park_aerial_2021.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
-      "credit": "Antony-22",
-      "creditUrl": "https://commons.wikimedia.org/wiki/File:Belmont_Park_aerial_2021.jpg",
-      "licence": "CC BY-SA 4.0",
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Belmont_Park_grandstand.jpg?width=960",
+      "credit": "nakashi",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Belmont_Park_grandstand.jpg",
+      "licence": "CC BY-SA 2.0",
       "takedown": false
     },
     "website": "https://www.nyra.com/belmont/",
@@ -80,7 +84,40 @@
       "state": "https://en.wikipedia.org/wiki/Belmont_Park",
       "surfaces": "https://en.wikipedia.org/wiki/Belmont_Park"
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": [
+      {
+        "role": "Racing relations",
+        "sourceUrl": "https://www.nyra.com/belmont/horsemen/racing-relations",
+        "lastVerified": "2026-12-16",
+        "name": "Gabrielle Migliore",
+        "phone": "(518) 974-5327",
+        "email": "gmigliore@nyrainc.com",
+        "hours": "Wednesday through Sunday, opening at 9:00am"
+      },
+      {
+        "role": "Horsemen's bookkeeper",
+        "sourceUrl": "https://www.nyra.com/belmont/horsemen/racing-relations",
+        "lastVerified": "2026-12-16",
+        "phone": "516-274-3088",
+        "email": "hb@nyrainc.com"
+      },
+      {
+        "role": "Horsemen's association",
+        "sourceUrl": "https://www.nyra.com/belmont/horsemen/racing-relations",
+        "lastVerified": "2026-12-16",
+        "name": "New York Thoroughbred Horsemen's Association",
+        "email": "info@nytha.com"
+      },
+      {
+        "role": "Racing commission",
+        "sourceUrl": "https://www.nyra.com/belmont/horsemen/racing-relations",
+        "lastVerified": "2026-12-16",
+        "name": "New York State Gaming Commission",
+        "phone": "(718) 641-6906",
+        "hours": "Wednesday-Sunday, 8:00am-4:00pm"
+      }
+    ]
   },
   {
     "id": "belterra-park-gaming-and-entertainment-center",
@@ -91,10 +128,12 @@
       "turf"
     ],
     "photo": {
-      "url": "https://upload.wikimedia.org/wikipedia/commons/9/9e/Belterra_Park_logo.svg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
-      "credit": "Belterra Park Gaming & Entertainment Center",
-      "creditUrl": "https://commons.wikimedia.org/wiki/File:Belterra_Park_logo.svg",
-      "licence": "Public domain",
+      "type": "social_embed",
+      "platform": "x",
+      "postUrl": "https://x.com/BelterraPark/status/2102471013346767317",
+      "handle": "BelterraPark",
+      "credit": "Photo: @BelterraPark on X",
+      "creditUrl": "https://x.com/BelterraPark/status/2102471013346767317",
       "takedown": false
     },
     "website": null,
@@ -111,7 +150,8 @@
       "state": "https://en.wikipedia.org/wiki/Belterra_Park_Gaming_%26_Entertainment_Center",
       "surfaces": "https://en.wikipedia.org/wiki/Belterra_Park_Gaming_%26_Entertainment_Center"
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": []
   },
   {
     "id": "canterbury-park",
@@ -120,7 +160,7 @@
     "state": "MN",
     "surfaces": null,
     "photo": {
-      "url": "https://upload.wikimedia.org/wikipedia/commons/6/62/Canterburyparkfront.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Canterburyparkfront.jpg?width=960",
       "credit": "RxS at English Wikipedia",
       "creditUrl": "https://commons.wikimedia.org/wiki/File:Canterburyparkfront.jpg",
       "licence": "Public domain",
@@ -140,7 +180,18 @@
       "state": "https://en.wikipedia.org/wiki/Canterbury_Park",
       "surfaces": null
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": [
+      {
+        "role": "Main office",
+        "sourceUrl": "https://www.canterburypark.com/",
+        "lastVerified": "2026-12-16",
+        "phone": "952.445.7223",
+        "email": "cby@canterburypark.com",
+        "address": "1100 Canterbury Rd, Shakopee, MN 55379",
+        "hours": "Open 24/7/365"
+      }
+    ]
   },
   {
     "id": "churchill-downs",
@@ -149,10 +200,10 @@
     "state": "KY",
     "surfaces": null,
     "photo": {
-      "url": "https://upload.wikimedia.org/wikipedia/commons/1/19/Churchill_Downs_-_Louisville_Kentucky.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
-      "credit": "TEDD LiGGETT",
-      "creditUrl": "https://commons.wikimedia.org/wiki/File:Churchill_Downs_-_Louisville_Kentucky.jpg",
-      "licence": "CC BY-SA 4.0",
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/University_of_Louisville_marching_band,_Churchill_Downs_Twin_Spires.jpg?width=960",
+      "credit": "Richard Hurt",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:University_of_Louisville_marching_band,_Churchill_Downs_Twin_Spires.jpg",
+      "licence": "CC BY 2.0",
       "takedown": false
     },
     "website": "https://www.churchilldowns.com/",
@@ -169,7 +220,16 @@
       "state": "https://en.wikipedia.org/wiki/Churchill_Downs",
       "surfaces": null
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": [
+      {
+        "role": "Main office",
+        "sourceUrl": "https://www.churchilldowns.com/",
+        "lastVerified": "2026-12-16",
+        "phone": "502.636.4400",
+        "address": "700 Central Ave, Louisville, KY, 40208"
+      }
+    ]
   },
   {
     "id": "colonial-downs",
@@ -180,10 +240,10 @@
       "turf"
     ],
     "photo": {
-      "url": "https://upload.wikimedia.org/wikipedia/commons/d/d5/Colonial_Downs.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
-      "credit": "tvnewsbadge",
-      "creditUrl": "https://commons.wikimedia.org/wiki/File:Colonial_Downs.jpg",
-      "licence": "CC BY 2.0",
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/A_race_at_Colonial_Downs_in_New_Kent_County,_Virginia_2019.jpg?width=960",
+      "credit": "Calstanhope",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:A_race_at_Colonial_Downs_in_New_Kent_County,_Virginia_2019.jpg",
+      "licence": "CC BY-SA 4.0",
       "takedown": false
     },
     "website": "https://rosiesgaming.com/racing/",
@@ -200,7 +260,26 @@
       "state": "https://en.wikipedia.org/wiki/Colonial_Downs",
       "surfaces": "https://en.wikipedia.org/wiki/Colonial_Downs"
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": [
+      {
+        "role": "Main office",
+        "sourceUrl": "https://rosiesgaming.com/racing/",
+        "lastVerified": "2026-12-16",
+        "phone": "804-557-5684",
+        "address": "10515 Colonial Downs Parkway, New Kent, VA 23124"
+      },
+      {
+        "role": "Horsemen's bookkeeper",
+        "sourceUrl": "https://rosiesgaming.com/horsemens-bookkeeper/",
+        "lastVerified": "2026-12-16",
+        "phone": "804-557-5418",
+        "email": "bookkeeping@colonialdowns.com",
+        "fax": "804-557-5494",
+        "address": "10515 Colonial Downs Pkwy, New Kent, VA 23124",
+        "hours": "Non-racing: 9AM until 5PM. Race meet: Tuesday, Wednesday, Thursday and Saturday, 9AM until the last race"
+      }
+    ]
   },
   {
     "id": "del-mar",
@@ -211,9 +290,9 @@
       "turf"
     ],
     "photo": {
-      "url": "https://upload.wikimedia.org/wikipedia/commons/5/5a/Del-Mar-Race-Track.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
-      "credit": "No machine-readable author provided. Intersofia assumed (based on copyright claims).",
-      "creditUrl": "https://commons.wikimedia.org/wiki/File:Del-Mar-Race-Track.jpg",
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Del_Mar_Racetrack,_July_2008.jpg?width=960",
+      "credit": "Andrew Chen",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Del_Mar_Racetrack,_July_2008.jpg",
       "licence": "CC BY-SA 3.0",
       "takedown": false
     },
@@ -231,7 +310,15 @@
       "state": "https://en.wikipedia.org/wiki/Del_Mar_Fairgrounds",
       "surfaces": "https://en.wikipedia.org/wiki/Del_Mar_Fairgrounds"
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": [
+      {
+        "role": "Racing office",
+        "sourceUrl": "https://www.dmtc.com/horsemen",
+        "lastVerified": "2026-12-16",
+        "phone": "(858) 792-4230"
+      }
+    ]
   },
   {
     "id": "delaware-park-casino",
@@ -240,7 +327,7 @@
     "state": "DE",
     "surfaces": null,
     "photo": {
-      "url": "https://upload.wikimedia.org/wikipedia/commons/8/81/Delaware_Park_Race_Track%2C_Stanton%2C_Delaware_%282893900563%29.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Delaware_Park_Race_Track,_Stanton,_Delaware_(2893900563).jpg?width=960",
       "credit": "Ken Lund from Reno, Nevada, USA",
       "creditUrl": "https://commons.wikimedia.org/wiki/File:Delaware_Park_Race_Track,_Stanton,_Delaware_(2893900563).jpg",
       "licence": "CC BY-SA 2.0",
@@ -260,7 +347,8 @@
       "state": "https://en.wikipedia.org/wiki/Delaware_Park_(casino)",
       "surfaces": null
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": []
   },
   {
     "id": "delta-downs",
@@ -283,7 +371,8 @@
       "state": "https://en.wikipedia.org/wiki/Delta_Downs",
       "surfaces": null
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": []
   },
   {
     "id": "ellis-park-race-course",
@@ -308,7 +397,16 @@
       "state": "https://en.wikipedia.org/wiki/Ellis_Park_Race_Course",
       "surfaces": "https://en.wikipedia.org/wiki/Ellis_Park_Race_Course"
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": [
+      {
+        "role": "Main office",
+        "sourceUrl": "https://www.ellisparkowensborogaming.com/",
+        "lastVerified": "2026-12-16",
+        "phone": "(812) 425-1456",
+        "address": "3300 Highway 41 N, Henderson, Kentucky 42420"
+      }
+    ]
   },
   {
     "id": "emerald-downs",
@@ -319,10 +417,10 @@
       "turf"
     ],
     "photo": {
-      "url": "https://upload.wikimedia.org/wikipedia/commons/a/a8/Emerald_Downs.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
-      "credit": "Tim from Seattle, WA, USA",
-      "creditUrl": "https://commons.wikimedia.org/wiki/File:Emerald_Downs.jpg",
-      "licence": "CC BY-SA 2.0",
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Emerald_Downs_Grandstand_pre-live_racing_-_30_June_2021.jpg?width=960",
+      "credit": "Tanis Coralee Leonhardi",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Emerald_Downs_Grandstand_pre-live_racing_-_30_June_2021.jpg",
+      "licence": "CC BY-SA 4.0",
       "takedown": false
     },
     "website": null,
@@ -339,7 +437,8 @@
       "state": "https://en.wikipedia.org/wiki/Emerald_Downs",
       "surfaces": "https://en.wikipedia.org/wiki/Emerald_Downs"
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": []
   },
   {
     "id": "evangeline-downs",
@@ -348,7 +447,7 @@
     "state": "LA",
     "surfaces": null,
     "photo": {
-      "url": "https://upload.wikimedia.org/wikipedia/commons/f/f6/Chadjthiele_-_Lafayette_Stakes_at_Evangeline_Downs_%E2%80%93_Opelousas%2C_Louisiana_%28September_7%2C_2009%29.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Chadjthiele_-_Lafayette_Stakes_at_Evangeline_Downs_%E2%80%93_Opelousas,_Louisiana_(September_7,_2009).jpg?width=960",
       "credit": "Chad Thiele",
       "creditUrl": "https://commons.wikimedia.org/wiki/File:Chadjthiele_-_Lafayette_Stakes_at_Evangeline_Downs_%E2%80%93_Opelousas,_Louisiana_(September_7,_2009).jpg",
       "licence": "CC BY-SA 2.0",
@@ -368,7 +467,8 @@
       "state": "https://en.wikipedia.org/wiki/Evangeline_Downs",
       "surfaces": null
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": []
   },
   {
     "id": "fair-grounds-race-course",
@@ -376,13 +476,7 @@
     "city": "New Orleans",
     "state": "LA",
     "surfaces": null,
-    "photo": {
-      "url": "https://upload.wikimedia.org/wikipedia/commons/e/e2/Fair_Grounds_Race_Course_and_Slots_logo.svg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
-      "credit": "\u2122/\u00aeChurchill Downs Incorporated",
-      "creditUrl": "https://commons.wikimedia.org/wiki/File:Fair_Grounds_Race_Course_and_Slots_logo.svg",
-      "licence": "Public domain",
-      "takedown": false
-    },
+    "photo": null,
     "website": "https://www.fairgroundsracecourse.com/",
     "racingOffice": null,
     "horsemen": "https://www.fairgroundsracecourse.com/racing-information/horsemen-information/",
@@ -397,7 +491,52 @@
       "state": "https://en.wikipedia.org/wiki/Fair_Grounds_Race_Course",
       "surfaces": null
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": [
+      {
+        "role": "Main office",
+        "sourceUrl": "https://www.fairgroundsracecourse.com/contact/",
+        "lastVerified": "2026-12-16",
+        "phone": "(504) 944-5515"
+      },
+      {
+        "role": "Racing office",
+        "sourceUrl": "https://www.fairgroundsracecourse.com/racing-information/horsemen-information/",
+        "lastVerified": "2026-12-16",
+        "phone": "(504) 948-1111 or (800) 786-0010",
+        "fax": "(504) 949-4778",
+        "address": "1751 Gentilly Blvd., New Orleans, LA 70119",
+        "hours": "8:00am through the last post"
+      },
+      {
+        "role": "Senior director of racing",
+        "sourceUrl": "https://www.fairgroundsracecourse.com/racing-information/horsemen-information/",
+        "lastVerified": "2026-12-16",
+        "name": "Jason M. Boulet",
+        "phone": "(504) 948-1246",
+        "email": "Jason.Boulet@fgno.com"
+      },
+      {
+        "role": "Racing secretary",
+        "sourceUrl": "https://www.fairgroundsracecourse.com/racing-information/horsemen-information/",
+        "lastVerified": "2026-12-16",
+        "name": "Scott L. Jones",
+        "phone": "(504) 948-1244",
+        "email": "Scott.Jones@fgno.com"
+      },
+      {
+        "role": "Horsemen's bookkeeper",
+        "sourceUrl": "https://www.fairgroundsracecourse.com/racing-information/horsemen-information/",
+        "lastVerified": "2026-12-16",
+        "phone": "504-948-1254"
+      },
+      {
+        "role": "Security",
+        "sourceUrl": "https://www.fairgroundsracecourse.com/contact/",
+        "lastVerified": "2026-12-16",
+        "phone": "(504) 948-1127"
+      }
+    ]
   },
   {
     "id": "fair-meadows-race-track",
@@ -420,7 +559,8 @@
       "state": "https://en.wikipedia.org/wiki/Fair_Meadows_Race_Track",
       "surfaces": null
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": []
   },
   {
     "id": "fairmount-park-racetrack",
@@ -431,9 +571,9 @@
       "dirt"
     ],
     "photo": {
-      "url": "https://upload.wikimedia.org/wikipedia/commons/d/d3/Paddock_at_Fairmount_Park_Horse_Race_Track_in_Collinsville%2C_Illinois.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Fairmount_Park_Racetrack,_Illinois.jpg?width=960",
       "credit": "Gvolk",
-      "creditUrl": "https://commons.wikimedia.org/wiki/File:Paddock_at_Fairmount_Park_Horse_Race_Track_in_Collinsville,_Illinois.jpg",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Fairmount_Park_Racetrack,_Illinois.jpg",
       "licence": "CC BY-SA 3.0",
       "takedown": false
     },
@@ -451,7 +591,8 @@
       "state": "https://en.wikipedia.org/wiki/Fairmount_Park_Racetrack",
       "surfaces": "https://en.wikipedia.org/wiki/Fairmount_Park_Racetrack"
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": []
   },
   {
     "id": "finger-lakes-gaming-and-race-track",
@@ -459,7 +600,13 @@
     "city": "Farmington",
     "state": "NY",
     "surfaces": null,
-    "photo": null,
+    "photo": {
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Finger_Lakes_Racetrack_scoreboard_by_tmaioli.jpg?width=960",
+      "credit": "tmaioli",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Finger_Lakes_Racetrack_scoreboard_by_tmaioli.jpg",
+      "licence": "CC BY-SA 2.0",
+      "takedown": false
+    },
     "website": "https://www.fingerlakesgaming.com/",
     "racingOffice": null,
     "horsemen": null,
@@ -474,7 +621,17 @@
       "state": "https://en.wikipedia.org/wiki/Finger_Lakes_Gaming_and_Race_Track",
       "surfaces": null
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": [
+      {
+        "role": "Main office",
+        "sourceUrl": "https://www.fingerlakesgaming.com/contact/",
+        "lastVerified": "2026-12-16",
+        "phone": "(585) 924-3232",
+        "address": "5857 State Route 96, Farmington, NY 14425",
+        "hours": "Gaming floor: 8am - 4am, daily"
+      }
+    ]
   },
   {
     "id": "fonner-park",
@@ -485,7 +642,7 @@
       "dirt"
     ],
     "photo": {
-      "url": "https://upload.wikimedia.org/wikipedia/commons/c/c1/Fonner_Park%2C_Grand_Island%2C_Nebraska.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Fonner_Park,_Grand_Island,_Nebraska.jpg?width=960",
       "credit": "Grand Island Tourism",
       "creditUrl": "https://commons.wikimedia.org/wiki/File:Fonner_Park,_Grand_Island,_Nebraska.jpg",
       "licence": "CC BY 2.0",
@@ -505,7 +662,8 @@
       "state": "https://en.wikipedia.org/wiki/Fonner_Park",
       "surfaces": "https://en.wikipedia.org/wiki/Fonner_Park"
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": []
   },
   {
     "id": "gulfstream",
@@ -517,7 +675,13 @@
       "synthetic",
       "turf"
     ],
-    "photo": null,
+    "photo": {
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Gulfstream_Sunshine_Millions_2006.jpg?width=960",
+      "credit": "Aht820",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Gulfstream_Sunshine_Millions_2006.jpg",
+      "licence": "Public domain",
+      "takedown": false
+    },
     "website": "https://www.gulfstreampark.com/",
     "racingOffice": null,
     "horsemen": null,
@@ -532,7 +696,16 @@
       "state": "https://en.wikipedia.org/wiki/Gulfstream_Park",
       "surfaces": "https://en.wikipedia.org/wiki/Gulfstream_Park"
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": [
+      {
+        "role": "Main office",
+        "sourceUrl": "https://www.gulfstreampark.com/contact/",
+        "lastVerified": "2026-12-16",
+        "phone": "954.454.7000",
+        "address": "901 S Federal Hwy, Hallandale Beach, FL 33009"
+      }
+    ]
   },
   {
     "id": "hollywood-casino-at-charles-town-races",
@@ -540,7 +713,13 @@
     "city": "Charles Town",
     "state": "WV",
     "surfaces": null,
-    "photo": null,
+    "photo": {
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Charles_Town_Races_WV2.jpg?width=960",
+      "credit": "Acroterion",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Charles_Town_Races_WV2.jpg",
+      "licence": "CC BY-SA 4.0",
+      "takedown": false
+    },
     "website": null,
     "racingOffice": null,
     "horsemen": null,
@@ -555,7 +734,8 @@
       "state": "https://en.wikipedia.org/wiki/Hollywood_Casino_at_Charles_Town_Races",
       "surfaces": null
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": []
   },
   {
     "id": "hollywood-casino-at-penn-national-race-course",
@@ -567,7 +747,7 @@
       "turf"
     ],
     "photo": {
-      "url": "https://upload.wikimedia.org/wikipedia/commons/7/74/Hollywood_Casino_at_Penn_National_Race_Course.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Hollywood_Casino_at_Penn_National_Race_Course.jpg?width=960",
       "credit": "Ii2nmd",
       "creditUrl": "https://commons.wikimedia.org/wiki/File:Hollywood_Casino_at_Penn_National_Race_Course.jpg",
       "licence": "CC BY-SA 4.0",
@@ -587,7 +767,8 @@
       "state": "https://en.wikipedia.org/wiki/Hollywood_Casino_at_Penn_National_Race_Course",
       "surfaces": "https://en.wikipedia.org/wiki/Hollywood_Casino_at_Penn_National_Race_Course"
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": []
   },
   {
     "id": "hollywood-gaming-at-mahoning-valley-race-course",
@@ -598,7 +779,7 @@
       "dirt"
     ],
     "photo": {
-      "url": "https://upload.wikimedia.org/wikipedia/commons/e/e0/Hollywood_Gaming_at_Mahoning_Valley_Race_Course_aerial.png?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Hollywood_Gaming_at_Mahoning_Valley_Race_Course_aerial.png?width=960",
       "credit": "Designism",
       "creditUrl": "https://commons.wikimedia.org/wiki/File:Hollywood_Gaming_at_Mahoning_Valley_Race_Course_aerial.png",
       "licence": "CC0",
@@ -618,7 +799,8 @@
       "state": "https://en.wikipedia.org/wiki/Hollywood_Gaming_at_Mahoning_Valley_Race_Course",
       "surfaces": "https://en.wikipedia.org/wiki/Hollywood_Gaming_at_Mahoning_Valley_Race_Course"
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": []
   },
   {
     "id": "horseshoe-indianapolis",
@@ -627,7 +809,7 @@
     "state": "IN",
     "surfaces": null,
     "photo": {
-      "url": "https://upload.wikimedia.org/wikipedia/commons/b/b7/Horseshoe_Indianapolis_post_3.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Horseshoe_Indianapolis_post_3.jpg?width=960",
       "credit": "Wowzers122",
       "creditUrl": "https://commons.wikimedia.org/wiki/File:Horseshoe_Indianapolis_post_3.jpg",
       "licence": "CC BY-SA 4.0",
@@ -647,7 +829,8 @@
       "state": "https://en.wikipedia.org/wiki/Horseshoe_Indianapolis",
       "surfaces": null
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": []
   },
   {
     "id": "jack-thistledown-racino",
@@ -656,10 +839,10 @@
     "state": "OH",
     "surfaces": null,
     "photo": {
-      "url": "https://upload.wikimedia.org/wikipedia/commons/5/5b/Jack_Thistledown_Racino_Logo.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
-      "credit": "Jack Thistledown Racino",
-      "creditUrl": "https://commons.wikimedia.org/wiki/File:Jack_Thistledown_Racino_Logo.jpg",
-      "licence": "Public domain",
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Thistledown_Racino,_North_Randall,_Ohio.jpg?width=960",
+      "credit": "Nicholas Eckhart",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Thistledown_Racino,_North_Randall,_Ohio.jpg",
+      "licence": "CC BY 2.0",
       "takedown": false
     },
     "website": null,
@@ -676,7 +859,8 @@
       "state": "https://en.wikipedia.org/wiki/Jack_Thistledown_Racino",
       "surfaces": null
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": []
   },
   {
     "id": "keeneland",
@@ -689,10 +873,10 @@
       "synthetic"
     ],
     "photo": {
-      "url": "https://upload.wikimedia.org/wikipedia/commons/d/dc/Keeneland_Race_Course.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
-      "credit": "Jason Phillips ( user:Wildcat~commonswiki )",
-      "creditUrl": "https://commons.wikimedia.org/wiki/File:Keeneland_Race_Course.jpg",
-      "licence": "CC BY 2.5",
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Keeneland_racetrack.JPG?width=960",
+      "credit": "Kaplansa",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Keeneland_racetrack.JPG",
+      "licence": "Public domain",
       "takedown": false
     },
     "website": "https://www.keeneland.com/",
@@ -709,7 +893,22 @@
       "state": "https://en.wikipedia.org/wiki/Keeneland",
       "surfaces": "https://en.wikipedia.org/wiki/Keeneland"
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": [
+      {
+        "role": "Main office",
+        "sourceUrl": "https://www.keeneland.com/horsemen",
+        "lastVerified": "2026-12-16",
+        "phone": "859-254-3412 or 800-456-3412",
+        "address": "4201 Versailles Road, Lexington, Kentucky 40510"
+      },
+      {
+        "role": "Security",
+        "sourceUrl": "https://www.keeneland.com/horsemen/shipping-and-stabling",
+        "lastVerified": "2026-12-16",
+        "phone": "(859) 288-4296"
+      }
+    ]
   },
   {
     "id": "kentucky-downs",
@@ -720,7 +919,13 @@
       "turf",
       "dirt"
     ],
-    "photo": null,
+    "photo": {
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Kentucky-Downs-Franklin-ky1.jpg?width=960",
+      "credit": "Brian Stansberry",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Kentucky-Downs-Franklin-ky1.jpg",
+      "licence": "CC BY 4.0",
+      "takedown": false
+    },
     "website": "https://themintgaming.com/",
     "racingOffice": null,
     "horsemen": "https://themintgaming.com/horsemen/",
@@ -735,7 +940,22 @@
       "state": "https://en.wikipedia.org/wiki/Kentucky_Downs",
       "surfaces": "https://en.wikipedia.org/wiki/Kentucky_Downs"
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": [
+      {
+        "role": "Main office",
+        "sourceUrl": "https://themintgaming.com/horsemen/",
+        "lastVerified": "2026-12-16",
+        "phone": "270.586.7778",
+        "hours": "Monday-Wednesday: 9AM to 5AM. Thursday-Sunday: open 24 hours"
+      },
+      {
+        "role": "Horsemen's bookkeeper",
+        "sourceUrl": "https://themintgaming.com/horsemen/",
+        "lastVerified": "2026-12-16",
+        "phone": "270-598-9827 or 270-715-2317"
+      }
+    ]
   },
   {
     "id": "laurel-park-race-track",
@@ -746,10 +966,10 @@
       "turf"
     ],
     "photo": {
-      "url": "https://upload.wikimedia.org/wikipedia/commons/b/b4/Laurel_Racetrack_1998.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
-      "credit": "FlugKerl2",
-      "creditUrl": "https://commons.wikimedia.org/wiki/File:Laurel_Racetrack_1998.jpg",
-      "licence": "CC BY-SA 3.0",
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Laurel_Park_Racecourse_MD1.jpg?width=960",
+      "credit": "Acroterion",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Laurel_Park_Racecourse_MD1.jpg",
+      "licence": "CC BY-SA 4.0",
       "takedown": false
     },
     "website": "https://laurelpark.com/",
@@ -766,7 +986,46 @@
       "state": "https://en.wikipedia.org/wiki/Laurel_Park_(race_track)",
       "surfaces": "https://en.wikipedia.org/wiki/Laurel_Park_(race_track)"
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": [
+      {
+        "role": "Main office",
+        "sourceUrl": "https://laurelpark.com/horsemen/contact-racing-office",
+        "lastVerified": "2026-12-16",
+        "phone": "(301) 725-0400",
+        "email": "info@laurelpark.com",
+        "address": "RT 198 & Racetrack Road, Laurel, MD 20725. Mailing: P.O. Box 130, Laurel, MD 20725"
+      },
+      {
+        "role": "Racing office",
+        "sourceUrl": "https://laurelpark.com/horsemen/contact-racing-office",
+        "lastVerified": "2026-12-16",
+        "phone": "800-638-1859"
+      },
+      {
+        "role": "Horsemen's bookkeeper",
+        "sourceUrl": "https://laurelpark.com/horsemen/bookkeeper-account-access",
+        "lastVerified": "2026-12-16",
+        "name": "Kathryn Size",
+        "phone": "301-725-0400 x 5659",
+        "email": "ksize@marylandracing.com",
+        "hours": "Wednesday - Saturday from 10am to last live race"
+      },
+      {
+        "role": "Security",
+        "sourceUrl": "https://laurelpark.com/horsemensguide/",
+        "lastVerified": "2026-12-16",
+        "name": "Mike Singletary",
+        "phone": "(240) 786-2576"
+      },
+      {
+        "role": "Racing commission",
+        "sourceUrl": "https://laurelpark.com/horsemensguide/",
+        "lastVerified": "2026-12-16",
+        "phone": "(301) 725-0400 ext. 5455, 5377, or 5376",
+        "fax": "(301) 470-5697"
+      }
+    ]
   },
   {
     "id": "lone-star",
@@ -778,10 +1037,10 @@
       "turf"
     ],
     "photo": {
-      "url": "https://upload.wikimedia.org/wikipedia/commons/a/a9/Lone_Star_Park_horse_race.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
-      "credit": "R Hensley",
-      "creditUrl": "https://commons.wikimedia.org/wiki/File:Lone_Star_Park_horse_race.jpg",
-      "licence": "CC BY 2.0",
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Lone_Star_Park,_Track_and_Scoreboard.jpg?width=960",
+      "credit": "HeatherBuen",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Lone_Star_Park,_Track_and_Scoreboard.jpg",
+      "licence": "CC BY-SA 4.0",
       "takedown": false
     },
     "website": "https://www.lonestarpark.com/",
@@ -798,7 +1057,16 @@
       "state": "https://en.wikipedia.org/wiki/Lone_Star_Park",
       "surfaces": "https://en.wikipedia.org/wiki/Lone_Star_Park"
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": [
+      {
+        "role": "Racing office",
+        "sourceUrl": "https://www.lonestarpark.com/horsemen-information/",
+        "lastVerified": "2026-12-16",
+        "phone": "(888) 4RACING or (972) 237-1130",
+        "email": "racing@lonestarpark.com"
+      }
+    ]
   },
   {
     "id": "los-alamitos",
@@ -807,10 +1075,10 @@
     "state": "CA",
     "surfaces": null,
     "photo": {
-      "url": "https://upload.wikimedia.org/wikipedia/commons/a/ae/Los_Alamitos_track_2016_14.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
-      "credit": "Montanabw",
-      "creditUrl": "https://commons.wikimedia.org/wiki/File:Los_Alamitos_track_2016_14.jpg",
-      "licence": "CC BY-SA 4.0",
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/LosAlamitosRaceCourse01.jpg?width=960",
+      "credit": "Traveler100",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:LosAlamitosRaceCourse01.jpg",
+      "licence": "CC BY-SA 3.0",
       "takedown": false
     },
     "website": "https://www.losalamitos.com/",
@@ -827,7 +1095,16 @@
       "state": "https://en.wikipedia.org/wiki/Los_Alamitos_Race_Course",
       "surfaces": null
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": [
+      {
+        "role": "Main office",
+        "sourceUrl": "https://www.losalamitos.com/",
+        "lastVerified": "2026-12-16",
+        "phone": "714-820-2800",
+        "email": "larace@losalamitos.com"
+      }
+    ]
   },
   {
     "id": "louisiana-downs",
@@ -839,7 +1116,7 @@
       "turf"
     ],
     "photo": {
-      "url": "https://upload.wikimedia.org/wikipedia/commons/6/69/Spectator_stands_at_Louisiana_Downs_IMG_1410.JPG?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Spectator_stands_at_Louisiana_Downs_IMG_1410.JPG?width=960",
       "credit": "Billy Hathorn at en.wikipedia",
       "creditUrl": "https://commons.wikimedia.org/wiki/File:Spectator_stands_at_Louisiana_Downs_IMG_1410.JPG",
       "licence": "CC BY-SA 3.0",
@@ -859,7 +1136,8 @@
       "state": "https://en.wikipedia.org/wiki/Louisiana_Downs",
       "surfaces": "https://en.wikipedia.org/wiki/Louisiana_Downs"
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": []
   },
   {
     "id": "meadowlands-racetrack",
@@ -868,7 +1146,7 @@
     "state": "NJ",
     "surfaces": null,
     "photo": {
-      "url": "https://upload.wikimedia.org/wikipedia/commons/f/fb/0531_14_BLDG_9982.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/0531_14_BLDG_9982.jpg?width=960",
       "credit": "Meadowlandsracetrack",
       "creditUrl": "https://commons.wikimedia.org/wiki/File:0531_14_BLDG_9982.jpg",
       "licence": "CC BY-SA 4.0",
@@ -888,7 +1166,8 @@
       "state": "https://en.wikipedia.org/wiki/Meadowlands_Racetrack",
       "surfaces": null
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": []
   },
   {
     "id": "monmouth-park-racetrack",
@@ -896,7 +1175,13 @@
     "city": "Oceanport",
     "state": "NJ",
     "surfaces": null,
-    "photo": null,
+    "photo": {
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Grandstand,_Monmouth_Park_Race_Track,_Oceanport,_N._J._(8510353556).jpg?width=960",
+      "credit": "Boston Public Library",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Grandstand,_Monmouth_Park_Race_Track,_Oceanport,_N._J._(8510353556).jpg",
+      "licence": "CC BY 2.0",
+      "takedown": false
+    },
     "website": "https://www.monmouthpark.com/",
     "racingOffice": null,
     "horsemen": "https://www.monmouthpark.com/horsemen/",
@@ -911,7 +1196,37 @@
       "state": "https://en.wikipedia.org/wiki/Monmouth_Park_Racetrack",
       "surfaces": null
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": [
+      {
+        "role": "Main office",
+        "sourceUrl": "https://www.monmouthpark.com/",
+        "lastVerified": "2026-12-16",
+        "phone": "732-222-5100",
+        "email": "monmouthinfo@monmouthpark.com"
+      },
+      {
+        "role": "Main office",
+        "sourceUrl": "https://www.monmouthpark.com/horsemen/",
+        "lastVerified": "2026-12-16",
+        "address": "Oceanport Avenue, Oceanport, NJ 07757"
+      },
+      {
+        "role": "Racing office",
+        "sourceUrl": "https://www.monmouthpark.com/horsemen/",
+        "lastVerified": "2026-12-16",
+        "phone": "732-571-5530"
+      },
+      {
+        "role": "Horsemen's bookkeeper",
+        "sourceUrl": "https://www.monmouthpark.com/horsemen/horsemens-bookkeeper/",
+        "lastVerified": "2026-12-16",
+        "name": "Barbara Murray",
+        "phone": "732-571-5523",
+        "email": "bmurray@monmouthpark.com",
+        "fax": "732-571-6422"
+      }
+    ]
   },
   {
     "id": "mountaineer-casino-resort",
@@ -923,10 +1238,10 @@
       "dirt"
     ],
     "photo": {
-      "url": "https://upload.wikimedia.org/wikipedia/commons/5/51/Waterford_Park_from_the_highway.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
-      "credit": "Nyttend",
-      "creditUrl": "https://commons.wikimedia.org/wiki/File:Waterford_Park_from_the_highway.jpg",
-      "licence": "Public domain",
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Mountaineer_Park_backstretches.jpg?width=960",
+      "credit": "Calstanhope",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Mountaineer_Park_backstretches.jpg",
+      "licence": "CC BY-SA 4.0",
       "takedown": false
     },
     "website": null,
@@ -943,7 +1258,8 @@
       "state": "https://en.wikipedia.org/wiki/Mountaineer_Casino_Resort",
       "surfaces": "https://en.wikipedia.org/wiki/Mountaineer_Casino_Resort"
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": []
   },
   {
     "id": "oaklawn-racing-casino-resort",
@@ -952,10 +1268,10 @@
     "state": "AR",
     "surfaces": null,
     "photo": {
-      "url": "https://upload.wikimedia.org/wikipedia/commons/2/2f/Arkansas_Derby_logo.png?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
-      "credit": "Oaklawn Racing Casino Resort",
-      "creditUrl": "https://commons.wikimedia.org/wiki/File:Arkansas_Derby_logo.png",
-      "licence": "Public domain",
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Oaklawn_002.jpg?width=960",
+      "credit": "Brandonrush",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Oaklawn_002.jpg",
+      "licence": "CC BY-SA 4.0",
       "takedown": false
     },
     "website": "https://www.oaklawn.com/",
@@ -972,7 +1288,16 @@
       "state": "https://en.wikipedia.org/wiki/Oaklawn_Racing_Casino_Resort",
       "surfaces": null
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": [
+      {
+        "role": "Main office",
+        "sourceUrl": "https://www.oaklawn.com/about/contact/",
+        "lastVerified": "2026-12-16",
+        "phone": "501-623-4411 or 1-800-OAKLAWN",
+        "address": "2705 Central Ave., Hot Springs, AR 71901"
+      }
+    ]
   },
   {
     "id": "parx-casino-and-racing",
@@ -983,7 +1308,7 @@
       "turf"
     ],
     "photo": {
-      "url": "https://upload.wikimedia.org/wikipedia/commons/d/db/Parx_Casino_main_entrance.jpeg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Parx_Casino_main_entrance.jpeg?width=960",
       "credit": "Dough4872",
       "creditUrl": "https://commons.wikimedia.org/wiki/File:Parx_Casino_main_entrance.jpeg",
       "licence": "CC BY-SA 4.0",
@@ -1003,7 +1328,8 @@
       "state": "https://en.wikipedia.org/wiki/Parx_Casino_and_Racing",
       "surfaces": "https://en.wikipedia.org/wiki/Parx_Casino_and_Racing"
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": []
   },
   {
     "id": "pimlico",
@@ -1014,10 +1340,10 @@
       "dirt"
     ],
     "photo": {
-      "url": "https://upload.wikimedia.org/wikipedia/commons/e/eb/147th_Preakness_Stakes_%2852093518043%29.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
-      "credit": "Maryland GovPics",
-      "creditUrl": "https://commons.wikimedia.org/wiki/File:147th_Preakness_Stakes_(52093518043).jpg",
-      "licence": "CC BY 2.0",
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Pimlico_clubhouse_and_grandstands_MD1.jpg?width=960",
+      "credit": "Acroterion",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Pimlico_clubhouse_and_grandstands_MD1.jpg",
+      "licence": "CC BY-SA 4.0",
       "takedown": false
     },
     "website": "https://www.pimlico.com/",
@@ -1034,7 +1360,29 @@
       "state": "https://en.wikipedia.org/wiki/Pimlico_Race_Course",
       "surfaces": "https://en.wikipedia.org/wiki/Pimlico_Race_Course"
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": [
+      {
+        "role": "Main office",
+        "sourceUrl": "https://www.pimlico.com/contact-us/",
+        "lastVerified": "2026-12-16",
+        "phone": "(410) 542-9400",
+        "email": "info@marylandracing.com"
+      },
+      {
+        "role": "Main office",
+        "sourceUrl": "https://laurelpark.com/horsemensguide/",
+        "lastVerified": "2026-12-16",
+        "phone": "(410) 542-9400",
+        "address": "Hayward & Winner Avenues, Baltimore, MD 21215"
+      },
+      {
+        "role": "Racing office",
+        "sourceUrl": "https://laurelpark.com/horsemensguide/",
+        "lastVerified": "2026-12-16",
+        "phone": "1-800-638-1859"
+      }
+    ]
   },
   {
     "id": "pleasanton-fairgrounds-racetrack",
@@ -1043,7 +1391,7 @@
     "state": "CA",
     "surfaces": null,
     "photo": {
-      "url": "https://upload.wikimedia.org/wikipedia/commons/1/13/Photo_Quarter_Horse_Racing.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Photo_Quarter_Horse_Racing.jpg?width=960",
       "credit": "billypoonphotos",
       "creditUrl": "https://commons.wikimedia.org/wiki/File:Photo_Quarter_Horse_Racing.jpg",
       "licence": "CC BY-SA 2.0",
@@ -1063,7 +1411,8 @@
       "state": "https://en.wikipedia.org/wiki/Pleasanton_Fairgrounds_Racetrack",
       "surfaces": null
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": []
   },
   {
     "id": "prairie-meadows",
@@ -1088,7 +1437,25 @@
       "state": "https://en.wikipedia.org/wiki/Prairie_Meadows",
       "surfaces": "https://en.wikipedia.org/wiki/Prairie_Meadows"
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": [
+      {
+        "role": "Main office",
+        "sourceUrl": "https://www.prairiemeadows.com/about-us/contact-us",
+        "lastVerified": "2026-12-16",
+        "phone": "(515) 967-1000",
+        "address": "1 Prairie Meadows Dr, Altoona, IA 50009"
+      },
+      {
+        "role": "Horsemen's bookkeeper",
+        "sourceUrl": "https://www.prairiemeadows.com/racing/horsemens-info/horsemens-bookkeeper",
+        "lastVerified": "2026-12-16",
+        "phone": "515-967-1298",
+        "email": "Lori.Thornburg@prairiemeadows.com",
+        "address": "Across from the Paddock, below the grandstand",
+        "hours": "Sunday and Monday, 3pm until the start of the last race. Closed on dark days and during the off-season"
+      }
+    ]
   },
   {
     "id": "presque-isle-downs-and-casino",
@@ -1099,7 +1466,7 @@
       "synthetic"
     ],
     "photo": {
-      "url": "https://upload.wikimedia.org/wikipedia/commons/4/4e/Presque_Isle_Downs_and_Casino_Sparkling_at_Night.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Presque_Isle_Downs_and_Casino_Sparkling_at_Night.jpg?width=960",
       "credit": "Nycerie",
       "creditUrl": "https://commons.wikimedia.org/wiki/File:Presque_Isle_Downs_and_Casino_Sparkling_at_Night.jpg",
       "licence": "CC BY-SA 4.0",
@@ -1119,7 +1486,8 @@
       "state": "https://en.wikipedia.org/wiki/Presque_Isle_Downs_%26_Casino",
       "surfaces": "https://en.wikipedia.org/wiki/Presque_Isle_Downs_%26_Casino"
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": []
   },
   {
     "id": "remington",
@@ -1133,7 +1501,7 @@
       "turf"
     ],
     "photo": {
-      "url": "https://upload.wikimedia.org/wikipedia/commons/0/0d/Remington_Park_%28Oklahoma_City%2C_Oklahoma%29.JPG?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Remington_Park_(Oklahoma_City,_Oklahoma).JPG?width=960",
       "credit": "Kiddo27",
       "creditUrl": "https://commons.wikimedia.org/wiki/File:Remington_Park_(Oklahoma_City,_Oklahoma).JPG",
       "licence": "CC BY-SA 3.0",
@@ -1153,7 +1521,81 @@
       "state": "https://en.wikipedia.org/wiki/Remington_Park",
       "surfaces": "https://en.wikipedia.org/wiki/Remington_Park"
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": [
+      {
+        "role": "Main office",
+        "sourceUrl": "https://www.remingtonpark.com/contact/",
+        "lastVerified": "2026-12-16",
+        "phone": "(405) 424-1000",
+        "address": "One Remington Place, Oklahoma City, OK 73111"
+      },
+      {
+        "role": "Racing office",
+        "sourceUrl": "https://www.remingtonpark.com/horsemen/",
+        "lastVerified": "2026-12-16",
+        "phone": "405-425-3271",
+        "fax": "405-425-3219",
+        "address": "One Remington Place, Oklahoma City, OK 73111"
+      },
+      {
+        "role": "Director of racing",
+        "sourceUrl": "https://www.remingtonpark.com/horsemen/",
+        "lastVerified": "2026-12-16",
+        "name": "Kelly Cathey",
+        "phone": "405-425-3235",
+        "email": "kelly.cathey@remingtonpark.com"
+      },
+      {
+        "role": "Assistant racing secretary",
+        "sourceUrl": "https://www.remingtonpark.com/horsemen/",
+        "lastVerified": "2026-12-16",
+        "name": "Vicky Grothaus",
+        "email": "vickey.grothaus@remingtonpark.com"
+      },
+      {
+        "role": "Horsemen's liaison",
+        "sourceUrl": "https://www.remingtonpark.com/horsemen/",
+        "lastVerified": "2026-12-16",
+        "name": "Cristina Soto",
+        "email": "cristina.soto@remingtonpark.com"
+      },
+      {
+        "role": "Stall office",
+        "sourceUrl": "https://www.remingtonpark.com/horsemen/",
+        "lastVerified": "2026-12-16",
+        "phone": "405-425-4090, ext. 4115, 4117",
+        "email": "debbie.holland@remingtonpark.com"
+      },
+      {
+        "role": "Stable gate",
+        "sourceUrl": "https://www.remingtonpark.com/horsemen/",
+        "lastVerified": "2026-12-16",
+        "phone": "405-425-3284"
+      },
+      {
+        "role": "State veterinarian",
+        "sourceUrl": "https://www.remingtonpark.com/horsemen/",
+        "lastVerified": "2026-12-16",
+        "name": "Oklahoma Horse Racing Commission state veterinarian",
+        "phone": "405-419-4496 or 405-424-1000 ext. 3244"
+      },
+      {
+        "role": "Racing commission",
+        "sourceUrl": "https://www.remingtonpark.com/horsemen/",
+        "lastVerified": "2026-12-16",
+        "name": "Oklahoma Horse Racing Commission",
+        "phone": "405-419-4441"
+      },
+      {
+        "role": "Horsemen's bookkeeper",
+        "sourceUrl": "https://www.remingtonpark.com/horsemen/",
+        "lastVerified": "2026-12-16",
+        "name": "Gedda Qui\u00f1\u00f3nez",
+        "phone": "405-419-4424",
+        "email": "horsemensbookkeeper@remingtonpark.com"
+      }
+    ]
   },
   {
     "id": "retama-park",
@@ -1176,7 +1618,8 @@
       "state": "https://en.wikipedia.org/wiki/Retama_Park",
       "surfaces": null
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": []
   },
   {
     "id": "sam-houston-race-park",
@@ -1188,10 +1631,10 @@
       "turf"
     ],
     "photo": {
-      "url": "https://upload.wikimedia.org/wikipedia/commons/e/e6/Sam_Houston_logo.png?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
-      "credit": "Sam Houston Race Park",
-      "creditUrl": "https://commons.wikimedia.org/wiki/File:Sam_Houston_logo.png",
-      "licence": "Public domain",
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Sam_Houston_Race_Park_(2014).JPG?width=960",
+      "credit": "Another Believer",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Sam_Houston_Race_Park_(2014).JPG",
+      "licence": "CC BY-SA 3.0",
       "takedown": false
     },
     "website": null,
@@ -1208,7 +1651,8 @@
       "state": "https://en.wikipedia.org/wiki/Sam_Houston_Race_Park",
       "surfaces": "https://en.wikipedia.org/wiki/Sam_Houston_Race_Park"
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": []
   },
   {
     "id": "santa-anita",
@@ -1220,10 +1664,10 @@
       "dirt"
     ],
     "photo": {
-      "url": "https://upload.wikimedia.org/wikipedia/commons/c/c7/Going_to_the_Whip_%283432322625%29.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
-      "credit": "Rennett Stowe from USA",
-      "creditUrl": "https://commons.wikimedia.org/wiki/File:Going_to_the_Whip_(3432322625).jpg",
-      "licence": "CC BY 2.0",
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/SantaAnitaTrackMtns_wb.jpg?width=960",
+      "credit": "Ellen Levy Finch",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:SantaAnitaTrackMtns_wb.jpg",
+      "licence": "CC BY-SA 3.0",
       "takedown": false
     },
     "website": "https://www.santaanita.com/",
@@ -1240,7 +1684,16 @@
       "state": "https://en.wikipedia.org/wiki/Santa_Anita_Park",
       "surfaces": "https://en.wikipedia.org/wiki/Santa_Anita_Park"
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": [
+      {
+        "role": "Main office",
+        "sourceUrl": "https://www.santaanita.com/contact/",
+        "lastVerified": "2026-12-16",
+        "phone": "+1 (626) 574-7223",
+        "address": "285 W Huntington Drive, Arcadia, CA 91007"
+      }
+    ]
   },
   {
     "id": "saratoga",
@@ -1249,10 +1702,10 @@
     "state": "NY",
     "surfaces": null,
     "photo": {
-      "url": "https://upload.wikimedia.org/wikipedia/commons/f/f8/Saratoga_Race_Course_aerial_2025.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
-      "credit": "Hayden Soloviev",
-      "creditUrl": "https://commons.wikimedia.org/wiki/File:Saratoga_Race_Course_aerial_2025.jpg",
-      "licence": "CC BY 4.0",
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/SaratogaRaceCourse.JPG?width=960",
+      "credit": "UpstateNYer",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:SaratogaRaceCourse.JPG",
+      "licence": "CC BY-SA 3.0",
       "takedown": false
     },
     "website": "https://www.nyra.com/saratoga/",
@@ -1269,7 +1722,58 @@
       "state": "https://en.wikipedia.org/wiki/Saratoga_Race_Course",
       "surfaces": null
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": [
+      {
+        "role": "Racing relations",
+        "sourceUrl": "https://www.nyra.com/saratoga/horsemen/horsemen-services",
+        "lastVerified": "2026-12-16",
+        "name": "Davis Klein",
+        "phone": "(646) 772-5983",
+        "email": "dklein@nyrainc.com",
+        "hours": "Wednesday through Sunday, plus Labor Day, opening at 9:00am"
+      },
+      {
+        "role": "Racing relations",
+        "sourceUrl": "https://www.nyra.com/saratoga/horsemen/horsemen-services",
+        "lastVerified": "2026-12-16",
+        "name": "Gabrielle Migliore",
+        "phone": "(518) 974-5327",
+        "email": "gmigliore@nyrainc.com"
+      },
+      {
+        "role": "Security",
+        "sourceUrl": "https://www.nyra.com/saratoga/horsemen/horsemen-services",
+        "lastVerified": "2026-12-16",
+        "name": "Jill Willis",
+        "email": "jwillis@nyrainc.com",
+        "address": "Security Office, Grandstand above First Aid"
+      },
+      {
+        "role": "Horsemen's bookkeeper",
+        "sourceUrl": "https://www.nyra.com/saratoga/horsemen/horsemen-services",
+        "lastVerified": "2026-12-16",
+        "phone": "516-274-3088",
+        "email": "hb@nyrainc.com",
+        "address": "Backyard, near the jockeys' room"
+      },
+      {
+        "role": "Horsemen's association",
+        "sourceUrl": "https://www.nyra.com/saratoga/horsemen/horsemen-services",
+        "lastVerified": "2026-12-16",
+        "name": "New York Thoroughbred Horsemen's Association",
+        "email": "info@nytha.com"
+      },
+      {
+        "role": "Racing commission",
+        "sourceUrl": "https://www.nyra.com/saratoga/horsemen/horsemen-services",
+        "lastVerified": "2026-12-16",
+        "name": "New York State Gaming Commission",
+        "phone": "(718) 641-6906",
+        "address": "Backyard, to the left of Dunkin'",
+        "hours": "Wednesday-Sunday, 8:00am-4:00pm"
+      }
+    ]
   },
   {
     "id": "sunland-park-racetrack-and-casino",
@@ -1278,7 +1782,7 @@
     "state": "NM",
     "surfaces": null,
     "photo": {
-      "url": "https://upload.wikimedia.org/wikipedia/commons/0/03/Sunland_Park_Racetrack.jpeg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Sunland_Park_Racetrack.jpeg?width=960",
       "credit": "B575",
       "creditUrl": "https://commons.wikimedia.org/wiki/File:Sunland_Park_Racetrack.jpeg",
       "licence": "CC BY-SA 3.0",
@@ -1298,7 +1802,8 @@
       "state": "https://en.wikipedia.org/wiki/Sunland_Park_Racetrack_%26_Casino",
       "surfaces": null
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": []
   },
   {
     "id": "tampa-bay-downs",
@@ -1310,7 +1815,7 @@
       "turf"
     ],
     "photo": {
-      "url": "https://upload.wikimedia.org/wikipedia/commons/2/2f/Aerial_view_of_Tampa_Bay_Downs_racetrack%2C_Florida.jpg?utm_source=commons.wikimedia.org&utm_campaign=imageinfo&utm_content=original",
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Aerial_view_of_Tampa_Bay_Downs_racetrack,_Florida.jpg?width=960",
       "credit": "Wknight94 talk",
       "creditUrl": "https://commons.wikimedia.org/wiki/File:Aerial_view_of_Tampa_Bay_Downs_racetrack,_Florida.jpg",
       "licence": "CC BY-SA 3.0",
@@ -1330,7 +1835,8 @@
       "state": "https://en.wikipedia.org/wiki/Tampa_Bay_Downs",
       "surfaces": "https://en.wikipedia.org/wiki/Tampa_Bay_Downs"
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": []
   },
   {
     "id": "the-downs-at-albuquerque",
@@ -1355,7 +1861,16 @@
       "state": "https://en.wikipedia.org/wiki/The_Downs_at_Albuquerque",
       "surfaces": "https://en.wikipedia.org/wiki/The_Downs_at_Albuquerque"
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": [
+      {
+        "role": "Main office",
+        "sourceUrl": "https://abqdowns.com/contact/",
+        "lastVerified": "2026-12-16",
+        "phone": "505.767.7171",
+        "address": "145 Louisiana Blvd. NE, Albuquerque, NM 87108"
+      }
+    ]
   },
   {
     "id": "turf-paradise-race-course",
@@ -1365,7 +1880,13 @@
     "surfaces": [
       "turf"
     ],
-    "photo": null,
+    "photo": {
+      "url": "https://live.staticflickr.com/1263/1309779298_324d835ffb_b.jpg",
+      "credit": "neepster",
+      "creditUrl": "https://www.flickr.com/photos/38722562@N00/1309779298",
+      "licence": "CC BY-SA 2.0",
+      "takedown": false
+    },
     "website": "https://sedo.com/search/details/?domain=www.turfparadise.com&campaignId=329145&origin=sales_lander_15",
     "racingOffice": null,
     "horsemen": null,
@@ -1380,7 +1901,8 @@
       "state": "https://en.wikipedia.org/wiki/Turf_Paradise_Race_Course",
       "surfaces": "https://en.wikipedia.org/wiki/Turf_Paradise_Race_Course"
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": []
   },
   {
     "id": "turfway-park",
@@ -1406,7 +1928,18 @@
       "state": "https://en.wikipedia.org/wiki/Turfway_Park",
       "surfaces": "https://en.wikipedia.org/wiki/Turfway_Park"
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": [
+      {
+        "role": "Main office",
+        "sourceUrl": "https://www.turfway.com/contact/",
+        "lastVerified": "2026-12-16",
+        "phone": "(859) 371-0200",
+        "email": "Turfwayinfo@turfwaypark.com",
+        "address": "7500 Turfway Road, Florence, KY 41042",
+        "hours": "Open 24 hours"
+      }
+    ]
   },
   {
     "id": "will-rogers-downs",
@@ -1414,7 +1947,13 @@
     "city": null,
     "state": "OK",
     "surfaces": null,
-    "photo": null,
+    "photo": {
+      "url": "https://commons.wikimedia.org/wiki/Special:FilePath/Oaklahoma_(5173920694).jpg?width=960",
+      "credit": "Dorian Wallender",
+      "creditUrl": "https://commons.wikimedia.org/wiki/File:Oaklahoma_(5173920694).jpg",
+      "licence": "CC BY-SA 2.0",
+      "takedown": false
+    },
     "website": "https://www.cherokeecasino.com/casinos/will-rogers-downs",
     "racingOffice": null,
     "horsemen": null,
@@ -1429,6 +1968,14 @@
       "state": "https://en.wikipedia.org/wiki/Will_Rogers_Downs",
       "surfaces": null
     },
-    "lastVerified": "2026-12-16"
+    "lastVerified": "2026-12-16",
+    "contacts": [
+      {
+        "role": "Main office",
+        "sourceUrl": "https://www.cherokeecasino.com/casinos/will-rogers-downs",
+        "lastVerified": "2026-12-16",
+        "phone": "918.774.1601"
+      }
+    ]
   }
 ]
