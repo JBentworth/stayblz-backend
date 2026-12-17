@@ -5,8 +5,9 @@
  *
  * The quota is per FormFav account (Premium: 100,000 requests per rolling 24 h, 250 per 10 s), shared by every
  * member, so answers are cached in memory and identical requests in flight share one call. Live prices are not used.
- * Each successful body is copied into the private formfav_archive table (lib/formFavArchive.ts) without another
- * FormFav call. Tests never reach FormFav (see setFormFavFetch).
+ * Each successful body is copied into the private formfav_archive and formfav_snapshots tables
+ * (lib/formFavArchive.ts) without another FormFav call, and the races, entries and people in it are upserted.
+ * Tests never reach FormFav (see setFormFavFetch).
  */
 import { noteFormFavResponse } from "./formFavArchive";
 const API = "https://api.formfav.com/v1";

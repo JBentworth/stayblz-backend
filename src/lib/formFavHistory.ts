@@ -1,12 +1,13 @@
 /**
- * Race history: every finished US/Canada day from the A–Z index (lib/formFavIndex.ts), kept in Postgres for a rolling
- * year (migration 202611280001_formfav_history.sql), so horses, jockeys and trainers stay findable, with their runs,
- * after they leave FormFav's ~30-day window.
+ * Race history: every finished US/Canada day from the A–Z index (lib/formFavIndex.ts), kept in Postgres
+ * (migration 202611280001_formfav_history.sql), so horses, jockeys and trainers stay findable, with their runs,
+ * after they leave FormFav's ~30-day window. Days are not deleted.
  *
  *   archiveDays()       after each index refresh: finished days (complete, before yesterday) not stored yet.
  *   backfillFromStore() once after the first refresh: days saved to R2 (lib/formFavIndex.ts) that already left the
  *                       window (they were saved from 2026-10-26).
- *   pruneHistory()      at most once a day: keeps FORMFAV_HISTORY_DAYS (default 365, at least 30).
+ *   A finished day can be rewritten when a fuller result arrives. Older days are not removed.
+ *   formfav_history_prune keeps every row (migration 202612270001).
  *
  * Writing is on in production, or with FORMFAV_HISTORY=on; FORMFAV_HISTORY=off turns it off everywhere (e.g. if FormFav
  * doesn't allow keeping their data). Reading is always tried; a database without the tables just has no history
@@ -18,7 +19,6 @@ import * as idx from "./formFavIndex";
 /** The first day saved to R2 (nothing earlier exists anywhere). */
 export const FIRST_SAVED_DAY = "2026-10-26";
 const DAYS_PER_RUN = 60;
-const DAY_MS = 86_400_000;
 const RETRY_MS = 5 * 60_000;
 
 let enabledOverride: boolean | undefined;
@@ -33,14 +33,17 @@ export function historyEnabled() {
   if (v === "on") return true;
   return process.env.NODE_ENV === "production";
 }
+/** Read for compatibility. History is no longer cut off after this many days. */
 export function keepDays() {
   const n = Number(process.env.FORMFAV_HISTORY_DAYS);
   return Number.isInteger(n) && n >= 30 && n <= 3650 ? n : 365;
 }
-/** The oldest day the history can hold now. */
+/**
+ * The first day Stayblz can have saved. Older than this was never fetched. The year limit used to drop days;
+ * history is kept from this day forward.
+ */
 export function historySince() {
-  const byKeep = idx.shiftDay(idx.indexToday(), -keepDays());
-  return byKeep > FIRST_SAVED_DAY ? byKeep : FIRST_SAVED_DAY;
+  return FIRST_SAVED_DAY;
 }
 
 // ── writing ─────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -93,14 +96,14 @@ export async function storedDays(from: string) {
 export interface ArchiveResult {
   saved: number;
   backfilled: number;
+  /** Always false. The daily delete is no longer called. */
   pruned: boolean;
   failed: number;
 }
 let running: Promise<ArchiveResult> | null = null;
 let backfillDone = false;
-let lastPrune = 0;
 
-/** Stores finished days not stored yet or held with fewer races than are known now (and, the first time, the R2 backfill; at most daily, the prune). */
+/** Stores finished days not stored yet or held with fewer races than are known now (and, the first time, the R2 backfill). */
 export function archiveDays(): Promise<ArchiveResult> {
   if (running) return running;
   running = (async () => {
@@ -129,13 +132,6 @@ export function archiveDays(): Promise<ArchiveResult> {
       result.backfilled = b.saved;
       result.failed += b.failed;
       backfillDone = b.failed === 0;
-    }
-    if (Date.now() - lastPrune > DAY_MS) {
-      const { error } = await supabase.rpc("formfav_history_prune", { p_keep_days: keepDays() });
-      if (!error) {
-        lastPrune = Date.now();
-        result.pruned = true;
-      } else result.failed++;
     }
     return result;
   })().finally(() => {
@@ -169,10 +165,9 @@ export async function backfillFromStore(have?: Map<string, number>) {
   return out;
 }
 
-/** For tests: forget the backfill and prune state. */
+/** For tests: forget the backfill state. */
 export function resetHistory() {
   backfillDone = false;
-  lastPrune = 0;
   running = null;
   unavailableUntil = 0;
 }

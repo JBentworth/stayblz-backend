@@ -321,6 +321,8 @@ const MIGRATIONS = [
   "202612260011_auction_house_contacts.sql",
   // Not applied to production. Sale-Day Shortlist workbooks wait for approval.
   "202612260010_sale_shortlist_workbooks.sql",
+  // Not applied to production. Permanent FormFav snapshots and catalog. Does not delete history.
+  "202612270001_formfav_archive.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */
