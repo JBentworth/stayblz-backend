@@ -10,7 +10,7 @@ import { loadCommunityHorse } from "../lib/communityHorses";
 import { sourceLine, type CatalogSourceLine } from "../lib/auction/catalogMatch";
 import { featureGate, featureOn } from "../lib/features";
 import { ingestJob, parseIngestRequest, startIngestJob } from "../lib/auction/ingest";
-import { isoToday, latestCalendarRun, runPublicCalendar, saleWindow } from "../lib/auction/publicCalendar";
+import { houseContact, isoToday, knownSale, latestCalendarRun, orderSales, runPublicCalendar, saleIsShown, saleWindow, VERIFIED_SALES } from "../lib/auction/publicCalendar";
 import { samplePublicIndexes } from "../lib/auction/hipCrawl";
 import { catalogSheet, type CatalogParagraph } from "../lib/auction/pdfEmphasis";
 import { suggestionsForHorse } from "../lib/auction/catalogLookup";
@@ -51,7 +51,21 @@ type Sale = {
 };
 
 function houseJson(house: House) {
-  return { id: house.id, name: house.name, slug: house.slug, breed: house.breed };
+  const known = houseContact(house.slug);
+  return {
+    id: house.id,
+    name: house.name,
+    slug: house.slug,
+    breed: house.breed,
+    websiteUrl: known?.websiteUrl || house.website || null,
+    phone: known?.phone ?? null,
+    email: known?.email ?? null,
+    fax: known?.fax ?? null,
+    address: known?.address ?? null,
+    mailingAddress: known?.mailingAddress ?? null,
+    consignmentUrl: known?.consignmentUrl ?? null,
+    contactNotes: known?.contactNotes ?? null,
+  };
 }
 
 const SALE_COLUMNS = "id,house_id,breed,sale_code,name,year,start_date,end_date,catalog_url,results_url,source,location,country,listed_hips,last_synced_at";
@@ -79,6 +93,7 @@ function saleJson(sale: Sale, house: House | null | undefined) {
     location: sale.location || "",
     country: sale.country || "",
     listedHips,
+    hipCount: listedHips,
     hip_count: listedHips,
     lastSyncedAt: sale.last_synced_at ?? null,
     when: saleWindow(startDate, endDate, isoToday()),
@@ -384,21 +399,72 @@ publicRouter.get(
         const load = async (columns: string) => {
           let query = supabase.from("auction_sales").select(columns).order("start_date", { ascending: true }).order("name");
           if (breed) query = query.eq("breed", breed);
-          return query.range(page.index * page.size, page.index * page.size + page.size);
+          return query.range(0, 499);
         };
         let { data, error } = await load(SALE_COLUMNS);
         if (error && ["42703", "PGRST204"].includes(error.code ?? "")) ({ data, error } = await load(SALE_COLUMNS_BASE));
         if (error) throw error;
         const rows = (data ?? []) as unknown as Sale[];
-        const more = rows.length > page.size;
-        const slice = more ? rows.slice(0, page.size) : rows;
-        const houses = await housesById(slice.map((row) => row.house_id));
-        return { sales: slice.map((row) => saleJson(row, houses.get(row.house_id))), page: page.index, pageSize: page.size, more };
+        const houses = await housesById(rows.map((row) => row.house_id));
+        const counts = await hipCounts(rows.map((row) => row.id));
+        const today = isoToday();
+        const shown = directorySales(rows, houses, counts, today, breed);
+        const start = page.index * page.size;
+        const slice = shown.slice(start, start + page.size);
+        return { sales: slice, page: page.index, pageSize: page.size, more: shown.length > start + page.size };
       });
       res.json(body);
     } catch (error) {
       return down(res, error as { code?: string; message?: string });
     }
+  }),
+);
+
+publicRouter.get(
+  "/sales/:id",
+  readLimit,
+  asyncRoute(async (req, res) => {
+    const saleId = String(req.params.id ?? "");
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(saleId)) {
+      const [prefix, slug, yearText, ...codeParts] = saleId.split("~");
+      const known = prefix === "cal" && slug && yearText ? knownSale(slug, Number(yearText), codeParts.join("~")) : undefined;
+      if (!known) return res.status(404).json({ error: "Sale not found." });
+      const hipCount = positiveCount(known.listedHips);
+      const today = isoToday();
+      const sale = {
+        id: saleId,
+        name: known.name,
+        year: known.year,
+        breed: known.breed,
+        saleCode: known.saleCode,
+        startDate: known.start,
+        endDate: known.end,
+        start_date: known.start,
+        end_date: known.end,
+        catalogUrl: known.catalogUrl,
+        catalog_url: known.catalogUrl,
+        resultsUrl: null,
+        location: known.location,
+        country: known.country,
+        listedHips: hipCount,
+        hipCount,
+        hip_count: hipCount,
+        when: saleWindow(known.start, known.end, today),
+        houseName: known.houseName,
+        house: houseJson({ id: "", name: known.houseName, slug: known.houseSlug, breed: known.breed, website: known.website }),
+      };
+      return res.json({ sale, listed: saleIsShown(sale) });
+    }
+    const full = await supabase.from("auction_sales").select(SALE_COLUMNS).eq("id", req.params.id).maybeSingle();
+    const row = full.error && ["42703", "PGRST204"].includes(full.error.code ?? "")
+      ? await supabase.from("auction_sales").select(SALE_COLUMNS_BASE).eq("id", req.params.id).maybeSingle()
+      : full;
+    if (row.error) return down(res, row.error);
+    if (!row.data) return res.status(404).json({ error: "Sale not found." });
+    const houses = await housesById([row.data.house_id]);
+    const counts = await hipCounts([row.data.id]);
+    const sale = enrichSale(row.data as Sale, houses.get(row.data.house_id), counts.get(row.data.id) ?? 0, isoToday());
+    return res.json({ sale, listed: saleIsShown(sale) });
   }),
 );
 
@@ -512,10 +578,91 @@ function hipSummary(row: any) {
 
 function pageOf(req: Request): { index: number; size: number } | null {
   const index = req.query.page == null || req.query.page === "" ? 0 : Number(req.query.page);
-  const size = req.query.pageSize == null || req.query.pageSize === "" ? 40 : Number(req.query.pageSize);
+  const size = req.query.pageSize == null || req.query.pageSize === "" ? 200 : Number(req.query.pageSize);
   if (!Number.isInteger(index) || index < 0 || index > 10000) return null;
-  if (!Number.isInteger(size) || size < 1 || size > 100) return null;
+  if (!Number.isInteger(size) || size < 1 || size > 200) return null;
   return { index, size };
+}
+
+function positiveCount(value: number | null | undefined) {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : null;
+}
+
+async function hipCounts(ids: string[]) {
+  const counts = new Map<string, number>();
+  if (!ids.length) return counts;
+  const { data, error } = await supabase.from("auction_hips").select("sale_id").in("sale_id", ids);
+  if (error || !data) return counts;
+  for (const row of data as { sale_id: string }[]) counts.set(row.sale_id, (counts.get(row.sale_id) ?? 0) + 1);
+  return counts;
+}
+
+function enrichSale(row: Sale, house: House | undefined, importedCount: number, today: string) {
+  const known = house ? knownSale(house.slug, row.year, row.sale_code) : undefined;
+  const base = saleJson(row, house);
+  const startDate = base.startDate || known?.start || null;
+  const endDate = base.endDate || known?.end || null;
+  const imported = positiveCount(importedCount);
+  const listed = positiveCount(base.listedHips) ?? positiveCount(known?.listedHips ?? null);
+  const hipCount = imported ?? listed;
+  return {
+    ...base,
+    startDate,
+    endDate,
+    start_date: startDate,
+    end_date: endDate,
+    location: base.location || known?.location || "",
+    country: base.country || known?.country || "",
+    catalogUrl: base.catalogUrl || known?.catalogUrl || null,
+    catalog_url: base.catalog_url || known?.catalogUrl || null,
+    listedHips: listed,
+    hipCount,
+    hip_count: hipCount,
+    when: saleWindow(startDate, endDate, today),
+    houseName: base.houseName || known?.houseName || "",
+  };
+}
+
+function directorySales(rows: Sale[], houses: Map<string, House>, counts: Map<string, number>, today: string, breed: string | null) {
+  const seen = new Set<string>();
+  const items = [];
+  for (const row of rows) {
+    const house = houses.get(row.house_id);
+    if (house) seen.add(`${house.slug}:${row.year}:${row.sale_code}`);
+    const item = enrichSale(row, house, counts.get(row.id) ?? 0, today);
+    if (saleIsShown(item)) items.push(item);
+  }
+  for (const known of VERIFIED_SALES) {
+    if (breed && known.breed !== breed) continue;
+    if (seen.has(`${known.houseSlug}:${known.year}:${known.saleCode}`)) continue;
+    const hipCount = positiveCount(known.listedHips);
+    const item = {
+      id: `cal~${known.houseSlug}~${known.year}~${known.saleCode}`,
+      name: known.name,
+      year: known.year,
+      breed: known.breed,
+      saleCode: known.saleCode,
+      startDate: known.start,
+      endDate: known.end,
+      start_date: known.start,
+      end_date: known.end,
+      catalogUrl: known.catalogUrl,
+      catalog_url: known.catalogUrl,
+      resultsUrl: null,
+      source: "calendar",
+      location: known.location,
+      country: known.country,
+      listedHips: hipCount,
+      hipCount,
+      hip_count: hipCount,
+      lastSyncedAt: null,
+      when: saleWindow(known.start, known.end, today),
+      houseName: known.houseName,
+      house: houseJson({ id: "", name: known.houseName, slug: known.houseSlug, breed: known.breed, website: known.website }),
+    };
+    if (saleIsShown(item)) items.push(item);
+  }
+  return orderSales(items);
 }
 
 const adminRouter = Router();

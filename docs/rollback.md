@@ -16,7 +16,9 @@ Migration `migrations/202612260002_bank_link.sql` is not applied. It adds `bank_
 
 # Public auction calendar
 
-`/api/auction/sales` lists Thoroughbred and Quarter Horse sales. A pass every 24 hours reads each house's public page, updates dates and links, and keeps the verified row when a site does not answer. `AUCTION_CALENDAR=off` stops the timer. `POST /api/admin/auction/calendar` runs one pass. The extra columns and `auction_calendar_runs` come from `migrations/202612260009_public_sale_calendar.sql`, which is not applied from here. The down file drops that log and those columns. Sales and hips stay.
+`/api/auction/sales` lists Thoroughbred and Quarter Horse sales that have a date and either are still ahead or already have horses or a results link. A past sale with neither stays in the database and off that list. `GET /api/auction/sales/:id` still returns it. A pass every 24 hours reads each house's public page, updates dates and links, and keeps the verified row when a site does not answer. `AUCTION_CALENDAR=off` stops the timer. `POST /api/admin/auction/calendar` runs one pass. The extra columns and `auction_calendar_runs` come from `migrations/202612260009_public_sale_calendar.sql`, which is not applied from here. The down file drops that log and those columns. Sales and hips stay.
+
+House website, phone, email, and address are served from the verified contact list in the API. `migrations/202612260011_auction_house_contacts.sql` adds those columns and is not applied. Its down file drops only those columns.
 
 # Mating check: mares from My horses
 

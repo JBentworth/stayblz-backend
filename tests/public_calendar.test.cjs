@@ -102,8 +102,24 @@ test("a page can add a newly posted sale, and a second pass does not duplicate r
 
   const open = await call(null, "/api/auction/sales?pageSize=100");
   assert.equal(open.status, 200);
-  assert.ok(open.data.sales.some((sale) => sale.name === "January Horses of All Ages Sale" && sale.when === "upcoming"));
-  assert.ok(open.data.sales.some((sale) => sale.breed === "QH" && sale.houseName === "Heritage Place"));
+  assert.ok(open.data.sales.some((sale) => sale.name === "January Horses of All Ages Sale" && sale.when === "upcoming" && sale.start_date === "2027-01-11"));
+  const winter = open.data.sales.find((sale) => sale.breed === "QH" && sale.name === "Winter Mixed Sale");
+  assert.equal(winter.start_date, "2027-01-14");
+  assert.equal(winter.hipCount, 1063);
+  assert.equal(open.data.sales.some((sale) => sale.name === "Los Alamitos Equine Sale"), false);
+  const los = await db.query("select s.id from auction_sales s join auction_houses h on h.id = s.house_id where h.slug = 'los-alamitos' limit 1");
+  const detail = await call(null, `/api/auction/sales/${los.rows[0].id}`);
+  assert.equal(detail.status, 200);
+  assert.equal(detail.data.listed, false);
+  assert.equal(detail.data.sale.house.phone, "714-236-1755");
+  assert.equal(detail.data.sale.house.email, "office@pcqhra.com");
+  assert.match(detail.data.sale.house.websiteUrl, /losalamitosequinesale\.com/);
+  const ruidoso = await db.query("select s.id from auction_sales s join auction_houses h on h.id = s.house_id where h.slug = 'ruidoso' and s.sale_code = 'nm-bred' limit 1");
+  const nm = await call(null, `/api/auction/sales/${ruidoso.rows[0].id}`);
+  assert.equal(nm.data.sale.house.phone, "575-378-4474");
+  assert.equal(nm.data.sale.house.email, "dreed@raceruidoso.com");
+  assert.match(nm.data.sale.house.websiteUrl, /raceruidoso\.com/);
+  assert.ok(open.data.sales[0].when === "upcoming" || open.data.sales[0].when === "live");
   assert.equal((await call(member, "/api/admin/auction/calendar", "POST")).status, 403);
   const manual = await call(boss, "/api/admin/auction/calendar", "POST");
   assert.equal(manual.status, 200);
