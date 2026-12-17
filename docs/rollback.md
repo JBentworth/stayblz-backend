@@ -382,6 +382,16 @@ A linked owner's horse can add registration, color, pedigree, and the line "Regi
 
 To roll back, deploy the previous API commit and the previous website. Saved `trainer` objects stay in `inventory` and are no longer read. Nothing is dropped.
 
+## Texting
+
+`FEATURE_SMS` is off unless the value is exactly `on`. `/api/features` then sends `sms: false`, and the barn office hides texting.
+
+Migration `migrations/202612260007_sms_telnyx.sql` is not applied by deploy. It adds `stable_sms_numbers`, `sms_opt_outs`, `sms_messages`, and `sms_usage_charges`. A STOP reply is stored for that barn's number only. To remove the tables after this API is no longer deployed, apply `migrations/202612260007_sms_telnyx.down.sql`.
+
+Sends use `TELNYX_API_KEY`, `TELNYX_MESSAGING_PROFILE_ID`, and the barn's own `from_e164`. A barn with no assigned number is refused. `TELNYX_PUBLIC_KEY` checks the webhook. No key is stored in the repo.
+
+To roll back, set `FEATURE_SMS` to anything other than `on` and deploy the previous API and website. Saved rows stay and are no longer read.
+
 ## Dam's sire
 
 `owner_horses.dam_sire` is a nullable name, up to 80 characters, the same limit as sire and dam. The horse read returns it as `damSire`. A save that leaves `damSire` out does not change it. To remove the column, with Jason's approval, after this API is no longer deployed: apply `migrations/202612210001_horse_dam_sire.down.sql`. It drops only that column.

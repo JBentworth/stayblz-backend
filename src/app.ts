@@ -18,7 +18,7 @@ import adminRoutes from "./routes/admin";
 import personalMessages from "./routes/personalMessages";
 import myRacingRoutes from "./routes/myRacing";
 import { virtualRouter } from "./routes/virtualStayblz";
-import { requireAuth } from "./middleware/auth";
+import { requireAuth, requireRole } from "./middleware/auth";
 import { requireStable } from "./middleware/stable";
 import updatesRoutes from "./routes/updates";
 import adminRacingRoutes from "./routes/adminRacing";
@@ -51,6 +51,8 @@ import billingRoutes from "./routes/billing";
 import billingWebhookRoutes from "./routes/billingWebhook";
 import stableBillingRoutes from "./routes/stableBilling";
 import bankLinkRoutes, { plaidWebhookRouter } from "./routes/bankLink";
+import smsWebhookRoutes from "./routes/smsWebhook";
+import { adminSmsRouter } from "./routes/smsBilling";
 import payRoutes from "./routes/pay";
 import adminBillingRoutes from "./routes/adminBilling";
 import stallionRoutes from "./routes/stallions";
@@ -149,6 +151,7 @@ app.use((req, res, next) => {
   // PostGrid signs the raw body. routes/nominationMail.ts reads it itself.
   if (req.path === "/api/nominations/mail/postgrid") return next();
   if (req.path === "/api/plaid/webhook") return next();
+  if (req.path === "/api/sms/webhook") return next();
   smallJson(req, res, next);
 });
 app.use("/api", (req, res, next) => {
@@ -282,6 +285,8 @@ app.use("/api/billing", billingRoutes);
 app.use("/api/workspace/billing/bank", requireAuth, requireStable, bankLinkRoutes);
 app.use("/api/workspace/billing", requireAuth, requireStable, stableBillingRoutes);
 app.use("/api/plaid/webhook", plaidWebhookRouter);
+app.use("/api/sms", smsWebhookRoutes);
+app.use("/api/admin/sms", requireAuth, requireRole("admin"), adminSmsRouter);
 app.use("/api/pay", payRoutes);
 app.use("/api/my-racing", myRacingRoutes);
 // Stayblz Paddock: in-call + guest routes use seats/passes (no cookie); the rest need sign-in.
