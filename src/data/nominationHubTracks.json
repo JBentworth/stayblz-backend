@@ -117,7 +117,8 @@
         "phone": "(718) 641-6906",
         "hours": "Wednesday-Sunday, 8:00am-4:00pm"
       }
-    ]
+    ],
+    "official_stream_url": "https://www.nyra.com/belmont/racing/replays/"
   },
   {
     "id": "belterra-park-gaming-and-entertainment-center",
@@ -279,7 +280,8 @@
         "address": "10515 Colonial Downs Pkwy, New Kent, VA 23124",
         "hours": "Non-racing: 9AM until 5PM. Race meet: Tuesday, Wednesday, Thursday and Saturday, 9AM until the last race"
       }
-    ]
+    ],
+    "official_stream_url": "https://rosiesgaming.com/race-replays/"
   },
   {
     "id": "del-mar",
@@ -318,7 +320,8 @@
         "lastVerified": "2026-12-16",
         "phone": "(858) 792-4230"
       }
-    ]
+    ],
+    "official_stream_url": "https://www.dmtc.com/racing/live-video"
   },
   {
     "id": "delaware-park-casino",
@@ -640,7 +643,8 @@
         "address": "5857 State Route 96, Farmington, NY 14425",
         "hours": "Gaming floor: 8am - 4am, daily"
       }
-    ]
+    ],
+    "official_stream_url": "https://www.fingerlakesgaming.com/racing/live-video-replays/"
   },
   {
     "id": "fonner-park",
@@ -1113,7 +1117,8 @@
         "source_url": "https://www.lonestarpark.com/horsemen-information/",
         "verified_at": "2026-12-17"
       }
-    ]
+    ],
+    "official_stream_url": "https://www.lonestarpark.com/race-replays/"
   },
   {
     "id": "los-alamitos",
@@ -1151,7 +1156,8 @@
         "phone": "714-820-2800",
         "email": "larace@losalamitos.com"
       }
-    ]
+    ],
+    "official_stream_url": "https://www.losalamitos.com/Replays.aspx"
   },
   {
     "id": "louisiana-downs",
@@ -1273,7 +1279,8 @@
         "email": "bmurray@monmouthpark.com",
         "fax": "732-571-6422"
       }
-    ]
+    ],
+    "official_stream_url": "https://www.monmouthpark.com/race-replay/"
   },
   {
     "id": "mountaineer-casino-resort",
@@ -1652,7 +1659,8 @@
         "phone": "405-419-4424",
         "email": "horsemensbookkeeper@remingtonpark.com"
       }
-    ]
+    ],
+    "official_stream_url": "https://www.remingtonpark.com/replays/"
   },
   {
     "id": "retama-park",
@@ -1731,7 +1739,8 @@
         "phone": "(505) 328-0303",
         "email": "jzamora@raceruidoso.com"
       }
-    ]
+    ],
+    "official_stream_url": "https://www.raceruidoso.com/race-replays"
   },
   {
     "id": "sam-houston-race-park",
@@ -1895,7 +1904,8 @@
         "source_url": "https://www.nyra.com/saratoga/news/nyra-announces-2027-schedule-for-saratoga-race-course/",
         "verified_at": "2026-12-17"
       }
-    ]
+    ],
+    "official_stream_url": "https://www.nyra.com/saratoga/racing/replays/"
   },
   {
     "id": "sunland-park-racetrack-and-casino",

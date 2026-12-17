@@ -7,6 +7,7 @@
  */
 import tracks from "../data/nominationHubTracks.json";
 import { meetWindow } from "./nominationMeets";
+import { officialStreamUrl, trackTv } from "./nominationTv";
 import type { Catalog } from "./nominations";
 import { indexedMeetings, type IndexCode } from "./formFavIndex";
 
@@ -59,6 +60,8 @@ export type HubTrack = {
   contacts?: HubContact[];
   /** Official meet windows. Absent or empty when no official page published dates. */
   meets?: HubMeet[];
+  /** A live or replay page on the track's own site. Absent when that page was not found. */
+  official_stream_url?: string;
   sources: { city: string | null; state: string | null; surfaces: string | null };
   lastVerified: string | null;
 };
@@ -212,6 +215,8 @@ export function listHubTracks(query: string, meetings: StoredMeeting[], today: s
       sources: track.sources,
       lastVerified: track.lastVerified,
       meetWindow: meetWindow(track.meets, today),
+      tv: trackTv(track.id),
+      official_stream_url: officialStreamUrl(track.official_stream_url),
       nextRaceDays: nextRaceDays(track, meetings),
     }));
 }
@@ -222,6 +227,8 @@ export function publishedMeets(today: string) {
     id: track.id,
     name: trackDisplayName(track.name),
     meetWindow: meetWindow(track.meets, today),
+    tv: trackTv(track.id),
+    official_stream_url: officialStreamUrl(track.official_stream_url),
   }));
 }
 
@@ -286,6 +293,8 @@ export function hubTrackDetail(id: string, catalog: Catalog, meetings: StoredMee
     sources: track.sources,
     lastVerified: track.lastVerified,
     meetWindow: meetWindow(track.meets, today),
+    tv: trackTv(track.id),
+    official_stream_url: officialStreamUrl(track.official_stream_url),
     nextRaceDays: nextRaceDays(track, meetings),
     upcomingStakes: upcomingStakes(track, catalog, today),
   };
