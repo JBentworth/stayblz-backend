@@ -479,20 +479,28 @@ publicRouter.get(
     const page = pageOf(req);
     if (page == null) return res.status(400).json({ error: "Page isn't valid." });
     const q = typeof req.query.q === "string" ? req.query.q.replace(/[%_\\,()*]/g, " ").replace(/\s+/g, " ").trim().slice(0, 60) : "";
+    const sex = typeof req.query.sex === "string" ? req.query.sex.replace(/[%_\\,()*]/g, "").trim().slice(0, 20) : "";
     let query = supabase
       .from("auction_hips")
-      .select("id,hip,horse_name,sire,dam,damsire,sex,color,foaling_date,consignor,hip_num")
+      .select("id,hip,horse_name,sire,dam,damsire,sex,color,foaling_date,foaling_year,consignor,barn,source_pdf_url,hip_num")
       .eq("sale_id", req.params.id)
       .order("hip_num")
       .order("hip");
-    if (q) query = query.or(`horse_name.ilike.%${q}%,sire.ilike.%${q}%,dam.ilike.%${q}%`);
+    if (q) query = query.or(`horse_name.ilike.%${q}%,sire.ilike.%${q}%,dam.ilike.%${q}%,consignor.ilike.%${q}%,hip.ilike.%${q}%`);
+    if (sex) query = query.ilike("sex", sex);
     const { data, error } = await query.range(page.index * page.size, page.index * page.size + page.size);
     if (error) return down(res, error);
     const rows = data ?? [];
     const more = rows.length > page.size;
+    const pageRows = more ? rows.slice(0, page.size) : rows;
+    const ids = pageRows.map((row: { id: string }) => row.id);
+    const history = ids.length
+      ? await supabase.from("sales_history").select("hip_id,status,price,buyer").in("hip_id", ids).limit(200)
+      : { data: [], error: null };
+    const byHip = new Map((history.error ? [] : history.data ?? []).map((row: { hip_id: string; status?: string; price?: number | string | null; buyer?: string }) => [row.hip_id, row]));
     res.json({
       saleId: req.params.id,
-      hips: (more ? rows.slice(0, page.size) : rows).map(hipSummary),
+      hips: pageRows.map((row: { id: string }) => hipSummary(row, byHip.get(row.id))),
       page: page.index,
       pageSize: page.size,
       more,
@@ -561,18 +569,28 @@ publicRouter.get(
   }),
 );
 
-function hipSummary(row: any) {
+function hipSummary(row: any, history?: { status?: string; price?: number | string | null; buyer?: string }) {
+  const year = row.foaling_year ?? (typeof row.foaling_date === "string" ? Number(row.foaling_date.slice(0, 4)) : null);
+  const price = history?.price == null || history.price === "" ? null : Number(history.price);
   return {
     id: row.id,
     hip: row.hip,
     horseName: row.horse_name,
+    horse_name: row.horse_name,
     sire: row.sire,
     dam: row.dam,
     damsire: row.damsire,
     sex: row.sex,
     color: row.color,
     foalingDate: day(row.foaling_date),
+    foaling_year: Number.isFinite(year) ? year : null,
     consignor: row.consignor,
+    barn: row.barn ?? "",
+    catalogPageUrl: row.source_pdf_url || null,
+    session: row.session_label || "",
+    status: history?.status ?? null,
+    price: price != null && Number.isFinite(price) ? price : null,
+    buyer: history?.buyer ?? "",
   };
 }
 
