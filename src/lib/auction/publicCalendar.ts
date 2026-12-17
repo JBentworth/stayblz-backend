@@ -39,14 +39,16 @@ export type CalendarReport = {
 
 type Loader = (url: string) => Promise<string>;
 
+const DASH = "(?:-|–|&ndash;|&#8211;|&#x2013;|to)";
+
 const MONTHS: Record<string, number> = {
   jan: 1, january: 1, feb: 2, february: 2, mar: 3, march: 3, apr: 4, april: 4, may: 5,
   jun: 6, june: 6, jul: 7, july: 7, aug: 8, august: 8, sep: 9, sept: 9, september: 9,
   oct: 10, october: 10, nov: 11, november: 11, dec: 12, december: 12,
 };
 
-const DATE_AFTER = /\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+(\d{1,2})(?:\s*(?:-|–|to)\s*(\d{1,2}))?,?\s+(20\d{2})\b/i;
-const DATE_BEFORE = /\b(\d{1,2})(?:\s*(?:-|–|to)\s*(\d{1,2}))?\s+(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+(20\d{2})\b/i;
+const DATE_AFTER = new RegExp(String.raw`\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+(\d{1,2})(?:\s*${DASH}\s*(\d{1,2}))?,?\s+(20\d{2})\b`, "i");
+const DATE_BEFORE = new RegExp(String.raw`\b(\d{1,2})(?:\s*${DASH}\s*(\d{1,2}))?\s+(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+(20\d{2})\b`, "i");
 
 export function isoToday(now = new Date()) {
   return new Intl.DateTimeFormat("en-CA", { timeZone: "America/Denver", year: "numeric", month: "2-digit", day: "2-digit" }).format(now);
@@ -86,15 +88,7 @@ export function readDate(fragment: string): { start: string; end: string; year: 
 }
 
 export function stripHtml(html: string) {
-  return html
-    .replace(/<script[\s\S]*?<\/script>/gi, " ")
-    .replace(/<style[\s\S]*?<\/style>/gi, " ")
-    .replace(/<[^>]+>/g, " ")
-    .replace(/&nbsp;/gi, " ")
-    .replace(/&amp;/gi, "&")
-    .replace(/&#8211;|&ndash;/gi, "–")
-    .replace(/\s+/g, " ")
-    .trim();
+  return html.replace(/<[^>]*>/g, " ").replace(/&nbsp;/gi, " ").replace(/\u00a0/g, " ").replace(/\s+/g, " ").trim();
 }
 
 function sale(partial: Omit<CalendarSale, "year"> & { year?: number }): CalendarSale {
@@ -206,7 +200,7 @@ function knownHit(sourceId: string, text: string, item: CalendarSale): CalendarS
   return { ...item, start: dated.start, end: dated.end, year: dated.year };
 }
 
-const DISCOVER = /([A-Z][A-Za-z0-9'’&/ .-]{8,70}?\bSale)\b[^.]{0,50}?((?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z.]*\s+\d{1,2}(?:\s*[-–]\s*\d{1,2})?,?\s+20\d{2})/g;
+const DISCOVER = new RegExp(String.raw`([A-Z][A-Za-z0-9'’&/ .-]{8,70}?\bSale)\b[^.]{0,80}?((?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z.]*\s+\d{1,2}(?:\s*${DASH}\s*\d{1,2})?,?\s+20\d{2})`, "g");
 
 /** Reads sale names and dates out of a house page. Known sales keep their sale code. A new "* Sale" with a date is added. */
 export function readSourcePage(sourceId: string, html: string): CalendarSale[] {
