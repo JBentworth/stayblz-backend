@@ -543,14 +543,22 @@ export function runPublicCalendar(load?: Loader) {
 }
 
 let timer: ReturnType<typeof setInterval> | null = null;
+let afterPass: (() => Promise<unknown>) | null = null;
+
+/** The daily pass can read hip indexes after the calendar, without this file importing that reader. */
+export function onCalendarPass(next: () => Promise<unknown>) {
+  afterPass = next;
+}
 
 /** Once a day while the API is awake. AUCTION_CALENDAR=off stops it. Tests do not start it. */
 export function startPublicCalendarSchedule() {
   if (timer || process.env.NODE_ENV === "test" || process.env.AUCTION_CALENDAR === "off") return false;
   const run = () => {
-    void runPublicCalendar().catch((error) => {
-      console.error(`[auction-calendar] pass failed: ${String((error as Error)?.message ?? error).slice(0, 180)}`);
-    });
+    void runPublicCalendar()
+      .then(() => afterPass?.())
+      .catch((error) => {
+        console.error(`[auction-calendar] pass failed: ${String((error as Error)?.message ?? error).slice(0, 180)}`);
+      });
   };
   setTimeout(run, 90_000).unref?.();
   timer = setInterval(run, 24 * 60 * 60_000);
