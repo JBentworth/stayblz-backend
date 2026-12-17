@@ -85,10 +85,16 @@ test("each house parser reads a published index and leaves an empty page empty",
   assert.equal(catalog.catalogDocument("keeneland", "<html></html>", "https://www.keeneland.com/sales/"), null);
 });
 
+function hostIs(url, host) {
+  const name = new URL(url).hostname.toLowerCase();
+  const want = host.toLowerCase();
+  return name === want || name.endsWith(`.${want}`);
+}
+
 test("a published index is stored, and a page with no hips stores none", async () => {
   sync.useCatalogLoader(async (url) => {
-    if (url.includes("raceruidoso.com")) return { body: RUIDOSO_PAGE, pdf: null };
-    if (url.includes("robinglenn.com")) return { body: `2026 Ruidoso Select Yearling Sale ${RUIDOSO_ROW}`, pdf: null };
+    if (hostIs(url, "raceruidoso.com")) return { body: RUIDOSO_PAGE, pdf: null };
+    if (hostIs(url, "robinglenn.com")) return { body: `2026 Ruidoso Select Yearling Sale ${RUIDOSO_ROW}`, pdf: null };
     return { body: "<html><p>Catalog not posted.</p></html>", pdf: null };
   });
   const report = await sync.syncHouseCatalogs();

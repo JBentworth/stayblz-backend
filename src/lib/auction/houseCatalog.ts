@@ -80,6 +80,17 @@ function hipOf(value: string): string {
   return value.replace(/\s+/g, "").toUpperCase();
 }
 
+/** The host is the site itself or a subdomain of it, never a lookalike buried in the path. */
+function hostIs(url: string, host: string) {
+  try {
+    const name = new URL(url).hostname.toLowerCase();
+    const want = host.toLowerCase();
+    return name === want || name.endsWith(`.${want}`);
+  } catch {
+    return false;
+  }
+}
+
 function blank(hip: string): HouseCatalogHip {
   return {
     hip, horseName: "", sex: "", color: "", foalingDate: null, foalingYear: null,
@@ -184,8 +195,8 @@ export function parseRobinglenn(html: string): HouseCatalogHip[] {
     next.dam = (rest[dateAt + 4] ?? "").slice(0, 80);
     next.damsire = (rest[dateAt + 5] ?? "").slice(0, 80);
     next.consignor = (rest[dateAt + 6] ?? "").replace(/\s+\d+$/, "").slice(0, 160);
-    const href = chunk.match(/href="(https:\/\/catalogs\.robinglenn\.com\/[^"]+)"/i)?.[1] ?? "";
-    next.catalogUrl = href.replace(/&amp;/g, "&");
+    const href = [...chunk.matchAll(/href="([^"]+)"/gi)].map((match) => match[1]!.replace(/&amp;/g, "&")).find((link) => hostIs(link, "catalogs.robinglenn.com"));
+    next.catalogUrl = href ?? "";
     hips.push(next);
   }
   return hips;
@@ -286,16 +297,24 @@ export function catalogDocument(house: CatalogHouse, html: string, pageUrl: stri
     }
     return "";
   };
+  const onHost = (href: string, host: string) => {
+    if (!hostIs(href, host)) return "";
+    try {
+      return new URL(href).pathname;
+    } catch {
+      return "";
+    }
+  };
   if (house === "ruidoso") {
-    const found = links.map(abs).find((href) => /catalogs\.robinglenn\.com\/account\/salepreview/i.test(href));
+    const found = links.map(abs).find((href) => /\/salepreview$/i.test(onHost(href, "catalogs.robinglenn.com")));
     return found ? { url: found, kind: "html" } : null;
   }
   if (house === "los-alamitos") {
-    const found = links.map(abs).find((href) => /IndexToHorses\.pdf/i.test(href));
+    const found = links.map(abs).find((href) => /\/IndexToHorses\.pdf$/i.test(onHost(href, "losalamitosequinesale.com")));
     return found ? { url: found, kind: "pdf" } : null;
   }
   if (house === "tqha") {
-    const found = links.map(abs).find((href) => /YSResults.*\.pdf|ResultsAllHips\.pdf/i.test(href));
+    const found = links.map(abs).find((href) => /(?:YSResults[^/]*|ResultsAllHips)\.pdf$/i.test(onHost(href, "tqha.com")));
     return found ? { url: found, kind: "pdf" } : null;
   }
   return null;
