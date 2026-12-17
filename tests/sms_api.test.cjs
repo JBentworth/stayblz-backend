@@ -1,0 +1,104 @@
+const { test, before, after } = require("node:test");
+const assert = require("node:assert/strict");
+const { generateKeyPairSync, sign } = require("node:crypto");
+const { installDatabase } = require("./support/pgrest.cjs");
+process.env.SUPABASE_URL = "http://127.0.0.1:1";
+process.env.SUPABASE_SECRET_KEY = "test-only";
+process.env.NODE_ENV = "test";
+process.env.ENABLE_PUBLIC_DEMO = "true";
+process.env.FEATURE_SMS = "on";
+process.env.TELNYX_API_KEY = "test-key";
+process.env.TELNYX_MESSAGING_PROFILE_ID = "profile-test";
+process.env.SMS_PRICE_CENTS_PER_SEGMENT = "5";
+const pair = generateKeyPairSync("ed25519");
+const der = pair.publicKey.export({ format: "der", type: "spki" });
+process.env.TELNYX_PUBLIC_KEY = Buffer.from(der).subarray(Buffer.from(der).length - 32).toString("base64");
+
+const { app } = require("../dist/app");
+const auth = require("../dist/middleware/auth");
+const { supabase } = require("../dist/lib/supabase");
+const sms = require("../dist/lib/sms");
+
+const owner = "71111111-1111-4111-8111-111111111111";
+const other = "72222222-2222-4222-8222-222222222222";
+const tokens = {};
+let database, server, origin, stableA, stableB, clientA, invoiceA;
+
+before(async () => {
+  database = await installDatabase(supabase);
+  const db = database.db;
+  for (const [id, name] of [[owner, "Olive"], [other, "Otto"]]) {
+    const email = name.toLowerCase() + "@sms.test";
+    await db.query("insert into auth.users(id,email) values($1,$2)", [id, email]);
+    tokens[id] = auth.createSession({ id, username: email, displayName: `${name} Test`, role: "member", email });
+  }
+  sms.useSmsFetch(async () => ({ ok: true, json: async () => ({ data: { id: "msg_1" } }) }));
+  server = app.listen(0, "127.0.0.1");
+  await new Promise((resolve) => server.once("listening", resolve));
+  origin = "http://127.0.0.1:" + server.address().port;
+  stableA = (await call("/api/workspaces", { as: owner, json: { name: "Barn A" } })).data.stable.id;
+  stableB = (await call("/api/workspaces", { as: other, json: { name: "Barn B" } })).data.stable.id;
+  await db.query("insert into billing_methods (account_id,type,provider,provider_ref,last4,exp_month,exp_year,status) values ($1,'card','test','pm_test_card','4242',12,2030,'active')", [owner]);
+  clientA = (await db.query("insert into billing_clients (stable_id,name,phone) values ($1,'Ada','5055550100') returning id", [stableA])).rows[0].id;
+  invoiceA = (await db.query(
+    `insert into billing_invoices (issuer,stable_id,kind,status,number,client_id,total_cents,amount_paid_cents,due_on,bill_to)
+     values ('stable',$1,'stable','open','A-1',$2,2500,0,'2026-12-20','{"name":"Ada"}') returning id`,
+    [stableA, clientA],
+  )).rows[0].id;
+});
+
+after(async () => {
+  sms.useSmsFetch(null);
+  delete process.env.FEATURE_SMS;
+  Object.values(tokens).forEach((token) => auth.destroySession(token));
+  await new Promise((resolve) => server.close(resolve));
+  await database.close();
+});
+
+async function call(path, { as, method, json, stable, raw, headers } = {}) {
+  const head = { ...(as ? { Authorization: "Bearer " + tokens[as] } : {}), ...(stable ? { "X-Stayblz-Stable": stable } : {}), ...(headers ?? {}) };
+  if (json !== undefined) head["Content-Type"] = "application/json";
+  const res = await fetch(origin + path, {
+    method: method ?? (json !== undefined || raw !== undefined ? "POST" : "GET"),
+    headers: head,
+    body: json !== undefined ? JSON.stringify(json) : raw,
+  });
+  const data = await res.json().catch(() => null);
+  return { status: res.status, data };
+}
+
+function signed(body) {
+  const timestamp = String(Math.floor(Date.now() / 1000));
+  const raw = JSON.stringify(body);
+  const signature = sign(null, Buffer.concat([Buffer.from(timestamp), Buffer.from("|"), Buffer.from(raw)]), pair.privateKey).toString("base64");
+  return { raw, headers: { "telnyx-signature-ed25519": signature, "telnyx-timestamp": timestamp, "Content-Type": "application/json" } };
+}
+
+test("a barn without its own number cannot text, and STOP stays on that barn", async () => {
+  const flags = await fetch(origin + "/api/features");
+  assert.equal((await flags.json()).sms, true);
+  const missing = await call(`/api/workspace/billing/clients/${clientA}/sms`, { as: owner, stable: stableA, method: "POST", json: { body: "Board is due." } });
+  assert.equal(missing.status, 409);
+  assert.equal(missing.data.code, "SMS_NUMBER_REQUIRED");
+  const assigned = await call("/api/workspace/billing/sms/number", { as: owner, stable: stableA, method: "PUT", json: { from: "+15055550199" } });
+  assert.equal(assigned.status, 200, JSON.stringify(assigned.data));
+  const sent = await call(`/api/workspace/billing/invoices/${invoiceA}/sms`, { as: owner, stable: stableA, method: "POST", json: {} });
+  assert.equal(sent.status, 201, JSON.stringify(sent.data));
+  assert.equal(sent.data.from, "+15055550199");
+  assert.equal(sent.data.billedCents, sent.data.segments * 5);
+  assert.ok(sent.data.segments >= 1);
+  const usage = await call("/api/workspace/billing/sms/usage", { as: owner, stable: stableA });
+  assert.equal(usage.data.priceCentsPerSegment, 5);
+  assert.equal(usage.data.month.billedCents, sent.data.billedCents);
+  const inbound = signed({ data: { event_type: "message.received", payload: { id: "in_1", from: { phone_number: "+15055550100" }, to: [{ phone_number: "+15055550199" }], text: "STOP" } } });
+  const hook = await call("/api/sms/webhook", { method: "POST", raw: inbound.raw, headers: inbound.headers });
+  assert.equal(hook.status, 200, JSON.stringify(hook.data));
+  const again = await call(`/api/workspace/billing/clients/${clientA}/sms`, { as: owner, stable: stableA, method: "POST", json: { body: "Again" } });
+  assert.equal(again.status, 409);
+  assert.equal(again.data.code, "opted_out");
+  await call("/api/workspace/billing/sms/number", { as: other, stable: stableB, method: "PUT", json: { from: "+15055550200" } });
+  const otherBarn = await call("/api/workspace/billing/sms/usage", { as: other, stable: stableB });
+  assert.equal(otherBarn.data.from, "+15055550200");
+  const unsigned = await call("/api/sms/webhook", { method: "POST", raw: "{}" });
+  assert.equal(unsigned.status, 401);
+});
