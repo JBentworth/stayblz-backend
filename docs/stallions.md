@@ -38,11 +38,12 @@ Backend: `routes/stallionsPublic.ts` (`/api/public/stallions`, optionalAuth), `r
 signed in), `routes/stallionFiles.ts` (uploads + media; same storage as Marketplace files: R2 when `R2_*` is set,
 else the private Supabase bucket `marketplace-media`, keys under `stallions/<owner>/`), `lib/stallionInput.ts`,
 `lib/stallionPedigree.ts` + `lib/stallionGenetics.ts` (pure, `tests/stallion_pedigree.test.cjs`),
-`lib/stallionMating.ts`, `lib/stallionWriter.ts`, `lib/stallionFarms.ts`, `lib/stallionImport.ts`.
+`lib/stallionMating.ts`, `lib/stallionWriter.ts`, `lib/stallionFarms.ts`, `lib/stallionImport.ts`,
+`lib/stallionPhotoRehost.ts` (optional copy into the `stallion-photos` bucket).
 Unclaimed listings, claims and import: `routes/stallionUnclaimed.ts`. SQL functions: `stallions_search`, `stallions_facets`,
 `stallion_profile`, `stallions_mine`, `stallion_offspring`, `stallion_cross`, `stallion_cross_counts`,
 `stallion_known_parents` (pedigree auto-fill), `stallion_racing_lookup`, `stallion_inquiry`, `stallion_requests`,
-`stallion_seen`. Tests: `tests/stallions.test.cjs`, `tests/stallion_unclaimed.test.cjs`.
+`stallion_seen`. Tests: `tests/stallions.test.cjs`, `tests/stallion_unclaimed.test.cjs`, `tests/stallion_photo_rehost.test.cjs`.
 
 Frontend: `pages/Stallions.tsx` (lazy; signed-out = public header) → `components/stallions/*`; reuses the Marketplace
 `MediaManager`/`DocumentManager` with `STALLION_MEDIA`; chat card = `ListingMessageCard` with `listing.kind = "stallion"`.
@@ -132,7 +133,7 @@ Roles: **member** is any signed-in account. **admin** is admin or superadmin. Gu
 | `POST /api/stallions/unclaimed` | admin | Same stallion form. `attestPublic: true` instead of `confirm`. Farm name required. Optional contact, `source`, `sourceUrl`, `publish`. | 201. No owner. If that farm was already claimed, the new horse is given to the farm's owner. |
 | `GET /api/stallions/unclaimed?q=&page=` | admin | | Drafts and hidden unclaimed listings, 50 a page. |
 | `PATCH /api/stallions/:id` | owner of a claimed listing, or admin if it is unclaimed | Same form. Owner sends `confirm: true`. Admin sends `attestPublic: true`. | Owners cannot edit someone else's claimed listing. |
-| `POST /api/stallions/import` | admin | See the file format below. Body limit 8 MB, up to 8,000 rows. | 200 summary. Writes in batches of 200. |
+| `POST /api/stallions/import` | admin | See the file format below. Optional `rehostPhotos` and `overrideStoredPhotos`. Body limit 8 MB, up to 8,000 rows. | 200 summary. Writes in batches of 200. |
 | `POST /api/stallions/farms/:id/claim` | member | Claim body below. | 201 `{ claim }`. Claims the farm and every unclaimed stallion there. |
 | `POST /api/stallions/:id/claim` | member | Claim body. `scope: "stallion"` claims only that horse. Omitted scope claims the farm when the horse has one. | 201 `{ claim }`. |
 | `GET /api/stallions/claims?status=` | admin | `status` is `pending` (default), `approved`, `rejected`, or `withdrawn`. Up to 200. | `{ status, claims }`. |
@@ -171,13 +172,40 @@ The 50-stallion cap counts listings the person created. Horses received by a cla
 `POST /api/stallions/import` with JSON:
 
 ```json
-{ "attestPublic": true, "source": "Lazy E roster", "sourceUrl": "https://example.com/stallions", "csv": "name,breed,...\n" }
+{
+  "attestPublic": true,
+  "source": "Lazy E roster",
+  "sourceUrl": "https://example.com/stallions",
+  "rehostPhotos": false,
+  "overrideStoredPhotos": false,
+  "csv": "name,breed,...\n"
+}
 ```
 
 or `"rows": [ { "name": "Easy Jet", "breed": "quarter_horse", ... } ]`. The client reads the file and posts it; this
 is not a multipart upload. `attestPublic: true` is the admin confirming the rows come from public farm information.
 `source` and `sourceUrl` apply to rows that don't set their own. Up to 8,000 rows and 8 MB. Larger files are split
 and posted again: the second run updates the same horses.
+
+`rehostPhotos` and `overrideStoredPhotos` are optional. Each one is on only when the JSON value is exactly `true`.
+A string, a number, or a missing field leaves that option off. They are not file columns. Admin and superadmin only,
+the same guard as the rest of this route. The website import page
+(`stayblz-frontend` `src/components/stallions/ImportAdmin.tsx`, route `/stallions/admin/import`) does not send them
+yet. Until that page has the two switches, post the JSON body with the booleans set.
+
+- `rehostPhotos` downloads each row's `photo_url` and stores the file in the public bucket `stallion-photos`, then
+  writes that public URL into `photo_url`. `photo_credit`, `photo_license_url`, `photo_page_url` and `photo_source`
+  are still saved with it. Downloads run three at a time. Each one uses the user agent `StayblzStallionImport/1.0`,
+  waits at most 15 seconds, and stops at 10 MB. The response content type has to be `image/*`. `sharp` is not
+  installed, so the bytes are stored as fetched (no resize, no JPEG or WebP re-encode). The object path is
+  `stallion-photos/<stallionId>/<sha1 of the source url>.<ext>`.
+- `overrideStoredPhotos` writes those photo columns from the API instead of `stallion_apply_import_photos`, so a
+  `photo_url` that already points at `stallion-photos` can be replaced. With `rehostPhotos` it is replaced by the
+  new bucket URL. Without it, it is replaced by the link in the file.
+
+A photo file the owner uploaded is never replaced, and a claimed stallion is still skipped. A failed download does
+not change the photo already stored. A full file can take a long time (three downloads at once, up to 15 seconds
+each). Split it. The website's import call gives up after 180 seconds; posting the same file again is safe.
 
 Response:
 
@@ -194,13 +222,22 @@ Response:
   "skippedClaimed": 1,
   "duplicates": 0,
   "errors": 1,
+  "rehosted": 0,
+  "failed": 0,
+  "skipped_owner_photo": 0,
+  "kept": 0,
   "results": [{ "row": 5, "status": "error", "message": "Add the farm where he stands." }]
 }
 ```
 
 `createdAssigned` / `updatedAssigned` means the farm already has an owner, so the horse was given to them instead of
 left unclaimed. `skippedClaimed` means the horse is already claimed and the row was not written. `duplicates` means
-the same horse appears twice in this file; the first row is kept. Row numbers are 1-based in a JSON `rows` array.
+the same horse appears twice in this file; the first row is kept. `rehosted` is photos copied into `stallion-photos`.
+`failed` is photos that were not copied; that row's `photo` is `"failed"` and `photoReason` says why (`not an image`,
+`too large`, `timed out`, `download failed`, `upload failed`). `skipped_owner_photo` is an owner-uploaded photo left
+as it is. `kept` is a photo already on `stallion-photos` left as it is because `overrideStoredPhotos` was off.
+A row that had a photo also has `photo`: `rehosted`, `failed`, `skipped_owner_photo`, `kept`, or `set` (the link was
+stored and not copied). Row numbers are 1-based in a JSON `rows` array.
 In a CSV the header is row 1 and the first horse is row 2. A bad row does not stop the others. If the import stops
 mid-file the response is 503 `import_failed`; posting the same file again is safe.
 
@@ -229,7 +266,7 @@ Columns (CSV header or JSON field). Spaces and capitals don't matter. `farm_phon
 | `sire`, `dam`, `dam_sire` | no | Three generations: `sire_sire`, `sire_dam`, `dam_dam`, `sire_sire_sire`, `sire_sire_dam`, `sire_dam_sire`, `sire_dam_dam`, `dam_sire_sire` (the dam's sire's sire), `dam_sire_dam`, `dam_dam_sire`, `dam_dam_dam`. The short paths (`ss`, `dss`, `dds`, …) still work. Fourth generation uses the same pattern (`sire_sire_sire_sire`, …) or `pedigree_json` (30 names). `pedigree_json` wins when a column disagrees. Sire and dam are required to publish. |
 | `color`, `country`, `height_in`, `description`, `first_season`, `availability`, `highlights` | no | Highlights separated by `\|`. Availability: `open`, `limited`, `full`, `private`, `closed`. |
 | `source`, `source_url` | no | Overrides the file-level source for this row. |
-| `photo_url` | no | https URL. A file extension is not required (farm CDNs often omit one). Not downloaded; Stayblz links to it. A blank cell leaves the photo already stored. |
+| `photo_url` | no | https URL. A file extension is not required (farm CDNs often omit one). Stored as a link unless `rehostPhotos` is true, which copies it into `stallion-photos`. A blank cell leaves the photo already stored. |
 | `photo_credit` | no | Who took the picture, up to 200 characters. |
 | `photo_license_url` | no | https link to the licence. |
 | `photo_page_url` | no | https link to the page the picture came from. |
@@ -243,8 +280,9 @@ Columns (CSV header or JSON field). Spaces and capitals don't matter. `farm_phon
 
 ### Cover photo
 
-Migration `migrations/202612110004_stallion_photos.sql` (apply after the unclaimed-listings migration; not applied
-to production with this change). The picture is not copied onto Stayblz storage.
+Migration `migrations/202612110004_stallion_photos.sql` (apply after the unclaimed-listings migration). With both
+import flags off, the picture is not copied onto Stayblz storage. `rehostPhotos: true` copies it into the public
+bucket `stallion-photos` so the page can load it under the site content-security policy.
 
 List (`GET /api/public/stallions`), detail (`GET /api/public/stallions/:id`) and compare
 (`GET /api/public/stallions/compare`) each stallion includes:
@@ -264,8 +302,9 @@ photo (that file stays the cover: `cover` and, on the directory, `photoUrl`). `c
 are `null` when that part was left blank. `source` is `"wikimedia"` or `"farm"`.
 
 A re-import updates the photo only while the listing is unclaimed. A blank `photo_url` does not remove one. A photo
-file the owner uploaded is never replaced. A picture already copied onto the public `stallion-photos` bucket is not
-replaced by a later farm or Wikimedia link. Admins can set the same fields on an unclaimed listing with
+file the owner uploaded is never replaced, including when `rehostPhotos` or `overrideStoredPhotos` is on. A picture
+already copied onto the public `stallion-photos` bucket is not replaced by a later farm or Wikimedia link unless
+`overrideStoredPhotos` is exactly `true`. Admins can set the same fields on an unclaimed listing with
 `PATCH /api/stallions/:id` (`photoUrl`, `photoCredit`, `photoLicenseUrl`, `photoPageUrl`, `photoSource`). Sending
 `photoUrl: ""` clears it. The same fields are accepted on `POST /api/stallions/unclaimed`.
 
