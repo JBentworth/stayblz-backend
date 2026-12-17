@@ -6,6 +6,8 @@ import { NominationError } from "../lib/nominations";
 import { applyChequeUpdate, listMailings, mailQuote, mailStatus, startMail } from "../lib/nominationMail";
 import { verifyPostgridSignature } from "../lib/nominationMailMath";
 import { postgridConfig } from "../lib/postgridCheque";
+import { requirePaymentMethodOnFile } from "../lib/billing/engine";
+import { BillingError } from "../lib/billing/errors";
 
 const router = Router();
 const admin = Router();
@@ -34,6 +36,7 @@ router.post("/mail", requireAuth, asyncRoute(async (req, res) => {
   try {
     const horseId = typeof req.body?.horseId === "string" ? req.body.horseId : "";
     const raceId = typeof req.body?.raceId === "string" ? req.body.raceId : "";
+    await requirePaymentMethodOnFile((req as AuthenticatedRequest).user);
     const started = await startMail(me(req), horseId, raceId, req.body?.acknowledgedFinalAt);
     res.status(201).json({
       mailingId: started.mailingId,
@@ -41,6 +44,7 @@ router.post("/mail", requireAuth, asyncRoute(async (req, res) => {
       ...(started.clientSecret ? { clientSecret: started.clientSecret } : {}),
     });
   } catch (err) {
+    if (err instanceof BillingError) return res.status(err.status).json({ error: err.message, code: err.code });
     fail(res, err);
   }
 }));

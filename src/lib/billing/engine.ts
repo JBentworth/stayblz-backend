@@ -116,6 +116,49 @@ export async function billingSettings() {
   };
 }
 
+/** An active card or US bank account saved with the processor in use. */
+export async function hasActivePaymentMethod(accountId: string) {
+  const provider = paymentProvider();
+  const { data, error } = await supabase
+    .from("billing_methods")
+    .select("id")
+    .eq("account_id", accountId)
+    .eq("status", "active")
+    .eq("provider", provider.name)
+    .eq("test", !provider.live);
+  if (error) throw new BillingError(503, "billing_unavailable", "Billing is temporarily unavailable. Please try again.");
+  const paymentMethodCount = (data ?? []).length;
+  return { hasPaymentMethodOnFile: paymentMethodCount > 0, paymentMethodCount };
+}
+
+/**
+ * Paid actions need a card or bank on file once paywalls are on. Staff can still open them.
+ * Paywalls stay off until a superadmin turns them on, which is how the existing tests run.
+ */
+export async function requirePaymentMethodOnFile(user: { id: string; role: string }) {
+  if (user.role === "admin" || user.role === "superadmin") return;
+  const settings = await billingSettings();
+  if (!settings.enforcePaywalls) return;
+  const status = await hasActivePaymentMethod(user.id);
+  if (!status.hasPaymentMethodOnFile)
+    throw new BillingError(402, "PAYMENT_METHOD_REQUIRED", "Add a card or bank account on file to use this feature.");
+}
+
+/** The saved method a charge should use when the request didn't name one. */
+export async function defaultPaymentMethodId(accountId: string) {
+  const provider = paymentProvider();
+  const usable = () =>
+    supabase.from("billing_methods").select("id").eq("account_id", accountId).eq("status", "active").eq("provider", provider.name).eq("test", !provider.live);
+  const { data: profile } = await supabase.from("billing_profiles").select("default_method_id").eq("account_id", accountId).maybeSingle();
+  const preferred = (profile?.default_method_id as string | null) ?? null;
+  if (preferred) {
+    const { data } = await usable().eq("id", preferred).maybeSingle();
+    if (data) return data.id as string;
+  }
+  const { data } = await usable().order("created_at", { ascending: false }).limit(1);
+  return (data?.[0]?.id as string | undefined) ?? null;
+}
+
 /** A saved card/bank that belongs to the payer, is still active, and was saved with the processor in use. */
 /** `anyProcessor`: also one saved with a processor no longer in use (only for removing it). */
 export async function savedMethod(accountId: string, methodId: string, { anyProcessor = false } = {}) {

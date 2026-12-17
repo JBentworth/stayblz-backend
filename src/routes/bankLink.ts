@@ -8,7 +8,8 @@ import { accountsBalance, createLinkToken, exchangePublicToken, PlaidError, remo
 import { verifyPlaidWebhook } from "../lib/plaidWebhook";
 import { applySyncPage, dollarsToCents, drainSync, readSyncTxn, type StoredTxn, type SyncPage } from "../lib/bankSync";
 import { BANK_CATEGORIES, categorize, isCategory, matchInvoice, summarize, transactionsCsv, type LedgerRow, type OpenInvoice } from "../lib/bankCategories";
-import { payInvoice } from "../lib/billing/engine";
+import { payInvoice, requirePaymentMethodOnFile } from "../lib/billing/engine";
+import { BillingError } from "../lib/billing/errors";
 
 const hidden = (res: Response) => res.status(404).json({ error: "Route not found.", code: "route_not_found" });
 
@@ -40,11 +41,13 @@ function acceptedConsent(body: unknown) {
 router.post("/link-token", asyncRoute(async (req, res) => {
   if (!acceptedConsent(req.body)) return res.status(400).json({ error: "Accept the bank connection before continuing.", code: "consent_required" });
   try {
+    await requirePaymentMethodOnFile(userOf(req));
     const created = await createLinkToken(userOf(req).id, stableOf(req).id);
     const linkToken = typeof created.link_token === "string" ? created.link_token : "";
     if (!linkToken) return res.status(503).json({ error: "Bank linking isn't available right now.", code: "plaid_unconfigured" });
     res.json({ linkToken });
   } catch (error) {
+    if (error instanceof BillingError) return res.status(error.status).json({ error: error.message, code: error.code });
     console.error("[bank] link token failed", error instanceof PlaidError ? error.code : "error");
     res.status(503).json({ error: "Bank linking isn't available right now.", code: "plaid_error" });
   }
