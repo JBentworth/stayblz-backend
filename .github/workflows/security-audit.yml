@@ -1,0 +1,25 @@
+# Production dependency audit on pull requests and every Monday.
+# The same command already runs in checks.yml. This schedule keeps a weekly result
+# even in a week with no pull request. It fails the run when a high or critical
+# production advisory is present. It passes on the current lockfile.
+name: Dependency audit
+on:
+  pull_request:
+  schedule:
+    - cron: "0 7 * * 1"
+permissions:
+  contents: read
+jobs:
+  npm:
+    name: npm audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Production advisories at high or critical
+        run: npm audit --omit=dev --audit-level=high

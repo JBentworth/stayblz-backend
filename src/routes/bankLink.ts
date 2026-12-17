@@ -33,7 +33,12 @@ function day(value: unknown) {
   return typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : "";
 }
 
+function acceptedConsent(body: unknown) {
+  return !!body && typeof body === "object" && (body as { consentAccepted?: unknown }).consentAccepted === true;
+}
+
 router.post("/link-token", asyncRoute(async (req, res) => {
+  if (!acceptedConsent(req.body)) return res.status(400).json({ error: "Accept the bank connection before continuing.", code: "consent_required" });
   try {
     const created = await createLinkToken(userOf(req).id, stableOf(req).id);
     const linkToken = typeof created.link_token === "string" ? created.link_token : "";
@@ -47,6 +52,7 @@ router.post("/link-token", asyncRoute(async (req, res) => {
 
 router.post("/exchange", asyncRoute(async (req, res) => {
   const publicToken = typeof req.body?.publicToken === "string" ? req.body.publicToken.trim() : "";
+  if (!acceptedConsent(req.body)) return res.status(400).json({ error: "Accept the bank connection before continuing.", code: "consent_required" });
   if (!publicToken || publicToken.length > 500) return res.status(400).json({ error: "The bank link didn't finish.", code: "invalid" });
   try {
     const exchanged = await exchangePublicToken(publicToken);
@@ -60,6 +66,8 @@ router.post("/exchange", asyncRoute(async (req, res) => {
       access_token_enc: encryptToken(access),
       institution_name: institution,
       created_by: userOf(req).id,
+      consent_accepted_at: new Date().toISOString(),
+      consent_accepted_by: userOf(req).id,
     }).select("id").single();
     if (error || !data) return res.status(503).json({ error: "The bank didn't save.", code: "unavailable" });
     await refreshAccounts(data.id as string, stableOf(req).id, access);

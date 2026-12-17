@@ -186,3 +186,15 @@ test("the bank routes stay hidden until the flag is on, and a member still canno
   assert.equal(JSON.stringify(owner.body).includes("access_token"), false);
   assert.equal(owner.body.loginRequired, false);
 });
+
+test("a link token is refused until the owner accepts the bank connection", async () => {
+  process.env.FEATURE_BANK_LINK = "on";
+  const refused = await fetch(origin + "/api/workspace/billing/bank/link-token", {
+    method: "POST",
+    headers: { authorization: "Bearer " + ownerToken, "x-stayblz-stable": stableId, "content-type": "application/json" },
+    body: JSON.stringify({ consentAccepted: false }),
+  });
+  const body = await refused.json();
+  assert.equal(refused.status, 400);
+  assert.equal(body.code, "consent_required");
+});
