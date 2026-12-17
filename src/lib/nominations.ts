@@ -29,6 +29,7 @@ import {
 import { notifyAfter } from "./notify";
 import { nominationManualPaymentsOn } from "./features";
 import { applyProgram, horseEligibilityLine, horsePaymentLine } from "./nominationProgram";
+import { purseEstimateFor } from "./purseEstimate";
 import { supabase } from "./supabase";
 import { isUuid } from "../middleware/stable";
 
@@ -615,6 +616,10 @@ function card(catalog: Catalog, race: Record<string, unknown>, today: string) {
     eligibilityNote: text(shown.eligibility_note),
     eligibilityBreed: rules.eligibilityBreed,
     programUrl: programmed.programUrl,
+    purseEstimate: purseEstimateFor(
+      { name: String(shown.name ?? ""), year: typeof shown.year === "number" ? shown.year : null, trackSlug: text(track?.slug) },
+      positiveCents(shown.purse_added_cents) ?? positiveCents(shown.purse_estimated_cents),
+    ),
     nextDueOn: day(next?.due_on),
     nextLabel: next?.label ?? "",
     nextAmountCents: next?.amount_cents ?? null,
@@ -644,6 +649,10 @@ function card(catalog: Catalog, race: Record<string, unknown>, today: string) {
     provenance: provenance(race, text(race.official_page_url) || text(race.form_url)),
     sort: day(next?.due_on) ?? "9999-99-99",
   };
+}
+
+function positiveCents(value: unknown) {
+  return typeof value === "number" && value > 0 ? value : null;
 }
 
 function httpsOrNull(value: string) {
@@ -845,7 +854,7 @@ export async function listRaces(query: Record<string, unknown>, viewer = "") {
     }
     if (stateSet.size && !stateSet.has(raceState(catalog, race))) return false;
     const programmed = applyProgram(track, race).race;
-    if (breed && text(programmed.eligibility_breed) && text(programmed.eligibility_breed) !== breed) return false;
+    if (breed && text(programmed.eligibility_breed) !== breed) return false;
     if (q) {
       const hay = [race.name, track?.name, track?.short_name, track?.slug, raceState(catalog, race), stateName(raceState(catalog, race))]
         .map((value) => text(value).toLowerCase())
