@@ -1,5 +1,6 @@
 const { test, before, after } = require("node:test");
 const assert = require("node:assert/strict");
+const crypto = require("node:crypto");
 process.env.SUPABASE_URL = "http://127.0.0.1:1";
 process.env.SUPABASE_SECRET_KEY = "test-only";
 process.env.NODE_ENV = "test";
@@ -17,9 +18,11 @@ const owner = "a1111111-1111-4111-8111-111111111111";
 let server;
 let origin;
 let token;
+let db;
 
 before(async () => {
   const database = await installDatabase(supabase);
+  db = database.db;
   await database.db.query("insert into auth.users(id, email) values ($1, $2)", [owner, "owner@example.test"]);
   await database.db.query("select public.ensure_account($1)", [owner]);
   server = app.listen(0, "127.0.0.1");
@@ -110,8 +113,10 @@ test("the hub flag is exact, and a track page lists only links read from the tra
 
   const linked = hub.hubTracks.filter((row) => row.horsemen || row.conditionBook || row.stakes || row.racingOffice || row.association || row.bookkeeper || row.phone);
   assert.ok(linked.length >= 9);
+  assert.equal(hub.hubTracks.length, 54);
+  const addedOn = new Set(["ruidoso-downs", "sweetwater-downs", "wyoming-downs", "zia-park"]);
   for (const row of hub.hubTracks) {
-    assert.equal(row.lastVerified, "2026-12-16");
+    assert.equal(row.lastVerified, addedOn.has(row.id) ? "2026-12-17" : "2026-12-16");
     if (!row.photo) continue;
     assert.equal(row.photo.takedown, false);
     if (row.photo.type === "social_embed") {
@@ -141,9 +146,48 @@ test("the hub flag is exact, and a track page lists only links read from the tra
     }
   }
 
+  const all = await get("/api/nominations/tracks");
+  assert.equal(all.body.tracks.length, 54);
+  for (const id of addedOn) assert.ok(all.body.tracks.some((row) => row.id === id), id);
+
   process.env.FEATURE_NOMINATIONS_HUB = "off";
   const hidden = await get("/api/nominations/tracks/churchill-downs");
   assert.equal(hidden.status, 404);
   assert.equal(hidden.body.error, "Route not found.");
   process.env.FEATURE_NOMINATIONS_HUB = "on";
+});
+
+test("the new track pages resolve and list a calendar deadline for that track", async () => {
+  const pages = [
+    ["ruidoso-downs", "Ruidoso Downs", "2027 Ruidoso Futurity"],
+    ["zia-park", "Zia Park", "2027 Zia Futurity"],
+    ["sweetwater-downs", "Sweetwater Downs", "2027 QH Derby"],
+    ["wyoming-downs", "Wyoming Downs", "2027 QH Futurity"],
+  ];
+  for (const [id, name, raceName] of pages) {
+    const trackId = crypto.randomUUID();
+    const raceId = crypto.randomUUID();
+    const deadlineId = crypto.randomUUID();
+    await db.query(
+      "insert into nomination_tracks (id, name, city, state) values ($1, $2, '', '')",
+      [trackId, name],
+    );
+    await db.query(
+      "insert into nomination_races (id, name, year, track_id, status, source_kind) values ($1, $2, 2027, $3, 'published', 'official')",
+      [raceId, raceName, trackId],
+    );
+    await db.query(
+      `insert into nomination_deadlines (id, race_id, seq, kind, label, due_on, status, verification, source_kind)
+       values ($1, $2, 1, 'original_nomination', 'Payment', '2027-03-15', 'published', 'verified', 'official')`,
+      [deadlineId, raceId],
+    );
+    const detail = await get("/api/nominations/tracks/" + id);
+    assert.equal(detail.status, 200, JSON.stringify(detail.body));
+    assert.equal(detail.body.track.id, id);
+    assert.equal(detail.body.track.name, name);
+    const stake = detail.body.track.upcomingStakes.find((row) => row.name === raceName);
+    assert.ok(stake, JSON.stringify(detail.body.track.upcomingStakes));
+    assert.equal(stake.deadlines[0].dueOn, "2027-03-15");
+    assert.equal(stake.deadlines[0].label, "Payment");
+  }
 });
