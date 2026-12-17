@@ -309,6 +309,8 @@ const MIGRATIONS = [
   "202612260002_bank_link.sql",
   // Not on live yet (waits for approval). Needs 202612120004 above.
   "202612140004_billing_dispute_retries.sql",
+  // Not applied to production. Records who accepted the bank-link consent.
+  "202612260005_bank_link_consent.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */
