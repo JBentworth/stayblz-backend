@@ -624,7 +624,16 @@ function card(catalog: Catalog, race: Record<string, unknown>, today: string) {
       label: row.label ?? "",
       dueOn: day(row.due_on),
       amountCents: typeof row.amount_cents === "number" ? row.amount_cents : null,
+      condition: text(row.condition),
+      lateOptionNote: text(row.late_option_note),
+      amountNote: text(row.amount_note),
     })),
+    payee: officialPayee(
+      [shown.payee_id ? catalog.payees.get(shown.payee_id as string) : undefined, ...deadlines.map((row) => (row.payee_id ? catalog.payees.get(row.payee_id as string) : undefined))].find(
+        (row) => row?.status === "verified",
+      ),
+    ),
+    bookUrl: httpsOrNull(text(shown.official_page_url) || text(shown.form_url)),
     nextDeadline: next
       ? { id: next.id, kind: next.kind, label: next.label ?? "", dueOn: day(next.due_on), amountCents: next.amount_cents ?? null }
       : null,
@@ -637,11 +646,29 @@ function card(catalog: Catalog, race: Record<string, unknown>, today: string) {
   };
 }
 
+function httpsOrNull(value: string) {
+  return /^https:\/\//.test(value) ? value : null;
+}
+
+/** Name and address only after the payee record is verified. A draft address stays off the card. */
+function officialPayee(payee: Record<string, unknown> | undefined) {
+  if (!payee || payee.status !== "verified") return null;
+  const cityLine = [text(payee.city), text(payee.state), text(payee.zip)].filter(Boolean).join(" ");
+  const address = [text(payee.address_line1), text(payee.address_line2), cityLine].filter(Boolean);
+  const name = text(payee.name);
+  const payableTo = text(payee.payable_to);
+  if (!name && !payableTo && !address.length) return null;
+  return { name, payableTo, address };
+}
+
 function listedFacts(race: Record<string, unknown>) {
   const rules = rulesOf(race);
   const facts: Record<string, unknown> = {};
+  if (race.purse_added_cents != null) facts.purseAddedCents = Number(race.purse_added_cents);
+  if (race.purse_estimated_cents != null) facts.purseEstimatedCents = Number(race.purse_estimated_cents);
   if (race.purse_added_cents != null) facts.purseCents = Number(race.purse_added_cents);
   else if (race.purse_estimated_cents != null) facts.purseCents = Number(race.purse_estimated_cents);
+  if (rules.stateBred) facts.stateBred = rules.stateBred;
   if (text(race.distance)) facts.distance = text(race.distance);
   if (text(race.form_url)) facts.formUrl = text(race.form_url);
   if (rules.ageMin != null || rules.ageMax != null) facts.age = { min: rules.ageMin, max: rules.ageMax };
