@@ -2,7 +2,7 @@
  * Mail a nomination after the owner has paid the nomination amount plus the $9 fee.
  * The cheque is created only once that charge has succeeded.
  */
-import { NominationError, loadCatalog, openHorse } from "./nominations";
+import { NominationError, openHorse } from "./nominations";
 import { utahToday } from "./appTime";
 import { paymentBlock } from "./nominationSeason";
 import { accountStore } from "./accounts";
@@ -68,6 +68,11 @@ export type MailContext = {
   amountCents: number | null;
   payee: PayeeAddress | null;
   formPdf: Buffer | null;
+  /** Verified deadline dates. Absent when the caller did not look them up. */
+  deadlineDates?: string[];
+  raceDateStart?: string | null;
+  raceDateEnd?: string | null;
+  year?: number | null;
 };
 
 export type MailStore = {
@@ -149,17 +154,17 @@ export async function mailQuote(viewer: string, horseId: string, raceId: string)
 }
 
 export async function startMail(viewer: string, horseId: string, raceId: string, acknowledgedFinalAt: unknown) {
-  const catalog = await loadCatalog(false);
-  const race = catalog.races.find((row) => row.id === raceId);
-  if (race) {
-    const deadlines = catalog.deadlines.filter((row) => row.race_id === raceId);
-    const today = utahToday();
-    const dues = deadlines.map((row) => (row.due_on ? String(row.due_on).slice(0, 10) : "")).filter((day) => /^\d{4}-\d{2}-\d{2}$/.test(day)).sort();
-    const open = dues.find((day) => day >= today) ?? dues[dues.length - 1] ?? null;
-    const block = paymentBlock(race, deadlines, open, today);
-    if (block) throw new NominationError(409, block.message, block.code);
-  }
   const context = await store().context(viewer, horseId, raceId);
+  const today = utahToday();
+  const dues = (context.deadlineDates ?? []).map((value) => String(value).slice(0, 10)).filter((day) => /^\d{4}-\d{2}-\d{2}$/.test(day)).sort();
+  const open = dues.find((day) => day >= today) ?? dues[dues.length - 1] ?? null;
+  const block = paymentBlock(
+    { race_date_start: context.raceDateStart, race_date_end: context.raceDateEnd, year: context.year },
+    dues.map((due_on) => ({ due_on })),
+    open,
+    today,
+  );
+  if (block) throw new NominationError(409, block.message, block.code);
   const gate = mailAvailability({ payee: context.payee, amountCents: context.amountCents });
   if (!gate.available || context.amountCents == null) {
     throw new NominationError(400, gate.available ? "The nomination amount isn't set." : gate.reason, "mail_unavailable");
@@ -500,7 +505,7 @@ const supabaseStore: MailStore = {
     if (!isUuid(horseId) || !isUuid(raceId)) throw new NominationError(404, "That nomination was not found.", "not_found");
     const opened = await openHorse(horseId, viewer);
     if (opened.level !== "edit") throw new NominationError(403, "You can look, not mail this nomination.", "nomination_access");
-    const race = await supabase.from("nomination_races").select("id,name,status,payee_id").eq("id", raceId).maybeSingle();
+    const race = await supabase.from("nomination_races").select("id,name,status,payee_id,year,race_date_start,race_date_end").eq("id", raceId).maybeSingle();
     if (race.error) throw new NominationError(503, "Nominations are unavailable.", "unavailable");
     if (!race.data || race.data.status !== "published") throw new NominationError(404, "That race was not found.", "not_found");
     const deadlines = await supabase.from("nomination_deadlines").select("amount_cents,due_on,verification,payee_id").eq("race_id", raceId).eq("verification", "verified");
@@ -523,6 +528,10 @@ const supabaseStore: MailStore = {
       amountCents: typeof next?.amount_cents === "number" ? next.amount_cents : null,
       payee: payee.data,
       formPdf: null,
+      deadlineDates: (deadlines.data ?? []).map((row) => (row.due_on ? String(row.due_on).slice(0, 10) : "")).filter(Boolean),
+      raceDateStart: race.data.race_date_start ? String(race.data.race_date_start).slice(0, 10) : null,
+      raceDateEnd: race.data.race_date_end ? String(race.data.race_date_end).slice(0, 10) : null,
+      year: typeof race.data.year === "number" ? race.data.year : null,
     };
   },
   async form(raceId) {

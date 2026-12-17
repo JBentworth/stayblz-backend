@@ -77,7 +77,9 @@ export function paymentBlock(race: SeasonRace, deadlines: SeasonDeadline[], dead
     return { message: `This race ran in ${MONTHS[Number(timing.ranOn.slice(5, 7)) - 1]} ${timing.ranOn.slice(0, 4)}. Payment is closed.`, code: "race_ran" };
   }
   if (deadlineDue && deadlineDue < today) return { message: "This nomination deadline has passed.", code: "deadline_passed" };
-  if (timing.nominationsClosed || !timing.payable) return { message: "Nominations for this race are closed.", code: "nominations_closed" };
+  if (timing.nominationsClosed || (deadlines.length > 0 && !timing.payable)) {
+    return { message: "Nominations for this race are closed.", code: "nominations_closed" };
+  }
   return null;
 }
 
