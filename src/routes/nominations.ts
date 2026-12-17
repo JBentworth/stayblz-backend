@@ -2,8 +2,17 @@ import express, { Router, type Request, type Response } from "express";
 import { requireAuth, requireRole, type AuthenticatedRequest } from "../middleware/auth";
 import { asyncRoute } from "../middleware/asyncRoute";
 import { remember } from "../lib/freshCache";
-import { nominationsHubOn, nominationsOn } from "../lib/features";
+import { nominationsHubOn, nominationsOn, trackPhotoUploadOn } from "../lib/features";
 import { hubTrackDetail, listHubTracks, storedMeetings } from "../lib/nominationHub";
+import {
+  overridePhoto,
+  loadPhotoOverrides,
+  readTrackPhoto,
+  removeTrackPhoto,
+  saveTrackPhoto,
+  streamTrackPhoto,
+  TrackPhotoError,
+} from "../lib/trackPhotoOverrides";
 import { refreshStatus } from "../lib/nominationHubRefresh";
 import { utahToday } from "../lib/appTime";
 import { NominationError } from "../lib/nominations";
@@ -26,9 +35,34 @@ function sharedList(res: Response) {
 
 function fail(res: Response, err: unknown) {
   if (err instanceof NominationError) return res.status(err.status).json({ error: err.message, code: err.code });
+  if (err instanceof TrackPhotoError) return res.status(err.status).json({ error: err.message, code: err.code });
   console.error("[nominations] database error");
   return res.status(503).json({ error: "Nominations are unavailable.", code: "unavailable" });
 }
+
+function headerText(value: unknown) {
+  const raw = typeof value === "string" ? value : "";
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return raw;
+  }
+}
+
+async function paintTrackPhotos<T extends { id: string }>(rows: T[]) {
+  if (!trackPhotoUploadOn() || rows.length === 0) return rows;
+  const overrides = await loadPhotoOverrides();
+  if (!overrides) return rows;
+  return rows.map((row) => {
+    const over = overrides.get(row.id);
+    if (!over) return row;
+    return { ...row, photo: overridePhoto(row.id, over), photoOverride: true };
+  });
+}
+
+const photoUpload = express.raw({ type: () => true, limit: "10mb" });
+const photoFlag = (_req: Request, res: Response, next: express.NextFunction) =>
+  nominationsHubOn() && trackPhotoUploadOn() ? next() : hidden(res);
 
 router.get("/regions", asyncRoute(async (_req, res) => {
   try {
@@ -45,7 +79,7 @@ router.get("/tracks", asyncRoute(async (req, res) => {
     if (nominationsHubOn()) {
       const q = typeof req.query.q === "string" ? req.query.q : "";
       sharedList(res);
-      res.json({ tracks: listHubTracks(q, storedMeetings()) });
+      res.json({ tracks: await paintTrackPhotos(listHubTracks(q, storedMeetings())) });
       return;
     }
     const body = await nominations.listTracks();
@@ -64,12 +98,55 @@ router.get("/tracks/refresh-status", requireRole("admin"), asyncRoute(async (_re
   }
 }));
 
+router.get("/tracks/:id/photo", photoFlag, asyncRoute(async (req, res) => {
+  try {
+    const file = await streamTrackPhoto(req.params.id);
+    res.setHeader("Content-Type", file.contentType);
+    res.setHeader("Content-Length", String(file.body.length));
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Content-Disposition", "inline");
+    res.setHeader("Cache-Control", "private, max-age=300");
+    res.end(file.body);
+  } catch (err) {
+    fail(res, err);
+  }
+}));
+
+router.post("/tracks/:id/photo", photoFlag, requireRole("admin"), photoUpload, asyncRoute(async (req, res) => {
+  try {
+    const type = typeof req.headers["content-type"] === "string" ? req.headers["content-type"].split(";")[0].trim().toLowerCase() : "";
+    const body = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+    const parsed = readTrackPhoto(type, body, headerText(req.headers["x-photo-credit"]), headerText(req.headers["x-photo-source"]));
+    const saved = await saveTrackPhoto({
+      trackId: req.params.id,
+      type: parsed.type,
+      body,
+      credit: parsed.credit,
+      creditUrl: parsed.creditUrl,
+      uploadedBy: me(req).id,
+    });
+    res.json({ ok: true, photo: overridePhoto(req.params.id, saved), photoOverride: true });
+  } catch (err) {
+    fail(res, err);
+  }
+}));
+
+router.delete("/tracks/:id/photo", photoFlag, requireRole("admin"), asyncRoute(async (req, res) => {
+  try {
+    await removeTrackPhoto(req.params.id);
+    res.json({ ok: true, photoOverride: false });
+  } catch (err) {
+    fail(res, err);
+  }
+}));
+
 router.get("/tracks/:id", asyncRoute(async (req, res) => {
   if (!nominationsHubOn()) return hidden(res);
   try {
     const track = hubTrackDetail(req.params.id, await nominations.loadCatalog(false), storedMeetings(), utahToday());
     if (!track) return res.status(404).json({ error: "That track was not found.", code: "not_found" });
-    res.json({ track });
+    const [painted] = await paintTrackPhotos([track]);
+    res.json({ track: painted });
   } catch (err) {
     fail(res, err);
   }
