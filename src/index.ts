@@ -11,6 +11,7 @@ import { startChatSchedule } from './lib/chatSchedule';
 import { startPaddockReminders } from './lib/paddockReminders';
 import { startTaskReminders } from './lib/teamTaskReminders';
 import { startNominationReminders } from './lib/nominationReminders';
+import { startWeeklyDigest } from './lib/weeklyDigest';
 import { startCollectionsAutopilot } from './lib/collectionsJob';
 import { startHubRefresh } from './lib/nominationHubRefresh';
 import { startMembershipReminders } from './lib/membershipReminders';
@@ -56,6 +57,8 @@ app.listen(port, '0.0.0.0', () => {
   // Team tasks: due tomorrow / today / overdue alerts, every 15 minutes (Utah time, from 8 AM).
   if (startTaskReminders()) console.log('Team task reminders on.');
   if (startNominationReminders()) console.log('Nomination reminders on.');
+  // Your racing week: Monday from 8:00 AM Denver, once per member per ISO week. pm2 instances: 1.
+  if (startWeeklyDigest()) console.log('Weekly racing digest on (Monday, 8:00 AM Denver).');
   if (startCollectionsAutopilot()) console.log('Collections autopilot on.');
   if (startHubRefresh()) console.log('Nominations hub refresh on (Monday and Thursday, 3:00 AM Denver).');
   if (startWorkoutIngest()) console.log('Workout video ingest on (daily).');

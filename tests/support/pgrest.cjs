@@ -323,6 +323,8 @@ const MIGRATIONS = [
   "202612260010_sale_shortlist_workbooks.sql",
   // Not applied to production. Purse is already on racing_races; this adds claiming prices and FormFav purse columns.
   "202612260012_race_purse_and_claiming.sql",
+  // Not applied to production. Dashboard visits, horse-follow prompts, the weekly digest, and horse share counts.
+  "202612270001_dashboard_growth_automation.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */
