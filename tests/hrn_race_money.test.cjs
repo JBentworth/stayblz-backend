@@ -18,8 +18,8 @@ const { installDatabase } = require("./support/pgrest.cjs");
 const gulf = fs.readFileSync("tests/fixtures/hrn/gulfstream-2026-12-17.html", "utf8");
 const woodbine = fs.readFileSync("tests/fixtures/hrn/woodbine-2026-12-12.html", "utf8");
 const turfway = fs.readFileSync("tests/fixtures/hrn/turfway-2026-12-17.html", "utf8");
-const reply = (status, body, type = "application/json") =>
-  new Response(typeof body === "string" ? body : JSON.stringify(body), { status, headers: { "content-type": type } });
+const reply = (status, body) =>
+  new Response(typeof body === "string" ? body : JSON.stringify(body), { status, headers: { "content-type": "text/plain" } });
 
 const byNumber = (races) => Object.fromEntries(races.map((race) => [race.number, race]));
 
@@ -149,7 +149,7 @@ test("meetings and race take the HRN purse only where FormFav left it empty, and
   hrn.setHrnFetch(async (url) => {
     hits += 1;
     assert.equal(url, "https://entries.horseracingnation.com/entries-results/gulfstream-park/2026-12-17");
-    return reply(200, gulf, "text/html");
+    return reply(200, gulf);
   });
   const day = await formFav.meetings({
     from: "2026-12-17",
@@ -191,7 +191,7 @@ test("meetings and race take the HRN purse only where FormFav left it empty, and
   assert.equal(hits, 1);
 
   formFav.setFormFavFetch(formFavFetch({ prizeMoney: "99999" }));
-  hrn.setHrnFetch(async () => reply(200, gulf, "text/html"));
+  hrn.setHrnFetch(async () => reply(200, gulf));
   const kept = await formFav.meetings({
     from: "2026-12-16",
     to: "2026-12-16",
@@ -217,7 +217,7 @@ test("meetings and race take the HRN purse only where FormFav left it empty, and
   assert.equal(quiet.meetings[0].races[0].purse, null);
   assert.equal(quiet.meetings[0].races[0].claimingPrice, null);
 
-  hrn.setHrnFetch(async () => reply(302, "", "text/html"));
+  hrn.setHrnFetch(async () => reply(302, ""));
   const redirected = await formFav.race({
     date: "2026-12-14",
     track: "gulfstream",
@@ -240,7 +240,7 @@ test("a fetched card is stored and a later read does not ask HRN again", async (
     formFav.setFormFavFetch(formFavFetch({}));
     hrn.setHrnFetch(async () => {
       hits += 1;
-      return reply(200, gulf, "text/html");
+      return reply(200, gulf);
     });
     const day = await formFav.meetings({
       from: "2026-12-17",

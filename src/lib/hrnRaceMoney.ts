@@ -137,14 +137,22 @@ export function hrnSlug(name: unknown): string | null {
 }
 
 function decodeHtml(value: string) {
+  // One pass, and &amp; is not decoded before the other entities, so a sequence like
+  // &amp;amp; stays a single ampersand rather than being decoded twice.
   return value
     .replace(/<[^>]+>/g, " ")
-    .replace(/&nbsp;/gi, " ")
-    .replace(/&amp;/gi, "&")
-    .replace(/&quot;/gi, '"')
-    .replace(/&#39;|&apos;/gi, "'")
-    .replace(/&#(\d+);/g, (_, n) => String.fromCodePoint(Number(n)))
-    .replace(/&#x([0-9a-f]+);/gi, (_, n) => String.fromCodePoint(parseInt(n, 16)))
+    .replace(/&(?:nbsp|amp|quot|apos|#39|#x27);/gi, (entity) => {
+      switch (entity.toLowerCase()) {
+        case "&nbsp;":
+          return " ";
+        case "&amp;":
+          return "&";
+        case "&quot;":
+          return '"';
+        default:
+          return "'";
+      }
+    })
     .replace(/\s+/g, " ")
     .trim();
 }
