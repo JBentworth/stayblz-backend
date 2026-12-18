@@ -9,6 +9,7 @@ const { app } = require("../dist/app");
 const auth = require("../dist/middleware/auth");
 const { supabase } = require("../dist/lib/supabase");
 const game = require("../dist/lib/claimGame");
+const valueReport = require("../dist/lib/claimGameValue");
 
 const ann = "a1111111-1111-4111-8111-111111111111";
 const ben = "b2222222-2222-4222-8222-222222222222";
@@ -613,6 +614,367 @@ test("an allowlisted email is complimentary and a regular member stays on the $9
   assert.equal(stillPriced.data.hasAccess, true);
   assert.equal(stillPriced.data.complimentary, false);
   assert.equal(stillPriced.data.priceCents, 9900);
+});
+
+test("a stated ratio is the multiple written in the report", () => {
+  const earningsOnly = "own black type; auction sale $85,000; career earnings $641,122 (10.3x $62,500 tag).";
+  assert.equal(valueReport.statedRatio(earningsOnly, "earnings"), 10.3);
+  assert.equal(valueReport.statedRatio(earningsOnly, "sale"), null);
+  const both = "auction sale $450,000 (11.2x $40,000 tag); career earnings $234,017 (5.9x $40,000 tag).";
+  assert.equal(valueReport.statedRatio(both, "sale"), 11.2);
+  assert.equal(valueReport.statedRatio(both, "earnings"), 5.9);
+  assert.equal(valueReport.valueTierFor(55000), "$50k+");
+  assert.equal(valueReport.valueTierFor(5000), "Under $10k");
+});
+
+function claimer(fields) {
+  return {
+    horse: fields.horse,
+    horse_key: fields.horse.toLowerCase().replace(/ /g, "-"),
+    value_score: fields.score ?? 10,
+    why_value: fields.why,
+    age_2026: fields.age ?? 3,
+    is_mto: false,
+    equibase_status: "not verified",
+    hrn_url: "https://www.horseracingnation.com/horse/Value_Filly",
+    entry: {
+      track: fields.track,
+      track_slug: fields.slug,
+      date: fields.date,
+      race: fields.race,
+      program: "2",
+      post_mt: "Sun Dec 20 1:40 PM MT",
+      post_track_local: "3:40 PM track local",
+      distance_surface: "6F, Dirt",
+      race_conditions: fields.conditions,
+      restrictions: "Open | 3 Year Olds And Up",
+      claiming_price: fields.price,
+      tier: fields.tier,
+      purse: "$87,000",
+      optional_claiming: fields.optional === true,
+      also_eligible: false,
+      scratched_on_entries: false,
+      scratch_note: "",
+      trainer: "Jeremiah C. Englehart",
+      jockey: "Samuel Marin",
+      other_listings_dec16_21: [],
+      flags: fields.flags ?? [],
+      entries_source: "https://entries.horseracingnation.com/entries-results/delta-downs/" + fields.date,
+    },
+    sex: {
+      value: fields.sex,
+      sex_line: fields.sexLine,
+      breeding_future_category: fields.category,
+      is_gelding: fields.category === "gelding",
+    },
+    pedigree: {
+      sire: fields.sire,
+      dam: fields.dam,
+      dam_sire: "Desert Party",
+      pedigree_line: fields.sire + " x " + fields.dam + ", by Desert Party",
+      pedigree_status: "verified (PedigreeQuery, sire matches entries)",
+      pedigree_source: "https://www.pedigreequery.com/value+filly",
+    },
+    stayblz: {
+      profile_url: "https://stayblz-app.com/h/value-filly?promptFollow=1",
+      source: "https://api.stayblz-app.com/api/public/racing-horses/share?code=gallops&name=" + encodeURIComponent(fields.horse),
+      matched_trainer: true,
+      stayblz_trainer: "Jeremiah C Englehart",
+      has_stayblz_race_data: true,
+      profile_has_value_logic: false,
+    },
+    value_evidence: {
+      own_black_type: { confirmed: true, text: "At 3: 3rd Mike Lee S", source: "https://www.pedigreequery.com/value+filly" },
+      first_dam: {
+        dam_name: fields.dam,
+        dam_black_type_confirmed: true,
+        dam_black_type_text: "At 2: 1st Seeking the Ante S.",
+        checked: true,
+        sources: ["https://www.pedigreequery.com/value+dam"],
+      },
+      record_and_earnings: { record: "11 sts: 3-5-3", earnings_usd: fields.earnings ?? null, source: "https://www.pedigreequery.com/value+filly" },
+      sales_history: {
+        sales_pq: fields.saleText ?? null,
+        catalog_sales: null,
+        max_sale_price_usd: fields.sale ?? null,
+        sources: fields.sale ? ["https://www.pedigreequery.com/value+filly"] : [],
+      },
+    },
+    layoff: { checked: false, method: "not_checked", threshold_days: 90, last_start_date: null, is_long_layoff: null },
+    vets_list: {
+      checked: false,
+      on_list: null,
+      status_note: "Not checked: HISA Veterinarians' List is not publicly searchable.",
+      sources: [],
+    },
+  };
+}
+
+function sheet(why) {
+  return {
+    meta: {
+      title: "Stayblz Claim Game: Value Claimers Report test",
+      generated: "2026-12-18 09:15 AM MT",
+      scope: "Test window for the value report.",
+      tiers: ["$50k+", "$25k-$49k", "$10k-$24k", "Under $10k"],
+      counts: { claiming_races: 2 },
+      vets_list_note: "Not checked: HISA Veterinarians' List is not publicly searchable.",
+      layoff_threshold_days: 90,
+    },
+    counts: { total_entries: 3, unique_horses_cached: 3 },
+    standouts_by_tier: {
+      "$50k+": [{ horse: "Value Filly", date: soon, race: 2, track: "Delta Downs", claiming_price: 55000 }],
+    },
+    inventory: {
+      "$50k+": [
+        claimer({
+          horse: "Value Filly",
+          why: why || "own black type; black-type first dam; career earnings $246,446 (4.9x $50,000 tag).",
+          date: soon,
+          track: "Delta Downs",
+          slug: "delta-downs",
+          race: 2,
+          price: 55000,
+          tier: "$50k+",
+          sex: "filly",
+          sexLine: "**Sex: FILLY — breeding-future prospect.**",
+          category: "breeding_future",
+          sire: "Army Mule",
+          dam: "Party Like Grandma",
+          age: 3,
+          optional: true,
+          earnings: 246446,
+          sale: 9000,
+          saleText: "KEESEP'24 $9K",
+          conditions: "$55,000 Allowance Optional Claiming",
+          flags: ["OPTIONAL CLAIMING: Confirm claim eligibility (entries do not show whether this horse is entered for the tag)"],
+        }),
+        { horse: "No Price", entry: { track: "Delta Downs", date: soon, race: 1, tier: "$50k+" } },
+      ],
+      "Under $10k": [
+        claimer({
+          horse: "Value Gelding",
+          why: "auction sale $20,000 (4.0x $5,000 tag).",
+          date: soon,
+          track: "Los Alamitos",
+          slug: "los-alamitos",
+          race: 4,
+          price: 5000,
+          tier: "Under $10k",
+          sex: "gelding",
+          sexLine: "**Sex: GELDING — NO BREEDING FUTURE.**",
+          category: "gelding",
+          sire: "Gun Runner",
+          dam: "Oldfashioned Style",
+          age: 6,
+          sale: 20000,
+          saleText: "KEESEP $20K",
+          conditions: "$5,000 Claiming",
+        }),
+      ],
+      "$25k-$49k": [
+        claimer({
+          horse: "Past Claimer",
+          why: "career earnings $10,000 (1.0x $10,000 tag).",
+          date: yesterday,
+          track: "Delta Downs",
+          slug: "delta-downs",
+          race: 1,
+          price: 10000,
+          tier: "$25k-$49k",
+          sex: "horse",
+          sexLine: "Sex: ENTIRE HORSE — breeding-future prospect.",
+          category: "breeding_future",
+          sire: "Into Mischief",
+          dam: "Past Dam",
+          earnings: 10000,
+          conditions: "$10,000 Claiming",
+        }),
+      ],
+    },
+  };
+}
+
+test("an admin can import a value report once, and a member can act on each horse", async () => {
+  const blocked = await call("/api/claim-game/value-reports", { method: "POST", body: sheet() });
+  assert.equal(blocked.status, 403);
+  assert.equal(blocked.data.code, "value_report_forbidden");
+  const ownerBlocked = await call("/api/claim-game/value-reports", { method: "POST", who: owner, body: sheet() });
+  assert.equal(ownerBlocked.status, 403);
+  const invalid = await call("/api/claim-game/value-reports", { method: "POST", who: admin, body: { meta: {} } });
+  assert.equal(invalid.status, 400);
+  assert.equal(invalid.data.code, "value_report_invalid");
+
+  const imported = await call("/api/claim-game/value-reports", { method: "POST", who: admin, body: sheet() });
+  assert.equal(imported.status, 201, JSON.stringify(imported.data));
+  assert.equal(imported.data.saved, 3);
+  assert.equal(imported.data.inserted, 3);
+  assert.equal(imported.data.updated, 0);
+  assert.equal(imported.data.removed, 0);
+  assert.equal(imported.data.skipped.length, 1);
+  assert.equal(imported.data.skipped[0].horse, "No Price");
+  assert.equal(imported.data.report.title, "Stayblz Claim Game: Value Claimers Report test");
+  assert.equal(imported.data.report.generated, "2026-12-18 09:15 AM MT");
+  assert.equal(imported.data.report.entryCount, 3);
+  assert.equal(imported.data.report.kind, "value_report");
+  const stored = await db.query("select count(*)::int as n from claim_game_value_entries");
+  assert.equal(stored.rows[0].n, 3);
+
+  const again = await call("/api/claim-game/value-reports", {
+    method: "POST",
+    who: admin,
+    body: sheet("own black type; career earnings $246,446 (4.9x $50,000 tag); auction sale $9,000 (0.2x $50,000 tag)."),
+  });
+  assert.equal(again.status, 201, JSON.stringify(again.data));
+  assert.equal(again.data.inserted, 0);
+  assert.equal(again.data.updated, 3);
+  assert.equal(again.data.removed, 0);
+  assert.equal((await db.query("select count(*)::int as n from claim_game_value_entries")).rows[0].n, 3);
+
+  const board = await call("/api/claim-game/board");
+  assert.equal(board.status, 200, JSON.stringify(board.data));
+  assert.deepEqual(board.data.tiers.map((tier) => tier.label), [
+    "Under $15,000",
+    "$15,000 to $24,999",
+    "$25,000 to $49,999",
+    "$50,000 to $99,999",
+    "$100,000+",
+  ]);
+  assert.equal(names(board.data).includes("Value Filly"), true);
+  assert.equal(names(board.data).includes("Value Gelding"), true);
+  assert.equal(names(board.data).includes("Past Claimer"), false);
+  assert.equal(names(board.data).includes("No Price"), false);
+  assert.equal(names(board.data).includes("Fast Filly"), true);
+  const filly = findEntry(board.data, "Value Filly");
+  assert.equal(filly.source, "value_report");
+  assert.equal(filly.sire, "Army Mule");
+  assert.equal(filly.dam, "Party Like Grandma");
+  assert.equal(filly.damSire, "Desert Party");
+  assert.equal(filly.pedigree, "Army Mule x Party Like Grandma, by Desert Party");
+  assert.equal(filly.sex, "filly");
+  assert.equal(filly.age, 3);
+  assert.equal(filly.claimingPrice, 55000);
+  assert.equal(filly.purse, 87000);
+  assert.equal(filly.postTime, "Sun Dec 20 1:40 PM MT");
+  assert.equal(filly.trainer, "Jeremiah C. Englehart");
+  assert.equal(filly.jockey, "Samuel Marin");
+  assert.equal(filly.isOptionalClaiming, true);
+  assert.match(filly.optionalClaimNote, /Confirm claim eligibility/);
+  assert.equal(filly.summaryNotes.includes("0.2x"), true);
+  assert.equal(filly.blackTypeNotes.includes("Mike Lee S"), true);
+  assert.equal(filly.blackTypeNotes.includes("Seeking the Ante S."), true);
+  assert.equal(filly.formfavCode, "gallops");
+  assert.equal(filly.stayblzProfileUrl, "https://stayblz-app.com/h/value-filly?promptFollow=1");
+  assert.equal(filly.salesChecked, true);
+  assert.equal(filly.vetChecked, false);
+  assert.equal(filly.status, "new");
+  assert.equal(filly.value.tier, "$50k+");
+  assert.equal(filly.value.standout, true);
+  assert.equal(filly.value.standoutRank, 1);
+  assert.equal(filly.value.breedingFutureCategory, "breeding_future");
+  assert.match(filly.value.sexLine, /breeding-future prospect/);
+  assert.equal(filly.value.earningsUsd, 246446);
+  assert.equal(filly.value.earningsToTag, 4.9);
+  assert.equal(filly.value.saleToTag, 0.2);
+  assert.equal(filly.value.record, "11 sts: 3-5-3");
+  assert.equal(filly.value.salesHistory.maxSalePriceUsd, 9000);
+  assert.equal(filly.value.vetsList.checked, false);
+  assert.equal(filly.value.vetsList.onList, null);
+  assert.match(filly.value.vetsList.statusNote, /^Not checked:/);
+  assert.equal(filly.value.layoff.method, "not_checked");
+  assert.equal(filly.value.equibaseStatus, "not verified");
+  assert.deepEqual(filly.value.notChecked.sort(), ["equibase", "layoff", "vet"]);
+  assert.equal(filly.value.notCheckedNotes.some((note) => note.startsWith("Not checked:")), true);
+  assert.equal(filly.notChecked.includes("sales"), false);
+  assert.equal(findEntry(board.data, "Fast Filly").value, null);
+  assert.deepEqual(findEntry(board.data, "Fast Filly").notChecked, ["sales", "vet"]);
+  const gelding = findEntry(board.data, "Value Gelding");
+  assert.equal(gelding.value.breedingFutureCategory, "gelding");
+  assert.match(gelding.value.sexLine, /NO BREEDING FUTURE/);
+  assert.equal(gelding.value.saleToTag, 4);
+  assert.equal(gelding.value.earningsToTag, null);
+  assert.equal(gelding.value.standout, false);
+  assert.deepEqual(
+    board.data.valueTiers.map((tier) => tier.label),
+    ["$50k+", "Under $10k"],
+  );
+  const fillies = await call("/api/claim-game/board?sex=filly_mare");
+  assert.equal(names(fillies.data).includes("Value Filly"), true);
+  assert.equal(names(fillies.data).includes("Value Gelding"), false);
+  const priced = await call("/api/claim-game/board?reportId=" + imported.data.report.id);
+  assert.equal(names(priced.data).includes("Fast Filly"), false);
+  assert.equal(names(priced.data).includes("Value Filly"), true);
+  assert.equal(names(priced.data).includes("Past Claimer"), false);
+
+  const status = await call("/api/claim-game/scout-briefs/" + filly.id, {
+    method: "PATCH",
+    body: { status: "shortlisted", managerNotes: "Claim if the price holds." },
+  });
+  assert.equal(status.status, 200, JSON.stringify(status.data));
+  assert.equal(status.data.brief.status, "shortlisted");
+  assert.equal(status.data.brief.managerNotes, "Claim if the price holds.");
+  const mine = findEntry((await call("/api/claim-game/board")).data, "Value Filly");
+  assert.equal(mine.status, "shortlisted");
+  assert.equal(mine.managerNotes, "Claim if the price holds.");
+  const otherBoard = findEntry((await call("/api/claim-game/board", { who: pro })).data, "Value Filly");
+  assert.equal(otherBoard.status, "new");
+  assert.equal(otherBoard.managerNotes, null);
+  const unpaid = await call("/api/claim-game/scout-briefs/" + filly.id, { method: "PATCH", who: other, body: { status: "claimed" } });
+  assert.equal(unpaid.status, 402);
+  assert.equal(unpaid.data.code, "PAYMENT_METHOD_REQUIRED");
+  const pastId = (await db.query("select id from claim_game_value_entries where horse_name = 'Past Claimer'")).rows[0].id;
+  const past = await call("/api/claim-game/scout-briefs/" + pastId, { method: "PATCH", body: { status: "claimed" } });
+  assert.equal(past.status, 409);
+  assert.equal(past.data.code, "historical_race");
+
+  const watched = await call("/api/claim-game/watchlist", {
+    method: "POST",
+    body: {
+      entryId: filly.id,
+      horseName: "Value Filly",
+      raceDate: soon,
+      track: "Delta Downs",
+      raceNumber: 2,
+      claimingPrice: 55000,
+      postTimeAlert: true,
+      stallionCrossNote: "Army Mule cross",
+      notes: "Like the dam.",
+      vetChecked: true,
+    },
+  });
+  assert.equal(watched.status, 201, JSON.stringify(watched.data));
+  assert.equal(watched.data.item.horseKey, filly.horseKey);
+  assert.equal(watched.data.item.alertBeforePost, true);
+  assert.equal(watched.data.item.crossNote, "Army Mule cross");
+  assert.equal(watched.data.item.scoutNotes, "Like the dam.");
+  const afterWatch = findEntry((await call("/api/claim-game/board")).data, "Value Filly");
+  assert.equal(afterWatch.watchlistItem.scoutNotes, "Like the dam.");
+  assert.equal(afterWatch.vetChecked, true);
+  assert.equal(afterWatch.notChecked.includes("vet"), false);
+
+  const trimmed = sheet();
+  delete trimmed.inventory["Under $10k"];
+  const removed = await call("/api/claim-game/value-reports", { method: "POST", who: admin, body: trimmed });
+  assert.equal(removed.status, 201, JSON.stringify(removed.data));
+  assert.equal(removed.data.removed, 1);
+  assert.equal((await db.query("select count(*)::int as n from claim_game_value_entries")).rows[0].n, 2);
+  assert.equal(names((await call("/api/claim-game/board")).data).includes("Value Gelding"), false);
+  const reports = await call("/api/claim-game/reports", { who: admin });
+  const listed = reports.data.reports.find((row) => row.kind === "value_report");
+  assert.equal(listed.claimersScouted, 2);
+  assert.equal(listed.racesScanned, 2);
+});
+
+test("a missing value-report table does not empty the board", async () => {
+  await db.query("drop table claim_game_value_actions, claim_game_value_entries, claim_game_value_reports");
+  await db.query("drop function if exists claim_game_import_value_report(text, uuid)");
+  const board = await call("/api/claim-game/board");
+  assert.equal(board.status, 200, JSON.stringify(board.data));
+  assert.equal(names(board.data).includes("Fast Filly"), true);
+  assert.deepEqual(board.data.valueTiers, []);
+  const refused = await call("/api/claim-game/value-reports", { method: "POST", who: admin, body: sheet() });
+  assert.equal(refused.status, 503);
+  assert.equal(refused.data.code, "claim_game_unavailable");
 });
 
 test("a missing migration does not 500", async () => {
