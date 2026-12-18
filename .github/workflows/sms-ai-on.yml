@@ -1,0 +1,113 @@
+# Puts the Telnyx (barn texting) and xAI (Stayblz AI) keys into the API server's .env, turns texting on and
+# reloads pm2. Run by hand: Actions → "Turn on texting and Stayblz AI" → Run workflow.
+#
+# The keys come from this repo's Actions secrets (Settings → Secrets and variables → Actions), never from this file:
+#   TELNYX_API_KEY, TELNYX_PUBLIC_KEY        Telnyx portal → API Keys / Public Key (webhook signing key)
+#   XAI_API_KEY                              console.x.ai → API Keys (starts with xai-)
+#   STAYBLZ_AI_COMPLIMENTARY_EMAILS          optional: comma list of accounts that use Stayblz AI free
+# A secret that is missing or empty is skipped (the server keeps what it has). Values are never printed.
+# The database tables (202612260007_sms_telnyx.sql, 202612280003_stayblz_ai.sql) were applied on 2026-12-18.
+# Barn numbers are assigned by Stayblz staff afterwards (docs/production-config.md → FEATURE_SMS).
+name: Turn on texting and Stayblz AI
+
+on:
+  workflow_dispatch:
+    inputs:
+      sms:
+        description: "Turn barn texting on (FEATURE_SMS=on; needs both Telnyx keys)"
+        type: boolean
+        default: true
+
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Write the keys and reload the API
+        uses: appleboy/ssh-action@v1
+        env:
+          NEW_TELNYX_API_KEY: ${{ secrets.TELNYX_API_KEY }}
+          NEW_TELNYX_PUBLIC_KEY: ${{ secrets.TELNYX_PUBLIC_KEY }}
+          NEW_XAI_API_KEY: ${{ secrets.XAI_API_KEY }}
+          NEW_AI_FREE: ${{ secrets.STAYBLZ_AI_COMPLIMENTARY_EMAILS }}
+          SMS_ON: ${{ inputs.sms }}
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ${{ secrets.EC2_USER }}
+          key: ${{ secrets.EC2_SSH_KEY }}
+          command_timeout: 5m
+          envs: NEW_TELNYX_API_KEY,NEW_TELNYX_PUBLIC_KEY,NEW_XAI_API_KEY,NEW_AI_FREE,SMS_ON
+          script: |
+            set -eu
+            cd ~/stayblz-backend
+            touch .env
+            umask 077
+            cp .env ".env.before-sms-ai-$(date -u +%Y%m%d%H%M%S)"
+            # Replace or add one line. The value is never echoed.
+            put() {
+              [ -n "$2" ] || { echo "skipped $1 (no value given)"; return 0; }
+              grep -v "^$1=" .env > .env.next || true
+              printf '%s=%s\n' "$1" "$2" >> .env.next
+              cat .env.next > .env
+              rm -f .env.next
+              echo "set $1"
+            }
+            has() { grep -q "^$1=." .env; }
+            put TELNYX_API_KEY "${NEW_TELNYX_API_KEY:-}"
+            put TELNYX_PUBLIC_KEY "${NEW_TELNYX_PUBLIC_KEY:-}"
+            put TELNYX_MESSAGING_PROFILE_ID 4001a285-7c74-4de2-a5ae-5c8e5f39713f
+            has SMS_PRICE_CENTS_PER_SEGMENT || put SMS_PRICE_CENTS_PER_SEGMENT 5
+            put XAI_API_KEY "${NEW_XAI_API_KEY:-}"
+            put STAYBLZ_AI_COMPLIMENTARY_EMAILS "${NEW_AI_FREE:-}"
+            want_sms=no
+            if [ "${SMS_ON:-}" = "true" ]; then
+              if has TELNYX_API_KEY && has TELNYX_PUBLIC_KEY; then
+                put FEATURE_SMS on
+                want_sms=yes
+              else
+                echo "::warning::Texting left off: TELNYX_API_KEY or TELNYX_PUBLIC_KEY is missing."
+              fi
+            fi
+            # Check the keys with the companies (status codes only).
+            if has XAI_API_KEY; then
+              key=$(grep '^XAI_API_KEY=' .env | tail -n1 | cut -d= -f2-)
+              echo "xAI key check: $(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $key" https://api.x.ai/v1/models) (200 = works)"
+            fi
+            if has TELNYX_API_KEY; then
+              key=$(grep '^TELNYX_API_KEY=' .env | tail -n1 | cut -d= -f2-)
+              echo "Telnyx key check: $(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $key" https://api.telnyx.com/v2/messaging_profiles/4001a285-7c74-4de2-a5ae-5c8e5f39713f) (200 = works)"
+            fi
+            unset key
+            healthy() {
+              for i in 1 2 3 4 5 6 7 8 9 10; do
+                if curl -fsS localhost:4000/api/health >/dev/null 2>&1; then return 0; fi
+                sleep 3
+              done
+              return 1
+            }
+            export RENDER_GIT_COMMIT=$(git rev-parse HEAD)
+            pm2 reload ecosystem.config.cjs --update-env
+            pm2 save
+            healthy
+            # pm2 can keep an old copy of a setting that wins over .env; then start once with a clean environment.
+            names="FEATURE_SMS TELNYX_API_KEY TELNYX_PUBLIC_KEY TELNYX_MESSAGING_PROFILE_ID SMS_PRICE_CENTS_PER_SEGMENT XAI_API_KEY STAYBLZ_AI_COMPLIMENTARY_EMAILS"
+            sleep 2
+            if pm2 logs stayblz-api --lines 40 --nostream 2>/dev/null | grep "different value for" | grep -qE "FEATURE_SMS|TELNYX|SMS_PRICE|XAI|STAYBLZ_AI"; then
+              echo "pm2 held old copies: starting the API once with a clean environment"
+              clean=""
+              for n in $names; do clean="$clean -u $n"; done
+              env $clean pm2 delete stayblz-api
+              env $clean pm2 start ecosystem.config.cjs
+              pm2 save
+              healthy
+            fi
+            curl -fsS localhost:4000/api/health
+            echo
+            features=$(curl -fsS localhost:4000/api/features)
+            echo "$features"
+            ai=$(timeout 30 node -e "require('./dist/lib/loadEnv');console.log(require('./dist/lib/stayblzAiEngine').aiConfigured()?'on':'off')" 2>/dev/null | tail -n1 || echo unknown)
+            echo "Stayblz AI key in .env: $ai"
+            if [ "$want_sms" = yes ] && ! echo "$features" | grep -q '"sms":true'; then
+              echo "::error::Texting is still off after the reload. Check: pm2 logs stayblz-api --lines 50"
+              exit 1
+            fi
