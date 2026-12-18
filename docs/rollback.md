@@ -1,3 +1,9 @@
+# Race card runner fields
+
+Pre-merge `main` on 2026-12-18 was `d851189aedd98118e20d6a6f586857c94e6cada3`. `GET /api/stayblz-data/formfav/race` copies morning line, owner, breeder, broodmare sire, and surface only when FormFav sent them or one published racing card matches the date, race, track, and horse. State bred stays empty. Nothing is estimated.
+
+To roll this back, deploy `d851189aedd98118e20d6a6f586857c94e6cada3` and reload. No new tables.
+
 # Database request cap and status
 
 Pre-merge `main` on 2026-12-18 was `9c630c6cd689bae2555a678d10aeb2344cdbf1ea`. This release caps in-flight PostgREST calls at 16 unless `DB_REQUEST_GATE` is exactly `off`. A call that finds the cap full waits 2 seconds, then fails. A sign-in check is cut off at 6 seconds, and a timeout is not checked again for that token for 5 seconds. `GET /api/status` returns HTTP 503 and `ok: false` when the database is `down`, and HTTP 200 with `ok: true` otherwise. The rest of the status JSON is unchanged.
