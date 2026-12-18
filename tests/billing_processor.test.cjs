@@ -405,6 +405,21 @@ test("going live: the interlock, test money stops counting, test plans end, stab
     await call(null, `/api/pay/${inv.payToken}/payments/${halfway.data.payment.id}/check`, { body: { testAction: "fail" } });
     provider.setPaymentProviderForTests(fake);
 
+    // Each bill says for itself whether it is a test one (the website prints "Test" and "No real money moved" from it),
+    // the same on every page that shows it.
+    const marks = async (i) => {
+      const views = [await sb(ben, `/invoices/${i.id}`), await call(null, `/api/pay/${i.payToken}`)];
+      for (const v of views) assert.equal(v.status, 200, JSON.stringify(v.data));
+      return views.map((v) => v.data.invoice.test);
+    };
+    provider.setPaymentProviderForTests(null);
+    const testPaid = await invoice(7000);
+    assert.equal((await call(eve, `/api/pay/${testPaid.payToken}/pay`, { body: { key: key(), type: "card", token: "tok_visa" } })).status, 200);
+    const cash = await invoice(6000);
+    assert.equal((await sb(ben, `/invoices/${cash.id}/payments`, { body: { key: key(), channel: "offline", offlineKind: "cash", amountCents: 6000 } })).status, 200);
+    for (const i of [testPaid, cash, inv]) assert.deepEqual(await marks(i), [true, true], "everything is a test while billing is in test mode");
+    provider.setPaymentProviderForTests(fake);
+
     const testBalance = (await balance()).available;
     assert.ok(testBalance > 0);
     const live = await put(gus, { mode: "live" });
@@ -412,6 +427,13 @@ test("going live: the interlock, test money stops counting, test plans end, stab
     assert.ok(live.data.mode.plansEnded >= 1);
     assert.ok(live.data.mode.cardsRemoved >= 1);
     assert.equal(live.data.mode.stablesToSetUp, 1);
+
+    // A bill paid with a test card stays a test one for good. One paid in cash, or not paid yet (its failed test attempt
+    // doesn't count), is real from now on.
+    assert.deepEqual(await marks(testPaid), [true, true]);
+    assert.equal((await call(eve, `/api/billing/invoices/${testPaid.id}`)).data.invoice.test, true, "the payer's own page agrees");
+    assert.deepEqual(await marks(cash), [false, false]);
+    assert.deepEqual(await marks(inv), [false, false]);
 
     // Test money no longer counts: nothing to pay out, test plans ended, test cards gone.
     assert.equal((await balance()).available, 0);
@@ -436,6 +458,7 @@ test("going live: the interlock, test money stops counting, test plans end, stab
     const row = (await db.query("select provider, test from billing_payments where id=$1", [real.data.payment.id])).rows[0];
     assert.deepEqual(row, { provider: "fakepay", test: false });
     assert.equal(real.data.invoice.test, false, "a real receipt never says test");
+    assert.deepEqual(await marks(inv), [false, false]);
     assert.equal((await balance()).available, 25000 - real.data.payment.fee, "only real money in the balance");
     const out = await sb(ben, "/payouts", { body: { key: key() } });
     assert.equal(out.data.payout.status, "paid");
