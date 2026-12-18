@@ -1,4 +1,4 @@
-import { Router } from "express";
+import express, { Router } from "express";
 import { requireAuth, type AuthenticatedRequest } from "../middleware/auth";
 import { asyncRoute } from "../middleware/asyncRoute";
 import { isUuid } from "../middleware/stable";
@@ -27,6 +27,7 @@ import {
   recordConsent,
   saveProfile,
 } from "../lib/claimGame";
+import { findValueEntry, importValueReport, patchValueAction } from "../lib/claimGameValue";
 
 const router = Router();
 router.use(requireAuth);
@@ -244,7 +245,7 @@ router.get(
       return;
     }
     try {
-      res.json({ reports: await listReports() });
+      res.json({ reports: await listReports(user.id) });
     } catch (error) {
       if (fail(error, res)) return;
       throw error;
@@ -269,16 +270,67 @@ router.get(
   }),
 );
 
+const valueReportJson = express.json({ limit: "16mb" });
+
+router.post(
+  "/value-reports",
+  (req, res, next) => {
+    const user = me(req as AuthenticatedRequest);
+    if (user.role !== "admin" && user.role !== "superadmin") {
+      res.status(403).json({ error: "Only a Stayblz admin can import a value report.", code: "value_report_forbidden" });
+      return;
+    }
+    next();
+  },
+  valueReportJson,
+  asyncRoute(async (req, res) => {
+    const user = me(req as AuthenticatedRequest);
+    try {
+      const saved = await importValueReport(user.id, req.body);
+      if ("error" in saved && saved.error) {
+        res.status(400).json(saved);
+        return;
+      }
+      res.status(201).json(saved);
+    } catch (error) {
+      if (fail(error, res)) return;
+      throw error;
+    }
+  }),
+);
+
 router.patch(
   "/scout-briefs/:id",
   asyncRoute(async (req, res) => {
     const user = me(req as AuthenticatedRequest);
-    if (!(await canPublishBriefs(user))) {
-      res.status(403).json({ error: "Only a Stayblz admin or a barn owner can update scout briefs.", code: "scout_brief_forbidden" });
-      return;
-    }
     if (!isUuid(req.params.id)) {
       res.status(404).json({ error: "That scout brief is not on file.", code: "scout_brief_not_found" });
+      return;
+    }
+    try {
+      const found = await findValueEntry(req.params.id);
+      if (!found.missing && found.row) {
+        assertUnlocked(await loadStatus(user.id, user));
+        const saved = await patchValueAction(user.id, req.params.id, (req.body ?? {}) as Record<string, unknown>);
+        if (saved && "code" in saved && saved.code === "historical_race") {
+          res.status(409).json(saved);
+          return;
+        }
+        if (saved && "error" in saved && saved.error) {
+          res.status(400).json(saved);
+          return;
+        }
+        if (saved) {
+          res.json(saved);
+          return;
+        }
+      }
+    } catch (error) {
+      if (fail(error, res)) return;
+      throw error;
+    }
+    if (!(await canPublishBriefs(user))) {
+      res.status(403).json({ error: "Only a Stayblz admin or a barn owner can update scout briefs.", code: "scout_brief_forbidden" });
       return;
     }
     try {

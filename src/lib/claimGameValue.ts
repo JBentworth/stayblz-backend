@@ -1,0 +1,805 @@
+import { createHash } from "node:crypto";
+import { supabase } from "./supabase";
+import { schemaMissing } from "./schemaGap";
+import { ClaimGameUnavailable, claimHorseKey, dayOf, isHistoricalRace } from "./claimGame";
+
+/**
+ * A value report is the claiming sheet an admin imports.
+ * Ratios are copied from the report's own "why it may be value" line.
+ * A missing check stays "Not checked". Nothing here fills a blank with a guess.
+ */
+
+const TIERS = ["$50k+", "$25k-$49k", "$10k-$24k", "Under $10k"] as const;
+const CATEGORIES = ["breeding_future", "ridgling", "unverified", "gelding"] as const;
+const REVIEW = ["new", "shortlisted", "watching", "claimed", "dismissed"] as const;
+const ENTRY_LIMIT = 5000;
+
+type Row = Record<string, any>;
+
+export interface ClaimValue {
+  tier: string;
+  standout: boolean;
+  standoutRank: number | null;
+  sortIndex: number;
+  breedingFutureCategory: string | null;
+  sex: string | null;
+  sexLine: string | null;
+  isGelding: boolean | null;
+  age: number | null;
+  race: {
+    track: string | null;
+    trackSlug: string | null;
+    date: string | null;
+    raceNumber: number | null;
+    program: string | null;
+    postTime: string | null;
+    postTimeLocal: string | null;
+    distanceSurface: string | null;
+    conditions: string | null;
+    restrictions: string | null;
+    claimingPrice: number;
+    purse: string | null;
+    purseAmount: number | null;
+    optionalClaiming: boolean;
+    optionalClaimNote: string | null;
+    alsoEligible: boolean;
+    scratched: boolean;
+    scratchNote: string | null;
+    trainer: string | null;
+    jockey: string | null;
+    entriesSource: string | null;
+  };
+  pedigree: {
+    sire: string | null;
+    dam: string | null;
+    damSire: string | null;
+    line: string | null;
+    status: string | null;
+    source: string | null;
+  };
+  ownBlackType: { confirmed: boolean | null; text: string | null; source: string | null };
+  firstDam: Row;
+  record: string | null;
+  earningsUsd: number | null;
+  earningsToTag: number | null;
+  salesHistory: Row;
+  saleToTag: number | null;
+  whyValue: string | null;
+  valueScore: number | null;
+  riskFlags: string[];
+  reEntered: boolean;
+  reEnteredNote: string | null;
+  layoff: Row;
+  vetsList: { checked: boolean | null; onList: boolean | null; statusNote: string | null; sources: string[] };
+  notChecked: string[];
+  notCheckedNotes: string[];
+  sources: Row;
+  stayblzProfileUrl: string | null;
+  stayblz: Row;
+  equibaseStatus: string | null;
+  hrnUrl: string | null;
+  formfavCode: "gallops" | "harness" | null;
+  blackTypeNotes: string | null;
+  riskNotes: string | null;
+}
+
+const OPTIONAL_FLAG = /optional claiming/i;
+
+export function statedRatio(why: string | null, kind: "earnings" | "sale"): number | null {
+  if (!why) return null;
+  const phrase = kind === "earnings" ? "career earnings" : "auction sale";
+  const at = why.toLowerCase().indexOf(phrase);
+  if (at < 0) return null;
+  const clause = why.slice(at).split(";")[0] ?? "";
+  const match = clause.match(/\(([\d]+(?:\.[\d]+)?)x\b/);
+  if (!match) return null;
+  const number = Number(match[1]);
+  return Number.isFinite(number) ? number : null;
+}
+
+export function valueTierFor(price: number) {
+  if (price >= 50000) return "$50k+";
+  if (price >= 25000) return "$25k-$49k";
+  if (price >= 10000) return "$10k-$24k";
+  return "Under $10k";
+}
+
+function text(value: unknown, max: number): string | null {
+  if (value == null) return null;
+  const trimmed = String(value).trim();
+  if (!trimmed) return null;
+  return trimmed.slice(0, max);
+}
+
+function whole(value: unknown): number | null {
+  if (typeof value === "number" && Number.isInteger(value)) return value;
+  if (typeof value === "string" && /^-?\d+$/.test(value.trim())) return Number(value.trim());
+  return null;
+}
+
+function score(value: unknown) {
+  const amount = whole(value);
+  if (amount == null || amount < 0 || amount > 1_000_000) return null;
+  return amount;
+}
+
+function money(value: unknown): number | null {
+  const amount = whole(value);
+  if (amount == null || amount < 0 || amount > 2_000_000_000) return null;
+  return amount;
+}
+
+function https(value: unknown): string | null {
+  const url = text(value, 500);
+  return url && url.startsWith("https://") ? url : null;
+}
+
+function asObject(value: unknown): Row {
+  if (value && typeof value === "object" && !Array.isArray(value)) return value as Row;
+  if (typeof value === "string") {
+    try {
+      const parsed = JSON.parse(value);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) return parsed as Row;
+    } catch {
+      return {};
+    }
+  }
+  return {};
+}
+
+function asArray(value: unknown): unknown[] {
+  if (Array.isArray(value)) return value;
+  if (typeof value === "string") {
+    try {
+      const parsed = JSON.parse(value);
+      if (Array.isArray(parsed)) return parsed;
+    } catch {
+      return [];
+    }
+  }
+  return [];
+}
+
+function strings(value: unknown, max: number) {
+  return asArray(value)
+    .map((item) => text(item, 500))
+    .filter((item): item is string => !!item)
+    .slice(0, max);
+}
+
+function ratioNumber(value: unknown): number | null {
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string" && value.trim() && Number.isFinite(Number(value))) return Number(value);
+  return null;
+}
+
+function purseAmount(value: unknown): number | null {
+  const raw = text(value, 40);
+  if (!raw) return null;
+  const match = raw.match(/^\$?([\d,]+)(?:\.00)?$/);
+  if (!match) return null;
+  return money(match[1].replace(/,/g, ""));
+}
+
+function formfavCode(stayblz: Row): "gallops" | "harness" | null {
+  const source = text(stayblz.source, 500);
+  if (!source) return null;
+  try {
+    const code = new URL(source).searchParams.get("code");
+    return code === "gallops" || code === "harness" ? code : null;
+  } catch {
+    return null;
+  }
+}
+
+function day(value: unknown): string | null {
+  return dayOf(value);
+}
+
+export function readValueReport(body: unknown):
+  | { error: string; code: string }
+  | {
+      report: Row;
+      entries: Row[];
+      skipped: { horse: string | null; reason: string }[];
+    } {
+  const root = asObject(body);
+  const meta = asObject(root.meta);
+  const title = text(meta.title, 300);
+  const generated = text(meta.generated, 80);
+  if (!title || !generated) {
+    return { error: "A value report needs its title and the time it was generated.", code: "value_report_invalid" };
+  }
+  const inventory = root.inventory;
+  if (!inventory || typeof inventory !== "object" || Array.isArray(inventory)) {
+    return { error: "A value report needs an inventory grouped by claiming tier.", code: "value_report_invalid" };
+  }
+  const standouts = asObject(root.standouts_by_tier);
+  const skipped: { horse: string | null; reason: string }[] = [];
+  const byKey = new Map<string, Row>();
+  let sort = 0;
+  const seenBase = new Set<string>();
+  for (const group of Object.values(inventory as Row)) {
+    if (!Array.isArray(group)) continue;
+    for (const item of group) {
+      sort += 1;
+      const parsed = readEntry(item, standouts, sort, seenBase);
+      if ("error" in parsed) {
+        skipped.push({ horse: text(asObject(item).horse, 200), reason: parsed.error });
+        continue;
+      }
+      byKey.set(parsed.entry_key, parsed);
+      if (byKey.size > ENTRY_LIMIT) {
+        return { error: `A value report can hold up to ${ENTRY_LIMIT} horses.`, code: "value_report_invalid" };
+      }
+    }
+  }
+  const entries = [...byKey.values()];
+  if (!entries.length) {
+    return { error: "That report has no claiming horses with a price, a date, and a track.", code: "value_report_invalid" };
+  }
+  const dates = entries.map((entry) => String(entry.race_date)).sort();
+  const counts = { ...asObject(root.counts), ...asObject(meta.counts) };
+  const sourceKey = createHash("sha256").update(`${title}\n${generated}`).digest("hex");
+  return {
+    report: {
+      source_key: sourceKey,
+      title,
+      generated_label: generated,
+      window_start: dates[0] ?? null,
+      window_end: dates[dates.length - 1] ?? null,
+      tiers: TIERS.filter((tier) => entries.some((entry) => entry.tier === tier)),
+      counts,
+      meta: {
+        title,
+        generated,
+        source_used: text(meta.source_used, 500),
+        scope: text(meta.scope, 2000),
+        pedigree_source: text(meta.pedigree_source, 500),
+        timezone: text(meta.timezone, 200),
+        layoff_threshold_days: whole(meta.layoff_threshold_days),
+        vets_list_note: text(meta.vets_list_note, 2000),
+        publish_status: text(meta.publish_status, 200),
+        tiers: Array.isArray(meta.tiers) ? meta.tiers : TIERS,
+      },
+      standouts,
+      summary: text(meta.scope, 4000),
+    },
+    entries,
+    skipped,
+  };
+}
+
+function readEntry(item: unknown, standouts: Row, sort: number, seenBase: Set<string>): Row | { error: string } {
+  const row = asObject(item);
+  const entry = asObject(row.entry);
+  const sex = asObject(row.sex);
+  const pedigree = asObject(row.pedigree);
+  const evidence = asObject(row.value_evidence);
+  const own = asObject(evidence.own_black_type);
+  const dam = asObject(evidence.first_dam);
+  const record = asObject(evidence.record_and_earnings);
+  const sales = asObject(evidence.sales_history);
+  const layoff = asObject(row.layoff);
+  const vets = asObject(row.vets_list);
+  const stay = asObject(row.stayblz);
+  const horse = text(row.horse, 200);
+  if (!horse) return { error: "The horse name is missing." };
+  const raceDate = day(entry.date);
+  if (!raceDate) return { error: "The race date is missing." };
+  const track = text(entry.track, 120);
+  if (!track) return { error: "The track is missing." };
+  const price = money(entry.claiming_price);
+  if (price == null || price <= 0) return { error: "The claiming price is missing." };
+  const givenTier = text(entry.tier, 40);
+  const tier = givenTier && (TIERS as readonly string[]).includes(givenTier) ? givenTier : givenTier ? null : valueTierFor(price);
+  if (!tier) return { error: "That claiming tier is not one this report uses." };
+  const categoryRaw = text(sex.breeding_future_category, 40);
+  const category = categoryRaw && (CATEGORIES as readonly string[]).includes(categoryRaw) ? categoryRaw : null;
+  const raceNumber = whole(entry.race);
+  const race = raceNumber != null && raceNumber >= 1 && raceNumber <= 99 ? raceNumber : null;
+  const base = claimHorseKey(horse, raceDate, track);
+  const entryKey = seenBase.has(base) ? `${base}|${race ?? sort}`.slice(0, 200) : base;
+  seenBase.add(base);
+  const flags = strings(entry.flags, 12);
+  const listings = strings(entry.other_listings_dec16_21, 8);
+  const reFlag = flags.find((flag) => /re-entered/i.test(flag)) ?? null;
+  const optionalFlag = flags.find((flag) => OPTIONAL_FLAG.test(flag)) ?? null;
+  const why = text(row.why_value, 2000);
+  const checks = unchecked(vets, layoff, text(row.equibase_status, 80), sales);
+  const age = whole(row.age_2026);
+  const standoutRank = rankOf(standouts, tier, horse, raceDate, race, track);
+  return {
+    entry_key: entryKey,
+    horse_name: horse,
+    tier,
+    standout: standoutRank != null,
+    standout_rank: standoutRank,
+    sort_index: sort,
+    breeding_future_category: category,
+    sex: text(sex.value, 40),
+    sex_line: text(sex.sex_line, 300)?.replace(/\*/g, "") ?? null,
+    is_gelding: typeof sex.is_gelding === "boolean" ? sex.is_gelding : null,
+    age: age != null && age >= 1 && age <= 30 ? age : null,
+    track_name: track,
+    track_slug: text(entry.track_slug, 120),
+    race_date: raceDate,
+    race_number: race,
+    program: text(entry.program, 20),
+    post_time: text(entry.post_mt, 80),
+    post_time_local: text(entry.post_track_local, 80),
+    distance_surface: text(entry.distance_surface, 160),
+    race_conditions: text(entry.race_conditions, 500),
+    restrictions: text(entry.restrictions, 300),
+    claiming_price: price,
+    purse_text: text(entry.purse, 40),
+    purse_amount: purseAmount(entry.purse),
+    is_optional_claiming: entry.optional_claiming === true,
+    trainer: text(entry.trainer, 160),
+    jockey: text(entry.jockey, 160),
+    sire: text(pedigree.sire, 120),
+    dam: text(pedigree.dam, 120),
+    dam_sire: text(pedigree.dam_sire, 120),
+    pedigree_line: text(pedigree.pedigree_line, 400),
+    pedigree_status: text(pedigree.pedigree_status, 300),
+    pedigree_source: text(pedigree.pedigree_source, 500),
+    own_black_type_confirmed: typeof own.confirmed === "boolean" ? own.confirmed : null,
+    own_black_type_text: text(own.text, 4000),
+    own_black_type_source: text(own.source, 500),
+    first_dam: {
+      dam_name: text(dam.dam_name, 120),
+      dam_pq_url: https(dam.dam_pq_url),
+      dam_year: text(dam.dam_year, 20),
+      dam_record: text(dam.dam_record, 200),
+      dam_earnings_usd: money(dam.dam_earnings_usd),
+      dam_black_type_confirmed: typeof dam.dam_black_type_confirmed === "boolean" ? dam.dam_black_type_confirmed : null,
+      dam_black_type_text: text(dam.dam_black_type_text, 4000),
+      dam_produce_note: text(dam.dam_produce_note, 2000),
+      dam_sales_pq: text(dam.dam_sales_pq, 200),
+      catalog_dam_notes: text(dam.catalog_dam_notes, 2000),
+      checked: typeof dam.checked === "boolean" ? dam.checked : null,
+      sources: strings(dam.sources, 8),
+      last_checked_mt: text(dam.last_checked_mt, 80),
+    },
+    record_text: text(record.record, 200),
+    earnings_usd: money(record.earnings_usd),
+    earnings_to_tag: statedRatio(why, "earnings"),
+    sales_history: {
+      sales_pq: text(sales.sales_pq, 200),
+      catalog_sales: text(sales.catalog_sales, 2000),
+      max_sale_price_usd: money(sales.max_sale_price_usd),
+      sources: strings(sales.sources, 8),
+      last_checked_mt: text(sales.last_checked_mt, 80),
+    },
+    sale_to_tag: statedRatio(why, "sale"),
+    why_value: why,
+    value_score: score(row.value_score),
+    risk_flags: flags,
+    also_eligible: entry.also_eligible === true,
+    scratched: entry.scratched_on_entries === true,
+    scratch_note: text(entry.scratch_note, 200),
+    is_mto: row.is_mto === true,
+    re_entered: listings.length > 0 || reFlag != null,
+    re_entered_note: text(reFlag ?? (listings.length ? listings.join("; ") : null), 500),
+    layoff: {
+      checked: typeof layoff.checked === "boolean" ? layoff.checked : null,
+      method: text(layoff.method, 200),
+      threshold_days: whole(layoff.threshold_days),
+      last_start_date: day(layoff.last_start_date),
+      days_since_last_start: whole(layoff.days_since_last_start),
+      is_long_layoff: typeof layoff.is_long_layoff === "boolean" ? layoff.is_long_layoff : null,
+      last_start_line: text(layoff.last_start_line, 500),
+      stayblz_raced_within_30d: typeof layoff.stayblz_raced_within_30d === "boolean" ? layoff.stayblz_raced_within_30d : null,
+      sources: strings(layoff.sources, 8),
+      last_checked_mt: text(layoff.last_checked_mt, 80),
+      days_since_last_start_for_entry: whole(layoff.days_since_last_start_for_entry),
+      is_long_layoff_for_entry: typeof layoff.is_long_layoff_for_entry === "boolean" ? layoff.is_long_layoff_for_entry : null,
+    },
+    vets_list: {
+      checked: typeof vets.checked === "boolean" ? vets.checked : null,
+      on_list: typeof vets.on_list === "boolean" ? vets.on_list : null,
+      status_note: text(vets.status_note, 2000),
+      sources: strings(vets.sources, 8),
+      last_checked_mt: text(vets.last_checked_mt, 80),
+    },
+    not_checked: checks.tokens,
+    not_checked_notes: checks.notes,
+    sources: {
+      pedigree: text(pedigree.pedigree_source, 500),
+      own_black_type: text(own.source, 500),
+      entries: https(entry.entries_source),
+      hrn: https(row.hrn_url),
+      stayblz: https(stay.source) ?? https(stay.profile_url),
+      equibase_status: text(row.equibase_status, 80),
+    },
+    stayblz_profile_url: https(stay.profile_url),
+    stayblz: {
+      profile_url: https(stay.profile_url),
+      share_url: https(stay.share_url),
+      profile_path: text(stay.profile_path, 500),
+      stayblz_name: text(stay.stayblz_name, 200),
+      stayblz_trainer: text(stay.stayblz_trainer, 160),
+      matched_trainer: typeof stay.matched_trainer === "boolean" ? stay.matched_trainer : null,
+      trainer_match_type: text(stay.trainer_match_type, 40),
+      has_stayblz_race_data: typeof stay.has_stayblz_race_data === "boolean" ? stay.has_stayblz_race_data : null,
+      stayblz_starts_window: text(stay.stayblz_starts_window, 40),
+      stayblz_starts_in_window: whole(stay.stayblz_starts_in_window),
+      profile_has_value_logic: typeof stay.profile_has_value_logic === "boolean" ? stay.profile_has_value_logic : null,
+      profile_data_gap_note: text(stay.profile_data_gap_note, 500),
+      source: https(stay.source),
+      last_checked_mt: text(stay.last_checked_mt, 80),
+    },
+    equibase_status: text(row.equibase_status, 80),
+    hrn_url: https(row.hrn_url),
+    entries_source: https(entry.entries_source),
+    formfav_code: formfavCode(stay),
+    optional_claim_note: optionalFlag,
+    raw: row,
+  };
+}
+
+function unchecked(vets: Row, layoff: Row, equibase: string | null, sales: Row) {
+  const tokens: string[] = [];
+  const notes: string[] = [];
+  if (vets.checked === false) {
+    tokens.push("vet");
+    const note = text(vets.status_note, 2000);
+    notes.push(note ?? "Vet's list: Not checked");
+  }
+  if (layoff.checked === false || layoff.method === "not_checked") {
+    tokens.push("layoff");
+    notes.push(layoff.method === "not_checked" ? "Layoff: not_checked" : "Layoff: Not checked");
+  }
+  if (equibase && !/^verified$/i.test(equibase) && !equibase.startsWith("https://")) {
+    tokens.push("equibase");
+    notes.push(`Equibase: ${equibase}`);
+  }
+  const listed = text(sales.sales_pq, 20) || text(sales.catalog_sales, 20) || money(sales.max_sale_price_usd) != null;
+  if (!listed) tokens.push("sales");
+  return { tokens, notes };
+}
+
+function rankOf(standouts: Row, tier: string, horse: string, raceDate: string, race: number | null, track: string) {
+  const list = Array.isArray(standouts[tier]) ? standouts[tier] : [];
+  const fold = (value: unknown) => String(value ?? "").trim().toLowerCase();
+  const index = list.findIndex((item: Row) => {
+    return fold(item.horse) === fold(horse) && String(item.date ?? "") === raceDate && (race == null || Number(item.race) === race) && (!item.track || fold(item.track) === fold(track));
+  });
+  return index >= 0 ? index + 1 : null;
+}
+
+export async function importValueReport(userId: string, body: unknown) {
+  const parsed = readValueReport(body);
+  if ("error" in parsed) return parsed;
+  const payload = { ...parsed.report, entries: parsed.entries.map(({ optional_claim_note: _note, ...entry }) => entry) };
+  const saved = await supabase.rpc("claim_game_import_value_report", {
+    p_report: JSON.stringify(payload),
+    p_actor: userId,
+  });
+  if (saved.error || saved.data == null) {
+    if (schemaMissing(saved.error)) throw new ClaimGameUnavailable();
+    throw new ClaimGameUnavailable("The value report couldn't be saved. Try again.");
+  }
+  const result = typeof saved.data === "string" ? (JSON.parse(saved.data) as Row) : (saved.data as Row);
+  const reportId = String(result.reportId ?? result.reportid ?? "");
+  const report = reportId
+    ? await supabase.from("claim_game_value_reports").select("*").eq("id", reportId).maybeSingle()
+    : { data: null, error: null };
+  if (report.error && !schemaMissing(report.error)) throw new ClaimGameUnavailable("The value report couldn't be saved. Try again.");
+  return {
+    report: report.data ? reportView(report.data as Row, emptyReview()) : { id: reportId, title: parsed.report.title, generated: parsed.report.generated_label },
+    saved: Number(result.saved ?? parsed.entries.length),
+    inserted: Number(result.inserted ?? 0),
+    updated: Number(result.updated ?? 0),
+    removed: Number(result.removed ?? 0),
+    skipped: parsed.skipped,
+  };
+}
+
+function emptyReview() {
+  return { new: 0, shortlisted: 0, watching: 0, claimed: 0, dismissed: 0 };
+}
+
+export function reportView(row: Row, review: Record<string, number>) {
+  const summary = row.summary ?? null;
+  return {
+    id: row.id,
+    sourceKey: row.source_key,
+    reportDate: dayOf(row.window_start),
+    date: dayOf(row.window_start),
+    title: row.title,
+    label: row.title,
+    generated: row.generated_label ?? null,
+    windowStart: dayOf(row.window_start),
+    windowEnd: dayOf(row.window_end),
+    scoutAgentName: null,
+    totalRacesScanned: whole(asObject(row.counts).claiming_races),
+    totalHorsesScanned: whole(asObject(row.counts).unique_horses_cached ?? asObject(row.counts).unique_horses),
+    claimersFound: row.entry_count ?? null,
+    racesScanned: whole(asObject(row.counts).claiming_races),
+    horsesScanned: whole(asObject(row.counts).unique_horses_cached ?? asObject(row.counts).unique_horses),
+    claimersScouted: row.entry_count ?? null,
+    status: "published",
+    summaryMd: summary,
+    coverage: summary,
+    publishedAt: row.updated_at ?? null,
+    review,
+    shortlisted: review.shortlisted,
+    watching: review.watching,
+    entryCount: row.entry_count ?? null,
+    kind: "value_report",
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+export async function listValueReports(userId: string) {
+  const reports = await supabase.from("claim_game_value_reports").select("*").order("updated_at", { ascending: false }).limit(50);
+  if (reports.error) {
+    if (schemaMissing(reports.error)) return [];
+    throw new ClaimGameUnavailable("Claim Game isn't ready yet.");
+  }
+  const rows = (reports.data ?? []) as Row[];
+  if (!rows.length) return [];
+  const ids = rows.map((row) => String(row.id));
+  const entries = await supabase.from("claim_game_value_entries").select("id,report_id").in("report_id", ids).limit(ENTRY_LIMIT);
+  if (entries.error) {
+    if (schemaMissing(entries.error)) return rows.map((row) => reportView(row, emptyReview()));
+    throw new ClaimGameUnavailable("Claim Game isn't ready yet.");
+  }
+  const entryRows = (entries.data ?? []) as Row[];
+  const entryIds = entryRows.map((row) => String(row.id));
+  const actions = entryIds.length
+    ? await supabase.from("claim_game_value_actions").select("entry_id,review_status").eq("user_id", userId).in("entry_id", entryIds).limit(ENTRY_LIMIT)
+    : { data: [], error: null };
+  if (actions.error && !schemaMissing(actions.error)) throw new ClaimGameUnavailable("Claim Game isn't ready yet.");
+  const statusByEntry = new Map(((actions.data ?? []) as Row[]).map((row) => [String(row.entry_id), String(row.review_status)]));
+  const reportOfEntry = new Map(entryRows.map((row) => [String(row.id), String(row.report_id)]));
+  return rows.map((row) => {
+    const review = emptyReview();
+    for (const [entryId, reportId] of reportOfEntry) {
+      if (reportId !== String(row.id)) continue;
+      const status = statusByEntry.get(entryId) ?? "new";
+      if (status === "new" || status === "shortlisted" || status === "watching" || status === "claimed" || status === "dismissed") review[status] += 1;
+    }
+    return reportView(row, review);
+  });
+}
+
+export function valueFromRow(row: Row): ClaimValue {
+  const dam = asObject(row.first_dam);
+  const sales = asObject(row.sales_history);
+  const layoff = asObject(row.layoff);
+  const vets = asObject(row.vets_list);
+  const stay = asObject(row.stayblz);
+  const flags = strings(row.risk_flags, 12);
+  const ownText = text(row.own_black_type_text, 4000);
+  const damText = text(dam.dam_black_type_text, 4000);
+  const blackParts = [
+    ownText,
+    damText ? `${dam.dam_name ? `First dam (${dam.dam_name})` : "First dam"}: ${damText}` : null,
+  ].filter((part): part is string => !!part);
+  const riskParts = [
+    ...flags,
+    text(layoff.last_start_line, 500),
+    layoff.method === "not_checked" ? "Layoff: not_checked" : null,
+    vets.checked === false ? text(vets.status_note, 2000) : null,
+  ].filter((part): part is string => !!part);
+  const code = row.formfav_code === "gallops" || row.formfav_code === "harness" ? row.formfav_code : null;
+  return {
+    tier: String(row.tier),
+    standout: row.standout === true,
+    standoutRank: whole(row.standout_rank),
+    sortIndex: whole(row.sort_index) ?? 0,
+    breedingFutureCategory: text(row.breeding_future_category, 40),
+    sex: text(row.sex, 40),
+    sexLine: text(row.sex_line, 300),
+    isGelding: typeof row.is_gelding === "boolean" ? row.is_gelding : null,
+    age: whole(row.age),
+    race: {
+      track: text(row.track_name, 120),
+      trackSlug: text(row.track_slug, 120),
+      date: dayOf(row.race_date),
+      raceNumber: whole(row.race_number),
+      program: text(row.program, 20),
+      postTime: text(row.post_time, 80),
+      postTimeLocal: text(row.post_time_local, 80),
+      distanceSurface: text(row.distance_surface, 160),
+      conditions: text(row.race_conditions, 500),
+      restrictions: text(row.restrictions, 300),
+      claimingPrice: money(row.claiming_price) ?? 0,
+      purse: text(row.purse_text, 40),
+      purseAmount: money(row.purse_amount),
+      optionalClaiming: row.is_optional_claiming === true,
+      optionalClaimNote: flags.find((flag) => OPTIONAL_FLAG.test(flag)) ?? null,
+      alsoEligible: row.also_eligible === true,
+      scratched: row.scratched === true,
+      scratchNote: text(row.scratch_note, 200),
+      trainer: text(row.trainer, 160),
+      jockey: text(row.jockey, 160),
+      entriesSource: https(row.entries_source),
+    },
+    pedigree: {
+      sire: text(row.sire, 120),
+      dam: text(row.dam, 120),
+      damSire: text(row.dam_sire, 120),
+      line: text(row.pedigree_line, 400),
+      status: text(row.pedigree_status, 300),
+      source: text(row.pedigree_source, 500),
+    },
+    ownBlackType: {
+      confirmed: typeof row.own_black_type_confirmed === "boolean" ? row.own_black_type_confirmed : null,
+      text: ownText,
+      source: text(row.own_black_type_source, 500),
+    },
+    firstDam: {
+      damName: text(dam.dam_name, 120),
+      damPqUrl: https(dam.dam_pq_url),
+      damYear: text(dam.dam_year, 20),
+      damRecord: text(dam.dam_record, 200),
+      damEarningsUsd: money(dam.dam_earnings_usd),
+      damBlackTypeConfirmed: typeof dam.dam_black_type_confirmed === "boolean" ? dam.dam_black_type_confirmed : null,
+      damBlackTypeText: damText,
+      damProduceNote: text(dam.dam_produce_note, 2000),
+      damSalesPq: text(dam.dam_sales_pq, 200),
+      catalogDamNotes: text(dam.catalog_dam_notes, 2000),
+      checked: typeof dam.checked === "boolean" ? dam.checked : null,
+      sources: strings(dam.sources, 8),
+      lastCheckedMt: text(dam.last_checked_mt, 80),
+    },
+    record: text(row.record_text, 200),
+    earningsUsd: money(row.earnings_usd),
+    earningsToTag: ratioNumber(row.earnings_to_tag),
+    salesHistory: {
+      salesPq: text(sales.sales_pq, 200),
+      catalogSales: text(sales.catalog_sales, 2000),
+      maxSalePriceUsd: money(sales.max_sale_price_usd),
+      sources: strings(sales.sources, 8),
+      lastCheckedMt: text(sales.last_checked_mt, 80),
+    },
+    saleToTag: ratioNumber(row.sale_to_tag),
+    whyValue: text(row.why_value, 2000),
+    valueScore: whole(row.value_score),
+    riskFlags: flags,
+    reEntered: row.re_entered === true,
+    reEnteredNote: text(row.re_entered_note, 500),
+    layoff: {
+      checked: typeof layoff.checked === "boolean" ? layoff.checked : null,
+      method: text(layoff.method, 200),
+      thresholdDays: whole(layoff.threshold_days),
+      lastStartDate: day(layoff.last_start_date),
+      daysSinceLastStart: whole(layoff.days_since_last_start),
+      isLongLayoff: typeof layoff.is_long_layoff === "boolean" ? layoff.is_long_layoff : null,
+      lastStartLine: text(layoff.last_start_line, 500),
+      stayblzRacedWithin30d: typeof layoff.stayblz_raced_within_30d === "boolean" ? layoff.stayblz_raced_within_30d : null,
+      sources: strings(layoff.sources, 8),
+      lastCheckedMt: text(layoff.last_checked_mt, 80),
+      daysSinceLastStartForEntry: whole(layoff.days_since_last_start_for_entry),
+      isLongLayoffForEntry: typeof layoff.is_long_layoff_for_entry === "boolean" ? layoff.is_long_layoff_for_entry : null,
+    },
+    vetsList: {
+      checked: typeof vets.checked === "boolean" ? vets.checked : null,
+      onList: typeof vets.on_list === "boolean" ? vets.on_list : null,
+      statusNote: text(vets.status_note, 2000),
+      sources: strings(vets.sources, 8),
+    },
+    notChecked: strings(row.not_checked, 8),
+    notCheckedNotes: strings(row.not_checked_notes, 8),
+    sources: asObject(row.sources),
+    stayblzProfileUrl: https(row.stayblz_profile_url),
+    stayblz: {
+      profileUrl: https(stay.profile_url),
+      shareUrl: https(stay.share_url),
+      profilePath: text(stay.profile_path, 500),
+      name: text(stay.stayblz_name, 200),
+      trainer: text(stay.stayblz_trainer, 160),
+      matchedTrainer: typeof stay.matched_trainer === "boolean" ? stay.matched_trainer : null,
+      trainerMatchType: text(stay.trainer_match_type, 40),
+      hasRaceData: typeof stay.has_stayblz_race_data === "boolean" ? stay.has_stayblz_race_data : null,
+      startsWindow: text(stay.stayblz_starts_window, 40),
+      startsInWindow: whole(stay.stayblz_starts_in_window),
+      profileHasValueLogic: typeof stay.profile_has_value_logic === "boolean" ? stay.profile_has_value_logic : null,
+      profileDataGapNote: text(stay.profile_data_gap_note, 500),
+      source: https(stay.source),
+      lastCheckedMt: text(stay.last_checked_mt, 80),
+    },
+    equibaseStatus: text(row.equibase_status, 80),
+    hrnUrl: https(row.hrn_url),
+    formfavCode: code,
+    blackTypeNotes: blackParts.length ? blackParts.join("\n") : null,
+    riskNotes: riskParts.length ? riskParts.join("\n") : null,
+  };
+}
+
+export async function loadValueWindow(today: string, through: string, reportId: string | null, userId: string) {
+  let reportOnly = false;
+  if (reportId) {
+    const report = await supabase.from("claim_game_value_reports").select("id").eq("id", reportId).maybeSingle();
+    if (report.error) {
+      if (!schemaMissing(report.error)) throw new ClaimGameUnavailable("Claim Game isn't ready yet.");
+      return { rows: [] as Row[], actions: new Map<string, Row>(), reportOnly: false, missing: true };
+    }
+    reportOnly = !!report.data;
+  }
+  let query = supabase.from("claim_game_value_entries").select("*").gte("race_date", today).lte("race_date", through).order("sort_index").limit(ENTRY_LIMIT);
+  if (reportOnly && reportId) query = query.eq("report_id", reportId);
+  const entries = await query;
+  if (entries.error) {
+    if (schemaMissing(entries.error)) return { rows: [] as Row[], actions: new Map<string, Row>(), reportOnly: false, missing: true };
+    throw new ClaimGameUnavailable("Claim Game isn't ready yet.");
+  }
+  const rows = (entries.data ?? []) as Row[];
+  const ids = rows.map((row) => String(row.id));
+  const actions = ids.length
+    ? await supabase.from("claim_game_value_actions").select("*").eq("user_id", userId).in("entry_id", ids).limit(ENTRY_LIMIT)
+    : { data: [], error: null };
+  if (actions.error) {
+    if (schemaMissing(actions.error)) return { rows, actions: new Map<string, Row>(), reportOnly, missing: false };
+    throw new ClaimGameUnavailable("Claim Game isn't ready yet.");
+  }
+  return {
+    rows,
+    actions: new Map(((actions.data ?? []) as Row[]).map((row) => [String(row.entry_id), row])),
+    reportOnly,
+    missing: false,
+  };
+}
+
+export async function findValueEntry(id: string) {
+  const existing = await supabase.from("claim_game_value_entries").select("id,race_date,entry_key,horse_name").eq("id", id).maybeSingle();
+  if (existing.error) {
+    if (schemaMissing(existing.error)) return { missing: true as const };
+    throw new ClaimGameUnavailable("Claim Game isn't ready yet.");
+  }
+  return { missing: false as const, row: (existing.data as Row | null) ?? null };
+}
+
+export async function entryKeyForWatch(entryId: string) {
+  const found = await findValueEntry(entryId);
+  if (found.missing || !found.row) return null;
+  return String(found.row.entry_key);
+}
+
+export async function patchValueAction(userId: string, id: string, body: Row) {
+  const found = await findValueEntry(id);
+  if (found.missing || !found.row) return null;
+  const raceDate = dayOf(found.row.race_date);
+  if (!raceDate || isHistoricalRace(raceDate)) {
+    return { error: "Claim Game is for upcoming races. Historical races are not charged and cannot be saved.", code: "historical_race" as const };
+  }
+  const sent = body.status ?? body.reviewStatus ?? body.review_status;
+  const notesSent = body.managerNotes !== undefined || body.manager_notes !== undefined || body.barnNotes !== undefined;
+  if (sent == null && !notesSent) return { error: "Choose what to update.", code: "brief_update_empty" as const };
+  const fields: Row = { user_id: userId, entry_id: id, updated_at: new Date().toISOString() };
+  if (sent != null) {
+    const status = String(sent);
+    if (!(REVIEW as readonly string[]).includes(status)) {
+      return { error: "That review status isn't one Claim Game uses.", code: "review_status_invalid" as const };
+    }
+    fields.review_status = status;
+  }
+  if (notesSent) fields.manager_notes = text(body.managerNotes ?? body.manager_notes ?? body.barnNotes, 4000);
+  const existing = await supabase.from("claim_game_value_actions").select("*").eq("user_id", userId).eq("entry_id", id).maybeSingle();
+  if (existing.error) {
+    if (schemaMissing(existing.error)) throw new ClaimGameUnavailable();
+    throw new ClaimGameUnavailable("Claim Game isn't ready yet.");
+  }
+  if (!fields.review_status) fields.review_status = (existing.data as Row | null)?.review_status ?? "new";
+  if (!notesSent && existing.data) fields.manager_notes = (existing.data as Row).manager_notes ?? null;
+  const saved = await supabase.from("claim_game_value_actions").upsert(fields, { onConflict: "user_id,entry_id" }).select("*").single();
+  if (saved.error || !saved.data) {
+    if (schemaMissing(saved.error)) throw new ClaimGameUnavailable();
+    throw new ClaimGameUnavailable("That status couldn't be saved. Try again.");
+  }
+  const row = saved.data as Row;
+  return {
+    brief: {
+      id,
+      reviewStatus: row.review_status,
+      status: row.review_status,
+      managerNotes: row.manager_notes ?? null,
+      horseName: found.row.horse_name,
+      raceDate,
+    },
+  };
+}

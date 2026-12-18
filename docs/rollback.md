@@ -1,3 +1,11 @@
+# Claim Game value report
+
+Pre-merge `main` on 2026-12-18 was `85dd827ec38105326b2c9835e7ac690b266b9444`. This release stores an imported value report and adds those horses to `GET /api/claim-game/board`. The five price bands and the existing entry fields stay. `value` is null until a report is imported. Access is unchanged: $99/month, consent, 402 `PAYMENT_METHOD_REQUIRED`, and complimentary access for admins. Historical races stay off the board and cannot be saved as a watch or a claim.
+
+Migration `migrations/202612280004_claim_game_value.sql` is not applied by deploy. The board still answers without it. Import then answers 503 `claim_game_unavailable`.
+
+To roll this back, deploy `85dd827ec38105326b2c9835e7ac690b266b9444` and reload. Saved rows stay until someone applies `migrations/202612280004_claim_game_value.down.sql` after this code is no longer deployed. That drops the value-report tables. It does not delete scout briefs, watchlists, consents, races, FormFav rows, accounts, or payment methods.
+
 # Race card runner fields
 
 Pre-merge `main` on 2026-12-18 was `d851189aedd98118e20d6a6f586857c94e6cada3`. `GET /api/stayblz-data/formfav/race` copies morning line, owner, breeder, broodmare sire, and surface only when FormFav sent them or one published racing card matches the date, race, track, and horse. State bred stays empty. Nothing is estimated.
