@@ -1,0 +1,495 @@
+const { test, before, after } = require("node:test");
+const assert = require("node:assert/strict");
+const { installDatabase } = require("./support/pgrest.cjs");
+process.env.SUPABASE_URL = "http://127.0.0.1:1";
+process.env.SUPABASE_SECRET_KEY = "test-only";
+process.env.NODE_ENV = "test";
+
+const { app } = require("../dist/app");
+const auth = require("../dist/middleware/auth");
+const { supabase } = require("../dist/lib/supabase");
+const game = require("../dist/lib/claimGame");
+
+const ann = "a1111111-1111-4111-8111-111111111111";
+const ben = "b2222222-2222-4222-8222-222222222222";
+const jay = "c3333333-3333-4333-8333-333333333333";
+const owen = "d4444444-4444-4444-8444-444444444444";
+const pam = "e5555555-5555-4555-8555-555555555555";
+const bex = "f6666666-6666-4666-8666-666666666666";
+
+let database, db, server, origin, token, other, admin, owner, pro, bank;
+let today, soon, recent, yesterday, ancient;
+
+before(async () => {
+  database = await installDatabase(supabase);
+  db = database.db;
+  today = require("../dist/lib/appTime").utahToday();
+  soon = game.addDays(today, 2);
+  recent = game.addDays(today, -3);
+  yesterday = game.addDays(today, -1);
+  ancient = game.addDays(today, -40);
+  const people = [
+    [ann, "ann@example.test", "Ann", "Archer"],
+    [ben, "ben@example.test", "Ben", "Bishop"],
+    [jay, "jay@example.test", "Jay", "Admin"],
+    [owen, "owen@example.test", "Owen", "Owner"],
+    [pam, "pam@example.test", "Pam", "Pro"],
+    [bex, "bex@example.test", "Bex", "Bank"],
+  ];
+  for (const [id, email, first, last] of people) {
+    await db.query("insert into auth.users(id, email) values ($1, $2)", [id, email]);
+    await db.query("update accounts set email=$2, first_name=$3, last_name=$4 where id=$1", [id, email, first, last]);
+  }
+  await db.query(
+    `insert into billing_methods (account_id, type, provider, provider_ref, brand, last4, exp_month, exp_year, test, status)
+     values ($1, 'card', 'test', 'tok_visa', 'visa', '4242', 12, 2030, true, 'active')`,
+    [ann],
+  );
+  await db.query(
+    `insert into billing_methods (account_id, type, provider, provider_ref, brand, last4, bank_name, test, status)
+     values ($1, 'bank', 'test', 'ba_us', 'bank', '6789', 'Test Bank', true, 'active')`,
+    [bex],
+  );
+  await db.query(
+    `insert into billing_catalog (id, kind, family, name, description, amount_cents, interval, features, status, sort)
+     values ('stayblz_pro', 'plan', 'pro', 'Stayblz Pro', 'Stayblz Pro.', 9900, 'month', '{pro,claim_game}', 'active', 5)`,
+  );
+  await db.query(
+    `insert into billing_subscriptions (account_id, plan_id, family, status, amount_cents, interval)
+     values ($1, 'stayblz_pro', 'pro', 'active', 9900, 'month')`,
+    [pam],
+  );
+  const stable = (await db.query("insert into member_stables (name, owner_id) values ('Owen Barn', $1) returning id", [owen])).rows[0].id;
+  await db.query(
+    "insert into stable_memberships (stable_id, user_id, display_name, role) values ($1, $2, 'Owen', 'owner')",
+    [stable, owen],
+  );
+  token = auth.createSession({ id: ann, username: "ann@example.test", displayName: "Ann Archer", role: "member", email: "ann@example.test" });
+  other = auth.createSession({ id: ben, username: "ben@example.test", displayName: "Ben Bishop", role: "member", email: "ben@example.test" });
+  admin = auth.createSession({ id: jay, username: "jay@example.test", displayName: "Jay Admin", role: "admin", email: "jay@example.test" });
+  owner = auth.createSession({ id: owen, username: "owen@example.test", displayName: "Owen Owner", role: "member", email: "owen@example.test" });
+  pro = auth.createSession({ id: pam, username: "pam@example.test", displayName: "Pam Pro", role: "member", email: "pam@example.test" });
+  bank = auth.createSession({ id: bex, username: "bex@example.test", displayName: "Bex Bank", role: "member", email: "bex@example.test" });
+  server = app.listen(0, "127.0.0.1");
+  await new Promise((resolve) => server.once("listening", resolve));
+  origin = "http://127.0.0.1:" + server.address().port;
+});
+
+after(async () => {
+  for (const session of [token, other, admin, owner, pro, bank]) auth.destroySession(session);
+  await new Promise((resolve) => server.close(resolve));
+  await database.close();
+});
+
+async function call(path, { method = "GET", body, who = token } = {}) {
+  const response = await fetch(origin + path, {
+    method,
+    headers: { Authorization: "Bearer " + who, "Content-Type": "application/json", "User-Agent": "StayblzTest/1" },
+    ...(body ? { body: JSON.stringify(body) } : {}),
+  });
+  const type = response.headers.get("content-type") || "";
+  const data = type.includes("json") ? await response.json() : null;
+  return { status: response.status, data };
+}
+
+function names(board) {
+  return board.tiers.flatMap((tier) => tier.entries.map((entry) => entry.horseName));
+}
+
+function findEntry(board, horseName) {
+  return board.tiers.flatMap((tier) => tier.entries).find((entry) => entry.horseName === horseName);
+}
+
+async function card(slug, date, number, fields) {
+  await db.query(
+    `insert into formfav_cards (code, race_date, slug, race_number, track, race_name, race_class, conditions, claiming, prize_money, country, status)
+     values ('gallops', $1, $2, $3, $4, $5, $6, $7, $8, $9, 'us', $10)`,
+    [date, slug, number, fields.track, fields.name || null, fields.raceClass || null, fields.conditions || null, fields.claiming || null, fields.purse || null, fields.status || null],
+  );
+}
+
+async function entry(slug, date, number, horse) {
+  await db.query(
+    `insert into formfav_entries (code, race_date, slug, race_number, horse_key, horse_name, sex, age, sire, dam, scratched)
+     values ('gallops', $1, $2, $3, $4, $5, $6, $7, $8, $9, false)`,
+    [date, slug, number, horse.key, horse.name, horse.sex || null, horse.age || null, horse.sire || null, horse.dam || null],
+  );
+}
+
+test("claiming prices fall into the published tiers", () => {
+  assert.equal(game.tierFor(14999).label, "Under $15,000");
+  assert.equal(game.tierFor(15000).label, "$15,000 to $24,999");
+  assert.equal(game.tierFor(24999).label, "$15,000 to $24,999");
+  assert.equal(game.tierFor(25000).label, "$25,000 to $49,999");
+  assert.equal(game.tierFor(49999).label, "$25,000 to $49,999");
+  assert.equal(game.tierFor(50000).label, "$50,000 to $99,999");
+  assert.equal(game.tierFor(99999).label, "$50,000 to $99,999");
+  assert.equal(game.tierFor(100000).label, "$100,000+");
+  assert.equal(game.formatMonthly(9900), "$99/month");
+  assert.equal(game.claimGamePriceCents(), 9900);
+});
+
+test("status shows the Stayblz Claim Game price before first use", async () => {
+  const guest = await call("/api/claim-game/status", { who: "nope" });
+  assert.equal(guest.status, 401);
+  const open = await call("/api/claim-game/status");
+  assert.equal(open.status, 200);
+  assert.equal(open.data.available, true);
+  assert.equal(open.data.hasAccess, false);
+  assert.equal(open.data.hasConsent, false);
+  assert.equal(open.data.hasPaymentMethod, true);
+  assert.equal(open.data.planName, "Stayblz Claim Game");
+  assert.equal(open.data.priceCents, 9900);
+  assert.equal(open.data.priceFormatted, "$99/month");
+  assert.equal(open.data.interval, "month");
+  assert.equal(open.data.billingReturnPath, "/billing/methods?returnTo=/claim-game");
+  assert.match(open.data.consentText, /\$99\/month/);
+  assert.match(open.data.consentText, /Stayblz price/);
+  assert.doesNotMatch(open.data.consentText, /pass-through|Equibase fee|FormFav fee/i);
+  const blocked = await call("/api/claim-game/status", { who: other });
+  assert.equal(blocked.data.hasPaymentMethod, false);
+  assert.equal(blocked.data.priceCents, 9900);
+  const bankOnly = await call("/api/claim-game/status", { who: bank });
+  assert.equal(bankOnly.data.hasPaymentMethod, true);
+});
+
+test("a missing card or US bank answers 402 and consent is stored at $99/month", async () => {
+  const refused = await call("/api/claim-game/consent", { method: "POST", who: other, body: { accepted: true } });
+  assert.equal(refused.status, 402);
+  assert.deepEqual(refused.data, {
+    error: "Add a payment method to unlock Claim Game.",
+    code: "PAYMENT_METHOD_REQUIRED",
+    returnTo: "/billing/methods?returnTo=/claim-game",
+  });
+  const boardBlocked = await call("/api/claim-game/board", { who: other });
+  assert.equal(boardBlocked.status, 402);
+  assert.equal(boardBlocked.data.code, "PAYMENT_METHOD_REQUIRED");
+  assert.equal(boardBlocked.data.returnTo, "/billing/methods?returnTo=/claim-game");
+  const needsYes = await call("/api/claim-game/consent", { method: "POST", body: {} });
+  assert.equal(needsYes.status, 400);
+  assert.equal(needsYes.data.code, "consent_required");
+  const priced = await call("/api/claim-game/board");
+  assert.equal(priced.status, 402);
+  assert.equal(priced.data.code, "CONSENT_REQUIRED");
+  assert.equal(priced.data.priceCents, 9900);
+  assert.equal(priced.data.priceFormatted, "$99/month");
+  const accepted = await call("/api/claim-game/consent", { method: "POST", body: { accepted: true } });
+  assert.equal(accepted.status, 200, JSON.stringify(accepted.data));
+  assert.equal(accepted.data.hasConsent, true);
+  assert.equal(accepted.data.hasAccess, true);
+  assert.equal(accepted.data.priceCents, 9900);
+  await call("/api/claim-game/consent", { method: "POST", body: { accepted: true } });
+  const rows = await db.query(
+    "select user_id, consent_version, price_cents, currency, consent_text, ip_hash, user_agent from claim_game_consents where user_id=$1 order by accepted_at",
+    [ann],
+  );
+  assert.equal(rows.rows.length, 2);
+  assert.equal(rows.rows[0].consent_version, "claim-game-2026-12-17");
+  assert.equal(rows.rows[0].price_cents, 9900);
+  assert.equal(rows.rows[0].currency, "usd");
+  assert.match(rows.rows[0].consent_text, /\$99\/month/);
+  assert.match(rows.rows[0].ip_hash, /^[a-f0-9]{64}$/);
+  assert.equal(rows.rows[0].user_agent, "StayblzTest/1");
+});
+
+test("the board is empty until a real claiming price is on file", async () => {
+  const empty = await call("/api/claim-game/board");
+  assert.equal(empty.status, 200, JSON.stringify(empty.data));
+  assert.deepEqual(empty.data.tiers, []);
+  assert.match(empty.data.emptyReason, /claiming price/i);
+  assert.equal(JSON.stringify(empty.data).includes("Sample"), false);
+});
+
+test("upcoming claiming entries are grouped, and historical races stay off the board", async () => {
+  await db.query(
+    "insert into formfav_meetings (code, race_date, slug, track, country) values ('gallops', $1, 'los-alamitos', 'Los Alamitos', 'us'), ('gallops', $2, 'los-alamitos', 'Los Alamitos', 'us')",
+    [soon, recent],
+  );
+  await card("los-alamitos", soon, 1, { track: "Los Alamitos", name: "Claiming", raceClass: "Claiming $10,000", claiming: "$10,000", purse: "27000" });
+  await entry("los-alamitos", soon, 1, { key: "gallops|fast filly", name: "Fast Filly", sex: "filly", age: 4, sire: "Real Stallion", dam: "Real Dam" });
+  await entry("los-alamitos", yesterday, 1, { key: "gallops|fast filly", name: "Fast Filly", sex: "filly", age: 4, sire: "Real Stallion", dam: "Real Dam" });
+  await card("los-alamitos", soon, 2, { track: "Los Alamitos", name: "Maiden Optional Claiming", raceClass: "Maiden Optional Claiming $30,000", claiming: "$30,000", conditions: "Maiden optional claiming" });
+  await entry("los-alamitos", soon, 2, { key: "gallops|optional mare", name: "Optional Mare", sex: "mare", age: 3, sire: "Other Sire", dam: "Other Dam" });
+  await card("los-alamitos", soon, 3, { track: "Los Alamitos", raceClass: "Claiming $75,000", claiming: "$75,000" });
+  await entry("los-alamitos", soon, 3, { key: "gallops|mid claimer", name: "Mid Claimer", sex: "gelding", age: 5, sire: "Mid Sire", dam: "Mid Dam" });
+  await card("delta-downs", soon, 4, { track: "Delta Downs", raceClass: "Claiming $120,000", claiming: "$120,000" });
+  await entry("delta-downs", soon, 4, { key: "gallops|high claimer", name: "High Claimer", sex: "horse", age: 6, sire: "High Sire", dam: "High Dam" });
+  await card("los-alamitos", soon, 5, { track: "Los Alamitos", raceClass: "Allowance", name: "Allowance" });
+  await entry("los-alamitos", soon, 5, { key: "gallops|not a claimer", name: "Not A Claimer", sex: "colt", age: 3, sire: "Allowance Sire", dam: "Allowance Dam" });
+  await card("los-alamitos", recent, 1, { track: "Los Alamitos", raceClass: "Allowance" });
+  await entry("los-alamitos", recent, 1, { key: "gallops|recent allowance", name: "Recent Allowance", sex: "filly", age: 3, sire: "Recent Sire", dam: "Recent Dam" });
+  await card("los-alamitos", ancient, 1, { track: "Los Alamitos", raceClass: "Claiming $8,000", claiming: "$8,000" });
+  await entry("los-alamitos", ancient, 1, { key: "gallops|ancient runner", name: "Ancient Runner", sex: "gelding", age: 7, sire: "Old Sire", dam: "Old Dam" });
+
+  const track = (await db.query("insert into racing_tracks (code, name, country, breed) values ('LRC', 'Los Alamitos', 'US', 'quarter_horse') returning id")).rows[0].id;
+  const day = (await db.query("insert into racing_days (track_id, race_date, status, published_at) values ($1, $2, 'published', now()) returning id", [track, soon])).rows[0].id;
+  const race = (await db.query(
+    "insert into racing_races (day_id, race_number, race_type, name, conditions, claiming_price, purse, status) values ($1, 6, 'claiming', 'Claiming', 'CLM 20000', 20000, 18000, 'scheduled') returning id",
+    [day],
+  )).rows[0].id;
+  const horse = (await db.query(
+    "insert into racing_horses (name, sex, sire, dam, dam_sire, foaled_year) values ('Cached Claimer', 'gelding', 'Cache Sire', 'Cache Dam', 'Cache Damsire', 2022) returning id",
+  )).rows[0].id;
+  await db.query("insert into racing_runners (race_id, horse_id, program_number, claiming_price) values ($1, $2, '1', 20000)", [race, horse]);
+
+  const board = await call("/api/claim-game/board");
+  assert.equal(board.status, 200, JSON.stringify(board.data));
+  assert.deepEqual(board.data.tiers.map((tier) => tier.label), [
+    "Under $15,000",
+    "$15,000 to $24,999",
+    "$25,000 to $49,999",
+    "$50,000 to $99,999",
+    "$100,000+",
+  ]);
+  const listed = names(board.data);
+  assert.deepEqual(listed.sort(), ["Cached Claimer", "Fast Filly", "High Claimer", "Mid Claimer", "Optional Mare"]);
+  assert.equal(listed.includes("Not A Claimer"), false);
+  assert.equal(listed.includes("Ancient Runner"), false);
+  assert.equal(listed.includes("Recent Allowance"), false);
+  const filly = findEntry(board.data, "Fast Filly");
+  assert.equal(filly.sire, "Real Stallion");
+  assert.equal(filly.claimingPrice, 10000);
+  assert.equal(filly.reEntered, true);
+  assert.match(filly.reEnteredNote, /earlier archived/i);
+  assert.deepEqual(filly.notChecked, ["sales", "vet"]);
+  assert.equal(filly.watchlistItem, null);
+  const optional = findEntry(board.data, "Optional Mare");
+  assert.equal(optional.isOptionalClaiming, true);
+  assert.match(optional.optionalClaimingNote, /optional claiming/i);
+  assert.match(optional.claimingLabel, /CLAIM FOR \$30,000/);
+  assert.match(optional.claimingLabel, /maiden-optional tag/);
+  const cached = findEntry(board.data, "Cached Claimer");
+  assert.equal(cached.claimingPrice, 20000);
+  assert.equal(cached.damSire, "Cache Damsire");
+  assert.equal(cached.source, "racing");
+
+  const priced = await call("/api/claim-game/board?minPrice=50000");
+  assert.deepEqual(names(priced.data).sort(), ["High Claimer", "Mid Claimer"]);
+  const fillies = await call("/api/claim-game/board?sex=filly");
+  assert.deepEqual(names(fillies.data), ["Fast Filly"]);
+  const stallion = await call("/api/claim-game/board?targetStallion=Real Stallion");
+  assert.deepEqual(names(stallion.data), ["Fast Filly"]);
+  const delta = await call("/api/claim-game/board?track=Delta");
+  assert.deepEqual(names(delta.data), ["High Claimer"]);
+  const none = await call("/api/claim-game/board?track=Nowhere");
+  assert.deepEqual(none.data.tiers, []);
+  assert.match(none.data.emptyReason, /match these filters/);
+});
+
+test("watchlist notes and sales or vet checks stay on the account", async () => {
+  const past = await call("/api/claim-game/watchlist", {
+    method: "POST",
+    body: { horseName: "Yesterday", raceDate: yesterday, trackName: "Los Alamitos", claimingPrice: 10000 },
+  });
+  assert.equal(past.status, 409);
+  assert.equal(past.data.code, "historical_race");
+  const made = await call("/api/claim-game/watchlist", {
+    method: "POST",
+    body: { horseName: "Fast Filly", raceDate: soon, trackName: "Los Alamitos", claimingPrice: 10000, sire: "Real Stallion", scoutNotes: "Like the dam line." },
+  });
+  assert.equal(made.status, 201, JSON.stringify(made.data));
+  const id = made.data.item.id;
+  const patched = await call("/api/claim-game/watchlist/" + id, {
+    method: "PATCH",
+    body: { scoutNotes: "Checked the catalog.", crossNote: "Real Stallion cross", salesChecked: true, alertBeforePost: true },
+  });
+  assert.equal(patched.status, 200);
+  assert.equal(patched.data.item.scoutNotes, "Checked the catalog.");
+  assert.equal(patched.data.item.salesChecked, true);
+  assert.equal(patched.data.item.alertBeforePost, true);
+  const listed = await call("/api/claim-game/watchlist");
+  assert.equal(listed.data.items.length, 1);
+  const board = await call("/api/claim-game/board?sex=filly");
+  const filly = findEntry(board.data, "Fast Filly");
+  assert.deepEqual(filly.notChecked, ["vet"]);
+  assert.equal(filly.watchlistItem.scoutNotes, "Checked the catalog.");
+  const hidden = await call("/api/claim-game/watchlist/" + id, { method: "PATCH", who: pro, body: { scoutNotes: "nope" } });
+  assert.equal(hidden.status, 402);
+  const removed = await call("/api/claim-game/watchlist/" + id, { method: "DELETE" });
+  assert.equal(removed.status, 200);
+  assert.equal(removed.data.deleted, true);
+  const afterDelete = await call("/api/claim-game/watchlist");
+  assert.deepEqual(afterDelete.data.items, []);
+});
+
+test("the scouting profile stores alert hooks", async () => {
+  const saved = await call("/api/claim-game/profile", {
+    method: "PUT",
+    body: { minClaimPrice: 10000, maxClaimPrice: 50000, sexFilter: "filly", targetStallion: "Real Stallion", tracks: ["Los Alamitos"], notifyOnMatch: true, notifyBeforePost: true },
+  });
+  assert.equal(saved.status, 200, JSON.stringify(saved.data));
+  assert.equal(saved.data.profile.notifyOnMatch, true);
+  assert.deepEqual(saved.data.profile.tracks, ["Los Alamitos"]);
+  const read = await call("/api/claim-game/profile");
+  assert.equal(read.data.profile.targetStallion, "Real Stallion");
+  assert.equal(read.data.profile.notifyBeforePost, true);
+});
+
+test("Danny can publish one brief and a full Claimers Report", async () => {
+  const member = await call("/api/claim-game/scout-briefs", {
+    method: "POST",
+    who: other,
+    body: { horseName: "Nope", raceDate: soon, trackName: "Los Alamitos", claimingPrice: 10000 },
+  });
+  assert.equal(member.status, 403);
+  assert.equal(member.data.code, "scout_brief_forbidden");
+  const past = await call("/api/claim-game/scout-briefs", {
+    method: "POST",
+    who: admin,
+    body: { horseName: "Yesterday", raceDate: yesterday, trackName: "Los Alamitos", claimingPrice: 10000 },
+  });
+  assert.equal(past.status, 409);
+  assert.equal(past.data.code, "historical_race");
+  const one = await call("/api/claim-game/scout-briefs", {
+    method: "POST",
+    who: admin,
+    body: {
+      horseName: "Fast Filly",
+      raceDate: soon,
+      trackName: "Los Alamitos",
+      claimingPrice: 10000,
+      sire: "Real Stallion",
+      summaryNotes: "Pedigree note from Danny.",
+      crossNotes: "Real Stallion cross checked.",
+      scoutAgentName: "Danny",
+    },
+  });
+  assert.equal(one.status, 201, JSON.stringify(one.data));
+  assert.equal(one.data.briefs[0].summaryNotes, "Pedigree note from Danny.");
+  assert.equal(one.data.briefs[0].scoutAgentName, "Danny");
+  assert.equal(one.data.briefs[0].reviewStatus, "new");
+  assert.equal(one.data.report, null);
+  const enriched = findEntry((await call("/api/claim-game/board?sex=filly")).data, "Fast Filly");
+  assert.equal(enriched.summaryNotes, "Pedigree note from Danny.");
+  assert.equal(enriched.crossNotes, "Real Stallion cross checked.");
+  assert.equal(enriched.scoutAgentName, "Danny");
+
+  const report = await call("/api/claim-game/scout-briefs", {
+    method: "POST",
+    who: admin,
+    body: {
+      report: {
+        reportDate: today,
+        title: "Entries & Results Claimers Report",
+        scoutAgentName: "Danny",
+        totalRacesScanned: 12,
+        totalHorsesScanned: 80,
+        claimersFound: 2,
+        status: "published",
+        summaryMd: "Two upcoming claimers from the stored cards.",
+      },
+      briefs: [
+        { horseName: "Bulk One", raceDate: soon, trackName: "Los Alamitos", claimingPrice: 18000, sire: "Bulk Sire" },
+        { horseName: "Bulk Two", raceDate: soon, trackName: "Delta Downs", claimingPrice: 110000, summaryNotes: "Published by Danny." },
+      ],
+    },
+  });
+  assert.equal(report.status, 201, JSON.stringify(report.data));
+  assert.equal(report.data.count, 2);
+  assert.equal(report.data.report.totalRacesScanned, 12);
+  assert.equal(report.data.report.totalHorsesScanned, 80);
+  assert.equal(report.data.report.claimersFound, 2);
+  assert.equal(report.data.report.scoutAgentName, "Danny");
+  assert.equal(report.data.report.review.new, 2);
+  const board = await call("/api/claim-game/board");
+  assert.equal(names(board.data).includes("Bulk One"), true);
+  assert.equal(findEntry(board.data, "Bulk Two").summaryNotes, "Published by Danny.");
+  assert.equal(findEntry(board.data, "Bulk Two").source === "formfav" || findEntry(board.data, "Bulk Two").source === "scout_brief", true);
+
+  const draft = await call("/api/claim-game/scout-briefs", {
+    method: "POST",
+    who: admin,
+    body: {
+      report: { title: "Draft pass", status: "draft", totalRacesScanned: 1, totalHorsesScanned: 1, claimersFound: 1 },
+      briefs: [{ horseName: "Hidden Draft", raceDate: soon, trackName: "Los Alamitos", claimingPrice: 22000 }],
+    },
+  });
+  assert.equal(draft.status, 201);
+  assert.equal(draft.data.briefs[0].published, false);
+  assert.equal(names((await call("/api/claim-game/board")).data).includes("Hidden Draft"), false);
+
+  const reports = await call("/api/claim-game/reports", { who: admin });
+  assert.equal(reports.status, 200);
+  const published = reports.data.reports.find((row) => row.title === "Entries & Results Claimers Report");
+  assert.equal(published.totalHorsesScanned, 80);
+  assert.equal(published.review.new, 2);
+  assert.equal((await call("/api/claim-game/reports")).status, 403);
+
+  const briefId = report.data.briefs[0].id;
+  const patched = await call("/api/claim-game/scout-briefs/" + briefId, {
+    method: "PATCH",
+    who: admin,
+    body: { reviewStatus: "shortlisted", managerNotes: "Jason wants this one.", crossNotes: "Updated cross.", published: false },
+  });
+  assert.equal(patched.status, 200, JSON.stringify(patched.data));
+  assert.equal(patched.data.brief.reviewStatus, "shortlisted");
+  assert.equal(patched.data.brief.managerNotes, "Jason wants this one.");
+  assert.equal(patched.data.brief.published, false);
+  assert.equal(names((await call("/api/claim-game/board")).data).includes("Bulk One"), false);
+  const afterPatch = await call("/api/claim-game/reports", { who: admin });
+  const again = afterPatch.data.reports.find((row) => row.title === "Entries & Results Claimers Report");
+  assert.equal(again.review.shortlisted, 1);
+  assert.equal(again.review.new, 1);
+  const removed = await call("/api/claim-game/scout-briefs/" + briefId, { method: "DELETE", who: admin });
+  assert.equal(removed.status, 200);
+  assert.equal(removed.data.deleted, true);
+  const gone = await call("/api/claim-game/reports", { who: admin });
+  assert.equal(gone.data.reports.find((row) => row.title === "Entries & Results Claimers Report").review.shortlisted, 0);
+
+  const byOwner = await call("/api/claim-game/scout-briefs", {
+    method: "POST",
+    who: owner,
+    body: { horseName: "Owner Brief", raceDate: soon, trackName: "Delta Downs", claimingPrice: 16000 },
+  });
+  assert.equal(byOwner.status, 201, JSON.stringify(byOwner.data));
+  assert.equal(byOwner.data.briefs[0].horseName, "Owner Brief");
+});
+
+test("the entries scan returns upcoming and recent horses in one response", async () => {
+  const blocked = await call("/api/claim-game/entries-scan");
+  assert.equal(blocked.status, 403);
+  const scan = await call("/api/claim-game/entries-scan", { who: admin });
+  assert.equal(scan.status, 200, JSON.stringify(scan.data));
+  assert.equal(scan.data.truncated, false);
+  assert.equal(scan.data.from < today && scan.data.through > today, true);
+  const horses = scan.data.horses.map((horse) => horse.horseName);
+  assert.equal(horses.includes("Fast Filly"), true);
+  assert.equal(horses.includes("Not A Claimer"), true);
+  assert.equal(horses.includes("Recent Allowance"), true);
+  assert.equal(horses.includes("Ancient Runner"), false);
+  assert.equal(scan.data.races.some((race) => race.isClaiming === true && race.claimingPrice === 10000), true);
+  assert.equal(scan.data.meetings.some((meeting) => meeting.trackName === "Los Alamitos"), true);
+  assert.equal(JSON.stringify(scan.data).includes("Sample Horse"), false);
+});
+
+test("an active Pro subscription unlocks Claim Game and still records $99/month", async () => {
+  const open = await call("/api/claim-game/status", { who: pro });
+  assert.equal(open.data.hasPaymentMethod, false);
+  assert.equal(open.data.includedInPro, true);
+  assert.equal(open.data.priceCents, 9900);
+  assert.equal(open.data.priceFormatted, "$99/month");
+  const accepted = await call("/api/claim-game/consent", { method: "POST", who: pro, body: { accepted: true } });
+  assert.equal(accepted.status, 200, JSON.stringify(accepted.data));
+  assert.equal(accepted.data.hasAccess, true);
+  const row = await db.query("select price_cents, consent_text from claim_game_consents where user_id=$1", [pam]);
+  assert.equal(row.rows[0].price_cents, 9900);
+  assert.match(row.rows[0].consent_text, /\$99\/month/);
+  const board = await call("/api/claim-game/board", { who: pro });
+  assert.equal(board.status, 200);
+  assert.equal(board.data.tiers.length > 0, true);
+});
+
+test("a missing migration does not 500", async () => {
+  await db.query("drop table claim_game_scout_briefs, claim_game_scout_reports, claim_game_watchlist, claim_game_profiles, claim_game_consents");
+  const status = await call("/api/claim-game/status");
+  assert.equal(status.status, 200);
+  assert.equal(status.data.available, false);
+  assert.equal(status.data.hasAccess, false);
+  assert.equal(status.data.priceCents, 9900);
+  const consent = await call("/api/claim-game/consent", { method: "POST", body: { accepted: true } });
+  assert.equal(consent.status, 503);
+  assert.equal(consent.data.code, "claim_game_unavailable");
+  const board = await call("/api/claim-game/board");
+  assert.equal(board.status, 503);
+  assert.equal(board.data.code, "claim_game_unavailable");
+});
