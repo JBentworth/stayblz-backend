@@ -75,15 +75,24 @@ function horsePage(sex, date) {
   return `<div>Sex: ${sex}</div><table><tr><td>${date}</td><td>GP</td></tr></table>`;
 }
 
+function hostName(url) {
+  try {
+    return new URL(String(url)).hostname.toLowerCase();
+  } catch {
+    return "";
+  }
+}
+
 before(async () => {
   gather.setClaimValueFetch(async (url) => {
     const target = String(url);
     urls.push(target);
-    if (/equibase\.com/i.test(target)) return new Response("no", { status: 200 });
-    if (target.includes("/entries-results/")) return page(entries());
-    if (target.includes("/horse/Value_Filly")) return page(horsePage("Filly", "11/26/26"));
-    if (target.includes("/horse/No_Future")) return page(horsePage("Gelding", "08/01/26"));
-    if (blockPedigree && target.includes("pedigreequery.com")) return new Response("Access Denied", { status: 403 });
+    const host = hostName(target);
+    if (host === "equibase.com" || host.endsWith(".equibase.com")) return new Response("no", { status: 200 });
+    if (host === "entries.horseracingnation.com") return page(entries());
+    if (host === "www.horseracingnation.com" && target.endsWith("/horse/Value_Filly")) return page(horsePage("Filly", "11/26/26"));
+    if (host === "www.horseracingnation.com" && target.endsWith("/horse/No_Future")) return page(horsePage("Gelding", "08/01/26"));
+    if (blockPedigree && host === "www.pedigreequery.com") return new Response("Access Denied", { status: 403 });
     if (target.endsWith("/value+filly")) {
       return page(pedigree("VALUE FILLY", "F", 2023, "11 sts: 3-5-3 $246,446", ["ARMY MULE", "PARTY LIKE GRANDMA", "FRIESAN FIRE", "WAR STYLE", "DESERT PARTY"], "At 3: 3rd Mike Lee S.", "KEESEP'24 $9,000"));
     }
@@ -164,7 +173,7 @@ test("an admin gather saves public value and a later run reuses static facts", a
   assert.equal(saved.status, 201, JSON.stringify(saved.data));
   assert.equal(saved.data.equibase, "not requested");
   assert.equal(saved.data.notChecked.includes("vet's list"), true);
-  assert.equal(urls.some((url) => /equibase\.com/i.test(url)), false);
+  assert.equal(urls.some((url) => hostName(url).endsWith("equibase.com")), false);
   assert.equal(saved.data.saved, 2);
 
   const id = share.formfavShareId({ code: "gallops", name: "Value Filly" });
@@ -213,8 +222,8 @@ test("an admin gather saves public value and a later run reuses static facts", a
   });
   assert.equal(again.status, 201, JSON.stringify(again.data));
   assert.equal(again.data.reused >= 1, true);
-  assert.equal(again.data.blocked.some((url) => url.includes("pedigreequery.com")), true);
-  assert.equal(urls.slice(beforeRefresh).some((url) => /equibase\.com/i.test(url)), false);
+  assert.equal(again.data.blocked.some((url) => hostName(url) === "www.pedigreequery.com"), true);
+  assert.equal(urls.slice(beforeRefresh).some((url) => hostName(url).endsWith("equibase.com")), false);
   const refreshed = await call("/api/public/horses/" + encodeURIComponent(id) + "/claim-value");
   assert.equal(refreshed.data.pedigree, "Army Mule × Party Like Grandma (Desert Party)");
   assert.equal(refreshed.data.sex, "filly");

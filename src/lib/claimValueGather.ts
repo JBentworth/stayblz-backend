@@ -33,8 +33,16 @@ export function setClaimValueFetch(fn: Fetcher | null) {
 }
 
 export function claimValueSourceAllowed(url: string) {
-  if (/equibase\.com/i.test(url)) return false;
-  return /^https:\/\/(entries\.horseracingnation\.com|www\.horseracingnation\.com|www\.pedigreequery\.com)\//.test(url);
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== "https:") return false;
+  const host = parsed.hostname.toLowerCase();
+  if (host === "equibase.com" || host.endsWith(".equibase.com")) return false;
+  return host === "entries.horseracingnation.com" || host === "www.horseracingnation.com" || host === "www.pedigreequery.com";
 }
 
 type Row = Record<string, any>;
@@ -84,17 +92,44 @@ export interface ParsedHorsePage {
   lastStartLine: string | null;
 }
 
+function dropTagBlocks(html: string, tag: string) {
+  const lower = html.toLowerCase();
+  const open = `<${tag}`;
+  const close = `</${tag}`;
+  let out = "";
+  let cursor = 0;
+  while (cursor < html.length) {
+    const start = lower.indexOf(open, cursor);
+    if (start < 0) return out + html.slice(cursor);
+    const boundary = lower[start + open.length];
+    if (boundary !== ">" && boundary !== " " && boundary !== "/" && boundary !== "\t" && boundary !== "\n" && boundary !== "\r") {
+      out += html.slice(cursor, start + open.length);
+      cursor = start + open.length;
+      continue;
+    }
+    const openEnd = html.indexOf(">", start);
+    const end = openEnd < 0 ? -1 : lower.indexOf(close, openEnd);
+    const endGt = end < 0 ? -1 : html.indexOf(">", end);
+    out += html.slice(cursor, start) + " ";
+    if (endGt < 0) return out;
+    cursor = endGt + 1;
+  }
+  return out;
+}
+
+function decodeEntities(value: string) {
+  return value.replace(/&(?:nbsp|amp|apos|quot|#39);/gi, (entity) => {
+    const name = entity.toLowerCase();
+    if (name === "&nbsp;") return " ";
+    if (name === "&amp;") return "&";
+    if (name === "&apos;" || name === "&#39;") return "'";
+    return '"';
+  });
+}
+
 function textOf(html: string) {
-  return html
-    .replace(/<script[\s\S]*?<\/script>/gi, " ")
-    .replace(/<style[\s\S]*?<\/style>/gi, " ")
-    .replace(/<[^>]+>/g, " ")
-    .replace(/&nbsp;/gi, " ")
-    .replace(/&amp;/gi, "&")
-    .replace(/&#39;|&apos;/gi, "'")
-    .replace(/&quot;/gi, '"')
-    .replace(/\s+/g, " ")
-    .trim();
+  const withoutBlocks = dropTagBlocks(dropTagBlocks(html, "script"), "style");
+  return decodeEntities(withoutBlocks.replace(/<[^>]+>/g, " ")).replace(/\s+/g, " ").trim();
 }
 
 function dollars(value: string) {
@@ -146,7 +181,7 @@ function titleTrack(slug: string) {
 
 /** Table cells the way Danny split a PedigreeQuery page. */
 export function pedigreeCells(html: string) {
-  const stripped = html.replace(/<script[\s\S]*?<\/script>/gi, " ").replace(/<style[\s\S]*?<\/style>/gi, " ");
+  const stripped = dropTagBlocks(dropTagBlocks(html, "script"), "style");
   const parts = stripped.split(/<t[dh]\b[^>]*>/i).slice(1);
   return parts.map((part) => textOf(part.split(/<\/t[dh]>|<\/tr>/i)[0] ?? ""));
 }
