@@ -12,6 +12,7 @@ import { billingPushSaved } from "../lib/billing/alerts";
 import * as input from "../lib/billing/input";
 import collectionsRoutes from "./collections";
 import smsBillingRoutes from "./smsBilling";
+import { createClientInvite, decorateClients, type InviteChannel } from "../lib/clientInvites";
 
 /**
  * Stable billing ("Barn office"), mounted at /api/workspace/billing behind requireAuth + requireStable.
@@ -316,7 +317,8 @@ router.get(
       if (inv.due_on && inv.due_on < today) o.overdue += inv.total_cents - inv.amount_paid_cents;
       owed.set(inv.client_id, o);
     }
-    res.json({ clients: (data ?? []).map((c) => ({ ...clientOut(c), ...(owed.get(c.id as string) ?? { owed: 0, overdue: 0 }) })) });
+    const rows = (data ?? []).map((c) => ({ ...clientOut(c), ...(owed.get(c.id as string) ?? { owed: 0, overdue: 0 }) }));
+    res.json({ clients: await decorateClients(st(req).id, rows) });
   }),
 );
 
@@ -326,7 +328,8 @@ router.post(
     const row = clientInput(req.body ?? {});
     const { data, error } = await supabase.from("billing_clients").insert({ ...row, stable_id: st(req).id, created_by: me(req).id }).select(CLIENT_COLUMNS).single();
     if (error) throw error;
-    res.status(201).json({ client: clientOut(data) });
+    const [client] = await decorateClients(st(req).id, [clientOut(data)]);
+    res.status(201).json({ client });
   }),
 );
 
@@ -344,8 +347,9 @@ router.get(
     const today = new Date().toISOString().slice(0, 10);
     const issued = invoices.filter((i) => i.status !== "draft" && i.status !== "void");
     const open = invoices.filter((i) => i.status === "open");
+    const [shown] = await decorateClients(st(req).id, [clientOut(client)]);
     res.json({
-      client: clientOut(client),
+      client: shown,
       horses: (shares ?? []).map((s) => ({ horseId: s.horse_id, name: horses.get(s.horse_id) ?? "Horse", shareBps: s.share_bps })),
       invoices,
       charges: (charges ?? []).map(chargeOut),
@@ -367,7 +371,8 @@ router.patch(
     const row = clientInput(req.body ?? {});
     const { data, error } = await supabase.from("billing_clients").update({ ...row, updated_at: new Date().toISOString() }).eq("id", id(req)).eq("stable_id", st(req).id).select(CLIENT_COLUMNS).single();
     if (error) throw error;
-    res.json({ client: clientOut(data) });
+    const [client] = await decorateClients(st(req).id, [clientOut(data)]);
+    res.json({ client });
   }),
 );
 
@@ -379,6 +384,43 @@ router.post(
     const { error } = await supabase.from("billing_clients").update({ archived, updated_at: new Date().toISOString() }).eq("id", id(req)).eq("stable_id", st(req).id);
     if (error) throw error;
     res.json({ ok: true });
+  }),
+);
+
+function inviteChannel(body: Record<string, unknown>): InviteChannel {
+  const value = body.channel;
+  if (value === undefined || value === null || value === "") return "link";
+  if (value === "link" || value === "email" || value === "sms") return value;
+  throw new BillingError(400, "invalid_invite_channel", "Choose a link, an email, or a text.");
+}
+
+// The only place a barn client is invited. Saving a client never sends this.
+router.post(
+  "/clients/:id/invite",
+  sendLimit,
+  handle(async (req, res) => {
+    const client = await ownClient(st(req).id, id(req));
+    const channel = inviteChannel(req.body ?? {});
+    const result = await createClientInvite({
+      stableId: st(req).id,
+      clientId: client.id as string,
+      invitedBy: me(req).id,
+      channel,
+      name: String(client.name ?? ""),
+      email: String(client.email ?? ""),
+      phone: String(client.phone ?? ""),
+    });
+    if (!result.ok) {
+      const member = "stayblzMember" in result ? result.stayblzMember : null;
+      throw new BillingError(result.status, result.code, result.error, member ? { stayblzMember: member } : {});
+    }
+    res.status(result.created ? 201 : 200).json({
+      inviteUrl: result.inviteUrl,
+      channel: result.channel,
+      delivered: result.delivered,
+      deliveryNote: result.deliveryNote,
+      invitedAt: result.invitedAt,
+    });
   }),
 );
 
