@@ -1,3 +1,9 @@
+# Database request cap and status
+
+Pre-merge `main` on 2026-12-18 was `9c630c6cd689bae2555a678d10aeb2344cdbf1ea`. This release caps in-flight PostgREST calls at 16 unless `DB_REQUEST_GATE` is exactly `off`. A call that finds the cap full waits 2 seconds, then fails. A sign-in check is cut off at 6 seconds, and a timeout is not checked again for that token for 5 seconds. `GET /api/status` returns HTTP 503 and `ok: false` when the database is `down`, and HTTP 200 with `ok: true` otherwise. The rest of the status JSON is unchanged.
+
+To roll this back, deploy `9c630c6cd689bae2555a678d10aeb2344cdbf1ea` and reload. No new tables. Leave `DB_REQUEST_GATE` unset, or set it to `off` only on the rolled-back API.
+
 # QA audit fixes
 
 Pre-merge `main` on 2026-12-18 was `17e6f3cdeae37e47267481416460b9c43e8ab5e2`. This release stops three production errors from the v0.39 audit and shortens two slow reads.
