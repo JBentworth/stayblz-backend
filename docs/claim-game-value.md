@@ -192,7 +192,7 @@ Track in Virtual Stayblz uses `horseName` and `formfavCode` when the report's St
 
 ## Loading the December 18 report
 
-Apply `migrations/202612280004_claim_game_value.sql` on the database first. Do not apply it from the app deploy. Then, as an admin session:
+The tables are applied by Actions → "Apply Claim Game database". That workflow does not load this report. The report JSON is not in the repository, and the server has no other import. After the tables exist, an admin session posts the file:
 
 ```
 POST /api/claim-game/value-reports
