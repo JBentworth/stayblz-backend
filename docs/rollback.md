@@ -1,12 +1,20 @@
 # Onboarding funnel and return nudges
 
-Pre-merge `main` on 2026-12-17 was `ce082b9a318f81bb003a83e4ef072c427b278528`. This release records Getting Started events and sends a Day 1 and Day 3 reminder only to a member who turned alerts on during setup and has not finished or dismissed it.
+Pre-merge `main` on 2026-12-18 was `b664e2dc140fa7aea008592b49dccd618f228a43`. This release records Getting Started events and sends a Day 1 and Day 3 reminder only to a member who turned alerts on during setup and has not finished or dismissed it.
 
 Migration `migrations/202612270004_onboarding_funnel_and_hooks.sql` is not applied by deploy. It adds `onboarding_events`, `growth_automation_state` (including `onboarding_share_completed_at`), and the `onboarding_return` notification category. The API still answers if those tables are missing.
 
 `ONBOARDING_NUDGES=off` stops the Day 1 and Day 3 job without a deploy. Race-day entries and results for horses a member follows stay on the existing racing and linked-horse jobs.
 
-To roll this back, deploy `ce082b9a318f81bb003a83e4ef072c427b278528` and reload. To drop the added tables and the nudge kind, with approval, after this code is no longer deployed: apply `migrations/202612270004_onboarding_funnel_and_hooks.down.sql`. That down file does not touch other alerts.
+To roll this back, deploy `b664e2dc140fa7aea008592b49dccd618f228a43` and reload. To drop the added tables and the nudge kind, with approval, after this code is no longer deployed: apply `migrations/202612270004_onboarding_funnel_and_hooks.down.sql`. That down file does not touch other alerts.
+
+# HRN purse and claiming price
+
+Pre-merge `main` on 2026-12-18 was `ce082b9a318f81bb003a83e4ef072c427b278528`. FormFav meetings and race reads still come from FormFav. When `purse` or `claimingPrice` is null, Stayblz reads the Horse Racing Nation entries page for that US or Canada thoroughbred track and fills only the empty fields. A starter allowance dollar is not a claiming price. Harness and greyhounds are not looked up on HRN. A US harness class code that already contains the claiming price (`40000CLM`, `FM7500CL`) is read from FormFav. An earnings code such as `FMnw7500cd` is not.
+
+`HRN_MONEY=off` stops the lookup. Migration `migrations/202612270003_hrn_race_money.sql` is not applied by deploy. Without it the prices are still returned; they are not kept across a restart. A failed or missing HRN page leaves the FormFav answer as it was.
+
+To roll this back, deploy `ce082b9a318f81bb003a83e4ef072c427b278528` and reload. To drop the cache table, with approval, after this code is no longer deployed: apply `migrations/202612270003_hrn_race_money.down.sql`. Prices already copied onto `formfav_cards` stay.
 
 # Barn client Stayblz invites
 
