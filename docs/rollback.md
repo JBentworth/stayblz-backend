@@ -1,3 +1,7 @@
+# Race briefing without a horse name
+
+Pre-merge `main` on 2026-12-18 was `ef2f2a21e167f0883314166c424fee4e14b0b24e`. `POST /api/ai/race-briefing` accepts a track, date, race number, and `pre_race` or `post_race` when no horse is named. A horse name that is present and longer than 80 characters is rejected. No migration and no flag. To take it down, deploy `ef2f2a21e167f0883314166c424fee4e14b0b24e` and reload.
+
 # Claim Game value on the horse profile
 
 Pre-merge `main` on 2026-12-18 was `b414e268aaf63bdbaf71ed652a49412779ba1469`. A horse profile reads the Claim Game value already saved for that horse. `POST /api/ai/claim-value` drafts an explanation of that saved value and its risks. It does not recompute a ratio, invent a vet result, or send a notification. `POST /api/claim-game/value-gather` is the admin step that fills those rows from Horse Racing Nation and PedigreeQuery, or from a saved horse record. It does not request Equibase, does not invent a vet result, and does not send a notification.
