@@ -64,7 +64,8 @@ those are in the [owner checklist](#owner-checklist-things-only-account-owners-c
 - Rate limits: whole API per visitor; tight limits on sign-in, sign-up, emails, 2-step codes, uploads, messages, pay links.
 - ✔ **Wrong passwords are counted per account** (2026-12-02): 10 per device per 15 min, 50 per account per hour from
   anywhere. A correct password clears the device count. 2-step codes: 10 per account per 15 min, on top of the per-address limit.
-- No server-side requests to addresses typed by users (no SSRF surface): outside calls go to fixed hosts only.
+- No server-side requests to addresses typed by users (no SSRF surface): outside calls go to fixed hosts only. Google sign-in calls only `https://www.googleapis.com/oauth2/v3/certs` and `https://oauth2.googleapis.com/token`. The redirect the browser sends is checked against `FRONTEND_URL` and is not fetched.
+- Google sign-in and passkeys (`docs/google-and-passkeys.md`) are off unless `FEATURE_GOOGLE_SIGNIN` or `FEATURE_PASSKEYS` is exactly `on`. A Google identity is linked only when Google reports the email verified and it matches the account. An unverified Google email does not create or link. Passkeys are WebAuthn: the device checks Face ID, a fingerprint, or the screen lock, and Stayblz stores the public key only. Registering and removing a passkey requires a signed-in session. 2-step login, when it is on, still applies after either sign-in.
 
 **Database (Supabase)**
 - ✔ Every table has RLS on; `anon`/`authenticated` get **nothing** (tables, views, functions, sequences), even starting

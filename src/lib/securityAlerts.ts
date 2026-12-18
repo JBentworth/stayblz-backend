@@ -26,6 +26,18 @@ const SECURITY_WORDS: Record<string, { title: string; body: string; once?: "hour
     once: "hour",
   },
   "auth.signed_out_everywhere": { title: "Signed out everywhere", body: "Stayblz was signed out on all your devices." },
+  "auth.google_linked": {
+    title: "Google was linked to your account",
+    body: "You can now sign in with Google. If this wasn't you, change your password and contact Stayblz.",
+  },
+  "auth.passkey_added": {
+    title: "A passkey was added",
+    body: "This device can now sign in with its face, fingerprint, or screen lock. If this wasn't you, remove it under Account security and change your password.",
+  },
+  "auth.passkey_removed": {
+    title: "A passkey was removed",
+    body: "A passkey was removed from your account. If this wasn't you, change your password.",
+  },
 };
 export const SECURITY_EVENTS = Object.keys(SECURITY_WORDS);
 
