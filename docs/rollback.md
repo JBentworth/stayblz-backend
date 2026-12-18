@@ -1,12 +1,20 @@
 # Google sign-in and passkeys
 
-Pre-merge `main` on 2026-12-18 was `c841cd9f97a6557434082eaf5504aedbb02571a0`. This release adds Google sign-in and WebAuthn passkeys (Face ID, fingerprint, or the device screen lock). Stayblz stores a Google subject and a passkey public key. It does not store a face image or a face template. Email and password sign-in is unchanged.
+Pre-merge `main` on 2026-12-18 was `b4f36fe371e1e26c281d9bd80f4bdb83182900ab`. This release adds Google sign-in and WebAuthn passkeys (Face ID, fingerprint, or the device screen lock). Stayblz stores a Google subject and a passkey public key. It does not store a face image or a face template. Email and password sign-in is unchanged.
 
 `FEATURE_GOOGLE_SIGNIN` and `FEATURE_PASSKEYS` are off unless each value is exactly `on`. `GET /api/features` reports `googleSignIn` (true only when the flag is on and `GOOGLE_OAUTH_CLIENT_ID` is set) and `passkeys`. While a flag is off, its routes answer 404. A signed-out passkey list still answers 401.
 
 Migration `migrations/202612280005_google_and_passkeys.sql` is not applied by deploy. It is numbered after `202612280004_claim_game_value.sql`. If it is missing and a flag is on, those sign-in routes answer 503 `google_unavailable` or `passkeys_unavailable`. They do not answer 500. The contract for the website is `docs/google-and-passkeys.md`.
 
-To roll this back, deploy `c841cd9f97a6557434082eaf5504aedbb02571a0` and reload. Leave both flags unset, or set them to anything other than `on`. Saved rows stay until someone applies `migrations/202612280005_google_and_passkeys.down.sql` after this code is no longer deployed. That drops the Google link, passkey, and challenge tables. It does not delete accounts or Claim Game value reports.
+To roll this back, deploy `b4f36fe371e1e26c281d9bd80f4bdb83182900ab` and reload. Leave both flags unset, or set them to anything other than `on`. Saved rows stay until someone applies `migrations/202612280005_google_and_passkeys.down.sql` after this code is no longer deployed. That drops the Google link, passkey, and challenge tables. It does not delete accounts, Claim Game tables, or Claim Game value reports.
+
+# Claim Game database setup
+
+Pre-merge `main` on 2026-12-18 was `2c95815044fd3c6ab57a59692074bda29171431a`. This release adds a hand-run workflow, Actions → "Apply Claim Game database". It checks the API server out at current main and applies `migrations/202612280002_claim_game.sql` and then `migrations/202612280004_claim_game_value.sql`. It does not run on push, does not change `.env` or flags, does not reload the API, and does not import the value report.
+
+This pull request does not run that workflow. The tables stay unapplied until someone starts it.
+
+To roll this back before the workflow has been started, deploy `2c95815044fd3c6ab57a59692074bda29171431a` and reload. No tables change. If the workflow has already been started, the tables stay until someone applies `migrations/202612280004_claim_game_value.down.sql` and then `migrations/202612280002_claim_game.down.sql`, after this code is no longer deployed. Those down files drop the Claim Game tables. They do not delete races, FormFav rows, accounts, or payment methods.
 
 # Claim Game value report
 

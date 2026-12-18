@@ -318,7 +318,7 @@ const MIGRATIONS = [
   "202612250008_ai_collections.sql",
   // Not applied to production. Bank linking reads these tables only after someone applies the migration.
   "202612260002_bank_link.sql",
-  // Not on live yet (waits for approval). Needs 202612120004 above.
+  // On live since 2026-12-18. Needs 202612120004 above.
   "202612140004_billing_dispute_retries.sql",
   // Not applied to production. Records who accepted the bank-link consent.
   "202612260005_bank_link_consent.sql",
