@@ -1,12 +1,16 @@
 # Saved racing data when FormFav is down
 
-Pre-merge `main` on 2026-12-18, after Claim Game value (#157), was `ef2f2a21e167f0883314166c424fee4e14b0b24e`. This branch was opened from `b414e268aaf63bdbaf71ed652a49412779ba1469` and then took that later main. When a live FormFav request fails, meetings, race cards, search, and the A–Z index can answer from FormFav responses already stored (`formfav_archive`, `formfav_snapshots`, and the catalog tables) and from a published racing card when one track matches. The answer says `saved` or `stale` and includes `savedAt` when that time was stored. Nothing is invented. A request FormFav answers 404 stays 404. If nothing is stored, the answer is still 503 `FormFav data isn't available right now.`
+Pre-merge `main` on 2026-12-18, after the race briefing without a horse name (#159), was `43b3a0ba0dd90233bce586a27b3010a027b1590e`. This branch was opened from `b414e268aaf63bdbaf71ed652a49412779ba1469`, then took Claim Game value at `ef2f2a21e167f0883314166c424fee4e14b0b24e`, and then took that later main. When a live FormFav request fails, meetings, race cards, search, and the A–Z index can answer from FormFav responses already stored (`formfav_archive`, `formfav_snapshots`, and the catalog tables) and from a published racing card when one track matches. The answer says `saved` or `stale` and includes `savedAt` when that time was stored. Nothing is invented. A request FormFav answers 404 stays 404. If nothing is stored, the answer is still 503 `FormFav data isn't available right now.`
 
 No new migration. `migrations/202612120001_formfav_archive.sql` and `migrations/202612270002_formfav_archive.sql` are not applied by this change. `FORMFAV_SAVED=off` stops the database read. It is not set here.
 
 `GET /api/status` still returns `raceData` as `on`, `off`, `checking`, or `failing`. `raceDataDetail.reason` is `missing_key`, `refused`, `timeout`, `quota`, or `upstream`. The key is not included.
 
-To roll this back, deploy `ef2f2a21e167f0883314166c424fee4e14b0b24e` and reload. No tables change. Saved FormFav rows stay. Claim Game value stays with that deploy.
+To roll this back, deploy `43b3a0ba0dd90233bce586a27b3010a027b1590e` and reload. No tables change. Saved FormFav rows stay. The race briefing and Claim Game value stay with that deploy.
+
+# Race briefing without a horse name
+
+Pre-merge `main` on 2026-12-18 was `ef2f2a21e167f0883314166c424fee4e14b0b24e`. `POST /api/ai/race-briefing` accepts a track, date, race number, and `pre_race` or `post_race` when no horse is named. A horse name that is present and longer than 80 characters is rejected. No migration and no flag. To take it down, deploy `ef2f2a21e167f0883314166c424fee4e14b0b24e` and reload.
 
 # Claim Game value on the horse profile
 
