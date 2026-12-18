@@ -7,6 +7,8 @@ const { spawnSync } = require("child_process");
 const {
   CHECK_SQL,
   MIGRATIONS,
+  PROFILE_CHECK_SQL,
+  assertMigrations,
   connectionConfig,
   formatError,
   redact,
@@ -40,12 +42,14 @@ test("the runner sends one statement at a time and keeps the function body toget
     async query(sql) {
       seen.push(sql);
       if (sql === CHECK_SQL) return { rows };
+      if (sql === PROFILE_CHECK_SQL) return { rows: [{ name_key: true, claiming_value: true }] };
       return { rows: [] };
     },
   }, (line) => lines.push(line));
   const first = statementsOf(fs.readFileSync(files[0], "utf8"));
   const second = statementsOf(fs.readFileSync(files[1], "utf8"));
-  assert.deepEqual(seen, first.concat(second, [CHECK_SQL]));
+  const third = statementsOf(fs.readFileSync(files[2], "utf8"));
+  assert.deepEqual(seen, first.concat(second, third, [CHECK_SQL, PROFILE_CHECK_SQL]));
   const fn = second.filter((statement) => statement.includes("as $fn$"));
   assert.equal(fn.length, 1);
   assert.match(fn[0], /entry_key/);
@@ -53,10 +57,12 @@ test("the runner sends one statement at a time and keeps the function body toget
   const price = second.filter((statement) => statement.includes("$50k+"));
   assert.equal(price.length, 1);
   assert.match(price[0], /create table/i);
-  assert.deepEqual(lines.slice(0, 2), MIGRATIONS.map((name) => "Applied " + name));
-  assert.equal(lines[2], "Claim Game tables:");
-  assert.equal(lines.length, 11);
-  assert.equal(lines[3], "claim_game_consents 0");
+  assert.deepEqual(lines.slice(0, 3), MIGRATIONS.map((name) => "Applied " + name));
+  assert.equal(lines[3], "Claim Game tables:");
+  assert.equal(lines.length, 14);
+  assert.equal(lines[4], "claim_game_consents 0");
+  assert.equal(lines[12], "claim_game_value_entries.name_key yes");
+  assert.equal(lines[13], "stayblz_ai_usage_logs_feature_check claiming_value yes");
 });
 
 test("the first database error stops the second migration", async () => {
@@ -96,8 +102,7 @@ test("errors are printed without the connection string or the password", () => {
 test("the command refuses a missing DATABASE_URL before it asks for pg", () => {
   const result = spawnSync(process.execPath, [
     path.join(root, "scripts/apply-claim-game-sql.cjs"),
-    migrationPath(MIGRATIONS[0]),
-    migrationPath(MIGRATIONS[1]),
+    ...MIGRATIONS.map(migrationPath),
   ], { encoding: "utf8", env: { ...process.env, DATABASE_URL: "" } });
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /DATABASE_URL is not set/);
@@ -109,8 +114,7 @@ test("a refused run does not print the database password", () => {
   const url = "postgres://stayblz:" + password + "@127.0.0.1:1/stayblz?sslmode=disable";
   const result = spawnSync(process.execPath, [
     path.join(root, "scripts/apply-claim-game-sql.cjs"),
-    migrationPath(MIGRATIONS[0]),
-    migrationPath(MIGRATIONS[1]),
+    ...MIGRATIONS.map(migrationPath),
   ], { encoding: "utf8", env: { ...process.env, DATABASE_URL: url } });
   assert.notEqual(result.status, 0);
   const output = (result.stdout || "") + (result.stderr || "");
@@ -150,12 +154,26 @@ test("the workflow is manual and does not reset the server checkout", () => {
   for (const name of MIGRATIONS) assert.match(text, new RegExp(name));
 });
 
-test("both Claim Game files apply on a scratch database, and the second error stops the check", async () => {
+test("the runner refuses any file list other than the three Claim Game migrations", () => {
+  assert.throws(
+    () => assertMigrations(MIGRATIONS.slice(0, 2).map(migrationPath)),
+    (error) => /202612280005_claim_game_value_profile\.sql/.test(error.message),
+  );
+});
+
+test("the three Claim Game files apply on a scratch database, and a later error stops the profile migration", async () => {
   const { PGlite } = require("@electric-sql/pglite");
   const db = new PGlite();
   await db.exec(
     "create schema auth; create table auth.users(id uuid primary key, email text);" +
-      "create role anon; create role authenticated; create role service_role bypassrls;",
+      "create role anon; create role authenticated; create role service_role bypassrls;" +
+      "create table public.stayblz_ai_usage_logs (" +
+      "id uuid primary key, user_id uuid not null references auth.users(id) on delete cascade," +
+      "feature text not null check (feature in (" +
+      "'barn_copilot', 'sale_hip_analyze', 'stallion_match', 'race_briefing', 'invoice_draft', 'listing_writer'" +
+      ")), credits_used integer not null, overage_cents integer not null default 0," +
+      "input_tokens integer not null default 0, output_tokens integer not null default 0," +
+      "model text not null, status text not null, created_at timestamptz not null default now());",
   );
   const client = {
     async query(sql) {
@@ -179,12 +197,15 @@ test("both Claim Game files apply on a scratch database, and the second error st
     "claim_game_watchlist",
   ]);
   assert.ok(rows.every((row) => row.row_count === "0" || row.row_count === 0));
+  assert.equal(lines.at(-2), "claim_game_value_entries.name_key yes");
+  assert.equal(lines.at(-1), "stayblz_ai_usage_logs_feature_check claiming_value yes");
   await run(MIGRATIONS.map(migrationPath), client, () => {});
 
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "claim-game-sql-"));
   try {
     fs.copyFileSync(migrationPath(MIGRATIONS[0]), path.join(dir, MIGRATIONS[0]));
     fs.writeFileSync(path.join(dir, MIGRATIONS[1]), "select not_a_column from public.claim_game_consents;\n");
+    fs.copyFileSync(migrationPath(MIGRATIONS[2]), path.join(dir, MIGRATIONS[2]));
     const fresh = new PGlite();
     await fresh.exec(
       "create schema auth; create table auth.users(id uuid primary key, email text);" +
@@ -199,7 +220,7 @@ test("both Claim Game files apply on a scratch database, and the second error st
       },
     };
     await assert.rejects(
-      () => run([path.join(dir, MIGRATIONS[0]), path.join(dir, MIGRATIONS[1])], stopping, () => {}),
+      () => run(MIGRATIONS.map((name) => path.join(dir, name)), stopping, () => {}),
       (error) => error.message === "Migration failed: " + MIGRATIONS[1],
     );
     const left = await fresh.query("select to_regclass('public.claim_game_consents') as consents, to_regclass('public.claim_game_value_reports') as reports");
