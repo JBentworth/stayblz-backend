@@ -384,6 +384,26 @@ describe("Stayblz AI", { concurrency: 1 }, () => {
     assert.equal(raceFacts.recordsOnFile[0].earningsCents, 25000);
     assert.equal(JSON.stringify(raceFacts).includes("999999"), false);
     assert.equal(race.data.usage.feature, "race_briefing");
+
+    scripted = { json: { headline: "Remington Park, race 1.", briefing: "Maiden Claiming is the race on the card.", angles: [], notChecked: [] } };
+    const card = await call("/api/ai/race-briefing", {
+      method: "POST",
+      body: { trackName: "Remington Park", raceDate: "2026-12-18", raceNumber: 1, mode: "pre_race", form: { raceName: "Maiden Claiming" } },
+    });
+    assert.equal(card.status, 200, JSON.stringify(card.data));
+    assert.equal(card.data.headline, "Remington Park, race 1.");
+    assert.equal(card.data.briefing, "Maiden Claiming is the race on the card.");
+    assert.equal(lastPrompt().facts.horseName, null);
+    assert.equal(lastPrompt().facts.horseOnFile, null);
+    assert.ok(card.data.notChecked.includes("no horse was named"));
+    const tooLong = "x".repeat(81);
+    const rejected = await call("/api/ai/race-briefing", {
+      method: "POST",
+      body: { horseName: tooLong, trackName: "Remington Park", raceDate: "2026-12-18", raceNumber: 1, mode: "pre_race" },
+    });
+    assert.equal(rejected.status, 400);
+    assert.equal(rejected.data.code, "race_required");
+    assert.equal(lastPrompt().facts.horseName, null);
   });
 
   test("invoice draft is not saved or sent, and the listing uses the horse on file", async () => {

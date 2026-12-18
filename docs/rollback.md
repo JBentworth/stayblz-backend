@@ -1,10 +1,14 @@
 # Apply the Claim Game profile migration by hand
 
-Pre-merge `main` on 2026-12-18 was `ef2f2a21e167f0883314166c424fee4e14b0b24e`. This release extends Actions → "Apply Claim Game database" so a manual run applies `migrations/202612280002_claim_game.sql`, then `migrations/202612280004_claim_game_value.sql`, then `migrations/202612280005_claim_game_value_profile.sql`. The first two files stay safe to re-run. The profile file is already safe to re-run. Afterward it prints whether `claim_game_value_entries` has `name_key`, and whether `stayblz_ai_usage_logs_feature_check` allows `claiming_value`. It does not print `DATABASE_URL`. It does not run on push, does not change `.env` or flags, does not reload the API, and does not import the value report or gather horses.
+Pre-merge `main` on 2026-12-18 was `43b3a0ba0dd90233bce586a27b3010a027b1590e`. This release extends Actions → "Apply Claim Game database" so a manual run applies `migrations/202612280002_claim_game.sql`, then `migrations/202612280004_claim_game_value.sql`, then `migrations/202612280005_claim_game_value_profile.sql`. The first two files stay safe to re-run. The profile file is already safe to re-run. Afterward it prints whether `claim_game_value_entries` has `name_key`, and whether `stayblz_ai_usage_logs_feature_check` allows `claiming_value`. It does not print `DATABASE_URL`. It does not run on push, does not change `.env` or flags, does not reload the API, and does not import the value report or gather horses.
 
 This pull request does not run that workflow. The profile migration stays unapplied until someone starts the workflow after this change is on main.
 
-To roll this back before the workflow has been started, deploy `ef2f2a21e167f0883314166c424fee4e14b0b24e` and reload. No tables change. If the workflow has already applied `202612280005`, the name key and the claiming-value usage check stay until someone applies `migrations/202612280005_claim_game_value_profile.down.sql` after this code is no longer deployed. That deletes only `claiming_value` usage rows. It does not delete claim entries, horses, or other Stayblz AI runs.
+To roll this back before the workflow has been started, deploy `43b3a0ba0dd90233bce586a27b3010a027b1590e` and reload. No tables change. If the workflow has already applied `202612280005`, the name key and the claiming-value usage check stay until someone applies `migrations/202612280005_claim_game_value_profile.down.sql` after this code is no longer deployed. That deletes only `claiming_value` usage rows. It does not delete claim entries, horses, or other Stayblz AI runs.
+
+# Race briefing without a horse name
+
+Pre-merge `main` on 2026-12-18 was `ef2f2a21e167f0883314166c424fee4e14b0b24e`. `POST /api/ai/race-briefing` accepts a track, date, race number, and `pre_race` or `post_race` when no horse is named. A horse name that is present and longer than 80 characters is rejected. No migration and no flag. To take it down, deploy `ef2f2a21e167f0883314166c424fee4e14b0b24e` and reload.
 
 # Claim Game value on the horse profile
 
