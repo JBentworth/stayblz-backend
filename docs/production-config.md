@@ -15,6 +15,7 @@ browser only through the same-origin proxy `https://stayblz-app.com/api/*` (`ver
 | `AUTH_SITE_URL` | `https://stayblz-app.com` | `http://localhost:5173` | Where email redirects point. Defaults to the first `FRONTEND_URL`. |
 | `SUPABASE_URL` | production project URL | a **development** project URL | Local `.env` currently points at production; see "Risks". |
 | `SUPABASE_SECRET_KEY` | secret key | secret key | Server only. |
+| `DB_REQUEST_GATE` | leave unset | leave unset | Unset caps in-flight PostgREST calls at 16. Exactly `on` is the same as unset. Exactly `off` removes the cap. |
 | `SUPABASE_PUBLISHABLE_KEY` | publishable key | optional | Used for user-facing auth calls instead of the secret key. |
 | `REQUIRE_STAFF_MFA` | `true` once staff have 2-step login | `false` | |
 | `API_RATE_LIMIT_PER_MINUTE` | unset (1200) | unset | |

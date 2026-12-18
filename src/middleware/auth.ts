@@ -5,6 +5,7 @@ import type { User as ProviderUser } from '@supabase/supabase-js';
 import { accessToken, identity, profile, providerUnavailable, tokenAal } from '../lib/identity';
 import { accountStore, roleRank, type AccountRow, type ApiRole } from '../lib/accounts';
 import { checkedSession, forgetAccount } from '../lib/sessionCache';
+import { withDatabaseDeadline } from '../lib/dbGate';
 
 /**
  * Explicitly enabled local/test sessions only. Production uses verified Supabase
@@ -71,6 +72,38 @@ class Refused extends Error {
   }
 }
 
+/**
+ * A provider or database timeout is not remembered as a signed-in session, but it is remembered
+ * for a few seconds as "unavailable". Otherwise every poll of /api/auth/session starts another
+ * 15 second check and holds another database call.
+ */
+const UNAVAILABLE_MS = 5_000;
+const unavailableUntil = new Map<string, number>();
+
+function unavailableKey(token: string) {
+  return crypto.createHash('sha256').update(token).digest('base64url');
+}
+
+function stillUnavailable(token: string) {
+  const until = unavailableUntil.get(unavailableKey(token));
+  if (!until) return false;
+  if (until <= Date.now()) {
+    unavailableUntil.delete(unavailableKey(token));
+    return false;
+  }
+  return true;
+}
+
+function rememberUnavailable(token: string) {
+  unavailableUntil.set(unavailableKey(token), Date.now() + UNAVAILABLE_MS);
+  if (unavailableUntil.size > 2_000) unavailableUntil.delete(unavailableUntil.keys().next().value!);
+}
+
+/** Tests. */
+export function clearAuthCooldown() {
+  unavailableUntil.clear();
+}
+
 /** The outcome of one sign-in check: who it is, or the answer to send instead. */
 export type SessionCheck =
   | { ok: true; user: User; providerUser?: ProviderUser; account?: AccountRow }
@@ -88,13 +121,15 @@ export async function checkSession(req: Request, allowMfaPending: boolean): Prom
   if (demo) return { ok: true, user: demo };
   if (!token || !/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/.test(token))
     return { ok: false, status: 401, body: { error: 'Sign in to continue.' } };
+  if (stillUnavailable(token))
+    return { ok: false, status: 503, body: { error: 'Account verification is unavailable. Try again shortly.' } };
   try {
-    const checked = await checkedSession(token, async () => {
+    const checked = await withDatabaseDeadline(6_000, () => checkedSession(token, async () => {
       const { data, error } = await identity.user(token);
       if (providerUnavailable(error)) throw new Refused('unavailable');
       if (error || !data.user || !data.user.email_confirmed_at) throw new Refused('signed_out');
       return { user: data.user, account: await accountStore.load(data.user.id) };
-    });
+    }));
     const { account } = checked;
     if (account.status !== 'active')
       return { ok: false, status: 403, body: { code: 'account_suspended', error: suspendedMessage } };
@@ -105,6 +140,7 @@ export async function checkSession(req: Request, allowMfaPending: boolean): Prom
   } catch (reason) {
     if (reason instanceof Refused && reason.kind === 'signed_out')
       return { ok: false, status: 401, body: { error: 'Sign in with a verified account to continue.' } };
+    rememberUnavailable(token);
     return { ok: false, status: 503, body: { error: 'Account verification is unavailable. Try again shortly.' } };
   }
 }

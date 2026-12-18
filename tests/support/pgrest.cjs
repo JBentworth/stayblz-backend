@@ -83,6 +83,10 @@ class Query {
     this.max = n;
     return this;
   }
+  abortSignal(signal) {
+    this.signal = signal;
+    return this;
+  }
   range(from, to) {
     this.skip = from;
     this.max = to - from + 1;
@@ -213,7 +217,14 @@ class Query {
     }
   }
   then(resolve, reject) {
-    return this.execute().then(resolve, reject);
+    const aborted = () => ({ data: null, error: { message: "TimeoutError: aborted", code: "" }, status: 0, count: null });
+    if (this.signal?.aborted) return Promise.resolve(aborted()).then(resolve, reject);
+    const work = this.execute();
+    if (!this.signal) return work.then(resolve, reject);
+    const stop = new Promise((done) => {
+      this.signal.addEventListener("abort", () => done(aborted()), { once: true });
+    });
+    return Promise.race([work, stop]).then(resolve, reject);
   }
 }
 

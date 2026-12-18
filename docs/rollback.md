@@ -418,7 +418,7 @@ No tables change.
 
 ## Horse page speed
 
-No new table. The cap on in-flight database calls, and the one retry of a failed read, run only when `DB_REQUEST_GATE` is exactly `on`. Unset, empty, `off`, or `ON` leaves them off. It is flipped on separately, after approval, then the API is reloaded. `DB_REQUEST_GATE_LIMIT` is how many calls may be in flight once it is on (unset means 16). Writes are never retried. To turn it off again, set the line to anything other than `on`, or delete it, and reload.
+No new table. In-flight PostgREST calls are capped at 16 (`DB_REQUEST_GATE_LIMIT`) unless `DB_REQUEST_GATE` is exactly `off`. Unset, empty, and exactly `on` use the cap. `ON` or any other value leaves it off. A call that finds the cap full waits 2 seconds, then fails, instead of waiting out a 15 second hang. A read that already took 2 seconds is not tried again. PostgREST's own 503 retry is off; this process retries one fast 502/503/504. To turn the cap off, set `DB_REQUEST_GATE=off` and reload.
 
 The horse page and the My horses list read their rows together instead of one after another. That change has no switch. To put the old round trips back, deploy the previous API commit and reload.
 

@@ -1,4 +1,5 @@
 import { remember } from "./lib/freshCache";
+import { probeTimedOut, statusResponse, type DatabaseState } from "./lib/apiStatus";
 import { pushConfig } from "./lib/push";
 import express, { Request, Response, ErrorRequestHandler } from "express";
 import cors from "cors";
@@ -207,36 +208,50 @@ app.get("/api/db-health", async (_req: Request, res: Response) => {
  * The /status page: is the API answering, can it reach the database, how long since it started, and an optional
  * notice from the team (`STATUS_NOTICE`, plain words, e.g. a planned move). The database is checked at most every 10 s.
  */
-let statusCache: { at: number; database: "ok" | "slow" | "down"; databaseMs: number | null } | null = null;
+let statusCache: { at: number; database: DatabaseState; databaseMs: number | null } | null = null;
+let statusProbe: Promise<void> | null = null;
+
+async function readDatabaseStatus() {
+  const started = Date.now();
+  let database: DatabaseState = "down";
+  let databaseMs: number | null = null;
+  let kept = false;
+  try {
+    const result = await supabase.from("accounts").select("id").limit(1).abortSignal(AbortSignal.timeout(2_000));
+    if (!result.error) {
+      databaseMs = Date.now() - started;
+      database = databaseMs > 2_000 ? "slow" : "ok";
+    } else if (
+      probeTimedOut(result.error, result.status) &&
+      statusCache &&
+      statusCache.database !== "down" &&
+      Date.now() - statusCache.at < 60_000
+    ) {
+      kept = true;
+      statusCache = { ...statusCache, at: Date.now() };
+    }
+  } catch {
+    if (statusCache && statusCache.database !== "down" && Date.now() - statusCache.at < 60_000) {
+      kept = true;
+      statusCache = { ...statusCache, at: Date.now() };
+    }
+  }
+  if (!kept) statusCache = { at: Date.now(), database, databaseMs };
+}
+
 app.get("/api/status", async (_req: Request, res: Response) => {
   res.set("Cache-Control", "no-store");
   if (!statusCache || Date.now() - statusCache.at > 10_000) {
-    const started = Date.now();
-    let database: "ok" | "slow" | "down" = "down";
-    let databaseMs: number | null = null;
-    let kept = false;
-    try {
-      const check = Promise.resolve(supabase.from("accounts").select("id").limit(1));
-      const result = await Promise.race([
-        check,
-        new Promise<"timeout">((resolve) => setTimeout(() => resolve("timeout"), 2_000).unref()),
-      ]);
-      if (result !== "timeout" && !result.error) {
-        databaseMs = Date.now() - started;
-        database = databaseMs > 2_000 ? "slow" : "ok";
-      } else if (result === "timeout" && statusCache && statusCache.database !== "down" && Date.now() - statusCache.at < 60_000) {
-        kept = true;
-        statusCache = { ...statusCache, at: Date.now() };
-      }
-    } catch {
-      /* down */
-    }
-    if (!kept) statusCache = { at: Date.now(), database, databaseMs };
+    statusProbe ??= readDatabaseStatus().finally(() => {
+      statusProbe = null;
+    });
+    await statusProbe;
   }
   if (!statusCache) statusCache = { at: Date.now(), database: "down", databaseMs: null };
   const notice = (process.env.STATUS_NOTICE ?? "").trim().slice(0, 400);
-  res.json({
-    ok: true,
+  const reported = statusResponse(statusCache.database);
+  res.status(reported.httpStatus).json({
+    ok: reported.ok,
     server: "up",
     database: statusCache.database,
     databaseMs: statusCache.databaseMs,
