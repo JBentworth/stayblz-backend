@@ -215,6 +215,11 @@ test("signed-in readers react to posts; everyone who can read a post sees the co
   assert.equal(guest.status, 200);
   assert.deepEqual(Object.keys(guest.data.reactions), [slug], "members-only posts stay hidden from guests");
   assert.deepEqual(guest.data.reactions[slug], { counts: { like: 2, horse: 1 }, mine: [] });
+  const listed = await call(customer, "/api/updates");
+  const onFeed = listed.data.updates.find((update) => update.slug === slug);
+  assert.deepEqual(onFeed.reactions, { counts: { like: 2, horse: 1 }, mine: ["like"] });
+  const guestFeed = await call(null, "/api/updates");
+  assert.deepEqual(guestFeed.data.updates.find((update) => update.slug === slug).reactions, { counts: { like: 2, horse: 1 }, mine: [] });
   const mine = await call(customer, `/api/updates/reactions?slugs=${slug},members-reaction`);
   assert.deepEqual(mine.data.reactions[slug].mine, ["like"]);
   assert.deepEqual(mine.data.reactions["members-reaction"], { counts: {}, mine: [] });
