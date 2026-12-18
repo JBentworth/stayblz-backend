@@ -18,6 +18,10 @@ import {
  * billing_catalog. An active subscription in the `pro` family, or one whose features
  * include `pro` or `claim_game`, can open Claim Game without a second card on file.
  * The price shown and the price recorded on consent stay $99/month.
+ * An admin or superadmin (the role this request acts with, or the account's real
+ * platform role), and any account email in CLAIM_GAME_COMPLIMENTARY_EMAILS, opens
+ * Claim Game free. That grant is not a consent row and not a charge.
+ * Everyone else still approves $99/month and needs a card, a US bank account, or Pro.
  * Claim Game never charges a historical race and never invents a horse.
  */
 export const CLAIM_GAME_CONSENT_VERSION = "claim-game-2026-12-17";
@@ -89,12 +93,21 @@ export interface BoardEntry {
   source: "formfav" | "racing" | "scout_brief";
 }
 
+/** Who is asking. `role` is the role this request acts with. `platformRole` is the account's real role. */
+export interface ClaimGameActor {
+  role?: string;
+  platformRole?: string;
+  email?: string;
+  username?: string;
+}
+
 export interface ClaimGameStatus {
   available: boolean;
   hasAccess: boolean;
   hasConsent: boolean;
   hasPaymentMethod: boolean;
   includedInPro: boolean;
+  complimentary: boolean;
   planName: string;
   priceCents: number;
   priceFormatted: string;
@@ -103,6 +116,27 @@ export interface ClaimGameStatus {
   consentText: string;
   billingReturnPath: string;
   billingDown: boolean;
+}
+
+const STAFF_ROLES = new Set(["admin", "superadmin"]);
+
+/** Account emails that open Claim Game free. Unset or blank means nobody is on the list. */
+export function complimentaryEmailList() {
+  return (process.env.CLAIM_GAME_COMPLIMENTARY_EMAILS ?? "")
+    .split(/[,;\s]+/)
+    .map((item) => item.trim().toLowerCase())
+    .filter((item) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(item));
+}
+
+export function isComplimentaryClaimGame(actor: ClaimGameActor | null | undefined) {
+  if (!actor) return false;
+  if (STAFF_ROLES.has(actor.role ?? "") || STAFF_ROLES.has(actor.platformRole ?? "")) return true;
+  const allow = complimentaryEmailList();
+  if (!allow.length) return false;
+  const emails = [actor.email, actor.username]
+    .map((value) => (value ?? "").trim().toLowerCase())
+    .filter((value) => value.includes("@"));
+  return emails.some((email) => allow.includes(email));
 }
 
 export function claimGamePriceCents() {
@@ -360,15 +394,19 @@ function statusFrom(input: {
   includedInPro: boolean;
   interval: string;
   billingDown: boolean;
+  complimentary: boolean;
 }): ClaimGameStatus {
   const cents = claimGamePriceCents();
-  const hasUnlock = input.hasPaymentMethod || input.includedInPro;
+  const granted = input.available && input.complimentary;
+  const hasConsent = input.hasConsent || granted;
+  const hasUnlock = input.hasPaymentMethod || input.includedInPro || granted;
   return {
     available: input.available,
-    hasAccess: input.available && hasUnlock && input.hasConsent,
-    hasConsent: input.hasConsent,
+    hasAccess: input.available && hasUnlock && hasConsent,
+    hasConsent,
     hasPaymentMethod: input.hasPaymentMethod,
     includedInPro: input.includedInPro,
+    complimentary: input.complimentary,
     planName: CLAIM_GAME_PLAN_NAME,
     priceCents: cents,
     priceFormatted: formatMonthly(cents),
@@ -387,6 +425,7 @@ export function publicStatus(status: ClaimGameStatus) {
     hasConsent: status.hasConsent,
     hasPaymentMethod: status.hasPaymentMethod,
     includedInPro: status.includedInPro,
+    complimentary: status.complimentary,
     planName: status.planName,
     priceCents: status.priceCents,
     priceFormatted: status.priceFormatted,
@@ -397,7 +436,8 @@ export function publicStatus(status: ClaimGameStatus) {
   };
 }
 
-export async function loadStatus(userId: string): Promise<ClaimGameStatus> {
+export async function loadStatus(userId: string, actor?: ClaimGameActor): Promise<ClaimGameStatus> {
+  const complimentary = isComplimentaryClaimGame(actor);
   const [payment, pro] = await Promise.all([paymentOnFile(userId), proSubscription(userId)]);
   const probe = await supabase.from("claim_game_consents").select("id,consent_version,price_cents,currency").eq("user_id", userId).limit(20);
   if (probe.error) {
@@ -409,6 +449,7 @@ export async function loadStatus(userId: string): Promise<ClaimGameStatus> {
       includedInPro: !!pro,
       interval: pro?.interval ?? "month",
       billingDown: payment.billingDown,
+      complimentary,
     });
   }
   const cents = claimGamePriceCents();
@@ -423,11 +464,13 @@ export async function loadStatus(userId: string): Promise<ClaimGameStatus> {
     includedInPro: !!pro,
     interval: pro?.interval ?? "month",
     billingDown: payment.billingDown,
+    complimentary,
   });
 }
 
 export function assertUnlocked(status: ClaimGameStatus) {
   if (!status.available) throw new ClaimGameUnavailable();
+  if (status.complimentary && status.hasAccess) return;
   if (status.billingDown && !status.includedInPro) {
     throw new BillingError(503, "billing_unavailable", "Billing is temporarily unavailable. Please try again.");
   }
@@ -441,9 +484,10 @@ export function assertUnlocked(status: ClaimGameStatus) {
   }
 }
 
-export async function recordConsent(userId: string, ip: string | null, userAgent: string | null) {
-  const status = await loadStatus(userId);
+export async function recordConsent(userId: string, ip: string | null, userAgent: string | null, actor?: ClaimGameActor) {
+  const status = await loadStatus(userId, actor);
   if (!status.available) throw new ClaimGameUnavailable();
+  if (status.complimentary && status.hasAccess) return status;
   if (status.billingDown && !status.includedInPro) {
     throw new BillingError(503, "billing_unavailable", "Billing is temporarily unavailable. Please try again.");
   }

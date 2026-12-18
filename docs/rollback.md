@@ -1,12 +1,20 @@
 # Stayblz AI
 
-Pre-merge `main` on 2026-12-18 was `32c5b6aeb70113a3ce863053925497703b2eb544`. This release adds Stayblz AI: $19/month (`1900` cents) with 100 included Stayblz AI runs and $0.25 (`25` cents) for each extra run. Those amounts are Stayblz prices. Consent is stored in `stayblz_ai_consents`. A person who is not an admin, and who has no active card or US bank account, gets HTTP 402 `PAYMENT_METHOD_REQUIRED` with `returnTo` `/billing/methods?returnTo=/ai`. Admins, superadmins, and addresses in `STAYBLZ_AI_COMPLIMENTARY_EMAILS` are not asked for a card and are not charged an overage.
+Pre-merge `main` on 2026-12-18 was `daab273f743f5dd6e8309a65a60b70e2c399e350`. This branch was opened from `32c5b6aeb70113a3ce863053925497703b2eb544` and then took the complimentary Claim Game grant already on main. This release adds Stayblz AI: $19/month (`1900` cents) with 100 included Stayblz AI runs and $0.25 (`25` cents) for each extra run. Those amounts are Stayblz prices. Consent is stored in `stayblz_ai_consents`. A person who is not an admin, and who has no active card or US bank account, gets HTTP 402 `PAYMENT_METHOD_REQUIRED` with `returnTo` `/billing/methods?returnTo=/ai`. Admins, superadmins, and addresses in `STAYBLZ_AI_COMPLIMENTARY_EMAILS` are not asked for a card and are not charged an overage.
 
 The six routes draft from horses, care logs, barn billing totals, and published stallions already stored in Stayblz. They do not invent a stat, an earning, a pedigree, a race result, or a vet or sales fact. They say "Registry papers on file" and do not say "Verified owner". An invoice draft is not created and is not sent. Nothing here messages a barn's clients.
 
 Migration `migrations/202612280003_stayblz_ai.sql` is not applied by deploy. If it is missing, status still shows the Stayblz price and writes answer 503 `stayblz_ai_unavailable`. If no `STAYBLZ_AI_API_KEY`, `XAI_API_KEY`, or `OPENAI_API_KEY` is set, a run answers 503 `ai_not_configured` and does not invent a reply.
 
-To roll this back, deploy `32c5b6aeb70113a3ce863053925497703b2eb544` and reload. Saved rows stay until someone applies `migrations/202612280003_stayblz_ai.down.sql` after this code is no longer deployed. That drops the Stayblz AI consent and usage tables. It does not delete horses, stallions, invoices, accounts, or payment methods.
+To roll this back, deploy `daab273f743f5dd6e8309a65a60b70e2c399e350` and reload. Saved rows stay until someone applies `migrations/202612280003_stayblz_ai.down.sql` after this code is no longer deployed. That drops the Stayblz AI consent and usage tables. It does not delete horses, stallions, invoices, accounts, payment methods, or Claim Game.
+
+# Claim Game complimentary access
+
+Pre-merge `main` on 2026-12-18 was `32c5b6aeb70113a3ce863053925497703b2eb544`. An account whose acting role or real platform role is `admin` or `superadmin` opens Claim Game free. `GET /api/claim-game/status` returns `hasAccess: true`, `hasConsent: true`, and `complimentary: true`. The board, profile, and watchlist answer without a `claim_game_consents` row, without a card or US bank account, and without HTTP 402. Approving the price does not write a consent row for that account.
+
+`CLAIM_GAME_COMPLIMENTARY_EMAILS` is an optional comma-separated list of account emails that get the same grant. Unset means nobody is on that list. A regular member is unchanged: $99/month (`9900` cents), a stored consent, and 402 `PAYMENT_METHOD_REQUIRED` when no card, US bank account, or active Pro subscription is on file.
+
+To roll this back, deploy `32c5b6aeb70113a3ce863053925497703b2eb544` and reload. No table changes. Delete `CLAIM_GAME_COMPLIMENTARY_EMAILS` if it was set.
 
 # Onboarding funnel and return nudges
 
