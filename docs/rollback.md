@@ -1,3 +1,7 @@
+# Race briefing without a horse name
+
+Pre-merge `main` on 2026-12-18 was `b414e268aaf63bdbaf71ed652a49412779ba1469`. `POST /api/ai/race-briefing` accepts a track, date, race number, and `pre_race` or `post_race` when no horse is named. A horse name that is present and longer than 80 characters is rejected. No migration and no flag. To take it down, deploy `b414e268aaf63bdbaf71ed652a49412779ba1469` and reload.
+
 # Claim Game database setup without the Postgres command-line client
 
 Pre-merge `main` on 2026-12-18 was `b4f36fe371e1e26c281d9bd80f4bdb83182900ab`. Actions run 50377778289 stopped before any database command because the server has no `psql`. This release keeps the hand-run workflow, Actions → "Apply Claim Game database". It still applies `migrations/202612280002_claim_game.sql` and then `migrations/202612280004_claim_game_value.sql`, then prints the eight Claim Game table names and row counts. It reads `DATABASE_URL` from the server `.env` and does not print it. It does not run on push, does not change `.env` or flags, does not reload the API, and does not import the value report.
