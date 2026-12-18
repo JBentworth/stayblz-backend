@@ -28,6 +28,7 @@ import {
   saveProfile,
 } from "../lib/claimGame";
 import { findValueEntry, importValueReport, patchValueAction } from "../lib/claimGameValue";
+import { gatherClaimValues } from "../lib/claimValueGather";
 
 const router = Router();
 router.use(requireAuth);
@@ -289,6 +290,34 @@ router.post(
       const saved = await importValueReport(user.id, req.body);
       if ("error" in saved && saved.error) {
         res.status(400).json(saved);
+        return;
+      }
+      res.status(201).json(saved);
+    } catch (error) {
+      if (fail(error, res)) return;
+      throw error;
+    }
+  }),
+);
+
+router.post(
+  "/value-gather",
+  (req, res, next) => {
+    const user = me(req as AuthenticatedRequest);
+    if (user.role !== "admin" && user.role !== "superadmin") {
+      res.status(403).json({ error: "Only a Stayblz admin can gather claim value.", code: "value_gather_forbidden" });
+      return;
+    }
+    next();
+  },
+  valueReportJson,
+  asyncRoute(async (req, res) => {
+    const user = me(req as AuthenticatedRequest);
+    try {
+      const saved = await gatherClaimValues(user.id, req.body);
+      if ("error" in saved && saved.error) {
+        const status = saved.code === "gather_off" ? 503 : 400;
+        res.status(status).json(saved);
         return;
       }
       res.status(201).json(saved);

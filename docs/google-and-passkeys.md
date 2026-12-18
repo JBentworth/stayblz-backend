@@ -8,7 +8,7 @@ Email and password sign-in is unchanged: `POST /api/auth/login` with `{ username
 
 The browser calls these routes on the website origin (`https://stayblz-app.com/api/...`), the same way it already calls login. Cookies are HttpOnly. Do not store the access token in browser JavaScript.
 
-Migration `migrations/202612280005_google_and_passkeys.sql` is **not** applied by deploy. Apply it in the Supabase SQL editor before turning either flag on. If the flag is on and the tables are missing, the sign-in routes answer **503** `google_unavailable` or `passkeys_unavailable`. They do not answer 500.
+Migration `migrations/202612280006_google_and_passkeys.sql` is **not** applied by deploy. Apply it in the Supabase SQL editor before turning either flag on. If the flag is on and the tables are missing, the sign-in routes answer **503** `google_unavailable` or `passkeys_unavailable`. They do not answer 500.
 
 ## What Jason sets up
 
@@ -38,7 +38,7 @@ Leave the Supabase Auth Google provider **off**. This API checks the Google toke
 2. Authorized JavaScript origin: `https://stayblz-app.com`.
 3. Authorized redirect URI, only if the website uses the code flow: `https://stayblz-app.com/auth/google`. The button flow does not need a redirect.
 4. Copy the client id into `GOOGLE_OAUTH_CLIENT_ID`. Copy the secret into `GOOGLE_OAUTH_CLIENT_SECRET` only if you use the code flow.
-5. Apply `migrations/202612280005_google_and_passkeys.sql`.
+5. Apply `migrations/202612280006_google_and_passkeys.sql`.
 6. Set `FEATURE_GOOGLE_SIGNIN=on` and reload.
 7. `GET /api/features` should say `googleSignIn: true`. `GET /api/auth/google/config` should say `enabled: true` and the client id. It never returns the secret.
 
@@ -52,7 +52,7 @@ No extra vendor account. The phone or computer does the biometric check. Stayblz
 
 A passkey registered for `stayblz-app.com` only works on that site. Local testing needs `WEBAUTHN_RP_ID=localhost` and `WEBAUTHN_ORIGIN=http://localhost:5173` on a local API, not on production.
 
-To turn either feature off, set the flag to anything other than `on` (or delete the line) and reload. Saved links and passkeys stay in the database and are ignored. To drop the tables, with approval, after this API is no longer deployed: apply `migrations/202612280005_google_and_passkeys.down.sql`. That drops the three new tables only. It does not delete accounts.
+To turn either feature off, set the flag to anything other than `on` (or delete the line) and reload. Saved links and passkeys stay in the database and are ignored. To drop the tables, with approval, after this API is no longer deployed: apply `migrations/202612280006_google_and_passkeys.down.sql`. That drops the three new tables only. It does not delete accounts.
 
 ## Google
 

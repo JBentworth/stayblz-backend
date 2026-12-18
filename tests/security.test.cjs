@@ -106,6 +106,8 @@ const PUBLIC_ROUTES = [
   // Horse share cards: public fields only. Private horses, care notes, and owner contact stay 404.
   'GET /api/public/brand.png', // Stayblz card used when a horse has no photo
   'GET /api/public/horses/:id/share',
+  // Saved Claim Game value for that public horse. Private notes and the AI draft stay signed-in.
+  'GET /api/public/horses/:id/claim-value',
   'GET /api/public/horses/:id/card', // Open Graph / Twitter card HTML
   'GET /api/public/horses/:id/photo', // cover photo of a members-visible horse only
   'POST /api/public/horses/:id/share',

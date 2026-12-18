@@ -45,7 +45,7 @@ async function googleTablesReady(res: Response): Promise<boolean> {
   const { error } = await supabase.from("account_google_links").select("id").limit(1);
   if (!error) return true;
   if (schemaMissing(error)) {
-    warnOnce("google-links-table", "[google] migration 202612280005 is not applied");
+    warnOnce("google-links-table", "[google] migration 202612280006 is not applied");
     res.status(503).json({
       code: "google_unavailable",
       error: "Google sign-in is not ready yet.",

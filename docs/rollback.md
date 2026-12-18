@@ -1,12 +1,20 @@
 # Google sign-in and passkeys
 
-Pre-merge `main` on 2026-12-18 was `b414e268aaf63bdbaf71ed652a49412779ba1469`. This release adds Google sign-in and WebAuthn passkeys (Face ID, fingerprint, or the device screen lock). Stayblz stores a Google subject and a passkey public key. It does not store a face image or a face template. Email and password sign-in is unchanged.
+Pre-merge `main` on 2026-12-18 was `ef2f2a21e167f0883314166c424fee4e14b0b24e`. This release adds Google sign-in and WebAuthn passkeys (Face ID, fingerprint, or the device screen lock). Stayblz stores a Google subject and a passkey public key. It does not store a face image or a face template. Email and password sign-in is unchanged.
 
 `FEATURE_GOOGLE_SIGNIN` and `FEATURE_PASSKEYS` are off unless each value is exactly `on`. `GET /api/features` reports `googleSignIn` (true only when the flag is on and `GOOGLE_OAUTH_CLIENT_ID` is set) and `passkeys`. While a flag is off, its routes answer 404. A signed-out passkey list still answers 401.
 
-Migration `migrations/202612280005_google_and_passkeys.sql` is not applied by deploy. It is numbered after `202612280004_claim_game_value.sql`. If it is missing and a flag is on, those sign-in routes answer 503 `google_unavailable` or `passkeys_unavailable`. They do not answer 500. The contract for the website is `docs/google-and-passkeys.md`.
+Migration `migrations/202612280006_google_and_passkeys.sql` is not applied by deploy. It is numbered after `202612280005_claim_game_value_profile.sql`. If it is missing and a flag is on, those sign-in routes answer 503 `google_unavailable` or `passkeys_unavailable`. They do not answer 500. The contract for the website is `docs/google-and-passkeys.md`.
 
-To roll this back, deploy `b414e268aaf63bdbaf71ed652a49412779ba1469` and reload. Leave both flags unset, or set them to anything other than `on`. Saved rows stay until someone applies `migrations/202612280005_google_and_passkeys.down.sql` after this code is no longer deployed. That drops the Google link, passkey, and challenge tables. It does not delete accounts, Claim Game tables, or Claim Game value reports.
+To roll this back, deploy `ef2f2a21e167f0883314166c424fee4e14b0b24e` and reload. Leave both flags unset, or set them to anything other than `on`. Saved rows stay until someone applies `migrations/202612280006_google_and_passkeys.down.sql` after this code is no longer deployed. That drops the Google link, passkey, and challenge tables. It does not delete accounts, Claim Game tables, or Claim Game value reports.
+
+# Claim Game value on the horse profile
+
+Pre-merge `main` on 2026-12-18 was `b414e268aaf63bdbaf71ed652a49412779ba1469`. A horse profile reads the Claim Game value already saved for that horse. `POST /api/ai/claim-value` drafts an explanation of that saved value and its risks. It does not recompute a ratio, invent a vet result, or send a notification. `POST /api/claim-game/value-gather` is the admin step that fills those rows from Horse Racing Nation and PedigreeQuery, or from a saved horse record. It does not request Equibase, does not invent a vet result, and does not send a notification.
+
+Migration `migrations/202612280005_claim_game_value_profile.sql` is not applied by deploy. The profile still answers when it is missing. The claiming-value draft answers 503 `claim_value_unavailable` until the value tables and this migration are applied.
+
+To roll this back, deploy `b414e268aaf63bdbaf71ed652a49412779ba1469` and reload. Saved claim rows stay. To drop the name key and the claiming-value usage feature, after this code is no longer deployed, apply `migrations/202612280005_claim_game_value_profile.down.sql`. That deletes only `claiming_value` usage rows. It does not delete claim entries, horses, or other Stayblz AI runs. The gather itself adds no table.
 
 # Claim Game database setup without the Postgres command-line client
 

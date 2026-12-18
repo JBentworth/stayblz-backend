@@ -78,6 +78,7 @@ const routes: [string, StayblzAiFeature][] = [
   ["/race-briefing", "race_briefing"],
   ["/invoice-draft", "invoice_draft"],
   ["/listing-writer", "listing_writer"],
+  ["/claim-value", "claiming_value"],
 ];
 
 for (const [path, feature] of routes) {

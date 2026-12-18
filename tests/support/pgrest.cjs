@@ -350,8 +350,10 @@ const MIGRATIONS = [
   "202612280003_stayblz_ai.sql",
   // Not applied to production. Claim Game value reports. The board still answers without it.
   "202612280004_claim_game_value.sql",
+  // Not applied to production. Horse-profile name key and the claiming-value Stayblz AI feature.
+  "202612280005_claim_game_value_profile.sql",
   // Not applied to production. Google links and WebAuthn passkeys. Flags stay off until this is applied.
-  "202612280005_google_and_passkeys.sql",
+  "202612280006_google_and_passkeys.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */

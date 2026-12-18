@@ -96,7 +96,7 @@ dev dependency, and npm skips those when `NODE_ENV=production`); start `npm star
 
 ## Google sign-in and passkeys
 
-Off until the flags below are exactly `on` and `migrations/202612280005_google_and_passkeys.sql` is applied by hand. The website contract is `docs/google-and-passkeys.md`. Nothing here belongs in a `VITE_` variable.
+Off until the flags below are exactly `on` and `migrations/202612280006_google_and_passkeys.sql` is applied by hand. The website contract is `docs/google-and-passkeys.md`. Nothing here belongs in a `VITE_` variable.
 
 | Variable | Production | Notes |
 | --- | --- | --- |
