@@ -31,7 +31,8 @@ before(async () => {
   for (const [id, name] of [[owner, "Olive"], [other, "Otto"]]) {
     const email = name.toLowerCase() + "@sms.test";
     await db.query("insert into auth.users(id,email) values($1,$2)", [id, email]);
-    tokens[id] = auth.createSession({ id, username: email, displayName: `${name} Test`, role: "member", email });
+    // Olive is Stayblz staff (only staff assign texting numbers); Otto starts as a regular member.
+    tokens[id] = auth.createSession({ id, username: email, displayName: `${name} Test`, role: id === owner ? "admin" : "member", email });
   }
   sms.useSmsFetch(async () => ({ ok: true, json: async () => ({ data: { id: "msg_1" } }) }));
   server = app.listen(0, "127.0.0.1");
@@ -87,6 +88,10 @@ test("a barn without its own number cannot text, and STOP stays on that barn", a
   const missing = await call(`/api/workspace/billing/clients/${clientA}/sms`, { as: owner, stable: stableA, method: "POST", json: { body: "Board is due." } });
   assert.equal(missing.status, 409);
   assert.equal(missing.data.code, "SMS_NUMBER_REQUIRED");
+  // A regular barn owner can't claim a number (it would be on Stayblz's Telnyx bill); staff can.
+  const squat = await call("/api/workspace/billing/sms/number", { as: other, stable: stableB, method: "PUT", json: { from: "+15055550199" } });
+  assert.equal(squat.status, 403);
+  assert.equal(squat.data.code, "staff_assigns_numbers");
   const assigned = await call("/api/workspace/billing/sms/number", { as: owner, stable: stableA, method: "PUT", json: { from: "+15055550199" } });
   assert.equal(assigned.status, 200, JSON.stringify(assigned.data));
   const sent = await call(`/api/workspace/billing/invoices/${invoiceA}/sms`, { as: owner, stable: stableA, method: "POST", json: {} });
@@ -103,7 +108,9 @@ test("a barn without its own number cannot text, and STOP stays on that barn", a
   const again = await call(`/api/workspace/billing/clients/${clientA}/sms`, { as: owner, stable: stableA, method: "POST", json: { body: "Again" } });
   assert.equal(again.status, 409);
   assert.equal(again.data.code, "opted_out");
-  await call("/api/workspace/billing/sms/number", { as: other, stable: stableB, method: "PUT", json: { from: "+15055550200" } });
+  tokens[other] = auth.createSession({ id: other, username: "otto@sms.test", displayName: "Otto Test", role: "admin", email: "otto@sms.test" });
+  const otto = await call("/api/workspace/billing/sms/number", { as: other, stable: stableB, method: "PUT", json: { from: "+15055550200" } });
+  assert.equal(otto.status, 200, JSON.stringify(otto.data));
   const otherBarn = await call("/api/workspace/billing/sms/usage", { as: other, stable: stableB });
   assert.equal(otherBarn.data.from, "+15055550200");
   const unsigned = await call("/api/sms/webhook", { method: "POST", raw: "{}" });

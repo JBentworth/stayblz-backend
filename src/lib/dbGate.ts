@@ -3,21 +3,47 @@
  * horses also asked for posts, notifications and updates. The pool answers 503 when it is full, and
  * the routes say "temporarily unavailable".
  *
- * The cap and the read retry run only when `DB_REQUEST_GATE` is exactly `on`.
- * Unset, empty, `off`, or `ON` leaves every call through. `DB_REQUEST_GATE_LIMIT` is how many
- * database calls may be in flight once the gate is on (default 16). It is turned on separately, after approval.
+ * The cap is on when `DB_REQUEST_GATE` is unset, empty, or exactly `on`. Exactly `off` turns it off.
+ * Any other value, including `ON`, also leaves it off, so a typo does not silently change a server
+ * that set the switch on purpose. `DB_REQUEST_GATE_LIMIT` is how many database calls may be in
+ * flight (default 16, at most 64).
+ *
+ * A call that finds the cap full waits up to 2 seconds for a free slot, then fails. It does not sit
+ * behind a call that is already hung on the 15 second abort. Reads that fail fast (502/503/504) are
+ * tried once more. A read that already took 2 seconds, a timeout, and a full cap are not tried again.
  */
+
+import { AsyncLocalStorage } from "node:async_hooks";
 
 type Fetch = typeof globalThis.fetch;
 
+const deadlines = new AsyncLocalStorage<number>();
+const QUEUE_MS = 2_000;
+const SLOW_MS = 2_000;
+
+export class DatabaseBusyError extends Error {
+  constructor() {
+    super("database_busy");
+    this.name = "DatabaseBusyError";
+  }
+}
+
+/** Auth and other hot checks use this so one slow query is not allowed the full 15 seconds. */
+export function withDatabaseDeadline<T>(ms: number, work: () => Promise<T>): Promise<T> {
+  const cap = Date.now() + Math.max(1, ms);
+  const outer = deadlines.getStore();
+  return deadlines.run(outer === undefined ? cap : Math.min(outer, cap), work);
+}
+
 function limit() {
-  if ((process.env.DB_REQUEST_GATE ?? "").trim() !== "on") return 0;
+  const raw = (process.env.DB_REQUEST_GATE ?? "").trim();
+  if (raw === "off" || (raw !== "" && raw !== "on")) return 0;
   const n = Number(process.env.DB_REQUEST_GATE_LIMIT ?? 16);
-  return Number.isFinite(n) && n >= 1 ? Math.floor(n) : 16;
+  return Number.isFinite(n) && n >= 1 ? Math.min(64, Math.floor(n)) : 16;
 }
 
 let active = 0;
-const waiters: Array<() => void> = [];
+const waiters: Array<{ go: () => void }> = [];
 
 function acquire(): Promise<void> {
   const max = limit();
@@ -26,11 +52,20 @@ function acquire(): Promise<void> {
     active += 1;
     return Promise.resolve();
   }
-  return new Promise((resolve) => {
-    waiters.push(() => {
-      active += 1;
-      resolve();
-    });
+  return new Promise((resolve, reject) => {
+    const waiter = {
+      go: () => {
+        clearTimeout(timer);
+        active += 1;
+        resolve();
+      },
+    };
+    const timer = setTimeout(() => {
+      const index = waiters.indexOf(waiter);
+      if (index >= 0) waiters.splice(index, 1);
+      reject(new DatabaseBusyError());
+    }, QUEUE_MS);
+    waiters.push(waiter);
   });
 }
 
@@ -38,7 +73,7 @@ function release() {
   if (limit() <= 0) return;
   active = Math.max(0, active - 1);
   const next = waiters.shift();
-  if (next) next();
+  if (next) next.go();
 }
 
 function methodOf(input: RequestInfo | URL, init?: RequestInit) {
@@ -51,12 +86,16 @@ const read = (method: string) => method === "GET" || method === "HEAD";
 /** A 15s abort that is tried again makes one slow read take about 30s. Timeouts are not retried. */
 function timedOut(error: unknown) {
   const name = (error as { name?: string } | null)?.name ?? "";
-  return name === "TimeoutError" || name === "AbortError";
+  return name === "TimeoutError" || name === "AbortError" || error instanceof DatabaseBusyError;
 }
 
-function withTimeout(init: RequestInit | undefined, own: boolean): RequestInit | undefined {
-  if (!own) return init;
-  return { ...init, signal: AbortSignal.timeout(15_000) };
+function withTimeout(init: RequestInit | undefined): RequestInit | undefined {
+  const cap = deadlines.getStore();
+  const budget = cap === undefined ? 15_000 : Math.max(1, cap - Date.now());
+  if (init?.signal && cap === undefined) return init;
+  const timeout = AbortSignal.timeout(budget);
+  const signal = init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout;
+  return { ...init, signal };
 }
 
 async function once(base: Fetch, input: RequestInfo | URL, init: RequestInit | undefined) {
@@ -68,15 +107,16 @@ async function once(base: Fetch, input: RequestInfo | URL, init: RequestInit | u
   }
 }
 
-/** The fetch Supabase uses. Reads that fail on a busy pool are tried once more. Writes are not. */
+/** The fetch Supabase uses. Reads that fail fast on a busy pool are tried once more. Writes are not. */
 export function databaseFetch(base: Fetch): Fetch {
   return async (input, init) => {
     const method = methodOf(input, init);
-    const ownTimeout = !init?.signal;
-    const send = () => once(base, input, withTimeout(init, ownTimeout));
+    const send = () => once(base, input, withTimeout(init));
+    const started = Date.now();
     try {
       const first = await send();
       if (!read(method) || (first.status !== 502 && first.status !== 503 && first.status !== 504)) return first;
+      if (Date.now() - started >= SLOW_MS) return first;
       await first.body?.cancel().catch(() => undefined);
       return send();
     } catch (error) {

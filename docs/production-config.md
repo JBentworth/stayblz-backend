@@ -15,6 +15,7 @@ browser only through the same-origin proxy `https://stayblz-app.com/api/*` (`ver
 | `AUTH_SITE_URL` | `https://stayblz-app.com` | `http://localhost:5173` | Where email redirects point. Defaults to the first `FRONTEND_URL`. |
 | `SUPABASE_URL` | production project URL | a **development** project URL | Local `.env` currently points at production; see "Risks". |
 | `SUPABASE_SECRET_KEY` | secret key | secret key | Server only. |
+| `DB_REQUEST_GATE` | leave unset | leave unset | Unset caps in-flight PostgREST calls at 16. Exactly `on` is the same as unset. Exactly `off` removes the cap. |
 | `SUPABASE_PUBLISHABLE_KEY` | publishable key | optional | Used for user-facing auth calls instead of the secret key. |
 | `REQUIRE_STAFF_MFA` | `true` once staff have 2-step login | `false` | |
 | `API_RATE_LIMIT_PER_MINUTE` | unset (1200) | unset | |
@@ -45,6 +46,9 @@ browser only through the same-origin proxy `https://stayblz-app.com/api/*` (`ver
 | `STRIPE_SECRET_KEY`, `STRIPE_PUBLISHABLE_KEY` | only when connecting Stripe; sandbox (test) keys first | sandbox keys only | Stripe's secret key (`sk_…` or a restricted `rk_…`) and publishable key (`pk_…`), both from the same mode. Whether Stayblz takes real money comes from the secret key itself (`sk_live_…`). Server only, never `VITE_*`. The publishable key reaches browsers through the API (`GET /api/pay/processor`). |
 | `STRIPE_WEBHOOK_SECRET` | with Stripe | the secret `stripe listen` prints | Signing secret (`whsec_…`) of the Stripe webhook for Stayblz's own account: `https://<api>/api/billing/webhook/stripe`. |
 | `STRIPE_CONNECT_WEBHOOK_SECRET` | with Stripe | unset (`stripe listen` signs both with one secret) | Signing secret of the second Stripe webhook, for events on stables' accounts ("Connected accounts": `account.updated`, payouts). Same address. Without it, stables' status and payout results only update when the owner presses refresh. |
+| `FEATURE_SMS` | unset (off) until Telnyx is set up | unset | Barn texting (`routes/smsBilling.ts`, `lib/sms.ts`). On only when exactly `on`. Needs `TELNYX_API_KEY`, `TELNYX_PUBLIC_KEY` (the webhook signing key, base64) and `TELNYX_MESSAGING_PROFILE_ID`. Telnyx's messaging webhook must point at `https://api.stayblz-app.com/api/sms/webhook` (unsigned calls get 401). A barn's sending number is set by Stayblz staff only (admin/superadmin who owns the barn, or `PUT /api/admin/sms/stables/:stableId`): since 2026-12-18 regular owners get 403 `staff_assigns_numbers`, because a self-assigned number would text on Stayblz's Telnyx bill. |
+| `SMS_PRICE_CENTS_PER_SEGMENT` | unset (5) | unset | Stayblz's price per text segment, in cents. |
+| `XAI_API_KEY` (or `STAYBLZ_AI_API_KEY`, `OPENAI_API_KEY`) | unset until the boss's key is added | unset | Stayblz AI (`lib/stayblzAiEngine.ts`). `STAYBLZ_AI_API_KEY` wins, then xAI (Grok, `grok-3-mini` unless `STAYBLZ_AI_MODEL`), then OpenAI. No key = `/api/ai/*` answers 503 "isn't ready yet". Prices: `STAYBLZ_AI_PRICE_CENTS` (1900), `STAYBLZ_AI_INCLUDED_CREDITS` (100), `STAYBLZ_AI_OVERAGE_CENTS` (25); `STAYBLZ_AI_COMPLIMENTARY_EMAILS` = free list (admins already free). Members' questions are sent to that AI company. |
 | `PORT`, `RENDER`, `RENDER_GIT_COMMIT` | set by Render | — | |
 
 Render service settings: Node 22.12 or newer; build `npm ci --include=dev && npm run build` (TypeScript is a

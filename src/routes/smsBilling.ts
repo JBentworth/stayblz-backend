@@ -8,6 +8,7 @@ import { isUuid as uuidOk } from "../middleware/stable";
 import type { StableRequest } from "../middleware/stable";
 import { assignNumber, clientThread, deliverText, smsUsage, textInvoice, SmsError } from "../lib/smsDelivery";
 import { BillingError, billingErrorJson } from "../lib/billing/errors";
+import { roleRank } from "../lib/accounts";
 
 const router = Router();
 const st = (req: Request) => (req as StableRequest).stable;
@@ -66,6 +67,12 @@ router.put(
     try {
       if (st(req).role !== "owner") {
         res.status(403).json({ error: "Only the barn's owner can assign its texting number.", code: "owner_only" });
+        return;
+      }
+      // Numbers belong to Stayblz's Telnyx account. Without this check any member could open a barn and claim
+      // any number first (Stayblz's own included), text from it on Stayblz's bill and receive its replies.
+      if (roleRank(me(req).role) < roleRank("admin")) {
+        res.status(403).json({ error: "Stayblz sets up each barn's texting number. Contact Stayblz support to get one.", code: "staff_assigns_numbers" });
         return;
       }
       const saved = await assignNumber(st(req).id, String(req.body?.from ?? ""), req.body?.telnyxPhoneNumberId ?? null, req.body?.messagingProfileId ?? null);
