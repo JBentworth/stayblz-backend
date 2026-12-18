@@ -335,6 +335,8 @@ const MIGRATIONS = [
   "202612280001_billing_client_stayblz_invites.sql",
   // Not applied to production. Claim Game consent, scouting profile, watchlist, and Danny scout briefs.
   "202612280002_claim_game.sql",
+  // Not applied to production. Stayblz AI consent and usage metering.
+  "202612280003_stayblz_ai.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */

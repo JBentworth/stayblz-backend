@@ -1,3 +1,13 @@
+# Stayblz AI
+
+Pre-merge `main` on 2026-12-18 was `32c5b6aeb70113a3ce863053925497703b2eb544`. This release adds Stayblz AI: $19/month (`1900` cents) with 100 included Stayblz AI runs and $0.25 (`25` cents) for each extra run. Those amounts are Stayblz prices. Consent is stored in `stayblz_ai_consents`. A person who is not an admin, and who has no active card or US bank account, gets HTTP 402 `PAYMENT_METHOD_REQUIRED` with `returnTo` `/billing/methods?returnTo=/ai`. Admins, superadmins, and addresses in `STAYBLZ_AI_COMPLIMENTARY_EMAILS` are not asked for a card and are not charged an overage.
+
+The six routes draft from horses, care logs, barn billing totals, and published stallions already stored in Stayblz. They do not invent a stat, an earning, a pedigree, a race result, or a vet or sales fact. They say "Registry papers on file" and do not say "Verified owner". An invoice draft is not created and is not sent. Nothing here messages a barn's clients.
+
+Migration `migrations/202612280003_stayblz_ai.sql` is not applied by deploy. If it is missing, status still shows the Stayblz price and writes answer 503 `stayblz_ai_unavailable`. If no `STAYBLZ_AI_API_KEY`, `XAI_API_KEY`, or `OPENAI_API_KEY` is set, a run answers 503 `ai_not_configured` and does not invent a reply.
+
+To roll this back, deploy `32c5b6aeb70113a3ce863053925497703b2eb544` and reload. Saved rows stay until someone applies `migrations/202612280003_stayblz_ai.down.sql` after this code is no longer deployed. That drops the Stayblz AI consent and usage tables. It does not delete horses, stallions, invoices, accounts, or payment methods.
+
 # Onboarding funnel and return nudges
 
 Pre-merge `main` on 2026-12-18 was `92580225896afc7f05d542f440af83f7a2268fee`. This release records Getting Started events and sends a Day 1 and Day 3 reminder only to a member who turned alerts on during setup and has not finished or dismissed it.

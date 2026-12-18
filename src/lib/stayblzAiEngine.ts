@@ -1,0 +1,554 @@
+import { createHash } from "node:crypto";
+import { supabase } from "./supabase";
+import { schemaMissing, warnOnce } from "./schemaGap";
+import { APP_ZONE } from "./appTime";
+import { hasActivePaymentMethod } from "./billing/engine";
+import { BillingError } from "./billing/errors";
+import type { User } from "../types";
+
+/**
+ * Stayblz AI. $19/month, 100 included runs, and $0.25 per extra run are Stayblz prices.
+ * They are not a third-party pass-through. Admins, superadmins, and an optional email
+ * allowlist use Stayblz AI without a card and without an overage charge.
+ * A missing migration answers 503. A missing API key answers 503 and never invents a reply.
+ */
+
+export const FEATURES = [
+  "barn_copilot",
+  "sale_hip_analyze",
+  "stallion_match",
+  "race_briefing",
+  "invoice_draft",
+  "listing_writer",
+] as const;
+
+export type StayblzAiFeature = (typeof FEATURES)[number];
+
+export const BILLING_RETURN_PATH = "/billing/methods?returnTo=/ai";
+export const PAYMENT_REQUIRED_BODY = {
+  error: "Add a payment method to use Stayblz AI.",
+  code: "PAYMENT_METHOD_REQUIRED",
+  returnTo: BILLING_RETURN_PATH,
+} as const;
+
+const DEFAULT_PRICE_CENTS = 1900;
+const DEFAULT_INCLUDED_CREDITS = 100;
+const DEFAULT_OVERAGE_CENTS = 25;
+const XAI_BASE = "https://api.x.ai/v1";
+const XAI_MODEL = "grok-3-mini";
+const OPENAI_BASE = "https://api.openai.com/v1";
+const OPENAI_MODEL = "gpt-4o-mini";
+
+export const GUARDRAILS = [
+  "You are Stayblz AI, helping a signed-in Stayblz member with their own barn, horses, and drafts.",
+  "The price of Stayblz AI is a Stayblz price. Do not describe it as a third-party pass-through.",
+  "NEVER fabricate stats, earnings, pedigrees, race results, or vet or sales facts.",
+  "Use only the facts in the user message. If a fact is not there, leave it out.",
+  'Say "Registry papers on file" when papers are on file. NEVER say "Verified owner".',
+  "Always include notChecked: an array of the data you were not given and did not check.",
+  "NEVER send, email, text, or post anything to a barn's clients. Drafts only, for explicit owner approval.",
+  "Return one JSON object and nothing else.",
+].join(" ");
+
+export class StayblzAiUnavailable extends Error {
+  readonly status = 503;
+  readonly code: string;
+  constructor(code = "stayblz_ai_unavailable", message = "Stayblz AI isn't ready yet.") {
+    super(message);
+    this.code = code;
+  }
+}
+
+type Row = Record<string, unknown>;
+
+export interface StayblzAiPricing {
+  priceCents: number;
+  includedCredits: number;
+  overageCents: number;
+}
+
+export interface StayblzAiPeriodUsage {
+  creditsUsed: number;
+  creditsRemaining: number | null;
+  overageRuns: number;
+  overageCentsAccrued: number;
+}
+
+export interface StayblzAiStatus extends StayblzAiPricing, StayblzAiPeriodUsage {
+  available: boolean;
+  complimentary: boolean;
+  hasAccess: boolean;
+  consented: boolean;
+  hasPaymentMethod: boolean;
+  billingDown: boolean;
+  consentText: string;
+  priceFormatted: string;
+  overageFormatted: string;
+  billingReturnPath: string;
+  aiConfigured: boolean;
+}
+
+export interface RunUsage extends StayblzAiPeriodUsage {
+  feature: StayblzAiFeature;
+  creditsUsedThisRun: number;
+  overageCents: number;
+  inputTokens: number;
+  outputTokens: number;
+  model: string;
+}
+
+export interface AiConnection {
+  apiKey: string;
+  baseUrl: string;
+  model: string;
+  source: "stayblz" | "xai" | "openai";
+}
+
+function whole(raw: string, fallback: number, max: number) {
+  const text = raw.trim();
+  if (!/^\d+$/.test(text)) return fallback;
+  const value = Number(text);
+  return value <= max ? value : fallback;
+}
+
+export function stayblzAiPricing(): StayblzAiPricing {
+  return {
+    priceCents: whole(process.env.STAYBLZ_AI_PRICE_CENTS ?? "", DEFAULT_PRICE_CENTS, 1_000_000),
+    includedCredits: whole(process.env.STAYBLZ_AI_INCLUDED_CREDITS ?? "", DEFAULT_INCLUDED_CREDITS, 100_000),
+    overageCents: whole(process.env.STAYBLZ_AI_OVERAGE_CENTS ?? "", DEFAULT_OVERAGE_CENTS, 100_000),
+  };
+}
+
+export function money(cents: number) {
+  const dollars = cents / 100;
+  const body = Number.isInteger(dollars) ? String(dollars) : dollars.toFixed(2);
+  return `$${body}`;
+}
+
+export function consentCopy(pricing: StayblzAiPricing = stayblzAiPricing()) {
+  return `Stayblz AI is ${money(pricing.priceCents)}/month. That Stayblz price includes ${pricing.includedCredits} Stayblz AI runs each month. Each extra Stayblz AI run is ${money(pricing.overageCents)}. This is a Stayblz price. I agree to this Stayblz price.`;
+}
+
+export function complimentaryEmails() {
+  return (process.env.STAYBLZ_AI_COMPLIMENTARY_EMAILS ?? "")
+    .split(/[,;\s]+/)
+    .map((email) => email.trim().toLowerCase())
+    .filter((email) => email.includes("@"));
+}
+
+export function isComplimentary(user: { role?: string; platformRole?: string | null; email?: string | null }) {
+  if (user.role === "admin" || user.role === "superadmin") return true;
+  if (user.platformRole === "admin" || user.platformRole === "superadmin") return true;
+  const email = (user.email ?? "").trim().toLowerCase();
+  return !!email && complimentaryEmails().includes(email);
+}
+
+function envValue(name: string) {
+  const value = (process.env[name] ?? "").trim();
+  return value || null;
+}
+
+/** Which OpenAI-compatible chat endpoint this process will call. Null when no key is set. */
+export function aiConnection(): AiConnection | null {
+  const stayblz = envValue("STAYBLZ_AI_API_KEY");
+  const xai = envValue("XAI_API_KEY");
+  const openai = envValue("OPENAI_API_KEY");
+  const apiKey = stayblz || xai || openai;
+  if (!apiKey) return null;
+  const source: AiConnection["source"] = stayblz ? "stayblz" : xai ? "xai" : "openai";
+  const xaiDefault = source === "xai" || (source === "stayblz" && !!xai) || (source === "stayblz" && !openai);
+  const baseDefault = xaiDefault ? XAI_BASE : OPENAI_BASE;
+  const modelDefault = xaiDefault ? XAI_MODEL : OPENAI_MODEL;
+  const baseUrl = (envValue("STAYBLZ_AI_BASE_URL") ?? baseDefault).replace(/\/+$/, "");
+  const model =
+    envValue("STAYBLZ_AI_MODEL") ??
+    (baseUrl.includes("api.x.ai") ? XAI_MODEL : baseUrl.includes("api.openai.com") ? OPENAI_MODEL : modelDefault);
+  return { apiKey, baseUrl, model, source };
+}
+
+export function aiConfigured() {
+  return aiConnection() != null;
+}
+
+function denverOffsetMinutes(date: Date) {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: APP_ZONE,
+    hour12: false,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  }).formatToParts(date);
+  const pick = (type: string) => Number(parts.find((part) => part.type === type)?.value ?? "0");
+  const hour = pick("hour") % 24;
+  const asUtc = Date.UTC(pick("year"), pick("month") - 1, pick("day"), hour, pick("minute"), pick("second"));
+  return Math.round((asUtc - date.getTime()) / 60000);
+}
+
+/** The current Stayblz billing month, America/Denver, as UTC instants. */
+export function billingPeriod(now = new Date()) {
+  const label = new Intl.DateTimeFormat("en-CA", { timeZone: APP_ZONE, year: "numeric", month: "2-digit" }).format(now);
+  const [year, month] = label.split("-").map(Number);
+  const startAnchor = new Date(Date.UTC(year, month - 1, 1, 12, 0, 0));
+  const nextMonth = month === 12 ? 1 : month + 1;
+  const nextYear = month === 12 ? year + 1 : year;
+  const endAnchor = new Date(Date.UTC(nextYear, nextMonth - 1, 1, 12, 0, 0));
+  const start = new Date(Date.UTC(year, month - 1, 1, 0, 0, 0) - denverOffsetMinutes(startAnchor) * 60000);
+  const end = new Date(Date.UTC(nextYear, nextMonth - 1, 1, 0, 0, 0) - denverOffsetMinutes(endAnchor) * 60000);
+  return { start: start.toISOString(), end: end.toISOString() };
+}
+
+export function hashIp(ip: string | null) {
+  if (!ip || ip === "unknown") return null;
+  return createHash("sha256").update(ip).digest("hex");
+}
+
+function blank(value: unknown, max: number) {
+  if (value == null) return null;
+  const text = String(value).trim();
+  if (!text) return null;
+  return text.slice(0, max);
+}
+
+function usageFrom(rows: Row[], complimentary: boolean, included: number): StayblzAiPeriodUsage {
+  let creditsUsed = 0;
+  let overageRuns = 0;
+  let overageCentsAccrued = 0;
+  for (const row of rows) {
+    creditsUsed += Number(row.credits_used ?? 0);
+    const overage = Number(row.overage_cents ?? 0);
+    if (overage > 0) {
+      overageRuns += 1;
+      overageCentsAccrued += overage;
+    }
+  }
+  return {
+    creditsUsed,
+    creditsRemaining: complimentary ? null : Math.max(0, included - creditsUsed),
+    overageRuns,
+    overageCentsAccrued,
+  };
+}
+
+async function readRows(table: string, build: (query: ReturnType<typeof supabase.from>) => PromiseLike<{ data: Row[] | null; error: { code?: string; message?: string } | null }>) {
+  const result = await build(supabase.from(table));
+  if (result.error) {
+    if (schemaMissing(result.error)) {
+      warnOnce(`stayblz-ai-${table}`, `[stayblz-ai] ${table} is not available yet.`);
+      return { rows: [] as Row[], missing: true };
+    }
+    warnOnce(`stayblz-ai-${table}-error`, `[stayblz-ai] ${table} could not be read.`);
+    return { rows: [] as Row[], missing: false, failed: true };
+  }
+  return { rows: (result.data ?? []) as Row[], missing: false, failed: false };
+}
+
+async function periodRows(userId: string | null) {
+  const period = billingPeriod();
+  let query = supabase.from("stayblz_ai_usage_logs").select("user_id,feature,credits_used,overage_cents,input_tokens,output_tokens,status,created_at").gte("created_at", period.start).lt("created_at", period.end).order("created_at", { ascending: false }).limit(userId ? 5000 : 20000);
+  if (userId) query = query.eq("user_id", userId);
+  const found = await readRows("stayblz_ai_usage_logs", () => query);
+  return { ...found, period };
+}
+
+async function paymentOnFile(userId: string) {
+  try {
+    const status = await hasActivePaymentMethod(userId);
+    return { hasPaymentMethod: status.hasPaymentMethodOnFile, billingDown: false };
+  } catch (error) {
+    if (error instanceof BillingError) return { hasPaymentMethod: false, billingDown: error.code === "billing_unavailable" };
+    throw error;
+  }
+}
+
+function statusFrom(input: {
+  available: boolean;
+  complimentary: boolean;
+  consented: boolean;
+  hasPaymentMethod: boolean;
+  billingDown: boolean;
+  usage: StayblzAiPeriodUsage;
+}): StayblzAiStatus {
+  const pricing = stayblzAiPricing();
+  const unlocked = input.complimentary || (!input.billingDown && input.consented && input.hasPaymentMethod);
+  return {
+    ...pricing,
+    ...input.usage,
+    available: input.available,
+    complimentary: input.complimentary,
+    hasAccess: input.available && unlocked,
+    consented: input.consented,
+    hasPaymentMethod: input.hasPaymentMethod,
+    billingDown: input.billingDown,
+    consentText: consentCopy(pricing),
+    priceFormatted: `${money(pricing.priceCents)}/month`,
+    overageFormatted: money(pricing.overageCents),
+    billingReturnPath: BILLING_RETURN_PATH,
+    aiConfigured: aiConfigured(),
+  };
+}
+
+export function publicStatus(status: StayblzAiStatus) {
+  return {
+    priceCents: status.priceCents,
+    includedCredits: status.includedCredits,
+    overageCents: status.overageCents,
+    complimentary: status.complimentary,
+    hasAccess: status.hasAccess,
+    consented: status.consented,
+    creditsUsed: status.creditsUsed,
+    creditsRemaining: status.creditsRemaining,
+    overageRuns: status.overageRuns,
+    overageCentsAccrued: status.overageCentsAccrued,
+    billingReturnPath: status.billingReturnPath,
+    aiConfigured: status.aiConfigured,
+    available: status.available,
+    hasPaymentMethod: status.hasPaymentMethod,
+    consentText: status.consentText,
+    priceFormatted: status.priceFormatted,
+    overageFormatted: status.overageFormatted,
+  };
+}
+
+export async function loadStatus(user: User): Promise<StayblzAiStatus> {
+  const complimentary = isComplimentary(user);
+  const pricing = stayblzAiPricing();
+  const [payment, usage, consents] = await Promise.all([
+    paymentOnFile(user.id),
+    periodRows(user.id),
+    readRows("stayblz_ai_consents", () => supabase.from("stayblz_ai_consents").select("price_cents,included_credits,overage_cents").eq("user_id", user.id).order("created_at", { ascending: false }).limit(20)),
+  ]);
+  const missing = usage.missing || consents.missing;
+  const consented = consents.rows.some(
+    (row) => Number(row.price_cents) === pricing.priceCents && Number(row.included_credits) === pricing.includedCredits && Number(row.overage_cents) === pricing.overageCents,
+  );
+  return statusFrom({
+    available: !missing && !usage.failed && !consents.failed,
+    complimentary,
+    consented,
+    hasPaymentMethod: payment.hasPaymentMethod,
+    usage: usageFrom(usage.rows, complimentary, pricing.includedCredits),
+    billingDown: payment.billingDown,
+  });
+}
+
+function paymentRequired() {
+  const error = new BillingError(402, PAYMENT_REQUIRED_BODY.code, PAYMENT_REQUIRED_BODY.error);
+  (error as BillingError & { body: typeof PAYMENT_REQUIRED_BODY }).body = PAYMENT_REQUIRED_BODY;
+  return error;
+}
+
+export function assertAccess(status: StayblzAiStatus) {
+  if (!status.available) throw new StayblzAiUnavailable();
+  if (status.complimentary) return;
+  if (status.billingDown) throw new BillingError(503, "billing_unavailable", "Billing is temporarily unavailable. Please try again.");
+  if (!status.hasPaymentMethod) throw paymentRequired();
+  if (!status.consented) {
+    throw new BillingError(402, "CONSENT_REQUIRED", "Approve the Stayblz AI price before using it.", publicStatus(status));
+  }
+}
+
+export async function recordConsent(user: User, ip: string | null, userAgent: string | null) {
+  const status = await loadStatus(user);
+  if (!status.available) throw new StayblzAiUnavailable();
+  if (!status.complimentary && status.billingDown) {
+    throw new BillingError(503, "billing_unavailable", "Billing is temporarily unavailable. Please try again.");
+  }
+  if (!status.complimentary && !status.hasPaymentMethod) throw paymentRequired();
+  const { error } = await supabase.from("stayblz_ai_consents").insert({
+    user_id: user.id,
+    price_cents: status.priceCents,
+    included_credits: status.includedCredits,
+    overage_cents: status.overageCents,
+    consent_text: status.consentText,
+    ip_hash: hashIp(ip),
+    user_agent: blank(userAgent, 300),
+  });
+  if (error) {
+    if (schemaMissing(error)) throw new StayblzAiUnavailable();
+    warnOnce("stayblz-ai-consent-save", "[stayblz-ai] consent could not be saved.");
+    throw new StayblzAiUnavailable("The approval couldn't be saved. Try again.");
+  }
+  return loadStatus(user);
+}
+
+export interface FeatureUsage {
+  feature: string;
+  runs: number;
+  creditsUsed: number;
+  overageCents: number;
+  inputTokens: number;
+  outputTokens: number;
+}
+
+function byFeature(rows: Row[]): FeatureUsage[] {
+  const map = new Map<string, FeatureUsage>();
+  for (const row of rows) {
+    const feature = String(row.feature ?? "");
+    const current = map.get(feature) ?? { feature, runs: 0, creditsUsed: 0, overageCents: 0, inputTokens: 0, outputTokens: 0 };
+    current.runs += 1;
+    current.creditsUsed += Number(row.credits_used ?? 0);
+    current.overageCents += Number(row.overage_cents ?? 0);
+    current.inputTokens += Number(row.input_tokens ?? 0);
+    current.outputTokens += Number(row.output_tokens ?? 0);
+    map.set(feature, current);
+  }
+  return [...map.values()].sort((a, b) => a.feature.localeCompare(b.feature));
+}
+
+export async function loadUsage(user: User) {
+  const status = await loadStatus(user);
+  if (!status.available) throw new StayblzAiUnavailable();
+  const mine = await periodRows(user.id);
+  if (mine.missing || mine.failed) throw new StayblzAiUnavailable();
+  const body: Record<string, unknown> = {
+    periodStart: mine.period.start,
+    periodEnd: mine.period.end,
+    creditsUsed: status.creditsUsed,
+    creditsRemaining: status.creditsRemaining,
+    overageRuns: status.overageRuns,
+    overageCentsAccrued: status.overageCentsAccrued,
+    complimentary: status.complimentary,
+    byFeature: byFeature(mine.rows),
+  };
+  if (user.role === "admin" || user.role === "superadmin" || user.platformRole === "admin" || user.platformRole === "superadmin") {
+    const all = await periodRows(null);
+    if (all.missing || all.failed) throw new StayblzAiUnavailable();
+    const accounts = new Set(all.rows.map((row) => String(row.user_id ?? "")).filter(Boolean));
+    body.platform = {
+      accounts: accounts.size,
+      runs: all.rows.length,
+      creditsUsed: all.rows.reduce((sum, row) => sum + Number(row.credits_used ?? 0), 0),
+      overageCentsAccrued: all.rows.reduce((sum, row) => sum + Number(row.overage_cents ?? 0), 0),
+      byFeature: byFeature(all.rows),
+    };
+  }
+  return body;
+}
+
+function scrubText(value: string) {
+  return value.replace(/verified owner/gi, "Registry papers on file");
+}
+
+export function scrubValue(value: unknown): unknown {
+  if (typeof value === "string") return scrubText(value);
+  if (Array.isArray(value)) return value.map((item) => scrubValue(item));
+  if (value && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [key, item] of Object.entries(value)) out[key] = scrubValue(item);
+    return out;
+  }
+  return value;
+}
+
+export function stringList(value: unknown, max = 8) {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set<string>();
+  const list: string[] = [];
+  for (const item of value) {
+    const text = scrubText(String(item ?? "").trim()).slice(0, 240);
+    if (!text || seen.has(text.toLowerCase())) continue;
+    seen.add(text.toLowerCase());
+    list.push(text);
+    if (list.length >= max) break;
+  }
+  return list;
+}
+
+function parseModelJson(content: string) {
+  const trimmed = content.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
+  const parsed = JSON.parse(trimmed) as unknown;
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw new Error("not_object");
+  return scrubValue(parsed) as Record<string, unknown>;
+}
+
+async function chat(connection: AiConnection, instructions: string, facts: unknown) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 25000);
+  try {
+    const response = await fetch(`${connection.baseUrl}/chat/completions`, {
+      method: "POST",
+      signal: controller.signal,
+      headers: {
+        Authorization: `Bearer ${connection.apiKey}`,
+        "Content-Type": "application/json",
+        "User-Agent": "StayblzAI/1.0",
+      },
+      body: JSON.stringify({
+        model: connection.model,
+        temperature: 0.2,
+        response_format: { type: "json_object" },
+        messages: [
+          { role: "system", content: `${GUARDRAILS} ${instructions}` },
+          { role: "user", content: JSON.stringify(facts) },
+        ],
+      }),
+    });
+    if (!response.ok) throw new StayblzAiUnavailable("ai_unavailable", "Stayblz AI couldn't finish that. Try again.");
+    const body = (await response.json()) as {
+      choices?: { message?: { content?: string } }[];
+      usage?: { prompt_tokens?: number; completion_tokens?: number };
+    };
+    const content = body.choices?.[0]?.message?.content;
+    if (!content) throw new StayblzAiUnavailable("ai_unavailable", "Stayblz AI couldn't finish that. Try again.");
+    return {
+      json: parseModelJson(content),
+      inputTokens: Math.max(0, Math.min(2_000_000, Number(body.usage?.prompt_tokens ?? 0) || 0)),
+      outputTokens: Math.max(0, Math.min(2_000_000, Number(body.usage?.completion_tokens ?? 0) || 0)),
+    };
+  } catch (error) {
+    if (error instanceof StayblzAiUnavailable) throw error;
+    if (error instanceof SyntaxError) throw new StayblzAiUnavailable("ai_unavailable", "Stayblz AI couldn't finish that. Try again.");
+    throw new StayblzAiUnavailable("ai_unavailable", "Stayblz AI couldn't finish that. Try again.");
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function meter(user: User, feature: StayblzAiFeature, tokens: { inputTokens: number; outputTokens: number }, model: string, complimentary: boolean) {
+  const pricing = stayblzAiPricing();
+  const prior = await periodRows(user.id);
+  if (prior.missing || prior.failed) throw new StayblzAiUnavailable();
+  const used = prior.rows.reduce((sum, row) => sum + Number(row.credits_used ?? 0), 0);
+  const overage = !complimentary && used >= pricing.includedCredits;
+  const { error } = await supabase.from("stayblz_ai_usage_logs").insert({
+    user_id: user.id,
+    feature,
+    credits_used: 1,
+    overage_cents: overage ? pricing.overageCents : 0,
+    input_tokens: tokens.inputTokens,
+    output_tokens: tokens.outputTokens,
+    model: model.slice(0, 80),
+    status: "succeeded",
+  });
+  if (error) {
+    if (schemaMissing(error)) throw new StayblzAiUnavailable();
+    warnOnce("stayblz-ai-meter", "[stayblz-ai] a run could not be metered.");
+    throw new StayblzAiUnavailable();
+  }
+  const again = await periodRows(user.id);
+  const period = usageFrom(again.rows, complimentary, pricing.includedCredits);
+  const usage: RunUsage = {
+    ...period,
+    feature,
+    creditsUsedThisRun: 1,
+    overageCents: overage ? pricing.overageCents : 0,
+    inputTokens: tokens.inputTokens,
+    outputTokens: tokens.outputTokens,
+    model,
+  };
+  return usage;
+}
+
+/** Calls the model, then meters the run. Refuses when the member has not unlocked Stayblz AI. */
+export async function runStayblzAi(user: User, feature: StayblzAiFeature, instructions: string, facts: unknown) {
+  const status = await loadStatus(user);
+  assertAccess(status);
+  const connection = aiConnection();
+  if (!connection) throw new StayblzAiUnavailable("ai_not_configured", "Stayblz AI isn't configured yet.");
+  const completed = await chat(connection, instructions, facts);
+  const usage = await meter(user, feature, completed, connection.model, status.complimentary);
+  return { json: completed.json, usage };
+}
