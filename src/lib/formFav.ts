@@ -11,6 +11,7 @@
  */
 import { noteFormFavResponse } from "./formFavArchive";
 import { applyHrnMeetings, applyHrnRace } from "./hrnRaceMoney";
+import { applyFormFavCardFields, attachStoredCardFields } from "./formFavCardFields";
 import { moneyAmount, presentRaceMoney, purseFromFormFav, resolveClaiming } from "./raceMoney";
 const API = "https://api.formfav.com/v1";
 const TIMEOUT_MS = 8000;
@@ -439,10 +440,7 @@ function form(w: RaceWhere) {
       name: b?.raceName,
       runnerPrices: rawRunners.map(runnerClaimTag),
     });
-    return {
-    ...raceHead(b),
-    ...money.fields,
-    runners: rawRunners.map((r, index) => ({
+    const runners = rawRunners.map((r, index) => ({
       number: num(r?.number),
       name: str(r?.name),
       jockey: str(r?.jockey),
@@ -463,8 +461,14 @@ function form(w: RaceWhere) {
       speedMap: block(r?.speedMap, 1),
       classProfile: block(r?.classProfile, 1),
       badges: list(r?.decorators, 12).map((d) => ({ label: str(d?.label), sentiment: str(d?.sentiment), detail: str(d?.detail) })),
-    })),
-  };
+    }));
+    const card = {
+      ...raceHead(b),
+      ...money.fields,
+      surface: applyFormFavCardFields(b, runners, rawRunners),
+      runners,
+    };
+    return card;
   });
 }
 
@@ -525,7 +529,8 @@ export async function race(w: RaceWhere) {
   if (f.status === "rejected") throw f.reason;
   // Predictions and results are extras: missing (404), not on the plan, or a hiccup there shouldn't hide the form.
   const optional = <T>(s: PromiseSettledResult<T>) => (s.status === "fulfilled" ? s.value : null);
-  return applyHrnRace({ form: f.value, predictions: optional(p), results: optional(r) }, w);
+  const body = await applyHrnRace({ form: f.value, predictions: optional(p), results: optional(r) }, w);
+  return attachStoredCardFields(body, w);
 }
 
 export type SearchKind = "jockey" | "trainer" | "runner";
