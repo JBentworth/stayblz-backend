@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { supabase } from "./supabase";
-import { FormFavError, formFavKey, isNorthAmerica, search } from "./formFav";
+import { FormFavError, isNorthAmerica, search } from "./formFav";
 import * as idx from "./formFavIndex";
 import { historyHorse } from "./formFavHistory";
 
@@ -136,15 +136,15 @@ export async function resolveRacingHorse(body: { name?: unknown; code?: unknown;
   if (!(idx.INDEX_CODES as readonly unknown[]).includes(code) || !name || name.length > 100)
     throw new LinkError(400, "Choose a racing horse.");
   const c = code as idx.IndexCode;
-  if (!formFavKey()) throw new LinkError(503, "Race data isn't available right now.");
   idx.ensureIndex();
-  if (idx.indexStatus().building) throw new LinkError(503, "Race data is still loading. Try again in a minute.");
   const horse = idx.getHorse(name, c);
   if (horse) return { name: horse.name, code: c, key: idx.horseKey(horse.name, c), horse, trainer: horse.trainer, runnerId: null };
 
   const older = await historyHorse(idx.horseKey(name, c), null);
   if (older)
     return { name: older.name, code: c, key: idx.horseKey(older.name, c), horse: null, trainer: older.starts[0]?.trainer ?? null, runnerId: null };
+
+  if (idx.indexStatus().building) throw new LinkError(503, "Race data is still loading. Try again in a minute.");
 
   let found;
   try {

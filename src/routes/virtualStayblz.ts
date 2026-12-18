@@ -261,8 +261,12 @@ export function virtualRouter(mode: Mode) {
       const tracking = one("tracking") === "1";
       if (Number.isNaN(offset) || Number.isNaN(limit) || !codes?.length || !countries?.length)
         return res.status(400).json({ error: "Those filters aren't valid." });
-      if (!ff.formFavKey()) return res.status(503).json({ error: "Race data isn't available right now." });
       if (!ff.formFavAllowed(viewer)) return res.status(429).json({ error: "That's a lot of lookups. Wait a moment.", retryAfterSeconds: 60 });
+      idx.ensureIndex();
+      if (!ff.formFavKey()) {
+        await idx.indexSettled();
+        if (!idx.hasIndexedDays()) return res.status(503).json({ error: "Race data isn't available right now." });
+      }
 
       let rank: Map<string, number>;
       let rows: any[];
