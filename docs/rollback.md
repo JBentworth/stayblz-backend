@@ -6,6 +6,16 @@ Migration `migrations/202612280005_claim_game_value_profile.sql` is not applied 
 
 To roll this back, deploy `b414e268aaf63bdbaf71ed652a49412779ba1469` and reload. Saved claim rows stay. To drop the name key and the claiming-value usage feature, after this code is no longer deployed, apply `migrations/202612280005_claim_game_value_profile.down.sql`. That deletes only `claiming_value` usage rows. It does not delete claim entries, horses, or other Stayblz AI runs. The gather itself adds no table.
 
+# Claim Game database setup without the Postgres command-line client
+
+Pre-merge `main` on 2026-12-18 was `b4f36fe371e1e26c281d9bd80f4bdb83182900ab`. Actions run 50377778289 stopped before any database command because the server has no `psql`. This release keeps the hand-run workflow, Actions → "Apply Claim Game database". It still applies `migrations/202612280002_claim_game.sql` and then `migrations/202612280004_claim_game_value.sql`, then prints the eight Claim Game table names and row counts. It reads `DATABASE_URL` from the server `.env` and does not print it. It does not run on push, does not change `.env` or flags, does not reload the API, and does not import the value report.
+
+Node runs the SQL through the `pg` package. The workflow copies that package and the two SQL files into a temporary directory on the server. The deployed checkout is not moved.
+
+This pull request does not run that workflow. The tables stay unapplied until someone starts it.
+
+To roll this back before the workflow has been started, deploy `b4f36fe371e1e26c281d9bd80f4bdb83182900ab` and reload. No tables change. The earlier run did not apply SQL. If the workflow has already been started, the tables stay until someone applies `migrations/202612280004_claim_game_value.down.sql` and then `migrations/202612280002_claim_game.down.sql`, after this code is no longer deployed. Those down files drop the Claim Game tables. They do not delete races, FormFav rows, accounts, or payment methods.
+
 # Claim Game database setup
 
 Pre-merge `main` on 2026-12-18 was `2c95815044fd3c6ab57a59692074bda29171431a`. This release adds a hand-run workflow, Actions → "Apply Claim Game database". It checks the API server out at current main and applies `migrations/202612280002_claim_game.sql` and then `migrations/202612280004_claim_game_value.sql`. It does not run on push, does not change `.env` or flags, does not reload the API, and does not import the value report.
