@@ -86,6 +86,8 @@ router.get(
           facets: facets.data ?? undefined,
         };
       });
+      res.set("Cache-Control", "public, max-age=60, stale-while-revalidate=300");
+      res.set("Vary", "Authorization, Cookie");
       res.json(body);
     } catch (error) {
       return stallionsDown(res, error as { code?: string; message?: string });

@@ -1,3 +1,11 @@
+# QA audit fixes
+
+Pre-merge `main` on 2026-12-18 was `17e6f3cdeae37e47267481416460b9c43e8ab5e2`. This release stops three production errors from the v0.39 audit and shortens two slow reads.
+
+`GET /api/shortlist-workbooks` answers 503 `shortlist_workbooks_unavailable` when `sale_shortlist_workbooks` is not on the database yet. It does not answer 500. `POST /api/dashboard/growth/events` accepts the website's `{ event, stepKey, channel, surface, completedCount }` body. A missing onboarding table still answers 200 with `saved: false`. `GET /api/updates` includes each post's reaction counts from one batched read. `GET /api/updates/reactions` stays. `GET /api/public/stallions` sends `Cache-Control: public, max-age=60, stale-while-revalidate=300`. The nomination race list groups events once and loads horse fits alongside document counts.
+
+To roll this back, deploy `17e6f3cdeae37e47267481416460b9c43e8ab5e2` and reload. No new tables.
+
 # Stayblz AI
 
 Pre-merge `main` on 2026-12-18 was `daab273f743f5dd6e8309a65a60b70e2c399e350`. This branch was opened from `32c5b6aeb70113a3ce863053925497703b2eb544` and then took the complimentary Claim Game grant already on main. This release adds Stayblz AI: $19/month (`1900` cents) with 100 included Stayblz AI runs and $0.25 (`25` cents) for each extra run. Those amounts are Stayblz prices. Consent is stored in `stayblz_ai_consents`. A person who is not an admin, and who has no active card or US bank account, gets HTTP 402 `PAYMENT_METHOD_REQUIRED` with `returnTo` `/billing/methods?returnTo=/ai`. Admins, superadmins, and addresses in `STAYBLZ_AI_COMPLIMENTARY_EMAILS` are not asked for a card and are not charged an overage.

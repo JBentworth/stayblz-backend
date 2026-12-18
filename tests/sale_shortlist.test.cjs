@@ -190,3 +190,10 @@ test("hips can be added, updated, removed, and exported without invented prices"
   const afterDelete = await call(`/api/shortlist-workbooks/${id}`);
   assert.equal(afterDelete.data.items.length, 0);
 });
+
+test("a missing workbook table answers 503 instead of 500", async () => {
+  await db.query("drop table if exists sale_shortlist_items, sale_shortlist_workbooks");
+  const listed = await call("/api/shortlist-workbooks");
+  assert.equal(listed.status, 503);
+  assert.deepEqual(listed.data, { error: "shortlist_workbooks_unavailable" });
+});
