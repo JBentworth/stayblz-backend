@@ -1,6 +1,6 @@
 # HRN purse and claiming price
 
-Pre-merge `main` on 2026-12-17 was `5ab5d7faef91bb9f9e28657dfc7459e52a8f26d2`. FormFav meetings and race reads still come from FormFav. When `purse` or `claimingPrice` is null, Stayblz reads the Horse Racing Nation entries page for that US or Canada thoroughbred track and fills only the empty fields. A starter allowance dollar is not a claiming price. Harness and greyhounds are not looked up.
+Pre-merge `main` on 2026-12-17 was `5ab5d7faef91bb9f9e28657dfc7459e52a8f26d2`. FormFav meetings and race reads still come from FormFav. When `purse` or `claimingPrice` is null, Stayblz reads the Horse Racing Nation entries page for that US or Canada thoroughbred track and fills only the empty fields. A starter allowance dollar is not a claiming price. Harness and greyhounds are not looked up on HRN. A US harness class code that already contains the claiming price (`40000CLM`, `FM7500CL`) is read from FormFav. An earnings code such as `FMnw7500cd` is not.
 
 `HRN_MONEY=off` stops the lookup. Migration `migrations/202612270003_hrn_race_money.sql` is not applied by deploy. Without it the prices are still returned; they are not kept across a restart. A failed or missing HRN page leaves the FormFav answer as it was.
 

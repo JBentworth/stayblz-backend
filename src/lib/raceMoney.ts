@@ -119,6 +119,7 @@ export function isClaimingRace(...parts: unknown[]): boolean {
   if (parts.some((part) => typeof part === "string" && CLAIMING_TYPES.has(part))) return true;
   const text = parts.filter((part) => typeof part === "string" && part.trim()).join(" · ");
   if (!text) return false;
+  if (classCodePrice(text)) return true;
   if (/\bmaiden\s+special\s+weight\b|\bmsw\b/i.test(text) && !CLAIM_WORD.test(text)) return false;
   return CLAIM_WORD.test(text);
 }
@@ -130,13 +131,31 @@ function claimNumber(raw: string): number | null {
 }
 
 /**
- * A claiming price written in condition text. Only `CLM 25000`, `Claiming $25,000`, and a single
- * `$20,000-$25,000` range next to a claiming word. A purse, a stakes name, or two different prices
+ * A claiming price glued into a harness class code: `40000CLM`, `FM20000CLM`, `FM7500CL`.
+ * `FMnw7500cd` is an earnings condition, not a claim, and is left out.
+ */
+function classCodePrice(text: string): ClaimingValue | null {
+  const found: number[] = [];
+  for (const match of text.matchAll(/(\d{4,7})CLM?(?![A-Za-z])/gi)) {
+    const n = claimNumber(match[1]);
+    if (n != null) found.push(n);
+  }
+  const unique = [...new Set(found)];
+  if (unique.length !== 1) return null;
+  return { price: unique[0], min: unique[0], max: unique[0] };
+}
+
+/**
+ * A claiming price written in condition text. `CLM 25000`, `Claiming $25,000`, a single
+ * `$20,000-$25,000` range next to a claiming word, or a harness class code (`40000CLM`, `FM7500CL`).
+ * A purse, a stakes name, an earnings code such as `FMnw7500cd`, or two different prices
  * that are not one range are left null.
  */
 export function claimingFromText(...parts: unknown[]): ClaimingValue | null {
   const text = parts.filter((part) => typeof part === "string" && part.trim()).join(" · ");
-  if (!text || !CLAIM_WORD.test(text)) return null;
+  if (!text) return null;
+  const coded = classCodePrice(text);
+  if (!CLAIM_WORD.test(text)) return coded;
   const ranges: Array<[number, number]> = [];
   for (const match of text.matchAll(RANGE_RE)) {
     const a = claimNumber(match[1]);
@@ -160,8 +179,8 @@ export function claimingFromText(...parts: unknown[]): ClaimingValue | null {
     return { price: min === max ? min : null, min, max };
   }
   const unique = [...new Set(tagged)];
-  if (unique.length !== 1) return null;
-  return { price: unique[0], min: unique[0], max: unique[0] };
+  if (unique.length === 1) return { price: unique[0], min: unique[0], max: unique[0] };
+  return coded;
 }
 
 function amountsIn(text: string): number[] {
