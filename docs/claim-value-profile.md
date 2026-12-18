@@ -1,6 +1,6 @@
 # Claim Game value on a horse profile
 
-The profile reads the Claim Game value saved by `POST /api/claim-game/value-reports`. It does not recompute a ratio or call an outside source. A fact the saved row does not have is `Not checked`.
+The profile reads the Claim Game value saved for that horse. `GET` does not recompute a ratio or call an outside source. An admin gather writes the row from public pages, or from a saved horse record. A fact the saved row does not have is `Not checked`.
 
 Migration `migrations/202612280005_claim_game_value_profile.sql` adds a name key on `claim_game_value_entries` and lets Stayblz AI meter `claiming_value`. It is not applied by deploy. Apply it after `202612280004_claim_game_value.sql` and `202612280003_stayblz_ai.sql`. Until the value tables exist, the profile answers `stored: false` and `unavailable: true`. The AI draft then answers 503 `claim_value_unavailable`.
 
@@ -66,7 +66,7 @@ Migration `migrations/202612280005_claim_game_value_profile.sql` adds a name key
 }
 ```
 
-A gelding's `breedingFutureLabel` and `sexLine` say `GELDING — NO BREEDING FUTURE`. `gelding` is `true` only when the saved row says so, `false` when the row says the horse is not a gelding, and `null` when sex was not checked. `earningsToTag` and `saleToTag` are the multiples saved from the report. They are not divided again. `followPath` is the saved Stayblz profile link with `promptFollow=1` when that link was stored. This route does not send a notification.
+A gelding's `breedingFutureLabel` and `sexLine` say `GELDING — NO BREEDING FUTURE`. `gelding` is `true` only when the saved row says so, `false` when the row says the horse is not a gelding, and `null` when sex was not checked. `earningsToTag` and `saleToTag` are the multiples saved on the row. A report import keeps the multiple written in the report. A gather stores the multiple of the published dollars and the claiming price, to one decimal. The profile does not divide them again. `followPath` is the saved Stayblz profile link with `promptFollow=1` when that link was stored. This route does not send a notification.
 
 No saved row, and the id is still a horse:
 
@@ -107,3 +107,33 @@ Stayblz AI access, consent, usage, and payment rules are unchanged. No card answ
 ```
 
 `valueVersusTag` is built from the saved dollars and the saved multiple. The headline and explanation are a draft for review. Nothing is sent to a client.
+
+## Gathering the row
+
+`POST /api/claim-game/value-gather` is admin or superadmin. A member is 403 `value_gather_forbidden`. It saves through the same rows as `POST /api/claim-game/value-reports`. The profile and `POST /api/ai/claim-value` then read those rows. The fields `stored`, `unavailable`, `explanation`, `valueVersusTag`, and `risks` are unchanged.
+
+`{ "cards": [{ "slug": "delta-downs", "date": "2026-12-20", "track": "Delta Downs" }] }` reads up to 4 entries pages and 80 claiming horses.
+
+`{ "records": [] }` saves Danny's per-horse cache records. It does not fetch. Up to 5000 records.
+
+`CLAIM_VALUE_GATHER=off` answers 503 `gather_off` and does not fetch. A test run does not fetch unless a fetcher is installed.
+
+Sources:
+
+- Entries, claiming price, track, date, race, post time, scratches, also-eligible, and main-track-only: `https://entries.horseracingnation.com/entries-results/<track>/<date>`
+- Pedigree, sex, own black type, record, earnings, and sales: `https://www.pedigreequery.com/<horse>`
+- First-dam black type and the dam's record: that dam's PedigreeQuery page
+- Current sex and the last start: `https://www.horseracingnation.com/horse/<name>`
+- Stayblz profile link: the same `ff_` id `GET /api/public/racing-horses/share?code=gallops&name=<horse>` builds, with `promptFollow=1`. A local race card fills the trainer and a 30-day start count when Stayblz has the horse.
+
+Kept when the new page is blocked or does not return them: pedigree, first-dam black type and record, past sales, sex for a filly, mare, or confirmed gelding, and the profile link.
+
+Replaced from a page that can be read: entries, claiming price, scratches, also-eligible, main-track-only, layoff, earnings, own black type, and sex for a colt or an entire horse.
+
+A blocked Horse Racing Nation horse page leaves the layoff `Not checked`. A Stayblz card with at least one start in 30 days can mark that layoff as not long, without an exact date. A blocked PedigreeQuery page does not wipe a pedigree, a sale, or earnings already saved.
+
+Vet's list stays `Not checked`. No public list is requested. A saved record that says the horse is on a list is still stored as `Not checked`.
+
+Equibase is not requested. Status stays `not verified`.
+
+This route does not send a notification and does not apply a migration.

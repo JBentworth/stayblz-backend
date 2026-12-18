@@ -1,10 +1,10 @@
 # Claim Game value on the horse profile
 
-Pre-merge `main` on 2026-12-18 was `b4f36fe371e1e26c281d9bd80f4bdb83182900ab`. A horse profile reads the Claim Game value already saved for that horse. `POST /api/ai/claim-value` drafts an explanation of that saved value and its risks. It does not recompute a ratio, invent a vet result, or send a notification.
+Pre-merge `main` on 2026-12-18 was `b414e268aaf63bdbaf71ed652a49412779ba1469`. A horse profile reads the Claim Game value already saved for that horse. `POST /api/ai/claim-value` drafts an explanation of that saved value and its risks. It does not recompute a ratio, invent a vet result, or send a notification. `POST /api/claim-game/value-gather` is the admin step that fills those rows from Horse Racing Nation and PedigreeQuery, or from a saved horse record. It does not request Equibase, does not invent a vet result, and does not send a notification.
 
 Migration `migrations/202612280005_claim_game_value_profile.sql` is not applied by deploy. The profile still answers when it is missing. The claiming-value draft answers 503 `claim_value_unavailable` until the value tables and this migration are applied.
 
-To roll this back, deploy `b4f36fe371e1e26c281d9bd80f4bdb83182900ab` and reload. Saved claim rows stay. To drop the name key and the claiming-value usage feature, after this code is no longer deployed, apply `migrations/202612280005_claim_game_value_profile.down.sql`. That deletes only `claiming_value` usage rows. It does not delete claim entries, horses, or other Stayblz AI runs.
+To roll this back, deploy `b414e268aaf63bdbaf71ed652a49412779ba1469` and reload. Saved claim rows stay. To drop the name key and the claiming-value usage feature, after this code is no longer deployed, apply `migrations/202612280005_claim_game_value_profile.down.sql`. That deletes only `claiming_value` usage rows. It does not delete claim entries, horses, or other Stayblz AI runs. The gather itself adds no table.
 
 # Claim Game database setup
 

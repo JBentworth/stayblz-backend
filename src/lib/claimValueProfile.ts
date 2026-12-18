@@ -292,6 +292,13 @@ async function reportGenerated(reportId: string | null) {
   return (report.data as Row).generated_label ?? null;
 }
 
+/** Newest saved claim row for this horse, for a later gather to reuse static facts. */
+export async function storedClaimRow(horseName: string): Promise<Row | null> {
+  const loaded = await rowsByName(horseName);
+  if (("failed" in loaded && loaded.failed) || loaded.missing || !loaded.rows.length) return null;
+  return loaded.rows[0];
+}
+
 export async function loadClaimValueProfile(input: {
   horseId?: string | null;
   entryId?: string | null;
