@@ -57,6 +57,11 @@ const PUBLIC_ROUTES = [
   'POST /api/auth/not-me', // "this wasn't me" link from the sign-up email (one-time token)
   'POST /api/auth/logout',
   'POST /api/auth/session', // start-up "who am I": {user: null} for visitors, renews an expired pass; nothing private
+  'GET /api/auth/google/config', // public Google client id only, never the secret. 404 while FEATURE_GOOGLE_SIGNIN is not exactly on.
+  'POST /api/auth/google', // Google ID token or auth code. 404 while the flag is off. Does not accept a password.
+  'GET /api/auth/passkeys/config', // relying party id and origin only. 404 while FEATURE_PASSKEYS is not exactly on.
+  'POST /api/auth/passkeys/login/options', // WebAuthn challenge. No account list. 404 while the flag is off.
+  'POST /api/auth/passkeys/login/verify', // device signature check, then the same session cookies as password sign-in.
   // Stallions directory: shareable public pages (published stallions only; optionalAuth adds "mine").
   'GET /api/public/stallions/',
   'GET /api/public/stallions/compare',

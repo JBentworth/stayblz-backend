@@ -1,10 +1,20 @@
 # Apply the Claim Game profile migration by hand
 
-Pre-merge `main` on 2026-12-18 was `934b61642828102f0c9996b03e318b32cfc596bc`. This release extends Actions → "Apply Claim Game database" so a manual run applies `migrations/202612280002_claim_game.sql`, then `migrations/202612280004_claim_game_value.sql`, then `migrations/202612280005_claim_game_value_profile.sql`. The first two files stay safe to re-run. The profile file is already safe to re-run. Afterward it prints whether `claim_game_value_entries` has `name_key`, and whether `stayblz_ai_usage_logs_feature_check` allows `claiming_value`. It does not print `DATABASE_URL`. It does not run on push, does not change `.env` or flags, does not reload the API, and does not import the value report or gather horses.
+Pre-merge `main` on 2026-12-18 was `c050893123b67bf0cd5f3ac7a9159171ed961abd`. This release extends Actions → "Apply Claim Game database" so a manual run applies `migrations/202612280002_claim_game.sql`, then `migrations/202612280004_claim_game_value.sql`, then `migrations/202612280005_claim_game_value_profile.sql`. The first two files stay safe to re-run. The profile file is already safe to re-run. Afterward it prints whether `claim_game_value_entries` has `name_key`, and whether `stayblz_ai_usage_logs_feature_check` allows `claiming_value`. It does not print `DATABASE_URL`. It does not run on push, does not change `.env` or flags, does not reload the API, and does not import the value report or gather horses.
 
 This pull request does not run that workflow. The profile migration stays unapplied until someone starts the workflow after this change is on main.
 
-To roll this back before the workflow has been started, deploy `934b61642828102f0c9996b03e318b32cfc596bc` and reload. No tables change. If the workflow has already applied `202612280005`, the name key and the claiming-value usage check stay until someone applies `migrations/202612280005_claim_game_value_profile.down.sql` after this code is no longer deployed. That deletes only `claiming_value` usage rows. It does not delete claim entries, horses, or other Stayblz AI runs.
+To roll this back before the workflow has been started, deploy `c050893123b67bf0cd5f3ac7a9159171ed961abd` and reload. No tables change. If the workflow has already applied `202612280005`, the name key and the claiming-value usage check stay until someone applies `migrations/202612280005_claim_game_value_profile.down.sql` after this code is no longer deployed. That deletes only `claiming_value` usage rows. It does not delete claim entries, horses, or other Stayblz AI runs.
+
+# Google sign-in and passkeys
+
+Pre-merge `main` on 2026-12-18 was `934b61642828102f0c9996b03e318b32cfc596bc`. This release adds Google sign-in and WebAuthn passkeys (Face ID, fingerprint, or the device screen lock). Stayblz stores a Google subject and a passkey public key. It does not store a face image or a face template. Email and password sign-in is unchanged.
+
+`FEATURE_GOOGLE_SIGNIN` and `FEATURE_PASSKEYS` are off unless each value is exactly `on`. `GET /api/features` reports `googleSignIn` (true only when the flag is on and `GOOGLE_OAUTH_CLIENT_ID` is set) and `passkeys`. While a flag is off, its routes answer 404. A signed-out passkey list still answers 401.
+
+Migration `migrations/202612280006_google_and_passkeys.sql` is not applied by deploy. It is numbered after `202612280005_claim_game_value_profile.sql`. If it is missing and a flag is on, those sign-in routes answer 503 `google_unavailable` or `passkeys_unavailable`. They do not answer 500. The contract for the website is `docs/google-and-passkeys.md`.
+
+To roll this back, deploy `934b61642828102f0c9996b03e318b32cfc596bc` and reload. Leave both flags unset, or set them to anything other than `on`. Saved rows stay until someone applies `migrations/202612280006_google_and_passkeys.down.sql` after this code is no longer deployed. That drops the Google link, passkey, and challenge tables. It does not delete accounts, Claim Game tables, Claim Game value reports, race briefings, or saved FormFav rows.
 
 # Saved racing data when FormFav is down
 

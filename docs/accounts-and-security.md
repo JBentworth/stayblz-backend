@@ -42,7 +42,7 @@ Every customer-owned table (subscriptions, carts, orders, entitlements, saved ho
 ## Security controls in place
 
 **Accounts and sessions**
-- Email-only sign-in; the shared `superadmin` username was removed (a known username helps attackers).
+- Email and password sign-in. Google sign-in and device passkeys are separate and off until their flags are exactly `on` (`docs/google-and-passkeys.md`). A Google account is linked only when Google says the email is verified and it matches the Stayblz account. A passkey is a public key from the device. Stayblz does not store a face image or a face template. The shared `superadmin` username was removed (a known username helps attackers).
 - Passwords: 12–128 chars with upper, lower and a number. Supabase hashes them; we never see them.
 - Sessions in HttpOnly, Secure, SameSite=Lax cookies; access token ≤ 1 h, refresh token scoped to `/api/auth`.
 - **Checked sign-ins** (`lib/sessionCache.ts`, 2026-12-08): a sign-in that was just checked (token with the provider +
