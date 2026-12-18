@@ -141,3 +141,156 @@ test("a catalog card is used when the raw archive is empty, and a live 404 is no
   assert.equal(gone.error, "Not found.");
   assert.equal(gone.form, undefined);
 });
+
+test("a stored finished day and a fresh card are served without calling FormFav", async () => {
+  await db.query("delete from formfav_archive");
+  await db.query("delete from formfav_entries");
+  await db.query("delete from formfav_cards");
+  await db.query("delete from formfav_meetings");
+  const past = iso(-10);
+  const freshAt = new Date().toISOString();
+  let calls = 0;
+  const fail = async () => {
+    calls += 1;
+    throw new Error("FormFav should not be called");
+  };
+  await insertArchive("/form/meetings", { date: past, race_code: "gallops", timezone: "America/New_York" }, {
+    date: past,
+    raceType: "gallops",
+    meetings: [{
+      track: "Gulfstream Park",
+      slug: "gulfstream-park",
+      country: "us",
+      abandoned: false,
+      races: [{ raceNumber: 1, raceName: "Past Maiden", distance: "1200m", raceClass: "MDN", abandoned: false, startTime: past + "T17:00:00Z", timezone: "America/New_York", numberOfRunners: 1 }],
+    }],
+  });
+  formFav.setFormFavFetch(fail);
+  const pastMeetings = await json("/meetings?from=" + past + "&race_codes=gallops&timezones=America/New_York&countries=us");
+  assert.equal(calls, 0);
+  assert.equal(pastMeetings.saved, true);
+  assert.equal(pastMeetings.stale, false);
+  assert.equal(pastMeetings.savedAt, SAVED_AT);
+  assert.deepEqual(pastMeetings.meetings.map((meeting) => meeting.slug), ["gulfstream-park"]);
+
+  await db.query("delete from formfav_archive");
+  await insertArchive("/form/meetings", { date: TODAY, race_code: "gallops", timezone: "America/New_York" }, {
+    date: TODAY,
+    raceType: "gallops",
+    meetings: [{
+      track: "Gulfstream Park",
+      slug: "gulfstream-park",
+      country: "us",
+      abandoned: false,
+      races: [{ raceNumber: 1, raceName: "Today Maiden", distance: "1200m", raceClass: "MDN", abandoned: false, startTime: TODAY + "T17:00:00Z", timezone: "America/New_York", numberOfRunners: 1 }],
+    }],
+  });
+  await db.query("update formfav_archive set fetched_at = $1::timestamptz", [freshAt]);
+  const fresh = await json("/meetings?from=" + TODAY + "&race_codes=gallops&timezones=America/New_York&countries=us");
+  assert.equal(calls, 0);
+  assert.equal(fresh.saved, true);
+  assert.equal(fresh.stale, false);
+  assert.equal(fresh.savedAt, freshAt);
+  assert.equal(fresh.meetings[0].races[0].name, "Today Maiden");
+
+  await db.query("update formfav_archive set fetched_at = $1::timestamptz", [SAVED_AT]);
+  formFav.clearFormFavReadCache();
+  formFav.setFormFavFetch(async () => {
+    calls += 1;
+    return reply(200, {
+      date: TODAY,
+      raceType: "gallops",
+      meetings: [{
+        track: "Gulfstream Park",
+        slug: "gulfstream-park",
+        country: "us",
+        abandoned: false,
+        races: [{ raceNumber: 1, raceName: "Refreshed", distance: "1200m", raceClass: "MDN", abandoned: false, startTime: TODAY + "T17:00:00Z", timezone: "America/New_York", numberOfRunners: 1 }],
+      }],
+    });
+  });
+  const refreshed = await json("/meetings?from=" + TODAY + "&race_codes=gallops&timezones=America/New_York&countries=us");
+  assert.equal(calls, 1);
+  assert.equal(refreshed.saved, undefined);
+  assert.equal(refreshed.meetings[0].races[0].name, "Refreshed");
+
+  await db.query("delete from formfav_archive");
+  await db.query("delete from formfav_entries");
+  await db.query("delete from formfav_cards");
+  await db.query("delete from formfav_meetings");
+  await db.query(
+    `insert into formfav_meetings (code, race_date, slug, timezone, country, track, abandoned, last_seen_at)
+     values ('gallops', $1::date, 'gulfstream-park', 'America/New_York', 'us', 'Gulfstream Park', false, now())`,
+    [TODAY],
+  );
+  await db.query(
+    `insert into formfav_cards (code, race_date, slug, race_number, country, track, race_name, race_class, distance, field_size, last_seen_at)
+     values ('gallops', $1::date, 'gulfstream-park', 1, 'us', 'Gulfstream Park', 'Catalog Today', 'MDN', '6f', 1, now())`,
+    [TODAY],
+  );
+  formFav.clearFormFavReadCache();
+  formFav.setFormFavFetch(fail);
+  const catalog = await json("/meetings?from=" + TODAY + "&race_codes=gallops&timezones=America/New_York&countries=us");
+  assert.equal(calls, 1);
+  assert.equal(catalog.saved, true);
+  assert.equal(catalog.stale, false);
+  assert.equal(catalog.meetings[0].races[0].name, "Catalog Today");
+});
+
+test("a final result already stored is not requested again, and a 429 is not retried", async () => {
+  await db.query("delete from formfav_archive");
+  const freshAt = new Date().toISOString();
+  const formBody = {
+    date: TODAY,
+    track: "Gulfstream Park",
+    raceNumber: 1,
+    raceName: "Maiden",
+    numberOfRunners: 1,
+    runners: [{ number: 1, name: "Real Horse", jockey: "J. Real", trainer: "T. Real", scratched: false }],
+  };
+  await insertArchive("/form", { date: TODAY, track: "gulfstream-park", race: "1", race_code: "gallops", country: "us" }, formBody);
+  await insertArchive("/predictions", { date: TODAY, track: "gulfstream-park", race: "1", race_code: "gallops", country: "us" }, {
+    confidence: "medium",
+    predictions: [{ number: 1, name: "Real Horse", winProb: 0.4, placeProb: 0.7, modelRank: 1 }],
+  });
+  await insertArchive("/results", { date: TODAY, track: "gulfstream-park", race: "1", race_code: "gallops", country: "us" }, {
+    resultStatus: "final",
+    placings: [{ number: 1, name: "Real Horse", position: 1 }],
+  });
+  await db.query("update formfav_archive set fetched_at = $1::timestamptz where endpoint in ('/form', '/predictions')", [freshAt]);
+  let calls = 0;
+  formFav.setFormFavFetch(async () => {
+    calls += 1;
+    throw new Error("FormFav should not be called");
+  });
+  const race = await json("/race?date=" + TODAY + "&track=gulfstream-park&race=1&race_code=gallops&country=us&timezone=America/New_York");
+  assert.equal(calls, 0);
+  assert.equal(race.saved, true);
+  assert.equal(race.stale, false);
+  assert.equal(race.results.status, "final");
+  assert.deepEqual(race.form.runners.map((runner) => runner.name), ["Real Horse"]);
+
+  await db.query("delete from formfav_snapshots");
+  await db.query("delete from formfav_archive");
+  await db.query("delete from formfav_entries");
+  await db.query("delete from formfav_cards");
+  await db.query("delete from formfav_meetings");
+  await insertArchive("/form/meetings", { date: TODAY, race_code: "gallops", timezone: "America/New_York" }, {
+    date: TODAY,
+    raceType: "gallops",
+    meetings: [{ track: "Gulfstream Park", slug: "gulfstream-park", country: "us", abandoned: false, races: [] }],
+  });
+  formFav.setFormFavFetch(async () => {
+    calls += 1;
+    return new Response(JSON.stringify({ detail: "Rate limit exceeded (daily quota)." }), {
+      status: 429,
+      headers: { "Content-Type": "application/json", "Retry-After": "90" },
+    });
+  });
+  const first = await json("/meetings?from=" + TODAY + "&race_codes=gallops&timezones=America/New_York&countries=us");
+  const second = await json("/meetings?from=" + iso(1) + "&race_codes=gallops&timezones=America/New_York&countries=us", 503);
+  assert.equal(calls, 1);
+  assert.equal(first.saved, true);
+  assert.equal(first.stale, true);
+  assert.equal(second.error, "FormFav data isn't available right now.");
+});

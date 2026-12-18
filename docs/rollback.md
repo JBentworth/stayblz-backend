@@ -8,6 +8,14 @@ Migration `migrations/202612280006_google_and_passkeys.sql` is not applied by de
 
 To roll this back, deploy `934b61642828102f0c9996b03e318b32cfc596bc` and reload. Leave both flags unset, or set them to anything other than `on`. Saved rows stay until someone applies `migrations/202612280006_google_and_passkeys.down.sql` after this code is no longer deployed. That drops the Google link, passkey, and challenge tables. It does not delete accounts, Claim Game tables, Claim Game value reports, race briefings, or saved FormFav rows.
 
+# Serve stored racing data before calling FormFav
+
+Pre-merge `main` on 2026-12-18 was `c050893123b67bf0cd5f3ac7a9159171ed961abd`. A stored FormFav body is served without calling FormFav when the day is already finished, when the result is final, or when the copy is still new enough that entries, scratches, and unfinished results do not need a refresh. A 429 pauses further FormFav calls for `Retry-After`. Successful responses are still stored. Nothing is invented.
+
+No new table. Production still needs `migrations/202612120001_formfav_archive.sql` and then `migrations/202612270002_formfav_archive.sql` before the stored copy can answer. They are not applied by deploy. Actions → "Apply FormFav archive database" can apply those two files only. This change does not start that workflow. `FORMFAV_SAVED=off` stops the database read. It is not set here.
+
+To roll this back, deploy `c050893123b67bf0cd5f3ac7a9159171ed961abd` and reload. Saved FormFav rows stay. The earlier saved-data fallback stays with that deploy.
+
 # Saved racing data when FormFav is down
 
 Pre-merge `main` on 2026-12-18, after the race briefing without a horse name (#159), was `43b3a0ba0dd90233bce586a27b3010a027b1590e`. This branch was opened from `b414e268aaf63bdbaf71ed652a49412779ba1469`, then took Claim Game value at `ef2f2a21e167f0883314166c424fee4e14b0b24e`, and then took that later main. When a live FormFav request fails, meetings, race cards, search, and the A–Z index can answer from FormFav responses already stored (`formfav_archive`, `formfav_snapshots`, and the catalog tables) and from a published racing card when one track matches. The answer says `saved` or `stale` and includes `savedAt` when that time was stored. Nothing is invented. A request FormFav answers 404 stays 404. If nothing is stored, the answer is still 503 `FormFav data isn't available right now.`

@@ -1,14 +1,37 @@
 # Own racing data
 
-Stayblz should keep showing racing when FormFav is down, including after a restart. This is the first step: serve what is already stored, and say when it was stored. The longer plan is to need FormFav less. No race, horse, or price is invented.
+Stayblz serves racing data it already stored, and calls FormFav only when that copy is missing or still able to change. A finished past day that is already stored is not requested again. No race, horse, or price is invented.
+
+## Stored first
+
+A page load reads the saved copy before it calls FormFav. The same rule covers meetings, race cards, predictions, results, search, runner and person stats, track bias, the A–Z index, and the capture pass. Identical requests share one in-flight call. A successful FormFav body is still copied into the archive.
+
+FormFav is called only when:
+
+- Stayblz has no stored body for that exact request, or
+- the copy is for today or a later day and is older than 15 minutes (entries, scratches, and the card), or
+- a result is not final and the copy is older than 5 minutes.
+
+It is not called when:
+
+- the racing day is before yesterday in New York and a copy is stored,
+- the stored result is `final` or `abandoned`,
+- the stored copy is still inside the window above,
+- FormFav just answered 429. `Retry-After` pauses every FormFav call (15 minutes when the header is missing, and never longer than 24 hours). The pause is not a retry loop.
+
+A 404 or a rejected request is not replaced with a different race. If nothing is stored and FormFav does not answer, the response is still 503.
+
+`saved: true` with `stale: false` means Stayblz chose the stored copy and did not need a refresh. `saved: true` with `stale: true` means the copy was served because FormFav did not answer, or because a 429 pause is in effect. `savedAt` is when that copy was stored. `FORMFAV_SAVED=off` stops the database read. It is not set by this change.
+
+On a cold server, one Entries & Results load for seven days, three codes, and two time zones is 42 FormFav calls when none of those days are stored. After they are stored, a day before yesterday costs 0 calls on later loads, including after a restart. Today and the days ahead cost 0 calls until the 15-minute window passes, then one call per day, code, and zone. Opening one race is 3 calls (form, predictions, results) only when those bodies are missing or due for a refresh. A final result stays at 0. The index refresh still re-reads an unfinished day. It skips a day the archive already holds inside that window.
 
 ## What works without a live FormFav answer
 
-A live FormFav request is still tried first. A 404 or a rejected request is not replaced. A missing key, a refused key (401), a timeout, a quota response (429), or another upstream error can be filled from data Stayblz already kept:
+A missing key, a refused key (401), a timeout, a quota response (429), or another upstream error can still be filled from data Stayblz already kept, including a copy that is older than the refresh window:
 
 | Feature | Saved source | If nothing is stored |
 |---|---|---|
-| Entries & Results meetings | `formfav_archive` or `formfav_snapshots` for that day, code, and zone; otherwise `formfav_meetings` and `formfav_cards`. The in-memory day hold still covers a restart only until the process stops. | 503 `FormFav data isn't available right now.` |
+| Entries & Results meetings | `formfav_archive` or `formfav_snapshots` for that day, code, and zone; otherwise `formfav_meetings` and `formfav_cards`. A restart does not drop that copy. The in-memory day hold is only a last resort. | 503 `FormFav data isn't available right now.` |
 | Race card, predictions, results | The saved `/form`, `/predictions`, and `/results` bodies. Otherwise `formfav_cards`, `formfav_entries`, and `formfav_predictions`. Otherwise one published `racing_races` card when the date, race, and track match and a second track does not. | 503. A live 404 stays 404. |
 | Horses A–Z, horse page, overview, jockey and trainer lists | The index reads the same saved meeting and result bodies. A failed day can be rebuilt from the catalog. Finished days already in the race history and in the private day store stay. | The list is empty and the page says racing is still loading or unavailable. |
 | Jockey and trainer pages | The saved stats body. If that is missing and the person is in the index or the race history, the page shows that record and `noStats`. | 503, or 404 when Stayblz has never stored them. |
@@ -48,8 +71,8 @@ These are empty unless FormFav sent them and Stayblz kept that response. They ar
 
 ## Plan to need FormFav less
 
-1. Keep every successful FormFav body. `formfav_archive` and `formfav_snapshots` already do that, and the catalog tables are the structured copy. `migrations/202612120001_formfav_archive.sql` and `migrations/202612270002_formfav_archive.sql` are not applied by deploy. Apply them when approved. Do not prune them. FormFav's terms allow keeping data obtained on the Premium plan; the copy stays inside Stayblz and is not resold.
+1. Keep every successful FormFav body, and read it before calling FormFav again. `formfav_archive` and `formfav_snapshots` already do that, and the catalog tables are the structured copy. Production needs `migrations/202612120001_formfav_archive.sql` and then `migrations/202612270002_formfav_archive.sql`. They are not applied by deploy. Actions → "Apply FormFav archive database" can apply those two files only, when someone starts it by hand. This change does not start it. Do not prune the rows. FormFav's terms allow keeping data obtained on the Premium plan; the copy stays inside Stayblz and is not resold.
 2. Keep using Horse Racing Nation for US and Canada thoroughbred purse and claiming price, on the entries pages the server already requests. Do not follow a redirect, do not work around a block, and do not treat a starter-allowance dollar as a claiming price. Adding horse names from those same pages is a later step and has to use the fields the page actually published.
 3. Keep the racing-feed importer (`src/lib/racingFeed`, `docs/racing-data-feed.md`) for cards The Racing API is licensed to supply. The login has no North America add-on. Do not scrape equibase.com. An Equibase file stays a draft until `equibase` is listed in `RACING_FEED_LICENSED`.
 4. Pedigree stays a pedigree source. The unmerged Claim Game gather (backend PR 157) reads PedigreeQuery and Horse Racing Nation for a value profile. It is not an entries feed. Do not start a second gather.
-5. Each day, prefer the saved copy when live FormFav fails, then fill only the gaps a licensed or already-connected source can fill. When a source can carry a field on its own, stop requesting that field from FormFav.
+5. Each day, serve the stored copy first. Call FormFav only for a missing body or for entries, scratches, and results that can still change. Then fill only the gaps a licensed or already-connected source can fill. When a source can carry a field on its own, stop requesting that field from FormFav.
