@@ -1,10 +1,18 @@
 # HRN purse and claiming price
 
-Pre-merge `main` on 2026-12-17 was `5ab5d7faef91bb9f9e28657dfc7459e52a8f26d2`. FormFav meetings and race reads still come from FormFav. When `purse` or `claimingPrice` is null, Stayblz reads the Horse Racing Nation entries page for that US or Canada thoroughbred track and fills only the empty fields. A starter allowance dollar is not a claiming price. Harness and greyhounds are not looked up on HRN. A US harness class code that already contains the claiming price (`40000CLM`, `FM7500CL`) is read from FormFav. An earnings code such as `FMnw7500cd` is not.
+Pre-merge `main` on 2026-12-18 was `ce082b9a318f81bb003a83e4ef072c427b278528`. FormFav meetings and race reads still come from FormFav. When `purse` or `claimingPrice` is null, Stayblz reads the Horse Racing Nation entries page for that US or Canada thoroughbred track and fills only the empty fields. A starter allowance dollar is not a claiming price. Harness and greyhounds are not looked up on HRN. A US harness class code that already contains the claiming price (`40000CLM`, `FM7500CL`) is read from FormFav. An earnings code such as `FMnw7500cd` is not.
 
 `HRN_MONEY=off` stops the lookup. Migration `migrations/202612270003_hrn_race_money.sql` is not applied by deploy. Without it the prices are still returned; they are not kept across a restart. A failed or missing HRN page leaves the FormFav answer as it was.
 
-To roll this back, deploy `5ab5d7faef91bb9f9e28657dfc7459e52a8f26d2` and reload. To drop the cache table, with approval, after this code is no longer deployed: apply `migrations/202612270003_hrn_race_money.down.sql`. Prices already copied onto `formfav_cards` stay.
+To roll this back, deploy `ce082b9a318f81bb003a83e4ef072c427b278528` and reload. To drop the cache table, with approval, after this code is no longer deployed: apply `migrations/202612270003_hrn_race_money.down.sql`. Prices already copied onto `formfav_cards` stay.
+
+# Barn client Stayblz invites
+
+Migration `migrations/202612280001_billing_client_stayblz_invites.sql` is not applied by deploy. It adds `billing_clients.linked_user_id`, `billing_client_invites`, and `billing_user_contacts_json`. The client list still answers if those are missing: `stayblzMember` and `stayblzInvite` are null. Inviting then answers 503 `invites_unavailable` and sends nothing.
+
+Nothing is sent when a client is created or edited. `POST /api/workspace/billing/clients/:id/invite` is the only send. `link` sends nothing. Email is not configured for barn invites, so that channel returns the link with `delivered: false`. A text is sent only through the existing Telnyx helper when texting is already on.
+
+To roll this back, deploy the previous API. Saved rows stay until someone applies `migrations/202612280001_billing_client_stayblz_invites.down.sql` after this code is no longer deployed. That drops the invite table and the linked-member column. It does not delete clients.
 
 # Permanent FormFav racing archive
 
