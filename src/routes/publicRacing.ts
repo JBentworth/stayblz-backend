@@ -394,7 +394,8 @@ function formFavBlock(date: string) {
         date,
         races: [...m.races].sort(byNumber).map(formFavRace),
       }));
-    return answer('ok', extra, meetings);
+    const body = answer('ok', extra, meetings);
+    return status.saved ? { ...body, saved: true, stale: true, savedAt: status.savedAt } : body;
   } catch {
     return answer('unavailable');
   }

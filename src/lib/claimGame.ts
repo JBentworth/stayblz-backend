@@ -1700,11 +1700,21 @@ export async function loadEntriesScan(query: Row) {
 
   const truncated = [meetings, cards, formEntries, dayRows, races, runners, horses].some((set) => set.rows.length >= SCAN_LIMIT);
   const empty = meetingRows.length + raceRows.length + horseRows.length === 0;
+  const savedAt = [meetings, cards, formEntries, dayRows, races, runners]
+    .flatMap((set) => set.rows)
+    .map((row) => {
+      const value = row.last_seen_at ?? row.updated_at ?? row.published_at;
+      const at = value ? Date.parse(String(value)) : Number.NaN;
+      return Number.isNaN(at) ? null : new Date(at).toISOString();
+    })
+    .filter((value): value is string => !!value)
+    .sort()[0] ?? null;
   return {
     asOf: today,
     from,
     through,
     days,
+    savedAt,
     meetings: meetingRows,
     races: raceRows,
     horses: horseRows,

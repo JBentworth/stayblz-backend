@@ -1,10 +1,20 @@
 # Apply the Claim Game profile migration by hand
 
-Pre-merge `main` on 2026-12-18 was `43b3a0ba0dd90233bce586a27b3010a027b1590e`. This release extends Actions → "Apply Claim Game database" so a manual run applies `migrations/202612280002_claim_game.sql`, then `migrations/202612280004_claim_game_value.sql`, then `migrations/202612280005_claim_game_value_profile.sql`. The first two files stay safe to re-run. The profile file is already safe to re-run. Afterward it prints whether `claim_game_value_entries` has `name_key`, and whether `stayblz_ai_usage_logs_feature_check` allows `claiming_value`. It does not print `DATABASE_URL`. It does not run on push, does not change `.env` or flags, does not reload the API, and does not import the value report or gather horses.
+Pre-merge `main` on 2026-12-18 was `934b61642828102f0c9996b03e318b32cfc596bc`. This release extends Actions → "Apply Claim Game database" so a manual run applies `migrations/202612280002_claim_game.sql`, then `migrations/202612280004_claim_game_value.sql`, then `migrations/202612280005_claim_game_value_profile.sql`. The first two files stay safe to re-run. The profile file is already safe to re-run. Afterward it prints whether `claim_game_value_entries` has `name_key`, and whether `stayblz_ai_usage_logs_feature_check` allows `claiming_value`. It does not print `DATABASE_URL`. It does not run on push, does not change `.env` or flags, does not reload the API, and does not import the value report or gather horses.
 
 This pull request does not run that workflow. The profile migration stays unapplied until someone starts the workflow after this change is on main.
 
-To roll this back before the workflow has been started, deploy `43b3a0ba0dd90233bce586a27b3010a027b1590e` and reload. No tables change. If the workflow has already applied `202612280005`, the name key and the claiming-value usage check stay until someone applies `migrations/202612280005_claim_game_value_profile.down.sql` after this code is no longer deployed. That deletes only `claiming_value` usage rows. It does not delete claim entries, horses, or other Stayblz AI runs.
+To roll this back before the workflow has been started, deploy `934b61642828102f0c9996b03e318b32cfc596bc` and reload. No tables change. If the workflow has already applied `202612280005`, the name key and the claiming-value usage check stay until someone applies `migrations/202612280005_claim_game_value_profile.down.sql` after this code is no longer deployed. That deletes only `claiming_value` usage rows. It does not delete claim entries, horses, or other Stayblz AI runs.
+
+# Saved racing data when FormFav is down
+
+Pre-merge `main` on 2026-12-18, after the race briefing without a horse name (#159), was `43b3a0ba0dd90233bce586a27b3010a027b1590e`. This branch was opened from `b414e268aaf63bdbaf71ed652a49412779ba1469`, then took Claim Game value at `ef2f2a21e167f0883314166c424fee4e14b0b24e`, and then took that later main. When a live FormFav request fails, meetings, race cards, search, and the A–Z index can answer from FormFav responses already stored (`formfav_archive`, `formfav_snapshots`, and the catalog tables) and from a published racing card when one track matches. The answer says `saved` or `stale` and includes `savedAt` when that time was stored. Nothing is invented. A request FormFav answers 404 stays 404. If nothing is stored, the answer is still 503 `FormFav data isn't available right now.`
+
+No new migration. `migrations/202612120001_formfav_archive.sql` and `migrations/202612270002_formfav_archive.sql` are not applied by this change. `FORMFAV_SAVED=off` stops the database read. It is not set here.
+
+`GET /api/status` still returns `raceData` as `on`, `off`, `checking`, or `failing`. `raceDataDetail.reason` is `missing_key`, `refused`, `timeout`, `quota`, or `upstream`. The key is not included.
+
+To roll this back, deploy `43b3a0ba0dd90233bce586a27b3010a027b1590e` and reload. No tables change. Saved FormFav rows stay. The race briefing and Claim Game value stay with that deploy.
 
 # Race briefing without a horse name
 

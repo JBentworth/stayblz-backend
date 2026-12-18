@@ -12,17 +12,48 @@
 import { noteFormFavResponse } from "./formFavArchive";
 import { applyHrnMeetings, applyHrnRace } from "./hrnRaceMoney";
 import { applyFormFavCardFields, attachStoredCardFields } from "./formFavCardFields";
+import { catalogMeetings, catalogRace, racingRace, readSavedResponse, type SavedBody } from "./formFavSaved";
 import { moneyAmount, presentRaceMoney, purseFromFormFav, resolveClaiming } from "./raceMoney";
 const API = "https://api.formfav.com/v1";
 const TIMEOUT_MS = 8000;
 const MAX_CACHE = 500;
 const MIN = 60_000;
 
+/** Why a FormFav read could not be used. 404 and 400 are not outages and are not replaced with saved data. */
+export type FormFavFailureReason = "missing_key" | "refused" | "timeout" | "quota" | "upstream";
+
 /** A FormFav answer we can't use: 400 = FormFav refused the request, 404 = no such race/person/venue, 503 = unavailable. */
 export class FormFavError extends Error {
-  constructor(readonly status: number) {
+  constructor(
+    readonly status: number,
+    readonly reason: FormFavFailureReason | null = null,
+  ) {
     super(`formfav_${status}`);
   }
+}
+
+export interface FormFavFailure {
+  reason: FormFavFailureReason;
+  httpStatus: number | null;
+  at: string | null;
+}
+
+let lastFailure: FormFavFailure | null = null;
+const failureLogged = new Map<string, number>();
+
+function noteFailure(reason: FormFavFailureReason, httpStatus: number | null) {
+  lastFailure = { reason, httpStatus, at: new Date().toISOString() };
+  const now = Date.now();
+  if ((failureLogged.get(reason) ?? 0) > now) return;
+  failureLogged.set(reason, now + 30_000);
+  console.error(`[formfav] request failed: ${reason}${httpStatus == null ? "" : ` ${httpStatus}`}`);
+}
+
+/** The last outage since this process started. Null once FormFav has answered. The key is never included. */
+export function formFavFailure(): FormFavFailure | null {
+  if (!formFavKey()) return { reason: "missing_key", httpStatus: null, at: null };
+  if (keyAnswer === "ok") return null;
+  return lastFailure;
 }
 
 type Fetcher = (url: string, init?: RequestInit) => Promise<Response>;
@@ -31,8 +62,11 @@ let fetcher: Fetcher | null = null;
 export function setFormFavFetch(fn: Fetcher | null) {
   fetcher = fn;
   keyAnswer = null;
+  lastFailure = null;
+  failureLogged.clear();
   cache.clear();
   inflight.clear();
+  fetchMarks.clear();
   dayHold.clear();
 }
 
@@ -79,8 +113,34 @@ export const raceDataState = (): "on" | "off" | "checking" | "failing" =>
   !formFavKey() ? "off" : keyAnswer === "refused" ? "failing" : keyAnswer === "ok" ? "on" : "checking";
 
 const STALE_MS = 10 * 60_000;
+const SAVED_TTL_MS = 60_000;
 const cache = new Map<string, { at: number; until: number; value: unknown }>();
 const inflight = new Map<string, Promise<unknown>>();
+const fetchMarks = new Map<string, { savedAt: string | null; source: "live" | "archive" | "snapshot" | "memory" }>();
+
+/** Where the last read of this FormFav URL came from. Null before that URL is read. */
+export function formFavMark(path: string, params: Params) {
+  return fetchMarks.get(urlFor(path, params)) ?? null;
+}
+
+function timeoutError(error: unknown) {
+  const name = error && typeof error === "object" && "name" in error ? String((error as { name?: string }).name) : "";
+  return name === "TimeoutError" || name === "AbortError";
+}
+
+function outageReason(status: number): FormFavFailureReason {
+  if (status === 401) return "refused";
+  if (status === 429) return "quota";
+  return "upstream";
+}
+
+async function savedBody(url: string): Promise<SavedBody | null> {
+  try {
+    return await readSavedResponse(url);
+  } catch {
+    return null;
+  }
+}
 
 export type Params = Record<string, string | number | undefined>;
 
@@ -91,39 +151,71 @@ function urlFor(path: string, params: Params) {
   return `${API}${path}${query ? `?${query}` : ""}`;
 }
 
+function useSaved(url: string, saved: SavedBody) {
+  fetchMarks.set(url, { savedAt: saved.savedAt, source: saved.source });
+  return saved.body;
+}
+
 async function fetchUrl(url: string): Promise<any> {
   const key = formFavKey();
-  if (!key) throw new FormFavError(503);
+  if (!key) {
+    const saved = await savedBody(url);
+    if (saved) return useSaved(url, saved);
+    noteFailure("missing_key", null);
+    throw new FormFavError(503, "missing_key");
+  }
   let res: Response;
   try {
     res = await (fetcher ?? fetch)(url, { headers: { "X-API-Key": key, Accept: "application/json" }, signal: AbortSignal.timeout(TIMEOUT_MS) });
-  } catch {
-    throw new FormFavError(503);
+  } catch (error) {
+    const reason = timeoutError(error) ? "timeout" : "upstream";
+    const saved = await savedBody(url);
+    if (saved) return useSaved(url, saved);
+    noteFailure(reason, null);
+    throw new FormFavError(503, reason);
   }
   noteKeyAnswer(res.status, res.ok);
-  if (!res.ok) throw new FormFavError(res.status === 404 ? 404 : res.status === 400 || res.status === 422 ? 400 : 503);
-  try {
-    const body = await res.json();
-    // Copy the raw body aside. A failed copy must not turn a good FormFav answer into an error.
+  if (res.ok) {
     try {
-      noteFormFavResponse(url, res.status, body);
+      const body = await res.json();
+      // Copy the raw body aside. A failed copy must not turn a good FormFav answer into an error.
+      try {
+        noteFormFavResponse(url, res.status, body);
+      } catch (error) {
+        const detail = ((error as { message?: string })?.message ?? "no detail").replace(/fk_[A-Za-z0-9_-]+/g, "[redacted]");
+        console.error("[formfav-archive] save failed:", detail.slice(0, 180));
+      }
+      lastFailure = null;
+      fetchMarks.set(url, { savedAt: null, source: "live" });
+      return body;
     } catch (error) {
-      const detail = ((error as { message?: string })?.message ?? "no detail").replace(/fk_[A-Za-z0-9_-]+/g, "[redacted]");
-      console.error("[formfav-archive] save failed:", detail.slice(0, 180));
+      if (error instanceof FormFavError) throw error;
+      const saved = await savedBody(url);
+      if (saved) return useSaved(url, saved);
+      noteFailure("upstream", res.status);
+      throw new FormFavError(503, "upstream");
     }
-    return body;
-  } catch (error) {
-    if (error instanceof FormFavError) throw error;
-    throw new FormFavError(503);
   }
+  if (res.status === 404) throw new FormFavError(404);
+  if (res.status === 400 || res.status === 422) throw new FormFavError(400);
+  const reason = outageReason(res.status);
+  const saved = await savedBody(url);
+  if (saved) return useSaved(url, saved);
+  noteFailure(reason, res.status);
+  throw new FormFavError(503, reason);
 }
 
 /** One uncached GET (for the A–Z index in lib/formFavIndex.ts, which keeps its own copy of what it reads). */
 export const fetchJson = (path: string, params: Params) => fetchUrl(urlFor(path, params));
 
-/** GET path?params → shape(body), cached for ttl(body) ms. */
+function marked<T>(url: string, value: T): T {
+  const mark = fetchMarks.get(url);
+  if (!mark?.savedAt || !value || typeof value !== "object" || Array.isArray(value)) return value;
+  return { ...(value as object), saved: true, stale: true, savedAt: mark.savedAt, source: mark.source } as T;
+}
+
+/** GET path?params → shape(body), cached for ttl(body) ms. A missing key still reads saved data. */
 async function call<T>(path: string, params: Params, ttl: number | ((body: any) => number), shape: (body: any) => T): Promise<T> {
-  if (!formFavKey()) throw new FormFavError(503);
   const url = urlFor(path, params);
   const hit = cache.get(url);
   if (hit && Date.now() < hit.until) return hit.value as T;
@@ -131,8 +223,9 @@ async function call<T>(path: string, params: Params, ttl: number | ((body: any) 
   if (running) return running as Promise<T>;
   const job = (async () => {
     const body = await fetchUrl(url);
-    const value = shape(body);
-    const life = typeof ttl === "function" ? ttl(body) : ttl;
+    const value = marked(url, shape(body));
+    const asked = typeof ttl === "function" ? ttl(body) : ttl;
+    const life = fetchMarks.get(url)?.savedAt ? Math.min(asked, SAVED_TTL_MS) : asked;
     cache.set(url, { at: Date.now(), until: Date.now() + life, value });
     while (cache.size > MAX_CACHE) cache.delete(cache.keys().next().value as string);
     return value;
@@ -143,7 +236,17 @@ async function call<T>(path: string, params: Params, ttl: number | ((body: any) 
   } catch (error) {
     // Upstream timeout or quota: serve the last good body for a few minutes instead of 503.
     const stale = cache.get(url);
-    if (error instanceof FormFavError && error.status === 503 && stale && Date.now() - stale.at < STALE_MS) return stale.value as T;
+    if (error instanceof FormFavError && error.status === 503 && stale && Date.now() - stale.at < STALE_MS) {
+      const value = stale.value;
+      if (value && typeof value === "object" && !Array.isArray(value)) {
+        const row = value as { saved?: boolean; savedAt?: string };
+        if (row.saved) return { ...row, stale: true } as T;
+        const savedAt = new Date(stale.at).toISOString();
+        fetchMarks.set(url, { savedAt, source: "memory" });
+        return { ...row, stale: true, saved: false, savedAt, source: "memory" } as T;
+      }
+      return value as T;
+    }
     throw error;
   } finally {
     inflight.delete(url);
@@ -355,11 +458,27 @@ function days(from: string, to: string) {
   return out;
 }
 
+function jobKey(job: Where) {
+  return `${job.date}|${job.raceCode}|${job.timezone}`;
+}
+
+function savedStamp(parts: Array<{ saved?: boolean; stale?: boolean; savedAt?: string | null }>) {
+  const saved = parts.some((part) => part.saved === true);
+  const stale = parts.some((part) => part.stale === true || part.saved === true);
+  if (!saved && !stale) return {};
+  const savedAt = parts
+    .map((part) => (typeof part.savedAt === "string" ? part.savedAt : null))
+    .filter((part): part is string => !!part)
+    .sort()[0] ?? null;
+  return { saved, stale: true as const, savedAt, source: saved ? ("saved" as const) : ("memory" as const) };
+}
+
 /**
  * Meetings for every day in from…to, every chosen code and time zone, kept to the chosen countries. The same meeting
  * seen under both zones (or both sides of midnight) is listed once, under the first day/zone it was found. Each meeting
  * carries the date, code and zone FormFav knows it by, which is what opening one of its races needs.
- * Some lookups failing still returns the rest (`partial: true`); all failing is an error.
+ * Some lookups failing still returns the rest (`partial: true`). A failed lookup is filled from a saved FormFav body
+ * or the catalog when one was stored. All failing, with nothing saved, is an error.
  */
 export async function meetings(q: MeetingsQuery) {
   const jobs: Where[] = [];
@@ -375,55 +494,101 @@ export async function meetings(q: MeetingsQuery) {
     ),
   );
   const failed = settled.filter((row) => row.status === "rejected");
-  if (jobs.length && failed.length === jobs.length) {
+  const outage = failed.filter((row) => row.reason instanceof FormFavError && row.reason.status === 503);
+  const catalog = outage.length ? await catalogMeetings(q).catch(() => null) : null;
+  const covered = new Set<string>();
+  if (jobs.length && failed.length === jobs.length && !catalog?.meetings.length) {
     const recovered: HeldMeeting[] = [];
+    const times: string[] = [];
     for (const date of days(q.from, q.to)) {
-      const held = heldDay(date, q);
-      if (held) recovered.push(...held);
+      const hit = dayHold.get(dayKey(date, q));
+      if (!hit || Date.now() - hit.at > DAY_HOLD_MS) continue;
+      times.push(new Date(hit.at).toISOString());
+      recovered.push(...hit.meetings);
     }
     if (!recovered.length) throw (failed[0] as { reason: unknown }).reason;
-    return applyHrnMeetings({ from: q.from, to: q.to, partial: true, stale: true, meetings: recovered });
+    return applyHrnMeetings({
+      from: q.from,
+      to: q.to,
+      partial: true,
+      stale: true,
+      saved: false,
+      savedAt: times.sort()[0] ?? null,
+      source: "memory",
+      meetings: recovered,
+    });
   }
 
   const seen = new Set<string>();
-  const out: Array<HeldMeeting & { slug: string; country: string; firstStart: string }> = [];
+  const out: Array<HeldMeeting & { slug: string; country: string; firstStart: string; savedAt?: string | null }> = [];
+  const pushMeeting = (
+    meeting: {
+      track: string | null;
+      slug: string | null;
+      country: string | null;
+      abandoned: boolean;
+      races: unknown[];
+      date?: string;
+      raceCode?: string;
+      timezone?: string;
+      savedAt?: string | null;
+    },
+    raceCode: string,
+    fallbackDate: string,
+    timezone: string,
+  ) => {
+    if (!meeting.slug || !meeting.country || !q.countries.includes(meeting.country)) return;
+    const first = (meeting.races as Array<{ startTime?: string | null }>).find((race) => race.startTime)?.startTime ?? fallbackDate;
+    const key = `${raceCode}|${meeting.country}|${meeting.slug}|${first.slice(0, 13)}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push({
+      track: meeting.track,
+      slug: meeting.slug,
+      country: meeting.country,
+      abandoned: meeting.abandoned,
+      races: meeting.races,
+      date: meeting.date ?? fallbackDate,
+      raceCode: meeting.raceCode ?? raceCode,
+      timezone: meeting.timezone ?? timezone,
+      savedAt: meeting.savedAt,
+      firstStart: first,
+    });
+  };
+  const marks: Array<{ saved?: boolean; stale?: boolean; savedAt?: string | null }> = [];
   for (const row of settled) {
     if (row.status !== "fulfilled") continue;
-    for (const m of row.value.meetings) {
-      if (!m.slug || !m.country || !q.countries.includes(m.country)) continue;
-      const first = m.races.find((r) => r.startTime)?.startTime ?? row.job.date;
-      const key = `${row.job.raceCode}|${m.country}|${m.slug}|${first.slice(0, 13)}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      out.push({
-        track: m.track,
-        slug: m.slug,
-        country: m.country,
-        abandoned: m.abandoned,
-        races: m.races,
-        date: row.job.date,
-        raceCode: row.job.raceCode,
-        timezone: row.job.timezone,
-        firstStart: first,
-      });
-    }
+    const stamp = row.value as { saved?: boolean; stale?: boolean; savedAt?: string | null };
+    marks.push(stamp);
+    for (const meeting of row.value.meetings) pushMeeting(stamp.savedAt ? { ...meeting, savedAt: stamp.savedAt } : meeting, row.job.raceCode, row.job.date, row.job.timezone);
   }
+  for (const meeting of catalog?.meetings ?? []) {
+    const key = jobKey({ date: meeting.date, raceCode: meeting.raceCode as RaceCode, timezone: meeting.timezone });
+    if (!outage.some((row) => jobKey(row.job) === key)) continue;
+    covered.add(key);
+    marks.push({ saved: true, stale: true, savedAt: meeting.savedAt });
+    pushMeeting(meeting, meeting.raceCode, meeting.date, meeting.timezone);
+  }
+  if (!out.length && failed.length === jobs.length) throw (failed[0] as { reason: unknown }).reason;
   out.sort((a, b) => a.firstStart.localeCompare(b.firstStart) || (a.track ?? "").localeCompare(b.track ?? ""));
   const byDate = new Map<string, HeldMeeting[]>();
   for (const row of out) {
-    const { firstStart: _first, ...meeting } = row;
+    const { firstStart: _first, savedAt: _saved, ...meeting } = row;
     const list = byDate.get(meeting.date) ?? [];
     list.push(meeting);
     byDate.set(meeting.date, list);
   }
   for (const date of days(q.from, q.to)) {
     const dayJobs = settled.filter((row) => row.job.date === date);
-    if (dayJobs.some((row) => row.status === "fulfilled")) rememberDay(date, q, byDate.get(date) ?? []);
+    const live = dayJobs.filter((row) => row.status === "fulfilled") as Array<{ status: "fulfilled"; value: { saved?: boolean; stale?: boolean } }>;
+    if (live.length && live.every((row) => !row.value.saved && !row.value.stale)) rememberDay(date, q, byDate.get(date) ?? []);
   }
+  const missed = outage.filter((row) => !covered.has(jobKey(row.job)) && !settled.some((item) => item.status === "fulfilled" && jobKey(item.job) === jobKey(row.job)));
   return applyHrnMeetings({
     from: q.from,
     to: q.to,
-    partial: failed.length > 0,
+    partial: missed.length > 0 || failed.some((row) => !(row.reason instanceof FormFavError) || row.reason.status !== 503),
+    ...savedStamp(marks),
     meetings: out.map(({ firstStart: _first, ...meeting }) => meeting),
   });
 }
@@ -520,17 +685,60 @@ function results(w: RaceWhere) {
   });
 }
 
+async function savedCard(w: RaceWhere) {
+  return (await catalogRace(w).catch(() => null)) ?? (await racingRace(w).catch(() => null));
+}
+
 /** The race card alone (cached like the rest): what lib/formFavSync.ts reads a horse's sex, age and pedigree from. */
-export const raceCard = (w: RaceWhere) => form(w);
+export async function raceCard(w: RaceWhere) {
+  try {
+    return await form(w);
+  } catch (error) {
+    if (error instanceof FormFavError && (error.status === 404 || error.status === 400)) throw error;
+    const saved = await savedCard(w);
+    if (!saved) throw error;
+    return saved.form as Awaited<ReturnType<typeof form>>;
+  }
+}
+
+function liftSaved(parts: Array<Record<string, unknown> | null>) {
+  const times = parts
+    .map((part) => (part?.saved === true && typeof part.savedAt === "string" ? part.savedAt : null))
+    .filter((part): part is string => !!part)
+    .sort();
+  const saved = parts.some((part) => part?.saved === true);
+  for (const part of parts) {
+    if (!part) continue;
+    delete part.saved;
+    delete part.stale;
+    delete part.savedAt;
+    delete part.source;
+  }
+  return saved ? { saved: true as const, stale: true as const, savedAt: times[0] ?? null, source: "saved" as const } : {};
+}
 
 /** One race: form (required) plus predictions and results when FormFav has them (else null). */
 export async function race(w: RaceWhere) {
   const [f, p, r] = await Promise.allSettled([form(w), predictions(w), results(w)]);
-  if (f.status === "rejected") throw f.reason;
+  let formValue: Record<string, unknown> | null = f.status === "fulfilled" ? (f.value as Record<string, unknown>) : null;
+  let predictionsValue: Record<string, unknown> | null = p.status === "fulfilled" ? (p.value as Record<string, unknown>) : null;
+  let resultsValue: Record<string, unknown> | null = r.status === "fulfilled" ? (r.value as Record<string, unknown>) : null;
+  let fallback: { saved: true; stale: true; savedAt: string | null; source: "saved" } | null = null;
+  if (!formValue) {
+    const reason = f.status === "rejected" ? f.reason : new FormFavError(503, "upstream");
+    if (reason instanceof FormFavError && (reason.status === 404 || reason.status === 400)) throw reason;
+    const saved = await savedCard(w);
+    if (!saved) throw reason;
+    formValue = saved.form;
+    predictionsValue = (saved.predictions as Record<string, unknown> | null) ?? null;
+    resultsValue = (saved.results as Record<string, unknown> | null) ?? null;
+    fallback = { saved: true, stale: true, savedAt: saved.savedAt, source: "saved" };
+  }
+  const stamp = fallback ?? liftSaved([formValue, predictionsValue, resultsValue]);
   // Predictions and results are extras: missing (404), not on the plan, or a hiccup there shouldn't hide the form.
-  const optional = <T>(s: PromiseSettledResult<T>) => (s.status === "fulfilled" ? s.value : null);
-  const body = await applyHrnRace({ form: f.value, predictions: optional(p), results: optional(r) }, w);
-  return attachStoredCardFields(body, w);
+  const body = await applyHrnRace({ form: formValue, predictions: predictionsValue, results: resultsValue } as { form: typeof formValue; predictions: typeof predictionsValue; results: typeof resultsValue }, w);
+  const marked = await attachStoredCardFields(body as { form: { track?: string | null; surface?: string | null; runners?: Record<string, unknown>[] } }, w);
+  return { ...marked, ...stamp };
 }
 
 export type SearchKind = "jockey" | "trainer" | "runner";
