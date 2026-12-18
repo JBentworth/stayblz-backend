@@ -241,8 +241,9 @@ function hitFrom(row: IndexHit, ask: { name: string; sire: string; dam: string; 
   };
 }
 
-export async function builtQhForRow(row: { house: string; sale_code: string; hip: string; sale_name: string; source_url: string; catalog_url: string; sire: string; dam: string; registered_name?: string; fetched_at?: string; sale_date?: string | null; foaling_year?: number | null; sex?: string; color?: string; consignor?: string; page_no?: number | null; sale_year?: number | null }): Promise<BuiltCatalog | null> {
-  if (!qhCatalogsOn()) return null;
+export async function builtQhForRow(row: { house: string; sale_code: string; hip: string; sale_name: string; source_url: string; catalog_url: string; sire: string; dam: string; registered_name?: string; fetched_at?: string; sale_date?: string | null; foaling_year?: number | null; sex?: string; color?: string; consignor?: string; page_no?: number | null; sale_year?: number | null }, options?: { stored?: boolean }): Promise<BuiltCatalog | null> {
+  // Search stays behind the flag. A hip the reader already opened uses the page on file.
+  if (!options?.stored && !qhCatalogsOn()) return null;
   const page = await supabase.from("catalog_qh_pages").select("page_text,source_url,fetched_at,page_no").eq("house", row.house).eq("sale_code", row.sale_code).eq("hip", row.hip).maybeSingle();
   if (page.error || !page.data?.page_text) return null;
   const parsed = parseQhPage(page.data.page_text);

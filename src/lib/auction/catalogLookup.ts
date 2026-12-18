@@ -10,7 +10,7 @@ import { prepareCatalogPdf, previewOf } from "./catalogOpen";
 import { BLACK_TYPE_NOTE, type IndexFacts } from "./catalogAccuracy";
 import { catalogChargeCents, catalogPriceCents, catalogStripe, takeCatalogSlot } from "./catalogPay";
 import { CATALOG_PARSER_VERSION } from "./catalogAccuracy";
-import { catalogPaywallOn, qhCatalogsOn } from "../features";
+import { catalogPaywallOn } from "../features";
 import { sourceLine } from "./catalogMatch";
 import { catalogDate, pedigreeFrom, sourceLabel, type BuiltCatalog } from "./catalogBuild";
 import type { CatalogSource } from "./catalogPage";
@@ -383,8 +383,7 @@ export async function openIndexedHip(input: { hipIndexId: string; buyerId: strin
   if (!row) return { error: "That catalog hip is not on file.", status: 404 };
   const preview = previewFor(row);
   if (isQhHouse(row.house)) {
-    if (!qhCatalogsOn()) return { state: "unavailable", charged: false, ...stripPreview(preview), warnings: ["Quarter Horse catalogs are turned off."] };
-    const built = await builtQhForRow(row).catch(() => null);
+    const built = await builtQhForRow(row, { stored: true }).catch(() => null);
     if (!built) return { state: "unavailable", charged: false, ...stripPreview(preview), warnings: ["That Quarter Horse catalog page is not on file."] };
     return { state: "page", page: withSource(built as unknown as Record<string, unknown>, row), charged: false };
   }
