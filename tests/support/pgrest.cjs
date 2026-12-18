@@ -333,6 +333,8 @@ const MIGRATIONS = [
   "202612270004_onboarding_funnel_and_hooks.sql",
   // Not applied to production. Barn-client Stayblz invites and the linked member column.
   "202612280001_billing_client_stayblz_invites.sql",
+  // Not applied to production. Claim Game consent, scouting profile, watchlist, and Danny scout briefs.
+  "202612280002_claim_game.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */

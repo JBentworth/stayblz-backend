@@ -1,0 +1,1482 @@
+import { createHash } from "node:crypto";
+import { supabase } from "./supabase";
+import { schemaMissing, warnOnce } from "./schemaGap";
+import { utahToday } from "./appTime";
+import { hasActivePaymentMethod } from "./billing/engine";
+import { BillingError } from "./billing/errors";
+import {
+  claimingFromText,
+  isClaimingRace,
+  moneyAmount,
+  purseFromFormFav,
+  resolveClaiming,
+} from "./raceMoney";
+
+/**
+ * Stayblz Claim Game. $99/month is Stayblz's own price for this subscription.
+ * It is not a third-party pass-through. No separate Stayblz Pro amount is seeded in
+ * billing_catalog. An active subscription in the `pro` family, or one whose features
+ * include `pro` or `claim_game`, can open Claim Game without a second card on file.
+ * The price shown and the price recorded on consent stay $99/month.
+ * Claim Game never charges a historical race and never invents a horse.
+ */
+export const CLAIM_GAME_CONSENT_VERSION = "claim-game-2026-12-17";
+export const CLAIM_GAME_PLAN_NAME = "Stayblz Claim Game";
+export const CLAIM_GAME_PRO_NAME = "Stayblz Pro";
+export const BILLING_RETURN_PATH = "/billing/methods?returnTo=/claim-game";
+export const PAYMENT_REQUIRED_BODY = {
+  error: "Add a payment method to unlock Claim Game.",
+  code: "PAYMENT_METHOD_REQUIRED",
+  returnTo: BILLING_RETURN_PATH,
+} as const;
+
+const DEFAULT_PRICE_CENTS = 9900;
+const DEFAULT_DAYS = 14;
+const SCAN_LIMIT = 8000;
+const BRIEF_LIMIT = 1000;
+const REVIEW_STATUSES = ["new", "shortlisted", "watching", "claimed", "dismissed"] as const;
+const REPORT_STATUSES = ["published", "draft", "archived"] as const;
+const CLOSED = new Set(["final", "official", "resulted", "abandoned", "cancelled", "canceled", "complete", "completed"]);
+
+export const TIERS = [
+  { id: "under_15", label: "Under $15,000", min: 0, max: 14999 },
+  { id: "15_25", label: "$15,000 to $24,999", min: 15000, max: 24999 },
+  { id: "25_50", label: "$25,000 to $49,999", min: 25000, max: 49999 },
+  { id: "50_100", label: "$50,000 to $99,999", min: 50000, max: 99999 },
+  { id: "100_plus", label: "$100,000+", min: 100000, max: null },
+] as const;
+
+export class ClaimGameUnavailable extends Error {
+  readonly status = 503;
+  readonly code = "claim_game_unavailable";
+  constructor(message = "Claim Game isn't ready yet.") {
+    super(message);
+  }
+}
+
+type Row = Record<string, any>;
+
+export interface BoardEntry {
+  horseKey: string;
+  horseName: string;
+  sire: string | null;
+  dam: string | null;
+  damSire: string | null;
+  sex: string | null;
+  age: number | null;
+  trackName: string | null;
+  trackSlug: string | null;
+  raceNumber: number | null;
+  raceDate: string;
+  postTime: string | null;
+  claimingPrice: number;
+  purse: number | null;
+  raceConditions: string | null;
+  isOptionalClaiming: boolean;
+  optionalClaimingNote: string | null;
+  reEntered: boolean;
+  reEnteredNote: string | null;
+  notChecked: string[];
+  watchlistItem: Record<string, unknown> | null;
+  claimingLabel: string;
+  summaryNotes: string | null;
+  crossNotes: string | null;
+  scoutAgentName: string | null;
+  scoutBriefId: string | null;
+  reportId: string | null;
+  reviewStatus: string | null;
+  equibaseUrl: string | null;
+  source: "formfav" | "racing" | "scout_brief";
+}
+
+export interface ClaimGameStatus {
+  available: boolean;
+  hasAccess: boolean;
+  hasConsent: boolean;
+  hasPaymentMethod: boolean;
+  includedInPro: boolean;
+  planName: string;
+  priceCents: number;
+  priceFormatted: string;
+  interval: string;
+  consentVersion: string;
+  consentText: string;
+  billingReturnPath: string;
+  billingDown: boolean;
+}
+
+export function claimGamePriceCents() {
+  const raw = (process.env.CLAIM_GAME_PRICE_CENTS ?? "").trim();
+  if (!/^\d+$/.test(raw)) return DEFAULT_PRICE_CENTS;
+  const value = Number(raw);
+  return value <= 1_000_000 ? value : DEFAULT_PRICE_CENTS;
+}
+
+export function formatMonthly(cents: number) {
+  const dollars = cents / 100;
+  const body = Number.isInteger(dollars) ? String(dollars) : dollars.toFixed(2);
+  return `$${body}/month`;
+}
+
+export function consentCopy(cents: number) {
+  return `Stayblz Claim Game is ${formatMonthly(cents)}, billed monthly. This is a Stayblz price. It covers upcoming and active claiming entries only. Historical races are not charged. I agree to this Stayblz price.`;
+}
+
+export function tierFor(price: number) {
+  return TIERS.find((tier) => price >= tier.min && (tier.max == null || price <= tier.max)) ?? TIERS[TIERS.length - 1];
+}
+
+export function groupTiers(entries: BoardEntry[]) {
+  const buckets = TIERS.map((tier) => ({ ...tier, entries: [] as BoardEntry[] }));
+  for (const entry of entries) {
+    const tier = tierFor(entry.claimingPrice);
+    const bucket = buckets.find((item) => item.id === tier.id);
+    if (bucket) bucket.entries.push(entry);
+  }
+  return buckets
+    .filter((bucket) => bucket.entries.length > 0)
+    .map((bucket) => ({ id: bucket.id, label: bucket.label, min: bucket.min, max: bucket.max, entries: bucket.entries }));
+}
+
+export function addDays(iso: string, days: number) {
+  const [year, month, day] = iso.split("-").map(Number);
+  const date = new Date(Date.UTC(year, month - 1, day));
+  date.setUTCDate(date.getUTCDate() + days);
+  return date.toISOString().slice(0, 10);
+}
+
+export function dayOf(value: unknown): string | null {
+  if (value instanceof Date && !Number.isNaN(value.getTime())) return value.toISOString().slice(0, 10);
+  if (typeof value !== "string") return null;
+  const match = value.match(/^(\d{4}-\d{2}-\d{2})/);
+  return match ? match[1] : null;
+}
+
+export function isHistoricalRace(raceDate: string, today = utahToday()) {
+  return raceDate < today;
+}
+
+export function claimHorseKey(name: string, raceDate: string, trackOrRef: string) {
+  const fold = (value: string) => value.trim().toLowerCase().replace(/[^a-z0-9]+/g, " ").replace(/\s+/g, " ").trim();
+  const track = fold(trackOrRef).replace(/ /g, "-");
+  return `${fold(name)}|${raceDate}|${track}`.slice(0, 180);
+}
+
+export function hashIp(ip: string | null) {
+  if (!ip || ip === "unknown") return null;
+  return createHash("sha256").update(ip).digest("hex");
+}
+
+function blank(value: unknown, max: number): string | null {
+  if (value == null) return null;
+  const text = String(value).trim();
+  if (!text) return null;
+  return text.slice(0, max);
+}
+
+function objectOf(value: unknown): Row {
+  return value && typeof value === "object" && !Array.isArray(value) ? (value as Row) : {};
+}
+
+function textList(value: unknown): string[] {
+  if (Array.isArray(value)) return value.map((item) => String(item));
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (trimmed.startsWith("{") && trimmed.endsWith("}") && !trimmed.startsWith("{[")) {
+      return trimmed
+        .slice(1, -1)
+        .split(",")
+        .map((item) => item.trim().replace(/^"|"$/g, ""))
+        .filter(Boolean);
+    }
+    try {
+      const parsed = JSON.parse(trimmed);
+      if (Array.isArray(parsed)) return parsed.map((item) => String(item));
+    } catch {
+      return [];
+    }
+  }
+  return [];
+}
+
+function jsonArray(value: unknown) {
+  return JSON.stringify(textList(value));
+}
+
+function httpsOrNull(value: unknown) {
+  const url = blank(value, 500);
+  if (!url) return null;
+  return url.startsWith("https://") ? url : undefined;
+}
+
+function wholePrice(value: unknown) {
+  const amount = moneyAmount(value);
+  if (amount == null || amount > 2_000_000_000) return null;
+  return amount;
+}
+
+function priceInClaimingColumn(value: unknown) {
+  const text = blank(value, 80);
+  if (!text) return null;
+  const parsed = claimingFromText(text);
+  if (parsed?.price) return parsed.price;
+  const bare = text.match(/\$?\s*(\d{1,3}(?:,\d{3})+|\d{4,7})/);
+  if (!bare) return null;
+  const amount = wholePrice(bare[1].replace(/,/g, ""));
+  return amount != null && amount >= 1000 ? amount : null;
+}
+
+function firstMoney(source: Row, keys: string[]) {
+  for (const key of keys) {
+    if (key in source) {
+      const amount = wholePrice(source[key]);
+      if (amount != null) return amount;
+    }
+  }
+  return null;
+}
+
+function joined(parts: unknown[]) {
+  return parts.filter((part) => typeof part === "string" && part.trim()).join(" ");
+}
+
+function isOptionalClaim(...parts: unknown[]) {
+  return /optional\s+claim|\bocl\b/i.test(joined(parts));
+}
+
+function isMaidenClaim(...parts: unknown[]) {
+  return /\bmaiden\b|\bmcl\b/i.test(joined(parts));
+}
+
+export function claimingLabelFor(price: number, optional: boolean, maiden: boolean) {
+  const money = `$${price.toLocaleString("en-US")}`;
+  if (optional && maiden) return `CLAIM FOR ${money} (maiden-optional tag)`;
+  if (optional) return `CLAIM FOR ${money} (optional claiming)`;
+  return `CLAIM FOR ${money}`;
+}
+
+const OPTIONAL_NOTE = "Optional claiming. Confirm the horse is entered to be claimed.";
+const ARCHIVE_NOTE = "Seen in an earlier archived entry.";
+
+function closedStatus(status: unknown, abandoned: unknown) {
+  if (abandoned === true) return true;
+  return CLOSED.has(String(status ?? "").trim().toLowerCase());
+}
+
+function refOf(details: Row) {
+  return blank(details.horse_refno ?? details.horseRefno ?? details.refno ?? details.referenceNumber, 40);
+}
+
+function damSireOf(details: Row, fallback?: unknown) {
+  return blank(details.damSire ?? details.dam_sire ?? details.damsire ?? fallback, 120);
+}
+
+function equibaseOf(details: Row) {
+  const url = details.equibaseUrl ?? details.equibase_url ?? details.equibase;
+  const parsed = httpsOrNull(url);
+  return parsed === undefined ? null : parsed;
+}
+
+function notCheckedList(raw: unknown, watch: Row | null) {
+  const published = textList(raw)
+    .map((item) => item.trim().toLowerCase())
+    .filter((item) => /^[a-z][a-z0-9_-]{1,20}$/.test(item))
+    .slice(0, 8);
+  let list = published.length ? published : ["sales", "vet"];
+  if (watch?.sales_checked === true) list = list.filter((item) => item !== "sales");
+  if (watch?.vet_checked === true) list = list.filter((item) => item !== "vet");
+  return list;
+}
+
+function fill(entry: BoardEntry, patch: Partial<BoardEntry>) {
+  const keys = Object.keys(patch) as (keyof BoardEntry)[];
+  for (const key of keys) {
+    const next = patch[key];
+    if (next == null || next === "") continue;
+    const current = entry[key];
+    if (current == null || current === "" || (Array.isArray(current) && current.length === 0 && Array.isArray(next))) {
+      (entry as unknown as Row)[key] = next;
+    }
+  }
+}
+
+async function rows(table: string, build: (query: ReturnType<typeof supabase.from>) => PromiseLike<{ data: Row[] | null; error: { code?: string; message?: string } | null }>) {
+  const result = await build(supabase.from(table));
+  if (result.error) {
+    if (schemaMissing(result.error)) {
+      warnOnce(`claim-game-${table}`, `[claim-game] ${table} is not available yet.`);
+      return { rows: [] as Row[], missing: true };
+    }
+    warnOnce(`claim-game-${table}-error`, `[claim-game] ${table} could not be read.`);
+    return { rows: [] as Row[], missing: false };
+  }
+  return { rows: (result.data ?? []) as Row[], missing: false };
+}
+
+async function paymentOnFile(userId: string) {
+  try {
+    const status = await hasActivePaymentMethod(userId);
+    return { hasPaymentMethod: status.hasPaymentMethodOnFile, billingDown: false };
+  } catch (error) {
+    if (error instanceof BillingError) return { hasPaymentMethod: false, billingDown: error.code === "billing_unavailable" };
+    throw error;
+  }
+}
+
+async function proSubscription(userId: string) {
+  const found = await supabase
+    .from("billing_subscriptions")
+    .select("plan_id,family,status,interval")
+    .eq("account_id", userId)
+    .in("status", ["trialing", "active", "past_due"])
+    .limit(20);
+  if (found.error || !found.data?.length) return null;
+  const subs = found.data as Row[];
+  const ids = [...new Set(subs.map((row) => String(row.plan_id ?? "")).filter(Boolean))];
+  let catalog: Row[] = [];
+  if (ids.length) {
+    const plans = await supabase.from("billing_catalog").select("id,family,name,features,interval").in("id", ids).limit(20);
+    if (!plans.error) catalog = (plans.data ?? []) as Row[];
+  }
+  for (const row of subs) {
+    const plan = catalog.find((item) => item.id === row.plan_id);
+    const features = textList(plan?.features);
+    const family = String(plan?.family ?? row.family ?? "");
+    const id = String(row.plan_id ?? "");
+    const included = family === "pro" || id === "stayblz_pro" || id === "claim_game_pro" || features.includes("pro") || features.includes("claim_game");
+    if (!included) continue;
+    return {
+      interval: String(plan?.interval ?? row.interval ?? "month"),
+      name: CLAIM_GAME_PRO_NAME,
+    };
+  }
+  return null;
+}
+
+function statusFrom(input: {
+  available: boolean;
+  hasConsent: boolean;
+  hasPaymentMethod: boolean;
+  includedInPro: boolean;
+  interval: string;
+  billingDown: boolean;
+}): ClaimGameStatus {
+  const cents = claimGamePriceCents();
+  const hasUnlock = input.hasPaymentMethod || input.includedInPro;
+  return {
+    available: input.available,
+    hasAccess: input.available && hasUnlock && input.hasConsent,
+    hasConsent: input.hasConsent,
+    hasPaymentMethod: input.hasPaymentMethod,
+    includedInPro: input.includedInPro,
+    planName: CLAIM_GAME_PLAN_NAME,
+    priceCents: cents,
+    priceFormatted: formatMonthly(cents),
+    interval: "month",
+    consentVersion: CLAIM_GAME_CONSENT_VERSION,
+    consentText: consentCopy(cents),
+    billingReturnPath: BILLING_RETURN_PATH,
+    billingDown: input.billingDown,
+  };
+}
+
+export function publicStatus(status: ClaimGameStatus) {
+  return {
+    available: status.available,
+    hasAccess: status.hasAccess,
+    hasConsent: status.hasConsent,
+    hasPaymentMethod: status.hasPaymentMethod,
+    includedInPro: status.includedInPro,
+    planName: status.planName,
+    priceCents: status.priceCents,
+    priceFormatted: status.priceFormatted,
+    interval: status.interval,
+    consentVersion: status.consentVersion,
+    consentText: status.consentText,
+    billingReturnPath: status.billingReturnPath,
+  };
+}
+
+export async function loadStatus(userId: string): Promise<ClaimGameStatus> {
+  const [payment, pro] = await Promise.all([paymentOnFile(userId), proSubscription(userId)]);
+  const probe = await supabase.from("claim_game_consents").select("id,consent_version,price_cents,currency").eq("user_id", userId).limit(20);
+  if (probe.error) {
+    if (!schemaMissing(probe.error)) warnOnce("claim-game-consents-error", "[claim-game] consent records could not be read.");
+    return statusFrom({
+      available: false,
+      hasConsent: false,
+      hasPaymentMethod: payment.hasPaymentMethod,
+      includedInPro: !!pro,
+      interval: pro?.interval ?? "month",
+      billingDown: payment.billingDown,
+    });
+  }
+  const cents = claimGamePriceCents();
+  const rows = (probe.data ?? []) as Row[];
+  const hasConsent = rows.some(
+    (row) => row.consent_version === CLAIM_GAME_CONSENT_VERSION && Number(row.price_cents) === cents && row.currency === "usd",
+  );
+  return statusFrom({
+    available: true,
+    hasConsent,
+    hasPaymentMethod: payment.hasPaymentMethod,
+    includedInPro: !!pro,
+    interval: pro?.interval ?? "month",
+    billingDown: payment.billingDown,
+  });
+}
+
+export function assertUnlocked(status: ClaimGameStatus) {
+  if (!status.available) throw new ClaimGameUnavailable();
+  if (status.billingDown && !status.includedInPro) {
+    throw new BillingError(503, "billing_unavailable", "Billing is temporarily unavailable. Please try again.");
+  }
+  if (!status.hasPaymentMethod && !status.includedInPro) {
+    const error = new BillingError(402, PAYMENT_REQUIRED_BODY.code, PAYMENT_REQUIRED_BODY.error);
+    (error as BillingError & { body: typeof PAYMENT_REQUIRED_BODY }).body = PAYMENT_REQUIRED_BODY;
+    throw error;
+  }
+  if (!status.hasConsent) {
+    throw new BillingError(402, "CONSENT_REQUIRED", "Approve the Stayblz Claim Game price before opening the board.", publicStatus(status));
+  }
+}
+
+export async function recordConsent(userId: string, ip: string | null, userAgent: string | null) {
+  const status = await loadStatus(userId);
+  if (!status.available) throw new ClaimGameUnavailable();
+  if (status.billingDown && !status.includedInPro) {
+    throw new BillingError(503, "billing_unavailable", "Billing is temporarily unavailable. Please try again.");
+  }
+  if (!status.hasPaymentMethod && !status.includedInPro) {
+    const error = new BillingError(402, PAYMENT_REQUIRED_BODY.code, PAYMENT_REQUIRED_BODY.error);
+    (error as BillingError & { body: typeof PAYMENT_REQUIRED_BODY }).body = PAYMENT_REQUIRED_BODY;
+    throw error;
+  }
+  const { error } = await supabase.from("claim_game_consents").insert({
+    user_id: userId,
+    consent_version: status.consentVersion,
+    price_cents: status.priceCents,
+    currency: "usd",
+    consent_text: status.consentText,
+    ip_hash: hashIp(ip),
+    user_agent: blank(userAgent, 300),
+  });
+  if (error) {
+    if (schemaMissing(error)) throw new ClaimGameUnavailable();
+    throw new ClaimGameUnavailable("The approval couldn't be saved. Try again.");
+  }
+  return loadStatus(userId);
+}
+
+export function profileView(row: Row | null) {
+  return {
+    minClaimPrice: row?.min_claim_price ?? null,
+    maxClaimPrice: row?.max_claim_price ?? null,
+    sexFilter: row?.sex_filter ?? null,
+    targetStallion: row?.target_stallion ?? null,
+    tracks: textList(row?.tracks),
+    notifyOnMatch: row?.notify_on_match === true,
+    notifyBeforePost: row?.notify_before_post === true,
+    updatedAt: row?.updated_at ?? null,
+  };
+}
+
+export async function loadProfile(userId: string) {
+  const { data, error } = await supabase.from("claim_game_profiles").select("*").eq("user_id", userId).maybeSingle();
+  if (error) {
+    if (schemaMissing(error)) throw new ClaimGameUnavailable();
+    throw new ClaimGameUnavailable("Claim Game isn't ready yet.");
+  }
+  return profileView((data as Row | null) ?? null);
+}
+
+export function profileInput(body: Row) {
+  const min = body.minClaimPrice == null || body.minClaimPrice === "" ? null : Number(body.minClaimPrice);
+  const max = body.maxClaimPrice == null || body.maxClaimPrice === "" ? null : Number(body.maxClaimPrice);
+  if (min != null && (!Number.isInteger(min) || min < 0 || min > 2_000_000_000)) return null;
+  if (max != null && (!Number.isInteger(max) || max < 0 || max > 2_000_000_000)) return null;
+  if (min != null && max != null && min > max) return null;
+  const tracks = Array.isArray(body.tracks) ? body.tracks : [];
+  const names = [...new Set(tracks.map((track) => blank(track, 80)).filter((track): track is string => !!track))].slice(0, 40);
+  return {
+    min_claim_price: min,
+    max_claim_price: max,
+    sex_filter: blank(body.sexFilter, 40),
+    target_stallion: blank(body.targetStallion, 80),
+    tracks: JSON.stringify(names),
+    notify_on_match: body.notifyOnMatch === true,
+    notify_before_post: body.notifyBeforePost === true,
+    updated_at: new Date().toISOString(),
+  };
+}
+
+export async function saveProfile(userId: string, body: Row) {
+  const input = profileInput(body);
+  if (!input) return { error: "Check the claiming prices, sex, stallion, and tracks.", code: "profile_invalid" as const };
+  const saved = await supabase
+    .from("claim_game_profiles")
+    .upsert({ user_id: userId, ...input }, { onConflict: "user_id" })
+    .select("*")
+    .single();
+  if (saved.error || !saved.data) {
+    if (schemaMissing(saved.error)) throw new ClaimGameUnavailable();
+    throw new ClaimGameUnavailable("The scouting profile couldn't be saved. Try again.");
+  }
+  return { profile: profileView(saved.data as Row) };
+}
+
+export function watchView(row: Row) {
+  return {
+    id: row.id,
+    userId: row.user_id,
+    horseKey: row.horse_key,
+    horseName: row.horse_name,
+    raceDate: dayOf(row.race_date),
+    trackName: row.track_name ?? null,
+    raceNumber: row.race_number ?? null,
+    claimingPrice: row.claiming_price ?? null,
+    sire: row.sire ?? null,
+    dam: row.dam ?? null,
+    damSire: row.dam_sire ?? null,
+    equibaseUrl: row.equibase_url ?? null,
+    scoutNotes: row.scout_notes ?? null,
+    crossNote: row.cross_note ?? null,
+    salesChecked: row.sales_checked === true,
+    vetChecked: row.vet_checked === true,
+    alertBeforePost: row.alert_before_post === true,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function watchFields(body: Row, partial: boolean) {
+  const raceDate = body.raceDate == null && partial ? undefined : dayOf(body.raceDate);
+  if (!partial && !raceDate) return { error: "Enter the race date.", code: "race_date_required" as const };
+  if (raceDate && !/^\d{4}-\d{2}-\d{2}$/.test(raceDate)) return { error: "Enter the race date.", code: "race_date_required" as const };
+  if (raceDate && isHistoricalRace(raceDate)) {
+    return {
+      error: "Claim Game is for upcoming races. Historical races are not charged and cannot be saved.",
+      code: "historical_race" as const,
+    };
+  }
+  const horseName = body.horseName == null && partial ? undefined : blank(body.horseName, 120);
+  if (!partial && !horseName) return { error: "Enter the horse.", code: "horse_required" as const };
+  const trackName = body.trackName == null && partial ? undefined : blank(body.trackName, 120);
+  const price = body.claimingPrice == null || body.claimingPrice === "" ? (partial ? undefined : null) : wholePrice(body.claimingPrice);
+  if (body.claimingPrice != null && body.claimingPrice !== "" && price == null) {
+    return { error: "That claiming price is not a number we can store.", code: "claiming_price_invalid" as const };
+  }
+  const equibase = body.equibaseUrl == null || body.equibaseUrl === "" ? (partial ? undefined : null) : httpsOrNull(body.equibaseUrl);
+  if (body.equibaseUrl != null && body.equibaseUrl !== "" && equibase === undefined) {
+    return { error: "An Equibase link has to start with https://.", code: "invalid_url" as const };
+  }
+  const raceNumber = body.raceNumber == null || body.raceNumber === "" ? (partial ? undefined : null) : Number(body.raceNumber);
+  if (raceNumber != null && (!Number.isInteger(raceNumber) || raceNumber < 1 || raceNumber > 99)) {
+    return { error: "Enter the race number.", code: "race_number_invalid" as const };
+  }
+  const fields: Row = { updated_at: new Date().toISOString() };
+  if (horseName !== undefined) fields.horse_name = horseName;
+  if (raceDate !== undefined && raceDate) fields.race_date = raceDate;
+  if (trackName !== undefined) fields.track_name = trackName;
+  if (raceNumber !== undefined) fields.race_number = raceNumber;
+  if (price !== undefined) fields.claiming_price = price;
+  if (body.sire !== undefined || !partial) fields.sire = blank(body.sire, 120);
+  if (body.dam !== undefined || !partial) fields.dam = blank(body.dam, 120);
+  if (body.damSire !== undefined || !partial) fields.dam_sire = blank(body.damSire, 120);
+  if (equibase !== undefined) fields.equibase_url = equibase;
+  if (body.scoutNotes !== undefined || !partial) fields.scout_notes = blank(body.scoutNotes, 2000);
+  if (body.crossNote !== undefined || !partial) fields.cross_note = blank(body.crossNote, 2000);
+  if (body.salesChecked !== undefined || !partial) fields.sales_checked = body.salesChecked === true;
+  if (body.vetChecked !== undefined || !partial) fields.vet_checked = body.vetChecked === true;
+  if (body.alertBeforePost !== undefined || !partial) fields.alert_before_post = body.alertBeforePost === true;
+  return { fields };
+}
+
+export async function listWatchlist(userId: string) {
+  const { data, error } = await supabase.from("claim_game_watchlist").select("*").eq("user_id", userId).order("race_date").limit(500);
+  if (error) {
+    if (schemaMissing(error)) throw new ClaimGameUnavailable();
+    throw new ClaimGameUnavailable("Claim Game isn't ready yet.");
+  }
+  return ((data ?? []) as Row[]).map(watchView);
+}
+
+export async function createWatch(userId: string, body: Row) {
+  const parsed = watchFields(body, false);
+  if ("error" in parsed && parsed.error) return parsed;
+  const fields = parsed.fields ?? {};
+  const track = String(fields.track_name ?? body.trackSlug ?? body.refno ?? "");
+  const horseKey = blank(body.horseKey, 180) ?? claimHorseKey(String(fields.horse_name), String(fields.race_date), track || "track");
+  if (horseKey.length < 3) return { error: "Enter the horse.", code: "horse_required" as const };
+  const saved = await supabase
+    .from("claim_game_watchlist")
+    .insert({ user_id: userId, horse_key: horseKey, ...fields })
+    .select("*")
+    .single();
+  if (saved.error || !saved.data) {
+    if (schemaMissing(saved.error)) throw new ClaimGameUnavailable();
+    const message = String(saved.error?.message ?? "");
+    if (saved.error?.code === "23505" || /duplicate key/i.test(message)) {
+      return { error: "That horse is already on your watchlist.", code: "watchlist_exists" as const };
+    }
+    throw new ClaimGameUnavailable("The watchlist item couldn't be saved. Try again.");
+  }
+  return { item: watchView(saved.data as Row) };
+}
+
+export async function patchWatch(userId: string, id: string, body: Row) {
+  const existing = await supabase.from("claim_game_watchlist").select("*").eq("id", id).eq("user_id", userId).maybeSingle();
+  if (existing.error) {
+    if (schemaMissing(existing.error)) throw new ClaimGameUnavailable();
+    throw new ClaimGameUnavailable("Claim Game isn't ready yet.");
+  }
+  if (!existing.data) return null;
+  const parsed = watchFields(body, true);
+  if ("error" in parsed) return parsed;
+  const saved = await supabase.from("claim_game_watchlist").update(parsed.fields).eq("id", id).eq("user_id", userId).select("*").single();
+  if (saved.error || !saved.data) throw new ClaimGameUnavailable("The watchlist item couldn't be saved. Try again.");
+  return { item: watchView(saved.data as Row) };
+}
+
+export async function deleteWatch(userId: string, id: string) {
+  const existing = await supabase.from("claim_game_watchlist").select("id").eq("id", id).eq("user_id", userId).maybeSingle();
+  if (existing.error) {
+    if (schemaMissing(existing.error)) throw new ClaimGameUnavailable();
+    throw new ClaimGameUnavailable("Claim Game isn't ready yet.");
+  }
+  if (!existing.data) return false;
+  const removed = await supabase.from("claim_game_watchlist").delete().eq("id", id).eq("user_id", userId);
+  if (removed.error) throw new ClaimGameUnavailable("The watchlist item couldn't be removed. Try again.");
+  return true;
+}
+
+export function briefView(row: Row) {
+  return {
+    id: row.id,
+    horseKey: row.horse_key,
+    horseName: row.horse_name,
+    sire: row.sire ?? null,
+    dam: row.dam ?? null,
+    damSire: row.dam_sire ?? null,
+    equibaseUrl: row.equibase_url ?? null,
+    trackName: row.track_name ?? null,
+    raceNumber: row.race_number ?? null,
+    raceDate: dayOf(row.race_date),
+    postTime: row.post_time ?? null,
+    claimingPrice: row.claiming_price ?? null,
+    claimingLabel: row.claiming_label ?? null,
+    isOptionalClaiming: row.is_optional_claiming === true,
+    reEntered: row.re_entered === true,
+    reEnteredNote: row.re_entered_note ?? null,
+    summaryNotes: row.summary_notes ?? null,
+    crossNotes: row.cross_notes ?? null,
+    notChecked: textList(row.not_checked),
+    scoutAgentName: row.scout_agent_name ?? "Danny",
+    publishedByUserId: row.published_by_user_id ?? null,
+    publishedAt: row.published_at,
+    reportId: row.report_id ?? null,
+    reviewStatus: row.review_status ?? "new",
+    managerNotes: row.manager_notes ?? null,
+    published: row.published !== false,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function briefInput(body: Row, today: string) {
+  const horseName = blank(body.horseName ?? body.horse_name, 120);
+  if (!horseName) return { error: "Enter the horse.", code: "horse_required" };
+  const raceDate = dayOf(body.raceDate ?? body.race_date);
+  if (!raceDate) return { error: "Enter the race date.", code: "race_date_required" };
+  if (isHistoricalRace(raceDate, today)) {
+    return { error: "Claim Game is for upcoming races. Historical races are not charged and cannot be published.", code: "historical_race" };
+  }
+  const trackName = blank(body.trackName ?? body.track_name, 120);
+  const trackSlug = blank(body.trackSlug ?? body.track_slug, 100);
+  const refno = blank(body.refno ?? body.horseRefno ?? body.horse_refno, 40);
+  if (!trackName && !trackSlug && !refno) return { error: "Enter the track.", code: "track_required" };
+  const priceRaw = body.claimingPrice ?? body.claiming_price;
+  const claimingPrice = priceRaw == null || priceRaw === "" ? null : wholePrice(priceRaw);
+  if (priceRaw != null && priceRaw !== "" && claimingPrice == null) {
+    return { error: "That claiming price is not a number we can store.", code: "claiming_price_invalid" };
+  }
+  if (claimingPrice == null) return { error: "A published scout brief needs the claiming price that was on the entry.", code: "claiming_price_required" };
+  const equibase = httpsOrNull(body.equibaseUrl ?? body.equibase_url);
+  if (equibase === undefined) return { error: "An Equibase link has to start with https://.", code: "invalid_url" };
+  const raceNumberRaw = body.raceNumber ?? body.race_number;
+  const raceNumber = raceNumberRaw == null || raceNumberRaw === "" ? null : Number(raceNumberRaw);
+  if (raceNumber != null && (!Number.isInteger(raceNumber) || raceNumber < 1 || raceNumber > 99)) {
+    return { error: "Enter the race number.", code: "race_number_invalid" };
+  }
+  const sentKey = blank(body.horseKey ?? body.horse_key, 180);
+  const horseKey = sentKey && sentKey.length >= 3 ? sentKey : claimHorseKey(horseName, raceDate, trackName || trackSlug || refno || "track");
+  const optional = body.isOptionalClaiming === true || body.is_optional_claiming === true;
+  const maiden = isMaidenClaim(body.claimingLabel ?? body.claiming_label, body.summaryNotes ?? body.summary_notes);
+  const label = blank(body.claimingLabel ?? body.claiming_label, 160) ?? claimingLabelFor(claimingPrice, optional, maiden && optional);
+  const notChecked = textList(body.notChecked ?? body.not_checked);
+  const agent = blank(body.scoutAgentName ?? body.scout_agent_name, 40) ?? "Danny";
+  return {
+    fields: {
+      horse_key: horseKey,
+      horse_name: horseName,
+      sire: blank(body.sire, 120),
+      dam: blank(body.dam, 120),
+      dam_sire: blank(body.damSire ?? body.dam_sire, 120),
+      equibase_url: equibase,
+      track_name: trackName ?? trackSlug,
+      race_number: raceNumber,
+      race_date: raceDate,
+      post_time: blank(body.postTime ?? body.post_time, 40),
+      claiming_price: claimingPrice,
+      claiming_label: label,
+      is_optional_claiming: optional,
+      re_entered: body.reEntered === true || body.re_entered === true,
+      re_entered_note: blank(body.reEnteredNote ?? body.re_entered_note, 500),
+      summary_notes: blank(body.summaryNotes ?? body.summary_notes, 8000),
+      cross_notes: blank(body.crossNotes ?? body.cross_notes, 2000),
+      not_checked: JSON.stringify(notChecked.length ? notChecked : ["sales", "vet"]),
+      scout_agent_name: agent,
+      published_at: new Date().toISOString(),
+      updated_at: new Date().toISOString(),
+    },
+  };
+}
+
+export function briefsFromBody(body: unknown): Row[] | null {
+  if (Array.isArray(body)) return body.filter((item) => item && typeof item === "object") as Row[];
+  if (!body || typeof body !== "object") return null;
+  const record = body as Row;
+  if (Array.isArray(record.briefs)) return record.briefs.filter((item) => item && typeof item === "object") as Row[];
+  return [record];
+}
+
+export async function canPublishBriefs(user: { id: string; role: string }) {
+  if (user.role === "admin" || user.role === "superadmin") return true;
+  const { data, error } = await supabase.from("stable_memberships").select("role").eq("user_id", user.id).eq("role", "owner").limit(1);
+  if (error) {
+    if (schemaMissing(error)) return false;
+    throw new ClaimGameUnavailable("Claim Game isn't ready yet.");
+  }
+  return (data ?? []).length > 0;
+}
+
+function countOrNull(value: unknown) {
+  if (value == null || value === "") return null;
+  const number = Number(value);
+  if (!Number.isInteger(number) || number < 0 || number > 1_000_000) return undefined;
+  return number;
+}
+
+function reportView(row: Row, review: Record<string, number>) {
+  return {
+    id: row.id,
+    reportDate: dayOf(row.report_date),
+    title: row.title,
+    scoutAgentName: row.scout_agent_name ?? "Danny",
+    totalRacesScanned: row.total_races_scanned ?? null,
+    totalHorsesScanned: row.total_horses_scanned ?? null,
+    claimersFound: row.claimers_found ?? null,
+    status: row.status,
+    summaryMd: row.summary_md ?? null,
+    review,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function emptyReview() {
+  return { new: 0, shortlisted: 0, watching: 0, claimed: 0, dismissed: 0 };
+}
+
+export async function publishScout(userId: string, body: unknown) {
+  const record = body && typeof body === "object" && !Array.isArray(body) ? (body as Row) : null;
+  const reportBody = record && record.report && typeof record.report === "object" ? (record.report as Row) : null;
+  const bodies = briefsFromBody(body);
+  if (!bodies) return { error: "Send a scout brief.", code: "briefs_invalid" as const };
+  if (!reportBody && !bodies.length) return { error: "Send a scout brief.", code: "briefs_invalid" as const };
+  if (bodies.length > BRIEF_LIMIT) return { error: `Send up to ${BRIEF_LIMIT} scout briefs in one report.`, code: "briefs_invalid" as const };
+  const today = utahToday();
+  const parsed: Row[] = [];
+  for (const item of bodies) {
+    const brief = briefInput(item, today);
+    if ("error" in brief && brief.error) return { error: brief.error, code: brief.code ?? "briefs_invalid" };
+    const review = String(item.reviewStatus ?? item.review_status ?? "new");
+    if (!REVIEW_STATUSES.includes(review as (typeof REVIEW_STATUSES)[number])) {
+      return { error: "That review status isn't one Claim Game uses.", code: "review_status_invalid" as const };
+    }
+    parsed.push({ ...brief.fields, review_status: review, published: item.published });
+  }
+  let report: Row | null = null;
+  let visible = true;
+  if (reportBody) {
+    const reportDate = dayOf(reportBody.reportDate ?? reportBody.report_date) ?? today;
+    const status = String(reportBody.status ?? "published");
+    if (!REPORT_STATUSES.includes(status as (typeof REPORT_STATUSES)[number])) {
+      return { error: "A report is published, draft, or archived.", code: "report_status_invalid" as const };
+    }
+    const races = countOrNull(reportBody.totalRacesScanned ?? reportBody.total_races_scanned);
+    const horses = countOrNull(reportBody.totalHorsesScanned ?? reportBody.total_horses_scanned);
+    const found = countOrNull(reportBody.claimersFound ?? reportBody.claimers_found);
+    if (races === undefined || horses === undefined || found === undefined) {
+      return { error: "Scan counts have to be whole numbers.", code: "report_counts_invalid" as const };
+    }
+    const title = blank(reportBody.title, 160) ?? "Entries & Results Claimers Report";
+    visible = status === "published";
+    const saved = await supabase
+      .from("claim_game_scout_reports")
+      .insert({
+        report_date: reportDate,
+        title,
+        scout_agent_name: blank(reportBody.scoutAgentName ?? reportBody.scout_agent_name, 40) ?? "Danny",
+        total_races_scanned: races,
+        total_horses_scanned: horses,
+        claimers_found: found ?? parsed.length,
+        status,
+        summary_md: blank(reportBody.summaryMd ?? reportBody.summary_md, 20000),
+        updated_at: new Date().toISOString(),
+      })
+      .select("*")
+      .single();
+    if (saved.error || !saved.data) {
+      if (schemaMissing(saved.error)) throw new ClaimGameUnavailable();
+      throw new ClaimGameUnavailable("The Claimers Report couldn't be saved. Try again.");
+    }
+    report = saved.data as Row;
+  }
+  const savedBriefs = [];
+  for (const fields of parsed) {
+    const { published: sentPublished, ...rest } = fields;
+    const published = typeof sentPublished === "boolean" ? sentPublished : visible;
+    const row = await supabase
+      .from("claim_game_scout_briefs")
+      .upsert(
+        {
+          ...rest,
+          published_by_user_id: userId,
+          report_id: report?.id ?? null,
+          published,
+        },
+        { onConflict: "horse_key" },
+      )
+      .select("*")
+      .single();
+    if (row.error || !row.data) {
+      if (schemaMissing(row.error)) throw new ClaimGameUnavailable();
+      throw new ClaimGameUnavailable("The scout brief couldn't be saved. Try again.");
+    }
+    savedBriefs.push(briefView(row.data as Row));
+  }
+  const review = emptyReview();
+  for (const brief of savedBriefs) review[brief.reviewStatus as keyof ReturnType<typeof emptyReview>] += 1;
+  return {
+    report: report ? reportView(report, review) : null,
+    briefs: savedBriefs,
+    count: savedBriefs.length,
+  };
+}
+
+export async function listReports() {
+  const reports = await supabase.from("claim_game_scout_reports").select("*").order("report_date", { ascending: false }).limit(200);
+  if (reports.error) {
+    if (schemaMissing(reports.error)) throw new ClaimGameUnavailable();
+    throw new ClaimGameUnavailable("Claim Game isn't ready yet.");
+  }
+  const briefs = await supabase.from("claim_game_scout_briefs").select("report_id,review_status").limit(5000);
+  if (briefs.error) {
+    if (schemaMissing(briefs.error)) throw new ClaimGameUnavailable();
+    throw new ClaimGameUnavailable("Claim Game isn't ready yet.");
+  }
+  const byReport = new Map<string, Record<string, number>>();
+  for (const row of (briefs.data ?? []) as Row[]) {
+    if (!row.report_id) continue;
+    const bucket: Record<string, number> = { ...(byReport.get(String(row.report_id)) ?? emptyReview()) };
+    const status = String(row.review_status ?? "new");
+    if (status in emptyReview()) bucket[status] = (bucket[status] ?? 0) + 1;
+    byReport.set(String(row.report_id), bucket);
+  }
+  return ((reports.data ?? []) as Row[]).map((row) => reportView(row, byReport.get(String(row.id)) ?? emptyReview()));
+}
+
+export async function patchBrief(id: string, body: Row) {
+  const existing = await supabase.from("claim_game_scout_briefs").select("*").eq("id", id).maybeSingle();
+  if (existing.error) {
+    if (schemaMissing(existing.error)) throw new ClaimGameUnavailable();
+    throw new ClaimGameUnavailable("Claim Game isn't ready yet.");
+  }
+  if (!existing.data) return null;
+  const fields: Row = { updated_at: new Date().toISOString() };
+  if (body.reviewStatus != null || body.review_status != null) {
+    const review = String(body.reviewStatus ?? body.review_status);
+    if (!REVIEW_STATUSES.includes(review as (typeof REVIEW_STATUSES)[number])) {
+      return { error: "That review status isn't one Claim Game uses.", code: "review_status_invalid" as const };
+    }
+    fields.review_status = review;
+  }
+  if (body.managerNotes !== undefined || body.manager_notes !== undefined) fields.manager_notes = blank(body.managerNotes ?? body.manager_notes, 4000);
+  if (body.published !== undefined) {
+    if (typeof body.published !== "boolean") return { error: "Published is yes or no.", code: "published_invalid" as const };
+    fields.published = body.published;
+  }
+  if (body.crossNotes !== undefined || body.cross_notes !== undefined) fields.cross_notes = blank(body.crossNotes ?? body.cross_notes, 2000);
+  if (Object.keys(fields).length === 1) return { error: "Choose what to update.", code: "brief_update_empty" as const };
+  const saved = await supabase.from("claim_game_scout_briefs").update(fields).eq("id", id).select("*").single();
+  if (saved.error || !saved.data) throw new ClaimGameUnavailable("The scout brief couldn't be saved. Try again.");
+  return { brief: briefView(saved.data as Row) };
+}
+
+export async function deleteBrief(id: string) {
+  const existing = await supabase.from("claim_game_scout_briefs").select("id").eq("id", id).maybeSingle();
+  if (existing.error) {
+    if (schemaMissing(existing.error)) throw new ClaimGameUnavailable();
+    throw new ClaimGameUnavailable("Claim Game isn't ready yet.");
+  }
+  if (!existing.data) return false;
+  const removed = await supabase.from("claim_game_scout_briefs").delete().eq("id", id);
+  if (removed.error) throw new ClaimGameUnavailable("The scout brief couldn't be removed. Try again.");
+  return true;
+}
+
+export interface BoardFilters {
+  minPrice: number | null;
+  maxPrice: number | null;
+  sex: string | null;
+  track: string | null;
+  days: number;
+  targetStallion: string | null;
+}
+
+export function filtersFromQuery(query: Row): BoardFilters | { error: string; code: string } {
+  const daysRaw = query.days;
+  let days = DEFAULT_DAYS;
+  if (daysRaw != null && daysRaw !== "") {
+    days = Number(Array.isArray(daysRaw) ? daysRaw[0] : daysRaw);
+    if (!Number.isInteger(days) || days < 1 || days > 60) return { error: "Days has to be from 1 to 60.", code: "days_invalid" };
+  }
+  const readPrice = (value: unknown) => {
+    if (value == null || value === "") return null;
+    const number = Number(Array.isArray(value) ? value[0] : value);
+    if (!Number.isInteger(number) || number < 0 || number > 2_000_000_000) return undefined;
+    return number;
+  };
+  const minPrice = readPrice(query.minPrice);
+  const maxPrice = readPrice(query.maxPrice);
+  if (minPrice === undefined || maxPrice === undefined) return { error: "Those claiming prices are not numbers.", code: "price_invalid" };
+  if (minPrice != null && maxPrice != null && minPrice > maxPrice) return { error: "The minimum claiming price is above the maximum.", code: "price_invalid" };
+  const one = (value: unknown, max: number) => blank(Array.isArray(value) ? value[0] : value, max);
+  return { minPrice, maxPrice, sex: one(query.sex, 40), track: one(query.track, 80), days, targetStallion: one(query.targetStallion, 80) };
+}
+
+function entryBase(input: {
+  horseKey: string;
+  horseName: string;
+  raceDate: string;
+  claimingPrice: number;
+  source: BoardEntry["source"];
+}): BoardEntry {
+  return {
+    horseKey: input.horseKey,
+    horseName: input.horseName,
+    sire: null,
+    dam: null,
+    damSire: null,
+    sex: null,
+    age: null,
+    trackName: null,
+    trackSlug: null,
+    raceNumber: null,
+    raceDate: input.raceDate,
+    postTime: null,
+    claimingPrice: input.claimingPrice,
+    purse: null,
+    raceConditions: null,
+    isOptionalClaiming: false,
+    optionalClaimingNote: null,
+    reEntered: false,
+    reEnteredNote: null,
+    notChecked: ["sales", "vet"],
+    watchlistItem: null,
+    claimingLabel: claimingLabelFor(input.claimingPrice, false, false),
+    summaryNotes: null,
+    crossNotes: null,
+    scoutAgentName: null,
+    scoutBriefId: null,
+    reportId: null,
+    reviewStatus: null,
+    equibaseUrl: null,
+    source: input.source,
+  };
+}
+
+function sexMatches(sex: string | null, filter: string) {
+  if (!sex) return false;
+  const left = sex.toLowerCase();
+  const right = filter.toLowerCase();
+  return left === right || left.startsWith(right);
+}
+
+function applyFilters(entries: BoardEntry[], filters: BoardFilters) {
+  return entries.filter((entry) => {
+    if (filters.minPrice != null && entry.claimingPrice < filters.minPrice) return false;
+    if (filters.maxPrice != null && entry.claimingPrice > filters.maxPrice) return false;
+    if (filters.sex && !sexMatches(entry.sex, filters.sex)) return false;
+    if (filters.track) {
+      const track = filters.track.toLowerCase();
+      const name = (entry.trackName ?? "").toLowerCase();
+      const slug = (entry.trackSlug ?? "").toLowerCase();
+      if (!name.includes(track) && !slug.includes(track)) return false;
+    }
+    if (filters.targetStallion) {
+      const stallion = filters.targetStallion.toLowerCase();
+      if (!(entry.sire ?? "").toLowerCase().includes(stallion)) return false;
+    }
+    return true;
+  });
+}
+
+function sortEntries(entries: BoardEntry[]) {
+  entries.sort((a, b) => a.raceDate.localeCompare(b.raceDate) || String(a.trackName).localeCompare(String(b.trackName)) || (a.raceNumber ?? 0) - (b.raceNumber ?? 0) || a.horseName.localeCompare(b.horseName));
+}
+
+export async function loadBoard(userId: string, filters: BoardFilters) {
+  const today = utahToday();
+  const through = addDays(today, filters.days);
+  const [cards, entries, days, briefsResult, watchResult] = await Promise.all([
+    rows("formfav_cards", (query) => query.select("*").gte("race_date", today).lte("race_date", through).limit(2000)),
+    rows("formfav_entries", (query) => query.select("*").gte("race_date", today).lte("race_date", through).limit(8000)),
+    rows("racing_days", (query) => query.select("*").gte("race_date", today).lte("race_date", through).eq("status", "published").limit(400)),
+    rows("claim_game_scout_briefs", (query) => query.select("*").gte("race_date", today).lte("race_date", through).limit(500)),
+    rows("claim_game_watchlist", (query) => query.select("*").eq("user_id", userId).limit(500)),
+  ]);
+  if (briefsResult.missing || watchResult.missing) throw new ClaimGameUnavailable();
+
+  const cardByRace = new Map<string, Row>();
+  for (const card of cards.rows) {
+    const date = dayOf(card.race_date);
+    if (!date || date < today || date > through) continue;
+    cardByRace.set(`${card.code}|${date}|${card.slug}|${card.race_number}`, card);
+  }
+  const formfavKeys = [...new Set(entries.rows.map((entry) => String(entry.horse_key ?? "")).filter((key) => key.length >= 3))];
+  const profiles = formfavKeys.length
+    ? await rows("formfav_horse_profiles", (query) => query.select("*").in("horse_key", formfavKeys).limit(2000))
+    : { rows: [] as Row[], missing: false };
+  const profileByKey = new Map(profiles.rows.map((row) => [String(row.horse_key), row]));
+  const earlierEntries = formfavKeys.length
+    ? await rows("formfav_entries", (query) => query.select("*").in("horse_key", formfavKeys).limit(4000))
+    : { rows: [] as Row[], missing: false };
+
+  const dayById = new Map<string, Row>();
+  for (const day of days.rows) {
+    const date = dayOf(day.race_date);
+    if (!date || date < today || date > through || day.status !== "published") continue;
+    dayById.set(String(day.id), day);
+  }
+  const dayIds = [...dayById.keys()];
+  const races = dayIds.length
+    ? await rows("racing_races", (query) => query.select("*").in("day_id", dayIds).limit(2000))
+    : { rows: [] as Row[], missing: false };
+  const raceById = new Map(races.rows.map((race) => [String(race.id), race]));
+  const raceIds = [...raceById.keys()];
+  const runners = raceIds.length
+    ? await rows("racing_runners", (query) => query.select("*").in("race_id", raceIds).limit(8000))
+    : { rows: [] as Row[], missing: false };
+  const horseIds = [...new Set(runners.rows.map((runner) => String(runner.horse_id ?? "")).filter(Boolean))];
+  const horses = horseIds.length
+    ? await rows("racing_horses", (query) => query.select("*").in("id", horseIds).limit(4000))
+    : { rows: [] as Row[], missing: false };
+  const horseById = new Map(horses.rows.map((horse) => [String(horse.id), horse]));
+  const trackIds = [...new Set([...dayById.values()].map((day) => String(day.track_id ?? "")).filter(Boolean))];
+  const tracks = trackIds.length
+    ? await rows("racing_tracks", (query) => query.select("*").in("id", trackIds).limit(400))
+    : { rows: [] as Row[], missing: false };
+  const trackById = new Map(tracks.rows.map((track) => [String(track.id), track]));
+  const earlierRunners = horseIds.length
+    ? await rows("racing_runners", (query) => query.select("*").in("horse_id", horseIds).limit(4000))
+    : { rows: [] as Row[], missing: false };
+  const earlierRaceIds = [...new Set(earlierRunners.rows.map((runner) => String(runner.race_id)).filter((id) => !raceById.has(id)))];
+  const earlierRaces = earlierRaceIds.length
+    ? await rows("racing_races", (query) => query.select("*").in("id", earlierRaceIds).limit(2000))
+    : { rows: [] as Row[], missing: false };
+  const earlierDayIds = [...new Set(earlierRaces.rows.map((race) => String(race.day_id)).filter((id) => !dayById.has(id)))];
+  const earlierDays = earlierDayIds.length
+    ? await rows("racing_days", (query) => query.select("*").in("id", earlierDayIds).limit(400))
+    : { rows: [] as Row[], missing: false };
+  const earlierDayById = new Map(earlierDays.rows.map((day) => [String(day.id), day]));
+  const earlierRaceById = new Map(earlierRaces.rows.map((race) => [String(race.id), race]));
+
+  const seenEarlier = (horseKey: string, raceDate: string) =>
+    earlierEntries.rows.some((row) => row.horse_key === horseKey && (dayOf(row.race_date) ?? "") < raceDate);
+
+  const racingSeenEarlier = (horseId: string, raceDate: string) =>
+    earlierRunners.rows.some((runner) => {
+      if (String(runner.horse_id) !== horseId) return false;
+      const race = raceById.get(String(runner.race_id)) ?? earlierRaceById.get(String(runner.race_id));
+      if (!race) return false;
+      const day = dayById.get(String(race.day_id)) ?? earlierDayById.get(String(race.day_id));
+      const date = dayOf(day?.race_date);
+      return !!date && date < raceDate;
+    });
+
+  const built = new Map<string, BoardEntry>();
+  const put = (entry: BoardEntry) => {
+    const existing = built.get(entry.horseKey);
+    if (!existing) {
+      built.set(entry.horseKey, entry);
+      return;
+    }
+    fill(existing, entry);
+    if (entry.reEntered) existing.reEntered = true;
+    if (entry.isOptionalClaiming) {
+      existing.isOptionalClaiming = true;
+      existing.optionalClaimingNote = existing.optionalClaimingNote ?? entry.optionalClaimingNote;
+    }
+  };
+
+  for (const row of entries.rows) {
+    if (row.scratched === true) continue;
+    const raceDate = dayOf(row.race_date);
+    if (!raceDate || isHistoricalRace(raceDate, today) || raceDate > through) continue;
+    const card = cardByRace.get(`${row.code}|${raceDate}|${row.slug}|${row.race_number}`);
+    if (card && raceDate === today && closedStatus(card.status, card.abandoned)) continue;
+    if (card?.abandoned === true) continue;
+    const details = objectOf(row.details);
+    const cardDetails = objectOf(card?.details);
+    const profile = profileByKey.get(String(row.horse_key));
+    const profileDetails = objectOf(profile?.details);
+    const texts = [card?.claiming, card?.race_class, card?.race_name, card?.conditions, card?.condition];
+    const runnerPrice = firstMoney(details, ["claimingPrice", "claimPrice", "claim_price", "claim_price_usd"]);
+    const resolved = resolveClaiming({ type: card?.race_class, texts, runnerPrices: [runnerPrice] });
+    const columnPrice = priceInClaimingColumn(card?.claiming);
+    const price = runnerPrice ?? resolved.race.price ?? firstMoney(cardDetails, ["claimingPrice", "claim_price", "claim_price_usd"]) ?? columnPrice;
+    const claimingRace = isClaimingRace(card?.race_class, ...texts) || columnPrice != null || runnerPrice != null;
+    if (!claimingRace || price == null) continue;
+    const horseName = blank(row.horse_name, 120) ?? blank(profile?.horse_name, 120);
+    if (!horseName) continue;
+    const ref = refOf(details) ?? refOf(profileDetails);
+    const trackName = blank(card?.track, 120);
+    const trackSlug = blank(row.slug ?? card?.slug, 100);
+    const horseKey = claimHorseKey(horseName, raceDate, trackName || trackSlug || ref || "track");
+    const optional = isOptionalClaim(...texts) || String(card?.race_class ?? "").toLowerCase().includes("optional");
+    const maiden = isMaidenClaim(...texts);
+    const purse = purseFromFormFav(card?.prize_money, card?.country);
+    const age = Number.isInteger(Number(row.age)) ? Number(row.age) : null;
+    const reEntered = seenEarlier(String(row.horse_key), raceDate);
+    const entry = entryBase({ horseKey, horseName, raceDate, claimingPrice: price, source: "formfav" });
+    entry.sire = blank(row.sire ?? profile?.sire, 120);
+    entry.dam = blank(row.dam ?? profile?.dam, 120);
+    entry.damSire = damSireOf(details, damSireOf(profileDetails));
+    entry.sex = blank(row.sex ?? profile?.sex, 40);
+    entry.age = age != null && age >= 1 && age <= 30 ? age : null;
+    entry.trackName = trackName;
+    entry.trackSlug = trackSlug;
+    entry.raceNumber = Number.isInteger(Number(row.race_number)) ? Number(row.race_number) : null;
+    entry.postTime = blank(card?.start_time, 40);
+    entry.purse = purse.amount;
+    entry.raceConditions = blank(card?.conditions, 500) ?? blank(card?.race_class, 300);
+    entry.isOptionalClaiming = optional;
+    entry.optionalClaimingNote = optional ? OPTIONAL_NOTE : null;
+    entry.reEntered = reEntered;
+    entry.reEnteredNote = reEntered ? ARCHIVE_NOTE : null;
+    entry.claimingLabel = claimingLabelFor(price, optional, maiden && optional);
+    entry.equibaseUrl = equibaseOf(details) ?? equibaseOf(profileDetails);
+    put(entry);
+  }
+
+  for (const runner of runners.rows) {
+    if (runner.scratched === true) continue;
+    const race = raceById.get(String(runner.race_id));
+    const day = race ? dayById.get(String(race.day_id)) : undefined;
+    const raceDate = dayOf(day?.race_date);
+    if (!race || !day || !raceDate || isHistoricalRace(raceDate, today) || raceDate > through) continue;
+    if (raceDate === today && closedStatus(race.status, false)) continue;
+    if (race.status === "cancelled") continue;
+    const horse = horseById.get(String(runner.horse_id));
+    const horseName = blank(horse?.name, 120);
+    if (!horseName) continue;
+    const texts = [race.race_type, race.name, race.conditions];
+    const runnerPrice = wholePrice(runner.claiming_price);
+    const resolved = resolveClaiming({ type: race.race_type, texts, runnerPrices: [runnerPrice] });
+    const racePrice = wholePrice(race.claiming_price);
+    const price = runnerPrice ?? racePrice ?? resolved.race.price;
+    if (price == null || (!resolved.isClaiming && runnerPrice == null && racePrice == null)) continue;
+    const track = trackById.get(String(day.track_id));
+    const trackName = blank(track?.name, 120);
+    const trackSlug = blank(track?.code, 12);
+    const horseKey = claimHorseKey(horseName, raceDate, trackName || trackSlug || "track");
+    const optional = race.race_type === "optional_claiming" || isOptionalClaim(race.name, race.conditions);
+    const maiden = race.race_type === "maiden_claiming" || isMaidenClaim(race.name, race.conditions);
+    const year = Number(raceDate.slice(0, 4));
+    const foaled = Number(horse?.foaled_year);
+    const age = Number.isInteger(foaled) && foaled >= 1980 && year - foaled >= 1 && year - foaled <= 30 ? year - foaled : null;
+    const reEntered = racingSeenEarlier(String(runner.horse_id), raceDate);
+    const entry = entryBase({ horseKey, horseName, raceDate, claimingPrice: price, source: "racing" });
+    entry.sire = blank(horse?.sire, 120);
+    entry.dam = blank(horse?.dam, 120);
+    entry.damSire = blank(horse?.dam_sire, 120);
+    entry.sex = blank(horse?.sex, 40);
+    entry.age = age;
+    entry.trackName = trackName;
+    entry.trackSlug = trackSlug;
+    entry.raceNumber = Number.isInteger(Number(race.race_number)) ? Number(race.race_number) : null;
+    entry.postTime = blank(race.post_time, 40);
+    entry.purse = wholePrice(race.purse);
+    entry.raceConditions = blank(race.conditions, 500);
+    entry.isOptionalClaiming = optional;
+    entry.optionalClaimingNote = optional ? OPTIONAL_NOTE : null;
+    entry.reEntered = reEntered;
+    entry.reEnteredNote = reEntered ? ARCHIVE_NOTE : null;
+    entry.claimingLabel = claimingLabelFor(price, optional, maiden);
+    put(entry);
+  }
+
+  const watchByKey = new Map(watchResult.rows.map((row) => [String(row.horse_key), row]));
+  for (const brief of briefsResult.rows) {
+    if (brief.published === false || brief.review_status === "dismissed") continue;
+    const raceDate = dayOf(brief.race_date);
+    const price = wholePrice(brief.claiming_price);
+    const horseName = blank(brief.horse_name, 120);
+    if (!raceDate || !horseName || price == null || isHistoricalRace(raceDate, today) || raceDate > through) continue;
+    const horseKey = String(brief.horse_key);
+    const computed = claimHorseKey(horseName, raceDate, String(brief.track_name ?? ""));
+    const existing = built.get(horseKey) ?? built.get(computed);
+    const target = existing ?? entryBase({ horseKey, horseName, raceDate, claimingPrice: price, source: "scout_brief" });
+    if (!existing) built.set(horseKey, target);
+    if (!target.sire) target.sire = blank(brief.sire, 120);
+    if (!target.dam) target.dam = blank(brief.dam, 120);
+    if (!target.damSire) target.damSire = blank(brief.dam_sire, 120);
+    if (!target.trackName) target.trackName = blank(brief.track_name, 120);
+    if (!target.raceNumber && brief.race_number != null) target.raceNumber = Number(brief.race_number);
+    if (!target.postTime) target.postTime = blank(brief.post_time, 40);
+    if (!target.equibaseUrl) target.equibaseUrl = blank(brief.equibase_url, 500);
+    target.summaryNotes = blank(brief.summary_notes, 8000);
+    target.crossNotes = blank(brief.cross_notes, 2000);
+    target.scoutAgentName = blank(brief.scout_agent_name, 40) ?? "Danny";
+    target.scoutBriefId = String(brief.id);
+    target.reportId = brief.report_id ? String(brief.report_id) : null;
+    target.reviewStatus = blank(brief.review_status, 20) ?? "new";
+    if (brief.claiming_label) target.claimingLabel = String(brief.claiming_label);
+    if (brief.is_optional_claiming === true) {
+      target.isOptionalClaiming = true;
+      target.optionalClaimingNote = target.optionalClaimingNote ?? OPTIONAL_NOTE;
+    }
+    if (brief.re_entered === true) target.reEntered = true;
+    if (blank(brief.re_entered_note, 500)) target.reEnteredNote = blank(brief.re_entered_note, 500);
+    else if (target.reEntered && !target.reEnteredNote) target.reEnteredNote = ARCHIVE_NOTE;
+  }
+
+  const all = [...built.values()];
+  for (const entry of all) {
+    const watch = watchByKey.get(entry.horseKey) ?? null;
+    entry.watchlistItem = watch ? watchView(watch) : null;
+    const brief = briefsResult.rows.find((row) => row.published !== false && row.review_status !== "dismissed" && (row.horse_key === entry.horseKey || claimHorseKey(String(row.horse_name ?? ""), dayOf(row.race_date) ?? "", String(row.track_name ?? "")) === entry.horseKey));
+    entry.notChecked = notCheckedList(brief?.not_checked, watch);
+    if (entry.isOptionalClaiming && !entry.optionalClaimingNote) entry.optionalClaimingNote = OPTIONAL_NOTE;
+    if (!entry.isOptionalClaiming) entry.optionalClaimingNote = null;
+  }
+  sortEntries(all);
+  const matched = applyFilters(all, filters);
+  const filtered = all.length > 0 && matched.length === 0;
+  return {
+    available: true,
+    asOf: today,
+    through,
+    days: filters.days,
+    filters: {
+      minPrice: filters.minPrice,
+      maxPrice: filters.maxPrice,
+      sex: filters.sex,
+      track: filters.track,
+      days: filters.days,
+      targetStallion: filters.targetStallion,
+    },
+    tiers: groupTiers(matched),
+    count: matched.length,
+    emptyReason: matched.length
+      ? null
+      : filtered
+        ? "No upcoming claiming entries match these filters."
+        : "No upcoming entries have a claiming price on file yet.",
+  };
+}
+
+/** Every stored meeting, race, and horse in the recent and upcoming window, in one response. */
+export async function loadEntriesScan(query: Row) {
+  const today = utahToday();
+  let days = DEFAULT_DAYS;
+  if (query.days != null && query.days !== "") {
+    days = Number(Array.isArray(query.days) ? query.days[0] : query.days);
+    if (!Number.isInteger(days) || days < 1 || days > 60) return { error: "Days has to be from 1 to 60.", code: "days_invalid" as const };
+  }
+  const from = addDays(today, -days);
+  const through = addDays(today, days);
+  const [meetings, cards, formEntries, dayRows, profiles] = await Promise.all([
+    rows("formfav_meetings", (query) => query.select("*").gte("race_date", from).lte("race_date", through).limit(SCAN_LIMIT)),
+    rows("formfav_cards", (query) => query.select("*").gte("race_date", from).lte("race_date", through).limit(SCAN_LIMIT)),
+    rows("formfav_entries", (query) => query.select("*").gte("race_date", from).lte("race_date", through).limit(SCAN_LIMIT)),
+    rows("racing_days", (query) => query.select("*").gte("race_date", from).lte("race_date", through).limit(SCAN_LIMIT)),
+    rows("formfav_horse_profiles", (query) => query.select("*").limit(SCAN_LIMIT)),
+  ]);
+  const profileByKey = new Map(profiles.rows.map((row) => [String(row.horse_key), row]));
+  const dayIds = dayRows.rows.map((day) => String(day.id));
+  const races = dayIds.length
+    ? await rows("racing_races", (query) => query.select("*").in("day_id", dayIds).limit(SCAN_LIMIT))
+    : { rows: [] as Row[], missing: false };
+  const raceIds = races.rows.map((race) => String(race.id));
+  const runners = raceIds.length
+    ? await rows("racing_runners", (query) => query.select("*").in("race_id", raceIds).limit(SCAN_LIMIT))
+    : { rows: [] as Row[], missing: false };
+  const horseIds = [...new Set(runners.rows.map((runner) => String(runner.horse_id ?? "")).filter(Boolean))];
+  const horses = horseIds.length
+    ? await rows("racing_horses", (query) => query.select("*").in("id", horseIds).limit(SCAN_LIMIT))
+    : { rows: [] as Row[], missing: false };
+  const trackIds = [...new Set(dayRows.rows.map((day) => String(day.track_id ?? "")).filter(Boolean))];
+  const tracks = trackIds.length
+    ? await rows("racing_tracks", (query) => query.select("*").in("id", trackIds).limit(SCAN_LIMIT))
+    : { rows: [] as Row[], missing: false };
+  const horseById = new Map(horses.rows.map((horse) => [String(horse.id), horse]));
+  const trackById = new Map(tracks.rows.map((track) => [String(track.id), track]));
+  const dayById = new Map(dayRows.rows.map((day) => [String(day.id), day]));
+  const cardByRace = new Map<string, Row>();
+  for (const card of cards.rows) {
+    const date = dayOf(card.race_date);
+    if (!date) continue;
+    cardByRace.set(`${card.code}|${date}|${card.slug}|${card.race_number}`, card);
+  }
+
+  const meetingRows = [
+    ...meetings.rows.map((row) => ({
+      source: "formfav" as const,
+      code: row.code ?? null,
+      raceDate: dayOf(row.race_date),
+      trackSlug: blank(row.slug, 100),
+      trackName: blank(row.track, 120),
+      country: blank(row.country, 8),
+      abandoned: row.abandoned === true,
+    })),
+    ...dayRows.rows.map((row) => {
+      const track = trackById.get(String(row.track_id));
+      return {
+        source: "racing" as const,
+        code: blank(track?.code, 12),
+        raceDate: dayOf(row.race_date),
+        trackSlug: blank(track?.code, 12),
+        trackName: blank(track?.name, 120),
+        country: blank(track?.country, 8),
+        abandoned: false,
+        status: row.status ?? null,
+      };
+    }),
+  ].filter((row) => row.raceDate && row.raceDate >= from && row.raceDate <= through);
+
+  const raceRows = [
+    ...cards.rows.map((card) => {
+      const date = dayOf(card.race_date);
+      const texts = [card.claiming, card.race_class, card.race_name, card.conditions];
+      const price = priceInClaimingColumn(card.claiming) ?? resolveClaiming({ type: card.race_class, texts, runnerPrices: [] }).race.price;
+      const purse = purseFromFormFav(card.prize_money, card.country);
+      return {
+        source: "formfav" as const,
+        raceDate: date,
+        trackSlug: blank(card.slug, 100),
+        trackName: blank(card.track, 120),
+        raceNumber: card.race_number ?? null,
+        raceName: blank(card.race_name, 300),
+        raceClass: blank(card.race_class, 300),
+        raceConditions: blank(card.conditions, 500),
+        claiming: blank(card.claiming, 80),
+        claimingPrice: price,
+        isClaiming: isClaimingRace(card.race_class, ...texts) || price != null,
+        purse: purse.amount,
+        postTime: blank(card.start_time, 40),
+        status: card.status ?? null,
+      };
+    }),
+    ...races.rows.map((race) => {
+      const day = dayById.get(String(race.day_id));
+      const track = day ? trackById.get(String(day.track_id)) : undefined;
+      const texts = [race.race_type, race.name, race.conditions];
+      const price = wholePrice(race.claiming_price) ?? resolveClaiming({ type: race.race_type, texts, runnerPrices: [] }).race.price;
+      return {
+        source: "racing" as const,
+        raceDate: dayOf(day?.race_date),
+        trackSlug: blank(track?.code, 12),
+        trackName: blank(track?.name, 120),
+        raceNumber: race.race_number ?? null,
+        raceName: blank(race.name, 120),
+        raceClass: blank(race.race_type, 40),
+        raceConditions: blank(race.conditions, 500),
+        claiming: null,
+        claimingPrice: price,
+        isClaiming: isClaimingRace(race.race_type, ...texts) || wholePrice(race.claiming_price) != null,
+        purse: wholePrice(race.purse),
+        postTime: blank(race.post_time, 40),
+        status: race.status ?? null,
+      };
+    }),
+  ].filter((row) => row.raceDate && row.raceDate >= from && row.raceDate <= through);
+
+  const horseRows = [
+    ...formEntries.rows.map((row) => {
+      const date = dayOf(row.race_date);
+      const card = date ? cardByRace.get(`${row.code}|${date}|${row.slug}|${row.race_number}`) : undefined;
+      const details = objectOf(row.details);
+      const profile = profileByKey.get(String(row.horse_key));
+      const texts = [card?.claiming, card?.race_class, card?.race_name, card?.conditions];
+      const runnerPrice = firstMoney(details, ["claimingPrice", "claimPrice", "claim_price", "claim_price_usd"]);
+      const price = runnerPrice ?? priceInClaimingColumn(card?.claiming) ?? resolveClaiming({ type: card?.race_class, texts, runnerPrices: [runnerPrice] }).race.price;
+      return {
+        source: "formfav" as const,
+        horseKey: blank(row.horse_key, 180),
+        horseName: blank(row.horse_name, 120) ?? blank(profile?.horse_name, 120),
+        sire: blank(row.sire ?? profile?.sire, 120),
+        dam: blank(row.dam ?? profile?.dam, 120),
+        damSire: damSireOf(details, damSireOf(objectOf(profile?.details))),
+        sex: blank(row.sex ?? profile?.sex, 40),
+        age: Number.isInteger(Number(row.age)) ? Number(row.age) : null,
+        raceDate: date,
+        trackSlug: blank(row.slug, 100),
+        trackName: blank(card?.track, 120),
+        raceNumber: row.race_number ?? null,
+        scratched: row.scratched === true,
+        claimingPrice: price,
+      };
+    }),
+    ...runners.rows.map((runner) => {
+      const race = races.rows.find((item) => String(item.id) === String(runner.race_id));
+      const day = race ? dayById.get(String(race.day_id)) : undefined;
+      const track = day ? trackById.get(String(day.track_id)) : undefined;
+      const horse = horseById.get(String(runner.horse_id));
+      const price = wholePrice(runner.claiming_price) ?? wholePrice(race?.claiming_price);
+      return {
+        source: "racing" as const,
+        horseKey: horse ? claimHorseKey(String(horse.name), dayOf(day?.race_date) ?? "", String(track?.name ?? track?.code ?? "track")) : null,
+        horseName: blank(horse?.name, 120),
+        sire: blank(horse?.sire, 120),
+        dam: blank(horse?.dam, 120),
+        damSire: blank(horse?.dam_sire, 120),
+        sex: blank(horse?.sex, 40),
+        age: null,
+        raceDate: dayOf(day?.race_date),
+        trackSlug: blank(track?.code, 12),
+        trackName: blank(track?.name, 120),
+        raceNumber: race?.race_number ?? null,
+        scratched: runner.scratched === true,
+        claimingPrice: price,
+      };
+    }),
+  ].filter((row) => row.horseName && row.raceDate && row.raceDate >= from && row.raceDate <= through);
+
+  const truncated = [meetings, cards, formEntries, dayRows, races, runners, horses].some((set) => set.rows.length >= SCAN_LIMIT);
+  const empty = meetingRows.length + raceRows.length + horseRows.length === 0;
+  return {
+    asOf: today,
+    from,
+    through,
+    days,
+    meetings: meetingRows,
+    races: raceRows,
+    horses: horseRows,
+    counts: { meetings: meetingRows.length, races: raceRows.length, horses: horseRows.length },
+    truncated,
+    emptyReason: empty ? "No meetings, races, or horses are stored for this window." : null,
+  };
+}
