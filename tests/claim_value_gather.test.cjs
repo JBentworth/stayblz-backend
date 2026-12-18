@@ -83,12 +83,17 @@ function hostName(url) {
   }
 }
 
+function equibaseHost(url) {
+  const host = hostName(url);
+  return host === "equibase.com" || host.endsWith(".equibase.com");
+}
+
 before(async () => {
   gather.setClaimValueFetch(async (url) => {
     const target = String(url);
     urls.push(target);
     const host = hostName(target);
-    if (host === "equibase.com" || host.endsWith(".equibase.com")) return new Response("no", { status: 200 });
+    if (equibaseHost(target)) return new Response("no", { status: 200 });
     if (host === "entries.horseracingnation.com") return page(entries());
     if (host === "www.horseracingnation.com" && target.endsWith("/horse/Value_Filly")) return page(horsePage("Filly", "11/26/26"));
     if (host === "www.horseracingnation.com" && target.endsWith("/horse/No_Future")) return page(horsePage("Gelding", "08/01/26"));
@@ -173,7 +178,7 @@ test("an admin gather saves public value and a later run reuses static facts", a
   assert.equal(saved.status, 201, JSON.stringify(saved.data));
   assert.equal(saved.data.equibase, "not requested");
   assert.equal(saved.data.notChecked.includes("vet's list"), true);
-  assert.equal(urls.some((url) => hostName(url).endsWith("equibase.com")), false);
+  assert.equal(urls.some((url) => equibaseHost(url)), false);
   assert.equal(saved.data.saved, 2);
 
   const id = share.formfavShareId({ code: "gallops", name: "Value Filly" });
@@ -223,7 +228,7 @@ test("an admin gather saves public value and a later run reuses static facts", a
   assert.equal(again.status, 201, JSON.stringify(again.data));
   assert.equal(again.data.reused >= 1, true);
   assert.equal(again.data.blocked.some((url) => hostName(url) === "www.pedigreequery.com"), true);
-  assert.equal(urls.slice(beforeRefresh).some((url) => hostName(url).endsWith("equibase.com")), false);
+  assert.equal(urls.slice(beforeRefresh).some((url) => equibaseHost(url)), false);
   const refreshed = await call("/api/public/horses/" + encodeURIComponent(id) + "/claim-value");
   assert.equal(refreshed.data.pedigree, "Army Mule × Party Like Grandma (Desert Party)");
   assert.equal(refreshed.data.sex, "filly");
