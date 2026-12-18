@@ -164,6 +164,45 @@ export function claimingFromText(...parts: unknown[]): ClaimingValue | null {
   return { price: unique[0], min: unique[0], max: unique[0] };
 }
 
+function amountsIn(text: string): number[] {
+  const found: number[] = [];
+  for (const match of text.matchAll(new RegExp(AMOUNT, "gi"))) {
+    const n = claimNumber(match[1]);
+    if (n != null) found.push(n);
+  }
+  return found;
+}
+
+/**
+ * A claiming price in a condition line. Accepts the price after the word (`Claiming $25,000`,
+ * `CLM 25000`) and the price Horse Racing Nation prints in front of it (`$12,500 Maiden Claiming`,
+ * `$15,000-$10,000 Claiming`). Maiden special weight, allowance, and starter allowance stay null.
+ * A dollar amount with no claiming word is not a claim.
+ */
+export function claimingFromCondition(text: unknown): ClaimingValue | null {
+  if (typeof text !== "string" || !text.trim()) return null;
+  if (!isClaimingRace(text)) return null;
+  const tagged = claimingFromText(text);
+  if (tagged) return tagged;
+  const at = text.search(CLAIM_WORD);
+  if (at < 0) return null;
+  const head = text.slice(0, at);
+  const range = new RegExp(String.raw`${AMOUNT}\s*(?:-|–|—|\bto\b)\s*${AMOUNT}`, "i").exec(head);
+  if (range) {
+    const a = claimNumber(range[1]);
+    const b = claimNumber(range[2]);
+    if (a == null || b == null) return null;
+    const rest = amountsIn(head).filter((n) => n !== a && n !== b);
+    if (rest.length) return null;
+    const min = Math.min(a, b);
+    const max = Math.max(a, b);
+    return { price: min === max ? min : null, min, max };
+  }
+  const unique = [...new Set(amountsIn(head))];
+  if (unique.length !== 1) return null;
+  return { price: unique[0], min: unique[0], max: unique[0] };
+}
+
 /** Per-runner tags, kept only on a claiming race. Zero is "not in to be claimed", not a price. */
 export function claimingFromRunners(isClaiming: boolean, prices: unknown[]): { race: ClaimingValue; perRunner: Array<number | null> } {
   const perRunner = prices.map((price) => moneyAmount(price));

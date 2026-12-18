@@ -1,3 +1,11 @@
+# HRN purse and claiming price
+
+Pre-merge `main` on 2026-12-17 was `5ab5d7faef91bb9f9e28657dfc7459e52a8f26d2`. FormFav meetings and race reads still come from FormFav. When `purse` or `claimingPrice` is null, Stayblz reads the Horse Racing Nation entries page for that US or Canada thoroughbred track and fills only the empty fields. A starter allowance dollar is not a claiming price. Harness and greyhounds are not looked up.
+
+`HRN_MONEY=off` stops the lookup. Migration `migrations/202612270003_hrn_race_money.sql` is not applied by deploy. Without it the prices are still returned; they are not kept across a restart. A failed or missing HRN page leaves the FormFav answer as it was.
+
+To roll this back, deploy `5ab5d7faef91bb9f9e28657dfc7459e52a8f26d2` and reload. To drop the cache table, with approval, after this code is no longer deployed: apply `migrations/202612270003_hrn_race_money.down.sql`. Prices already copied onto `formfav_cards` stay.
+
 # Permanent FormFav racing archive
 
 Pre-merge `main` on 2026-12-17 was `3e64bbe40794e1d0541d46ebc1aea8a31ab567dd`. Adds deduplicated raw JSONB snapshot storage (`formfav_snapshots`) and 8 structured catalog tables (`formfav_meetings`, `formfav_cards`, `formfav_entries`, `formfav_horse_profiles`, `formfav_person_profiles`, `formfav_predictions`, `formfav_track_bias`, `formfav_workouts`), and disables the 365-day FormFav history prune so historical data is retained permanently.

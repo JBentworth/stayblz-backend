@@ -327,6 +327,8 @@ const MIGRATIONS = [
   "202612270001_dashboard_growth_automation.sql",
   // Not applied to production. Permanent FormFav snapshots and catalog. Does not delete history.
   "202612270002_formfav_archive.sql",
+  // Not applied to production. HRN purse cache. FormFav reads still answer without it.
+  "202612270003_hrn_race_money.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */
