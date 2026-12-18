@@ -40,7 +40,31 @@ router.get(
         before: before ? new Date(before).toISOString() : null,
         limit,
       });
-      res.json({ ...feed, signedIn: members });
+      const updates = Array.isArray(feed?.updates) ? feed.updates : [];
+      const pinned = Array.isArray(feed?.pinned) ? feed.pinned : [];
+      const slugs = [
+        ...new Set(
+          [...updates, ...pinned]
+            .map((item) => (item && typeof item === "object" && typeof (item as { slug?: unknown }).slug === "string" ? (item as { slug: string }).slug : ""))
+            .filter(Boolean),
+        ),
+      ];
+      const user = reader(req);
+      let reactions: Record<string, { counts: Record<string, number>; mine: string[] }> = {};
+      if (slugs.length) {
+        try {
+          reactions = (await updateStore.reactions(slugs, members, user && isUuid(user.id) ? user.id : null)) ?? {};
+        } catch {
+          reactions = {};
+        }
+      }
+      const attach = (items: unknown[]) =>
+        items.map((item) => {
+          if (!item || typeof item !== "object") return item;
+          const slug = typeof (item as { slug?: unknown }).slug === "string" ? (item as { slug: string }).slug : "";
+          return { ...(item as object), reactions: reactions[slug] ?? { counts: {}, mine: [] } };
+        });
+      res.json({ ...feed, updates: attach(updates), pinned: attach(pinned), signedIn: members });
     } catch {
       res.status(503).json({ error: "Updates are unavailable right now. Try again shortly." });
     }

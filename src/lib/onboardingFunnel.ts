@@ -85,21 +85,36 @@ function metadata(value: unknown): Record<string, string | number | boolean | nu
   return out;
 }
 
-/** Accepts the Getting Started event body. Anything else is refused before it is stored. */
+const STEP_ALIAS: Record<string, string> = {
+  follow: "follow_horse",
+  alerts: "enable_alerts",
+  invite: "share_or_invite",
+  share: "share_or_invite",
+};
+
+function eventName(raw: Record<string, unknown>) {
+  const value = raw.eventType ?? raw.event_type ?? raw.event;
+  if (typeof value !== "string") return slug(value, 64);
+  return slug(value.replace(/-/g, "_"), 64);
+}
+
+/** Accepts the Getting Started event body. The website sends `event`; older callers send `eventType`. */
 export function parseOnboardingEvent(body: unknown): { ok: true; value: OnboardingEventInput } | { ok: false } {
   if (!body || typeof body !== "object" || Array.isArray(body)) return { ok: false };
   const raw = body as Record<string, unknown>;
-  const eventType = slug(raw.eventType, 64);
+  const eventType = eventName(raw);
   if (!eventType) return { ok: false };
-  const step = slug(raw.stepKey, 40);
+  const stepRaw = slug(raw.stepKey ?? raw.step_key, 40);
+  const step = stepRaw ? STEP_ALIAS[stepRaw] ?? stepRaw : stepRaw;
   const channel = slug(raw.channel, 32);
   const surface = slug(raw.surface, 40);
   if (step === null || channel === null || surface === null) return { ok: false };
   let completedCount: number | null = null;
-  if (raw.completedCount !== undefined && raw.completedCount !== null) {
-    if (typeof raw.completedCount !== "number" || !Number.isInteger(raw.completedCount) || raw.completedCount < 0 || raw.completedCount > 20)
-      return { ok: false };
-    completedCount = raw.completedCount;
+  const count = raw.completedCount ?? raw.completed_count;
+  if (count !== undefined && count !== null) {
+    const parsed = typeof count === "number" ? count : typeof count === "string" && /^\d+$/.test(count) ? Number(count) : NaN;
+    if (!Number.isInteger(parsed) || parsed < 0 || parsed > 20) return { ok: false };
+    completedCount = parsed;
   }
   const meta = metadata(raw.metadata);
   if (!meta) return { ok: false };

@@ -171,7 +171,11 @@ router.get("/filters", asyncRoute(async (req, res) => {
 
 router.get("/races", asyncRoute(async (req, res) => {
   try {
-    const body = await nominations.listRaces(req.query as Record<string, unknown>, me(req).id);
+    const viewer = me(req).id;
+    const key = `nominations-races:${viewer}:${JSON.stringify(req.query)}`;
+    const body = await remember(key, { ttlMs: 15_000, staleMs: 60_000, timeoutMs: 8_000 }, () =>
+      nominations.listRaces(req.query as Record<string, unknown>, viewer),
+    );
     sharedList(res);
     res.json(body);
   } catch (err) {

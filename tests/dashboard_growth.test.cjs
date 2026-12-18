@@ -396,6 +396,15 @@ test("onboarding events update the share step and the funnel counts only what wa
   assert.equal(viewed.status, 200, JSON.stringify(viewed.data));
   assert.equal(viewed.data.saved, true);
   assert.equal(viewed.data.shareCompleted, false);
+  const strip = await call(cat, "/api/dashboard/growth/events", {
+    body: { event: "onboarding_strip_viewed", stepKey: null, channel: null, surface: "dashboard", completedCount: 0 },
+  });
+  assert.equal(strip.status, 200, JSON.stringify(strip.data));
+  assert.equal(strip.data.saved, true);
+  const followedStep = await call(cat, "/api/dashboard/growth/events", {
+    body: { event: "onboarding_step_clicked", stepKey: "follow", surface: "dashboard", completedCount: 1 },
+  });
+  assert.equal(followedStep.status, 200, JSON.stringify(followedStep.data));
   await call(cat, "/api/dashboard/growth/events", { body: { eventType: "step_clicked", stepKey: "follow_horse", channel: "copy" } });
   await call(cat, "/api/dashboard/growth/events", { body: { eventType: "step_dismissed", stepKey: "enable_alerts" } });
   const shared = await call(cat, "/api/dashboard/growth/events", {
@@ -418,13 +427,13 @@ test("onboarding events update the share step and the funnel counts only what wa
 
   const summary = await call("admin", "/api/dashboard/growth/funnel-summary");
   assert.equal(summary.status, 200);
-  assert.equal(summary.data.events, 6);
-  assert.equal(summary.data.views, 1);
-  assert.equal(summary.data.clicks, 1);
+  assert.equal(summary.data.events, 8);
+  assert.equal(summary.data.views, 2);
+  assert.equal(summary.data.clicks, 2);
   assert.equal(summary.data.dismissals, 1);
   assert.equal(summary.data.completions, 3);
   assert.equal(summary.data.steps.find((step) => step.stepKey === "profile").views, 1);
-  assert.equal(summary.data.steps.find((step) => step.stepKey === "follow_horse").clicks, 1);
+  assert.equal(summary.data.steps.find((step) => step.stepKey === "follow_horse").clicks, 2);
   assert.equal(summary.data.steps.find((step) => step.stepKey === "enable_alerts").dismissals, 1);
   assert.equal(summary.data.steps.find((step) => step.stepKey === "share_or_invite").completions, 3);
   assert.equal(summary.data.steps.find((step) => step.stepKey === "follow_horse").completions, 0);
@@ -547,6 +556,11 @@ test("a missing migration does not 500 the new routes", async () => {
   assert.equal(recorded.status, 200);
   assert.equal(recorded.data.saved, false);
   assert.equal(recorded.data.shareCompleted, false);
+  const page = await call(ann, "/api/dashboard/growth/events", {
+    body: { event: "onboarding_strip_viewed", stepKey: null, channel: null, surface: "dashboard", completedCount: 0 },
+  });
+  assert.equal(page.status, 200);
+  assert.equal(page.data.saved, false);
   const summary = await call("admin", "/api/dashboard/growth/funnel-summary");
   assert.equal(summary.status, 200);
   assert.equal(summary.data.events, 0);

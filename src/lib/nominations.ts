@@ -805,11 +805,13 @@ export async function listRaces(query: Record<string, unknown>, viewer = "") {
   if (picked.error) throw new NominationError(400, picked.error, "invalid");
   const catalog = await loadCatalog(false);
   const today = utahToday();
+  const horsePromise = viewer ? visibleHorses(viewer) : Promise.resolve([]);
   const loaded = await eventsFor(catalog.races.map((race) => race.id as string), true);
   if (loaded.error) throwDb(loaded.error);
+  const events = groupEvents(loaded.rows);
   const matched = catalog.races.filter((race) => {
     const deadlines = deadlinesFor(catalog, race.id as string);
-    const events = loaded.rows.filter((row) => row.race_id === race.id);
+    const raceEvents = events.get(race.id as string) ?? [];
     const track = race.track_id ? catalog.tracks.get(race.track_id as string) : undefined;
     if (trackIds.size || trackSlugs.size) {
       const idHit = trackIds.size > 0 && trackIds.has(String(race.track_id ?? ""));
@@ -825,14 +827,15 @@ export async function listRaces(query: Record<string, unknown>, viewer = "") {
       if (!hay.includes(q)) return false;
     }
     if (region && !regionsOf(catalog, race.id as string).some((item) => item.slug === region)) return false;
-    return inRange(race, deadlines, events, from, to);
+    return inRange(race, deadlines, raceEvents, from, to);
   });
   const ordered = matched
     .map((race) => card(catalog, race, today))
     .sort((a, b) => a.sort.localeCompare(b.sort) || String(a.name).localeCompare(String(b.name)));
   const page = ordered.slice(offset, offset + limit).map(({ sort: _sort, ...race }) => race);
-  const counts = await raceDocumentCounts(page.map((race) => race.id as string));
-  const fits = await fitsByRace(viewer, catalog, page.map((race) => race.id as string));
+  const pageIds = page.map((race) => race.id as string);
+  const [counts, horses] = await Promise.all([raceDocumentCounts(pageIds), horsePromise]);
+  const fits = await fitsByRace(viewer, catalog, pageIds, horses);
   const withCounts = page.map((race) => ({
     ...race,
     documentCount: counts.get(race.id as string) ?? 0,
@@ -843,7 +846,7 @@ export async function listRaces(query: Record<string, unknown>, viewer = "") {
   const windowAsked = Boolean(month || askedFrom || askedTo);
   const items = calendarItems(
     catalog,
-    loaded.rows,
+    events,
     matched.map((race) => race.id as string),
     windowAsked ? from : today,
     windowAsked ? to : "",
@@ -853,7 +856,18 @@ export async function listRaces(query: Record<string, unknown>, viewer = "") {
   return { races: withCounts, items, total: matched.length, limit, offset };
 }
 
-function calendarItems(catalog: Catalog, events: Record<string, unknown>[], raceIds: string[], from: string, to: string) {
+function groupEvents(rows: Record<string, unknown>[]) {
+  const grouped = new Map<string, Record<string, unknown>[]>();
+  for (const row of rows) {
+    const id = String(row.race_id ?? "");
+    const list = grouped.get(id);
+    if (list) list.push(row);
+    else grouped.set(id, [row]);
+  }
+  return grouped;
+}
+
+function calendarItems(catalog: Catalog, events: Map<string, Record<string, unknown>[]>, raceIds: string[], from: string, to: string) {
   const wanted = new Set(raceIds);
   const items: { type: string; date: string; raceId: string; raceName: string; seriesKey: string; trackName: string; id: string; kind: string; label: string }[] = [];
   for (const race of catalog.races) {
@@ -871,7 +885,7 @@ function calendarItems(catalog: Catalog, events: Record<string, unknown>[], race
       if (!inWindow(date, from, to) || !date) continue;
       items.push({ ...base, type: "deadline", date, id: deadline.id as string, kind: String(deadline.kind), label: String(deadline.label ?? "") });
     }
-    for (const event of events.filter((row) => row.race_id === race.id)) {
+    for (const event of events.get(race.id as string) ?? []) {
       const date = eventDate(event.event_date);
       if (!inWindow(date, from, to) || !date) continue;
       items.push({ ...base, type: eventType(String(event.kind)), date, id: event.id as string, kind: String(event.kind), label: eventLabel(String(event.kind)), trackName: text(event.track) || base.trackName });
@@ -880,11 +894,11 @@ function calendarItems(catalog: Catalog, events: Record<string, unknown>[], race
   return items.sort((a, b) => a.date.localeCompare(b.date) || a.raceName.localeCompare(b.raceName));
 }
 
-async function fitsByRace(viewer: string, catalog: Catalog, raceIds: string[]) {
+async function fitsByRace(viewer: string, catalog: Catalog, raceIds: string[], openedHorses?: OpenHorse[]) {
   const counts = new Map<string, { eligible: number }>();
   for (const id of raceIds) counts.set(id, { eligible: 0 });
   if (!viewer || !raceIds.length) return counts;
-  const horses = await visibleHorses(viewer);
+  const horses = openedHorses ?? (await visibleHorses(viewer));
   const facts = await loadFactsMany(horses.map((opened) => opened.horse));
   const wanted = new Set(raceIds);
   for (const opened of horses) {

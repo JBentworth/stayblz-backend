@@ -3,6 +3,7 @@ import { requireAuth, type AuthenticatedRequest } from "../middleware/auth";
 import { asyncRoute } from "../middleware/asyncRoute";
 import { isUuid } from "../middleware/stable";
 import { supabase } from "../lib/supabase";
+import { schemaMissing, warnOnce } from "../lib/schemaGap";
 import { visitorAddress } from "../lib/clientAddress";
 import { BillingError } from "../lib/billing/errors";
 import { hasActivePaymentMethod } from "../lib/billing/engine";
@@ -236,13 +237,27 @@ shortlist.get(
   }),
 );
 
+function shortlistUnavailable(res: { status: (code: number) => { json: (body: unknown) => unknown } }) {
+  warnOnce("shortlist-workbooks", "[shortlist] sale_shortlist_workbooks is not available yet.");
+  return res.status(503).json({ error: "shortlist_workbooks_unavailable" });
+}
+
+function missingShortlist(error: unknown) {
+  return !!error && typeof error === "object" && schemaMissing(error as { code?: string; message?: string });
+}
+
 shortlist.get(
   "/",
   asyncRoute(async (req, res) => {
     const gate = await stableFor(req as AuthenticatedRequest);
     if (gate === "denied") return res.status(403).json({ error: "You do not have access to this stable.", code: "stable_access_denied" });
-    const rows = await ownWorkbooks(userOf(req as AuthenticatedRequest).id, gate);
-    res.json({ workbooks: await withSummaries(rows) });
+    try {
+      const rows = await ownWorkbooks(userOf(req as AuthenticatedRequest).id, gate);
+      res.json({ workbooks: await withSummaries(rows) });
+    } catch (error) {
+      if (missingShortlist(error)) return shortlistUnavailable(res);
+      throw error;
+    }
   }),
 );
 
@@ -252,8 +267,13 @@ byAuction.get(
     if (!isUuid(req.params.auctionId)) return res.status(400).json({ error: "Choose a sale.", code: "auction_required" });
     const gate = await stableFor(req as AuthenticatedRequest);
     if (gate === "denied") return res.status(403).json({ error: "You do not have access to this stable.", code: "stable_access_denied" });
-    const rows = await ownWorkbooks(userOf(req as AuthenticatedRequest).id, gate, req.params.auctionId);
-    res.json({ workbooks: await withSummaries(rows) });
+    try {
+      const rows = await ownWorkbooks(userOf(req as AuthenticatedRequest).id, gate, req.params.auctionId);
+      res.json({ workbooks: await withSummaries(rows) });
+    } catch (error) {
+      if (missingShortlist(error)) return shortlistUnavailable(res);
+      throw error;
+    }
   }),
 );
 

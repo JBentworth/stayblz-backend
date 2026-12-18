@@ -162,7 +162,7 @@ language sql stable security definer set search_path = '' as $$
       channel,
       event_type,
       case
-        when event_type in ('step_viewed', 'onboarding_step_viewed', 'view', 'onboarding_viewed') then 'view'
+        when event_type in ('step_viewed', 'onboarding_step_viewed', 'view', 'onboarding_viewed', 'onboarding_strip_viewed') then 'view'
         when event_type in ('step_clicked', 'onboarding_step_clicked', 'click', 'onboarding_clicked') then 'click'
         when position('dismiss' in event_type) > 0 then 'dismissal'
         when position('complet' in event_type) > 0

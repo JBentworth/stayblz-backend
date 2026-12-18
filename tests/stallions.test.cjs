@@ -50,7 +50,7 @@ async function call(user, path, { body, method } = {}) {
     headers: { ...(user ? { Authorization: "Bearer " + tokens.get(user) } : {}), "Content-Type": "application/json" },
     ...(body ? { body: JSON.stringify(body) } : {}),
   });
-  return { status: response.status, data: await response.json().catch(() => ({})) };
+  return { status: response.status, data: await response.json().catch(() => ({})), headers: response.headers };
 }
 const season = new Date().getUTCFullYear();
 const stallion = (over = {}) => ({
@@ -77,6 +77,12 @@ const stallion = (over = {}) => ({
 });
 const search = (user, query = "") => call(user, "/api/public/stallions" + (query ? "?" + query : ""));
 const names = (r) => r.data.stallions.map((s) => s.name);
+
+test("the public stallion directory is cacheable for a minute", async () => {
+  const listed = await search(null);
+  assert.equal(listed.status, 200);
+  assert.equal(listed.headers.get("cache-control"), "public, max-age=60, stale-while-revalidate=300");
+});
 let ledger, sprinter, draft;
 
 test("listing needs a signed-in owner who confirms the details are true", async () => {
