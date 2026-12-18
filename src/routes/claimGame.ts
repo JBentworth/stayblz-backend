@@ -1,0 +1,327 @@
+import { Router } from "express";
+import { requireAuth, type AuthenticatedRequest } from "../middleware/auth";
+import { asyncRoute } from "../middleware/asyncRoute";
+import { isUuid } from "../middleware/stable";
+import { BillingError } from "../lib/billing/errors";
+import { visitorAddress } from "../lib/clientAddress";
+import {
+  ClaimGameUnavailable,
+  PAYMENT_REQUIRED_BODY,
+  assertUnlocked,
+  briefsFromBody,
+  canPublishBriefs,
+  createWatch,
+  deleteBrief,
+  deleteWatch,
+  filtersFromQuery,
+  listReports,
+  listWatchlist,
+  loadBoard,
+  loadEntriesScan,
+  loadProfile,
+  loadStatus,
+  patchBrief,
+  patchWatch,
+  publicStatus,
+  publishScout,
+  recordConsent,
+  saveProfile,
+} from "../lib/claimGame";
+
+const router = Router();
+router.use(requireAuth);
+
+const me = (req: AuthenticatedRequest) => req.user;
+
+function fail(error: unknown, res: { status: (code: number) => { json: (body: unknown) => unknown } }) {
+  if (error instanceof ClaimGameUnavailable) return !!res.status(503).json({ error: error.message, code: error.code });
+  if (error instanceof BillingError && error.code === "PAYMENT_METHOD_REQUIRED") return !!res.status(402).json(PAYMENT_REQUIRED_BODY);
+  if (error instanceof BillingError) return !!res.status(error.status).json({ error: error.message, code: error.code, ...error.extra });
+  return false;
+}
+
+router.get(
+  "/status",
+  asyncRoute(async (req, res) => {
+    const status = await loadStatus(me(req as AuthenticatedRequest).id);
+    res.json(publicStatus(status));
+  }),
+);
+
+router.post(
+  "/consent",
+  asyncRoute(async (req, res) => {
+    try {
+      if (req.body?.accepted !== true) {
+        res.status(400).json({ error: "Approve the Stayblz price before continuing.", code: "consent_required" });
+        return;
+      }
+      const user = me(req as AuthenticatedRequest);
+      const agent = req.get("user-agent");
+      const status = await recordConsent(user.id, visitorAddress(req), agent ? agent.slice(0, 300) : null);
+      res.json(publicStatus(status));
+    } catch (error) {
+      if (fail(error, res)) return;
+      throw error;
+    }
+  }),
+);
+
+router.get(
+  "/board",
+  asyncRoute(async (req, res) => {
+    try {
+      const user = me(req as AuthenticatedRequest);
+      assertUnlocked(await loadStatus(user.id));
+      const filters = filtersFromQuery(req.query as Record<string, unknown>);
+      if ("error" in filters) {
+        res.status(400).json(filters);
+        return;
+      }
+      res.json(await loadBoard(user.id, filters));
+    } catch (error) {
+      if (fail(error, res)) return;
+      throw error;
+    }
+  }),
+);
+
+router.get(
+  "/profile",
+  asyncRoute(async (req, res) => {
+    try {
+      const user = me(req as AuthenticatedRequest);
+      assertUnlocked(await loadStatus(user.id));
+      res.json({ profile: await loadProfile(user.id) });
+    } catch (error) {
+      if (fail(error, res)) return;
+      throw error;
+    }
+  }),
+);
+
+router.put(
+  "/profile",
+  asyncRoute(async (req, res) => {
+    try {
+      const user = me(req as AuthenticatedRequest);
+      assertUnlocked(await loadStatus(user.id));
+      const saved = await saveProfile(user.id, (req.body ?? {}) as Record<string, unknown>);
+      if ("error" in saved) {
+        res.status(400).json(saved);
+        return;
+      }
+      res.json(saved);
+    } catch (error) {
+      if (fail(error, res)) return;
+      throw error;
+    }
+  }),
+);
+
+router.get(
+  "/watchlist",
+  asyncRoute(async (req, res) => {
+    try {
+      const user = me(req as AuthenticatedRequest);
+      assertUnlocked(await loadStatus(user.id));
+      res.json({ items: await listWatchlist(user.id) });
+    } catch (error) {
+      if (fail(error, res)) return;
+      throw error;
+    }
+  }),
+);
+
+router.post(
+  "/watchlist",
+  asyncRoute(async (req, res) => {
+    try {
+      const user = me(req as AuthenticatedRequest);
+      assertUnlocked(await loadStatus(user.id));
+      const saved = await createWatch(user.id, (req.body ?? {}) as Record<string, unknown>);
+      if ("code" in saved && saved.code === "historical_race") {
+        res.status(409).json(saved);
+        return;
+      }
+      if ("error" in saved) {
+        const status = saved.code === "watchlist_exists" ? 409 : 400;
+        res.status(status).json(saved);
+        return;
+      }
+      res.status(201).json(saved);
+    } catch (error) {
+      if (fail(error, res)) return;
+      throw error;
+    }
+  }),
+);
+
+router.patch(
+  "/watchlist/:id",
+  asyncRoute(async (req, res) => {
+    if (!isUuid(req.params.id)) {
+      res.status(404).json({ error: "That watchlist item is not on your account.", code: "watchlist_not_found" });
+      return;
+    }
+    try {
+      const user = me(req as AuthenticatedRequest);
+      assertUnlocked(await loadStatus(user.id));
+      const saved = await patchWatch(user.id, req.params.id, (req.body ?? {}) as Record<string, unknown>);
+      if (!saved) {
+        res.status(404).json({ error: "That watchlist item is not on your account.", code: "watchlist_not_found" });
+        return;
+      }
+      if ("code" in saved && saved.code === "historical_race") {
+        res.status(409).json(saved);
+        return;
+      }
+      if ("error" in saved) {
+        res.status(400).json(saved);
+        return;
+      }
+      res.json(saved);
+    } catch (error) {
+      if (fail(error, res)) return;
+      throw error;
+    }
+  }),
+);
+
+router.delete(
+  "/watchlist/:id",
+  asyncRoute(async (req, res) => {
+    if (!isUuid(req.params.id)) {
+      res.status(404).json({ error: "That watchlist item is not on your account.", code: "watchlist_not_found" });
+      return;
+    }
+    try {
+      const user = me(req as AuthenticatedRequest);
+      assertUnlocked(await loadStatus(user.id));
+      const removed = await deleteWatch(user.id, req.params.id);
+      if (!removed) {
+        res.status(404).json({ error: "That watchlist item is not on your account.", code: "watchlist_not_found" });
+        return;
+      }
+      res.json({ deleted: true });
+    } catch (error) {
+      if (fail(error, res)) return;
+      throw error;
+    }
+  }),
+);
+
+router.post(
+  "/scout-briefs",
+  asyncRoute(async (req, res) => {
+    const user = me(req as AuthenticatedRequest);
+    if (!(await canPublishBriefs(user))) {
+      res.status(403).json({ error: "Only a Stayblz admin or a barn owner can publish scout briefs.", code: "scout_brief_forbidden" });
+      return;
+    }
+    try {
+      const saved = await publishScout(user.id, req.body);
+      if ("error" in saved) {
+        const status = saved.code === "historical_race" ? 409 : 400;
+        res.status(status).json(saved);
+        return;
+      }
+      res.status(201).json(saved);
+    } catch (error) {
+      if (fail(error, res)) return;
+      throw error;
+    }
+  }),
+);
+
+router.get(
+  "/reports",
+  asyncRoute(async (req, res) => {
+    const user = me(req as AuthenticatedRequest);
+    if (!(await canPublishBriefs(user))) {
+      res.status(403).json({ error: "Only a Stayblz admin or a barn owner can open Claimers Reports.", code: "scout_brief_forbidden" });
+      return;
+    }
+    try {
+      res.json({ reports: await listReports() });
+    } catch (error) {
+      if (fail(error, res)) return;
+      throw error;
+    }
+  }),
+);
+
+router.get(
+  "/entries-scan",
+  asyncRoute(async (req, res) => {
+    const user = me(req as AuthenticatedRequest);
+    if (!(await canPublishBriefs(user))) {
+      res.status(403).json({ error: "Only a Stayblz admin or a barn owner can scan entries.", code: "scout_brief_forbidden" });
+      return;
+    }
+    const scan = await loadEntriesScan(req.query as Record<string, unknown>);
+    if ("error" in scan) {
+      res.status(400).json(scan);
+      return;
+    }
+    res.json(scan);
+  }),
+);
+
+router.patch(
+  "/scout-briefs/:id",
+  asyncRoute(async (req, res) => {
+    const user = me(req as AuthenticatedRequest);
+    if (!(await canPublishBriefs(user))) {
+      res.status(403).json({ error: "Only a Stayblz admin or a barn owner can update scout briefs.", code: "scout_brief_forbidden" });
+      return;
+    }
+    if (!isUuid(req.params.id)) {
+      res.status(404).json({ error: "That scout brief is not on file.", code: "scout_brief_not_found" });
+      return;
+    }
+    try {
+      const saved = await patchBrief(req.params.id, (req.body ?? {}) as Record<string, unknown>);
+      if (!saved) {
+        res.status(404).json({ error: "That scout brief is not on file.", code: "scout_brief_not_found" });
+        return;
+      }
+      if ("error" in saved) {
+        res.status(400).json(saved);
+        return;
+      }
+      res.json(saved);
+    } catch (error) {
+      if (fail(error, res)) return;
+      throw error;
+    }
+  }),
+);
+
+router.delete(
+  "/scout-briefs/:id",
+  asyncRoute(async (req, res) => {
+    const user = me(req as AuthenticatedRequest);
+    if (!(await canPublishBriefs(user))) {
+      res.status(403).json({ error: "Only a Stayblz admin or a barn owner can remove scout briefs.", code: "scout_brief_forbidden" });
+      return;
+    }
+    if (!isUuid(req.params.id)) {
+      res.status(404).json({ error: "That scout brief is not on file.", code: "scout_brief_not_found" });
+      return;
+    }
+    try {
+      const removed = await deleteBrief(req.params.id);
+      if (!removed) {
+        res.status(404).json({ error: "That scout brief is not on file.", code: "scout_brief_not_found" });
+        return;
+      }
+      res.json({ deleted: true });
+    } catch (error) {
+      if (fail(error, res)) return;
+      throw error;
+    }
+  }),
+);
+
+export default router;

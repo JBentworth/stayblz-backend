@@ -1,3 +1,13 @@
+# Claim Game
+
+Pre-merge `main` on 2026-12-17 was `ce082b9a318f81bb003a83e4ef072c427b278528`. This release adds Stayblz Claim Game: a $99/month Stayblz subscription (`9900` cents, billed monthly) for upcoming claiming-race scouting. The price is Stayblz's. Consent is stored in `claim_game_consents`. A person with no active card or US bank account, and no active Pro subscription, gets HTTP 402 `PAYMENT_METHOD_REQUIRED` with `returnTo` `/billing/methods?returnTo=/claim-game`. Historical races are not charged and are not saved as claim targets.
+
+Danny (an admin or a barn owner) can publish scout briefs and an Entries & Results Claimers Report. `GET /api/claim-game/entries-scan` returns the stored upcoming and recent meetings, races, and horses in one response. The member board only lists real upcoming entries that already have a claiming price, plus published briefs. It does not invent horses.
+
+Migration `migrations/202612280002_claim_game.sql` is not applied by deploy. If it is missing, status says Claim Game is unavailable and writes answer 503 `claim_game_unavailable`.
+
+To roll this back, deploy `ce082b9a318f81bb003a83e4ef072c427b278528` and reload. Saved rows stay until someone applies `migrations/202612280002_claim_game.down.sql` after this code is no longer deployed. That drops the Claim Game tables. It does not delete races, FormFav rows, accounts, or payment methods.
+
 # Barn client Stayblz invites
 
 Migration `migrations/202612280001_billing_client_stayblz_invites.sql` is not applied by deploy. It adds `billing_clients.linked_user_id`, `billing_client_invites`, and `billing_user_contacts_json`. The client list still answers if those are missing: `stayblzMember` and `stayblzInvite` are null. Inviting then answers 503 `invites_unavailable` and sends nothing.
