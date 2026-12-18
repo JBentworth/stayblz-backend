@@ -1,12 +1,20 @@
 # Onboarding funnel and return nudges
 
-Pre-merge `main` on 2026-12-17 was `5ab5d7faef91bb9f9e28657dfc7459e52a8f26d2`. This release records Getting Started events and sends a Day 1 and Day 3 reminder only to a member who turned alerts on during setup and has not finished or dismissed it.
+Pre-merge `main` on 2026-12-17 was `ce082b9a318f81bb003a83e4ef072c427b278528`. This release records Getting Started events and sends a Day 1 and Day 3 reminder only to a member who turned alerts on during setup and has not finished or dismissed it.
 
 Migration `migrations/202612270004_onboarding_funnel_and_hooks.sql` is not applied by deploy. It adds `onboarding_events`, `growth_automation_state` (including `onboarding_share_completed_at`), and the `onboarding_return` notification category. The API still answers if those tables are missing.
 
 `ONBOARDING_NUDGES=off` stops the Day 1 and Day 3 job without a deploy. Race-day entries and results for horses a member follows stay on the existing racing and linked-horse jobs.
 
-To roll this back, deploy `5ab5d7faef91bb9f9e28657dfc7459e52a8f26d2` and reload. To drop the added tables and the nudge kind, with approval, after this code is no longer deployed: apply `migrations/202612270004_onboarding_funnel_and_hooks.down.sql`. That down file does not touch other alerts.
+To roll this back, deploy `ce082b9a318f81bb003a83e4ef072c427b278528` and reload. To drop the added tables and the nudge kind, with approval, after this code is no longer deployed: apply `migrations/202612270004_onboarding_funnel_and_hooks.down.sql`. That down file does not touch other alerts.
+
+# Barn client Stayblz invites
+
+Migration `migrations/202612280001_billing_client_stayblz_invites.sql` is not applied by deploy. It adds `billing_clients.linked_user_id`, `billing_client_invites`, and `billing_user_contacts_json`. The client list still answers if those are missing: `stayblzMember` and `stayblzInvite` are null. Inviting then answers 503 `invites_unavailable` and sends nothing.
+
+Nothing is sent when a client is created or edited. `POST /api/workspace/billing/clients/:id/invite` is the only send. `link` sends nothing. Email is not configured for barn invites, so that channel returns the link with `delivered: false`. A text is sent only through the existing Telnyx helper when texting is already on.
+
+To roll this back, deploy the previous API. Saved rows stay until someone applies `migrations/202612280001_billing_client_stayblz_invites.down.sql` after this code is no longer deployed. That drops the invite table and the linked-member column. It does not delete clients.
 
 # Permanent FormFav racing archive
 
