@@ -102,7 +102,8 @@ test('without a key the section is off and reads are a friendly 503', async () =
 });
 
 test('a key FormFav refuses: the section is off, the public status says failing, a good answer turns it back on', async () => {
-  const state = async () => (await (await fetch(origin + '/api/status')).json()).raceData;
+  const status = async () => await (await fetch(origin + '/api/status')).json();
+  const state = async () => (await status()).raceData;
   const good = answers['/v1/form/meetings'];
   formFav.setFormFavFetch(async (url) => {
     const u = new URL(url);
@@ -112,9 +113,13 @@ test('a key FormFav refuses: the section is off, the public status says failing,
   answers['/v1/form/meetings'] = () => reply(500, {});
   await json('/meetings?from=' + TODAY, 503);
   assert.equal(await state(), 'checking', 'FormFav trouble is not a bad key');
+  assert.equal((await status()).raceDataDetail.reason, 'upstream');
+  assert.equal((await status()).raceDataDetail.httpStatus, 500);
   answers['/v1/form/meetings'] = () => reply(401, { detail: 'Invalid or inactive API key' });
   await json('/meetings?from=' + TODAY, 503);
   assert.equal(await state(), 'failing');
+  assert.equal((await status()).raceDataDetail.reason, 'refused');
+  assert.equal(JSON.stringify(await status()).includes(KEY), false);
   assert.deepEqual(await json('/status'), { enabled: false });
   answers['/v1/form/meetings'] = good;
   await json('/meetings?from=' + TODAY);
@@ -213,6 +218,28 @@ test('a race combines form, predictions and results (missing results → null)',
   assert.equal(body.predictions.runners[0].rank, 1);
   assert.equal(body.predictions.confidence, 'medium');
   assert.equal(body.results, null);
+});
+
+test('a timeout and a quota response are named apart from an upstream error', async () => {
+  const detail = async () => (await (await fetch(origin + '/api/status')).json()).raceDataDetail;
+  const one = (day) => '/meetings?from=' + day + '&race_codes=gallops&timezones=America/New_York';
+  answers['/v1/form/meetings'] = () => reply(429, { detail: 'Rate limit exceeded (daily quota).' });
+  await json(one(iso(-5)), 503);
+  assert.equal((await detail()).reason, 'quota');
+  assert.equal((await detail()).httpStatus, 429);
+  answers['/v1/form/meetings'] = () => {
+    const error = new Error('timed out');
+    error.name = 'TimeoutError';
+    throw error;
+  };
+  await json(one(iso(-11)), 503);
+  assert.equal((await detail()).reason, 'timeout');
+  assert.equal((await detail()).httpStatus, null);
+  answers['/v1/form/meetings'] = () => reply(502, { detail: 'bad gateway' });
+  await json(one(iso(-12)), 503);
+  assert.equal((await detail()).reason, 'upstream');
+  assert.equal((await detail()).httpStatus, 502);
+  assert.equal(JSON.stringify(await detail()).includes(KEY), false);
 });
 
 test('a race FormFav has no form for is a 404; FormFav trouble is a friendly 503', async () => {

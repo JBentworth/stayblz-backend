@@ -1,3 +1,13 @@
+# Saved racing data when FormFav is down
+
+Pre-merge `main` on 2026-12-18 was `b414e268aaf63bdbaf71ed652a49412779ba1469`. When a live FormFav request fails, meetings, race cards, search, and the A–Z index can answer from FormFav responses already stored (`formfav_archive`, `formfav_snapshots`, and the catalog tables) and from a published racing card when one track matches. The answer says `saved` or `stale` and includes `savedAt` when that time was stored. Nothing is invented. A request FormFav answers 404 stays 404. If nothing is stored, the answer is still 503 `FormFav data isn't available right now.`
+
+No new migration. `migrations/202612120001_formfav_archive.sql` and `migrations/202612270002_formfav_archive.sql` are not applied by this change. `FORMFAV_SAVED=off` stops the database read. It is not set here.
+
+`GET /api/status` still returns `raceData` as `on`, `off`, `checking`, or `failing`. `raceDataDetail.reason` is `missing_key`, `refused`, `timeout`, `quota`, or `upstream`. The key is not included.
+
+To roll this back, deploy `b414e268aaf63bdbaf71ed652a49412779ba1469` and reload. No tables change. Saved FormFav rows stay.
+
 # Claim Game database setup without the Postgres command-line client
 
 Pre-merge `main` on 2026-12-18 was `b4f36fe371e1e26c281d9bd80f4bdb83182900ab`. Actions run 50377778289 stopped before any database command because the server has no `psql`. This release keeps the hand-run workflow, Actions → "Apply Claim Game database". It still applies `migrations/202612280002_claim_game.sql` and then `migrations/202612280004_claim_game_value.sql`, then prints the eight Claim Game table names and row counts. It reads `DATABASE_URL` from the server `.env` and does not print it. It does not run on push, does not change `.env` or flags, does not reload the API, and does not import the value report.
