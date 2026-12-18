@@ -1,3 +1,11 @@
+# Claim Game database setup
+
+Pre-merge `main` on 2026-12-18 was `2c95815044fd3c6ab57a59692074bda29171431a`. This release adds a hand-run workflow, Actions → "Apply Claim Game database". It checks the API server out at current main and applies `migrations/202612280002_claim_game.sql` and then `migrations/202612280004_claim_game_value.sql`. It does not run on push, does not change `.env` or flags, does not reload the API, and does not import the value report.
+
+This pull request does not run that workflow. The tables stay unapplied until someone starts it.
+
+To roll this back before the workflow has been started, deploy `2c95815044fd3c6ab57a59692074bda29171431a` and reload. No tables change. If the workflow has already been started, the tables stay until someone applies `migrations/202612280004_claim_game_value.down.sql` and then `migrations/202612280002_claim_game.down.sql`, after this code is no longer deployed. Those down files drop the Claim Game tables. They do not delete races, FormFav rows, accounts, or payment methods.
+
 # Claim Game value report
 
 Pre-merge `main` on 2026-12-18 was `85dd827ec38105326b2c9835e7ac690b266b9444`. This release stores an imported value report and adds those horses to `GET /api/claim-game/board`. The five price bands and the existing entry fields stay. `value` is null until a report is imported. Access is unchanged: $99/month, consent, 402 `PAYMENT_METHOD_REQUIRED`, and complimentary access for admins. Historical races stay off the board and cannot be saved as a watch or a claim.

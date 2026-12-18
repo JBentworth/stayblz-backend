@@ -1,0 +1,99 @@
+# Applies the Claim Game tables on the API server. Run by hand:
+# Actions → "Apply Claim Game database" → Run workflow.
+#
+# It checks ~/stayblz-backend out at origin/main, reads DATABASE_URL from the server .env, and
+# applies the two Claim Game migrations. It does not print that URL, edit .env, change flags,
+# reload pm2, or import the value report. The report JSON is not in the repo. Loading it is
+# POST /api/claim-game/value-reports by an admin, after these tables exist.
+# Both SQL files are safe to re-run.
+name: Apply Claim Game database
+
+on:
+  workflow_dispatch:
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Apply the Claim Game migrations
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ${{ secrets.EC2_USER }}
+          key: ${{ secrets.EC2_SSH_KEY }}
+          command_timeout: 10m
+          script: |
+            set -eu
+            cd ~/stayblz-backend
+            git fetch origin main
+            git reset --hard origin/main
+            echo "Code is $(git rev-parse --short HEAD)"
+            if [ ! -f .env ]; then
+              echo "The server .env is missing."
+              exit 1
+            fi
+            raw=$(grep -E '^DATABASE_URL=' .env | tail -n1 || true)
+            url=${raw#DATABASE_URL=}
+            url=${url%$'\r'}
+            url=$(printf '%s' "$url" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+            case "$url" in
+              \"*) url=${url#\"}; url=${url%\"} ;;
+              \'*) url=${url#\'}; url=${url%\'} ;;
+            esac
+            if [ -z "$url" ]; then
+              echo "DATABASE_URL is not set in the server .env. This workflow does not invent a connection."
+              exit 1
+            fi
+            if ! command -v psql >/dev/null 2>&1; then
+              echo "psql is not installed on the server. This workflow does not install packages."
+              exit 1
+            fi
+            export PGCONNECT_TIMEOUT=20
+            show_sql_error() {
+              grep -E 'ERROR:|DETAIL:|HINT:|CONTEXT:' "$1" | sed -E 's#(postgres(ql)?://)[^[:space:]]+#\1[redacted]#g' || true
+            }
+            apply() {
+              err=$(mktemp)
+              if ! psql "$url" -w -X -v ON_ERROR_STOP=1 -f "$1" >"$err" 2>&1; then
+                echo "Migration failed: $1"
+                show_sql_error "$err"
+                rm -f "$err"
+                exit 1
+              fi
+              rm -f "$err"
+              echo "Applied $1"
+            }
+            apply migrations/202612280002_claim_game.sql
+            apply migrations/202612280004_claim_game_value.sql
+            check=$(mktemp)
+            err=$(mktemp)
+            if ! psql "$url" -w -X -v ON_ERROR_STOP=1 -At -c "
+            SELECT table_name || ' ' || row_count
+            FROM (
+              SELECT 'claim_game_value_actions' AS table_name, count(*)::text AS row_count FROM public.claim_game_value_actions
+              UNION ALL SELECT 'claim_game_consents', count(*)::text FROM public.claim_game_consents
+              UNION ALL SELECT 'claim_game_profiles', count(*)::text FROM public.claim_game_profiles
+              UNION ALL SELECT 'claim_game_scout_briefs', count(*)::text FROM public.claim_game_scout_briefs
+              UNION ALL SELECT 'claim_game_scout_reports', count(*)::text FROM public.claim_game_scout_reports
+              UNION ALL SELECT 'claim_game_value_entries', count(*)::text FROM public.claim_game_value_entries
+              UNION ALL SELECT 'claim_game_value_reports', count(*)::text FROM public.claim_game_value_reports
+              UNION ALL SELECT 'claim_game_watchlist', count(*)::text FROM public.claim_game_watchlist
+            ) counts
+            ORDER BY table_name;
+            " >"$check" 2>"$err"; then
+              echo "Claim Game table check failed."
+              show_sql_error "$err"
+              rm -f "$check" "$err"
+              exit 1
+            fi
+            lines=$(wc -l < "$check" | tr -d ' ')
+            if [ "$lines" != "8" ]; then
+              echo "Expected 8 Claim Game tables."
+              rm -f "$check" "$err"
+              exit 1
+            fi
+            echo "Claim Game tables:"
+            cat "$check"
+            rm -f "$check" "$err"
+            unset url raw
