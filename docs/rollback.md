@@ -1,3 +1,13 @@
+# Onboarding funnel and return nudges
+
+Pre-merge `main` on 2026-12-18 was `92580225896afc7f05d542f440af83f7a2268fee`. This release records Getting Started events and sends a Day 1 and Day 3 reminder only to a member who turned alerts on during setup and has not finished or dismissed it.
+
+Migration `migrations/202612270004_onboarding_funnel_and_hooks.sql` is not applied by deploy. It adds `onboarding_events`, `growth_automation_state` (including `onboarding_share_completed_at`), and the `onboarding_return` notification category. The API still answers if those tables are missing.
+
+`ONBOARDING_NUDGES=off` stops the Day 1 and Day 3 job without a deploy. Race-day entries and results for horses a member follows stay on the existing racing and linked-horse jobs.
+
+To roll this back, deploy `92580225896afc7f05d542f440af83f7a2268fee` and reload. To drop the added tables and the nudge kind, with approval, after this code is no longer deployed: apply `migrations/202612270004_onboarding_funnel_and_hooks.down.sql`. That down file does not touch other alerts.
+
 # Claim Game
 
 Pre-merge `main` on 2026-12-18 was `b664e2dc140fa7aea008592b49dccd618f228a43`. This release adds Stayblz Claim Game: a $99/month Stayblz subscription (`9900` cents, billed monthly) for upcoming claiming-race scouting. The price is Stayblz's. Consent is stored in `claim_game_consents`. A person with no active card or US bank account, and no active Pro subscription, gets HTTP 402 `PAYMENT_METHOD_REQUIRED` with `returnTo` `/billing/methods?returnTo=/claim-game`. Historical races are not charged and are not saved as claim targets.
