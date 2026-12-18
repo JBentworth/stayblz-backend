@@ -11,7 +11,8 @@
  * FormFav — only in production or with FORMFAV_INDEX_PERSIST=on, so local development doesn't write to the shared
  * bucket. FORMFAV_INDEX=off stops the automatic refreshes.
  */
-import { FormFavError, bool, fetchJson, formFavKey, list, num, str } from "./formFav";
+import { FormFavError, bool, fetchJson, formFavFailure, formFavKey, formFavMark, list, num, str } from "./formFav";
+import { catalogIndexDay, savedReadsEnabled } from "./formFavSaved";
 import { moneyAmount, presentRaceMoney, purseFromFormFav, resolveClaiming } from "./raceMoney";
 import { personGroup, richerPersonName } from "./personName";
 import { r2Storage, StorageError } from "./r2Storage";
@@ -68,6 +69,9 @@ export interface Day {
   complete: boolean;
   /** True once prize money was read from a FormFav payload, including when FormFav published none. */
   money?: boolean;
+  /** This day was read from a saved FormFav body because the live request failed. */
+  fromSaved?: boolean;
+  savedAt?: string | null;
   meetings: Meeting[];
 }
 
@@ -278,8 +282,10 @@ async function readDay(date: string, code: IndexCode, count: () => void): Promis
   // so refreshes don't keep re-reading them.
   const { today } = span();
   if (date >= today) complete = false;
-  else if (date < shift(today, -SETTLE_DAYS)) return { v: 1, date, code, complete: true, money: true, meetings: meetings.map(settleMeeting) };
-  return { v: 1, date, code, complete, money: true, meetings };
+  const mark = formFavMark("/form/meetings", { date, race_code: code, timezone: TZ });
+  const saved = mark?.savedAt ? { fromSaved: true, savedAt: mark.savedAt } : { fromSaved: false, savedAt: null };
+  if (date < shift(today, -SETTLE_DAYS)) return { v: 1, date, code, complete: true, money: true, meetings: meetings.map(settleMeeting), ...saved };
+  return { v: 1, date, code, complete, money: true, meetings, ...saved };
 }
 
 export function parseSaved(body: string, date: string, code: IndexCode): Day | null {
@@ -415,6 +421,13 @@ export function refreshIndex(): Promise<void> {
             if (saved && day.complete && date < yesterday) await saved.put(key, JSON.stringify(day)).catch(() => undefined);
           } catch {
             run.failed++;
+            if (!days.has(key) && savedReadsEnabled()) {
+              const stored = await catalogIndexDay(date, code).catch(() => null);
+              if (stored) {
+                days.set(key, stored);
+                run.daysLoaded++;
+              }
+            }
           }
           rebuild();
         }
@@ -449,13 +462,14 @@ export const indexSettled = () => running ?? Promise.resolve();
 
 /** Starts a first refresh when a list is asked for before the schedule has run (or with the schedule off in dev). */
 export function ensureIndex() {
-  if (!everRefreshed && !running && formFavKey() && process.env.FORMFAV_INDEX?.trim().toLowerCase() !== "off") void refreshIndex();
+  if (!everRefreshed && !running && process.env.FORMFAV_INDEX?.trim().toLowerCase() !== "off" && (formFavKey() || savedReadsEnabled())) void refreshIndex();
 }
 
 let scheduleOn = false;
 export function startFormFavIndex(): boolean {
-  if (scheduleOn || process.env.NODE_ENV === "test" || !formFavKey()) return false;
+  if (scheduleOn || process.env.NODE_ENV === "test") return false;
   if (process.env.FORMFAV_INDEX?.trim().toLowerCase() === "off") return false;
+  if (!formFavKey() && !savedReadsEnabled()) return false;
   scheduleOn = true;
   const tick = () => void refreshIndex().catch(() => undefined);
   setTimeout(tick, FIRST_RUN_MS).unref();
@@ -463,9 +477,17 @@ export function startFormFavIndex(): boolean {
   return true;
 }
 
+export function hasIndexedDays() {
+  return days.size > 0;
+}
+
 export function indexStatus() {
   const { from, to } = span();
-  return { building: !everRefreshed, updatedAt, coverage: { from, to }, lastRun };
+  const stored = [...days.values()].filter((day) => day.fromSaved);
+  const outage = !!formFavFailure() || (lastRun?.failed ?? 0) > 0;
+  const saved = stored.length > 0 && outage;
+  const savedAt = saved ? stored.map((day) => day.savedAt).filter((value): value is string => !!value).sort()[0] ?? null : null;
+  return { building: !everRefreshed, updatedAt, coverage: { from, to }, lastRun, saved, stale: saved, savedAt };
 }
 
 /**

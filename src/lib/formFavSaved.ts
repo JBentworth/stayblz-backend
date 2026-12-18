@@ -1,0 +1,565 @@
+/**
+ * Racing Stayblz already saved, read when live FormFav does not answer.
+ * Nothing here calls FormFav or invents a race or a horse. A missing table is an empty answer.
+ *
+ * Order for one request: formfav_archive, then formfav_snapshots (the raw body FormFav sent).
+ * Meetings and race cards that were stored only as catalog rows are read separately.
+ * A published racing card is used only when one track matches the date, race, and horse names on file.
+ */
+import { classify } from "./formFavArchive";
+import { schemaMissing, warnOnce } from "./schemaGap";
+import { presentRaceMoney, purseFromFormFav, resolveClaiming } from "./raceMoney";
+import { supabase } from "./supabase";
+
+export function savedReadsEnabled() {
+  const flag = process.env.FORMFAV_SAVED?.trim().toLowerCase();
+  if (flag === "off") return false;
+  if (process.env.NODE_ENV === "test") return flag === "on";
+  return true;
+}
+
+export type SavedSource = "archive" | "snapshot" | "catalog" | "racing" | "history";
+
+export interface SavedBody {
+  body: unknown;
+  savedAt: string;
+  source: "archive" | "snapshot";
+}
+
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+
+function clip(value: string | null | undefined, max: number) {
+  if (!value) return null;
+  const text = value.trim();
+  if (!text || text.length > max) return null;
+  return text;
+}
+
+function decodePath(path: string) {
+  try {
+    return decodeURIComponent(path);
+  } catch {
+    return path;
+  }
+}
+
+function fromUrl(url: string) {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return null;
+  }
+  const endpoint = clip(decodePath(parsed.pathname.replace(/^\/v1(?=\/)/, "")), 200);
+  if (!endpoint || !endpoint.startsWith("/")) return null;
+  const params: Record<string, string> = {};
+  parsed.searchParams.forEach((value, key) => {
+    if (key.length <= 40 && value.length <= 300) params[key] = value;
+  });
+  return { endpoint, params };
+}
+
+function iso(value: unknown): string | null {
+  if (!value) return null;
+  const text = String(value);
+  const at = Date.parse(text);
+  if (Number.isNaN(at)) return null;
+  return new Date(at).toISOString();
+}
+
+function earlier(times: Array<string | null | undefined>) {
+  const kept = times.filter((time): time is string => !!time).sort();
+  return kept[0] ?? null;
+}
+
+async function quiet<T>(label: string, read: () => Promise<{ data: T | null; error: { code?: string; message?: string } | null }>): Promise<T | null> {
+  if (!savedReadsEnabled()) return null;
+  try {
+    const { data, error } = await read();
+    if (error) {
+      if (!schemaMissing(error)) warnOnce(`formfav-saved-${label}`, "[formfav] saved racing data could not be read.");
+      return null;
+    }
+    return data;
+  } catch {
+    warnOnce(`formfav-saved-${label}`, "[formfav] saved racing data could not be read.");
+    return null;
+  }
+}
+
+/** The newest raw FormFav body saved for this exact request, or null. */
+export async function readSavedResponse(url: string): Promise<SavedBody | null> {
+  const parsed = fromUrl(url);
+  if (!parsed || !savedReadsEnabled()) return null;
+  const fields = classify(parsed.endpoint, parsed.params);
+  if (!fields.entityKey) return null;
+  const archive = await quiet<Array<{ response: unknown; fetched_at: string }>>("archive", async () =>
+    supabase
+      .from("formfav_archive")
+      .select("response,fetched_at")
+      .eq("endpoint", parsed.endpoint)
+      .eq("entity_key", fields.entityKey)
+      .order("fetched_at", { ascending: false })
+      .limit(1),
+  );
+  const snapshots = await quiet<Array<{ payload: unknown; last_seen_at: string }>>("snapshot", async () =>
+    supabase
+      .from("formfav_snapshots")
+      .select("payload,last_seen_at")
+      .eq("source_endpoint", parsed.endpoint)
+      .eq("entity_key", fields.entityKey)
+      .order("last_seen_at", { ascending: false })
+      .limit(1),
+  );
+  const archived = archive?.[0];
+  const snapped = snapshots?.[0];
+  const archivedAt = archived ? iso(archived.fetched_at) : null;
+  const snappedAt = snapped ? iso(snapped.last_seen_at) : null;
+  if (archived && archivedAt && (!snappedAt || archivedAt >= snappedAt)) return { body: archived.response, savedAt: archivedAt, source: "archive" };
+  if (snapped && snappedAt) return { body: snapped.payload, savedAt: snappedAt, source: "snapshot" };
+  return null;
+}
+
+export interface CatalogMeetingQuery {
+  from: string;
+  to: string;
+  raceCodes: string[];
+  timezones: string[];
+  countries: string[];
+}
+
+interface CatalogMeeting {
+  track: string | null;
+  slug: string;
+  country: string;
+  abandoned: boolean;
+  races: Record<string, unknown>[];
+  date: string;
+  raceCode: string;
+  timezone: string;
+  savedAt: string | null;
+}
+
+function moneyFields(prize: unknown, country: string | null, raceClass: unknown, name: unknown) {
+  const purse = purseFromFormFav(prize, country);
+  const claiming = resolveClaiming({ texts: [raceClass, name], runnerPrices: [] });
+  return presentRaceMoney({
+    purse: purse.amount,
+    purseCurrency: purse.currency,
+    claimingPrice: claiming.race.price,
+    claimingPriceMin: claiming.race.min,
+    claimingPriceMax: claiming.race.max,
+  });
+}
+
+/** Meetings and race headers stored in the catalog. No horse is added here. */
+export async function catalogMeetings(q: CatalogMeetingQuery): Promise<{ meetings: CatalogMeeting[]; savedAt: string | null } | null> {
+  if (!savedReadsEnabled() || !DAY.test(q.from) || !DAY.test(q.to)) return null;
+  const meetings = await quiet<Record<string, unknown>[]>("catalog-meetings", async () =>
+    supabase.from("formfav_meetings").select("*").gte("race_date", q.from).lte("race_date", q.to).limit(500),
+  );
+  const cards = await quiet<Record<string, unknown>[]>("catalog-cards", async () =>
+    supabase.from("formfav_cards").select("*").gte("race_date", q.from).lte("race_date", q.to).limit(2000),
+  );
+  if (!meetings?.length) return null;
+  const racesByMeeting = new Map<string, Record<string, unknown>[]>();
+  for (const card of cards ?? []) {
+    const date = iso(card.race_date)?.slice(0, 10) ?? String(card.race_date ?? "").slice(0, 10);
+    const slug = typeof card.slug === "string" ? card.slug : "";
+    const code = typeof card.code === "string" ? card.code : "";
+    if (!date || !slug || !code) continue;
+    const list = racesByMeeting.get(`${code}|${date}|${slug}`) ?? [];
+    list.push(card);
+    racesByMeeting.set(`${code}|${date}|${slug}`, list);
+  }
+  const out: CatalogMeeting[] = [];
+  const times: Array<string | null> = [];
+  for (const row of meetings) {
+    const date = String(row.race_date ?? "").slice(0, 10);
+    const slug = typeof row.slug === "string" ? row.slug : "";
+    const code = typeof row.code === "string" ? row.code : "";
+    const timezone = typeof row.timezone === "string" ? row.timezone : "";
+    const country = typeof row.country === "string" ? row.country : "";
+    if (!DAY.test(date) || !slug || !q.raceCodes.includes(code) || !q.timezones.includes(timezone) || !q.countries.includes(country)) continue;
+    const savedAt = iso(row.last_seen_at);
+    times.push(savedAt);
+    const races = (racesByMeeting.get(`${code}|${date}|${slug}`) ?? [])
+      .map((card) => {
+        times.push(iso(card.last_seen_at));
+        const number = Number(card.race_number);
+        return {
+          number: Number.isInteger(number) ? number : null,
+          name: typeof card.race_name === "string" ? card.race_name : null,
+          distance: typeof card.distance === "string" ? card.distance : null,
+          raceClass: typeof card.race_class === "string" ? card.race_class : null,
+          abandoned: card.abandoned === true,
+          startTime: iso(card.start_time),
+          timezone: typeof card.timezone === "string" ? card.timezone : timezone,
+          runners: Number.isInteger(Number(card.field_size)) ? Number(card.field_size) : null,
+          ...moneyFields(card.prize_money, country, card.race_class, card.race_name),
+        };
+      })
+      .sort((a, b) => (a.number ?? 99) - (b.number ?? 99));
+    out.push({
+      track: typeof row.track === "string" ? row.track : null,
+      slug,
+      country,
+      abandoned: row.abandoned === true,
+      races,
+      date,
+      raceCode: code,
+      timezone,
+      savedAt,
+    });
+  }
+  if (!out.length) return null;
+  return { meetings: out, savedAt: earlier(times) };
+}
+
+interface RaceWhere {
+  date: string;
+  track: string;
+  race: number;
+  raceCode: string;
+  country: string;
+  timezone: string;
+}
+
+function text(value: unknown, max: number) {
+  if (typeof value !== "string" && typeof value !== "number") return null;
+  const trimmed = String(value).replace(/\s+/g, " ").trim();
+  return trimmed ? trimmed.slice(0, max) : null;
+}
+
+function runnerFromEntry(row: Record<string, unknown>) {
+  const name = text(row.horse_name, 120);
+  if (!name) return null;
+  const program = Number(row.program);
+  return {
+    number: Number.isInteger(program) ? program : null,
+    name,
+    jockey: text(row.jockey_name, 120),
+    trainer: text(row.trainer_name, 120),
+    weight: typeof row.weight === "number" ? row.weight : null,
+    claim: typeof row.claim === "number" ? row.claim : null,
+    claimingPrice: null,
+    barrier: Number.isInteger(Number(row.barrier)) ? Number(row.barrier) : null,
+    age: Number.isInteger(Number(row.age)) ? Number(row.age) : null,
+    sex: text(row.sex, 40),
+    sire: text(row.sire, 120),
+    dam: text(row.dam, 120),
+    careerPrizeMoney: null,
+    form: text(row.form, 40),
+    last20Starts: text(row.last20, 80),
+    scratched: row.scratched === true,
+    stats: null,
+    speedMap: null,
+    classProfile: null,
+    badges: [] as { label: string | null; sentiment: string | null; detail: string | null }[],
+  };
+}
+
+export interface SavedRace {
+  form: Record<string, unknown>;
+  predictions: Record<string, unknown> | null;
+  results: Record<string, unknown> | null;
+  savedAt: string | null;
+  source: "catalog" | "racing";
+}
+
+/** One race card from catalog rows Stayblz stored. Null when that race was not stored. */
+export async function catalogRace(w: RaceWhere): Promise<SavedRace | null> {
+  if (!savedReadsEnabled() || !DAY.test(w.date)) return null;
+  const cards = await quiet<Record<string, unknown>[]>("catalog-race", async () =>
+    supabase
+      .from("formfav_cards")
+      .select("*")
+      .eq("code", w.raceCode)
+      .eq("race_date", w.date)
+      .eq("slug", w.track)
+      .eq("race_number", w.race)
+      .limit(1),
+  );
+  const card = cards?.[0];
+  if (!card) return null;
+  const entries = await quiet<Record<string, unknown>[]>("catalog-entries", async () =>
+    supabase.from("formfav_entries").select("*").eq("code", w.raceCode).eq("race_date", w.date).eq("slug", w.track).eq("race_number", w.race).limit(40),
+  );
+  const predictions = await quiet<Record<string, unknown>[]>("catalog-predictions", async () =>
+    supabase.from("formfav_predictions").select("*").eq("code", w.raceCode).eq("race_date", w.date).eq("slug", w.track).eq("race_number", w.race).limit(1),
+  );
+  const runners = (entries ?? []).map(runnerFromEntry).filter((row): row is NonNullable<typeof row> => !!row);
+  const times = [iso(card.last_seen_at), ...(entries ?? []).map((row) => iso(row.last_seen_at))];
+  const country = text(card.country, 8) ?? w.country;
+  const form = {
+    date: w.date,
+    track: text(card.track, 120),
+    raceNumber: w.race,
+    raceName: text(card.race_name, 300),
+    distance: text(card.distance, 40),
+    condition: text(card.condition, 80),
+    weather: text(card.weather, 80),
+    raceClass: text(card.race_class, 300),
+    abandoned: card.abandoned === true,
+    startTime: iso(card.start_time),
+    timezone: text(card.timezone, 64) ?? w.timezone,
+    prizeMoney: text(card.prize_money, 80),
+    numberOfRunners: runners.length || (Number.isInteger(Number(card.field_size)) ? Number(card.field_size) : null),
+    ...moneyFields(card.prize_money, country, card.race_class, card.race_name),
+    surface: null,
+    runners,
+  };
+  const prediction = predictions?.[0];
+  const predictionRunners = Array.isArray(prediction?.runners) ? prediction.runners : [];
+  const results =
+    (entries ?? []).some((row) => row.position != null)
+      ? {
+          status: text(card.status, 40),
+          updatedAt: iso(card.last_seen_at),
+          revised: false,
+          ...moneyFields(card.prize_money, country, card.race_class, card.race_name),
+          placings: (entries ?? [])
+            .filter((row) => text(row.horse_name, 120))
+            .map((row) => ({
+              number: Number.isInteger(Number(row.program)) ? Number(row.program) : null,
+              name: text(row.horse_name, 120),
+              jockey: text(row.jockey_name, 120),
+              trainer: text(row.trainer_name, 120),
+              barrier: Number.isInteger(Number(row.barrier)) ? Number(row.barrier) : null,
+              position: Number.isInteger(Number(row.position)) ? Number(row.position) : null,
+              margin: text(row.margin, 40),
+              scratched: row.scratched === true,
+              startingPrice: typeof row.starting_price === "number" ? row.starting_price : null,
+              claimingPrice: null,
+            })),
+        }
+      : null;
+  const predicted =
+    prediction && predictionRunners.length
+      ? {
+          confidence: text(prediction.confidence, 40),
+          modelVersion: text(prediction.model_version, 80),
+          predictedAt: iso(prediction.predicted_at),
+          runners: predictionRunners.slice(0, 40).map((runner) => {
+            const row = runner && typeof runner === "object" ? (runner as Record<string, unknown>) : {};
+            return {
+              number: typeof row.number === "number" ? row.number : null,
+              name: text(row.name, 120),
+              winProb: typeof row.winProb === "number" ? row.winProb : null,
+              placeProb: typeof row.placeProb === "number" ? row.placeProb : null,
+              rank: typeof row.rank === "number" ? row.rank : typeof row.modelRank === "number" ? row.modelRank : null,
+            };
+          }),
+        }
+      : null;
+  if (prediction) times.push(iso(prediction.last_seen_at));
+  return { form, predictions: predicted, results, savedAt: earlier(times), source: "catalog" };
+}
+
+function foldTrack(value: string) {
+  return value.toLowerCase().replace(/[^a-z0-9]/g, "");
+}
+
+/** One published racing card. Two tracks that fold to the same name are not used. */
+export async function racingRace(w: RaceWhere): Promise<SavedRace | null> {
+  if (!savedReadsEnabled() || !DAY.test(w.date) || (w.country !== "us" && w.country !== "ca")) return null;
+  if (w.raceCode === "greyhounds") return null;
+  const days = await quiet<Record<string, unknown>[]>("racing-days", async () =>
+    supabase.from("racing_days").select("id,track_id,updated_at,published_at").eq("race_date", w.date).eq("status", "published").limit(80),
+  );
+  if (!days?.length) return null;
+  const trackIds = [...new Set(days.map((row) => String(row.track_id)))];
+  const tracks = await quiet<Record<string, unknown>[]>("racing-tracks", async () =>
+    supabase.from("racing_tracks").select("id,name,code,country").in("id", trackIds).limit(80),
+  );
+  if (!tracks) return null;
+  const want = foldTrack(w.track);
+  const matched = tracks.filter((track) => {
+    const country = String(track.country ?? "").toLowerCase();
+    if (country && country !== w.country) return false;
+    const name = foldTrack(String(track.name ?? ""));
+    const code = foldTrack(String(track.code ?? ""));
+    return want === name || (code.length >= 4 && want === code);
+  });
+  if (matched.length !== 1) return null;
+  const day = days.find((row) => String(row.track_id) === String(matched[0].id));
+  if (!day) return null;
+  const races = await quiet<Record<string, unknown>[]>("racing-races", async () =>
+    supabase
+      .from("racing_races")
+      .select("id,name,surface,breed,post_time,distance_value,distance_unit,purse,currency,status,updated_at")
+      .eq("day_id", day.id)
+      .eq("race_number", w.race)
+      .limit(2),
+  );
+  if (!races || races.length !== 1) return null;
+  const race = races[0];
+  const breed = String(race.breed ?? "");
+  if (w.raceCode === "harness" && breed !== "harness") return null;
+  if (w.raceCode === "gallops" && breed === "harness") return null;
+  const runners = await quiet<Record<string, unknown>[]>("racing-runners", async () =>
+    supabase.from("racing_runners").select("horse_id,jockey_id,trainer_id,program_number,scratched,finish_position,morning_line,updated_at").eq("race_id", race.id).limit(40),
+  );
+  if (!runners?.length) return null;
+  const horseIds = [...new Set(runners.map((row) => String(row.horse_id)))];
+  const personIds = [...new Set(runners.flatMap((row) => [row.jockey_id, row.trainer_id]).filter((id): id is string => typeof id === "string"))];
+  const horses = await quiet<Record<string, unknown>[]>("racing-horses", async () =>
+    supabase.from("racing_horses").select("id,name,sire,dam").in("id", horseIds).limit(40),
+  );
+  const people = personIds.length
+    ? await quiet<Record<string, unknown>[]>("racing-people", async () => supabase.from("racing_people").select("id,name").in("id", personIds).limit(80))
+    : [];
+  if (!horses) return null;
+  const horseById = new Map(horses.map((row) => [String(row.id), row]));
+  const personById = new Map((people ?? []).map((row) => [String(row.id), text(row.name, 120)]));
+  const cardRunners = runners
+    .map((row) => {
+      const horse = horseById.get(String(row.horse_id));
+      const name = text(horse?.name, 120);
+      if (!name) return null;
+      const program = Number(String(row.program_number ?? "").replace(/[^0-9].*$/, ""));
+      return {
+        number: Number.isInteger(program) ? program : null,
+        name,
+        jockey: typeof row.jockey_id === "string" ? personById.get(row.jockey_id) ?? null : null,
+        trainer: typeof row.trainer_id === "string" ? personById.get(row.trainer_id) ?? null : null,
+        weight: null,
+        claim: null,
+        claimingPrice: null,
+        barrier: null,
+        age: null,
+        sex: null,
+        sire: text(horse?.sire, 120),
+        dam: text(horse?.dam, 120),
+        careerPrizeMoney: null,
+        form: null,
+        last20Starts: null,
+        scratched: row.scratched === true,
+        stats: null,
+        speedMap: null,
+        classProfile: null,
+        badges: [] as { label: string | null; sentiment: string | null; detail: string | null }[],
+        position: Number.isInteger(Number(row.finish_position)) ? Number(row.finish_position) : null,
+      };
+    })
+    .filter((row): row is NonNullable<typeof row> => !!row);
+  if (!cardRunners.length) return null;
+  const purse = typeof race.purse === "number" ? race.purse : null;
+  const currency = text(race.currency, 3);
+  const form = {
+    date: w.date,
+    track: text(matched[0].name, 120),
+    raceNumber: w.race,
+    raceName: text(race.name, 300),
+    distance: race.distance_value != null ? `${race.distance_value}${race.distance_unit ?? ""}` : null,
+    condition: null,
+    weather: null,
+    raceClass: null,
+    abandoned: race.status === "cancelled",
+    startTime: null,
+    timezone: w.timezone,
+    prizeMoney: purse != null ? String(purse) : null,
+    numberOfRunners: cardRunners.length,
+    ...presentRaceMoney({ purse, purseCurrency: currency, claimingPrice: null, claimingPriceMin: null, claimingPriceMax: null }),
+    surface: text(race.surface, 20),
+    runners: cardRunners.map(({ position: _position, ...runner }) => runner),
+  };
+  const finished = cardRunners.some((runner) => runner.position != null);
+  const results = finished
+    ? {
+        status: "final",
+        updatedAt: iso(race.updated_at),
+        revised: false,
+        ...presentRaceMoney({ purse, purseCurrency: currency, claimingPrice: null, claimingPriceMin: null, claimingPriceMax: null }),
+        placings: cardRunners.map((runner) => ({
+          number: runner.number,
+          name: runner.name,
+          jockey: runner.jockey,
+          trainer: runner.trainer,
+          barrier: null,
+          position: runner.position,
+          margin: null,
+          scratched: runner.scratched,
+          startingPrice: null,
+          claimingPrice: null,
+        })),
+      }
+    : null;
+  return {
+    form,
+    predictions: null,
+    results,
+    savedAt: earlier([iso(day.updated_at), iso(day.published_at), iso(race.updated_at), ...runners.map((row) => iso(row.updated_at))]),
+    source: "racing",
+  };
+}
+
+/** A day for the A–Z index, built only from catalog rows. Null when that day was not stored. */
+export async function catalogIndexDay(date: string, code: "gallops" | "harness") {
+  const found = await catalogMeetings({ from: date, to: date, raceCodes: [code], timezones: ["America/New_York", "America/Los_Angeles"], countries: ["us", "ca"] });
+  if (!found) return null;
+  const entries = await quiet<Record<string, unknown>[]>("catalog-index-entries", async () =>
+    supabase.from("formfav_entries").select("*").eq("code", code).eq("race_date", date).limit(4000),
+  );
+  const byRace = new Map<string, Record<string, unknown>[]>();
+  for (const row of entries ?? []) {
+    const slug = typeof row.slug === "string" ? row.slug : "";
+    const number = Number(row.race_number);
+    if (!slug || !Number.isInteger(number)) continue;
+    const list = byRace.get(`${slug}|${number}`) ?? [];
+    list.push(row);
+    byRace.set(`${slug}|${number}`, list);
+  }
+  const meetings = found.meetings
+    .filter((meeting) => meeting.timezone === "America/New_York" || !found.meetings.some((other) => other.slug === meeting.slug && other.country === meeting.country && other.timezone === "America/New_York"))
+    .map((meeting) => ({
+      track: meeting.track,
+      slug: meeting.slug,
+      country: meeting.country,
+      races: meeting.races.map((race) => {
+        const number = typeof race.number === "number" ? race.number : null;
+        const stored = number == null ? [] : (byRace.get(`${meeting.slug}|${number}`) ?? []);
+        const runners = stored
+          .map((row) => {
+            const name = text(row.horse_name, 120);
+            if (!name) return null;
+            return {
+              name,
+              jockey: text(row.jockey_name, 120),
+              trainer: text(row.trainer_name, 120),
+              number: Number.isInteger(Number(row.program)) ? Number(row.program) : null,
+              position: Number.isInteger(Number(row.position)) ? Number(row.position) : null,
+              scratched: row.scratched === true,
+              claimingPrice: null,
+            };
+          })
+          .filter((row): row is NonNullable<typeof row> => !!row);
+        return {
+          number,
+          name: typeof race.name === "string" ? race.name : null,
+          distance: typeof race.distance === "string" ? race.distance : null,
+          raceClass: typeof race.raceClass === "string" ? race.raceClass : null,
+          startTime: typeof race.startTime === "string" ? race.startTime : null,
+          status: runners.some((runner) => runner.position != null) ? "final" : null,
+          abandoned: race.abandoned === true,
+          purse: typeof race.purse === "number" ? race.purse : null,
+          purseCurrency: typeof race.purseCurrency === "string" ? race.purseCurrency : null,
+          purseFormatted: typeof race.purseFormatted === "string" ? race.purseFormatted : null,
+          claimingPrice: typeof race.claimingPrice === "number" ? race.claimingPrice : null,
+          claimingPriceMin: typeof race.claimingPriceMin === "number" ? race.claimingPriceMin : null,
+          claimingPriceMax: typeof race.claimingPriceMax === "number" ? race.claimingPriceMax : null,
+          runners,
+        };
+      }),
+    }));
+  return {
+    v: 1 as const,
+    date,
+    code,
+    complete: false,
+    money: true,
+    meetings,
+    fromSaved: true,
+    savedAt: found.savedAt,
+  };
+}

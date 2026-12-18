@@ -160,11 +160,44 @@ router.get(
     if (q.length < 3 || q.length > 100) throw new Invalid();
     const code = raceCode(one(req, "race_code"));
     // Runner results are kept to the US and Canada in ff.search; people to those in the US/Canada index.
-    if (kind === "runner") return () => ff.search(kind, q, code);
+    const fromHistory = async () => {
+      const hits = await hist.historySearch(kind === "runner" ? "horse" : kind, q, code ? [code] : idx.INDEX_CODES, 50);
+      if (!hits.length) return null;
+      return {
+        query: q,
+        saved: true,
+        stale: true,
+        savedAt: null,
+        source: "history" as const,
+        results: hits.map((hit) =>
+          hit.kind === "horse"
+            ? { id: null, name: hit.name, country: null, totalStarts: hit.starts, lastRaceDate: hit.lastDate, sire: null, dam: null }
+            : { name: hit.name, totalStarts: hit.rides, ambiguous: false },
+        ),
+      };
+    };
+    if (kind === "runner")
+      return async () => {
+        try {
+          return await ff.search(kind, q, code);
+        } catch (e) {
+          if (!(e instanceof ff.FormFavError) || e.status !== 503) throw e;
+          const saved = await fromHistory();
+          if (!saved) throw e;
+          return saved;
+        }
+      };
     return async () => {
       northAmerican(() => true);
-      const found = await ff.search(kind, q, code);
-      return { ...found, results: found.results.filter((r: any) => r.name && idx.knownPerson(kind, r.name)) };
+      try {
+        const found = await ff.search(kind, q, code);
+        return { ...found, results: found.results.filter((r: any) => r.name && idx.knownPerson(kind, r.name)) };
+      } catch (e) {
+        if (!(e instanceof ff.FormFavError) || e.status !== 503) throw e;
+        const saved = await fromHistory();
+        if (!saved) throw e;
+        return saved;
+      }
     };
   }),
 );
@@ -188,11 +221,15 @@ for (const kind of ["jockey", "trainer"] as const) {
         const history = await hist.historyPerson(kind, name);
         if (!inWindow && !history && !older) throw new ff.FormFavError(404);
         let stats: Record<string, unknown> | null = null;
+        let savedStats = false;
         try {
           stats = (await (kind === "jockey" ? ff.jockey(name, code, window) : ff.trainer(name, code, window))) as Record<string, unknown>;
         } catch (e) {
-          // FormFav has nothing for them: still answer when we know them (history) or they were asked for as older.
-          if (!(e instanceof ff.FormFavError && e.status === 404) || inWindow) throw e;
+          // A live miss still answers from the index or the race history. A 404 for someone we have not stored stays 404.
+          const outage = e instanceof ff.FormFavError && e.status === 503;
+          const missing = e instanceof ff.FormFavError && e.status === 404;
+          if (outage && (history || inWindow)) savedStats = true;
+          else if (!(missing && !inWindow)) throw e;
         }
         return {
           ...(stats ?? {
@@ -212,6 +249,7 @@ for (const kind of ["jockey", "trainer"] as const) {
           noStats: !stats,
           countryConfirmed: inWindow || !!history,
           history,
+          ...(savedStats ? { saved: true, stale: true, savedAt: null, source: "history" as const } : {}),
         };
       };
     }),

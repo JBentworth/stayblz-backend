@@ -126,7 +126,7 @@ router.get(
     res.set("Cache-Control", "no-store");
     idx.ensureIndex();
     const status = idx.indexStatus();
-    const meta = { building: status.building, updatedAt: status.updatedAt };
+    const meta = { building: status.building, updatedAt: status.updatedAt, saved: status.saved, stale: status.stale, savedAt: status.savedAt };
     if (!isUuid(id)) return void res.json({ horses: [], ...meta });
     try {
       const VCOLS = "id,user_id,stable_id,source,name,formfav_name,formfav_code,formfav_key";
