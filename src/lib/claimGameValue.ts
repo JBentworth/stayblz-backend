@@ -236,7 +236,11 @@ export function readValueReport(body: unknown):
   }
   const entries = [...byKey.values()];
   if (!entries.length) {
-    return { error: "That report has no claiming horses with a price, a date, and a track.", code: "value_report_invalid" };
+    return {
+      error: "That report has no claiming horses with a price, a date, and a track.",
+      code: "value_report_invalid",
+      skipped: skipped.slice(0, 20),
+    };
   }
   const dates = entries.map((entry) => String(entry.race_date)).sort();
   const counts = { ...asObject(root.counts), ...asObject(meta.counts) };

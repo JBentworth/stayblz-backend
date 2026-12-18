@@ -2,9 +2,12 @@ import { supabase } from "./supabase";
 import { schemaMissing } from "./schemaGap";
 import { papersLabel } from "./inventoryTrainer";
 import { isUuid } from "../middleware/stable";
+import { loadClaimValueProfile } from "./claimValueProfile";
 import type { User } from "../types";
 import {
   StayblzAiUnavailable,
+  assertAccess,
+  loadStatus,
   runStayblzAi,
   stringList,
   type RunUsage,
@@ -496,6 +499,80 @@ export async function listingWriter(user: User, body: Row): Promise<Answer> {
   );
 }
 
+export async function claimingValue(user: User, body: Row): Promise<Answer> {
+  const entryId = typeof body.entryId === "string" && isUuid(body.entryId) ? body.entryId : null;
+  const horseId = optionalText(body.horseId, 400);
+  const horseName = optionalText(body.horseName, 200);
+  const raceDate = optionalText(body.raceDate, 10);
+  const trackName = optionalText(body.trackName, 120);
+  if (!entryId && !horseId && !horseName) return BAD("Choose the horse.", "horse_required");
+  assertAccess(await loadStatus(user));
+  const profile = await loadClaimValueProfile({ entryId, horseId, horseName, raceDate, trackName });
+  if (!profile) return BAD("That horse has no saved claiming value.", "claim_value_not_stored", 404);
+  if (profile.unavailable) throw new StayblzAiUnavailable("claim_value_unavailable", "Claiming value isn't ready yet.");
+  if (!profile.stored || !profile.entries.length) return BAD("That horse has no saved claiming value.", "claim_value_not_stored", 404);
+  const entry = profile.entries[0];
+  const storedFacts = {
+    horseName: profile.horseName,
+    nameLine: profile.nameLine,
+    pedigree: profile.pedigree,
+    sex: profile.sex,
+    sexLine: profile.sexLine,
+    breedingFutureLabel: profile.breedingFutureLabel,
+    gelding: profile.gelding,
+    age: profile.age,
+    raceDate: entry.raceDate,
+    trackName: entry.trackName,
+    raceNumber: entry.raceNumber,
+    claimingPrice: entry.claimingPrice,
+    ownBlackType: entry.ownBlackType.text,
+    firstDamBlackType: entry.firstDamBlackType.text,
+    record: entry.record,
+    earningsUsd: entry.earningsUsd,
+    earningsToTag: entry.earningsToTag,
+    earningsComparedWithTag: entry.earningsComparedWithTag,
+    salesHistory: entry.salesHistory,
+    saleToTag: entry.saleToTag,
+    saleComparedWithTag: entry.saleComparedWithTag,
+    whyValue: entry.whyValue,
+    riskFlags: entry.riskFlags,
+    scratched: entry.scratched,
+    alsoEligible: entry.alsoEligible,
+    longLayoff: entry.longLayoff,
+    vetsListStatus: entry.vetsList.status,
+    notChecked: entry.notChecked,
+  };
+  const geldingLine = profile.gelding === true
+    ? 'The first sentence must include the exact words "GELDING — NO BREEDING FUTURE" and say Stayblz is looking for fillies, mares, and colts with a breeding future.'
+    : "Do not call this horse a gelding.";
+  const { json, usage } = await runStayblzAi(
+    user,
+    "claiming_value",
+    `Explain this horse's claiming value compared with its claiming price, and the risks on the stored facts. Use only storedFacts. Do not invent earnings, a sale price, black type, a vet result, or a layoff. Where a stored fact is null or "Not checked", say Not checked. ${geldingLine} This is a draft for review, not a claim recommendation and not a message to anyone. JSON: { headline: string, explanation: string, risks: string[], notChecked: string[] }.`,
+    { storedFacts },
+  );
+  const headline = typeof json.headline === "string" ? json.headline.trim() : "";
+  const explanation = typeof json.explanation === "string" ? json.explanation.trim() : "";
+  if (!headline || !explanation) throw new StayblzAiUnavailable("ai_unavailable", "Stayblz AI couldn't finish that. Try again.");
+  return withUsage(
+    {
+      draft: true,
+      requiresReview: true,
+      horseName: profile.horseName,
+      nameLine: profile.nameLine,
+      pedigree: profile.pedigree,
+      breedingFutureLabel: profile.breedingFutureLabel,
+      headline,
+      explanation,
+      valueVersusTag: [entry.earningsComparedWithTag, entry.saleComparedWithTag].filter((line): line is string => !!line),
+      risks: stringList(json.risks),
+      notChecked: mergeNotes(json.notChecked, entry.notChecked),
+      entryId: entry.id,
+    },
+    usage,
+  );
+}
+
 export const FEATURE_HANDLERS: Record<StayblzAiFeature, (user: User, body: Row) => Promise<Answer>> = {
   barn_copilot: barnCopilot,
   sale_hip_analyze: saleHipAnalyze,
@@ -503,4 +580,5 @@ export const FEATURE_HANDLERS: Record<StayblzAiFeature, (user: User, body: Row) 
   race_briefing: raceBriefing,
   invoice_draft: invoiceDraft,
   listing_writer: listingWriter,
+  claiming_value: claimingValue,
 };

@@ -516,6 +516,14 @@ export async function publicRaceByName(code: string, name: string, ref?: string 
   return tokenCard(formfavShareId({ code: parsed.code, name: name.trim() }), { code: parsed.code, name: name.trim() }, by, parsed.code, parsed.key);
 }
 
+/** The horse name on a public profile id, when the id itself carries one. */
+export function publicHorseName(id: string): string | null {
+  const raw = decodeURIComponentSafe(id).trim();
+  if (raw.startsWith("ff_")) return text(readToken<RaceToken>(raw.slice(3))?.name, 100) || null;
+  if (raw.startsWith("mn_")) return text(readToken<ManualToken>(raw.slice(3))?.name) || null;
+  return parseRaceKey(raw)?.name ?? null;
+}
+
 /** The public card, or null when this id is not a horse Stayblz can show. */
 export async function publicHorse(id: string, ref?: string | null): Promise<HorseCard | null> {
   const by = await sharedBy(ref);
