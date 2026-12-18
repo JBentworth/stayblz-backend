@@ -28,6 +28,7 @@ import {
   SHARE_NETWORKS,
   type HorseCard,
 } from "../lib/horseShare";
+import { loadClaimValueProfile } from "../lib/claimValueProfile";
 
 const router = Router();
 const readLimit = authLimit("public-horse", 300, 60_000);
@@ -95,11 +96,25 @@ router.get(
     const card = await publicHorse(req.params.id, refOf(req));
     if (!card) return missing(res);
     res.set("Cache-Control", "public, max-age=60");
-    res.json(cardJson(card, refOf(req)));
+    const body = cardJson(card, refOf(req)) as Record<string, unknown>;
+    const value = await loadClaimValueProfile({ horseId: req.params.id, horseName: card.name }).catch(() => null);
+    if (value?.stored) body.claimValue = value;
+    res.json(body);
   }),
 );
 
 router.get("/:id/card", readLimit, asyncRoute(sendHorseCard));
+
+router.get(
+  "/:id/claim-value",
+  readLimit,
+  asyncRoute(async (req, res) => {
+    const value = await loadClaimValueProfile({ horseId: req.params.id });
+    if (!value) return missing(res);
+    res.set("Cache-Control", "public, max-age=60");
+    res.json(value);
+  }),
+);
 
 router.get(
   "/:id/photo",
