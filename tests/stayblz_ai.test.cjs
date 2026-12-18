@@ -202,6 +202,10 @@ describe("Stayblz AI", { concurrency: 1 }, () => {
     assert.equal(openai.source, "openai");
     delete process.env.OPENAI_API_KEY;
     process.env.STAYBLZ_AI_API_KEY = previous;
+    process.env.STAYBLZ_AI_BASE_URL = "https://api.openai.com.evil.example/v1";
+    const lookalike = engine.aiConnection();
+    assert.equal(lookalike.model, "grok-3-mini");
+    assert.notEqual(lookalike.model, "gpt-4o-mini");
     process.env.STAYBLZ_AI_BASE_URL = "https://api.x.ai/v1";
     process.env.STAYBLZ_AI_MODEL = "grok-3-mini";
     process.env.STAYBLZ_AI_PRICE_CENTS = "2500";

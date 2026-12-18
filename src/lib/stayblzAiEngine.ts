@@ -148,6 +148,14 @@ function envValue(name: string) {
   return value || null;
 }
 
+function hostOf(baseUrl: string) {
+  try {
+    return new URL(baseUrl).hostname.toLowerCase();
+  } catch {
+    return "";
+  }
+}
+
 /** Which OpenAI-compatible chat endpoint this process will call. Null when no key is set. */
 export function aiConnection(): AiConnection | null {
   const stayblz = envValue("STAYBLZ_AI_API_KEY");
@@ -160,9 +168,8 @@ export function aiConnection(): AiConnection | null {
   const baseDefault = xaiDefault ? XAI_BASE : OPENAI_BASE;
   const modelDefault = xaiDefault ? XAI_MODEL : OPENAI_MODEL;
   const baseUrl = (envValue("STAYBLZ_AI_BASE_URL") ?? baseDefault).replace(/\/+$/, "");
-  const model =
-    envValue("STAYBLZ_AI_MODEL") ??
-    (baseUrl.includes("api.x.ai") ? XAI_MODEL : baseUrl.includes("api.openai.com") ? OPENAI_MODEL : modelDefault);
+  const host = hostOf(baseUrl);
+  const model = envValue("STAYBLZ_AI_MODEL") ?? (host === "api.x.ai" ? XAI_MODEL : host === "api.openai.com" ? OPENAI_MODEL : modelDefault);
   return { apiKey, baseUrl, model, source };
 }
 
