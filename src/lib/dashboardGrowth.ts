@@ -4,6 +4,7 @@
  * A missing migration returns the empty shapes and does not throw.
  */
 import { shortDay, utahToday } from "./appTime";
+import { touchOnboardingState } from "./onboardingFunnel";
 import { isEarningsSummary } from "./earningsRecord";
 import { PRODUCTION_SITE } from "./site";
 import { schemaMissing, warnOnce } from "./schemaGap";
@@ -305,11 +306,13 @@ async function alertsOn(userId: string) {
 }
 
 async function sharedOrInvited(userId: string) {
-  const [shares, referrals, posts] = await Promise.all([
+  const [marked, shares, referrals, posts] = await Promise.all([
+    supabase.from("growth_automation_state").select("onboarding_share_completed_at").eq("user_id", userId).maybeSingle(),
     supabase.from("horse_shares").select("id").eq("sharer_id", userId).limit(1),
     supabase.from("accounts").select("id").eq("referral_ref", userId).eq("referral_kind", "user").limit(1),
     supabase.from("community_posts").select("id,shareable,visibility").eq("author_id", userId).limit(20),
   ]);
+  if (!marked.error && marked.data?.onboarding_share_completed_at) return true;
   if (!shares.error && shares.data?.length) return true;
   if (referrals.data?.length) return true;
   return ((posts.data ?? []) as { shareable?: boolean; visibility?: string }[]).some((post) => post.shareable === true || post.visibility === "public");
@@ -393,6 +396,7 @@ export async function dismissChecklist(userId: string): Promise<boolean> {
     if (schemaMissing(error)) warnOnce("dashboard-growth", "[dashboard] growth tables are not available yet (migration not applied)");
     return false;
   }
+  await touchOnboardingState(userId, { dismiss: true });
   return true;
 }
 

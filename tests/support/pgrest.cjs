@@ -329,6 +329,8 @@ const MIGRATIONS = [
   "202612270002_formfav_archive.sql",
   // Not applied to production. HRN purse cache. FormFav reads still answer without it.
   "202612270003_hrn_race_money.sql",
+  // Not applied to production. Onboarding funnel events and Day 1 / Day 3 return nudges.
+  "202612270004_onboarding_funnel_and_hooks.sql",
   // Not applied to production. Barn-client Stayblz invites and the linked member column.
   "202612280001_billing_client_stayblz_invites.sql",
   // Not applied to production. Claim Game consent, scouting profile, watchlist, and Danny scout briefs.

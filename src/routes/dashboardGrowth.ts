@@ -3,13 +3,16 @@
  *   GET  /api/dashboard/growth
  *   POST /api/dashboard/visit
  *   POST /api/dashboard/checklist/dismiss
+ *   POST /api/dashboard/growth/events
+ *   GET  /api/dashboard/growth/funnel-summary   admin and superadmin
  * A missing migration answers 200 with empty defaults, not 500.
  */
 import { Router } from "express";
 import rateLimit from "express-rate-limit";
-import { requireAuth, type AuthenticatedRequest } from "../middleware/auth";
+import { requireAuth, requireRole, type AuthenticatedRequest } from "../middleware/auth";
 import { asyncRoute } from "../middleware/asyncRoute";
-import { dismissChecklist, emptyGrowth, growthFor, recordVisit } from "../lib/dashboardGrowth";
+import { checklistFor, dismissChecklist, emptyGrowth, growthFor, recordVisit } from "../lib/dashboardGrowth";
+import { emptyFunnel, funnelSummary, parseOnboardingEvent, recordOnboardingEvent, touchOnboardingState } from "../lib/onboardingFunnel";
 
 const router = Router();
 router.use(
@@ -62,6 +65,42 @@ router.post(
       res.json({ ok: true, saved });
     } catch {
       res.json({ ok: true, saved: false });
+    }
+  }),
+);
+
+router.post(
+  "/growth/events",
+  asyncRoute(async (req, res) => {
+    const parsed = parseOnboardingEvent(req.body);
+    if (!parsed.ok) return res.status(400).json({ error: "That event could not be saved." });
+    const id = (req as AuthenticatedRequest).user.id;
+    try {
+      const saved = await recordOnboardingEvent(id, parsed.value);
+      if (saved.saved) {
+        const list = await checklistFor(id, false).catch(() => null);
+        if (list && list.completedCount >= list.totalCount) await touchOnboardingState(id, { complete: true });
+      }
+      res.json({ ok: true, saved: saved.saved, shareCompleted: saved.shareCompleted });
+    } catch {
+      console.warn("[dashboard] onboarding event failed");
+      res.json({ ok: true, saved: false, shareCompleted: false });
+    }
+  }),
+);
+
+router.get(
+  "/growth/funnel-summary",
+  requireRole("admin"),
+  asyncRoute(async (_req, res) => {
+    try {
+      const result = await funnelSummary();
+      if (result.failed) return res.status(503).json({ error: "The onboarding summary is temporarily unavailable." });
+      res.set("Cache-Control", "no-store");
+      res.json(result.summary);
+    } catch {
+      console.warn("[dashboard] onboarding funnel failed");
+      res.json(emptyFunnel());
     }
   }),
 );
