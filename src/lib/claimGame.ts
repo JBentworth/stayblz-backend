@@ -11,6 +11,7 @@ import {
   purseFromFormFav,
   resolveClaiming,
 } from "./raceMoney";
+import type { ClaimValue } from "./claimGameValue";
 
 /**
  * Stayblz Claim Game. $99/month is Stayblz's own price for this subscription.
@@ -90,7 +91,27 @@ export interface BoardEntry {
   reportId: string | null;
   reviewStatus: string | null;
   equibaseUrl: string | null;
-  source: "formfav" | "racing" | "scout_brief";
+  source: "formfav" | "racing" | "scout_brief" | "value_report";
+  id: string | null;
+  pedigree: string | null;
+  postTimeLocal: string | null;
+  postTimeZone: string | null;
+  optionalClaimNote: string | null;
+  salesChecked: boolean;
+  vetChecked: boolean;
+  status: string | null;
+  managerNotes: string | null;
+  blackTypeNotes: string | null;
+  sireBookNotes: string | null;
+  riskNotes: string | null;
+  trainer: string | null;
+  jockey: string | null;
+  stayblzProfileUrl: string | null;
+  formfavCode: "gallops" | "harness" | null;
+  valueEntryId: string | null;
+  publishedBriefId: string | null;
+  value: ClaimValue | null;
+  scoutBrief: Record<string, unknown> | null;
 }
 
 /** Who is asking. `role` is the role this request acts with. `platformRole` is the account's real role. */
@@ -169,7 +190,34 @@ export function groupTiers(entries: BoardEntry[]) {
   }
   return buckets
     .filter((bucket) => bucket.entries.length > 0)
-    .map((bucket) => ({ id: bucket.id, label: bucket.label, min: bucket.min, max: bucket.max, entries: bucket.entries }));
+    .map((bucket) => ({
+      id: bucket.id,
+      label: bucket.label,
+      min: bucket.min,
+      max: bucket.max,
+      minPrice: bucket.min,
+      maxPrice: bucket.max,
+      entries: bucket.entries,
+    }));
+}
+
+const VALUE_TIER_ORDER = ["$50k+", "$25k-$49k", "$10k-$24k", "Under $10k"] as const;
+const VALUE_TIER_BOUNDS: Record<(typeof VALUE_TIER_ORDER)[number], { id: string; min: number | null; max: number | null }> = {
+  "$50k+": { id: "50", min: 50000, max: null },
+  "$25k-$49k": { id: "25", min: 25000, max: 49999 },
+  "$10k-$24k": { id: "10", min: 10000, max: 24999 },
+  "Under $10k": { id: "u10", min: null, max: 9999 },
+};
+
+export function groupValueTiers(entries: BoardEntry[]) {
+  const valued = entries.filter((entry) => entry.value?.tier);
+  valued.sort((a, b) => (a.value?.sortIndex ?? 0) - (b.value?.sortIndex ?? 0) || a.horseName.localeCompare(b.horseName));
+  return VALUE_TIER_ORDER.flatMap((label) => {
+    const rows = valued.filter((entry) => entry.value?.tier === label);
+    if (!rows.length) return [];
+    const bounds = VALUE_TIER_BOUNDS[label];
+    return [{ id: bounds.id, label, min: bounds.min, max: bounds.max, minPrice: bounds.min, maxPrice: bounds.max, entries: rows }];
+  });
 }
 
 export function addDays(iso: string, days: number) {
@@ -605,7 +653,8 @@ function watchFields(body: Row, partial: boolean) {
   }
   const horseName = body.horseName == null && partial ? undefined : blank(body.horseName, 120);
   if (!partial && !horseName) return { error: "Enter the horse.", code: "horse_required" as const };
-  const trackName = body.trackName == null && partial ? undefined : blank(body.trackName, 120);
+  const trackSource = body.trackName !== undefined ? body.trackName : body.track;
+  const trackName = trackSource == null && partial ? undefined : blank(trackSource, 120);
   const price = body.claimingPrice == null || body.claimingPrice === "" ? (partial ? undefined : null) : wholePrice(body.claimingPrice);
   if (body.claimingPrice != null && body.claimingPrice !== "" && price == null) {
     return { error: "That claiming price is not a number we can store.", code: "claiming_price_invalid" as const };
@@ -628,11 +677,14 @@ function watchFields(body: Row, partial: boolean) {
   if (body.dam !== undefined || !partial) fields.dam = blank(body.dam, 120);
   if (body.damSire !== undefined || !partial) fields.dam_sire = blank(body.damSire, 120);
   if (equibase !== undefined) fields.equibase_url = equibase;
-  if (body.scoutNotes !== undefined || !partial) fields.scout_notes = blank(body.scoutNotes, 2000);
-  if (body.crossNote !== undefined || !partial) fields.cross_note = blank(body.crossNote, 2000);
+  const notes = body.scoutNotes !== undefined ? body.scoutNotes : body.notes;
+  const cross = body.crossNote !== undefined ? body.crossNote : body.stallionCrossNote;
+  const alert = body.alertBeforePost !== undefined ? body.alertBeforePost : body.postTimeAlert;
+  if (notes !== undefined || !partial) fields.scout_notes = blank(notes, 2000);
+  if (cross !== undefined || !partial) fields.cross_note = blank(cross, 2000);
   if (body.salesChecked !== undefined || !partial) fields.sales_checked = body.salesChecked === true;
   if (body.vetChecked !== undefined || !partial) fields.vet_checked = body.vetChecked === true;
-  if (body.alertBeforePost !== undefined || !partial) fields.alert_before_post = body.alertBeforePost === true;
+  if (alert !== undefined || !partial) fields.alert_before_post = alert === true;
   return { fields };
 }
 
@@ -649,8 +701,14 @@ export async function createWatch(userId: string, body: Row) {
   const parsed = watchFields(body, false);
   if ("error" in parsed && parsed.error) return parsed;
   const fields = parsed.fields ?? {};
-  const track = String(fields.track_name ?? body.trackSlug ?? body.refno ?? "");
-  const horseKey = blank(body.horseKey, 180) ?? claimHorseKey(String(fields.horse_name), String(fields.race_date), track || "track");
+  const track = String(fields.track_name ?? body.trackSlug ?? body.track ?? body.refno ?? "");
+  let horseKey = blank(body.horseKey, 180);
+  if (!horseKey && typeof body.entryId === "string" && body.entryId.includes("|")) horseKey = blank(body.entryId, 180);
+  if (!horseKey && typeof body.entryId === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(body.entryId)) {
+    const { entryKeyForWatch } = await import("./claimGameValue.js");
+    horseKey = await entryKeyForWatch(body.entryId);
+  }
+  horseKey = horseKey ?? claimHorseKey(String(fields.horse_name), String(fields.race_date), track || "track");
   if (horseKey.length < 3) return { error: "Enter the horse.", code: "horse_required" as const };
   const saved = await supabase
     .from("claim_game_watchlist")
@@ -822,6 +880,15 @@ function reportView(row: Row, review: Record<string, number>) {
     claimersFound: row.claimers_found ?? null,
     status: row.status,
     summaryMd: row.summary_md ?? null,
+    label: row.title,
+    date: dayOf(row.report_date),
+    publishedAt: row.updated_at ?? null,
+    racesScanned: row.total_races_scanned ?? null,
+    horsesScanned: row.total_horses_scanned ?? null,
+    claimersScouted: row.claimers_found ?? null,
+    shortlisted: review.shortlisted,
+    watching: review.watching,
+    coverage: row.summary_md ?? null,
     review,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -919,7 +986,7 @@ export async function publishScout(userId: string, body: unknown) {
   };
 }
 
-export async function listReports() {
+export async function listReports(userId?: string) {
   const reports = await supabase.from("claim_game_scout_reports").select("*").order("report_date", { ascending: false }).limit(200);
   if (reports.error) {
     if (schemaMissing(reports.error)) throw new ClaimGameUnavailable();
@@ -938,7 +1005,11 @@ export async function listReports() {
     if (status in emptyReview()) bucket[status] = (bucket[status] ?? 0) + 1;
     byReport.set(String(row.report_id), bucket);
   }
-  return ((reports.data ?? []) as Row[]).map((row) => reportView(row, byReport.get(String(row.id)) ?? emptyReview()));
+  const scoutReports = ((reports.data ?? []) as Row[]).map((row) => reportView(row, byReport.get(String(row.id)) ?? emptyReview()));
+  if (!userId) return scoutReports;
+  const { listValueReports } = await import("./claimGameValue.js");
+  const valueReports = await listValueReports(userId);
+  return [...valueReports, ...scoutReports];
 }
 
 export async function patchBrief(id: string, body: Row) {
@@ -987,6 +1058,7 @@ export interface BoardFilters {
   track: string | null;
   days: number;
   targetStallion: string | null;
+  reportId: string | null;
 }
 
 export function filtersFromQuery(query: Row): BoardFilters | { error: string; code: string } {
@@ -1007,7 +1079,11 @@ export function filtersFromQuery(query: Row): BoardFilters | { error: string; co
   if (minPrice === undefined || maxPrice === undefined) return { error: "Those claiming prices are not numbers.", code: "price_invalid" };
   if (minPrice != null && maxPrice != null && minPrice > maxPrice) return { error: "The minimum claiming price is above the maximum.", code: "price_invalid" };
   const one = (value: unknown, max: number) => blank(Array.isArray(value) ? value[0] : value, max);
-  return { minPrice, maxPrice, sex: one(query.sex, 40), track: one(query.track, 80), days, targetStallion: one(query.targetStallion, 80) };
+  const reportId = one(query.reportId, 80);
+  if (reportId && !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(reportId)) {
+    return { error: "That report id is not one Claim Game uses.", code: "report_id_invalid" };
+  }
+  return { minPrice, maxPrice, sex: one(query.sex, 40), track: one(query.track, 80), days, targetStallion: one(query.targetStallion, 80), reportId };
 }
 
 function entryBase(input: {
@@ -1048,13 +1124,35 @@ function entryBase(input: {
     reviewStatus: null,
     equibaseUrl: null,
     source: input.source,
+    id: null,
+    pedigree: null,
+    postTimeLocal: null,
+    postTimeZone: null,
+    optionalClaimNote: null,
+    salesChecked: false,
+    vetChecked: false,
+    status: null,
+    managerNotes: null,
+    blackTypeNotes: null,
+    sireBookNotes: null,
+    riskNotes: null,
+    trainer: null,
+    jockey: null,
+    stayblzProfileUrl: null,
+    formfavCode: null,
+    valueEntryId: null,
+    publishedBriefId: null,
+    value: null,
+    scoutBrief: null,
   };
 }
 
 function sexMatches(sex: string | null, filter: string) {
   if (!sex) return false;
   const left = sex.toLowerCase();
-  const right = filter.toLowerCase();
+  const right = filter.toLowerCase().replace(/[\s-]+/g, "_");
+  if (right === "filly_mare" || right === "fm" || right === "female") return /filly|mare/.test(left);
+  if (right === "colt_gelding" || right === "cg" || right === "male") return /colt|gelding|ridgling|\bhorse\b/.test(left);
   return left === right || left.startsWith(right);
 }
 
@@ -1305,6 +1403,75 @@ export async function loadBoard(userId: string, filters: BoardFilters) {
     if (brief.re_entered === true) target.reEntered = true;
     if (blank(brief.re_entered_note, 500)) target.reEnteredNote = blank(brief.re_entered_note, 500);
     else if (target.reEntered && !target.reEnteredNote) target.reEnteredNote = ARCHIVE_NOTE;
+    if (!target.managerNotes) target.managerNotes = blank(brief.manager_notes, 4000);
+  }
+
+  const { loadValueWindow, valueFromRow } = await import("./claimGameValue.js");
+  const imported = await loadValueWindow(today, through, filters.reportId, userId);
+  if (imported.reportOnly) built.clear();
+  for (const row of imported.rows) {
+    const raceDate = dayOf(row.race_date);
+    const price = wholePrice(row.claiming_price);
+    const horseName = blank(row.horse_name, 200);
+    if (!raceDate || !horseName || price == null || isHistoricalRace(raceDate, today) || raceDate > through) continue;
+    const entryKey = String(row.entry_key);
+    const value = valueFromRow(row);
+    const action = imported.actions.get(String(row.id)) ?? null;
+    const existing = built.get(entryKey);
+    const target = existing ?? entryBase({ horseKey: entryKey, horseName, raceDate, claimingPrice: price, source: "value_report" });
+    if (!existing) built.set(entryKey, target);
+    if (target.scoutBriefId && target.scoutBriefId !== String(row.id)) target.publishedBriefId = target.scoutBriefId;
+    target.value = value;
+    target.valueEntryId = String(row.id);
+    target.id = String(row.id);
+    target.scoutBriefId = String(row.id);
+    if (!target.sire) target.sire = value.pedigree.sire;
+    if (!target.dam) target.dam = value.pedigree.dam;
+    if (!target.damSire) target.damSire = value.pedigree.damSire;
+    if (!target.pedigree) target.pedigree = value.pedigree.line;
+    if (!target.sex) target.sex = value.sex;
+    if (target.age == null) target.age = value.age;
+    if (!target.trackName) target.trackName = value.race.track;
+    if (!target.trackSlug) target.trackSlug = value.race.trackSlug;
+    if (!target.raceNumber && value.race.raceNumber != null) target.raceNumber = value.race.raceNumber;
+    if (!target.postTime) target.postTime = value.race.postTime;
+    if (target.purse == null) target.purse = value.race.purseAmount;
+    if (!target.raceConditions) target.raceConditions = value.race.conditions;
+    if (!target.trainer) target.trainer = value.race.trainer;
+    if (!target.jockey) target.jockey = value.race.jockey;
+    if (!target.stayblzProfileUrl) target.stayblzProfileUrl = value.stayblzProfileUrl;
+    if (!target.formfavCode) target.formfavCode = value.formfavCode;
+    if (!target.summaryNotes) target.summaryNotes = value.whyValue;
+    if (!target.blackTypeNotes) target.blackTypeNotes = value.blackTypeNotes;
+    if (!target.riskNotes) target.riskNotes = value.riskNotes;
+    if (value.race.optionalClaiming) {
+      target.isOptionalClaiming = true;
+      target.optionalClaimingNote = value.race.optionalClaimNote ?? target.optionalClaimingNote ?? OPTIONAL_NOTE;
+    }
+    if (value.reEntered) {
+      target.reEntered = true;
+      if (!target.reEnteredNote) target.reEnteredNote = value.reEnteredNote;
+    }
+    target.notChecked = value.notChecked;
+    if (action) {
+      target.status = blank(action.review_status, 20);
+      target.reviewStatus = target.status;
+      target.managerNotes = blank(action.manager_notes, 4000);
+    }
+    target.scoutBrief = {
+      id: String(row.id),
+      summaryNotes: target.summaryNotes,
+      crossNotes: target.crossNotes,
+      reEnteredNote: target.reEnteredNote,
+      blackTypeNotes: target.blackTypeNotes,
+      sireBookNotes: target.sireBookNotes,
+      riskNotes: target.riskNotes,
+      scoutAgentName: target.scoutAgentName,
+      publishedAt: null,
+      equibaseUrl: target.equibaseUrl,
+      status: target.status ?? target.reviewStatus ?? "new",
+      managerNotes: target.managerNotes,
+    };
   }
 
   const all = [...built.values()];
@@ -1312,9 +1479,26 @@ export async function loadBoard(userId: string, filters: BoardFilters) {
     const watch = watchByKey.get(entry.horseKey) ?? null;
     entry.watchlistItem = watch ? watchView(watch) : null;
     const brief = briefsResult.rows.find((row) => row.published !== false && row.review_status !== "dismissed" && (row.horse_key === entry.horseKey || claimHorseKey(String(row.horse_name ?? ""), dayOf(row.race_date) ?? "", String(row.track_name ?? "")) === entry.horseKey));
-    entry.notChecked = notCheckedList(brief?.not_checked, watch);
+    if (entry.value) {
+      let tokens = [...entry.value.notChecked];
+      if (watch?.sales_checked === true) tokens = tokens.filter((item) => item !== "sales");
+      if (watch?.vet_checked === true) tokens = tokens.filter((item) => item !== "vet");
+      entry.notChecked = tokens;
+      entry.salesChecked = watch?.sales_checked === true || !entry.value.notChecked.includes("sales");
+      entry.vetChecked = watch?.vet_checked === true || (entry.value.vetsList.checked === true);
+    } else {
+      entry.notChecked = notCheckedList(brief?.not_checked, watch);
+      entry.salesChecked = watch?.sales_checked === true;
+      entry.vetChecked = watch?.vet_checked === true;
+    }
+    if (!entry.status) entry.status = entry.reviewStatus ?? (entry.value ? "new" : null);
     if (entry.isOptionalClaiming && !entry.optionalClaimingNote) entry.optionalClaimingNote = OPTIONAL_NOTE;
     if (!entry.isOptionalClaiming) entry.optionalClaimingNote = null;
+    entry.optionalClaimNote = entry.isOptionalClaiming ? entry.optionalClaimingNote : null;
+    if (entry.scoutBrief) {
+      entry.scoutBrief.status = entry.status ?? entry.reviewStatus ?? "new";
+      entry.scoutBrief.managerNotes = entry.managerNotes;
+    }
   }
   sortEntries(all);
   const matched = applyFilters(all, filters);
@@ -1331,14 +1515,19 @@ export async function loadBoard(userId: string, filters: BoardFilters) {
       track: filters.track,
       days: filters.days,
       targetStallion: filters.targetStallion,
+      reportId: filters.reportId,
     },
     tiers: groupTiers(matched),
+    valueTiers: groupValueTiers(matched),
     count: matched.length,
+    valueCount: matched.filter((entry) => entry.value).length,
     emptyReason: matched.length
       ? null
       : filtered
         ? "No upcoming claiming entries match these filters."
-        : "No upcoming entries have a claiming price on file yet.",
+        : imported.reportOnly
+          ? "No upcoming claiming entries are in this report."
+          : "No upcoming entries have a claiming price on file yet.",
   };
 }
 

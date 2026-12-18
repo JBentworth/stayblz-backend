@@ -1,12 +1,20 @@
 # Google sign-in and passkeys
 
-Pre-merge `main` on 2026-12-18 was `85dd827ec38105326b2c9835e7ac690b266b9444`. This release adds Google sign-in and WebAuthn passkeys (Face ID, fingerprint, or the device screen lock). Stayblz stores a Google subject and a passkey public key. It does not store a face image or a face template. Email and password sign-in is unchanged.
+Pre-merge `main` on 2026-12-18 was `c841cd9f97a6557434082eaf5504aedbb02571a0`. This release adds Google sign-in and WebAuthn passkeys (Face ID, fingerprint, or the device screen lock). Stayblz stores a Google subject and a passkey public key. It does not store a face image or a face template. Email and password sign-in is unchanged.
 
 `FEATURE_GOOGLE_SIGNIN` and `FEATURE_PASSKEYS` are off unless each value is exactly `on`. `GET /api/features` reports `googleSignIn` (true only when the flag is on and `GOOGLE_OAUTH_CLIENT_ID` is set) and `passkeys`. While a flag is off, its routes answer 404. A signed-out passkey list still answers 401.
 
-Migration `migrations/202612280004_google_and_passkeys.sql` is not applied by deploy. If it is missing and a flag is on, those sign-in routes answer 503 `google_unavailable` or `passkeys_unavailable`. They do not answer 500. The contract for the website is `docs/google-and-passkeys.md`.
+Migration `migrations/202612280005_google_and_passkeys.sql` is not applied by deploy. It is numbered after `202612280004_claim_game_value.sql`. If it is missing and a flag is on, those sign-in routes answer 503 `google_unavailable` or `passkeys_unavailable`. They do not answer 500. The contract for the website is `docs/google-and-passkeys.md`.
 
-To roll this back, deploy `85dd827ec38105326b2c9835e7ac690b266b9444` and reload. Leave both flags unset, or set them to anything other than `on`. Saved rows stay until someone applies `migrations/202612280004_google_and_passkeys.down.sql` after this code is no longer deployed. That drops the Google link, passkey, and challenge tables. It does not delete accounts.
+To roll this back, deploy `c841cd9f97a6557434082eaf5504aedbb02571a0` and reload. Leave both flags unset, or set them to anything other than `on`. Saved rows stay until someone applies `migrations/202612280005_google_and_passkeys.down.sql` after this code is no longer deployed. That drops the Google link, passkey, and challenge tables. It does not delete accounts or Claim Game value reports.
+
+# Claim Game value report
+
+Pre-merge `main` on 2026-12-18 was `85dd827ec38105326b2c9835e7ac690b266b9444`. This release stores an imported value report and adds those horses to `GET /api/claim-game/board`. The five price bands and the existing entry fields stay. `value` is null until a report is imported. Access is unchanged: $99/month, consent, 402 `PAYMENT_METHOD_REQUIRED`, and complimentary access for admins. Historical races stay off the board and cannot be saved as a watch or a claim.
+
+Migration `migrations/202612280004_claim_game_value.sql` is not applied by deploy. The board still answers without it. Import then answers 503 `claim_game_unavailable`.
+
+To roll this back, deploy `85dd827ec38105326b2c9835e7ac690b266b9444` and reload. Saved rows stay until someone applies `migrations/202612280004_claim_game_value.down.sql` after this code is no longer deployed. That drops the value-report tables. It does not delete scout briefs, watchlists, consents, races, FormFav rows, accounts, or payment methods.
 
 # Race card runner fields
 

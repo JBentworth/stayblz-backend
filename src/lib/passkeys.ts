@@ -106,7 +106,7 @@ export async function passkeyTablesReady(): Promise<"ready" | "missing" | "down"
   const { error } = await supabase.from("account_passkeys").select("id").limit(1);
   if (!error) return "ready";
   if (schemaMissing(error)) {
-    warnOnce("passkeys-table", "[passkeys] migration 202612280004 is not applied");
+    warnOnce("passkeys-table", "[passkeys] migration 202612280005 is not applied");
     return "missing";
   }
   return "down";

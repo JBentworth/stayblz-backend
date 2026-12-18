@@ -36,4 +36,4 @@ The prepared public-racing migration is separate from user profile storage. Miss
 
 ## Google and passkeys
 
-Google sign-in and WebAuthn passkeys are documented in `google-and-passkeys.md`. They stay off until `FEATURE_GOOGLE_SIGNIN` and `FEATURE_PASSKEYS` are each exactly `on`, and until `migrations/202612280004_google_and_passkeys.sql` is applied by hand. Leave the Supabase Google provider off. The website reads the public client id from `GET /api/auth/google/config`. The client secret stays on the API server.
+Google sign-in and WebAuthn passkeys are documented in `google-and-passkeys.md`. They stay off until `FEATURE_GOOGLE_SIGNIN` and `FEATURE_PASSKEYS` are each exactly `on`, and until `migrations/202612280005_google_and_passkeys.sql` is applied by hand. Leave the Supabase Google provider off. The website reads the public client id from `GET /api/auth/google/config`. The client secret stays on the API server.
