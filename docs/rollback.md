@@ -1,3 +1,11 @@
+# Claim Game complimentary access
+
+Pre-merge `main` on 2026-12-18 was `32c5b6aeb70113a3ce863053925497703b2eb544`. An account whose acting role or real platform role is `admin` or `superadmin` opens Claim Game free. `GET /api/claim-game/status` returns `hasAccess: true`, `hasConsent: true`, and `complimentary: true`. The board, profile, and watchlist answer without a `claim_game_consents` row, without a card or US bank account, and without HTTP 402. Approving the price does not write a consent row for that account.
+
+`CLAIM_GAME_COMPLIMENTARY_EMAILS` is an optional comma-separated list of account emails that get the same grant. Unset means nobody is on that list. A regular member is unchanged: $99/month (`9900` cents), a stored consent, and 402 `PAYMENT_METHOD_REQUIRED` when no card, US bank account, or active Pro subscription is on file.
+
+To roll this back, deploy `32c5b6aeb70113a3ce863053925497703b2eb544` and reload. No table changes. Delete `CLAIM_GAME_COMPLIMENTARY_EMAILS` if it was set.
+
 # Onboarding funnel and return nudges
 
 Pre-merge `main` on 2026-12-18 was `92580225896afc7f05d542f440af83f7a2268fee`. This release records Getting Started events and sends a Day 1 and Day 3 reminder only to a member who turned alerts on during setup and has not finished or dismissed it.

@@ -129,6 +129,26 @@ test("claiming prices fall into the published tiers", () => {
   assert.equal(game.claimGamePriceCents(), 9900);
 });
 
+test("complimentary access is admin, superadmin, or an allowlisted email", () => {
+  const previous = process.env.CLAIM_GAME_COMPLIMENTARY_EMAILS;
+  process.env.CLAIM_GAME_COMPLIMENTARY_EMAILS = " Jason@Stayblz.test , not-an-email, second@stayblz.test ";
+  try {
+    assert.deepEqual(game.complimentaryEmailList(), ["jason@stayblz.test", "second@stayblz.test"]);
+    assert.equal(game.isComplimentaryClaimGame({ role: "admin" }), true);
+    assert.equal(game.isComplimentaryClaimGame({ role: "superadmin" }), true);
+    assert.equal(game.isComplimentaryClaimGame({ role: "member", platformRole: "superadmin" }), true);
+    assert.equal(game.isComplimentaryClaimGame({ role: "member", platformRole: "admin" }), true);
+    assert.equal(game.isComplimentaryClaimGame({ role: "member", email: "jason@stayblz.test" }), true);
+    assert.equal(game.isComplimentaryClaimGame({ role: "member", username: "SECOND@stayblz.test" }), true);
+    assert.equal(game.isComplimentaryClaimGame({ role: "member", email: "member@stayblz.test" }), false);
+    assert.equal(game.isComplimentaryClaimGame({ role: "member" }), false);
+    assert.equal(game.isComplimentaryClaimGame(null), false);
+  } finally {
+    if (previous == null) delete process.env.CLAIM_GAME_COMPLIMENTARY_EMAILS;
+    else process.env.CLAIM_GAME_COMPLIMENTARY_EMAILS = previous;
+  }
+});
+
 test("status shows the Stayblz Claim Game price before first use", async () => {
   const guest = await call("/api/claim-game/status", { who: "nope" });
   assert.equal(guest.status, 401);
@@ -477,6 +497,122 @@ test("an active Pro subscription unlocks Claim Game and still records $99/month"
   const board = await call("/api/claim-game/board", { who: pro });
   assert.equal(board.status, 200);
   assert.equal(board.data.tiers.length > 0, true);
+});
+
+test("admin and superadmin open Claim Game with no card and no $99 consent", async () => {
+  const sue = "a7777777-7777-4777-8777-777777777777";
+  const open = await call("/api/claim-game/status", { who: admin });
+  assert.equal(open.status, 200);
+  assert.equal(open.data.available, true);
+  assert.equal(open.data.hasAccess, true);
+  assert.equal(open.data.hasConsent, true);
+  assert.equal(open.data.complimentary, true);
+  assert.equal(open.data.hasPaymentMethod, false);
+  assert.equal(open.data.priceCents, 9900);
+  assert.equal(open.data.priceFormatted, "$99/month");
+  const board = await call("/api/claim-game/board", { who: admin });
+  assert.equal(board.status, 200, JSON.stringify(board.data));
+  assert.equal((await call("/api/claim-game/profile", { who: admin })).status, 200);
+  assert.equal((await call("/api/claim-game/watchlist", { who: admin })).status, 200);
+  assert.equal((await call("/api/claim-game/reports", { who: admin })).status, 200);
+  const saved = await call("/api/claim-game/watchlist", {
+    method: "POST",
+    who: admin,
+    body: { horseName: "Admin Filly", raceDate: soon, trackName: "Los Alamitos", claimingPrice: 12000 },
+  });
+  assert.equal(saved.status, 201, JSON.stringify(saved.data));
+  const accepted = await call("/api/claim-game/consent", { method: "POST", who: admin, body: { accepted: true } });
+  assert.equal(accepted.status, 200);
+  assert.equal(accepted.data.hasAccess, true);
+  assert.equal(accepted.data.complimentary, true);
+  const rows = await db.query("select count(*)::int as n from claim_game_consents where user_id=$1", [jay]);
+  assert.equal(rows.rows[0].n, 0);
+
+  const superadmin = auth.createSession({
+    id: sue,
+    username: "sue@example.test",
+    displayName: "Sue Super",
+    role: "superadmin",
+    platformRole: "superadmin",
+    email: "sue@example.test",
+  });
+  const viewing = auth.createSession({
+    id: sue,
+    username: "sue@example.test",
+    displayName: "Sue Super",
+    role: "member",
+    platformRole: "superadmin",
+    email: "sue@example.test",
+  });
+  try {
+    const staff = await call("/api/claim-game/status", { who: superadmin });
+    assert.equal(staff.status, 200);
+    assert.equal(staff.data.hasAccess, true);
+    assert.equal(staff.data.hasConsent, true);
+    assert.equal(staff.data.complimentary, true);
+    assert.equal(staff.data.hasPaymentMethod, false);
+    assert.equal((await call("/api/claim-game/board", { who: superadmin })).status, 200);
+    assert.equal((await call("/api/claim-game/profile", { who: superadmin })).status, 200);
+    assert.equal((await call("/api/claim-game/watchlist", { who: superadmin })).status, 200);
+    const asCustomer = await call("/api/claim-game/status", { who: viewing });
+    assert.equal(asCustomer.data.hasAccess, true);
+    assert.equal(asCustomer.data.complimentary, true);
+    const staffRows = await db.query("select count(*)::int as n from claim_game_consents where user_id=$1", [sue]);
+    assert.equal(staffRows.rows[0].n, 0);
+  } finally {
+    auth.destroySession(superadmin);
+    auth.destroySession(viewing);
+  }
+});
+
+test("an allowlisted email is complimentary and a regular member stays on the $99 gate", async () => {
+  const priced = await call("/api/claim-game/status", { who: other });
+  assert.equal(priced.data.hasAccess, false);
+  assert.equal(priced.data.hasConsent, false);
+  assert.equal(priced.data.complimentary, false);
+  assert.equal(priced.data.hasPaymentMethod, false);
+  assert.equal(priced.data.priceCents, 9900);
+  assert.equal(priced.data.priceFormatted, "$99/month");
+  const blocked = await call("/api/claim-game/board", { who: other });
+  assert.equal(blocked.status, 402);
+  assert.equal(blocked.data.code, "PAYMENT_METHOD_REQUIRED");
+  assert.equal(blocked.data.returnTo, "/billing/methods?returnTo=/claim-game");
+  assert.equal((await call("/api/claim-game/profile", { who: other })).data.code, "PAYMENT_METHOD_REQUIRED");
+  assert.equal((await call("/api/claim-game/watchlist", { who: other })).status, 402);
+  const ownerBoard = await call("/api/claim-game/board", { who: owner });
+  assert.equal(ownerBoard.status, 402);
+  assert.equal(ownerBoard.data.code, "PAYMENT_METHOD_REQUIRED");
+  const needsCard = await call("/api/claim-game/consent", { method: "POST", who: other, body: { accepted: true } });
+  assert.equal(needsCard.status, 402);
+  assert.equal(needsCard.data.code, "PAYMENT_METHOD_REQUIRED");
+
+  const previous = process.env.CLAIM_GAME_COMPLIMENTARY_EMAILS;
+  process.env.CLAIM_GAME_COMPLIMENTARY_EMAILS = "Ben@Example.Test, other@stayblz.test";
+  try {
+    const open = await call("/api/claim-game/status", { who: other });
+    assert.equal(open.status, 200);
+    assert.equal(open.data.hasAccess, true);
+    assert.equal(open.data.hasConsent, true);
+    assert.equal(open.data.complimentary, true);
+    assert.equal(open.data.hasPaymentMethod, false);
+    assert.equal(open.data.priceCents, 9900);
+    assert.equal((await call("/api/claim-game/board", { who: other })).status, 200);
+    assert.equal((await call("/api/claim-game/profile", { who: other })).status, 200);
+    assert.equal((await call("/api/claim-game/watchlist", { who: other })).status, 200);
+    const rows = await db.query("select count(*)::int as n from claim_game_consents where user_id=$1", [ben]);
+    assert.equal(rows.rows[0].n, 0);
+  } finally {
+    if (previous == null) delete process.env.CLAIM_GAME_COMPLIMENTARY_EMAILS;
+    else process.env.CLAIM_GAME_COMPLIMENTARY_EMAILS = previous;
+  }
+
+  const closed = await call("/api/claim-game/board", { who: other });
+  assert.equal(closed.status, 402);
+  assert.equal(closed.data.code, "PAYMENT_METHOD_REQUIRED");
+  const stillPriced = await call("/api/claim-game/status", { who: token });
+  assert.equal(stillPriced.data.hasAccess, true);
+  assert.equal(stillPriced.data.complimentary, false);
+  assert.equal(stillPriced.data.priceCents, 9900);
 });
 
 test("a missing migration does not 500", async () => {

@@ -43,7 +43,8 @@ function fail(error: unknown, res: { status: (code: number) => { json: (body: un
 router.get(
   "/status",
   asyncRoute(async (req, res) => {
-    const status = await loadStatus(me(req as AuthenticatedRequest).id);
+    const user = me(req as AuthenticatedRequest);
+    const status = await loadStatus(user.id, user);
     res.json(publicStatus(status));
   }),
 );
@@ -58,7 +59,7 @@ router.post(
       }
       const user = me(req as AuthenticatedRequest);
       const agent = req.get("user-agent");
-      const status = await recordConsent(user.id, visitorAddress(req), agent ? agent.slice(0, 300) : null);
+      const status = await recordConsent(user.id, visitorAddress(req), agent ? agent.slice(0, 300) : null, user);
       res.json(publicStatus(status));
     } catch (error) {
       if (fail(error, res)) return;
@@ -72,7 +73,7 @@ router.get(
   asyncRoute(async (req, res) => {
     try {
       const user = me(req as AuthenticatedRequest);
-      assertUnlocked(await loadStatus(user.id));
+      assertUnlocked(await loadStatus(user.id, user));
       const filters = filtersFromQuery(req.query as Record<string, unknown>);
       if ("error" in filters) {
         res.status(400).json(filters);
@@ -91,7 +92,7 @@ router.get(
   asyncRoute(async (req, res) => {
     try {
       const user = me(req as AuthenticatedRequest);
-      assertUnlocked(await loadStatus(user.id));
+      assertUnlocked(await loadStatus(user.id, user));
       res.json({ profile: await loadProfile(user.id) });
     } catch (error) {
       if (fail(error, res)) return;
@@ -105,7 +106,7 @@ router.put(
   asyncRoute(async (req, res) => {
     try {
       const user = me(req as AuthenticatedRequest);
-      assertUnlocked(await loadStatus(user.id));
+      assertUnlocked(await loadStatus(user.id, user));
       const saved = await saveProfile(user.id, (req.body ?? {}) as Record<string, unknown>);
       if ("error" in saved) {
         res.status(400).json(saved);
@@ -124,7 +125,7 @@ router.get(
   asyncRoute(async (req, res) => {
     try {
       const user = me(req as AuthenticatedRequest);
-      assertUnlocked(await loadStatus(user.id));
+      assertUnlocked(await loadStatus(user.id, user));
       res.json({ items: await listWatchlist(user.id) });
     } catch (error) {
       if (fail(error, res)) return;
@@ -138,7 +139,7 @@ router.post(
   asyncRoute(async (req, res) => {
     try {
       const user = me(req as AuthenticatedRequest);
-      assertUnlocked(await loadStatus(user.id));
+      assertUnlocked(await loadStatus(user.id, user));
       const saved = await createWatch(user.id, (req.body ?? {}) as Record<string, unknown>);
       if ("code" in saved && saved.code === "historical_race") {
         res.status(409).json(saved);
@@ -166,7 +167,7 @@ router.patch(
     }
     try {
       const user = me(req as AuthenticatedRequest);
-      assertUnlocked(await loadStatus(user.id));
+      assertUnlocked(await loadStatus(user.id, user));
       const saved = await patchWatch(user.id, req.params.id, (req.body ?? {}) as Record<string, unknown>);
       if (!saved) {
         res.status(404).json({ error: "That watchlist item is not on your account.", code: "watchlist_not_found" });
@@ -197,7 +198,7 @@ router.delete(
     }
     try {
       const user = me(req as AuthenticatedRequest);
-      assertUnlocked(await loadStatus(user.id));
+      assertUnlocked(await loadStatus(user.id, user));
       const removed = await deleteWatch(user.id, req.params.id);
       if (!removed) {
         res.status(404).json({ error: "That watchlist item is not on your account.", code: "watchlist_not_found" });
