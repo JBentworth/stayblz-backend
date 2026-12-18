@@ -20,6 +20,7 @@ export const FEATURES = [
   "race_briefing",
   "invoice_draft",
   "listing_writer",
+  "claiming_value",
 ] as const;
 
 export type StayblzAiFeature = (typeof FEATURES)[number];

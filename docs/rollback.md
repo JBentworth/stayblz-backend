@@ -1,3 +1,11 @@
+# Claim Game value on the horse profile
+
+Pre-merge `main` on 2026-12-18 was `b4f36fe371e1e26c281d9bd80f4bdb83182900ab`. A horse profile reads the Claim Game value already saved for that horse. `POST /api/ai/claim-value` drafts an explanation of that saved value and its risks. It does not recompute a ratio, invent a vet result, or send a notification.
+
+Migration `migrations/202612280005_claim_game_value_profile.sql` is not applied by deploy. The profile still answers when it is missing. The claiming-value draft answers 503 `claim_value_unavailable` until the value tables and this migration are applied.
+
+To roll this back, deploy `b4f36fe371e1e26c281d9bd80f4bdb83182900ab` and reload. Saved claim rows stay. To drop the name key and the claiming-value usage feature, after this code is no longer deployed, apply `migrations/202612280005_claim_game_value_profile.down.sql`. That deletes only `claiming_value` usage rows. It does not delete claim entries, horses, or other Stayblz AI runs.
+
 # Claim Game database setup
 
 Pre-merge `main` on 2026-12-18 was `2c95815044fd3c6ab57a59692074bda29171431a`. This release adds a hand-run workflow, Actions → "Apply Claim Game database". It checks the API server out at current main and applies `migrations/202612280002_claim_game.sql` and then `migrations/202612280004_claim_game_value.sql`. It does not run on push, does not change `.env` or flags, does not reload the API, and does not import the value report.
