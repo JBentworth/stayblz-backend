@@ -1,4 +1,5 @@
 import type { NextFunction, Request, Response } from "express";
+import { googleConfigured } from "./googleAuth";
 
 /**
  * One switch per care-network feature. Unset means on.
@@ -65,6 +66,8 @@ export function featureFlags() {
     aiCollections: aiCollectionsOn(),
     bankLink: bankLinkOn(),
     sms: smsOn(),
+    googleSignIn: googleSignInOn() && googleConfigured(),
+    passkeys: passkeysOn(),
   };
 }
 
@@ -146,6 +149,16 @@ export function bankLinkOn() {
 /** Off unless the value is exactly "on". Texting stays hidden otherwise. */
 export function smsOn() {
   return (process.env.FEATURE_SMS ?? "").trim() === "on";
+}
+
+/** Off unless the value is exactly "on". Google sign-in stays hidden otherwise. */
+export function googleSignInOn() {
+  return (process.env.FEATURE_GOOGLE_SIGNIN ?? "").trim() === "on";
+}
+
+/** Off unless the value is exactly "on". Passkeys stay hidden otherwise. */
+export function passkeysOn() {
+  return (process.env.FEATURE_PASSKEYS ?? "").trim() === "on";
 }
 
 const hidden = (res: Response) => res.status(404).json({ error: "Route not found.", code: "route_not_found" });

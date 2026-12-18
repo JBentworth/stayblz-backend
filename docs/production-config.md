@@ -92,6 +92,19 @@ dev dependency, and npm skips those when `NODE_ENV=production`); start `npm star
   (no 6-digit codes): paste the new templates before releasing that change.
 - Emails → SMTP: Resend (`smtp.resend.com`), sender `no-reply@stayblz-app.com`, name `Stayblz`.
 - Rate Limits: keep the defaults or lower; the API adds its own per-address limit on emails.
+- Providers → Google: leave **off**. Stayblz checks Google tokens itself (`docs/google-and-passkeys.md`). Turning this provider on as well can create accounts without the Terms check.
+
+## Google sign-in and passkeys
+
+Off until the flags below are exactly `on` and `migrations/202612280004_google_and_passkeys.sql` is applied by hand. The website contract is `docs/google-and-passkeys.md`. Nothing here belongs in a `VITE_` variable.
+
+| Variable | Production | Notes |
+| --- | --- | --- |
+| `FEATURE_GOOGLE_SIGNIN` | unset (off) | Exactly `on` after the migration and the Google client are in place. |
+| `GOOGLE_OAUTH_CLIENT_ID` | the web client id | Not a secret. JavaScript origin `https://stayblz-app.com`. |
+| `GOOGLE_OAUTH_CLIENT_SECRET` | the web client secret, only if the site uses the redirect code | Server only. The Google button (ID token) does not need it. |
+| `FEATURE_PASSKEYS` | unset (off) | Exactly `on` after the migration. Face ID and fingerprint stay on the device. |
+| `WEBAUTHN_RP_ID`, `WEBAUTHN_ORIGIN`, `WEBAUTHN_RP_NAME` | **unset** | Unset keeps the relying party at `https://stayblz-app.com` / `stayblz-app.com` / `Stayblz`. |
 
 ## Email domain (Resend + Bluehost DNS)
 

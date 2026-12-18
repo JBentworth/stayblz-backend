@@ -348,6 +348,8 @@ const MIGRATIONS = [
   "202612280002_claim_game.sql",
   // Not applied to production. Stayblz AI consent and usage metering.
   "202612280003_stayblz_ai.sql",
+  // Not applied to production. Google links and WebAuthn passkeys. Flags stay off until this is applied.
+  "202612280004_google_and_passkeys.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */

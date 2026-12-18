@@ -37,6 +37,8 @@ import { startSession } from "../lib/session";
 import { memberJoined } from "../lib/memberAlerts";
 import { deviceLabel } from "../lib/securityAlerts";
 import accountSecurity from "./accountSecurity";
+import googleSignIn from "./googleSignIn";
+import passkeys from "./passkeys";
 import { supabase } from "../lib/supabase";
 import type { User } from "../types";
 import { sendAuthEmailError, isUnknownRecipient } from "../lib/authEmailErrors";
@@ -822,5 +824,8 @@ router.post(
     res.json({ ok: true });
   }),
 );
+
+router.use(googleSignIn);
+router.use(passkeys);
 
 export default router;

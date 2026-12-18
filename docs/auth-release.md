@@ -33,3 +33,7 @@ Confirm credentials are captured once before React mounts and stripped from the 
 Automated tests stub provider/database calls and cover verified/unverified users, cookie flags, permission injection, private-data denial, confirmation, refresh, profile persistence, form validation, URL cleanup, StrictMode, logo theme switching, and responsive layouts. These tests do not prove SMTP delivery, remote table/RLS setup, provider redirect configuration, real-device behavior, or production deployment.
 
 The prepared public-racing migration is separate from user profile storage. Missing public data has no mock fallback. Public registration beyond authorized organization addresses needs an appropriate email provider. The current error-handling/design release preserves the existing verified-account authentication and admin identity; it does not complete public email delivery setup or the pending human recovery/login checks.
+
+## Google and passkeys
+
+Google sign-in and WebAuthn passkeys are documented in `google-and-passkeys.md`. They stay off until `FEATURE_GOOGLE_SIGNIN` and `FEATURE_PASSKEYS` are each exactly `on`, and until `migrations/202612280004_google_and_passkeys.sql` is applied by hand. Leave the Supabase Google provider off. The website reads the public client id from `GET /api/auth/google/config`. The client secret stays on the API server.
