@@ -1,12 +1,16 @@
 # Google sign-in and passkeys
 
-Pre-merge `main` on 2026-12-18 was `ef2f2a21e167f0883314166c424fee4e14b0b24e`. This release adds Google sign-in and WebAuthn passkeys (Face ID, fingerprint, or the device screen lock). Stayblz stores a Google subject and a passkey public key. It does not store a face image or a face template. Email and password sign-in is unchanged.
+Pre-merge `main` on 2026-12-18 was `43b3a0ba0dd90233bce586a27b3010a027b1590e`. This release adds Google sign-in and WebAuthn passkeys (Face ID, fingerprint, or the device screen lock). Stayblz stores a Google subject and a passkey public key. It does not store a face image or a face template. Email and password sign-in is unchanged.
 
 `FEATURE_GOOGLE_SIGNIN` and `FEATURE_PASSKEYS` are off unless each value is exactly `on`. `GET /api/features` reports `googleSignIn` (true only when the flag is on and `GOOGLE_OAUTH_CLIENT_ID` is set) and `passkeys`. While a flag is off, its routes answer 404. A signed-out passkey list still answers 401.
 
 Migration `migrations/202612280006_google_and_passkeys.sql` is not applied by deploy. It is numbered after `202612280005_claim_game_value_profile.sql`. If it is missing and a flag is on, those sign-in routes answer 503 `google_unavailable` or `passkeys_unavailable`. They do not answer 500. The contract for the website is `docs/google-and-passkeys.md`.
 
-To roll this back, deploy `ef2f2a21e167f0883314166c424fee4e14b0b24e` and reload. Leave both flags unset, or set them to anything other than `on`. Saved rows stay until someone applies `migrations/202612280006_google_and_passkeys.down.sql` after this code is no longer deployed. That drops the Google link, passkey, and challenge tables. It does not delete accounts, Claim Game tables, or Claim Game value reports.
+To roll this back, deploy `43b3a0ba0dd90233bce586a27b3010a027b1590e` and reload. Leave both flags unset, or set them to anything other than `on`. Saved rows stay until someone applies `migrations/202612280006_google_and_passkeys.down.sql` after this code is no longer deployed. That drops the Google link, passkey, and challenge tables. It does not delete accounts, Claim Game tables, Claim Game value reports, or race briefings.
+
+# Race briefing without a horse name
+
+Pre-merge `main` on 2026-12-18 was `ef2f2a21e167f0883314166c424fee4e14b0b24e`. `POST /api/ai/race-briefing` accepts a track, date, race number, and `pre_race` or `post_race` when no horse is named. A horse name that is present and longer than 80 characters is rejected. No migration and no flag. To take it down, deploy `ef2f2a21e167f0883314166c424fee4e14b0b24e` and reload.
 
 # Claim Game value on the horse profile
 

@@ -370,20 +370,21 @@ export async function stallionMatch(user: User, body: Row): Promise<Answer> {
 }
 
 export async function raceBriefing(user: User, body: Row): Promise<Answer> {
-  const horseName = text(body.horseName, 80);
+  const horseGiven = body.horseName != null && String(body.horseName).trim() !== "";
+  const horseName = horseGiven ? text(body.horseName, 80) : null;
   const trackName = text(body.trackName, 80);
   const raceDate = text(body.raceDate, 10);
   const raceNumber = Number(body.raceNumber);
   const mode = body.mode === "pre_race" || body.mode === "post_race" ? body.mode : null;
-  if (!horseName || !trackName || !raceDate || !/^\d{4}-\d{2}-\d{2}$/.test(raceDate) || !Number.isInteger(raceNumber) || raceNumber < 1 || raceNumber > 99 || !mode) {
-    return BAD("Name the horse, track, date, race number, and whether this is pre_race or post_race.", "race_required");
+  if ((horseGiven && !horseName) || !trackName || !raceDate || !/^\d{4}-\d{2}-\d{2}$/.test(raceDate) || !Number.isInteger(raceNumber) || raceNumber < 1 || raceNumber > 99 || !mode) {
+    return BAD("Name the track, date, race number, and whether this is pre_race or post_race. A horse name, when given, has to be 80 characters or fewer.", "race_required");
   }
   const form = sanitizeForm(body.form ?? body.race);
-  const bundle = await loadHorses(user.id);
-  const horse = [...bundle.horses, ...bundle.stableHorses].find((item) => item.name.toLowerCase() === horseName.toLowerCase()) ?? null;
+  const bundle = horseName ? await loadHorses(user.id) : { horses: [], stableHorses: [], stableIds: [] };
+  const horse = horseName ? [...bundle.horses, ...bundle.stableHorses].find((item) => item.name.toLowerCase() === horseName.toLowerCase()) ?? null : null;
   const records = horse && horse.source === "owner" ? await recordsFor(horse.id) : [];
   const gaps = [
-    horse ? "" : "this horse is not on the member's horses",
+    horseName ? (horse ? "" : "this horse is not on the member's horses") : "no horse was named",
     records.length ? "" : "race records on file",
     form ? "" : mode === "post_race" ? "chart or result" : "past performances",
     "vet",
