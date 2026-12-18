@@ -10,6 +10,7 @@
  * Tests never reach FormFav (see setFormFavFetch).
  */
 import { noteFormFavResponse } from "./formFavArchive";
+import { applyHrnMeetings, applyHrnRace } from "./hrnRaceMoney";
 import { moneyAmount, presentRaceMoney, purseFromFormFav, resolveClaiming } from "./raceMoney";
 const API = "https://api.formfav.com/v1";
 const TIMEOUT_MS = 8000;
@@ -380,7 +381,7 @@ export async function meetings(q: MeetingsQuery) {
       if (held) recovered.push(...held);
     }
     if (!recovered.length) throw (failed[0] as { reason: unknown }).reason;
-    return { from: q.from, to: q.to, partial: true, stale: true, meetings: recovered };
+    return applyHrnMeetings({ from: q.from, to: q.to, partial: true, stale: true, meetings: recovered });
   }
 
   const seen = new Set<string>();
@@ -418,7 +419,12 @@ export async function meetings(q: MeetingsQuery) {
     const dayJobs = settled.filter((row) => row.job.date === date);
     if (dayJobs.some((row) => row.status === "fulfilled")) rememberDay(date, q, byDate.get(date) ?? []);
   }
-  return { from: q.from, to: q.to, partial: failed.length > 0, meetings: out.map(({ firstStart: _first, ...meeting }) => meeting) };
+  return applyHrnMeetings({
+    from: q.from,
+    to: q.to,
+    partial: failed.length > 0,
+    meetings: out.map(({ firstStart: _first, ...meeting }) => meeting),
+  });
 }
 
 const raceParams = (w: RaceWhere): Params => ({ date: w.date, track: w.track, race: w.race, race_code: w.raceCode, country: w.country, timezone: w.timezone });
@@ -519,7 +525,7 @@ export async function race(w: RaceWhere) {
   if (f.status === "rejected") throw f.reason;
   // Predictions and results are extras: missing (404), not on the plan, or a hiccup there shouldn't hide the form.
   const optional = <T>(s: PromiseSettledResult<T>) => (s.status === "fulfilled" ? s.value : null);
-  return { form: f.value, predictions: optional(p), results: optional(r) };
+  return applyHrnRace({ form: f.value, predictions: optional(p), results: optional(r) }, w);
 }
 
 export type SearchKind = "jockey" | "trainer" | "runner";
