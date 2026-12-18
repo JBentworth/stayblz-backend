@@ -37,7 +37,24 @@ test("claiming prices are only the unambiguous ones, and never on a non-claimer"
   assert.deepEqual(money.claimingFromText("Optional Claiming $20,000-$25,000"), { price: null, min: 20000, max: 25000 });
   assert.equal(money.claimingFromText("The $100,000 Derby"), null);
   assert.equal(money.claimingFromText("$25,000"), null, "a bare dollar amount is a purse until a claiming word is with it");
+  assert.deepEqual(money.claimingFromCondition("6F, Dirt, $12,500 Maiden Claiming"), { price: 12500, min: 12500, max: 12500 });
+  assert.deepEqual(money.claimingFromCondition("$17,500 Starter Optional Claiming"), { price: 17500, min: 17500, max: 17500 });
+  assert.deepEqual(money.claimingFromCondition("$15,000-$10,000 Claiming"), { price: null, min: 10000, max: 15000 });
+  assert.equal(money.claimingFromCondition("Maiden Special Weight"), null);
+  assert.equal(money.claimingFromCondition("$8,000 Starter Allowance"), null);
+  assert.equal(money.claimingFromCondition("Allowance"), null);
+  assert.deepEqual(money.claimingFromCondition("Claiming $25,000"), { price: 25000, min: 25000, max: 25000 });
   assert.equal(money.claimingFromText("CLM 25000 or CLM 30000"), null, "two prices that are not one range");
+  assert.deepEqual(money.claimingFromText("40000CLM"), { price: 40000, min: 40000, max: 40000 });
+  assert.deepEqual(money.claimingFromText("FM20000CLM"), { price: 20000, min: 20000, max: 20000 });
+  assert.deepEqual(money.claimingFromText("FM7500CL"), { price: 7500, min: 7500, max: 7500 });
+  assert.deepEqual(money.claimingFromText("25000CLM"), { price: 25000, min: 25000, max: 25000 });
+  assert.equal(money.isClaimingRace("40000CLM"), true);
+  assert.equal(money.claimingFromText("FMnw7500cd"), null, "an earnings condition is not a claiming price");
+  assert.equal(money.claimingFromText("FMnw5000cd"), null);
+  assert.equal(money.claimingFromText("FMTM<68Cd"), null);
+  assert.equal(money.isClaimingRace("FMnw7500cd"), false);
+  assert.equal(money.claimingFromText("3YO+ CLM"), null, "a claiming class with no amount stays empty");
 
   const range = money.claimingFromRunners(true, [4500, 5000, null, 0]);
   assert.deepEqual(range.race, { price: null, min: 4500, max: 5000 });
