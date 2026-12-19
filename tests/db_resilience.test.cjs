@@ -19,10 +19,13 @@ function restoreGate(previousGate, previousLimit) {
   resetDatabaseGate();
 }
 
-test("status is not ok, and is HTTP 503, only when the database is down", () => {
-  assert.deepEqual(statusResponse("down"), { httpStatus: 503, ok: false });
-  assert.deepEqual(statusResponse("slow"), { httpStatus: 200, ok: true });
-  assert.deepEqual(statusResponse("ok"), { httpStatus: 200, ok: true });
+test("status is not ok when the database is down, slow, or recent requests are failing", () => {
+  assert.deepEqual(statusResponse("down"), { httpStatus: 503, ok: false, status: "degraded" });
+  assert.deepEqual(statusResponse("slow"), { httpStatus: 200, ok: false, status: "degraded" });
+  assert.deepEqual(statusResponse("ok"), { httpStatus: 200, ok: true, status: "ok" });
+  assert.deepEqual(statusResponse("ok", { errorPercent: 5, slowMs: 100 }), { httpStatus: 200, ok: false, status: "degraded" });
+  assert.deepEqual(statusResponse("ok", { errorPercent: 0, slowMs: 5000 }), { httpStatus: 200, ok: false, status: "degraded" });
+  assert.deepEqual(statusResponse("ok", { errorPercent: 4.9, slowMs: 4999 }), { httpStatus: 200, ok: true, status: "ok" });
   assert.equal(probeTimedOut({ message: "TimeoutError: The operation was aborted due to timeout" }, 0), true);
   assert.equal(probeTimedOut({ message: "column does not exist" }, 400), false);
 });

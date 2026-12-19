@@ -89,10 +89,16 @@ const BOARD_COLUMNS = [
 type WindowSlot = { at: number; rows: Row[] };
 const windowCache = new Map<string, WindowSlot>();
 const reportEntryCache = new Map<string, WindowSlot>();
+const windowInflight = new Map<string, Promise<Row[]>>();
+const reportInflight = new Map<string, Promise<Row[]>>();
+let cacheGeneration = 0;
 
 export function clearValueBoardCache() {
+  cacheGeneration += 1;
   windowCache.clear();
   reportEntryCache.clear();
+  windowInflight.clear();
+  reportInflight.clear();
 }
 
 function cachedRows(cache: Map<string, WindowSlot>, key: string) {
@@ -749,15 +755,43 @@ export function reportView(row: Row, review: Record<string, number>) {
 }
 
 async function readPages(build: (from: number, to: number) => PromiseLike<{ data: Row[] | null; error: { code?: string; message?: string } | null }>) {
-  const collected: Row[] = [];
-  for (let from = 0; from < ENTRY_LIMIT; from += PAGE) {
-    const page = await build(from, Math.min(from + PAGE, ENTRY_LIMIT) - 1);
-    if (page.error) return { rows: collected, error: page.error };
-    const chunk = (page.data ?? []) as Row[];
-    collected.push(...chunk);
-    if (chunk.length < PAGE) break;
+  const first = await build(0, Math.min(PAGE, ENTRY_LIMIT) - 1);
+  if (first.error) return { rows: [] as Row[], error: first.error };
+  const collected = [...((first.data ?? []) as Row[])];
+  if (collected.length < PAGE) return { rows: collected, error: null };
+  const second = await build(PAGE, Math.min(PAGE * 2, ENTRY_LIMIT) - 1);
+  if (second.error) return { rows: collected, error: second.error };
+  const secondChunk = (second.data ?? []) as Row[];
+  collected.push(...secondChunk);
+  if (secondChunk.length < PAGE) return { rows: collected, error: null };
+  // After the first two pages, read the rest together.
+  for (let from = PAGE * 2; from < ENTRY_LIMIT; from += PAGE * 3) {
+    const starts = [from, from + PAGE, from + PAGE * 2].filter((start) => start < ENTRY_LIMIT);
+    const pages = await Promise.all(starts.map((start) => build(start, Math.min(start + PAGE, ENTRY_LIMIT) - 1)));
+    for (const page of pages) {
+      if (page.error) return { rows: collected, error: page.error };
+      const chunk = (page.data ?? []) as Row[];
+      collected.push(...chunk);
+      if (chunk.length < PAGE) return { rows: collected, error: null };
+    }
   }
   return { rows: collected, error: null };
+}
+
+async function cachedOrLoad(cache: Map<string, WindowSlot>, inflight: Map<string, Promise<Row[]>>, key: string, load: () => Promise<Row[]>) {
+  const hit = cachedRows(cache, key);
+  if (hit) return hit;
+  const running = inflight.get(key);
+  if (running) return running;
+  const generation = cacheGeneration;
+  const job = load().then((rows) => {
+    if (generation === cacheGeneration) rememberRows(cache, key, rows);
+    return rows;
+  }).finally(() => {
+    if (inflight.get(key) === job) inflight.delete(key);
+  });
+  inflight.set(key, job);
+  return job;
 }
 
 async function userActions(userId: string, fields: string) {
@@ -776,21 +810,26 @@ export async function listValueReports(userId: string) {
   if (!rows.length) return [];
   const ids = rows.map((row) => String(row.id));
   const cacheKey = ids.slice().sort().join(",");
-  let entryRows = cachedRows(reportEntryCache, cacheKey);
-  if (!entryRows) {
-    entryRows = [];
-    for (let index = 0; index < ids.length; index += IN_BATCH) {
-      const chunk = ids.slice(index, index + IN_BATCH);
-      const entries = await readPages((from, to) =>
-        supabase.from("claim_game_value_entries").select("id,report_id").in("report_id", chunk).order("id").range(from, to),
-      );
-      if (entries.error) {
-        if (schemaMissing(entries.error)) return rows.map((row) => reportView(row, emptyReview()));
-        throw new ClaimGameUnavailable("Claim Game isn't ready yet.");
+  let entryRows: Row[];
+  try {
+    entryRows = await cachedOrLoad(reportEntryCache, reportInflight, cacheKey, async () => {
+      const loaded: Row[] = [];
+      for (let index = 0; index < ids.length; index += IN_BATCH) {
+        const chunk = ids.slice(index, index + IN_BATCH);
+        const entries = await readPages((from, to) =>
+          supabase.from("claim_game_value_entries").select("id,report_id").in("report_id", chunk).order("id").range(from, to),
+        );
+        if (entries.error) {
+          if (schemaMissing(entries.error)) throw new ClaimGameUnavailable("missing");
+          throw new ClaimGameUnavailable("Claim Game isn't ready yet.");
+        }
+        loaded.push(...entries.rows);
       }
-      entryRows.push(...entries.rows);
-    }
-    rememberRows(reportEntryCache, cacheKey, entryRows);
+      return loaded;
+    });
+  } catch (error) {
+    if (error instanceof ClaimGameUnavailable && error.message === "missing") return rows.map((row) => reportView(row, emptyReview()));
+    throw error;
   }
   const entryIds = new Set(entryRows.map((row) => String(row.id)));
   const actions = entryIds.size ? await userActions(userId, "entry_id,review_status") : { rows: [] as Row[], error: null };
@@ -1018,26 +1057,32 @@ export async function loadValueWindow(today: string, through: string, reportId: 
     reportOnly = !!report.data;
   }
   const cacheKey = `${today}|${through}|${reportOnly && reportId ? reportId : ""}`;
-  let rows = cachedRows(windowCache, cacheKey);
-  if (!rows) {
-    const entries = await readPages((from, to) => {
-      let query = supabase
-        .from("claim_game_value_entries")
-        .select(BOARD_COLUMNS)
-        .gte("race_date", today)
-        .lte("race_date", through)
-        .order("sort_index")
-        .order("id")
-        .range(from, to);
-      if (reportOnly && reportId) query = query.eq("report_id", reportId);
-      return query;
+  let rows: Row[];
+  try {
+    rows = await cachedOrLoad(windowCache, windowInflight, cacheKey, async () => {
+      const entries = await readPages((from, to) => {
+        let query = supabase
+          .from("claim_game_value_entries")
+          .select(BOARD_COLUMNS)
+          .gte("race_date", today)
+          .lte("race_date", through)
+          .order("sort_index")
+          .order("id")
+          .range(from, to);
+        if (reportOnly && reportId) query = query.eq("report_id", reportId);
+        return query;
+      });
+      if (entries.error) {
+        if (schemaMissing(entries.error)) throw new ClaimGameUnavailable("missing");
+        throw new ClaimGameUnavailable("Claim Game isn't ready yet.");
+      }
+      return entries.rows;
     });
-    if (entries.error) {
-      if (schemaMissing(entries.error)) return { rows: [] as Row[], actions: new Map<string, Row>(), reportOnly: false, missing: true };
-      throw new ClaimGameUnavailable("Claim Game isn't ready yet.");
+  } catch (error) {
+    if (error instanceof ClaimGameUnavailable && error.message === "missing") {
+      return { rows: [] as Row[], actions: new Map<string, Row>(), reportOnly: false, missing: true };
     }
-    rows = entries.rows;
-    rememberRows(windowCache, cacheKey, rows);
+    throw error;
   }
   const ids = new Set(rows.map((row) => String(row.id)));
   const actions = ids.size ? await userActions(userId, "*") : { rows: [] as Row[], error: null };

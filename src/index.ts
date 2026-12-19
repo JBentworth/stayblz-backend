@@ -44,6 +44,7 @@ app.listen(port, '0.0.0.0', () => {
   // Renewals, retries, bank clearing and autopay (Stayblz Billing), every minute while awake.
   if (startBillingSchedule()) console.log('Billing schedule on.');
   // Stayblz Data's A–Z horses / jockeys / trainers from FormFav (needs FORMFAV_API_KEY), every 30 min while awake.
+  void import("./lib/formFav.js").then(({ settleRaceData }) => settleRaceData());
   if (startFormFavIndex()) {
     console.log('FormFav index schedule on.');
     // After each refresh: linked horses' details, race logs and alerts (Virtual Stayblz / owned horses).

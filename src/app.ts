@@ -48,7 +48,7 @@ import gifRoutes from "./routes/gifs";
 import notificationRoutes from "./routes/notifications";
 import stayblzDataRoutes from "./routes/stayblzData";
 import formFavRoutes from "./routes/formFav";
-import { formFavFailure, raceDataState } from "./lib/formFav";
+import { formFavFailure, raceDataState, settleRaceData } from "./lib/formFav";
 import billingRoutes from "./routes/billing";
 import billingWebhookRoutes from "./routes/billingWebhook";
 import stableBillingRoutes from "./routes/stableBilling";
@@ -253,9 +253,12 @@ app.get("/api/status", async (_req: Request, res: Response) => {
   }
   if (!statusCache) statusCache = { at: Date.now(), database: "down", databaseMs: null };
   const notice = (process.env.STATUS_NOTICE ?? "").trim().slice(0, 400);
-  const reported = statusResponse(statusCache.database);
+  const speed = serverSpeed();
+  if (raceDataState() === "checking" && process.env.NODE_ENV !== "test") void settleRaceData();
+  const reported = statusResponse(statusCache.database, speed);
   res.status(reported.httpStatus).json({
     ok: reported.ok,
+    status: reported.status,
     server: "up",
     database: statusCache.database,
     databaseMs: statusCache.databaseMs,
@@ -272,7 +275,7 @@ app.get("/api/status", async (_req: Request, res: Response) => {
     // Separates a missing key, a refused key, a timeout, a quota response, and an upstream error. Null when FormFav has answered.
     raceDataDetail: formFavFailure(),
     // How fast the API has been answering in the last five minutes (timings only; lib/serverLoad.ts).
-    speed: serverSpeed(),
+    speed,
     time: new Date().toISOString(),
   });
 });

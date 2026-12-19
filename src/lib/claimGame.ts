@@ -1078,6 +1078,14 @@ export interface BoardFilters {
   days: number;
   targetStallion: string | null;
   reportId: string | null;
+  limit: number | null;
+  offset: number;
+  tier: string | null;
+  search: string | null;
+  signals: string[];
+  sort: string | null;
+  watchlistOnly: boolean;
+  summaryOnly: boolean;
 }
 
 export function filtersFromQuery(query: Row): BoardFilters | { error: string; code: string } {
@@ -1102,7 +1110,45 @@ export function filtersFromQuery(query: Row): BoardFilters | { error: string; co
   if (reportId && !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(reportId)) {
     return { error: "That report id is not one Claim Game uses.", code: "report_id_invalid" };
   }
-  return { minPrice, maxPrice, sex: one(query.sex, 40), track: one(query.track, 80), days, targetStallion: one(query.targetStallion, 80), reportId };
+  const flag = (value: unknown) => {
+    const text = String(Array.isArray(value) ? value[0] : value ?? "").trim().toLowerCase();
+    return text === "1" || text === "true" || text === "yes";
+  };
+  const readCount = (value: unknown, max: number) => {
+    if (value == null || value === "") return null;
+    const number = Number(Array.isArray(value) ? value[0] : value);
+    if (!Number.isInteger(number) || number < 0 || number > max) return undefined;
+    return number;
+  };
+  const limit = readCount(query.limit, 500);
+  if (limit === undefined || limit === 0) return { error: "Limit has to be from 1 to 500.", code: "limit_invalid" };
+  let offset = readCount(query.offset, 20_000);
+  if (offset === undefined) return { error: "Offset has to be a whole number.", code: "offset_invalid" };
+  const page = readCount(query.page, 500);
+  if (page === undefined) return { error: "Page has to be a whole number.", code: "page_invalid" };
+  if (offset == null && page != null && limit != null) offset = Math.max(0, page - 1) * limit;
+  const signals = String(Array.isArray(query.signals) ? query.signals[0] : query.signals ?? "")
+    .split(",")
+    .map((item) => item.trim())
+    .filter(Boolean)
+    .slice(0, 8);
+  return {
+    minPrice,
+    maxPrice,
+    sex: one(query.sex, 40),
+    track: one(query.track, 80),
+    days,
+    targetStallion: one(query.targetStallion, 80),
+    reportId,
+    limit,
+    offset: offset ?? 0,
+    tier: one(query.tier, 40),
+    search: one(query.search, 80),
+    signals,
+    sort: one(query.sort, 20),
+    watchlistOnly: flag(query.watchlistOnly),
+    summaryOnly: flag(query.summaryOnly),
+  };
 }
 
 function entryBase(input: {
@@ -1190,8 +1236,62 @@ function applyFilters(entries: BoardEntry[], filters: BoardFilters) {
       const stallion = filters.targetStallion.toLowerCase();
       if (!(entry.sire ?? "").toLowerCase().includes(stallion)) return false;
     }
+    if (filters.tier) {
+      const tier = filters.tier.toLowerCase();
+      const valueTier = (entry.value?.tier ?? "").toLowerCase();
+      const priceTier = tierFor(entry.claimingPrice);
+      if (valueTier !== tier && priceTier.id !== tier && priceTier.label.toLowerCase() !== tier) return false;
+    }
+    if (filters.search) {
+      const needle = filters.search.toLowerCase();
+      const hay = [entry.horseName, entry.sire, entry.dam, entry.damSire, entry.trackName, entry.trainer].map((item) => String(item ?? "").toLowerCase()).join(" ");
+      if (!hay.includes(needle)) return false;
+    }
+    if (filters.watchlistOnly && !entry.watchlistItem) return false;
+    if (filters.signals.length) {
+      const value = entry.value;
+      for (const signal of filters.signals) {
+        if (signal === "standouts" && !value?.standout) return false;
+        if (signal === "ownBlackType" && value?.ownBlackType.confirmed !== true) return false;
+        if (signal === "damBlackType" && value?.firstDam?.damBlackTypeConfirmed !== true) return false;
+      }
+    }
     return true;
   });
+}
+
+function sortBoard(entries: BoardEntry[], sort: string | null) {
+  if (sort === "price") entries.sort((a, b) => b.claimingPrice - a.claimingPrice || a.horseName.localeCompare(b.horseName));
+  else if (sort === "name") entries.sort((a, b) => a.horseName.localeCompare(b.horseName));
+  else if (sort === "date") sortEntries(entries);
+  else entries.sort((a, b) => (a.value?.sortIndex ?? 1_000_000) - (b.value?.sortIndex ?? 1_000_000) || a.horseName.localeCompare(b.horseName));
+}
+
+function clipNote(value: string | null | undefined, max: number) {
+  if (!value) return null;
+  const text = value.trim();
+  if (!text) return null;
+  return text.length <= max ? text : text.slice(0, max);
+}
+
+function compactBrief(entry: BoardEntry): Record<string, unknown> | null {
+  if (!entry.scoutBrief && !entry.scoutBriefId && !entry.summaryNotes && !entry.blackTypeNotes && !entry.riskNotes) return null;
+  const brief = entry.scoutBrief ?? {};
+  const next: Record<string, unknown> = {
+    id: entry.scoutBriefId ?? brief.id ?? null,
+    summaryNotes: clipNote(entry.summaryNotes ?? (typeof brief.summaryNotes === "string" ? brief.summaryNotes : null), 180),
+    blackTypeNotes: clipNote(entry.blackTypeNotes ?? (typeof brief.blackTypeNotes === "string" ? brief.blackTypeNotes : null), 220),
+    riskNotes: clipNote(entry.riskNotes ?? (typeof brief.riskNotes === "string" ? brief.riskNotes : null), 160),
+    crossNotes: clipNote(entry.crossNotes, 240),
+    reEnteredNote: clipNote(entry.reEnteredNote, 240),
+    sireBookNotes: clipNote(entry.sireBookNotes, 180),
+    scoutAgentName: entry.scoutAgentName,
+    equibaseUrl: entry.equibaseUrl,
+    status: entry.status ?? entry.reviewStatus ?? "new",
+    managerNotes: entry.managerNotes,
+  };
+  for (const [key, value] of Object.entries(next)) if (value == null || value === "") delete next[key];
+  return next;
 }
 
 function sortEntries(entries: BoardEntry[]) {
@@ -1211,17 +1311,22 @@ function leanBoardEntry(entry: BoardEntry, keepValue: boolean): BoardEntry {
   }
   if (!keepValue || !entry.value) {
     next.value = null;
+    next.summaryNotes = clipNote(entry.summaryNotes, 180);
+    next.blackTypeNotes = clipNote(entry.blackTypeNotes, 220);
+    next.riskNotes = clipNote(entry.riskNotes, 160);
+    next.scoutBriefId = entry.scoutBriefId;
+    next.scoutBrief = compactBrief(entry);
     return next as BoardEntry;
   }
-  delete next.blackTypeNotes;
-  delete next.riskNotes;
-  delete next.summaryNotes;
-  delete next.scoutBrief;
-  delete next.scoutBriefId;
-  delete next.valueEntryId;
+  next.summaryNotes = clipNote(entry.summaryNotes, 180);
+  next.blackTypeNotes = clipNote(entry.blackTypeNotes, 220);
+  next.riskNotes = clipNote(entry.riskNotes, 160);
+  next.scoutBriefId = entry.scoutBriefId;
+  next.valueEntryId = entry.valueEntryId;
+  next.scoutBrief = compactBrief(entry);
   const value: Row = { ...(entry.value as Row) };
-  delete value.blackTypeNotes;
-  delete value.riskNotes;
+  value.blackTypeNotes = clipNote(entry.value.blackTypeNotes, 220);
+  value.riskNotes = clipNote(entry.value.riskNotes, 160);
   for (const [key, item] of Object.entries(value)) {
     if (item == null && key !== "earningsToTag" && key !== "saleToTag") delete value[key];
   }
@@ -1257,14 +1362,18 @@ function leanBoardEntry(entry: BoardEntry, keepValue: boolean): BoardEntry {
 export async function loadBoard(userId: string, filters: BoardFilters) {
   const today = utahToday();
   const through = addDays(today, filters.days);
+  const { loadValueWindow, boardValueFromRow } = await import("./claimGameValue.js");
+  const early = filters.reportId ? await loadValueWindow(today, through, filters.reportId, userId) : null;
+  const reportOnly = early?.reportOnly === true;
+  const emptyRead = { rows: [] as Row[], missing: false };
   const [cards, entries, days, briefsResult, watchResult] = await Promise.all([
-    rows("formfav_cards", (query) => query.select("*").gte("race_date", today).lte("race_date", through).limit(2000)),
-    rows("formfav_entries", (query) => query.select("*").gte("race_date", today).lte("race_date", through).limit(8000)),
-    rows("racing_days", (query) => query.select("*").gte("race_date", today).lte("race_date", through).eq("status", "published").limit(400)),
-    rows("claim_game_scout_briefs", (query) => query.select("*").gte("race_date", today).lte("race_date", through).limit(500)),
+    reportOnly ? emptyRead : rows("formfav_cards", (query) => query.select("*").gte("race_date", today).lte("race_date", through).limit(2000)),
+    reportOnly ? emptyRead : rows("formfav_entries", (query) => query.select("*").gte("race_date", today).lte("race_date", through).limit(8000)),
+    reportOnly ? emptyRead : rows("racing_days", (query) => query.select("*").gte("race_date", today).lte("race_date", through).eq("status", "published").limit(400)),
+    reportOnly ? emptyRead : rows("claim_game_scout_briefs", (query) => query.select("*").gte("race_date", today).lte("race_date", through).limit(500)),
     rows("claim_game_watchlist", (query) => query.select("*").eq("user_id", userId).limit(500)),
   ]);
-  if (briefsResult.missing || watchResult.missing) throw new ClaimGameUnavailable();
+  if ((!reportOnly && briefsResult.missing) || watchResult.missing) throw new ClaimGameUnavailable();
 
   const cardByRace = new Map<string, Row>();
   for (const card of cards.rows) {
@@ -1479,10 +1588,10 @@ export async function loadBoard(userId: string, filters: BoardFilters) {
     if (blank(brief.re_entered_note, 500)) target.reEnteredNote = blank(brief.re_entered_note, 500);
     else if (target.reEntered && !target.reEnteredNote) target.reEnteredNote = ARCHIVE_NOTE;
     if (!target.managerNotes) target.managerNotes = blank(brief.manager_notes, 4000);
+    target.scoutBrief = compactBrief(target);
   }
 
-  const { loadValueWindow, boardValueFromRow } = await import("./claimGameValue.js");
-  const imported = await loadValueWindow(today, through, filters.reportId, userId);
+  const imported = early ?? await loadValueWindow(today, through, filters.reportId, userId);
   if (imported.reportOnly) built.clear();
   for (const row of imported.rows) {
     const raceDate = dayOf(row.race_date);
@@ -1533,11 +1642,10 @@ export async function loadBoard(userId: string, filters: BoardFilters) {
       target.reviewStatus = target.status;
       target.managerNotes = blank(action.manager_notes, 4000);
     }
-    target.scoutBrief = {
-      id: String(row.id),
-      status: target.status ?? target.reviewStatus ?? "new",
-      managerNotes: target.managerNotes,
-    };
+    target.summaryNotes = clipNote(target.summaryNotes, 180);
+    target.blackTypeNotes = clipNote(target.blackTypeNotes, 220);
+    target.riskNotes = clipNote(target.riskNotes, 160);
+    target.scoutBrief = compactBrief(target);
   }
 
   const all = [...built.values()];
@@ -1561,22 +1669,40 @@ export async function loadBoard(userId: string, filters: BoardFilters) {
     if (entry.isOptionalClaiming && !entry.optionalClaimingNote) entry.optionalClaimingNote = OPTIONAL_NOTE;
     if (!entry.isOptionalClaiming) entry.optionalClaimingNote = null;
     entry.optionalClaimNote = entry.isOptionalClaiming ? entry.optionalClaimingNote : null;
-    if (entry.scoutBrief) {
-      entry.scoutBrief.status = entry.status ?? entry.reviewStatus ?? "new";
-      entry.scoutBrief.managerNotes = entry.managerNotes;
+    if (entry.scoutBrief || entry.scoutBriefId || entry.summaryNotes || entry.blackTypeNotes || entry.riskNotes) {
+      entry.scoutBrief = compactBrief(entry);
     }
   }
   sortEntries(all);
   const matched = applyFilters(all, filters);
-  const tiers = groupTiers(matched.filter((entry) => !entry.value)).map((tier) => ({
+  sortBoard(matched, filters.sort);
+  const trackNames = [...new Set(matched.map((entry) => entry.trackName).filter((name): name is string => !!name))].sort((a, b) => a.localeCompare(b));
+  const tierCounts: Record<string, number> = {};
+  for (const entry of matched) {
+    const label = entry.value?.tier ?? tierFor(entry.claimingPrice).label;
+    tierCounts[label] = (tierCounts[label] ?? 0) + 1;
+  }
+  const standouts = matched
+    .filter((entry) => entry.value?.standout)
+    .sort((a, b) => (a.value?.standoutRank ?? 999) - (b.value?.standoutRank ?? 999) || (a.value?.sortIndex ?? 0) - (b.value?.sortIndex ?? 0))
+    .slice(0, 24)
+    .map((entry) => leanBoardEntry(entry, true));
+  const paged = filters.summaryOnly
+    ? []
+    : filters.limit == null
+      ? matched
+      : matched.slice(filters.offset, filters.offset + filters.limit);
+  const tiers = filters.summaryOnly ? [] : groupTiers(paged.filter((entry) => !entry.value)).map((tier) => ({
     ...tier,
     entries: tier.entries.map((entry) => leanBoardEntry(entry, false)),
   }));
-  const valueTiers = groupValueTiers(matched).map((tier) => ({
+  const valueTiers = filters.summaryOnly ? [] : groupValueTiers(paged).map((tier) => ({
     ...tier,
     entries: tier.entries.map((entry) => leanBoardEntry(entry, true)),
   }));
   const filtered = all.length > 0 && matched.length === 0;
+  const limit = filters.limit;
+  const offset = filters.summaryOnly ? 0 : filters.offset;
   return {
     available: true,
     asOf: today,
@@ -1593,6 +1719,14 @@ export async function loadBoard(userId: string, filters: BoardFilters) {
     },
     tiers,
     valueTiers,
+    standouts,
+    tracks: trackNames,
+    tierCounts,
+    totalCount: matched.length,
+    totalEntries: matched.length,
+    limit,
+    offset,
+    hasMore: !filters.summaryOnly && limit != null && offset + limit < matched.length,
     count: matched.length,
     valueCount: matched.filter((entry) => entry.value).length,
     emptyReason: matched.length
