@@ -107,6 +107,7 @@ describe("Stayblz AI workflows", { concurrency: 1 }, () => {
     for (const path of FRONTEND_AI_ROUTES) {
       assert.equal(WORKFLOW_PATHS.some((row) => row[0] === path), true, path);
     }
+    assert.equal(workflowFeature("/sale-hip/"), "sale_hip_analyze");
     assert.equal(workflowFeature("sale-hip"), "sale_hip_analyze");
     assert.equal(workflowFeature("sale_hip_analyzer"), "sale_hip_analyze");
     assert.equal(workflowFeature("hip-analyzer"), "sale_hip_analyze");

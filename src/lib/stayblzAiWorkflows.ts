@@ -85,10 +85,18 @@ export const WORKFLOW_PATHS: [string, StayblzAiFeature][] = [
   ["/claim_game", "claiming_value"],
 ];
 
+function stripEdgeSlashes(value: string) {
+  let start = 0;
+  let end = value.length;
+  while (start < end && value.charCodeAt(start) === 47) start += 1;
+  while (end > start && value.charCodeAt(end - 1) === 47) end -= 1;
+  return value.slice(start, end);
+}
+
 export function workflowFeature(name: unknown): StayblzAiFeature | null {
   if (typeof name !== "string") return null;
-  const key = name.trim().replace(/^\/+/, "").replace(/\/+$/, "");
-  if (!key) return null;
+  const key = stripEdgeSlashes(name.trim());
+  if (!key || key.length > 80) return null;
   return ALIASES[key] ?? ALIASES[key.replace(/-/g, "_")] ?? ALIASES[key.replace(/_/g, "-")] ?? null;
 }
 
