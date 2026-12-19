@@ -11,6 +11,7 @@ import { queueHorseDiscovery } from "../lib/horseDiscovery";
 import { noteHorseFollowed } from "../lib/onboardingFunnel";
 import { presentRaceMoney } from "../lib/raceMoney";
 import { breedLabelFromRacing } from "../lib/formFavLink";
+import { foldPickerName, isPlaceholderHorseName } from "../lib/inventoryMares";
 const router = Router();
 router.use(requireAuth);
 router.use((req, res, next) => {
@@ -219,7 +220,26 @@ router.get(
         if (la || lb) return !la ? 1 : !lb ? -1 : lb.localeCompare(la) || a.name.localeCompare(b.name);
         return a.name.localeCompare(b.name, "en", { sensitivity: "base" });
       });
-      res.json({ horses, ...meta });
+      const seenName = new Set<string>();
+      const picked = [];
+      const named = [...horses].sort((a, b) => Number(b.linked) - Number(a.linked) || a.name.localeCompare(b.name) || a.key.localeCompare(b.key));
+      for (const horse of named) {
+        if (isPlaceholderHorseName(horse.name)) continue;
+        const folded = foldPickerName(horse.name);
+        if (!folded || seenName.has(folded)) continue;
+        seenName.add(folded);
+        picked.push(horse);
+      }
+      picked.sort((a, b) => {
+        const na = nextAt(a);
+        const nb = nextAt(b);
+        if (na || nb) return !na ? 1 : !nb ? -1 : na.localeCompare(nb) || a.name.localeCompare(b.name);
+        const la = lastAt(a);
+        const lb = lastAt(b);
+        if (la || lb) return !la ? 1 : !lb ? -1 : lb.localeCompare(la) || a.name.localeCompare(b.name);
+        return a.name.localeCompare(b.name, "en", { sensitivity: "base" });
+      });
+      res.json({ horses: picked, ...meta });
     } catch {
       unavailable(res);
     }

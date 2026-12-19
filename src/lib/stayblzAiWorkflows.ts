@@ -137,9 +137,10 @@ export function normalizeWorkflowBody(feature: StayblzAiFeature, input: Row): Ro
   if (feature === "stallion_match") {
     copy(body, "mareName", ["mareName", "mare_name", "mare"]);
     copy(body, "stallionName", ["stallionName", "stallion_name", "stallion"]);
-    copy(body, "mareSire", ["mareSire", "mare_sire"]);
-    copy(body, "mareDamSire", ["mareDamSire", "mare_dam_sire", "mareDamsire"]);
-    copy(body, "maxStudFee", ["maxStudFee", "max_stud_fee", "studFee", "stud_fee"]);
+    copy(body, "mareSire", ["mareSire", "mare_sire", "sire"]);
+    copy(body, "mareDamSire", ["mareDamSire", "mare_dam_sire", "mareDamsire", "damSire", "dam_sire", "damsire", "broodmareSire", "broodmare_sire"]);
+    copy(body, "maxStudFee", ["maxStudFee", "max_stud_fee", "maxStudFeeDollars", "max_stud_fee_dollars", "studFee", "stud_fee"]);
+    copy(body, "horseId", ["horseId", "horse_id", "mareId", "mare_id"]);
   }
   if (feature === "race_briefing") {
     copy(body, "horseName", ["horseName", "horse_name", "horse"]);

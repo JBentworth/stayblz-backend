@@ -3,7 +3,7 @@ import { requireAuth, type AuthenticatedRequest } from "../middleware/auth";
 import { asyncRoute } from "../middleware/asyncRoute";
 import { BillingError } from "../lib/billing/errors";
 import { visitorAddress } from "../lib/clientAddress";
-import { FEATURE_HANDLERS } from "../lib/stayblzAiFeatures";
+import { FEATURE_HANDLERS, listAiMares } from "../lib/stayblzAiFeatures";
 import { WORKFLOW_PATHS, normalizeWorkflowBody, workflowFeature } from "../lib/stayblzAiWorkflows";
 import {
   PAYMENT_REQUIRED_BODY,
@@ -65,6 +65,18 @@ router.get(
   asyncRoute(async (req, res) => {
     try {
       res.json(await loadUsage(me(req as AuthenticatedRequest)));
+    } catch (error) {
+      if (fail(error, res)) return;
+      throw error;
+    }
+  }),
+);
+
+router.get(
+  "/mares",
+  asyncRoute(async (req, res) => {
+    try {
+      res.json(await listAiMares(me(req as AuthenticatedRequest)));
     } catch (error) {
       if (fail(error, res)) return;
       throw error;

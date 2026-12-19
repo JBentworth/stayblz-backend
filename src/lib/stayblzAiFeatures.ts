@@ -1,6 +1,7 @@
 import { supabase } from "./supabase";
 import { schemaMissing } from "./schemaGap";
 import { papersLabel } from "./inventoryTrainer";
+import { isMareSex, isPlaceholderHorseName, foldPickerName } from "./inventoryMares";
 import { isUuid } from "../middleware/stable";
 import { loadClaimValueProfile } from "./claimValueProfile";
 import {
@@ -50,8 +51,37 @@ function optionalText(value: unknown, max: number) {
   return text(value, max);
 }
 
+const MISSING_LABELS: Record<string, string> = {
+  damSire: "Broodmare sire",
+  damsire: "Broodmare sire",
+  broodmareSire: "Broodmare sire",
+  mareDamSire: "Broodmare sire",
+  mareSire: "Mare sire",
+  maxStudFee: "Max stud fee",
+  maxStudFeeDollars: "Max stud fee",
+  horsesOnFile: "Horses on file",
+  clientsOnFile: "Clients on file",
+  hipNumber: "Hip",
+  horseName: "Horse",
+  saleName: "Sale",
+  coveringSire: "Covering sire",
+  foaledYear: "Foaled year",
+  horseId: "Horse",
+};
+
+function plainMissingLabel(value: string) {
+  const trimmed = value.trim();
+  if (!trimmed) return "";
+  if (MISSING_LABELS[trimmed]) return MISSING_LABELS[trimmed];
+  if (/^[a-z]+(?:[A-Z][A-Za-z0-9]*)+$/.test(trimmed) || /^[a-z]+(?:_[a-z0-9]+)+$/.test(trimmed)) {
+    const words = trimmed.replace(/_/g, " ").replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase();
+    return words.charAt(0).toUpperCase() + words.slice(1);
+  }
+  return trimmed;
+}
+
 function mergeNotes(model: unknown, extra: string[]) {
-  return stringList([...(Array.isArray(model) ? model : []), ...extra], 12);
+  return stringList([...(Array.isArray(model) ? model : []), ...extra], 12).map(plainMissingLabel).filter(Boolean);
 }
 
 async function tableRows(table: string, build: () => PromiseLike<{ data: Row[] | null; error: { code?: string; message?: string } | null }>) {
@@ -202,7 +232,8 @@ function findHorse(bundle: Awaited<ReturnType<typeof loadHorses>>, horseId: stri
 }
 
 function withUsage(body: Record<string, unknown>, usage: RunUsage): Answer {
-  return { status: 200, body: { ...body, usage } };
+  const missing = Array.isArray(body.notChecked) ? (body.notChecked as unknown[]).map((item) => plainMissingLabel(String(item ?? ""))).filter(Boolean) : [];
+  return { status: 200, body: { ...body, missingFields: missing, missingInfo: missing, usage } };
 }
 
 const ACTION_TYPES = ["create_draft_invoice", "open_horse", "log_note"] as const;
@@ -307,6 +338,7 @@ export async function barnCopilot(user: User, body: Row): Promise<Answer> {
     loadBarnClients(bundle.stableIds),
   ]);
   const gaps = [
+    horses.length ? "" : "Horses on file",
     care.length ? "" : "care logs",
     bundle.stableIds.length ? "" : "barn billing",
     entries.length ? "" : "upcoming entries",
@@ -443,7 +475,7 @@ export async function saleHipAnalyze(user: User, body: Row): Promise<Answer> {
   const salesOnFile = [...stored.salesHistory, ...stored.priorSales];
   const missing = Object.entries(fields)
     .filter(([, value]) => !value)
-    .map(([key]) => key);
+    .map(([key]) => plainMissingLabel(key));
   if (!salesOnFile.length) missing.push("sales results");
   if (!raceRecords.length) missing.push("race record");
   const { json, usage } = await runStayblzAi(
@@ -494,15 +526,115 @@ function regionMatches(row: Row, region: string) {
   return `${row.location ?? ""} ${row.farm ?? ""} ${code}`.toLowerCase().includes(want.toLowerCase());
 }
 
+type StallionCandidate = {
+  stallionId: string;
+  name: string;
+  breed: string | null;
+  feeCents: number;
+  region: string | null;
+  location: string | null;
+  farm: string | null;
+  sire: string | null;
+  dam: string | null;
+  damSire: string | null;
+  availability: string | null;
+};
+
+function mareOnFile(bundle: Awaited<ReturnType<typeof loadHorses>>, horseId: string | null, mareName: string | null) {
+  if (horseId) {
+    const found = findHorse(bundle, horseId);
+    if (found) return found;
+  }
+  if (!mareName) return null;
+  const want = foldHorseName(mareName);
+  const hits = [...bundle.horses, ...bundle.stableHorses].filter((horse) => foldHorseName(horse.name) === want);
+  hits.sort((a, b) => Number(!!b.sire) + Number(!!b.damSire) - (Number(!!a.sire) + Number(!!a.damSire)) || a.id.localeCompare(b.id));
+  return hits[0] ?? null;
+}
+
+function rankCandidates(candidates: StallionCandidate[], mareSire: string | null) {
+  const want = mareSire ? foldHorseName(mareSire) : "";
+  return [...candidates].sort((a, b) => {
+    const nickA = want && a.damSire && foldHorseName(a.damSire) === want ? 0 : 1;
+    const nickB = want && b.damSire && foldHorseName(b.damSire) === want ? 0 : 1;
+    return nickA - nickB || a.feeCents - b.feeCents || a.name.localeCompare(b.name) || a.stallionId.localeCompare(b.stallionId);
+  });
+}
+
+function matchFromCandidate(found: StallionCandidate, fit: number | null, reasoning: string) {
+  return {
+    stallionId: found.stallionId,
+    stallionName: found.name,
+    name: found.name,
+    studFee: found.feeCents / 100,
+    feeCents: found.feeCents,
+    farmName: found.farm || found.location || null,
+    farm: found.farm,
+    region: found.region,
+    fitScore: fit,
+    reasoning,
+    reason: reasoning,
+  };
+}
+
+function deterministicMatches(candidates: StallionCandidate[], mareSire: string | null) {
+  return rankCandidates(candidates, mareSire)
+    .slice(0, 8)
+    .map((found, index) => {
+      const nick = mareSire && found.damSire && foldHorseName(found.damSire) === foldHorseName(mareSire);
+      const reasoning = nick
+        ? `${found.name} is a published stallion on file. His dam's sire matches this mare's sire.`
+        : `${found.name} is a published stallion on file within the facts given.`;
+      return matchFromCandidate(found, Math.max(40, 90 - index * 5), reasoning);
+    });
+}
+
+export async function listAiMares(user: User) {
+  const bundle = await loadHorses(user.id);
+  const ranked = [...bundle.horses, ...bundle.stableHorses].sort(
+    (a, b) => Number(!!b.sire) + Number(!!b.damSire) - (Number(!!a.sire) + Number(!!a.damSire)) || a.id.localeCompare(b.id),
+  );
+  const seenId = new Set<string>();
+  const seenName = new Set<string>();
+  const mares = [];
+  for (const horse of ranked) {
+    if (isPlaceholderHorseName(horse.name)) continue;
+    if (horse.sex && !isMareSex(horse.sex)) continue;
+    const name = foldPickerName(horse.name);
+    if (!name || seenId.has(horse.id) || seenName.has(name)) continue;
+    seenId.add(horse.id);
+    seenName.add(name);
+    mares.push({
+      id: horse.id,
+      key: horse.id,
+      name: horse.name,
+      breed: horse.breed,
+      sex: horse.sex,
+      sire: horse.sire,
+      dam: horse.dam,
+      damSire: horse.damSire,
+      broodmareSire: horse.damSire,
+    });
+  }
+  mares.sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+  return { mares, horses: mares };
+}
+
 export async function stallionMatch(user: User, body: Row): Promise<Answer> {
-  const mareName = text(body.mareName ?? body.mare, 80);
+  const mareNameGiven = text(body.mareName ?? body.mare, 80);
   const stallionName = text(body.stallionName ?? body.stallion, 80);
-  if (!mareName && !stallionName) return BAD("Name the mare.", "mare_required");
+  const horseId = typeof body.horseId === "string" && isUuid(body.horseId) ? body.horseId : null;
+  if (!mareNameGiven && !stallionName && !horseId) return BAD("Name the mare.", "mare_required");
   const feeGiven = body.maxStudFee != null && body.maxStudFee !== "";
   const maxStudFee = feeGiven ? Number(body.maxStudFee) : null;
   if (feeGiven && (!Number.isInteger(maxStudFee) || maxStudFee! < 0 || maxStudFee! > 10_000_000)) return BAD("Enter a stud-fee budget in dollars.", "stud_fee_required");
   const region = optionalText(body.region, 80);
   const breed = optionalText(body.breed, 40);
+  const bundle = await loadHorses(user.id);
+  const storedMare = mareOnFile(bundle, horseId, mareNameGiven);
+  const mareName = storedMare?.name || mareNameGiven;
+  const mareSire = optionalText(storedMare?.sire, 80) ?? optionalText(body.mareSire ?? body.sire, 80);
+  const mareDamSire = optionalText(storedMare?.damSire, 80) ?? optionalText(body.mareDamSire ?? body.damSire ?? body.broodmareSire, 80);
   const published = await tableRows("stallions", () =>
     supabase
       .from("stallions")
@@ -514,7 +646,7 @@ export async function stallionMatch(user: User, body: Row): Promise<Answer> {
   let privateFees = 0;
   let outsideBudget = 0;
   let outsideRegion = 0;
-  const candidates = [];
+  const candidates: StallionCandidate[] = [];
   for (const row of published) {
     if (stallionName && String(row.name ?? "").toLowerCase() !== stallionName.toLowerCase()) continue;
     if (breed && !String(row.breed ?? "").toLowerCase().includes(breed.toLowerCase()) && breed.toLowerCase() !== "tb") continue;
@@ -532,38 +664,40 @@ export async function stallionMatch(user: User, body: Row): Promise<Answer> {
     }
     const pedigree = row.pedigree && typeof row.pedigree === "object" ? row.pedigree : {};
     candidates.push({
-      stallionId: row.id,
-      name: row.name,
-      breed: row.breed,
+      stallionId: String(row.id),
+      name: String(row.name ?? ""),
+      breed: row.breed ?? null,
       feeCents: Number(row.fee_cents),
-      region: row.region,
-      location: row.location,
+      region: row.region ?? null,
+      location: row.location ?? null,
       farm: row.farm || null,
       sire: pedigree.s || null,
       dam: pedigree.d || null,
       damSire: pedigree.ds || null,
-      availability: row.availability,
+      availability: row.availability ?? null,
     });
   }
+  const ranked = rankCandidates(candidates, mareSire);
   const { json, usage } = await runStayblzAi(
     user,
     "stallion_match",
-    "Choose matches only from candidates. Do not add a stallion that is not in that list. JSON: { matches: [{ stallionId: string, stallionName: string, fitScore: integer, reasoning: string }], summary: string, reasoning: string, notChecked: string[] }. fitScore is 0 to 100 from the facts given.",
+    "Choose matches only from candidates. Do not add a stallion that is not in that list. If candidates is not empty, return at least one match from that list. JSON: { matches: [{ stallionId: string, stallionName: string, fitScore: integer, reasoning: string }], summary: string, reasoning: string, notChecked: string[] }. fitScore is 0 to 100 from the facts given.",
     {
       mare: {
         name: mareName,
-        sire: optionalText(body.mareSire, 80),
-        damSire: optionalText(body.mareDamSire, 80),
+        sire: mareSire,
+        damSire: mareDamSire,
+        broodmareSire: mareDamSire,
       },
       stallionNamed: stallionName,
       maxStudFeeDollars: maxStudFee,
       region,
       goals: optionalText(body.goals, 1000),
-      candidates: candidates.slice(0, 40),
+      candidates: ranked.slice(0, 40),
     },
   );
-  const byId = new Map(candidates.map((row) => [String(row.stallionId), row]));
-  const byName = new Map(candidates.map((row) => [foldHorseName(String(row.name ?? "")), row]));
+  const byId = new Map(ranked.map((row) => [String(row.stallionId), row]));
+  const byName = new Map(ranked.map((row) => [foldHorseName(String(row.name ?? "")), row]));
   const raw = Array.isArray(json.matches) ? json.matches : [];
   const seen = new Set<string>();
   const matches = [];
@@ -575,38 +709,31 @@ export async function stallionMatch(user: User, body: Row): Promise<Answer> {
     if (!found || seen.has(found.stallionId)) continue;
     seen.add(found.stallionId);
     const reasoning = reasoningText((item as Row).reasoning ?? (item as Row).reason);
-    matches.push({
-      stallionId: found.stallionId,
-      stallionName: found.name,
-      name: found.name,
-      studFee: found.feeCents / 100,
-      feeCents: found.feeCents,
-      farmName: found.farm || found.location || null,
-      farm: found.farm,
-      region: found.region,
-      fitScore: fitScore((item as Row).fitScore),
-      reasoning,
-      reason: reasoning,
-    });
+    matches.push(matchFromCandidate(found, fitScore((item as Row).fitScore), reasoning));
   }
   const dropped = raw.length > matches.length;
+  if (!matches.length && ranked.length) matches.push(...deterministicMatches(ranked, mareSire));
+  matches.sort((a, b) => (b.fitScore ?? -1) - (a.fitScore ?? -1) || a.name.localeCompare(b.name) || a.stallionId.localeCompare(b.stallionId));
   const gaps = [
     privateFees ? "private stud fees" : "",
     outsideBudget ? "stallions above the stud-fee budget" : "",
-    maxStudFee == null ? "stud-fee budget" : "",
+    maxStudFee == null ? "Max stud fee" : "",
     mareName ? "" : "mare",
-    stallionName && !candidates.length ? "that stallion is not a published stallion on file" : "",
+    stallionName && !ranked.length ? "that stallion is not a published stallion on file" : "",
     outsideRegion ? "stallions outside that region" : "",
     dropped ? "a name that is not a published stallion on file" : "",
     "vet",
     "sales",
-    body.mareSire ? "" : "mare sire",
-    body.mareDamSire ? "" : "mare dam sire",
+    mareSire ? "" : "Mare sire",
+    mareDamSire ? "" : "Broodmare sire",
   ].filter(Boolean);
   const reasoning = typeof json.reasoning === "string" ? json.reasoning.trim() : typeof json.summary === "string" ? json.summary.trim() : "";
-  const summary = typeof json.summary === "string" && json.summary.trim() ? json.summary.trim() : reasoning;
-  if (!reasoning) throw new StayblzAiUnavailable("ai_unavailable", "Stayblz AI couldn't finish that. Try again.");
-  return withUsage({ matches, reasoning, summary, notChecked: mergeNotes(json.notChecked, gaps) }, usage);
+  const summary =
+    typeof json.summary === "string" && json.summary.trim()
+      ? json.summary.trim()
+      : reasoning || (matches.length ? `${matches[0].name} is a published stallion on file for this mare.` : "No published stallion on file fits the facts given.");
+  if (!summary) throw new StayblzAiUnavailable("ai_unavailable", "Stayblz AI couldn't finish that. Try again.");
+  return withUsage({ matches, reasoning: reasoning || summary, summary, notChecked: mergeNotes(json.notChecked, gaps) }, usage);
 }
 
 export async function raceBriefing(user: User, body: Row): Promise<Answer> {
@@ -761,7 +888,7 @@ export async function invoiceDraft(user: User, body: Row): Promise<Answer> {
       draft: true,
       sent: false,
       requiresOwnerApproval: true,
-      notChecked: mergeNotes(json.notChecked, ["this draft was not sent", "prices the note did not state"]),
+      notChecked: mergeNotes(json.notChecked, [horses.length ? "" : "Horses on file", "this draft was not sent", "prices the note did not state"].filter(Boolean)),
     },
     usage,
   );
