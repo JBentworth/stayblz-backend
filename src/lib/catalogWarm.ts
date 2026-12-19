@@ -5,7 +5,7 @@
  */
 import { searchInput } from "./stallionInput";
 import { loadCatalog } from "./nominations";
-import { auctionSalesPage } from "../routes/auction";
+import { auctionSalesPage, warmUpcomingHipPages } from "../routes/auction";
 import { racingDaysBody } from "../routes/publicRacing";
 import { stallionDirectory } from "../routes/stallionsPublic";
 
@@ -16,7 +16,7 @@ async function warmOnce() {
   await Promise.allSettled([
     loadCatalog(false),
     stallionDirectory("", searchInput({})),
-    auctionSalesPage(null, 0, 200),
+    auctionSalesPage(null, 0, 200).then(() => warmUpcomingHipPages()),
     racingDaysBody(today),
   ]);
 }

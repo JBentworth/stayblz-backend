@@ -24,6 +24,7 @@ import { onCalendarPass, startPublicCalendarSchedule } from './lib/auction/publi
 import { runHouseCatalogs } from './lib/auction/hipSync';
 import { pushConfig } from './lib/push';
 import { startCatalogWarm } from './lib/catalogWarm';
+import { startClaimBoardWarm } from './lib/claimGame';
 import { relayConfigured } from './lib/paddock';
 
 const port = Number(process.env.PORT ?? 4000);
@@ -75,4 +76,5 @@ app.listen(port, '0.0.0.0', () => {
   onCalendarPass(() => runHouseCatalogs());
   if (startPublicCalendarSchedule()) console.log('Public auction calendar checks once a day.');
   if (startCatalogWarm()) console.log('Public catalog warm-up on.');
+  if (startClaimBoardWarm()) console.log('Claim Game board warm-up on.');
 });

@@ -93,6 +93,22 @@ test("racing overview serves the last good page when the next read is slow", asy
   }
 }));
 
+test("a kept answer is served after the stale window when the refresh fails", async () => {
+  clearFreshCache();
+  let calls = 0;
+  const load = async () => {
+    calls += 1;
+    if (calls > 1) throw new Error("refresh failed");
+    return { n: 1 };
+  };
+  const opts = { ttlMs: 10, staleMs: 20, timeoutMs: 200, keepLast: true };
+  assert.deepEqual(await fresh("keep-last", opts, load), { n: 1 });
+  await wait(40);
+  assert.deepEqual(await fresh("keep-last", opts, load), { n: 1 });
+  await wait(30);
+  assert.equal(calls, 2);
+});
+
 test("catalog recent reports an error instead of an empty list when the database fails", async () => serial(async () => {
   clearFreshCache();
   const original = supabase.from;
