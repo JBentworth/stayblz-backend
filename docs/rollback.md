@@ -1,10 +1,16 @@
 # Apply the Claim Game profile migration by hand
 
-Pre-merge `main` on 2026-12-19 was `693d458dfbffb2d3ba65ac72e292f016f05699d2`. This release extends Actions → "Apply Claim Game database" so a manual run applies `migrations/202612280002_claim_game.sql`, then `migrations/202612280004_claim_game_value.sql`, then `migrations/202612280005_claim_game_value_profile.sql`. The first two files stay safe to re-run. The profile file is already safe to re-run. Afterward it prints whether `claim_game_value_entries` has `name_key`, and whether `stayblz_ai_usage_logs_feature_check` allows `claiming_value`. It does not print `DATABASE_URL`. It does not run on push, does not change `.env` or flags, does not reload the API, and does not import the value report or gather horses.
+Pre-merge `main` on 2026-12-19 was `7afc0ee557037af757c82d50bf1110142da98820`. This release extends Actions → "Apply Claim Game database" so a manual run applies `migrations/202612280002_claim_game.sql`, then `migrations/202612280004_claim_game_value.sql`, then `migrations/202612280005_claim_game_value_profile.sql`. The first two files stay safe to re-run. The profile file is already safe to re-run. Afterward it prints whether `claim_game_value_entries` has `name_key`, and whether `stayblz_ai_usage_logs_feature_check` allows `claiming_value`. It does not print `DATABASE_URL`. It does not run on push, does not change `.env` or flags, does not reload the API, and does not import the value report or gather horses.
 
 This pull request does not run that workflow. The profile migration stays unapplied until someone starts the workflow after this change is on main.
 
-To roll this back before the workflow has been started, deploy `693d458dfbffb2d3ba65ac72e292f016f05699d2` and reload. No tables change. If the workflow has already applied `202612280005`, the name key and the claiming-value usage check stay until someone applies `migrations/202612280005_claim_game_value_profile.down.sql` after this code is no longer deployed. That deletes only `claiming_value` usage rows. It does not delete claim entries, horses, or other Stayblz AI runs.
+To roll this back before the workflow has been started, deploy `7afc0ee557037af757c82d50bf1110142da98820` and reload. No tables change. If the workflow has already applied `202612280005`, the name key and the claiming-value usage check stay until someone applies `migrations/202612280005_claim_game_value_profile.down.sql` after this code is no longer deployed. That deletes only `claiming_value` usage rows. It does not delete claim entries, horses, or other Stayblz AI runs.
+
+# Google and passkey database and flag workflows
+
+Pre-merge `main` on 2026-12-19 was `693d458dfbffb2d3ba65ac72e292f016f05699d2`. Actions → "Apply Google and passkeys database" applies only `migrations/202612280006_google_and_passkeys.sql` and checks that `account_google_links`, `account_passkeys`, and `webauthn_challenges` exist. Actions → "Turn on Google and Face ID sign-in" sets `FEATURE_PASSKEYS=on` and reloads the API. It sets `FEATURE_GOOGLE_SIGNIN=on` only when that box is checked and `GOOGLE_OAUTH_CLIENT_ID` is given or already in the server `.env`. Neither workflow runs on push. This change does not start either workflow, does not apply the migration, and does not turn the flags on.
+
+To roll this back, deploy `693d458dfbffb2d3ba65ac72e292f016f05699d2` and reload. The workflow files leave with that deploy. If the migration was already applied, the three tables stay until someone applies `migrations/202612280006_google_and_passkeys.down.sql` after the Google and passkey code is no longer deployed. That down file does not delete accounts.
 
 # Google sign-in and passkeys
 
