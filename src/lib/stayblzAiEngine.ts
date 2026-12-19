@@ -97,6 +97,12 @@ export interface RunUsage extends StayblzAiPeriodUsage {
   inputTokens: number;
   outputTokens: number;
   model: string;
+  used: number;
+  included: number;
+  remaining: number | null;
+  overage: number;
+  cycle: string;
+  byFeature: FeatureUsage[];
 }
 
 export interface AiConnection {
@@ -207,6 +213,11 @@ export function billingPeriod(now = new Date()) {
   const start = new Date(Date.UTC(year, month - 1, 1, 0, 0, 0) - denverOffsetMinutes(startAnchor) * 60000);
   const end = new Date(Date.UTC(nextYear, nextMonth - 1, 1, 0, 0, 0) - denverOffsetMinutes(endAnchor) * 60000);
   return { start: start.toISOString(), end: end.toISOString() };
+}
+
+/** Cycle label the Stayblz AI usage meter shows, such as "Dec 2026". */
+export function cycleLabel(now = new Date()) {
+  return new Intl.DateTimeFormat("en-US", { timeZone: APP_ZONE, month: "short", year: "numeric" }).format(now);
 }
 
 export function hashIp(ip: string | null) {
@@ -323,6 +334,18 @@ export function publicStatus(status: StayblzAiStatus) {
     consentText: status.consentText,
     priceFormatted: status.priceFormatted,
     overageFormatted: status.overageFormatted,
+    used: status.creditsUsed,
+    included: status.includedCredits,
+    remaining: status.creditsRemaining,
+    overage: status.overageRuns,
+    cycle: cycleLabel(),
+    usage: {
+      used: status.creditsUsed,
+      included: status.includedCredits,
+      remaining: status.creditsRemaining,
+      overage: status.overageRuns,
+      cycle: cycleLabel(),
+    },
   };
 }
 
@@ -429,6 +452,7 @@ export async function loadUsage(user: User) {
     included: status.includedCredits,
     remaining: status.creditsRemaining,
     overage: status.overageRuns,
+    cycle: cycleLabel(),
     byFeature: byFeature(mine.rows),
   };
   if (user.role === "admin" || user.role === "superadmin" || user.platformRole === "admin" || user.platformRole === "superadmin") {
@@ -496,7 +520,7 @@ async function chat(connection: AiConnection, instructions: string, facts: unkno
       },
       body: JSON.stringify({
         model: connection.model,
-        temperature: 0.2,
+        temperature: 0,
         response_format: { type: "json_object" },
         messages: [
           { role: "system", content: `${GUARDRAILS} ${instructions}` },
@@ -556,6 +580,12 @@ async function meter(user: User, feature: StayblzAiFeature, tokens: { inputToken
     inputTokens: tokens.inputTokens,
     outputTokens: tokens.outputTokens,
     model,
+    used: period.creditsUsed,
+    included: pricing.includedCredits,
+    remaining: period.creditsRemaining,
+    overage: period.overageRuns,
+    cycle: cycleLabel(),
+    byFeature: byFeature(again.rows),
   };
   return usage;
 }

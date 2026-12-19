@@ -1,3 +1,9 @@
+# Stayblz AI match, usage, and mare picker
+
+Pre-merge `main` on 2026-12-19 was `8fd93e77953f14898be58fe75e499ac2b612bd9c`. Stallion Match reads a mare's stored sire and broodmare sire when those facts are on file, and otherwise accepts `sire` / `mareSire` and `damSire` / `broodmareSire` from the request. The same mare and budget return the same published stallions even when the model sends an empty match list. Missing-field labels are plain English. A Stayblz AI run returns `usage.used`, `usage.included`, `usage.remaining`, `usage.overage`, and `usage.byFeature`. The mare picker leaves out blank and Pending names and lists each horse once. No migration.
+
+To roll this back, deploy `8fd93e77953f14898be58fe75e499ac2b612bd9c` and reload. No tables change.
+
 # Claim Game weekly value picks
 
 Pre-merge `main` on 2026-12-19 was `c88d09a23e00431044f8e1485460b04d217f8833`. `GET /api/claim-game/picks` returns up to 20 upcoming claiming horses from the board already built for that member. Each pick keeps the stored scout text, including the full dam stakes line. No migration.

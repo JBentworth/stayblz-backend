@@ -12,7 +12,7 @@ import { siteOrigin } from "../lib/site";
 import { communityStorage } from "../lib/communityStorage";
 import { PAPER_FILE_TYPES, contentDisposition } from "../lib/horsePapers";
 import { canSeeHorse, careVisitOpen, coOwnedIds, horseAccess, horseRole, ownerContext, type HorseAccess } from "../lib/communityHorses";
-import { isMareSex, toInventoryMare, uniqueById } from "../lib/inventoryMares";
+import { isMareSex, isPlaceholderHorseName, toInventoryMare, uniqueByIdAndName } from "../lib/inventoryMares";
 import { utahToday } from "../lib/appTime";
 import {
   HOLD_MS,
@@ -162,7 +162,7 @@ myHorses.get(
     } catch (err) {
       return unavailable(res, err as { code?: string; message?: string });
     }
-    const columns = "id,name,breed,sex,foaled_year,sire,dam,cover_image_id";
+    const columns = "id,name,breed,sex,foaled_year,sire,dam,dam_sire,cover_image_id";
     const owned = await supabase.from("owner_horses").select(columns).eq("owner_id", viewer).limit(500);
     if (owned.error) return unavailable(res, owned.error);
     let extra: typeof owned.data = [];
@@ -171,8 +171,12 @@ myHorses.get(
       if (more.error) return unavailable(res, more.error);
       extra = more.data ?? [];
     }
-    const mares = uniqueById([...(owned.data ?? []), ...(extra ?? [])])
-      .filter((row) => isMareSex(row.sex))
+    const mares = uniqueByIdAndName(
+      [...(owned.data ?? []), ...(extra ?? [])].sort(
+        (a, b) => Number(!!b.sire) + Number(!!b.dam_sire) - (Number(!!a.sire) + Number(!!a.dam_sire)) || String(a.id).localeCompare(String(b.id)),
+      ),
+    )
+      .filter((row) => isMareSex(row.sex) && !isPlaceholderHorseName(row.name))
       .map((row) => toInventoryMare(row))
       .sort((a, b) => a.name.localeCompare(b.name));
     res.json({ mares });
