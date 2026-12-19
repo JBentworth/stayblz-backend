@@ -27,6 +27,7 @@ const INVOICE_CATEGORIES = ["training", "board", "vet", "farrier", "transport", 
 const BAD = (error: string, code: string, status = 400): Answer => ({ status, body: { error, code } });
 
 function text(value: unknown, max: number) {
+  if (typeof value === "number" && Number.isFinite(value)) value = String(value);
   if (typeof value !== "string") return null;
   const trimmed = value.trim();
   if (!trimmed || trimmed.length > max) return null;
@@ -194,7 +195,7 @@ function withUsage(body: Record<string, unknown>, usage: RunUsage): Answer {
 }
 
 export async function barnCopilot(user: User, body: Row): Promise<Answer> {
-  const question = text(body.question, 2000);
+  const question = text(body.question ?? body.prompt, 2000);
   if (!question) return BAD("Ask a question about your barn or a horse.", "question_required");
   const context = optionalText(body.context, 2000);
   if (body.context != null && body.context !== "" && !context) return BAD("That note is too long.", "context_too_long");
@@ -225,29 +226,129 @@ export async function barnCopilot(user: User, body: Row): Promise<Answer> {
   );
 }
 
-export async function saleHipAnalyze(user: User, body: Row): Promise<Answer> {
-  const horseName = text(body.horseName, 80);
+const HIP_COLUMNS = "id,sale_id,hip,horse_name,sire,dam,damsire,sex,color,foaling_year,consignor,barn,in_foal_to";
+
+async function storedSaleHip(body: Row) {
+  const hipId = typeof body.hipId === "string" && isUuid(body.hipId) ? body.hipId : null;
+  const saleId = typeof body.saleId === "string" && isUuid(body.saleId) ? body.saleId : null;
   const hipNumber = body.hipNumber == null || body.hipNumber === "" ? null : text(String(body.hipNumber), 20);
-  if (!horseName && !hipNumber) return BAD("Name the hip or the horse.", "hip_required");
+  const saleName = optionalText(body.saleName ?? body.sale, 120);
+  let hip: Row | null = null;
+  if (hipId) {
+    const found = await supabase.from("auction_hips").select(HIP_COLUMNS).eq("id", hipId).maybeSingle();
+    if (found.error && !schemaMissing(found.error)) throw new StayblzAiUnavailable();
+    hip = (found.data as Row | null) ?? null;
+  } else if (hipNumber && saleId) {
+    const found = await supabase.from("auction_hips").select(HIP_COLUMNS).eq("sale_id", saleId).eq("hip", hipNumber).maybeSingle();
+    if (found.error && !schemaMissing(found.error)) throw new StayblzAiUnavailable();
+    hip = (found.data as Row | null) ?? null;
+  } else if (hipNumber && saleName) {
+    const sales = await tableRows("auction_sales", () => supabase.from("auction_sales").select("id,name").ilike("name", saleName).limit(8));
+    for (const sale of sales) {
+      const found = await supabase.from("auction_hips").select(HIP_COLUMNS).eq("sale_id", sale.id).eq("hip", hipNumber).maybeSingle();
+      if (found.error && !schemaMissing(found.error)) throw new StayblzAiUnavailable();
+      if (found.data) {
+        hip = found.data as Row;
+        break;
+      }
+    }
+  }
+  if (!hip) return { hip: null, sale: null, salesHistory: [] as Row[], priorSales: [] as Row[] };
+  const sale = await supabase.from("auction_sales").select("id,name,year,start_date").eq("id", hip.sale_id).maybeSingle();
+  if (sale.error && !schemaMissing(sale.error)) throw new StayblzAiUnavailable();
+  const history = await tableRows("sales_history", () =>
+    supabase.from("sales_history").select("hip_id,sale_id,hip,status,price,buyer,sale_date").eq("hip_id", hip!.id).limit(4),
+  );
+  const priorSales: Row[] = [];
+  const horseName = String(hip.horse_name ?? "").trim();
+  const dam = String(hip.dam ?? "").trim();
+  if (horseName && dam) {
+    const others = await tableRows("auction_hips", () =>
+      supabase.from("auction_hips").select("id,sale_id,hip,horse_name,dam").ilike("horse_name", horseName).ilike("dam", dam).limit(8),
+    );
+    const otherIds = others.map((row) => String(row.id)).filter((id) => id !== String(hip!.id));
+    if (otherIds.length) {
+      const rows = await tableRows("sales_history", () =>
+        supabase.from("sales_history").select("hip_id,sale_id,hip,status,price,buyer,sale_date").in("hip_id", otherIds).limit(8),
+      );
+      priorSales.push(...rows);
+    }
+  }
+  return {
+    hip: {
+      id: hip.id,
+      hip: hip.hip,
+      horseName: hip.horse_name || null,
+      sire: hip.sire || null,
+      dam: hip.dam || null,
+      damsire: hip.damsire || null,
+      sex: hip.sex || null,
+      color: hip.color || null,
+      year: hip.foaling_year ?? null,
+      consignor: hip.consignor || null,
+      barn: hip.barn || null,
+      coveringSire: hip.in_foal_to || null,
+    },
+    sale: sale.data ? { id: sale.data.id, name: sale.data.name, year: sale.data.year, startDate: sale.data.start_date } : null,
+    salesHistory: history.map((row) => ({
+      status: row.status || null,
+      price: row.price ?? null,
+      buyer: row.buyer || null,
+      saleDate: row.sale_date || null,
+      hip: row.hip || null,
+    })),
+    priorSales: priorSales.map((row) => ({
+      status: row.status || null,
+      price: row.price ?? null,
+      buyer: row.buyer || null,
+      saleDate: row.sale_date || null,
+      hip: row.hip || null,
+    })),
+  };
+}
+
+export async function saleHipAnalyze(user: User, body: Row): Promise<Answer> {
+  const stored = await storedSaleHip(body);
+  const horseName = text(body.horseName ?? body.horse, 80) ?? optionalText(stored.hip?.horseName, 80);
+  const hipNumber = body.hipNumber == null || body.hipNumber === "" ? optionalText(stored.hip?.hip, 20) : text(String(body.hipNumber), 20);
+  if (!horseName && !hipNumber && !stored.hip) return BAD("Name the hip or the horse.", "hip_required");
   const fields = {
     hipNumber,
-    saleName: optionalText(body.saleName, 120),
+    saleName: optionalText(body.saleName ?? body.sale, 120) ?? optionalText(stored.sale?.name, 120),
     horseName,
-    sire: optionalText(body.sire, 80),
-    dam: optionalText(body.dam, 80),
-    damSire: optionalText(body.damSire, 80),
-    sex: optionalText(body.sex, 40),
-    consignor: optionalText(body.consignor, 120),
+    sire: optionalText(body.sire, 80) ?? optionalText(stored.hip?.sire, 80),
+    dam: optionalText(body.dam, 80) ?? optionalText(stored.hip?.dam, 80),
+    damSire: optionalText(body.damSire ?? body.damsire ?? body.broodmareSire, 80) ?? optionalText(stored.hip?.damsire, 80),
+    sex: optionalText(body.sex, 40) ?? optionalText(stored.hip?.sex, 40),
+    color: optionalText(body.color, 40) ?? optionalText(stored.hip?.color, 40),
+    year: optionalText(body.year, 8) ?? (stored.hip?.year == null ? null : String(stored.hip.year)),
+    consignor: optionalText(body.consignor, 120) ?? optionalText(stored.hip?.consignor, 120),
+    coveringSire: optionalText(body.coveringSire ?? body.inFoalTo, 80) ?? optionalText(stored.hip?.coveringSire, 80),
     notes: optionalText(body.notes, 2000),
   };
+  const bundle = fields.horseName ? await loadHorses(user.id) : { horses: [], stableHorses: [], stableIds: [] };
+  const onFile = fields.horseName
+    ? [...bundle.horses, ...bundle.stableHorses].find((item) => item.name.toLowerCase() === fields.horseName!.toLowerCase()) ?? null
+    : null;
+  const raceRecords = onFile && onFile.source === "owner" ? await recordsFor(onFile.id) : [];
+  const salesOnFile = [...stored.salesHistory, ...stored.priorSales];
   const missing = Object.entries(fields)
     .filter(([, value]) => !value)
     .map(([key]) => key);
+  if (!salesOnFile.length) missing.push("sales results");
+  if (!raceRecords.length) missing.push("race record");
   const { json, usage } = await runStayblzAi(
     user,
     "sale_hip_analyze",
-    "Write a sale-catalog scouting brief from only these member-supplied fields. They are not a registry check and not a sale result. JSON: { summary: string, strengths: string[], riskFlags: string[], notChecked: string[] }. Do not invent earnings, vet work, or a sale price.",
-    { suppliedByMember: fields },
+    "Write a sale-catalog scouting brief from only the supplied fields, the stored catalog hip, the stored sale results, and the race records on file. They are not a registry check. If salesHistory and priorSales are empty, say no prior sale result is on file. If raceRecordsOnFile is empty, say no race record is on file. JSON: { summary: string, strengths: string[], riskFlags: string[], notChecked: string[] }. Do not invent earnings, vet work, a buyer, or a sale price.",
+    {
+      suppliedByMember: fields,
+      storedHip: stored.hip,
+      saleOnFile: stored.sale,
+      salesHistory: stored.salesHistory,
+      priorSales: stored.priorSales,
+      raceRecordsOnFile: raceRecords,
+    },
   );
   const summary = typeof json.summary === "string" ? json.summary.trim() : "";
   if (!summary) throw new StayblzAiUnavailable("ai_unavailable", "Stayblz AI couldn't finish that. Try again.");
@@ -256,7 +357,7 @@ export async function saleHipAnalyze(user: User, body: Row): Promise<Answer> {
       summary,
       strengths: stringList(json.strengths),
       riskFlags: stringList(json.riskFlags),
-      notChecked: mergeNotes(json.notChecked, [...missing, "vet", "sales results", "race record"]),
+      notChecked: mergeNotes(json.notChecked, [...missing, "vet"]),
     },
     usage,
   );
@@ -274,11 +375,14 @@ function regionMatches(row: Row, region: string) {
 }
 
 export async function stallionMatch(user: User, body: Row): Promise<Answer> {
-  const mareName = text(body.mareName, 80);
-  if (!mareName) return BAD("Name the mare.", "mare_required");
-  const maxStudFee = Number(body.maxStudFee);
-  if (!Number.isInteger(maxStudFee) || maxStudFee < 0 || maxStudFee > 10_000_000) return BAD("Enter a stud-fee budget in dollars.", "stud_fee_required");
+  const mareName = text(body.mareName ?? body.mare, 80);
+  const stallionName = text(body.stallionName ?? body.stallion, 80);
+  if (!mareName && !stallionName) return BAD("Name the mare.", "mare_required");
+  const feeGiven = body.maxStudFee != null && body.maxStudFee !== "";
+  const maxStudFee = feeGiven ? Number(body.maxStudFee) : null;
+  if (feeGiven && (!Number.isInteger(maxStudFee) || maxStudFee! < 0 || maxStudFee! > 10_000_000)) return BAD("Enter a stud-fee budget in dollars.", "stud_fee_required");
   const region = optionalText(body.region, 80);
+  const breed = optionalText(body.breed, 40);
   const published = await tableRows("stallions", () =>
     supabase
       .from("stallions")
@@ -286,17 +390,19 @@ export async function stallionMatch(user: User, body: Row): Promise<Answer> {
       .eq("status", "published")
       .limit(200),
   );
-  const cap = maxStudFee * 100;
+  const cap = maxStudFee == null ? null : maxStudFee * 100;
   let privateFees = 0;
   let outsideBudget = 0;
   let outsideRegion = 0;
   const candidates = [];
   for (const row of published) {
+    if (stallionName && String(row.name ?? "").toLowerCase() !== stallionName.toLowerCase()) continue;
+    if (breed && !String(row.breed ?? "").toLowerCase().includes(breed.toLowerCase()) && breed.toLowerCase() !== "tb") continue;
     if (row.fee_cents == null) {
       privateFees += 1;
       continue;
     }
-    if (Number(row.fee_cents) > cap) {
+    if (cap != null && Number(row.fee_cents) > cap) {
       outsideBudget += 1;
       continue;
     }
@@ -329,6 +435,7 @@ export async function stallionMatch(user: User, body: Row): Promise<Answer> {
         sire: optionalText(body.mareSire, 80),
         damSire: optionalText(body.mareDamSire, 80),
       },
+      stallionNamed: stallionName,
       maxStudFeeDollars: maxStudFee,
       region,
       goals: optionalText(body.goals, 1000),
@@ -357,6 +464,9 @@ export async function stallionMatch(user: User, body: Row): Promise<Answer> {
   const gaps = [
     privateFees ? "private stud fees" : "",
     outsideBudget ? "stallions above the stud-fee budget" : "",
+    maxStudFee == null ? "stud-fee budget" : "",
+    mareName ? "" : "mare",
+    stallionName && !candidates.length ? "that stallion is not a published stallion on file" : "",
     outsideRegion ? "stallions outside that region" : "",
     dropped ? "a name that is not a published stallion on file" : "",
     "vet",
@@ -370,12 +480,12 @@ export async function stallionMatch(user: User, body: Row): Promise<Answer> {
 }
 
 export async function raceBriefing(user: User, body: Row): Promise<Answer> {
-  const horseGiven = body.horseName != null && String(body.horseName).trim() !== "";
-  const horseName = horseGiven ? text(body.horseName, 80) : null;
-  const trackName = text(body.trackName, 80);
-  const raceDate = text(body.raceDate, 10);
-  const raceNumber = Number(body.raceNumber);
-  const mode = body.mode === "pre_race" || body.mode === "post_race" ? body.mode : null;
+  const horseGiven = (body.horseName ?? body.horse) != null && String(body.horseName ?? body.horse).trim() !== "";
+  const horseName = horseGiven ? text(body.horseName ?? body.horse, 80) : null;
+  const trackName = text(body.trackName ?? body.track, 80);
+  const raceDate = text(String(body.raceDate ?? body.date ?? "").slice(0, 10), 10);
+  const raceNumber = Number(body.raceNumber ?? body.race_number);
+  const mode = body.mode === "pre_race" || body.mode === "post_race" ? body.mode : body.mode == null || body.mode === "" ? "pre_race" : null;
   if ((horseGiven && !horseName) || !trackName || !raceDate || !/^\d{4}-\d{2}-\d{2}$/.test(raceDate) || !Number.isInteger(raceNumber) || raceNumber < 1 || raceNumber > 99 || !mode) {
     return BAD("Name the track, date, race number, and whether this is pre_race or post_race. A horse name, when given, has to be 80 characters or fewer.", "race_required");
   }
@@ -453,14 +563,15 @@ export async function invoiceDraft(user: User, body: Row): Promise<Answer> {
 }
 
 export async function listingWriter(user: User, body: Row): Promise<Answer> {
-  const format = body.format === "sale_listing" || body.format === "syndicate_update" || body.format === "share_post" ? body.format : null;
+  const kind = String(body.format ?? body.kind ?? "").trim().toLowerCase();
+  const format = kind === "sale_listing" || kind === "listing" ? "sale_listing" : kind === "syndicate_update" || kind === "syndicate" ? "syndicate_update" : kind === "share_post" ? "share_post" : null;
   if (!format) return BAD("Choose sale_listing, syndicate_update, or share_post.", "format_required");
   if (body.horseId != null && body.horseId !== "" && !isUuid(body.horseId)) return BAD("That horse was not found.", "horse_not_found", 404);
   const bundle = await loadHorses(user.id);
   const onFile = body.horseId ? findHorse(bundle, String(body.horseId)) : null;
   if (body.horseId && !onFile) return BAD("That horse was not found.", "horse_not_found", 404);
   const entered = {
-    name: optionalText(body.name ?? body.horseName, 80),
+    name: optionalText(body.name ?? body.horseName ?? body.horse, 80),
     sire: optionalText(body.sire, 80),
     dam: optionalText(body.dam, 80),
     damSire: optionalText(body.damSire, 80),
@@ -501,8 +612,8 @@ export async function listingWriter(user: User, body: Row): Promise<Answer> {
 
 export async function claimingValue(user: User, body: Row): Promise<Answer> {
   const entryId = typeof body.entryId === "string" && isUuid(body.entryId) ? body.entryId : null;
-  const horseId = optionalText(body.horseId, 400);
-  const horseName = optionalText(body.horseName, 200);
+  const horseId = optionalText(body.horseId ?? body.horse_id, 400);
+  const horseName = optionalText(body.horseName ?? body.horse, 200);
   const raceDate = optionalText(body.raceDate, 10);
   const trackName = optionalText(body.trackName, 120);
   if (!entryId && !horseId && !horseName) return BAD("Choose the horse.", "horse_required");

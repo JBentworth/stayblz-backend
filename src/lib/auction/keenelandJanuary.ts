@@ -65,6 +65,10 @@ function tidy(value: string) {
   return collapseSpaced(value).replace(/\s+/g, " ").replace(/\s+,/g, ",").trim();
 }
 
+function indexName(value: string) {
+  return tidy(value).replace(/^[A-Za-z]\.\s*/, "").trim();
+}
+
 function sexOf(code: string) {
   return SEX[code.toLowerCase()] ?? "";
 }
@@ -177,28 +181,30 @@ export function parseConsignorIndex(text: string, barn = parseBarnIndex("")): Ke
   return hips;
 }
 
-/** Index lines are "Sire .... 22, 831." The first such index is broodmare sires. */
+/** Index lines are "Sire .... 22, 831." A letter heading can sit on the same line as the first sire. */
 export function parseHipIndex(text: string) {
   const rows = new Map<string, string>();
   let current = "";
   for (const raw of text.split(/\n/)) {
     const line = tidy(raw);
-    if (!line || /^Index to /i.test(line) || /Hip No/i.test(line) || /^[A-Z]\.\s/.test(line)) {
-      const letter = line.match(/^[A-Z]\.\s+(.+)$/);
-      if (letter) current = "";
-      continue;
-    }
-    const headed = line.match(/^([A-Za-z][A-Za-z0-9'’ ()./-]{1,60})$/);
-    if (headed && !/\d/.test(line)) {
-      current = tidy(headed[1]!);
+    if (!line || /^Index to /i.test(line) || /Hip No/i.test(line)) continue;
+    if (/^[A-Z]\.$/.test(line)) {
+      current = "";
       continue;
     }
     const listed = line.match(/^(.+?)\.{2,}\s*([\d,\s]+)\.?$/);
-    const name = listed ? tidy(listed[1]!) : current;
-    const numbers = (listed ? listed[2] : line).match(/\d{1,4}/g) ?? [];
-    if (!name || !numbers.length) continue;
-    if (listed) current = name;
-    for (const hip of numbers) rows.set(String(Number(hip)), name.slice(0, 80));
+    if (listed) {
+      current = indexName(listed[1]!);
+      const numbers = listed[2]!.match(/\d{1,4}/g) ?? [];
+      if (!current) continue;
+      for (const hip of numbers) rows.set(String(Number(hip)), current.slice(0, 80));
+      continue;
+    }
+    if (/^[\d,\s.]+$/.test(line) && current) {
+      for (const hip of line.match(/\d{1,4}/g) ?? []) rows.set(String(Number(hip)), current.slice(0, 80));
+      continue;
+    }
+    if (!/\d/.test(line)) current = indexName(line);
   }
   return rows;
 }
@@ -209,13 +215,13 @@ export function parseCoveringIndex(text: string) {
   let stallion = "";
   for (const raw of text.split(/\n/)) {
     const line = tidy(raw);
-    if (!line || /^Index to /i.test(line) || /Hip No/i.test(line)) continue;
+    if (!line || /^Index to /i.test(line) || /Hip No/i.test(line) || /^\d+-i\d+$/i.test(line)) continue;
     const listed = line.match(/^(.+?)\.{2,}\s*(\d{1,4})\.?$/);
     if (listed && stallion) {
       rows.set(String(Number(listed[2])), stallion.slice(0, 80));
       continue;
     }
-    if (!/\d/.test(line) && /^[A-Za-z]/.test(line)) stallion = line.slice(0, 80);
+    if (!/\d/.test(line) && /^[A-Za-z]/.test(line)) stallion = indexName(line).slice(0, 80);
   }
   return rows;
 }
@@ -277,6 +283,12 @@ export function mergeJanuaryHips(input: { consignorText: string; barnText: strin
     row.barn = extra.barn;
     row.session = extra.session;
     hips.push(row);
+  }
+  // The published sire index lists each hip under that hip's own sire, even though the page title says broodmare sires.
+  // Broodmare sire stays blank here and is filled from the hip page.
+  const covering = input.coveringText ? parseCoveringIndex(input.coveringText) : new Map<string, string>();
+  for (const row of hips) {
+    if (!row.inFoalTo && covering.get(row.hip)) row.inFoalTo = covering.get(row.hip)!;
   }
   return hips.sort((a, b) => Number(a.hip) - Number(b.hip));
 }

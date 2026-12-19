@@ -38,6 +38,23 @@ test("Keeneland January indexes keep hip, pedigree, barn, and session", () => {
   assert.equal(page.damsire, "Dixie Union");
   assert.equal(page.inFoalTo, "Cody's Wish");
   assert.equal(saleNameKey("In Person January Horses of All Ages Sale"), saleNameKey("January Horses of All Ages Sale"));
+  const { parseHipIndex, parseCoveringIndex } = require("../dist/lib/auction/keenelandJanuary");
+  const damsires = parseHipIndex("Index to Sires of Broodmares\nSire Hip No.\nBernardini...................1, 43, 50, 690,\n704, 717.\nf. Into Oblivion..........................24.\n");
+  assert.equal(damsires.get("1"), "Bernardini");
+  assert.equal(damsires.get("704"), "Bernardini");
+  assert.equal(damsires.get("24"), "Into Oblivion");
+  const covering = parseCoveringIndex("Index to Covering Stallions\nY.  Yaupon\nHaafilah......................................1.\nCody's Wish\nReef Point..............................164.\n");
+  assert.equal(covering.get("1"), "Yaupon");
+  assert.equal(covering.get("164"), "Cody's Wish");
+  const filled = mergeJanuaryHips({
+    barnText: "Barn Order List\n2 JAN 11 Gainesway 1 MBernardini\n",
+    consignorText: "Barn 2Consigned by Gainesway, Agent XI\nBroodmares\n1b. m.Haafilah, 2016BernardiniFawaarek\n",
+    damsireText: "Bernardini...................1.\n",
+    coveringText: "Yaupon\nHaafilah......................................1.\n",
+  });
+  assert.equal(filled[0].damsire, "");
+  assert.equal(filled[0].sire, "Bernardini");
+  assert.equal(filled[0].inFoalTo, "Yaupon");
 });
 
 test("a stored sale result is kept when a later read has no price", () => {

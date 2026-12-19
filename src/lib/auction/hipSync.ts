@@ -322,33 +322,9 @@ async function saleIdsFor(houseSlug: string, year: number, match: (row: { sale_c
   return ((sales.data ?? []) as { id: string; sale_code: string; name: string; start_date: string | null }[]).filter(match).map((row) => row.id);
 }
 
-/** Store the published Keeneland January catalog. Hip pages fill pedigree blanks and never replace a stored field. */
-export async function syncKeenelandJanuaryCatalog() {
-  if (process.env.NODE_ENV === "test") return { hips: 0, note: "The Keeneland January catalogue was not read in tests." };
-  const barnText = await pdfText(KEENELAND_JANUARY.barnIndex, 4_000_000);
-  const consignorText = await pdfText(KEENELAND_JANUARY.consignorIndex, 4_000_000);
-  const hips = mergeJanuaryHips({ barnText, consignorText });
-  const have = new Set(hips.map((row) => row.hip));
-  for (const hip of publishedHipNumbers()) {
-    if (have.has(hip)) continue;
-    try {
-      const page = parseHipPage(await pdfText(KEENELAND_JANUARY.hipPdf(hip), 2_000_000), hip);
-      if (page) hips.push(page);
-    } catch {
-      // A missing supplement page is not a catalogued horse.
-    }
-  }
-  for (const row of hips) {
-    if (row.dam && row.damsire && (row.sex !== "mare" || row.inFoalTo)) continue;
-    try {
-      const page = parseHipPage(await pdfText(row.catalogUrl, 2_000_000), row.hip);
-      if (page) fillFromHipPage(row, page);
-    } catch {
-      // The index row stays. A later pass can fill the hip page.
-    }
-  }
-  const ids = await saleIdsFor(KEENELAND_JANUARY.houseSlug, KEENELAND_JANUARY.year, (row) => isJanuarySale(row.name, KEENELAND_JANUARY.year, row.start_date) || row.sale_code === KEENELAND_JANUARY.saleCode);
-  if (!ids.length) return { hips: 0, note: "The Keeneland January sale is not on file." };
+let januarySync: Promise<{ hips: number; note: string }> | null = null;
+
+async function saveJanuaryHips(ids: string[], hips: ReturnType<typeof mergeJanuaryHips>) {
   for (const saleId of ids) {
     for (const row of hips) {
       await saveHip(saleId, "TB", {
@@ -374,6 +350,54 @@ export async function syncKeenelandJanuaryCatalog() {
     }
     await supabase.from("auction_sales").update({ listed_hips: hips.length, last_synced_at: new Date().toISOString() }).eq("id", saleId);
   }
+}
+
+/** Store the published Keeneland January catalog. Index hips are saved before any hip page is read. */
+export async function syncKeenelandJanuaryCatalog() {
+  if (process.env.NODE_ENV === "test") return { hips: 0, note: "The Keeneland January catalogue was not read in tests." };
+  if (januarySync) return januarySync;
+  januarySync = readKeenelandJanuaryCatalog().finally(() => {
+    januarySync = null;
+  });
+  return januarySync;
+}
+
+async function readKeenelandJanuaryCatalog() {
+  const barnText = await pdfText(KEENELAND_JANUARY.barnIndex, 4_000_000);
+  const consignorText = await pdfText(KEENELAND_JANUARY.consignorIndex, 4_000_000);
+  let coveringText = "";
+  try {
+    coveringText = await pdfText(KEENELAND_JANUARY.coveringIndex, 4_000_000);
+  } catch {
+    // A mare with no covering line stays blank until a hip page is read.
+  }
+  const hips = mergeJanuaryHips({ barnText, consignorText, coveringText });
+  const ids = await saleIdsFor(KEENELAND_JANUARY.houseSlug, KEENELAND_JANUARY.year, (row) => isJanuarySale(row.name, KEENELAND_JANUARY.year, row.start_date) || row.sale_code === KEENELAND_JANUARY.saleCode);
+  if (!ids.length) return { hips: 0, note: "The Keeneland January sale is not on file." };
+  await saveJanuaryHips(ids, hips);
+  const have = new Set(hips.map((row) => row.hip));
+  for (const hip of publishedHipNumbers()) {
+    if (have.has(hip)) continue;
+    try {
+      const page = parseHipPage(await pdfText(KEENELAND_JANUARY.hipPdf(hip), 2_000_000), hip);
+      if (page) {
+        hips.push(page);
+        have.add(page.hip);
+      }
+    } catch {
+      // A missing supplement page is not a catalogued horse.
+    }
+  }
+  for (const row of hips) {
+    if (row.dam && row.damsire && (row.sex !== "mare" || row.inFoalTo)) continue;
+    try {
+      const page = parseHipPage(await pdfText(row.catalogUrl, 2_000_000), row.hip);
+      if (page) fillFromHipPage(row, page);
+    } catch {
+      // The index row stays. A later pass can fill the hip page.
+    }
+  }
+  await saveJanuaryHips(ids, hips);
   return { hips: hips.length, note: "Keeneland January hips were read from the published catalog." };
 }
 

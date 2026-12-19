@@ -1,8 +1,14 @@
 # Search and stats from stored results
 
-Pre-merge `main` on 2026-12-19 was `07015d1871cee5714f43d1da1810b2a76caf4450`. Search, jockey and trainer stats, runner stats, and track bias are counted from stored final results first. A stored FormFav stats body is next. FormFav is called only when both are missing. No new table. Nothing is invented.
+Pre-merge `main` on 2026-12-19 was `a00e330b100848a875cd4a0717fcfaf152bd5304`. Search, jockey and trainer stats, runner stats, and track bias are counted from stored final results first. A stored FormFav stats body is next. FormFav is called only when both are missing. No new table. Nothing is invented.
 
-To roll this back, deploy `07015d1871cee5714f43d1da1810b2a76caf4450` and reload. Stored rows stay.
+To roll this back, deploy `a00e330b100848a875cd4a0717fcfaf152bd5304` and reload. Stored rows stay.
+
+# Stayblz AI workflow paths
+
+Pre-merge `main` on 2026-12-19 was `07015d1871cee5714f43d1da1810b2a76caf4450`. Stayblz AI accepts the workflow paths and field names the app posts, including Sale Hip Analyzer. A stored catalog hip and its sale result are used when a hip id or sale and hip are given. Keeneland January hips are saved from the published barn, consignor, and covering indexes before hip pages are read. Broodmare sire is filled from the hip page. No migration.
+
+To roll this back, deploy `07015d1871cee5714f43d1da1810b2a76caf4450` and reload. No tables change. Stored hips stay.
 
 # Faster signed-in reads and warm public catalogs
 
