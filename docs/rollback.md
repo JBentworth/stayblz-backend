@@ -1,3 +1,11 @@
+# Import a Claim Game value report by hand
+
+Pre-merge `main` on 2026-12-19 was `693d458dfbffb2d3ba65ac72e292f016f05699d2`. This release adds Actions → "Import Claim Game value report". A manual run downloads an HTTPS `report_url` and saves it with the same `importValueReport` function as `POST /api/claim-game/value-reports`. The report JSON is not in the repository. The workflow does not run on push, does not apply migrations, does not change `.env` or flags, does not reload the API, and does not gather horses.
+
+This pull request does not start that workflow and does not write the December 18 report.
+
+To roll this back before the workflow has been started, deploy `693d458dfbffb2d3ba65ac72e292f016f05699d2` and reload. No tables change. If a report has already been imported, those rows stay. Sending the same file again updates the same horses. The down file for the value tables is `migrations/202612280004_claim_game_value.down.sql`, and it is not part of this rollback.
+
 # Google sign-in and passkeys
 
 Pre-merge `main` on 2026-12-18 was `934b61642828102f0c9996b03e318b32cfc596bc`. This release adds Google sign-in and WebAuthn passkeys (Face ID, fingerprint, or the device screen lock). Stayblz stores a Google subject and a passkey public key. It does not store a face image or a face template. Email and password sign-in is unchanged.

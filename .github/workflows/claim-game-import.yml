@@ -1,0 +1,111 @@
+# Imports a Claim Game value report on the API server. Run by hand:
+# Actions → "Import Claim Game value report" → Run workflow.
+#
+# The report JSON is not in this repository. Pass an https report_url (up to 16 MB)
+# and the email of the Stayblz admin recorded as the importer.
+# The runner downloads that file, copies it to the server, and calls the same
+# importValueReport function as POST /api/claim-game/value-reports.
+# It reads Supabase settings from the server .env and does not print them.
+# It does not run on push, does not change .env or flags, does not reload the API,
+# does not apply migrations, and does not gather horse data.
+name: Import Claim Game value report
+
+on:
+  workflow_dispatch:
+    inputs:
+      report_url:
+        description: HTTPS URL of the Claim Game value report JSON (up to 16 MB). Not stored in git.
+        required: true
+        type: string
+      actor_email:
+        description: Email of the Stayblz admin or superadmin recorded as the importer.
+        required: true
+        type: string
+
+concurrency:
+  group: claim-game-import
+  cancel-in-progress: false
+
+jobs:
+  import:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Download the report
+        env:
+          REPORT_URL: ${{ inputs.report_url }}
+        run: |
+          set -eu
+          node scripts/import-claim-game-value.cjs --download "$RUNNER_TEMP/claim-game-value-report.json"
+          node -e 'const fs=require("fs"); const file=process.argv[1]; const body=JSON.parse(fs.readFileSync(file,"utf8")); if(!body||typeof body!=="object"||Array.isArray(body)) process.exit(1);' \
+            "$RUNNER_TEMP/claim-game-value-report.json"
+
+      - name: Check the importer email
+        env:
+          ACTOR_EMAIL: ${{ inputs.actor_email }}
+        run: |
+          set -eu
+          node -e 'const {normalizeEmail}=require("./scripts/import-claim-game-value.cjs"); process.stdout.write(normalizeEmail(process.env.ACTOR_EMAIL));' \
+            > "$RUNNER_TEMP/claim-game-actor-email.txt"
+
+      - name: Send the report and runner
+        env:
+          HOST: ${{ secrets.EC2_HOST }}
+          USER_NAME: ${{ secrets.EC2_USER }}
+          KEY: ${{ secrets.EC2_SSH_KEY }}
+        run: |
+          set -eu
+          key=$(mktemp)
+          printf '%s\n' "$KEY" > "$key"
+          chmod 600 "$key"
+          scp -q -i "$key" -o StrictHostKeyChecking=no -o BatchMode=yes -o ConnectTimeout=20 \
+            scripts/import-claim-game-value.cjs \
+            "$USER_NAME@$HOST:/tmp/stayblz-claim-game-import-${{ github.run_id }}-runner.cjs"
+          scp -q -i "$key" -o StrictHostKeyChecking=no -o BatchMode=yes -o ConnectTimeout=20 \
+            "$RUNNER_TEMP/claim-game-value-report.json" \
+            "$USER_NAME@$HOST:/tmp/stayblz-claim-game-import-${{ github.run_id }}.json"
+          scp -q -i "$key" -o StrictHostKeyChecking=no -o BatchMode=yes -o ConnectTimeout=20 \
+            "$RUNNER_TEMP/claim-game-actor-email.txt" \
+            "$USER_NAME@$HOST:/tmp/stayblz-claim-game-import-${{ github.run_id }}.email"
+          rm -f "$key"
+
+      - name: Import the value report
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ${{ secrets.EC2_USER }}
+          key: ${{ secrets.EC2_SSH_KEY }}
+          command_timeout: 15m
+          script: |
+            set -eu
+            runner=/tmp/stayblz-claim-game-import-${{ github.run_id }}-runner.cjs
+            report=/tmp/stayblz-claim-game-import-${{ github.run_id }}.json
+            email=/tmp/stayblz-claim-game-import-${{ github.run_id }}.email
+            cleanup() {
+              rm -f "$runner" "$report" "$email"
+            }
+            trap cleanup EXIT
+            if ! command -v node >/dev/null 2>&1; then
+              echo "node is not on the server. This workflow does not install packages."
+              exit 1
+            fi
+            if [ ! -f "$runner" ] || [ ! -f "$report" ] || [ ! -f "$email" ]; then
+              echo "The value report runner was not copied to the server."
+              exit 1
+            fi
+            cd "$HOME/stayblz-backend"
+            echo "Deployed code stays at $(git rev-parse --short HEAD)"
+            if [ ! -f dist/lib/claimGameValue.js ]; then
+              echo "The deployed API build is missing. Deploy main before importing."
+              exit 1
+            fi
+            if [ ! -f .env ]; then
+              echo "The server .env is missing."
+              exit 1
+            fi
+            STAYBLZ_ROOT="$PWD" node "$runner" --file "$report" --actor-email-file "$email" --root "$PWD"
