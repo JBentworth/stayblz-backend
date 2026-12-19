@@ -1,3 +1,9 @@
+# Google and passkey database and flag workflows
+
+Pre-merge `main` on 2026-12-19 was `693d458dfbffb2d3ba65ac72e292f016f05699d2`. Actions → "Apply Google and passkeys database" applies only `migrations/202612280006_google_and_passkeys.sql` and checks that `account_google_links`, `account_passkeys`, and `webauthn_challenges` exist. Actions → "Turn on Google and Face ID sign-in" sets `FEATURE_PASSKEYS=on` and reloads the API. It sets `FEATURE_GOOGLE_SIGNIN=on` only when that box is checked and `GOOGLE_OAUTH_CLIENT_ID` is given or already in the server `.env`. Neither workflow runs on push. This change does not start either workflow, does not apply the migration, and does not turn the flags on.
+
+To roll this back, deploy `693d458dfbffb2d3ba65ac72e292f016f05699d2` and reload. The workflow files leave with that deploy. If the migration was already applied, the three tables stay until someone applies `migrations/202612280006_google_and_passkeys.down.sql` after the Google and passkey code is no longer deployed. That down file does not delete accounts.
+
 # Google sign-in and passkeys
 
 Pre-merge `main` on 2026-12-18 was `934b61642828102f0c9996b03e318b32cfc596bc`. This release adds Google sign-in and WebAuthn passkeys (Face ID, fingerprint, or the device screen lock). Stayblz stores a Google subject and a passkey public key. It does not store a face image or a face template. Email and password sign-in is unchanged.
