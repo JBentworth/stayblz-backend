@@ -1,3 +1,11 @@
+# Claim Game value report saves in batches
+
+Pre-merge `main` on 2026-12-19 was `de8e76b98725d809c02e1ccf16f7e769bd062f67`. This release saves an imported Claim Game value report in batches of 100 horses. The report row is written first, then the horses, then any horse that file no longer includes is removed from that report. The saved counts, `raw` horse rows, and displayed value fields stay the same. A save failure still answers `The value report couldn't be saved. Try again.` The server log prints a redacted database code and hint. No migration. The existing value tables are enough.
+
+This pull request does not start Actions → "Import Claim Game value report" and does not write the December 18 report.
+
+To roll this back, deploy `de8e76b98725d809c02e1ccf16f7e769bd062f67` and reload. No tables change. Horses already saved stay. A later import of the same file still updates those horses.
+
 # Nominations shop list includes stored stake facts
 
 Pre-merge `main` on 2026-12-19 was `100a371071c1b45eeb86e9c8ca020747b64157c9`. `GET /api/nominations/races` still returns every field it returned before. Each race card also includes the stored trials text, finals text, eligibility note, race end date, added purse, estimated purse, and official page. Each deadline on that card keeps `dueOn` and `label`, and also includes the amount, the kind, and the due note. No migration. The values were already stored.

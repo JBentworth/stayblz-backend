@@ -147,6 +147,87 @@ test("the runner uses the same import as the admin route and updates the same ho
   }
 });
 
+function bigSheet(count, generated = "2026-12-18 09:15 AM MT") {
+  const inventory = { "$50k+": [], "$25k-$49k": [], "$10k-$24k": [], "Under $10k": [] };
+  for (let index = 0; index < count; index += 1) {
+    inventory["$50k+"].push({
+      horse: "Batch Horse " + index,
+      why_value: "own black type; career earnings $10,000 (1.0x $10,000 tag).",
+      pedigree: { sire: "Batch Sire", dam: "Batch Dam", dam_sire: "Batch Dam Sire" },
+      entry: {
+        track: "Delta Downs",
+        date: "2026-12-20",
+        race: (index % 12) + 1,
+        claiming_price: 55000,
+        tier: "$50k+",
+      },
+    });
+  }
+  return {
+    meta: {
+      title: "Stayblz Claim Game: Value Claimers Report batch",
+      generated,
+    },
+    inventory,
+  };
+}
+
+test("a 1,749-horse report saves in batches and keeps the same counts", async () => {
+  const first = await importValueReport(jay, bigSheet(1749));
+  assert.equal(first.saved, 1749);
+  assert.equal(first.inserted, 1749);
+  assert.equal(first.updated, 0);
+  assert.equal(first.removed, 0);
+  assert.equal(first.report.entryCount, 1749);
+  const stored = await db.query(
+    "select count(*)::int as n, count(*) filter (where raw->>'horse' like 'Batch Horse %')::int as raw_n from claim_game_value_entries where report_id = $1",
+    [first.report.id],
+  );
+  assert.equal(stored.rows[0].n, 1749);
+  assert.equal(stored.rows[0].raw_n, 1749);
+  const pedigree = await db.query("select sire, dam, why_value from claim_game_value_entries where horse_name = $1", ["Batch Horse 0"]);
+  assert.equal(pedigree.rows[0].sire, "Batch Sire");
+  assert.equal(pedigree.rows[0].dam, "Batch Dam");
+  assert.match(pedigree.rows[0].why_value, /1\.0x/);
+
+  const again = await importValueReport(jay, bigSheet(1749));
+  assert.equal(again.inserted, 0);
+  assert.equal(again.updated, 1749);
+  assert.equal(again.removed, 0);
+
+  const trimmed = await importValueReport(jay, bigSheet(1748));
+  assert.equal(trimmed.saved, 1748);
+  assert.equal(trimmed.updated, 1748);
+  assert.equal(trimmed.removed, 1);
+  assert.equal(trimmed.report.entryCount, 1748);
+  const left = await db.query("select count(*)::int as n from claim_game_value_entries where report_id = $1", [first.report.id]);
+  assert.equal(left.rows[0].n, 1748);
+});
+
+test("a save failure logs a redacted database hint and keeps the API message clean", async () => {
+  const lines = [];
+  const original = console.error;
+  console.error = (...args) => {
+    lines.push(args.map(String).join(" "));
+  };
+  try {
+    await assert.rejects(
+      () => importValueReport("00000000-0000-4000-8000-000000000099", sheet()),
+      (error) => {
+        assert.equal(error.message, "The value report couldn't be saved. Try again.");
+        return true;
+      },
+    );
+  } finally {
+    console.error = original;
+  }
+  const logged = lines.join("\n");
+  assert.match(logged, /\[claim-game\] value report save failed/);
+  assert.match(logged, /23503|foreign key|imported_by/i);
+  assert.doesNotMatch(logged, /test-only-secret-key/);
+  assert.doesNotMatch(logged, /postgres(?:ql)?:\/\//i);
+});
+
 test("errors are printed without secrets or the report URL", () => {
   const secret = "super-secret-supabase-key";
   const url = "https://files.example.test/report.json?token=abc123secret";

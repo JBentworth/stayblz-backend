@@ -13,6 +13,8 @@ const TIERS = ["$50k+", "$25k-$49k", "$10k-$24k", "Under $10k"] as const;
 const CATEGORIES = ["breeding_future", "ridgling", "unverified", "gelding"] as const;
 const REVIEW = ["new", "shortlisted", "watching", "claimed", "dismissed"] as const;
 const ENTRY_LIMIT = 5000;
+const ENTRY_BATCH = 100;
+const KEY_PAGE = 1000;
 
 type Row = Record<string, any>;
 
@@ -472,30 +474,105 @@ function rankOf(standouts: Row, tier: string, horse: string, raceDate: string, r
   return index >= 0 ? index + 1 : null;
 }
 
+function saveHint(error: { code?: string; message?: string; hint?: string } | null | undefined) {
+  const code = String(error?.code ?? "").trim() || "unknown";
+  const raw = String(error?.message ?? error?.hint ?? "no detail");
+  const hint = raw
+    .replace(/postgres(?:ql)?:\/\/\S+/gi, "postgres://[redacted]")
+    .replace(/eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+/g, "[redacted]")
+    .replace(/sb_secret_[A-Za-z0-9_-]+/g, "[redacted]")
+    .replace(/https:\/\/[^\s"'\\]+/gi, "https://[redacted]")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, 180);
+  return `${code} ${hint || "no detail"}`;
+}
+
+function failSave(step: string, error: { code?: string; message?: string; hint?: string } | null | undefined): never {
+  if (schemaMissing(error)) throw new ClaimGameUnavailable();
+  console.error(`[claim-game] value report save failed at ${step}: ${saveHint(error)}`);
+  throw new ClaimGameUnavailable("The value report couldn't be saved. Try again.");
+}
+
+async function entryKeys(reportId?: string) {
+  const keys: string[] = [];
+  for (let from = 0; ; from += KEY_PAGE) {
+    let query = supabase.from("claim_game_value_entries").select("entry_key").order("entry_key").range(from, from + KEY_PAGE - 1);
+    if (reportId) query = query.eq("report_id", reportId);
+    const page = await query;
+    if (page.error) failSave("read entries", page.error);
+    const rows = (page.data ?? []) as Row[];
+    for (const row of rows) keys.push(String(row.entry_key));
+    if (rows.length < KEY_PAGE) break;
+  }
+  return keys;
+}
+
 export async function importValueReport(userId: string, body: unknown) {
   const parsed = readValueReport(body);
   if ("error" in parsed) return parsed;
-  const payload = { ...parsed.report, entries: parsed.entries.map(({ optional_claim_note: _note, ...entry }) => entry) };
-  const saved = await supabase.rpc("claim_game_import_value_report", {
-    p_report: JSON.stringify(payload),
-    p_actor: userId,
-  });
-  if (saved.error || saved.data == null) {
-    if (schemaMissing(saved.error)) throw new ClaimGameUnavailable();
-    throw new ClaimGameUnavailable("The value report couldn't be saved. Try again.");
+  const entries = parsed.entries.map(({ optional_claim_note: _note, ...entry }) => entry);
+  const now = new Date().toISOString();
+  const savedReport = await supabase
+    .from("claim_game_value_reports")
+    .upsert(
+      {
+        source_key: parsed.report.source_key,
+        title: parsed.report.title,
+        generated_label: parsed.report.generated_label,
+        window_start: parsed.report.window_start,
+        window_end: parsed.report.window_end,
+        tiers: parsed.report.tiers,
+        counts: parsed.report.counts,
+        meta: parsed.report.meta,
+        standouts: parsed.report.standouts,
+        summary: parsed.report.summary,
+        imported_by: userId,
+        updated_at: now,
+      },
+      { onConflict: "source_key" },
+    )
+    .select("*")
+    .single();
+  if (savedReport.error || !savedReport.data) failSave("report", savedReport.error);
+  const reportId = String((savedReport.data as Row).id ?? "");
+  if (!reportId) failSave("report", { message: "The saved report had no id." });
+
+  const incoming = new Set(entries.map((entry) => String(entry.entry_key)));
+  const alreadyKeys = new Set(await entryKeys());
+  let already = 0;
+  for (const key of incoming) if (alreadyKeys.has(key)) already += 1;
+
+  for (let index = 0; index < entries.length; index += ENTRY_BATCH) {
+    const batch = entries.slice(index, index + ENTRY_BATCH).map((entry) => ({ ...entry, report_id: reportId, updated_at: now }));
+    const saved = await supabase.from("claim_game_value_entries").upsert(batch, { onConflict: "entry_key" });
+    if (saved.error) failSave("entries", saved.error);
   }
-  const result = typeof saved.data === "string" ? (JSON.parse(saved.data) as Row) : (saved.data as Row);
-  const reportId = String(result.reportId ?? result.reportid ?? "");
-  const report = reportId
-    ? await supabase.from("claim_game_value_reports").select("*").eq("id", reportId).maybeSingle()
-    : { data: null, error: null };
-  if (report.error && !schemaMissing(report.error)) throw new ClaimGameUnavailable("The value report couldn't be saved. Try again.");
+
+  const stored = await entryKeys(reportId);
+  const stale = stored.filter((key) => !incoming.has(key));
+  for (let index = 0; index < stale.length; index += ENTRY_BATCH) {
+    const batch = stale.slice(index, index + ENTRY_BATCH);
+    const removed = await supabase.from("claim_game_value_entries").delete().eq("report_id", reportId).in("entry_key", batch);
+    if (removed.error) failSave("stale entries", removed.error);
+  }
+
+  const entryCount = (await entryKeys(reportId)).length;
+  const updatedReport = await supabase
+    .from("claim_game_value_reports")
+    .update({ entry_count: entryCount, updated_at: now })
+    .eq("id", reportId)
+    .select("*")
+    .single();
+  if (updatedReport.error || !updatedReport.data) failSave("report count", updatedReport.error);
+
+  const saved = entries.length;
   return {
-    report: report.data ? reportView(report.data as Row, emptyReview()) : { id: reportId, title: parsed.report.title, generated: parsed.report.generated_label },
-    saved: Number(result.saved ?? parsed.entries.length),
-    inserted: Number(result.inserted ?? 0),
-    updated: Number(result.updated ?? 0),
-    removed: Number(result.removed ?? 0),
+    report: reportView(updatedReport.data as Row, emptyReview()),
+    saved,
+    inserted: Math.max(saved - already, 0),
+    updated: Math.min(already, saved),
+    removed: stale.length,
     skipped: parsed.skipped,
   };
 }
