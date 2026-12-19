@@ -1447,11 +1447,16 @@ export async function warmSharedBoard() {
 
 export function startClaimBoardWarm() {
   if (process.env.NODE_ENV === "test") return false;
+  let rebuilding = false;
   const run = () => {
-    void warmSharedBoard().catch(() => undefined);
+    if (rebuilding) return;
+    rebuilding = true;
+    void warmSharedBoard().catch(() => undefined).finally(() => {
+      rebuilding = false;
+    });
   };
   run();
-  const timer = setInterval(run, 45_000);
+  const timer = setInterval(run, 5 * 60_000);
   if (typeof timer.unref === "function") timer.unref();
   return true;
 }

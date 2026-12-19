@@ -106,6 +106,12 @@ export function remember<T>(key: string, opts: FreshOptions, load: () => Promise
   return fresh(key, opts, load);
 }
 
+/** Wait for this load and store it. Warm-up uses this so one sale finishes before the next starts. */
+export async function fillFresh<T>(key: string, load: () => Promise<T>): Promise<T> {
+  if (process.env.NODE_ENV === "test" && process.env.FRESH_CACHE !== "on") return load();
+  return start(key, load);
+}
+
 export function clearFreshCache() {
   slots.clear();
   inflight.clear();

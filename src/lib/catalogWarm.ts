@@ -9,16 +9,23 @@ import { auctionSalesPage, warmUpcomingHipPages } from "../routes/auction";
 import { racingDaysBody } from "../routes/publicRacing";
 import { stallionDirectory } from "../routes/stallionsPublic";
 
-const EVERY_MS = 45_000;
+const EVERY_MS = 4 * 60_000;
+let warmRunning = false;
 
 async function warmOnce() {
-  const today = new Date().toISOString().slice(0, 10);
-  await Promise.allSettled([
-    loadCatalog(false),
-    stallionDirectory("", searchInput({})),
-    auctionSalesPage(null, 0, 200).then(() => warmUpcomingHipPages()),
-    racingDaysBody(today),
-  ]);
+  if (warmRunning) return;
+  warmRunning = true;
+  try {
+    const today = new Date().toISOString().slice(0, 10);
+    await Promise.allSettled([
+      loadCatalog(false),
+      stallionDirectory("", searchInput({})),
+      auctionSalesPage(null, 0, 200).then(() => warmUpcomingHipPages()),
+      racingDaysBody(today),
+    ]);
+  } finally {
+    warmRunning = false;
+  }
 }
 
 export function startCatalogWarm() {
