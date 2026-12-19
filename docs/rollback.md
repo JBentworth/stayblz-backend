@@ -1,3 +1,11 @@
+# Faster signed-in reads and warm public catalogs
+
+Pre-merge `main` on 2026-12-19 was `4ea8a8c6eafea3ef87b340bb1bdb73f7d6366854`. Signed-in alerts, dashboard growth, the message list, and unread counts are remembered for 20 seconds per person and dropped when that person sends, reads, or changes alert settings. The dashboard asks only for runners changed since the last visit. Public stallions, auction sales, racing days, and the nominations catalog are filled when the API starts and refreshed in the background. Calendar items on `GET /api/nominations/races` no longer repeat `eligibilitySummary`, which the race card already carries. The documented item fields stay.
+
+Migration `migrations/202612280007_speed_read_indexes.sql` adds two read indexes. It is not applied by deploy. The reads still work before it is applied.
+
+To roll this back, deploy `4ea8a8c6eafea3ef87b340bb1bdb73f7d6366854` and reload. If the indexes were applied, they can stay. To drop only those indexes, after this code is no longer deployed, apply `migrations/202612280007_speed_read_indexes.down.sql`.
+
 # QA cleanup for breed, dashboard, workouts, nominations, and racing copy
 
 Pre-merge `main` on 2026-12-19 was `c56152b90275e5be66b2eddede7ffbc8662ea8b1`. Quarter Horses keep their breed on My racing. Dashboard activity is deduplicated and the counts match the rows shown. Horse workouts return an empty pending list if the read does not finish, and internal scrape notes stay off the response. Nomination shop labels drop a repeated year and a repeated track name. Stayblz Data errors say Stayblz Racing Data. Auction sync keeps stored pedigree and sale results, and the Keeneland January and Heritage Winter catalogs are read from the published books. A repeat Claim Game board page reuses the board built in the last minute. No migration.

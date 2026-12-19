@@ -388,6 +388,28 @@ export const communitySalesHistory = [
 
 const publicRouter = Router();
 
+/** The public sale list. The startup warm-up fills the first page. */
+export async function auctionSalesPage(breed: string | null, index: number, size: number) {
+  return remember(`auction-sales:${breed ?? ""}:${index}:${size}`, { ttlMs: 30_000, staleMs: 5 * 60_000, timeoutMs: 8_000 }, async () => {
+    const load = async (columns: string) => {
+      let query = supabase.from("auction_sales").select(columns).order("start_date", { ascending: true }).order("name");
+      if (breed) query = query.eq("breed", breed);
+      return query.range(0, 499);
+    };
+    let { data, error } = await load(SALE_COLUMNS);
+    if (error && ["42703", "PGRST204"].includes(error.code ?? "")) ({ data, error } = await load(SALE_COLUMNS_BASE));
+    if (error) throw error;
+    const rows = (data ?? []) as unknown as Sale[];
+    const houses = await housesById(rows.map((row) => row.house_id));
+    const counts = await hipCounts(rows.map((row) => row.id));
+    const today = isoToday();
+    const shown = directorySales(rows, houses, counts, today, breed);
+    const start = index * size;
+    const slice = shown.slice(start, start + size);
+    return { sales: slice, page: index, pageSize: size, more: shown.length > start + size };
+  });
+}
+
 publicRouter.get(
   "/sales",
   readLimit,
@@ -397,24 +419,7 @@ publicRouter.get(
     const page = pageOf(req);
     if (page == null) return res.status(400).json({ error: "Page isn't valid." });
     try {
-      const body = await remember(`auction-sales:${breed ?? ""}:${page.index}:${page.size}`, { ttlMs: 30_000, staleMs: 5 * 60_000, timeoutMs: 8_000 }, async () => {
-        const load = async (columns: string) => {
-          let query = supabase.from("auction_sales").select(columns).order("start_date", { ascending: true }).order("name");
-          if (breed) query = query.eq("breed", breed);
-          return query.range(0, 499);
-        };
-        let { data, error } = await load(SALE_COLUMNS);
-        if (error && ["42703", "PGRST204"].includes(error.code ?? "")) ({ data, error } = await load(SALE_COLUMNS_BASE));
-        if (error) throw error;
-        const rows = (data ?? []) as unknown as Sale[];
-        const houses = await housesById(rows.map((row) => row.house_id));
-        const counts = await hipCounts(rows.map((row) => row.id));
-        const today = isoToday();
-        const shown = directorySales(rows, houses, counts, today, breed);
-        const start = page.index * page.size;
-        const slice = shown.slice(start, start + page.size);
-        return { sales: slice, page: page.index, pageSize: page.size, more: shown.length > start + page.size };
-      });
+      const body = await auctionSalesPage(breed, page.index, page.size);
       res.json(body);
     } catch (error) {
       return down(res, error as { code?: string; message?: string });
@@ -483,55 +488,63 @@ publicRouter.get(
     if (page == null) return res.status(400).json({ error: "Page isn't valid." });
     const q = typeof req.query.q === "string" ? req.query.q.replace(/[%_\\,()*]/g, " ").replace(/\s+/g, " ").trim().slice(0, 60) : "";
     const sex = typeof req.query.sex === "string" ? req.query.sex.replace(/[%_\\,()*]/g, "").trim().slice(0, 20) : "";
-    let query = supabase
-      .from("auction_hips")
-      .select("id,hip,horse_name,sire,dam,damsire,sex,color,foaling_date,foaling_year,consignor,barn,in_foal_to,source_pdf_url,hip_num")
-      .eq("sale_id", req.params.id)
-      .order("hip_num")
-      .order("hip");
-    if (q) query = query.or(`horse_name.ilike.%${q}%,sire.ilike.%${q}%,dam.ilike.%${q}%,consignor.ilike.%${q}%,hip.ilike.%${q}%`);
-    if (sex) query = query.ilike("sex", sex);
-    const { data, error } = await query.range(page.index * page.size, page.index * page.size + page.size);
-    if (error) return down(res, error);
-    const rows = data ?? [];
-    const more = rows.length > page.size;
-    const pageRows = more ? rows.slice(0, page.size) : rows;
-    const ids = pageRows.map((row: { id: string }) => row.id);
-    const history = ids.length
-      ? await supabase.from("sales_history").select("hip_id,status,price,buyer").in("hip_id", ids).limit(200)
-      : { data: [], error: null };
-    const byHip = new Map((history.error ? [] : history.data ?? []).map((row: { hip_id: string; status?: string; price?: number | string | null; buyer?: string }) => [row.hip_id, row]));
-    if (!pageRows.length && !q && page.index === 0 && process.env.NODE_ENV !== "test") {
-      if (saleRow.sale_code === "gc-yrl" && Number(saleRow.year) === 2027) {
-        void syncGoldCoastCatalog().catch((error) => {
-          console.error("[auction] Gold Coast catalogue:", String((error as Error)?.message ?? "not saved").slice(0, 180));
-        });
-      }
-      if (isJanuarySale(String(saleRow.name ?? ""), Number(saleRow.year), saleRow.start_date)) {
-        void syncKeenelandJanuaryCatalog().catch((error) => {
-          console.error("[auction] Keeneland January catalogue:", String((error as Error)?.message ?? "not saved").slice(0, 180));
-        });
-      }
-      if (saleRow.sale_code === "winter" && Number(saleRow.year) === 2027 && /winter mixed/i.test(String(saleRow.name ?? ""))) {
-        void syncHeritageWinterCatalog().catch((error) => {
-          console.error("[auction] Heritage Winter catalogue:", String((error as Error)?.message ?? "not saved").slice(0, 180));
-        });
-      }
-    }
-    const counts = await hipCounts([String(req.params.id)]);
-    res.json({
-      saleId: req.params.id,
-      hips: pageRows.map((row: { id: string; hip: string }) => ({
-        ...hipSummary(row, byHip.get(row.id)),
-        session: isJanuarySale(String(saleRow.name ?? ""), Number(saleRow.year), saleRow.start_date) ? januarySession(row.hip) : "",
-        inFoalTo: (row as { in_foal_to?: string }).in_foal_to || "",
-        coveringSire: (row as { in_foal_to?: string }).in_foal_to || "",
-      })),
-      page: page.index,
-      pageSize: page.size,
-      total: counts.get(String(req.params.id)) ?? pageRows.length,
-      more,
-    });
+    const body = await remember(
+      `auction-hips:${req.params.id}:${page.index}:${page.size}:${q}:${sex}`,
+      { ttlMs: 30_000, staleMs: 5 * 60_000, timeoutMs: 8_000 },
+      async () => {
+        let query = supabase
+          .from("auction_hips")
+          .select("id,hip,horse_name,sire,dam,damsire,sex,color,foaling_date,foaling_year,consignor,barn,in_foal_to,source_pdf_url,hip_num")
+          .eq("sale_id", req.params.id)
+          .order("hip_num")
+          .order("hip");
+        if (q) query = query.or(`horse_name.ilike.%${q}%,sire.ilike.%${q}%,dam.ilike.%${q}%,consignor.ilike.%${q}%,hip.ilike.%${q}%`);
+        if (sex) query = query.ilike("sex", sex);
+        const { data, error } = await query.range(page.index * page.size, page.index * page.size + page.size);
+        if (error) throw error;
+        const rows = data ?? [];
+        const more = rows.length > page.size;
+        const pageRows = more ? rows.slice(0, page.size) : rows;
+        const ids = pageRows.map((row: { id: string }) => row.id);
+        const history = ids.length
+          ? await supabase.from("sales_history").select("hip_id,status,price,buyer").in("hip_id", ids).limit(200)
+          : { data: [], error: null };
+        const byHip = new Map((history.error ? [] : history.data ?? []).map((row: { hip_id: string; status?: string; price?: number | string | null; buyer?: string }) => [row.hip_id, row]));
+        if (!pageRows.length && !q && page.index === 0 && process.env.NODE_ENV !== "test") {
+          if (saleRow.sale_code === "gc-yrl" && Number(saleRow.year) === 2027) {
+            void syncGoldCoastCatalog().catch((error) => {
+              console.error("[auction] Gold Coast catalogue:", String((error as Error)?.message ?? "not saved").slice(0, 180));
+            });
+          }
+          if (isJanuarySale(String(saleRow.name ?? ""), Number(saleRow.year), saleRow.start_date)) {
+            void syncKeenelandJanuaryCatalog().catch((error) => {
+              console.error("[auction] Keeneland January catalogue:", String((error as Error)?.message ?? "not saved").slice(0, 180));
+            });
+          }
+          if (saleRow.sale_code === "winter" && Number(saleRow.year) === 2027 && /winter mixed/i.test(String(saleRow.name ?? ""))) {
+            void syncHeritageWinterCatalog().catch((error) => {
+              console.error("[auction] Heritage Winter catalogue:", String((error as Error)?.message ?? "not saved").slice(0, 180));
+            });
+          }
+        }
+        const counts = await hipCounts([String(req.params.id)]);
+        return {
+          saleId: req.params.id,
+          hips: pageRows.map((row: { id: string; hip: string }) => ({
+            ...hipSummary(row, byHip.get(row.id)),
+            session: isJanuarySale(String(saleRow.name ?? ""), Number(saleRow.year), saleRow.start_date) ? januarySession(row.hip) : "",
+            inFoalTo: (row as { in_foal_to?: string }).in_foal_to || "",
+            coveringSire: (row as { in_foal_to?: string }).in_foal_to || "",
+          })),
+          page: page.index,
+          pageSize: page.size,
+          total: counts.get(String(req.params.id)) ?? pageRows.length,
+          more,
+        };
+      },
+    );
+    res.set("Cache-Control", "public, max-age=30, stale-while-revalidate=300");
+    res.json(body);
   }),
 );
 

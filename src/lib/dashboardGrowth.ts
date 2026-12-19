@@ -104,6 +104,7 @@ async function racingItems(horses: MemberHorses, since: string): Promise<SinceIt
     .from("racing_runners")
     .select("id,horse_id,race_id,scratched,finish_position,created_at,updated_at")
     .in("horse_id", horses.racingIds)
+    .gte("updated_at", since)
     .limit(400);
   if (error) return [];
   const runners = (data ?? []) as {

@@ -57,6 +57,23 @@ export async function loadProfile(id: string, viewerId: string | null, isStaff: 
   return rpc<any>("stallion_profile", { p_id: id, p_viewer: viewerId, p_staff: isStaff });
 }
 
+/** The public directory. The startup warm-up fills the same saved answer a guest gets. */
+export async function stallionDirectory(who: string, q: ReturnType<typeof searchInput>) {
+  return remember(`stallions:${who}:${JSON.stringify(q)}`, { ttlMs: 20_000, staleMs: 3 * 60_000, timeoutMs: 6_000 }, async () => {
+    const [found, facets] = await Promise.all([
+      rpc<any>("stallions_search", { p_viewer: who || null, p_q: q }),
+      q.page === "0" ? rpc("stallions_facets", {}) : Promise.resolve({ data: null, error: null }),
+    ]);
+    if (found.error) throw found.error;
+    const page = found.data ?? { stallions: [], total: 0, more: false };
+    return {
+      ...page,
+      stallions: page.stallions.map((s: any) => ({ ...s, photoUrl: photoUrl(s.cover, s.photo) })),
+      facets: facets.data ?? undefined,
+    };
+  });
+}
+
 /* ---------- Directory ---------- */
 
 /** The cover as a full address, so it works on other websites too (a video shows its still frame); null without one. */
@@ -73,19 +90,7 @@ router.get(
     const q = searchInput(req.query as Record<string, unknown>);
     const who = viewer(req)?.id ?? "";
     try {
-      const body = await remember(`stallions:${who}:${JSON.stringify(q)}`, { ttlMs: 20_000, staleMs: 3 * 60_000, timeoutMs: 6_000 }, async () => {
-        const [found, facets] = await Promise.all([
-          rpc<any>("stallions_search", { p_viewer: who || null, p_q: q }),
-          q.page === "0" ? rpc("stallions_facets", {}) : Promise.resolve({ data: null, error: null }),
-        ]);
-        if (found.error) throw found.error;
-        const page = found.data ?? { stallions: [], total: 0, more: false };
-        return {
-          ...page,
-          stallions: page.stallions.map((s: any) => ({ ...s, photoUrl: photoUrl(s.cover, s.photo) })),
-          facets: facets.data ?? undefined,
-        };
-      });
+      const body = await stallionDirectory(who, q);
       res.set("Cache-Control", "public, max-age=60, stale-while-revalidate=300");
       res.set("Vary", "Authorization, Cookie");
       res.json(body);

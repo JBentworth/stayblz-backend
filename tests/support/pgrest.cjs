@@ -384,6 +384,8 @@ const MIGRATIONS = [
   "202612280005_claim_game_value_profile.sql",
   // Not applied to production. Google links and WebAuthn passkeys. Flags stay off until this is applied.
   "202612280006_google_and_passkeys.sql",
+  // Not applied to production. Read indexes for unread alerts and recent runners.
+  "202612280007_speed_read_indexes.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */
