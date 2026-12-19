@@ -1424,6 +1424,36 @@ async function sharedBoard(userId: string, filters: BoardFilters, today: string,
   return startBoardBuild(userId, filters, today, through, cacheKey, loadValueWindow, boardValueFromRow);
 }
 
+async function loadPresentedEntries(userId: string, days: number) {
+  const today = utahToday();
+  const through = addDays(today, days);
+  const filters: BoardFilters = {
+    minPrice: null,
+    maxPrice: null,
+    sex: null,
+    track: null,
+    days,
+    targetStallion: null,
+    reportId: null,
+    limit: null,
+    offset: 0,
+    tier: null,
+    search: null,
+    signals: [],
+    sort: null,
+    watchlistOnly: false,
+    summaryOnly: false,
+  };
+  const { loadBoardActions } = await import("./claimGameValue.js");
+  const shared = await sharedBoard(userId, filters, today, through);
+  const briefsResult = await rows("claim_game_scout_briefs", (query) => query.select(BRIEF_COLUMNS).gte("race_date", today).lte("race_date", through).limit(500));
+  const watchResult = await rows("claim_game_watchlist", (query) => query.select(WATCH_COLUMNS).eq("user_id", userId).limit(500));
+  if (watchResult.missing) throw new ClaimGameUnavailable();
+  const entries = cloneEntries(shared.entries);
+  await presentBoard(userId, filters, entries, shared.reportOnly, briefsResult, watchResult, await loadBoardActions(userId), today, through);
+  return { today, through, entries, briefs: briefsResult.rows };
+}
+
 export async function loadBoard(userId: string, filters: BoardFilters) {
   const today = utahToday();
   const through = addDays(today, filters.days);
@@ -1433,6 +1463,11 @@ export async function loadBoard(userId: string, filters: BoardFilters) {
   const watchResult = await rows("claim_game_watchlist", (query) => query.select(WATCH_COLUMNS).eq("user_id", userId).limit(500));
   if (watchResult.missing) throw new ClaimGameUnavailable();
   return presentBoard(userId, filters, cloneEntries(shared.entries), shared.reportOnly, briefsResult, watchResult, await loadBoardActions(userId), today, through);
+}
+
+/** The same presented board entries the Claim Game board already builds, for the weekly picks. */
+export async function loadBoardPool(userId: string) {
+  return loadPresentedEntries(userId, DEFAULT_DAYS);
 }
 
 /** Rebuild the default shared board before a visitor has to wait on a cold build. */

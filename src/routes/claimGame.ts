@@ -28,6 +28,7 @@ import {
   saveProfile,
 } from "../lib/claimGame";
 import { findValueEntry, importValueReport, patchValueAction } from "../lib/claimGameValue";
+import { loadClaimPicks, picksLimit } from "../lib/claimPicks";
 import { gatherClaimValues } from "../lib/claimValueGather";
 
 const router = Router();
@@ -63,6 +64,25 @@ router.post(
       const agent = req.get("user-agent");
       const status = await recordConsent(user.id, visitorAddress(req), agent ? agent.slice(0, 300) : null, user);
       res.json(publicStatus(status));
+    } catch (error) {
+      if (fail(error, res)) return;
+      throw error;
+    }
+  }),
+);
+
+router.get(
+  "/picks",
+  asyncRoute(async (req, res) => {
+    try {
+      const user = me(req as AuthenticatedRequest);
+      assertUnlocked(await loadStatus(user.id, user));
+      const limit = picksLimit(req.query.limit);
+      if (limit == null) {
+        res.status(400).json({ error: "Limit has to be from 1 to 20.", code: "limit_invalid" });
+        return;
+      }
+      res.json(await loadClaimPicks(user.id, limit));
     } catch (error) {
       if (fail(error, res)) return;
       throw error;

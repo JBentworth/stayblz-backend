@@ -106,6 +106,20 @@ export function valueCacheGeneration() {
   return cacheGeneration;
 }
 
+/** A value-report row already held for the Claim Game board. This does not read the database. */
+export function cachedValueRow(id: string) {
+  if (!id) return null;
+  for (const slot of windowCache.values()) {
+    const row = slot.rows.find((item) => String(item.id) === id);
+    if (row) return row;
+  }
+  for (const slot of reportEntryCache.values()) {
+    const row = slot.rows.find((item) => String(item.id) === id);
+    if (row) return row;
+  }
+  return null;
+}
+
 function cachedRows(cache: Map<string, WindowSlot>, key: string) {
   const hit = cache.get(key);
   if (!hit || Date.now() - hit.at > WINDOW_STALE_MS) return null;
