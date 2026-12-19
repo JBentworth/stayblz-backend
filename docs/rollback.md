@@ -1,3 +1,9 @@
+# Hip warm-up no longer fills the database gate
+
+Pre-merge `main` on 2026-12-19 was `16e784dfd846bb5ee7129f9e5a3432cf280cf8f4`. Hip warm-up now covers only upcoming or live sales that already have hips, one sale at a time, and skips a run that is still going. Warmed hip pages stay fresh for 5 minutes. The catalog warm-up runs every 4 minutes. The Claim Game board rebuild runs every 5 minutes. `GET /api/auction/sales/:id` keeps the last good sale for 30 seconds. No migration.
+
+To roll this back, deploy `16e784dfd846bb5ee7129f9e5a3432cf280cf8f4` and reload. No tables change.
+
 # Cold loads stay on the last good answer
 
 Pre-merge `main` on 2026-12-19 was `7729d83d4926e7c8f82a40efbfc45372ef45d082`. The Claim Game board, dashboard growth, nomination lists, auction hip pages, and hip detail return the last good answer while a refresh runs. The shared Claim Game board and upcoming or live sale hip pages are rebuilt in the background. A finished sale with recorded results is not synced or warmed again. Hip detail reads the sale and media together. No migration.

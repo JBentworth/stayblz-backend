@@ -4,7 +4,7 @@ import { asyncRoute } from "../middleware/asyncRoute";
 import { authLimit } from "../middleware/authLimits";
 import { isUuid } from "../middleware/stable";
 import { roleRank } from "../lib/accounts";
-import { refreshFresh, remember } from "../lib/freshCache";
+import { fillFresh, refreshFresh, remember } from "../lib/freshCache";
 import { supabase } from "../lib/supabase";
 import { loadCommunityHorse } from "../lib/communityHorses";
 import { sourceLine, type CatalogSourceLine } from "../lib/auction/catalogMatch";
@@ -462,16 +462,13 @@ publicRouter.get(
       };
       return res.json({ sale, listed: saleIsShown(sale) });
     }
-    const full = await supabase.from("auction_sales").select(SALE_COLUMNS).eq("id", req.params.id).maybeSingle();
-    const row = full.error && ["42703", "PGRST204"].includes(full.error.code ?? "")
-      ? await supabase.from("auction_sales").select(SALE_COLUMNS_BASE).eq("id", req.params.id).maybeSingle()
-      : full;
-    if (row.error) return down(res, row.error);
-    if (!row.data) return res.status(404).json({ error: "Sale not found." });
-    const houses = await housesById([row.data.house_id]);
-    const counts = await hipCounts([row.data.id]);
-    const sale = enrichSale(row.data as Sale, houses.get(row.data.house_id), counts.get(row.data.id) ?? 0, isoToday());
-    return res.json({ sale, listed: saleIsShown(sale) });
+    try {
+      const body = await remember(`auction-sale:${saleId}`, SALE_DETAIL_CACHE, () => loadSaleDetail(saleId));
+      if (!body) return res.status(404).json({ error: "Sale not found." });
+      return res.json(body);
+    } catch (error) {
+      return down(res, error as { code?: string; message?: string });
+    }
   }),
 );
 
@@ -580,8 +577,9 @@ async function scanHipCounts(ids: string[]) {
   return counts;
 }
 
-const HIP_PAGE_CACHE = { ttlMs: 30_000, staleMs: 30 * 60_000, timeoutMs: 8_000, keepLast: true };
+const HIP_PAGE_CACHE = { ttlMs: 5 * 60_000, staleMs: 30 * 60_000, timeoutMs: 8_000, keepLast: true };
 const HIP_DETAIL_CACHE = { ttlMs: 30_000, staleMs: 5 * 60_000, timeoutMs: 8_000, keepLast: true };
+const SALE_DETAIL_CACHE = { ttlMs: 30_000, staleMs: 5 * 60_000, timeoutMs: 8_000, keepLast: true };
 
 function hipPageKey(saleId: string, index: number, size: number, q: string, sex: string) {
   return `auction-hips:${saleId}:${index}:${size}:${q}:${sex}`;
@@ -717,17 +715,44 @@ export async function refreshSaleHipCache(saleId: string) {
   refreshFresh(key, HIP_PAGE_CACHE, () => loadSaleHipPage(saleRow, 0, 200, "", ""));
 }
 
-/** Fill page 0 of upcoming and live sales that already have a catalog. Finished sales are left alone. */
+/** A sale is worth warming only when it is still open and already has hips on file. */
+export function hipSaleWorthWarming(sale: { id?: string; when?: string | null; hipCount?: number | null; listedHips?: number | null }) {
+  if (!sale.id || String(sale.id).startsWith("cal~")) return false;
+  if (sale.when !== "upcoming" && sale.when !== "live") return false;
+  return Number(sale.hipCount ?? sale.listedHips ?? 0) > 0;
+}
+
+async function loadSaleDetail(saleId: string) {
+  const full = await supabase.from("auction_sales").select(SALE_COLUMNS).eq("id", saleId).maybeSingle();
+  const row = full.error && ["42703", "PGRST204"].includes(full.error.code ?? "")
+    ? await supabase.from("auction_sales").select(SALE_COLUMNS_BASE).eq("id", saleId).maybeSingle()
+    : full;
+  if (row.error) throw row.error;
+  if (!row.data) return null;
+  const houses = await housesById([row.data.house_id]);
+  const counts = await hipCounts([row.data.id]);
+  const sale = enrichSale(row.data as Sale, houses.get(row.data.house_id), counts.get(row.data.id) ?? 0, isoToday());
+  return { sale, listed: saleIsShown(sale) };
+}
+
+let hipWarmRunning = false;
+
+/** Fill page 0 of upcoming and live sales that already have hips. One sale at a time. */
 export async function warmUpcomingHipPages() {
-  const page = await auctionSalesPage(null, 0, 200);
-  for (const sale of page.sales as { id?: string; when?: string | null; hipCount?: number | null; listedHips?: number | null; catalogUrl?: string | null }[]) {
-    if (!sale.id || String(sale.id).startsWith("cal~")) continue;
-    if (sale.when !== "upcoming" && sale.when !== "live") continue;
-    if (!(Number(sale.hipCount) > 0 || Number(sale.listedHips) > 0 || sale.catalogUrl)) continue;
-    const row = await supabase.from("auction_sales").select("id,sale_code,year,name,start_date,end_date,house_id").eq("id", sale.id).maybeSingle();
-    if (row.error || !row.data || !saleStillOpen(row.data)) continue;
-    const saleRow = row.data;
-    await remember(hipPageKey(sale.id, 0, 200, "", ""), HIP_PAGE_CACHE, () => loadSaleHipPage(saleRow, 0, 200, "", "")).catch(() => undefined);
+  if (hipWarmRunning) return;
+  hipWarmRunning = true;
+  try {
+    const page = await auctionSalesPage(null, 0, 200);
+    for (const sale of page.sales as { id?: string; when?: string | null; hipCount?: number | null; listedHips?: number | null }[]) {
+      if (!hipSaleWorthWarming(sale) || !sale.id) continue;
+      const row = await supabase.from("auction_sales").select("id,sale_code,year,name,start_date,end_date,results_url,house_id").eq("id", sale.id).maybeSingle();
+      if (row.error || !row.data || !saleStillOpen(row.data)) continue;
+      if (sale.when === "past" && row.data.results_url) continue;
+      const saleRow = row.data;
+      await fillFresh(hipPageKey(sale.id, 0, 200, "", ""), () => loadSaleHipPage(saleRow, 0, 200, "", "")).catch(() => undefined);
+    }
+  } finally {
+    hipWarmRunning = false;
   }
 }
 
