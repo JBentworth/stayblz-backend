@@ -8,7 +8,9 @@ Email and password sign-in is unchanged: `POST /api/auth/login` with `{ username
 
 The browser calls these routes on the website origin (`https://stayblz-app.com/api/...`), the same way it already calls login. Cookies are HttpOnly. Do not store the access token in browser JavaScript.
 
-Migration `migrations/202612280006_google_and_passkeys.sql` is **not** applied by deploy. Apply it in the Supabase SQL editor before turning either flag on. If the flag is on and the tables are missing, the sign-in routes answer **503** `google_unavailable` or `passkeys_unavailable`. They do not answer 500.
+Migration `migrations/202612280006_google_and_passkeys.sql` is **not** applied by deploy. Apply it before turning either flag on: Actions → "Apply Google and passkeys database", or the Supabase SQL editor. That workflow applies only this file and checks the three tables. It does not run on push. If the flag is on and the tables are missing, the sign-in routes answer **503** `google_unavailable` or `passkeys_unavailable`. They do not answer 500.
+
+Flags can be turned on by hand with Actions → "Turn on Google and Face ID sign-in". That workflow sets `FEATURE_PASSKEYS=on` and reloads the API. Google sign-in turns on only when the Google box is checked and `GOOGLE_OAUTH_CLIENT_ID` is provided or already in the server `.env`. Secrets are not printed. This page does not start either workflow.
 
 ## What Jason sets up
 

@@ -1,0 +1,108 @@
+# Applies the Google sign-in and passkey tables on the API server. Run by hand:
+# Actions → "Apply Google and passkeys database" → Run workflow.
+#
+# It reads DATABASE_URL from the server .env and does not print that URL.
+# Node and the pg driver, copied into a temporary directory for this run, apply
+# only migrations/202612280006_google_and_passkeys.sql.
+# It does not apply any other migration. The server checkout, .env, and flags are left as they are.
+# The API is not reloaded. The SQL file is safe to re-run.
+# This file does not start the workflow.
+name: Apply Google and passkeys database
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: google-passkeys-db
+  cancel-in-progress: false
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Pack the SQL runner
+        run: |
+          set -eu
+          stage="$RUNNER_TEMP/google-passkeys-sql"
+          rm -rf "$stage"
+          mkdir -p "$stage"
+          cp scripts/apply-google-passkeys-sql.cjs "$stage/apply-google-passkeys-sql.cjs"
+          cp scripts/apply-claim-game-sql.cjs "$stage/apply-claim-game-sql.cjs"
+          cp migrations/202612280006_google_and_passkeys.sql "$stage/202612280006_google_and_passkeys.sql"
+          npm install --prefix "$stage" --omit=dev --omit=optional --ignore-scripts --no-package-lock --no-fund --no-audit pg@8.23.1
+          NODE_PATH="$stage/node_modules" node -e 'require("pg"); require("pg-connection-string")'
+          if node "$stage/apply-google-passkeys-sql.cjs" "$stage/202612280006_google_and_passkeys.sql"; then
+            echo "The runner should refuse to start without DATABASE_URL."
+            exit 1
+          fi
+          tar -czf "$RUNNER_TEMP/google-passkeys-sql.tgz" -C "$stage" .
+
+      - name: Send the SQL runner
+        env:
+          HOST: ${{ secrets.EC2_HOST }}
+          USER_NAME: ${{ secrets.EC2_USER }}
+          KEY: ${{ secrets.EC2_SSH_KEY }}
+        run: |
+          set -eu
+          key=$(mktemp)
+          printf '%s\n' "$KEY" > "$key"
+          chmod 600 "$key"
+          scp -q -i "$key" -o StrictHostKeyChecking=no -o BatchMode=yes -o ConnectTimeout=20 \
+            "$RUNNER_TEMP/google-passkeys-sql.tgz" \
+            "$USER_NAME@$HOST:/tmp/stayblz-google-passkeys-sql-${{ github.run_id }}.tgz"
+          rm -f "$key"
+
+      - name: Apply the Google and passkeys migration
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ${{ secrets.EC2_USER }}
+          key: ${{ secrets.EC2_SSH_KEY }}
+          command_timeout: 10m
+          script: |
+            set -eu
+            archive=/tmp/stayblz-google-passkeys-sql-${{ github.run_id }}.tgz
+            work=$(mktemp -d /tmp/stayblz-google-passkeys-sql.XXXXXX)
+            cleanup() {
+              rm -rf "$work"
+              rm -f "$archive"
+            }
+            trap cleanup EXIT
+            if ! command -v node >/dev/null 2>&1; then
+              echo "node is not on the server. This workflow does not install packages."
+              exit 1
+            fi
+            if [ ! -f "$archive" ]; then
+              echo "The SQL runner was not copied to the server."
+              exit 1
+            fi
+            tar -xzf "$archive" -C "$work"
+            cd "$HOME/stayblz-backend"
+            echo "Deployed code stays at $(git rev-parse --short HEAD)"
+            if [ ! -f .env ]; then
+              echo "The server .env is missing."
+              exit 1
+            fi
+            raw=$(grep -E '^DATABASE_URL=' .env | tail -n1 || true)
+            url=${raw#DATABASE_URL=}
+            url=${url%$'\r'}
+            url=$(printf '%s' "$url" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+            case "$url" in
+              \"*) url=${url#\"}; url=${url%\"} ;;
+              \'*) url=${url#\'}; url=${url%\'} ;;
+            esac
+            if [ -z "$url" ]; then
+              echo "DATABASE_URL is not set in the server .env. This workflow does not invent a connection."
+              exit 1
+            fi
+            export DATABASE_URL="$url"
+            unset url raw
+            node "$work/apply-google-passkeys-sql.cjs" \
+              "$work/202612280006_google_and_passkeys.sql"
+            unset DATABASE_URL
