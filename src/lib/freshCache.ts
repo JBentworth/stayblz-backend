@@ -9,9 +9,9 @@ type Slot<T> = { value: T; at: number; pending?: Promise<unknown> };
 
 const slots = new Map<string, Slot<unknown>>();
 const inflight = new Map<string, Promise<unknown>>();
-const MAX_SLOTS = 400;
+const MAX_SLOTS = 800;
 
-export type FreshOptions = { ttlMs: number; staleMs: number; timeoutMs: number };
+export type FreshOptions = { ttlMs: number; staleMs: number; timeoutMs: number; keepLast?: boolean };
 
 export class FreshTimeout extends Error {
   constructor() {
@@ -76,7 +76,7 @@ export async function fresh<T>(key: string, opts: FreshOptions, load: () => Prom
   const now = Date.now();
   const slot = slots.get(key) as Slot<T> | undefined;
   if (slot && now - slot.at <= opts.ttlMs) return slot.value;
-  if (slot && now - slot.at <= opts.staleMs) {
+  if (slot && (opts.keepLast || now - slot.at <= opts.staleMs)) {
     refresh(key, opts, load);
     return slot.value;
   }
@@ -84,7 +84,7 @@ export async function fresh<T>(key: string, opts: FreshOptions, load: () => Prom
     return await withTimeout(start(key, load), opts.timeoutMs);
   } catch (error) {
     const kept = slots.get(key) as Slot<T> | undefined;
-    if (kept && Date.now() - kept.at <= opts.staleMs) return kept.value;
+    if (kept && (opts.keepLast || Date.now() - kept.at <= opts.staleMs)) return kept.value;
     throw error;
   }
 }
@@ -115,4 +115,16 @@ export function dropFreshPrefix(prefix: string) {
   for (const key of [...slots.keys()]) {
     if (key.startsWith(prefix)) slots.delete(key);
   }
+}
+
+/** Reload a saved answer in the background. The previous answer stays until the new one arrives. */
+export function refreshFresh<T>(key: string, opts: FreshOptions, load: () => Promise<T>) {
+  if (process.env.NODE_ENV === "test" && process.env.FRESH_CACHE !== "on") return;
+  const slot = slots.get(key) as Slot<T> | undefined;
+  if (!slot) {
+    void fresh(key, opts, load).catch(() => undefined);
+    return;
+  }
+  slot.at = 0;
+  refresh(key, opts, load);
 }

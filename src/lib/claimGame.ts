@@ -1373,31 +1373,33 @@ type BoardCacheSlot = { at: number; generation: number; entries: BoardEntry[]; r
 const boardCache = new Map<string, BoardCacheSlot>();
 const boardInflight = new Map<string, Promise<BoardCacheSlot>>();
 const BOARD_TTL_MS = 60_000;
+const BOARD_STALE_MS = 10 * 60_000;
+const CARD_COLUMNS = "code,race_date,slug,race_number,track,status,abandoned,claiming,race_class,race_name,conditions,condition,details,prize_money,country,start_time";
+const ENTRY_COLUMNS = "horse_key,horse_name,race_date,code,slug,race_number,scratched,details,sire,dam,sex,age";
+const DAY_COLUMNS = "id,race_date,status,track_id";
+const PROFILE_COLUMNS = "horse_key,horse_name,sire,dam,sex,details";
+const RACE_COLUMNS = "id,day_id,race_number,status,race_type,name,conditions,claiming_price,purse,post_time";
+const RUNNER_COLUMNS = "race_id,horse_id,scratched,claiming_price";
+const HORSE_COLUMNS = "id,name,sire,dam,dam_sire,sex,foaled_year";
+const TRACK_COLUMNS = "id,name,code";
+const BRIEF_COLUMNS = "id,horse_key,horse_name,race_date,claiming_price,track_name,race_number,post_time,equibase_url,sire,dam,dam_sire,summary_notes,cross_notes,scout_agent_name,report_id,review_status,claiming_label,is_optional_claiming,re_entered,re_entered_note,manager_notes,published,not_checked";
+const WATCH_COLUMNS = "id,user_id,horse_key,horse_name,race_date,track_name,race_number,claiming_price,sire,dam,dam_sire,equibase_url,scout_notes,cross_note,sales_checked,vet_checked,alert_before_post,created_at,updated_at";
 
 function cloneEntries(entries: BoardEntry[]) {
   return entries.map((entry) => structuredClone(entry));
 }
 
-export async function loadBoard(userId: string, filters: BoardFilters) {
-  const today = utahToday();
-  const through = addDays(today, filters.days);
-  const { loadValueWindow, boardValueFromRow, loadBoardActions, valueCacheGeneration } = await import("./claimGameValue.js");
-  const cacheKey = `${today}|${through}|${filters.reportId ?? ""}`;
-  const cached = process.env.NODE_ENV === "test" ? undefined : boardCache.get(cacheKey);
-  if (cached && cached.generation === valueCacheGeneration() && Date.now() - cached.at <= BOARD_TTL_MS) {
-    const briefsResult = await rows("claim_game_scout_briefs", (query) => query.select("*").gte("race_date", today).lte("race_date", through).limit(500));
-    const watchResult = await rows("claim_game_watchlist", (query) => query.select("*").eq("user_id", userId).limit(500));
-    if (watchResult.missing) throw new ClaimGameUnavailable();
-    return presentBoard(userId, filters, cloneEntries(cached.entries), cached.reportOnly, briefsResult, watchResult, await loadBoardActions(userId), today, through);
-  }
+function startBoardBuild(
+  userId: string,
+  filters: BoardFilters,
+  today: string,
+  through: string,
+  cacheKey: string,
+  loadValueWindow: typeof import("./claimGameValue.js").loadValueWindow,
+  boardValueFromRow: typeof import("./claimGameValue.js").boardValueFromRow,
+) {
   const pending = boardInflight.get(cacheKey);
-  if (pending) {
-    const shared = await pending;
-    const briefsResult = await rows("claim_game_scout_briefs", (query) => query.select("*").gte("race_date", today).lte("race_date", through).limit(500));
-    const watchResult = await rows("claim_game_watchlist", (query) => query.select("*").eq("user_id", userId).limit(500));
-    if (watchResult.missing) throw new ClaimGameUnavailable();
-    return presentBoard(userId, filters, cloneEntries(shared.entries), shared.reportOnly, briefsResult, watchResult, await loadBoardActions(userId), today, through);
-  }
+  if (pending) return pending;
   const job = buildSharedBoard(userId, filters, today, through, loadValueWindow, boardValueFromRow).then((shared) => {
     boardCache.set(cacheKey, shared);
     return shared;
@@ -1405,11 +1407,53 @@ export async function loadBoard(userId: string, filters: BoardFilters) {
     if (boardInflight.get(cacheKey) === job) boardInflight.delete(cacheKey);
   });
   boardInflight.set(cacheKey, job);
-  const shared = await job;
-  const briefsResult = await rows("claim_game_scout_briefs", (query) => query.select("*").gte("race_date", today).lte("race_date", through).limit(500));
-  const watchResult = await rows("claim_game_watchlist", (query) => query.select("*").eq("user_id", userId).limit(500));
+  return job;
+}
+
+async function sharedBoard(userId: string, filters: BoardFilters, today: string, through: string) {
+  const { loadValueWindow, boardValueFromRow, valueCacheGeneration } = await import("./claimGameValue.js");
+  const cacheKey = `${today}|${through}|${filters.reportId ?? ""}`;
+  const cached = process.env.NODE_ENV === "test" ? undefined : boardCache.get(cacheKey);
+  const age = cached ? Date.now() - cached.at : Infinity;
+  const fresh = !!cached && cached.generation === valueCacheGeneration() && age <= BOARD_TTL_MS;
+  if (fresh && cached) return cached;
+  if (cached && age <= BOARD_STALE_MS) {
+    void startBoardBuild(userId, filters, today, through, cacheKey, loadValueWindow, boardValueFromRow).catch(() => undefined);
+    return cached;
+  }
+  return startBoardBuild(userId, filters, today, through, cacheKey, loadValueWindow, boardValueFromRow);
+}
+
+export async function loadBoard(userId: string, filters: BoardFilters) {
+  const today = utahToday();
+  const through = addDays(today, filters.days);
+  const { loadBoardActions } = await import("./claimGameValue.js");
+  const shared = await sharedBoard(userId, filters, today, through);
+  const briefsResult = await rows("claim_game_scout_briefs", (query) => query.select(BRIEF_COLUMNS).gte("race_date", today).lte("race_date", through).limit(500));
+  const watchResult = await rows("claim_game_watchlist", (query) => query.select(WATCH_COLUMNS).eq("user_id", userId).limit(500));
   if (watchResult.missing) throw new ClaimGameUnavailable();
   return presentBoard(userId, filters, cloneEntries(shared.entries), shared.reportOnly, briefsResult, watchResult, await loadBoardActions(userId), today, through);
+}
+
+/** Rebuild the default shared board before a visitor has to wait on a cold build. */
+export async function warmSharedBoard() {
+  const today = utahToday();
+  const through = addDays(today, DEFAULT_DAYS);
+  const filters = { reportId: null, days: DEFAULT_DAYS } as BoardFilters;
+  const { loadValueWindow, boardValueFromRow } = await import("./claimGameValue.js");
+  const cacheKey = `${today}|${through}|`;
+  await startBoardBuild("", filters, today, through, cacheKey, loadValueWindow, boardValueFromRow);
+}
+
+export function startClaimBoardWarm() {
+  if (process.env.NODE_ENV === "test") return false;
+  const run = () => {
+    void warmSharedBoard().catch(() => undefined);
+  };
+  run();
+  const timer = setInterval(run, 45_000);
+  if (typeof timer.unref === "function") timer.unref();
+  return true;
 }
 
 async function buildSharedBoard(
@@ -1425,11 +1469,11 @@ async function buildSharedBoard(
   const reportOnly = early?.reportOnly === true;
   const emptyRead = { rows: [] as Row[], missing: false };
   const [cards, entries, days, briefsResult, watchResult] = await Promise.all([
-    reportOnly ? emptyRead : rows("formfav_cards", (query) => query.select("*").gte("race_date", today).lte("race_date", through).limit(2000)),
-    reportOnly ? emptyRead : rows("formfav_entries", (query) => query.select("*").gte("race_date", today).lte("race_date", through).limit(8000)),
-    reportOnly ? emptyRead : rows("racing_days", (query) => query.select("*").gte("race_date", today).lte("race_date", through).eq("status", "published").limit(400)),
-    reportOnly ? emptyRead : rows("claim_game_scout_briefs", (query) => query.select("*").gte("race_date", today).lte("race_date", through).limit(500)),
-    rows("claim_game_watchlist", (query) => query.select("*").eq("user_id", userId).limit(500)),
+    reportOnly ? emptyRead : rows("formfav_cards", (query) => query.select(CARD_COLUMNS).gte("race_date", today).lte("race_date", through).limit(2000)),
+    reportOnly ? emptyRead : rows("formfav_entries", (query) => query.select(ENTRY_COLUMNS).gte("race_date", today).lte("race_date", through).limit(8000)),
+    reportOnly ? emptyRead : rows("racing_days", (query) => query.select(DAY_COLUMNS).gte("race_date", today).lte("race_date", through).eq("status", "published").limit(400)),
+    reportOnly ? emptyRead : rows("claim_game_scout_briefs", (query) => query.select(BRIEF_COLUMNS).gte("race_date", today).lte("race_date", through).limit(500)),
+    rows("claim_game_watchlist", (query) => query.select(WATCH_COLUMNS).eq("user_id", userId).limit(500)),
   ]);
   if ((!reportOnly && briefsResult.missing) || watchResult.missing) throw new ClaimGameUnavailable();
 
@@ -1441,11 +1485,11 @@ async function buildSharedBoard(
   }
   const formfavKeys = [...new Set(entries.rows.map((entry) => String(entry.horse_key ?? "")).filter((key) => key.length >= 3))];
   const profiles = formfavKeys.length
-    ? await rowsIn("formfav_horse_profiles", "horse_key", formfavKeys, "*", 2000, "horse_key")
+    ? await rowsIn("formfav_horse_profiles", "horse_key", formfavKeys, PROFILE_COLUMNS, 2000, "horse_key")
     : { rows: [] as Row[], missing: false };
   const profileByKey = new Map(profiles.rows.map((row) => [String(row.horse_key), row]));
   const earlierEntries = formfavKeys.length
-    ? await rowsIn("formfav_entries", "horse_key", formfavKeys, "*", 4000)
+    ? await rowsIn("formfav_entries", "horse_key", formfavKeys, "horse_key,race_date", 4000)
     : { rows: [] as Row[], missing: false };
 
   const dayById = new Map<string, Row>();
@@ -1456,33 +1500,33 @@ async function buildSharedBoard(
   }
   const dayIds = [...dayById.keys()];
   const races = dayIds.length
-    ? await rowsIn("racing_races", "day_id", dayIds, "*", 2000)
+    ? await rowsIn("racing_races", "day_id", dayIds, RACE_COLUMNS, 2000)
     : { rows: [] as Row[], missing: false };
   const raceById = new Map(races.rows.map((race) => [String(race.id), race]));
   const raceIds = [...raceById.keys()];
   const runners = raceIds.length
-    ? await rowsIn("racing_runners", "race_id", raceIds, "*", 8000)
+    ? await rowsIn("racing_runners", "race_id", raceIds, RUNNER_COLUMNS, 8000)
     : { rows: [] as Row[], missing: false };
   const horseIds = [...new Set(runners.rows.map((runner) => String(runner.horse_id ?? "")).filter(Boolean))];
   const horses = horseIds.length
-    ? await rowsIn("racing_horses", "id", horseIds, "*", 4000)
+    ? await rowsIn("racing_horses", "id", horseIds, HORSE_COLUMNS, 4000)
     : { rows: [] as Row[], missing: false };
   const horseById = new Map(horses.rows.map((horse) => [String(horse.id), horse]));
   const trackIds = [...new Set([...dayById.values()].map((day) => String(day.track_id ?? "")).filter(Boolean))];
   const tracks = trackIds.length
-    ? await rowsIn("racing_tracks", "id", trackIds, "*", 400)
+    ? await rowsIn("racing_tracks", "id", trackIds, TRACK_COLUMNS, 400)
     : { rows: [] as Row[], missing: false };
   const trackById = new Map(tracks.rows.map((track) => [String(track.id), track]));
   const earlierRunners = horseIds.length
-    ? await rowsIn("racing_runners", "horse_id", horseIds, "*", 4000)
+    ? await rowsIn("racing_runners", "horse_id", horseIds, "horse_id,race_id", 4000)
     : { rows: [] as Row[], missing: false };
   const earlierRaceIds = [...new Set(earlierRunners.rows.map((runner) => String(runner.race_id)).filter((id) => !raceById.has(id)))];
   const earlierRaces = earlierRaceIds.length
-    ? await rowsIn("racing_races", "id", earlierRaceIds, "*", 2000)
+    ? await rowsIn("racing_races", "id", earlierRaceIds, "id,day_id", 2000)
     : { rows: [] as Row[], missing: false };
   const earlierDayIds = [...new Set(earlierRaces.rows.map((race) => String(race.day_id)).filter((id) => !dayById.has(id)))];
   const earlierDays = earlierDayIds.length
-    ? await rowsIn("racing_days", "id", earlierDayIds, "*", 400)
+    ? await rowsIn("racing_days", "id", earlierDayIds, "id,race_date", 400)
     : { rows: [] as Row[], missing: false };
   const earlierDayById = new Map(earlierDays.rows.map((day) => [String(day.id), day]));
   const earlierRaceById = new Map(earlierRaces.rows.map((race) => [String(race.id), race]));

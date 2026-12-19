@@ -20,6 +20,7 @@ const ENTRY_BATCH_ATTEMPTS = 3;
 const PAGE = 1000;
 const IN_BATCH = 100;
 const WINDOW_TTL_MS = 60_000;
+const WINDOW_STALE_MS = 10 * 60_000;
 const BOARD_COLUMNS = [
   "id",
   "report_id",
@@ -107,8 +108,13 @@ export function valueCacheGeneration() {
 
 function cachedRows(cache: Map<string, WindowSlot>, key: string) {
   const hit = cache.get(key);
-  if (!hit || Date.now() - hit.at > WINDOW_TTL_MS) return null;
+  if (!hit || Date.now() - hit.at > WINDOW_STALE_MS) return null;
   return hit.rows;
+}
+
+function windowFresh(cache: Map<string, WindowSlot>, key: string) {
+  const hit = cache.get(key);
+  return !!hit && Date.now() - hit.at <= WINDOW_TTL_MS;
 }
 
 function rememberRows(cache: Map<string, WindowSlot>, key: string, rows: Row[]) {
@@ -784,8 +790,22 @@ async function readPages(build: (from: number, to: number) => PromiseLike<{ data
 
 async function cachedOrLoad(cache: Map<string, WindowSlot>, inflight: Map<string, Promise<Row[]>>, key: string, load: () => Promise<Row[]>) {
   const hit = cachedRows(cache, key);
-  if (hit) return hit;
+  if (hit && windowFresh(cache, key)) return hit;
   const running = inflight.get(key);
+  if (hit) {
+    if (!running) {
+      const generation = cacheGeneration;
+      const job = load().then((rows) => {
+        if (generation === cacheGeneration) rememberRows(cache, key, rows);
+        return rows;
+      }).finally(() => {
+        if (inflight.get(key) === job) inflight.delete(key);
+      });
+      inflight.set(key, job);
+      void job.catch(() => undefined);
+    }
+    return hit;
+  }
   if (running) return running;
   const generation = cacheGeneration;
   const job = load().then((rows) => {

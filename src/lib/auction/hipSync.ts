@@ -6,7 +6,8 @@ import { auctionNameKey } from "./facts";
 import { catalogFetch } from "./http";
 import { extractPdfText } from "./pdfText";
 import { supabase } from "../supabase";
-import { CALENDAR_SOURCES, VERIFIED_SALES } from "./publicCalendar";
+import { dropFreshPrefix } from "../freshCache";
+import { CALENDAR_SOURCES, VERIFIED_SALES, isoToday, saleWindow } from "./publicCalendar";
 import { GOLD_COAST_PDF, GOLD_COAST_SALE, parseGoldCoastCatalog } from "./magicMillions";
 import { KEENELAND_JANUARY, fillFromHipPage, isJanuarySale, januaryKeys, mergeJanuaryHips, parseHipPage, publishedHipNumbers } from "./keenelandJanuary";
 import { HERITAGE_WINTER, heritageKeys, parseHeritageBook } from "./heritageWinter";
@@ -127,6 +128,16 @@ function keep(next: string, prior: string) {
   return prior || next;
 }
 
+async function saleStillOpen(saleId: string) {
+  const sale = await supabase.from("auction_sales").select("start_date,end_date,results_url").eq("id", saleId).maybeSingle();
+  if (sale.error || !sale.data) return true;
+  const start = typeof sale.data.start_date === "string" ? sale.data.start_date.slice(0, 10) : null;
+  const end = typeof sale.data.end_date === "string" ? sale.data.end_date.slice(0, 10) : null;
+  const when = saleWindow(start, end, isoToday());
+  if (when !== "past") return true;
+  return !sale.data.results_url;
+}
+
 async function saveHip(saleId: string, breed: "TB" | "QH", row: HouseCatalogHip & { barn?: string; inFoalTo?: string }) {
   const existing = await supabase.from("auction_hips").select("id,horse_name,sex,color,foaling_date,foaling_year,sire,dam,damsire,consignor,barn,in_foal_to,source_pdf_url").eq("sale_id", saleId).eq("hip", row.hip).maybeSingle();
   if (existing.error) throw existing.error;
@@ -155,10 +166,12 @@ async function saveHip(saleId: string, breed: "TB" | "QH", row: HouseCatalogHip 
   if (prior) {
     const updated = await supabase.from("auction_hips").update(fields).eq("id", prior.id).select("id").single();
     if (updated.error || !updated.data) throw updated.error ?? new Error("hip");
+    dropFreshPrefix(`auction-hip:${updated.data.id}`);
     return updated.data.id as string;
   }
   const inserted = await supabase.from("auction_hips").insert({ sale_id: saleId, ...fields }).select("id").single();
   if (inserted.error || !inserted.data) throw inserted.error ?? new Error("hip");
+  dropFreshPrefix(`auction-hip:${inserted.data.id}`);
   return inserted.data.id as string;
 }
 
@@ -224,6 +237,10 @@ export async function syncHouseCatalogs(load?: Loader): Promise<CatalogSyncRepor
         sources.push({ id: source.id, status: "empty", hips: 0, note: "The index did not name a sale.", url: read.url });
         continue;
       }
+      if (!(await saleStillOpen(id))) {
+        sources.push({ id: source.id, status: "empty", hips: 0, note: "The sale has finished and its results are recorded.", url: read.url });
+        continue;
+      }
       const breed = HOUSES[source.id].breed;
       let saved = 0;
       for (const row of read.catalog.hips) {
@@ -280,6 +297,7 @@ export async function syncGoldCoastCatalog() {
     .maybeSingle();
   if (sale.error || !sale.data) return { hips: 0, note: "The Gold Coast Yearling Sale is not on file." };
   const saleId = sale.data.id as string;
+  if (!(await saleStillOpen(saleId))) return { hips: 0, note: "The Gold Coast sale has finished and its results are recorded." };
   let saved = 0;
   for (let index = 0; index < hips.length; index += 50) {
     for (const row of hips.slice(index, index + 50)) {
@@ -372,8 +390,11 @@ async function readKeenelandJanuaryCatalog() {
     // A mare with no covering line stays blank until a hip page is read.
   }
   const hips = mergeJanuaryHips({ barnText, consignorText, coveringText });
-  const ids = await saleIdsFor(KEENELAND_JANUARY.houseSlug, KEENELAND_JANUARY.year, (row) => isJanuarySale(row.name, KEENELAND_JANUARY.year, row.start_date) || row.sale_code === KEENELAND_JANUARY.saleCode);
-  if (!ids.length) return { hips: 0, note: "The Keeneland January sale is not on file." };
+  const found = await saleIdsFor(KEENELAND_JANUARY.houseSlug, KEENELAND_JANUARY.year, (row) => isJanuarySale(row.name, KEENELAND_JANUARY.year, row.start_date) || row.sale_code === KEENELAND_JANUARY.saleCode);
+  const ids = [];
+  for (const id of found) if (await saleStillOpen(id)) ids.push(id);
+  if (!found.length) return { hips: 0, note: "The Keeneland January sale is not on file." };
+  if (!ids.length) return { hips: 0, note: "The Keeneland January sale has finished and its results are recorded." };
   await saveJanuaryHips(ids, hips);
   const have = new Set(hips.map((row) => row.hip));
   for (const hip of publishedHipNumbers()) {
@@ -415,8 +436,11 @@ export async function syncHeritageWinterCatalog() {
   }
   const unique = [...new Map(hips.map((row) => [row.hip, row])).values()];
   if (!unique.length) return { hips: 0, note: "The Heritage Winter catalog did not list any hips." };
-  const ids = await saleIdsFor(HERITAGE_WINTER.houseSlug, HERITAGE_WINTER.year, (row) => row.sale_code === HERITAGE_WINTER.saleCode);
-  if (!ids.length) return { hips: 0, note: "The Heritage Winter Mixed Sale is not on file." };
+  const found = await saleIdsFor(HERITAGE_WINTER.houseSlug, HERITAGE_WINTER.year, (row) => row.sale_code === HERITAGE_WINTER.saleCode);
+  const ids = [];
+  for (const id of found) if (await saleStillOpen(id)) ids.push(id);
+  if (!found.length) return { hips: 0, note: "The Heritage Winter Mixed Sale is not on file." };
+  if (!ids.length) return { hips: 0, note: "The Heritage Winter sale has finished and its results are recorded." };
   for (const saleId of ids) {
     for (const row of unique) {
       await saveHip(saleId, "QH", {
@@ -462,6 +486,12 @@ export function runHouseCatalogs(load?: Loader) {
         await syncHeritageWinterCatalog();
       } catch (error) {
         console.error("[auction] Heritage Winter catalogue:", String((error as Error)?.message ?? "not saved").slice(0, 180));
+      }
+      try {
+        const { warmUpcomingHipPages } = await import("../../routes/auction.js");
+        await warmUpcomingHipPages();
+      } catch (error) {
+        console.error("[auction] hip cache:", String((error as Error)?.message ?? "not refreshed").slice(0, 180));
       }
       return report;
     })

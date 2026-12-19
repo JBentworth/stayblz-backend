@@ -1,3 +1,9 @@
+# Cold loads stay on the last good answer
+
+Pre-merge `main` on 2026-12-19 was `7729d83d4926e7c8f82a40efbfc45372ef45d082`. The Claim Game board, dashboard growth, nomination lists, auction hip pages, and hip detail return the last good answer while a refresh runs. The shared Claim Game board and upcoming or live sale hip pages are rebuilt in the background. A finished sale with recorded results is not synced or warmed again. Hip detail reads the sale and media together. No migration.
+
+To roll this back, deploy `7729d83d4926e7c8f82a40efbfc45372ef45d082` and reload. No tables change.
+
 # Search and stats from stored results
 
 Pre-merge `main` on 2026-12-19 was `a00e330b100848a875cd4a0717fcfaf152bd5304`. Search, jockey and trainer stats, runner stats, and track bias are counted from stored final results first. A stored FormFav stats body is next. FormFav is called only when both are missing. No new table. Nothing is invented.

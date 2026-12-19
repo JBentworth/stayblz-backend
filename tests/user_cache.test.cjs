@@ -20,3 +20,32 @@ test("a saved answer is reused until that person writes", async () => {
   delete process.env.USER_CACHE;
   cache.clearUserCache();
 });
+
+test("a stale per-person answer is returned while the next read refreshes", async () => {
+  process.env.USER_CACHE = "on";
+  const cache = require("../dist/lib/userCache");
+  cache.clearUserCache();
+  const realNow = Date.now;
+  let now = realNow();
+  Date.now = () => now;
+  let loads = 0;
+  const load = async () => {
+    loads += 1;
+    return { n: loads };
+  };
+  try {
+    const first = await cache.rememberUser("person-2", "growth", load);
+    assert.deepEqual(first, { n: 1 });
+    now += 21_000;
+    const stale = await cache.rememberUser("person-2", "growth", load);
+    assert.deepEqual(stale, { n: 1 });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(loads, 2);
+    const refreshed = await cache.rememberUser("person-2", "growth", load);
+    assert.deepEqual(refreshed, { n: 2 });
+  } finally {
+    Date.now = realNow;
+    delete process.env.USER_CACHE;
+    cache.clearUserCache();
+  }
+});
