@@ -1,3 +1,9 @@
+# Nominations shop list includes stored stake facts
+
+Pre-merge `main` on 2026-12-19 was `100a371071c1b45eeb86e9c8ca020747b64157c9`. `GET /api/nominations/races` still returns every field it returned before. Each race card also includes the stored trials text, finals text, eligibility note, race end date, added purse, estimated purse, and official page. Each deadline on that card keeps `dueOn` and `label`, and also includes the amount, the kind, and the due note. No migration. The values were already stored.
+
+To roll this back, deploy `100a371071c1b45eeb86e9c8ca020747b64157c9` and reload. No tables change.
+
 # Import a Claim Game value report by hand
 
 Pre-merge `main` on 2026-12-19 was `7afc0ee557037af757c82d50bf1110142da98820`. This release adds Actions → "Import Claim Game value report". A manual run downloads an HTTPS `report_url` and saves it with the same `importValueReport` function as `POST /api/claim-game/value-reports`. The report JSON is not in the repository. The workflow does not run on push, does not apply migrations, does not change `.env` or flags, does not reload the API, and does not gather horses.
