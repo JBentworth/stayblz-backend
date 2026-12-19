@@ -1,3 +1,11 @@
+# Claim Game value report uses smaller batches
+
+Pre-merge `main` on 2026-12-19 was `1a2921bb0780b4d71f15001e5573a8213aeb3fcb`. This release saves an imported Claim Game value report in batches of 25 horses. Each batch may take up to 60 seconds, and a timeout or network error is tried again up to 3 times. The report row is written first, then the horses, then any horse that file no longer includes is removed from that report. The saved counts, `raw` horse rows, and displayed value fields stay the same. A save failure still answers `The value report couldn't be saved. Try again.` The server log prints the batch number and a redacted database code and hint. No migration. The existing value tables are enough.
+
+This pull request does not start Actions → "Import Claim Game value report" and does not write the December 18 report.
+
+To roll this back, deploy `1a2921bb0780b4d71f15001e5573a8213aeb3fcb` and reload. No tables change. Horses already saved stay. A later import of the same file still updates those horses.
+
 # Claim Game value report saves in batches
 
 Pre-merge `main` on 2026-12-19 was `de8e76b98725d809c02e1ccf16f7e769bd062f67`. This release saves an imported Claim Game value report in batches of 100 horses. The report row is written first, then the horses, then any horse that file no longer includes is removed from that report. The saved counts, `raw` horse rows, and displayed value fields stay the same. A save failure still answers `The value report couldn't be saved. Try again.` The server log prints a redacted database code and hint. No migration. The existing value tables are enough.

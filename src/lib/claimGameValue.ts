@@ -13,8 +13,10 @@ const TIERS = ["$50k+", "$25k-$49k", "$10k-$24k", "Under $10k"] as const;
 const CATEGORIES = ["breeding_future", "ridgling", "unverified", "gelding"] as const;
 const REVIEW = ["new", "shortlisted", "watching", "claimed", "dismissed"] as const;
 const ENTRY_LIMIT = 5000;
-const ENTRY_BATCH = 100;
+const ENTRY_BATCH = 25;
 const KEY_PAGE = 1000;
+const ENTRY_BATCH_TIMEOUT_MS = 60_000;
+const ENTRY_BATCH_ATTEMPTS = 3;
 
 type Row = Record<string, any>;
 
@@ -494,6 +496,45 @@ function failSave(step: string, error: { code?: string; message?: string; hint?:
   throw new ClaimGameUnavailable("The value report couldn't be saved. Try again.");
 }
 
+function transientSave(error: { name?: string; code?: string; message?: string } | null | undefined) {
+  if (!error || schemaMissing(error)) return false;
+  const name = String(error.name ?? "");
+  const code = String(error.code ?? "");
+  const message = String(error.message ?? "");
+  if (name === "TimeoutError" || name === "AbortError") return true;
+  if (["57014", "08000", "08003", "08006", "57P01"].includes(code)) return true;
+  return /timeout|aborted|fetch failed|network|econnreset|etimedout|socket hang up/i.test(`${name} ${message}`);
+}
+
+function retryDelay(attempt: number) {
+  if (process.env.NODE_ENV === "test") return 0;
+  return attempt === 1 ? 1_000 : 2_000;
+}
+
+function sleep(ms: number) {
+  return ms > 0 ? new Promise((resolve) => setTimeout(resolve, ms)) : Promise.resolve();
+}
+
+async function upsertEntryBatch(batch: Row[], label: string) {
+  let lastError: { name?: string; code?: string; message?: string; hint?: string } | null = null;
+  for (let attempt = 1; attempt <= ENTRY_BATCH_ATTEMPTS; attempt += 1) {
+    try {
+      const saved = await supabase
+        .from("claim_game_value_entries")
+        .upsert(batch, { onConflict: "entry_key" })
+        .abortSignal(AbortSignal.timeout(ENTRY_BATCH_TIMEOUT_MS));
+      if (!saved.error) return;
+      lastError = saved.error;
+    } catch (error) {
+      lastError = error as { name?: string; code?: string; message?: string; hint?: string };
+    }
+    if (!transientSave(lastError) || attempt === ENTRY_BATCH_ATTEMPTS) failSave(`entries ${label}`, lastError);
+    console.error(`[claim-game] value report ${label} timed out, retrying ${attempt}/${ENTRY_BATCH_ATTEMPTS}: ${saveHint(lastError)}`);
+    await sleep(retryDelay(attempt));
+  }
+  failSave(`entries ${label}`, lastError);
+}
+
 async function entryKeys(reportId?: string) {
   const keys: string[] = [];
   for (let from = 0; ; from += KEY_PAGE) {
@@ -543,10 +584,15 @@ export async function importValueReport(userId: string, body: unknown) {
   let already = 0;
   for (const key of incoming) if (alreadyKeys.has(key)) already += 1;
 
+  const totalBatches = Math.max(1, Math.ceil(entries.length / ENTRY_BATCH));
   for (let index = 0; index < entries.length; index += ENTRY_BATCH) {
+    const batchNumber = Math.floor(index / ENTRY_BATCH) + 1;
+    const label = `batch ${batchNumber}/${totalBatches}`;
     const batch = entries.slice(index, index + ENTRY_BATCH).map((entry) => ({ ...entry, report_id: reportId, updated_at: now }));
-    const saved = await supabase.from("claim_game_value_entries").upsert(batch, { onConflict: "entry_key" });
-    if (saved.error) failSave("entries", saved.error);
+    await upsertEntryBatch(batch, label);
+    if (batchNumber % 10 === 0 || batchNumber === totalBatches) {
+      console.log(`[claim-game] value report saved ${label}`);
+    }
   }
 
   const stored = await entryKeys(reportId);
