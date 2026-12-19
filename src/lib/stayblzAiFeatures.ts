@@ -69,11 +69,29 @@ const MISSING_LABELS: Record<string, string> = {
   horseId: "Horse",
 };
 
+function looksLikeFieldKey(value: string) {
+  if (!value || value.length > 80) return false;
+  const first = value.charCodeAt(0);
+  if (first < 97 || first > 122) return false;
+  let sawUpper = false;
+  let sawUnderscore = false;
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    const lower = code >= 97 && code <= 122;
+    const upper = code >= 65 && code <= 90;
+    const digit = code >= 48 && code <= 57;
+    if (upper) sawUpper = true;
+    else if (code === 95) sawUnderscore = true;
+    else if (!lower && !digit) return false;
+  }
+  return sawUpper || sawUnderscore;
+}
+
 function plainMissingLabel(value: string) {
   const trimmed = value.trim();
   if (!trimmed) return "";
   if (MISSING_LABELS[trimmed]) return MISSING_LABELS[trimmed];
-  if (/^[a-z]+(?:[A-Z][A-Za-z0-9]*)+$/.test(trimmed) || /^[a-z]+(?:_[a-z0-9]+)+$/.test(trimmed)) {
+  if (looksLikeFieldKey(trimmed)) {
     const words = trimmed.replace(/_/g, " ").replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase();
     return words.charAt(0).toUpperCase() + words.slice(1);
   }
