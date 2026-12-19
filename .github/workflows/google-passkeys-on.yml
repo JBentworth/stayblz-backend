@@ -1,0 +1,104 @@
+# Turns Face ID / passkey sign-in on for the API and reloads pm2. Run by hand:
+# Actions → "Turn on Google and Face ID sign-in" → Run workflow.
+#
+# FEATURE_PASSKEYS is set to exactly on. Google sign-in stays off unless the Google box is checked
+# and GOOGLE_OAUTH_CLIENT_ID is given or already in the server .env.
+# The client id and secret come from this repo's Actions secrets, or stay as they already are in .env:
+#   GOOGLE_OAUTH_CLIENT_ID
+#   GOOGLE_OAUTH_CLIENT_SECRET   optional, only for the authorization-code flow
+# A secret that is missing or empty is skipped. Values are never printed.
+# Apply migrations/202612280006_google_and_passkeys.sql first (Actions → "Apply Google and passkeys database").
+# This workflow does not apply SQL, does not deploy code, and does not start itself.
+# Leave WEBAUTHN_RP_ID, WEBAUTHN_ORIGIN, and WEBAUTHN_RP_NAME unset so the relying party stays https://stayblz-app.com.
+# Leave the Supabase Auth Google provider off.
+name: Turn on Google and Face ID sign-in
+
+on:
+  workflow_dispatch:
+    inputs:
+      google:
+        description: "Also turn Google sign-in on when a client id is provided or already in .env"
+        type: boolean
+        default: false
+
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Turn the flags on and reload the API
+        uses: appleboy/ssh-action@v1
+        env:
+          NEW_GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_OAUTH_CLIENT_ID }}
+          NEW_GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_OAUTH_CLIENT_SECRET }}
+          GOOGLE_ON: ${{ inputs.google }}
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ${{ secrets.EC2_USER }}
+          key: ${{ secrets.EC2_SSH_KEY }}
+          command_timeout: 5m
+          envs: NEW_GOOGLE_CLIENT_ID,NEW_GOOGLE_CLIENT_SECRET,GOOGLE_ON
+          script: |
+            set -eu
+            cd ~/stayblz-backend
+            touch .env
+            umask 077
+            cp .env ".env.before-google-passkeys-$(date -u +%Y%m%d%H%M%S)"
+            # Replace or add one line. The value is never echoed.
+            put() {
+              [ -n "$2" ] || { echo "skipped $1 (no value given)"; return 0; }
+              grep -v "^$1=" .env > .env.next || true
+              printf '%s=%s\n' "$1" "$2" >> .env.next
+              cat .env.next > .env
+              rm -f .env.next
+              echo "set $1"
+            }
+            has() { grep -q "^$1=." .env; }
+            put GOOGLE_OAUTH_CLIENT_ID "${NEW_GOOGLE_CLIENT_ID:-}"
+            put GOOGLE_OAUTH_CLIENT_SECRET "${NEW_GOOGLE_CLIENT_SECRET:-}"
+            put FEATURE_PASSKEYS on
+            want_google=no
+            if [ "${GOOGLE_ON:-}" = "true" ]; then
+              if has GOOGLE_OAUTH_CLIENT_ID; then
+                put FEATURE_GOOGLE_SIGNIN on
+                want_google=yes
+              else
+                echo "::warning::Google sign-in left off: GOOGLE_OAUTH_CLIENT_ID is missing."
+              fi
+            fi
+            unset NEW_GOOGLE_CLIENT_ID NEW_GOOGLE_CLIENT_SECRET
+            healthy() {
+              for i in 1 2 3 4 5 6 7 8 9 10; do
+                if curl -fsS localhost:4000/api/health >/dev/null 2>&1; then return 0; fi
+                sleep 3
+              done
+              return 1
+            }
+            export RENDER_GIT_COMMIT=$(git rev-parse HEAD)
+            pm2 reload ecosystem.config.cjs --update-env
+            pm2 save
+            healthy
+            # pm2 can keep an old copy of a setting that wins over .env; then start once with a clean environment.
+            names="FEATURE_PASSKEYS FEATURE_GOOGLE_SIGNIN GOOGLE_OAUTH_CLIENT_ID GOOGLE_OAUTH_CLIENT_SECRET"
+            sleep 2
+            if pm2 logs stayblz-api --lines 40 --nostream 2>/dev/null | grep "different value for" | grep -qE "FEATURE_PASSKEYS|FEATURE_GOOGLE_SIGNIN|GOOGLE_OAUTH"; then
+              echo "pm2 held old copies: starting the API once with a clean environment"
+              clean=""
+              for n in $names; do clean="$clean -u $n"; done
+              env $clean pm2 delete stayblz-api
+              env $clean pm2 start ecosystem.config.cjs
+              pm2 save
+              healthy
+            fi
+            curl -fsS localhost:4000/api/health
+            echo
+            features=$(curl -fsS localhost:4000/api/features)
+            echo "$features"
+            if ! echo "$features" | grep -q '"passkeys":true'; then
+              echo "::error::Passkeys are still off after the reload. Check: pm2 logs stayblz-api --lines 50"
+              exit 1
+            fi
+            if [ "$want_google" = yes ] && ! echo "$features" | grep -q '"googleSignIn":true'; then
+              echo "::error::Google sign-in is still off after the reload. Check: pm2 logs stayblz-api --lines 50"
+              exit 1
+            fi
