@@ -4,6 +4,14 @@ Pre-merge `main` on 2026-12-19 was `100a371071c1b45eeb86e9c8ca020747b64157c9`. `
 
 To roll this back, deploy `100a371071c1b45eeb86e9c8ca020747b64157c9` and reload. No tables change.
 
+# Set a Stayblz platform role by hand
+
+Pre-merge `main` on 2026-12-19 was `4691e45d0ee71eaf29ff790dc0671e0da4283650`. This release adds Actions → "Set Stayblz platform role". A manual run sets `platform_role` for exactly one active account. The operator passes `target_email` and `target_role` (`member`, `admin`, or `superadmin`). `member` is stored as `customer`. The run calls `public.set_platform_role` through `DATABASE_URL` on the API server and does not print that URL. The API key cannot change a platform role. The workflow does not run on push, does not change `.env` or flags, does not reload the API, and does not import a Claim Game report.
+
+This pull request does not start that workflow and does not change any account.
+
+To roll this back, deploy `4691e45d0ee71eaf29ff790dc0671e0da4283650` and reload. No tables change. A role already changed by a later run stays until someone sets it back with the same function.
+
 # Import a Claim Game value report by hand
 
 Pre-merge `main` on 2026-12-19 was `7afc0ee557037af757c82d50bf1110142da98820`. This release adds Actions → "Import Claim Game value report". A manual run downloads an HTTPS `report_url` and saves it with the same `importValueReport` function as `POST /api/claim-game/value-reports`. The report JSON is not in the repository. The workflow does not run on push, does not apply migrations, does not change `.env` or flags, does not reload the API, and does not gather horses.
