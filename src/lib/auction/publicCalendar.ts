@@ -362,7 +362,8 @@ export function readSourcePage(sourceId: string, html: string): CalendarSale[] {
       for (const match of text.matchAll(DISCOVER)) {
         const name = match[1].replace(/\s+/g, " ").trim();
         if (/entries|deadline|information|catalogued/i.test(name)) continue;
-        if ([...found.values()].some((item) => item.name.toLowerCase() === name.toLowerCase())) continue;
+        const plain = name.toLowerCase().replace(/^in[\s-]+person\s+/, "");
+        if ([...found.values()].some((item) => item.name.toLowerCase().replace(/^in[\s-]+person\s+/, "") === plain)) continue;
         const dated = readDate(match[2]);
         if (!dated || dated.year < 2026 || dated.year > 2029) continue;
         const saleCode = codeFrom(name);
@@ -426,8 +427,8 @@ async function saveSale(item: CalendarSale, syncedAt: string) {
     source: "calendar",
     location: item.location,
     country: item.country,
-    listed_hips: item.listedHips,
     last_synced_at: syncedAt,
+    ...(item.listedHips != null ? { listed_hips: item.listedHips } : {}),
   };
   const base = {
     name: item.name,
@@ -440,7 +441,8 @@ async function saveSale(item: CalendarSale, syncedAt: string) {
   };
   const write = async (fields: Record<string, unknown>) => {
     if (existing.data) {
-      const updated = await supabase.from("auction_sales").update(fields).eq("id", existing.data.id).select("id").single();
+      const { results_url: _results, ...kept } = fields;
+      const updated = await supabase.from("auction_sales").update(kept).eq("id", existing.data.id).select("id").single();
       return { error: updated.error, created: false };
     }
     const inserted = await supabase.from("auction_sales").insert({ house_id: id, sale_code: item.saleCode, year: item.year, ...fields }).select("id").single();

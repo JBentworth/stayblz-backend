@@ -7,7 +7,9 @@ import { catalogFetch } from "./http";
 import { extractPdfText } from "./pdfText";
 import { supabase } from "../supabase";
 import { CALENDAR_SOURCES, VERIFIED_SALES } from "./publicCalendar";
-import { GOLD_COAST_PDF, GOLD_COAST_SALE, goldCoastKeys, parseGoldCoastCatalog } from "./magicMillions";
+import { GOLD_COAST_PDF, GOLD_COAST_SALE, parseGoldCoastCatalog } from "./magicMillions";
+import { KEENELAND_JANUARY, fillFromHipPage, isJanuarySale, januaryKeys, mergeJanuaryHips, parseHipPage, publishedHipNumbers } from "./keenelandJanuary";
+import { HERITAGE_WINTER, heritageKeys, parseHeritageBook } from "./heritageWinter";
 import {
   catalogDocument,
   isCatalogHouse,
@@ -122,11 +124,11 @@ async function saleId(slug: CatalogHouse, catalog: HouseCatalog, url: string) {
 }
 
 function keep(next: string, prior: string) {
-  return next || prior;
+  return prior || next;
 }
 
-async function saveHip(saleId: string, breed: "TB" | "QH", row: HouseCatalogHip) {
-  const existing = await supabase.from("auction_hips").select("id,horse_name,sex,color,foaling_date,foaling_year,sire,dam,damsire,consignor,source_pdf_url").eq("sale_id", saleId).eq("hip", row.hip).maybeSingle();
+async function saveHip(saleId: string, breed: "TB" | "QH", row: HouseCatalogHip & { barn?: string; inFoalTo?: string }) {
+  const existing = await supabase.from("auction_hips").select("id,horse_name,sex,color,foaling_date,foaling_year,sire,dam,damsire,consignor,barn,in_foal_to,source_pdf_url").eq("sale_id", saleId).eq("hip", row.hip).maybeSingle();
   if (existing.error) throw existing.error;
   const prior = existing.data;
   const fields = {
@@ -136,8 +138,8 @@ async function saveHip(saleId: string, breed: "TB" | "QH", row: HouseCatalogHip)
     horse_name: keep(row.horseName, prior?.horse_name ?? "").slice(0, 80),
     sex: keep(row.sex, prior?.sex ?? "").slice(0, 20),
     color: keep(row.color, prior?.color ?? "").slice(0, 40),
-    foaling_date: row.foalingDate || prior?.foaling_date || null,
-    foaling_year: row.foalingYear || prior?.foaling_year || null,
+    foaling_date: prior?.foaling_date || row.foalingDate || null,
+    foaling_year: prior?.foaling_year || row.foalingYear || null,
     sire: keep(row.sire, prior?.sire ?? "").slice(0, 80),
     dam: keep(row.dam, prior?.dam ?? "").slice(0, 80),
     damsire: keep(row.damsire, prior?.damsire ?? "").slice(0, 80),
@@ -145,7 +147,9 @@ async function saveHip(saleId: string, breed: "TB" | "QH", row: HouseCatalogHip)
     sire_key: auctionNameKey(keep(row.sire, prior?.sire ?? "")),
     dam_key: auctionNameKey(keep(row.dam, prior?.dam ?? "")),
     consignor: keep(row.consignor, prior?.consignor ?? "").slice(0, 160),
-    source_pdf_url: (row.catalogUrl || prior?.source_pdf_url || "").slice(0, 500),
+    barn: keep(row.barn ?? "", prior?.barn ?? "").slice(0, 40),
+    in_foal_to: keep(row.inFoalTo ?? "", prior?.in_foal_to ?? "").slice(0, 80),
+    source_pdf_url: (prior?.source_pdf_url || row.catalogUrl || "").slice(0, 500),
     fetched_at: new Date().toISOString(),
   };
   if (prior) {
@@ -171,10 +175,15 @@ async function saveResult(saleId: string, hipId: string, row: HouseCatalogHip, u
     source: "catalog",
     source_url: (url || row.catalogUrl).slice(0, 500),
   };
-  const existing = await supabase.from("sales_history").select("id").eq("hip_id", hipId).maybeSingle();
+  const existing = await supabase.from("sales_history").select("id,status,price,buyer").eq("hip_id", hipId).maybeSingle();
   if (existing.error) throw existing.error;
   if (existing.data) {
-    const updated = await supabase.from("sales_history").update(fields).eq("id", existing.data.id);
+    const kept = {
+      status: existing.data.status || fields.status,
+      price: existing.data.price ?? fields.price,
+      buyer: existing.data.buyer || fields.buyer,
+    };
+    const updated = await supabase.from("sales_history").update(kept).eq("id", existing.data.id);
     if (updated.error) throw updated.error;
     return;
   }
@@ -273,29 +282,141 @@ export async function syncGoldCoastCatalog() {
   const saleId = sale.data.id as string;
   let saved = 0;
   for (let index = 0; index < hips.length; index += 50) {
-    const chunk = hips.slice(index, index + 50).map((row) => ({
-      sale_id: saleId,
-      breed: "TB",
-      hip: row.hip,
-      hip_num: Number(row.hip) || null,
-      horse_name: row.horseName,
-      sex: row.sex,
-      color: row.color,
-      foaling_date: row.foalingDate,
-      foaling_year: row.foalingYear,
-      sire: row.sire,
-      dam: row.dam,
-      consignor: row.consignor,
-      source_pdf_url: row.catalogUrl,
-      fetched_at: new Date().toISOString(),
-      ...goldCoastKeys(row),
-    }));
-    const written = await supabase.from("auction_hips").upsert(chunk, { onConflict: "sale_id,hip" });
-    if (written.error) throw written.error;
-    saved += chunk.length;
+    for (const row of hips.slice(index, index + 50)) {
+      await saveHip(saleId, "TB", {
+        hip: row.hip,
+        horseName: row.horseName,
+        sex: row.sex,
+        color: row.color,
+        foalingDate: row.foalingDate,
+        foalingYear: row.foalingYear,
+        sire: row.sire,
+        dam: row.dam,
+        damsire: "",
+        consignor: row.consignor,
+        session: "",
+        catalogUrl: row.catalogUrl,
+        price: null,
+        currency: "USD",
+        buyer: "",
+        status: "",
+      });
+      saved += 1;
+    }
   }
   await supabase.from("auction_sales").update({ listed_hips: saved, last_synced_at: new Date().toISOString() }).eq("id", saleId);
   return { hips: saved, note: "Gold Coast yearling lots were read from the published catalogue." };
+}
+
+async function pdfText(url: string, maxBytes: number) {
+  const response = await catalogFetch(url, { timeoutMs: 90_000, maxBytes });
+  if (response.body.subarray(0, 4).toString("latin1") !== "%PDF") return "";
+  return extractPdfText(response.body, 6_000_000);
+}
+
+async function saleIdsFor(houseSlug: string, year: number, match: (row: { sale_code: string; name: string; start_date: string | null }) => boolean) {
+  const house = await supabase.from("auction_houses").select("id").eq("slug", houseSlug).maybeSingle();
+  if (house.error || !house.data) return [];
+  const sales = await supabase.from("auction_sales").select("id,sale_code,name,start_date").eq("house_id", house.data.id).eq("year", year).limit(40);
+  if (sales.error) throw sales.error;
+  return ((sales.data ?? []) as { id: string; sale_code: string; name: string; start_date: string | null }[]).filter(match).map((row) => row.id);
+}
+
+/** Store the published Keeneland January catalog. Hip pages fill pedigree blanks and never replace a stored field. */
+export async function syncKeenelandJanuaryCatalog() {
+  if (process.env.NODE_ENV === "test") return { hips: 0, note: "The Keeneland January catalogue was not read in tests." };
+  const barnText = await pdfText(KEENELAND_JANUARY.barnIndex, 4_000_000);
+  const consignorText = await pdfText(KEENELAND_JANUARY.consignorIndex, 4_000_000);
+  const hips = mergeJanuaryHips({ barnText, consignorText });
+  const have = new Set(hips.map((row) => row.hip));
+  for (const hip of publishedHipNumbers()) {
+    if (have.has(hip)) continue;
+    try {
+      const page = parseHipPage(await pdfText(KEENELAND_JANUARY.hipPdf(hip), 2_000_000), hip);
+      if (page) hips.push(page);
+    } catch {
+      // A missing supplement page is not a catalogued horse.
+    }
+  }
+  for (const row of hips) {
+    if (row.dam && row.damsire && (row.sex !== "mare" || row.inFoalTo)) continue;
+    try {
+      const page = parseHipPage(await pdfText(row.catalogUrl, 2_000_000), row.hip);
+      if (page) fillFromHipPage(row, page);
+    } catch {
+      // The index row stays. A later pass can fill the hip page.
+    }
+  }
+  const ids = await saleIdsFor(KEENELAND_JANUARY.houseSlug, KEENELAND_JANUARY.year, (row) => isJanuarySale(row.name, KEENELAND_JANUARY.year, row.start_date) || row.sale_code === KEENELAND_JANUARY.saleCode);
+  if (!ids.length) return { hips: 0, note: "The Keeneland January sale is not on file." };
+  for (const saleId of ids) {
+    for (const row of hips) {
+      await saveHip(saleId, "TB", {
+        hip: row.hip,
+        horseName: row.horseName,
+        sex: row.sex,
+        color: row.color,
+        foalingDate: null,
+        foalingYear: row.foalingYear,
+        sire: row.sire,
+        dam: row.dam,
+        damsire: row.damsire,
+        consignor: row.consignor,
+        session: row.session,
+        catalogUrl: row.catalogUrl,
+        price: null,
+        currency: "USD",
+        buyer: "",
+        status: "",
+        barn: row.barn,
+        inFoalTo: row.inFoalTo,
+      });
+    }
+    await supabase.from("auction_sales").update({ listed_hips: hips.length, last_synced_at: new Date().toISOString() }).eq("id", saleId);
+  }
+  return { hips: hips.length, note: "Keeneland January hips were read from the published catalog." };
+}
+
+/** Store the published Heritage Place Winter Mixed catalog. */
+export async function syncHeritageWinterCatalog() {
+  if (process.env.NODE_ENV === "test") return { hips: 0, note: "The Heritage Winter catalogue was not read in tests." };
+  const hips = [];
+  for (const [index, url] of HERITAGE_WINTER.books.entries()) {
+    try {
+      const text = await pdfText(url, 12_000_000);
+      hips.push(...parseHeritageBook(text, `Session ${index + 1}`, url));
+    } catch {
+      // One book that is not published yet does not drop the others.
+    }
+  }
+  const unique = [...new Map(hips.map((row) => [row.hip, row])).values()];
+  if (!unique.length) return { hips: 0, note: "The Heritage Winter catalog did not list any hips." };
+  const ids = await saleIdsFor(HERITAGE_WINTER.houseSlug, HERITAGE_WINTER.year, (row) => row.sale_code === HERITAGE_WINTER.saleCode);
+  if (!ids.length) return { hips: 0, note: "The Heritage Winter Mixed Sale is not on file." };
+  for (const saleId of ids) {
+    for (const row of unique) {
+      await saveHip(saleId, "QH", {
+        hip: row.hip,
+        horseName: row.horseName,
+        sex: row.sex,
+        color: row.color,
+        foalingDate: null,
+        foalingYear: row.foalingYear,
+        sire: row.sire,
+        dam: row.dam,
+        damsire: row.damsire,
+        consignor: row.consignor,
+        session: row.session,
+        catalogUrl: row.catalogUrl,
+        price: null,
+        currency: "USD",
+        buyer: "",
+        status: "",
+      });
+    }
+    await supabase.from("auction_sales").update({ listed_hips: unique.length, last_synced_at: new Date().toISOString() }).eq("id", saleId);
+  }
+  return { hips: unique.length, note: "Heritage Winter hips were read from the published session books." };
 }
 
 export function runHouseCatalogs(load?: Loader) {
@@ -307,6 +428,16 @@ export function runHouseCatalogs(load?: Loader) {
         await syncGoldCoastCatalog();
       } catch (error) {
         console.error("[auction] Gold Coast catalogue:", String((error as Error)?.message ?? "not saved").slice(0, 180));
+      }
+      try {
+        await syncKeenelandJanuaryCatalog();
+      } catch (error) {
+        console.error("[auction] Keeneland January catalogue:", String((error as Error)?.message ?? "not saved").slice(0, 180));
+      }
+      try {
+        await syncHeritageWinterCatalog();
+      } catch (error) {
+        console.error("[auction] Heritage Winter catalogue:", String((error as Error)?.message ?? "not saved").slice(0, 180));
       }
       return report;
     })

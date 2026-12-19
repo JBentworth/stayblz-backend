@@ -84,7 +84,7 @@ function handle(make: (req: Request) => () => Promise<unknown>) {
     try {
       run = make(req);
     } catch (e) {
-      if (e instanceof Invalid) return void res.status(400).json({ error: "Invalid FormFav request." });
+      if (e instanceof Invalid) return void res.status(400).json({ error: "That racing lookup isn't valid." });
       throw e;
     }
     if (!ff.formFavAllowed((req as AuthenticatedRequest).user.id)) {
@@ -97,8 +97,8 @@ function handle(make: (req: Request) => () => Promise<unknown>) {
     } catch (e) {
       if (e instanceof ff.FormFavError && e.status === 404) return void res.status(404).json({ error: "Not found." });
       if (e instanceof ff.FormFavError && e.status === 400)
-        return void res.status(400).json({ error: "Invalid FormFav request." });
-      res.status(503).json({ error: "FormFav data isn't available right now." });
+        return void res.status(400).json({ error: "That racing lookup isn't valid." });
+      res.status(503).json({ error: "Stayblz Racing Data isn't available right now." });
     }
   });
 }

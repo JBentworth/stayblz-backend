@@ -11,7 +11,8 @@ import { sourceLine, type CatalogSourceLine } from "../lib/auction/catalogMatch"
 import { featureGate, featureOn } from "../lib/features";
 import { ingestJob, parseIngestRequest, startIngestJob } from "../lib/auction/ingest";
 import { houseContact, isoToday, knownSale, latestCalendarRun, orderSales, runPublicCalendar, saleIsShown, saleWindow, VERIFIED_SALES } from "../lib/auction/publicCalendar";
-import { latestCatalogSync, runHouseCatalogs, syncGoldCoastCatalog } from "../lib/auction/hipSync";
+import { latestCatalogSync, runHouseCatalogs, syncGoldCoastCatalog, syncHeritageWinterCatalog, syncKeenelandJanuaryCatalog } from "../lib/auction/hipSync";
+import { isJanuarySale, januarySession, saleNameKey } from "../lib/auction/keenelandJanuary";
 import { samplePublicIndexes } from "../lib/auction/hipCrawl";
 import { catalogSheet, type CatalogParagraph } from "../lib/auction/pdfEmphasis";
 import { suggestionsForHorse } from "../lib/auction/catalogLookup";
@@ -474,16 +475,17 @@ publicRouter.get(
   readLimit,
   asyncRoute(async (req, res) => {
     if (!isUuid(req.params.id)) return res.status(404).json({ error: "Sale not found." });
-    const sale = await supabase.from("auction_sales").select("id,sale_code,year").eq("id", req.params.id).maybeSingle();
+    const sale = await supabase.from("auction_sales").select("id,sale_code,year,name,start_date,house_id").eq("id", req.params.id).maybeSingle();
     if (sale.error) return down(res, sale.error);
     if (!sale.data) return res.status(404).json({ error: "Sale not found." });
+    const saleRow = sale.data;
     const page = pageOf(req);
     if (page == null) return res.status(400).json({ error: "Page isn't valid." });
     const q = typeof req.query.q === "string" ? req.query.q.replace(/[%_\\,()*]/g, " ").replace(/\s+/g, " ").trim().slice(0, 60) : "";
     const sex = typeof req.query.sex === "string" ? req.query.sex.replace(/[%_\\,()*]/g, "").trim().slice(0, 20) : "";
     let query = supabase
       .from("auction_hips")
-      .select("id,hip,horse_name,sire,dam,damsire,sex,color,foaling_date,foaling_year,consignor,barn,source_pdf_url,hip_num")
+      .select("id,hip,horse_name,sire,dam,damsire,sex,color,foaling_date,foaling_year,consignor,barn,in_foal_to,source_pdf_url,hip_num")
       .eq("sale_id", req.params.id)
       .order("hip_num")
       .order("hip");
@@ -499,16 +501,35 @@ publicRouter.get(
       ? await supabase.from("sales_history").select("hip_id,status,price,buyer").in("hip_id", ids).limit(200)
       : { data: [], error: null };
     const byHip = new Map((history.error ? [] : history.data ?? []).map((row: { hip_id: string; status?: string; price?: number | string | null; buyer?: string }) => [row.hip_id, row]));
-    if (!pageRows.length && !q && page.index === 0 && sale.data.sale_code === "gc-yrl" && Number(sale.data.year) === 2027 && process.env.NODE_ENV !== "test") {
-      void syncGoldCoastCatalog().catch((error) => {
-        console.error("[auction] Gold Coast catalogue:", String((error as Error)?.message ?? "not saved").slice(0, 180));
-      });
+    if (!pageRows.length && !q && page.index === 0 && process.env.NODE_ENV !== "test") {
+      if (saleRow.sale_code === "gc-yrl" && Number(saleRow.year) === 2027) {
+        void syncGoldCoastCatalog().catch((error) => {
+          console.error("[auction] Gold Coast catalogue:", String((error as Error)?.message ?? "not saved").slice(0, 180));
+        });
+      }
+      if (isJanuarySale(String(saleRow.name ?? ""), Number(saleRow.year), saleRow.start_date)) {
+        void syncKeenelandJanuaryCatalog().catch((error) => {
+          console.error("[auction] Keeneland January catalogue:", String((error as Error)?.message ?? "not saved").slice(0, 180));
+        });
+      }
+      if (saleRow.sale_code === "winter" && Number(saleRow.year) === 2027 && /winter mixed/i.test(String(saleRow.name ?? ""))) {
+        void syncHeritageWinterCatalog().catch((error) => {
+          console.error("[auction] Heritage Winter catalogue:", String((error as Error)?.message ?? "not saved").slice(0, 180));
+        });
+      }
     }
+    const counts = await hipCounts([String(req.params.id)]);
     res.json({
       saleId: req.params.id,
-      hips: pageRows.map((row: { id: string }) => hipSummary(row, byHip.get(row.id))),
+      hips: pageRows.map((row: { id: string; hip: string }) => ({
+        ...hipSummary(row, byHip.get(row.id)),
+        session: isJanuarySale(String(saleRow.name ?? ""), Number(saleRow.year), saleRow.start_date) ? januarySession(row.hip) : "",
+        inFoalTo: (row as { in_foal_to?: string }).in_foal_to || "",
+        coveringSire: (row as { in_foal_to?: string }).in_foal_to || "",
+      })),
       page: page.index,
       pageSize: page.size,
+      total: counts.get(String(req.params.id)) ?? pageRows.length,
       more,
     });
   }),
@@ -692,7 +713,20 @@ function directorySales(rows: Sale[], houses: Map<string, House>, counts: Map<st
     };
     if (saleIsShown(item)) items.push(item);
   }
-  return orderSales(items);
+  const kept = new Map<string, (typeof items)[number]>();
+  for (const item of items) {
+    const house = item.house && typeof item.house === "object" ? String((item.house as { slug?: string }).slug ?? item.houseName ?? "") : String(item.houseName ?? "");
+    const key = `${house}|${item.startDate ?? ""}|${saleNameKey(String(item.name ?? ""))}`;
+    const prior = kept.get(key);
+    if (!prior) {
+      kept.set(key, item);
+      continue;
+    }
+    const priorHips = Number(prior.hipCount ?? 0);
+    const nextHips = Number(item.hipCount ?? 0);
+    if (nextHips > priorHips || (nextHips === priorHips && !/^in[\s-]+person\b/i.test(String(item.name ?? "")))) kept.set(key, item);
+  }
+  return orderSales([...kept.values()]);
 }
 
 const adminRouter = Router();

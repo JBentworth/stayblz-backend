@@ -101,7 +101,7 @@ export function ageFrom(year: unknown, now = new Date()): number | null {
 export function breedLabel(value: unknown, code?: string | null): string {
   const raw = typeof value === "string" ? value.trim() : "";
   if (raw) return BREED[raw.toLowerCase()] ?? raw;
-  if (code === "gallops" || code === "harness") return breedFor(code);
+  if (code === "harness") return breedFor(code);
   return "";
 }
 

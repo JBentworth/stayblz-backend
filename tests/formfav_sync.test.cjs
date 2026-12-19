@@ -188,7 +188,7 @@ test("Racing horses: most followed first, distinct people counted, tracking badg
   assert.equal(a.data.horse.dam, "Star Dam");
   assert.equal(a.data.horse.sex, "colt");
   assert.equal(a.data.horse.foaledYear, Number(TOMORROW.slice(0, 4)) - 3);
-  assert.equal(a.data.horse.breed, "Thoroughbred");
+  assert.equal(a.data.horse.breed, "", "gallops is not itself a breed");
 
   const t = await add(cat, "Lucky Star", "gallops", stable);
   assert.equal(t.status, 201, JSON.stringify(t.data));

@@ -1,3 +1,9 @@
+# QA cleanup for breed, dashboard, workouts, nominations, and racing copy
+
+Pre-merge `main` on 2026-12-19 was `c56152b90275e5be66b2eddede7ffbc8662ea8b1`. Quarter Horses keep their breed on My racing. Dashboard activity is deduplicated and the counts match the rows shown. Horse workouts return an empty pending list if the read does not finish, and internal scrape notes stay off the response. Nomination shop labels drop a repeated year and a repeated track name. Stayblz Data errors say Stayblz Racing Data. Auction sync keeps stored pedigree and sale results, and the Keeneland January and Heritage Winter catalogs are read from the published books. A repeat Claim Game board page reuses the board built in the last minute. No migration.
+
+To roll this back, deploy `c56152b90275e5be66b2eddede7ffbc8662ea8b1` and reload. No tables change.
+
 # Claim Game scout notes, board pages, and status
 
 Pre-merge `main` on 2026-12-19 was `630041eeebc794b6987dd9166e8ee7718f2cd79f`. The Claim Game board again returns the scout notes the page shows. `GET /api/claim-game/board` can return one page, and concurrent cold reads share one horse fetch. `/api/status` is not ok when the database is slow, recent errors are at least 5%, or recent answers are slower than 5 seconds. Race data leaves `checking` after a startup check of up to 8 seconds. The Gold Coast Yearling Sale hip list is filled from the published catalogue PDF. No migration.

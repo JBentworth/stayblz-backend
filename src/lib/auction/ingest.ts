@@ -257,7 +257,7 @@ async function ingestHip(saleId: string, spec: IngestSpec, row: CatalogFacts, co
   let pdfPath: string | null = null;
   let pdfBody: Buffer | null = null;
   let extracted = "";
-  const existing = await supabase.from("auction_hips").select("id,private_storage_path,parse_version,extracted_text").eq("sale_id", saleId).eq("hip", row.hip).maybeSingle();
+  const existing = await supabase.from("auction_hips").select("id,private_storage_path,parse_version,extracted_text,horse_name,sex,color,foaling_date,sire,dam,damsire,consignor,barn,in_foal_to,registration_number,state_bred").eq("sale_id", saleId).eq("hip", row.hip).maybeSingle();
   if (existing.error) throw existing.error;
   const havePdf = !!existing.data?.private_storage_path && Number(existing.data.parse_version) >= PARSE_VERSION;
   if (pdfUrl && (!havePdf || spec.refresh)) {
@@ -277,7 +277,25 @@ async function ingestHip(saleId: string, spec: IngestSpec, row: CatalogFacts, co
     }
   } else if (havePdf) pdfPath = existing.data!.private_storage_path;
 
-  const saved = await saveHip(saleId, spec.breed, facts, pdfUrl, pdfPath, extracted, existing.data?.id ?? null);
+  const prior = existing.data;
+  if (prior) {
+    facts = {
+      ...facts,
+      horseName: prior.horse_name || facts.horseName,
+      sex: prior.sex || facts.sex,
+      color: prior.color || facts.color,
+      foalingDate: prior.foaling_date || facts.foalingDate,
+      sire: prior.sire || facts.sire,
+      dam: prior.dam || facts.dam,
+      damsire: prior.damsire || facts.damsire,
+      consignor: prior.consignor || facts.consignor,
+      barn: prior.barn || facts.barn,
+      inFoalTo: prior.in_foal_to || facts.inFoalTo,
+      registrationNumber: prior.registration_number || facts.registrationNumber,
+      stateBred: prior.state_bred || facts.stateBred,
+    };
+  }
+  const saved = await saveHip(saleId, spec.breed, facts, pdfUrl, pdfPath, extracted, prior?.id ?? null);
   counts.hips += 1;
   if (facts.status) {
     await saveResult(saleId, saved.id, spec, facts, pdfUrl);
@@ -407,10 +425,15 @@ async function saveResult(saleId: string, hipId: string, spec: IngestSpec, facts
     source: spec.source,
     source_url: pdfUrl || spec.resultsUrl,
   };
-  const existing = await supabase.from("sales_history").select("id").eq("hip_id", hipId).maybeSingle();
+  const existing = await supabase.from("sales_history").select("id,status,price,buyer,sale_date").eq("hip_id", hipId).maybeSingle();
   if (existing.error) throw existing.error;
   if (existing.data) {
-    const updated = await supabase.from("sales_history").update(fields).eq("id", existing.data.id);
+    const updated = await supabase.from("sales_history").update({
+      status: existing.data.status || fields.status,
+      price: existing.data.price ?? fields.price,
+      buyer: existing.data.buyer || fields.buyer,
+      sale_date: existing.data.sale_date || fields.sale_date,
+    }).eq("id", existing.data.id);
     if (updated.error) throw updated.error;
     return;
   }

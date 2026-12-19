@@ -4,6 +4,7 @@ import { featureOn } from "./features";
 import { parentForDisplay } from "./parentage";
 import { supabase } from "./supabase";
 import { linkView } from "./formFavLink";
+import { publicNote } from "./publicNotes";
 
 /**
  * Community horse shapes and visibility checks, shared by /api/community and Virtual Stayblz.
@@ -136,7 +137,7 @@ export function recordView(r: any, showEarnings: boolean) {
     finish: r.finish,
     fieldSize: r.field_size,
     earningsCents: showEarnings ? num(r.earnings_cents) : null,
-    notes: r.notes,
+    notes: publicNote(r.notes) || null,
     fromRaceData: !!r.formfav_ref,
     earningsSummary: isEarningsSummary(r.race_name),
   };
