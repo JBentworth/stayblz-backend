@@ -40,6 +40,26 @@ const DEFAULT_DAYS = 14;
 const SCAN_LIMIT = 8000;
 const BRIEF_LIMIT = 1000;
 const REVIEW_STATUSES = ["new", "shortlisted", "watching", "claimed", "dismissed"] as const;
+const REVIEW_ALIASES: Record<string, (typeof REVIEW_STATUSES)[number]> = {
+  new: "new",
+  shortlisted: "shortlisted",
+  shortlist: "shortlisted",
+  targeting: "shortlisted",
+  target: "shortlisted",
+  watching: "watching",
+  watch: "watching",
+  claimed: "claimed",
+  claim: "claimed",
+  dismissed: "dismissed",
+  dismiss: "dismissed",
+  passed: "dismissed",
+  pass: "dismissed",
+};
+
+export function normalizeReviewStatus(value: unknown) {
+  const key = String(value ?? "").trim().toLowerCase();
+  return REVIEW_ALIASES[key] ?? null;
+}
 const REPORT_STATUSES = ["published", "draft", "archived"] as const;
 const CLOSED = new Set(["final", "official", "resulted", "abandoned", "cancelled", "canceled", "complete", "completed"]);
 
@@ -646,7 +666,9 @@ export async function saveProfile(userId: string, body: Row) {
   return { profile: profileView(saved.data as Row) };
 }
 
-export function watchView(row: Row) {
+export function watchView(row: Row, extra: Row = {}) {
+  const alertOn = row.alert_before_post === true;
+  const entryId = extra.entryId ?? extra.valueEntryId ?? row.horse_key ?? row.id;
   return {
     id: row.id,
     userId: row.user_id,
@@ -661,13 +683,104 @@ export function watchView(row: Row) {
     damSire: row.dam_sire ?? null,
     equibaseUrl: row.equibase_url ?? null,
     scoutNotes: row.scout_notes ?? null,
+    notes: row.scout_notes ?? null,
     crossNote: row.cross_note ?? null,
     salesChecked: row.sales_checked === true,
     vetChecked: row.vet_checked === true,
-    alertBeforePost: row.alert_before_post === true,
+    alertBeforePost: alertOn,
+    postTimeAlert: alertOn,
+    alert: alertOn,
+    entryId,
+    valueEntryId: extra.valueEntryId ?? null,
+    scoutBriefId: extra.scoutBriefId ?? extra.valueEntryId ?? null,
+    status: extra.status ?? "watching",
+    reviewStatus: extra.status ?? "watching",
+    watching: true,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
+}
+
+function boolish(value: unknown) {
+  if (value === true || value === "true" || value === 1 || value === "1") return true;
+  if (value === false || value === "false" || value === 0 || value === "0") return false;
+  return null;
+}
+
+function alertFromBody(body: Row) {
+  if (body.alertBeforePost !== undefined) return boolish(body.alertBeforePost);
+  if (body.postTimeAlert !== undefined) return boolish(body.postTimeAlert);
+  if (body.alert !== undefined) return boolish(body.alert);
+  if (body.alertOn !== undefined) return boolish(body.alertOn);
+  return undefined;
+}
+
+function wantsUnwatch(body: Row) {
+  return body.watch === false || body.watching === false || body.remove === true || body.unwatch === true || body.on === false;
+}
+
+function wantsWatchOff(body: Row) {
+  if (wantsUnwatch(body)) return true;
+  if (body.keepWatch === true || body.alertOnly === true) return false;
+  const alert = alertFromBody(body);
+  if (alert !== false) return false;
+  return body.postTimeAlert !== undefined && body.alertBeforePost === undefined && body.notes === undefined && body.scoutNotes === undefined;
+}
+
+async function valueLinkForHorseKey(horseKey: string) {
+  const { findValueEntry } = await import("./claimGameValue.js");
+  const found = await findValueEntry(horseKey);
+  if (found.missing || !found.row) return { valueEntryId: null as string | null, status: null as string | null };
+  return { valueEntryId: String(found.row.id), status: null as string | null };
+}
+
+async function enrichWatch(userId: string, row: Row) {
+  const link = await valueLinkForHorseKey(String(row.horse_key ?? ""));
+  let status = "watching";
+  if (link.valueEntryId) {
+    const { loadBoardActions } = await import("./claimGameValue.js");
+    const actions = await loadBoardActions(userId);
+    const action = actions.get(link.valueEntryId);
+    if (action?.review_status) status = String(action.review_status);
+  }
+  return watchView(row, {
+    entryId: link.valueEntryId ?? row.horse_key,
+    valueEntryId: link.valueEntryId,
+    scoutBriefId: link.valueEntryId,
+    status,
+  });
+}
+
+function looksLikeUuid(value: string) {
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
+}
+
+async function findWatchRow(userId: string, id: string) {
+  const key = String(id ?? "").trim();
+  if (!key) return null;
+  if (looksLikeUuid(key)) {
+    const byId = await supabase.from("claim_game_watchlist").select("*").eq("id", key).eq("user_id", userId).maybeSingle();
+    if (byId.error) {
+      if (schemaMissing(byId.error)) throw new ClaimGameUnavailable();
+      throw new ClaimGameUnavailable("Claim Game isn't ready yet.");
+    }
+    if (byId.data) return byId.data as Row;
+  }
+  const byKey = await supabase.from("claim_game_watchlist").select("*").eq("horse_key", key).eq("user_id", userId).maybeSingle();
+  if (byKey.error) {
+    if (schemaMissing(byKey.error)) throw new ClaimGameUnavailable();
+    throw new ClaimGameUnavailable("Claim Game isn't ready yet.");
+  }
+  if (byKey.data) return byKey.data as Row;
+  const { findValueEntry } = await import("./claimGameValue.js");
+  const found = await findValueEntry(key);
+  if (found.missing || !found.row) return null;
+  const byEntry = await supabase.from("claim_game_watchlist").select("*").eq("horse_key", String(found.row.entry_key)).eq("user_id", userId).maybeSingle();
+  if (byEntry.error) {
+    if (schemaMissing(byEntry.error)) throw new ClaimGameUnavailable();
+    throw new ClaimGameUnavailable("Claim Game isn't ready yet.");
+  }
+  return (byEntry.data as Row | null) ?? null;
 }
 
 function watchFields(body: Row, partial: boolean) {
@@ -708,7 +821,7 @@ function watchFields(body: Row, partial: boolean) {
   if (equibase !== undefined) fields.equibase_url = equibase;
   const notes = body.scoutNotes !== undefined ? body.scoutNotes : body.notes;
   const cross = body.crossNote !== undefined ? body.crossNote : body.stallionCrossNote;
-  const alert = body.alertBeforePost !== undefined ? body.alertBeforePost : body.postTimeAlert;
+  const alert = alertFromBody(body);
   if (notes !== undefined || !partial) fields.scout_notes = blank(notes, 2000);
   if (cross !== undefined || !partial) fields.cross_note = blank(cross, 2000);
   if (body.salesChecked !== undefined || !partial) fields.sales_checked = body.salesChecked === true;
@@ -723,10 +836,15 @@ export async function listWatchlist(userId: string) {
     if (schemaMissing(error)) throw new ClaimGameUnavailable();
     throw new ClaimGameUnavailable("Claim Game isn't ready yet.");
   }
-  return ((data ?? []) as Row[]).map(watchView);
+  const rows = (data ?? []) as Row[];
+  return Promise.all(rows.map((row) => enrichWatch(userId, row)));
 }
 
 export async function createWatch(userId: string, body: Row) {
+  if (wantsUnwatch(body) || (alertFromBody(body) === false && body.horseName == null && body.entryId)) {
+    const removed = await deleteWatch(userId, String(body.entryId ?? body.horseKey ?? body.id ?? ""));
+    return removed ? { deleted: true, watching: false, postTimeAlert: false } : { error: "That watchlist item is not on your account.", code: "watchlist_not_found" as const };
+  }
   const parsed = watchFields(body, false);
   if ("error" in parsed && parsed.error) return parsed;
   const fields = parsed.fields ?? {};
@@ -739,6 +857,16 @@ export async function createWatch(userId: string, body: Row) {
   }
   horseKey = horseKey ?? claimHorseKey(String(fields.horse_name), String(fields.race_date), track || "track");
   if (horseKey.length < 3) return { error: "Enter the horse.", code: "horse_required" as const };
+  const existing = await findWatchRow(userId, horseKey);
+  if (existing) {
+    if (wantsWatchOff(body) || wantsUnwatch(body)) {
+      await deleteWatch(userId, String(existing.id));
+      return { deleted: true, watching: false, postTimeAlert: false };
+    }
+    const saved = await supabase.from("claim_game_watchlist").update(fields).eq("id", existing.id).eq("user_id", userId).select("*").single();
+    if (saved.error || !saved.data) throw new ClaimGameUnavailable("The watchlist item couldn't be saved. Try again.");
+    return { item: await enrichWatch(userId, saved.data as Row), updated: true };
+  }
   const saved = await supabase
     .from("claim_game_watchlist")
     .insert({ user_id: userId, horse_key: horseKey, ...fields })
@@ -748,35 +876,34 @@ export async function createWatch(userId: string, body: Row) {
     if (schemaMissing(saved.error)) throw new ClaimGameUnavailable();
     const message = String(saved.error?.message ?? "");
     if (saved.error?.code === "23505" || /duplicate key/i.test(message)) {
+      const again = await findWatchRow(userId, horseKey);
+      if (again) return { item: await enrichWatch(userId, again), updated: true };
       return { error: "That horse is already on your watchlist.", code: "watchlist_exists" as const };
     }
     throw new ClaimGameUnavailable("The watchlist item couldn't be saved. Try again.");
   }
-  return { item: watchView(saved.data as Row) };
+  return { item: await enrichWatch(userId, saved.data as Row) };
 }
 
 export async function patchWatch(userId: string, id: string, body: Row) {
-  const existing = await supabase.from("claim_game_watchlist").select("*").eq("id", id).eq("user_id", userId).maybeSingle();
-  if (existing.error) {
-    if (schemaMissing(existing.error)) throw new ClaimGameUnavailable();
-    throw new ClaimGameUnavailable("Claim Game isn't ready yet.");
+  const existing = await findWatchRow(userId, id);
+  if (!existing) return null;
+  if (wantsUnwatch(body) || wantsWatchOff(body)) {
+    await deleteWatch(userId, String(existing.id));
+    return { deleted: true, watching: false, postTimeAlert: false, alertBeforePost: false };
   }
-  if (!existing.data) return null;
   const parsed = watchFields(body, true);
   if ("error" in parsed) return parsed;
-  const saved = await supabase.from("claim_game_watchlist").update(parsed.fields).eq("id", id).eq("user_id", userId).select("*").single();
+  const saved = await supabase.from("claim_game_watchlist").update(parsed.fields).eq("id", existing.id).eq("user_id", userId).select("*").single();
   if (saved.error || !saved.data) throw new ClaimGameUnavailable("The watchlist item couldn't be saved. Try again.");
-  return { item: watchView(saved.data as Row) };
+  const item = await enrichWatch(userId, saved.data as Row);
+  return { item, postTimeAlert: item.postTimeAlert, alertBeforePost: item.alertBeforePost, watching: true };
 }
 
 export async function deleteWatch(userId: string, id: string) {
-  const existing = await supabase.from("claim_game_watchlist").select("id").eq("id", id).eq("user_id", userId).maybeSingle();
-  if (existing.error) {
-    if (schemaMissing(existing.error)) throw new ClaimGameUnavailable();
-    throw new ClaimGameUnavailable("Claim Game isn't ready yet.");
-  }
-  if (!existing.data) return false;
-  const removed = await supabase.from("claim_game_watchlist").delete().eq("id", id).eq("user_id", userId);
+  const existing = await findWatchRow(userId, id);
+  if (!existing) return false;
+  const removed = await supabase.from("claim_game_watchlist").delete().eq("id", existing.id).eq("user_id", userId);
   if (removed.error) throw new ClaimGameUnavailable("The watchlist item couldn't be removed. Try again.");
   return true;
 }
@@ -1049,9 +1176,9 @@ export async function patchBrief(id: string, body: Row) {
   }
   if (!existing.data) return null;
   const fields: Row = { updated_at: new Date().toISOString() };
-  if (body.reviewStatus != null || body.review_status != null) {
-    const review = String(body.reviewStatus ?? body.review_status);
-    if (!REVIEW_STATUSES.includes(review as (typeof REVIEW_STATUSES)[number])) {
+  if (body.reviewStatus != null || body.review_status != null || body.status != null) {
+    const review = normalizeReviewStatus(body.reviewStatus ?? body.review_status ?? body.status);
+    if (!review) {
       return { error: "That review status isn't one Claim Game uses.", code: "review_status_invalid" as const };
     }
     fields.review_status = review;
@@ -1810,7 +1937,12 @@ async function presentBoard(
   }
   for (const entry of all) {
     const watch = watchByKey.get(entry.horseKey) ?? null;
-    entry.watchlistItem = watch ? watchView(watch) : null;
+    entry.watchlistItem = watch ? watchView(watch, {
+      entryId: entry.valueEntryId || entry.id || watch.horse_key,
+      valueEntryId: entry.valueEntryId,
+      scoutBriefId: entry.scoutBriefId,
+      status: entry.status ?? "watching",
+    }) : null;
     const brief = briefsResult.rows.find((row) => row.published !== false && row.review_status !== "dismissed" && (row.horse_key === entry.horseKey || claimHorseKey(String(row.horse_name ?? ""), dayOf(row.race_date) ?? "", String(row.track_name ?? "")) === entry.horseKey));
     if (entry.value) {
       let tokens = [...entry.value.notChecked];

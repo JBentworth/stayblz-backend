@@ -1146,12 +1146,44 @@ export async function loadBoardActions(userId: string) {
 }
 
 export async function findValueEntry(id: string) {
-  const existing = await supabase.from("claim_game_value_entries").select("id,race_date,entry_key,horse_name").eq("id", id).maybeSingle();
-  if (existing.error) {
-    if (schemaMissing(existing.error)) return { missing: true as const };
+  const key = String(id ?? "").trim();
+  if (!key) return { missing: false as const, row: null };
+  if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(key)) {
+    const existing = await supabase.from("claim_game_value_entries").select("id,race_date,entry_key,horse_name").eq("id", key).maybeSingle();
+    if (existing.error) {
+      if (schemaMissing(existing.error)) return { missing: true as const };
+      throw new ClaimGameUnavailable("Claim Game isn't ready yet.");
+    }
+    if (existing.data) return { missing: false as const, row: existing.data as Row };
+  }
+  const byKey = await supabase.from("claim_game_value_entries").select("id,race_date,entry_key,horse_name").eq("entry_key", key).maybeSingle();
+  if (byKey.error) {
+    if (schemaMissing(byKey.error)) return { missing: true as const };
     throw new ClaimGameUnavailable("Claim Game isn't ready yet.");
   }
-  return { missing: false as const, row: (existing.data as Row | null) ?? null };
+  return { missing: false as const, row: (byKey.data as Row | null) ?? null };
+}
+
+export async function findValueEntryForMember(userId: string, id: string) {
+  const found = await findValueEntry(id);
+  if (found.missing || found.row) return found;
+  if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) {
+    const watch = await supabase.from("claim_game_watchlist").select("horse_key").eq("user_id", userId).eq("id", id).maybeSingle();
+    if (watch.error) {
+      if (schemaMissing(watch.error)) return { missing: true as const };
+      throw new ClaimGameUnavailable("Claim Game isn't ready yet.");
+    }
+    const horseKey = watch.data && typeof (watch.data as Row).horse_key === "string" ? String((watch.data as Row).horse_key) : "";
+    if (horseKey) return findValueEntry(horseKey);
+  }
+  const byHorse = await supabase.from("claim_game_watchlist").select("horse_key").eq("user_id", userId).eq("horse_key", id).maybeSingle();
+  if (byHorse.error) {
+    if (schemaMissing(byHorse.error)) return { missing: true as const };
+    throw new ClaimGameUnavailable("Claim Game isn't ready yet.");
+  }
+  const watchedKey = byHorse.data && typeof (byHorse.data as Row).horse_key === "string" ? String((byHorse.data as Row).horse_key) : "";
+  if (watchedKey) return findValueEntry(watchedKey);
+  return found;
 }
 
 export async function entryKeyForWatch(entryId: string) {
@@ -1161,8 +1193,9 @@ export async function entryKeyForWatch(entryId: string) {
 }
 
 export async function patchValueAction(userId: string, id: string, body: Row) {
-  const found = await findValueEntry(id);
+  const found = await findValueEntryForMember(userId, id);
   if (found.missing || !found.row) return null;
+  const entryId = String(found.row.id);
   const raceDate = dayOf(found.row.race_date);
   if (!raceDate || isHistoricalRace(raceDate)) {
     return { error: "Claim Game is for upcoming races. Historical races are not charged and cannot be saved.", code: "historical_race" as const };
@@ -1170,16 +1203,17 @@ export async function patchValueAction(userId: string, id: string, body: Row) {
   const sent = body.status ?? body.reviewStatus ?? body.review_status;
   const notesSent = body.managerNotes !== undefined || body.manager_notes !== undefined || body.barnNotes !== undefined;
   if (sent == null && !notesSent) return { error: "Choose what to update.", code: "brief_update_empty" as const };
-  const fields: Row = { user_id: userId, entry_id: id, updated_at: new Date().toISOString() };
+  const fields: Row = { user_id: userId, entry_id: entryId, updated_at: new Date().toISOString() };
   if (sent != null) {
-    const status = String(sent);
-    if (!(REVIEW as readonly string[]).includes(status)) {
+    const { normalizeReviewStatus } = await import("./claimGame.js");
+    const status = normalizeReviewStatus(sent);
+    if (!status || !(REVIEW as readonly string[]).includes(status)) {
       return { error: "That review status isn't one Claim Game uses.", code: "review_status_invalid" as const };
     }
     fields.review_status = status;
   }
   if (notesSent) fields.manager_notes = text(body.managerNotes ?? body.manager_notes ?? body.barnNotes, 4000);
-  const existing = await supabase.from("claim_game_value_actions").select("*").eq("user_id", userId).eq("entry_id", id).maybeSingle();
+  const existing = await supabase.from("claim_game_value_actions").select("*").eq("user_id", userId).eq("entry_id", entryId).maybeSingle();
   if (existing.error) {
     if (schemaMissing(existing.error)) throw new ClaimGameUnavailable();
     throw new ClaimGameUnavailable("Claim Game isn't ready yet.");
@@ -1194,7 +1228,7 @@ export async function patchValueAction(userId: string, id: string, body: Row) {
   const row = saved.data as Row;
   return {
     brief: {
-      id,
+      id: entryId,
       reviewStatus: row.review_status,
       status: row.review_status,
       managerNotes: row.manager_notes ?? null,

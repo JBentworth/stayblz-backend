@@ -170,6 +170,8 @@ test("weekly picks keep the seven-day window, fall back to 14 days, and never pa
   assert.deepEqual(week.picks.map((pick) => pick.horseName), ["This Week"]);
   assert.equal(week.picks[0].whyPills.length >= 1, true);
   assert.match(week.picks[0].whySummary, /This Week/);
+  assert.match(week.picks[0].whySummary, /\$20,000 tag/);
+  assert.equal(week.picks[0].claimingLabel.includes("$20,000"), true);
   assert.equal(week.picks[0].firstDamText, null);
   assert.deepEqual(week.picks[0].notChecked, ["sales", "vet"]);
 
@@ -179,6 +181,47 @@ test("weekly picks keep the seven-day window, fall back to 14 days, and never pa
   assert.equal(fallback.weekEnd, game.addDays(today, 13));
   assert.equal(fallback.picks[0].horseName, "Only Later");
   assert.match(fallback.picks[0].whySummary, /Only Later/);
+  assert.match(fallback.picks[0].whySummary, /black-type record/);
+});
+
+test("picks keep dam stakes labeled, drop impossible own lines, and name the claiming dollars", () => {
+  const gelding = entry({
+    horseName: "Laughing Boy",
+    raceDate: "2026-12-19",
+    sex: "gelding",
+    earningsToTag: 2.4,
+    damBlackType: true,
+    claimingPrice: 16000,
+  });
+  gelding.age = 6;
+  gelding.value.age = 6;
+  gelding.claimingLabel = "CLAIMING";
+  gelding.value.ownBlackType = { confirmed: true, text: "At 4: 1st Distaff S. for fillies and mares", source: null };
+  gelding.value.firstDam.damBlackTypeText = "At 3: 1st Honeybee S";
+  const built = picks.buildClaimPick(gelding, [], 1);
+  assert.equal(built.ownBlackTypeText, null);
+  assert.match(built.firstDamText, /^Dam's record/);
+  assert.match(built.firstDamText, /Honeybee S/);
+  assert.equal(built.claimingPrice, 16000);
+  assert.match(built.claimingLabel, /\$16,000/);
+  assert.match(built.whySummary, /Laughing Boy/);
+  assert.match(built.whySummary, /\$16,000/);
+  assert.doesNotMatch(built.whySummary, /worth a look in this week's/);
+
+  const young = entry({ horseName: "Be Kozy", raceDate: "2026-12-20", earningsToTag: 3, ownBlackType: true });
+  young.age = 4;
+  young.value.age = 4;
+  young.value.ownBlackType.text = "At 6: 2nd Stakes Race\nAt 3: 3rd Mike Lee S";
+  const youngPick = picks.buildClaimPick(young, [], 1);
+  assert.equal(youngPick.ownBlackTypeText, "At 3: 3rd Mike Lee S");
+
+  const stale = entry({ horseName: "Iron in the Fire", raceDate: "2026-12-20", earningsToTag: 2, ownBlackType: true });
+  stale.age = 5;
+  stale.value.age = 5;
+  stale.value.ownBlackType.text = "Won debut race 23Jan10 at GP, updated 15Feb10";
+  const stalePick = picks.buildClaimPick(stale, [], 1);
+  assert.equal(stalePick.ownBlackTypeText, null);
+  assert.doesNotMatch(stalePick.scoutBrief || "", /15Feb10/);
 });
 
 test("a race contributes at most two picks, ranked by score", () => {
@@ -329,9 +372,14 @@ test("picks use the same unlock gate as the board and keep the full stored scout
   assert.equal(listed.data.weekStart, today);
   assert.equal(listed.data.count, 1);
   assert.equal(listed.data.picks[0].horseName, "Scout Filly");
-  assert.equal(listed.data.picks[0].firstDamText, DAM);
+  assert.match(listed.data.picks[0].firstDamText, /^Dam's record \(Miz Ida\):/);
+  assert.match(listed.data.picks[0].firstDamText, /Miz Ida won the G3 Valley View/);
   assert.equal(listed.data.picks[0].firstDamText.length > 180, true);
   assert.match(listed.data.picks[0].scoutBrief, /Miz Ida won the G3 Valley View/);
+  assert.match(listed.data.picks[0].claimingLabel, /\$55,000/);
+  assert.match(listed.data.picks[0].whySummary, /Scout Filly/);
+  assert.match(listed.data.picks[0].whySummary, /\$246,446/);
+  assert.equal(listed.data.picks[0].valueEntryId, listed.data.picks[0].id);
   assert.equal(listed.data.picks[0].record, "11 sts: 3-5-3");
   assert.equal(listed.data.picks[0].ownBlackTypeText, "At 3: 3rd Mike Lee S");
   assert.match(listed.data.picks[0].salesHistoryText, /KEESEP'24 hip 12/);
@@ -342,4 +390,84 @@ test("picks use the same unlock gate as the board and keep the full stored scout
   assert.equal(listed.data.picks.some((pick) => pick.horseName === "Plain Horse"), false);
   const tooBig = await call("/api/claim-game/picks?limit=0");
   assert.equal(tooBig.status, 400);
+
+  const pick = listed.data.picks[0];
+  const watched = await call("/api/claim-game/watchlist", {
+    method: "POST",
+    body: {
+      entryId: pick.id,
+      horseName: pick.horseName,
+      raceDate: pick.raceDate,
+      track: pick.trackName,
+      raceNumber: pick.raceNumber,
+      claimingPrice: pick.claimingPrice,
+      postTimeAlert: true,
+    },
+  });
+  assert.equal(watched.status, 201, JSON.stringify(watched.data));
+  assert.equal(watched.data.item.postTimeAlert, true);
+  assert.equal(watched.data.item.entryId, pick.id);
+  const listedWatch = await call("/api/claim-game/watchlist");
+  assert.equal(listedWatch.data.items[0].postTimeAlert, true);
+  assert.equal(listedWatch.data.items[0].entryId, pick.id);
+
+  const alertOff = await call("/api/claim-game/watchlist/" + watched.data.item.id, {
+    method: "PATCH",
+    body: { alertBeforePost: false },
+  });
+  assert.equal(alertOff.status, 200, JSON.stringify(alertOff.data));
+  assert.equal(alertOff.data.item.postTimeAlert, false);
+  assert.equal(alertOff.data.alertBeforePost, false);
+  const alertOn = await call("/api/claim-game/watchlist/" + watched.data.item.id, {
+    method: "PATCH",
+    body: { alertBeforePost: true },
+  });
+  assert.equal(alertOn.status, 200, JSON.stringify(alertOn.data));
+  assert.equal(alertOn.data.item.postTimeAlert, true);
+
+  const targeting = await call("/api/claim-game/scout-briefs/" + watched.data.item.id, {
+    method: "PATCH",
+    body: { status: "targeting" },
+  });
+  assert.equal(targeting.status, 200, JSON.stringify(targeting.data));
+  assert.equal(targeting.data.brief.status, "shortlisted");
+  const passed = await call("/api/claim-game/scout-briefs/" + pick.id, {
+    method: "PATCH",
+    body: { status: "passed" },
+  });
+  assert.equal(passed.status, 200, JSON.stringify(passed.data));
+  assert.equal(passed.data.brief.status, "dismissed");
+  const watching = await call("/api/claim-game/scout-briefs/" + pick.horseKey, {
+    method: "PATCH",
+    body: { status: "watching" },
+  });
+  assert.equal(watching.status, 200, JSON.stringify(watching.data));
+  assert.equal(watching.data.brief.status, "watching");
+
+  const unwatch = await call("/api/claim-game/watchlist/" + watched.data.item.id, {
+    method: "PATCH",
+    body: { postTimeAlert: false, alertDayOf: false, alertMinutesBefore: 10 },
+  });
+  assert.equal(unwatch.status, 200, JSON.stringify(unwatch.data));
+  assert.equal(unwatch.data.deleted, true);
+  assert.equal(unwatch.data.watching, false);
+  const afterUnwatch = await call("/api/claim-game/watchlist");
+  assert.deepEqual(afterUnwatch.data.items, []);
+
+  const again = await call("/api/claim-game/watchlist", {
+    method: "POST",
+    body: {
+      entryId: pick.id,
+      horseName: pick.horseName,
+      raceDate: pick.raceDate,
+      track: pick.trackName,
+      claimingPrice: pick.claimingPrice,
+      postTimeAlert: true,
+    },
+  });
+  assert.equal(again.status, 201, JSON.stringify(again.data));
+  const removed = await call("/api/claim-game/watchlist/" + pick.id, { method: "DELETE" });
+  assert.equal(removed.status, 200, JSON.stringify(removed.data));
+  assert.equal(removed.data.deleted, true);
+  assert.deepEqual((await call("/api/claim-game/watchlist")).data.items, []);
 });
