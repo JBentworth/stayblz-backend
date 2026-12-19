@@ -5,6 +5,17 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const { PGlite } = require("@electric-sql/pglite");
 let db;
+const columnTypes = new Map();
+async function typesFor(table) {
+  if (columnTypes.has(table)) return columnTypes.get(table);
+  const { rows } = await db.query(
+    "select column_name, udt_name from information_schema.columns where table_schema='public' and table_name=$1",
+    [table],
+  );
+  const types = Object.fromEntries(rows.map((row) => [row.column_name, row.udt_name]));
+  columnTypes.set(table, types);
+  return types;
+}
 const identifier = (v) => {
   assert.match(v, /^[a-z_][a-z0-9_]*$/);
   return '"' + v + '"';
@@ -12,7 +23,13 @@ const identifier = (v) => {
 // Lists of plain values become Postgres arrays; lists of objects stay JSON (like PostgREST).
 const param = (v) =>
   Array.isArray(v) && v.every((item) => item === null || typeof item !== "object")
-    ? "{" + v.join(",") + "}"
+    ? "{" +
+      v
+        .map((item) =>
+          item == null ? "NULL" : '"' + String(item).replace(/\\/g, "\\\\").replace(/"/g, '\\"') + '"',
+        )
+        .join(",") +
+      "}"
     : v && typeof v === "object"
       ? JSON.stringify(v)
       : v;
@@ -147,15 +164,26 @@ class Query {
   async execute() {
     try {
       const values = [];
-      const bind = (value) => {
-        values.push(param(value));
+      const types = this.mode === "insert" || this.mode === "upsert" || this.mode === "update" ? await typesFor(this.table) : {};
+      const bind = (value, column) => {
+        const udt = column ? types[column] : null;
+        if (udt === "json" || udt === "jsonb") {
+          values.push(value == null ? null : typeof value === "string" ? value : JSON.stringify(value));
+        }
+        else values.push(param(value));
         return "$" + values.length;
       };
       const table = "public." + identifier(this.table);
       let sql;
       if (this.mode === "insert" || this.mode === "upsert") {
-        const columns = Object.keys(this.input);
-        sql = `insert into ${table} (${columns.map(identifier)}) values (${columns.map((k) => bind(this.input[k]))})`;
+        const rows = Array.isArray(this.input) ? this.input : [this.input];
+        if (!rows.length) return { data: [], error: null, count: 0 };
+        const columns = [...new Set(rows.flatMap((row) => Object.keys(row)))];
+        sql =
+          `insert into ${table} (${columns.map(identifier)}) values ` +
+          rows
+            .map((row) => `(${columns.map((k) => bind(row[k] === undefined ? null : row[k], k)).join(",")})`)
+            .join(",");
         const others = columns.filter((k) => !this.conflict?.split(",").includes(k));
         if (this.mode === "upsert" && (this.ignoreDuplicates || !others.length))
           sql += ` on conflict (${this.conflict.split(",").map(identifier)}) do nothing`;
@@ -167,7 +195,7 @@ class Query {
         sql =
           `update ${table} set ` +
           Object.entries(this.input)
-            .map(([k, v]) => `${identifier(k)}=${bind(v)}`)
+            .map(([k, v]) => `${identifier(k)}=${bind(v, k)}`)
             .join(",");
       else
         sql =
@@ -359,6 +387,7 @@ const MIGRATIONS = [
 /** Creates a fresh database with every migration and points `supabase` at it. */
 async function installDatabase(supabase) {
   db = new PGlite();
+  columnTypes.clear();
   await db.exec(
     "create schema auth;create table auth.users(id uuid primary key,email text,raw_user_meta_data jsonb not null default '{}',raw_app_meta_data jsonb not null default '{}');" +
       "create role anon;create role authenticated;create role service_role bypassrls;" +
