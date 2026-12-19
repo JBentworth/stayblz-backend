@@ -7,6 +7,7 @@ import { supabase } from "../lib/supabase";
 import { text } from "../lib/workspace";
 import { presenceParam, touch } from "../lib/presence";
 import { bumpChat, bumpPeople, deliveredTo, liveParams, personVersion, waitForPerson } from "../lib/chatLive";
+import { rememberUser } from "../lib/userCache";
 import { chatError, chatRoutes, loadThread } from "./chat";
 import chatPeople from "./chatPeople";
 import { notifyPerson } from "../lib/chatAlerts";
@@ -48,6 +49,12 @@ function directAllowed(id: string) {
 
 const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})$/;
 
+async function unreadNow(userId: string) {
+  const { data, error } = await supabase.rpc("chat_unread", { p_user: userId });
+  if (error) throw error;
+  return data;
+}
+
 /**
  * Menu badge: unread personal chats, message requests, and unread team chats.
  * With `?since=<time from the previous answer>` it also lists the newest unread message per chat that arrived
@@ -80,8 +87,14 @@ router.get(
     // and lets the senders' open chats show it.
     const { data: marked } = await supabase.rpc("chat_mark_delivered", { p_user: me });
     if (Number(marked ?? 0) > 0) deliveredTo(me);
-    const { data, error } = await supabase.rpc("chat_unread", { p_user: me });
-    if (error) return unavailable(res);
+    let data: Record<string, unknown>;
+    try {
+      data = live.waitMs
+        ? await unreadNow(me)
+        : await rememberUser(me, "unread", () => unreadNow(me));
+    } catch {
+      return unavailable(res);
+    }
     const since = req.query.since;
     if (typeof since !== "string") return res.json(data);
     const now = new Date().toISOString();

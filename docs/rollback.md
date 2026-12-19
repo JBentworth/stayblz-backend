@@ -1,3 +1,11 @@
+# Faster signed-in reads and warm public catalogs
+
+Pre-merge `main` on 2026-12-19 was `c56152b90275e5be66b2eddede7ffbc8662ea8b1`. Signed-in alerts, dashboard growth, the message list, and unread counts are remembered for 20 seconds per person and dropped when that person sends, reads, or changes alert settings. The dashboard asks only for runners changed since the last visit. Public stallions, auction sales, racing days, and the nominations catalog are filled when the API starts and refreshed in the background. Calendar items on `GET /api/nominations/races` no longer repeat `eligibilitySummary`, which the race card already carries. The documented item fields stay.
+
+Migration `migrations/202612280007_speed_read_indexes.sql` adds two read indexes. It is not applied by deploy. The reads still work before it is applied.
+
+To roll this back, deploy `c56152b90275e5be66b2eddede7ffbc8662ea8b1` and reload. If the indexes were applied, they can stay. To drop only those indexes, after this code is no longer deployed, apply `migrations/202612280007_speed_read_indexes.down.sql`.
+
 # Claim Game scout notes, board pages, and status
 
 Pre-merge `main` on 2026-12-19 was `630041eeebc794b6987dd9166e8ee7718f2cd79f`. The Claim Game board again returns the scout notes the page shows. `GET /api/claim-game/board` can return one page, and concurrent cold reads share one horse fetch. `/api/status` is not ok when the database is slow, recent errors are at least 5%, or recent answers are slower than 5 seconds. Race data leaves `checking` after a startup check of up to 8 seconds. The Gold Coast Yearling Sale hip list is filled from the published catalogue PDF. No migration.

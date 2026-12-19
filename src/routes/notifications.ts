@@ -3,6 +3,7 @@ import { requireAuth, type AuthenticatedRequest } from "../middleware/auth";
 import { asyncRoute } from "../middleware/asyncRoute";
 import { supabase } from "../lib/supabase";
 import { isPushEndpoint, pushConfig, pushTest } from "../lib/push";
+import { forgetUser, rememberUser } from "../lib/userCache";
 
 /**
  * Notifications (signed in), mounted at /api/notifications. Every feature's alerts land here (guide: docs/notifications.md).
@@ -81,6 +82,7 @@ router.post(
       ? await supabase.rpc("notification_settings_set", { p_user: id, p_changes: changes })
       : await supabase.rpc("notification_settings_get", { p_user: id });
     if (settings.error) return unavailable(res);
+    forgetUser(id);
     res.json({ settings: settings.data, categories: await categoriesFor(id), push: pushInfo() });
   }),
 );
@@ -96,14 +98,19 @@ router.get(
     // all=1: this app draws every kind (stables, community, security, news…).
     const all = req.query.all === "1";
     const racing = req.query.racing === "1" || all;
-    const { data, error } = await supabase.rpc("chat_alerts_list", {
-      p_user: me(req).id,
-      p_since: since,
-      p_limit: 40,
-      p_racing: racing,
-      p_all: all,
-    });
-    if (error) return unavailable(res);
+    const userId = me(req).id;
+    const data = await rememberUser(userId, `alerts:${since ?? ""}:${racing ? 1 : 0}:${all ? 1 : 0}`, async () => {
+      const listed = await supabase.rpc("chat_alerts_list", {
+        p_user: userId,
+        p_since: since,
+        p_limit: 40,
+        p_racing: racing,
+        p_all: all,
+      });
+      if (listed.error) throw listed.error;
+      return listed.data;
+    }).catch(() => null);
+    if (data == null) return unavailable(res);
     res.set("Cache-Control", "no-store");
     res.json(data);
   }),
@@ -118,6 +125,7 @@ router.post(
       return res.status(400).json({ error: "Nothing to mark as read." });
     const { data, error } = await supabase.rpc("chat_alerts_mark_read", { p_user: me(req).id, p_ids: all ? null : ids });
     if (error) return unavailable(res);
+    forgetUser(me(req).id);
     res.json({ unread: data ?? 0 });
   }),
 );

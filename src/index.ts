@@ -23,6 +23,7 @@ import { startAuctionSchedule } from './lib/auction/schedule';
 import { onCalendarPass, startPublicCalendarSchedule } from './lib/auction/publicCalendar';
 import { runHouseCatalogs } from './lib/auction/hipSync';
 import { pushConfig } from './lib/push';
+import { startCatalogWarm } from './lib/catalogWarm';
 import { relayConfigured } from './lib/paddock';
 
 const port = Number(process.env.PORT ?? 4000);
@@ -73,4 +74,5 @@ app.listen(port, '0.0.0.0', () => {
   if (startAuctionSchedule()) console.log('Auction ingest schedule on (no sale runs by itself).');
   onCalendarPass(() => runHouseCatalogs());
   if (startPublicCalendarSchedule()) console.log('Public auction calendar checks once a day.');
+  if (startCatalogWarm()) console.log('Public catalog warm-up on.');
 });

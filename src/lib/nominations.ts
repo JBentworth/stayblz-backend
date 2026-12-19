@@ -891,7 +891,6 @@ function calendarItems(catalog: Catalog, events: Map<string, Record<string, unkn
       raceName: String(race.name),
       seriesKey: text(race.series_key),
       trackName: text(track?.name),
-      eligibilitySummary: describeRace(rulesOf(race)).summary,
     };
     for (const deadline of deadlinesFor(catalog, race.id as string)) {
       const date = day(deadline.due_on);
@@ -1572,7 +1571,7 @@ export async function scheduleFor(viewer: string, horseId: string | null, window
   const horseIds = horses.map((opened) => opened.horse.id as string);
   const factsPromise = loadFactsMany(horses.map((opened) => opened.horse));
   const nominationsPromise = horseIds.length
-    ? supabase.from("horse_nominations").select("*").in("horse_id", horseIds).limit(500)
+    ? supabase.from("horse_nominations").select("id,horse_id,race_id,status,subject,foal_year").in("horse_id", horseIds).limit(500)
     : Promise.resolve({ data: [] as Record<string, unknown>[], error: null });
   const [catalog, factsByHorse, nominations] = await Promise.all([catalogPromise, factsPromise, nominationsPromise]);
   if (nominations.error) throwDb(nominations.error);
@@ -1580,7 +1579,7 @@ export async function scheduleFor(viewer: string, horseId: string | null, window
   const pointedRaceIds = [...new Set((nominations.data ?? []).filter((row) => POINTED.has(String(row.status))).map((row) => row.race_id as string))];
   const [payments, loadedEvents] = await Promise.all([
     nomIds.length
-      ? supabase.from("horse_nomination_payments").select("*").in("nomination_id", nomIds).limit(1000)
+      ? supabase.from("horse_nomination_payments").select("nomination_id,deadline_id,status").in("nomination_id", nomIds).limit(1000)
       : Promise.resolve({ data: [] as Record<string, unknown>[], error: null }),
     eventsFor(pointedRaceIds, true),
   ]);

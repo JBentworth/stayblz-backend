@@ -12,6 +12,8 @@
  * Versions are only compared for equality with what the browser sent: a restart (versions back at 0) or a
  * different number answers immediately.
  */
+import { forgetUser } from "./userCache";
+
 const MAX_WAIT_MS = 15_000;
 const MAX_ENTRIES = 20_000;
 const MEMBERS_TTL_MS = 30 * 60_000;
@@ -83,7 +85,10 @@ export function bumpChat(kind: string, conversation: string) {
 }
 /** Something reached these people (an alert, a new message): wake their site-wide poll. */
 export function bumpPeople(ids: Iterable<string>) {
-  for (const id of new Set(ids)) if (id) bump(people, id);
+  for (const id of new Set(ids)) if (id) {
+    bump(people, id);
+    forgetUser(id);
+  }
 }
 
 export function waitForChat(kind: string, conversation: string, known: number | null, ms: number, onCancel?: (cancel: () => void) => void) {

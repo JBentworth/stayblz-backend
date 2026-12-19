@@ -13,6 +13,7 @@ import { requireAuth, requireRole, type AuthenticatedRequest } from "../middlewa
 import { asyncRoute } from "../middleware/asyncRoute";
 import { checklistFor, dismissChecklist, emptyGrowth, growthFor, recordVisit } from "../lib/dashboardGrowth";
 import { emptyFunnel, funnelSummary, parseOnboardingEvent, recordOnboardingEvent, touchOnboardingState } from "../lib/onboardingFunnel";
+import { forgetUser, rememberUser } from "../lib/userCache";
 
 const router = Router();
 router.use(
@@ -35,7 +36,7 @@ router.get(
     const id = (req as AuthenticatedRequest).user.id;
     try {
       res.set("Cache-Control", "no-store");
-      res.json(await growthFor(id));
+      res.json(await rememberUser(id, "growth", () => growthFor(id)));
     } catch {
       console.warn("[dashboard] growth read failed");
       res.json(emptyGrowth(id));
@@ -49,6 +50,7 @@ router.post(
     const id = (req as AuthenticatedRequest).user.id;
     try {
       const saved = await recordVisit(id);
+      forgetUser(id);
       res.json({ ok: true, saved });
     } catch {
       res.json({ ok: true, saved: false });
@@ -62,6 +64,7 @@ router.post(
     const id = (req as AuthenticatedRequest).user.id;
     try {
       const saved = await dismissChecklist(id);
+      forgetUser(id);
       res.json({ ok: true, saved });
     } catch {
       res.json({ ok: true, saved: false });
@@ -77,6 +80,7 @@ router.post(
     const id = (req as AuthenticatedRequest).user.id;
     try {
       const saved = await recordOnboardingEvent(id, parsed.value);
+      if (saved.saved) forgetUser(id);
       if (saved.saved) {
         const list = await checklistFor(id, false).catch(() => null);
         if (list && list.completedCount >= list.totalCount) await touchOnboardingState(id, { complete: true });

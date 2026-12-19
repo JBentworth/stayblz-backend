@@ -210,11 +210,20 @@ router.get('/racing/calendar', async (req, res) => {
   const data = await rpc(res, 'racing_calendar', { p_from: range.from, p_to: range.to });
   if (data !== undefined) res.json({ days: data ?? [], ...range });
 });
+export async function racingDaysBody(date: string) {
+  const data = await rpcData('racing_days_on', { p_date: date });
+  return { date, days: (Array.isArray(data) ? data : []).map(decorateDay) };
+}
 router.get('/racing/days', async (req, res) => {
   const date = req.query.date ?? new Date().toISOString().slice(0, 10);
   if (!isDay(date)) return res.status(400).json({ error: 'Choose a valid date.' });
-  const data = await rpc(res, 'racing_days_on', { p_date: date });
-  if (data !== undefined) res.json({ date, days: (Array.isArray(data) ? data : []).map(decorateDay) });
+  try {
+    const body = await remember(`racing-days:${date}`, { ttlMs: 30_000, staleMs: 5 * 60_000, timeoutMs: 8_000 }, () => racingDaysBody(String(date)));
+    res.set('Cache-Control', 'public, max-age=30, stale-while-revalidate=300');
+    res.json(body);
+  } catch {
+    res.status(503).json({ error: 'Racing days are unavailable right now.' });
+  }
 });
 
 // ----- Entries & results for one date (also read by the Shopify store: lib/site.ts STORE_PATHS) -----

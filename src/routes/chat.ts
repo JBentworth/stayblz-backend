@@ -20,6 +20,7 @@ import { allow, allowed, isActive, presenceOf, presenceParam, seenAt, setTyping,
 import { bumpChat, bumpPeople, chatVersion, liveParams, membersOf, messageArrived, rememberMembers, waitForChat } from "../lib/chatLive";
 import { hasCardNumber, CARD_IN_TEXT } from "../lib/sensitiveText";
 import { notifyChat } from "../lib/chatAlerts";
+import { rememberUser } from "../lib/userCache";
 
 /**
  * Stayblz Chat endpoints shared by personal chats (/api/messages) and team chats (/api/team-messages).
@@ -150,9 +151,16 @@ export function chatRoutes(kind: ChatKind) {
   router.get(
     "/",
     asyncRoute(async (req, res) => {
-      const { data, error } = await supabase.rpc("chat_list", chatScope(req, kind));
-      if (error) return chatError(res, error);
-      const rows: any[] = data ?? [];
+      let rows: any[];
+      try {
+        rows = await rememberUser(user(req).id, `messages:${kind}`, async () => {
+          const listed = await supabase.rpc("chat_list", chatScope(req, kind));
+          if (listed.error) throw listed.error;
+          return listed.data ?? [];
+        });
+      } catch (error) {
+        return chatError(res, error as { message?: string });
+      }
       // "Active now" dots for one-to-one chats, respecting everyone's "show when I'm active" choice.
       const others = [...new Set(rows.map((c) => c.otherId).filter(isUuid))] as string[];
       if (others.length) {
