@@ -192,7 +192,11 @@ Track in Virtual Stayblz uses `horseName` and `formfavCode` when the report's St
 
 ## Loading the December 18 report
 
-The tables are applied by Actions → "Apply Claim Game database". That workflow does not load this report. The report JSON is not in the repository, and the server has no other import. After the tables exist, an admin session posts the file:
+The tables are applied by Actions → "Apply Claim Game database". That workflow does not load this report. The report JSON is not in the repository. After the tables exist, load the file in either of these ways.
+
+### Admin request
+
+An admin session posts the file:
 
 ```
 POST /api/claim-game/value-reports
@@ -200,3 +204,17 @@ Content-Type: application/json
 ```
 
 The body is `claimers-report-2026-12-18-value.json` with no wrapper. Run it again any time. It updates the same horses.
+
+### Hand-run workflow
+
+Actions → "Import Claim Game value report" is `workflow_dispatch` only. It never runs on push. This repository is public, so do not commit the JSON.
+
+1. Put `claimers-report-2026-12-18-value.json` at an HTTPS URL the GitHub runner can download. The file must be the report object itself, up to 16 MB. A short-lived signed URL is enough. Do not put a password in the URL.
+2. Open Actions → "Import Claim Game value report" → Run workflow.
+3. Set `report_url` to that HTTPS address.
+4. Set `actor_email` to the Stayblz admin or superadmin who should be recorded as the importer.
+5. Start the run only after this workflow is on `main`. GitHub does not offer a manual run of a new workflow until the file exists on the default branch.
+
+The runner downloads the file on the GitHub runner, copies it to the API server, and calls the same `importValueReport` function as `POST /api/claim-game/value-reports`. It reads Supabase settings from the server `.env` and does not print them. It does not apply migrations, change flags, reload the API, or gather horse data. The log prints the report id, saved, inserted, updated, removed, and skipped counts.
+
+This repository is public, so the `report_url` value is visible on the Actions run. Use a short-lived link and take the hosted file down after the import. The December 18 file stays outside git.

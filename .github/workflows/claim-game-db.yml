@@ -5,8 +5,9 @@
 # Node and the pg driver, copied into a temporary directory for this run, apply
 # migrations/202612280002_claim_game.sql and then migrations/202612280004_claim_game_value.sql.
 # The server checkout, .env, and flags are left as they are. The API is not reloaded.
-# The report JSON is not in the repo. Loading it is POST /api/claim-game/value-reports
-# by an admin, after these tables exist. Both SQL files are safe to re-run.
+# The report JSON is not in the repo. After these tables exist, an admin can post
+# the file to POST /api/claim-game/value-reports, or run "Import Claim Game value report".
+# Both SQL files are safe to re-run.
 name: Apply Claim Game database
 
 on:

@@ -1,3 +1,11 @@
+# Import a Claim Game value report by hand
+
+Pre-merge `main` on 2026-12-19 was `7afc0ee557037af757c82d50bf1110142da98820`. This release adds Actions → "Import Claim Game value report". A manual run downloads an HTTPS `report_url` and saves it with the same `importValueReport` function as `POST /api/claim-game/value-reports`. The report JSON is not in the repository. The workflow does not run on push, does not apply migrations, does not change `.env` or flags, does not reload the API, and does not gather horses.
+
+This pull request does not start that workflow and does not write the December 18 report.
+
+To roll this back before the workflow has been started, deploy `7afc0ee557037af757c82d50bf1110142da98820` and reload. No tables change. If a report has already been imported, those rows stay. Sending the same file again updates the same horses. The down file for the value tables is `migrations/202612280004_claim_game_value.down.sql`, and it is not part of this rollback.
+
 # Google and passkey database and flag workflows
 
 Pre-merge `main` on 2026-12-19 was `693d458dfbffb2d3ba65ac72e292f016f05699d2`. Actions → "Apply Google and passkeys database" applies only `migrations/202612280006_google_and_passkeys.sql` and checks that `account_google_links`, `account_passkeys`, and `webauthn_challenges` exist. Actions → "Turn on Google and Face ID sign-in" sets `FEATURE_PASSKEYS=on` and reloads the API. It sets `FEATURE_GOOGLE_SIGNIN=on` only when that box is checked and `GOOGLE_OAUTH_CLIENT_ID` is given or already in the server `.env`. Neither workflow runs on push. This change does not start either workflow, does not apply the migration, and does not turn the flags on.
