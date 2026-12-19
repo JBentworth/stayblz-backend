@@ -4,6 +4,7 @@ import { asyncRoute } from "../middleware/asyncRoute";
 import { BillingError } from "../lib/billing/errors";
 import { visitorAddress } from "../lib/clientAddress";
 import { FEATURE_HANDLERS } from "../lib/stayblzAiFeatures";
+import { WORKFLOW_PATHS, normalizeWorkflowBody, workflowFeature } from "../lib/stayblzAiWorkflows";
 import {
   PAYMENT_REQUIRED_BODY,
   StayblzAiUnavailable,
@@ -71,23 +72,22 @@ router.get(
   }),
 );
 
-const routes: [string, StayblzAiFeature][] = [
-  ["/barn-copilot", "barn_copilot"],
-  ["/sale-hip-analyze", "sale_hip_analyze"],
-  ["/stallion-match", "stallion_match"],
-  ["/race-briefing", "race_briefing"],
-  ["/invoice-draft", "invoice_draft"],
-  ["/listing-writer", "listing_writer"],
-  ["/claim-value", "claiming_value"],
-];
+async function runFeature(
+  feature: StayblzAiFeature,
+  req: AuthenticatedRequest,
+  res: { status: (code: number) => { json: (body: unknown) => unknown } },
+) {
+  const body = normalizeWorkflowBody(feature, (req.body ?? {}) as Record<string, unknown>);
+  const result = await FEATURE_HANDLERS[feature](me(req), body);
+  res.status(result.status).json(result.body);
+}
 
-for (const [path, feature] of routes) {
+for (const [path, feature] of WORKFLOW_PATHS) {
   router.post(
     path,
     asyncRoute(async (req, res) => {
       try {
-        const result = await FEATURE_HANDLERS[feature](me(req as AuthenticatedRequest), (req.body ?? {}) as Record<string, unknown>);
-        res.status(result.status).json(result.body);
+        await runFeature(feature, req as AuthenticatedRequest, res);
       } catch (error) {
         if (fail(error, res)) return;
         throw error;
@@ -95,5 +95,39 @@ for (const [path, feature] of routes) {
     }),
   );
 }
+
+router.post(
+  "/run",
+  asyncRoute(async (req, res) => {
+    const feature = workflowFeature(req.body?.workflow ?? req.body?.feature ?? req.body?.tool);
+    if (!feature) {
+      res.status(400).json({ error: "Name the Stayblz AI workflow.", code: "workflow_required" });
+      return;
+    }
+    try {
+      await runFeature(feature, req as AuthenticatedRequest, res);
+    } catch (error) {
+      if (fail(error, res)) return;
+      throw error;
+    }
+  }),
+);
+
+router.post(
+  "/:workflow",
+  asyncRoute(async (req, res) => {
+    const feature = workflowFeature(req.params.workflow);
+    if (!feature) {
+      res.status(400).json({ error: "Name the Stayblz AI workflow.", code: "workflow_required" });
+      return;
+    }
+    try {
+      await runFeature(feature, req as AuthenticatedRequest, res);
+    } catch (error) {
+      if (fail(error, res)) return;
+      throw error;
+    }
+  }),
+);
 
 export default router;

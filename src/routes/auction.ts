@@ -4,7 +4,7 @@ import { asyncRoute } from "../middleware/asyncRoute";
 import { authLimit } from "../middleware/authLimits";
 import { isUuid } from "../middleware/stable";
 import { roleRank } from "../lib/accounts";
-import { remember } from "../lib/freshCache";
+import { dropFreshPrefix, remember } from "../lib/freshCache";
 import { supabase } from "../lib/supabase";
 import { loadCommunityHorse } from "../lib/communityHorses";
 import { sourceLine, type CatalogSourceLine } from "../lib/auction/catalogMatch";
@@ -517,9 +517,11 @@ publicRouter.get(
             });
           }
           if (isJanuarySale(String(saleRow.name ?? ""), Number(saleRow.year), saleRow.start_date)) {
-            void syncKeenelandJanuaryCatalog().catch((error) => {
-              console.error("[auction] Keeneland January catalogue:", String((error as Error)?.message ?? "not saved").slice(0, 180));
-            });
+            void syncKeenelandJanuaryCatalog()
+              .then(() => dropFreshPrefix(`auction-hips:${req.params.id}:`))
+              .catch((error) => {
+                console.error("[auction] Keeneland January catalogue:", String((error as Error)?.message ?? "not saved").slice(0, 180));
+              });
           }
           if (saleRow.sale_code === "winter" && Number(saleRow.year) === 2027 && /winter mixed/i.test(String(saleRow.name ?? ""))) {
             void syncHeritageWinterCatalog().catch((error) => {

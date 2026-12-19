@@ -1,3 +1,9 @@
+# Stayblz AI workflow paths
+
+Pre-merge `main` on 2026-12-19 was `07015d1871cee5714f43d1da1810b2a76caf4450`. Stayblz AI accepts the workflow paths and field names the app posts, including Sale Hip Analyzer. A stored catalog hip and its sale result are used when a hip id or sale and hip are given. Keeneland January hips are saved from the published barn, consignor, and covering indexes before hip pages are read. Broodmare sire is filled from the hip page. No migration.
+
+To roll this back, deploy `07015d1871cee5714f43d1da1810b2a76caf4450` and reload. No tables change. Stored hips stay.
+
 # Faster signed-in reads and warm public catalogs
 
 Pre-merge `main` on 2026-12-19 was `4ea8a8c6eafea3ef87b340bb1bdb73f7d6366854`. Signed-in alerts, dashboard growth, the message list, and unread counts are remembered for 20 seconds per person and dropped when that person sends, reads, or changes alert settings. The dashboard asks only for runners changed since the last visit. Public stallions, auction sales, racing days, and the nominations catalog are filled when the API starts and refreshed in the background. Calendar items on `GET /api/nominations/races` no longer repeat `eligibilitySummary`, which the race card already carries. The documented item fields stay.

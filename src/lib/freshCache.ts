@@ -110,3 +110,9 @@ export function clearFreshCache() {
   slots.clear();
   inflight.clear();
 }
+
+export function dropFreshPrefix(prefix: string) {
+  for (const key of [...slots.keys()]) {
+    if (key.startsWith(prefix)) slots.delete(key);
+  }
+}
