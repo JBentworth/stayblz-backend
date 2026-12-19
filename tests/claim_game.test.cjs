@@ -93,12 +93,19 @@ async function call(path, { method = "GET", body, who = token } = {}) {
   return { status: response.status, data };
 }
 
+function boardEntries(board) {
+  const valued = (board.valueTiers || []).flatMap((tier) => tier.entries);
+  const seen = new Set(valued.map((entry) => entry.horseName));
+  const rest = board.tiers.flatMap((tier) => tier.entries).filter((entry) => !seen.has(entry.horseName));
+  return [...valued, ...rest];
+}
+
 function names(board) {
-  return board.tiers.flatMap((tier) => tier.entries.map((entry) => entry.horseName));
+  return boardEntries(board).map((entry) => entry.horseName);
 }
 
 function findEntry(board, horseName) {
-  return board.tiers.flatMap((tier) => tier.entries).find((entry) => entry.horseName === horseName);
+  return boardEntries(board).find((entry) => entry.horseName === horseName);
 }
 
 async function card(slug, date, number, fields) {
@@ -833,13 +840,8 @@ test("an admin can import a value report once, and a member can act on each hors
 
   const board = await call("/api/claim-game/board");
   assert.equal(board.status, 200, JSON.stringify(board.data));
-  assert.deepEqual(board.data.tiers.map((tier) => tier.label), [
-    "Under $15,000",
-    "$15,000 to $24,999",
-    "$25,000 to $49,999",
-    "$50,000 to $99,999",
-    "$100,000+",
-  ]);
+  assert.equal(board.data.tiers.some((tier) => tier.entries.some((entry) => entry.horseName === "Fast Filly")), true);
+  assert.equal(board.data.valueTiers.some((tier) => tier.entries.some((entry) => entry.horseName === "Value Filly")), true);
   assert.equal(names(board.data).includes("Value Filly"), true);
   assert.equal(names(board.data).includes("Value Gelding"), true);
   assert.equal(names(board.data).includes("Past Claimer"), false);
@@ -860,9 +862,9 @@ test("an admin can import a value report once, and a member can act on each hors
   assert.equal(filly.jockey, "Samuel Marin");
   assert.equal(filly.isOptionalClaiming, true);
   assert.match(filly.optionalClaimNote, /Confirm claim eligibility/);
-  assert.equal(filly.summaryNotes.includes("0.2x"), true);
-  assert.equal(filly.blackTypeNotes.includes("Mike Lee S"), true);
-  assert.equal(filly.blackTypeNotes.includes("Seeking the Ante S."), true);
+  assert.equal(String(filly.summaryNotes || filly.value.whyValue).includes("0.2x"), true);
+    assert.equal(String(filly.blackTypeNotes || filly.value.ownBlackType.text).includes("Mike Lee S"), true);
+    assert.equal(String(filly.value.firstDam.damBlackTypeText).includes("Seeking the Ante S."), true);
   assert.equal(filly.formfavCode, "gallops");
   assert.equal(filly.stayblzProfileUrl, "https://stayblz-app.com/h/value-filly?promptFollow=1");
   assert.equal(filly.salesChecked, true);
@@ -1002,6 +1004,7 @@ test("a board with more than 1,000 imported horses still loads", async () => {
     assert.equal(listed.includes("Page Horse 0"), true);
     assert.equal(listed.includes("Page Horse 1099"), true);
     assert.equal(listed.filter((name) => String(name).startsWith("Page Horse ")).length, 1100);
+    assert.equal(board.data.valueTiers.flatMap((tier) => tier.entries).filter((entry) => String(entry.horseName).startsWith("Page Horse ")).length, 1100);
     const reports = await call("/api/claim-game/reports", { who: admin });
     assert.equal(reports.status, 200, JSON.stringify(reports.data));
     const report = reports.data.reports.find((row) => row.id === imported.data.report.id);
@@ -1012,6 +1015,102 @@ test("a board with more than 1,000 imported horses still loads", async () => {
   }
   assert.equal(inSizes.length > 0, true);
   assert.equal(inSizes.every((size) => size <= 100), true);
+});
+
+test("the board stays lean, skips the raw import blob, and reuses cached horses until the next import", async () => {
+  const note = "At 3: 3rd Mike Lee S. ".repeat(40);
+  const inventory = { "$50k+": [] };
+  for (let index = 0; index < 1749; index += 1) {
+    inventory["$50k+"].push({
+      horse: "Lean Horse " + index,
+      why_value: "own black type; career earnings $10,000 (1.0x $10,000 tag).",
+      entry: { track: "Delta Downs", date: soon, race: (index % 12) + 1, claiming_price: 55000, tier: "$50k+" },
+      pedigree: { sire: "Lean Sire", dam: "Lean Dam", dam_sire: "Lean Dam Sire" },
+      value_evidence: {
+        own_black_type: { confirmed: true, text: note },
+        first_dam: { dam_name: "Lean Dam", dam_black_type_confirmed: true, dam_black_type_text: note, catalog_dam_notes: note },
+      },
+      raw_marker: "RAW-BLOB-" + "x".repeat(400),
+    });
+  }
+  const imported = await call("/api/claim-game/value-reports", {
+    method: "POST",
+    who: admin,
+    body: {
+      meta: { title: "Stayblz Claim Game: lean board", generated: "2026-12-19 02:00 AM MT" },
+      inventory,
+    },
+  });
+  assert.equal(imported.status, 201, JSON.stringify(imported.data).slice(0, 300));
+  assert.equal(imported.data.saved, 1749);
+
+  const selects = [];
+  let entryReads = 0;
+  const originalFrom = supabase.from.bind(supabase);
+  supabase.from = (table) => {
+    const query = originalFrom(table);
+    if (table === "claim_game_value_entries") {
+      const originalSelect = query.select.bind(query);
+      query.select = (fields, options) => {
+        selects.push(String(fields ?? "*"));
+        entryReads += 1;
+        return originalSelect(fields, options);
+      };
+    }
+    return query;
+  };
+  try {
+    const board = await call("/api/claim-game/board?reportId=" + imported.data.report.id, { who: admin });
+    assert.equal(board.status, 200, JSON.stringify({ status: board.status, error: board.data && board.data.error }));
+    const listed = names(board.data);
+    assert.equal(listed.includes("Lean Horse 0"), true);
+    assert.equal(listed.includes("Lean Horse 1748"), true);
+    assert.equal(listed.filter((name) => String(name).startsWith("Lean Horse ")).length, 1749);
+    const horse = findEntry(board.data, "Lean Horse 0");
+    assert.equal(horse.value.tier, "$50k+");
+    assert.equal(horse.value.whyValue.includes("1.0x"), true);
+    assert.equal(String(horse.value.ownBlackType.text).includes("Mike Lee"), true);
+    assert.equal(horse.value.sources && Object.keys(horse.value.sources).length, 0);
+    assert.equal(JSON.stringify(board.data).includes("RAW-BLOB-"), false);
+    assert.equal(JSON.stringify(board.data).includes('"raw"'), false);
+    const bytes = Buffer.byteLength(JSON.stringify(board.data));
+    assert.equal(bytes < 3 * 1024 * 1024, true, "board payload was " + bytes + " bytes");
+    assert.equal(selects.length > 0, true);
+    assert.equal(selects.every((fields) => fields !== "*" && !fields.split(",").includes("raw")), true);
+    const readsAfterFirst = entryReads;
+    const again = await call("/api/claim-game/board?reportId=" + imported.data.report.id, { who: admin });
+    assert.equal(again.status, 200);
+    assert.equal(entryReads, readsAfterFirst);
+    const reports = await call("/api/claim-game/reports", { who: admin });
+    assert.equal(reports.status, 200);
+    const reportReads = entryReads;
+    const reportsAgain = await call("/api/claim-game/reports", { who: admin });
+    assert.equal(reportsAgain.status, 200);
+    assert.equal(entryReads, reportReads);
+  } finally {
+    supabase.from = originalFrom;
+  }
+
+  const updated = await call("/api/claim-game/value-reports", {
+    method: "POST",
+    who: admin,
+    body: {
+      meta: { title: "Stayblz Claim Game: lean board", generated: "2026-12-19 02:00 AM MT" },
+      inventory: {
+        "$50k+": [
+          ...inventory["$50k+"],
+          {
+            horse: "Lean Horse Extra",
+            entry: { track: "Delta Downs", date: soon, race: 1, claiming_price: 55000, tier: "$50k+" },
+          },
+        ],
+      },
+    },
+  });
+  assert.equal(updated.status, 201, JSON.stringify(updated.data).slice(0, 300));
+  const refreshed = await call("/api/claim-game/board?reportId=" + imported.data.report.id, { who: admin });
+  assert.equal(refreshed.status, 200);
+  assert.equal(names(refreshed.data).includes("Lean Horse Extra"), true);
 });
 
 test("a missing value-report table does not empty the board", async () => {

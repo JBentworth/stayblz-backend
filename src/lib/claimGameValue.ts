@@ -19,6 +19,91 @@ const ENTRY_BATCH_TIMEOUT_MS = 60_000;
 const ENTRY_BATCH_ATTEMPTS = 3;
 const PAGE = 1000;
 const IN_BATCH = 100;
+const WINDOW_TTL_MS = 60_000;
+const BOARD_COLUMNS = [
+  "id",
+  "report_id",
+  "entry_key",
+  "horse_name",
+  "tier",
+  "standout",
+  "standout_rank",
+  "sort_index",
+  "breeding_future_category",
+  "sex",
+  "sex_line",
+  "is_gelding",
+  "age",
+  "track_name",
+  "track_slug",
+  "race_date",
+  "race_number",
+  "program",
+  "post_time",
+  "post_time_local",
+  "distance_surface",
+  "race_conditions",
+  "restrictions",
+  "claiming_price",
+  "purse_text",
+  "purse_amount",
+  "is_optional_claiming",
+  "trainer",
+  "jockey",
+  "sire",
+  "dam",
+  "dam_sire",
+  "pedigree_line",
+  "pedigree_status",
+  "pedigree_source",
+  "own_black_type_confirmed",
+  "own_black_type_text",
+  "own_black_type_source",
+  "first_dam",
+  "record_text",
+  "earnings_usd",
+  "earnings_to_tag",
+  "sales_history",
+  "sale_to_tag",
+  "why_value",
+  "value_score",
+  "risk_flags",
+  "also_eligible",
+  "scratched",
+  "scratch_note",
+  "is_mto",
+  "re_entered",
+  "re_entered_note",
+  "layoff",
+  "vets_list",
+  "not_checked",
+  "not_checked_notes",
+  "stayblz_profile_url",
+  "stayblz",
+  "equibase_status",
+  "hrn_url",
+  "entries_source",
+  "formfav_code",
+].join(",");
+
+type WindowSlot = { at: number; rows: Row[] };
+const windowCache = new Map<string, WindowSlot>();
+const reportEntryCache = new Map<string, WindowSlot>();
+
+export function clearValueBoardCache() {
+  windowCache.clear();
+  reportEntryCache.clear();
+}
+
+function cachedRows(cache: Map<string, WindowSlot>, key: string) {
+  const hit = cache.get(key);
+  if (!hit || Date.now() - hit.at > WINDOW_TTL_MS) return null;
+  return hit.rows;
+}
+
+function rememberRows(cache: Map<string, WindowSlot>, key: string, rows: Row[]) {
+  cache.set(key, { at: Date.now(), rows });
+}
 
 type Row = Record<string, any>;
 
@@ -614,6 +699,7 @@ export async function importValueReport(userId: string, body: unknown) {
     .single();
   if (updatedReport.error || !updatedReport.data) failSave("report count", updatedReport.error);
 
+  clearValueBoardCache();
   const saved = entries.length;
   return {
     report: reportView(updatedReport.data as Row, emptyReview()),
@@ -689,17 +775,22 @@ export async function listValueReports(userId: string) {
   const rows = (reports.data ?? []) as Row[];
   if (!rows.length) return [];
   const ids = rows.map((row) => String(row.id));
-  const entryRows: Row[] = [];
-  for (let index = 0; index < ids.length; index += IN_BATCH) {
-    const chunk = ids.slice(index, index + IN_BATCH);
-    const entries = await readPages((from, to) =>
-      supabase.from("claim_game_value_entries").select("id,report_id").in("report_id", chunk).order("id").range(from, to),
-    );
-    if (entries.error) {
-      if (schemaMissing(entries.error)) return rows.map((row) => reportView(row, emptyReview()));
-      throw new ClaimGameUnavailable("Claim Game isn't ready yet.");
+  const cacheKey = ids.slice().sort().join(",");
+  let entryRows = cachedRows(reportEntryCache, cacheKey);
+  if (!entryRows) {
+    entryRows = [];
+    for (let index = 0; index < ids.length; index += IN_BATCH) {
+      const chunk = ids.slice(index, index + IN_BATCH);
+      const entries = await readPages((from, to) =>
+        supabase.from("claim_game_value_entries").select("id,report_id").in("report_id", chunk).order("id").range(from, to),
+      );
+      if (entries.error) {
+        if (schemaMissing(entries.error)) return rows.map((row) => reportView(row, emptyReview()));
+        throw new ClaimGameUnavailable("Claim Game isn't ready yet.");
+      }
+      entryRows.push(...entries.rows);
     }
-    entryRows.push(...entries.rows);
+    rememberRows(reportEntryCache, cacheKey, entryRows);
   }
   const entryIds = new Set(entryRows.map((row) => String(row.id)));
   const actions = entryIds.size ? await userActions(userId, "entry_id,review_status") : { rows: [] as Row[], error: null };
@@ -864,6 +955,58 @@ export function valueFromRow(row: Row): ClaimValue {
   };
 }
 
+function boardText(value: string | null, max: number) {
+  if (!value) return null;
+  return value.length <= max ? value : value.slice(0, max);
+}
+
+/** Board rows keep the fields the Claim Game page reads, without the stored import blob or unused source lists. */
+export function boardValueFromRow(row: Row): ClaimValue {
+  const value = valueFromRow(row);
+  const dam = value.firstDam;
+  return {
+    ...value,
+    sexLine: boardText(value.sexLine, 120),
+    ownBlackType: { ...value.ownBlackType, text: boardText(value.ownBlackType.text, 180), source: null },
+    firstDam: {
+      damName: dam.damName ?? null,
+      damBlackTypeConfirmed: dam.damBlackTypeConfirmed ?? null,
+      damBlackTypeText: boardText(dam.damBlackTypeText ?? null, 180),
+      damEarningsUsd: dam.damEarningsUsd ?? null,
+      checked: dam.checked ?? null,
+    },
+    whyValue: boardText(value.whyValue, 180),
+    blackTypeNotes: boardText(value.blackTypeNotes, 220),
+    riskNotes: boardText(value.riskNotes, 160),
+    notCheckedNotes: value.notCheckedNotes.slice(0, 4).map((note) => boardText(note, 160) ?? note),
+    salesHistory: {
+      salesPq: value.salesHistory.salesPq ?? null,
+      catalogSales: value.salesHistory.catalogSales ?? null,
+      maxSalePriceUsd: value.salesHistory.maxSalePriceUsd ?? null,
+    },
+    layoff: {
+      checked: value.layoff.checked ?? null,
+      method: value.layoff.method ?? null,
+      thresholdDays: value.layoff.thresholdDays ?? null,
+      daysSinceLastStart: value.layoff.daysSinceLastStart ?? null,
+      isLongLayoff: value.layoff.isLongLayoff ?? null,
+      daysSinceLastStartForEntry: value.layoff.daysSinceLastStartForEntry ?? null,
+      isLongLayoffForEntry: value.layoff.isLongLayoffForEntry ?? null,
+    },
+    vetsList: {
+      checked: value.vetsList.checked,
+      onList: value.vetsList.onList,
+      statusNote: boardText(value.vetsList.statusNote, 180),
+      sources: [],
+    },
+    sources: {},
+    stayblz: {
+      profileUrl: value.stayblz.profileUrl ?? null,
+      profilePath: value.stayblz.profilePath ?? null,
+    },
+  };
+}
+
 export async function loadValueWindow(today: string, through: string, reportId: string | null, userId: string) {
   let reportOnly = false;
   if (reportId) {
@@ -874,23 +1017,28 @@ export async function loadValueWindow(today: string, through: string, reportId: 
     }
     reportOnly = !!report.data;
   }
-  const entries = await readPages((from, to) => {
-    let query = supabase
-      .from("claim_game_value_entries")
-      .select("*")
-      .gte("race_date", today)
-      .lte("race_date", through)
-      .order("sort_index")
-      .order("id")
-      .range(from, to);
-    if (reportOnly && reportId) query = query.eq("report_id", reportId);
-    return query;
-  });
-  if (entries.error) {
-    if (schemaMissing(entries.error)) return { rows: [] as Row[], actions: new Map<string, Row>(), reportOnly: false, missing: true };
-    throw new ClaimGameUnavailable("Claim Game isn't ready yet.");
+  const cacheKey = `${today}|${through}|${reportOnly && reportId ? reportId : ""}`;
+  let rows = cachedRows(windowCache, cacheKey);
+  if (!rows) {
+    const entries = await readPages((from, to) => {
+      let query = supabase
+        .from("claim_game_value_entries")
+        .select(BOARD_COLUMNS)
+        .gte("race_date", today)
+        .lte("race_date", through)
+        .order("sort_index")
+        .order("id")
+        .range(from, to);
+      if (reportOnly && reportId) query = query.eq("report_id", reportId);
+      return query;
+    });
+    if (entries.error) {
+      if (schemaMissing(entries.error)) return { rows: [] as Row[], actions: new Map<string, Row>(), reportOnly: false, missing: true };
+      throw new ClaimGameUnavailable("Claim Game isn't ready yet.");
+    }
+    rows = entries.rows;
+    rememberRows(windowCache, cacheKey, rows);
   }
-  const rows = entries.rows;
   const ids = new Set(rows.map((row) => String(row.id)));
   const actions = ids.size ? await userActions(userId, "*") : { rows: [] as Row[], error: null };
   if (actions.error) {

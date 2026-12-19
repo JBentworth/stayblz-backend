@@ -1198,6 +1198,62 @@ function sortEntries(entries: BoardEntry[]) {
   entries.sort((a, b) => a.raceDate.localeCompare(b.raceDate) || String(a.trackName).localeCompare(String(b.trackName)) || (a.raceNumber ?? 0) - (b.raceNumber ?? 0) || a.horseName.localeCompare(b.horseName));
 }
 
+function leanBoardEntry(entry: BoardEntry, keepValue: boolean): BoardEntry {
+  const next: Row = {};
+  for (const [key, value] of Object.entries(entry)) {
+    if (key === "value") continue;
+    if (value == null || value === "") {
+      if (key === "watchlistItem" || key === "managerNotes" || key === "status") next[key] = value ?? null;
+      continue;
+    }
+    if (Array.isArray(value) && value.length === 0) continue;
+    next[key] = value;
+  }
+  if (!keepValue || !entry.value) {
+    next.value = null;
+    return next as BoardEntry;
+  }
+  delete next.blackTypeNotes;
+  delete next.riskNotes;
+  delete next.summaryNotes;
+  delete next.scoutBrief;
+  delete next.scoutBriefId;
+  delete next.valueEntryId;
+  const value: Row = { ...(entry.value as Row) };
+  delete value.blackTypeNotes;
+  delete value.riskNotes;
+  for (const [key, item] of Object.entries(value)) {
+    if (item == null && key !== "earningsToTag" && key !== "saleToTag") delete value[key];
+  }
+  if (value.vetsList && typeof value.vetsList === "object") {
+    const vets = { ...(value.vetsList as Row) };
+    for (const [key, item] of Object.entries(vets)) if (item == null && key !== "onList") delete vets[key];
+    value.vetsList = vets;
+  }
+  if (value.race && typeof value.race === "object") {
+    const race = { ...(value.race as Row) };
+    for (const key of ["track", "trackSlug", "date", "raceNumber", "postTime", "claimingPrice", "purseAmount", "conditions", "trainer", "jockey"]) delete race[key];
+    value.race = race;
+  }
+  if (value.pedigree && typeof value.pedigree === "object") {
+    const pedigree = { ...(value.pedigree as Row) };
+    for (const key of ["sire", "dam", "damSire", "line", "status", "source"]) delete pedigree[key];
+    if (Object.keys(pedigree).length) value.pedigree = pedigree;
+    else delete value.pedigree;
+  }
+  if (value.layoff && typeof value.layoff === "object") {
+    const layoff = value.layoff as Row;
+    value.layoff = {
+      checked: layoff.checked ?? null,
+      method: layoff.method ?? null,
+      daysSinceLastStart: layoff.daysSinceLastStart ?? layoff.daysSinceLastStartForEntry ?? null,
+      isLongLayoff: layoff.isLongLayoff ?? layoff.isLongLayoffForEntry ?? null,
+    };
+  }
+  next.value = value;
+  return next as BoardEntry;
+}
+
 export async function loadBoard(userId: string, filters: BoardFilters) {
   const today = utahToday();
   const through = addDays(today, filters.days);
@@ -1425,7 +1481,7 @@ export async function loadBoard(userId: string, filters: BoardFilters) {
     if (!target.managerNotes) target.managerNotes = blank(brief.manager_notes, 4000);
   }
 
-  const { loadValueWindow, valueFromRow } = await import("./claimGameValue.js");
+  const { loadValueWindow, boardValueFromRow } = await import("./claimGameValue.js");
   const imported = await loadValueWindow(today, through, filters.reportId, userId);
   if (imported.reportOnly) built.clear();
   for (const row of imported.rows) {
@@ -1434,7 +1490,7 @@ export async function loadBoard(userId: string, filters: BoardFilters) {
     const horseName = blank(row.horse_name, 200);
     if (!raceDate || !horseName || price == null || isHistoricalRace(raceDate, today) || raceDate > through) continue;
     const entryKey = String(row.entry_key);
-    const value = valueFromRow(row);
+    const value = boardValueFromRow(row);
     const action = imported.actions.get(String(row.id)) ?? null;
     const existing = built.get(entryKey);
     const target = existing ?? entryBase({ horseKey: entryKey, horseName, raceDate, claimingPrice: price, source: "value_report" });
@@ -1479,15 +1535,6 @@ export async function loadBoard(userId: string, filters: BoardFilters) {
     }
     target.scoutBrief = {
       id: String(row.id),
-      summaryNotes: target.summaryNotes,
-      crossNotes: target.crossNotes,
-      reEnteredNote: target.reEnteredNote,
-      blackTypeNotes: target.blackTypeNotes,
-      sireBookNotes: target.sireBookNotes,
-      riskNotes: target.riskNotes,
-      scoutAgentName: target.scoutAgentName,
-      publishedAt: null,
-      equibaseUrl: target.equibaseUrl,
       status: target.status ?? target.reviewStatus ?? "new",
       managerNotes: target.managerNotes,
     };
@@ -1521,6 +1568,14 @@ export async function loadBoard(userId: string, filters: BoardFilters) {
   }
   sortEntries(all);
   const matched = applyFilters(all, filters);
+  const tiers = groupTiers(matched.filter((entry) => !entry.value)).map((tier) => ({
+    ...tier,
+    entries: tier.entries.map((entry) => leanBoardEntry(entry, false)),
+  }));
+  const valueTiers = groupValueTiers(matched).map((tier) => ({
+    ...tier,
+    entries: tier.entries.map((entry) => leanBoardEntry(entry, true)),
+  }));
   const filtered = all.length > 0 && matched.length === 0;
   return {
     available: true,
@@ -1536,8 +1591,8 @@ export async function loadBoard(userId: string, filters: BoardFilters) {
       targetStallion: filters.targetStallion,
       reportId: filters.reportId,
     },
-    tiers: groupTiers(matched),
-    valueTiers: groupValueTiers(matched),
+    tiers,
+    valueTiers,
     count: matched.length,
     valueCount: matched.filter((entry) => entry.value).length,
     emptyReason: matched.length
