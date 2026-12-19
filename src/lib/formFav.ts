@@ -4,15 +4,16 @@
  * (FORMFAV_API_KEY, kept on Render) and returns trimmed shapes. Without a key the tab says the data isn't available.
  *
  * The quota is per FormFav account (Premium: 100,000 requests per rolling 24 h, 250 per 10 s), shared by every
- * member, so answers are cached in memory and identical requests in flight share one call. Live prices are not used.
- * Each successful body is copied into the private formfav_archive and formfav_snapshots tables
- * (lib/formFavArchive.ts) without another FormFav call, and the races, entries and people in it are upserted.
- * Tests never reach FormFav (see setFormFavFetch).
+ * member. Stayblz's own published cards are served first. A stored FormFav copy is next and is not requested
+ * again. FormFav is called only when neither of those has the data. Identical requests in flight share one call.
+ * A 429 is not retried; Retry-After pauses every FormFav call. Live prices are not used. Each successful body is
+ * copied into the private formfav_archive and formfav_snapshots tables (lib/formFavArchive.ts) without another
+ * FormFav call, and the races, entries and people in it are upserted. Tests never reach FormFav (see setFormFavFetch).
  */
 import { noteFormFavResponse } from "./formFavArchive";
 import { applyHrnMeetings, applyHrnRace } from "./hrnRaceMoney";
 import { applyFormFavCardFields, attachStoredCardFields } from "./formFavCardFields";
-import { catalogMeetings, catalogRace, racingRace, readSavedResponse, type SavedBody } from "./formFavSaved";
+import { catalogMeetings, catalogRace, ownMeetings, racingRace, readSavedResponse, type SavedBody } from "./formFavSaved";
 import { moneyAmount, presentRaceMoney, purseFromFormFav, resolveClaiming } from "./raceMoney";
 const API = "https://api.formfav.com/v1";
 const TIMEOUT_MS = 8000;
@@ -66,14 +67,17 @@ export function setFormFavFetch(fn: Fetcher | null) {
   failureLogged.clear();
   cache.clear();
   inflight.clear();
+  fetchInflight.clear();
   fetchMarks.clear();
   dayHold.clear();
+  quotaUntil = 0;
 }
 
 /** Drop the short FormFav answers. The last good meeting day is kept. */
 export function clearFormFavReadCache() {
   cache.clear();
   inflight.clear();
+  fetchInflight.clear();
 }
 
 /**
@@ -114,9 +118,19 @@ export const raceDataState = (): "on" | "off" | "checking" | "failing" =>
 
 const STALE_MS = 10 * 60_000;
 const SAVED_TTL_MS = 60_000;
+/** No Retry-After on a 429: stop calling long enough that a page refresh is not another loop. */
+const QUOTA_PAUSE_MS = 15 * MIN;
+const QUOTA_PAUSE_MAX_MS = 24 * 60 * MIN;
 const cache = new Map<string, { at: number; until: number; value: unknown }>();
 const inflight = new Map<string, Promise<unknown>>();
-const fetchMarks = new Map<string, { savedAt: string | null; source: "live" | "archive" | "snapshot" | "memory" }>();
+const fetchInflight = new Map<string, Promise<unknown>>();
+const fetchMarks = new Map<string, { savedAt: string | null; source: "live" | "archive" | "snapshot" | "memory"; stale: boolean }>();
+let quotaUntil = 0;
+
+/** For tests: allow FormFav calls again after a 429. */
+export function clearFormFavBackoff() {
+  quotaUntil = 0;
+}
 
 /** Where the last read of this FormFav URL came from. Null before that URL is read. */
 export function formFavMark(path: string, params: Params) {
@@ -151,26 +165,62 @@ function urlFor(path: string, params: Params) {
   return `${API}${path}${query ? `?${query}` : ""}`;
 }
 
-function useSaved(url: string, saved: SavedBody) {
-  fetchMarks.set(url, { savedAt: saved.savedAt, source: saved.source });
+export interface StoredDecision {
+  /** Serve the stored copy and do not call FormFav. */
+  use: boolean;
+  /** The copy was kept because FormFav did not answer. */
+  stale: boolean;
+}
+
+/**
+ * A stored body is enough. FormFav is not called again for data Stayblz already kept,
+ * including today's entries. `url` and `now` stay in the signature so callers do not change.
+ */
+export function storedDecision(_url: string, saved: { savedAt: string; body: unknown }, _now = Date.now()): StoredDecision {
+  const savedMs = Date.parse(saved.savedAt);
+  if (Number.isNaN(savedMs)) return { use: false, stale: true };
+  return { use: true, stale: false };
+}
+
+function retryAfterMs(res: Response) {
+  const header = res.headers.get("retry-after")?.trim();
+  if (!header) return QUOTA_PAUSE_MS;
+  const seconds = Number(header);
+  if (Number.isFinite(seconds) && seconds >= 0) return Math.min(Math.max(Math.round(seconds * 1000), 1000), QUOTA_PAUSE_MAX_MS);
+  const when = Date.parse(header);
+  if (!Number.isNaN(when)) return Math.min(Math.max(when - Date.now(), 1000), QUOTA_PAUSE_MAX_MS);
+  return QUOTA_PAUSE_MS;
+}
+
+function useSaved(url: string, saved: SavedBody, stale: boolean) {
+  fetchMarks.set(url, { savedAt: saved.savedAt, source: saved.source, stale });
   return saved.body;
 }
 
-async function fetchUrl(url: string): Promise<any> {
+async function fetchUrlOnce(url: string): Promise<any> {
   const key = formFavKey();
-  if (!key) {
+  const paused = Date.now() < quotaUntil;
+  if (!key || paused) {
     const saved = await savedBody(url);
-    if (saved) return useSaved(url, saved);
-    noteFailure("missing_key", null);
-    throw new FormFavError(503, "missing_key");
+    if (saved) return useSaved(url, saved, paused ? true : storedDecision(url, saved).stale);
+    if (!key) {
+      noteFailure("missing_key", null);
+      throw new FormFavError(503, "missing_key");
+    }
+    noteFailure("quota", 429);
+    throw new FormFavError(503, "quota");
+  }
+  const saved = await savedBody(url);
+  if (saved) {
+    const decision = storedDecision(url, saved);
+    if (decision.use) return useSaved(url, saved, decision.stale);
   }
   let res: Response;
   try {
     res = await (fetcher ?? fetch)(url, { headers: { "X-API-Key": key, Accept: "application/json" }, signal: AbortSignal.timeout(TIMEOUT_MS) });
   } catch (error) {
     const reason = timeoutError(error) ? "timeout" : "upstream";
-    const saved = await savedBody(url);
-    if (saved) return useSaved(url, saved);
+    if (saved) return useSaved(url, saved, true);
     noteFailure(reason, null);
     throw new FormFavError(503, reason);
   }
@@ -186,12 +236,11 @@ async function fetchUrl(url: string): Promise<any> {
         console.error("[formfav-archive] save failed:", detail.slice(0, 180));
       }
       lastFailure = null;
-      fetchMarks.set(url, { savedAt: null, source: "live" });
+      fetchMarks.set(url, { savedAt: null, source: "live", stale: false });
       return body;
     } catch (error) {
       if (error instanceof FormFavError) throw error;
-      const saved = await savedBody(url);
-      if (saved) return useSaved(url, saved);
+      if (saved) return useSaved(url, saved, true);
       noteFailure("upstream", res.status);
       throw new FormFavError(503, "upstream");
     }
@@ -199,10 +248,22 @@ async function fetchUrl(url: string): Promise<any> {
   if (res.status === 404) throw new FormFavError(404);
   if (res.status === 400 || res.status === 422) throw new FormFavError(400);
   const reason = outageReason(res.status);
-  const saved = await savedBody(url);
-  if (saved) return useSaved(url, saved);
+  if (res.status === 429) quotaUntil = Date.now() + retryAfterMs(res);
+  if (saved) return useSaved(url, saved, true);
   noteFailure(reason, res.status);
   throw new FormFavError(503, reason);
+}
+
+async function fetchUrl(url: string): Promise<any> {
+  const running = fetchInflight.get(url);
+  if (running) return running;
+  const job = fetchUrlOnce(url);
+  fetchInflight.set(url, job);
+  try {
+    return await job;
+  } finally {
+    fetchInflight.delete(url);
+  }
 }
 
 /** One uncached GET (for the A–Z index in lib/formFavIndex.ts, which keeps its own copy of what it reads). */
@@ -211,7 +272,7 @@ export const fetchJson = (path: string, params: Params) => fetchUrl(urlFor(path,
 function marked<T>(url: string, value: T): T {
   const mark = fetchMarks.get(url);
   if (!mark?.savedAt || !value || typeof value !== "object" || Array.isArray(value)) return value;
-  return { ...(value as object), saved: true, stale: true, savedAt: mark.savedAt, source: mark.source } as T;
+  return { ...(value as object), saved: true, stale: mark.stale, savedAt: mark.savedAt, source: mark.source } as T;
 }
 
 /** GET path?params → shape(body), cached for ttl(body) ms. A missing key still reads saved data. */
@@ -242,7 +303,7 @@ async function call<T>(path: string, params: Params, ttl: number | ((body: any) 
         const row = value as { saved?: boolean; savedAt?: string };
         if (row.saved) return { ...row, stale: true } as T;
         const savedAt = new Date(stale.at).toISOString();
-        fetchMarks.set(url, { savedAt, source: "memory" });
+        fetchMarks.set(url, { savedAt, source: "memory", stale: true });
         return { ...row, stale: true, saved: false, savedAt, source: "memory" } as T;
       }
       return value as T;
@@ -462,15 +523,17 @@ function jobKey(job: Where) {
   return `${job.date}|${job.raceCode}|${job.timezone}`;
 }
 
-function savedStamp(parts: Array<{ saved?: boolean; stale?: boolean; savedAt?: string | null }>) {
+function savedStamp(parts: Array<{ saved?: boolean; stale?: boolean; savedAt?: string | null; source?: string | null }>) {
   const saved = parts.some((part) => part.saved === true);
-  const stale = parts.some((part) => part.stale === true || part.saved === true);
+  const stale = parts.some((part) => part.stale === true);
   if (!saved && !stale) return {};
   const savedAt = parts
     .map((part) => (typeof part.savedAt === "string" ? part.savedAt : null))
     .filter((part): part is string => !!part)
     .sort()[0] ?? null;
-  return { saved, stale: true as const, savedAt, source: saved ? ("saved" as const) : ("memory" as const) };
+  const named = parts.map((part) => part.source).filter((source): source is string => !!source && source !== "saved" && source !== "memory");
+  const source = named.length && named.every((item) => item === named[0]) ? named[0] : saved ? "saved" : "memory";
+  return { saved, stale, savedAt, source };
 }
 
 /**
@@ -480,22 +543,67 @@ function savedStamp(parts: Array<{ saved?: boolean; stale?: boolean; savedAt?: s
  * Some lookups failing still returns the rest (`partial: true`). A failed lookup is filled from a saved FormFav body
  * or the catalog when one was stored. All failing, with nothing saved, is an error.
  */
+function ownJob(
+  own: Awaited<ReturnType<typeof ownMeetings>>,
+  job: Where,
+  primaryZone: string,
+) {
+  if (!own) return null;
+  const rows = own.meetings.filter((meeting) => meeting.date === job.date && meeting.raceCode === job.raceCode);
+  if (!rows.length) return null;
+  const savedAt = rows.map((row) => row.savedAt).filter((value): value is string => !!value).sort()[0] ?? own.savedAt;
+  const source = rows.map((row) => row.source).find((value) => !!value) ?? "stayblz";
+  return {
+    date: job.date,
+    raceCode: job.raceCode,
+    meetings: job.timezone === primaryZone ? rows : [],
+    saved: true as const,
+    stale: false,
+    savedAt,
+    source,
+  };
+}
+
+function heldCatalogJob(
+  catalog: Awaited<ReturnType<typeof catalogMeetings>>,
+  job: Where,
+) {
+  if (!catalog) return null;
+  const rows = catalog.meetings.filter((meeting) => meeting.date === job.date && meeting.raceCode === job.raceCode && meeting.timezone === job.timezone);
+  if (!rows.length) return null;
+  const savedAt = rows.map((row) => row.savedAt).filter((value): value is string => !!value).sort()[0] ?? null;
+  if (!savedAt) return null;
+  const decision = storedDecision(urlFor("/form/meetings", { date: job.date, race_code: job.raceCode, timezone: job.timezone }), { savedAt, body: {} });
+  if (!decision.use) return null;
+  return { date: job.date, raceCode: job.raceCode, meetings: rows, saved: true as const, stale: decision.stale, savedAt };
+}
+
 export async function meetings(q: MeetingsQuery) {
   const jobs: Where[] = [];
   for (const date of days(q.from, q.to))
     for (const raceCode of q.raceCodes) for (const timezone of q.timezones) jobs.push({ date, raceCode, timezone });
+  const [own, catalogFirst] = await Promise.all([
+    ownMeetings(q).catch(() => null),
+    catalogMeetings(q).catch(() => null),
+  ]);
+  const primaryZone = q.timezones[0] ?? "";
   // Every code and zone for these days starts together. A pool that waited on each call made one slow day block the next.
+  // A Stayblz card or a stored catalog day is not sent to FormFav.
   const settled = await Promise.all(
-    jobs.map((job) =>
-      meetingsOn(job).then(
+    jobs.map((job) => {
+      const published = ownJob(own, job, primaryZone);
+      if (published) return Promise.resolve({ status: "fulfilled" as const, value: published, job });
+      const held = heldCatalogJob(catalogFirst, job);
+      if (held) return Promise.resolve({ status: "fulfilled" as const, value: held, job });
+      return meetingsOn(job).then(
         (value) => ({ status: "fulfilled" as const, value, job }),
         (reason) => ({ status: "rejected" as const, reason, job }),
-      ),
-    ),
+      );
+    }),
   );
   const failed = settled.filter((row) => row.status === "rejected");
   const outage = failed.filter((row) => row.reason instanceof FormFavError && row.reason.status === 503);
-  const catalog = outage.length ? await catalogMeetings(q).catch(() => null) : null;
+  const catalog = outage.length ? catalogFirst ?? (await catalogMeetings(q).catch(() => null)) : null;
   const covered = new Set<string>();
   if (jobs.length && failed.length === jobs.length && !catalog?.meetings.length) {
     const recovered: HeldMeeting[] = [];
@@ -689,8 +797,27 @@ async function savedCard(w: RaceWhere) {
   return (await catalogRace(w).catch(() => null)) ?? (await racingRace(w).catch(() => null));
 }
 
+async function ownRace(w: RaceWhere) {
+  const own = await racingRace(w).catch(() => null);
+  if (!own?.form) return null;
+  const body = await applyHrnRace(
+    { form: own.form, predictions: own.predictions, results: own.results } as {
+      form: typeof own.form;
+      predictions: typeof own.predictions;
+      results: typeof own.results;
+    },
+    w,
+  );
+  const markedCard = await attachStoredCardFields(body as { form: { track?: string | null; surface?: string | null; runners?: Record<string, unknown>[] } }, w);
+  return { ...markedCard, saved: true as const, stale: false, savedAt: own.savedAt, source: own.source };
+}
+
 /** The race card alone (cached like the rest): what lib/formFavSync.ts reads a horse's sex, age and pedigree from. */
 export async function raceCard(w: RaceWhere) {
+  const own = await ownRace(w);
+  if (own) return own.form as Awaited<ReturnType<typeof form>>;
+  const stored = await storedCatalogCard(w);
+  if (stored) return stored.form as Awaited<ReturnType<typeof form>>;
   try {
     return await form(w);
   } catch (error) {
@@ -707,6 +834,7 @@ function liftSaved(parts: Array<Record<string, unknown> | null>) {
     .filter((part): part is string => !!part)
     .sort();
   const saved = parts.some((part) => part?.saved === true);
+  const stale = parts.some((part) => part?.stale === true);
   for (const part of parts) {
     if (!part) continue;
     delete part.saved;
@@ -714,11 +842,40 @@ function liftSaved(parts: Array<Record<string, unknown> | null>) {
     delete part.savedAt;
     delete part.source;
   }
-  return saved ? { saved: true as const, stale: true as const, savedAt: times[0] ?? null, source: "saved" as const } : {};
+  if (!saved && !stale) return {};
+  return { saved, stale, savedAt: times[0] ?? null, source: saved ? ("saved" as const) : ("memory" as const) };
+}
+
+async function storedCatalogCard(w: RaceWhere) {
+  const formUrl = urlFor("/form", raceParams(w));
+  const raw = await readSavedResponse(formUrl).catch(() => null);
+  if (raw && storedDecision(formUrl, raw).use) return null;
+  const card = await savedCard(w);
+  if (!card?.savedAt) return null;
+  const status = card.results && typeof card.results.status === "string" ? card.results.status : null;
+  const settled = status === "final" || status === "abandoned";
+  const decision = settled ? { use: true, stale: false } : storedDecision(formUrl, { savedAt: card.savedAt, body: {} });
+  if (!decision.use) return null;
+  return { ...card, stale: decision.stale };
 }
 
 /** One race: form (required) plus predictions and results when FormFav has them (else null). */
 export async function race(w: RaceWhere) {
+  const own = await ownRace(w);
+  if (own) return own;
+  const stored = await storedCatalogCard(w);
+  if (stored) {
+    const body = await applyHrnRace(
+      { form: stored.form, predictions: stored.predictions, results: stored.results } as {
+        form: typeof stored.form;
+        predictions: typeof stored.predictions;
+        results: typeof stored.results;
+      },
+      w,
+    );
+    const markedCard = await attachStoredCardFields(body as { form: { track?: string | null; surface?: string | null; runners?: Record<string, unknown>[] } }, w);
+    return { ...markedCard, saved: true as const, stale: stored.stale, savedAt: stored.savedAt, source: "saved" as const };
+  }
   const [f, p, r] = await Promise.allSettled([form(w), predictions(w), results(w)]);
   let formValue: Record<string, unknown> | null = f.status === "fulfilled" ? (f.value as Record<string, unknown>) : null;
   let predictionsValue: Record<string, unknown> | null = p.status === "fulfilled" ? (p.value as Record<string, unknown>) : null;
