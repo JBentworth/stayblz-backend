@@ -1,3 +1,9 @@
+# Claim Game board loads every imported horse
+
+Pre-merge `main` on 2026-12-19 was `3d79e66ed382ea3694c43d4567ccc5711f805338`. After a 1,749-horse import, `GET /api/claim-game/board` and `GET /api/claim-game/reports` read the saved horses in pages of 1,000. A member's review rows are read by account, not by a long list of horse ids. Other Claim Game reads that look up many ids do that in groups of 100. No migration.
+
+To roll this back, deploy `3d79e66ed382ea3694c43d4567ccc5711f805338` and reload. No tables change. Imported horses stay.
+
 # Claim Game value report uses smaller batches
 
 Pre-merge `main` on 2026-12-19 was `1a2921bb0780b4d71f15001e5573a8213aeb3fcb`. This release saves an imported Claim Game value report in batches of 25 horses. Each batch may take up to 60 seconds, and a timeout or network error is tried again up to 3 times. The report row is written first, then the horses, then any horse that file no longer includes is removed from that report. The saved counts, `raw` horse rows, and displayed value fields stay the same. A save failure still answers `The value report couldn't be saved. Try again.` The server log prints the batch number and a redacted database code and hint. No migration. The existing value tables are enough.

@@ -221,7 +221,9 @@ class Query {
       if (where.length) sql += " where " + where.join(" and ");
       if (this.mode === "select") {
         if (this.orders.length) sql += " order by " + this.orders.join(",");
-        if (this.max !== null) sql += " limit " + this.max;
+        // PostgREST returns at most 1,000 rows unless the caller pages with range.
+        const cap = this.max == null ? 1000 : Math.min(this.max, 1000);
+        sql += " limit " + cap;
         if (this.skip) sql += " offset " + this.skip;
       } else sql += " returning *";
       let { rows } = await db.query(sql, values);

@@ -965,6 +965,55 @@ test("an admin can import a value report once, and a member can act on each hors
   assert.equal(listed.racesScanned, 2);
 });
 
+test("a board with more than 1,000 imported horses still loads", async () => {
+  const inventory = { "$50k+": [] };
+  for (let index = 0; index < 1100; index += 1) {
+    inventory["$50k+"].push({
+      horse: "Page Horse " + index,
+      entry: { track: "Delta Downs", date: soon, race: (index % 12) + 1, claiming_price: 55000, tier: "$50k+" },
+    });
+  }
+  const imported = await call("/api/claim-game/value-reports", {
+    method: "POST",
+    who: admin,
+    body: {
+      meta: { title: "Stayblz Claim Game: page test", generated: "2026-12-19 01:00 AM MT" },
+      inventory,
+    },
+  });
+  assert.equal(imported.status, 201, JSON.stringify(imported.data));
+  assert.equal(imported.data.saved, 1100);
+
+  const inSizes = [];
+  const originalFrom = supabase.from.bind(supabase);
+  supabase.from = (table) => {
+    const query = originalFrom(table);
+    const originalIn = query.in.bind(query);
+    query.in = (column, values) => {
+      inSizes.push(Array.isArray(values) ? values.length : 0);
+      return originalIn(column, values);
+    };
+    return query;
+  };
+  try {
+    const board = await call("/api/claim-game/board", { who: admin });
+    assert.equal(board.status, 200, JSON.stringify(board.data));
+    const listed = names(board.data);
+    assert.equal(listed.includes("Page Horse 0"), true);
+    assert.equal(listed.includes("Page Horse 1099"), true);
+    assert.equal(listed.filter((name) => String(name).startsWith("Page Horse ")).length, 1100);
+    const reports = await call("/api/claim-game/reports", { who: admin });
+    assert.equal(reports.status, 200, JSON.stringify(reports.data));
+    const report = reports.data.reports.find((row) => row.id === imported.data.report.id);
+    assert.equal(report.entryCount, 1100);
+    assert.equal(report.review.new, 1100);
+  } finally {
+    supabase.from = originalFrom;
+  }
+  assert.equal(inSizes.length > 0, true);
+  assert.equal(inSizes.every((size) => size <= 100), true);
+});
+
 test("a missing value-report table does not empty the board", async () => {
   await db.query("drop table claim_game_value_actions, claim_game_value_entries, claim_game_value_reports");
   await db.query("drop function if exists claim_game_import_value_report(text, uuid)");

@@ -17,6 +17,8 @@ const ENTRY_BATCH = 25;
 const KEY_PAGE = 1000;
 const ENTRY_BATCH_TIMEOUT_MS = 60_000;
 const ENTRY_BATCH_ATTEMPTS = 3;
+const PAGE = 1000;
+const IN_BATCH = 100;
 
 type Row = Record<string, any>;
 
@@ -660,6 +662,24 @@ export function reportView(row: Row, review: Record<string, number>) {
   };
 }
 
+async function readPages(build: (from: number, to: number) => PromiseLike<{ data: Row[] | null; error: { code?: string; message?: string } | null }>) {
+  const collected: Row[] = [];
+  for (let from = 0; from < ENTRY_LIMIT; from += PAGE) {
+    const page = await build(from, Math.min(from + PAGE, ENTRY_LIMIT) - 1);
+    if (page.error) return { rows: collected, error: page.error };
+    const chunk = (page.data ?? []) as Row[];
+    collected.push(...chunk);
+    if (chunk.length < PAGE) break;
+  }
+  return { rows: collected, error: null };
+}
+
+async function userActions(userId: string, fields: string) {
+  return readPages((from, to) =>
+    supabase.from("claim_game_value_actions").select(fields).eq("user_id", userId).order("entry_id").range(from, to),
+  );
+}
+
 export async function listValueReports(userId: string) {
   const reports = await supabase.from("claim_game_value_reports").select("*").order("updated_at", { ascending: false }).limit(50);
   if (reports.error) {
@@ -669,18 +689,24 @@ export async function listValueReports(userId: string) {
   const rows = (reports.data ?? []) as Row[];
   if (!rows.length) return [];
   const ids = rows.map((row) => String(row.id));
-  const entries = await supabase.from("claim_game_value_entries").select("id,report_id").in("report_id", ids).limit(ENTRY_LIMIT);
-  if (entries.error) {
-    if (schemaMissing(entries.error)) return rows.map((row) => reportView(row, emptyReview()));
-    throw new ClaimGameUnavailable("Claim Game isn't ready yet.");
+  const entryRows: Row[] = [];
+  for (let index = 0; index < ids.length; index += IN_BATCH) {
+    const chunk = ids.slice(index, index + IN_BATCH);
+    const entries = await readPages((from, to) =>
+      supabase.from("claim_game_value_entries").select("id,report_id").in("report_id", chunk).order("id").range(from, to),
+    );
+    if (entries.error) {
+      if (schemaMissing(entries.error)) return rows.map((row) => reportView(row, emptyReview()));
+      throw new ClaimGameUnavailable("Claim Game isn't ready yet.");
+    }
+    entryRows.push(...entries.rows);
   }
-  const entryRows = (entries.data ?? []) as Row[];
-  const entryIds = entryRows.map((row) => String(row.id));
-  const actions = entryIds.length
-    ? await supabase.from("claim_game_value_actions").select("entry_id,review_status").eq("user_id", userId).in("entry_id", entryIds).limit(ENTRY_LIMIT)
-    : { data: [], error: null };
+  const entryIds = new Set(entryRows.map((row) => String(row.id)));
+  const actions = entryIds.size ? await userActions(userId, "entry_id,review_status") : { rows: [] as Row[], error: null };
   if (actions.error && !schemaMissing(actions.error)) throw new ClaimGameUnavailable("Claim Game isn't ready yet.");
-  const statusByEntry = new Map(((actions.data ?? []) as Row[]).map((row) => [String(row.entry_id), String(row.review_status)]));
+  const statusByEntry = new Map(
+    actions.rows.filter((row) => entryIds.has(String(row.entry_id))).map((row) => [String(row.entry_id), String(row.review_status)]),
+  );
   const reportOfEntry = new Map(entryRows.map((row) => [String(row.id), String(row.report_id)]));
   return rows.map((row) => {
     const review = emptyReview();
@@ -848,25 +874,32 @@ export async function loadValueWindow(today: string, through: string, reportId: 
     }
     reportOnly = !!report.data;
   }
-  let query = supabase.from("claim_game_value_entries").select("*").gte("race_date", today).lte("race_date", through).order("sort_index").limit(ENTRY_LIMIT);
-  if (reportOnly && reportId) query = query.eq("report_id", reportId);
-  const entries = await query;
+  const entries = await readPages((from, to) => {
+    let query = supabase
+      .from("claim_game_value_entries")
+      .select("*")
+      .gte("race_date", today)
+      .lte("race_date", through)
+      .order("sort_index")
+      .order("id")
+      .range(from, to);
+    if (reportOnly && reportId) query = query.eq("report_id", reportId);
+    return query;
+  });
   if (entries.error) {
     if (schemaMissing(entries.error)) return { rows: [] as Row[], actions: new Map<string, Row>(), reportOnly: false, missing: true };
     throw new ClaimGameUnavailable("Claim Game isn't ready yet.");
   }
-  const rows = (entries.data ?? []) as Row[];
-  const ids = rows.map((row) => String(row.id));
-  const actions = ids.length
-    ? await supabase.from("claim_game_value_actions").select("*").eq("user_id", userId).in("entry_id", ids).limit(ENTRY_LIMIT)
-    : { data: [], error: null };
+  const rows = entries.rows;
+  const ids = new Set(rows.map((row) => String(row.id)));
+  const actions = ids.size ? await userActions(userId, "*") : { rows: [] as Row[], error: null };
   if (actions.error) {
     if (schemaMissing(actions.error)) return { rows, actions: new Map<string, Row>(), reportOnly, missing: false };
     throw new ClaimGameUnavailable("Claim Game isn't ready yet.");
   }
   return {
     rows,
-    actions: new Map(((actions.data ?? []) as Row[]).map((row) => [String(row.entry_id), row])),
+    actions: new Map(actions.rows.filter((row) => ids.has(String(row.entry_id))).map((row) => [String(row.entry_id), row])),
     reportOnly,
     missing: false,
   };
