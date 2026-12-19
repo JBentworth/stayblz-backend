@@ -147,11 +147,11 @@ test("the runner uses the same import as the admin route and updates the same ho
   }
 });
 
-function bigSheet(count, generated = "2026-12-18 09:15 AM MT") {
+function bigSheet(count, generated = "2026-12-18 09:15 AM MT", horsePrefix = "Batch Horse") {
   const inventory = { "$50k+": [], "$25k-$49k": [], "$10k-$24k": [], "Under $10k": [] };
   for (let index = 0; index < count; index += 1) {
     inventory["$50k+"].push({
-      horse: "Batch Horse " + index,
+      horse: horsePrefix + " " + index,
       why_value: "own black type; career earnings $10,000 (1.0x $10,000 tag).",
       pedigree: { sire: "Batch Sire", dam: "Batch Dam", dam_sire: "Batch Dam Sire" },
       entry: {
@@ -202,6 +202,80 @@ test("a 1,749-horse report saves in batches and keeps the same counts", async ()
   assert.equal(trimmed.report.entryCount, 1748);
   const left = await db.query("select count(*)::int as n from claim_game_value_entries where report_id = $1", [first.report.id]);
   assert.equal(left.rows[0].n, 1748);
+});
+
+test("an entry batch retries a TimeoutError and then saves", async () => {
+  const originalFrom = supabase.from.bind(supabase);
+  let entryUpserts = 0;
+  supabase.from = (table) => {
+    const query = originalFrom(table);
+    if (table !== "claim_game_value_entries") return query;
+    const originalUpsert = query.upsert.bind(query);
+    query.upsert = (data, options) => {
+      const next = originalUpsert(data, options);
+      entryUpserts += 1;
+      if (entryUpserts === 1) {
+        next.then = (resolve, reject) =>
+          Promise.resolve({
+            data: null,
+            error: { name: "TimeoutError", code: "", message: "TimeoutError: The operation was aborted due to timeout" },
+          }).then(resolve, reject);
+      }
+      return next;
+    };
+    return query;
+  };
+  try {
+    const saved = await importValueReport(jay, bigSheet(30, "2026-12-18 09:16 AM MT", "Retry Horse"));
+    assert.equal(saved.saved, 30);
+    assert.equal(saved.inserted, 30);
+    assert.equal(entryUpserts >= 2, true);
+    const stored = await db.query("select count(*)::int as n from claim_game_value_entries where report_id = $1", [saved.report.id]);
+    assert.equal(stored.rows[0].n, 30);
+  } finally {
+    supabase.from = originalFrom;
+  }
+});
+
+test("a batch that keeps timing out logs the batch number", async () => {
+  const originalFrom = supabase.from.bind(supabase);
+  supabase.from = (table) => {
+    const query = originalFrom(table);
+    if (table !== "claim_game_value_entries") return query;
+    query.upsert = () => ({
+      abortSignal() {
+        return this;
+      },
+      then(resolve, reject) {
+        return Promise.resolve({
+          data: null,
+          error: { name: "TimeoutError", code: "", message: "TimeoutError: The operation was aborted due to timeout" },
+        }).then(resolve, reject);
+      },
+    });
+    return query;
+  };
+  const lines = [];
+  const original = console.error;
+  console.error = (...args) => {
+    lines.push(args.map(String).join(" "));
+  };
+  try {
+    await assert.rejects(
+      () => importValueReport(jay, bigSheet(30, "2026-12-18 09:17 AM MT", "Timeout Horse")),
+      (error) => {
+        assert.equal(error.message, "The value report couldn't be saved. Try again.");
+        return true;
+      },
+    );
+  } finally {
+    console.error = original;
+    supabase.from = originalFrom;
+  }
+  const logged = lines.join("\n");
+  assert.match(logged, /value report save failed at entries batch 1\/2/);
+  assert.match(logged, /TimeoutError/);
+  assert.doesNotMatch(logged, /test-only-secret-key/);
 });
 
 test("a save failure logs a redacted database hint and keeps the API message clean", async () => {

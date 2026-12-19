@@ -236,6 +236,7 @@ async function importReportFile(file, actorEmail, options = {}) {
   const email = normalizeEmail(actorEmail);
   const app = options.app || loadApp(root);
   const actor = await findActor(app.supabase, email, app.effectiveRole);
+  console.log("Saving the value report in batches of 25 horses.");
   let saved;
   try {
     saved = await app.importValueReport(actor.id, body);
