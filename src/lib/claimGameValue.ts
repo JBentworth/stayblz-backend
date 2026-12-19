@@ -101,6 +101,10 @@ export function clearValueBoardCache() {
   reportInflight.clear();
 }
 
+export function valueCacheGeneration() {
+  return cacheGeneration;
+}
+
 function cachedRows(cache: Map<string, WindowSlot>, key: string) {
   const hit = cache.get(key);
   if (!hit || Date.now() - hit.at > WINDOW_TTL_MS) return null;
@@ -1096,6 +1100,15 @@ export async function loadValueWindow(today: string, through: string, reportId: 
     reportOnly,
     missing: false,
   };
+}
+
+export async function loadBoardActions(userId: string) {
+  const actions = await userActions(userId, "entry_id,review_status,manager_notes");
+  if (actions.error) {
+    if (schemaMissing(actions.error)) return new Map<string, Row>();
+    throw new ClaimGameUnavailable("Claim Game isn't ready yet.");
+  }
+  return new Map(actions.rows.map((row) => [String(row.entry_id), row]));
 }
 
 export async function findValueEntry(id: string) {

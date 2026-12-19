@@ -100,10 +100,10 @@ test("meetings and a race card come from the archive when memory is empty", asyn
   await db.query("delete from formfav_archive");
   formFav.setFormFavFetch(down);
   const empty = await json("/meetings?from=" + TODAY + "&race_codes=gallops&timezones=America/New_York&countries=us", 503);
-  assert.equal(empty.error, "FormFav data isn't available right now.");
+  assert.equal(empty.error, "Stayblz Racing Data isn't available right now.");
   assert.equal(empty.meetings, undefined);
   const missingRace = await json("/race?date=" + TODAY + "&track=gulfstream-park&race=1&race_code=gallops&country=us&timezone=America/New_York", 503);
-  assert.equal(missingRace.error, "FormFav data isn't available right now.");
+  assert.equal(missingRace.error, "Stayblz Racing Data isn't available right now.");
 });
 
 test("a catalog card is used when the raw archive is empty, and FormFav is not asked again", async () => {
@@ -300,8 +300,8 @@ test("a final result already stored is not requested again, and a 429 is not ret
   const second = await json("/meetings?from=" + iso(1) + "&race_codes=gallops&timezones=America/New_York&countries=us", 503);
   const third = await json("/meetings?from=" + iso(2) + "&race_codes=gallops&timezones=America/New_York&countries=us", 503);
   assert.equal(calls, 1);
-  assert.equal(second.error, "FormFav data isn't available right now.");
-  assert.equal(third.error, "FormFav data isn't available right now.");
+  assert.equal(second.error, "Stayblz Racing Data isn't available right now.");
+  assert.equal(third.error, "Stayblz Racing Data isn't available right now.");
 });
 
 test("a published Stayblz card is served before FormFav, and an unlicensed card is not", async () => {

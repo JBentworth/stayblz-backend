@@ -97,7 +97,7 @@ test('without a key the section is off and reads are a friendly 503', async () =
   formFav.setFormFavFetch(null); // in tests, no fake = no key
   assert.deepEqual(await json('/status'), { enabled: false });
   const body = await json('/meetings?from=' + TODAY, 503);
-  assert.equal(body.error, "FormFav data isn't available right now.");
+  assert.equal(body.error, "Stayblz Racing Data isn't available right now.");
   assert.equal(calls.length, 0);
 });
 
@@ -195,7 +195,7 @@ test('meetings: one day is read together, and a later outage serves that day mar
   assert.equal(JSON.stringify(again).includes('"odds"'), false);
   assert.equal(JSON.stringify(again).includes('"price"'), false);
   const unseen = await json('/meetings?from=' + iso(-9) + '&race_codes=gallops&timezones=America/New_York', 503);
-  assert.equal(unseen.error, "FormFav data isn't available right now.");
+  assert.equal(unseen.error, "Stayblz Racing Data isn't available right now.");
   answers['/v1/form/meetings'] = saved;
 });
 
@@ -247,7 +247,7 @@ test('a race FormFav has no form for is a 404; FormFav trouble is a friendly 503
   answers['/v1/form'] = () => reply(404, { detail: 'Race not found' });
   assert.equal((await json('/race?date=' + TODAY + '&track=nowhere&race=3', 404)).error, 'Not found.');
   answers['/v1/form/meetings'] = () => reply(429, { detail: 'Rate limit exceeded (daily quota).' });
-  assert.equal((await json('/meetings?from=' + iso(-5), 503)).error, "FormFav data isn't available right now.");
+  assert.equal((await json('/meetings?from=' + iso(-5), 503)).error, "Stayblz Racing Data isn't available right now.");
   formFav.clearFormFavBackoff();
   answers['/v1/form/meetings'] = () => reply(500, { detail: 'boom' });
   await json('/meetings?from=' + iso(-6), 503);
@@ -322,7 +322,7 @@ test('bad requests are 400 and never reach FormFav', async () => {
     '/track-bias/ballina?window=7',
     '/track-bias/ballina?distance=short',
   ];
-  for (const path of bad) assert.equal((await json(path, 400)).error, 'Invalid FormFav request.', path);
+  for (const path of bad) assert.equal((await json(path, 400)).error, "That racing lookup isn't valid.", path);
   assert.equal(calls.length, 0);
 });
 

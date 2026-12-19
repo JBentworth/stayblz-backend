@@ -268,7 +268,7 @@ test("tracking older horses: from the history or FormFav's search (US/Canada onl
   assert.equal(kiss.data.horse.name, "Kissin Perfect", "FormFav's spelling");
   assert.equal(kiss.data.horse.formfav.runnerId, 315182, "the US one, not the Australian");
   assert.equal((await add("Aussie Only")).status, 404);
-  assert.equal((await add("Aussie Only")).data.error, "FormFav has no US or Canada horse by that name.");
+  assert.equal((await add("Aussie Only")).data.error, "Stayblz Racing Data has no US or Canada horse by that name.");
   assert.equal((await add("Kissin Perfect", { formfavRunnerId: 999 })).status, 404, "runner 999 is the Australian one");
   assert.equal((await add("Kissin Perfect")).status, 409, "already added");
 

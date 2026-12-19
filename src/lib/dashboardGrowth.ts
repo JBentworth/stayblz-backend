@@ -243,17 +243,20 @@ export async function sinceLastVisit(userId: string, lastSeenAt: string | null, 
   const [racing, logs] = await Promise.all([racingItems(horses, since), logItems(horses, since)]);
   const seen = new Set<string>();
   const items = [...racing, ...logs].filter((item) => {
-    if (seen.has(item.id)) return false;
+    const key = [item.kind, item.horseName.trim().toLowerCase(), item.raceDate ?? "", (item.trackName ?? "").trim().toLowerCase()].join("|");
+    if (seen.has(item.id) || seen.has(key)) return false;
     seen.add(item.id);
+    seen.add(key);
     return true;
   });
   items.sort((a, b) => (b.raceDate ?? "").localeCompare(a.raceDate ?? ""));
+  const shown = items.slice(0, 24);
   return {
     lastSeenAt,
-    newEntriesCount: items.filter((item) => item.kind === "entry").length,
-    newResultsCount: items.filter((item) => item.kind === "result").length,
-    scratchesCount: items.filter((item) => item.kind === "scratch").length,
-    items: items.slice(0, 24),
+    newEntriesCount: shown.filter((item) => item.kind === "entry").length,
+    newResultsCount: shown.filter((item) => item.kind === "result").length,
+    scratchesCount: shown.filter((item) => item.kind === "scratch").length,
+    items: shown,
   };
 }
 

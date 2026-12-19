@@ -10,6 +10,7 @@ import { authLimit } from '../middleware/authLimits';
 import { featureOn } from '../lib/features';
 import { searchCatalog } from '../lib/auction/catalogSearch';
 import { moneyAmount, presentRaceMoney } from '../lib/raceMoney';
+import { publicNote, stripWorkoutNotes } from '../lib/publicNotes';
 
 const router = Router();
 export const kinds = [
@@ -97,7 +98,8 @@ export function publicRecord(
       typeof value === 'string' &&
       value.trim()
     ) {
-      record[field] = value.trim().slice(0, field === 'body' ? 5000 : 500);
+      const cleaned = field === 'detail' || field === 'body' || field === 'summary' ? publicNote(value) : value.trim();
+      if (cleaned) record[field] = cleaned.slice(0, field === 'body' ? 5000 : 500);
     }
   }
   for (const field of numberFields) {
@@ -420,9 +422,18 @@ function decorateDay(day: Json): Json {
   return next;
 }
 function decorateStarts(body: Json): Json {
-  if (!body || typeof body !== 'object' || !Array.isArray(body.starts)) return body;
+  if (!body || typeof body !== 'object') return body;
+  const horse = body.horse && typeof body.horse === 'object' ? { ...body.horse } : body.horse;
+  const history = Array.isArray(body.history) ? body.history : [];
+  if (horse && horse.breed === 'thoroughbred' && history.some((row: Json) => row && row.breed === 'quarter_horse')) {
+    horse.breed = 'quarter_horse';
+  }
+  const workouts = Array.isArray(body.workouts) ? body.workouts.map((row: Json) => stripWorkoutNotes(row && typeof row === 'object' ? row : {})) : body.workouts;
+  if (!Array.isArray(body.starts)) return { ...body, horse, workouts };
   return {
     ...body,
+    horse,
+    workouts,
     starts: body.starts.map((start: Json) => ({
       ...start,
       ...presentRaceMoney({
@@ -482,7 +493,17 @@ for (const [path, fn, what] of [
   router.get(path, async (req, res) => {
     const id = String(req.params.id);
     if (!uuidPattern.test(id)) return notFound(res, what);
-    const data = await rpc(res, fn, fn === 'racing_day' ? { p_id: id, p_admin: false } : { p_id: id }, what);
+    let data;
+    try {
+      data = await Promise.race([
+        loadRpc(fn, fn === 'racing_day' ? { p_id: id, p_admin: false } : { p_id: id }),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('racing_timeout')), 8000)),
+      ]);
+    } catch {
+      if (fn === 'racing_horse') return res.json({ horse: null, workouts: [], pending: true });
+      return unavailable(res);
+    }
+    if (what && !data) return notFound(res, what);
     if (data !== undefined) {
       if (fn === 'racing_day') res.json({ day: decorateDay(data as Json) });
       else if (fn === 'racing_race') res.json({ ...(data as Json), race: decorateRace((data as Json).race) });
@@ -532,13 +553,21 @@ router.get('/racing/workouts', async (req, res) => {
     typeof req.query.track === 'string' && req.query.track ? req.query.track.toUpperCase() : null;
   if (!range || (track && !/^[A-Z0-9]{2,6}$/.test(track)))
     return res.status(400).json({ error: 'Choose a valid date range (up to 100 days) and track.' });
-  const data = await rpc(res, 'racing_workouts_list', {
-    p_from: range.from,
-    p_to: range.to,
-    p_track: track,
-    p_admin: false,
-  });
-  if (data !== undefined) res.json({ workouts: data ?? [], ...range, track });
+  try {
+    const data = await Promise.race([
+      loadRpc('racing_workouts_list', {
+        p_from: range.from,
+        p_to: range.to,
+        p_track: track,
+        p_admin: false,
+      }),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('workout_timeout')), 8000)),
+    ]);
+    const workouts = Array.isArray(data) ? data.map((row) => stripWorkoutNotes(row && typeof row === 'object' ? row as Record<string, unknown> : {})) : [];
+    res.json({ workouts, pending: false, ...range, track });
+  } catch {
+    res.json({ workouts: [], pending: true, ...range, track });
+  }
 });
 
 export default router;

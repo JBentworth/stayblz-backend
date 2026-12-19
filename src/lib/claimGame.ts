@@ -400,15 +400,25 @@ const PAGE = 1000;
 
 async function rowsIn(table: string, column: string, values: string[], fields: string, cap: number, order = "id") {
   const collected: Row[] = [];
-  for (let index = 0; index < values.length; index += IN_BATCH) {
-    const chunk = values.slice(index, index + IN_BATCH);
-    for (let from = 0; from < cap; from += PAGE) {
-      const result = await rows(table, (query) =>
-        query.select(fields).in(column, chunk).order(order).range(from, Math.min(from + PAGE, cap) - 1),
-      );
-      if (result.missing) return { rows: [] as Row[], missing: true };
-      collected.push(...result.rows);
-      if (result.rows.length < PAGE) break;
+  const chunks: string[][] = [];
+  for (let index = 0; index < values.length; index += IN_BATCH) chunks.push(values.slice(index, index + IN_BATCH));
+  for (let index = 0; index < chunks.length; index += 3) {
+    const group = chunks.slice(index, index + 3);
+    const pages = await Promise.all(group.map(async (chunk) => {
+      const rowsForChunk: Row[] = [];
+      for (let from = 0; from < cap; from += PAGE) {
+        const result = await rows(table, (query) =>
+          query.select(fields).in(column, chunk).order(order).range(from, Math.min(from + PAGE, cap) - 1),
+        );
+        if (result.missing) return { rows: [] as Row[], missing: true };
+        rowsForChunk.push(...result.rows);
+        if (result.rows.length < PAGE) break;
+      }
+      return { rows: rowsForChunk, missing: false };
+    }));
+    for (const page of pages) {
+      if (page.missing) return { rows: [] as Row[], missing: true };
+      collected.push(...page.rows);
     }
   }
   return { rows: collected.slice(0, cap), missing: false };
@@ -1359,10 +1369,58 @@ function leanBoardEntry(entry: BoardEntry, keepValue: boolean): BoardEntry {
   return next as BoardEntry;
 }
 
+type BoardCacheSlot = { at: number; generation: number; entries: BoardEntry[]; reportOnly: boolean };
+const boardCache = new Map<string, BoardCacheSlot>();
+const boardInflight = new Map<string, Promise<BoardCacheSlot>>();
+const BOARD_TTL_MS = 60_000;
+
+function cloneEntries(entries: BoardEntry[]) {
+  return entries.map((entry) => structuredClone(entry));
+}
+
 export async function loadBoard(userId: string, filters: BoardFilters) {
   const today = utahToday();
   const through = addDays(today, filters.days);
-  const { loadValueWindow, boardValueFromRow } = await import("./claimGameValue.js");
+  const { loadValueWindow, boardValueFromRow, loadBoardActions, valueCacheGeneration } = await import("./claimGameValue.js");
+  const cacheKey = `${today}|${through}|${filters.reportId ?? ""}`;
+  const cached = process.env.NODE_ENV === "test" ? undefined : boardCache.get(cacheKey);
+  if (cached && cached.generation === valueCacheGeneration() && Date.now() - cached.at <= BOARD_TTL_MS) {
+    const briefsResult = await rows("claim_game_scout_briefs", (query) => query.select("*").gte("race_date", today).lte("race_date", through).limit(500));
+    const watchResult = await rows("claim_game_watchlist", (query) => query.select("*").eq("user_id", userId).limit(500));
+    if (watchResult.missing) throw new ClaimGameUnavailable();
+    return presentBoard(userId, filters, cloneEntries(cached.entries), cached.reportOnly, briefsResult, watchResult, await loadBoardActions(userId), today, through);
+  }
+  const pending = boardInflight.get(cacheKey);
+  if (pending) {
+    const shared = await pending;
+    const briefsResult = await rows("claim_game_scout_briefs", (query) => query.select("*").gte("race_date", today).lte("race_date", through).limit(500));
+    const watchResult = await rows("claim_game_watchlist", (query) => query.select("*").eq("user_id", userId).limit(500));
+    if (watchResult.missing) throw new ClaimGameUnavailable();
+    return presentBoard(userId, filters, cloneEntries(shared.entries), shared.reportOnly, briefsResult, watchResult, await loadBoardActions(userId), today, through);
+  }
+  const job = buildSharedBoard(userId, filters, today, through, loadValueWindow, boardValueFromRow).then((shared) => {
+    boardCache.set(cacheKey, shared);
+    return shared;
+  }).finally(() => {
+    if (boardInflight.get(cacheKey) === job) boardInflight.delete(cacheKey);
+  });
+  boardInflight.set(cacheKey, job);
+  const shared = await job;
+  const briefsResult = await rows("claim_game_scout_briefs", (query) => query.select("*").gte("race_date", today).lte("race_date", through).limit(500));
+  const watchResult = await rows("claim_game_watchlist", (query) => query.select("*").eq("user_id", userId).limit(500));
+  if (watchResult.missing) throw new ClaimGameUnavailable();
+  return presentBoard(userId, filters, cloneEntries(shared.entries), shared.reportOnly, briefsResult, watchResult, await loadBoardActions(userId), today, through);
+}
+
+async function buildSharedBoard(
+  userId: string,
+  filters: BoardFilters,
+  today: string,
+  through: string,
+  loadValueWindow: typeof import("./claimGameValue.js").loadValueWindow,
+  boardValueFromRow: typeof import("./claimGameValue.js").boardValueFromRow,
+): Promise<BoardCacheSlot> {
+  const { valueCacheGeneration } = await import("./claimGameValue.js");
   const early = filters.reportId ? await loadValueWindow(today, through, filters.reportId, userId) : null;
   const reportOnly = early?.reportOnly === true;
   const emptyRead = { rows: [] as Row[], missing: false };
@@ -1600,7 +1658,6 @@ export async function loadBoard(userId: string, filters: BoardFilters) {
     if (!raceDate || !horseName || price == null || isHistoricalRace(raceDate, today) || raceDate > through) continue;
     const entryKey = String(row.entry_key);
     const value = boardValueFromRow(row);
-    const action = imported.actions.get(String(row.id)) ?? null;
     const existing = built.get(entryKey);
     const target = existing ?? entryBase({ horseKey: entryKey, horseName, raceDate, claimingPrice: price, source: "value_report" });
     if (!existing) built.set(entryKey, target);
@@ -1637,11 +1694,6 @@ export async function loadBoard(userId: string, filters: BoardFilters) {
       if (!target.reEnteredNote) target.reEnteredNote = value.reEnteredNote;
     }
     target.notChecked = value.notChecked;
-    if (action) {
-      target.status = blank(action.review_status, 20);
-      target.reviewStatus = target.status;
-      target.managerNotes = blank(action.manager_notes, 4000);
-    }
     target.summaryNotes = clipNote(target.summaryNotes, 180);
     target.blackTypeNotes = clipNote(target.blackTypeNotes, 220);
     target.riskNotes = clipNote(target.riskNotes, 160);
@@ -1649,6 +1701,29 @@ export async function loadBoard(userId: string, filters: BoardFilters) {
   }
 
   const all = [...built.values()];
+  return { at: Date.now(), generation: valueCacheGeneration(), entries: all, reportOnly: imported.reportOnly };
+}
+
+async function presentBoard(
+  userId: string,
+  filters: BoardFilters,
+  all: BoardEntry[],
+  reportOnly: boolean,
+  briefsResult: { rows: Row[]; missing: boolean },
+  watchResult: { rows: Row[]; missing: boolean },
+  actions: Map<string, Row>,
+  today: string,
+  through: string,
+) {
+  const watchByKey = new Map(watchResult.rows.map((row) => [String(row.horse_key ?? ""), row]));
+  for (const entry of all) {
+    const action = entry.valueEntryId ? actions.get(entry.valueEntryId) ?? null : null;
+    if (action) {
+      entry.status = blank(action.review_status, 20);
+      entry.reviewStatus = entry.status;
+      entry.managerNotes = blank(action.manager_notes, 4000);
+    }
+  }
   for (const entry of all) {
     const watch = watchByKey.get(entry.horseKey) ?? null;
     entry.watchlistItem = watch ? watchView(watch) : null;
@@ -1733,7 +1808,7 @@ export async function loadBoard(userId: string, filters: BoardFilters) {
       ? null
       : filtered
         ? "No upcoming claiming entries match these filters."
-        : imported.reportOnly
+        : reportOnly
           ? "No upcoming claiming entries are in this report."
           : "No upcoming entries have a claiming price on file yet.",
   };

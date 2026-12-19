@@ -10,6 +10,7 @@ import { historyHorse } from "../lib/formFavHistory";
 import { queueHorseDiscovery } from "../lib/horseDiscovery";
 import { noteHorseFollowed } from "../lib/onboardingFunnel";
 import { presentRaceMoney } from "../lib/raceMoney";
+import { breedLabelFromRacing } from "../lib/formFavLink";
 const router = Router();
 router.use(requireAuth);
 router.use((req, res, next) => {
@@ -162,6 +163,7 @@ router.get(
         linked: boolean;
         raceData: { name: string; code: string } | null;
         coverImageId: string | null;
+        breed: string;
         lists: WatchList[];
       };
       const rows = new Map<string, Row>();
@@ -177,10 +179,13 @@ router.get(
               linked: !!h.formfav_key,
               raceData: h.formfav_key ? { name: String(h.formfav_name), code: String(h.formfav_code) } : null,
               coverImageId: null,
+              breed: breedLabelFromRacing(h.breed) || (typeof h.breed === "string" ? h.breed : ""),
               lists: [],
             }),
           );
         if (extra.coverImageId && !row.coverImageId) row.coverImageId = extra.coverImageId;
+        const breed = breedLabelFromRacing(h.breed) || (typeof h.breed === "string" ? h.breed : "");
+        if (breed && (!row.breed || row.breed === "Thoroughbred")) row.breed = breed;
         // Owned horses lead with their own name (the owner's spelling).
         if (list.kind === "owned") row.name = String(h.name ?? row.name);
         row.lists.push(list);

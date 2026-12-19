@@ -8,6 +8,7 @@
 import tracks from "../data/nominationHubTracks.json";
 import type { Catalog } from "./nominations";
 import { trackSeasons, type SeasonRace } from "./nominationSeason";
+import { cleanRaceName, trackKey } from "./nominationLabels";
 import { indexedMeetings, type IndexCode } from "./formFavIndex";
 
 /** A Commons or Flickr file, or an official social post embedded in the hero. */
@@ -200,7 +201,8 @@ export function listHubTracks(query: string, meetings: StoredMeeting[]) {
       sources: track.sources,
       lastVerified: track.lastVerified,
       nextRaceDays: nextRaceDays(track, meetings),
-    }));
+    }))
+    .filter((track, _index, all) => all.findIndex((item) => trackKey(item.name, item.state) === trackKey(track.name, track.state)) === _index);
 }
 
 function day(value: unknown) {
@@ -218,7 +220,7 @@ export function upcomingStakes(track: HubTrack, catalog: Catalog, today: string)
       .filter((row) => row.dueOn && row.dueOn >= today);
     if (!deadlines.length) continue;
     deadlines.sort((a, b) => String(a.dueOn).localeCompare(String(b.dueOn)));
-    stakes.push({ id: String(race.id), name: String(race.name ?? ""), deadlines });
+    stakes.push({ id: String(race.id), name: cleanRaceName(race.name, race.year, name), deadlines });
   }
   stakes.sort((a, b) => String(a.deadlines[0]?.dueOn).localeCompare(String(b.deadlines[0]?.dueOn)) || a.name.localeCompare(b.name));
   return stakes;
@@ -276,7 +278,7 @@ function seasonBoard(track: HubTrack, catalog: Catalog, today: string) {
     if (!trackMatchesMeeting(track, { name: String(stored?.name ?? ""), slug: String(stored?.slug ?? "") })) continue;
     races.push({
       id: race.id,
-      name: race.name,
+      name: cleanRaceName(race.name, race.year, stored?.name),
       year: race.year,
       race_date_start: race.race_date_start,
       race_date_end: race.race_date_end,
