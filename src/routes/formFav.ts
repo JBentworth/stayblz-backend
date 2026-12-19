@@ -2,6 +2,7 @@ import { Router, type Request, type Response } from "express";
 import { requireAuth, type AuthenticatedRequest } from "../middleware/auth";
 import { asyncRoute } from "../middleware/asyncRoute";
 import * as ff from "../lib/formFav";
+import { ownPerson, ownRunner, ownSearch, ownTrackBias } from "../lib/formFavOwnStats";
 import * as idx from "../lib/formFavIndex";
 import * as hist from "../lib/formFavHistory";
 import { presentRaceMoney } from "../lib/raceMoney";
@@ -176,8 +177,29 @@ router.get(
         ),
       };
     };
+    const fromStayblz = async () => {
+      const hits = await ownSearch(kind, q, code);
+      const history = await hist.historySearch(kind === "runner" ? "horse" : kind, q, code ? [code] : idx.INDEX_CODES, 50);
+      const results = kind === "runner"
+        ? [
+            ...hits.map((hit) => ({ id: hit.id, name: hit.name, country: hit.country, totalStarts: hit.totalStarts, lastRaceDate: hit.lastRaceDate, sire: hit.sire, dam: hit.dam })),
+            ...history.filter((hit) => hit.kind === "horse" && !hits.some((own) => own.name.toLowerCase() === hit.name.toLowerCase())).map((hit) =>
+              hit.kind === "horse" ? { id: null, name: hit.name, country: null, totalStarts: hit.starts, lastRaceDate: hit.lastDate, sire: null, dam: null } : null,
+            ).filter((hit) => hit !== null),
+          ]
+        : [
+            ...hits.map((hit) => ({ name: hit.name, totalStarts: hit.totalStarts, ambiguous: hit.ambiguous })),
+            ...history.filter((hit) => hit.kind !== "horse" && !hits.some((own) => own.name.toLowerCase() === hit.name.toLowerCase())).map((hit) =>
+              hit.kind === "horse" ? null : { name: hit.name, totalStarts: hit.rides, ambiguous: false },
+            ).filter((hit) => hit !== null),
+          ];
+      if (!results.length) return null;
+      return { query: q, results, saved: true, stale: false, savedAt: null, source: "stayblz" as const };
+    };
     if (kind === "runner")
       return async () => {
+        const own = await fromStayblz();
+        if (own) return own;
         try {
           return await ff.search(kind, q, code);
         } catch (e) {
@@ -189,6 +211,8 @@ router.get(
       };
     return async () => {
       northAmerican(() => true);
+      const own = await fromStayblz();
+      if (own) return own;
       try {
         const found = await ff.search(kind, q, code);
         return { ...found, results: found.results.filter((r: any) => r.name && idx.knownPerson(kind, r.name)) };
@@ -219,6 +243,14 @@ for (const kind of ["jockey", "trainer"] as const) {
         northAmerican(() => true);
         const inWindow = idx.knownPerson(kind, name);
         const history = await hist.historyPerson(kind, name);
+        const own = await ownPerson(kind, name, code, window);
+        if (own) {
+          return {
+            ...own,
+            countryConfirmed: true,
+            history,
+          };
+        }
         if (!inWindow && !history && !older) throw new ff.FormFavError(404);
         let stats: Record<string, unknown> | null = null;
         let savedStats = false;
@@ -261,7 +293,7 @@ router.get(
   handle((req) => {
     const id = need(int(String(req.params.id), 1, 999_999_999));
     const window = int(one(req, "window"), 14, 365);
-    return () => ff.runner(id, window);
+    return async () => (await ownRunner(id, window)) ?? ff.runner(id, window);
   }),
 );
 
@@ -276,6 +308,8 @@ router.get(
       distance: match(one(req, "distance"), DISTANCE),
     };
     return async () => {
+      const own = await ownTrackBias(track, o);
+      if (own) return own;
       northAmerican(() => idx.knownTrack(track));
       return ff.trackBias(track, o);
     };
@@ -436,6 +470,28 @@ router.get(
           .filter((h) => h.kind === "horse" && !idx.getHorse(h.name, h.code))
           .slice(0, OLDER_MAX)
           .map((h) => ({ ...h, source: "history" as const, countryConfirmed: true }));
+        if (fromHistory.length) return { query: q, records: fromHistory };
+        const fromOwn = [];
+        for (const code of codes) {
+          for (const hit of await ownSearch("runner", q, code)) {
+            if (!hit.name || idx.getHorse(hit.name, code)) continue;
+            fromOwn.push({
+              kind: "horse" as const,
+              key: idx.horseKey(hit.name, code),
+              name: hit.name,
+              code,
+              lastDate: hit.lastRaceDate,
+              starts: hit.totalStarts,
+              runnerId: hit.id,
+              country: hit.country,
+              sire: hit.sire,
+              dam: hit.dam,
+              source: "stayblz" as const,
+              countryConfirmed: true,
+            });
+          }
+        }
+        if (fromOwn.length) return { query: q, records: fromOwn.slice(0, OLDER_MAX) };
         const seen = new Set(fromHistory.map((h) => h.key));
         const fromFormFav: Record<string, unknown>[] = [];
         for (const code of codes) {
@@ -472,6 +528,12 @@ router.get(
         .filter((p) => !idx.knownPerson(kind, p.name))
         .slice(0, OLDER_MAX)
         .map((p) => ({ ...p, source: "history" as const, countryConfirmed: true }));
+      if (fromHistory.length) return { query: q, records: fromHistory };
+      const fromOwn = (await ownSearch(kind, q))
+        .filter((hit) => !idx.knownPerson(kind, hit.name))
+        .slice(0, OLDER_MAX)
+        .map((hit) => ({ kind, key: idx.personKey(hit.name), name: hit.name, lastDate: null, rides: hit.totalStarts, source: "stayblz" as const, countryConfirmed: true }));
+      if (fromOwn.length) return { query: q, records: fromOwn };
       const seen = new Set(fromHistory.map((p) => p.key));
       let found: { results: any[] } = { results: [] };
       try {

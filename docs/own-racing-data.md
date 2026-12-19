@@ -32,9 +32,15 @@ Storing those pages as Stayblz's meetings, horses, scratches, and results would 
 
 These were checked and are not collected: equibase.com (terms ban scrapers), the USTA site (no copying or redistribution without written approval), Standardbred Canada (personal use only; no retransmission), and NYRA and 1/ST track sites (no robots and no reuse without permission).
 
+## Search and stats
+
+`GET /search`, `GET /older`, `GET /jockey/:name`, `GET /trainer/:name`, `GET /runner/:id`, and `GET /track-bias/:track` read Stayblz's stored results first. A jockey or trainer total, a runner's career, and a track's barrier bias are counted only from stored final positions. A field the stored races do not have stays null or empty: trial form, running style, class profile, and spells are not invented. `bestCondition` and `worstCondition` are set only when a stored track condition exists. The answer is `saved: true`, `stale: false`, `source: "stayblz"`.
+
+If Stayblz has no stored match, a FormFav stats body already archived is used. FormFav is called live only when both are missing. `/older` does not call FormFav when the race history or the stored profiles already have a match.
+
 ## What still needs FormFav
 
-United States and Canada entries, scratches, results, and the meeting list, until a published Stayblz card or a licensed North America feed has that day. Predictions, form figures, last-20, speed map, class profile, badges, career rates, and track bias, unless a stored FormFav body already has them. Greyhounds. A day nobody has stored yet.
+United States and Canada entries, scratches, results, and the meeting list, until a published Stayblz card or a licensed North America feed has that day. Predictions, form figures, last-20, speed map, class profile, and badges. Career rates and track bias only when Stayblz has no stored final results and no archived FormFav body. Greyhounds. A day nobody has stored yet.
 
 ## What works without a live FormFav answer
 
