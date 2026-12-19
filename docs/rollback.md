@@ -1,3 +1,9 @@
+# Claim Game board stays small
+
+Pre-merge `main` on 2026-12-19 was `c42f989c77fdd10bfb84d72c7b129c824d24f054`. `GET /api/claim-game/board` reads the saved horse columns the page uses and does not read the stored import blob. The shared horse rows are kept in memory for 60 seconds and cleared when a report is imported. A member's review rows are still read on each request. No migration.
+
+To roll this back, deploy `c42f989c77fdd10bfb84d72c7b129c824d24f054` and reload. No tables change. Imported horses stay.
+
 # Claim Game board loads every imported horse
 
 Pre-merge `main` on 2026-12-19 was `3d79e66ed382ea3694c43d4567ccc5711f805338`. After a 1,749-horse import, `GET /api/claim-game/board` and `GET /api/claim-game/reports` read the saved horses in pages of 1,000. A member's review rows are read by account, not by a long list of horse ids. Other Claim Game reads that look up many ids do that in groups of 100. No migration.

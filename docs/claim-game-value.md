@@ -84,6 +84,8 @@ Added on the board:
 - `valueCount`: how many entries on this board have a `value` object.
 - `filters.reportId`: the report id when the query sent one.
 
+Imported horses are listed once, in `valueTiers`. `tiers` still lists upcoming horses that are not in the imported report. The board reads the saved columns the page uses and does not send the stored import blob. Shared horse rows are kept in memory for 60 seconds and cleared when a report is imported. A member's review rows are read on each request. Long black-type and why-value lines on the board are shortened; the horse profile still returns the full saved text.
+
 `GET /api/claim-game/board?reportId=<value report id>` returns that report's upcoming horses only. A scout-report id does not remove horses. `?sex=filly_mare` is fillies and mares. `?sex=colt_gelding` is colts, geldings, ridglings, and entire horses. `?sex=filly` still means a sex that starts with "filly".
 
 ### Entry fields added for a value horse
