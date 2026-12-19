@@ -1,10 +1,18 @@
 # Apply the Claim Game profile migration by hand
 
-Pre-merge `main` on 2026-12-19 was `7afc0ee557037af757c82d50bf1110142da98820`. This release extends Actions → "Apply Claim Game database" so a manual run applies `migrations/202612280002_claim_game.sql`, then `migrations/202612280004_claim_game_value.sql`, then `migrations/202612280005_claim_game_value_profile.sql`. The first two files stay safe to re-run. The profile file is already safe to re-run. Afterward it prints whether `claim_game_value_entries` has `name_key`, and whether `stayblz_ai_usage_logs_feature_check` allows `claiming_value`. It does not print `DATABASE_URL`. It does not run on push, does not change `.env` or flags, does not reload the API, and does not import the value report or gather horses.
+Pre-merge `main` on 2026-12-19 was `100a371071c1b45eeb86e9c8ca020747b64157c9`. This release extends Actions → "Apply Claim Game database" so a manual run applies `migrations/202612280002_claim_game.sql`, then `migrations/202612280004_claim_game_value.sql`, then `migrations/202612280005_claim_game_value_profile.sql`. The first two files stay safe to re-run. The profile file is already safe to re-run. Afterward it prints whether `claim_game_value_entries` has `name_key`, and whether `stayblz_ai_usage_logs_feature_check` allows `claiming_value`. It does not print `DATABASE_URL`. It does not run on push, does not change `.env` or flags, does not reload the API, and does not import the value report or gather horses.
 
 This pull request does not run that workflow. The profile migration stays unapplied until someone starts the workflow after this change is on main.
 
-To roll this back before the workflow has been started, deploy `7afc0ee557037af757c82d50bf1110142da98820` and reload. No tables change. If the workflow has already applied `202612280005`, the name key and the claiming-value usage check stay until someone applies `migrations/202612280005_claim_game_value_profile.down.sql` after this code is no longer deployed. That deletes only `claiming_value` usage rows. It does not delete claim entries, horses, or other Stayblz AI runs.
+To roll this back before the workflow has been started, deploy `100a371071c1b45eeb86e9c8ca020747b64157c9` and reload. No tables change. If the workflow has already applied `202612280005`, the name key and the claiming-value usage check stay until someone applies `migrations/202612280005_claim_game_value_profile.down.sql` after this code is no longer deployed. That deletes only `claiming_value` usage rows. It does not delete claim entries, horses, or other Stayblz AI runs.
+
+# Import a Claim Game value report by hand
+
+Pre-merge `main` on 2026-12-19 was `7afc0ee557037af757c82d50bf1110142da98820`. This release adds Actions → "Import Claim Game value report". A manual run downloads an HTTPS `report_url` and saves it with the same `importValueReport` function as `POST /api/claim-game/value-reports`. The report JSON is not in the repository. The workflow does not run on push, does not apply migrations, does not change `.env` or flags, does not reload the API, and does not gather horses.
+
+This pull request does not start that workflow and does not write the December 18 report.
+
+To roll this back before the workflow has been started, deploy `7afc0ee557037af757c82d50bf1110142da98820` and reload. No tables change. If a report has already been imported, those rows stay. Sending the same file again updates the same horses. The down file for the value tables is `migrations/202612280004_claim_game_value.down.sql`, and it is not part of this rollback.
 
 # Google and passkey database and flag workflows
 
