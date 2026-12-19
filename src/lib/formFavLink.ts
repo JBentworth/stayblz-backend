@@ -48,7 +48,16 @@ export const startBase = (s: idx.Start, name: string) => `${s.code}|${s.date}|${
  * (stayblz-frontend src/components/community/RaceDataLink.tsx, CODE_LABEL.gallops = "Thoroughbreds").
  * Sync does not copy this onto an owned horse.
  */
-export const breedFor = (code: string) => (code === "harness" ? "Standardbred" : "Thoroughbred");
+/** Harness is Standardbred. Gallops covers Thoroughbreds and Quarter Horses, so the code alone is not a breed. */
+export const breedFor = (code: string) => (code === "harness" ? "Standardbred" : "");
+
+export function breedLabelFromRacing(breed: unknown): string {
+  const raw = typeof breed === "string" ? breed.trim().toLowerCase() : "";
+  if (raw === "quarter_horse" || raw === "qh" || raw === "quarter horse") return "Quarter Horse";
+  if (raw === "thoroughbred" || raw === "tb") return "Thoroughbred";
+  if (raw === "harness" || raw === "standardbred") return "Standardbred";
+  return "";
+}
 
 const SEXES: Record<string, string> = {
   c: "colt",
@@ -158,7 +167,7 @@ export async function resolveRacingHorse(body: { name?: unknown; code?: unknown;
     .filter((r) => r.id !== null && typeof r.name === "string" && fold(r.name) === fold(name) && isNorthAmerica(r.country))
     .sort((a, b) => String(b.lastRaceDate ?? "").localeCompare(String(a.lastRaceDate ?? "")));
   const pick = wanted !== null ? exact.find((r) => r.id === wanted) : exact[0];
-  if (!pick) throw new LinkError(404, "FormFav has no US or Canada horse by that name.");
+  if (!pick) throw new LinkError(404, "Stayblz Racing Data has no US or Canada horse by that name.");
   return { name: pick.name, code: c, key: idx.horseKey(pick.name, c), horse: null, trainer: null, runnerId: pick.id };
 }
 

@@ -399,11 +399,21 @@ horseWorkouts.get(
       supabase.from("workout_clip_horses").select("clip_id").eq("racing_horse_id", req.params.id),
     ]);
     const ids = [...new Set([...(ownedLinks.data ?? []), ...(racingLinks.data ?? [])].map((row) => row.clip_id as string))];
-    if (!ids.length) return res.json({ workouts: [] });
-    const live = await liveSources();
-    const { data } = await supabase.from("workout_clips").select("*").in("id", ids).eq("hidden", false);
-    const clips = ((data ?? []) as ClipRow[]).filter((clip) => live.has(clip.source));
-    res.json({ workouts: await present(clips, me(req).id) });
+    if (!ids.length) return res.json({ workouts: [], pending: false });
+    try {
+      const loaded = await Promise.race([
+        (async () => {
+          const live = await liveSources();
+          const { data } = await supabase.from("workout_clips").select("*").in("id", ids).eq("hidden", false);
+          const clips = ((data ?? []) as ClipRow[]).filter((clip) => live.has(clip.source));
+          return present(clips, me(req).id);
+        })(),
+        new Promise<never>((_, reject) => setTimeout(() => reject(new Error("workout_timeout")), 8000)),
+      ]);
+      res.json({ workouts: loaded, pending: false });
+    } catch {
+      res.json({ workouts: [], pending: true });
+    }
   }),
 );
 

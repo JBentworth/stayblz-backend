@@ -31,6 +31,7 @@ import { supabase } from "./supabase";
 import { isUuid } from "../middleware/stable";
 import { applyNominationSeed } from "./nominationStakesSeed";
 import { calendarDay, paymentBlock, raceTiming } from "./nominationSeason";
+import { cleanRaceName, trackKey } from "./nominationLabels";
 
 export const POINTED = new Set(["nominated", "considering", "late_nominated", "supplemented"]);
 const NOM_STATUS = ["nominated", "considering", "late_nominated", "supplemented", "withdrawn", "ineligible"];
@@ -376,7 +377,7 @@ function eligibilityView(race: Record<string, unknown>) {
 export function presentRace(race: Record<string, unknown>, track: Record<string, unknown> | undefined, regions: { id: string; slug: string; name: string }[]) {
   return {
     id: race.id,
-    name: race.name,
+    name: cleanRaceName(race.name, race.year, track?.name),
     year: race.year,
     grade: race.grade ?? "",
     distance: race.distance ?? "",
@@ -610,7 +611,7 @@ function card(catalog: Catalog, race: Record<string, unknown>, today: string) {
   const track = race.track_id ? catalog.tracks.get(race.track_id as string) : undefined;
   return {
     id: race.id,
-    name: race.name,
+    name: cleanRaceName(race.name, race.year, track?.name),
     year: race.year,
     grade: race.grade ?? "",
     trackId: track?.id ?? "",
@@ -716,7 +717,15 @@ export async function listTracks() {
   const tracks = [...catalog.tracks.values()]
     .filter((track) => catalog.races.some((race) => race.track_id === track.id))
     .map((track) => trackView(track, true));
-  return { tracks };
+  const seen = new Set<string>();
+  return {
+    tracks: tracks.filter((track) => {
+      const key = trackKey(track?.name, track && "state" in track ? track.state : "");
+      if (!key || seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    }),
+  };
 }
 
 function many(value: unknown) {
@@ -765,6 +774,7 @@ export async function listFilters(query: Record<string, unknown> = {}) {
           count,
         };
       })
+      .filter((track, _index, all) => all.findIndex((item) => trackKey(item.name, item.state) === trackKey(track.name, track.state)) === _index)
       .sort((a, b) => a.name.localeCompare(b.name)),
     unmapped,
     unsetBreed,
@@ -1422,10 +1432,10 @@ function suggestionRow(
     bucket: judged.bucket,
     sort: day(next?.due_on) ?? "9999-99-99",
     raceId: race.id,
-    raceName: race.name,
+    raceName: cleanRaceName(race.name, race.year, track?.name),
     trackName: track?.name ?? "",
     year: race.year,
-    race: { id: race.id, name: race.name, year: race.year },
+    race: { id: race.id, name: cleanRaceName(race.name, race.year, track?.name), year: race.year },
     reasons,
     summary: judged.summary,
     alreadyNominated,
@@ -1535,7 +1545,7 @@ function flatItem(
   foalYear: number | null,
   payee: Record<string, unknown> | undefined,
 ) {
-  const race = item.race as { id: string; name: string };
+  const race = item.race as { id: string; name: string; year?: unknown };
   const deadline = item.deadline as { id?: string; label?: string; dueOn?: string | null; amountCents?: number | null } | null;
   return {
     ...item,
@@ -1546,7 +1556,7 @@ function flatItem(
     foalYear: expected ? foalYear : null,
     ageBand: expected ? "expected_foal" : "",
     raceId: race.id,
-    raceName: race.name,
+    raceName: cleanRaceName(race.name, race.year, (item.trackName as string) || ""),
     deadlineId: deadline?.id ?? "",
     label: deadline?.label || (typeof item.label === "string" && item.label ? item.label : race.name),
     dueOn: (item.date as string | null) ?? null,
@@ -1713,7 +1723,7 @@ export async function scheduleFor(viewer: string, horseId: string | null, window
           kind: "race",
           pointed: true,
           subject,
-          race: { id: race.id, name: race.name, year: race.year, grade: race.grade ?? "", trackName: track?.name ?? "" },
+          race: { id: race.id, name: cleanRaceName(race.name, race.year, track?.name), year: race.year, grade: race.grade ?? "", trackName: track?.name ?? "" },
           nominationStatus: nomination.status,
           deadline: null,
           paymentStatus: null,
@@ -1729,7 +1739,7 @@ export async function scheduleFor(viewer: string, horseId: string | null, window
             kind: "event",
             pointed: true,
             subject,
-            race: { id: race.id, name: race.name, year: race.year, grade: race.grade ?? "", trackName: text(event.track) || track?.name || "" },
+            race: { id: race.id, name: cleanRaceName(race.name, race.year, text(event.track) || track?.name || ""), year: race.year, grade: race.grade ?? "", trackName: text(event.track) || track?.name || "" },
             nominationStatus: nomination.status,
             deadline: null,
             eventId: event.id,

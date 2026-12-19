@@ -11,6 +11,7 @@ import {
   LOCKED_COLUMNS,
   LinkError,
   breedFor,
+  breedLabelFromRacing,
   bustFollowerCounts,
   followerCounts,
   linkColumns,
@@ -98,7 +99,17 @@ export function virtualRouter(mode: Mode) {
     return data as any;
   }
 
-  async function names(ids: (string | null)[]) {
+  async function breedForTrackedHorse(name: string, code: string) {
+  const known = breedFor(code);
+  if (known) return known;
+  const found = await supabase.from("racing_horses").select("breed").ilike("name", name).limit(8);
+  const labels = [...new Set((found.data ?? []).map((row: { breed?: string }) => breedLabelFromRacing(row.breed)).filter(Boolean))];
+  if (labels.includes("Quarter Horse") && !labels.includes("Thoroughbred")) return "Quarter Horse";
+  if (labels.length === 1 && labels[0] === "Standardbred") return "Standardbred";
+  return "";
+}
+
+async function names(ids: (string | null)[]) {
     const unique = [...new Set(ids.filter((v): v is string => !!v))];
     if (!unique.length) return new Map<string, string>();
     const { data, error } = await supabase.from("accounts").select("id,first_name,last_name").in("id", unique);
@@ -112,7 +123,7 @@ export function virtualRouter(mode: Mode) {
     communityHorseId: h.community_horse_id,
     racingHorseId: h.racing_horse_id,
     name: h.name,
-    breed: h.breed,
+    breed: breedLabelFromRacing(h.breed) || h.breed,
     sex: h.sex,
     foaledYear: h.foaled_year,
     color: h.color,
@@ -403,7 +414,7 @@ export function virtualRouter(mode: Mode) {
             source: "racing",
             racing_horse_id: h.id,
             name: String(h.name ?? "").slice(0, 80) || "Unnamed horse",
-            breed: String(h.breed ?? "").slice(0, 60),
+            breed: breedLabelFromRacing(h.breed) || String(h.breed ?? "").slice(0, 60),
             sex: String(h.sex ?? "").slice(0, 20),
             foaled_year: year,
             color: String(h.color ?? "").slice(0, 40),
@@ -427,7 +438,7 @@ export function virtualRouter(mode: Mode) {
           fields = {
             source: "formfav",
             name: target.name.slice(0, 80),
-            breed: breedFor(target.code),
+            breed: await breedForTrackedHorse(target.name, target.code),
             trainer: (target.trainer ?? "").slice(0, 80),
             ...linkColumns(target),
             formfav_linked_by: viewer,

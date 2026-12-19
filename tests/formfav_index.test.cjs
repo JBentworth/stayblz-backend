@@ -254,11 +254,11 @@ test('a day FormFav fails on keeps what we had', async () => {
 test('bad list requests are 400', async () => {
   for (const p of ['/horses?limit=0', '/horses?limit=51', '/horses?offset=-1', '/horses?offset=abc', '/horses?codes=greyhounds', '/horses?countries=au',
     '/horses?q=a&q=b', '/people', '/people?kind=owner', '/horse?name=Zephyr', '/horse?code=gallops', '/horse?name=Zephyr&code=camels'])
-    assert.equal((await json(p, 400)).error, 'Invalid FormFav request.', p);
+    assert.equal((await json(p, 400)).error, "That racing lookup isn't valid.", p);
 });
 
 test('jockey, trainer and track stats only for people and tracks in the US/Canada window', async () => {
-  assert.equal((await json('/jockey/' + encodeURIComponent('Joel Rosario'), 503)).error, "FormFav data isn't available right now.", 'while the first build runs');
+  assert.equal((await json('/jockey/' + encodeURIComponent('Joel Rosario'), 503)).error, "Stayblz Racing Data isn't available right now.", 'while the first build runs');
   await index.indexSettled();
   assert.equal((await json('/jockey/' + encodeURIComponent('Joel Rosario'))).name, 'Joel Rosario');
   assert.equal((await json('/jockey/' + encodeURIComponent('James McDonald'), 404)).error, 'Not found.', 'rides outside North America only');
