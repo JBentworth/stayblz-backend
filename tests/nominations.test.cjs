@@ -1051,6 +1051,72 @@ test("an open calendar keeps tomorrow after more than 500 past deadlines", async
   }
 });
 
+test("the race list includes the stored stake facts and each payment", async () => {
+  const raceId = "12121212-1212-4121-8121-121212121212";
+  const deadlineId = "13131313-1313-4131-8131-131313131313";
+  try {
+    await db.query(
+      `insert into nomination_races (
+         id, name, year, grade, track_id, status, eligibility_breed, source_kind,
+         trials_text, finals_text, eligibility_note, race_date_start, race_date_end,
+         purse_added_cents, purse_estimated_cents, distance, official_page_url
+       ) values (
+         $1, 'Shop Stake Facts', 2027, 'G2', $2, 'published', 'quarter_horse', 'official',
+         'Trials Aug 14', 'Final Sep 4', 'Foals of 2025', '2027-08-14', '2027-09-04',
+         15000000, 17500000, '400 yards', 'https://example.com/shop-stake'
+       )`,
+      [raceId, track],
+    );
+    await db.query(
+      `insert into nomination_deadlines (
+         id, race_id, seq, kind, label, due_on, due_note, amount_cents, status, verification, source_kind
+       ) values ($1, $2, 1, 'original_nomination', 'Original nomination', '2026-12-20', 'Postmark', 25000, 'published', 'verified', 'official')`,
+      [deadlineId, raceId],
+    );
+    const page = await call("/api/nominations/races?q=Shop%20Stake%20Facts", tokens.owner);
+    assert.equal(page.status, 200, JSON.stringify(page.data));
+    const card = (page.data.races ?? []).find((row) => row.id === raceId);
+    assert.ok(card, JSON.stringify(page.data));
+    assert.equal(card.name, "Shop Stake Facts");
+    assert.equal(card.year, 2027);
+    assert.equal(card.grade, "G2");
+    assert.equal(card.trialsText, "Trials Aug 14");
+    assert.equal(card.finalsText, "Final Sep 4");
+    assert.equal(card.eligibilityNote, "Foals of 2025");
+    assert.equal(card.raceDateStart, "2027-08-14");
+    assert.equal(card.raceDateEnd, "2027-09-04");
+    assert.equal(card.purseAddedCents, 15000000);
+    assert.equal(card.purseEstimatedCents, 17500000);
+    assert.equal(card.purseCents, 15000000);
+    assert.equal(card.distance, "400 yards");
+    assert.equal(card.officialPageUrl, "https://example.com/shop-stake");
+    assert.equal(card.deadlines.length, 1);
+    assert.equal(card.deadlines[0].dueOn, "2026-12-20");
+    assert.equal(card.deadlines[0].label, "Original nomination");
+    assert.equal(card.deadlines[0].amountCents, 25000);
+    assert.equal(card.deadlines[0].kind, "original_nomination");
+    assert.equal(card.deadlines[0].dueNote, "Postmark");
+
+    const listed = await call("/api/nominations/races?q=Two%20Year%20Old", tokens.owner);
+    const plain = (listed.data.races ?? []).find((row) => row.id === ageRace);
+    assert.ok(plain, JSON.stringify(listed.data));
+    assert.equal(plain.trialsText, null);
+    assert.equal(plain.finalsText, null);
+    assert.equal(plain.eligibilityNote, null);
+    assert.equal(plain.raceDateEnd, null);
+    assert.equal(plain.purseAddedCents, null);
+    assert.equal(plain.purseEstimatedCents, null);
+    assert.equal(plain.officialPageUrl, null);
+    assert.equal(plain.deadlines[0].dueOn, "2026-12-29");
+    assert.equal(plain.deadlines[0].label, "Sustaining payment");
+    assert.equal(plain.deadlines[0].amountCents, 25000);
+    assert.equal(plain.deadlines[0].kind, "sustaining");
+    assert.equal(plain.deadlines[0].dueNote, null);
+  } finally {
+    await db.query("delete from nomination_races where id = $1", [raceId]);
+  }
+});
+
 test("a passed deadline cannot be marked paid, and a closed race cannot be mailed", async () => {
   await db.query("update nomination_deadlines set due_on = '2026-01-02' where id = $1", [ageDeadline]);
   const marked = await call(`/api/nominations/horses/${colt}/payments/${ageDeadline}`, tokens.owner, {
