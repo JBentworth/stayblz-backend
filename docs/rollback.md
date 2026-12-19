@@ -1,10 +1,10 @@
 # Apply the Claim Game profile migration by hand
 
-Pre-merge `main` on 2026-12-18 was `c050893123b67bf0cd5f3ac7a9159171ed961abd`. This release extends Actions → "Apply Claim Game database" so a manual run applies `migrations/202612280002_claim_game.sql`, then `migrations/202612280004_claim_game_value.sql`, then `migrations/202612280005_claim_game_value_profile.sql`. The first two files stay safe to re-run. The profile file is already safe to re-run. Afterward it prints whether `claim_game_value_entries` has `name_key`, and whether `stayblz_ai_usage_logs_feature_check` allows `claiming_value`. It does not print `DATABASE_URL`. It does not run on push, does not change `.env` or flags, does not reload the API, and does not import the value report or gather horses.
+Pre-merge `main` on 2026-12-19 was `693d458dfbffb2d3ba65ac72e292f016f05699d2`. This release extends Actions → "Apply Claim Game database" so a manual run applies `migrations/202612280002_claim_game.sql`, then `migrations/202612280004_claim_game_value.sql`, then `migrations/202612280005_claim_game_value_profile.sql`. The first two files stay safe to re-run. The profile file is already safe to re-run. Afterward it prints whether `claim_game_value_entries` has `name_key`, and whether `stayblz_ai_usage_logs_feature_check` allows `claiming_value`. It does not print `DATABASE_URL`. It does not run on push, does not change `.env` or flags, does not reload the API, and does not import the value report or gather horses.
 
 This pull request does not run that workflow. The profile migration stays unapplied until someone starts the workflow after this change is on main.
 
-To roll this back before the workflow has been started, deploy `c050893123b67bf0cd5f3ac7a9159171ed961abd` and reload. No tables change. If the workflow has already applied `202612280005`, the name key and the claiming-value usage check stay until someone applies `migrations/202612280005_claim_game_value_profile.down.sql` after this code is no longer deployed. That deletes only `claiming_value` usage rows. It does not delete claim entries, horses, or other Stayblz AI runs.
+To roll this back before the workflow has been started, deploy `693d458dfbffb2d3ba65ac72e292f016f05699d2` and reload. No tables change. If the workflow has already applied `202612280005`, the name key and the claiming-value usage check stay until someone applies `migrations/202612280005_claim_game_value_profile.down.sql` after this code is no longer deployed. That deletes only `claiming_value` usage rows. It does not delete claim entries, horses, or other Stayblz AI runs.
 
 # Google sign-in and passkeys
 
@@ -15,6 +15,14 @@ Pre-merge `main` on 2026-12-18 was `934b61642828102f0c9996b03e318b32cfc596bc`. T
 Migration `migrations/202612280006_google_and_passkeys.sql` is not applied by deploy. It is numbered after `202612280005_claim_game_value_profile.sql`. If it is missing and a flag is on, those sign-in routes answer 503 `google_unavailable` or `passkeys_unavailable`. They do not answer 500. The contract for the website is `docs/google-and-passkeys.md`.
 
 To roll this back, deploy `934b61642828102f0c9996b03e318b32cfc596bc` and reload. Leave both flags unset, or set them to anything other than `on`. Saved rows stay until someone applies `migrations/202612280006_google_and_passkeys.down.sql` after this code is no longer deployed. That drops the Google link, passkey, and challenge tables. It does not delete accounts, Claim Game tables, Claim Game value reports, race briefings, or saved FormFav rows.
+
+# Serve stored racing data before calling FormFav
+
+Pre-merge `main` on 2026-12-18 was `c050893123b67bf0cd5f3ac7a9159171ed961abd`. A published Stayblz card is served first. A stored FormFav body of any age is next and is not requested again. FormFav is called only when neither has the data. A 429 pauses further FormFav calls for `Retry-After`. Horse Racing Nation is not collected into the database: its terms forbid copying and reuse without written permission. Nothing is invented.
+
+No new table. Production still needs `migrations/202612120001_formfav_archive.sql` and then `migrations/202612270002_formfav_archive.sql` before the stored copy can answer. They are not applied by deploy. Actions → "Apply FormFav archive database" can apply those two files only. This change does not start that workflow. `FORMFAV_SAVED=off` stops the database read. It is not set here.
+
+To roll this back, deploy `c050893123b67bf0cd5f3ac7a9159171ed961abd` and reload. Saved FormFav rows stay. The earlier saved-data fallback stays with that deploy.
 
 # Saved racing data when FormFav is down
 

@@ -7,8 +7,9 @@
  * A published racing card is used only when one track matches the date, race, and horse names on file.
  */
 import { classify } from "./formFavArchive";
+import { claimingFromCondition, presentRaceMoney, purseFromFormFav, resolveClaiming } from "./raceMoney";
+import { sourceLicensed } from "./racingFeed/licence";
 import { schemaMissing, warnOnce } from "./schemaGap";
-import { presentRaceMoney, purseFromFormFav, resolveClaiming } from "./raceMoney";
 import { supabase } from "./supabase";
 
 export function savedReadsEnabled() {
@@ -264,7 +265,7 @@ export interface SavedRace {
   predictions: Record<string, unknown> | null;
   results: Record<string, unknown> | null;
   savedAt: string | null;
-  source: "catalog" | "racing";
+  source: string;
 }
 
 /** One race card from catalog rows Stayblz stored. Null when that race was not stored. */
@@ -370,7 +371,7 @@ export async function racingRace(w: RaceWhere): Promise<SavedRace | null> {
   if (!days?.length) return null;
   const trackIds = [...new Set(days.map((row) => String(row.track_id)))];
   const tracks = await quiet<Record<string, unknown>[]>("racing-tracks", async () =>
-    supabase.from("racing_tracks").select("id,name,code,country").in("id", trackIds).limit(80),
+    supabase.from("racing_tracks").select("id,name,code,country,source").in("id", trackIds).limit(80),
   );
   if (!tracks) return null;
   const want = foldTrack(w.track);
@@ -382,6 +383,8 @@ export async function racingRace(w: RaceWhere): Promise<SavedRace | null> {
     return want === name || (code.length >= 4 && want === code);
   });
   if (matched.length !== 1) return null;
+  const provider = typeof matched[0].source === "string" ? matched[0].source : "";
+  if (!sourceLicensed(provider)) return null;
   const day = days.find((row) => String(row.track_id) === String(matched[0].id));
   if (!day) return null;
   const races = await quiet<Record<string, unknown>[]>("racing-races", async () =>
@@ -490,8 +493,145 @@ export async function racingRace(w: RaceWhere): Promise<SavedRace | null> {
     predictions: null,
     results,
     savedAt: earlier([iso(day.updated_at), iso(day.published_at), iso(race.updated_at), ...runners.map((row) => iso(row.updated_at))]),
-    source: "racing",
+    source: provider || "stayblz",
   };
+}
+
+const COUNTRY_CODE: Record<string, string> = {
+  us: "us",
+  usa: "us",
+  ca: "ca",
+  can: "ca",
+  gb: "gb",
+  gbr: "gb",
+  uk: "gb",
+  ie: "ie",
+  ire: "ie",
+  fr: "fr",
+  fra: "fr",
+  hk: "hk",
+  hkg: "hk",
+};
+
+function countryCode(value: unknown) {
+  const text = String(value ?? "").trim().toLowerCase();
+  return COUNTRY_CODE[text] ?? null;
+}
+
+function publishedCode(breed: unknown): "gallops" | "harness" | null {
+  if (breed === "harness") return "harness";
+  if (breed === "thoroughbred" || breed === "quarter_horse") return "gallops";
+  return null;
+}
+
+function publishedSlug(name: string, code: string) {
+  const kebab = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+  if (kebab.length >= 2 && kebab.length <= 80) return kebab;
+  return code.toLowerCase();
+}
+
+export interface OwnMeeting {
+  track: string | null;
+  slug: string;
+  country: string;
+  abandoned: boolean;
+  races: Record<string, unknown>[];
+  date: string;
+  raceCode: string;
+  timezone: string;
+  savedAt: string | null;
+  source: string;
+}
+
+/** Published Stayblz cards whose source is allowed to be shown. Drafts, including an unlicensed Equibase file, are left out. */
+export async function ownMeetings(q: CatalogMeetingQuery): Promise<{ meetings: OwnMeeting[]; savedAt: string | null } | null> {
+  if (!savedReadsEnabled() || !DAY.test(q.from) || !DAY.test(q.to)) return null;
+  const days = await quiet<Record<string, unknown>[]>("own-days", async () =>
+    supabase.from("racing_days").select("id,track_id,race_date,status,source,published_at,updated_at").gte("race_date", q.from).lte("race_date", q.to).eq("status", "published").limit(200),
+  );
+  if (!days?.length) return null;
+  const licensed = days.filter((day) => sourceLicensed(typeof day.source === "string" ? day.source : ""));
+  if (!licensed.length) return null;
+  const trackIds = [...new Set(licensed.map((day) => String(day.track_id)))];
+  const dayIds = licensed.map((day) => String(day.id));
+  const tracks = await quiet<Record<string, unknown>[]>("own-tracks", async () =>
+    supabase.from("racing_tracks").select("id,name,code,country,source,breed").in("id", trackIds).limit(200),
+  );
+  const races = await quiet<Record<string, unknown>[]>("own-races", async () =>
+    supabase.from("racing_races").select("day_id,race_number,name,breed,post_time,distance_value,distance_unit,surface,purse,currency,status,conditions,updated_at").in("day_id", dayIds).limit(2000),
+  );
+  if (!tracks || !races) return null;
+  const trackById = new Map(tracks.map((track) => [String(track.id), track]));
+  const racesByDay = new Map<string, Record<string, unknown>[]>();
+  for (const race of races) {
+    const list = racesByDay.get(String(race.day_id)) ?? [];
+    list.push(race);
+    racesByDay.set(String(race.day_id), list);
+  }
+  const meetings: OwnMeeting[] = [];
+  const times: Array<string | null> = [];
+  for (const day of licensed) {
+    const track = trackById.get(String(day.track_id));
+    if (!track || !sourceLicensed(typeof track.source === "string" ? track.source : "")) continue;
+    const country = countryCode(track.country);
+    const name = text(track.name, 80);
+    const code = text(track.code, 6);
+    if (!country || !name || !code || !q.countries.includes(country)) continue;
+    const date = String(day.race_date ?? "").slice(0, 10);
+    if (!DAY.test(date)) continue;
+    const provider = (typeof day.source === "string" && day.source) || (typeof track.source === "string" && track.source) || "stayblz";
+    const savedAt = iso(day.published_at) ?? iso(day.updated_at);
+    times.push(savedAt);
+    const grouped = new Map<"gallops" | "harness", Record<string, unknown>[]>();
+    for (const race of racesByDay.get(String(day.id)) ?? []) {
+      const kind = publishedCode(race.breed) ?? publishedCode(track.breed);
+      if (!kind || !q.raceCodes.includes(kind)) continue;
+      const number = Number(race.race_number);
+      if (!Number.isInteger(number)) continue;
+      times.push(iso(race.updated_at));
+      const claiming = claimingFromCondition(typeof race.conditions === "string" ? race.conditions : null);
+      const purse = typeof race.purse === "number" ? race.purse : null;
+      const currency = text(race.currency, 3);
+      const list = grouped.get(kind) ?? [];
+      list.push({
+        number,
+        name: text(race.name, 120),
+        distance: race.distance_value != null ? `${race.distance_value}${text(race.distance_unit, 12) ?? ""}` : null,
+        raceClass: text(race.conditions, 120),
+        abandoned: race.status === "cancelled",
+        startTime: null,
+        timezone: q.timezones[0] ?? "",
+        runners: null,
+        surface: text(race.surface, 20),
+        ...presentRaceMoney({
+          purse,
+          purseCurrency: currency,
+          claimingPrice: claiming?.price ?? null,
+          claimingPriceMin: claiming?.min ?? null,
+          claimingPriceMax: claiming?.max ?? null,
+        }),
+      });
+      grouped.set(kind, list);
+    }
+    for (const [raceCode, raceList] of grouped) {
+      if (!raceList.length) continue;
+      raceList.sort((a, b) => Number(a.number) - Number(b.number));
+      meetings.push({
+        track: name,
+        slug: publishedSlug(name, code),
+        country,
+        abandoned: raceList.every((race) => race.abandoned === true),
+        races: raceList,
+        date,
+        raceCode,
+        timezone: q.timezones[0] ?? "",
+        savedAt,
+        source: provider,
+      });
+    }
+  }
+  if (!meetings.length) return null;
+  return { meetings, savedAt: earlier(times) };
 }
 
 /** A day for the A–Z index, built only from catalog rows. Null when that day was not stored. */

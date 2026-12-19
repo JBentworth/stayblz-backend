@@ -227,6 +227,7 @@ test('a timeout and a quota response are named apart from an upstream error', as
   await json(one(iso(-5)), 503);
   assert.equal((await detail()).reason, 'quota');
   assert.equal((await detail()).httpStatus, 429);
+  formFav.clearFormFavBackoff();
   answers['/v1/form/meetings'] = () => {
     const error = new Error('timed out');
     error.name = 'TimeoutError';
@@ -247,12 +248,42 @@ test('a race FormFav has no form for is a 404; FormFav trouble is a friendly 503
   assert.equal((await json('/race?date=' + TODAY + '&track=nowhere&race=3', 404)).error, 'Not found.');
   answers['/v1/form/meetings'] = () => reply(429, { detail: 'Rate limit exceeded (daily quota).' });
   assert.equal((await json('/meetings?from=' + iso(-5), 503)).error, "FormFav data isn't available right now.");
+  formFav.clearFormFavBackoff();
   answers['/v1/form/meetings'] = () => reply(500, { detail: 'boom' });
   await json('/meetings?from=' + iso(-6), 503);
   answers['/v1/form/meetings'] = () => { throw new Error('network down'); };
   await json('/meetings?from=' + iso(-7), 503);
   answers['/v1/form/meetings'] = () => reply(422, { detail: [] });
   await json('/meetings?from=' + iso(-8) + '&race_codes=gallops&timezones=America/New_York', 400);
+});
+
+test('identical meetings requests share one FormFav call', async () => {
+  const saved = answers['/v1/form/meetings'];
+  answers['/v1/form/meetings'] = async (u) => {
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    return saved(u);
+  };
+  const path = '/meetings?from=' + TODAY + '&race_codes=gallops&timezones=America/New_York';
+  await Promise.all([json(path), json(path)]);
+  assert.equal(calls.length, 1);
+});
+
+test('a quota response is not tried again until Retry-After passes', async () => {
+  let n = 0;
+  answers['/v1/form/meetings'] = () => {
+    n += 1;
+    return new Response(JSON.stringify({ detail: 'Rate limit exceeded (daily quota).' }), {
+      status: 429,
+      headers: { 'Content-Type': 'application/json', 'Retry-After': '120' },
+    });
+  };
+  const one = (day) => '/meetings?from=' + day + '&race_codes=gallops&timezones=America/New_York';
+  await json(one(iso(-5)), 503);
+  await json(one(iso(-6)), 503);
+  assert.equal(n, 1);
+  const detail = await (await fetch(origin + '/api/status')).json();
+  assert.equal(detail.raceDataDetail.reason, 'quota');
+  assert.equal(detail.raceDataDetail.httpStatus, 429);
 });
 
 // Jockeys, trainers and track bias (US/Canada index only) are covered in formfav_index.test.cjs.
