@@ -3,6 +3,17 @@ import { schemaMissing } from "./schemaGap";
 import { papersLabel } from "./inventoryTrainer";
 import { isUuid } from "../middleware/stable";
 import { loadClaimValueProfile } from "./claimValueProfile";
+import {
+  foldHorseName,
+  hipSession,
+  loadBarnClients,
+  loadClaimSignals,
+  loadOpenInvoices,
+  loadStoredRace,
+  loadUpcomingEntries,
+  matchNamed,
+  namesOnCard,
+} from "./stayblzAiGrounding";
 import type { User } from "../types";
 import {
   StayblzAiUnavailable,
@@ -194,6 +205,90 @@ function withUsage(body: Record<string, unknown>, usage: RunUsage): Answer {
   return { status: 200, body: { ...body, usage } };
 }
 
+const ACTION_TYPES = ["create_draft_invoice", "open_horse", "log_note"] as const;
+type ActionType = (typeof ACTION_TYPES)[number];
+
+function asRecord(value: unknown): Row | null {
+  return value && typeof value === "object" && !Array.isArray(value) ? (value as Row) : null;
+}
+
+function fitScore(value: unknown) {
+  const score = Number(value);
+  if (!Number.isInteger(score) || score < 0 || score > 100) return null;
+  return score;
+}
+
+function reasoningText(value: unknown) {
+  if (typeof value === "string") return value.trim().slice(0, 400);
+  if (!Array.isArray(value)) return "";
+  return value
+    .map((item) => String(item ?? "").trim())
+    .filter(Boolean)
+    .slice(0, 6)
+    .join(" ")
+    .slice(0, 400);
+}
+
+function invoiceCents(item: Row) {
+  for (const key of ["unitPriceCents", "unitCents", "priceCents", "amountCents"]) {
+    const value = item[key];
+    if (typeof value === "number" && Number.isInteger(value)) return value;
+    if (typeof value === "string" && /^-?\d+$/.test(value.trim())) return Number(value.trim());
+  }
+  return null;
+}
+
+function copilotActions(
+  model: unknown,
+  horses: { id: string; name: string }[],
+  invoices: { id: string; number: string | null; clientId: string | null; clientName: string | null }[],
+) {
+  const byId = new Map(horses.map((horse) => [horse.id, horse]));
+  const byName = new Map(horses.map((horse) => [foldHorseName(horse.name), horse]));
+  const actions: { type: ActionType; label: string; text: string; payload: Record<string, unknown> }[] = [];
+  const seen = new Set<string>();
+  const push = (type: ActionType, label: string, payload: Record<string, unknown>) => {
+    const key = `${type}:${label}:${JSON.stringify(payload)}`;
+    if (!label || seen.has(key) || actions.length >= 8) return;
+    seen.add(key);
+    actions.push({ type, label, text: label, payload });
+  };
+  const raw = Array.isArray(model) ? model : [];
+  for (const item of raw) {
+    if (typeof item === "string") {
+      const label = item.trim().slice(0, 120);
+      if (label) push("log_note", label, { note: label });
+      continue;
+    }
+    const row = asRecord(item);
+    if (!row) continue;
+    const type = ACTION_TYPES.includes(row.type as ActionType) ? (row.type as ActionType) : null;
+    const label = text(row.label ?? row.text, 120);
+    if (!type || !label) continue;
+    const payload = asRecord(row.payload) ?? {};
+    if (type === "open_horse") {
+      const horse = (typeof payload.horseId === "string" && byId.get(payload.horseId)) || (typeof payload.horseName === "string" ? byName.get(foldHorseName(payload.horseName)) : null);
+      if (!horse) continue;
+      push(type, label, { horseId: horse.id, horseName: horse.name });
+      continue;
+    }
+    if (type === "create_draft_invoice") {
+      push(type, label, {
+        horseId: typeof payload.horseId === "string" && byId.has(payload.horseId) ? payload.horseId : null,
+        horseName: text(payload.horseName, 80),
+        clientId: typeof payload.clientId === "string" ? payload.clientId : invoices[0]?.clientId ?? null,
+        clientName: text(payload.clientName, 120) ?? invoices[0]?.clientName ?? null,
+        invoiceId: typeof payload.invoiceId === "string" ? payload.invoiceId : null,
+      });
+      continue;
+    }
+    push(type, label, { note: text(payload.note, 400) ?? label, horseId: typeof payload.horseId === "string" && byId.has(payload.horseId) ? payload.horseId : null });
+  }
+  if (!actions.length && horses[0]) push("open_horse", `Open ${horses[0].name}`, { horseId: horses[0].id, horseName: horses[0].name });
+  if (!actions.some((action) => action.type === "log_note")) push("log_note", "Log a barn note", { note: "" });
+  return actions;
+}
+
 export async function barnCopilot(user: User, body: Row): Promise<Answer> {
   const question = text(body.question ?? body.prompt, 2000);
   if (!question) return BAD("Ask a question about your barn or a horse.", "question_required");
@@ -206,22 +301,33 @@ export async function barnCopilot(user: User, body: Row): Promise<Answer> {
   const horses = horse ? [horse] : [...bundle.horses, ...bundle.stableHorses].slice(0, 40);
   const care = await careFor(horses.filter((item) => item.source === "owner").map((item) => item.id));
   const billing = await billingSummary(bundle.stableIds);
+  const [entries, invoices, clients] = await Promise.all([
+    loadUpcomingEntries(horses.map((item) => item.name)),
+    loadOpenInvoices(bundle.stableIds),
+    loadBarnClients(bundle.stableIds),
+  ]);
   const gaps = [
     care.length ? "" : "care logs",
     bundle.stableIds.length ? "" : "barn billing",
+    entries.length ? "" : "upcoming entries",
+    invoices.length ? "" : "open draft or unpaid invoices",
     "vet records that are not already in these care logs",
     "sales results",
   ].filter(Boolean);
   const { json, usage } = await runStayblzAi(
     user,
     "barn_copilot",
-    "Answer the member's barn question as JSON: { answer: string, suggestedActions: string[], notChecked: string[] }. suggestedActions are things the member can do in Stayblz. They are not messages to send.",
-    { question, context, horses, careLogs: care, billingSummary: billing },
+    "Answer the member's barn question as JSON: { answer: string, suggestedActions: [{ type: create_draft_invoice|open_horse|log_note, label: string, payload: object }], notChecked: string[] }. Use only the horses, upcoming entries, and draft or unpaid invoices given. suggestedActions are things the member can do in Stayblz. They are not messages to send. Do not create or send an invoice.",
+    { question, context, horses, careLogs: care, billingSummary: billing, upcomingEntries: entries, openInvoices: invoices, clients },
   );
   const answer = typeof json.answer === "string" ? json.answer.trim() : "";
   if (!answer) throw new StayblzAiUnavailable("ai_unavailable", "Stayblz AI couldn't finish that. Try again.");
   return withUsage(
-    { answer, suggestedActions: stringList(json.suggestedActions), notChecked: mergeNotes(json.notChecked, gaps) },
+    {
+      answer,
+      suggestedActions: copilotActions(json.suggestedActions, horses, invoices),
+      notChecked: mergeNotes(json.notChecked, gaps),
+    },
     usage,
   );
 }
@@ -274,6 +380,7 @@ async function storedSaleHip(body: Row) {
       priorSales.push(...rows);
     }
   }
+  const saleRow = sale.data ? { id: sale.data.id, name: sale.data.name, year: sale.data.year, startDate: sale.data.start_date } : null;
   return {
     hip: {
       id: hip.id,
@@ -282,14 +389,16 @@ async function storedSaleHip(body: Row) {
       sire: hip.sire || null,
       dam: hip.dam || null,
       damsire: hip.damsire || null,
+      broodmareSire: hip.damsire || null,
       sex: hip.sex || null,
       color: hip.color || null,
       year: hip.foaling_year ?? null,
       consignor: hip.consignor || null,
       barn: hip.barn || null,
       coveringSire: hip.in_foal_to || null,
+      session: hipSession(saleRow?.name ?? null, saleRow?.year ?? null, hip.hip == null ? null : String(hip.hip)),
     },
-    sale: sale.data ? { id: sale.data.id, name: sale.data.name, year: sale.data.year, startDate: sale.data.start_date } : null,
+    sale: saleRow,
     salesHistory: history.map((row) => ({
       status: row.status || null,
       price: row.price ?? null,
@@ -340,7 +449,7 @@ export async function saleHipAnalyze(user: User, body: Row): Promise<Answer> {
   const { json, usage } = await runStayblzAi(
     user,
     "sale_hip_analyze",
-    "Write a sale-catalog scouting brief from only the supplied fields, the stored catalog hip, the stored sale results, and the race records on file. They are not a registry check. If salesHistory and priorSales are empty, say no prior sale result is on file. If raceRecordsOnFile is empty, say no race record is on file. JSON: { summary: string, strengths: string[], riskFlags: string[], notChecked: string[] }. Do not invent earnings, vet work, a buyer, or a sale price.",
+    "Write a sale-catalog scouting brief from only the supplied fields, the stored catalog hip, the stored sale results, and the race records on file. They are not a registry check. If salesHistory and priorSales are empty, say no prior sale result is on file. If raceRecordsOnFile is empty, say no race record is on file. JSON: { summary: string, strengths: string[], questionsToCheck: string[], suggestedWatchNote: string, riskFlags: string[], notChecked: string[] }. Do not invent earnings, vet work, a buyer, or a sale price.",
     {
       suppliedByMember: fields,
       storedHip: stored.hip,
@@ -352,11 +461,22 @@ export async function saleHipAnalyze(user: User, body: Row): Promise<Answer> {
   );
   const summary = typeof json.summary === "string" ? json.summary.trim() : "";
   if (!summary) throw new StayblzAiUnavailable("ai_unavailable", "Stayblz AI couldn't finish that. Try again.");
+  const questionsToCheck = stringList(json.questionsToCheck).length ? stringList(json.questionsToCheck) : stringList(json.riskFlags);
+  const suggestedWatchNote =
+    typeof json.suggestedWatchNote === "string" && json.suggestedWatchNote.trim()
+      ? json.suggestedWatchNote.trim().slice(0, 400)
+      : [fields.horseName || (fields.hipNumber ? `Hip ${fields.hipNumber}` : "This hip"), fields.sire, fields.dam].filter(Boolean).join(" · ");
   return withUsage(
     {
       summary,
       strengths: stringList(json.strengths),
-      riskFlags: stringList(json.riskFlags),
+      questionsToCheck,
+      suggestedWatchNote,
+      riskFlags: questionsToCheck,
+      storedHip: stored.hip,
+      saleOnFile: stored.sale,
+      salesHistory: stored.salesHistory,
+      priorSales: stored.priorSales,
       notChecked: mergeNotes(json.notChecked, [...missing, "vet"]),
     },
     usage,
@@ -428,7 +548,7 @@ export async function stallionMatch(user: User, body: Row): Promise<Answer> {
   const { json, usage } = await runStayblzAi(
     user,
     "stallion_match",
-    "Choose matches only from candidates. Do not add a stallion that is not in that list. JSON: { matches: [{ stallionId: string, reason: string }], reasoning: string, notChecked: string[] }.",
+    "Choose matches only from candidates. Do not add a stallion that is not in that list. JSON: { matches: [{ stallionId: string, stallionName: string, fitScore: integer, reasoning: string }], summary: string, reasoning: string, notChecked: string[] }. fitScore is 0 to 100 from the facts given.",
     {
       mare: {
         name: mareName,
@@ -443,21 +563,30 @@ export async function stallionMatch(user: User, body: Row): Promise<Answer> {
     },
   );
   const byId = new Map(candidates.map((row) => [String(row.stallionId), row]));
+  const byName = new Map(candidates.map((row) => [foldHorseName(String(row.name ?? "")), row]));
   const raw = Array.isArray(json.matches) ? json.matches : [];
   const seen = new Set<string>();
   const matches = [];
   for (const item of raw) {
     if (!item || typeof item !== "object") continue;
     const id = String((item as Row).stallionId ?? (item as Row).id ?? "");
-    const found = byId.get(id);
+    const named = foldHorseName(String((item as Row).stallionName ?? (item as Row).name ?? ""));
+    const found = byId.get(id) ?? (named ? byName.get(named) : undefined);
     if (!found || seen.has(found.stallionId)) continue;
     seen.add(found.stallionId);
+    const reasoning = reasoningText((item as Row).reasoning ?? (item as Row).reason);
     matches.push({
       stallionId: found.stallionId,
+      stallionName: found.name,
       name: found.name,
+      studFee: found.feeCents / 100,
       feeCents: found.feeCents,
+      farmName: found.farm || found.location || null,
+      farm: found.farm,
       region: found.region,
-      reason: typeof (item as Row).reason === "string" ? String((item as Row).reason).slice(0, 400) : "",
+      fitScore: fitScore((item as Row).fitScore),
+      reasoning,
+      reason: reasoning,
     });
   }
   const dropped = raw.length > matches.length;
@@ -474,9 +603,10 @@ export async function stallionMatch(user: User, body: Row): Promise<Answer> {
     body.mareSire ? "" : "mare sire",
     body.mareDamSire ? "" : "mare dam sire",
   ].filter(Boolean);
-  const reasoning = typeof json.reasoning === "string" ? json.reasoning.trim() : "";
+  const reasoning = typeof json.reasoning === "string" ? json.reasoning.trim() : typeof json.summary === "string" ? json.summary.trim() : "";
+  const summary = typeof json.summary === "string" && json.summary.trim() ? json.summary.trim() : reasoning;
   if (!reasoning) throw new StayblzAiUnavailable("ai_unavailable", "Stayblz AI couldn't finish that. Try again.");
-  return withUsage({ matches, reasoning, notChecked: mergeNotes(json.notChecked, gaps) }, usage);
+  return withUsage({ matches, reasoning, summary, notChecked: mergeNotes(json.notChecked, gaps) }, usage);
 }
 
 export async function raceBriefing(user: User, body: Row): Promise<Answer> {
@@ -490,26 +620,88 @@ export async function raceBriefing(user: User, body: Row): Promise<Answer> {
     return BAD("Name the track, date, race number, and whether this is pre_race or post_race. A horse name, when given, has to be 80 characters or fewer.", "race_required");
   }
   const form = sanitizeForm(body.form ?? body.race);
+  const [storedRace, claimSignals] = await Promise.all([loadStoredRace(trackName, raceDate, raceNumber), loadClaimSignals(trackName, raceDate, raceNumber)]);
   const bundle = horseName ? await loadHorses(user.id) : { horses: [], stableHorses: [], stableIds: [] };
   const horse = horseName ? [...bundle.horses, ...bundle.stableHorses].find((item) => item.name.toLowerCase() === horseName.toLowerCase()) ?? null : null;
   const records = horse && horse.source === "owner" ? await recordsFor(horse.id) : [];
+  const pastPerformancesOnFile = !!(storedRace?.pastPerformancesOnFile || records.length || form);
+  const morningLineOnFile = !!storedRace?.morningLineOnFile;
   const gaps = [
     horseName ? (horse ? "" : "this horse is not on the member's horses") : "no horse was named",
+    storedRace ? "" : "race card on file",
+    storedRace?.runners.length ? "" : "runners on file",
     records.length ? "" : "race records on file",
-    form ? "" : mode === "post_race" ? "chart or result" : "past performances",
+    pastPerformancesOnFile ? "" : "past performances are not on file yet",
+    morningLineOnFile ? "" : "morning-line odds are not on file yet",
+    form ? "" : mode === "post_race" ? "chart or result" : "",
     "vet",
     "sales",
   ].filter(Boolean);
   const { json, usage } = await runStayblzAi(
     user,
     "race_briefing",
-    `Write a 30-second ${mode === "pre_race" ? "pre-race" : "post-race"} briefing. Use only the facts given. JSON: { headline: string, briefing: string, angles: string[], notChecked: string[] }. Do not invent a result, a trip, or a price.`,
-    { horseName, trackName, raceDate, raceNumber, mode, form, horseOnFile: horse, recordsOnFile: records },
+    `Write a 30-second ${mode === "pre_race" ? "pre-race" : "post-race"} briefing. Use only the facts given. If storedRace is null or a runner field is null, say that fact is not on file yet. JSON: { headline: string, briefing: string, angles: string[], keyContenders: [{ horseName: string, note: string }], paceScenario: string, valueAngles: string[], watchouts: string[], notChecked: string[] }. Do not invent a result, a trip, a price, a past performance, or morning-line odds.`,
+    { horseName, trackName, raceDate, raceNumber, mode, form, storedRace, claimSignals, horseOnFile: horse, recordsOnFile: records },
   );
   const headline = typeof json.headline === "string" ? json.headline.trim() : "";
   const briefing = typeof json.briefing === "string" ? json.briefing.trim() : "";
   if (!headline || !briefing) throw new StayblzAiUnavailable("ai_unavailable", "Stayblz AI couldn't finish that. Try again.");
-  return withUsage({ headline, briefing, angles: stringList(json.angles), notChecked: mergeNotes(json.notChecked, gaps) }, usage);
+  const onCard = namesOnCard(storedRace);
+  const notes = new Map<string, string>();
+  if (Array.isArray(json.keyContenders)) {
+    for (const item of json.keyContenders) {
+      const row = asRecord(item);
+      const name = text(row?.horseName ?? row?.name, 80);
+      if (!name || (onCard.size && !onCard.has(foldHorseName(name)))) continue;
+      notes.set(foldHorseName(name), text(row?.note ?? row?.reasoning, 240) ?? "");
+    }
+  }
+  const keyContenders = (storedRace?.runners ?? [])
+    .filter((runner) => !runner.scratched)
+    .slice(0, 8)
+    .map((runner) => ({
+      horseName: runner.horseName,
+      postPosition: runner.postPosition,
+      jockey: runner.jockey,
+      trainer: runner.trainer,
+      morningLine: runner.morningLine,
+      note: notes.get(foldHorseName(runner.horseName)) || null,
+    }));
+  const paceScenario =
+    pastPerformancesOnFile && typeof json.paceScenario === "string" && json.paceScenario.trim()
+      ? json.paceScenario.trim().slice(0, 400)
+      : "Past performances are not on file yet, so a pace scenario is not on file.";
+  const valueAngles = stringList(json.valueAngles).length ? stringList(json.valueAngles) : stringList(json.angles);
+  const watchouts = mergeNotes(json.watchouts, [
+    pastPerformancesOnFile ? "" : "Past performances are not on file yet.",
+    morningLineOnFile ? "" : "Morning-line odds are not on file yet.",
+    storedRace ? "" : "This race card is not on file yet.",
+  ]);
+  return withUsage(
+    {
+      headline,
+      briefing,
+      angles: stringList(json.angles).length ? stringList(json.angles) : valueAngles,
+      keyContenders,
+      paceScenario,
+      valueAngles,
+      watchouts,
+      storedRace: storedRace
+        ? {
+            trackName: storedRace.trackName,
+            raceDate: storedRace.raceDate,
+            raceNumber: storedRace.raceNumber,
+            raceName: storedRace.raceName,
+            surface: storedRace.surface,
+            distance: storedRace.distance,
+            purse: storedRace.purse,
+            runners: storedRace.runners,
+          }
+        : null,
+      notChecked: mergeNotes(json.notChecked, gaps),
+    },
+    usage,
+  );
 }
 
 function sanitizeForm(value: unknown) {
@@ -529,11 +721,16 @@ export async function invoiceDraft(user: User, body: Row): Promise<Answer> {
   if (!note) return BAD("Add the barn note to turn into a draft.", "note_required");
   const clientName = optionalText(body.clientName, 120);
   const horseName = optionalText(body.horseName, 80);
+  const bundle = await loadHorses(user.id);
+  const horses = [...bundle.horses, ...bundle.stableHorses].map((horse) => ({ id: horse.id, name: horse.name }));
+  const clients = await loadBarnClients(bundle.stableIds);
+  const horse = matchNamed(horses, horseName, note);
+  const client = matchNamed(clients, clientName, note);
   const { json, usage } = await runStayblzAi(
     user,
     "invoice_draft",
-    "Turn the note into a draft invoice. Use a price only when the note states it. Do not create or send an invoice. JSON: { items: [{ description: string, quantity: number, unitPriceCents: integer, category: string }], clientMessageDraft: string, notChecked: string[] }. category is one of training, board, vet, farrier, transport, race_fees, jockey, supplies, breeding, sale, other, credit.",
-    { note, clientName, horseName },
+    "Turn the note into a draft invoice. Use a price only when the note states it. Integer cents only. Do not create or send an invoice. JSON: { items: [{ description: string, quantity: number, unitCents: integer, unitPriceCents: integer, category: string }], clientMessageDraft: string, notChecked: string[] }. category is one of training, board, vet, farrier, transport, race_fees, jockey, supplies, breeding, sale, other, credit.",
+    { note, clientName: client?.name ?? clientName, horseName: horse?.name ?? horseName, horsesOnFile: horses, clientsOnFile: clients },
   );
   const items = [];
   const raw = Array.isArray(json.items) ? json.items : [];
@@ -541,20 +738,28 @@ export async function invoiceDraft(user: User, body: Row): Promise<Answer> {
     if (!item || typeof item !== "object") continue;
     const description = text((item as Row).description, 200);
     const quantity = Number((item as Row).quantity);
-    const unitPriceCents = Number((item as Row).unitPriceCents);
+    const unitPriceCents = invoiceCents(item as Row);
     const rawCategory = String((item as Row).category ?? "");
     const category = (INVOICE_CATEGORIES as readonly string[]).includes(rawCategory) ? rawCategory : "other";
     if (!description || !Number.isFinite(quantity) || quantity <= 0 || quantity > 10000) continue;
-    if (!Number.isInteger(unitPriceCents) || unitPriceCents < -100_000_000 || unitPriceCents > 100_000_000) continue;
+    if (unitPriceCents == null || unitPriceCents < -100_000_000 || unitPriceCents > 100_000_000) continue;
     if (category !== "credit" && unitPriceCents < 0) continue;
-    items.push({ description, quantity, unitPriceCents, category });
+    const totalCents = Math.round(quantity * unitPriceCents);
+    items.push({ description, quantity, unitCents: unitPriceCents, unitPriceCents, totalCents, category });
     if (items.length >= 40) break;
   }
   const clientMessageDraft = typeof json.clientMessageDraft === "string" ? json.clientMessageDraft.trim().slice(0, 2000) : "";
   return withUsage(
     {
       items,
+      summary: clientMessageDraft,
       clientMessageDraft,
+      horseId: horse?.id ?? null,
+      horseName: horse?.name ?? horseName,
+      clientId: client?.id ?? null,
+      clientName: client?.name ?? clientName,
+      draft: true,
+      sent: false,
       requiresOwnerApproval: true,
       notChecked: mergeNotes(json.notChecked, ["this draft was not sent", "prices the note did not state"]),
     },

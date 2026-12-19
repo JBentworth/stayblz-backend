@@ -80,6 +80,7 @@ export interface StayblzAiStatus extends StayblzAiPricing, StayblzAiPeriodUsage 
   complimentary: boolean;
   hasAccess: boolean;
   consented: boolean;
+  hasConsent: boolean;
   hasPaymentMethod: boolean;
   billingDown: boolean;
   consentText: string;
@@ -280,14 +281,16 @@ function statusFrom(input: {
   usage: StayblzAiPeriodUsage;
 }): StayblzAiStatus {
   const pricing = stayblzAiPricing();
-  const unlocked = input.complimentary || (!input.billingDown && input.consented && input.hasPaymentMethod);
+  const consented = input.complimentary || input.consented;
+  const unlocked = input.complimentary || (!input.billingDown && consented && input.hasPaymentMethod);
   return {
     ...pricing,
     ...input.usage,
     available: input.available,
     complimentary: input.complimentary,
     hasAccess: input.available && unlocked,
-    consented: input.consented,
+    consented,
+    hasConsent: consented,
     hasPaymentMethod: input.hasPaymentMethod,
     billingDown: input.billingDown,
     consentText: consentCopy(pricing),
@@ -306,12 +309,15 @@ export function publicStatus(status: StayblzAiStatus) {
     complimentary: status.complimentary,
     hasAccess: status.hasAccess,
     consented: status.consented,
+    hasConsent: status.hasConsent,
     creditsUsed: status.creditsUsed,
     creditsRemaining: status.creditsRemaining,
     overageRuns: status.overageRuns,
     overageCentsAccrued: status.overageCentsAccrued,
     billingReturnPath: status.billingReturnPath,
     aiConfigured: status.aiConfigured,
+    configured: status.aiConfigured,
+    includedRuns: status.includedCredits,
     available: status.available,
     hasPaymentMethod: status.hasPaymentMethod,
     consentText: status.consentText,
@@ -419,6 +425,10 @@ export async function loadUsage(user: User) {
     overageRuns: status.overageRuns,
     overageCentsAccrued: status.overageCentsAccrued,
     complimentary: status.complimentary,
+    used: status.creditsUsed,
+    included: status.includedCredits,
+    remaining: status.creditsRemaining,
+    overage: status.overageRuns,
     byFeature: byFeature(mine.rows),
   };
   if (user.role === "admin" || user.role === "superadmin" || user.platformRole === "admin" || user.platformRole === "superadmin") {

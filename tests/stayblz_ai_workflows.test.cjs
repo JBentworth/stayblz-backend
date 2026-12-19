@@ -146,6 +146,10 @@ describe("Stayblz AI workflows", { concurrency: 1 }, () => {
     assert.equal(facts.storedHip.horseName, "Haafilah");
     assert.equal(facts.storedHip.damsire, "Into Oblivion");
     assert.equal(facts.storedHip.coveringSire, "Yaupon");
+    assert.equal(facts.storedHip.broodmareSire, "Into Oblivion");
+    assert.equal(facts.storedHip.session, "Session 1");
+    assert.equal(hip.data.suggestedWatchNote.length > 0, true);
+    assert.ok(Array.isArray(hip.data.questionsToCheck));
     assert.equal(Number(facts.salesHistory[0].price), 125000);
     assert.equal(facts.salesHistory[0].buyer, "Stored Buyer");
     assert.equal(facts.raceRecordsOnFile.length, 0);
@@ -167,10 +171,14 @@ describe("Stayblz AI workflows", { concurrency: 1 }, () => {
     assert.equal(lastFacts().mode, "pre_race");
     assert.equal(lastFacts().trackName, "Los Alamitos");
 
-    scripted = { json: { items: [{ description: "Farrier", quantity: 1, unitPriceCents: 4000, category: "farrier" }], clientMessageDraft: "Draft only.", notChecked: [] } };
+    scripted = { json: { items: [{ description: "Farrier", quantity: 1, unitCents: 4000, category: "farrier" }], clientMessageDraft: "Draft only.", notChecked: [] } };
     const invoice = await call("/api/ai/note-to-invoice", { note: "Farrier reset, $40." });
     assert.equal(invoice.status, 200, JSON.stringify(invoice.data));
     assert.equal(invoice.data.usage.feature, "invoice_draft");
+    assert.equal(invoice.data.items[0].unitCents, 4000);
+    assert.equal(invoice.data.items[0].unitPriceCents, 4000);
+    assert.equal(invoice.data.items[0].totalCents, 4000);
+    assert.equal(invoice.data.sent, false);
 
     scripted = { json: { title: "Typed Yearling", body: "Sire and dam as entered.", highlights: [], notChecked: [] } };
     const listing = await call("/api/ai/listing", { horse: "Typed Yearling", sire: "Typed Sire", dam: "Typed Dam", kind: "listing" });
