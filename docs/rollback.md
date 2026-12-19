@@ -1,3 +1,9 @@
+# Claim Game weekly value picks
+
+Pre-merge `main` on 2026-12-19 was `df095b293af412c0979c256a12fd909a0cea8437`. `GET /api/claim-game/picks` returns up to 20 upcoming claiming horses from the board already built for that member. Each pick keeps the stored scout text, including the full dam stakes line. No migration.
+
+To roll this back, deploy `df095b293af412c0979c256a12fd909a0cea8437` and reload. No tables change.
+
 # Hip warm-up no longer fills the database gate
 
 Pre-merge `main` on 2026-12-19 was `16e784dfd846bb5ee7129f9e5a3432cf280cf8f4`. Hip warm-up now covers only upcoming or live sales that already have hips, one sale at a time, and skips a run that is still going. Warmed hip pages stay fresh for 5 minutes. The catalog warm-up runs every 4 minutes. The Claim Game board rebuild runs every 5 minutes. `GET /api/auction/sales/:id` keeps the last good sale for 30 seconds. No migration.
