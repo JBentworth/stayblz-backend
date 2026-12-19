@@ -395,6 +395,25 @@ async function rows(table: string, build: (query: ReturnType<typeof supabase.fro
   return { rows: (result.data ?? []) as Row[], missing: false };
 }
 
+const IN_BATCH = 100;
+const PAGE = 1000;
+
+async function rowsIn(table: string, column: string, values: string[], fields: string, cap: number, order = "id") {
+  const collected: Row[] = [];
+  for (let index = 0; index < values.length; index += IN_BATCH) {
+    const chunk = values.slice(index, index + IN_BATCH);
+    for (let from = 0; from < cap; from += PAGE) {
+      const result = await rows(table, (query) =>
+        query.select(fields).in(column, chunk).order(order).range(from, Math.min(from + PAGE, cap) - 1),
+      );
+      if (result.missing) return { rows: [] as Row[], missing: true };
+      collected.push(...result.rows);
+      if (result.rows.length < PAGE) break;
+    }
+  }
+  return { rows: collected.slice(0, cap), missing: false };
+}
+
 async function paymentOnFile(userId: string) {
   try {
     const status = await hasActivePaymentMethod(userId);
@@ -1199,11 +1218,11 @@ export async function loadBoard(userId: string, filters: BoardFilters) {
   }
   const formfavKeys = [...new Set(entries.rows.map((entry) => String(entry.horse_key ?? "")).filter((key) => key.length >= 3))];
   const profiles = formfavKeys.length
-    ? await rows("formfav_horse_profiles", (query) => query.select("*").in("horse_key", formfavKeys).limit(2000))
+    ? await rowsIn("formfav_horse_profiles", "horse_key", formfavKeys, "*", 2000, "horse_key")
     : { rows: [] as Row[], missing: false };
   const profileByKey = new Map(profiles.rows.map((row) => [String(row.horse_key), row]));
   const earlierEntries = formfavKeys.length
-    ? await rows("formfav_entries", (query) => query.select("*").in("horse_key", formfavKeys).limit(4000))
+    ? await rowsIn("formfav_entries", "horse_key", formfavKeys, "*", 4000)
     : { rows: [] as Row[], missing: false };
 
   const dayById = new Map<string, Row>();
@@ -1214,33 +1233,33 @@ export async function loadBoard(userId: string, filters: BoardFilters) {
   }
   const dayIds = [...dayById.keys()];
   const races = dayIds.length
-    ? await rows("racing_races", (query) => query.select("*").in("day_id", dayIds).limit(2000))
+    ? await rowsIn("racing_races", "day_id", dayIds, "*", 2000)
     : { rows: [] as Row[], missing: false };
   const raceById = new Map(races.rows.map((race) => [String(race.id), race]));
   const raceIds = [...raceById.keys()];
   const runners = raceIds.length
-    ? await rows("racing_runners", (query) => query.select("*").in("race_id", raceIds).limit(8000))
+    ? await rowsIn("racing_runners", "race_id", raceIds, "*", 8000)
     : { rows: [] as Row[], missing: false };
   const horseIds = [...new Set(runners.rows.map((runner) => String(runner.horse_id ?? "")).filter(Boolean))];
   const horses = horseIds.length
-    ? await rows("racing_horses", (query) => query.select("*").in("id", horseIds).limit(4000))
+    ? await rowsIn("racing_horses", "id", horseIds, "*", 4000)
     : { rows: [] as Row[], missing: false };
   const horseById = new Map(horses.rows.map((horse) => [String(horse.id), horse]));
   const trackIds = [...new Set([...dayById.values()].map((day) => String(day.track_id ?? "")).filter(Boolean))];
   const tracks = trackIds.length
-    ? await rows("racing_tracks", (query) => query.select("*").in("id", trackIds).limit(400))
+    ? await rowsIn("racing_tracks", "id", trackIds, "*", 400)
     : { rows: [] as Row[], missing: false };
   const trackById = new Map(tracks.rows.map((track) => [String(track.id), track]));
   const earlierRunners = horseIds.length
-    ? await rows("racing_runners", (query) => query.select("*").in("horse_id", horseIds).limit(4000))
+    ? await rowsIn("racing_runners", "horse_id", horseIds, "*", 4000)
     : { rows: [] as Row[], missing: false };
   const earlierRaceIds = [...new Set(earlierRunners.rows.map((runner) => String(runner.race_id)).filter((id) => !raceById.has(id)))];
   const earlierRaces = earlierRaceIds.length
-    ? await rows("racing_races", (query) => query.select("*").in("id", earlierRaceIds).limit(2000))
+    ? await rowsIn("racing_races", "id", earlierRaceIds, "*", 2000)
     : { rows: [] as Row[], missing: false };
   const earlierDayIds = [...new Set(earlierRaces.rows.map((race) => String(race.day_id)).filter((id) => !dayById.has(id)))];
   const earlierDays = earlierDayIds.length
-    ? await rows("racing_days", (query) => query.select("*").in("id", earlierDayIds).limit(400))
+    ? await rowsIn("racing_days", "id", earlierDayIds, "*", 400)
     : { rows: [] as Row[], missing: false };
   const earlierDayById = new Map(earlierDays.rows.map((day) => [String(day.id), day]));
   const earlierRaceById = new Map(earlierRaces.rows.map((race) => [String(race.id), race]));
@@ -1551,19 +1570,19 @@ export async function loadEntriesScan(query: Row) {
   const profileByKey = new Map(profiles.rows.map((row) => [String(row.horse_key), row]));
   const dayIds = dayRows.rows.map((day) => String(day.id));
   const races = dayIds.length
-    ? await rows("racing_races", (query) => query.select("*").in("day_id", dayIds).limit(SCAN_LIMIT))
+    ? await rowsIn("racing_races", "day_id", dayIds, "*", SCAN_LIMIT)
     : { rows: [] as Row[], missing: false };
   const raceIds = races.rows.map((race) => String(race.id));
   const runners = raceIds.length
-    ? await rows("racing_runners", (query) => query.select("*").in("race_id", raceIds).limit(SCAN_LIMIT))
+    ? await rowsIn("racing_runners", "race_id", raceIds, "*", SCAN_LIMIT)
     : { rows: [] as Row[], missing: false };
   const horseIds = [...new Set(runners.rows.map((runner) => String(runner.horse_id ?? "")).filter(Boolean))];
   const horses = horseIds.length
-    ? await rows("racing_horses", (query) => query.select("*").in("id", horseIds).limit(SCAN_LIMIT))
+    ? await rowsIn("racing_horses", "id", horseIds, "*", SCAN_LIMIT)
     : { rows: [] as Row[], missing: false };
   const trackIds = [...new Set(dayRows.rows.map((day) => String(day.track_id ?? "")).filter(Boolean))];
   const tracks = trackIds.length
-    ? await rows("racing_tracks", (query) => query.select("*").in("id", trackIds).limit(SCAN_LIMIT))
+    ? await rowsIn("racing_tracks", "id", trackIds, "*", SCAN_LIMIT)
     : { rows: [] as Row[], missing: false };
   const horseById = new Map(horses.rows.map((horse) => [String(horse.id), horse]));
   const trackById = new Map(tracks.rows.map((track) => [String(track.id), track]));
