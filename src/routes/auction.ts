@@ -17,6 +17,7 @@ import { samplePublicIndexes } from "../lib/auction/hipCrawl";
 import { catalogSheet, type CatalogParagraph } from "../lib/auction/pdfEmphasis";
 import { suggestionsForHorse } from "../lib/auction/catalogLookup";
 import { auctionStore, PHOTO_BUCKET, SIGNED_URL_SECONDS } from "../lib/auction/storage";
+import { CatalogPageError, catalogPagePdfForHip } from "../lib/auction/catalogPagePdf";
 
 const readLimit = authLimit("auction-read", 120, 60_000);
 const ingestLimit = authLimit("auction-ingest", 10, 60 * 60_000);
@@ -492,6 +493,26 @@ publicRouter.get(
     );
     res.set("Cache-Control", "public, max-age=30, stale-while-revalidate=300");
     res.json(body);
+  }),
+);
+
+publicRouter.get(
+  "/hips/:id/catalog-page.pdf",
+  readLimit,
+  asyncRoute(async (req, res) => {
+    if (!isUuid(req.params.id)) return res.status(404).json({ error: "Hip not found." });
+    try {
+      const page = await catalogPagePdfForHip(String(req.params.id));
+      const hipName = String(page.hip || "hip").replace(/[^0-9A-Za-z]/g, "") || "hip";
+      res.set("Content-Type", "application/pdf");
+      res.set("Content-Disposition", `inline; filename="hip-${hipName}.pdf"`);
+      res.set("Cache-Control", "public, max-age=86400");
+      res.set("X-Catalog-Page", String(page.pageNumber));
+      res.send(page.bytes);
+    } catch (error) {
+      if (error instanceof CatalogPageError) return res.status(error.status).json({ error: error.message });
+      return down(res, error as { code?: string; message?: string });
+    }
   }),
 );
 
