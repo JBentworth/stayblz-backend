@@ -3,11 +3,13 @@
 #
 # It reads DATABASE_URL from the server .env and does not print that URL.
 # Node and the pg driver, copied into a temporary directory for this run, apply
-# migrations/202612280002_claim_game.sql and then migrations/202612280004_claim_game_value.sql.
+# migrations/202612280002_claim_game.sql, then migrations/202612280004_claim_game_value.sql,
+# then migrations/202612280005_claim_game_value_profile.sql.
+# The first two files stay safe to re-run. The profile file is safe to re-run.
 # The server checkout, .env, and flags are left as they are. The API is not reloaded.
 # The report JSON is not in the repo. After these tables exist, an admin can post
 # the file to POST /api/claim-game/value-reports, or run "Import Claim Game value report".
-# Both SQL files are safe to re-run.
+# This workflow does not import that report and does not gather horse data.
 name: Apply Claim Game database
 
 on:
@@ -36,9 +38,13 @@ jobs:
           cp scripts/apply-claim-game-sql.cjs "$stage/apply-claim-game-sql.cjs"
           cp migrations/202612280002_claim_game.sql "$stage/202612280002_claim_game.sql"
           cp migrations/202612280004_claim_game_value.sql "$stage/202612280004_claim_game_value.sql"
+          cp migrations/202612280005_claim_game_value_profile.sql "$stage/202612280005_claim_game_value_profile.sql"
           npm install --prefix "$stage" --omit=dev --omit=optional --ignore-scripts --no-package-lock --no-fund --no-audit pg@8.23.1
           NODE_PATH="$stage/node_modules" node -e 'require("pg"); require("pg-connection-string")'
-          if node "$stage/apply-claim-game-sql.cjs" "$stage/202612280002_claim_game.sql" "$stage/202612280004_claim_game_value.sql"; then
+          if node "$stage/apply-claim-game-sql.cjs" \
+            "$stage/202612280002_claim_game.sql" \
+            "$stage/202612280004_claim_game_value.sql" \
+            "$stage/202612280005_claim_game_value_profile.sql"; then
             echo "The runner should refuse to start without DATABASE_URL."
             exit 1
           fi
@@ -106,5 +112,6 @@ jobs:
             unset url raw
             node "$work/apply-claim-game-sql.cjs" \
               "$work/202612280002_claim_game.sql" \
-              "$work/202612280004_claim_game_value.sql"
+              "$work/202612280004_claim_game_value.sql" \
+              "$work/202612280005_claim_game_value_profile.sql"
             unset DATABASE_URL

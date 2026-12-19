@@ -1,4 +1,4 @@
-// Applies the two Claim Game SQL files with Node's pg driver.
+// Applies the Claim Game SQL files with Node's pg driver.
 // The workflow copies this file and a private node_modules/pg onto the server.
 // It does not install system packages and it does not print DATABASE_URL.
 "use strict";
@@ -9,6 +9,7 @@ const path = require("path");
 const MIGRATIONS = [
   "202612280002_claim_game.sql",
   "202612280004_claim_game_value.sql",
+  "202612280005_claim_game_value_profile.sql",
 ];
 
 const CHECK_SQL = `
@@ -24,6 +25,23 @@ FROM (
   UNION ALL SELECT 'claim_game_watchlist', count(*)::text FROM public.claim_game_watchlist
 ) counts
 ORDER BY table_name
+`.trim();
+
+const PROFILE_CHECK_SQL = `
+SELECT
+  EXISTS (
+    SELECT 1
+    FROM information_schema.columns
+    WHERE table_schema = 'public'
+      AND table_name = 'claim_game_value_entries'
+      AND column_name = 'name_key'
+  ) AS name_key,
+  EXISTS (
+    SELECT 1
+    FROM pg_constraint
+    WHERE conname = 'stayblz_ai_usage_logs_feature_check'
+      AND pg_get_constraintdef(oid) ILIKE '%claiming_value%'
+  ) AS claiming_value
 `.trim();
 
 function redact(text, secret) {
@@ -60,7 +78,7 @@ function connectionConfig(connectionString) {
 function assertMigrations(files) {
   const names = files.map((file) => path.basename(file));
   if (names.length !== MIGRATIONS.length || names.some((name, index) => name !== MIGRATIONS[index])) {
-    throw new Error("This script only applies " + MIGRATIONS[0] + " and then " + MIGRATIONS[1] + ".");
+    throw new Error("This script only applies " + MIGRATIONS.join(", then ") + ".");
   }
   for (const file of files) {
     if (!fs.existsSync(file)) throw new Error("SQL file is missing: " + path.basename(file));
@@ -180,7 +198,25 @@ async function run(files, client, log = console.log) {
   if (rows.length !== 8) throw new Error("Expected 8 Claim Game tables.");
   log("Claim Game tables:");
   for (const row of rows) log(String(row.table_name) + " " + String(row.row_count));
+  let profile;
+  try {
+    profile = await client.query(PROFILE_CHECK_SQL);
+  } catch (error) {
+    const failed = new Error("Claim Game profile check failed.");
+    failed.sqlError = error;
+    throw failed;
+  }
+  const profileRows = profile && Array.isArray(profile.rows) ? profile.rows : [];
+  if (profileRows.length !== 1) throw new Error("Expected the Claim Game profile check.");
+  const nameKey = yesNo(profileRows[0].name_key);
+  const claimingValue = yesNo(profileRows[0].claiming_value);
+  log("claim_game_value_entries.name_key " + nameKey);
+  log("stayblz_ai_usage_logs_feature_check claiming_value " + claimingValue);
   return rows;
+}
+
+function yesNo(value) {
+  return value === true || value === "t" || value === "true" ? "yes" : "no";
 }
 
 async function main(env = process.env, files = process.argv.slice(2)) {
@@ -240,6 +276,7 @@ if (require.main === module) {
 module.exports = {
   CHECK_SQL,
   MIGRATIONS,
+  PROFILE_CHECK_SQL,
   assertMigrations,
   connectionConfig,
   formatError,
