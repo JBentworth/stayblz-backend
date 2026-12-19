@@ -1,3 +1,9 @@
+# Search and stats from stored results
+
+Pre-merge `main` on 2026-12-19 was `07015d1871cee5714f43d1da1810b2a76caf4450`. Search, jockey and trainer stats, runner stats, and track bias are counted from stored final results first. A stored FormFav stats body is next. FormFav is called only when both are missing. No new table. Nothing is invented.
+
+To roll this back, deploy `07015d1871cee5714f43d1da1810b2a76caf4450` and reload. Stored rows stay.
+
 # Faster signed-in reads and warm public catalogs
 
 Pre-merge `main` on 2026-12-19 was `4ea8a8c6eafea3ef87b340bb1bdb73f7d6366854`. Signed-in alerts, dashboard growth, the message list, and unread counts are remembered for 20 seconds per person and dropped when that person sends, reads, or changes alert settings. The dashboard asks only for runners changed since the last visit. Public stallions, auction sales, racing days, and the nominations catalog are filled when the API starts and refreshed in the background. Calendar items on `GET /api/nominations/races` no longer repeat `eligibilitySummary`, which the race card already carries. The documented item fields stay.
