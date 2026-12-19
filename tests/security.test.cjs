@@ -79,6 +79,7 @@ const PUBLIC_ROUTES = [
   'GET /api/auction/sales/:id', // one public sale: dates, house website, and published contact details
   'GET /api/auction/sales/:id/hips',
   'GET /api/auction/hips/:id',
+  'GET /api/auction/hips/:id/catalog-page.pdf', // one public catalog page as a PDF
   'GET /api/public/racing/horses/:id/sales-history', // auction results for a published racing horse
   'GET /api/horses/:id/sales-history', // racing horse, or a community horse the visitor is allowed to see
   'GET /api/horses/:id/catalog-pages', // rebuilt catalog pages. Off when FEATURE_AUCTION_ARCHIVE=off (404).

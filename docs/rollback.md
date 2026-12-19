@@ -1,6 +1,12 @@
 # Claim Game weekly value picks
 
-Pre-merge `main` on 2026-12-19 was `df095b293af412c0979c256a12fd909a0cea8437`. `GET /api/claim-game/picks` returns up to 20 upcoming claiming horses from the board already built for that member. Each pick keeps the stored scout text, including the full dam stakes line. No migration.
+Pre-merge `main` on 2026-12-19 was `d29d100c8303d0143e61ecbd97972a38c6be79ff`. `GET /api/claim-game/picks` returns up to 20 upcoming claiming horses from the board already built for that member. Each pick keeps the stored scout text, including the full dam stakes line. No migration.
+
+To roll this back, deploy `d29d100c8303d0143e61ecbd97972a38c6be79ff` and reload. No tables change.
+
+# One catalog page as a PDF
+
+Pre-merge `main` on 2026-12-19 was `df095b293af412c0979c256a12fd909a0cea8437`. `GET /api/auction/hips/:id/catalog-page.pdf` returns that hip's catalog page as a one-page PDF. The source file is read only from a known auction-house host or the private catalog bucket. No migration.
 
 To roll this back, deploy `df095b293af412c0979c256a12fd909a0cea8437` and reload. No tables change.
 
