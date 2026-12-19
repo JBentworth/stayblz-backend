@@ -38,6 +38,7 @@ before(async () => {
 
 after(async () => {
   sync.useCatalogLoader(null);
+  sync.useGoldCoastCatalog(null);
   if (database) await database.close();
 });
 
@@ -114,4 +115,58 @@ test("a published index is stored, and a page with no hips stores none", async (
   assert.match(stored.rows[0].source_pdf_url, /^https:\/\/catalogs\.robinglenn\.com\//);
   const others = await database.db.query("select count(*)::int as n from auction_hips h join auction_sales s on s.id = h.sale_id join auction_houses house on house.id = s.house_id where house.slug <> 'ruidoso'");
   assert.equal(others.rows[0].n, 0);
+});
+
+test("the Gold Coast catalogue text becomes hip rows the sale page can list", async () => {
+  const lots = require("../dist/lib/auction/magicMillions");
+  const text = [
+    "Account of LONGWOOD THOROUGHBRED FARM (As Agent),",
+    "Lot 1 (100% GST) BAY COLT    Stable QC 9",
+    "Foaled 28th August 2025    Branded :  nr sh; 3 over 5 off sh",
+    "Sire Pierro Lonhro ....................................... Octagonal",
+    "PIERATA Miss Right Note ............................ Daylami",
+    "Dam Sebring More Than Ready ............... Southern Halo",
+    "DAISY HEAD MAYZIE Purespeed .......................... Flying Spur",
+    "Account of VINERY STUD (As Agent),",
+    "Lot 2 (100% GST) BAY FILLY    Stable R 9",
+    "Foaled 20th August 2025",
+    "Sire Savabeel Zabeel ................................... Sir Tristram",
+    "MO'UNGA (NZ) Savannah Success ....... Success Express",
+    "Dam Lonhro Octagonal .................................... Zabeel",
+    "DAISY PATCH Shadea ................................. Straight Strike",
+  ].join("\n");
+  const parsed = lots.parseGoldCoastCatalog(text);
+  assert.equal(parsed.length, 2);
+  assert.equal(parsed[0].sire, "PIERATA");
+  assert.equal(parsed[0].dam, "DAISY HEAD MAYZIE");
+  assert.equal(parsed[0].sex, "colt");
+  assert.equal(parsed[0].foalingDate, "2025-08-28");
+  assert.equal(parsed[0].consignor, "LONGWOOD THOROUGHBRED FARM");
+  assert.equal(parsed[1].sire, "MO'UNGA (NZ)");
+  assert.equal(parsed[1].horseName, "");
+
+  const house = await database.db.query(
+    "insert into auction_houses (name, slug, breed, website) values ('Magic Millions', 'magic-millions', 'TB', 'https://www.magicmillions.com.au') returning id",
+  );
+  const sale = await database.db.query(
+    "insert into auction_sales (house_id, breed, sale_code, name, year, start_date, end_date, catalog_url, source, listed_hips) values ($1, 'TB', 'gc-yrl', 'Gold Coast Yearling Sale', 2027, '2027-01-12', '2027-01-17', 'https://www.magicmillions.com.au/calendar/2027-gold-coast-yearling-sale/', 'calendar', 1280) returning id",
+    [house.rows[0].id],
+  );
+  sync.useGoldCoastCatalog(async () => text);
+  const saved = await sync.syncGoldCoastCatalog();
+  assert.equal(saved.hips, 2);
+  const { app } = require("../dist/app");
+  const server = app.listen(0, "127.0.0.1");
+  await new Promise((resolve) => server.once("listening", resolve));
+  const origin = "http://127.0.0.1:" + server.address().port;
+  try {
+    const page = await (await fetch(origin + "/api/auction/sales/" + sale.rows[0].id + "/hips?pageSize=5")).json();
+    assert.equal(page.hips.length, 2);
+    assert.equal(page.hips[0].hip, "1");
+    assert.equal(page.hips[0].sire, "PIERATA");
+    assert.equal(page.hips[0].dam, "DAISY HEAD MAYZIE");
+    assert.equal(page.hips[1].sex, "filly");
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
 });

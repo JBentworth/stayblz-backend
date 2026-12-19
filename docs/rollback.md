@@ -1,3 +1,9 @@
+# Claim Game scout notes, board pages, and status
+
+Pre-merge `main` on 2026-12-19 was `630041eeebc794b6987dd9166e8ee7718f2cd79f`. The Claim Game board again returns the scout notes the page shows. `GET /api/claim-game/board` can return one page, and concurrent cold reads share one horse fetch. `/api/status` is not ok when the database is slow, recent errors are at least 5%, or recent answers are slower than 5 seconds. Race data leaves `checking` after a startup check of up to 8 seconds. The Gold Coast Yearling Sale hip list is filled from the published catalogue PDF. No migration.
+
+To roll this back, deploy `630041eeebc794b6987dd9166e8ee7718f2cd79f` and reload. No tables change. Imported hips stay.
+
 # Claim Game board stays small
 
 Pre-merge `main` on 2026-12-19 was `c42f989c77fdd10bfb84d72c7b129c824d24f054`. `GET /api/claim-game/board` reads the saved horse columns the page uses and does not read the stored import blob. The shared horse rows are kept in memory for 60 seconds and cleared when a report is imported. A member's review rows are still read on each request. No migration.

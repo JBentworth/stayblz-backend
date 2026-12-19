@@ -11,7 +11,7 @@ import { sourceLine, type CatalogSourceLine } from "../lib/auction/catalogMatch"
 import { featureGate, featureOn } from "../lib/features";
 import { ingestJob, parseIngestRequest, startIngestJob } from "../lib/auction/ingest";
 import { houseContact, isoToday, knownSale, latestCalendarRun, orderSales, runPublicCalendar, saleIsShown, saleWindow, VERIFIED_SALES } from "../lib/auction/publicCalendar";
-import { latestCatalogSync, runHouseCatalogs } from "../lib/auction/hipSync";
+import { latestCatalogSync, runHouseCatalogs, syncGoldCoastCatalog } from "../lib/auction/hipSync";
 import { samplePublicIndexes } from "../lib/auction/hipCrawl";
 import { catalogSheet, type CatalogParagraph } from "../lib/auction/pdfEmphasis";
 import { suggestionsForHorse } from "../lib/auction/catalogLookup";
@@ -474,7 +474,7 @@ publicRouter.get(
   readLimit,
   asyncRoute(async (req, res) => {
     if (!isUuid(req.params.id)) return res.status(404).json({ error: "Sale not found." });
-    const sale = await supabase.from("auction_sales").select("id").eq("id", req.params.id).maybeSingle();
+    const sale = await supabase.from("auction_sales").select("id,sale_code,year").eq("id", req.params.id).maybeSingle();
     if (sale.error) return down(res, sale.error);
     if (!sale.data) return res.status(404).json({ error: "Sale not found." });
     const page = pageOf(req);
@@ -499,6 +499,11 @@ publicRouter.get(
       ? await supabase.from("sales_history").select("hip_id,status,price,buyer").in("hip_id", ids).limit(200)
       : { data: [], error: null };
     const byHip = new Map((history.error ? [] : history.data ?? []).map((row: { hip_id: string; status?: string; price?: number | string | null; buyer?: string }) => [row.hip_id, row]));
+    if (!pageRows.length && !q && page.index === 0 && sale.data.sale_code === "gc-yrl" && Number(sale.data.year) === 2027 && process.env.NODE_ENV !== "test") {
+      void syncGoldCoastCatalog().catch((error) => {
+        console.error("[auction] Gold Coast catalogue:", String((error as Error)?.message ?? "not saved").slice(0, 180));
+      });
+    }
     res.json({
       saleId: req.params.id,
       hips: pageRows.map((row: { id: string }) => hipSummary(row, byHip.get(row.id))),
@@ -596,9 +601,11 @@ function hipSummary(row: any, history?: { status?: string; price?: number | stri
 }
 
 function pageOf(req: Request): { index: number; size: number } | null {
-  const index = req.query.page == null || req.query.page === "" ? 0 : Number(req.query.page);
+  const raw = req.query.page == null || req.query.page === "" ? 0 : Number(req.query.page);
+  // The auctions page sends page 2 for the second page. Page 0 and an omitted page are both the first page.
+  const index = raw <= 0 ? 0 : raw - 1;
   const size = req.query.pageSize == null || req.query.pageSize === "" ? 200 : Number(req.query.pageSize);
-  if (!Number.isInteger(index) || index < 0 || index > 10000) return null;
+  if (!Number.isInteger(raw) || raw < 0 || raw > 10000) return null;
   if (!Number.isInteger(size) || size < 1 || size > 200) return null;
   return { index, size };
 }
@@ -610,9 +617,13 @@ function positiveCount(value: number | null | undefined) {
 async function hipCounts(ids: string[]) {
   const counts = new Map<string, number>();
   if (!ids.length) return counts;
-  const { data, error } = await supabase.from("auction_hips").select("sale_id").in("sale_id", ids);
-  if (error || !data) return counts;
-  for (const row of data as { sale_id: string }[]) counts.set(row.sale_id, (counts.get(row.sale_id) ?? 0) + 1);
+  // PostgREST returns at most 1,000 rows. A sale such as the Gold Coast yearlings has more hips than that.
+  for (let from = 0; from < 20_000; from += 1000) {
+    const { data, error } = await supabase.from("auction_hips").select("sale_id").in("sale_id", ids).order("id").range(from, from + 999);
+    if (error || !data) return counts;
+    for (const row of data as { sale_id: string }[]) counts.set(row.sale_id, (counts.get(row.sale_id) ?? 0) + 1);
+    if (data.length < 1000) break;
+  }
   return counts;
 }
 

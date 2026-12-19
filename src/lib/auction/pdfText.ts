@@ -54,7 +54,7 @@ function extractPdfOnce(body: Buffer, maxChars: number): Promise<string | null> 
     const timer = setTimeout(() => {
       worker.terminate().catch(() => undefined);
       resolve(null);
-    }, 25_000);
+    }, 45_000);
     worker.once("message", (text: unknown) => {
       clearTimeout(timer);
       worker.terminate().catch(() => undefined);

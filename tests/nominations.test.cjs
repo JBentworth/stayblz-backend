@@ -16,6 +16,12 @@ const { setNominationDocStore, setNominationDocHttp, memoryDocStore } = require(
 const { notifySettled } = require("../dist/lib/notify");
 const { judge } = require("../dist/lib/nominationEligibility");
 const { paidFeature } = require("../dist/lib/paidFeatures");
+const { utahToday } = require("../dist/lib/appTime");
+
+function daysFromToday(days) {
+  const [year, month, day] = utahToday().split("-").map(Number);
+  return new Date(Date.UTC(year, month - 1, day + days)).toISOString().slice(0, 10);
+}
 
 const owner = "a1111111-1111-4111-8111-111111111111";
 const stranger = "b2222222-2222-4222-8222-222222222222";
@@ -130,8 +136,8 @@ before(async () => {
       ($1, $2, 1, 'sustaining', 'Sustaining payment', '2026-12-29', 25000, 'published', 'verified', 'official', 'https://example.com/age', '2026-12-01'),
       ($3, $2, 2, 'late_payment', 'Not checked yet', '2026-12-30', 10000, 'draft', 'unverified', 'calendar_lead', '', null),
       ($4, $5, 1, 'original_nomination', 'Original nomination', '2026-12-22', 50000, 'published', 'verified', 'official', 'https://example.com/state', '2026-12-01'),
-      ($6, $7, 1, 'original_nomination', 'Foal nomination', '2026-12-18', 75000, 'published', 'verified', 'official', 'https://example.com/foal', '2026-12-01')`,
-    [ageDeadline, ageRace, draftDeadline, stateDeadline, stateRace, foalDeadline, foalRace],
+      ($6, $7, 1, 'original_nomination', 'Foal nomination', $8, 75000, 'published', 'verified', 'official', 'https://example.com/foal', '2026-12-01')`,
+    [ageDeadline, ageRace, draftDeadline, stateDeadline, stateRace, foalDeadline, foalRace, daysFromToday(14)],
   );
   await db.query("update nomination_deadlines set applies_to = 'foal_crop', foal_crop_year = 2027 where id = $1", [foalDeadline]);
   await db.query(

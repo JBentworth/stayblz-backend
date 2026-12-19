@@ -325,3 +325,23 @@ test('bad requests are 400 and never reach FormFav', async () => {
   for (const path of bad) assert.equal((await json(path, 400)).error, 'Invalid FormFav request.', path);
   assert.equal(calls.length, 0);
 });
+
+test('race data leaves checking after a bounded startup probe', async () => {
+  formFav.setFormFavFetch(async (url) => {
+    const u = new URL(url);
+    return (answers[decodeURIComponent(u.pathname)] ?? (() => reply(404, {})))(u);
+  });
+  assert.equal((await (await fetch(origin + '/api/status')).json()).raceData, 'checking');
+  await formFav.settleRaceData(1000);
+  assert.equal((await (await fetch(origin + '/api/status')).json()).raceData, 'on');
+
+  formFav.setFormFavFetch(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    throw Object.assign(new Error('aborted'), { name: 'TimeoutError' });
+  });
+  assert.equal((await (await fetch(origin + '/api/status')).json()).raceData, 'checking');
+  await formFav.settleRaceData(20);
+  const settled = await (await fetch(origin + '/api/status')).json();
+  assert.equal(settled.raceData, 'failing');
+  assert.equal(settled.raceDataDetail.reason, 'timeout');
+});

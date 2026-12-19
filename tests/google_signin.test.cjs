@@ -182,10 +182,11 @@ describe("google sign-in", { concurrency: 1 }, () => {
     assert.equal(unconfigured.data.code, "google_not_configured");
     assert.equal((await fetch(origin + "/api/auth/google/config")).status, 503);
 
-    process.env.GOOGLE_OAUTH_CLIENT_ID = clientId;
+    process.env.GOOGLE_OAUTH_CLIENT_ID = `\n  ${clientId}  \n`;
     process.env.GOOGLE_OAUTH_CLIENT_SECRET = secret;
     const config = await (await fetch(origin + "/api/auth/google/config")).json();
     assert.deepEqual(config, { enabled: true, clientId });
+    assert.equal(config.clientId, config.clientId.trim());
     assert.equal(JSON.stringify(config).includes(secret), false);
     assert.equal((await (await fetch(origin + "/api/features")).json()).googleSignIn, true);
   });

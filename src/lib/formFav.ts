@@ -63,6 +63,8 @@ let fetcher: Fetcher | null = null;
 export function setFormFavFetch(fn: Fetcher | null) {
   fetcher = fn;
   keyAnswer = null;
+  probeSettled = false;
+  raceProbe = null;
   lastFailure = null;
   failureLogged.clear();
   cache.clear();
@@ -113,8 +115,43 @@ function noteKeyAnswer(status: number, ok: boolean) {
   keyAnswer = next;
 }
 /** For GET /api/status: off = no key, checking = not used yet since the start, failing = FormFav refuses the key. */
+let probeSettled = false;
+let raceProbe: Promise<void> | null = null;
 export const raceDataState = (): "on" | "off" | "checking" | "failing" =>
-  !formFavKey() ? "off" : keyAnswer === "refused" ? "failing" : keyAnswer === "ok" ? "on" : "checking";
+  !formFavKey() ? "off" : keyAnswer === "refused" ? "failing" : keyAnswer === "ok" ? "on" : probeSettled ? "failing" : "checking";
+
+/**
+ * Ask FormFav once after startup so /api/status does not stay on "checking".
+ * A saved race copy does not count: that path never hears whether the key still works.
+ */
+export function settleRaceData(timeoutMs = 8_000): Promise<void> {
+  if (!formFavKey() || keyAnswer || probeSettled) return Promise.resolve();
+  if (raceProbe) return raceProbe;
+  raceProbe = probeRaceData(timeoutMs).finally(() => {
+    raceProbe = null;
+  });
+  return raceProbe;
+}
+
+async function probeRaceData(timeoutMs: number) {
+  const key = formFavKey();
+  if (!key) return;
+  const date = new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York" }).format(new Date());
+  const url = urlFor("/form/meetings", { date, race_code: "gallops", timezone: "America/New_York" });
+  try {
+    const res = await (fetcher ?? fetch)(url, {
+      headers: { "X-API-Key": key, Accept: "application/json" },
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    noteKeyAnswer(res.status, res.ok);
+    if (res.ok) lastFailure = null;
+    else noteFailure(outageReason(res.status), res.status);
+  } catch (error) {
+    noteFailure(timeoutError(error) ? "timeout" : "upstream", null);
+  } finally {
+    probeSettled = true;
+  }
+}
 
 const STALE_MS = 10 * 60_000;
 const SAVED_TTL_MS = 60_000;

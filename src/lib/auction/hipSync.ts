@@ -7,6 +7,7 @@ import { catalogFetch } from "./http";
 import { extractPdfText } from "./pdfText";
 import { supabase } from "../supabase";
 import { CALENDAR_SOURCES, VERIFIED_SALES } from "./publicCalendar";
+import { GOLD_COAST_PDF, GOLD_COAST_SALE, goldCoastKeys, parseGoldCoastCatalog } from "./magicMillions";
 import {
   catalogDocument,
   isCatalogHouse,
@@ -239,11 +240,78 @@ export async function syncHouseCatalogs(load?: Loader): Promise<CatalogSyncRepor
   return report;
 }
 
+let goldCoastText: (() => Promise<string>) | null = null;
+
+/** Tests stand in for the published Gold Coast catalogue. Production ignores this. */
+export function useGoldCoastCatalog(next: (() => Promise<string>) | null) {
+  if (process.env.NODE_ENV !== "test") return;
+  goldCoastText = next;
+}
+
+async function liveGoldCoastText() {
+  const response = await catalogFetch(GOLD_COAST_PDF, { timeoutMs: 90_000, maxBytes: 42 * 1024 * 1024 });
+  if (response.body.subarray(0, 4).toString("latin1") !== "%PDF") return "";
+  return extractPdfText(response.body, 6_000_000);
+}
+
+/** Store the published Gold Coast yearling lots. The sale page lists 1,280 hips; the hip rows were never imported. */
+export async function syncGoldCoastCatalog() {
+  if (process.env.NODE_ENV === "test" && !goldCoastText) return { hips: 0, note: "The Gold Coast catalogue was not read in tests." };
+  const text = await (goldCoastText ?? liveGoldCoastText)();
+  const hips = parseGoldCoastCatalog(text);
+  if (!hips.length) return { hips: 0, note: "The Gold Coast catalogue did not list any lots." };
+  const house = await supabase.from("auction_houses").select("id").eq("slug", GOLD_COAST_SALE.houseSlug).maybeSingle();
+  if (house.error || !house.data) return { hips: 0, note: "The Magic Millions sale house is not on file." };
+  const sale = await supabase
+    .from("auction_sales")
+    .select("id")
+    .eq("house_id", house.data.id)
+    .eq("year", GOLD_COAST_SALE.year)
+    .eq("sale_code", GOLD_COAST_SALE.saleCode)
+    .maybeSingle();
+  if (sale.error || !sale.data) return { hips: 0, note: "The Gold Coast Yearling Sale is not on file." };
+  const saleId = sale.data.id as string;
+  let saved = 0;
+  for (let index = 0; index < hips.length; index += 50) {
+    const chunk = hips.slice(index, index + 50).map((row) => ({
+      sale_id: saleId,
+      breed: "TB",
+      hip: row.hip,
+      hip_num: Number(row.hip) || null,
+      horse_name: row.horseName,
+      sex: row.sex,
+      color: row.color,
+      foaling_date: row.foalingDate,
+      foaling_year: row.foalingYear,
+      sire: row.sire,
+      dam: row.dam,
+      consignor: row.consignor,
+      source_pdf_url: row.catalogUrl,
+      fetched_at: new Date().toISOString(),
+      ...goldCoastKeys(row),
+    }));
+    const written = await supabase.from("auction_hips").upsert(chunk, { onConflict: "sale_id,hip" });
+    if (written.error) throw written.error;
+    saved += chunk.length;
+  }
+  await supabase.from("auction_sales").update({ listed_hips: saved, last_synced_at: new Date().toISOString() }).eq("id", saleId);
+  return { hips: saved, note: "Gold Coast yearling lots were read from the published catalogue." };
+}
+
 export function runHouseCatalogs(load?: Loader) {
   const chosen = load ?? loaderOverride ?? liveLoad;
   if (active) return active;
-  active = syncHouseCatalogs(chosen).finally(() => {
-    active = null;
-  });
+  active = syncHouseCatalogs(chosen)
+    .then(async (report) => {
+      try {
+        await syncGoldCoastCatalog();
+      } catch (error) {
+        console.error("[auction] Gold Coast catalogue:", String((error as Error)?.message ?? "not saved").slice(0, 180));
+      }
+      return report;
+    })
+    .finally(() => {
+      active = null;
+    });
   return active;
 }

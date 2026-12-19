@@ -864,6 +864,11 @@ test("an admin can import a value report once, and a member can act on each hors
   assert.match(filly.optionalClaimNote, /Confirm claim eligibility/);
   assert.equal(String(filly.summaryNotes || filly.value.whyValue).includes("0.2x"), true);
     assert.equal(String(filly.blackTypeNotes || filly.value.ownBlackType.text).includes("Mike Lee S"), true);
+  assert.equal(typeof filly.scoutBriefId, "string");
+  assert.equal(filly.valueEntryId, filly.id);
+  assert.equal(String(filly.scoutBrief.summaryNotes).includes("0.2x"), true);
+  assert.equal(String(filly.scoutBrief.blackTypeNotes || filly.blackTypeNotes).includes("Mike Lee"), true);
+  assert.equal(String(filly.value.blackTypeNotes || "").includes("Mike Lee"), true);
     assert.equal(String(filly.value.firstDam.damBlackTypeText).includes("Seeking the Ante S."), true);
   assert.equal(filly.formfavCode, "gallops");
   assert.equal(filly.stayblzProfileUrl, "https://stayblz-app.com/h/value-filly?promptFollow=1");
@@ -1074,13 +1079,44 @@ test("the board stays lean, skips the raw import blob, and reuses cached horses 
     assert.equal(JSON.stringify(board.data).includes("RAW-BLOB-"), false);
     assert.equal(JSON.stringify(board.data).includes('"raw"'), false);
     const bytes = Buffer.byteLength(JSON.stringify(board.data));
-    assert.equal(bytes < 3 * 1024 * 1024, true, "board payload was " + bytes + " bytes");
+    assert.equal(bytes < 7 * 1024 * 1024, true, "board payload was " + bytes + " bytes");
     assert.equal(selects.length > 0, true);
     assert.equal(selects.every((fields) => fields !== "*" && !fields.split(",").includes("raw")), true);
+    valueReport.clearValueBoardCache();
+    const readsBeforePair = entryReads;
+    const pair = await Promise.all([
+      call("/api/claim-game/board?reportId=" + imported.data.report.id, { who: admin }),
+      call("/api/claim-game/board?reportId=" + imported.data.report.id, { who: admin }),
+    ]);
+    assert.equal(pair[0].status, 200);
+    assert.equal(pair[1].status, 200);
+    assert.equal(entryReads - readsBeforePair, 2, "concurrent cold boards read the two horse pages once, saw " + (entryReads - readsBeforePair));
     const readsAfterFirst = entryReads;
     const again = await call("/api/claim-game/board?reportId=" + imported.data.report.id, { who: admin });
     assert.equal(again.status, 200);
     assert.equal(entryReads, readsAfterFirst);
+    const page = await call("/api/claim-game/board?reportId=" + imported.data.report.id + "&limit=60&offset=0", { who: admin });
+    assert.equal(page.status, 200, JSON.stringify(page.data).slice(0, 200));
+    const pageNames = names(page.data).filter((name) => String(name).startsWith("Lean Horse "));
+    assert.equal(pageNames.length, 60);
+    assert.equal(page.data.totalCount, 1749);
+    assert.equal(page.data.totalEntries, 1749);
+    assert.equal(page.data.limit, 60);
+    assert.equal(page.data.offset, 0);
+    assert.equal(page.data.hasMore, true);
+    assert.equal(Array.isArray(page.data.standouts), true);
+    assert.equal(Array.isArray(page.data.tracks), true);
+    assert.equal(page.data.tracks.includes("Delta Downs"), true);
+    assert.equal(typeof page.data.tierCounts["$50k+"], "number");
+    assert.equal(Buffer.byteLength(JSON.stringify(page.data)) < 300 * 1024, true);
+    const summary = await call("/api/claim-game/board?reportId=" + imported.data.report.id + "&summaryOnly=1", { who: admin });
+    assert.equal(summary.status, 200);
+    assert.equal(names(summary.data).length, 0);
+    assert.equal(summary.data.totalCount, 1749);
+    assert.equal(summary.data.standouts.length <= 24, true);
+    const searched = await call("/api/claim-game/board?reportId=" + imported.data.report.id + "&search=Lean%20Horse%2012&limit=10", { who: admin });
+    assert.equal(searched.status, 200);
+    assert.equal(names(searched.data).every((name) => String(name).includes("Lean Horse 12")), true);
     const reports = await call("/api/claim-game/reports", { who: admin });
     assert.equal(reports.status, 200);
     const reportReads = entryReads;
