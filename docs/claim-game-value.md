@@ -180,15 +180,15 @@ Imported horses are listed once, in `valueTiers`. `tiers` still lists upcoming h
 
 ## Acting on a horse
 
-`PATCH /api/claim-game/scout-briefs/<id>` with the entry's `id`.
+`PATCH /api/claim-game/scout-briefs/<id>` with the entry's `id`. The same route also accepts that horse's watchlist id or horse key.
 
 ```json
 { "status": "shortlisted", "managerNotes": "Claim if the price holds." }
 ```
 
-`status` is `new`, `shortlisted`, `watching`, `claimed`, or `dismissed`. The row is this member's. Another member still sees `new` until they choose. The caller must already be unlocked (consent and a card, Pro, or complimentary access).
+`status` is `new`, `shortlisted`, `watching`, `claimed`, or `dismissed`. `targeting` is stored as `shortlisted`. `passed` is stored as `dismissed`. The row is this member's. Another member still sees `new` until they choose. The caller must already be unlocked (consent and a card, Pro, or complimentary access).
 
-Watch & Alert is the existing watchlist. The board accepts the website's names as well as the older ones: `track` or `trackName`, `notes` or `scoutNotes`, `stallionCrossNote` or `crossNote`, `postTimeAlert` or `alertBeforePost`. Sending `entryId` as the value row id attaches the watch to that horse.
+Watch & Alert is the existing watchlist. The board accepts the website's names as well as the older ones: `track` or `trackName`, `notes` or `scoutNotes`, `stallionCrossNote` or `crossNote`, `postTimeAlert` or `alertBeforePost`. Sending `entryId` as the value row id attaches the watch to that horse. Each watchlist item returns `entryId`, `postTimeAlert`, and `alertBeforePost`. `PATCH` with `alertBeforePost` updates the alert and leaves the horse on My Targets. `PATCH` with `postTimeAlert: false`, `watch: false`, or `DELETE` removes it. `DELETE` accepts the watch id, the value-entry id, or the horse key.
 
 Track in Virtual Stayblz uses `horseName` and `formfavCode` when the report's Stayblz link included them. This route does not create the Virtual Stayblz horse.
 

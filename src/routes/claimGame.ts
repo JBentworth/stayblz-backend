@@ -27,7 +27,7 @@ import {
   recordConsent,
   saveProfile,
 } from "../lib/claimGame";
-import { findValueEntry, importValueReport, patchValueAction } from "../lib/claimGameValue";
+import { findValueEntryForMember, importValueReport, patchValueAction } from "../lib/claimGameValue";
 import { loadClaimPicks, picksLimit } from "../lib/claimPicks";
 import { gatherClaimValues } from "../lib/claimValueGather";
 
@@ -167,12 +167,16 @@ router.post(
         res.status(409).json(saved);
         return;
       }
+      if ("code" in saved && saved.code === "watchlist_not_found") {
+        res.status(404).json(saved);
+        return;
+      }
       if ("error" in saved) {
         const status = saved.code === "watchlist_exists" ? 409 : 400;
         res.status(status).json(saved);
         return;
       }
-      res.status(201).json(saved);
+      res.status("updated" in saved || "deleted" in saved ? 200 : 201).json(saved);
     } catch (error) {
       if (fail(error, res)) return;
       throw error;
@@ -183,10 +187,6 @@ router.post(
 router.patch(
   "/watchlist/:id",
   asyncRoute(async (req, res) => {
-    if (!isUuid(req.params.id)) {
-      res.status(404).json({ error: "That watchlist item is not on your account.", code: "watchlist_not_found" });
-      return;
-    }
     try {
       const user = me(req as AuthenticatedRequest);
       assertUnlocked(await loadStatus(user.id, user));
@@ -214,10 +214,6 @@ router.patch(
 router.delete(
   "/watchlist/:id",
   asyncRoute(async (req, res) => {
-    if (!isUuid(req.params.id)) {
-      res.status(404).json({ error: "That watchlist item is not on your account.", code: "watchlist_not_found" });
-      return;
-    }
     try {
       const user = me(req as AuthenticatedRequest);
       assertUnlocked(await loadStatus(user.id, user));
@@ -352,15 +348,11 @@ router.patch(
   "/scout-briefs/:id",
   asyncRoute(async (req, res) => {
     const user = me(req as AuthenticatedRequest);
-    if (!isUuid(req.params.id)) {
-      res.status(404).json({ error: "That scout brief is not on file.", code: "scout_brief_not_found" });
-      return;
-    }
     try {
-      const found = await findValueEntry(req.params.id);
+      const found = await findValueEntryForMember(user.id, req.params.id);
       if (!found.missing && found.row) {
         assertUnlocked(await loadStatus(user.id, user));
-        const saved = await patchValueAction(user.id, req.params.id, (req.body ?? {}) as Record<string, unknown>);
+        const saved = await patchValueAction(user.id, String(found.row.id), (req.body ?? {}) as Record<string, unknown>);
         if (saved && "code" in saved && saved.code === "historical_race") {
           res.status(409).json(saved);
           return;
@@ -377,6 +369,10 @@ router.patch(
     } catch (error) {
       if (fail(error, res)) return;
       throw error;
+    }
+    if (!isUuid(req.params.id)) {
+      res.status(404).json({ error: "That scout brief is not on file.", code: "scout_brief_not_found" });
+      return;
     }
     if (!(await canPublishBriefs(user))) {
       res.status(403).json({ error: "Only a Stayblz admin or a barn owner can update scout briefs.", code: "scout_brief_forbidden" });

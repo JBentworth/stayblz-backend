@@ -1,4 +1,4 @@
-import { addDays, loadBoardPool, type BoardEntry } from "./claimGame";
+import { addDays, claimingLabelFor, loadBoardPool, type BoardEntry } from "./claimGame";
 import { cachedValueRow } from "./claimGameValue";
 
 /**
@@ -45,6 +45,9 @@ export type ClaimPick = {
   stayblzProfileUrl: string | null;
   formfavCode: "gallops" | "harness" | null;
   valueEntryId: string | null;
+  scoutBriefId: string | null;
+  status: string | null;
+  reviewStatus: string | null;
   scoutBrief: string | null;
   record: string | null;
   ownBlackTypeText: string | null;
@@ -80,13 +83,117 @@ function briefFor(entry: BoardEntry, briefs: Row[]) {
   return briefs.find((row) => row.published !== false && row.review_status !== "dismissed" && (row.horse_key === entry.horseKey || String(row.id) === entry.scoutBriefId)) ?? null;
 }
 
+const FILLY_MARE_STAKES = /\b(fillies|filly|mares?|f\s*&\s*m|f\/m|oaks|lassie|distaff)\b/i;
+const STALE_UPDATED = /\bupdated\s+\d{1,2}[A-Za-z]{3}\d{2}\b/i;
+const YEAR_TOKEN = /\b(?:\d{1,2}[A-Za-z]{3}(\d{2})|(?:19|20)\d{2})\b/g;
+
+function horseAge(entry: BoardEntry) {
+  const age = entry.age ?? entry.value?.age ?? null;
+  return typeof age === "number" && age >= 1 && age <= 30 ? age : null;
+}
+
+function foalingYear(entry: BoardEntry) {
+  const age = horseAge(entry);
+  const year = Number(String(entry.raceDate ?? "").slice(0, 4));
+  return age != null && Number.isInteger(year) && year >= 1990 ? year - age : null;
+}
+
+function isGelding(entry: BoardEntry) {
+  return entry.value?.isGelding === true || /^gelding$/i.test(entry.sex ?? "") || entry.value?.breedingFutureCategory === "gelding" || /^gelding$/i.test(entry.value?.sex ?? "");
+}
+
+function isMaleRunner(entry: BoardEntry) {
+  if (isGelding(entry)) return true;
+  return /^(colt|horse|ridgling|gelding|c|h|g|r)$/i.test(entry.sex ?? entry.value?.sex ?? "");
+}
+
+function stripStaleNotes(value: string) {
+  return value
+    .replace(/\(?\s*updated\s+\d{1,2}[A-Za-z]{3}\d{2}\s*\)?/gi, " ")
+    .replace(/\s{2,}/g, " ")
+    .replace(/\s+([,.;])/g, "$1")
+    .trim();
+}
+
+function yearsIn(line: string) {
+  const years: number[] = [];
+  for (const match of line.matchAll(YEAR_TOKEN)) {
+    if (match[1]) {
+      const two = Number(match[1]);
+      years.push(two >= 70 ? 1900 + two : 2000 + two);
+    } else {
+      years.push(Number(match[0]));
+    }
+  }
+  return years.filter((year) => year >= 1970 && year <= 2100);
+}
+
+function impossibleOwnLine(line: string, entry: BoardEntry) {
+  const age = horseAge(entry);
+  const foaled = foalingYear(entry);
+  if (STALE_UPDATED.test(line) && yearsIn(line).some((year) => year < 2020)) return true;
+  if (/\bwon debut\b/i.test(line) && yearsIn(line).some((year) => year < 2020)) return true;
+  if (age != null) {
+    for (const match of line.matchAll(/\bAt\s+(\d{1,2})\b/gi)) {
+      if (Number(match[1]) > age) return true;
+    }
+  }
+  if (foaled != null && yearsIn(line).some((year) => year < foaled)) return true;
+  if (isMaleRunner(entry) && FILLY_MARE_STAKES.test(line)) return true;
+  return false;
+}
+
+export function sanitizeOwnBlackType(value: string | null, entry: BoardEntry) {
+  const raw = text(value);
+  if (!raw) return null;
+  const kept = raw
+    .split(/\n+/)
+    .map((line) => stripStaleNotes(line))
+    .filter((line) => line && !impossibleOwnLine(line, entry) && !/^first dam\b/i.test(line) && !/^dam'?s record\b/i.test(line));
+  return kept.length ? kept.join("\n") : null;
+}
+
+export function labelDamBlackType(value: string | null, damName?: string | null) {
+  const raw = text(value);
+  if (!raw) return null;
+  const cleaned = raw.split(/\n+/).map((line) => stripStaleNotes(line)).filter(Boolean).join("\n");
+  if (!cleaned) return null;
+  if (/^dam'?s record\b/i.test(cleaned) || /^first dam\b/i.test(cleaned)) return cleaned;
+  return damName ? `Dam's record (${damName}): ${cleaned}` : `Dam's record: ${cleaned}`;
+}
+
+function claimingAmount(entry: BoardEntry) {
+  const direct = money(entry.claimingPrice);
+  if (direct != null && direct > 0) return direct;
+  const race = money(entry.value?.race.claimingPrice);
+  if (race != null && race > 0) return race;
+  const fromText = `${entry.claimingLabel ?? ""} ${entry.raceConditions ?? ""} ${entry.value?.race.conditions ?? ""}`;
+  const tagged = fromText.match(/\$\s*(\d{1,3}(?:,\d{3})+|\d{4,7})/);
+  return tagged ? money(tagged[1].replace(/,/g, "")) : null;
+}
+
+function claimingLabelForPick(entry: BoardEntry, price: number | null) {
+  const optional = entry.isOptionalClaiming || entry.value?.race.optionalClaiming === true;
+  const maiden = /\bmaiden\b|\bmcl\b/i.test(`${entry.raceConditions ?? ""} ${entry.value?.race.conditions ?? ""} ${entry.claimingLabel ?? ""}`);
+  if (price != null && price > 0) {
+    const current = text(entry.claimingLabel);
+    if (current && /\$\s*\d/.test(current) && !/^claiming$/i.test(current)) return current;
+    return claimingLabelFor(price, optional, maiden && optional);
+  }
+  return text(entry.claimingLabel);
+}
+
 function storedFacts(entry: BoardEntry, briefs: Row[]) {
   const row = entry.valueEntryId ? cachedValueRow(entry.valueEntryId) : null;
   const brief = briefFor(entry, briefs);
   const dam = row?.first_dam && typeof row.first_dam === "object" ? row.first_dam as Row : null;
   const sales = row?.sales_history && typeof row.sales_history === "object" ? row.sales_history as Row : null;
-  const ownBlackTypeText = text(row?.own_black_type_text) ?? text(entry.value?.ownBlackType?.text) ?? text(brief?.black_type_notes) ?? text(entry.blackTypeNotes);
-  const firstDamText = text(dam?.dam_black_type_text) ?? text(entry.value?.firstDam?.damBlackTypeText);
+  const damName = text(dam?.dam_name) ?? text(entry.dam) ?? text(entry.value?.firstDam?.damName) ?? text(entry.value?.pedigree.dam);
+  const rawOwn = text(row?.own_black_type_text) ?? text(entry.value?.ownBlackType?.text);
+  const rawDam = text(dam?.dam_black_type_text) ?? text(entry.value?.firstDam?.damBlackTypeText);
+  const ownBlackTypeText = sanitizeOwnBlackType(rawOwn, entry);
+  const damFromOwn = !rawDam && rawOwn && isMaleRunner(entry) && FILLY_MARE_STAKES.test(rawOwn) ? rawOwn : null;
+  const firstDamText = labelDamBlackType(rawDam ?? damFromOwn, damName);
   const salesHistoryText = [text(sales?.sales_pq), text(sales?.catalog_sales), text(entry.value?.salesHistory?.salesPq), text(entry.value?.salesHistory?.catalogSales)]
     .filter((line, index, all): line is string => !!line && all.indexOf(line) === index)
     .join(" · ") || null;
@@ -95,7 +202,7 @@ function storedFacts(entry: BoardEntry, briefs: Row[]) {
   const riskFlags = Array.isArray(row?.risk_flags) ? row.risk_flags.map((item: unknown) => text(item)).filter((item: string | null): item is string => !!item) : (entry.value?.riskFlags ?? []);
   const briefNotes = [
     text(brief?.summary_notes),
-    text(brief?.black_type_notes),
+    sanitizeOwnBlackType(text(brief?.black_type_notes), entry),
     text(brief?.cross_notes),
     text(brief?.re_entered_note),
     text(brief?.manager_notes),
@@ -113,12 +220,13 @@ function storedFacts(entry: BoardEntry, briefs: Row[]) {
     riskFlags,
     scoutBrief: scoutParts.length ? scoutParts.join("\n\n") : null,
     equibaseUrl,
-    ownConfirmed: row?.own_black_type_confirmed === true || entry.value?.ownBlackType?.confirmed === true || !!ownBlackTypeText,
-    damConfirmed: dam?.dam_black_type_confirmed === true || entry.value?.firstDam?.damBlackTypeConfirmed === true || !!firstDamText,
+    ownConfirmed: !!ownBlackTypeText && (row?.own_black_type_confirmed === true || entry.value?.ownBlackType?.confirmed === true || !!rawOwn),
+    damConfirmed: !!firstDamText && (dam?.dam_black_type_confirmed === true || entry.value?.firstDam?.damBlackTypeConfirmed === true || !!rawDam),
     earningsToTag: ratio(row?.earnings_to_tag) ?? ratio(entry.value?.earningsToTag),
     saleToTag: ratio(row?.sale_to_tag) ?? ratio(entry.value?.saleToTag),
     salePrice: money(sales?.max_sale_price_usd) ?? money(entry.value?.salesHistory?.maxSalePriceUsd),
     earningsUsd: money(row?.earnings_usd) ?? money(entry.value?.earningsUsd),
+    damName,
   };
 }
 
@@ -130,7 +238,8 @@ function breedingUpside(entry: BoardEntry) {
 
 function classDrop(entry: BoardEntry) {
   const purse = entry.purse ?? entry.value?.race.purseAmount ?? null;
-  if (purse != null && entry.claimingPrice > 0 && purse >= entry.claimingPrice * 2) return true;
+  const price = claimingAmount(entry) ?? entry.claimingPrice;
+  if (purse != null && price > 0 && purse >= price * 2) return true;
   const conditions = `${entry.raceConditions ?? ""} ${entry.value?.race.conditions ?? ""} ${entry.value?.race.restrictions ?? ""}`;
   return CLASS_DROP.test(conditions);
 }
@@ -169,7 +278,8 @@ function raceKey(entry: BoardEntry) {
 function eligible(entry: BoardEntry, today: string, through: string) {
   if (!entry.raceDate || entry.raceDate < today || entry.raceDate > through) return false;
   if (entry.value?.race.scratched === true) return false;
-  if (!(entry.claimingPrice > 0)) return false;
+  const price = claimingAmount(entry);
+  if (!(price != null && price > 0)) return false;
   return true;
 }
 
@@ -193,10 +303,34 @@ function pillsFor(entry: BoardEntry, scored: ReturnType<typeof scoreClaimPick>) 
   return pills.slice(0, 4);
 }
 
-function summaryFor(entry: BoardEntry, pills: string[]) {
-  const track = entry.trackName ? ` at ${entry.trackName}` : "";
-  const reasons = pills.slice(0, 3).join(", ");
-  return `${entry.horseName} is worth a look in this week's ${entry.claimingLabel.replace(/^CLAIM FOR /i, "")} claim${track} because ${reasons || "the stored report marks a value signal"}.`;
+function moneyWords(amount: number) {
+  return `$${Math.round(amount).toLocaleString("en-US")}`;
+}
+
+function summaryFor(entry: BoardEntry, scored: ReturnType<typeof scoreClaimPick>, price: number | null) {
+  const facts = scored.facts;
+  const parts: string[] = [];
+  if (facts.earningsUsd != null && price != null) {
+    const multiple = facts.earningsToTag != null ? ` (${facts.earningsToTag.toFixed(1).replace(/\.0$/, "")}× the tag)` : "";
+    parts.push(`${entry.horseName} has earned ${moneyWords(facts.earningsUsd)} against a ${moneyWords(price)} tag${multiple}`);
+  } else if (price != null) {
+    parts.push(`${entry.horseName} is entered for a ${moneyWords(price)} claiming tag`);
+  } else {
+    parts.push(`${entry.horseName} is on this week's claiming card`);
+  }
+  if (scored.drop) parts.push("this race is a class drop from the stored conditions or purse");
+  if (facts.damConfirmed && facts.firstDamText) {
+    parts.push(facts.damName ? `the dam ${facts.damName} has a black-type record` : "the dam has a black-type record");
+  }
+  if (facts.ownConfirmed && facts.ownBlackTypeText) parts.push("the horse's own record includes black type that matches this runner's age and sex");
+  if (facts.salePrice != null && price != null) {
+    const saleMultiple = facts.saleToTag != null ? ` (${facts.saleToTag.toFixed(1).replace(/\.0$/, "")}× the tag)` : "";
+    parts.push(`a past auction sale was ${moneyWords(facts.salePrice)}${saleMultiple}`);
+  } else if (facts.salePrice != null) {
+    parts.push(`a past auction sale was ${moneyWords(facts.salePrice)}`);
+  }
+  if (entry.trackName) parts.push(`the start is at ${entry.trackName}`);
+  return `${parts.join(". ")}.`;
 }
 
 function cautionsFor(entry: BoardEntry) {
@@ -220,6 +354,7 @@ function pedigreeLine(entry: BoardEntry) {
 export function buildClaimPick(entry: BoardEntry, briefs: Row[], rank: number): ClaimPick {
   const scored = scoreClaimPick(entry, briefs);
   const pills = pillsFor(entry, scored);
+  const price = claimingAmount(entry);
   const risks = [
     ...scored.facts.riskFlags,
     ...(entry.riskNotes ? [entry.riskNotes] : []),
@@ -234,8 +369,8 @@ export function buildClaimPick(entry: BoardEntry, briefs: Row[], rank: number): 
     sex: entry.sex || entry.value?.sex || null,
     age: entry.age ?? entry.value?.age ?? null,
     breeding: entry.value?.sexLine || entry.value?.breedingFutureCategory || entry.sex,
-    claimingPrice: entry.claimingPrice,
-    claimingLabel: entry.claimingLabel,
+    claimingPrice: price ?? entry.claimingPrice,
+    claimingLabel: claimingLabelForPick(entry, price) || entry.claimingLabel || "",
     trackName: entry.trackName,
     raceNumber: entry.raceNumber,
     programNumber: entry.value?.race.program ?? null,
@@ -250,12 +385,15 @@ export function buildClaimPick(entry: BoardEntry, briefs: Row[], rank: number): 
     jockey: entry.jockey || entry.value?.race.jockey || null,
     optionalClaiming: entry.isOptionalClaiming || entry.value?.race.optionalClaiming === true,
     whyPills: pills,
-    whySummary: summaryFor(entry, pills),
+    whySummary: summaryFor(entry, scored, price),
     cautions: cautionsFor(entry),
     watchlistItem: entry.watchlistItem,
     stayblzProfileUrl: entry.stayblzProfileUrl || entry.value?.stayblzProfileUrl || null,
     formfavCode: entry.formfavCode || entry.value?.formfavCode || null,
     valueEntryId: entry.valueEntryId,
+    scoutBriefId: entry.scoutBriefId || entry.valueEntryId,
+    status: entry.status ?? entry.reviewStatus ?? null,
+    reviewStatus: entry.reviewStatus ?? entry.status ?? null,
     scoutBrief: scored.facts.scoutBrief,
     record: scored.facts.record,
     ownBlackTypeText: scored.facts.ownBlackTypeText,

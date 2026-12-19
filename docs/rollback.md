@@ -1,3 +1,9 @@
+# Claim Game Top 20 watch, stakes, and claiming copy
+
+Pre-merge `main` on 2026-12-19 was `e09128184d7adce36716bf6e2bf549f8ca551185`. Watchlist items return `entryId`, `postTimeAlert`, and the member's status. Turning Watch off, or `DELETE /api/claim-game/watchlist/:id` with the watch id, value-entry id, or horse key, removes the horse from My Targets. `PATCH` of `alertBeforePost` keeps the horse and returns the updated alert boolean. `PATCH /api/claim-game/scout-briefs/:id` accepts the pick id, scout brief id, watchlist id, or horse key, and stores `watching`, `targeting`/`shortlisted`, `claimed`, and `passed`/`dismissed`. Weekly picks label dam black type as the dam's record, drop stakes lines that cannot belong to that runner, show the claiming dollar amount, and write a horse-specific why line from stored earnings, class, dam black type, and sale price. No migration.
+
+To roll this back, deploy `e09128184d7adce36716bf6e2bf549f8ca551185` and reload. No tables change.
+
 # Stayblz AI match, usage, and mare picker
 
 Pre-merge `main` on 2026-12-19 was `8fd93e77953f14898be58fe75e499ac2b612bd9c`. Stallion Match reads a mare's stored sire and broodmare sire when those facts are on file, and otherwise accepts `sire` / `mareSire` and `damSire` / `broodmareSire` from the request. The same mare and budget return the same published stallions even when the model sends an empty match list. Missing-field labels are plain English. A Stayblz AI run returns `usage.used`, `usage.included`, `usage.remaining`, `usage.overage`, and `usage.byFeature`. The mare picker leaves out blank and Pending names and lists each horse once. No migration.
