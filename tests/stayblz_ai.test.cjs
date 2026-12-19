@@ -228,6 +228,7 @@ describe("Stayblz AI", { concurrency: 1 }, () => {
     assert.equal(open.data.complimentary, false);
     assert.equal(open.data.hasAccess, false);
     assert.equal(open.data.consented, false);
+    assert.equal(open.data.hasConsent, false);
     assert.equal(open.data.creditsUsed, 0);
     assert.equal(open.data.creditsRemaining, 100);
     assert.equal(open.data.overageRuns, 0);
@@ -263,6 +264,7 @@ describe("Stayblz AI", { concurrency: 1 }, () => {
     const accepted = await call("/api/ai/consent", { method: "POST", body: { accepted: true } });
     assert.equal(accepted.status, 200, JSON.stringify(accepted.data));
     assert.equal(accepted.data.consented, true);
+    assert.equal(accepted.data.hasConsent, true);
     assert.equal(accepted.data.hasAccess, true);
     assert.equal(accepted.data.priceCents, 1900);
     assert.equal(accepted.data.includedCredits, 100);
@@ -289,14 +291,18 @@ describe("Stayblz AI", { concurrency: 1 }, () => {
     scripted = {
       json: {
         answer: "Papered Mare has Registry papers on file. The shoeing note is the only care log.",
-        suggestedActions: ["Open the horse page"],
+        suggestedActions: [{ type: "open_horse", label: "Open the horse page", payload: { horseId: papered, horseName: "Papered Mare" } }],
         notChecked: ["workouts"],
       },
     };
     const result = await call("/api/ai/barn-copilot", { method: "POST", body: { question: "What care is on file for Papered Mare?", horseId: papered } });
     assert.equal(result.status, 200, JSON.stringify(result.data));
     assert.match(result.data.answer, /Registry papers on file/);
-    assert.deepEqual(result.data.suggestedActions, ["Open the horse page"]);
+    assert.equal(result.data.suggestedActions[0].type, "open_horse");
+    assert.equal(result.data.suggestedActions[0].label, "Open the horse page");
+    assert.equal(result.data.suggestedActions[0].payload.horseId, papered);
+    assert.ok(lastPrompt().facts.upcomingEntries);
+    assert.ok(Array.isArray(lastPrompt().facts.openInvoices));
     assert.ok(result.data.notChecked.includes("workouts"));
     assert.ok(result.data.notChecked.includes("sales results"));
     assert.equal(result.data.usage.feature, "barn_copilot");
@@ -346,10 +352,11 @@ describe("Stayblz AI", { concurrency: 1 }, () => {
     scripted = {
       json: {
         matches: [
-          { stallionId: starId, reason: "Within the budget on file.", feeCents: 1 },
+          { stallionId: starId, stallionName: "Kentucky Star", fitScore: 82, reasoning: "Within the budget on file.", feeCents: 1 },
           { stallionId: "not-a-real-stallion", reason: "Invented." },
         ],
         reasoning: "Only Kentucky Star is on file inside the budget.",
+        summary: "Only Kentucky Star is on file inside the budget.",
         notChecked: [],
       },
     };
@@ -361,8 +368,13 @@ describe("Stayblz AI", { concurrency: 1 }, () => {
     assert.equal(match.data.matches.length, 1);
     assert.equal(match.data.matches[0].stallionId, starId);
     assert.equal(match.data.matches[0].name, "Kentucky Star");
+    assert.equal(match.data.matches[0].stallionName, "Kentucky Star");
     assert.equal(match.data.matches[0].feeCents, 400000);
+    assert.equal(match.data.matches[0].studFee, 4000);
+    assert.equal(match.data.matches[0].fitScore, 82);
+    assert.match(match.data.matches[0].reasoning, /budget/);
     assert.match(match.data.reasoning, /Kentucky Star/);
+    assert.match(match.data.summary, /Kentucky Star/);
     assert.ok(match.data.notChecked.includes("private stud fees"));
     assert.ok(match.data.notChecked.includes("stallions above the stud-fee budget"));
     assert.ok(match.data.notChecked.includes("a name that is not a published stallion on file"));
@@ -425,7 +437,12 @@ describe("Stayblz AI", { concurrency: 1 }, () => {
     assert.equal(draft.status, 200, JSON.stringify(draft.data));
     assert.equal(draft.data.requiresOwnerApproval, true);
     assert.equal(draft.data.items[0].unitPriceCents, 4000);
+    assert.equal(draft.data.items[0].unitCents, 4000);
+    assert.equal(draft.data.items[0].totalCents, 4000);
     assert.equal(draft.data.items[0].category, "farrier");
+    assert.equal(draft.data.horseId, papered);
+    assert.equal(draft.data.horseName, "Papered Mare");
+    assert.equal(draft.data.sent, false);
     assert.equal(draft.data.items[1].category, "other");
     assert.match(draft.data.clientMessageDraft, /Registry papers on file/);
     assert.doesNotMatch(draft.data.clientMessageDraft, /Verified owner/i);
@@ -506,7 +523,8 @@ describe("Stayblz AI", { concurrency: 1 }, () => {
     const status = await call("/api/ai/status", { who: admin });
     assert.equal(status.data.complimentary, true);
     assert.equal(status.data.hasAccess, true);
-    assert.equal(status.data.consented, false);
+    assert.equal(status.data.consented, true);
+    assert.equal(status.data.hasConsent, true);
     assert.equal(status.data.hasPaymentMethod, false);
     assert.equal(status.data.creditsRemaining, null);
     assert.equal(status.data.creditsUsed, 100);

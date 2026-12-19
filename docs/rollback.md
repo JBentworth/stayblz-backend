@@ -1,6 +1,12 @@
 # Claim Game weekly value picks
 
-Pre-merge `main` on 2026-12-19 was `d29d100c8303d0143e61ecbd97972a38c6be79ff`. `GET /api/claim-game/picks` returns up to 20 upcoming claiming horses from the board already built for that member. Each pick keeps the stored scout text, including the full dam stakes line. No migration.
+Pre-merge `main` on 2026-12-19 was `c88d09a23e00431044f8e1485460b04d217f8833`. `GET /api/claim-game/picks` returns up to 20 upcoming claiming horses from the board already built for that member. Each pick keeps the stored scout text, including the full dam stakes line. No migration.
+
+To roll this back, deploy `c88d09a23e00431044f8e1485460b04d217f8833` and reload. No tables change.
+
+# Stayblz AI uses stored barn, race, and sale facts
+
+Pre-merge `main` on 2026-12-19 was `d29d100c8303d0143e61ecbd97972a38c6be79ff`. Stayblz AI status returns both `hasConsent` and `consented`. Stallion Match returns structured matches. Note-to-Invoice returns integer cents as both `unitCents` and `unitPriceCents`, and it matches a barn horse and client when those names are on file. Race Briefing, Sale Hip Scout, and Barn Copilot read stored Stayblz rows before the model runs. An invoice draft is not created and is not sent. No migration.
 
 To roll this back, deploy `d29d100c8303d0143e61ecbd97972a38c6be79ff` and reload. No tables change.
 
