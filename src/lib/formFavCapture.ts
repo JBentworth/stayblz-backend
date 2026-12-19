@@ -3,9 +3,8 @@
  * The index already re-reads unfinished results. This adds the race form, predictions and track bias
  * the index never asked for, plus one results pass so a day still gets a raw body after a restart.
  *
- * One pass at a time. A race already stored from an earlier day is not fetched again. Yesterday through
- * two days ahead are fetched once per New York day so scratches and results replace the morning card
- * in the snapshot archive. FORMFAV_CAPTURE=off skips the schedule. Failures are counted and skipped.
+ * One pass at a time. A race already stored is not fetched again, including after a restart.
+ * FORMFAV_CAPTURE=off skips the schedule. Failures are counted and skipped.
  */
 import { archiveEnabled } from "./formFavArchive";
 import { FormFavError, fetchJson } from "./formFav";
@@ -65,11 +64,7 @@ async function run(): Promise<CaptureResult> {
   const result: CaptureResult = { races: 0, failed: 0 };
   if (!archiveEnabled()) return result;
   const today = idx.indexToday();
-  if (seenDay !== today) {
-    seen.clear();
-    seenDay = today;
-  }
-  const yesterday = idx.shiftDay(today, -1);
+  if (seenDay !== today) seenDay = today;
   const ahead = idx.shiftDay(today, 2);
   const held = await heldCards();
   const jobs: Job[] = [];
@@ -77,16 +72,15 @@ async function run(): Promise<CaptureResult> {
   for (let date = idx.windowStart(); date <= ahead; date = idx.shiftDay(date, 1)) {
     const meetings = idx.indexedMeetings(date);
     if (!meetings) continue;
-    const fresh = date >= yesterday && date <= ahead;
     for (const meeting of meetings) {
       if (!meeting.slug || (meeting.country !== "us" && meeting.country !== "ca")) continue;
       const params = { date, track: meeting.slug, country: meeting.country, race_code: meeting.code, timezone: "America/New_York" };
       const stored = held ? meetingStored(held, meeting.code, date, meeting.slug) : false;
-      if ((fresh || !stored) && !seen.has(`results|${meeting.code}|${date}|${meeting.slug}`)) {
+      if (!stored && !seen.has(`results|${meeting.code}|${date}|${meeting.slug}`)) {
         jobs.push({ key: `results|${meeting.code}|${date}|${meeting.slug}`, path: "/results/meeting", params });
       }
       const biasKey = `bias|${meeting.code}|${meeting.slug}|${meeting.country}`;
-      if (fresh && !seen.has(biasKey) && !biasQueued.has(biasKey)) {
+      if (!stored && !seen.has(biasKey) && !biasQueued.has(biasKey)) {
         biasQueued.add(biasKey);
         jobs.push({
           key: biasKey,
@@ -97,7 +91,7 @@ async function run(): Promise<CaptureResult> {
       for (const race of meeting.races) {
         if (!race.number) continue;
         const cardKey = `${meeting.code}|${date}|${meeting.slug}|${race.number}`;
-        if (!fresh && held?.has(cardKey)) continue;
+        if (held?.has(cardKey)) continue;
         const raceParams = { ...params, race: race.number };
         if (!seen.has(`form|${cardKey}`)) jobs.push({ key: `form|${cardKey}`, path: "/form", params: raceParams });
         if (!seen.has(`pred|${cardKey}`)) jobs.push({ key: `pred|${cardKey}`, path: "/predictions", params: raceParams });

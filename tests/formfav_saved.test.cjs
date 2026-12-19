@@ -85,7 +85,7 @@ test("meetings and a race card come from the archive when memory is empty", asyn
   formFav.setFormFavFetch(down);
   const meetings = await json("/meetings?from=" + TODAY + "&race_codes=gallops&timezones=America/New_York&countries=us");
   assert.equal(meetings.saved, true);
-  assert.equal(meetings.stale, true);
+  assert.equal(meetings.stale, false);
   assert.equal(meetings.partial, false);
   assert.equal(meetings.savedAt, SAVED_AT);
   assert.deepEqual(meetings.meetings.map((meeting) => meeting.slug), ["gulfstream-park"]);
@@ -93,7 +93,7 @@ test("meetings and a race card come from the archive when memory is empty", asyn
   assert.equal(meetings.meetings[0].races[0].name, "Maiden");
   const race = await json("/race?date=" + TODAY + "&track=gulfstream-park&race=1&race_code=gallops&country=us&timezone=America/New_York");
   assert.equal(race.saved, true);
-  assert.equal(race.stale, true);
+  assert.equal(race.stale, false);
   assert.equal(race.savedAt, SAVED_AT);
   assert.deepEqual(race.form.runners.map((runner) => runner.name), ["Real Horse"]);
 
@@ -106,7 +106,7 @@ test("meetings and a race card come from the archive when memory is empty", asyn
   assert.equal(missingRace.error, "FormFav data isn't available right now.");
 });
 
-test("a catalog card is used when the raw archive is empty, and a live 404 is not replaced", async () => {
+test("a catalog card is used when the raw archive is empty, and FormFav is not asked again", async () => {
   await db.query("delete from formfav_archive");
   await db.query("delete from formfav_entries");
   await db.query("delete from formfav_cards");
@@ -136,10 +136,15 @@ test("a catalog card is used when the raw archive is empty, and a live 404 is no
   assert.equal(race.saved, true);
   assert.deepEqual(race.form.runners.map((runner) => runner.name), ["Catalog Horse"]);
 
-  formFav.setFormFavFetch(async (url) => (String(url).includes("/form?") || String(url).includes("/form/")) && !String(url).includes("/form/meetings") ? reply(404, { detail: "Race not found" }) : down());
-  const gone = await json("/race?date=" + TODAY + "&track=gulfstream-park&race=1&race_code=gallops&country=us&timezone=America/New_York", 404);
-  assert.equal(gone.error, "Not found.");
-  assert.equal(gone.form, undefined);
+  let calls = 0;
+  formFav.setFormFavFetch(async () => {
+    calls += 1;
+    return reply(404, { detail: "Race not found" });
+  });
+  const kept = await json("/race?date=" + TODAY + "&track=gulfstream-park&race=1&race_code=gallops&country=us&timezone=America/New_York");
+  assert.equal(calls, 0);
+  assert.equal(kept.saved, true);
+  assert.deepEqual(kept.form.runners.map((runner) => runner.name), ["Catalog Horse"]);
 });
 
 test("a stored finished day and a fresh card are served without calling FormFav", async () => {
@@ -194,6 +199,7 @@ test("a stored finished day and a fresh card are served without calling FormFav"
   assert.equal(fresh.meetings[0].races[0].name, "Today Maiden");
 
   await db.query("update formfav_archive set fetched_at = $1::timestamptz", [SAVED_AT]);
+  await db.query("delete from formfav_snapshots");
   formFav.clearFormFavReadCache();
   formFav.setFormFavFetch(async () => {
     calls += 1;
@@ -209,10 +215,10 @@ test("a stored finished day and a fresh card are served without calling FormFav"
       }],
     });
   });
-  const refreshed = await json("/meetings?from=" + TODAY + "&race_codes=gallops&timezones=America/New_York&countries=us");
-  assert.equal(calls, 1);
-  assert.equal(refreshed.saved, undefined);
-  assert.equal(refreshed.meetings[0].races[0].name, "Refreshed");
+  const kept = await json("/meetings?from=" + TODAY + "&race_codes=gallops&timezones=America/New_York&countries=us");
+  assert.equal(calls, 0);
+  assert.equal(kept.saved, true);
+  assert.equal(kept.meetings[0].races[0].name, "Today Maiden");
 
   await db.query("delete from formfav_archive");
   await db.query("delete from formfav_entries");
@@ -231,7 +237,7 @@ test("a stored finished day and a fresh card are served without calling FormFav"
   formFav.clearFormFavReadCache();
   formFav.setFormFavFetch(fail);
   const catalog = await json("/meetings?from=" + TODAY + "&race_codes=gallops&timezones=America/New_York&countries=us");
-  assert.equal(calls, 1);
+  assert.equal(calls, 0);
   assert.equal(catalog.saved, true);
   assert.equal(catalog.stale, false);
   assert.equal(catalog.meetings[0].races[0].name, "Catalog Today");
@@ -288,9 +294,67 @@ test("a final result already stored is not requested again, and a 429 is not ret
     });
   });
   const first = await json("/meetings?from=" + TODAY + "&race_codes=gallops&timezones=America/New_York&countries=us");
-  const second = await json("/meetings?from=" + iso(1) + "&race_codes=gallops&timezones=America/New_York&countries=us", 503);
-  assert.equal(calls, 1);
+  assert.equal(calls, 0);
   assert.equal(first.saved, true);
-  assert.equal(first.stale, true);
+  assert.equal(first.stale, false);
+  const second = await json("/meetings?from=" + iso(1) + "&race_codes=gallops&timezones=America/New_York&countries=us", 503);
+  const third = await json("/meetings?from=" + iso(2) + "&race_codes=gallops&timezones=America/New_York&countries=us", 503);
+  assert.equal(calls, 1);
   assert.equal(second.error, "FormFav data isn't available right now.");
+  assert.equal(third.error, "FormFav data isn't available right now.");
+});
+
+test("a published Stayblz card is served before FormFav, and an unlicensed card is not", async () => {
+  await db.query("delete from racing_runners where race_id in (select id from racing_races where day_id in (select id from racing_days where track_id in (select id from racing_tracks where code in ('ZZGP', 'ZZEQ'))))");
+  await db.query("delete from racing_races where day_id in (select id from racing_days where track_id in (select id from racing_tracks where code in ('ZZGP', 'ZZEQ')))");
+  await db.query("delete from racing_days where track_id in (select id from racing_tracks where code in ('ZZGP', 'ZZEQ'))");
+  await db.query("delete from racing_horses where name = 'Own Card Horse'");
+  await db.query("delete from racing_people where name in ('J Own', 'T Own')");
+  await db.query("delete from racing_tracks where code in ('ZZGP', 'ZZEQ')");
+  const track = await db.query(
+    `insert into racing_tracks (code, name, country, breed, source) values ('ZZGP', 'Own Park', 'US', 'thoroughbred', 'theracingapi') returning id`,
+  );
+  const horse = await db.query(
+    `insert into racing_horses (name, country, breed, source) values ('Own Card Horse', 'US', 'thoroughbred', 'theracingapi') returning id`,
+  );
+  const jockey = await db.query(`insert into racing_people (name, kind, source) values ('J Own', 'jockey', 'theracingapi') returning id`);
+  const trainer = await db.query(`insert into racing_people (name, kind, source) values ('T Own', 'trainer', 'theracingapi') returning id`);
+  const day = await db.query(
+    `insert into racing_days (track_id, race_date, status, published_at, source) values ($1, $2::date, 'published', now(), 'theracingapi') returning id`,
+    [track.rows[0].id, TODAY],
+  );
+  const race = await db.query(
+    `insert into racing_races (day_id, race_number, name, breed, purse, currency, conditions, status) values ($1, 1, 'Own Maiden', 'thoroughbred', 25000, 'USD', '$12,500 Claiming', 'scheduled') returning id`,
+    [day.rows[0].id],
+  );
+  await db.query(
+    `insert into racing_runners (race_id, horse_id, program_number, jockey_id, trainer_id, scratched) values ($1, $2, '1', $3, $4, true)`,
+    [race.rows[0].id, horse.rows[0].id, jockey.rows[0].id, trainer.rows[0].id],
+  );
+  const blocked = await db.query(
+    `insert into racing_tracks (code, name, country, breed, source) values ('ZZEQ', 'Blocked Park', 'US', 'thoroughbred', 'equibase') returning id`,
+  );
+  await db.query(
+    `insert into racing_days (track_id, race_date, status, published_at, source) values ($1, $2::date, 'published', now(), 'equibase')`,
+    [blocked.rows[0].id, TODAY],
+  );
+  let calls = 0;
+  formFav.setFormFavFetch(async () => {
+    calls += 1;
+    throw new Error("FormFav should not be called");
+  });
+  const meetings = await json("/meetings?from=" + TODAY + "&race_codes=gallops&timezones=America/New_York,America/Los_Angeles&countries=us");
+  assert.equal(calls, 0);
+  assert.equal(meetings.saved, true);
+  assert.equal(meetings.stale, false);
+  assert.equal(meetings.source, "theracingapi");
+  assert.deepEqual(meetings.meetings.map((meeting) => meeting.slug), ["own-park"]);
+  assert.equal(meetings.meetings[0].races[0].name, "Own Maiden");
+  assert.equal(meetings.meetings[0].races[0].purse, 25000);
+  assert.equal(meetings.meetings[0].races[0].claimingPrice, 12500);
+  const card = await json("/race?date=" + TODAY + "&track=own-park&race=1&race_code=gallops&country=us&timezone=America/New_York");
+  assert.equal(calls, 0);
+  assert.equal(card.source, "theracingapi");
+  assert.deepEqual(card.form.runners.map((runner) => [runner.name, runner.scratched]), [["Own Card Horse", true]]);
+  assert.equal(JSON.stringify(meetings).includes("Blocked Park"), false);
 });

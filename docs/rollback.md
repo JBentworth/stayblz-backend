@@ -10,7 +10,7 @@ To roll this back, deploy `934b61642828102f0c9996b03e318b32cfc596bc` and reload.
 
 # Serve stored racing data before calling FormFav
 
-Pre-merge `main` on 2026-12-18 was `c050893123b67bf0cd5f3ac7a9159171ed961abd`. A stored FormFav body is served without calling FormFav when the day is already finished, when the result is final, or when the copy is still new enough that entries, scratches, and unfinished results do not need a refresh. A 429 pauses further FormFav calls for `Retry-After`. Successful responses are still stored. Nothing is invented.
+Pre-merge `main` on 2026-12-18 was `c050893123b67bf0cd5f3ac7a9159171ed961abd`. A published Stayblz card is served first. A stored FormFav body of any age is next and is not requested again. FormFav is called only when neither has the data. A 429 pauses further FormFav calls for `Retry-After`. Horse Racing Nation is not collected into the database: its terms forbid copying and reuse without written permission. Nothing is invented.
 
 No new table. Production still needs `migrations/202612120001_formfav_archive.sql` and then `migrations/202612270002_formfav_archive.sql` before the stored copy can answer. They are not applied by deploy. Actions → "Apply FormFav archive database" can apply those two files only. This change does not start that workflow. `FORMFAV_SAVED=off` stops the database read. It is not set here.
 
