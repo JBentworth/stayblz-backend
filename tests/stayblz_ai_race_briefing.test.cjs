@@ -186,7 +186,15 @@ describe("Stayblz AI race briefing", { concurrency: 1 }, () => {
     assert.equal(typeof papered.record, "string");
     assert.equal(JSON.stringify(race.data).includes("[object Object]"), false);
     assert.equal(race.data.fallback, false);
-    assert.match(papered.brief, /1 finish/);
+    assert.match(papered.brief, /1 start/);
+    assert.match(papered.brief, /has won 100% and finished in the money 100% of 1 start/);
+    assert.match(papered.brief, /Post position 4/);
+    assert.match(papered.brief, /Dirt surface/);
+    assert.equal((papered.brief.match(/Dirt surface/g) || []).length, 1);
+    assert.equal(/surface dirt|post 4|weight \d/i.test(papered.brief), false);
+    assert.match(race.data.raceOverview, /6 furlongs/);
+    assert.match(race.data.raceOverview, /\$25,000/);
+    assert.equal(/Running styles are not on file/.test(race.data.raceOverview), false);
     assert.equal(/\b1 finishes\b/.test(JSON.stringify(race.data)), false);
     assert.equal(/\.\./.test(race.data.raceOverview + papered.brief + race.data.markdown), false);
     assert.equal(race.data.sections.some((section) => section.label === "Pace setup"), true);
@@ -417,7 +425,8 @@ describe("Stayblz AI race briefing", { concurrency: 1 }, () => {
     assert.equal(race.status, 200, JSON.stringify(race.data));
     assert.equal(race.data.fallback, true);
     assert.equal(race.data.source, "stored_facts");
-    assert.match(race.data.fallbackNote, /stored race facts/);
+    assert.match(race.data.fallbackNote, /could not finish writing this briefing, so it shows the stored race facts/);
+    assert.equal(/model write/i.test(JSON.stringify(race.data)), false);
     assert.match(race.data.headline, /stored-fact briefing/);
     assert.equal(race.data.runners.length >= 2, true);
     const papered = race.data.runners.find((row) => row.horseName === "Papered Mare");

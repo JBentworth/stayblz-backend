@@ -99,10 +99,10 @@ function fallbackOrder(race: GroundRace | null) {
     horseName: runner.horseName,
     role: roleFor(index + 1, order.length),
     why: runner.form || runner.tags.length || runner.sire
-      ? `Form ${runner.form ?? "on the stored card"}${runner.sire ? `, ${runner.sire} x ${runner.dam ?? "dam unnamed"}` : ""}.`
+      ? `${runner.form ? `Recent form is ${runner.form}.` : ""}${runner.sire && runner.dam ? ` ${runner.sire} x ${runner.dam}.` : ""}`.trim()
       : runner.morningLine
-        ? `Morning line ${runner.morningLine}.`
-        : "Stored ranking facts for this runner are limited.",
+        ? `Morning line is ${runner.morningLine}.`
+        : "",
   }));
 }
 
@@ -124,7 +124,7 @@ function parseOrder(raw: unknown, race: GroundRace | null) {
         programNumber: text(row?.programNumber ?? runner?.program, 8),
         horseName: runner?.horseName ?? name,
         role: text(row?.role, 40) ?? roleFor(order.length + 1, onCard.size || 6),
-        why: text(row?.why ?? row?.note, 280) ?? "Stored ranking facts for this runner are limited.",
+        why: text(row?.why ?? row?.note, 280) ?? "",
       });
       if (order.length >= 8) break;
     }
@@ -377,7 +377,7 @@ export async function buildRaceBriefing(user: User, input: {
     ? `${factHeadline} — stored-fact briefing`
     : modelHeadline;
   const briefing = fallback
-    ? `${factSummary} Stayblz AI could not finish the model write.`
+    ? "Stayblz AI could not finish writing this briefing, so it shows the stored race facts."
     : modelBriefing;
   const summary = fallback
     ? briefing
@@ -489,16 +489,18 @@ export async function buildRaceBriefing(user: User, input: {
     { label: "Runners", body: runners.map((row) => `${row.horseName}: ${row.brief}`).join("\n") },
     { label: "Horse history", body: runners.map((row) => {
       const card = storedRace?.runners.find((item) => item.horseName === row.horseName);
-      return card ? `${row.horseName}: ${historySection(card, historyFor(histories, row.horseName))}` : `${row.horseName}: stored race history is limited.`;
-    }).join("\n") },
+      const history = card ? historySection(card, historyFor(histories, row.horseName)) : "";
+      return history ? `${row.horseName}: ${history}` : "";
+    }).filter(Boolean).join("\n") },
     { label: "Trainer and jockey", body: runners.map((row) => {
       const card = storedRace?.runners.find((item) => item.horseName === row.horseName);
-      return card ? connectionsSection(card, row.connections) : `${row.horseName}: trainer and jockey are limited.`;
-    }).join("\n") },
+      return card ? connectionsSection(card, row.connections) : "";
+    }).filter(Boolean).join("\n") },
     { label: "Breeding and family", body: runners.map((row) => {
       const card = storedRace?.runners.find((item) => item.horseName === row.horseName);
-      return card ? breedingSection(card, row.bloodstock) : `${row.horseName}: breeding facts are limited.`;
-    }).join("\n") },
+      const breeding = card ? breedingSection(card, row.bloodstock) : "";
+      return breeding ? `${row.horseName}: ${breeding}` : "";
+    }).filter(Boolean).join("\n") },
     { label: "Bet structures", body: betStructures.map((row) => `${row.type}: ${row.ticket}. ${row.rationale}`).join("\n") },
     { label: "Disclosure", body: RACE_DISCLOSURE },
   ];
@@ -541,6 +543,6 @@ export async function buildRaceBriefing(user: User, input: {
     modelNotChecked: fallback ? [] : json.notChecked,
     fallback,
     source: fallback ? "stored_facts" : "model",
-    fallbackNote: fallback ? "Stayblz AI could not finish the model write. This briefing uses the stored race facts." : null,
+    fallbackNote: fallback ? "Stayblz AI could not finish writing this briefing, so it shows the stored race facts." : null,
   };
 }

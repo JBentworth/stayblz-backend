@@ -47,6 +47,45 @@ function record(wins: number | null, places: number | null, starts: number | nul
   return `${wins ?? 0} win${wins === 1 ? "" : "s"} and ${places ?? 0} in-the-money ${places === 1 ? "finish" : "finishes"} from ${countLabel(starts, "start")}`;
 }
 
+function money(value: number) {
+  return value.toLocaleString("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 });
+}
+
+function spokenDistance(distance: string | null) {
+  const raw = usable(distance);
+  if (!raw) return null;
+  const furlongs = /^(\d+(?:\.\d+)?)\s*f(?:urlongs?)?$/i.exec(raw);
+  if (furlongs) {
+    const value = Number(furlongs[1]);
+    const label = Number.isInteger(value) ? String(value) : String(value);
+    return `${label} ${value === 1 ? "furlong" : "furlongs"}`;
+  }
+  const meters = /^(\d+(?:\.\d+)?)\s*m(?:eters?)?$/i.exec(raw);
+  if (meters) return `${meters[1]} meters`;
+  const yards = /^(\d+(?:\.\d+)?)\s*(?:y|yd|yards?)$/i.exec(raw);
+  if (yards) return `${yards[1]} yards`;
+  return raw;
+}
+
+function surfacePhrase(surface: string | null) {
+  const value = usable(surface);
+  if (!value) return null;
+  return `${value.charAt(0).toUpperCase()}${value.slice(1).toLowerCase()} surface`;
+}
+
+function connectionRate(role: "Trainer" | "Jockey", name: string | null, winPct: number | null, itmPct: number | null, sample: number | null) {
+  if (!sample || winPct == null || itmPct == null) return name ? `${role} ${name}` : "";
+  const who = name ? `${role} ${name}` : role;
+  return `${who} has won ${winPct}% and finished in the money ${itmPct}% of ${countLabel(sample, "start")}`;
+}
+
+function finishWord(finish: number) {
+  if (finish === 1) return "first";
+  if (finish === 2) return "second";
+  if (finish === 3) return "third";
+  return `${finish}th`;
+}
+
 function lastFinish(form: string | null) {
   if (!form) return null;
   const chars = form.replace(/[^0-9xX]/g, "");
@@ -134,8 +173,15 @@ function classLabels(race: GroundRace | null) {
 }
 
 function startLine(start: StartFact) {
-  const finish = start.finish != null && start.finish >= 1 ? `finish ${start.finish}` : null;
-  return [start.raceDate, usable(start.trackName), start.raceNumber != null ? `race ${start.raceNumber}` : null, finish, start.distance ? `at ${start.distance}` : null]
+  if (start.finish == null || start.finish < 1) return "";
+  const distance = spokenDistance(start.distance);
+  return [
+    `Finished ${finishWord(start.finish)}`,
+    usable(start.trackName) ? `at ${start.trackName}` : "",
+    start.raceNumber != null ? `race ${start.raceNumber}` : "",
+    `on ${start.raceDate}`,
+    distance ? `at ${distance}` : "",
+  ]
     .filter(Boolean)
     .join(" ");
 }
@@ -161,10 +207,10 @@ export function runnerConsiderations(
       name: "Recent form",
       applied: !!(runner.form || runner.last20 || recent.length || lastWinner),
       note: joinSentences([
-        runner.form ? `recent form ${runner.form}` : "",
-        runner.last20 ? `last 20 ${runner.last20}` : "",
+        runner.form ? `Recent form is ${runner.form}` : "",
+        runner.last20 ? `The last 20 starts are ${runner.last20}` : "",
         lastWinner ?? "",
-        recent.length ? recent.map(startLine).join("; ") : "",
+        recent.length ? recent.map(startLine).filter(Boolean).join(". ") : "",
       ]),
     },
     {
@@ -172,8 +218,8 @@ export function runnerConsiderations(
       applied: facts?.earlySpeedIndex != null,
       note: facts?.earlySpeedIndex != null
         ? joinSentences([
-            `early speed index ${facts.earlySpeedIndex}`,
-            facts.settlingPosition != null ? `settling position ${facts.settlingPosition}` : "",
+            `Early speed index is ${facts.earlySpeedIndex}`,
+            facts.settlingPosition != null ? `Settling position is ${facts.settlingPosition}` : "",
           ])
         : "",
     },
@@ -182,8 +228,8 @@ export function runnerConsiderations(
       applied: !!styleLabel(runner.runningStyle),
       note: styleLabel(runner.runningStyle)
         ? joinSentences([
-            `${styleLabel(runner.runningStyle)} runner`,
-            facts?.earlySpeedIndex != null ? `early speed index ${facts.earlySpeedIndex}` : "",
+            `This is ${/^[aeiou]/i.test(styleLabel(runner.runningStyle) ?? "") ? "an" : "a"} ${styleLabel(runner.runningStyle)} runner`,
+            facts?.earlySpeedIndex != null ? `Early speed index is ${facts.earlySpeedIndex}` : "",
           ])
         : "",
     },
@@ -191,39 +237,38 @@ export function runnerConsiderations(
       name: "Class",
       applied: !!(classes.length || race?.claimingPrice || runner.claimingPrice || facts?.classTrend || facts?.careerEarnings || facts?.currentRating || facts?.raceClassFit),
       note: joinSentences([
-        classes[0] ?? "",
-        race?.claimingPrice != null ? `claiming price ${race.claimingPrice}` : runner.claimingPrice != null ? `claiming price ${runner.claimingPrice}` : "",
-        facts?.classTrend && usable(facts.classTrend) ? `class trend ${facts.classTrend}` : "",
-        facts?.currentRating != null ? `current class rating ${facts.currentRating}` : "",
-        facts?.raceClassFit && usable(facts.raceClassFit) ? `class fit ${facts.raceClassFit}` : "",
-        facts?.careerEarnings ? `career earnings ${facts.careerEarnings}` : "",
+        classes[0] ? `${classes[0]} race` : "",
+        race?.claimingPrice != null ? `The claiming price is ${money(race.claimingPrice)}` : runner.claimingPrice != null ? `The claiming price is ${money(runner.claimingPrice)}` : "",
+        facts?.classTrend && usable(facts.classTrend) ? `Class trend is ${facts.classTrend}` : "",
+        facts?.currentRating != null ? `Current class rating is ${facts.currentRating}` : "",
+        facts?.raceClassFit && usable(facts.raceClassFit) ? `Class fit is ${facts.raceClassFit}` : "",
+        facts?.careerEarnings ? `Career earnings are ${facts.careerEarnings}` : "",
       ]),
     },
     {
       name: "Distance and course",
-      applied: !!(facts?.distanceStarts || facts?.courseDistanceStarts || facts?.trackStarts || course || race?.surface),
+      applied: !!(facts?.distanceStarts || facts?.courseDistanceStarts || facts?.trackStarts || course),
       note: joinSentences([
         record(facts?.distanceWins ?? null, facts?.distancePlaces ?? null, facts?.distanceStarts ?? null)
-          ? `this distance: ${record(facts?.distanceWins ?? null, facts?.distancePlaces ?? null, facts?.distanceStarts ?? null)}`
+          ? `At this distance the record is ${record(facts?.distanceWins ?? null, facts?.distancePlaces ?? null, facts?.distanceStarts ?? null)}`
           : "",
         record(facts?.trackWins ?? null, facts?.trackPlaces ?? null, facts?.trackStarts ?? null)
-          ? `this track: ${record(facts?.trackWins ?? null, facts?.trackPlaces ?? null, facts?.trackStarts ?? null)}`
+          ? `At this track the record is ${record(facts?.trackWins ?? null, facts?.trackPlaces ?? null, facts?.trackStarts ?? null)}`
           : "",
         record(facts?.courseDistanceWins ?? null, facts?.courseDistancePlaces ?? null, facts?.courseDistanceStarts ?? null)
-          ? `course and distance: ${record(facts?.courseDistanceWins ?? null, facts?.courseDistancePlaces ?? null, facts?.courseDistanceStarts ?? null)}`
+          ? `At this course and distance the record is ${record(facts?.courseDistanceWins ?? null, facts?.courseDistancePlaces ?? null, facts?.courseDistanceStarts ?? null)}`
           : "",
         course ?? "",
-        race?.surface ? `surface ${race.surface}` : "",
       ]),
     },
     {
       name: "Conditions",
       applied: !!(race?.surface || race?.trackCondition || race?.trackBias),
       note: joinSentences([
-        race?.surface ? `surface ${race.surface}` : "",
-        race?.trackCondition ? `track condition ${race.trackCondition}` : "",
+        surfacePhrase(race?.surface ?? null) ?? "",
+        race?.trackCondition ? `Track condition is ${race.trackCondition}` : "",
         race?.trackBias
-          ? `track bias ${race.trackBias.biasStrength ?? "recorded"}${race.trackBias.sampleRaces ? ` from ${countLabel(race.trackBias.sampleRaces, "race")}` : ""}`
+          ? `Track bias is ${race.trackBias.biasStrength ?? "recorded"}${race.trackBias.sampleRaces ? ` from ${countLabel(race.trackBias.sampleRaces, "race")}` : ""}`
           : "",
       ]),
     },
@@ -231,8 +276,8 @@ export function runnerConsiderations(
       name: "Post position and gate",
       applied: runner.postPosition != null,
       note: joinSentences([
-        runner.postPosition != null ? `post ${runner.postPosition}` : "",
-        race?.trackBias?.strongestBarrier != null ? `strongest recent barrier at this track is ${race.trackBias.strongestBarrier}` : "",
+        runner.postPosition != null ? `Post position ${runner.postPosition}` : "",
+        race?.trackBias?.strongestBarrier != null ? `The strongest recent barrier at this track is ${race.trackBias.strongestBarrier}` : "",
       ]),
     },
     {
@@ -248,21 +293,17 @@ export function runnerConsiderations(
     {
       name: "Equipment and changes",
       applied: runner.weight != null,
-      note: runner.weight != null ? `weight ${runner.weight}` : "",
+      note: runner.weight != null ? `Carries ${runner.weight}` : "",
     },
     {
       name: "Connections",
       applied: !!(runner.trainer || runner.jockey || connections.trainerSampleSize || connections.comboStarts),
       note: joinSentences([
-        runner.trainer ? `trainer ${runner.trainer}` : "",
-        connections.trainerSampleSize
-          ? `trainer ${connections.trainerWinPct}% wins and ${connections.trainerItmPct}% in the money from ${countLabel(connections.trainerSampleSize, "finish", "finishes")}`
+        connectionRate("Trainer", runner.trainer, connections.trainerWinPct, connections.trainerItmPct, connections.trainerSampleSize),
+        connectionRate("Jockey", runner.jockey, connections.jockeyWinPct, connections.jockeyItmPct, connections.jockeySampleSize),
+        connections.comboNote && !/not on file/i.test(connections.comboNote)
+          ? connections.comboNote.replace(/^No stored finishes for this trainer-jockey combo\.?$/i, "This trainer and jockey have no stored finishes together")
           : "",
-        runner.jockey ? `jockey ${runner.jockey}` : "",
-        connections.jockeySampleSize
-          ? `jockey ${connections.jockeyWinPct}% wins and ${connections.jockeyItmPct}% in the money from ${countLabel(connections.jockeySampleSize, "finish", "finishes")}`
-          : "",
-        connections.comboNote && !/not on file/i.test(connections.comboNote) ? connections.comboNote : "",
         badgeNote(runner, "Strong Combo") ?? "",
         badgeNote(runner, "Trainer at Track") ?? "",
         badgeNote(runner, "Jockey at Track") ?? "",
@@ -272,19 +313,19 @@ export function runnerConsiderations(
       name: "Pedigree and bloodstock",
       applied: !!(runner.sire || runner.dam || runner.damSire),
       note: joinSentences([
-        runner.sire || runner.dam ? `${runner.sire ?? "sire unnamed"} x ${runner.dam ?? "dam unnamed"}` : "",
-        runner.damSire || bloodstock.broodmareSire ? `dam sire ${runner.damSire ?? bloodstock.broodmareSire}` : "",
-        bloodstock.sireStudFee && bloodstock.sireStudFee !== "Not on file" ? `stud fee ${bloodstock.sireStudFee}` : "",
-        bloodstock.salesData && bloodstock.salesData !== "Not on file" ? `sales ${bloodstock.salesData}` : "",
-        bloodstock.blackTypeFamily && bloodstock.blackTypeFamily !== "Not on file" ? `black-type family ${bloodstock.blackTypeFamily.replace(/\.\s*·/g, " ·").replace(/\.$/, "")}` : "",
+        runner.sire && runner.dam ? `${runner.sire} x ${runner.dam}` : runner.sire ? `Sire is ${runner.sire}` : runner.dam ? `Dam is ${runner.dam}` : "",
+        runner.damSire || bloodstock.broodmareSire ? `Dam sire is ${runner.damSire ?? bloodstock.broodmareSire}` : "",
+        bloodstock.sireStudFee && bloodstock.sireStudFee !== "Not on file" ? `Stud fee is ${bloodstock.sireStudFee}` : "",
+        bloodstock.salesData && bloodstock.salesData !== "Not on file" ? `Sales: ${bloodstock.salesData}` : "",
+        bloodstock.blackTypeFamily && bloodstock.blackTypeFamily !== "Not on file" ? `Black-type family: ${bloodstock.blackTypeFamily.replace(/\.\s*·/g, " ·").replace(/\.$/, "")}` : "",
       ]),
     },
     {
       name: "Market",
       applied: !!(runner.morningLine || facts?.oddsNote),
       note: joinSentences([
-        runner.morningLine ? `morning line ${runner.morningLine}` : "",
-        facts?.oddsNote ? `odds movement ${facts.oddsNote}` : "",
+        runner.morningLine ? `Morning line is ${runner.morningLine}` : "",
+        facts?.oddsNote ? `Odds movement is ${facts.oddsNote}` : "",
       ]),
     },
   ];
@@ -293,8 +334,8 @@ export function runnerConsiderations(
       name: "Quarter-horse distance",
       applied: true,
       note: joinSentences([
-        `today's trip is about ${qhYards} yards`,
-        facts?.distanceStarts ? `distance record ${record(facts.distanceWins, facts.distancePlaces, facts.distanceStarts)}` : "",
+        `Today's trip is about ${qhYards} yards`,
+        facts?.distanceStarts ? `The distance record is ${record(facts.distanceWins, facts.distancePlaces, facts.distanceStarts)}` : "",
       ]),
     });
   }
@@ -306,9 +347,9 @@ export function runnerConsiderations(
 }
 
 export function runnerBriefFromFacts(considerations: Consideration[]) {
-  const used = considerations.filter((item) => item.applied && item.note).map((item) => `${item.name}: ${item.note}`);
+  const used = considerations.filter((item) => item.applied && item.note).map((item) => item.note);
   if (used.length) return cleanBriefingText(used.join("\n"));
-  return "Stored handicapping facts for this runner are limited.";
+  return "";
 }
 
 export function orderWhyFromFacts(considerations: Consideration[]) {
@@ -318,14 +359,14 @@ export function orderWhyFromFacts(considerations: Consideration[]) {
     .filter((item): item is Consideration => !!item)
     .slice(0, 4)
     .map((item) => item.note);
-  return bits.length ? cleanBriefingText(joinSentences(bits)) : "Stored ranking facts for this runner are limited.";
+  return bits.length ? cleanBriefingText(joinSentences(bits)) : "";
 }
 
 export function paceSetup(race: GroundRace | null) {
   const live = (race?.runners ?? []).filter((runner) => !runner.scratched);
   const styles = live.map((runner) => ({ name: runner.horseName, style: styleLabel(runner.runningStyle), code: runner.runningStyle }));
   const known = styles.filter((row) => row.style);
-  if (!known.length) return "Running styles are not on file.";
+  if (!known.length) return "";
   const early = known.filter((row) => row.code === "L" || row.code === "P");
   const leaders = known.filter((row) => row.code === "L");
   const lines = [
@@ -345,19 +386,27 @@ export function raceOverviewFromFacts(race: GroundRace | null, trackName: string
   const post = localPostTime(race.postTime, race.timezone);
   const qh = quarterHorseDistance(race.distance);
   const classes = classLabels(race);
-  return cleanBriefingText(
-    joinSentences([
-      `${race.trackName} race ${race.raceNumber} on ${race.raceDate}`,
-      ...classes,
-      race.distance ? `${race.distance}${qh && qh <= 900 ? ` (about ${qh} yards)` : ""}` : "",
-      race.surface ? `surface ${race.surface}` : "",
-      race.trackCondition ? `track condition ${race.trackCondition}` : "",
-      race.purse != null ? `purse ${race.purse}` : "",
-      race.claimingPrice != null ? `claiming price ${race.claimingPrice}` : "",
-      post ? `post ${post}` : "",
-      paceSetup(race),
-    ]),
-  );
+  const distance = spokenDistance(race.distance);
+  const surface = usable(race.surface);
+  const className = classes[0] ?? null;
+  const opening = [
+    `${race.trackName} race ${race.raceNumber} on ${race.raceDate}`,
+    className ? `is ${/^[aeiou]/i.test(className) ? "an" : "a"} ${className}` : "",
+    distance ? `at ${distance}` : "",
+    surface ? `on ${surface}` : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+  const sentences = [
+    opening,
+    race.trackCondition ? `The track condition is ${race.trackCondition}` : "",
+    race.purse != null ? `The purse is ${money(race.purse)}` : "",
+    race.claimingPrice != null ? `The claiming price is ${money(race.claimingPrice)}` : "",
+    post ? `Post time is ${post}` : "",
+    qh && qh <= 900 && distance && !/yard/i.test(distance) ? `That trip is about ${qh} yards` : "",
+    paceSetup(race),
+  ];
+  return cleanBriefingText(joinSentences(sentences));
 }
 
 export function rankRunners(race: GroundRace | null) {
@@ -386,25 +435,22 @@ export function historySection(runner: GroundRunner, history: RunnerHistory | nu
   const works = history?.workouts.slice(0, 4) ?? [];
   return cleanBriefingText(
     joinSentences([
-      runner.form ? `Form ${runner.form}` : "",
-      starts.length ? starts.map(startLine).join("; ") : "",
+      runner.form ? `Recent form is ${runner.form}` : "",
+      starts.length ? starts.map(startLine).filter(Boolean).join(". ") : "",
       works.length ? works.map((work) => `${work.workDate} ${work.distance ?? ""} ${work.time ?? ""}`.trim()).join("; ") : "",
-    ]) || "Stored race history for this runner is limited.",
+    ]),
   );
 }
 
 export function connectionsSection(runner: GroundRunner, connections: Connections) {
   return cleanBriefingText(
     joinSentences([
-      `${runner.horseName}: trainer ${connections.trainer ?? runner.trainer ?? "unnamed"}`,
-      connections.trainerSampleSize
-        ? `${connections.trainerWinPct}% wins, ${connections.trainerItmPct}% in the money, ${countLabel(connections.trainerSampleSize, "finish", "finishes")}`
+      runner.horseName,
+      connectionRate("Trainer", connections.trainer ?? runner.trainer, connections.trainerWinPct, connections.trainerItmPct, connections.trainerSampleSize),
+      connectionRate("Jockey", connections.jockey ?? runner.jockey, connections.jockeyWinPct, connections.jockeyItmPct, connections.jockeySampleSize),
+      connections.comboNote && !/not on file/i.test(connections.comboNote)
+        ? connections.comboNote.replace(/^No stored finishes for this trainer-jockey combo\.?$/i, "This trainer and jockey have no stored finishes together")
         : "",
-      `jockey ${connections.jockey ?? runner.jockey ?? "unnamed"}`,
-      connections.jockeySampleSize
-        ? `${connections.jockeyWinPct}% wins, ${connections.jockeyItmPct}% in the money, ${countLabel(connections.jockeySampleSize, "finish", "finishes")}`
-        : "",
-      connections.comboNote && !/not on file/i.test(connections.comboNote) ? connections.comboNote : "",
     ]),
   );
 }
@@ -412,11 +458,13 @@ export function connectionsSection(runner: GroundRunner, connections: Connection
 export function breedingSection(runner: GroundRunner, bloodstock: Bloodstock) {
   return cleanBriefingText(
     joinSentences([
-      `${runner.horseName}: ${bloodstock.sireName ?? runner.sire ?? "sire unnamed"} x ${bloodstock.damName ?? runner.dam ?? "dam unnamed"}`,
-      bloodstock.broodmareSire || runner.damSire ? `dam sire ${bloodstock.broodmareSire ?? runner.damSire}` : "",
-      bloodstock.sireStudFee && bloodstock.sireStudFee !== "Not on file" ? `stud fee ${bloodstock.sireStudFee}` : "",
-      bloodstock.salesData && bloodstock.salesData !== "Not on file" ? `sales ${bloodstock.salesData}` : "",
-      bloodstock.blackTypeFamily && bloodstock.blackTypeFamily !== "Not on file" ? `family ${bloodstock.blackTypeFamily.replace(/\.\s*·/g, " ·").replace(/\.$/, "")}` : "",
+      bloodstock.sireName || runner.sire || bloodstock.damName || runner.dam
+        ? `${bloodstock.sireName ?? runner.sire ?? ""}${bloodstock.sireName || runner.sire ? " x " : ""}${bloodstock.damName ?? runner.dam ?? ""}`.replace(/^ x | x $/g, "")
+        : "",
+      bloodstock.broodmareSire || runner.damSire ? `Dam sire is ${bloodstock.broodmareSire ?? runner.damSire}` : "",
+      bloodstock.sireStudFee && bloodstock.sireStudFee !== "Not on file" ? `Stud fee is ${bloodstock.sireStudFee}` : "",
+      bloodstock.salesData && bloodstock.salesData !== "Not on file" ? `Sales: ${bloodstock.salesData}` : "",
+      bloodstock.blackTypeFamily && bloodstock.blackTypeFamily !== "Not on file" ? `Family: ${bloodstock.blackTypeFamily.replace(/\.\s*·/g, " ·").replace(/\.$/, "")}` : "",
     ]),
   );
 }
