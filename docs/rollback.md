@@ -1,3 +1,9 @@
+# Public horse race history, replay clips, and header stats
+
+Pre-merge `main` on 2026-12-20 was `80d149a4588d8497ddb6b2714d8323342b692713`. `GET /api/public/racing-horses/history?code=&name=` returns stored race rows, career stats, and a verified photo or null. A race video is a single-race replay, or a chapter-clipped segment of a race-day broadcast. An unclipped full-day stream is never returned. `GET /api/public/horses/:id/share` fills a race-data header from those stored starts when the card had no window, and returns null instead of 0 when nothing is on file. `POST /api/admin/workouts/youtube-backfill` walks older uploads-playlist pages and stores clip metadata, including chapter timestamps in `owner_name`. No migration. This change does not run the backfill.
+
+To roll this back, deploy `80d149a4588d8497ddb6b2714d8323342b692713` and reload. Stored clips stay.
+
 # Stayblz AI hip analysis from the catalog page
 
 Pre-merge `main` on 2026-12-20 was `6ec2f67ebb763f9ebd49b85e50f23670e054e4ef`. Analyze Hip with AI still answers on `/api/ai/sale-hip` and the other sale-hip paths. `POST /api/ai/hip-analysis` returns the same grounded breakdown: catalog page text, the sire's stud fee from `stallions` or `Stud fee not on file in Stayblz`, 1st and 2nd dam details from the page, and an AI valuation estimate that uses only real Stayblz sale comps. No migration.

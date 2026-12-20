@@ -536,7 +536,7 @@ async function stayblzFor(name: string, trainer: string | null) {
     const card = await publicRaceByName("gallops", name);
     if (!card) return base;
     const cardTrainer = card.trainer?.trim() || null;
-    const window = card.statsWindow === "30-day" ? "30-day" : card.statsWindow === "career" && card.starts > 0 ? "career" : null;
+    const window = card.statsWindow === "30-day" ? "30-day" : card.statsWindow === "career" && (card.starts ?? 0) > 0 ? "career" : null;
     const starts = window === "30-day" ? card.recentRaces : window === "career" ? card.starts : null;
     const match = cardTrainer && trainer ? fold(cardTrainer) === fold(trainer) : null;
     return {

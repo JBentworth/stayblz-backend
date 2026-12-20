@@ -14,8 +14,10 @@ import {
 import { chooseMatch, type MatchHorse } from "./workoutMatch";
 import { rememberWorkoutHorse } from "./workoutIndex";
 import { resolveFfmpeg, runCommand, transcodeWorkout, type TranscodeResult } from "./workoutTranscode";
-import { embedStillThere, oembedUrl, parsePlaylistItems, uploadsPlaylistId } from "./youtubeWorkouts";
+import { embedStillThere, oembedUrl, parsePlaylistItems, playlistNextPageToken, uploadsPlaylistId } from "./youtubeWorkouts";
 import { youtubeKey } from "./youtubeLive";
+import { encodeClipMeta } from "./youtubeRaceChapters";
+import { raceDayOf } from "./youtubeFeed";
 
 export const workoutStorage = mediaStore("workouts", supabaseFiles("community-media"));
 
@@ -254,7 +256,77 @@ export async function ingestLosAlamitos(deps: IngestDeps = realDeps(), dates?: s
   return { skipped: null, saved };
 }
 
-export async function syncYoutubeChannels(deps: Pick<IngestDeps, "fetch" | "now" | "pageTimeoutMs"> = realDeps()) {
+type YoutubeChannelRow = { channel_id: string; name: string; category: string; uploads_playlist_id: string | null };
+
+function playlistUrl(playlist: string, key: string, maxResults: number, pageToken?: string | null) {
+  const url = new URL("https://www.googleapis.com/youtube/v3/playlistItems");
+  url.searchParams.set("part", "snippet");
+  url.searchParams.set("maxResults", String(maxResults));
+  url.searchParams.set("playlistId", playlist);
+  url.searchParams.set("key", key);
+  if (pageToken) url.searchParams.set("pageToken", pageToken);
+  return url.toString();
+}
+
+function backfillLookbackDays(given?: number) {
+  const raw = given ?? Number(process.env.YOUTUBE_BACKFILL_LOOKBACK_DAYS);
+  return Number.isInteger(raw) && raw >= 1 && raw <= 730 ? raw : 90;
+}
+
+function backfillMaxPages(given?: number) {
+  const raw = given ?? Number(process.env.YOUTUBE_BACKFILL_MAX_PAGES);
+  return Number.isInteger(raw) && raw >= 1 && raw <= 20 ? raw : 6;
+}
+
+async function saveYoutubeVideo(
+  channel: YoutubeChannelRow,
+  video: { videoId: string; title: string; published: string; description: string },
+  deps: Pick<IngestDeps, "fetch" | "now"> & Partial<Pick<IngestDeps, "pageTimeoutMs">>,
+): Promise<"saved" | "updated" | "hidden" | "skipped"> {
+  const pageMs = deps.pageTimeoutMs ?? PAGE_FETCH_MS;
+  const watchUrl = `https://www.youtube.com/watch?v=${video.videoId}`;
+  const probe = await fetchWithTimeout(deps.fetch, oembedUrl(video.videoId), pageMs);
+  if (!embedStillThere(probe.status)) {
+    await supabase.from("workout_clips").update({ hidden: true, checked_at: deps.now.toISOString() }).eq("source", "youtube").eq("external_id", video.videoId);
+    return "hidden";
+  }
+  const meta = encodeClipMeta(video.description);
+  const raceDay = raceDayOf(video.title, video.published) ?? video.published.slice(0, 10);
+  const existing = await supabase.from("workout_clips").select("id,checked_at,owner_name").eq("source", "youtube").eq("external_id", video.videoId).maybeSingle();
+  if (existing.data) {
+    const patch: Record<string, string> = {};
+    const checked = existing.data.checked_at ? Date.parse(existing.data.checked_at) : 0;
+    if (deps.now.getTime() - checked > 30 * 86400000) patch.checked_at = deps.now.toISOString();
+    if (meta && existing.data.owner_name !== meta) patch.owner_name = meta;
+    if (Object.keys(patch).length) await supabase.from("workout_clips").update(patch).eq("id", existing.data.id);
+    return Object.keys(patch).length ? "updated" : "skipped";
+  }
+  const { data } = await supabase
+    .from("workout_clips")
+    .insert({
+      source: "youtube",
+      external_id: video.videoId,
+      title: video.title,
+      horse_name: "",
+      track: channel.name,
+      breed: "",
+      category: channel.category,
+      source_url: watchUrl,
+      page_url: `https://www.youtube.com/channel/${channel.channel_id}`,
+      credit: `Video: ${channel.name}`,
+      youtube_id: video.videoId,
+      channel_id: channel.channel_id,
+      published_at: video.published,
+      work_date: raceDay,
+      owner_name: meta,
+      checked_at: deps.now.toISOString(),
+    })
+    .select("id")
+    .single();
+  return data ? "saved" : "skipped";
+}
+
+export async function syncYoutubeChannels(deps: Pick<IngestDeps, "fetch" | "now"> & Partial<Pick<IngestDeps, "pageTimeoutMs" | "sleep">> = realDeps()) {
   if (!featureOn("workoutVideos")) return { skipped: "flag" as const, saved: 0 };
   const key = youtubeKey();
   if (!key) {
@@ -263,13 +335,12 @@ export async function syncYoutubeChannels(deps: Pick<IngestDeps, "fetch" | "now"
     return { skipped: "no_key" as const, saved: 0 };
   }
   const { data: channels } = await supabase.from("youtube_channels").select("channel_id,name,category,uploads_playlist_id,enabled").eq("enabled", true);
-  const horses = await loadHorses();
   let saved = 0;
   let lastError: string | null = null;
   const pageMs = deps.pageTimeoutMs ?? PAGE_FETCH_MS;
-  for (const channel of channels ?? []) {
+  for (const channel of (channels ?? []) as YoutubeChannelRow[]) {
     const playlist = channel.uploads_playlist_id || uploadsPlaylistId(channel.channel_id);
-    const url = `https://www.googleapis.com/youtube/v3/playlistItems?part=snippet&maxResults=15&playlistId=${playlist}&key=${key}`;
+    const url = playlistUrl(playlist, key, 15);
     let response: Response;
     try {
       response = await fetchWithTimeout(deps.fetch, url, pageMs);
@@ -282,58 +353,81 @@ export async function syncYoutubeChannels(deps: Pick<IngestDeps, "fetch" | "now"
       continue;
     }
     for (const video of parsePlaylistItems(await response.json())) {
-      const watchUrl = `https://www.youtube.com/watch?v=${video.videoId}`;
-      let probe: Response;
       try {
-        probe = await fetchWithTimeout(deps.fetch, oembedUrl(video.videoId), pageMs);
+        const result = await saveYoutubeVideo(channel, video, deps);
+        if (result === "saved") saved += 1;
       } catch (error) {
-        lastError = failureLine("youtube", watchUrl, error);
-        continue;
-      }
-      if (!embedStillThere(probe.status)) {
-        await supabase.from("workout_clips").update({ hidden: true, checked_at: deps.now.toISOString() }).eq("source", "youtube").eq("external_id", video.videoId);
-        continue;
-      }
-      try {
-        const existing = await supabase.from("workout_clips").select("id,checked_at").eq("source", "youtube").eq("external_id", video.videoId).maybeSingle();
-        if (existing.data) {
-          const checked = existing.data.checked_at ? Date.parse(existing.data.checked_at) : 0;
-          if (deps.now.getTime() - checked > 30 * 86400000) {
-            await supabase.from("workout_clips").update({ checked_at: deps.now.toISOString() }).eq("id", existing.data.id);
-          }
-          continue;
-        }
-        const { data } = await supabase
-          .from("workout_clips")
-          .insert({
-            source: "youtube",
-            external_id: video.videoId,
-            title: video.title,
-            horse_name: "",
-            track: channel.name,
-            breed: "",
-            category: channel.category,
-            source_url: watchUrl,
-            page_url: `https://www.youtube.com/channel/${channel.channel_id}`,
-            credit: `Video: ${channel.name}`,
-            youtube_id: video.videoId,
-            channel_id: channel.channel_id,
-            published_at: video.published,
-            work_date: video.published.slice(0, 10),
-            checked_at: deps.now.toISOString(),
-          })
-          .select("id")
-          .single();
-        if (!data) continue;
-        saved += 1;
-        // A YouTube title is not a horse listing. It stays unparsed until a staff member or owner confirms a name.
-      } catch (error) {
-        lastError = failureLine("youtube", watchUrl, error);
+        lastError = failureLine("youtube", `https://www.youtube.com/watch?v=${video.videoId}`, error);
       }
     }
   }
   await stampSource("youtube", { last_error: lastError }, deps.now);
   return { skipped: null, saved };
+}
+
+/** Older uploads playlist pages. Metadata only. Bounded by lookback days and page count. */
+export async function backfillYoutubeClips(
+  opts: { lookbackDays?: number; maxPages?: number; channelId?: string } = {},
+  deps: Pick<IngestDeps, "fetch" | "now"> & Partial<Pick<IngestDeps, "pageTimeoutMs" | "sleep">> = realDeps(),
+) {
+  if (!featureOn("workoutVideos")) return { skipped: "flag" as const, saved: 0, updated: 0, pages: 0 };
+  const key = youtubeKey();
+  if (!key) {
+    const line = failureLine("youtube", null, new Error("YOUTUBE_API_KEY is not set"));
+    await stampSource("youtube", { last_error: line }, deps.now);
+    return { skipped: "no_key" as const, saved: 0, updated: 0, pages: 0 };
+  }
+  const lookbackDays = backfillLookbackDays(opts.lookbackDays);
+  const maxPages = backfillMaxPages(opts.maxPages);
+  const cutoff = new Date(deps.now.getTime() - lookbackDays * 86400000).toISOString().slice(0, 10);
+  let query = supabase.from("youtube_channels").select("channel_id,name,category,uploads_playlist_id,enabled").eq("enabled", true);
+  if (opts.channelId) query = query.eq("channel_id", opts.channelId);
+  const { data: channels } = await query;
+  let saved = 0;
+  let updated = 0;
+  let pages = 0;
+  let lastError: string | null = null;
+  const pageMs = deps.pageTimeoutMs ?? PAGE_FETCH_MS;
+  for (const channel of (channels ?? []) as YoutubeChannelRow[]) {
+    const playlist = channel.uploads_playlist_id || uploadsPlaylistId(channel.channel_id);
+    let pageToken: string | null = null;
+    for (let page = 0; page < maxPages; page++) {
+      if (pages) await (deps.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms))))(400);
+      let response: Response;
+      try {
+        response = await fetchWithTimeout(deps.fetch, playlistUrl(playlist, key, 50, pageToken), pageMs);
+      } catch (error) {
+        lastError = failureLine("youtube", `playlist ${playlist}`, error);
+        break;
+      }
+      pages += 1;
+      if (!response.ok) {
+        lastError = failureLine("youtube", `playlist ${playlist}`, new Error(`playlist HTTP ${response.status}`));
+        break;
+      }
+      const body = await response.json();
+      const videos = parsePlaylistItems(body);
+      let olderThanCutoff = false;
+      for (const video of videos) {
+        const publishedDay = video.published.slice(0, 10);
+        if (publishedDay < cutoff) {
+          olderThanCutoff = true;
+          continue;
+        }
+        try {
+          const result = await saveYoutubeVideo(channel, video, deps);
+          if (result === "saved") saved += 1;
+          if (result === "updated") updated += 1;
+        } catch (error) {
+          lastError = failureLine("youtube", `https://www.youtube.com/watch?v=${video.videoId}`, error);
+        }
+      }
+      pageToken = playlistNextPageToken(body);
+      if (!pageToken || olderThanCutoff || !videos.length) break;
+    }
+  }
+  await stampSource("youtube", { last_error: lastError }, deps.now);
+  return { skipped: null, saved, updated, pages, lookbackDays, maxPages };
 }
 
 let timer: ReturnType<typeof setInterval> | null = null;
@@ -349,12 +443,14 @@ async function runBothSources() {
         console.error(`[workout-ingest] could not record losalamitos: ${ingestFailureDetail(stampError)}`);
       });
     }),
-    syncYoutubeChannels().catch(async (error) => {
-      const line = failureLine("youtube", null, error);
-      await stampSource("youtube", { last_error: line }, new Date()).catch((stampError) => {
-        console.error(`[workout-ingest] could not record youtube: ${ingestFailureDetail(stampError)}`);
-      });
-    }),
+    syncYoutubeChannels()
+      .then(() => backfillYoutubeClips({ lookbackDays: 45, maxPages: 3 }))
+      .catch(async (error) => {
+        const line = failureLine("youtube", null, error);
+        await stampSource("youtube", { last_error: line }, new Date()).catch((stampError) => {
+          console.error(`[workout-ingest] could not record youtube: ${ingestFailureDetail(stampError)}`);
+        });
+      }),
   ]);
 }
 
@@ -387,6 +483,21 @@ export function startIngestJob() {
     .catch((error) => {
       failureLine("ingest", null, error);
     })
+    .finally(() => {
+      running = false;
+    });
+  return true;
+}
+
+/** Admin-triggered older-clip backfill. Shares the ingest lock so two YouTube walks do not overlap. */
+export function startYoutubeBackfill(opts: { lookbackDays?: number; maxPages?: number; channelId?: string } = {}) {
+  if (running) return false;
+  running = true;
+  idle = backfillYoutubeClips(opts)
+    .catch((error) => {
+      failureLine("youtube-backfill", null, error);
+    })
+    .then(() => undefined)
     .finally(() => {
       running = false;
     });

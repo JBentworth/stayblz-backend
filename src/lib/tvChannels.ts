@@ -58,3 +58,80 @@ const BY_ID = new Map(TV_CHANNELS.map((c) => [c.id, c]));
 export function tvChannel(id: string): TvChannel | undefined {
   return BY_ID.get(id);
 }
+
+/** Fold a track or channel label for matching. */
+export function foldTrackName(value: string): string {
+  return value
+    .toLowerCase()
+    .replace(/&/g, " and ")
+    .replace(/[^a-z0-9]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+const TRACK_ALIASES: Record<string, string[]> = {
+  aqueduct: ["aqueduct", "aqu"],
+  belmont: ["belmont", "belmont park", "bel"],
+  saratoga: ["saratoga", "saratoga race course", "sar"],
+  "santa anita": ["santa anita", "santa anita park", "sa"],
+  "gulfstream": ["gulfstream", "gulfstream park", "gp"],
+  "churchill": ["churchill", "churchill downs", "cd"],
+  "del mar": ["del mar", "dmr"],
+  keeneland: ["keeneland", "kee"],
+  "lone star": ["lone star", "lone star park", "ls"],
+  "los alamitos": ["los alamitos", "los alamitos race course", "la"],
+  "finger lakes": ["finger lakes", "fl"],
+  "emerald": ["emerald", "emerald downs", "emd"],
+  "kentucky downs": ["kentucky downs", "kd"],
+  canterbury: ["canterbury", "canterbury park", "cby"],
+  woodbine: ["woodbine", "wo"],
+  mohawk: ["mohawk"],
+  meadowlands: ["meadowlands", "med"],
+  "red shores": ["red shores", "charlottetown"],
+  truro: ["truro", "truro raceway"],
+  laurel: ["laurel", "laurel park", "lrl"],
+  pimlico: ["pimlico", "pim"],
+  parx: ["parx", "parx racing", "prx"],
+  monmouth: ["monmouth", "monmouth park", "mth"],
+  delaware: ["delaware", "delaware park", "del"],
+  "century mile": ["century mile", "cmd"],
+};
+
+function aliasKeys(folded: string): string[] {
+  const keys = new Set<string>([folded]);
+  for (const [canonical, aliases] of Object.entries(TRACK_ALIASES)) {
+    const names = [canonical, ...aliases];
+    if (names.some((name) => folded === name || folded.startsWith(name + " ") || folded.endsWith(" " + name))) {
+      keys.add(canonical);
+      for (const alias of aliases) keys.add(alias);
+    }
+  }
+  return [...keys];
+}
+
+/** Track names a TV channel covers. NYRA covers Aqueduct, Belmont, and Saratoga. */
+export function tracksForChannel(channel: TvChannel): string[] {
+  return channel.track
+    .split(/[·,|/]/)
+    .map((part) => part.replace(/\(.*?\)/g, " ").trim())
+    .filter(Boolean);
+}
+
+export function channelCoversTrack(channel: TvChannel, track: string): boolean {
+  const wanted = foldTrackName(track);
+  if (!wanted) return false;
+  const wantedKeys = aliasKeys(wanted);
+  for (const covered of tracksForChannel(channel)) {
+    const folded = foldTrackName(covered);
+    if (!folded) continue;
+    if (wanted === folded || wanted.startsWith(folded + " ") || folded.startsWith(wanted + " ")) return true;
+    const coveredKeys = aliasKeys(folded);
+    if (wantedKeys.some((key) => coveredKeys.includes(key) && key.length >= 4)) return true;
+  }
+  return false;
+}
+
+/** Channel ids whose listed tracks include this race track. Sales channels are left out. */
+export function channelIdsForTrack(track: string): string[] {
+  return TV_CHANNELS.filter((channel) => !/horse sales/i.test(channel.track) && channelCoversTrack(channel, track)).map((channel) => channel.id);
+}

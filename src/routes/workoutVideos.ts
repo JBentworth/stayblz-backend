@@ -6,7 +6,7 @@ import { isUuid } from "../middleware/stable";
 import { featureGate } from "../lib/features";
 import { supabase } from "../lib/supabase";
 import { sendRanged } from "../lib/byteRange";
-import { startIngestJob, workoutStorage } from "../lib/workoutIngest";
+import { startIngestJob, startYoutubeBackfill, workoutStorage } from "../lib/workoutIngest";
 import { sourceLive } from "../lib/workoutSources";
 import { SUGGESTED_LABEL, horseSlug, normalizeHorseName } from "../lib/workoutMatch";
 import { youtubeEmbedUrl, YOUTUBE_CATEGORIES } from "../lib/youtubeWorkouts";
@@ -427,6 +427,29 @@ workoutIngestAdmin.post(
   asyncRoute(async (_req, res) => {
     if (!startIngestJob()) return res.status(409).json({ error: "A workout ingest is already running." });
     res.status(202).json({ started: true });
+  }),
+);
+
+workoutIngestAdmin.post(
+  "/youtube-backfill",
+  ingestLimit,
+  asyncRoute(async (req, res) => {
+    const lookbackDays = req.body?.lookbackDays == null ? undefined : Number(req.body.lookbackDays);
+    const maxPages = req.body?.maxPages == null ? undefined : Number(req.body.maxPages);
+    const channelId = typeof req.body?.channelId === "string" ? req.body.channelId.trim() : undefined;
+    if (lookbackDays != null && (!Number.isInteger(lookbackDays) || lookbackDays < 1 || lookbackDays > 730)) {
+      return res.status(400).json({ error: "lookbackDays must be a whole number from 1 to 730." });
+    }
+    if (maxPages != null && (!Number.isInteger(maxPages) || maxPages < 1 || maxPages > 20)) {
+      return res.status(400).json({ error: "maxPages must be a whole number from 1 to 20." });
+    }
+    if (channelId && !/^UC[A-Za-z0-9_-]{22}$/.test(channelId)) {
+      return res.status(400).json({ error: "channelId must be a YouTube channel id." });
+    }
+    if (!startYoutubeBackfill({ lookbackDays, maxPages, channelId })) {
+      return res.status(409).json({ error: "A workout ingest is already running." });
+    }
+    res.status(202).json({ started: true, lookbackDays: lookbackDays ?? 90, maxPages: maxPages ?? 6 });
   }),
 );
 

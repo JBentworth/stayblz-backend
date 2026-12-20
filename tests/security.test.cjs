@@ -113,6 +113,7 @@ const PUBLIC_ROUTES = [
   'GET /api/public/horses/:id/photo', // cover photo of a members-visible horse only
   'POST /api/public/horses/:id/share',
   'GET /api/public/racing-horses/share', // race-data horse by code and name
+  'GET /api/public/racing-horses/history', // stored race history and matched Stayblz TV clips; public fields only
   'GET /h/:id', // same HTML card on the short link
   // Published racing data (no login, like any racing site).
   'GET /api/public/racing-overview',
