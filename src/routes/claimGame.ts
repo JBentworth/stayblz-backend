@@ -29,6 +29,7 @@ import {
 } from "../lib/claimGame";
 import { findValueEntryForMember, importValueReport, patchValueAction } from "../lib/claimGameValue";
 import { loadClaimPicks, picksLimit } from "../lib/claimPicks";
+import { loadPreferences, rulesFromQuery, saveScoutRules } from "../lib/claimGameScoutRules";
 import { gatherClaimValues } from "../lib/claimValueGather";
 
 const router = Router();
@@ -72,6 +73,39 @@ router.post(
 );
 
 router.get(
+  "/preferences",
+  asyncRoute(async (req, res) => {
+    try {
+      const user = me(req as AuthenticatedRequest);
+      assertUnlocked(await loadStatus(user.id, user));
+      res.json(await loadPreferences(user.id));
+    } catch (error) {
+      if (fail(error, res)) return;
+      throw error;
+    }
+  }),
+);
+
+router.put(
+  "/preferences",
+  asyncRoute(async (req, res) => {
+    try {
+      const user = me(req as AuthenticatedRequest);
+      assertUnlocked(await loadStatus(user.id, user));
+      const saved = await saveScoutRules(user.id, (req.body ?? {}) as Record<string, unknown>);
+      if ("error" in saved) {
+        res.status(400).json(saved);
+        return;
+      }
+      res.json({ rules: saved.rules, defaults: saved.defaults, saved: saved.saved });
+    } catch (error) {
+      if (fail(error, res)) return;
+      throw error;
+    }
+  }),
+);
+
+router.get(
   "/picks",
   asyncRoute(async (req, res) => {
     try {
@@ -82,7 +116,12 @@ router.get(
         res.status(400).json({ error: "Limit has to be from 1 to 20.", code: "limit_invalid" });
         return;
       }
-      res.json(await loadClaimPicks(user.id, limit));
+      const override = rulesFromQuery(req.query as Record<string, unknown>);
+      if (override && "error" in override) {
+        res.status(400).json(override);
+        return;
+      }
+      res.json(await loadClaimPicks(user.id, limit, override));
     } catch (error) {
       if (fail(error, res)) return;
       throw error;

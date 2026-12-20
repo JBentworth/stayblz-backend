@@ -1,5 +1,15 @@
 import { addDays, claimingLabelFor, loadBoardPool, type BoardEntry } from "./claimGame";
 import { cachedValueRow } from "./claimGameValue";
+import {
+  DEFAULT_SCOUT_RULES,
+  TARGET_PICKS,
+  cloneRules,
+  evaluateScoutMatch,
+  filterPoolByRules,
+  loadScoutRules,
+  type RulesSummary,
+  type ScoutRules,
+} from "./claimGameScoutRules";
 
 /**
  * Weekly Claim Game picks. The pool is the board already built for this member.
@@ -58,7 +68,16 @@ export type ClaimPick = {
   reEnteredNote: string | null;
   notChecked: string[];
   risks: string[];
+  matchType?: "exact" | "closest";
+  missedRules?: string[];
 };
+
+export type AnnotatedPick = ClaimPick & {
+  matchType: "exact" | "closest";
+  missedRules: string[];
+};
+
+export type { RulesSummary, ScoutRules };
 
 function text(value: unknown) {
   return typeof value === "string" && value.trim() ? value.trim() : null;
@@ -271,10 +290,6 @@ export function scoreClaimPick(entry: BoardEntry, briefs: Row[] = []) {
   return { score: Math.round(score * 10) / 10, signal, facts, drop };
 }
 
-function raceKey(entry: BoardEntry) {
-  return `${entry.trackName ?? ""}|${entry.raceDate}|${entry.raceNumber ?? ""}`;
-}
-
 function eligible(entry: BoardEntry, today: string, through: string) {
   if (!entry.raceDate || entry.raceDate < today || entry.raceDate > through) return false;
   if (entry.value?.race.scratched === true) return false;
@@ -407,7 +422,7 @@ export function buildClaimPick(entry: BoardEntry, briefs: Row[], rank: number): 
   };
 }
 
-export function selectClaimPicks(entries: BoardEntry[], briefs: Row[], today: string, limit: number) {
+function scoredPoolForWeek(entries: BoardEntry[], briefs: Row[], today: string, limit: number) {
   const weekEnd = addDays(today, 6);
   const fallbackEnd = addDays(today, 13);
   const scored = entries
@@ -415,27 +430,42 @@ export function selectClaimPicks(entries: BoardEntry[], briefs: Row[], today: st
     .map((entry) => ({ entry, scored: scoreClaimPick(entry, briefs) }))
     .filter((row) => row.scored.signal && row.scored.score > 0);
   const week = scored.filter((row) => row.entry.raceDate <= weekEnd);
-  const pool = week.length >= limit ? week : scored;
-  const through = week.length >= limit ? weekEnd : fallbackEnd;
-  pool.sort((a, b) => b.scored.score - a.scored.score
-    || (b.scored.facts.earningsToTag ?? -1) - (a.scored.facts.earningsToTag ?? -1)
-    || a.entry.raceDate.localeCompare(b.entry.raceDate)
-    || a.entry.horseName.localeCompare(b.entry.horseName));
-  const perRace = new Map<string, number>();
-  const chosen: BoardEntry[] = [];
-  for (const row of pool) {
-    const key = raceKey(row.entry);
-    const used = perRace.get(key) ?? 0;
-    if (used >= 2) continue;
-    perRace.set(key, used + 1);
-    chosen.push(row.entry);
-    if (chosen.length >= limit) break;
-  }
+  const pool = week.length >= Math.min(limit, TARGET_PICKS) ? week : scored;
+  const through = week.length >= Math.min(limit, TARGET_PICKS) ? weekEnd : fallbackEnd;
+  return { pool, through, weekEnd, fallbackEnd };
+}
+
+export function selectClaimPicks(entries: BoardEntry[], briefs: Row[], today: string, limit: number, rules: ScoutRules = DEFAULT_SCOUT_RULES) {
+  const { pool, through } = scoredPoolForWeek(entries, briefs, today, limit);
+  const matchPool = pool.map((row) =>
+    evaluateScoutMatch(
+      row.entry,
+      {
+        ownConfirmed: row.scored.facts.ownConfirmed,
+        damConfirmed: row.scored.facts.damConfirmed,
+        record: row.scored.facts.record,
+        earningsToTag: row.scored.facts.earningsToTag,
+        score: row.scored.score,
+      },
+      rules,
+    ),
+  );
+  const filtered = filterPoolByRules(matchPool, rules, limit);
+  const ordered = [...filtered.exact, ...filtered.closest];
+  const picks: AnnotatedPick[] = ordered.map((row, index) => {
+    const pick = buildClaimPick(row.entry, briefs, index + 1);
+    return {
+      ...pick,
+      matchType: row.missedRules.length ? "closest" : "exact",
+      missedRules: [...row.missedRules],
+    };
+  });
   return {
     weekStart: today,
     weekEnd: through,
     totalEvaluated: entries.filter((entry) => eligible(entry, today, through)).length,
-    picks: chosen.map((entry, index) => buildClaimPick(entry, briefs, index + 1)),
+    picks,
+    rulesSummary: filtered.rulesSummary,
   };
 }
 
@@ -446,9 +476,10 @@ export function picksLimit(raw: unknown) {
   return Math.min(value, 20);
 }
 
-export async function loadClaimPicks(userId: string, limit: number) {
+export async function loadClaimPicks(userId: string, limit: number, rulesOverride?: ScoutRules | null) {
   const pool = await loadBoardPool(userId);
-  const selected = selectClaimPicks(pool.entries, pool.briefs, pool.today, limit);
+  const rules = rulesOverride ? cloneRules(rulesOverride) : await loadScoutRules(userId);
+  const selected = selectClaimPicks(pool.entries, pool.briefs, pool.today, limit, rules);
   return {
     weekStart: selected.weekStart,
     weekEnd: selected.weekEnd,
@@ -457,5 +488,6 @@ export async function loadClaimPicks(userId: string, limit: number) {
     totalEvaluated: selected.totalEvaluated,
     emptyReason: selected.picks.length ? null : pool.entries.length ? EMPTY_NO_SIGNAL : EMPTY_COMPILING,
     picks: selected.picks,
+    rulesSummary: selected.rulesSummary,
   };
 }

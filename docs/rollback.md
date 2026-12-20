@@ -1,8 +1,14 @@
 # Stayblz AI hip analysis from the catalog page
 
-Pre-merge `main` on 2026-12-20 was `21c86de9935c0ebaa3cfa7e5ebbb05e0e506ca57`. Analyze Hip with AI still answers on `/api/ai/sale-hip` and the other sale-hip paths. `POST /api/ai/hip-analysis` returns the same grounded breakdown: catalog page text, the sire's stud fee from `stallions` or `Stud fee not on file in Stayblz`, 1st and 2nd dam details from the page, and an AI valuation estimate that uses only real Stayblz sale comps. No migration.
+Pre-merge `main` on 2026-12-20 was `872c01cda4877938e3604f60acc1179ff787c477`. Analyze Hip with AI still answers on `/api/ai/sale-hip` and the other sale-hip paths. `POST /api/ai/hip-analysis` returns the same grounded breakdown: catalog page text, the sire's stud fee from `stallions` or `Stud fee not on file in Stayblz`, 1st and 2nd dam details from the page, and an AI valuation estimate that uses only real Stayblz sale comps. No migration.
 
-To roll this back, deploy `21c86de9935c0ebaa3cfa7e5ebbb05e0e506ca57` and reload. No tables change.
+To roll this back, deploy `872c01cda4877938e3604f60acc1179ff787c477` and reload. No tables change.
+
+# Claim Game scout rules for weekly Top 20 picks
+
+Pre-merge `main` on 2026-12-20 was `21c86de9935c0ebaa3cfa7e5ebbb05e0e506ca57`. Personalized scout rules let a member choose sex, black-type, starts, age, and claiming-price bounds for `GET /api/claim-game/picks`. Exact matches rank first; closest matches backfill to 20 with `matchType` and `missedRules`. Preferences are `GET`/`PUT /api/claim-game/preferences`. Migration `migrations/202612280009_claim_game_scout_rules.sql` is not applied by deploy. Reads and writes fall back to defaults when the table is missing.
+
+To roll this back, deploy `21c86de9935c0ebaa3cfa7e5ebbb05e0e506ca57` and reload. If the table was applied, after this code is no longer deployed apply `migrations/202612280009_claim_game_scout_rules.down.sql`. That drops only `claim_game_scout_rules`. It does not delete consents, watchlists, value reports, or accounts.
 
 # Claim Game Top 20 watch, stakes, and claiming copy
 
