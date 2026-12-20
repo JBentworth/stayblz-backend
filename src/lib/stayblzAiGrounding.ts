@@ -23,6 +23,13 @@ export type GroundRunner = {
   dam: string | null;
   damSire: string | null;
   finish: number | null;
+  age: number | null;
+  sex: string | null;
+  form: string | null;
+  last20: string | null;
+  tags: string[];
+  claimingPrice: number | null;
+  horseId: string | null;
 };
 
 export type GroundRace = {
@@ -39,6 +46,10 @@ export type GroundRace = {
   runners: GroundRunner[];
   morningLineOnFile: boolean;
   pastPerformancesOnFile: boolean;
+  postTime: string | null;
+  claimingPrice: number | null;
+  raceType: string | null;
+  trackCondition: string | null;
 };
 
 export type ClaimSignal = {
@@ -115,6 +126,51 @@ function detailLine(details: unknown) {
   return morningLine(row.mlOdds ?? row.ml_odds ?? row.morningLine ?? row.morning_line ?? row.ml);
 }
 
+function whole(value: unknown) {
+  const amount = Number(value);
+  return Number.isInteger(amount) ? amount : null;
+}
+
+function moneyAmount(value: unknown) {
+  const amount = Number(value);
+  return Number.isFinite(amount) && amount > 0 ? amount : null;
+}
+
+function ageFromFoaled(foaled: unknown, raceDate: string) {
+  const year = whole(foaled);
+  const raceYear = Number(raceDate.slice(0, 4));
+  if (year == null || !Number.isInteger(raceYear) || year < 1980) return null;
+  const age = raceYear - year;
+  return age >= 1 && age <= 30 ? age : null;
+}
+
+function tagsFrom(details: unknown) {
+  if (!details || typeof details !== "object" || Array.isArray(details)) return [] as string[];
+  const row = details as Row;
+  const raw = Array.isArray(row.decorators) ? row.decorators : Array.isArray(row.badges) ? row.badges : [];
+  const tags: string[] = [];
+  for (const item of raw.slice(0, 12)) {
+    const label = typeof item === "string" ? text(item, 40) : text((item as Row)?.label ?? (item as Row)?.name, 40);
+    if (label && !tags.includes(label)) tags.push(label);
+  }
+  return tags;
+}
+
+async function selectRows(table: string, full: string, base: string, build: (columns: string) => PromiseLike<{ data: Row[] | null; error: { code?: string; message?: string } | null }>) {
+  const first = await build(full);
+  if (!first.error) return (first.data ?? []) as Row[];
+  if (schemaMissing(first.error) && full !== base) {
+    const second = await build(base);
+    if (second.error) {
+      if (schemaMissing(second.error)) return [] as Row[];
+      throw new StayblzAiUnavailable();
+    }
+    return (second.data ?? []) as Row[];
+  }
+  if (schemaMissing(first.error)) return [] as Row[];
+  throw new StayblzAiUnavailable();
+}
+
 async function publishedRace(trackName: string, raceDate: string, raceNumber: number): Promise<GroundRace | null> {
   const days = await rows(() => supabase.from("racing_days").select("id,track_id").eq("race_date", raceDate).eq("status", "published").limit(80));
   if (!days.length) return null;
@@ -127,26 +183,23 @@ async function publishedRace(trackName: string, raceDate: string, raceNumber: nu
   if (matched.length !== 1) return null;
   const day = days.find((row) => String(row.track_id) === String(matched[0].id));
   if (!day) return null;
-  const races = await rows(() =>
-    supabase
-      .from("racing_races")
-      .select("id,name,surface,distance_value,distance_unit,purse,conditions,status")
-      .eq("day_id", day.id)
-      .eq("race_number", raceNumber)
-      .limit(2),
+  const races = await selectRows(
+    "racing_races",
+    "id,name,surface,distance_value,distance_unit,purse,conditions,status,post_time,race_type,track_condition,claiming_price",
+    "id,name,surface,distance_value,distance_unit,purse,conditions,status,post_time,race_type,track_condition",
+    (columns) => supabase.from("racing_races").select(columns).eq("day_id", day.id).eq("race_number", raceNumber).limit(2),
   );
   if (races.length !== 1) return null;
   const race = races[0];
-  const runners = await rows(() =>
-    supabase
-      .from("racing_runners")
-      .select("horse_id,jockey_id,trainer_id,program_number,post_position,morning_line,scratched,finish_position")
-      .eq("race_id", race.id)
-      .limit(40),
+  const runners = await selectRows(
+    "racing_runners",
+    "horse_id,jockey_id,trainer_id,program_number,post_position,morning_line,scratched,finish_position,claiming_price",
+    "horse_id,jockey_id,trainer_id,program_number,post_position,morning_line,scratched,finish_position",
+    (columns) => supabase.from("racing_runners").select(columns).eq("race_id", race.id).limit(40),
   );
   const horseIds = [...new Set(runners.map((row) => String(row.horse_id)).filter(Boolean))];
   const personIds = [...new Set(runners.flatMap((row) => [row.jockey_id, row.trainer_id]).filter((id): id is string => typeof id === "string"))];
-  const horses = horseIds.length ? await rows(() => supabase.from("racing_horses").select("id,name,sire,dam,dam_sire").in("id", horseIds).limit(40)) : [];
+  const horses = horseIds.length ? await rows(() => supabase.from("racing_horses").select("id,name,sire,dam,dam_sire,foaled_year,sex").in("id", horseIds).limit(40)) : [];
   const people = personIds.length ? await rows(() => supabase.from("racing_people").select("id,name").in("id", personIds).limit(80)) : [];
   const horseById = new Map(horses.map((row) => [String(row.id), row]));
   const personById = new Map(people.map((row) => [String(row.id), text(row.name, 80)]));
@@ -167,6 +220,13 @@ async function publishedRace(trackName: string, raceDate: string, raceNumber: nu
       dam: text(horse?.dam, 80),
       damSire: text(horse?.dam_sire, 80),
       finish: Number.isInteger(Number(row.finish_position)) ? Number(row.finish_position) : null,
+      age: ageFromFoaled(horse?.foaled_year, raceDate),
+      sex: text(horse?.sex, 20),
+      form: null,
+      last20: null,
+      tags: [],
+      claimingPrice: moneyAmount(row.claiming_price),
+      horseId: typeof row.horse_id === "string" ? row.horse_id : null,
     });
   }
   return {
@@ -183,12 +243,16 @@ async function publishedRace(trackName: string, raceDate: string, raceNumber: nu
     runners: card,
     morningLineOnFile: card.some((runner) => !!runner.morningLine),
     pastPerformancesOnFile: false,
+    postTime: text(race.post_time, 20),
+    claimingPrice: moneyAmount(race.claiming_price),
+    raceType: text(race.race_type, 40),
+    trackCondition: text(race.track_condition, 20),
   };
 }
 
 async function formFavRace(trackName: string, raceDate: string, raceNumber: number): Promise<GroundRace | null> {
   const cards = await rows(() =>
-    supabase.from("formfav_cards").select("code,slug,track,race_name,race_class,distance,conditions,prize_money,status").eq("race_date", raceDate).eq("race_number", raceNumber).limit(40),
+    supabase.from("formfav_cards").select("code,slug,track,race_name,race_class,distance,condition,conditions,prize_money,claiming,start_time,status").eq("race_date", raceDate).eq("race_number", raceNumber).limit(40),
   );
   const want = foldTrack(trackName);
   const matched = cards.filter((card) => foldTrack(String(card.track ?? "")) === want || foldTrack(String(card.slug ?? "")) === want);
@@ -197,7 +261,7 @@ async function formFavRace(trackName: string, raceDate: string, raceNumber: numb
   const entries = await rows(() =>
     supabase
       .from("formfav_entries")
-      .select("horse_name,program,barrier,jockey_name,trainer_name,sire,dam,scratched,position,form,details")
+      .select("horse_name,program,barrier,jockey_name,trainer_name,sire,dam,scratched,position,form,last20,age,sex,details")
       .eq("code", card.code)
       .eq("race_date", raceDate)
       .eq("slug", card.slug)
@@ -220,6 +284,13 @@ async function formFavRace(trackName: string, raceDate: string, raceNumber: numb
       dam: text(row.dam, 80),
       damSire: null,
       finish: Number.isInteger(Number(row.position)) ? Number(row.position) : null,
+      age: whole(row.age),
+      sex: text(row.sex, 40),
+      form: text(row.form, 40),
+      last20: text(row.last20, 80),
+      tags: tagsFrom(row.details),
+      claimingPrice: moneyAmount((row.details as Row | undefined)?.claimingPrice ?? (row.details as Row | undefined)?.claiming_price),
+      horseId: null,
     });
   }
   const purseText = text(card.prize_money, 40);
@@ -237,7 +308,11 @@ async function formFavRace(trackName: string, raceDate: string, raceNumber: numb
     status: text(card.status, 20),
     runners,
     morningLineOnFile: runners.some((runner) => !!runner.morningLine),
-    pastPerformancesOnFile: entries.some((row) => !!text(row.form, 40)),
+    pastPerformancesOnFile: entries.some((row) => !!text(row.form, 40) || !!text(row.last20, 80)),
+    postTime: text(card.start_time, 40),
+    claimingPrice: moneyAmount(String(card.claiming ?? "").replace(/[^0-9.]/g, "")),
+    raceType: text(card.race_class, 80),
+    trackCondition: text(card.condition, 80),
   };
 }
 

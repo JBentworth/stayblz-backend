@@ -1,8 +1,14 @@
 # Warm Claim Game board, weekly picks, and dashboard growth
 
-Pre-merge `main` on 2026-12-20 was `872c01cda4877938e3604f60acc1179ff787c477`. A warm Claim Game board or weekly picks read reuses the shared board and the last scout briefs, watchlist, review rows, and scout rules. Those member rows are dropped when that person watches, unwatches, changes a status, or saves scout rules. Dashboard growth keeps the last saved answer, a visit updates the since-last-visit lines on that saved answer, and a visit no longer clears alerts, messages, or unread counts. Checklist dismiss updates the saved growth answer. A Getting Started event still drops only the growth answer so the next read shows the new step. No migration.
+Pre-merge `main` on 2026-12-20 was `e79681f20a261af6070e5362c173e4a16c97cc00`. A warm Claim Game board or weekly picks read reuses the shared board and the last scout briefs, watchlist, review rows, and scout rules. Those member rows are dropped when that person watches, unwatches, changes a status, or saves scout rules. Dashboard growth keeps the last saved answer, a visit updates the since-last-visit lines on that saved answer, and a visit no longer clears alerts, messages, or unread counts. Checklist dismiss updates the saved growth answer. A Getting Started event still drops only the growth answer so the next read shows the new step. No migration.
 
-To roll this back, deploy `872c01cda4877938e3604f60acc1179ff787c477` and reload. No tables change.
+To roll this back, deploy `e79681f20a261af6070e5362c173e4a16c97cc00` and reload. No tables change.
+
+# Stayblz AI race briefing
+
+Pre-merge `main` on 2026-12-20 was `872c01cda4877938e3604f60acc1179ff787c477`. `POST /api/ai/race-briefing` still uses the same sign-in, consent, complimentary admin, and usage meter. It returns the earlier `headline`, `briefing`, `keyContenders`, and `paceScenario` fields, and it adds `summary`, `sections`, `markdown`, `raceOverview`, `projectedOrder`, `runners`, `betStructures`, and the disclosure line. Runner history, sales, trainer or jockey percentages, and `bloodstock` come only from stored Stayblz rows, plus a cited public web note when search returns one. Unknown bloodstock fields are `Not on file`. A public web search, when the xAI connection can run one, excludes Equibase and falls back to the stored rows if the search fails. Each projection is saved in `stayblz_ai_race_briefing_outcomes` when that table exists, then scored after official results. Migration `migrations/202612280008_ai_race_briefing_outcomes.sql` is not applied. A missing table does not fail the briefing.
+
+To roll this back, deploy `872c01cda4877938e3604f60acc1179ff787c477` and reload. Leave the new table in place, or drop it later with `migrations/202612280008_ai_race_briefing_outcomes.down.sql` after this code is no longer deployed.
 
 # Claim Game scout rules for weekly Top 20 picks
 
