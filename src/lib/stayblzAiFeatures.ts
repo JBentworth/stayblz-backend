@@ -8,12 +8,9 @@ import {
   foldHorseName,
   hipSession,
   loadBarnClients,
-  loadClaimSignals,
   loadOpenInvoices,
-  loadStoredRace,
   loadUpcomingEntries,
   matchNamed,
-  namesOnCard,
 } from "./stayblzAiGrounding";
 import {
   assembleHipAnalysis,
@@ -22,6 +19,7 @@ import {
   loadHipAnalysisGround,
   STUD_FEE_NOT_ON_FILE,
 } from "./stayblzAiHipAnalysis";
+import { buildRaceBriefing } from "./stayblzAiRaceBriefing";
 import type { User } from "../types";
 import {
   StayblzAiUnavailable,
@@ -837,71 +835,54 @@ export async function raceBriefing(user: User, body: Row): Promise<Answer> {
     return BAD("Name the track, date, race number, and whether this is pre_race or post_race. A horse name, when given, has to be 80 characters or fewer.", "race_required");
   }
   const form = sanitizeForm(body.form ?? body.race);
-  const [storedRace, claimSignals] = await Promise.all([loadStoredRace(trackName, raceDate, raceNumber), loadClaimSignals(trackName, raceDate, raceNumber)]);
   const bundle = horseName ? await loadHorses(user.id) : { horses: [], stableHorses: [], stableIds: [] };
   const horse = horseName ? [...bundle.horses, ...bundle.stableHorses].find((item) => item.name.toLowerCase() === horseName.toLowerCase()) ?? null : null;
   const records = horse && horse.source === "owner" ? await recordsFor(horse.id) : [];
-  const pastPerformancesOnFile = !!(storedRace?.pastPerformancesOnFile || records.length || form);
-  const morningLineOnFile = !!storedRace?.morningLineOnFile;
+  const built = await buildRaceBriefing(user, {
+    horseName,
+    trackName,
+    raceDate,
+    raceNumber,
+    mode,
+    form,
+    horseOnFile: horse,
+    recordsOnFile: records,
+  });
+  const storedRace = built.storedRace;
   const gaps = [
     horseName ? (horse ? "" : "this horse is not on the member's horses") : "no horse was named",
     storedRace ? "" : "race card on file",
     storedRace?.runners.length ? "" : "runners on file",
     records.length ? "" : "race records on file",
-    pastPerformancesOnFile ? "" : "past performances are not on file yet",
-    morningLineOnFile ? "" : "morning-line odds are not on file yet",
+    built.pastPerformancesOnFile ? "" : "past performances are not on file yet",
+    built.morningLineOnFile ? "" : "morning-line odds are not on file yet",
     form ? "" : mode === "post_race" ? "chart or result" : "",
+    built.publicSearchUsed ? "" : "public web search",
     "vet",
-    "sales",
+    built.runners.some((runner) => runner.history.sales.length) ? "" : "sales",
   ].filter(Boolean);
-  const { json, usage } = await runStayblzAi(
-    user,
-    "race_briefing",
-    `Write a 30-second ${mode === "pre_race" ? "pre-race" : "post-race"} briefing. Use only the facts given. If storedRace is null or a runner field is null, say that fact is not on file yet. JSON: { headline: string, briefing: string, angles: string[], keyContenders: [{ horseName: string, note: string }], paceScenario: string, valueAngles: string[], watchouts: string[], notChecked: string[] }. Do not invent a result, a trip, a price, a past performance, or morning-line odds.`,
-    { horseName, trackName, raceDate, raceNumber, mode, form, storedRace, claimSignals, horseOnFile: horse, recordsOnFile: records },
-  );
-  const headline = typeof json.headline === "string" ? json.headline.trim() : "";
-  const briefing = typeof json.briefing === "string" ? json.briefing.trim() : "";
-  if (!headline || !briefing) throw new StayblzAiUnavailable("ai_unavailable", "Stayblz AI couldn't finish that. Try again.");
-  const onCard = namesOnCard(storedRace);
-  const notes = new Map<string, string>();
-  if (Array.isArray(json.keyContenders)) {
-    for (const item of json.keyContenders) {
-      const row = asRecord(item);
-      const name = text(row?.horseName ?? row?.name, 80);
-      if (!name || (onCard.size && !onCard.has(foldHorseName(name)))) continue;
-      notes.set(foldHorseName(name), text(row?.note ?? row?.reasoning, 240) ?? "");
-    }
-  }
-  const keyContenders = (storedRace?.runners ?? [])
-    .filter((runner) => !runner.scratched)
-    .slice(0, 8)
-    .map((runner) => ({
-      horseName: runner.horseName,
-      postPosition: runner.postPosition,
-      jockey: runner.jockey,
-      trainer: runner.trainer,
-      morningLine: runner.morningLine,
-      note: notes.get(foldHorseName(runner.horseName)) || null,
-    }));
-  const paceScenario =
-    pastPerformancesOnFile && typeof json.paceScenario === "string" && json.paceScenario.trim()
-      ? json.paceScenario.trim().slice(0, 400)
-      : "Past performances are not on file yet, so a pace scenario is not on file.";
-  const valueAngles = stringList(json.valueAngles).length ? stringList(json.valueAngles) : stringList(json.angles);
-  const watchouts = mergeNotes(json.watchouts, [
-    pastPerformancesOnFile ? "" : "Past performances are not on file yet.",
-    morningLineOnFile ? "" : "Morning-line odds are not on file yet.",
+  const watchouts = mergeNotes(built.modelWatchouts, [
+    built.pastPerformancesOnFile ? "" : "Past performances are not on file yet.",
+    built.morningLineOnFile ? "" : "Morning-line odds are not on file yet.",
     storedRace ? "" : "This race card is not on file yet.",
   ]);
   return withUsage(
     {
-      headline,
-      briefing,
-      angles: stringList(json.angles).length ? stringList(json.angles) : valueAngles,
-      keyContenders,
-      paceScenario,
-      valueAngles,
+      headline: built.headline,
+      briefing: built.briefing,
+      summary: built.summary,
+      markdown: built.markdown,
+      raceOverview: built.raceOverview,
+      projectedOrder: built.projectedOrder,
+      runners: built.runners,
+      betStructures: built.betStructures,
+      disclosure: built.disclosure,
+      sections: built.sections,
+      modelTrackRecord: built.modelTrackRecord,
+      angles: built.angles,
+      keyContenders: built.keyContenders,
+      paceScenario: built.paceScenario,
+      valueAngles: built.valueAngles,
       watchouts,
       storedRace: storedRace
         ? {
@@ -912,12 +893,15 @@ export async function raceBriefing(user: User, body: Row): Promise<Answer> {
             surface: storedRace.surface,
             distance: storedRace.distance,
             purse: storedRace.purse,
+            claimingPrice: storedRace.claimingPrice,
+            postTime: storedRace.postTime,
+            conditions: storedRace.conditions,
             runners: storedRace.runners,
           }
         : null,
-      notChecked: mergeNotes(json.notChecked, gaps),
+      notChecked: mergeNotes(built.modelNotChecked, gaps),
     },
-    usage,
+    built.usage,
   );
 }
 
