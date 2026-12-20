@@ -4,6 +4,15 @@ import { cleanHorseLabel } from "./workoutIndexPlan";
 export const LA_USER_AGENT = "StayblzWorkoutBot/1.0 (+https://stayblz-app.com; workout catalog)";
 export const LA_CREDIT = "Video: Los Alamitos Race Course";
 export const LA_ORIGIN = "https://www.losalamitos.com";
+export const LA_BACKFILL_DAYS = 90;
+export const LA_DAILY_LOOKBACK_DAYS = 45;
+
+/** Daily lookback after the 90-day backfill. Unset or invalid keeps 45 days. */
+export function laDailyLookbackDays(value = process.env.WORKOUTS_LOSALAMITOS_LOOKBACK_DAYS) {
+  const n = Number(String(value ?? "").trim());
+  if (Number.isInteger(n) && n >= 1) return Math.min(n, LA_BACKFILL_DAYS);
+  return LA_DAILY_LOOKBACK_DAYS;
+}
 
 export type GateSide = "inside" | "outside" | null;
 
@@ -36,10 +45,13 @@ const textOf = (html: string) =>
     .replace(/\s+/g, " ")
     .trim();
 
-/** 10/10/2026 or a wdate query → YYYY-MM-DD. */
+/** 10/10/2026, YYYY-MM-DD, or a wdate query → YYYY-MM-DD. */
 export function laWorkDate(html: string, pageUrl: string) {
-  const fromPage = /Workout Videos:[^<]*?(\d{1,2})\/(\d{1,2})\/(\d{4})/i.exec(html);
+  const text = html.replace(/<[^>]+>/g, " ");
+  const fromPage = /Workout Videos:\s*(\d{1,2})\/(\d{1,2})\/(\d{4})/i.exec(text);
   const fromUrl = /[?&]wdate=(\d{1,2})%2F(\d{1,2})%2F(\d{4})/i.exec(pageUrl) ?? /[?&]wdate=(\d{1,2})\/(\d{1,2})\/(\d{4})/i.exec(pageUrl);
+  const iso = /[?&]wdate=(\d{4})-(\d{2})-(\d{2})/i.exec(pageUrl);
+  if (iso) return `${iso[1]}-${iso[2]}-${iso[3]}`;
   const parts = fromPage ?? fromUrl;
   if (!parts) return "";
   const month = parts[1].padStart(2, "0");
@@ -51,13 +63,13 @@ function horseCell(raw: string): Omit<LaHorse, "breeding" | "sire" | "dam" | "tr
   const text = raw.replace(/\s+/g, " ").trim();
   if (!text) return null;
   const gateMatch = /\(\s*(inside|outside)\s*\)/i.exec(text);
-  const timeMatch = /:\d+\.\d+/.exec(text);
+  const timeMatch = /:\s*\d+(?:\.\d+)?/.exec(text);
   const cleaned = cleanHorseLabel(text);
   if (!cleaned.name) return null;
   return {
     name: cleaned.name,
     gate: gateMatch ? (gateMatch[1].toLowerCase() as GateSide) : null,
-    time: timeMatch?.[0] ?? "",
+    time: (timeMatch?.[0] ?? "").replace(/\s+/g, ""),
     breed: cleaned.breed,
   };
 }

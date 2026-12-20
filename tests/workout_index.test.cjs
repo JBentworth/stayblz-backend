@@ -8,6 +8,12 @@ test("names collapse and an existing Stayblz horse is only suggested", () => {
   assert.equal(indexBreed("losalamitos", ""), "quarter_horse");
   assert.deepEqual(cleanHorseLabel("Cheap Lil PYC (outside) :12.6 (PAINT)"), { name: "Cheap Lil PYC", breed: "paint" });
   assert.deepEqual(cleanHorseLabel("Hendry (middle)"), { name: "Hendry", breed: null });
+  assert.deepEqual(cleanHorseLabel("Hendry (middle) :18.6"), { name: "Hendry", breed: null });
+  assert.deepEqual(cleanHorseLabel("Intelligence :18.1 (hand timed)"), { name: "Intelligence", breed: null });
+  assert.deepEqual(cleanHorseLabel("Locked In :13.3 (NO VIDEO AVAILABLE)"), { name: "Locked In", breed: null });
+  assert.deepEqual(cleanHorseLabel("Kiss N Rose :12.4 (NOT AVAILABLE)"), { name: "Kiss N Rose", breed: null });
+  assert.deepEqual(cleanHorseLabel("Cowgirl Nellie (inside) :12.7 (2-year-old)*"), { name: "Cowgirl Nellie", breed: null });
+  assert.deepEqual(cleanHorseLabel("Coronas Invador:12.5"), { name: "Coronas Invador", breed: null });
   assert.deepEqual(namesFromTitle("Drone Footage at Santa Anita Park"), []);
   const plan = planWorkoutIndex({
     names: [

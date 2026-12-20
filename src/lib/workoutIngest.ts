@@ -3,16 +3,19 @@ import { supabase } from "./supabase";
 import { notify } from "./notify";
 import { featureOn } from "./features";
 import {
+  LA_BACKFILL_DAYS,
   LA_CREDIT,
   LA_USER_AGENT,
+  laDailyLookbackDays,
   parseLosAlamitosVideos,
   recentWorkDates,
   robotsAllowsWorkouts,
   workVideosUrl,
   type LaClip,
+  type LaHorse,
 } from "./losAlamitos";
-import { chooseMatch, type MatchHorse } from "./workoutMatch";
-import { rememberWorkoutHorse } from "./workoutIndex";
+import { matchWorkoutProfile, type MatchHorse, type WorkoutIndexAlias } from "./workoutMatch";
+import { cleanHorseLabel, compactKey, rememberWorkoutHorse } from "./workoutIndex";
 import { resolveFfmpeg, runCommand, transcodeWorkout, type TranscodeResult } from "./workoutTranscode";
 import { embedStillThere, oembedUrl, parsePlaylistItems, playlistNextPageToken, uploadsPlaylistId } from "./youtubeWorkouts";
 import { youtubeKey } from "./youtubeLive";
@@ -106,17 +109,63 @@ export async function loadHorses(): Promise<MatchHorse[]> {
   ];
 }
 
-async function followersOf(horse: { kind: "owner" | "racing"; id: string; name: string }) {
-  if (horse.kind === "owner") {
-    const { data } = await supabase.from("owner_horses").select("owner_id").eq("id", horse.id).maybeSingle();
-    const { data: follows } = await supabase.from("racing_follows").select("user_id,horse_id").eq("kind", "horse");
-    const names = await supabase.from("racing_horses").select("id,name").ilike("name", horse.name).limit(5);
-    const racingIds = new Set((names.data ?? []).filter((row) => row.name.toLowerCase() === horse.name.toLowerCase()).map((row) => row.id));
-    const followed = (follows ?? []).filter((row) => racingIds.has(row.horse_id as string)).map((row) => row.user_id as string);
-    return [...new Set([data?.owner_id, ...followed].filter(Boolean))] as string[];
+export async function loadWorkoutIndexAliases(): Promise<WorkoutIndexAlias[]> {
+  const { data } = await supabase.from("workout_index_horses").select("id,name,name_key,aliases,redirect_horse_id").limit(5000);
+  return (data ?? []).map((row) => ({
+    id: row.id as string,
+    name: row.name as string,
+    nameKey: row.name_key as string,
+    aliases: (row.aliases as string[] | null) ?? [],
+    redirectHorseId: (row.redirect_horse_id as string | null) ?? null,
+  }));
+}
+
+function linkFields(match: ReturnType<typeof matchWorkoutProfile>) {
+  return {
+    owner_horse_id: match.horse?.kind === "owner" ? match.horse.id : null,
+    racing_horse_id: match.horse?.kind === "racing" ? match.horse.id : null,
+    match_status: match.status,
+    confidence: match.confidence,
+    second_key: match.secondKey,
+    workout_index_horse_id: match.stubId,
+  };
+}
+
+/** Re-check Los Alamitos clip horses that are not already confirmed. */
+export async function rematchUnmatchedWorkoutHorses(horses: MatchHorse[], stubs: WorkoutIndexAlias[]) {
+  const { data: clips } = await supabase.from("workout_clips").select("id").eq("source", "losalamitos").limit(5000);
+  const clipIds = (clips ?? []).map((row) => row.id as string);
+  if (!clipIds.length) return 0;
+  const { data: links } = await supabase
+    .from("workout_clip_horses")
+    .select("id,clip_id,horse_name,match_status")
+    .in("clip_id", clipIds)
+    .neq("match_status", "confirmed")
+    .limit(5000);
+  let updated = 0;
+  for (const link of links ?? []) {
+    const cleaned = cleanHorseLabel(String(link.horse_name ?? ""));
+    const match = matchWorkoutProfile(cleaned.name || String(link.horse_name ?? ""), horses, stubs);
+    if (match.status === "unmatched" && !match.stubId) continue;
+    const { data } = await supabase
+      .from("workout_clip_horses")
+      .update(linkFields(match))
+      .eq("id", link.id)
+      .neq("match_status", "confirmed")
+      .select("id")
+      .maybeSingle();
+    if (!data?.id) continue;
+    updated += 1;
+    if (match.status === "confirmed" && match.horse?.kind === "owner") {
+      await rememberWorkoutHorse({
+        linkId: data.id as string,
+        name: cleaned.name || String(link.horse_name ?? ""),
+        source: "losalamitos",
+        clipBreed: cleaned.breed ?? "Quarter Horse",
+      });
+    }
   }
-  const { data } = await supabase.from("racing_follows").select("user_id").eq("kind", "horse").eq("horse_id", horse.id);
-  return (data ?? []).map((row) => row.user_id as string);
+  return updated;
 }
 
 function withinWeek(workDate: string, now: Date) {
@@ -124,16 +173,111 @@ function withinWeek(workDate: string, now: Date) {
   return Number.isFinite(then) && now.getTime() - then <= 7 * 86400000;
 }
 
+/** Daily-run clips with a recent work date and a confirmed horse match may notify. Backfill never does. */
+export function shouldNotifyNewWorkout(input: { isBackfill: boolean; matchStatus: string; workDate: string; now: Date }) {
+  return !input.isBackfill && input.matchStatus === "confirmed" && !!input.workDate && withinWeek(input.workDate, input.now);
+}
+
+/** Stayblz users who own or follow the matched horse, minus anyone who muted that horse. */
+export async function workoutNoticePeople(input: { horse: MatchHorse | null; horseName: string; stubId: string | null }) {
+  const people = new Set<string>();
+  const muted = new Set<string>();
+  const horse = input.horse;
+  if (horse?.kind === "owner") {
+    const { data: owned } = await supabase.from("owner_horses").select("owner_id").eq("id", horse.id).maybeSingle();
+    if (owned?.owner_id) people.add(owned.owner_id as string);
+    const { data: coowners } = await supabase.from("owner_horse_members").select("account_id").eq("horse_id", horse.id).eq("status", "accepted");
+    for (const row of coowners ?? []) if (row.account_id) people.add(row.account_id as string);
+    const { data: barns } = await supabase.from("member_horses").select("stable_id").eq("owner_horse_id", horse.id);
+    const stableIds = [...new Set((barns ?? []).map((row) => row.stable_id as string).filter(Boolean))];
+    if (stableIds.length) {
+      const { data: members } = await supabase.from("stable_memberships").select("user_id").in("stable_id", stableIds);
+      for (const row of members ?? []) if (row.user_id) people.add(row.user_id as string);
+    }
+  }
+  if (horse?.kind === "racing") {
+    const { data: follows } = await supabase.from("racing_follows").select("user_id").eq("kind", "horse").eq("horse_id", horse.id);
+    for (const row of follows ?? []) if (row.user_id) people.add(row.user_id as string);
+  } else if (horse?.kind === "owner") {
+    const { data: racing } = await supabase.from("racing_horses").select("id,name").ilike("name", horse.name).limit(5);
+    const racingIds = (racing ?? []).filter((row) => String(row.name).toLowerCase() === horse.name.toLowerCase()).map((row) => row.id as string);
+    if (racingIds.length) {
+      const { data: follows } = await supabase.from("racing_follows").select("user_id").eq("kind", "horse").in("horse_id", racingIds);
+      for (const row of follows ?? []) if (row.user_id) people.add(row.user_id as string);
+    }
+  }
+  let virtualQuery = supabase.from("virtual_horses").select("id");
+  if (horse?.kind === "owner") virtualQuery = virtualQuery.eq("community_horse_id", horse.id);
+  else if (horse?.kind === "racing") virtualQuery = virtualQuery.eq("racing_horse_id", horse.id);
+  else virtualQuery = virtualQuery.ilike("name", input.horseName).limit(20);
+  const { data: virtual } = horse ? await virtualQuery : { data: [] };
+  const virtualIds = (virtual ?? []).map((row) => row.id as string);
+  if (virtualIds.length) {
+    const { data: followers } = await supabase.from("virtual_horse_followers").select("user_id,virtual_horse_id").in("virtual_horse_id", virtualIds);
+    for (const row of followers ?? []) if (row.user_id) people.add(row.user_id as string);
+    const { data: mutes } = await supabase.from("virtual_horse_mutes").select("user_id").in("horse_id", virtualIds);
+    for (const row of mutes ?? []) if (row.user_id) muted.add(row.user_id as string);
+  }
+  let stubId = input.stubId;
+  if (!stubId && input.horseName) {
+    const { data: stub } = await supabase.from("workout_index_horses").select("id").eq("name_key", compactKey(input.horseName)).maybeSingle();
+    stubId = (stub?.id as string | undefined) ?? null;
+  }
+  if (stubId) {
+    const { data: follows } = await supabase.from("workout_index_follows").select("user_id").eq("horse_id", stubId);
+    for (const row of follows ?? []) if (row.user_id) people.add(row.user_id as string);
+  }
+  return [...people].filter((id) => !muted.has(id));
+}
+
+async function notifyConfirmedWorkout(input: {
+  clipId: string;
+  horseName: string;
+  track: string;
+  horse: MatchHorse;
+  stubId: string | null;
+  workDate: string;
+  isBackfill: boolean;
+  now: Date;
+}) {
+  if (!shouldNotifyNewWorkout({ isBackfill: input.isBackfill, matchStatus: "confirmed", workDate: input.workDate, now: input.now })) return;
+  const people = await workoutNoticePeople({ horse: input.horse, horseName: input.horseName, stubId: input.stubId });
+  if (!people.length) return;
+  notify({
+    kind: "workout",
+    to: people,
+    title: `New workout video for ${input.horseName} at ${input.track}`,
+    body: `New workout video for ${input.horseName} at ${input.track}.`,
+    link: input.horse.kind === "owner" ? `/community/horses/${input.horse.id}` : `/tv/workouts/${input.clipId}`,
+    ref: `workout:${input.clipId}`,
+  });
+}
+
+function storedHorse(horse: LaHorse): LaHorse {
+  const cleaned = cleanHorseLabel(horse.name);
+  return {
+    ...horse,
+    name: cleaned.name || horse.name,
+    breed: cleaned.breed ?? horse.breed,
+  };
+}
+
 /** Store one Los Alamitos clip and link both horses on a two-horse set. */
-export async function storeLosAlamitosClip(clip: LaClip, horses: MatchHorse[], deps: IngestDeps) {
+export async function storeLosAlamitosClip(clip: LaClip, horses: MatchHorse[], deps: IngestDeps, stubs: WorkoutIndexAlias[] = [], isBackfill = false) {
   const externalId = /(\d{8}-\d+)\.(?:mov|wmv)/i.exec(clip.movUrl)?.[1] ?? "";
   if (!externalId) return null;
   const existing = await supabase.from("workout_clips").select("id").eq("source", "losalamitos").eq("external_id", externalId).maybeSingle();
   if (existing.data) return existing.data.id as string;
   const source = await fetchWithTimeout(deps.fetch, clip.movUrl, deps.fileTimeoutMs ?? FILE_DOWNLOAD_MS, { headers: { "User-Agent": LA_USER_AGENT } });
+  if (source.status === 404) {
+    console.log(`[workout-ingest] losalamitos ${clip.movUrl}: 404, skipped`);
+    return null;
+  }
   if (!source.ok) throw new Error(`download HTTP ${source.status}`);
   const raw = Buffer.from(await source.arrayBuffer());
   const coded = await deps.transcode(raw);
+  const listed = clip.horses.map(storedHorse);
+  const names = listed.map((horse) => horse.name);
   const base = `losalamitos/${externalId}`;
   await deps.upload(`${base}.mp4`, coded.mp4, "video/mp4");
   await deps.upload(`${base}.jpg`, coded.poster, "image/jpeg");
@@ -142,16 +286,16 @@ export async function storeLosAlamitosClip(clip: LaClip, horses: MatchHorse[], d
     .insert({
       source: "losalamitos",
       external_id: externalId,
-      title: clip.horses.map((horse) => horse.name).join(" & "),
-      horse_name: clip.horses.map((horse) => horse.name).join(" & ").slice(0, 200),
+      title: names.join(" & "),
+      horse_name: names.join(" & ").slice(0, 200),
       track: "Los Alamitos",
       breed: "Quarter Horse",
       category: "workouts",
       work_date: clip.workDate || null,
       set_number: clip.setNumber,
-      time_text: clip.horses.map((horse) => horse.time).filter(Boolean).join(" / "),
-      trainer: clip.horses.map((horse) => horse.trainer).filter(Boolean).join(" / "),
-      owner_name: clip.horses.map((horse) => horse.owner).filter(Boolean).join(" / "),
+      time_text: listed.map((horse) => horse.time).filter(Boolean).join(" / "),
+      trainer: listed.map((horse) => horse.trainer).filter(Boolean).join(" / "),
+      owner_name: listed.map((horse) => horse.owner).filter(Boolean).join(" / "),
       source_url: clip.movUrl,
       page_url: clip.pageUrl,
       credit: LA_CREDIT,
@@ -162,19 +306,15 @@ export async function storeLosAlamitosClip(clip: LaClip, horses: MatchHorse[], d
     .select("id")
     .single();
   if (error || !data) return null;
-  for (const horse of clip.horses) {
-    const match = chooseMatch({ name: horse.name, sire: horse.sire, dam: horse.dam, trainer: horse.trainer, track: "los alamitos" }, horses);
+  for (const horse of listed) {
+    const match = matchWorkoutProfile(horse.name, horses, stubs);
     const linked = await supabase.from("workout_clip_horses").insert({
       clip_id: data.id,
       horse_name: horse.name,
       gate: horse.gate ?? "",
       sire: horse.sire,
       dam: horse.dam,
-      owner_horse_id: match.horse?.kind === "owner" ? match.horse.id : null,
-      racing_horse_id: match.horse?.kind === "racing" ? match.horse.id : null,
-      match_status: match.status,
-      confidence: match.confidence,
-      second_key: match.secondKey,
+      ...linkFields(match),
     }).select("id").single();
     if (linked.data?.id) {
       await rememberWorkoutHorse({
@@ -182,27 +322,26 @@ export async function storeLosAlamitosClip(clip: LaClip, horses: MatchHorse[], d
         name: horse.name,
         source: "losalamitos",
         clipBreed: horse.breed ?? "Quarter Horse",
-        alreadyLinked: match.status !== "unmatched" && !!match.horse,
+        alreadyLinked: match.status === "suggested" && !!match.horse,
       });
     }
-    if (match.horse && match.status === "suggested" && clip.workDate && withinWeek(clip.workDate, deps.now)) {
-      const people = await followersOf(match.horse);
-      if (people.length) {
-        notify({
-          kind: "workout",
-          to: people,
-          title: `Workout video for ${horse.name}`,
-          body: `Los Alamitos posted a workout that may be ${horse.name}. It is a suggestion until you confirm it. ${LA_CREDIT}.`,
-          link: `/tv/workouts/${data.id}`,
-          ref: `workout:${data.id}:${match.horse.id}`,
-        });
-      }
+    if (match.horse && match.status === "confirmed" && clip.workDate) {
+      await notifyConfirmedWorkout({
+        clipId: data.id as string,
+        horseName: horse.name,
+        track: "Los Alamitos",
+        horse: match.horse,
+        stubId: match.stubId,
+        workDate: clip.workDate,
+        isBackfill,
+        now: deps.now,
+      });
     }
   }
   return data.id as string;
 }
 
-export async function ingestLosAlamitos(deps: IngestDeps = realDeps(), dates?: string[]) {
+export async function ingestLosAlamitos(deps: IngestDeps = realDeps(), dates?: string[], opts?: { isBackfill?: boolean }) {
   if (!featureOn("workoutVideos")) return { skipped: "flag" as const, saved: 0 };
   const ffmpegOk = await (deps.ffmpegOk ?? ffmpegAvailable)();
   if (!ffmpegOk) {
@@ -219,8 +358,10 @@ export async function ingestLosAlamitos(deps: IngestDeps = realDeps(), dates?: s
     return { skipped: "robots" as const, saved: 0 };
   }
   const state = await supabase.from("workout_ingest_state").select("backfill_done").eq("source", "losalamitos").maybeSingle();
-  const list = dates ?? recentWorkDates(state.data?.backfill_done ? 2 : 90, deps.now);
+  const isBackfill = opts?.isBackfill ?? (!dates && !state.data?.backfill_done);
+  const list = dates ?? recentWorkDates(state.data?.backfill_done ? laDailyLookbackDays() : LA_BACKFILL_DAYS, deps.now);
   const horses = await loadHorses();
+  const stubs = await loadWorkoutIndexAliases();
   let saved = 0;
   let lastError: string | null = null;
   let stop = false;
@@ -240,7 +381,7 @@ export async function ingestLosAlamitos(deps: IngestDeps = realDeps(), dates?: s
     for (const clip of clips) {
       await deps.sleep(GAP_MS);
       try {
-        const id = await storeLosAlamitosClip(clip, horses, deps);
+        const id = await storeLosAlamitosClip(clip, horses, deps, stubs, isBackfill);
         if (id) saved += 1;
       } catch (error) {
         lastError = failureLine("losalamitos", clip.movUrl, error);
@@ -251,7 +392,8 @@ export async function ingestLosAlamitos(deps: IngestDeps = realDeps(), dates?: s
       }
     }
   }
-  // A failed clip is not stored, so the 90-day walk runs again. Clips already stored are skipped by external id.
+  await rematchUnmatchedWorkoutHorses(horses, await loadWorkoutIndexAliases());
+  // A failed clip is not stored, so the 90-day walk runs again. A 404 is skipped and does not keep the walk open.
   await stampSource("losalamitos", { backfill_done: lastError === null, last_error: lastError }, deps.now);
   return { skipped: null, saved };
 }
