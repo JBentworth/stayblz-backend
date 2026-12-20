@@ -53,10 +53,10 @@ export interface HorseCard {
   damSire: string;
   /** Race data and published racing pages. Omitted from a stable horse (that trainer field is private). */
   trainer: string | null;
-  starts: number;
-  wins: number;
+  starts: number | null;
+  wins: number | null;
   /** Top-three finishes. Race data uses the 30-day window when the index has the horse, otherwise the race log. */
-  top3: number;
+  top3: number | null;
   earnings: number | null;
   recentRaces: number;
   /** `30-day` when the figures are the race-data window; `career` when they come from the saved log or racing results. */
@@ -590,7 +590,7 @@ export function horseCardDescription(card: HorseCard) {
   if (card.trainer) bits.push(`trainer ${card.trainer}`);
   if (card.starts) {
     const window = card.statsWindow === "30-day" ? " in the last 30 days" : "";
-    bits.push(`${card.starts} start${card.starts === 1 ? "" : "s"}, ${card.wins} win${card.wins === 1 ? "" : "s"}, ${card.top3} top 3${window}`);
+    bits.push(`${card.starts} start${card.starts === 1 ? "" : "s"}, ${card.wins ?? 0} win${card.wins === 1 ? "" : "s"}, ${card.top3 ?? 0} top 3${window}`);
   }
   if (card.earnings !== null && card.earnings > 0) bits.push(`$${(card.earnings).toLocaleString("en-US")} earnings`);
   bits.push("Stayblz");

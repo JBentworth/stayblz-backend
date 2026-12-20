@@ -29,6 +29,8 @@ import {
   type HorseCard,
 } from "../lib/horseShare";
 import { loadClaimValueProfile } from "../lib/claimValueProfile";
+import { fillRaceDataHeader } from "../lib/publicHorseCard";
+import { loadPublicHorseHistory } from "../lib/publicHorseHistory";
 
 const router = Router();
 const readLimit = authLimit("public-horse", 300, 60_000);
@@ -76,12 +78,14 @@ export function cardJson(card: HorseCard, ref: string | null) {
     profilePath: card.profilePath,
     sharedBy: card.sharedBy,
     shareUrl: horseShareUrl(card.id, ref, null),
+    photo: null as { url: string; credit: string | null; sourceUrl: string | null; verifiedMatch: true } | null,
   };
 }
 
 export async function sendHorseCard(req: Request, res: Response) {
-  const card = await publicHorse(req.params.id, refOf(req));
-  if (!card) return missing(res);
+  const loaded = await publicHorse(req.params.id, refOf(req));
+  if (!loaded) return missing(res);
+  const card = loaded.source === "race_data" ? (await fillRaceDataHeader(loaded)).card : loaded;
   const page = horseShareUrl(card.id, refOf(req), sourceOf(req));
   res.setHeader("Content-Type", "text/html; charset=utf-8");
   res.setHeader("Cache-Control", "public, max-age=300");
@@ -93,10 +97,13 @@ router.get(
   "/:id/share",
   readLimit,
   asyncRoute(async (req, res) => {
-    const card = await publicHorse(req.params.id, refOf(req));
-    if (!card) return missing(res);
+    const loaded = await publicHorse(req.params.id, refOf(req));
+    if (!loaded) return missing(res);
+    const filled = loaded.source === "race_data" ? await fillRaceDataHeader(loaded) : { card: loaded, photo: null };
+    const card = filled.card;
     res.set("Cache-Control", "public, max-age=60");
     const body = cardJson(card, refOf(req)) as Record<string, unknown>;
+    body.photo = filled.photo;
     const value = await loadClaimValueProfile({ horseId: req.params.id, horseName: card.name }).catch(() => null);
     if (value?.stored) body.claimValue = value;
     res.json(body);
@@ -196,10 +203,27 @@ export const racingHorseShare = [
   asyncRoute(async (req: Request, res: Response) => {
     const code = typeof req.query.code === "string" ? req.query.code : "";
     const name = typeof req.query.name === "string" ? req.query.name : "";
-    const card = await publicRaceByName(code, name, refOf(req));
-    if (!card) return missing(res);
+    const loaded = await publicRaceByName(code, name, refOf(req));
+    if (!loaded) return missing(res);
+    const filled = await fillRaceDataHeader(loaded);
     res.set("Cache-Control", "public, max-age=60");
-    res.json(cardJson(card, refOf(req)));
+    const body = cardJson(filled.card, refOf(req)) as Record<string, unknown>;
+    body.photo = filled.photo;
+    res.json(body);
+  }),
+] as const;
+
+/** GET /api/public/racing-horses/history?code=&name= — stored races, clips, and career stats. No sign-in. */
+export const racingHorseHistory = [
+  readLimit,
+  asyncRoute(async (req: Request, res: Response) => {
+    const code = typeof req.query.code === "string" ? req.query.code : "";
+    const name = typeof req.query.name === "string" ? req.query.name : "";
+    if (!code.trim() || !name.trim()) return res.status(400).json({ error: "Choose a race code and a horse name." });
+    const history = await loadPublicHorseHistory(code, name);
+    if (!history) return res.status(400).json({ error: "Choose gallops or harness and a horse name." });
+    res.set("Cache-Control", "public, max-age=60");
+    res.json(history);
   }),
 ] as const;
 
