@@ -388,6 +388,8 @@ const MIGRATIONS = [
   "202612280007_speed_read_indexes.sql",
   // Not applied to production. Race briefing projections wait until this table is applied. Reads no-op without it.
   "202612280008_ai_race_briefing_outcomes.sql",
+  // Not applied to production. Personalized Claim Game scout rules for weekly Top 20 picks.
+  "202612280009_claim_game_scout_rules.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */
