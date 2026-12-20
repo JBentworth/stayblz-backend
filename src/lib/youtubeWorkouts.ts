@@ -33,7 +33,13 @@ export type PlaylistVideo = {
   title: string;
   published: string;
   channelId: string;
+  description: string;
 };
+
+export function playlistNextPageToken(json: unknown): string | null {
+  const token = obj(json).nextPageToken;
+  return typeof token === "string" && token.trim() ? token.trim() : null;
+}
 
 const obj = (value: unknown): Record<string, unknown> => (value && typeof value === "object" ? (value as Record<string, unknown>) : {});
 
@@ -48,9 +54,10 @@ export function parsePlaylistItems(json: unknown): PlaylistVideo[] {
     const title = snippet.title;
     const published = snippet.publishedAt;
     const channelId = snippet.channelId;
+    const description = typeof snippet.description === "string" ? snippet.description : "";
     if (typeof videoId !== "string" || !/^[A-Za-z0-9_-]{11}$/.test(videoId)) continue;
     if (typeof title !== "string" || typeof published !== "string" || typeof channelId !== "string") continue;
-    out.push({ videoId, title: title.slice(0, 200), published, channelId });
+    out.push({ videoId, title: title.slice(0, 200), published, channelId, description: description.slice(0, 8000) });
   }
   return out;
 }

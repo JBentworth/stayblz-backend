@@ -62,7 +62,7 @@ import stallionRoutes from "./routes/stallions";
 import publicStallionRoutes from "./routes/stallionsPublic";
 import publicMarketplaceRoutes from "./routes/marketplacePublic";
 import publicPostRoutes from "./routes/publicPosts";
-import publicHorseRoutes, { horsePage, racingHorseShare, sendBrand } from "./routes/publicHorses";
+import publicHorseRoutes, { horsePage, racingHorseHistory, racingHorseShare, sendBrand } from "./routes/publicHorses";
 import dashboardGrowthRoutes from "./routes/dashboardGrowth";
 import teamTaskRoutes from "./routes/teamTasks";
 import auctionPublicRoutes, { auctionAdminRouter, communitySalesHistory, horseCatalogPages, horseSalesHistory, stallionSalesHistory } from "./routes/auction";
@@ -305,6 +305,7 @@ app.use("/api/public/posts", publicPostRoutes);
 // Public horse cards (stable horses, racing horses, and Virtual Stable race-data horses) and the unfurl image.
 app.get("/api/public/brand.png", sendBrand);
 app.get("/api/public/racing-horses/share", ...racingHorseShare);
+app.get("/api/public/racing-horses/history", ...racingHorseHistory);
 app.use("/api/public/horses", publicHorseRoutes);
 app.use("/api/features", featureRoutes);
 app.use("/api/public/invites", carePublic);

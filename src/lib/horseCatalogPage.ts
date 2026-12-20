@@ -10,6 +10,7 @@ import { auctionNameKey } from "./auction/facts";
 import { parentForDisplay } from "./parentage";
 import { publicHorse, parseRaceKey, publicHorseName } from "./horseShare";
 import { nameKey } from "./stallionPedigree";
+import { loadPublicHorseHistory } from "./publicHorseHistory";
 
 type DbError = { code?: string; message?: string } | null | undefined;
 type Row = Record<string, unknown>;
@@ -731,6 +732,26 @@ export async function assembleCatalogData(horse: ResolvedCatalogHorse): Promise<
     const owned = await ownerStarts(horse.ownerHorseId);
     if (owned.error) return { data: {}, officialPdfUrl: auction.officialPdfUrl, error: owned.error };
     starts = owned.starts;
+  }
+  if (!starts.length && horse.name) {
+    const race = parseRaceKey(horse.id);
+    const codes = race ? [race.code] : (["gallops", "harness"] as const);
+    for (const code of codes) {
+      const history = await loadPublicHorseHistory(code, horse.name).catch(() => null);
+      const finished = (history?.races ?? []).filter((row) => row.status === "finished" && row.finishPosition != null);
+      if (!finished.length) continue;
+      starts = finished.map((row) => ({
+        date: row.date,
+        track: row.track,
+        raceName: row.raceClass,
+        raceType: null,
+        grade: null,
+        finish: row.finishPosition,
+        earnings: null,
+        source: "stored_race_history",
+      }));
+      break;
+    }
   }
 
   const raceRecord = recordFromStarts(starts);
