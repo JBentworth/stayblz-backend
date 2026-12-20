@@ -89,13 +89,14 @@ test("warm Claim Game board and weekly picks reuse the built board and keep watc
   });
   assert.equal(imported.status, 201, JSON.stringify(imported.data));
 
-  const reads = { briefs: 0, watch: 0, actions: 0, entries: 0 };
+  const reads = { briefs: 0, watch: 0, actions: 0, entries: 0, rules: 0 };
   const originalFrom = supabase.from.bind(supabase);
   supabase.from = (table) => {
     if (table === "claim_game_scout_briefs") reads.briefs += 1;
     if (table === "claim_game_watchlist") reads.watch += 1;
     if (table === "claim_game_value_actions") reads.actions += 1;
     if (table === "claim_game_value_entries") reads.entries += 1;
+    if (table === "claim_game_scout_rules") reads.rules += 1;
     return originalFrom(table);
   };
 
@@ -122,6 +123,7 @@ test("warm Claim Game board and weekly picks reuse the built board and keep watc
     assert.equal(reads.watch, afterWarm.watch, "warm board re-read the watchlist");
     assert.equal(reads.actions, afterWarm.actions, "warm board re-read review rows");
     assert.equal(reads.entries, afterWarm.entries, "warm board rebuilt the shared horses");
+    assert.equal(reads.rules, afterWarm.rules, "warm picks re-read scout rules");
     assert.equal(summary.data.summaryOnly === true || Array.isArray(summary.data.standouts), true);
     assert.equal(page.data.limit, 60);
     assert.equal(page.data.offset, 0);

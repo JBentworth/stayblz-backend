@@ -1,8 +1,14 @@
 # Warm Claim Game board, weekly picks, and dashboard growth
 
-Pre-merge `main` on 2026-12-20 was `21c86de9935c0ebaa3cfa7e5ebbb05e0e506ca57`. A warm Claim Game board or weekly picks read reuses the shared board and the last scout briefs, watchlist, and review rows. Those member rows are dropped when that person watches, unwatches, or changes a status. Dashboard growth keeps the last saved answer, a visit updates the since-last-visit lines on that saved answer, and a visit no longer clears alerts, messages, or unread counts. Checklist dismiss updates the saved growth answer. A Getting Started event still drops only the growth answer so the next read shows the new step. No migration.
+Pre-merge `main` on 2026-12-20 was `872c01cda4877938e3604f60acc1179ff787c477`. A warm Claim Game board or weekly picks read reuses the shared board and the last scout briefs, watchlist, review rows, and scout rules. Those member rows are dropped when that person watches, unwatches, changes a status, or saves scout rules. Dashboard growth keeps the last saved answer, a visit updates the since-last-visit lines on that saved answer, and a visit no longer clears alerts, messages, or unread counts. Checklist dismiss updates the saved growth answer. A Getting Started event still drops only the growth answer so the next read shows the new step. No migration.
 
-To roll this back, deploy `21c86de9935c0ebaa3cfa7e5ebbb05e0e506ca57` and reload. No tables change.
+To roll this back, deploy `872c01cda4877938e3604f60acc1179ff787c477` and reload. No tables change.
+
+# Claim Game scout rules for weekly Top 20 picks
+
+Pre-merge `main` on 2026-12-20 was `21c86de9935c0ebaa3cfa7e5ebbb05e0e506ca57`. Personalized scout rules let a member choose sex, black-type, starts, age, and claiming-price bounds for `GET /api/claim-game/picks`. Exact matches rank first; closest matches backfill to 20 with `matchType` and `missedRules`. Preferences are `GET`/`PUT /api/claim-game/preferences`. Migration `migrations/202612280009_claim_game_scout_rules.sql` is not applied by deploy. Reads and writes fall back to defaults when the table is missing.
+
+To roll this back, deploy `21c86de9935c0ebaa3cfa7e5ebbb05e0e506ca57` and reload. If the table was applied, after this code is no longer deployed apply `migrations/202612280009_claim_game_scout_rules.down.sql`. That drops only `claim_game_scout_rules`. It does not delete consents, watchlists, value reports, or accounts.
 
 # Claim Game Top 20 watch, stakes, and claiming copy
 
