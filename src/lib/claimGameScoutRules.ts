@@ -1,5 +1,6 @@
 import { supabase } from "./supabase";
 import { schemaMissing, warnOnce } from "./schemaGap";
+import { forgetUserKey, rememberUser } from "./userCache";
 import type { BoardEntry } from "./claimGame";
 
 type Row = Record<string, any>;
@@ -327,7 +328,7 @@ export function rulesFromQuery(query: Record<string, unknown>): ScoutRules | nul
   return validated;
 }
 
-export async function loadScoutRules(userId: string): Promise<ScoutRules> {
+async function readScoutRules(userId: string): Promise<ScoutRules> {
   try {
     const { data, error } = await supabase.from("claim_game_scout_rules").select("rules_json").eq("user_id", userId).maybeSingle();
     if (error) {
@@ -346,6 +347,10 @@ export async function loadScoutRules(userId: string): Promise<ScoutRules> {
     }
     return cloneRules(DEFAULT_SCOUT_RULES);
   }
+}
+
+export async function loadScoutRules(userId: string): Promise<ScoutRules> {
+  return cloneRules(await rememberUser(userId, "claim-scout-rules", () => readScoutRules(userId)));
 }
 
 export async function saveScoutRules(
@@ -367,6 +372,7 @@ export async function saveScoutRules(
       }
       return { error: "Those scout rules couldn't be saved. Try again.", code: "rules_save_failed" };
     }
+    forgetUserKey(userId, "claim-scout-rules");
     return {
       rules: mergeScoutRules((saved.data as Row | null)?.rules_json ?? rules),
       defaults: cloneRules(DEFAULT_SCOUT_RULES),
