@@ -2,6 +2,7 @@ import { supabase } from "./supabase";
 import { schemaMissing } from "./schemaGap";
 import { foldHorseName, type GroundRace, type GroundRunner } from "./stayblzAiGrounding";
 import { StayblzAiUnavailable } from "./stayblzAiEngine";
+import { horseNameKey } from "./claimValueProfile";
 
 /**
  * Extra stored facts for a race briefing. A missing table is an empty list.
@@ -129,6 +130,45 @@ function money(value: unknown) {
   return Number.isFinite(amount) && amount >= 0 ? amount : null;
 }
 
+function uniqueNames(names: string[], max: number) {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const name of names) {
+    const trimmed = name.trim();
+    if (trimmed.length < 2 || trimmed.includes(",")) continue;
+    const key = foldHorseName(trimmed);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    out.push(trimmed);
+    if (out.length >= max) break;
+  }
+  return out;
+}
+
+function formfavHorseKeys(names: string[]) {
+  const keys: string[] = [];
+  for (const name of names) {
+    const folded = name.trim().replace(/\s+/g, " ").toLowerCase();
+    keys.push(`gallops|${folded}`, `harness|${folded}`);
+  }
+  return [...new Set(keys.filter((key) => key.length >= 3))];
+}
+
+function orIlike(column: string, names: string[]) {
+  return names.map((name) => `${column}.ilike.${name}`).join(",");
+}
+
+async function rowsIn(table: string, column: string, values: string[], select: string, limit: number) {
+  if (!values.length) return [] as Row[];
+  return rows(() => supabase.from(table).select(select).in(column, values).limit(limit));
+}
+
+async function rowsOrIlike(table: string, column: string, names: string[], select: string, limit: number) {
+  if (!names.length) return [] as Row[];
+  if (names.length === 1) return rows(() => supabase.from(table).select(select).ilike(column, names[0]).limit(limit));
+  return rows(() => supabase.from(table).select(select).or(orIlike(column, names)).limit(limit));
+}
+
 function objectText(value: unknown, keys: string[], max: number) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return null;
   const row = value as Row;
@@ -139,22 +179,24 @@ function objectText(value: unknown, keys: string[], max: number) {
   return null;
 }
 
+const CLAIM_HISTORY_COLUMNS =
+  "horse_name,track_name,race_date,race_number,claiming_price,sire,dam,dam_sire,age,sex,record_text,earnings_usd,own_black_type_text,first_dam,sales_history,why_value,layoff,risk_flags";
+
 export async function loadClaimHistory(horseNames: string[]) {
-  const names = [...new Set(horseNames.map((name) => name.trim()).filter(Boolean))];
+  const names = uniqueNames(horseNames, 20);
   if (!names.length) return [] as Row[];
-  const found: Row[] = [];
-  for (const name of names.slice(0, 20)) {
-    const part = await rows(() =>
-      supabase
-        .from("claim_game_value_entries")
-        .select("horse_name,track_name,race_date,race_number,claiming_price,sire,dam,dam_sire,age,sex,record_text,earnings_usd,own_black_type_text,first_dam,sales_history,why_value,layoff,risk_flags")
-        .ilike("horse_name", name)
-        .order("race_date", { ascending: false })
-        .limit(6),
-    );
-    found.push(...part);
-  }
-  return found;
+  const keys = [...new Set(names.map((name) => horseNameKey(name)).filter(Boolean))];
+  const keyed = await supabase
+    .from("claim_game_value_entries")
+    .select(CLAIM_HISTORY_COLUMNS)
+    .in("name_key", keys)
+    .order("race_date", { ascending: false })
+    .limit(120);
+  if (!keyed.error) return (keyed.data ?? []) as Row[];
+  if (!schemaMissing(keyed.error)) throw new StayblzAiUnavailable();
+  return rows(() =>
+    supabase.from("claim_game_value_entries").select(CLAIM_HISTORY_COLUMNS).or(orIlike("horse_name", names)).order("race_date", { ascending: false }).limit(120),
+  );
 }
 
 export async function loadScoutBriefs(trackName: string, raceDate: string, raceNumber: number) {
@@ -170,16 +212,17 @@ export async function loadScoutBriefs(trackName: string, raceDate: string, raceN
   return found.filter((row) => row.published !== false && (!row.track_name || foldTrack(String(row.track_name)) === want));
 }
 
+const HIP_SALE_COLUMNS = "id,sale_id,hip,horse_name,sire,dam,damsire,dam_produce,family_black_type,name_key,sire_key,dam_key";
+
 export async function loadSalesForNames(horseNames: string[], parentNames: string[]) {
-  const names = [...new Set([...horseNames, ...parentNames].map((name) => name.trim()).filter((name) => name.length >= 2))];
+  const names = uniqueNames([...horseNames, ...parentNames], 30);
   if (!names.length) return [] as SaleFact[];
-  const hips: Row[] = [];
-  for (const name of names.slice(0, 30)) {
-    const asHorse = await rows(() => supabase.from("auction_hips").select("id,sale_id,hip,horse_name,sire,dam,damsire,dam_produce,family_black_type").ilike("horse_name", name).limit(8));
-    const asSire = await rows(() => supabase.from("auction_hips").select("id,sale_id,hip,horse_name,sire,dam,damsire,dam_produce,family_black_type").ilike("sire", name).limit(6));
-    const asDam = await rows(() => supabase.from("auction_hips").select("id,sale_id,hip,horse_name,sire,dam,damsire,dam_produce,family_black_type").ilike("dam", name).limit(6));
-    hips.push(...asHorse, ...asSire, ...asDam);
-  }
+  const [asHorse, asSire, asDam] = await Promise.all([
+    rowsOrIlike("auction_hips", "horse_name", names, HIP_SALE_COLUMNS, 160),
+    rowsOrIlike("auction_hips", "sire", names, HIP_SALE_COLUMNS, 120),
+    rowsOrIlike("auction_hips", "dam", names, HIP_SALE_COLUMNS, 120),
+  ]);
+  const hips = [...asHorse, ...asSire, ...asDam];
   const unique = new Map(hips.map((row) => [String(row.id), row]));
   const ids = [...unique.keys()];
   if (!ids.length) return [] as SaleFact[];
@@ -199,15 +242,6 @@ export async function loadSalesForNames(horseNames: string[], parentNames: strin
       horseName: text(hip?.horse_name, 80),
     };
   });
-}
-
-export async function loadSireFees(sireNames: string[]) {
-  const profiles = await loadSireProfiles(sireNames);
-  const fees = new Map<string, number>();
-  for (const [key, profile] of profiles) {
-    if (profile.feeDollars != null) fees.set(key, profile.feeDollars);
-  }
-  return fees;
 }
 
 export async function loadSireProfiles(sireNames: string[]) {
@@ -240,30 +274,41 @@ function jsonNote(value: unknown, max: number) {
 }
 
 export async function loadCatalogFamily(horseNames: string[]) {
-  const names = [...new Set(horseNames.map((name) => name.trim()).filter(Boolean))];
+  const names = uniqueNames(horseNames, 20);
+  const hips = await rowsOrIlike("auction_hips", "horse_name", names, "horse_name,sire,dam,damsire,dam_produce,family_black_type", 80);
   const found: CatalogFamily[] = [];
-  for (const name of names.slice(0, 20)) {
-    const hips = await rows(() =>
-      supabase.from("auction_hips").select("horse_name,sire,dam,damsire,dam_produce,family_black_type").ilike("horse_name", name).limit(4),
-    );
-    for (const hip of hips) {
-      found.push({
-        horseName: text(hip.horse_name, 80),
-        sire: text(hip.sire, 80),
-        dam: text(hip.dam, 80),
-        damsire: text(hip.damsire, 80),
-        damProduce: jsonNote(hip.dam_produce, 400),
-        familyBlackType: jsonNote(hip.family_black_type, 400),
-      });
-    }
+  for (const hip of hips) {
+    found.push({
+      horseName: text(hip.horse_name, 80),
+      sire: text(hip.sire, 80),
+      dam: text(hip.dam, 80),
+      damsire: text(hip.damsire, 80),
+      damProduce: jsonNote(hip.dam_produce, 400),
+      familyBlackType: jsonNote(hip.family_black_type, 400),
+    });
   }
   return found;
 }
 
-async function horseByName(name: string | null) {
+export type FamilyHorse = { name: string; sire: string | null; dam: string | null; damSire: string | null };
+
+export async function loadFamilyHorses(names: string[]) {
+  const wanted = uniqueNames(names, 40);
+  const found = await rowsOrIlike("racing_horses", "name", wanted, "id,name,sire,dam,dam_sire", 80);
+  const map = new Map<string, FamilyHorse>();
+  for (const row of found) {
+    const name = text(row.name, 80);
+    if (!name) continue;
+    const key = foldHorseName(name);
+    if (!wanted.some((want) => foldHorseName(want) === key) || map.has(key)) continue;
+    map.set(key, { name, sire: text(row.sire, 80), dam: text(row.dam, 80), damSire: text(row.dam_sire, 80) });
+  }
+  return map;
+}
+
+function horseFromMap(map: Map<string, FamilyHorse>, name: string | null) {
   if (!name) return null;
-  const found = await rows(() => supabase.from("racing_horses").select("id,name,sire,dam,dam_sire").ilike("name", name).limit(4));
-  return found.find((row) => foldHorseName(String(row.name ?? "")) === foldHorseName(name)) ?? null;
+  return map.get(foldHorseName(name)) ?? null;
 }
 
 function moneyLabel(value: number | null) {
@@ -278,19 +323,20 @@ function saleLine(sale: SaleFact) {
 
 const NOT_ON_FILE = "Not on file";
 
-export async function buildBloodstock(input: {
+export function buildBloodstock(input: {
   runner: GroundRunner;
   claimRows: Row[];
   sales: SaleFact[];
   catalog: CatalogFamily[];
   sireProfiles: Map<string, SireProfile>;
+  familyHorses: Map<string, FamilyHorse>;
   publicBloodstock?: Partial<Bloodstock> | null;
-}): Promise<Bloodstock> {
+}): Bloodstock {
   const claim = input.claimRows.find((row) => foldHorseName(String(row.horse_name ?? "")) === foldHorseName(input.runner.horseName)) ?? null;
   const catalog = input.catalog.find((row) => row.horseName && foldHorseName(row.horseName) === foldHorseName(input.runner.horseName)) ?? null;
   const sireName = input.runner.sire ?? text(claim?.sire, 80) ?? catalog?.sire ?? null;
   const damName = input.runner.dam ?? text(claim?.dam, 80) ?? catalog?.dam ?? null;
-  const damHorse = await horseByName(damName);
+  const damHorse = horseFromMap(input.familyHorses, damName);
   const broodmareSire = input.runner.damSire ?? text(claim?.dam_sire, 80) ?? catalog?.damsire ?? text(damHorse?.sire, 80) ?? null;
   const secondDamName = text(damHorse?.dam, 80);
   const sireProfile = sireName ? input.sireProfiles.get(foldHorseName(sireName)) ?? null : null;
@@ -322,7 +368,7 @@ export async function buildBloodstock(input: {
     text(firstDam.catalog_dam_notes, 240),
     catalog?.damProduce,
   ].filter(Boolean);
-  const secondDamHorse = await horseByName(secondDamName);
+  const secondDamHorse = horseFromMap(input.familyHorses, secondDamName);
   const secondDamBits = [
     secondDamName,
     text(secondDamHorse?.sire, 80) ? `sire ${text(secondDamHorse?.sire, 80)}` : "",
@@ -359,45 +405,88 @@ export async function buildBloodstock(input: {
   };
 }
 
-async function startsForHorse(runner: GroundRunner): Promise<StartFact[]> {
-  const starts: StartFact[] = [];
-  if (runner.horseId) {
-    const history = await rows(() =>
-      supabase
-        .from("racing_horse_history")
-        .select("race_date,track_name,race_number,finish_position,field_size,distance_value,distance_unit,surface")
-        .eq("horse_id", runner.horseId)
-        .order("race_date", { ascending: false })
-        .limit(8),
-    );
-    for (const row of history) {
-      const raceDate = text(row.race_date, 10);
-      if (!raceDate) continue;
-      starts.push({
-        raceDate,
-        trackName: text(row.track_name, 80),
-        raceNumber: Number.isInteger(Number(row.race_number)) ? Number(row.race_number) : null,
-        finish: Number.isInteger(Number(row.finish_position)) ? Number(row.finish_position) : null,
-        fieldSize: Number.isInteger(Number(row.field_size)) ? Number(row.field_size) : null,
-        distance: row.distance_value == null ? null : `${row.distance_value} ${text(row.distance_unit, 12) ?? ""}`.trim(),
-        surface: text(row.surface, 20),
-      });
-    }
-    const runners = await rows(() =>
-      supabase.from("racing_runners").select("race_id,finish_position,scratched").eq("horse_id", runner.horseId).limit(20),
-    );
-    const raceIds = [...new Set(runners.map((row) => String(row.race_id)).filter(Boolean))];
-    if (raceIds.length) {
-      const races = await rows(() => supabase.from("racing_races").select("id,day_id,race_number,status,distance_value,distance_unit,surface").in("id", raceIds).limit(20));
-      const official = races.filter((row) => row.status === "official");
-      const dayIds = [...new Set(official.map((row) => String(row.day_id)).filter(Boolean))];
-      const days = dayIds.length ? await rows(() => supabase.from("racing_days").select("id,track_id,race_date,status").in("id", dayIds).eq("status", "published").limit(20)) : [];
-      const trackIds = [...new Set(days.map((row) => String(row.track_id)).filter(Boolean))];
-      const tracks = trackIds.length ? await rows(() => supabase.from("racing_tracks").select("id,name").in("id", trackIds).limit(20)) : [];
-      const dayById = new Map(days.map((row) => [String(row.id), row]));
-      const trackById = new Map(tracks.map((row) => [String(row.id), text(row.name, 80)]));
-      const raceById = new Map(official.map((row) => [String(row.id), row]));
-      for (const row of runners) {
+function startFromHistory(row: Row): StartFact | null {
+  const raceDate = text(row.race_date, 10);
+  if (!raceDate) return null;
+  return {
+    raceDate,
+    trackName: text(row.track_name, 80),
+    raceNumber: Number.isInteger(Number(row.race_number)) ? Number(row.race_number) : null,
+    finish: Number.isInteger(Number(row.finish_position)) ? Number(row.finish_position) : null,
+    fieldSize: Number.isInteger(Number(row.field_size)) ? Number(row.field_size) : null,
+    distance: row.distance_value == null ? null : `${row.distance_value} ${text(row.distance_unit, 12) ?? ""}`.trim(),
+    surface: text(row.surface, 20),
+  };
+}
+
+async function loadStartsByHorse(runners: GroundRunner[]) {
+  const startsByHorse = new Map<string, StartFact[]>();
+  for (const runner of runners) startsByHorse.set(foldHorseName(runner.horseName), []);
+  const horseIds = [...new Set(runners.map((runner) => runner.horseId).filter((id): id is string => !!id))];
+  const names = uniqueNames(runners.map((runner) => runner.horseName), 20);
+  const keys = formfavHorseKeys(names);
+  const [history, storedRunners, saved] = await Promise.all([
+    horseIds.length
+      ? rows(() =>
+          supabase
+            .from("racing_horse_history")
+            .select("horse_id,race_date,track_name,race_number,finish_position,field_size,distance_value,distance_unit,surface")
+            .in("horse_id", horseIds)
+            .order("race_date", { ascending: false })
+            .limit(160),
+        )
+      : Promise.resolve([] as Row[]),
+    horseIds.length ? rows(() => supabase.from("racing_runners").select("horse_id,race_id,finish_position,scratched").in("horse_id", horseIds).limit(200)) : Promise.resolve([] as Row[]),
+    keys.length
+      ? rows(() =>
+          supabase
+            .from("formfav_entries")
+            .select("horse_key,horse_name,race_date,slug,race_number,position,scratched")
+            .in("horse_key", keys)
+            .order("race_date", { ascending: false })
+            .limit(160),
+        )
+      : Promise.resolve([] as Row[]),
+  ]);
+  const historyById = new Map<string, Row[]>();
+  for (const row of history) {
+    const id = String(row.horse_id ?? "");
+    const list = historyById.get(id) ?? [];
+    list.push(row);
+    historyById.set(id, list);
+  }
+  const raceIds = [...new Set(storedRunners.map((row) => String(row.race_id)).filter(Boolean))];
+  const races = raceIds.length ? await rows(() => supabase.from("racing_races").select("id,day_id,race_number,status,distance_value,distance_unit,surface").in("id", raceIds).limit(200)) : [];
+  const official = races.filter((row) => row.status === "official");
+  const dayIds = [...new Set(official.map((row) => String(row.day_id)).filter(Boolean))];
+  const days = dayIds.length ? await rows(() => supabase.from("racing_days").select("id,track_id,race_date,status").in("id", dayIds).eq("status", "published").limit(200)) : [];
+  const trackIds = [...new Set(days.map((row) => String(row.track_id)).filter(Boolean))];
+  const tracks = trackIds.length ? await rows(() => supabase.from("racing_tracks").select("id,name").in("id", trackIds).limit(80)) : [];
+  const dayById = new Map(days.map((row) => [String(row.id), row]));
+  const trackById = new Map(tracks.map((row) => [String(row.id), text(row.name, 80)]));
+  const raceById = new Map(official.map((row) => [String(row.id), row]));
+  const runnersByHorseId = new Map<string, Row[]>();
+  for (const row of storedRunners) {
+    const id = String(row.horse_id ?? "");
+    const list = runnersByHorseId.get(id) ?? [];
+    list.push(row);
+    runnersByHorseId.set(id, list);
+  }
+  const savedByKey = new Map<string, Row[]>();
+  for (const row of saved) {
+    const key = String(row.horse_key ?? "");
+    const list = savedByKey.get(key) ?? [];
+    list.push(row);
+    savedByKey.set(key, list);
+  }
+  for (const runner of runners) {
+    const starts = startsByHorse.get(foldHorseName(runner.horseName)) ?? [];
+    if (runner.horseId) {
+      for (const row of (historyById.get(runner.horseId) ?? []).slice(0, 8)) {
+        const start = startFromHistory(row);
+        if (start) starts.push(start);
+      }
+      for (const row of runnersByHorseId.get(runner.horseId) ?? []) {
         if (row.scratched === true) continue;
         const race = raceById.get(String(row.race_id));
         const day = race ? dayById.get(String(race.day_id)) : null;
@@ -416,77 +505,99 @@ async function startsForHorse(runner: GroundRunner): Promise<StartFact[]> {
         });
       }
     }
+    for (const key of formfavHorseKeys([runner.horseName])) {
+      for (const row of savedByKey.get(key) ?? []) {
+        if (row.scratched === true) continue;
+        const raceDate = text(row.race_date, 10);
+        if (!raceDate) continue;
+        const raceNumber = Number.isInteger(Number(row.race_number)) ? Number(row.race_number) : null;
+        if (starts.some((start) => start.raceDate === raceDate && start.raceNumber === raceNumber)) continue;
+        starts.push({
+          raceDate,
+          trackName: text(String(row.slug ?? "").replace(/-/g, " "), 80),
+          raceNumber,
+          finish: Number.isInteger(Number(row.position)) ? Number(row.position) : null,
+          fieldSize: null,
+          distance: null,
+          surface: null,
+        });
+      }
+    }
+    startsByHorse.set(foldHorseName(runner.horseName), starts.sort((a, b) => b.raceDate.localeCompare(a.raceDate)).slice(0, 8));
   }
-  const saved = await rows(() =>
-    supabase
-      .from("formfav_entries")
-      .select("race_date,slug,race_number,position,scratched")
-      .ilike("horse_name", runner.horseName)
-      .order("race_date", { ascending: false })
-      .limit(8),
-  );
-  for (const row of saved) {
-    if (row.scratched === true) continue;
-    const raceDate = text(row.race_date, 10);
-    if (!raceDate) continue;
-    const raceNumber = Number.isInteger(Number(row.race_number)) ? Number(row.race_number) : null;
-    if (starts.some((start) => start.raceDate === raceDate && start.raceNumber === raceNumber)) continue;
-    starts.push({
-      raceDate,
-      trackName: text(String(row.slug ?? "").replace(/-/g, " "), 80),
-      raceNumber,
-      finish: Number.isInteger(Number(row.position)) ? Number(row.position) : null,
-      fieldSize: null,
-      distance: null,
-      surface: null,
-    });
-  }
-  return starts.sort((a, b) => b.raceDate.localeCompare(a.raceDate)).slice(0, 8);
+  return startsByHorse;
 }
 
-async function workoutsForHorse(runner: GroundRunner): Promise<WorkoutFact[]> {
-  const works: WorkoutFact[] = [];
-  if (runner.horseId) {
-    const stored = await rows(() =>
-      supabase
-        .from("racing_workouts")
-        .select("work_date,track_id,distance_value,distance_unit,time_seconds,note,status")
-        .eq("horse_id", runner.horseId)
-        .eq("status", "published")
-        .order("work_date", { ascending: false })
-        .limit(6),
-    );
-    const trackIds = [...new Set(stored.map((row) => String(row.track_id)).filter(Boolean))];
-    const tracks = trackIds.length ? await rows(() => supabase.from("racing_tracks").select("id,name").in("id", trackIds).limit(12)) : [];
-    const trackById = new Map(tracks.map((row) => [String(row.id), text(row.name, 80)]));
-    for (const row of stored) {
-      const workDate = text(row.work_date, 10);
-      if (!workDate) continue;
-      works.push({
-        workDate,
-        trackName: trackById.get(String(row.track_id)) ?? null,
-        distance: row.distance_value == null ? null : `${row.distance_value} ${text(row.distance_unit, 12) ?? ""}`.trim(),
-        time: row.time_seconds == null ? null : String(row.time_seconds),
-        note: text(row.note, 40),
-      });
-    }
+async function loadWorkoutsByHorse(runners: GroundRunner[]) {
+  const worksByHorse = new Map<string, WorkoutFact[]>();
+  for (const runner of runners) worksByHorse.set(foldHorseName(runner.horseName), []);
+  const horseIds = [...new Set(runners.map((runner) => runner.horseId).filter((id): id is string => !!id))];
+  const keys = formfavHorseKeys(uniqueNames(runners.map((runner) => runner.horseName), 20));
+  const [stored, saved] = await Promise.all([
+    horseIds.length
+      ? rows(() =>
+          supabase
+            .from("racing_workouts")
+            .select("horse_id,work_date,track_id,distance_value,distance_unit,time_seconds,note,status")
+            .in("horse_id", horseIds)
+            .eq("status", "published")
+            .order("work_date", { ascending: false })
+            .limit(120),
+        )
+      : Promise.resolve([] as Row[]),
+    keys.length
+      ? rows(() => supabase.from("formfav_workouts").select("horse_key,horse_name,work_date,track,detail").in("horse_key", keys).order("work_date", { ascending: false }).limit(120))
+      : Promise.resolve([] as Row[]),
+  ]);
+  const trackIds = [...new Set(stored.map((row) => String(row.track_id)).filter(Boolean))];
+  const tracks = trackIds.length ? await rows(() => supabase.from("racing_tracks").select("id,name").in("id", trackIds).limit(40)) : [];
+  const trackById = new Map(tracks.map((row) => [String(row.id), text(row.name, 80)]));
+  const storedById = new Map<string, Row[]>();
+  for (const row of stored) {
+    const id = String(row.horse_id ?? "");
+    const list = storedById.get(id) ?? [];
+    list.push(row);
+    storedById.set(id, list);
   }
-  const saved = await rows(() =>
-    supabase.from("formfav_workouts").select("work_date,track,detail").ilike("horse_name", runner.horseName).order("work_date", { ascending: false }).limit(6),
-  );
+  const savedByKey = new Map<string, Row[]>();
   for (const row of saved) {
-    const workDate = text(row.work_date, 10);
-    if (!workDate || works.some((work) => work.workDate === workDate)) continue;
-    const detail = row.detail && typeof row.detail === "object" ? (row.detail as Row) : {};
-    works.push({
-      workDate,
-      trackName: text(row.track, 80),
-      distance: text(detail.distance, 20),
-      time: text(detail.time ?? detail.timeSeconds, 20),
-      note: text(detail.note, 40),
-    });
+    const key = String(row.horse_key ?? "");
+    const list = savedByKey.get(key) ?? [];
+    list.push(row);
+    savedByKey.set(key, list);
   }
-  return works.slice(0, 6);
+  for (const runner of runners) {
+    const works: WorkoutFact[] = [];
+    if (runner.horseId) {
+      for (const row of (storedById.get(runner.horseId) ?? []).slice(0, 6)) {
+        const workDate = text(row.work_date, 10);
+        if (!workDate) continue;
+        works.push({
+          workDate,
+          trackName: trackById.get(String(row.track_id)) ?? null,
+          distance: row.distance_value == null ? null : `${row.distance_value} ${text(row.distance_unit, 12) ?? ""}`.trim(),
+          time: row.time_seconds == null ? null : String(row.time_seconds),
+          note: text(row.note, 40),
+        });
+      }
+    }
+    for (const key of formfavHorseKeys([runner.horseName])) {
+      for (const row of savedByKey.get(key) ?? []) {
+        const workDate = text(row.work_date, 10);
+        if (!workDate || works.some((work) => work.workDate === workDate)) continue;
+        const detail = row.detail && typeof row.detail === "object" ? (row.detail as Row) : {};
+        works.push({
+          workDate,
+          trackName: text(row.track, 80),
+          distance: text(detail.distance, 20),
+          time: text(detail.time ?? detail.timeSeconds, 20),
+          note: text(detail.note, 40),
+        });
+      }
+    }
+    worksByHorse.set(foldHorseName(runner.horseName), works.slice(0, 6));
+  }
+  return worksByHorse;
 }
 
 function claimFacts(rowsForHorse: Row[]) {
@@ -521,11 +632,12 @@ function recordFromStarts(starts: StartFact[]) {
 
 export async function loadRunnerHistories(race: GroundRace | null, claimRows: Row[], sales: SaleFact[], sireFees: Map<string, number>): Promise<RunnerHistory[]> {
   const runners = race?.runners ?? [];
+  const [startsByHorse, workoutsByHorse] = await Promise.all([loadStartsByHorse(runners), loadWorkoutsByHorse(runners)]);
   const out: RunnerHistory[] = [];
   for (const runner of runners) {
     const claim = claimRows.filter((row) => foldHorseName(String(row.horse_name ?? "")) === foldHorseName(runner.horseName));
-    const starts = await startsForHorse(runner);
-    const workouts = await workoutsForHorse(runner);
+    const starts = startsByHorse.get(foldHorseName(runner.horseName)) ?? [];
+    const workouts = workoutsByHorse.get(foldHorseName(runner.horseName)) ?? [];
     const horseSales = sales.filter((sale) => sale.horseName && foldHorseName(sale.horseName) === foldHorseName(runner.horseName));
     const facts = claimFacts(claim);
     const storedRecord = recordFromStarts(starts);
@@ -553,17 +665,16 @@ export async function loadRunnerHistories(race: GroundRace | null, claimRows: Ro
   return out;
 }
 
-async function comboRecord(trainer: string | null, jockey: string | null) {
+function comboFromEntries(trainer: string | null, jockey: string | null, entries: Row[]) {
   if (!trainer || !jockey) return { starts: null as number | null, wins: null as number | null, note: "Trainer-jockey combo is not on file." };
-  const entries = await rows(() =>
-    supabase
-      .from("formfav_entries")
-      .select("position,scratched,jockey_name,trainer_name")
-      .ilike("trainer_name", trainer)
-      .ilike("jockey_name", jockey)
-      .limit(200),
+  const finished = entries.filter(
+    (row) =>
+      row.scratched !== true &&
+      Number.isInteger(Number(row.position)) &&
+      Number(row.position) > 0 &&
+      foldHorseName(String(row.trainer_name ?? "")) === foldHorseName(trainer) &&
+      foldHorseName(String(row.jockey_name ?? "")) === foldHorseName(jockey),
   );
-  const finished = entries.filter((row) => row.scratched !== true && Number.isInteger(Number(row.position)) && Number(row.position) > 0);
   if (!finished.length) return { starts: null, wins: null, note: "No stored finishes for this trainer-jockey combo." };
   const wins = finished.filter((row) => Number(row.position) === 1).length;
   return {
@@ -575,43 +686,64 @@ async function comboRecord(trainer: string | null, jockey: string | null) {
 
 type FinishRow = { name: string; track: string | null; position: number };
 
-async function personFinishes(kind: "jockey" | "trainer", name: string): Promise<FinishRow[]> {
-  const out: FinishRow[] = [];
+async function officialFinishMaps(raceIds: string[]) {
+  const races = raceIds.length ? await rows(() => supabase.from("racing_races").select("id,day_id,status").in("id", raceIds).eq("status", "official").limit(400)) : [];
+  const dayIds = [...new Set(races.map((row) => String(row.day_id)).filter(Boolean))];
+  const days = dayIds.length ? await rows(() => supabase.from("racing_days").select("id,track_id,status").in("id", dayIds).eq("status", "published").limit(400)) : [];
+  const trackIds = [...new Set(days.map((row) => String(row.track_id)).filter(Boolean))];
+  const tracks = trackIds.length ? await rows(() => supabase.from("racing_tracks").select("id,name").in("id", trackIds).limit(80)) : [];
+  return {
+    raceById: new Map(races.map((row) => [String(row.id), row])),
+    dayById: new Map(days.map((row) => [String(row.id), row])),
+    trackById: new Map(tracks.map((row) => [String(row.id), text(row.name, 80)])),
+  };
+}
+
+async function personFinishesByName(kind: "jockey" | "trainer", names: string[]): Promise<Map<string, FinishRow[]>> {
+  const map = new Map<string, FinishRow[]>();
+  const wanted = uniqueNames(names, 20);
+  for (const name of wanted) map.set(foldHorseName(name), []);
+  if (!wanted.length) return map;
   const column = kind === "jockey" ? "jockey_name" : "trainer_name";
-  const entries = await rows(() =>
-    supabase.from("formfav_entries").select("slug,position,scratched,jockey_name,trainer_name").ilike(column, name).limit(400),
-  );
+  const [entries, people] = await Promise.all([
+    rowsOrIlike("formfav_entries", column, wanted, "slug,position,scratched,jockey_name,trainer_name", 800),
+    rowsOrIlike("racing_people", "name", wanted, "id,name,kind", 80),
+  ]);
   for (const row of entries) {
     if (row.scratched === true) continue;
     const position = Number(row.position);
     if (!Number.isInteger(position) || position < 1) continue;
-    out.push({ name, track: text(String(row.slug ?? "").replace(/-/g, " "), 80), position });
+    const person = text(row[column], 80);
+    if (!person) continue;
+    const key = foldHorseName(person);
+    const list = map.get(key);
+    if (!list) continue;
+    list.push({ name: person, track: text(String(row.slug ?? "").replace(/-/g, " "), 80), position });
   }
-  const people = await rows(() => supabase.from("racing_people").select("id,name,kind").ilike("name", name).limit(8));
-  const ids = people.filter((row) => foldHorseName(String(row.name ?? "")) === foldHorseName(name)).map((row) => String(row.id));
+  const ids = people
+    .filter((row) => row.kind === kind && wanted.some((name) => foldHorseName(String(row.name ?? "")) === foldHorseName(name)))
+    .map((row) => String(row.id));
+  const nameById = new Map(people.map((row) => [String(row.id), text(row.name, 80)]));
   if (ids.length) {
     const idColumn = kind === "jockey" ? "jockey_id" : "trainer_id";
-    const runners = await rows(() => supabase.from("racing_runners").select(`race_id,finish_position,scratched,${idColumn}`).in(idColumn, ids).limit(400));
+    const runners = await rows(() => supabase.from("racing_runners").select(`race_id,finish_position,scratched,${idColumn}`).in(idColumn, ids).limit(800));
     const raceIds = [...new Set(runners.map((row) => String(row.race_id)).filter(Boolean))];
-    const races = raceIds.length ? await rows(() => supabase.from("racing_races").select("id,day_id,status").in("id", raceIds).eq("status", "official").limit(200)) : [];
-    const dayIds = [...new Set(races.map((row) => String(row.day_id)).filter(Boolean))];
-    const days = dayIds.length ? await rows(() => supabase.from("racing_days").select("id,track_id,status").in("id", dayIds).eq("status", "published").limit(200)) : [];
-    const trackIds = [...new Set(days.map((row) => String(row.track_id)).filter(Boolean))];
-    const tracks = trackIds.length ? await rows(() => supabase.from("racing_tracks").select("id,name").in("id", trackIds).limit(80)) : [];
-    const raceById = new Map(races.map((row) => [String(row.id), row]));
-    const dayById = new Map(days.map((row) => [String(row.id), row]));
-    const trackById = new Map(tracks.map((row) => [String(row.id), text(row.name, 80)]));
+    const maps = await officialFinishMaps(raceIds);
     for (const row of runners) {
       if (row.scratched === true) continue;
       const position = Number(row.finish_position);
       if (!Number.isInteger(position) || position < 1) continue;
-      const race = raceById.get(String(row.race_id));
-      const day = race ? dayById.get(String(race.day_id)) : null;
+      const race = maps.raceById.get(String(row.race_id));
+      const day = race ? maps.dayById.get(String(race.day_id)) : null;
       if (!race || !day) continue;
-      out.push({ name, track: trackById.get(String(day.track_id)) ?? null, position });
+      const person = nameById.get(String(row[idColumn] ?? ""));
+      if (!person) continue;
+      const list = map.get(foldHorseName(person));
+      if (!list) continue;
+      list.push({ name: person, track: maps.trackById.get(String(day.track_id)) ?? null, position });
     }
   }
-  return out;
+  return map;
 }
 
 function personRates(starts: FinishRow[], trackName: string | null) {
@@ -630,14 +762,20 @@ function personRates(starts: FinishRow[], trackName: string | null) {
 
 export async function loadConnections(race: GroundRace | null): Promise<Map<string, Connections>> {
   const map = new Map<string, Connections>();
-  const trainerCache = new Map<string, FinishRow[]>();
-  const jockeyCache = new Map<string, FinishRow[]>();
-  for (const runner of race?.runners ?? []) {
-    if (runner.trainer && !trainerCache.has(foldHorseName(runner.trainer))) trainerCache.set(foldHorseName(runner.trainer), await personFinishes("trainer", runner.trainer));
-    if (runner.jockey && !jockeyCache.has(foldHorseName(runner.jockey))) jockeyCache.set(foldHorseName(runner.jockey), await personFinishes("jockey", runner.jockey));
+  const runners = race?.runners ?? [];
+  const trainers = uniqueNames(runners.map((runner) => runner.trainer ?? "").filter(Boolean), 20);
+  const jockeys = uniqueNames(runners.map((runner) => runner.jockey ?? "").filter(Boolean), 20);
+  const [trainerCache, jockeyCache, comboEntries] = await Promise.all([
+    personFinishesByName("trainer", trainers),
+    personFinishesByName("jockey", jockeys),
+    trainers.length
+      ? rowsOrIlike("formfav_entries", "trainer_name", trainers, "position,scratched,jockey_name,trainer_name", 800)
+      : Promise.resolve([] as Row[]),
+  ]);
+  for (const runner of runners) {
     const trainerStats = runner.trainer ? personRates(trainerCache.get(foldHorseName(runner.trainer)) ?? [], race?.trackName ?? null) : personRates([], null);
     const jockeyStats = runner.jockey ? personRates(jockeyCache.get(foldHorseName(runner.jockey)) ?? [], race?.trackName ?? null) : personRates([], null);
-    const combo = await comboRecord(runner.trainer, runner.jockey);
+    const combo = comboFromEntries(runner.trainer, runner.jockey, comboEntries);
     const notes = [
       trainerStats.sample ? "" : "Trainer win and in-the-money percentages are not on file.",
       jockeyStats.sample ? "" : "Jockey win and in-the-money percentages are not on file.",

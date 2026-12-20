@@ -1,3 +1,9 @@
+# Stayblz AI race briefing timeout
+
+Pre-merge `main` on 2026-12-20 was `652e475252be2d0fae3bb0e6d9d369fdac6ad641`. `POST /api/ai/race-briefing` still returns the stored-fact handicapping briefing. Stored runner history, sales, workouts, and trainer or jockey finishes are read in batches. Finished briefings are scored by the background job, and the model call stops at 25 seconds. Unknown bloodstock fields stay `Not on file`. Public web search still excludes Equibase. No migration.
+
+To roll this back, deploy `652e475252be2d0fae3bb0e6d9d369fdac6ad641` and reload. No tables change.
+
 # Public horse race history, replay clips, and header stats
 
 Pre-merge `main` on 2026-12-20 was `80d149a4588d8497ddb6b2714d8323342b692713`. `GET /api/public/racing-horses/history?code=&name=` returns stored race rows, career stats, and a verified photo or null. A race video is a single-race replay, or a chapter-clipped segment of a race-day broadcast. An unclipped full-day stream is never returned. `GET /api/public/horses/:id/share` fills a race-data header from those stored starts when the card had no window, and returns null instead of 0 when nothing is on file. `POST /api/admin/workouts/youtube-backfill` walks older uploads-playlist pages and stores clip metadata, including chapter timestamps in `owner_name`. No migration. This change does not run the backfill.

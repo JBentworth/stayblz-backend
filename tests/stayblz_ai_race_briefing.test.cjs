@@ -8,6 +8,8 @@ process.env.NODE_ENV = "test";
 const { app } = require("../dist/app");
 const auth = require("../dist/middleware/auth");
 const { supabase } = require("../dist/lib/supabase");
+const { scorePendingBriefings } = require("../dist/lib/stayblzAiOutcomes");
+const { BRIEFING_MODEL_TIMEOUT_MS } = require("../dist/lib/stayblzAiRaceBriefing");
 
 const jay = "c3333333-3333-4333-8333-333333333333";
 const DISCLOSURE =
@@ -203,6 +205,7 @@ describe("Stayblz AI race briefing", { concurrency: 1 }, () => {
     await db.query("update racing_races set status='official' where id=$1", [raceId]);
     await db.query("update racing_runners set finish_position=1 where race_id=$1 and horse_id=$2", [raceId, horseId]);
     await db.query("update racing_runners set finish_position=2 where race_id=$1 and horse_id<>$2", [raceId, horseId]);
+    assert.equal(await scorePendingBriefings() >= 1, true);
     scripted = {
       json: {
         headline: "Result is in.",
@@ -230,5 +233,57 @@ describe("Stayblz AI race briefing", { concurrency: 1 }, () => {
     assert.deepEqual(search.body.tools[0].filters.excluded_domains, ["equibase.com", "www.equibase.com"]);
     assert.equal(lastFacts().publicNotes, "Public note from a non-Equibase page.");
     delete process.env.STAYBLZ_AI_WEB_SEARCH;
+  });
+
+  test("a seven-runner card loads stored facts in a bounded number of reads and answers before the website timeout", async () => {
+    assert.equal(BRIEFING_MODEL_TIMEOUT_MS <= 25000, true);
+    const extra = [];
+    for (let i = 3; i <= 7; i += 1) {
+      extra.push(
+        (
+          await db.query("insert into racing_horses (name, sire, dam, dam_sire, sex, foaled_year) values ($1, $2, $3, $4, 'gelding', 2019) returning id", [
+            "Runner " + i,
+            "Sire " + i,
+            "Dam " + i,
+            "Damsire " + i,
+          ])
+        ).rows[0].id,
+      );
+    }
+    const jockey = (await db.query("select id from racing_people where name='Ann Rider'")).rows[0].id;
+    const trainer = (await db.query("select id from racing_people where name='Ann Trainer'")).rows[0].id;
+    for (let i = 0; i < extra.length; i += 1) {
+      await db.query(
+        "insert into racing_runners (race_id, horse_id, program_number, post_position, jockey_id, trainer_id, morning_line) values ($1, $2, $3, $4, $5, $6, '8-1')",
+        [raceId, extra[i], String(i + 5), i + 5, jockey, trainer],
+      );
+    }
+    let reads = 0;
+    const originalFrom = supabase.from.bind(supabase);
+    supabase.from = (table) => {
+      reads += 1;
+      return originalFrom(table);
+    };
+    scripted = {
+      json: {
+        headline: "Seven runners on file.",
+        briefing: "The stored card has seven runners.",
+        summary: "The stored card has seven runners.",
+        projectedOrder: [{ horseName: "Papered Mare", role: "Top Pick", why: "Morning line 5-2 is on file." }],
+        notChecked: [],
+      },
+    };
+    const started = Date.now();
+    try {
+      const race = await call({ trackName: "Los Alamitos", raceDate: "2026-12-20", raceNumber: 3, mode: "pre_race" });
+      const elapsed = Date.now() - started;
+      assert.equal(race.status, 200, JSON.stringify(race.data));
+      assert.equal(race.data.runners.length, 7);
+      assert.equal(race.data.runners.find((row) => row.horseName === "Runner 3").bloodstock.sireStudFee, "Not on file");
+      assert.equal(reads < 60, true, "expected batched stored-fact reads, got " + reads);
+      assert.equal(elapsed < 8000, true, "briefing took " + elapsed + "ms");
+    } finally {
+      supabase.from = originalFrom;
+    }
   });
 });

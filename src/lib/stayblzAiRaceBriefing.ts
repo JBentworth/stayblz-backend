@@ -12,10 +12,10 @@ import {
   loadCatalogFamily,
   loadClaimHistory,
   loadConnections,
+  loadFamilyHorses,
   loadRunnerHistories,
   loadSalesForNames,
   loadScoutBriefs,
-  loadSireFees,
   loadSireProfiles,
   type Bloodstock,
   type Connections,
@@ -27,6 +27,8 @@ import { StayblzAiUnavailable, runStayblzAi, stringList } from "./stayblzAiEngin
 
 export const RACE_DISCLOSURE =
   "For entertainment and informational purposes only — not financial, legal, or wagering advice. Verify official track odds, scratches, and program changes before wagering.";
+/** The model call stays inside the website's 45 second abort, after stored facts are loaded. */
+export const BRIEFING_MODEL_TIMEOUT_MS = 25_000;
 
 type Row = Record<string, any>;
 
@@ -270,11 +272,11 @@ export async function buildRaceBriefing(user: User, input: {
   const horseNames = (storedRace?.runners ?? []).map((runner) => runner.horseName);
   const parentNames = (storedRace?.runners ?? []).flatMap((runner) => [runner.sire, runner.dam].filter((name): name is string => !!name));
   const sireNames = (storedRace?.runners ?? []).map((runner) => runner.sire).filter((name): name is string => !!name);
-  const [claimHistory, scoutBriefs, sales, sireFees, sireProfiles, catalogFamily, connections, publicNotes, trackRecord] = await Promise.all([
+  const damNames = (storedRace?.runners ?? []).map((runner) => runner.dam).filter((name): name is string => !!name);
+  const [claimHistory, scoutBriefs, sales, sireProfiles, catalogFamily, connections, publicNotes, trackRecord, damHorses] = await Promise.all([
     loadClaimHistory(horseNames),
     loadScoutBriefs(input.trackName, input.raceDate, input.raceNumber),
     loadSalesForNames(horseNames, parentNames),
-    loadSireFees(sireNames),
     loadSireProfiles(sireNames),
     loadCatalogFamily(horseNames),
     loadConnections(storedRace),
@@ -285,19 +287,29 @@ export async function buildRaceBriefing(user: User, input: {
       horseNames,
     }),
     loadModelTrackRecord().catch(() => null),
+    loadFamilyHorses(damNames),
   ]);
-  const histories = await loadRunnerHistories(storedRace, claimHistory, sales, sireFees);
+  const sireFees = new Map<string, number>();
+  for (const [key, profile] of sireProfiles) {
+    if (profile.feeDollars != null) sireFees.set(key, profile.feeDollars);
+  }
+  const secondDamNames = [...damHorses.values()].map((horse) => horse.dam).filter((name): name is string => !!name);
+  const [histories, familyHorses] = await Promise.all([
+    loadRunnerHistories(storedRace, claimHistory, sales, sireFees),
+    loadFamilyHorses([...damNames, ...secondDamNames]),
+  ]);
   const bloodstockByHorse = new Map<string, Bloodstock>();
   for (const runner of storedRace?.runners ?? []) {
     const web = publicNotes.used && publicNotes.citations.length ? publicNotes.bloodstock[runner.horseName.trim().toLowerCase()] ?? null : null;
     bloodstockByHorse.set(
       foldHorseName(runner.horseName),
-      await buildBloodstock({
+      buildBloodstock({
         runner,
         claimRows: claimHistory,
         sales,
         catalog: catalogFamily,
         sireProfiles,
+        familyHorses,
         publicBloodstock: web,
       }),
     );
@@ -337,7 +349,7 @@ export async function buildRaceBriefing(user: User, input: {
       horseOnFile: input.horseOnFile,
       recordsOnFile: input.recordsOnFile,
     },
-    { timeoutMs: 40000 },
+    { timeoutMs: BRIEFING_MODEL_TIMEOUT_MS },
   );
   const headline = text(json.headline, 160) ?? "";
   const briefing = text(json.briefing ?? json.summary, 2000) ?? "";
