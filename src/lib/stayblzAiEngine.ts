@@ -506,9 +506,9 @@ function parseModelJson(content: string) {
   return scrubValue(parsed) as Record<string, unknown>;
 }
 
-async function chat(connection: AiConnection, instructions: string, facts: unknown) {
+async function chat(connection: AiConnection, instructions: string, facts: unknown, timeoutMs = 25000) {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 25000);
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const response = await fetch(`${connection.baseUrl}/chat/completions`, {
       method: "POST",
@@ -591,12 +591,12 @@ async function meter(user: User, feature: StayblzAiFeature, tokens: { inputToken
 }
 
 /** Calls the model, then meters the run. Refuses when the member has not unlocked Stayblz AI. */
-export async function runStayblzAi(user: User, feature: StayblzAiFeature, instructions: string, facts: unknown) {
+export async function runStayblzAi(user: User, feature: StayblzAiFeature, instructions: string, facts: unknown, options?: { timeoutMs?: number }) {
   const status = await loadStatus(user);
   assertAccess(status);
   const connection = aiConnection();
   if (!connection) throw new StayblzAiUnavailable("ai_not_configured", "Stayblz AI isn't configured yet.");
-  const completed = await chat(connection, instructions, facts);
+  const completed = await chat(connection, instructions, facts, options?.timeoutMs ?? 25000);
   const usage = await meter(user, feature, completed, connection.model, status.complimentary);
   return { json: completed.json, usage };
 }
