@@ -1,3 +1,9 @@
+# Claim Game scout rules for weekly Top 20 picks
+
+Pre-merge `main` on 2026-12-20 was `21c86de9935c0ebaa3cfa7e5ebbb05e0e506ca57`. Personalized scout rules let a member choose sex, black-type, starts, age, and claiming-price bounds for `GET /api/claim-game/picks`. Exact matches rank first; closest matches backfill to 20 with `matchType` and `missedRules`. Preferences are `GET`/`PUT /api/claim-game/preferences`. Migration `migrations/202612280009_claim_game_scout_rules.sql` is not applied by deploy. Reads and writes fall back to defaults when the table is missing.
+
+To roll this back, deploy `21c86de9935c0ebaa3cfa7e5ebbb05e0e506ca57` and reload. If the table was applied, after this code is no longer deployed apply `migrations/202612280009_claim_game_scout_rules.down.sql`. That drops only `claim_game_scout_rules`. It does not delete consents, watchlists, value reports, or accounts.
+
 # Claim Game Top 20 watch, stakes, and claiming copy
 
 Pre-merge `main` on 2026-12-19 was `e09128184d7adce36716bf6e2bf549f8ca551185`. Watchlist items return `entryId`, `postTimeAlert`, and the member's status. Turning Watch off, or `DELETE /api/claim-game/watchlist/:id` with the watch id, value-entry id, or horse key, removes the horse from My Targets. `PATCH` of `alertBeforePost` keeps the horse and returns the updated alert boolean. `PATCH /api/claim-game/scout-briefs/:id` accepts the pick id, scout brief id, watchlist id, or horse key, and stores `watching`, `targeting`/`shortlisted`, `claimed`, and `passed`/`dismissed`. Weekly picks label dam black type as the dam's record, drop stakes lines that cannot belong to that runner, show the claiming dollar amount, and write a horse-specific why line from stored earnings, class, dam black type, and sale price. No migration.
