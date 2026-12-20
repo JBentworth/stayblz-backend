@@ -43,7 +43,14 @@ describe("Stayblz AI hip analysis", { concurrency: 1 }, () => {
     global.fetch = async (url, init) => {
       const target = String(url);
       if (target.startsWith("http://127.0.0.1") || target.startsWith("http://localhost")) return originalFetch(url, init);
-      if (target.includes("fasigtipton.com") && target.endsWith(".pdf")) {
+      let parsed = null;
+      try {
+        parsed = new URL(target);
+      } catch {
+        parsed = null;
+      }
+      const host = parsed ? parsed.hostname.toLowerCase() : "";
+      if (parsed && parsed.protocol === "https:" && (host === "fasigtipton.com" || host.endsWith(".fasigtipton.com")) && parsed.pathname.toLowerCase().endsWith(".pdf")) {
         pdfFetches += 1;
         return new Response(catalogPdf, { status: 200, headers: { "content-type": "application/pdf" } });
       }

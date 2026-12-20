@@ -225,11 +225,24 @@ function parsedView(page: CatalogPage | null) {
   };
 }
 
+function catalogHost(url: string) {
+  try {
+    return new URL(url).hostname.toLowerCase().replace(/\.$/, "");
+  } catch {
+    return "";
+  }
+}
+
+function hostIs(host: string, root: string) {
+  return host === root || host.endsWith(`.${root}`);
+}
+
 function catalogSourceFromUrl(url: string): "fasig" | "keeneland" | "obs" | "heritage" | "losalamitos" {
-  if (/heritageplace\.com/i.test(url)) return "heritage";
-  if (/losalamitos/i.test(url)) return "losalamitos";
-  if (/keeneland\.com/i.test(url)) return "keeneland";
-  if (/obssales\.com/i.test(url)) return "obs";
+  const host = catalogHost(url);
+  if (hostIs(host, "heritageplace.com")) return "heritage";
+  if (host.split(".").includes("losalamitos")) return "losalamitos";
+  if (hostIs(host, "keeneland.com")) return "keeneland";
+  if (hostIs(host, "obssales.com")) return "obs";
   return "fasig";
 }
 
