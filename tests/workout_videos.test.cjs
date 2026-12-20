@@ -11,9 +11,11 @@ const { app } = require("../dist/app");
 const auth = require("../dist/middleware/auth");
 const { supabase } = require("../dist/lib/supabase");
 const { parseLosAlamitosVideos, robotsAllowsWorkouts, laDailyLookbackDays, recentWorkDates } = require("../dist/lib/losAlamitos");
-const { chooseMatch, namesFromTitle, broadcastHorseName, SUGGESTED_LABEL } = require("../dist/lib/workoutMatch");
+const { chooseMatch, matchWorkoutProfile, namesFromTitle, broadcastHorseName, SUGGESTED_LABEL } = require("../dist/lib/workoutMatch");
+const { cleanHorseLabel } = require("../dist/lib/workoutIndex");
 const { mp4Args, posterArgs, transcodeWorkout, runCommand, resolveFfmpeg, logFfmpeg } = require("../dist/lib/workoutTranscode");
-const { ingestLosAlamitos, syncYoutubeChannels, useWorkoutIngestJob, resetWorkoutIngestJob, whenWorkoutIngestIdle, workoutStorage } = require("../dist/lib/workoutIngest");
+const { ingestLosAlamitos, syncYoutubeChannels, useWorkoutIngestJob, resetWorkoutIngestJob, whenWorkoutIngestIdle, workoutStorage, shouldNotifyNewWorkout, workoutNoticePeople } = require("../dist/lib/workoutIngest");
+const { notifySettled, sendNotice } = require("../dist/lib/notify");
 const { byteRange } = require("../dist/lib/byteRange");
 const { parsePlaylistItems, embedStillThere } = require("../dist/lib/youtubeWorkouts");
 const { sourceLive } = require("../dist/lib/workoutSources");
@@ -99,6 +101,39 @@ test("a name match stays suggested until the owner confirms it", () => {
   assert.equal(broadcastHorseName("Los Alamitos NIGHTTIME Full Card & Replays - Sunday, November 15"), null);
   assert.equal(one.status, "suggested");
   assert.equal(SUGGESTED_LABEL, "Suggested match · Not verified");
+});
+
+test("ingest matching confirms one exact horse and only suggests a close or ambiguous name", () => {
+  assert.deepEqual(cleanHorseLabel("Cheap Lil PYC (outside) :12.6 (PAINT)"), { name: "Cheap Lil PYC", breed: "paint" });
+  assert.deepEqual(cleanHorseLabel("Hendry (middle) :18.6"), { name: "Hendry", breed: null });
+  const horses = [
+    { id: "owner-1", kind: "owner", name: "Fedra" },
+    { id: "race-1", kind: "racing", name: "Golden Warfighter" },
+    { id: "owner-2", kind: "owner", name: "Jess Tell" },
+    { id: "race-2", kind: "racing", name: "Jess Tell" },
+  ];
+  const stubs = [
+    { id: "stub-gold", name: "Golden Warfighter", nameKey: "goldenwarfighter", aliases: ["GW Fighter"] },
+  ];
+  const exact = matchWorkoutProfile("Fedra", horses, stubs);
+  assert.equal(exact.status, "confirmed");
+  assert.equal(exact.horse.id, "owner-1");
+  assert.equal(exact.confidence, 1);
+  const alias = matchWorkoutProfile("GW Fighter", horses, stubs);
+  assert.equal(alias.status, "confirmed");
+  assert.equal(alias.horse.id, "race-1");
+  assert.equal(alias.secondKey, "alias");
+  const punct = matchWorkoutProfile("golden warfighter", horses, stubs);
+  assert.equal(punct.status, "confirmed");
+  const near = matchWorkoutProfile("Fedre", horses, stubs);
+  assert.equal(near.status, "suggested");
+  assert.equal(near.horse.id, "owner-1");
+  assert.ok(near.confidence < 1);
+  const ambiguous = matchWorkoutProfile("Jess Tell", horses, stubs);
+  assert.equal(ambiguous.status, "suggested");
+  assert.equal(ambiguous.horse, null);
+  assert.equal(ambiguous.secondKey, "ambiguous");
+  assert.equal(matchWorkoutProfile("Nobody Special", horses, stubs).status, "unmatched");
 });
 
 test("playlist items keep the video id and a missing embed is dropped", () => {
@@ -445,6 +480,159 @@ test("daily lookback defaults to 45 days and a missing file does not keep the ba
     await database.db.query("delete from workout_clip_horses where clip_id in (select id from workout_clips where source='losalamitos')");
     await database.db.query("delete from workout_clips where source='losalamitos'");
     await database.db.query("delete from workout_ingest_state where source='losalamitos'");
+  }
+});
+
+test("ingest confirms one Stayblz horse and never overwrites a confirmed link", async () => {
+  const ownerHorse = "abababab-abab-4aba-8aba-abababababab";
+  const clip = "bcbcbcbc-bcbc-4bcb-8bcb-bcbcbcbcbcbc";
+  const other = "cdcdcdcd-cdcd-4cdc-8cdc-cdcdcdcdcdcd";
+  await database.db.query("delete from workout_clip_horses where clip_id in (select id from workout_clips where source='losalamitos')");
+  await database.db.query("delete from workout_clips where source='losalamitos'");
+  await database.db.query("insert into owner_horses (id, owner_id, name, breed) values ($1, $2, 'Seperate Foosie', 'Quarter Horse')", [ownerHorse, ann]);
+  const deps = {
+    fetch: async (url) => {
+      const address = String(url);
+      if (address.includes("robots.txt")) return new Response("", { status: 404 });
+      if (address.includes("WorkVideos")) return new Response(html, { status: 200 });
+      if (address.includes(".mov")) return new Response("rawvideo");
+      throw new Error("unexpected " + address);
+    },
+    sleep: async () => {},
+    transcode: async () => ({ mp4: Buffer.from("mp4"), poster: Buffer.from("jpg") }),
+    upload: async () => {},
+    now: new Date("2026-12-13T00:00:00.000Z"),
+    ffmpegOk: async () => true,
+  };
+  try {
+    const result = await ingestLosAlamitos(deps, ["2026-10-10"]);
+    assert.equal(result.saved, 5, JSON.stringify(result));
+    const linked = await database.db.query(
+      "select horse_name, owner_horse_id, match_status, confidence from workout_clip_horses where horse_name='Seperate Foosie'",
+    );
+    assert.equal(linked.rows[0].owner_horse_id, ownerHorse);
+    assert.equal(linked.rows[0].match_status, "confirmed");
+    assert.equal(Number(linked.rows[0].confidence), 1);
+    const stub = await database.db.query("select redirect_horse_id from workout_index_horses where name_key='seperatefoosie'");
+    assert.equal(stub.rows[0].redirect_horse_id, ownerHorse);
+
+    await database.db.query(
+      "insert into workout_clips (id, source, external_id, title, horse_name, track, breed, category, work_date, credit, source_url) values ($1, 'losalamitos', 'fedre-1', 'Fedre', 'Fedre', 'Los Alamitos', 'Quarter Horse', 'workouts', '2026-11-21', 'Video: Los Alamitos Race Course', 'https://larc.biz/workouts/20261121-1.mov')",
+      [clip],
+    );
+    await database.db.query(
+      "insert into workout_clip_horses (clip_id, horse_name, owner_horse_id, match_status, confidence, second_key) values ($1, 'Fedre', $2, 'confirmed', 1, 'owner')",
+      [clip, ownerHorse],
+    );
+    await database.db.query("insert into owner_horses (id, owner_id, name, breed) values ($1, $2, 'Fedra', 'Quarter Horse')", [other, ann]);
+    await ingestLosAlamitos(deps, ["2026-10-10"]);
+    const kept = await database.db.query("select owner_horse_id, match_status from workout_clip_horses where clip_id=$1", [clip]);
+    assert.equal(kept.rows[0].owner_horse_id, ownerHorse);
+    assert.equal(kept.rows[0].match_status, "confirmed");
+  } finally {
+    await database.db.query("delete from workout_clip_horses where clip_id in (select id from workout_clips where source='losalamitos')");
+    await database.db.query("delete from workout_clips where source='losalamitos'");
+    await database.db.query("delete from workout_ingest_state where source='losalamitos'");
+    await database.db.query("delete from workout_index_horses where name_key in ('seperatefoosie','fedre','fedra')");
+    await database.db.query("delete from owner_horses where id = any($1::uuid[])", [[ownerHorse, other]]);
+  }
+});
+
+test("new confirmed workouts notify owners and followers, skip mutes and backfill, and send once", async () => {
+  const ben = "b2b2b2b2-b2b2-42b2-82b2-b2b2b2b2b2b2";
+  const cat = "c3c3c3c3-c3c3-43c3-83c3-c3c3c3c3c3c3";
+  const muted = "d4d4d4d4-d4d4-44d4-84d4-d4d4d4d4d4d4";
+  const ownerHorse = "aeaeaeae-aeae-4aea-8aea-aeaeaeaeaeae";
+  const virtualId = "afafafaf-afaf-4afa-8afa-afafafafafaf";
+  await database.db.query("insert into auth.users(id, email) values ($1, 'ben-workout@example.test'), ($2, 'cat-workout@example.test'), ($3, 'mute-workout@example.test')", [ben, cat, muted]);
+  await database.db.query("update accounts set email='ben-workout@example.test', first_name='Ben', last_name='Bishop' where id=$1", [ben]);
+  await database.db.query("update accounts set email='cat-workout@example.test', first_name='Cat', last_name='Carter' where id=$1", [cat]);
+  await database.db.query("update accounts set email='mute-workout@example.test', first_name='Mute', last_name='Horse' where id=$1", [muted]);
+  await database.db.query("insert into owner_horses (id, owner_id, name, breed) values ($1, $2, 'Seperate Foosie', 'Quarter Horse')", [ownerHorse, ann]);
+  await database.db.query(
+    "insert into virtual_horses (id, user_id, source, community_horse_id, name) values ($1, $2, 'community', $3, 'Seperate Foosie')",
+    [virtualId, cat, ownerHorse],
+  );
+  await database.db.query(
+    "insert into virtual_horses (user_id, source, community_horse_id, name) values ($1, 'community', $2, 'Seperate Foosie')",
+    [muted, ownerHorse],
+  );
+  const mutedVirtual = (await database.db.query("select id from virtual_horses where user_id=$1", [muted])).rows[0].id;
+  await database.db.query("insert into virtual_horse_mutes (horse_id, user_id) values ($1, $2)", [mutedVirtual, muted]);
+  await database.db.query("insert into owner_horse_members (horse_id, account_id, status, accepted_at) values ($1, $2, 'accepted', now())", [ownerHorse, ben]);
+  await database.db.query("insert into notification_settings (user_id, enabled, categories) values ($1, true, '{\"racing\":\"off\"}'::jsonb)", [ben]);
+
+  assert.equal(shouldNotifyNewWorkout({ isBackfill: true, matchStatus: "confirmed", workDate: "2026-10-10", now: new Date("2026-10-12T00:00:00.000Z") }), false);
+  assert.equal(shouldNotifyNewWorkout({ isBackfill: false, matchStatus: "suggested", workDate: "2026-10-10", now: new Date("2026-10-12T00:00:00.000Z") }), false);
+  assert.equal(shouldNotifyNewWorkout({ isBackfill: false, matchStatus: "confirmed", workDate: "2026-10-10", now: new Date("2026-10-12T00:00:00.000Z") }), true);
+
+  const people = await workoutNoticePeople({ horse: { id: ownerHorse, kind: "owner", name: "Seperate Foosie" }, horseName: "Seperate Foosie", stubId: null });
+  assert.equal(people.includes(ann), true);
+  assert.equal(people.includes(ben), true);
+  assert.equal(people.includes(cat), true);
+  assert.equal(people.includes(muted), false);
+
+  const deps = {
+    fetch: async (url) => {
+      const address = String(url);
+      if (address.includes("robots.txt")) return new Response("", { status: 404 });
+      if (address.includes("WorkVideos")) return new Response(html, { status: 200 });
+      if (address.includes(".mov")) return new Response("rawvideo");
+      throw new Error("unexpected " + address);
+    },
+    sleep: async () => {},
+    transcode: async () => ({ mp4: Buffer.from("mp4"), poster: Buffer.from("jpg") }),
+    upload: async () => {},
+    now: new Date("2026-10-12T00:00:00.000Z"),
+    ffmpegOk: async () => true,
+  };
+  const alertsFor = async (id) => (await database.db.query("select chat_title, body, link, ref from chat_alerts where user_id=$1 and kind='workout' order by created_at", [id])).rows;
+  try {
+    await database.db.query("delete from workout_clip_horses where clip_id in (select id from workout_clips where source='losalamitos')");
+    await database.db.query("delete from workout_clips where source='losalamitos'");
+    await ingestLosAlamitos(deps, ["2026-10-10"], { isBackfill: true });
+    await notifySettled();
+    assert.equal((await alertsFor(ann)).length, 0);
+    assert.equal((await alertsFor(cat)).length, 0);
+
+    await database.db.query("delete from workout_clip_horses where clip_id in (select id from workout_clips where source='losalamitos')");
+    await database.db.query("delete from workout_clips where source='losalamitos'");
+    await ingestLosAlamitos(deps, ["2026-10-10"], { isBackfill: false });
+    await notifySettled();
+    const ownerAlerts = await alertsFor(ann);
+    const followerAlerts = await alertsFor(cat);
+    assert.equal(ownerAlerts.length, 1);
+    assert.equal(followerAlerts.length, 1);
+    assert.equal(ownerAlerts[0].chat_title, "New workout video for Seperate Foosie at Los Alamitos");
+    assert.match(ownerAlerts[0].link, /^\/community\/horses\//);
+    assert.equal((await alertsFor(muted)).length, 0);
+    assert.equal((await alertsFor(ben)).length, 0);
+
+    const clipId = ownerAlerts[0].ref.replace("workout:", "");
+    await sendNotice({
+      kind: "workout",
+      to: [ann],
+      title: "New workout video for Seperate Foosie at Los Alamitos",
+      body: "New workout video for Seperate Foosie at Los Alamitos.",
+      link: `/tv/workouts/${clipId}`,
+      ref: `workout:${clipId}`,
+    });
+    assert.equal((await alertsFor(ann)).length, 1);
+
+    await ingestLosAlamitos(deps, ["2026-10-10"], { isBackfill: false });
+    await notifySettled();
+    assert.equal((await alertsFor(ann)).length, 1);
+  } finally {
+    await database.db.query("delete from chat_alerts where user_id = any($1::uuid[])", [[ann, ben, cat, muted]]);
+    await database.db.query("delete from workout_clip_horses where clip_id in (select id from workout_clips where source='losalamitos')");
+    await database.db.query("delete from workout_clips where source='losalamitos'");
+    await database.db.query("delete from workout_ingest_state where source='losalamitos'");
+    await database.db.query("delete from workout_index_horses where name_key='seperatefoosie'");
+    await database.db.query("delete from virtual_horse_mutes where user_id=$1", [muted]);
+    await database.db.query("delete from virtual_horses where community_horse_id=$1", [ownerHorse]);
+    await database.db.query("delete from owner_horse_members where horse_id=$1", [ownerHorse]);
+    await database.db.query("delete from owner_horses where id=$1", [ownerHorse]);
+    await database.db.query("delete from notification_settings where user_id=$1", [ben]);
   }
 });
 

@@ -6,7 +6,7 @@ Los Alamitos Quarter Horse workout pages (`WorkVideos.aspx`) are read once a day
 
 YouTube channels live in `youtube_channels` (admin can add one). The daily sync reads each channel's latest uploads with `playlistItems` (one quota unit). It does not call search. `POST /api/admin/workouts/youtube-backfill` walks older playlist pages, bounded by `lookbackDays` (default 90, max 730) and `maxPages` (default 6, max 20). The daily job also walks 3 older pages covering 45 days. Both paths store metadata only, including the description and race chapter timestamps in `owner_name`, and skip a video id already stored. `YOUTUBE_API_KEY` unset skips that sync and leaves clips already stored. Embedding is re-checked with oEmbed every 30 days; a video YouTube no longer embeds is hidden. Playback is `https://www.youtube-nocookie.com/embed/<videoId>` only. A public horse profile never receives an unclipped full-day stream.
 
-A name match is `suggested` until the horse's owner confirms it. The API never marks a match verified.
+Los Alamitos ingest matches each sanitized horse name to `owner_horses` and `racing_horses`, including `workout_index_horses.aliases`. One exact hit is stored as `confirmed` with confidence 1, and an owner-horse hit also sets `workout_index_horses.redirect_horse_id`. A close or ambiguous hit stays `suggested` with lower confidence. Daily runs re-check unmatched and suggested clip horses. An existing `confirmed` link is never overwritten. The API never marks a match verified.
 
 `WORKOUTS_SOURCE_LOSALAMITOS=off` or `WORKOUTS_SOURCE_YOUTUBE=off` hides that source at once. Admins can toggle a source or hide one clip.
 
@@ -24,7 +24,7 @@ On Cloudflare R2 (the store Stayblz uses when `R2_*` is set) storage is about $0
 
 `GET /api/tv/workouts?track=&date=&breed=&followed=true&limit=`
 
-`GET /api/tv/rows` — Your horses, Los Alamitos morning works, Recent workouts (the last 14 days, or the newest 20 workout clips when that window is empty), Races, Sales under tack, Shows. Each clip includes `horse_name`, and `horseId` / `horseSlug` when a Stayblz horse is a suggested match. A suggestion is labeled `Suggested match · Not verified` and is never stored as confirmed by the ingest.
+`GET /api/tv/rows` — Your horses, Los Alamitos morning works, Recent workouts (the last 14 days, or the newest 20 workout clips when that window is empty), Races, Sales under tack, Shows. Each clip includes `horse_name`, and `horseId` / `horseSlug` when a Stayblz horse is matched. A suggestion is labeled `Suggested match · Not verified`.
 
 `GET /api/tv/horses?q=` — signed-in members. Horses that have at least one clip: name, matched horse id (or null), clip count, latest clip date, and the poster of that clip. Newest clip first. `q` filters the name. Off with `FEATURE_WORKOUT_VIDEOS` (404).
 
@@ -36,4 +36,4 @@ On Cloudflare R2 (the store Stayblz uses when `R2_*` is set) storage is about $0
 
 `POST /api/tv/workouts/:id/confirm` `{ "horseId", "accept" }` is the lead owner only. `accept: true` saves the suggestion as confirmed. `accept: false` leaves it unmatched. The response is `{ workout }` and `verified` stays false.
 
-A new clip for a horse someone owns or follows, from the last 7 days, uses `notify({ kind: "workout" })`. That kind is already in the racing category, so the person's existing racing setting applies.
+A newly stored daily-run clip whose work date is in the last 7 days, and whose horse match is `confirmed`, uses `notify({ kind: "workout" })` with the title `New workout video for <Horse Name> at <Track>`. Owners, co-owners, barn members, racing followers, Virtual Stayblz followers, and workout-index followers are included. A person who muted that horse, or who turned racing alerts off, is left out. The same person is not notified twice for the same clip. Historical backfill clips do not notify. That kind is already in the racing category, so the person's existing racing setting applies. No email or SMS is sent.

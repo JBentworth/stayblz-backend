@@ -1,6 +1,6 @@
 # Los Alamitos workout sync lookback and missing files
 
-Pre-merge `main` on 2026-12-20 was `652e475252be2d0fae3bb0e6d9d369fdac6ad641`. After the 90-day Los Alamitos backfill, the daily pass looks back 45 days (`WORKOUTS_LOSALAMITOS_LOOKBACK_DAYS`, default 45). A source video that answers 404 is skipped and does not keep the backfill open. Newly stored horse names drop trailing gate, time, breed, and listing notes. Existing clip rows are not rewritten. No migration.
+Pre-merge `main` on 2026-12-20 was `652e475252be2d0fae3bb0e6d9d369fdac6ad641`. After the 90-day Los Alamitos backfill, the daily pass looks back 45 days (`WORKOUTS_LOSALAMITOS_LOOKBACK_DAYS`, default 45). A source video that answers 404 is skipped and does not keep the backfill open. Newly stored horse names drop trailing gate, time, breed, and listing notes. Ingest confirms one exact Stayblz horse match, including index aliases, and leaves close or ambiguous names suggested. A newly stored daily-run clip with a confirmed match notifies owners and followers in the app and by Web Push. Backfill clips do not notify. Existing confirmed clip links and other stored clip rows are not rewritten. No migration.
 
 To roll this back, deploy `652e475252be2d0fae3bb0e6d9d369fdac6ad641` and reload. No tables change.
 

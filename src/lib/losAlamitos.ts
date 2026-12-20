@@ -45,10 +45,13 @@ const textOf = (html: string) =>
     .replace(/\s+/g, " ")
     .trim();
 
-/** 10/10/2026 or a wdate query → YYYY-MM-DD. */
+/** 10/10/2026, YYYY-MM-DD, or a wdate query → YYYY-MM-DD. */
 export function laWorkDate(html: string, pageUrl: string) {
-  const fromPage = /Workout Videos:[^<]*?(\d{1,2})\/(\d{1,2})\/(\d{4})/i.exec(html);
+  const text = html.replace(/<[^>]+>/g, " ");
+  const fromPage = /Workout Videos:\s*(\d{1,2})\/(\d{1,2})\/(\d{4})/i.exec(text);
   const fromUrl = /[?&]wdate=(\d{1,2})%2F(\d{1,2})%2F(\d{4})/i.exec(pageUrl) ?? /[?&]wdate=(\d{1,2})\/(\d{1,2})\/(\d{4})/i.exec(pageUrl);
+  const iso = /[?&]wdate=(\d{4})-(\d{2})-(\d{2})/i.exec(pageUrl);
+  if (iso) return `${iso[1]}-${iso[2]}-${iso[3]}`;
   const parts = fromPage ?? fromUrl;
   if (!parts) return "";
   const month = parts[1].padStart(2, "0");
