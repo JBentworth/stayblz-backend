@@ -15,6 +15,13 @@ import {
   matchNamed,
   namesOnCard,
 } from "./stayblzAiGrounding";
+import {
+  assembleHipAnalysis,
+  formatHipAnalysisMarkdown,
+  hipAnalysisPrompt,
+  loadHipAnalysisGround,
+  STUD_FEE_NOT_ON_FILE,
+} from "./stayblzAiHipAnalysis";
 import type { User } from "../types";
 import {
   StayblzAiUnavailable,
@@ -98,8 +105,8 @@ function plainMissingLabel(value: string) {
   return trimmed;
 }
 
-function mergeNotes(model: unknown, extra: string[]) {
-  return stringList([...(Array.isArray(model) ? model : []), ...extra], 12).map(plainMissingLabel).filter(Boolean);
+function mergeNotes(model: unknown, extra: string[], max = 12) {
+  return stringList([...(Array.isArray(model) ? model : []), ...extra], max).map(plainMissingLabel).filter(Boolean);
 }
 
 async function tableRows(table: string, build: () => PromiseLike<{ data: Row[] | null; error: { code?: string; message?: string } | null }>) {
@@ -382,7 +389,7 @@ export async function barnCopilot(user: User, body: Row): Promise<Answer> {
   );
 }
 
-const HIP_COLUMNS = "id,sale_id,hip,horse_name,sire,dam,damsire,sex,color,foaling_year,consignor,barn,in_foal_to";
+const HIP_COLUMNS = "id,sale_id,hip,hip_num,horse_name,sire,dam,damsire,sex,color,foaling_year,consignor,barn,in_foal_to,source_pdf_url,extracted_text";
 
 async function storedSaleHip(body: Row) {
   const hipId = typeof body.hipId === "string" && isUuid(body.hipId) ? body.hipId : null;
@@ -409,7 +416,7 @@ async function storedSaleHip(body: Row) {
       }
     }
   }
-  if (!hip) return { hip: null, sale: null, salesHistory: [] as Row[], priorSales: [] as Row[] };
+  if (!hip) return { hip: null, sale: null, salesHistory: [] as Row[], priorSales: [] as Row[], catalogText: "", catalogUrl: "", hipNum: null as number | null };
   const sale = await supabase.from("auction_sales").select("id,name,year,start_date").eq("id", hip.sale_id).maybeSingle();
   if (sale.error && !schemaMissing(sale.error)) throw new StayblzAiUnavailable();
   const history = await tableRows("sales_history", () =>
@@ -447,8 +454,12 @@ async function storedSaleHip(body: Row) {
       barn: hip.barn || null,
       coveringSire: hip.in_foal_to || null,
       session: hipSession(saleRow?.name ?? null, saleRow?.year ?? null, hip.hip == null ? null : String(hip.hip)),
+      catalogPageUrl: hip.source_pdf_url || null,
     },
     sale: saleRow,
+    catalogText: typeof hip.extracted_text === "string" ? hip.extracted_text : "",
+    catalogUrl: typeof hip.source_pdf_url === "string" ? hip.source_pdf_url : "",
+    hipNum: Number.isInteger(Number(hip.hip_num)) ? Number(hip.hip_num) : null,
     salesHistory: history.map((row) => ({
       status: row.status || null,
       price: row.price ?? null,
@@ -491,25 +502,60 @@ export async function saleHipAnalyze(user: User, body: Row): Promise<Answer> {
     : null;
   const raceRecords = onFile && onFile.source === "owner" ? await recordsFor(onFile.id) : [];
   const salesOnFile = [...stored.salesHistory, ...stored.priorSales];
+  const catalogPageNumber = body.catalogPageNumber == null || body.catalogPageNumber === "" ? null : Number(body.catalogPageNumber);
+  const ground = await loadHipAnalysisGround({
+    sire: fields.sire,
+    dam: fields.dam,
+    storedText: stored.catalogText,
+    catalogPageUrl: optionalText(body.catalogPageUrl ?? body.catalog_page_url, 500) ?? stored.catalogUrl ?? stored.hip?.catalogPageUrl ?? null,
+    catalogPageNumber: Number.isInteger(catalogPageNumber) ? catalogPageNumber : null,
+    catalogPageText:
+      typeof (body.catalogPageText ?? body.catalog_page_text) === "string"
+        ? String(body.catalogPageText ?? body.catalog_page_text).trim().slice(0, 20_000) || null
+        : null,
+    hip: fields.hipNumber,
+    hipNum: stored.hipNum,
+    excludeHipId: stored.hip?.id ? String(stored.hip.id) : null,
+  });
   const missing = Object.entries(fields)
     .filter(([, value]) => !value)
     .map(([key]) => plainMissingLabel(key));
   if (!salesOnFile.length) missing.push("sales results");
-  if (!raceRecords.length) missing.push("race record");
-  const { json, usage } = await runStayblzAi(
-    user,
-    "sale_hip_analyze",
-    "Write a sale-catalog scouting brief from only the supplied fields, the stored catalog hip, the stored sale results, and the race records on file. They are not a registry check. If salesHistory and priorSales are empty, say no prior sale result is on file. If raceRecordsOnFile is empty, say no race record is on file. JSON: { summary: string, strengths: string[], questionsToCheck: string[], suggestedWatchNote: string, riskFlags: string[], notChecked: string[] }. Do not invent earnings, vet work, a buyer, or a sale price.",
-    {
-      suppliedByMember: fields,
-      storedHip: stored.hip,
-      saleOnFile: stored.sale,
-      salesHistory: stored.salesHistory,
-      priorSales: stored.priorSales,
-      raceRecordsOnFile: raceRecords,
+  if (!raceRecords.length && !ground.catalog.textOnFile) missing.push("race record");
+  if (!ground.catalog.textOnFile) missing.push("catalog page text");
+  if (!ground.stallion.studFeeOnFile) missing.push(STUD_FEE_NOT_ON_FILE);
+  if (!ground.saleComps.length) missing.push("sale comps");
+  const { json, usage } = await runStayblzAi(user, "sale_hip_analyze", hipAnalysisPrompt(), {
+    suppliedByMember: fields,
+    storedHip: stored.hip,
+    saleOnFile: stored.sale,
+    salesHistory: stored.salesHistory,
+    priorSales: stored.priorSales,
+    raceRecordsOnFile: raceRecords,
+    catalog: {
+      textOnFile: ground.catalog.textOnFile,
+      source: ground.catalog.source,
+      pageNumber: ground.catalog.pageNumber,
+      excerpt: ground.catalog.excerpt,
+      parsed: ground.catalog.parsed,
+      firstDamText: ground.catalog.firstDamText,
+      secondDamText: ground.catalog.secondDamText,
+      subjectRaceText: ground.catalog.subjectRaceText,
+      tracksNamed: ground.catalog.tracksNamed,
+      unracedOrYearling: ground.catalog.unracedOrYearling,
     },
-  );
-  const summary = typeof json.summary === "string" ? json.summary.trim() : "";
+    stallion: ground.stallion,
+    saleComps: ground.saleComps,
+  });
+  const sections = assembleHipAnalysis(json, ground, fields);
+  const markdown =
+    typeof json.markdown === "string" && json.markdown.trim() && /pedigree rundown/i.test(json.markdown)
+      ? json.markdown.trim().slice(0, 8000)
+      : formatHipAnalysisMarkdown(sections);
+  const summary =
+    (typeof json.summary === "string" && json.summary.trim()) ||
+    sections.pedigreeRundown ||
+    markdown;
   if (!summary) throw new StayblzAiUnavailable("ai_unavailable", "Stayblz AI couldn't finish that. Try again.");
   const questionsToCheck = stringList(json.questionsToCheck).length ? stringList(json.questionsToCheck) : stringList(json.riskFlags);
   const suggestedWatchNote =
@@ -519,6 +565,20 @@ export async function saleHipAnalyze(user: User, body: Row): Promise<Answer> {
   return withUsage(
     {
       summary,
+      pedigreeRundown: sections.pedigreeRundown,
+      raceRecord: sections.raceRecord,
+      sireAndStudFee: sections.sireAndStudFee,
+      damsBreakdown: sections.damsBreakdown,
+      estimatedValue: sections.estimatedValue,
+      markdown,
+      analysis: markdown,
+      sections: [
+        { label: "Pedigree rundown", body: sections.pedigreeRundown },
+        { label: "Race record", body: sections.raceRecord },
+        { label: "Sire and stud fee", body: sections.sireAndStudFee },
+        { label: "1st and 2nd dam", body: sections.damsBreakdown },
+        { label: "Estimated value", body: sections.estimatedValue.text },
+      ],
       strengths: stringList(json.strengths),
       questionsToCheck,
       suggestedWatchNote,
@@ -527,7 +587,19 @@ export async function saleHipAnalyze(user: User, body: Row): Promise<Answer> {
       saleOnFile: stored.sale,
       salesHistory: stored.salesHistory,
       priorSales: stored.priorSales,
-      notChecked: mergeNotes(json.notChecked, [...missing, "vet"]),
+      stallionOnFile: ground.stallion.stallionId
+        ? {
+            stallionId: ground.stallion.stallionId,
+            name: ground.stallion.name,
+            farm: ground.stallion.farm,
+            location: ground.stallion.location,
+            studFee: ground.stallion.studFee,
+            studFeeOnFile: ground.stallion.studFeeOnFile,
+          }
+        : { name: fields.sire, studFee: STUD_FEE_NOT_ON_FILE, studFeeOnFile: false },
+      saleComps: ground.saleComps,
+      catalogPageOnFile: ground.catalog.textOnFile,
+      notChecked: mergeNotes(json.notChecked, [...missing, "vet"], 16),
     },
     usage,
   );
