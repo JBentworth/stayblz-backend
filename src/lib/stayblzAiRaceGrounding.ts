@@ -313,7 +313,7 @@ function horseFromMap(map: Map<string, FamilyHorse>, name: string | null) {
 
 function moneyLabel(value: number | null) {
   if (value == null) return null;
-  return Number.isInteger(value) ? `$${value}` : `$${value.toFixed(2)}`;
+  return value.toLocaleString("en-US", { style: "currency", currency: "USD", maximumFractionDigits: Number.isInteger(value) ? 0 : 2 });
 }
 
 function saleLine(sale: SaleFact) {
@@ -619,7 +619,7 @@ function claimFacts(rowsForHorse: Row[]) {
   const layoff = latest.layoff && typeof latest.layoff === "object" ? (latest.layoff as Row) : {};
   const saleText = objectText(latest.sales_history, ["summary", "text", "note"], 240) ?? (typeof latest.sales_history === "string" ? text(latest.sales_history, 240) : null);
   if (record) facts.push({ label: "Record on file", value: record });
-  if (earnings != null) facts.push({ label: "Career earnings on file", value: `$${earnings}` });
+  if (earnings != null) facts.push({ label: "Career earnings on file", value: earnings.toLocaleString("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 }) });
   if (black) facts.push({ label: "Black type on file", value: black });
   if (damBlack) facts.push({ label: "Dam record on file", value: damBlack });
   if (saleText) facts.push({ label: "Claim Game sales note", value: saleText });

@@ -28,6 +28,8 @@ import {
   blackTypeFromHistory,
   breedingSection,
   cleanBriefingText,
+  formatMoneyAmounts,
+  spokenBlackType,
   connectionsSection,
   earningsFromHistory,
   finishedStarts,
@@ -450,7 +452,14 @@ export async function buildRaceBriefing(user: User, input: {
         ...connectionsRow,
         notes: connectionsRow.notes.filter((note) => !/not on file/i.test(note)),
       },
-      bloodstock,
+      bloodstock: {
+        ...bloodstock,
+        sireStudFee: bloodstock.sireStudFee && bloodstock.sireStudFee !== "Not on file" ? formatMoneyAmounts(bloodstock.sireStudFee) : bloodstock.sireStudFee,
+        salesData: bloodstock.salesData && bloodstock.salesData !== "Not on file" ? formatMoneyAmounts(bloodstock.salesData) : bloodstock.salesData,
+        blackTypeFamily: bloodstock.blackTypeFamily && bloodstock.blackTypeFamily !== "Not on file" ? spokenBlackType(bloodstock.blackTypeFamily) : bloodstock.blackTypeFamily,
+        highEarningFamily: bloodstock.highEarningFamily && bloodstock.highEarningFamily !== "Not on file" ? formatMoneyAmounts(bloodstock.highEarningFamily) : bloodstock.highEarningFamily,
+        firstDamHistory: bloodstock.firstDamHistory && bloodstock.firstDamHistory !== "Not on file" ? formatMoneyAmounts(bloodstock.firstDamHistory) : bloodstock.firstDamHistory,
+      },
     };
   });
   const considerationsByHorse = new Map(runners.map((runner) => [foldHorseName(runner.horseName), runner.considerations as Consideration[]]));

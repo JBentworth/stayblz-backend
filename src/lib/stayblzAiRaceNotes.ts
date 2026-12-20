@@ -145,8 +145,35 @@ export function joinSentences(parts: Array<string | null | undefined>) {
   return `${cleaned.join(". ")}.`;
 }
 
+export function formatMoneyAmounts(value: string) {
+  return value.replace(/\$\d[\d,]*(?:\.\d+)?/g, (match) => {
+    const amount = Number(match.replace(/[$,]/g, ""));
+    if (!Number.isFinite(amount)) return match;
+    return amount.toLocaleString("en-US", {
+      style: "currency",
+      currency: "USD",
+      maximumFractionDigits: Number.isInteger(amount) ? 0 : 2,
+    });
+  });
+}
+
+export function spokenBlackType(value: string) {
+  const parts = value
+    .split(/\s*[·;]\s*/)
+    .map((part) => part.replace(/\s+on file\.?/gi, "").replace(/\.$/, "").trim())
+    .filter(Boolean);
+  const sentences = parts.map((part) => {
+    if (/^dam\b/i.test(part)) return `The dam is ${part.replace(/^dam\s+/i, "").toLowerCase()}`;
+    if (/^family\b/i.test(part)) return `The family includes a ${part.replace(/^family\s+/i, "").toLowerCase()}`;
+    if (/stakes placed/i.test(part)) return "This horse has a stakes-placed record";
+    if (/stakes winner|stakes horse/i.test(part)) return `This horse is a ${part.toLowerCase()}`;
+    return part;
+  });
+  return joinSentences(sentences);
+}
+
 export function cleanBriefingText(value: string) {
-  return value
+  return formatMoneyAmounts(value)
     .replace(/\bfinish\s+0\b/gi, "")
     .replace(/\b1 finishes\b/g, "1 finish")
     .replace(/\b(\d+) finishs\b/g, "$1 finishes")
@@ -242,7 +269,7 @@ export function runnerConsiderations(
         facts?.classTrend && usable(facts.classTrend) ? `Class trend is ${facts.classTrend}` : "",
         facts?.currentRating != null ? `Current class rating is ${facts.currentRating}` : "",
         facts?.raceClassFit && usable(facts.raceClassFit) ? `Class fit is ${facts.raceClassFit}` : "",
-        facts?.careerEarnings ? `Career earnings are ${facts.careerEarnings}` : "",
+        facts?.careerEarnings ? `Career earnings are ${formatMoneyAmounts(facts.careerEarnings)}` : "",
       ]),
     },
     {
@@ -315,9 +342,9 @@ export function runnerConsiderations(
       note: joinSentences([
         runner.sire && runner.dam ? `${runner.sire} x ${runner.dam}` : runner.sire ? `Sire is ${runner.sire}` : runner.dam ? `Dam is ${runner.dam}` : "",
         runner.damSire || bloodstock.broodmareSire ? `Dam sire is ${runner.damSire ?? bloodstock.broodmareSire}` : "",
-        bloodstock.sireStudFee && bloodstock.sireStudFee !== "Not on file" ? `Stud fee is ${bloodstock.sireStudFee}` : "",
-        bloodstock.salesData && bloodstock.salesData !== "Not on file" ? `Sales: ${bloodstock.salesData}` : "",
-        bloodstock.blackTypeFamily && bloodstock.blackTypeFamily !== "Not on file" ? `Black-type family: ${bloodstock.blackTypeFamily.replace(/\.\s*·/g, " ·").replace(/\.$/, "")}` : "",
+        bloodstock.sireStudFee && bloodstock.sireStudFee !== "Not on file" ? `Stud fee is ${formatMoneyAmounts(bloodstock.sireStudFee)}` : "",
+        bloodstock.salesData && bloodstock.salesData !== "Not on file" ? `Sales: ${formatMoneyAmounts(bloodstock.salesData)}` : "",
+        bloodstock.blackTypeFamily && bloodstock.blackTypeFamily !== "Not on file" ? spokenBlackType(bloodstock.blackTypeFamily) : "",
       ]),
     },
     {
@@ -353,7 +380,7 @@ export function runnerBriefFromFacts(considerations: Consideration[]) {
 }
 
 export function orderWhyFromFacts(considerations: Consideration[]) {
-  const preferred = ["Recent form", "Pace", "Distance and course", "Fitness", "Class", "Connections", "Pedigree and bloodstock", "Market"];
+  const preferred = ["Recent form", "Pace", "Distance and course", "Fitness", "Class", "Market"];
   const bits = preferred
     .map((name) => considerations.find((item) => item.name === name && item.applied && item.note))
     .filter((item): item is Consideration => !!item)
@@ -462,9 +489,9 @@ export function breedingSection(runner: GroundRunner, bloodstock: Bloodstock) {
         ? `${bloodstock.sireName ?? runner.sire ?? ""}${bloodstock.sireName || runner.sire ? " x " : ""}${bloodstock.damName ?? runner.dam ?? ""}`.replace(/^ x | x $/g, "")
         : "",
       bloodstock.broodmareSire || runner.damSire ? `Dam sire is ${bloodstock.broodmareSire ?? runner.damSire}` : "",
-      bloodstock.sireStudFee && bloodstock.sireStudFee !== "Not on file" ? `Stud fee is ${bloodstock.sireStudFee}` : "",
-      bloodstock.salesData && bloodstock.salesData !== "Not on file" ? `Sales: ${bloodstock.salesData}` : "",
-      bloodstock.blackTypeFamily && bloodstock.blackTypeFamily !== "Not on file" ? `Family: ${bloodstock.blackTypeFamily.replace(/\.\s*·/g, " ·").replace(/\.$/, "")}` : "",
+      bloodstock.sireStudFee && bloodstock.sireStudFee !== "Not on file" ? `Stud fee is ${formatMoneyAmounts(bloodstock.sireStudFee)}` : "",
+      bloodstock.salesData && bloodstock.salesData !== "Not on file" ? `Sales: ${formatMoneyAmounts(bloodstock.salesData)}` : "",
+      bloodstock.blackTypeFamily && bloodstock.blackTypeFamily !== "Not on file" ? spokenBlackType(bloodstock.blackTypeFamily) : "",
     ]),
   );
 }
@@ -485,13 +512,14 @@ export function earningsFromHistory(history: RunnerHistory | null) {
 }
 
 export function blackTypeFromHistory(history: RunnerHistory | null) {
-  return history?.facts.find((fact) => /black type/i.test(fact.label))?.value ?? null;
+  const value = history?.facts.find((fact) => /black type/i.test(fact.label))?.value ?? null;
+  return value ? spokenBlackType(value) : null;
 }
 
 export function salesTextFromHistory(history: RunnerHistory | null) {
   if (!history?.sales.length) return null;
   return history.sales
-    .map((sale) => [sale.saleName, sale.saleDate, sale.price != null ? `$${sale.price}` : null, sale.buyer].filter(Boolean).join(" · "))
+    .map((sale) => [sale.saleName, sale.saleDate, sale.price != null ? formatMoneyAmounts(`$${sale.price}`) : null, sale.buyer].filter(Boolean).join(" · "))
     .filter(Boolean)
     .join("; ");
 }
