@@ -10,7 +10,7 @@ delete process.env.FEATURE_WORKOUT_VIDEOS;
 const { app } = require("../dist/app");
 const auth = require("../dist/middleware/auth");
 const { supabase } = require("../dist/lib/supabase");
-const { parseLosAlamitosVideos, robotsAllowsWorkouts } = require("../dist/lib/losAlamitos");
+const { parseLosAlamitosVideos, robotsAllowsWorkouts, laDailyLookbackDays, recentWorkDates } = require("../dist/lib/losAlamitos");
 const { chooseMatch, namesFromTitle, broadcastHorseName, SUGGESTED_LABEL } = require("../dist/lib/workoutMatch");
 const { mp4Args, posterArgs, transcodeWorkout, runCommand, resolveFfmpeg, logFfmpeg } = require("../dist/lib/workoutTranscode");
 const { ingestLosAlamitos, syncYoutubeChannels, useWorkoutIngestJob, resetWorkoutIngestJob, whenWorkoutIngestIdle, workoutStorage } = require("../dist/lib/workoutIngest");
@@ -370,6 +370,81 @@ test("recent workouts cover the last 14 days and races get their own row", async
     assert.equal(shelf.workouts.some((clip) => clip.id === recentId), false);
   } finally {
     await database.db.query("delete from workout_clips where id = any($1::uuid[])", [[recentId, edgeId, oldId, raceId]]);
+  }
+});
+
+test("daily lookback defaults to 45 days and a missing file does not keep the backfill open", async () => {
+  assert.equal(laDailyLookbackDays(undefined), 45);
+  assert.equal(laDailyLookbackDays(""), 45);
+  assert.equal(laDailyLookbackDays("nope"), 45);
+  assert.equal(laDailyLookbackDays("7"), 7);
+  assert.equal(laDailyLookbackDays("120"), 90);
+  assert.equal(recentWorkDates(45, new Date("2026-12-20T00:00:00.000Z")).length, 45);
+
+  const dirty = `<tr bgcolor="#E17546"></tr><tr><td><a href="https://larc.biz/workouts/20261107-3.mov">play</a></td><td> 3 </td><td style="font-family: Arial; font-size: .85em"> Hendry (middle) :18.6 </td><td style="font-family: Arial; font-size: .85em">  </td><td style="font-family: Arial; font-size: .85em">  </td></tr>`;
+  const parsed = parseLosAlamitosVideos(dirty, "https://www.losalamitos.com/WorkVideos.aspx?wdate=11%2F7%2F2026");
+  assert.equal(parsed[0].horses[0].name, "Hendry");
+  assert.equal(parsed[0].horses[0].time, ":18.6");
+
+  await database.db.query("delete from workout_clip_horses where clip_id in (select id from workout_clips where source='losalamitos')");
+  await database.db.query("delete from workout_clips where source='losalamitos'");
+  await database.db.query("delete from workout_ingest_state where source='losalamitos'");
+  const quiet = [];
+  const errors = [];
+  const origLog = console.log;
+  const origErr = console.error;
+  console.log = (...args) => quiet.push(args.join(" "));
+  console.error = (...args) => errors.push(args.join(" "));
+  const deps = {
+    fetch: async (url) => {
+      const address = String(url);
+      if (address.includes("robots.txt")) return new Response("", { status: 404 });
+      if (address.includes("WorkVideos")) return new Response(html, { status: 200 });
+      if (address.endsWith("20261010-1.mov")) return new Response("missing", { status: 404 });
+      if (address.includes(".mov")) return new Response("rawvideo");
+      throw new Error("unexpected " + address);
+    },
+    sleep: async () => {},
+    transcode: async () => ({ mp4: Buffer.from("mp4"), poster: Buffer.from("jpg") }),
+    upload: async () => {},
+    now: new Date("2026-12-13T00:00:00.000Z"),
+    ffmpegOk: async () => true,
+  };
+  try {
+    const result = await ingestLosAlamitos(deps, ["2026-10-10"]);
+    assert.equal(result.saved, 4, JSON.stringify(result));
+    const state = await database.db.query("select last_error, backfill_done from workout_ingest_state where source='losalamitos'");
+    assert.equal(state.rows[0].last_error, null);
+    assert.equal(state.rows[0].backfill_done, true);
+    assert.match(quiet.join("\n"), /20261010-1\.mov: 404, skipped/);
+    assert.equal(errors.join("\n").includes("20261010-1.mov"), false);
+    const stored = await database.db.query("select external_id, horse_name from workout_clips where source='losalamitos' order by external_id");
+    assert.deepEqual(stored.rows.map((row) => row.external_id), ["20261010-2", "20261010-3", "20261010-4", "20261010-5"]);
+    assert.equal(stored.rows[0].horse_name, "Moon Burn & Solve It");
+
+    await database.db.query("update workout_ingest_state set backfill_done=true where source='losalamitos'");
+    const seen = [];
+    const lookback = await ingestLosAlamitos({
+      ...deps,
+      fetch: async (url) => {
+        const address = String(url);
+        if (address.includes("robots.txt")) return new Response("", { status: 404 });
+        if (address.includes("WorkVideos")) {
+          seen.push(address);
+          return new Response("<html></html>", { status: 200 });
+        }
+        throw new Error("unexpected " + address);
+      },
+    });
+    assert.equal(lookback.saved, 0);
+    assert.equal(seen.length, 45);
+  } finally {
+    console.log = origLog;
+    console.error = origErr;
+    delete process.env.WORKOUTS_LOSALAMITOS_LOOKBACK_DAYS;
+    await database.db.query("delete from workout_clip_horses where clip_id in (select id from workout_clips where source='losalamitos')");
+    await database.db.query("delete from workout_clips where source='losalamitos'");
+    await database.db.query("delete from workout_ingest_state where source='losalamitos'");
   }
 });
 

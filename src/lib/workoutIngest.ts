@@ -3,16 +3,19 @@ import { supabase } from "./supabase";
 import { notify } from "./notify";
 import { featureOn } from "./features";
 import {
+  LA_BACKFILL_DAYS,
   LA_CREDIT,
   LA_USER_AGENT,
+  laDailyLookbackDays,
   parseLosAlamitosVideos,
   recentWorkDates,
   robotsAllowsWorkouts,
   workVideosUrl,
   type LaClip,
+  type LaHorse,
 } from "./losAlamitos";
 import { chooseMatch, type MatchHorse } from "./workoutMatch";
-import { rememberWorkoutHorse } from "./workoutIndex";
+import { cleanHorseLabel, rememberWorkoutHorse } from "./workoutIndex";
 import { resolveFfmpeg, runCommand, transcodeWorkout, type TranscodeResult } from "./workoutTranscode";
 import { embedStillThere, oembedUrl, parsePlaylistItems, playlistNextPageToken, uploadsPlaylistId } from "./youtubeWorkouts";
 import { youtubeKey } from "./youtubeLive";
@@ -124,6 +127,15 @@ function withinWeek(workDate: string, now: Date) {
   return Number.isFinite(then) && now.getTime() - then <= 7 * 86400000;
 }
 
+function storedHorse(horse: LaHorse): LaHorse {
+  const cleaned = cleanHorseLabel(horse.name);
+  return {
+    ...horse,
+    name: cleaned.name || horse.name,
+    breed: cleaned.breed ?? horse.breed,
+  };
+}
+
 /** Store one Los Alamitos clip and link both horses on a two-horse set. */
 export async function storeLosAlamitosClip(clip: LaClip, horses: MatchHorse[], deps: IngestDeps) {
   const externalId = /(\d{8}-\d+)\.(?:mov|wmv)/i.exec(clip.movUrl)?.[1] ?? "";
@@ -131,9 +143,15 @@ export async function storeLosAlamitosClip(clip: LaClip, horses: MatchHorse[], d
   const existing = await supabase.from("workout_clips").select("id").eq("source", "losalamitos").eq("external_id", externalId).maybeSingle();
   if (existing.data) return existing.data.id as string;
   const source = await fetchWithTimeout(deps.fetch, clip.movUrl, deps.fileTimeoutMs ?? FILE_DOWNLOAD_MS, { headers: { "User-Agent": LA_USER_AGENT } });
+  if (source.status === 404) {
+    console.log(`[workout-ingest] losalamitos ${clip.movUrl}: 404, skipped`);
+    return null;
+  }
   if (!source.ok) throw new Error(`download HTTP ${source.status}`);
   const raw = Buffer.from(await source.arrayBuffer());
   const coded = await deps.transcode(raw);
+  const listed = clip.horses.map(storedHorse);
+  const names = listed.map((horse) => horse.name);
   const base = `losalamitos/${externalId}`;
   await deps.upload(`${base}.mp4`, coded.mp4, "video/mp4");
   await deps.upload(`${base}.jpg`, coded.poster, "image/jpeg");
@@ -142,16 +160,16 @@ export async function storeLosAlamitosClip(clip: LaClip, horses: MatchHorse[], d
     .insert({
       source: "losalamitos",
       external_id: externalId,
-      title: clip.horses.map((horse) => horse.name).join(" & "),
-      horse_name: clip.horses.map((horse) => horse.name).join(" & ").slice(0, 200),
+      title: names.join(" & "),
+      horse_name: names.join(" & ").slice(0, 200),
       track: "Los Alamitos",
       breed: "Quarter Horse",
       category: "workouts",
       work_date: clip.workDate || null,
       set_number: clip.setNumber,
-      time_text: clip.horses.map((horse) => horse.time).filter(Boolean).join(" / "),
-      trainer: clip.horses.map((horse) => horse.trainer).filter(Boolean).join(" / "),
-      owner_name: clip.horses.map((horse) => horse.owner).filter(Boolean).join(" / "),
+      time_text: listed.map((horse) => horse.time).filter(Boolean).join(" / "),
+      trainer: listed.map((horse) => horse.trainer).filter(Boolean).join(" / "),
+      owner_name: listed.map((horse) => horse.owner).filter(Boolean).join(" / "),
       source_url: clip.movUrl,
       page_url: clip.pageUrl,
       credit: LA_CREDIT,
@@ -162,7 +180,7 @@ export async function storeLosAlamitosClip(clip: LaClip, horses: MatchHorse[], d
     .select("id")
     .single();
   if (error || !data) return null;
-  for (const horse of clip.horses) {
+  for (const horse of listed) {
     const match = chooseMatch({ name: horse.name, sire: horse.sire, dam: horse.dam, trainer: horse.trainer, track: "los alamitos" }, horses);
     const linked = await supabase.from("workout_clip_horses").insert({
       clip_id: data.id,
@@ -219,7 +237,7 @@ export async function ingestLosAlamitos(deps: IngestDeps = realDeps(), dates?: s
     return { skipped: "robots" as const, saved: 0 };
   }
   const state = await supabase.from("workout_ingest_state").select("backfill_done").eq("source", "losalamitos").maybeSingle();
-  const list = dates ?? recentWorkDates(state.data?.backfill_done ? 2 : 90, deps.now);
+  const list = dates ?? recentWorkDates(state.data?.backfill_done ? laDailyLookbackDays() : LA_BACKFILL_DAYS, deps.now);
   const horses = await loadHorses();
   let saved = 0;
   let lastError: string | null = null;
@@ -251,7 +269,7 @@ export async function ingestLosAlamitos(deps: IngestDeps = realDeps(), dates?: s
       }
     }
   }
-  // A failed clip is not stored, so the 90-day walk runs again. Clips already stored are skipped by external id.
+  // A failed clip is not stored, so the 90-day walk runs again. A 404 is skipped and does not keep the walk open.
   await stampSource("losalamitos", { backfill_done: lastError === null, last_error: lastError }, deps.now);
   return { skipped: null, saved };
 }
