@@ -412,14 +412,14 @@ function startFromHistory(row: Row): StartFact | null {
     raceDate,
     trackName: text(row.track_name, 80),
     raceNumber: Number.isInteger(Number(row.race_number)) ? Number(row.race_number) : null,
-    finish: Number.isInteger(Number(row.finish_position)) ? Number(row.finish_position) : null,
+    finish: Number.isInteger(Number(row.finish_position)) && Number(row.finish_position) >= 1 ? Number(row.finish_position) : null,
     fieldSize: Number.isInteger(Number(row.field_size)) ? Number(row.field_size) : null,
     distance: row.distance_value == null ? null : `${row.distance_value} ${text(row.distance_unit, 12) ?? ""}`.trim(),
     surface: text(row.surface, 20),
   };
 }
 
-async function loadStartsByHorse(runners: GroundRunner[]) {
+async function loadStartsByHorse(runners: GroundRunner[], race: GroundRace | null) {
   const startsByHorse = new Map<string, StartFact[]>();
   for (const runner of runners) startsByHorse.set(foldHorseName(runner.horseName), []);
   const horseIds = [...new Set(runners.map((runner) => runner.horseId).filter((id): id is string => !!id))];
@@ -484,24 +484,29 @@ async function loadStartsByHorse(runners: GroundRunner[]) {
     if (runner.horseId) {
       for (const row of (historyById.get(runner.horseId) ?? []).slice(0, 8)) {
         const start = startFromHistory(row);
-        if (start) starts.push(start);
+        if (!start?.finish) continue;
+        if (race && start.raceDate === race.raceDate && start.raceNumber === race.raceNumber) continue;
+        starts.push(start);
       }
       for (const row of runnersByHorseId.get(runner.horseId) ?? []) {
         if (row.scratched === true) continue;
-        const race = raceById.get(String(row.race_id));
-        const day = race ? dayById.get(String(race.day_id)) : null;
-        if (!race || !day) continue;
+        const storedRace = raceById.get(String(row.race_id));
+        const day = storedRace ? dayById.get(String(storedRace.day_id)) : null;
+        if (!storedRace || !day) continue;
         const raceDate = text(day.race_date, 10);
         if (!raceDate) continue;
-        if (starts.some((start) => start.raceDate === raceDate && start.raceNumber === Number(race.race_number))) continue;
+        if (race && raceDate === race.raceDate && Number(storedRace.race_number) === race.raceNumber) continue;
+        if (starts.some((start) => start.raceDate === raceDate && start.raceNumber === Number(storedRace.race_number))) continue;
+        const finish = Number.isInteger(Number(row.finish_position)) && Number(row.finish_position) >= 1 ? Number(row.finish_position) : null;
+        if (!finish) continue;
         starts.push({
           raceDate,
           trackName: trackById.get(String(day.track_id)) ?? null,
-          raceNumber: Number.isInteger(Number(race.race_number)) ? Number(race.race_number) : null,
-          finish: Number.isInteger(Number(row.finish_position)) ? Number(row.finish_position) : null,
+          raceNumber: Number.isInteger(Number(storedRace.race_number)) ? Number(storedRace.race_number) : null,
+          finish,
           fieldSize: null,
-          distance: race.distance_value == null ? null : `${race.distance_value} ${text(race.distance_unit, 12) ?? ""}`.trim(),
-          surface: text(race.surface, 20),
+          distance: storedRace.distance_value == null ? null : `${storedRace.distance_value} ${text(storedRace.distance_unit, 12) ?? ""}`.trim(),
+          surface: text(storedRace.surface, 20),
         });
       }
     }
@@ -512,11 +517,14 @@ async function loadStartsByHorse(runners: GroundRunner[]) {
         if (!raceDate) continue;
         const raceNumber = Number.isInteger(Number(row.race_number)) ? Number(row.race_number) : null;
         if (starts.some((start) => start.raceDate === raceDate && start.raceNumber === raceNumber)) continue;
+        const finish = Number.isInteger(Number(row.position)) && Number(row.position) >= 1 ? Number(row.position) : null;
+        if (!finish) continue;
+        if (race?.raceDate === raceDate && race.raceNumber === raceNumber) continue;
         starts.push({
           raceDate,
           trackName: text(String(row.slug ?? "").replace(/-/g, " "), 80),
           raceNumber,
-          finish: Number.isInteger(Number(row.position)) ? Number(row.position) : null,
+          finish,
           fieldSize: null,
           distance: null,
           surface: null,
@@ -632,7 +640,7 @@ function recordFromStarts(starts: StartFact[]) {
 
 export async function loadRunnerHistories(race: GroundRace | null, claimRows: Row[], sales: SaleFact[], sireFees: Map<string, number>): Promise<RunnerHistory[]> {
   const runners = race?.runners ?? [];
-  const [startsByHorse, workoutsByHorse] = await Promise.all([loadStartsByHorse(runners), loadWorkoutsByHorse(runners)]);
+  const [startsByHorse, workoutsByHorse] = await Promise.all([loadStartsByHorse(runners, race), loadWorkoutsByHorse(runners)]);
   const out: RunnerHistory[] = [];
   for (const runner of runners) {
     const claim = claimRows.filter((row) => foldHorseName(String(row.horse_name ?? "")) === foldHorseName(runner.horseName));
@@ -680,7 +688,7 @@ function comboFromEntries(trainer: string | null, jockey: string | null, entries
   return {
     starts: finished.length,
     wins,
-    note: `${wins} win${wins === 1 ? "" : "s"} from ${finished.length} stored finishes with this trainer and jockey.`,
+    note: `${wins} win${wins === 1 ? "" : "s"} from ${finished.length} stored ${finished.length === 1 ? "finish" : "finishes"} with this trainer and jockey.`,
   };
 }
 

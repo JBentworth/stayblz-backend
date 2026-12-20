@@ -1,3 +1,9 @@
+# Stayblz AI race briefing fallback and readable facts
+
+Pre-merge `main` on 2026-12-20 was `2f99bf8e3841a062f7fb13a71bba959e5c553843`. If the model fails or stops at 25 seconds, `POST /api/ai/race-briefing` still returns a briefing from the stored race facts, marked as that fallback. Runner records are plain text. Unrun starts, repeated class names, and repeated missing-fact lines are left out. No migration.
+
+To roll this back, deploy `2f99bf8e3841a062f7fb13a71bba959e5c553843` and reload. No tables change.
+
 # Stayblz AI race briefing content
 
 Pre-merge `main` on 2026-12-20 was `2f99bf8e3841a062f7fb13a71bba959e5c553843`. `POST /api/ai/race-briefing` still returns the stored-fact handicapping briefing. When a FormFav entry is missing form, pedigree, or race notes, the briefing reads the saved race form Stayblz already kept. Each runner brief and projected-order reason cites the stored considerations that apply, and a missing fact stays Not on file. Post times are shown in the track timezone. The batched reads and 25 second model cap stay in place. No migration.

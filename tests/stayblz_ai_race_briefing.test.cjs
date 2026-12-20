@@ -35,6 +35,12 @@ describe("Stayblz AI race briefing", { concurrency: 1 }, () => {
           headers: { "content-type": "application/json" },
         });
       }
+      if (scripted.httpStatus) {
+        return new Response(JSON.stringify({ error: "model down" }), {
+          status: scripted.httpStatus,
+          headers: { "content-type": "application/json" },
+        });
+      }
       return new Response(
         JSON.stringify({
           choices: [{ message: { content: JSON.stringify(scripted.json) } }],
@@ -175,6 +181,18 @@ describe("Stayblz AI race briefing", { concurrency: 1 }, () => {
     assert.equal(papered.history.facts.some((fact) => fact.value === "4-1-1-0"), true);
     assert.equal(papered.history.facts.some((fact) => /22000/.test(fact.value)), true);
     assert.equal(papered.history.sales.length, 1);
+    assert.equal(typeof papered.history.record, "string");
+    assert.equal(papered.history.record.includes("[object Object]"), false);
+    assert.equal(typeof papered.record, "string");
+    assert.equal(JSON.stringify(race.data).includes("[object Object]"), false);
+    assert.equal(race.data.fallback, false);
+    assert.match(papered.brief, /1 finish/);
+    assert.equal(/\b1 finishes\b/.test(JSON.stringify(race.data)), false);
+    assert.equal(/\.\./.test(race.data.raceOverview + papered.brief + race.data.markdown), false);
+    assert.equal(race.data.sections.some((section) => section.label === "Pace setup"), true);
+    assert.equal(race.data.sections.some((section) => section.label === "Horse history"), true);
+    assert.equal(race.data.sections.some((section) => section.label === "Trainer and jockey"), true);
+    assert.equal(race.data.sections.some((section) => section.label === "Breeding and family"), true);
     assert.equal(papered.bloodstock.sireName, "Real Sire");
     assert.match(papered.bloodstock.sireStudFee, /\$2500/);
     assert.match(papered.bloodstock.sireStudFee, /Papered Farm/);
@@ -383,5 +401,35 @@ describe("Stayblz AI race briefing", { concurrency: 1 }, () => {
     assert.equal(elapsed < 8000, true, "briefing took " + elapsed + "ms");
     const facts = lastFacts();
     assert.equal(facts.storedRace.runners.find((row) => row.horseName === "Jo Lee").form, "7331X");
+    assert.equal(jo.last20, "2639X17245X2X31417331X");
+    assert.equal(jo.runningStyle, "P");
+    assert.equal(jo.badgeDetails.some((badge) => badge.label === "Last Start Winner"), true);
+    assert.equal(/Allowance\.\s*ALLOWANCE/i.test(race.data.raceOverview), false);
+    assert.equal((race.data.raceOverview.match(/not on file/gi) || []).length <= 1, true);
+  });
+
+  test("a failed model call returns a stored-fact briefing instead of 503", async () => {
+    await db.query(
+      "insert into formfav_entries (code, race_date, slug, race_number, horse_key, program, horse_name, jockey_name, trainer_name, barrier, position, scratched) values ('gallops', '2026-12-20', 'los-alamitos', 3, 'gallops|papered mare', 4, 'Papered Mare', 'Ann Rider', 'Ann Trainer', 4, 0, false)",
+    );
+    scripted = { httpStatus: 500 };
+    const race = await call({ trackName: "Los Alamitos", raceDate: "2026-12-20", raceNumber: 3, mode: "pre_race" });
+    assert.equal(race.status, 200, JSON.stringify(race.data));
+    assert.equal(race.data.fallback, true);
+    assert.equal(race.data.source, "stored_facts");
+    assert.match(race.data.fallbackNote, /stored race facts/);
+    assert.match(race.data.headline, /stored-fact briefing/);
+    assert.equal(race.data.runners.length >= 2, true);
+    const papered = race.data.runners.find((row) => row.horseName === "Papered Mare");
+    assert.equal(typeof papered.history.record, "string");
+    assert.equal(papered.history.starts.some((start) => start.finish === 0), false);
+    assert.equal(/finish 0/.test(JSON.stringify(race.data)), false);
+    assert.equal(papered.considerations.some((item) => item.name === "Recent form" && item.applied), true);
+    assert.equal(papered.considerations.some((item) => item.name === "Connections" && item.applied), true);
+    assert.equal(papered.considerations.some((item) => item.name === "Pedigree and bloodstock" && item.applied), true);
+    assert.equal(papered.considerations.some((item) => item.name === "Market" && item.applied), true);
+    assert.equal(race.data.sections.some((section) => section.label === "Pace setup"), true);
+    assert.equal(JSON.stringify(race.data).includes("[object Object]"), false);
+    assert.equal(race.data.usage.creditsUsedThisRun, 0);
   });
 });

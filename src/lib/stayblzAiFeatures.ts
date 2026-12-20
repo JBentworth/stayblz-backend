@@ -884,6 +884,9 @@ export async function raceBriefing(user: User, body: Row): Promise<Answer> {
       paceScenario: built.paceScenario,
       valueAngles: built.valueAngles,
       watchouts,
+      fallback: built.fallback,
+      source: built.source,
+      fallbackNote: built.fallbackNote,
       storedRace: storedRace
         ? {
             trackName: storedRace.trackName,

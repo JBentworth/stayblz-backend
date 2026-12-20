@@ -23,18 +23,25 @@ import {
 } from "./stayblzAiRaceGrounding";
 import { loadModelTrackRecord, recordBriefingOutcome } from "./stayblzAiOutcomes";
 import { searchPublicRaceContext } from "./stayblzAiSearch";
-import { StayblzAiUnavailable, runStayblzAi, stringList } from "./stayblzAiEngine";
+import { StayblzAiUnavailable, runStayblzAi, stringList, usageSnapshot, type RunUsage } from "./stayblzAiEngine";
 import {
+  blackTypeFromHistory,
   breedingSection,
+  cleanBriefingText,
   connectionsSection,
+  earningsFromHistory,
+  finishedStarts,
+  fitnessFromHistory,
   historySection,
   localPostTime,
   orderWhyFromFacts,
   paceSetup,
   raceOverviewFromFacts,
   rankRunners,
+  recordFromHistory,
   runnerBriefFromFacts,
   runnerConsiderations,
+  salesTextFromHistory,
   type Consideration,
 } from "./stayblzAiRaceNotes";
 
@@ -92,10 +99,10 @@ function fallbackOrder(race: GroundRace | null) {
     horseName: runner.horseName,
     role: roleFor(index + 1, order.length),
     why: runner.form || runner.tags.length || runner.sire
-      ? `Form ${runner.form ?? "not on file"}${runner.sire ? `, ${runner.sire} x ${runner.dam ?? "dam not on file"}` : ""}.`
+      ? `Form ${runner.form ?? "on the stored card"}${runner.sire ? `, ${runner.sire} x ${runner.dam ?? "dam unnamed"}` : ""}.`
       : runner.morningLine
         ? `Morning line ${runner.morningLine}.`
-        : "Ranking facts for this runner are not on file.",
+        : "Stored ranking facts for this runner are limited.",
   }));
 }
 
@@ -117,7 +124,7 @@ function parseOrder(raw: unknown, race: GroundRace | null) {
         programNumber: text(row?.programNumber ?? runner?.program, 8),
         horseName: runner?.horseName ?? name,
         role: text(row?.role, 40) ?? roleFor(order.length + 1, onCard.size || 6),
-        why: text(row?.why ?? row?.note, 280) ?? "Ranking facts for this runner are not on file.",
+        why: text(row?.why ?? row?.note, 280) ?? "Stored ranking facts for this runner are limited.",
       });
       if (order.length >= 8) break;
     }
@@ -146,8 +153,8 @@ function connectionsFor(map: Map<string, Connections>, horseName: string): Conne
       jockeyTrackSampleSize: null,
       comboStarts: null,
       comboWins: null,
-      comboNote: "Trainer-jockey combo is not on file.",
-      notes: ["Trainer and jockey percentages are not on file."],
+      comboNote: null,
+      notes: [],
     }
   );
 }
@@ -213,7 +220,7 @@ function parseBets(raw: unknown, order: { programNumber: string | null; horseNam
 function overviewText(race: GroundRace | null, trackName: string, raceDate: string, raceNumber: number, model: unknown) {
   const facts = raceOverviewFromFacts(race, trackName, raceDate, raceNumber);
   const given = text(model, 500);
-  if (given && !thinModelText(given) && race?.pastPerformancesOnFile) return `${facts} ${given}`;
+  if (given && !thinModelText(given) && race?.pastPerformancesOnFile) return cleanBriefingText(`${facts} ${given}`);
   return facts;
 }
 
@@ -305,48 +312,76 @@ export async function buildRaceBriefing(user: User, input: {
       }),
     );
   }
-  const pastPerformancesOnFile = !!(storedRace?.pastPerformancesOnFile || (Array.isArray(input.recordsOnFile) && input.recordsOnFile.length) || input.form || histories.some((row) => row.starts.length));
+  const pastPerformancesOnFile = !!(storedRace?.pastPerformancesOnFile || (Array.isArray(input.recordsOnFile) && input.recordsOnFile.length) || input.form || histories.some((row) => finishedStarts(row.starts).length));
   const morningLineOnFile = !!storedRace?.morningLineOnFile;
-  const { json, usage } = await runStayblzAi(
-    user,
-    "race_briefing",
-    [
-      `Write a comprehensive ${input.mode === "pre_race" ? "pre-race" : "post-race"} handicapping and horse-history briefing.`,
-      "Use only storedFacts, publicNotes, and calibration.",
-      "If a fact is missing, say it is not on file. Do not invent earnings, sale prices, percentages, workouts, or results.",
-      "JSON: { headline: string, briefing: string, summary: string, raceOverview: string, projectedOrder: [{ rank: number, programNumber: string, horseName: string, role: string, why: string }], runners: [{ horseName: string, brief: string }], betStructures: [{ type: string, riskLevel: string, ticket: string, rationale: string }], angles: string[], keyContenders: [{ horseName: string, note: string }], paceScenario: string, valueAngles: string[], watchouts: string[], notChecked: string[] }.",
-      "projectedOrder may name only horses on storedRace. betStructures must follow that order.",
-      "bloodstockFacts are the only stud fees, sale prices, and dam records you may repeat. If a bloodstock field is Not on file, do not invent a replacement.",
-      "Weigh form, pace, class, distance, course, fitness, connections, pedigree, and market only from the facts given. Do not rank a horse from trainer or jockey win rate alone.",
-      trackRecord ? `Calibration from graded Stayblz briefings: ${trackRecord.summary}` : "No graded Stayblz race briefings are on file yet.",
-    ].join(" "),
-    {
-      horseName: input.horseName,
-      trackName: input.trackName,
-      raceDate: input.raceDate,
-      raceNumber: input.raceNumber,
-      mode: input.mode,
-      form: input.form,
-      storedRace,
-      claimSignals,
-      claimHistory,
-      scoutBriefs,
-      salesHistory: sales,
-      runnerHistories: histories,
-      bloodstockFacts: [...bloodstockByHorse.entries()].map(([horseName, bloodstock]) => ({ horseName, ...bloodstock })),
-      connections: [...connections.values()],
-      publicNotes: publicNotes.notes,
-      publicCitations: publicNotes.citations,
-      calibration: trackRecord,
-      horseOnFile: input.horseOnFile,
-      recordsOnFile: input.recordsOnFile,
-    },
-    { timeoutMs: BRIEFING_MODEL_TIMEOUT_MS },
-  );
-  const headline = text(json.headline, 160) ?? "";
-  const briefing = text(json.briefing ?? json.summary, 2000) ?? "";
-  if (!headline || !briefing) throw new StayblzAiUnavailable("ai_unavailable", "Stayblz AI couldn't finish that. Try again.");
-  const summary = text(json.summary, 2000) ?? briefing;
+  const modelFacts = {
+    horseName: input.horseName,
+    trackName: input.trackName,
+    raceDate: input.raceDate,
+    raceNumber: input.raceNumber,
+    mode: input.mode,
+    form: input.form,
+    storedRace,
+    claimSignals,
+    claimHistory,
+    scoutBriefs,
+    salesHistory: sales,
+    runnerHistories: histories,
+    bloodstockFacts: [...bloodstockByHorse.entries()].map(([horseName, bloodstock]) => ({ horseName, ...bloodstock })),
+    connections: [...connections.values()],
+    publicNotes: publicNotes.notes,
+    publicCitations: publicNotes.citations,
+    calibration: trackRecord,
+    horseOnFile: input.horseOnFile,
+    recordsOnFile: input.recordsOnFile,
+  };
+  let json: Record<string, unknown> = {};
+  let usage: RunUsage;
+  let fallback = false;
+  try {
+    const modeled = await runStayblzAi(
+      user,
+      "race_briefing",
+      [
+        `Write a comprehensive ${input.mode === "pre_race" ? "pre-race" : "post-race"} handicapping and horse-history briefing.`,
+        "Use only storedFacts, publicNotes, and calibration.",
+        "If a fact is missing, leave it out. Do not invent earnings, sale prices, percentages, workouts, or results.",
+        "Do not describe an unrun race as finish 0. Do not repeat a class name. Write short sentences.",
+        "JSON: { headline: string, briefing: string, summary: string, raceOverview: string, projectedOrder: [{ rank: number, programNumber: string, horseName: string, role: string, why: string }], runners: [{ horseName: string, brief: string }], betStructures: [{ type: string, riskLevel: string, ticket: string, rationale: string }], angles: string[], keyContenders: [{ horseName: string, note: string }], paceScenario: string, valueAngles: string[], watchouts: string[], notChecked: string[] }.",
+        "projectedOrder may name only horses on storedRace. betStructures must follow that order.",
+        "bloodstockFacts are the only stud fees, sale prices, and dam records you may repeat. If a bloodstock field is Not on file, do not invent a replacement.",
+        "Weigh form, pace, class, distance, course, fitness, connections, pedigree, and market only from the facts given. Do not rank a horse from trainer or jockey win rate alone.",
+        trackRecord ? `Calibration from graded Stayblz briefings: ${trackRecord.summary}` : "No graded Stayblz race briefings are on file yet.",
+      ].join(" "),
+      modelFacts,
+      { timeoutMs: BRIEFING_MODEL_TIMEOUT_MS },
+    );
+    json = modeled.json;
+    usage = modeled.usage;
+  } catch (error) {
+    if (!(error instanceof StayblzAiUnavailable) || (error.code !== "ai_unavailable" && error.code !== "ai_not_configured")) throw error;
+    fallback = true;
+    usage = await usageSnapshot(user, "race_briefing");
+  }
+  const factHeadline = `${storedRace?.trackName ?? input.trackName} race ${input.raceNumber}`;
+  const factSummary = storedRace
+    ? `${factHeadline} on ${input.raceDate}. This briefing uses the stored race facts.`
+    : `${factHeadline} on ${input.raceDate} is not on file yet.`;
+  const modelHeadline = cleanBriefingText(text(json.headline, 160) ?? "");
+  const modelBriefing = cleanBriefingText(text(json.briefing ?? json.summary, 2000) ?? "");
+  if (!fallback && (!modelHeadline || !modelBriefing)) {
+    fallback = true;
+    usage = await usageSnapshot(user, "race_briefing");
+  }
+  const headline = fallback
+    ? `${factHeadline} — stored-fact briefing`
+    : modelHeadline;
+  const briefing = fallback
+    ? `${factSummary} Stayblz AI could not finish the model write.`
+    : modelBriefing;
+  const summary = fallback
+    ? briefing
+    : cleanBriefingText(text(json.summary, 2000) ?? briefing);
   const modelOrder = parseOrder(json.projectedOrder, storedRace);
   const factOrder = rankRunners(storedRace).slice(0, 6).map((runner, index) => ({
     rank: index + 1,
@@ -371,6 +406,9 @@ export async function buildRaceBriefing(user: User, input: {
       secondDamHistory: "Not on file",
     };
     const considerations = runnerConsiderations(storedRace, runner, history, connectionsRow, bloodstock);
+    const brief = runnerBriefFromFacts(considerations);
+    const record = recordFromHistory(history);
+    const starts = finishedStarts(history?.starts);
     return {
       programNumber: runner.program,
       postPosition: runner.postPosition,
@@ -391,16 +429,27 @@ export async function buildRaceBriefing(user: User, input: {
       badgeDetails: runner.badgeDetails,
       considerations,
       scratched: runner.scratched,
-      brief: runnerBriefFromFacts(considerations),
+      brief,
+      formRead: brief,
+      record,
       history: {
-        facts: history?.facts ?? [],
+        record,
+        earnings: earningsFromHistory(history),
+        blackType: blackTypeFromHistory(history),
         sales: history?.sales ?? [],
-        starts: history?.starts ?? [],
+        salesText: salesTextFromHistory(history),
+        classDrop: considerations.find((item) => item.name === "Class" && item.applied)?.note ?? null,
+        fitness: fitnessFromHistory(runner, history),
+        facts: history?.facts ?? [],
+        starts,
         workouts: history?.workouts ?? [],
         sireStudFee: history?.sireStudFee ?? null,
-        missing: history?.missing ?? ["history not on file"],
+        missing: [],
       },
-      connections: connectionsRow,
+      connections: {
+        ...connectionsRow,
+        notes: connectionsRow.notes.filter((note) => !/not on file/i.test(note)),
+      },
       bloodstock,
     };
   });
@@ -409,8 +458,8 @@ export async function buildRaceBriefing(user: User, input: {
     ...row,
     why: orderWhyFromFacts(considerationsByHorse.get(foldHorseName(row.horseName)) ?? []),
   }));
-  const betStructures = parseBets(json.betStructures, projectedOrder);
-  const raceOverview = overviewText(storedRace, input.trackName, input.raceDate, input.raceNumber, json.raceOverview);
+  const betStructures = parseBets(fallback ? [] : json.betStructures, projectedOrder);
+  const raceOverview = overviewText(storedRace, input.trackName, input.raceDate, input.raceNumber, fallback ? null : json.raceOverview);
   const notes = new Map<string, string>();
   if (Array.isArray(json.keyContenders)) {
     for (const item of json.keyContenders) {
@@ -432,7 +481,7 @@ export async function buildRaceBriefing(user: User, input: {
       note: notes.get(foldHorseName(runner.horseName)) || projectedOrder.find((row) => foldHorseName(row.horseName) === foldHorseName(runner.horseName))?.why || null,
     }));
   const paceScenario = paceSetup(storedRace);
-  const valueAngles = stringList(json.valueAngles).length ? stringList(json.valueAngles) : stringList(json.angles);
+  const valueAngles = fallback ? [] : stringList(json.valueAngles).length ? stringList(json.valueAngles) : stringList(json.angles);
   const sections = [
     { label: "Race overview", body: raceOverview },
     { label: "Pace setup", body: paceScenario },
@@ -440,21 +489,21 @@ export async function buildRaceBriefing(user: User, input: {
     { label: "Runners", body: runners.map((row) => `${row.horseName}: ${row.brief}`).join("\n") },
     { label: "Horse history", body: runners.map((row) => {
       const card = storedRace?.runners.find((item) => item.horseName === row.horseName);
-      return card ? `${row.horseName}: ${historySection(card, historyFor(histories, row.horseName))}` : `${row.horseName}: history not on file`;
+      return card ? `${row.horseName}: ${historySection(card, historyFor(histories, row.horseName))}` : `${row.horseName}: stored race history is limited.`;
     }).join("\n") },
     { label: "Trainer and jockey", body: runners.map((row) => {
       const card = storedRace?.runners.find((item) => item.horseName === row.horseName);
-      return card ? connectionsSection(card, row.connections) : `${row.horseName}: connections not on file`;
+      return card ? connectionsSection(card, row.connections) : `${row.horseName}: trainer and jockey are limited.`;
     }).join("\n") },
     { label: "Breeding and family", body: runners.map((row) => {
       const card = storedRace?.runners.find((item) => item.horseName === row.horseName);
-      return card ? breedingSection(card, row.bloodstock) : `${row.horseName}: breeding not on file`;
+      return card ? breedingSection(card, row.bloodstock) : `${row.horseName}: breeding facts are limited.`;
     }).join("\n") },
     { label: "Bet structures", body: betStructures.map((row) => `${row.type}: ${row.ticket}. ${row.rationale}`).join("\n") },
     { label: "Disclosure", body: RACE_DISCLOSURE },
   ];
   if (trackRecord) sections.splice(4, 0, { label: "Model track record", body: trackRecord.summary });
-  const markdown = markdownFrom({ headline, summary, raceOverview, projectedOrder, runners, betStructures, disclosure: RACE_DISCLOSURE });
+  const markdown = cleanBriefingText(markdownFrom({ headline, summary, raceOverview, projectedOrder, runners, betStructures, disclosure: RACE_DISCLOSURE }));
   await recordBriefingOutcome({
     userId: user.id,
     trackName: storedRace?.trackName ?? input.trackName,
@@ -477,9 +526,9 @@ export async function buildRaceBriefing(user: User, input: {
     runners,
     betStructures,
     disclosure: RACE_DISCLOSURE,
-    sections,
+    sections: sections.map((section) => ({ ...section, body: cleanBriefingText(section.body) })),
     modelTrackRecord: trackRecord,
-    angles: stringList(json.angles).length ? stringList(json.angles) : valueAngles,
+    angles: fallback ? valueAngles : stringList(json.angles).length ? stringList(json.angles) : valueAngles,
     keyContenders,
     paceScenario,
     valueAngles,
@@ -488,7 +537,10 @@ export async function buildRaceBriefing(user: User, input: {
     pastPerformancesOnFile,
     morningLineOnFile,
     publicSearchUsed: publicNotes.used,
-    modelWatchouts: json.watchouts,
-    modelNotChecked: json.notChecked,
+    modelWatchouts: fallback ? [] : json.watchouts,
+    modelNotChecked: fallback ? [] : json.notChecked,
+    fallback,
+    source: fallback ? "stored_facts" : "model",
+    fallbackNote: fallback ? "Stayblz AI could not finish the model write. This briefing uses the stored race facts." : null,
   };
 }

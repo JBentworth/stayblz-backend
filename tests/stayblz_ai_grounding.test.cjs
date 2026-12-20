@@ -164,7 +164,7 @@ describe("Stayblz AI grounding", { concurrency: 1 }, () => {
     assert.equal(race.data.storedRace.surface, "dirt");
     assert.equal(race.data.storedRace.distance, "6 f");
     assert.equal(race.data.storedRace.purse, 25000);
-    assert.match(race.data.paceScenario, /pace scenario is not on file|Running styles are not on file/);
+    assert.match(race.data.paceScenario, /Running styles are not on file/);
     assert.ok(race.data.watchouts.includes("Past performances are not on file yet."));
     assert.deepEqual(race.data.valueAngles, ["Claiming note on file"]);
     const facts = lastFacts();
