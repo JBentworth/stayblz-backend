@@ -477,8 +477,10 @@ export function picksLimit(raw: unknown) {
 }
 
 export async function loadClaimPicks(userId: string, limit: number, rulesOverride?: ScoutRules | null) {
-  const pool = await loadBoardPool(userId);
-  const rules = rulesOverride ? cloneRules(rulesOverride) : await loadScoutRules(userId);
+  const [pool, rules] = await Promise.all([
+    loadBoardPool(userId),
+    rulesOverride ? Promise.resolve(cloneRules(rulesOverride)) : loadScoutRules(userId),
+  ]);
   const selected = selectClaimPicks(pool.entries, pool.briefs, pool.today, limit, rules);
   return {
     weekStart: selected.weekStart,

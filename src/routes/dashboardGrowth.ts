@@ -13,7 +13,8 @@ import { requireAuth, requireRole, type AuthenticatedRequest } from "../middlewa
 import { asyncRoute } from "../middleware/asyncRoute";
 import { checklistFor, dismissChecklist, emptyGrowth, growthFor, recordVisit } from "../lib/dashboardGrowth";
 import { emptyFunnel, funnelSummary, parseOnboardingEvent, recordOnboardingEvent, touchOnboardingState } from "../lib/onboardingFunnel";
-import { forgetUser, rememberUser } from "../lib/userCache";
+import { forgetUserKey, peekUser, rememberUser, storeUser } from "../lib/userCache";
+import type { GrowthPayload } from "../lib/dashboardGrowth";
 
 const router = Router();
 router.use(
@@ -50,7 +51,23 @@ router.post(
     const id = (req as AuthenticatedRequest).user.id;
     try {
       const saved = await recordVisit(id);
-      forgetUser(id);
+      if (saved) {
+        const previous = peekUser<GrowthPayload>(id, "growth");
+        if (previous) {
+          storeUser(id, "growth", {
+            ...previous,
+            sinceLastVisit: {
+              lastSeenAt: new Date().toISOString(),
+              newEntriesCount: 0,
+              newResultsCount: 0,
+              scratchesCount: 0,
+              items: [],
+            },
+          });
+        } else {
+          forgetUserKey(id, "growth");
+        }
+      }
       res.json({ ok: true, saved });
     } catch {
       res.json({ ok: true, saved: false });
@@ -64,7 +81,17 @@ router.post(
     const id = (req as AuthenticatedRequest).user.id;
     try {
       const saved = await dismissChecklist(id);
-      forgetUser(id);
+      if (saved) {
+        const previous = peekUser<GrowthPayload>(id, "growth");
+        if (previous) {
+          storeUser(id, "growth", {
+            ...previous,
+            checklist: { ...previous.checklist, dismissed: true },
+          });
+        } else {
+          forgetUserKey(id, "growth");
+        }
+      }
       res.json({ ok: true, saved });
     } catch {
       res.json({ ok: true, saved: false });
@@ -80,7 +107,7 @@ router.post(
     const id = (req as AuthenticatedRequest).user.id;
     try {
       const saved = await recordOnboardingEvent(id, parsed.value);
-      if (saved.saved) forgetUser(id);
+      if (saved.saved) forgetUserKey(id, "growth");
       if (saved.saved) {
         const list = await checklistFor(id, false).catch(() => null);
         if (list && list.completedCount >= list.totalCount) await touchOnboardingState(id, { complete: true });
