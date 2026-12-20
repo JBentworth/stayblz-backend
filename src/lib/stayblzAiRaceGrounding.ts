@@ -72,6 +72,34 @@ export type RunnerHistory = {
   missing: string[];
 };
 
+export type SireProfile = {
+  name: string;
+  feeDollars: number | null;
+  farm: string | null;
+  location: string | null;
+};
+
+export type CatalogFamily = {
+  horseName: string | null;
+  sire: string | null;
+  dam: string | null;
+  damsire: string | null;
+  damProduce: string | null;
+  familyBlackType: string | null;
+};
+
+export type Bloodstock = {
+  sireName: string | null;
+  sireStudFee: string | null;
+  damName: string | null;
+  broodmareSire: string | null;
+  salesData: string | null;
+  blackTypeFamily: string | null;
+  highEarningFamily: string | null;
+  firstDamHistory: string | null;
+  secondDamHistory: string | null;
+};
+
 function text(value: unknown, max: number) {
   if (typeof value !== "string" && typeof value !== "number") return null;
   const trimmed = String(value).replace(/\s+/g, " ").trim();
@@ -147,9 +175,9 @@ export async function loadSalesForNames(horseNames: string[], parentNames: strin
   if (!names.length) return [] as SaleFact[];
   const hips: Row[] = [];
   for (const name of names.slice(0, 30)) {
-    const asHorse = await rows(() => supabase.from("auction_hips").select("id,sale_id,hip,horse_name,sire,dam").ilike("horse_name", name).limit(8));
-    const asSire = await rows(() => supabase.from("auction_hips").select("id,sale_id,hip,horse_name,sire,dam").ilike("sire", name).limit(6));
-    const asDam = await rows(() => supabase.from("auction_hips").select("id,sale_id,hip,horse_name,sire,dam").ilike("dam", name).limit(6));
+    const asHorse = await rows(() => supabase.from("auction_hips").select("id,sale_id,hip,horse_name,sire,dam,damsire,dam_produce,family_black_type").ilike("horse_name", name).limit(8));
+    const asSire = await rows(() => supabase.from("auction_hips").select("id,sale_id,hip,horse_name,sire,dam,damsire,dam_produce,family_black_type").ilike("sire", name).limit(6));
+    const asDam = await rows(() => supabase.from("auction_hips").select("id,sale_id,hip,horse_name,sire,dam,damsire,dam_produce,family_black_type").ilike("dam", name).limit(6));
     hips.push(...asHorse, ...asSire, ...asDam);
   }
   const unique = new Map(hips.map((row) => [String(row.id), row]));
@@ -174,17 +202,161 @@ export async function loadSalesForNames(horseNames: string[], parentNames: strin
 }
 
 export async function loadSireFees(sireNames: string[]) {
-  const names = [...new Set(sireNames.map((name) => name.trim()).filter(Boolean))];
+  const profiles = await loadSireProfiles(sireNames);
   const fees = new Map<string, number>();
-  if (!names.length) return fees;
-  const found = await rows(() => supabase.from("stallions").select("name,fee_cents,status").eq("status", "published").limit(200));
-  for (const row of found) {
-    const name = text(row.name, 80);
-    const cents = Number(row.fee_cents);
-    if (!name || !Number.isFinite(cents) || cents < 0) continue;
-    if (names.some((want) => foldHorseName(want) === foldHorseName(name))) fees.set(foldHorseName(name), cents / 100);
+  for (const [key, profile] of profiles) {
+    if (profile.feeDollars != null) fees.set(key, profile.feeDollars);
   }
   return fees;
+}
+
+export async function loadSireProfiles(sireNames: string[]) {
+  const names = [...new Set(sireNames.map((name) => name.trim()).filter(Boolean))];
+  const profiles = new Map<string, SireProfile>();
+  if (!names.length) return profiles;
+  const found = await rows(() => supabase.from("stallions").select("name,fee_cents,farm,location,status").eq("status", "published").limit(200));
+  for (const row of found) {
+    const name = text(row.name, 80);
+    if (!name || !names.some((want) => foldHorseName(want) === foldHorseName(name))) continue;
+    const cents = Number(row.fee_cents);
+    profiles.set(foldHorseName(name), {
+      name,
+      feeDollars: Number.isFinite(cents) && cents >= 0 ? cents / 100 : null,
+      farm: text(row.farm, 80),
+      location: text(row.location, 80),
+    });
+  }
+  return profiles;
+}
+
+function jsonNote(value: unknown, max: number) {
+  if (typeof value === "string") return text(value, max);
+  if (Array.isArray(value)) {
+    const parts = value.map((item) => (typeof item === "string" ? item : objectText(item, ["text", "note", "name", "summary"], 160))).filter(Boolean);
+    return parts.length ? parts.join("; ").slice(0, max) : null;
+  }
+  if (value && typeof value === "object") return objectText(value, ["text", "note", "summary", "produce", "record"], max);
+  return null;
+}
+
+export async function loadCatalogFamily(horseNames: string[]) {
+  const names = [...new Set(horseNames.map((name) => name.trim()).filter(Boolean))];
+  const found: CatalogFamily[] = [];
+  for (const name of names.slice(0, 20)) {
+    const hips = await rows(() =>
+      supabase.from("auction_hips").select("horse_name,sire,dam,damsire,dam_produce,family_black_type").ilike("horse_name", name).limit(4),
+    );
+    for (const hip of hips) {
+      found.push({
+        horseName: text(hip.horse_name, 80),
+        sire: text(hip.sire, 80),
+        dam: text(hip.dam, 80),
+        damsire: text(hip.damsire, 80),
+        damProduce: jsonNote(hip.dam_produce, 400),
+        familyBlackType: jsonNote(hip.family_black_type, 400),
+      });
+    }
+  }
+  return found;
+}
+
+async function horseByName(name: string | null) {
+  if (!name) return null;
+  const found = await rows(() => supabase.from("racing_horses").select("id,name,sire,dam,dam_sire").ilike("name", name).limit(4));
+  return found.find((row) => foldHorseName(String(row.name ?? "")) === foldHorseName(name)) ?? null;
+}
+
+function moneyLabel(value: number | null) {
+  if (value == null) return null;
+  return Number.isInteger(value) ? `$${value}` : `$${value.toFixed(2)}`;
+}
+
+function saleLine(sale: SaleFact) {
+  const price = sale.status === "rna" ? "RNA" : sale.price != null ? moneyLabel(sale.price) : sale.status;
+  return [sale.horseName, sale.saleName, sale.saleDate, sale.hip ? `hip ${sale.hip}` : "", price, sale.buyer].filter(Boolean).join(" · ");
+}
+
+const NOT_ON_FILE = "Not on file";
+
+export async function buildBloodstock(input: {
+  runner: GroundRunner;
+  claimRows: Row[];
+  sales: SaleFact[];
+  catalog: CatalogFamily[];
+  sireProfiles: Map<string, SireProfile>;
+  publicBloodstock?: Partial<Bloodstock> | null;
+}): Promise<Bloodstock> {
+  const claim = input.claimRows.find((row) => foldHorseName(String(row.horse_name ?? "")) === foldHorseName(input.runner.horseName)) ?? null;
+  const catalog = input.catalog.find((row) => row.horseName && foldHorseName(row.horseName) === foldHorseName(input.runner.horseName)) ?? null;
+  const sireName = input.runner.sire ?? text(claim?.sire, 80) ?? catalog?.sire ?? null;
+  const damName = input.runner.dam ?? text(claim?.dam, 80) ?? catalog?.dam ?? null;
+  const damHorse = await horseByName(damName);
+  const broodmareSire = input.runner.damSire ?? text(claim?.dam_sire, 80) ?? catalog?.damsire ?? text(damHorse?.sire, 80) ?? null;
+  const secondDamName = text(damHorse?.dam, 80);
+  const sireProfile = sireName ? input.sireProfiles.get(foldHorseName(sireName)) ?? null : null;
+  const feeBits = [
+    sireProfile?.feeDollars != null ? moneyLabel(sireProfile.feeDollars) : sireProfile ? "Private stud fee on file" : "",
+    sireProfile?.farm || sireProfile?.location || "",
+  ].filter(Boolean);
+  const horseSales = input.sales.filter((sale) => sale.horseName && foldHorseName(sale.horseName) === foldHorseName(input.runner.horseName));
+  const claimSales = claim?.sales_history && typeof claim.sales_history === "object" ? (claim.sales_history as Row) : {};
+  const claimSaleText = [
+    text(claimSales.catalog_sales, 240),
+    money(claimSales.max_sale_price_usd) != null ? `max sale ${moneyLabel(money(claimSales.max_sale_price_usd))}` : "",
+    text(claimSales.sales_pq, 120),
+  ].filter(Boolean);
+  const firstDam = claim?.first_dam && typeof claim.first_dam === "object" ? (claim.first_dam as Row) : {};
+  const blackBits = [
+    text(claim?.own_black_type_text, 240),
+    text(firstDam.dam_black_type_text, 240),
+    catalog?.familyBlackType,
+  ].filter(Boolean);
+  const earningBits = [
+    money(claim?.earnings_usd) != null ? `${input.runner.horseName} earnings ${moneyLabel(money(claim?.earnings_usd))}` : "",
+    money(firstDam.dam_earnings_usd) != null ? `${damName ?? "Dam"} earnings ${moneyLabel(money(firstDam.dam_earnings_usd))}` : "",
+  ].filter(Boolean);
+  const firstDamBits = [
+    text(firstDam.dam_record, 160),
+    money(firstDam.dam_earnings_usd) != null ? moneyLabel(money(firstDam.dam_earnings_usd)) : "",
+    text(firstDam.dam_produce_note, 240),
+    text(firstDam.catalog_dam_notes, 240),
+    catalog?.damProduce,
+  ].filter(Boolean);
+  const secondDamHorse = await horseByName(secondDamName);
+  const secondDamBits = [
+    secondDamName,
+    text(secondDamHorse?.sire, 80) ? `sire ${text(secondDamHorse?.sire, 80)}` : "",
+  ].filter(Boolean);
+  const stored: Bloodstock = {
+    sireName,
+    sireStudFee: feeBits.length ? feeBits.join(" · ") : null,
+    damName,
+    broodmareSire,
+    salesData: horseSales.length ? horseSales.map(saleLine).join("; ") : claimSaleText.length ? claimSaleText.join(" · ") : null,
+    blackTypeFamily: blackBits.length ? blackBits.join(" · ") : null,
+    highEarningFamily: earningBits.length ? earningBits.join(" · ") : null,
+    firstDamHistory: firstDamBits.length ? firstDamBits.join(" · ") : null,
+    secondDamHistory: secondDamBits.length > 1 || (secondDamName && secondDamHorse) ? secondDamBits.join(" · ") : secondDamName,
+  };
+  const web = input.publicBloodstock ?? {};
+  const pick = (storedValue: string | null, webValue: unknown, needsNumber = false) => {
+    if (storedValue) return storedValue;
+    const given = text(webValue, 240);
+    if (!given) return NOT_ON_FILE;
+    if (needsNumber && !/\d/.test(given)) return NOT_ON_FILE;
+    return given;
+  };
+  return {
+    sireName: stored.sireName,
+    sireStudFee: pick(stored.sireStudFee, web.sireStudFee, true),
+    damName: stored.damName,
+    broodmareSire: stored.broodmareSire,
+    salesData: pick(stored.salesData, web.salesData, true),
+    blackTypeFamily: pick(stored.blackTypeFamily, web.blackTypeFamily),
+    highEarningFamily: pick(stored.highEarningFamily, web.highEarningFamily, true),
+    firstDamHistory: pick(stored.firstDamHistory, web.firstDamHistory),
+    secondDamHistory: pick(stored.secondDamHistory, web.secondDamHistory),
+  };
 }
 
 async function startsForHorse(runner: GroundRunner): Promise<StartFact[]> {

@@ -83,9 +83,29 @@ describe("Stayblz AI race briefing", { concurrency: 1 }, () => {
       ["b".repeat(64)],
     )).rows[0].id;
     await db.query(
-      `insert into claim_game_value_entries (report_id, entry_key, horse_name, tier, sort_index, track_name, race_date, race_number, claiming_price, sire, dam, record_text, earnings_usd, own_black_type_text)
-       values ($1, 'papered-mare-brief', 'Papered Mare', 'Under $10k', 1, 'Los Alamitos', '2026-12-20', 3, 8000, 'Real Sire', 'Real Dam', '4-1-1-0', 22000, 'Stakes placed on file.')`,
+      `insert into claim_game_value_entries (report_id, entry_key, horse_name, tier, sort_index, track_name, race_date, race_number, claiming_price, sire, dam, dam_sire, record_text, earnings_usd, own_black_type_text, first_dam)
+       values ($1, 'papered-mare-brief', 'Papered Mare', 'Under $10k', 1, 'Los Alamitos', '2026-12-20', 3, 8000, 'Real Sire', 'Real Dam', 'Real Damsire', '4-1-1-0', 22000, 'Stakes placed on file.', '{"dam_record":"8-2-1-1","dam_earnings_usd":41000,"dam_black_type_text":"Dam stakes placed on file.","dam_produce_note":"One winner from two foals on file."}')`,
       [report],
+    );
+    await db.query(
+      `insert into stallions (owner_id, owner_name, owner_confirmed_at, status, name, breed, farm, location, region, season_year, fee_cents, published_at)
+       values ($1, 'Jay Admin', now(), 'published', 'Real Sire', 'quarter_horse', 'Papered Farm', 'Los Alamitos CA', 'US-CA', 2026, 250000, now())`,
+      [jay],
+    );
+    await db.query("insert into racing_horses (name, sire, dam, dam_sire) values ('Real Dam', 'Real Damsire', 'Second Dam', 'Second Damsire')");
+    const house = (await db.query("insert into auction_houses (name, slug, breed) values ('Los Alamitos Sale', 'la-sale', 'QH') returning id")).rows[0].id;
+    const sale = (await db.query(
+      "insert into auction_sales (house_id, breed, sale_code, name, year, source) values ($1, 'QH', 'mixed-26', 'Winter Mixed Sale', 2026, 'test') returning id",
+      [house],
+    )).rows[0].id;
+    const hip = (await db.query(
+      `insert into auction_hips (sale_id, breed, hip, hip_num, horse_name, sire, dam, damsire, family_black_type, dam_produce)
+       values ($1, 'QH', '12', 12, 'Papered Mare', 'Real Sire', 'Real Dam', 'Real Damsire', '["Family stakes horse on file."]', '{"note":"Dam produced one winner on file."}') returning id`,
+      [sale],
+    )).rows[0].id;
+    await db.query(
+      "insert into sales_history (hip_id, sale_id, hip, status, price, buyer, source) values ($1, $2, '12', 'sold', 18000, 'Stored Buyer', 'test')",
+      [hip, sale],
     );
     admin = auth.createSession({ id: jay, username: "jay@example.test", displayName: "Jay Admin", role: "admin", email: "jay@example.test" });
     server = app.listen(0, "127.0.0.1");
@@ -152,8 +172,21 @@ describe("Stayblz AI race briefing", { concurrency: 1 }, () => {
     assert.equal(papered.connections.trainerWinPct, 100);
     assert.equal(papered.history.facts.some((fact) => fact.value === "4-1-1-0"), true);
     assert.equal(papered.history.facts.some((fact) => /22000/.test(fact.value)), true);
-    assert.equal(papered.history.sales.length, 0);
-    assert.ok(papered.history.missing.includes("auction sales history not on file"));
+    assert.equal(papered.history.sales.length, 1);
+    assert.equal(papered.bloodstock.sireName, "Real Sire");
+    assert.match(papered.bloodstock.sireStudFee, /\$2500/);
+    assert.match(papered.bloodstock.sireStudFee, /Papered Farm/);
+    assert.equal(papered.bloodstock.damName, "Real Dam");
+    assert.equal(papered.bloodstock.broodmareSire, "Real Damsire");
+    assert.match(papered.bloodstock.salesData, /18000/);
+    assert.match(papered.bloodstock.blackTypeFamily, /Stakes placed on file/);
+    assert.match(papered.bloodstock.highEarningFamily, /22000/);
+    assert.match(papered.bloodstock.firstDamHistory, /8-2-1-1/);
+    assert.match(papered.bloodstock.secondDamHistory, /Second Dam/);
+    const second = race.data.runners.find((row) => row.horseName === "Second Horse");
+    assert.equal(second.bloodstock.sireStudFee, "Not on file");
+    assert.equal(second.bloodstock.salesData, "Not on file");
+    assert.equal(second.bloodstock.firstDamHistory, "Not on file");
     assert.equal(race.data.betStructures[0].type, "Win / Place Key");
     assert.ok(Array.isArray(race.data.sections) && race.data.sections.length >= 4);
     assert.match(race.data.markdown, /Papered Mare/);

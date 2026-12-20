@@ -12,6 +12,7 @@ export type PublicRaceNotes = {
   used: boolean;
   notes: string | null;
   citations: string[];
+  bloodstock: Record<string, Record<string, string>>;
 };
 
 function hostOf(baseUrl: string) {
@@ -62,6 +63,32 @@ function citationsFrom(body: Record<string, unknown>) {
   return urls;
 }
 
+function parseSearchJson(raw: string) {
+  const trimmed = raw.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
+  try {
+    const parsed = JSON.parse(trimmed) as { notes?: unknown; runners?: unknown };
+    if (!parsed || typeof parsed !== "object") return null;
+    const bloodstock: Record<string, Record<string, string>> = {};
+    if (Array.isArray(parsed.runners)) {
+      for (const item of parsed.runners) {
+        if (!item || typeof item !== "object") continue;
+        const row = item as Record<string, unknown>;
+        const name = typeof row.horseName === "string" ? row.horseName.trim().toLowerCase() : "";
+        if (!name) continue;
+        const facts: Record<string, string> = {};
+        for (const key of ["sireStudFee", "salesData", "blackTypeFamily", "highEarningFamily", "firstDamHistory", "secondDamHistory"]) {
+          const value = typeof row[key] === "string" ? row[key].trim() : "";
+          if (value) facts[key] = value.slice(0, 240);
+        }
+        bloodstock[name] = facts;
+      }
+    }
+    return { notes: typeof parsed.notes === "string" ? parsed.notes : "", bloodstock };
+  } catch {
+    return null;
+  }
+}
+
 function outputText(body: Record<string, unknown>) {
   if (typeof body.output_text === "string" && body.output_text.trim()) return body.output_text;
   const output = Array.isArray(body.output) ? body.output : [];
@@ -85,17 +112,18 @@ export async function searchPublicRaceContext(input: {
   raceNumber: number;
   horseNames: string[];
 }): Promise<PublicRaceNotes> {
-  if (!webSearchEnabled()) return { used: false, notes: null, citations: [] };
+  if (!webSearchEnabled()) return { used: false, notes: null, citations: [], bloodstock: {} };
   const connection = aiConnection();
-  if (!connection) return { used: false, notes: null, citations: [] };
+  if (!connection) return { used: false, notes: null, citations: [], bloodstock: {} };
   const horses = input.horseNames.slice(0, 12).join(", ");
   const prompt = [
     `Find public race and horse context for ${input.trackName} race ${input.raceNumber} on ${input.raceDate}.`,
     horses ? `Horses: ${horses}.` : "",
-    "Look for recent workouts, trainer or jockey notes, past performances, stakes or black-type history, and public sales history.",
+    "Look for recent workouts, trainer or jockey notes, past performances, stakes or black-type history, public sales history, published sire stud fees, and first-dam or second-dam records.",
     "Do not use equibase.com. Do not bypass a login, captcha, or robots restriction.",
     "If a number is not published on a public page you actually opened, leave it out.",
-    "Return a short factual note. Do not invent earnings, sale prices, or results.",
+    "Return JSON only: { notes: string, runners: [{ horseName: string, sireStudFee: string, salesData: string, blackTypeFamily: string, highEarningFamily: string, firstDamHistory: string, secondDamHistory: string }] }.",
+    "Use an empty string when a public page did not publish that fact. Do not invent earnings, sale prices, stud fees, or results.",
   ]
     .filter(Boolean)
     .join(" ");
@@ -116,13 +144,15 @@ export async function searchPublicRaceContext(input: {
         tools: [{ type: "web_search", filters: { excluded_domains: BLOCKED } }],
       }),
     });
-    if (!response.ok) return { used: false, notes: null, citations: [] };
+    if (!response.ok) return { used: false, notes: null, citations: [], bloodstock: {} };
     const body = (await response.json()) as Record<string, unknown>;
-    const notes = cleanNotes(outputText(body));
-    if (!notes) return { used: false, notes: null, citations: [] };
-    return { used: true, notes, citations: citationsFrom(body) };
+    const raw = outputText(body);
+    const parsed = parseSearchJson(raw);
+    const notes = cleanNotes(parsed?.notes || raw);
+    if (!notes) return { used: false, notes: null, citations: [], bloodstock: {} };
+    return { used: true, notes, citations: citationsFrom(body), bloodstock: parsed?.bloodstock ?? {} };
   } catch {
-    return { used: false, notes: null, citations: [] };
+    return { used: false, notes: null, citations: [], bloodstock: {} };
   } finally {
     clearTimeout(timer);
   }

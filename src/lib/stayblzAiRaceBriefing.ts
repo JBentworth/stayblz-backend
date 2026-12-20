@@ -8,12 +8,16 @@ import {
   type GroundRunner,
 } from "./stayblzAiGrounding";
 import {
+  buildBloodstock,
+  loadCatalogFamily,
   loadClaimHistory,
   loadConnections,
   loadRunnerHistories,
   loadSalesForNames,
   loadScoutBriefs,
   loadSireFees,
+  loadSireProfiles,
+  type Bloodstock,
   type Connections,
   type RunnerHistory,
 } from "./stayblzAiRaceGrounding";
@@ -265,11 +269,14 @@ export async function buildRaceBriefing(user: User, input: {
   const claimSignals = await loadClaimSignals(input.trackName, input.raceDate, input.raceNumber);
   const horseNames = (storedRace?.runners ?? []).map((runner) => runner.horseName);
   const parentNames = (storedRace?.runners ?? []).flatMap((runner) => [runner.sire, runner.dam].filter((name): name is string => !!name));
-  const [claimHistory, scoutBriefs, sales, sireFees, connections, publicNotes, trackRecord] = await Promise.all([
+  const sireNames = (storedRace?.runners ?? []).map((runner) => runner.sire).filter((name): name is string => !!name);
+  const [claimHistory, scoutBriefs, sales, sireFees, sireProfiles, catalogFamily, connections, publicNotes, trackRecord] = await Promise.all([
     loadClaimHistory(horseNames),
     loadScoutBriefs(input.trackName, input.raceDate, input.raceNumber),
     loadSalesForNames(horseNames, parentNames),
-    loadSireFees((storedRace?.runners ?? []).map((runner) => runner.sire).filter((name): name is string => !!name)),
+    loadSireFees(sireNames),
+    loadSireProfiles(sireNames),
+    loadCatalogFamily(horseNames),
     loadConnections(storedRace),
     searchPublicRaceContext({
       trackName: input.trackName,
@@ -280,6 +287,21 @@ export async function buildRaceBriefing(user: User, input: {
     loadModelTrackRecord().catch(() => null),
   ]);
   const histories = await loadRunnerHistories(storedRace, claimHistory, sales, sireFees);
+  const bloodstockByHorse = new Map<string, Bloodstock>();
+  for (const runner of storedRace?.runners ?? []) {
+    const web = publicNotes.used && publicNotes.citations.length ? publicNotes.bloodstock[runner.horseName.trim().toLowerCase()] ?? null : null;
+    bloodstockByHorse.set(
+      foldHorseName(runner.horseName),
+      await buildBloodstock({
+        runner,
+        claimRows: claimHistory,
+        sales,
+        catalog: catalogFamily,
+        sireProfiles,
+        publicBloodstock: web,
+      }),
+    );
+  }
   const pastPerformancesOnFile = !!(storedRace?.pastPerformancesOnFile || (Array.isArray(input.recordsOnFile) && input.recordsOnFile.length) || input.form || histories.some((row) => row.starts.length));
   const morningLineOnFile = !!storedRace?.morningLineOnFile;
   const { json, usage } = await runStayblzAi(
@@ -291,6 +313,7 @@ export async function buildRaceBriefing(user: User, input: {
       "If a fact is missing, say it is not on file. Do not invent earnings, sale prices, percentages, workouts, or results.",
       "JSON: { headline: string, briefing: string, summary: string, raceOverview: string, projectedOrder: [{ rank: number, programNumber: string, horseName: string, role: string, why: string }], runners: [{ horseName: string, brief: string }], betStructures: [{ type: string, riskLevel: string, ticket: string, rationale: string }], angles: string[], keyContenders: [{ horseName: string, note: string }], paceScenario: string, valueAngles: string[], watchouts: string[], notChecked: string[] }.",
       "projectedOrder may name only horses on storedRace. betStructures must follow that order.",
+      "bloodstockFacts are the only stud fees, sale prices, and dam records you may repeat. If a bloodstock field is Not on file, do not invent a replacement.",
       trackRecord ? `Calibration from graded Stayblz briefings: ${trackRecord.summary}` : "No graded Stayblz race briefings are on file yet.",
     ].join(" "),
     {
@@ -306,6 +329,7 @@ export async function buildRaceBriefing(user: User, input: {
       scoutBriefs,
       salesHistory: sales,
       runnerHistories: histories,
+      bloodstockFacts: [...bloodstockByHorse.entries()].map(([horseName, bloodstock]) => ({ horseName, ...bloodstock })),
       connections: [...connections.values()],
       publicNotes: publicNotes.notes,
       publicCitations: publicNotes.citations,
@@ -346,6 +370,17 @@ export async function buildRaceBriefing(user: User, input: {
         missing: history?.missing ?? ["history not on file"],
       },
       connections: connectionsFor(connections, runner.horseName),
+      bloodstock: bloodstockByHorse.get(foldHorseName(runner.horseName)) ?? {
+        sireName: runner.sire,
+        sireStudFee: "Not on file",
+        damName: runner.dam,
+        broodmareSire: runner.damSire,
+        salesData: "Not on file",
+        blackTypeFamily: "Not on file",
+        highEarningFamily: "Not on file",
+        firstDamHistory: "Not on file",
+        secondDamHistory: "Not on file",
+      },
     };
   });
   const betStructures = parseBets(json.betStructures, projectedOrder);
@@ -379,6 +414,7 @@ export async function buildRaceBriefing(user: User, input: {
     { label: "Race overview", body: raceOverview },
     { label: "Projected order", body: projectedOrder.map((row) => `${row.rank}. ${row.horseName} (${row.role}): ${row.why}`).join("\n") },
     { label: "Runners", body: runners.map((row) => `${row.horseName}: ${row.brief}`).join("\n") },
+    { label: "Bloodstock", body: runners.map((row) => `${row.horseName}: sire ${row.bloodstock.sireName ?? "not on file"}; stud fee ${row.bloodstock.sireStudFee}; dam ${row.bloodstock.damName ?? "not on file"}; sales ${row.bloodstock.salesData}`).join("\n") },
     { label: "Bet structures", body: betStructures.map((row) => `${row.type}: ${row.ticket}. ${row.rationale}`).join("\n") },
     { label: "Disclosure", body: RACE_DISCLOSURE },
   ];
