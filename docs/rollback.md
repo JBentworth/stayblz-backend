@@ -1,3 +1,9 @@
+# Stayblz AI race briefing content
+
+Pre-merge `main` on 2026-12-20 was `652e475252be2d0fae3bb0e6d9d369fdac6ad641`. `POST /api/ai/race-briefing` still returns the stored-fact handicapping briefing. When a FormFav entry is missing form, pedigree, or race notes, the briefing reads the saved race form Stayblz already kept. Each runner brief and projected-order reason cites the stored considerations that apply, and a missing fact stays Not on file. Post times are shown in the track timezone. The batched reads and 25 second model cap stay in place. No migration.
+
+To roll this back, deploy `652e475252be2d0fae3bb0e6d9d369fdac6ad641` and reload. No tables change.
+
 # Stayblz AI race briefing timeout
 
 Pre-merge `main` on 2026-12-20 was `652e475252be2d0fae3bb0e6d9d369fdac6ad641`. `POST /api/ai/race-briefing` still returns the stored-fact handicapping briefing. Stored runner history, sales, workouts, and trainer or jockey finishes are read in batches. Finished briefings are scored by the background job, and the model call stops at 25 seconds. Unknown bloodstock fields stay `Not on file`. Public web search still excludes Equibase. No migration.

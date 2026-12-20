@@ -895,6 +895,9 @@ export async function raceBriefing(user: User, body: Row): Promise<Answer> {
             purse: storedRace.purse,
             claimingPrice: storedRace.claimingPrice,
             postTime: storedRace.postTime,
+            postTimeLocal: built.postTimeLocal,
+            timezone: storedRace.timezone,
+            trackCondition: storedRace.trackCondition,
             conditions: storedRace.conditions,
             runners: storedRace.runners,
           }

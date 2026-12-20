@@ -286,4 +286,102 @@ describe("Stayblz AI race briefing", { concurrency: 1 }, () => {
       supabase.from = originalFrom;
     }
   });
+
+  test("a thin FormFav entry is filled from the saved race form and the brief cites those facts", async () => {
+    await db.query(
+      "insert into formfav_cards (code, race_date, slug, race_number, track, race_name, race_class, distance, prize_money, start_time, timezone, status) values ('gallops', '2026-12-19', 'los-alamitos', 6, 'Los Alamitos', 'Allowance', 'ALLOWANCE', '320m', '13500', '2026-12-20T04:05:00Z', 'America/Los_Angeles', 'pending')",
+    );
+    await db.query(
+      "insert into formfav_entries (code, race_date, slug, race_number, horse_key, program, horse_name, jockey_name, trainer_name, barrier, weight, details) values ('gallops', '2026-12-19', 'los-alamitos', 6, 'gallops|jo lee', 1, 'Jo Lee', 'Oscar Andrade Jr', 'Elena Andrade', 1, 57, '{}'::jsonb), ('gallops', '2026-12-19', 'los-alamitos', 6, 'gallops|notre dame', 2, 'Notre Dame', 'Gerardo Vera', 'Elena Andrade', 2, 57, '{}'::jsonb)",
+    );
+    const form = {
+      date: "2026-12-19",
+      track: "Los Alamitos",
+      raceNumber: 6,
+      raceName: "Allowance",
+      raceClass: "ALLOWANCE",
+      distance: "320m",
+      timezone: "America/Los_Angeles",
+      startTime: "2026-12-20T04:05:00Z",
+      runners: [
+        {
+          name: "Jo Lee",
+          number: 1,
+          barrier: 1,
+          sire: "Valiant Hero",
+          dam: "Cr Sugar N Spice",
+          age: 5,
+          sex: "Mare",
+          weight: 57,
+          form: "7331X",
+          last20Starts: "2639X17245X2X31417331X",
+          jockey: "Oscar Andrade Jr",
+          trainer: "Elena Andrade",
+          speedMap: { runningStyle: "P", earlySpeedIndex: 7.44, settlingPosition: 2.6 },
+          stats: { track: { wins: 4, places: 11, starts: 17 }, distance: { wins: 2, places: 3, starts: 4 }, trackDistance: { wins: 2, places: 3, starts: 4 }, overall: { wins: 4, places: 11, starts: 18 } },
+          careerPrizeMoney: "$57512.00",
+          decorators: [
+            { label: "Last Start Winner", detail: "Won last start" },
+            { label: "Course & Distance", detail: "2 C&D wins" },
+            { label: "Freshened", detail: "69 days since last start" },
+          ],
+        },
+        {
+          name: "Notre Dame",
+          number: 2,
+          barrier: 2,
+          sire: "Favorite Cartel",
+          dam: "Indie Anna",
+          age: 3,
+          sex: "Filly",
+          weight: 57,
+          form: "8X4X1",
+          last20Starts: "35X128X4X1",
+          jockey: "Gerardo Vera",
+          trainer: "Elena Andrade",
+          speedMap: { runningStyle: "P", earlySpeedIndex: 5.5, settlingPosition: 4.5 },
+          decorators: [{ label: "Last Start Winner", detail: "Won last start" }],
+        },
+      ],
+    };
+    await db.query(
+      "insert into formfav_archive (endpoint, request_params, response, status_code, entity_key, race_date, track, country, sha256) values ('/form', '{}'::jsonb, $1::jsonb, 200, '2026-12-19|los-alamitos|6|gallops|us', '2026-12-19', 'los-alamitos', 'us', $2)",
+      [JSON.stringify(form), "a".repeat(64)],
+    );
+    scripted = {
+      json: {
+        headline: "Thin model note.",
+        briefing: "Trainer 40% win rate from stored sample.",
+        summary: "Trainer 40% win rate from stored sample.",
+        raceOverview: "320m allowance.",
+        projectedOrder: [{ horseName: "Notre Dame", role: "Top Pick", why: "Trainer 40% win rate from stored sample." }],
+        runners: [{ horseName: "Jo Lee", brief: "Jockey 33.3% win rate from stored sample." }],
+        notChecked: [],
+      },
+    };
+    const started = Date.now();
+    const race = await call({ trackName: "Los Alamitos", raceDate: "2026-12-19", raceNumber: 6, mode: "pre_race" });
+    const elapsed = Date.now() - started;
+    assert.equal(race.status, 200, JSON.stringify(race.data));
+    const jo = race.data.runners.find((row) => row.horseName === "Jo Lee");
+    assert.equal(jo.sire, "Valiant Hero");
+    assert.equal(jo.dam, "Cr Sugar N Spice");
+    assert.equal(jo.form, "7331X");
+    assert.equal(jo.weight, 57);
+    assert.match(jo.brief, /7331X/);
+    assert.match(jo.brief, /Last Start Winner/);
+    assert.match(jo.brief, /Valiant Hero/);
+    assert.equal(/stored sample/i.test(jo.brief), false);
+    assert.equal(jo.considerations.some((item) => item.name === "Recent form" && item.applied), true);
+    assert.equal(jo.considerations.some((item) => item.name === "Pace" && item.applied), true);
+    assert.match(race.data.projectedOrder[0].why, /form|Last Start Winner|Course/);
+    assert.equal(/stored sample/i.test(race.data.projectedOrder[0].why), false);
+    assert.match(race.data.raceOverview, /pace|early speed|on-pace/i);
+    assert.match(race.data.postTimeLocal ?? race.data.storedRace.postTimeLocal, /PST|PDT|PT/);
+    assert.equal(race.data.sections.some((section) => section.label === "Pace setup"), true);
+    assert.equal(race.data.sections.some((section) => section.label === "Breeding and family"), true);
+    assert.equal(elapsed < 8000, true, "briefing took " + elapsed + "ms");
+    const facts = lastFacts();
+    assert.equal(facts.storedRace.runners.find((row) => row.horseName === "Jo Lee").form, "7331X");
+  });
 });

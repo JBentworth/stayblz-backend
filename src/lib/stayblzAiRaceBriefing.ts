@@ -24,6 +24,19 @@ import {
 import { loadModelTrackRecord, recordBriefingOutcome } from "./stayblzAiOutcomes";
 import { searchPublicRaceContext } from "./stayblzAiSearch";
 import { StayblzAiUnavailable, runStayblzAi, stringList } from "./stayblzAiEngine";
+import {
+  breedingSection,
+  connectionsSection,
+  historySection,
+  localPostTime,
+  orderWhyFromFacts,
+  paceSetup,
+  raceOverviewFromFacts,
+  rankRunners,
+  runnerBriefFromFacts,
+  runnerConsiderations,
+  type Consideration,
+} from "./stayblzAiRaceNotes";
 
 export const RACE_DISCLOSURE =
   "For entertainment and informational purposes only — not financial, legal, or wagering advice. Verify official track odds, scratches, and program changes before wagering.";
@@ -71,14 +84,18 @@ function fallbackOrder(race: GroundRace | null) {
     if (left == null && right != null) return 1;
     return (a.postPosition ?? 99) - (b.postPosition ?? 99);
   });
-  return ranked.slice(0, 6).map((runner, index) => ({
+  const factRanked = rankRunners(race);
+  const order = (factRanked.length ? factRanked : ranked).slice(0, 6);
+  return order.map((runner, index) => ({
     rank: index + 1,
     programNumber: runner.program,
     horseName: runner.horseName,
-    role: roleFor(index + 1, ranked.length),
-    why: runner.morningLine
-      ? `Morning line on file is ${runner.morningLine}.`
-      : "No morning line is on file, so this order follows the stored card.",
+    role: roleFor(index + 1, order.length),
+    why: runner.form || runner.tags.length || runner.sire
+      ? `Form ${runner.form ?? "not on file"}${runner.sire ? `, ${runner.sire} x ${runner.dam ?? "dam not on file"}` : ""}.`
+      : runner.morningLine
+        ? `Morning line ${runner.morningLine}.`
+        : "Ranking facts for this runner are not on file.",
   }));
 }
 
@@ -100,7 +117,7 @@ function parseOrder(raw: unknown, race: GroundRace | null) {
         programNumber: text(row?.programNumber ?? runner?.program, 8),
         horseName: runner?.horseName ?? name,
         role: text(row?.role, 40) ?? roleFor(order.length + 1, onCard.size || 6),
-        why: text(row?.why ?? row?.note, 280) ?? "Stored card facts only.",
+        why: text(row?.why ?? row?.note, 280) ?? "Ranking facts for this runner are not on file.",
       });
       if (order.length >= 8) break;
     }
@@ -135,24 +152,9 @@ function connectionsFor(map: Map<string, Connections>, horseName: string): Conne
   );
 }
 
-function runnerBrief(modelRunners: unknown, runner: GroundRunner, history: RunnerHistory | null) {
-  if (Array.isArray(modelRunners)) {
-    for (const item of modelRunners) {
-      const row = asRecord(item);
-      if (foldHorseName(String(row?.horseName ?? row?.name ?? "")) !== foldHorseName(runner.horseName)) continue;
-      const brief = text(row?.brief ?? row?.note, 400);
-      if (brief) return brief;
-    }
-  }
-  const bits = [
-    runner.program ? `Program ${runner.program}` : "",
-    runner.postPosition != null ? `post ${runner.postPosition}` : "",
-    runner.jockey ? `jockey ${runner.jockey}` : "jockey not on file",
-    runner.trainer ? `trainer ${runner.trainer}` : "trainer not on file",
-    runner.morningLine ? `morning line ${runner.morningLine}` : "morning line not on file",
-    history?.missing[0] ?? "",
-  ].filter(Boolean);
-  return bits.join(". ") + ".";
+function thinModelText(value: string | null) {
+  if (!value) return true;
+  return /stored sample|stored finishes|stored card|win rate from stored/i.test(value);
 }
 
 function fallbackBets(order: { programNumber: string | null; horseName: string }[]) {
@@ -209,21 +211,10 @@ function parseBets(raw: unknown, order: { programNumber: string | null; horseNam
 }
 
 function overviewText(race: GroundRace | null, trackName: string, raceDate: string, raceNumber: number, model: unknown) {
+  const facts = raceOverviewFromFacts(race, trackName, raceDate, raceNumber);
   const given = text(model, 500);
-  if (given) return given;
-  if (!race) return `${trackName} race ${raceNumber} on ${raceDate} is not on file yet.`;
-  return [
-    `${race.trackName} race ${race.raceNumber} on ${race.raceDate}`,
-    race.raceName,
-    race.distance,
-    race.surface,
-    race.conditions,
-    race.purse != null ? `purse ${race.purse}` : "purse not on file",
-    race.claimingPrice != null ? `claiming price ${race.claimingPrice}` : "",
-    race.postTime ? `post ${race.postTime}` : "",
-  ]
-    .filter(Boolean)
-    .join(". ") + ".";
+  if (given && !thinModelText(given) && race?.pastPerformancesOnFile) return `${facts} ${given}`;
+  return facts;
 }
 
 function markdownFrom(body: {
@@ -326,6 +317,7 @@ export async function buildRaceBriefing(user: User, input: {
       "JSON: { headline: string, briefing: string, summary: string, raceOverview: string, projectedOrder: [{ rank: number, programNumber: string, horseName: string, role: string, why: string }], runners: [{ horseName: string, brief: string }], betStructures: [{ type: string, riskLevel: string, ticket: string, rationale: string }], angles: string[], keyContenders: [{ horseName: string, note: string }], paceScenario: string, valueAngles: string[], watchouts: string[], notChecked: string[] }.",
       "projectedOrder may name only horses on storedRace. betStructures must follow that order.",
       "bloodstockFacts are the only stud fees, sale prices, and dam records you may repeat. If a bloodstock field is Not on file, do not invent a replacement.",
+      "Weigh form, pace, class, distance, course, fitness, connections, pedigree, and market only from the facts given. Do not rank a horse from trainer or jockey win rate alone.",
       trackRecord ? `Calibration from graded Stayblz briefings: ${trackRecord.summary}` : "No graded Stayblz race briefings are on file yet.",
     ].join(" "),
     {
@@ -355,9 +347,30 @@ export async function buildRaceBriefing(user: User, input: {
   const briefing = text(json.briefing ?? json.summary, 2000) ?? "";
   if (!headline || !briefing) throw new StayblzAiUnavailable("ai_unavailable", "Stayblz AI couldn't finish that. Try again.");
   const summary = text(json.summary, 2000) ?? briefing;
-  const projectedOrder = parseOrder(json.projectedOrder, storedRace);
+  const modelOrder = parseOrder(json.projectedOrder, storedRace);
+  const factOrder = rankRunners(storedRace).slice(0, 6).map((runner, index) => ({
+    rank: index + 1,
+    programNumber: runner.program,
+    horseName: runner.horseName,
+    role: roleFor(index + 1, Math.min(6, rankRunners(storedRace).length || 6)),
+    why: "",
+  }));
+  const projectedBase = modelOrder.some((row) => thinModelText(row.why)) || !modelOrder.length ? factOrder : modelOrder;
   const runners = (storedRace?.runners ?? []).map((runner) => {
     const history = historyFor(histories, runner.horseName);
+    const connectionsRow = connectionsFor(connections, runner.horseName);
+    const bloodstock = bloodstockByHorse.get(foldHorseName(runner.horseName)) ?? {
+      sireName: runner.sire,
+      sireStudFee: "Not on file",
+      damName: runner.dam,
+      broodmareSire: runner.damSire,
+      salesData: "Not on file",
+      blackTypeFamily: "Not on file",
+      highEarningFamily: "Not on file",
+      firstDamHistory: "Not on file",
+      secondDamHistory: "Not on file",
+    };
+    const considerations = runnerConsiderations(storedRace, runner, history, connectionsRow, bloodstock);
     return {
       programNumber: runner.program,
       postPosition: runner.postPosition,
@@ -366,13 +379,19 @@ export async function buildRaceBriefing(user: User, input: {
       sex: runner.sex,
       sire: runner.sire,
       dam: runner.dam,
+      damSire: runner.damSire,
+      weight: runner.weight,
+      runningStyle: runner.runningStyle,
       jockey: runner.jockey,
       trainer: runner.trainer,
       morningLine: runner.morningLine,
       form: runner.form,
+      last20: runner.last20,
       tags: runner.tags,
+      badgeDetails: runner.badgeDetails,
+      considerations,
       scratched: runner.scratched,
-      brief: runnerBrief(json.runners, runner, history),
+      brief: runnerBriefFromFacts(considerations),
       history: {
         facts: history?.facts ?? [],
         sales: history?.sales ?? [],
@@ -381,20 +400,15 @@ export async function buildRaceBriefing(user: User, input: {
         sireStudFee: history?.sireStudFee ?? null,
         missing: history?.missing ?? ["history not on file"],
       },
-      connections: connectionsFor(connections, runner.horseName),
-      bloodstock: bloodstockByHorse.get(foldHorseName(runner.horseName)) ?? {
-        sireName: runner.sire,
-        sireStudFee: "Not on file",
-        damName: runner.dam,
-        broodmareSire: runner.damSire,
-        salesData: "Not on file",
-        blackTypeFamily: "Not on file",
-        highEarningFamily: "Not on file",
-        firstDamHistory: "Not on file",
-        secondDamHistory: "Not on file",
-      },
+      connections: connectionsRow,
+      bloodstock,
     };
   });
+  const considerationsByHorse = new Map(runners.map((runner) => [foldHorseName(runner.horseName), runner.considerations as Consideration[]]));
+  const projectedOrder = projectedBase.map((row) => ({
+    ...row,
+    why: orderWhyFromFacts(considerationsByHorse.get(foldHorseName(row.horseName)) ?? []),
+  }));
   const betStructures = parseBets(json.betStructures, projectedOrder);
   const raceOverview = overviewText(storedRace, input.trackName, input.raceDate, input.raceNumber, json.raceOverview);
   const notes = new Map<string, string>();
@@ -417,16 +431,25 @@ export async function buildRaceBriefing(user: User, input: {
       morningLine: runner.morningLine,
       note: notes.get(foldHorseName(runner.horseName)) || projectedOrder.find((row) => foldHorseName(row.horseName) === foldHorseName(runner.horseName))?.why || null,
     }));
-  const paceScenario =
-    pastPerformancesOnFile && typeof json.paceScenario === "string" && json.paceScenario.trim()
-      ? json.paceScenario.trim().slice(0, 400)
-      : "Past performances are not on file yet, so a pace scenario is not on file.";
+  const paceScenario = paceSetup(storedRace);
   const valueAngles = stringList(json.valueAngles).length ? stringList(json.valueAngles) : stringList(json.angles);
   const sections = [
     { label: "Race overview", body: raceOverview },
-    { label: "Projected order", body: projectedOrder.map((row) => `${row.rank}. ${row.horseName} (${row.role}): ${row.why}`).join("\n") },
+    { label: "Pace setup", body: paceScenario },
+    { label: "Projected order", body: projectedOrder.slice(0, 4).map((row) => `${row.rank}. ${row.horseName} (${row.role}): ${row.why}`).join("\n") },
     { label: "Runners", body: runners.map((row) => `${row.horseName}: ${row.brief}`).join("\n") },
-    { label: "Bloodstock", body: runners.map((row) => `${row.horseName}: sire ${row.bloodstock.sireName ?? "not on file"}; stud fee ${row.bloodstock.sireStudFee}; dam ${row.bloodstock.damName ?? "not on file"}; sales ${row.bloodstock.salesData}`).join("\n") },
+    { label: "Horse history", body: runners.map((row) => {
+      const card = storedRace?.runners.find((item) => item.horseName === row.horseName);
+      return card ? `${row.horseName}: ${historySection(card, historyFor(histories, row.horseName))}` : `${row.horseName}: history not on file`;
+    }).join("\n") },
+    { label: "Trainer and jockey", body: runners.map((row) => {
+      const card = storedRace?.runners.find((item) => item.horseName === row.horseName);
+      return card ? connectionsSection(card, row.connections) : `${row.horseName}: connections not on file`;
+    }).join("\n") },
+    { label: "Breeding and family", body: runners.map((row) => {
+      const card = storedRace?.runners.find((item) => item.horseName === row.horseName);
+      return card ? breedingSection(card, row.bloodstock) : `${row.horseName}: breeding not on file`;
+    }).join("\n") },
     { label: "Bet structures", body: betStructures.map((row) => `${row.type}: ${row.ticket}. ${row.rationale}`).join("\n") },
     { label: "Disclosure", body: RACE_DISCLOSURE },
   ];
@@ -461,6 +484,7 @@ export async function buildRaceBriefing(user: User, input: {
     paceScenario,
     valueAngles,
     storedRace,
+    postTimeLocal: localPostTime(storedRace?.postTime ?? null, storedRace?.timezone ?? null),
     pastPerformancesOnFile,
     morningLineOnFile,
     publicSearchUsed: publicNotes.used,
