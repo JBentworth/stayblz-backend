@@ -194,7 +194,7 @@ describe("Stayblz AI race briefing", { concurrency: 1 }, () => {
     assert.equal(race.status, 200, JSON.stringify(race.data));
     const search = calls.slice(before).find((item) => item.url.endsWith("/responses"));
     assert.ok(search, "expected a web search call");
-    assert.deepEqual(search.body.tools[0].filters.excluded_domains.includes("equibase.com"), true);
+    assert.deepEqual(search.body.tools[0].filters.excluded_domains, ["equibase.com", "www.equibase.com"]);
     assert.equal(lastFacts().publicNotes, "Public note from a non-Equibase page.");
     delete process.env.STAYBLZ_AI_WEB_SEARCH;
   });

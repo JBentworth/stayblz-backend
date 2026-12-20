@@ -41,13 +41,21 @@ function cleanNotes(value: string) {
     .slice(0, 2500);
 }
 
+function blockedHost(url: string) {
+  try {
+    const host = new URL(url).hostname.toLowerCase();
+    return host === "equibase.com" || host.endsWith(".equibase.com");
+  } catch {
+    return true;
+  }
+}
+
 function citationsFrom(body: Record<string, unknown>) {
   const raw = Array.isArray(body.citations) ? body.citations : [];
   const urls: string[] = [];
   for (const item of raw) {
     const url = typeof item === "string" ? item : item && typeof item === "object" ? String((item as { url?: unknown }).url ?? "") : "";
-    if (!/^https:\/\//i.test(url)) continue;
-    if (/equibase\.com/i.test(url)) continue;
+    if (!/^https:\/\//i.test(url) || blockedHost(url)) continue;
     if (!urls.includes(url)) urls.push(url.slice(0, 300));
     if (urls.length >= 8) break;
   }
