@@ -386,6 +386,8 @@ const MIGRATIONS = [
   "202612280006_google_and_passkeys.sql",
   // Not applied to production. Read indexes for unread alerts and recent runners.
   "202612280007_speed_read_indexes.sql",
+  // Not applied to production. Race briefing projections wait until this table is applied. Reads no-op without it.
+  "202612280008_ai_race_briefing_outcomes.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */
