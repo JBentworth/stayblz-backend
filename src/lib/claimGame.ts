@@ -865,6 +865,7 @@ export async function createWatch(userId: string, body: Row) {
     }
     const saved = await supabase.from("claim_game_watchlist").update(fields).eq("id", existing.id).eq("user_id", userId).select("*").single();
     if (saved.error || !saved.data) throw new ClaimGameUnavailable("The watchlist item couldn't be saved. Try again.");
+    forgetClaimMemberOverlay(userId);
     return { item: await enrichWatch(userId, saved.data as Row), updated: true };
   }
   const saved = await supabase
@@ -877,11 +878,15 @@ export async function createWatch(userId: string, body: Row) {
     const message = String(saved.error?.message ?? "");
     if (saved.error?.code === "23505" || /duplicate key/i.test(message)) {
       const again = await findWatchRow(userId, horseKey);
-      if (again) return { item: await enrichWatch(userId, again), updated: true };
+      if (again) {
+        forgetClaimMemberOverlay(userId);
+        return { item: await enrichWatch(userId, again), updated: true };
+      }
       return { error: "That horse is already on your watchlist.", code: "watchlist_exists" as const };
     }
     throw new ClaimGameUnavailable("The watchlist item couldn't be saved. Try again.");
   }
+  forgetClaimMemberOverlay(userId);
   return { item: await enrichWatch(userId, saved.data as Row) };
 }
 
@@ -896,6 +901,7 @@ export async function patchWatch(userId: string, id: string, body: Row) {
   if ("error" in parsed) return parsed;
   const saved = await supabase.from("claim_game_watchlist").update(parsed.fields).eq("id", existing.id).eq("user_id", userId).select("*").single();
   if (saved.error || !saved.data) throw new ClaimGameUnavailable("The watchlist item couldn't be saved. Try again.");
+  forgetClaimMemberOverlay(userId);
   const item = await enrichWatch(userId, saved.data as Row);
   return { item, postTimeAlert: item.postTimeAlert, alertBeforePost: item.alertBeforePost, watching: true };
 }
@@ -905,6 +911,7 @@ export async function deleteWatch(userId: string, id: string) {
   if (!existing) return false;
   const removed = await supabase.from("claim_game_watchlist").delete().eq("id", existing.id).eq("user_id", userId);
   if (removed.error) throw new ClaimGameUnavailable("The watchlist item couldn't be removed. Try again.");
+  forgetClaimMemberOverlay(userId);
   return true;
 }
 
@@ -1133,6 +1140,7 @@ export async function publishScout(userId: string, body: unknown) {
     }
     savedBriefs.push(briefView(row.data as Row));
   }
+  forgetClaimBriefs();
   const review = emptyReview();
   for (const brief of savedBriefs) review[brief.reviewStatus as keyof ReturnType<typeof emptyReview>] += 1;
   return {
@@ -1192,6 +1200,7 @@ export async function patchBrief(id: string, body: Row) {
   if (Object.keys(fields).length === 1) return { error: "Choose what to update.", code: "brief_update_empty" as const };
   const saved = await supabase.from("claim_game_scout_briefs").update(fields).eq("id", id).select("*").single();
   if (saved.error || !saved.data) throw new ClaimGameUnavailable("The scout brief couldn't be saved. Try again.");
+  forgetClaimBriefs();
   return { brief: briefView(saved.data as Row) };
 }
 
@@ -1204,6 +1213,7 @@ export async function deleteBrief(id: string) {
   if (!existing.data) return false;
   const removed = await supabase.from("claim_game_scout_briefs").delete().eq("id", id);
   if (removed.error) throw new ClaimGameUnavailable("The scout brief couldn't be removed. Try again.");
+  forgetClaimBriefs();
   return true;
 }
 
@@ -1501,6 +1511,111 @@ const boardCache = new Map<string, BoardCacheSlot>();
 const boardInflight = new Map<string, Promise<BoardCacheSlot>>();
 const BOARD_TTL_MS = 60_000;
 const BOARD_STALE_MS = 10 * 60_000;
+
+function claimCacheOn() {
+  return process.env.NODE_ENV !== "test" || process.env.CLAIM_BOARD_CACHE === "on";
+}
+
+type Timed<T> = { at: number; value: T };
+type BriefRead = { rows: Row[]; missing: boolean };
+type WatchRead = { rows: Row[]; missing: boolean };
+const briefCache = new Map<string, Timed<BriefRead>>();
+const briefInflight = new Map<string, Promise<BriefRead>>();
+const watchCache = new Map<string, Timed<WatchRead>>();
+const watchInflight = new Map<string, Promise<WatchRead>>();
+const actionCache = new Map<string, Timed<Map<string, Row>>>();
+const actionInflight = new Map<string, Promise<Map<string, Row>>>();
+
+function keepCached<T>(value: T) {
+  return !(value && typeof value === "object" && "missing" in (value as object) && (value as { missing?: boolean }).missing);
+}
+
+async function cachedClaimRead<T>(
+  cache: Map<string, Timed<T>>,
+  inflight: Map<string, Promise<T>>,
+  key: string,
+  load: () => Promise<T>,
+): Promise<T> {
+  if (!claimCacheOn()) return load();
+  const hit = cache.get(key);
+  const age = hit ? Date.now() - hit.at : Infinity;
+  if (hit && age <= BOARD_TTL_MS) return hit.value;
+  const running = inflight.get(key);
+  if (hit && age <= BOARD_STALE_MS) {
+    if (!running) {
+      const job = load().then((value) => {
+        if (keepCached(value)) cache.set(key, { at: Date.now(), value });
+        return value;
+      }).finally(() => {
+        if (inflight.get(key) === job) inflight.delete(key);
+      });
+      inflight.set(key, job);
+      void job.catch(() => undefined);
+    }
+    return hit.value;
+  }
+  if (running) return running;
+  const job = load().then((value) => {
+    if (keepCached(value)) cache.set(key, { at: Date.now(), value });
+    return value;
+  }).finally(() => {
+    if (inflight.get(key) === job) inflight.delete(key);
+  });
+  inflight.set(key, job);
+  return job;
+}
+
+async function readBriefs(today: string, through: string) {
+  return cachedClaimRead(briefCache, briefInflight, `${today}|${through}`, () =>
+    rows("claim_game_scout_briefs", (query) => query.select(BRIEF_COLUMNS).gte("race_date", today).lte("race_date", through).limit(500)),
+  );
+}
+
+async function readWatch(userId: string) {
+  return cachedClaimRead(watchCache, watchInflight, userId, () =>
+    rows("claim_game_watchlist", (query) => query.select(WATCH_COLUMNS).eq("user_id", userId).limit(500)),
+  );
+}
+
+async function readActions(userId: string) {
+  const { loadBoardActions } = await import("./claimGameValue.js");
+  return cachedClaimRead(actionCache, actionInflight, userId, () => loadBoardActions(userId));
+}
+
+async function loadBoardOverlay(userId: string, today: string, through: string) {
+  const [briefsResult, watchResult, actions] = await Promise.all([
+    readBriefs(today, through),
+    readWatch(userId),
+    readActions(userId),
+  ]);
+  if (watchResult.missing) throw new ClaimGameUnavailable();
+  return { briefsResult, watchResult, actions };
+}
+
+export function forgetClaimMemberOverlay(userId: string) {
+  if (!userId) return;
+  watchCache.delete(userId);
+  watchInflight.delete(userId);
+  actionCache.delete(userId);
+  actionInflight.delete(userId);
+}
+
+export function forgetClaimBriefs() {
+  briefCache.clear();
+  briefInflight.clear();
+  boardCache.clear();
+  boardInflight.clear();
+}
+
+export function clearClaimBoardCache() {
+  boardCache.clear();
+  boardInflight.clear();
+  forgetClaimBriefs();
+  watchCache.clear();
+  watchInflight.clear();
+  actionCache.clear();
+  actionInflight.clear();
+}
 const CARD_COLUMNS = "code,race_date,slug,race_number,track,status,abandoned,claiming,race_class,race_name,conditions,condition,details,prize_money,country,start_time";
 const ENTRY_COLUMNS = "horse_key,horse_name,race_date,code,slug,race_number,scratched,details,sire,dam,sex,age";
 const DAY_COLUMNS = "id,race_date,status,track_id";
@@ -1540,7 +1655,7 @@ function startBoardBuild(
 async function sharedBoard(userId: string, filters: BoardFilters, today: string, through: string) {
   const { loadValueWindow, boardValueFromRow, valueCacheGeneration } = await import("./claimGameValue.js");
   const cacheKey = `${today}|${through}|${filters.reportId ?? ""}`;
-  const cached = process.env.NODE_ENV === "test" ? undefined : boardCache.get(cacheKey);
+  const cached = claimCacheOn() ? boardCache.get(cacheKey) : undefined;
   const age = cached ? Date.now() - cached.at : Infinity;
   const fresh = !!cached && cached.generation === valueCacheGeneration() && age <= BOARD_TTL_MS;
   if (fresh && cached) return cached;
@@ -1571,25 +1686,23 @@ async function loadPresentedEntries(userId: string, days: number) {
     watchlistOnly: false,
     summaryOnly: false,
   };
-  const { loadBoardActions } = await import("./claimGameValue.js");
-  const shared = await sharedBoard(userId, filters, today, through);
-  const briefsResult = await rows("claim_game_scout_briefs", (query) => query.select(BRIEF_COLUMNS).gte("race_date", today).lte("race_date", through).limit(500));
-  const watchResult = await rows("claim_game_watchlist", (query) => query.select(WATCH_COLUMNS).eq("user_id", userId).limit(500));
-  if (watchResult.missing) throw new ClaimGameUnavailable();
+  const [shared, overlay] = await Promise.all([
+    sharedBoard(userId, filters, today, through),
+    loadBoardOverlay(userId, today, through),
+  ]);
   const entries = cloneEntries(shared.entries);
-  await presentBoard(userId, filters, entries, shared.reportOnly, briefsResult, watchResult, await loadBoardActions(userId), today, through);
-  return { today, through, entries, briefs: briefsResult.rows };
+  await presentBoard(userId, filters, entries, shared.reportOnly, overlay.briefsResult, overlay.watchResult, overlay.actions, today, through);
+  return { today, through, entries, briefs: overlay.briefsResult.rows };
 }
 
 export async function loadBoard(userId: string, filters: BoardFilters) {
   const today = utahToday();
   const through = addDays(today, filters.days);
-  const { loadBoardActions } = await import("./claimGameValue.js");
-  const shared = await sharedBoard(userId, filters, today, through);
-  const briefsResult = await rows("claim_game_scout_briefs", (query) => query.select(BRIEF_COLUMNS).gte("race_date", today).lte("race_date", through).limit(500));
-  const watchResult = await rows("claim_game_watchlist", (query) => query.select(WATCH_COLUMNS).eq("user_id", userId).limit(500));
-  if (watchResult.missing) throw new ClaimGameUnavailable();
-  return presentBoard(userId, filters, cloneEntries(shared.entries), shared.reportOnly, briefsResult, watchResult, await loadBoardActions(userId), today, through);
+  const [shared, overlay] = await Promise.all([
+    sharedBoard(userId, filters, today, through),
+    loadBoardOverlay(userId, today, through),
+  ]);
+  return presentBoard(userId, filters, cloneEntries(shared.entries), shared.reportOnly, overlay.briefsResult, overlay.watchResult, overlay.actions, today, through);
 }
 
 /** The same presented board entries the Claim Game board already builds, for the weekly picks. */
@@ -1927,6 +2040,14 @@ async function presentBoard(
   through: string,
 ) {
   const watchByKey = new Map(watchResult.rows.map((row) => [String(row.horse_key ?? ""), row]));
+  const briefByKey = new Map<string, Row>();
+  for (const row of briefsResult.rows) {
+    if (row.published === false || row.review_status === "dismissed") continue;
+    const horseKey = String(row.horse_key ?? "");
+    const computed = claimHorseKey(String(row.horse_name ?? ""), dayOf(row.race_date) ?? "", String(row.track_name ?? ""));
+    if (horseKey && !briefByKey.has(horseKey)) briefByKey.set(horseKey, row);
+    if (computed && !briefByKey.has(computed)) briefByKey.set(computed, row);
+  }
   for (const entry of all) {
     const action = entry.valueEntryId ? actions.get(entry.valueEntryId) ?? null : null;
     if (action) {
@@ -1943,7 +2064,7 @@ async function presentBoard(
       scoutBriefId: entry.scoutBriefId,
       status: entry.status ?? "watching",
     }) : null;
-    const brief = briefsResult.rows.find((row) => row.published !== false && row.review_status !== "dismissed" && (row.horse_key === entry.horseKey || claimHorseKey(String(row.horse_name ?? ""), dayOf(row.race_date) ?? "", String(row.track_name ?? "")) === entry.horseKey));
+    const brief = briefByKey.get(entry.horseKey) ?? null;
     if (entry.value) {
       let tokens = [...entry.value.notChecked];
       if (watch?.sales_checked === true) tokens = tokens.filter((item) => item !== "sales");

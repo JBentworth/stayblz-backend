@@ -1,3 +1,9 @@
+# Warm Claim Game board, weekly picks, and dashboard growth
+
+Pre-merge `main` on 2026-12-20 was `21c86de9935c0ebaa3cfa7e5ebbb05e0e506ca57`. A warm Claim Game board or weekly picks read reuses the shared board and the last scout briefs, watchlist, and review rows. Those member rows are dropped when that person watches, unwatches, or changes a status. Dashboard growth keeps the last saved answer, a visit updates the since-last-visit lines on that saved answer, and a visit no longer clears alerts, messages, or unread counts. Checklist dismiss updates the saved growth answer. A Getting Started event still drops only the growth answer so the next read shows the new step. No migration.
+
+To roll this back, deploy `21c86de9935c0ebaa3cfa7e5ebbb05e0e506ca57` and reload. No tables change.
+
 # Claim Game Top 20 watch, stakes, and claiming copy
 
 Pre-merge `main` on 2026-12-19 was `e09128184d7adce36716bf6e2bf549f8ca551185`. Watchlist items return `entryId`, `postTimeAlert`, and the member's status. Turning Watch off, or `DELETE /api/claim-game/watchlist/:id` with the watch id, value-entry id, or horse key, removes the horse from My Targets. `PATCH` of `alertBeforePost` keeps the horse and returns the updated alert boolean. `PATCH /api/claim-game/scout-briefs/:id` accepts the pick id, scout brief id, watchlist id, or horse key, and stores `watching`, `targeting`/`shortlisted`, `claimed`, and `passed`/`dismissed`. Weekly picks label dam black type as the dam's record, drop stakes lines that cannot belong to that runner, show the claiming dollar amount, and write a horse-specific why line from stored earnings, class, dam black type, and sale price. No migration.

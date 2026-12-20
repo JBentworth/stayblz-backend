@@ -68,6 +68,32 @@ export async function rememberUser<T>(userId: string, key: string, load: () => P
   }
 }
 
+export function peekUser<T>(userId: string, key: string): T | undefined {
+  if (!cacheOn() || !userId) return undefined;
+  const hit = slots.get(`${userId}:${key}`);
+  if (!hit || Date.now() - hit.at >= STALE_MS) return undefined;
+  return hit.value as T;
+}
+
+export function storeUser(userId: string, key: string, value: unknown) {
+  if (!cacheOn() || !userId) return;
+  store(`${userId}:${key}`, value);
+}
+
+export function forgetUserKey(userId: string, key: string) {
+  if (!userId || !key) return;
+  const slotKey = `${userId}:${key}`;
+  slots.delete(slotKey);
+  inflight.delete(slotKey);
+}
+
+export function forgetUserPrefix(userId: string, keyPrefix: string) {
+  if (!userId || !keyPrefix) return;
+  const prefix = `${userId}:${keyPrefix}`;
+  for (const key of [...slots.keys()]) if (key.startsWith(prefix)) slots.delete(key);
+  for (const key of [...inflight.keys()]) if (key.startsWith(prefix)) inflight.delete(key);
+}
+
 export function forgetUser(userId: string) {
   if (!userId) return;
   const prefix = `${userId}:`;

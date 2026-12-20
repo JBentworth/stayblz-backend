@@ -30,11 +30,16 @@ import {
 import { findValueEntryForMember, importValueReport, patchValueAction } from "../lib/claimGameValue";
 import { loadClaimPicks, picksLimit } from "../lib/claimPicks";
 import { gatherClaimValues } from "../lib/claimValueGather";
+import { forgetUserPrefix, rememberUser } from "../lib/userCache";
 
 const router = Router();
 router.use(requireAuth);
 
 const me = (req: AuthenticatedRequest) => req.user;
+
+function statusFor(user: AuthenticatedRequest["user"]) {
+  return rememberUser(user.id, `claim-status:${user.role}`, () => loadStatus(user.id, user));
+}
 
 function fail(error: unknown, res: { status: (code: number) => { json: (body: unknown) => unknown } }) {
   if (error instanceof ClaimGameUnavailable) return !!res.status(503).json({ error: error.message, code: error.code });
@@ -63,6 +68,7 @@ router.post(
       const user = me(req as AuthenticatedRequest);
       const agent = req.get("user-agent");
       const status = await recordConsent(user.id, visitorAddress(req), agent ? agent.slice(0, 300) : null, user);
+      forgetUserPrefix(user.id, "claim-status:");
       res.json(publicStatus(status));
     } catch (error) {
       if (fail(error, res)) return;
@@ -76,12 +82,12 @@ router.get(
   asyncRoute(async (req, res) => {
     try {
       const user = me(req as AuthenticatedRequest);
-      assertUnlocked(await loadStatus(user.id, user));
       const limit = picksLimit(req.query.limit);
       if (limit == null) {
         res.status(400).json({ error: "Limit has to be from 1 to 20.", code: "limit_invalid" });
         return;
       }
+      assertUnlocked(await statusFor(user));
       res.json(await loadClaimPicks(user.id, limit));
     } catch (error) {
       if (fail(error, res)) return;
@@ -95,12 +101,12 @@ router.get(
   asyncRoute(async (req, res) => {
     try {
       const user = me(req as AuthenticatedRequest);
-      assertUnlocked(await loadStatus(user.id, user));
       const filters = filtersFromQuery(req.query as Record<string, unknown>);
       if ("error" in filters) {
         res.status(400).json(filters);
         return;
       }
+      assertUnlocked(await statusFor(user));
       res.json(await loadBoard(user.id, filters));
     } catch (error) {
       if (fail(error, res)) return;

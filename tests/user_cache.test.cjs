@@ -17,6 +17,11 @@ test("a saved answer is reused until that person writes", async () => {
   cache.forgetUser("person-1");
   const third = await cache.rememberUser("person-1", "alerts", load);
   assert.deepEqual(third, { n: 2 });
+  cache.storeUser("person-1", "growth", { kept: true });
+  cache.forgetUserKey("person-1", "alerts");
+  const fourth = await cache.rememberUser("person-1", "alerts", load);
+  assert.deepEqual(fourth, { n: 3 });
+  assert.deepEqual(cache.peekUser("person-1", "growth"), { kept: true });
   delete process.env.USER_CACHE;
   cache.clearUserCache();
 });
