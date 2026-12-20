@@ -83,6 +83,8 @@ const PUBLIC_ROUTES = [
   'GET /api/public/racing/horses/:id/sales-history', // auction results for a published racing horse
   'GET /api/horses/:id/sales-history', // racing horse, or a community horse the visitor is allowed to see
   'GET /api/horses/:id/catalog-pages', // rebuilt catalog pages. Off when FEATURE_AUCTION_ARCHIVE=off (404).
+  'GET /api/horses/:horseId/catalog-page', // saved printable catalog page, or exists:false plus any official PDF
+  'POST /api/horses/:horseId/catalog-page', // request or refresh a saved catalog page from Stayblz rows only
   'GET /api/public/racing/horses/:id/catalog-pages',
   'GET /api/search/', // the same catalog search as /api/search/catalog. Off when FEATURE_AUCTION_ARCHIVE=off (404).
   'GET /api/search/catalog', // catalog search. Off when FEATURE_AUCTION_ARCHIVE=off (404).

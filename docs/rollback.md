@@ -1,3 +1,9 @@
+# Horse profile catalog pages
+
+Pre-merge `main` on 2026-12-20 was `80d149a4588d8497ddb6b2714d8323342b692713`. `GET /api/horses/:horseId/catalog-page` returns a saved printable catalog-style pedigree page, or `exists: false` plus any official sales catalog PDF already on file. `POST /api/horses/:horseId/catalog-page` assembles that page only from Stayblz rows and saves it on the horse. Missing facts stay empty, with `dataNotes`. Migration `migrations/202612280010_horse_catalog_pages.sql` is not applied. A missing table does not crash the read.
+
+To roll this back, deploy `80d149a4588d8497ddb6b2714d8323342b692713` and reload. Leave the new table in place, or drop it later with `migrations/202612280010_horse_catalog_pages.down.sql` after this code is no longer deployed.
+
 # Stayblz AI hip analysis from the catalog page
 
 Pre-merge `main` on 2026-12-20 was `6ec2f67ebb763f9ebd49b85e50f23670e054e4ef`. Analyze Hip with AI still answers on `/api/ai/sale-hip` and the other sale-hip paths. `POST /api/ai/hip-analysis` returns the same grounded breakdown: catalog page text, the sire's stud fee from `stallions` or `Stud fee not on file in Stayblz`, 1st and 2nd dam details from the page, and an AI valuation estimate that uses only real Stayblz sale comps. No migration.

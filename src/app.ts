@@ -72,6 +72,7 @@ import stayblzAiRoutes from "./routes/stayblzAi";
 import catalogSearchRoutes, { catalogStubHorse } from "./routes/catalogSearch";
 import catalogHipRoutes, { catalogRefund } from "./routes/catalogLookup";
 import catalogBuiltRoutes from "./routes/catalogBuilt";
+import { getHorseCatalogPage, postHorseCatalogPage } from "./routes/horseCatalogPage";
 import { supabase } from "./lib/supabase";
 import { createHash } from "node:crypto";
 import { apiLimit } from "./middleware/authLimits";
@@ -345,6 +346,8 @@ app.use("/api/provider-invites", providerInvites);
 // Care records share /api/horses with stable inventory. This router only handles /:id/records.
 app.get("/api/horses/:id/sales-history", ...horseSalesHistory);
 app.get("/api/horses/:id/catalog-pages", ...horseCatalogPages);
+app.get("/api/horses/:horseId/catalog-page", ...getHorseCatalogPage);
+app.post("/api/horses/:horseId/catalog-page", ...postHorseCatalogPage);
 app.use("/api/horses", horseWorkouts);
 app.use("/api/horses", careRecords);
 app.use("/api/horses", memberHorses);
