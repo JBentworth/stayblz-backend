@@ -21,6 +21,9 @@ const ALIASES: Record<string, StayblzAiFeature> = {
   "hip-analyzer": "sale_hip_analyze",
   hip_analyzer: "sale_hip_analyze",
   "hip-analyze": "sale_hip_analyze",
+  "hip-analysis": "sale_hip_analyze",
+  hip_analysis: "sale_hip_analyze",
+  hipanalysis: "sale_hip_analyze",
   "stallion-match": "stallion_match",
   stallion_match: "stallion_match",
   stallionmatch: "stallion_match",
@@ -66,6 +69,8 @@ export const WORKFLOW_PATHS: [string, StayblzAiFeature][] = [
   ["/sale-hip-analyzer", "sale_hip_analyze"],
   ["/hip-analyzer", "sale_hip_analyze"],
   ["/hip_analyzer", "sale_hip_analyze"],
+  ["/hip-analysis", "sale_hip_analyze"],
+  ["/hip_analysis", "sale_hip_analyze"],
   ["/stallion-match", "stallion_match"],
   ["/stallion_match", "stallion_match"],
   ["/race-briefing", "race_briefing"],
@@ -131,6 +136,14 @@ export function normalizeWorkflowBody(feature: StayblzAiFeature, input: Row): Ro
     copy(body, "saleId", ["saleId", "sale_id"]);
     copy(body, "hipId", ["hipId", "hip_id"]);
     copy(body, "year", ["year", "foalingYear", "foaling_year", "foaledYear"]);
+    copy(body, "sire", ["sire"]);
+    copy(body, "dam", ["dam"]);
+    copy(body, "consignor", ["consignor"]);
+    copy(body, "sex", ["sex"]);
+    copy(body, "color", ["color"]);
+    copy(body, "catalogPageUrl", ["catalogPageUrl", "catalog_page_url", "catalogUrl", "catalog_url"]);
+    copy(body, "catalogPageNumber", ["catalogPageNumber", "catalog_page_number", "pageNumber", "page_number"]);
+    copy(body, "catalogPageText", ["catalogPageText", "catalog_page_text"]);
     if (body.hipNumber != null && body.hipNumber !== "") body.hipNumber = String(body.hipNumber);
     if (body.year != null && body.year !== "") body.year = String(body.year);
   }

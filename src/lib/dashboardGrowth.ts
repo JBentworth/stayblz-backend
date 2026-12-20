@@ -361,7 +361,10 @@ export async function growthFor(userId: string): Promise<GrowthPayload> {
   let lastSeenAt: string | null = null;
   let dismissed = false;
   let dashboardMissing = false;
-  const dash = await supabase.from("member_dashboard").select("last_seen_at,checklist_dismissed_at").eq("user_id", userId).maybeSingle();
+  const [dash, account] = await Promise.all([
+    supabase.from("member_dashboard").select("last_seen_at,checklist_dismissed_at").eq("user_id", userId).maybeSingle(),
+    supabase.from("accounts").select("created_at").eq("id", userId).maybeSingle(),
+  ]);
   if (dash.error) {
     if (schemaMissing(dash.error)) {
       dashboardMissing = true;
@@ -371,7 +374,6 @@ export async function growthFor(userId: string): Promise<GrowthPayload> {
     lastSeenAt = dash.data.last_seen_at ? new Date(dash.data.last_seen_at).toISOString() : null;
     dismissed = !!dash.data.checklist_dismissed_at;
   }
-  const account = await supabase.from("accounts").select("created_at").eq("id", userId).maybeSingle();
   const floor = account.data?.created_at ? new Date(account.data.created_at).toISOString() : "";
   const [since, checklist, referral] = await Promise.all([
     dashboardMissing ? Promise.resolve(base.sinceLastVisit) : sinceLastVisit(userId, lastSeenAt, floor),

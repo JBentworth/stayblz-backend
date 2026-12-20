@@ -1226,6 +1226,8 @@ export async function patchValueAction(userId: string, id: string, body: Row) {
     throw new ClaimGameUnavailable("That status couldn't be saved. Try again.");
   }
   const row = saved.data as Row;
+  const { forgetClaimMemberOverlay } = await import("./claimGame.js");
+  forgetClaimMemberOverlay(userId);
   return {
     brief: {
       id: entryId,
