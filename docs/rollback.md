@@ -1,26 +1,32 @@
 # Stayblz AI race briefing load time
 
-Pre-merge `main` on 2026-12-21 was `812f7160bd1bb59ccc732b5ac4c7272707e12fa7`. `POST /api/ai/race-briefing` reads the stored card and claim signals together, skips public web search when every live runner already has form, and reuses that member's briefing for the same race and mode for 60 seconds. `factsOnly: true` returns the stored-fact briefing without calling the model. A reused briefing does not call the model again. No migration.
+Pre-merge `main` on 2026-12-21 was `8215815bf358fccc329214ccc2b7d3ad7d28d5d0`. `POST /api/ai/race-briefing` reads the stored card and claim signals together, skips public web search when every live runner already has form, and reuses that member's briefing for the same race and mode for 60 seconds. `factsOnly: true` returns the stored-fact briefing without calling the model. A reused briefing does not call the model again. No migration.
 
-To roll this back, deploy `812f7160bd1bb59ccc732b5ac4c7272707e12fa7` and reload. No tables change.
+To roll this back, deploy `8215815bf358fccc329214ccc2b7d3ad7d28d5d0` and reload. No tables change.
 
 # Stayblz AI race briefing fallback and readable facts
 
-Pre-merge `main` on 2026-12-21 was `812f7160bd1bb59ccc732b5ac4c7272707e12fa7`. If the model fails or stops at 25 seconds, `POST /api/ai/race-briefing` still returns a briefing from the stored race facts, marked as that fallback. The fallback says Stayblz AI could not finish writing the briefing. Overview, connection, and runner lines are full sentences. Money amounts use commas, black-type lines do not say "on file", and a projected-order reason does not repeat the runner brief. Missing facts stay omitted. Runner records are plain text. Unrun starts and repeated class names are left out. No migration.
+Pre-merge `main` on 2026-12-21 was `8215815bf358fccc329214ccc2b7d3ad7d28d5d0`. If the model fails or stops at 25 seconds, `POST /api/ai/race-briefing` still returns a briefing from the stored race facts, marked as that fallback. The fallback says Stayblz AI could not finish writing the briefing. Overview, connection, and runner lines are full sentences. Money amounts use commas, black-type lines do not say "on file", and a projected-order reason does not repeat the runner brief. Missing facts stay omitted. Runner records are plain text. Unrun starts and repeated class names are left out. No migration.
 
-To roll this back, deploy `812f7160bd1bb59ccc732b5ac4c7272707e12fa7` and reload. No tables change.
+To roll this back, deploy `8215815bf358fccc329214ccc2b7d3ad7d28d5d0` and reload. No tables change.
 
 # Stayblz AI race briefing content
 
-Pre-merge `main` on 2026-12-21 was `812f7160bd1bb59ccc732b5ac4c7272707e12fa7`. `POST /api/ai/race-briefing` still returns the stored-fact handicapping briefing. When a FormFav entry is missing form, pedigree, or race notes, the briefing reads the saved race form Stayblz already kept. Each runner brief and projected-order reason cites the stored considerations that apply, and a missing fact stays Not on file. Post times are shown in the track timezone. The batched reads and 25 second model cap stay in place. No migration.
+Pre-merge `main` on 2026-12-21 was `8215815bf358fccc329214ccc2b7d3ad7d28d5d0`. `POST /api/ai/race-briefing` still returns the stored-fact handicapping briefing. When a FormFav entry is missing form, pedigree, or race notes, the briefing reads the saved race form Stayblz already kept. Each runner brief and projected-order reason cites the stored considerations that apply, and a missing fact stays Not on file. Post times are shown in the track timezone. The batched reads and 25 second model cap stay in place. No migration.
 
-To roll this back, deploy `812f7160bd1bb59ccc732b5ac4c7272707e12fa7` and reload. No tables change.
+To roll this back, deploy `8215815bf358fccc329214ccc2b7d3ad7d28d5d0` and reload. No tables change.
 
 # Stayblz AI race briefing timeout
 
 Pre-merge `main` on 2026-12-20 was `652e475252be2d0fae3bb0e6d9d369fdac6ad641`. `POST /api/ai/race-briefing` still returns the stored-fact handicapping briefing. Stored runner history, sales, workouts, and trainer or jockey finishes are read in batches. Finished briefings are scored by the background job, and the model call stops at 25 seconds. Unknown bloodstock fields stay `Not on file`. Public web search still excludes Equibase. No migration.
 
 To roll this back, deploy `652e475252be2d0fae3bb0e6d9d369fdac6ad641` and reload. No tables change.
+
+# Claim Game track trainers flag workflows
+
+Pre-merge `main` on 2026-12-21 was `812f7160bd1bb59ccc732b5ac4c7272707e12fa7`. Actions → "Turn on Claim Game track trainers" sets `FEATURE_CLAIM_GAME_TRACK_TRAINERS=on` in the API server `.env`, reloads pm2, and fails unless `GET /api/features` then reports `claimGameTrackTrainers: true`. Actions → "Turn off Claim Game track trainers" sets that same line to `off` and fails unless the flag then reports false. Both run only when started by hand. Each run copies `.env` first and changes no other flag. This change does not start either workflow.
+
+To roll this back, deploy `812f7160bd1bb59ccc732b5ac4c7272707e12fa7`. The workflow files leave with that deploy. If the flag was already turned on, run the off workflow before that deploy, or set `FEATURE_CLAIM_GAME_TRACK_TRAINERS` off and reload. No tables change.
 
 # Claim Game track trainers
 
