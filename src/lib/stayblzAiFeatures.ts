@@ -1078,6 +1078,9 @@ export async function listingWriter(user: User, body: Row): Promise<Answer> {
     color: onFile?.color ?? entered.color,
     formfavName: onFile && "formfavName" in onFile ? (onFile as Row).formfavName : optionalText(body.formfavName ?? body.formfav_name, 120),
     formfavCode: onFile && "formfavCode" in onFile ? (onFile as Row).formfavCode : optionalText(body.formfavCode ?? body.formfav_code, 20),
+    userId: user.id,
+    actor: user,
+    billing: "skip",
   });
   const { json, usage } = await runStayblzAi(
     user,
