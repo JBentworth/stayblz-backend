@@ -8,8 +8,9 @@ import { supabase } from "../lib/supabase";
 import { loadEnrichedHorseFacts, lookupPublicPayload, previewPublicFacts } from "../lib/stayblzAiPublicFacts";
 
 const router = Router();
-const previewLimit = authLimit("horse-public-facts", 30, 60_000, (req) => (req as AuthenticatedRequest).user?.id ?? null);
-const lookupLimit = authLimit("horse-lookup-public", 20, 60_000, (req) => (req as AuthenticatedRequest).user?.id ?? null);
+const perUser = (req: Request) => (req as AuthenticatedRequest).user?.id ?? null;
+const previewLimit = authLimit("horse-public-facts", 5, 60_000, perUser);
+const lookupLimit = authLimit("horse-lookup-public", 5, 60_000, perUser);
 
 router.use(requireAuth);
 
@@ -53,6 +54,7 @@ router.post(
     const body = (req.body ?? {}) as Record<string, unknown>;
     const name = text(body.name ?? body.horse ?? body.horseName, 80);
     if (!name) return res.status(400).json({ error: "Enter the horse's name.", code: "horse_required" });
+    const viewer = (req as AuthenticatedRequest).user;
     const found = await loadEnrichedHorseFacts({
       name,
       breed: text(body.breed, 60),
@@ -61,6 +63,8 @@ router.post(
       year: yearOf(body.foalingYear ?? body.foaledYear ?? body.year),
       sex: text(body.sex, 40),
       color: text(body.color, 40),
+      registrationNumber: text(body.registrationNumber ?? body.registration ?? body.regNumber, 40),
+      userId: viewer?.id ?? null,
     });
     res.json(lookupPublicPayload(name, found));
   }),
@@ -76,7 +80,7 @@ router.post(
     const viewer = (req as AuthenticatedRequest).user;
     const found = await supabase
       .from("owner_horses")
-      .select("id,owner_id,name,breed,sex,foaled_year,color,sire,dam,dam_sire,trainer,location,description,state_bred,formfav_name,formfav_code")
+      .select("id,owner_id,name,breed,sex,foaled_year,color,sire,dam,dam_sire,trainer,location,description,state_bred,formfav_name,formfav_code,registration_number")
       .eq("id", horseId)
       .maybeSingle();
     if (found.error) return res.status(503).json({ error: "Horse lookup isn't available right now.", code: "horse_unavailable" });
@@ -93,8 +97,10 @@ router.post(
       breed: found.data.breed,
       sex: found.data.sex,
       color: found.data.color,
+      registrationNumber: found.data.registration_number,
       formfavName: found.data.formfav_name,
       formfavCode: found.data.formfav_code,
+      userId: viewer.id,
     });
     res.json(previewPublicFacts(found.data, facts));
   }),

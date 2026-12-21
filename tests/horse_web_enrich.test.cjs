@@ -8,6 +8,7 @@ process.env.NODE_ENV = "test";
 const { app } = require("../dist/app");
 const auth = require("../dist/middleware/auth");
 const { supabase } = require("../dist/lib/supabase");
+const { resetHorseWebSpendForTests } = require("../dist/lib/horseWebEnrich");
 
 const ann = "a1111111-1111-4111-8111-111111111111";
 const jay = "c3333333-3333-4333-8333-333333333333";
@@ -52,9 +53,9 @@ describe("horse public web enrichment", { concurrency: 1 }, () => {
     process.env.STAYBLZ_AI_WEB_SEARCH = "on";
     process.env.HORSE_WEB_ENRICH_TIMEOUT_MS = "80";
     global.fetch = async (url, init) => {
-      const target = String(url);
-      if (target.startsWith("http://127.0.0.1") || target.startsWith("http://localhost")) return originalFetch(url, init);
-      if (target.includes("/responses")) {
+      const target = new URL(String(url));
+      if (target.hostname === "127.0.0.1" || target.hostname === "localhost") return originalFetch(url, init);
+      if (target.hostname === "api.x.ai" && target.pathname === "/v1/responses") {
         if (searchMode === "timeout") {
           await new Promise((_, reject) => {
             init.signal.addEventListener("abort", () => reject(Object.assign(new Error("aborted"), { name: "AbortError" })));
@@ -148,16 +149,19 @@ describe("horse public web enrichment", { concurrency: 1 }, () => {
 
   test("a timed-out or invalid web search falls back to Stayblz database facts", async () => {
     searchMode = "timeout";
+    resetHorseWebSpendForTests();
     const timed = await call("/api/horses/lookup-public", { body: { name: "KCross Poolboy" } });
     assert.equal(timed.status, 200, JSON.stringify(timed.data));
     assert.equal(timed.data.profileFields.sire, "Stored Sire");
     assert.equal(timed.data.breeder, null);
     searchMode = "invalid";
+    resetHorseWebSpendForTests();
     const invalid = await call("/api/horses/lookup-public", { body: { name: "KCross Poolboy" } });
     assert.equal(invalid.status, 200, JSON.stringify(invalid.data));
     assert.equal(invalid.data.profileFields.dam, "Stored Dam");
     assert.equal(invalid.data.suggestedBio, null);
     searchMode = "ok";
+    resetHorseWebSpendForTests();
   });
 
   test("creating a horse fills blanks and never overwrites a typed sire", async () => {
