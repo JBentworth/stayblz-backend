@@ -28,6 +28,7 @@ export const TV_CHANNELS: readonly TvChannel[] = [
   { id: "UCzU39Vjjyv2_SXipboFPAsQ", handle: "@losalqh", name: "Los Alamitos", track: "Los Alamitos Race Course", breed: "Quarter Horse", streamsCards: true },
   { id: "UCNhciVK31Coupj7VpFrQSZA", handle: "@thistledownracino", name: "Thistledown", track: "Thistledown", breed: "Thoroughbred", streamsCards: true },
   { id: "UCTfeLVhKhulmCkbseRLggoQ", handle: "@BelterraParkCincinnati", name: "Belterra Park", track: "Belterra Park", breed: "Thoroughbred", streamsCards: true },
+  { id: "UC283mFZQdF5R1N3-XErLcNg", handle: null, name: "Tampa Bay Downs", track: "Tampa Bay Downs", breed: "Thoroughbred", streamsCards: false },
   { id: "UC7NsS9H61hQ51JLeaHHeivA", handle: "@delmarracing", name: "Del Mar", track: "Del Mar", breed: "Thoroughbred", streamsCards: true },
   { id: "UCxRmRUB3kX-X-_9YsNFhq3g", handle: "@TheNYRA", name: "NYRA", track: "Aqueduct · Belmont · Saratoga", breed: "Thoroughbred", streamsCards: true },
   { id: "UCCFE0waoK25hBQJ9qdqRj-A", handle: "@LoneStarPark", name: "Lone Star Park", track: "Lone Star Park", breed: "Thoroughbred", streamsCards: true },
@@ -97,6 +98,9 @@ const TRACK_ALIASES: Record<string, string[]> = {
   monmouth: ["monmouth", "monmouth park", "mth"],
   delaware: ["delaware", "delaware park", "del"],
   "century mile": ["century mile", "cmd"],
+  "tampa bay": ["tampa bay", "tampa bay downs", "tam"],
+  belterra: ["belterra", "belterra park", "belterra park cincinnati"],
+  thistledown: ["thistledown", "thistledown racino"],
 };
 
 function aliasKeys(folded: string): string[] {

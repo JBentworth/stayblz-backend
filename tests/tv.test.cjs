@@ -248,6 +248,8 @@ test("race days from the ways tracks write dates", () => {
   assert.equal(raceDayOf("CDP 2026 November 21 R14", pub), "2026-11-21");
   assert.equal(raceDayOf("Sunday, November 22 at Del Mar", pub), "2026-11-22");
   assert.equal(raceDayOf("RACE 8 PROGRAM 10 12 2026", pub), "2026-10-12");
+  assert.equal(raceDayOf("Race 4 Santa Anita Aug 22", "2026-08-23T01:00:00Z"), "2026-08-22");
+  assert.equal(raceDayOf("22 August 2026 Race 2", pub), "2026-08-22");
   assert.equal(raceDayOf("RACE 7 2026-9-14", pub), "2026-09-14");
   assert.equal(raceDayOf("Red Shores Racetrack Live Stream", pub), null);
   assert.equal(raceDayOf("13/45/2026 nonsense", pub), null);

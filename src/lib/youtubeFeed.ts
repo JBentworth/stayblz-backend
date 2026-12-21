@@ -100,9 +100,13 @@ function text(raw: string | undefined): string {
 const oneLine = (s: string) => s.replace(/\s+/g, " ").trim();
 const tag = (xml: string, name: string) => new RegExp(`<${name}(?:\\s[^>]*)?>([\\s\\S]*?)</${name}>`).exec(xml)?.[1];
 
-const MONTHS = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
+const MONTH_INDEX: Record<string, number> = {
+  january: 0, jan: 0, february: 1, feb: 1, march: 2, mar: 2, april: 3, apr: 3, may: 4,
+  june: 5, jun: 5, july: 6, jul: 6, august: 7, aug: 7, september: 8, sep: 8, sept: 8,
+  october: 9, oct: 9, november: 10, nov: 10, december: 11, dec: 11,
+};
 const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
-const MONTH = "(january|february|march|april|may|june|july|august|september|october|november|december)";
+const MONTH = "(january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)";
 /** "Sunday, November 15", "September 9th, 2026", "November 22, 2026" */
 const NAMED_RE = new RegExp(`\\b${MONTH}\\s+(\\d{1,2})(?:st|nd|rd|th)?\\b(?:,?\\s+(\\d{4})\\b)?`, "i");
 /** "2026 November 21" */
@@ -128,12 +132,14 @@ export function raceDayOf(title: string, publishedAt: string): string | null {
   if (Number.isNaN(published.getTime())) return null;
   const guessYear = (month: number) => published.getUTCFullYear() - (month > published.getUTCMonth() + 1 ? 1 : 0);
   let m = YEAR_FIRST_RE.exec(title);
-  if (m) return isoDay(Number(m[1]), MONTHS.indexOf(m[2].toLowerCase()), Number(m[3]));
+  if (m) return isoDay(Number(m[1]), MONTH_INDEX[m[2].toLowerCase()] ?? -1, Number(m[3]));
   m = NAMED_RE.exec(title);
   if (m) {
-    const month = MONTHS.indexOf(m[1].toLowerCase());
+    const month = MONTH_INDEX[m[1].toLowerCase()] ?? -1;
     return isoDay(m[3] ? Number(m[3]) : guessYear(month), month, Number(m[2]));
   }
+  m = /\b(\d{1,2})\s+(january|february|march|april|may|june|july|august|september|october|november|december|jan|feb|mar|apr|jun|jul|aug|sep|sept|oct|nov|dec)\.?,?\s+(\d{4})\b/i.exec(title);
+  if (m) return isoDay(Number(m[3]), MONTH_INDEX[m[2].toLowerCase()] ?? -1, Number(m[1]));
   m = NUMERIC_RE.exec(title);
   if (m) {
     const month = Number(m[1]) - 1;

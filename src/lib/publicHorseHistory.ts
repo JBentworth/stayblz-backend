@@ -4,6 +4,7 @@
  * An unclipped full-day stream is never returned.
  */
 import { supabase } from "./supabase";
+import { horseProfileOn } from "./features";
 import { schemaMissing } from "./schemaGap";
 import { horseKey } from "./formFavIndex";
 import { channelIdsForTrack, foldTrackName, tvChannel } from "./tvChannels";
@@ -587,15 +588,6 @@ function titleRaceNumber(title: string): number | null {
   return Number.isInteger(n) && n >= 1 && n <= 20 ? n : null;
 }
 
-function titleNamesHorseOrStakes(title: string, horse: string, race: HistoryRace) {
-  const hay = fold(title);
-  if (fold(horse).length >= 3 && hay.includes(fold(horse))) return true;
-  const stakes = fold(race.raceClass ?? "");
-  if (stakes.length >= 5 && hay.includes(stakes)) return true;
-  if (race.raceNumber && titleRaceNumber(title) === race.raceNumber) return true;
-  return false;
-}
-
 function isFullCardTitle(title: string) {
   return FULL_DAY.test(title) || /\blive\b/i.test(title);
 }
@@ -624,30 +616,42 @@ function videoPayload(clip: Row, kind: VideoKind, label: string, startSeconds: n
   };
 }
 
-async function loadClips(): Promise<Row[]> {
-  return (
-    (await quiet<Row[]>(() =>
-      supabase
-        .from("workout_clips")
-        .select("id,title,track,category,work_date,published_at,youtube_id,external_id,channel_id,hidden,owner_name,source")
-        .eq("hidden", false)
-        .eq("source", "youtube")
-        .limit(2000),
-    )) ?? []
-  );
+const YOUTUBE_FRESH_MS = 30 * 86400000;
+
+function clipIsFresh(clip: Row, now = Date.now()) {
+  const checked = typeof clip.checked_at === "string" ? Date.parse(clip.checked_at) : NaN;
+  return Number.isFinite(checked) && now - checked <= YOUTUBE_FRESH_MS;
 }
 
-function matchVideo(race: HistoryRace, horse: string, clips: Row[]): HistoryVideo | null {
-  if (!race.track || race.status === "entered") return null;
-  const sameDay = clips.filter((clip) => clipDay(clip) === race.date && clipCoversTrack(clip, race.track!));
-  const replay = sameDay.find((clip) => {
-    const title = String(clip.title ?? "");
-    if (isFullCardTitle(title)) return false;
-    if (isSingleRaceTitle(title, race.raceNumber)) return true;
-    return titleNamesHorseOrStakes(title, horse, race);
-  });
+function publishedDistance(clip: Row, raceDate: string) {
+  const published = typeof clip.published_at === "string" ? Date.parse(clip.published_at) : NaN;
+  const race = Date.parse(`${raceDate}T12:00:00Z`);
+  if (!Number.isFinite(published) || !Number.isFinite(race)) return Number.POSITIVE_INFINITY;
+  return Math.abs(published - race);
+}
+
+async function loadClips(dates: string[]): Promise<Row[]> {
+  if (!horseProfileOn() || !dates.length) return [];
+  const rows = (await quiet<Row[]>(() =>
+    supabase
+      .from("workout_clips")
+      .select("id,title,track,category,work_date,published_at,checked_at,youtube_id,external_id,channel_id,hidden,owner_name,source")
+      .eq("hidden", false)
+      .eq("source", "youtube")
+      .in("work_date", dates)
+      .limit(2000),
+  )) ?? [];
+  return rows.filter((clip) => clipIsFresh(clip));
+}
+
+function matchVideo(race: HistoryRace, _horse: string, clips: Row[]): HistoryVideo | null {
+  if (!race.track || race.status === "entered" || !race.raceNumber) return null;
+  const sameDay = clips
+    .filter((clip) => clipDay(clip) === race.date && clipCoversTrack(clip, race.track!))
+    .filter((clip) => publishedDistance(clip, race.date) <= 45 * 86400000)
+    .sort((a, b) => publishedDistance(a, race.date) - publishedDistance(b, race.date));
+  const replay = sameDay.find((clip) => isSingleRaceTitle(String(clip.title ?? ""), race.raceNumber));
   if (replay) return videoPayload(replay, "race_replay", text(replay.title, 200) ?? "Race replay", null, null);
-  if (!race.raceNumber) return null;
   for (const clip of sameDay) {
     const title = String(clip.title ?? "");
     const meta = decodeClipMeta(typeof clip.owner_name === "string" ? clip.owner_name : "", title);
@@ -662,12 +666,11 @@ export async function loadPublicHorseHistory(codeRaw: string, nameRaw: string): 
   const code = codeRaw.trim().toLowerCase();
   const name = nameRaw.trim().replace(/\s+/g, " ");
   if ((code !== "gallops" && code !== "harness") || name.length < 1 || name.length > 100) return null;
-  const [history, entries, racing, claims, clips] = await Promise.all([
+  const [history, entries, racing, claims] = await Promise.all([
     formfavHistory(code, name),
     formfavEntries(code, name),
     racingHistory(name),
     claimRows(name),
-    loadClips(),
   ]);
   const merged = new Map<string, HistoryRace>();
   for (const row of [...history, ...entries, ...racing.races]) {
@@ -685,6 +688,7 @@ export async function loadPublicHorseHistory(codeRaw: string, nameRaw: string): 
     .map((race) => ({ ...race, track: displayTrackName(race.track), fieldSize: knownField(race.fieldSize) }))
     .sort((a, b) => b.date.localeCompare(a.date) || (b.raceNumber ?? 0) - (a.raceNumber ?? 0));
   await enrichStoredRaces(code, races, text(racing.horse?.id) || null, claims);
+  const clips = await loadClips([...new Set(races.map((race) => race.date))]);
   for (const race of races) race.video = matchVideo(race, name, clips);
   const fromStarts = statsFromRaces(races);
   const claim = claims[0];

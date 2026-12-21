@@ -60,6 +60,7 @@ test("Commons photos need the exact horse name and racing context", () => {
 });
 
 test("history returns stored starts, entries, a race replay, a chapter clip, and no full-day URL", async () => {
+  process.env.FEATURE_HORSE_PROFILE = "on";
   const horse = (await db.query("insert into formfav_horses (horse_key, code, horse_name, last_date) values ('gallops|history star', 'gallops', 'History Star', '2026-11-20') returning id")).rows[0];
   const jockey = (await db.query("insert into formfav_people (kind, person_key, name, last_date) values ('jockey', 'j rider', 'J Rider', '2026-11-20') returning id")).rows[0];
   const trainer = (await db.query("insert into formfav_people (kind, person_key, name, last_date) values ('trainer', 't trainer', 'T Trainer', '2026-11-20') returning id")).rows[0];
@@ -87,11 +88,11 @@ test("history returns stored starts, entries, a race replay, a chapter clip, and
      values ('gallops', '2026-12-21', 'aqueduct', 5, 'gallops|history star', 'History Star', 'J Rider', 'T Trainer', false)`,
   );
   await db.query(
-    `insert into workout_clips (source, external_id, title, track, category, work_date, credit, source_url, page_url, youtube_id, channel_id, published_at, owner_name)
+    `insert into workout_clips (source, external_id, title, track, category, work_date, credit, source_url, page_url, youtube_id, channel_id, published_at, checked_at, owner_name)
      values
-     ('youtube', 'replayvid01', 'History Star wins the Cigar Mile at Aqueduct on November 20, 2026', 'NYRA', 'races', '2026-11-20', 'Video: NYRA', 'https://www.youtube.com/watch?v=replayvid01', 'https://www.youtube.com/channel/${nyra}', 'replayvid01', '${nyra}', '2026-11-20T22:00:00Z', ''),
-     ('youtube', 'fulldayvid1', 'Aqueduct Live November 21, 2026 Full Card', 'NYRA', 'races', '2026-11-21', 'Video: NYRA', 'https://www.youtube.com/watch?v=fulldayvid1', 'https://www.youtube.com/channel/${nyra}', 'fulldayvid1', '${nyra}', '2026-11-21T22:00:00Z', $1),
-     ('youtube', 'barefull001', 'Aqueduct Live October 1, 2026 Full Card', 'NYRA', 'races', '2026-10-01', 'Video: NYRA', 'https://www.youtube.com/watch?v=barefull001', 'https://www.youtube.com/channel/${nyra}', 'barefull001', '${nyra}', '2026-10-01T22:00:00Z', '')`,
+     ('youtube', 'replayvid01', 'Race 7 Cigar Mile at Aqueduct on November 20, 2026', 'NYRA', 'races', '2026-11-20', 'Video: NYRA', 'https://www.youtube.com/watch?v=replayvid01', 'https://www.youtube.com/channel/${nyra}', 'replayvid01', '${nyra}', '2026-11-20T22:00:00Z', now(), ''),
+     ('youtube', 'fulldayvid1', 'Aqueduct Live November 21, 2026 Full Card', 'NYRA', 'races', '2026-11-21', 'Video: NYRA', 'https://www.youtube.com/watch?v=fulldayvid1', 'https://www.youtube.com/channel/${nyra}', 'fulldayvid1', '${nyra}', '2026-11-21T22:00:00Z', now(), $1),
+     ('youtube', 'barefull001', 'Aqueduct Live October 1, 2026 Full Card', 'NYRA', 'races', '2026-10-01', 'Video: NYRA', 'https://www.youtube.com/watch?v=barefull001', 'https://www.youtube.com/channel/${nyra}', 'barefull001', '${nyra}', '2026-10-01T22:00:00Z', now(), '')`,
     [encodeClipMeta("0:00 Intro\n12:00 Race 3 Allowance\n16:30 Race 4")],
   );
 
@@ -117,6 +118,7 @@ test("history returns stored starts, entries, a race replay, a chapter clip, and
   assert.equal(signedOut.data.careerStats.places, 1);
   assert.equal(signedOut.data.careerStats.shows, 0);
   assert.equal(signedOut.data.videoCoverageNote, null);
+  process.env.FEATURE_HORSE_PROFILE = "";
 
   const id = formfavShareId({ code: "gallops", name: "History Star" });
   const share = await call("/api/public/horses/" + encodeURIComponent(id) + "/share");

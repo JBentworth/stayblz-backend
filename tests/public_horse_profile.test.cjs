@@ -73,14 +73,15 @@ test("the profile merges the same start stored under two track names", async () 
 });
 
 test("a Belterra single-race upload matches by program date and race number", async () => {
+  process.env.FEATURE_HORSE_PROFILE = "on";
   const horse = (await db.query("insert into formfav_horses (horse_key, code, horse_name, last_date) values ('gallops|replay horse', 'gallops', 'Replay Horse', '2026-10-12') returning id")).rows[0];
   const race = (await db.query(
     "insert into formfav_races (race_date, code, slug, track, country, race_number, race_name, race_class, distance, field_size) values ('2026-10-12', 'gallops', 'belterra-park', 'Belterra Park', 'us', 8, 'Claiming', 'Claiming', '1200m', 8) returning id",
   )).rows[0];
   await db.query("insert into formfav_starts (race_id, horse_id, position) values ($1, $2, 2)", [race.id, horse.id]);
   await db.query(
-    `insert into workout_clips (source, external_id, title, track, category, work_date, credit, source_url, page_url, youtube_id, channel_id, published_at, owner_name)
-     values ('youtube', 'belterra01x', 'RACE 8 PROGRAM 10 12 2026', 'Belterra Park', 'races', '2026-10-12', 'Video: Belterra Park', 'https://www.youtube.com/watch?v=belterra01x', 'https://www.youtube.com/channel/UCTfeLVhKhulmCkbseRLggoQ', 'belterra01x', 'UCTfeLVhKhulmCkbseRLggoQ', '2026-10-12T20:18:47Z', '')`,
+    `insert into workout_clips (source, external_id, title, track, category, work_date, credit, source_url, page_url, youtube_id, channel_id, published_at, checked_at, owner_name)
+     values ('youtube', 'belterra01x', 'RACE 8 PROGRAM 10 12 2026', 'Belterra Park', 'races', '2026-10-12', 'Video: Belterra Park', 'https://www.youtube.com/watch?v=belterra01x', 'https://www.youtube.com/channel/UCTfeLVhKhulmCkbseRLggoQ', 'belterra01x', 'UCTfeLVhKhulmCkbseRLggoQ', '2026-10-12T20:18:47Z', now(), '')`,
   );
   const history = await call("/api/public/racing-horses/history?code=gallops&name=Replay%20Horse");
   assert.equal(history.status, 200, JSON.stringify(history.data));
@@ -88,6 +89,21 @@ test("a Belterra single-race upload matches by program date and race number", as
   assert.equal(row.video.videoKind, "race_replay");
   assert.equal(row.video.youtubeId, "belterra01x");
   assert.equal(String(row.video.embedUrl).includes("belterra01x"), true);
+  await db.query("update workout_clips set checked_at = now() where external_id = 'belterra01x'");
+  await db.query(
+    `insert into workout_clips (source, external_id, title, track, category, work_date, credit, source_url, page_url, youtube_id, channel_id, published_at, checked_at, owner_name)
+     values
+     ('youtube', '9p6UURnGDU4', 'RACE 1 PROGRAM 7 23 2026', 'Belterra Park', 'races', '2026-07-23', 'Video: Belterra Park', 'https://www.youtube.com/watch?v=9p6UURnGDU4', 'https://www.youtube.com/channel/UCTfeLVhKhulmCkbseRLggoQ', '9p6UURnGDU4', 'UCTfeLVhKhulmCkbseRLggoQ', '2026-07-23T20:00:00Z', now(), ''),
+     ('youtube', 'pfLfjOMIqLA', 'RACE 1 PROGRAM 7 23 2026', 'Belterra Park', 'races', '2026-07-23', 'Video: Belterra Park', 'https://www.youtube.com/watch?v=pfLfjOMIqLA', 'https://www.youtube.com/channel/UCTfeLVhKhulmCkbseRLggoQ', 'pfLfjOMIqLA', 'UCTfeLVhKhulmCkbseRLggoQ', '2025-07-23T20:00:00Z', now(), '')`,
+  );
+  const tieHorse = (await db.query("insert into formfav_horses (horse_key, code, horse_name, last_date) values ('gallops|tie horse', 'gallops', 'Tie Horse', '2026-07-23') returning id")).rows[0];
+  const tieRace = (await db.query(
+    "insert into formfav_races (race_date, code, slug, track, country, race_number, race_name, race_class, distance, field_size) values ('2026-07-23', 'gallops', 'belterra-park', 'Belterra Park', 'us', 1, 'Claiming', 'Claiming', '1200m', 8) returning id",
+  )).rows[0];
+  await db.query("insert into formfav_starts (race_id, horse_id, position) values ($1, $2, 5)", [tieRace.id, tieHorse.id]);
+  const tied = await call("/api/public/racing-horses/history?code=gallops&name=Tie%20Horse");
+  assert.equal(tied.data.races[0].video.youtubeId, "9p6UURnGDU4");
+  process.env.FEATURE_HORSE_PROFILE = "";
 });
 
 test("the profile shows stored sex and foaling year", async () => {
