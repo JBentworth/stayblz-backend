@@ -102,9 +102,31 @@ test("a signed-in Claim Game member sees stored trainers and only a stored offic
     assert.equal(belmont.data.trainers[0].email, null);
     const mahoning = await call("/api/claim-game/track-trainers?track=Mahoning%20Valley");
     assert.equal(mahoning.status, 200);
-    assert.equal(mahoning.data.website, null);
+    assert.equal(mahoning.data.website, "https://www.pennentertainment.com/hollywood-mahoning/");
     assert.deepEqual(mahoning.data.trainers.map((row) => row.name), ["Jeffrey A. Radosevich"]);
     assert.equal((await call("/api/features")).data.claimGameTrackTrainers, true);
+  } finally {
+    if (previous == null) delete process.env.FEATURE_CLAIM_GAME_TRACK_TRAINERS;
+    else process.env.FEATURE_CLAIM_GAME_TRACK_TRAINERS = previous;
+  }
+});
+
+test("trainers for a track are read from that track, not from the first rows of each table", async () => {
+  const previous = process.env.FEATURE_CLAIM_GAME_TRACK_TRAINERS;
+  process.env.FEATURE_CLAIM_GAME_TRACK_TRAINERS = "on";
+  try {
+    await db.query(
+      `insert into formfav_cards (code, race_date, slug, race_number, track, country)
+       values ('gallops', '2026-12-19', 'delta-downs', 1, 'Delta Downs', 'us')`,
+    );
+    await db.query(
+      `insert into formfav_entries (code, race_date, slug, race_number, horse_key, horse_name, trainer_name, scratched)
+       values ('gallops', '2026-12-19', 'delta-downs', 1, 'gallops|other horse', 'Other Horse', 'Unrelated Trainer', false)`,
+    );
+    const belmont = await call("/api/claim-game/track-trainers?track=Belmont%20Park");
+    assert.equal(belmont.status, 200);
+    assert.equal(belmont.data.trainers.some((row) => row.name === "Unrelated Trainer"), false);
+    assert.equal(belmont.data.trainers.some((row) => row.name === "Jeremiah C. Englehart"), true);
   } finally {
     if (previous == null) delete process.env.FEATURE_CLAIM_GAME_TRACK_TRAINERS;
     else process.env.FEATURE_CLAIM_GAME_TRACK_TRAINERS = previous;
