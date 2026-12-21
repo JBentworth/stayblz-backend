@@ -2,7 +2,8 @@ const { test, before, after } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const { hipsFromQhBook, parseQhPage, salesFromQhResults, qhNameKey, loginOnlyCatalog } = require("../dist/lib/auction/qhParse");
-const { buildQhOwn, pageMatchesSource, resolveQh, qhConflict } = require("../dist/lib/auction/qhPage");
+const { buildQhOwn, pageMatchesSource, resolveQh, qhConflict, qhBracket } = require("../dist/lib/auction/qhPage");
+const { readQhPdfPage, applyQhPdfPage } = require("../dist/lib/auction/qhPdf");
 const { qhCatalogsOn } = require("../dist/lib/features");
 const { blockedCatalogHost } = require("../dist/lib/auction/facts");
 const { QH_SUGGESTED } = require("../dist/lib/auction/qhHouses");
@@ -174,6 +175,49 @@ test("a sire printed beside his own sire keeps the sire above the dam", () => {
   assert.equal(named.dsd, "Corona Chick SI 113");
   assert.equal(named.dds, "Fredricksburg SI 109");
   assert.equal(named.ddd, "Lil Bit Rusty SI 103");
+});
+
+test("Hip 72 keeps every sire above his dam, and the PDF font marks black type", async () => {
+  const row = entry(fires, heritage);
+  const page = buildQhOwn(row, null);
+  const swapped = page.bracket.map((item) => {
+    const flip = { ds: "dd", dd: "ds", sss: "ssd", ssd: "sss", sds: "sdd", sdd: "sds" };
+    return flip[item.role] ? { ...item, role: flip[item.role] } : item;
+  });
+  const pdf = await readQhPdfPage(fs.readFileSync("tests/fixtures/catalog/qh-heritage-2024-72.pdf"), 1);
+  assert.ok(pdf, "Hip 72 PDF page");
+  const fixed = applyQhPdfPage({ ...page, bracket: swapped }, pdf);
+  const named = Object.fromEntries(fixed.bracket.map((item) => [item.role, item.name]));
+  assert.equal(named.ss, "Corona Cartel SI 97");
+  assert.equal(named.sd, "Executive Looks SI 113");
+  assert.equal(named.ds, "Hes Relentless SI 107");
+  assert.equal(named.dd, "Separate Fire SI 96");
+  assert.equal(named.sss, "Holland Ease SI 109");
+  assert.equal(named.ssd, "Corona Chick SI 113");
+  assert.equal(named.sds, "Executive Menace SI 105");
+  assert.equal(named.sdd, "Sticky N Picky SI 108");
+  assert.equal(named.dss, "One Famous Eagle SI 101");
+  assert.equal(named.dsd, "This Dreams Flying SI 91");
+  assert.equal(named.dds, "Walk Thru Fire SI 92");
+  assert.equal(named.ddd, "Septacular SI 93");
+
+  const spans = fixed.sections.flatMap((section) => section.lines.flatMap((line) => line.spans));
+  const boldText = spans.filter((span) => span.bold).map((span) => span.text).join(" ");
+  const plainText = spans.filter((span) => !span.bold).map((span) => span.text).join(" ");
+  assert.match(boldText, /SEPARATE FIRE/);
+  assert.match(boldText, /POLITICAL RIVALRY/);
+  assert.match(boldText, /My Fancy Corona/);
+  assert.match(boldText, /Consigliere/);
+  assert.match(boldText, /Bedinette/);
+  assert.equal(plainText.includes("Fires Relentless"), true);
+  assert.equal(plainText.includes("Spectacular Corona"), true);
+  assert.equal(/\bSEPARATE FIRE\b/.test(plainText), false);
+
+  // The dam paragraph still names the dam's sire when the chart pair was read backwards.
+  const reversed = fires.replace("Hes Relentless SI 107", "TEMP DAM SIRE").replace("{ Separate Fire SI 96", "{ Hes Relentless SI 107").replace("TEMP DAM SIRE", "Separate Fire SI 96");
+  const proseFixed = Object.fromEntries(qhBracket(reversed).map((item) => [item.role, item.name]));
+  assert.equal(proseFixed.ds, "Hes Relentless SI 107");
+  assert.equal(proseFixed.dd, "Separate Fire SI 96");
 });
 
 test("a results sheet stays off the pedigree", () => {
