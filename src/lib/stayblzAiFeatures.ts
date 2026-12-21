@@ -3,7 +3,9 @@ import { schemaMissing } from "./schemaGap";
 import { papersLabel } from "./inventoryTrainer";
 import { isMareSex, isPlaceholderHorseName, foldPickerName } from "./inventoryMares";
 import { isUuid } from "../middleware/stable";
+import { loadCommunityHorse } from "./communityHorses";
 import { loadClaimValueProfile } from "./claimValueProfile";
+import { loadEnrichedHorseFacts } from "./stayblzAiPublicFacts";
 import {
   foldHorseName,
   hipSession,
@@ -977,14 +979,69 @@ export async function invoiceDraft(user: User, body: Row): Promise<Answer> {
   );
 }
 
+function horseFromCommunity(horse: Row) {
+  const race = horse.raceData && typeof horse.raceData === "object" ? horse.raceData : null;
+  return {
+    id: String(horse.id),
+    source: "community" as const,
+    name: String(horse.name ?? ""),
+    breed: horse.breed || null,
+    sex: horse.sex || null,
+    foaledYear: horse.foaledYear ?? null,
+    color: horse.color || null,
+    sire: horse.sire || null,
+    dam: horse.dam || null,
+    damSire: horse.damSire || null,
+    status: horse.status || null,
+    trainer: horse.trainer || null,
+    location: horse.location || null,
+    ownershipLabel: horse.registryDocumented ? "Registry papers on file" : papersLabel(horse.ownershipStatus),
+    description: typeof horse.description === "string" && horse.description.trim() ? horse.description.trim().slice(0, 500) : null,
+    formfavName: race?.name || null,
+    formfavCode: race?.code || null,
+  };
+}
+
+async function raceLinkFor(horseId: string) {
+  const row = await tableRows("owner_horses", () =>
+    supabase.from("owner_horses").select("id,formfav_name,formfav_code").eq("id", horseId).limit(1),
+  );
+  const horse = row[0];
+  if (!horse) return { formfavName: null as string | null, formfavCode: null as string | null };
+  return {
+    formfavName: typeof horse.formfav_name === "string" && horse.formfav_name.trim() ? horse.formfav_name.trim() : null,
+    formfavCode: typeof horse.formfav_code === "string" && horse.formfav_code.trim() ? horse.formfav_code.trim() : null,
+  };
+}
+
+async function visibleListingHorse(userId: string, horseId: string) {
+  const bundle = await loadHorses(userId);
+  const onFile = findHorse(bundle, horseId);
+  if (onFile) {
+    const link = onFile.source === "owner" ? await raceLinkFor(onFile.id) : { formfavName: null, formfavCode: null };
+    const records = onFile.source === "owner" ? await recordsFor(onFile.id) : [];
+    return { horse: { ...onFile, ...link }, records };
+  }
+  const community = await loadCommunityHorse(userId, horseId);
+  if (!community) return null;
+  const horse = horseFromCommunity(community as Row);
+  const records = Array.isArray((community as Row).records)
+    ? ((community as Row).records as Row[]).slice(0, 12).map((row) => ({
+        raceDate: row.raceDate ?? row.race_date ?? null,
+        track: row.track ?? null,
+        raceName: row.raceName ?? row.race_name ?? null,
+        finish: row.finish ?? null,
+        fieldSize: row.fieldSize ?? row.field_size ?? null,
+        earningsCents: Number(row.earningsCents ?? row.earnings_cents ?? 0),
+      }))
+    : await recordsFor(horse.id);
+  return { horse, records };
+}
+
 export async function listingWriter(user: User, body: Row): Promise<Answer> {
   const kind = String(body.format ?? body.kind ?? "").trim().toLowerCase();
   const format = kind === "sale_listing" || kind === "listing" ? "sale_listing" : kind === "syndicate_update" || kind === "syndicate" ? "syndicate_update" : kind === "share_post" ? "share_post" : null;
   if (!format) return BAD("Choose sale_listing, syndicate_update, or share_post.", "format_required");
-  if (body.horseId != null && body.horseId !== "" && !isUuid(body.horseId)) return BAD("That horse was not found.", "horse_not_found", 404);
-  const bundle = await loadHorses(user.id);
-  const onFile = body.horseId ? findHorse(bundle, String(body.horseId)) : null;
-  if (body.horseId && !onFile) return BAD("That horse was not found.", "horse_not_found", 404);
   const entered = {
     name: optionalText(body.name ?? body.horseName ?? body.horse, 80),
     sire: optionalText(body.sire, 80),
@@ -992,35 +1049,74 @@ export async function listingWriter(user: User, body: Row): Promise<Answer> {
     damSire: optionalText(body.damSire, 80),
     sex: optionalText(body.sex, 40),
     breed: optionalText(body.breed, 60),
-    foaledYear: Number.isInteger(body.foaledYear) ? body.foaledYear : null,
+    foaledYear: Number.isInteger(body.foaledYear) ? body.foaledYear : Number.isInteger(body.year) ? body.year : null,
     color: optionalText(body.color, 40),
     location: optionalText(body.location, 80),
     description: optionalText(body.description, 1000),
   };
-  if (!onFile && !entered.name) return BAD("Choose a horse or enter the horse's name.", "horse_required");
-  const records = onFile && onFile.source === "owner" ? await recordsFor(onFile.id) : [];
+  const horseId = typeof body.horseId === "string" && isUuid(body.horseId) ? body.horseId : null;
+  const visible = horseId ? await visibleListingHorse(user.id, horseId) : null;
+  const onFile = visible?.horse ?? null;
+  if (!onFile && !entered.name) {
+    if (body.horseId != null && body.horseId !== "") return BAD("That horse was not found.", "horse_not_found", 404);
+    return BAD("Choose a horse or enter the horse's name.", "horse_required");
+  }
+  const records = visible?.records ?? [];
   const earningsOnFile = records.reduce((sum, row) => sum + row.earningsCents, 0);
+  const identity = onFile ?? entered;
+  const publicFacts = await loadEnrichedHorseFacts({
+    name: String(identity.name ?? entered.name ?? ""),
+    sire: onFile?.sire ?? entered.sire,
+    dam: onFile?.dam ?? entered.dam,
+    year: onFile?.foaledYear ?? entered.foaledYear,
+    breed: onFile?.breed ?? entered.breed,
+    sex: onFile?.sex ?? entered.sex,
+    color: onFile?.color ?? entered.color,
+    formfavName: onFile && "formfavName" in onFile ? (onFile as Row).formfavName : optionalText(body.formfavName ?? body.formfav_name, 120),
+    formfavCode: onFile && "formfavCode" in onFile ? (onFile as Row).formfavCode : optionalText(body.formfavCode ?? body.formfav_code, 20),
+  });
   const { json, usage } = await runStayblzAi(
     user,
     "listing_writer",
-    `Write a ${format.replaceAll("_", " ")} draft. Facts labeled onFile are stored in Stayblz. Facts labeled enteredByMember were typed for this draft and are not a registry check. JSON: { title: string, body: string, highlights: string[], notChecked: string[] }. Do not invent a price, a buyer, or a result.`,
+    `Write a ${format.replaceAll("_", " ")} draft. Facts labeled onFile are stored in Stayblz. Facts labeled enteredByMember were typed for this draft and are not a registry check. Facts labeled publicFacts were read from Stayblz public tables or a public page found by search, and each one names its source. Use a publicFacts value only when it is listed. JSON: { title: string, body: string, highlights: string[], notChecked: string[] }. Do not invent a price, a buyer, a result, earnings, or a pedigree.`,
     {
       format,
       onFile: onFile ? { ...onFile, records, earningsCentsOnFile: records.length ? earningsOnFile : null } : null,
       enteredByMember: onFile ? null : entered,
+      publicFacts: publicFacts.facts,
+      raceHistory: publicFacts.raceHistory,
+      suggestedBio: publicFacts.suggestedBio,
+      referenceLinks: publicFacts.referenceLinks,
     },
   );
   const title = typeof json.title === "string" ? json.title.trim() : "";
   const draft = typeof json.body === "string" ? json.body.trim() : "";
   if (!title || !draft) throw new StayblzAiUnavailable("ai_unavailable", "Stayblz AI couldn't finish that. Try again.");
   const gaps = [
-    records.length ? "" : "race records on file",
+    records.length || publicFacts.records.length ? "" : "race records on file",
     "vet",
-    "sales",
+    publicFacts.facts.some((fact) => /sale/i.test(fact.label)) ? "" : "sales",
     onFile?.ownershipLabel ? "" : "registry papers",
   ].filter(Boolean);
+  const highlights = [...new Set([...stringList(json.highlights), ...publicFacts.highlights])].slice(0, 12);
   return withUsage(
-    { title, body: draft, highlights: stringList(json.highlights), notChecked: mergeNotes(json.notChecked, gaps) },
+    {
+      title,
+      body: draft,
+      highlights,
+      facts: publicFacts.facts,
+      sources: publicFacts.sources,
+      raceHistory: publicFacts.raceHistory,
+      suggestedBio: publicFacts.suggestedBio,
+      referenceLinks: publicFacts.referenceLinks,
+      breeder: publicFacts.breeder,
+      foaledIn: publicFacts.foaledIn,
+      foalingDate: publicFacts.foalingDate,
+      careerRecord: publicFacts.careerRecord,
+      careerEarnings: publicFacts.careerEarnings,
+      peakSpeedFigure: publicFacts.peakSpeedFigure,
+      notChecked: mergeNotes(json.notChecked, gaps),
+    },
     usage,
   );
 }
