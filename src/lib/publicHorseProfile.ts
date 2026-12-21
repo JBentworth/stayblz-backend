@@ -340,6 +340,7 @@ export async function loadPublicHorseProfile(id: string): Promise<PublicHorsePro
   const details = profile?.details && typeof profile.details === "object" ? (profile.details as Row) : {};
   const races = history?.races?.length ? history.races : card.source === "stable" && isUuid(card.id) ? await stableHistory(card.id) : [];
   const past = finished(races);
+  const historyRows = races.filter((race) => race.status !== "entered");
   const latest = [...races].sort((a, b) => b.date.localeCompare(a.date))[0];
   const sire = card.sire || text(profile?.sire, 80);
   const dam = card.dam || text(profile?.dam, 80);
@@ -357,6 +358,8 @@ export async function loadPublicHorseProfile(id: string): Promise<PublicHorsePro
   const shows = past.length ? past.filter((race) => race.finishPosition === 3).length : history?.careerStats?.shows ?? null;
   const earnings = history?.careerStats?.earnings ?? card.earnings;
   const claim = await loadClaimValueProfile({ horseId: id, horseName: card.name }).catch(() => null);
+  const claimStarts = Number(String(claim?.entries?.[0]?.record ?? "").match(/(\d+)\s*(?:sts?|starts?)/i)?.[1] ?? "");
+  const claimSpanDiffers = Number.isFinite(claimStarts) && claimStarts > 0 && starts != null && claimStarts !== starts;
   const racingId = card.source === "racing" && isUuid(card.id) ? card.id : await racingIdFor(card.name);
   const sex = card.sex || text(profile?.sex, 20);
   return {
@@ -383,12 +386,12 @@ export async function loadPublicHorseProfile(id: string): Promise<PublicHorsePro
       places: places ?? null,
       shows: shows ?? null,
       earnings: earnings ?? null,
-      earningsPerStart: earnings != null && starts ? Math.round(earnings / starts) : null,
+      earningsPerStart: earnings != null && starts && !claimSpanDiffers && history?.careerStats?.starts === starts ? Math.round(earnings / starts) : null,
       bestClass: bestClass(races),
     },
     years: yearRows(races),
-    upcoming: races.filter((race) => race.status === "entered" || race.status === "scratched"),
-    races: past,
+    upcoming: races.filter((race) => race.status === "entered"),
+    races: historyRows,
     workouts: await loadWorkouts(card.name, racingId),
     sales: salesPack.sales.filter((sale) => sale.sale || sale.price != null),
     photos: uniquePhotos.slice(0, 12),
@@ -399,7 +402,7 @@ export async function loadPublicHorseProfile(id: string): Promise<PublicHorsePro
     ),
     catalog: salesPack.catalog,
     produce: await loadProduce(card.name, sex),
-    videoCoverageNote: history?.videoCoverageNote ?? null,
+    videoCoverageNote: null,
     claimStored: claim?.stored === true,
   };
 }

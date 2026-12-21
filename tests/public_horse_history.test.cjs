@@ -116,7 +116,7 @@ test("history returns stored starts, entries, a race replay, a chapter clip, and
   assert.equal(signedOut.data.careerStats.wins, 1);
   assert.equal(signedOut.data.careerStats.places, 1);
   assert.equal(signedOut.data.careerStats.shows, 0);
-  assert.match(signedOut.data.videoCoverageNote, /Aqueduct/);
+  assert.equal(signedOut.data.videoCoverageNote, null);
 
   const id = formfavShareId({ code: "gallops", name: "History Star" });
   const share = await call("/api/public/horses/" + encodeURIComponent(id) + "/share");

@@ -120,6 +120,19 @@ function raceTrackKey(value: string) {
     .trim();
 }
 
+function displayTrackName(value: string | null) {
+  if (!value) return null;
+  const trimmed = value.replace(/\s+/g, " ").trim();
+  const key = raceTrackKey(trimmed);
+  if (key === "mahoning valley") return "Mahoning Valley";
+  if (key === "los alamitos") return "Los Alamitos";
+  return trimmed.replace(/\s+(Race Course|Racecourse|Racing Course|Race Track|Racetrack)$/i, "").trim() || trimmed;
+}
+
+function knownField(value: number | null) {
+  return value != null && value > 0 ? value : null;
+}
+
 function raceKey(row: Pick<HistoryRace, "date" | "track" | "raceNumber">) {
   return `${row.date}|${raceTrackKey(row.track ?? "")}|${row.raceNumber ?? ""}`;
 }
@@ -157,7 +170,7 @@ function mergeRace(into: HistoryRace, extra: HistoryRace): HistoryRace {
     raceNumber: into.raceNumber ?? extra.raceNumber,
     status: into.status === "finished" || extra.status === "finished" ? "finished" : into.status === "scratched" || extra.status === "scratched" ? "scratched" : into.status,
     finishPosition: into.finishPosition ?? extra.finishPosition,
-    fieldSize: into.fieldSize ?? extra.fieldSize,
+    fieldSize: knownField(into.fieldSize) ?? knownField(extra.fieldSize),
     distance: into.distance ?? extra.distance,
     surface: into.surface ?? extra.surface,
     raceClass: into.raceClass ?? extra.raceClass,
@@ -206,7 +219,7 @@ async function formfavHistory(code: string, name: string): Promise<HistoryRace[]
         raceNumber: int(race.race_number),
         status: "finished",
         finishPosition: position && position > 0 ? position : null,
-        fieldSize: int(race.field_size),
+        fieldSize: knownField(int(race.field_size)),
         distance: text(race.distance, 40),
         raceClass: text(race.race_class, 80) ?? text(race.race_name, 80),
         jockey: personById.get(start.jockey_id) ?? null,
@@ -264,7 +277,7 @@ async function formfavEntries(code: string, name: string): Promise<HistoryRace[]
         raceNumber: int(entry.race_number),
         status,
         finishPosition: status === "finished" ? position : null,
-        fieldSize: int(card?.field_size),
+        fieldSize: knownField(int(card?.field_size)),
         distance: text(card?.distance, 40),
         surface: text(card?.condition, 40),
         raceClass: text(card?.race_class, 80) ?? text(card?.race_name, 80),
@@ -304,7 +317,7 @@ async function racingHistory(name: string): Promise<{ races: HistoryRace[]; hors
         raceNumber: int(row.race_number),
         status: "finished",
         finishPosition: int(row.finish_position),
-        fieldSize: int(row.field_size),
+        fieldSize: knownField(int(row.field_size)),
         distance,
         surface: text(row.surface, 20),
         raceClass: text(row.race_type, 60) ?? text(row.race_name, 80),
@@ -477,23 +490,6 @@ function matchVideo(race: HistoryRace, horse: string, clips: Row[]): HistoryVide
   return null;
 }
 
-function coverageNote(races: HistoryRace[], clips: Row[]): string | null {
-  const notes: string[] = [];
-  const tracks = [...new Set(races.filter((race) => race.status === "finished" && race.track).map((race) => race.track!))];
-  for (const track of tracks) {
-    const days = clips.filter((clip) => clipCoversTrack(clip, track)).map(clipDay).filter((value): value is string => !!value).sort();
-    const oldest = days[0];
-    const older = races.filter((race) => race.status === "finished" && race.track === track && (!oldest || race.date < oldest));
-    if (!older.length) continue;
-    notes.push(
-      oldest
-        ? `Some ${track} races are older than the earliest stored Stayblz TV clip (${oldest}).`
-        : `No stored Stayblz TV clip is on file for ${track}.`,
-    );
-  }
-  return notes.length ? notes.join(" ") : null;
-}
-
 export async function loadPublicHorseHistory(codeRaw: string, nameRaw: string): Promise<PublicHorseHistory | null> {
   const code = codeRaw.trim().toLowerCase();
   const name = nameRaw.trim().replace(/\s+/g, " ");
@@ -517,7 +513,9 @@ export async function loadPublicHorseHistory(codeRaw: string, nameRaw: string): 
     const key = raceKey(extra);
     if (![...merged.values()].some((row) => row.date === extra.date)) merged.set(key, extra);
   }
-  const races = [...merged.values()].sort((a, b) => b.date.localeCompare(a.date) || (b.raceNumber ?? 0) - (a.raceNumber ?? 0));
+  const races = [...merged.values()]
+    .map((race) => ({ ...race, track: displayTrackName(race.track), fieldSize: knownField(race.fieldSize) }))
+    .sort((a, b) => b.date.localeCompare(a.date) || (b.raceNumber ?? 0) - (a.raceNumber ?? 0));
   for (const race of races) race.video = matchVideo(race, name, clips);
   const fromStarts = statsFromRaces(races);
   const claim = claims[0];
@@ -543,7 +541,7 @@ export async function loadPublicHorseHistory(codeRaw: string, nameRaw: string): 
     name,
     races,
     careerStats,
-    videoCoverageNote: coverageNote(races, clips),
+    videoCoverageNote: null,
     photo,
   };
 }
