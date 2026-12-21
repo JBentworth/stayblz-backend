@@ -113,8 +113,21 @@ async function quiet<T>(read: () => PromiseLike<{ data: T | null; error: { code?
   }
 }
 
+function raceTrackKey(value: string) {
+  return foldTrackName(value)
+    .replace(/\b(race course|racecourse|racing course|race track|racetrack)\b/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 function raceKey(row: Pick<HistoryRace, "date" | "track" | "raceNumber">) {
-  return `${row.date}|${foldTrackName(row.track ?? "")}|${row.raceNumber ?? ""}`;
+  return `${row.date}|${raceTrackKey(row.track ?? "")}|${row.raceNumber ?? ""}`;
+}
+
+function preferredTrack(a: string | null, b: string | null) {
+  if (!a) return b;
+  if (!b) return a;
+  return a.length <= b.length ? a : b;
 }
 
 function emptyRace(partial: Partial<HistoryRace> & Pick<HistoryRace, "date" | "status">): HistoryRace {
@@ -140,7 +153,7 @@ function emptyRace(partial: Partial<HistoryRace> & Pick<HistoryRace, "date" | "s
 function mergeRace(into: HistoryRace, extra: HistoryRace): HistoryRace {
   return {
     date: into.date,
-    track: into.track ?? extra.track,
+    track: preferredTrack(into.track, extra.track),
     raceNumber: into.raceNumber ?? extra.raceNumber,
     status: into.status === "finished" || extra.status === "finished" ? "finished" : into.status === "scratched" || extra.status === "scratched" ? "scratched" : into.status,
     finishPosition: into.finishPosition ?? extra.finishPosition,
@@ -372,12 +385,25 @@ function clipDay(clip: Row): string | null {
   return raceDayOf(String(clip.title ?? ""), published) ?? day(clip.work_date) ?? day(clip.published_at);
 }
 
+function clipTrackKey(value: string) {
+  return foldTrackName(value)
+    .replace(/\b(race course|racecourse|racing course|race track|racetrack|racino|cincinnati)\b/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
 function clipCoversTrack(clip: Row, track: string): boolean {
   const channel = typeof clip.channel_id === "string" ? tvChannel(clip.channel_id) : undefined;
   if (channel && channelIdsForTrack(track).includes(channel.id)) return true;
-  const clipTrack = foldTrackName(String(clip.track ?? ""));
-  const wanted = foldTrackName(track);
+  const clipTrack = clipTrackKey(String(clip.track ?? ""));
+  const wanted = clipTrackKey(track);
   return !!clipTrack && !!wanted && (clipTrack === wanted || clipTrack.includes(wanted) || wanted.includes(clipTrack));
+}
+
+function titleRaceNumber(title: string): number | null {
+  const match = title.match(/\brace\s*#?\s*(\d{1,2})\b/i) ?? title.match(/\bR(\d{1,2})\b/);
+  const n = match ? Number(match[1]) : NaN;
+  return Number.isInteger(n) && n >= 1 && n <= 20 ? n : null;
 }
 
 function titleNamesHorseOrStakes(title: string, horse: string, race: HistoryRace) {
@@ -385,8 +411,17 @@ function titleNamesHorseOrStakes(title: string, horse: string, race: HistoryRace
   if (fold(horse).length >= 3 && hay.includes(fold(horse))) return true;
   const stakes = fold(race.raceClass ?? "");
   if (stakes.length >= 5 && hay.includes(stakes)) return true;
-  if (race.raceNumber && SINGLE_RACE.test(title) && new RegExp(`\\brace\\s*#?\\s*${race.raceNumber}\\b`, "i").test(title)) return true;
+  if (race.raceNumber && titleRaceNumber(title) === race.raceNumber) return true;
   return false;
+}
+
+function isFullCardTitle(title: string) {
+  return FULL_DAY.test(title) || /\blive\b/i.test(title);
+}
+
+function isSingleRaceTitle(title: string, raceNumber: number | null) {
+  if (!raceNumber || isFullCardTitle(title)) return false;
+  return titleRaceNumber(title) === raceNumber;
 }
 
 function videoPayload(clip: Row, kind: VideoKind, label: string, startSeconds: number | null, endSeconds: number | null): HistoryVideo | null {
@@ -426,13 +461,15 @@ function matchVideo(race: HistoryRace, horse: string, clips: Row[]): HistoryVide
   const sameDay = clips.filter((clip) => clipDay(clip) === race.date && clipCoversTrack(clip, race.track!));
   const replay = sameDay.find((clip) => {
     const title = String(clip.title ?? "");
-    if (FULL_DAY.test(title)) return false;
+    if (isFullCardTitle(title)) return false;
+    if (isSingleRaceTitle(title, race.raceNumber)) return true;
     return titleNamesHorseOrStakes(title, horse, race);
   });
   if (replay) return videoPayload(replay, "race_replay", text(replay.title, 200) ?? "Race replay", null, null);
   if (!race.raceNumber) return null;
   for (const clip of sameDay) {
-    const meta = decodeClipMeta(typeof clip.owner_name === "string" ? clip.owner_name : "", String(clip.title ?? ""));
+    const title = String(clip.title ?? "");
+    const meta = decodeClipMeta(typeof clip.owner_name === "string" ? clip.owner_name : "", title);
     const window = clipWindow(meta.chapters, race.raceNumber);
     if (!window) continue;
     return videoPayload(clip, "race_clip", `Race ${race.raceNumber} clip`, window.startSeconds, window.endSeconds);

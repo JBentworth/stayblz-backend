@@ -1,3 +1,9 @@
+# Comprehensive public horse profile and official replay channels
+
+Pre-merge `main` on 2026-12-21 was `2f99bf8`. `GET /api/public/horses/:id/profile` answers only when `FEATURE_HORSE_PROFILE` is exactly `on`. `/api/features` then sends `horseProfile: true`. The dossier reads stored Stayblz rows and leaves private care, documents, and owner contact off. History rows merge the same date, race number, and folded track name. A video is a single-race official upload or a chapter clip with start and end. A full-day broadcast is not returned. Migration `migrations/202612290001_official_replay_channels.sql` inserts Los Alamitos, Thistledown, and Belterra Park into `youtube_channels`. The down file deletes only those three channel rows. Stored clips stay. This change does not apply the migration and does not run a YouTube backfill.
+
+To roll this back, deploy the previous API, turn `FEATURE_HORSE_PROFILE` off, and apply `migrations/202612290001_official_replay_channels.down.sql` only with approval.
+
 # Los Alamitos workout sync lookback and missing files
 
 Pre-merge `main` on 2026-12-20 was `652e475252be2d0fae3bb0e6d9d369fdac6ad641`. After the 90-day Los Alamitos backfill, the daily pass looks back 45 days (`WORKOUTS_LOSALAMITOS_LOOKBACK_DAYS`, default 45). A source video that answers 404 is skipped and does not keep the backfill open. Newly stored horse names drop trailing gate, time, breed, and listing notes. Ingest confirms one exact Stayblz horse match, including index aliases, and leaves close or ambiguous names suggested. A newly stored daily-run clip with a confirmed match notifies owners and followers in the app and by Web Push. Backfill clips do not notify. Existing confirmed clip links and other stored clip rows are not rewritten. No migration.

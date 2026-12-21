@@ -26,6 +26,8 @@ export interface TvChannel {
 export const TV_CHANNELS: readonly TvChannel[] = [
   // Live racing on YouTube
   { id: "UCzU39Vjjyv2_SXipboFPAsQ", handle: "@losalqh", name: "Los Alamitos", track: "Los Alamitos Race Course", breed: "Quarter Horse", streamsCards: true },
+  { id: "UCNhciVK31Coupj7VpFrQSZA", handle: "@thistledownracino", name: "Thistledown", track: "Thistledown", breed: "Thoroughbred", streamsCards: true },
+  { id: "UCTfeLVhKhulmCkbseRLggoQ", handle: "@BelterraParkCincinnati", name: "Belterra Park", track: "Belterra Park", breed: "Thoroughbred", streamsCards: true },
   { id: "UC7NsS9H61hQ51JLeaHHeivA", handle: "@delmarracing", name: "Del Mar", track: "Del Mar", breed: "Thoroughbred", streamsCards: true },
   { id: "UCxRmRUB3kX-X-_9YsNFhq3g", handle: "@TheNYRA", name: "NYRA", track: "Aqueduct · Belmont · Saratoga", breed: "Thoroughbred", streamsCards: true },
   { id: "UCCFE0waoK25hBQJ9qdqRj-A", handle: "@LoneStarPark", name: "Lone Star Park", track: "Lone Star Park", breed: "Thoroughbred", streamsCards: true },

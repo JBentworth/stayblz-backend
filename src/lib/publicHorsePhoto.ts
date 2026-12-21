@@ -228,3 +228,44 @@ export async function loadPublicHorsePhoto(horse: PhotoHorse): Promise<PublicHor
   if (!horse.name.trim()) return null;
   return (await storedPhoto(horse)) ?? (await commonsPhoto(horse));
 }
+
+/** Every public photo Stayblz can show for this horse. Empty when none pass the identity check. */
+export async function loadPublicHorsePhotos(horse: PhotoHorse): Promise<PublicHorsePhoto[]> {
+  if (!horse.name.trim()) return [];
+  const photos: PublicHorsePhoto[] = [];
+  const seen = new Set<string>();
+  const add = (photo: PublicHorsePhoto | null) => {
+    if (!photo?.url || seen.has(photo.url)) return;
+    seen.add(photo.url);
+    photos.push(photo);
+  };
+  add(await storedPhoto(horse));
+  const owned = await quiet<Record<string, unknown>[]>(() =>
+    supabase.from("owner_horses").select("id,name,visibility,owner_id").ilike("name", horse.name.trim()).limit(8),
+  );
+  for (const row of owned ?? []) {
+    if (!namesMatch(String(row.name ?? ""), horse.name) || !row.id) continue;
+    const visibility = String(row.visibility ?? "inherit");
+    if (visibility === "private" || visibility === "followers") continue;
+    if (visibility !== "members") {
+      const profile = await quiet<{ inventory_visibility?: string }>(() =>
+        supabase.from("community_profiles").select("inventory_visibility").eq("user_id", row.owner_id).maybeSingle(),
+      );
+      if ((profile?.inventory_visibility ?? "members") !== "members") continue;
+    }
+    const images = await quiet<Record<string, unknown>[]>(() =>
+      supabase.from("owner_horse_images").select("id,kind").eq("horse_id", row.id).limit(12),
+    );
+    for (const image of images ?? []) {
+      if (!image.id || image.kind === "video") continue;
+      add({
+        url: `${siteOrigin()}/api/public/horses/${row.id}/photo?image=${encodeURIComponent(String(image.id))}`,
+        credit: "Stayblz",
+        sourceUrl: `${siteOrigin()}/api/public/horses/${row.id}/photo`,
+        verifiedMatch: true,
+      });
+    }
+  }
+  add(await commonsPhoto(horse));
+  return photos.slice(0, 12);
+}

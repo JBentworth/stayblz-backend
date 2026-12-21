@@ -109,6 +109,10 @@ const NAMED_RE = new RegExp(`\\b${MONTH}\\s+(\\d{1,2})(?:st|nd|rd|th)?\\b(?:,?\\
 const YEAR_FIRST_RE = new RegExp(`\\b(\\d{4})\\s+${MONTH}\\s+(\\d{1,2})\\b`, "i");
 /** "11/23/2026", "9-19-2026", "11-18-26" */
 const NUMERIC_RE = /\b(\d{1,2})[/-](\d{1,2})[/-](\d{4}|\d{2})\b/;
+/** "2026-9-14" or "2026-09-14" */
+const ISO_RE = /\b(\d{4})-(\d{1,2})-(\d{1,2})\b/;
+/** "PROGRAM 10 12 2026" or "RACE 8 10 12 2026" */
+const PROGRAM_RE = /\b(?:program|race\s*#?\s*\d{1,2})\s+(\d{1,2})\s+(\d{1,2})\s+(\d{4})\b/i;
 
 function isoDay(year: number, month: number, date: number): string | null {
   const d = new Date(Date.UTC(year, month, date));
@@ -136,6 +140,10 @@ export function raceDayOf(title: string, publishedAt: string): string | null {
     const year = m[3].length === 2 ? 2000 + Number(m[3]) : Number(m[3]);
     return month >= 0 && month < 12 ? isoDay(year, month, Number(m[2])) : null;
   }
+  m = ISO_RE.exec(title);
+  if (m) return isoDay(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  m = PROGRAM_RE.exec(title);
+  if (m) return isoDay(Number(m[3]), Number(m[1]) - 1, Number(m[2]));
   return null;
 }
 
