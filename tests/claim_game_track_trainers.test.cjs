@@ -132,3 +132,39 @@ test("trainers for a track are read from that track, not from the first rows of 
     else process.env.FEATURE_CLAIM_GAME_TRACK_TRAINERS = previous;
   }
 });
+
+test("the trainer list is the stored race-card entries, not older history or a second spelling", async () => {
+  const previous = process.env.FEATURE_CLAIM_GAME_TRACK_TRAINERS;
+  process.env.FEATURE_CLAIM_GAME_TRACK_TRAINERS = "on";
+  try {
+    const horse = (await db.query(
+      "insert into formfav_horses (horse_key, code, horse_name, last_date) values ('gallops|old belmont', 'gallops', 'Old Belmont', '2026-10-26') returning id",
+    )).rows[0];
+    const trainer = (await db.query(
+      "insert into formfav_people (kind, person_key, name, last_date) values ('trainer', 'history only trainer', 'History Only Trainer', '2026-10-26') returning id",
+    )).rows[0];
+    const race = (await db.query(
+      "insert into formfav_races (race_date, code, slug, track, country, race_number, race_name, distance, field_size) values ('2026-10-26', 'gallops', 'belmont', 'Belmont Park', 'us', 1, 'Claiming', '1200m', 8) returning id",
+    )).rows[0];
+    await db.query(
+      "insert into formfav_starts (race_id, horse_id, position, trainer_id) values ($1, $2, 1, $3)",
+      [race.id, horse.id, trainer.id],
+    );
+    const report = (await db.query(
+      "insert into claim_game_value_reports (source_key, title) values ($1, 'Trainer spelling report') returning id",
+      ["b".repeat(64)],
+    )).rows[0].id;
+    await db.query(
+      `insert into claim_game_value_entries (report_id, entry_key, horse_name, tier, sort_index, track_name, race_date, race_number, claiming_price, trainer, sire, dam, dam_sire, why_value)
+       values ($1, 'party-in-the-army-2026-12-20-bel-9', 'Party In The Army', '$50k+', 1, 'Belmont Park', '2026-12-20', 9, 55000, 'Jeremiah C. Englehart', 'Army Mule', 'Party Like Grandma', 'Desert Party', 'Stored claiming note.')`,
+      [report],
+    );
+    const belmont = await call("/api/claim-game/track-trainers?track=Belmont%20Park");
+    assert.equal(belmont.status, 200);
+    assert.deepEqual(belmont.data.trainers.map((row) => row.name), ["Jeremiah C. Englehart"]);
+    assert.equal(belmont.data.trainers.some((row) => row.name === "History Only Trainer"), false);
+  } finally {
+    if (previous == null) delete process.env.FEATURE_CLAIM_GAME_TRACK_TRAINERS;
+    else process.env.FEATURE_CLAIM_GAME_TRACK_TRAINERS = previous;
+  }
+});

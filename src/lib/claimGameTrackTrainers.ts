@@ -1,12 +1,16 @@
 /**
- * Trainers associated with a Claim Game track, from stored Stayblz rows only.
- * Trainer phone, email, and website are not on file in race or Claim Game data,
- * so those fields stay empty. Track websites come from the nominations hub seed
- * when that seed stores an official URL, or from a verified official track site.
+ * Trainers currently associated with a Claim Game track.
+ * The set is the distinct trainer names on stored race-card entries for that
+ * track (`formfav_cards` joined to `formfav_entries`). Stored race history is
+ * left out, because it includes trainers who only appear in older starts.
+ * Claim Game value rows are left out, because those rows spell the same
+ * trainers differently and would list one person twice.
+ * Trainer phone, email, and website are not on file, so those fields stay empty.
+ * Track websites come from the nominations hub seed when that seed stores an
+ * official URL, or from a verified official track site.
  */
 import { supabase } from "./supabase";
 import { schemaMissing, warnOnce } from "./schemaGap";
-import { loadBoardPool } from "./claimGame";
 import { hubTrackByName, trackDisplayName } from "./nominationHub";
 
 type Row = Record<string, unknown>;
@@ -118,17 +122,6 @@ function matchTrackColumn<T extends { or: (value: string) => T; ilike: (column: 
   return query.or(trackFilter(column, needles));
 }
 
-async function trainersFromValueRows(needles: string[], track: string, into: Map<string, string>) {
-  const rows = await pageRows("claim-game-value-trainers", (from, to) =>
-    matchTrackColumn(supabase.from("claim_game_value_entries").select("trainer,track_name"), "track_name", needles).order("id").range(from, to),
-  );
-  for (const row of rows) {
-    if (tracksMatch(String(row.track_name ?? ""), track) || needles.some((needle) => tracksMatch(String(row.track_name ?? ""), needle))) {
-      addTrainer(into, row.trainer);
-    }
-  }
-}
-
 async function trainersFromCards(needles: string[], track: string, into: Map<string, string>) {
   const cards = await pageRows("claim-game-card-trainers", (from, to) =>
     matchTrackColumn(supabase.from("formfav_cards").select("code,race_date,slug,race_number,track"), "track", needles).order("id").range(from, to),
@@ -152,59 +145,13 @@ async function trainersFromCards(needles: string[], track: string, into: Map<str
   }
 }
 
-async function trainersFromHistory(needles: string[], track: string, into: Map<string, string>) {
-  const races = await pageRows("claim-game-history-races", (from, to) =>
-    matchTrackColumn(supabase.from("formfav_races").select("id,track"), "track", needles).order("id").range(from, to),
-  );
-  const ids = races
-    .filter((race) => tracksMatch(String(race.track ?? ""), track) || needles.some((needle) => tracksMatch(String(race.track ?? ""), needle)))
-    .map((race) => race.id)
-    .filter((id) => id != null);
-  if (!ids.length) return;
-  const trainerIds = new Set<unknown>();
-  for (let i = 0; i < ids.length; i += 100) {
-    const chunk = ids.slice(i, i + 100);
-    const starts = await pageRows("claim-game-history-starts", (from, to) =>
-      supabase.from("formfav_starts").select("race_id,horse_id,trainer_id").in("race_id", chunk).order("race_id").order("horse_id").range(from, to),
-    );
-    for (const row of starts) {
-      if (row.trainer_id != null) trainerIds.add(row.trainer_id);
-    }
-  }
-  const idsForPeople = [...trainerIds];
-  for (let i = 0; i < idsForPeople.length; i += 100) {
-    const chunk = idsForPeople.slice(i, i + 100);
-    const people = await pageRows("claim-game-history-people", (from, to) =>
-      supabase.from("formfav_people").select("id,name,kind").in("id", chunk).order("id").range(from, to),
-    );
-    for (const person of people) {
-      if (person.kind && person.kind !== "trainer") continue;
-      addTrainer(into, person.name);
-    }
-  }
-}
-
-export async function loadTrackTrainers(userId: string, track: string): Promise<TrackTrainersPayload> {
+export async function loadTrackTrainers(track: string): Promise<TrackTrainersPayload> {
   const requested = track.replace(/\s+/g, " ").trim().slice(0, 120);
   const hub = hubTrackByName(requested);
   const hubName = hub ? trackDisplayName(hub.name) : null;
   const needles = likeNeedles(requested, hub?.name ?? hubName);
   const names = new Map<string, string>();
-  try {
-    const pool = await loadBoardPool(userId);
-    for (const entry of pool.entries) {
-      if (tracksMatch(String(entry.trackName ?? ""), requested) || (hubName && tracksMatch(String(entry.trackName ?? ""), hubName))) {
-        addTrainer(names, entry.trainer);
-      }
-    }
-  } catch {
-    /* The stored card and history rows below can still answer. */
-  }
-  await Promise.all([
-    trainersFromValueRows(needles, requested, names),
-    trainersFromCards(needles, requested, names),
-    trainersFromHistory(needles, requested, names),
-  ]);
+  await trainersFromCards(needles, requested, names);
   const trainers = [...names.values()]
     .sort((a, b) => a.localeCompare(b))
     .map((name) => ({

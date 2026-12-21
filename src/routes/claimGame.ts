@@ -152,7 +152,7 @@ router.get(
         res.status(400).json({ error: "Name the track.", code: "track_required" });
         return;
       }
-      res.json(await loadTrackTrainers(user.id, track));
+      res.json(await loadTrackTrainers(track));
     } catch (error) {
       if (fail(error, res)) return;
       throw error;
