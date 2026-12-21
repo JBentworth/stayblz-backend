@@ -9,7 +9,7 @@ process.env.STAYBLZ_AI_API_KEY = "test-xai-key";
 process.env.STAYBLZ_AI_BASE_URL = "https://api.x.ai/v1";
 process.env.STAYBLZ_AI_MODEL = "grok-3-mini";
 process.env.GEMINI_API_KEY = "test-gemini-key";
-process.env.GEMINI_MODEL = "gemini-2.5-flash";
+process.env.GEMINI_MODEL = "gemini-3.8-flash";
 process.env.HORSE_WEB_ENRICH_TIMEOUT_MS = "5000";
 
 const { searchPublicHorseProfile, resetHorseWebSpendForTests } = require("../dist/lib/horseWebEnrich");
@@ -57,6 +57,9 @@ describe("Gemini Google Search grounding", { concurrency: 1 }, () => {
         assert.deepEqual(body.tools, [{ google_search: {} }]);
         assert.match(body.contents[0].parts[0].text, /Do not invent/);
         if (mode === "gemini-down") return new Response("no", { status: 503 });
+        if (mode === "gemini-404" || (mode === "gemini-404-default" && target.pathname.includes("/gemini-3.8-flash:"))) {
+          return new Response("missing", { status: 404 });
+        }
         if (mode === "gemini-empty") {
           const emptyBody = {
             candidates: [
@@ -125,7 +128,7 @@ describe("Gemini Google Search grounding", { concurrency: 1 }, () => {
     assert.equal(profile.sire, "Web Sire");
     assert.equal(calls.length, 1);
     assert.equal(calls[0].host, "generativelanguage.googleapis.com");
-    assert.equal(new URL(calls[0].href).pathname, "/v1beta/models/gemini-2.5-flash:generateContent");
+    assert.equal(new URL(calls[0].href).pathname, "/v1beta/models/gemini-3.8-flash:generateContent");
     const labels = profile.referenceLinks.map((link) => link.label);
     assert.ok(labels.includes("Equibase profile"));
     assert.ok(labels.includes("BloodHorse"));
@@ -182,6 +185,75 @@ describe("Gemini Google Search grounding", { concurrency: 1 }, () => {
     assert.match(warnings.join("\n"), /xAI search returned HTTP 502/);
     assert.equal(warnings.join("\n").split("test-xai-key").length, 1);
     process.env.GEMINI_API_KEY = "test-gemini-key";
+  });
+
+  test("a 404 on the default model falls back once when no override is set", async () => {
+    const previousModel = process.env.GEMINI_MODEL;
+    const previousHorse = process.env.GEMINI_HORSE_SEARCH_MODEL;
+    try {
+      delete process.env.GEMINI_MODEL;
+      delete process.env.GEMINI_HORSE_SEARCH_MODEL;
+      reset("gemini-404-default");
+      const recovered = await searchPublicHorseProfile({ name: "Closed Model Horse" });
+      assert.equal(recovered.used, true);
+      assert.equal(recovered.searchSource, "gemini");
+      assert.equal(recovered.sire, "Web Sire");
+      assert.deepEqual(
+        calls.map((call) => new URL(call.href).pathname),
+        [
+          "/v1beta/models/gemini-3.8-flash:generateContent",
+          "/v1beta/models/gemini-3.5-flash-lite:generateContent",
+        ],
+      );
+      assert.match(warnings.join("\n"), /Gemini search returned HTTP 404 for gemini-3\.8-flash/);
+      assert.equal(warnings.join("\n").includes("test-gemini-key"), false);
+      assert.equal(calls.every((call) => call.search === ""), true);
+
+      reset("gemini-404");
+      const bothMissing = await searchPublicHorseProfile({ name: "Both Models Closed" });
+      assert.equal(bothMissing.searchSource, "xai");
+      assert.equal(bothMissing.sire, "Fallback Sire");
+      assert.deepEqual(
+        calls.filter((call) => call.host === "generativelanguage.googleapis.com").map((call) => new URL(call.href).pathname),
+        [
+          "/v1beta/models/gemini-3.8-flash:generateContent",
+          "/v1beta/models/gemini-3.5-flash-lite:generateContent",
+        ],
+      );
+      assert.equal(calls.filter((call) => call.host === "api.x.ai").length, 1);
+      assert.equal((warnings.join("\n").match(/HTTP 404/g) || []).length, 2);
+      assert.equal(warnings.join("\n").includes("test-gemini-key"), false);
+
+      reset("gemini-down");
+      const otherStatus = await searchPublicHorseProfile({ name: "Gemini Down Horse" });
+      assert.equal(otherStatus.searchSource, "xai");
+      assert.deepEqual(
+        calls.filter((call) => call.host === "generativelanguage.googleapis.com").map((call) => new URL(call.href).pathname),
+        ["/v1beta/models/gemini-3.8-flash:generateContent"],
+      );
+      assert.match(warnings.join("\n"), /Gemini search returned HTTP 503 for gemini-3\.8-flash/);
+
+      process.env.GEMINI_MODEL = "gemini-custom";
+      reset("gemini-404");
+      const pinned = await searchPublicHorseProfile({ name: "Pinned Model Horse" });
+      assert.equal(pinned.searchSource, "xai");
+      assert.deepEqual(
+        calls.filter((call) => call.host === "generativelanguage.googleapis.com").map((call) => new URL(call.href).pathname),
+        ["/v1beta/models/gemini-custom:generateContent"],
+      );
+      assert.match(warnings.join("\n"), /HTTP 404 for gemini-custom/);
+
+      process.env.GEMINI_HORSE_SEARCH_MODEL = "gemini-horse-override";
+      reset("gemini");
+      const horseModel = await searchPublicHorseProfile({ name: "Horse Model Override" });
+      assert.equal(horseModel.searchSource, "gemini");
+      assert.equal(new URL(calls[0].href).pathname, "/v1beta/models/gemini-horse-override:generateContent");
+    } finally {
+      if (previousModel === undefined) delete process.env.GEMINI_MODEL;
+      else process.env.GEMINI_MODEL = previousModel;
+      if (previousHorse === undefined) delete process.env.GEMINI_HORSE_SEARCH_MODEL;
+      else process.env.GEMINI_HORSE_SEARCH_MODEL = previousHorse;
+    }
   });
 
   test("tests stay offline unless web search is turned on", async () => {

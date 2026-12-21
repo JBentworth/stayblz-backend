@@ -4,6 +4,8 @@ import { webSearchEnabled } from "./stayblzAiSearch";
 /**
  * Live public web search for one horse profile.
  * Gemini Google Search grounding runs first when GEMINI_API_KEY is set.
+ * The model is GEMINI_HORSE_SEARCH_MODEL, else GEMINI_MODEL, else gemini-3.8-flash.
+ * A 404 on that default tries gemini-3.5-flash-lite once. An override is not replaced.
  * xAI live web_search is the fallback. Equibase public pages are allowed.
  * A timeout, a missing key, or invalid JSON returns nothing.
  * Test mode stays offline unless STAYBLZ_AI_WEB_SEARCH is exactly on and fetch is mocked.
@@ -17,6 +19,8 @@ import { webSearchEnabled } from "./stayblzAiSearch";
 
 const DEFAULT_TIMEOUT_MS = 25_000;
 const GEMINI_HOST = "https://generativelanguage.googleapis.com";
+const DEFAULT_GEMINI_MODEL = "gemini-3.8-flash";
+const GEMINI_NOT_FOUND_FALLBACK = "gemini-3.5-flash-lite";
 
 export type HorseWebQuery = {
   name: string;
@@ -127,8 +131,13 @@ function geminiKey() {
   return key || null;
 }
 
+function explicitGeminiModel() {
+  const chosen = (process.env.GEMINI_HORSE_SEARCH_MODEL || process.env.GEMINI_MODEL || "").trim();
+  return chosen || null;
+}
+
 function geminiModel() {
-  return (process.env.GEMINI_HORSE_SEARCH_MODEL || process.env.GEMINI_MODEL || "gemini-2.5-flash").trim() || "gemini-2.5-flash";
+  return explicitGeminiModel() || DEFAULT_GEMINI_MODEL;
 }
 
 function xaiWebModel(model: string) {
@@ -137,8 +146,9 @@ function xaiWebModel(model: string) {
   return model.startsWith("grok-3") ? "grok-4-fast-non-reasoning" : model;
 }
 
-function warnStatus(provider: string, status: number) {
-  console.warn(`[horse-web] ${provider} search returned HTTP ${status}`);
+function warnStatus(provider: string, status: number, model?: string) {
+  const which = model ? ` for ${model}` : "";
+  console.warn(`[horse-web] ${provider} search returned HTTP ${status}${which}`);
 }
 
 function aborted(error: unknown) {
@@ -372,10 +382,8 @@ function profileFromModel(raw: string, grounded: HorseWebLink[]) {
   return profileUseful(profile) ? profile : null;
 }
 
-async function searchGemini(prompt: string, signal: AbortSignal): Promise<HorseWebProfile> {
-  const key = geminiKey();
-  if (!key) return EMPTY;
-  const endpoint = new URL(`${GEMINI_HOST}/v1beta/models/${encodeURIComponent(geminiModel())}:generateContent`);
+async function callGemini(model: string, prompt: string, signal: AbortSignal, key: string): Promise<{ status: number; profile: HorseWebProfile }> {
+  const endpoint = new URL(`${GEMINI_HOST}/v1beta/models/${encodeURIComponent(model)}:generateContent`);
   const response = await fetch(endpoint, {
     method: "POST",
     signal,
@@ -390,8 +398,8 @@ async function searchGemini(prompt: string, signal: AbortSignal): Promise<HorseW
     }),
   });
   if (!response.ok) {
-    warnStatus("Gemini", response.status);
-    return EMPTY;
+    warnStatus("Gemini", response.status, model);
+    return { status: response.status, profile: EMPTY };
   }
   const body = (await response.json()) as Record<string, unknown>;
   const texts = geminiTexts(body);
@@ -402,7 +410,20 @@ async function searchGemini(prompt: string, signal: AbortSignal): Promise<HorseW
       if (profile) break;
     }
   }
-  return profile ? noteSource(profile, "gemini", "Google Search") : EMPTY;
+  return { status: response.status, profile: profile ? noteSource(profile, "gemini", "Google Search") : EMPTY };
+}
+
+async function searchGemini(prompt: string, signal: AbortSignal): Promise<HorseWebProfile> {
+  const key = geminiKey();
+  if (!key) return EMPTY;
+  const model = geminiModel();
+  const first = await callGemini(model, prompt, signal, key);
+  if (first.profile.used) return first.profile;
+  if (first.status === 404 && !explicitGeminiModel() && model !== GEMINI_NOT_FOUND_FALLBACK) {
+    const second = await callGemini(GEMINI_NOT_FOUND_FALLBACK, prompt, signal, key);
+    if (second.profile.used) return second.profile;
+  }
+  return EMPTY;
 }
 
 async function searchXai(prompt: string, signal: AbortSignal): Promise<HorseWebProfile> {

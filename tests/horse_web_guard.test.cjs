@@ -10,7 +10,7 @@ process.env.STAYBLZ_AI_API_KEY = "test-xai-key";
 process.env.STAYBLZ_AI_BASE_URL = "https://api.x.ai/v1";
 process.env.STAYBLZ_AI_MODEL = "grok-3-mini";
 process.env.GEMINI_API_KEY = "test-gemini-key";
-process.env.GEMINI_MODEL = "gemini-2.5-flash";
+process.env.GEMINI_MODEL = "gemini-3.8-flash";
 process.env.HORSE_WEB_ENRICH_TIMEOUT_MS = "5000";
 
 const { app } = require("../dist/app");
@@ -121,7 +121,7 @@ describe("horse web spend guards", { concurrency: 1 }, () => {
       assert.equal(first.sire, "Cached Sire");
       assert.equal(calls.length, 1);
       assert.equal(calls[0].hostname, "generativelanguage.googleapis.com");
-      assert.equal(calls[0].pathname, "/v1beta/models/gemini-2.5-flash:generateContent");
+      assert.equal(calls[0].pathname, "/v1beta/models/gemini-3.8-flash:generateContent");
       webProfile.sire = "Changed Sire";
       const second = await searchPublicHorseProfile({ name: "cache horse", breed: "quarter-horse", registrationNumber: "aqha-100" });
       assert.equal(second.sire, "Cached Sire");
@@ -314,7 +314,7 @@ describe("horse web spend guards", { concurrency: 1 }, () => {
       assert.equal(first.data.liveWebNote, null);
       assert.equal(calls.length, 1);
       assert.equal(calls[0].hostname, "generativelanguage.googleapis.com");
-      assert.equal(calls[0].pathname, "/v1beta/models/gemini-2.5-flash:generateContent");
+      assert.equal(calls[0].pathname, "/v1beta/models/gemini-3.8-flash:generateContent");
 
       const second = await post("/api/horses/lookup-public", owner, { name: "Cap Colt" });
       assert.equal(second.status, 200, JSON.stringify(second.data));
