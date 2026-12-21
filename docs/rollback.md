@@ -1,3 +1,9 @@
+# Stayblz Data Results archive
+
+Pre-merge `main` on 2026-12-21 was `22a242f`. `GET /api/stayblz-data/results` returns stored charts for today through the past 14 days, including every track, a compact winner strip, and full finishing order, times, and payouts. Search is `GET /api/stayblz-data/results/search?q=`. Past results are not blocked when `FEATURE_ENTRIES_AHEAD` is off. The routes stay hidden unless `FEATURE_RESULTS_ARCHIVE` is exactly `on`. Migration `migrations/202612280012_results_archive.sql` is not applied. The down file is `migrations/202612280012_results_archive.down.sql`. Actions → "Enable results archive" applies that migration, sets the flag, and reloads. This change does not start that workflow.
+
+To roll this back, set `FEATURE_RESULTS_ARCHIVE` off and reload, or deploy `22a242f`. Drop `results_archive_races` and `results_archive_days` only after that deploy, and only with approval.
+
 # Stayblz AI race briefing US distances
 
 Pre-merge `main` on 2026-12-21 was `48be9ba`. `POST /api/ai/race-briefing` writes North American distances in furlongs, miles, or Quarter Horse yards. Race Overview keeps formatted money and the track-local post time, and it does not append a raw meter, purse, or UTC summary. No migration.

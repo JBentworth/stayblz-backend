@@ -70,6 +70,7 @@ export function featureFlags() {
     passkeys: passkeysOn(),
     claimGameTrackTrainers: claimGameTrackTrainersOn(),
     entriesAhead: entriesAheadOn(),
+    resultsArchive: resultsArchiveOn(),
   };
 }
 
@@ -81,6 +82,11 @@ export function claimGameTrackTrainersOn() {
 /** Off unless the value is exactly "on". Later entries stay on FormFav's own window otherwise. */
 export function entriesAheadOn() {
   return (process.env.FEATURE_ENTRIES_AHEAD ?? "").trim() === "on";
+}
+
+/** Off unless the value is exactly "on". Stayblz Data Results stays on FormFav otherwise. */
+export function resultsArchiveOn() {
+  return (process.env.FEATURE_RESULTS_ARCHIVE ?? "").trim() === "on";
 }
 
 /** Off unless both flags are exactly on. Quarter Horse catalog fetches stay off otherwise. */
