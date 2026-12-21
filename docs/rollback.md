@@ -557,9 +557,9 @@ The down file drops the fetch cache and the name, image, and covering-sire colum
 
 ## Catalog name-only discovery
 
-Pre-merge `main` on 2026-12-21 was `87c0931`. A bare horse name on `/auction/catalog/built` reads Fasig-Tipton and Keeneland public JSON when the hip index has no exact match, stores the hips, and opens the newest sale first. `GET /api/catalog/built` includes `otherSales`. `GET /api/catalog/built/pdf?hipId=` streams the official PDF inline from an allowlisted HTTPS auction-house URL. `npm run catalog:houses -- --yes` indexes about 8 years. The daily sync stops when `HOUSE_JSON_SYNC=off`. No migration.
+Pre-merge `main` on 2026-12-21 was `869efe9`. A bare horse name on `/auction/catalog/built` reads Fasig-Tipton and Keeneland public JSON when the hip index has no exact match, stores the hips, and opens the newest sale first. `GET /api/catalog/built` includes `otherSales`. `GET /api/catalog/built/pdf?hipId=` streams the official PDF inline from an allowlisted HTTPS auction-house URL. `npm run catalog:houses -- --yes` indexes about 8 years. The daily sync stops when `HOUSE_JSON_SYNC=off`. No migration.
 
-To roll this back, deploy `87c0931` and reload. Indexed hip rows can stay.
+To roll this back, deploy `869efe9` and reload. Indexed hip rows can stay.
 
 ## Stayblz catalog page
 
