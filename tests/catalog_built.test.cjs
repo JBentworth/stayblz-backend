@@ -127,6 +127,42 @@ test("a half sibling by another sire fills the dam's side only, as a suggestion"
   assert.equal(page.identity, "suggested");
   assert.equal(page.sections.some((row) => row.id === "sire"), false);
   assert.equal(page.sections.some((row) => row.id === "dam-1"), true);
+  assert.match(page.note, /Built from a sibling's catalog page/);
+  assert.match(page.note, /same dam Holiday Blues/);
+  assert.equal(page.confidence, "Medium");
+  assert.equal(page.sections.some((row) => row.id === "race" && row.text), false);
+});
+
+test("a name-only miss stays off until sire and dam blocks are exactly on", async () => {
+  const previous = process.env.FEATURE_CATALOG_SIRE_DAM_BLOCKS;
+  delete process.env.FEATURE_CATALOG_SIRE_DAM_BLOCKS;
+  try {
+    const answer = await built({ name: "Half Brother" });
+    assert.equal(answer.status, 404);
+    assert.equal(answer.data.code, "catalog_not_on_file");
+  } finally {
+    if (previous == null) delete process.env.FEATURE_CATALOG_SIRE_DAM_BLOCKS;
+    else process.env.FEATURE_CATALOG_SIRE_DAM_BLOCKS = previous;
+  }
+});
+
+test("a name-only horse is rebuilt from a checked sibling when the flag is exactly on", async () => {
+  const previous = process.env.FEATURE_CATALOG_SIRE_DAM_BLOCKS;
+  process.env.FEATURE_CATALOG_SIRE_DAM_BLOCKS = "on";
+  await database.db.query(
+    "insert into racing_horses (name, sire, dam, foaled_year, breed) values ('Half Brother', 'Nobody Listed', 'Holiday Blues', 2021, 'thoroughbred')",
+  );
+  try {
+    const answer = await built({ name: "Half Brother" });
+    assert.equal(answer.status, 200, JSON.stringify(answer.data));
+    assert.equal(answer.data.built.identity, "suggested");
+    assert.match(answer.data.built.note, /same dam Holiday Blues/);
+    assert.equal(answer.data.built.confidence, "Medium");
+    assert.match(answer.data.built.sections.find((row) => row.id === "dam-1").text, /HOLIDAY BLUES/);
+  } finally {
+    if (previous == null) delete process.env.FEATURE_CATALOG_SIRE_DAM_BLOCKS;
+    else process.env.FEATURE_CATALOG_SIRE_DAM_BLOCKS = previous;
+  }
 });
 
 test("a horse with no page, a dead link, and a link to the wrong horse are all 'not on file'", async () => {

@@ -7,6 +7,7 @@
  * - otherwise a relative's page fills the parts it can, and the result is a suggestion ("Not verified");
  * - otherwise there is no page. An empty page is never returned.
  */
+import { catalogSireDamBlocksOn } from "../features";
 import { supabase } from "../supabase";
 import { auctionNameKey, listedHorse, listedTitle } from "./facts";
 import { asOfLabel, isCatalogDate } from "./catalogReconcile";
@@ -52,14 +53,16 @@ type HipRow = {
   registered_name?: string;
 };
 
+type Confidence = "High" | "Medium" | "Low";
+
 /** Who the printed page says it is about. `name` is empty when the horse was sold unnamed. */
 export type CatalogSubject = { hip: string; name: string; sire: string; dam: string; year: number | null; sex: string };
 
 type HipPage = { subject: CatalogSubject; text: string; built: BuiltCatalog };
 
-const ROW_COLS = "house,sale_code,sale_name,sale_date,hip,sire,dam,foaling_year,consignor,catalog_url";
+const ROW_COLS = "house,sale_code,sale_name,sale_date,hip,sire,dam,foaling_year,consignor,catalog_url,registered_name";
 /** Each read waits its turn behind the polite gap in http.ts, so one request reads only a few pages. */
-const MAX_READS = 4;
+const MAX_READS = 6;
 const MAX_WAITING = 6;
 const FRESH_MS = 7 * 24 * 60 * 60 * 1000;
 const STALE_MS = 30 * 24 * 60 * 60 * 1000;
@@ -181,7 +184,8 @@ export async function findBuiltCatalog(raw: BuiltAsk): Promise<BuiltCatalog | nu
   for (const row of nearestYear(own, ask.year).slice(0, 4)) {
     const saved = await savedPage(storedKey(row));
     if (!saved || Date.now() - saved.at >= FRESH_MS || thinCatalog(saved.page)) continue;
-    return applyHorseName(saved.page.built, row);
+    if (!savedPageFits(saved.page, row, ask)) continue;
+    return scoredOwn(applyHorseName(saved.page.built, row));
   }
   const siblings: { row: HipRow; page: HipPage }[] = [];
   let busy: CatalogBusyError | null = null;
@@ -197,16 +201,20 @@ export async function findBuiltCatalog(raw: BuiltAsk): Promise<BuiltCatalog | nu
     if (ask.dam && !same(subject.dam, ask.dam)) continue;
     const yearFits = ask.year == null || subject.year == null || subject.year === ask.year;
     if (wantsHip) {
-      if (yearFits) return ownPage(page, row, hipName(subject), "");
+      if (yearFits) return scoredOwn(ownPage(page, row, hipName(subject), ""));
       continue;
     }
     if (subject.name && same(subject.name, ask.name)) {
-      if (yearFits) return ownPage(page, row, ask.name, "");
+      if (yearFits) return scoredOwn(ownPage(page, row, ask.name, ""));
       continue;
+    }
+    const indexedName = (row.registered_name || "").trim();
+    if (!subject.name && indexedName && same(indexedName, ask.name) && same(subject.sire, row.sire) && (!row.dam || same(subject.dam, row.dam)) && yearFits) {
+      return scoredOwn(ownPage(page, row, ask.name, "Sold unnamed. The sale index names this horse."));
     }
     if (!ask.sire || !ask.dam) continue;
     if (!subject.name && ask.year != null && subject.year === ask.year)
-      return ownPage(page, row, ask.name, "Sold unnamed. Matched by sire, dam and foal year.");
+      return scoredOwn(ownPage(page, row, ask.name, "Sold unnamed. Matched by sire, dam and foal year."));
     // The same parents and year under another name is a different record of the same foal. It proves nothing here.
     if (subject.name && ask.year != null && subject.year === ask.year) continue;
     siblings.push({ row, page });
@@ -215,25 +223,103 @@ export async function findBuiltCatalog(raw: BuiltAsk): Promise<BuiltCatalog | nu
   if (busy) throw busy;
   // A row that still has no dam must not be filled in from the sire column or from another horse.
   if (own.length && own.every((row) => indexDamLost(row))) return blockedIndex(ask, own);
-  if (wantsHip || !ask.sire) return null;
+  if (wantsHip) return null;
+  if (!ask.sire || !ask.dam) {
+    if (!catalogSireDamBlocksOn()) return null;
+    const parents = await parentsForName(ask.name);
+    if (!parents) return null;
+    ask = { ...ask, sire: parents.sire, dam: parents.dam, year: ask.year ?? parents.year };
+  }
 
   const relatives: CatalogTextPage[] = [];
-  if (siblings[0]) {
+  let disagree = "";
+  if (siblings[0] && relativeFits(siblings[0].page.subject, ask, "full_sibling")) {
     relatives.push(relative(siblings[0].page, siblings[0].row, "full_sibling"));
   } else {
     if (ask.dam) {
-      const half = await firstReadable(await rowsByDam(ask), reads, (subject) => same(subject.dam, ask.dam) && !same(subject.sire, ask.sire));
-      if (half) relatives.push(relative(half.page, half.row, "maternal_half"));
+      const halves = await readableRelatives(await rowsByDam(ask), reads, (subject) => same(subject.dam, ask.dam) && !same(subject.sire, ask.sire));
+      const second = halves.map((half) => half.page.built.bracket.find((entry) => entry.role === "ds")?.name || "").filter(Boolean);
+      const secondKeys = [...new Set(second.map((name) => auctionNameKey(name)).filter(Boolean))];
+      if (secondKeys.length > 1) disagree = "Sources disagree on the dam.";
+      else if (halves[0] && relativeFits(halves[0].page.subject, ask, "maternal_half")) relatives.push(relative(halves[0].page, halves[0].row, "maternal_half"));
     }
-    const paternal = await firstReadable(await rowsBySire(ask), reads, (subject) => same(subject.sire, ask.sire));
-    if (paternal) relatives.push(relative(paternal.page, paternal.row, "paternal_half"));
+    const paternal = await firstReadable(await rowsBySire(ask), reads, (subject) => same(subject.sire, ask.sire) && (!ask.dam || !same(subject.dam, ask.dam)));
+    if (paternal && relativeFits(paternal.page.subject, ask, "paternal_half")) relatives.push(relative(paternal.page, paternal.row, "paternal_half"));
+  }
+  if (disagree && !relatives.some((page) => page.relation === "paternal_half" || page.relation === "full_sibling")) return null;
+  if (disagree) {
+    const kept = relatives.filter((page) => page.relation !== "maternal_half");
+    relatives.length = 0;
+    relatives.push(...kept);
   }
   if (!relatives.length) return null;
   // The relative's page never says it is this horse, so the result stays "suggested".
-  const rebuilt = rebuildCatalog({ name: ask.name, sire: ask.sire, dam: ask.dam, year: ask.year }, relatives.map((page) => ({ ...page, namedOnPage: true })));
+  const pages = relatives.map((page) => ({ ...page, namedOnPage: true }));
+  let rebuilt = rebuildCatalog({ name: ask.name, sire: ask.sire, dam: ask.dam, year: ask.year }, pages);
+  if (!rebuilt || rebuilt.identity !== "suggested" || !rebuilt.sections.some((section) => section.text)) {
+    const damOnly = pages.filter((page) => page.relation === "maternal_half" || page.relation === "full_sibling" || page.relation === "dam");
+    const sireOnly = pages.filter((page) => page.relation === "paternal_half" || page.relation === "full_sibling");
+    rebuilt = (damOnly.length ? rebuildCatalog({ name: ask.name, sire: ask.sire, dam: ask.dam, year: ask.year }, damOnly) : null)
+      ?? (sireOnly.length ? rebuildCatalog({ name: ask.name, sire: ask.sire, dam: ask.dam, year: ask.year }, sireOnly) : null);
+  }
   if (!rebuilt || rebuilt.identity !== "suggested" || !rebuilt.sections.some((section) => section.text)) return null;
-  if (siblings[0] && ask.year == null) rebuilt.note = "The foal year is missing, so this may be this horse's own sale page or a full brother's or sister's.";
-  return withPlainNote(rebuilt);
+  if (!blocksBelong(rebuilt, ask, relatives)) return null;
+  const sibling = relatives[0]!;
+  const shared = sibling.relation === "paternal_half" ? `same sire ${ask.sire}` : `same dam ${ask.dam}`;
+  rebuilt.note = `Built from a sibling's catalog page: ${sibling.name}, ${shared}.`;
+  if (siblings[0] && ask.year == null) rebuilt.note = `${rebuilt.note} The foal year is missing, so this may be this horse's own sale page or a full brother's or sister's.`;
+  const checked = relatives.every((page) => relativeFits({ sire: page.sire, dam: page.dam, name: page.name, hip: "", year: page.year, sex: "" }, ask, page.relation === "full_sibling" || page.relation === "maternal_half" || page.relation === "paternal_half" ? page.relation : "maternal_half"));
+  const level: Confidence = disagree || !checked || ask.year == null ? "Low" : "Medium";
+  const reason = disagree || (level === "Low" && ask.year == null ? "The foal year is missing." : "Built from a sibling's catalog page.");
+  return withConfidence(withPlainNote(rebuilt), level, reason);
+}
+
+function scoredOwn(page: BuiltCatalog): BuiltCatalog {
+  const plain = withPlainNote(page);
+  if (plain.status === "emphasis-unknown" || plain.emphasisKnown === false) return withConfidence(plain, "Medium", "Black type was not verified.");
+  return withConfidence(plain, "High", "This horse's own catalog page.");
+}
+
+function withConfidence(page: BuiltCatalog, confidence: Confidence, confidenceReason: string): BuiltCatalog {
+  return { ...page, confidence, confidenceReason };
+}
+
+function savedPageFits(page: HipPage, row: HipRow, ask: BuiltAsk): boolean {
+  const subject = page.subject;
+  if (ask.sire && subject.sire && !same(subject.sire, ask.sire)) return false;
+  if (ask.dam && subject.dam && !same(subject.dam, ask.dam)) return false;
+  if (subject.name && ask.name && !same(subject.name, ask.name) && !(row.registered_name && same(row.registered_name, ask.name))) return false;
+  return true;
+}
+
+function relativeFits(subject: CatalogSubject, ask: BuiltAsk, relation: "full_sibling" | "maternal_half" | "paternal_half"): boolean {
+  if (!ask.sire || !ask.dam) return false;
+  if (relation === "full_sibling") return same(subject.sire, ask.sire) && same(subject.dam, ask.dam);
+  if (relation === "maternal_half") return same(subject.dam, ask.dam) && !same(subject.sire, ask.sire);
+  return same(subject.sire, ask.sire) && !same(subject.dam, ask.dam);
+}
+
+/** Copied blocks must name the shared parent. A sibling's race record is never copied. */
+function blocksBelong(page: BuiltCatalog, ask: BuiltAsk, relatives: CatalogTextPage[]): boolean {
+  const sire = page.sections.find((section) => section.id === "sire" && section.text);
+  if (sire && ask.sire && !auctionNameKey(sire.text).includes(auctionNameKey(ask.sire))) return false;
+  const dam = page.sections.find((section) => section.id === "dam-1" && section.text);
+  if (dam && ask.dam && !auctionNameKey(dam.text).includes(auctionNameKey(ask.dam))) return false;
+  return relatives.every((relative) => relative.relation !== "paternal_half" || !page.sections.some((section) => section.id.startsWith("dam-") && section.source.sourceUrl === relative.sourceUrl && section.text));
+}
+
+async function parentsForName(name: string): Promise<{ sire: string; dam: string; year: number | null } | null> {
+  const found = await supabase.from("racing_horses").select("name,sire,dam,foaled_year").ilike("name", name).limit(8);
+  if (found.error || !found.data) return null;
+  const matches = found.data.filter((row) => same(String(row.name ?? ""), name) && String(row.sire ?? "").trim() && String(row.dam ?? "").trim());
+  const pairs = new Map<string, { sire: string; dam: string; year: number | null }>();
+  for (const row of matches) {
+    const sire = String(row.sire).trim();
+    const dam = String(row.dam).trim();
+    pairs.set(`${auctionNameKey(sire)}|${auctionNameKey(dam)}`, { sire, dam, year: typeof row.foaled_year === "number" ? row.foaled_year : null });
+  }
+  if (pairs.size !== 1) return null;
+  return [...pairs.values()][0] ?? null;
 }
 
 /** Dates, the page status, and the emphasis note. A blocked page stays official links only. */
@@ -333,6 +419,15 @@ async function firstReadable(rows: HipRow[], reads: { left: number }, fits: (sub
   return null;
 }
 
+async function readableRelatives(rows: HipRow[], reads: { left: number }, fits: (subject: CatalogSubject) => boolean) {
+  const found: { row: HipRow; page: HipPage }[] = [];
+  for (const row of rows.slice(0, 4)) {
+    const page = await readHip(row, reads);
+    if (page && fits(page.subject)) found.push({ row, page });
+  }
+  return found;
+}
+
 // ————— The hip index —————
 
 /** Thoroughbred hips only. Quarter Horse books have their own switch. */
@@ -418,11 +513,12 @@ async function rowsByName(ask: BuiltAsk): Promise<HipRow[]> {
   const key = auctionNameKey(ask.name);
   if (key.length < 2) return [];
   const years = ask.year ? [`${key} ${ask.year}`] : recentYears().map((year) => `${key} ${year}`);
-  const [named, listed] = await Promise.all([
+  const [named, listed, registered] = await Promise.all([
     rows(hips().eq("name_key", key).limit(10)),
     rows(hips().eq("house", "keeneland").in("sire_key", years).limit(10)),
+    rows(hips().ilike("registered_name", ask.name).limit(10)),
   ]);
-  return [...named, ...listed];
+  return [...named, ...listed, ...registered.filter((row) => same(row.registered_name || "", ask.name))];
 }
 
 function recentYears(): number[] {

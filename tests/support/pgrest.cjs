@@ -392,6 +392,8 @@ const MIGRATIONS = [
   "202612280009_claim_game_scout_rules.sql",
   // Not applied to production. Monthly Claim Game trainer snapshots. The route still answers without it.
   "202612280010_claim_game_track_trainer_snapshots.sql",
+  // Not applied to production. Saved printable catalog pages on horse profiles.
+  "202612280011_horse_catalog_pages.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */

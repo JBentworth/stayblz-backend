@@ -52,6 +52,7 @@ export function featureFlags() {
     catalogLookup: catalogLookupOn(),
     catalogPaywall: catalogPaywallOn(),
     catalogAnyHorse: catalogAnyHorseOn(),
+    catalogSireDamBlocks: catalogSireDamBlocksOn(),
     qhCatalogs: qhCatalogsOn(),
     filingWizard: featureOn("filingWizard"),
     nominationsCalendar: nominationsOn(),
@@ -90,6 +91,11 @@ export function catalogLookupOn() {
 /** Off unless set to on. The Stayblz-built catalog page stays hidden until this is on. */
 export function catalogAnyHorseOn() {
   return (process.env.FEATURE_CATALOG_ANY_HORSE ?? "").trim().toLowerCase() === "on";
+}
+
+/** Off unless the value is exactly "on". Name-only sibling catalog pages stay off otherwise. */
+export function catalogSireDamBlocksOn() {
+  return (process.env.FEATURE_CATALOG_SIRE_DAM_BLOCKS ?? "").trim() === "on";
 }
 
 /** Off unless set to on. An unset paywall leaves catalog pages free and never calls Stripe. */
