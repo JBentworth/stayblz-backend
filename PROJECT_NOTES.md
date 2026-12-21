@@ -6,6 +6,7 @@ We will build step by step. Previous plans and design decisions are not carried 
 Existing application source remains in place; this setup does not rebuild the application.
 
 ## Agreed decisions
+- 2026-12-21: Merged main `33c8fce` into the horse-page branch. The public horse profile and Rose Bowl pedigree stay. Claim Game trainer name merging and monthly snapshots from main stay. The test database applies both the trainer snapshot migration and the horse-page replay channel migrations. Checks: `npm test` (1004 passed, 1 skip).
 - 2026-12-21: Merged main `8215815` into the horse-page branch. The public horse profile and Rose Bowl pedigree stay. The hand-run Claim Game track trainer flag workflows from main stay, and this merge does not start them. Checks: `npm test` (997 passed, 1 skip).
 - 2026-12-21: Merged main `812f716` into the horse-page branch. The public horse profile and Rose Bowl pedigree stay. Document and race-history tests from main now set expiry and entry dates from the current day. Checks: `npm test` (997 passed, 1 skip).
 - 2026-12-21: Merged main `cb08876` into the horse-page branch. The public horse profile, stored history fill, and Rose Bowl pedigree stay, and Claim Game track trainers from main stay behind `FEATURE_CLAIM_GAME_TRACK_TRAINERS`. `/api/features` sends both `horseProfile` and `claimGameTrackTrainers`. Checks: `npm test` (997 passed, 1 skip).
