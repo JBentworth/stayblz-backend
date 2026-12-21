@@ -1,12 +1,12 @@
 # Stall rentals
 
-Pre-merge `main` on 2026-12-21 was `cb088762f7d310e1ea4da7a5656abfab09000e0b`. Any signed-in member can record a stall rental as landlord, or see a rental they are linked to as renter. The monthly price is stored on that rental. Each month charges stalls times that price. Both sides can record a payment made outside Stayblz, and both sides see the shared ledger. Stayblz does not move money and does not create Stripe charges. Barn billing tables are not used.
+Pre-merge `main` on 2026-12-21 was `812f7160bd1bb59ccc732b5ac4c7272707e12fa7`. Any signed-in member can record a stall rental as landlord, or see a rental they are linked to as renter. The monthly price is stored on that rental. Each month charges stalls times that price. Both sides can record a payment made outside Stayblz, and both sides see the shared ledger. Stayblz does not move money and does not create Stripe charges. Barn billing tables are not used.
 
 `FEATURE_STALL_RENTALS` is off unless the value is exactly `on`. `GET /api/features` reports `stallRentals`. While the flag is off, a signed-in caller gets 404 from `/api/stall-rentals`. A signed-out caller still gets 401.
 
 Migration `migrations/202612280010_stall_rentals.sql` is not applied by deploy. If the flag is on and the tables are missing, the routes answer 503 `stall_rentals_unavailable`. The website contract is `docs/stall-rentals.md`.
 
-To roll this back, deploy `cb088762f7d310e1ea4da7a5656abfab09000e0b` and reload. Leave `FEATURE_STALL_RENTALS` unset, or set it to anything other than `on`. Saved rows stay until someone applies `migrations/202612280010_stall_rentals.down.sql` after this code is no longer deployed. That drops `stall_rental_payments`, `stall_rental_charges`, and `stall_rentals`. It does not delete accounts, barn invoices, barn payments, or the barn ledger.
+To roll this back, deploy `812f7160bd1bb59ccc732b5ac4c7272707e12fa7` and reload. Leave `FEATURE_STALL_RENTALS` unset, or set it to anything other than `on`. Saved rows stay until someone applies `migrations/202612280010_stall_rentals.down.sql` after this code is no longer deployed. That drops `stall_rental_payments`, `stall_rental_charges`, and `stall_rentals`. It does not delete accounts, barn invoices, barn payments, or the barn ledger.
 
 # Claim Game track trainers
 
