@@ -472,6 +472,66 @@ describe("Stayblz AI race briefing", { concurrency: 1 }, () => {
     delete process.env.STAYBLZ_AI_WEB_SEARCH;
   });
 
+  test("an HRN entries-ahead race briefs from the stored card without FormFav predictions", async () => {
+    const races = [
+      {
+        number: 1,
+        name: null,
+        distance: "6 1/2F",
+        surface: "Dirt",
+        raceClass: "$5,000 Claiming",
+        conditions: "Open | 3 Year Olds And Up",
+        wagers: "Daily Double / Exacta",
+        startTime: `${raceDay}T17:05:00.000Z`,
+        timezone: "America/New_York",
+        purse: 18000,
+        claimingPrice: 5000,
+        runners: [
+          {
+            number: 1,
+            name: "Jackson Road",
+            jockey: "Sebastian Orellana",
+            trainer: "Miguel Penaloza",
+            barrier: 1,
+            sire: "Good Magic",
+            dam: "Dark Before Dawn",
+            damSire: "Ghostzapper",
+            scratched: false,
+            morningLine: "4/1",
+            claimingPrice: 5000,
+            weight: "115 lb",
+            recentFigures: [71, 56, 67],
+          },
+          {
+            number: 2,
+            name: "Action Hero",
+            jockey: "Jatniel Ramos",
+            trainer: "Scott A. Lake",
+            barrier: 2,
+            sire: "Union Rags",
+            dam: "Tapped Twice",
+            damSire: "Curlin",
+            scratched: false,
+            morningLine: "8/1",
+            claimingPrice: 5000,
+          },
+        ],
+      },
+    ];
+    await db.query(
+      `insert into entries_ahead_cards (race_date, code, track_slug, country, track_name, races, fetched_at)
+       values ($1, 'gallops', 'parx-racing', 'us', 'Parx Racing', $2::jsonb, now())`,
+      [raceDay, JSON.stringify(races)],
+    );
+    const before = calls.length;
+    const race = await call({ trackName: "Parx Racing", raceDate: raceDay, raceNumber: 1, mode: "pre_race", factsOnly: true });
+    assert.equal(race.status, 200, JSON.stringify(race.data));
+    assert.equal(race.data.factsOnly, true);
+    assert.equal(race.data.runners.some((row) => row.horseName === "Jackson Road"), true);
+    assert.equal(race.data.runners.find((row) => row.horseName === "Jackson Road").dam, "Dark Before Dawn");
+    assert.equal(calls.slice(before).some((item) => item.url.includes("/chat/completions")), false);
+  });
+
   test("factsOnly returns the stored race facts without calling the model", async () => {
     const before = calls.length;
     const race = await call({ trackName: "Los Alamitos", raceDate: raceDay, raceNumber: 3, mode: "pre_race", factsOnly: true });

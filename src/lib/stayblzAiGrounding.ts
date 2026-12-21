@@ -619,7 +619,94 @@ export async function loadStoredRace(trackName: string, raceDate: string, raceNu
     };
   }
   if (saved?.runners.length) return saved;
+  const ahead = await entriesAheadRace(trackName, raceDate, raceNumber);
+  if (ahead?.runners.length) return ahead;
   return racing ?? saved;
+}
+
+async function entriesAheadRace(trackName: string, raceDate: string, raceNumber: number): Promise<GroundRace | null> {
+  try {
+    const found = await supabase
+      .from("entries_ahead_cards")
+      .select("track_slug,track_name,races")
+      .eq("code", "gallops")
+      .eq("race_date", raceDate)
+      .limit(80);
+    if (found.error || !found.data?.length) return null;
+    const want = foldTrack(trackName);
+    const matched = found.data.filter((card) => foldTrack(String(card.track_name ?? "")) === want || foldTrack(String(card.track_slug ?? "")) === want);
+    if (matched.length !== 1) return null;
+    const races = Array.isArray(matched[0].races) ? matched[0].races : [];
+    const race = races.find((row) => row && typeof row === "object" && Number((row as { number?: unknown }).number) === raceNumber) as
+      | {
+          name?: string | null;
+          distance?: string | null;
+          surface?: string | null;
+          raceClass?: string | null;
+          conditions?: string | null;
+          startTime?: string | null;
+          timezone?: string | null;
+          purse?: number | null;
+          claimingPrice?: number | null;
+          runners?: Array<Record<string, unknown>>;
+        }
+      | undefined;
+    if (!race?.runners?.length) return null;
+    const runners: GroundRunner[] = [];
+    for (const row of race.runners) {
+      const horseName = text(row.name, 80);
+      if (!horseName) continue;
+      const figures = Array.isArray(row.recentFigures) ? row.recentFigures.map((item) => Number(item)).filter((item) => Number.isFinite(item)) : [];
+      runners.push({
+        horseName,
+        postPosition: Number.isInteger(Number(row.barrier)) ? Number(row.barrier) : null,
+        program: row.number == null ? null : String(row.number),
+        jockey: text(row.jockey, 80),
+        trainer: text(row.trainer, 80),
+        morningLine: text(row.morningLine, 20),
+        scratched: row.scratched === true,
+        sire: text(row.sire, 80),
+        dam: text(row.dam, 80),
+        damSire: text(row.damSire, 80),
+        finish: null,
+        age: null,
+        sex: null,
+        form: figures.length ? figures.join("-") : null,
+        last20: null,
+        tags: [],
+        badgeDetails: [],
+        claimingPrice: moneyAmount(row.claimingPrice),
+        weight: weightFrom(typeof row.weight === "string" ? row.weight.replace(/[^\d.]/g, "") : row.weight),
+        runningStyle: null,
+        cardFacts: null,
+        horseId: null,
+      });
+    }
+    if (!runners.length) return null;
+    return {
+      source: "formfav",
+      trackName: text(matched[0].track_name, 80) ?? trackName,
+      raceDate,
+      raceNumber,
+      raceName: text(race.name, 120),
+      surface: text(race.surface, 20),
+      distance: text(race.distance, 40),
+      purse: Number.isFinite(Number(race.purse)) ? Number(race.purse) : null,
+      conditions: text(race.conditions ?? race.raceClass, 300),
+      status: "upcoming",
+      runners,
+      morningLineOnFile: runners.some((runner) => !!runner.morningLine),
+      pastPerformancesOnFile: runners.some((runner) => !!runner.form),
+      postTime: text(race.startTime, 40),
+      claimingPrice: moneyAmount(race.claimingPrice),
+      raceType: text(race.raceClass, 80),
+      trackCondition: null,
+      timezone: text(race.timezone, 40),
+      trackBias: null,
+    };
+  } catch {
+    return null;
+  }
 }
 
 export async function loadClaimSignals(trackName: string, raceDate: string, raceNumber: number): Promise<ClaimSignal[]> {

@@ -17,9 +17,18 @@
  * 7 empty North American days or 28 days ahead, whichever comes first. Three failed days in a row
  * stop the walk so a down host is not polled out to the cap.
  */
+import {
+  applyEnrichment,
+  enrichmentIndex,
+  fetchTurfArchiveEntries,
+  foldHorse,
+  storedPedigree,
+  type PersonStats,
+} from "./entriesEnrich";
 import { entriesAheadOn } from "./features";
 import { claimingFromCondition, presentRaceMoney, purseFromFormFav } from "./raceMoney";
 import { supabase } from "./supabase";
+import { trackTimezone } from "./trackTimezone";
 
 const ORIGIN = "https://entries.horseracingnation.com";
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
@@ -61,9 +70,17 @@ export interface AheadRunner {
   trainer: string | null;
   barrier: number | null;
   sire: string | null;
+  dam: string | null;
+  damSire: string | null;
   scratched: boolean;
   morningLine: string | null;
   claimingPrice: number | null;
+  weight: string | null;
+  medication: string | null;
+  equipment: string | null;
+  jockeyStats: PersonStats | null;
+  trainerStats: PersonStats | null;
+  recentFigures: number[] | null;
   badges: { label: string; sentiment: null; detail: null }[];
 }
 
@@ -73,9 +90,11 @@ export interface AheadRace {
   distance: string | null;
   surface: string | null;
   raceClass: string | null;
+  conditions: string | null;
+  wagers: string | null;
   abandoned: false;
   startTime: string | null;
-  timezone: "America/New_York";
+  timezone: string;
   runners: AheadRunner[];
   runnerCount: number;
   purse: number | null;
@@ -93,6 +112,7 @@ export interface AheadCard {
   country: "us" | "ca";
   track: string;
   races: AheadRace[];
+  enrichedAt?: number;
 }
 
 export interface DayTrack {
@@ -219,6 +239,11 @@ export function parseEntriesDay(html: string, date: string): DayTrack[] {
   return tracks;
 }
 
+function htmlWagers(slice: string) {
+  const found = slice.match(/<p\b[^>]*class="[^"]*\brace-wager-text\b[^"]*"[^>]*>([\s\S]*?)<\/p>/i);
+  return found ? decodeHtml(found[1]) || null : null;
+}
+
 function splitCondition(text: string) {
   const parts = text.split(/,(?!\s*\d{3}\b)/).map((part) => part.trim()).filter(Boolean);
   let distance: string | null = null;
@@ -252,6 +277,7 @@ function parseRunner(row: string, claimingPrice: number | null): AheadRunner | n
   const peopleCell = row.match(/data-label="[^"]*Trainer[^"]*"[^>]*>([\s\S]*?)<\/td>/i)?.[1] ?? "";
   const people = [...peopleCell.matchAll(/<p\b[^>]*>([\s\S]*?)<\/p>/gi)].map((item) => decodeHtml(item[1])).filter(Boolean);
   const sire = decodeHtml(horseCell.match(/<p\b[^>]*>([\s\S]*?)<\/p>/i)?.[1] ?? "") || null;
+  const lastFigure = horseCell.match(/<span\b[^>]*class="[^"]*\bsmall\b[^"]*"[^>]*>\s*\((\d{1,3})\)\s*<\/span>/i)?.[1];
   const scratch = decodeHtml(row.match(/data-label="[^"]*Scratch[^"]*"[^>]*>([\s\S]*?)<\/td>/i)?.[1] ?? "");
   const line = decodeHtml(row.match(/data-label="[^"]*Morning Line[^"]*"[^>]*>([\s\S]*?)<\/td>/i)?.[1] ?? "");
   const morning = line.match(/\d{1,3}\s*\/\s*\d{1,2}/)?.[0]?.replace(/\s+/g, "") ?? null;
@@ -269,15 +295,24 @@ function parseRunner(row: string, claimingPrice: number | null): AheadRunner | n
     trainer: people[0] ?? null,
     barrier: integer(post),
     sire,
+    dam: null,
+    damSire: null,
     scratched,
     morningLine: scratched ? null : morning,
     claimingPrice: scratched ? null : claimingPrice,
+    weight: null,
+    medication: null,
+    equipment: null,
+    jockeyStats: null,
+    trainerStats: null,
+    recentFigures: lastFigure ? [Number(lastFigure)] : null,
     badges,
   };
 }
 
 /** Races and runners from one track card. A race with no named horse is left out. */
-export function parseEntriesCard(html: string, country: "us" | "ca"): AheadRace[] {
+export function parseEntriesCard(html: string, country: "us" | "ca", slug = ""): AheadRace[] {
+  const timezone = trackTimezone(slug, country);
   const marks = [...html.matchAll(/<a\b[^>]*\bid="race-(\d+)"[^>]*>/gi)];
   const races: AheadRace[] = [];
   for (let i = 0; i < marks.length; i++) {
@@ -288,6 +323,8 @@ export function parseEntriesCard(html: string, country: "us" | "ca"): AheadRace[
     const named = decodeHtml(header).match(/race\s*#\s*\d+\s*,\s*(.+)$/i)?.[1]?.trim() || null;
     const condition = block(slice, "race-distance");
     const split = splitCondition(condition);
+    const conditions = block(slice, "race-restrictions") || null;
+    const wagers = block(slice, "race-wager-text") || htmlWagers(slice);
     const purseText = block(slice, "race-purse").match(/purse\s*:\s*([^<(]+)/i)?.[1] ?? null;
     const purse = purseFromFormFav(purseText, country);
     const claiming = claimingFromCondition([condition, split.raceClass].filter(Boolean).join(" "));
@@ -309,9 +346,11 @@ export function parseEntriesCard(html: string, country: "us" | "ca"): AheadRace[
       distance: split.distance,
       surface: split.surface,
       raceClass: split.raceClass,
+      conditions,
+      wagers,
       abandoned: false,
       startTime: startRaw && !Number.isNaN(Date.parse(startRaw)) ? new Date(startRaw).toISOString() : null,
-      timezone: "America/New_York",
+      timezone,
       runners,
       runnerCount: runners.filter((runner) => !runner.scratched).length,
       ...money,
@@ -376,6 +415,8 @@ function meetingsOn(date: string) {
       distance: race.distance,
       surface: race.surface,
       raceClass: race.raceClass,
+      conditions: race.conditions ?? null,
+      wagers: race.wagers ?? null,
       abandoned: false,
       startTime: race.startTime,
       timezone: race.timezone,
@@ -389,7 +430,7 @@ function meetingsOn(date: string) {
     })),
     date: card.date,
     raceCode: "gallops" as const,
-    timezone: "America/New_York" as const,
+    timezone: card.races[0]?.timezone ?? trackTimezone(card.slug, card.country),
   }));
 }
 
@@ -460,7 +501,14 @@ function asRaces(value: unknown): AheadRace[] | null {
     if (!Number.isInteger(race.number) || !Array.isArray(race.runners)) return null;
     const runners = race.runners.filter((runner) => runner && typeof runner.name === "string" && runner.name);
     if (!runners.length) continue;
-    races.push({ ...race, runners, runnerCount: runners.filter((runner) => !runner.scratched).length });
+    races.push({
+      ...race,
+      conditions: race.conditions ?? null,
+      wagers: race.wagers ?? null,
+      timezone: race.timezone || "America/New_York",
+      runners,
+      runnerCount: runners.filter((runner) => !runner.scratched).length,
+    });
   }
   return races;
 }
@@ -495,7 +543,7 @@ async function fetchCard(track: DayTrack, date: string, fetches: { cards: number
   const html = await pull(`${ORIGIN}/entries-results/${track.slug}/${date}`);
   fetches.cards += 1;
   if (!html) return;
-  const races = parseEntriesCard(html, track.country);
+  const races = parseEntriesCard(html, track.country, track.slug);
   if (!races.length) {
     cards.delete(cardKey(track.slug, date));
     return;
@@ -503,6 +551,39 @@ async function fetchCard(track: DayTrack, date: string, fetches: { cards: number
   const card: AheadCard = { at: clock().getTime(), slug: track.slug, date, country: track.country, track: track.name, races };
   rememberCard(card);
   await persistCard(card);
+}
+
+async function enrichCard(card: AheadCard) {
+  try {
+    const extras = await fetchTurfArchiveEntries(card.slug, card.date);
+    const index = extras ? enrichmentIndex(extras) : new Map();
+    const names = card.races.flatMap((race) => race.runners.map((runner) => runner.name));
+    const stored = await storedPedigree(names);
+    const races = card.races.map((race) => ({
+      ...race,
+      runners: race.runners.map((runner) => {
+        const extra = index.get(`${race.number}|${foldHorse(runner.name)}`);
+        const pedigree = stored.get(foldHorse(runner.name));
+        const merged = applyEnrichment(runner as unknown as Record<string, unknown>, extra) as unknown as AheadRunner;
+        return {
+          ...merged,
+          dam: merged.dam ?? pedigree?.dam ?? null,
+          damSire: merged.damSire ?? pedigree?.damSire ?? null,
+          sire: merged.sire ?? pedigree?.sire ?? runner.sire,
+        };
+      }),
+    }));
+    const next = { ...card, races, enrichedAt: clock().getTime() };
+    rememberCard(next);
+    await persistCard(next);
+  } catch {
+    // Enrichment is optional. The Horse Racing Nation card stays.
+  }
+}
+
+async function enrichCards() {
+  const pending = [...cards.values()].filter((card) => !card.enrichedAt || clock().getTime() - card.enrichedAt > ENTRIES_AHEAD_NEAR_CARD_MS);
+  await mapPool(pending, (card) => enrichCard(card));
 }
 
 async function mapPool<T>(items: T[], fn: (item: T) => Promise<void>) {
@@ -582,6 +663,7 @@ async function run(): Promise<RefreshStats> {
     }
     if (step >= ENTRIES_AHEAD_MIN_DAYS && empty >= ENTRIES_AHEAD_EMPTY_STOP) break;
   }
+  await enrichCards();
   stats.finishedAt = clock().toISOString();
   return stats;
 }
@@ -668,7 +750,7 @@ export async function aheadRace(where: { date: string; track: string; race: numb
     if (!html) misses.set(key, clock().getTime());
     if (html) {
       misses.delete(key);
-      const races = parseEntriesCard(html, card?.country ?? country);
+      const races = parseEntriesCard(html, card?.country ?? country, where.track);
       if (!races.length) misses.set(key, clock().getTime());
       if (races.length) {
         card = {
@@ -696,6 +778,8 @@ export async function aheadRace(where: { date: string; track: string; race: numb
     condition: null,
     weather: null,
     raceClass: race.raceClass,
+    conditions: race.conditions ?? null,
+    wagers: race.wagers ?? null,
     abandoned: false,
     startTime: race.startTime,
     timezone: race.timezone,
@@ -712,18 +796,67 @@ export async function aheadRace(where: { date: string; track: string; race: numb
       name: runner.name,
       jockey: runner.jockey,
       trainer: runner.trainer,
-      weight: null,
+      weight: runner.weight ?? null,
       claim: null,
       claimingPrice: runner.claimingPrice,
       barrier: runner.barrier,
       age: null,
       sex: null,
       sire: runner.sire,
-      dam: null,
+      dam: runner.dam ?? null,
+      damSire: runner.damSire ?? null,
+      medication: runner.medication ?? null,
+      equipment: runner.equipment ?? null,
+      jockeyStats: runner.jockeyStats ?? null,
+      trainerStats: runner.trainerStats ?? null,
+      recentFigures: runner.recentFigures ?? null,
       morningLine: runner.morningLine,
       scratched: runner.scratched,
       badges: runner.badges,
     })),
   };
   return { form, predictions: null, results: null };
+}
+
+/** Copy already-enriched optional fields onto a FormFav race. Does not fetch. */
+export async function attachAheadDetails<T extends { form?: { runners?: Array<Record<string, unknown>>; conditions?: unknown; wagers?: unknown; timezone?: unknown } }>(
+  body: T,
+  where: { date: string; track: string; race: number },
+): Promise<T> {
+  if (!entriesAheadOn() || !body.form?.runners?.length) return body;
+  const key = cardKey(where.track, where.date);
+  let card = cards.get(key);
+  if (!card) {
+    await loadStored(where.date, where.date);
+    card = cards.get(key);
+  }
+  const race = card?.races.find((item) => item.number === where.race);
+  if (!race) return body;
+  const byName = new Map(race.runners.map((runner) => [foldHorse(runner.name), runner]));
+  const runners = body.form.runners.map((runner) => {
+    const extra = byName.get(foldHorse(String(runner.name ?? "")));
+    if (!extra) return runner;
+    return {
+      ...runner,
+      weight: runner.weight ?? extra.weight ?? null,
+      dam: runner.dam ?? extra.dam ?? null,
+      damSire: runner.damSire ?? extra.damSire ?? null,
+      medication: runner.medication ?? extra.medication ?? null,
+      equipment: runner.equipment ?? extra.equipment ?? null,
+      claimingPrice: runner.claimingPrice ?? extra.claimingPrice ?? null,
+      jockeyStats: runner.jockeyStats ?? extra.jockeyStats ?? null,
+      trainerStats: runner.trainerStats ?? extra.trainerStats ?? null,
+      recentFigures: runner.recentFigures ?? extra.recentFigures ?? null,
+    };
+  });
+  return {
+    ...body,
+    form: {
+      ...body.form,
+      runners,
+      conditions: body.form.conditions ?? race.conditions ?? null,
+      wagers: body.form.wagers ?? race.wagers ?? null,
+      timezone: body.form.timezone ?? race.timezone,
+    },
+  };
 }

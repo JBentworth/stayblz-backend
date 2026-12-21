@@ -11,7 +11,7 @@
  * FormFav call, and the races, entries and people in it are upserted. Tests never reach FormFav (see setFormFavFetch).
  */
 import { noteFormFavResponse } from "./formFavArchive";
-import { aheadRace, ENTRIES_AHEAD_RANGE_DAYS, FORMFAV_FETCH_AHEAD_DAYS, mergeEntriesAhead } from "./entriesAhead";
+import { aheadRace, attachAheadDetails, ENTRIES_AHEAD_RANGE_DAYS, FORMFAV_FETCH_AHEAD_DAYS, mergeEntriesAhead } from "./entriesAhead";
 import { entriesAheadOn } from "./features";
 import { applyHrnMeetings, applyHrnRace } from "./hrnRaceMoney";
 import { applyFormFavCardFields, attachStoredCardFields } from "./formFavCardFields";
@@ -946,7 +946,8 @@ export async function race(w: RaceWhere) {
       w,
     );
     const markedCard = await attachStoredCardFields(body as { form: { track?: string | null; surface?: string | null; runners?: Record<string, unknown>[] } }, w);
-    return { ...markedCard, saved: true as const, stale: stored.stale, savedAt: stored.savedAt, source: "saved" as const };
+    const enriched = await attachAheadDetails(markedCard, w);
+    return { ...enriched, saved: true as const, stale: stored.stale, savedAt: stored.savedAt, source: "saved" as const };
   }
   const [f, p, r] = await Promise.allSettled([form(w), predictions(w), results(w)]);
   let formValue: Record<string, unknown> | null = f.status === "fulfilled" ? (f.value as Record<string, unknown>) : null;
@@ -957,7 +958,7 @@ export async function race(w: RaceWhere) {
     const reason = f.status === "rejected" ? f.reason : new FormFavError(503, "upstream");
     if (reason instanceof FormFavError && (reason.status === 404 || reason.status === 400)) {
       const ahead = await aheadRace(w);
-      if (ahead) return ahead;
+      if (ahead) return attachAheadDetails(ahead, w);
       throw reason;
     }
     const saved = await savedCard(w);
@@ -971,7 +972,8 @@ export async function race(w: RaceWhere) {
   // Predictions and results are extras: missing (404), not on the plan, or a hiccup there shouldn't hide the form.
   const body = await applyHrnRace({ form: formValue, predictions: predictionsValue, results: resultsValue } as { form: typeof formValue; predictions: typeof predictionsValue; results: typeof resultsValue }, w);
   const marked = await attachStoredCardFields(body as { form: { track?: string | null; surface?: string | null; runners?: Record<string, unknown>[] } }, w);
-  return { ...marked, ...stamp };
+  const enriched = await attachAheadDetails(marked, w);
+  return { ...enriched, ...stamp };
 }
 
 export type SearchKind = "jockey" | "trainer" | "runner";

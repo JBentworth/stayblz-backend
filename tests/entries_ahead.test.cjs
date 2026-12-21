@@ -305,6 +305,102 @@ test("with the flag on, a date 20 days ahead is accepted and FormFav is not aske
   assert.ok(body.meetings.some((meeting) => meeting.slug === "parx-racing"));
 });
 
+test("a card keeps race conditions, the wager menu, and the track timezone", () => {
+  const html = `<a class="race-header" id="race-1">Santa Anita Race #1, <time datetime="2026-12-26T20:00:00Z">12:00 PM</time></a>
+    <div class="race-distance">6F, Dirt, Allowance</div>
+    <div class="race-restrictions">Open | 3 Year Olds And Up</div>
+    <div class="race-purse">Purse: $18,000</div>
+    <p class="race-wager-text">Daily Double / Pick 3 / Exacta / 50 cent Trifecta / Pick 4 / 10 cent Superfecta</p>
+    <table><tr>
+      <td data-label="Program Number: 1">1</td>
+      <td data-label="Post Position">1</td>
+      <td data-label="Horse / Sire"><a class="horse-link">Jackson Road</a><span class="small">(96)</span><p>Good Magic</p></td>
+      <td data-label="Trainer / Jockey"><p>Miguel Penaloza</p><p>Sebastian Orellana</p></td>
+      <td data-label="Scratched?"></td>
+      <td data-label="Morning Line Odds"><p>4/1</p></td>
+    </tr></table>`;
+  const races = ahead.parseEntriesCard(html, "us", "santa-anita");
+  assert.equal(races[0].conditions, "Open | 3 Year Olds And Up");
+  assert.equal(races[0].wagers, "Daily Double / Pick 3 / Exacta / 50 cent Trifecta / Pick 4 / 10 cent Superfecta");
+  assert.equal(races[0].timezone, "America/Los_Angeles");
+  assert.deepEqual(races[0].runners[0].recentFigures, [96]);
+  assert.equal(ahead.parseEntriesCard(html, "us", "turf-paradise")[0].timezone, "America/Phoenix");
+  assert.equal(ahead.parseEntriesCard(html, "us", "oaklawn-park")[0].timezone, "America/Chicago");
+  assert.equal(ahead.parseEntriesCard(html, "us", "parx-racing")[0].timezone, "America/New_York");
+  assert.equal(ahead.parseEntriesCard(html, "us", "sunland-park")[0].timezone, "America/Denver");
+});
+
+test("Turf Archive entries fill weight, Lasix, equipment, pedigree, and jockey and trainer stats", () => {
+  const enrich = require("../dist/lib/entriesEnrich");
+  const html = `<section id="race-1"><table><tbody><tr>
+    <th class="col-horse"><div class="h-name">Jackson Road</div><div class="h-sub">Good Magic — Dark Before Dawn (Ghostzapper)</div>
+    <div class="h-kit">115 lb · <abbr title="Lasix">L</abbr> · <abbr title="Equipment change as listed by DRF">Blk-O</abbr> · clm $5K <span class="beyer"><b>71</b> 56 67</span></div></th>
+    <td><a href="/jockeys/sebastian-orellana/">Sebastian Orellana</a><span class="line" title="2026: starts, win rate, in the money">229 · 9% · 27% ITM</span></td>
+    <td><a href="/trainers/miguel-penaloza/">Miguel Penaloza</a><span class="line" title="2026: starts, win rate, in the money">208 · 19% · 53% ITM</span></td>
+  </tr></tbody></table></section>`;
+  const rows = enrich.parseTurfArchiveEntries(html);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].weight, "115 lb");
+  assert.equal(rows[0].medication, "L");
+  assert.equal(rows[0].equipment, "Blk-O");
+  assert.equal(rows[0].dam, "Dark Before Dawn");
+  assert.equal(rows[0].damSire, "Ghostzapper");
+  assert.equal(rows[0].claimingPrice, 5000);
+  assert.deepEqual(rows[0].jockeyStats, { starts: 229, winPct: 9, itmPct: 27 });
+  assert.deepEqual(rows[0].trainerStats, { starts: 208, winPct: 19, itmPct: 53 });
+  assert.deepEqual(rows[0].recentFigures, [71, 56, 67]);
+});
+
+test("the background refresh enriches a card and a race read does not fetch Turf Archive", async () => {
+  const enrich = require("../dist/lib/entriesEnrich");
+  const today = "2026-12-20";
+  ahead.setEntriesAheadClock(() => new Date("2026-12-20T18:00:00Z"));
+  const urls = [];
+  ahead.setEntriesAheadFetch(async (url) => {
+    urls.push(String(url));
+    const date = String(url).match(/\d{4}-\d{2}-\d{2}/)?.[0];
+    if (!String(url).includes("/parx-racing/")) {
+      return new Response(dayPage(date, [{ slug: "parx-racing", name: "Parx Racing" }]), { status: 200, headers: { "content-type": "text/html" } });
+    }
+    return new Response(cardPage("Parx Racing"), { status: 200, headers: { "content-type": "text/html" } });
+  });
+  enrich.setEntriesEnrichFetch(async (url) => {
+    urls.push(String(url));
+    assert.equal(isEquibase(url), false);
+    return new Response(`<section id="race-1"><table><tr>
+      <th><div class="h-name">Jackson Road</div><div class="h-sub">Good Magic — Dark Before Dawn (Ghostzapper)</div>
+      <div class="h-kit">115 lb · <abbr title="Lasix">L</abbr> · clm $5K <span class="beyer"><b>71</b> 56 67</span></div></th>
+      <td><span class="jt-stat" title="2026: 229 starts, 9% wins, 27% ITM">229 9% 27%</span>
+      <span class="jt-stat" title="2026: 208 starts, 19% wins, 53% ITM">208 19% 53%</span></td>
+    </tr></table></section>`, { status: 200, headers: { "content-type": "text/html" } });
+  });
+  await ahead.refreshEntriesAhead();
+  assert.ok(urls.some((url) => url.startsWith("https://turfarchive.com/tracks/parx-racing/")));
+  const before = urls.length;
+  const race = await ahead.aheadRace({ date: today, track: "parx-racing", race: 1, raceCode: "gallops", country: "us" });
+  assert.equal(urls.length, before);
+  assert.equal(race.form.runners[0].weight, "115 lb");
+  assert.equal(race.form.runners[0].medication, "L");
+  assert.equal(race.form.runners[0].dam, "Dark Before Dawn");
+  assert.equal(race.form.runners[0].damSire, "Ghostzapper");
+  assert.deepEqual(race.form.runners[0].jockeyStats, { starts: 229, winPct: 9, itmPct: 27 });
+  assert.deepEqual(race.form.runners[0].trainerStats, { starts: 208, winPct: 19, itmPct: 53 });
+  assert.equal(race.predictions, null);
+  enrich.setEntriesEnrichFetch(null);
+  ahead.setEntriesAheadClock(null);
+  ahead.setEntriesAheadFetch(null);
+});
+
+test("GET /api/features reports entriesAhead from the flag", async () => {
+  process.env.FEATURE_ENTRIES_AHEAD = "on";
+  const on = await (await fetch(origin + "/api/features")).json();
+  assert.equal(on.entriesAhead, true);
+  process.env.FEATURE_ENTRIES_AHEAD = "off";
+  const off = await (await fetch(origin + "/api/features")).json();
+  assert.equal(off.entriesAhead, false);
+  process.env.FEATURE_ENTRIES_AHEAD = "on";
+});
+
 test("the flag off leaves the FormFav list unchanged", async () => {
   process.env.FEATURE_ENTRIES_AHEAD = "true";
   hrnUrls.length = 0;
