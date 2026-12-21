@@ -1,3 +1,9 @@
+# Landing meetings, Race 1 cache, and entries-ahead race open
+
+Pre-merge `main` on 2026-12-21 was `c731f2b`. A FormFav 404, 400, or 422 is an empty lookup and does not set `partial` on a multi-day meetings range. A greyhound outage does not set it. Another outage sets it only when that day and code still have no meetings, except a later day that already has meetings. `Parx` displays as `Parx Racing` and keeps the slug `parx`. Stored entries cards use parser version 2, so a card saved before that (Race 1 missing) is fetched again. The Horse Racing Nation post time is not stored as the race name. `GET /api/stayblz-data/formfav/race` accepts a North American track timezone and still asks FormFav with New York or Los Angeles. No migration.
+
+To roll this back, deploy `c731f2b` and reload. No tables change. The next entries refresh rewrites stored cards.
+
 # Entries & Results audit fixes
 
 Pre-merge `main` on 2026-12-21 was `869efe9`. Meetings aliases such as Parx and Parx Racing collapse to one card. A FormFav 404, or a greyhound 400, does not mark the meetings list partial. Horse Racing Nation Race 1 runners without a horse profile link stay on the card. Today's results refresh after 60 seconds. No migration.

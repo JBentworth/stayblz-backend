@@ -8,6 +8,7 @@ import * as hist from "../lib/formFavHistory";
 import { presentRaceMoney } from "../lib/raceMoney";
 import { ENTRIES_AHEAD_HARD_CAP } from "../lib/entriesAhead";
 import { entriesAheadOn } from "../lib/features";
+import { TRACK_TIMEZONES } from "../lib/trackTimezone";
 
 /**
  * Stayblz Data → FormFav (signed in): racing form, results, predictions and stats from FormFav, through our server.
@@ -61,7 +62,8 @@ function someOf<T extends string>(v: string | undefined, allowed: readonly T[]):
 const raceCode = (v: string | undefined) => oneOf(v, ff.RACE_CODES);
 /** Stayblz Data → FormFav covers the United States and Canada, by New York or Los Angeles days. */
 const country = (v: string | undefined) => oneOf(v, ff.COUNTRIES);
-const timezone = (v: string | undefined) => oneOf(v, ff.TIMEZONES);
+/** A race may be opened with the track's own zone. Meetings are still asked by New York or Los Angeles days. */
+const trackTimezone = (v: string | undefined) => oneOf(v, TRACK_TIMEZONES);
 function int(v: string | undefined, min: number, max: number) {
   if (v === undefined) return undefined;
   if (!/^\d{1,9}$/.test(v)) throw new Invalid();
@@ -140,7 +142,7 @@ router.get(
       race: need(int(one(req, "race"), 1, 20)),
       raceCode: raceCode(one(req, "race_code")) ?? "gallops",
       country: country(one(req, "country")) ?? "us",
-      timezone: timezone(one(req, "timezone")) ?? "America/New_York",
+      timezone: trackTimezone(one(req, "timezone")) ?? "America/New_York",
     };
     return () => ff.race(w);
   }),

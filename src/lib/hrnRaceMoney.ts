@@ -136,6 +136,17 @@ export function hrnSlug(name: unknown): string | null {
   return SLUG.test(kebab) ? kebab : null;
 }
 
+/** Published track name when FormFav uses a short alias. The slug stays the one FormFav already returned. */
+const DISPLAY_NAMES: Record<string, string> = {
+  "parx-racing": "Parx Racing",
+};
+
+export function canonicalTrackName(name: unknown): string | null {
+  const slug = hrnSlug(name);
+  if (!slug) return null;
+  return DISPLAY_NAMES[slug] ?? null;
+}
+
 function decodeHtml(value: string) {
   // One pass, and &amp; is not decoded before the other entities, so a sequence like
   // &amp;amp; stays a single ampersand rather than being decoded twice.
