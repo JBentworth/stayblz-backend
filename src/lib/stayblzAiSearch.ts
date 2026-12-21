@@ -5,7 +5,7 @@ import { aiConnection } from "./stayblzAiEngine";
  * Equibase is excluded. A timeout or a refused search leaves Stayblz DB facts in place.
  */
 
-const SEARCH_TIMEOUT_MS = 8000;
+const SEARCH_TIMEOUT_MS = 6000;
 const BLOCKED = ["equibase.com", "www.equibase.com"];
 
 export type PublicRaceNotes = {
