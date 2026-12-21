@@ -68,6 +68,9 @@ export type PublicHorseProfile = {
   sire: string;
   dam: string;
   damSire: string;
+  sireSire: string;
+  sireDam: string;
+  damDam: string;
   trainer: string;
   jockey: string;
   owner: string;
@@ -138,17 +141,21 @@ function finished(races: HistoryRace[]) {
 }
 
 function yearRows(races: HistoryRace[]): YearStats[] {
-  const byYear = new Map<string, YearStats>();
+  const byYear = new Map<string, YearStats & { earningsComplete: boolean }>();
   for (const race of finished(races)) {
     const year = race.date.slice(0, 4);
-    const row = byYear.get(year) ?? { year, starts: 0, wins: 0, places: 0, shows: 0, earnings: null };
+    const row = byYear.get(year) ?? { year, starts: 0, wins: 0, places: 0, shows: 0, earnings: 0, earningsComplete: true };
     row.starts += 1;
     if (race.finishPosition === 1) row.wins += 1;
     else if (race.finishPosition === 2) row.places += 1;
     else if (race.finishPosition === 3) row.shows += 1;
+    if (race.earnings != null && race.earnings > 0) row.earnings = (row.earnings ?? 0) + race.earnings;
+    else row.earningsComplete = false;
     byYear.set(year, row);
   }
-  return [...byYear.values()].sort((a, b) => b.year.localeCompare(a.year));
+  return [...byYear.values()]
+    .map(({ earningsComplete, ...row }) => ({ ...row, earnings: earningsComplete && row.earnings ? row.earnings : null }))
+    .sort((a, b) => b.year.localeCompare(a.year));
 }
 
 function bestClass(races: HistoryRace[]): string {
@@ -320,11 +327,13 @@ async function stableHistory(id: string): Promise<HistoryRace[]> {
       fieldSize: null,
       distance: null,
       surface: null,
+      condition: null,
       raceClass: text(row.race_name, 80) || null,
       jockey: text(row.jockey, 80) || null,
       trainer: null,
       purse: null,
       claimingPrice: null,
+      earnings: null,
       finalTime: null,
       video: null,
     }];
@@ -342,9 +351,27 @@ export async function loadPublicHorseProfile(id: string): Promise<PublicHorsePro
   const past = finished(races);
   const historyRows = races.filter((race) => race.status !== "entered");
   const latest = [...races].sort((a, b) => b.date.localeCompare(a.date))[0];
-  const sire = card.sire || text(profile?.sire, 80);
-  const dam = card.dam || text(profile?.dam, 80);
-  const salesPack = await loadSales(card.name, sire, dam, card.foalYear);
+  const racingRows = await quiet<Row[]>(() =>
+    supabase.from("racing_horses").select("id,name,sex,foaled_year,color,sire,dam,dam_sire,breeder").ilike("name", card.name).limit(5),
+  );
+  const racingMatches = (racingRows ?? []).filter((row) => fold(text(row.name)) === fold(card.name));
+  const racingHorse = racingMatches.length === 1 ? racingMatches[0] : null;
+  const entry = code
+    ? await quiet<Row>(() =>
+        supabase
+          .from("formfav_entries")
+          .select("race_date,age,sex,sire,dam,jockey_name,trainer_name")
+          .eq("horse_key", horseKey(card.name, code))
+          .order("race_date", { ascending: false })
+          .limit(1)
+          .maybeSingle(),
+      )
+    : null;
+  const claim = await loadClaimValueProfile({ horseId: id, horseName: card.name }).catch(() => null);
+  const foalYear = card.foalYear ?? num(racingHorse?.foaled_year);
+  const sire = card.sire || text(profile?.sire, 80) || text(racingHorse?.sire, 80) || text(entry?.sire, 80) || text(claim?.sire, 80);
+  const dam = card.dam || text(profile?.dam, 80) || text(racingHorse?.dam, 80) || text(entry?.dam, 80) || text(claim?.dam, 80);
+  const salesPack = await loadSales(card.name, sire, dam, foalYear);
   const photos = [...(await loadPublicHorsePhotos({ name: card.name, code, breed: card.breed, sex: card.sex || text(profile?.sex), foalYear: card.foalYear })), ...salesPack.photos];
   const seenPhoto = new Set<string>();
   const uniquePhotos = photos.filter((photo) => {
@@ -357,28 +384,31 @@ export async function loadPublicHorseProfile(id: string): Promise<PublicHorsePro
   const places = past.length ? past.filter((race) => race.finishPosition === 2).length : history?.careerStats?.places ?? null;
   const shows = past.length ? past.filter((race) => race.finishPosition === 3).length : history?.careerStats?.shows ?? null;
   const earnings = history?.careerStats?.earnings ?? card.earnings;
-  const claim = await loadClaimValueProfile({ horseId: id, horseName: card.name }).catch(() => null);
   const claimStarts = Number(String(claim?.entries?.[0]?.record ?? "").match(/(\d+)\s*(?:sts?|starts?)/i)?.[1] ?? "");
   const claimSpanDiffers = Number.isFinite(claimStarts) && claimStarts > 0 && starts != null && claimStarts !== starts;
-  const racingId = card.source === "racing" && isUuid(card.id) ? card.id : await racingIdFor(card.name);
-  const sex = card.sex || text(profile?.sex, 20);
+  const racingId = card.source === "racing" && isUuid(card.id) ? card.id : text(racingHorse?.id) || (await racingIdFor(card.name));
+  const sex = card.sex || text(profile?.sex, 20) || text(racingHorse?.sex, 20) || text(entry?.sex, 20) || text(claim?.sex, 20);
+  const age = card.age ?? (foalYear ? new Date().getUTCFullYear() - foalYear : null) ?? num(entry?.age) ?? claim?.age ?? null;
   return {
     id: card.id,
     source: card.source,
     name: card.name,
     breed: breedFrom(card, history),
     sex,
-    age: card.age,
-    foalYear: card.foalYear,
-    color: card.color,
+    age,
+    foalYear,
+    color: card.color || text(racingHorse?.color, 40) || text(details.color, 40),
     status: card.status,
     sire,
     dam,
-    damSire: card.damSire || salesPack.damSire || text(details.damSire ?? details.dam_sire ?? details.broodmareSire, 80),
-    trainer: text(card.trainer) || text(latest?.trainer),
-    jockey: text(latest?.jockey),
+    damSire: card.damSire || salesPack.damSire || text(racingHorse?.dam_sire, 80) || text(claim?.damSire, 80) || text(details.damSire ?? details.dam_sire ?? details.broodmareSire, 80),
+    sireSire: text(details.sireSire ?? details.sire_sire ?? details.grandsire, 80),
+    sireDam: text(details.sireDam ?? details.sire_dam, 80),
+    damDam: text(details.damDam ?? details.dam_dam, 80),
+    trainer: text(card.trainer) || text(latest?.trainer) || text(entry?.trainer_name),
+    jockey: text(latest?.jockey) || text(entry?.jockey_name),
     owner: text(details.owner ?? details.ownerName, 80),
-    breeder: text(details.breeder ?? details.breederName, 80),
+    breeder: text(racingHorse?.breeder, 80) || text(details.breeder ?? details.breederName, 80),
     country: text(profile?.country, 8),
     career: {
       starts: starts ?? null,

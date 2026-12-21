@@ -175,3 +175,31 @@ test("YouTube backfill paginates playlistItems, stores chapter metadata, and ski
     delete process.env.YOUTUBE_API_KEY;
   }
 });
+
+test("a stored race fills distance, and a track condition stays off the surface", async () => {
+  await db.query("insert into racing_horses (name, breed, sex, foaled_year) values ('Split Horse', 'thoroughbred', 'filly', 2022)");
+  const horse = (await db.query("select id from racing_horses where name = 'Split Horse'")).rows[0];
+  await db.query(
+    "insert into racing_horse_history (horse_id, source, race_date, track_code, track_name, race_number, race_type, finish_position) values ($1, 'test', '2026-11-18', 'MVR', 'Mahoning Valley', 4, 'Claiming', 4)",
+    [horse.id],
+  );
+  await db.query(
+    "insert into formfav_races (race_date, code, slug, track, country, race_number, race_name, race_class, distance, field_size) values ('2026-11-18', 'gallops', 'mahoning-valley', 'Mahoning Valley', 'us', 4, 'Claiming', 'Claiming', '1106m', 8)",
+  );
+  await db.query(
+    `insert into formfav_cards (code, race_date, slug, race_number, track, race_name, race_class, distance, condition, field_size)
+     values ('gallops', '2026-12-20', 'mahoning-valley', 5, 'Mahoning Valley', 'Claiming', 'CLAIMING', '1207m', 'Slow', 9)`,
+  );
+  await db.query(
+    `insert into formfav_entries (code, race_date, slug, race_number, horse_key, horse_name, jockey_name, trainer_name, scratched, position)
+     values ('gallops', '2026-12-20', 'mahoning-valley', 5, 'gallops|split horse', 'Split Horse', 'A Rider', 'A Trainer', false, 8)`,
+  );
+  const history = await call("/api/public/racing-horses/history?code=gallops&name=Split%20Horse");
+  assert.equal(history.status, 200, JSON.stringify(history.data));
+  const older = history.data.races.find((race) => race.date === "2026-11-18");
+  const latest = history.data.races.find((race) => race.date === "2026-12-20");
+  assert.equal(older.distance, "1106m");
+  assert.equal(latest.distance, "1207m");
+  assert.equal(latest.condition, "Slow");
+  assert.equal(latest.surface, null);
+});

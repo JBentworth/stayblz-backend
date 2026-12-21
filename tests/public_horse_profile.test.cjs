@@ -89,3 +89,14 @@ test("a Belterra single-race upload matches by program date and race number", as
   assert.equal(row.video.youtubeId, "belterra01x");
   assert.equal(String(row.video.embedUrl).includes("belterra01x"), true);
 });
+
+test("the profile shows stored sex and foaling year", async () => {
+  process.env.FEATURE_HORSE_PROFILE = "on";
+  await db.query("insert into racing_horses (name, breed, sex, foaled_year) values ('Profile Filly', 'thoroughbred', 'filly', 2022)");
+  const id = formfavShareId({ code: "gallops", name: "Profile Filly" });
+  const profile = await call("/api/public/horses/" + encodeURIComponent(id) + "/profile");
+  assert.equal(profile.status, 200, JSON.stringify(profile.data));
+  assert.equal(profile.data.sex, "filly");
+  assert.equal(profile.data.foalYear, 2022);
+  process.env.FEATURE_HORSE_PROFILE = "";
+});
