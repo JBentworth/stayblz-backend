@@ -1,3 +1,9 @@
+# Stayblz AI race briefing US distances
+
+Pre-merge `main` on 2026-12-21 was `48be9ba`. `POST /api/ai/race-briefing` writes North American distances in furlongs, miles, or Quarter Horse yards. Race Overview keeps formatted money and the track-local post time, and it does not append a raw meter, purse, or UTC summary. No migration.
+
+To roll this back, deploy `48be9ba` and reload. No tables change.
+
 # Entries ahead of FormFav
 
 Pre-merge `main` on 2026-12-21 was `776d07f`. Entries & Results adds Horse Racing Nation thoroughbred meetings that FormFav did not already return, from today in Utah forward, only when `FEATURE_ENTRIES_AHEAD` is exactly `on`. The schedule starts 15 seconds after boot and then every 30 minutes. It looks at least 10 days ahead, continues through empty days, and stops after 7 empty North American days or 28 days ahead. Today and tomorrow are reread on each 30-minute pass. Later cards are reread every 6 hours unless a new track appears. A meeting without a named runner is not shown. Cards keep the published conditions, wager menu, and track timezone. The same pass may add optional runner details, including sex, dam, dam sire, and black-type flags Claim Game reads. A Fillies or Fillies & Mares restriction fills a missing female sex. Past days, FormFav meetings, and results are left as they were. Equibase is not requested. Harness and greyhounds are not published on that host. Migration `migrations/202612280011_entries_ahead.sql` is not applied. The down file is `migrations/202612280011_entries_ahead.down.sql`.

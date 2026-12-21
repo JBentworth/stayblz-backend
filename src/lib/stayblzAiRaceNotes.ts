@@ -1,5 +1,7 @@
 import { foldHorseName, type GroundRace, type GroundRunner } from "./stayblzAiGrounding";
 import type { Bloodstock, Connections, RunnerHistory, StartFact } from "./stayblzAiRaceGrounding";
+import { formatUsRaceDistance, rewriteMeterDistances, type UsDistanceContext } from "./usRaceDistance";
+import { trackTimezone } from "./trackTimezone";
 
 /**
  * Handicapping notes from stored Stayblz facts.
@@ -51,20 +53,14 @@ function money(value: number) {
   return value.toLocaleString("en-US", { style: "currency", currency: "USD", maximumFractionDigits: 0 });
 }
 
-function spokenDistance(distance: string | null) {
+function distanceContext(race: GroundRace | null): UsDistanceContext {
+  return { breed: race?.breed ?? null, country: race?.country ?? null, timezone: race?.timezone ?? null };
+}
+
+export function spokenDistance(distance: string | null, race: GroundRace | null = null) {
   const raw = usable(distance);
   if (!raw) return null;
-  const furlongs = /^(\d+(?:\.\d+)?)\s*f(?:urlongs?)?$/i.exec(raw);
-  if (furlongs) {
-    const value = Number(furlongs[1]);
-    const label = Number.isInteger(value) ? String(value) : String(value);
-    return `${label} ${value === 1 ? "furlong" : "furlongs"}`;
-  }
-  const meters = /^(\d+(?:\.\d+)?)\s*m(?:eters?)?$/i.exec(raw);
-  if (meters) return `${meters[1]} meters`;
-  const yards = /^(\d+(?:\.\d+)?)\s*(?:y|yd|yards?)$/i.exec(raw);
-  if (yards) return `${yards[1]} yards`;
-  return raw;
+  return formatUsRaceDistance(raw, distanceContext(race)) ?? raw;
 }
 
 function surfacePhrase(surface: string | null) {
@@ -111,11 +107,11 @@ function quarterHorseDistance(distance: string | null) {
   return Math.abs(nearest - yards) <= 25 ? nearest : yards;
 }
 
-export function localPostTime(postTime: string | null, timezone: string | null) {
+export function localPostTime(postTime: string | null, timezone: string | null, trackName?: string | null) {
   if (!postTime) return null;
   const at = Date.parse(postTime);
   if (Number.isNaN(at)) return postTime;
-  const zone = timezone && timezone.includes("/") ? timezone : "America/Denver";
+  const zone = timezone && timezone.includes("/") ? timezone : trackName ? trackTimezone(trackName) : "America/Denver";
   return new Intl.DateTimeFormat("en-US", {
     timeZone: zone,
     weekday: "short",
@@ -172,8 +168,8 @@ export function spokenBlackType(value: string) {
   return joinSentences(sentences);
 }
 
-export function cleanBriefingText(value: string) {
-  return formatMoneyAmounts(value)
+export function cleanBriefingText(value: string, race: GroundRace | null = null) {
+  return rewriteMeterDistances(formatMoneyAmounts(value), distanceContext(race))
     .replace(/\bfinish\s+0\b/gi, "")
     .replace(/\b1 finishes\b/g, "1 finish")
     .replace(/\b(\d+) finishs\b/g, "$1 finishes")
@@ -199,9 +195,9 @@ function classLabels(race: GroundRace | null) {
   return labels;
 }
 
-function startLine(start: StartFact) {
+function startLine(start: StartFact, race: GroundRace | null = null) {
   if (start.finish == null || start.finish < 1) return "";
-  const distance = spokenDistance(start.distance);
+  const distance = spokenDistance(start.distance, race);
   return [
     `Finished ${finishWord(start.finish)}`,
     usable(start.trackName) ? `at ${start.trackName}` : "",
@@ -237,7 +233,7 @@ export function runnerConsiderations(
         runner.form ? `Recent form is ${runner.form}` : "",
         runner.last20 ? `The last 20 starts are ${runner.last20}` : "",
         lastWinner ?? "",
-        recent.length ? recent.map(startLine).filter(Boolean).join(". ") : "",
+        recent.length ? recent.map((start) => startLine(start, race)).filter(Boolean).join(". ") : "",
       ]),
     },
     {
@@ -313,7 +309,7 @@ export function runnerConsiderations(
       note: joinSentences([
         freshened ?? "",
         badgeNote(runner, "Race Fitness") ?? "",
-        workouts.length ? workouts.map((work) => `${work.workDate} ${work.distance ?? ""} ${work.time ?? ""}`.trim()).join("; ") : "",
+        workouts.length ? workouts.map((work) => `${work.workDate} ${spokenDistance(work.distance, race) ?? ""} ${work.time ?? ""}`.trim()).join("; ") : "",
         facts?.firstUpStarts ? `first-up record ${facts.firstUpWins ?? 0} wins from ${countLabel(facts.firstUpStarts, "start")}` : "",
       ]),
     },
@@ -370,7 +366,7 @@ export function runnerConsiderations(
     const form = items.find((item) => item.name === "Recent form");
     if (form) form.note = joinSentences([form.note, "Last form figure is a win"]);
   }
-  return items.map((item) => ({ ...item, note: cleanBriefingText(item.note) }));
+  return items.map((item) => ({ ...item, note: cleanBriefingText(item.note, race) }));
 }
 
 export function runnerBriefFromFacts(considerations: Consideration[]) {
@@ -410,10 +406,10 @@ export function paceSetup(race: GroundRace | null) {
 
 export function raceOverviewFromFacts(race: GroundRace | null, trackName: string, raceDate: string, raceNumber: number) {
   if (!race) return `${trackName} race ${raceNumber} on ${raceDate} is not on file yet.`;
-  const post = localPostTime(race.postTime, race.timezone);
+  const post = localPostTime(race.postTime, race.timezone, race.trackName);
   const qh = quarterHorseDistance(race.distance);
   const classes = classLabels(race);
-  const distance = spokenDistance(race.distance);
+  const distance = spokenDistance(race.distance, race);
   const surface = usable(race.surface);
   const className = classes[0] ?? null;
   const opening = [
@@ -433,7 +429,7 @@ export function raceOverviewFromFacts(race: GroundRace | null, trackName: string
     qh && qh <= 900 && distance && !/yard/i.test(distance) ? `That trip is about ${qh} yards` : "",
     paceSetup(race),
   ];
-  return cleanBriefingText(joinSentences(sentences));
+  return cleanBriefingText(joinSentences(sentences), race);
 }
 
 export function rankRunners(race: GroundRace | null) {
@@ -463,8 +459,8 @@ export function historySection(runner: GroundRunner, history: RunnerHistory | nu
   return cleanBriefingText(
     joinSentences([
       runner.form ? `Recent form is ${runner.form}` : "",
-      starts.length ? starts.map(startLine).filter(Boolean).join(". ") : "",
-      works.length ? works.map((work) => `${work.workDate} ${work.distance ?? ""} ${work.time ?? ""}`.trim()).join("; ") : "",
+      starts.length ? starts.map((start) => startLine(start)).filter(Boolean).join(". ") : "",
+      works.length ? works.map((work) => `${work.workDate} ${spokenDistance(work.distance) ?? ""} ${work.time ?? ""}`.trim()).join("; ") : "",
     ]),
   );
 }
@@ -530,7 +526,7 @@ export function fitnessFromHistory(runner: GroundRunner, history: RunnerHistory 
   return (
     joinSentences([
       freshened ? (freshened.detail ? `${freshened.label}: ${freshened.detail}` : freshened.label) : "",
-      works.length ? works.map((work) => `${work.workDate} ${work.distance ?? ""} ${work.time ?? ""}`.trim()).join("; ") : "",
+      works.length ? works.map((work) => `${work.workDate} ${spokenDistance(work.distance) ?? ""} ${work.time ?? ""}`.trim()).join("; ") : "",
     ]) || null
   );
 }
