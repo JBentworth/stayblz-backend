@@ -87,6 +87,9 @@ export type BuiltCatalog = {
   /** Why a blocked page shows no pedigree. Empty when the page is shown. */
   blockedReason?: "" | "conflict" | "undated" | "shifted-index";
   official?: OfficialLink[];
+  /** High only for a checked own page. Sibling pages stay Medium or Low. */
+  confidence?: "High" | "Medium" | "Low";
+  confidenceReason?: string;
   /** Server bookkeeping. The page the buyer sees uses status, note, and emphasisKnown. */
   internal?: { blackType?: "unknown" };
 };
