@@ -3,6 +3,7 @@ import { schemaMissing } from "./schemaGap";
 import { utahToday } from "./appTime";
 import { januarySession, KEENELAND_JANUARY } from "./auction/keenelandJanuary";
 import { StayblzAiUnavailable } from "./stayblzAiEngine";
+import { trackTimezone } from "./trackTimezone";
 
 /**
  * Stored Stayblz rows for Stayblz AI. A missing table is an empty list.
@@ -80,6 +81,8 @@ export type GroundRace = {
   trackCondition: string | null;
   timezone: string | null;
   trackBias: TrackBiasFacts | null;
+  breed: string | null;
+  country: string | null;
 };
 
 export type TrackBiasFacts = {
@@ -318,7 +321,7 @@ async function publishedRace(trackName: string, raceDate: string, raceNumber: nu
   if (!days.length) return null;
   const trackIds = [...new Set(days.map((row) => String(row.track_id)).filter(Boolean))];
   const tracks = trackIds.length
-    ? await rows(() => supabase.from("racing_tracks").select("id,name,code").in("id", trackIds).limit(80))
+    ? await rows(() => supabase.from("racing_tracks").select("id,name,code,breed,country").in("id", trackIds).limit(80))
     : [];
   const want = foldTrack(trackName);
   const matched = tracks.filter((track) => foldTrack(String(track.name ?? "")) === want || (String(track.code ?? "").length >= 2 && foldTrack(String(track.code ?? "")) === want));
@@ -393,15 +396,17 @@ async function publishedRace(trackName: string, raceDate: string, raceNumber: nu
     claimingPrice: moneyAmount(race.claiming_price),
     raceType: text(race.race_type, 40),
     trackCondition: text(race.track_condition, 20),
-    timezone: null,
+    timezone: trackTimezone(text(matched[0].name, 80) ?? trackName, String(matched[0].country ?? "").toUpperCase() === "CA" ? "ca" : "us"),
     trackBias: null,
+    breed: text(matched[0].breed, 40),
+    country: text(matched[0].country, 8),
   };
 }
 
 async function formFavRace(trackName: string, raceDate: string, raceNumber: number): Promise<GroundRace | null> {
   const cards = await selectRows(
     "formfav_cards",
-    "code,slug,track,race_name,race_class,distance,condition,conditions,prize_money,claiming,start_time,status,timezone",
+    "code,slug,track,country,race_name,race_class,distance,condition,conditions,prize_money,claiming,start_time,status,timezone",
     "code,slug,track,race_name,race_class,distance,condition,conditions,prize_money,claiming,start_time,status",
     (columns) => supabase.from("formfav_cards").select(columns).eq("race_date", raceDate).eq("race_number", raceNumber).limit(40),
   );
@@ -483,8 +488,10 @@ async function formFavRace(trackName: string, raceDate: string, raceNumber: numb
     claimingPrice: moneyAmount(String(card.claiming ?? "").replace(/[^0-9.]/g, "")) ?? savedForm?.claimingPrice ?? null,
     raceType: text(card.race_class, 80) ?? savedForm?.raceType ?? null,
     trackCondition: text(card.condition, 80) ?? savedForm?.trackCondition ?? null,
-    timezone: text(card.timezone, 64) ?? savedForm?.timezone ?? null,
+    timezone: text(card.timezone, 64) ?? savedForm?.timezone ?? trackTimezone(text(card.track, 80) ?? trackName, String(card.country ?? "").toLowerCase() === "ca" ? "ca" : "us"),
     trackBias,
+    breed: null,
+    country: text(card.country, 8),
   };
 }
 
@@ -613,6 +620,8 @@ export async function loadStoredRace(trackName: string, raceDate: string, raceNu
       trackCondition: racing.trackCondition ?? saved.trackCondition,
       timezone: racing.timezone ?? saved.timezone,
       trackBias: racing.trackBias ?? saved.trackBias,
+      breed: racing.breed ?? saved.breed,
+      country: racing.country ?? saved.country,
       runners,
       morningLineOnFile: runners.some((runner) => !!runner.morningLine),
       pastPerformancesOnFile: runners.some((runner) => !!runner.form || !!runner.last20 || runner.tags.length > 0),
@@ -628,7 +637,7 @@ async function entriesAheadRace(trackName: string, raceDate: string, raceNumber:
   try {
     const found = await supabase
       .from("entries_ahead_cards")
-      .select("track_slug,track_name,races")
+      .select("track_slug,track_name,country,races")
       .eq("code", "gallops")
       .eq("race_date", raceDate)
       .limit(80);
@@ -701,8 +710,10 @@ async function entriesAheadRace(trackName: string, raceDate: string, raceNumber:
       claimingPrice: moneyAmount(race.claimingPrice),
       raceType: text(race.raceClass, 80),
       trackCondition: null,
-      timezone: text(race.timezone, 40),
+      timezone: text(race.timezone, 40) ?? trackTimezone(text(matched[0].track_name, 80) ?? trackName, String(matched[0].country ?? "").toLowerCase() === "ca" ? "ca" : "us"),
       trackBias: null,
+      breed: "thoroughbred",
+      country: text(matched[0].country, 8),
     };
   } catch {
     return null;

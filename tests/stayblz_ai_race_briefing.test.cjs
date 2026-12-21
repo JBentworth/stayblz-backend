@@ -532,6 +532,46 @@ describe("Stayblz AI race briefing", { concurrency: 1 }, () => {
     assert.equal(calls.slice(before).some((item) => item.url.includes("/chat/completions")), false);
   });
 
+  test("a US claiming briefing writes furlongs, formatted money, and local post time", async () => {
+    await db.query(
+      "insert into formfav_cards (code, race_date, slug, race_number, track, country, race_name, race_class, distance, prize_money, claiming, start_time, timezone, status) values ('gallops', '2026-12-21', 'parx-racing', 4, 'Parx Racing', 'us', 'Claiming', 'Claiming', '1308m', '18000', '5000', '2026-12-21T17:05:00Z', 'America/New_York', 'pending')",
+    );
+    await db.query(
+      "insert into formfav_entries (code, race_date, slug, race_number, horse_key, program, horse_name, jockey_name, trainer_name, barrier, weight, form, details) values ('gallops', '2026-12-21', 'parx-racing', 4, 'gallops|parx horse', 1, 'Parx Horse', 'Ann Rider', 'Ann Trainer', 1, 57, '1231', '{}'::jsonb)",
+    );
+    scripted = {
+      json: {
+        headline: "Parx Claiming 1308m preview",
+        briefing: "Parx Horse is entered at 1308 meters.",
+        summary: "Parx Horse is entered at 1308 meters.",
+        raceOverview: "1308m claiming at Parx. Purse 18000. Conditions claim 5000. Post time Dec 21, 2026 17:05.",
+        projectedOrder: [{ horseName: "Parx Horse", role: "Top Pick", why: "Recent form is 1231." }],
+        notChecked: [],
+      },
+    };
+    const race = await call({ trackName: "Parx Racing", raceDate: "2026-12-21", raceNumber: 4, mode: "pre_race" });
+    assert.equal(race.status, 200, JSON.stringify(race.data));
+    assert.match(race.data.headline, /6\.5 furlongs/);
+    assert.equal(/\b1308\s*m(?:eters)?\b/i.test(race.data.headline), false);
+    assert.match(race.data.raceOverview, /6\.5 furlongs/);
+    assert.match(race.data.raceOverview, /\$18,000/);
+    assert.match(race.data.raceOverview, /\$5,000/);
+    assert.match(race.data.raceOverview, /12:05 PM/);
+    assert.match(race.data.raceOverview, /EST/);
+    assert.equal(/\b1308\s*m(?:eters)?\b/i.test(race.data.raceOverview), false);
+    assert.equal(/\bmeters\b/i.test(race.data.raceOverview), false);
+    assert.equal(/\b17:05\b/.test(race.data.raceOverview), false);
+    assert.equal(/Purse 18000/.test(race.data.raceOverview), false);
+    assert.equal(/1308m claiming at Parx/.test(race.data.raceOverview), false);
+    assert.equal(/\b1308\s*m(?:eters)?\b/i.test(race.data.markdown), false);
+    const facts = lastFacts();
+    assert.equal(facts.storedRace.distance, "6.5 furlongs");
+    assert.equal(/\b1308m\b/.test(JSON.stringify(facts.storedRace)), false);
+    const prompt = [...calls].reverse().find((item) => item.url.includes("/chat/completions"));
+    assert.match(prompt.body.messages[0].content, /furlongs or miles/);
+    assert.match(prompt.body.messages[0].content, /Never write meters/);
+  });
+
   test("factsOnly returns the stored race facts without calling the model", async () => {
     const before = calls.length;
     const race = await call({ trackName: "Los Alamitos", raceDate: raceDay, raceNumber: 3, mode: "pre_race", factsOnly: true });
