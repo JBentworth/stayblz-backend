@@ -203,7 +203,8 @@ test("Quarter Horses see only AQHA documents and Thoroughbreds never see embryo 
 
 test("a horse document stays private, and a soft delete hides it", async () => {
   const id = await horse(ann, { name: "Papers" });
-  const uploaded = await call(ann, `/api/my-horses/${id}/documents?type=coggins&title=Coggins%202026&expiresOn=2026-12-20`, { raw: JPEG, type: "image/jpeg" });
+  const expiresOn = new Date(Date.now() + 7 * 86400000).toISOString().slice(0, 10);
+  const uploaded = await call(ann, `/api/my-horses/${id}/documents?type=coggins&title=Coggins%202026&expiresOn=${expiresOn}`, { raw: JPEG, type: "image/jpeg" });
   assert.equal(uploaded.status, 201, JSON.stringify(uploaded.data));
   assert.equal(uploaded.data.document.visibility, "owner");
   assert.equal(uploaded.data.document.expiring, true);
