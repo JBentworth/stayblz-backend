@@ -1,8 +1,38 @@
 # Entries ahead of FormFav
 
-Pre-merge `main` on 2026-12-21 was `33c8fcef8d8771017195dcb2b548ea63190ff674`. Entries & Results adds Horse Racing Nation thoroughbred meetings that FormFav did not already return, from today in Utah forward, only when `FEATURE_ENTRIES_AHEAD` is exactly `on`. The schedule starts 15 seconds after boot and then every 30 minutes. It looks at least 10 days ahead, continues through empty days, and stops after 7 empty North American days or 28 days ahead. Today and tomorrow are reread on each 30-minute pass. Later cards are reread every 6 hours unless a new track appears. A meeting without a named runner is not shown. Past days, FormFav meetings, and results are left as they were. Equibase is not requested. Harness and greyhounds are not published on that host. Migration `migrations/202612280011_entries_ahead.sql` is not applied. The down file is `migrations/202612280011_entries_ahead.down.sql`.
+Pre-merge `main` on 2026-12-21 was `776d07f`. Entries & Results adds Horse Racing Nation thoroughbred meetings that FormFav did not already return, from today in Utah forward, only when `FEATURE_ENTRIES_AHEAD` is exactly `on`. The schedule starts 15 seconds after boot and then every 30 minutes. It looks at least 10 days ahead, continues through empty days, and stops after 7 empty North American days or 28 days ahead. Today and tomorrow are reread on each 30-minute pass. Later cards are reread every 6 hours unless a new track appears. A meeting without a named runner is not shown. Past days, FormFav meetings, and results are left as they were. Equibase is not requested. Harness and greyhounds are not published on that host. Migration `migrations/202612280011_entries_ahead.sql` is not applied. The down file is `migrations/202612280011_entries_ahead.down.sql`.
 
-To roll this back, set `FEATURE_ENTRIES_AHEAD` to anything other than `on` and reload, or deploy `33c8fcef8d8771017195dcb2b548ea63190ff674`. Drop `entries_ahead_cards` and `entries_ahead_scans` only after that deploy, and only with approval. FormFav rows stay.
+To roll this back, set `FEATURE_ENTRIES_AHEAD` to anything other than `on` and reload, or deploy `776d07f`. Drop `entries_ahead_cards` and `entries_ahead_scans` only after that deploy, and only with approval. FormFav rows stay.
+
+# Claim Game scout-rule hard filters, entries-ahead board, and pick copy
+
+Pre-merge `main` on 2026-12-21 was `f68a225`. When a scout rule is active, `GET /api/claim-game/picks` returns only exact matches in `picks`, plus `exactMatchCount` and a separate `nearMisses` list. The Claim Game board also reads upcoming claiming entries from `entries_ahead_cards` when that table exists, and still answers from FormFav if the table is missing. Valid claiming horses without a stored value signal stay in the weekly pool, ranked below horses with a signal. A light card may return more than two horses from one race. A `$0` or missing sale is left out of the why-claim copy, those sentences start with a capital letter, and the board and picks responses include `updatedAt`. No migration. This change does not apply `migrations/202612280011_entries_ahead.sql`.
+
+To roll this back, deploy `f68a225` and reload. No tables change.
+
+# Stayblz AI race briefing load time
+
+Pre-merge `main` on 2026-12-21 was `8c5f5c2`. `POST /api/ai/race-briefing` reads the stored card and claim signals together, skips public web search when every live runner already has form, and reuses that member's briefing for the same race and mode for 60 seconds. `factsOnly: true` returns the stored-fact briefing without calling the model. A reused briefing does not call the model again. No migration.
+
+To roll this back, deploy `8c5f5c2` and reload. No tables change.
+
+# Stayblz AI race briefing fallback and readable facts
+
+Pre-merge `main` on 2026-12-21 was `8c5f5c2`. If the model fails or stops at 25 seconds, `POST /api/ai/race-briefing` still returns a briefing from the stored race facts, marked as that fallback. The fallback says Stayblz AI could not finish writing the briefing. Overview, connection, and runner lines are full sentences. Money amounts use commas, black-type lines do not say "on file", and a projected-order reason does not repeat the runner brief. Missing facts stay omitted. Runner records are plain text. Unrun starts and repeated class names are left out. No migration.
+
+To roll this back, deploy `8c5f5c2` and reload. No tables change.
+
+# Stayblz AI race briefing content
+
+Pre-merge `main` on 2026-12-21 was `8c5f5c2`. `POST /api/ai/race-briefing` still returns the stored-fact handicapping briefing. When a FormFav entry is missing form, pedigree, or race notes, the briefing reads the saved race form Stayblz already kept. Each runner brief and projected-order reason cites the stored considerations that apply, and a missing fact stays Not on file. Post times are shown in the track timezone. The batched reads and 25 second model cap stay in place. No migration.
+
+To roll this back, deploy `8c5f5c2` and reload. No tables change.
+
+# Stayblz AI race briefing timeout
+
+Pre-merge `main` on 2026-12-20 was `652e475252be2d0fae3bb0e6d9d369fdac6ad641`. `POST /api/ai/race-briefing` still returns the stored-fact handicapping briefing. Stored runner history, sales, workouts, and trainer or jockey finishes are read in batches. Finished briefings are scored by the background job, and the model call stops at 25 seconds. Unknown bloodstock fields stay `Not on file`. Public web search still excludes Equibase. No migration.
+
+To roll this back, deploy `652e475252be2d0fae3bb0e6d9d369fdac6ad641` and reload. No tables change.
 
 # Claim Game track trainer monthly snapshots
 
@@ -541,6 +571,8 @@ Undo, with Jason's approval, after the flag is off:
 The down file drops `catalog_built_pages` and `catalog_sale_history` only. It does not delete user accounts, horse records, or auction catalog pages.
 
 ## Quarter Horse catalogs
+
+A Quarter Horse page fills the pedigree chart from the printed columns. The foaling line is only the date, color, and sex. The 4th dam is listed once. This is a parser change. It needs no migration and no flag change. Undo by deploying the previous API.
 
 `FEATURE_QH_CATALOGS` is off unless it is exactly `on`, and `CATALOG_RESOLVE_ONLINE` must also be exactly `on`. Off means catalog search does not read Quarter Horse hips and does not fetch those books. Thoroughbred search is unchanged. Set either flag to anything other than `on` and restart.
 

@@ -7,6 +7,7 @@ import { BillingError, rpc, sendBillingError } from "../lib/billing/errors";
 import { paymentProvider } from "../lib/billing/provider";
 import { canPayOnline, checkPayment, defaultPaymentMethodId, ensureCustomer, hasActivePaymentMethod, payInvoice, purchase, requirePaymentMethodOnFile, savedMethod, subscribe, subscriptionJson, type PaymentAction, type PaymentJson } from "../lib/billing/engine";
 import * as input from "../lib/billing/input";
+import { forgetBeforeAnswer } from "../lib/userCache";
 
 /**
  * Your Billing (signed in): plans, cards and bank accounts, invoices and receipts, bills from stables, autopay.
@@ -23,6 +24,8 @@ router.use((req, res, next) => {
     res.status(403).json({ error: "Complete password setup before changing billing." });
     return;
   }
+  // A new card or plan opens Claim Game. Drop its remembered status before the answer goes out, so it doesn't still look locked.
+  if (req.method !== "GET") forgetBeforeAnswer((req as AuthenticatedRequest).user.id, res, "claim-status:");
   next();
 });
 

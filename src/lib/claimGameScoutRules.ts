@@ -63,6 +63,7 @@ export type ScoutMatchFacts = {
   record: string | null;
   earningsToTag: number | null;
   score: number;
+  signal: boolean;
 };
 
 export type ScoutMatchRow = {
@@ -553,6 +554,7 @@ function raceKey(entry: BoardEntry) {
 
 function sortExact(a: ScoutMatchRow, b: ScoutMatchRow) {
   return (
+    Number(b.facts.signal) - Number(a.facts.signal) ||
     b.facts.score - a.facts.score ||
     (b.facts.earningsToTag ?? -1) - (a.facts.earningsToTag ?? -1) ||
     a.entry.raceDate.localeCompare(b.entry.raceDate) ||
@@ -564,14 +566,20 @@ function sortClosest(a: ScoutMatchRow, b: ScoutMatchRow) {
   return a.missedRules.length - b.missedRules.length || a.violatedKeys.length - b.violatedKeys.length || sortExact(a, b);
 }
 
-function takeWithRaceCap(rows: ScoutMatchRow[], limit: number, usedKeys: Set<string>, perRace: Map<string, number>) {
+function takeWithRaceCap(
+  rows: ScoutMatchRow[],
+  limit: number,
+  usedKeys: Set<string>,
+  perRace: Map<string, number>,
+  relaxCap: boolean,
+) {
   const chosen: ScoutMatchRow[] = [];
   for (const row of rows) {
     if (chosen.length >= limit) break;
     const key = raceKey(row.entry);
     if (usedKeys.has(row.entry.horseKey)) continue;
     const used = perRace.get(key) ?? 0;
-    if (used >= 2) continue;
+    if (!relaxCap && used >= 2) continue;
     perRace.set(key, used + 1);
     usedKeys.add(row.entry.horseKey);
     chosen.push(row);
@@ -582,26 +590,44 @@ function takeWithRaceCap(rows: ScoutMatchRow[], limit: number, usedKeys: Set<str
 export type RuleFilteredPicks = {
   exact: ScoutMatchRow[];
   closest: ScoutMatchRow[];
+  nearMisses: ScoutMatchRow[];
   pool: ScoutMatchRow[];
+  exactMatchCount: number;
   rulesSummary: RulesSummary;
 };
 
 /**
- * Rank the full scored pool, keep exact rule matches first, then closest-match
- * backfill up to `limit` (default 20). Never fabricates starts, sex, or black type.
+ * Rank the scored pool. With no scout rules, return up to `limit` picks.
+ * When any scout rule is active, `exact` contains only horses that match every
+ * rule, and rule-breaking closest matches go in `nearMisses` instead of the
+ * main list. Never fabricates starts, sex, or black type.
  */
 export function filterPoolByRules(pool: ScoutMatchRow[], rules: ScoutRules, limit = TARGET_PICKS): RuleFilteredPicks {
   const exact = pool.filter((row) => row.missedRules.length === 0).sort(sortExact);
   const closest = pool.filter((row) => row.missedRules.length > 0).sort(sortClosest);
   const used = new Set<string>();
   const perRace = new Map<string, number>();
-  const chosenExact = takeWithRaceCap(exact, limit, used, perRace);
-  const remaining = Math.max(0, limit - chosenExact.length);
-  const chosenClosest = remaining > 0 ? takeWithRaceCap(closest, remaining, used, perRace) : [];
+  const relaxCap = pool.length < TARGET_PICKS;
+  const chosenExact = takeWithRaceCap(exact, limit, used, perRace, relaxCap);
+  if (!hasActiveScoutRules(rules)) {
+    return {
+      exact: chosenExact,
+      closest: [],
+      nearMisses: [],
+      pool,
+      exactMatchCount: chosenExact.length,
+      rulesSummary: buildRulesSummary(rules, pool, chosenExact.length, 0),
+    };
+  }
+  const nearUsed = new Set<string>();
+  const nearPerRace = new Map<string, number>();
+  const chosenClosest = takeWithRaceCap(closest, limit, nearUsed, nearPerRace, relaxCap);
   return {
     exact: chosenExact,
     closest: chosenClosest,
+    nearMisses: chosenClosest,
     pool,
+    exactMatchCount: chosenExact.length,
     rulesSummary: buildRulesSummary(rules, pool, chosenExact.length, chosenClosest.length),
   };
 }

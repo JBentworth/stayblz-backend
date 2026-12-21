@@ -2,7 +2,7 @@ import { Router, type Request, type Response } from "express";
 import { asyncRoute } from "../middleware/asyncRoute";
 import type { StableRequest } from "../middleware/stable";
 import { sendBillingError } from "../lib/billing/errors";
-import { acceptPaidFeatureConsent, consentRequestMeta, listPaidFeatureConsents } from "../lib/paidFeatures";
+import { acceptPaidFeatureConsent, consentRequestMeta, listPaidFeatureConsents, paidFeatureCatalog } from "../lib/paidFeatures";
 
 /** Any member of the active stable can read and record a Stayblz price approval. */
 const router = Router();
@@ -13,6 +13,13 @@ router.get(
   "/",
   asyncRoute(async (req, res) => {
     try {
+      if (!st(req).id) {
+        return res.json({
+          hasPaymentMethod: false,
+          stableRequired: true,
+          features: paidFeatureCatalog().map((feature) => ({ ...feature, approved: false, acceptedAt: null, acceptedByUserId: null })),
+        });
+      }
       res.json(await listPaidFeatureConsents(me(req).id, st(req).id));
     } catch (error) {
       sendBillingError(res, error);

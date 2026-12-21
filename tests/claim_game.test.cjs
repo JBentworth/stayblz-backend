@@ -304,6 +304,92 @@ test("upcoming claiming entries are grouped, and historical races stay off the b
   assert.match(none.data.emptyReason, /match these filters/);
 });
 
+test("the board includes entries-ahead claiming horses and keeps FormFav when both exist", async () => {
+  const current = await call("/api/claim-game/board");
+  assert.equal(current.status, 200, JSON.stringify(current.data));
+  assert.equal(current.data.updatedAt, current.data.generatedAt);
+
+  await db.query(`
+    create table if not exists public.entries_ahead_cards (
+      race_date date not null,
+      code text not null check (code in ('gallops', 'harness', 'greyhounds')),
+      track_slug text not null check (track_slug ~ '^[a-z0-9-]{2,80}$'),
+      country text not null check (country in ('us', 'ca')),
+      track_name text not null,
+      races jsonb not null check (jsonb_typeof(races) = 'array'),
+      fetched_at timestamptz not null default now(),
+      primary key (race_date, code, track_slug)
+    )
+  `);
+  await db.query(
+    `insert into entries_ahead_cards (race_date, code, track_slug, country, track_name, races)
+     values ($1, 'gallops', 'parx-racing', 'us', 'Parx Racing', $2::jsonb),
+            ($1, 'gallops', 'los-alamitos', 'us', 'Los Alamitos', $3::jsonb)`,
+    [
+      soon,
+      JSON.stringify([
+        {
+          number: 1,
+          name: "Claiming",
+          raceClass: "Claiming $12,000",
+          claimingPrice: 12000,
+          purse: 28000,
+          startTime: "12:30 PM",
+          runners: [
+            { name: "Ahead Only", sire: "Ahead Sire", trainer: "Ahead Trainer", jockey: "Ahead Jockey", scratched: false, claimingPrice: 12000 },
+            { name: "Scratched Ahead", sire: "Skip Sire", scratched: true, claimingPrice: 12000 },
+          ],
+        },
+      ]),
+      JSON.stringify([
+        {
+          number: 1,
+          name: "Claiming",
+          raceClass: "Claiming $10,000",
+          claimingPrice: 10000,
+          runners: [
+            { name: "Fast Filly", sire: "Ahead Stallion", trainer: "Ahead Trainer", scratched: false, claimingPrice: 10000 },
+          ],
+        },
+      ]),
+    ],
+  );
+
+  const board = await call("/api/claim-game/board");
+  assert.equal(board.status, 200, JSON.stringify(board.data));
+  assert.equal(board.data.updatedAt, board.data.generatedAt);
+  const ahead = findEntry(board.data, "Ahead Only");
+  assert.equal(ahead != null, true);
+  assert.equal(ahead.claimingPrice, 12000);
+  assert.equal(ahead.sire, "Ahead Sire");
+  assert.equal(ahead.trainer, "Ahead Trainer");
+  assert.equal(ahead.source, "entries_ahead");
+  assert.equal(names(board.data).includes("Scratched Ahead"), false);
+  const shared = findEntry(board.data, "Fast Filly");
+  assert.equal(shared.sire, "Real Stallion");
+  assert.equal(shared.source, "formfav");
+  assert.equal(names(board.data).filter((name) => name === "Fast Filly").length, 1);
+
+  const pool = await game.loadBoardPool(ann);
+  assert.equal(pool.entries.some((entry) => entry.horseName === "Ahead Only"), true);
+  const picks = await call("/api/claim-game/picks?limit=20");
+  assert.equal(picks.status, 200, JSON.stringify(picks.data));
+  assert.equal(picks.data.updatedAt, picks.data.generatedAt);
+  assert.equal(Array.isArray(picks.data.nearMisses), true);
+});
+
+test("a missing entries_ahead_cards table does not crash the board or picks", async () => {
+  await db.query("drop table if exists public.entries_ahead_cards");
+  const board = await call("/api/claim-game/board");
+  assert.equal(board.status, 200, JSON.stringify(board.data));
+  assert.equal(names(board.data).includes("Fast Filly"), true);
+  assert.equal(names(board.data).includes("Ahead Only"), false);
+  const picks = await call("/api/claim-game/picks?limit=20");
+  assert.equal(picks.status, 200, JSON.stringify(picks.data));
+  assert.equal(Array.isArray(picks.data.picks), true);
+  assert.equal(picks.data.updatedAt, picks.data.generatedAt);
+});
+
 test("watchlist notes and sales or vet checks stay on the account", async () => {
   const past = await call("/api/claim-game/watchlist", {
     method: "POST",

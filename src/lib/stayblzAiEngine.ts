@@ -590,6 +590,31 @@ async function meter(user: User, feature: StayblzAiFeature, tokens: { inputToken
   return usage;
 }
 
+/** Current meter, without charging a run. Used when a briefing falls back to stored facts. */
+export async function usageSnapshot(user: User, feature: StayblzAiFeature): Promise<RunUsage> {
+  const status = await loadStatus(user);
+  assertAccess(status);
+  const pricing = stayblzAiPricing();
+  const prior = await periodRows(user.id);
+  if (prior.missing || prior.failed) throw new StayblzAiUnavailable();
+  const period = usageFrom(prior.rows, status.complimentary, pricing.includedCredits);
+  return {
+    ...period,
+    feature,
+    creditsUsedThisRun: 0,
+    overageCents: 0,
+    inputTokens: 0,
+    outputTokens: 0,
+    model: "stored-facts",
+    used: period.creditsUsed,
+    included: pricing.includedCredits,
+    remaining: period.creditsRemaining,
+    overage: period.overageRuns,
+    cycle: cycleLabel(),
+    byFeature: byFeature(prior.rows),
+  };
+}
+
 /** Calls the model, then meters the run. Refuses when the member has not unlocked Stayblz AI. */
 export async function runStayblzAi(user: User, feature: StayblzAiFeature, instructions: string, facts: unknown, options?: { timeoutMs?: number }) {
   const status = await loadStatus(user);

@@ -148,7 +148,7 @@ test("normalizeHorseSex maps stored codes and words cleanly", () => {
   assert.equal(rules.parseCareerStarts(null), null);
 });
 
-test("excluding geldings filters the full scored pool and backfills closest matches", () => {
+test("excluding geldings keeps only exact matches in picks and lists geldings as near misses", () => {
   const today = "2026-12-19";
   const board = [];
   for (let i = 0; i < 25; i++) {
@@ -180,13 +180,16 @@ test("excluding geldings filters the full scored pool and backfills closest matc
     minPicks: 10,
   });
   assert.equal(selected.picks.length, 20);
-  assert.equal(selected.picks.every((pick) => pick.sex !== "gelding" || pick.matchType === "closest"), true);
-  assert.equal(selected.picks.filter((pick) => pick.matchType === "exact").every((pick) => pick.sex !== "gelding"), true);
+  assert.equal(selected.picks.every((pick) => pick.sex !== "gelding" && pick.matchType === "exact"), true);
+  assert.equal(selected.nearMisses.every((pick) => pick.sex === "gelding" && pick.matchType === "closest"), true);
+  assert.equal(selected.nearMisses.length > 0, true);
   assert.equal(selected.rulesSummary.hasActiveRules, true);
+  assert.equal(selected.exactMatchCount, 20);
   assert.equal(selected.rulesSummary.exactMatchCount, 20);
-  assert.equal(selected.rulesSummary.closestMatchCount, 0);
+  assert.equal(selected.rulesSummary.closestMatchCount, selected.nearMisses.length);
   assert.equal(selected.rulesSummary.totalPoolCount >= 20, true);
   assert.equal(selected.picks.some((pick) => /^Filly /.test(pick.horseName)), true);
+  assert.equal(selected.picks.some((pick) => /^Gelding /.test(pick.horseName)), false);
 });
 
 test("black-type, max starts, missedRules, and mostRestrictiveRule work together", () => {
@@ -210,15 +213,19 @@ test("black-type, max starts, missedRules, and mostRestrictiveRule work together
   });
 
   const byName = Object.fromEntries(selected.picks.map((pick) => [pick.horseName, pick]));
+  const nearByName = Object.fromEntries(selected.nearMisses.map((pick) => [pick.horseName, pick]));
+  assert.equal(selected.picks.every((pick) => pick.matchType === "exact"), true);
   assert.equal(byName["Own Only"].matchType, "exact");
   assert.deepEqual(byName["Own Only"].missedRules, []);
-  assert.equal(byName["Busy Horse"].matchType, "closest");
-  assert.equal(byName["Busy Horse"].missedRules.includes("14 starts (limit 10)"), true);
-  assert.equal(byName["Unknown Starts"].matchType, "closest");
-  assert.equal(byName["Unknown Starts"].missedRules.includes("Starts not on file"), true);
-  assert.equal(byName["Dam Only"].matchType, "closest");
-  assert.equal(byName["Dam Only"].missedRules.includes("No own black-type"), true);
-  assert.equal(byName["Pricey"].missedRules.some((line) => /\$25,000 tag \(limit \$15,000\)/.test(line)), true);
+  assert.equal(selected.picks.some((pick) => pick.horseName === "Busy Horse"), false);
+  assert.equal(nearByName["Busy Horse"].matchType, "closest");
+  assert.equal(nearByName["Busy Horse"].missedRules.includes("14 starts (limit 10)"), true);
+  assert.equal(nearByName["Unknown Starts"].matchType, "closest");
+  assert.equal(nearByName["Unknown Starts"].missedRules.includes("Starts not on file"), true);
+  assert.equal(nearByName["Dam Only"].matchType, "closest");
+  assert.equal(nearByName["Dam Only"].missedRules.includes("No own black-type"), true);
+  assert.equal(nearByName["Pricey"].missedRules.some((line) => /\$25,000 tag \(limit \$15,000\)/.test(line)), true);
+  assert.equal(selected.exactMatchCount, selected.picks.length);
   assert.equal(selected.rulesSummary.needsAdjustment, true);
   assert.equal(selected.rulesSummary.mostRestrictiveRule != null, true);
   assert.equal(["blackType", "maxStarts", "maxClaimPrice"].includes(selected.rulesSummary.mostRestrictiveRule.key), true);
@@ -226,7 +233,7 @@ test("black-type, max starts, missedRules, and mostRestrictiveRule work together
   assert.equal(selected.rulesSummary.ruleBreakdown.length >= 2, true);
 });
 
-test("full-pool backfill fills to 20 with closest matches when exact matches are scarce", () => {
+test("active scout rules keep exact matches in picks and put closest matches in nearMisses", () => {
   const today = "2026-12-19";
   const board = [];
   for (let i = 0; i < 3; i++) {
@@ -257,14 +264,30 @@ test("full-pool backfill fills to 20 with closest matches when exact matches are
     allowedSexes: ["colt_horse", "filly_mare"],
     minPicks: 10,
   });
-  assert.equal(selected.picks.length, 20);
+  assert.equal(selected.picks.length, 3);
+  assert.equal(selected.exactMatchCount, 3);
   assert.equal(selected.rulesSummary.exactMatchCount, 3);
-  assert.equal(selected.rulesSummary.closestMatchCount, 17);
-  assert.equal(selected.picks.filter((pick) => pick.matchType === "exact").length, 3);
-  assert.equal(selected.picks.filter((pick) => pick.matchType === "closest").length, 17);
+  assert.equal(selected.nearMisses.length, 20);
+  assert.equal(selected.rulesSummary.closestMatchCount, 20);
+  assert.equal(selected.picks.every((pick) => pick.matchType === "exact" && /^Exact /.test(pick.horseName)), true);
+  assert.equal(selected.nearMisses.every((pick) => pick.matchType === "closest" && /^Closest /.test(pick.horseName)), true);
   assert.equal(selected.rulesSummary.needsAdjustment, true);
   assert.equal(selected.rulesSummary.mostRestrictiveRule.key, "allowedSexes");
   assert.match(selected.rulesSummary.mostRestrictiveRule.suggestion, /Including geldings adds/);
+});
+
+test("no active scout rules leaves nearMisses empty and keeps default picks", () => {
+  const today = "2026-12-19";
+  const board = [
+    entry({ horseName: "Open Filly", raceDate: today, raceNumber: 1, sex: "filly", earningsToTag: 4, ownBlackType: true }),
+    entry({ horseName: "Open Gelding", raceDate: today, raceNumber: 2, sex: "gelding", earningsToTag: 3, ownBlackType: true }),
+  ];
+  const selected = picks.selectClaimPicks(board, [], today, 20, rules.DEFAULT_SCOUT_RULES);
+  assert.equal(selected.rulesSummary.hasActiveRules, false);
+  assert.deepEqual(selected.nearMisses, []);
+  assert.equal(selected.picks.length, 2);
+  assert.equal(selected.exactMatchCount, 2);
+  assert.equal(selected.picks.every((pick) => pick.matchType === "exact"), true);
 });
 
 before(async () => {
@@ -416,11 +439,10 @@ test("preferences endpoints persist scout rules and picks honor a query override
   assert.equal(listed.status, 200, JSON.stringify(listed.data));
   assert.equal(listed.data.rulesSummary.hasActiveRules, true);
   assert.equal(listed.data.picks.some((pick) => pick.horseName === "Rule Filly"), true);
-  assert.equal(
-    listed.data.picks.find((pick) => pick.horseName === "Rule Gelding")?.matchType === "closest" ||
-      !listed.data.picks.some((pick) => pick.horseName === "Rule Gelding"),
-    true,
-  );
+  assert.equal(listed.data.picks.some((pick) => pick.horseName === "Rule Gelding"), false);
+  assert.equal(listed.data.nearMisses.some((pick) => pick.horseName === "Rule Gelding"), true);
+  assert.equal(listed.data.exactMatchCount, listed.data.picks.length);
+  assert.equal(listed.data.updatedAt, listed.data.generatedAt);
 
   const preview = await call("/api/claim-game/picks?limit=20&allowedSexes=colt_horse,filly_mare,gelding&blackType=any&maxStarts=&maxClaimPrice=");
   assert.equal(preview.status, 200, JSON.stringify(preview.data));
