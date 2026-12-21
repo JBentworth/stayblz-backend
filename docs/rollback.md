@@ -555,6 +555,12 @@ Undo, with Jason's approval, after online resolve is off:
 
 The down file drops the fetch cache and the name, image, and covering-sire columns on the hip index. It does not delete catalog pages, user accounts, or horse records.
 
+## Catalog name-only discovery
+
+Pre-merge `main` on 2026-12-21 was `869efe9`. A bare horse name on `/auction/catalog/built` reads Fasig-Tipton and Keeneland public JSON when the hip index has no exact match, stores the hips, and opens the newest sale first. `GET /api/catalog/built` includes `otherSales`. `GET /api/catalog/built/pdf?hipId=` streams the official PDF inline from an allowlisted HTTPS auction-house URL. `npm run catalog:houses -- --yes` indexes about 8 years. The daily sync stops when `HOUSE_JSON_SYNC=off`. No migration.
+
+To roll this back, deploy `869efe9` and reload. Indexed hip rows can stay.
+
 ## Stayblz catalog page
 
 `FEATURE_CATALOG_ANY_HORSE` is off unless it is exactly `on`. Off means `GET /api/catalog/built` answers 404. The sale index and the online resolver keep working. Set it to `off` and restart to hide the built page. Nothing is deleted.

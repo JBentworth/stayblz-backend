@@ -323,7 +323,6 @@ async function onlineHits(fields: { q: string; name: string; sire: string; dam: 
       return { hits: [], status: "miss" };
     }
   }
-  if (!ask.sire || !ask.dam) return { hits: [], status: "ready" };
   return { hits: [], status: scheduleResolve(ask) ? "pending" : "miss" };
 }
 
@@ -355,7 +354,7 @@ function arrangeHits(ask: { name: string; sire: string; dam: string; year: numbe
   const found = kept.some((row) => row.kind === "found");
   const visible = pending && !found ? [] : kept;
   return visible
-    .sort((a, b) => ownRank(ask, factOf(a.hit)) - ownRank(ask, factOf(b.hit)) || a.hit.hip.localeCompare(b.hit.hip))
+    .sort((a, b) => String(b.hit.saleDate ?? "").localeCompare(String(a.hit.saleDate ?? "")) || ownRank(ask, factOf(a.hit)) - ownRank(ask, factOf(b.hit)) || a.hit.hip.localeCompare(b.hit.hip))
     .map((row) => ({ ...row.hit, identity: row.kind === "found" ? "exact" as const : "suggested" as const }));
 }
 
@@ -382,7 +381,7 @@ function qhHit(hit: QhSearchHit): CatalogHit {
   };
 }
 
-/** One search row per horse. A later sale of the same sire, dam, and foal year stays behind the first hit. */
+/** One search row per horse. The most recent sale of that horse is the row that stays. */
 export function groupCatalogHits(hits: CatalogHit[]): CatalogHit[] {
   const order: string[] = [];
   const byKey = new Map<string, CatalogHit>();
@@ -394,17 +393,30 @@ export function groupCatalogHits(hits: CatalogHit[]): CatalogHit[] {
       auctionNameKey(hit.dam),
       hit.foalingYear ?? "",
     ].join("|");
-    const have = byKey.get(key);
+    const loose = [
+      hit.breed ?? "TB",
+      auctionNameKey(printedName(hit)),
+      auctionNameKey(hit.sire),
+      auctionNameKey(hit.dam),
+    ].join("|");
+    const haveKey = byKey.has(key) ? key : [...byKey.keys()].find((item) => item.startsWith(`${loose}|`) && yearsFit(byKey.get(item)?.foalingYear ?? null, hit.foalingYear ?? null));
+    const have = haveKey ? byKey.get(haveKey) : undefined;
     if (!have) {
       order.push(key);
       byKey.set(key, { ...hit, sire: hit.sire || "", dam: hit.dam || "", foalingYear: hit.foalingYear ?? null });
       continue;
     }
-    if (have.foalingYear == null && hit.foalingYear != null) have.foalingYear = hit.foalingYear;
-    if (!have.sire && hit.sire) have.sire = hit.sire;
-    if (!have.dam && hit.dam) have.dam = hit.dam;
+    const keep = String(hit.saleDate ?? "") > String(have.saleDate ?? "") ? { ...hit, sire: hit.sire || have.sire, dam: hit.dam || have.dam, foalingYear: hit.foalingYear ?? have.foalingYear } : have;
+    if (keep.foalingYear == null && hit.foalingYear != null) keep.foalingYear = hit.foalingYear;
+    if (!keep.sire && hit.sire) keep.sire = hit.sire;
+    if (!keep.dam && hit.dam) keep.dam = hit.dam;
+    byKey.set(haveKey!, keep);
   }
   return order.map((key) => byKey.get(key)!);
+}
+
+function yearsFit(left: number | null, right: number | null): boolean {
+  return left == null || right == null || left === right;
 }
 
 function dedupeCatalog(rows: CatalogHit[]): CatalogHit[] {

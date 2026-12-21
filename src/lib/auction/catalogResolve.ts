@@ -18,6 +18,7 @@ import {
   type DigitalListing,
   type PrintedPage,
 } from "./fasigDigital";
+import { resolveHouseJson, sortBySaleDateDesc, type HouseHip } from "./houseJsonSync";
 
 export type ResolveAsk = { name: string; sire: string; dam: string; year: number | null };
 
@@ -61,17 +62,23 @@ export async function resolveOnline(ask: ResolveAsk): Promise<ResolveHit[]> {
     }
   }
   const fetched = await fetchCatalogs(ask);
-  if (keyOk(key) && fetched.hits.length) {
-    await writeCache(key, fetched.hits).catch(() => undefined);
-    await rememberExact(fetched.hits).catch(() => undefined);
+  const hits = sortBySaleDateDesc(fetched.hits);
+  if (keyOk(key) && hits.length) {
+    await writeCache(key, hits).catch(() => undefined);
+    await rememberExact(hits).catch(() => undefined);
   }
-  return fetched.hits;
+  return hits;
 }
 
 async function fetchCatalogs(ask: ResolveAsk): Promise<{ hits: ResolveHit[]; sawCatalog: boolean }> {
   const fetchedAt = new Date().toISOString();
   let sawCatalog = false;
   const facts: CatalogFact[] = [];
+  const houseHits = (await resolveHouseJson(ask).catch(() => [] as HouseHip[])).map((hip) => hitFromHouse(hip, fetchedAt, ask));
+  if (houseHits.length) sawCatalog = true;
+  if (houseHits.some((hit) => hit.identity === "exact") && auctionNameKey(ask.name) && !ask.sire && !ask.dam) {
+    return { hits: houseHits, sawCatalog };
+  }
   const extras = new Map<string, { price: string; buyer: string; coveringSire: string; imageUrl: string; color: string; sex: string; seller: string }>();
   const year = new Date().getUTCFullYear();
   for (const eventYear of [year, year - 1]) {
@@ -150,9 +157,49 @@ async function fetchCatalogs(ask: ResolveAsk): Promise<{ hits: ResolveHit[]; saw
     }
   }
   const chosen = chooseCatalog(ask, facts);
-  if (!chosen) return { hits: [], sawCatalog };
-  const extra = extras.get(chosen.fact.url);
-  return { hits: [hitFrom(chosen.fact, chosen.kind, extra, fetchedAt, ask)], sawCatalog };
+  const existing = chosen ? [hitFrom(chosen.fact, chosen.kind, extras.get(chosen.fact.url), fetchedAt, ask)] : [];
+  const hits = mergeHits([...houseHits, ...existing]);
+  if (!hits.length) return { hits: [], sawCatalog };
+  return { hits, sawCatalog };
+}
+
+function hitFromHouse(hip: HouseHip, fetchedAt: string, ask: ResolveAsk): ResolveHit {
+  const displayName = hip.horseName || [hip.sire, hip.dam].filter(Boolean).join(" – ") + (hip.foalYear ? `, ${hip.foalYear}` : "");
+  const lines = [
+    line("Hip", hip.hip, hip.catalogUrl, fetchedAt),
+    hip.horseName ? line("Name", hip.horseName, hip.catalogUrl, fetchedAt) : null,
+    line("Sire", hip.sire, hip.catalogUrl, fetchedAt),
+    line("Dam", hip.dam, hip.catalogUrl, fetchedAt),
+    hip.foalYear ? line("Foaled", String(hip.foalYear), hip.catalogUrl, fetchedAt) : null,
+    hip.sex ? line("Sex", hip.sex, hip.catalogUrl, fetchedAt) : null,
+    hip.color ? line("Color", hip.color, hip.catalogUrl, fetchedAt) : null,
+    hip.consignor ? line("Consignor", hip.consignor, hip.catalogUrl, fetchedAt) : null,
+  ].filter((row): row is ResolveLine => !!row && !!row.value);
+  const named = !!hip.horseName && auctionNameKey(hip.horseName) === auctionNameKey(ask.name || hip.horseName);
+  return {
+    identity: named || (!ask.name && !!ask.sire && !!ask.dam) ? "exact" : hip.horseName ? "exact" : "suggested",
+    note: "",
+    reason: named ? "exact" : "parents",
+    displayName,
+    hip: hip.hip,
+    sale: hip.saleName,
+    saleDate: hip.saleDate,
+    sire: hip.sire,
+    dam: hip.dam,
+    foalingYear: hip.foalYear,
+    officialCatalogUrl: hip.catalogUrl,
+    imageUrl: "",
+    lines,
+  };
+}
+
+function mergeHits(hits: ResolveHit[]): ResolveHit[] {
+  const kept: ResolveHit[] = [];
+  for (const hit of sortBySaleDateDesc(hits)) {
+    if (kept.some((have) => have.officialCatalogUrl === hit.officialCatalogUrl || (have.hip === hit.hip && have.sale === hit.sale))) continue;
+    kept.push(hit);
+  }
+  return kept;
 }
 
 async function octoberYearlings(saleYear: number): Promise<{ sale: string; url: string; pages: (PrintedPage & { url?: string })[]; saw: boolean }> {
@@ -344,7 +391,8 @@ export async function rememberExact(hits: ResolveHit[]): Promise<void> {
     } catch {
       continue;
     }
-    if (!host.endsWith("fasigtipton.com")) continue;
+    const house = catalogHouse(host);
+    if (!house) continue;
     const saleCode = saleCodeFor(hit.officialCatalogUrl, hit.hip);
     const parents = auctionNameKey(`${hit.sire} ${hit.dam}`);
     const called = auctionNameKey(hit.displayName);
@@ -352,9 +400,10 @@ export async function rememberExact(hits: ResolveHit[]): Promise<void> {
     const line = (label: string) => hit.lines.find((row) => row.label === label)?.value ?? "";
     const image = hit.imageUrl.startsWith("https://") && hit.imageUrl.length <= 500 ? hit.imageUrl : "";
     const row = {
-      house: "fasig",
+      house,
       sale_code: saleCode,
       sale_name: hit.sale.slice(0, 160),
+      sale_date: hit.saleDate,
       hip: hit.hip,
       sire: hit.sire.slice(0, 80),
       dam: hit.dam.slice(0, 80),
@@ -381,11 +430,20 @@ export async function rememberExact(hits: ResolveHit[]): Promise<void> {
   }
 }
 
+function catalogHouse(host: string): "fasig" | "keeneland" | null {
+  const name = host.toLowerCase().replace(/\.$/, "");
+  if (name === "fasigtipton.com" || name.endsWith(".fasigtipton.com")) return "fasig";
+  if (name === "keeneland.com" || name.endsWith(".keeneland.com")) return "keeneland";
+  return null;
+}
+
 function saleCodeFor(url: string, hip: string): string {
   const entry = url.match(/\/sales\/entry\/(\d+)/);
   if (entry) return `d${entry[1]}`.slice(0, 40);
   const book = url.match(/\/catalogs\/(\d{4})\/(\d{4})\//);
   if (book) return `${book[1]}${book[2]}`.slice(0, 40);
+  const keeneland = url.match(/\/sales\/([A-Za-z0-9_-]+)\/pdfs\//i);
+  if (keeneland) return keeneland[1]!.slice(0, 40);
   return `h${hip}`.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 40) || "hip";
 }
 

@@ -1,0 +1,58 @@
+[
+  {
+    "sale_id": "202502",
+    "end_date": "09/21/2024",
+    "comparative_indicator": "N",
+    "sale_code": "202502",
+    "unformatted_begin_date": "2024-09-09 00:00:00.0",
+    "begin_date": "09/09/2024",
+    "sale_type": "Y",
+    "sale_description": "2024 September Yearling Sale",
+    "most_recent_session": "12",
+    "sale_name": "Sept 2024",
+    "number_of_sessions": "12",
+    "show_most_recent_session": "N"
+  },
+  {
+    "sale_id": "202402",
+    "end_date": "09/23/2023",
+    "comparative_indicator": "N",
+    "sale_code": "202402",
+    "unformatted_begin_date": "2023-09-11 00:00:00.0",
+    "begin_date": "09/11/2023",
+    "sale_type": "Y",
+    "sale_description": "2023 September Yearling Sale",
+    "most_recent_session": "12",
+    "sale_name": "Sept 2023",
+    "number_of_sessions": "12",
+    "show_most_recent_session": "N"
+  },
+  {
+    "sale_id": "202302",
+    "end_date": "09/24/2022",
+    "comparative_indicator": "N",
+    "sale_code": "202302",
+    "unformatted_begin_date": "2022-09-12 00:00:00.0",
+    "begin_date": "09/12/2022",
+    "sale_type": "Y",
+    "sale_description": "2022 September Yearling Sale",
+    "most_recent_session": "12",
+    "sale_name": "Sept 2022",
+    "number_of_sessions": "12",
+    "show_most_recent_session": "N"
+  },
+  {
+    "sale_id": "202202",
+    "end_date": "09/24/2021",
+    "comparative_indicator": "N",
+    "sale_code": "202202",
+    "unformatted_begin_date": "2021-09-13 00:00:00.0",
+    "begin_date": "09/13/2021",
+    "sale_type": "Y",
+    "sale_description": "2021 September Yearling Sale",
+    "most_recent_session": "11",
+    "sale_name": "Sept 2021",
+    "number_of_sessions": "12",
+    "show_most_recent_session": "N"
+  }
+]
