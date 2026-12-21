@@ -1,3 +1,9 @@
+# Claim Game board cache and in-memory entries
+
+Pre-merge `main` on 2026-12-21 was `3ee4cff`. The Claim Game board reads entries-ahead cards from memory as well as `entries_ahead_cards`. When catalog entries are empty, it uses upcoming meetings already in the FormFav index. A board with no horses is not kept for the 10-minute stale window. Entries-ahead refresh and a FormFav capture that stores new race forms clear the board cache. The warm build does not query the watchlist without a user id. No migration.
+
+To roll this back, deploy `3ee4cff` and reload. No tables change.
+
 # Horse public info without a stable, and Gemini web search
 
 Pre-merge `main` on 2026-12-21 was `d21424e`. An owner, co-owner, admin, or superadmin can call `POST /api/horses/lookup-public` and `POST /api/horses/:id/public-facts` with no stable selected. A blank `stableId` is ignored. Stable membership is checked only for a non-owner acting on a horse in that stable. Listing drafts follow the same rule. When `GEMINI_API_KEY` is set, horse web search uses Gemini Google Search grounding first and falls back to xAI `web_search` on `grok-4-fast-non-reasoning` (or `STAYBLZ_AI_WEB_SEARCH_MODEL`) when the chat model is `grok-3`. The Gemini key is not put in the URL. No migration.

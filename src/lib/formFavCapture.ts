@@ -6,7 +6,7 @@
  * One pass at a time. A race already stored is not fetched again, including after a restart.
  * FORMFAV_CAPTURE=off skips the schedule. Failures are counted and skipped.
  */
-import { archiveEnabled } from "./formFavArchive";
+import { archiveEnabled, settleFormFavArchive } from "./formFavArchive";
 import { FormFavError, fetchJson } from "./formFav";
 import * as idx from "./formFavIndex";
 import { supabase } from "./supabase";
@@ -29,11 +29,32 @@ export function resetFormFavCapture() {
   running = null;
 }
 
+async function invalidateClaimBoard() {
+  try {
+    const { clearClaimBoardCache } = await import("./claimGame.js");
+    clearClaimBoardCache();
+  } catch {
+    // A capture pass still finishes when the board cache cannot be cleared.
+  }
+}
+
 export function captureCards(): Promise<CaptureResult> {
   if (running) return running;
-  running = run().finally(() => {
-    running = null;
-  });
+  running = run()
+    .then(async (result) => {
+      if (result.races > 0) {
+        try {
+          await settleFormFavArchive();
+        } catch {
+          // The catalog write is best-effort. The board still rereads.
+        }
+        await invalidateClaimBoard();
+      }
+      return result;
+    })
+    .finally(() => {
+      running = null;
+    });
   return running;
 }
 
