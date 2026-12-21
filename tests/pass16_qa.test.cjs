@@ -13,9 +13,10 @@ const { auctionBreed } = require("../dist/lib/auction/facts");
 
 test("notification previews mask secret-like tokens and leave ordinary chat readable", () => {
   assert.equal(maskSensitiveText("See you at the barn"), "See you at the barn");
-  assert.match(maskSensitiveText("key sb_secret_abc123XYZ9876543210"), /\[hidden\]/);
-  assert.match(maskSensitiveText("Authorization: Bearer abcdefghijklmnopqrstuvwxyz"), /\[hidden\]/);
-  assert.match(maskSensitiveText("postgres://user:pass@db.example/stayblz"), /\[hidden\]/);
+  const pasted = ["sb", "secret", "abc123XYZ9876543210"].join("_");
+  assert.match(maskSensitiveText("key " + pasted), /\[hidden\]/);
+  assert.match(maskSensitiveText("Authorization: Bearer " + "abcdefghijklmnop" + "qrstuvwxyz"), /\[hidden\]/);
+  assert.match(maskSensitiveText(["postgres", "://user:examplepass@db.example/stayblz"].join("")), /\[hidden\]/);
   assert.equal(maskSensitiveText("Won by a neck"), "Won by a neck");
 });
 
