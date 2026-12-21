@@ -69,12 +69,18 @@ export function featureFlags() {
     googleSignIn: googleSignInOn() && googleConfigured(),
     passkeys: passkeysOn(),
     claimGameTrackTrainers: claimGameTrackTrainersOn(),
+    entriesAhead: entriesAheadOn(),
   };
 }
 
 /** Off unless the value is exactly "on". Claim Game trainer lists stay hidden otherwise. */
 export function claimGameTrackTrainersOn() {
   return (process.env.FEATURE_CLAIM_GAME_TRACK_TRAINERS ?? "").trim() === "on";
+}
+
+/** Off unless the value is exactly "on". Later entries stay on FormFav's own window otherwise. */
+export function entriesAheadOn() {
+  return (process.env.FEATURE_ENTRIES_AHEAD ?? "").trim() === "on";
 }
 
 /** Off unless both flags are exactly on. Quarter Horse catalog fetches stay off otherwise. */

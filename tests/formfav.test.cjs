@@ -326,6 +326,13 @@ test('bad requests are 400 and never reach FormFav', async () => {
   assert.equal(calls.length, 0);
 });
 
+test('with the entries-ahead flag off, a date 20 days ahead and a range longer than 7 days stay invalid', async () => {
+  delete process.env.FEATURE_ENTRIES_AHEAD;
+  assert.equal((await json('/meetings?from=' + iso(20), 400)).error, "That racing lookup isn't valid.");
+  assert.equal((await json('/meetings?from=' + iso(-10) + '&to=' + iso(-3), 400)).error, "That racing lookup isn't valid.");
+  assert.equal(calls.length, 0);
+});
+
 test('race data leaves checking after a bounded startup probe', async () => {
   formFav.setFormFavFetch(async (url) => {
     const u = new URL(url);

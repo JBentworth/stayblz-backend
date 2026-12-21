@@ -12,6 +12,7 @@ import {
   resolveClaiming,
 } from "./raceMoney";
 import type { ClaimValue } from "./claimGameValue";
+import { sexFromRaceConditions } from "./entriesEnrich";
 
 /**
  * Stayblz Claim Game. $99/month is Stayblz's own price for this subscription.
@@ -122,6 +123,10 @@ export interface BoardEntry {
   status: string | null;
   managerNotes: string | null;
   blackTypeNotes: string | null;
+  ownBlackType?: boolean;
+  ownBlackTypeText?: string | null;
+  damBlackType?: boolean;
+  damBlackTypeText?: string | null;
   sireBookNotes: string | null;
   riskNotes: string | null;
   trainer: string | null;
@@ -1380,6 +1385,10 @@ function entryBase(input: {
     status: null,
     managerNotes: null,
     blackTypeNotes: null,
+    ownBlackType: false,
+    ownBlackTypeText: null,
+    damBlackType: false,
+    damBlackTypeText: null,
     sireBookNotes: null,
     riskNotes: null,
     trainer: null,
@@ -1987,7 +1996,7 @@ async function buildSharedBoard(
     for (const race of aheadRaces(card.races)) {
       if (race.abandoned === true) continue;
       const raceNumber = Number.isInteger(Number(race.number)) ? Number(race.number) : null;
-      const texts = [race.raceClass, race.name, race.race_class];
+      const texts = [race.raceClass, race.name, race.race_class, race.conditions];
       const racePrice = wholePrice(race.claimingPrice ?? race.claiming_price);
       const runners = Array.isArray(race.runners) ? race.runners : [];
       for (const raw of runners) {
@@ -2006,13 +2015,24 @@ async function buildSharedBoard(
         const optional = isOptionalClaim(...texts);
         const maiden = isMaidenClaim(...texts);
         const entry = entryBase({ horseKey, horseName, raceDate, claimingPrice: price, source: "entries_ahead" });
+        const age = Number.isInteger(Number(runner.age)) && Number(runner.age) >= 1 && Number(runner.age) <= 30 ? Number(runner.age) : null;
         entry.sire = blank(runner.sire, 120);
+        entry.dam = blank(runner.dam, 120);
+        entry.damSire = blank(runner.damSire ?? runner.dam_sire, 120);
+        entry.age = age;
+        entry.sex = blank(runner.sex, 40) ?? sexFromRaceConditions(race.conditions ?? race.restrictions ?? race.raceClass ?? race.race_class, age);
+        entry.ownBlackType = runner.ownBlackType === true || runner.own_black_type === true;
+        entry.ownBlackTypeText = blank(runner.ownBlackTypeText ?? runner.own_black_type_text, 400);
+        entry.damBlackType = runner.damBlackType === true || runner.dam_black_type === true;
+        entry.damBlackTypeText = blank(runner.damBlackTypeText ?? runner.dam_black_type_text, 400);
+        if (entry.ownBlackType && !entry.ownBlackTypeText) entry.ownBlackTypeText = "Black type";
+        if (entry.damBlackType && !entry.damBlackTypeText) entry.damBlackTypeText = "Dam black type";
         entry.trackName = trackName;
         entry.trackSlug = trackSlug;
         entry.raceNumber = raceNumber;
         entry.postTime = blank(race.startTime ?? race.start_time, 40);
         entry.purse = wholePrice(race.purse);
-        entry.raceConditions = blank(race.raceClass ?? race.race_class ?? race.name, 500);
+        entry.raceConditions = blank(race.conditions ?? race.raceClass ?? race.race_class ?? race.name, 500);
         entry.isOptionalClaiming = optional;
         entry.optionalClaimingNote = optional ? OPTIONAL_NOTE : null;
         entry.claimingLabel = claimingLabelFor(price, optional, maiden && optional);
