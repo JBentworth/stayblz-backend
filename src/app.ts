@@ -55,6 +55,7 @@ import stableBillingRoutes from "./routes/stableBilling";
 import featureConsentRoutes from "./routes/featureConsents";
 import bankLinkRoutes, { plaidWebhookRouter } from "./routes/bankLink";
 import smsWebhookRoutes from "./routes/smsWebhook";
+import smsAlertRoutes from "./routes/smsAlerts";
 import { adminSmsRouter } from "./routes/smsBilling";
 import payRoutes from "./routes/pay";
 import adminBillingRoutes from "./routes/adminBilling";
@@ -328,6 +329,7 @@ app.use("/api/workspace/billing/feature-consents", requireAuth, requireStable, f
 app.use("/api/workspace/billing", requireAuth, requireStable, stableBillingRoutes);
 app.use("/api/plaid/webhook", plaidWebhookRouter);
 app.use("/api/sms", smsWebhookRoutes);
+app.use("/api/sms", smsAlertRoutes);
 app.use("/api/admin/sms", requireAuth, requireRole("admin"), adminSmsRouter);
 app.use("/api/pay", payRoutes);
 app.use("/api/my-racing", myRacingRoutes);

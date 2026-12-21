@@ -7,6 +7,7 @@ import { asyncRoute } from "../middleware/asyncRoute";
 import { isUuid as uuidOk } from "../middleware/stable";
 import type { StableRequest } from "../middleware/stable";
 import { assignNumber, clientThread, deliverText, smsUsage, textInvoice, SmsError } from "../lib/smsDelivery";
+import { assignStayblzSender, stayblzSender } from "../lib/smsAlerts";
 import { BillingError, billingErrorJson } from "../lib/billing/errors";
 import { roleRank } from "../lib/accounts";
 
@@ -161,6 +162,32 @@ adminSmsRouter.put(
         return;
       }
       const saved = await assignNumber(req.params.stableId, String(req.body?.from ?? ""), req.body?.telnyxPhoneNumberId ?? null, req.body?.messagingProfileId ?? null);
+      res.json(saved);
+    } catch (error) {
+      fail(res, error);
+    }
+  }),
+);
+adminSmsRouter.get(
+  "/stayblz",
+  asyncRoute(async (_req, res) => {
+    if ((process.env.FEATURE_SMS ?? "").trim() !== "on") {
+      res.status(404).json({ error: "Route not found.", code: "route_not_found" });
+      return;
+    }
+    const sender = await stayblzSender();
+    res.json({ from: sender?.from_e164 ?? null });
+  }),
+);
+adminSmsRouter.put(
+  "/stayblz",
+  asyncRoute(async (req, res) => {
+    if ((process.env.FEATURE_SMS ?? "").trim() !== "on") {
+      res.status(404).json({ error: "Route not found.", code: "route_not_found" });
+      return;
+    }
+    try {
+      const saved = await assignStayblzSender(String(req.body?.from ?? ""), req.body?.telnyxPhoneNumberId ?? null, req.body?.messagingProfileId ?? null);
       res.json(saved);
     } catch (error) {
       fail(res, error);
