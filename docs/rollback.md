@@ -1,8 +1,14 @@
 # Stayblz Data Results archive
 
-Pre-merge `main` on 2026-12-21 was `22a242f`. `GET /api/stayblz-data/results` returns stored charts for today through the past 14 days, including every track, a compact winner strip, and full finishing order, times, and payouts. Search is `GET /api/stayblz-data/results/search?q=`. Past results are not blocked when `FEATURE_ENTRIES_AHEAD` is off. The routes stay hidden unless `FEATURE_RESULTS_ARCHIVE` is exactly `on`. Migration `migrations/202612280012_results_archive.sql` is not applied. The down file is `migrations/202612280012_results_archive.down.sql`. Actions → "Enable results archive" applies that migration, sets the flag, and reloads. This change does not start that workflow.
+Pre-merge `main` on 2026-12-21 was `2524fee`. `GET /api/stayblz-data/results` returns stored charts for today through the past 14 days, including every track, a compact winner strip, and full finishing order, times, and payouts. Search is `GET /api/stayblz-data/results/search?q=`. Past results are not blocked when `FEATURE_ENTRIES_AHEAD` is off. The routes stay hidden unless `FEATURE_RESULTS_ARCHIVE` is exactly `on`. Migration `migrations/202612280012_results_archive.sql` is not applied. The down file is `migrations/202612280012_results_archive.down.sql`. Actions → "Enable results archive" applies that migration, sets the flag, and reloads. This change does not start that workflow.
 
-To roll this back, set `FEATURE_RESULTS_ARCHIVE` off and reload, or deploy `22a242f`. Drop `results_archive_races` and `results_archive_days` only after that deploy, and only with approval.
+To roll this back, set `FEATURE_RESULTS_ARCHIVE` off and reload, or deploy `2524fee`. Drop `results_archive_races` and `results_archive_days` only after that deploy, and only with approval.
+
+# Los Alamitos, Meadowlands, and Mohawk entries
+
+Pre-merge `main` on 2026-12-21 was `22a242f`. With `FEATURE_ENTRIES_AHEAD` exactly `on`, the entries refresh also reads the Los Alamitos free-program PDF, Meadowlands entries and program PDFs, and Woodbine Mohawk free-program PDFs. Los Alamitos stays race code `gallops`. Meadowlands and Mohawk are stored as `harness`, with `America/New_York` and `America/Toronto`. A missing or unreadable file skips that track only. Equibase is not requested. The manual workflow `.github/workflows/entries-ahead-enable.yml` applies `migrations/202612280011_entries_ahead.sql` and sets `FEATURE_ENTRIES_AHEAD`. The down file is `migrations/202612280011_entries_ahead.down.sql`.
+
+To turn the feature off, run that workflow with `off`. To roll the code back, deploy `22a242f` and reload. Drop the entries-ahead tables only after that deploy, and only with approval. The earlier Horse Racing Nation cards stay.
 
 # Stayblz AI race briefing US distances
 
