@@ -1,8 +1,14 @@
 # Member phone and Stayblz text alerts
 
-Pre-merge `main` on 2026-12-21 was `812f7160bd1bb59ccc732b5ac4c7272707e12fa7`. A signed-in member can save a mobile number and opt in to Stayblz alert texts, with a consent line, and opt out. Racing alerts, including a followed horse about to run, are texted from the Stayblz sending number with a link back into Stayblz. STOP and START on that number turn alert texts off and on. Barn texts stay on each barn's own number. `FEATURE_SMS` stays off unless it is exactly `on`. Migration `migrations/202612280010_member_sms_alerts.sql` is not applied by deploy. This change does not assign a sending number, does not turn the flag on, and does not send a text.
+Pre-merge `main` on 2026-12-21 was `8215815bf358fccc329214ccc2b7d3ad7d28d5d0`. A signed-in member can save a mobile number and opt in to Stayblz alert texts, with a consent line, and opt out. Racing alerts, including a followed horse about to run, are texted from the Stayblz sending number with a link back into Stayblz. STOP and START on that number turn alert texts off and on. Barn texts stay on each barn's own number. `FEATURE_SMS` stays off unless it is exactly `on`. Migration `migrations/202612280010_member_sms_alerts.sql` is not applied by deploy. This change does not assign a sending number, does not turn the flag on, and does not send a text.
 
-To roll this back, deploy `812f7160bd1bb59ccc732b5ac4c7272707e12fa7` and reload. Leave the new tables in place, or drop them later with `migrations/202612280010_member_sms_alerts.down.sql` after this code is no longer deployed. That down file does not drop barn texting tables, accounts, or saved bell alerts.
+To roll this back, deploy `8215815bf358fccc329214ccc2b7d3ad7d28d5d0` and reload. Leave the new tables in place, or drop them later with `migrations/202612280010_member_sms_alerts.down.sql` after this code is no longer deployed. That down file does not drop barn texting tables, accounts, or saved bell alerts.
+
+# Claim Game track trainers flag workflows
+
+Pre-merge `main` on 2026-12-21 was `812f7160bd1bb59ccc732b5ac4c7272707e12fa7`. Actions → "Turn on Claim Game track trainers" sets `FEATURE_CLAIM_GAME_TRACK_TRAINERS=on` in the API server `.env`, reloads pm2, and fails unless `GET /api/features` then reports `claimGameTrackTrainers: true`. Actions → "Turn off Claim Game track trainers" sets that same line to `off` and fails unless the flag then reports false. Both run only when started by hand. Each run copies `.env` first and changes no other flag. This change does not start either workflow.
+
+To roll this back, deploy `812f7160bd1bb59ccc732b5ac4c7272707e12fa7`. The workflow files leave with that deploy. If the flag was already turned on, run the off workflow before that deploy, or set `FEATURE_CLAIM_GAME_TRACK_TRAINERS` off and reload. No tables change.
 
 # Claim Game track trainers
 
