@@ -377,5 +377,5 @@ test("a missed daily index falls back to the track page and harness win place sh
   assert.equal(body.races[0].finishingOrder[0].name, "Laurel Winner");
   assert.equal(body.races[0].finishingOrder[0].jockey, "Laurel Jockey");
   assert.equal(body.races[0].trackCondition, "Fast");
-  assert.ok(fetched.includes("https://turfarchive.com/tracks/laurel-park/2026-12-20/"));
+  assert.ok(fetched.some((u) => { const p = new URL(u); return p.hostname === "turfarchive.com" && p.pathname === "/tracks/laurel-park/2026-12-20/"; }));
 });
