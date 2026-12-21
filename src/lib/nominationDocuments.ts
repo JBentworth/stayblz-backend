@@ -135,13 +135,14 @@ function officialView(row: Record<string, unknown>, url: string | null) {
 }
 
 function ownerView(row: Record<string, unknown>, url: string | null) {
+  const title = typeof row.title === "string" && row.title.trim() ? row.title.trim() : "Nomination copy";
   return {
     id: row.id,
     horseId: row.horse_id,
     raceId: row.race_id,
     nominationId: row.nomination_id,
     deadlineId: row.deadline_id,
-    title: row.title,
+    title,
     kind: row.kind,
     contentType: row.content_type,
     byteSize: row.byte_size,
@@ -350,13 +351,28 @@ export async function listOwnerDocuments(viewer: string, horseId: string, raceId
     if (!(err instanceof NominationError) || err.status !== 404) throw err;
   }
   if (nomination) {
-    return { documents: await withUrl(await ownerCopies({ nomination_id: String(nomination.id) }), ownerView), canDelete };
+    const horseName = opened.horse.name;
+    return {
+      documents: (await withUrl(await ownerCopies({ nomination_id: String(nomination.id) }), ownerView)).map((row) => ({ ...(row as Record<string, unknown>), horseName })),
+      canDelete,
+      horseId,
+      horseName,
+    };
   }
   if (!isUuid(raceId)) throw new NominationError(404, "That nomination was not found.", "not_found");
   const race = await supabase.from("nomination_races").select("id").eq("id", raceId).maybeSingle();
   if (race.error) throw new NominationError(503, "Nominations are unavailable.", "unavailable");
-  if (!race.data) throw new NominationError(404, "That nomination was not found.", "not_found");
-  return { documents: await withUrl(await ownerCopies({ horse_id: horseId, race_id: raceId }), ownerView), canDelete };
+  if (!race.data) {
+    const catalog = await loadCatalog(false);
+    if (!catalog.races.some((row) => row.id === raceId)) throw new NominationError(404, "That nomination was not found.", "not_found");
+  }
+  const horseName = opened.horse.name;
+  return {
+    documents: (await withUrl(await ownerCopies({ horse_id: horseId, race_id: raceId }), ownerView)).map((row) => ({ ...(row as Record<string, unknown>), horseName })),
+    canDelete,
+    horseId,
+    horseName,
+  };
 }
 
 export async function addOwnerDocument(viewer: string, horseId: string, raceId: string, input: { title: string; kind: string; deadlineId?: string | null; body: Buffer }) {

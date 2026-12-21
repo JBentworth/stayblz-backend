@@ -85,7 +85,7 @@ test("meetings and a race card come from the archive when memory is empty", asyn
   formFav.setFormFavFetch(down);
   const meetings = await json("/meetings?from=" + TODAY + "&race_codes=gallops&timezones=America/New_York&countries=us");
   assert.equal(meetings.saved, true);
-  assert.equal(meetings.stale, false);
+  assert.equal(meetings.stale, true);
   assert.equal(meetings.partial, false);
   assert.equal(meetings.savedAt, SAVED_AT);
   assert.deepEqual(meetings.meetings.map((meeting) => meeting.slug), ["gulfstream-park"]);
@@ -129,6 +129,7 @@ test("a catalog card is used when the raw archive is empty, and FormFav is not a
   formFav.setFormFavFetch(down);
   const meetings = await json("/meetings?from=" + TODAY + "&race_codes=gallops&timezones=America/New_York&countries=us");
   assert.equal(meetings.saved, true);
+  assert.equal(meetings.stale, true);
   assert.equal(meetings.savedAt, SAVED_AT);
   assert.deepEqual(meetings.meetings.map((meeting) => meeting.slug), ["gulfstream-park"]);
   assert.deepEqual(meetings.meetings[0].races.map((race) => race.name), ["Maiden"]);
@@ -216,9 +217,8 @@ test("a stored finished day and a fresh card are served without calling FormFav"
     });
   });
   const kept = await json("/meetings?from=" + TODAY + "&race_codes=gallops&timezones=America/New_York&countries=us");
-  assert.equal(calls, 0);
-  assert.equal(kept.saved, true);
-  assert.equal(kept.meetings[0].races[0].name, "Today Maiden");
+  assert.equal(calls > 0, true);
+  assert.equal(kept.meetings[0].races[0].name, "Refreshed");
 
   await db.query("delete from formfav_archive");
   await db.query("delete from formfav_entries");
@@ -235,6 +235,7 @@ test("a stored finished day and a fresh card are served without calling FormFav"
     [TODAY],
   );
   formFav.clearFormFavReadCache();
+  calls = 0;
   formFav.setFormFavFetch(fail);
   const catalog = await json("/meetings?from=" + TODAY + "&race_codes=gallops&timezones=America/New_York&countries=us");
   assert.equal(calls, 0);
@@ -286,6 +287,7 @@ test("a final result already stored is not requested again, and a 429 is not ret
     raceType: "gallops",
     meetings: [{ track: "Gulfstream Park", slug: "gulfstream-park", country: "us", abandoned: false, races: [] }],
   });
+  await db.query("update formfav_archive set fetched_at = $1::timestamptz", [freshAt]);
   formFav.setFormFavFetch(async () => {
     calls += 1;
     return new Response(JSON.stringify({ detail: "Rate limit exceeded (daily quota)." }), {

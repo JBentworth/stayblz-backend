@@ -8,6 +8,7 @@ import { text } from "../lib/workspace";
 import { presenceParam, touch } from "../lib/presence";
 import { bumpChat, bumpPeople, deliveredTo, liveParams, personVersion, waitForPerson } from "../lib/chatLive";
 import { rememberUser } from "../lib/userCache";
+import { maskAlertPayload } from "../lib/secretMask";
 import { chatError, chatRoutes, loadThread } from "./chat";
 import chatPeople from "./chatPeople";
 import { notifyPerson } from "../lib/chatAlerts";
@@ -118,7 +119,7 @@ router.get(
     res.json({
       ...data,
       incoming: incoming.error ? [] : (incoming.data ?? []),
-      alerts: alerts.error ? [] : (alerts.data?.items ?? []),
+      alerts: alerts.error ? [] : ((maskAlertPayload(alerts.data?.items ?? []) as unknown[]) ?? []),
       alertsUnread: alerts.error ? null : (alerts.data?.unread ?? 0),
       now,
       uv,
