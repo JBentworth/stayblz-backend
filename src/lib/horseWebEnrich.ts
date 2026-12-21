@@ -7,6 +7,12 @@ import { webSearchEnabled } from "./stayblzAiSearch";
  * xAI live web_search is the fallback. Equibase public pages are allowed.
  * A timeout, a missing key, or invalid JSON returns nothing.
  * Test mode stays offline unless STAYBLZ_AI_WEB_SEARCH is exactly on and fetch is mocked.
+ *
+ * Spend guards: a per-horse result cache (HORSE_WEB_CACHE_TTL_MS, default 24h; empty
+ * results stay for 2h), one in-flight search per horse, a per-user daily live lookup
+ * cap (HORSE_WEB_USER_DAILY_CAP, default 25), and global daily caps on Gemini
+ * (HORSE_WEB_GEMINI_DAILY_CAP, default 500) and paid xAI (HORSE_WEB_XAI_DAILY_CAP,
+ * default 50; 0 turns the paid fallback off). Caps roll over at UTC midnight.
  */
 
 const DEFAULT_TIMEOUT_MS = 25_000;
@@ -20,6 +26,13 @@ export type HorseWebQuery = {
   foalingYear?: number | null;
   sex?: string | null;
   color?: string | null;
+  registrationNumber?: string | null;
+};
+
+export type HorseWebSkipReason = "user_daily_cap" | "provider_daily_cap";
+
+export type HorseWebLookupOptions = {
+  userId?: string | null;
 };
 
 export type HorseWebRace = {
@@ -62,6 +75,7 @@ export type HorseWebProfile = {
   referenceLinks: HorseWebLink[];
   sources: string[];
   searchSource: "gemini" | "xai" | null;
+  skippedReason: HorseWebSkipReason | null;
 };
 
 const EMPTY: HorseWebProfile = {
@@ -93,6 +107,7 @@ const EMPTY: HorseWebProfile = {
   referenceLinks: [],
   sources: [],
   searchSource: null,
+  skippedReason: null,
 };
 
 function timeoutMs() {
@@ -248,6 +263,7 @@ export function parseHorseWebProfile(raw: string): HorseWebProfile | null {
     referenceLinks: links,
     sources: sources.length ? sources : links.map((link) => link.label),
     searchSource: null,
+    skippedReason: null,
   };
 }
 
@@ -416,27 +432,215 @@ async function searchXai(prompt: string, signal: AbortSignal): Promise<HorseWebP
   return profile ? noteSource(profile, "xai", "xAI web search") : EMPTY;
 }
 
-/** Search public pages for one horse. Unknown stays empty. Gemini first, then xAI. */
-export async function searchPublicHorseProfile(query: HorseWebQuery): Promise<HorseWebProfile> {
-  const name = text(query.name, 80);
-  if (!name || !searchAllowed()) return EMPTY;
-  if (!geminiKey() && !webSearchEnabled()) return EMPTY;
+const DEFAULT_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+const EMPTY_CACHE_TTL_MS = 2 * 60 * 60 * 1000;
+const CACHE_MAX = 2000;
+const USER_BUCKET_MAX = 5000;
+const DEFAULT_USER_DAILY_CAP = 25;
+const DEFAULT_GEMINI_DAILY_CAP = 500;
+const DEFAULT_XAI_DAILY_CAP = 50;
+
+type DayCount = { day: string; count: number };
+type CacheEntry = { profile: HorseWebProfile; expires: number };
+
+const resultCache = new Map<string, CacheEntry>();
+const inflight = new Map<string, Promise<HorseWebProfile>>();
+const spend = {
+  gemini: { day: "", count: 0 } as DayCount,
+  xai: { day: "", count: 0 } as DayCount,
+  users: new Map<string, DayCount>(),
+};
+
+function blankProfile(skippedReason: HorseWebSkipReason | null = null): HorseWebProfile {
+  return { ...EMPTY, raceHistory: [], referenceLinks: [], sources: [], skippedReason };
+}
+
+function cloneProfile(profile: HorseWebProfile): HorseWebProfile {
+  return structuredClone(profile);
+}
+
+function utcDay(now = Date.now()) {
+  return new Date(now).toISOString().slice(0, 10);
+}
+
+function roll(counter: DayCount, now = Date.now()) {
+  const day = utcDay(now);
+  if (counter.day !== day) {
+    counter.day = day;
+    counter.count = 0;
+  }
+  return counter;
+}
+
+function envCount(name: string, fallback: number) {
+  const raw = (process.env[name] ?? "").trim();
+  if (!raw) return fallback;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < 0) return fallback;
+  return Math.floor(n);
+}
+
+function positiveTtl() {
+  const ttl = envCount("HORSE_WEB_CACHE_TTL_MS", DEFAULT_CACHE_TTL_MS);
+  return Math.min(ttl, 7 * DEFAULT_CACHE_TTL_MS);
+}
+
+function normalizePart(value: unknown, max: number) {
+  if (typeof value === "number" && Number.isFinite(value)) value = String(value);
+  if (typeof value !== "string") return "";
+  return value
+    .replace(/['’.]/g, "")
+    .replace(/[^A-Za-z0-9]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase()
+    .slice(0, max);
+}
+
+function normalizeReg(value: unknown) {
+  if (typeof value === "number" && Number.isFinite(value)) value = String(value);
+  if (typeof value !== "string") return "";
+  return value.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 40);
+}
+
+/** Name plus breed, registration number, sire, and dam. Year, sex, and color stay out of the key. */
+function cacheKey(query: HorseWebQuery) {
+  const name = normalizePart(query.name, 80);
+  if (!name) return null;
+  return [name, normalizePart(query.breed, 60), normalizeReg(query.registrationNumber), normalizePart(query.sire, 80), normalizePart(query.dam, 80)].join("|");
+}
+
+function readCache(key: string) {
+  const entry = resultCache.get(key);
+  if (!entry) return null;
+  if (entry.expires <= Date.now()) {
+    resultCache.delete(key);
+    return null;
+  }
+  resultCache.delete(key);
+  resultCache.set(key, entry);
+  return cloneProfile(entry.profile);
+}
+
+function writeCache(key: string, profile: HorseWebProfile) {
+  const ttl = profile.used ? positiveTtl() : Math.min(EMPTY_CACHE_TTL_MS, positiveTtl());
+  if (ttl <= 0) return;
+  const stored = cloneProfile({ ...profile, skippedReason: null });
+  resultCache.delete(key);
+  resultCache.set(key, { profile: stored, expires: Date.now() + ttl });
+  while (resultCache.size > CACHE_MAX) {
+    const oldest = resultCache.keys().next().value;
+    if (oldest === undefined) break;
+    resultCache.delete(oldest);
+  }
+}
+
+function takeProvider(kind: "gemini" | "xai") {
+  const limit = kind === "gemini" ? envCount("HORSE_WEB_GEMINI_DAILY_CAP", DEFAULT_GEMINI_DAILY_CAP) : envCount("HORSE_WEB_XAI_DAILY_CAP", DEFAULT_XAI_DAILY_CAP);
+  if (limit <= 0) return false;
+  const counter = roll(spend[kind]);
+  if (counter.count >= limit) return false;
+  counter.count += 1;
+  return true;
+}
+
+function takeUserSlot(userId: string) {
+  const limit = envCount("HORSE_WEB_USER_DAILY_CAP", DEFAULT_USER_DAILY_CAP);
+  if (limit <= 0) return false;
+  const existing = spend.users.get(userId);
+  const counter = roll(existing ?? { day: "", count: 0 });
+  if (counter.count >= limit) {
+    spend.users.delete(userId);
+    spend.users.set(userId, counter);
+    return false;
+  }
+  counter.count += 1;
+  spend.users.delete(userId);
+  spend.users.set(userId, counter);
+  while (spend.users.size > USER_BUCKET_MAX) {
+    const oldest = spend.users.keys().next().value;
+    if (oldest === undefined || oldest === userId) break;
+    spend.users.delete(oldest);
+  }
+  return true;
+}
+
+function refundUserSlot(userId: string | null | undefined) {
+  if (!userId) return;
+  const counter = spend.users.get(userId);
+  if (!counter || counter.count <= 0) return;
+  counter.count -= 1;
+}
+
+/** Clears cache, in-flight searches, and daily counters. No-op outside tests. */
+export function resetHorseWebSpendForTests() {
+  if (process.env.NODE_ENV !== "test") return;
+  resultCache.clear();
+  inflight.clear();
+  spend.gemini = { day: "", count: 0 };
+  spend.xai = { day: "", count: 0 };
+  spend.users.clear();
+}
+
+async function runLiveSearch(query: HorseWebQuery, name: string, key: string | null, userId: string | null): Promise<HorseWebProfile> {
   const prompt = promptFor(query, name);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs());
+  let attempted = false;
+  const remember = (profile: HorseWebProfile) => {
+    if (key) writeCache(key, profile);
+    return profile.skippedReason ? profile : cloneProfile(profile);
+  };
   try {
     if (geminiKey()) {
-      try {
-        const gemini = await searchGemini(prompt, controller.signal);
-        if (gemini.used) return gemini;
-      } catch (error) {
-        if (aborted(error)) return EMPTY;
+      if (takeProvider("gemini")) {
+        attempted = true;
+        try {
+          const gemini = await searchGemini(prompt, controller.signal);
+          if (gemini.used) return remember(gemini);
+        } catch (error) {
+          if (aborted(error)) return remember(blankProfile());
+        }
       }
     }
-    return await searchXai(prompt, controller.signal);
+    if (!webSearchEnabled() || !takeProvider("xai")) {
+      if (!attempted) {
+        refundUserSlot(userId);
+        console.warn("[horse-web] skipped provider_daily_cap");
+        return blankProfile("provider_daily_cap");
+      }
+      return remember(blankProfile());
+    }
+    attempted = true;
+    const found = await searchXai(prompt, controller.signal);
+    return remember(found.used ? found : blankProfile());
   } catch {
-    return EMPTY;
+    return remember(blankProfile());
   } finally {
     clearTimeout(timer);
   }
+}
+
+/** Search public pages for one horse. Unknown stays empty. Gemini first, then xAI. */
+export async function searchPublicHorseProfile(query: HorseWebQuery, options?: HorseWebLookupOptions): Promise<HorseWebProfile> {
+  const name = text(query.name, 80);
+  if (!name || !searchAllowed()) return blankProfile();
+  if (!geminiKey() && !webSearchEnabled()) return blankProfile();
+  const key = cacheKey({ ...query, name });
+  if (key) {
+    const cached = readCache(key);
+    if (cached) return cached;
+    const pending = inflight.get(key);
+    if (pending) return cloneProfile(await pending);
+  }
+  const userId = text(options?.userId, 80);
+  if (userId && !takeUserSlot(userId)) {
+    console.warn("[horse-web] skipped user_daily_cap");
+    return blankProfile("user_daily_cap");
+  }
+  const run = runLiveSearch(query, name, key, userId).finally(() => {
+    if (key) inflight.delete(key);
+  });
+  if (key) inflight.set(key, run);
+  return cloneProfile(await run);
 }

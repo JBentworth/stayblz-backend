@@ -1,6 +1,6 @@
 import { supabase } from "./supabase";
 import { auctionBreed, auctionNameKey } from "./auction/facts";
-import { searchPublicHorseProfile, type HorseWebLink, type HorseWebProfile, type HorseWebRace } from "./horseWebEnrich";
+import { searchPublicHorseProfile, type HorseWebLink, type HorseWebProfile, type HorseWebRace, type HorseWebSkipReason } from "./horseWebEnrich";
 
 /**
  * Verified public facts for one horse, read only from Stayblz tables.
@@ -59,6 +59,8 @@ export type PublicFactsResult = {
   referenceLinks: HorseWebLink[];
   profileFields: Record<string, string | number | null>;
   searchSource: string | null;
+  liveWebSkipped: HorseWebSkipReason | null;
+  liveWebNote: string | null;
 };
 
 const PROFILE_FIELDS = ["breed", "sex", "foalYear", "color", "sire", "dam", "damSire", "trainer", "location"] as const;
@@ -528,6 +530,8 @@ export async function loadPublicHorseFacts(query: PublicFactsQuery): Promise<Pub
     referenceLinks: [],
     profileFields: {},
     searchSource: null,
+    liveWebSkipped: null,
+    liveWebNote: null,
   };
   if (!name) return empty;
   const ask: PublicFactsQuery = {
@@ -579,6 +583,8 @@ export async function loadPublicHorseFacts(query: PublicFactsQuery): Promise<Pub
     referenceLinks: [],
     profileFields: profileFieldsFrom(suggestions, null),
     searchSource: null,
+    liveWebSkipped: null,
+    liveWebNote: null,
   };
 }
 
@@ -625,23 +631,37 @@ function profileFieldsFrom(suggestions: PublicFactsResult["suggestions"], web: H
   return fields;
 }
 
+function liveWebNote(reason: HorseWebSkipReason | null) {
+  if (reason === "user_daily_cap") return "Live web search is paused until tomorrow. Matching Stayblz records are still included.";
+  if (reason === "provider_daily_cap") return "Live web search is paused for today. Matching Stayblz records are still included.";
+  return null;
+}
+
 function fillSuggestion(found: PublicFactsResult, field: string, value: unknown, source: string) {
   if (found.suggestions[field] || value == null || value === "") return;
   found.suggestions[field] = { value: typeof value === "number" ? value : String(value), source };
 }
 
 /** DB facts first. Live search fills blanks and adds richer public details. */
-export async function loadEnrichedHorseFacts(query: PublicFactsQuery & { sex?: string | null; color?: string | null }): Promise<PublicFactsResult> {
+export async function loadEnrichedHorseFacts(query: PublicFactsQuery & { sex?: string | null; color?: string | null; registrationNumber?: string | null; userId?: string | null }): Promise<PublicFactsResult> {
   const found = await loadPublicHorseFacts(query);
-  const web = await searchPublicHorseProfile({
-    name: query.name,
-    breed: query.breed,
-    sire: query.sire,
-    dam: query.dam,
-    foalingYear: query.year,
-    sex: query.sex,
-    color: query.color,
-  });
+  const web = await searchPublicHorseProfile(
+    {
+      name: query.name,
+      breed: query.breed,
+      sire: query.sire,
+      dam: query.dam,
+      foalingYear: query.year,
+      sex: query.sex,
+      color: query.color,
+      registrationNumber: query.registrationNumber,
+    },
+    { userId: query.userId },
+  );
+  if (web.skippedReason) {
+    found.liveWebSkipped = web.skippedReason;
+    found.liveWebNote = liveWebNote(web.skippedReason);
+  }
   if (!web.used) return found;
   const source = web.sources[0] || "Public web search";
   fillSuggestion(found, "breed", web.breed, source);
@@ -720,6 +740,8 @@ export function lookupPublicPayload(name: string, found: PublicFactsResult) {
     careerEarnings: found.careerEarnings,
     peakSpeedFigure: found.peakSpeedFigure,
     searchSource: found.searchSource,
+    liveWebSkipped: found.liveWebSkipped,
+    liveWebNote: found.liveWebNote,
   };
 }
 
@@ -827,6 +849,8 @@ export function previewPublicFacts(horse: Row, found: PublicFactsResult) {
     careerEarnings: found.careerEarnings,
     peakSpeedFigure: found.peakSpeedFigure,
     searchSource: found.searchSource,
+    liveWebSkipped: found.liveWebSkipped,
+    liveWebNote: found.liveWebNote,
     saved: false,
   };
 }

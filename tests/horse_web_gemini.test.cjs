@@ -12,7 +12,7 @@ process.env.GEMINI_API_KEY = "test-gemini-key";
 process.env.GEMINI_MODEL = "gemini-2.5-flash";
 process.env.HORSE_WEB_ENRICH_TIMEOUT_MS = "5000";
 
-const { searchPublicHorseProfile } = require("../dist/lib/horseWebEnrich");
+const { searchPublicHorseProfile, resetHorseWebSpendForTests } = require("../dist/lib/horseWebEnrich");
 
 function hostOf(url) {
   return new URL(String(url)).hostname;
@@ -111,6 +111,7 @@ describe("Gemini Google Search grounding", { concurrency: 1 }, () => {
   });
 
   function reset(next) {
+    resetHorseWebSpendForTests();
     mode = next;
     warnings = [];
     calls = [];
