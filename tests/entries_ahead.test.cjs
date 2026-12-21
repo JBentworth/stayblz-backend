@@ -15,6 +15,10 @@ const features = require("../dist/lib/features");
 
 const DAY_MS = 86_400_000;
 const shift = (iso, n) => new Date(Date.parse(`${iso}T12:00:00Z`) + n * DAY_MS).toISOString().slice(0, 10);
+function isEquibase(url) {
+  const host = new URL(String(url)).hostname.toLowerCase();
+  return host === "equibase.com" || host.endsWith(".equibase.com");
+}
 
 function dayPage(date, tracks) {
   const rows = tracks
@@ -107,7 +111,7 @@ test("the scan walks past empty days, stops after seven empty days, and does not
   const extra = new Map();
   ahead.setEntriesAheadFetch(async (url) => {
     urls.push(url);
-    assert.equal(url.includes("equibase.com"), false);
+    assert.equal(isEquibase(url), false);
     const date = url.match(/\d{4}-\d{2}-\d{2}/)[0];
     const slug = url.match(/entries-results\/([a-z0-9-]+)\/\d{4}/);
     if (!slug) {
@@ -175,7 +179,7 @@ beforeEach(() => {
   ahead.setEntriesAheadClock(null);
   ahead.setEntriesAheadFetch(async (url) => {
     hrnUrls.push(String(url));
-    if (String(url).includes("equibase.com")) throw new Error("equibase was requested");
+    if (isEquibase(url)) throw new Error("equibase was requested");
     const text = String(url);
     const date = text.match(/\d{4}-\d{2}-\d{2}/)?.[0];
     if (!date) return new Response("no", { status: 404 });
@@ -265,7 +269,7 @@ test("a near day keeps FormFav's meeting and adds the tracks it did not list", a
   assert.ok(parx.races[0].runners !== 0);
   assert.equal(hrnUrls.some((url) => url.includes("hong-kong")), false);
   assert.equal(hrnUrls.some((url) => url.includes("empty-downs")), true);
-  assert.equal(hrnUrls.some((url) => url.includes("equibase.com")), false);
+  assert.equal(hrnUrls.some((url) => isEquibase(url)), false);
   assert.equal(body.meetings.some((meeting) => meeting.raceCode === "harness" && meeting.slug !== "mahoning-valley"), false);
 });
 
