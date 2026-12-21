@@ -58,6 +58,7 @@ export type PublicFactsResult = {
   suggestedBio: string | null;
   referenceLinks: HorseWebLink[];
   profileFields: Record<string, string | number | null>;
+  searchSource: string | null;
 };
 
 const PROFILE_FIELDS = ["breed", "sex", "foalYear", "color", "sire", "dam", "damSire", "trainer", "location"] as const;
@@ -526,6 +527,7 @@ export async function loadPublicHorseFacts(query: PublicFactsQuery): Promise<Pub
     suggestedBio: null,
     referenceLinks: [],
     profileFields: {},
+    searchSource: null,
   };
   if (!name) return empty;
   const ask: PublicFactsQuery = {
@@ -576,6 +578,7 @@ export async function loadPublicHorseFacts(query: PublicFactsQuery): Promise<Pub
     suggestedBio: null,
     referenceLinks: [],
     profileFields: profileFieldsFrom(suggestions, null),
+    searchSource: null,
   };
 }
 
@@ -663,23 +666,34 @@ export async function loadEnrichedHorseFacts(query: PublicFactsQuery & { sex?: s
   ];
   for (const [label, value] of extras) addFact(found.facts, label, value, source);
   if (web.careerStarts != null) {
-    found.careerRecord = `${web.careerStarts} starts, ${web.careerWins ?? 0}-${web.careerSeconds ?? 0}-${web.careerThirds ?? 0}`;
-    addFact(found.facts, "Career record", found.careerRecord, source);
+    const record = `${web.careerStarts} starts, ${web.careerWins ?? 0}-${web.careerSeconds ?? 0}-${web.careerThirds ?? 0}`;
+    if (!found.careerRecord) found.careerRecord = record;
+    addFact(found.facts, "Career record", record, source);
   }
   for (const race of web.raceHistory) {
-    found.raceHistory.push(race);
+    const duplicate = found.raceHistory.some((row) => row.date === race.date && row.track === race.track && row.race === race.race && row.finish === race.finish);
+    if (!duplicate) found.raceHistory.push(race);
     addFact(found.facts, "Race result", [race.date, race.track, race.race, race.finish != null ? `finish ${race.finish}` : null].filter(Boolean).join(" · "), source);
   }
-  found.breeder = web.breeder;
-  found.foaledIn = web.foaledIn;
-  found.foalingDate = web.foalingDate;
-  found.owner = web.owner;
-  found.jockey = web.jockey;
-  found.careerEarnings = web.careerEarnings;
-  found.peakSpeedFigure = web.peakSpeedFigure;
-  found.suggestedBio = web.suggestedBio;
-  found.referenceLinks = web.referenceLinks;
+  if (web.breeder) found.breeder = web.breeder;
+  if (web.foaledIn) found.foaledIn = web.foaledIn;
+  if (web.foalingDate) found.foalingDate = web.foalingDate;
+  if (web.owner) found.owner = web.owner;
+  if (web.jockey) found.jockey = web.jockey;
+  if (web.careerEarnings) found.careerEarnings = web.careerEarnings;
+  if (web.peakSpeedFigure) found.peakSpeedFigure = web.peakSpeedFigure;
+  if (web.suggestedBio) found.suggestedBio = web.suggestedBio;
+  if (web.referenceLinks.length) {
+    const links = [...found.referenceLinks];
+    for (const link of web.referenceLinks) {
+      if (links.some((have) => have.url === link.url)) continue;
+      links.push(link);
+      if (links.length >= 8) break;
+    }
+    found.referenceLinks = links;
+  }
   found.profileFields = profileFieldsFrom(found.suggestions, web);
+  found.searchSource = web.searchSource;
   found.sources = [...new Set([...found.sources, ...web.sources, source])];
   found.highlights = highlightsFrom(found.facts);
   found.facts = found.facts.slice(0, 60);
@@ -705,6 +719,7 @@ export function lookupPublicPayload(name: string, found: PublicFactsResult) {
     careerRecord: found.careerRecord,
     careerEarnings: found.careerEarnings,
     peakSpeedFigure: found.peakSpeedFigure,
+    searchSource: found.searchSource,
   };
 }
 
@@ -811,6 +826,7 @@ export function previewPublicFacts(horse: Row, found: PublicFactsResult) {
     careerRecord: found.careerRecord,
     careerEarnings: found.careerEarnings,
     peakSpeedFigure: found.peakSpeedFigure,
+    searchSource: found.searchSource,
     saved: false,
   };
 }

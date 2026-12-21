@@ -20,6 +20,8 @@ for (const name of [
   // Stayblz AI must not call a real model from the suite. Tests set a fake key when they mock the HTTP call.
   "STAYBLZ_AI_API_KEY", "STAYBLZ_AI_BASE_URL", "STAYBLZ_AI_MODEL", "XAI_API_KEY", "OPENAI_API_KEY",
   "STAYBLZ_AI_COMPLIMENTARY_EMAILS", "STAYBLZ_AI_PRICE_CENTS", "STAYBLZ_AI_INCLUDED_CREDITS", "STAYBLZ_AI_OVERAGE_CENTS",
+  "STAYBLZ_AI_WEB_SEARCH", "STAYBLZ_AI_WEB_SEARCH_MODEL", "HORSE_WEB_ENRICH_TIMEOUT_MS",
+  "GEMINI_API_KEY", "GEMINI_MODEL", "GEMINI_HORSE_SEARCH_MODEL",
   // Google and passkeys stay off in the suite unless a test turns them on. A developer's client secret must not leak in.
   "FEATURE_GOOGLE_SIGNIN", "FEATURE_PASSKEYS", "GOOGLE_OAUTH_CLIENT_ID", "GOOGLE_OAUTH_CLIENT_SECRET",
   "WEBAUTHN_RP_ID", "WEBAUTHN_ORIGIN", "WEBAUTHN_RP_NAME",

@@ -11,12 +11,63 @@ export interface StableRequest extends AuthenticatedRequest {
 export const isUuid = (v: unknown): v is string =>
   typeof v === "string" &&
   /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
+
+/** Omitted, blank, or a literal null is not a chosen stable. */
+export function omittedStableId(value: unknown) {
+  if (value == null) return true;
+  if (typeof value !== "string") return true;
+  const trimmed = value.trim();
+  if (!trimmed) return true;
+  const folded = trimmed.toLowerCase();
+  return folded === "null" || folded === "undefined" || folded === "none";
+}
+
+/** The first real stable id on the request. Blank values are skipped, not rejected. */
+export function readOptionalStableId(req: Request) {
+  const body = req.body && typeof req.body === "object" ? (req.body as Record<string, unknown>) : {};
+  const query = req.query ?? {};
+  const candidates = [body.stableId, body.stable_id, body.stable, query.stableId, query.stable, req.get("X-Stayblz-Stable")];
+  for (const value of candidates) {
+    if (omittedStableId(value)) continue;
+    if (isUuid(value)) return value;
+  }
+  return null;
+}
+
+function requestPath(req: Request) {
+  const joined = `${req.baseUrl || ""}${req.path || ""}`;
+  return (req.originalUrl || joined).split("?")[0];
+}
+
+/**
+ * Horse public info and listing drafts belong to the horse's owner.
+ * A missing stable must not turn into "Choose a stable you belong to."
+ */
+export function horsePublicInfoWithoutStable(req: Request) {
+  if (req.method !== "POST") return false;
+  const url = requestPath(req);
+  if (url.endsWith("/lookup-public") || url.endsWith("/public-facts")) return true;
+  return (
+    url === "/api/ai/listing" ||
+    url === "/api/ai/listing-writer" ||
+    url === "/api/ai/listing_writer" ||
+    url.endsWith("/ai/listing") ||
+    url.endsWith("/ai/listing-writer") ||
+    url.endsWith("/ai/listing_writer")
+  );
+}
+
 export async function requireStable(
   req: Request,
   res: Response,
   next: NextFunction,
 ) {
   const user = (req as AuthenticatedRequest).user;
+  if (horsePublicInfoWithoutStable(req)) {
+    (req as StableRequest).stable = { id: "", role: "member", displayName: user.displayName };
+    next();
+    return;
+  }
   if (user.passwordSetupRequired) {
     res
       .status(403)

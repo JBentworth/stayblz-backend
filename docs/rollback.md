@@ -1,3 +1,9 @@
+# Horse public info without a stable, and Gemini web search
+
+Pre-merge `main` on 2026-12-21 was `d21424e`. An owner, co-owner, admin, or superadmin can call `POST /api/horses/lookup-public` and `POST /api/horses/:id/public-facts` with no stable selected. A blank `stableId` is ignored. Stable membership is checked only for a non-owner acting on a horse in that stable. Listing drafts follow the same rule. When `GEMINI_API_KEY` is set, horse web search uses Gemini Google Search grounding first and falls back to xAI `web_search` on `grok-4-fast-non-reasoning` (or `STAYBLZ_AI_WEB_SEARCH_MODEL`) when the chat model is `grok-3`. The Gemini key is not put in the URL. No migration.
+
+To roll this back, deploy `d21424e` and reload. Remove `GEMINI_API_KEY` from `~/stayblz-backend/.env` only if that key should stop being used. No tables change.
+
 # Stayblz AI Listing Writer and public horse facts
 
 Pre-merge `main` on 2026-12-21 was `5c0d38b`. Listing Writer can use a community horse the member can see, and a typed horse name when the id is missing or not visible. Public facts are labeled from stored Stayblz tables and, when web search is on, from public pages including Equibase. `POST /api/horses/lookup-public` is a free signed-in lookup. Creating a horse can fill blank fields and does not overwrite typed values. `POST /api/horses/:id/public-facts` is an owner preview and does not save. Catalog search accepts the horse page `breed`. No migration.

@@ -38,8 +38,16 @@ function breedsDiffer(current: unknown, next: unknown) {
 export const memberInventory = Router(),
   memberHorses = Router(),
   memberFeed = Router();
-for (const router of [memberInventory, memberHorses, memberFeed])
+for (const router of [memberInventory, memberFeed])
   router.use(requireAuth, requireStable);
+// Public-facts and name lookup are owner routes. A missing stable must not answer them.
+memberHorses.use(requireAuth, (req, res, next) => {
+  if (req.method === "POST" && (req.path === "/lookup-public" || req.path.endsWith("/public-facts"))) {
+    next();
+    return;
+  }
+  requireStable(req, res, next);
+});
 const unavailable = (res: any) =>
   res
     .status(503)
