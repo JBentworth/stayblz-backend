@@ -1,3 +1,9 @@
+# Claim Game track trainer monthly snapshots
+
+Pre-merge `main` on 2026-12-21 was `8215815`. `GET /api/claim-game/track-trainers?track=` serves one stored trainer list per track for the current America/Denver calendar month. The first request after the month rolls over rebuilds that list from stored race-card entries, after merging spelling variants of the same trainer. A failed or empty rebuild keeps the last good list. The response adds `updatedAt`, the time that stored list was written. Trainer phone, email, and website stay empty. The route stays behind sign-in, Claim Game access, and `FEATURE_CLAIM_GAME_TRACK_TRAINERS`. Migration `migrations/202612280010_claim_game_track_trainer_snapshots.sql` is not applied. Until it is applied, the route still builds the list from race cards on each request. The down file is `migrations/202612280010_claim_game_track_trainer_snapshots.down.sql`.
+
+To roll this back, deploy `8215815` and reload. Drop `claim_game_track_trainer_snapshots` only after that deploy, and only with approval. Race cards and Claim Game rows stay.
+
 # Claim Game track trainers flag workflows
 
 Pre-merge `main` on 2026-12-21 was `812f7160bd1bb59ccc732b5ac4c7272707e12fa7`. Actions → "Turn on Claim Game track trainers" sets `FEATURE_CLAIM_GAME_TRACK_TRAINERS=on` in the API server `.env`, reloads pm2, and fails unless `GET /api/features` then reports `claimGameTrackTrainers: true`. Actions → "Turn off Claim Game track trainers" sets that same line to `off` and fails unless the flag then reports false. Both run only when started by hand. Each run copies `.env` first and changes no other flag. This change does not start either workflow.
