@@ -12,6 +12,7 @@
  */
 import { noteFormFavResponse } from "./formFavArchive";
 import { aheadRace, ENTRIES_AHEAD_RANGE_DAYS, FORMFAV_FETCH_AHEAD_DAYS, mergeEntriesAhead } from "./entriesAhead";
+import { entriesAheadOn } from "./features";
 import { applyHrnMeetings, applyHrnRace } from "./hrnRaceMoney";
 import { applyFormFavCardFields, attachStoredCardFields } from "./formFavCardFields";
 import { catalogMeetings, catalogRace, ownMeetings, racingRace, readSavedResponse, type SavedBody } from "./formFavSaved";
@@ -476,11 +477,13 @@ export const COUNTRIES = ["us", "ca"] as const;
 export const isNorthAmerica = (country: unknown) => typeof country === "string" && ["us", "ca", "usa", "can"].includes(country.trim().toLowerCase());
 export const TIMEZONES = ["America/New_York", "America/Los_Angeles"] as const;
 export const RACE_CODES = ["gallops", "harness", "greyhounds"] as const;
-/**
- * Longest range of days one request may cover. FormFav is only called through FORMFAV_FETCH_AHEAD_DAYS
- * after the UTC date. Later days are filled from the entries-ahead schedule when that flag is on.
- */
-export const MAX_RANGE_DAYS = ENTRIES_AHEAD_RANGE_DAYS;
+/** Longest range of days one request may cover while the entries-ahead flag is off. */
+export const MAX_RANGE_DAYS = 7;
+
+/** Range limit for this request. The wider window applies only when FEATURE_ENTRIES_AHEAD is exactly on. */
+export function meetingsRangeDays() {
+  return entriesAheadOn() ? ENTRIES_AHEAD_RANGE_DAYS : MAX_RANGE_DAYS;
+}
 const DAY_HOLD_MS = 24 * 60 * 60 * 1000;
 type HeldMeeting = {
   track: string | null;
@@ -552,7 +555,8 @@ export interface MeetingsQuery {
 
 function days(from: string, to: string) {
   const out: string[] = [];
-  for (let at = Date.parse(`${from}T12:00:00Z`); out.length < MAX_RANGE_DAYS; at += 86_400_000) {
+  const limit = meetingsRangeDays();
+  for (let at = Date.parse(`${from}T12:00:00Z`); out.length < limit; at += 86_400_000) {
     const day = new Date(at).toISOString().slice(0, 10);
     if (day > to) break;
     out.push(day);
@@ -623,8 +627,10 @@ export async function meetings(q: MeetingsQuery) {
   const jobs: Where[] = [];
   const utcToday = new Date().toISOString().slice(0, 10);
   const formFavThrough = new Date(Date.parse(`${utcToday}T12:00:00Z`) + FORMFAV_FETCH_AHEAD_DAYS * 86_400_000).toISOString().slice(0, 10);
+  const ahead = entriesAheadOn();
   for (const date of days(q.from, q.to)) {
-    if (date > formFavThrough) continue;
+    // With the flag off, every requested day is still sent to FormFav, as before.
+    if (ahead && date > formFavThrough) continue;
     for (const raceCode of q.raceCodes) for (const timezone of q.timezones) jobs.push({ date, raceCode, timezone });
   }
   const [own, catalogFirst] = await Promise.all([
@@ -722,7 +728,9 @@ export async function meetings(q: MeetingsQuery) {
     marks.push({ saved: true, stale: true, savedAt: meeting.savedAt });
     pushMeeting(meeting, meeting.raceCode, meeting.date, meeting.timezone);
   }
-  if (jobs.length && !out.length && failed.length === jobs.length) throw (failed[0] as { reason: unknown }).reason;
+  // Flag off: the same throw as before, including when every job failed. Flag on may have no FormFav jobs
+  // for a range that starts past the FormFav window; that case is filled from the ahead cards instead.
+  if (!out.length && failed.length === jobs.length && (jobs.length > 0 || !ahead)) throw (failed[0] as { reason: unknown }).reason;
   out.sort((a, b) => a.firstStart.localeCompare(b.firstStart) || (a.track ?? "").localeCompare(b.track ?? ""));
   const byDate = new Map<string, HeldMeeting[]>();
   for (const row of out) {

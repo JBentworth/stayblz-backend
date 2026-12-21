@@ -7,6 +7,7 @@ import * as idx from "../lib/formFavIndex";
 import * as hist from "../lib/formFavHistory";
 import { presentRaceMoney } from "../lib/raceMoney";
 import { ENTRIES_AHEAD_HARD_CAP } from "../lib/entriesAhead";
+import { entriesAheadOn } from "../lib/features";
 
 /**
  * Stayblz Data → FormFav (signed in): racing form, results, predictions and stats from FormFav, through our server.
@@ -36,9 +37,11 @@ function date(v: string | undefined) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(v)) throw new Invalid();
   const at = Date.parse(`${v}T00:00:00Z`);
   if (Number.isNaN(at) || new Date(at).toISOString().slice(0, 10) !== v) throw new Invalid();
-  // FormFav is asked through 8 days ahead. The entries-ahead schedule may publish up to 28 days ahead.
+  // FormFav serves 30 days back to 7 ahead; a day of slack either side covers time zones.
+  // FEATURE_ENTRIES_AHEAD=on widens the forward bound to 28 days.
   const today = Date.parse(new Date().toISOString().slice(0, 10) + "T00:00:00Z");
-  if (at < today - 31 * DAY || at > today + ENTRIES_AHEAD_HARD_CAP * DAY) throw new Invalid();
+  const aheadDays = entriesAheadOn() ? ENTRIES_AHEAD_HARD_CAP : 8;
+  if (at < today - 31 * DAY || at > today + aheadDays * DAY) throw new Invalid();
   return v;
 }
 /** One value that must be in `allowed`. */
@@ -116,7 +119,7 @@ router.get(
     // ?from=&to= (to defaults to from: a single day), at most MAX_RANGE_DAYS days.
     const from = need(date(one(req, "from")));
     const to = date(one(req, "to")) ?? from;
-    if (to < from || Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`) >= ff.MAX_RANGE_DAYS * DAY) throw new Invalid();
+    if (to < from || Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`) >= ff.meetingsRangeDays() * DAY) throw new Invalid();
     const q = {
       from,
       to,

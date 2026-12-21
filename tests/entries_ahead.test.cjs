@@ -298,6 +298,13 @@ test("a past day is not filled from the entries host", async () => {
   assert.equal(hrnUrls.length, 0);
 });
 
+test("with the flag on, a date 20 days ahead is accepted and FormFav is not asked for it", async () => {
+  const far = shift(new Date().toISOString().slice(0, 10), 20);
+  const body = await (await get("/meetings?from=" + far + "&to=" + far)).json();
+  assert.ok(Array.isArray(body.meetings));
+  assert.ok(body.meetings.some((meeting) => meeting.slug === "parx-racing"));
+});
+
 test("the flag off leaves the FormFav list unchanged", async () => {
   process.env.FEATURE_ENTRIES_AHEAD = "true";
   hrnUrls.length = 0;

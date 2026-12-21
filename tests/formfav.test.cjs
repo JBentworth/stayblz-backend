@@ -300,9 +300,9 @@ test('bad requests are 400 and never reach FormFav', async () => {
     '/meetings',
     '/meetings?from=2026-13-01',
     '/meetings?from=' + iso(-40),
-    '/meetings?from=' + iso(29),
+    '/meetings?from=' + iso(20),
     '/meetings?from=' + TODAY + '&to=' + iso(-1),
-    '/meetings?from=' + iso(-20) + '&to=' + iso(9),
+    '/meetings?from=' + iso(-10) + '&to=' + iso(-3),
     '/meetings?from=' + TODAY + '&race_codes=camels',
     '/meetings?from=' + TODAY + '&race_codes=gallops,,harness',
     '/meetings?from=' + TODAY + '&timezones=Australia/Sydney',
@@ -323,6 +323,13 @@ test('bad requests are 400 and never reach FormFav', async () => {
     '/track-bias/ballina?distance=short',
   ];
   for (const path of bad) assert.equal((await json(path, 400)).error, "That racing lookup isn't valid.", path);
+  assert.equal(calls.length, 0);
+});
+
+test('with the entries-ahead flag off, a date 20 days ahead and a range longer than 7 days stay invalid', async () => {
+  delete process.env.FEATURE_ENTRIES_AHEAD;
+  assert.equal((await json('/meetings?from=' + iso(20), 400)).error, "That racing lookup isn't valid.");
+  assert.equal((await json('/meetings?from=' + iso(-10) + '&to=' + iso(-3), 400)).error, "That racing lookup isn't valid.");
   assert.equal(calls.length, 0);
 });
 
