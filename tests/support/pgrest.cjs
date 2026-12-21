@@ -390,6 +390,8 @@ const MIGRATIONS = [
   "202612280008_ai_race_briefing_outcomes.sql",
   // Not applied to production. Personalized Claim Game scout rules for weekly Top 20 picks.
   "202612280009_claim_game_scout_rules.sql",
+  // Not applied to production. Stall rental ledger for landlords and renters.
+  "202612280010_stall_rentals.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */
