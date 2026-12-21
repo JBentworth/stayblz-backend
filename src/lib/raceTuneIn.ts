@@ -204,9 +204,10 @@ export async function runRaceTuneIn(deps: TuneInDeps = {}) {
     if (!people.length) continue;
     const watch = liveBroadcastFor(start.track, live) ?? liveBroadcastFor(start.slug.replace(/-/g, " "), live);
     const when = new Intl.DateTimeFormat("en-US", {
-      timeZone: start.timezone || "America/New_York",
+      timeZone: "America/Denver",
       hour: "numeric",
       minute: "2-digit",
+      timeZoneName: "short",
     }).format(new Date(start.startUtc));
     send({
       kind: TUNE_IN_KIND,
