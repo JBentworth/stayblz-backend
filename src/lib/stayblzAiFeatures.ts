@@ -5,7 +5,7 @@ import { isMareSex, isPlaceholderHorseName, foldPickerName } from "./inventoryMa
 import { isUuid } from "../middleware/stable";
 import { loadCommunityHorse } from "./communityHorses";
 import { loadClaimValueProfile } from "./claimValueProfile";
-import { loadPublicHorseFacts } from "./stayblzAiPublicFacts";
+import { loadEnrichedHorseFacts } from "./stayblzAiPublicFacts";
 import {
   foldHorseName,
   hipSession,
@@ -1064,24 +1064,29 @@ export async function listingWriter(user: User, body: Row): Promise<Answer> {
   const records = visible?.records ?? [];
   const earningsOnFile = records.reduce((sum, row) => sum + row.earningsCents, 0);
   const identity = onFile ?? entered;
-  const publicFacts = await loadPublicHorseFacts({
+  const publicFacts = await loadEnrichedHorseFacts({
     name: String(identity.name ?? entered.name ?? ""),
     sire: onFile?.sire ?? entered.sire,
     dam: onFile?.dam ?? entered.dam,
     year: onFile?.foaledYear ?? entered.foaledYear,
     breed: onFile?.breed ?? entered.breed,
+    sex: onFile?.sex ?? entered.sex,
+    color: onFile?.color ?? entered.color,
     formfavName: onFile && "formfavName" in onFile ? (onFile as Row).formfavName : optionalText(body.formfavName ?? body.formfav_name, 120),
     formfavCode: onFile && "formfavCode" in onFile ? (onFile as Row).formfavCode : optionalText(body.formfavCode ?? body.formfav_code, 20),
   });
   const { json, usage } = await runStayblzAi(
     user,
     "listing_writer",
-    `Write a ${format.replaceAll("_", " ")} draft. Facts labeled onFile are stored in Stayblz. Facts labeled enteredByMember were typed for this draft and are not a registry check. Facts labeled publicFacts were read from Stayblz public tables and each one names its source. Use a publicFacts value only when it is listed. JSON: { title: string, body: string, highlights: string[], notChecked: string[] }. Do not invent a price, a buyer, a result, earnings, or a pedigree.`,
+    `Write a ${format.replaceAll("_", " ")} draft. Facts labeled onFile are stored in Stayblz. Facts labeled enteredByMember were typed for this draft and are not a registry check. Facts labeled publicFacts were read from Stayblz public tables or a public page found by search, and each one names its source. Use a publicFacts value only when it is listed. JSON: { title: string, body: string, highlights: string[], notChecked: string[] }. Do not invent a price, a buyer, a result, earnings, or a pedigree.`,
     {
       format,
       onFile: onFile ? { ...onFile, records, earningsCentsOnFile: records.length ? earningsOnFile : null } : null,
       enteredByMember: onFile ? null : entered,
       publicFacts: publicFacts.facts,
+      raceHistory: publicFacts.raceHistory,
+      suggestedBio: publicFacts.suggestedBio,
+      referenceLinks: publicFacts.referenceLinks,
     },
   );
   const title = typeof json.title === "string" ? json.title.trim() : "";
@@ -1101,6 +1106,15 @@ export async function listingWriter(user: User, body: Row): Promise<Answer> {
       highlights,
       facts: publicFacts.facts,
       sources: publicFacts.sources,
+      raceHistory: publicFacts.raceHistory,
+      suggestedBio: publicFacts.suggestedBio,
+      referenceLinks: publicFacts.referenceLinks,
+      breeder: publicFacts.breeder,
+      foaledIn: publicFacts.foaledIn,
+      foalingDate: publicFacts.foalingDate,
+      careerRecord: publicFacts.careerRecord,
+      careerEarnings: publicFacts.careerEarnings,
+      peakSpeedFigure: publicFacts.peakSpeedFigure,
       notChecked: mergeNotes(json.notChecked, gaps),
     },
     usage,

@@ -1,5 +1,6 @@
 import { supabase } from "./supabase";
 import { auctionBreed, auctionNameKey } from "./auction/facts";
+import { searchPublicHorseProfile, type HorseWebLink, type HorseWebProfile, type HorseWebRace } from "./horseWebEnrich";
 
 /**
  * Verified public facts for one horse, read only from Stayblz tables.
@@ -45,6 +46,18 @@ export type PublicFactsResult = {
   suggestions: Record<string, { value: string | number; source: string }>;
   raceSummary: { starts: number; wins: number; record: string | null; source: string | null };
   records: PublicRaceRecord[];
+  breeder: string | null;
+  foaledIn: string | null;
+  foalingDate: string | null;
+  owner: string | null;
+  jockey: string | null;
+  careerRecord: string | null;
+  careerEarnings: string | null;
+  peakSpeedFigure: string | null;
+  raceHistory: HorseWebRace[];
+  suggestedBio: string | null;
+  referenceLinks: HorseWebLink[];
+  profileFields: Record<string, string | number | null>;
 };
 
 const PROFILE_FIELDS = ["breed", "sex", "foalYear", "color", "sire", "dam", "damSire", "trainer", "location"] as const;
@@ -494,7 +507,26 @@ function highlightsFrom(facts: PublicFact[]) {
 /** Gather labeled public facts for a horse. Empty tables stay empty. */
 export async function loadPublicHorseFacts(query: PublicFactsQuery): Promise<PublicFactsResult> {
   const name = text(query.name, 80);
-  const empty: PublicFactsResult = { facts: [], sources: [], highlights: [], suggestions: {}, raceSummary: { starts: 0, wins: 0, record: null, source: null }, records: [] };
+  const empty: PublicFactsResult = {
+    facts: [],
+    sources: [],
+    highlights: [],
+    suggestions: {},
+    raceSummary: { starts: 0, wins: 0, record: null, source: null },
+    records: [],
+    breeder: null,
+    foaledIn: null,
+    foalingDate: null,
+    owner: null,
+    jockey: null,
+    careerRecord: null,
+    careerEarnings: null,
+    peakSpeedFigure: null,
+    raceHistory: [],
+    suggestedBio: null,
+    referenceLinks: [],
+    profileFields: {},
+  };
   if (!name) return empty;
   const ask: PublicFactsQuery = {
     name,
@@ -518,7 +550,203 @@ export async function loadPublicHorseFacts(query: PublicFactsQuery): Promise<Pub
   const raceSummary = raceSummaryFrom(records);
   if (raceSummary.record && raceSummary.source) addFact(facts, "Race record", raceSummary.record, raceSummary.source);
   const sources = [...new Set(facts.map((fact) => fact.source))];
-  return { facts: facts.slice(0, 40), sources, highlights: highlightsFrom(facts), suggestions, raceSummary, records: records.slice(0, 12) };
+  return {
+    facts: facts.slice(0, 40),
+    sources,
+    highlights: highlightsFrom(facts),
+    suggestions,
+    raceSummary,
+    records: records.slice(0, 12),
+    breeder: null,
+    foaledIn: null,
+    foalingDate: null,
+    owner: null,
+    jockey: null,
+    careerRecord: raceSummary.record,
+    careerEarnings: null,
+    peakSpeedFigure: null,
+    raceHistory: records.slice(0, 12).map((row) => ({
+      date: row.raceDate,
+      track: row.track,
+      race: row.raceName,
+      finish: row.finish,
+      speedFigure: null,
+      chartUrl: null,
+    })),
+    suggestedBio: null,
+    referenceLinks: [],
+    profileFields: profileFieldsFrom(suggestions, null),
+  };
+}
+
+const SEXES = new Set(["colt", "filly", "mare", "stallion", "gelding", "ridgling"]);
+const STATE_CODES: Record<string, string> = {
+  alabama: "AL", alaska: "AK", arizona: "AZ", arkansas: "AR", california: "CA", colorado: "CO", connecticut: "CT", delaware: "DE", florida: "FL", georgia: "GA",
+  hawaii: "HI", idaho: "ID", illinois: "IL", indiana: "IN", iowa: "IA", kansas: "KS", kentucky: "KY", louisiana: "LA", maine: "ME", maryland: "MD",
+  massachusetts: "MA", michigan: "MI", minnesota: "MN", mississippi: "MS", missouri: "MO", montana: "MT", nebraska: "NE", nevada: "NV", "new hampshire": "NH",
+  "new jersey": "NJ", "new mexico": "NM", "new york": "NY", "north carolina": "NC", "north dakota": "ND", ohio: "OH", oklahoma: "OK", oregon: "OR",
+  pennsylvania: "PA", "rhode island": "RI", "south carolina": "SC", "south dakota": "SD", tennessee: "TN", texas: "TX", utah: "UT", vermont: "VT",
+  virginia: "VA", washington: "WA", "west virginia": "WV", wisconsin: "WI", wyoming: "WY",
+};
+
+export function normalizeSex(value: unknown) {
+  const raw = text(value, 40)?.toLowerCase() ?? "";
+  if (SEXES.has(raw)) return raw;
+  if (raw === "horse" || raw === "entire") return "stallion";
+  if (raw === "female") return "mare";
+  return null;
+}
+
+export function stateCodeFromFoaledIn(value: unknown) {
+  const raw = text(value, 80);
+  if (!raw) return null;
+  if (/^[A-Za-z]{2}$/.test(raw)) return raw.toUpperCase();
+  const head = raw.split(",")[0]?.trim().toLowerCase() ?? "";
+  return STATE_CODES[head] ?? null;
+}
+
+function profileFieldsFrom(suggestions: PublicFactsResult["suggestions"], web: HorseWebProfile | null) {
+  const fields: Record<string, string | number | null> = {
+    breed: suggestions.breed?.value ?? web?.breed ?? null,
+    sex: normalizeSex(suggestions.sex?.value ?? web?.sex) ?? null,
+    foaledYear: suggestions.foalYear?.value ?? web?.foalingYear ?? null,
+    color: suggestions.color?.value ?? web?.color ?? null,
+    sire: suggestions.sire?.value ?? web?.sire ?? null,
+    dam: suggestions.dam?.value ?? web?.dam ?? null,
+    damSire: suggestions.damSire?.value ?? web?.damSire ?? null,
+    trainer: suggestions.trainer?.value ?? web?.trainer ?? null,
+    location: suggestions.location?.value ?? null,
+    stateBred: stateCodeFromFoaledIn(web?.foaledIn),
+    description: web?.suggestedBio ?? null,
+  };
+  return fields;
+}
+
+function fillSuggestion(found: PublicFactsResult, field: string, value: unknown, source: string) {
+  if (found.suggestions[field] || value == null || value === "") return;
+  found.suggestions[field] = { value: typeof value === "number" ? value : String(value), source };
+}
+
+/** DB facts first. Live search fills blanks and adds richer public details. */
+export async function loadEnrichedHorseFacts(query: PublicFactsQuery & { sex?: string | null; color?: string | null }): Promise<PublicFactsResult> {
+  const found = await loadPublicHorseFacts(query);
+  const web = await searchPublicHorseProfile({
+    name: query.name,
+    breed: query.breed,
+    sire: query.sire,
+    dam: query.dam,
+    foalingYear: query.year,
+    sex: query.sex,
+    color: query.color,
+  });
+  if (!web.used) return found;
+  const source = web.sources[0] || "Public web search";
+  fillSuggestion(found, "breed", web.breed, source);
+  fillSuggestion(found, "sex", normalizeSex(web.sex), source);
+  fillSuggestion(found, "foalYear", web.foalingYear, source);
+  fillSuggestion(found, "color", web.color, source);
+  fillSuggestion(found, "sire", web.sire, source);
+  fillSuggestion(found, "dam", web.dam, source);
+  fillSuggestion(found, "damSire", web.damSire, source);
+  fillSuggestion(found, "trainer", web.trainer, source);
+  const extras: Array<[string, string | null]> = [
+    ["Breeder", web.breeder],
+    ["Foaled in", web.foaledIn],
+    ["Foaling date", web.foalingDate],
+    ["Owner", web.owner],
+    ["Jockey", web.jockey],
+    ["Career earnings", web.careerEarnings],
+    ["Peak speed figure", web.peakSpeedFigure],
+    ["Season summary", web.seasonSummary],
+    ["Sire notes", web.sireNotes],
+    ["Equibase ref", web.equibaseRefNo],
+  ];
+  for (const [label, value] of extras) addFact(found.facts, label, value, source);
+  if (web.careerStarts != null) {
+    found.careerRecord = `${web.careerStarts} starts, ${web.careerWins ?? 0}-${web.careerSeconds ?? 0}-${web.careerThirds ?? 0}`;
+    addFact(found.facts, "Career record", found.careerRecord, source);
+  }
+  for (const race of web.raceHistory) {
+    found.raceHistory.push(race);
+    addFact(found.facts, "Race result", [race.date, race.track, race.race, race.finish != null ? `finish ${race.finish}` : null].filter(Boolean).join(" · "), source);
+  }
+  found.breeder = web.breeder;
+  found.foaledIn = web.foaledIn;
+  found.foalingDate = web.foalingDate;
+  found.owner = web.owner;
+  found.jockey = web.jockey;
+  found.careerEarnings = web.careerEarnings;
+  found.peakSpeedFigure = web.peakSpeedFigure;
+  found.suggestedBio = web.suggestedBio;
+  found.referenceLinks = web.referenceLinks;
+  found.profileFields = profileFieldsFrom(found.suggestions, web);
+  found.sources = [...new Set([...found.sources, ...web.sources, source])];
+  found.highlights = highlightsFrom(found.facts);
+  found.facts = found.facts.slice(0, 60);
+  return found;
+}
+
+export function lookupPublicPayload(name: string, found: PublicFactsResult) {
+  return {
+    horseName: name,
+    matched: found.facts.length > 0 || Object.values(found.suggestions).some(Boolean),
+    suggestions: found.suggestions,
+    profileFields: found.profileFields,
+    facts: found.facts,
+    raceHistory: found.raceHistory,
+    suggestedBio: found.suggestedBio,
+    referenceLinks: found.referenceLinks,
+    sources: found.sources,
+    breeder: found.breeder,
+    foaledIn: found.foaledIn,
+    foalingDate: found.foalingDate,
+    owner: found.owner,
+    trainer: found.suggestions.trainer?.value ?? null,
+    careerRecord: found.careerRecord,
+    careerEarnings: found.careerEarnings,
+    peakSpeedFigure: found.peakSpeedFigure,
+  };
+}
+
+function blank(value: unknown) {
+  return value == null || value === "";
+}
+
+/** Fill only blank columns on a newly created horse. Never overwrite a value the owner typed. */
+export async function fillBlankHorseFields(horse: Row, found: PublicFactsResult) {
+  const patch: Record<string, unknown> = {};
+  const fields = found.profileFields;
+  if (blank(horse.sex) && fields.sex) patch.sex = fields.sex;
+  if (horse.foaled_year == null && fields.foaledYear) patch.foaled_year = fields.foaledYear;
+  if (blank(horse.color) && fields.color) patch.color = String(fields.color).slice(0, 40);
+  if (blank(horse.sire) && fields.sire) patch.sire = String(fields.sire).slice(0, 80);
+  if (blank(horse.dam) && fields.dam) patch.dam = String(fields.dam).slice(0, 80);
+  if (blank(horse.dam_sire) && fields.damSire) patch.dam_sire = String(fields.damSire).slice(0, 80);
+  if (blank(horse.trainer) && fields.trainer) patch.trainer = String(fields.trainer).slice(0, 80);
+  if (blank(horse.location) && fields.location) patch.location = String(fields.location).slice(0, 80);
+  if (blank(horse.state_bred) && fields.stateBred) patch.state_bred = fields.stateBred;
+  if (blank(horse.description)) {
+    const notes = [
+      found.suggestedBio,
+      found.breeder ? `Breeder: ${found.breeder}` : null,
+      found.foaledIn ? `Foaled in: ${found.foaledIn}` : null,
+      found.foalingDate ? `Foaling date: ${found.foalingDate}` : null,
+      found.owner ? `Owner: ${found.owner}` : null,
+      found.jockey ? `Jockey: ${found.jockey}` : null,
+      found.careerRecord ? `Career: ${found.careerRecord}` : null,
+      found.careerEarnings ? `Earnings: ${found.careerEarnings}` : null,
+      found.peakSpeedFigure ? `Peak speed figure: ${found.peakSpeedFigure}` : null,
+      found.referenceLinks.length ? `References: ${found.referenceLinks.map((link) => `${link.label} ${link.url}`).join("; ")}` : null,
+    ].filter(Boolean);
+    if (notes.length) patch.description = notes.join("\n").slice(0, 4000);
+  }
+  if (!Object.keys(patch).length) return horse;
+  const updated = await supabase.from("owner_horses").update(patch).eq("id", horse.id).select("*").maybeSingle();
+  return updated.data ?? { ...horse, ...patch };
+}
+
+export function horseNeedsEnrichment(horse: Row) {
+  return [horse.sire, horse.dam, horse.color, horse.sex, horse.description].some(blank) || horse.foaled_year == null;
 }
 
 function currentValue(horse: Row, field: string) {
@@ -571,6 +799,18 @@ export function previewPublicFacts(horse: Row, found: PublicFactsResult) {
     suggestions,
     raceSummary: found.raceSummary,
     records: found.records,
+    profileFields: found.profileFields,
+    raceHistory: found.raceHistory,
+    suggestedBio: found.suggestedBio,
+    referenceLinks: found.referenceLinks,
+    breeder: found.breeder,
+    foaledIn: found.foaledIn,
+    foalingDate: found.foalingDate,
+    owner: found.owner,
+    trainer: found.suggestions.trainer?.value ?? horse.trainer ?? null,
+    careerRecord: found.careerRecord,
+    careerEarnings: found.careerEarnings,
+    peakSpeedFigure: found.peakSpeedFigure,
     saved: false,
   };
 }

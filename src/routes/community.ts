@@ -40,6 +40,7 @@ import { preserveEnteredParentage } from "../lib/parentage";
 import { horseAlert } from "../lib/horseAlerts";
 import { featureOn } from "../lib/features";
 import { rememberAuctionMatch } from "../lib/auction/match";
+import { fillBlankHorseFields, horseNeedsEnrichment, loadEnrichedHorseFacts, loadPublicHorseFacts } from "../lib/stayblzAiPublicFacts";
 import { notifySearchAlerts, searchCatalog } from "../lib/auction/catalogSearch";
 import {
   InputError,
@@ -763,6 +764,43 @@ router.post(
     if ((count ?? 0) >= 500) return res.status(409).json({ error: "You can register up to 500 horses." });
     const { data, error } = await supabase.from("owner_horses").insert({ ...input, owner_id: owner }).select(HORSE_COLUMNS).single();
     if (error || !data) return unavailable(res, error);
+    let horse = data;
+    if (req.body?.autoEnrich !== false && horseNeedsEnrichment(horse)) {
+      try {
+        const stored = await loadPublicHorseFacts({
+          name: String(horse.name ?? ""),
+          sire: horse.sire,
+          dam: horse.dam,
+          year: horse.foaled_year,
+          breed: horse.breed,
+        });
+        horse = await fillBlankHorseFields(horse, stored);
+      } catch {
+        horse = data;
+      }
+      const horseId = String(data.id);
+      const backfill = async () => {
+        const fresh = await supabase.from("owner_horses").select(HORSE_COLUMNS).eq("id", horseId).maybeSingle();
+        if (!fresh.data || !horseNeedsEnrichment(fresh.data)) return;
+        const enriched = await loadEnrichedHorseFacts({
+          name: String(fresh.data.name ?? ""),
+          sire: fresh.data.sire,
+          dam: fresh.data.dam,
+          year: fresh.data.foaled_year,
+          breed: fresh.data.breed,
+          sex: fresh.data.sex,
+          color: fresh.data.color,
+        });
+        await fillBlankHorseFields(fresh.data, enriched);
+      };
+      if (process.env.NODE_ENV === "test" && (process.env.STAYBLZ_AI_WEB_SEARCH ?? "").trim().toLowerCase() === "on") {
+        await backfill().catch(() => undefined);
+        const again = await supabase.from("owner_horses").select(HORSE_COLUMNS).eq("id", horseId).maybeSingle();
+        if (again.data) horse = again.data;
+      } else {
+        void backfill().catch(() => undefined);
+      }
+    }
     await suggestIndexForOwnerHorse({ id: data.id as string, name: String(data.name), breed: String(data.breed ?? "") }).catch(() => undefined);
     await rememberAuctionMatch("owner_horse", data.id);
     if (featureOn("auctionArchive")) await notifySearchAlerts(String(data.name), `/community/horses/${data.id}`).catch(() => undefined);
@@ -775,7 +813,7 @@ router.post(
         shared = true;
       }
     }
-    res.status(201).json({ horse: horseView(data, undefined, { mine: true, showEarnings: true, imageCount: 0 }), shared });
+    res.status(201).json({ horse: horseView(horse, undefined, { mine: true, showEarnings: true, imageCount: 0 }), shared });
   }),
 );
 
