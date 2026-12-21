@@ -4,6 +4,12 @@ Pre-merge `main` on 2026-12-21 was `2f99bf8`. `GET /api/public/horses/:id/profil
 
 To roll this back, deploy the previous API, turn `FEATURE_HORSE_PROFILE` off, and apply `migrations/202612290001_official_replay_channels.down.sql` only with approval.
 
+# Claim Game track trainers flag workflows
+
+Pre-merge `main` on 2026-12-21 was `812f7160bd1bb59ccc732b5ac4c7272707e12fa7`. Actions → "Turn on Claim Game track trainers" sets `FEATURE_CLAIM_GAME_TRACK_TRAINERS=on` in the API server `.env`, reloads pm2, and fails unless `GET /api/features` then reports `claimGameTrackTrainers: true`. Actions → "Turn off Claim Game track trainers" sets that same line to `off` and fails unless the flag then reports false. Both run only when started by hand. Each run copies `.env` first and changes no other flag. This change does not start either workflow.
+
+To roll this back, deploy `812f7160bd1bb59ccc732b5ac4c7272707e12fa7`. The workflow files leave with that deploy. If the flag was already turned on, run the off workflow before that deploy, or set `FEATURE_CLAIM_GAME_TRACK_TRAINERS` off and reload. No tables change.
+
 # Claim Game track trainers
 
 Pre-merge `main` on 2026-12-21 was `2f99bf8e3841a062f7fb13a71bba959e5c553843`. `GET /api/claim-game/track-trainers?track=` lists every trainer stored for that track on the Claim Game board, Claim Game value rows, stored race cards, and stored race history. Queries filter by the matching track and page through those rows. It returns a nominations-hub official website when that seed stores an `https` URL, and otherwise a verified official track site. Belmont Park uses `https://www.nyra.com/belmont/`. Mahoning Valley uses `https://www.pennentertainment.com/hollywood-mahoning/`, the page `hollywoodmahoningvalley.com` redirects to. Trainer phone, email, and website stay empty because those contacts are not on file. The route stays behind sign-in and Claim Game access. `FEATURE_CLAIM_GAME_TRACK_TRAINERS` is off unless the value is exactly `on`. `/api/features` then sends `claimGameTrackTrainers: true`. No migration.
