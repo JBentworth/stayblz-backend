@@ -536,6 +536,8 @@ The down file drops `catalog_built_pages` and `catalog_sale_history` only. It do
 
 ## Quarter Horse catalogs
 
+A Quarter Horse page fills the pedigree chart from the printed columns. The foaling line is only the date, color, and sex. The 4th dam is listed once. This is a parser change. It needs no migration and no flag change. Undo by deploying the previous API.
+
 `FEATURE_QH_CATALOGS` is off unless it is exactly `on`, and `CATALOG_RESOLVE_ONLINE` must also be exactly `on`. Off means catalog search does not read Quarter Horse hips and does not fetch those books. Thoroughbred search is unchanged. Set either flag to anything other than `on` and restart.
 
 Apply, after the Stayblz catalog page migration:
