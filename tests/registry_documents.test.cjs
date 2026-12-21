@@ -19,6 +19,13 @@ const ben = "b2222222-2222-4222-8222-222222222222";
 const JPEG = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
 let database, server, origin, tokens;
 
+/** UTC calendar day, matching registryDocuments `expiring()`. */
+function utcDaysFromToday(days) {
+  const date = new Date();
+  date.setUTCDate(date.getUTCDate() + days);
+  return date.toISOString().slice(0, 10);
+}
+
 before(async () => {
   database = await installDatabase(supabase);
   await database.db.query("insert into auth.users(id, email) values ($1, $2), ($3, $4)", [ann, "ann@example.test", ben, "ben@example.test"]);
@@ -203,10 +210,12 @@ test("Quarter Horses see only AQHA documents and Thoroughbreds never see embryo 
 
 test("a horse document stays private, and a soft delete hides it", async () => {
   const id = await horse(ann, { name: "Papers" });
-  const uploaded = await call(ann, `/api/my-horses/${id}/documents?type=coggins&title=Coggins%202026&expiresOn=2026-12-20`, { raw: JPEG, type: "image/jpeg" });
+  const expiresOn = utcDaysFromToday(10);
+  const uploaded = await call(ann, `/api/my-horses/${id}/documents?type=coggins&title=Coggins%202026&expiresOn=${expiresOn}`, { raw: JPEG, type: "image/jpeg" });
   assert.equal(uploaded.status, 201, JSON.stringify(uploaded.data));
   assert.equal(uploaded.data.document.visibility, "owner");
   assert.equal(uploaded.data.document.expiring, true);
+  assert.equal(uploaded.data.document.expired, false);
   assert.equal(uploaded.data.document.file.name.includes("http"), false);
   const file = await call(ann, `/api/my-horses/${id}/documents/${uploaded.data.document.id}/file`);
   assert.equal(file.status, 200);
