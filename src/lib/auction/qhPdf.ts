@@ -2,11 +2,8 @@
  * A Quarter Horse catalog page, read back from the sale PDF.
  * The printed chart puts each sire above his dam. Bold and black faces are the black type.
  */
-import { execFile } from "node:child_process";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import path from "node:path";
 import type { BuiltCatalog, BuiltSpan } from "./catalogBuild";
+import { catalogFontSpans } from "./pdfEmphasis";
 import { qhNameKey } from "./qhParse";
 
 export type QhPlace = { name: string; y: number };
@@ -92,53 +89,56 @@ export function paintQhBlackType(built: BuiltCatalog, runs: QhRun[]): BuiltCatal
   };
 }
 
-async function pageHtml(pdf: Buffer, pageNo: number): Promise<string> {
-  const dir = await mkdtemp(path.join(tmpdir(), "qh-page-"));
-  const file = path.join(dir, "book.pdf");
-  await writeFile(file, pdf);
-  return new Promise<string>((resolve, reject) => {
-    execFile("pdftohtml", ["-xml", "-f", String(pageNo), "-l", String(pageNo), "-i", "-stdout", file], { maxBuffer: 8_000_000 }, (error, stdout) => {
-      if (error) reject(error);
-      else resolve(stdout);
-    });
-  }).finally(() => rm(dir, { recursive: true, force: true }).catch(() => undefined));
+type PdfItem = { str?: string; transform?: number[] };
+
+async function pdfPages(pdf: Buffer): Promise<{ getPage: (n: number) => Promise<{ getTextContent: (options: object) => Promise<{ items: PdfItem[] }> }>; numPages: number }> {
+  const pdfjs = require("pdf-parse/lib/pdf.js/v1.10.100/build/pdf.js") as {
+    getDocument: (data: Uint8Array) => { promise: Promise<{ getPage: (n: number) => Promise<{ getTextContent: (options: object) => Promise<{ items: PdfItem[] }> }>; numPages: number }> };
+  };
+  return pdfjs.getDocument(new Uint8Array(pdf)).promise;
 }
 
-function htmlPlaces(xml: string): QhPlace[] {
+async function pageItems(pdf: Buffer, pageNo: number): Promise<PdfItem[]> {
+  const doc = await pdfPages(pdf);
+  if (pageNo > doc.numPages) return [];
+  const page = await doc.getPage(pageNo);
+  const content = await page.getTextContent({ normalizeWhitespace: false, disableCombineTextItems: true });
+  return content.items;
+}
+
+function itemPlaces(items: PdfItem[]): QhPlace[] {
   const places: QhPlace[] = [];
   let inChart = true;
-  for (const match of xml.matchAll(/<text top="([\d.]+)"[^>]*>([\s\S]*?)<\/text>/g)) {
-    const text = tidy((match[2] ?? "").replace(/<[^>]+>/g, " "));
+  for (const item of items) {
+    const text = tidy(item.str ?? "");
     if (/^By\s+[A-Z]/.test(text)) inChart = false;
-    if (!inChart || !text) continue;
+    if (!inChart || !text || item.transform == null) continue;
+    // PDF y grows upward. Store the distance from the top so the smaller value is the higher horse.
+    const y = -item.transform[5]!;
     const names = text.replace(/[{}]/g, " ").match(/[A-Z][A-Za-z0-9'.’-]+(?:\s+[A-Za-z0-9'.’-]+){0,6}(?:\s+SI\s+\d{2,3}|\s+TB)?/g) ?? [];
     for (const name of names) {
       const clean = tidy(name);
       if (clean.length < 3 || places.some((place) => sameName(place.name, clean))) continue;
-      places.push({ name: clean, y: Number(match[1]) });
+      places.push({ name: clean, y });
     }
   }
   return places;
-}
-
-function htmlRuns(xml: string): QhRun[] {
-  const runs: QhRun[] = [];
-  for (const match of xml.matchAll(/<text\b[^>]*>([\s\S]*?)<\/text>/g)) {
-    const inner = match[1] ?? "";
-    const bold = /<b>/.test(inner);
-    const text = tidy(inner.replace(/<[^>]+>/g, " "));
-    if (text) runs.push({ text, bold });
-  }
-  return runs;
 }
 
 /** One printed page: chart positions, and each text run with its font weight. */
 export async function readQhPdfPage(pdf: Buffer, pageNo: number): Promise<QhPdfPage | null> {
   if (pageNo < 1 || pdf.subarray(0, 4).toString("latin1") !== "%PDF") return null;
   try {
-    const xml = await pageHtml(pdf, pageNo);
-    const places = htmlPlaces(xml);
-    const runs = htmlRuns(xml);
+    const items = await pageItems(pdf, pageNo);
+    const pageText = tidy(items.map((item) => item.str ?? "").join(" "));
+    const places = itemPlaces(items);
+    const spans = await catalogFontSpans(pdf);
+    const runs = (spans ?? [])
+      .filter((span) => {
+        const needle = tidy(span.text);
+        return needle.length >= 2 && pageText.includes(needle);
+      })
+      .map((span) => ({ text: span.text, bold: span.bold }));
     if (!places.length && !runs.some((run) => run.bold)) return null;
     return { places, runs };
   } catch {
@@ -148,21 +148,17 @@ export async function readQhPdfPage(pdf: Buffer, pageNo: number): Promise<QhPdfP
 
 /** Find the printed page for this hip when the index has no page number. */
 export async function findQhPdfPage(pdf: Buffer, hip: string, name: string): Promise<number> {
-  const dir = await mkdtemp(path.join(tmpdir(), "qh-book-"));
-  const file = path.join(dir, "book.pdf");
-  await writeFile(file, pdf);
-  const text = await new Promise<string>((resolve, reject) => {
-    execFile("pdftotext", ["-layout", file, "-"], { maxBuffer: 80_000_000 }, (error, stdout) => {
-      if (error) reject(error);
-      else resolve(stdout);
-    });
-  }).finally(() => rm(dir, { recursive: true, force: true }).catch(() => undefined));
-  const pages = text.split("\f");
-  const hipNo = hip.replace(/^0+/, "");
-  for (let i = 0; i < pages.length; i++) {
-    const page = pages[i] ?? "";
-    if (!page.includes("1st dam")) continue;
-    if (name && page.includes(name) && new RegExp(`\\b${hipNo}\\b`).test(page)) return i + 1;
+  try {
+    const doc = await pdfPages(pdf);
+    const hipNo = hip.replace(/^0+/, "");
+    for (let pageNo = 1; pageNo <= doc.numPages; pageNo++) {
+      const items = await pageItems(pdf, pageNo);
+      const text = items.map((item) => item.str ?? "").join(" ");
+      if (!text.includes("1st dam")) continue;
+      if (name && text.includes(name) && new RegExp(`\\b${hipNo}\\b`).test(text)) return pageNo;
+    }
+  } catch {
+    return 0;
   }
   return 0;
 }
