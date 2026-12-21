@@ -54,3 +54,35 @@ test("a stale per-person answer is returned while the next read refreshes", asyn
     cache.clearUserCache();
   }
 });
+
+test("a read that started before a write does not bring the old answer back", async () => {
+  process.env.USER_CACHE = "on";
+  const cache = require("../dist/lib/userCache");
+  cache.clearUserCache();
+  try {
+    let finishOld;
+    const old = cache.rememberUser("person-3", "messages:personal:", () => new Promise((resolve) => { finishOld = resolve; }));
+    cache.forgetUser("person-3");
+    const fresh = await cache.rememberUser("person-3", "messages:personal:", async () => "new");
+    assert.equal(fresh, "new");
+    finishOld("old");
+    assert.equal(await old, "old");
+    assert.equal(await cache.rememberUser("person-3", "messages:personal:", async () => "loaded again"), "new");
+  } finally {
+    delete process.env.USER_CACHE;
+    cache.clearUserCache();
+  }
+});
+
+test("a failed read is not remembered", async () => {
+  process.env.USER_CACHE = "on";
+  const cache = require("../dist/lib/userCache");
+  cache.clearUserCache();
+  try {
+    await assert.rejects(cache.rememberUser("person-4", "alerts", async () => { throw new Error("down"); }), /down/);
+    assert.equal(await cache.rememberUser("person-4", "alerts", async () => "up"), "up");
+  } finally {
+    delete process.env.USER_CACHE;
+    cache.clearUserCache();
+  }
+});

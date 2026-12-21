@@ -185,3 +185,13 @@ test("YouTube backfill paginates playlistItems, stores chapter metadata, and ski
     delete process.env.YOUTUBE_API_KEY;
   }
 });
+
+test("a member's photo is used only when their horse is linked to that race record", () => {
+  const { ownerPhotoLinked } = require("../dist/lib/publicHorsePhoto");
+  const { horseKey } = require("../dist/lib/formFavIndex");
+  const horse = { name: "Flightline", code: "gallops" };
+  assert.equal(ownerPhotoLinked(horse, horseKey("Flightline", "gallops")), true);
+  assert.equal(ownerPhotoLinked(horse, null), false, "the same name without a link is not proof");
+  assert.equal(ownerPhotoLinked(horse, horseKey("Flightline", "harness")), false);
+  assert.equal(ownerPhotoLinked({ name: "Flightline", code: null }, horseKey("Flightline", "gallops")), false);
+});
