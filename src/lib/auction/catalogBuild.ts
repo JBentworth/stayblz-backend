@@ -341,7 +341,7 @@ export function rebuildCatalog(ask: CatalogAsk, pages: CatalogTextPage[], sale?:
   const sectionSources: BuiltCatalog["sectionSources"] = [];
   const take = (page: CatalogTextPage, ids: string[]) => {
     const parts = catalogParts(page.text);
-    const mark = sourceMark(page, `${page.name} · ${relativeLabel(page.relation)}`);
+    const mark = sourceMark(page, `${page.name} · ${relativeLabel(page.relation)}${ask.name ? `. This page is for ${ask.name}` : ""}`);
     for (const section of sectionsFromParts(parts, mark)) {
       if (!ids.includes(section.id)) continue;
       sections.push(section);
@@ -358,7 +358,11 @@ export function rebuildCatalog(ask: CatalogAsk, pages: CatalogTextPage[], sale?:
       take(paternal, ["sire"]);
       bracket = bracketNames(paternal.text).filter((row) => row.role.startsWith("sire"));
     }
-    if (maternal) take(maternal, ["dam-1", "dam-2", "dam-3"]);
+    if (maternal) {
+      take(maternal, ["dam-1", "dam-2", "dam-3"]);
+      const damChart = bracketNames(maternal.text).filter((row) => row.role === "dam" || row.role.startsWith("d"));
+      bracket = [...bracket.filter((row) => row.role !== "dam" && !row.role.startsWith("d")), ...damChart];
+    }
     if (dam) {
       const parts = catalogParts(dam.text);
       const mark = sourceMark(dam, `${dam.name} · dam's page`);
@@ -373,14 +377,6 @@ export function rebuildCatalog(ask: CatalogAsk, pages: CatalogTextPage[], sale?:
       sections.unshift(section("dam-1", "1st dam", first, mark));
       sectionSources.unshift({ section: "1st dam", relative: `${dam.name} · moved up from her own page`, sourceUrl: dam.sourceUrl });
     }
-  }
-  const produce = sections.find((row) => row.id === "dam-1");
-  if (produce && ask.name && !produce.text.toLowerCase().includes(ask.name.toLowerCase())) {
-    const added = `${ask.name}${ask.sire ? ` (by ${ask.sire})` : ""}.`;
-    produce.text = `${produce.text} ${added}`.trim();
-    produce.lines = linesFor(produce.id, produce.text);
-    const listed = sectionSources.find((row) => row.section === produce.label);
-    if (listed) listed.relative = `${listed.relative}; ${ask.name} added so the produce record includes this horse`;
   }
   for (const row of sections) {
     if (row.id === "dam-1" && row.source.fetchedAt.startsWith("2011")) row.asOf = "2011 source";

@@ -346,16 +346,14 @@ test("hiding Anonymity's page rebuilds her from Hansen's public pedigree, and a 
   assert.match(rebuilt.sections.find((section) => section.id === "sire").text, /By TAPIT \(2001\), Black type winner, \$557,300/);
   assert.match(rebuilt.sections.find((section) => section.id === "dam-1").text, /STORMY SUNDAY, by Sir Cat/);
   assert.match(rebuilt.sections.find((section) => section.id === "dam-1").text, /HANSEN/);
-  assert.match(rebuilt.sections.find((section) => section.id === "dam-1").text, /Anonymity \(by Tapit\)/);
+  assert.equal(rebuilt.sections.find((section) => section.id === "dam-1").text.includes("Anonymity (by Tapit)."), false);
+  assert.match(rebuilt.sectionSources.find((row) => row.section === "1st dam").relative, /This page is for Anonymity/);
   const hansenDam = rebuilt.sections.find((section) => section.id === "dam-1");
   const hansenSecond = rebuilt.sections.find((section) => section.id === "dam-2");
   const tapanna = hansenDam.lines.find((line) => line.text.startsWith("Tapanna"));
-  const added = hansenDam.lines.find((line) => line.text.startsWith("Anonymity"));
   assert.equal(tapanna.kind, "entry");
   assert.equal(tapanna.text.includes("Anonymity"), false);
   assert.equal(tapanna.text.startsWith("Tapanna (c, by Tapit)."), true);
-  assert.equal(added.kind, "entry");
-  assert.equal(added.text, "Anonymity (by Tapit).");
   const isabella = hansenSecond.lines.find((line) => line.text.startsWith("Isabella Monique"));
   const fast = hansenSecond.lines.find((line) => line.text.startsWith("Fast And Strait"));
   assert.equal(isabella.kind, "entry");

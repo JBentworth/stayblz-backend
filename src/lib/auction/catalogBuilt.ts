@@ -62,7 +62,7 @@ type HipPage = { subject: CatalogSubject; text: string; built: BuiltCatalog };
 
 const ROW_COLS = "house,sale_code,sale_name,sale_date,hip,sire,dam,foaling_year,consignor,catalog_url,registered_name";
 /** Each read waits its turn behind the polite gap in http.ts, so one request reads only a few pages. */
-const MAX_READS = 4;
+const MAX_READS = 6;
 const MAX_WAITING = 6;
 const FRESH_MS = 7 * 24 * 60 * 60 * 1000;
 const STALE_MS = 30 * 24 * 60 * 60 * 1000;
@@ -254,7 +254,14 @@ export async function findBuiltCatalog(raw: BuiltAsk): Promise<BuiltCatalog | nu
   }
   if (!relatives.length) return null;
   // The relative's page never says it is this horse, so the result stays "suggested".
-  const rebuilt = rebuildCatalog({ name: ask.name, sire: ask.sire, dam: ask.dam, year: ask.year }, relatives.map((page) => ({ ...page, namedOnPage: true })));
+  const pages = relatives.map((page) => ({ ...page, namedOnPage: true }));
+  let rebuilt = rebuildCatalog({ name: ask.name, sire: ask.sire, dam: ask.dam, year: ask.year }, pages);
+  if (!rebuilt || rebuilt.identity !== "suggested" || !rebuilt.sections.some((section) => section.text)) {
+    const damOnly = pages.filter((page) => page.relation === "maternal_half" || page.relation === "full_sibling" || page.relation === "dam");
+    const sireOnly = pages.filter((page) => page.relation === "paternal_half" || page.relation === "full_sibling");
+    rebuilt = (damOnly.length ? rebuildCatalog({ name: ask.name, sire: ask.sire, dam: ask.dam, year: ask.year }, damOnly) : null)
+      ?? (sireOnly.length ? rebuildCatalog({ name: ask.name, sire: ask.sire, dam: ask.dam, year: ask.year }, sireOnly) : null);
+  }
   if (!rebuilt || rebuilt.identity !== "suggested" || !rebuilt.sections.some((section) => section.text)) return null;
   if (!blocksBelong(rebuilt, ask, relatives)) return null;
   const sibling = relatives[0]!;
@@ -414,7 +421,7 @@ async function firstReadable(rows: HipRow[], reads: { left: number }, fits: (sub
 
 async function readableRelatives(rows: HipRow[], reads: { left: number }, fits: (subject: CatalogSubject) => boolean) {
   const found: { row: HipRow; page: HipPage }[] = [];
-  for (const row of rows.slice(0, 2)) {
+  for (const row of rows.slice(0, 4)) {
     const page = await readHip(row, reads);
     if (page && fits(page.subject)) found.push({ row, page });
   }
