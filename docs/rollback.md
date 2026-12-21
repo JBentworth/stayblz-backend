@@ -1,3 +1,9 @@
+# Claim Game scout-rule hard filters, entries-ahead board, and pick copy
+
+Pre-merge `main` on 2026-12-21 was `8c5f5c253c71eca039ae5f40a864e5371f4b6bef`. When a scout rule is active, `GET /api/claim-game/picks` returns only exact matches in `picks`, plus `exactMatchCount` and a separate `nearMisses` list. The Claim Game board also reads upcoming claiming entries from `entries_ahead_cards` when that table exists, and still answers from FormFav if the table is missing. Valid claiming horses without a stored value signal stay in the weekly pool, ranked below horses with a signal. A light card may return more than two horses from one race. A `$0` or missing sale is left out of the why-claim copy, those sentences start with a capital letter, and the board and picks responses include `updatedAt`. No migration. This change does not apply `migrations/202612280011_entries_ahead.sql`.
+
+To roll this back, deploy `8c5f5c253c71eca039ae5f40a864e5371f4b6bef` and reload. No tables change.
+
 # Claim Game track trainer monthly snapshots
 
 Pre-merge `main` on 2026-12-21 was `8215815`. `GET /api/claim-game/track-trainers?track=` serves one stored trainer list per track for the current America/Denver calendar month. The first request after the month rolls over rebuilds that list from stored race-card entries, after merging spelling variants of the same trainer. A failed or empty rebuild keeps the last good list. The response adds `updatedAt`, the time that stored list was written. Trainer phone, email, and website stay empty. The route stays behind sign-in, Claim Game access, and `FEATURE_CLAIM_GAME_TRACK_TRAINERS`. Migration `migrations/202612280010_claim_game_track_trainer_snapshots.sql` is not applied. Until it is applied, the route still builds the list from race cards on each request. The down file is `migrations/202612280010_claim_game_track_trainer_snapshots.down.sql`.

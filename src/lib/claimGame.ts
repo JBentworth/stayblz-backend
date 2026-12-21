@@ -111,7 +111,7 @@ export interface BoardEntry {
   reportId: string | null;
   reviewStatus: string | null;
   equibaseUrl: string | null;
-  source: "formfav" | "racing" | "scout_brief" | "value_report";
+  source: "formfav" | "racing" | "scout_brief" | "value_report" | "entries_ahead";
   id: string | null;
   pedigree: string | null;
   postTimeLocal: string | null;
@@ -264,6 +264,26 @@ export function claimHorseKey(name: string, raceDate: string, trackOrRef: string
   return `${fold(name)}|${raceDate}|${track}`.slice(0, 180);
 }
 
+function foldBoardToken(value: string) {
+  return value.trim().toLowerCase().replace(/[^a-z0-9]+/g, " ").replace(/\s+/g, " ").trim();
+}
+
+function boardDedupeKey(track: string | null, slug: string | null, raceDate: string, raceNumber: number | null, horseName: string) {
+  return `${foldBoardToken(track || slug || "")}|${raceDate}|${raceNumber ?? ""}|${foldBoardToken(horseName)}`;
+}
+
+function aheadRaces(value: unknown): Row[] {
+  if (Array.isArray(value)) return value.filter((row) => row && typeof row === "object") as Row[];
+  if (typeof value === "string") {
+    try {
+      return aheadRaces(JSON.parse(value));
+    } catch {
+      return [];
+    }
+  }
+  return [];
+}
+
 export function hashIp(ip: string | null) {
   if (!ip || ip === "unknown") return null;
   return createHash("sha256").update(ip).digest("hex");
@@ -413,6 +433,20 @@ async function rows(table: string, build: (query: ReturnType<typeof supabase.fro
     return { rows: [] as Row[], missing: false };
   }
   return { rows: (result.data ?? []) as Row[], missing: false };
+}
+
+/** Entries-ahead cards are optional until BE #202's migration is applied. Never fail the board. */
+async function loadAheadCards(today: string, through: string) {
+  try {
+    return await rows("entries_ahead_cards", (query) => query.select(AHEAD_COLUMNS).gte("race_date", today).lte("race_date", through).limit(2000));
+  } catch (error) {
+    if (schemaMissing(error as { code?: string; message?: string })) {
+      warnOnce("claim-game-entries_ahead_cards", "[claim-game] entries_ahead_cards is not available yet.");
+    } else {
+      warnOnce("claim-game-entries_ahead_cards-error", "[claim-game] entries_ahead_cards could not be read.");
+    }
+    return { rows: [] as Row[], missing: true };
+  }
 }
 
 const IN_BATCH = 100;
@@ -1618,6 +1652,8 @@ export function clearClaimBoardCache() {
 }
 const CARD_COLUMNS = "code,race_date,slug,race_number,track,status,abandoned,claiming,race_class,race_name,conditions,condition,details,prize_money,country,start_time";
 const ENTRY_COLUMNS = "horse_key,horse_name,race_date,code,slug,race_number,scratched,details,sire,dam,sex,age";
+/** Matches `entries_ahead_cards` from migration 202612280011. */
+const AHEAD_COLUMNS = "race_date,code,track_slug,country,track_name,races,fetched_at";
 const DAY_COLUMNS = "id,race_date,status,track_id";
 const PROFILE_COLUMNS = "horse_key,horse_name,sire,dam,sex,details";
 const RACE_COLUMNS = "id,day_id,race_number,status,race_type,name,conditions,claiming_price,purse,post_time";
@@ -1748,12 +1784,13 @@ async function buildSharedBoard(
   const early = filters.reportId ? await loadValueWindow(today, through, filters.reportId, userId) : null;
   const reportOnly = early?.reportOnly === true;
   const emptyRead = { rows: [] as Row[], missing: false };
-  const [cards, entries, days, briefsResult, watchResult] = await Promise.all([
+  const [cards, entries, days, briefsResult, watchResult, aheadCards] = await Promise.all([
     reportOnly ? emptyRead : rows("formfav_cards", (query) => query.select(CARD_COLUMNS).gte("race_date", today).lte("race_date", through).limit(2000)),
     reportOnly ? emptyRead : rows("formfav_entries", (query) => query.select(ENTRY_COLUMNS).gte("race_date", today).lte("race_date", through).limit(8000)),
     reportOnly ? emptyRead : rows("racing_days", (query) => query.select(DAY_COLUMNS).gte("race_date", today).lte("race_date", through).eq("status", "published").limit(400)),
     reportOnly ? emptyRead : rows("claim_game_scout_briefs", (query) => query.select(BRIEF_COLUMNS).gte("race_date", today).lte("race_date", through).limit(500)),
     rows("claim_game_watchlist", (query) => query.select(WATCH_COLUMNS).eq("user_id", userId).limit(500)),
+    reportOnly ? emptyRead : loadAheadCards(today, through),
   ]);
   if ((!reportOnly && briefsResult.missing) || watchResult.missing) throw new ClaimGameUnavailable();
 
@@ -1936,6 +1973,59 @@ async function buildSharedBoard(
     put(entry);
   }
 
+  const seenAhead = new Set<string>();
+  for (const existing of built.values()) {
+    seenAhead.add(boardDedupeKey(existing.trackName, existing.trackSlug, existing.raceDate, existing.raceNumber, existing.horseName));
+    seenAhead.add(existing.horseKey);
+  }
+  for (const card of aheadCards.rows) {
+    const raceDate = dayOf(card.race_date);
+    if (!raceDate || isHistoricalRace(raceDate, today) || raceDate > through) continue;
+    const trackName = blank(card.track_name, 120);
+    const trackSlug = blank(card.track_slug, 100);
+    const code = blank(card.code, 20);
+    for (const race of aheadRaces(card.races)) {
+      if (race.abandoned === true) continue;
+      const raceNumber = Number.isInteger(Number(race.number)) ? Number(race.number) : null;
+      const texts = [race.raceClass, race.name, race.race_class];
+      const racePrice = wholePrice(race.claimingPrice ?? race.claiming_price);
+      const runners = Array.isArray(race.runners) ? race.runners : [];
+      for (const raw of runners) {
+        const runner = objectOf(raw);
+        if (runner.scratched === true) continue;
+        const horseName = blank(runner.name, 120);
+        if (!horseName) continue;
+        const runnerPrice = wholePrice(runner.claimingPrice ?? runner.claiming_price);
+        const resolved = resolveClaiming({ type: race.raceClass ?? race.race_class, texts, runnerPrices: [runnerPrice] });
+        const price = runnerPrice ?? racePrice ?? resolved.race.price;
+        const claimingRace = isClaimingRace(race.raceClass ?? race.race_class, ...texts) || runnerPrice != null || racePrice != null;
+        if (!claimingRace || price == null || price <= 0) continue;
+        const horseKey = claimHorseKey(horseName, raceDate, trackName || trackSlug || "track");
+        const dedupe = boardDedupeKey(trackName, trackSlug, raceDate, raceNumber, horseName);
+        if (seenAhead.has(dedupe) || seenAhead.has(horseKey) || built.has(horseKey)) continue;
+        const optional = isOptionalClaim(...texts);
+        const maiden = isMaidenClaim(...texts);
+        const entry = entryBase({ horseKey, horseName, raceDate, claimingPrice: price, source: "entries_ahead" });
+        entry.sire = blank(runner.sire, 120);
+        entry.trackName = trackName;
+        entry.trackSlug = trackSlug;
+        entry.raceNumber = raceNumber;
+        entry.postTime = blank(race.startTime ?? race.start_time, 40);
+        entry.purse = wholePrice(race.purse);
+        entry.raceConditions = blank(race.raceClass ?? race.race_class ?? race.name, 500);
+        entry.isOptionalClaiming = optional;
+        entry.optionalClaimingNote = optional ? OPTIONAL_NOTE : null;
+        entry.claimingLabel = claimingLabelFor(price, optional, maiden && optional);
+        entry.trainer = blank(runner.trainer, 120);
+        entry.jockey = blank(runner.jockey, 120);
+        entry.formfavCode = code === "harness" ? "harness" : "gallops";
+        put(entry);
+        seenAhead.add(dedupe);
+        seenAhead.add(horseKey);
+      }
+    }
+  }
+
   const watchByKey = new Map(watchResult.rows.map((row) => [String(row.horse_key), row]));
   for (const brief of briefsResult.rows) {
     if (brief.published === false || brief.review_status === "dismissed") continue;
@@ -2115,9 +2205,12 @@ async function presentBoard(
   const filtered = all.length > 0 && matched.length === 0;
   const limit = filters.limit;
   const offset = filters.summaryOnly ? 0 : filters.offset;
+  const generatedAt = new Date().toISOString();
   return {
     available: true,
     asOf: today,
+    generatedAt,
+    updatedAt: generatedAt,
     through,
     days: filters.days,
     filters: {
