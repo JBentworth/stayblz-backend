@@ -63,10 +63,18 @@ export function buildQhOwn(entry: QhEntry, sale?: CatalogSale | null): BuiltCata
     if (section.id.startsWith("dam") && section.text) section.lines = qhDamLines(section.text);
     // The horse's own name is already the page title. It is not a source line under each dam.
     if (qhNameKey(section.source.from) && qhNameKey(section.source.from) === qhNameKey(entry.name)) section.source.from = "";
+    // The sale and hip are already on the page. Repeating them under each dam is not part of the dam.
+    const citation = (section.source.citation || "").trim();
+    if (citation && section.text.startsWith(citation)) {
+      section.text = section.text.slice(citation.length).trim();
+      if (section.id.startsWith("dam") && section.text) section.lines = qhDamLines(section.text);
+    }
+    section.source.from = "";
+    section.source.citation = "";
   }
   page.sectionSources = page.sections.map((section) => ({
     section: section.label,
-    relative: section.source.from || section.source.citation || "",
+    relative: `${entry.saleName} · Hip ${entry.hip}`,
     sourceUrl: section.source.sourceUrl,
   }));
   page.sales = sale ? [sale] : [];
@@ -93,30 +101,59 @@ function cleanHorse(value: string): string {
   return value.replace(/[{}]/g, " ").replace(/\s+/g, " ").replace(/\s+\(\d{4}\)$/, "").trim();
 }
 
-type ChartPiece = { col: number; text: string; brace: boolean };
+type ChartPiece = { col: number; text: string; brace: boolean; line: number };
+type ChartToken = { col: number; name: string; brace: boolean; line: number };
+
+/** A brace in these books is sometimes a look-alike. Treat each one as the chart brace. */
+function chartLine(line: string): string {
+  return line.replace(/[\u007B\uFF5B\u23A7\u23A8\u23A9\u2774\uFE5B]/g, "{");
+}
+
+/** Two horses can land in one slot when the gap between them is narrow. Each speed index ends one horse. */
+function splitHorses(text: string): string[] {
+  const parts = text.match(/[A-Z0-9][A-Za-z0-9'.’ -]*?\s+SI\s+\d{2,3}(?=\s+[A-Z0-9]|$)/g);
+  if (parts && parts.length >= 2 && parts.join(" ").replace(/\s+/g, " ") === text.replace(/\s+/g, " ")) {
+    return parts.map((part) => cleanHorse(part)).filter(Boolean);
+  }
+  return text ? [text] : [];
+}
 
 /** One layout line can hold a parent, a grandparent, and a great-grandparent. A brace or a wide gap starts the next horse. Two spaces can sit inside a name. */
-function chartPieces(line: string): ChartPiece[] {
+function chartPieces(line: string, lineNo: number): ChartPiece[] {
   const out: ChartPiece[] = [];
+  const raw = chartLine(line);
   let i = 0;
-  while (i < line.length) {
-    while (i < line.length && line[i] === " ") i++;
-    if (i >= line.length) break;
+  while (i < raw.length) {
+    while (i < raw.length && raw[i] === " ") i++;
+    if (i >= raw.length) break;
     let brace = false;
-    if (line[i] === "{") {
+    if (raw[i] === "{") {
       brace = true;
       i++;
-      while (i < line.length && line[i] === " ") i++;
+      while (i < raw.length && raw[i] === " ") i++;
     }
     const start = i;
-    while (i < line.length && line[i] !== "{") {
-      if (line[i] === " " && line[i + 1] === " " && line[i + 2] === " ") break;
+    while (i < raw.length && raw[i] !== "{") {
+      if (raw[i] === " " && raw[i + 1] === " " && raw[i + 2] === " ") break;
       i++;
     }
-    const text = cleanHorse(line.slice(start, i));
-    if (text) out.push({ col: start, text, brace });
+    const text = cleanHorse(raw.slice(start, i));
+    for (const name of splitHorses(text)) out.push({ col: start, text: name, brace, line: lineNo });
   }
   return out;
+}
+
+/**
+ * Put the sire above the dam in one pair.
+ * Heritage charts print the sire's sire on the sire's own line.
+ * When the dam is the one on that line, the sire was already read first.
+ * A leading brace on its own line is the dam, read before the sire.
+ */
+function orderPair(pair: ChartToken[], childLine: number): ChartToken[] {
+  if (pair.length < 2) return pair;
+  if (pair[0]!.line === childLine || pair[1]!.line === childLine) return pair;
+  if (pair[0]!.brace && !pair[1]!.brace) return [pair[1]!, pair[0]!];
+  return pair;
 }
 
 function namesAfterSex(line: string): string[] {
@@ -134,10 +171,11 @@ function sameHorse(a: string, b: string): boolean {
 
 function chartColumns(text: string, subject: string): { parents: string[]; grands: string[]; greats: string[]; damYear: string } {
   const lines = text.split(/\n/);
-  const tokens: { col: number; name: string; brace: boolean }[] = [];
+  const tokens: ChartToken[] = [];
   const glued: string[] = [];
   let damYear = "";
-  for (const line of lines) {
+  for (let lineNo = 0; lineNo < lines.length; lineNo++) {
+    const line = lines[lineNo]!;
     if (/^\s*By\s+[A-Z]/.test(line)) break;
     if (/hip no|consigned by/i.test(line)) continue;
     if (/^\s*\d{1,4}\s+\S.*\s+\d{1,4}\s*$/.test(line)) continue;
@@ -145,7 +183,7 @@ function chartColumns(text: string, subject: string): { parents: string[]; grand
       glued.push(...namesAfterSex(line));
       continue;
     }
-    for (const piece of chartPieces(line)) {
+    for (const piece of chartPieces(line, lineNo)) {
       if (/^\(\d{4}\)$/.test(piece.text)) {
         damYear = piece.text.slice(1, -1);
         continue;
@@ -153,7 +191,7 @@ function chartColumns(text: string, subject: string): { parents: string[]; grand
       if (/^\d{1,8}$/.test(piece.text)) continue;
       if (!/[A-Za-z]{2}/.test(piece.text)) continue;
       if (subject && sameHorse(piece.text, subject)) continue;
-      tokens.push({ col: piece.col, name: piece.text, brace: piece.brace });
+      tokens.push({ col: piece.col, name: piece.text, brace: piece.brace, line: piece.line });
     }
   }
   const cols = [...new Set(tokens.map((token) => token.col))].sort((a, b) => a - b);
@@ -167,15 +205,16 @@ function chartColumns(text: string, subject: string): { parents: string[]; grand
   const clusters = groups.map(namesIn).filter((names) => names.length > 0);
   // Left to right: parents, grandparents, great-grandparents. A leftover subject column is only one name.
   const useful = clusters.filter((names) => names.length >= 2);
-  const parents = (useful[0] ?? []).slice(0, 2).map((token) => token.name);
+  const parentTokens = (useful[0] ?? []).slice(0, 2);
+  const parents = parentTokens.map((token) => token.name);
   const grandTokens = (useful[1] ?? []).slice(0, 4);
-  // The sire's dam is often read before the sire's sire. A leading brace marks that swap.
-  if (grandTokens.length >= 2 && grandTokens[0]!.brace && !grandTokens[1]!.brace) {
-    const swapped = grandTokens[0]!;
-    grandTokens[0] = grandTokens[1]!;
-    grandTokens[1] = swapped;
-  }
-  const grands = grandTokens.map((token) => token.name);
+  const sireLine = parentTokens[0]?.line ?? -1;
+  const damLine = parentTokens[1]?.line ?? -1;
+  const orderedGrands = [
+    ...orderPair(grandTokens.slice(0, 2), sireLine),
+    ...orderPair(grandTokens.slice(2, 4), damLine),
+  ];
+  const grands = orderedGrands.map((token) => token.name);
   const greats = (useful[2] ?? []).slice(0, 8).map((token) => token.name);
   const missing = glued.filter((name) => !greats.some((row) => sameHorse(row, name)));
   return { parents, grands, greats: [...missing, ...greats].slice(0, 8), damYear };

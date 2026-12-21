@@ -14,6 +14,7 @@ const gun = fs.readFileSync("tests/fixtures/catalog/qh-heritage-2024-609-gunsumo
 const tarz = fs.readFileSync("tests/fixtures/catalog/qh-heritage-2024-610-tarzans-tarzi-lo.txt", "utf8");
 const ill = fs.readFileSync("tests/fixtures/catalog/qh-losalamitos-2026-1-ill-be-valiant.txt", "utf8");
 const fires = fs.readFileSync("tests/fixtures/catalog/qh-heritage-2024-72-fires-corona-z.txt", "utf8");
+const relentless = fs.readFileSync("tests/fixtures/catalog/qh-heritage-2024-64-relentless-bit.txt", "utf8");
 
 function entry(text, extra) {
   const parsed = parseQhPage(text);
@@ -119,6 +120,8 @@ test("Heritage Place Hip 72 fills the sire side of the chart and does not repeat
   assert.equal(page.sections.filter((section) => section.label === "4th dam").length, 1);
   assert.match(page.sections.find((section) => section.id === "dam-4").text, /Easy Secret SI 80/);
   assert.equal(page.sections.some((section) => section.source.from === "Fires Corona Z"), false);
+  assert.equal(page.sections.some((section) => (section.source.citation || "").includes("Hip 72")), false);
+  assert.equal(page.sections.some((section) => section.text.includes("Heritage Place Quarter Horse Yearling Sale")), false);
   assert.equal(pageMatchesSource(page, fires), "");
 
   // A foaling line that swallowed the top of the chart must not stay in the subtitle.
@@ -132,6 +135,37 @@ test("Heritage Place Hip 72 fills the sire side of the chart and does not repeat
   assert.equal(recoveredNames.includes("Corona Chick SI 113"), true);
   assert.equal(recoveredNames.includes("Holland Ease SI 109"), true);
   assert.equal(recovered.sections.filter((section) => section.id === "dam-4").length, 1);
+
+  // Two great-grandparents on one line must stay in their own slots.
+  const joined = fires
+    .replace("{One  Famous Eagle SI 101", "{One Famous Eagle SI 101 This Dreams Flying SI 91")
+    .replace(/This Dreams Flying SI 91\s*$/m, "");
+  const split = buildQhOwn(entry(joined, heritage), null);
+  const splitNames = Object.fromEntries(split.bracket.map((item) => [item.role, item.name]));
+  assert.equal(splitNames.dss, "One Famous Eagle SI 101");
+  assert.equal(splitNames.dsd, "This Dreams Flying SI 91");
+  assert.equal(splitNames.dds, "Walk Thru Fire SI 92");
+  assert.equal(splitNames.ddd, "Septacular SI 93");
+});
+
+test("a sire printed beside his own sire keeps the sire above the dam", () => {
+  const row = entry(relentless, { ...heritage, sourceUrl: "https://heritageplace.com/sales_2024/QHY/SessionOne-Hips1-304.pdf" });
+  const page = buildQhOwn(row, null);
+  const named = Object.fromEntries(page.bracket.map((item) => [item.role, item.name]));
+  assert.equal(named.sire, "Hes Relentless SI 107");
+  assert.equal(named.dam, "Lil Bit Valiant");
+  assert.equal(named.ss, "One Famous Eagle SI 101");
+  assert.equal(named.sd, "This Dreams Flying SI 91");
+  assert.equal(named.ds, "Valiant Hero SI 105");
+  assert.equal(named.dd, "Rustys Lil Lady");
+  assert.equal(named.sss, "Mr Jess Perry SI 113");
+  assert.equal(named.ssd, "One Famous Lady SI 104");
+  assert.equal(named.sds, "Strawfly Special SI 97");
+  assert.equal(named.sdd, "Dashing Phoebe SI 104");
+  assert.equal(named.dss, "First Down Dash SI 105");
+  assert.equal(named.dsd, "Corona Chick SI 113");
+  assert.equal(named.dds, "Fredricksburg SI 109");
+  assert.equal(named.ddd, "Lil Bit Rusty SI 103");
 });
 
 test("a results sheet stays off the pedigree", () => {
