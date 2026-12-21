@@ -440,6 +440,27 @@ function fillRace(race: HistoryRace, extra: Partial<HistoryRace>) {
   race.earnings = race.earnings ?? extra.earnings ?? null;
 }
 
+async function fillEntryPeople(code: string, name: string, races: HistoryRace[]) {
+  const dates = [...new Set(races.map((race) => race.date))];
+  if (!dates.length) return;
+  const entries = await quiet<Row[]>(() =>
+    supabase
+      .from("formfav_entries")
+      .select("race_date,race_number,horse_key,horse_name,jockey_name,trainer_name")
+      .eq("horse_key", horseKey(name, code))
+      .in("race_date", dates)
+      .limit(400),
+  );
+  for (const entry of entries ?? []) {
+    if (entry.horse_name && fold(String(entry.horse_name)) !== fold(name)) continue;
+    const date = day(entry.race_date);
+    const race = races.find((row) => row.date === date && row.raceNumber === int(entry.race_number));
+    if (!race) continue;
+    race.jockey = race.jockey ?? text(entry.jockey_name);
+    race.trainer = race.trainer ?? text(entry.trainer_name);
+  }
+}
+
 async function enrichStoredRaces(code: string, races: HistoryRace[], racingHorseId: string | null, claims: Row[]) {
   const dates = [...new Set(races.map((race) => race.date))];
   if (!dates.length) return;
@@ -504,8 +525,13 @@ async function enrichStoredRaces(code: string, races: HistoryRace[], racingHorse
   }
   if (racingHorseId) {
     const runners = await quiet<Row[]>(() =>
-      supabase.from("racing_runners").select("race_id,earnings").eq("horse_id", racingHorseId).limit(300),
+      supabase.from("racing_runners").select("race_id,earnings,jockey_id,trainer_id").eq("horse_id", racingHorseId).limit(300),
     );
+    const personIds = [...new Set((runners ?? []).flatMap((row) => [text(row.jockey_id), text(row.trainer_id)]).filter(Boolean))];
+    const people = personIds.length
+      ? await quiet<Row[]>(() => supabase.from("racing_people").select("id,name").in("id", personIds).limit(300))
+      : [];
+    const personById = new Map((people ?? []).map((row) => [text(row.id), text(row.name)]));
     const raceIds = [...new Set((runners ?? []).map((row) => text(row.race_id)).filter(Boolean))];
     const storedRaces = raceIds.length
       ? await quiet<Row[]>(() =>
@@ -526,6 +552,7 @@ async function enrichStoredRaces(code: string, races: HistoryRace[], racingHorse
       if (!date) continue;
       const race = findRace(date, track, int(row.race_number));
       if (!race) continue;
+      const runner = runnerByRace.get(text(row.id));
       const distance = row.distance_value != null && row.distance_unit ? `${row.distance_value} ${row.distance_unit}` : null;
       fillRace(race, {
         distance,
@@ -534,7 +561,9 @@ async function enrichStoredRaces(code: string, races: HistoryRace[], racingHorse
         raceClass: text(row.race_type, 60),
         purse: money(row.purse),
         claimingPrice: money(row.claiming_price),
-        earnings: money(runnerByRace.get(text(row.id))?.earnings),
+        earnings: money(runner?.earnings),
+        jockey: personById.get(text(runner?.jockey_id)) ?? null,
+        trainer: personById.get(text(runner?.trainer_id)) ?? null,
       });
     }
   }
@@ -684,10 +713,16 @@ export async function loadPublicHorseHistory(codeRaw: string, nameRaw: string): 
     const key = raceKey(extra);
     if (![...merged.values()].some((row) => row.date === extra.date)) merged.set(key, extra);
   }
-  const races = [...merged.values()]
-    .map((race) => ({ ...race, track: displayTrackName(race.track), fieldSize: knownField(race.fieldSize) }))
+  const collapsed = new Map<string, HistoryRace>();
+  for (const race of [...merged.values()].map((row) => ({ ...row, track: displayTrackName(row.track), fieldSize: knownField(row.fieldSize) }))) {
+    const key = raceKey(race);
+    const current = collapsed.get(key);
+    collapsed.set(key, current ? mergeRace(current, race) : race);
+  }
+  const races = [...collapsed.values()]
     .sort((a, b) => b.date.localeCompare(a.date) || (b.raceNumber ?? 0) - (a.raceNumber ?? 0));
   await enrichStoredRaces(code, races, text(racing.horse?.id) || null, claims);
+  await fillEntryPeople(code, name, races);
   const clips = await loadClips([...new Set(races.map((race) => race.date))]);
   for (const race of races) race.video = matchVideo(race, name, clips);
   const fromStarts = statsFromRaces(races);

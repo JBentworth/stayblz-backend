@@ -205,3 +205,31 @@ test("a stored race fills distance, and a track condition stays off the surface"
   assert.equal(latest.condition, "Slow");
   assert.equal(latest.surface, null);
 });
+
+test("a stored racing result fills jockey, trainer, purse, and surface", async () => {
+  await db.query("insert into racing_horses (name, breed, sex, foaled_year) values ('Fill Horse', 'thoroughbred', 'filly', 2022)");
+  const horse = (await db.query("select id from racing_horses where name = 'Fill Horse'")).rows[0];
+  await db.query(
+    "insert into racing_horse_history (horse_id, source, race_date, track_code, track_name, race_number, race_type, finish_position) values ($1, 'test', '2026-11-18', 'MVR', 'Mahoning Valley Race Course', 4, 'Claiming', 4)",
+    [horse.id],
+  );
+  const track = (await db.query("insert into racing_tracks (code, name, country) values ('MVR', 'Mahoning Valley', 'US') returning id")).rows[0];
+  const day = (await db.query("insert into racing_days (track_id, race_date) values ($1, '2026-11-18') returning id", [track.id])).rows[0];
+  const race = (await db.query(
+    "insert into racing_races (day_id, race_number, race_type, distance_value, distance_unit, surface, purse) values ($1, 4, 'claiming', 5.5, 'furlongs', 'dirt', 17500) returning id",
+    [day.id],
+  )).rows[0];
+  const jockey = (await db.query("insert into racing_people (name, kind) values ('L Negron', 'jockey') returning id")).rows[0];
+  const trainer = (await db.query("insert into racing_people (name, kind) values ('J Urieta', 'trainer') returning id")).rows[0];
+  await db.query(
+    "insert into racing_runners (race_id, horse_id, program_number, finish_position, jockey_id, trainer_id) values ($1, $2, '3', 4, $3, $4)",
+    [race.id, horse.id, jockey.id, trainer.id],
+  );
+  const history = await call("/api/public/racing-horses/history?code=gallops&name=Fill%20Horse");
+  assert.equal(history.status, 200, JSON.stringify(history.data));
+  const start = history.data.races.find((row) => row.date === "2026-11-18");
+  assert.equal(start.jockey, "L Negron");
+  assert.equal(start.trainer, "J Urieta");
+  assert.equal(start.purse, 17500);
+  assert.equal(start.surface, "dirt");
+});
