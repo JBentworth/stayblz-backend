@@ -1,3 +1,13 @@
+# Billing payment rules
+
+The live `main` before this release is the commit to note down when it goes out. Migration `migrations/202612290001_billing_payment_rules.sql` is not applied by deploy. Apply it after `202612280005` and BEFORE the backend that uses it: the backend already running keeps working with it, and the new one needs it. It adds columns and functions and replaces 14 billing functions under the same names. It removes no data and runs in one transaction.
+
+Without undoing anything, a superadmin can stop new card and bank payments at once: Billing admin → Fees & settings → **Pause payments**. Refunds still work and no plan ends over it.
+
+To roll this back, deploy the previous website, then the previous API commit, and reload. That API works with the migration still applied. It doesn't check a bank account's balance first, and its words for a refused payment are the general ones. With `BILLING_PROVIDER=stripe` it also never asks Stripe when a payment can be paid out, so a stable's new payments stay pending (nothing is lost; they get their dates once the newer API is back). With the test processor payouts work as before. Leave the migration in place unless it must go.
+
+To undo the migration, with Jason's approval, after this API is no longer deployed, apply `migrations/202612290001_billing_payment_rules.down.sql`. It puts the earlier functions back and drops the new columns: a paused or held stable works again, blocked bank accounts can be charged again, and payout dates go back to the estimate. Payments, invoices, the ledger and billing events stay. Plans and featured days already ended by a lost dispute stay ended.
+
 # Claim Game value on the horse profile
 
 Pre-merge `main` on 2026-12-18 was `b414e268aaf63bdbaf71ed652a49412779ba1469`. A horse profile reads the Claim Game value already saved for that horse. `POST /api/ai/claim-value` drafts an explanation of that saved value and its risks. It does not recompute a ratio, invent a vet result, or send a notification. `POST /api/claim-game/value-gather` is the admin step that fills those rows from Horse Racing Nation and PedigreeQuery, or from a saved horse record. It does not request Equibase, does not invent a vet result, and does not send a notification.

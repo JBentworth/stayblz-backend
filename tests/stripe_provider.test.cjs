@@ -36,6 +36,7 @@ const TR = "tr_1TestTransfer000001";
 
 const STRIPE_CALLS = [
   "customers.create",
+  "customers.retrieve",
   "setupIntents.create",
   "paymentMethods.retrieve",
   "paymentMethods.attach",
@@ -57,7 +58,10 @@ const STRIPE_CALLS = [
   "transfers.listReversals",
   "transfers.createReversal",
   "charges.create",
+  "charges.retrieve",
   "charges.search",
+  "financialConnections.accounts.retrieve",
+  "financialConnections.accounts.refresh",
   "v2.core.accounts.create",
   "v2.core.accountLinks.create",
 ];
@@ -81,7 +85,7 @@ function fakeStripe(handlers = {}) {
 
 const make = (handlers, env = ENV) => {
   const fake = fakeStripe(handlers);
-  return { ...fake, stripe: stripeProvider({ env, client: fake.client }) };
+  return { ...fake, stripe: stripeProvider({ env, client: fake.client, wait: async () => undefined }) };
 };
 
 // Real Stripe error classes, so the checks see exactly what the Stripe library throws.
@@ -611,7 +615,8 @@ test("a US bank account is set up, saved from Stripe, and charged off session un
     customer: CUS,
     usage: "off_session",
     allowed_payment_method_types: ["us_bank_account"],
-    payment_method_options: { us_bank_account: { financial_connections: { permissions: ["payment_method"] } } },
+    // Only accounts the bank itself confirms, with the balance ready for the check before each payment.
+    payment_method_options: { us_bank_account: { financial_connections: { permissions: ["payment_method", "balances"], prefetch: ["balances"] }, verification_method: "instant" } },
   });
   const details = { type: "bank", brand: "", last4: "6789", bankName: "Chase", expMonth: null, expYear: null };
   assert.deepEqual(await stripe.saveMethod({ customerRef: CUS, token: bankPm, type: "bank" }), { ok: true, ref: bankPm, details });
@@ -625,6 +630,181 @@ test("a US bank account is set up, saved from Stripe, and charged off session un
   assert.equal(params.off_session, true);
   assert.equal(params.confirm, true);
   assert.equal(params.use_stripe_sdk, undefined);
+});
+
+/* ---------------------------------------------------------------- bank payments that can't bounce */
+
+const BANK_PM = "pm_1TestBank000000001";
+const FCA = "fca_1TestAccount00001";
+const nowSeconds = () => Math.floor(Date.now() / 1000);
+const bankMethod = (extra = {}, pm = {}) => ({ id: BANK_PM, type: "us_bank_account", customer: CUS, us_bank_account: { bank_name: "Chase", last4: "6789", status_details: null, financial_connections_account: FCA, ...extra }, ...pm });
+const linked = (available, extra = {}) => ({
+  id: FCA,
+  status: "active",
+  permissions: ["payment_method", "balances"],
+  balance: { type: "cash", as_of: nowSeconds(), current: { usd: 999_999 }, cash: { available: available === null ? null : { usd: available } } },
+  balance_refresh: { status: "succeeded", last_attempted_at: nowSeconds() - 30, next_refresh_available_at: null },
+  ...extra,
+});
+const REFRESH = "financialConnections.accounts.refresh";
+const LINKED = "financialConnections.accounts.retrieve";
+
+test("before a bank payment: the balance is looked up and compared, never kept, logged or given back", async () => {
+  const check = async (handlers, amountCents = 10_000) => {
+    const { stripe, called } = make({ "paymentMethods.retrieve": async () => bankMethod(), ...handlers });
+    const logged = [];
+    const { error } = console;
+    console.error = (...args) => logged.push(args.join(" "));
+    try {
+      return { answer: await stripe.checkFunds({ ref: BANK_PM, amountCents }), called, logged };
+    } finally {
+      console.error = error;
+    }
+  };
+  // Looked up a moment ago (the bank window fetches it): used as it is.
+  let r = await check({ [LINKED]: async () => linked(10_000) });
+  assert.deepEqual(r.answer, { ok: true }, "exactly enough is enough");
+  assert.equal(r.called(REFRESH).length, 0);
+  r = await check({ [LINKED]: async () => linked(9_999) });
+  assert.equal(r.answer.code, "insufficient_funds");
+  assert.ok(!JSON.stringify([r.answer, r.logged]).includes("99"), "the balance stays out of the answer and the log");
+
+  // Older: looked up again, waiting while the bank answers.
+  const old = { status: "succeeded", last_attempted_at: nowSeconds() - 3600, next_refresh_available_at: nowSeconds() - 60 };
+  let polls = 0;
+  r = await check({
+    [LINKED]: async () => (++polls === 1 ? linked(1, { balance_refresh: old }) : polls < 4 ? linked(1, { balance_refresh: { ...old, status: "pending" } }) : linked(20_000)),
+    [REFRESH]: async () => linked(1, { balance_refresh: { ...old, status: "pending" } }),
+  });
+  assert.deepEqual(r.answer, { ok: true });
+  assert.deepEqual(r.called(REFRESH)[0].args, [FCA, { features: ["balance"] }]);
+  // Not allowed to look again yet: today's balance still counts, an older one doesn't.
+  const later = { status: "succeeded", last_attempted_at: nowSeconds() - 3600, next_refresh_available_at: nowSeconds() + 3600 };
+  r = await check({ [LINKED]: async () => linked(20_000, { balance_refresh: later }) });
+  assert.deepEqual(r.answer, { ok: true });
+  r = await check({ [LINKED]: async () => linked(20_000, { balance_refresh: later, balance: { ...linked(20_000).balance, as_of: nowSeconds() - 2 * 86_400 } }) });
+  assert.equal(r.answer.code, "balance_unavailable");
+
+  // Anything that isn't a clear "enough money": nothing is charged, use a card.
+  const failed = { status: "failed", last_attempted_at: nowSeconds() - 5, next_refresh_available_at: null };
+  const pending = { ...failed, status: "pending" };
+  for (const [why, handlers] of [
+    ["the bank didn't answer", { [LINKED]: async () => linked(20_000, { balance_refresh: failed }), [REFRESH]: async () => linked(20_000, { balance_refresh: failed }) }],
+    ["the bank never finished answering", { [LINKED]: async () => linked(20_000, { balance_refresh: pending }) }],
+    ["the bank link ended", { [LINKED]: async () => linked(20_000, { status: "disconnected" }) }],
+    ["connected before balances were asked for", { [LINKED]: async () => linked(20_000, { permissions: ["payment_method"] }) }],
+    ["a credit line, not money", { [LINKED]: async () => linked(20_000, { balance: { type: "credit", as_of: nowSeconds(), current: { usd: 20_000 } } }) }],
+    ["no link to the bank", { "paymentMethods.retrieve": async () => bankMethod({ financial_connections_account: null }) }],
+    ["balance checks aren't switched on at Stripe", { [LINKED]: async () => { throw invalid({ code: "financial_connections_account_inactive" }); } }],
+  ]) {
+    r = await check(handlers);
+    assert.equal(r.answer.code, "balance_unavailable", why);
+    assert.match(r.answer.message, /nothing was charged/);
+  }
+  // No "available" from this bank: the current balance is used.
+  r = await check({ [LINKED]: async () => linked(null, { balance: { type: "cash", as_of: nowSeconds(), current: { usd: 5_000 }, cash: { available: null } } }) });
+  assert.equal(r.answer.code, "insufficient_funds");
+
+  // Accounts Stripe already knows a bank has closed or blocked: never asked about, never charged.
+  r = await check({ "paymentMethods.retrieve": async () => bankMethod({ status_details: { blocked: { reason: "bank_account_closed", network_code: "R02" } } }) });
+  assert.equal(r.answer.code, "account_closed");
+  r = await check({ "paymentMethods.retrieve": async () => bankMethod({ status_details: { blocked: { reason: "debit_not_authorized", network_code: "R10" } } }) });
+  assert.equal(r.answer.code, "bank_blocked");
+  r = await check({ "paymentMethods.retrieve": async () => ({ id: PM, type: "card", card: {} }) });
+  assert.equal(r.answer.code, "bank_blocked");
+  // Stripe can't be reached: not an answer.
+  await assert.rejects(check({ [LINKED]: async () => { throw new Stripe.errors.StripeConnectionError({ message: RAW }); } }));
+});
+
+test("a bank connected on a pay link belongs to a customer made for that one bill", async () => {
+  const guest = { id: CUS, metadata: { stayblzGuest: INVOICE } };
+  const { stripe, called } = make({
+    "customers.create": async () => guest,
+    "customers.retrieve": async () => guest,
+    "setupIntents.create": async () => ({ client_secret: "seti_123_secret_456" }),
+    "paymentMethods.retrieve": async () => bankMethod(),
+    "paymentIntents.create": async () => intent("processing"),
+  });
+  const ask = { guestOf: INVOICE, email: "gail@example.test", name: "Gail Guest" };
+  assert.deepEqual(await stripe.startGuestSetup(ask), { clientSecret: "seti_123_secret_456" });
+  await stripe.startGuestSetup(ask);
+  const [first, second] = called("customers.create");
+  assert.deepEqual(first.args[0], { email: "gail@example.test", name: "Gail Guest", metadata: { stayblzGuest: INVOICE } });
+  assert.equal(first.args[1].idempotencyKey, second.args[1].idempotencyKey, "asking twice makes one customer");
+  assert.equal(called("setupIntents.create")[0].args[0].payment_method_options.us_bank_account.verification_method, "instant");
+  await assert.rejects(stripe.startGuestSetup({ ...ask, guestOf: "not-an-id" }));
+
+  const details = { type: "bank", brand: "", last4: "6789", bankName: "Chase", expMonth: null, expYear: null };
+  assert.deepEqual(await stripe.describe({ token: BANK_PM, type: "bank", guestOf: INVOICE }), { ...details, customerRef: CUS });
+  assert.equal(await stripe.describe({ token: BANK_PM, type: "bank", guestOf: PAYMENT }), null, "not for another bill");
+  assert.equal(await stripe.describe({ token: BANK_PM, type: "bank" }), null, "not without a bill");
+  const saved = make({ "paymentMethods.retrieve": async () => bankMethod(), "customers.retrieve": async () => ({ id: CUS, metadata: { accountId: ACCOUNT_ID } }) });
+  assert.equal(await saved.stripe.describe({ token: BANK_PM, type: "bank", guestOf: INVOICE }), null, "a member's saved bank isn't a one-off");
+  const loose = make({ "paymentMethods.retrieve": async () => bankMethod({}, { customer: null }) });
+  assert.equal(await loose.stripe.describe({ token: BANK_PM, type: "bank", guestOf: INVOICE }), null);
+
+  // The receipt goes to the address they typed; the stable's statement name is for cards only.
+  await stripe.charge(chargeRequest({ channel: "bank", method: { ref: BANK_PM, type: "bank" }, receiptEmail: "gail@example.test" }));
+  const [params] = called("paymentIntents.create")[0].args;
+  assert.deepEqual([params.customer, params.receipt_email, params.statement_descriptor_suffix], [CUS, "gail@example.test", undefined]);
+  await stripe.charge(chargeRequest());
+  const [card] = called("paymentIntents.create")[1].args;
+  assert.ok(!("receipt_email" in card) && card.statement_descriptor_suffix);
+});
+
+test("Stripe refusing bank setups (not switched on yet) sends people to a card; an outage isn't a refusal", async () => {
+  const { error } = console;
+  const logged = [];
+  console.error = (line) => logged.push(line);
+  try {
+    const off = make({ "setupIntents.create": async () => { throw invalid({ code: "payment_method_unactivated", param: "payment_method_options[us_bank_account]" }); } });
+    await assert.rejects(off.stripe.startSetup({ customerRef: CUS, type: "bank" }), (e) => e.code === "bank_unavailable" && e.status === 409 && /Use a card instead/.test(e.message));
+    assert.match(logged[0], /payment_method_unactivated/);
+    assert.ok(!logged[0].includes(RAW));
+  } finally {
+    console.error = error;
+  }
+  const down = make({ "setupIntents.create": async () => { throw new Stripe.errors.StripeConnectionError({ message: RAW }); } });
+  await assert.rejects(down.stripe.startSetup({ customerRef: CUS, type: "bank" }), (e) => e.code !== "bank_unavailable");
+});
+
+test("a bank payment that fails says what happened to the bank account, not the card", async () => {
+  const { stripe } = make({});
+  const outcome = (last) => {
+    const body = event("payment_intent.payment_failed", intent("requires_payment_method", { last_payment_error: { payment_method_type: "us_bank_account", ...last } }));
+    return stripe.parseWebhook(Buffer.from(body), { "stripe-signature": sign(body) }).outcome;
+  };
+  for (const [last, code, words] of [
+    [{ code: "insufficient_funds" }, "insufficient_funds", /wasn't enough money in the bank account/],
+    [{ code: "account_closed" }, "account_closed", /closed/],
+    [{ code: "no_account" }, "bank_blocked", /another bank account or use a card/],
+    [{ code: "payment_method_provider_decline", decline_code: "debit_not_authorized" }, "debit_not_authorized", /wasn't allowed/],
+    [{ code: "something_new" }, "bank_declined", /The bank didn't accept/],
+  ]) {
+    const o = outcome(last);
+    assert.deepEqual([o.status, o.failureCode], ["failed", code]);
+    assert.match(o.failureMessage, words);
+    assert.ok(!/\bThe card\b/.test(o.failureMessage));
+  }
+  const refused = make({ "paymentIntents.create": async () => { throw invalid({ code: "payment_method_bank_account_blocked" }); } });
+  const r = await refused.stripe.charge(chargeRequest({ channel: "bank", method: { ref: BANK_PM, type: "bank" } }));
+  assert.deepEqual([r.status, r.failureCode], ["failed", "bank_blocked"]);
+});
+
+test("when a stable's payment can be paid out: the date of the money on the stable's own Stripe balance", async () => {
+  const at = Date.UTC(2026, 11, 23) / 1000;
+  const paid = (transfer) => async () => intent("succeeded", { latest_charge: { id: "ch_1TestCharge0000001", transfer } });
+  const { stripe, called } = make({
+    "paymentIntents.retrieve": paid({ id: TR, destination: ACCT, destination_payment: "py_1TestReceived00001" }),
+    "charges.retrieve": async () => ({ id: "py_1TestReceived00001", balance_transaction: { id: "txn_1", available_on: at } }),
+  });
+  assert.equal(await stripe.availableOn({ paymentRef: PI }), "2026-12-23T00:00:00.000Z");
+  assert.deepEqual(called("charges.retrieve")[0].args, ["py_1TestReceived00001", { expand: ["balance_transaction"] }, { stripeAccount: ACCT }]);
+  // Not there yet (asked again later), or Stripe can't be reached (an error, not a date).
+  assert.equal(await make({ "paymentIntents.retrieve": paid(null) }).stripe.availableOn({ paymentRef: PI }), null);
+  assert.equal(await make({ "paymentIntents.retrieve": paid({ id: TR, destination: ACCT, destination_payment: null }) }).stripe.availableOn({ paymentRef: PI }), null);
+  await assert.rejects(make({ "paymentIntents.retrieve": async () => { throw new Stripe.errors.StripeConnectionError({ message: RAW }); } }).stripe.availableOn({ paymentRef: PI }));
+  await assert.rejects(stripe.availableOn({ paymentRef: "tpc_not_stripe" }));
 });
 
 /* ---------------------------------------------------------------- webhooks */

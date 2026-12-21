@@ -180,7 +180,7 @@ test("subscribe to the TV pass: first invoice paid, access granted, ledger and r
   assert.equal(sub.data.subscription.status, "active");
   assert.equal(sub.data.payment.status, "succeeded");
   assert.equal(sub.data.payment.amount, 1200);
-  assert.equal(sub.data.payment.fee, 0, "Stayblz's own sales carry no stable fee");
+  assert.equal(await count("select fee_cents::int n from billing_payments where id=$1", [sub.data.payment.id]), 0, "Stayblz's own sales carry no stable fee");
   const end = new Date(sub.data.subscription.currentPeriodEnd);
   assert.ok(end.getTime() - Date.now() > 27 * 86400e3, "a month of access");
   const overview = (await call(ann, "/api/billing/overview")).data;
@@ -303,9 +303,10 @@ test("cancel at the end of the period keeps access until then; undo works; at th
   assert.equal((await call(ann, `/api/billing/subscriptions/${other.id}/cancel`, { body: {} })).status, 404);
 });
 
-test("coupons: 50% off the first invoice only, once per account; admins create and switch them off", async () => {
+test("coupons: 50% off the first invoice only, once per account; superadmins create and switch them off", async () => {
   assert.equal((await call(ann, "/api/admin/billing/coupons", { body: { code: "HALF", percentOff: 50 } })).status, 403, "customers can't make codes");
-  const made = await call(fay, "/api/admin/billing/coupons", { body: { code: "half-off", percentOff: 50, duration: "once", appliesTo: ["tv_monthly"] } });
+  assert.equal((await call(fay, "/api/admin/billing/coupons", { body: { code: "HALF", percentOff: 50 } })).data.code, "superadmin_only", "other admins can only see them");
+  const made = await call(gus, "/api/admin/billing/coupons", { body: { code: "half-off", percentOff: 50, duration: "once", appliesTo: ["tv_monthly"] } });
   assert.equal(made.status, 201, JSON.stringify(made.data));
   assert.equal(made.data.coupon.code, "HALF-OFF");
   const check = await call(ann, "/api/billing/coupons/check", { body: { code: "half-off", planId: "tv_monthly" } });
@@ -320,12 +321,14 @@ test("coupons: 50% off the first invoice only, once per account; admins create a
   assert.equal(Number(renewal.total_cents), 1200, "the renewal is full price");
   assert.equal(Number(renewal.discount_cents), 0);
   assert.equal((await call(ann, "/api/billing/coupons/check", { body: { code: "HALF-OFF", planId: "tv_monthly" } })).status, 400, "used once per account");
-  assert.equal((await call(fay, "/api/admin/billing/coupons/HALF-OFF/active", { body: { active: false } })).status, 200);
+  assert.equal((await call(fay, "/api/admin/billing/coupons/HALF-OFF/active", { body: { active: false } })).status, 403);
+  assert.equal((await call(gus, "/api/admin/billing/coupons/HALF-OFF/active", { body: { active: false } })).status, 200);
   assert.equal((await call(hal, "/api/billing/coupons/check", { body: { code: "HALF-OFF", planId: "tv_monthly" } })).status, 400, "switched off");
 });
 
 test("switching monthly to yearly happens at renewal, at the yearly price, with no proration", async () => {
-  assert.equal((await call(fay, "/api/admin/billing/catalog/tv_yearly", { method: "PATCH", body: { name: "STAYBLZ TV Pass (yearly)", amount: 12000, status: "active" } })).status, 200);
+  assert.equal((await call(fay, "/api/admin/billing/catalog/tv_yearly", { method: "PATCH", body: { name: "Cheap", amount: 100, status: "active" } })).status, 403, "prices are for superadmins");
+  assert.equal((await call(gus, "/api/admin/billing/catalog/tv_yearly", { method: "PATCH", body: { name: "STAYBLZ TV Pass (yearly)", amount: 12000, status: "active" } })).status, 200);
   const sub = (await db.query("select id from billing_subscriptions where account_id=$1 and status='active'", [ann])).rows[0];
   const change = await call(ann, `/api/billing/subscriptions/${sub.id}/change`, { body: { planId: "tv_yearly" } });
   assert.equal(change.status, 200, JSON.stringify(change.data));
@@ -338,11 +341,11 @@ test("switching monthly to yearly happens at renewal, at the yearly price, with 
   assert.equal(row.interval, "year");
   assert.equal(row.pending_plan_id, null);
   assert.ok(new Date(row.current_period_end) > new Date(Date.now() + 360 * 86400e3));
-  await call(fay, "/api/admin/billing/catalog/tv_yearly", { method: "PATCH", body: { name: "STAYBLZ TV Pass (yearly)", amount: 12000, status: "draft" } });
+  await call(gus, "/api/admin/billing/catalog/tv_yearly", { method: "PATCH", body: { name: "STAYBLZ TV Pass (yearly)", amount: 12000, status: "draft" } });
 });
 
 test("price changes reach new subscribers only; free trials happen once", async () => {
-  await call(fay, "/api/admin/billing/catalog/tv_monthly", { method: "PATCH", body: { name: "STAYBLZ TV Pass", amount: 1500, status: "active", trialDays: 7 } });
+  await call(gus, "/api/admin/billing/catalog/tv_monthly", { method: "PATCH", body: { name: "STAYBLZ TV Pass", amount: 1500, status: "active", trialDays: 7 } });
   const locked = (await db.query("select amount_cents from billing_subscriptions where account_id=$1 and status='active'", [eve])).rows[0];
   assert.equal(locked.amount_cents, 1200, "people already subscribed keep their price");
   // Dan has never subscribed: gets a 7-day trial, no charge yet.
@@ -366,7 +369,7 @@ test("price changes reach new subscribers only; free trials happen once", async 
   assert.equal(again.data.subscription.status, "active");
   assert.equal(again.data.payment.amount, 1500);
   assert.deepEqual((await call(dan, "/api/billing/overview")).data.trialUsed, ["tv"], "the page no longer promises a trial");
-  await call(fay, "/api/admin/billing/catalog/tv_monthly", { method: "PATCH", body: { name: "STAYBLZ TV Pass", amount: 1200, status: "active", trialDays: 0 } });
+  await call(gus, "/api/admin/billing/catalog/tv_monthly", { method: "PATCH", body: { name: "STAYBLZ TV Pass", amount: 1200, status: "active", trialDays: 0 } });
 });
 
 test("STAYBLZ TV: open while paywalls are off; with them on only pass holders, grants and staff can watch", async () => {
@@ -390,10 +393,12 @@ test("STAYBLZ TV: open while paywalls are off; with them on only pass holders, g
     assert.equal((await call(eve, "/api/tv/playback")).status, 200, "a pass holder watches");
     assert.equal((await call(fay, "/api/tv/playback")).status, 200, "staff can always check it");
     // A free-access grant.
-    const grant = await call(fay, "/api/admin/billing/grants", { body: { email: "hal@example.test", feature: "tv.watch", reason: "Press pass" } });
+    assert.equal((await call(fay, "/api/admin/billing/grants", { body: { email: "hal@example.test", feature: "tv.watch" } })).status, 403, "free access is for superadmins to give");
+    const grant = await call(gus, "/api/admin/billing/grants", { body: { email: "hal@example.test", feature: "tv.watch", reason: "Press pass" } });
     assert.equal(grant.status, 201, JSON.stringify(grant.data));
     assert.equal((await call(hal, "/api/tv/playback")).status, 200);
-    assert.equal((await call(fay, `/api/admin/billing/grants/${grant.data.id}/revoke`, { body: {} })).status, 200);
+    assert.equal((await call(fay, `/api/admin/billing/grants/${grant.data.id}/revoke`, { body: {} })).status, 403);
+    assert.equal((await call(gus, `/api/admin/billing/grants/${grant.data.id}/revoke`, { body: {} })).status, 200);
     assert.equal((await call(hal, "/api/tv/playback")).status, 402);
     await call(gus, "/api/admin/billing/settings", { method: "PUT", body: { ...settings, enforcePaywalls: false } });
   } finally {
@@ -521,7 +526,9 @@ test("send, pay by link as a guest, Stayblz fee, balance, alerts; the client wit
   assert.equal(paid.status, 200, JSON.stringify(paid.data));
   assert.equal(paid.data.paid, true);
   assert.equal(paid.data.invoice.status, "paid");
-  assert.equal(paid.data.payment.fee, Math.floor((113950 * 299 + 5000) / 10000), "2.99% Stayblz fee");
+  const fee = await count("select fee_cents::int n from billing_payments where id=$1", [paid.data.payment.id]);
+  assert.equal(fee, Math.floor((113950 * 299 + 5000) / 10000), "2.99% Stayblz fee");
+  for (const hidden of ["fee", "net", "availableFrom", "availablePending"]) assert.ok(!(hidden in paid.data.payment), `${hidden} is between Stayblz and the stable`);
   assert.equal((await call(null, `/api/pay/${link}/pay`, { body: { type: "card", token: "tok_visa", key: key() } })).status, 409, "can't pay twice");
   await billingAlertsSettled();
   assert.ok(await count("select count(*)::int n from chat_alerts where user_id=$1 and kind='billing' and chat_title='Invoice paid'", [ben]) >= 1, "the owner hears about it");
@@ -529,9 +536,10 @@ test("send, pay by link as a guest, Stayblz fee, balance, alerts; the client wit
   assert.equal(await count("select count(*)::int n from chat_alerts where user_id=$1 and kind='billing'", [dan]), 0, "members don't");
   const overview = await sb(ben, "/overview");
   assert.equal(overview.data.balance.gross, 113950);
-  assert.equal(overview.data.balance.fees, paid.data.payment.fee);
-  assert.equal(overview.data.balance.available, 113950 - paid.data.payment.fee, "payout delay is 0 in these tests");
-  assert.equal(await count("select coalesce(sum(amount_cents),0)::int n from billing_ledger where holder='platform' and entry='fee_income'"), paid.data.payment.fee);
+  assert.equal(overview.data.balance.fees, fee);
+  assert.ok(!("account_ref" in overview.data.merchant), "the processor's ids stay on the server");
+  assert.equal(overview.data.balance.available, 113950 - fee, "payout delay is 0 in these tests");
+  assert.equal(await count("select coalesce(sum(amount_cents),0)::int n from billing_ledger where holder='platform' and entry='fee_income'"), fee);
 });
 
 test("one payment at a time per bill: two payments at once can't both go through", async () => {
@@ -616,7 +624,7 @@ test("bank transfers: processing until they clear; a returned transfer makes the
   const pay = await call(eve, `/api/billing/invoices/${bill.id}/pay`, { body: { methodId: bank, key: key() } });
   assert.equal(pay.status, 200, JSON.stringify(pay.data));
   assert.equal(pay.data.payment.status, "processing");
-  assert.equal(pay.data.payment.fee, Math.floor((bill.due * 100 + 5000) / 10000), "1% bank fee");
+  assert.equal(await count("select fee_cents::int n from billing_payments where id=$1", [pay.data.payment.id]), Math.floor((bill.due * 100 + 5000) / 10000), "1% bank fee");
   assert.equal(pay.data.invoice.status, "open");
   assert.equal((await call(eve, `/api/billing/invoices/${bill.id}/pay`, { body: { methodId: bank, key: key() } })).status, 409, "no second payment while one is clearing");
   const report = await runBillingSweep();
@@ -831,8 +839,9 @@ test("admin report, settings and audit; live mode can't be switched on without a
   const subs = await call(fay, "/api/admin/billing/subscriptions?status=active");
   assert.ok(subs.data.subscriptions.every((x) => x.status === "active" && x.account.email));
   // Catalog: new plans start as drafts; bad prices are refused.
-  assert.equal((await call(fay, "/api/admin/billing/catalog", { body: { id: "pro_barn", kind: "plan", family: "barn", name: "Barn Pro", amount: 10, interval: "month" } })).status, 400, "minimum $0.50");
-  const plan = await call(fay, "/api/admin/billing/catalog", { body: { id: "pro_barn", kind: "plan", family: "barn", name: "Barn Pro", amount: 2900, interval: "month", features: ["barn.pro"] } });
+  assert.equal((await call(gus, "/api/admin/billing/catalog", { body: { id: "pro_barn", kind: "plan", family: "barn", name: "Barn Pro", amount: 10, interval: "month" } })).status, 400, "minimum $0.50");
+  assert.equal((await call(fay, "/api/admin/billing/catalog", { body: { id: "pro_barn", kind: "plan", family: "barn", name: "Barn Pro", amount: 2900, interval: "month" } })).status, 403, "superadmins only");
+  const plan = await call(gus, "/api/admin/billing/catalog", { body: { id: "pro_barn", kind: "plan", family: "barn", name: "Barn Pro", amount: 2900, interval: "month", features: ["barn.pro"] } });
   assert.equal(plan.status, 201);
   assert.equal(plan.data.item.status, "draft");
 });

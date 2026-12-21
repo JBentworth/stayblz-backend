@@ -15,8 +15,15 @@ export class BillingError extends Error {
 /** A processor webhook that isn't genuine (bad signature, too old, unreadable). Answered 400, nothing recorded. */
 export class WebhookRejected extends Error {}
 
-/** Codes raised by the SQL functions (202611210002_billing.sql, 202612030001_billing_processor_ready.sql) → status + words. */
+/** Codes raised by the SQL functions (202611210002_billing.sql, 202612030001_billing_processor_ready.sql,
+ *  202612290001_billing_payment_rules.sql) → status + words. No code may contain another one. */
 const KNOWN: Record<string, [number, string]> = {
+  billing_paused: [409, "Card and bank payments on Stayblz are paused for a short time. Nothing was charged. Please try again later."],
+  stable_on_hold: [409, "Card and bank payments to this stable are paused right now. Nothing was charged. Ask the stable for another way to pay."],
+  payouts_held: [409, "Stayblz is holding this stable's payouts for now. The money stays on the balance. Contact Stayblz support."],
+  buying_blocked: [409, "You can't buy from Stayblz right now because one of your payments was disputed. Contact Stayblz support and we'll help."],
+  method_blocked: [409, "The last payment from this bank account didn't go through, so it can't be used again. Connect a working bank account or use a card."],
+  refund_over_balance: [409, "The refund is more than this stable's balance, so it can't be sent now."],
   billing_mode_mismatch: [409, "Card and bank payments are paused for a moment while Stayblz Billing changes over. Please try again later."],
   method_other_processor: [409, "This card or bank account was saved before Stayblz changed how payments work. Remove it and add it again."],
   stable_cannot_take_payments: [409, "This stable can't take card or bank payments yet. Ask them for another way to pay."],
@@ -42,6 +49,7 @@ const KNOWN: Record<string, [number, string]> = {
   method_not_found: [404, "Choose a saved card or bank account."],
   coupon_invalid: [400, "That code isn't valid, has expired, or was already used on your account."],
   unknown_account: [404, "Account not found."],
+  stable_not_found: [404, "That stable hasn't set up payments."],
   invalid_target: [400, "Choose what this purchase is for."],
   listing_not_found: [404, "That listing wasn't found."],
   not_your_listing: [403, "You can only feature your own listings."],
@@ -73,11 +81,23 @@ const KNOWN: Record<string, [number, string]> = {
   test_mode_only: [409, "That's only available while billing is in test mode."],
 };
 
+/** The database says how much can be refunded now (in cents, as the error's detail). */
+function refundOverBalance(status: number, words: string, details: unknown) {
+  const most = typeof details === "string" && /^\d{1,12}$/.test(details) ? Number(details) : 0;
+  const help = most > 0 ? ` The most you can refund now is $${(most / 100).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}.` : " Try again after the stable's next payment comes in.";
+  return new BillingError(status, "refund_over_balance", words + help, { maxRefundCents: most });
+}
+
+/** The same status and words as when the database raises `code` (for a check made before asking it). */
+export const knownError = (code: string) => billingErrorFrom({ message: code });
+
 export function billingErrorFrom(error: unknown): BillingError {
   if (error instanceof BillingError) return error;
   const message = String((error as { message?: unknown })?.message ?? "");
   for (const [code, [status, words]] of Object.entries(KNOWN)) {
-    if (message.includes(code)) return new BillingError(status, code, words);
+    if (!message.includes(code)) continue;
+    if (code === "refund_over_balance") return refundOverBalance(status, words, (error as { details?: unknown }).details);
+    return new BillingError(status, code, words);
   }
   const pg = (error as { code?: string })?.code;
   if (pg === "23505" && /billing_subscriptions_live/.test(message))

@@ -129,6 +129,8 @@ const PUBLIC_ROUTES = [
   // Pay links: the long random token in the link is the permission (card-testing limits inside).
   'GET /api/pay/:token',
   'POST /api/pay/:token/pay',
+  // paying that bill by bank: opens the processor's bank window (the link's token is the key; its own low limit)
+  'POST /api/pay/:token/bank',
   // …and the bank check after paying by link: only a payment on that link's invoice (same limits).
   'POST /api/pay/:token/payments/:id/check',
   // Which card fields to show (processor name + publishable key): public config, never a secret.

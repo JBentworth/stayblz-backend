@@ -54,7 +54,7 @@ export interface ChargeRequest {
   channel: "card" | "bank" | "keyed" | "reader";
   /** A saved method's processor id, or a one-off token from the browser. */
   method: { ref: string; type: MethodType; expMonth?: number | null; expYear?: number | null };
-  /** The payer's processor customer (saved methods only; null for pay links and keyed cards). */
+  /** The payer's processor customer (saved methods, and a bank connected on a pay link; null for one-off cards). */
   customerRef: string | null;
   /** true = nobody is at the screen (renewals, autopay, the sweep): a bank check can't be done, so fail with
    *  failureCode "authentication_required" instead of returning requires_action. */
@@ -64,6 +64,8 @@ export interface ChargeRequest {
   merchant: { ref: string | null; feeCents: number; statementName: string } | null;
   /** Short text for the processor's dashboard / statement, e.g. "Stayblz invoice BR-0001". */
   description: string;
+  /** Where the processor sends its receipt, when someone paying by link typed an email (else null). */
+  receiptEmail?: string | null;
   /** Put these in the processor's metadata so webhooks can find our rows: paymentId, invoiceId, stableId. */
   metadata: Record<string, string>;
 }
@@ -151,13 +153,26 @@ export interface PaymentProvider {
     type: MethodType;
     hint?: { expMonth: number | null; expYear: number | null };
   }): Promise<{ ok: true; ref: string; details: MethodDetails } | { ok: false; code: string; message: string }>;
-  /** A one-off token (pay link without an account, a card typed in by a stable) → what may be shown. Null = unusable. */
-  describe(input: { token: string; type: MethodType }): Promise<MethodDetails | null>;
+  /** Connecting a bank on a pay link, where nobody is signed in: what the browser's bank window needs. The processor may
+   *  make a customer for this one bill (`guestOf` = the bill's id); `describe` then accepts the bank for that bill only.
+   *  Left out = no bank payments on pay links. */
+  startGuestSetup?(input: { guestOf: string; email: string; name: string }): Promise<{ clientSecret: string | null }>;
+  /** A one-off token (pay link without an account, a card typed in by a stable) → what may be shown. Null = unusable.
+   *  `guestOf` = the bill being paid. `customerRef` in the answer = the customer `startGuestSetup` made for it. */
+  describe(input: { token: string; type: MethodType; guestOf?: string | null }): Promise<(MethodDetails & { customerRef?: string | null }) | null>;
   /** Removing a saved method. Best effort: Stayblz marks it removed even if this throws. */
   removeMethod(input: { customerRef: string | null; ref: string }): Promise<void>;
 
   /* ---- Money in ---- */
+  /** Before a bank payment starts: is the account open, and is there enough money in it? A bank payment that comes back
+   *  days later costs a fee and leaves the stable unpaid, so one that would come back is never sent. `ok: false` = don't
+   *  charge, with words for the payer. THROW = it couldn't be checked: nothing is charged either.
+   *  Never log, store or return the balance itself. Left out = bank payments are sent unchecked. */
+  checkFunds?(input: { ref: string; amountCents: number }): Promise<{ ok: true } | { ok: false; code: string; message: string }>;
   charge(request: ChargeRequest): Promise<ChargeOutcome>;
+  /** When a stable's payment can be paid out (ISO date and time), from the processor's own records. null = it doesn't say
+   *  yet (asked again later). Left out = Stayblz's estimate (billing_settings.payout_delay_days) is used. */
+  availableOn?(input: { paymentRef: string }): Promise<string | null>;
   /** The current state of a payment (after a bank check, a "processing" bank transfer, or a lost answer).
    *  `hint` is only read by the test processor (its pretend bank check); real processors ignore it. */
   retrieve(providerRef: string, hint?: { testAction?: "approve" | "fail" }): Promise<ChargeOutcome>;
@@ -195,9 +210,9 @@ export interface PaymentProvider {
   payout(input: { merchantRef: string | null; destinationRef: string | null; amountCents: number; idempotencyKey: string }): Promise<PayoutOutcome>;
   /** REQUIRED for a processor that takes a dispute on a stable's payment from Stayblz's own balance (Stripe
    *  destination charges); leave it out if the processor takes it from the stable's account itself (the test
-   *  processor: a stable's money is only in Stayblz's books). Stayblz's books take the disputed money and the dispute
-   *  fee from the stable's balance (and give back what a won dispute returns); this makes the stable's processor
-   *  account match. "recover" = move amountCents from the stable's account (merchantRef) to Stayblz's; "return" = move
+   *  processor: a stable's money is only in Stayblz's books). Stayblz's books take the disputed money from the stable's
+   *  balance (and give back what a won dispute returns; Stayblz pays the dispute fee itself); this makes the stable's
+   *  processor account match. "recover" = move amountCents from the stable's account (merchantRef) to Stayblz's; "return" = move
    *  it back. paymentRef = the disputed payment. At most ONE movement of money per call, so an answer is always the
    *  whole truth:
    *    { ok: true, providerRef, amountCents? } = moved amountCents (1..the amount asked; left out = all of it). Less

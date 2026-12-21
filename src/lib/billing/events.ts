@@ -2,7 +2,7 @@ import { supabase } from "../supabase";
 import type { PaymentProvider, ProviderEvent } from "./provider";
 import { rpc } from "./errors";
 import { finishPayment } from "./engine";
-import { afterPayment, announceDispute, billingAdmins } from "./outcomes";
+import { afterPayment, announceDispute, billingAdmins, type DisputedSale } from "./outcomes";
 import { syncDisputeTransfer } from "./disputeTransfers";
 import { billingAlert, money, stableStaff } from "./alerts";
 import { isUuid } from "./input";
@@ -41,7 +41,7 @@ export async function handleProviderEvent(provider: PaymentProvider, event: Prov
       return { status: "processed", note: r.returned ? "refund returned" : "refund updated" };
     }
     case "dispute": {
-      const r = await rpc<{ skipped?: string; dispute: { id: string; status: string; amount: number; respondBy: string | null }; opened: boolean; stableId: string | null; invoiceId: string; invoiceNumber: string | null }>(
+      const r = await rpc<{ skipped?: string; dispute: { id: string; status: string; amount: number; respondBy: string | null }; opened: boolean; changed?: boolean; stableId: string | null; accountId: string | null; invoiceId: string; invoiceNumber: string | null; sale?: DisputedSale }>(
         supabase,
         "billing_dispute_update",
         {

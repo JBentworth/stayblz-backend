@@ -243,7 +243,7 @@ test("webhooks: only genuine, recent events count, each is handled once, in any 
   assert.equal((await call(ann, "/api/admin/billing/processor")).status, 403);
 });
 
-test("disputes: the money and the fee leave the stable's balance once, refunds are refused, a win brings the money back", async () => {
+test("disputes: the money leaves the stable's balance once (Stayblz pays the fee), refunds are refused, a win brings the money back", async () => {
   const inv = await invoice(50000);
   const pay = await payLink(inv, { type: "card", token: "tok_visa" });
   assert.equal(pay.status, 200);
@@ -251,23 +251,27 @@ test("disputes: the money and the fee leave the stable's balance once, refunds a
   const before = (await balance()).available;
   const opened = { id: "evt_dp_1", kind: "dispute", paymentRef: ref, disputeRef: "dp_1", status: "needs_response", reason: "fraudulent", amountCents: 50000, feeCents: 1500, respondBy: "2026-12-20T00:00:00Z", fundsWithdrawn: true, fundsReturned: false, feeReturned: false };
   assert.equal((await hook(opened)).status, 200);
-  assert.equal((await balance()).available, before - 51500);
+  assert.equal((await balance()).available, before - 50000);
   await hook(opened);
   await hook({ ...opened, id: "evt_dp_2", status: "under_review" });
-  assert.equal((await balance()).available, before - 51500, "taken once");
+  assert.equal((await balance()).available, before - 50000, "taken once");
+  assert.equal(await count("select coalesce(sum(amount_cents),0)::int n from billing_ledger where holder='platform' and entry='dispute_fee'"), -1500, "the fee is Stayblz's, once");
   const listed = (await sb(ben, "/payments")).data.payments.find((p) => p.id === pay.data.payment.id);
   assert.equal(listed.dispute.status, "under_review");
+  assert.equal(listed.dispute.fee, 0, "the stable sees what the dispute cost it");
   const refund = await sb(ben, `/payments/${pay.data.payment.id}/refund`, { body: { reason: "other", key: key() } });
   assert.equal(refund.status, 409);
   assert.equal(refund.data.code, "payment_disputed");
   assert.equal((await db.query("select public.stable_delete_blocked($1) b", [stable])).rows[0].b, "dispute_open");
   await billingAlertsSettled();
   assert.equal(await count("select count(*)::int n from chat_alerts where user_id=$1 and chat_title='A payment was disputed'", [ben]), 1);
+  assert.equal(await count("select count(*)::int n from chat_alerts where user_id=$1 and chat_title='A payment was disputed' and body like '%Stayblz pays the dispute fee.'", [ben]), 1);
 
   const won = { ...opened, id: "evt_dp_3", status: "won", fundsReturned: true };
   assert.equal((await hook(won)).status, 200);
   await hook({ ...won, id: "evt_dp_4" });
-  assert.equal((await balance()).available, before - 1500, "the money is back once; the fee isn't");
+  assert.equal((await balance()).available, before, "the money is back once");
+  assert.equal(await count("select coalesce(sum(amount_cents),0)::int n from billing_ledger where holder='platform' and entry='dispute_fee'"), -1500, "a win doesn't return the fee unless the processor does");
   assert.equal((await db.query("select public.stable_delete_blocked($1) b", [stable])).rows[0].b, "balance_not_zero");
   // A finished dispute doesn't reopen.
   await hook({ ...opened, id: "evt_dp_5" });
@@ -276,10 +280,16 @@ test("disputes: the money and the fee leave the stable's balance once, refunds a
   // Stayblz's own sale: the loss is Stayblz's and admins hear about it.
   const sale = (await db.query("select provider_ref from billing_payments where account_id=$1 and status='succeeded' and stable_id is null limit 1", [hal])).rows[0].provider_ref;
   await hook({ ...opened, id: "evt_dp_6", paymentRef: sale, disputeRef: "dp_2", amountCents: 1200, feeCents: 1500 });
-  assert.equal(await count("select coalesce(sum(amount_cents),0)::int n from billing_ledger where holder='platform' and entry='dispute'"), -2700);
+  assert.equal(await count("select coalesce(sum(amount_cents),0)::int n from billing_ledger where holder='platform' and entry='dispute'"), -1200);
+  assert.equal(await count("select coalesce(sum(amount_cents),0)::int n from billing_ledger where holder='platform' and entry='dispute_fee'"), -3000);
   await billingAlertsSettled();
   assert.equal(await count("select count(*)::int n from chat_alerts where user_id=$1 and chat_title='A payment was disputed'", [gus]), 1);
   assert.equal((await call(fay, "/api/admin/billing/disputes")).data.disputes.find((d) => d.stableId).invoiceId, null, "a stable's dispute stays with the stable");
+  // What that does to the person's plan, and to buying again, is in billing_rules.test.cjs. Here: put it right again.
+  await hook({ ...opened, id: "evt_dp_7", paymentRef: sale, disputeRef: "dp_2", amountCents: 1200, feeCents: 1500, status: "won", fundsReturned: true });
+  const plan = (await db.query("select id, status from billing_subscriptions where account_id=$1 order by created_at desc limit 1", [hal])).rows[0];
+  if (plan.status === "active") assert.equal((await call(hal, `/api/billing/subscriptions/${plan.id}/resume`, { body: {} })).status, 200);
+  else assert.equal((await call(hal, "/api/billing/subscriptions", { body: { planId: "tv_monthly", methodId: await addCard(hal), key: key() } })).status, 201);
 });
 
 test("refunds and payouts that fail later come back to the balance once", async () => {
@@ -368,6 +378,7 @@ test("going live: the interlock, test money stops counting, test plans end, stab
   assert.equal(mismatch.data.code, "billing_mode_mismatch");
   await db.query("update billing_settings set mode='test'");
 
+  let readyOn = null;
   // A pretend real-money processor (everything else as the test processor).
   const fake = {
     ...testProvider,
@@ -390,6 +401,10 @@ test("going live: the interlock, test money stops counting, test plans end, stab
     },
     async payout(input) {
       return { ok: true, providerRef: "fpo_" + input.idempotencyKey.slice(0, 12), arrivesOn: null };
+    },
+    // Like a real processor: it says itself when the stable can have the money ("not yet" until readyOn is set).
+    async availableOn() {
+      return readyOn;
     },
   };
   // Nothing may be half-way when the switch flips.
@@ -459,7 +474,22 @@ test("going live: the interlock, test money stops counting, test plans end, stab
     assert.deepEqual(row, { provider: "fakepay", test: false });
     assert.equal(real.data.invoice.test, false, "a real receipt never says test");
     assert.deepEqual(await marks(inv), [false, false]);
-    assert.equal((await balance()).available, 25000 - real.data.payment.fee, "only real money in the balance");
+    // Only real money in the balance, and only for payout once the processor says so.
+    const net = 25000 - (await count("select fee_cents::int n from billing_payments where id=$1", [real.data.payment.id]));
+    await billingAlertsSettled();
+    let b = await balance();
+    assert.deepEqual([b.available, b.pending, b.noDayYet, b.upcoming], [0, net, net, []], "the processor hasn't said when");
+    assert.equal((await sb(ben, "/payouts", { body: { key: key() } })).data.code, "payout_too_small", "nothing to pay out yet");
+    const askAgain = () => db.query("update billing_payments set available_check_after = now() where id=$1", [real.data.payment.id]);
+    readyOn = new Date(Date.UTC(new Date().getUTCFullYear(), new Date().getUTCMonth(), new Date().getUTCDate() + 3)).toISOString();
+    assert.equal((await runBillingSweep()).payoutDates, 0, "asked a moment ago");
+    await askAgain();
+    assert.equal((await runBillingSweep()).payoutDates, 1);
+    b = await balance();
+    assert.deepEqual([b.available, b.pending, b.noDayYet, b.upcoming], [0, net, 0, [{ on: readyOn.slice(0, 10), amount: net }]], "the day is known");
+    assert.equal((await sb(ben, "/payouts", { body: { amountCents: net, key: key() } })).data.code, "insufficient_balance", "not before that day");
+    await db.query("update billing_payments set available_from = now() - interval '1 minute' where id=$1", [real.data.payment.id]);
+    assert.equal((await balance()).available, net);
     const out = await sb(ben, "/payouts", { body: { key: key() } });
     assert.equal(out.data.payout.status, "paid");
 

@@ -77,8 +77,9 @@ const lineCents = (quantity: number, unit: number) => {
 router.get(
   "/overview",
   handle(async (req, res) => {
-    const data = await rpc<Record<string, unknown>>(supabase, "billing_stable_overview", { p_stable: st(req).id });
-    res.json({ ...data, role: st(req).role, stableName: await stableName(st(req).id) });
+    const data = await rpc<Record<string, unknown> & { merchant?: Record<string, unknown> | null }>(supabase, "billing_stable_overview", { p_stable: st(req).id });
+    const { account_ref: _account, ...merchant } = data.merchant ?? {}; // the processor's ids stay on the server
+    res.json({ ...data, merchant: data.merchant ? merchant : null, role: st(req).role, stableName: await stableName(st(req).id) });
   }),
 );
 
@@ -151,6 +152,7 @@ router.put(
       payout_ref: payoutRef,
       updated_at: now,
     };
+    if (!row.email && !provider.payoutBankInStayblz) throw new BillingError(400, "invalid_input", "Enter an email address. The payment processor sends this stable's account messages there.");
     if (row.legal_name.length < 2) throw new BillingError(400, "invalid_input", "Enter the business name.");
     if (row.statement_name.length < 2) throw new BillingError(400, "invalid_input", "Enter a statement name.");
     // The stable's account at the processor: made once per processor and mode (again after billing goes live).
@@ -204,6 +206,7 @@ async function merchantAccount(stableId: string, { create }: { create: boolean }
   if (m.account_ref && m.provider === provider.name && m.test === !provider.live) return m.account_ref as string;
   // Only the owner's onboarding step opens an account at the processor.
   if (!create) throw new BillingError(409, "payments_not_set_up", "The stable's owner needs to finish setting up payments first.");
+  if (!m.email && !provider.payoutBankInStayblz) throw new BillingError(400, "invalid_input", "Add an email address in the payment settings and save them first.");
   let made;
   try {
     made = await provider.createMerchant({ stableId, legalName: m.legal_name, businessType: m.business_type, email: m.email, statementName: m.statement_name });
@@ -713,9 +716,16 @@ router.get(
   handle(async (req, res) => {
     const { data, error } = await supabase.from("billing_payouts").select("*").eq("stable_id", st(req).id).order("created_at", { ascending: false }).limit(100);
     if (error) throw error;
-    const balance = await rpc(supabase, "billing_balance", { p_stable: st(req).id });
+    const [balance, { data: hold, error: holdError }] = await Promise.all([
+      rpc(supabase, "billing_balance", { p_stable: st(req).id }),
+      supabase.from("billing_merchants").select("payouts_held,hold_note").eq("stable_id", st(req).id).maybeSingle(),
+    ]);
+    if (holdError) throw holdError;
     res.json({
       balance,
+      // Stayblz is holding this stable's payouts (the reason is for its owner and managers).
+      held: hold?.payouts_held === true,
+      holdNote: hold?.payouts_held === true ? ((hold.hold_note as string) ?? "") : "",
       payouts: (data ?? []).map((p) => ({ id: p.id, amount: p.amount_cents, status: p.status, destination: p.destination, arrivesOn: p.arrives_on, failureMessage: p.failure_message, createdAt: p.created_at, test: p.test })),
     });
   }),
@@ -740,12 +750,9 @@ router.get(
     let head: string[];
     let rows: unknown[][];
     if (req.query.kind === "invoices") {
-      const list = await rpc<InvoiceJson[]>(supabase, "billing_stable_invoices", { p_stable: st(req).id, p_status: null, p_client: null, p_limit: 200, p_before: null });
+      const list = await rpc<InvoiceJson[]>(supabase, "billing_invoices_export", { p_stable: st(req).id, p_from: from, p_to: to });
       head = ["Invoice", "Status", "Client", "Client email", "Issued", "Due", "Total", "Paid", "Refunded", "Balance"];
-      rows = list
-        .filter((i) => i.status !== "draft")
-        .filter((i) => (!from || String(i.issuedAt ?? "").slice(0, 10) >= from) && (!to || String(i.issuedAt ?? "").slice(0, 10) <= to))
-        .map((i) => [i.number, i.status, i.billTo?.name, i.billTo?.email, String(i.issuedAt ?? "").slice(0, 10), i.dueOn, input.dollars(i.total), input.dollars(i.paid), input.dollars(Number(i.refunded ?? 0)), input.dollars(Math.max(0, i.total - i.paid))]);
+      rows = list.map((i) => [i.number, i.status, i.billTo?.name, i.billTo?.email, String(i.issuedAt ?? "").slice(0, 10), i.dueOn, input.dollars(i.total), input.dollars(i.paid), input.dollars(Number(i.refunded ?? 0)), input.dollars(Math.max(0, i.total - i.paid))]);
     } else {
       const list = await rpc<{ createdAt: string; invoiceNumber: string; client: string; clientEmail: string; channel: string; method: { brand?: string; last4?: string; bankName?: string }; offlineKind: string | null; reference: string; amount: number; fee: number; net: number; refunded: number; status: string; test: boolean }[]>(
         supabase,

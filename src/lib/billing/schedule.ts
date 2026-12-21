@@ -2,7 +2,8 @@ import { supabase } from "../supabase";
 import { paymentProvider, providerFor, type PaymentProvider, type RefundOutcome } from "./provider";
 import { rpc } from "./errors";
 import { announceRefund, billingSettings, chargeRequest, finishPayment, payInvoice, type ChargeContext, type PaymentOutcome } from "./engine";
-import { afterFailure, afterPayment } from "./outcomes";
+import { BANK_PROBLEMS, afterFailure, afterPayment } from "./outcomes";
+import { askPayoutDates } from "./availability";
 import { billingAlert, money } from "./alerts";
 import { syncDisputeTransfer } from "./disputeTransfers";
 import { shortDay } from "../appTime";
@@ -17,8 +18,10 @@ import { shortDay } from "../appTime";
  *                 with the same key only if the processor never received it)
  *   4. disputes   a stable's processor account brought in step with the books after a dispute (processors that take
  *                 disputes from Stayblz's balance only; see disputeTransfers.ts)
- *   5. cycle      renewals: end what was cancelled, open the next period's invoice, trial reminders
- *   6. collect    charge invoices due for automatic payment (renewals, client autopay), retry failures
+ *   5. payoutDates when a stable's payment can be paid out, asked from the processor (see availability.ts)
+ *   6. cycle      renewals: end what was cancelled, open the next period's invoice, trial reminders
+ *   7. collect    charge invoices due for automatic payment (renewals, client autopay), retry failures
+ * While a superadmin has paused payments, 6 and 7 leave everything as it is (SQL) and catch up afterwards.
  *
  * The server may sleep or restart; on waking the schedule catches up (everything is "due at or before now").
  * Each step claims its rows with a lease in SQL, so two runs at once never handle the same payment.
@@ -26,7 +29,7 @@ import { shortDay } from "../appTime";
  */
 type StaleRow = ChargeContext & { id: string };
 
-const report = () => ({ reconciled: 0, settled: 0, refunds: 0, disputeTransfers: 0, renewalsOpened: 0, ended: 0, collected: 0, failed: 0, errors: 0 });
+const report = () => ({ reconciled: 0, settled: 0, refunds: 0, disputeTransfers: 0, payoutDates: 0, renewalsOpened: 0, ended: 0, collected: 0, failed: 0, errors: 0 });
 export type SweepReport = ReturnType<typeof report>;
 
 /** How long a payer has to finish their bank check before the payment is called off. */
@@ -167,6 +170,12 @@ async function disputes(out: SweepReport) {
   }
 }
 
+async function payoutDates(out: SweepReport) {
+  const r = await askPayoutDates(20);
+  out.payoutDates += r.dated;
+  out.errors += r.errors;
+}
+
 async function cycle(out: SweepReport) {
   const r = await rpc<{ created: unknown[]; ended: unknown[]; trialsEnding: { accountId: string; trialEnd: string; amount: number }[] }>(supabase, "billing_cycle", { p_limit: 100 });
   out.renewalsOpened += r.created.length;
@@ -212,6 +221,10 @@ async function collect(out: SweepReport) {
       if (code === "method_not_found" || code === "method_other_processor") {
         await afterFailure(item.invoiceId, "no_payment_method", true).catch(() => undefined);
         out.failed++;
+      } else if (code === "insufficient_funds" || (code && BANK_PROBLEMS.has(code))) {
+        // The balance check said no, so the bank was never asked to pay: a failed try, with the same retries.
+        await afterFailure(item.invoiceId, code, true).catch(() => undefined);
+        out.failed++;
       } else out.errors++;
     }
   }
@@ -223,7 +236,7 @@ export function runBillingSweep(): Promise<SweepReport> {
   if (running) return running;
   running = (async () => {
     const out = report();
-    for (const step of [reconcile, settle, refunds, disputes, cycle, collect]) {
+    for (const step of [reconcile, settle, refunds, disputes, payoutDates, cycle, collect]) {
       try {
         await step(out);
       } catch (error) {

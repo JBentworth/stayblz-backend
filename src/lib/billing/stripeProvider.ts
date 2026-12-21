@@ -1,14 +1,20 @@
 import { createHash } from "node:crypto";
 import Stripe from "stripe";
-import { WebhookRejected } from "./errors";
+import { BillingError, WebhookRejected } from "./errors";
 import { FAILURE_WORDS } from "./testProcessor";
 import type { ChargeOutcome, ChargeRequest, MerchantState, MethodDetails, PaymentProvider, ProviderEvent, RefundOutcome } from "./provider";
 
 /**
  * Stripe as Stayblz's payment processor (provider.ts is the contract; docs/billing-processor-handoff.md the plan).
  *
- * Round 1 = online cards, which includes Apple Pay and Google Pay (Stripe turns a wallet payment into a card).
- * Bank (ACH) payments and card readers are refused in plain words until they're built.
+ * Online cards (Stripe turns an Apple Pay or Google Pay payment into a card) and US bank accounts (ACH).
+ * Card readers are refused in plain words until they're built.
+ *
+ * Bank payments can come back days later, with a fee and an unpaid stable, so one that would come back isn't sent:
+ *  - only accounts the bank itself confirms in Stripe's bank window (instant verification, no typed account numbers);
+ *  - before each payment the balance is looked up (checkFunds, Stripe Financial Connections). Too low, or the bank
+ *    doesn't share it: nothing is charged and the payer is asked for a card. The balance is compared and forgotten:
+ *    never stored, logged or shown. Live mode needs Stripe's Financial Connections registration (balances).
  *
  * How the money moves:
  *  - Stayblz's own sales (plans, featured listings): a normal charge; the money stays with Stayblz.
@@ -32,7 +38,7 @@ import type { ChargeOutcome, ChargeRequest, MerchantState, MethodDetails, Paymen
 /** The parts of the Stripe client used here. Tests pass a fake with the same shape. */
 export type StripeClient = Pick<
   Stripe,
-  "customers" | "setupIntents" | "paymentMethods" | "paymentIntents" | "refunds" | "accounts" | "balanceSettings" | "payouts" | "transfers" | "charges" | "v2"
+  "customers" | "setupIntents" | "paymentMethods" | "paymentIntents" | "refunds" | "accounts" | "balanceSettings" | "payouts" | "transfers" | "charges" | "financialConnections" | "v2"
 >;
 
 /** The Stripe API version this file is written and tested against. Changing it means checking every call again. */
@@ -45,10 +51,13 @@ const ACCOUNT = /^acct_[A-Za-z0-9]{8,250}$/;
 const REFUND = /^(re|pyr)_[A-Za-z0-9]{8,250}$/;
 const PAYOUT = /^po_[A-Za-z0-9]{8,250}$/;
 const TRANSFER = /^tr_[A-Za-z0-9]{8,250}$/;
+const BANK_LINK = /^fca_[A-Za-z0-9]{8,250}$/;
 const ANY_ID = /^[a-z]{2,8}_[A-Za-z0-9]{8,250}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
 const isId = (pattern: RegExp, value: unknown): value is string => typeof value === "string" && pattern.test(value);
+/** A Stripe code or field name for the server log (never a message, which can repeat what someone typed). */
+const short40 = (text: string | undefined) => String(text ?? "").replace(/[^a-z0-9_.[\]]/gi, "").slice(0, 40);
 const short = (text: string) => createHash("sha256").update(text).digest("hex").slice(0, 16);
 const day = (unixSeconds: number) => new Date(unixSeconds * 1000).toISOString().slice(0, 10);
 
@@ -106,6 +115,41 @@ function declineWords(code: string | null | undefined): Failure | null {
 
 const DECLINED: Failure = { failureCode: "card_declined", failureMessage: FAILURE_WORDS.card_declined };
 
+const BANK_CLOSED: Failure = { failureCode: "account_closed", failureMessage: FAILURE_WORDS.account_closed };
+const BANK_BLOCKED: Failure = { failureCode: "bank_blocked", failureMessage: "The bank doesn't allow payments from this account. Connect another bank account or use a card." };
+const BANK_LOW: Failure = { failureCode: "insufficient_funds", failureMessage: "There isn't enough money in this bank account for this payment, so nothing was charged. Use a card instead." };
+const BANK_UNCHECKED: Failure = {
+  failureCode: "balance_unavailable",
+  failureMessage: "Your bank didn't let us check this account, so nothing was charged. Use a card instead, or remove the bank account and connect it again.",
+};
+
+/** Why a bank payment failed or came back → plain words. */
+function bankDeclined(...codes: (string | null | undefined)[]): Failure {
+  for (const code of codes) {
+    switch (code) {
+      case "insufficient_funds":
+        return { failureCode: "insufficient_funds", failureMessage: "There wasn't enough money in the bank account." };
+      case "account_closed":
+      case "bank_account_closed":
+        return BANK_CLOSED;
+      case "no_account":
+      case "invalid_account_number":
+      case "bank_account_unusable":
+      case "bank_account_restricted":
+      case "bank_account_frozen":
+      case "bank_account_invalid_details":
+      case "tokenized_account_number_deactivated":
+      case "payment_method_bank_account_blocked":
+        return BANK_BLOCKED;
+      case "debit_not_authorized":
+        return { failureCode: "debit_not_authorized", failureMessage: "The bank says this payment wasn't allowed. Use a card, or connect another bank account." };
+      case "processing_error":
+        return { failureCode: "processing_error", failureMessage: "The bank payment couldn't be taken right now. Try again in a moment." };
+    }
+  }
+  return { failureCode: "bank_declined", failureMessage: "The bank didn't accept this payment. Use a card, or try another bank account." };
+}
+
 /** The most specific words for a decline: the bank's reason first, then Stripe's code, then a plain decline. */
 function declined(...codes: (string | null | undefined)[]): Failure {
   for (const code of codes) {
@@ -115,17 +159,19 @@ function declined(...codes: (string | null | undefined)[]): Failure {
   return DECLINED;
 }
 
-/** A charge Stripe refused before trying the card (nothing was charged). */
-function refusedWords(e: StripeErrorLike): Failure {
+/** A charge Stripe refused before trying the card or bank (nothing was charged). */
+function refusedWords(e: StripeErrorLike, bank: boolean): Failure {
   const param = typeof e.param === "string" ? e.param : "";
-  if (e.code === "amount_too_small") return { failureCode: "amount_too_small", failureMessage: "This amount is too small to pay by card." };
-  if (e.code === "amount_too_large") return { failureCode: "amount_too_large", failureMessage: "This amount is too large to pay by card in one payment." };
+  const way = bank ? "bank account" : "card";
+  if (e.code === "amount_too_small") return { failureCode: "amount_too_small", failureMessage: `This amount is too small to pay by ${way}.` };
+  if (e.code === "amount_too_large") return { failureCode: "amount_too_large", failureMessage: `This amount is too large to pay by ${way} in one payment.` };
+  if (bank && e.code === "payment_method_bank_account_blocked") return BANK_BLOCKED;
   if (param.includes("moto"))
     return { failureCode: "card_by_phone_off", failureMessage: "Card payments taken over the phone aren't switched on yet. Send the client a payment link instead." };
   if (param.startsWith("transfer_data") || param === "application_fee_amount" || e.code === "insufficient_capabilities_for_transfer")
     return { failureCode: "merchant_not_ready", failureMessage: "This stable can't take card payments yet. The stable's owner needs to finish setting up payments." };
   if (param === "payment_method" || e.code === "resource_missing" || e.code === "payment_method_unexpected_state")
-    return { failureCode: "invalid_method", failureMessage: "This card can't be used. Add it again or try another card." };
+    return { failureCode: "invalid_method", failureMessage: bank ? BANK_UNUSABLE : CARD_UNUSABLE };
   return { failureCode: "processing_error", failureMessage: "The payment couldn't be started, and nothing was charged. Try again in a moment." };
 }
 
@@ -200,6 +246,7 @@ const CANCELABLE = new Set(["requires_payment_method", "requires_confirmation", 
 /** A PaymentIntent as Stayblz sees it. `offSession`: nobody is there for a bank check, so one fails the payment. */
 function mapIntent(pi: Stripe.PaymentIntent, offSession: boolean): ChargeOutcome {
   const providerRef = pi.id;
+  const failed = (...codes: (string | null | undefined)[]) => (isBankPayment(pi) ? bankDeclined(...codes) : declined(...codes));
   switch (pi.status) {
     case "succeeded":
       return { status: "succeeded", providerRef };
@@ -219,9 +266,16 @@ function mapIntent(pi: Stripe.PaymentIntent, offSession: boolean): ChargeOutcome
       // requires_payment_method (declined, or the bank check failed) or requires_confirmation (never confirmed).
       const last = pi.last_payment_error;
       if (!last) return { status: "failed", providerRef, failureCode: "processing_error", failureMessage: "The payment didn't go through, and nothing was charged. Try again." };
-      return { status: "failed", providerRef, ...declined(last.decline_code, last.code) };
+      return { status: "failed", providerRef, ...failed(last.decline_code, last.code) };
     }
   }
+}
+
+/** Was this payment made from a bank account? (It decides the words for a failure.) */
+function isBankPayment(pi: Stripe.PaymentIntent) {
+  const last = pi.last_payment_error;
+  const types = pi.payment_method_types;
+  return (last?.payment_method_type ?? last?.payment_method?.type) === "us_bank_account" || (Array.isArray(types) && types.length === 1 && types[0] === "us_bank_account");
 }
 
 function mapRefund(re: Stripe.Refund): RefundOutcome {
@@ -347,12 +401,34 @@ function readSettings(env: NodeJS.ProcessEnv): StripeSettings {
  * Stayblz's own account) and STRIPE_CONNECT_WEBHOOK_SECRET (the webhook for stables' accounts; can be left out when
  * one secret signs both, as with `stripe listen`). Throws when they're missing or don't fit together.
  */
-export function stripeProvider(options: { env?: NodeJS.ProcessEnv; client?: StripeClient } = {}): PaymentProvider {
+export function stripeProvider(options: { env?: NodeJS.ProcessEnv; client?: StripeClient; wait?: (ms: number) => Promise<void> } = {}): PaymentProvider {
   const env = options.env ?? process.env;
   const settings = readSettings(env);
   if (!options.client && env.NODE_ENV === "test") throw new Error("Stripe is switched off in automated tests");
   const stripe: StripeClient = options.client ?? new Stripe(settings.secretKey, { apiVersion: API_VERSION, maxNetworkRetries: 2, timeout: 30_000 });
   const live = settings.live;
+  const wait = options.wait ?? ((ms: number) => new Promise<void>((done) => setTimeout(done, ms)));
+
+  /** What the browser's bank window needs. Stripe refuses it until bank payments (and balance checks) are switched on. */
+  async function bankSetup(customer: string) {
+    try {
+      const setup = await stripe.setupIntents.create({
+        customer,
+        usage: "off_session",
+        allowed_payment_method_types: ["us_bank_account"],
+        payment_method_options: {
+          us_bank_account: { financial_connections: { permissions: ["payment_method", "balances"], prefetch: ["balances"] }, verification_method: "instant" },
+        },
+      });
+      return { clientSecret: setup.client_secret };
+    } catch (e) {
+      const no = refusal(e);
+      if (!no || no.type === "StripeAuthenticationError") throw e;
+      // The reason goes to the server log (a Stripe code, nothing personal); people are sent to a card.
+      console.error(`[billing] Stripe refused a bank setup: ${short40(no.type)} ${short40(no.code)} ${short40(no.param)}`.trim());
+      throw new BillingError(409, "bank_unavailable", "Bank accounts can't be added right now. Use a card instead.");
+    }
+  }
 
   /** Gives up on a payment Stayblz has recorded as failed, so nobody can finish it later. Best effort. */
   async function callOff(pi: Stripe.PaymentIntent) {
@@ -386,19 +462,20 @@ export function stripeProvider(options: { env?: NodeJS.ProcessEnv; client?: Stri
 
     async startSetup({ customerRef, type }) {
       if (!isId(CUSTOMER, customerRef)) throw new Error("not a Stripe customer");
-      // This Stripe SDK names the list allowed_payment_method_types. A US bank uses the same
-      // Financial Connections setup the browser finishes with collectBankAccountForSetup.
-      const setup = await stripe.setupIntents.create(
-        type === "bank"
-          ? {
-              customer: customerRef,
-              usage: "off_session",
-              allowed_payment_method_types: ["us_bank_account"],
-              payment_method_options: { us_bank_account: { financial_connections: { permissions: ["payment_method"] } } },
-            }
-          : { customer: customerRef, usage: "off_session", allowed_payment_method_types: ["card"] },
-      );
+      // This Stripe SDK names the list allowed_payment_method_types. A US bank uses Stripe's bank window, which the
+      // browser finishes with collectBankAccountForSetup.
+      if (type === "bank") return bankSetup(customerRef);
+      const setup = await stripe.setupIntents.create({ customer: customerRef, usage: "off_session", allowed_payment_method_types: ["card"] });
       return { clientSecret: setup.client_secret };
+    },
+
+    async startGuestSetup({ guestOf, email, name }) {
+      if (!UUID.test(guestOf)) throw new Error("not a Stayblz invoice id");
+      // Stripe only charges a bank account later if it belongs to a customer, so someone paying by link gets one for this
+      // bill alone. Stripe also emails them the bank authorization there.
+      const params: Stripe.CustomerCreateParams = { email: email.slice(0, 254), name: name.slice(0, 120), metadata: { stayblzGuest: guestOf } };
+      const customer = await stripe.customers.create(params, { idempotencyKey: `stayblz-guest-${guestOf}-${short(JSON.stringify(params))}` });
+      return bankSetup(customer.id);
     },
 
     async saveMethod({ customerRef, token, type }) {
@@ -439,7 +516,7 @@ export function stripeProvider(options: { env?: NodeJS.ProcessEnv; client?: Stri
       return { ok: true, ref: pm.id, details: type === "bank" ? bankDetails(pm.us_bank_account!) : cardDetails(pm.card!) };
     },
 
-    async describe({ token, type }) {
+    async describe({ token, type, guestOf }) {
       if ((type !== "card" && type !== "bank") || !isId(PAYMENT_METHOD, token)) return null;
       let pm: Stripe.PaymentMethod;
       try {
@@ -448,9 +525,17 @@ export function stripeProvider(options: { env?: NodeJS.ProcessEnv; client?: Stri
         if (notFound(e)) return null;
         throw e;
       }
-      // A one-off method is fresh from the browser: one already saved to a customer isn't accepted as a one-off token.
+      if (type === "bank") {
+        // A bank connected on a pay link belongs to the customer startGuestSetup made for that bill, and pays only it.
+        if (pm.type !== "us_bank_account" || !pm.us_bank_account || !guestOf) return null;
+        const owner = typeof pm.customer === "string" ? pm.customer : pm.customer?.id;
+        if (!isId(CUSTOMER, owner)) return null;
+        const customer = await stripe.customers.retrieve(owner);
+        if (customer.deleted || customer.metadata?.stayblzGuest !== guestOf) return null;
+        return { ...bankDetails(pm.us_bank_account), customerRef: owner };
+      }
+      // A one-off card is fresh from the browser: one already saved to a customer isn't accepted as a one-off token.
       if (pm.customer) return null;
-      if (type === "bank") return pm.type === "us_bank_account" && pm.us_bank_account ? bankDetails(pm.us_bank_account) : null;
       if (pm.type !== "card" || !pm.card) return null;
       return cardDetails(pm.card);
     },
@@ -467,6 +552,40 @@ export function stripeProvider(options: { env?: NodeJS.ProcessEnv; client?: Stri
 
     /* ---- Money in ---- */
 
+    async checkFunds({ ref, amountCents }) {
+      const no = (f: Failure) => ({ ok: false as const, code: f.failureCode, message: f.failureMessage });
+      if (!isId(PAYMENT_METHOD, ref)) return no(BANK_BLOCKED);
+      let pm: Stripe.PaymentMethod;
+      try {
+        pm = await stripe.paymentMethods.retrieve(ref);
+      } catch (e) {
+        if (notFound(e)) return no(BANK_BLOCKED);
+        throw e;
+      }
+      const bank = pm.type === "us_bank_account" ? pm.us_bank_account : null;
+      if (!bank) return no(BANK_BLOCKED);
+      // Stripe remembers accounts a bank has refused before.
+      const blocked = bank.status_details?.blocked;
+      if (blocked) return no(blocked.reason === "bank_account_closed" ? BANK_CLOSED : BANK_BLOCKED);
+      const balance = isId(BANK_LINK, bank.financial_connections_account) ? await bankBalance(stripe, bank.financial_connections_account, wait) : null;
+      if (balance === null) return no(BANK_UNCHECKED);
+      return balance >= amountCents ? { ok: true } : no(BANK_LOW);
+    },
+
+    async availableOn({ paymentRef }) {
+      if (!isId(PAYMENT_INTENT, paymentRef)) throw new Error("not a Stripe payment");
+      const pi = await stripe.paymentIntents.retrieve(paymentRef, { expand: ["latest_charge.transfer"] });
+      const charge = pi.latest_charge && typeof pi.latest_charge === "object" ? pi.latest_charge : null;
+      const transfer = charge?.transfer && typeof charge.transfer === "object" ? charge.transfer : null;
+      const account = typeof transfer?.destination === "string" ? transfer.destination : transfer?.destination?.id;
+      const received = typeof transfer?.destination_payment === "string" ? transfer.destination_payment : transfer?.destination_payment?.id;
+      if (!isId(ACCOUNT, account) || !isId(ANY_ID, received)) return null;
+      // The money as it arrived on the stable's own Stripe balance: that's the date its payout can use it.
+      const arrived = await stripe.charges.retrieve(received, { expand: ["balance_transaction"] }, { stripeAccount: account });
+      const bt = arrived.balance_transaction && typeof arrived.balance_transaction === "object" ? arrived.balance_transaction : null;
+      return bt && Number.isInteger(bt.available_on) && bt.available_on > 0 ? new Date(bt.available_on * 1000).toISOString() : null;
+    },
+
     async charge(request: ChargeRequest) {
       const problem = chargeProblem(request);
       if (problem) return { status: "failed", providerRef: "", ...problem };
@@ -474,7 +593,7 @@ export function stripeProvider(options: { env?: NodeJS.ProcessEnv; client?: Stri
         const pi = await stripe.paymentIntents.create(paymentParams(request), { idempotencyKey: `stayblz-pay-${request.idempotencyKey}` });
         return mapIntent(pi, request.offSession);
       } catch (e) {
-        return chargeRefused(e);
+        return chargeRefused(e, request.method.type === "bank");
       }
     },
 
@@ -607,12 +726,12 @@ export function stripeProvider(options: { env?: NodeJS.ProcessEnv; client?: Stri
     },
 
     /**
-     * Stripe takes a disputed destination charge (and its fee) from Stayblz's balance; Stayblz's books take it from
-     * the stable. This makes the stable's Stripe account match, ONE movement per call (Stayblz records each one, so a
-     * movement that went through is never sent again, whatever happens to the rest):
+     * Stripe takes a disputed destination charge (and its fee) from Stayblz's balance; Stayblz's books take the disputed
+     * payment from the stable (the fee is Stayblz's). This makes the stable's Stripe account match, ONE movement per
+     * call (Stayblz records each one, so a movement that went through is never sent again, whatever happens to the rest):
      *   recover: a reversal of the payment's transfer, as far as it goes; when nothing is left to reverse, a debit of
-     *            the stable's account for the rest (the dispute fee, or all of it), which Stripe refuses when the
-     *            stable's balance is too low (then nothing has moved).
+     *            the stable's account for the rest, which Stripe refuses when the stable's balance is too low (then
+     *            nothing has moved).
      *   return:  a transfer from Stayblz's balance to the stable's account.
      * The idempotency keys come from our move's id, and a movement this move already made is found again first (by the
      * move's id in Stripe), so a re-send after a lost answer never moves money twice, even after Stripe forgot the key.
@@ -664,6 +783,7 @@ function descriptorSuffix(name: string): string | null {
 
 const NOT_STARTED = "The payment couldn't be started, and nothing was charged.";
 const CARD_UNUSABLE = "This card can't be used. Add it again or try another card.";
+const BANK_UNUSABLE = "This bank account can't be used. Connect it again or use a card.";
 const STABLE_NOT_READY = "This stable can't take card payments yet. The stable's owner needs to finish setting up payments.";
 
 /** Why a charge can't go to Stripe at all (then nothing is sent), or null when it can. */
@@ -673,8 +793,9 @@ function chargeProblem(request: ChargeRequest): Failure | null {
   if (!bank && request.method.type !== "card") return { failureCode: "invalid_method", failureMessage: "This payment method can't be used." };
   if (!bank && request.channel === "bank") return { failureCode: "invalid_method", failureMessage: "A card can't be used for a bank payment." };
   if (request.channel === "reader") return { failureCode: "invalid_method", failureMessage: "Card readers aren't available yet." };
-  if (!isId(PAYMENT_METHOD, request.method.ref)) return { failureCode: "invalid_method", failureMessage: CARD_UNUSABLE };
-  if (request.customerRef !== null && !isId(CUSTOMER, request.customerRef)) return { failureCode: "invalid_method", failureMessage: CARD_UNUSABLE };
+  const unusable: Failure = { failureCode: "invalid_method", failureMessage: bank ? BANK_UNUSABLE : CARD_UNUSABLE };
+  if (!isId(PAYMENT_METHOD, request.method.ref)) return unusable;
+  if (request.customerRef !== null && !isId(CUSTOMER, request.customerRef)) return unusable;
   if (!Number.isInteger(request.amountCents) || request.amountCents < 1) return { failureCode: "processing_error", failureMessage: NOT_STARTED };
   const merchant = request.merchant;
   if (!merchant) return null;
@@ -701,6 +822,7 @@ function paymentParams(request: ChargeRequest): Stripe.PaymentIntentCreateParams
     description: request.description.slice(0, 200),
     metadata: request.metadata,
     ...(request.customerRef ? { customer: request.customerRef } : {}),
+    ...(request.receiptEmail ? { receipt_email: request.receiptEmail } : {}),
     ...(bank
       ? { off_session: true }
       : {
@@ -713,19 +835,65 @@ function paymentParams(request: ChargeRequest): Stripe.PaymentIntentCreateParams
       ? {
           transfer_data: { destination: merchant.ref as string },
           ...(merchant.feeCents > 0 ? { application_fee_amount: merchant.feeCents } : {}),
-          ...(suffix ? { statement_descriptor_suffix: suffix } : {}),
+          // Cards only: Stripe adds it after Stayblz's own name on a card statement.
+          ...(suffix && !bank ? { statement_descriptor_suffix: suffix } : {}),
         }
       : {}),
   };
 }
 
 /** A charge Stripe answered with an error: a decline or a refused request → failed (nothing charged); else throws. */
-function chargeRefused(e: unknown): ChargeOutcome {
+function chargeRefused(e: unknown, bank: boolean): ChargeOutcome {
   const no = refusal(e);
   if (!no) throw e;
   const id = no.payment_intent?.id;
   const providerRef = isId(PAYMENT_INTENT, id) ? id : "";
-  return { status: "failed", providerRef, ...(no.type === "StripeCardError" ? declined(no.decline_code, no.code) : refusedWords(no)) };
+  if (no.type !== "StripeCardError") return { status: "failed", providerRef, ...refusedWords(no, bank) };
+  return { status: "failed", providerRef, ...(bank ? bankDeclined(no.decline_code, no.code) : declined(no.decline_code, no.code)) };
+}
+
+/* ---------- A bank account's balance ---------- */
+
+/** A balance looked up this recently is used again (two bills paid one after the other); Stripe charges per lookup. */
+const BALANCE_FRESH_SECONDS = 10 * 60;
+/** Banks limit how often a balance can be looked up: until the next lookup is allowed, one from today still counts. */
+const BALANCE_USABLE_SECONDS = 24 * 60 * 60;
+const BALANCE_POLL_MS = 1_500;
+const BALANCE_POLLS = 10;
+
+/** How much can be spent from a linked bank account now, in cents; null when the bank doesn't say. The caller compares it
+ *  and lets go of it. Throws when Stripe can't be reached. */
+async function bankBalance(stripe: StripeClient, id: string, wait: (ms: number) => Promise<void>): Promise<number | null> {
+  try {
+    let account = await stripe.financialConnections.accounts.retrieve(id);
+    if (account.status !== "active" || !account.permissions?.includes("balances")) return null;
+    const now = Date.now() / 1000;
+    const last = account.balance_refresh;
+    const fresh = last?.status === "succeeded" && now - last.last_attempted_at < BALANCE_FRESH_SECONDS;
+    if (!fresh && last?.status !== "pending") {
+      if (last?.next_refresh_available_at && last.next_refresh_available_at > now)
+        return account.balance && now - account.balance.as_of < BALANCE_USABLE_SECONDS ? spendable(account.balance) : null;
+      account = await stripe.financialConnections.accounts.refresh(id, { features: ["balance"] });
+    }
+    for (let i = 0; i < BALANCE_POLLS && account.balance_refresh?.status === "pending"; i++) {
+      await wait(BALANCE_POLL_MS);
+      account = await stripe.financialConnections.accounts.retrieve(id);
+    }
+    return account.balance_refresh?.status === "succeeded" && account.balance ? spendable(account.balance) : null;
+  } catch (e) {
+    const no = refusal(e);
+    if (!no || no.type === "StripeAuthenticationError") throw e;
+    // The link to the bank ended, or balance checks aren't switched on at Stripe.
+    console.error(`[billing] Stripe refused a balance check: ${short40(no.type)} ${short40(no.code)}`.trim());
+    return null;
+  }
+}
+
+/** US dollars that can be spent: "available" (without money still on hold) when the bank gives it, else "current". */
+function spendable(balance: Stripe.FinancialConnections.Account.Balance): number | null {
+  if (balance.type !== "cash") return null;
+  const usd = balance.cash?.available?.usd ?? balance.current?.usd;
+  return Number.isInteger(usd) ? (usd as number) : null;
 }
 
 /** The PaymentIntents Stayblz made for one payment (by our id in their metadata). `paymentId` is checked by the caller. */

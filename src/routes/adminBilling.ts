@@ -6,10 +6,12 @@ import { BillingError, rpc, sendBillingError } from "../lib/billing/errors";
 import { liveProviderConfigured, paymentProvider } from "../lib/billing/provider";
 import { refundPayment } from "../lib/billing/engine";
 import { runBillingSweep } from "../lib/billing/schedule";
+import { billingAlert, stableStaff } from "../lib/billing/alerts";
 import * as input from "../lib/billing/input";
 
 /**
- * Billing administration (admin and up; changing fees, the paywall switch or the mode needs superadmin).
+ * Billing administration (admin and up). Superadmins only: fees, the paywall switch, the mode, pausing payments, holding a
+ * stable, plan prices, discount codes and free access. Any admin can let someone buy from Stayblz again after a dispute.
  * Admins see Stayblz's own sales in full and stable payments as amounts and fees only (who paid a stable and
  * for what stays with that stable). Admins can refund Stayblz's own sales; stables refund their own clients.
  * Every change is recorded in billing_events.
@@ -27,8 +29,13 @@ const handle =
       sendBillingError(res, error);
     }
   });
-const superOnly = (req: Request) => {
-  if (me(req).role !== "superadmin") throw new BillingError(403, "superadmin_only", "Only a superadmin can change billing settings.");
+const superOnly = (req: Request, what = "change billing settings") => {
+  if (me(req).role !== "superadmin") throw new BillingError(403, "superadmin_only", `Only a superadmin can ${what}.`);
+};
+/** A switch must be said out loud: a missing or misspelled value never turns something on or off. */
+const yesNo = (value: unknown, label: string) => {
+  if (typeof value !== "boolean") throw new BillingError(400, "invalid_input", `Choose on or off for ${label}.`);
+  return value;
 };
 const audit = (req: Request, event: string, detail: Record<string, unknown> = {}, account: string | null = null) =>
   rpc(supabase, "billing_event", { p_actor: me(req).id, p_account: account, p_stable: null, p_invoice: null, p_payment: null, p_event: event, p_detail: detail });
@@ -49,6 +56,9 @@ router.get(
         costs: settings.costs,
         payoutDelayDays: settings.payout_delay_days,
         bankSettleMinutes: settings.bank_settle_minutes,
+        paused: settings.paused === true,
+        pausedAt: settings.paused_at ?? null,
+        pauseNote: settings.pause_note ?? "",
         updatedAt: settings.updated_at,
       },
       provider: { name: paymentProvider().name, label: paymentProvider().label, live: paymentProvider().live, liveAvailable: liveProviderConfigured() },
@@ -153,6 +163,80 @@ router.post(
     const report = await runBillingSweep();
     await audit(req, "schedule.run", report);
     res.json({ report });
+  }),
+);
+
+/* ---------- Pausing payments, and holding one stable (superadmins) ---------- */
+
+// Everything at once: no new card or bank payments or renewals anywhere in billing. Refunds still work, payments already
+// under way finish, and nobody loses a plan over it (SQL billing_pause; billing_pay_start refuses).
+router.post(
+  "/pause",
+  handle(async (req, res) => {
+    superOnly(req, "pause payments");
+    const paused = yesNo(req.body?.paused, "payments");
+    res.json(await rpc(supabase, "billing_pause", { p_paused: paused, p_note: input.text(req.body?.note, 200, { label: "Note" }), p_actor: me(req).id }));
+  }),
+);
+
+// Stables set up for payments: amounts only (who paid and for what stays with the stable).
+router.get(
+  "/stables",
+  handle(async (req, res) => {
+    const search = typeof req.query.q === "string" ? req.query.q.slice(0, 80) : "";
+    res.json({ stables: await rpc(supabase, "billing_admin_stables", { p_search: search, p_limit: 50 }) });
+  }),
+);
+
+router.post(
+  "/stables/:id/hold",
+  handle(async (req, res) => {
+    superOnly(req, "pause a stable's payments or hold its payouts");
+    if (!input.isUuid(req.params.id)) throw new BillingError(404, "stable_not_found", "That stable wasn't found.");
+    const payments = yesNo(req.body?.payments, "payments");
+    const payouts = yesNo(req.body?.payouts, "payouts");
+    const note = input.text(req.body?.note, 200, { label: "Reason" });
+    if ((payments || payouts) && !note) throw new BillingError(400, "invalid_input", "Write a short reason. The stable's owner and managers see it.");
+    const hold = await rpc<{ stableId: string; note: string; paymentsChanged: boolean; payoutsChanged: boolean }>(supabase, "billing_stable_hold", {
+      p_stable: req.params.id,
+      p_payments: payments,
+      p_payouts: payouts,
+      p_note: note,
+      p_actor: me(req).id,
+    });
+    if (hold.paymentsChanged || hold.payoutsChanged) {
+      const staff = await stableStaff(hold.stableId);
+      const why = hold.note ? ` Reason: ${hold.note}${/[.!?]$/.test(hold.note) ? "" : "."}` : "";
+      const tell = (title: string, body: string, page: string) => billingAlert(staff, title, body, `/workspace/billing/${page}?stable=${hold.stableId}`, null);
+      if (hold.paymentsChanged)
+        if (payments) tell("Payments are paused", `Stayblz paused card and bank payments to your stable.${why} You can still record cash and cheques. Questions? Contact Stayblz support.`, "settings");
+        else tell("Payments are back on", "Your clients can pay by card and bank again.", "settings");
+      if (hold.payoutsChanged)
+        if (payouts) tell("Payouts are on hold", `Stayblz is holding your stable's payouts. The money stays on your balance.${why} Questions? Contact Stayblz support.`, "payouts");
+        else tell("Payouts are back on", "You can pay out your available balance again.", "payouts");
+    }
+    res.json({ hold });
+  }),
+);
+
+/* ---------- Who can't buy from Stayblz (a disputed payment), and letting them buy again (any admin) ---------- */
+
+router.get(
+  "/blocked-buyers",
+  handle(async (_req, res) => {
+    res.json({ people: await rpc(supabase, "billing_buying_blocks", {}) });
+  }),
+);
+
+router.post(
+  "/blocked-buyers/:id/allow",
+  handle(async (req, res) => {
+    if (!input.isUuid(req.params.id)) throw new BillingError(404, "not_found", "That person wasn't found.");
+    const r = await rpc<{ cleared: number }>(supabase, "billing_buying_clear", { p_account: req.params.id, p_actor: me(req).id });
+    if (r.cleared > 0)
+      billingAlert([req.params.id], "You can buy from Stayblz again", "Stayblz support has cleared your account. If your plan is set to end, you can keep it in Billing.", "/billing", null);
+    // Already allowed (two admins at once): the same good result.
+    res.json({ ok: true, cleared: r.cleared });
   }),
 );
 
@@ -286,6 +370,7 @@ function catalogInput(b: Record<string, unknown>, existing: Record<string, unkno
 router.post(
   "/catalog",
   handle(async (req, res) => {
+    superOnly(req, "change plans and prices");
     const row = catalogInput(req.body ?? {}, null);
     const { data: clash } = await supabase.from("billing_catalog").select("id").eq("id", row.id as string).maybeSingle();
     if (clash) throw new BillingError(409, "exists", "Something with this id already exists.");
@@ -300,6 +385,7 @@ router.post(
 router.patch(
   "/catalog/:id",
   handle(async (req, res) => {
+    superOnly(req, "change plans and prices");
     const { data: existing } = await supabase.from("billing_catalog").select("*").eq("id", req.params.id).maybeSingle();
     if (!existing) throw new BillingError(404, "not_found", "That plan or product wasn't found.");
     const row = catalogInput(req.body ?? {}, existing);
@@ -339,6 +425,7 @@ router.get(
 router.post(
   "/coupons",
   handle(async (req, res) => {
+    superOnly(req, "change discount codes");
     const b = req.body ?? {};
     const code = input.text(b.code, 24, { required: true, label: "Code" }).toUpperCase();
     if (!/^[A-Z0-9][A-Z0-9_-]{2,23}$/.test(code)) throw new BillingError(400, "invalid_input", "Codes are 3 to 24 letters, numbers, - or _.");
@@ -381,6 +468,7 @@ router.post(
 router.post(
   "/coupons/:code/active",
   handle(async (req, res) => {
+    superOnly(req, "change discount codes");
     const active = input.bool(req.body?.active, false);
     const { data, error } = await supabase.from("billing_coupons").update({ active }).eq("code", String(req.params.code).toUpperCase()).select("*").maybeSingle();
     if (error) throw error;
@@ -420,6 +508,7 @@ router.get(
 router.post(
   "/grants",
   handle(async (req, res) => {
+    superOnly(req, "give free access");
     const b = req.body ?? {};
     const email = input.email(b.email, { required: true });
     const feature = typeof b.feature === "string" && /^[a-z][a-z0-9_.]{2,39}$/.test(b.feature) ? b.feature : null;
@@ -441,6 +530,7 @@ router.post(
 router.post(
   "/grants/:id/revoke",
   handle(async (req, res) => {
+    superOnly(req, "end free access");
     if (!input.isUuid(req.params.id)) throw new BillingError(404, "not_found", "Not found.");
     const { data, error } = await supabase.from("billing_grants").update({ revoked_at: new Date().toISOString() }).eq("id", req.params.id).is("revoked_at", null).select("id,account_id,feature").maybeSingle();
     if (error) throw error;

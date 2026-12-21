@@ -304,8 +304,8 @@ test("a dispute on a stable's payment: the stable's processor account pays back 
   assert.equal((await hook({ id: "evt_r_1", ...dispute(ref, "dp_r1") })).status, 200);
   assert.equal(moves.length, 1);
   const [t] = await transfers("dp_r1");
-  assert.deepEqual(moves[0], { direction: "recover", merchantRef: account, paymentRef: ref, amountCents: 51500, idempotencyKey: t.id }, "the money and the fee");
-  assert.deepEqual({ status: t.status, amount: t.amount }, { status: "done", amount: 51500 });
+  assert.deepEqual(moves[0], { direction: "recover", merchantRef: account, paymentRef: ref, amountCents: 50000, idempotencyKey: t.id }, "the disputed payment; the fee is Stayblz's");
+  assert.deepEqual({ status: t.status, amount: t.amount }, { status: "done", amount: 50000 });
   assert.equal(await gap("dp_r1"), 0);
 
   // The same news again, a later status, and the schedule: nothing moves twice.
@@ -314,7 +314,7 @@ test("a dispute on a stable's payment: the stable's processor account pays back 
   assert.equal((await runBillingSweep()).disputeTransfers, 0);
   assert.equal(moves.length, 1);
 
-  // Won: the books give the money back (the fee stays with the stable), so the money goes back to the stable's account.
+  // Won: the books give the money back, so the money goes back to the stable's account.
   await hook({ id: "evt_r_3", ...dispute(ref, "dp_r1", { status: "won", fundsReturned: true }) });
   await hook({ id: "evt_r_4", ...dispute(ref, "dp_r1", { status: "won", fundsReturned: true }) });
   assert.equal(moves.length, 2);
@@ -331,11 +331,11 @@ test("a refused move is tried again after an hour as a new move with a new key (
   const moves = disputeProcessor(() => (accept ? { ok: true } : { ok: false, message: "The stable's account doesn't have enough money." }));
   assert.equal((await hook({ id: "evt_n_1", ...dispute(ref, "dp_n1") })).status, 200, "a refused move never fails the webhook");
   let [t] = await transfers("dp_n1");
-  assert.deepEqual({ status: t.status, amount: t.amount, attempts: t.attempts }, { status: "declined", amount: 51500, attempts: 1 });
+  assert.deepEqual({ status: t.status, amount: t.amount, attempts: t.attempts }, { status: "declined", amount: 50000, attempts: 1 });
   await billingAlertsSettled();
   const alerts = async () => (await one("select count(*)::int n from chat_alerts where user_id=$1 and chat_title='Dispute money not moved yet'", [gus])).n;
   assert.equal(await alerts(), 1);
-  assert.match((await one("select body from chat_alerts where user_id=$1 and chat_title='Dispute money not moved yet'", [fay])).body, /\$515\.00 .*back from the stable's Stayblz test processor account yet \(The stable's account doesn't have enough money\)\. Stayblz tries again every hour\./);
+  assert.match((await one("select body from chat_alerts where user_id=$1 and chat_title='Dispute money not moved yet'", [fay])).body, /\$500\.00 .*back from the stable's Stayblz test processor account yet \(The stable's account doesn't have enough money\)\. Stayblz tries again every hour\./);
 
   await runBillingSweep();
   assert.equal(moves.length, 1, "not before the hour is up");
@@ -343,43 +343,58 @@ test("a refused move is tried again after an hour as a new move with a new key (
   await runBillingSweep();
   assert.equal(moves.length, 2);
   assert.notEqual(moves[1].idempotencyKey, t.id, "a new key: a processor answers a key it has seen with its first answer");
-  assert.equal(moves[1].amountCents, 51500);
+  assert.equal(moves[1].amountCents, 50000);
   assert.deepEqual(
     (await transfers("dp_n1")).map((x) => [x.amount, x.status, x.attempts]),
     [
-      [51500, "cancelled", 1],
-      [51500, "declined", 1],
+      [50000, "cancelled", 1],
+      [50000, "declined", 1],
     ],
   );
   await billingAlertsSettled();
   assert.equal(await alerts(), 1, "told once");
 
-  // Won before it went through: only the fee is still owed, so the refused move is replaced by a smaller one at once.
+  // Won before it went through: nothing is owed any more, so nothing more is asked for.
   accept = true;
   await hook({ id: "evt_n_2", ...dispute(ref, "dp_n1", { status: "won", fundsReturned: true }) });
-  assert.equal(moves.length, 3);
-  assert.deepEqual({ direction: moves[2].direction, amountCents: moves[2].amountCents }, { direction: "recover", amountCents: 1500 });
-  const all = await transfers("dp_n1");
-  assert.deepEqual(
-    all.map((x) => [x.direction, x.amount, x.status]),
-    [
-      ["recover", 51500, "cancelled"],
-      ["recover", 51500, "cancelled"],
-      ["recover", 1500, "done"],
-    ],
-  );
+  await db.query("update billing_dispute_transfers set check_after = now() - interval '1 minute' where status in ('pending', 'declined')");
+  await runBillingSweep();
+  assert.equal(moves.length, 2);
   assert.equal(await gap("dp_n1"), 0);
+});
+
+test("a dispute from before Stayblz paid the fee keeps its books: the stable's fee is moved with the money, and a returned fee goes back to the stable", async () => {
+  const ref = await paidPayment(50000);
+  let accept = false;
+  const moves = disputeProcessor(() => (accept ? { ok: true } : { ok: false, message: "The stable's account doesn't have enough money." }));
+  // As the books were written then: the fee on the stable's side.
+  await hook({ id: "evt_l_1", ...dispute(ref, "dp_l1", { feeCents: 0 }) });
+  await db.query(
+    "insert into billing_ledger (holder, stable_id, entry, amount_cents, invoice_id, payment_id, dispute_id, test) select 'stable', stable_id, 'dispute_fee', -1500, invoice_id, payment_id, id, test from billing_disputes where provider_ref='dp_l1'",
+  );
+  await db.query("update billing_disputes set fee_cents = 1500 where provider_ref='dp_l1'");
+  assert.equal(await gap("dp_l1"), 51500);
+  // The fee isn't booked a second time on Stayblz's side.
+  await hook({ id: "evt_l_2", ...dispute(ref, "dp_l1", { status: "under_review" }) });
+  const platformFee = await one("select count(*)::int n from billing_ledger l join billing_disputes d on d.id=l.dispute_id where d.provider_ref='dp_l1' and l.holder='platform'");
+  assert.equal(platformFee.n, 0);
+  assert.equal(moves.at(-1).amountCents, 51500, "a refused move is replaced by one for the whole amount");
+  // Won, and this time the processor returns the fee too: all of it is the stable's.
+  accept = true;
+  await hook({ id: "evt_l_3", ...dispute(ref, "dp_l1", { status: "won", fundsReturned: true, feeReturned: true }) });
+  assert.equal(await gap("dp_l1"), 0);
+  assert.equal((await one("select coalesce(sum(l.amount_cents),0)::int n from billing_ledger l join billing_disputes d on d.id=l.dispute_id where d.provider_ref='dp_l1' and l.holder='stable'")).n, 0);
 });
 
 test("a move that goes through in part is recorded for that part, and the rest is moved straight after as a new move", async () => {
   const ref = await paidPayment(50000);
-  // The payment's transfer covers the $500; the $15 fee then comes from the stable's balance.
-  const moves = disputeProcessor((_, n) => (n === 1 ? { ok: true, amountCents: 50000 } : { ok: true }));
+  // Only $485 of the payment's transfer can still be reversed; the other $15 then comes from the stable's balance.
+  const moves = disputeProcessor((_, n) => (n === 1 ? { ok: true, amountCents: 48500 } : { ok: true }));
   assert.equal((await hook({ id: "evt_p_1", ...dispute(ref, "dp_p1") })).status, 200);
   assert.deepEqual(
     moves.map((m) => [m.direction, m.amountCents]),
     [
-      ["recover", 51500],
+      ["recover", 50000],
       ["recover", 1500],
     ],
   );
@@ -387,13 +402,13 @@ test("a move that goes through in part is recorded for that part, and the rest i
   assert.deepEqual(
     (await transfers("dp_p1")).map((x) => [x.amount, x.status]),
     [
-      [50000, "done"],
+      [48500, "done"],
       [1500, "done"],
     ],
   );
   assert.equal(await gap("dp_p1"), 0);
   const events = await rows("select detail->>'amount' as amount from billing_events where payment_id=(select payment_id from billing_disputes where provider_ref='dp_p1') and event='dispute.recovered' order by id");
-  assert.deepEqual(events.map((e) => Number(e.amount)), [50000, 1500]);
+  assert.deepEqual(events.map((e) => Number(e.amount)), [48500, 1500]);
 });
 
 test("the part that moved is never sent again when the rest is refused; admins hear once until something moves", async () => {
@@ -401,13 +416,13 @@ test("the part that moved is never sent again when the rest is refused; admins h
   await billingAlertsSettled();
   const alerts = async () => (await one("select count(*)::int n from chat_alerts where user_id=$1 and chat_title='Dispute money not moved yet'", [gus])).n;
   const before = await alerts();
-  const moves = disputeProcessor((_, n) => (n === 1 ? { ok: true, amountCents: 50000 } : { ok: false, message: "There isn't enough money in the stable's balance yet." }));
+  const moves = disputeProcessor((_, n) => (n === 1 ? { ok: true, amountCents: 48500 } : { ok: false, message: "There isn't enough money in the stable's balance yet." }));
   assert.equal((await hook({ id: "evt_q_1", ...dispute(ref, "dp_q1") })).status, 200);
   let all = await transfers("dp_q1");
   assert.deepEqual(
     all.map((x) => [x.amount, x.status]),
     [
-      [50000, "done"],
+      [48500, "done"],
       [1500, "declined"],
     ],
   );
@@ -416,18 +431,18 @@ test("the part that moved is never sent again when the rest is refused; admins h
   const owed = await one("select count(*)::int n from chat_alerts where user_id=$1 and chat_title='Dispute money not moved yet' and body like '$15.00 for a disputed payment%'", [fay]);
   assert.equal(owed.n, 1, "the admins hear what is still owed");
 
-  // An hour on, refused again: a new move for the $15 only; the $500 that moved is never asked for again.
+  // An hour on, refused again: a new move for the $15 only; the $485 that moved is never asked for again.
   await db.query("update billing_dispute_transfers set check_after = now() - interval '1 minute' where id=$1", [all[1].id]);
   await runBillingSweep();
   assert.deepEqual(
     moves.map((m) => m.amountCents),
-    [51500, 1500, 1500],
+    [50000, 1500, 1500],
   );
   all = await transfers("dp_q1");
   assert.deepEqual(
     all.map((x) => [x.amount, x.status]),
     [
-      [50000, "done"],
+      [48500, "done"],
       [1500, "cancelled"],
       [1500, "declined"],
     ],
@@ -475,13 +490,13 @@ test("the schedule catches up a dispute the webhook couldn't finish (e.g. the pr
   // The webhook arrives while the processor in use doesn't move dispute money: the books change, nothing moves.
   assert.equal((await hook({ id: "evt_c_1", ...dispute(ref, "dp_c1") })).status, 200);
   assert.equal((await transfers("dp_c1")).length, 0);
-  assert.equal(await gap("dp_c1"), 51500);
+  assert.equal(await gap("dp_c1"), 50000);
   const moves = disputeProcessor();
   const report = await runBillingSweep();
   assert.ok(report.disputeTransfers >= 1);
   assert.deepEqual(
     moves.filter((m) => m.paymentRef === ref).map((m) => [m.direction, m.amountCents]),
-    [["recover", 51500]],
+    [["recover", 50000]],
   );
   assert.equal(await gap("dp_c1"), 0);
 });

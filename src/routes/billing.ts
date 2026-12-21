@@ -5,7 +5,7 @@ import { authLimit } from "../middleware/authLimits";
 import { supabase } from "../lib/supabase";
 import { BillingError, rpc, sendBillingError } from "../lib/billing/errors";
 import { paymentProvider } from "../lib/billing/provider";
-import { canPayOnline, checkPayment, defaultPaymentMethodId, ensureCustomer, hasActivePaymentMethod, payInvoice, purchase, requirePaymentMethodOnFile, savedMethod, subscribe, subscriptionJson, type PaymentAction, type PaymentJson } from "../lib/billing/engine";
+import { billingSettings, checkPayment, defaultPaymentMethodId, ensureCustomer, forPayer, hasActivePaymentMethod, onlinePayment, payInvoice, purchase, requirePaymentMethodOnFile, savedMethod, subscribe, subscriptionJson, type PaymentAction, type PaymentJson } from "../lib/billing/engine";
 import * as input from "../lib/billing/input";
 
 /**
@@ -31,6 +31,8 @@ const perUser = (req: Request) => (req as Partial<AuthenticatedRequest>).user?.i
 // Card-testing guard: adding cards and paying are limited per person.
 const methodLimit = authLimit("billing-method", 10, 60 * 60_000, perUser);
 const payLimit = authLimit("billing-pay", 30, 10 * 60_000, perUser);
+// Trying discount codes: enough for typos, not for guessing.
+const couponLimit = authLimit("billing-coupon", 20, 10 * 60_000, perUser);
 const MAX_METHODS = 10;
 
 const handle =
@@ -44,7 +46,8 @@ const handle =
   });
 
 /** 402 = declined (the words are for the payer), 202 = waiting for the payer's bank check, else `ok`. */
-function payResponse(res: Response, body: { payment?: PaymentJson | null; action?: PaymentAction; [key: string]: unknown }, ok: number) {
+function payResponse(res: Response, result: { payment?: PaymentJson | null; action?: PaymentAction; [key: string]: unknown }, ok: number) {
+  const body = { ...result, ...(result.payment ? { payment: forPayer(result.payment) } : {}) };
   if (body.payment?.status === "failed")
     return res.status(402).json({ code: body.payment.failureCode ?? "card_declined", error: body.payment.failureMessage ?? "The payment didn't go through.", ...body });
   if (body.action) return res.status(202).json(body);
@@ -61,15 +64,24 @@ router.get(
   handle(async (req, res) => {
     const provider = paymentProvider();
     const data = await rpc<{ methods?: { id: string }[] } & Record<string, unknown>>(supabase, "billing_overview", { p_account: me(req).id, p_email: me(req).email ?? "" });
-    // Cards saved with a processor (or mode) no longer in use can't pay: they aren't offered.
-    const { data: usable } = await supabase.from("billing_methods").select("id").eq("account_id", me(req).id).eq("status", "active").eq("provider", provider.name).eq("test", !provider.live);
-    const ok = new Set((usable ?? []).map((m) => m.id as string));
-    const methods = (data.methods ?? []).filter((m) => ok.has(m.id));
+    // Cards saved with a processor (or mode) no longer in use can't pay: they aren't offered. A bank account whose last
+    // payment came back is still listed, marked, so the person sees why it can't be used.
+    const [{ data: usable }, buyingBlocked, { paused }] = await Promise.all([
+      supabase.from("billing_methods").select("id,blocked_at").eq("account_id", me(req).id).eq("status", "active").eq("provider", provider.name).eq("test", !provider.live),
+      rpc<boolean>(supabase, "billing_buying_blocked", { p_account: me(req).id }),
+      billingSettings(),
+    ]);
+    const blockedAt = new Map((usable ?? []).map((m) => [m.id as string, m.blocked_at as string | null]));
+    const methods = (data.methods ?? []).filter((m) => blockedAt.has(m.id)).map((m) => ({ ...m, blocked: !!blockedAt.get(m.id) }));
+    const working = methods.filter((m) => !m.blocked).length;
     res.json({
       ...data,
       methods,
-      hasPaymentMethodOnFile: methods.length > 0,
-      paymentMethodCount: methods.length,
+      hasPaymentMethodOnFile: working > 0,
+      paymentMethodCount: working,
+      // A disputed payment to Stayblz: nothing new can be bought until it's settled or an admin allows it.
+      buyingBlocked: buyingBlocked === true,
+      paymentsPaused: paused,
       provider: { name: provider.name, live: provider.live },
       processor: provider.publicConfig(),
     });
@@ -126,7 +138,8 @@ router.post(
     let setup;
     try {
       setup = await paymentProvider().startSetup({ customerRef, type });
-    } catch {
+    } catch (error) {
+      if (error instanceof BillingError) throw error; // e.g. banks can't be added right now
       throw new BillingError(503, "billing_unavailable", "Billing is temporarily unavailable. Please try again.");
     }
     res.json({ clientSecret: setup.clientSecret, processor: paymentProvider().publicConfig() });
@@ -200,7 +213,7 @@ async function setDefaultIfNeeded(accountId: string, methodId: string, force: bo
   }
   let current = profile.default_method_id as string | null;
   if (current) {
-    const { data: still } = await supabase.from("billing_methods").select("id").eq("id", current).eq("status", "active").maybeSingle();
+    const { data: still } = await supabase.from("billing_methods").select("id").eq("id", current).eq("status", "active").is("blocked_at", null).maybeSingle();
     if (!still) current = null;
   }
   if (force || !current) {
@@ -223,7 +236,17 @@ router.post(
   handle(async (req, res) => {
     const account = me(req).id;
     const method = await savedMethod(account, id(req), { anyProcessor: true });
-    const { data: others } = await supabase.from("billing_methods").select("id,created_at").eq("account_id", account).eq("status", "active").order("created_at", { ascending: false });
+    // What takes its place must be able to pay: saved with the processor in use, and not a bank account that bounced.
+    const p = paymentProvider();
+    const { data: others } = await supabase
+      .from("billing_methods")
+      .select("id,created_at")
+      .eq("account_id", account)
+      .eq("status", "active")
+      .eq("provider", p.name)
+      .eq("test", !p.live)
+      .is("blocked_at", null)
+      .order("created_at", { ascending: false });
     const replacement = (others ?? []).find((m) => m.id !== method.id)?.id ?? null;
     const { data: subs } = await supabase.from("billing_subscriptions").select("id,status,method_id").eq("account_id", account).eq("method_id", method.id);
     const live = (subs ?? []).filter((s) => ["trialing", "active", "past_due"].includes(s.status));
@@ -282,6 +305,7 @@ router.post(
     const plan = typeof b.planId === "string" && /^[a-z][a-z0-9_]{1,39}$/.test(b.planId) ? b.planId : null;
     const method = input.isUuid(b.methodId) ? b.methodId : null;
     if (!plan && !method) throw new BillingError(400, "invalid_input", "Choose a plan or a card.");
+    if (method) await savedMethod(me(req).id, method); // yours, and able to pay
     res.json(await rpc(supabase, "billing_sub_change", { p_sub: id(req), p_account: me(req).id, p_plan: plan, p_method: method, p_actor: me(req).id }));
   }),
 );
@@ -316,6 +340,7 @@ router.post(
 
 router.post(
   "/coupons/check",
+  couponLimit,
   handle(async (req, res) => {
     const b = req.body ?? {};
     const code = input.text(b.code, 24, { required: true, label: "Code" }).toUpperCase();
@@ -378,9 +403,9 @@ router.get(
 router.get(
   "/invoices/:id",
   handle(async (req, res) => {
-    const invoice = await rpc<{ issuer: string; stableId: string | null } | null>(supabase, "billing_payer_invoice", { p_invoice: id(req), p_account: me(req).id, p_email: me(req).email ?? "" });
+    const invoice = await rpc<{ issuer: string; stableId: string | null; payments?: PaymentJson[] } | null>(supabase, "billing_payer_invoice", { p_invoice: id(req), p_account: me(req).id, p_email: me(req).email ?? "" });
     if (!invoice) throw new BillingError(404, "invoice_not_found", "That bill wasn't found.");
-    res.json({ invoice, canPayOnline: await canPayOnline(invoice) });
+    res.json({ invoice: { ...invoice, payments: (invoice.payments ?? []).map(forPayer) }, ...(await onlinePayment(invoice)) });
   }),
 );
 
@@ -402,7 +427,7 @@ router.post(
       key: input.key(b.key),
     });
     // Paying it yourself also claims the bill for your account (so it shows here even if your email changes).
-    await supabase.from("billing_invoices").update({ account_id: me(req).id }).eq("id", invoice.id).is("account_id", null);
+    if (result.payment.status !== "failed") await supabase.from("billing_invoices").update({ account_id: me(req).id }).eq("id", invoice.id).is("account_id", null);
     payResponse(res, { ...result }, 200);
   }),
 );
@@ -424,7 +449,8 @@ router.post(
 router.get(
   "/payments",
   handle(async (req, res) => {
-    res.json({ payments: await rpc(supabase, "billing_payments_for", { p_account: me(req).id, p_limit: 100 }) });
+    const payments = await rpc<PaymentJson[]>(supabase, "billing_payments_for", { p_account: me(req).id, p_limit: 100 });
+    res.json({ payments: payments.map(forPayer) });
   }),
 );
 

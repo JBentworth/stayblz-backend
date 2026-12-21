@@ -352,6 +352,8 @@ const MIGRATIONS = [
   "202612280004_claim_game_value.sql",
   // Not applied to production. Horse-profile name key and the claiming-value Stayblz AI feature.
   "202612280005_claim_game_value_profile.sql",
+  // Not applied to production. Billing payment rules: payout dates, refund limit, dispute fee, pauses, buying blocks.
+  "202612290001_billing_payment_rules.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */
@@ -380,6 +382,8 @@ async function installDatabase(supabase) {
         row && Object.keys(row).length === 1 && name in row ? row[name] : row;
       return { data: JSON.parse(JSON.stringify(data ?? null)), error: null };
     } catch (error) {
+      // PostgREST hands on a raised error's DETAIL as `details`.
+      if (error && error.detail) error.details = error.detail;
       return { data: null, error };
     }
   };

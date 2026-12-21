@@ -9,7 +9,7 @@ import { billingAdmins } from "./outcomes";
  * charges, `provider.moveDisputeFunds`): keeps the stable's processor account in step with Stayblz's books
  * (migrations 202612120004_billing_dispute_transfers.sql and 202612140004_billing_dispute_retries.sql).
  *
- * The books already took the disputed money (and the fee) from the stable's balance, or gave it back. SQL works out the
+ * The books already took the disputed money from the stable's balance, or gave it back (Stayblz pays the fee). SQL works out the
  * one move that brings the processor in step (from the books, never from the event), records it, and leases it; this
  * sends it with the row's id as the idempotency key and records the answer.
  *   - processor moved it all    → done

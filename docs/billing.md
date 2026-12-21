@@ -29,7 +29,9 @@ Any future expiry (e.g. 12/34), any 3-digit code (4 for American Express), any n
 | Routing / account | Result |
 | --- | --- |
 | 110000000 / 000123456789 | Clears (after `bank_settle_minutes`, default 3 min in test) |
-| 110000000 / 000222222227 | Accepted, then returned: not enough money |
+| 110000000 / 000222222227 | Enough money when checked, gone when the payment is taken: returned, and the account is blocked |
+| 110000000 / 000333333339 | Refused by the balance check: not enough money, nothing is charged |
+| 110000000 / 000444444448 | Refused by the balance check: the bank doesn't share the balance, nothing is charged |
 | 110000000 / 000111111116 | Fails at once: account closed |
 
 Payouts to `000111111116` fail (the money returns to the balance).
@@ -38,19 +40,20 @@ Payouts to `000111111116` fail (the money returns to the balance).
 
 | Piece | File |
 | --- | --- |
-| Tables + all money-moving SQL | `migrations/202611210002_billing.sql` + `202612030001_billing_processor_ready.sql` (processor/mode on every row, interlock, go-live cutover, bank check, webhooks, disputes, late failures) + `202612120004_billing_dispute_transfers.sql` (a stable's processor account in step after a dispute) + `202612140004_billing_dispute_retries.sql` (refused moves tried again under a new key; moves that go through in part) |
+| Tables + all money-moving SQL | `migrations/202611210002_billing.sql` + `202612030001_billing_processor_ready.sql` (processor/mode on every row, interlock, go-live cutover, bank check, webhooks, disputes, late failures) + `202612120004_billing_dispute_transfers.sql` (a stable's processor account in step after a dispute) + `202612140004_billing_dispute_retries.sql` (refused moves tried again under a new key; moves that go through in part) + `202612290001_billing_payment_rules.sql` (payout dates from the processor, refunds within the balance, disputed sales, buying blocks, pauses and holds, blocked bank accounts) |
 | Processor interface (the one place a real processor plugs in) | `src/lib/billing/provider.ts`; guide: **`docs/billing-processor-handoff.md`** |
 | Test processor (implements the whole interface, incl. a pretend bank check and signed test webhooks) | `src/lib/billing/testProcessor.ts` |
 | Processor webhooks `POST /api/billing/webhook/:provider` | `src/routes/billingWebhook.ts` → `src/lib/billing/events.ts` |
 | Alerts after a payment/refund/dispute changes (shared by API, schedule, webhooks) | `src/lib/billing/outcomes.ts` |
 | Pay / subscribe / purchase / refund / payout steps | `src/lib/billing/engine.ts` |
-| Schedule (renewals, retries, bank clearing, crash recovery, autopay) | `src/lib/billing/schedule.ts` (started in `index.ts`) |
+| Schedule (renewals, retries, bank clearing, crash recovery, autopay, payout dates) | `src/lib/billing/schedule.ts` (started in `index.ts`) |
+| When a stable's payment can be paid out | `src/lib/billing/availability.ts` |
 | Alerts (bell + push, kind `billing`) | `src/lib/billing/alerts.ts`, SQL `billing_alert` |
 | Your billing `/api/billing` | `src/routes/billing.ts` |
 | Stable billing `/api/workspace/billing` (owners + managers) | `src/routes/stableBilling.ts` |
 | Pay links `/api/pay/:token` (no account needed) | `src/routes/pay.ts` |
 | Admin `/api/admin/billing` | `src/routes/adminBilling.ts` |
-| Tests | `tests/billing.test.cjs` + `tests/billing_processor.test.cjs` (real SQL in PGlite) |
+| Tests | `tests/billing.test.cjs`, `billing_processor`, `billing_recovery`, `billing_rules` (real SQL in PGlite), `stripe_provider` (a stand-in Stripe client) |
 | Frontend | `stayblz-frontend/src/components/billing/`, pages `Billing`, `BillingInvoice`, `PayLink`, `StableBilling`, `admin/BillingAdmin` |
 
 ## How money moves (the rules that keep it safe)
@@ -67,19 +70,35 @@ Payouts to `000111111116` fail (the money returns to the balance).
   second charge). After 12 hours, when the processor may have forgotten the key, it looks the payment up instead
   (`findCharge`) and never sends it again. A refund that never got an answer is looked up first (`findRefund`) and sent
   again, with the same key, only if the processor never received it.
-- **Disputes on a stable's payment.** The books take the disputed money and the fee from the stable's balance. With a
+- **Disputes on a stable's payment.** The books take the disputed money from the stable's balance; Stayblz pays the
+  processor's dispute fee. With a
   processor that takes disputes from Stayblz's own balance (Stripe destination charges), the same amount is then moved
   from the stable's processor account to Stayblz's (and back after a win), once, by the webhook or the schedule
   (`disputeTransfers.ts`, `billing_dispute_transfers`). One movement per try, each recorded for what it moved, so a part
   that went through is never sent again. A refused move is tried again an hour later as a new move (a new key);
   admins hear once while it's stuck.
-- **Bank transfers** are `processing` until they clear; nothing reaches the balance until then; a returned transfer
-  makes the bill due again and tells the stable and the payer.
+- **Disputes on Stayblz's own sale.** Open: the plan stays on until the paid period ends and doesn't renew. Lost: the
+  plan, or the rest of that purchase's featured days, ends at once. Either way that person can't buy from Stayblz until
+  the dispute is won or any admin allows it (Billing admin → Blocked from buying → **Allow buying again**). Paying a
+  stable's bills is never blocked by this.
+- **Bank payments are checked first.** `checkBankFunds` asks the processor whether the account is open and has enough
+  money (counting payments from it still on their way). Not enough, or the bank doesn't say: nothing is charged and the
+  payer is asked for a card. The balance is compared and forgotten: never stored, logged or shown.
+- **Bank transfers** are `processing` until they clear; nothing reaches the balance until then, and a plan or featured
+  spot starts only then. A returned transfer makes the bill due again, tells the stable and the payer, and blocks that
+  saved bank account (`billing_methods.blocked_at`) until the person connects a working one.
 - **Ledger** (`billing_ledger`, append-only): stable `payment` (+), `fee` (−), `refund` (−), `payout` (−),
   `payout_reversal` (+); platform `sale`, `fee_income`, `refund`. A stable's balance is the sum of its rows;
-  "available" once `available_at` passes (`payout_delay_days`). Cash/cheques a stable records never touch it.
+  "available" once the processor says the payment can be paid out (`billing_payments.available_from`; the test processor
+  uses `payout_delay_days`). Cash/cheques a stable records never touch it.
 - **Refunds** return the full amount to the payer; Stayblz's fee isn't returned (the processor keeps its cost too).
-  Stables refund their clients; admins refund only Stayblz's own sales.
+  Stables refund their clients; admins refund only Stayblz's own sales. A stable's refund can't be more than its balance
+  plus Stayblz's fee on that payment (`refund_over_balance`, with the most that can be refunded now).
+- **Pausing (superadmins).** Everything (`billing_settings.paused`, Fees & settings) or one stable
+  (`billing_merchants.payments_paused`, Stables): no new card or bank payments and no renewals; payments under way
+  finish, refunds and cash/cheques still work, and nobody loses a plan over it. Renewals that came due are collected once
+  payments are back on. `payouts_held` holds one stable's payouts; the money stays on its balance and its owner and
+  managers see the reason.
 - **Audit**: every change goes to `billing_events` (append-only). Financial tables have no foreign keys to accounts or
   stables, so records outlive a deleted account or stable.
 - **Deleting a stable** (`delete_member_stable`, 202612020001) is refused while a payment, refund or payout is in
@@ -101,6 +120,7 @@ Payouts to `000111111116` fail (the money returns to the balance).
 - Cancel = at the end of the paid period (undo until then); unfinished or past-due plans end at once.
 - Switch monthly ↔ yearly at the next renewal (no proration).
 - Promo codes: % or $ off, once / N payments / forever, max uses, end date, one per account.
+- Plans, prices, discount codes and free access are changed by superadmins only; other admins can see them.
 - Admin **Test: renew now** moves a plan's clock to the end of its period and runs billing (test mode only).
 - Seeded catalog: `tv_monthly` $12/month **on sale** (the boss's price); `tv_yearly` $120/year, `stallion_showcase`
   $25/month (for the Stallions section) as **drafts**; `listing_feature_7` $9.99 and `listing_feature_30` $29.99 on sale.
@@ -110,8 +130,8 @@ Payouts to `000111111116` fail (the money returns to the balance).
 
 `billing_settings.enforce_paywalls` (Billing admin → Fees & settings, superadmin). **Off by default**: everyone can
 watch STAYBLZ TV as before, and plans can still be bought and tested. On: `/api/tv/playback` needs the `tv.watch`
-feature (TV Pass or a free-access grant); staff can always watch. If billing can't be read, TV stays open (fails open
-so paying people are never locked out by an outage).
+feature (TV Pass or a free-access grant); staff can always watch. If billing can't be read, each person gets the same
+answer as last time; someone not asked about before is let in, so paying people are never locked out by an outage.
 
 ## Stable billing ("Barn office")
 
@@ -124,7 +144,11 @@ stable's bank (owner only). CSV exports of payments and invoices for an accounta
 
 ## Fees: the boss's proposed rates vs. processor costs (checked 2026-11-21)
 
-Seeded as the boss proposed (to be confirmed): card 2.99%, ACH 1% no cap, keyed 3.50%, reader 2.50%. Cost estimates
+**Decided 2026-12-19:** online card 3.5% + 30¢, card by phone 4% + 30¢, bank 1% with a maximum, card reader 2.9% + 10¢
+(not built yet), no fee on payouts; the stable pays the fee. A superadmin enters these in Billing admin → Fees & settings
+before going live. The rest of this section is why the first proposal changed.
+
+Seeded as first proposed: card 2.99%, ACH 1% no cap, keyed 3.50%, reader 2.50%. Cost estimates
 use the processor's published US prices: online card 2.9% + 30¢, ACH 0.8% capped at $5, keyed ~3.4% + 30¢, in-person
 2.7% + 5¢; Connect payouts add ~0.25% + 25¢ per payout and ~$2 per active stable per month.
 
@@ -149,10 +173,13 @@ charges with it fail with "authentication_required").
 
 ## Settings and environment
 
-- `billing_settings` (one row): `mode`, `enforce_paywalls`, `fees`, `costs`, `payout_delay_days`, `bank_settle_minutes`.
+- `billing_settings` (one row): `mode`, `enforce_paywalls`, `fees`, `costs`, `payout_delay_days`, `bank_settle_minutes`,
+  `paused` (+ `paused_at`, `pause_note`).
   `mode` changes only through `billing_set_mode` (Billing admin → Go live, superadmin; never back once real money moved).
 - `BILLING_PROVIDER` picks the processor (default the test processor); `BILLING_TEST_WEBHOOK_SECRET` switches on the
   test processor's signed webhook (development only).
 - `BILLING_SCHEDULE=off` stops the every-minute schedule (e.g. a second server). `BILLING_LINK_PAY_LIMIT`
-  (default 12 per 10 minutes per address) is the pay-link card-testing guard; 8 tries per link per 10 minutes.
-- Deploy order: apply the migration **before** the backend (the marketplace list reads `featured_until`).
+  (default 12 per 10 minutes per address) is the pay-link card-testing guard; 8 tries per link per 10 minutes. Connecting
+  a bank on a pay link: 10 per address and 6 per link an hour. Checking discount codes: 20 per person per 10 minutes.
+- Deploy order: apply the migration **before** the backend (the marketplace list reads `featured_until`). Same for
+  `202612290001_billing_payment_rules.sql`: the backend already running works with it, the new one needs it.

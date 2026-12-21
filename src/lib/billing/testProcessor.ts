@@ -29,6 +29,8 @@ interface TestCard {
 interface TestBank {
   last4: string;
   bankName: string;
+  /** The balance check before a payment: not enough money, or the bank doesn't share the balance. Left out = enough. */
+  balance?: "low" | "not_shared";
   /** "ok" clears; "insufficient_funds" fails when it would clear (like an ACH return); account_closed fails at once. */
   charge: Outcome;
 }
@@ -51,7 +53,10 @@ export const TEST_CARDS: Record<string, TestCard> = {
 
 export const TEST_BANKS: Record<string, TestBank> = {
   btok_ok: { last4: "6789", bankName: "Stayblz Test Bank", charge: "ok" },
+  // Enough money when it's checked, gone by the time the payment is taken: comes back days later.
   btok_insufficient: { last4: "2227", bankName: "Stayblz Test Bank", charge: "insufficient_funds" },
+  btok_low_balance: { last4: "3339", bankName: "Stayblz Test Bank", charge: "ok", balance: "low" },
+  btok_private: { last4: "4448", bankName: "Stayblz Test Bank", charge: "ok", balance: "not_shared" },
   btok_closed: { last4: "1116", bankName: "Stayblz Test Bank", charge: "account_closed" },
 };
 
@@ -64,6 +69,14 @@ export const FAILURE_WORDS: Record<Exclude<Outcome, "ok">, string> = {
   expired_card: "The card has expired.",
   processing_error: "The card couldn't be charged right now. Try again in a moment.",
   account_closed: "This bank account is closed.",
+};
+/** The balance check said no. Same sentences as with Stripe (stripeProvider.ts). */
+const BALANCE_WORDS = {
+  low: { code: "insufficient_funds", message: "There isn't enough money in this bank account for this payment, so nothing was charged. Use a card instead." },
+  not_shared: {
+    code: "balance_unavailable",
+    message: "Your bank didn't let us check this account, so nothing was charged. Use a card instead, or remove the bank account and connect it again.",
+  },
 };
 const CHECK_WORDS = {
   authentication_required: "Your bank needs you to confirm this payment. Pay it yourself from Billing to confirm it.",
@@ -232,8 +245,16 @@ export const testProvider: PaymentProvider = {
     // Test tokens carry no expiry, so the browser's (checked) expiry is used. A real processor reads its own.
     return { ok: true, ref: input.token, details: { ...details, expMonth: input.hint?.expMonth ?? null, expYear: input.hint?.expYear ?? null } };
   },
+  async startGuestSetup() {
+    return { clientSecret: null };
+  },
   async describe(input) {
     return describeToken(input.token, input.type);
+  },
+  async checkFunds(input) {
+    const bank = Object.hasOwn(TEST_BANKS, input.ref) ? TEST_BANKS[input.ref] : null;
+    // A closed account is found out by the charge itself here, which fails at once.
+    return bank?.balance ? { ok: false, ...BALANCE_WORDS[bank.balance] } : { ok: true };
   },
   async removeMethod() {},
   async charge(request: ChargeRequest) {
