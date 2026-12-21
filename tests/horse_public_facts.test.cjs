@@ -11,9 +11,10 @@ const { supabase } = require("../dist/lib/supabase");
 
 const ann = "a1111111-1111-4111-8111-111111111111";
 const ben = "b2222222-2222-4222-8222-222222222222";
+const jay = "c3333333-3333-4333-8333-333333333333";
 
 describe("horse public facts preview", { concurrency: 1 }, () => {
-  let database, db, server, origin, owner, other, horseId;
+  let database, db, server, origin, owner, other, admin, horseId, benStable, otherStable;
 
   before(async () => {
     database = await installDatabase(supabase);
@@ -21,6 +22,7 @@ describe("horse public facts preview", { concurrency: 1 }, () => {
     for (const [id, email, first, last] of [
       [ann, "ann@example.test", "Ann", "Archer"],
       [ben, "ben@example.test", "Ben", "Bishop"],
+      [jay, "jay@example.test", "Jay", "Admin"],
     ]) {
       await db.query("insert into auth.users(id, email) values ($1, $2)", [id, email]);
       await db.query("update accounts set email=$2, first_name=$3, last_name=$4, status='active' where id=$1", [id, email, first, last]);
@@ -39,24 +41,32 @@ describe("horse public facts preview", { concurrency: 1 }, () => {
       `insert into formfav_horse_profiles (horse_key, code, horse_name, sex, sire, dam, career_prize)
        values ('gallops|preview filly', 'gallops', 'Preview Filly', 'filly', 'Public Sire', 'Public Dam', '$12,500')`,
     );
+    benStable = (await db.query("insert into member_stables (name, owner_id) values ('Ben Barn', $1) returning id", [ben])).rows[0].id;
+    await db.query("insert into stable_memberships (stable_id, user_id, display_name, role) values ($1, $2, 'Ben Bishop', 'owner')", [benStable, ben]);
+    await db.query(
+      "insert into member_horses (stable_id, inventory, tracking, created_by, owner_horse_id) values ($1, $2, '{}', $3, $4)",
+      [benStable, { horseName: "Preview Filly" }, ben, horseId],
+    );
+    otherStable = (await db.query("insert into member_stables (name, owner_id) values ('Jay Barn', $1) returning id", [jay])).rows[0].id;
     owner = auth.createSession({ id: ann, username: "ann@example.test", displayName: "Ann Archer", role: "member", email: "ann@example.test" });
     other = auth.createSession({ id: ben, username: "ben@example.test", displayName: "Ben Bishop", role: "member", email: "ben@example.test" });
+    admin = auth.createSession({ id: jay, username: "jay@example.test", displayName: "Jay Admin", role: "admin", email: "jay@example.test" });
     server = app.listen(0, "127.0.0.1");
     await new Promise((resolve) => server.once("listening", resolve));
     origin = "http://127.0.0.1:" + server.address().port;
   });
 
   after(async () => {
-    for (const session of [owner, other]) auth.destroySession(session);
+    for (const session of [owner, other, admin]) auth.destroySession(session);
     if (server) await new Promise((resolve) => server.close(resolve));
     if (database) await database.close();
   });
 
-  async function post(path, who) {
+  async function post(path, who, { body = {}, headers = {} } = {}) {
     const response = await fetch(origin + path, {
       method: "POST",
-      headers: who ? { Authorization: "Bearer " + who, "Content-Type": "application/json" } : { "Content-Type": "application/json" },
-      body: JSON.stringify({}),
+      headers: { "Content-Type": "application/json", ...(who ? { Authorization: "Bearer " + who } : {}), ...headers },
+      body: JSON.stringify(body),
     });
     return { status: response.status, data: await response.json() };
   }
@@ -91,5 +101,47 @@ describe("horse public facts preview", { concurrency: 1 }, () => {
     assert.equal(stranger.status, 404);
     const signedOut = await post(`/api/horses/${horseId}/public-facts`);
     assert.equal(signedOut.status, 401);
+  });
+
+  test("an owner with zero stables can look up and fill public info without a stable", async () => {
+    const owned = await db.query("select count(*)::int as n from member_stables where owner_id=$1", [ann]);
+    const memberships = await db.query("select count(*)::int as n from stable_memberships where user_id=$1", [ann]);
+    assert.equal(owned.rows[0].n, 0);
+    assert.equal(memberships.rows[0].n, 0);
+    const lookup = await post("/api/horses/lookup-public", owner, { body: { name: "Preview Filly", stableId: null, stable: "" } });
+    assert.equal(lookup.status, 200, JSON.stringify(lookup.data));
+    assert.equal(lookup.data.horseName, "Preview Filly");
+    assert.notEqual(lookup.data.error, "Choose a stable you belong to.");
+    assert.notEqual(lookup.data.code, "stable_required");
+    const omitted = await post("/api/horses/lookup-public", owner, { body: { name: "Preview Filly" } });
+    assert.equal(omitted.status, 200, JSON.stringify(omitted.data));
+    const preview = await post(`/api/horses/${horseId}/public-facts?stable=&stableId=`, owner, {
+      body: { stableId: "", stable: null },
+      headers: { "X-Stayblz-Stable": "" },
+    });
+    assert.equal(preview.status, 200, JSON.stringify(preview.data));
+    assert.equal(preview.data.saved, false);
+    assert.equal(preview.data.horseId, horseId);
+    assert.notEqual(preview.data.error, "Choose a stable you belong to.");
+    assert.notEqual(preview.data.code, "stable_required");
+  });
+
+  test("staff need no stable, and a non-owner is checked only against a stable that has the horse", async () => {
+    const adminPreview = await post(`/api/horses/${horseId}/public-facts`, admin, {
+      body: { stableId: null },
+      headers: { "X-Stayblz-Stable": "" },
+    });
+    assert.equal(adminPreview.status, 200, JSON.stringify(adminPreview.data));
+    assert.notEqual(adminPreview.data.code, "stable_required");
+    const noStable = await post(`/api/horses/${horseId}/public-facts`, other, { body: { stableId: "", stable: null } });
+    assert.equal(noStable.status, 404);
+    assert.notEqual(noStable.data.error, "Choose a stable you belong to.");
+    const outsider = await post(`/api/horses/${horseId}/public-facts`, other, { body: { stableId: otherStable } });
+    assert.equal(outsider.status, 403);
+    assert.equal(outsider.data.code, "stable_access_denied");
+    assert.notEqual(outsider.data.error, "Choose a stable you belong to.");
+    const member = await post(`/api/horses/${horseId}/public-facts`, other, { body: { stableId: benStable } });
+    assert.equal(member.status, 200, JSON.stringify(member.data));
+    assert.equal(member.data.horseId, horseId);
   });
 });

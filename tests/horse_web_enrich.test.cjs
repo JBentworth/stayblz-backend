@@ -195,7 +195,9 @@ describe("horse public web enrichment", { concurrency: 1 }, () => {
     assert.equal(preview.data.breeder, "KCross Ranch");
     assert.equal(preview.data.foalingDate, "2016-03-12");
     assert.equal(preview.data.referenceLinks[0].label, "Equibase profile");
-    const listing = await call("/api/ai/listing", { who: admin, body: { horseId, kind: "listing" } });
+    const memberships = await db.query("select count(*)::int as n from stable_memberships");
+    assert.equal(memberships.rows[0].n, 0);
+    const listing = await call("/api/ai/listing", { who: admin, body: { horseId, kind: "listing", stableId: null, stable: "" } });
     assert.equal(listing.status, 200, JSON.stringify(listing.data));
     assert.equal(listing.data.breeder, "KCross Ranch");
     assert.equal(listing.data.peakSpeedFigure, "92");
