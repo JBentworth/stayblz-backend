@@ -4,6 +4,7 @@ import { asyncRoute } from "../middleware/asyncRoute";
 import { supabase } from "../lib/supabase";
 import { isPushEndpoint, pushConfig, pushTest } from "../lib/push";
 import { forgetUser, rememberUser } from "../lib/userCache";
+import { maskAlertPayload } from "../lib/secretMask";
 
 /**
  * Notifications (signed in), mounted at /api/notifications. Every feature's alerts land here (guide: docs/notifications.md).
@@ -112,7 +113,7 @@ router.get(
     }).catch(() => null);
     if (data == null) return unavailable(res);
     res.set("Cache-Control", "no-store");
-    res.json(data);
+    res.json(maskAlertPayload(data));
   }),
 );
 

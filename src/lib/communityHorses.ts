@@ -5,6 +5,8 @@ import { parentForDisplay } from "./parentage";
 import { supabase } from "./supabase";
 import { linkView } from "./formFavLink";
 import { publicNote } from "./publicNotes";
+import { getHorse } from "./formFavIndex";
+const POINTED_NOMINATIONS = new Set(["nominated", "considering", "late_nominated", "supplemented"]);
 
 /**
  * Community horse shapes and visibility checks, shared by /api/community and Virtual Stayblz.
@@ -316,7 +318,7 @@ export async function loadCommunityHorse(viewer: string, id: string) {
   if (error) throw error;
   if (!horse) return null;
   const ownerId = horse.owner_id as string;
-  const [account, profile, follow, members, grant, raceRows, images, records, pending, breedMap] = await Promise.all([
+  const [account, profile, follow, members, grant, raceRows, images, records, pending, breedMap, nominationRows] = await Promise.all([
     supabase.from("accounts").select("id,first_name,last_name,status").eq("id", ownerId).maybeSingle(),
     supabase.from("community_profiles").select("inventory_visibility,show_earnings,headline").eq("user_id", ownerId).maybeSingle(),
     viewer === ownerId
@@ -341,8 +343,9 @@ export async function loadCommunityHorse(viewer: string, id: string) {
     supabase.from("owner_horse_records").select(RECORD_FIELDS).eq("horse_id", horse.id).order("race_date", { ascending: false }).limit(500),
     supabase.from("owner_horse_changes").select("id", { count: "exact", head: true }).eq("horse_id", horse.id).eq("status", "pending"),
     featureOn("breedConfirmation") ? latestBreedEvidence([horse.id]) : Promise.resolve(new Map()),
+    supabase.from("horse_nominations").select("id,race_id,status").eq("horse_id", horse.id).limit(200),
   ]);
-  const failed = account.error ?? profile.error ?? follow.error ?? members.error ?? grant.error ?? raceRows.error ?? images.error ?? records.error ?? pending.error;
+  const failed = account.error ?? profile.error ?? follow.error ?? members.error ?? grant.error ?? raceRows.error ?? images.error ?? records.error ?? pending.error ?? nominationRows.error;
   if (failed) throw failed;
   if (!account.data || account.data.status !== "active") return null;
   const ctx: OwnerContext = {
@@ -397,9 +400,9 @@ export async function loadCommunityHorse(viewer: string, id: string) {
     })),
   ];
   const accepted = everyOwner.filter((o) => o.status === "accepted");
-  const rows = records.data ?? [];
+  const rows = mergeLinkedRecords(horse, records.data ?? []);
   // Race purses only, including rows past the 500 shown on the page. An earnings note is not a start.
-  const pageStats = statsFromRaces(raceRows.data ?? []);
+  const pageStats = statsFromRaces([...(raceRows.data ?? []), ...rows.filter((row) => !(raceRows.data ?? []).some((have: { race_date?: string; track?: string }) => have.race_date === row.race_date && have.track === row.track))]);
   const showEarnings = mine || ctx.showEarnings;
   return {
     ...horseView(horse, pageStats, {
@@ -425,5 +428,41 @@ export async function loadCommunityHorse(viewer: string, id: string) {
       ? everyOwner.map((o) => ({ ...o, me: o.id === viewer }))
       : accepted.map((o) => ({ id: o.id, name: o.name, lead: o.lead, me: false })),
     pendingChanges: mine ? (pending.count ?? 0) : undefined,
+    nominationSummary: mine ? nominationSummaryFrom(nominationRows.data ?? []) : undefined,
   };
+}
+
+function mergeLinkedRecords(horse: { formfav_name?: string | null; formfav_code?: string | null; name?: string | null }, rows: any[]) {
+  const code = horse.formfav_code === "harness" || horse.formfav_code === "gallops" ? horse.formfav_code : "";
+  const name = (horse.formfav_name || horse.name || "").trim();
+  if (!code || !name) return rows;
+  const linked = getHorse(name, code);
+  if (!linked?.history?.length) return rows;
+  const seen = new Set(rows.map((row) => `${String(row.race_date ?? "").slice(0, 10)}|${String(row.track ?? "").trim().toLowerCase()}|${row.finish ?? ""}`));
+  const extra = [];
+  for (const start of linked.history) {
+    if (start.scratched || start.position == null || !start.date) continue;
+    const key = `${start.date}|${String(start.track ?? start.slug ?? "").trim().toLowerCase()}|${start.position}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    extra.push({
+      id: `formfav:${start.date}:${start.raceNumber ?? ""}`,
+      race_date: start.date,
+      track: start.track ?? start.slug ?? "",
+      race_name: start.raceName ?? "",
+      distance: start.distance ?? "",
+      surface: "",
+      finish: start.position,
+      field_size: start.fieldSize ?? null,
+      earnings_cents: null,
+      notes: "",
+      formfav_ref: "index",
+    });
+  }
+  return [...extra, ...rows].sort((a, b) => String(b.race_date ?? "").localeCompare(String(a.race_date ?? "")));
+}
+
+function nominationSummaryFrom(rows: Array<{ status?: unknown; race_id?: unknown; id?: unknown }>) {
+  const pointed = rows.filter((row) => POINTED_NOMINATIONS.has(String(row.status)));
+  return { pointedCount: pointed.length, nominatedCount: pointed.length, nominations: pointed };
 }

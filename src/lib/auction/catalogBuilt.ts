@@ -391,16 +391,21 @@ function preferChoice(next: ChoiceRow, current: ChoiceRow): boolean {
 const CHOICE_COLS = "id,registered_name,sire,dam,foaling_year,breed,sale_date,catalog_url,hip,house";
 
 /** Index rows for this name. A shifted Keeneland row is included and read the right way round. */
-export async function catalogChoices(name: string, ask: { sire?: string; dam?: string; year?: number | null } = {}): Promise<CatalogChoice[]> {
+export async function catalogChoices(name: string, ask: { sire?: string; dam?: string; year?: number | null; breed?: string } = {}): Promise<CatalogChoice[]> {
   const key = auctionNameKey(name);
   if (key.length < 2) return [];
   const years = ask.year ? [`${key} ${ask.year}`] : recentYears().map((year) => `${key} ${year}`);
+  let namedQuery = supabase.from("auction_hip_index").select(CHOICE_COLS).eq("name_key", key).limit(40);
+  if (ask.breed === "QH" || ask.breed === "TB") namedQuery = namedQuery.eq("breed", ask.breed);
   const [named, listed] = await Promise.all([
-    supabase.from("auction_hip_index").select(CHOICE_COLS).eq("name_key", key).limit(40),
-    supabase.from("auction_hip_index").select(CHOICE_COLS).eq("house", "keeneland").in("sire_key", years).limit(40),
+    namedQuery,
+    ask.breed === "QH"
+      ? Promise.resolve({ data: [], error: null })
+      : supabase.from("auction_hip_index").select(CHOICE_COLS).eq("house", "keeneland").in("sire_key", years).limit(40),
   ]);
   if (named.error || listed.error) throw new Error("The hip index could not be read.");
-  return choicesFromRows([...(named.data ?? []), ...(listed.data ?? [])] as ChoiceRow[], ask);
+  const rows = choicesFromRows([...(named.data ?? []), ...(listed.data ?? [])] as ChoiceRow[], ask);
+  return ask.breed === "QH" || ask.breed === "TB" ? rows.filter((row) => row.breed === ask.breed) : rows;
 }
 
 export async function hipChoiceRow(id: string): Promise<(ChoiceRow & HipRow) | null> {
@@ -491,7 +496,7 @@ async function readHip(row: HipRow, reads: { left: number }): Promise<HipPage | 
  * The sale company's file is read only while the page is being generated, then the official URL stays a source link.
  */
 function storedKey(row: Pick<HipRow, "house" | "sale_code" | "hip">): string {
-  return `stayblz:v12:${row.house}:${row.sale_code}:${row.hip}`.slice(0, 200);
+  return `stayblz:v13:${row.house}:${row.sale_code}:${row.hip}`.slice(0, 200);
 }
 
 /** A named horse keeps that name. An unnamed yearling page says so, instead of titling itself by the parents. */
@@ -579,7 +584,9 @@ async function buildStoredCatalog(listed: HipRow & { id?: string; sire_key?: str
     return blocked;
   }
   let built = own?.built ?? skeleton(row);
-  if (row.sire && row.dam) {
+  const ownComplete = !thinCatalog({ subject: { hip: row.hip, name: row.registered_name || "", sire: row.sire, dam: row.dam, year: row.foaling_year, sex: "" }, text: "", built })
+    && built.sections.some((section) => section.id === "dam-1" && section.text.trim().length > 40);
+  if (row.sire && row.dam && !ownComplete) {
     const family = await familySources(row);
     if (family.length) built = completeFromFamily(built, family);
   }
@@ -648,12 +655,11 @@ async function familySources(row: HipRow & { sire_key?: string; dam_key?: string
   take("dam", (candidate) => auctionNameKey(candidate.registered_name || candidate.name_key || "") === damKey, 1);
   take("sire_book", (candidate) => auctionNameKey(candidate.sire) === sireKey && /yearling/i.test(candidate.sale_name) && !/obscatalog\.com/i.test(candidate.catalog_url), 1);
   const sources: FamilySource[] = [];
-  for (const item of picked) {
+  const fetched = await Promise.all(picked.map(async (item) => {
     const page = await fetchHip(item.row, pageKey(item.row)).catch(() => null);
-    if (!page) continue;
-    const when = catalogDate(item.row);
-    sources.push(familySource(item.row, item.relation, page, when));
-  }
+    return page ? familySource(item.row, item.relation, page, catalogDate(item.row)) : null;
+  }));
+  for (const source of fetched) if (source) sources.push(source);
   const secondDam = sources.find((source) => source.relation === "maternal_half" || source.relation === "full_sibling")?.bracket.find((entry) => entry.role === "dd")?.name ?? "";
   const hasThird = sources.some((source) => source.sections.some((section) => section.id === "dam-3" && section.text.trim().length > 40));
   if (secondDam && !hasThird) {

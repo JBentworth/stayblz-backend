@@ -26,7 +26,9 @@ export function nominationRaceKey(track: string, name: string, year: unknown) {
       .replace(/[^a-z0-9]+/g, " ")
       .replace(/\s+/g, " ")
       .trim();
-  return `${norm(track)}|${norm(name)}|${year}`;
+  const title = norm(name).replace(/\b20\d{2}\b/g, " ").replace(/\s+/g, " ").trim();
+  const trackKey = norm(track).replace(/\brace course\b/g, " ").replace(/\s+/g, " ").trim();
+  return `${trackKey}|${title}|${year}`;
 }
 
 function empty(value: unknown) {
@@ -95,6 +97,14 @@ export function applyNominationSeed(catalog: Catalog) {
       const have = catalog.deadlinesByRace.get(String(prior.id)) ?? [];
       if (!have.length) {
         for (const deadline of row.deadlines) catalog.deadlines.push({ ...deadline, race_id: prior.id });
+      } else {
+        for (const deadline of have) {
+          const match = row.deadlines.find((item) => String(item.due_on ?? "") === String(deadline.due_on ?? "") || String(item.label ?? "") === String(deadline.label ?? ""));
+          if (!match) continue;
+          if (deadline.amount_cents == null && match.amount_cents != null) deadline.amount_cents = match.amount_cents;
+          if ((!deadline.amount_note || deadline.amount_note === "") && match.amount_note) deadline.amount_note = match.amount_note;
+          if ((!deadline.deadline_basis || deadline.deadline_basis === "unknown") && match.deadline_basis) deadline.deadline_basis = match.deadline_basis;
+        }
       }
       continue;
     }
