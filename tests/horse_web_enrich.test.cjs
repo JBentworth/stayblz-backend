@@ -137,8 +137,10 @@ describe("horse public web enrichment", { concurrency: 1 }, () => {
     assert.equal(lookup.data.foaledIn, "Wyoming, USA");
     assert.equal(lookup.data.careerEarnings, "$84,200");
     assert.equal(lookup.data.peakSpeedFigure, "92");
-    assert.equal(lookup.data.raceHistory[0].chartUrl.startsWith("https://www.equibase.com/"), true);
-    assert.equal(lookup.data.referenceLinks[0].url.includes("equibase.com"), true);
+    const chartHost = new URL(lookup.data.raceHistory[0].chartUrl).hostname;
+    const linkHost = new URL(lookup.data.referenceLinks[0].url).hostname;
+    assert.equal(chartHost === "equibase.com" || chartHost.endsWith(".equibase.com"), true);
+    assert.equal(linkHost === "equibase.com" || linkHost.endsWith(".equibase.com"), true);
     assert.match(lookup.data.suggestedBio, /Wyoming-bred/);
     const usage = await db.query("select count(*)::int as n from stayblz_ai_usage_logs");
     assert.equal(usage.rows[0].n, 0);
