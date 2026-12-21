@@ -12,16 +12,54 @@ export type MatchMethod = (typeof MATCH_METHODS)[number];
 
 const MONTHS = ["january", "february", "march", "april", "may", "june", "july", "august", "september", "october", "november", "december"];
 
+function isSpace(ch: string) {
+  return ch === " " || ch === "\t" || ch === "\n" || ch === "\r" || ch === "\f" || ch === "\v";
+}
+
+function isLetter(ch: string) {
+  return (ch >= "A" && ch <= "Z") || (ch >= "a" && ch <= "z");
+}
+
+function isAlphaNum(ch: string) {
+  return isLetter(ch) || (ch >= "0" && ch <= "9");
+}
+
+/** Drop a trailing country suffix such as " (IRE)". Linear in the name length. */
+function stripCountrySuffix(name: string) {
+  let end = name.length;
+  while (end > 0 && isSpace(name[end - 1]!)) end--;
+  if (end === 0 || name[end - 1] !== ")") return name;
+  let i = end - 2;
+  let letters = 0;
+  while (i >= 0 && isLetter(name[i]!)) {
+    letters++;
+    i--;
+  }
+  if (letters < 2 || letters > 3 || i < 0 || name[i] !== "(") return name;
+  while (i > 0 && isSpace(name[i - 1]!)) i--;
+  return name.slice(0, i);
+}
+
+function foldNameKey(name: string, dropMarks: boolean) {
+  let out = "";
+  let pendingSpace = false;
+  for (const ch of name) {
+    if (dropMarks && (ch === "'" || ch === "’" || ch === ".")) continue;
+    if (isAlphaNum(ch)) {
+      if (pendingSpace && out) out += " ";
+      pendingSpace = false;
+      out += ch.toLowerCase();
+    } else {
+      pendingSpace = true;
+    }
+  }
+  return out;
+}
+
 /** Lower case, country suffix like "(IRE)" removed, punctuation removed. "A.P. Indy" and "AP Indy" meet. */
 export function auctionNameKey(name: unknown): string {
   if (typeof name !== "string") return "";
-  return name
-    .replace(/\s*\([A-Za-z]{2,3}\)\s*$/g, "")
-    .replace(/['’.]/g, "")
-    .replace(/[^A-Za-z0-9]+/g, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-    .toLowerCase();
+  return foldNameKey(stripCountrySuffix(name), true);
 }
 
 type ListedRow = { sire: string; dam: string; registered_name?: string | null; foaling_year?: number | null };

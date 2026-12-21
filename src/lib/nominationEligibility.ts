@@ -71,7 +71,33 @@ export type Reason = { text: string; field?: string; href?: string };
 export type Bucket = "eligible" | "unknown" | "ineligible";
 
 export function nameKey(value: string) {
-  return value.replace(/\s*\([A-Za-z]{2,3}\)\s*$/, "").replace(/[^a-z0-9]+/gi, " ").trim().toLowerCase();
+  let end = value.length;
+  while (end > 0 && /\s/.test(value[end - 1]!)) end--;
+  let cut = value;
+  if (end > 0 && value[end - 1] === ")") {
+    let i = end - 2;
+    let letters = 0;
+    while (i >= 0 && /[A-Za-z]/.test(value[i]!)) {
+      letters++;
+      i--;
+    }
+    if (letters >= 2 && letters <= 3 && i >= 0 && value[i] === "(") {
+      while (i > 0 && /\s/.test(value[i - 1]!)) i--;
+      cut = value.slice(0, i);
+    }
+  }
+  let out = "";
+  let pendingSpace = false;
+  for (const ch of cut) {
+    if (/[A-Za-z0-9]/.test(ch)) {
+      if (pendingSpace && out) out += " ";
+      pendingSpace = false;
+      out += ch.toLowerCase();
+    } else {
+      pendingSpace = true;
+    }
+  }
+  return out;
 }
 
 export function namesMatch(a: string, b: string) {
