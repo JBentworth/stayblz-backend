@@ -1,0 +1,152 @@
+# Applies the results-archive tables and sets FEATURE_RESULTS_ARCHIVE on the API server.
+# Run by hand: Actions → "Enable results archive" → Run workflow.
+# Choose on to apply the migration, turn the flag on, and reload. Choose off to turn the flag off and reload.
+# It reads DATABASE_URL from the server .env and does not print that URL.
+# Node and the pg driver, copied into a temporary directory for this run, apply
+# migrations/202612280012_results_archive.sql. The SQL file is safe to re-run.
+name: Enable results archive
+
+on:
+  workflow_dispatch:
+    inputs:
+      feature:
+        description: FEATURE_RESULTS_ARCHIVE
+        type: choice
+        options:
+          - on
+          - off
+        default: on
+
+concurrency:
+  group: results-archive-enable
+  cancel-in-progress: false
+
+jobs:
+  enable:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Pack the SQL runner
+        run: |
+          set -eu
+          stage="$RUNNER_TEMP/results-archive-sql"
+          rm -rf "$stage"
+          mkdir -p "$stage"
+          cp scripts/apply-results-archive-sql.cjs "$stage/apply-results-archive-sql.cjs"
+          cp scripts/apply-claim-game-sql.cjs "$stage/apply-claim-game-sql.cjs"
+          cp migrations/202612280012_results_archive.sql "$stage/202612280012_results_archive.sql"
+          npm install --prefix "$stage" --omit=dev --omit=optional --ignore-scripts --no-package-lock --no-fund --no-audit pg@8.23.1
+          NODE_PATH="$stage/node_modules" node -e 'require("pg"); require("pg-connection-string")'
+          if node "$stage/apply-results-archive-sql.cjs" "$stage/202612280012_results_archive.sql"; then
+            echo "The runner should refuse to start without DATABASE_URL."
+            exit 1
+          fi
+          tar -czf "$RUNNER_TEMP/results-archive-sql.tgz" -C "$stage" .
+
+      - name: Send the SQL runner
+        env:
+          HOST: ${{ secrets.EC2_HOST }}
+          USER_NAME: ${{ secrets.EC2_USER }}
+          KEY: ${{ secrets.EC2_SSH_KEY }}
+        run: |
+          set -eu
+          key=$(mktemp)
+          printf '%s\n' "$KEY" > "$key"
+          chmod 600 "$key"
+          scp -q -i "$key" -o StrictHostKeyChecking=no -o BatchMode=yes -o ConnectTimeout=20 \
+            "$RUNNER_TEMP/results-archive-sql.tgz" \
+            "$USER_NAME@$HOST:/tmp/stayblz-results-archive-sql-${{ github.run_id }}.tgz"
+          rm -f "$key"
+
+      - name: Apply the migration, set the flag, and reload
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ${{ secrets.EC2_USER }}
+          key: ${{ secrets.EC2_SSH_KEY }}
+          command_timeout: 10m
+          script: |
+            set -eu
+            feature="${{ inputs.feature }}"
+            case "$feature" in
+              on|off) ;;
+              *)
+                echo "FEATURE_RESULTS_ARCHIVE must be on or off."
+                exit 1
+                ;;
+            esac
+            archive=/tmp/stayblz-results-archive-sql-${{ github.run_id }}.tgz
+            work=$(mktemp -d /tmp/stayblz-results-archive-sql.XXXXXX)
+            cleanup() {
+              rm -rf "$work"
+              rm -f "$archive"
+            }
+            trap cleanup EXIT
+            if ! command -v node >/dev/null 2>&1; then
+              echo "node is not on the server. This workflow does not install packages."
+              exit 1
+            fi
+            if [ ! -f "$archive" ]; then
+              echo "The SQL runner was not copied to the server."
+              exit 1
+            fi
+            tar -xzf "$archive" -C "$work"
+            cd "$HOME/stayblz-backend"
+            echo "Deployed code stays at $(git rev-parse --short HEAD)"
+            if [ ! -f .env ]; then
+              echo "The server .env is missing."
+              exit 1
+            fi
+            raw=$(grep -E '^DATABASE_URL=' .env | tail -n1 || true)
+            url=${raw#DATABASE_URL=}
+            url=${url%$'\r'}
+            url=$(printf '%s' "$url" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+            case "$url" in
+              \"*) url=${url#\"}; url=${url%\"} ;;
+              \'*) url=${url#\'}; url=${url%\'} ;;
+            esac
+            if [ -z "$url" ]; then
+              echo "DATABASE_URL is not set in the server .env. This workflow does not invent a connection."
+              exit 1
+            fi
+            export DATABASE_URL="$url"
+            unset url raw
+            node "$work/apply-results-archive-sql.cjs" "$work/202612280012_results_archive.sql"
+            unset DATABASE_URL
+            umask 077
+            cp .env ".env.before-results-archive-$(date -u +%Y%m%d%H%M%S)"
+            key=FEATURE_RESULTS_ARCHIVE
+            if grep -q "^${key}=" .env; then
+              sed -i "s/^${key}=.*/${key}=${feature}/" .env
+            else
+              printf '\n%s=%s\n' "$key" "$feature" >> .env
+            fi
+            grep -q "^FEATURE_RESULTS_ARCHIVE=${feature}$" .env
+            export RENDER_GIT_COMMIT=$(git rev-parse HEAD)
+            pm2 reload ecosystem.config.cjs --update-env
+            pm2 save
+            for i in 1 2 3 4 5 6 7 8 9 10; do
+              if curl -fsS localhost:4000/api/health >/dev/null; then break; fi
+              sleep 3
+            done
+            curl -fsS localhost:4000/api/health
+            echo
+            features=$(curl -fsS localhost:4000/api/features)
+            echo "$features"
+            echo
+            if [ "$feature" = "on" ]; then
+              if ! echo "$features" | grep -q '"resultsArchive":true'; then
+                echo "::error::resultsArchive is still off after the reload. Check: pm2 logs stayblz-api --lines 50"
+                exit 1
+              fi
+            else
+              if ! echo "$features" | grep -q '"resultsArchive":false'; then
+                echo "::error::resultsArchive is still on after the reload. Check: pm2 logs stayblz-api --lines 50"
+                exit 1
+              fi
+            fi

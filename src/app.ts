@@ -48,6 +48,7 @@ import gifRoutes from "./routes/gifs";
 import notificationRoutes from "./routes/notifications";
 import stayblzDataRoutes from "./routes/stayblzData";
 import formFavRoutes from "./routes/formFav";
+import resultsArchiveRoutes from "./routes/resultsArchive";
 import { formFavFailure, raceDataState, settleRaceData } from "./lib/formFav";
 import billingRoutes from "./routes/billing";
 import billingWebhookRoutes from "./routes/billingWebhook";
@@ -359,6 +360,8 @@ app.use("/api/tv", workoutVideos);
 app.use("/api/workout-horses", workoutIndexRoutes);
 // Stayblz Data → FormFav: live form, results, predictions and stats via FormFav (signed in; FORMFAV_API_KEY).
 app.use("/api/stayblz-data/formfav", formFavRoutes);
+// Stayblz Data Results: stored charts for today through the past 14 days (signed in).
+app.use("/api/stayblz-data/results", resultsArchiveRoutes);
 // Stayblz Data (Explore): the Equibase race day kept as JSON in data/horse-racing (signed in).
 app.use("/api/stayblz-data", stayblzDataRoutes);
 // Stayblz Community: horse profiles, members, follows and the feed (photos are uploaded as raw image bodies).

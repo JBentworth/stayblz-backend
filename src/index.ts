@@ -9,6 +9,7 @@ import { startFormFavSync } from './lib/formFavSync';
 import { startFormFavHistory } from './lib/formFavHistory';
 import { startFormFavCapture } from './lib/formFavCapture';
 import { startEntriesAhead } from './lib/entriesAhead';
+import { startResultsArchive } from './lib/resultsArchive';
 import { startChatSchedule } from './lib/chatSchedule';
 import { startPaddockReminders } from './lib/paddockReminders';
 import { startTaskReminders } from './lib/teamTaskReminders';
@@ -60,6 +61,8 @@ app.listen(port, '0.0.0.0', () => {
   }
   // Entries past FormFav's window, from Horse Racing Nation. Off unless FEATURE_ENTRIES_AHEAD=on.
   if (startEntriesAhead()) console.log('Entries ahead schedule on (every 30 minutes).');
+  // Completed race charts for Stayblz Data Results. Off unless FEATURE_RESULTS_ARCHIVE=on.
+  if (startResultsArchive()) console.log('Results archive schedule on (today every 4 minutes).');
   // Scheduled updates in Stayblz Chat (Philippine times), checked every minute while awake.
   if (startChatSchedule()) console.log('Chat schedule on.');
   if (startMembershipReminders()) console.log('Registry membership reminders on.');
