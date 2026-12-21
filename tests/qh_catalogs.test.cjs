@@ -146,6 +146,14 @@ test("Heritage Place Hip 72 fills the sire side of the chart and does not repeat
   assert.equal(splitNames.dsd, "This Dreams Flying SI 91");
   assert.equal(splitNames.dds, "Walk Thru Fire SI 92");
   assert.equal(splitNames.ddd, "Septacular SI 93");
+
+  // The same chart with the braces dropped still keeps the sire above the dam.
+  const bare = buildQhOwn(entry(fires.replace(/\{/g, ""), heritage), null);
+  const bareNames = Object.fromEntries(bare.bracket.map((item) => [item.role, item.name]));
+  assert.equal(bareNames.ss, "Corona Cartel SI 97");
+  assert.equal(bareNames.sd, "Executive Looks SI 113");
+  assert.equal(bareNames.sss, "Holland Ease SI 109");
+  assert.equal(bareNames.sds, "Executive Menace SI 105");
 });
 
 test("a sire printed beside his own sire keeps the sire above the dam", () => {

@@ -156,6 +156,15 @@ function orderPair(pair: ChartToken[], childLine: number): ChartToken[] {
   return pair;
 }
 
+/** Heritage charts read the sire's dam before the sire's sire when neither is on the sire's line. */
+function orderSireParents(pair: ChartToken[], childLine: number): ChartToken[] {
+  const ordered = orderPair(pair, childLine);
+  if (ordered.length < 2) return ordered;
+  if (ordered[0]!.line === childLine || ordered[1]!.line === childLine) return ordered;
+  if (ordered[0]!.brace || ordered[1]!.brace) return ordered;
+  return [ordered[1]!, ordered[0]!];
+}
+
 function namesAfterSex(line: string): string[] {
   const tidy = line.replace(/\s+/g, " ").trim();
   const rest = tidy.replace(new RegExp(`^(?:${MONTH})\\s+\\d{1,2},\\s+\\d{4}\\s+(?:[A-Za-z]+\\s+){0,3}(?:${SEX})\\b`, "i"), "").trim();
@@ -211,11 +220,18 @@ function chartColumns(text: string, subject: string): { parents: string[]; grand
   const sireLine = parentTokens[0]?.line ?? -1;
   const damLine = parentTokens[1]?.line ?? -1;
   const orderedGrands = [
-    ...orderPair(grandTokens.slice(0, 2), sireLine),
+    ...orderSireParents(grandTokens.slice(0, 2), sireLine),
     ...orderPair(grandTokens.slice(2, 4), damLine),
   ];
   const grands = orderedGrands.map((token) => token.name);
-  const greats = (useful[2] ?? []).slice(0, 8).map((token) => token.name);
+  const greatTokens = (useful[2] ?? []).slice(0, 8);
+  // The first great-grandparent pair is sometimes read dam first. A leading brace marks that dam.
+  if (greatTokens.length >= 2 && greatTokens[0]!.brace && !greatTokens[1]!.brace) {
+    const dam = greatTokens[0]!;
+    greatTokens[0] = greatTokens[1]!;
+    greatTokens[1] = dam;
+  }
+  const greats = greatTokens.map((token) => token.name);
   const missing = glued.filter((name) => !greats.some((row) => sameHorse(row, name)));
   return { parents, grands, greats: [...missing, ...greats].slice(0, 8), damYear };
 }
