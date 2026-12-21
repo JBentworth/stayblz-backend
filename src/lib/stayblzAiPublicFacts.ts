@@ -1,6 +1,14 @@
 import { supabase } from "./supabase";
 import { auctionBreed, auctionNameKey } from "./auction/facts";
-import { searchPublicHorseProfile, type HorseWebLink, type HorseWebProfile, type HorseWebRace, type HorseWebSkipReason } from "./horseWebEnrich";
+import {
+  searchPublicHorseProfile,
+  type HorseWebActor,
+  type HorseWebBillingMeta,
+  type HorseWebLink,
+  type HorseWebProfile,
+  type HorseWebRace,
+  type HorseWebSkipReason,
+} from "./horseWebEnrich";
 
 /**
  * Verified public facts for one horse, read only from Stayblz tables.
@@ -61,6 +69,7 @@ export type PublicFactsResult = {
   searchSource: string | null;
   liveWebSkipped: HorseWebSkipReason | null;
   liveWebNote: string | null;
+  webLookupBilling: HorseWebBillingMeta | null;
 };
 
 const PROFILE_FIELDS = ["breed", "sex", "foalYear", "color", "sire", "dam", "damSire", "trainer", "location"] as const;
@@ -532,6 +541,7 @@ export async function loadPublicHorseFacts(query: PublicFactsQuery): Promise<Pub
     searchSource: null,
     liveWebSkipped: null,
     liveWebNote: null,
+    webLookupBilling: null,
   };
   if (!name) return empty;
   const ask: PublicFactsQuery = {
@@ -585,6 +595,7 @@ export async function loadPublicHorseFacts(query: PublicFactsQuery): Promise<Pub
     searchSource: null,
     liveWebSkipped: null,
     liveWebNote: null,
+    webLookupBilling: null,
   };
 }
 
@@ -643,7 +654,16 @@ function fillSuggestion(found: PublicFactsResult, field: string, value: unknown,
 }
 
 /** DB facts first. Live search fills blanks and adds richer public details. */
-export async function loadEnrichedHorseFacts(query: PublicFactsQuery & { sex?: string | null; color?: string | null; registrationNumber?: string | null; userId?: string | null }): Promise<PublicFactsResult> {
+export async function loadEnrichedHorseFacts(query: PublicFactsQuery & {
+  sex?: string | null;
+  color?: string | null;
+  registrationNumber?: string | null;
+  userId?: string | null;
+  actor?: HorseWebActor | null;
+  stableId?: string | null;
+  billing?: "require" | "skip";
+  returnTo?: string | null;
+}): Promise<PublicFactsResult> {
   const found = await loadPublicHorseFacts(query);
   const web = await searchPublicHorseProfile(
     {
@@ -656,8 +676,15 @@ export async function loadEnrichedHorseFacts(query: PublicFactsQuery & { sex?: s
       color: query.color,
       registrationNumber: query.registrationNumber,
     },
-    { userId: query.userId },
+    {
+      userId: query.userId,
+      actor: query.actor,
+      stableId: query.stableId,
+      billing: query.billing,
+      returnTo: query.returnTo,
+    },
   );
+  found.webLookupBilling = web.webLookupBilling ?? null;
   if (web.skippedReason) {
     found.liveWebSkipped = web.skippedReason;
     found.liveWebNote = liveWebNote(web.skippedReason);
@@ -742,6 +769,7 @@ export function lookupPublicPayload(name: string, found: PublicFactsResult) {
     searchSource: found.searchSource,
     liveWebSkipped: found.liveWebSkipped,
     liveWebNote: found.liveWebNote,
+    webLookupBilling: found.webLookupBilling,
   };
 }
 
@@ -851,6 +879,7 @@ export function previewPublicFacts(horse: Row, found: PublicFactsResult) {
     searchSource: found.searchSource,
     liveWebSkipped: found.liveWebSkipped,
     liveWebNote: found.liveWebNote,
+    webLookupBilling: found.webLookupBilling,
     saved: false,
   };
 }

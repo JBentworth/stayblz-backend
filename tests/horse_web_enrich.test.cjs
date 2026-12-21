@@ -51,6 +51,7 @@ describe("horse public web enrichment", { concurrency: 1 }, () => {
     process.env.STAYBLZ_AI_BASE_URL = "https://api.x.ai/v1";
     process.env.STAYBLZ_AI_MODEL = "grok-3-mini";
     process.env.STAYBLZ_AI_WEB_SEARCH = "on";
+    process.env.STAYBLZ_AI_COMPLIMENTARY_EMAILS = "ann@example.test";
     process.env.HORSE_WEB_ENRICH_TIMEOUT_MS = "80";
     global.fetch = async (url, init) => {
       const target = new URL(String(url));
@@ -105,6 +106,7 @@ describe("horse public web enrichment", { concurrency: 1 }, () => {
     delete process.env.STAYBLZ_AI_BASE_URL;
     delete process.env.STAYBLZ_AI_MODEL;
     delete process.env.STAYBLZ_AI_WEB_SEARCH;
+    delete process.env.STAYBLZ_AI_COMPLIMENTARY_EMAILS;
     delete process.env.HORSE_WEB_ENRICH_TIMEOUT_MS;
     for (const session of [owner, admin]) auth.destroySession(session);
     if (server) await new Promise((resolve) => server.close(resolve));

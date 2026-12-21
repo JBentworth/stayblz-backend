@@ -5,6 +5,8 @@ import { authLimit } from "../middleware/authLimits";
 import { isUuid, readOptionalStableId } from "../middleware/stable";
 import { horseAccess } from "../lib/communityHorses";
 import { supabase } from "../lib/supabase";
+import { BillingError, sendBillingError } from "../lib/billing/errors";
+import { horseWebReturnTo } from "../lib/horseWebBilling";
 import { loadEnrichedHorseFacts, lookupPublicPayload, previewPublicFacts } from "../lib/stayblzAiPublicFacts";
 
 const router = Router();
@@ -46,7 +48,7 @@ async function previewAccess(user: { id: string; role?: string }, horse: { id: s
   return (linked.data ?? []).length ? ("ok" as const) : ("missing" as const);
 }
 
-/** POST /api/horses/lookup-public — signed-in lookup before a horse is saved. Free, not a Stayblz AI run. No stable required. */
+/** POST /api/horses/lookup-public — signed-in lookup before a horse is saved. Not a Stayblz AI run. No stable required. */
 router.post(
   "/lookup-public",
   lookupLimit,
@@ -55,18 +57,27 @@ router.post(
     const name = text(body.name ?? body.horse ?? body.horseName, 80);
     if (!name) return res.status(400).json({ error: "Enter the horse's name.", code: "horse_required" });
     const viewer = (req as AuthenticatedRequest).user;
-    const found = await loadEnrichedHorseFacts({
-      name,
-      breed: text(body.breed, 60),
-      sire: text(body.sire, 80),
-      dam: text(body.dam, 80),
-      year: yearOf(body.foalingYear ?? body.foaledYear ?? body.year),
-      sex: text(body.sex, 40),
-      color: text(body.color, 40),
-      registrationNumber: text(body.registrationNumber ?? body.registration ?? body.regNumber, 40),
-      userId: viewer?.id ?? null,
-    });
-    res.json(lookupPublicPayload(name, found));
+    try {
+      const found = await loadEnrichedHorseFacts({
+        name,
+        breed: text(body.breed, 60),
+        sire: text(body.sire, 80),
+        dam: text(body.dam, 80),
+        year: yearOf(body.foalingYear ?? body.foaledYear ?? body.year),
+        sex: text(body.sex, 40),
+        color: text(body.color, 40),
+        registrationNumber: text(body.registrationNumber ?? body.registration ?? body.regNumber, 40),
+        userId: viewer?.id ?? null,
+        actor: viewer,
+        stableId: readOptionalStableId(req),
+        billing: "require",
+        returnTo: horseWebReturnTo(),
+      });
+      res.json(lookupPublicPayload(name, found));
+    } catch (error) {
+      if (error instanceof BillingError) return sendBillingError(res, error);
+      throw error;
+    }
   }),
 );
 
@@ -89,20 +100,29 @@ router.post(
     if (access === "unavailable") return res.status(503).json({ error: "Horse lookup isn't available right now.", code: "horse_unavailable" });
     if (access === "denied") return res.status(403).json({ error: "You do not have access to this stable.", code: "stable_access_denied" });
     if (access !== "ok") return res.status(404).json({ error: "Horse not found.", code: "horse_not_found" });
-    const facts = await loadEnrichedHorseFacts({
-      name: String(found.data.name ?? ""),
-      sire: found.data.sire,
-      dam: found.data.dam,
-      year: found.data.foaled_year,
-      breed: found.data.breed,
-      sex: found.data.sex,
-      color: found.data.color,
-      registrationNumber: found.data.registration_number,
-      formfavName: found.data.formfav_name,
-      formfavCode: found.data.formfav_code,
-      userId: viewer.id,
-    });
-    res.json(previewPublicFacts(found.data, facts));
+    try {
+      const facts = await loadEnrichedHorseFacts({
+        name: String(found.data.name ?? ""),
+        sire: found.data.sire,
+        dam: found.data.dam,
+        year: found.data.foaled_year,
+        breed: found.data.breed,
+        sex: found.data.sex,
+        color: found.data.color,
+        registrationNumber: found.data.registration_number,
+        formfavName: found.data.formfav_name,
+        formfavCode: found.data.formfav_code,
+        userId: viewer.id,
+        actor: viewer,
+        stableId: readOptionalStableId(req),
+        billing: "require",
+        returnTo: horseWebReturnTo(`/community/horses/${horseId}`),
+      });
+      res.json(previewPublicFacts(found.data, facts));
+    } catch (error) {
+      if (error instanceof BillingError) return sendBillingError(res, error);
+      throw error;
+    }
   }),
 );
 
