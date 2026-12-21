@@ -23,8 +23,15 @@ export async function requireStable(
       .json({ error: "Set your account password before opening a stable." });
     return;
   }
-  const id = req.get("X-Stayblz-Stable");
+  const headerId = req.get("X-Stayblz-Stable");
+  const queryId = typeof req.query.stable === "string" ? req.query.stable : "";
+  const id = isUuid(headerId) ? headerId : isUuid(queryId) ? queryId : "";
   if (!isUuid(id)) {
+    if (req.method === "GET" && req.originalUrl.includes("/feature-consents")) {
+      (req as StableRequest).stable = { id: "", role: "member", displayName: user.displayName };
+      next();
+      return;
+    }
     res
       .status(403)
       .json({

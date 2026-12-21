@@ -1,5 +1,6 @@
 import { supabase } from "./supabase";
 import { schemaMissing, warnOnce } from "./schemaGap";
+import { utahToday } from "./appTime";
 import { loadOfficialFinish } from "./stayblzAiRaceGrounding";
 
 /**
@@ -73,11 +74,23 @@ function sameHorse(a: string | null | undefined, b: string | null | undefined) {
   return !!a && !!b && a.trim().toLowerCase() === b.trim().toLowerCase();
 }
 
+type Placed = { horseName: string | null; programNumber: string | null };
+/** The same horse by name, or by program number when both have one (two missing numbers are not a match). */
+export function samePick(finished: Placed | null | undefined, picked: Placed | null | undefined) {
+  if (!finished || !picked) return false;
+  return sameHorse(finished.horseName, picked.horseName) || (!!picked.programNumber && finished.programNumber === picked.programNumber);
+}
+
+/** Results arrive within days. Older unscored races would otherwise fill every batch and hold back newer ones. */
+const SCORE_WINDOW_DAYS = 21;
+
 export async function scorePendingBriefings(limit = 40) {
   const pending = await supabase
     .from("stayblz_ai_race_briefing_outcomes")
     .select("id,track_name,race_date,race_number,projected_order,top_pick_name,top_pick_program")
     .is("scored_at", null)
+    .gte("race_date", utahToday(new Date(Date.now() - SCORE_WINDOW_DAYS * 86_400_000)))
+    .lte("race_date", utahToday())
     .order("created_at", { ascending: true })
     .limit(limit);
   if (pending.error) {
@@ -93,17 +106,10 @@ export async function scorePendingBriefings(limit = 40) {
     const projected = Array.isArray(row.projected_order) ? (row.projected_order as ProjectedPick[]) : [];
     const top = projected[0];
     const next = projected[1];
-    const topFinish = official.finish.find((item) => sameHorse(item.horseName, top?.horseName) || (top?.programNumber && item.programNumber === top.programNumber));
-    const topPickWon = !!(winner && top && (sameHorse(winner.horseName, top.horseName) || (top.programNumber && winner.programNumber === top.programNumber)));
+    const topFinish = official.finish.find((item) => samePick(item, top));
+    const topPickWon = samePick(winner, top);
     const topPickItm = !!(topFinish && topFinish.finish >= 1 && topFinish.finish <= 3);
-    const exactaHit = !!(
-      winner &&
-      second &&
-      top &&
-      next &&
-      (sameHorse(winner.horseName, top.horseName) || winner.programNumber === top.programNumber) &&
-      (sameHorse(second.horseName, next.horseName) || second.programNumber === next.programNumber)
-    );
+    const exactaHit = samePick(winner, top) && samePick(second, next);
     const saved = await supabase
       .from("stayblz_ai_race_briefing_outcomes")
       .update({

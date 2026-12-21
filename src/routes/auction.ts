@@ -16,6 +16,7 @@ import { isJanuarySale, januarySession, saleNameKey } from "../lib/auction/keene
 import { samplePublicIndexes } from "../lib/auction/hipCrawl";
 import { catalogSheet, type CatalogParagraph } from "../lib/auction/pdfEmphasis";
 import { suggestionsForHorse } from "../lib/auction/catalogLookup";
+import { auctionBreed } from "../lib/auction/facts";
 import { auctionStore, PHOTO_BUCKET, SIGNED_URL_SECONDS } from "../lib/auction/storage";
 import { CatalogPageError, catalogPagePdfForHip } from "../lib/auction/catalogPagePdf";
 
@@ -194,7 +195,7 @@ function pageSource(
   });
 }
 
-type HorseSubject = { kind: "racing" | "owner"; id: string; name: string; sire: string; dam: string; year: number | null };
+type HorseSubject = { kind: "racing" | "owner"; id: string; name: string; sire: string; dam: string; year: number | null; breed: "TB" | "QH" | "" };
 
 /**
  * A profile id is either a racing horse or a community horse (owner_horses).
@@ -205,15 +206,15 @@ async function horseSubject(req: Request, res: Response): Promise<HorseSubject |
     res.status(404).json({ error: "Horse not found." });
     return null;
   }
-  const racing = await supabase.from("racing_horses").select("id,name,sire,dam,foaled_year").eq("id", req.params.id).maybeSingle();
+  const racing = await supabase.from("racing_horses").select("id,name,sire,dam,foaled_year,breed").eq("id", req.params.id).maybeSingle();
   if (racing.error) {
     down(res, racing.error);
     return null;
   }
   if (racing.data) {
-    return { kind: "racing", id: racing.data.id, name: racing.data.name ?? "", sire: racing.data.sire ?? "", dam: racing.data.dam ?? "", year: racing.data.foaled_year ?? null };
+    return { kind: "racing", id: racing.data.id, name: racing.data.name ?? "", sire: racing.data.sire ?? "", dam: racing.data.dam ?? "", year: racing.data.foaled_year ?? null, breed: auctionBreed(racing.data.breed) ?? "" };
   }
-  const owner = await supabase.from("owner_horses").select("id,owner_id,name,sire,dam,foaled_year,visibility").eq("id", req.params.id).maybeSingle();
+  const owner = await supabase.from("owner_horses").select("id,owner_id,name,sire,dam,foaled_year,visibility,breed").eq("id", req.params.id).maybeSingle();
   if (owner.error) {
     down(res, owner.error);
     return null;
@@ -232,7 +233,7 @@ async function horseSubject(req: Request, res: Response): Promise<HorseSubject |
     res.status(404).json({ error: "Horse not found." });
     return null;
   }
-  return { kind: "owner", id: owner.data.id, name: owner.data.name ?? "", sire: owner.data.sire ?? "", dam: owner.data.dam ?? "", year: owner.data.foaled_year ?? null };
+  return { kind: "owner", id: owner.data.id, name: owner.data.name ?? "", sire: owner.data.sire ?? "", dam: owner.data.dam ?? "", year: owner.data.foaled_year ?? null, breed: auctionBreed(owner.data.breed) ?? "" };
 }
 
 /** GET /api/horses/:id/sales-history and GET /api/public/racing/horses/:id/sales-history. */
@@ -262,7 +263,7 @@ export const horseCatalogPages = [
     const matches = await supabase.from("hip_matches").select("hip_id").eq(historyColumn, horse.id).eq("confirmed", true).eq("rejected", false).limit(50);
     if (matches.error) return down(res, matches.error);
     const suggestions = featureOn("catalogLookup")
-      ? await suggestionsForHorse({ id: horse.id, sire: horse.sire, dam: horse.dam, year: horse.year })
+      ? await suggestionsForHorse({ id: horse.id, sire: horse.sire, dam: horse.dam, year: horse.year, breed: horse.breed })
       : [];
     const hipIds = [...new Set([...(history.data ?? []).map((row: { hip_id: string }) => row.hip_id), ...(matches.data ?? []).map((row: { hip_id: string }) => row.hip_id)])];
     if (!hipIds.length) return res.json({ horseId: horse.id, raceRecord: record.record, pages: [], suggestions });

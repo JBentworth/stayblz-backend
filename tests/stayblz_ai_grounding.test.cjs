@@ -1,5 +1,7 @@
 const { test, before, after, describe } = require("node:test");
 const assert = require("node:assert/strict");
+// Tomorrow, so the race is always upcoming whatever day the tests run.
+const raceDay = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
 const { installDatabase } = require("./support/pgrest.cjs");
 process.env.SUPABASE_URL = "http://127.0.0.1:1";
 process.env.SUPABASE_SECRET_KEY = "test-only";
@@ -63,7 +65,7 @@ describe("Stayblz AI grounding", { concurrency: 1 }, () => {
     );
     const track = (await db.query("insert into racing_tracks (code, name, country, breed) values ('LRC', 'Los Alamitos', 'US', 'quarter_horse') returning id")).rows[0].id;
     const day = (await db.query(
-      "insert into racing_days (track_id, race_date, status, published_at) values ($1, '2026-12-20', 'published', now()) returning id",
+      `insert into racing_days (track_id, race_date, status, published_at) values ($1, '${raceDay}', 'published', now()) returning id`,
       [track],
     )).rows[0].id;
     const race = (await db.query(
@@ -85,7 +87,7 @@ describe("Stayblz AI grounding", { concurrency: 1 }, () => {
     )).rows[0].id;
     await db.query(
       `insert into claim_game_value_entries (report_id, entry_key, horse_name, tier, sort_index, track_name, race_date, race_number, claiming_price, sire, dam, dam_sire, why_value)
-       values ($1, 'papered-mare-2026-12-20-lrc-3', 'Papered Mare', 'Under $10k', 1, 'Los Alamitos', '2026-12-20', 3, 8000, 'Real Sire', 'Real Dam', 'Real Damsire', 'Stored claiming note.')`,
+       values ($1, 'papered-mare-${raceDay}-lrc-3', 'Papered Mare', 'Under $10k', 1, 'Los Alamitos', '${raceDay}', 3, 8000, 'Real Sire', 'Real Dam', 'Real Damsire', 'Stored claiming note.')`,
       [report],
     );
     token = auth.createSession({ id: ann, username: "ann@example.test", displayName: "Ann Archer", role: "member", email: "ann@example.test" });
@@ -150,7 +152,7 @@ describe("Stayblz AI grounding", { concurrency: 1 }, () => {
     const race = await call("/api/ai/race-briefing", {
       horseName: "Papered Mare",
       trackName: "Los Alamitos",
-      raceDate: "2026-12-20",
+      raceDate: raceDay,
       raceNumber: 3,
       mode: "pre_race",
     });

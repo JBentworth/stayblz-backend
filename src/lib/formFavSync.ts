@@ -11,6 +11,7 @@ import {
   startBase,
 } from "./formFavLink";
 import { withoutSelfParent } from "./parentage";
+import { bumpPeople } from "./chatLive";
 import { groupedPushes, pushSaved, type SavedRacingAlert } from "./racingAlerts";
 import type { Target } from "./push";
 
@@ -341,6 +342,7 @@ async function runSync(): Promise<SyncResult> {
     const targets = ((data as any)?.targets ?? []) as (Target & { alertId?: string })[];
     result.saved = alerts.length;
     if (alerts.length) {
+      bumpPeople(alerts.map((a) => a.userId)); // open apps show it on the bell at once
       const payloads = groupedPushes(alerts, { tag: `racing-data-${today}`, url: "/my-racing?tab=alerts" });
       result.pushed = await pushSaved(payloads, targets);
     }

@@ -31,7 +31,8 @@ import { supabase } from "./supabase";
 import { isUuid } from "../middleware/stable";
 import { applyNominationSeed } from "./nominationStakesSeed";
 import { calendarDay, paymentBlock, raceTiming } from "./nominationSeason";
-import { cleanRaceName, trackKey } from "./nominationLabels";
+import { cleanRaceName, raceDedupeKey, trackKey } from "./nominationLabels";
+import { horseDisplayName } from "./horseDisplayName";
 
 export const POINTED = new Set(["nominated", "considering", "late_nominated", "supplemented"]);
 const NOM_STATUS = ["nominated", "considering", "late_nominated", "supplemented", "withdrawn", "ineligible"];
@@ -430,20 +431,50 @@ function payeeView(payee: Record<string, unknown> | undefined) {
   };
 }
 
+function deadlineDateStatus(dueOn: string | null, today = utahToday()): "passed" | "today" | "open" | "" {
+  if (!dueOn) return "";
+  if (dueOn < today) return "passed";
+  if (dueOn === today) return "today";
+  return "open";
+}
+
+function basisLabel(value: unknown): string {
+  const raw = typeof value === "string" ? value.trim() : "";
+  if (!raw || raw === "unknown") return "";
+  if (raw === "received_by") return "Received by";
+  if (raw === "postmarked_by") return "Postmarked by";
+  return raw.replace(/_/g, " ");
+}
+
+function amountLabel(cents: unknown, note: unknown): string {
+  if (typeof cents === "number" && Number.isFinite(cents)) {
+    return `$${(cents / 100).toLocaleString("en-US", { minimumFractionDigits: cents % 100 ? 2 : 0, maximumFractionDigits: 2 })}`;
+  }
+  return typeof note === "string" ? note.trim() : "";
+}
+
 export function presentDeadline(row: Record<string, unknown>, payee: Record<string, unknown> | undefined, racePayee: Record<string, unknown> | undefined) {
+  const dueOn = day(row.due_on);
+  const amountCents = (row.amount_cents as number | null) ?? null;
+  const amountNote = typeof row.amount_note === "string" ? row.amount_note : "";
   return {
     id: row.id,
     seq: row.seq,
     kind: row.kind,
     label: row.label ?? "",
-    dueOn: day(row.due_on),
+    dueOn,
     dueNote: row.due_note ?? "",
     deadlineBasis: row.deadline_basis,
+    basisLabel: basisLabel(row.deadline_basis) || (typeof row.due_note === "string" ? row.due_note : ""),
     postmarkGraceDays: row.postmark_grace_days ?? null,
     postmarkGraceNote: row.postmark_grace_note ?? "",
     latestPostmarkOn: day(row.latest_postmark_on),
-    amountCents: row.amount_cents ?? null,
-    amountNote: row.amount_note ?? "",
+    amountCents,
+    amountNote,
+    amountLabel: amountLabel(amountCents, amountNote),
+    dateStatus: deadlineDateStatus(dueOn),
+    isToday: deadlineDateStatus(dueOn) === "today",
+    passed: deadlineDateStatus(dueOn) === "passed",
     condition: row.condition,
     lateOptionNote: row.late_option_note ?? "",
     payableToOverride: row.payable_to_override ?? "",
@@ -536,7 +567,7 @@ async function readCatalog(admin: boolean): Promise<Catalog> {
       sort: Number(row.sort ?? 0),
     });
   }
-  if (!ids.length) return applyNominationSeed(catalog);
+  if (!ids.length) return dedupeCatalog(applyNominationSeed(catalog));
   const [deadlines, links, tracks] = await Promise.all([
     inRaceIdChunks(ids, (chunk) => {
       const deadlineQuery = supabase.from("nomination_deadlines").select("*").in("race_id", chunk).limit(2000);
@@ -569,7 +600,59 @@ async function readCatalog(admin: boolean): Promise<Catalog> {
   const raceIds = new Set(catalog.races.map((race) => race.id));
   catalog.deadlines = deadlineRows.filter((row) => raceIds.has(row.race_id));
   catalog.deadlinesByRace = byRace(catalog.deadlines);
-  return applyNominationSeed(catalog);
+  return dedupeCatalog(applyNominationSeed(catalog));
+}
+
+function raceScore(race: Record<string, unknown>, catalog: Catalog): number {
+  const deadlines = catalog.deadlinesByRace.get(String(race.id)) ?? [];
+  const dated = deadlines.filter((row) => day(row.due_on)).length;
+  const amounts = deadlines.filter((row) => row.amount_cents != null).length;
+  return (race.seed === true ? 0 : 100) + dated * 2 + amounts;
+}
+
+/** One shop card per stakes, track, and season. Year-prefixed titles and alias track names collapse. */
+function dedupeCatalog(catalog: Catalog): Catalog {
+  const keep = new Map<string, Record<string, unknown>>();
+  const drop = new Map<string, string>();
+  for (const race of catalog.races) {
+    const track = race.track_id ? catalog.tracks.get(String(race.track_id)) : undefined;
+    const key = raceDedupeKey(track?.slug || track?.name || "", String(race.name ?? ""), race.year);
+    const prior = keep.get(key);
+    if (!prior) {
+      keep.set(key, race);
+      continue;
+    }
+    const winner = raceScore(race, catalog) > raceScore(prior, catalog) ? race : prior;
+    const loser = winner === race ? prior : race;
+    keep.set(key, winner);
+    drop.set(String(loser.id), String(winner.id));
+  }
+  if (drop.size) {
+    catalog.races = catalog.races.filter((race) => !drop.has(String(race.id)));
+    for (const deadline of catalog.deadlines) {
+      const next = drop.get(String(deadline.race_id));
+      if (next) deadline.race_id = next;
+    }
+    catalog.deadlinesByRace = byRace(catalog.deadlines);
+  }
+  const tracks = new Map<string, Record<string, unknown>>();
+  const seen = new Set<string>();
+  for (const track of catalog.tracks.values()) {
+    const key = trackKey(track.name, track.state);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    tracks.set(String(track.id), track);
+  }
+  for (const race of catalog.races) {
+    if (!race.track_id) continue;
+    const track = catalog.tracks.get(String(race.track_id));
+    if (!track) continue;
+    const key = trackKey(track.name, track.state);
+    const kept = [...tracks.values()].find((row) => trackKey(row.name, row.state) === key);
+    if (kept) race.track_id = kept.id;
+  }
+  catalog.tracks = tracks.size ? tracks : catalog.tracks;
+  return catalog;
 }
 
 function deadlinesFor(catalog: Catalog, raceId: string) {
@@ -686,7 +769,7 @@ function inWindow(date: string | null, from: string, to: string) {
 export async function marksForRaces(viewer: string, raceIds: string[]) {
   const ids = [...new Set(raceIds.filter((id) => isUuid(id)))].slice(0, 200);
   if (!ids.length) return [];
-  const horses = await supabase.from("owner_horses").select("id,name").eq("owner_id", viewer).limit(80);
+  const horses = await supabase.from("owner_horses").select("id,name,sire,dam,foaled_year").eq("owner_id", viewer).limit(80);
   if (horses.error) throwDb(horses.error);
   const horseIds = (horses.data ?? []).map((row) => row.id as string);
   if (!horseIds.length) return [];
@@ -697,10 +780,12 @@ export async function marksForRaces(viewer: string, raceIds: string[]) {
     ? await supabase.from("horse_nomination_payments").select("nomination_id,status").in("nomination_id", nomIds).limit(400)
     : { data: [] as Record<string, unknown>[], error: null };
   if (pays.error) throwDb(pays.error);
-  const name = new Map((horses.data ?? []).map((row) => [row.id as string, String(row.name ?? "")]));
+  const name = new Map((horses.data ?? []).map((row) => [row.id as string, horseDisplayName(row)]));
   return (noms.data ?? []).map((row) => ({
     raceId: String(row.race_id),
     horse: name.get(row.horse_id as string) ?? "",
+    horseId: String(row.horse_id),
+    horseName: name.get(row.horse_id as string) ?? "",
     status: String(row.status ?? ""),
     payment: String((pays.data ?? []).find((item) => item.nomination_id === row.id)?.status ?? "unpaid"),
   }));
@@ -1267,12 +1352,19 @@ export async function listHorseNominations(viewer: string, horseId: string) {
         }));
       return {
         raceId: nomination.raceId,
-        raceName: nomination.race?.name ?? "",
+        raceName: nomination.race?.name ?? race?.name ?? "",
         trackName: track?.name ?? "",
         status: nomination.status,
+        pointed: POINTED.has(String(nomination.status)),
+        horseId,
+        horseName: horseDisplayName(opened.horse),
         deadlines,
       };
     }),
+    nominationSummary: {
+      pointedCount: bundle.nominations.filter((nomination) => POINTED.has(String(nomination.status))).length,
+      nominatedCount: bundle.nominations.filter((nomination) => POINTED.has(String(nomination.status))).length,
+    },
   };
 }
 
@@ -1308,12 +1400,16 @@ export async function horseBundle(viewer: string, horseId: string) {
   return {
     horse: {
       id: opened.horse.id,
-      name: opened.horse.name,
+      name: horseDisplayName(opened.horse),
       breed: opened.horse.breed,
       sex: opened.horse.sex,
       foaledYear: opened.horse.foaled_year,
       sire: opened.horse.sire,
       dam: opened.horse.dam,
+    },
+    nominationSummary: {
+      pointedCount: (nominations.data ?? []).filter((row) => POINTED.has(String(row.status))).length,
+      nominatedCount: (nominations.data ?? []).filter((row) => POINTED.has(String(row.status))).length,
     },
     nominations: (nominations.data ?? []).map((row) =>
       presentNomination(
@@ -1710,7 +1806,7 @@ export async function scheduleFor(viewer: string, horseId: string | null, window
         if (foalNom && step.row.applies_to === "horse" && !isFoalCrop(rulesOf(race), [{ appliesTo: String(step.row.applies_to), foalCropYear: step.row.foal_crop_year == null ? null : Number(step.row.foal_crop_year) }])) continue;
         addHorse(race, step.row, step.due, {
           id: opened.horse.id as string,
-          name: foalNom ? foal?.label ?? opened.horse.name : opened.horse.name,
+          name: foalNom ? foal?.label ?? horseDisplayName(opened.horse) : horseDisplayName(opened.horse),
           status: payStatus(nomination.id as string, step.row.id as string) as HorseMark["status"],
           ...(foalNom ? { expectedFoal: true, foalYear: (nomination.foal_year as number | null) ?? foal?.foalYear ?? null, damName: foal?.damName ?? opened.horse.name } : {}),
         });
@@ -1761,7 +1857,7 @@ export async function scheduleFor(viewer: string, horseId: string | null, window
         for (const step of stepsFor(race, false)) {
           addHorse(race, step.row, step.due, {
             id: opened.horse.id as string,
-            name: opened.horse.name,
+            name: horseDisplayName(opened.horse),
             status: "eligible",
             ...(judged.checkState ? { check: "Check state-bred eligibility" } : {}),
           });
@@ -1825,10 +1921,15 @@ export async function scheduleFor(viewer: string, horseId: string | null, window
       deadline: group.deadline,
       eligibilitySummary: group.summary,
       eligibleHorses: horsesOn,
+      nominatedHorses: horsesOn.filter((horse) => horse.status === "nominated" || horse.status === "paid"),
       count: horsesOn.length,
+      nominatedCount: horsesOn.filter((horse) => horse.status === "nominated" || horse.status === "paid").length,
       ...(itemStatus ? { status: itemStatus } : {}),
       ...(foalHorse ? { expectedFoal: true, damName: foalHorse.damName ?? "", foalYear: foalHorse.foalYear ?? null } : {}),
-      paymentStatus: horsesOn.every((horse) => horse.status === "paid") ? "paid" : "unpaid",
+      paymentStatus: horsesOn.some((horse) => horse.status === "nominated" || horse.status === "paid")
+        ? (horsesOn.filter((horse) => horse.status !== "eligible").every((horse) => horse.status === "paid") ? "paid" : "unpaid")
+        : null,
+      unpaid: horsesOn.some((horse) => horse.status === "nominated"),
       payeeName: text(payee?.name),
       paymentUrl: verifiedPayUrl(payee),
       howToPay: text(payee?.notes) || "",
@@ -1858,7 +1959,23 @@ export async function scheduleFor(viewer: string, horseId: string | null, window
   };
   const counts = await raceDocumentCounts(filtered.map(raceKey));
   const schedule: Record<string, unknown>[] = filtered.map((item) => ({ ...item, documentCount: counts.get(raceKey(item)) ?? 0 }));
-  return { schedule, items: schedule, skipped, prompts: [...prompts.values()] };
+  const nominated = schedule.flatMap((item) => {
+    const horses = Array.isArray(item.nominatedHorses) ? item.nominatedHorses as Array<Record<string, unknown>> : [];
+    return horses.map((horse) => ({
+      horseId: horse.id,
+      horseName: horse.name,
+      raceId: item.raceId,
+      raceName: item.raceName,
+      deadlineId: item.deadlineId,
+      dueOn: item.dueOn ?? item.date,
+      amountCents: item.amountCents ?? null,
+      status: horse.status,
+      paymentStatus: horse.status === "paid" ? "paid" : "unpaid",
+      payable: item.payable === true && horse.status === "nominated",
+      unpaid: horse.status === "nominated",
+    }));
+  });
+  return { schedule, items: schedule, nominations: nominated, skipped, prompts: [...prompts.values()] };
 }
 
 export async function upcoming(viewer: string) {

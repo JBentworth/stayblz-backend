@@ -1,4 +1,5 @@
 import { supabase } from "./supabase";
+import { bumpPeople } from "./chatLive";
 import { deliver, pushConfig, type PushPayload, type Target } from "./push";
 
 /**
@@ -80,6 +81,7 @@ export async function sendRacingAlerts(event: RacingEvent, ref: string) {
     const { data, error } = await supabase.rpc("racing_notify", { p_event: event, p_ref: ref });
     if (error || !data) return { saved: 0, pushed: 0 };
     const { alerts = [], targets = [] } = data as NotifyResult;
+    bumpPeople(alerts.map((a) => a.userId)); // open apps show it on the bell at once
     if (!alerts.length || !targets.length || !pushConfig()) return { saved: alerts.length, pushed: 0 };
     const payloads = racingPushes(event, ref, alerts);
     // The SQL returns a device once per alert; each device gets one push.
