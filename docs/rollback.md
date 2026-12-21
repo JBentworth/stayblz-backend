@@ -1,4 +1,11 @@
+# Stayblz AI Listing Writer and public horse facts
+
+Pre-merge `main` on 2026-12-21 was `87c0931`. Listing Writer can use a community horse the member can see, and a typed horse name when the id is missing or not visible. Public facts are labeled from stored Stayblz tables. `POST /api/horses/:id/public-facts` is an owner preview and does not save. Catalog search accepts the horse page `breed`. No migration.
+
+To roll this back, deploy `87c0931` and reload. No tables change.
+
 # Stayblz Data Results archive
+
 
 Pre-merge `main` on 2026-12-21 was `2524fee`. `GET /api/stayblz-data/results` returns stored charts for today through the past 14 days, including every track, a compact winner strip, and full finishing order, times, and payouts. Search is `GET /api/stayblz-data/results/search?q=`. Past results are not blocked when `FEATURE_ENTRIES_AHEAD` is off. The routes stay hidden unless `FEATURE_RESULTS_ARCHIVE` is exactly `on`. Migration `migrations/202612280012_results_archive.sql` is not applied. The down file is `migrations/202612280012_results_archive.down.sql`. Actions → "Enable results archive" applies that migration, sets the flag, and reloads. This change does not start that workflow.
 

@@ -237,7 +237,7 @@ function clip(value: string | undefined): string {
 export async function searchCatalog(raw: string | CatalogFields): Promise<CatalogSearch> {
   const fields: Required<Omit<CatalogFields, "year">> & { year: number | null } = typeof raw === "string"
     ? { q: clip(raw), name: "", sire: "", dam: "", year: null, breed: "" }
-    : { q: clip(raw.q), name: clip(raw.name), sire: clip(raw.sire), dam: clip(raw.dam), year: raw.year ?? null, breed: raw.breed === "QH" || raw.breed === "TB" ? raw.breed : "" };
+    : { q: clip(raw.q), name: clip(raw.name), sire: clip(raw.sire), dam: clip(raw.dam), year: raw.year ?? null, breed: auctionBreed(raw.breed) ?? "" };
   const shown = fields.q || fields.name || [fields.sire, fields.dam].filter(Boolean).join(" x ");
   const searchable = [fields.q, fields.name, fields.sire, fields.dam].some((part) => normalizeQuery(part).length >= 2);
   if (!searchable) return { q: shown, results: [], suggestions: [], resolveStatus: "off" };
@@ -512,7 +512,7 @@ type IndexAsk = { q: string; name: string; sire: string; dam: string; year: numb
 /** The index rows that fit what was typed. Breed, when known, keeps Quarter Horses off Thoroughbred hips. */
 async function indexedRows(fields: IndexAsk, hip: string): Promise<ScoredIndex[]> {
   try {
-    const breed = fields.breed === "QH" || fields.breed === "TB" ? fields.breed : "";
+    const breed = auctionBreed(fields.breed) ?? "";
     const rows = await searchHipIndex({ q: fields.q, name: fields.name, sire: fields.sire, dam: fields.dam, hip, year: fields.year, breed });
     if (breed === "QH") return rows.filter((row) => row.breed === "QH" || isQhHouse(row.house));
     return rows.filter((row) => !isQhHouse(row.house) && row.breed !== "QH");

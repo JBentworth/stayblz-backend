@@ -19,16 +19,20 @@ function text(value: unknown): string {
   return typeof value === "string" ? value : "";
 }
 
-function breedOf(value: unknown): "" | "TB" | "QH" {
-  const raw = typeof value === "string" ? value.trim().toUpperCase().replace(/[^A-Z]/g, "") : "";
-  if (raw === "QH" || raw === "QUARTERHORSE") return "QH";
-  if (raw === "TB" || raw === "THOROUGHBRED") return "TB";
+function queryText(value: unknown): string {
+  if (typeof value === "string") return value;
+  if (Array.isArray(value) && typeof value[0] === "string") return value[0];
   return "";
 }
 
+function breedOf(value: unknown): "" | "TB" | "QH" {
+  return auctionBreed(queryText(value) || value) ?? "";
+}
+
 function yearOf(value: unknown): number | null {
-  if (typeof value !== "string" || !value.trim()) return null;
-  const year = Number(value);
+  const raw = queryText(value) || (typeof value === "number" ? String(value) : "");
+  if (!raw.trim()) return null;
+  const year = Number(raw);
   if (!Number.isInteger(year) || year < 1980 || year > 2100) return null;
   return year;
 }
@@ -40,19 +44,29 @@ async function breedForHorse(horseId: string): Promise<"" | "TB" | "QH"> {
   const owned = auctionBreed(owner.data?.breed);
   if (owned) return owned;
   const racing = await supabase.from("racing_horses").select("breed").eq("id", horseId).maybeSingle();
-  return auctionBreed(racing.data?.breed) ?? "";
+  const raced = auctionBreed(racing.data?.breed);
+  if (raced) return raced;
+  const barn = await supabase.from("member_horses").select("inventory,owner_horse_id").eq("id", horseId).maybeSingle();
+  const inventory = barn.data?.inventory && typeof barn.data.inventory === "object" ? barn.data.inventory as { breed?: unknown } : {};
+  const barnBreed = auctionBreed(inventory.breed);
+  if (barnBreed) return barnBreed;
+  if (typeof barn.data?.owner_horse_id === "string") {
+    const linked = await supabase.from("owner_horses").select("breed").eq("id", barn.data.owner_horse_id).maybeSingle();
+    return auctionBreed(linked.data?.breed) ?? "";
+  }
+  return "";
 }
 
 const catalogQuery = asyncRoute(async (req: Request, res: Response) => {
-  const horseId = text(req.query.horseId) || text(req.query.horse_id);
+  const horseId = queryText(req.query.horseId) || queryText(req.query.horse_id);
   const inferred = horseId ? await breedForHorse(horseId).catch(() => "" as const) : "";
   const fields = {
-    q: text(req.query.q),
-    name: text(req.query.name),
-    sire: text(req.query.sire),
-    dam: text(req.query.dam),
-    year: yearOf(req.query.year),
-    breed: breedOf(req.query.breed) || inferred,
+    q: queryText(req.query.q),
+    name: queryText(req.query.name),
+    sire: queryText(req.query.sire),
+    dam: queryText(req.query.dam),
+    year: yearOf(req.query.year) ?? yearOf(req.query.foalYear) ?? yearOf(req.query.foaledYear) ?? yearOf(req.query.foalingYear),
+    breed: breedOf(req.query.breed) || breedOf(req.query.horseBreed) || inferred,
   };
   try {
     const body = await remember(`catalog-search:${JSON.stringify(fields)}`, { ttlMs: 20_000, staleMs: 3 * 60_000, timeoutMs: 8_000 }, () => searchCatalog(fields));
