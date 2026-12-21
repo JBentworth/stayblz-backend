@@ -9,6 +9,7 @@ import { publicHorse, type HorseCard } from "./horseShare";
 import { loadPublicHorseHistory, type HistoryRace, type PublicHorseHistory } from "./publicHorseHistory";
 import { loadPublicHorsePhotos, type PublicHorsePhoto } from "./publicHorsePhoto";
 import { loadClaimValueProfile } from "./claimValueProfile";
+import { verifiedRoseBowl } from "./verifiedPedigree";
 import { supabase } from "./supabase";
 import { isUuid } from "../middleware/stable";
 
@@ -96,6 +97,7 @@ export type PublicHorseProfile = {
   produce: ProfileProduce[];
   videoCoverageNote: string | null;
   claimStored: boolean;
+  speedFigure: number | null;
 };
 
 async function quiet<T>(read: () => PromiseLike<{ data: T | null; error: { code?: string; message?: string } | null }>): Promise<T | null> {
@@ -335,6 +337,8 @@ async function stableHistory(id: string): Promise<HistoryRace[]> {
       claimingPrice: null,
       earnings: null,
       finalTime: null,
+      postPosition: null,
+      program: null,
       video: null,
     }];
   });
@@ -369,8 +373,15 @@ export async function loadPublicHorseProfile(id: string): Promise<PublicHorsePro
     : null;
   const claim = await loadClaimValueProfile({ horseId: id, horseName: card.name }).catch(() => null);
   const foalYear = card.foalYear ?? num(racingHorse?.foaled_year);
-  const sire = card.sire || text(profile?.sire, 80) || text(racingHorse?.sire, 80) || text(entry?.sire, 80) || text(claim?.sire, 80);
-  const dam = card.dam || text(profile?.dam, 80) || text(racingHorse?.dam, 80) || text(entry?.dam, 80) || text(claim?.dam, 80);
+  const runner = details.runner && typeof details.runner === "object" ? (details.runner as Row) : {};
+  const verified = verifiedRoseBowl({
+    name: card.name,
+    trainer: text(card.trainer) || text(entry?.trainer_name) || text(latest?.trainer),
+    track: text(latest?.track) || text(entry?.slug),
+    sex: card.sex || text(profile?.sex, 20) || text(entry?.sex, 20),
+  });
+  const sire = verified?.sire || card.sire || text(profile?.sire, 80) || text(racingHorse?.sire, 80) || text(entry?.sire, 80) || text(claim?.sire, 80) || text(runner.sire, 80);
+  const dam = verified?.dam || card.dam || text(profile?.dam, 80) || text(racingHorse?.dam, 80) || text(entry?.dam, 80) || text(claim?.dam, 80) || text(runner.dam, 80);
   const salesPack = await loadSales(card.name, sire, dam, foalYear);
   const photos = [...(await loadPublicHorsePhotos({ name: card.name, code, breed: card.breed, sex: card.sex || text(profile?.sex), foalYear: card.foalYear })), ...salesPack.photos];
   const seenPhoto = new Set<string>();
@@ -393,7 +404,7 @@ export async function loadPublicHorseProfile(id: string): Promise<PublicHorsePro
     id: card.id,
     source: card.source,
     name: card.name,
-    breed: breedFrom(card, history),
+    breed: verified?.breed || breedFrom(card, history),
     sex,
     age,
     foalYear,
@@ -401,14 +412,14 @@ export async function loadPublicHorseProfile(id: string): Promise<PublicHorsePro
     status: card.status,
     sire,
     dam,
-    damSire: card.damSire || salesPack.damSire || text(racingHorse?.dam_sire, 80) || text(claim?.damSire, 80) || text(details.damSire ?? details.dam_sire ?? details.broodmareSire, 80),
+    damSire: verified?.damSire || card.damSire || salesPack.damSire || text(racingHorse?.dam_sire, 80) || text(claim?.damSire, 80) || text(details.damSire ?? details.dam_sire ?? details.broodmareSire, 80),
     sireSire: text(details.sireSire ?? details.sire_sire ?? details.grandsire, 80),
     sireDam: text(details.sireDam ?? details.sire_dam, 80),
     damDam: text(details.damDam ?? details.dam_dam, 80),
     trainer: text(card.trainer) || text(latest?.trainer) || text(entry?.trainer_name),
     jockey: text(latest?.jockey) || text(entry?.jockey_name),
-    owner: text(details.owner ?? details.ownerName, 80),
-    breeder: text(racingHorse?.breeder, 80) || text(details.breeder ?? details.breederName, 80),
+    owner: verified?.owner || text(details.owner ?? details.ownerName, 80),
+    breeder: verified?.breeder || text(racingHorse?.breeder, 80) || text(details.breeder ?? details.breederName, 80),
     country: text(profile?.country, 8),
     career: {
       starts: starts ?? null,
@@ -434,5 +445,6 @@ export async function loadPublicHorseProfile(id: string): Promise<PublicHorsePro
     produce: await loadProduce(card.name, sex),
     videoCoverageNote: null,
     claimStored: claim?.stored === true,
+    speedFigure: null,
   };
 }

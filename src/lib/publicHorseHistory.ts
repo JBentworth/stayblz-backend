@@ -44,6 +44,8 @@ export type HistoryRace = {
   claimingPrice: number | null;
   earnings: number | null;
   finalTime: string | null;
+  postPosition: number | null;
+  program: string | null;
   video: HistoryVideo | null;
 };
 
@@ -164,6 +166,8 @@ function emptyRace(partial: Partial<HistoryRace> & Pick<HistoryRace, "date" | "s
     claimingPrice: partial.claimingPrice ?? null,
     earnings: partial.earnings ?? null,
     finalTime: partial.finalTime ?? null,
+    postPosition: partial.postPosition ?? null,
+    program: partial.program ?? null,
     video: null,
   };
 }
@@ -218,6 +222,8 @@ function mergeRace(into: HistoryRace, extra: HistoryRace): HistoryRace {
     claimingPrice: into.claimingPrice ?? extra.claimingPrice,
     earnings: into.earnings ?? extra.earnings,
     finalTime: into.finalTime ?? extra.finalTime,
+    postPosition: into.postPosition ?? extra.postPosition,
+    program: into.program ?? extra.program,
     video: into.video ?? extra.video,
   };
 }
@@ -276,7 +282,7 @@ async function formfavEntries(code: string, name: string): Promise<HistoryRace[]
   const entries = await quiet<Row[]>(() =>
     supabase
       .from("formfav_entries")
-      .select("code,race_date,slug,race_number,horse_key,horse_name,jockey_name,trainer_name,scratched,position")
+      .select("code,race_date,slug,race_number,horse_key,horse_name,jockey_name,trainer_name,scratched,position,barrier,program")
       .eq("horse_key", key)
       .limit(400),
   );
@@ -324,6 +330,8 @@ async function formfavEntries(code: string, name: string): Promise<HistoryRace[]
         trainer: text(entry.trainer_name),
         purse: money(card?.prize_money),
         claimingPrice: money(card?.claiming),
+        postPosition: int(entry.barrier),
+        program: text(entry.program, 8),
       }),
     );
   }
@@ -446,7 +454,7 @@ async function fillEntryPeople(code: string, name: string, races: HistoryRace[])
   const entries = await quiet<Row[]>(() =>
     supabase
       .from("formfav_entries")
-      .select("race_date,race_number,horse_key,horse_name,jockey_name,trainer_name")
+      .select("race_date,race_number,horse_key,horse_name,jockey_name,trainer_name,barrier,program")
       .eq("horse_key", horseKey(name, code))
       .in("race_date", dates)
       .limit(400),
@@ -458,6 +466,8 @@ async function fillEntryPeople(code: string, name: string, races: HistoryRace[])
     if (!race) continue;
     race.jockey = race.jockey ?? text(entry.jockey_name);
     race.trainer = race.trainer ?? text(entry.trainer_name);
+    race.postPosition = race.postPosition ?? int(entry.barrier);
+    race.program = race.program ?? text(entry.program, 8);
   }
 }
 

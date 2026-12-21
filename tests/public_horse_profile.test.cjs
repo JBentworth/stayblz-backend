@@ -106,6 +106,16 @@ test("a Belterra single-race upload matches by program date and race number", as
   process.env.FEATURE_HORSE_PROFILE = "";
 });
 
+test("Rose Bowl pedigree requires the Casselman trainer and a Los Alamitos race", () => {
+  const { verifiedRoseBowl } = require("../dist/lib/verifiedPedigree");
+  const matched = verifiedRoseBowl({ name: "Rose Bowl", trainer: "Mike Casselman", track: "Los Alamitos", sex: "Filly" });
+  assert.equal(matched.sire, "Favorite Cartel");
+  assert.equal(matched.dam, "Remember Me Rose");
+  assert.equal(matched.damSire, "Corona Cartel");
+  assert.equal(verifiedRoseBowl({ name: "Rose Bowl", trainer: "Other Trainer", track: "Los Alamitos", sex: "Filly" }), null);
+  assert.equal(verifiedRoseBowl({ name: "Rose Bowl", trainer: "Mike Casselman", track: "Santa Anita", sex: "Filly" }), null);
+});
+
 test("the profile shows stored sex and foaling year", async () => {
   process.env.FEATURE_HORSE_PROFILE = "on";
   await db.query("insert into racing_horses (name, breed, sex, foaled_year) values ('Profile Filly', 'thoroughbred', 'filly', 2022)");
