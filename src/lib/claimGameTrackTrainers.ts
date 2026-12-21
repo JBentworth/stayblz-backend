@@ -5,6 +5,13 @@
  * left out, because it includes trainers who only appear in older starts.
  * Claim Game value rows are left out, because those rows spell the same
  * trainers differently and would list one person twice.
+ * Race-card spellings of the same trainer are merged before the list is stored:
+ * initials with one matching full name, a missing middle name, Jr and (Jnr),
+ * spaced surnames, and a reversed particle surname. Different full first names
+ * and disagreeing middle initials stay separate.
+ * Each track keeps one stored list per America/Denver calendar month. The first
+ * request after the month rolls over rebuilds that list. A failed or empty
+ * rebuild keeps the last good list. A missing snapshot table reads the cards live.
  * Trainer phone, email, and website are not on file, so those fields stay empty.
  * Track websites come from the nominations hub seed when that seed stores an
  * official URL, or from a verified official track site.
@@ -12,6 +19,8 @@
 import { supabase } from "./supabase";
 import { schemaMissing, warnOnce } from "./schemaGap";
 import { hubTrackByName, trackDisplayName } from "./nominationHub";
+import { mergeTrainerNames } from "./trainerNameMerge";
+import { utahToday } from "./appTime";
 
 type Row = Record<string, unknown>;
 
@@ -28,7 +37,24 @@ export type TrackTrainersPayload = {
   matchedTrack: string | null;
   website: string | null;
   trainers: TrackTrainer[];
+  updatedAt: string;
 };
+
+const SNAPSHOTS = "claim_game_track_trainer_snapshots";
+let clock: Date | null = null;
+
+/** Test-only clock. Production uses the current time. */
+export function setTrackTrainersClock(value: Date | null) {
+  clock = value;
+}
+
+function now() {
+  return clock ?? new Date();
+}
+
+function denverMonth(at = now()) {
+  return utahToday(at).slice(0, 7);
+}
 
 const PAGE = 1000;
 
@@ -83,6 +109,8 @@ function addTrainer(into: Map<string, string>, value: unknown) {
   if (!into.has(key)) into.set(key, name);
 }
 
+export { mergeTrainerNameGroups, mergeTrainerNames } from "./trainerNameMerge";
+
 function likeNeedles(track: string, hubName: string | null) {
   return [...new Set([track, hubName ?? ""].map((value) => value.replace(/\s+/g, " ").trim()).filter((value) => value.length >= 2))];
 }
@@ -97,16 +125,16 @@ async function pageRows(
       const result = await run(from, from + PAGE - 1);
       if (result.error) {
         if (!schemaMissing(result.error)) warnOnce(label, `[claim-game] ${label} could not be read.`);
-        return out;
+        return { rows: out, ok: false };
       }
       const rows = result.data ?? [];
       out.push(...rows);
       if (rows.length < PAGE) break;
     }
   } catch {
-    return out;
+    return { rows: out, ok: false };
   }
-  return out;
+  return { rows: out, ok: true };
 }
 
 function trackFilter(column: string, needles: string[]) {
@@ -126,33 +154,30 @@ async function trainersFromCards(needles: string[], track: string, into: Map<str
   const cards = await pageRows("claim-game-card-trainers", (from, to) =>
     matchTrackColumn(supabase.from("formfav_cards").select("code,race_date,slug,race_number,track"), "track", needles).order("id").range(from, to),
   );
+  if (!cards.ok) return false;
   const keys = new Set(
-    cards
+    cards.rows
       .filter((card) => tracksMatch(String(card.track ?? ""), track) || needles.some((needle) => tracksMatch(String(card.track ?? ""), needle)))
       .map((card) => `${card.code}|${card.race_date}|${card.slug}|${card.race_number}`),
   );
-  const slugs = [...new Set(cards.map((card) => String(card.slug ?? "")).filter(Boolean))];
-  if (!keys.size || !slugs.length) return;
+  const slugs = [...new Set(cards.rows.map((card) => String(card.slug ?? "")).filter(Boolean))];
+  if (!keys.size || !slugs.length) return true;
   for (let i = 0; i < slugs.length; i += 50) {
     const chunk = slugs.slice(i, i + 50);
     const entries = await pageRows("claim-game-entry-trainers", (from, to) =>
       supabase.from("formfav_entries").select("code,race_date,slug,race_number,trainer_name").in("slug", chunk).order("id").range(from, to),
     );
-    for (const row of entries) {
+    if (!entries.ok) return false;
+    for (const row of entries.rows) {
       if (!keys.has(`${row.code}|${row.race_date}|${row.slug}|${row.race_number}`)) continue;
       addTrainer(into, row.trainer_name);
     }
   }
+  return true;
 }
 
-export async function loadTrackTrainers(track: string): Promise<TrackTrainersPayload> {
-  const requested = track.replace(/\s+/g, " ").trim().slice(0, 120);
-  const hub = hubTrackByName(requested);
-  const hubName = hub ? trackDisplayName(hub.name) : null;
-  const needles = likeNeedles(requested, hub?.name ?? hubName);
-  const names = new Map<string, string>();
-  await trainersFromCards(needles, requested, names);
-  const trainers = [...names.values()]
+function trainerRows(names: string[]): TrackTrainer[] {
+  return mergeTrainerNames(names)
     .sort((a, b) => a.localeCompare(b))
     .map((name) => ({
       name,
@@ -161,10 +186,106 @@ export async function loadTrackTrainers(track: string): Promise<TrackTrainersPay
       website: null,
       contactOnFile: false,
     }));
-  return {
-    track: requested,
-    matchedTrack: hubName,
-    website: officialWebsite(hub?.website ?? null) || verifiedWebsite(requested, hubName),
-    trainers,
-  };
+}
+
+function trainersFromStored(value: unknown): TrackTrainer[] {
+  if (!Array.isArray(value)) return [];
+  return value.flatMap((row) => {
+    if (!row || typeof row !== "object") return [];
+    const name = trainerName((row as Row).name);
+    if (!name) return [];
+    return [{ name, phone: null, email: null, website: null, contactOnFile: false }];
+  });
+}
+
+type Snapshot = {
+  track: string;
+  matchedTrack: string | null;
+  website: string | null;
+  trainers: TrackTrainer[];
+  month: string;
+  updatedAt: string;
+};
+
+async function readSnapshot(trackKey: string): Promise<Snapshot | null | "missing"> {
+  try {
+    const result = await supabase.from(SNAPSHOTS).select("track,matched_track,website,trainers,snapshot_month,updated_at").eq("track_key", trackKey).maybeSingle();
+    if (result.error) {
+      if (schemaMissing(result.error)) return "missing";
+      warnOnce("claim-game-trainer-snapshot-read", "[claim-game] trainer snapshot could not be read.");
+      return null;
+    }
+    if (!result.data) return null;
+    const trainers = trainersFromStored(result.data.trainers);
+    const updatedAt = String(result.data.updated_at ?? "");
+    const month = String(result.data.snapshot_month ?? "");
+    if (!trainers.length || !updatedAt || !/^\d{4}-\d{2}$/.test(month)) return null;
+    return {
+      track: String(result.data.track ?? ""),
+      matchedTrack: result.data.matched_track == null ? null : String(result.data.matched_track),
+      website: officialWebsite(typeof result.data.website === "string" ? result.data.website : null),
+      trainers,
+      month,
+      updatedAt,
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function writeSnapshot(trackKey: string, payload: TrackTrainersPayload, month: string) {
+  try {
+    const result = await supabase.from(SNAPSHOTS).upsert(
+      {
+        track_key: trackKey,
+        track: payload.track,
+        matched_track: payload.matchedTrack,
+        website: payload.website,
+        trainers: payload.trainers,
+        snapshot_month: month,
+        updated_at: payload.updatedAt,
+      },
+      { onConflict: "track_key" },
+    );
+    if (result.error && !schemaMissing(result.error)) {
+      warnOnce("claim-game-trainer-snapshot-write", "[claim-game] trainer snapshot could not be saved.");
+    }
+  } catch {
+    warnOnce("claim-game-trainer-snapshot-write", "[claim-game] trainer snapshot could not be saved.");
+  }
+}
+
+function payloadFrom(track: string, matchedTrack: string | null, website: string | null, trainers: TrackTrainer[], updatedAt: string): TrackTrainersPayload {
+  return { track, matchedTrack, website, trainers, updatedAt };
+}
+
+async function buildLiveTrainers(needles: string[], track: string) {
+  const names = new Map<string, string>();
+  const ok = await trainersFromCards(needles, track, names);
+  return { ok, trainers: trainerRows([...names.values()]) };
+}
+
+export async function loadTrackTrainers(track: string): Promise<TrackTrainersPayload> {
+  const requested = track.replace(/\s+/g, " ").trim().slice(0, 120);
+  const hub = hubTrackByName(requested);
+  const hubName = hub ? trackDisplayName(hub.name) : null;
+  const needles = likeNeedles(requested, hub?.name ?? hubName);
+  const website = officialWebsite(hub?.website ?? null) || verifiedWebsite(requested, hubName);
+  const trackKey = fold(requested).slice(0, 120);
+  const month = denverMonth();
+  const stored = trackKey.length >= 2 ? await readSnapshot(trackKey) : "missing";
+  if (stored && stored !== "missing" && stored.month === month) {
+    return payloadFrom(requested, stored.matchedTrack ?? hubName, stored.website ?? website, stored.trainers, stored.updatedAt);
+  }
+  const live = await buildLiveTrainers(needles, requested);
+  const updatedAt = now().toISOString();
+  if (live.ok && live.trainers.length) {
+    const payload = payloadFrom(requested, hubName, website, live.trainers, updatedAt);
+    if (stored !== "missing" && trackKey.length >= 2) await writeSnapshot(trackKey, payload, month);
+    return payload;
+  }
+  if (stored && stored !== "missing") {
+    return payloadFrom(requested, stored.matchedTrack ?? hubName, stored.website ?? website, stored.trainers, stored.updatedAt);
+  }
+  return payloadFrom(requested, hubName, website, live.trainers, updatedAt);
 }
