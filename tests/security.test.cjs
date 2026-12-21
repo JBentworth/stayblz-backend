@@ -111,6 +111,7 @@ const PUBLIC_ROUTES = [
   'GET /api/public/horses/:id/claim-value',
   'GET /api/public/horses/:id/card', // Open Graph / Twitter card HTML
   'GET /api/public/horses/:id/photo', // cover photo of a members-visible horse only
+  'GET /api/public/horses/:id/profile', // public dossier only when FEATURE_HORSE_PROFILE is exactly on; otherwise 404
   'POST /api/public/horses/:id/share',
   'GET /api/public/racing-horses/share', // race-data horse by code and name
   'GET /api/public/racing-horses/history', // stored race history and matched Stayblz TV clips; public fields only

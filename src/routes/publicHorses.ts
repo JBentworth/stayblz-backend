@@ -31,6 +31,8 @@ import {
 import { loadClaimValueProfile } from "../lib/claimValueProfile";
 import { fillRaceDataHeader } from "../lib/publicHorseCard";
 import { loadPublicHorseHistory } from "../lib/publicHorseHistory";
+import { horseProfileOn } from "../lib/features";
+import { loadPublicHorseProfile } from "../lib/publicHorseProfile";
 
 const router = Router();
 const readLimit = authLimit("public-horse", 300, 60_000);
@@ -113,6 +115,18 @@ router.get(
 router.get("/:id/card", readLimit, asyncRoute(sendHorseCard));
 
 router.get(
+  "/:id/profile",
+  readLimit,
+  asyncRoute(async (req, res) => {
+    if (!horseProfileOn()) return res.status(404).json({ error: "Route not found.", code: "route_not_found" });
+    const profile = await loadPublicHorseProfile(req.params.id);
+    if (!profile) return missing(res);
+    res.set("Cache-Control", "public, max-age=60");
+    res.json(profile);
+  }),
+);
+
+router.get(
   "/:id/claim-value",
   readLimit,
   asyncRoute(async (req, res) => {
@@ -131,11 +145,13 @@ router.get(
     const card = await publicHorse(req.params.id, null);
     if (!card?.photoUrl || card.source !== "stable") return missing(res);
     const { data: horse } = await supabase.from("owner_horses").select("cover_image_id").eq("id", req.params.id).maybeSingle();
-    if (!horse?.cover_image_id) return missing(res);
+    const asked = typeof req.query.image === "string" ? req.query.image : "";
+    const imageId = isUuid(asked) ? asked : horse?.cover_image_id;
+    if (!imageId) return missing(res);
     const { data: image } = await supabase
       .from("owner_horse_images")
       .select("path,content_type,kind")
-      .eq("id", horse.cover_image_id)
+      .eq("id", imageId)
       .eq("horse_id", req.params.id)
       .maybeSingle();
     const type = image?.content_type ?? "";

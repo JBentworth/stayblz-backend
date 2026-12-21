@@ -392,6 +392,10 @@ const MIGRATIONS = [
   "202612280009_claim_game_scout_rules.sql",
   // Not applied to production. Monthly Claim Game trainer snapshots. The route still answers without it.
   "202612280010_claim_game_track_trainer_snapshots.sql",
+  // Not applied to production. Official Los Alamitos, Thistledown, and Belterra Park replay channels.
+  "202612290001_official_replay_channels.sql",
+  // Not applied to production. Single-race replay channels for the flagged horse page.
+  "202612290002_single_race_replay_channels.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */

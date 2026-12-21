@@ -86,6 +86,7 @@ test("switched-off features are hidden and the rest of a horse still works", asy
     sms: false,
     googleSignIn: false,
     passkeys: false,
+    horseProfile: false,
     claimGameTrackTrainers: false,
   });
   const { stableInventoryCardsOn } = require("../dist/lib/features");

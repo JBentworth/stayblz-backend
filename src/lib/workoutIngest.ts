@@ -417,7 +417,7 @@ function backfillLookbackDays(given?: number) {
 
 function backfillMaxPages(given?: number) {
   const raw = given ?? Number(process.env.YOUTUBE_BACKFILL_MAX_PAGES);
-  return Number.isInteger(raw) && raw >= 1 && raw <= 20 ? raw : 6;
+  return Number.isInteger(raw) && raw >= 1 && raw <= 40 ? raw : 6;
 }
 
 async function saveYoutubeVideo(
@@ -466,6 +466,59 @@ async function saveYoutubeVideo(
     .select("id")
     .single();
   return data ? "saved" : "skipped";
+}
+
+/** Refresh stored YouTube titles and dates, and delete API rows older than 30 days. */
+export async function refreshStoredYoutubeClips(
+  deps: Pick<IngestDeps, "fetch" | "now"> & Partial<Pick<IngestDeps, "pageTimeoutMs">> = realDeps(),
+) {
+  const key = youtubeKey();
+  const cutoff = new Date(deps.now.getTime() - 30 * 86400000).toISOString();
+  if (!key) {
+    await supabase.from("workout_clips").delete().eq("source", "youtube").lt("checked_at", cutoff);
+    return { refreshed: 0, deleted: 0 };
+  }
+  const { data } = await supabase
+    .from("workout_clips")
+    .select("id,external_id,youtube_id,checked_at")
+    .eq("source", "youtube")
+    .or(`checked_at.is.null,checked_at.lt.${cutoff}`)
+    .limit(200);
+  const rows = data ?? [];
+  let refreshed = 0;
+  let deleted = 0;
+  for (let index = 0; index < rows.length; index += 50) {
+    const batch = rows.slice(index, index + 50);
+    const ids = batch.map((row) => String(row.youtube_id || row.external_id)).filter((id) => /^[A-Za-z0-9_-]{11}$/.test(id));
+    if (!ids.length) continue;
+    const url = new URL("https://www.googleapis.com/youtube/v3/videos");
+    url.searchParams.set("part", "snippet");
+    url.searchParams.set("id", ids.join(","));
+    url.searchParams.set("key", key);
+    const response = await fetchWithTimeout(deps.fetch, url.toString(), deps.pageTimeoutMs ?? PAGE_FETCH_MS);
+    if (!response.ok) continue;
+    const body = await response.json() as { items?: { id?: string; snippet?: { title?: string; description?: string; publishedAt?: string } }[] };
+    const found = new Map((body.items ?? []).map((item) => [item.id, item.snippet]));
+    for (const row of batch) {
+      const id = String(row.youtube_id || row.external_id);
+      const snippet = found.get(id);
+      if (!snippet?.title || !snippet.publishedAt) {
+        await supabase.from("workout_clips").delete().eq("id", row.id);
+        deleted += 1;
+        continue;
+      }
+      await supabase.from("workout_clips").update({
+        title: snippet.title,
+        published_at: snippet.publishedAt,
+        work_date: raceDayOf(snippet.title, snippet.publishedAt) ?? snippet.publishedAt.slice(0, 10),
+        owner_name: encodeClipMeta(snippet.description ?? ""),
+        checked_at: deps.now.toISOString(),
+      }).eq("id", row.id);
+      refreshed += 1;
+    }
+  }
+  await supabase.from("workout_clips").delete().eq("source", "youtube").lt("checked_at", cutoff);
+  return { refreshed, deleted };
 }
 
 export async function syncYoutubeChannels(deps: Pick<IngestDeps, "fetch" | "now"> & Partial<Pick<IngestDeps, "pageTimeoutMs" | "sleep">> = realDeps()) {
@@ -587,6 +640,8 @@ async function runBothSources() {
     }),
     syncYoutubeChannels()
       .then(() => backfillYoutubeClips({ lookbackDays: 45, maxPages: 3 }))
+      .then(() => refreshStoredYoutubeClips())
+      .then(() => ((process.env.FEATURE_HORSE_PROFILE ?? "").trim() === "on" ? backfillYoutubeClips({ lookbackDays: 730, maxPages: 40 }) : null))
       .catch(async (error) => {
         const line = failureLine("youtube", null, error);
         await stampSource("youtube", { last_error: line }, new Date()).catch((stampError) => {

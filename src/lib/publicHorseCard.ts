@@ -1,6 +1,7 @@
 import type { HorseCard } from "./horseShare";
-import { careerStatsFor } from "./publicHorseHistory";
+import { careerStatsFor, loadPublicHorseHistory } from "./publicHorseHistory";
 import { loadPublicHorsePhoto, type PublicHorsePhoto } from "./publicHorsePhoto";
+import { verifiedRoseBowl } from "./verifiedPedigree";
 
 /** Fill a race-data header from stored starts or Claim Value. Leave null when nothing is on file. */
 export async function fillRaceDataHeader(card: HorseCard): Promise<{ card: HorseCard; photo: PublicHorsePhoto | null }> {
@@ -21,6 +22,19 @@ export async function fillRaceDataHeader(card: HorseCard): Promise<{ card: Horse
       };
     } else if (card.statsWindow === "none" || card.starts === 0) {
       next = { ...card, starts: null, wins: null, top3: null };
+    }
+  }
+  if (next.formfavCode) {
+    const history = await loadPublicHorseHistory(next.formfavCode, next.name).catch(() => null);
+    const latest = history?.races?.[0];
+    const verified = verifiedRoseBowl({
+      name: next.name,
+      trainer: next.trainer || latest?.trainer,
+      track: latest?.track,
+      sex: next.sex,
+    });
+    if (verified) {
+      next = { ...next, sire: verified.sire, dam: verified.dam, damSire: verified.damSire, breed: verified.breed };
     }
   }
   const photo = await loadPublicHorsePhoto({
