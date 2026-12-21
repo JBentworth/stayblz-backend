@@ -1,8 +1,8 @@
 # Stayblz AI Listing Writer and public horse facts
 
-Pre-merge `main` on 2026-12-21 was `87c0931`. Listing Writer can use a community horse the member can see, and a typed horse name when the id is missing or not visible. Public facts are labeled from stored Stayblz tables. `POST /api/horses/:id/public-facts` is an owner preview and does not save. Catalog search accepts the horse page `breed`. No migration.
+Pre-merge `main` on 2026-12-21 was `869efe9`. Listing Writer can use a community horse the member can see, and a typed horse name when the id is missing or not visible. Public facts are labeled from stored Stayblz tables. `POST /api/horses/:id/public-facts` is an owner preview and does not save. Catalog search accepts the horse page `breed`. No migration.
 
-To roll this back, deploy `87c0931` and reload. No tables change.
+To roll this back, deploy `869efe9` and reload. No tables change.
 
 # Stayblz Data Results archive
 
