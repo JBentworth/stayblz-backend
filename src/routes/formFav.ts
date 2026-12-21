@@ -6,6 +6,7 @@ import { ownPerson, ownRunner, ownSearch, ownTrackBias } from "../lib/formFavOwn
 import * as idx from "../lib/formFavIndex";
 import * as hist from "../lib/formFavHistory";
 import { presentRaceMoney } from "../lib/raceMoney";
+import { ENTRIES_AHEAD_HARD_CAP } from "../lib/entriesAhead";
 
 /**
  * Stayblz Data → FormFav (signed in): racing form, results, predictions and stats from FormFav, through our server.
@@ -35,9 +36,9 @@ function date(v: string | undefined) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(v)) throw new Invalid();
   const at = Date.parse(`${v}T00:00:00Z`);
   if (Number.isNaN(at) || new Date(at).toISOString().slice(0, 10) !== v) throw new Invalid();
-  // FormFav serves 30 days back to 7 ahead; a day of slack either side covers time zones.
+  // FormFav is asked through 8 days ahead. The entries-ahead schedule may publish up to 28 days ahead.
   const today = Date.parse(new Date().toISOString().slice(0, 10) + "T00:00:00Z");
-  if (at < today - 31 * DAY || at > today + 8 * DAY) throw new Invalid();
+  if (at < today - 31 * DAY || at > today + ENTRIES_AHEAD_HARD_CAP * DAY) throw new Invalid();
   return v;
 }
 /** One value that must be in `allowed`. */
