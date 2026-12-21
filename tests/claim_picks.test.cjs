@@ -174,6 +174,8 @@ test("weekly picks keep the seven-day window, fall back to 14 days, and never pa
   assert.equal(week.picks[0].claimingLabel.includes("$20,000"), true);
   assert.equal(week.picks[0].firstDamText, null);
   assert.deepEqual(week.picks[0].notChecked, ["sales", "vet"]);
+  assert.equal(week.nearMisses.length, 0);
+  assert.equal(week.exactMatchCount, week.picks.length);
 
   const fallback = picks.selectClaimPicks([
     entry({ horseName: "Only Later", raceDate: game.addDays(today, 9), earningsToTag: 4, damBlackType: true }),
@@ -224,18 +226,67 @@ test("picks keep dam stakes labeled, drop impossible own lines, and name the cla
   assert.doesNotMatch(stalePick.scoutBrief || "", /15Feb10/);
 });
 
-test("a race contributes at most two picks, ranked by score", () => {
+test("a race contributes at most two picks, ranked by score, when the pool is large", () => {
+  const today = "2026-12-19";
+  const board = [
+    entry({ horseName: "Third", raceDate: today, raceNumber: 4, earningsToTag: 2 }),
+    entry({ horseName: "First", raceDate: today, raceNumber: 4, earningsToTag: 6, ownBlackType: true }),
+    entry({ horseName: "Second", raceDate: today, raceNumber: 4, earningsToTag: 4, damBlackType: true }),
+  ];
+  for (let i = 0; i < 18; i++) {
+    board.push(entry({
+      horseName: `Filler ${i}`,
+      raceDate: today,
+      raceNumber: 10 + i,
+      earningsToTag: 1.2,
+    }));
+  }
+  const selected = picks.selectClaimPicks(board, [], today, 20);
+  assert.deepEqual(selected.picks.filter((pick) => pick.raceNumber === 4).map((pick) => pick.horseName), ["First", "Second"]);
+  assert.equal(selected.picks.some((pick) => pick.horseName === "Third"), false);
+  assert.equal(selected.picks[0].rank, 1);
+  assert.equal(selected.picks[0].programNumber, "4");
+  assert.equal(selected.picks[0].claimBoxCutoffNote, "Drop claim ~15 min before post");
+  assert.equal(selected.picks[0].distanceSurface, "6F, Dirt");
+});
+
+test("a small pool relaxes the two-per-race cap and still includes claiming horses without a value signal", () => {
   const today = "2026-12-19";
   const selected = picks.selectClaimPicks([
     entry({ horseName: "Third", raceDate: today, raceNumber: 4, earningsToTag: 2 }),
     entry({ horseName: "First", raceDate: today, raceNumber: 4, earningsToTag: 6, ownBlackType: true }),
     entry({ horseName: "Second", raceDate: today, raceNumber: 4, earningsToTag: 4, damBlackType: true }),
+    entry({ horseName: "No Signal", raceDate: today, raceNumber: 5, purse: 10000, raceConditions: "$20,000 Claiming" }),
   ], [], today, 20);
-  assert.deepEqual(selected.picks.map((pick) => pick.horseName), ["First", "Second"]);
-  assert.equal(selected.picks[0].rank, 1);
-  assert.equal(selected.picks[0].programNumber, "4");
-  assert.equal(selected.picks[0].claimBoxCutoffNote, "Drop claim ~15 min before post");
-  assert.equal(selected.picks[0].distanceSurface, "6F, Dirt");
+  assert.deepEqual(selected.picks.filter((pick) => pick.raceNumber === 4).map((pick) => pick.horseName), ["First", "Second", "Third"]);
+  assert.equal(selected.picks.some((pick) => pick.horseName === "No Signal"), true);
+  assert.equal(selected.picks.findIndex((pick) => pick.horseName === "First") < selected.picks.findIndex((pick) => pick.horseName === "No Signal"), true);
+});
+
+test("a $0 or missing sale is omitted, and why-claim sentences start with a capital letter", () => {
+  const zero = entry({ horseName: "Zero Sale", raceDate: "2026-12-19", earningsToTag: 3, saleToTag: 2, damBlackType: true });
+  zero.value.salesHistory.maxSalePriceUsd = 0;
+  zero.value.earningsUsd = 60000;
+  const zeroPick = picks.buildClaimPick(zero, [], 1);
+  assert.equal(zeroPick.whyPills.some((pill) => /^Sold /.test(pill)), false);
+  assert.doesNotMatch(zeroPick.whySummary, /\$0/);
+  assert.doesNotMatch(zeroPick.whySummary, /past auction sale/i);
+
+  const missing = entry({ horseName: "No Sale", raceDate: "2026-12-19", earningsToTag: 3, saleToTag: 2 });
+  missing.value.salesHistory.maxSalePriceUsd = null;
+  const missingPick = picks.buildClaimPick(missing, [], 1);
+  assert.equal(missingPick.whyPills.some((pill) => /^Sold /.test(pill)), false);
+  assert.doesNotMatch(missingPick.whySummary, /past auction sale/i);
+
+  const paid = entry({ horseName: "Paid Sale", raceDate: "2026-12-19", earningsToTag: 3, saleToTag: 2, damBlackType: true, ownBlackType: true });
+  paid.value.earningsUsd = 90000;
+  const paidPick = picks.buildClaimPick(paid, [], 1);
+  assert.equal(paidPick.whyPills.some((pill) => /Sold \$90k/.test(pill)), true);
+  assert.match(paidPick.whySummary, /A past auction sale was \$90,000/);
+  const sentences = paidPick.whySummary.split(/(?<=\.)\s+/).filter(Boolean);
+  assert.equal(sentences.length >= 3, true);
+  assert.equal(sentences.every((sentence) => /^[A-Z0-9$]/.test(sentence)), true);
+  assert.doesNotMatch(paidPick.whySummary, /\. [a-z]/);
 });
 
 before(async () => {
@@ -370,7 +421,10 @@ test("picks use the same unlock gate as the board and keep the full stored scout
   const listed = await call("/api/claim-game/picks?limit=20");
   assert.equal(listed.status, 200, JSON.stringify(listed.data));
   assert.equal(listed.data.weekStart, today);
-  assert.equal(listed.data.count, 1);
+  assert.equal(listed.data.count, 2);
+  assert.equal(listed.data.updatedAt, listed.data.generatedAt);
+  assert.equal(listed.data.exactMatchCount, 2);
+  assert.deepEqual(listed.data.nearMisses, []);
   assert.equal(listed.data.picks[0].horseName, "Scout Filly");
   assert.match(listed.data.picks[0].firstDamText, /^Dam's record \(Miz Ida\):/);
   assert.match(listed.data.picks[0].firstDamText, /Miz Ida won the G3 Valley View/);
@@ -387,7 +441,8 @@ test("picks use the same unlock gate as the board and keep the full stored scout
   assert.equal(listed.data.picks[0].notChecked.includes("vet"), true);
   assert.equal(listed.data.picks[0].whyPills.length >= 2, true);
   assert.match(listed.data.picks[0].whySummary, /Scout Filly/);
-  assert.equal(listed.data.picks.some((pick) => pick.horseName === "Plain Horse"), false);
+  assert.equal(listed.data.picks.some((pick) => pick.horseName === "Plain Horse"), true);
+  assert.equal(listed.data.picks.findIndex((pick) => pick.horseName === "Scout Filly") < listed.data.picks.findIndex((pick) => pick.horseName === "Plain Horse"), true);
   const tooBig = await call("/api/claim-game/picks?limit=0");
   assert.equal(tooBig.status, 400);
 
