@@ -1,3 +1,9 @@
+# Stayblz Data Equibase parity
+
+Pre-merge `main` on 2026-12-21 was `c731f2b0ee38c50c6fa527d37aa5be372682a6c2`. Entries for the same track and date collapse `Parx`, `Parx Racing`, and `PRX` into one meeting. A meeting with no races is left out, so it cannot hide the card that has races. A FormFav meetings 400 is an empty slice and does not mark the list partial. A 422 is still an invalid lookup. A Horse Racing Nation page without a Tracks heading does not delete cards already stored. Los Alamitos free programs are read through the entries horizon. A quarter horse program is not written over a thoroughbred card. Owner, breeder, equipment, scratches, and equipment changes are copied when a source publishes them. Horse Racing Nation charts keep track condition, margin, and weight, and do not use morning line as the final odds. Turf Archive charts keep call-by-call running lines and gain jockey, trainer, owner, and exotic pools from Horse Racing Nation when the chart omitted them. A track missing from the daily results index is read from that track's results page. Harness win, place, and show dividends from FormFav are kept. No migration.
+
+To roll this back, deploy `c731f2b0ee38c50c6fa527d37aa5be372682a6c2` and reload. No tables change.
+
 # Entries & Results audit fixes
 
 Pre-merge `main` on 2026-12-21 was `869efe9`. Meetings aliases such as Parx and Parx Racing collapse to one card. A FormFav 404, or a greyhound 400, does not mark the meetings list partial. Horse Racing Nation Race 1 runners without a horse profile link stay on the card. Today's results refresh after 60 seconds. No migration.

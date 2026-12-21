@@ -46,6 +46,7 @@ const SLUGS: Record<string, string> = {
   turfway: "turfway-park",
   "parx racing": "parx-racing",
   parx: "parx-racing",
+  prx: "parx-racing",
   "philadelphia park": "parx-racing",
   "laurel park": "laurel-park",
   laurel: "laurel-park",

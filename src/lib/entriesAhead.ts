@@ -94,6 +94,8 @@ export interface AheadRunner {
   recentFigures: number[] | null;
   color?: string | null;
   owner?: string | null;
+  breeder?: string | null;
+  changes?: string | null;
   stateBred?: string | null;
   badges: { label: string; sentiment: null; detail: null }[];
 }
@@ -188,8 +190,18 @@ function cardKey(slug: string, date: string, code: "gallops" | "harness" = "gall
 }
 
 function findCard(slug: string, date: string, code?: "gallops" | "harness") {
-  if (code) return cards.get(cardKey(slug, date, code));
-  return cards.get(cardKey(slug, date, "gallops")) ?? cards.get(cardKey(slug, date, "harness"));
+  const want = hrnSlug(slug) ?? slug;
+  const codes: Array<"gallops" | "harness"> = code ? [code] : ["gallops", "harness"];
+  for (const item of codes) {
+    const direct = cards.get(cardKey(slug, date, item)) ?? cards.get(cardKey(want, date, item));
+    if (direct) return direct;
+  }
+  for (const card of cards.values()) {
+    if (card.date !== date) continue;
+    if (code && card.code !== code) continue;
+    if (hrnSlug(card.slug) === want || card.slug === want || hrnSlug(card.track) === want) return card;
+  }
+  return undefined;
 }
 
 function shift(iso: string, n: number) {
@@ -336,11 +348,14 @@ function parseRunner(row: string, claimingPrice: number | null): AheadRunner | n
     claimingPrice: scratched ? null : claimingPrice,
     weight: null,
     medication: null,
-    equipment: null,
+    equipment: decodeHtml(row.match(/data-label="[^"]*Equipment[^"]*"[^>]*>([\s\S]*?)<\/td>/i)?.[1] ?? "") || null,
+    breeder: decodeHtml(row.match(/data-label="[^"]*Breeder[^"]*"[^>]*>([\s\S]*?)<\/td>/i)?.[1] ?? "") || null,
+    changes: scratched ? "Scratched" : null,
     jockeyStats: null,
     trainerStats: null,
     recentFigures: lastFigure ? [Number(lastFigure)] : null,
     badges,
+    owner: decodeHtml(row.match(/data-label="[^"]*Owner[^"]*"[^>]*>([\s\S]*?)<\/td>/i)?.[1] ?? "") || null,
   };
 }
 
@@ -592,15 +607,29 @@ async function fetchCard(track: DayTrack, date: string, fetches: { cards: number
 
 async function enrichCard(card: AheadCard) {
   try {
-    const extras = await fetchTurfArchiveEntries(card.slug, card.date);
+    const extras = await fetchTurfArchiveEntries(hrnSlug(card.slug) ?? card.slug, card.date);
     const index = extras ? enrichmentIndex(extras) : new Map();
-    const mergedRaces = card.races.map((race) => ({
-      ...race,
-      runners: race.runners.map((runner) => {
+    const mergedRaces = card.races.map((race) => {
+      const runners = race.runners.map((runner) => {
         const extra = index.get(`${race.number}|${foldHorse(runner.name)}`);
         return applyEnrichment(runner as unknown as Record<string, unknown>, extra) as unknown as AheadRunner;
-      }),
-    }));
+      });
+      const present = new Set(runners.map((runner) => foldHorse(runner.name)));
+      for (const extra of extras ?? []) {
+        if (extra.raceNumber !== race.number || !extra.scratched || present.has(foldHorse(extra.name))) continue;
+        present.add(foldHorse(extra.name));
+        runners.push({
+          ...emptyRunner(0, extra.name),
+          number: null,
+          barrier: null,
+          scratched: true,
+          changes: extra.changes ?? "Scratched",
+          owner: extra.owner,
+          breeder: extra.breeder,
+        });
+      }
+      return { ...race, runners, runnerCount: runners.filter((runner) => !runner.scratched).length };
+    });
     const stored = await storedRunnerFacts(
       mergedRaces.flatMap((race) => race.runners.map((runner) => ({ name: runner.name, sire: runner.sire, dam: runner.dam }))),
       card.date,
@@ -615,6 +644,7 @@ async function enrichCard(card: AheadCard) {
           ...runner,
           dam: runner.dam ?? facts?.dam ?? null,
           damSire: runner.damSire ?? facts?.damSire ?? null,
+          breeder: runner.breeder ?? facts?.breeder ?? null,
           sire: runner.sire ?? facts?.sire ?? null,
           age,
           sex: storedSex ?? sexFromRaceConditions(race.conditions, age) ?? null,
@@ -655,6 +685,8 @@ function emptyRunner(number: number, name: string): AheadRunner {
     weight: null,
     medication: null,
     equipment: null,
+    breeder: null,
+    changes: null,
     jockeyStats: null,
     trainerStats: null,
     recentFigures: null,
@@ -790,7 +822,7 @@ async function saveExtra(card: AheadCard) {
 /** Los Alamitos, Meadowlands, and Mohawk. Each source is isolated from the others and from Horse Racing Nation. */
 async function refreshExtraCards() {
   const today = entriesAheadToday();
-  const through = shift(today, 7);
+  const through = shift(today, ENTRIES_AHEAD_HARD_CAP);
   try {
     const listed = await fetchLosAlamitosIndex();
     const dates = listed.length
@@ -801,8 +833,11 @@ async function refreshExtraCards() {
         const program = await fetchLosAlamitosProgram(date);
         if (!program) continue;
         const races = programToRaces(program, trackTimezone("los-alamitos", "us"));
+        if (!races.length) continue;
         const existing = findCard("los-alamitos", date, "gallops");
-        if (existing) await saveExtra({ ...existing, races: mergeProgram(existing, races), at: clock().getTime(), source: existing.source });
+        if (existing && existing.source !== "los-alamitos" && !existing.races.some((race) => /y$/i.test(race.distance ?? ""))) {
+          await saveExtra({ at: clock().getTime(), slug: "los-alamitos-qh", date, country: "us", track: "Los Alamitos Quarter Horse", races, code: "gallops", source: "los-alamitos" });
+        } else if (existing) await saveExtra({ ...existing, races: mergeProgram(existing, races), at: clock().getTime(), source: existing.source });
         else await saveExtra({ at: clock().getTime(), slug: "los-alamitos", date, country: "us", track: "Los Alamitos", races, code: "gallops", source: "los-alamitos" });
       } catch {
         // One missing Los Alamitos PDF does not stop the other days.
@@ -925,8 +960,11 @@ async function run(): Promise<RefreshStats> {
     scans.set(date, scan);
     await persistScan(date, scan);
     const listed = new Set(tracks.map((track) => track.slug));
-    for (const [key, card] of [...cards.entries()]) {
-      if (card.date === date && card.source === "hrn" && !listed.has(card.slug)) cards.delete(key);
+    // A page without the tracks heading is not an empty day. Leave the cards already stored.
+    if (/<h2>\s*Tracks\s*<\/h2>/i.test(html)) {
+      for (const [key, card] of [...cards.entries()]) {
+        if (card.date === date && card.source === "hrn" && !listed.has(card.slug)) cards.delete(key);
+      }
     }
     await mapPool(tracks, (track) => fetchCard(track, date, fetches));
     stats.cardFetches = fetches.cards;
@@ -993,16 +1031,36 @@ export function aheadMeetingKey(meeting: { date?: unknown; raceCode?: unknown; s
   return `${meeting.date}|${meeting.raceCode}|${slug}`;
 }
 
+/** Races the meetings list can show. A listed track with no race, or every race scratched down to nobody, is empty. */
+export function meetingRaceCount(meeting: { races?: unknown }) {
+  if (!Array.isArray(meeting.races)) return 0;
+  return meeting.races.filter((race) => {
+    if (!race || typeof race !== "object") return false;
+    const runners = (race as { runners?: unknown }).runners;
+    if (typeof runners === "number") return runners > 0;
+    if (Array.isArray(runners)) return runners.some((runner) => runner && typeof runner === "object" && String((runner as { name?: unknown }).name ?? "").trim());
+    return true;
+  }).length;
+}
+
+function richerMeeting(current: Record<string, unknown>, next: Record<string, unknown>) {
+  return meetingRaceCount(next) > meetingRaceCount(current) ? next : current;
+}
+
 function dedupeMeetings(rows: Array<Record<string, unknown>>) {
-  const seen = new Set<string>();
-  const out: Array<Record<string, unknown>> = [];
+  const byKey = new Map<string, Record<string, unknown>>();
+  const order: string[] = [];
   for (const meeting of rows) {
     const key = aheadMeetingKey(meeting);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    out.push(meeting);
+    const prev = byKey.get(key);
+    if (!prev) {
+      byKey.set(key, meeting);
+      order.push(key);
+      continue;
+    }
+    byKey.set(key, richerMeeting(prev, meeting));
   }
-  return out;
+  return order.map((key) => byKey.get(key)!).filter((meeting) => meetingRaceCount(meeting) > 0);
 }
 
 /** Add thoroughbred meetings FormFav did not already return. Past days and an off flag stay as they were. */
@@ -1033,11 +1091,11 @@ export async function aheadRace(where: { date: string; track: string; race: numb
   const country = aheadCountry("", where.track);
   if (!country) return null;
   const code = where.raceCode === "harness" ? "harness" : "gallops";
-  const key = cardKey(where.track, where.date, code);
-  let card = cards.get(key);
+  const key = cardKey(hrnSlug(where.track) ?? where.track, where.date, code);
+  let card = findCard(where.track, where.date, code);
   if (!card) {
     await loadStored(where.date, where.date);
-    card = cards.get(key);
+    card = findCard(where.track, where.date, code);
   }
   const missedAt = misses.get(key) ?? 0;
   if (code === "gallops" && (!card || !cardFresh(where.date, where.track)) && clock().getTime() - missedAt >= MISS_MS) {
@@ -1104,6 +1162,8 @@ export async function aheadRace(where: { date: string; track: string; race: numb
       damSire: runner.damSire ?? null,
       medication: runner.medication ?? null,
       equipment: runner.equipment ?? null,
+      breeder: runner.breeder ?? null,
+      changes: runner.changes ?? null,
       jockeyStats: runner.jockeyStats ?? null,
       trainerStats: runner.trainerStats ?? null,
       recentFigures: runner.recentFigures ?? null,
@@ -1125,10 +1185,10 @@ export async function attachAheadDetails<T extends { form?: { runners?: Array<Re
 ): Promise<T> {
   if (!entriesAheadOn() || !body.form?.runners?.length) return body;
   const code = where.raceCode === "harness" ? "harness" : "gallops";
-  let card = where.raceCode ? cards.get(cardKey(where.track, where.date, code)) : findCard(where.track, where.date);
+  let card = findCard(where.track, where.date, where.raceCode ? code : undefined);
   if (!card) {
     await loadStored(where.date, where.date);
-    card = where.raceCode ? cards.get(cardKey(where.track, where.date, code)) : findCard(where.track, where.date);
+    card = findCard(where.track, where.date, where.raceCode ? code : undefined);
   }
   const race = card?.races.find((item) => item.number === where.race);
   if (!race) return body;
@@ -1145,6 +1205,10 @@ export async function attachAheadDetails<T extends { form?: { runners?: Array<Re
       age: runner.age ?? extra.age ?? null,
       medication: runner.medication ?? extra.medication ?? null,
       equipment: runner.equipment ?? extra.equipment ?? null,
+      owner: runner.owner ?? extra.owner ?? null,
+      breeder: runner.breeder ?? extra.breeder ?? null,
+      changes: runner.changes ?? extra.changes ?? null,
+      scratched: runner.scratched === true || extra.scratched === true,
       claimingPrice: runner.claimingPrice ?? extra.claimingPrice ?? null,
       jockeyStats: runner.jockeyStats ?? extra.jockeyStats ?? null,
       trainerStats: runner.trainerStats ?? extra.trainerStats ?? null,

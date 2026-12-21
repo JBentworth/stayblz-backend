@@ -304,7 +304,8 @@ async function fetchUrlOnce(url: string): Promise<any> {
     }
   }
   if (res.status === 404) throw new FormFavError(404);
-  if (res.status === 400 || res.status === 422) throw new FormFavError(400);
+  if (res.status === 400) throw new FormFavError(400);
+  if (res.status === 422) throw new FormFavError(422);
   const reason = outageReason(res.status);
   if (res.status === 429) quotaUntil = Date.now() + retryAfterMs(res);
   if (saved) return useSaved(url, saved, true);
@@ -606,8 +607,10 @@ function savedStamp(parts: Array<{ saved?: boolean; stale?: boolean; savedAt?: s
  * carries the date, code and zone FormFav knows it by, which is what opening one of its races needs.
  * Some lookups failing still returns the rest (`partial: true`). A failed lookup is filled from a saved FormFav body
  * or the catalog when one was stored. All failing, with nothing saved, is an error.
- * A 404 is an empty day, code, or zone. Greyhounds with no North American meetings may also answer 400.
- * Those answers do not set `partial`. Far-future days past the FormFav window are not asked of FormFav.
+ * A 404 is an empty day, code, or zone. A 400 is the same: FormFav has no card for that slice
+ * (greyhounds with no North American meetings, or a code and day it does not publish).
+ * Those answers do not set `partial`. One failed slice does not remove cards the other slices returned.
+ * Far-future days past the FormFav window are not asked of FormFav.
  */
 function ownJob(
   own: Awaited<ReturnType<typeof ownMeetings>>,
@@ -671,8 +674,7 @@ export async function meetings(q: MeetingsQuery) {
         (value) => ({ status: "fulfilled" as const, value, job }),
         (reason) => {
           // FormFav has no card for this day, code, or zone. That is not a failed load.
-          const emptyGreyhounds = job.raceCode === "greyhounds" && reason instanceof FormFavError && reason.status === 400;
-          if (reason instanceof FormFavError && (reason.status === 404 || emptyGreyhounds)) {
+          if (reason instanceof FormFavError && (reason.status === 404 || reason.status === 400)) {
             return { status: "fulfilled" as const, value: { date: job.date, raceCode: job.raceCode, meetings: [] }, job };
           }
           return { status: "rejected" as const, reason, job };

@@ -223,3 +223,159 @@ test("today's results refresh after one minute, including a track that already h
   assert.equal(list.status, 200);
   assert.equal(fetched.filter((url) => url.includes("turfarchive.com/results/2026-12-20")).length, 3);
 });
+
+test("HRN charts keep track condition, margins, and weights, and do not use morning line as final odds", () => {
+  const html = `<h1>Oaklawn Park Entries & Results</h1>
+    <a id="race-1">Oaklawn Park Race #1</a>
+    <div class="race-distance">6F, Dirt, Fast, Allowance</div>
+    <div class="race-with-results">
+      <table class="table-entries"><tr>
+        <td data-label="Program Number: 4">4</td>
+        <td data-label="Post Position">4</td>
+        <td data-label="Horse / Sire"><a class="horse-link">Plaza Cue</a><p>Sky Mesa</p></td>
+        <td data-label="Trainer / Jockey"><p>Kenneth McPeek</p><p>Emmanuel Esquivel</p></td>
+        <td data-label="Owner">Exline-Border Racing</td>
+        <td data-label="Weight">122 lb</td>
+        <td data-label="Margin">1 1/4 lengths</td>
+        <td data-label="Final Odds">5.2</td>
+        <td data-label="Morning Line Odds"><p>5/2</p></td>
+        <td data-label="Scratched?"></td>
+      </tr><tr>
+        <td data-label="Program Number: 2">2</td>
+        <td data-label="Post Position">2</td>
+        <td data-label="Horse / Sire"><h4>Also Eligible</h4><p>Other</p></td>
+        <td data-label="Trainer / Jockey"><p>Peter Miller</p><p>Ramon Vazquez</p></td>
+        <td data-label="Owner">Hidden Owner</td>
+        <td data-label="Weight">118 lbs</td>
+        <td data-label="Morning Line Odds"><p>8/1</p></td>
+        <td data-label="Scratched?">Scratched</td>
+      </tr></table>
+      <table class="table-payouts"><tr>
+        <td>Plaza Cue (103*)</td><td><img alt="4" /></td><td>$6.20</td><td>$3.20</td><td>$2.60</td>
+      </tr></table>
+      <div class="race-also-rans">Also rans: Also Eligible</div>
+    </div>`;
+  const race = parse.parseHrnResults(html, "2026-12-20", "oaklawn-park", "Oaklawn Park")[0];
+  assert.equal(race.trackCondition, "Fast");
+  assert.equal(race.surface, "dirt");
+  assert.equal(race.raceClass, "Allowance");
+  const winner = race.finishingOrder[0];
+  assert.equal(winner.name, "Plaza Cue");
+  assert.equal(winner.odds, "5.2");
+  assert.notEqual(winner.odds, "5/2");
+  assert.equal(winner.margin, "1 1/4");
+  assert.equal(winner.weight, "122 lb");
+  assert.equal(winner.owner, "Exline-Border Racing");
+  assert.equal(winner.jockey, "Emmanuel Esquivel");
+  assert.equal(winner.trainer, "Kenneth McPeek");
+  const fourth = race.finishingOrder.find((row) => row.name === "Also Eligible");
+  assert.equal(fourth.jockey, "Ramon Vazquez");
+  assert.equal(fourth.trainer, "Peter Miller");
+  assert.equal(fourth.owner, "Hidden Owner");
+  assert.equal(fourth.weight, "118 lb");
+  assert.equal(fourth.odds, null);
+  const gulfstream = parse.parseHrnResults(HRN, "2026-12-20", "gulfstream-park", "Gulfstream Park")[0];
+  assert.equal(gulfstream.finishingOrder[0].odds, null);
+});
+
+test("running lines, 4th-place connections, and missing exotic pools survive a Turf Archive plus HRN merge", () => {
+  const turf = `<section class="trk-card" id="parx-racing"><span class="trk-title">Parx Racing <span class="trk-code">(PRX)</span></span>
+    <details class="rc-acc"><span class="rc-num">R1</span><span class="rc-desc">6f <abbr title="Dirt">D</abbr></span>
+    <div class="rc-meta-bar">Claiming · Fast · $20,000</div>
+    <table class="rc-tote"><tr>
+      <td class="col-fin pos">1</td><td><span class="sc sc-1">1</span><div class="h-name">Alpha</div><div class="h-sub">122 lb · Owner One</div><div class="h-sire">Sire</div></td>
+      <td><span class="jt-j"><span class="p-full">Jockey One</span></span><span class="jt-t"><span class="p-full">Trainer One</span></span></td>
+      <td class="col-pay pay-w">$4.00</td><td class="col-pay pay-p">$3.00</td><td class="col-pay pay-s">$2.40</td>
+    </tr><tr>
+      <td class="col-fin pos">2</td><td><span class="sc sc-2">2</span><div class="h-name">Bravo</div><div class="h-sub">118 lb · Owner Two</div></td>
+      <td><span class="jt-j"><span class="p-full">Jockey Two</span></span><span class="jt-t"><span class="p-full">Trainer Two</span></span></td>
+      <td class="col-pay pay-w"></td><td class="col-pay pay-p">$4.00</td><td class="col-pay pay-s">$3.00</td>
+    </tr><tr>
+      <td class="col-fin pos">3</td><td><span class="sc sc-3">3</span><div class="h-name">Charlie</div><div class="h-sub">116 lb · Owner Three</div></td>
+      <td><span class="jt-j"><span class="p-full">Jockey Three</span></span><span class="jt-t"><span class="p-full">Trainer Three</span></span></td>
+      <td class="col-pay pay-w"></td><td class="col-pay pay-p"></td><td class="col-pay pay-s">$3.20</td>
+    </tr></table>
+    <table class="rc-calls-t"><tr><th>Fin</th><th>Horse</th><th>St</th><th>1/4</th><th>1/2</th><th>Str</th><th>Fin</th><th>Margin</th><th>Odds</th></tr>
+      <tr><td>1</td><td>Alpha</td><td>1</td><td>1</td><td>1</td><td>1</td><td>1</td><td>by 2</td><td>1.80*</td></tr>
+      <tr><td>2</td><td>Bravo</td><td>2</td><td>2</td><td>2</td><td>2</td><td>2</td><td>2</td><td>4.40</td></tr>
+      <tr><td>3</td><td>Charlie</td><td>3</td><td>4</td><td>3</td><td>3</td><td>3</td><td>3</td><td>6.10</td></tr>
+      <tr><td>4</td><td>Delta</td><td>4</td><td>3</td><td>4</td><td>4</td><td>4</td><td>5</td><td>9.80</td></tr>
+    </table>
+    <div class="ex-tile"><div class="ex-top"><span class="ex-name">Exacta <span class="ex-base">$2</span></span><span class="ex-amt">$12.00</span></div><div class="ex-nums">1-2</div></div>
+    </details></section>`;
+  const chart = parse.parseTurfArchiveDay(turf, "2026-12-21").find((race) => race.raceNumber === 1);
+  assert.equal(chart.finishingOrder.length, 4);
+  assert.equal(chart.finishingOrder[3].name, "Delta");
+  assert.equal(chart.finishingOrder[3].jockey, null);
+  assert.deepEqual(chart.finishingOrder[0].pointsOfCall.map((point) => point.call), ["St", "1/4", "1/2", "Str", "Fin"]);
+  assert.equal(chart.finishingOrder[0].pointsOfCall[0].position, "1");
+  assert.equal(chart.finishingOrder[0].running.length, 5);
+  const hrn = {
+    ...chart,
+    source: "hrn",
+    exoticPayouts: [
+      { betType: "Superfecta", base: "$2", combo: "1-2-3-4", payout: "$80.00", pool: "$1,000.00" },
+      { betType: "Pick 3", base: "$2", combo: "1-2-3", payout: "$40.00", pool: null },
+      { betType: "Exacta", base: "$2", combo: "1-2", payout: "$9.00", pool: null },
+    ],
+    finishingOrder: chart.finishingOrder.map((runner, index) => ({
+      ...runner,
+      jockey: runner.jockey ?? `Jockey ${index + 1}`,
+      trainer: runner.trainer ?? `Trainer ${index + 1}`,
+      owner: runner.owner ?? `Owner ${index + 1}`,
+      pointsOfCall: null,
+      running: null,
+    })),
+  };
+  const merged = parse.mergeCharts(chart, hrn);
+  assert.equal(merged.finishingOrder[3].jockey, "Jockey 4");
+  assert.equal(merged.finishingOrder[3].trainer, "Trainer 4");
+  assert.equal(merged.finishingOrder[3].owner, "Owner 4");
+  assert.equal(merged.finishingOrder[0].jockey, "Jockey One");
+  assert.equal(merged.finishingOrder[0].owner, "Owner One");
+  assert.equal(merged.finishingOrder[0].pointsOfCall[1].call, "1/4");
+  assert.equal(merged.finishingOrder[3].pointsOfCall[1].position, "3");
+  assert.ok(merged.exoticPayouts.some((row) => row.betType === "Exacta" && row.payout === "$12.00"));
+  assert.ok(merged.exoticPayouts.some((row) => row.betType === "Superfecta"));
+  assert.ok(merged.exoticPayouts.some((row) => row.betType === "Pick 3"));
+  assert.equal(merged.exoticPayouts.filter((row) => parse.exoticKey(row.betType) === "exacta").length, 1);
+});
+
+test("a missed daily index falls back to the track page and harness win place show is kept", async () => {
+  const index = require("../dist/lib/formFavIndex");
+  const wps = index.wpsFromDividends(
+    [
+      { pool: "Win", combination: [2], dividend: 8.8 },
+      { pool: "Place", combination: [2], dividend: 4.4 },
+      { pool: "Show", combination: [2], dividend: 3.2 },
+      { pool: "Exacta", combination: [2, 4], dividend: 22 },
+    ],
+    [{ name: "Lazarus Star", number: 2 }],
+  );
+  assert.deepEqual(wps, [{ program: 2, horse: "Lazarus Star", win: 8.8, place: 4.4, show: 3.2 }]);
+
+  archive.resetResultsArchive();
+  archive.setResultsArchiveClock(() => new Date("2026-12-21T18:00:00Z"));
+  const trackPage = `<h1>Laurel Park Results</h1><section id="race-1"><span class="rc-num">R1</span><span class="rc-desc">6f <abbr title="Dirt">D</abbr></span>
+    <div class="rc-meta-bar">Allowance · Fast · $30,000</div>
+    <table class="rc-tote"><tr><td class="col-fin pos">1</td><td><span class="sc sc-1">1</span><div class="h-name">Laurel Winner</div><div class="h-sub">120 lb · Laurel Owner</div></td>
+      <td><span class="jt-j"><span class="p-full">Laurel Jockey</span></span><span class="jt-t"><span class="p-full">Laurel Trainer</span></span></td>
+      <td class="col-pay pay-w">$5.00</td><td class="col-pay pay-p">$3.00</td><td class="col-pay pay-s">$2.20</td></tr></table>
+    </section>`;
+  archive.setResultsArchiveFetch(async (url) => {
+    fetched.push(String(url));
+    if (String(url) === "https://turfarchive.com/results/2026-12-20/") return html("<html><title>Results</title></html>");
+    if (String(url) === "https://entries.horseracingnation.com/entries-results/2026-12-20") {
+      return html(`<tr><td><a href="/entries-results/laurel-park/2026-12-20">Laurel Park</a></td></tr>`);
+    }
+    if (String(url) === "https://turfarchive.com/tracks/laurel-park/2026-12-20/") return html(trackPage);
+    if (String(url) === "https://playmeadowlands.com/race-day-information/results/") return html(MEADOW);
+    return html("missing", 404);
+  });
+  await archive.refreshResultsArchive(["2026-12-20"]);
+  const body = await (await get("/api/stayblz-data/results/2026-12-20/laurel-park")).json();
+  assert.equal(body.races[0].finishingOrder[0].name, "Laurel Winner");
+  assert.equal(body.races[0].finishingOrder[0].jockey, "Laurel Jockey");
+  assert.equal(body.races[0].trackCondition, "Fast");
+  assert.ok(fetched.includes("https://turfarchive.com/tracks/laurel-park/2026-12-20/"));
+});

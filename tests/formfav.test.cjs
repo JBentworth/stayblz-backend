@@ -226,6 +226,12 @@ test('meetings: a 404 or empty greyhound day is not a partial list', async () =>
   const none = await json('/meetings?from=' + iso(-6) + '&race_codes=gallops&timezones=America/New_York');
   assert.equal(none.partial, false);
   assert.deepEqual(none.meetings, []);
+  formFav.clearFormFavReadCache();
+  answers['/v1/form/meetings'] = (u) => (u.searchParams.get('race_code') === 'gallops' ? reply(400, { detail: 'no card' }) : meetings(u));
+  const gallopsEmpty = await json('/meetings?from=' + iso(1) + '&race_codes=gallops,harness&timezones=America/New_York');
+  assert.equal(gallopsEmpty.partial, false);
+  assert.ok(gallopsEmpty.meetings.some((meeting) => meeting.slug === 'mohawk'));
+  assert.equal(gallopsEmpty.meetings.some((meeting) => meeting.raceCode === 'gallops'), false);
 });
 
 test('a race combines form, predictions and results (missing results → null)', async () => {
