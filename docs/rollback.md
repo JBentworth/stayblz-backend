@@ -1,3 +1,9 @@
+# Horse-follow and care notification links
+
+Pre-merge `main` on 2026-12-21 was `8215815bf358fccc329214ccc2b7d3ad7d28d5d0`. A horse-follow prompt for a race-data horse with no racing-record match opens `/h/` plus the existing `ff_` share id and `?promptFollow=1`. Registry membership reminders open `/account/preferences`. Staff care alerts open `/administration`. Member transfer alerts still open `/care/transfers`. No migration.
+
+To roll this back, deploy `8215815bf358fccc329214ccc2b7d3ad7d28d5d0` and reload. No tables change.
+
 # Claim Game track trainers flag workflows
 
 Pre-merge `main` on 2026-12-21 was `812f7160bd1bb59ccc732b5ac4c7272707e12fa7`. Actions → "Turn on Claim Game track trainers" sets `FEATURE_CLAIM_GAME_TRACK_TRAINERS=on` in the API server `.env`, reloads pm2, and fails unless `GET /api/features` then reports `claimGameTrackTrainers: true`. Actions → "Turn off Claim Game track trainers" sets that same line to `off` and fails unless the flag then reports false. Both run only when started by hand. Each run copies `.env` first and changes no other flag. This change does not start either workflow.

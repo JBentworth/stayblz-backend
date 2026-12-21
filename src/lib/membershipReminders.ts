@@ -31,7 +31,7 @@ export async function remindMemberships(today = new Date()) {
       to: [row.account_id],
       title: which === 7 ? "Registry membership expires in 7 days" : "Registry membership expires in 30 days",
       body: `Your ${row.registry} membership expires on ${expiresOn}. Renew it with the registry. Stayblz does not take payment for it.`,
-      link: "/account/registry-memberships",
+      link: "/account/preferences",
       ref: `membership-${which}:${row.id}:${expiresOn}`,
       push: false,
     });

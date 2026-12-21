@@ -158,7 +158,12 @@ test("adding a horse to Virtual Stable prompts with that horse's page", async ()
   assert.ok(prompted >= 1);
   const [saved] = (await alerts(ben, "horse_discovery")).rows;
   assert.ok(saved);
-  assert.equal(saved.link, "/formfav/horse?name=Sea%20Biscuit&code=gallops&promptFollow=1");
+  const shareId = formfavShareId({ code: "gallops", name: "Sea Biscuit" });
+  assert.equal(saved.link, `/h/${shareId}?promptFollow=1`);
+  assert.match(saved.link, /^\/h\/ff_/);
+  const decoded = JSON.parse(Buffer.from(shareId.slice(3), "base64url").toString("utf8"));
+  assert.equal(decoded.name, "Sea Biscuit");
+  assert.equal(decoded.code, "gallops");
   assert.match(saved.body, /Virtual Stable/);
   assert.equal((await alerts(ann, "horse_discovery")).rows.length, 0, "already tracks that race-data horse");
 
@@ -172,6 +177,28 @@ test("adding a horse to Virtual Stable prompts with that horse's page", async ()
   assert.match(routed.body, /Virtual Stable/);
   assert.equal(routed.link, `/racing/horses/${horseB}?promptFollow=1`);
   assert.equal((await alerts(ann, "horse_discovery")).rows.length, 0, "already follows that racing horse");
+});
+
+test("a race-data follow prompt opens the public share page and the id decodes to that horse", async () => {
+  await db.query("delete from horse_discovery_receipts");
+  await db.query("delete from chat_alerts where kind='horse_discovery'");
+  const prompted = await runHorseDiscovery({
+    actor: dan,
+    verb: "followed",
+    name: "Harness Discovery",
+    formfavKey: "harness|harness discovery",
+    formfavName: "Harness Discovery",
+    formfavCode: "harness",
+  });
+  assert.ok(prompted >= 1);
+  const [saved] = (await alerts(ben, "horse_discovery")).rows;
+  assert.ok(saved);
+  assert.match(saved.link, /^\/h\/ff_/);
+  assert.match(saved.link, /\?promptFollow=1$/);
+  const id = saved.link.slice("/h/".length).split("?")[0];
+  const decoded = JSON.parse(Buffer.from(id.slice(3), "base64url").toString("utf8"));
+  assert.equal(decoded.name, "Harness Discovery");
+  assert.equal(decoded.code, "harness");
 });
 
 test("dashboard growth uses real follows, visits, checklist state, and referrals", async () => {
