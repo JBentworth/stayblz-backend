@@ -1,5 +1,7 @@
 const { test, before, after, describe } = require("node:test");
 const assert = require("node:assert/strict");
+// Today in Utah: scoring only looks at races that have been run in the last few weeks.
+const raceDay = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Denver" }).format(new Date());
 const { installDatabase } = require("./support/pgrest.cjs");
 process.env.SUPABASE_URL = "http://127.0.0.1:1";
 process.env.SUPABASE_SECRET_KEY = "test-only";
@@ -47,7 +49,7 @@ describe("Stayblz AI race briefing", { concurrency: 1 }, () => {
     await db.query("update accounts set email=$2, first_name='Jay', last_name='Admin', platform_role='admin' where id=$1", [jay, "jay@example.test"]);
     const track = (await db.query("insert into racing_tracks (code, name, country, breed) values ('LRC', 'Los Alamitos', 'US', 'quarter_horse') returning id")).rows[0].id;
     const day = (await db.query(
-      "insert into racing_days (track_id, race_date, status, published_at) values ($1, '2026-12-20', 'published', now()) returning id",
+      `insert into racing_days (track_id, race_date, status, published_at) values ($1, '${raceDay}', 'published', now()) returning id`,
       [track],
     )).rows[0].id;
     raceId = (await db.query(
@@ -84,7 +86,7 @@ describe("Stayblz AI race briefing", { concurrency: 1 }, () => {
     )).rows[0].id;
     await db.query(
       `insert into claim_game_value_entries (report_id, entry_key, horse_name, tier, sort_index, track_name, race_date, race_number, claiming_price, sire, dam, dam_sire, record_text, earnings_usd, own_black_type_text, first_dam)
-       values ($1, 'papered-mare-brief', 'Papered Mare', 'Under $10k', 1, 'Los Alamitos', '2026-12-20', 3, 8000, 'Real Sire', 'Real Dam', 'Real Damsire', '4-1-1-0', 22000, 'Stakes placed on file.', '{"dam_record":"8-2-1-1","dam_earnings_usd":41000,"dam_black_type_text":"Dam stakes placed on file.","dam_produce_note":"One winner from two foals on file."}')`,
+       values ($1, 'papered-mare-brief', 'Papered Mare', 'Under $10k', 1, 'Los Alamitos', '${raceDay}', 3, 8000, 'Real Sire', 'Real Dam', 'Real Damsire', '4-1-1-0', 22000, 'Stakes placed on file.', '{"dam_record":"8-2-1-1","dam_earnings_usd":41000,"dam_black_type_text":"Dam stakes placed on file.","dam_produce_note":"One winner from two foals on file."}')`,
       [report],
     );
     await db.query(
@@ -157,7 +159,7 @@ describe("Stayblz AI race briefing", { concurrency: 1 }, () => {
         notChecked: [],
       },
     };
-    const race = await call({ trackName: "Los Alamitos", raceDate: "2026-12-20", raceNumber: 3, mode: "pre_race" });
+    const race = await call({ trackName: "Los Alamitos", raceDate: raceDay, raceNumber: 3, mode: "pre_race" });
     assert.equal(race.status, 200, JSON.stringify(race.data));
     assert.equal(race.data.summary, "Papered Mare is on the stored card.");
     assert.equal(race.data.disclosure, DISCLOSURE);
@@ -211,7 +213,7 @@ describe("Stayblz AI race briefing", { concurrency: 1 }, () => {
         notChecked: [],
       },
     };
-    const race = await call({ trackName: "Los Alamitos", raceDate: "2026-12-20", raceNumber: 3, mode: "post_race" });
+    const race = await call({ trackName: "Los Alamitos", raceDate: raceDay, raceNumber: 3, mode: "post_race" });
     assert.equal(race.status, 200, JSON.stringify(race.data));
     assert.ok(race.data.modelTrackRecord);
     assert.equal(race.data.modelTrackRecord.gradedRaces >= 1, true);
@@ -223,7 +225,7 @@ describe("Stayblz AI race briefing", { concurrency: 1 }, () => {
     process.env.STAYBLZ_AI_WEB_SEARCH = "on";
     scripted = { json: { headline: "Search note.", briefing: "Stored card plus a public note.", notChecked: [] } };
     const before = calls.length;
-    const race = await call({ trackName: "Los Alamitos", raceDate: "2026-12-20", raceNumber: 3, mode: "pre_race" });
+    const race = await call({ trackName: "Los Alamitos", raceDate: raceDay, raceNumber: 3, mode: "pre_race" });
     assert.equal(race.status, 200, JSON.stringify(race.data));
     const search = calls.slice(before).find((item) => item.url.endsWith("/responses"));
     assert.ok(search, "expected a web search call");
@@ -231,4 +233,12 @@ describe("Stayblz AI race briefing", { concurrency: 1 }, () => {
     assert.equal(lastFacts().publicNotes, "Public note from a non-Equibase page.");
     delete process.env.STAYBLZ_AI_WEB_SEARCH;
   });
+});
+
+test("a pick without a program number is never counted as a hit by number", () => {
+  const { samePick } = require("../dist/lib/stayblzAiOutcomes");
+  assert.equal(samePick({ horseName: "Red Oak", programNumber: null }, { horseName: "Blue Ash", programNumber: null }), false);
+  assert.equal(samePick({ horseName: "Red Oak", programNumber: "4" }, { horseName: "Blue Ash", programNumber: "4" }), true);
+  assert.equal(samePick({ horseName: "Red Oak", programNumber: null }, { horseName: " red oak ", programNumber: "2" }), true);
+  assert.equal(samePick(null, undefined), false);
 });
