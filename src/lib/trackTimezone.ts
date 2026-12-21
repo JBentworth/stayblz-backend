@@ -75,6 +75,19 @@ const ZONES: Record<string, string> = {
   "assiniboia-downs": "America/Winnipeg",
 };
 
+/** Zones a North American track can publish. The meetings query still uses only New York and Los Angeles. */
+export const TRACK_TIMEZONES = [
+  "America/New_York",
+  "America/Chicago",
+  "America/Denver",
+  "America/Phoenix",
+  "America/Los_Angeles",
+  "America/Toronto",
+  "America/Vancouver",
+  "America/Edmonton",
+  "America/Winnipeg",
+] as const;
+
 function fold(value: string) {
   return value
     .trim()

@@ -11,9 +11,9 @@
  * FormFav call, and the races, entries and people in it are upserted. Tests never reach FormFav (see setFormFavFetch).
  */
 import { noteFormFavResponse } from "./formFavArchive";
-import { aheadRace, attachAheadDetails, ENTRIES_AHEAD_RANGE_DAYS, FORMFAV_FETCH_AHEAD_DAYS, mergeEntriesAhead } from "./entriesAhead";
+import { aheadRace, attachAheadDetails, ENTRIES_AHEAD_RANGE_DAYS, entriesAheadToday, FORMFAV_FETCH_AHEAD_DAYS, mergeEntriesAhead } from "./entriesAhead";
 import { entriesAheadOn } from "./features";
-import { applyHrnMeetings, applyHrnRace } from "./hrnRaceMoney";
+import { applyHrnMeetings, applyHrnRace, canonicalTrackName } from "./hrnRaceMoney";
 import { applyFormFavCardFields, attachStoredCardFields } from "./formFavCardFields";
 import { catalogMeetings, catalogRace, ownMeetings, racingRace, readSavedResponse, type SavedBody } from "./formFavSaved";
 import { moneyAmount, presentRaceMoney, purseFromFormFav, resolveClaiming } from "./raceMoney";
@@ -495,6 +495,10 @@ export const COUNTRIES = ["us", "ca"] as const;
  */
 export const isNorthAmerica = (country: unknown) => typeof country === "string" && ["us", "ca", "usa", "can"].includes(country.trim().toLowerCase());
 export const TIMEZONES = ["America/New_York", "America/Los_Angeles"] as const;
+/** FormFav only files a card under New York or Los Angeles. A track zone is asked as New York. */
+export function formFavTimezone(zone: string) {
+  return (TIMEZONES as readonly string[]).includes(zone) ? zone : "America/New_York";
+}
 export const RACE_CODES = ["gallops", "harness", "greyhounds"] as const;
 /** Longest range of days one request may cover while the entries-ahead flag is off. */
 export const MAX_RANGE_DAYS = 7;
@@ -606,8 +610,10 @@ function savedStamp(parts: Array<{ saved?: boolean; stale?: boolean; savedAt?: s
  * carries the date, code and zone FormFav knows it by, which is what opening one of its races needs.
  * Some lookups failing still returns the rest (`partial: true`). A failed lookup is filled from a saved FormFav body
  * or the catalog when one was stored. All failing, with nothing saved, is an error.
- * A 404 is an empty day, code, or zone. Greyhounds with no North American meetings may also answer 400.
- * Those answers do not set `partial`. Far-future days past the FormFav window are not asked of FormFav.
+ * A 404, 400, or 422 is an empty day, code, or zone for every breed. Those answers do not set `partial`.
+ * A greyhound outage does not set `partial` either. Another outage sets it only when that day and code
+ * still have no meetings after Horse Racing Nation and stored cards are merged in.
+ * Far-future days past the FormFav window are not asked of FormFav.
  */
 function ownJob(
   own: Awaited<ReturnType<typeof ownMeetings>>,
@@ -644,6 +650,21 @@ function heldCatalogJob(
   return { date: job.date, raceCode: job.raceCode, meetings: rows, saved: true as const, stale: decision.stale, savedAt };
 }
 
+function meetingsArePartial(
+  failed: Array<{ job: Where; reason: unknown }>,
+  missed: Array<{ job: Where }>,
+  meetings: Array<{ date?: string; raceCode?: string }>,
+) {
+  const gaps = [...missed, ...failed.filter((row) => !(row.reason instanceof FormFavError))];
+  const today = entriesAheadToday();
+  return gaps.some((row) => {
+    if (row.job.raceCode === "greyhounds") return false;
+    if (meetings.some((meeting) => meeting.date === row.job.date && meeting.raceCode === row.job.raceCode)) return false;
+    // A later day that already has meetings is not an incomplete landing list.
+    return !(row.job.date > today && meetings.some((meeting) => meeting.date === row.job.date));
+  });
+}
+
 export async function meetings(q: MeetingsQuery) {
   const jobs: Where[] = [];
   const utcToday = new Date().toISOString().slice(0, 10);
@@ -670,9 +691,8 @@ export async function meetings(q: MeetingsQuery) {
       return meetingsOn(job).then(
         (value) => ({ status: "fulfilled" as const, value, job }),
         (reason) => {
-          // FormFav has no card for this day, code, or zone. That is not a failed load.
-          const emptyGreyhounds = job.raceCode === "greyhounds" && reason instanceof FormFavError && reason.status === 400;
-          if (reason instanceof FormFavError && (reason.status === 404 || emptyGreyhounds)) {
+          // FormFav has no card for this day, code, or zone (404, or 400/422). That is not a failed load.
+          if (reason instanceof FormFavError && (reason.status === 404 || reason.status === 400)) {
             return { status: "fulfilled" as const, value: { date: job.date, raceCode: job.raceCode, meetings: [] }, job };
           }
           return { status: "rejected" as const, reason, job };
@@ -684,6 +704,8 @@ export async function meetings(q: MeetingsQuery) {
   const outage = failed.filter((row) => row.reason instanceof FormFavError && row.reason.status === 503);
   const catalog = outage.length ? catalogFirst ?? (await catalogMeetings(q).catch(() => null)) : null;
   const covered = new Set<string>();
+  let memoryMeetings: HeldMeeting[] = [];
+  let memoryAt: string | null = null;
   if (jobs.length && failed.length === jobs.length && !catalog?.meetings.length) {
     const recovered: HeldMeeting[] = [];
     const times: string[] = [];
@@ -693,18 +715,23 @@ export async function meetings(q: MeetingsQuery) {
       times.push(new Date(hit.at).toISOString());
       recovered.push(...hit.meetings);
     }
-    if (!recovered.length) throw (failed[0] as { reason: unknown }).reason;
-    const merged = await mergeEntriesAhead(await applyHrnMeetings({
-      from: q.from,
-      to: q.to,
-      partial: true,
-      stale: true,
-      saved: false,
-      savedAt: times.sort()[0] ?? null,
-      source: "memory",
-      meetings: recovered,
-    }));
-    return { ...merged, meetings: merged.meetings.filter((meeting) => q.raceCodes.includes(String(meeting.raceCode) as RaceCode)) };
+    // Flag off: the same memory copy or error as before. Flag on keeps going so a published card can fill the day.
+    if (!ahead) {
+      if (!recovered.length) throw (failed[0] as { reason: unknown }).reason;
+      const merged = await mergeEntriesAhead(await applyHrnMeetings({
+        from: q.from,
+        to: q.to,
+        partial: true,
+        stale: true,
+        saved: false,
+        savedAt: times.sort()[0] ?? null,
+        source: "memory",
+        meetings: recovered,
+      }));
+      return { ...merged, meetings: merged.meetings.filter((meeting) => q.raceCodes.includes(String(meeting.raceCode) as RaceCode)) };
+    }
+    memoryMeetings = recovered;
+    memoryAt = times.sort()[0] ?? null;
   }
 
   const seen = new Set<string>();
@@ -730,8 +757,9 @@ export async function meetings(q: MeetingsQuery) {
     const key = `${raceCode}|${meeting.country}|${meeting.slug}|${first.slice(0, 13)}`;
     if (seen.has(key)) return;
     seen.add(key);
+    const track = canonicalTrackName(meeting.slug) ?? canonicalTrackName(meeting.track) ?? meeting.track;
     out.push({
-      track: meeting.track,
+      track,
       slug: meeting.slug,
       country: meeting.country,
       abandoned: meeting.abandoned,
@@ -757,9 +785,11 @@ export async function meetings(q: MeetingsQuery) {
     marks.push({ saved: true, stale: true, savedAt: meeting.savedAt });
     pushMeeting(meeting, meeting.raceCode, meeting.date, meeting.timezone);
   }
-  // Flag off: the same throw as before, including when every job failed. Flag on may have no FormFav jobs
+  if (memoryAt) marks.push({ saved: false, stale: true, savedAt: memoryAt });
+  for (const meeting of memoryMeetings) pushMeeting(meeting, meeting.raceCode, meeting.date, meeting.timezone);
+  // Flag off already returned above when every lookup failed. Flag on may have no FormFav jobs
   // for a range that starts past the FormFav window; that case is filled from the ahead cards instead.
-  if (!out.length && failed.length === jobs.length && (jobs.length > 0 || !ahead)) throw (failed[0] as { reason: unknown }).reason;
+  if (!ahead && !out.length && failed.length === jobs.length && jobs.length > 0) throw (failed[0] as { reason: unknown }).reason;
   out.sort((a, b) => a.firstStart.localeCompare(b.firstStart) || (a.track ?? "").localeCompare(b.track ?? ""));
   const byDate = new Map<string, HeldMeeting[]>();
   for (const row of out) {
@@ -777,11 +807,13 @@ export async function meetings(q: MeetingsQuery) {
   const merged = await mergeEntriesAhead(await applyHrnMeetings({
     from: q.from,
     to: q.to,
-    partial: missed.length > 0 || failed.some((row) => !(row.reason instanceof FormFavError) || row.reason.status !== 503),
+    partial: false,
     ...savedStamp(marks),
     meetings: out.map(({ firstStart: _first, ...meeting }) => meeting),
   }));
-  return { ...merged, meetings: merged.meetings.filter((meeting) => q.raceCodes.includes(String(meeting.raceCode) as RaceCode)) };
+  const meetings = merged.meetings.filter((meeting) => q.raceCodes.includes(String(meeting.raceCode) as RaceCode));
+  if (!meetings.length && jobs.length > 0 && failed.length === jobs.length) throw (failed[0] as { reason: unknown }).reason;
+  return { ...merged, meetings, partial: meetingsArePartial(failed, missed, meetings) };
 }
 
 const raceParams = (w: RaceWhere): Params => ({ date: w.date, track: w.track, race: w.race, race_code: w.raceCode, country: w.country, timezone: w.timezone });
@@ -896,7 +928,8 @@ async function ownRace(w: RaceWhere) {
 }
 
 /** The race card alone (cached like the rest): what lib/formFavSync.ts reads a horse's sex, age and pedigree from. */
-export async function raceCard(w: RaceWhere) {
+export async function raceCard(input: RaceWhere) {
+  const w = { ...input, timezone: formFavTimezone(input.timezone) };
   const own = await ownRace(w);
   if (own) return own.form as Awaited<ReturnType<typeof form>>;
   const stored = await storedCatalogCard(w);
@@ -943,7 +976,8 @@ async function storedCatalogCard(w: RaceWhere) {
 }
 
 /** One race: form (required) plus predictions and results when FormFav has them (else null). */
-export async function race(w: RaceWhere) {
+export async function race(input: RaceWhere) {
+  const w = { ...input, timezone: formFavTimezone(input.timezone) };
   const own = await ownRace(w);
   if (own) return own;
   const stored = await storedCatalogCard(w);
