@@ -4,6 +4,7 @@
  * No generic horse photo, namesake, or agency/stock image is returned.
  */
 import { supabase } from "./supabase";
+import { horseKey } from "./formFavIndex";
 import { schemaMissing } from "./schemaGap";
 import { siteOrigin } from "./site";
 
@@ -63,13 +64,31 @@ function namesMatch(stored: string, wanted: string) {
   return fold(stored) === fold(wanted) && fold(wanted).length >= 2;
 }
 
+/**
+ * A member's photo counts only when their horse is linked to this race record (formfav_key).
+ * Anyone can give a horse a famous name, so a matching name alone is not proof.
+ */
+export function ownerPhotoLinked(horse: PhotoHorse, formfavKey: unknown): boolean {
+  const code = horse.code;
+  if (code !== "gallops" && code !== "harness") return false;
+  return typeof formfavKey === "string" && formfavKey === horseKey(horse.name.trim(), code).slice(0, 120);
+}
+
 async function storedPhoto(horse: PhotoHorse): Promise<PublicHorsePhoto | null> {
   const name = horse.name.trim();
-  const owned = await quiet<Record<string, unknown>[]>(() =>
-    supabase.from("owner_horses").select("id,name,visibility,cover_image_id,formfav_key,owner_id").ilike("name", name).limit(8),
-  );
+  const code = horse.code;
+  const owned = code !== "gallops" && code !== "harness"
+    ? []
+    : await quiet<Record<string, unknown>[]>(() =>
+        supabase
+          .from("owner_horses")
+          .select("id,name,visibility,cover_image_id,formfav_key,owner_id")
+          .eq("formfav_key", horseKey(name, code).slice(0, 120))
+          .order("id")
+          .limit(8),
+      );
   for (const row of owned ?? []) {
-    if (!namesMatch(String(row.name ?? ""), name) || !row.cover_image_id) continue;
+    if (!ownerPhotoLinked(horse, row.formfav_key) || !row.cover_image_id) continue;
     const visibility = String(row.visibility ?? "inherit");
     if (visibility === "private" || visibility === "followers") continue;
     if (visibility !== "members") {

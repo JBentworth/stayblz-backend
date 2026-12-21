@@ -5,6 +5,7 @@ import { asyncRoute } from "../middleware/asyncRoute";
 import { authLimit } from "../middleware/authLimits";
 import { isUuid } from "../middleware/stable";
 import { catalogHipRecord, confirmHip, findIndexedHipId, openIndexedHip, refundPurchase } from "../lib/auction/catalogLookup";
+import { remember } from "../lib/freshCache";
 
 const readLimit = authLimit("catalog-lookup", 30, 60_000);
 const unlockLimit = authLimit("catalog-unlock", 10, 60 * 60_000);
@@ -35,7 +36,9 @@ router.get(
     const hipId = await findIndexedHipId(req.params.id);
     if (!hipId) return res.status(404).json({ error: "That catalog hip is not on file." });
     const buyer = (req as Partial<AuthenticatedRequest>).user?.id ?? null;
-    const opened = await openIndexedHip({ hipIndexId: hipId, buyerId: buyer, idempotencyKey: null, unlock: false });
+    const opened = await remember(`catalog-hip-page:${hipId}:${buyer ?? ""}`, { ttlMs: 20_000, staleMs: 5 * 60_000, timeoutMs: 8_000 }, () =>
+      openIndexedHip({ hipIndexId: hipId, buyerId: buyer, idempotencyKey: null, unlock: false }),
+    );
     if ("error" in opened) return res.status(opened.status).json({ error: opened.error });
     res.json(opened);
   }),

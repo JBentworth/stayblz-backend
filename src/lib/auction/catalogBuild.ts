@@ -787,6 +787,9 @@ function auditFamily(
   for (const id of ["sire", "dam-1", "dam-2", "dam-3", "dam-4"]) {
     const copies = dedupeCopies(copiesFor(id, page, family));
     if (copies.length < 2) continue;
+    const own = page.sections.find((section) => section.id === id && section.text.trim().length > 20);
+    // A relative may add produce. It must not hide this hip's own catalog when the books differ.
+    if (own) continue;
     const dated = copies.filter((copy) => copy.date);
     const undated = copies.filter((copy) => !copy.date);
     if (dated.length >= 2) {

@@ -209,14 +209,33 @@ export interface StoredDecision {
   stale: boolean;
 }
 
+const MEETINGS_REFRESH_MS = 15 * 60_000;
+
+function requestDay(url: string): string {
+  try {
+    return new URL(url).searchParams.get("date") ?? "";
+  } catch {
+    return "";
+  }
+}
+
+function refreshWindowMs(url: string): number {
+  if (url.includes("/form/meetings")) return MEETINGS_REFRESH_MS;
+  return 0;
+}
+
 /**
- * A stored body is enough. FormFav is not called again for data Stayblz already kept,
- * including today's entries. `url` and `now` stay in the signature so callers do not change.
+ * Past days keep the stored copy. Today and later meetings/cards refresh after a short window
+ * so Stayblz Data does not stay on a days-old snapshot. A failed live read still serves the copy.
  */
-export function storedDecision(_url: string, saved: { savedAt: string; body: unknown }, _now = Date.now()): StoredDecision {
+export function storedDecision(url: string, saved: { savedAt: string; body: unknown }, now = Date.now()): StoredDecision {
   const savedMs = Date.parse(saved.savedAt);
   if (Number.isNaN(savedMs)) return { use: false, stale: true };
-  return { use: true, stale: false };
+  const day = requestDay(url);
+  const today = new Date(now - 86_400_000).toISOString().slice(0, 10);
+  const refreshMs = refreshWindowMs(url);
+  if (refreshMs && day && day >= today && now - savedMs > refreshMs) return { use: false, stale: true };
+  return { use: true, stale: refreshMs > 0 && day >= today && now - savedMs > refreshMs / 2 };
 }
 
 function retryAfterMs(res: Response) {

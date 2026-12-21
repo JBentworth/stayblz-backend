@@ -1,5 +1,5 @@
 import { supabase } from "./supabase";
-import { bumpPeople } from "./chatLive";
+import { bumpEveryone, bumpPeople } from "./chatLive";
 import { deliver, pushConfig, type Target } from "./push";
 import { isUuid } from "../middleware/stable";
 
@@ -136,7 +136,7 @@ export function notifyEveryone(notice: { title: string; body: string; link: stri
       });
       if (error || !data) return;
       const targets: (Target & { alertId: string })[] = Array.isArray(data.targets) ? data.targets : [];
-      bumpPeople(new Set(targets.map((t) => t.userId!).filter(Boolean)));
+      bumpEveryone(); // most people get news on the bell only, so they are not in `targets`
       if (!targets.length || !pushConfig()) return;
       const devices = new Map(targets.map((t) => [t.endpoint, t]));
       await deliver([...devices.values()], (t) => ({

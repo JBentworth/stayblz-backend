@@ -6,6 +6,8 @@ import { authLimit } from "../middleware/authLimits";
 import { isUuid } from "../middleware/stable";
 import { remember } from "../lib/freshCache";
 import { ensureCatalogHorse, saveSearchAlert, searchCatalog } from "../lib/auction/catalogSearch";
+import { auctionBreed } from "../lib/auction/facts";
+import { supabase } from "../lib/supabase";
 
 const searchLimit = authLimit("catalog-search", 60, 60_000);
 const alertLimit = authLimit("catalog-search-alert", 30, 60 * 60_000);
@@ -32,14 +34,25 @@ function yearOf(value: unknown): number | null {
 }
 
 /** Sale hips. Name, sire, and dam are separate. q still works. The same handler answers /api/search and /api/search/catalog. */
+async function breedForHorse(horseId: string): Promise<"" | "TB" | "QH"> {
+  if (!isUuid(horseId)) return "";
+  const owner = await supabase.from("owner_horses").select("breed").eq("id", horseId).maybeSingle();
+  const owned = auctionBreed(owner.data?.breed);
+  if (owned) return owned;
+  const racing = await supabase.from("racing_horses").select("breed").eq("id", horseId).maybeSingle();
+  return auctionBreed(racing.data?.breed) ?? "";
+}
+
 const catalogQuery = asyncRoute(async (req: Request, res: Response) => {
+  const horseId = text(req.query.horseId) || text(req.query.horse_id);
+  const inferred = horseId ? await breedForHorse(horseId).catch(() => "" as const) : "";
   const fields = {
     q: text(req.query.q),
     name: text(req.query.name),
     sire: text(req.query.sire),
     dam: text(req.query.dam),
     year: yearOf(req.query.year),
-    breed: breedOf(req.query.breed),
+    breed: breedOf(req.query.breed) || inferred,
   };
   try {
     const body = await remember(`catalog-search:${JSON.stringify(fields)}`, { ttlMs: 20_000, staleMs: 3 * 60_000, timeoutMs: 8_000 }, () => searchCatalog(fields));

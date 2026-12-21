@@ -1,5 +1,5 @@
 import { Router, type Request, type Response } from "express";
-import { catalogPaywallOn, featureGate } from "../lib/features";
+import { catalogPaywallOn, featureGate, qhCatalogsOn } from "../lib/features";
 import { CatalogBusyError, catalogChoices, findBuiltCatalog, hipChoiceRow, provenanceOf } from "../lib/auction/catalogBuilt";
 import { publishCatalog } from "../lib/auction/catalogBuild";
 import { listedHorse, listedTitle } from "../lib/auction/facts";
@@ -49,15 +49,18 @@ const CATALOG = { ttlMs: 20_000, staleMs: 5 * 60_000, timeoutMs: 8_000 };
 
 router.get("/recent", optionalAuth, asyncRoute(async (_req: Request, res: Response) => {
   try {
-    const recent = await remember("catalog-recent", CATALOG, async () => {
-      const found = await supabase
+    const recent = await remember(`catalog-recent:${qhCatalogsOn() ? "qh" : "tb"}`, CATALOG, async () => {
+      let query = supabase
         .from("auction_hip_index")
-        .select("id,registered_name,sale_name,sale_date,hip,sire,dam,foaling_year,catalog_url,house")
+        .select("id,registered_name,sale_name,sale_date,hip,sire,dam,foaling_year,catalog_url,house,breed")
         .neq("catalog_url", "")
         .order("fetched_at", { ascending: false })
-        .limit(12);
+        .limit(24);
+      if (!qhCatalogsOn()) query = query.eq("breed", "TB");
+      const found = await query;
       if (found.error) throw found.error;
-      return (found.data ?? []).map((row) => listedHorse(row)).map((row) => ({
+      const rows = (found.data ?? []).filter((row) => qhCatalogsOn() || (row.breed !== "QH" && !isQhHouse(String(row.house ?? ""))));
+      return rows.slice(0, 12).map((row) => listedHorse(row)).map((row) => ({
         hipIndexId: row.id,
         catalogPageId: row.id,
         displayName: listedTitle({ ...row, foaling_year: null }) || `Hip ${row.hip}`,
@@ -124,6 +127,8 @@ router.get("/built", optionalAuth, builtLimit, asyncRoute(async (req: Request, r
   const sire = nameOf(req.query.sire);
   const dam = nameOf(req.query.dam);
   const hipId = nameOf(req.query.hipId);
+  const breedRaw = nameOf(req.query.breed).toUpperCase().replace(/[^A-Z]/g, "");
+  const breed = breedRaw === "QH" || breedRaw === "QUARTERHORSE" ? "QH" : breedRaw === "TB" || breedRaw === "THOROUGHBRED" ? "TB" : "";
   if (hipId && !isUuid(hipId)) return res.status(400).json({ error: "That catalog hip is not on file." });
   if (!hipId && name.length < 2) return res.status(400).json({ error: "Name the horse." });
   if ([name, sire, dam].some((part) => part && (part.length > 120 || !NAME.test(part)))) return res.status(400).json({ error: "Check the horse's name, sire and dam." });
@@ -166,10 +171,12 @@ router.get("/built", optionalAuth, builtLimit, asyncRoute(async (req: Request, r
       return sendBuilt(res, built);
     }
     const choose = name.length >= 2
-      ? await remember(`catalog-choices:${name}|${sire}|${dam}|${year ?? ""}`, CATALOG, () => catalogChoices(name, { sire, dam, year }))
+      ? await remember(`catalog-choices:${name}|${sire}|${dam}|${year ?? ""}|${breed}`, CATALOG, () => catalogChoices(name, { sire, dam, year, breed }))
       : [];
-    if (choose.length > 1) return res.json({ choose });
-    const built = await remember(`catalog-built:${name}|${sire}|${dam}|${year ?? ""}`, CATALOG, () => findBuiltCatalog({ name, sire, dam, year }));
+    const fitted = breed ? choose.filter((horse) => horse.breed === breed) : choose;
+    if (fitted.length > 1) return res.json({ choose: fitted });
+    if (breed === "QH" && !fitted.length) return res.status(404).json({ error: "No sale catalog page is on file for this horse.", code: "catalog_not_on_file" });
+    const built = await remember(`catalog-built:${name}|${sire}|${dam}|${year ?? ""}|${breed}`, CATALOG, () => findBuiltCatalog({ name, sire, dam, year }));
     if (!built) return res.status(404).json({ error: "No sale catalog page is on file for this horse.", code: "catalog_not_on_file" });
     sendBuilt(res, built);
   } catch (error) {

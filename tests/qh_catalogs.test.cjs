@@ -13,6 +13,7 @@ const losUrl = "https://www.losalamitosequinesale.com/pdfs/2026/catalog.pdf";
 const gun = fs.readFileSync("tests/fixtures/catalog/qh-heritage-2024-609-gunsumoke.txt", "utf8");
 const tarz = fs.readFileSync("tests/fixtures/catalog/qh-heritage-2024-610-tarzans-tarzi-lo.txt", "utf8");
 const ill = fs.readFileSync("tests/fixtures/catalog/qh-losalamitos-2026-1-ill-be-valiant.txt", "utf8");
+const fires = fs.readFileSync("tests/fixtures/catalog/qh-heritage-2024-72-fires-corona-z.txt", "utf8");
 
 function entry(text, extra) {
   const parsed = parseQhPage(text);
@@ -80,8 +81,57 @@ test("Gunsumoke, Tarzans Tarzi Lo, and Ill Be Valiant keep the printed page, inc
     if (horse.name === "Tarzans Tarzi Lo") {
       assert.match(page.sections.find((section) => section.id === "dam-4").text, /4th dam/);
       assert.match(page.sections.find((section) => section.id === "dam-4").text, /BE SO MERRY SI 103/);
+      assert.equal(page.bracket.find((item) => item.role === "ss").name, "Favorite Cartel SI 104");
+      assert.equal(page.bracket.find((item) => item.role === "ddd").name, "Shes The Fashion SI 93");
+      assert.equal(page.sections.filter((section) => section.id === "dam-4").length, 1);
+    }
+    if (horse.name === "Ill Be Valiant") {
+      assert.equal(page.bracket.find((item) => item.role === "ss").name, "First Down Dash SI 105");
+      assert.equal(page.bracket.find((item) => item.role === "sds").name, "Beduino TB");
+      assert.equal(page.bracket.find((item) => item.role === "ddd").name, "Fearless Freda SI 113");
     }
   }
+});
+
+test("Heritage Place Hip 72 fills the sire side of the chart and does not repeat the 4th dam", () => {
+  const row = entry(fires, heritage);
+  const page = buildQhOwn(row, null);
+  const named = Object.fromEntries(page.bracket.map((item) => [item.role, item.name]));
+  assert.equal(named.sire, "KVN Corona SI 95");
+  assert.equal(named.dam, "Fires Relentless SI 102");
+  assert.equal(page.bracket.find((item) => item.role === "dam").year, "2018");
+  assert.equal(named.ss, "Corona Cartel SI 97");
+  assert.equal(named.sd, "Executive Looks SI 113");
+  assert.equal(named.ds, "Hes Relentless SI 107");
+  assert.equal(named.dd, "Separate Fire SI 96");
+  assert.equal(named.sss, "Holland Ease SI 109");
+  assert.equal(named.ssd, "Corona Chick SI 113");
+  assert.equal(named.sds, "Executive Menace SI 105");
+  assert.equal(named.sdd, "Sticky N Picky SI 108");
+  assert.equal(named.dss, "One Famous Eagle SI 101");
+  assert.equal(named.dsd, "This Dreams Flying SI 91");
+  assert.equal(named.dds, "Walk Thru Fire SI 92");
+  assert.equal(named.ddd, "Septacular SI 93");
+  assert.equal(page.header.bookTitle, "February 3, 2023 Gray Filly");
+  assert.equal(page.header.bookTitle.includes("{"), false);
+  assert.equal(page.header.bookTitle.includes("Corona Chick"), false);
+  assert.equal(page.sections.filter((section) => section.id === "dam-4").length, 1);
+  assert.equal(page.sections.filter((section) => section.label === "4th dam").length, 1);
+  assert.match(page.sections.find((section) => section.id === "dam-4").text, /Easy Secret SI 80/);
+  assert.equal(page.sections.some((section) => section.source.from === "Fires Corona Z"), false);
+  assert.equal(pageMatchesSource(page, fires), "");
+
+  // A foaling line that swallowed the top of the chart must not stay in the subtitle.
+  const leaked = fires
+    .replace("February 3, 2023 Gray Filly", "February 3, 2023 Gray Filly {Corona Chick SI 113 Holland Ease SI 109")
+    .replace(/^\s*Holland Ease SI 109\s*$/m, "")
+    .replace(/^\s*\{Corona Chick SI 113\s*$/m, "");
+  const recovered = buildQhOwn(entry(leaked, heritage), null);
+  assert.equal(recovered.header.bookTitle, "February 3, 2023 Gray Filly");
+  const recoveredNames = recovered.bracket.map((item) => item.name);
+  assert.equal(recoveredNames.includes("Corona Chick SI 113"), true);
+  assert.equal(recoveredNames.includes("Holland Ease SI 109"), true);
+  assert.equal(recovered.sections.filter((section) => section.id === "dam-4").length, 1);
 });
 
 test("a results sheet stays off the pedigree", () => {
