@@ -105,6 +105,7 @@ Off until the flags below are exactly `on` and `migrations/202612280006_google_a
 | `GOOGLE_OAUTH_CLIENT_ID` | the web client id | Not a secret. JavaScript origin `https://stayblz-app.com`. |
 | `GOOGLE_OAUTH_CLIENT_SECRET` | the web client secret, only if the site uses the redirect code | Server only. The Google button (ID token) does not need it. |
 | `FEATURE_PASSKEYS` | unset (off) | Exactly `on` after the migration. Face ID and fingerprint stay on the device. |
+| `FEATURE_STALL_RENTALS` | unset (off) | Exactly `on` after `migrations/202612280010_stall_rentals.sql` is applied. Stall rental routes stay 404 otherwise. The website contract is `docs/stall-rentals.md`. |
 | `WEBAUTHN_RP_ID`, `WEBAUTHN_ORIGIN`, `WEBAUTHN_RP_NAME` | **unset** | Unset keeps the relying party at `https://stayblz-app.com` / `stayblz-app.com` / `Stayblz`. |
 
 ## Email domain (Resend + Bluehost DNS)

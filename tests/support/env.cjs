@@ -23,5 +23,7 @@ for (const name of [
   // Google and passkeys stay off in the suite unless a test turns them on. A developer's client secret must not leak in.
   "FEATURE_GOOGLE_SIGNIN", "FEATURE_PASSKEYS", "GOOGLE_OAUTH_CLIENT_ID", "GOOGLE_OAUTH_CLIENT_SECRET",
   "WEBAUTHN_RP_ID", "WEBAUTHN_ORIGIN", "WEBAUTHN_RP_NAME",
+  // Stall rentals stay off in the suite unless a test turns the flag on.
+  "FEATURE_STALL_RENTALS",
 ])
   process.env[name] = "";
