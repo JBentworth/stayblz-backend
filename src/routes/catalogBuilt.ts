@@ -136,7 +136,7 @@ async function sendBuilt(
 }
 
 /** GET /api/catalog/built/pdf?hipId= Stream the official hip PDF inline from an allowlisted auction-house URL. */
-router.get("/built/pdf", optionalAuth, builtLimit, asyncRoute(async (req: Request, res: Response) => {
+router.get("/built/pdf", builtLimit, asyncRoute(async (req: Request, res: Response) => {
   const hipId = nameOf(req.query.hipId);
   if (!hipId || !isUuid(hipId)) return res.status(400).json({ error: "That catalog hip is not on file." });
   if (catalogPaywallOn()) return res.status(403).json({ error: "Open this catalog page from its sale.", code: "catalog_paywall" });

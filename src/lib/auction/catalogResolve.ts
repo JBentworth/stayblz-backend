@@ -391,9 +391,9 @@ export async function rememberExact(hits: ResolveHit[]): Promise<void> {
     } catch {
       continue;
     }
-    if (!host.endsWith("fasigtipton.com") && !host.endsWith("keeneland.com")) continue;
+    const house = catalogHouse(host);
+    if (!house) continue;
     const saleCode = saleCodeFor(hit.officialCatalogUrl, hit.hip);
-    const house = host.endsWith("keeneland.com") ? "keeneland" : "fasig";
     const parents = auctionNameKey(`${hit.sire} ${hit.dam}`);
     const called = auctionNameKey(hit.displayName);
     const registered = called && called !== parents && !called.startsWith(`${parents} `) ? hit.displayName : "";
@@ -428,6 +428,13 @@ export async function rememberExact(hits: ResolveHit[]): Promise<void> {
     void covering_sire;
     await supabase.from("auction_hip_index").upsert(plain, { onConflict: "house,sale_code,hip" });
   }
+}
+
+function catalogHouse(host: string): "fasig" | "keeneland" | null {
+  const name = host.toLowerCase().replace(/\.$/, "");
+  if (name === "fasigtipton.com" || name.endsWith(".fasigtipton.com")) return "fasig";
+  if (name === "keeneland.com" || name.endsWith(".keeneland.com")) return "keeneland";
+  return null;
 }
 
 function saleCodeFor(url: string, hip: string): string {
