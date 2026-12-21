@@ -49,17 +49,27 @@ export function titleCaseHorse(name: string) {
   }).join(" ");
 }
 
-/** Drop gate, post, time, and breed notes. "(PAINT)" is a breed, not part of the name. */
+const POSITION_NOTE = "middle|outside|inside|rail|post";
+
+/** Drop gate, post, time, breed, and other trailing listing notes. "(PAINT)" is a breed, not part of the name. */
 export function cleanHorseLabel(raw: string) {
-  let text = raw;
+  let text = raw.replace(/\s+/g, " ").trim();
   let breed: string | null = null;
   if (/\(\s*paint\s*\)/i.test(text)) {
     breed = "paint";
     text = text.replace(/\(\s*paint\s*\)/gi, " ");
   }
-  text = text.replace(/\(\s*(middle|outside|inside|rail|post)\s*\)/gi, " ");
-  text = text.replace(/:\d+(?:\.\d+)?/g, " ");
-  text = displayHorseName(text).replace(/[.,]+$/g, "");
+  text = text.replace(new RegExp(`\\(\\s*(?:${POSITION_NOTE})\\s*\\)`, "gi"), " ");
+  text = text.replace(new RegExp(`(?:^|\\s)(?:${POSITION_NOTE})\\)`, "gi"), " ");
+  text = text.replace(/:\s*\d+(?:\.\d+)?/g, " ");
+  text = displayHorseName(text);
+  let previous = "";
+  while (text !== previous) {
+    previous = text;
+    text = text.replace(/\*+$/g, "").trim();
+    text = text.replace(/\([^)]*\)\s*$/g, "").trim();
+  }
+  text = displayHorseName(text).replace(/[.,*]+$/g, "");
   return { name: titleCaseHorse(text), breed };
 }
 

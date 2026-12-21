@@ -10,6 +10,12 @@ Pre-merge `main` on 2026-12-20 was `652e475252be2d0fae3bb0e6d9d369fdac6ad641`. `
 
 To roll this back, deploy `652e475252be2d0fae3bb0e6d9d369fdac6ad641` and reload. Leave the new table in place, or drop it later with `migrations/202612280010_horse_catalog_pages.down.sql` after this code is no longer deployed.
 
+# Los Alamitos workout sync lookback and missing files
+
+Pre-merge `main` on 2026-12-20 was `652e475252be2d0fae3bb0e6d9d369fdac6ad641`. After the 90-day Los Alamitos backfill, the daily pass looks back 45 days (`WORKOUTS_LOSALAMITOS_LOOKBACK_DAYS`, default 45). A source video that answers 404 is skipped and does not keep the backfill open. Newly stored horse names drop trailing gate, time, breed, and listing notes. Ingest confirms one exact Stayblz horse match, including index aliases, and leaves close or ambiguous names suggested. A newly stored daily-run clip with a confirmed match notifies owners and followers in the app and by Web Push. Backfill clips do not notify. Existing confirmed clip links and other stored clip rows are not rewritten. No migration.
+
+To roll this back, deploy `652e475252be2d0fae3bb0e6d9d369fdac6ad641` and reload. No tables change.
+
 # Public horse race history, replay clips, and header stats
 
 Pre-merge `main` on 2026-12-20 was `80d149a4588d8497ddb6b2714d8323342b692713`. `GET /api/public/racing-horses/history?code=&name=` returns stored race rows, career stats, and a verified photo or null. A race video is a single-race replay, or a chapter-clipped segment of a race-day broadcast. An unclipped full-day stream is never returned. `GET /api/public/horses/:id/share` fills a race-data header from those stored starts when the card had no window, and returns null instead of 0 when nothing is on file. `POST /api/admin/workouts/youtube-backfill` walks older uploads-playlist pages and stores clip metadata, including chapter timestamps in `owner_name`. No migration. This change does not run the backfill.
