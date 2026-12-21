@@ -1,3 +1,51 @@
+# Los Alamitos, Meadowlands, and Mohawk entries
+
+Pre-merge `main` on 2026-12-21 was `22a242f`. With `FEATURE_ENTRIES_AHEAD` exactly `on`, the entries refresh also reads the Los Alamitos free-program PDF, Meadowlands entries and program PDFs, and Woodbine Mohawk free-program PDFs. Los Alamitos stays race code `gallops`. Meadowlands and Mohawk are stored as `harness`, with `America/New_York` and `America/Toronto`. A missing or unreadable file skips that track only. Equibase is not requested. The manual workflow `.github/workflows/entries-ahead-enable.yml` applies `migrations/202612280011_entries_ahead.sql` and sets `FEATURE_ENTRIES_AHEAD`. The down file is `migrations/202612280011_entries_ahead.down.sql`.
+
+To turn the feature off, run that workflow with `off`. To roll the code back, deploy `22a242f` and reload. Drop the entries-ahead tables only after that deploy, and only with approval. The earlier Horse Racing Nation cards stay.
+
+# Stayblz AI race briefing US distances
+
+Pre-merge `main` on 2026-12-21 was `48be9ba`. `POST /api/ai/race-briefing` writes North American distances in furlongs, miles, or Quarter Horse yards. Race Overview keeps formatted money and the track-local post time, and it does not append a raw meter, purse, or UTC summary. No migration.
+
+To roll this back, deploy `48be9ba` and reload. No tables change.
+
+# Entries ahead of FormFav
+
+Pre-merge `main` on 2026-12-21 was `776d07f`. Entries & Results adds Horse Racing Nation thoroughbred meetings that FormFav did not already return, from today in Utah forward, only when `FEATURE_ENTRIES_AHEAD` is exactly `on`. The schedule starts 15 seconds after boot and then every 30 minutes. It looks at least 10 days ahead, continues through empty days, and stops after 7 empty North American days or 28 days ahead. Today and tomorrow are reread on each 30-minute pass. Later cards are reread every 6 hours unless a new track appears. A meeting without a named runner is not shown. Cards keep the published conditions, wager menu, and track timezone. The same pass may add optional runner details, including sex, dam, dam sire, and black-type flags Claim Game reads. A Fillies or Fillies & Mares restriction fills a missing female sex. Past days, FormFav meetings, and results are left as they were. Equibase is not requested. Harness and greyhounds are not published on that host. Migration `migrations/202612280011_entries_ahead.sql` is not applied. The down file is `migrations/202612280011_entries_ahead.down.sql`.
+
+To roll this back, set `FEATURE_ENTRIES_AHEAD` to anything other than `on` and reload, or deploy `776d07f`. Drop `entries_ahead_cards` and `entries_ahead_scans` only after that deploy, and only with approval. FormFav rows stay.
+
+# Claim Game scout-rule hard filters, entries-ahead board, and pick copy
+
+Pre-merge `main` on 2026-12-21 was `f68a225`. When a scout rule is active, `GET /api/claim-game/picks` returns only exact matches in `picks`, plus `exactMatchCount` and a separate `nearMisses` list. The Claim Game board also reads upcoming claiming entries from `entries_ahead_cards` when that table exists, and still answers from FormFav if the table is missing. Valid claiming horses without a stored value signal stay in the weekly pool, ranked below horses with a signal. A light card may return more than two horses from one race. A `$0` or missing sale is left out of the why-claim copy, those sentences start with a capital letter, and the board and picks responses include `updatedAt`. No migration. This change does not apply `migrations/202612280011_entries_ahead.sql`.
+
+To roll this back, deploy `f68a225` and reload. No tables change.
+
+# Stayblz AI race briefing load time
+
+Pre-merge `main` on 2026-12-21 was `8c5f5c2`. `POST /api/ai/race-briefing` reads the stored card and claim signals together, skips public web search when every live runner already has form, and reuses that member's briefing for the same race and mode for 60 seconds. `factsOnly: true` returns the stored-fact briefing without calling the model. A reused briefing does not call the model again. No migration.
+
+To roll this back, deploy `8c5f5c2` and reload. No tables change.
+
+# Stayblz AI race briefing fallback and readable facts
+
+Pre-merge `main` on 2026-12-21 was `8c5f5c2`. If the model fails or stops at 25 seconds, `POST /api/ai/race-briefing` still returns a briefing from the stored race facts, marked as that fallback. The fallback says Stayblz AI could not finish writing the briefing. Overview, connection, and runner lines are full sentences. Money amounts use commas, black-type lines do not say "on file", and a projected-order reason does not repeat the runner brief. Missing facts stay omitted. Runner records are plain text. Unrun starts and repeated class names are left out. No migration.
+
+To roll this back, deploy `8c5f5c2` and reload. No tables change.
+
+# Stayblz AI race briefing content
+
+Pre-merge `main` on 2026-12-21 was `8c5f5c2`. `POST /api/ai/race-briefing` still returns the stored-fact handicapping briefing. When a FormFav entry is missing form, pedigree, or race notes, the briefing reads the saved race form Stayblz already kept. Each runner brief and projected-order reason cites the stored considerations that apply, and a missing fact stays Not on file. Post times are shown in the track timezone. The batched reads and 25 second model cap stay in place. No migration.
+
+To roll this back, deploy `8c5f5c2` and reload. No tables change.
+
+# Stayblz AI race briefing timeout
+
+Pre-merge `main` on 2026-12-20 was `652e475252be2d0fae3bb0e6d9d369fdac6ad641`. `POST /api/ai/race-briefing` still returns the stored-fact handicapping briefing. Stored runner history, sales, workouts, and trainer or jockey finishes are read in batches. Finished briefings are scored by the background job, and the model call stops at 25 seconds. Unknown bloodstock fields stay `Not on file`. Public web search still excludes Equibase. No migration.
+
+To roll this back, deploy `652e475252be2d0fae3bb0e6d9d369fdac6ad641` and reload. No tables change.
+
 # Claim Game track trainer monthly snapshots
 
 Pre-merge `main` on 2026-12-21 was `8215815`. `GET /api/claim-game/track-trainers?track=` serves one stored trainer list per track for the current America/Denver calendar month. The first request after the month rolls over rebuilds that list from stored race-card entries, after merging spelling variants of the same trainer. A failed or empty rebuild keeps the last good list. The response adds `updatedAt`, the time that stored list was written. Trainer phone, email, and website stay empty. The route stays behind sign-in, Claim Game access, and `FEATURE_CLAIM_GAME_TRACK_TRAINERS`. Migration `migrations/202612280010_claim_game_track_trainer_snapshots.sql` is not applied. Until it is applied, the route still builds the list from race cards on each request. The down file is `migrations/202612280010_claim_game_track_trainer_snapshots.down.sql`.

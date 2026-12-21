@@ -20,7 +20,7 @@ type Row = Record<string, any>;
 
 const CLAIM_BOX_NOTE = "Drop claim ~15 min before post";
 const EMPTY_COMPILING = "This week's value picks are still being compiled.";
-const EMPTY_NO_SIGNAL = "No upcoming claiming horse in this window has a stored value signal.";
+const EMPTY_NO_PICKS = "No upcoming claiming horses are in this window.";
 const CLASS_DROP = /\b(allowance|stakes|starter|drop(?:ping)? in class|class drop)\b/i;
 
 export type ClaimPick = {
@@ -208,8 +208,8 @@ function storedFacts(entry: BoardEntry, briefs: Row[]) {
   const dam = row?.first_dam && typeof row.first_dam === "object" ? row.first_dam as Row : null;
   const sales = row?.sales_history && typeof row.sales_history === "object" ? row.sales_history as Row : null;
   const damName = text(dam?.dam_name) ?? text(entry.dam) ?? text(entry.value?.firstDam?.damName) ?? text(entry.value?.pedigree.dam);
-  const rawOwn = text(row?.own_black_type_text) ?? text(entry.value?.ownBlackType?.text);
-  const rawDam = text(dam?.dam_black_type_text) ?? text(entry.value?.firstDam?.damBlackTypeText);
+  const rawOwn = text(row?.own_black_type_text) ?? text(entry.value?.ownBlackType?.text) ?? text(entry.ownBlackTypeText);
+  const rawDam = text(dam?.dam_black_type_text) ?? text(entry.value?.firstDam?.damBlackTypeText) ?? text(entry.damBlackTypeText);
   const ownBlackTypeText = sanitizeOwnBlackType(rawOwn, entry);
   const damFromOwn = !rawDam && rawOwn && isMaleRunner(entry) && FILLY_MARE_STAKES.test(rawOwn) ? rawOwn : null;
   const firstDamText = labelDamBlackType(rawDam ?? damFromOwn, damName);
@@ -239,8 +239,8 @@ function storedFacts(entry: BoardEntry, briefs: Row[]) {
     riskFlags,
     scoutBrief: scoutParts.length ? scoutParts.join("\n\n") : null,
     equibaseUrl,
-    ownConfirmed: !!ownBlackTypeText && (row?.own_black_type_confirmed === true || entry.value?.ownBlackType?.confirmed === true || !!rawOwn),
-    damConfirmed: !!firstDamText && (dam?.dam_black_type_confirmed === true || entry.value?.firstDam?.damBlackTypeConfirmed === true || !!rawDam),
+    ownConfirmed: !!ownBlackTypeText && (row?.own_black_type_confirmed === true || entry.value?.ownBlackType?.confirmed === true || entry.ownBlackType === true || !!rawOwn),
+    damConfirmed: !!firstDamText && (dam?.dam_black_type_confirmed === true || entry.value?.firstDam?.damBlackTypeConfirmed === true || entry.damBlackType === true || !!rawDam),
     earningsToTag: ratio(row?.earnings_to_tag) ?? ratio(entry.value?.earningsToTag),
     saleToTag: ratio(row?.sale_to_tag) ?? ratio(entry.value?.saleToTag),
     salePrice: money(sales?.max_sale_price_usd) ?? money(entry.value?.salesHistory?.maxSalePriceUsd),
@@ -308,10 +308,8 @@ function pillsFor(entry: BoardEntry, scored: ReturnType<typeof scoreClaimPick>) 
   if (scored.facts.earningsToTag != null && scored.facts.earningsToTag > 1) pills.push(`Earned ${scored.facts.earningsToTag.toFixed(1).replace(/\.0$/, "")}× tag`);
   if (scored.facts.ownConfirmed) pills.push(/won|winner|stakes/i.test(scored.facts.ownBlackTypeText ?? "") ? "Black-type winner" : "Black-type placed");
   if (scored.facts.damConfirmed) pills.push("Black-type dam");
-  if (scored.facts.saleToTag != null && scored.facts.saleToTag > 1 && scored.facts.salePrice != null) {
+  if (scored.facts.salePrice != null && scored.facts.salePrice > 0 && scored.facts.saleToTag != null && scored.facts.saleToTag > 1) {
     pills.push(`Sold ${moneyLabel(scored.facts.salePrice)} (${scored.facts.saleToTag.toFixed(1).replace(/\.0$/, "")}× tag)`);
-  } else if (scored.facts.saleToTag != null && scored.facts.saleToTag > 1) {
-    pills.push(`Sold for ${scored.facts.saleToTag.toFixed(1).replace(/\.0$/, "")}× tag`);
   }
   if (scored.drop) pills.push("Class drop");
   if (breedingUpside(entry)) pills.push("Breeding upside");
@@ -320,6 +318,12 @@ function pillsFor(entry: BoardEntry, scored: ReturnType<typeof scoreClaimPick>) 
 
 function moneyWords(amount: number) {
   return `$${Math.round(amount).toLocaleString("en-US")}`;
+}
+
+function sentenceCase(part: string) {
+  const line = part.trim();
+  if (!line) return "";
+  return line.charAt(0).toUpperCase() + line.slice(1);
 }
 
 function summaryFor(entry: BoardEntry, scored: ReturnType<typeof scoreClaimPick>, price: number | null) {
@@ -338,14 +342,14 @@ function summaryFor(entry: BoardEntry, scored: ReturnType<typeof scoreClaimPick>
     parts.push(facts.damName ? `the dam ${facts.damName} has a black-type record` : "the dam has a black-type record");
   }
   if (facts.ownConfirmed && facts.ownBlackTypeText) parts.push("the horse's own record includes black type that matches this runner's age and sex");
-  if (facts.salePrice != null && price != null) {
+  if (facts.salePrice != null && facts.salePrice > 0 && price != null) {
     const saleMultiple = facts.saleToTag != null ? ` (${facts.saleToTag.toFixed(1).replace(/\.0$/, "")}× the tag)` : "";
     parts.push(`a past auction sale was ${moneyWords(facts.salePrice)}${saleMultiple}`);
-  } else if (facts.salePrice != null) {
+  } else if (facts.salePrice != null && facts.salePrice > 0) {
     parts.push(`a past auction sale was ${moneyWords(facts.salePrice)}`);
   }
   if (entry.trackName) parts.push(`the start is at ${entry.trackName}`);
-  return `${parts.join(". ")}.`;
+  return `${parts.map(sentenceCase).filter(Boolean).join(". ")}.`;
 }
 
 function cautionsFor(entry: BoardEntry) {
@@ -427,8 +431,7 @@ function scoredPoolForWeek(entries: BoardEntry[], briefs: Row[], today: string, 
   const fallbackEnd = addDays(today, 13);
   const scored = entries
     .filter((entry) => eligible(entry, today, fallbackEnd))
-    .map((entry) => ({ entry, scored: scoreClaimPick(entry, briefs) }))
-    .filter((row) => row.scored.signal && row.scored.score > 0);
+    .map((entry) => ({ entry, scored: scoreClaimPick(entry, briefs) }));
   const week = scored.filter((row) => row.entry.raceDate <= weekEnd);
   const pool = week.length >= Math.min(limit, TARGET_PICKS) ? week : scored;
   const through = week.length >= Math.min(limit, TARGET_PICKS) ? weekEnd : fallbackEnd;
@@ -446,25 +449,29 @@ export function selectClaimPicks(entries: BoardEntry[], briefs: Row[], today: st
         record: row.scored.facts.record,
         earningsToTag: row.scored.facts.earningsToTag,
         score: row.scored.score,
+        signal: row.scored.signal,
       },
       rules,
     ),
   );
   const filtered = filterPoolByRules(matchPool, rules, limit);
-  const ordered = [...filtered.exact, ...filtered.closest];
-  const picks: AnnotatedPick[] = ordered.map((row, index) => {
+  const annotate = (row: (typeof filtered.exact)[number], index: number): AnnotatedPick => {
     const pick = buildClaimPick(row.entry, briefs, index + 1);
     return {
       ...pick,
       matchType: row.missedRules.length ? "closest" : "exact",
       missedRules: [...row.missedRules],
     };
-  });
+  };
+  const picks: AnnotatedPick[] = filtered.exact.map(annotate);
+  const nearMisses: AnnotatedPick[] = filtered.nearMisses.map(annotate);
   return {
     weekStart: today,
     weekEnd: through,
     totalEvaluated: entries.filter((entry) => eligible(entry, today, through)).length,
     picks,
+    nearMisses,
+    exactMatchCount: filtered.exactMatchCount,
     rulesSummary: filtered.rulesSummary,
   };
 }
@@ -482,14 +489,18 @@ export async function loadClaimPicks(userId: string, limit: number, rulesOverrid
     rulesOverride ? Promise.resolve(cloneRules(rulesOverride)) : loadScoutRules(userId),
   ]);
   const selected = selectClaimPicks(pool.entries, pool.briefs, pool.today, limit, rules);
+  const generatedAt = new Date().toISOString();
   return {
     weekStart: selected.weekStart,
     weekEnd: selected.weekEnd,
-    generatedAt: new Date().toISOString(),
+    generatedAt,
+    updatedAt: generatedAt,
     count: selected.picks.length,
+    exactMatchCount: selected.exactMatchCount,
     totalEvaluated: selected.totalEvaluated,
-    emptyReason: selected.picks.length ? null : pool.entries.length ? EMPTY_NO_SIGNAL : EMPTY_COMPILING,
+    emptyReason: selected.picks.length || selected.nearMisses.length ? null : pool.entries.length ? EMPTY_NO_PICKS : EMPTY_COMPILING,
     picks: selected.picks,
+    nearMisses: selected.nearMisses,
     rulesSummary: selected.rulesSummary,
   };
 }
