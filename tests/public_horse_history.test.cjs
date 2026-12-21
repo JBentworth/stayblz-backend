@@ -18,6 +18,13 @@ const { channelIdsForTrack } = require("../dist/lib/tvChannels");
 const nyra = "UCxRmRUB3kX-X-_9YsNFhq3g";
 let database, db, server, origin;
 
+/** New York calendar day, matching public horse history `nyToday()`. */
+function nyDaysFromToday(days) {
+  const today = new Intl.DateTimeFormat("en-CA", { timeZone: "America/New_York", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+  const [year, month, day] = today.split("-").map(Number);
+  return new Date(Date.UTC(year, month - 1, day + days)).toISOString().slice(0, 10);
+}
+
 before(async () => {
   database = await installDatabase(supabase);
   db = database.db;
@@ -79,13 +86,16 @@ test("history returns stored starts, entries, a race replay, a chapter clip, and
   await db.query("insert into formfav_starts (race_id, horse_id, position, jockey_id, trainer_id) values ($1, $2, 1, $3, $4), ($5, $2, 2, $3, $4), ($6, $2, 4, $3, $4), ($7, $2, 5, $3, $4)", [
     replayRace.id, horse.id, jockey.id, trainer.id, clipRace.id, bareRace.id, oldRace.id,
   ]);
+  const enteredOn = nyDaysFromToday(1);
   await db.query(
     `insert into formfav_cards (code, race_date, slug, race_number, track, race_name, race_class, distance, field_size)
-     values ('gallops', '2026-12-21', 'aqueduct', 5, 'Aqueduct', 'Maiden', 'Maiden', '1200m', 8)`,
+     values ('gallops', $1, 'aqueduct', 5, 'Aqueduct', 'Maiden', 'Maiden', '1200m', 8)`,
+    [enteredOn],
   );
   await db.query(
     `insert into formfav_entries (code, race_date, slug, race_number, horse_key, horse_name, jockey_name, trainer_name, scratched)
-     values ('gallops', '2026-12-21', 'aqueduct', 5, 'gallops|history star', 'History Star', 'J Rider', 'T Trainer', false)`,
+     values ('gallops', $1, 'aqueduct', 5, 'gallops|history star', 'History Star', 'J Rider', 'T Trainer', false)`,
+    [enteredOn],
   );
   await db.query(
     `insert into workout_clips (source, external_id, title, track, category, work_date, credit, source_url, page_url, youtube_id, channel_id, published_at, checked_at, owner_name)
@@ -111,7 +121,7 @@ test("history returns stored starts, entries, a race replay, a chapter clip, and
   assert.equal(byDate["2026-11-21:3"].video.endSeconds, 960);
   assert.match(byDate["2026-11-21:3"].video.embedUrl, /start=720&end=960&rel=0/);
   assert.equal(byDate["2026-10-01:1"].video, null);
-  assert.equal(byDate["2026-12-21:5"].status, "entered");
+  assert.equal(byDate[enteredOn + ":5"].status, "entered");
   assert.equal(JSON.stringify(signedOut.data).includes("Full race-day broadcast"), false);
   assert.equal(signedOut.data.careerStats.starts, 4);
   assert.equal(signedOut.data.careerStats.wins, 1);
