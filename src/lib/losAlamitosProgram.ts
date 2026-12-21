@@ -163,7 +163,7 @@ function afterHorse(lines: string[], start: number) {
       continue;
     }
     if (/^\*?\d{2,3}$/.test(clean) && !weight) {
-      weight = `${clean.replace("*", "")} lb`;
+      weight = `${clean.replace(/\*/g, "")} lb`;
       continue;
     }
     if (/^\$[\d,]+$/.test(clean) && claimingPrice == null) {
