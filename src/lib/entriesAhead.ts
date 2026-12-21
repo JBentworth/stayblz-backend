@@ -33,6 +33,7 @@ import { supabase } from "./supabase";
 import { trackTimezone } from "./trackTimezone";
 import { fetchLosAlamitosIndex, fetchLosAlamitosProgram, type ProgramRace } from "./losAlamitosProgram";
 import { fetchMeadowlandsCard, fetchMohawkCard, type HarnessRace } from "./harnessEntries";
+import { hrnSlug } from "./hrnRaceMoney";
 
 const ORIGIN = "https://entries.horseracingnation.com";
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
@@ -289,11 +290,18 @@ function integer(value: string | null | undefined) {
   return n >= 1 && n <= 40 ? n : null;
 }
 
-function parseRunner(row: string, claimingPrice: number | null): AheadRunner | null {
+function horseNameFromRow(row: string, horseCell: string) {
   const link = row.match(/<a\b[^>]*class="[^"]*\bhorse-link\b[^"]*"[^>]*>([\s\S]*?)<\/a>/i);
-  const name = link ? decodeHtml(link[1]) : "";
-  if (!name) return null;
+  if (link) return decodeHtml(link[1]);
+  // Early and mixed cards list a horse with no Horse Racing Nation profile as plain text in the h4.
+  const heading = horseCell.match(/<h4\b[^>]*>([\s\S]*?)<\/h4>/i);
+  return heading ? decodeHtml(heading[1]) : "";
+}
+
+function parseRunner(row: string, claimingPrice: number | null): AheadRunner | null {
   const horseCell = row.match(/data-label="[^"]*Horse[^"]*"[^>]*>([\s\S]*?)<\/td>/i)?.[1] ?? "";
+  const name = horseNameFromRow(row, horseCell);
+  if (!name) return null;
   const peopleCell = row.match(/data-label="[^"]*Trainer[^"]*"[^>]*>([\s\S]*?)<\/td>/i)?.[1] ?? "";
   const people = [...peopleCell.matchAll(/<p\b[^>]*>([\s\S]*?)<\/p>/gi)].map((item) => decodeHtml(item[1])).filter(Boolean);
   const sire = decodeHtml(horseCell.match(/<p\b[^>]*>([\s\S]*?)<\/p>/i)?.[1] ?? "") || null;
@@ -979,6 +987,24 @@ function firstStart(meeting: { date?: string; races?: Array<{ startTime?: string
   return meeting.races?.find((race) => race.startTime)?.startTime ?? meeting.date ?? "";
 }
 
+/** Canonical track slug so FormFav "parx" and Horse Racing Nation "parx-racing" are one meeting. */
+export function aheadMeetingKey(meeting: { date?: unknown; raceCode?: unknown; slug?: unknown; track?: unknown }) {
+  const slug = hrnSlug(meeting.slug) ?? hrnSlug(meeting.track) ?? String(meeting.slug ?? "");
+  return `${meeting.date}|${meeting.raceCode}|${slug}`;
+}
+
+function dedupeMeetings(rows: Array<Record<string, unknown>>) {
+  const seen = new Set<string>();
+  const out: Array<Record<string, unknown>> = [];
+  for (const meeting of rows) {
+    const key = aheadMeetingKey(meeting);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(meeting);
+  }
+  return out;
+}
+
 /** Add thoroughbred meetings FormFav did not already return. Past days and an off flag stay as they were. */
 export async function mergeEntriesAhead<T extends { from?: string; to?: string; meetings: Array<Record<string, unknown>> }>(body: T): Promise<T> {
   if (!entriesAheadOn()) return body;
@@ -989,12 +1015,11 @@ export async function mergeEntriesAhead<T extends { from?: string; to?: string; 
   if (!dates.length) return body;
   await loadStored(dates[0], dates[dates.length - 1]);
   await ensure(dates);
-  const seen = new Set(
-    body.meetings.map((meeting) => `${meeting.date}|${meeting.raceCode}|${meeting.slug}`),
-  );
-  const extra = dates.flatMap((date) => meetingsOn(date)).filter((meeting) => !seen.has(`${meeting.date}|${meeting.raceCode}|${meeting.slug}`));
-  if (!extra.length) return body;
-  const meetings = [...body.meetings, ...extra].sort(
+  const kept = dedupeMeetings(body.meetings);
+  const seen = new Set(kept.map((meeting) => aheadMeetingKey(meeting)));
+  const extra = dates.flatMap((date) => meetingsOn(date)).filter((meeting) => !seen.has(aheadMeetingKey(meeting)));
+  if (!extra.length && kept.length === body.meetings.length) return body;
+  const meetings = [...kept, ...extra].sort(
     (a, b) => firstStart(a).localeCompare(firstStart(b)) || String(a.track ?? "").localeCompare(String(b.track ?? "")),
   );
   return { ...body, meetings };

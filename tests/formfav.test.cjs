@@ -207,6 +207,27 @@ test('meetings: some FormFav lookups failing still lists the rest', async () => 
   assert.deepEqual(body.meetings.map(m => m.slug), ['woodbine', 'del-mar']);
 });
 
+test('meetings: a 404 or empty greyhound day is not a partial list', async () => {
+  const meetings = answers['/v1/form/meetings'];
+  answers['/v1/form/meetings'] = (u) => (u.searchParams.get('race_code') === 'greyhounds' ? reply(404, { detail: 'Not Found' }) : meetings(u));
+  const missing = await json('/meetings?from=' + TODAY + '&race_codes=gallops,harness,greyhounds&timezones=America/New_York,America/Los_Angeles&countries=us,ca');
+  assert.equal(missing.partial, false);
+  assert.deepEqual(missing.meetings.map((m) => m.slug), ['woodbine', 'del-mar', 'mohawk']);
+  answers['/v1/form/meetings'] = (u) => (u.searchParams.get('race_code') === 'greyhounds' ? reply(400, { detail: 'unsupported' }) : meetings(u));
+  const unsupported = await json('/meetings?from=' + TODAY + '&race_codes=gallops,harness,greyhounds&timezones=America/New_York,America/Los_Angeles&countries=us,ca');
+  assert.equal(unsupported.partial, false);
+  answers['/v1/form/meetings'] = (u) => {
+    if (u.searchParams.get('race_code') === 'greyhounds') return reply(200, { date: u.searchParams.get('date'), raceType: 'greyhounds', meetings: [] });
+    return meetings(u);
+  };
+  const empty = await json('/meetings?from=' + TODAY + '&race_codes=gallops,harness,greyhounds&timezones=America/New_York,America/Los_Angeles&countries=us,ca');
+  assert.equal(empty.partial, false);
+  answers['/v1/form/meetings'] = () => reply(404, { detail: 'Not Found' });
+  const none = await json('/meetings?from=' + iso(-6) + '&race_codes=gallops&timezones=America/New_York');
+  assert.equal(none.partial, false);
+  assert.deepEqual(none.meetings, []);
+});
+
 test('a race combines form, predictions and results (missing results → null)', async () => {
   const body = await json('/race?date=' + TODAY + '&track=woodbine&race=1&country=ca&timezone=America/Los_Angeles');
   assert.deepEqual(calls.map(c => c.path).sort(), ['/v1/form', '/v1/predictions', '/v1/results']);

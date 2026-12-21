@@ -606,6 +606,8 @@ function savedStamp(parts: Array<{ saved?: boolean; stale?: boolean; savedAt?: s
  * carries the date, code and zone FormFav knows it by, which is what opening one of its races needs.
  * Some lookups failing still returns the rest (`partial: true`). A failed lookup is filled from a saved FormFav body
  * or the catalog when one was stored. All failing, with nothing saved, is an error.
+ * A 404 is an empty day, code, or zone. Greyhounds with no North American meetings may also answer 400.
+ * Those answers do not set `partial`. Far-future days past the FormFav window are not asked of FormFav.
  */
 function ownJob(
   own: Awaited<ReturnType<typeof ownMeetings>>,
@@ -667,7 +669,14 @@ export async function meetings(q: MeetingsQuery) {
       if (held) return Promise.resolve({ status: "fulfilled" as const, value: held, job });
       return meetingsOn(job).then(
         (value) => ({ status: "fulfilled" as const, value, job }),
-        (reason) => ({ status: "rejected" as const, reason, job }),
+        (reason) => {
+          // FormFav has no card for this day, code, or zone. That is not a failed load.
+          const emptyGreyhounds = job.raceCode === "greyhounds" && reason instanceof FormFavError && reason.status === 400;
+          if (reason instanceof FormFavError && (reason.status === 404 || emptyGreyhounds)) {
+            return { status: "fulfilled" as const, value: { date: job.date, raceCode: job.raceCode, meetings: [] }, job };
+          }
+          return { status: "rejected" as const, reason, job };
+        },
       );
     }),
   );

@@ -422,6 +422,71 @@ test("GET /api/features reports entriesAhead from the flag", async () => {
   process.env.FEATURE_ENTRIES_AHEAD = "on";
 });
 
+test("FormFav Parx and Horse Racing Nation Parx Racing merge into one meeting", async () => {
+  const date = "2026-12-21";
+  ahead.setEntriesAheadClock(() => new Date("2026-12-21T18:00:00Z"));
+  ahead.setEntriesAheadFetch(async (url) => {
+    const text = String(url);
+    if (!/entries-results\/[a-z0-9-]+\//.test(text)) {
+      return new Response(dayPage(date, [{ slug: "parx-racing", name: "Parx Racing" }]), { status: 200, headers: { "content-type": "text/html" } });
+    }
+    return new Response(cardPage("Parx Racing"), { status: 200, headers: { "content-type": "text/html" } });
+  });
+  await ahead.refreshEntriesAhead();
+  const merged = await ahead.mergeEntriesAhead({
+    from: date,
+    to: date,
+    meetings: [
+      { date, raceCode: "gallops", slug: "parx", track: "Parx", country: "us", races: [{ number: 1, startTime: `${date}T17:05:00Z` }] },
+      { date, raceCode: "gallops", slug: "philadelphia-park", track: "Philadelphia Park", country: "us", races: [{ number: 1 }] },
+    ],
+  });
+  const parx = merged.meetings.filter((meeting) => /parx|philadelphia/i.test(String(meeting.slug) + String(meeting.track)));
+  assert.equal(parx.length, 1);
+  assert.equal(parx[0].slug, "parx");
+  assert.equal(ahead.aheadMeetingKey({ date, raceCode: "gallops", slug: "parx" }), ahead.aheadMeetingKey({ date, raceCode: "gallops", slug: "parx-racing", track: "Parx Racing" }));
+  ahead.setEntriesAheadClock(null);
+});
+
+test("Race 1 stays on a mixed card when Horse Racing Nation has no horse-link", () => {
+  const html = `<a class="race-header" id="race-1">Turf Paradise Race #1, <time datetime="2026-12-26T20:00:00Z">1:00 PM</time></a>
+    <div class="race-distance">350Y, Dirt, Futurity</div>
+    <div class="race-restrictions">Open | 2 Year Olds</div>
+    <div class="race-purse">Purse: $86,520</div>
+    <table><tr>
+      <td data-label="Program Number: 1">1</td>
+      <td data-label="Post Position">1</td>
+      <td data-label="Horse / Sire"><h4>Standing With Pride </h4><p>A Mere Felix</p></td>
+      <td data-label="Trainer / Jockey"><p>Francisco Rodriguez</p><p>Cerapio Figueroa</p></td>
+      <td data-label="Scratched?"></td>
+      <td data-label="Morning Line Odds"><p></p></td>
+    </tr></table>
+    <a class="race-header" id="race-2">Turf Paradise Race #2, <time datetime="2026-12-26T20:27:00Z">1:27 PM</time></a>
+    <div class="race-distance">5F, Dirt, $4,500 Maiden Claiming</div>
+    <table><tr>
+      <td data-label="Program Number: 1">1</td>
+      <td data-label="Post Position">1</td>
+      <td data-label="Horse / Sire"><h4><a class="horse-link" href="/horse/Jazz_Tide">Jazz Tide</a></h4><p>Monterey Jazz</p></td>
+      <td data-label="Trainer / Jockey"><p>Candelario Villamar</p><p>Karlo Lopez</p></td>
+      <td data-label="Scratched?"></td>
+      <td data-label="Morning Line Odds"><p>5/1</p></td>
+    </tr></table>`;
+  const turf = ahead.parseEntriesCard(html, "us", "turf-paradise");
+  assert.deepEqual(turf.map((race) => race.number), [1, 2]);
+  assert.equal(turf[0].runners[0].name, "Standing With Pride");
+  assert.equal(turf[0].runners[0].sire, "A Mere Felix");
+  assert.equal(turf[0].distance, "350Y");
+  assert.equal(turf[0].purse, 86520);
+  const sam = ahead.parseEntriesCard(
+    html.replace(/Turf Paradise/g, "Sam Houston").replace("Standing With Pride", "RB PROM QUEEN").replace("A Mere Felix", "RB BURN").replace("350Y, Dirt, Futurity", "7F, Dirt, $10,000 Allowance Optional Claiming"),
+    "us",
+    "sam-houston",
+  );
+  assert.equal(sam[0].number, 1);
+  assert.equal(sam[0].runners[0].name, "RB PROM QUEEN");
+  assert.equal(sam[1].runners[0].name, "Jazz Tide");
+});
+
 test("the flag off leaves the FormFav list unchanged", async () => {
   process.env.FEATURE_ENTRIES_AHEAD = "true";
   hrnUrls.length = 0;
