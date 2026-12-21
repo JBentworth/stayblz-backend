@@ -538,8 +538,9 @@ test("a registry membership changes the filing fee and reminds the owner in the 
   const { remindMemberships } = require("../dist/lib/membershipReminders");
   const sent = await remindMemberships(new Date());
   assert.equal(sent, 1);
-  const alerts = await db.query("select chat_title from chat_alerts where user_id=$1 and ref like $2", [ann, `membership-7:${created.data.membership.id}%`]);
+  const alerts = await db.query("select chat_title, link from chat_alerts where user_id=$1 and ref like $2", [ann, `membership-7:${created.data.membership.id}%`]);
   assert.equal(alerts.rows.length, 1);
+  assert.equal(alerts.rows[0].link, "/account/preferences");
   assert.equal((await call(ann, `/api/registry-memberships/${created.data.membership.id}`, { method: "DELETE" })).status, 200);
 });
 

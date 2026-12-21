@@ -1,3 +1,9 @@
+# Horse-follow and care notification links
+
+Pre-merge `main` on 2026-12-21 was `8c5f5c2`. A horse-follow prompt for a race-data horse with no racing-record match opens `/h/` plus the existing `ff_` share id and `?promptFollow=1`. Registry membership reminders open `/account/preferences`. Staff care alerts open `/administration`. Member transfer alerts still open `/care/transfers`. No migration.
+
+To roll this back, deploy `8c5f5c2` and reload. No tables change.
+
 # Claim Game track trainer monthly snapshots
 
 Pre-merge `main` on 2026-12-21 was `8215815`. `GET /api/claim-game/track-trainers?track=` serves one stored trainer list per track for the current America/Denver calendar month. The first request after the month rolls over rebuilds that list from stored race-card entries, after merging spelling variants of the same trainer. A failed or empty rebuild keeps the last good list. The response adds `updatedAt`, the time that stored list was written. Trainer phone, email, and website stay empty. The route stays behind sign-in, Claim Game access, and `FEATURE_CLAIM_GAME_TRACK_TRAINERS`. Migration `migrations/202612280010_claim_game_track_trainer_snapshots.sql` is not applied. Until it is applied, the route still builds the list from race cards on each request. The down file is `migrations/202612280010_claim_game_track_trainer_snapshots.down.sql`.

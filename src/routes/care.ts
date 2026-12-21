@@ -308,7 +308,7 @@ myHorses.post(
       actor: viewer,
       title: "Ownership claim to review",
       body: held ? `${horse.name} has more than one claim. Neither person is shown as the owner.` : `{actor} claimed ${horse.name}.`,
-      link: "/admin/care",
+      link: "/administration",
       ref: `care-claim:${data.id}`,
     });
     const fresh = held ? { ...data, status: "held" } : data;
@@ -1271,7 +1271,7 @@ ownershipTransfers.post(
       actor: viewer,
       title: auto ? "Transfer hold started" : "Transfer ready for review",
       body: auto ? "A registry filing matched the buyer. The 72-hour hold has started." : "Both parties confirmed a transfer. Staff review is the fallback.",
-      link: "/admin/care",
+      link: "/administration",
       ref: `care-transfer-review:${data.id}`,
     });
     res.json({ transfer: transferView(fresh ?? data), disclaimer: OWNERSHIP_DISCLAIMER });
