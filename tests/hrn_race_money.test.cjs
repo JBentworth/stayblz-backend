@@ -72,6 +72,8 @@ test("track names map to the HRN slug, and an unknown name becomes kebab-case", 
   assert.equal(hrn.hrnSlug("Fair Grounds"), "fair-grounds");
   assert.equal(hrn.hrnSlug("Turfway Park"), "turfway-park");
   assert.equal(hrn.hrnSlug("Parx"), "parx-racing");
+  assert.equal(hrn.hrnSlug("PRX"), "parx-racing");
+  assert.equal(hrn.hrnSlug("Parx Racing"), "parx-racing");
   assert.equal(hrn.hrnSlug("Laurel Park"), "laurel-park");
   assert.equal(hrn.hrnSlug("Charles Town"), "charles-town");
   assert.equal(hrn.hrnSlug("Penn National"), "penn-national");

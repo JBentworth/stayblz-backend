@@ -17,6 +17,12 @@ function aheadCountry(name: string, slug: string): "us" | "ca" | null {
   return CANADA.has(key) ? "ca" : "us";
 }
 
+export interface PointOfCall {
+  call: string;
+  position: string | null;
+  margin: string | null;
+}
+
 export interface ResultRunner {
   finish: number | null;
   name: string;
@@ -24,6 +30,8 @@ export interface ResultRunner {
   program: string | null;
   margin: string | null;
   running: string[] | null;
+  /** Call name, position, and any margin printed at that call. */
+  pointsOfCall?: PointOfCall[] | null;
   odds: string | null;
   jockey: string | null;
   trainer: string | null;
@@ -212,6 +220,26 @@ export function parseTurfArchiveDay(html: string, date: string): ResultRace[] {
   return races;
 }
 
+/** One track's results page, used when the daily index does not include that track. */
+export function parseTurfArchiveTrack(html: string, date: string, slug: string, trackName?: string): ResultRace[] {
+  if (!DAY.test(date) || !SLUG.test(slug)) return [];
+  if (!/rc-tote|rc-calls-t|rc-meta-bar/i.test(html)) return [];
+  const heading = decodeHtml(html.match(/<h1\b[^>]*>([\s\S]*?)<\/h1>/i)?.[1] ?? "").replace(/\s+results.*$/i, "").trim();
+  const name = (trackName || heading || slug).trim();
+  const country = aheadCountry(name, slug);
+  if (!country || !name) return [];
+  const codeLabel = decodeHtml(html.match(/class="trk-code">\(([^)]+)\)/i)?.[1] ?? "") || null;
+  const breedHint = /quarter/i.test(name) ? "quarter horse" : null;
+  const marks = [...html.matchAll(/\bid="race-(\d+)"/gi)];
+  const races: ResultRace[] = [];
+  for (let i = 0; i < marks.length; i++) {
+    const block = html.slice(marks[i].index ?? 0, marks[i + 1]?.index ?? html.length);
+    const parsed = parseTurfArchiveRace(block, { date, slug, name, codeLabel, country, breedHint });
+    if (parsed) races.push(parsed);
+  }
+  return races;
+}
+
 function parseTurfArchiveRace(
   block: string,
   track: { date: string; slug: string; name: string; codeLabel: string | null; country: "us" | "ca"; breedHint: string | null },
@@ -317,15 +345,25 @@ function parseTurfTote(html: string) {
 function parseTurfCalls(html: string) {
   const table = html.match(/<table\b[^>]*class="[^"]*\brc-calls-t\b[^"]*"[\s\S]*?<\/table>/i)?.[0] ?? "";
   const runners: ResultRunner[] = [];
+  let labels: string[] = [];
   for (const row of table.match(/<tr\b[\s\S]*?<\/tr>/gi) ?? []) {
     const cells = [...row.matchAll(/<(?:td|th)\b[^>]*>([\s\S]*?)<\/(?:td|th)>/gi)].map((item) => decodeHtml(item[1]));
-    if (cells.length < 3 || /^fin$/i.test(cells[0] ?? "")) continue;
+    if (cells.length < 3) continue;
+    if (/^fin$/i.test(cells[0] ?? "")) {
+      labels = cells.slice(2, -2);
+      continue;
+    }
     const name = cells[1] ?? "";
     if (!name) continue;
     const runner = emptyRunner(name);
+    const points = cells.slice(2, -2);
     runner.finish = finishNumber(cells[0]);
-    runner.running = cells.slice(2, -2).filter(Boolean);
-    runner.margin = cells[cells.length - 2] || null;
+    runner.running = points.map((cell) => callPoint(cell).position).filter((cell): cell is string => !!cell);
+    runner.pointsOfCall = points.map((cell, index) => {
+      const point = callPoint(cell);
+      return { call: labels[index] || `Call ${index + 1}`, position: point.position, margin: point.margin };
+    });
+    runner.margin = cleanMargin(cells[cells.length - 2] || null);
     runner.odds = cells[cells.length - 1]?.replace(/\*/g, "") || null;
     runners.push(runner);
   }
@@ -373,6 +411,142 @@ function foldName(name: string) {
   return name.trim().replace(/\s+/g, " ").toLowerCase();
 }
 
+const TRACK_CONDITIONS = /^(fast|good|sloppy|muddy|firm|yielding|soft|heavy|wet fast|frozen|off turf|good to firm|good to soft|sealed)$/i;
+
+function titleCondition(value: string) {
+  const text = value.replace(/\s+/g, " ").trim().toLowerCase();
+  if (!text || !TRACK_CONDITIONS.test(text)) return null;
+  return text.replace(/\b[a-z]/g, (letter) => letter.toUpperCase());
+}
+
+/** A condition word published in the race line, or a "Track condition" label. Speed-figure words are left out. */
+export function trackConditionFrom(parts: string[], slice = "") {
+  const labeled = decodeHtml(slice.match(/track\s*condition[^<:]{0,20}[:\s]+([^<\n,]{2,24})/i)?.[1] ?? "");
+  const fromLabel = titleCondition(labeled);
+  if (fromLabel) return fromLabel;
+  for (const part of parts) {
+    const found = titleCondition(part);
+    if (found) return found;
+  }
+  return null;
+}
+
+/** Collapse spacing and drop a trailing "lengths". A blank dash stays empty. */
+export function cleanMargin(value: string | null | undefined) {
+  if (!value) return null;
+  let text = decodeHtml(value).replace(/\s+/g, " ").trim();
+  text = text.replace(/\s*(?:lengths?|lgs?)\.?\s*$/i, "").trim();
+  if (!text || text === "-" || text === "—" || text === "–") return null;
+  return text;
+}
+
+/** A published weight. A parenthetical speed figure such as (118*) is not a weight. */
+export function cleanWeight(value: string | null | undefined) {
+  if (!value) return null;
+  const withoutFigures = value.replace(/\(\d{2,3}\*?\)/g, " ");
+  const match = withoutFigures.match(/\b(1\d{2}|[89]\d)\s*(lb|lbs)\b/i) ?? withoutFigures.match(/\b(1[0-3]\d)\b(?!\s*\*)/);
+  if (!match) return null;
+  const pounds = Number(match[1]);
+  if (!Number.isInteger(pounds) || pounds < 100 || pounds > 140) return null;
+  return `${pounds} lb`;
+}
+
+function callPoint(cell: string): { position: string | null; margin: string | null } {
+  const text = cell.replace(/\s+/g, " ").trim();
+  if (!text || text === "-" || text === "—") return { position: null, margin: null };
+  const mixed = text.match(/^(\d{1,2})(?:\s*[-–]\s*|\s+)(\d+\s*\/\s*\d+|nk|hd|ns|nose|neck|½|¼|¾|\d+(?:\.\d+)?)$/i);
+  if (mixed) return { position: mixed[1], margin: cleanMargin(mixed[2]) };
+  return { position: text, margin: null };
+}
+
+/** Same exotic pool under either source's label. "Super" and "Superfecta" are one pool. */
+export function exoticKey(betType: string) {
+  const text = betType.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+  const pick = text.match(/^pick\s*(\d+)\b/);
+  if (pick) return `pick ${pick[1]}`;
+  if (text.startsWith("super")) return "superfecta";
+  if (text.startsWith("tri")) return "trifecta";
+  if (text.startsWith("exacta") || text === "exa") return "exacta";
+  if (text.startsWith("quin")) return "quinella";
+  if (text.includes("consolation") && text.includes("double")) return "consolation double";
+  if (text.startsWith("daily double") || text === "double" || text.startsWith("double")) return "double";
+  return text;
+}
+
+function mergeFinishers(primary: ResultRunner[], extra: ResultRunner[]) {
+  const base = primary.length >= extra.length ? primary : extra;
+  const other = base === primary ? extra : primary;
+  return base.map((runner) => {
+    const match =
+      other.find((row) => row.finish != null && row.finish === runner.finish) ??
+      other.find((row) => foldName(row.name) === foldName(runner.name)) ??
+      (runner.program ? other.find((row) => row.program === runner.program) : undefined);
+    if (!match) return runner;
+    return {
+      ...runner,
+      name: runner.name || match.name,
+      post: runner.post ?? match.post,
+      program: runner.program ?? match.program,
+      margin: runner.margin ?? match.margin,
+      running: runner.running?.length ? runner.running : match.running ?? null,
+      pointsOfCall: runner.pointsOfCall?.length ? runner.pointsOfCall : match.pointsOfCall ?? null,
+      odds: runner.odds ?? match.odds,
+      jockey: runner.jockey ?? match.jockey,
+      trainer: runner.trainer ?? match.trainer,
+      owner: runner.owner ?? match.owner,
+      weight: runner.weight ?? match.weight,
+      sire: runner.sire ?? match.sire,
+      time: runner.time ?? match.time,
+    };
+  });
+}
+
+function mergeWps(primary: WpsPayout[], extra: WpsPayout[]) {
+  if (!primary.length) return extra;
+  if (!extra.length) return primary;
+  return primary.map((row) => {
+    const match = extra.find((item) => foldName(item.horse) === foldName(row.horse)) ?? (row.program ? extra.find((item) => item.program === row.program) : undefined);
+    if (!match) return row;
+    return {
+      ...row,
+      program: row.program ?? match.program,
+      win: row.win ?? match.win,
+      place: row.place ?? match.place,
+      show: row.show ?? match.show,
+    };
+  });
+}
+
+function mergeExotics(primary: ExoticPayout[], extra: ExoticPayout[]) {
+  const seen = new Set(primary.map((row) => exoticKey(row.betType)));
+  const added = extra.filter((row) => row.betType && !seen.has(exoticKey(row.betType)));
+  return [...primary, ...added];
+}
+
+/** Keep the primary chart and fill connections, running lines, and exotic pools the other source published. */
+export function mergeCharts(primary: ResultRace, extra: ResultRace): ResultRace {
+  return {
+    ...primary,
+    trackCode: primary.trackCode ?? extra.trackCode,
+    breed: primary.breed ?? extra.breed,
+    distance: primary.distance ?? extra.distance,
+    surface: primary.surface ?? extra.surface,
+    trackCondition: primary.trackCondition ?? extra.trackCondition,
+    raceClass: primary.raceClass ?? extra.raceClass,
+    purse: primary.purse ?? extra.purse,
+    offTime: primary.offTime ?? extra.offTime,
+    fractionalSplits: primary.fractionalSplits.length ? primary.fractionalSplits : extra.fractionalSplits,
+    finalTime: primary.finalTime ?? extra.finalTime,
+    starters: primary.starters ?? extra.starters,
+    finishingOrder: mergeFinishers(primary.finishingOrder, extra.finishingOrder),
+    wpsPayouts: mergeWps(primary.wpsPayouts, extra.wpsPayouts),
+    exoticPayouts: mergeExotics(primary.exoticPayouts, extra.exoticPayouts),
+    scratches: [...new Set([...primary.scratches, ...extra.scratches])],
+    tripNote: primary.tripNote ?? extra.tripNote,
+    chartUrl: primary.chartUrl ?? extra.chartUrl,
+  };
+}
+
 /** Horse Racing Nation track results page. Exotic prices are the published $2 payouts. */
 export function parseHrnResults(html: string, date: string, slug: string, trackName?: string): ResultRace[] {
   if (!DAY.test(date) || !SLUG.test(slug)) return [];
@@ -390,7 +564,8 @@ export function parseHrnResults(html: string, date: string, slug: string, trackN
     const parts = condition.split(",").map((part) => part.trim()).filter(Boolean);
     const distance = compactUsDistance(parts[0] ?? "");
     const surface = surfaceOf(parts[1] ?? condition);
-    const raceClass = parts.slice(2).join(", ") || parts[1] || null;
+    const trackCondition = trackConditionFrom(parts, slice);
+    const raceClass = parts.filter((part) => part !== parts[0] && !surfaceOf(part) && !titleCondition(part)).join(", ") || null;
     const purse = moneyFromMeta(decodeHtml(slice.match(/class="[^"]*\brace-purse\b[^"]*"[^>]*>([\s\S]*?)<\/div>/i)?.[1] ?? ""));
     const offTime = decodeHtml(slice.match(/<time\b[^>]*>([\s\S]*?)<\/time>/i)?.[1] ?? "") || null;
     const entries = parseHrnEntries(slice);
@@ -408,7 +583,10 @@ export function parseHrnResults(html: string, date: string, slug: string, trackN
       runner.post = entry?.post ?? null;
       runner.jockey = entry?.jockey ?? null;
       runner.trainer = entry?.trainer ?? null;
+      runner.owner = entry?.owner ?? null;
       runner.sire = entry?.sire ?? null;
+      runner.margin = entry?.margin ?? null;
+      runner.weight = entry?.weight ?? null;
       runner.odds = entry?.odds ?? null;
       return runner;
     });
@@ -421,7 +599,10 @@ export function parseHrnResults(html: string, date: string, slug: string, trackN
       runner.post = entry?.post ?? null;
       runner.jockey = entry?.jockey ?? null;
       runner.trainer = entry?.trainer ?? null;
+      runner.owner = entry?.owner ?? null;
       runner.sire = entry?.sire ?? null;
+      runner.margin = entry?.margin ?? null;
+      runner.weight = entry?.weight ?? null;
       finishingOrder.push(runner);
     }
     const scratches = entries.filter((item) => item.scratched).map((item) => item.name);
@@ -442,7 +623,7 @@ export function parseHrnResults(html: string, date: string, slug: string, trackN
       raceNumber: number,
       distance,
       surface,
-      trackCondition: null,
+      trackCondition,
       raceClass,
       purse,
       offTime,
@@ -461,24 +642,35 @@ export function parseHrnResults(html: string, date: string, slug: string, trackN
   return races;
 }
 
+function cellText(row: string, label: string) {
+  return decodeHtml(row.match(new RegExp(`data-label="[^"]*${label}[^"]*"[^>]*>([\\s\\S]*?)<\\/td>`, "i"))?.[1] ?? "");
+}
+
 function parseHrnEntries(slice: string) {
-  const rows: Array<{ name: string; program: string | null; post: number | null; jockey: string | null; trainer: string | null; sire: string | null; odds: string | null; scratched: boolean }> = [];
+  const rows: Array<{ name: string; program: string | null; post: number | null; jockey: string | null; trainer: string | null; owner: string | null; sire: string | null; odds: string | null; margin: string | null; weight: string | null; scratched: boolean }> = [];
   const table = slice.match(/<table\b[^>]*class="[^"]*\btable-entries\b[^"]*"[\s\S]*?<\/table>/i)?.[0] ?? "";
   for (const row of table.match(/<tr\b[\s\S]*?<\/tr>/gi) ?? []) {
-    const name = decodeHtml(row.match(/class="horse-link"[^>]*>([\s\S]*?)<\/a>/i)?.[1] ?? "");
+    const name = decodeHtml(row.match(/class="horse-link"[^>]*>([\s\S]*?)<\/a>/i)?.[1] ?? row.match(/<h4\b[^>]*>([\s\S]*?)<\/h4>/i)?.[1] ?? "");
     if (!name) continue;
     const people = [...(row.match(/data-label="[^"]*Trainer[^"]*"[^>]*>([\s\S]*?)<\/td>/i)?.[1] ?? "").matchAll(/<p\b[^>]*>([\s\S]*?)<\/p>/gi)].map((item) => decodeHtml(item[1])).filter(Boolean);
     const program = row.match(/data-label="Program Number:\s*([^"]+)"/i)?.[1]?.trim() ?? null;
-    const postRaw = decodeHtml(row.match(/data-label="[^"]*Post Position[^"]*"[^>]*>([\s\S]*?)<\/td>/i)?.[1] ?? "");
-    const scratch = decodeHtml(row.match(/data-label="[^"]*Scratch[^"]*"[^>]*>([\s\S]*?)<\/td>/i)?.[1] ?? "");
+    const postRaw = cellText(row, "Post Position");
+    const scratch = cellText(row, "Scratch");
+    const labeled = [...row.matchAll(/data-label="([^"]*)"[^>]*>([\s\S]*?)<\/td>/gi)];
+    const oddsCell = labeled.find((cell) => /odds/i.test(cell[1] ?? "") && !/morning/i.test(cell[1] ?? ""));
+    const oddsText = oddsCell ? decodeHtml(oddsCell[2]) : "";
+    const odds = oddsText.match(/\d{1,3}(?:\.\d+)?\s*\/\s*\d{1,2}|\b\d{1,3}\.\d{1,2}\b/)?.[0]?.replace(/\s+/g, "") ?? null;
     rows.push({
       name,
       program,
       post: /^\d+$/.test(postRaw) ? Number(postRaw) : null,
       trainer: people[0] ?? null,
       jockey: people[1] ?? null,
+      owner: cellText(row, "Owner") || null,
       sire: decodeHtml(row.match(/data-label="[^"]*Horse[^"]*"[^>]*>[\s\S]*?<p\b[^>]*>([\s\S]*?)<\/p>/i)?.[1] ?? "") || null,
-      odds: decodeHtml(row.match(/data-label="[^"]*Morning Line[^"]*"[^>]*>([\s\S]*?)<\/td>/i)?.[1] ?? "").match(/\d{1,3}\s*\/\s*\d{1,2}/)?.[0]?.replace(/\s+/g, "") ?? null,
+      odds,
+      margin: cleanMargin(cellText(row, "Margin")),
+      weight: cleanWeight(cellText(row, "Weight") || cellText(row, "Wgt")),
       scratched: /\bscr\b|scratch/i.test(scratch),
     });
   }

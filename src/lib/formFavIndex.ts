@@ -39,6 +39,13 @@ export interface Runner {
   /** This runner's claiming tag, when the race is a claimer and the source published one. */
   claimingPrice?: number | null;
 }
+export interface RaceWps {
+  program: number;
+  horse: string | null;
+  win: number | null;
+  place: number | null;
+  show: number | null;
+}
 export interface Race {
   number: number | null;
   name: string | null;
@@ -49,6 +56,8 @@ export interface Race {
   status: string | null;
   abandoned: boolean;
   runners: Runner[];
+  /** Win, place, and show dividends when the results payload published them. */
+  wps?: RaceWps[];
   purse?: number | null;
   purseCurrency?: string | null;
   purseFormatted?: string | null;
@@ -178,6 +187,26 @@ function listingFacts(listing: any): ListingFacts {
   return { classes, purses, names };
 }
 
+/** Win, place, and show pools matched to a program number. Other pools are left out. */
+export function wpsFromDividends(dividends: unknown, runners: Array<{ name: string; number: number | null }>): RaceWps[] {
+  const byProgram = new Map(runners.filter((runner) => runner.number != null).map((runner) => [runner.number as number, runner.name]));
+  const payouts = new Map<number, RaceWps>();
+  for (const row of list(dividends, 40)) {
+    const pool = str(row?.pool)?.toLowerCase();
+    if (pool !== "win" && pool !== "place" && pool !== "show") continue;
+    const combo = Array.isArray(row?.combination) ? row.combination : [];
+    const program = num(combo[0] ?? row?.number ?? row?.program);
+    const amount = typeof row?.dividend === "number" ? row.dividend : num(row?.dividend);
+    if (program == null || amount == null || amount <= 0) continue;
+    const slot = payouts.get(program) ?? { program, horse: byProgram.get(program) ?? str(row?.horse) ?? str(row?.name), win: null, place: null, show: null };
+    if (pool === "win") slot.win = amount;
+    if (pool === "place") slot.place = amount;
+    if (pool === "show") slot.show = amount;
+    payouts.set(program, slot);
+  }
+  return [...payouts.values()];
+}
+
 function toRace(r: any, facts: ListingFacts, country: string): Race {
   const number = num(r?.raceNumber);
   const raceClass = str(r?.raceClass) ?? (number !== null ? (facts.classes.get(number) ?? null) : null);
@@ -221,6 +250,7 @@ function toRace(r: any, facts: ListingFacts, country: string): Race {
       scratched: p.scratched,
       claimingPrice: claiming.perRunner[index] ?? null,
     })),
+    wps: wpsFromDividends(r?.dividends, raw),
   };
 }
 const raceDone = (r: Race) => r.abandoned || r.status === "final" || r.status === "abandoned";
@@ -329,6 +359,17 @@ export function parseSaved(body: string, date: string, code: IndexCode): Day | n
               claimingPrice: money ? moneyAmount(p?.claimingPrice) : null,
             }))
             .filter((p) => p.name),
+          wps: Array.isArray(r?.wps)
+            ? r.wps
+                .map((row: any) => ({
+                  program: num(row?.program) ?? 0,
+                  horse: str(row?.horse),
+                  win: num(row?.win),
+                  place: num(row?.place),
+                  show: num(row?.show),
+                }))
+                .filter((row: RaceWps) => row.program > 0 && (row.win != null || row.place != null || row.show != null))
+            : undefined,
         })),
       })),
     };

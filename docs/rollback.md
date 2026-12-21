@@ -1,3 +1,9 @@
+# Stayblz Data Equibase parity
+
+Pre-merge `main` on 2026-12-21 was `d21424e4d581664213cfc2ecafc46696a4508bef`. Entries for the same track and date collapse `Parx`, `Parx Racing`, and `PRX` into one meeting, shown as `Parx Racing`, and the FormFav slug stays `parx`. A meeting with no races is left out, so it cannot hide the card that has races. A Horse Racing Nation page without a Tracks heading does not delete cards already stored. Los Alamitos free programs are read through the entries horizon. A quarter horse program is not written over a thoroughbred card. Owner, breeder, equipment, scratches, and equipment changes are copied when a source publishes them. Horse Racing Nation charts keep track condition, margin, and weight, and do not use morning line as the final odds. Turf Archive charts keep call-by-call running lines and gain jockey, trainer, owner, and exotic pools from Horse Racing Nation when the chart omitted them. A track missing from the daily results index is read from that track's results page. Harness win, place, and show dividends from FormFav are kept. The landing rules for a 404, 400, or 422, parser version 2, and track timezones stay. Listing Writer and public horse facts stay. No migration.
+
+To roll this back, deploy `d21424e4d581664213cfc2ecafc46696a4508bef` and reload. No tables change.
+
 # Stayblz AI Listing Writer and public horse facts
 
 Pre-merge `main` on 2026-12-21 was `5c0d38b`. Listing Writer can use a community horse the member can see, and a typed horse name when the id is missing or not visible. Public facts are labeled from stored Stayblz tables and, when web search is on, from public pages including Equibase. `POST /api/horses/lookup-public` is a free signed-in lookup. Creating a horse can fill blank fields and does not overwrite typed values. `POST /api/horses/:id/public-facts` is an owner preview and does not save. Catalog search accepts the horse page `breed`. No migration.
