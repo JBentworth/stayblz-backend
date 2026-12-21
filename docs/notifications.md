@@ -67,6 +67,7 @@ event with `accountStore.record(...)`.
 | Your stables | invited (if they have an account), joined, role changed, removed, left, handed over, deleted | the person it's about, or owner + managers |
 | My horses | co-owner invites, edits, approvals | the horse's owners |
 | Racing you follow | entries, scratches, results, workouts, jockey/trainer changes | followers (chosen in My racing) |
+| Racing you follow | tune-in 10 minutes before a followed horse runs (`lib/raceTuneIn.ts`, every minute). Off unless `FEATURE_RACE_TUNE_IN` is exactly `on`. Once per follower per race. Skips a scratch, an unknown post time, and a race that has started | SQL `race_tune_in_audience`: Virtual Stayblz list owner, stable members of a list that holds the horse, lead owner and accepted co-owners of a linked owned horse with race alerts on, and a published racing-horse or family follow. Mutes and entry alerts off are left out |
 | Community | likes (once per person) and comments on your post | the post's author |
 | Stallions | your breeding request's status; your listing hidden/unhidden by the team | the breeder / the owner |
 | Marketplace | your listing removed by the team | the seller |

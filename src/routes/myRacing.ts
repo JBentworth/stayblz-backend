@@ -12,6 +12,7 @@ import { noteHorseFollowed } from "../lib/onboardingFunnel";
 import { presentRaceMoney } from "../lib/raceMoney";
 import { breedLabelFromRacing } from "../lib/formFavLink";
 import { foldPickerName, isPlaceholderHorseName } from "../lib/inventoryMares";
+import { tuneInForUser } from "../lib/raceTuneIn";
 const router = Router();
 router.use(requireAuth);
 router.use((req, res, next) => {
@@ -121,6 +122,19 @@ async function raceWithHistory(name: string, code: string) {
   };
 }
 
+router.get(
+  "/tune-in",
+  asyncRoute(async (req, res) => {
+    const id = userId(req);
+    res.set("Cache-Control", "no-store");
+    if (!isUuid(id)) return void res.json({ enabled: false, items: [] });
+    try {
+      res.json(await tuneInForUser(id));
+    } catch {
+      res.status(503).json({ error: "Tune-in alerts couldn't be loaded. Please try again." });
+    }
+  }),
+);
 router.get(
   "/race-watch",
   asyncRoute(async (req, res) => {

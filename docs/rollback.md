@@ -1,3 +1,9 @@
+# Race tune-in alerts
+
+Pre-merge `main` on 2026-12-21 was `2f99bf8e3841a062f7fb13a71bba959e5c553843`. Followers of a horse get one tune-in alert 10 minutes before post when `FEATURE_RACE_TUNE_IN` is exactly `on`. The flag stays off otherwise. Tapping opens Stayblz TV when that track is live, otherwise the race entries with the followed horse highlighted. Migration `migrations/202612280010_race_tune_in.sql` is not applied. It adds notification kind `race_tune_in` and `race_tune_in_audience`. The job does not start while the flag is off. This change does not apply the migration and does not turn the flag on.
+
+To roll this back, deploy the previous main and reload. If the migration was applied, run `migrations/202612280010_race_tune_in.down.sql` only after that API is no longer deployed, and only with approval. Saved alerts of other kinds stay.
+
 # Los Alamitos workout sync lookback and missing files
 
 Pre-merge `main` on 2026-12-20 was `652e475252be2d0fae3bb0e6d9d369fdac6ad641`. After the 90-day Los Alamitos backfill, the daily pass looks back 45 days (`WORKOUTS_LOSALAMITOS_LOOKBACK_DAYS`, default 45). A source video that answers 404 is skipped and does not keep the backfill open. Newly stored horse names drop trailing gate, time, breed, and listing notes. Ingest confirms one exact Stayblz horse match, including index aliases, and leaves close or ambiguous names suggested. A newly stored daily-run clip with a confirmed match notifies owners and followers in the app and by Web Push. Backfill clips do not notify. Existing confirmed clip links and other stored clip rows are not rewritten. No migration.

@@ -68,6 +68,7 @@ export function featureFlags() {
     sms: smsOn(),
     googleSignIn: googleSignInOn() && googleConfigured(),
     passkeys: passkeysOn(),
+    raceTuneIn: raceTuneInOn(),
   };
 }
 
@@ -159,6 +160,11 @@ export function googleSignInOn() {
 /** Off unless the value is exactly "on". Passkeys stay hidden otherwise. */
 export function passkeysOn() {
   return (process.env.FEATURE_PASSKEYS ?? "").trim() === "on";
+}
+
+/** Off unless the value is exactly "on". Tune-in alerts stay idle otherwise. */
+export function raceTuneInOn() {
+  return (process.env.FEATURE_RACE_TUNE_IN ?? "").trim() === "on";
 }
 
 const hidden = (res: Response) => res.status(404).json({ error: "Route not found.", code: "route_not_found" });
