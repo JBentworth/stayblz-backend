@@ -12,6 +12,7 @@ process.env.STAYBLZ_AI_MODEL = "grok-3-mini";
 process.env.GEMINI_API_KEY = "test-gemini-key";
 process.env.GEMINI_MODEL = "gemini-2.5-flash";
 process.env.HORSE_WEB_ENRICH_TIMEOUT_MS = "5000";
+process.env.STAYBLZ_AI_COMPLIMENTARY_EMAILS = "ann@example.test";
 
 const { app } = require("../dist/app");
 const auth = require("../dist/middleware/auth");
@@ -284,6 +285,7 @@ describe("horse web spend guards", { concurrency: 1 }, () => {
       delete process.env.HORSE_WEB_USER_DAILY_CAP;
       delete process.env.HORSE_WEB_GEMINI_DAILY_CAP;
       delete process.env.HORSE_WEB_XAI_DAILY_CAP;
+      delete process.env.STAYBLZ_AI_COMPLIMENTARY_EMAILS;
       resetHorseWebSpendForTests();
       for (const session of [owner, admin]) auth.destroySession(session);
       if (server) await new Promise((resolve) => server.close(resolve));

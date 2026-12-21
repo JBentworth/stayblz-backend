@@ -7,7 +7,7 @@ import { hasActivePaymentMethod, requirePaymentMethodOnFile } from "./billing/en
 /** The wording a person approved. A price change uses a new version, so the old row stays as the record. */
 export const PAID_FEATURE_TERMS_VERSION = "2026-12-17";
 
-export type PaidFeatureKey = "sms" | "bank_link" | "ai_collections" | "postgrid_mail";
+export type PaidFeatureKey = "sms" | "bank_link" | "ai_collections" | "postgrid_mail" | "horse_web_lookup";
 
 export interface PaidFeatureOffer {
   featureKey: PaidFeatureKey;
@@ -15,11 +15,11 @@ export interface PaidFeatureOffer {
   description: string;
   priceSummary: string;
   priceCents: number;
-  billingUnit: "per_segment" | "monthly" | "per_piece";
+  billingUnit: "per_segment" | "monthly" | "per_piece" | "per_lookup";
   termsVersion: string;
 }
 
-const KEYS: PaidFeatureKey[] = ["sms", "bank_link", "ai_collections", "postgrid_mail"];
+const KEYS: PaidFeatureKey[] = ["sms", "bank_link", "ai_collections", "postgrid_mail", "horse_web_lookup"];
 
 function centsFrom(name: string, fallback: number) {
   const raw = (process.env[name] ?? "").trim();
@@ -39,6 +39,7 @@ export function paidFeatureCatalog(): PaidFeatureOffer[] {
   const bank = centsFrom("BANK_LINK_PRICE_CENTS_MONTHLY", 900);
   const collections = centsFrom("AI_COLLECTIONS_PRICE_CENTS_MONTHLY", 1900);
   const mail = centsFrom("POSTGRID_PRICE_CENTS_PER_ITEM", 250);
+  const horseWeb = centsFrom("HORSE_WEB_LOOKUP_PRICE_CENTS", 10);
   const termsVersion = PAID_FEATURE_TERMS_VERSION;
   return [
     {
@@ -75,6 +76,15 @@ export function paidFeatureCatalog(): PaidFeatureOffer[] {
       priceSummary: `Stayblz Mailed Checks & Notices — ${usd(mail)} per mailed item`,
       priceCents: mail,
       billingUnit: "per_piece",
+      termsVersion,
+    },
+    {
+      featureKey: "horse_web_lookup",
+      title: "Stayblz Horse Web Lookup",
+      description: "Look up one horse on the public web. Stayblz bills each live web lookup. A Stayblz record or a saved lookup is not billed. This is a Stayblz price.",
+      priceSummary: `Stayblz Horse Web Lookup — ${usd(horseWeb)} per live web lookup`,
+      priceCents: horseWeb,
+      billingUnit: "per_lookup",
       termsVersion,
     },
   ];
@@ -164,7 +174,7 @@ export async function listPaidFeatureConsents(userId: string, stableId: string) 
 
 export async function acceptPaidFeatureConsent(input: {
   userId: string;
-  stableId: string;
+  stableId: string | null;
   body: { featureKey?: unknown; accepted?: unknown; termsVersion?: unknown };
   ip: string | null;
   userAgent: string | null;
@@ -178,12 +188,16 @@ export async function acceptPaidFeatureConsent(input: {
   if (input.body.termsVersion !== feature.termsVersion) {
     throw new BillingError(400, "terms_changed", "Review the current Stayblz price and approve it again.");
   }
+  const stableId = input.stableId && input.stableId.trim() ? input.stableId : null;
+  if (!stableId && feature.featureKey !== "horse_web_lookup") {
+    throw new BillingError(403, "stable_required", "Choose a stable you belong to.");
+  }
   const ip = input.ip && input.ip !== "unknown" ? input.ip.slice(0, 80) : null;
   const userAgent = input.userAgent ? input.userAgent.slice(0, 300) : null;
   const { data, error } = await supabase
     .from("paid_feature_consents")
     .insert({
-      stable_id: input.stableId,
+      stable_id: stableId,
       user_id: input.userId,
       feature_key: feature.featureKey,
       price_summary: feature.priceSummary,

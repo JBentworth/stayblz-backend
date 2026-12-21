@@ -755,7 +755,8 @@ router.post(
     } catch (error) {
       return bad(res, error);
     }
-    const owner = me(req).id;
+    const account = me(req);
+    const owner = account.id;
     const { count, error: countError } = await supabase
       .from("owner_horses")
       .select("id", { count: "exact", head: true })
@@ -790,6 +791,9 @@ router.post(
           breed: fresh.data.breed,
           sex: fresh.data.sex,
           color: fresh.data.color,
+          userId: account.id,
+          actor: account,
+          billing: "skip",
         });
         await fillBlankHorseFields(fresh.data, enriched);
       };
