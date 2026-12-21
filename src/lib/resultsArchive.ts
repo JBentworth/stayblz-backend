@@ -17,10 +17,13 @@ import { formatUsRaceDistance } from "./usRaceDistance";
 import { supabase } from "./supabase";
 import {
   compactUsDistance,
+  exoticKey,
+  mergeCharts,
   parseHrnDayTracks,
   parseHrnResults,
   parseMeadowlandsResults,
   parseTurfArchiveDay,
+  parseTurfArchiveTrack,
   searchBlob,
   winnerStrip,
   type ResultRace,
@@ -48,6 +51,8 @@ let running: Promise<RefreshStats> | null = null;
 
 const races = new Map<string, ResultRace>();
 const days = new Map<string, { at: number; finalized: boolean; trackCount: number; raceCount: number }>();
+const hrnMerged = new Set<string>();
+const hrnIndex = new Map<string, Array<{ slug: string; name: string; country: "us" | "ca" }>>();
 let meadowlandsHtml: { at: number; html: string } | null = null;
 
 export interface RefreshStats {
@@ -72,6 +77,8 @@ export function setResultsArchiveClock(fn: (() => Date) | null) {
 export function resetResultsArchive() {
   races.clear();
   days.clear();
+  hrnMerged.clear();
+  hrnIndex.clear();
   meadowlandsHtml = null;
   running = null;
   lastStats = null;
@@ -152,24 +159,17 @@ function richer(current: ResultRace | undefined, next: ResultRace) {
 }
 
 function fillGaps(primary: ResultRace, extra: ResultRace): ResultRace {
-  return {
-    ...primary,
-    distance: primary.distance ?? extra.distance,
-    surface: primary.surface ?? extra.surface,
-    trackCondition: primary.trackCondition ?? extra.trackCondition,
-    raceClass: primary.raceClass ?? extra.raceClass,
-    purse: primary.purse ?? extra.purse,
-    offTime: primary.offTime ?? extra.offTime,
-    fractionalSplits: primary.fractionalSplits.length ? primary.fractionalSplits : extra.fractionalSplits,
-    finalTime: primary.finalTime ?? extra.finalTime,
-    starters: primary.starters ?? extra.starters,
-    finishingOrder: primary.finishingOrder.length >= extra.finishingOrder.length ? primary.finishingOrder : extra.finishingOrder,
-    wpsPayouts: primary.wpsPayouts.length ? primary.wpsPayouts : extra.wpsPayouts,
-    exoticPayouts: primary.exoticPayouts.length ? primary.exoticPayouts : extra.exoticPayouts,
-    scratches: primary.scratches.length ? primary.scratches : extra.scratches,
-    tripNote: primary.tripNote ?? extra.tripNote,
-    chartUrl: primary.chartUrl ?? extra.chartUrl,
-  };
+  return mergeCharts(primary, extra);
+}
+
+function needsHrnChart(race: ResultRace) {
+  const later = race.finishingOrder.filter((runner) => (runner.finish ?? 99) >= 4 && runner.name);
+  if (later.some((runner) => !runner.jockey && !runner.trainer)) return true;
+  const keys = new Set(race.exoticPayouts.map((row) => exoticKey(row.betType)));
+  const hasPick = [...keys].some((key) => key.startsWith("pick "));
+  if (race.finishingOrder.length >= 4 && race.exoticPayouts.length > 0 && !keys.has("superfecta") && !hasPick) return true;
+  if (race.finishingOrder.length >= 4 && !race.exoticPayouts.length) return true;
+  return false;
 }
 
 function dayRaces(date: string) {
@@ -314,6 +314,10 @@ async function loadStored(from: string, to: string) {
   }
 }
 
+function moneyText(amount: number) {
+  return `$${amount.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+}
+
 function formFavHarness(date: string): ResultRace[] {
   const meetings = indexedMeetings(date);
   if (!meetings) return [];
@@ -342,6 +346,15 @@ function formFavHarness(date: string): ResultRace[] {
         sire: null,
         time: null,
       }));
+      const wps = (race.wps ?? [])
+        .filter((row) => row.win != null || row.place != null || row.show != null)
+        .map((row) => ({
+          horse: row.horse || "",
+          program: String(row.program),
+          win: row.win != null ? moneyText(row.win) : null,
+          place: row.place != null ? moneyText(row.place) : null,
+          show: row.show != null ? moneyText(row.show) : null,
+        }));
       const distance = compactUsDistance(formatUsRaceDistance(race.distance, { breed: "standardbred", country }) ?? race.distance);
       out.push({
         date,
@@ -362,7 +375,7 @@ function formFavHarness(date: string): ResultRace[] {
         finalTime: null,
         starters: race.runners.filter((runner) => !runner.scratched).length,
         finishingOrder,
-        wpsPayouts: [],
+        wpsPayouts: wps,
         exoticPayouts: [],
         scratches: race.runners.filter((runner) => runner.scratched).map((runner) => runner.name),
         tripNote: null,
@@ -384,23 +397,40 @@ async function ingestDay(date: string, stats: RefreshStats) {
     for (const race of parseTurfArchiveDay(turfHtml, date)) remember(richer(races.get(raceKey(race)), race));
   }
 
-  const gallops = dayRaces(date).filter((race) => race.code === "gallops");
-  const thin = gallops.some((race) => race.finishingOrder.length < 3);
-  if (!gallops.length || thin) {
+  let tracks = hrnIndex.get(date);
+  if (!tracks) {
     const indexHtml = await pull(`https://entries.horseracingnation.com/entries-results/${date}`);
     stats.fetches += 1;
     await wait(GAP_MS);
-    const tracks = indexHtml ? parseHrnDayTracks(indexHtml, date) : [];
-    for (const track of tracks) {
-      const have = dayRaces(date).filter((race) => race.trackSlug === track.slug && race.finishingOrder.length >= 3);
-      if (have.length && !thin) continue;
-      const card = await pull(`https://entries.horseracingnation.com/entries-results/${track.slug}/${date}`);
+    tracks = indexHtml ? parseHrnDayTracks(indexHtml, date) : [];
+    if (indexHtml) hrnIndex.set(date, tracks);
+  }
+  for (const track of tracks) {
+    const have = dayRaces(date).filter((race) => race.trackSlug === track.slug && race.code === "gallops");
+    if (!have.length) {
+      const page = await pull(`https://turfarchive.com/tracks/${track.slug}/${date}/`);
       stats.fetches += 1;
       await wait(GAP_MS);
-      if (!card) continue;
-      for (const race of parseHrnResults(card, date, track.slug, track.name)) {
-        remember(richer(races.get(raceKey(race)), race));
+      if (page) {
+        for (const race of parseTurfArchiveTrack(page, date, track.slug, track.name)) {
+          remember(richer(races.get(raceKey(race)), race));
+        }
       }
+    }
+    const mergedKey = `${date}|${track.slug}`;
+    if (hrnMerged.has(mergedKey)) continue;
+    const current = dayRaces(date).filter((race) => race.trackSlug === track.slug && race.code === "gallops");
+    if (current.length && !current.some(needsHrnChart)) {
+      hrnMerged.add(mergedKey);
+      continue;
+    }
+    const card = await pull(`https://entries.horseracingnation.com/entries-results/${track.slug}/${date}`);
+    stats.fetches += 1;
+    await wait(GAP_MS);
+    if (!card) continue;
+    hrnMerged.add(mergedKey);
+    for (const race of parseHrnResults(card, date, track.slug, track.name)) {
+      remember(richer(races.get(raceKey(race)), race));
     }
   }
 

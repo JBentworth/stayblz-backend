@@ -103,7 +103,7 @@ function handle(make: (req: Request) => () => Promise<unknown>) {
       res.json(body);
     } catch (e) {
       if (e instanceof ff.FormFavError && e.status === 404) return void res.status(404).json({ error: "Not found." });
-      if (e instanceof ff.FormFavError && e.status === 400)
+      if (e instanceof ff.FormFavError && (e.status === 400 || e.status === 422))
         return void res.status(400).json({ error: "That racing lookup isn't valid." });
       res.status(503).json({ error: "Stayblz Racing Data isn't available right now." });
     }

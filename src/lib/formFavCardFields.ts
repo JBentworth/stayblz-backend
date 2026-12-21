@@ -53,8 +53,10 @@ export function applyFormFavCardFields(race: Record<string, unknown> | null | un
     const raw = rawRunners[index] ?? {};
     const line = odds(raw.mlOdds ?? raw.ml_odds ?? raw.morningLine ?? raw.morning_line);
     const state = bred(raw.stateBred ?? raw.state_bred ?? raw.bred);
-    const owner = text(raw.owner, 80);
-    const breederName = text(raw.breeder, 80);
+    const owner = text(raw.owner ?? raw.ownerName ?? raw.horseOwner, 80);
+    const breederName = text(raw.breeder ?? raw.breederName, 80);
+    const equipment = text(raw.equipment ?? raw.gear, 40);
+    const changes = text(raw.changes ?? raw.gearChange ?? raw.equipmentChange, 80);
     const damSire = text(raw.damSire ?? raw.dam_sire ?? raw.damsire ?? raw.broodmareSire, 80);
     runner.mlOdds = line;
     runner.ml_odds = line;
@@ -62,6 +64,8 @@ export function applyFormFavCardFields(race: Record<string, unknown> | null | un
     runner.bred = state;
     runner.owner = owner;
     runner.breeder = breederName;
+    runner.equipment = equipment;
+    runner.changes = changes;
     runner.damSire = damSire;
     runner.broodmareSire = damSire;
   });

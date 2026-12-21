@@ -491,6 +491,60 @@ test("Race 1 stays on a mixed card when Horse Racing Nation has no horse-link", 
   assert.equal(sam[1].runners[0].name, "Jazz Tide");
 });
 
+test("an empty meeting is dropped and does not hide the card that has races", async () => {
+  const date = "2026-12-24";
+  ahead.setEntriesAheadClock(() => new Date("2026-12-21T18:00:00Z"));
+  ahead.setEntriesAheadFetch(async (url) => {
+    const text = String(url);
+    if (!/entries-results\/[a-z0-9-]+\//.test(text)) {
+      return new Response(dayPage(date, [{ slug: "tampa-bay-downs", name: "Tampa Bay Downs" }, { slug: "parx-racing", name: "Parx Racing" }]), { status: 200, headers: { "content-type": "text/html" } });
+    }
+    const name = text.includes("tampa") ? "Tampa Bay Downs" : "Parx Racing";
+    return new Response(cardPage(name), { status: 200, headers: { "content-type": "text/html" } });
+  });
+  await ahead.refreshEntriesAhead();
+  const merged = await ahead.mergeEntriesAhead({
+    from: date,
+    to: date,
+    meetings: [
+      { date, raceCode: "gallops", slug: "tampa-bay-downs", track: "Tampa Bay Downs", country: "us", races: [] },
+      { date, raceCode: "gallops", slug: "parx", track: "Parx", country: "us", races: [{ number: 1, runners: 8 }] },
+      { date, raceCode: "gallops", slug: "prx", track: "Parx Racing", country: "us", races: [{ number: 1, runners: 0 }] },
+      { date, raceCode: "gallops", slug: "gulfstream", track: "Gulfstream", country: "us", races: [{ number: 1, runners: 0 }] },
+    ],
+  });
+  const names = merged.meetings.map((meeting) => meeting.track);
+  assert.equal(names.filter((name) => /tampa/i.test(String(name))).length, 1);
+  assert.equal(names.filter((name) => /parx/i.test(String(name))).length, 1);
+  assert.equal(merged.meetings.find((meeting) => /parx/i.test(String(meeting.track))).slug, "parx");
+  assert.equal(merged.meetings.some((meeting) => meeting.slug === "gulfstream"), false);
+  assert.equal(ahead.meetingRaceCount({ races: [] }), 0);
+  assert.equal(ahead.aheadMeetingKey({ date, raceCode: "gallops", slug: "prx" }), ahead.aheadMeetingKey({ date, raceCode: "gallops", slug: "parx-racing", track: "Parx Racing" }));
+  ahead.setEntriesAheadClock(null);
+  ahead.setEntriesAheadFetch(null);
+});
+
+test("Turf Archive scratches, owner, breeder, and equipment changes land on the runner", () => {
+  const enrich = require("../dist/lib/entriesEnrich");
+  const html = `<dl><dt>Scratched</dt><dd><details><summary>1 horse</summary><a href="#race-1">R1</a> Late Scratch · </details></dd></dl>
+    <section id="race-1"><table><tr>
+      <th><div class="h-name">Jackson Road</div><div class="h-owner">Adam Russo</div><div class="h-breeder">Hal Snowden Jr.</div>
+      <div class="h-sub">Good Magic — Dark Before Dawn (Ghostzapper)</div>
+      <div class="h-kit">115 lb · <abbr title="Lasix">L</abbr> · <abbr title="Equipment change as listed by DRF">Blk-O</abbr></div></th>
+    </tr><tr>
+      <th><div class="h-name">Late Scratch</div><div class="h-kit">118 lb · <abbr title="Lasix">L</abbr></div></th>
+    </tr></table></section>`;
+  const rows = enrich.parseTurfArchiveEntries(html);
+  const jackson = rows.find((row) => row.name === "Jackson Road");
+  assert.equal(jackson.owner, "Adam Russo");
+  assert.equal(jackson.breeder, "Hal Snowden Jr.");
+  assert.equal(jackson.equipment, "Blk-O");
+  assert.match(jackson.changes, /Equipment change/);
+  const scratched = rows.find((row) => row.name === "Late Scratch");
+  assert.equal(scratched.scratched, true);
+  assert.equal(scratched.changes, "Scratched");
+});
+
 test("a stored card from the previous parser is fetched again and keeps Race 1", async () => {
   const date = "2026-12-26";
   ahead.setEntriesAheadClock(() => new Date("2026-12-21T18:00:00Z"));
