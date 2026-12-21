@@ -193,3 +193,33 @@ test("the track detail route returns the full chart", async () => {
   assert.equal(body.races[0].finalTime, "1:48.00");
   assert.equal(body.races[0].wpsPayouts[0].win, "$4.06");
 });
+
+test("today's results refresh after one minute, including a track that already has races", async () => {
+  archive.setResultsArchiveClock(() => new Date("2026-12-20T18:00:00Z"));
+  archive.setResultsArchiveFetch(async (url) => {
+    fetched.push(String(url));
+    const host = new URL(String(url)).hostname;
+    assert.notEqual(host, "equibase.com");
+    if (String(url) === "https://turfarchive.com/results/2026-12-20/") return html(TA);
+    if (String(url) === "https://entries.horseracingnation.com/entries-results/2026-12-20") return html(HRN_DAY);
+    if (String(url) === "https://entries.horseracingnation.com/entries-results/gulfstream-park/2026-12-20") return html(HRN);
+    if (String(url) === "https://playmeadowlands.com/race-day-information/results/") return html(MEADOW);
+    return html("missing", 404);
+  });
+  assert.equal(archive.RESULTS_TODAY_REFRESH_MS, 60_000);
+  const first = await get("/api/stayblz-data/results?from=2026-12-20&to=2026-12-20");
+  assert.equal(first.status, 200);
+  const afterFirst = fetched.filter((url) => url.includes("turfarchive.com/results/2026-12-20")).length;
+  assert.equal(afterFirst, 1);
+  await get("/api/stayblz-data/results?from=2026-12-20&to=2026-12-20");
+  await get("/api/stayblz-data/results/2026-12-20/belmont-park");
+  assert.equal(fetched.filter((url) => url.includes("turfarchive.com/results/2026-12-20")).length, 1);
+  archive.setResultsArchiveClock(() => new Date("2026-12-20T18:01:00Z"));
+  const track = await get("/api/stayblz-data/results/2026-12-20/belmont-park");
+  assert.equal(track.status, 200);
+  assert.equal(fetched.filter((url) => url.includes("turfarchive.com/results/2026-12-20")).length, 2);
+  archive.setResultsArchiveClock(() => new Date("2026-12-20T18:02:00Z"));
+  const list = await get("/api/stayblz-data/results?from=2026-12-20&to=2026-12-20");
+  assert.equal(list.status, 200);
+  assert.equal(fetched.filter((url) => url.includes("turfarchive.com/results/2026-12-20")).length, 3);
+});

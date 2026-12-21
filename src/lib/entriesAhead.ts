@@ -13,6 +13,7 @@
  * FEATURE_ENTRIES_AHEAD must be exactly "on". The schedule starts 15 seconds after boot and then
  * every 30 minutes. A day index is reused for 30 minutes. Cards for today and tomorrow are
  * reread on that same pass. Later cards are reused for 6 hours, unless the index lists a new track.
+ * A card stored by an older parser is not reused; it is fetched again.
  * The scan always looks at least 10 days ahead, keeps going through empty days, and stops after
  * 7 empty North American days or 28 days ahead, whichever comes first. Three failed days in a row
  * stop the walk so a down host is not polled out to the cap.
@@ -33,6 +34,7 @@ import { supabase } from "./supabase";
 import { trackTimezone } from "./trackTimezone";
 import { fetchLosAlamitosIndex, fetchLosAlamitosProgram, type ProgramRace } from "./losAlamitosProgram";
 import { fetchMeadowlandsCard, fetchMohawkCard, type HarnessRace } from "./harnessEntries";
+import { canonicalTrackName, hrnSlug } from "./hrnRaceMoney";
 
 const ORIGIN = "https://entries.horseracingnation.com";
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
@@ -50,6 +52,11 @@ export const ENTRIES_AHEAD_REFRESH_MS = 30 * 60_000;
 export const ENTRIES_AHEAD_INDEX_FRESH_MS = 30 * 60_000;
 export const ENTRIES_AHEAD_NEAR_CARD_MS = 30 * 60_000;
 export const ENTRIES_AHEAD_FAR_CARD_MS = 6 * 60 * 60_000;
+/**
+ * Stored cards from an older parser are not reused. Version 2 keeps Race 1 horses that have no
+ * profile link, and it does not use the post time as the race name.
+ */
+export const ENTRIES_PARSER_VERSION = 2;
 export const ENTRIES_AHEAD_MIN_DAYS = 10;
 export const ENTRIES_AHEAD_EMPTY_STOP = 7;
 export const ENTRIES_AHEAD_FIRST_RUN_MS = 15_000;
@@ -99,6 +106,8 @@ export interface AheadRunner {
 
 export interface AheadRace {
   number: number;
+  /** Set when the card was parsed. Older stored cards omit it and are fetched again. */
+  parserVersion: number;
   name: string | null;
   distance: string | null;
   surface: string | null;
@@ -289,11 +298,18 @@ function integer(value: string | null | undefined) {
   return n >= 1 && n <= 40 ? n : null;
 }
 
-function parseRunner(row: string, claimingPrice: number | null): AheadRunner | null {
+function horseNameFromRow(row: string, horseCell: string) {
   const link = row.match(/<a\b[^>]*class="[^"]*\bhorse-link\b[^"]*"[^>]*>([\s\S]*?)<\/a>/i);
-  const name = link ? decodeHtml(link[1]) : "";
-  if (!name) return null;
+  if (link) return decodeHtml(link[1]);
+  // Early and mixed cards list a horse with no Horse Racing Nation profile as plain text in the h4.
+  const heading = horseCell.match(/<h4\b[^>]*>([\s\S]*?)<\/h4>/i);
+  return heading ? decodeHtml(heading[1]) : "";
+}
+
+function parseRunner(row: string, claimingPrice: number | null): AheadRunner | null {
   const horseCell = row.match(/data-label="[^"]*Horse[^"]*"[^>]*>([\s\S]*?)<\/td>/i)?.[1] ?? "";
+  const name = horseNameFromRow(row, horseCell);
+  if (!name) return null;
   const peopleCell = row.match(/data-label="[^"]*Trainer[^"]*"[^>]*>([\s\S]*?)<\/td>/i)?.[1] ?? "";
   const people = [...peopleCell.matchAll(/<p\b[^>]*>([\s\S]*?)<\/p>/gi)].map((item) => decodeHtml(item[1])).filter(Boolean);
   const sire = decodeHtml(horseCell.match(/<p\b[^>]*>([\s\S]*?)<\/p>/i)?.[1] ?? "") || null;
@@ -346,7 +362,7 @@ export function parseEntriesCard(html: string, country: "us" | "ca", slug = ""):
     if (!Number.isInteger(number) || number < 1 || number > 20) continue;
     const slice = html.slice(marks[i].index ?? 0, marks[i + 1]?.index ?? html.length);
     const header = slice.match(/<a\b[^>]*\bid="race-\d+"[^>]*>([\s\S]*?)<\/a>/i)?.[1] ?? "";
-    const named = decodeHtml(header).match(/race\s*#\s*\d+\s*,\s*(.+)$/i)?.[1]?.trim() || null;
+    const named = raceTitle(header);
     const condition = block(slice, "race-distance");
     const split = splitCondition(condition);
     const conditions = block(slice, "race-restrictions") || null;
@@ -370,6 +386,7 @@ export function parseEntriesCard(html: string, country: "us" | "ca", slug = ""):
     if (!runners.length) continue;
     races.push({
       number,
+      parserVersion: ENTRIES_PARSER_VERSION,
       name: named,
       distance: split.distance,
       surface: split.surface,
@@ -468,7 +485,7 @@ function nearDay(date: string) {
 
 function cardFresh(date: string, slug: string) {
   const card = findCard(slug, date);
-  if (!card) return false;
+  if (!card || card.races[0]?.parserVersion !== ENTRIES_PARSER_VERSION) return false;
   const limit = nearDay(date) ? ENTRIES_AHEAD_NEAR_CARD_MS : ENTRIES_AHEAD_FAR_CARD_MS;
   return clock().getTime() - card.at < limit;
 }
@@ -521,7 +538,8 @@ async function forgetStoredBefore(today: string) {
 }
 
 function asRaces(value: unknown): AheadRace[] | null {
-  if (!Array.isArray(value)) return null;
+  if (!Array.isArray(value) || value.length === 0) return null;
+  if ((value[0] as { parserVersion?: unknown })?.parserVersion !== ENTRIES_PARSER_VERSION) return null;
   const races: AheadRace[] = [];
   for (const row of value) {
     if (!row || typeof row !== "object") return null;
@@ -531,6 +549,7 @@ function asRaces(value: unknown): AheadRace[] | null {
     if (!runners.length) continue;
     races.push({
       ...race,
+      parserVersion: ENTRIES_PARSER_VERSION,
       conditions: race.conditions ?? null,
       wagers: race.wagers ?? null,
       timezone: race.timezone || "America/New_York",
@@ -539,6 +558,21 @@ function asRaces(value: unknown): AheadRace[] | null {
     });
   }
   return races;
+}
+
+/** Keep a stored card only when this parser wrote it. An older card is left out so the next read fetches the page. */
+export function acceptStoredCards(rows: Array<Record<string, unknown>>) {
+  for (const row of rows) {
+    const date = String(row.race_date ?? "").slice(0, 10);
+    const slug = String(row.track_slug ?? "");
+    const code = row.code === "harness" ? "harness" : row.code === "gallops" ? "gallops" : null;
+    const country = row.country === "ca" ? "ca" : row.country === "us" ? "us" : null;
+    const races = asRaces(row.races);
+    const at = Date.parse(String(row.fetched_at ?? ""));
+    if (!code || !DAY.test(date) || !country || !races?.length || !Number.isFinite(at)) continue;
+    if (cards.has(cardKey(slug, date, code))) continue;
+    rememberCard({ at, slug, date, country, track: String(row.track_name ?? slug), races, code, source: code === "harness" ? (slug === "woodbine-mohawk" ? "mohawk" : "meadowlands") : slug === "los-alamitos" ? "los-alamitos" : "hrn" });
+  }
 }
 
 async function loadStored(from: string, to: string) {
@@ -551,17 +585,7 @@ async function loadStored(from: string, to: string) {
       .gte("race_date", from)
       .lte("race_date", to);
     if (error || !data) return;
-    for (const row of data as Array<Record<string, unknown>>) {
-      const date = String(row.race_date ?? "").slice(0, 10);
-      const slug = String(row.track_slug ?? "");
-      const code = row.code === "harness" ? "harness" : row.code === "gallops" ? "gallops" : null;
-      const country = row.country === "ca" ? "ca" : row.country === "us" ? "us" : null;
-      const races = asRaces(row.races);
-      const at = Date.parse(String(row.fetched_at ?? ""));
-      if (!code || !DAY.test(date) || !country || !races?.length || !Number.isFinite(at)) continue;
-      if (cards.has(cardKey(slug, date, code))) continue;
-      rememberCard({ at, slug, date, country, track: String(row.track_name ?? slug), races, code, source: code === "harness" ? (slug === "woodbine-mohawk" ? "mohawk" : "meadowlands") : slug === "los-alamitos" ? "los-alamitos" : "hrn" });
-    }
+    acceptStoredCards(data as Array<Record<string, unknown>>);
   } catch {
     // Memory stays as it is.
   }
@@ -654,9 +678,17 @@ function emptyRunner(number: number, name: string): AheadRunner {
   };
 }
 
+/** The text after "Race #N" is the post time on Horse Racing Nation, not a race name. Trip comments are not on this page. */
+function raceTitle(headerHtml: string) {
+  const named = decodeHtml(headerHtml).match(/race\s*#\s*\d+\s*,\s*(.+)$/i)?.[1]?.trim() ?? "";
+  if (!named || /^\d{1,2}:\d{2}\s*(?:a|p)\.?m\.?$/i.test(named)) return null;
+  return named;
+}
+
 function raceShell(number: number, timezone: string, runners: AheadRunner[], extra: Partial<AheadRace> = {}): AheadRace {
   return {
     number,
+    parserVersion: ENTRIES_PARSER_VERSION,
     name: extra.name ?? null,
     distance: extra.distance ?? null,
     surface: extra.surface ?? null,
@@ -979,6 +1011,30 @@ function firstStart(meeting: { date?: string; races?: Array<{ startTime?: string
   return meeting.races?.find((race) => race.startTime)?.startTime ?? meeting.date ?? "";
 }
 
+/** Canonical track slug so FormFav "parx" and Horse Racing Nation "parx-racing" are one meeting. */
+export function aheadMeetingKey(meeting: { date?: unknown; raceCode?: unknown; slug?: unknown; track?: unknown }) {
+  const slug = hrnSlug(meeting.slug) ?? hrnSlug(meeting.track) ?? String(meeting.slug ?? "");
+  return `${meeting.date}|${meeting.raceCode}|${slug}`;
+}
+
+function namedMeeting(meeting: Record<string, unknown>) {
+  const track = canonicalTrackName(meeting.slug) ?? canonicalTrackName(meeting.track);
+  if (!track || meeting.track === track) return meeting;
+  return { ...meeting, track };
+}
+
+function dedupeMeetings(rows: Array<Record<string, unknown>>) {
+  const seen = new Set<string>();
+  const out: Array<Record<string, unknown>> = [];
+  for (const meeting of rows) {
+    const key = aheadMeetingKey(meeting);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(namedMeeting(meeting));
+  }
+  return out;
+}
+
 /** Add thoroughbred meetings FormFav did not already return. Past days and an off flag stay as they were. */
 export async function mergeEntriesAhead<T extends { from?: string; to?: string; meetings: Array<Record<string, unknown>> }>(body: T): Promise<T> {
   if (!entriesAheadOn()) return body;
@@ -989,12 +1045,11 @@ export async function mergeEntriesAhead<T extends { from?: string; to?: string; 
   if (!dates.length) return body;
   await loadStored(dates[0], dates[dates.length - 1]);
   await ensure(dates);
-  const seen = new Set(
-    body.meetings.map((meeting) => `${meeting.date}|${meeting.raceCode}|${meeting.slug}`),
-  );
-  const extra = dates.flatMap((date) => meetingsOn(date)).filter((meeting) => !seen.has(`${meeting.date}|${meeting.raceCode}|${meeting.slug}`));
-  if (!extra.length) return body;
-  const meetings = [...body.meetings, ...extra].sort(
+  const kept = dedupeMeetings(body.meetings);
+  const seen = new Set(kept.map((meeting) => aheadMeetingKey(meeting)));
+  const extra = dates.flatMap((date) => meetingsOn(date)).filter((meeting) => !seen.has(aheadMeetingKey(meeting))).map((meeting) => namedMeeting(meeting));
+  if (!extra.length && kept.every((meeting, index) => meeting === body.meetings[index])) return body;
+  const meetings = [...kept, ...extra].sort(
     (a, b) => firstStart(a).localeCompare(firstStart(b)) || String(a.track ?? "").localeCompare(String(b.track ?? "")),
   );
   return { ...body, meetings };

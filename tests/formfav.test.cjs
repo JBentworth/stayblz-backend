@@ -207,6 +207,27 @@ test('meetings: some FormFav lookups failing still lists the rest', async () => 
   assert.deepEqual(body.meetings.map(m => m.slug), ['woodbine', 'del-mar']);
 });
 
+test('meetings: a 404 or empty greyhound day is not a partial list', async () => {
+  const meetings = answers['/v1/form/meetings'];
+  answers['/v1/form/meetings'] = (u) => (u.searchParams.get('race_code') === 'greyhounds' ? reply(404, { detail: 'Not Found' }) : meetings(u));
+  const missing = await json('/meetings?from=' + TODAY + '&race_codes=gallops,harness,greyhounds&timezones=America/New_York,America/Los_Angeles&countries=us,ca');
+  assert.equal(missing.partial, false);
+  assert.deepEqual(missing.meetings.map((m) => m.slug), ['woodbine', 'del-mar', 'mohawk']);
+  answers['/v1/form/meetings'] = (u) => (u.searchParams.get('race_code') === 'greyhounds' ? reply(400, { detail: 'unsupported' }) : meetings(u));
+  const unsupported = await json('/meetings?from=' + TODAY + '&race_codes=gallops,harness,greyhounds&timezones=America/New_York,America/Los_Angeles&countries=us,ca');
+  assert.equal(unsupported.partial, false);
+  answers['/v1/form/meetings'] = (u) => {
+    if (u.searchParams.get('race_code') === 'greyhounds') return reply(200, { date: u.searchParams.get('date'), raceType: 'greyhounds', meetings: [] });
+    return meetings(u);
+  };
+  const empty = await json('/meetings?from=' + TODAY + '&race_codes=gallops,harness,greyhounds&timezones=America/New_York,America/Los_Angeles&countries=us,ca');
+  assert.equal(empty.partial, false);
+  answers['/v1/form/meetings'] = () => reply(404, { detail: 'Not Found' });
+  const none = await json('/meetings?from=' + iso(-6) + '&race_codes=gallops&timezones=America/New_York');
+  assert.equal(none.partial, false);
+  assert.deepEqual(none.meetings, []);
+});
+
 test('a race combines form, predictions and results (missing results → null)', async () => {
   const body = await json('/race?date=' + TODAY + '&track=woodbine&race=1&country=ca&timezone=America/Los_Angeles');
   assert.deepEqual(calls.map(c => c.path).sort(), ['/v1/form', '/v1/predictions', '/v1/results']);
@@ -254,7 +275,68 @@ test('a race FormFav has no form for is a 404; FormFav trouble is a friendly 503
   answers['/v1/form/meetings'] = () => { throw new Error('network down'); };
   await json('/meetings?from=' + iso(-7), 503);
   answers['/v1/form/meetings'] = () => reply(422, { detail: [] });
-  await json('/meetings?from=' + iso(-8) + '&race_codes=gallops&timezones=America/New_York', 400);
+  const emptyDay = await json('/meetings?from=' + iso(-8) + '&race_codes=gallops&timezones=America/New_York');
+  assert.equal(emptyDay.partial, false);
+  assert.deepEqual(emptyDay.meetings, []);
+});
+
+test('meetings: a multi-day range is not partial when later days have no FormFav card', async () => {
+  const meetings = answers['/v1/form/meetings'];
+  answers['/v1/form/meetings'] = (u) => {
+    const date = u.searchParams.get('date');
+    const code = u.searchParams.get('race_code');
+    if (date > TODAY && (code === 'gallops' || code === 'harness')) return reply(422, { detail: 'no card' });
+    if (code === 'greyhounds') return reply(date > TODAY ? 500 : 400, { detail: 'no dogs' });
+    return meetings(u);
+  };
+  const body = await json('/meetings?from=' + TODAY + '&to=' + iso(3));
+  assert.equal(body.partial, false);
+  assert.ok(body.meetings.some((meeting) => meeting.date === TODAY && meeting.slug === 'woodbine'));
+  assert.ok(body.meetings.every((meeting) => meeting.date === TODAY));
+});
+
+test('meetings: a future outage does not mark the range partial when that day already has meetings', async () => {
+  const meetings = answers['/v1/form/meetings'];
+  answers['/v1/form/meetings'] = (u) => {
+    const date = u.searchParams.get('date');
+    if (date > TODAY && u.searchParams.get('race_code') === 'harness') return reply(500, { detail: 'later' });
+    return meetings(u);
+  };
+  const later = iso(2);
+  const body = await json('/meetings?from=' + TODAY + '&to=' + later);
+  assert.equal(body.partial, false);
+  assert.ok(body.meetings.some((meeting) => meeting.date === later && meeting.raceCode === 'gallops'));
+  const past = iso(-2);
+  answers['/v1/form/meetings'] = (u) => (u.searchParams.get('date') === past && u.searchParams.get('race_code') === 'harness' ? reply(500, { detail: 'boom' }) : meetings(u));
+  const missed = await json('/meetings?from=' + past + '&race_codes=gallops,harness&timezones=America/New_York');
+  assert.equal(missed.partial, true);
+  assert.ok(missed.meetings.some((meeting) => meeting.raceCode === 'gallops'));
+});
+
+test('meetings: Parx is shown as Parx Racing and keeps the FormFav slug', async () => {
+  answers['/v1/form/meetings'] = (u) => {
+    const date = u.searchParams.get('date');
+    const code = u.searchParams.get('race_code');
+    if (code !== 'gallops' || u.searchParams.get('timezone') !== 'America/New_York') {
+      return reply(200, { date, raceType: code, meetings: [] });
+    }
+    return reply(200, {
+      date,
+      raceType: 'gallops',
+      meetings: [{
+        track: 'Parx',
+        slug: 'parx',
+        country: 'us',
+        abandoned: false,
+        races: [{ raceNumber: 1, raceName: 'Opener', distance: '1200m', raceClass: 'CLM', abandoned: false, startTime: date + 'T18:00:00Z', timezone: 'America/New_York', numberOfRunners: 8 }],
+      }],
+    });
+  };
+  const body = await json('/meetings?from=' + TODAY + '&race_codes=gallops&timezones=America/New_York&countries=us');
+  assert.equal(body.partial, false);
+  assert.equal(body.meetings.length, 1);
+  assert.equal(body.meetings[0].track, 'Parx Racing');
+  assert.equal(body.meetings[0].slug, 'parx');
 });
 
 test('identical meetings requests share one FormFav call', async () => {
