@@ -26,6 +26,10 @@ export interface RunnerEnrichment {
   weight: string | null;
   medication: string | null;
   equipment: string | null;
+  owner: string | null;
+  breeder: string | null;
+  scratched: boolean;
+  changes: string | null;
   dam: string | null;
   damSire: string | null;
   sire: string | null;
@@ -43,6 +47,7 @@ export interface StoredRunnerFacts {
   sire: string | null;
   dam: string | null;
   damSire: string | null;
+  breeder: string | null;
   ownBlackType: boolean;
   ownBlackTypeText: string | null;
   damBlackType: boolean;
@@ -185,7 +190,19 @@ export function parseTurfArchiveEntries(html: string): RunnerEnrichment[] {
       const medication = kitHtml.match(/<abbr\b[^>]*title="([^"]*Lasix[^"]*)"[^>]*>([\s\S]*?)<\/abbr>/i)?.[2]
         ?? kit.match(/\b(L1?)\b/)?.[1]
         ?? null;
-      const equipment = decodeHtml(kitHtml.match(/<abbr\b[^>]*title="[^"]*Equipment[^"]*"[^>]*>([\s\S]*?)<\/abbr>/i)?.[1] ?? "") || null;
+      const equipmentAbbr = kitHtml.match(/<abbr\b([^>]*)title="([^"]*)"([^>]*)>([\s\S]*?)<\/abbr>/gi) ?? [];
+      const equipmentParts: string[] = [];
+      const changeParts: string[] = [];
+      for (const abbr of equipmentAbbr) {
+        const title = abbr.match(/title="([^"]*)"/i)?.[1] ?? "";
+        const body = decodeHtml(abbr.match(/>([\s\S]*?)<\/abbr>/i)?.[1] ?? "");
+        if (!body || /lasix|bute|medication/i.test(title)) continue;
+        if (/equipment|blink|visor|tongue|band|change/i.test(title) || /^(?:b|blk|v|to|f|h|c)(?:-[a-z]+)?$/i.test(body)) {
+          equipmentParts.push(body);
+          if (/change/i.test(title)) changeParts.push(title.replace(/\s+as listed by DRF/i, "").trim());
+        }
+      }
+      const equipment = equipmentParts.join(", ") || null;
       const figures = figuresFrom(row.match(/<span class="beyer">([\s\S]*?)<\/span>/i)?.[1] ?? row.match(/<td\b[^>]*class="[^"]*\bbeyer\b[^"]*"[^>]*>([\s\S]*?)<\/td>/i)?.[1] ?? "");
       const jockeyTitle = row.match(/\/jockeys\/[^"]+"[^>]*title="([^"]*)"/i)?.[1] ?? "";
       const trainerTitle = row.match(/\/trainers\/[^"]+"[^>]*title="([^"]*)"/i)?.[1] ?? "";
@@ -199,6 +216,10 @@ export function parseTurfArchiveEntries(html: string): RunnerEnrichment[] {
         weight,
         medication: medication ? decodeHtml(medication) : null,
         equipment,
+        owner: decodeHtml(row.match(/class="h-owner">([\s\S]*?)<\/div>/i)?.[1] ?? row.match(/data-owner="([^"]*)"/i)?.[1] ?? "") || null,
+        breeder: decodeHtml(row.match(/class="h-breeder">([\s\S]*?)<\/div>/i)?.[1] ?? "") || null,
+        scratched: /scratched|\bscr\b/i.test(decodeHtml(row)),
+        changes: changeParts.join("; ") || null,
         dam: pedigreeBits.dam,
         damSire: pedigreeBits.damSire,
         sire: pedigreeBits.sire,
@@ -210,6 +231,42 @@ export function parseTurfArchiveEntries(html: string): RunnerEnrichment[] {
         recentFigures: figures,
       });
     }
+  }
+  const seen = new Set(out.map((row) => `${row.raceNumber}|${fold(row.name)}`));
+  const scratchBlock = html.match(/<dt>\s*Scratched\s*<\/dt>([\s\S]*?)<\/dd>/i)?.[1] ?? "";
+  for (const match of scratchBlock.matchAll(/<a\b[^>]*href="#race-(\d+)"[^>]*>[\s\S]*?<\/a>\s*([^·<]+)/gi)) {
+    const raceNumber = Number(match[1]);
+    const name = decodeHtml(match[2]);
+    if (!name || !Number.isInteger(raceNumber)) continue;
+    const key = `${raceNumber}|${fold(name)}`;
+    const existing = out.find((row) => `${row.raceNumber}|${fold(row.name)}` === key);
+    if (existing) {
+      existing.scratched = true;
+      existing.changes = existing.changes ? `${existing.changes}; Scratched` : "Scratched";
+      continue;
+    }
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({
+      raceNumber,
+      name,
+      weight: null,
+      medication: null,
+      equipment: null,
+      owner: null,
+      breeder: null,
+      scratched: true,
+      changes: "Scratched",
+      dam: null,
+      damSire: null,
+      sire: null,
+      sex: null,
+      age: null,
+      claimingPrice: null,
+      jockeyStats: null,
+      trainerStats: null,
+      recentFigures: null,
+    });
   }
   return out;
 }
@@ -273,6 +330,10 @@ export function applyEnrichment<T extends Record<string, unknown>>(runner: T, ex
     weight: fill(runner.weight as string | number | null, extra.weight),
     medication: fill(runner.medication as string | null, extra.medication),
     equipment: fill(runner.equipment as string | null, extra.equipment),
+    owner: fill(runner.owner as string | null, extra.owner),
+    breeder: fill(runner.breeder as string | null, extra.breeder),
+    changes: fill(runner.changes as string | null, extra.changes),
+    scratched: runner.scratched === true || extra.scratched === true,
     dam: fill(runner.dam as string | null, extra.dam),
     damSire: fill(runner.damSire as string | null, extra.damSire),
     sire: fill(runner.sire as string | null, extra.sire),
@@ -321,6 +382,7 @@ function emptyFacts(): StoredRunnerFacts {
     sire: null,
     dam: null,
     damSire: null,
+    breeder: null,
     ownBlackType: false,
     ownBlackTypeText: null,
     damBlackType: false,
@@ -335,6 +397,7 @@ function mergeFacts(current: StoredRunnerFacts, next: Partial<StoredRunnerFacts>
     sire: current.sire ?? next.sire ?? null,
     dam: current.dam ?? next.dam ?? null,
     damSire: current.damSire ?? next.damSire ?? null,
+    breeder: current.breeder ?? next.breeder ?? null,
     ownBlackType: current.ownBlackType || next.ownBlackType === true,
     ownBlackTypeText: current.ownBlackTypeText ?? next.ownBlackTypeText ?? null,
     damBlackType: current.damBlackType || next.damBlackType === true,
@@ -405,7 +468,7 @@ export async function storedRunnerFacts(
   const year = raceDate && /^\d{4}/.test(raceDate) ? Number(raceDate.slice(0, 4)) : null;
 
   try {
-    const horses = await supabase.from("racing_horses").select("name,sire,dam,dam_sire,sex,foaled_year").in("name", wanted).limit(160);
+    const horses = await supabase.from("racing_horses").select("name,sire,dam,dam_sire,sex,foaled_year,breeder").in("name", wanted).limit(160);
     for (const row of horses.data ?? []) {
       const name = textOrNull(row.name);
       if (!name) continue;
@@ -421,6 +484,7 @@ export async function storedRunnerFacts(
           sire: textOrNull(row.sire),
           dam: textOrNull(row.dam),
           damSire: textOrNull(row.dam_sire),
+          breeder: textOrNull(row.breeder),
         },
       });
     }
@@ -527,7 +591,7 @@ export async function storedRunnerFacts(
       if (!parentsAgree(runner, row)) continue;
       facts = mergeFacts(facts, row.facts);
     }
-    if (!facts.sex && !facts.dam && !facts.damSire && !facts.ownBlackType && !facts.damBlackType && !facts.sire) continue;
+    if (!facts.sex && !facts.dam && !facts.damSire && !facts.breeder && !facts.ownBlackType && !facts.damBlackType && !facts.sire) continue;
     found.set(key, facts);
   }
   return found;

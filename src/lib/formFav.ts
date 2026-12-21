@@ -304,7 +304,8 @@ async function fetchUrlOnce(url: string): Promise<any> {
     }
   }
   if (res.status === 404) throw new FormFavError(404);
-  if (res.status === 400 || res.status === 422) throw new FormFavError(400);
+  if (res.status === 400) throw new FormFavError(400);
+  if (res.status === 422) throw new FormFavError(422);
   const reason = outageReason(res.status);
   if (res.status === 429) quotaUntil = Date.now() + retryAfterMs(res);
   if (saved) return useSaved(url, saved, true);
@@ -613,6 +614,7 @@ function savedStamp(parts: Array<{ saved?: boolean; stale?: boolean; savedAt?: s
  * A 404, 400, or 422 is an empty day, code, or zone for every breed. Those answers do not set `partial`.
  * A greyhound outage does not set `partial` either. Another outage sets it only when that day and code
  * still have no meetings after Horse Racing Nation and stored cards are merged in.
+ * A meeting with no races is left out, so it cannot hide the card that has runners.
  * Far-future days past the FormFav window are not asked of FormFav.
  */
 function ownJob(
@@ -691,8 +693,8 @@ export async function meetings(q: MeetingsQuery) {
       return meetingsOn(job).then(
         (value) => ({ status: "fulfilled" as const, value, job }),
         (reason) => {
-          // FormFav has no card for this day, code, or zone (404, or 400/422). That is not a failed load.
-          if (reason instanceof FormFavError && (reason.status === 404 || reason.status === 400)) {
+          // FormFav has no card for this day, code, or zone (404, 400, or 422). That is not a failed load.
+          if (reason instanceof FormFavError && (reason.status === 404 || reason.status === 400 || reason.status === 422)) {
             return { status: "fulfilled" as const, value: { date: job.date, raceCode: job.raceCode, meetings: [] }, job };
           }
           return { status: "rejected" as const, reason, job };
@@ -937,7 +939,7 @@ export async function raceCard(input: RaceWhere) {
   try {
     return await form(w);
   } catch (error) {
-    if (error instanceof FormFavError && (error.status === 404 || error.status === 400)) throw error;
+    if (error instanceof FormFavError && (error.status === 404 || error.status === 400 || error.status === 422)) throw error;
     const saved = await savedCard(w);
     if (!saved) throw error;
     return saved.form as Awaited<ReturnType<typeof form>>;
@@ -1001,7 +1003,7 @@ export async function race(input: RaceWhere) {
   let fallback: { saved: true; stale: true; savedAt: string | null; source: "saved" } | null = null;
   if (!formValue) {
     const reason = f.status === "rejected" ? f.reason : new FormFavError(503, "upstream");
-    if (reason instanceof FormFavError && (reason.status === 404 || reason.status === 400)) {
+    if (reason instanceof FormFavError && (reason.status === 404 || reason.status === 400 || reason.status === 422)) {
       const ahead = await aheadRace(w);
       if (ahead) return attachAheadDetails(ahead, w);
       throw reason;

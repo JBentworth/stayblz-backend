@@ -3,11 +3,14 @@ import { webSearchEnabled } from "./stayblzAiSearch";
 
 /**
  * Live public web search for one horse profile.
- * Equibase public pages are allowed. A timeout, a missing key, or invalid JSON returns nothing.
+ * Gemini Google Search grounding runs first when GEMINI_API_KEY is set.
+ * xAI live web_search is the fallback. Equibase public pages are allowed.
+ * A timeout, a missing key, or invalid JSON returns nothing.
  * Test mode stays offline unless STAYBLZ_AI_WEB_SEARCH is exactly on and fetch is mocked.
  */
 
-const DEFAULT_TIMEOUT_MS = 12_000;
+const DEFAULT_TIMEOUT_MS = 25_000;
+const GEMINI_HOST = "https://generativelanguage.googleapis.com";
 
 export type HorseWebQuery = {
   name: string;
@@ -58,6 +61,7 @@ export type HorseWebProfile = {
   suggestedBio: string | null;
   referenceLinks: HorseWebLink[];
   sources: string[];
+  searchSource: "gemini" | "xai" | null;
 };
 
 const EMPTY: HorseWebProfile = {
@@ -88,11 +92,42 @@ const EMPTY: HorseWebProfile = {
   suggestedBio: null,
   referenceLinks: [],
   sources: [],
+  searchSource: null,
 };
 
 function timeoutMs() {
   const raw = Number(process.env.HORSE_WEB_ENRICH_TIMEOUT_MS);
-  return Number.isFinite(raw) && raw >= 50 && raw <= 12_000 ? raw : DEFAULT_TIMEOUT_MS;
+  return Number.isFinite(raw) && raw >= 50 && raw <= 120_000 ? raw : DEFAULT_TIMEOUT_MS;
+}
+
+function searchAllowed() {
+  const flag = (process.env.STAYBLZ_AI_WEB_SEARCH ?? "").trim().toLowerCase();
+  if (flag === "off") return false;
+  if (process.env.NODE_ENV === "test" && flag !== "on") return false;
+  return true;
+}
+
+function geminiKey() {
+  const key = (process.env.GEMINI_API_KEY ?? "").trim();
+  return key || null;
+}
+
+function geminiModel() {
+  return (process.env.GEMINI_HORSE_SEARCH_MODEL || process.env.GEMINI_MODEL || "gemini-2.5-flash").trim() || "gemini-2.5-flash";
+}
+
+function xaiWebModel(model: string) {
+  const chosen = (process.env.STAYBLZ_AI_WEB_SEARCH_MODEL ?? "").trim();
+  if (chosen) return chosen;
+  return model.startsWith("grok-3") ? "grok-4-fast-non-reasoning" : model;
+}
+
+function warnStatus(provider: string, status: number) {
+  console.warn(`[horse-web] ${provider} search returned HTTP ${status}`);
+}
+
+function aborted(error: unknown) {
+  return !!error && typeof error === "object" && (error as { name?: string }).name === "AbortError";
 }
 
 function text(value: unknown, max: number) {
@@ -212,16 +247,79 @@ export function parseHorseWebProfile(raw: string): HorseWebProfile | null {
     suggestedBio: text(parsed.suggestedBio, 1200),
     referenceLinks: links,
     sources: sources.length ? sources : links.map((link) => link.label),
+    searchSource: null,
   };
 }
 
-/** Search public pages for one horse. Unknown stays empty. */
-export async function searchPublicHorseProfile(query: HorseWebQuery): Promise<HorseWebProfile> {
-  const name = text(query.name, 80);
-  if (!name || !webSearchEnabled()) return EMPTY;
-  const connection = aiConnection();
-  if (!connection) return EMPTY;
-  const bits = [
+function mergeLinks(primary: HorseWebLink[], extra: HorseWebLink[]) {
+  const links = [...primary];
+  for (const link of extra) {
+    if (links.some((have) => have.url === link.url)) continue;
+    links.push(link);
+    if (links.length >= 8) break;
+  }
+  return links;
+}
+
+function profileUseful(profile: HorseWebProfile) {
+  if (profile.referenceLinks.length || profile.raceHistory.length || profile.suggestedBio) return true;
+  const values = [
+    profile.breed, profile.sex, profile.color, profile.foalingDate, profile.foaledIn, profile.breeder, profile.equibaseRefNo,
+    profile.sire, profile.dam, profile.damSire, profile.sireNotes, profile.owner, profile.trainer, profile.jockey,
+    profile.careerEarnings, profile.peakSpeedFigure, profile.seasonSummary,
+  ];
+  if (values.some((value) => !!value)) return true;
+  return profile.foalingYear != null || profile.careerStarts != null || profile.careerWins != null || profile.careerSeconds != null || profile.careerThirds != null;
+}
+
+function groundingLinks(body: Record<string, unknown>) {
+  const candidates = Array.isArray(body.candidates) ? body.candidates : [];
+  const first = candidates[0];
+  if (!first || typeof first !== "object") return [] as HorseWebLink[];
+  const meta = (first as { groundingMetadata?: unknown }).groundingMetadata;
+  if (!meta || typeof meta !== "object") return [] as HorseWebLink[];
+  const chunks = (meta as { groundingChunks?: unknown }).groundingChunks;
+  if (!Array.isArray(chunks)) return [] as HorseWebLink[];
+  const links: HorseWebLink[] = [];
+  for (const chunk of chunks) {
+    if (!chunk || typeof chunk !== "object") continue;
+    const record = chunk as Record<string, unknown>;
+    const web = record.web && typeof record.web === "object" ? (record.web as Record<string, unknown>) : record;
+    const url = httpsUrl(web.uri ?? web.url);
+    if (!url || links.some((link) => link.url === url)) continue;
+    links.push({ label: text(web.title, 80) || "Public page", url });
+    if (links.length >= 8) break;
+  }
+  return links;
+}
+
+function geminiTexts(body: Record<string, unknown>) {
+  const candidates = Array.isArray(body.candidates) ? body.candidates : [];
+  const first = candidates[0];
+  if (!first || typeof first !== "object") return [] as string[];
+  const content = (first as { content?: unknown }).content;
+  if (!content || typeof content !== "object") return [] as string[];
+  const parts = (content as { parts?: unknown }).parts;
+  if (!Array.isArray(parts)) return [] as string[];
+  const texts: string[] = [];
+  for (const part of parts) {
+    if (part && typeof part === "object" && typeof (part as { text?: unknown }).text === "string") {
+      const piece = (part as { text: string }).text.trim();
+      if (piece) texts.push(piece);
+    }
+  }
+  return texts;
+}
+
+function noteSource(profile: HorseWebProfile, source: "gemini" | "xai", note: string) {
+  profile.searchSource = source;
+  profile.used = true;
+  if (note && !profile.sources.includes(note)) profile.sources = [...profile.sources, note].slice(0, 8);
+  return profile;
+}
+
+function promptFor(query: HorseWebQuery, name: string) {
+  return [
     `Find the public profile for the racehorse named ${name}.`,
     query.breed ? `Breed: ${query.breed}.` : "",
     query.sire ? `Sire: ${query.sire}.` : "",
@@ -229,34 +327,113 @@ export async function searchPublicHorseProfile(query: HorseWebQuery): Promise<Ho
     query.foalingYear ? `Foaling year: ${query.foalingYear}.` : "",
     query.sex ? `Sex: ${query.sex}.` : "",
     query.color ? `Color: ${query.color}.` : "",
-    "Use public pages only, including Equibase public horse profiles, race charts, stud farm pages, AQHA or Jockey Club pages, sale pages, and racing sites.",
-    "Do not bypass a login, captcha, or robots restriction.",
+    "Search the open web, including Equibase, AQHA, The Jockey Club, PedigreeQuery, BloodHorse, stud farm pages, auction catalogs, race charts, and news.",
+    "Use public pages only. Do not bypass a login, captcha, or robots restriction.",
     "Return JSON only with these keys: breed, sex, color, foalingDate, foalingYear, foaledIn, breeder, equibaseRefNo, sire, dam, damSire, sireNotes, owner, trainer, jockey, careerStarts, careerWins, careerSeconds, careerThirds, careerEarnings, peakSpeedFigure, seasonSummary, raceHistory, suggestedBio, referenceLinks, sources.",
     "raceHistory is [{ date, track, race, finish, speedFigure, chartUrl }]. referenceLinks is [{ label, url }].",
     "Copy a fact only when a public page you actually found published it. Leave every unknown field null or empty. Do not invent a pedigree, a result, earnings, a speed figure, or a URL.",
   ]
     .filter(Boolean)
     .join(" ");
+}
+
+function profileFromModel(raw: string, grounded: HorseWebLink[]) {
+  const pieces = raw ? [raw] : [];
+  let parsed: HorseWebProfile | null = null;
+  for (const piece of pieces) {
+    const next = parseHorseWebProfile(piece);
+    if (next && profileUseful(next)) {
+      parsed = next;
+      break;
+    }
+    parsed = parsed ?? next;
+  }
+  if (!parsed && !grounded.length) return null;
+  const profile = parsed ?? { ...EMPTY, used: true };
+  profile.referenceLinks = mergeLinks(profile.referenceLinks, grounded);
+  const titles = grounded.map((link) => link.label).filter((label) => label && label !== "Public page");
+  profile.sources = [...new Set([...profile.sources, ...titles])].slice(0, 8);
+  return profileUseful(profile) ? profile : null;
+}
+
+async function searchGemini(prompt: string, signal: AbortSignal): Promise<HorseWebProfile> {
+  const key = geminiKey();
+  if (!key) return EMPTY;
+  const endpoint = new URL(`${GEMINI_HOST}/v1beta/models/${encodeURIComponent(geminiModel())}:generateContent`);
+  const response = await fetch(endpoint, {
+    method: "POST",
+    signal,
+    headers: {
+      "Content-Type": "application/json",
+      "x-goog-api-key": key,
+      "User-Agent": "StayblzAI/1.0",
+    },
+    body: JSON.stringify({
+      contents: [{ role: "user", parts: [{ text: prompt }] }],
+      tools: [{ google_search: {} }],
+    }),
+  });
+  if (!response.ok) {
+    warnStatus("Gemini", response.status);
+    return EMPTY;
+  }
+  const body = (await response.json()) as Record<string, unknown>;
+  const texts = geminiTexts(body);
+  let profile = profileFromModel(texts.join("\n"), groundingLinks(body));
+  if (!profile) {
+    for (const piece of texts) {
+      profile = profileFromModel(piece, groundingLinks(body));
+      if (profile) break;
+    }
+  }
+  return profile ? noteSource(profile, "gemini", "Google Search") : EMPTY;
+}
+
+async function searchXai(prompt: string, signal: AbortSignal): Promise<HorseWebProfile> {
+  if (!webSearchEnabled()) return EMPTY;
+  const connection = aiConnection();
+  if (!connection) return EMPTY;
+  const response = await fetch(`${connection.baseUrl}/responses`, {
+    method: "POST",
+    signal,
+    headers: {
+      Authorization: `Bearer ${connection.apiKey}`,
+      "Content-Type": "application/json",
+      "User-Agent": "StayblzAI/1.0",
+    },
+    body: JSON.stringify({
+      model: xaiWebModel(connection.model),
+      input: prompt,
+      tools: [{ type: "web_search" }],
+    }),
+  });
+  if (!response.ok) {
+    warnStatus("xAI", response.status);
+    return EMPTY;
+  }
+  const body = (await response.json()) as Record<string, unknown>;
+  const profile = profileFromModel(outputText(body), []);
+  return profile ? noteSource(profile, "xai", "xAI web search") : EMPTY;
+}
+
+/** Search public pages for one horse. Unknown stays empty. Gemini first, then xAI. */
+export async function searchPublicHorseProfile(query: HorseWebQuery): Promise<HorseWebProfile> {
+  const name = text(query.name, 80);
+  if (!name || !searchAllowed()) return EMPTY;
+  if (!geminiKey() && !webSearchEnabled()) return EMPTY;
+  const prompt = promptFor(query, name);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs());
   try {
-    const response = await fetch(`${connection.baseUrl}/responses`, {
-      method: "POST",
-      signal: controller.signal,
-      headers: {
-        Authorization: `Bearer ${connection.apiKey}`,
-        "Content-Type": "application/json",
-        "User-Agent": "StayblzAI/1.0",
-      },
-      body: JSON.stringify({
-        model: connection.model,
-        input: bits,
-        tools: [{ type: "web_search" }],
-      }),
-    });
-    if (!response.ok) return EMPTY;
-    const body = (await response.json()) as Record<string, unknown>;
-    return parseHorseWebProfile(outputText(body)) ?? EMPTY;
+    if (geminiKey()) {
+      try {
+        const gemini = await searchGemini(prompt, controller.signal);
+        if (gemini.used) return gemini;
+      } catch (error) {
+        if (aborted(error)) return EMPTY;
+      }
+    }
+    return await searchXai(prompt, controller.signal);
   } catch {
     return EMPTY;
   } finally {

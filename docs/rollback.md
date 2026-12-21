@@ -1,3 +1,15 @@
+# Horse public info without a stable, and Gemini web search
+
+Pre-merge `main` on 2026-12-21 was `d21424e`. An owner, co-owner, admin, or superadmin can call `POST /api/horses/lookup-public` and `POST /api/horses/:id/public-facts` with no stable selected. A blank `stableId` is ignored. Stable membership is checked only for a non-owner acting on a horse in that stable. Listing drafts follow the same rule. When `GEMINI_API_KEY` is set, horse web search uses Gemini Google Search grounding first and falls back to xAI `web_search` on `grok-4-fast-non-reasoning` (or `STAYBLZ_AI_WEB_SEARCH_MODEL`) when the chat model is `grok-3`. The Gemini key is not put in the URL. No migration.
+
+To roll this back, deploy `d21424e` and reload. Remove `GEMINI_API_KEY` from `~/stayblz-backend/.env` only if that key should stop being used. No tables change.
+
+# Stayblz Data Equibase parity
+
+Pre-merge `main` on 2026-12-21 was `d21424e4d581664213cfc2ecafc46696a4508bef`. Entries for the same track and date collapse `Parx`, `Parx Racing`, and `PRX` into one meeting, shown as `Parx Racing`, and the FormFav slug stays `parx`. A meeting with no races is left out, so it cannot hide the card that has races. A Horse Racing Nation page without a Tracks heading does not delete cards already stored. Los Alamitos free programs are read through the entries horizon. A quarter horse program is not written over a thoroughbred card. Owner, breeder, equipment, scratches, and equipment changes are copied when a source publishes them. Horse Racing Nation charts keep track condition, margin, and weight, and do not use morning line as the final odds. Turf Archive charts keep call-by-call running lines and gain jockey, trainer, owner, and exotic pools from Horse Racing Nation when the chart omitted them. A track missing from the daily results index is read from that track's results page. Harness win, place, and show dividends from FormFav are kept. The landing rules for a 404, 400, or 422, parser version 2, and track timezones stay. Listing Writer and public horse facts stay. No migration.
+
+To roll this back, deploy `d21424e4d581664213cfc2ecafc46696a4508bef` and reload. No tables change.
+
 # Stayblz AI Listing Writer and public horse facts
 
 Pre-merge `main` on 2026-12-21 was `5c0d38b`. Listing Writer can use a community horse the member can see, and a typed horse name when the id is missing or not visible. Public facts are labeled from stored Stayblz tables and, when web search is on, from public pages including Equibase. `POST /api/horses/lookup-public` is a free signed-in lookup. Creating a horse can fill blank fields and does not overwrite typed values. `POST /api/horses/:id/public-facts` is an owner preview and does not save. Catalog search accepts the horse page `breed`. No migration.

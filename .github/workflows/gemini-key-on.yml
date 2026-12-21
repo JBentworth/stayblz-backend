@@ -1,0 +1,80 @@
+# Puts the Google Gemini key into the API server's .env and reloads pm2.
+# Run by hand: Actions → "Turn on Google Gemini horse search" → Run workflow.
+#
+# The key comes from this repo's Actions secrets (Settings → Secrets and variables → Actions), never from this file:
+#   GEMINI_API_KEY    Google AI Studio → API keys
+# A secret that is missing or empty is skipped (the server keeps what it has). The value is never printed.
+name: Turn on Google Gemini horse search
+
+on:
+  workflow_dispatch:
+
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Write the Gemini key and reload the API
+        uses: appleboy/ssh-action@v1
+        env:
+          NEW_GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ${{ secrets.EC2_USER }}
+          key: ${{ secrets.EC2_SSH_KEY }}
+          command_timeout: 5m
+          envs: NEW_GEMINI_API_KEY
+          script: |
+            set -eu
+            cd ~/stayblz-backend
+            touch .env
+            umask 077
+            cp .env ".env.before-gemini-$(date -u +%Y%m%d%H%M%S)"
+            # Replace or add one line. The value is never echoed.
+            put() {
+              [ -n "$2" ] || { echo "skipped $1 (no value given)"; return 0; }
+              grep -v "^$1=" .env > .env.next || true
+              printf '%s=%s\n' "$1" "$2" >> .env.next
+              cat .env.next > .env
+              rm -f .env.next
+              echo "set $1"
+            }
+            has() { grep -q "^$1=." .env; }
+            put GEMINI_API_KEY "${NEW_GEMINI_API_KEY:-}"
+            if ! has GEMINI_API_KEY; then
+              echo "::warning::GEMINI_API_KEY was not written. The server keeps its current horse-search setup."
+              exit 0
+            fi
+            # Status code only. The key is not printed.
+            key=$(grep '^GEMINI_API_KEY=' .env | tail -n1 | cut -d= -f2-)
+            code=$(curl -s -o /dev/null -w '%{http_code}' \
+              -H "Content-Type: application/json" \
+              -H "x-goog-api-key: $key" \
+              -d '{"contents":[{"parts":[{"text":"ping"}]}]}' \
+              "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent" || echo fail)
+            echo "Gemini key check: $code (200 = works)"
+            unset key
+            healthy() {
+              for i in 1 2 3 4 5 6 7 8 9 10; do
+                if curl -fsS localhost:4000/api/health >/dev/null 2>&1; then return 0; fi
+                sleep 3
+              done
+              return 1
+            }
+            export RENDER_GIT_COMMIT=$(git rev-parse HEAD)
+            pm2 reload ecosystem.config.cjs --update-env
+            pm2 save
+            healthy
+            names="GEMINI_API_KEY GEMINI_MODEL GEMINI_HORSE_SEARCH_MODEL"
+            sleep 2
+            if pm2 logs stayblz-api --lines 40 --nostream 2>/dev/null | grep "different value for" | grep -qE "GEMINI"; then
+              echo "pm2 held old copies: starting the API once with a clean environment"
+              clean=""
+              for n in $names; do clean="$clean -u $n"; done
+              env $clean pm2 delete stayblz-api
+              env $clean pm2 start ecosystem.config.cjs
+              pm2 save
+              healthy
+            fi
+            curl -fsS localhost:4000/api/health
+            echo

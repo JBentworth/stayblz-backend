@@ -2,7 +2,7 @@ import { supabase } from "./supabase";
 import { schemaMissing } from "./schemaGap";
 import { papersLabel } from "./inventoryTrainer";
 import { isMareSex, isPlaceholderHorseName, foldPickerName } from "./inventoryMares";
-import { isUuid } from "../middleware/stable";
+import { isUuid, omittedStableId } from "../middleware/stable";
 import { loadCommunityHorse } from "./communityHorses";
 import { loadClaimValueProfile } from "./claimValueProfile";
 import { loadEnrichedHorseFacts } from "./stayblzAiPublicFacts";
@@ -1039,6 +1039,10 @@ async function visibleListingHorse(userId: string, horseId: string) {
 }
 
 export async function listingWriter(user: User, body: Row): Promise<Answer> {
+  // An owner, admin, or typed horse name does not need a stable. Blank means use that horse's owner.
+  if (omittedStableId(body.stableId)) delete body.stableId;
+  if (omittedStableId(body.stable_id)) delete body.stable_id;
+  if (omittedStableId(body.stable)) delete body.stable;
   const kind = String(body.format ?? body.kind ?? "").trim().toLowerCase();
   const format = kind === "sale_listing" || kind === "listing" ? "sale_listing" : kind === "syndicate_update" || kind === "syndicate" ? "syndicate_update" : kind === "share_post" ? "share_post" : null;
   if (!format) return BAD("Choose sale_listing, syndicate_update, or share_post.", "format_required");
