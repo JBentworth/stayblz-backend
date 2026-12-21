@@ -507,13 +507,15 @@ function indexIdentity(
   return "exact";
 }
 
-type IndexAsk = { q: string; name: string; sire: string; dam: string; year: number | null };
+type IndexAsk = { q: string; name: string; sire: string; dam: string; year: number | null; breed?: string };
 
-/** The Thoroughbred index rows that fit what was typed. Read once for each search. */
+/** The index rows that fit what was typed. Breed, when known, keeps Quarter Horses off Thoroughbred hips. */
 async function indexedRows(fields: IndexAsk, hip: string): Promise<ScoredIndex[]> {
   try {
-    const rows = await searchHipIndex({ q: fields.q, name: fields.name, sire: fields.sire, dam: fields.dam, hip, year: fields.year });
-    return rows.filter((row) => !isQhHouse(row.house));
+    const breed = fields.breed === "QH" || fields.breed === "TB" ? fields.breed : "";
+    const rows = await searchHipIndex({ q: fields.q, name: fields.name, sire: fields.sire, dam: fields.dam, hip, year: fields.year, breed });
+    if (breed === "QH") return rows.filter((row) => row.breed === "QH" || isQhHouse(row.house));
+    return rows.filter((row) => !isQhHouse(row.house) && row.breed !== "QH");
   } catch {
     return [];
   }

@@ -17,7 +17,7 @@ import { StorageError } from "../lib/r2Storage";
 import { peek } from "../lib/streamPeek";
 import { Transform } from "node:stream";
 import { allow, allowed, isActive, presenceOf, presenceParam, seenAt, setTyping, touch, typers } from "../lib/presence";
-import { bumpChat, bumpPeople, chatVersion, liveParams, membersOf, messageArrived, rememberMembers, waitForChat } from "../lib/chatLive";
+import { bumpChat, bumpPeople, bumpTyping, chatVersion, liveParams, membersOf, messageArrived, rememberMembers, waitForChat } from "../lib/chatLive";
 import { hasCardNumber, CARD_IN_TEXT } from "../lib/sensitiveText";
 import { notifyChat } from "../lib/chatAlerts";
 import { rememberUser } from "../lib/userCache";
@@ -153,8 +153,10 @@ export function chatRoutes(kind: ChatKind) {
     asyncRoute(async (req, res) => {
       let rows: any[];
       try {
-        rows = await rememberUser(user(req).id, `messages:${kind}`, async () => {
-          const listed = await supabase.rpc("chat_list", chatScope(req, kind));
+        const scope = chatScope(req, kind);
+        // The stable is part of the key: someone in two stables must never get one stable's chats under the other.
+        rows = await rememberUser(scope.p_user, `messages:${kind}:${scope.p_stable ?? ""}`, async () => {
+          const listed = await supabase.rpc("chat_list", scope);
           if (listed.error) throw listed.error;
           return listed.data ?? [];
         });
@@ -461,7 +463,7 @@ export function chatRoutes(kind: ChatKind) {
     if (!allowed(kind, req.params.id, me.id)) return res.json({ ok: false });
     setTyping(kind, req.params.id, me.id, me.displayName, req.body?.on !== false);
     res.json({ ok: true });
-    bumpChat(kind, req.params.id);
+    bumpTyping(kind, req.params.id);
   });
 
   router.post(

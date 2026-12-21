@@ -25,6 +25,7 @@ import {
   teamMember,
 } from "../lib/workspace";
 import { mergeTrainer, papersLabel } from "../lib/inventoryTrainer";
+import { barnTrainingStatus } from "../lib/barnStatus";
 function breedsDiffer(current: unknown, next: unknown) {
   const left = typeof current === "string" ? current : "";
   const right = typeof next === "string" ? next : "";
@@ -149,16 +150,17 @@ memberInventory.patch(
     }
     const current = await supabase
       .from("member_horses")
-      .select("id,inventory")
+      .select("id,inventory,tracking")
       .eq("stable_id", scope(req).stable.id)
       .eq("id", req.params.id)
       .maybeSingle();
     if (current.error) return unavailable(res);
     if (!current.data) return res.status(404).json({ error: "Record not found." });
     const merged = mergeTrainer(current.data.inventory?.trainer, req.body ?? {});
+    const tracking = { ...(current.data.tracking ?? {}), status: barnTrainingStatus({ ...current.data.inventory, trainer: merged }, current.data.tracking) };
     const { data, error } = await supabase
       .from("member_horses")
-      .update({ inventory: { ...current.data.inventory, trainer: merged } })
+      .update({ inventory: { ...current.data.inventory, trainer: merged }, tracking })
       .eq("stable_id", scope(req).stable.id)
       .eq("id", req.params.id)
       .select("id,inventory,owner_horse_id,tracking")

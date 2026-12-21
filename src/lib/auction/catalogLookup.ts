@@ -38,19 +38,28 @@ export type IndexRow = {
   fetched_at?: string;
   registered_name?: string;
   name_key?: string;
+  breed?: string | null;
 };
 
 const INDEX_COLS =
-  "id,house,sale_code,sale_name,sale_date,hip,sire,dam,sire_key,dam_key,foaling_year,sex,color,consignor,catalog_url,source_url,fetched_at";
+  "id,house,sale_code,sale_name,sale_date,hip,sire,dam,sire_key,dam_key,foaling_year,sex,color,consignor,catalog_url,source_url,fetched_at,breed";
 const INDEX_COLS_NAMED = INDEX_COLS + ",registered_name,name_key";
 
-export async function suggestionsForHorse(horse: { id: string; sire: string; dam: string; year: number | null }) {
+function indexBreed(row: { breed?: string | null; house?: string }): "TB" | "QH" {
+  if (row.breed === "QH" || isQhHouse(String(row.house ?? ""))) return "QH";
+  return "TB";
+}
+
+export async function suggestionsForHorse(horse: { id: string; sire: string; dam: string; year: number | null; breed?: string | null }) {
   const sire = auctionNameKey(horse.sire);
   const dam = auctionNameKey(horse.dam);
   if (!sire || !dam) return [];
-  const found = await supabase.from("auction_hip_index").select(INDEX_COLS).eq("sire_key", sire).eq("dam_key", dam).limit(20);
+  const want = horse.breed === "QH" || horse.breed === "TB" ? horse.breed : "";
+  let query = supabase.from("auction_hip_index").select(INDEX_COLS).eq("sire_key", sire).eq("dam_key", dam).limit(20);
+  if (want) query = query.eq("breed", want);
+  const found = await query;
   if (found.error) return [];
-  const rows = (found.data ?? []) as IndexRow[];
+  const rows = ((found.data ?? []) as IndexRow[]).filter((row) => !want || indexBreed(row) === want);
   const saved = await supabase.from("auction_hip_suggestions").select("hip_index_id,status").eq("horse_id", horse.id).limit(20);
   const status = new Map((saved.data ?? []).map((row: { hip_index_id: string; status: string }) => [row.hip_index_id, row.status]));
   return rankHipMatches(
@@ -98,7 +107,14 @@ export type HipSearchAsk = {
   dam: string;
   hip: string;
   year: number | null;
+  breed?: "TB" | "QH" | "";
 };
+
+function looksLikeHorseName(phrase: string): boolean {
+  const words = auctionNameKey(phrase).split(" ").filter(Boolean);
+  if (words.length < 2 || words.length > 4) return false;
+  return /^(?:jr|sr|ii|iii|iv|v|vi)$/.test(words[words.length - 1]!);
+}
 
 export type ScoredIndex = IndexRow & { score: number; matchReason: "sire_dam" | "name" | "hip" };
 
@@ -165,16 +181,20 @@ function parentsInside(query: string, row: IndexRow): number {
 
 function scoreIndex(listed: IndexRow, ask: HipSearchAsk): ScoredIndex | null {
   const row = listedHorse(listed);
+  if (ask.breed && indexBreed(listed) !== ask.breed) return null;
   const sireScore = ask.sire ? catalogParentScore(ask.sire, row.sire) : 0;
   const damScore = ask.dam ? catalogParentScore(ask.dam, row.dam) : 0;
   const phrase = ask.name || ask.q;
+  const horseNameAsk = !!phrase && !ask.sire && !ask.dam && !ask.hip && (!!ask.name || looksLikeHorseName(phrase));
   const phraseScore = phrase
-    ? Math.max(
-        catalogParentScore(phrase, row.sire),
-        catalogParentScore(phrase, row.dam),
-        catalogParentScore(phrase, row.registered_name || ""),
-        parentsInside(phrase, row),
-      )
+    ? horseNameAsk
+      ? catalogParentScore(phrase, row.registered_name || "")
+      : Math.max(
+          catalogParentScore(phrase, row.sire),
+          catalogParentScore(phrase, row.dam),
+          catalogParentScore(phrase, row.registered_name || ""),
+          parentsInside(phrase, row),
+        )
     : 0;
   let score = 0;
   let matchReason: ScoredIndex["matchReason"] = "name";
@@ -211,42 +231,54 @@ function trimIndex(rows: ScoredIndex[]): ScoredIndex[] {
   return kept.slice(0, 8);
 }
 
-async function indexRows(column: string, pattern: string, limit: number): Promise<IndexRow[]> {
-  const named = await supabase.from("auction_hip_index").select(INDEX_COLS_NAMED).ilike(column, pattern).limit(limit);
+async function indexRows(column: string, pattern: string, limit: number, breed?: "TB" | "QH" | ""): Promise<IndexRow[]> {
+  let namedQuery = supabase.from("auction_hip_index").select(INDEX_COLS_NAMED).ilike(column, pattern).limit(limit);
+  if (breed) namedQuery = namedQuery.eq("breed", breed);
+  const named = await namedQuery;
   if (!named.error && named.data) return named.data as unknown as IndexRow[];
   if (column === "name_key") return [];
-  const plain = await supabase.from("auction_hip_index").select(INDEX_COLS).ilike(column, pattern).limit(limit);
+  let plainQuery = supabase.from("auction_hip_index").select(INDEX_COLS).ilike(column, pattern).limit(limit);
+  if (breed) plainQuery = plainQuery.eq("breed", breed);
+  const plain = await plainQuery;
   if (plain.error || !plain.data) return [];
   return plain.data as IndexRow[];
 }
 
-async function byKey(column: "sire_key" | "dam_key", value: string): Promise<IndexRow[]> {
+async function byKey(column: "sire_key" | "dam_key", value: string, breed?: "TB" | "QH" | ""): Promise<IndexRow[]> {
   const pattern = likeFor(value);
   if (!pattern) return [];
-  return indexRows(column, pattern, 40);
+  return indexRows(column, pattern, 40, breed);
 }
 
-async function byPair(sire: string, dam: string): Promise<IndexRow[]> {
+async function byPair(sire: string, dam: string, breed?: "TB" | "QH" | ""): Promise<IndexRow[]> {
   const sirePattern = likeFor(sire);
   const damPattern = likeFor(dam);
   if (!sirePattern || !damPattern) return [];
-  const named = await supabase.from("auction_hip_index").select(INDEX_COLS_NAMED).ilike("sire_key", sirePattern).ilike("dam_key", damPattern).limit(20);
+  let namedQuery = supabase.from("auction_hip_index").select(INDEX_COLS_NAMED).ilike("sire_key", sirePattern).ilike("dam_key", damPattern).limit(20);
+  if (breed) namedQuery = namedQuery.eq("breed", breed);
+  const named = await namedQuery;
   if (!named.error && named.data) return named.data as unknown as IndexRow[];
-  const found = await supabase.from("auction_hip_index").select(INDEX_COLS).ilike("sire_key", sirePattern).ilike("dam_key", damPattern).limit(20);
+  let plainQuery = supabase.from("auction_hip_index").select(INDEX_COLS).ilike("sire_key", sirePattern).ilike("dam_key", damPattern).limit(20);
+  if (breed) plainQuery = plainQuery.eq("breed", breed);
+  const found = await plainQuery;
   if (found.error || !found.data) return [];
   return found.data as IndexRow[];
 }
 
-async function byHip(hip: string): Promise<IndexRow[]> {
-  const named = await supabase.from("auction_hip_index").select(INDEX_COLS_NAMED).ilike("hip", hip).limit(20);
+async function byHip(hip: string, breed?: "TB" | "QH" | ""): Promise<IndexRow[]> {
+  let namedQuery = supabase.from("auction_hip_index").select(INDEX_COLS_NAMED).ilike("hip", hip).limit(20);
+  if (breed) namedQuery = namedQuery.eq("breed", breed);
+  const named = await namedQuery;
   if (!named.error && named.data) return named.data as unknown as IndexRow[];
-  const found = await supabase.from("auction_hip_index").select(INDEX_COLS).ilike("hip", hip).limit(20);
+  let plainQuery = supabase.from("auction_hip_index").select(INDEX_COLS).ilike("hip", hip).limit(20);
+  if (breed) plainQuery = plainQuery.eq("breed", breed);
+  const found = await plainQuery;
   if (found.error || !found.data) return [];
   return found.data as IndexRow[];
 }
 
 function blankAsk(q: string): HipSearchAsk {
-  return { q, name: "", sire: "", dam: "", hip: "", year: null };
+  return { q, name: "", sire: "", dam: "", hip: "", year: null, breed: "" };
 }
 
 /**
@@ -314,18 +346,22 @@ export async function searchHipIndex(raw: string | HipSearchAsk): Promise<Scored
   };
   const ranked = () => [...found.values()].map((row) => scoreIndex(row, ask)).filter((row): row is ScoredIndex => !!row);
 
-  if (ask.hip) take(await byHip(ask.hip));
+  const breed = ask.breed === "QH" || ask.breed === "TB" ? ask.breed : "";
+  if (ask.hip) take(await byHip(ask.hip, breed));
   if (ask.sire && ask.dam) {
-    take(await byPair(ask.sire, ask.dam));
+    take(await byPair(ask.sire, ask.dam, breed));
     const strong = ranked().filter((row) => catalogParentScore(ask.sire, row.sire) >= PARENT_STRONG && catalogParentScore(ask.dam, row.dam) >= PARENT_STRONG);
     if (strong.length) return trimIndex(strong);
   }
 
   const phrase = (ask.name || ask.q).trim();
+  const horseNameAsk = !!phrase && !ask.sire && !ask.dam && !ask.hip && (!!ask.name || looksLikeHorseName(phrase));
   if (phrase && !ask.sire && !ask.dam && !ask.hip) {
     const key = auctionNameKey(phrase);
     if (key.length >= 3) {
-      const named = await supabase.from("auction_hip_index").select(INDEX_COLS_NAMED).eq("name_key", key).limit(8);
+      let namedQuery = supabase.from("auction_hip_index").select(INDEX_COLS_NAMED).eq("name_key", key).limit(8);
+      if (breed) namedQuery = namedQuery.eq("breed", breed);
+      const named = await namedQuery;
       if (!named.error && named.data?.length) {
         take(named.data as unknown as IndexRow[]);
         if (ranked().some((row) => row.score >= 0.9)) return trimIndex(ranked());
@@ -334,19 +370,23 @@ export async function searchHipIndex(raw: string | HipSearchAsk): Promise<Scored
   }
   if (phrase) {
     const named = likeFor(phrase);
-    await takeAll([byKey("sire_key", phrase), byKey("dam_key", phrase), ...(named ? [indexRows("name_key", named, 20)] : [])]);
+    await takeAll([
+      ...(horseNameAsk ? [] : [byKey("sire_key", phrase, breed), byKey("dam_key", phrase, breed)]),
+      ...(named ? [indexRows("name_key", named, 20, breed)] : []),
+    ]);
   }
   if (ranked().some((row) => row.score >= 0.9)) return trimIndex(ranked());
+  if (horseNameAsk) return trimIndex(ranked());
 
   const key = auctionNameKey(phrase);
   // A name of one word was already looked up above.
   const tokens = key.split(" ").filter((word) => word.length >= 4).sort((a, b) => b.length - a.length).slice(0, 4).filter((word) => word !== key);
   await takeAll([
-    ...(ask.sire ? [byKey("sire_key", ask.sire)] : []),
+    ...(ask.sire ? [byKey("sire_key", ask.sire, breed)] : []),
     // A swapped row keeps its sire in the dam column. scoreIndex puts it right and drops the others.
-    ...(ask.sire && !ask.dam ? [byKey("dam_key", ask.sire)] : []),
-    ...(ask.dam ? [byKey("dam_key", ask.dam)] : []),
-    ...tokens.flatMap((token) => [byKey("sire_key", token), byKey("dam_key", token)]),
+    ...(ask.sire && !ask.dam ? [byKey("dam_key", ask.sire, breed)] : []),
+    ...(ask.dam ? [byKey("dam_key", ask.dam, breed)] : []),
+    ...tokens.flatMap((token) => [byKey("sire_key", token, breed), byKey("dam_key", token, breed)]),
   ]);
   return trimIndex(ranked());
 }

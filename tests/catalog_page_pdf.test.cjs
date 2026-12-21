@@ -71,3 +71,24 @@ test("a hip with no catalog PDF answers 404", async () => {
   assert.equal(missing.status, 404);
   assert.deepEqual(await missing.json(), { error: "Catalog page not on file for this hip." });
 });
+
+test("the download folder is trimmed to its limits, oldest first", async () => {
+  const fs = require("node:fs/promises");
+  const os = require("node:os");
+  const path = require("node:path");
+  const { trimCache } = require("../dist/lib/auction/catalogPagePdf");
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "stayblz-trim-"));
+  try {
+    for (let i = 0; i < 5; i += 1) {
+      const file = path.join(dir, `f${i}`);
+      await fs.writeFile(file, Buffer.alloc(100));
+      await fs.utimes(file, 1_000 + i, 1_000 + i);
+    }
+    await trimCache(dir, 4, 10_000);
+    assert.deepEqual((await fs.readdir(dir)).sort(), ["f1", "f2", "f3", "f4"]);
+    await trimCache(dir, 4, 250);
+    assert.deepEqual((await fs.readdir(dir)).sort(), ["f3", "f4"]);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});

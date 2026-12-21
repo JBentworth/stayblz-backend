@@ -1,5 +1,6 @@
 import webpush from "web-push";
 import { plainText } from "./chatFormat";
+import { maskSensitiveText } from "./secretMask";
 import { supabase } from "./supabase";
 
 /**
@@ -133,7 +134,7 @@ export function plainMessage(text: string) {
 
 /** What a message says in an alert: its text, or what was sent. */
 export function messageSummary(message: { body?: string; attachment?: { type?: string; name?: string } | null }) {
-  const body = plainMessage(message.body ?? "").replace(/\s+/g, " ").trim();
+  const body = maskSensitiveText(plainMessage(message.body ?? "").replace(/\s+/g, " ").trim());
   if (body) return clip(body);
   const type = message.attachment?.type ?? "";
   if (type.startsWith("image/")) return "📷 Sent a photo";

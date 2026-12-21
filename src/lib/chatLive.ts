@@ -12,7 +12,7 @@
  * Versions are only compared for equality with what the browser sent: a restart (versions back at 0) or a
  * different number answers immediately.
  */
-import { forgetUser } from "./userCache";
+import { clearUserCache, forgetUser, forgetUserPrefix } from "./userCache";
 
 const MAX_WAIT_MS = 15_000;
 const MAX_ENTRIES = 20_000;
@@ -82,6 +82,12 @@ export const personVersion = (userId: string) => channel(people, userId).version
 /** Something in this chat changed: wake everyone waiting on it. */
 export function bumpChat(kind: string, conversation: string) {
   bump(chats, chatKey(kind, conversation));
+  // Its line in everyone's chat list may have changed too (an edit, an unsent message, a new name or photo).
+  for (const id of membersOf(kind, conversation)) forgetUserPrefix(id, "messages:");
+}
+/** Someone started or stopped typing: only the open chat shows that. */
+export function bumpTyping(kind: string, conversation: string) {
+  bump(chats, chatKey(kind, conversation));
 }
 /** Something reached these people (an alert, a new message): wake their site-wide poll. */
 export function bumpPeople(ids: Iterable<string>) {
@@ -89,6 +95,12 @@ export function bumpPeople(ids: Iterable<string>) {
     bump(people, id);
     forgetUser(id);
   }
+}
+
+/** Stayblz news reached every member's bell. */
+export function bumpEveryone() {
+  clearUserCache();
+  for (const id of [...people.keys()]) bump(people, id);
 }
 
 export function waitForChat(kind: string, conversation: string, known: number | null, ms: number, onCancel?: (cancel: () => void) => void) {

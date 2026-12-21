@@ -1,6 +1,7 @@
 import { Router } from "express";
 import { requireAuth, type AuthenticatedRequest } from "../middleware/auth";
 import { asyncRoute } from "../middleware/asyncRoute";
+import { authLimit } from "../middleware/authLimits";
 import { BillingError } from "../lib/billing/errors";
 import { visitorAddress } from "../lib/clientAddress";
 import { FEATURE_HANDLERS, listAiMares } from "../lib/stayblzAiFeatures";
@@ -83,6 +84,10 @@ router.get(
     }
   }),
 );
+
+// Each run reads a lot and calls the AI service, so one person can't start an endless stream of them.
+const runLimit = authLimit("stayblz-ai-run", 60, 10 * 60_000, (req) => (req as AuthenticatedRequest).user?.id ?? null);
+router.use((req, res, next) => (req.method === "POST" ? runLimit(req, res, next) : next()));
 
 async function runFeature(
   feature: StayblzAiFeature,

@@ -7,7 +7,8 @@ import { supabase } from "../lib/supabase";
 import { text } from "../lib/workspace";
 import { presenceParam, touch } from "../lib/presence";
 import { bumpChat, bumpPeople, deliveredTo, liveParams, personVersion, waitForPerson } from "../lib/chatLive";
-import { rememberUser } from "../lib/userCache";
+import { forgetBeforeAnswer, rememberUser } from "../lib/userCache";
+import { maskAlertPayload } from "../lib/secretMask";
 import { chatError, chatRoutes, loadThread } from "./chat";
 import chatPeople from "./chatPeople";
 import { notifyPerson } from "../lib/chatAlerts";
@@ -22,6 +23,8 @@ router.use((req, res, next) => {
       .json({ error: "Complete password setup before using messages." });
     return;
   }
+  // Sending, editing, filing a chat in a folder…: your own list and badge must show it on the next look.
+  if (req.method !== "GET" && !req.path.endsWith("/typing")) forgetBeforeAnswer((req as AuthenticatedRequest).user.id, res);
   next();
 });
 const user = (req: any) => (req as AuthenticatedRequest).user;
@@ -118,7 +121,7 @@ router.get(
     res.json({
       ...data,
       incoming: incoming.error ? [] : (incoming.data ?? []),
-      alerts: alerts.error ? [] : (alerts.data?.items ?? []),
+      alerts: alerts.error ? [] : ((maskAlertPayload(alerts.data?.items ?? []) as unknown[]) ?? []),
       alertsUnread: alerts.error ? null : (alerts.data?.unread ?? 0),
       now,
       uv,

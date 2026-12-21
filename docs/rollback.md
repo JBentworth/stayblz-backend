@@ -1,8 +1,8 @@
 # Horse-follow and care notification links
 
-Pre-merge `main` on 2026-12-21 was `33c8fcef8d8771017195dcb2b548ea63190ff674`. A horse-follow prompt for a race-data horse with no racing-record match opens `/h/` plus the existing `ff_` share id and `?promptFollow=1`. Registry membership reminders open `/account/preferences`. Staff care alerts open `/administration`. Member transfer alerts still open `/care/transfers`. No migration.
+Pre-merge `main` on 2026-12-21 was `8c5f5c2`. A horse-follow prompt for a race-data horse with no racing-record match opens `/h/` plus the existing `ff_` share id and `?promptFollow=1`. Registry membership reminders open `/account/preferences`. Staff care alerts open `/administration`. Member transfer alerts still open `/care/transfers`. No migration.
 
-To roll this back, deploy `33c8fcef8d8771017195dcb2b548ea63190ff674` and reload. No tables change.
+To roll this back, deploy `8c5f5c2` and reload. No tables change.
 
 # Claim Game track trainer monthly snapshots
 
@@ -541,6 +541,8 @@ Undo, with Jason's approval, after the flag is off:
 The down file drops `catalog_built_pages` and `catalog_sale_history` only. It does not delete user accounts, horse records, or auction catalog pages.
 
 ## Quarter Horse catalogs
+
+A Quarter Horse page fills the pedigree chart from the printed columns. The foaling line is only the date, color, and sex. The 4th dam is listed once. This is a parser change. It needs no migration and no flag change. Undo by deploying the previous API.
 
 `FEATURE_QH_CATALOGS` is off unless it is exactly `on`, and `CATALOG_RESOLVE_ONLINE` must also be exactly `on`. Off means catalog search does not read Quarter Horse hips and does not fetch those books. Thoroughbred search is unchanged. Set either flag to anything other than `on` and restart.
 
