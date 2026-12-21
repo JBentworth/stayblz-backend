@@ -1,8 +1,14 @@
 # Member phone and Stayblz text alerts
 
-Pre-merge `main` on 2026-12-21 was `8215815bf358fccc329214ccc2b7d3ad7d28d5d0`. A signed-in member can save a mobile number and opt in to Stayblz alert texts, with a consent line, and opt out. Racing alerts, including a followed horse about to run, are texted from the Stayblz sending number with a link back into Stayblz. STOP and START on that number turn alert texts off and on. Barn texts stay on each barn's own number. `FEATURE_SMS` stays off unless it is exactly `on`. Migration `migrations/202612280010_member_sms_alerts.sql` is not applied by deploy. This change does not assign a sending number, does not turn the flag on, and does not send a text.
+Pre-merge `main` on 2026-12-21 was `33c8fcef8d8771017195dcb2b548ea63190ff674`. A signed-in member can save a mobile number and opt in to Stayblz alert texts, with a consent line, and opt out. Racing alerts, including a followed horse about to run, are texted from the Stayblz sending number with a link back into Stayblz. STOP and START on that number turn alert texts off and on. Barn texts stay on each barn's own number. `FEATURE_SMS` stays off unless it is exactly `on`. Migration `migrations/202612280011_member_sms_alerts.sql` is not applied by deploy. This change does not assign a sending number, does not turn the flag on, and does not send a text.
 
-To roll this back, deploy `8215815bf358fccc329214ccc2b7d3ad7d28d5d0` and reload. Leave the new tables in place, or drop them later with `migrations/202612280010_member_sms_alerts.down.sql` after this code is no longer deployed. That down file does not drop barn texting tables, accounts, or saved bell alerts.
+To roll this back, deploy `33c8fcef8d8771017195dcb2b548ea63190ff674` and reload. Leave the new tables in place, or drop them later with `migrations/202612280011_member_sms_alerts.down.sql` after this code is no longer deployed. That down file does not drop barn texting tables, accounts, or saved bell alerts.
+
+# Claim Game track trainer monthly snapshots
+
+Pre-merge `main` on 2026-12-21 was `8215815`. `GET /api/claim-game/track-trainers?track=` serves one stored trainer list per track for the current America/Denver calendar month. The first request after the month rolls over rebuilds that list from stored race-card entries, after merging spelling variants of the same trainer. A failed or empty rebuild keeps the last good list. The response adds `updatedAt`, the time that stored list was written. Trainer phone, email, and website stay empty. The route stays behind sign-in, Claim Game access, and `FEATURE_CLAIM_GAME_TRACK_TRAINERS`. Migration `migrations/202612280010_claim_game_track_trainer_snapshots.sql` is not applied. Until it is applied, the route still builds the list from race cards on each request. The down file is `migrations/202612280010_claim_game_track_trainer_snapshots.down.sql`.
+
+To roll this back, deploy `8215815` and reload. Drop `claim_game_track_trainer_snapshots` only after that deploy, and only with approval. Race cards and Claim Game rows stay.
 
 # Claim Game track trainers flag workflows
 

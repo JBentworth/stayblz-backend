@@ -168,3 +168,111 @@ test("the trainer list is the stored race-card entries, not older history or a s
     else process.env.FEATURE_CLAIM_GAME_TRACK_TRAINERS = previous;
   }
 });
+
+test("variant trainer spellings at one track count as one trainer and keep empty contacts", async () => {
+  const previous = process.env.FEATURE_CLAIM_GAME_TRACK_TRAINERS;
+  process.env.FEATURE_CLAIM_GAME_TRACK_TRAINERS = "on";
+  try {
+    await db.query(
+      `insert into formfav_cards (code, race_date, slug, race_number, track, country)
+       values ('gallops', '2026-12-18', 'gulfstream', 3, 'Gulfstream Park', 'us'),
+              ('gallops', '2026-12-18', 'gulfstream', 4, 'Gulfstream Park', 'us')`,
+    );
+    await db.query(
+      `insert into formfav_entries (code, race_date, slug, race_number, horse_key, horse_name, trainer_name, scratched)
+       values ('gallops', '2026-12-18', 'gulfstream', 3, 'gallops|gulf one', 'Gulf One', 'Todd Pletcher', false),
+              ('gallops', '2026-12-18', 'gulfstream', 3, 'gallops|gulf two', 'Gulf Two', 'Todd A Pletcher', false),
+              ('gallops', '2026-12-18', 'gulfstream', 4, 'gallops|gulf three', 'Gulf Three', 'La Cruz Fernando De', false),
+              ('gallops', '2026-12-18', 'gulfstream', 4, 'gallops|gulf four', 'Gulf Four', 'Fernando De La Cruz', false),
+              ('gallops', '2026-12-18', 'gulfstream', 4, 'gallops|gulf five', 'Gulf Five', 'Saffie A Joseph (Jnr)', false),
+              ('gallops', '2026-12-18', 'gulfstream', 4, 'gallops|gulf six', 'Gulf Six', 'Saffie A Joseph Jr', false),
+              ('gallops', '2026-12-18', 'gulfstream', 4, 'gallops|gulf seven', 'Gulf Seven', 'Jose L Jimenez', false),
+              ('gallops', '2026-12-18', 'gulfstream', 4, 'gallops|gulf eight', 'Gulf Eight', 'Jose M Jimenez', false)`,
+    );
+    const gulfstream = await call("/api/claim-game/track-trainers?track=Gulfstream%20Park");
+    assert.equal(gulfstream.status, 200);
+    assert.deepEqual(gulfstream.data.trainers.map((row) => row.name), [
+      "Fernando De La Cruz",
+      "Jose L Jimenez",
+      "Jose M Jimenez",
+      "Saffie A Joseph Jr",
+      "Todd A Pletcher",
+    ]);
+    assert.equal(gulfstream.data.trainers.length, 5);
+    assert.equal(typeof gulfstream.data.updatedAt, "string");
+    assert.equal(Number.isNaN(Date.parse(gulfstream.data.updatedAt)), false);
+    for (const row of gulfstream.data.trainers) {
+      assert.equal(row.phone, null);
+      assert.equal(row.email, null);
+      assert.equal(row.website, null);
+      assert.equal(row.contactOnFile, false);
+    }
+  } finally {
+    if (previous == null) delete process.env.FEATURE_CLAIM_GAME_TRACK_TRAINERS;
+    else process.env.FEATURE_CLAIM_GAME_TRACK_TRAINERS = previous;
+  }
+});
+
+async function addTrackCard(track, slug, race, horse, trainer) {
+  await db.query(
+    `insert into formfav_cards (code, race_date, slug, race_number, track, country)
+     values ('gallops', '2026-12-15', $1, $2, $3, 'us')`,
+    [slug, race, track],
+  );
+  await db.query(
+    `insert into formfav_entries (code, race_date, slug, race_number, horse_key, horse_name, trainer_name, scratched)
+     values ('gallops', '2026-12-15', $1, $2, $3, $4, $5, false)`,
+    [slug, race, "gallops|" + horse.toLowerCase(), horse, trainer],
+  );
+}
+
+test("a track trainer snapshot is reused in the same Denver month and rebuilt in the next month", async () => {
+  const previous = process.env.FEATURE_CLAIM_GAME_TRACK_TRAINERS;
+  process.env.FEATURE_CLAIM_GAME_TRACK_TRAINERS = "on";
+  trainers.setTrackTrainersClock(new Date("2026-12-21T18:00:00Z"));
+  try {
+    await addTrackCard("Tampa Bay Downs", "tampa-bay", 1, "Tampa One", "Linda Rice");
+    const first = await call("/api/claim-game/track-trainers?track=Tampa%20Bay%20Downs");
+    assert.equal(first.status, 200);
+    assert.deepEqual(first.data.trainers.map((row) => row.name), ["Linda Rice"]);
+    const firstUpdated = first.data.updatedAt;
+    await addTrackCard("Tampa Bay Downs", "tampa-bay", 2, "Tampa Two", "Mark Shuman");
+    const sameMonth = await call("/api/claim-game/track-trainers?track=Tampa%20Bay%20Downs");
+    assert.deepEqual(sameMonth.data.trainers.map((row) => row.name), ["Linda Rice"]);
+    assert.equal(sameMonth.data.updatedAt, firstUpdated);
+    trainers.setTrackTrainersClock(new Date("2027-01-02T18:00:00Z"));
+    const nextMonth = await call("/api/claim-game/track-trainers?track=Tampa%20Bay%20Downs");
+    assert.deepEqual(nextMonth.data.trainers.map((row) => row.name), ["Linda Rice", "Mark Shuman"]);
+    assert.notEqual(nextMonth.data.updatedAt, firstUpdated);
+  } finally {
+    trainers.setTrackTrainersClock(null);
+    if (previous == null) delete process.env.FEATURE_CLAIM_GAME_TRACK_TRAINERS;
+    else process.env.FEATURE_CLAIM_GAME_TRACK_TRAINERS = previous;
+  }
+});
+
+test("a failed or empty monthly refresh keeps the last good trainer snapshot", async () => {
+  const previous = process.env.FEATURE_CLAIM_GAME_TRACK_TRAINERS;
+  process.env.FEATURE_CLAIM_GAME_TRACK_TRAINERS = "on";
+  trainers.setTrackTrainersClock(new Date("2026-12-21T18:00:00Z"));
+  try {
+    await addTrackCard("Laurel Park", "laurel", 1, "Laurel One", "Jamie Ness");
+    const first = await call("/api/claim-game/track-trainers?track=Laurel%20Park");
+    assert.deepEqual(first.data.trainers.map((row) => row.name), ["Jamie Ness"]);
+    await db.query("delete from formfav_entries where slug = 'laurel'");
+    trainers.setTrackTrainersClock(new Date("2027-01-03T18:00:00Z"));
+    const empty = await call("/api/claim-game/track-trainers?track=Laurel%20Park");
+    assert.deepEqual(empty.data.trainers.map((row) => row.name), ["Jamie Ness"]);
+    assert.equal(empty.data.updatedAt, first.data.updatedAt);
+    await db.query("alter table formfav_entries rename to formfav_entries_hidden");
+    trainers.setTrackTrainersClock(new Date("2027-02-03T18:00:00Z"));
+    const failed = await call("/api/claim-game/track-trainers?track=Laurel%20Park");
+    assert.deepEqual(failed.data.trainers.map((row) => row.name), ["Jamie Ness"]);
+    assert.equal(failed.data.updatedAt, first.data.updatedAt);
+  } finally {
+    await db.query("alter table if exists formfav_entries_hidden rename to formfav_entries").catch(() => {});
+    trainers.setTrackTrainersClock(null);
+    if (previous == null) delete process.env.FEATURE_CLAIM_GAME_TRACK_TRAINERS;
+    else process.env.FEATURE_CLAIM_GAME_TRACK_TRAINERS = previous;
+  }
+});

@@ -4,7 +4,7 @@ Written 2026-12-21. The website settings screen is a separate change. This is th
 
 Texting stays **off** until `FEATURE_SMS` is exactly `on`. `GET /api/features` reports `sms`. While the flag is off, the routes below answer **404**.
 
-Migration `migrations/202612280010_member_sms_alerts.sql` is **not** applied by deploy. If the flag is on and the tables are missing, these routes answer **503** `sms_unavailable`.
+Migration `migrations/202612280011_member_sms_alerts.sql` is **not** applied by deploy. If the flag is on and the tables are missing, these routes answer **503** `sms_unavailable`.
 
 Alert texts are sent by Stayblz, from the Stayblz sending number. They do not use a barn number. Staff assign that number with `PUT /api/admin/sms/stayblz` `{ "from": "<E.164 number already on the Telnyx account>" }`. This repository does not contain a sending number.
 
