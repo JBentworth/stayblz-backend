@@ -32,6 +32,8 @@ import { loadClaimPicks, picksLimit } from "../lib/claimPicks";
 import { loadPreferences, rulesFromQuery, saveScoutRules } from "../lib/claimGameScoutRules";
 import { gatherClaimValues } from "../lib/claimValueGather";
 import { forgetUserPrefix, rememberUser } from "../lib/userCache";
+import { claimGameTrackTrainersOn } from "../lib/features";
+import { loadTrackTrainers } from "../lib/claimGameTrackTrainers";
 
 const router = Router();
 router.use(requireAuth);
@@ -128,6 +130,29 @@ router.get(
         return;
       }
       res.json(await loadClaimPicks(user.id, limit, override));
+    } catch (error) {
+      if (fail(error, res)) return;
+      throw error;
+    }
+  }),
+);
+
+router.get(
+  "/track-trainers",
+  asyncRoute(async (req, res) => {
+    if (!claimGameTrackTrainersOn()) {
+      res.status(404).json({ error: "Route not found.", code: "route_not_found" });
+      return;
+    }
+    try {
+      const user = me(req as AuthenticatedRequest);
+      assertUnlocked(await statusFor(user));
+      const track = String(req.query.track ?? "").replace(/\s+/g, " ").trim();
+      if (track.length < 2 || track.length > 120) {
+        res.status(400).json({ error: "Name the track.", code: "track_required" });
+        return;
+      }
+      res.json(await loadTrackTrainers(user.id, track));
     } catch (error) {
       if (fail(error, res)) return;
       throw error;

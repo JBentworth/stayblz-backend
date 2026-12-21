@@ -68,7 +68,13 @@ export function featureFlags() {
     sms: smsOn(),
     googleSignIn: googleSignInOn() && googleConfigured(),
     passkeys: passkeysOn(),
+    claimGameTrackTrainers: claimGameTrackTrainersOn(),
   };
+}
+
+/** Off unless the value is exactly "on". Claim Game trainer lists stay hidden otherwise. */
+export function claimGameTrackTrainersOn() {
+  return (process.env.FEATURE_CLAIM_GAME_TRACK_TRAINERS ?? "").trim() === "on";
 }
 
 /** Off unless both flags are exactly on. Quarter Horse catalog fetches stay off otherwise. */
