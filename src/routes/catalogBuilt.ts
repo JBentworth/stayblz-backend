@@ -1,7 +1,9 @@
 import { Router, type Request, type Response } from "express";
 import { catalogPaywallOn, featureGate, qhCatalogsOn } from "../lib/features";
-import { CatalogBusyError, catalogChoices, findBuiltCatalog, hipChoiceRow, provenanceOf } from "../lib/auction/catalogBuilt";
+import { CatalogBusyError, catalogChoices, catalogSalesForHorse, findBuiltCatalog, hipChoiceRow, provenanceOf } from "../lib/auction/catalogBuilt";
 import { publishCatalog } from "../lib/auction/catalogBuild";
+import { builtPdfUrlAllowed } from "../lib/auction/catalogPagePdf";
+import { catalogGet } from "../lib/auction/http";
 import { listedHorse, listedTitle } from "../lib/auction/facts";
 import { isQhHouse } from "../lib/auction/qhHouses";
 import { builtQhForRow } from "../lib/auction/qhIndex";
@@ -82,7 +84,11 @@ router.get("/recent", optionalAuth, asyncRoute(async (_req: Request, res: Respon
   }
 }));
 
-function sendBuilt(res: Response, built: NonNullable<Awaited<ReturnType<typeof findBuiltCatalog>>>) {
+async function sendBuilt(
+  res: Response,
+  built: NonNullable<Awaited<ReturnType<typeof findBuiltCatalog>>>,
+  ask: { name: string; sire: string; dam: string; year: number | null },
+) {
   const source = provenanceOf(built);
   const fetchedAt = source.fetchedAt || built.header.source.fetchedAt || new Date().toISOString();
   const sales = built.sales.length
@@ -108,11 +114,18 @@ function sendBuilt(res: Response, built: NonNullable<Awaited<ReturnType<typeof f
       citation: built.header.source.citation || [source.company, source.sale, source.hip ? `Hip ${source.hip}` : ""].filter(Boolean).join(" · "),
     },
   };
+  const otherSales = await catalogSalesForHorse({
+    name: ask.name || built.title,
+    sire: ask.sire || built.bracket.find((entry) => entry.role === "sire")?.name || "",
+    dam: ask.dam || built.bracket.find((entry) => entry.role === "dam")?.name || "",
+    year: ask.year,
+  }).catch(() => []);
   res.json({
     built: {
       ...built,
       header,
       sales,
+      otherSales,
       source,
       provenance: source,
       saleCompany: source.company,
@@ -121,6 +134,31 @@ function sendBuilt(res: Response, built: NonNullable<Awaited<ReturnType<typeof f
     },
   });
 }
+
+/** GET /api/catalog/built/pdf?hipId= Stream the official hip PDF inline from an allowlisted auction-house URL. */
+router.get("/built/pdf", optionalAuth, builtLimit, asyncRoute(async (req: Request, res: Response) => {
+  const hipId = nameOf(req.query.hipId);
+  if (!hipId || !isUuid(hipId)) return res.status(400).json({ error: "That catalog hip is not on file." });
+  if (catalogPaywallOn()) return res.status(403).json({ error: "Open this catalog page from its sale.", code: "catalog_paywall" });
+  const row = await hipChoiceRow(hipId);
+  if (!row) return res.status(404).json({ error: "No sale catalog page is on file for this horse.", code: "catalog_not_on_file" });
+  const url = String(row.catalog_url ?? "").trim();
+  if (!url || !builtPdfUrlAllowed(url)) return res.status(400).json({ error: "That catalog address is not one Stayblz will fetch.", code: "catalog_pdf_blocked" });
+  try {
+    const file = await catalogGet(url, 20_000);
+    if (!builtPdfUrlAllowed(file.url || url)) return res.status(400).json({ error: "That catalog address is not one Stayblz will fetch.", code: "catalog_pdf_blocked" });
+    if (file.status !== 200 || file.body.subarray(0, 4).toString("latin1") !== "%PDF") {
+      return res.status(404).json({ error: "No sale catalog page is on file for this horse.", code: "catalog_not_on_file" });
+    }
+    res.setHeader("Content-Type", "application/pdf");
+    res.setHeader("Content-Disposition", "inline");
+    res.setHeader("Cache-Control", "public, max-age=3600, stale-while-revalidate=86400");
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    return res.send(file.body);
+  } catch {
+    return res.status(502).json({ error: "The catalog page could not be read.", code: "catalog_pdf_unavailable" });
+  }
+}));
 
 router.get("/built", optionalAuth, builtLimit, asyncRoute(async (req: Request, res: Response) => {
   const name = nameOf(req.query.name);
@@ -168,7 +206,12 @@ router.get("/built", optionalAuth, builtLimit, asyncRoute(async (req: Request, r
             year: horse.foaling_year,
           }));
       if (!built) return res.status(404).json({ error: "No sale catalog page is on file for this horse.", code: "catalog_not_on_file" });
-      return sendBuilt(res, built);
+      return sendBuilt(res, built, {
+        name: name || horse.registered_name || listedTitle(horse),
+        sire: horse.sire,
+        dam: horse.dam,
+        year: horse.foaling_year,
+      });
     }
     const choose = name.length >= 2
       ? await remember(`catalog-choices:${name}|${sire}|${dam}|${year ?? ""}|${breed}`, CATALOG, () => catalogChoices(name, { sire, dam, year, breed }))
@@ -178,7 +221,7 @@ router.get("/built", optionalAuth, builtLimit, asyncRoute(async (req: Request, r
     if (breed === "QH" && !fitted.length) return res.status(404).json({ error: "No sale catalog page is on file for this horse.", code: "catalog_not_on_file" });
     const built = await remember(`catalog-built:${name}|${sire}|${dam}|${year ?? ""}|${breed}`, CATALOG, () => findBuiltCatalog({ name, sire, dam, year }));
     if (!built) return res.status(404).json({ error: "No sale catalog page is on file for this horse.", code: "catalog_not_on_file" });
-    sendBuilt(res, built);
+    await sendBuilt(res, built, { name, sire, dam, year });
   } catch (error) {
     if (!(error instanceof CatalogBusyError)) throw error;
     res.status(503).json({ error: "The sale catalogs are busy. Try again in a moment.", code: "catalog_busy" });

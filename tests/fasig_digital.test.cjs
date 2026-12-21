@@ -227,7 +227,7 @@ test("Panther Island resolves to Fasig October 2020 hip 98, and the page does no
   assert.equal(hit.provenance.officialCatalogUrl, hit.officialCatalogUrl);
 });
 
-test("Panther Island's own entry is October 2020 hip 98, not the 2021 Gulfstream sale of the same foal", async () => {
+test("Panther Island's most recent catalog page is the 2021 Gulfstream sale, ahead of October 2020 hip 98", async () => {
   await supabase.from("auction_hip_index").insert({
     house: "fasig",
     sale_code: "0331",
@@ -243,11 +243,9 @@ test("Panther Island's own entry is October 2020 hip 98, not the 2021 Gulfstream
     source_url: "https://www.fasigtipton.com/catalogs/2021/0331/124.pdf",
   });
   const body = await search("name=" + encodeURIComponent("Panther Island") + "&sire=Speightstown&dam=" + encodeURIComponent("Holiday Blues") + "&year=2019");
-  assert.equal(body.results[0].hip, "98");
+  assert.equal(body.results[0].hip, "124");
   assert.equal(body.results[0].identity, "exact");
-  const gulf = body.results.find((row) => row.hip === "124");
-  assert.equal(gulf.identity, "exact");
-  assert.notEqual(body.results[0].hip, "124");
+  assert.equal(body.results[0].saleDate, "2021-03-31");
 });
 
 function fact(name, sire, dam, year, hip, named) {

@@ -10,13 +10,15 @@
 import { supabase } from "../supabase";
 import { auctionNameKey, listedHorse, listedTitle } from "./facts";
 import { asOfLabel, isCatalogDate } from "./catalogReconcile";
-import { saleYearOf, sourceLine, type CatalogSourceLine } from "./catalogMatch";
+import { catalogCompany, sourceLine, type CatalogSourceLine } from "./catalogMatch";
 import { headerFromPdfText } from "./catalogAccuracy";
 import { applyBlackType, blockCatalog, buildOwnCatalog, catalogDate, catalogSort, completeFromFamily, fillCatalogGaps, orderSections, ownCatalogFrom, publishCatalog, rebuildCatalog, stripCatalogLead, type BuiltCatalog, type BuiltSection, type CatalogSale, type CatalogTextPage, type FamilySource, type OfficialLink } from "./catalogBuild";
 import { CatalogFetchError, catalogGet } from "./http";
 import { digitalEntryFrom, printedPagesFrom, type DigitalListing } from "./fasigDigital";
 import { extractPdfText } from "./pdfText";
 import { catalogFontSpans } from "./pdfEmphasis";
+import { onlineResolveOn, resolveOnline } from "./catalogResolve";
+import { sortBySaleDateDesc } from "./houseJsonSync";
 
 export type BuiltAsk = { name: string; sire: string; dam: string; year: number | null };
 
@@ -177,15 +179,19 @@ export async function findBuiltCatalog(raw: BuiltAsk): Promise<BuiltCatalog | nu
   const wantsHip = !shifted && hipTitle(ask);
   const reads = { left: MAX_READS };
 
-  const own = [...(wantsHip ? [] : await rowsByName(ask)), ...(ask.sire && ask.dam ? await rowsByParents(ask) : [])];
-  for (const row of nearestYear(own, ask.year).slice(0, 4)) {
+  let own = [...(wantsHip ? [] : await rowsByName(ask)), ...(ask.sire && ask.dam ? await rowsByParents(ask) : [])];
+  if (!own.length && ask.name && onlineResolveOn()) {
+    await resolveOnline({ name: ask.name, sire: ask.sire, dam: ask.dam, year: ask.year }).catch(() => undefined);
+    own = [...(wantsHip ? [] : await rowsByName(ask)), ...(ask.sire && ask.dam ? await rowsByParents(ask) : [])];
+  }
+  for (const row of newestSaleFirst(own, ask.year).slice(0, 4)) {
     const saved = await savedPage(storedKey(row));
     if (!saved || Date.now() - saved.at >= FRESH_MS || thinCatalog(saved.page)) continue;
     return applyHorseName(saved.page.built, row);
   }
   const siblings: { row: HipRow; page: HipPage }[] = [];
   let busy: CatalogBusyError | null = null;
-  for (const row of nearestYear(own, ask.year)) {
+  for (const row of newestSaleFirst(own, ask.year)) {
     const page = await readHip(row, reads).catch((error: unknown) => {
       if (!(error instanceof CatalogBusyError)) throw error;
       busy = error;
@@ -390,10 +396,8 @@ function preferChoice(next: ChoiceRow, current: ChoiceRow): boolean {
 
 const CHOICE_COLS = "id,registered_name,sire,dam,foaling_year,breed,sale_date,catalog_url,hip,house";
 
-/** Index rows for this name. A shifted Keeneland row is included and read the right way round. */
-export async function catalogChoices(name: string, ask: { sire?: string; dam?: string; year?: number | null; breed?: string } = {}): Promise<CatalogChoice[]> {
+async function choiceRows(name: string, ask: { sire?: string; dam?: string; year?: number | null; breed?: string }) {
   const key = auctionNameKey(name);
-  if (key.length < 2) return [];
   const years = ask.year ? [`${key} ${ask.year}`] : recentYears().map((year) => `${key} ${year}`);
   let namedQuery = supabase.from("auction_hip_index").select(CHOICE_COLS).eq("name_key", key).limit(40);
   if (ask.breed === "QH" || ask.breed === "TB") namedQuery = namedQuery.eq("breed", ask.breed);
@@ -404,8 +408,55 @@ export async function catalogChoices(name: string, ask: { sire?: string; dam?: s
       : supabase.from("auction_hip_index").select(CHOICE_COLS).eq("house", "keeneland").in("sire_key", years).limit(40),
   ]);
   if (named.error || listed.error) throw new Error("The hip index could not be read.");
-  const rows = choicesFromRows([...(named.data ?? []), ...(listed.data ?? [])] as ChoiceRow[], ask);
+  return [...(named.data ?? []), ...(listed.data ?? [])] as ChoiceRow[];
+}
+
+/** Index rows for this name. A shifted Keeneland row is included and read the right way round. */
+export async function catalogChoices(name: string, ask: { sire?: string; dam?: string; year?: number | null; breed?: string } = {}): Promise<CatalogChoice[]> {
+  const key = auctionNameKey(name);
+  if (key.length < 2) return [];
+  let rows = choicesFromRows(await choiceRows(name, ask), ask);
+  if (!rows.length && onlineResolveOn()) {
+    await resolveOnline({ name, sire: ask.sire ?? "", dam: ask.dam ?? "", year: ask.year ?? null }).catch(() => undefined);
+    rows = choicesFromRows(await choiceRows(name, ask), ask);
+  }
   return ask.breed === "QH" || ask.breed === "TB" ? rows.filter((row) => row.breed === ask.breed) : rows;
+}
+
+export type CatalogSaleSwitch = {
+  hipId: string;
+  saleName: string;
+  saleCompany: string;
+  saleDate: string | null;
+  hip: string;
+  officialCatalogUrl: string;
+};
+
+/** Every indexed sale of this horse, newest first, for the catalog sale switcher. */
+export async function catalogSalesForHorse(ask: { name: string; sire: string; dam: string; year: number | null }): Promise<CatalogSaleSwitch[]> {
+  const key = auctionNameKey(ask.name);
+  if (key.length < 2) return [];
+  const found = await supabase
+    .from("auction_hip_index")
+    .select("id,sale_name,sale_date,hip,sire,dam,foaling_year,catalog_url,house,registered_name,breed")
+    .eq("name_key", key)
+    .limit(24);
+  if (found.error || !found.data) return [];
+  const rows = (found.data as Array<ChoiceRow & { sale_name?: string; hip?: string; house?: string }>).filter((row) => {
+    if (ask.sire && auctionNameKey(row.sire) !== auctionNameKey(ask.sire)) return false;
+    if (ask.dam && auctionNameKey(row.dam) !== auctionNameKey(ask.dam)) return false;
+    if (ask.year != null && row.foaling_year != null && row.foaling_year !== ask.year) return false;
+    return true;
+  });
+  return sortBySaleDateDesc(rows.map((row) => ({
+    hipId: row.id,
+    saleName: String(row.sale_name ?? ""),
+    saleCompany: catalogCompany(String(row.catalog_url ?? ""), String(row.house ?? "")),
+    saleDate: row.sale_date ? String(row.sale_date).slice(0, 10) : null,
+    hip: String(row.hip ?? ""),
+    officialCatalogUrl: String(row.catalog_url ?? "").startsWith("https://") ? String(row.catalog_url) : "",
+    sale_date: row.sale_date,
+  }))).map(({ sale_date: _saleDate, ...row }) => row);
 }
 
 export async function hipChoiceRow(id: string): Promise<(ChoiceRow & HipRow) | null> {
@@ -419,8 +470,8 @@ async function rowsByName(ask: BuiltAsk): Promise<HipRow[]> {
   if (key.length < 2) return [];
   const years = ask.year ? [`${key} ${ask.year}`] : recentYears().map((year) => `${key} ${year}`);
   const [named, listed] = await Promise.all([
-    rows(hips().eq("name_key", key).limit(10)),
-    rows(hips().eq("house", "keeneland").in("sire_key", years).limit(10)),
+    rows(hips().eq("name_key", key).limit(24)),
+    rows(hips().eq("house", "keeneland").in("sire_key", years).limit(24)),
   ]);
   return [...named, ...listed];
 }
@@ -434,16 +485,11 @@ const rowsByParents = (ask: BuiltAsk) => rows(hips().eq("sire_key", auctionNameK
 const rowsByDam = (ask: BuiltAsk) => rows(hips().eq("dam_key", auctionNameKey(ask.dam)).neq("sire_key", auctionNameKey(ask.sire)).order("foaling_year", { ascending: false, nullsFirst: false }).limit(5));
 const rowsBySire = (ask: BuiltAsk) => rows(hips().eq("sire_key", auctionNameKey(ask.sire)).order("foaling_year", { ascending: false, nullsFirst: false }).limit(5));
 
-/** The asked foal year first, then pages whose year only the PDF knows, then the closest years. */
-function nearestYear(list: HipRow[], year: number | null): HipRow[] {
+/** Same-horse sales open newest first. A missing sale date waits behind a dated page. */
+export function newestSaleFirst(list: HipRow[], year: number | null = null): HipRow[] {
   const unique = [...new Map(list.map((row) => [pageKey(row), row])).values()];
-  const rank = (row: HipRow) => (row.foaling_year == null ? 0.5 : year == null ? 1 - row.foaling_year / 10_000 : Math.abs(row.foaling_year - year));
-  // The yearling sale is the year after the foal was born. A later sale of the same foal waits behind it.
-  const yearling = (row: HipRow) => {
-    const saleYear = saleYearOf(row.catalog_url, row.sale_date, row.foaling_year);
-    return year != null && saleYear === year + 1 ? 0 : 1;
-  };
-  return unique.sort((a, b) => rank(a) - rank(b) || yearling(a) - yearling(b) || a.hip.localeCompare(b.hip));
+  const fitted = year == null ? unique : unique.filter((row) => row.foaling_year == null || row.foaling_year === year);
+  return sortBySaleDateDesc(fitted.length ? fitted : unique);
 }
 
 export function provenanceOf(page: BuiltCatalog, sale?: { sale: string; hip: string; date: string; sourceUrl: string; fetchedAt: string } | null): CatalogSourceLine {
@@ -780,8 +826,9 @@ async function withSales(built: BuiltCatalog, row: HipRow & { sire_key?: string;
     .eq("sire_key", row.sire_key)
     .eq("dam_key", row.dam_key)
     .limit(24);
-  const rest = (found.data ?? [])
+  const rest = sortBySaleDateDesc((found.data ?? [])
     .filter((sale) => sale.catalog_url && sale.catalog_url !== own.sourceUrl && sale.catalog_url !== row.catalog_url && foalYearOf(sale) === year)
+    .map((sale) => ({ ...sale, saleDate: sale.sale_date ? String(sale.sale_date) : null })))
     .slice(0, 8)
     .map((sale) => ({
       sale: String(sale.sale_name ?? ""),

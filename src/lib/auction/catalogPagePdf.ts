@@ -8,6 +8,7 @@ import path from "node:path";
 import { PDFDocument } from "pdf-lib";
 import { supabase } from "../supabase";
 import { CATALOG_BUCKET } from "./storage";
+import { catalogHostAllowed } from "./hipCrawl";
 
 export const CATALOG_PAGE_MISSING = "Catalog page not on file for this hip.";
 export const CATALOG_PDF_HOSTS = [
@@ -17,8 +18,12 @@ export const CATALOG_PDF_HOSTS = [
   "magicmillions.com.au",
   "fasigtipton.com",
   "obssales.com",
+  "obscatalog.com",
   "tattersalls.com",
   "ctba.com",
+  "robinglenn.com",
+  "losalamitosequinesale.com",
+  "raceruidoso.com",
 ];
 
 const SOURCE_DIR = "/tmp/stayblz-catalog-pdfs";
@@ -50,6 +55,18 @@ function hostAllowed(hostname: string) {
     }
   })();
   return host === supabaseHost || host.endsWith(".supabase.co");
+}
+
+/** True only for an https catalog URL on a known auction house. Used by the built-page PDF proxy. */
+export function builtPdfUrlAllowed(raw: string) {
+  if (!catalogHostAllowed(raw)) return false;
+  try {
+    const url = new URL(raw);
+    if (url.protocol !== "https:" || url.username || url.password) return false;
+    return hostAllowed(url.hostname) && !url.hostname.toLowerCase().endsWith("supabase.co");
+  } catch {
+    return false;
+  }
 }
 
 /** True only for an https catalog URL on a known auction house or Supabase storage. */
