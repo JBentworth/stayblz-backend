@@ -1,3 +1,9 @@
+# Entries & Results audit fixes
+
+Pre-merge `main` on 2026-12-21 was `869efe9`. Meetings aliases such as Parx and Parx Racing collapse to one card. A FormFav 404, or a greyhound 400, does not mark the meetings list partial. Horse Racing Nation Race 1 runners without a horse profile link stay on the card. Today's results refresh after 60 seconds. No migration.
+
+To roll this back, deploy `869efe9` and reload. No tables change.
+
 # Stayblz Data Results archive
 
 Pre-merge `main` on 2026-12-21 was `2524fee`. `GET /api/stayblz-data/results` returns stored charts for today through the past 14 days, including every track, a compact winner strip, and full finishing order, times, and payouts. Search is `GET /api/stayblz-data/results/search?q=`. Past results are not blocked when `FEATURE_ENTRIES_AHEAD` is off. The routes stay hidden unless `FEATURE_RESULTS_ARCHIVE` is exactly `on`. Migration `migrations/202612280012_results_archive.sql` is not applied. The down file is `migrations/202612280012_results_archive.down.sql`. Actions → "Enable results archive" applies that migration, sets the flag, and reloads. This change does not start that workflow.

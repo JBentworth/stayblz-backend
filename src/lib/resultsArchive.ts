@@ -8,7 +8,7 @@
  * Equibase is never requested.
  *
  * FEATURE_RESULTS_ARCHIVE must be exactly "on". Past results are served even when
- * FEATURE_ENTRIES_AHEAD is off. Today refreshes every few minutes. A settled past
+ * FEATURE_ENTRIES_AHEAD is off. Today refreshes about once a minute. A settled past
  * day is not scraped again.
  */
 import { resultsArchiveOn } from "./features";
@@ -35,7 +35,7 @@ const SLUG = /^[a-z0-9-]{2,80}$/;
 
 export const RESULTS_LOOKBACK_DAYS = 14;
 export const RESULTS_DEFAULT_DAYS = 7;
-export const RESULTS_TODAY_REFRESH_MS = 4 * 60_000;
+export const RESULTS_TODAY_REFRESH_MS = 60_000;
 export const RESULTS_FIRST_RUN_MS = 20_000;
 const GAP_MS = 350;
 const ALLOWED_HOSTS = new Set(["turfarchive.com", "entries.horseracingnation.com", "playmeadowlands.com"]);
@@ -182,6 +182,13 @@ function dayFinalized(date: string) {
   if (held?.finalized) return true;
   const rows = dayRaces(date);
   return rows.length > 0 && rows.every((race) => race.finishingOrder.some((runner) => runner.finish === 1));
+}
+
+function todayNeedsRefresh(date: string) {
+  if (date !== resultsToday()) return !dayRaces(date).length;
+  if (!dayRaces(date).length) return true;
+  const held = days.get(date);
+  return !held || clock().getTime() - held.at >= RESULTS_TODAY_REFRESH_MS;
 }
 
 async function persistRace(race: ResultRace, finalized: boolean) {
@@ -519,7 +526,7 @@ export async function listResults(from?: string, to?: string, full = true) {
   const range = resultsRange(from, to);
   if (!range) return null;
   await loadStored(range.from, range.to);
-  const missing = range.dates.filter((date) => !dayRaces(date).length || date === resultsToday());
+  const missing = range.dates.filter((date) => todayNeedsRefresh(date) || !dayRaces(date).length);
   if (missing.length && resultsArchiveOn()) await refreshResultsArchive(missing);
   const daysOut = range.dates
     .map((date) => {
@@ -553,7 +560,8 @@ export async function listResults(from?: string, to?: string, full = true) {
 export async function trackResults(date: string, slug: string) {
   if (!DAY.test(date) || !SLUG.test(slug)) return null;
   await loadStored(date, date);
-  if (!dayRaces(date).some((race) => race.trackSlug === slug) && resultsArchiveOn()) await refreshResultsArchive([date]);
+  const missingTrack = !dayRaces(date).some((race) => race.trackSlug === slug);
+  if ((missingTrack || todayNeedsRefresh(date)) && resultsArchiveOn()) await refreshResultsArchive([date]);
   const rows = dayRaces(date)
     .filter((race) => race.trackSlug === slug)
     .sort((a, b) => a.raceNumber - b.raceNumber);
