@@ -259,6 +259,13 @@ export function qhBracket(text: string): { role: string; name: string; year: str
   PARENT_ROLES.forEach((role, index) => { if (chart.parents[index]) named[role] = chart.parents[index]!; });
   GRAND_ROLES.forEach((role, index) => { if (chart.grands[index]) named[role] = chart.grands[index]!; });
   GREAT_ROLES.forEach((role, index) => { if (chart.greats[index]) named[role] = chart.greats[index]!; });
+  // The dam paragraph names the dam's sire and the second dam. Use that when the chart read those two the other way round.
+  if (prose.ds && named.dd && sameHorse(named.dd, prose.ds) && !sameHorse(named.ds ?? "", prose.ds)) {
+    const swapped = named.ds ?? "";
+    named.ds = named.dd;
+    if (swapped) named.dd = swapped;
+    else if (prose.dd) named.dd = prose.dd;
+  }
   const rows: { role: string; name: string; year: string }[] = [];
   for (const role of [...PARENT_ROLES, ...GRAND_ROLES, ...GREAT_ROLES]) {
     const name = (named[role] ?? "").trim();

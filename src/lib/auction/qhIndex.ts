@@ -6,6 +6,7 @@
 import { supabase } from "../supabase";
 import { qhCatalogsOn } from "../features";
 import { catalogFetch } from "./http";
+import { applyQhPdfPage, findQhPdfPage, readQhPdfPage } from "./qhPdf";
 import { hipsFromQhBook, loginOnlyCatalog, parseQhPage, qhNameKey, salesFromQhResults, type QhEntry, type QhSaleRow } from "./qhParse";
 import { buildQhOwn, resolveQh, type QhConflict } from "./qhPage";
 import type { BuiltCatalog } from "./catalogBuild";
@@ -261,7 +262,7 @@ export async function builtQhForRow(row: { house: string; sale_code: string; hip
   };
   const saleRow = await supabase.from("catalog_sale_history").select("sale,hip,sale_date,price,buyer,consignor,source_url,fetched_at").eq("hip", row.hip).eq("source_url", entry.sourceUrl).limit(1);
   const sale = saleRow.data?.[0];
-  return buildQhOwn(entry, sale ? {
+  const built = buildQhOwn(entry, sale ? {
     sale: sale.sale,
     hip: sale.hip,
     date: sale.sale_date,
@@ -272,6 +273,30 @@ export async function builtQhForRow(row: { house: string; sale_code: string; hip
     fetchedAt: sale.fetched_at,
     inFoalTo: "",
   } : null);
+  return withQhPdf(built, row.catalog_url || row.source_url || page.data.source_url, page.data.page_no, row.hip, entry.name);
+}
+
+const qhPdfCache = new Map<string, Buffer>();
+
+/** The sale PDF supplies chart height and bold faces. A failed read leaves the text page as it was. */
+async function withQhPdf(built: BuiltCatalog, url: string, pageNo: number | null, hip: string, name: string): Promise<BuiltCatalog> {
+  // The suite opens stored pages without downloading the sale book.
+  if (!url || process.env.NODE_ENV === "test") return built;
+  try {
+    let pdf = qhPdfCache.get(url);
+    if (!pdf) {
+      const file = await catalogFetch(url, { timeoutMs: 180_000, maxBytes: 64 * 1024 * 1024 });
+      if (file.status !== 200 || file.body.subarray(0, 4).toString("latin1") !== "%PDF") return built;
+      pdf = file.body;
+      if (qhPdfCache.size > 8) qhPdfCache.clear();
+      qhPdfCache.set(url, pdf);
+    }
+    const page = pageNo && pageNo > 0 ? pageNo : await findQhPdfPage(pdf, hip, name);
+    const printed = page ? await readQhPdfPage(pdf, page) : null;
+    return printed ? applyQhPdfPage(built, printed) : built;
+  } catch {
+    return built;
+  }
 }
 
 export async function saveQhEntries(entries: QhEntry[], sales: QhSaleRow[] = []): Promise<number> {
