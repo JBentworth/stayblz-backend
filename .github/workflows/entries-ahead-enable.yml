@@ -13,9 +13,9 @@ on:
         description: FEATURE_ENTRIES_AHEAD
         type: choice
         options:
-          - on
-          - off
-        default: on
+          - "on"
+          - "off"
+        default: "on"
 
 concurrency:
   group: entries-ahead-enable
@@ -74,7 +74,8 @@ jobs:
             set -eu
             feature="${{ inputs.feature }}"
             case "$feature" in
-              on|off) ;;
+              on|true) feature="on" ;;
+              off|false) feature="off" ;;
               *)
                 echo "FEATURE_ENTRIES_AHEAD must be on or off."
                 exit 1

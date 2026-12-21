@@ -13,9 +13,9 @@ on:
         description: FEATURE_RESULTS_ARCHIVE
         type: choice
         options:
-          - on
-          - off
-        default: on
+          - "on"
+          - "off"
+        default: "on"
 
 concurrency:
   group: results-archive-enable
@@ -74,7 +74,8 @@ jobs:
             set -eu
             feature="${{ inputs.feature }}"
             case "$feature" in
-              on|off) ;;
+              on|true) feature="on" ;;
+              off|false) feature="off" ;;
               *)
                 echo "FEATURE_RESULTS_ARCHIVE must be on or off."
                 exit 1
