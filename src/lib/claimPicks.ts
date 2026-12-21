@@ -208,8 +208,8 @@ function storedFacts(entry: BoardEntry, briefs: Row[]) {
   const dam = row?.first_dam && typeof row.first_dam === "object" ? row.first_dam as Row : null;
   const sales = row?.sales_history && typeof row.sales_history === "object" ? row.sales_history as Row : null;
   const damName = text(dam?.dam_name) ?? text(entry.dam) ?? text(entry.value?.firstDam?.damName) ?? text(entry.value?.pedigree.dam);
-  const rawOwn = text(row?.own_black_type_text) ?? text(entry.value?.ownBlackType?.text);
-  const rawDam = text(dam?.dam_black_type_text) ?? text(entry.value?.firstDam?.damBlackTypeText);
+  const rawOwn = text(row?.own_black_type_text) ?? text(entry.value?.ownBlackType?.text) ?? text(entry.ownBlackTypeText);
+  const rawDam = text(dam?.dam_black_type_text) ?? text(entry.value?.firstDam?.damBlackTypeText) ?? text(entry.damBlackTypeText);
   const ownBlackTypeText = sanitizeOwnBlackType(rawOwn, entry);
   const damFromOwn = !rawDam && rawOwn && isMaleRunner(entry) && FILLY_MARE_STAKES.test(rawOwn) ? rawOwn : null;
   const firstDamText = labelDamBlackType(rawDam ?? damFromOwn, damName);
@@ -239,8 +239,8 @@ function storedFacts(entry: BoardEntry, briefs: Row[]) {
     riskFlags,
     scoutBrief: scoutParts.length ? scoutParts.join("\n\n") : null,
     equibaseUrl,
-    ownConfirmed: !!ownBlackTypeText && (row?.own_black_type_confirmed === true || entry.value?.ownBlackType?.confirmed === true || !!rawOwn),
-    damConfirmed: !!firstDamText && (dam?.dam_black_type_confirmed === true || entry.value?.firstDam?.damBlackTypeConfirmed === true || !!rawDam),
+    ownConfirmed: !!ownBlackTypeText && (row?.own_black_type_confirmed === true || entry.value?.ownBlackType?.confirmed === true || entry.ownBlackType === true || !!rawOwn),
+    damConfirmed: !!firstDamText && (dam?.dam_black_type_confirmed === true || entry.value?.firstDam?.damBlackTypeConfirmed === true || entry.damBlackType === true || !!rawDam),
     earningsToTag: ratio(row?.earnings_to_tag) ?? ratio(entry.value?.earningsToTag),
     saleToTag: ratio(row?.sale_to_tag) ?? ratio(entry.value?.saleToTag),
     salePrice: money(sales?.max_sale_price_usd) ?? money(entry.value?.salesHistory?.maxSalePriceUsd),

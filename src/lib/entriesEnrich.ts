@@ -29,11 +29,27 @@ export interface RunnerEnrichment {
   dam: string | null;
   damSire: string | null;
   sire: string | null;
+  sex: string | null;
+  age: number | null;
   claimingPrice: number | null;
   jockeyStats: PersonStats | null;
   trainerStats: PersonStats | null;
   recentFigures: number[] | null;
 }
+
+export interface StoredRunnerFacts {
+  sex: string | null;
+  age: number | null;
+  sire: string | null;
+  dam: string | null;
+  damSire: string | null;
+  ownBlackType: boolean;
+  ownBlackTypeText: string | null;
+  damBlackType: boolean;
+  damBlackTypeText: string | null;
+}
+
+const RUNNER_SEXES = new Set(["filly", "mare", "colt", "horse", "gelding", "ridgling"]);
 
 export function setEntriesEnrichFetch(fn: Fetcher | null) {
   fetcher = fn;
@@ -102,6 +118,46 @@ function pedigree(sub: string) {
   };
 }
 
+/** Stored sex labels Claim Game already understands. Short codes are accepted only when they are the whole value. */
+export function normalizeRunnerSex(raw: unknown): string | null {
+  if (raw == null) return null;
+  const value = String(raw).trim().toLowerCase().replace(/[_-]+/g, " ");
+  if (!value) return null;
+  if (RUNNER_SEXES.has(value)) return value;
+  if (value === "f") return "filly";
+  if (value === "m") return "mare";
+  if (value === "c") return "colt";
+  if (value === "g") return "gelding";
+  if (value === "h") return "horse";
+  if (value === "r" || value === "rig") return "ridgling";
+  const word = value.match(/\b(filly|mare|colt|gelding|ridgling|horse)\b/);
+  return word && RUNNER_SEXES.has(word[1]) ? word[1] : null;
+}
+
+/**
+ * Fillies and mares only, when the race restriction says so.
+ * An open race does not invent a sex. Age 5 and up in a Fillies & Mares race is a mare.
+ */
+export function sexFromRaceConditions(conditions: unknown, age?: number | null): string | null {
+  const text = String(conditions ?? "");
+  if (!text.trim()) return null;
+  const fillies = /\bfillies\b/i.test(text);
+  const mares = /\bmares\b/i.test(text) || /\bf\s*&\s*m\b/i.test(text) || /\bf\s*\/\s*m\b/i.test(text);
+  if (fillies && mares) return age != null && age >= 5 ? "mare" : "filly";
+  if (fillies) return "filly";
+  if (/\bmares\b/i.test(text) && !/\b(?:colts?|geldings?|horses)\b/i.test(text)) return "mare";
+  return null;
+}
+
+function sexFromKit(kit: string) {
+  return normalizeRunnerSex(kit.match(/\b(filly|mare|colt|gelding|ridgling|horse)\b/i)?.[1] ?? null);
+}
+
+function ageFromKit(kit: string) {
+  const match = kit.match(/\b([2-9]|1[0-2])\s*(?:yo|y\.o\.)\b/i);
+  return match ? Number(match[1]) : null;
+}
+
 function claimingFrom(kit: string) {
   const match = kit.match(/clm\s*\$?\s*([\d,.]+)\s*k?/i);
   if (!match) return null;
@@ -146,6 +202,8 @@ export function parseTurfArchiveEntries(html: string): RunnerEnrichment[] {
         dam: pedigreeBits.dam,
         damSire: pedigreeBits.damSire,
         sire: pedigreeBits.sire,
+        sex: sexFromKit(kit),
+        age: ageFromKit(kit),
         claimingPrice: claimingFrom(kit),
         jockeyStats: statsFrom(jockeyStatsTitle || jockeyTitle, jockeyLine),
         trainerStats: statsFrom(trainerStatsTitle || trainerTitle, trainerLine),
@@ -218,6 +276,8 @@ export function applyEnrichment<T extends Record<string, unknown>>(runner: T, ex
     dam: fill(runner.dam as string | null, extra.dam),
     damSire: fill(runner.damSire as string | null, extra.damSire),
     sire: fill(runner.sire as string | null, extra.sire),
+    sex: fill(runner.sex as string | null, extra.sex),
+    age: fill(runner.age as number | null, extra.age),
     claimingPrice: fill(runner.claimingPrice as number | null, extra.claimingPrice),
     jockeyStats: fill(runner.jockeyStats as PersonStats | null, extra.jockeyStats),
     trainerStats: fill(runner.trainerStats as PersonStats | null, extra.trainerStats),
@@ -231,40 +291,253 @@ export function enrichmentIndex(rows: RunnerEnrichment[]) {
   return map;
 }
 
-/** Dam and dam sire already stored on a Stayblz horse. A miss leaves the runner unchanged. */
-export async function storedPedigree(names: string[]) {
-  const wanted = [...new Set(names.map((name) => name.trim()).filter(Boolean))].slice(0, 80);
-  const found = new Map<string, { dam: string | null; damSire: string | null; sire: string | null }>();
+function textOrNull(value: unknown) {
+  return typeof value === "string" && value.trim() ? value.trim() : null;
+}
+
+function nameKey(name: string) {
+  return name
+    .replace(/\s*\([A-Za-z]{2,3}\)\s*$/g, "")
+    .replace(/['’.]/g, "")
+    .replace(/[^A-Za-z0-9]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase();
+}
+
+function parentsAgree(
+  runner: { sire?: string | null; dam?: string | null },
+  row: { sire?: string | null; dam?: string | null },
+) {
+  if (runner.sire && row.sire && fold(runner.sire) !== fold(row.sire)) return false;
+  if (runner.dam && row.dam && fold(runner.dam) !== fold(row.dam)) return false;
+  return true;
+}
+
+function emptyFacts(): StoredRunnerFacts {
+  return {
+    sex: null,
+    age: null,
+    sire: null,
+    dam: null,
+    damSire: null,
+    ownBlackType: false,
+    ownBlackTypeText: null,
+    damBlackType: false,
+    damBlackTypeText: null,
+  };
+}
+
+function mergeFacts(current: StoredRunnerFacts, next: Partial<StoredRunnerFacts>): StoredRunnerFacts {
+  return {
+    sex: current.sex ?? next.sex ?? null,
+    age: current.age ?? next.age ?? null,
+    sire: current.sire ?? next.sire ?? null,
+    dam: current.dam ?? next.dam ?? null,
+    damSire: current.damSire ?? next.damSire ?? null,
+    ownBlackType: current.ownBlackType || next.ownBlackType === true,
+    ownBlackTypeText: current.ownBlackTypeText ?? next.ownBlackTypeText ?? null,
+    damBlackType: current.damBlackType || next.damBlackType === true,
+    damBlackTypeText: current.damBlackTypeText ?? next.damBlackTypeText ?? null,
+  };
+}
+
+function familyBlackTypeText(value: unknown) {
+  if (!Array.isArray(value) || !value.length) return null;
+  const parts = value
+    .map((item) => {
+      if (typeof item === "string") return item.trim();
+      if (!item || typeof item !== "object") return "";
+      const row = item as { horse?: unknown; stakes?: unknown };
+      const horse = textOrNull(row.horse) ?? "";
+      const stakes = Array.isArray(row.stakes) ? row.stakes.map((stake) => textOrNull(stake)).filter(Boolean).join(", ") : "";
+      return [horse, stakes].filter(Boolean).join(": ");
+    })
+    .filter(Boolean);
+  return parts.length ? parts.join("; ").slice(0, 400) : null;
+}
+
+function produceBlackType(value: unknown, horseName: string, damName: string | null) {
+  if (!value || typeof value !== "object") return { own: null as string | null, dam: null as string | null };
+  const row = value as { progeny?: unknown; name?: unknown };
+  const progeny = Array.isArray(row.progeny) ? row.progeny : [];
+  let own: string | null = null;
+  let dam: string | null = null;
+  for (const item of progeny) {
+    if (!item || typeof item !== "object") continue;
+    const foal = item as { horse?: unknown; name?: unknown; stakes?: unknown };
+    const name = textOrNull(foal.horse) ?? textOrNull(foal.name);
+    const stakes = Array.isArray(foal.stakes) ? foal.stakes.map((stake) => textOrNull(stake)).filter(Boolean).join(", ") : textOrNull(foal.stakes);
+    if (!name || !stakes) continue;
+    if (fold(name) === fold(horseName)) own = stakes.slice(0, 400);
+    if (damName && fold(name) === fold(damName)) dam = stakes.slice(0, 400);
+  }
+  return { own, dam };
+}
+
+type StoredCandidate = {
+  name: string;
+  sire: string | null;
+  dam: string | null;
+  facts: StoredRunnerFacts;
+};
+
+function pickCandidate(runner: { name: string; sire?: string | null; dam?: string | null }, rows: StoredCandidate[]) {
+  const named = rows.filter((row) => fold(row.name) === fold(runner.name) || nameKey(row.name) === nameKey(runner.name));
+  const agreed = named.filter((row) => parentsAgree(runner, row));
+  if (runner.sire || runner.dam) return agreed[0] ?? null;
+  return named.length === 1 ? named[0] : null;
+}
+
+/**
+ * Sex, pedigree, and black type already stored for this horse.
+ * A row is used only when the name matches and the sire or dam does not disagree.
+ * A miss leaves the runner unchanged.
+ */
+export async function storedRunnerFacts(
+  runners: Array<{ name: string; sire?: string | null; dam?: string | null }>,
+  raceDate?: string,
+) {
+  const wanted = [...new Set(runners.map((runner) => runner.name.trim()).filter(Boolean))].slice(0, 160);
+  const found = new Map<string, StoredRunnerFacts>();
   if (!wanted.length) return found;
+  const candidates: StoredCandidate[] = [];
+  const year = raceDate && /^\d{4}/.test(raceDate) ? Number(raceDate.slice(0, 4)) : null;
+
   try {
-    const horses = await supabase.from("racing_horses").select("name,sire,dam,dam_sire").in("name", wanted).limit(80);
+    const horses = await supabase.from("racing_horses").select("name,sire,dam,dam_sire,sex,foaled_year").in("name", wanted).limit(160);
     for (const row of horses.data ?? []) {
-      const name = fold(String(row.name ?? ""));
-      if (!name || found.has(name)) continue;
-      found.set(name, {
-        sire: typeof row.sire === "string" && row.sire.trim() ? row.sire.trim() : null,
-        dam: typeof row.dam === "string" && row.dam.trim() ? row.dam.trim() : null,
-        damSire: typeof row.dam_sire === "string" && row.dam_sire.trim() ? row.dam_sire.trim() : null,
+      const name = textOrNull(row.name);
+      if (!name) continue;
+      const foaled = Number(row.foaled_year);
+      candidates.push({
+        name,
+        sire: textOrNull(row.sire),
+        dam: textOrNull(row.dam),
+        facts: {
+          ...emptyFacts(),
+          sex: normalizeRunnerSex(row.sex),
+          age: year && Number.isInteger(foaled) && year - foaled >= 1 && year - foaled <= 30 ? year - foaled : null,
+          sire: textOrNull(row.sire),
+          dam: textOrNull(row.dam),
+          damSire: textOrNull(row.dam_sire),
+        },
       });
     }
   } catch {
     // Stored pedigree is optional.
   }
+
   try {
-    const profiles = await supabase.from("formfav_horse_profiles").select("horse_name,sire,dam").in("horse_name", wanted).limit(80);
+    const profiles = await supabase.from("formfav_horse_profiles").select("horse_name,sire,dam,sex").in("horse_name", wanted).limit(160);
     for (const row of profiles.data ?? []) {
-      const name = fold(String(row.horse_name ?? ""));
+      const name = textOrNull(row.horse_name);
       if (!name) continue;
-      const current = found.get(name) ?? { sire: null, dam: null, damSire: null };
-      found.set(name, {
-        sire: current.sire ?? (typeof row.sire === "string" && row.sire.trim() ? row.sire.trim() : null),
-        dam: current.dam ?? (typeof row.dam === "string" && row.dam.trim() ? row.dam.trim() : null),
-        damSire: current.damSire,
+      candidates.push({
+        name,
+        sire: textOrNull(row.sire),
+        dam: textOrNull(row.dam),
+        facts: {
+          ...emptyFacts(),
+          sex: normalizeRunnerSex(row.sex),
+          sire: textOrNull(row.sire),
+          dam: textOrNull(row.dam),
+        },
       });
     }
   } catch {
     // Same as racing horses.
   }
+
+  try {
+    const values = await supabase
+      .from("claim_game_value_entries")
+      .select("horse_name,sire,dam,dam_sire,sex,age,own_black_type_confirmed,own_black_type_text,first_dam")
+      .in("horse_name", wanted)
+      .limit(160);
+    for (const row of values.data ?? []) {
+      const name = textOrNull(row.horse_name);
+      if (!name) continue;
+      const dam = row.first_dam && typeof row.first_dam === "object" ? (row.first_dam as Record<string, unknown>) : {};
+      const ownText = textOrNull(row.own_black_type_text);
+      const damText = textOrNull(dam.dam_black_type_text);
+      const age = Number(row.age);
+      candidates.push({
+        name,
+        sire: textOrNull(row.sire),
+        dam: textOrNull(row.dam),
+        facts: {
+          ...emptyFacts(),
+          sex: normalizeRunnerSex(row.sex),
+          age: Number.isInteger(age) && age >= 1 && age <= 30 ? age : null,
+          sire: textOrNull(row.sire),
+          dam: textOrNull(row.dam) ?? textOrNull(dam.dam_name),
+          damSire: textOrNull(row.dam_sire),
+          ownBlackType: row.own_black_type_confirmed === true || !!ownText,
+          ownBlackTypeText: ownText,
+          damBlackType: dam.dam_black_type_confirmed === true || !!damText,
+          damBlackTypeText: damText,
+        },
+      });
+    }
+  } catch {
+    // Value rows are optional.
+  }
+
+  try {
+    const keys = [...new Set(wanted.map((name) => nameKey(name)).filter(Boolean))];
+    const hips = keys.length
+      ? await supabase.from("auction_hips").select("horse_name,sire,dam,damsire,sex,family_black_type,dam_produce,name_key").in("name_key", keys).limit(160)
+      : { data: [] };
+    for (const row of hips.data ?? []) {
+      const name = textOrNull(row.horse_name);
+      if (!name) continue;
+      const dam = textOrNull(row.dam);
+      const family = familyBlackTypeText(row.family_black_type);
+      const produce = produceBlackType(row.dam_produce, name, dam);
+      candidates.push({
+        name,
+        sire: textOrNull(row.sire),
+        dam,
+        facts: {
+          ...emptyFacts(),
+          sex: normalizeRunnerSex(row.sex),
+          sire: textOrNull(row.sire),
+          dam,
+          damSire: textOrNull(row.damsire),
+          ownBlackType: !!produce.own,
+          ownBlackTypeText: produce.own,
+          damBlackType: !!family || !!produce.dam,
+          damBlackTypeText: family ?? produce.dam,
+        },
+      });
+    }
+  } catch {
+    // Catalog rows are optional.
+  }
+
+  for (const runner of runners) {
+    const key = fold(runner.name);
+    if (!key || found.has(key)) continue;
+    const matched = candidates.filter((row) => fold(row.name) === key || nameKey(row.name) === nameKey(runner.name));
+    const chosen = pickCandidate(runner, matched);
+    if (!chosen) continue;
+    let facts = emptyFacts();
+    for (const row of matched) {
+      if (!parentsAgree(runner, row)) continue;
+      facts = mergeFacts(facts, row.facts);
+    }
+    if (!facts.sex && !facts.dam && !facts.damSire && !facts.ownBlackType && !facts.damBlackType && !facts.sire) continue;
+    found.set(key, facts);
+  }
+  return found;
+}
+
+/** Dam and dam sire already stored on a Stayblz horse. A miss leaves the runner unchanged. */
+export async function storedPedigree(names: string[]) {
+  const facts = await storedRunnerFacts(names.map((name) => ({ name })));
+  const found = new Map<string, { dam: string | null; damSire: string | null; sire: string | null }>();
+  for (const [name, row] of facts) found.set(name, { dam: row.dam, damSire: row.damSire, sire: row.sire });
   return found;
 }
 

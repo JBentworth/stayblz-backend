@@ -330,6 +330,27 @@ test("a card keeps race conditions, the wager menu, and the track timezone", () 
   assert.equal(ahead.parseEntriesCard(html, "us", "sunland-park")[0].timezone, "America/Denver");
 });
 
+test("Fillies and Fillies & Mares restrictions infer a female sex", () => {
+  const enrich = require("../dist/lib/entriesEnrich");
+  assert.equal(enrich.sexFromRaceConditions("Fillies | 2 Year Olds"), "filly");
+  assert.equal(enrich.sexFromRaceConditions("Fillies & Mares | 3 Year Olds And Up"), "filly");
+  assert.equal(enrich.sexFromRaceConditions("Fillies & Mares | 3 Year Olds And Up", 6), "mare");
+  assert.equal(enrich.sexFromRaceConditions("Open | 3 Year Olds And Up"), null);
+  const html = `<a class="race-header" id="race-1">Parx Racing Race #1</a>
+    <div class="race-distance">6F, Dirt, $8,000 Claiming</div>
+    <div class="race-restrictions">Fillies &amp; Mares | 3 Year Olds And Up</div>
+    <table><tr>
+      <td data-label="Program Number: 1">1</td>
+      <td data-label="Post Position">1</td>
+      <td data-label="Horse / Sire"><a class="horse-link">Night Filly</a><p>Good Magic</p></td>
+      <td data-label="Trainer / Jockey"><p>Ann Trainer</p><p>Bob Jockey</p></td>
+      <td data-label="Scratched?"></td>
+      <td data-label="Morning Line Odds"><p>5/1</p></td>
+    </tr></table>`;
+  const races = ahead.parseEntriesCard(html, "us", "parx-racing");
+  assert.equal(races[0].runners[0].sex, "filly");
+});
+
 test("Turf Archive entries fill weight, Lasix, equipment, pedigree, and jockey and trainer stats", () => {
   const enrich = require("../dist/lib/entriesEnrich");
   const html = `<section id="race-1"><table><tbody><tr>

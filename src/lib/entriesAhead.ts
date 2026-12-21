@@ -22,7 +22,9 @@ import {
   enrichmentIndex,
   fetchTurfArchiveEntries,
   foldHorse,
-  storedPedigree,
+  normalizeRunnerSex,
+  sexFromRaceConditions,
+  storedRunnerFacts,
   type PersonStats,
 } from "./entriesEnrich";
 import { entriesAheadOn } from "./features";
@@ -72,6 +74,12 @@ export interface AheadRunner {
   sire: string | null;
   dam: string | null;
   damSire: string | null;
+  sex: string | null;
+  age: number | null;
+  ownBlackType: boolean;
+  ownBlackTypeText: string | null;
+  damBlackType: boolean;
+  damBlackTypeText: string | null;
   scratched: boolean;
   morningLine: string | null;
   claimingPrice: number | null;
@@ -297,6 +305,12 @@ function parseRunner(row: string, claimingPrice: number | null): AheadRunner | n
     sire,
     dam: null,
     damSire: null,
+    sex: null,
+    age: null,
+    ownBlackType: false,
+    ownBlackTypeText: null,
+    damBlackType: false,
+    damBlackTypeText: null,
     scratched,
     morningLine: scratched ? null : morning,
     claimingPrice: scratched ? null : claimingPrice,
@@ -336,9 +350,11 @@ export function parseEntriesCard(html: string, country: "us" | "ca", slug = ""):
       claimingPriceMax: claiming?.max,
     });
     const startRaw = slice.match(/<time\b[^>]*datetime="([^"]+)"/i)?.[1] ?? null;
+    const inferredSex = sexFromRaceConditions(conditions, null);
     const runners = (slice.match(/<tr\b[\s\S]*?<\/tr>/gi) ?? [])
       .map((row) => parseRunner(row, money.claimingPrice))
-      .filter((row): row is AheadRunner => !!row);
+      .filter((row): row is AheadRunner => !!row)
+      .map((runner) => ({ ...runner, sex: runner.sex ?? inferredSex }));
     if (!runners.length) continue;
     races.push({
       number,
@@ -557,19 +573,34 @@ async function enrichCard(card: AheadCard) {
   try {
     const extras = await fetchTurfArchiveEntries(card.slug, card.date);
     const index = extras ? enrichmentIndex(extras) : new Map();
-    const names = card.races.flatMap((race) => race.runners.map((runner) => runner.name));
-    const stored = await storedPedigree(names);
-    const races = card.races.map((race) => ({
+    const mergedRaces = card.races.map((race) => ({
       ...race,
       runners: race.runners.map((runner) => {
         const extra = index.get(`${race.number}|${foldHorse(runner.name)}`);
-        const pedigree = stored.get(foldHorse(runner.name));
-        const merged = applyEnrichment(runner as unknown as Record<string, unknown>, extra) as unknown as AheadRunner;
+        return applyEnrichment(runner as unknown as Record<string, unknown>, extra) as unknown as AheadRunner;
+      }),
+    }));
+    const stored = await storedRunnerFacts(
+      mergedRaces.flatMap((race) => race.runners.map((runner) => ({ name: runner.name, sire: runner.sire, dam: runner.dam }))),
+      card.date,
+    );
+    const races = mergedRaces.map((race) => ({
+      ...race,
+      runners: race.runners.map((runner) => {
+        const facts = stored.get(foldHorse(runner.name));
+        const age = runner.age ?? facts?.age ?? null;
+        const storedSex = normalizeRunnerSex(facts?.sex) ?? normalizeRunnerSex(runner.sex);
         return {
-          ...merged,
-          dam: merged.dam ?? pedigree?.dam ?? null,
-          damSire: merged.damSire ?? pedigree?.damSire ?? null,
-          sire: merged.sire ?? pedigree?.sire ?? runner.sire,
+          ...runner,
+          dam: runner.dam ?? facts?.dam ?? null,
+          damSire: runner.damSire ?? facts?.damSire ?? null,
+          sire: runner.sire ?? facts?.sire ?? null,
+          age,
+          sex: storedSex ?? sexFromRaceConditions(race.conditions, age) ?? null,
+          ownBlackType: facts?.ownBlackType === true || runner.ownBlackType === true,
+          ownBlackTypeText: facts?.ownBlackTypeText ?? runner.ownBlackTypeText ?? null,
+          damBlackType: facts?.damBlackType === true || runner.damBlackType === true,
+          damBlackTypeText: facts?.damBlackTypeText ?? runner.damBlackTypeText ?? null,
         };
       }),
     }));
@@ -800,8 +831,8 @@ export async function aheadRace(where: { date: string; track: string; race: numb
       claim: null,
       claimingPrice: runner.claimingPrice,
       barrier: runner.barrier,
-      age: null,
-      sex: null,
+      age: runner.age ?? null,
+      sex: runner.sex ?? null,
       sire: runner.sire,
       dam: runner.dam ?? null,
       damSire: runner.damSire ?? null,
@@ -841,6 +872,8 @@ export async function attachAheadDetails<T extends { form?: { runners?: Array<Re
       weight: runner.weight ?? extra.weight ?? null,
       dam: runner.dam ?? extra.dam ?? null,
       damSire: runner.damSire ?? extra.damSire ?? null,
+      sex: runner.sex ?? extra.sex ?? null,
+      age: runner.age ?? extra.age ?? null,
       medication: runner.medication ?? extra.medication ?? null,
       equipment: runner.equipment ?? extra.equipment ?? null,
       claimingPrice: runner.claimingPrice ?? extra.claimingPrice ?? null,
