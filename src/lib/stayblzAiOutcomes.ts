@@ -147,7 +147,6 @@ function slice(rows: Row[], key: "track_name" | "surface" | "class_text", label:
 }
 
 export async function loadModelTrackRecord(): Promise<ModelTrackRecord | null> {
-  await scorePendingBriefings();
   const found = await supabase
     .from("stayblz_ai_race_briefing_outcomes")
     .select("track_name,surface,class_text,top_pick_won,top_pick_itm,exacta_hit,scored_at")

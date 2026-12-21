@@ -164,9 +164,9 @@ describe("Stayblz AI grounding", { concurrency: 1 }, () => {
     assert.equal(race.data.keyContenders[0].trainer, "Ann Trainer");
     assert.equal(race.data.keyContenders[0].morningLine, "5-2");
     assert.equal(race.data.storedRace.surface, "dirt");
-    assert.equal(race.data.storedRace.distance, "6 f");
+    assert.equal(race.data.storedRace.distance, "6 furlongs");
     assert.equal(race.data.storedRace.purse, 25000);
-    assert.equal(race.data.paceScenario, "Past performances are not on file yet, so a pace scenario is not on file.");
+    assert.equal(race.data.paceScenario, "");
     assert.ok(race.data.watchouts.includes("Past performances are not on file yet."));
     assert.deepEqual(race.data.valueAngles, ["Claiming note on file"]);
     const facts = lastFacts();

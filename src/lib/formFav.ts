@@ -11,6 +11,8 @@
  * FormFav call, and the races, entries and people in it are upserted. Tests never reach FormFav (see setFormFavFetch).
  */
 import { noteFormFavResponse } from "./formFavArchive";
+import { aheadRace, attachAheadDetails, ENTRIES_AHEAD_RANGE_DAYS, FORMFAV_FETCH_AHEAD_DAYS, mergeEntriesAhead } from "./entriesAhead";
+import { entriesAheadOn } from "./features";
 import { applyHrnMeetings, applyHrnRace } from "./hrnRaceMoney";
 import { applyFormFavCardFields, attachStoredCardFields } from "./formFavCardFields";
 import { catalogMeetings, catalogRace, ownMeetings, racingRace, readSavedResponse, type SavedBody } from "./formFavSaved";
@@ -494,8 +496,13 @@ export const COUNTRIES = ["us", "ca"] as const;
 export const isNorthAmerica = (country: unknown) => typeof country === "string" && ["us", "ca", "usa", "can"].includes(country.trim().toLowerCase());
 export const TIMEZONES = ["America/New_York", "America/Los_Angeles"] as const;
 export const RACE_CODES = ["gallops", "harness", "greyhounds"] as const;
-/** Longest range of days one request may cover (days × codes × zones FormFav calls). */
+/** Longest range of days one request may cover while the entries-ahead flag is off. */
 export const MAX_RANGE_DAYS = 7;
+
+/** Range limit for this request. The wider window applies only when FEATURE_ENTRIES_AHEAD is exactly on. */
+export function meetingsRangeDays() {
+  return entriesAheadOn() ? ENTRIES_AHEAD_RANGE_DAYS : MAX_RANGE_DAYS;
+}
 const DAY_HOLD_MS = 24 * 60 * 60 * 1000;
 type HeldMeeting = {
   track: string | null;
@@ -567,7 +574,8 @@ export interface MeetingsQuery {
 
 function days(from: string, to: string) {
   const out: string[] = [];
-  for (let at = Date.parse(`${from}T12:00:00Z`); out.length < MAX_RANGE_DAYS; at += 86_400_000) {
+  const limit = meetingsRangeDays();
+  for (let at = Date.parse(`${from}T12:00:00Z`); out.length < limit; at += 86_400_000) {
     const day = new Date(at).toISOString().slice(0, 10);
     if (day > to) break;
     out.push(day);
@@ -636,8 +644,14 @@ function heldCatalogJob(
 
 export async function meetings(q: MeetingsQuery) {
   const jobs: Where[] = [];
-  for (const date of days(q.from, q.to))
+  const utcToday = new Date().toISOString().slice(0, 10);
+  const formFavThrough = new Date(Date.parse(`${utcToday}T12:00:00Z`) + FORMFAV_FETCH_AHEAD_DAYS * 86_400_000).toISOString().slice(0, 10);
+  const ahead = entriesAheadOn();
+  for (const date of days(q.from, q.to)) {
+    // With the flag off, every requested day is still sent to FormFav, as before.
+    if (ahead && date > formFavThrough) continue;
     for (const raceCode of q.raceCodes) for (const timezone of q.timezones) jobs.push({ date, raceCode, timezone });
+  }
   const [own, catalogFirst] = await Promise.all([
     ownMeetings(q).catch(() => null),
     catalogMeetings(q).catch(() => null),
@@ -671,7 +685,7 @@ export async function meetings(q: MeetingsQuery) {
       recovered.push(...hit.meetings);
     }
     if (!recovered.length) throw (failed[0] as { reason: unknown }).reason;
-    return applyHrnMeetings({
+    return mergeEntriesAhead(await applyHrnMeetings({
       from: q.from,
       to: q.to,
       partial: true,
@@ -680,7 +694,7 @@ export async function meetings(q: MeetingsQuery) {
       savedAt: times.sort()[0] ?? null,
       source: "memory",
       meetings: recovered,
-    });
+    }));
   }
 
   const seen = new Set<string>();
@@ -733,7 +747,9 @@ export async function meetings(q: MeetingsQuery) {
     marks.push({ saved: true, stale: true, savedAt: meeting.savedAt });
     pushMeeting(meeting, meeting.raceCode, meeting.date, meeting.timezone);
   }
-  if (!out.length && failed.length === jobs.length) throw (failed[0] as { reason: unknown }).reason;
+  // Flag off: the same throw as before, including when every job failed. Flag on may have no FormFav jobs
+  // for a range that starts past the FormFav window; that case is filled from the ahead cards instead.
+  if (!out.length && failed.length === jobs.length && (jobs.length > 0 || !ahead)) throw (failed[0] as { reason: unknown }).reason;
   out.sort((a, b) => a.firstStart.localeCompare(b.firstStart) || (a.track ?? "").localeCompare(b.track ?? ""));
   const byDate = new Map<string, HeldMeeting[]>();
   for (const row of out) {
@@ -748,13 +764,13 @@ export async function meetings(q: MeetingsQuery) {
     if (live.length && live.every((row) => !row.value.saved && !row.value.stale)) rememberDay(date, q, byDate.get(date) ?? []);
   }
   const missed = outage.filter((row) => !covered.has(jobKey(row.job)) && !settled.some((item) => item.status === "fulfilled" && jobKey(item.job) === jobKey(row.job)));
-  return applyHrnMeetings({
+  return mergeEntriesAhead(await applyHrnMeetings({
     from: q.from,
     to: q.to,
     partial: missed.length > 0 || failed.some((row) => !(row.reason instanceof FormFavError) || row.reason.status !== 503),
     ...savedStamp(marks),
     meetings: out.map(({ firstStart: _first, ...meeting }) => meeting),
-  });
+  }));
 }
 
 const raceParams = (w: RaceWhere): Params => ({ date: w.date, track: w.track, race: w.race, race_code: w.raceCode, country: w.country, timezone: w.timezone });
@@ -930,7 +946,8 @@ export async function race(w: RaceWhere) {
       w,
     );
     const markedCard = await attachStoredCardFields(body as { form: { track?: string | null; surface?: string | null; runners?: Record<string, unknown>[] } }, w);
-    return { ...markedCard, saved: true as const, stale: stored.stale, savedAt: stored.savedAt, source: "saved" as const };
+    const enriched = await attachAheadDetails(markedCard, w);
+    return { ...enriched, saved: true as const, stale: stored.stale, savedAt: stored.savedAt, source: "saved" as const };
   }
   const [f, p, r] = await Promise.allSettled([form(w), predictions(w), results(w)]);
   let formValue: Record<string, unknown> | null = f.status === "fulfilled" ? (f.value as Record<string, unknown>) : null;
@@ -939,7 +956,11 @@ export async function race(w: RaceWhere) {
   let fallback: { saved: true; stale: true; savedAt: string | null; source: "saved" } | null = null;
   if (!formValue) {
     const reason = f.status === "rejected" ? f.reason : new FormFavError(503, "upstream");
-    if (reason instanceof FormFavError && (reason.status === 404 || reason.status === 400)) throw reason;
+    if (reason instanceof FormFavError && (reason.status === 404 || reason.status === 400)) {
+      const ahead = await aheadRace(w);
+      if (ahead) return attachAheadDetails(ahead, w);
+      throw reason;
+    }
     const saved = await savedCard(w);
     if (!saved) throw reason;
     formValue = saved.form;
@@ -951,7 +972,8 @@ export async function race(w: RaceWhere) {
   // Predictions and results are extras: missing (404), not on the plan, or a hiccup there shouldn't hide the form.
   const body = await applyHrnRace({ form: formValue, predictions: predictionsValue, results: resultsValue } as { form: typeof formValue; predictions: typeof predictionsValue; results: typeof resultsValue }, w);
   const marked = await attachStoredCardFields(body as { form: { track?: string | null; surface?: string | null; runners?: Record<string, unknown>[] } }, w);
-  return { ...marked, ...stamp };
+  const enriched = await attachAheadDetails(marked, w);
+  return { ...enriched, ...stamp };
 }
 
 export type SearchKind = "jockey" | "trainer" | "runner";

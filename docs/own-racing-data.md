@@ -21,6 +21,8 @@ Horse Racing Nation was checked on 2026-12-18 as the first collection source Jas
 
 Storing those pages as Stayblz's meetings, horses, scratches, and results would be that reuse. Stayblz does not work around the terms or the AI-crawler rule. The purse and claiming fill that already reads an entries page, and only fills an empty price on a card Stayblz already has, is unchanged. It does not add a meeting or a horse.
 
+`FEATURE_ENTRIES_AHEAD` is off unless it is exactly `on`. While it is on, Entries & Results adds a Horse Racing Nation thoroughbred meeting only when FormFav did not already return that track, the day is today or later in Utah, and the card has named runners. Those rows stay in `entries_ahead_cards`. They are not written into `formfav_meetings`. The schedule runs 15 seconds after boot and then every 30 minutes, walks at least 10 days ahead, and stops after 7 empty North American days or 28 days ahead. Each card keeps the published conditions, wager menu, and the track timezone. The same pass may fill optional runner details from Turf Archive's public entries pages and from stored Stayblz pedigree rows. A race read does not fetch Turf Archive. Equibase is not requested. Harness and greyhounds are not on that host.
+
 ## What each allowed source supplies
 
 | Source | Why it is allowed | What it supplies | What it does not supply |
