@@ -847,6 +847,7 @@ export async function raceBriefing(user: User, body: Row): Promise<Answer> {
     form,
     horseOnFile: horse,
     recordsOnFile: records,
+    factsOnly: body.factsOnly === true || body.facts_only === true,
   });
   const storedRace = built.storedRace;
   const gaps = [
@@ -887,6 +888,8 @@ export async function raceBriefing(user: User, body: Row): Promise<Answer> {
       fallback: built.fallback,
       source: built.source,
       fallbackNote: built.fallbackNote,
+      factsOnly: built.factsOnly,
+      cached: built.cached,
       storedRace: storedRace
         ? {
             trackName: storedRace.trackName,

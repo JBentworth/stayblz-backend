@@ -595,8 +595,10 @@ function mergeRunnerFacts(base: GroundRunner, extra: GroundRunner | undefined): 
 }
 
 export async function loadStoredRace(trackName: string, raceDate: string, raceNumber: number): Promise<GroundRace | null> {
-  const racing = await publishedRace(trackName, raceDate, raceNumber);
-  const saved = await formFavRace(trackName, raceDate, raceNumber);
+  const [racing, saved] = await Promise.all([
+    publishedRace(trackName, raceDate, raceNumber),
+    formFavRace(trackName, raceDate, raceNumber),
+  ]);
   if (racing?.runners.length) {
     if (!saved?.runners.length) return racing;
     const extra = new Map(saved.runners.map((runner) => [fold(runner.horseName), runner]));

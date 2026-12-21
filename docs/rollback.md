@@ -1,3 +1,9 @@
+# Stayblz AI race briefing load time
+
+Pre-merge `main` on 2026-12-20 was `2f99bf8e3841a062f7fb13a71bba959e5c553843`. `POST /api/ai/race-briefing` reads the stored card and claim signals together, skips public web search when every live runner already has form, and reuses that member's briefing for the same race and mode for 60 seconds. `factsOnly: true` returns the stored-fact briefing without calling the model. A reused briefing does not call the model again. No migration.
+
+To roll this back, deploy `2f99bf8e3841a062f7fb13a71bba959e5c553843` and reload. No tables change.
+
 # Stayblz AI race briefing fallback and readable facts
 
 Pre-merge `main` on 2026-12-20 was `2f99bf8e3841a062f7fb13a71bba959e5c553843`. If the model fails or stops at 25 seconds, `POST /api/ai/race-briefing` still returns a briefing from the stored race facts, marked as that fallback. The fallback says Stayblz AI could not finish writing the briefing. Overview, connection, and runner lines are full sentences. Money amounts use commas, black-type lines do not say "on file", and a projected-order reason does not repeat the runner brief. Missing facts stay omitted. Runner records are plain text. Unrun starts and repeated class names are left out. No migration.

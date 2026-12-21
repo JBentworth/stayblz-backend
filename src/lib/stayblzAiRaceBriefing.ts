@@ -52,6 +52,49 @@ export const RACE_DISCLOSURE =
 /** The model call stays inside the website's 45 second abort, after stored facts are loaded. */
 export const BRIEFING_MODEL_TIMEOUT_MS = 25_000;
 
+export type BriefingTimings = {
+  storedRaceMs: number;
+  claimSignalsMs: number;
+  storedFactsMs: number;
+  webSearchMs: number;
+  historiesMs: number;
+  modelMs: number;
+  assembleMs: number;
+  outcomeMs: number;
+  totalMs: number;
+  webSearchSkipped: boolean;
+  cacheHit: boolean;
+};
+
+let lastBriefingTimings: BriefingTimings | null = null;
+const BRIEFING_CACHE_MS = 60_000;
+const briefingCache = new Map<string, { at: number; built: Record<string, any> }>();
+
+export function getLastBriefingTimings() {
+  return lastBriefingTimings;
+}
+
+export function clearBriefingCache() {
+  briefingCache.clear();
+}
+
+function briefingCacheEnabled() {
+  const flag = (process.env.STAYBLZ_AI_BRIEFING_CACHE ?? "").trim().toLowerCase();
+  if (flag === "off") return false;
+  if (flag === "on") return true;
+  return process.env.NODE_ENV !== "test";
+}
+
+function storedFactsEnough(race: GroundRace | null) {
+  const live = (race?.runners ?? []).filter((runner) => !runner.scratched);
+  if (!live.length) return false;
+  return live.every((runner) => !!(runner.form || runner.last20));
+}
+
+function cacheKey(userId: string, input: { horseName: string | null; trackName: string; raceDate: string; raceNumber: number; mode: string; form: unknown }) {
+  return [userId, input.trackName, input.raceDate, input.raceNumber, input.mode, input.horseName ?? "", JSON.stringify(input.form ?? null)].join("|");
+}
+
 type Row = Record<string, any>;
 
 function text(value: unknown, max: number) {
@@ -266,13 +309,44 @@ export async function buildRaceBriefing(user: User, input: {
   form: Record<string, string | number | boolean | null> | null;
   horseOnFile: unknown;
   recordsOnFile: unknown;
+  factsOnly?: boolean;
 }) {
-  const storedRace = await loadStoredRace(input.trackName, input.raceDate, input.raceNumber);
-  const claimSignals = await loadClaimSignals(input.trackName, input.raceDate, input.raceNumber);
+  const started = Date.now();
+  const key = `${cacheKey(user.id, input)}|${input.factsOnly ? "facts" : "full"}`;
+  if (briefingCacheEnabled()) {
+    const cached = briefingCache.get(key);
+    if (cached && Date.now() - cached.at < BRIEFING_CACHE_MS) {
+      const usage = await usageSnapshot(user, "race_briefing");
+      lastBriefingTimings = {
+        storedRaceMs: 0,
+        claimSignalsMs: 0,
+        storedFactsMs: 0,
+        webSearchMs: 0,
+        historiesMs: 0,
+        modelMs: 0,
+        assembleMs: 0,
+        outcomeMs: 0,
+        totalMs: Date.now() - started,
+        webSearchSkipped: true,
+        cacheHit: true,
+      };
+      return { ...cached.built, usage, cached: true } as typeof built;
+    }
+  }
+  const storedStarted = Date.now();
+  const [storedRace, claimSignals] = await Promise.all([
+    loadStoredRace(input.trackName, input.raceDate, input.raceNumber),
+    loadClaimSignals(input.trackName, input.raceDate, input.raceNumber),
+  ]);
+  const storedRaceMs = Date.now() - storedStarted;
+  const claimSignalsMs = storedRaceMs;
   const horseNames = (storedRace?.runners ?? []).map((runner) => runner.horseName);
   const parentNames = (storedRace?.runners ?? []).flatMap((runner) => [runner.sire, runner.dam].filter((name): name is string => !!name));
   const sireNames = (storedRace?.runners ?? []).map((runner) => runner.sire).filter((name): name is string => !!name);
   const damNames = (storedRace?.runners ?? []).map((runner) => runner.dam).filter((name): name is string => !!name);
+  const factsStarted = Date.now();
+  let webSearchMs = 0;
+  const skipSearch = !!input.factsOnly || storedFactsEnough(storedRace);
   const [claimHistory, scoutBriefs, sales, sireProfiles, catalogFamily, connections, publicNotes, trackRecord, damHorses] = await Promise.all([
     loadClaimHistory(horseNames),
     loadScoutBriefs(input.trackName, input.raceDate, input.raceNumber),
@@ -280,24 +354,34 @@ export async function buildRaceBriefing(user: User, input: {
     loadSireProfiles(sireNames),
     loadCatalogFamily(horseNames),
     loadConnections(storedRace),
-    searchPublicRaceContext({
-      trackName: input.trackName,
-      raceDate: input.raceDate,
-      raceNumber: input.raceNumber,
-      horseNames,
-    }),
+    (async () => {
+      const searchStarted = Date.now();
+      const notes = skipSearch
+        ? { used: false, notes: null, citations: [], bloodstock: {} }
+        : await searchPublicRaceContext({
+            trackName: input.trackName,
+            raceDate: input.raceDate,
+            raceNumber: input.raceNumber,
+            horseNames,
+          });
+      webSearchMs = Date.now() - searchStarted;
+      return notes;
+    })(),
     loadModelTrackRecord().catch(() => null),
     loadFamilyHorses(damNames),
   ]);
+  const storedFactsMs = Date.now() - factsStarted;
   const sireFees = new Map<string, number>();
   for (const [key, profile] of sireProfiles) {
     if (profile.feeDollars != null) sireFees.set(key, profile.feeDollars);
   }
   const secondDamNames = [...damHorses.values()].map((horse) => horse.dam).filter((name): name is string => !!name);
+  const historiesStarted = Date.now();
   const [histories, familyHorses] = await Promise.all([
     loadRunnerHistories(storedRace, claimHistory, sales, sireFees),
     loadFamilyHorses([...damNames, ...secondDamNames]),
   ]);
+  const historiesMs = Date.now() - historiesStarted;
   const bloodstockByHorse = new Map<string, Bloodstock>();
   for (const runner of storedRace?.runners ?? []) {
     const web = publicNotes.used && publicNotes.citations.length ? publicNotes.bloodstock[runner.horseName.trim().toLowerCase()] ?? null : null;
@@ -340,7 +424,11 @@ export async function buildRaceBriefing(user: User, input: {
   let json: Record<string, unknown> = {};
   let usage: RunUsage;
   let fallback = false;
-  try {
+  const modelStarted = Date.now();
+  if (input.factsOnly) {
+    fallback = true;
+    usage = await usageSnapshot(user, "race_briefing");
+  } else try {
     const modeled = await runStayblzAi(
       user,
       "race_briefing",
@@ -365,6 +453,8 @@ export async function buildRaceBriefing(user: User, input: {
     fallback = true;
     usage = await usageSnapshot(user, "race_briefing");
   }
+  const modelMs = Date.now() - modelStarted;
+  const assembleStarted = Date.now();
   const factHeadline = `${storedRace?.trackName ?? input.trackName} race ${input.raceNumber}`;
   const factSummary = storedRace
     ? `${factHeadline} on ${input.raceDate}. This briefing uses the stored race facts.`
@@ -379,7 +469,9 @@ export async function buildRaceBriefing(user: User, input: {
     ? `${factHeadline} — stored-fact briefing`
     : modelHeadline;
   const briefing = fallback
-    ? "Stayblz AI could not finish writing this briefing, so it shows the stored race facts."
+    ? input.factsOnly
+      ? "This view uses the stored race facts. The full briefing can follow."
+      : "Stayblz AI could not finish writing this briefing, so it shows the stored race facts."
     : modelBriefing;
   const summary = fallback
     ? briefing
@@ -515,7 +607,9 @@ export async function buildRaceBriefing(user: User, input: {
   ];
   if (trackRecord) sections.splice(4, 0, { label: "Model track record", body: trackRecord.summary });
   const markdown = cleanBriefingText(markdownFrom({ headline, summary, raceOverview, projectedOrder, runners, betStructures, disclosure: RACE_DISCLOSURE }));
-  await recordBriefingOutcome({
+  const assembleMs = Date.now() - assembleStarted;
+  const outcomeStarted = Date.now();
+  if (!input.factsOnly) await recordBriefingOutcome({
     userId: user.id,
     trackName: storedRace?.trackName ?? input.trackName,
     raceDate: input.raceDate,
@@ -526,7 +620,20 @@ export async function buildRaceBriefing(user: User, input: {
     projectedOrder: projectedOrder.map((row) => ({ rank: row.rank, programNumber: row.programNumber, horseName: row.horseName })),
     keyAngles: valueAngles,
   });
-  return {
+  lastBriefingTimings = {
+    storedRaceMs,
+    claimSignalsMs,
+    storedFactsMs,
+    webSearchMs,
+    historiesMs,
+    modelMs,
+    assembleMs,
+    outcomeMs: Date.now() - outcomeStarted,
+    totalMs: Date.now() - started,
+    webSearchSkipped: skipSearch,
+    cacheHit: false,
+  };
+  const built = {
     usage,
     headline,
     briefing,
@@ -552,6 +659,17 @@ export async function buildRaceBriefing(user: User, input: {
     modelNotChecked: fallback ? [] : json.notChecked,
     fallback,
     source: fallback ? "stored_facts" : "model",
-    fallbackNote: fallback ? "Stayblz AI could not finish writing this briefing, so it shows the stored race facts." : null,
+    fallbackNote: fallback
+      ? input.factsOnly
+        ? "This view uses the stored race facts. The full briefing can follow."
+        : "Stayblz AI could not finish writing this briefing, so it shows the stored race facts."
+      : null,
+    factsOnly: !!input.factsOnly,
+    cached: false,
   };
+  if (briefingCacheEnabled()) {
+    const { usage: _usage, ...cached } = built;
+    briefingCache.set(key, { at: Date.now(), built: cached });
+  }
+  return built;
 }

@@ -449,4 +449,37 @@ describe("Stayblz AI race briefing", { concurrency: 1 }, () => {
     assert.equal(JSON.stringify(race.data).includes("[object Object]"), false);
     assert.equal(race.data.usage.creditsUsedThisRun, 0);
   });
+
+  test("a card with stored form skips public search, and a repeat briefing can reuse the recent answer", async () => {
+    process.env.STAYBLZ_AI_WEB_SEARCH = "on";
+    process.env.STAYBLZ_AI_BRIEFING_CACHE = "on";
+    const { clearBriefingCache } = require("../dist/lib/stayblzAiRaceBriefing");
+    clearBriefingCache();
+    scripted = { json: { headline: "Form card.", briefing: "Jo Lee is on the stored form.", summary: "Jo Lee is on the stored form.", notChecked: [] } };
+    const before = calls.length;
+    const first = await call({ trackName: "Los Alamitos", raceDate: "2026-12-19", raceNumber: 6, mode: "pre_race" });
+    assert.equal(first.status, 200, JSON.stringify(first.data));
+    assert.equal(calls.slice(before).some((item) => item.url.endsWith("/responses")), false);
+    const modelCalls = calls.slice(before).filter((item) => item.url.includes("/chat/completions")).length;
+    const second = await call({ trackName: "Los Alamitos", raceDate: "2026-12-19", raceNumber: 6, mode: "pre_race" });
+    assert.equal(second.status, 200, JSON.stringify(second.data));
+    assert.equal(second.data.summary, first.data.summary);
+    assert.equal(calls.slice(before).filter((item) => item.url.includes("/chat/completions")).length, modelCalls);
+    clearBriefingCache();
+    delete process.env.STAYBLZ_AI_BRIEFING_CACHE;
+    delete process.env.STAYBLZ_AI_WEB_SEARCH;
+  });
+
+  test("factsOnly returns the stored race facts without calling the model", async () => {
+    const before = calls.length;
+    const race = await call({ trackName: "Los Alamitos", raceDate: "2026-12-20", raceNumber: 3, mode: "pre_race", factsOnly: true });
+    assert.equal(race.status, 200, JSON.stringify(race.data));
+    assert.equal(race.data.factsOnly, true);
+    assert.equal(race.data.source, "stored_facts");
+    assert.match(race.data.fallbackNote, /stored race facts/);
+    assert.equal(race.data.runners.length >= 2, true);
+    assert.match(race.data.raceOverview, /6 furlongs/);
+    assert.equal(calls.slice(before).some((item) => item.url.includes("/chat/completions")), false);
+    assert.equal(race.data.usage.creditsUsedThisRun, 0);
+  });
 });
