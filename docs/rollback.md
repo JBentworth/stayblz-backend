@@ -6,9 +6,15 @@ To roll this back, deploy the previous API commit and reload. Leave `FEATURE_CAT
 
 # Horse profile catalog pages
 
-Pre-merge `main` on 2026-12-20 was `652e475252be2d0fae3bb0e6d9d369fdac6ad641`. `GET /api/horses/:horseId/catalog-page` returns a saved printable catalog-style pedigree page, or `exists: false` plus any official sales catalog PDF already on file. `POST /api/horses/:horseId/catalog-page` assembles that page only from Stayblz rows and saves it on the horse. Missing facts stay empty, with `dataNotes`. Migration `migrations/202612280010_horse_catalog_pages.sql` is not applied. A missing table does not crash the read.
+Pre-merge `main` on 2026-12-20 was `652e475252be2d0fae3bb0e6d9d369fdac6ad641`. `GET /api/horses/:horseId/catalog-page` returns a saved printable catalog-style pedigree page, or `exists: false` plus any official sales catalog PDF already on file. `POST /api/horses/:horseId/catalog-page` assembles that page only from Stayblz rows and saves it on the horse. Missing facts stay empty, with `dataNotes`. Migration `migrations/202612280011_horse_catalog_pages.sql` is not applied. A missing table does not crash the read.
 
-To roll this back, deploy `652e475252be2d0fae3bb0e6d9d369fdac6ad641` and reload. Leave the new table in place, or drop it later with `migrations/202612280010_horse_catalog_pages.down.sql` after this code is no longer deployed.
+To roll this back, deploy `652e475252be2d0fae3bb0e6d9d369fdac6ad641` and reload. Leave the new table in place, or drop it later with `migrations/202612280011_horse_catalog_pages.down.sql` after this code is no longer deployed.
+
+# Claim Game track trainer monthly snapshots
+
+Pre-merge `main` on 2026-12-21 was `8215815`. `GET /api/claim-game/track-trainers?track=` serves one stored trainer list per track for the current America/Denver calendar month. The first request after the month rolls over rebuilds that list from stored race-card entries, after merging spelling variants of the same trainer. A failed or empty rebuild keeps the last good list. The response adds `updatedAt`, the time that stored list was written. Trainer phone, email, and website stay empty. The route stays behind sign-in, Claim Game access, and `FEATURE_CLAIM_GAME_TRACK_TRAINERS`. Migration `migrations/202612280010_claim_game_track_trainer_snapshots.sql` is not applied. Until it is applied, the route still builds the list from race cards on each request. The down file is `migrations/202612280010_claim_game_track_trainer_snapshots.down.sql`.
+
+To roll this back, deploy `8215815` and reload. Drop `claim_game_track_trainer_snapshots` only after that deploy, and only with approval. Race cards and Claim Game rows stay.
 
 # Claim Game track trainers flag workflows
 
