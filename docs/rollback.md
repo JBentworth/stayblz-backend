@@ -10,6 +10,12 @@ Pre-merge `main` on 2026-12-20 was `652e475252be2d0fae3bb0e6d9d369fdac6ad641`. `
 
 To roll this back, deploy `652e475252be2d0fae3bb0e6d9d369fdac6ad641` and reload. Leave the new table in place, or drop it later with `migrations/202612280010_horse_catalog_pages.down.sql` after this code is no longer deployed.
 
+# Claim Game track trainers
+
+Pre-merge `main` on 2026-12-21 was `2f99bf8e3841a062f7fb13a71bba959e5c553843`. `GET /api/claim-game/track-trainers?track=` lists every trainer stored for that track on the Claim Game board, Claim Game value rows, stored race cards, and stored race history. Queries filter by the matching track and page through those rows. It returns a nominations-hub official website when that seed stores an `https` URL, and otherwise a verified official track site. Belmont Park uses `https://www.nyra.com/belmont/`. Mahoning Valley uses `https://www.pennentertainment.com/hollywood-mahoning/`, the page `hollywoodmahoningvalley.com` redirects to. Trainer phone, email, and website stay empty because those contacts are not on file. The route stays behind sign-in and Claim Game access. `FEATURE_CLAIM_GAME_TRACK_TRAINERS` is off unless the value is exactly `on`. `/api/features` then sends `claimGameTrackTrainers: true`. No migration.
+
+To roll this back, set `FEATURE_CLAIM_GAME_TRACK_TRAINERS` off and reload, or deploy `2f99bf8e3841a062f7fb13a71bba959e5c553843`. No tables change.
+
 # Los Alamitos workout sync lookback and missing files
 
 Pre-merge `main` on 2026-12-20 was `652e475252be2d0fae3bb0e6d9d369fdac6ad641`. After the 90-day Los Alamitos backfill, the daily pass looks back 45 days (`WORKOUTS_LOSALAMITOS_LOOKBACK_DAYS`, default 45). A source video that answers 404 is skipped and does not keep the backfill open. Newly stored horse names drop trailing gate, time, breed, and listing notes. Ingest confirms one exact Stayblz horse match, including index aliases, and leaves close or ambiguous names suggested. A newly stored daily-run clip with a confirmed match notifies owners and followers in the app and by Web Push. Backfill clips do not notify. Existing confirmed clip links and other stored clip rows are not rewritten. No migration.

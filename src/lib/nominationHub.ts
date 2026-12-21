@@ -122,6 +122,14 @@ const seed = tracks as HubTrack[];
 
 const fold = (value: string) => value.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
 
+/** Match a Claim Game track name to a hub track. A short name such as Mahoning Valley matches the stored full name. */
+export function hubTrackByName(name: string): HubTrack | null {
+  const needle = fold(name);
+  if (!needle) return null;
+  const found = seed.find((track) => trackMatchesMeeting(track, { name, slug: needle }));
+  return found ? viewTrack(found) : null;
+}
+
 export function trackMatchesMeeting(track: HubTrack, meeting: { name: string | null; slug: string }): boolean {
   const name = fold(meeting.name ?? "");
   const slug = fold(meeting.slug);
