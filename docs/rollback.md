@@ -1,3 +1,9 @@
+# Member phone and Stayblz text alerts
+
+Pre-merge `main` on 2026-12-21 was `2f99bf8e3841a062f7fb13a71bba959e5c553843`. A signed-in member can save a mobile number and opt in to Stayblz alert texts, with a consent line, and opt out. Racing alerts, including a followed horse about to run, are texted from the Stayblz sending number with a link back into Stayblz. STOP and START on that number turn alert texts off and on. Barn texts stay on each barn's own number. `FEATURE_SMS` stays off unless it is exactly `on`. Migration `migrations/202612280010_member_sms_alerts.sql` is not applied by deploy. This change does not assign a sending number, does not turn the flag on, and does not send a text.
+
+To roll this back, deploy `2f99bf8e3841a062f7fb13a71bba959e5c553843` and reload. Leave the new tables in place, or drop them later with `migrations/202612280010_member_sms_alerts.down.sql` after this code is no longer deployed. That down file does not drop barn texting tables, accounts, or saved bell alerts.
+
 # Los Alamitos workout sync lookback and missing files
 
 Pre-merge `main` on 2026-12-20 was `652e475252be2d0fae3bb0e6d9d369fdac6ad641`. After the 90-day Los Alamitos backfill, the daily pass looks back 45 days (`WORKOUTS_LOSALAMITOS_LOOKBACK_DAYS`, default 45). A source video that answers 404 is skipped and does not keep the backfill open. Newly stored horse names drop trailing gate, time, breed, and listing notes. Ingest confirms one exact Stayblz horse match, including index aliases, and leaves close or ambiguous names suggested. A newly stored daily-run clip with a confirmed match notifies owners and followers in the app and by Web Push. Backfill clips do not notify. Existing confirmed clip links and other stored clip rows are not rewritten. No migration.

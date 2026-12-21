@@ -35,6 +35,8 @@ export async function assignNumber(stableId: string, from: string, telnyxPhoneNu
   if (!phone) throw new SmsError(400, "bad_phone", "Enter the barn's texting number in international form.");
   const { data: taken } = await supabase.from("stable_sms_numbers").select("stable_id").eq("from_e164", phone).maybeSingle();
   if (taken && taken.stable_id !== stableId) throw new SmsError(409, "number_taken", "That texting number is already assigned to another barn.");
+  const { data: stayblz } = await supabase.from("stayblz_sms_sender").select("from_e164").eq("from_e164", phone).eq("status", "active").maybeSingle();
+  if (stayblz) throw new SmsError(409, "number_taken", "That texting number is already assigned to Stayblz alerts.");
   const row = {
     stable_id: stableId,
     from_e164: phone,

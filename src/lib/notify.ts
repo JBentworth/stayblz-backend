@@ -2,6 +2,7 @@ import { supabase } from "./supabase";
 import { bumpPeople } from "./chatLive";
 import { deliver, pushConfig, type Target } from "./push";
 import { isUuid } from "../middleware/stable";
+import { textSavedAlerts } from "./smsAlerts";
 
 /**
  * The one way a feature tells people something (guide: docs/notifications.md). The SQL (notify_people in
@@ -94,6 +95,7 @@ export async function sendNotice(notice: Notice) {
     const alerts: SavedAlert[] = Array.isArray(data.alerts) ? data.alerts : [];
     // Open apps update their bell at once (the unread long-poll wakes up).
     bumpPeople(alerts.map((a) => a.userId));
+    await textSavedAlerts(alerts);
     const pushed = notice.push === false ? 0 : await pushSaved(alerts, Array.isArray(data.targets) ? data.targets : [], notice.kind);
     return { saved: alerts.length, pushed };
   } catch {

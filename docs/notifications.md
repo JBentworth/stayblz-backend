@@ -2,7 +2,8 @@
 
 Everything Stayblz tells people goes through one list (`chat_alerts`), one registry and one set of settings, and
 reaches them three ways: the **bell** (saved, every device), the **open app** (the unread long-poll wakes up at once),
-and **Web Push** (phone/computer notifications, even with Stayblz closed).
+and **Web Push** (phone/computer notifications, even with Stayblz closed). When `FEATURE_SMS` is exactly `on` and the
+member opted in, the same saved alert can also go out as a Stayblz text with a link back into the app.
 
 Migration: `202612030002_notifications_everywhere.sql`. Code: `src/lib/notify.ts`. Frontend: `src/notifications/`.
 

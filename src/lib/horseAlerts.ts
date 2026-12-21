@@ -1,6 +1,7 @@
 import { supabase } from "./supabase";
 import { bumpPeople } from "./chatLive";
 import { deliver, pushConfig, type Target } from "./push";
+import { textSavedAlerts } from "./smsAlerts";
 
 /**
  * Bell alerts for co-owned horses (chat_alerts kind "horse", SQL horse_alert in 202611250001_horse_coowners.sql):
@@ -36,6 +37,7 @@ async function send(users: string[], actor: string, title: string, body: string,
     const result = data as NotifyResult;
     const alerts = result.alerts ?? [];
     bumpPeople(alerts.map((a) => a.userId));
+    await textSavedAlerts(alerts);
     const targets = result.targets ?? [];
     if (alerts.length && targets.length && pushConfig()) {
       const byId = new Map(alerts.map((a) => [a.id, a]));

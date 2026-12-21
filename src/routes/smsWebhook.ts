@@ -6,6 +6,7 @@ import express, { Router } from "express";
 import { asyncRoute } from "../middleware/asyncRoute";
 import { supabase } from "../lib/supabase";
 import { normalizePhoneE164, optKeyword, verifyTelnyxSignature } from "../lib/sms";
+import { applyStayblzOptKeyword, recordStayblzInbound, stayblzSender } from "../lib/smsAlerts";
 
 const router = Router();
 
@@ -67,6 +68,14 @@ router.post(
         ? await supabase.from("stable_sms_numbers").select("stable_id,from_e164").eq("from_e164", to).eq("status", "active").maybeSingle()
         : { data: null };
       if (!owner || !from) {
+        const sender = to ? await stayblzSender() : null;
+        if (!sender || !from || sender.from_e164 !== to) {
+          res.json({ ok: true });
+          return;
+        }
+        const word = optKeyword(body);
+        if (word) await applyStayblzOptKeyword(from, word);
+        await recordStayblzInbound({ from, to: sender.from_e164, body, providerId: providerId || null });
         res.json({ ok: true });
         return;
       }
