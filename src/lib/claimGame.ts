@@ -5,6 +5,7 @@ import { utahToday } from "./appTime";
 import { hasActivePaymentMethod } from "./billing/engine";
 import { BillingError } from "./billing/errors";
 import {
+  claimingFromCondition,
   claimingFromText,
   isClaimingRace,
   moneyAmount,
@@ -25,6 +26,9 @@ import { sexFromRaceConditions } from "./entriesEnrich";
  * Claim Game free. That grant is not a consent row and not a charge.
  * Everyone else still approves $99/month and needs a card, a US bank account, or Pro.
  * Claim Game never charges a historical race and never invents a horse.
+ * The board, picks, and entries scan read the same upcoming cards as Stayblz Data:
+ * entries ahead, stored FormFav, and published racing entries. A race with no
+ * claiming price stays on the board and is labeled as not a claiming race.
  */
 export const CLAIM_GAME_CONSENT_VERSION = "claim-game-2026-12-17";
 export const CLAIM_GAME_PLAN_NAME = "Stayblz Claim Game";
@@ -95,7 +99,15 @@ export interface BoardEntry {
   raceNumber: number | null;
   raceDate: string;
   postTime: string | null;
-  claimingPrice: number;
+  claimingPrice: number | null;
+  isClaiming: boolean;
+  programNumber: string | null;
+  postPosition: number | null;
+  owner: string | null;
+  morningLine: string | null;
+  distance: string | null;
+  surface: string | null;
+  raceType: string | null;
   purse: number | null;
   raceConditions: string | null;
   isOptionalClaiming: boolean;
@@ -209,6 +221,7 @@ export function tierFor(price: number) {
 export function groupTiers(entries: BoardEntry[]) {
   const buckets = TIERS.map((tier) => ({ ...tier, entries: [] as BoardEntry[] }));
   for (const entry of entries) {
+    if (entry.claimingPrice == null || entry.claimingPrice <= 0) continue;
     const tier = tierFor(entry.claimingPrice);
     const bucket = buckets.find((item) => item.id === tier.id);
     if (bucket) bucket.entries.push(entry);
@@ -275,6 +288,77 @@ function foldBoardToken(value: string) {
 
 function boardDedupeKey(track: string | null, slug: string | null, raceDate: string, raceNumber: number | null, horseName: string) {
   return `${foldBoardToken(track || slug || "")}|${raceDate}|${raceNumber ?? ""}|${foldBoardToken(horseName)}`;
+}
+
+const NOT_CLAIMING_LABEL = "Not a claiming race";
+
+function publishedPrice(value: unknown) {
+  const direct = wholePrice(value);
+  if (direct != null) return direct;
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (!trimmed || !/\d/.test(trimmed)) return null;
+  return wholePrice(trimmed.replace(/[^0-9.]/g, ""));
+}
+
+function claimFacts(type: unknown, texts: unknown[], runnerPrice: number | null, racePrice: number | null) {
+  const conditionText = texts.filter((part): part is string => typeof part === "string" && !!part.trim()).join(" ");
+  const conditionPrice = claimingFromCondition(conditionText)?.price ?? claimingFromText(...texts)?.price ?? null;
+  const resolved = resolveClaiming({ type, texts, runnerPrices: [runnerPrice] });
+  const explicit = runnerPrice ?? racePrice;
+  const isClaiming = resolved.isClaiming || explicit != null || conditionPrice != null;
+  const price = isClaiming ? (explicit ?? resolved.race.price ?? conditionPrice) : null;
+  return { isClaiming, price: price != null && price > 0 ? price : null };
+}
+
+function programOf(...values: unknown[]) {
+  for (const value of values) {
+    if (typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= 40) return String(value);
+    const text = blank(value, 8);
+    if (text && /^[0-9]{1,2}[A-Za-z]?$/.test(text)) return text.toUpperCase();
+  }
+  return null;
+}
+
+function postOf(value: unknown) {
+  const number = Number(value);
+  return Number.isInteger(number) && number >= 1 && number <= 40 ? number : null;
+}
+
+function morningOf(...values: unknown[]) {
+  for (const value of values) {
+    const text = blank(value, 20);
+    if (!text) continue;
+    const match = text.match(/\d{1,3}\s*[/-]\s*\d{1,2}/);
+    if (match) return match[0].replace(/\s+/g, "");
+  }
+  return null;
+}
+
+function surfaceOf(...values: unknown[]) {
+  for (const value of values) {
+    const text = blank(value, 40);
+    if (text && /^(?:dirt|turf|synthetic|all[- ]weather|inner turf|outer turf)$/i.test(text)) return text;
+  }
+  return null;
+}
+
+function distanceOf(value: unknown, unit?: unknown) {
+  const text = blank(value, 40);
+  if (text && /\d/.test(text) && /furlong|mile|yard|meter|\b[fmy]\b/i.test(text)) return text;
+  const amount = typeof value === "number" ? value : typeof value === "string" && /^\d+(?:\.\d+)?$/.test(value.trim()) ? Number(value) : Number.NaN;
+  const unitText = blank(unit, 20);
+  if (!Number.isFinite(amount) || amount <= 0 || !unitText) return null;
+  const shown = Number.isInteger(amount) ? String(amount) : String(amount);
+  return `${shown} ${unitText}`.slice(0, 40);
+}
+
+function named(...values: unknown[]) {
+  for (const value of values) {
+    const text = blank(value, 120);
+    if (text) return text;
+  }
+  return null;
 }
 
 function aheadRaces(value: unknown): Row[] {
@@ -1272,6 +1356,7 @@ export interface BoardFilters {
   sort: string | null;
   watchlistOnly: boolean;
   summaryOnly: boolean;
+  date: string | null;
 }
 
 export function filtersFromQuery(query: Row): BoardFilters | { error: string; code: string } {
@@ -1318,6 +1403,8 @@ export function filtersFromQuery(query: Row): BoardFilters | { error: string; co
     .map((item) => item.trim())
     .filter(Boolean)
     .slice(0, 8);
+  const date = one(query.date, 10);
+  if (date && !/^\d{4}-\d{2}-\d{2}$/.test(date)) return { error: "Enter the race date.", code: "date_invalid" };
   return {
     minPrice,
     maxPrice,
@@ -1329,11 +1416,12 @@ export function filtersFromQuery(query: Row): BoardFilters | { error: string; co
     limit,
     offset: offset ?? 0,
     tier: one(query.tier, 40),
-    search: one(query.search, 80),
+    search: one(query.search ?? query.q, 80),
     signals,
     sort: one(query.sort, 20),
     watchlistOnly: flag(query.watchlistOnly),
     summaryOnly: flag(query.summaryOnly),
+    date,
   };
 }
 
@@ -1341,9 +1429,11 @@ function entryBase(input: {
   horseKey: string;
   horseName: string;
   raceDate: string;
-  claimingPrice: number;
+  claimingPrice: number | null;
+  isClaiming: boolean;
   source: BoardEntry["source"];
 }): BoardEntry {
+  const price = input.claimingPrice != null && input.claimingPrice > 0 ? input.claimingPrice : null;
   return {
     horseKey: input.horseKey,
     horseName: input.horseName,
@@ -1357,7 +1447,15 @@ function entryBase(input: {
     raceNumber: null,
     raceDate: input.raceDate,
     postTime: null,
-    claimingPrice: input.claimingPrice,
+    claimingPrice: price,
+    isClaiming: input.isClaiming || price != null,
+    programNumber: null,
+    postPosition: null,
+    owner: null,
+    morningLine: null,
+    distance: null,
+    surface: null,
+    raceType: null,
     purse: null,
     raceConditions: null,
     isOptionalClaiming: false,
@@ -1366,7 +1464,7 @@ function entryBase(input: {
     reEnteredNote: null,
     notChecked: ["sales", "vet"],
     watchlistItem: null,
-    claimingLabel: claimingLabelFor(input.claimingPrice, false, false),
+    claimingLabel: price != null ? claimingLabelFor(price, false, false) : input.isClaiming ? "Claiming" : NOT_CLAIMING_LABEL,
     summaryNotes: null,
     crossNotes: null,
     scoutAgentName: null,
@@ -1413,8 +1511,12 @@ function sexMatches(sex: string | null, filter: string) {
 
 function applyFilters(entries: BoardEntry[], filters: BoardFilters) {
   return entries.filter((entry) => {
-    if (filters.minPrice != null && entry.claimingPrice < filters.minPrice) return false;
-    if (filters.maxPrice != null && entry.claimingPrice > filters.maxPrice) return false;
+    if (filters.date && entry.raceDate !== filters.date) return false;
+    if (filters.minPrice != null || filters.maxPrice != null) {
+      if (entry.claimingPrice == null || entry.claimingPrice <= 0) return false;
+      if (filters.minPrice != null && entry.claimingPrice < filters.minPrice) return false;
+      if (filters.maxPrice != null && entry.claimingPrice > filters.maxPrice) return false;
+    }
     if (filters.sex && !sexMatches(entry.sex, filters.sex)) return false;
     if (filters.track) {
       const track = filters.track.toLowerCase();
@@ -1429,12 +1531,12 @@ function applyFilters(entries: BoardEntry[], filters: BoardFilters) {
     if (filters.tier) {
       const tier = filters.tier.toLowerCase();
       const valueTier = (entry.value?.tier ?? "").toLowerCase();
-      const priceTier = tierFor(entry.claimingPrice);
-      if (valueTier !== tier && priceTier.id !== tier && priceTier.label.toLowerCase() !== tier) return false;
+      const priceTier = entry.claimingPrice != null && entry.claimingPrice > 0 ? tierFor(entry.claimingPrice) : null;
+      if (valueTier !== tier && priceTier?.id !== tier && priceTier?.label.toLowerCase() !== tier) return false;
     }
     if (filters.search) {
       const needle = filters.search.toLowerCase();
-      const hay = [entry.horseName, entry.sire, entry.dam, entry.damSire, entry.trackName, entry.trainer].map((item) => String(item ?? "").toLowerCase()).join(" ");
+      const hay = [entry.horseName, entry.sire, entry.dam, entry.damSire, entry.trackName, entry.trainer, entry.jockey, entry.owner, entry.raceType, entry.raceConditions].map((item) => String(item ?? "").toLowerCase()).join(" ");
       if (!hay.includes(needle)) return false;
     }
     if (filters.watchlistOnly && !entry.watchlistItem) return false;
@@ -1451,7 +1553,7 @@ function applyFilters(entries: BoardEntry[], filters: BoardFilters) {
 }
 
 function sortBoard(entries: BoardEntry[], sort: string | null) {
-  if (sort === "price") entries.sort((a, b) => b.claimingPrice - a.claimingPrice || a.horseName.localeCompare(b.horseName));
+  if (sort === "price") entries.sort((a, b) => (b.claimingPrice ?? -1) - (a.claimingPrice ?? -1) || a.horseName.localeCompare(b.horseName));
   else if (sort === "name") entries.sort((a, b) => a.horseName.localeCompare(b.horseName));
   else if (sort === "date") sortEntries(entries);
   else entries.sort((a, b) => (a.value?.sortIndex ?? 1_000_000) - (b.value?.sortIndex ?? 1_000_000) || a.horseName.localeCompare(b.horseName));
@@ -1659,16 +1761,16 @@ export function clearClaimBoardCache() {
   actionCache.clear();
   actionInflight.clear();
 }
-const CARD_COLUMNS = "code,race_date,slug,race_number,track,status,abandoned,claiming,race_class,race_name,conditions,condition,details,prize_money,country,start_time";
-const ENTRY_COLUMNS = "horse_key,horse_name,race_date,code,slug,race_number,scratched,details,sire,dam,sex,age";
+const CARD_COLUMNS = "code,race_date,slug,race_number,track,status,abandoned,claiming,race_class,race_name,conditions,condition,details,prize_money,country,start_time,distance,timezone";
+const ENTRY_COLUMNS = "horse_key,horse_name,race_date,code,slug,race_number,scratched,details,sire,dam,sex,age,program,barrier,jockey_name,trainer_name";
 /** Matches `entries_ahead_cards` from migration 202612280011. */
 const AHEAD_COLUMNS = "race_date,code,track_slug,country,track_name,races,fetched_at";
 const DAY_COLUMNS = "id,race_date,status,track_id";
 const PROFILE_COLUMNS = "horse_key,horse_name,sire,dam,sex,details";
-const RACE_COLUMNS = "id,day_id,race_number,status,race_type,name,conditions,claiming_price,purse,post_time";
-const RUNNER_COLUMNS = "race_id,horse_id,scratched,claiming_price";
+const RACE_COLUMNS = "id,day_id,race_number,status,race_type,name,conditions,claiming_price,purse,post_time,distance_value,distance_unit,surface";
+const RUNNER_COLUMNS = "race_id,horse_id,scratched,claiming_price,program_number,post_position,morning_line,jockey_id,trainer_id,owner_id";
 const HORSE_COLUMNS = "id,name,sire,dam,dam_sire,sex,foaled_year";
-const TRACK_COLUMNS = "id,name,code";
+const TRACK_COLUMNS = "id,name,code,breed";
 const BRIEF_COLUMNS = "id,horse_key,horse_name,race_date,claiming_price,track_name,race_number,post_time,equibase_url,sire,dam,dam_sire,summary_notes,cross_notes,scout_agent_name,report_id,review_status,claiming_label,is_optional_claiming,re_entered,re_entered_note,manager_notes,published,not_checked";
 const WATCH_COLUMNS = "id,user_id,horse_key,horse_name,race_date,track_name,race_number,claiming_price,sire,dam,dam_sire,equibase_url,scout_notes,cross_note,sales_checked,vet_checked,alert_before_post,created_at,updated_at";
 
@@ -1722,6 +1824,7 @@ async function loadPresentedEntries(userId: string, days: number) {
     days,
     targetStallion: null,
     reportId: null,
+    date: null,
     limit: null,
     offset: 0,
     tier: null,
@@ -1843,6 +1946,15 @@ async function buildSharedBoard(
     ? await rowsIn("racing_tracks", "id", trackIds, TRACK_COLUMNS, 400)
     : { rows: [] as Row[], missing: false };
   const trackById = new Map(tracks.rows.map((track) => [String(track.id), track]));
+  const personIds = [...new Set(runners.rows.flatMap((runner) => [runner.jockey_id, runner.trainer_id, runner.owner_id].map((id) => String(id ?? "")).filter((id) => id.length > 8)))];
+  const people = personIds.length
+    ? await rowsIn("racing_people", "id", personIds, "id,name", 4000)
+    : { rows: [] as Row[], missing: false };
+  const personById = new Map(people.rows.map((person) => [String(person.id), blank(person.name, 120)]));
+  const personName = (id: unknown) => {
+    const key = String(id ?? "");
+    return key.length > 8 ? personById.get(key) ?? null : null;
+  };
   const earlierRunners = horseIds.length
     ? await rowsIn("racing_runners", "horse_id", horseIds, "horse_id,race_id", 4000)
     : { rows: [] as Row[], missing: false };
@@ -1871,10 +1983,24 @@ async function buildSharedBoard(
     });
 
   const built = new Map<string, BoardEntry>();
+  const byDedupe = new Map<string, BoardEntry>();
+  const dedupeKeysFor = (entry: BoardEntry) => {
+    const keys = new Set<string>();
+    if (entry.trackName) keys.add(boardDedupeKey(entry.trackName, null, entry.raceDate, entry.raceNumber, entry.horseName));
+    if (entry.trackSlug) keys.add(boardDedupeKey(null, entry.trackSlug, entry.raceDate, entry.raceNumber, entry.horseName));
+    return [...keys].filter((key) => !key.startsWith("|"));
+  };
+  const remember = (entry: BoardEntry) => {
+    if (!built.has(entry.horseKey)) built.set(entry.horseKey, entry);
+    for (const key of dedupeKeysFor(entry)) byDedupe.set(key, entry);
+  };
   const put = (entry: BoardEntry) => {
-    const existing = built.get(entry.horseKey);
+    const byKey = built.get(entry.horseKey);
+    const sameRace = !!byKey && (byKey.raceNumber == null || entry.raceNumber == null || byKey.raceNumber === entry.raceNumber);
+    const existing = dedupeKeysFor(entry).map((key) => byDedupe.get(key)).find((row) => row) ?? (sameRace ? byKey : undefined);
     if (!existing) {
       built.set(entry.horseKey, entry);
+      remember(entry);
       return;
     }
     fill(existing, entry);
@@ -1883,6 +2009,27 @@ async function buildSharedBoard(
       existing.isOptionalClaiming = true;
       existing.optionalClaimingNote = existing.optionalClaimingNote ?? entry.optionalClaimingNote;
     }
+    if (entry.claimingPrice != null && entry.claimingPrice > 0) {
+      if (existing.claimingPrice == null || existing.claimingPrice <= 0) {
+        existing.claimingPrice = entry.claimingPrice;
+        existing.claimingLabel = entry.claimingLabel;
+      }
+      existing.isClaiming = true;
+      if (existing.claimingLabel === NOT_CLAIMING_LABEL) existing.claimingLabel = entry.claimingLabel;
+    } else if (entry.isClaiming && !existing.isClaiming && existing.claimingPrice == null) {
+      existing.isClaiming = true;
+      existing.claimingLabel = entry.claimingLabel || "Claiming";
+    }
+    if (entry.ownBlackType) {
+      existing.ownBlackType = true;
+      existing.ownBlackTypeText = existing.ownBlackTypeText || entry.ownBlackTypeText;
+    }
+    if (entry.damBlackType) {
+      existing.damBlackType = true;
+      existing.damBlackTypeText = existing.damBlackTypeText || entry.damBlackTypeText;
+    }
+    remember(existing);
+    if (!built.has(entry.horseKey)) built.set(entry.horseKey, existing);
   };
 
   for (const row of entries.rows) {
@@ -1897,12 +2044,10 @@ async function buildSharedBoard(
     const profile = profileByKey.get(String(row.horse_key));
     const profileDetails = objectOf(profile?.details);
     const texts = [card?.claiming, card?.race_class, card?.race_name, card?.conditions, card?.condition];
-    const runnerPrice = firstMoney(details, ["claimingPrice", "claimPrice", "claim_price", "claim_price_usd"]);
-    const resolved = resolveClaiming({ type: card?.race_class, texts, runnerPrices: [runnerPrice] });
+    const runnerPrice = publishedPrice(firstMoney(details, ["claimingPrice", "claimPrice", "claim_price", "claim_price_usd"]));
     const columnPrice = priceInClaimingColumn(card?.claiming);
-    const price = runnerPrice ?? resolved.race.price ?? firstMoney(cardDetails, ["claimingPrice", "claim_price", "claim_price_usd"]) ?? columnPrice;
-    const claimingRace = isClaimingRace(card?.race_class, ...texts) || columnPrice != null || runnerPrice != null;
-    if (!claimingRace || price == null) continue;
+    const cardPrice = publishedPrice(firstMoney(cardDetails, ["claimingPrice", "claim_price", "claim_price_usd"]));
+    const claim = claimFacts(card?.race_class, texts, runnerPrice, columnPrice ?? cardPrice);
     const horseName = blank(row.horse_name, 120) ?? blank(profile?.horse_name, 120);
     if (!horseName) continue;
     const ref = refOf(details) ?? refOf(profileDetails);
@@ -1914,7 +2059,7 @@ async function buildSharedBoard(
     const purse = purseFromFormFav(card?.prize_money, card?.country);
     const age = Number.isInteger(Number(row.age)) ? Number(row.age) : null;
     const reEntered = seenEarlier(String(row.horse_key), raceDate);
-    const entry = entryBase({ horseKey, horseName, raceDate, claimingPrice: price, source: "formfav" });
+    const entry = entryBase({ horseKey, horseName, raceDate, claimingPrice: claim.price, isClaiming: claim.isClaiming, source: "formfav" });
     entry.sire = blank(row.sire ?? profile?.sire, 120);
     entry.dam = blank(row.dam ?? profile?.dam, 120);
     entry.damSire = damSireOf(details, damSireOf(profileDetails));
@@ -1924,14 +2069,25 @@ async function buildSharedBoard(
     entry.trackSlug = trackSlug;
     entry.raceNumber = Number.isInteger(Number(row.race_number)) ? Number(row.race_number) : null;
     entry.postTime = blank(card?.start_time, 40);
+    entry.postTimeZone = blank(card?.timezone, 64);
     entry.purse = purse.amount;
     entry.raceConditions = blank(card?.conditions, 500) ?? blank(card?.race_class, 300);
+    entry.raceType = blank(card?.race_class, 300);
+    entry.distance = distanceOf(card?.distance);
+    entry.surface = surfaceOf(cardDetails.surface, cardDetails.trackSurface);
+    entry.programNumber = programOf(row.program, details.program, details.programNumber, details.number);
+    entry.postPosition = postOf(row.barrier ?? details.barrier ?? details.postPosition ?? details.post);
+    entry.trainer = named(row.trainer_name, details.trainer, details.trainerName);
+    entry.jockey = named(row.jockey_name, details.jockey, details.jockeyName);
+    entry.owner = named(details.owner, details.ownerName, details.owner_name);
+    entry.morningLine = morningOf(details.morningLine, details.morning_line, details.mlOdds, details.ml_odds, details.ml);
     entry.isOptionalClaiming = optional;
     entry.optionalClaimingNote = optional ? OPTIONAL_NOTE : null;
     entry.reEntered = reEntered;
     entry.reEnteredNote = reEntered ? ARCHIVE_NOTE : null;
-    entry.claimingLabel = claimingLabelFor(price, optional, maiden && optional);
+    entry.claimingLabel = claim.price != null ? claimingLabelFor(claim.price, optional, maiden && optional) : entry.claimingLabel;
     entry.equibaseUrl = equibaseOf(details) ?? equibaseOf(profileDetails);
+    entry.formfavCode = row.code === "harness" ? "harness" : row.code === "gallops" ? "gallops" : null;
     put(entry);
   }
 
@@ -1947,11 +2103,9 @@ async function buildSharedBoard(
     const horseName = blank(horse?.name, 120);
     if (!horseName) continue;
     const texts = [race.race_type, race.name, race.conditions];
-    const runnerPrice = wholePrice(runner.claiming_price);
-    const resolved = resolveClaiming({ type: race.race_type, texts, runnerPrices: [runnerPrice] });
-    const racePrice = wholePrice(race.claiming_price);
-    const price = runnerPrice ?? racePrice ?? resolved.race.price;
-    if (price == null || (!resolved.isClaiming && runnerPrice == null && racePrice == null)) continue;
+    const runnerPrice = publishedPrice(runner.claiming_price);
+    const racePrice = publishedPrice(race.claiming_price);
+    const claim = claimFacts(race.race_type, texts, runnerPrice, racePrice);
     const track = trackById.get(String(day.track_id));
     const trackName = blank(track?.name, 120);
     const trackSlug = blank(track?.code, 12);
@@ -1962,7 +2116,7 @@ async function buildSharedBoard(
     const foaled = Number(horse?.foaled_year);
     const age = Number.isInteger(foaled) && foaled >= 1980 && year - foaled >= 1 && year - foaled <= 30 ? year - foaled : null;
     const reEntered = racingSeenEarlier(String(runner.horse_id), raceDate);
-    const entry = entryBase({ horseKey, horseName, raceDate, claimingPrice: price, source: "racing" });
+    const entry = entryBase({ horseKey, horseName, raceDate, claimingPrice: claim.price, isClaiming: claim.isClaiming, source: "racing" });
     entry.sire = blank(horse?.sire, 120);
     entry.dam = blank(horse?.dam, 120);
     entry.damSire = blank(horse?.dam_sire, 120);
@@ -1973,20 +2127,25 @@ async function buildSharedBoard(
     entry.raceNumber = Number.isInteger(Number(race.race_number)) ? Number(race.race_number) : null;
     entry.postTime = blank(race.post_time, 40);
     entry.purse = wholePrice(race.purse);
-    entry.raceConditions = blank(race.conditions, 500);
+    entry.raceConditions = blank(race.conditions, 500) ?? blank(race.name, 300);
+    entry.raceType = blank(race.race_type, 40);
+    entry.distance = distanceOf(race.distance_value, race.distance_unit);
+    entry.surface = surfaceOf(race.surface);
+    entry.programNumber = programOf(runner.program_number);
+    entry.postPosition = postOf(runner.post_position);
+    entry.morningLine = morningOf(runner.morning_line);
+    entry.jockey = personName(runner.jockey_id);
+    entry.trainer = personName(runner.trainer_id);
+    entry.owner = personName(runner.owner_id);
     entry.isOptionalClaiming = optional;
     entry.optionalClaimingNote = optional ? OPTIONAL_NOTE : null;
     entry.reEntered = reEntered;
     entry.reEnteredNote = reEntered ? ARCHIVE_NOTE : null;
-    entry.claimingLabel = claimingLabelFor(price, optional, maiden);
+    entry.claimingLabel = claim.price != null ? claimingLabelFor(claim.price, optional, maiden) : entry.claimingLabel;
+    entry.formfavCode = track?.breed === "harness" ? "harness" : track ? "gallops" : null;
     put(entry);
   }
 
-  const seenAhead = new Set<string>();
-  for (const existing of built.values()) {
-    seenAhead.add(boardDedupeKey(existing.trackName, existing.trackSlug, existing.raceDate, existing.raceNumber, existing.horseName));
-    seenAhead.add(existing.horseKey);
-  }
   for (const card of aheadCards.rows) {
     const raceDate = dayOf(card.race_date);
     if (!raceDate || isHistoricalRace(raceDate, today) || raceDate > through) continue;
@@ -1996,25 +2155,20 @@ async function buildSharedBoard(
     for (const race of aheadRaces(card.races)) {
       if (race.abandoned === true) continue;
       const raceNumber = Number.isInteger(Number(race.number)) ? Number(race.number) : null;
-      const texts = [race.raceClass, race.name, race.race_class, race.conditions];
-      const racePrice = wholePrice(race.claimingPrice ?? race.claiming_price);
+      const texts = [race.raceClass, race.name, race.race_class, race.conditions, race.restrictions];
+      const racePrice = publishedPrice(race.claimingPrice ?? race.claiming_price);
       const runners = Array.isArray(race.runners) ? race.runners : [];
       for (const raw of runners) {
         const runner = objectOf(raw);
         if (runner.scratched === true) continue;
         const horseName = blank(runner.name, 120);
         if (!horseName) continue;
-        const runnerPrice = wholePrice(runner.claimingPrice ?? runner.claiming_price);
-        const resolved = resolveClaiming({ type: race.raceClass ?? race.race_class, texts, runnerPrices: [runnerPrice] });
-        const price = runnerPrice ?? racePrice ?? resolved.race.price;
-        const claimingRace = isClaimingRace(race.raceClass ?? race.race_class, ...texts) || runnerPrice != null || racePrice != null;
-        if (!claimingRace || price == null || price <= 0) continue;
+        const runnerPrice = publishedPrice(runner.claimingPrice ?? runner.claiming_price);
+        const claim = claimFacts(race.raceClass ?? race.race_class, texts, runnerPrice, racePrice);
         const horseKey = claimHorseKey(horseName, raceDate, trackName || trackSlug || "track");
-        const dedupe = boardDedupeKey(trackName, trackSlug, raceDate, raceNumber, horseName);
-        if (seenAhead.has(dedupe) || seenAhead.has(horseKey) || built.has(horseKey)) continue;
         const optional = isOptionalClaim(...texts);
         const maiden = isMaidenClaim(...texts);
-        const entry = entryBase({ horseKey, horseName, raceDate, claimingPrice: price, source: "entries_ahead" });
+        const entry = entryBase({ horseKey, horseName, raceDate, claimingPrice: claim.price, isClaiming: claim.isClaiming, source: "entries_ahead" });
         const age = Number.isInteger(Number(runner.age)) && Number(runner.age) >= 1 && Number(runner.age) <= 30 ? Number(runner.age) : null;
         entry.sire = blank(runner.sire, 120);
         entry.dam = blank(runner.dam, 120);
@@ -2031,17 +2185,23 @@ async function buildSharedBoard(
         entry.trackSlug = trackSlug;
         entry.raceNumber = raceNumber;
         entry.postTime = blank(race.startTime ?? race.start_time, 40);
-        entry.purse = wholePrice(race.purse);
+        entry.purse = wholePrice(race.purse) ?? publishedPrice(race.purse);
         entry.raceConditions = blank(race.conditions ?? race.raceClass ?? race.race_class ?? race.name, 500);
+        entry.raceType = blank(race.raceClass ?? race.race_class ?? race.name, 300);
+        entry.distance = distanceOf(race.distance);
+        entry.surface = surfaceOf(race.surface);
+        entry.programNumber = programOf(runner.number, runner.program, runner.programNumber);
+        entry.postPosition = postOf(runner.barrier ?? runner.postPosition ?? runner.post);
+        entry.morningLine = morningOf(runner.morningLine, runner.morning_line, runner.mlOdds, runner.ml);
+        entry.owner = named(runner.owner, runner.ownerName);
+        entry.postTimeZone = blank(race.timezone, 64);
         entry.isOptionalClaiming = optional;
         entry.optionalClaimingNote = optional ? OPTIONAL_NOTE : null;
-        entry.claimingLabel = claimingLabelFor(price, optional, maiden && optional);
+        entry.claimingLabel = claim.price != null ? claimingLabelFor(claim.price, optional, maiden && optional) : entry.claimingLabel;
         entry.trainer = blank(runner.trainer, 120);
         entry.jockey = blank(runner.jockey, 120);
         entry.formfavCode = code === "harness" ? "harness" : "gallops";
         put(entry);
-        seenAhead.add(dedupe);
-        seenAhead.add(horseKey);
       }
     }
   }
@@ -2056,7 +2216,7 @@ async function buildSharedBoard(
     const horseKey = String(brief.horse_key);
     const computed = claimHorseKey(horseName, raceDate, String(brief.track_name ?? ""));
     const existing = built.get(horseKey) ?? built.get(computed);
-    const target = existing ?? entryBase({ horseKey, horseName, raceDate, claimingPrice: price, source: "scout_brief" });
+    const target = existing ?? entryBase({ horseKey, horseName, raceDate, claimingPrice: price, isClaiming: true, source: "scout_brief" });
     if (!existing) built.set(horseKey, target);
     if (!target.sire) target.sire = blank(brief.sire, 120);
     if (!target.dam) target.dam = blank(brief.dam, 120);
@@ -2084,7 +2244,10 @@ async function buildSharedBoard(
   }
 
   const imported = early ?? await loadValueWindow(today, through, filters.reportId, userId);
-  if (imported.reportOnly) built.clear();
+  if (imported.reportOnly) {
+    built.clear();
+    byDedupe.clear();
+  }
   for (const row of imported.rows) {
     const raceDate = dayOf(row.race_date);
     const price = wholePrice(row.claiming_price);
@@ -2093,7 +2256,7 @@ async function buildSharedBoard(
     const entryKey = String(row.entry_key);
     const value = boardValueFromRow(row);
     const existing = built.get(entryKey);
-    const target = existing ?? entryBase({ horseKey: entryKey, horseName, raceDate, claimingPrice: price, source: "value_report" });
+    const target = existing ?? entryBase({ horseKey: entryKey, horseName, raceDate, claimingPrice: price, isClaiming: true, source: "value_report" });
     if (!existing) built.set(entryKey, target);
     if (target.scoutBriefId && target.scoutBriefId !== String(row.id)) target.publishedBriefId = target.scoutBriefId;
     target.value = value;
@@ -2114,6 +2277,8 @@ async function buildSharedBoard(
     if (!target.raceConditions) target.raceConditions = value.race.conditions;
     if (!target.trainer) target.trainer = value.race.trainer;
     if (!target.jockey) target.jockey = value.race.jockey;
+    if (!target.programNumber) target.programNumber = blank(value.race.program, 8);
+    if (!target.distance && value.race.distanceSurface) target.distance = blank(value.race.distanceSurface, 80);
     if (!target.stayblzProfileUrl) target.stayblzProfileUrl = value.stayblzProfileUrl;
     if (!target.formfavCode) target.formfavCode = value.formfavCode;
     if (!target.summaryNotes) target.summaryNotes = value.whyValue;
@@ -2134,7 +2299,7 @@ async function buildSharedBoard(
     target.scoutBrief = compactBrief(target);
   }
 
-  const all = [...built.values()];
+  const all = [...new Set(built.values())];
   return { at: Date.now(), generation: valueCacheGeneration(), entries: all, reportOnly: imported.reportOnly };
 }
 
@@ -2201,7 +2366,8 @@ async function presentBoard(
   const trackNames = [...new Set(matched.map((entry) => entry.trackName).filter((name): name is string => !!name))].sort((a, b) => a.localeCompare(b));
   const tierCounts: Record<string, number> = {};
   for (const entry of matched) {
-    const label = entry.value?.tier ?? tierFor(entry.claimingPrice).label;
+    const label = entry.value?.tier
+      ?? (entry.claimingPrice != null && entry.claimingPrice > 0 ? tierFor(entry.claimingPrice).label : entry.isClaiming ? "Claiming" : NOT_CLAIMING_LABEL);
     tierCounts[label] = (tierCounts[label] ?? 0) + 1;
   }
   const standouts = matched
@@ -2214,10 +2380,21 @@ async function presentBoard(
     : filters.limit == null
       ? matched
       : matched.slice(filters.offset, filters.offset + filters.limit);
-  const tiers = filters.summaryOnly ? [] : groupTiers(paged.filter((entry) => !entry.value)).map((tier) => ({
-    ...tier,
-    entries: tier.entries.map((entry) => leanBoardEntry(entry, false)),
-  }));
+  const listed = paged.filter((entry) => !entry.value);
+  const priced = listed.filter((entry) => entry.claimingPrice != null && entry.claimingPrice > 0);
+  const unpricedClaiming = listed.filter((entry) => entry.isClaiming && !(entry.claimingPrice != null && entry.claimingPrice > 0));
+  const notClaiming = listed.filter((entry) => !entry.isClaiming);
+  const openTier = (id: string, label: string, entries: BoardEntry[]) => entries.length
+    ? [{ id, label, min: null, max: null, minPrice: null, maxPrice: null, entries: entries.map((entry) => leanBoardEntry(entry, false)) }]
+    : [];
+  const tiers = filters.summaryOnly ? [] : [
+    ...groupTiers(priced).map((tier) => ({
+      ...tier,
+      entries: tier.entries.map((entry) => leanBoardEntry(entry, false)),
+    })),
+    ...openTier("claiming", "Claiming", unpricedClaiming),
+    ...openTier("open", NOT_CLAIMING_LABEL, notClaiming),
+  ];
   const valueTiers = filters.summaryOnly ? [] : groupValueTiers(paged).map((tier) => ({
     ...tier,
     entries: tier.entries.map((entry) => leanBoardEntry(entry, true)),
@@ -2241,6 +2418,7 @@ async function presentBoard(
       days: filters.days,
       targetStallion: filters.targetStallion,
       reportId: filters.reportId,
+      date: filters.date,
     },
     tiers,
     valueTiers,
@@ -2274,12 +2452,13 @@ export async function loadEntriesScan(query: Row) {
   }
   const from = addDays(today, -days);
   const through = addDays(today, days);
-  const [meetings, cards, formEntries, dayRows, profiles] = await Promise.all([
+  const [meetings, cards, formEntries, dayRows, profiles, aheadCards] = await Promise.all([
     rows("formfav_meetings", (query) => query.select("*").gte("race_date", from).lte("race_date", through).limit(SCAN_LIMIT)),
     rows("formfav_cards", (query) => query.select("*").gte("race_date", from).lte("race_date", through).limit(SCAN_LIMIT)),
     rows("formfav_entries", (query) => query.select("*").gte("race_date", from).lte("race_date", through).limit(SCAN_LIMIT)),
     rows("racing_days", (query) => query.select("*").gte("race_date", from).lte("race_date", through).limit(SCAN_LIMIT)),
     rows("formfav_horse_profiles", (query) => query.select("*").limit(SCAN_LIMIT)),
+    loadAheadCards(from, through),
   ]);
   const profileByKey = new Map(profiles.rows.map((row) => [String(row.horse_key), row]));
   const dayIds = dayRows.rows.map((day) => String(day.id));
@@ -2380,6 +2559,15 @@ export async function loadEntriesScan(query: Row) {
     }),
   ].filter((row) => row.raceDate && row.raceDate >= from && row.raceDate <= through);
 
+  const scanPersonIds = [...new Set(runners.rows.flatMap((runner) => [runner.jockey_id, runner.trainer_id, runner.owner_id].map((id) => String(id ?? "")).filter((id) => id.length > 8)))];
+  const scanPeople = scanPersonIds.length
+    ? await rowsIn("racing_people", "id", scanPersonIds, "id,name", SCAN_LIMIT)
+    : { rows: [] as Row[], missing: false };
+  const scanPersonById = new Map(scanPeople.rows.map((person) => [String(person.id), blank(person.name, 120)]));
+  const scanPerson = (id: unknown) => {
+    const key = String(id ?? "");
+    return key.length > 8 ? scanPersonById.get(key) ?? null : null;
+  };
   const horseRows = [
     ...formEntries.rows.map((row) => {
       const date = dayOf(row.race_date);
@@ -2404,6 +2592,14 @@ export async function loadEntriesScan(query: Row) {
         raceNumber: row.race_number ?? null,
         scratched: row.scratched === true,
         claimingPrice: price,
+        isClaiming: isClaimingRace(card?.race_class, ...texts) || price != null,
+        programNumber: programOf(row.program, details.program, details.programNumber),
+        trainer: named(row.trainer_name, details.trainer),
+        jockey: named(row.jockey_name, details.jockey),
+        owner: named(details.owner, details.ownerName, details.owner_name),
+        morningLine: morningOf(details.morningLine, details.morning_line, details.mlOdds, details.ml),
+        distance: distanceOf(card?.distance),
+        surface: surfaceOf(objectOf(card?.details).surface),
       };
     }),
     ...runners.rows.map((runner) => {
@@ -2411,6 +2607,7 @@ export async function loadEntriesScan(query: Row) {
       const day = race ? dayById.get(String(race.day_id)) : undefined;
       const track = day ? trackById.get(String(day.track_id)) : undefined;
       const horse = horseById.get(String(runner.horse_id));
+      const texts = [race?.race_type, race?.name, race?.conditions];
       const price = wholePrice(runner.claiming_price) ?? wholePrice(race?.claiming_price);
       return {
         source: "racing" as const,
@@ -2427,12 +2624,123 @@ export async function loadEntriesScan(query: Row) {
         raceNumber: race?.race_number ?? null,
         scratched: runner.scratched === true,
         claimingPrice: price,
+        isClaiming: isClaimingRace(...texts) || price != null,
+        programNumber: programOf(runner.program_number),
+        trainer: scanPerson(runner.trainer_id),
+        jockey: scanPerson(runner.jockey_id),
+        owner: scanPerson(runner.owner_id),
+        morningLine: morningOf(runner.morning_line),
+        distance: distanceOf(race?.distance_value, race?.distance_unit),
+        surface: surfaceOf(race?.surface),
       };
     }),
   ].filter((row) => row.horseName && row.raceDate && row.raceDate >= from && row.raceDate <= through);
 
-  const truncated = [meetings, cards, formEntries, dayRows, races, runners, horses].some((set) => set.rows.length >= SCAN_LIMIT);
-  const empty = meetingRows.length + raceRows.length + horseRows.length === 0;
+  const aheadMeetings: Row[] = [];
+  const aheadRaceRows: Row[] = [];
+  const aheadHorses: Row[] = [];
+  for (const card of aheadCards.rows) {
+    const raceDate = dayOf(card.race_date);
+    if (!raceDate || raceDate < from || raceDate > through) continue;
+    const trackName = blank(card.track_name, 120);
+    const trackSlug = blank(card.track_slug, 100);
+    aheadMeetings.push({
+      source: "entries_ahead",
+      code: blank(card.code, 20),
+      raceDate,
+      trackSlug,
+      trackName,
+      country: blank(card.country, 8),
+      abandoned: false,
+    });
+    for (const race of aheadRaces(card.races)) {
+      const texts = [race.raceClass, race.name, race.race_class, race.conditions, race.restrictions];
+      const racePrice = publishedPrice(race.claimingPrice ?? race.claiming_price);
+      const raceClaim = claimFacts(race.raceClass ?? race.race_class, texts, null, racePrice);
+      const raceNumber = Number.isInteger(Number(race.number)) ? Number(race.number) : null;
+      aheadRaceRows.push({
+        source: "entries_ahead",
+        raceDate,
+        trackSlug,
+        trackName,
+        raceNumber,
+        raceName: blank(race.name, 300),
+        raceClass: blank(race.raceClass ?? race.race_class, 300),
+        raceConditions: blank(race.conditions, 500),
+        claiming: null,
+        claimingPrice: raceClaim.price,
+        isClaiming: raceClaim.isClaiming,
+        purse: wholePrice(race.purse) ?? publishedPrice(race.purse),
+        postTime: blank(race.startTime ?? race.start_time, 40),
+        status: null,
+        distance: distanceOf(race.distance),
+        surface: surfaceOf(race.surface),
+      });
+      for (const raw of Array.isArray(race.runners) ? race.runners : []) {
+        const runner = objectOf(raw);
+        const horseName = blank(runner.name, 120);
+        if (!horseName) continue;
+        const runnerPrice = publishedPrice(runner.claimingPrice ?? runner.claiming_price);
+        const runnerClaim = claimFacts(race.raceClass ?? race.race_class, texts, runnerPrice, racePrice);
+        aheadHorses.push({
+          source: "entries_ahead",
+          horseKey: claimHorseKey(horseName, raceDate, trackName || trackSlug || "track"),
+          horseName,
+          sire: blank(runner.sire, 120),
+          dam: blank(runner.dam, 120),
+          damSire: blank(runner.damSire ?? runner.dam_sire, 120),
+          sex: blank(runner.sex, 40),
+          age: Number.isInteger(Number(runner.age)) ? Number(runner.age) : null,
+          raceDate,
+          trackSlug,
+          trackName,
+          raceNumber,
+          scratched: runner.scratched === true,
+          claimingPrice: runnerClaim.price,
+          isClaiming: runnerClaim.isClaiming,
+          programNumber: programOf(runner.number, runner.program, runner.programNumber),
+          trainer: blank(runner.trainer, 120),
+          jockey: blank(runner.jockey, 120),
+          owner: named(runner.owner, runner.ownerName),
+          morningLine: morningOf(runner.morningLine, runner.morning_line, runner.ml),
+          distance: distanceOf(race.distance),
+          surface: surfaceOf(race.surface),
+        });
+      }
+    }
+  }
+  const scanKey = (row: Row, withHorse: boolean) => {
+    const track = foldBoardToken(String(row.trackName || row.trackSlug || ""));
+    const date = String(row.raceDate ?? "");
+    const race = row.raceNumber == null || row.raceNumber === "" ? "" : String(row.raceNumber);
+    return withHorse ? `${track}|${date}|${race}|${foldBoardToken(String(row.horseName ?? ""))}` : `${track}|${date}|${race}`;
+  };
+  const mergeScan = (rows: Row[], withHorse: boolean) => {
+    const map = new Map<string, Row>();
+    for (const row of rows) {
+      const key = scanKey(row, withHorse);
+      const existing = map.get(key);
+      if (!existing) {
+        map.set(key, { ...row });
+        continue;
+      }
+      for (const [field, value] of Object.entries(row)) {
+        if (value == null || value === "") continue;
+        if (existing[field] == null || existing[field] === "") existing[field] = value;
+      }
+      if (row.scratched === true) existing.scratched = true;
+      if (row.abandoned === true) existing.abandoned = true;
+      if (row.isClaiming === true) existing.isClaiming = true;
+      if (row.claimingPrice != null && existing.claimingPrice == null) existing.claimingPrice = row.claimingPrice;
+    }
+    return [...map.values()];
+  };
+  const scannedMeetings = mergeScan([...meetingRows, ...aheadMeetings], false);
+  const scannedRaces = mergeScan([...raceRows, ...aheadRaceRows], false);
+  const scannedHorses = mergeScan([...horseRows, ...aheadHorses], true);
+
+  const truncated = [meetings, cards, formEntries, dayRows, races, runners, horses, aheadCards].some((set) => set.rows.length >= SCAN_LIMIT);
+  const empty = scannedMeetings.length + scannedRaces.length + scannedHorses.length === 0;
   const savedAt = [meetings, cards, formEntries, dayRows, races, runners]
     .flatMap((set) => set.rows)
     .map((row) => {
@@ -2448,10 +2756,10 @@ export async function loadEntriesScan(query: Row) {
     through,
     days,
     savedAt,
-    meetings: meetingRows,
-    races: raceRows,
-    horses: horseRows,
-    counts: { meetings: meetingRows.length, races: raceRows.length, horses: horseRows.length },
+    meetings: scannedMeetings,
+    races: scannedRaces,
+    horses: scannedHorses,
+    counts: { meetings: scannedMeetings.length, races: scannedRaces.length, horses: scannedHorses.length },
     truncated,
     emptyReason: empty ? "No meetings, races, or horses are stored for this window." : null,
   };

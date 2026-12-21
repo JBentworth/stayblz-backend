@@ -258,7 +258,7 @@ function breedingUpside(entry: BoardEntry) {
 function classDrop(entry: BoardEntry) {
   const purse = entry.purse ?? entry.value?.race.purseAmount ?? null;
   const price = claimingAmount(entry) ?? entry.claimingPrice;
-  if (purse != null && price > 0 && purse >= price * 2) return true;
+  if (purse != null && price != null && price > 0 && purse >= price * 2) return true;
   const conditions = `${entry.raceConditions ?? ""} ${entry.value?.race.conditions ?? ""} ${entry.value?.race.restrictions ?? ""}`;
   return CLASS_DROP.test(conditions);
 }
@@ -388,16 +388,16 @@ export function buildClaimPick(entry: BoardEntry, briefs: Row[], rank: number): 
     sex: entry.sex || entry.value?.sex || null,
     age: entry.age ?? entry.value?.age ?? null,
     breeding: entry.value?.sexLine || entry.value?.breedingFutureCategory || entry.sex,
-    claimingPrice: price ?? entry.claimingPrice,
+    claimingPrice: price ?? (entry.claimingPrice != null && entry.claimingPrice > 0 ? entry.claimingPrice : 0),
     claimingLabel: claimingLabelForPick(entry, price) || entry.claimingLabel || "",
     trackName: entry.trackName,
     raceNumber: entry.raceNumber,
-    programNumber: entry.value?.race.program ?? null,
+    programNumber: entry.programNumber || entry.value?.race.program || null,
     raceDate: entry.raceDate,
     postTime: entry.postTime || entry.value?.race.postTime || null,
     postTimeLocal: entry.postTimeLocal || entry.value?.race.postTimeLocal || null,
     claimBoxCutoffNote: CLAIM_BOX_NOTE,
-    distanceSurface: entry.value?.race.distanceSurface ?? null,
+    distanceSurface: entry.value?.race.distanceSurface ?? ([entry.distance, entry.surface].filter((part): part is string => !!part).join(" ") || null),
     conditions: entry.raceConditions || entry.value?.race.conditions || null,
     purse: entry.purse ?? entry.value?.race.purseAmount ?? null,
     trainer: entry.trainer || entry.value?.race.trainer || null,
