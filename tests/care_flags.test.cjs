@@ -70,6 +70,7 @@ test("switched-off features are hidden and the rest of a horse still works", asy
     catalogLookup: false,
     catalogPaywall: false,
     catalogAnyHorse: false,
+    catalogSireDamBlocks: false,
     qhCatalogs: false,
     filingWizard: true,
     nominationsCalendar: false,
