@@ -31,6 +31,8 @@ import { entriesAheadOn } from "./features";
 import { claimingFromCondition, presentRaceMoney, purseFromFormFav } from "./raceMoney";
 import { supabase } from "./supabase";
 import { trackTimezone } from "./trackTimezone";
+import { fetchLosAlamitosIndex, fetchLosAlamitosProgram, type ProgramRace } from "./losAlamitosProgram";
+import { fetchMeadowlandsCard, fetchMohawkCard, type HarnessRace } from "./harnessEntries";
 
 const ORIGIN = "https://entries.horseracingnation.com";
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
@@ -59,7 +61,7 @@ const SLUG = /^[a-z0-9-]{2,80}$/;
 
 const FOREIGN_NAME = /^(hong kong|australia|japan|france|great britain|united kingdom|england|ireland|new zealand|germany|south africa|dubai|united arab emirates|saudi arabia|argentina|chile|brazil|korea|south korea|singapore|macau|mexico)\b/i;
 const FOREIGN_SLUG = /^(hong-kong|australia|japan|france|great-britain|united-kingdom|england|ireland|new-zealand|germany|south-africa|dubai|saudi|argentina|chile|brazil|korea|singapore|macau|mexico)(?:-|$)/;
-const CANADA = new Set(["woodbine", "fort-erie", "hastings-park", "century-mile", "century-downs", "assiniboia-downs", "ajax-downs"]);
+const CANADA = new Set(["woodbine", "woodbine-mohawk", "fort-erie", "hastings-park", "century-mile", "century-downs", "assiniboia-downs", "ajax-downs"]);
 
 type Fetcher = (url: string, init?: RequestInit) => Promise<Response>;
 let fetcher: Fetcher | null = null;
@@ -89,6 +91,9 @@ export interface AheadRunner {
   jockeyStats: PersonStats | null;
   trainerStats: PersonStats | null;
   recentFigures: number[] | null;
+  color?: string | null;
+  owner?: string | null;
+  stateBred?: string | null;
   badges: { label: string; sentiment: null; detail: null }[];
 }
 
@@ -120,6 +125,8 @@ export interface AheadCard {
   country: "us" | "ca";
   track: string;
   races: AheadRace[];
+  code: "gallops" | "harness";
+  source: "hrn" | "los-alamitos" | "meadowlands" | "mohawk";
   enrichedAt?: number;
 }
 
@@ -175,8 +182,13 @@ export function entriesAheadStats() {
   return lastStats;
 }
 
-function cardKey(slug: string, date: string) {
-  return `${slug}|${date}`;
+function cardKey(slug: string, date: string, code: "gallops" | "harness" = "gallops") {
+  return `${code}|${slug}|${date}`;
+}
+
+function findCard(slug: string, date: string, code?: "gallops" | "harness") {
+  if (code) return cards.get(cardKey(slug, date, code));
+  return cards.get(cardKey(slug, date, "gallops")) ?? cards.get(cardKey(slug, date, "harness"));
 }
 
 function shift(iso: string, n: number) {
@@ -414,7 +426,7 @@ async function pull(url: string): Promise<string | null> {
 }
 
 function rememberCard(card: AheadCard) {
-  cards.set(cardKey(card.slug, card.date), card);
+  cards.set(cardKey(card.slug, card.date, card.code), card);
 }
 
 function meetingsOn(date: string) {
@@ -445,7 +457,7 @@ function meetingsOn(date: string) {
       claimingPriceMax: race.claimingPriceMax,
     })),
     date: card.date,
-    raceCode: "gallops" as const,
+    raceCode: card.code,
     timezone: card.races[0]?.timezone ?? trackTimezone(card.slug, card.country),
   }));
 }
@@ -455,7 +467,7 @@ function nearDay(date: string) {
 }
 
 function cardFresh(date: string, slug: string) {
-  const card = cards.get(cardKey(slug, date));
+  const card = findCard(slug, date);
   if (!card) return false;
   const limit = nearDay(date) ? ENTRIES_AHEAD_NEAR_CARD_MS : ENTRIES_AHEAD_FAR_CARD_MS;
   return clock().getTime() - card.at < limit;
@@ -472,7 +484,7 @@ async function persistCard(card: AheadCard) {
     await supabase.from("entries_ahead_cards").upsert(
       {
         race_date: card.date,
-        code: "gallops",
+        code: card.code,
         track_slug: card.slug,
         country: card.country,
         track_name: card.track,
@@ -534,20 +546,21 @@ async function loadStored(from: string, to: string) {
   try {
     const { data, error } = await supabase
       .from("entries_ahead_cards")
-      .select("race_date,track_slug,country,track_name,races,fetched_at")
-      .eq("code", "gallops")
+      .select("race_date,code,track_slug,country,track_name,races,fetched_at")
+      .in("code", ["gallops", "harness"])
       .gte("race_date", from)
       .lte("race_date", to);
     if (error || !data) return;
     for (const row of data as Array<Record<string, unknown>>) {
       const date = String(row.race_date ?? "").slice(0, 10);
       const slug = String(row.track_slug ?? "");
+      const code = row.code === "harness" ? "harness" : row.code === "gallops" ? "gallops" : null;
       const country = row.country === "ca" ? "ca" : row.country === "us" ? "us" : null;
       const races = asRaces(row.races);
       const at = Date.parse(String(row.fetched_at ?? ""));
-      if (!DAY.test(date) || !country || !races?.length || !Number.isFinite(at)) continue;
-      if (cards.has(cardKey(slug, date))) continue;
-      rememberCard({ at, slug, date, country, track: String(row.track_name ?? slug), races });
+      if (!code || !DAY.test(date) || !country || !races?.length || !Number.isFinite(at)) continue;
+      if (cards.has(cardKey(slug, date, code))) continue;
+      rememberCard({ at, slug, date, country, track: String(row.track_name ?? slug), races, code, source: code === "harness" ? (slug === "woodbine-mohawk" ? "mohawk" : "meadowlands") : slug === "los-alamitos" ? "los-alamitos" : "hrn" });
     }
   } catch {
     // Memory stays as it is.
@@ -561,10 +574,10 @@ async function fetchCard(track: DayTrack, date: string, fetches: { cards: number
   if (!html) return;
   const races = parseEntriesCard(html, track.country, track.slug);
   if (!races.length) {
-    cards.delete(cardKey(track.slug, date));
+    cards.delete(cardKey(track.slug, date, "gallops"));
     return;
   }
-  const card: AheadCard = { at: clock().getTime(), slug: track.slug, date, country: track.country, track: track.name, races };
+  const card: AheadCard = { at: clock().getTime(), slug: track.slug, date, country: track.country, track: track.name, races, code: "gallops", source: "hrn" };
   rememberCard(card);
   await persistCard(card);
 }
@@ -612,8 +625,232 @@ async function enrichCard(card: AheadCard) {
   }
 }
 
+function emptyRunner(number: number, name: string): AheadRunner {
+  return {
+    number,
+    name,
+    jockey: null,
+    trainer: null,
+    barrier: number,
+    sire: null,
+    dam: null,
+    damSire: null,
+    sex: null,
+    age: null,
+    ownBlackType: false,
+    ownBlackTypeText: null,
+    damBlackType: false,
+    damBlackTypeText: null,
+    scratched: false,
+    morningLine: null,
+    claimingPrice: null,
+    weight: null,
+    medication: null,
+    equipment: null,
+    jockeyStats: null,
+    trainerStats: null,
+    recentFigures: null,
+    badges: [],
+  };
+}
+
+function raceShell(number: number, timezone: string, runners: AheadRunner[], extra: Partial<AheadRace> = {}): AheadRace {
+  return {
+    number,
+    name: extra.name ?? null,
+    distance: extra.distance ?? null,
+    surface: extra.surface ?? null,
+    raceClass: extra.raceClass ?? null,
+    conditions: extra.conditions ?? null,
+    wagers: extra.wagers ?? null,
+    abandoned: false,
+    startTime: extra.startTime ?? null,
+    timezone,
+    runners,
+    runnerCount: runners.filter((runner) => !runner.scratched).length,
+    purse: extra.purse ?? null,
+    purseCurrency: extra.purse != null ? "USD" : null,
+    purseFormatted: extra.purse != null ? `$${extra.purse.toLocaleString("en-US")}` : null,
+    claimingPrice: extra.claimingPrice ?? null,
+    claimingPriceMin: null,
+    claimingPriceMax: null,
+  };
+}
+
+function programToRaces(races: ProgramRace[], timezone: string): AheadRace[] {
+  return races.map((race) =>
+    raceShell(
+      race.number,
+      timezone,
+      race.runners.map((runner) => ({
+        ...emptyRunner(runner.number, runner.name),
+        jockey: runner.jockey,
+        trainer: runner.trainer,
+        sire: runner.sire,
+        dam: runner.dam,
+        damSire: runner.damSire,
+        sex: runner.sex,
+        age: runner.age,
+        morningLine: runner.morningLine,
+        claimingPrice: runner.claimingPrice,
+        weight: runner.weight,
+        medication: runner.medication,
+        color: runner.color,
+        owner: runner.owner,
+        stateBred: runner.stateBred,
+      })),
+      {
+        conditions: race.conditions,
+        distance: race.distance,
+        purse: race.purse,
+        startTime: race.startTime,
+        claimingPrice: race.runners.find((runner) => runner.claimingPrice)?.claimingPrice ?? null,
+      },
+    ),
+  );
+}
+
+function harnessToRaces(races: HarnessRace[], timezone: string): AheadRace[] {
+  return races.map((race) =>
+    raceShell(
+      race.number,
+      timezone,
+      race.runners.map((runner) => ({
+        ...emptyRunner(runner.number, runner.name),
+        jockey: runner.driver,
+        trainer: runner.trainer,
+        sire: runner.sire,
+        dam: runner.dam,
+        damSire: runner.damSire,
+        sex: runner.sex,
+        age: runner.age,
+        morningLine: runner.morningLine,
+      })),
+      {
+        name: race.name,
+        distance: race.distance,
+        raceClass: race.raceClass,
+        conditions: race.conditions,
+        purse: race.purse,
+        startTime: race.startTime,
+      },
+    ),
+  );
+}
+
+function mergeProgram(card: AheadCard, races: AheadRace[]) {
+  const byRace = new Map(races.map((race) => [race.number, race]));
+  return card.races.map((race) => {
+    const extra = byRace.get(race.number);
+    if (!extra) return race;
+    const byName = new Map(extra.runners.map((runner) => [foldHorse(runner.name), runner]));
+    return {
+      ...race,
+      conditions: race.conditions ?? extra.conditions,
+      distance: race.distance ?? extra.distance,
+      purse: race.purse ?? extra.purse,
+      runners: race.runners.map((runner) => {
+        const found = byName.get(foldHorse(runner.name));
+        if (!found) return runner;
+        return {
+          ...runner,
+          jockey: runner.jockey ?? found.jockey,
+          trainer: runner.trainer ?? found.trainer,
+          sire: runner.sire ?? found.sire,
+          dam: runner.dam ?? found.dam,
+          damSire: runner.damSire ?? found.damSire,
+          sex: runner.sex ?? found.sex,
+          age: runner.age ?? found.age,
+          morningLine: runner.morningLine ?? found.morningLine,
+          claimingPrice: runner.claimingPrice ?? found.claimingPrice,
+          weight: runner.weight ?? found.weight,
+          medication: runner.medication ?? found.medication,
+          color: runner.color ?? found.color ?? null,
+          owner: runner.owner ?? found.owner ?? null,
+          stateBred: runner.stateBred ?? found.stateBred ?? null,
+        };
+      }),
+    };
+  });
+}
+
+async function saveExtra(card: AheadCard) {
+  rememberCard(card);
+  await persistCard(card);
+}
+
+/** Los Alamitos, Meadowlands, and Mohawk. Each source is isolated from the others and from Horse Racing Nation. */
+async function refreshExtraCards() {
+  const today = entriesAheadToday();
+  const through = shift(today, 7);
+  try {
+    const listed = await fetchLosAlamitosIndex();
+    const dates = listed.length
+      ? listed.filter((date) => date >= today && date <= through)
+      : Array.from({ length: 8 }, (_, step) => shift(today, step));
+    for (const date of dates) {
+      try {
+        const program = await fetchLosAlamitosProgram(date);
+        if (!program) continue;
+        const races = programToRaces(program, trackTimezone("los-alamitos", "us"));
+        const existing = findCard("los-alamitos", date, "gallops");
+        if (existing) await saveExtra({ ...existing, races: mergeProgram(existing, races), at: clock().getTime(), source: existing.source });
+        else await saveExtra({ at: clock().getTime(), slug: "los-alamitos", date, country: "us", track: "Los Alamitos", races, code: "gallops", source: "los-alamitos" });
+      } catch {
+        // One missing Los Alamitos PDF does not stop the other days.
+      }
+    }
+  } catch {
+    // Los Alamitos is optional.
+  }
+  try {
+    for (let date = today; date <= through; date = shift(date, 1)) {
+      try {
+        const races = await fetchMeadowlandsCard(date);
+        if (!races?.length) continue;
+        await saveExtra({
+          at: clock().getTime(),
+          slug: "meadowlands",
+          date,
+          country: "us",
+          track: "Meadowlands",
+          races: harnessToRaces(races, "America/New_York"),
+          code: "harness",
+          source: "meadowlands",
+        });
+      } catch {
+        // One Meadowlands day does not stop the next.
+      }
+    }
+  } catch {
+    // Meadowlands is optional.
+  }
+  try {
+    for (let date = today; date <= through; date = shift(date, 1)) {
+      try {
+        const races = await fetchMohawkCard(date);
+        if (!races?.length) continue;
+        await saveExtra({
+          at: clock().getTime(),
+          slug: "woodbine-mohawk",
+          date,
+          country: "ca",
+          track: "Woodbine Mohawk Park",
+          races: harnessToRaces(races, "America/Toronto"),
+          code: "harness",
+          source: "mohawk",
+        });
+      } catch {
+        // One Mohawk day does not stop the next.
+      }
+    }
+  } catch {
+    // Mohawk is optional.
+  }
+}
+
 async function enrichCards() {
-  const pending = [...cards.values()].filter((card) => !card.enrichedAt || clock().getTime() - card.enrichedAt > ENTRIES_AHEAD_NEAR_CARD_MS);
+  const pending = [...cards.values()].filter((card) => card.code !== "harness" && (!card.enrichedAt || clock().getTime() - card.enrichedAt > ENTRIES_AHEAD_NEAR_CARD_MS));
   await mapPool(pending, (card) => enrichCard(card));
 }
 
@@ -681,7 +918,7 @@ async function run(): Promise<RefreshStats> {
     await persistScan(date, scan);
     const listed = new Set(tracks.map((track) => track.slug));
     for (const [key, card] of [...cards.entries()]) {
-      if (card.date === date && !listed.has(card.slug)) cards.delete(key);
+      if (card.date === date && card.source === "hrn" && !listed.has(card.slug)) cards.delete(key);
     }
     await mapPool(tracks, (track) => fetchCard(track, date, fetches));
     stats.cardFetches = fetches.cards;
@@ -694,6 +931,7 @@ async function run(): Promise<RefreshStats> {
     }
     if (step >= ENTRIES_AHEAD_MIN_DAYS && empty >= ENTRIES_AHEAD_EMPTY_STOP) break;
   }
+  await refreshExtraCards();
   await enrichCards();
   stats.finishedAt = clock().toISOString();
   return stats;
@@ -765,18 +1003,19 @@ export async function mergeEntriesAhead<T extends { from?: string; to?: string; 
 /** The race card when FormFav has no form for it. Null for past days, harness, greyhounds, and an off flag. */
 export async function aheadRace(where: { date: string; track: string; race: number; raceCode: string; country: string }) {
   if (!entriesAheadOn()) return null;
-  if (where.raceCode !== "gallops") return null;
+  if (where.raceCode !== "gallops" && where.raceCode !== "harness") return null;
   if (!DAY.test(where.date) || where.date < entriesAheadToday()) return null;
   const country = aheadCountry("", where.track);
   if (!country) return null;
-  const key = cardKey(where.track, where.date);
+  const code = where.raceCode === "harness" ? "harness" : "gallops";
+  const key = cardKey(where.track, where.date, code);
   let card = cards.get(key);
   if (!card) {
     await loadStored(where.date, where.date);
     card = cards.get(key);
   }
   const missedAt = misses.get(key) ?? 0;
-  if ((!card || !cardFresh(where.date, where.track)) && clock().getTime() - missedAt >= MISS_MS) {
+  if (code === "gallops" && (!card || !cardFresh(where.date, where.track)) && clock().getTime() - missedAt >= MISS_MS) {
     const html = await pull(`${ORIGIN}/entries-results/${where.track}/${where.date}`);
     if (!html) misses.set(key, clock().getTime());
     if (html) {
@@ -791,6 +1030,8 @@ export async function aheadRace(where: { date: string; track: string; race: numb
           country: card?.country ?? country,
           track: card?.track ?? where.track,
           races,
+          code: "gallops",
+          source: "hrn",
         };
         rememberCard(card);
         await persistCard(card);
@@ -843,6 +1084,9 @@ export async function aheadRace(where: { date: string; track: string; race: numb
       recentFigures: runner.recentFigures ?? null,
       morningLine: runner.morningLine,
       scratched: runner.scratched,
+      color: runner.color ?? null,
+      owner: runner.owner ?? null,
+      stateBred: runner.stateBred ?? null,
       badges: runner.badges,
     })),
   };
@@ -852,14 +1096,14 @@ export async function aheadRace(where: { date: string; track: string; race: numb
 /** Copy already-enriched optional fields onto a FormFav race. Does not fetch. */
 export async function attachAheadDetails<T extends { form?: { runners?: Array<Record<string, unknown>>; conditions?: unknown; wagers?: unknown; timezone?: unknown } }>(
   body: T,
-  where: { date: string; track: string; race: number },
+  where: { date: string; track: string; race: number; raceCode?: string },
 ): Promise<T> {
   if (!entriesAheadOn() || !body.form?.runners?.length) return body;
-  const key = cardKey(where.track, where.date);
-  let card = cards.get(key);
+  const code = where.raceCode === "harness" ? "harness" : "gallops";
+  let card = where.raceCode ? cards.get(cardKey(where.track, where.date, code)) : findCard(where.track, where.date);
   if (!card) {
     await loadStored(where.date, where.date);
-    card = cards.get(key);
+    card = where.raceCode ? cards.get(cardKey(where.track, where.date, code)) : findCard(where.track, where.date);
   }
   const race = card?.races.find((item) => item.number === where.race);
   if (!race) return body;
