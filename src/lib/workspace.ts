@@ -1,5 +1,6 @@
 import type { Request } from "express";
 import { presentTrainer } from "./inventoryTrainer";
+import { barnTrainingStatus } from "./barnStatus";
 import { isUuid, type StableRequest } from "../middleware/stable";
 import { supabase } from "./supabase";
 import { utahToday } from "./appTime";
@@ -122,7 +123,11 @@ function shownInventory(inventory: any) {
     ...(Object.keys(details).length ? { trainer: details } : {}),
   };
 }
-export const inventoryRecord = (row: any) => ({ id: row.id, ...shownInventory(row.inventory) });
+export const inventoryRecord = (row: any) => {
+  const shown = shownInventory(row.inventory);
+  const status = barnTrainingStatus(row.inventory, row.tracking);
+  return { id: row.id, ...shown, status, trainingStatus: status };
+};
 
 type ClientShown = { clientUserId: string | null; clientName: string };
 /**
@@ -155,12 +160,17 @@ export async function teamMember(stableId: string, userId: string) {
   if (error) throw error;
   return data ? { id: data.user_id as string, displayName: data.display_name as string } : null;
 }
-export const trackerRecord = (row: any) => ({
-  id: row.id,
-  ...shownInventory(row.inventory),
-  ...row.tracking,
-  name: row.inventory.horseName,
-});
+export const trackerRecord = (row: any) => {
+  const status = barnTrainingStatus(row.inventory, row.tracking);
+  return {
+    id: row.id,
+    ...shownInventory(row.inventory),
+    ...row.tracking,
+    status,
+    trainingStatus: status,
+    name: row.inventory.horseName,
+  };
+};
 export const postRecord = (row: any) => ({
   id: row.id,
   author: row.author,
