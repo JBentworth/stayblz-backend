@@ -44,8 +44,10 @@ import {
   runnerBriefFromFacts,
   runnerConsiderations,
   salesTextFromHistory,
+  spokenDistance,
   type Consideration,
 } from "./stayblzAiRaceNotes";
+import { formatUsRaceDistance } from "./usRaceDistance";
 
 export const RACE_DISCLOSURE =
   "For entertainment and informational purposes only — not financial, legal, or wagering advice. Verify official track odds, scratches, and program changes before wagering.";
@@ -262,11 +264,30 @@ function parseBets(raw: unknown, order: { programNumber: string | null; horseNam
   return bets.length ? bets : fallbackBets(order);
 }
 
-function overviewText(race: GroundRace | null, trackName: string, raceDate: string, raceNumber: number, model: unknown) {
-  const facts = raceOverviewFromFacts(race, trackName, raceDate, raceNumber);
-  const given = text(model, 500);
-  if (given && !thinModelText(given) && race?.pastPerformancesOnFile) return cleanBriefingText(`${facts} ${given}`);
-  return facts;
+function overviewText(race: GroundRace | null, trackName: string, raceDate: string, raceNumber: number) {
+  return raceOverviewFromFacts(race, trackName, raceDate, raceNumber);
+}
+
+function briefingDistance(race: GroundRace | null) {
+  if (!race?.distance) return race?.distance ?? null;
+  return formatUsRaceDistance(race.distance, { breed: race.breed, country: race.country, timezone: race.timezone }) ?? race.distance;
+}
+
+function raceForPrompt(race: GroundRace | null) {
+  if (!race) return null;
+  return {
+    ...race,
+    distance: briefingDistance(race),
+    postTime: localPostTime(race.postTime, race.timezone, race.trackName) ?? race.postTime,
+  };
+}
+
+function historiesForPrompt(histories: RunnerHistory[], race: GroundRace | null) {
+  return histories.map((history) => ({
+    ...history,
+    starts: history.starts.map((start) => ({ ...start, distance: spokenDistance(start.distance, race) })),
+    workouts: history.workouts.map((work) => ({ ...work, distance: spokenDistance(work.distance, race) })),
+  }));
 }
 
 function markdownFrom(body: {
@@ -407,12 +428,12 @@ export async function buildRaceBriefing(user: User, input: {
     raceNumber: input.raceNumber,
     mode: input.mode,
     form: input.form,
-    storedRace,
+    storedRace: raceForPrompt(storedRace),
     claimSignals,
     claimHistory,
     scoutBriefs,
     salesHistory: sales,
-    runnerHistories: histories,
+    runnerHistories: historiesForPrompt(histories, storedRace),
     bloodstockFacts: [...bloodstockByHorse.entries()].map(([horseName, bloodstock]) => ({ horseName, ...bloodstock })),
     connections: [...connections.values()],
     publicNotes: publicNotes.notes,
@@ -437,6 +458,8 @@ export async function buildRaceBriefing(user: User, input: {
         "Use only storedFacts, publicNotes, and calibration.",
         "If a fact is missing, leave it out. Do not invent earnings, sale prices, percentages, workouts, or results.",
         "Do not describe an unrun race as finish 0. Do not repeat a class name. Write short sentences.",
+        "Write race distances in furlongs or miles. For a Quarter Horse sprint, write yards. Never write meters or a raw meter value such as 1308m.",
+        "Write money with a dollar sign and commas. Write post times in the track timezone, never as a raw UTC clock.",
         "JSON: { headline: string, briefing: string, summary: string, raceOverview: string, projectedOrder: [{ rank: number, programNumber: string, horseName: string, role: string, why: string }], runners: [{ horseName: string, brief: string }], betStructures: [{ type: string, riskLevel: string, ticket: string, rationale: string }], angles: string[], keyContenders: [{ horseName: string, note: string }], paceScenario: string, valueAngles: string[], watchouts: string[], notChecked: string[] }.",
         "projectedOrder may name only horses on storedRace. betStructures must follow that order.",
         "bloodstockFacts are the only stud fees, sale prices, and dam records you may repeat. If a bloodstock field is Not on file, do not invent a replacement.",
@@ -459,8 +482,8 @@ export async function buildRaceBriefing(user: User, input: {
   const factSummary = storedRace
     ? `${factHeadline} on ${input.raceDate}. This briefing uses the stored race facts.`
     : `${factHeadline} on ${input.raceDate} is not on file yet.`;
-  const modelHeadline = cleanBriefingText(text(json.headline, 160) ?? "");
-  const modelBriefing = cleanBriefingText(text(json.briefing ?? json.summary, 2000) ?? "");
+  const modelHeadline = cleanBriefingText(text(json.headline, 160) ?? "", storedRace);
+  const modelBriefing = cleanBriefingText(text(json.briefing ?? json.summary, 2000) ?? "", storedRace);
   if (!fallback && (!modelHeadline || !modelBriefing)) {
     fallback = true;
     usage = await usageSnapshot(user, "race_briefing");
@@ -475,7 +498,7 @@ export async function buildRaceBriefing(user: User, input: {
     : modelBriefing;
   const summary = fallback
     ? briefing
-    : cleanBriefingText(text(json.summary, 2000) ?? briefing);
+    : cleanBriefingText(text(json.summary, 2000) ?? briefing, storedRace);
   const modelOrder = parseOrder(json.projectedOrder, storedRace);
   const factOrder = rankRunners(storedRace).slice(0, 6).map((runner, index) => ({
     rank: index + 1,
@@ -560,7 +583,7 @@ export async function buildRaceBriefing(user: User, input: {
     why: orderWhyFromFacts(considerationsByHorse.get(foldHorseName(row.horseName)) ?? []),
   }));
   const betStructures = parseBets(fallback ? [] : json.betStructures, projectedOrder);
-  const raceOverview = overviewText(storedRace, input.trackName, input.raceDate, input.raceNumber, fallback ? null : json.raceOverview);
+  const raceOverview = overviewText(storedRace, input.trackName, input.raceDate, input.raceNumber);
   const notes = new Map<string, string>();
   if (Array.isArray(json.keyContenders)) {
     for (const item of json.keyContenders) {
@@ -606,7 +629,7 @@ export async function buildRaceBriefing(user: User, input: {
     { label: "Disclosure", body: RACE_DISCLOSURE },
   ];
   if (trackRecord) sections.splice(4, 0, { label: "Model track record", body: trackRecord.summary });
-  const markdown = cleanBriefingText(markdownFrom({ headline, summary, raceOverview, projectedOrder, runners, betStructures, disclosure: RACE_DISCLOSURE }));
+  const markdown = cleanBriefingText(markdownFrom({ headline, summary, raceOverview, projectedOrder, runners, betStructures, disclosure: RACE_DISCLOSURE }), storedRace);
   const assembleMs = Date.now() - assembleStarted;
   const outcomeStarted = Date.now();
   if (!input.factsOnly) await recordBriefingOutcome({
@@ -644,14 +667,14 @@ export async function buildRaceBriefing(user: User, input: {
     runners,
     betStructures,
     disclosure: RACE_DISCLOSURE,
-    sections: sections.map((section) => ({ ...section, body: cleanBriefingText(section.body) })),
+    sections: sections.map((section) => ({ ...section, body: cleanBriefingText(section.body, storedRace) })),
     modelTrackRecord: trackRecord,
     angles: fallback ? valueAngles : stringList(json.angles).length ? stringList(json.angles) : valueAngles,
     keyContenders,
     paceScenario,
     valueAngles,
-    storedRace,
-    postTimeLocal: localPostTime(storedRace?.postTime ?? null, storedRace?.timezone ?? null),
+    storedRace: storedRace ? { ...storedRace, distance: briefingDistance(storedRace) } : storedRace,
+    postTimeLocal: localPostTime(storedRace?.postTime ?? null, storedRace?.timezone ?? null, storedRace?.trackName ?? input.trackName),
     pastPerformancesOnFile,
     morningLineOnFile,
     publicSearchUsed: publicNotes.used,

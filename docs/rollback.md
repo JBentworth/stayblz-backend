@@ -1,8 +1,14 @@
 # Los Alamitos, Meadowlands, and Mohawk entries
 
-Pre-merge `main` on 2026-12-21 was `48be9ba`. With `FEATURE_ENTRIES_AHEAD` exactly `on`, the entries refresh also reads the Los Alamitos free-program PDF, Meadowlands entries and program PDFs, and Woodbine Mohawk free-program PDFs. Los Alamitos stays race code `gallops`. Meadowlands and Mohawk are stored as `harness`, with `America/New_York` and `America/Toronto`. A missing or unreadable file skips that track only. Equibase is not requested. The manual workflow `.github/workflows/entries-ahead-enable.yml` applies `migrations/202612280011_entries_ahead.sql` and sets `FEATURE_ENTRIES_AHEAD`. The down file is `migrations/202612280011_entries_ahead.down.sql`.
+Pre-merge `main` on 2026-12-21 was `cd3c24b`. With `FEATURE_ENTRIES_AHEAD` exactly `on`, the entries refresh also reads the Los Alamitos free-program PDF, Meadowlands entries and program PDFs, and Woodbine Mohawk free-program PDFs. Los Alamitos stays race code `gallops`. Meadowlands and Mohawk are stored as `harness`, with `America/New_York` and `America/Toronto`. A missing or unreadable file skips that track only. Equibase is not requested. The manual workflow `.github/workflows/entries-ahead-enable.yml` applies `migrations/202612280011_entries_ahead.sql` and sets `FEATURE_ENTRIES_AHEAD`. The down file is `migrations/202612280011_entries_ahead.down.sql`.
 
-To turn the feature off, run that workflow with `off`. To roll the code back, deploy `48be9ba` and reload. Drop the entries-ahead tables only after that deploy, and only with approval. The earlier Horse Racing Nation cards stay.
+To turn the feature off, run that workflow with `off`. To roll the code back, deploy `cd3c24b` and reload. Drop the entries-ahead tables only after that deploy, and only with approval. The earlier Horse Racing Nation cards stay.
+
+# Stayblz AI race briefing US distances
+
+Pre-merge `main` on 2026-12-21 was `48be9ba`. `POST /api/ai/race-briefing` writes North American distances in furlongs, miles, or Quarter Horse yards. Race Overview keeps formatted money and the track-local post time, and it does not append a raw meter, purse, or UTC summary. No migration.
+
+To roll this back, deploy `48be9ba` and reload. No tables change.
 
 # Entries ahead of FormFav
 
