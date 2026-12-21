@@ -444,6 +444,7 @@ test("FormFav Parx and Horse Racing Nation Parx Racing merge into one meeting", 
   const parx = merged.meetings.filter((meeting) => /parx|philadelphia/i.test(String(meeting.slug) + String(meeting.track)));
   assert.equal(parx.length, 1);
   assert.equal(parx[0].slug, "parx");
+  assert.equal(parx[0].track, "Parx Racing");
   assert.equal(ahead.aheadMeetingKey({ date, raceCode: "gallops", slug: "parx" }), ahead.aheadMeetingKey({ date, raceCode: "gallops", slug: "parx-racing", track: "Parx Racing" }));
   ahead.setEntriesAheadClock(null);
 });
@@ -473,6 +474,8 @@ test("Race 1 stays on a mixed card when Horse Racing Nation has no horse-link", 
     </tr></table>`;
   const turf = ahead.parseEntriesCard(html, "us", "turf-paradise");
   assert.deepEqual(turf.map((race) => race.number), [1, 2]);
+  assert.equal(turf[0].name, null);
+  assert.equal(turf[1].name, null);
   assert.equal(turf[0].runners[0].name, "Standing With Pride");
   assert.equal(turf[0].runners[0].sire, "A Mere Felix");
   assert.equal(turf[0].distance, "350Y");
@@ -483,6 +486,7 @@ test("Race 1 stays on a mixed card when Horse Racing Nation has no horse-link", 
     "sam-houston",
   );
   assert.equal(sam[0].number, 1);
+  assert.equal(sam[0].name, null);
   assert.equal(sam[0].runners[0].name, "RB PROM QUEEN");
   assert.equal(sam[1].runners[0].name, "Jazz Tide");
 });
@@ -539,6 +543,156 @@ test("Turf Archive scratches, owner, breeder, and equipment changes land on the 
   const scratched = rows.find((row) => row.name === "Late Scratch");
   assert.equal(scratched.scratched, true);
   assert.equal(scratched.changes, "Scratched");
+});
+
+test("a stored card from the previous parser is fetched again and keeps Race 1", async () => {
+  const date = "2026-12-26";
+  ahead.setEntriesAheadClock(() => new Date("2026-12-21T18:00:00Z"));
+  const urls = [];
+  ahead.setEntriesAheadFetch(async (url) => {
+    urls.push(String(url));
+    const text = String(url);
+    const pageDate = text.match(/\d{4}-\d{2}-\d{2}/)?.[0];
+    if (!/entries-results\/[a-z0-9-]+\//.test(text)) {
+      const tracks = pageDate === date ? [{ slug: "sam-houston", name: "Sam Houston" }, { slug: "turf-paradise", name: "Turf Paradise" }] : [];
+      return new Response(dayPage(pageDate, tracks), { status: 200, headers: { "content-type": "text/html" } });
+    }
+    const turf = text.includes("turf-paradise");
+    const track = turf ? "Turf Paradise" : "Sam Houston";
+    const horse = turf ? "Standing With Pride" : "RB PROM QUEEN";
+    const post = turf ? "1:00 PM" : "6:57 PM";
+    const when = turf ? "2026-12-26T20:00:00Z" : "2026-12-27T00:57:00Z";
+    return new Response(
+      `<a class="race-header" id="race-1">${track} Race #1, <time datetime="${when}">${post}</time></a>
+        <div class="race-distance">${turf ? "350Y, Dirt, Futurity" : "6 1/2F, Dirt, Ratings Handicap"}</div>
+        <div class="race-purse">Purse: $14,000</div>
+        <table><tr>
+          <td data-label="Program Number: 1"><img alt="1" title="1"></td>
+          <td data-label="Post Position">1</td>
+          <td data-label="Horse / Sire"><h4>${horse} </h4><p>${turf ? "A Mere Felix" : "Golden Grit"}</p></td>
+          <td data-label="Trainer / Jockey"><p>Jay Torrez</p><p>Iram Vargas Diego</p></td>
+          <td data-label="Scratched?"></td>
+          <td data-label="Morning Line Odds"><p>2/1</p></td>
+        </tr></table>
+        <a class="race-header" id="race-2">${track} Race #2, <time datetime="${when}">${post}</time></a>
+        <div class="race-distance">6F, Dirt, Allowance</div>
+        <table><tr>
+          <td data-label="Program Number: 1">1</td>
+          <td data-label="Post Position">1</td>
+          <td data-label="Horse / Sire"><h4><a class="horse-link" href="/horse/Next">Next Horse</a></h4><p>Sire</p></td>
+          <td data-label="Trainer / Jockey"><p>Ann Trainer</p><p>Bob Jockey</p></td>
+          <td data-label="Scratched?"></td>
+          <td data-label="Morning Line Odds"><p>5/2</p></td>
+        </tr></table>`,
+      { status: 200, headers: { "content-type": "text/html" } },
+    );
+  });
+  ahead.acceptStoredCards([
+    {
+      race_date: date,
+      code: "gallops",
+      track_slug: "sam-houston",
+      country: "us",
+      track_name: "Sam Houston",
+      fetched_at: "2026-12-21T18:00:00.000Z",
+      races: [{ number: 2, parserVersion: 1, timezone: "America/Chicago", runners: [{ name: "Stale Runner", scratched: false }] }],
+    },
+    {
+      race_date: date,
+      code: "gallops",
+      track_slug: "turf-paradise",
+      country: "us",
+      track_name: "Turf Paradise",
+      fetched_at: "2026-12-21T18:00:00.000Z",
+      races: [{ number: 2, timezone: "America/Phoenix", runners: [{ name: "Stale Turf", scratched: false }] }],
+    },
+  ]);
+  await ahead.refreshEntriesAhead();
+  const merged = await ahead.mergeEntriesAhead({ from: date, to: date, meetings: [] });
+  const sam = merged.meetings.find((meeting) => meeting.slug === "sam-houston");
+  const turf = merged.meetings.find((meeting) => meeting.slug === "turf-paradise");
+  assert.deepEqual(sam.races.map((race) => race.number), [1, 2]);
+  assert.equal(sam.races[0].name, null);
+  assert.equal(sam.timezone, "America/Chicago");
+  assert.deepEqual(turf.races.map((race) => race.number), [1, 2]);
+  assert.equal(turf.races[0].name, null);
+  assert.ok(urls.some((url) => url.endsWith("/sam-houston/2026-12-26")));
+  assert.ok(urls.some((url) => url.endsWith("/turf-paradise/2026-12-26")));
+  const urlsAfter = [];
+  ahead.setEntriesAheadFetch(async (url) => {
+    urlsAfter.push(String(url));
+    const text = String(url);
+    const pageDate = text.match(/\d{4}-\d{2}-\d{2}/)?.[0];
+    if (!/entries-results\/[a-z0-9-]+\//.test(text)) {
+      const tracks = pageDate === date ? [{ slug: "sam-houston", name: "Sam Houston" }] : [];
+      return new Response(dayPage(pageDate, tracks), { status: 200, headers: { "content-type": "text/html" } });
+    }
+    return new Response(cardPage("Sam Houston", { horse: "Should Not Replace" }), { status: 200, headers: { "content-type": "text/html" } });
+  });
+  ahead.acceptStoredCards([
+    {
+      race_date: date,
+      code: "gallops",
+      track_slug: "sam-houston",
+      country: "us",
+      track_name: "Sam Houston",
+      fetched_at: "2026-12-21T18:00:00.000Z",
+      races: [{ number: 1, parserVersion: ahead.ENTRIES_PARSER_VERSION, timezone: "America/Chicago", runners: [{ name: "Stored Horse", scratched: false }] }],
+    },
+  ]);
+  await ahead.refreshEntriesAhead();
+  const kept = await ahead.mergeEntriesAhead({ from: date, to: date, meetings: [] });
+  const stored = kept.meetings.find((meeting) => meeting.slug === "sam-houston");
+  assert.equal(stored.races[0].runners, 1);
+  assert.equal(urlsAfter.some((url) => url.includes("/sam-houston/")), false);
+  ahead.setEntriesAheadClock(null);
+});
+
+test("a FormFav outage still lists Horse Racing Nation cards without partial", async () => {
+  formFav.setFormFavFetch(async (url) => {
+    const u = new URL(String(url));
+    const code = u.searchParams.get("race_code");
+    if (u.pathname.endsWith("/form/meetings") && code === "gallops") {
+      return new Response(JSON.stringify({ detail: "down" }), { status: 503, headers: { "content-type": "application/json" } });
+    }
+    return new Response(JSON.stringify({ detail: "no" }), { status: 404, headers: { "content-type": "application/json" } });
+  });
+  const date = new Date().toISOString().slice(0, 10);
+  const res = await get("/meetings?from=" + date + "&to=" + date);
+  const body = await res.json();
+  assert.equal(res.status, 200);
+  assert.equal(body.partial, false);
+  assert.ok(body.meetings.some((meeting) => meeting.slug === "parx-racing"));
+});
+
+test("an entries-ahead race opens with the track timezone", async () => {
+  const date = "2026-12-26";
+  ahead.setEntriesAheadClock(() => new Date("2026-12-21T18:00:00Z"));
+  ahead.setEntriesAheadFetch(async (url) => {
+    const text = String(url);
+    const pageDate = text.match(/\d{4}-\d{2}-\d{2}/)?.[0];
+    if (!/entries-results\/[a-z0-9-]+\//.test(text)) {
+      const tracks = pageDate === date ? [{ slug: "sam-houston", name: "Sam Houston" }, { slug: "turf-paradise", name: "Turf Paradise" }] : [];
+      return new Response(dayPage(pageDate, tracks), { status: 200, headers: { "content-type": "text/html" } });
+    }
+    const turf = text.includes("turf-paradise");
+    return new Response(cardPage(turf ? "Turf Paradise" : "Sam Houston", { horse: turf ? "Standing With Pride" : "Golden Grit" }), {
+      status: 200,
+      headers: { "content-type": "text/html" },
+    });
+  });
+  await ahead.refreshEntriesAhead();
+  const sam = await get(`/race?date=${date}&track=sam-houston&race=1&race_code=gallops&country=us&timezone=America/Chicago`);
+  assert.equal(sam.status, 200);
+  const samBody = await sam.json();
+  assert.equal(samBody.form.runners[0].name, "Golden Grit");
+  assert.equal(samBody.form.raceNumber, 1);
+  const turf = await get(`/race?date=${date}&track=turf-paradise&race=1&race_code=gallops&country=us&timezone=America/Phoenix`);
+  assert.equal(turf.status, 200);
+  assert.equal((await turf.json()).form.runners[0].name, "Standing With Pride");
+  const rejected = await get(`/race?date=${date}&track=sam-houston&race=1&timezone=Europe/London`);
+  assert.equal(rejected.status, 400);
+  ahead.setEntriesAheadClock(null);
 });
 
 test("the flag off leaves the FormFav list unchanged", async () => {
