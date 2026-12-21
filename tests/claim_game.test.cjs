@@ -268,10 +268,14 @@ test("upcoming claiming entries are grouped, and historical races stay off the b
     "$25,000 to $49,999",
     "$50,000 to $99,999",
     "$100,000+",
+    "Not a claiming race",
   ]);
   const listed = names(board.data);
-  assert.deepEqual(listed.sort(), ["Cached Claimer", "Fast Filly", "High Claimer", "Mid Claimer", "Optional Mare"]);
-  assert.equal(listed.includes("Not A Claimer"), false);
+  assert.deepEqual(listed.sort(), ["Cached Claimer", "Fast Filly", "High Claimer", "Mid Claimer", "Not A Claimer", "Optional Mare"]);
+  const allowance = findEntry(board.data, "Not A Claimer");
+  assert.equal(allowance.isClaiming, false);
+  assert.equal(allowance.claimingLabel, "Not a claiming race");
+  assert.equal(allowance.claimingPrice == null, true);
   assert.equal(listed.includes("Ancient Runner"), false);
   assert.equal(listed.includes("Recent Allowance"), false);
   const filly = findEntry(board.data, "Fast Filly");
@@ -681,6 +685,192 @@ test("the entries scan returns upcoming and recent horses in one response", asyn
   assert.equal(scan.data.meetings.some((meeting) => meeting.trackName === "Los Alamitos"), true);
   assert.equal(JSON.stringify(scan.data).includes("Sample Horse"), false);
 });
+
+test("the board, picks, and entries scan stay in sync with live upcoming entries", async () => {
+  await db.query(`
+    create table if not exists public.entries_ahead_cards (
+      race_date date not null,
+      code text not null check (code in ('gallops', 'harness', 'greyhounds')),
+      track_slug text not null check (track_slug ~ '^[a-z0-9-]{2,80}$'),
+      country text not null check (country in ('us', 'ca')),
+      track_name text not null,
+      races jsonb not null check (jsonb_typeof(races) = 'array'),
+      fetched_at timestamptz not null default now(),
+      primary key (race_date, code, track_slug)
+    )
+  `);
+  await db.query(
+    `insert into formfav_cards (code, race_date, slug, race_number, track, race_name, race_class, conditions, claiming, prize_money, country, distance, start_time, details)
+     values ('gallops', $1, 'gulfstream-park', 7, 'Gulfstream Park', 'Claiming', 'Claiming $16,000', 'Claiming', '$16,000', '40000', 'us', '6 furlongs', $2, '{"surface":"Dirt"}')`,
+    [soon, soon + "T18:00:00Z"],
+  );
+  await db.query(
+    `insert into formfav_entries (code, race_date, slug, race_number, horse_key, horse_name, sex, age, sire, dam, scratched, program, details)
+     values ('gallops', $1, 'gulfstream-park', 7, 'gallops|live sync', 'Live Sync', 'colt', 4, 'Sync Sire', 'Sync Dam', false, 4, '{"morningLine":"5/2","owner":"Sync Owner"}')`,
+    [soon],
+  );
+  const track = (await db.query("insert into racing_tracks (code, name, country, breed) values ('GP', 'Gulfstream Park', 'US', 'thoroughbred') returning id")).rows[0].id;
+  const day = (await db.query("insert into racing_days (track_id, race_date, status, published_at) values ($1, $2, 'published', now()) returning id", [track, soon])).rows[0].id;
+  const race = (await db.query(
+    "insert into racing_races (day_id, race_number, race_type, name, conditions, claiming_price, purse, post_time, distance_value, distance_unit, surface, status) values ($1, 7, 'claiming', 'Claiming', 'Claiming $16,000', 16000, 40000, '13:05', 6, 'furlongs', 'dirt', 'scheduled') returning id",
+    [day],
+  )).rows[0].id;
+  const horse = (await db.query(
+    "insert into racing_horses (name, country, sex, sire, dam, foaled_year) values ('Live Sync', 'US', 'colt', 'Sync Sire', 'Sync Dam', 2022) returning id",
+  )).rows[0].id;
+  const ownerId = (await db.query("insert into racing_people (name, kind) values ('Sync Owner', 'owner') returning id")).rows[0].id;
+  await db.query(
+    "insert into racing_runners (race_id, horse_id, program_number, post_position, owner_id, morning_line, claiming_price) values ($1, $2, '4', 4, $3, '5-2', 16000)",
+    [race, horse, ownerId],
+  );
+  await db.query(
+    `insert into entries_ahead_cards (race_date, code, track_slug, country, track_name, races)
+     values ($1, 'gallops', 'gulfstream-park', 'us', 'Gulfstream Park', $2::jsonb)`,
+    [
+      soon,
+      JSON.stringify([
+        {
+          number: 7,
+          name: "Claiming",
+          raceClass: "Claiming $16,000",
+          distance: "6 furlongs",
+          surface: "Dirt",
+          purse: 40000,
+          claimingPrice: "$16,000",
+          startTime: "1:05 PM",
+          runners: [
+            { name: "Live Sync", number: 4, sire: "Ahead Sire", trainer: "Sync Trainer", jockey: "Sync Jockey", owner: "Other Owner", morningLine: "8/1", scratched: false, claimingPrice: 16000 },
+            { name: "Scratched Sync", number: 5, scratched: true, claimingPrice: 16000 },
+          ],
+        },
+        {
+          number: 8,
+          name: "Allowance",
+          raceClass: "Allowance",
+          conditions: "Allowance",
+          distance: "1 mile",
+          surface: "Turf",
+          purse: 50000,
+          runners: [
+            { name: "Open Allowance", number: 2, sire: "Open Sire", dam: "Open Dam", trainer: "Open Trainer", jockey: "Open Jockey", owner: "Open Owner", morningLine: "3/1", scratched: false },
+          ],
+        },
+        {
+          number: 9,
+          name: "Claiming",
+          raceClass: "Claiming",
+          distance: "5 furlongs",
+          surface: "Dirt",
+          claimingPrice: "$22,000",
+          runners: [{ name: "Dollar Claimer", number: 6, trainer: "Dollar Trainer", morningLine: "4/1", scratched: false }],
+        },
+        {
+          number: 10,
+          name: "Maiden Claiming",
+          raceClass: "$9,000 Maiden Claiming",
+          runners: [{ name: "Text Claimer", number: 1, scratched: false }],
+        },
+      ]),
+    ],
+  );
+
+  const board = await call("/api/claim-game/board?track=Gulfstream");
+  assert.equal(board.status, 200, JSON.stringify(board.data));
+  assert.equal(board.data.totalEntries > 0, true);
+  const liveNames = names(board.data);
+  assert.equal(liveNames.filter((name) => name === "Live Sync").length, 1);
+  assert.equal(liveNames.includes("Open Allowance"), true);
+  assert.equal(liveNames.includes("Dollar Claimer"), true);
+  assert.equal(liveNames.includes("Text Claimer"), true);
+  assert.equal(liveNames.includes("Scratched Sync"), false);
+  assert.equal(liveNames.includes("Fast Filly"), false);
+  const live = findEntry(board.data, "Live Sync");
+  assert.equal(live.source, "formfav");
+  assert.equal(live.sire, "Sync Sire");
+  assert.equal(live.claimingPrice, 16000);
+  assert.equal(live.isClaiming, true);
+  assert.match(live.claimingLabel, /\$16,000/);
+  assert.equal(live.programNumber, "4");
+  assert.equal(live.trainer, "Sync Trainer");
+  assert.equal(live.jockey, "Sync Jockey");
+  assert.equal(live.owner, "Sync Owner");
+  assert.equal(live.morningLine, "5/2");
+  assert.equal(live.distance, "6 furlongs");
+  assert.equal(live.surface, "Dirt");
+  assert.equal(live.purse, 40000);
+  assert.equal(live.raceNumber, 7);
+  assert.equal(live.trackName, "Gulfstream Park");
+  assert.equal(live.raceDate, soon);
+  const open = findEntry(board.data, "Open Allowance");
+  assert.equal(open.isClaiming, false);
+  assert.equal(open.claimingLabel, "Not a claiming race");
+  assert.equal(open.claimingPrice == null, true);
+  assert.equal(open.programNumber, "2");
+  assert.equal(open.trainer, "Open Trainer");
+  assert.equal(open.jockey, "Open Jockey");
+  assert.equal(open.owner, "Open Owner");
+  assert.equal(open.morningLine, "3/1");
+  assert.equal(open.distance, "1 mile");
+  assert.equal(open.surface, "Turf");
+  assert.equal(open.source, "entries_ahead");
+  const dollars = findEntry(board.data, "Dollar Claimer");
+  assert.equal(dollars.claimingPrice, 22000);
+  assert.equal(dollars.isClaiming, true);
+  assert.equal(findEntry(board.data, "Text Claimer").claimingPrice, 9000);
+
+  const priced = await call("/api/claim-game/board?track=Gulfstream&minPrice=22000&maxPrice=22000");
+  assert.deepEqual(names(priced.data), ["Dollar Claimer"]);
+  const byDay = await call("/api/claim-game/board?track=Gulfstream&date=" + soon);
+  assert.equal(names(byDay.data).includes("Open Allowance"), true);
+  assert.equal(names(byDay.data).includes("Fast Filly"), false);
+  const bySearch = await call("/api/claim-game/board?q=Open Trainer");
+  assert.deepEqual(names(bySearch.data), ["Open Allowance"]);
+  const badDate = await call("/api/claim-game/board?date=tomorrow");
+  assert.equal(badDate.status, 400);
+  assert.equal(badDate.data.code, "date_invalid");
+
+  const picks = await call("/api/claim-game/picks?limit=20&minClaimPrice=22000&maxClaimPrice=22000");
+  assert.equal(picks.status, 200, JSON.stringify(picks.data));
+  assert.equal(picks.data.updatedAt, picks.data.generatedAt);
+  const picked = [...picks.data.picks, ...picks.data.nearMisses].map((pick) => pick.horseName);
+  assert.equal(picked.includes("Dollar Claimer"), true);
+  assert.equal(picked.includes("Open Allowance"), false);
+  const dollarPick = [...picks.data.picks, ...picks.data.nearMisses].find((pick) => pick.horseName === "Dollar Claimer");
+  assert.equal(dollarPick.claimingPrice, 22000);
+  assert.equal(dollarPick.programNumber, "6");
+  assert.equal(dollarPick.trainer, "Dollar Trainer");
+
+  const past = await call("/api/claim-game/watchlist", {
+    method: "POST",
+    body: { horseName: "Open Allowance", raceDate: yesterday, trackName: "Gulfstream Park", raceNumber: 8 },
+  });
+  assert.equal(past.status, 409);
+  assert.equal(past.data.code, "historical_race");
+  const watched = await call("/api/claim-game/watchlist", {
+    method: "POST",
+    body: { horseKey: open.horseKey, horseName: "Open Allowance", raceDate: soon, trackName: "Gulfstream Park", raceNumber: 8 },
+  });
+  assert.equal(watched.status, 201, JSON.stringify(watched.data));
+  assert.equal(watched.data.item.horseName, "Open Allowance");
+  assert.equal(watched.data.item.claimingPrice, null);
+  const afterWatch = findEntry((await call("/api/claim-game/board?track=Gulfstream&q=Open Allowance")).data, "Open Allowance");
+  assert.equal(afterWatch.watchlistItem.horseName, "Open Allowance");
+
+  const scan = await call("/api/claim-game/entries-scan", { who: admin });
+  assert.equal(scan.status, 200, JSON.stringify(scan.data));
+  const synced = scan.data.horses.filter((horse) => horse.horseName === "Live Sync");
+  assert.equal(synced.length, 1);
+  assert.equal(synced[0].trainer, "Sync Trainer");
+  assert.equal(synced[0].jockey, "Sync Jockey");
+  assert.equal(synced[0].claimingPrice, 16000);
+  const scannedOpen = scan.data.horses.find((horse) => horse.horseName === "Open Allowance");
+  assert.equal(scannedOpen.isClaiming, false);
+  assert.equal(scannedOpen.claimingPrice, null);
+  assert.equal(scan.data.races.some((race) => race.trackName === "Gulfstream Park" && race.raceNumber === 8 && race.isClaiming === false), true);
+  assert.equal(scan.data.races.some((race) => race.trackName === "Gulfstream Park" && race.raceNumber === 9 && race.claimingPrice === 22000 && race.isClaiming === true), true);
+  assert.equal(scan.data.meetings.some((meeting) => meeting.trackName === "Gulfstream Park"), true);
+});
+
 
 test("an active Pro subscription unlocks Claim Game and still records $99/month", async () => {
   const open = await call("/api/claim-game/status", { who: pro });
