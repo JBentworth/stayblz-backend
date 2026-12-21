@@ -70,6 +70,7 @@ import auctionPublicRoutes, { auctionAdminRouter, communitySalesHistory, horseCa
 import shortlistWorkbookRoutes, { auctionShortlistRoutes } from "./routes/shortlistWorkbooks";
 import claimGameRoutes from "./routes/claimGame";
 import stayblzAiRoutes from "./routes/stayblzAi";
+import horsePublicFactsRoutes from "./routes/horsePublicFacts";
 import catalogSearchRoutes, { catalogStubHorse } from "./routes/catalogSearch";
 import catalogHipRoutes, { catalogRefund } from "./routes/catalogLookup";
 import catalogBuiltRoutes from "./routes/catalogBuilt";
@@ -347,6 +348,7 @@ app.use("/api/provider-invites", providerInvites);
 // Care records share /api/horses with stable inventory. This router only handles /:id/records.
 app.get("/api/horses/:id/sales-history", ...horseSalesHistory);
 app.get("/api/horses/:id/catalog-pages", ...horseCatalogPages);
+app.use("/api/horses", horsePublicFactsRoutes);
 app.use("/api/horses", horseWorkouts);
 app.use("/api/horses", careRecords);
 app.use("/api/horses", memberHorses);

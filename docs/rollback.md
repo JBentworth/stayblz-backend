@@ -1,3 +1,9 @@
+# Stayblz AI Listing Writer and public horse facts
+
+Pre-merge `main` on 2026-12-21 was `5c0d38b`. Listing Writer can use a community horse the member can see, and a typed horse name when the id is missing or not visible. Public facts are labeled from stored Stayblz tables and, when web search is on, from public pages including Equibase. `POST /api/horses/lookup-public` is a free signed-in lookup. Creating a horse can fill blank fields and does not overwrite typed values. `POST /api/horses/:id/public-facts` is an owner preview and does not save. Catalog search accepts the horse page `breed`. No migration.
+
+To roll this back, deploy `5c0d38b` and reload. No tables change.
+
 # Landing meetings, Race 1 cache, and entries-ahead race open
 
 Pre-merge `main` on 2026-12-21 was `c731f2b`. A FormFav 404, 400, or 422 is an empty lookup and does not set `partial` on a multi-day meetings range. A greyhound outage does not set it. Another outage sets it only when that day and code still have no meetings, except a later day that already has meetings. `Parx` displays as `Parx Racing` and keeps the slug `parx`. Stored entries cards use parser version 2, so a card saved before that (Race 1 missing) is fetched again. The Horse Racing Nation post time is not stored as the race name. `GET /api/stayblz-data/formfav/race` accepts a North American track timezone and still asks FormFav with New York or Los Angeles. No migration.
@@ -11,6 +17,7 @@ Pre-merge `main` on 2026-12-21 was `869efe9`. Meetings aliases such as Parx and 
 To roll this back, deploy `869efe9` and reload. No tables change.
 
 # Stayblz Data Results archive
+
 
 Pre-merge `main` on 2026-12-21 was `2524fee`. `GET /api/stayblz-data/results` returns stored charts for today through the past 14 days, including every track, a compact winner strip, and full finishing order, times, and payouts. Search is `GET /api/stayblz-data/results/search?q=`. Past results are not blocked when `FEATURE_ENTRIES_AHEAD` is off. The routes stay hidden unless `FEATURE_RESULTS_ARCHIVE` is exactly `on`. Migration `migrations/202612280012_results_archive.sql` is not applied. The down file is `migrations/202612280012_results_archive.down.sql`. Actions → "Enable results archive" applies that migration, sets the flag, and reloads. This change does not start that workflow.
 
