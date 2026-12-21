@@ -685,7 +685,7 @@ export async function meetings(q: MeetingsQuery) {
       recovered.push(...hit.meetings);
     }
     if (!recovered.length) throw (failed[0] as { reason: unknown }).reason;
-    return mergeEntriesAhead(await applyHrnMeetings({
+    const merged = await mergeEntriesAhead(await applyHrnMeetings({
       from: q.from,
       to: q.to,
       partial: true,
@@ -695,6 +695,7 @@ export async function meetings(q: MeetingsQuery) {
       source: "memory",
       meetings: recovered,
     }));
+    return { ...merged, meetings: merged.meetings.filter((meeting) => q.raceCodes.includes(String(meeting.raceCode) as RaceCode)) };
   }
 
   const seen = new Set<string>();
@@ -764,13 +765,14 @@ export async function meetings(q: MeetingsQuery) {
     if (live.length && live.every((row) => !row.value.saved && !row.value.stale)) rememberDay(date, q, byDate.get(date) ?? []);
   }
   const missed = outage.filter((row) => !covered.has(jobKey(row.job)) && !settled.some((item) => item.status === "fulfilled" && jobKey(item.job) === jobKey(row.job)));
-  return mergeEntriesAhead(await applyHrnMeetings({
+  const merged = await mergeEntriesAhead(await applyHrnMeetings({
     from: q.from,
     to: q.to,
     partial: missed.length > 0 || failed.some((row) => !(row.reason instanceof FormFavError) || row.reason.status !== 503),
     ...savedStamp(marks),
     meetings: out.map(({ firstStart: _first, ...meeting }) => meeting),
   }));
+  return { ...merged, meetings: merged.meetings.filter((meeting) => q.raceCodes.includes(String(meeting.raceCode) as RaceCode)) };
 }
 
 const raceParams = (w: RaceWhere): Params => ({ date: w.date, track: w.track, race: w.race, race_code: w.raceCode, country: w.country, timezone: w.timezone });
