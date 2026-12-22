@@ -126,7 +126,7 @@ router.post(
     const mailingId = String(checkout.metadata?.mailingId ?? "no mailing").slice(0, 40);
     // A live event is never applied with a test key, or the reverse.
     if (event.livemode !== (process.env.STRIPE_SECRET_KEY ?? "").trim().startsWith("sk_live_")) {
-      console.error("[nomination-mail] Stripe event not applied: it and STRIPE_SECRET_KEY are from different modes (test and live)", mailingId);
+      console.error("[nomination-mail] Stripe event not applied: it and the server's Stripe key are from different modes (test and live)", mailingId);
       return res.status(503).json({ error: "Not ready." });
     }
     try {

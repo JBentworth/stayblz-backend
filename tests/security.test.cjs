@@ -145,6 +145,9 @@ const PUBLIC_ROUTES = [
   'POST /api/billing/webhook/:provider',
   // PostGrid cheque updates. The PostGrid-Signature header is the permission. A bad signature is 400.
   'POST /api/nominations/mail/postgrid',
+  // Stripe checkout events for nomination mail. The Stripe-Signature over the raw body is the permission. A bad signature
+  // is 400 and nothing changes. While FEATURE_NOMINATION_MAIL is not exactly on, the route is 404.
+  'POST /api/nominations/mail/stripe',
   // Plaid bank webhooks. The Plaid-Verification signature over the raw body is the permission.
   // A bad or old signature is 400 and nothing is synced. While FEATURE_BANK_LINK is not exactly on, the route answers and ignores the event.
   'POST /api/plaid/webhook/',
