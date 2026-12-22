@@ -150,6 +150,77 @@ describe("Gemini hip analysis parsing", () => {
     assert.equal(parsed.estimatedValue.why[0].includes("Jackie's Warrior"), true);
   });
 
+  test("fills a yearling race line, on-file fee, and a fee named in the value notes", () => {
+    const parsed = gemini.parseHipGeminiJson({
+      ...geminiJson,
+      raceRecord: "Race record was not sourced.",
+      sireAndStudFee: "Sire details were not sourced.",
+      damsBreakdown: "Dam details were not sourced.",
+      estimatedValue: {
+        ...geminiJson.estimatedValue,
+        why: ["Jackie's Warrior 2027 stud fee of $35,000 supports the range.", "Family sales sit in this band.", "Tapit broodmare sire."],
+      },
+    });
+    assert.ok(parsed);
+    const filled = gemini.completeHipGeminiAnalysis(parsed, {
+      hipId: null,
+      saleId: null,
+      hipNumber: "6",
+      saleName: null,
+      horseName: null,
+      sire: "Jackie's Warrior",
+      dam: "Heavenly Tap",
+      damSire: "Tapit",
+      sex: "colt",
+      color: "dark bay or brown",
+      year: "2026",
+      consignor: null,
+      coveringSire: null,
+      foalingDate: null,
+      nominations: null,
+      catalogExcerpt: null,
+      studFeeOnFile: "$25,000",
+      stallionName: "Jackie's Warrior",
+      stallionPlace: "Spendthrift Farm",
+      firstDamText: "Heavenly Tap, unraced. Dam of Treaty Obligation.",
+      secondDamText: "Enhancing, winner.",
+      unracedOrYearling: true,
+    });
+    assert.match(filled.raceRecord, /^Unraced \(2026 foal\)\./);
+    assert.match(filled.sireAndStudFee, /\$25,000/);
+    assert.match(filled.sireAndStudFee, /on file in Stayblz/);
+    assert.match(filled.damsBreakdown, /Heavenly Tap/);
+    assert.match(filled.damsBreakdown, /Enhancing/);
+    assert.equal(filled.estimatedValue.why.length <= 4, true);
+    assert.equal(gemini.hipGeminiCacheKey({ hipId: "b6b67a0d-b6ab-458d-9c84-dbeca2a0dbac", saleId: null, hipNumber: "6", sire: null, dam: null, horseName: null }), "hip:v2:b6b67a0d-b6ab-458d-9c84-dbeca2a0dbac");
+
+    const fromNotes = gemini.completeHipGeminiAnalysis(parsed, {
+      hipId: null,
+      saleId: null,
+      hipNumber: "6",
+      saleName: null,
+      horseName: null,
+      sire: "Jackie's Warrior",
+      dam: "Heavenly Tap",
+      damSire: "Tapit",
+      sex: "colt",
+      color: null,
+      year: "2026",
+      consignor: null,
+      coveringSire: null,
+      foalingDate: null,
+      nominations: null,
+      catalogExcerpt: null,
+      studFeeOnFile: null,
+      stallionName: "Jackie's Warrior",
+      stallionPlace: null,
+      firstDamText: null,
+      secondDamText: null,
+      unracedOrYearling: true,
+    });
+    assert.match(fromNotes.sireAndStudFee, /\$35,000/);
+  });
+
   test("the flag stays off unless it is exactly on", () => {
     const previous = process.env.HIP_ANALYSIS_GEMINI;
     delete process.env.HIP_ANALYSIS_GEMINI;

@@ -752,6 +752,11 @@ async function geminiHipAnswer(input: {
     nominations: input.ground.catalog.parsed?.flags?.length ? input.ground.catalog.parsed.flags.join(", ") : null,
     catalogExcerpt: input.ground.catalog.excerpt || null,
     studFeeOnFile: input.ground.stallion.studFeeOnFile ? input.ground.stallion.studFee : null,
+    stallionName: input.ground.stallion.name || input.fields.sire,
+    stallionPlace: [input.ground.stallion.farm, input.ground.stallion.location].filter(Boolean).join(", ") || null,
+    firstDamText: input.ground.catalog.firstDamText || null,
+    secondDamText: input.ground.catalog.secondDamText || null,
+    unracedOrYearling: input.ground.catalog.unracedOrYearling,
   };
   try {
     const cached = await readHipGeminiCache(facts);
