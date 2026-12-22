@@ -6,6 +6,7 @@ import express, { Router } from "express";
 import { asyncRoute } from "../middleware/asyncRoute";
 import { supabase } from "../lib/supabase";
 import { normalizePhoneE164, optKeyword, verifyTelnyxSignature } from "../lib/sms";
+import { applyAlertSmsEvent } from "../lib/alertSms";
 
 const router = Router();
 
@@ -15,8 +16,7 @@ function phoneOf(value: unknown): string | null {
   return null;
 }
 
-router.post(
-  "/webhook",
+export const telnyxWebhook = [
   express.raw({ type: () => true, limit: "64kb" }),
   asyncRoute(async (req, res) => {
     const raw = Buffer.isBuffer(req.body) ? req.body : Buffer.from("");
@@ -25,10 +25,6 @@ router.post(
     const key = process.env.TELNYX_PUBLIC_KEY ?? "";
     if (!verifyTelnyxSignature(raw, signature, timestamp, key)) {
       res.status(401).json({ error: "That text update could not be verified.", code: "bad_signature" });
-      return;
-    }
-    if ((process.env.FEATURE_SMS ?? "").trim() !== "on") {
-      res.status(404).json({ error: "Route not found.", code: "route_not_found" });
       return;
     }
     let event: { data?: { event_type?: string; payload?: Record<string, unknown> } };
@@ -40,6 +36,15 @@ router.post(
     }
     const type = event.data?.event_type ?? "";
     const payload = event.data?.payload ?? {};
+    const alert = await applyAlertSmsEvent(type, payload).catch(() => ({ keyword: null as "stop" | "help" | "start" | null }));
+    if ((process.env.FEATURE_SMS ?? "").trim() !== "on") {
+      if (alert.keyword === "help") {
+        res.json({ ok: true, reply: "Stayblz alerts: reply STOP to opt out. Help: https://stayblz-app.com" });
+        return;
+      }
+      res.json({ ok: true });
+      return;
+    }
     const providerId = typeof payload.id === "string" ? payload.id : "";
     if (type === "message.sent" || type === "message.finalized") {
       const errors = Array.isArray(payload.errors) ? payload.errors : [];
@@ -67,6 +72,10 @@ router.post(
         ? await supabase.from("stable_sms_numbers").select("stable_id,from_e164").eq("from_e164", to).eq("status", "active").maybeSingle()
         : { data: null };
       if (!owner || !from) {
+        if (alert.keyword === "help") {
+          res.json({ ok: true, reply: "Stayblz alerts: reply STOP to opt out. Help: https://stayblz-app.com" });
+          return;
+        }
         res.json({ ok: true });
         return;
       }
@@ -94,6 +103,8 @@ router.post(
     }
     res.json({ ok: true });
   }),
-);
+];
+
+router.post("/webhook", ...telnyxWebhook);
 
 export default router;

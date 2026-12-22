@@ -16,6 +16,7 @@ import { startTaskReminders } from './lib/teamTaskReminders';
 import { startNominationReminders } from './lib/nominationReminders';
 import { startWeeklyDigest } from './lib/weeklyDigest';
 import { startOnboardingNudges } from './lib/onboardingNudges';
+import { startAlertScheduler } from './lib/alertScheduler';
 import { startCollectionsAutopilot } from './lib/collectionsJob';
 import { startHubRefresh } from './lib/nominationHubRefresh';
 import { startMembershipReminders } from './lib/membershipReminders';
@@ -76,6 +77,7 @@ app.listen(port, '0.0.0.0', () => {
   if (startWeeklyDigest()) console.log('Weekly racing digest on (Monday, 8:00 AM Denver).');
   // Getting Started: Day 1 and Day 3 for members who turned alerts on and have not finished or dismissed setup.
   if (startOnboardingNudges()) console.log('Onboarding return nudges on (Day 1 and Day 3, opted-in members only).');
+  if (startAlertScheduler()) console.log('Engagement alerts on (quiet hours, push cap, win-back, weekly summary).');
   if (startCollectionsAutopilot()) console.log('Collections autopilot on.');
   if (startHubRefresh()) console.log('Nominations hub refresh on (Monday and Thursday, 3:00 AM Denver).');
   if (startWorkoutIngest()) console.log('Workout video ingest on (daily).');

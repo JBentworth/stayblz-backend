@@ -56,6 +56,8 @@ Migration: `202612030002_notifications_everywhere.sql`. Code: `src/lib/notify.ts
 Security events don't need any of this: add a line to `SECURITY_WORDS` in `src/lib/securityAlerts.ts` and record the
 event with `accountStore.record(...)`.
 
+Engagement rules, channel fallback, and the new pull-back types are in `docs/alerts.md`. Migration `202612290001_alert_engagement.sql` is not applied by deploy.
+
 ## What notifies today
 
 | Category | What | Who |
@@ -77,6 +79,13 @@ event with `accountStore.record(...)`.
 | Getting Started reminders | Day 1 and Day 3 nudge to finish the dashboard setup list (`lib/onboardingNudges.ts`, every 15 min). Off until the member turns alerts on during setup. Bell and Web Push only. Never a barn's clients | the member, when they opted in and have not finished or dismissed Getting Started |
 | Team tasks (`audience = 'board'`, 2026-12-11) | given a task, comments, @mentions, a step change ("ready for your QA check" to the reporter), due tomorrow / today / overdue (`lib/teamTaskReminders.ts`, every 15 min, from 8 AM Utah, once per step), added to the board | the task's people + its reporter; mentions only to the person named |
 | My horses | a nomination or payment mark changed by someone else; a payment coming up (`lib/nominationReminders.ts`, every 15 min, at 9 AM in the person's timezone, default America/Denver, 14, 7, and 1 days before, once per person and deadline and offset; trials and finals 7 and 1 days before; plus extra reminders they set; bell and Web Push only) | the horse's owners and trainers who can mark a nomination, when their own switch is on |
+| Live racing | Stayblz TV going live, or a followed horse close to post (`lib/alertTriggers.ts`) | followers of that horse or track, and members who opted into live racing |
+| Follows | someone followed your horse, profile, or farm | the owner |
+| New on Stayblz | daily note when a matching member joins; welcome day 0 / 1 / 3 | existing members; the new member |
+| Horses added | a followed person or a followed sire/dam/stallion connection added a horse | those followers |
+| Results ready | results posted for a track viewed or followed today | those members |
+| Come back / Your week | 7- and 14-day win-back, and Monday 8 AM user-time summary, real facts only | the member |
+| Turn on alerts | one nudge a week while push is off, after signup or the first follow | the member |
 
 ## Phones and iPhones
 
