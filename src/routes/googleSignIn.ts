@@ -21,6 +21,7 @@ import {
 } from "../lib/googleAuth";
 import { signupReferral } from "../lib/referral";
 import { ACCEPTED_TERMS_VERSIONS, signupDetails } from "../lib/profileInput";
+import { invalidPersonNameBody, rejectInvalidPersonName } from "../lib/realPersonName";
 import { schemaMissing, warnOnce } from "../lib/schemaGap";
 import { startSession } from "../lib/session";
 import { supabase } from "../lib/supabase";
@@ -91,15 +92,16 @@ function creationPlan(body: Record<string, unknown>, claims: GoogleIdentity) {
     needs.push("termsVersion");
   }
   const details = signupDetails(merged);
+  const firstName = typeof merged.firstName === "string" ? merged.firstName.trim() : "";
+  const lastName = typeof merged.lastName === "string" ? merged.lastName.trim() : "";
+  const invalidName = !!(firstName && lastName && rejectInvalidPersonName(firstName, lastName, "google-signup"));
   if (!details) {
     if (!nameOk(merged.firstName)) needs.push("firstName");
     if (!nameOk(merged.lastName)) needs.push("lastName");
     if (!needs.includes("firstName") && !needs.includes("lastName")) needs.push("profile");
   }
-  const firstName = typeof merged.firstName === "string" ? merged.firstName.trim() : "";
-  const lastName = typeof merged.lastName === "string" ? merged.lastName.trim() : "";
-  if (!details || needs.length) {
-    return { ok: false as const, needs: [...new Set(needs)], firstName, lastName };
+  if (!details || needs.length || invalidName) {
+    return { ok: false as const, needs: [...new Set(needs)], firstName, lastName, invalidName };
   }
   return {
     ok: true as const,
@@ -108,6 +110,7 @@ function creationPlan(body: Record<string, unknown>, claims: GoogleIdentity) {
     marketing: body.marketingOptIn === true,
     firstName,
     lastName,
+    invalidName: false as const,
   };
 }
 
@@ -290,6 +293,10 @@ router.post(
         authUser = await authUsers.findByEmail(claims.email);
         if (!authUser) {
           const plan = creationPlan(body, claims);
+          if (!plan.ok && plan.invalidName) {
+            res.status(400).json(invalidPersonNameBody());
+            return;
+          }
           if (!plan.ok) {
             res.status(409).json({
               code: "signup_required",

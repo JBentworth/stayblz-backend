@@ -281,8 +281,8 @@ test("signup stores a public post or an active member as the referral, and drops
     },
   });
   const signup = {
-    firstName: "New",
-    lastName: "Member",
+    firstName: "Nora",
+    lastName: "Miles",
     email: "new-share@example.test",
     password: "TestOnlyPassword123",
     confirmPassword: "TestOnlyPassword123",

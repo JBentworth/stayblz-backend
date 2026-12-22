@@ -541,7 +541,7 @@ test('sign-up needs the current Terms version (or the previous one for a while) 
       ? Promise.resolve(new Response(JSON.stringify({ mailer_autoconfirm: false }), { status: 200 }))
       : originalFetch(url, options);
   const body = (termsVersion, email) => ({
-    firstName: 'Terms', lastName: 'Check', email, password: 'TestOnlyPassword123', confirmPassword: 'TestOnlyPassword123',
+    firstName: 'Tara', lastName: 'Wells', email, password: 'TestOnlyPassword123', confirmPassword: 'TestOnlyPassword123',
     acceptTerms: true, ageConfirmed: true, termsVersion,
   });
   try {
