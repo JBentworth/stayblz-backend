@@ -1,3 +1,9 @@
+# Claim Game black type cataloguing rules
+
+Pre-merge `main` on 2026-12-22 was `63be4df`. Stored finishes count as black type only for graded, Group, Listed, and qualifying North American open stakes. Turf Paradise links to `https://turfparadise.org/`. No migration. Stored black-type rows written under the old rule are not rewritten by deploy.
+
+To roll this back, deploy `63be4df` and reload. No tables change.
+
 # Claim Game black type from stored stakes finishes
 
 Pre-merge `main` on 2026-12-22 was `e1bacc0`. The board reads stored FormFav and racing stakes finishes for own and first-dam black type, and an unknown stored black-type row no longer hides a result already on the entry. No migration.

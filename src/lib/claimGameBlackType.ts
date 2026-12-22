@@ -167,16 +167,18 @@ export function applyStoredBlackType(
   const damText = row.damBlackTypeText ?? entry.damBlackTypeText ?? null;
   const own = blackTypeKind(ownText);
   const dam = blackTypeKind(damText);
-  entry.ownStakesWinner = mergeKnown(entry.ownStakesWinner, row.ownStakesWinner);
-  entry.ownStakesPlaced = mergeKnown(entry.ownStakesPlaced, row.ownStakesPlaced);
-  entry.damStakesWinner = mergeKnown(entry.damStakesWinner, row.damStakesWinner);
-  entry.damStakesPlaced = mergeKnown(entry.damStakesPlaced, row.damStakesPlaced);
+  const ownRejected = !!ownText && !own;
+  const damRejected = !!damText && !dam;
+  entry.ownStakesWinner = ownRejected ? (entry.ownStakesWinner === true ? true : null) : mergeKnown(entry.ownStakesWinner, row.ownStakesWinner);
+  entry.ownStakesPlaced = ownRejected ? (entry.ownStakesPlaced === true ? true : null) : mergeKnown(entry.ownStakesPlaced, row.ownStakesPlaced);
+  entry.damStakesWinner = damRejected ? (entry.damStakesWinner === true ? true : null) : mergeKnown(entry.damStakesWinner, row.damStakesWinner);
+  entry.damStakesPlaced = damRejected ? (entry.damStakesPlaced === true ? true : null) : mergeKnown(entry.damStakesPlaced, row.damStakesPlaced);
   if (own?.winner) entry.ownStakesWinner = true;
   if (own?.placed) entry.ownStakesPlaced = true;
   if (dam?.winner) entry.damStakesWinner = true;
   if (dam?.placed) entry.damStakesPlaced = true;
   entry.ownBlackType = entry.ownStakesWinner === true || entry.ownStakesPlaced === true || !!own || entry.ownBlackType === true;
   entry.damBlackType = entry.damStakesWinner === true || entry.damStakesPlaced === true || !!dam || entry.damBlackType === true;
-  entry.ownBlackTypeText = own?.text ?? ownText;
-  entry.damBlackTypeText = dam?.text ?? damText;
+  entry.ownBlackTypeText = own?.text ?? (ownRejected ? null : ownText);
+  entry.damBlackTypeText = dam?.text ?? (damRejected ? null : damText);
 }
