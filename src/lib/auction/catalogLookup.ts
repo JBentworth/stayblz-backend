@@ -441,7 +441,7 @@ export async function openIndexedHip(input: { hipIndexId: string; buyerId: strin
     const own = await loadOwnCatalogPage(row).catch(() => null);
     if (!own) return { state: "unavailable", charged: false, ...stripPreview(preview), warnings: ["The official catalog did not return a page."] };
     if (!paywall || owned) return { state: "page", page: withSource(own, row), charged: false };
-    const price = catalogChargeCents();
+    const price = await catalogChargeCents();
     return { state: "preview", ...preview, priceCents: price.amountCents, feeCents: price.feeCents, totalCents: price.totalCents };
   }
   if (paywall && input.unlock && !input.buyerId) return { error: "Sign in to continue.", status: 401 };
@@ -462,11 +462,11 @@ export async function openIndexedHip(input: { hipIndexId: string; buyerId: strin
   const note = prepared.emphasisKnown ? undefined : BLACK_TYPE_NOTE;
   if (!prepared.emphasisKnown || !paywall || owned) return { state: "page", page: withSource(stored.page, row), charged: false, ...(note ? { blackTypeNote: note } : {}) };
   if (!input.unlock) {
-    const price = catalogChargeCents();
+    const price = await catalogChargeCents();
     return { state: "preview", ...preview, priceCents: price.amountCents, feeCents: price.feeCents, totalCents: price.totalCents };
   }
 
-  const price = catalogChargeCents(catalogPriceCents());
+  const price = await catalogChargeCents(catalogPriceCents());
   let payment: { id: string; intent: string } | null = null;
   try {
     const intent = await catalogStripe().authorize({ totalCents: price.totalCents, idempotencyKey: input.idempotencyKey!, hipIndexId: row.id });

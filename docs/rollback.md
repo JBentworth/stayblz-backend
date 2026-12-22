@@ -2,6 +2,12 @@
 
 Pre-merge base is current `main`. The paywall stays off unless `FEATURE_HIP_AI_PAYWALL` is exactly `on`. Win-back stays off unless `FEATURE_PAYWALL_WINBACK` is exactly `on`. Prices are one set for every user: 99 cents a hip, 799 cents for a 10-hip pack, and 999 cents a month. Migrations `migrations/202612290006_hip_ai_paywall.sql` and `migrations/202612290007_hip_ai_checkout.sql` are not applied by deploy. To roll back, leave the flags off. Drop the tables only with the matching `.down.sql` after that API is gone.
 
+# Billing go-live preview
+
+This preview does not change the database. Catalog charges read `billing_settings.fees.card`. A live Stripe key is accepted for catalog pages only while `FEATURE_CATALOG_PAYWALL` is on. `GET /api/pay/processor` adds a readiness block that names whether each Stripe setting is present, and whether a key is test or live, without the value. Invoice JSON adds `livemode` from the invoice `test` flag.
+
+To roll this back, deploy the previous API. Leave `BILLING_PROVIDER` and the Stripe keys as they are unless a separate go-live change set them. Dispute migration `202612120004` is not applied by this preview. Its down file stays `migrations/202612120004_billing_dispute_transfers.down.sql`, and only after `202612140004` is undone.
+
 # Claim Game Gemini dam black type fill
 
 Pre-merge base is current `main`. Unknown first dams can be looked up with Gemini Google Search and stored in `claim_game_pedigree_cache`. The extra cache columns are `migrations/202612290005_claim_game_dam_lookup.sql`. Deploy does not apply them. Actions → "Fill Claim Game dam black type with Gemini" applies the tables and fills. This change does not start that workflow.
