@@ -23,12 +23,13 @@ import {
 } from "./stayblzAiHipAnalysis";
 import {
   hipAnalysisGeminiOn,
+  instantHipGeminiAnalysis,
   readHipGeminiCache,
-  researchHipWithGemini,
   takeHipGeminiUserSlot,
   type HipGeminiAnalysis,
   type HipGeminiFacts,
 } from "./hipAnalysisGemini";
+import { readHipAnalysisJob, startHipAnalysisJob, type HipAnalysisJobView } from "./hipAnalysisJob";
 import { buildRaceBriefing } from "./stayblzAiRaceBriefing";
 import { BillingError } from "./billing/errors";
 import type { User } from "../types";
@@ -752,27 +753,117 @@ async function geminiHipAnswer(input: {
     nominations: input.ground.catalog.parsed?.flags?.length ? input.ground.catalog.parsed.flags.join(", ") : null,
     catalogExcerpt: input.ground.catalog.excerpt || null,
     studFeeOnFile: input.ground.stallion.studFeeOnFile ? input.ground.stallion.studFee : null,
+    stallionName: input.ground.stallion.name || input.fields.sire,
+    stallionPlace: [input.ground.stallion.farm, input.ground.stallion.location].filter(Boolean).join(", ") || null,
+    firstDamText: input.ground.catalog.firstDamText || null,
+    secondDamText: input.ground.catalog.secondDamText || null,
+    unracedOrYearling: input.ground.catalog.unracedOrYearling,
+    saleCompsOnFile:
+      input.ground.saleComps
+        .slice(0, 6)
+        .map((row) => `${row.saleName ?? "Sale"} ${row.saleYear ?? ""} $${row.price}`)
+        .join("; ") || null,
   };
   try {
     const cached = await readHipGeminiCache(facts);
     if (cached) {
       const usage = await usageSnapshot(input.user, "sale_hip_analyze");
-      return withUsage(geminiBody(cached, input.stored, input.ground, input.fields, input.missing, true), usage);
+      return withUsage(
+        { ...geminiBody(cached, input.stored, input.ground, input.fields, input.missing, true), jobStatus: "done", pendingSections: [] },
+        usage,
+      );
     }
-    if (!takeHipGeminiUserSlot(input.user.id)) return null;
-    const live = await researchHipWithGemini(facts);
-    if (!live) return null;
-    const usage = await meterStayblzAiRun(
-      input.user,
-      "sale_hip_analyze",
-      { inputTokens: live.inputTokens, outputTokens: live.outputTokens },
-      live.analysis.model,
-    );
-    return withUsage(geminiBody(live.analysis, input.stored, input.ground, input.fields, input.missing, false), usage);
+    if (!takeHipGeminiUserSlot(input.user.id)) {
+      const instant = instantHipGeminiAnalysis(facts);
+      const usage = await usageSnapshot(input.user, "sale_hip_analyze");
+      return withUsage(
+        { ...geminiBody(instant, input.stored, input.ground, input.fields, input.missing, false), jobStatus: "done", pendingSections: [], source: "catalog" },
+        usage,
+      );
+    }
+    const job = startHipAnalysisJob(input.user.id, facts);
+    const usage = await usageSnapshot(input.user, "sale_hip_analyze");
+    return withUsage(hipJobBody(job, input.stored, input.ground, input.fields, input.missing), usage);
   } catch (error) {
     if (error instanceof StayblzAiUnavailable || error instanceof BillingError) throw error;
     return null;
   }
+}
+
+function hipJobBody(
+  job: HipAnalysisJobView,
+  stored: Awaited<ReturnType<typeof storedSaleHip>>,
+  ground: Awaited<ReturnType<typeof loadHipAnalysisGround>>,
+  fields: Record<string, string | null>,
+  missing: string[],
+) {
+  return {
+    ...geminiBody(job.analysis, stored, ground, fields, missing, job.cached),
+    jobId: job.jobId,
+    jobStatus: job.jobStatus,
+    pendingSections: job.pendingSections,
+  };
+}
+
+const EMPTY_HIP_STORED = {
+  hip: null,
+  sale: null,
+  salesHistory: [] as Row[],
+  priorSales: [] as Row[],
+  catalogText: "",
+  catalogUrl: "",
+  hipNum: null as number | null,
+};
+
+const EMPTY_HIP_GROUND = {
+  catalog: {
+    textOnFile: false,
+    source: null,
+    pageNumber: null,
+    excerpt: "",
+    parsed: null,
+    firstDamText: "",
+    secondDamText: "",
+    subjectRaceText: "",
+    tracksNamed: [] as string[],
+    unracedOrYearling: false,
+  },
+  stallion: {
+    stallionId: "",
+    name: "",
+    farm: null,
+    location: null,
+    region: null,
+    feeCents: null,
+    feeCurrency: null,
+    feeTerms: null,
+    studFee: "",
+    studFeeOnFile: false,
+  },
+  saleComps: [],
+};
+
+export async function hipAnalysisJobStatus(user: User, jobId: string): Promise<Answer> {
+  const job = readHipAnalysisJob(jobId, user.id);
+  if (!job) return { status: 404, body: { error: "That hip analysis is no longer available. Try again.", code: "hip_job_missing" } };
+  const body = {
+    ...geminiBody(job.analysis, EMPTY_HIP_STORED, EMPTY_HIP_GROUND, {}, [], job.cached),
+    jobId: job.jobId,
+    jobStatus: job.jobStatus,
+    pendingSections: job.pendingSections,
+  };
+  if (job.jobStatus === "done" && job.sectionsFound > 0 && !job.cached) {
+    job.cached = true;
+    const usage = await meterStayblzAiRun(
+      user,
+      "sale_hip_analyze",
+      { inputTokens: job.inputTokens, outputTokens: job.outputTokens },
+      job.analysis.model,
+    );
+    return withUsage({ ...body, cached: false }, usage);
+  }
+  const usage = await usageSnapshot(user, "sale_hip_analyze");
+  return withUsage(body, usage);
 }
 
 function regionMatches(row: Row, region: string) {

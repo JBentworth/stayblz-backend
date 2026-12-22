@@ -104,6 +104,18 @@ jobs:
             # Uploads up to 100 MB (chat files, Marketplace/horse videos). nginx's default is 1 MB, which refused every
             # file over 1 MB after the move to EC2 (found 2026-12-09). Kept here so a rebuilt server gets it too.
             # Never fails the deploy; prints what to do when it can't change nginx.
+            # Hip analysis used to wait on one Gemini call past nginx's default 60s read timeout (502/504 on 2026-12-22).
+            # The async path returns quickly; 90s is still the safety net for /api/ai.
+            AI_TIMEOUT_CONF=/etc/nginx/conf.d/stayblz-ai-timeout.conf
+            if sudo -n true 2>/dev/null; then
+              if [ "$(cat "$AI_TIMEOUT_CONF" 2>/dev/null)" != "proxy_read_timeout 90s;" ]; then
+                echo "proxy_read_timeout 90s;" | sudo tee "$AI_TIMEOUT_CONF" >/dev/null || true
+                if sudo nginx -t 2>/dev/null; then sudo systemctl reload nginx || true
+                else sudo rm -f "$AI_TIMEOUT_CONF"; echo "WARNING: nginx rejected the AI read timeout"; fi
+              fi
+            else
+              echo "WARNING: no passwordless sudo, so nginx proxy_read_timeout was not checked."
+            fi
             UPLOADS_CONF=/etc/nginx/conf.d/stayblz-uploads.conf
             if sudo -n true 2>/dev/null; then
               if [ "$(cat "$UPLOADS_CONF" 2>/dev/null)" != "client_max_body_size 110m;" ]; then
