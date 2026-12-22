@@ -21,14 +21,25 @@ import {
   loadHipAnalysisGround,
   STUD_FEE_NOT_ON_FILE,
 } from "./stayblzAiHipAnalysis";
+import {
+  hipAnalysisGeminiOn,
+  readHipGeminiCache,
+  researchHipWithGemini,
+  takeHipGeminiUserSlot,
+  type HipGeminiAnalysis,
+  type HipGeminiFacts,
+} from "./hipAnalysisGemini";
 import { buildRaceBriefing } from "./stayblzAiRaceBriefing";
+import { BillingError } from "./billing/errors";
 import type { User } from "../types";
 import {
   StayblzAiUnavailable,
   assertAccess,
   loadStatus,
+  meterStayblzAiRun,
   runStayblzAi,
   stringList,
+  usageSnapshot,
   type RunUsage,
   type StayblzAiFeature,
 } from "./stayblzAiEngine";
@@ -525,6 +536,17 @@ export async function saleHipAnalyze(user: User, body: Row): Promise<Answer> {
   if (!ground.catalog.textOnFile) missing.push("catalog page text");
   if (!ground.stallion.studFeeOnFile) missing.push(STUD_FEE_NOT_ON_FILE);
   if (!ground.saleComps.length) missing.push("sale comps");
+  if (hipAnalysisGeminiOn()) {
+    const gemini = await geminiHipAnswer({
+      user,
+      fields,
+      stored,
+      ground,
+      missing,
+      saleId: optionalText(body.saleId, 80),
+    });
+    if (gemini) return gemini;
+  }
   const { json, usage } = await runStayblzAi(user, "sale_hip_analyze", hipAnalysisPrompt(), {
     suppliedByMember: fields,
     storedHip: stored.hip,
@@ -603,6 +625,154 @@ export async function saleHipAnalyze(user: User, body: Row): Promise<Answer> {
     },
     usage,
   );
+}
+
+function geminiMarkdown(analysis: HipGeminiAnalysis) {
+  const sales = analysis.familySalesHistory
+    .map((row) => {
+      const price = row.rna ? "RNA" : row.price || "price not sourced";
+      const year = row.year ? ` ${row.year}` : "";
+      const mark = row.sourced ? "" : " (unsourced)";
+      return `- ${row.horse} (${row.relation}): ${row.sale}${year}, ${price}${mark}`;
+    })
+    .join("\n");
+  const why = analysis.estimatedValue.why.map((line) => `- ${line}`).join("\n");
+  const sources = analysis.sources.map((source) => `- ${source.label}: ${source.url}`).join("\n");
+  return [
+    "## Pedigree rundown",
+    analysis.pedigreeRundown,
+    "",
+    "## Race record",
+    analysis.raceRecord,
+    "",
+    "## Sire and stud fee",
+    analysis.sireAndStudFee,
+    "",
+    "## 1st and 2nd dam",
+    analysis.damsBreakdown,
+    "",
+    "## Family sales history",
+    sales || "No sourced family sales were found.",
+    "",
+    "## Estimated value",
+    analysis.estimatedValue.range,
+    `Confidence: ${analysis.estimatedValue.confidence}`,
+    why,
+    sources ? `\n## Sources\n${sources}` : "",
+  ]
+    .filter((line, index, all) => line !== "" || all[index - 1] !== "")
+    .join("\n")
+    .trim();
+}
+
+function geminiBody(
+  analysis: HipGeminiAnalysis,
+  stored: Awaited<ReturnType<typeof storedSaleHip>>,
+  ground: Awaited<ReturnType<typeof loadHipAnalysisGround>>,
+  fields: Record<string, string | null>,
+  missing: string[],
+  cached: boolean,
+) {
+  const markdown = geminiMarkdown(analysis);
+  return {
+    summary: analysis.pedigreeRundown,
+    pedigreeRundown: analysis.pedigreeRundown,
+    pedigreePageRundown: analysis.pedigreeRundown,
+    raceRecord: analysis.raceRecord,
+    sireAndStudFee: analysis.sireAndStudFee,
+    sireAndFee: analysis.sireAndStudFee,
+    damsBreakdown: analysis.damsBreakdown,
+    dams: analysis.damsBreakdown,
+    familySalesHistory: analysis.familySalesHistory,
+    estimatedValue: analysis.estimatedValue,
+    estimatedValueRange: analysis.estimatedValue.range,
+    estimatedValueWhy: analysis.estimatedValue.why,
+    sources: analysis.sources,
+    unsourced: analysis.unsourced,
+    pedigreeSourced: analysis.pedigreeSourced,
+    raceRecordSourced: analysis.raceRecordSourced,
+    sireSourced: analysis.sireSourced,
+    damsSourced: analysis.damsSourced,
+    valueSourced: analysis.valueSourced,
+    markdown,
+    analysis: markdown,
+    sections: [
+      { label: "Pedigree rundown", body: analysis.pedigreeRundown },
+      { label: "Race record", body: analysis.raceRecord },
+      { label: "Sire and stud fee", body: analysis.sireAndStudFee },
+      { label: "1st and 2nd dam", body: analysis.damsBreakdown },
+      { label: "Family sales history", body: analysis.familySalesHistory.map((row) => `${row.horse} ${row.sale}`).join("\n") },
+      { label: "Estimated value", body: analysis.estimatedValue.range },
+    ],
+    source: "gemini",
+    cached,
+    storedHip: stored.hip,
+    saleOnFile: stored.sale,
+    salesHistory: stored.salesHistory,
+    priorSales: stored.priorSales,
+    stallionOnFile: ground.stallion.stallionId
+      ? {
+          stallionId: ground.stallion.stallionId,
+          name: ground.stallion.name,
+          farm: ground.stallion.farm,
+          location: ground.stallion.location,
+          studFee: ground.stallion.studFee,
+          studFeeOnFile: ground.stallion.studFeeOnFile,
+        }
+      : { name: fields.sire, studFee: STUD_FEE_NOT_ON_FILE, studFeeOnFile: false },
+    saleComps: ground.saleComps,
+    catalogPageOnFile: ground.catalog.textOnFile,
+    notChecked: missing,
+  };
+}
+
+async function geminiHipAnswer(input: {
+  user: User;
+  fields: Record<string, string | null>;
+  stored: Awaited<ReturnType<typeof storedSaleHip>>;
+  ground: Awaited<ReturnType<typeof loadHipAnalysisGround>>;
+  missing: string[];
+  saleId: string | null;
+}): Promise<Answer | null> {
+  const facts: HipGeminiFacts = {
+    hipId: input.stored.hip?.id ? String(input.stored.hip.id) : null,
+    saleId: input.stored.sale?.id ? String(input.stored.sale.id) : input.saleId,
+    hipNumber: input.fields.hipNumber,
+    saleName: input.fields.saleName,
+    horseName: input.fields.horseName,
+    sire: input.fields.sire,
+    dam: input.fields.dam,
+    damSire: input.fields.damSire,
+    sex: input.fields.sex,
+    color: input.fields.color,
+    year: input.fields.year,
+    consignor: input.fields.consignor,
+    coveringSire: input.fields.coveringSire,
+    foalingDate: input.ground.catalog.parsed?.foalingDate ?? null,
+    nominations: input.ground.catalog.parsed?.flags?.length ? input.ground.catalog.parsed.flags.join(", ") : null,
+    catalogExcerpt: input.ground.catalog.excerpt || null,
+    studFeeOnFile: input.ground.stallion.studFeeOnFile ? input.ground.stallion.studFee : null,
+  };
+  try {
+    const cached = await readHipGeminiCache(facts);
+    if (cached) {
+      const usage = await usageSnapshot(input.user, "sale_hip_analyze");
+      return withUsage(geminiBody(cached, input.stored, input.ground, input.fields, input.missing, true), usage);
+    }
+    if (!takeHipGeminiUserSlot(input.user.id)) return null;
+    const live = await researchHipWithGemini(facts);
+    if (!live) return null;
+    const usage = await meterStayblzAiRun(
+      input.user,
+      "sale_hip_analyze",
+      { inputTokens: live.inputTokens, outputTokens: live.outputTokens },
+      live.analysis.model,
+    );
+    return withUsage(geminiBody(live.analysis, input.stored, input.ground, input.fields, input.missing, false), usage);
+  } catch (error) {
+    if (error instanceof StayblzAiUnavailable || error instanceof BillingError) throw error;
+    return null;
+  }
 }
 
 function regionMatches(row: Row, region: string) {
