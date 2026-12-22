@@ -1,3 +1,9 @@
+# Claim Game black type fill and pedigree cache
+
+Pre-merge base is `cursor/claim-game-black-type-coverage-78f1`. Stored finishes, stored FormFav recent starts, and PedigreeQuery fill own and first-dam black type. The cache table is `migrations/202612290003_claim_game_pedigree_cache.sql`. Deploy does not apply it. Actions → "Fill Claim Game black type" applies the tables and fills. This change does not start that workflow.
+
+To roll this back, deploy the previous API. If the cache table was applied, drop it only with `migrations/202612290003_claim_game_pedigree_cache.down.sql` after that API is gone.
+
 # Claim Game black type from stored stakes finishes
 
 Pre-merge `main` on 2026-12-22 was `e1bacc0`. The board reads stored FormFav and racing stakes finishes for own and first-dam black type, and an unknown stored black-type row no longer hides a result already on the entry. No migration.
