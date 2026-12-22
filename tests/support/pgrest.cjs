@@ -408,6 +408,8 @@ const MIGRATIONS = [
   "202612290003_hip_ai_analysis.sql",
   // Not applied to production. Claim Game pedigree cache so black-type fills persist.
   "202612290004_claim_game_pedigree_cache.sql",
+  // Not applied to production. Permanent Gemini dam-lookup fields on the pedigree cache.
+  "202612290005_claim_game_dam_lookup.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */
