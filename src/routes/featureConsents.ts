@@ -34,7 +34,7 @@ router.post(
       const meta = consentRequestMeta(req);
       const saved = await acceptPaidFeatureConsent({
         userId: me(req).id,
-        stableId: st(req).id,
+        stableId: st(req).id || null,
         body: req.body ?? {},
         ip: meta.ip,
         userAgent: meta.userAgent,

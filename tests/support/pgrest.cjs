@@ -396,6 +396,8 @@ const MIGRATIONS = [
   "202612280011_entries_ahead.sql",
   // Not applied to production. Stayblz Data Results archive. Reads no-op without it.
   "202612280012_results_archive.sql",
+  // Not applied to production. Live web horse lookup consent and per-lookup charges.
+  "202612280013_horse_web_lookup.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */

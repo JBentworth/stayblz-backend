@@ -15,6 +15,8 @@ import {
 import type { ClaimValue } from "./claimGameValue";
 import { foldHorse, sexFromRaceConditions, storedRunnerFacts, type StoredRunnerFacts } from "./entriesEnrich";
 import { ensurePedigreeCacheLoaded, pedigreeFactFor, type PedigreeFact } from "./claimPedigreeEnrich";
+import { listAheadCards, type AheadCard } from "./entriesAhead";
+import { indexedMeetings } from "./formFavIndex";
 
 /**
  * Stayblz Claim Game. $99/month is Stayblz's own price for this subscription.
@@ -531,18 +533,107 @@ async function rows(table: string, build: (query: ReturnType<typeof supabase.fro
   return { rows: (result.data ?? []) as Row[], missing: false };
 }
 
+function aheadMemoryRow(card: AheadCard): Row {
+  return {
+    race_date: card.date,
+    code: card.code,
+    track_slug: card.slug,
+    country: card.country,
+    track_name: card.track,
+    races: card.races,
+    fetched_at: new Date(card.at).toISOString(),
+  };
+}
+
+function aheadRowKey(row: Row) {
+  return `${String(row.code ?? "")}|${String(row.track_slug ?? "")}|${dayOf(row.race_date) ?? ""}`;
+}
+
+/** Memory wins on the same track and day. A card that only exists in one place is kept. */
+function mergeAheadRows(stored: Row[], memory: Row[]) {
+  const byKey = new Map<string, Row>();
+  for (const row of stored) byKey.set(aheadRowKey(row), row);
+  for (const row of memory) {
+    const key = aheadRowKey(row);
+    if (key === "||" || key.startsWith("|") || key.endsWith("|")) continue;
+    byKey.set(key, row);
+  }
+  return [...byKey.values()];
+}
+
 /** Entries-ahead cards are optional until BE #202's migration is applied. Never fail the board. */
 async function loadAheadCards(today: string, through: string) {
+  let stored = { rows: [] as Row[], missing: true };
   try {
-    return await rows("entries_ahead_cards", (query) => query.select(AHEAD_COLUMNS).gte("race_date", today).lte("race_date", through).limit(2000));
+    stored = await rows("entries_ahead_cards", (query) => query.select(AHEAD_COLUMNS).gte("race_date", today).lte("race_date", through).limit(2000));
   } catch (error) {
     if (schemaMissing(error as { code?: string; message?: string })) {
       warnOnce("claim-game-entries_ahead_cards", "[claim-game] entries_ahead_cards is not available yet.");
     } else {
       warnOnce("claim-game-entries_ahead_cards-error", "[claim-game] entries_ahead_cards could not be read.");
     }
-    return { rows: [] as Row[], missing: true };
   }
+  const memory = listAheadCards(today, through).map(aheadMemoryRow);
+  return { rows: mergeAheadRows(stored.rows, memory), missing: stored.missing && memory.length === 0 };
+}
+
+/** Upcoming FormFav index meetings, used when the catalog entries have not been written yet. */
+function indexWindowRows(today: string, through: string) {
+  const cards: Row[] = [];
+  const entries: Row[] = [];
+  for (let date = today; date <= through; date = addDays(date, 1)) {
+    const meetings = indexedMeetings(date);
+    if (!meetings?.length) continue;
+    for (const meeting of meetings) {
+      if (!meeting.slug || (meeting.country !== "us" && meeting.country !== "ca")) continue;
+      for (const race of meeting.races) {
+        if (!Number.isInteger(race.number) || race.abandoned || closedStatus(race.status, race.abandoned)) continue;
+        const price = wholePrice(race.claimingPrice);
+        cards.push({
+          code: meeting.code,
+          race_date: date,
+          slug: meeting.slug,
+          race_number: race.number,
+          track: meeting.track,
+          status: race.status,
+          abandoned: false,
+          claiming: price != null ? `$${price.toLocaleString("en-US")}` : null,
+          race_class: race.raceClass ?? null,
+          race_name: race.name ?? null,
+          conditions: null,
+          condition: null,
+          details: price != null ? { claimingPrice: price } : {},
+          prize_money: race.purse ?? null,
+          country: meeting.country,
+          start_time: race.startTime,
+          distance: race.distance ?? null,
+          timezone: "America/New_York",
+        });
+        for (const runner of race.runners) {
+          if (!runner.name || runner.scratched) continue;
+          const runnerPrice = wholePrice(runner.claimingPrice);
+          entries.push({
+            horse_key: `index|${meeting.code}|${runner.name.trim().toLowerCase()}`,
+            horse_name: runner.name,
+            race_date: date,
+            code: meeting.code,
+            slug: meeting.slug,
+            race_number: race.number,
+            scratched: false,
+            details: runnerPrice != null ? { claimingPrice: runnerPrice } : {},
+            sire: null,
+            dam: null,
+            sex: null,
+            age: null,
+            program: runner.number != null ? String(runner.number) : null,
+            jockey_name: runner.jockey,
+            trainer_name: runner.trainer,
+          });
+        }
+      }
+    }
+  }
+  return { cards, entries };
 }
 
 const IN_BATCH = 100;
@@ -1853,6 +1944,7 @@ async function readBriefs(today: string, through: string) {
 }
 
 async function readWatch(userId: string) {
+  if (!userId) return { rows: [] as Row[], missing: false };
   return cachedClaimRead(watchCache, watchInflight, userId, () =>
     rows("claim_game_watchlist", (query) => query.select(WATCH_COLUMNS).eq("user_id", userId).limit(500)),
   );
@@ -1932,7 +2024,8 @@ function startBoardBuild(
   const pending = boardInflight.get(cacheKey);
   if (pending) return pending;
   const job = buildSharedBoard(userId, filters, today, through, loadValueWindow, boardValueFromRow).then((shared) => {
-    boardCache.set(cacheKey, shared);
+    if (shared.entries.length > 0) boardCache.set(cacheKey, shared);
+    else boardCache.delete(cacheKey);
     return shared;
   }).finally(() => {
     if (boardInflight.get(cacheKey) === job) boardInflight.delete(cacheKey);
@@ -1947,9 +2040,8 @@ async function sharedBoard(userId: string, filters: BoardFilters, today: string,
   const cacheKey = boardCacheKey(today, cacheThrough, filters.reportId);
   const cached = claimCacheOn() ? boardCache.get(cacheKey) : undefined;
   const age = cached ? Date.now() - cached.at : Infinity;
-  const fresh = !!cached && cached.generation === valueCacheGeneration() && age <= BOARD_TTL_MS;
-  if (fresh && cached) return cached;
-  if (cached && age <= BOARD_STALE_MS) {
+  if (cached && cached.entries.length > 0 && cached.generation === valueCacheGeneration() && age <= BOARD_TTL_MS) return cached;
+  if (cached && cached.entries.length > 0 && age <= BOARD_STALE_MS) {
     void startBoardBuild(userId, filters, today, cacheThrough, cacheKey, loadValueWindow, boardValueFromRow).catch(() => undefined);
     return cached;
   }
@@ -2047,12 +2139,27 @@ async function buildSharedBoard(
     reportOnly ? emptyRead : rows("formfav_entries", (query) => query.select(ENTRY_COLUMNS).gte("race_date", today).lte("race_date", through).limit(8000)),
     reportOnly ? emptyRead : rows("racing_days", (query) => query.select(DAY_COLUMNS).gte("race_date", today).lte("race_date", through).eq("status", "published").limit(400)),
     reportOnly ? emptyRead : rows("claim_game_scout_briefs", (query) => query.select(BRIEF_COLUMNS).gte("race_date", today).lte("race_date", through).limit(500)),
-    rows("claim_game_watchlist", (query) => query.select(WATCH_COLUMNS).eq("user_id", userId).limit(500)),
+    userId
+      ? rows("claim_game_watchlist", (query) => query.select(WATCH_COLUMNS).eq("user_id", userId).limit(500))
+      : Promise.resolve(emptyRead),
     reportOnly ? emptyRead : loadAheadCards(today, through),
     valuePromise,
     pedigreePromise.then(() => null),
   ]);
   if ((!reportOnly && briefsResult.missing) || watchResult.missing) throw new ClaimGameUnavailable();
+  if (!reportOnly && entries.rows.length === 0) {
+    const indexed = indexWindowRows(today, through);
+    if (indexed.entries.length) {
+      entries.rows = indexed.entries;
+      const seen = new Set(cards.rows.map((card) => `${card.code}|${dayOf(card.race_date)}|${card.slug}|${card.race_number}`));
+      for (const card of indexed.cards) {
+        const key = `${card.code}|${dayOf(card.race_date)}|${card.slug}|${card.race_number}`;
+        if (seen.has(key)) continue;
+        cards.rows.push(card);
+        seen.add(key);
+      }
+    }
+  }
 
   const cardByRace = new Map<string, Row>();
   for (const card of cards.rows) {

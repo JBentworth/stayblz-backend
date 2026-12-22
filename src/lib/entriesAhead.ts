@@ -461,6 +461,27 @@ function rememberCard(card: AheadCard) {
   cards.set(cardKey(card.slug, card.date, card.code), card);
 }
 
+/** Cards already in memory for this date window, including a card whose database write has not landed. */
+export function listAheadCards(from: string, to: string): AheadCard[] {
+  if (!DAY.test(from) || !DAY.test(to) || from > to) return [];
+  const out: AheadCard[] = [];
+  for (const card of cards.values()) {
+    if (card.date < from || card.date > to || !card.races.length) continue;
+    out.push(card);
+  }
+  out.sort((a, b) => a.date.localeCompare(b.date) || a.track.localeCompare(b.track) || a.slug.localeCompare(b.slug) || a.code.localeCompare(b.code));
+  return out;
+}
+
+async function invalidateClaimBoard() {
+  try {
+    const { clearClaimBoardCache } = await import("./claimGame.js");
+    clearClaimBoardCache();
+  } catch {
+    // The entries refresh still finishes when the board cache cannot be cleared.
+  }
+}
+
 function meetingsOn(date: string) {
   const rows = [...cards.values()].filter((card) => card.date === date && card.races.length);
   rows.sort((a, b) => (a.races[0]?.startTime ?? a.date).localeCompare(b.races[0]?.startTime ?? b.date) || a.track.localeCompare(b.track));
@@ -948,19 +969,52 @@ async function run(): Promise<RefreshStats> {
     stats.finishedAt = clock().toISOString();
     return stats;
   }
-  const today = entriesAheadToday();
-  for (const [key, card] of [...cards.entries()]) if (card.date < today) cards.delete(key);
-  for (const date of [...scans.keys()]) if (date < today) scans.delete(date);
-  await forgetStoredBefore(today);
-  await loadStored(today, shift(today, ENTRIES_AHEAD_HARD_CAP));
-  let empty = 0;
-  let failed = 0;
-  const fetches = { cards: 0 };
-  for (let step = 0; step <= ENTRIES_AHEAD_HARD_CAP; step++) {
-    const date = shift(today, step);
-    if (indexFresh(date)) {
-      const count = scans.get(date)?.count ?? 0;
-      if (count > 0) {
+  try {
+    const today = entriesAheadToday();
+    for (const [key, card] of [...cards.entries()]) if (card.date < today) cards.delete(key);
+    for (const date of [...scans.keys()]) if (date < today) scans.delete(date);
+    await forgetStoredBefore(today);
+    await loadStored(today, shift(today, ENTRIES_AHEAD_HARD_CAP));
+    let empty = 0;
+    let failed = 0;
+    const fetches = { cards: 0 };
+    for (let step = 0; step <= ENTRIES_AHEAD_HARD_CAP; step++) {
+      const date = shift(today, step);
+      if (indexFresh(date)) {
+        const count = scans.get(date)?.count ?? 0;
+        if (count > 0) {
+          empty = 0;
+          stats.daysWithMeetings += 1;
+          stats.furthestDate = date;
+        } else {
+          empty += 1;
+        }
+        if (step >= ENTRIES_AHEAD_MIN_DAYS && empty >= ENTRIES_AHEAD_EMPTY_STOP) break;
+        continue;
+      }
+      const html = await pull(`${ORIGIN}/entries-results/${date}`);
+      stats.indexFetches += 1;
+      if (!html) {
+        failed += 1;
+        scans.set(date, { at: clock().getTime(), ok: false, count: scans.get(date)?.count ?? 0 });
+        if (failed >= FAIL_STOP && step >= ENTRIES_AHEAD_MIN_DAYS) break;
+        continue;
+      }
+      failed = 0;
+      const tracks = parseEntriesDay(html, date);
+      const scan: Scan = { at: clock().getTime(), ok: true, count: tracks.length };
+      scans.set(date, scan);
+      await persistScan(date, scan);
+      const listed = new Set(tracks.map((track) => track.slug));
+      // A page without the tracks heading is not an empty day. Leave the cards already stored.
+      if (/<h2>\s*Tracks\s*<\/h2>/i.test(html)) {
+        for (const [key, card] of [...cards.entries()]) {
+          if (card.date === date && card.source === "hrn" && !listed.has(card.slug)) cards.delete(key);
+        }
+      }
+      await mapPool(tracks, (track) => fetchCard(track, date, fetches));
+      stats.cardFetches = fetches.cards;
+      if (tracks.length) {
         empty = 0;
         stats.daysWithMeetings += 1;
         stats.furthestDate = date;
@@ -968,43 +1022,14 @@ async function run(): Promise<RefreshStats> {
         empty += 1;
       }
       if (step >= ENTRIES_AHEAD_MIN_DAYS && empty >= ENTRIES_AHEAD_EMPTY_STOP) break;
-      continue;
     }
-    const html = await pull(`${ORIGIN}/entries-results/${date}`);
-    stats.indexFetches += 1;
-    if (!html) {
-      failed += 1;
-      scans.set(date, { at: clock().getTime(), ok: false, count: scans.get(date)?.count ?? 0 });
-      if (failed >= FAIL_STOP && step >= ENTRIES_AHEAD_MIN_DAYS) break;
-      continue;
-    }
-    failed = 0;
-    const tracks = parseEntriesDay(html, date);
-    const scan: Scan = { at: clock().getTime(), ok: true, count: tracks.length };
-    scans.set(date, scan);
-    await persistScan(date, scan);
-    const listed = new Set(tracks.map((track) => track.slug));
-    // A page without the tracks heading is not an empty day. Leave the cards already stored.
-    if (/<h2>\s*Tracks\s*<\/h2>/i.test(html)) {
-      for (const [key, card] of [...cards.entries()]) {
-        if (card.date === date && card.source === "hrn" && !listed.has(card.slug)) cards.delete(key);
-      }
-    }
-    await mapPool(tracks, (track) => fetchCard(track, date, fetches));
-    stats.cardFetches = fetches.cards;
-    if (tracks.length) {
-      empty = 0;
-      stats.daysWithMeetings += 1;
-      stats.furthestDate = date;
-    } else {
-      empty += 1;
-    }
-    if (step >= ENTRIES_AHEAD_MIN_DAYS && empty >= ENTRIES_AHEAD_EMPTY_STOP) break;
+    await refreshExtraCards();
+    await enrichCards();
+    stats.finishedAt = clock().toISOString();
+    return stats;
+  } finally {
+    await invalidateClaimBoard();
   }
-  await refreshExtraCards();
-  await enrichCards();
-  stats.finishedAt = clock().toISOString();
-  return stats;
 }
 
 /** One scan at a time. A second caller shares the scan already running. */
