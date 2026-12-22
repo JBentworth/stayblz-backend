@@ -411,6 +411,7 @@ const MIGRATIONS = [
   // Not applied to production. Permanent Gemini dam-lookup fields on the pedigree cache.
   "202612290005_claim_game_dam_lookup.sql",
   "202612290006_hip_ai_paywall.sql",
+  "202612290007_hip_ai_checkout.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */

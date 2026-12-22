@@ -73,7 +73,13 @@ export function featureFlags() {
     resultsArchive: resultsArchiveOn(),
     hipAnalysisGemini: hipAnalysisGeminiOn(),
     hipAiPaywall: hipAiPaywallOn(),
+    paywallWinback: paywallWinbackOn(),
   };
+}
+
+/** Off unless the value is exactly "on". Paywall win-back stays quiet otherwise. */
+export function paywallWinbackOn() {
+  return (process.env.FEATURE_PAYWALL_WINBACK ?? "").trim() === "on";
 }
 
 /** Off unless the value is exactly "on". Analyze Hip stays open otherwise. */

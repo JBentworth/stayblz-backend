@@ -168,6 +168,7 @@ app.use((req, res, next) => {
   if (req.path === "/api/nominations/mail/postgrid") return next();
   if (req.path === "/api/plaid/webhook") return next();
   if (req.path === "/api/sms/webhook") return next();
+  if (req.path === "/api/ai/hip-analysis/webhook") return next();
   if (req.path === "/api/alerts/sms/inbound") return next();
   smallJson(req, res, next);
 });

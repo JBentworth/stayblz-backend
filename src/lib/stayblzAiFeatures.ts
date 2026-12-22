@@ -33,6 +33,7 @@ import {
 } from "./hipAnalysisGemini";
 import { readHipAnalysisJob, startHipAnalysisJob, type HipAnalysisJobView } from "./hipAnalysisJob";
 import { hipAiOffer, hipAiPaywallOn, noteHipAiEvent, redactHipAiBody, refundHipAiFailure, rememberHipAiViewer, settleHipAiSuccess } from "./hipAiPaywall";
+import { recordHipAiAnalysis } from "./hipAiValue";
 import { buildRaceBriefing } from "./stayblzAiRaceBriefing";
 import { BillingError } from "./billing/errors";
 import type { User } from "../types";
@@ -833,6 +834,7 @@ async function geminiHipAnswer(input: {
     }
     const cached = await readHipGeminiCache(facts);
     if (cached) {
+      if (hipKey) await recordHipAiAnalysis(input.user.id, hipKey, true);
       if (hipAiPaywallOn() && hipKey) await settleHipAiSuccess(input.user.id, hipKey, facts.saleId ?? "");
       const usage = await usageSnapshot(input.user, "sale_hip_analyze");
       return withUsage(
@@ -935,6 +937,7 @@ export async function hipAnalysisJobStatus(user: User, jobId: string): Promise<A
   };
   const hipKey = job.hipId;
   if (hipAiPaywallOn() && hipKey) rememberHipAiViewer({ id: user.id, emailVerified: user.emailVerified === true });
+  if (hipKey && job.jobStatus === "done" && job.sectionsFound > 0) await recordHipAiAnalysis(user.id, hipKey, job.cached);
   if (hipAiPaywallOn() && hipKey && job.jobStatus === "done") {
     if (job.sectionsFound > 0) await settleHipAiSuccess(user.id, hipKey, job.saleId);
     else await refundHipAiFailure(user.id, hipKey);

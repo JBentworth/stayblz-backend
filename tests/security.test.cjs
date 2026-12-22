@@ -49,6 +49,7 @@ const PUBLIC_ROUTES = [
   'GET /api/health', // uptime check (Render + the website's offline notice)
   'GET /api/db-health', // database reachable yes/no, no details
   'GET /api/status', // public /status page
+  'POST /api/ai/hip-analysis/webhook', // Stripe test webhook; signature-checked, grants nothing without a verified test event
   'POST /api/auth/login',
   'POST /api/auth/signup',
   'POST /api/auth/resend',
