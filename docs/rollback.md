@@ -4,6 +4,12 @@ Pre-merge base is current `main`. Stored finishes, stored FormFav recent starts,
 
 To roll this back, deploy the previous API. If the cache table was applied, drop it only with `migrations/202612290004_claim_game_pedigree_cache.down.sql` after that API is gone.
 
+# Claim Game black type cataloguing rules
+
+Pre-merge `main` on 2026-12-22 was `63be4df`. Stored finishes count as black type only for graded, Group, Listed, and qualifying North American open stakes. Turf Paradise links to `https://turfparadise.org/`. No migration. Stored black-type rows written under the old rule are not rewritten by deploy.
+
+To roll this back, deploy `63be4df` and reload. No tables change.
+
 # Claim Game black type from stored stakes finishes
 
 Pre-merge `main` on 2026-12-22 was `e1bacc0`. The board reads stored FormFav and racing stakes finishes for own and first-dam black type, and an unknown stored black-type row no longer hides a result already on the entry. No migration.

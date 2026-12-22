@@ -46,18 +46,67 @@ export interface RunnerEnrichment {
  * A race name alone, or a line that only says the horse was entered, does not.
  * The returned text is the source line, trimmed, never a generated label.
  */
+const GRADED_OR_LISTED = /\[(?:G[123]|L R?|L)\]|\b(?:G|Grade|Group)\s*[1-3]\b|\bListed\b|\b(?:G1|G2|G3)\b/i;
+const EXCLUDED_BLACK_TYPE = /\b(?:maiden|mdn|claiming|optional claiming|starter|novice|nursery|seller|selling|virtual|awc)\b/i;
+const HANDICAP_RACE = /\bhandicap\b|\bH\.(?:\s|$|\[)/i;
+const STAKES_NAME = /\bstakes\b|\bS\.(?:\s|$|\[)/i;
+const NORTH_AMERICA = /^(?:us|usa|ca|can|united states|canada)$/i;
+
+function raceText(raceName: unknown, raceClass: unknown) {
+  return `${typeof raceName === "string" ? raceName : ""} ${typeof raceClass === "string" ? raceClass : ""}`.replace(/\s+/g, " ").trim();
+}
+
+function northAmerica(country: unknown, track: unknown) {
+  const place = `${typeof country === "string" ? country : ""} ${typeof track === "string" ? track : ""}`.trim();
+  if (!place) return null;
+  if (NORTH_AMERICA.test(String(country ?? "").trim())) return true;
+  if (/\b(?:US|USA|CAN|Canada|United States)\b/i.test(place)) return true;
+  if (typeof country === "string" && country.trim() && !NORTH_AMERICA.test(country.trim())) return false;
+  if (/\b(?:wolverhampton|lingfield|kempton|southwell|newcastle|dundalk|leopardstown|curragh|fairyhouse|newmarket|ascot|york|doncaster|goodwood|haydock|sandown|cheltenham|aintree|wol|awc)\b/i.test(place)) return false;
+  if (/\((?:AW|IRE|GB)\)/i.test(place)) return false;
+  return null;
+}
+
+/**
+ * Whether a stored race is black type under cataloguing rules.
+ * Graded, Group, and Listed races count. In North America a qualifying open
+ * stakes also counts. Starter, novice, maiden, claiming, optional claiming,
+ * non-listed handicaps and nurseries, and virtual races do not.
+ * Outside North America only Group or Listed counts. A race the stored
+ * fields cannot classify stays unknown.
+ */
+export function blackTypeRace(input: {
+  raceName?: unknown;
+  raceClass?: unknown;
+  country?: unknown;
+  track?: unknown;
+}): "yes" | "no" | "unknown" {
+  const text = raceText(input.raceName, input.raceClass);
+  if (!text) return "unknown";
+  if (/\b(?:virtual|awc)\b/i.test(text)) return "no";
+  const graded = GRADED_OR_LISTED.test(text);
+  if (graded) return "yes";
+  if (EXCLUDED_BLACK_TYPE.test(text)) return "no";
+  if (HANDICAP_RACE.test(text)) return "no";
+  const region = northAmerica(input.country, input.track);
+  if (region === false) return "no";
+  if (STAKES_NAME.test(text) && region === true) return "yes";
+  if (STAKES_NAME.test(text) && region == null) return "unknown";
+  return "no";
+}
+
 export function blackTypeCredential(value: unknown): string | null {
   const text = typeof value === "string" ? value.replace(/\s+/g, " ").trim() : "";
   if (!text || /^no black type listed/i.test(text)) return null;
   if (/\b(entered|entry only|nominated)\b/i.test(text) && !/\b(1st|2nd|3rd|won|winner|placed)\b/i.test(text)) return null;
   const placed = /\b(2nd|3rd|second|third|placed)\b/i.test(text);
   const won = /\b(1st|won|wins|winner)\b/i.test(text);
-  const graded = /\[(?:G[123]|L\d?)\]/i.test(text);
+  const graded = GRADED_OR_LISTED.test(text);
   const catalogStakes = /\bS\.(?:\s|$|\[)/.test(text);
   const stakesWord = /\b(?:stakes|handicap)\b|\bS\.|\bH\.|\bG[1-3]\b|\bListed\b/i.test(text);
-  if ((placed || won) && (stakesWord || graded || catalogStakes)) return text.slice(0, 400);
-  if (graded || catalogStakes) return text.slice(0, 400);
-  return null;
+  if (!((placed || won) && (stakesWord || graded || catalogStakes)) && !(graded || catalogStakes)) return null;
+  if (blackTypeRace({ raceName: text, raceClass: text }) === "no") return null;
+  return text.slice(0, 400);
 }
 
 /** Winner and placed are separate. A catalog stakes line with no placing word is a win. */
@@ -523,8 +572,6 @@ async function selectAllIn(table: string, column: string, values: Array<string |
   return rows;
 }
 
-const STAKES_RACE = /\bstakes\b|\bG[1-3]\b|\bgrade\b|\blisted\b|\bfuturity\b|invitational|breeders'?\s*cup|\bderby\b|\boaks\b/i;
-
 function finishWord(position: number) {
   if (position === 1) return "1st";
   if (position === 2) return "2nd";
@@ -532,17 +579,17 @@ function finishWord(position: number) {
   return null;
 }
 
-export function stakesFinishFromStart(position: unknown, raceClass: unknown, raceName: unknown) {
-  return stakesFinishText(position, raceClass, raceName);
+export function stakesFinishFromStart(position: unknown, raceClass: unknown, raceName: unknown, country?: unknown, track?: unknown) {
+  return stakesFinishText(position, raceClass, raceName, country, track);
 }
 
-function stakesFinishText(position: unknown, raceClass: unknown, raceName: unknown) {
+function stakesFinishText(position: unknown, raceClass: unknown, raceName: unknown, country?: unknown, track?: unknown) {
   const place = Number(position);
   const word = Number.isInteger(place) ? finishWord(place) : null;
   if (!word) return null;
+  if (blackTypeRace({ raceName, raceClass, country, track }) !== "yes") return null;
   const named = textOrNull(raceName);
   const klass = textOrNull(raceClass);
-  if (!STAKES_RACE.test(`${named ?? ""} ${klass ?? ""}`)) return null;
   const candidates = [
     named ? `${word} ${named}` : null,
     named && klass ? `${word} ${named} ${klass}` : null,
@@ -552,13 +599,21 @@ function stakesFinishText(position: unknown, raceClass: unknown, raceName: unkno
     const text = blackTypeCredential(line);
     if (text) return text;
   }
-  return null;
+  return named ? `${word} ${named}`.slice(0, 400) : null;
 }
 
 type RaceBlackType = { text: string; winner: boolean; placed: boolean };
 
+function finishKind(text: string | null) {
+  if (!text) return null;
+  const placed = /^3rd\b|^2nd\b/i.test(text);
+  const won = /^1st\b/i.test(text);
+  if (!placed && !won) return blackTypeKind(text);
+  return { text, winner: won, placed };
+}
+
 function rememberRaceBlack(map: Map<string, RaceBlackType>, name: string, text: string | null) {
-  const kind = blackTypeKind(text);
+  const kind = finishKind(text);
   if (!kind) return;
   const key = fold(name);
   const prev = map.get(key);
@@ -592,14 +647,14 @@ export async function storedRaceBlackType(names: string[]) {
       : [];
     const raceIds = [...new Set(starts.map((row) => Number(row.race_id)).filter((id) => Number.isInteger(id)))];
     const races = raceIds.length
-      ? await selectAllIn("formfav_races", "id", raceIds, "id,race_class,race_name")
+      ? await selectAllIn("formfav_races", "id", raceIds, "id,race_class,race_name,country,track")
       : [];
     const raceById = new Map(races.map((row) => [Number(row.id), row]));
     for (const start of starts) {
       const name = idToName.get(Number(start.horse_id));
       const race = raceById.get(Number(start.race_id));
       if (!name || !race) continue;
-      rememberRaceBlack(found, name, stakesFinishText(start.position, race.race_class, race.race_name));
+      rememberRaceBlack(found, name, stakesFinishText(start.position, race.race_class, race.race_name, race.country, race.track));
     }
   } catch {
     // FormFav history is optional.
@@ -613,12 +668,12 @@ export async function storedRaceBlackType(names: string[]) {
       if (id && name) idToName.set(id, name);
     }
     const history = idToName.size
-      ? await selectAllIn("racing_horse_history", "horse_id", [...idToName.keys()], "horse_id,finish_position,race_name,race_type")
+      ? await selectAllIn("racing_horse_history", "horse_id", [...idToName.keys()], "horse_id,finish_position,race_name,race_type,track_name")
       : [];
     for (const row of history) {
       const name = idToName.get(String(row.horse_id ?? ""));
       if (!name) continue;
-      rememberRaceBlack(found, name, stakesFinishText(row.finish_position, row.race_type, row.race_name));
+      rememberRaceBlack(found, name, stakesFinishText(row.finish_position, row.race_type, row.race_name, null, row.track_name));
     }
   } catch {
     // Racing history is optional.

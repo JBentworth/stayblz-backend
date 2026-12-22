@@ -182,7 +182,7 @@ export async function storedFormRecentBlackType(names: string[]) {
           for (const start of starts) {
             if (!start || typeof start !== "object") continue;
             const item = start as Record<string, unknown>;
-            const text = stakesFinishFromStart(item.position, item.raceClass, item.raceName);
+            const text = stakesFinishFromStart(item.position, item.raceClass, item.raceName, item.country, item.track);
             const kind = blackTypeKind(text);
             if (!kind) continue;
             const key = nameKey(name);

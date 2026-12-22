@@ -63,6 +63,11 @@ test("Mahoning Valley matches the stored hub name, and Belmont keeps its stored 
   assert.equal(trainers.tracksMatch("Belmont Park", "Turfway Park"), false);
 });
 
+test("Turf Paradise uses the live official site, not the domain-for-sale page", () => {
+  const hub = require("../src/data/nominationHubTracks.json").find((row) => row.id === "turf-paradise-race-course");
+  assert.equal(hub.website, "https://turfparadise.org/");
+});
+
 test("signed-out visitors and a flag that is not on cannot read track trainers", async () => {
   const previous = process.env.FEATURE_CLAIM_GAME_TRACK_TRAINERS;
   try {
