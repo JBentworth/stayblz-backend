@@ -1,3 +1,9 @@
+# Claim Game walkthrough polish
+
+Pre-merge base is current `main`. The Claim Game board keeps one runner when the same race lists a horse with and without a country suffix, lists each sire once, fills or clears black-type flags from stored stakes text, sanitizes Windows-1252 bytes, collapses repeated race text, and keeps sex/age stable from age. A refreshed board still answers from the last in-memory build while the next build runs. No migration.
+
+To roll this back, deploy the previous API.
+
 # Analyze Hip paywall
 
 Pre-merge base is current `main`. The paywall stays off unless `FEATURE_HIP_AI_PAYWALL` is exactly `on`. Win-back stays off unless `FEATURE_PAYWALL_WINBACK` is exactly `on`. Prices are one set for every user: 99 cents a hip, 799 cents for a 10-hip pack, and 999 cents a month. Migrations `migrations/202612290007_hip_ai_paywall.sql` and `migrations/202612290008_hip_ai_checkout.sql` are not applied by deploy. To roll back, leave the flags off. Drop the tables only with the matching `.down.sql` after that API is gone.

@@ -5,7 +5,7 @@
  */
 import { supabase } from "./supabase";
 import { schemaMissing, warnOnce } from "./schemaGap";
-import { blackTypeKind, foldHorse } from "./entriesEnrich";
+import { blackTypeKind, foldHorse, horseNameKey } from "./entriesEnrich";
 
 type Row = Record<string, unknown>;
 
@@ -24,7 +24,11 @@ export type HorseBlackType = {
 const TABLE = "claim_game_horse_black_type";
 
 function horseKey(name: string) {
-  return foldHorse(name).slice(0, 180);
+  return (horseNameKey(name) || foldHorse(name)).slice(0, 180);
+}
+
+function horseKeys(name: string) {
+  return [...new Set([horseKey(name), foldHorse(name).slice(0, 180)].filter((key) => key.length >= 2))];
 }
 
 function flag(value: unknown): boolean | null {
@@ -105,7 +109,7 @@ async function readBlackTypePages(apply: (query: any) => any) {
 }
 
 export async function readHorseBlackType(names: string[]): Promise<Map<string, HorseBlackType> | "missing"> {
-  const keys = [...new Set(names.map(horseKey).filter((key) => key.length >= 2))];
+  const keys = [...new Set(names.flatMap(horseKeys))];
   const found = new Map<string, HorseBlackType>();
   if (!keys.length) return found;
   try {
@@ -119,7 +123,11 @@ export async function readHorseBlackType(names: string[]): Promise<Map<string, H
       }
       for (const row of page.rows) {
         const item = fromRow(row);
-        if (item.horseKey && wanted.has(item.horseKey)) found.set(item.horseKey, item);
+        const compact = horseNameKey(item.horseName);
+        if (item.horseKey && (wanted.has(item.horseKey) || (compact && wanted.has(compact)))) {
+          found.set(item.horseKey, item);
+          if (compact) found.set(compact, item);
+        }
       }
       return found;
     }
@@ -137,6 +145,8 @@ export async function readHorseBlackType(names: string[]): Promise<Map<string, H
         for (const row of result.data ?? []) {
           const item = fromRow(row as Row);
           if (item.horseKey) found.set(item.horseKey, item);
+          const compact = horseNameKey(item.horseName);
+          if (compact) found.set(compact, item);
         }
       }
     }

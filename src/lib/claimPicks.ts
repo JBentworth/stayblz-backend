@@ -1,4 +1,5 @@
 import { addDays, claimingLabelFor, dedupeClaimEntries, loadBoardPool, type BoardEntry } from "./claimGame";
+import { sanitizeClaimText } from "./claimGamePolish";
 import { cachedValueRow } from "./claimGameValue";
 import {
   DEFAULT_SCOUT_RULES,
@@ -80,7 +81,7 @@ export type AnnotatedPick = ClaimPick & {
 export type { RulesSummary, ScoutRules };
 
 function text(value: unknown) {
-  return typeof value === "string" && value.trim() ? value.trim() : null;
+  return sanitizeClaimText(value);
 }
 
 function money(value: unknown) {

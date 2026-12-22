@@ -299,6 +299,7 @@ test("refreshing entries ahead drops a cached board", async () => {
   assert.equal(cached.counts.entries, 0);
   process.env.FEATURE_ENTRIES_AHEAD = "on";
   await ahead.refreshEntriesAhead();
+  await game.warmSharedBoard();
   const refreshed = await game.loadBoard(jay, filters());
   const horse = findEntry(refreshed, "Memory Claimer");
   assert.ok(horse);
@@ -323,6 +324,7 @@ test("a formfav capture that writes cards drops the cached board", async () => {
   await index.refreshIndex();
   const captured = await capture.captureCards();
   assert.equal(captured.races >= 1, true);
+  await game.warmSharedBoard();
   const opened = await game.loadBoard(jay, filters());
   assert.equal(names(opened).includes("After Capture"), true);
   assert.equal(names(opened).includes("Cached Filly"), true);
