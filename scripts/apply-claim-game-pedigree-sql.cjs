@@ -10,6 +10,7 @@ const { connectionConfig, formatError, redact, statementsOf } = require("./apply
 const MIGRATIONS = [
   "202612280014_claim_game_horse_black_type.sql",
   "202612290004_claim_game_pedigree_cache.sql",
+  "202612290005_claim_game_dam_lookup.sql",
 ];
 
 const COUNT_SQL = `

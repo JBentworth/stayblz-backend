@@ -196,10 +196,16 @@ export async function ensurePedigreeCacheLoaded() {
   if (cacheLoaded) return;
   cacheLoaded = true;
   try {
-    let result = await supabase
+    const detailed = await supabase
       .from("claim_game_pedigree_cache")
-      .select("horse_name,sex,sire,dam,dam_sire,own_black_type,own_black_type_text,dam_black_type,dam_black_type_text,own_checked,dam_checked")
+      .select("horse_name,sex,sire,dam,dam_sire,own_black_type,own_black_type_text,dam_black_type,dam_black_type_text,own_checked,dam_checked,own_stakes_winner,own_stakes_placed")
       .limit(CACHE_LIMIT);
+    const result = detailed.error
+      ? await supabase
+        .from("claim_game_pedigree_cache")
+        .select("horse_name,sex,sire,dam,dam_sire,own_black_type,own_black_type_text,dam_black_type,dam_black_type_text,own_checked,dam_checked")
+        .limit(CACHE_LIMIT)
+      : detailed;
     if (result.error) {
       const fallback = await supabase
         .from("claim_game_pedigree_cache")

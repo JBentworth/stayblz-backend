@@ -13,7 +13,7 @@ import {
   resolveClaiming,
 } from "./raceMoney";
 import type { ClaimValue } from "./claimGameValue";
-import { blackTypeCredential, foldHorse, sexFromRaceConditions, storedRunnerFacts, type StoredRunnerFacts } from "./entriesEnrich";
+import { blackTypeCredential, foldHorse, raceBlackTypeFor, sexFromRaceConditions, storedRaceBlackType, storedRunnerFacts, type StoredRunnerFacts } from "./entriesEnrich";
 import { applyStoredBlackType, blackTypeFromSources, readHorseBlackType, writeHorseBlackType } from "./claimGameBlackType";
 import { ensurePedigreeCacheLoaded, pedigreeFactFor, type PedigreeFact } from "./claimPedigreeEnrich";
 import { listAheadCards, type AheadCard } from "./entriesAhead";
@@ -2889,6 +2889,7 @@ async function buildSharedBoard(
   if (imported.reportOnly) applyCachedPedigree(all);
   else await applyNationwideFacts(all);
   await syncStoredBlackType(all);
+  await fillMissingBlackTypeText(all);
   return { at: Date.now(), generation: valueCacheGeneration(), entries: all, reportOnly: imported.reportOnly };
 }
 
@@ -2933,6 +2934,43 @@ function applyFact(entry: BoardEntry, fact: StoredRunnerFacts | PedigreeFact | n
   if (damText || fact.damBlackType) {
     entry.damBlackType = true;
     if (!entry.damBlackTypeText && damText) entry.damBlackTypeText = damText;
+  }
+}
+
+/** Fill an empty Own/1st-dam description from stored stakes finishes already on file. */
+async function fillMissingBlackTypeText(entries: BoardEntry[]) {
+  const missing = entries.filter((entry) =>
+    ((entry.ownBlackType === true || entry.ownStakesWinner === true || entry.ownStakesPlaced === true) && !entry.ownBlackTypeText)
+    || ((entry.damBlackType === true || entry.damStakesWinner === true || entry.damStakesPlaced === true) && !entry.damBlackTypeText && entry.dam),
+  );
+  if (!missing.length) return;
+  const names = [
+    ...missing.map((entry) => entry.horseName),
+    ...missing.map((entry) => entry.dam).filter((name): name is string => !!name),
+  ];
+  let raceBlack = new Map<string, { text: string; winner: boolean; placed: boolean }>();
+  try {
+    raceBlack = await storedRaceBlackType(names);
+  } catch {
+    return;
+  }
+  for (const entry of missing) {
+    if (!entry.ownBlackTypeText) {
+      const own = raceBlackTypeFor(raceBlack, entry.horseName);
+      const text = blackTypeCredential(own?.text);
+      if (text) {
+        entry.ownBlackTypeText = text;
+        entry.ownBlackType = true;
+      }
+    }
+    if (entry.dam && !entry.damBlackTypeText) {
+      const dam = raceBlackTypeFor(raceBlack, entry.dam);
+      const text = blackTypeCredential(dam?.text);
+      if (text) {
+        entry.damBlackTypeText = text;
+        entry.damBlackType = true;
+      }
+    }
   }
 }
 
@@ -2988,6 +3026,9 @@ function attachRequirements(entry: BoardEntry) {
   if (entry.ownBlackTypeText) entry.ownBlackType = true;
   if (!entry.damBlackTypeText) entry.damBlackTypeText = blackTypeCredential(damText);
   if (entry.damBlackTypeText) entry.damBlackType = true;
+  if (entry.ownBlackType && !entry.ownBlackTypeText && entry.value?.ownBlackType.text) {
+    entry.ownBlackTypeText = blackTypeCredential(entry.value.ownBlackType.text) ?? entry.value.ownBlackType.text;
+  }
 }
 
 function indexWatchRows(rows: Row[]) {
