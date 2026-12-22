@@ -10,7 +10,7 @@ process.env.STAYBLZ_AI_API_KEY = "test-xai-key";
 process.env.STAYBLZ_AI_BASE_URL = "https://api.x.ai/v1";
 process.env.STAYBLZ_AI_MODEL = "grok-3-mini";
 process.env.GEMINI_API_KEY = "test-gemini-key";
-process.env.GEMINI_MODEL = "gemini-2.5-flash";
+process.env.GEMINI_MODEL = "gemini-3.8-flash";
 process.env.HORSE_WEB_ENRICH_TIMEOUT_MS = "5000";
 delete process.env.STAYBLZ_AI_COMPLIMENTARY_EMAILS;
 delete process.env.HORSE_WEB_LOOKUP_PRICE_CENTS;

@@ -51,7 +51,7 @@ jobs:
               -H "Content-Type: application/json" \
               -H "x-goog-api-key: $key" \
               -d '{"contents":[{"parts":[{"text":"ping"}]}]}' \
-              "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent" || echo fail)
+              "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent" || echo fail)
             echo "Gemini key check: $code (200 = works)"
             unset key
             healthy() {
