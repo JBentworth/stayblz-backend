@@ -18,7 +18,7 @@ To roll this back, deploy `e1bacc0` and reload. No tables change.
 
 # Chat video transcode
 
-Pre-merge `main` on 2026-12-22 was `681a4ce`. Chat, team-task, and marketplace videos stay as uploaded unless `CHAT_VIDEO_TRANSCODE` is exactly `on`. When it is on, an iPhone-unsafe video is copied in the background to `<stored path>.play.mp4` as H.264 Main, level 4.1 or lower, yuv420p, at most 1080 on the short side, 30 fps max, AAC, `avc1`, and faststart. The original is served until that copy exists. A missing ffmpeg or a failed encode leaves the original and logs `[chat-video]`. No migration.
+Pre-merge `main` on 2026-12-22 was `84dc083`. Chat, team-task, and marketplace videos stay as uploaded unless `CHAT_VIDEO_TRANSCODE` is exactly `on`. When it is on, an iPhone-unsafe video is copied in the background to `<stored path>.play.mp4` as H.264 Main, level 4.1 or lower, yuv420p, at most 1080 on the short side, 30 fps max, AAC, `avc1`, and faststart. The original is served until that copy exists. A missing ffmpeg or a failed encode leaves the original and logs `[chat-video]`. No migration.
 
 To roll this back, set `CHAT_VIDEO_TRANSCODE=off` and reload. The API then serves the original upload again. The `.play.mp4` copies can stay; they are ignored while the flag is off.
 
