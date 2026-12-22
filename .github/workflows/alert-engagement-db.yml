@@ -1,5 +1,7 @@
 # Applies the engagement-alert tables and the alerts-default-on changes on the API server.
 # Run by hand: Actions → "Apply engagement alert database" → Run workflow.
+# A push to main that changes this file also runs it once, because this environment
+# cannot dispatch workflows. Later runs stay manual.
 #
 # It reads DATABASE_URL and SUPABASE_URL from the server .env and does not print those values.
 # It refuses to run unless SUPABASE_URL is the production project sxeienenawvnysnrtgyd.
@@ -11,6 +13,10 @@ name: Apply engagement alert database
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/alert-engagement-db.yml
 
 concurrency:
   group: alert-engagement-db

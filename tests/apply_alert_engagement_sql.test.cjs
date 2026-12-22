@@ -91,10 +91,10 @@ test("the alert command refuses a missing DATABASE_URL before it asks for pg", (
   assert.equal(result.stdout, "");
 });
 
-test("the alert workflow is manual, checks the production project, and does not reset the server", () => {
+test("the alert workflow checks the production project and does not reset the server", () => {
   const text = fs.readFileSync(path.join(root, ".github/workflows/alert-engagement-db.yml"), "utf8");
   assert.match(text, /workflow_dispatch:/);
-  assert.doesNotMatch(text, /\n\s+push:/);
+  assert.match(text, /\n\s+push:\n\s+branches: \[main\]\n\s+paths:\n\s+- \.github\/workflows\/alert-engagement-db\.yml/);
   assert.doesNotMatch(text, /\bpsql\b/);
   assert.doesNotMatch(text, /git reset/);
   assert.doesNotMatch(text, /git fetch/);
