@@ -13,7 +13,7 @@ import {
   resolveClaiming,
 } from "./raceMoney";
 import type { ClaimValue } from "./claimGameValue";
-import { blackTypeCredential, foldHorse, raceBlackTypeFor, sexFromRaceConditions, storedRaceBlackType, storedRunnerFacts, type StoredRunnerFacts } from "./entriesEnrich";
+import { blackTypeCredential, foldHorse, forgetStoredRunnerFacts, raceBlackTypeFor, sexFromRaceConditions, storedRaceBlackType, storedRunnerFacts, type StoredRunnerFacts } from "./entriesEnrich";
 import { applyStoredBlackType, blackTypeFromSources, readHorseBlackType, writeHorseBlackType } from "./claimGameBlackType";
 import { ensurePedigreeCacheLoaded, pedigreeFactFor, type PedigreeFact } from "./claimPedigreeEnrich";
 import { listAheadCards, type AheadCard } from "./entriesAhead";
@@ -1829,6 +1829,8 @@ function postInstant(entry: BoardEntry): number | null {
 }
 
 const postedRaceMax = new Map<string, number>();
+let postedWarm: { from: string; through: string; at: number } | null = null;
+const POSTED_WARM_MS = 30_000;
 
 function postedTrackKey(date: string, track: string | null, slug: string | null) {
   const key = canonicalTrack(slug || "")?.key ?? canonicalTrack(track || "")?.key ?? String(slug || track || "").toLowerCase();
@@ -1837,6 +1839,9 @@ function postedTrackKey(date: string, track: string | null, slug: string | null)
 
 /** Load stored result charts for the board window. Does not scrape and does not write. */
 export async function warmPostedResults(from: string, through: string) {
+  if (postedWarm && postedWarm.from === from && postedWarm.through === through && Date.now() - postedWarm.at < POSTED_WARM_MS) {
+    return;
+  }
   postedRaceMax.clear();
   try {
     await loadPostedResults(from, through);
@@ -1849,6 +1854,7 @@ export async function warmPostedResults(from: string, through: string) {
     const prev = postedRaceMax.get(key) ?? 0;
     if (race.raceNumber > prev) postedRaceMax.set(key, race.raceNumber);
   }
+  postedWarm = { from, through, at: Date.now() };
 }
 
 function resultAlreadyPosted(entry: BoardEntry) {
@@ -2290,6 +2296,9 @@ export function clearClaimBoardCache() {
   watchInflight.clear();
   actionCache.clear();
   actionInflight.clear();
+  postedWarm = null;
+  postedRaceMax.clear();
+  forgetStoredRunnerFacts();
 }
 const CARD_COLUMNS = "code,race_date,slug,race_number,track,status,abandoned,claiming,race_class,race_name,conditions,condition,details,prize_money,country,start_time,distance,timezone";
 const ENTRY_COLUMNS = "horse_key,horse_name,race_date,code,slug,race_number,scratched,details,sire,dam,sex,age,program,barrier,jockey_name,trainer_name";
@@ -2916,7 +2925,10 @@ async function syncStoredBlackType(entries: BoardEntry[]) {
     applyStoredBlackType(entry, derived);
     writes.push(derived);
   }
-  if (writes.length) await writeHorseBlackType(writes);
+  if (writes.length) {
+    if (process.env.NODE_ENV === "test") await writeHorseBlackType(writes);
+    else void writeHorseBlackType(writes);
+  }
 }
 
 function applyFact(entry: BoardEntry, fact: StoredRunnerFacts | PedigreeFact | null | undefined) {
