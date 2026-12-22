@@ -67,6 +67,13 @@ test("Meadowlands entries HTML and program text, and an empty entries page", () 
     <tr><td>1</td><td>Sleazyandincharge</td><td>Ralph Silvestri III</td><td>Ralph Silvestri III</td><td>12-1</td></tr></table></div>`;
   const parsed = harness.parseMeadowlandsEntries(html);
   assert.equal(parsed.date, "2026-12-19");
+  const liveLike = `<h2>December 21, 2026</h2><h3>Racing Entries for Saturday, December 19, 2026</h3>
+    <div class="accordion-item"><h2>1 First Race Claiming Handicap</h2>
+    <table><tr><th>H</th><th>PP</th><th>Horse</th><th>Driver</th><th>Trainer</th></tr>
+    <tr><td>1</td><td>1</td><td>Sleazyandincharge</td><td>Ralph R Silvestri</td><td>Ralph R Silvestri</td></tr></table></div>`;
+  const liveParsed = harness.parseMeadowlandsEntries(liveLike);
+  assert.equal(liveParsed.date, "2026-12-19");
+  assert.equal(liveParsed.races[0].startTime, null);
   assert.equal(parsed.races[0].runners[0].name, "Sleazyandincharge");
   assert.equal(parsed.races[0].runners[0].driver, "Ralph Silvestri III");
   assert.equal(parsed.races[0].runners[0].trainer, "Ralph Silvestri III");

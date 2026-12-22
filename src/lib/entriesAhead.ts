@@ -866,6 +866,16 @@ async function saveExtra(card: AheadCard) {
   await persistCard(card);
 }
 
+async function dropExtra(slug: string, date: string, code: "gallops" | "harness") {
+  cards.delete(cardKey(slug, date, code));
+  if (process.env.NODE_ENV === "test") return;
+  try {
+    await supabase.from("entries_ahead_cards").delete().eq("race_date", date).eq("code", code).eq("track_slug", slug);
+  } catch {
+    // A missing table leaves memory as the source.
+  }
+}
+
 /** Los Alamitos, Meadowlands, and Mohawk. Each source is isolated from the others and from Horse Racing Nation. */
 async function refreshExtraCards() {
   const today = entriesAheadToday();
@@ -896,15 +906,19 @@ async function refreshExtraCards() {
   try {
     for (let date = today; date <= through; date = shift(date, 1)) {
       try {
-        const races = await fetchMeadowlandsCard(date);
-        if (!races?.length) continue;
+        const card = await fetchMeadowlandsCard(date);
+        if (!card.read) continue;
+        if (!card.races.length) {
+          await dropExtra("meadowlands", date, "harness");
+          continue;
+        }
         await saveExtra({
           at: clock().getTime(),
           slug: "meadowlands",
           date,
           country: "us",
           track: "Meadowlands",
-          races: harnessToRaces(races, "America/New_York"),
+          races: harnessToRaces(card.races, "America/New_York"),
           code: "harness",
           source: "meadowlands",
         });
