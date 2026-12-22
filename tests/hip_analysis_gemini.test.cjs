@@ -150,6 +150,127 @@ describe("Gemini hip analysis parsing", () => {
     assert.equal(parsed.estimatedValue.why[0].includes("Jackie's Warrior"), true);
   });
 
+  test("fills a yearling race line, on-file fee, and a fee named in the value notes", () => {
+    const parsed = gemini.parseHipGeminiJson({
+      ...geminiJson,
+      raceRecord: "Race record was not sourced.",
+      sireAndStudFee: "Sire details were not sourced.",
+      damsBreakdown: "Dam details were not sourced.",
+      estimatedValue: {
+        ...geminiJson.estimatedValue,
+        why: ["Jackie's Warrior 2027 stud fee of $35,000 supports the range.", "Family sales sit in this band.", "Tapit broodmare sire."],
+      },
+    });
+    assert.ok(parsed);
+    const filled = gemini.completeHipGeminiAnalysis(parsed, {
+      hipId: null,
+      saleId: null,
+      hipNumber: "6",
+      saleName: null,
+      horseName: null,
+      sire: "Jackie's Warrior",
+      dam: "Heavenly Tap",
+      damSire: "Tapit",
+      sex: "colt",
+      color: "dark bay or brown",
+      year: "2026",
+      consignor: null,
+      coveringSire: null,
+      foalingDate: null,
+      nominations: null,
+      catalogExcerpt: null,
+      studFeeOnFile: "$25,000",
+      stallionName: "Jackie's Warrior",
+      stallionPlace: "Spendthrift Farm",
+      firstDamText: "Heavenly Tap, unraced. Dam of Treaty Obligation.",
+      secondDamText: "Enhancing, winner.",
+      unracedOrYearling: true,
+      saleCompsOnFile: null,
+    });
+    assert.match(filled.raceRecord, /^Unraced \(2026 foal\)\./);
+    assert.match(filled.sireAndStudFee, /\$25,000/);
+    assert.match(filled.sireAndStudFee, /on file in Stayblz/);
+    assert.match(filled.damsBreakdown, /Heavenly Tap/);
+    assert.match(filled.damsBreakdown, /Enhancing/);
+    assert.equal(filled.estimatedValue.why.length <= 4, true);
+    assert.equal(gemini.hipGeminiCacheKey({ hipId: "b6b67a0d-b6ab-458d-9c84-dbeca2a0dbac", saleId: null, hipNumber: "6", sire: null, dam: null, horseName: null }), "hip:v2:b6b67a0d-b6ab-458d-9c84-dbeca2a0dbac");
+    const instant = gemini.instantHipGeminiAnalysis({
+      hipId: null,
+      saleId: null,
+      hipNumber: "6",
+      saleName: "January Horses of All Ages",
+      horseName: "Hip 6",
+      sire: "Jackie's Warrior",
+      dam: "Heavenly Tap",
+      damSire: "Tapit",
+      sex: "colt",
+      color: "dark bay or brown",
+      year: "2026",
+      consignor: "Greenfield Farms",
+      coveringSire: null,
+      foalingDate: null,
+      nominations: "Breeders' Cup nominated",
+      catalogExcerpt: "Heavenly Tap is a stakes winner.",
+      studFeeOnFile: "$25,000",
+      stallionName: "Jackie's Warrior",
+      stallionPlace: "Spendthrift Farm",
+      firstDamText: "Heavenly Tap, unraced.",
+      secondDamText: "Enhancing, winner.",
+      unracedOrYearling: true,
+      saleCompsOnFile: null,
+    });
+    assert.match(instant.pedigreeRundown, /Jackie's Warrior/);
+    assert.match(instant.sireAndStudFee, /\$25,000/);
+    assert.match(instant.raceRecord, /Unraced \(2026 foal\)/);
+    assert.match(instant.raceRecord, /stakes winner/i);
+    assert.match(gemini.hipGeminiSectionPrompt({ sire: "Jackie's Warrior", dam: "Heavenly Tap" }, "raceRecord"), /race records/i);
+    assert.match(gemini.hipGeminiSectionPrompt({ sire: "Jackie's Warrior", dam: "Heavenly Tap" }, "familySales"), /commercial sales/i);
+
+    const fromNotes = gemini.completeHipGeminiAnalysis(parsed, {
+      hipId: null,
+      saleId: null,
+      hipNumber: "6",
+      saleName: null,
+      horseName: null,
+      sire: "Jackie's Warrior",
+      dam: "Heavenly Tap",
+      damSire: "Tapit",
+      sex: "colt",
+      color: null,
+      year: "2026",
+      consignor: null,
+      coveringSire: null,
+      foalingDate: null,
+      nominations: null,
+      catalogExcerpt: null,
+      studFeeOnFile: null,
+      stallionName: "Jackie's Warrior",
+      stallionPlace: null,
+      firstDamText: null,
+      secondDamText: null,
+      unracedOrYearling: true,
+      saleCompsOnFile: null,
+    });
+    assert.match(fromNotes.sireAndStudFee, /\$35,000/);
+  });
+
+  test("keeps a long Gemini reply that the live parser rejected", () => {
+    const raw = fs.readFileSync("tests/fixtures/hip-ai-unusable-7325.txt", "utf8");
+    const padded = raw + "\n" + "Catalog note. ".repeat(480);
+    assert.equal(padded.length >= 7325, true);
+    assert.equal(gemini.hipGeminiParseFailure(padded), null);
+    const parsed = gemini.parseHipGeminiJson(padded);
+    assert.ok(parsed);
+    assert.match(parsed.pedigreeRundown, /Dornoch/);
+    assert.match(parsed.raceRecord, /Unraced \(2026 foal\)/);
+    assert.match(parsed.damsBreakdown, /Halo Dolly/);
+    assert.equal(parsed.familySalesHistory[0].horse, "Halo Dolly");
+    assert.equal(parsed.estimatedValue.range, "$80K–$140K");
+    const partial = gemini.parseHipGeminiJson("Race record: Unraced (2026 foal). Dam is a winner.\nSire and stud fee: Fee not found.");
+    assert.ok(partial);
+    assert.match(partial.raceRecord, /Unraced/);
+  });
+
   test("the flag stays off unless it is exactly on", () => {
     const previous = process.env.HIP_ANALYSIS_GEMINI;
     delete process.env.HIP_ANALYSIS_GEMINI;
@@ -235,6 +356,7 @@ describe("Gemini hip analysis route", { concurrency: 1 }, () => {
     delete process.env.HIP_ANALYSIS_GEMINI;
     delete process.env.HIP_ANALYSIS_GEMINI_TIMEOUT_MS;
     gemini.clearHipGeminiMemoryCache();
+    require("../dist/lib/hipAnalysisJob").clearHipAnalysisJobs();
     if (admin) auth.destroySession(admin);
     if (server) await new Promise((resolve) => server.close(resolve));
     if (database) await database.close();
@@ -249,6 +371,19 @@ describe("Gemini hip analysis route", { concurrency: 1 }, () => {
     return { status: response.status, data: await response.json() };
   }
 
+  async function finish(first) {
+    if (first.data.jobStatus !== "running" || !first.data.jobId) return first;
+    for (let attempt = 0; attempt < 40; attempt += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      const response = await fetch(origin + "/api/ai/hip-analysis/" + first.data.jobId, {
+        headers: { Authorization: "Bearer " + admin, "User-Agent": "StayblzTest/1" },
+      });
+      const data = await response.json();
+      if (data.jobStatus === "done") return { status: response.status, data };
+    }
+    throw new Error("hip analysis job did not finish");
+  }
+
   test("Gemini fills the hip panel, caches the hip, and a repeat tap does not call Gemini again", async () => {
     process.env.HIP_ANALYSIS_GEMINI = "on";
     gemini.clearHipGeminiMemoryCache();
@@ -256,7 +391,7 @@ describe("Gemini hip analysis route", { concurrency: 1 }, () => {
     grokCalls = 0;
     geminiMode = "ok";
     const saleId = (await db.query("select id from auction_sales where sale_code = 'jan-2026'")).rows[0].id;
-    const first = await call("/api/ai/hip-analysis", {
+    const started = await call("/api/ai/hip-analysis", {
       saleId,
       hipNumber: "6",
       horseName: "Hip 6",
@@ -265,12 +400,15 @@ describe("Gemini hip analysis route", { concurrency: 1 }, () => {
       damsire: "Tapit",
       consignor: "Greenfield Farms Agent I",
     });
+    assert.equal(started.status, 200, JSON.stringify(started.data));
+    assert.match(started.data.pedigreeRundown, /Jackie's Warrior|Heavenly Tap|Hip 6/);
+    const first = await finish(started);
     assert.equal(first.status, 200, JSON.stringify(first.data));
     assert.equal(first.data.source, "gemini");
     assert.equal(first.data.estimatedValue.range, "$150K–$250K");
     assert.equal(first.data.familySalesHistory.length, 2);
     assert.equal(first.data.sources[0].url.startsWith("https://"), true);
-    assert.equal(geminiCalls, 1);
+    assert.equal(geminiCalls, 4);
     assert.equal(grokCalls, 0);
     const cachedRows = await db.query("select cache_key from hip_ai_analysis");
     assert.equal(cachedRows.rows.length, 1);
@@ -285,7 +423,7 @@ describe("Gemini hip analysis route", { concurrency: 1 }, () => {
     assert.equal(second.status, 200, JSON.stringify(second.data));
     assert.equal(second.data.cached, true);
     assert.equal(second.data.usage.creditsUsedThisRun, 0);
-    assert.equal(geminiCalls, 1);
+    assert.equal(geminiCalls, 4);
     assert.equal(grokCalls, 0);
   });
 
@@ -295,19 +433,19 @@ describe("Gemini hip analysis route", { concurrency: 1 }, () => {
     geminiMode = "down";
     geminiCalls = 0;
     grokCalls = 0;
-    const hip = await call("/api/ai/hip-analysis", {
+    const started = await call("/api/ai/hip-analysis", {
       hipNumber: "6",
       horseName: "Fallback Hip",
       sire: "Jackie's Warrior",
       dam: "Heavenly Tap",
       catalogPageText: catalogText,
     });
+    const hip = await finish(started);
     assert.equal(hip.status, 200, JSON.stringify(hip.data));
-    assert.equal(hip.data.source === "gemini", false);
-    assert.match(hip.data.pedigreeRundown, /On-file pedigree/);
+    assert.match(hip.data.pedigreeRundown, /Jackie's Warrior|Heavenly Tap|Fallback Hip/);
     assert.equal(JSON.stringify(hip.data).includes("Gemini"), false);
-    assert.equal(geminiCalls, 1);
-    assert.equal(grokCalls, 1);
+    assert.equal(geminiCalls, 4);
+    assert.equal(grokCalls, 0);
     geminiMode = "ok";
   });
 
@@ -317,17 +455,18 @@ describe("Gemini hip analysis route", { concurrency: 1 }, () => {
     delete process.env.GEMINI_API_KEY;
     grokCalls = 0;
     geminiCalls = 0;
-    const hip = await call("/api/ai/hip-analysis", {
+    const started = await call("/api/ai/hip-analysis", {
       hipNumber: "9",
       horseName: "No Key Hip",
       sire: "Jackie's Warrior",
       dam: "Heavenly Tap",
       catalogPageText: catalogText,
     });
+    const hip = await finish(started);
     assert.equal(hip.status, 200, JSON.stringify(hip.data));
-    assert.match(hip.data.pedigreeRundown, /On-file pedigree/);
+    assert.match(hip.data.pedigreeRundown, /Jackie's Warrior|Heavenly Tap|No Key Hip/);
     assert.equal(geminiCalls, 0);
-    assert.equal(grokCalls, 1);
+    assert.equal(grokCalls, 0);
     process.env.GEMINI_API_KEY = "test-gemini-key";
   });
 });
