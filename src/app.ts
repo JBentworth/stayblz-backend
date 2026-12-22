@@ -70,6 +70,7 @@ import auctionPublicRoutes, { auctionAdminRouter, communitySalesHistory, horseCa
 import shortlistWorkbookRoutes, { auctionShortlistRoutes } from "./routes/shortlistWorkbooks";
 import claimGameRoutes from "./routes/claimGame";
 import stayblzAiRoutes from "./routes/stayblzAi";
+import hipAiPaywallRoutes from "./routes/hipAiPaywall";
 import horsePublicFactsRoutes from "./routes/horsePublicFacts";
 import catalogSearchRoutes, { catalogStubHorse } from "./routes/catalogSearch";
 import catalogHipRoutes, { catalogRefund } from "./routes/catalogLookup";
@@ -290,6 +291,7 @@ app.use("/api/auction", auctionPublicRoutes);
 app.use("/api/shortlist-workbooks", shortlistWorkbookRoutes);
 app.use("/api/claim-game", claimGameRoutes);
 app.use("/api/ai", stayblzAiRoutes);
+app.use("/api", hipAiPaywallRoutes);
 app.use("/api/auctions", auctionShortlistRoutes);
 app.use("/api/search", catalogSearchRoutes);
 app.use("/api/catalog-hips", catalogHipRoutes);

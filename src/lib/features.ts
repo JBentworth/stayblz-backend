@@ -72,7 +72,13 @@ export function featureFlags() {
     entriesAhead: entriesAheadOn(),
     resultsArchive: resultsArchiveOn(),
     hipAnalysisGemini: hipAnalysisGeminiOn(),
+    hipAiPaywall: hipAiPaywallOn(),
   };
+}
+
+/** Off unless the value is exactly "on". Analyze Hip stays open otherwise. */
+export function hipAiPaywallOn() {
+  return (process.env.FEATURE_HIP_AI_PAYWALL ?? "").trim() === "on";
 }
 
 /** Off unless the value is exactly "on". Gemini hip analysis stays on the stored-fact path otherwise. */

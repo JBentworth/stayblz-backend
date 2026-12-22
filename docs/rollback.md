@@ -1,3 +1,7 @@
+# Analyze Hip paywall
+
+Pre-merge base is current `main`. The paywall stays off unless `FEATURE_HIP_AI_PAYWALL` is exactly `on`. Free looks default to 15 and apply only to a verified account. Price arms default to 60, 79, and 99 cents. Migration `migrations/202612290005_hip_ai_paywall.sql` is not applied by deploy. To roll back, leave the flag off. Drop the tables only with `migrations/202612290005_hip_ai_paywall.down.sql` after that API is gone.
+
 # Claim Game black type fill and pedigree cache
 
 Pre-merge base is current `main`. Stored finishes, stored FormFav recent starts, and PedigreeQuery fill own and first-dam black type. The cache table is `migrations/202612290004_claim_game_pedigree_cache.sql`. Deploy does not apply it. Actions → "Fill Claim Game black type" applies the tables and fills. This change does not start that workflow.
