@@ -1,0 +1,44 @@
+# Read-only look at recent hip-analysis gateway errors. Does not reload pm2 or print secrets.
+name: Read hip analysis phone errors
+
+on:
+  push:
+    branches: [cursor/hip-ai-phone-timeout-aa03]
+    paths:
+      - .github/workflows/hip-ai-phone-log.yml
+
+jobs:
+  logs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - name: Read hip analysis status codes and timings
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ${{ secrets.EC2_USER }}
+          key: ${{ secrets.EC2_SSH_KEY }}
+          command_timeout: 3m
+          script: |
+            set -eu
+            echo "HIP_PHONE health $(curl -fsS localhost:4000/api/health || true)"
+            echo "HIP_PHONE nginx timeout $(grep -R proxy_read_timeout /etc/nginx/conf.d /etc/nginx/sites-enabled 2>/dev/null | head -n 20 || true)"
+            pm2 jlist | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{try{for(const p of JSON.parse(s)){console.log("HIP_PHONE pm2",p.name,p.pm2_env&&p.pm2_env.status,"restarts",p.pm2_env&&p.pm2_env.restart_time)}}catch(e){console.log("HIP_PHONE pm2 unread")}})'
+            echo "HIP_PHONE app"
+            pm2 logs stayblz-api --lines 400 --nostream 2>/dev/null | grep -E 'hip-ai|hip-analysis|sale_hip|Gemini|timed out|cache hit|cache miss' | tail -n 60 || true
+            echo "HIP_PHONE nginx access"
+            for log in /var/log/nginx/access.log /var/log/nginx/access.log.1; do
+              if [ -r "$log" ]; then
+                grep -E 'hip-analysis' "$log" | tail -n 40 || true
+              else
+                echo "HIP_PHONE unreadable $log"
+              fi
+            done
+            echo "HIP_PHONE nginx error"
+            for log in /var/log/nginx/error.log /var/log/nginx/error.log.1; do
+              if [ -r "$log" ]; then
+                grep -E 'upstream timed out|hip-analysis|upstream prematurely' "$log" | tail -n 30 || true
+              else
+                echo "HIP_PHONE unreadable $log"
+              fi
+            done
