@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { supabase } from "./supabase";
 import { schemaMissing, warnOnce } from "./schemaGap";
 import { APP_ZONE } from "./appTime";
-import { hasActivePaymentMethod } from "./billing/engine";
+import { billingSettings, hasActivePaymentMethod } from "./billing/engine";
 import { BillingError } from "./billing/errors";
 import type { User } from "../types";
 
@@ -10,6 +10,7 @@ import type { User } from "../types";
  * Stayblz AI. $19/month, 100 included runs, and $0.25 per extra run are Stayblz prices.
  * They are not a third-party pass-through. Admins, superadmins, and an optional email
  * allowlist use Stayblz AI without a card and without an overage charge.
+ * While Paid access is off, every signed-in member can use Stayblz AI with no card.
  * A missing migration answers 503. A missing API key answers 503 and never invents a reply.
  */
 
@@ -78,6 +79,7 @@ export interface StayblzAiPeriodUsage {
 export interface StayblzAiStatus extends StayblzAiPricing, StayblzAiPeriodUsage {
   available: boolean;
   complimentary: boolean;
+  paywallsOff: boolean;
   hasAccess: boolean;
   consented: boolean;
   hasConsent: boolean;
@@ -286,19 +288,22 @@ async function paymentOnFile(userId: string) {
 function statusFrom(input: {
   available: boolean;
   complimentary: boolean;
+  paywallsOff: boolean;
   consented: boolean;
   hasPaymentMethod: boolean;
   billingDown: boolean;
   usage: StayblzAiPeriodUsage;
 }): StayblzAiStatus {
   const pricing = stayblzAiPricing();
-  const consented = input.complimentary || input.consented;
-  const unlocked = input.complimentary || (!input.billingDown && consented && input.hasPaymentMethod);
+  const free = input.complimentary || input.paywallsOff;
+  const consented = free || input.consented;
+  const unlocked = free || (!input.billingDown && consented && input.hasPaymentMethod);
   return {
     ...pricing,
     ...input.usage,
     available: input.available,
     complimentary: input.complimentary,
+    paywallsOff: input.paywallsOff,
     hasAccess: input.available && unlocked,
     consented,
     hasConsent: consented,
@@ -352,21 +357,25 @@ export function publicStatus(status: StayblzAiStatus) {
 export async function loadStatus(user: User): Promise<StayblzAiStatus> {
   const complimentary = isComplimentary(user);
   const pricing = stayblzAiPricing();
-  const [payment, usage, consents] = await Promise.all([
+  const [payment, usage, consents, settings] = await Promise.all([
     paymentOnFile(user.id),
     periodRows(user.id),
     readRows("stayblz_ai_consents", () => supabase.from("stayblz_ai_consents").select("price_cents,included_credits,overage_cents").eq("user_id", user.id).order("created_at", { ascending: false }).limit(20)),
+    billingSettings(),
   ]);
   const missing = usage.missing || consents.missing;
   const consented = consents.rows.some(
     (row) => Number(row.price_cents) === pricing.priceCents && Number(row.included_credits) === pricing.includedCredits && Number(row.overage_cents) === pricing.overageCents,
   );
+  const paywallsOff = settings.enforcePaywalls !== true;
+  const free = complimentary || paywallsOff;
   return statusFrom({
     available: !missing && !usage.failed && !consents.failed,
     complimentary,
+    paywallsOff,
     consented,
     hasPaymentMethod: payment.hasPaymentMethod,
-    usage: usageFrom(usage.rows, complimentary, pricing.includedCredits),
+    usage: usageFrom(usage.rows, free, pricing.includedCredits),
     billingDown: payment.billingDown,
   });
 }
@@ -379,7 +388,7 @@ function paymentRequired() {
 
 export function assertAccess(status: StayblzAiStatus) {
   if (!status.available) throw new StayblzAiUnavailable();
-  if (status.complimentary) return;
+  if (status.complimentary || status.paywallsOff) return;
   if (status.billingDown) throw new BillingError(503, "billing_unavailable", "Billing is temporarily unavailable. Please try again.");
   if (!status.hasPaymentMethod) throw paymentRequired();
   if (!status.consented) {
@@ -390,6 +399,7 @@ export function assertAccess(status: StayblzAiStatus) {
 export async function recordConsent(user: User, ip: string | null, userAgent: string | null) {
   const status = await loadStatus(user);
   if (!status.available) throw new StayblzAiUnavailable();
+  if (status.paywallsOff) return status;
   if (!status.complimentary && status.billingDown) {
     throw new BillingError(503, "billing_unavailable", "Billing is temporarily unavailable. Please try again.");
   }
@@ -597,7 +607,7 @@ export async function usageSnapshot(user: User, feature: StayblzAiFeature): Prom
   const pricing = stayblzAiPricing();
   const prior = await periodRows(user.id);
   if (prior.missing || prior.failed) throw new StayblzAiUnavailable();
-  const period = usageFrom(prior.rows, status.complimentary, pricing.includedCredits);
+  const period = usageFrom(prior.rows, status.complimentary || status.paywallsOff, pricing.includedCredits);
   return {
     ...period,
     feature,
@@ -624,7 +634,7 @@ export async function meterStayblzAiRun(
 ) {
   const status = await loadStatus(user);
   assertAccess(status);
-  return meter(user, feature, tokens, model, status.complimentary);
+  return meter(user, feature, tokens, model, status.complimentary || status.paywallsOff);
 }
 
 /** Calls the model, then meters the run. Refuses when the member has not unlocked Stayblz AI. */
@@ -634,6 +644,6 @@ export async function runStayblzAi(user: User, feature: StayblzAiFeature, instru
   const connection = aiConnection();
   if (!connection) throw new StayblzAiUnavailable("ai_not_configured", "Stayblz AI isn't configured yet.");
   const completed = await chat(connection, instructions, facts, options?.timeoutMs ?? 25000);
-  const usage = await meter(user, feature, completed, connection.model, status.complimentary);
+  const usage = await meter(user, feature, completed, connection.model, status.complimentary || status.paywallsOff);
   return { json: completed.json, usage };
 }

@@ -4,6 +4,12 @@ Pre-merge base is current `main`. Admins and superadmins can list and search `GE
 
 To roll this back, deploy the previous API. If the migration was applied, restore the old superadmin-only `set_account_status` with `migrations/202612290009_admin_account_management.down.sql`.
 
+# Analyze Hip free while Paid access is off
+
+Pre-merge `main` on 2026-12-22 was `6720b24`. While `billing_settings.enforce_paywalls` is false, a signed-in member can run Analyze Hip and the other Stayblz AI tools with no card and no $19 approval. Turning Paid access on restores the card and consent gate.
+
+To roll this back, deploy `6720b24`. No tables change.
+
 # Claim Game walkthrough polish
 
 Pre-merge base is current `main`. The Claim Game board keeps one runner when the same race lists a horse with and without a country suffix, lists each sire once, fills or clears black-type flags from stored stakes text, sanitizes Windows-1252 bytes, collapses repeated race text, and keeps sex/age stable from age. A refreshed board still answers from the last in-memory build while the next build runs. No migration.
