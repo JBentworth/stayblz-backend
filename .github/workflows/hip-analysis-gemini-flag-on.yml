@@ -1,0 +1,82 @@
+# Turns Gemini hip analysis on after the new API code is live.
+# A push to main that changes this file runs it once, because this environment cannot dispatch workflows.
+# Later runs stay manual. The Gemini key is never printed.
+name: Turn on Gemini hip analysis
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/hip-analysis-gemini-flag-on.yml
+
+concurrency:
+  group: hip-analysis-gemini-flag
+  cancel-in-progress: false
+
+jobs:
+  flag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Confirm the Gemini key, set the flag, and reload
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ${{ secrets.EC2_USER }}
+          key: ${{ secrets.EC2_SSH_KEY }}
+          command_timeout: 15m
+          script: |
+            set -eu
+            cd ~/stayblz-backend
+            if [ ! -f .env ]; then
+              echo "The server .env is missing."
+              exit 1
+            fi
+            if ! grep -q '^GEMINI_API_KEY=.' .env; then
+              echo "GEMINI_API_KEY is not set on the server. HIP_ANALYSIS_GEMINI was left off."
+              exit 1
+            fi
+            echo "GEMINI_API_KEY: set"
+            key=$(grep '^GEMINI_API_KEY=' .env | tail -n1 | cut -d= -f2-)
+            code=$(curl -s -o /dev/null -w '%{http_code}' \
+              -H "Content-Type: application/json" \
+              -H "x-goog-api-key: $key" \
+              -d '{"contents":[{"parts":[{"text":"ping"}]}]}' \
+              "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent" || echo fail)
+            unset key
+            echo "Gemini key check: $code (200 = works)"
+            if [ "$code" != "200" ]; then
+              echo "The Gemini key check did not return 200. HIP_ANALYSIS_GEMINI was left off."
+              exit 1
+            fi
+            ready=0
+            for i in $(seq 1 60); do
+              features=$(curl -fsS localhost:4000/api/features || true)
+              case "$features" in
+                *hipAnalysisGemini*) ready=1; break ;;
+              esac
+              sleep 10
+            done
+            if [ "$ready" != "1" ]; then
+              echo "The live API does not yet report hipAnalysisGemini. The flag was left off."
+              exit 1
+            fi
+            umask 077
+            cp .env ".env.before-hip-analysis-gemini-$(date -u +%Y%m%d%H%M%S)"
+            if grep -q '^HIP_ANALYSIS_GEMINI=' .env; then
+              sed -i 's/^HIP_ANALYSIS_GEMINI=.*/HIP_ANALYSIS_GEMINI=on/' .env
+            else
+              printf '\nHIP_ANALYSIS_GEMINI=on\n' >> .env
+            fi
+            grep -q '^HIP_ANALYSIS_GEMINI=on$' .env
+            export RENDER_GIT_COMMIT=$(git rev-parse HEAD)
+            pm2 reload ecosystem.config.cjs --update-env
+            pm2 save
+            for i in 1 2 3 4 5 6 7 8 9 10; do
+              if curl -fsS localhost:4000/api/health >/dev/null; then break; fi
+              sleep 3
+            done
+            features=$(curl -fsS localhost:4000/api/features)
+            echo "$features" | tr ',' '\n' | grep hipAnalysisGemini
+            echo "$features" | grep -q '"hipAnalysisGemini":true'

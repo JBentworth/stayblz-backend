@@ -16,6 +16,12 @@ Pre-merge `main` on 2026-12-22 was `9da44be5f16a`. Engagement alerts add quiet h
 
 To roll this back, set `ALERT_SCHEDULER=off` and `ALERT_RULES=off`, deploy `9da44be5f16a`, and reload. Drop the new tables and `accounts` columns only after that deploy, and only with approval, using the down file.
 
+# Gemini hip analysis
+
+Pre-merge `main` on 2026-12-22 was `e1bacc0`. Analyze Hip with AI stays on the stored catalog, stallion fee, and sale comps unless `HIP_ANALYSIS_GEMINI` is exactly `on`. When it is on and `GEMINI_API_KEY` is set, `POST /api/ai/hip-analysis` and `POST /api/ai/sale-hip` ask Gemini (`GEMINI_HORSE_SEARCH_MODEL`, else `GEMINI_MODEL`, else `gemini-3.8-flash`) with Google Search grounding, cache the parsed answer in `hip_ai_analysis` for 7 days, and fall back to the stored-fact analysis if Gemini fails or the key is missing. The key stays in the `x-goog-api-key` header. Migration `migrations/202612290003_hip_ai_analysis.sql` is not applied by deploy. A missing table skips the database cache.
+
+To roll this back, set `HIP_ANALYSIS_GEMINI` to `off` or deploy `e1bacc0` and reload. To remove the cache table, apply `migrations/202612290003_hip_ai_analysis.down.sql`.
+
 # Claim Game upcoming starts and track trainers
 
 Pre-merge `main` on 2026-12-22 was `dd3a9c3`. Meadowlands entries are dated from the `Racing Entries for …` line, not the page header. A start drops after its printed post. A harness clock with no AM/PM is that night card's PM time. With no post time, a posted chart drops the race. Track-trainer lists also read entries-ahead cards. No migration.

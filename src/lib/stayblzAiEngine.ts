@@ -615,6 +615,18 @@ export async function usageSnapshot(user: User, feature: StayblzAiFeature): Prom
   };
 }
 
+/** Meter a finished Stayblz AI run that did not go through the chat model, such as a Gemini hip analysis. */
+export async function meterStayblzAiRun(
+  user: User,
+  feature: StayblzAiFeature,
+  tokens: { inputTokens: number; outputTokens: number },
+  model: string,
+) {
+  const status = await loadStatus(user);
+  assertAccess(status);
+  return meter(user, feature, tokens, model, status.complimentary);
+}
+
 /** Calls the model, then meters the run. Refuses when the member has not unlocked Stayblz AI. */
 export async function runStayblzAi(user: User, feature: StayblzAiFeature, instructions: string, facts: unknown, options?: { timeoutMs?: number }) {
   const status = await loadStatus(user);
