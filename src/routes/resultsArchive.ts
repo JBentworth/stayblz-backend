@@ -3,6 +3,8 @@ import { requireAuth } from "../middleware/auth";
 import { asyncRoute } from "../middleware/asyncRoute";
 import { resultsArchiveOn } from "../lib/features";
 import { listResults, searchResults, trackResults } from "../lib/resultsArchive";
+import { noteTrackView } from "../lib/alertTriggers";
+import type { AuthenticatedRequest } from "../middleware/auth";
 
 /**
  * Stayblz Data Results archive (signed in).
@@ -54,6 +56,8 @@ router.get(
     if (!resultsArchiveOn()) return hidden(res);
     const body = await trackResults(String(req.params.date), String(req.params.slug));
     if (!body) return void res.status(404).json({ error: "Not found." });
+    const userId = (req as AuthenticatedRequest).user?.id;
+    if (userId) void noteTrackView(userId, String(req.params.slug)).catch(() => undefined);
     res.json(body);
   }),
 );

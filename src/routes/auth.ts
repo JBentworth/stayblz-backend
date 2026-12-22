@@ -35,6 +35,7 @@ import { signupReferral } from "../lib/referral";
 import { claimClientInvite, clientInviteToken } from "../lib/clientInvites";
 import { startSession } from "../lib/session";
 import { memberJoined } from "../lib/memberAlerts";
+import { noteMemberJoined } from "../lib/alertTriggers";
 import { deviceLabel } from "../lib/securityAlerts";
 import accountSecurity from "./accountSecurity";
 import googleSignIn from "./googleSignIn";
@@ -459,7 +460,10 @@ router.post(
         res.json({ user });
         // A confirmed sign-up (or accepted invitation) = a new member: the admins hear about it once
         // (boss, 2026-11-29). Password resets and email changes never count; SQL skips older accounts.
-        if (type !== "recovery" && type !== "email_change") memberJoined(String(user.id));
+        if (type !== "recovery" && type !== "email_change") {
+          memberJoined(String(user.id));
+          void noteMemberJoined(String(user.id)).catch(() => undefined);
+        }
       }
     } catch {
       res.status(503).json({

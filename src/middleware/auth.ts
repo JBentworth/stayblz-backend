@@ -6,6 +6,7 @@ import { accessToken, identity, profile, providerUnavailable, tokenAal } from '.
 import { accountStore, roleRank, type AccountRow, type ApiRole } from '../lib/accounts';
 import { checkedSession, forgetAccount } from '../lib/sessionCache';
 import { withDatabaseDeadline } from '../lib/dbGate';
+import { noteLastActive } from '../lib/lastActive';
 
 /**
  * Explicitly enabled local/test sessions only. Production uses verified Supabase
@@ -156,6 +157,7 @@ function authenticate(allowMfaPending: boolean) {
     request.user = checked.user;
     if (checked.providerUser) request.providerUser = checked.providerUser;
     if (checked.account) request.account = checked.account;
+    noteLastActive(checked.user.id);
     // Anything this person changes about their own account or session (profile, password, 2-step login,
     // "View as", closing the account) is read fresh on their next request.
     if (checked.account && req.method !== 'GET' && req.method !== 'HEAD' && req.originalUrl.startsWith('/api/auth/')) {

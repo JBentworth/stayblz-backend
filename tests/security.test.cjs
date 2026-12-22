@@ -161,6 +161,12 @@ const PUBLIC_ROUTES = [
   'POST /api/paddock/live/knock/:id/cancel',
   'POST /api/paddock/live/knock/:id/join',
   'POST /api/paddock/live/rejoin',
+  // Alert click and email unsubscribe links. The signed token or delivery id is the permission; no private account data.
+  'GET /api/alerts/open',
+  'GET /api/alerts/unsubscribe',
+  'POST /api/alerts/unsubscribe',
+  // Telnyx engagement-alert webhook. The Ed25519 signature is the permission. Hidden in production until TELNYX_PUBLIC_KEY is set.
+  'POST /api/alerts/sms/inbound',
 ];
 
 /** Lists every route in the app as "METHOD /path" (Express 4 router stack). */

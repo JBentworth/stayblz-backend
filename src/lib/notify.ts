@@ -2,6 +2,7 @@ import { supabase } from "./supabase";
 import { bumpEveryone, bumpPeople } from "./chatLive";
 import { deliver, pushConfig, type Target } from "./push";
 import { isUuid } from "../middleware/stable";
+import { deliverSavedAlerts } from "./alertEngine";
 
 /**
  * The one way a feature tells people something (guide: docs/notifications.md). The SQL (notify_people in
@@ -18,7 +19,7 @@ import { isUuid } from "../middleware/stable";
  * Adding a feature: register its kind in a migration (notification_kinds; a new category if none fits), add it to
  * NOTIFY_KINDS below, then call notify() right after the action succeeds — only with people who are part of it.
  */
-export const NOTIFY_KINDS = ["call", "security", "stable", "community", "stallion", "marketplace", "news", "task", "care", "workout", "search", "nomination", "horse_discovery", "weekly_racing_digest", "onboarding_nudge"] as const;
+export const NOTIFY_KINDS = ["call", "security", "stable", "community", "stallion", "marketplace", "news", "task", "care", "workout", "search", "nomination", "horse_discovery", "weekly_racing_digest", "onboarding_nudge", "tv_live", "follow_got", "new_members", "welcome", "horse_added", "results_ready", "win_back", "week_summary", "push_nudge"] as const;
 export type NotifyKind = (typeof NOTIFY_KINDS)[number];
 
 export interface Notice {
@@ -92,10 +93,12 @@ export async function sendNotice(notice: Notice) {
       return { saved: 0, pushed: 0 };
     }
     const alerts: SavedAlert[] = Array.isArray(data.alerts) ? data.alerts : [];
-    // Open apps update their bell at once (the unread long-poll wakes up).
-    bumpPeople(alerts.map((a) => a.userId));
-    const pushed = notice.push === false ? 0 : await pushSaved(alerts, Array.isArray(data.targets) ? data.targets : [], notice.kind);
-    return { saved: alerts.length, pushed };
+    const delivered = await deliverSavedAlerts(alerts, Array.isArray(data.targets) ? data.targets : [], notice.kind, {
+      push: notice.push,
+      dedupe: notice.ref ?? undefined,
+    });
+    if (!alerts.length) bumpPeople([]);
+    return { saved: alerts.length, pushed: delivered.pushed };
   } catch {
     return { saved: 0, pushed: 0 };
   }

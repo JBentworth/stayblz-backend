@@ -9,6 +9,7 @@ import { presentRaceMoney } from "../lib/raceMoney";
 import { ENTRIES_AHEAD_HARD_CAP } from "../lib/entriesAhead";
 import { entriesAheadOn } from "../lib/features";
 import { TRACK_TIMEZONES } from "../lib/trackTimezone";
+import { noteTrackView } from "../lib/alertTriggers";
 
 /**
  * Stayblz Data → FormFav (signed in): racing form, results, predictions and stats from FormFav, through our server.
@@ -144,7 +145,12 @@ router.get(
       country: country(one(req, "country")) ?? "us",
       timezone: trackTimezone(one(req, "timezone")) ?? "America/New_York",
     };
-    return () => ff.race(w);
+    const userId = (req as AuthenticatedRequest).user.id;
+    return async () => {
+      const body = await ff.race(w);
+      void noteTrackView(userId, w.track, String(w.race)).catch(() => undefined);
+      return body;
+    };
   }),
 );
 
