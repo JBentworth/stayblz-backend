@@ -4,6 +4,12 @@ This preview does not change the database. Catalog charges read `billing_setting
 
 To roll this back, deploy the previous API. Leave `BILLING_PROVIDER` and the Stripe keys as they are unless a separate go-live change set them. Dispute migration `202612120004` is not applied by this preview. Its down file stays `migrations/202612120004_billing_dispute_transfers.down.sql`, and only after `202612140004` is undone.
 
+# Claim Game Gemini dam black type fill
+
+Pre-merge base is current `main`. Unknown first dams can be looked up with Gemini Google Search and stored in `claim_game_pedigree_cache`. The extra cache columns are `migrations/202612290005_claim_game_dam_lookup.sql`. Deploy does not apply them. Actions → "Fill Claim Game dam black type with Gemini" applies the tables and fills. This change does not start that workflow.
+
+To roll this back, deploy the previous API. If the columns were applied, drop them only with `migrations/202612290005_claim_game_dam_lookup.down.sql` after that API is gone.
+
 # Claim Game black type fill and pedigree cache
 
 Pre-merge base is current `main`. Stored finishes, stored FormFav recent starts, and PedigreeQuery fill own and first-dam black type. The cache table is `migrations/202612290004_claim_game_pedigree_cache.sql`. Deploy does not apply it. Actions → "Fill Claim Game black type" applies the tables and fills. This change does not start that workflow.
