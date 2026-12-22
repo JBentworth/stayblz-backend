@@ -398,6 +398,8 @@ const MIGRATIONS = [
   "202612280012_results_archive.sql",
   // Not applied to production. Live web horse lookup consent and per-lookup charges.
   "202612280013_horse_web_lookup.sql",
+  // Not applied to production. Per-horse Claim Game black-type booleans. The board still answers without it.
+  "202612280014_claim_game_horse_black_type.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */

@@ -1,7 +1,9 @@
 /**
  * Trainers currently associated with a Claim Game track.
  * The set is the distinct trainer names on stored race-card entries for that
- * track (`formfav_cards` joined to `formfav_entries`). Stored race history is
+ * track (`formfav_cards` joined to `formfav_entries`). Card track names and
+ * slugs are matched on the Claim Game canonical track, so `Parx` and
+ * `Parx Racing` share one list. Stored race history is
  * left out, because it includes trainers who only appear in older starts.
  * Claim Game value rows are left out, because those rows spell the same
  * trainers differently and would list one person twice.
@@ -21,6 +23,7 @@ import { schemaMissing, warnOnce } from "./schemaGap";
 import { hubTrackByName, trackDisplayName } from "./nominationHub";
 import { mergeTrainerNames } from "./trainerNameMerge";
 import { utahToday } from "./appTime";
+import { canonicalTrack, trackLookupAliases } from "./trackNames";
 
 type Row = Record<string, unknown>;
 
@@ -73,7 +76,19 @@ export function tracksMatch(left: string, right: string) {
   const a = fold(left);
   const b = fold(right);
   if (!a || !b) return false;
-  return a === b || a.includes(b) || b.includes(a);
+  if (a === b || a.includes(b) || b.includes(a)) return true;
+  const leftKey = canonicalTrack(left)?.key;
+  const rightKey = canonicalTrack(right)?.key;
+  return !!leftKey && leftKey === rightKey;
+}
+
+function cardMatchesTrack(card: Row, wantedKey: string | null, requested: string, needles: string[]) {
+  if (wantedKey) {
+    if (canonicalTrack(card.track)?.key === wantedKey) return true;
+    if (canonicalTrack(card.slug)?.key === wantedKey) return true;
+  }
+  const track = String(card.track ?? "");
+  return tracksMatch(track, requested) || needles.some((needle) => tracksMatch(track, needle));
 }
 
 function officialWebsite(value: string | null | undefined) {
@@ -111,8 +126,14 @@ function addTrainer(into: Map<string, string>, value: unknown) {
 
 export { mergeTrainerNameGroups, mergeTrainerNames } from "./trainerNameMerge";
 
-function likeNeedles(track: string, hubName: string | null) {
-  return [...new Set([track, hubName ?? ""].map((value) => value.replace(/\s+/g, " ").trim()).filter((value) => value.length >= 2))];
+function likeNeedles(track: string, hubName: string | null, aliases: string[] = []) {
+  const required = [track, hubName ?? ""].map((value) => value.replace(/\s+/g, " ").trim()).filter((value) => value.length >= 2);
+  const extra = aliases.map((value) => value.replace(/\s+/g, " ").trim()).filter((value) => value.length >= 4);
+  return [...new Set([...required, ...extra])];
+}
+
+function slugNeedles(slugs: string[]) {
+  return [...new Set(slugs.map((slug) => slug.toLowerCase()).filter((slug) => /^[a-z0-9-]{2,80}$/.test(slug)))];
 }
 
 async function pageRows(
@@ -137,33 +158,62 @@ async function pageRows(
   return { rows: out, ok: true };
 }
 
-function trackFilter(column: string, needles: string[]) {
-  return needles.map((needle) => `${column}.ilike.%${needle.replace(/[%_,]/g, "")}%`).join(",");
+function trackFilter(needles: string[]) {
+  return needles.map((needle) => `track.ilike.%${needle.replace(/[%_,]/g, "")}%`).join(",");
 }
 
 function matchTrackColumn<T extends { or: (value: string) => T; ilike: (column: string, value: string) => T }>(
   query: T,
-  column: string,
   needles: string[],
 ) {
-  if (needles.length === 1) return query.ilike(column, `%${needles[0].replace(/[%_,]/g, "")}%`);
-  return query.or(trackFilter(column, needles));
+  if (needles.length === 1) return query.ilike("track", `%${needles[0].replace(/[%_,]/g, "")}%`);
+  return query.or(trackFilter(needles));
 }
 
-async function trainersFromCards(needles: string[], track: string, into: Map<string, string>) {
-  const cards = await pageRows("claim-game-card-trainers", (from, to) =>
-    matchTrackColumn(supabase.from("formfav_cards").select("code,race_date,slug,race_number,track"), "track", needles).order("id").range(from, to),
-  );
+function cardRowKey(card: Row) {
+  return `${card.code}|${card.race_date}|${card.slug}|${card.race_number}`;
+}
+
+async function cardsForTrack(needles: string[], slugs: string[]) {
+  const rows: Row[] = [];
+  const seen = new Set<string>();
+  const take = (batch: Row[]) => {
+    for (const card of batch) {
+      const key = cardRowKey(card);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      rows.push(card);
+    }
+  };
+  if (needles.length) {
+    const cards = await pageRows("claim-game-card-trainers", (from, to) =>
+      matchTrackColumn(supabase.from("formfav_cards").select("code,race_date,slug,race_number,track"), needles).order("id").range(from, to),
+    );
+    if (!cards.ok) return { rows, ok: false };
+    take(cards.rows);
+  }
+  if (slugs.length) {
+    const cards = await pageRows("claim-game-card-trainers", (from, to) =>
+      supabase.from("formfav_cards").select("code,race_date,slug,race_number,track").in("slug", slugs).order("id").range(from, to),
+    );
+    if (!cards.ok) return { rows, ok: false };
+    take(cards.rows);
+  }
+  return { rows, ok: true };
+}
+
+async function trainersFromCards(needles: string[], slugs: string[], track: string, wantedKey: string | null, into: Map<string, string>) {
+  const cards = await cardsForTrack(needles, slugs);
   if (!cards.ok) return false;
   const keys = new Set(
     cards.rows
-      .filter((card) => tracksMatch(String(card.track ?? ""), track) || needles.some((needle) => tracksMatch(String(card.track ?? ""), needle)))
-      .map((card) => `${card.code}|${card.race_date}|${card.slug}|${card.race_number}`),
+      .filter((card) => cardMatchesTrack(card, wantedKey, track, needles))
+      .map((card) => cardRowKey(card)),
   );
-  const slugs = [...new Set(cards.rows.map((card) => String(card.slug ?? "")).filter(Boolean))];
-  if (!keys.size || !slugs.length) return true;
-  for (let i = 0; i < slugs.length; i += 50) {
-    const chunk = slugs.slice(i, i + 50);
+  const cardSlugs = [...new Set(cards.rows.map((card) => String(card.slug ?? "")).filter(Boolean))];
+  if (!keys.size || !cardSlugs.length) return true;
+  for (let i = 0; i < cardSlugs.length; i += 50) {
+    const chunk = cardSlugs.slice(i, i + 50);
     const entries = await pageRows("claim-game-entry-trainers", (from, to) =>
       supabase.from("formfav_entries").select("code,race_date,slug,race_number,trainer_name").in("slug", chunk).order("id").range(from, to),
     );
@@ -259,25 +309,27 @@ function payloadFrom(track: string, matchedTrack: string | null, website: string
   return { track, matchedTrack, website, trainers, updatedAt };
 }
 
-async function buildLiveTrainers(needles: string[], track: string) {
+async function buildLiveTrainers(needles: string[], slugs: string[], track: string, wantedKey: string | null) {
   const names = new Map<string, string>();
-  const ok = await trainersFromCards(needles, track, names);
+  const ok = await trainersFromCards(needles, slugs, track, wantedKey, names);
   return { ok, trainers: trainerRows([...names.values()]) };
 }
 
 export async function loadTrackTrainers(track: string): Promise<TrackTrainersPayload> {
   const requested = track.replace(/\s+/g, " ").trim().slice(0, 120);
-  const hub = hubTrackByName(requested);
+  const aliases = trackLookupAliases(requested);
+  const hub = hubTrackByName(aliases?.names[0] ?? requested) ?? hubTrackByName(requested);
   const hubName = hub ? trackDisplayName(hub.name) : null;
-  const needles = likeNeedles(requested, hub?.name ?? hubName);
+  const needles = likeNeedles(requested, hub?.name ?? hubName, aliases?.names ?? []);
+  const slugs = slugNeedles(aliases?.slugs ?? []);
   const website = officialWebsite(hub?.website ?? null) || verifiedWebsite(requested, hubName);
-  const trackKey = fold(requested).slice(0, 120);
+  const trackKey = (aliases?.key ?? fold(requested)).slice(0, 120);
   const month = denverMonth();
   const stored = trackKey.length >= 2 ? await readSnapshot(trackKey) : "missing";
   if (stored && stored !== "missing" && stored.month === month) {
     return payloadFrom(requested, stored.matchedTrack ?? hubName, stored.website ?? website, stored.trainers, stored.updatedAt);
   }
-  const live = await buildLiveTrainers(needles, requested);
+  const live = await buildLiveTrainers(needles, slugs, requested, aliases?.key ?? null);
   const updatedAt = now().toISOString();
   if (live.ok && live.trainers.length) {
     const payload = payloadFrom(requested, hubName, website, live.trainers, updatedAt);

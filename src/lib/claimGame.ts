@@ -13,11 +13,13 @@ import {
   resolveClaiming,
 } from "./raceMoney";
 import type { ClaimValue } from "./claimGameValue";
-import { foldHorse, sexFromRaceConditions, storedRunnerFacts, type StoredRunnerFacts } from "./entriesEnrich";
+import { blackTypeCredential, foldHorse, sexFromRaceConditions, storedRunnerFacts, type StoredRunnerFacts } from "./entriesEnrich";
+import { applyStoredBlackType, blackTypeFromSources, readHorseBlackType, writeHorseBlackType } from "./claimGameBlackType";
 import { ensurePedigreeCacheLoaded, pedigreeFactFor, type PedigreeFact } from "./claimPedigreeEnrich";
 import { listAheadCards, type AheadCard } from "./entriesAhead";
 import { indexedMeetings } from "./formFavIndex";
 import { canonicalTrack, shownTrackName } from "./trackNames";
+import { trackTimezone } from "./trackTimezone";
 
 /**
  * Stayblz Claim Game. $99/month is Stayblz's own price for this subscription.
@@ -48,6 +50,16 @@ export const PAYMENT_REQUIRED_BODY = {
 
 const DEFAULT_PRICE_CENTS = 9900;
 const DEFAULT_DAYS = 14;
+let boardClock: Date | null = null;
+
+/** Test clock for post-time checks. Production uses the current time. */
+export function setClaimGameNow(value: Date | null) {
+  boardClock = value;
+}
+
+function boardNow() {
+  return boardClock ?? new Date();
+}
 const SCAN_LIMIT = 8000;
 const BRIEF_LIMIT = 1000;
 const REVIEW_STATUSES = ["new", "shortlisted", "watching", "claimed", "dismissed"] as const;
@@ -145,6 +157,10 @@ export interface BoardEntry {
   ownBlackTypeText?: string | null;
   damBlackType?: boolean;
   damBlackTypeText?: string | null;
+  ownStakesWinner?: boolean | null;
+  ownStakesPlaced?: boolean | null;
+  damStakesWinner?: boolean | null;
+  damStakesPlaced?: boolean | null;
   firstDamText?: string | null;
   classDrop?: boolean;
   breedingUpside?: boolean;
@@ -569,6 +585,7 @@ function mergeEntry(existing: BoardEntry, entry: BoardEntry) {
   }
   const shown = shownTrackName(existing.trackName, existing.trackSlug) ?? shownTrackName(entry.trackName, entry.trackSlug);
   if (shown) existing.trackName = shown;
+  stampTrackZone(existing);
 }
 
 /**
@@ -1556,6 +1573,8 @@ export interface BoardFilters {
   watchlistOnly: boolean;
   summaryOnly: boolean;
   date: string | null;
+  claimingOnly: boolean;
+  nonClaiming: boolean;
 }
 
 export function filtersFromQuery(query: Row): BoardFilters | { error: string; code: string } {
@@ -1598,7 +1617,11 @@ export function filtersFromQuery(query: Row): BoardFilters | { error: string; co
   const page = readCount(query.page, 500);
   if (page === undefined) return { error: "Page has to be a whole number.", code: "page_invalid" };
   if (offset == null && page != null && limit != null) offset = Math.max(0, page - 1) * limit;
-  const signals = String(Array.isArray(query.signals) ? query.signals[0] : query.signals ?? "")
+  const signals = String(
+    (Array.isArray(query.signal) ? query.signal[0] : query.signal) ??
+      (Array.isArray(query.signals) ? query.signals[0] : query.signals) ??
+      "",
+  )
     .split(",")
     .map((item) => item.trim())
     .filter(Boolean)
@@ -1623,6 +1646,8 @@ export function filtersFromQuery(query: Row): BoardFilters | { error: string; co
     watchlistOnly: flag(query.watchlistOnly),
     summaryOnly: flag(query.summaryOnly),
     date,
+    claimingOnly: flag(query.claimingOnly),
+    nonClaiming: flag(query.nonClaiming),
   };
 }
 
@@ -1710,10 +1735,80 @@ function entryBase(input: {
 function sexMatches(sex: string | null, filter: string) {
   if (!sex) return false;
   const left = sex.toLowerCase();
-  const right = filter.toLowerCase().replace(/[\s-]+/g, "_");
+  const right = filter.toLowerCase().replace(/[\s-&]+/g, "_").replace(/_+/g, "_");
   if (right === "filly_mare" || right === "fm" || right === "female") return /filly|mare/.test(left);
-  if (right === "colt_gelding" || right === "cg" || right === "male") return /colt|gelding|ridgling|\bhorse\b/.test(left);
+  if (right === "gelding" || right === "g") return /\bgelding\b/.test(left) || left === "g";
+  if (right === "ce" || right === "colt_horse" || right === "colts_entires" || right === "colt_entire") {
+    if (/\bgelding\b/.test(left) || left === "g") return false;
+    return /\bcolt\b|\bentire\b|\bridgling\b|\bhorse\b/.test(left) || left === "c" || left === "h";
+  }
+  if (right === "colt_gelding" || right === "cg" || right === "male") return /colt|gelding|ridgling|entire|\bhorse\b/.test(left);
   return left === right || left.startsWith(right);
+}
+
+function localDay(at: Date, zone: string) {
+  return new Intl.DateTimeFormat("en-CA", { timeZone: zone, year: "numeric", month: "2-digit", day: "2-digit" }).format(at);
+}
+
+function zoneParts(ms: number, zone: string) {
+  const bag = Object.fromEntries(
+    new Intl.DateTimeFormat("en-US", {
+      timeZone: zone,
+      hourCycle: "h23",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+    })
+      .formatToParts(new Date(ms))
+      .map((part) => [part.type, part.value]),
+  );
+  return bag;
+}
+
+function zonedLocalMs(day: string, hour: number, minute: number, zone: string) {
+  let utc = Date.parse(`${day}T12:00:00Z`);
+  const want = Date.UTC(Number(day.slice(0, 4)), Number(day.slice(5, 7)) - 1, Number(day.slice(8, 10)), hour, minute);
+  for (let i = 0; i < 4; i++) {
+    const part = zoneParts(utc, zone);
+    const got = Date.UTC(Number(part.year), Number(part.month) - 1, Number(part.day), Number(part.hour), Number(part.minute));
+    utc += want - got;
+  }
+  return utc;
+}
+
+function entryZone(entry: BoardEntry) {
+  return trackTimezone(entry.trackSlug || entry.trackName || "");
+}
+
+function stampTrackZone(entry: BoardEntry) {
+  entry.postTimeZone = entryZone(entry);
+}
+
+function postInstant(entry: BoardEntry): number | null {
+  const raw = String(entry.postTime ?? "").trim();
+  if (!raw) return null;
+  if (raw.includes("T") || /Z$/i.test(raw)) {
+    const parsed = Date.parse(raw);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  const clock = raw.match(/^(\d{1,2}):(\d{2})\s*([AP]M)\b/i);
+  if (!clock) {
+    const parsed = Date.parse(raw);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  let hour = Number(clock[1]) % 12;
+  if (/pm/i.test(clock[3])) hour += 12;
+  return zonedLocalMs(entry.raceDate, hour, Number(clock[2]), entry.postTimeZone || entryZone(entry));
+}
+
+/** Keep a start until post. With no post time, keep it through that track's racing day. */
+export function startStillUpcoming(entry: BoardEntry, at = boardNow()) {
+  stampTrackZone(entry);
+  const post = postInstant(entry);
+  if (post != null) return at.getTime() < post;
+  return localDay(at, entry.postTimeZone || entryZone(entry)) <= entry.raceDate;
 }
 
 function normalizeSire(value: string) {
@@ -1739,6 +1834,8 @@ function applyFilters(entries: BoardEntry[], filters: BoardFilters, watched?: Se
       if (filters.maxPrice != null && entry.claimingPrice > filters.maxPrice) return false;
     }
     if (filters.sex && !sexMatches(entry.sex, filters.sex)) return false;
+    if (filters.claimingOnly && !entry.isClaiming) return false;
+    if (filters.nonClaiming && entry.isClaiming) return false;
     if (filters.track) {
       const wanted = canonicalTrack(filters.track);
       const have = canonicalTrack(entry.trackName) ?? canonicalTrack(entry.trackSlug);
@@ -1762,20 +1859,9 @@ function applyFilters(entries: BoardEntry[], filters: BoardFilters, watched?: Se
       const priceTier = entry.claimingPrice != null && entry.claimingPrice > 0 ? tierFor(entry.claimingPrice) : null;
       if (valueTier !== tier && priceTier?.id !== tier && priceTier?.label.toLowerCase() !== tier) return false;
     }
-    if (filters.search) {
-      const needle = filters.search.toLowerCase();
-      const hay = [entry.horseName, entry.sire, entry.dam, entry.damSire, entry.trackName, entry.trainer, entry.jockey, entry.owner, entry.raceType, entry.raceConditions].map((item) => String(item ?? "").toLowerCase()).join(" ");
-      if (!hay.includes(needle)) return false;
-    }
+    if (filters.search && !searchMatches(entry, filters.search)) return false;
     if (filters.watchlistOnly && !watched?.has(entry.horseKey)) return false;
-    if (filters.signals.length) {
-      const value = entry.value;
-      for (const signal of filters.signals) {
-        if (signal === "standouts" && !value?.standout) return false;
-        if (signal === "ownBlackType" && !entryHasOwnBlack(entry)) return false;
-        if (signal === "damBlackType" && !entryHasDamBlack(entry)) return false;
-      }
-    }
+    if (filters.signals.length && !filters.signals.some((signal) => signalMatches(entry, signal))) return false;
     return true;
   });
 }
@@ -1783,11 +1869,58 @@ function applyFilters(entries: BoardEntry[], filters: BoardFilters, watched?: Se
 const CLASS_DROP = /\b(allowance|stakes|starter|drop(?:ping)? in class|class drop)\b/i;
 
 function entryHasOwnBlack(entry: BoardEntry) {
-  return entry.ownBlackType === true || !!entry.ownBlackTypeText || entry.value?.ownBlackType.confirmed === true || !!entry.value?.ownBlackType.text;
+  if (entry.ownStakesWinner === true || entry.ownStakesPlaced === true) return true;
+  if (entry.ownStakesWinner === false && entry.ownStakesPlaced === false) return false;
+  return entry.ownBlackType === true;
 }
 
 function entryHasDamBlack(entry: BoardEntry) {
-  return entry.damBlackType === true || !!entry.damBlackTypeText || entry.value?.firstDam?.damBlackTypeConfirmed === true || !!entry.value?.firstDam?.damBlackTypeText;
+  if (entry.damStakesWinner === true || entry.damStakesPlaced === true) return true;
+  if (entry.damStakesWinner === false && entry.damStakesPlaced === false) return false;
+  return entry.damBlackType === true;
+}
+
+function signalMatches(entry: BoardEntry, signal: string) {
+  const key = signal.trim().toLowerCase().replace(/[\s_-]+/g, "");
+  if (key === "standouts" || key === "standout") return entry.value?.standout === true;
+  if (key === "own" || key === "ownblacktype") return entryHasOwnBlack(entry);
+  if (key === "dam" || key === "damblacktype" || key === "firstdamblacktype") return entryHasDamBlack(entry);
+  if (key === "drop" || key === "classdrop") return entry.classDrop === true || entryClassDrop(entry);
+  if (key === "breeding" || key === "breedingupside") return entry.breedingUpside === true || entryBreedingUpside(entry);
+  return false;
+}
+
+function searchMatches(entry: BoardEntry, search: string) {
+  const needle = search.trim().toLowerCase();
+  if (!needle) return true;
+  const black = entryHasOwnBlack(entry) || entryHasDamBlack(entry);
+  const hay = [
+    entry.horseName,
+    entry.sire,
+    entry.dam,
+    entry.damSire,
+    entry.trackName,
+    entry.trainer,
+    entry.jockey,
+    entry.owner,
+    entry.raceType,
+    entry.raceConditions,
+    entry.ownBlackTypeText,
+    entry.damBlackTypeText,
+    entry.firstDamText,
+    entry.value?.ownBlackType.text,
+    entry.value?.firstDam?.damBlackTypeText,
+    black ? "black type black-type" : "",
+    black && /\bstakes?\b/i.test(`${entry.ownBlackTypeText ?? ""} ${entry.damBlackTypeText ?? ""} ${entry.firstDamText ?? ""} ${entry.raceType ?? ""} ${entry.raceConditions ?? ""}`)
+      ? "stakes"
+      : "",
+  ]
+    .map((item) => String(item ?? "").toLowerCase())
+    .join(" ");
+  if (hay.includes(needle)) return true;
+  if ((needle === "black type" || needle === "black-type" || needle === "blacktype") && black) return true;
+  if ((needle === "stakes" || needle === "stake") && (black || /\bstakes?\b/i.test(hay))) return true;
+  return false;
 }
 
 function entryClassDrop(entry: BoardEntry) {
@@ -1897,6 +2030,10 @@ const REQUIREMENT_FIELDS = new Set([
   "ownBlackType",
   "damBlackType",
   "ownBlackTypeText",
+  "ownStakesWinner",
+  "ownStakesPlaced",
+  "damStakesWinner",
+  "damStakesPlaced",
   "damBlackTypeText",
   "firstDamText",
   "classDrop",
@@ -2175,12 +2312,14 @@ async function loadPresentedEntries(userId: string, days: number) {
     sire: null,
     watchlistOnly: false,
     summaryOnly: false,
+    claimingOnly: false,
+    nonClaiming: false,
   };
   const [shared, overlay] = await Promise.all([
     sharedBoard(userId, filters, today, through),
     loadBoardOverlay(userId, today, through),
   ]);
-  const windowed = shared.entries.filter((entry) => entry.raceDate <= through);
+  const windowed = shared.entries.filter((entry) => entry.raceDate <= through && startStillUpcoming(entry));
   const entries = windowed.map((entry) => overlayEntry(entry, overlay.briefsResult, overlay.watchResult, overlay.actions));
   return { today, through, entries, briefs: overlay.briefsResult.rows };
 }
@@ -2192,7 +2331,7 @@ export async function loadBoard(userId: string, filters: BoardFilters) {
     sharedBoard(userId, filters, today, through),
     loadBoardOverlay(userId, today, through),
   ]);
-  const windowed = shared.entries.filter((entry) => entry.raceDate <= through);
+  const windowed = shared.entries.filter((entry) => entry.raceDate <= through && startStillUpcoming(entry));
   return presentBoard(userId, filters, windowed, shared.reportOnly, overlay.briefsResult, overlay.watchResult, overlay.actions, today, through);
 }
 
@@ -2399,6 +2538,7 @@ async function buildSharedBoard(
     const looseHit = byLoose.get(looseId(entry));
     const loose = looseHit && looseHit !== "conflict" && (looseHit.raceNumber == null || entry.raceNumber == null || looseHit.raceNumber === entry.raceNumber) ? looseHit : undefined;
     const existing = dedupeKeysFor(entry).map((key) => byDedupe.get(key)).find((row) => row) ?? loose ?? (sameRace ? byKey : undefined);
+    stampTrackZone(entry);
     if (!existing) {
       remember(entry);
       return;
@@ -2551,12 +2691,12 @@ async function buildSharedBoard(
         entry.damSire = blank(runner.damSire ?? runner.dam_sire, 120);
         entry.age = age;
         entry.sex = blank(runner.sex, 40) ?? sexFromRaceConditions(race.conditions ?? race.restrictions ?? race.raceClass ?? race.race_class, age);
-        entry.ownBlackType = runner.ownBlackType === true || runner.own_black_type === true;
-        entry.ownBlackTypeText = blank(runner.ownBlackTypeText ?? runner.own_black_type_text, 400);
-        entry.damBlackType = runner.damBlackType === true || runner.dam_black_type === true;
-        entry.damBlackTypeText = blank(runner.damBlackTypeText ?? runner.dam_black_type_text, 400);
-        if (entry.ownBlackType && !entry.ownBlackTypeText) entry.ownBlackTypeText = "Black type";
-        if (entry.damBlackType && !entry.damBlackTypeText) entry.damBlackTypeText = "Dam black type";
+        entry.ownBlackTypeText = blackTypeCredential(runner.ownBlackTypeText ?? runner.own_black_type_text);
+        entry.damBlackTypeText = blackTypeCredential(runner.damBlackTypeText ?? runner.dam_black_type_text);
+        entry.ownBlackType = !!entry.ownBlackTypeText || runner.ownBlackType === true || runner.own_black_type === true;
+        entry.damBlackType = !!entry.damBlackTypeText || runner.damBlackType === true || runner.dam_black_type === true;
+        if (entry.ownBlackTypeText) entry.ownBlackType = true;
+        if (entry.damBlackTypeText) entry.damBlackType = true;
         entry.trackName = trackName;
         entry.trackSlug = trackSlug;
         entry.raceNumber = raceNumber;
@@ -2687,7 +2827,34 @@ async function buildSharedBoard(
   const all = dedupeClaimEntries([...new Set(built.values())]);
   if (imported.reportOnly) applyCachedPedigree(all);
   else await applyNationwideFacts(all);
+  await syncStoredBlackType(all);
   return { at: Date.now(), generation: valueCacheGeneration(), entries: all, reportOnly: imported.reportOnly };
+}
+
+/** Prefer the stored booleans. If the table is missing, keep the source facts already on the entry. */
+async function syncStoredBlackType(entries: BoardEntry[]) {
+  const stored = await readHorseBlackType(entries.map((entry) => entry.horseName));
+  if (stored === "missing") return;
+  const writes = [];
+  for (const entry of entries) {
+    const key = foldHorse(entry.horseName);
+    const row = stored.get(key);
+    if (row) {
+      applyStoredBlackType(entry, row);
+      continue;
+    }
+    const derived = blackTypeFromSources({
+      horseName: entry.horseName,
+      ownText: entry.ownBlackTypeText ?? entry.value?.ownBlackType.text,
+      damText: entry.damBlackTypeText ?? entry.value?.firstDam?.damBlackTypeText,
+      ownKnown: entry.ownBlackType === true || !!entry.ownBlackTypeText,
+      damKnown: entry.damBlackType === true || !!entry.damBlackTypeText,
+      source: "board",
+    });
+    applyStoredBlackType(entry, derived);
+    writes.push(derived);
+  }
+  if (writes.length) await writeHorseBlackType(writes);
 }
 
 function applyFact(entry: BoardEntry, fact: StoredRunnerFacts | PedigreeFact | null | undefined) {
@@ -2696,13 +2863,15 @@ function applyFact(entry: BoardEntry, fact: StoredRunnerFacts | PedigreeFact | n
   if (!entry.sire && fact.sire) entry.sire = fact.sire;
   if (!entry.dam && fact.dam) entry.dam = fact.dam;
   if (!entry.damSire && fact.damSire) entry.damSire = fact.damSire;
-  if (fact.ownBlackType) {
+  const ownText = blackTypeCredential(fact.ownBlackTypeText);
+  if (ownText || fact.ownBlackType) {
     entry.ownBlackType = true;
-    if (!entry.ownBlackTypeText && fact.ownBlackTypeText) entry.ownBlackTypeText = fact.ownBlackTypeText;
+    if (!entry.ownBlackTypeText && ownText) entry.ownBlackTypeText = ownText;
   }
-  if (fact.damBlackType) {
+  const damText = blackTypeCredential(fact.damBlackTypeText);
+  if (damText || fact.damBlackType) {
     entry.damBlackType = true;
-    if (!entry.damBlackTypeText && fact.damBlackTypeText) entry.damBlackTypeText = fact.damBlackTypeText;
+    if (!entry.damBlackTypeText && damText) entry.damBlackTypeText = damText;
   }
 }
 
@@ -2754,8 +2923,10 @@ function attachRequirements(entry: BoardEntry) {
   entry.breedingUpside = entryBreedingUpside(entry);
   entry.hotScore = claimHotScore(entry);
   entry.matchReasons = matchReasonsFor(entry);
-  if (entry.ownBlackType && !entry.ownBlackTypeText) entry.ownBlackTypeText = entry.value?.ownBlackType.text ?? "Black type";
-  if (entry.damBlackType && !entry.damBlackTypeText) entry.damBlackTypeText = damText ?? "Dam black type";
+  if (!entry.ownBlackTypeText) entry.ownBlackTypeText = blackTypeCredential(entry.value?.ownBlackType.text);
+  if (entry.ownBlackTypeText) entry.ownBlackType = true;
+  if (!entry.damBlackTypeText) entry.damBlackTypeText = blackTypeCredential(damText);
+  if (entry.damBlackTypeText) entry.damBlackType = true;
 }
 
 function indexWatchRows(rows: Row[]) {
@@ -2824,7 +2995,14 @@ function overlayEntry(
 }
 
 function sireChoices(entries: BoardEntry[]) {
-  return [...new Set(entries.map((entry) => (entry.sire ?? "").trim()).filter(Boolean))].sort((a, b) => a.localeCompare(b));
+  const names = new Map<string, string>();
+  for (const entry of entries) {
+    const name = (entry.sire ?? "").replace(/\s+/g, " ").trim();
+    if (!name) continue;
+    const key = name.toLowerCase();
+    if (!names.has(key)) names.set(key, name);
+  }
+  return [...names.values()].sort((a, b) => a.localeCompare(b));
 }
 
 async function presentBoard(
@@ -2849,6 +3027,7 @@ async function presentBoard(
     const key = canonicalTrack(name)?.key ?? name.toLowerCase();
     return [[key, name] as [string, string]];
   })).values()].sort((a, b) => a.localeCompare(b));
+  const dates = [...new Set(matched.map((entry) => entry.raceDate).filter(Boolean))].sort();
   const tierCounts: Record<string, number> = {};
   for (const entry of matched) {
     const label = entry.value?.tier
@@ -2923,6 +3102,7 @@ async function presentBoard(
     entries,
     standouts,
     tracks: trackNames,
+    dates,
     tierCounts,
     availableSires,
     total: matched.length,

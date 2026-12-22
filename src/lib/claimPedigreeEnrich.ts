@@ -10,6 +10,7 @@ import { schemaMissing } from "./schemaGap";
 import { utahToday } from "./appTime";
 import { isClaimingRace } from "./raceMoney";
 import { fetchPedigreePage, setClaimValueFetch, type ParsedPedigree } from "./claimValueGather";
+import { blackTypeCredential } from "./entriesEnrich";
 
 const GAP_MS = 1_100;
 const MAX_HORSES = 8;
@@ -56,10 +57,7 @@ function textOrNull(value: unknown) {
 }
 
 function blackText(value: string | null) {
-  if (!value) return null;
-  const text = value.replace(/\s+/g, " ").trim();
-  if (!text || /^no black type listed/i.test(text)) return null;
-  return text.slice(0, 400);
+  return blackTypeCredential(value);
 }
 
 function sexFromLetter(letter: string | null, year: number | null) {
@@ -176,9 +174,9 @@ async function rememberRow(row: Record<string, unknown>) {
     sire: textOrNull(row.sire),
     dam: textOrNull(row.dam) ?? textOrNull(damObject.dam_name),
     damSire: textOrNull(row.dam_sire),
-    ownBlackType: row.own_black_type === true || row.own_black_type_confirmed === true || !!ownText,
+    ownBlackType: !!ownText || ((row.own_black_type === true || row.own_black_type_confirmed === true) && !textOrNull(row.own_black_type_text)),
     ownBlackTypeText: ownText,
-    damBlackType: row.dam_black_type === true || damObject.dam_black_type_confirmed === true || !!damText,
+    damBlackType: !!damText || ((row.dam_black_type === true || damObject.dam_black_type_confirmed === true) && !textOrNull(row.dam_black_type_text) && !textOrNull(damObject.dam_black_type_text)),
     damBlackTypeText: damText,
   });
 }
@@ -249,6 +247,19 @@ async function persistFact(name: string, fact: PedigreeFact) {
       updated_at: new Date().toISOString(),
     }, { onConflict: "name_key" });
     if (saved.error && !schemaMissing(saved.error)) return;
+    try {
+      const { blackTypeFromSources, writeHorseBlackType } = await import("./claimGameBlackType.js");
+      await writeHorseBlackType([blackTypeFromSources({
+        horseName: name,
+        ownText: fact.ownBlackTypeText,
+        damText: fact.damBlackTypeText,
+        ownKnown: fact.ownBlackType === true || fact.ownBlackType === false || !!fact.ownBlackTypeText,
+        damKnown: fact.damBlackType === true || fact.damBlackType === false || !!fact.damBlackTypeText,
+        source: "claim_game_pedigree_cache",
+      })]);
+    } catch {
+      // Optional until the black-type table is applied.
+    }
   } catch {
     // Optional cache. A missing table does not stop the enricher.
   }

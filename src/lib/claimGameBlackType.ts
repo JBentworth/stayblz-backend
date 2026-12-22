@@ -1,0 +1,168 @@
+/**
+ * Stored Claim Game black type, one row per horse.
+ * Filters read the booleans. Null is unknown. The text is the source line.
+ * A missing table leaves the board on the source records already loaded.
+ */
+import { supabase } from "./supabase";
+import { schemaMissing, warnOnce } from "./schemaGap";
+import { blackTypeKind, foldHorse } from "./entriesEnrich";
+
+type Row = Record<string, unknown>;
+
+export type HorseBlackType = {
+  horseKey: string;
+  horseName: string;
+  ownStakesWinner: boolean | null;
+  ownStakesPlaced: boolean | null;
+  damStakesWinner: boolean | null;
+  damStakesPlaced: boolean | null;
+  ownBlackTypeText: string | null;
+  damBlackTypeText: string | null;
+  source: string | null;
+};
+
+const TABLE = "claim_game_horse_black_type";
+
+function horseKey(name: string) {
+  return foldHorse(name).slice(0, 180);
+}
+
+function flag(value: unknown): boolean | null {
+  return value === true ? true : value === false ? false : null;
+}
+
+function text(value: unknown) {
+  return typeof value === "string" && value.trim() ? value.trim().slice(0, 400) : null;
+}
+
+function fromRow(row: Row): HorseBlackType {
+  return {
+    horseKey: String(row.horse_key ?? ""),
+    horseName: String(row.horse_name ?? ""),
+    ownStakesWinner: flag(row.own_stakes_winner),
+    ownStakesPlaced: flag(row.own_stakes_placed),
+    damStakesWinner: flag(row.dam_stakes_winner),
+    damStakesPlaced: flag(row.dam_stakes_placed),
+    ownBlackTypeText: text(row.own_black_type_text),
+    damBlackTypeText: text(row.dam_black_type_text),
+    source: text(row.source),
+  };
+}
+
+function mergeFlag(current: boolean | null, next: boolean | null) {
+  if (current === true || next === true) return true;
+  if (current === false || next === false) return false;
+  return null;
+}
+
+export function blackTypeFromSources(input: {
+  horseName: string;
+  ownText?: unknown;
+  damText?: unknown;
+  ownKnown?: boolean;
+  damKnown?: boolean;
+  source: string;
+}): HorseBlackType {
+  const own = blackTypeKind(input.ownText);
+  const dam = blackTypeKind(input.damText);
+  return {
+    horseKey: horseKey(input.horseName),
+    horseName: input.horseName.trim(),
+    ownStakesWinner: own ? own.winner : input.ownKnown ? false : null,
+    ownStakesPlaced: own ? own.placed : input.ownKnown ? false : null,
+    damStakesWinner: dam ? dam.winner : input.damKnown ? false : null,
+    damStakesPlaced: dam ? dam.placed : input.damKnown ? false : null,
+    ownBlackTypeText: own?.text ?? null,
+    damBlackTypeText: dam?.text ?? null,
+    source: input.source,
+  };
+}
+
+export function mergeBlackType(left: HorseBlackType, right: HorseBlackType): HorseBlackType {
+  return {
+    horseKey: left.horseKey,
+    horseName: left.horseName || right.horseName,
+    ownStakesWinner: mergeFlag(left.ownStakesWinner, right.ownStakesWinner),
+    ownStakesPlaced: mergeFlag(left.ownStakesPlaced, right.ownStakesPlaced),
+    damStakesWinner: mergeFlag(left.damStakesWinner, right.damStakesWinner),
+    damStakesPlaced: mergeFlag(left.damStakesPlaced, right.damStakesPlaced),
+    ownBlackTypeText: left.ownBlackTypeText ?? right.ownBlackTypeText,
+    damBlackTypeText: left.damBlackTypeText ?? right.damBlackTypeText,
+    source: left.source ?? right.source,
+  };
+}
+
+export async function readHorseBlackType(names: string[]): Promise<Map<string, HorseBlackType> | "missing"> {
+  const keys = [...new Set(names.map(horseKey).filter((key) => key.length >= 2))];
+  const found = new Map<string, HorseBlackType>();
+  if (!keys.length) return found;
+  try {
+    for (let index = 0; index < keys.length; index += 100) {
+      const result = await supabase.from(TABLE).select("*").in("horse_key", keys.slice(index, index + 100)).limit(100);
+      if (result.error) {
+        if (schemaMissing(result.error)) return "missing";
+        warnOnce("claim-game-black-type-read", "[claim-game] stored black type could not be read.");
+        return found;
+      }
+      for (const row of result.data ?? []) {
+        const item = fromRow(row as Row);
+        if (item.horseKey) found.set(item.horseKey, item);
+      }
+    }
+    return found;
+  } catch {
+    return "missing";
+  }
+}
+
+export async function writeHorseBlackType(rows: HorseBlackType[]) {
+  const payload = rows
+    .filter((row) => row.horseKey.length >= 2 && row.horseName)
+    .map((row) => ({
+      horse_key: row.horseKey,
+      horse_name: row.horseName.slice(0, 200),
+      own_stakes_winner: row.ownStakesWinner,
+      own_stakes_placed: row.ownStakesPlaced,
+      dam_stakes_winner: row.damStakesWinner,
+      dam_stakes_placed: row.damStakesPlaced,
+      own_black_type_text: row.ownBlackTypeText,
+      dam_black_type_text: row.damBlackTypeText,
+      source: row.source,
+      updated_at: new Date().toISOString(),
+    }));
+  if (!payload.length) return;
+  try {
+    for (let index = 0; index < payload.length; index += 100) {
+      const result = await supabase.from(TABLE).upsert(payload.slice(index, index + 100), { onConflict: "horse_key" });
+      if (result.error && !schemaMissing(result.error)) {
+        warnOnce("claim-game-black-type-write", "[claim-game] stored black type could not be saved.");
+      }
+    }
+  } catch {
+    // A missing table is the pre-migration state. The board still answers.
+  }
+}
+
+export function applyStoredBlackType(
+  entry: {
+    horseName: string;
+    ownBlackType?: boolean;
+    ownBlackTypeText?: string | null;
+    damBlackType?: boolean;
+    damBlackTypeText?: string | null;
+    ownStakesWinner?: boolean | null;
+    ownStakesPlaced?: boolean | null;
+    damStakesWinner?: boolean | null;
+    damStakesPlaced?: boolean | null;
+  },
+  row: HorseBlackType,
+) {
+  entry.ownStakesWinner = row.ownStakesWinner;
+  entry.ownStakesPlaced = row.ownStakesPlaced;
+  entry.damStakesWinner = row.damStakesWinner;
+  entry.damStakesPlaced = row.damStakesPlaced;
+  entry.ownBlackType = row.ownStakesWinner === true || row.ownStakesPlaced === true;
+  entry.damBlackType = row.damStakesWinner === true || row.damStakesPlaced === true;
+  entry.ownBlackTypeText = row.ownBlackTypeText;
+  entry.damBlackTypeText = row.damBlackTypeText;
+}

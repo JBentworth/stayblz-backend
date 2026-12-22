@@ -573,10 +573,11 @@ async function forgetStoredBefore(today: string) {
   }
 }
 
-function asRaces(value: unknown): AheadRace[] | null {
+function asRaces(value: unknown, slug: string, country: "us" | "ca"): AheadRace[] | null {
   if (!Array.isArray(value) || value.length === 0) return null;
   if ((value[0] as { parserVersion?: unknown })?.parserVersion !== ENTRIES_PARSER_VERSION) return null;
   const races: AheadRace[] = [];
+  const zone = trackTimezone(slug, country);
   for (const row of value) {
     if (!row || typeof row !== "object") return null;
     const race = row as AheadRace;
@@ -588,7 +589,7 @@ function asRaces(value: unknown): AheadRace[] | null {
       parserVersion: ENTRIES_PARSER_VERSION,
       conditions: race.conditions ?? null,
       wagers: race.wagers ?? null,
-      timezone: race.timezone || "America/New_York",
+      timezone: zone,
       runners,
       runnerCount: runners.filter((runner) => !runner.scratched).length,
     });
@@ -603,9 +604,10 @@ export function acceptStoredCards(rows: Array<Record<string, unknown>>) {
     const slug = String(row.track_slug ?? "");
     const code = row.code === "harness" ? "harness" : row.code === "gallops" ? "gallops" : null;
     const country = row.country === "ca" ? "ca" : row.country === "us" ? "us" : null;
-    const races = asRaces(row.races);
     const at = Date.parse(String(row.fetched_at ?? ""));
-    if (!code || !DAY.test(date) || !country || !races?.length || !Number.isFinite(at)) continue;
+    if (!code || !DAY.test(date) || !country || !Number.isFinite(at)) continue;
+    const races = asRaces(row.races, slug, country);
+    if (!races?.length) continue;
     if (cards.has(cardKey(slug, date, code))) continue;
     rememberCard({ at, slug, date, country, track: String(row.track_name ?? slug), races, code, source: code === "harness" ? (slug === "woodbine-mohawk" ? "mohawk" : "meadowlands") : slug === "los-alamitos" ? "los-alamitos" : "hrn" });
   }

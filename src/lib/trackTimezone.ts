@@ -35,6 +35,7 @@ const ZONES: Record<string, string> = {
   "oaklawn-park": "America/Chicago",
   oaklawn: "America/Chicago",
   "delta-downs": "America/Chicago",
+  delta: "America/Chicago",
   "evangeline-downs": "America/Chicago",
   "louisiana-downs": "America/Chicago",
   "sam-houston": "America/Chicago",
