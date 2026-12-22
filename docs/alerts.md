@@ -6,6 +6,10 @@ Stayblz pull-back alerts sit on the existing bell (`chat_alerts`) and Web Push. 
 
 `notify()` and the bell, per-category settings, Web Push, racing follow alerts (entry, scratch, result, workout), likes and comments, transfer steps, care alerts, nomination reminders, and the Monday racing digest.
 
+## Defaults
+
+Every alert type, the in-app bell, and email default on for new and existing members. A missing preference row counts as opted in. An explicit off is kept. SMS stays off until the member opts in with a verified phone. Migration `migrations/202612290002_alerts_default_on.sql` flips the stored defaults. Every email keeps a one-click unsubscribe link and a `List-Unsubscribe` header.
+
 ## Rules
 
 When `ALERT_RULES` is unset, quiet hours, the daily push cap, bundling, and channel fallback wrap delivery after the bell row is saved.

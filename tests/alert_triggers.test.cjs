@@ -204,9 +204,58 @@ test("admin metrics include push opt-in rate and fallback counts", async () => {
 });
 
 test("prefs save quiet hours and live racing opt-in", async () => {
-  const saved = await call(ann, "/api/alerts/prefs", { body: { timezone: "America/Denver", quietStart: 21, quietEnd: 7, dailyPushCap: 5, liveRacing: true } });
+  const defaults = await call(ann, "/api/alerts/prefs");
+  assert.equal(defaults.status, 200);
+  assert.equal(defaults.data.prefs.liveRacing, true, "no saved row = live racing on");
+  const saved = await call(ann, "/api/alerts/prefs", { body: { timezone: "America/Denver", quietStart: 21, quietEnd: 7, dailyPushCap: 5, liveRacing: false } });
   assert.equal(saved.status, 200);
-  assert.equal(saved.data.prefs.liveRacing, true);
+  assert.equal(saved.data.prefs.liveRacing, false, "an explicit off stays off");
+});
+
+test("missing settings count as opted in, and an explicit off is kept", async () => {
+  await db.query("delete from notification_settings where user_id=$1", [cat]);
+  const settings = await call(cat, "/api/notifications/settings");
+  assert.equal(settings.data.settings.enabled, true);
+  notify({
+    kind: "welcome",
+    to: [cat],
+    actor: null,
+    title: "Welcome to Stayblz",
+    body: "Follow a horse and Stayblz can tell you when they run.",
+    link: "/my-racing",
+    ref: "welcome:default-on",
+  });
+  await notifySettled();
+  const saved = (await db.query("select id from chat_alerts where user_id=$1 and ref='welcome:default-on'", [cat])).rows;
+  assert.equal(saved.length, 1);
+  await call(cat, "/api/notifications/settings", { body: { categories: { welcome: "off" } } });
+  notify({
+    kind: "welcome",
+    to: [cat],
+    actor: null,
+    title: "Follow your first horse",
+    body: "Pick a horse you care about.",
+    link: "/my-racing",
+    ref: "welcome:explicit-off",
+  });
+  await notifySettled();
+  const blocked = (await db.query("select id from chat_alerts where user_id=$1 and ref='welcome:explicit-off'", [cat])).rows;
+  assert.equal(blocked.length, 0);
+  const phone = (await db.query("select sms_opt_in_at from accounts where id=$1", [cat])).rows[0];
+  assert.equal(phone.sms_opt_in_at, null);
+});
+
+test("email stays on until the member unsubscribes, and the unsubscribe link is signed", async () => {
+  const { emailUnsubscribed, unsubscribeEmail } = require("../dist/lib/alertStore");
+  assert.equal(await emailUnsubscribed(ben, "welcome"), false);
+  await unsubscribeEmail(ben, "welcome");
+  assert.equal(await emailUnsubscribed(ben, "welcome"), true);
+  assert.equal(await emailUnsubscribed(ben, "follows"), false);
+  const { signAlertToken, readAlertToken } = require("../dist/lib/alertSign");
+  const token = signAlertToken([ben, "welcome", "1"]);
+  assert.deepEqual(readAlertToken(token), [ben, "welcome", "1"]);
+  const email = require("../dist/lib/alertEmail");
+  assert.equal(email.emailConfigured(), false);
 });
 
 test("bundle flush is a no-op when the window is zero and nothing is queued", async () => {

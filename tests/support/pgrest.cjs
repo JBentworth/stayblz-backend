@@ -402,6 +402,8 @@ const MIGRATIONS = [
   "202612280014_claim_game_horse_black_type.sql",
   // Not applied to production. Engagement alerts, last activity, and channel fallback.
   "202612290001_alert_engagement.sql",
+  // Not applied to production. Alert types, bell, and email default on. SMS stays opt-in.
+  "202612290002_alerts_default_on.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */

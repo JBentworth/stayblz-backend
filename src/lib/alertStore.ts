@@ -16,7 +16,7 @@ const DEFAULT_PREFS: AlertPrefs = {
   quietStart: DEFAULT_QUIET_START,
   quietEnd: DEFAULT_QUIET_END,
   dailyPushCap: DEFAULT_PUSH_CAP,
-  liveRacing: false,
+  liveRacing: true,
 };
 
 let missing = false;
@@ -62,7 +62,7 @@ export async function loadPrefs(userId: string): Promise<AlertPrefs> {
     quietStart: Number(data.quiet_start ?? DEFAULT_QUIET_START),
     quietEnd: Number(data.quiet_end ?? DEFAULT_QUIET_END),
     dailyPushCap: Number(data.daily_push_cap ?? DEFAULT_PUSH_CAP),
-    liveRacing: !!data.live_racing,
+    liveRacing: data.live_racing !== false,
   };
 }
 

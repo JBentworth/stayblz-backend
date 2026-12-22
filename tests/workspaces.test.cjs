@@ -661,7 +661,7 @@ test("notebook and preferences belong to the verified account, without stable se
   assert.deepEqual(preferences.data.preferences, choices);
   preferences = await call(alice, "/api/my-racing/preferences");
   assert.equal(preferences.data.preferences.entry_alerts, true, "no saved choice = racing alerts on");
-  assert.equal(preferences.data.preferences.email_enabled, false);
+  assert.equal(preferences.data.preferences.email_enabled, true);
   const summary = await call(carol, "/api/my-racing/summary");
   assert.equal(summary.status, 200);
   assert.equal(summary.data.notes, 1);

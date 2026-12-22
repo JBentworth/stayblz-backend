@@ -342,11 +342,11 @@ test("incoming feed: newest unread per chat since a time, skipping muted chats, 
   await call(ben, `/api/messages/${group}/settings`, { body: { muted: false } });
 });
 
-test("notification settings: off by default, saved per account, checked input", async () => {
+test("notification settings: on by default, saved per account, checked input", async () => {
   let r = await call(ann, "/api/notifications/settings");
   assert.equal(r.status, 200);
   assert.deepEqual(r.data.settings, {
-    enabled: false,
+    enabled: true,
     chatMessages: true,
     chatRequests: true,
     chatMentions: true,

@@ -344,10 +344,10 @@ router.get(
       .maybeSingle();
     if (error) return unavailable(res);
     const values = data as unknown as Record<string, unknown> | null;
-    // No saved choice = racing alerts on (SQL racing_alert_wanted), email off.
+    // No saved choice = racing alerts and email on. A saved false stays off.
     res.json({
       preferences: Object.fromEntries(
-        keys.map((k) => [k, values ? values[k] === true : k !== "email_enabled"]),
+        keys.map((k) => [k, values ? values[k] === true : true]),
       ),
       ...delivery,
     });

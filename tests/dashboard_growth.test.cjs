@@ -228,6 +228,12 @@ test("dashboard growth uses real follows, visits, checklist state, and referrals
 
 test("the weekly digest sends real entries once per ISO week and skips people who left it off", async () => {
   await db.query("insert into racing_follows(user_id,kind,horse_id) values($1,'horse',$2)", [ben, horseA]);
+  await db.query(
+    `insert into notification_settings (user_id, enabled, categories)
+     select id, true, '{"weekly_racing_digest":"off"}'::jsonb from accounts where id <> $1
+     on conflict (user_id) do update set categories = notification_settings.categories || '{"weekly_racing_digest":"off"}'::jsonb`,
+    [ben],
+  );
   const early = Date.parse("2026-12-21T14:00:00Z");
   assert.equal(await runWeeklyDigest(early), 0);
   const when = Date.parse("2026-12-21T16:00:00Z");
