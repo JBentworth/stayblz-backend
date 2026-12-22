@@ -8,7 +8,7 @@ import { supabase } from "./supabase";
 import { schemaMissing } from "./schemaGap";
 import { utahToday } from "./appTime";
 import { isClaimingRace } from "./raceMoney";
-import { blackTypeCredential, raceBlackTypeFor, storedRaceBlackType, storedRunnerFacts } from "./entriesEnrich";
+import { blackTypeCredential, horseNameKey, raceBlackTypeFor, storedRaceBlackType, storedRunnerFacts } from "./entriesEnrich";
 import { blackTypeFromSources, mergeBlackType, readHorseBlackType, writeHorseBlackType, type HorseBlackType } from "./claimGameBlackType";
 import { ensurePedigreeCacheLoaded, pedigreeFactFor, rememberDamPedigree } from "./claimPedigreeEnrich";
 import {
@@ -71,13 +71,7 @@ function addDays(iso: string, days: number) {
 }
 
 export function damNameKey(name: string) {
-  return name
-    .replace(/\s*\([A-Za-z]{2,3}\)\s*$/g, "")
-    .replace(/['’.]/g, "")
-    .replace(/[^A-Za-z0-9]+/g, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-    .toLowerCase();
+  return horseNameKey(name);
 }
 
 function northAmerica(country: unknown, track: unknown) {
@@ -128,6 +122,7 @@ function putDam(
     });
     return;
   }
+  if (dam.length < current.dam.length) current.dam = dam;
   if (raceDate < current.raceDate) current.raceDate = raceDate;
   if (claiming) current.claiming = true;
   if (inNorthAmerica) current.northAmerica = true;
@@ -215,31 +210,49 @@ export async function upcomingDamTargets(days = 14): Promise<DamFillTarget[]> {
   });
 }
 
+function mergeCacheRow(current: CacheRow | undefined, next: CacheRow): CacheRow {
+  if (!current) return next;
+  return {
+    name: current.name.length <= next.name.length ? current.name : next.name,
+    ownChecked: current.ownChecked || next.ownChecked,
+    winner: current.winner === true || next.winner === true ? true : current.winner === false || next.winner === false ? false : null,
+    placed: current.placed === true || next.placed === true ? true : current.placed === false || next.placed === false ? false : null,
+    text: current.text ?? next.text,
+  };
+}
+
+async function readDamCachePages(columns: string) {
+  const rows: Array<Record<string, unknown>> = [];
+  for (let from = 0; from < 5000; from += 1000) {
+    const result = await supabase.from("claim_game_pedigree_cache").select(columns).order("name_key").range(from, from + 999);
+    if (result.error) return { rows, error: result.error };
+    const page = (result.data ?? []) as unknown as Array<Record<string, unknown>>;
+    rows.push(...page);
+    if (page.length < 1000) break;
+  }
+  return { rows, error: null };
+}
+
 async function readDamCache(): Promise<Map<string, CacheRow>> {
   const found = new Map<string, CacheRow>();
   try {
-    const detailed = await supabase
-      .from("claim_game_pedigree_cache")
-      .select("horse_name,own_black_type,own_black_type_text,own_checked,own_stakes_winner,own_stakes_placed,checked_at")
-      .limit(5000);
+    const detailed = await readDamCachePages("horse_name,own_black_type,own_black_type_text,own_checked,own_stakes_winner,own_stakes_placed,checked_at");
     const result = detailed.error
-      ? await supabase
-        .from("claim_game_pedigree_cache")
-        .select("horse_name,own_black_type,own_black_type_text,own_checked")
-        .limit(5000)
+      ? await readDamCachePages("horse_name,own_black_type,own_black_type_text,own_checked")
       : detailed;
     if (result.error) return found;
-    for (const row of (result.data ?? []) as Array<Record<string, unknown>>) {
+    for (const row of result.rows) {
       const name = textOrNull(row.horse_name);
       if (!name) continue;
       const checked = row.own_checked === true || row.own_black_type === true || row.own_black_type === false;
-      found.set(damNameKey(name), {
+      const key = damNameKey(name);
+      found.set(key, mergeCacheRow(found.get(key), {
         name,
         ownChecked: checked,
         winner: row.own_stakes_winner === true ? true : row.own_stakes_winner === false ? false : row.own_black_type === true ? true : row.own_black_type === false ? false : null,
         placed: row.own_stakes_placed === true ? true : row.own_stakes_placed === false ? false : null,
         text: blackTypeCredential(row.own_black_type_text),
-      });
+      }));
     }
   } catch {
     // Optional until the cache table is applied.

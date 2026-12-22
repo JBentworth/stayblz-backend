@@ -186,7 +186,7 @@ test("weekly picks keep the seven-day window, fall back to 14 days, and never pa
   assert.match(fallback.picks[0].whySummary, /black-type record/);
 });
 
-test("picks keep dam stakes labeled, drop impossible own lines, and name the claiming dollars", () => {
+test("picks keep dam stakes text, drop impossible own lines, and name the claiming dollars", () => {
   const gelding = entry({
     horseName: "Laughing Boy",
     raceDate: "2026-12-19",
@@ -202,7 +202,7 @@ test("picks keep dam stakes labeled, drop impossible own lines, and name the cla
   gelding.value.firstDam.damBlackTypeText = "At 3: 1st Honeybee S";
   const built = picks.buildClaimPick(gelding, [], 1);
   assert.equal(built.ownBlackTypeText, null);
-  assert.match(built.firstDamText, /^Dam's record/);
+  assert.doesNotMatch(built.firstDamText, /^Dam's record/);
   assert.match(built.firstDamText, /Honeybee S/);
   assert.equal(built.claimingPrice, 16000);
   assert.match(built.claimingLabel, /\$16,000/);
@@ -426,7 +426,7 @@ test("picks use the same unlock gate as the board and keep the full stored scout
   assert.equal(listed.data.exactMatchCount, 2);
   assert.deepEqual(listed.data.nearMisses, []);
   assert.equal(listed.data.picks[0].horseName, "Scout Filly");
-  assert.match(listed.data.picks[0].firstDamText, /^Dam's record \(Miz Ida\):/);
+  assert.doesNotMatch(listed.data.picks[0].firstDamText, /^Dam's record/);
   assert.match(listed.data.picks[0].firstDamText, /Miz Ida won the G3 Valley View/);
   assert.equal(listed.data.picks[0].firstDamText.length > 180, true);
   assert.match(listed.data.picks[0].scoutBrief, /Miz Ida won the G3 Valley View/);

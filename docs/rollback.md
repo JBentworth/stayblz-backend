@@ -1,3 +1,37 @@
+# Claim Game Top 20 Picks speed
+
+Pre-merge `main` on 2026-12-22 was `f5e610a`. After a restart, Top 20 Picks can answer from `/tmp/stayblz-claim-board.json` while the shared board rebuilds. `GET /api/claim-game/picks` sends `Server-Timing: claim-picks`. Dam lines match Race Entries and no longer start with `Dam's record (Name):`. No migration.
+
+To roll this back, deploy `f5e610a`. The snapshot file can be deleted.
+
+# Admin account search, suspend, and delete
+
+Pre-merge base is current `main`. Admins and superadmins can list and search `GET /api/admin/accounts?q=`, suspend or restore a member, and permanently delete a fake or unwanted member with `DELETE /api/admin/accounts/:id`. Nobody can change their own account or a superadmin. An admin cannot change another admin. Migration `migrations/202612290009_admin_account_management.sql` lets an admin call `set_account_status`, sets `auction_hip_suggestions.confirmed_by` to null when that account is deleted, and adds the checked cleanup functions. Deploy does not apply it. Until it is applied, an admin suspend still fails in the database, and delete falls back to clearing the same blocking rows through the service role.
+
+To roll this back, deploy the previous API. If the migration was applied, restore the old superadmin-only `set_account_status` with `migrations/202612290009_admin_account_management.down.sql`.
+
+# Analyze Hip free while Paid access is off
+
+Pre-merge `main` on 2026-12-22 was `6720b24`. While `billing_settings.enforce_paywalls` is false, a signed-in member can run Analyze Hip and the other Stayblz AI tools with no card and no $19 approval. Turning Paid access on restores the card and consent gate.
+
+To roll this back, deploy `6720b24`. No tables change.
+
+# Claim Game walkthrough polish
+
+Pre-merge base is current `main`. The Claim Game board keeps one runner when the same race lists a horse with and without a country suffix, lists each sire once, fills or clears black-type flags from stored stakes text, sanitizes Windows-1252 bytes, collapses repeated race text, and keeps sex/age stable from age. A refreshed board still answers from the last in-memory build while the next build runs. No migration.
+
+To roll this back, deploy the previous API.
+
+# Analyze Hip paywall
+
+Pre-merge base is current `main`. The paywall stays off unless `FEATURE_HIP_AI_PAYWALL` is exactly `on`. Win-back stays off unless `FEATURE_PAYWALL_WINBACK` is exactly `on`. Prices are one set for every user: 99 cents a hip, 799 cents for a 10-hip pack, and 999 cents a month. Migrations `migrations/202612290007_hip_ai_paywall.sql` and `migrations/202612290008_hip_ai_checkout.sql` are not applied by deploy. To roll back, leave the flags off. Drop the tables only with the matching `.down.sql` after that API is gone.
+
+# Claim Game board timeout and dam-name keys
+
+Pre-merge base is current `main` (`79e2841`). The Claim Game board looks up stored facts with compact horse names, matches parenthetical dam suffixes in memory, and serves the shared board without waiting on black-type writes. Optional read indexes are `migrations/202612290006_claim_game_read_indexes.sql`. Deploy does not apply them.
+
+To roll this back, deploy the previous API. If the indexes were applied, drop them only with `migrations/202612290006_claim_game_read_indexes.down.sql` after that API is gone.
+
 # Billing go-live preview
 
 This preview does not change the database. Catalog charges read `billing_settings.fees.card`. A live Stripe key is accepted for catalog pages only while `FEATURE_CATALOG_PAYWALL` is on. `GET /api/pay/processor` adds a readiness block that names whether each Stripe setting is present, and whether a key is test or live, without the value. Invoice JSON adds `livemode` from the invoice `test` flag.

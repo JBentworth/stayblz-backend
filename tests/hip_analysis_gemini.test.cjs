@@ -407,6 +407,8 @@ describe("Gemini hip analysis route", { concurrency: 1 }, () => {
       consignor: "Greenfield Farms Agent I",
     });
     assert.equal(started.status, 200, JSON.stringify(started.data));
+    assert.equal(started.data.jobStatus, "running");
+    assert.ok(started.data.jobId);
     assert.match(started.data.pedigreeRundown, /Jackie's Warrior|Heavenly Tap|Hip 6/);
     const first = await finish(started);
     assert.equal(first.status, 200, JSON.stringify(first.data));
