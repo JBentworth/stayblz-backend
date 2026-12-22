@@ -31,6 +31,7 @@ import {
 import { accountStore, AccountError } from "../lib/accounts";
 import { forgetAccount, forgetToken } from "../lib/sessionCache";
 import { profileInput, signupDetails, ACCEPTED_TERMS_VERSIONS } from "../lib/profileInput";
+import { invalidPersonNameBody, rejectInvalidPersonName } from "../lib/realPersonName";
 import { signupReferral } from "../lib/referral";
 import { claimClientInvite, clientInviteToken } from "../lib/clientInvites";
 import { startSession } from "../lib/session";
@@ -198,6 +199,10 @@ router.post(
   authLimit("signup", 5, 60 * 60_000),
   asyncRoute(async (req, res) => {
     const body = req.body ?? {};
+    if (rejectInvalidPersonName(body.firstName, body.lastName, "signup")) {
+      res.status(400).json(invalidPersonNameBody());
+      return;
+    }
     const details = signupDetails(body);
     if (
       !details ||
@@ -574,7 +579,12 @@ router.patch(
   authLimit("profile", 15, 60_000),
   requireAuth,
   asyncRoute(async (req, res) => {
-    const details = profileInput(req.body ?? {});
+    const body = req.body ?? {};
+    if (rejectInvalidPersonName(body.firstName, body.lastName, "profile")) {
+      res.status(400).json(invalidPersonNameBody());
+      return;
+    }
+    const details = profileInput(body);
     if (!details) {
       res
         .status(400)

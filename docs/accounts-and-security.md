@@ -55,6 +55,7 @@ Every customer-owned table (subscriptions, carts, orders, entitlements, saved ho
 - Logging out ends only this device's session; "Sign out of all devices" (Account → Security) ends every session.
 - "Keep me signed in" off → browser-session cookies that end when the browser closes, also after renewals.
 - Sign-up requires accepting the current Terms version and confirming age 18+; both are stored on the account.
+- Sign-up, Google account creation, onboarding, and profile name changes require a real first and last name. Placeholder, joke, and non-person names are rejected with `INVALID_PERSON_NAME`. Stable, farm, and organisation names are not checked that way. Existing sessions keep working.
 - Email confirmation and password reset are link-only (codes removed 2026-11-19; rate-limited, single use).
 - "This wasn't me" in the sign-up email removes an unconfirmed sign-up (<14 days old, customer only) after
   proving control of the inbox with the email's one-time token. It never signs anyone in.

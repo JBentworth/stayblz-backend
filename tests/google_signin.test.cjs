@@ -227,6 +227,18 @@ describe("google sign-in", { concurrency: 1 }, () => {
     assert.ok(missingName.data.needs.includes("firstName"));
     assert.equal(created.length, 0);
 
+    google("fake-name@example.test", { givenName: "Hip", familyName: "Check", name: "Hip Check" }, "fake-name");
+    const fakeName = await call({
+      idToken: "fake-name",
+      acceptTerms: true,
+      ageConfirmed: true,
+      termsVersion: TERMS_VERSION,
+    });
+    assert.equal(fakeName.status, 400);
+    assert.equal(fakeName.data.code, "INVALID_PERSON_NAME");
+    assert.equal(fakeName.data.error, "Please enter your real first and last name.");
+    assert.equal(created.length, 0);
+
     google("new@example.test", {}, "new-token");
     const missingTerms = await call({ idToken: "new-token" });
     assert.equal(missingTerms.status, 409);
