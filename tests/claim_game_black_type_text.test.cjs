@@ -53,6 +53,15 @@ test("black type credentials come from stored win and place text, not from a sta
   assert.equal(enrich.blackTypeCredential("King Creole Stakes"), null);
   assert.equal(enrich.blackTypeCredential("Entered in the Test Stakes"), null);
   assert.equal(enrich.blackTypeCredential("No black type listed on PedigreeQuery"), null);
+  assert.equal(enrich.blackTypeCredential("1st Midnite Novice Stakes"), null);
+  assert.equal(enrich.blackTypeCredential("1st Handicap Stakes"), null);
+  assert.equal(enrich.blackTypeCredential("1st AWC Season 14 Maiden Stakes"), null);
+  assert.equal(enrich.blackTypeRace({ raceName: "Autumn Days Stakes", raceClass: "Stakes", country: "us" }), "yes");
+  assert.equal(enrich.blackTypeRace({ raceName: "Midnite Novice Stakes", raceClass: "Class 3", track: "Wolverhampton (AW)" }), "no");
+  assert.equal(enrich.blackTypeRace({ raceName: "Fillies' Stakes", raceClass: "Class 2", track: "Wolverhampton (AW)" }), "no");
+  assert.equal(enrich.blackTypeRace({ raceName: "Fillies' Stakes", raceClass: "Listed", track: "Wolverhampton (AW)" }), "yes");
+  assert.equal(enrich.blackTypeRace({ raceName: "Novices' Steeplechase (Grade 2)", raceClass: "Grade 2", track: "Punchestown" }), "yes");
+  assert.equal(enrich.blackTypeRace({ raceName: "Open Stakes", raceClass: "Stakes" }), "unknown");
 
   const house = (await db.query("insert into auction_houses (name, slug, breed) values ('Test House', 'test-house-black', 'TB') returning id")).rows[0].id;
   const sale = (await db.query(
@@ -217,4 +226,29 @@ test("stored stakes finishes count as black type, and a stakes entry alone does 
   assert.equal(ownNames.includes("Stakes Entry"), false);
   const dams = await call("/api/claim-game/board?signal=dam&limit=20");
   assert.equal((dams.data.entries || []).some((row) => row.horseName === "Dam Child"), true);
+});
+
+test("novice, handicap, maiden, and virtual stakes finishes are not black type", async () => {
+  game.clearClaimBoardCache();
+  const novice = (await db.query(
+    "insert into formfav_horses (horse_key, code, horse_name, last_date) values ('gallops|novice winner', 'gallops', 'Novice Winner', '2026-11-21') returning id",
+  )).rows[0];
+  const race = (await db.query(
+    "insert into formfav_races (race_date, code, slug, track, country, race_number, race_name, race_class, distance, field_size) values ('2026-11-21', 'gallops', 'gulfstream', 'Gulfstream Park', 'us', 3, 'Novice Stakes', 'Stakes', '1200m', 8) returning id",
+  )).rows[0];
+  await db.query("insert into formfav_starts (race_id, horse_id, position) values ($1, $2, 1)", [race.id, novice.id]);
+  await db.query(
+    `insert into formfav_cards (code, race_date, slug, race_number, track, race_class, claiming, country, status)
+     values ('gallops', $1, 'gulfstream', 8, 'Gulfstream Park', 'Claiming $10,000', '$10,000', 'us', 'open')`,
+    [soon],
+  );
+  await db.query(
+    `insert into formfav_entries (code, race_date, slug, race_number, horse_key, horse_name, sex, sire, dam, scratched)
+     values ('gallops', $1, 'gulfstream', 8, 'gallops|novice winner', 'Novice Winner', 'colt', 'Race Sire', 'Plain Mare', false)`,
+    [soon],
+  );
+  const board = await call("/api/claim-game/board?limit=20");
+  const entry = findEntry(board.data, "Novice Winner");
+  assert.equal(entry.ownBlackType, false);
+  assert.equal(entry.ownBlackTypeText, null);
 });

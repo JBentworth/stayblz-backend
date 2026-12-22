@@ -70,6 +70,7 @@ const PAGE = 1000;
 const VERIFIED_TRACK_WEBSITES: { match: string; website: string }[] = [
   { match: "belmont park", website: "https://www.nyra.com/belmont/" },
   { match: "mahoning valley", website: "https://www.pennentertainment.com/hollywood-mahoning/" },
+  { match: "turf paradise", website: "https://turfparadise.org/" },
 ];
 
 const fold = (value: string) => value.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
@@ -98,7 +99,11 @@ function officialWebsite(value: string | null | undefined) {
   if (!/^https:\/\//i.test(url)) return null;
   try {
     const parsed = new URL(url);
-    return parsed.protocol === "https:" ? parsed.toString() : null;
+    if (parsed.protocol !== "https:") return null;
+    const host = parsed.hostname.toLowerCase();
+    if (host === "sedo.com" || host.endsWith(".sedo.com")) return null;
+    if (host === "turfparadise.com" || host === "www.turfparadise.com") return "https://turfparadise.org/";
+    return parsed.toString();
   } catch {
     return null;
   }
