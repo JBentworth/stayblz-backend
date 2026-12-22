@@ -84,6 +84,22 @@ export function resetResultsArchive() {
   lastStats = null;
 }
 
+/** Stored charts already held or saved for this date window. Does not scrape. */
+export async function loadPostedResults(from: string, to: string) {
+  if (!DAY.test(from) || !DAY.test(to) || from > to) return;
+  await loadStored(from, to);
+}
+
+export function listPostedResults() {
+  return [...races.values()].map((race) => ({
+    date: race.date,
+    trackSlug: race.trackSlug,
+    trackName: race.trackName,
+    raceNumber: race.raceNumber,
+    code: race.code,
+  }));
+}
+
 export function resultsArchiveStats() {
   return lastStats;
 }

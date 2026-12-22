@@ -1,10 +1,11 @@
 /**
  * Trainers currently associated with a Claim Game track.
  * The set is the distinct trainer names on stored race-card entries for that
- * track (`formfav_cards` joined to `formfav_entries`). Card track names and
- * slugs are matched on the Claim Game canonical track, so `Parx` and
- * `Parx Racing` share one list. Stored race history is
- * left out, because it includes trainers who only appear in older starts.
+ * track (`formfav_cards` joined to `formfav_entries`) and on entries-ahead
+ * cards for the same canonical track. Card track names and slugs are matched
+ * on the Claim Game canonical track, so `Parx` and `Parx Racing`, and
+ * `Sam Houston` and `Sam Houston Race Park`, share one list. Stored race
+ * history is left out, because it includes trainers who only appear in older starts.
  * Claim Game value rows are left out, because those rows spell the same
  * trainers differently and would list one person twice.
  * Race-card spellings of the same trainer are merged before the list is stored:
@@ -24,6 +25,7 @@ import { hubTrackByName, trackDisplayName } from "./nominationHub";
 import { mergeTrainerNames } from "./trainerNameMerge";
 import { utahToday } from "./appTime";
 import { canonicalTrack, trackLookupAliases } from "./trackNames";
+import { listAheadCards } from "./entriesAhead";
 
 type Row = Record<string, unknown>;
 
@@ -202,6 +204,49 @@ async function cardsForTrack(needles: string[], slugs: string[]) {
   return { rows, ok: true };
 }
 
+function aheadCardMatches(card: { track?: unknown; slug?: unknown; track_name?: unknown; track_slug?: unknown }, wantedKey: string | null, requested: string, needles: string[]) {
+  return cardMatchesTrack(
+    { track: card.track ?? card.track_name, slug: card.slug ?? card.track_slug },
+    wantedKey,
+    requested,
+    needles,
+  );
+}
+
+function addAheadTrainers(card: { races?: unknown }, into: Map<string, string>) {
+  const races = Array.isArray(card.races) ? card.races : [];
+  for (const race of races) {
+    if (!race || typeof race !== "object") continue;
+    const runners = Array.isArray((race as Row).runners) ? ((race as Row).runners as unknown[]) : [];
+    for (const runner of runners) {
+      if (!runner || typeof runner !== "object") continue;
+      addTrainer(into, (runner as Row).trainer);
+    }
+  }
+}
+
+/** Entries-ahead cards carry the trainers printed on Horse Racing Nation and harness programs. */
+async function trainersFromAhead(needles: string[], slugs: string[], track: string, wantedKey: string | null, into: Map<string, string>) {
+  const seen = new Set<string>();
+  const take = (card: Row) => {
+    const key = `${card.race_date ?? card.date}|${card.code}|${card.track_slug ?? card.slug}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    if (!aheadCardMatches(card, wantedKey, track, needles) && !(slugs.length && slugs.includes(String(card.track_slug ?? card.slug ?? "").toLowerCase()))) return;
+    addAheadTrainers(card, into);
+  };
+  for (const card of listAheadCards("2000-01-01", "2100-01-01")) take(card as unknown as Row);
+  const stored = await pageRows("claim-game-ahead-trainers", (from, to) =>
+    supabase.from("entries_ahead_cards").select("race_date,code,track_slug,track_name,races").order("race_date").range(from, to),
+  );
+  if (!stored.ok && stored.rows.length === 0) {
+    // A missing entries-ahead table is not a failed FormFav read.
+  } else {
+    for (const card of stored.rows) take(card);
+  }
+  return stored.ok || stored.rows.length > 0 || into.size > 0;
+}
+
 async function trainersFromCards(needles: string[], slugs: string[], track: string, wantedKey: string | null, into: Map<string, string>) {
   const cards = await cardsForTrack(needles, slugs);
   if (!cards.ok) return false;
@@ -311,8 +356,9 @@ function payloadFrom(track: string, matchedTrack: string | null, website: string
 
 async function buildLiveTrainers(needles: string[], slugs: string[], track: string, wantedKey: string | null) {
   const names = new Map<string, string>();
-  const ok = await trainersFromCards(needles, slugs, track, wantedKey, names);
-  return { ok, trainers: trainerRows([...names.values()]) };
+  const cardsOk = await trainersFromCards(needles, slugs, track, wantedKey, names);
+  const aheadOk = await trainersFromAhead(needles, slugs, track, wantedKey, names);
+  return { ok: cardsOk || aheadOk, trainers: trainerRows([...names.values()]) };
 }
 
 export async function loadTrackTrainers(track: string): Promise<TrackTrainersPayload> {

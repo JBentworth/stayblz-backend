@@ -1,3 +1,9 @@
+# Claim Game upcoming starts and track trainers
+
+Pre-merge `main` on 2026-12-22 was `dd3a9c3`. Meadowlands entries are dated from the `Racing Entries for …` line, not the page header. A start drops after its printed post. A harness clock with no AM/PM is that night card's PM time. With no post time, a posted chart drops the race. Track-trainer lists also read entries-ahead cards. No migration.
+
+To roll this back, deploy `dd3a9c3` and reload. No tables change.
+
 # Claim Game board paging and nationwide black type
 
 Pre-merge `main` on 2026-12-22 was `7cf806c`. `GET /api/claim-game/board` defaults to 20 horses, sorts hottest claims first, and can filter by sire. Shorter date windows reuse the 14-day board. First-dam black type is read from catalog hips for the dam, and a background PedigreeQuery pass fills sex and black type for upcoming claiming runners. The in-memory entries board stays. Nothing new is required in the database.

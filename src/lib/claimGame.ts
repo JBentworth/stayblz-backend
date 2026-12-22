@@ -20,6 +20,7 @@ import { listAheadCards, type AheadCard } from "./entriesAhead";
 import { indexedMeetings } from "./formFavIndex";
 import { canonicalTrack, shownTrackName } from "./trackNames";
 import { trackTimezone } from "./trackTimezone";
+import { listPostedResults, loadPostedResults } from "./resultsArchive";
 
 /**
  * Stayblz Claim Game. $99/month is Stayblz's own price for this subscription.
@@ -36,7 +37,11 @@ import { trackTimezone } from "./trackTimezone";
  * entries ahead, stored FormFav, and published racing entries. Track aliases
  * (`Parx` and `Parx Racing`, `GP` and `Gulfstream Park`) share one display name
  * and one start. A race with no claiming price stays on the board and is labeled
- * as not a claiming race.
+ * as not a claiming race. Harness cards from Meadowlands and Woodbine Mohawk Park
+ * stay on that same board. A start drops after its printed post time. A Meadowlands
+ * program clock such as `6:20` is that night card's PM post; the stored text is
+ * not rewritten. With no post time, a start drops when its chart or a later race
+ * on the same card is already posted, and otherwise stays through the track's racing day.
  */
 export const CLAIM_GAME_CONSENT_VERSION = "claim-game-2026-12-17";
 export const CLAIM_GAME_PLAN_NAME = "Stayblz Claim Game";
@@ -1786,6 +1791,12 @@ function stampTrackZone(entry: BoardEntry) {
   entry.postTimeZone = entryZone(entry);
 }
 
+function harnessStart(entry: BoardEntry) {
+  if (entry.formfavCode === "harness") return true;
+  const key = canonicalTrack(entry.trackSlug || entry.trackName || "")?.key ?? "";
+  return key === "meadowlands" || key === "woodbine-mohawk" || key === "mohawk";
+}
+
 function postInstant(entry: BoardEntry): number | null {
   const raw = String(entry.postTime ?? "").trim();
   if (!raw) return null;
@@ -1793,19 +1804,67 @@ function postInstant(entry: BoardEntry): number | null {
     const parsed = Date.parse(raw);
     return Number.isFinite(parsed) ? parsed : null;
   }
-  const clock = raw.match(/^(\d{1,2}):(\d{2})\s*([AP]M)\b/i);
-  if (!clock) {
-    const parsed = Date.parse(raw);
-    return Number.isFinite(parsed) ? parsed : null;
+  const zone = entry.postTimeZone || entryZone(entry);
+  const ampm = raw.match(/^(\d{1,2}):(\d{2})\s*([AP]M)\b/i);
+  if (ampm) {
+    let hour = Number(ampm[1]) % 12;
+    if (/pm/i.test(ampm[3])) hour += 12;
+    return zonedLocalMs(entry.raceDate, hour, Number(ampm[2]), zone);
   }
-  let hour = Number(clock[1]) % 12;
-  if (/pm/i.test(clock[3])) hour += 12;
-  return zonedLocalMs(entry.raceDate, hour, Number(clock[2]), entry.postTimeZone || entryZone(entry));
+  const clock = raw.match(/^(\d{1,2}):(\d{2})$/);
+  if (clock) {
+    let hour = Number(clock[1]);
+    const minute = Number(clock[2]);
+    if (hour > 23 || minute > 59) return null;
+    // 24-hour clocks, including Meadowlands result off-times such as 18:32, stay as printed.
+    if (hour >= 13) return zonedLocalMs(entry.raceDate, hour, minute, zone);
+    // Meadowlands programs print POST - 6:20 with no AM/PM. That night card is PM.
+    // Hours 1-11 on a harness card are read as PM. Hour 12 stays noon. The stored postTime is unchanged.
+    if (harnessStart(entry) && hour >= 1 && hour <= 11) hour += 12;
+    else if (hour === 24) return null;
+    return zonedLocalMs(entry.raceDate, hour, minute, zone);
+  }
+  const parsed = Date.parse(raw);
+  return Number.isFinite(parsed) ? parsed : null;
 }
 
-/** Keep a start until post. With no post time, keep it through that track's racing day. */
+const postedRaceMax = new Map<string, number>();
+
+function postedTrackKey(date: string, track: string | null, slug: string | null) {
+  const key = canonicalTrack(slug || "")?.key ?? canonicalTrack(track || "")?.key ?? String(slug || track || "").toLowerCase();
+  return `${date}|${key}`;
+}
+
+/** Load stored result charts for the board window. Does not scrape and does not write. */
+export async function warmPostedResults(from: string, through: string) {
+  postedRaceMax.clear();
+  try {
+    await loadPostedResults(from, through);
+  } catch {
+    // A missing results table leaves post-time drops in place.
+  }
+  for (const race of listPostedResults()) {
+    if (race.date < from || race.date > through) continue;
+    const key = postedTrackKey(race.date, race.trackName, race.trackSlug);
+    const prev = postedRaceMax.get(key) ?? 0;
+    if (race.raceNumber > prev) postedRaceMax.set(key, race.raceNumber);
+  }
+}
+
+function resultAlreadyPosted(entry: BoardEntry) {
+  if (entry.raceNumber == null) return false;
+  const max = postedRaceMax.get(postedTrackKey(entry.raceDate, entry.trackName, entry.trackSlug));
+  return max != null && entry.raceNumber <= max;
+}
+
+/**
+ * Keep a start until post. A harness clock with no AM/PM is the printed night-card time.
+ * With no post time, drop the start when that race or a later race on the same card already has a chart.
+ * With neither a post time nor a chart, keep it through that track's racing day.
+ */
 export function startStillUpcoming(entry: BoardEntry, at = boardNow()) {
   stampTrackZone(entry);
+  if (resultAlreadyPosted(entry)) return false;
   const post = postInstant(entry);
   if (post != null) return at.getTime() < post;
   return localDay(at, entry.postTimeZone || entryZone(entry)) <= entry.raceDate;
@@ -2294,6 +2353,7 @@ async function sharedBoard(userId: string, filters: BoardFilters, today: string,
 async function loadPresentedEntries(userId: string, days: number) {
   const today = utahToday();
   const through = addDays(today, days);
+  await warmPostedResults(today, through);
   const filters: BoardFilters = {
     minPrice: null,
     maxPrice: null,
@@ -2327,6 +2387,7 @@ async function loadPresentedEntries(userId: string, days: number) {
 export async function loadBoard(userId: string, filters: BoardFilters) {
   const today = utahToday();
   const through = addDays(today, filters.days);
+  await warmPostedResults(today, through);
   const [shared, overlay] = await Promise.all([
     sharedBoard(userId, filters, today, through),
     loadBoardOverlay(userId, today, through),
