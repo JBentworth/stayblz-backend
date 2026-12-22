@@ -404,8 +404,10 @@ const MIGRATIONS = [
   "202612290001_alert_engagement.sql",
   // Not applied to production. Alert types, bell, and email default on. SMS stays opt-in.
   "202612290002_alerts_default_on.sql",
+  // Not applied to production. Gemini hip analysis cache. Reads no-op without it.
+  "202612290003_hip_ai_analysis.sql",
   // Not applied to production. Claim Game pedigree cache so black-type fills persist.
-  "202612290003_claim_game_pedigree_cache.sql",
+  "202612290004_claim_game_pedigree_cache.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */

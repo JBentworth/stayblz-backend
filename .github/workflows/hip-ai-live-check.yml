@@ -1,0 +1,80 @@
+# One live Gemini hip analysis for Hip 6 after the feature is on.
+# A push to main that changes this file runs it once. The Gemini key is never printed.
+name: Check live Gemini hip analysis
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/hip-ai-live-check.yml
+
+concurrency:
+  group: hip-ai-live-check
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Research Hip 6 and read the cache row
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ${{ secrets.EC2_USER }}
+          key: ${{ secrets.EC2_SSH_KEY }}
+          command_timeout: 8m
+          script: |
+            set -eu
+            cd ~/stayblz-backend
+            node << 'JS'
+            require("dotenv").config();
+            process.env.HIP_ANALYSIS_GEMINI_TIMEOUT_MS = process.env.HIP_ANALYSIS_GEMINI_TIMEOUT_MS || "90000";
+            const { researchHipWithGemini } = require("./dist/lib/hipAnalysisGemini");
+            const { supabase } = require("./dist/lib/supabase");
+            const facts = {
+              hipId: "b6b67a0d-b6ab-458d-9c84-dbeca2a0dbac",
+              saleId: "8a050299-ae96-44f5-a0b4-cd0e6296d0a2",
+              hipNumber: "6",
+              saleName: "January Horses of All Ages Sale 2027",
+              horseName: null,
+              sire: "Jackie's Warrior",
+              dam: "Heavenly Tap",
+              damSire: "Tapit",
+              sex: "colt",
+              color: "dark bay or brown",
+              year: "2026",
+              consignor: "Greenfield Farms, Agent I",
+              coveringSire: null,
+              foalingDate: null,
+              nominations: null,
+              catalogExcerpt: null,
+              studFeeOnFile: null,
+            };
+            (async () => {
+              const live = await researchHipWithGemini(facts);
+              if (!live || !live.analysis) {
+                console.log("HIP_AI_LIVE empty");
+                process.exit(1);
+              }
+              const analysis = live.analysis;
+              const cache = await supabase
+                .from("hip_ai_analysis")
+                .select("cache_key,hip_id,sale_id,hip,model,expires_at")
+                .eq("hip_id", facts.hipId)
+                .maybeSingle();
+              console.log("HIP_AI_LIVE " + JSON.stringify({
+                range: analysis.estimatedValue && analysis.estimatedValue.range,
+                confidence: analysis.estimatedValue && analysis.estimatedValue.confidence,
+                familySales: (analysis.familySalesHistory || []).length,
+                sources: (analysis.sources || []).map((item) => item.url),
+                model: analysis.model,
+                cache: cache.error ? cache.error.message : cache.data,
+                analysis,
+              }));
+            })().catch((error) => {
+              console.log("HIP_AI_LIVE failed " + (error && error.message ? error.message : "error"));
+              process.exit(1);
+            });
+            JS

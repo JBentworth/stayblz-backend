@@ -1,4 +1,4 @@
--- NOT applied to production. Apply after 202612280014_claim_game_horse_black_type.sql.
+-- NOT applied to production. Apply after 202612290003_hip_ai_analysis.sql.
 -- Deploy does not apply this file. Safe to re-run.
 --
 -- One row per horse or dam name. PedigreeQuery fills write here so a restart

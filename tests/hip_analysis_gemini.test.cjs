@@ -1,0 +1,282 @@
+const { test, before, after, describe } = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const { installDatabase } = require("./support/pgrest.cjs");
+
+process.env.SUPABASE_URL = "http://127.0.0.1:1";
+process.env.SUPABASE_SECRET_KEY = "test-only";
+process.env.NODE_ENV = "test";
+
+const { app } = require("../dist/app");
+const auth = require("../dist/middleware/auth");
+const { supabase } = require("../dist/lib/supabase");
+const gemini = require("../dist/lib/hipAnalysisGemini");
+const features = require("../dist/lib/features");
+
+const jay = "c3333333-3333-4333-8333-333333333333";
+const catalogText = fs.readFileSync("tests/fixtures/catalog/fasig-2020-1026-98.txt", "utf8");
+
+const geminiJson = {
+  pedigreeRundown: "Hip 6 is a 2026 dark bay or brown colt by Jackie's Warrior out of Heavenly Tap, by Tapit.",
+  raceRecord: "This hip is a weanling. No race record is published for the horse itself.",
+  sireAndStudFee: "Jackie's Warrior stands for a published 2026 fee of $25,000.",
+  damsBreakdown: "1st dam Heavenly Tap. 2nd dam Heavenly Romance.",
+  familySalesHistory: [
+    {
+      horse: "Heavenly Tap",
+      relation: "dam",
+      sale: "Keeneland November",
+      year: 2022,
+      hip: "1234",
+      price: "$180,000",
+      buyer: "Example Farm",
+      rna: false,
+      sourced: true,
+      sourceUrl: "https://www.keeneland.com/sales/heavenly-tap",
+    },
+    {
+      horse: "Unsourced sibling",
+      relation: "half-sibling",
+      sale: "Unknown sale",
+      year: 2021,
+      price: "$10,000",
+      sourced: false,
+    },
+  ],
+  estimatedValue: {
+    lowUsd: 150000,
+    highUsd: 250000,
+    range: "a long paragraph that should not be the headline because it is too long and wordy",
+    confidence: "med",
+    why: [
+      "Jackie's Warrior yearlings have sold in this band at similar sales.",
+      "The page is a Tapit broodmare sire weanling.",
+      "Family black type supports the middle of the range.",
+    ],
+  },
+  sources: [{ label: "Keeneland", url: "https://www.keeneland.com/sales/heavenly-tap" }],
+  pedigreeSourced: true,
+  raceRecordSourced: true,
+  sireSourced: true,
+  damsSourced: true,
+  valueSourced: true,
+};
+
+function geminiBody(payload) {
+  return {
+    candidates: [
+      {
+        content: { parts: [{ text: JSON.stringify(payload) }] },
+        groundingMetadata: {
+          groundingChunks: [{ web: { uri: "https://www.keeneland.com/sales/heavenly-tap", title: "Keeneland sale" } }],
+        },
+      },
+    ],
+    usageMetadata: { promptTokenCount: 20, candidatesTokenCount: 40 },
+  };
+}
+
+describe("Gemini hip analysis parsing", () => {
+  test("formats a short range and marks unsourced sale rows", () => {
+    const parsed = gemini.parseHipGeminiJson(geminiJson, [{ label: "Keeneland sale", url: "https://www.keeneland.com/sales/heavenly-tap" }]);
+    assert.ok(parsed);
+    assert.equal(parsed.estimatedValue.range, "$150K–$250K");
+    assert.equal(parsed.estimatedValue.confidence, "med");
+    assert.equal(parsed.estimatedValue.why.length, 3);
+    assert.equal(parsed.familySalesHistory[0].sourced, true);
+    assert.equal(parsed.familySalesHistory[1].sourced, false);
+    assert.equal(parsed.unsourced.some((line) => /Unsourced sibling/i.test(line)), true);
+    assert.equal(parsed.sources[0].url, "https://www.keeneland.com/sales/heavenly-tap");
+  });
+
+  test("rejects a non-object and drops http citations", () => {
+    assert.equal(gemini.parseHipGeminiJson("not json"), null);
+    const parsed = gemini.parseHipGeminiJson({
+      ...geminiJson,
+      sources: [{ label: "Bad", url: "http://example.com/horse" }],
+    });
+    assert.ok(parsed);
+    assert.equal(parsed.sources.some((source) => source.url.startsWith("http://")), false);
+  });
+
+  test("the flag stays off unless it is exactly on", () => {
+    const previous = process.env.HIP_ANALYSIS_GEMINI;
+    delete process.env.HIP_ANALYSIS_GEMINI;
+    assert.equal(gemini.hipAnalysisGeminiOn(), false);
+    assert.equal(features.featureFlags().hipAnalysisGemini, false);
+    process.env.HIP_ANALYSIS_GEMINI = "on";
+    assert.equal(gemini.hipAnalysisGeminiOn(), true);
+    if (previous === undefined) delete process.env.HIP_ANALYSIS_GEMINI;
+    else process.env.HIP_ANALYSIS_GEMINI = previous;
+  });
+});
+
+describe("Gemini hip analysis route", { concurrency: 1 }, () => {
+  let database, db, server, origin, admin;
+  const originalFetch = global.fetch;
+  let geminiCalls = 0;
+  let grokCalls = 0;
+  let geminiMode = "ok";
+
+  before(async () => {
+    process.env.STAYBLZ_AI_API_KEY = "test-stayblz-key";
+    process.env.STAYBLZ_AI_BASE_URL = "https://api.x.ai/v1";
+    process.env.STAYBLZ_AI_MODEL = "grok-3-mini";
+    process.env.GEMINI_API_KEY = "test-gemini-key";
+    process.env.GEMINI_MODEL = "gemini-3.8-flash";
+    process.env.HIP_ANALYSIS_GEMINI = "on";
+    process.env.HIP_ANALYSIS_GEMINI_TIMEOUT_MS = "5000";
+    global.fetch = async (url, init) => {
+      const target = String(url);
+      if (target.startsWith("http://127.0.0.1") || target.startsWith("http://localhost")) return originalFetch(url, init);
+      const parsed = new URL(target);
+      if (parsed.hostname === "generativelanguage.googleapis.com") {
+        geminiCalls += 1;
+        assert.equal(init.headers["x-goog-api-key"], "test-gemini-key");
+        assert.equal(parsed.pathname, "/v1beta/models/gemini-3.8-flash:generateContent");
+        assert.equal(JSON.stringify(init.body).includes("test-gemini-key"), false);
+        if (geminiMode === "down") return new Response("no", { status: 503 });
+        return new Response(JSON.stringify(geminiBody(geminiJson)), { status: 200, headers: { "content-type": "application/json" } });
+      }
+      grokCalls += 1;
+      return new Response(
+        JSON.stringify({
+          choices: [{ message: { content: JSON.stringify({
+            summary: "On-file fallback.",
+            pedigreeRundown: "On-file pedigree.",
+            raceRecord: "No race record is on file for this hip.",
+            sireAndStudFee: "Stud fee not on file in Stayblz.",
+            damsBreakdown: "1st Dam on file.",
+            estimatedValue: { range: "Not enough sold comps on file for a numeric range", why: ["No comparable sold outcomes are on file in Stayblz."], text: "AI valuation estimate from the facts on file." },
+          }) } }],
+          usage: { prompt_tokens: 11, completion_tokens: 7 },
+        }),
+        { status: 200, headers: { "content-type": "application/json" } },
+      );
+    };
+    database = await installDatabase(supabase);
+    db = database.db;
+    await db.query("insert into auth.users(id, email) values ($1, $2)", [jay, "jay@example.test"]);
+    await db.query("update accounts set email=$2, first_name='Jay', last_name='Admin' where id=$1", [jay, "jay@example.test"]);
+    const house = (await db.query("insert into auction_houses (name, slug, breed) values ('Keeneland', 'keeneland', 'TB') returning id")).rows[0].id;
+    const sale = (await db.query(
+      "insert into auction_sales (house_id, breed, sale_code, name, year, source, start_date) values ($1, 'TB', 'jan-2026', 'January Horses of All Ages', 2026, 'test', '2026-01-12') returning id",
+      [house],
+    )).rows[0].id;
+    await db.query(
+      `insert into auction_hips (sale_id, breed, hip, hip_num, horse_name, sex, color, foaling_year, sire, dam, damsire, consignor, extracted_text)
+       values ($1, 'TB', '6', 6, 'Hip 6', 'colt', 'dark bay or brown', 2026, 'Jackie''s Warrior', 'Heavenly Tap', 'Tapit', 'Greenfield Farms Agent I', $2)`,
+      [sale, catalogText],
+    );
+    admin = auth.createSession({ id: jay, username: "jay@example.test", displayName: "Jay Admin", role: "admin", email: "jay@example.test" });
+    server = app.listen(0, "127.0.0.1");
+    await new Promise((resolve) => server.once("listening", resolve));
+    origin = "http://127.0.0.1:" + server.address().port;
+  });
+
+  after(async () => {
+    global.fetch = originalFetch;
+    delete process.env.STAYBLZ_AI_API_KEY;
+    delete process.env.STAYBLZ_AI_BASE_URL;
+    delete process.env.STAYBLZ_AI_MODEL;
+    delete process.env.GEMINI_API_KEY;
+    delete process.env.GEMINI_MODEL;
+    delete process.env.HIP_ANALYSIS_GEMINI;
+    delete process.env.HIP_ANALYSIS_GEMINI_TIMEOUT_MS;
+    gemini.clearHipGeminiMemoryCache();
+    if (admin) auth.destroySession(admin);
+    if (server) await new Promise((resolve) => server.close(resolve));
+    if (database) await database.close();
+  });
+
+  async function call(path, body) {
+    const response = await fetch(origin + path, {
+      method: "POST",
+      headers: { Authorization: "Bearer " + admin, "Content-Type": "application/json", "User-Agent": "StayblzTest/1" },
+      body: JSON.stringify(body),
+    });
+    return { status: response.status, data: await response.json() };
+  }
+
+  test("Gemini fills the hip panel, caches the hip, and a repeat tap does not call Gemini again", async () => {
+    process.env.HIP_ANALYSIS_GEMINI = "on";
+    gemini.clearHipGeminiMemoryCache();
+    geminiCalls = 0;
+    grokCalls = 0;
+    geminiMode = "ok";
+    const saleId = (await db.query("select id from auction_sales where sale_code = 'jan-2026'")).rows[0].id;
+    const first = await call("/api/ai/hip-analysis", {
+      saleId,
+      hipNumber: "6",
+      horseName: "Hip 6",
+      sire: "Jackie's Warrior",
+      dam: "Heavenly Tap",
+      damsire: "Tapit",
+      consignor: "Greenfield Farms Agent I",
+    });
+    assert.equal(first.status, 200, JSON.stringify(first.data));
+    assert.equal(first.data.source, "gemini");
+    assert.equal(first.data.estimatedValue.range, "$150K–$250K");
+    assert.equal(first.data.familySalesHistory.length, 2);
+    assert.equal(first.data.sources[0].url.startsWith("https://"), true);
+    assert.equal(geminiCalls, 1);
+    assert.equal(grokCalls, 0);
+    const cachedRows = await db.query("select cache_key from hip_ai_analysis");
+    assert.equal(cachedRows.rows.length, 1);
+
+    const second = await call("/api/ai/hip-analysis", {
+      saleId,
+      hipNumber: "6",
+      horseName: "Hip 6",
+      sire: "Jackie's Warrior",
+      dam: "Heavenly Tap",
+    });
+    assert.equal(second.status, 200, JSON.stringify(second.data));
+    assert.equal(second.data.cached, true);
+    assert.equal(second.data.usage.creditsUsedThisRun, 0);
+    assert.equal(geminiCalls, 1);
+    assert.equal(grokCalls, 0);
+  });
+
+  test("a failed Gemini call falls back to the on-file analysis with no Gemini error text", async () => {
+    process.env.HIP_ANALYSIS_GEMINI = "on";
+    gemini.clearHipGeminiMemoryCache();
+    geminiMode = "down";
+    geminiCalls = 0;
+    grokCalls = 0;
+    const hip = await call("/api/ai/hip-analysis", {
+      hipNumber: "6",
+      horseName: "Fallback Hip",
+      sire: "Jackie's Warrior",
+      dam: "Heavenly Tap",
+      catalogPageText: catalogText,
+    });
+    assert.equal(hip.status, 200, JSON.stringify(hip.data));
+    assert.equal(hip.data.source === "gemini", false);
+    assert.match(hip.data.pedigreeRundown, /On-file pedigree/);
+    assert.equal(JSON.stringify(hip.data).includes("Gemini"), false);
+    assert.equal(geminiCalls, 1);
+    assert.equal(grokCalls, 1);
+    geminiMode = "ok";
+  });
+
+  test("a missing Gemini key falls back silently", async () => {
+    process.env.HIP_ANALYSIS_GEMINI = "on";
+    gemini.clearHipGeminiMemoryCache();
+    delete process.env.GEMINI_API_KEY;
+    grokCalls = 0;
+    geminiCalls = 0;
+    const hip = await call("/api/ai/hip-analysis", {
+      hipNumber: "9",
+      horseName: "No Key Hip",
+      sire: "Jackie's Warrior",
+      dam: "Heavenly Tap",
+      catalogPageText: catalogText,
+    });
+    assert.equal(hip.status, 200, JSON.stringify(hip.data));
+    assert.match(hip.data.pedigreeRundown, /On-file pedigree/);
+    assert.equal(geminiCalls, 0);
+    assert.equal(grokCalls, 1);
+    process.env.GEMINI_API_KEY = "test-gemini-key";
+  });
+});

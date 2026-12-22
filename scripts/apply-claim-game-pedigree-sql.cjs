@@ -9,7 +9,7 @@ const { connectionConfig, formatError, redact, statementsOf } = require("./apply
 
 const MIGRATIONS = [
   "202612280014_claim_game_horse_black_type.sql",
-  "202612290003_claim_game_pedigree_cache.sql",
+  "202612290004_claim_game_pedigree_cache.sql",
 ];
 
 const COUNT_SQL = `

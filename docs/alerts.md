@@ -54,7 +54,7 @@ Set any of these to `off` and reload:
 
 ## Apply
 
-Apply `migrations/202612290001_alert_engagement.sql` by hand after approval. Until then the API keeps the earlier notify path and logs once.
+Apply `migrations/202612290001_alert_engagement.sql` and then `migrations/202612290002_alerts_default_on.sql` with Actions → "Apply engagement alert database". Deploy does not apply them. Both files were applied to production on 2026-12-22.
 
 ## Metrics
 

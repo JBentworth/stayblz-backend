@@ -147,7 +147,7 @@ test("the fill workflow is manual and does not call FormFav or Gemini", () => {
   const text = fs.readFileSync(path.join(__dirname, "..", ".github/workflows/claim-game-black-type-fill.yml"), "utf8");
   assert.match(text, /workflow_dispatch:/);
   assert.doesNotMatch(text, /\n\s+push:/);
-  assert.match(text, /202612290003_claim_game_pedigree_cache\.sql/);
+  assert.match(text, /202612290004_claim_game_pedigree_cache\.sql/);
   assert.match(text, /scripts\/fill-claim-game-black-type\.cjs/);
   assert.doesNotMatch(text, /FORMFAV_API_KEY/);
   assert.doesNotMatch(text, /GEMINI_API_KEY|generateContent/);

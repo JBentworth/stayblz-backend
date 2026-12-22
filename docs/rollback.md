@@ -1,8 +1,8 @@
 # Claim Game black type fill and pedigree cache
 
-Pre-merge base is `cursor/claim-game-black-type-coverage-78f1`. Stored finishes, stored FormFav recent starts, and PedigreeQuery fill own and first-dam black type. The cache table is `migrations/202612290003_claim_game_pedigree_cache.sql`. Deploy does not apply it. Actions → "Fill Claim Game black type" applies the tables and fills. This change does not start that workflow.
+Pre-merge base is current `main`. Stored finishes, stored FormFav recent starts, and PedigreeQuery fill own and first-dam black type. The cache table is `migrations/202612290004_claim_game_pedigree_cache.sql`. Deploy does not apply it. Actions → "Fill Claim Game black type" applies the tables and fills. This change does not start that workflow.
 
-To roll this back, deploy the previous API. If the cache table was applied, drop it only with `migrations/202612290003_claim_game_pedigree_cache.down.sql` after that API is gone.
+To roll this back, deploy the previous API. If the cache table was applied, drop it only with `migrations/202612290004_claim_game_pedigree_cache.down.sql` after that API is gone.
 
 # Claim Game black type from stored stakes finishes
 
@@ -12,15 +12,21 @@ To roll this back, deploy `e1bacc0` and reload. No tables change.
 
 # Alerts default on
 
-Pre-merge `main` on 2026-12-22 was `dd3a9c3`. Missing notification settings count as opted in for the bell, push, and email. SMS stays off until a verified phone opts in. An explicit off is not overwritten. Migration `migrations/202612290002_alerts_default_on.sql` is not applied by deploy. The down file is `migrations/202612290002_alerts_default_on.down.sql`.
+Pre-merge `main` on 2026-12-22 was `9da44be5f16a`. Missing notification settings count as opted in for the bell, push, and email. SMS stays off until a verified phone opts in. An explicit off is not overwritten. Migration `migrations/202612290002_alerts_default_on.sql` was applied to production on 2026-12-22. The down file is `migrations/202612290002_alerts_default_on.down.sql`.
 
-To roll this back, deploy the previous API and apply the down file only with approval. Saved preference rows stay as the member left them.
+To roll this back, deploy `9da44be5f16a` and apply the down file only with approval. Saved preference rows stay as the member left them.
 
 # Engagement alerts, last activity, and channel fallback
 
-Pre-merge `main` on 2026-12-22 was `dd3a9c3`. Engagement alerts add quiet hours, a daily push cap, bundling, last-activity tracking, win-back, and fallback email/SMS adapters that stay off without keys. Migration `migrations/202612290001_alert_engagement.sql` is not applied by deploy. The down file is `migrations/202612290001_alert_engagement.down.sql`. Flags default on; set `ALERT_RULES=off` or a per-type `ALERT_*=off` and reload to stop a type. Email and SMS stay no-ops until their provider settings exist.
+Pre-merge `main` on 2026-12-22 was `9da44be5f16a`. Engagement alerts add quiet hours, a daily push cap, bundling, last-activity tracking, win-back, and fallback email/SMS adapters that stay off without keys. Migration `migrations/202612290001_alert_engagement.sql` was applied to production on 2026-12-22. The down file is `migrations/202612290001_alert_engagement.down.sql`. Flags default on; set `ALERT_RULES=off` or a per-type `ALERT_*=off` and reload to stop a type. Email and SMS stay no-ops until their provider settings exist.
 
-To roll this back, set `ALERT_SCHEDULER=off` and `ALERT_RULES=off`, deploy `dd3a9c3`, and reload. Drop the new tables and `accounts` columns only after that deploy, and only with approval, using the down file.
+To roll this back, set `ALERT_SCHEDULER=off` and `ALERT_RULES=off`, deploy `9da44be5f16a`, and reload. Drop the new tables and `accounts` columns only after that deploy, and only with approval, using the down file.
+
+# Gemini hip analysis
+
+Pre-merge `main` on 2026-12-22 was `e1bacc0`. Analyze Hip with AI stays on the stored catalog, stallion fee, and sale comps unless `HIP_ANALYSIS_GEMINI` is exactly `on`. When it is on and `GEMINI_API_KEY` is set, `POST /api/ai/hip-analysis` and `POST /api/ai/sale-hip` ask Gemini (`GEMINI_HORSE_SEARCH_MODEL`, else `GEMINI_MODEL`, else `gemini-3.8-flash`) with Google Search grounding, cache the parsed answer in `hip_ai_analysis` for 7 days, and fall back to the stored-fact analysis if Gemini fails or the key is missing. The key stays in the `x-goog-api-key` header. Migration `migrations/202612290003_hip_ai_analysis.sql` is not applied by deploy. A missing table skips the database cache.
+
+To roll this back, set `HIP_ANALYSIS_GEMINI` to `off` or deploy `e1bacc0` and reload. To remove the cache table, apply `migrations/202612290003_hip_ai_analysis.down.sql`.
 
 # Claim Game upcoming starts and track trainers
 

@@ -6,7 +6,7 @@
 # and does not print those values.
 # Node and the pg driver, copied into a temporary directory for this run, apply
 # migrations/202612280014_claim_game_horse_black_type.sql and
-# migrations/202612290003_claim_game_pedigree_cache.sql.
+# migrations/202612290004_claim_game_pedigree_cache.sql.
 # Then it runs scripts/fill-claim-game-black-type.cjs in the deployed checkout.
 # Stored Stayblz rows are read first. PedigreeQuery pages are read from the
 # production server, one at a time, soonest races first. FormFav, Gemini, and
@@ -41,10 +41,10 @@ jobs:
           cp scripts/apply-claim-game-pedigree-sql.cjs "$stage/apply-claim-game-pedigree-sql.cjs"
           cp scripts/apply-claim-game-sql.cjs "$stage/apply-claim-game-sql.cjs"
           cp migrations/202612280014_claim_game_horse_black_type.sql "$stage/202612280014_claim_game_horse_black_type.sql"
-          cp migrations/202612290003_claim_game_pedigree_cache.sql "$stage/202612290003_claim_game_pedigree_cache.sql"
+          cp migrations/202612290004_claim_game_pedigree_cache.sql "$stage/202612290004_claim_game_pedigree_cache.sql"
           npm install --prefix "$stage" --omit=dev --omit=optional --ignore-scripts --no-package-lock --no-fund --no-audit pg@8.23.1
           NODE_PATH="$stage/node_modules" node -e 'require("pg"); require("pg-connection-string")'
-          if node "$stage/apply-claim-game-pedigree-sql.cjs" "$stage/202612290003_claim_game_pedigree_cache.sql"; then
+          if node "$stage/apply-claim-game-pedigree-sql.cjs" "$stage/202612290004_claim_game_pedigree_cache.sql"; then
             echo "The runner should refuse to start without DATABASE_URL."
             exit 1
           fi
@@ -124,7 +124,7 @@ jobs:
             unset url raw value
             node "$work/apply-claim-game-pedigree-sql.cjs" \
               "$work/202612280014_claim_game_horse_black_type.sql" \
-              "$work/202612290003_claim_game_pedigree_cache.sql"
+              "$work/202612290004_claim_game_pedigree_cache.sql"
             supabase_url=$(read_env SUPABASE_URL)
             supabase_key=$(read_env SUPABASE_SECRET_KEY)
             if [ -z "$supabase_url" ] || [ -z "$supabase_key" ]; then
