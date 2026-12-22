@@ -1,3 +1,9 @@
+# Public career race history
+
+Pre-merge base is current `main`. `GET /api/public/racing-horses/history` merges cached Sporting Life career starts with stored FormFav, racing, and Stayblz TV rows. Migration `migrations/202612290010_horse_career_starts.sql` is not applied by deploy. Until it is applied, the route still returns the stored starts.
+
+To roll this back, deploy the previous API. If the migration was applied, drop the cache tables only with `migrations/202612290010_horse_career_starts.down.sql` after that API is gone.
+
 # Claim Game Top 20 Picks speed
 
 Pre-merge `main` on 2026-12-22 was `f5e610a`. After a restart, Top 20 Picks can answer from `/tmp/stayblz-claim-board.json` while the shared board rebuilds. `GET /api/claim-game/picks` sends `Server-Timing: claim-picks`. Dam lines match Race Entries and no longer start with `Dam's record (Name):`. No migration.

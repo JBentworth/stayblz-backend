@@ -418,6 +418,8 @@ const MIGRATIONS = [
   "202612290008_hip_ai_checkout.sql",
   // Not applied to production. Admins can search, suspend, and delete member accounts.
   "202612290009_admin_account_management.sql",
+  // Not applied to production. Cached Sporting Life career starts for public horse history.
+  "202612290010_horse_career_starts.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */
