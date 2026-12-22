@@ -4,6 +4,7 @@
  */
 import { alertSchedulerOn } from "./alertFlags";
 import { flushAlertBundles } from "./alertEngine";
+import { runPaywallWinback } from "./paywallWinback";
 import {
   runLiveRacingAlerts,
   runNewMemberDigest,
@@ -30,6 +31,7 @@ export async function runAlertPass(now = Date.now()) {
     n += await runResultsReady(now);
     n += await runNominationDueAlerts(now);
     n += await runWinBack(now);
+    n += await runPaywallWinback(now);
     n += await runWeekSummary(now);
     n += await runPushNudges(now);
   } catch {

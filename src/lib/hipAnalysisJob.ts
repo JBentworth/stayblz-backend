@@ -19,6 +19,8 @@ export type HipAnalysisJobView = {
   inputTokens: number;
   outputTokens: number;
   sectionsFound: number;
+  hipId: string;
+  saleId: string;
 };
 
 type Job = HipAnalysisJobView & {
@@ -79,6 +81,8 @@ export function startHipAnalysisJob(
     inputTokens: 0,
     outputTokens: 0,
     sectionsFound: 0,
+    hipId: facts.hipId ?? "",
+    saleId: facts.saleId ?? "",
     expires: Date.now() + JOB_TTL_MS,
   };
   jobs.set(job.jobId, job);
