@@ -263,7 +263,7 @@ export async function transcodePathToIphone(input: string, dir: string): Promise
   if (encoded.code !== 0) throw new Error("ffmpeg transcode failed");
   const body = await readFile(output);
   const after = await probeVideoFile(output);
-  if (!iphoneSafe(after)) throw new Error("transcoded video is still not iPhone-safe");
+    if (!iphoneSafe(after)) throw new Error("transcoded video is still not iPhone-safe: " + JSON.stringify(after));
   return { changed: true, body, before, after };
 }
 
