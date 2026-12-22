@@ -23,6 +23,8 @@ import {
 } from "./stayblzAiHipAnalysis";
 import {
   hipAnalysisGeminiOn,
+  hipGeminiSpendAvailable,
+  hipGeminiTryLaterMessage,
   instantHipGeminiAnalysis,
   readHipGeminiCache,
   takeHipGeminiUserSlot,
@@ -508,6 +510,10 @@ export async function saleHipAnalyze(user: User, body: Row): Promise<Answer> {
     coveringSire: optionalText(body.coveringSire ?? body.inFoalTo, 80) ?? optionalText(stored.hip?.coveringSire, 80),
     notes: optionalText(body.notes, 2000),
   };
+  if (hipAnalysisGeminiOn()) {
+    const early = await cachedHipAnswer(user, stored, fields, optionalText(body.saleId, 80));
+    if (early) return early;
+  }
   const bundle = fields.horseName ? await loadHorses(user.id) : { horses: [], stableHorses: [], stableIds: [] };
   const onFile = fields.horseName
     ? [...bundle.horses, ...bundle.stableHorses].find((item) => item.name.toLowerCase() === fields.horseName!.toLowerCase()) ?? null
@@ -666,6 +672,46 @@ function geminiMarkdown(analysis: HipGeminiAnalysis) {
     .trim();
 }
 
+async function cachedHipAnswer(
+  user: User,
+  stored: Awaited<ReturnType<typeof storedSaleHip>>,
+  fields: Record<string, string | null>,
+  saleId: string | null,
+): Promise<Answer | null> {
+  const hipId = stored.hip?.id ? String(stored.hip.id) : null;
+  if (!hipId) return null;
+  const cached = await readHipGeminiCache({
+    hipId,
+    saleId: stored.sale?.id ? String(stored.sale.id) : saleId,
+    hipNumber: fields.hipNumber,
+    saleName: fields.saleName,
+    horseName: fields.horseName,
+    sire: fields.sire,
+    dam: fields.dam,
+    damSire: fields.damSire,
+    sex: fields.sex,
+    color: fields.color,
+    year: fields.year,
+    consignor: fields.consignor,
+    coveringSire: fields.coveringSire,
+    foalingDate: null,
+    nominations: null,
+    catalogExcerpt: null,
+    studFeeOnFile: null,
+    stallionName: fields.sire,
+    stallionPlace: null,
+    firstDamText: null,
+    secondDamText: null,
+    unracedOrYearling: false,
+  });
+  if (!cached) return null;
+  const usage = await usageSnapshot(user, "sale_hip_analyze");
+  return withUsage(
+    { ...geminiBody(cached, stored, EMPTY_HIP_GROUND, fields, [], true), jobStatus: "done", pendingSections: [] },
+    usage,
+  );
+}
+
 function geminiBody(
   analysis: HipGeminiAnalysis,
   stored: Awaited<ReturnType<typeof storedSaleHip>>,
@@ -770,6 +816,20 @@ async function geminiHipAnswer(input: {
       const usage = await usageSnapshot(input.user, "sale_hip_analyze");
       return withUsage(
         { ...geminiBody(cached, input.stored, input.ground, input.fields, input.missing, true), jobStatus: "done", pendingSections: [] },
+        usage,
+      );
+    }
+    if (!hipGeminiSpendAvailable()) {
+      const instant = instantHipGeminiAnalysis(facts);
+      const usage = await usageSnapshot(input.user, "sale_hip_analyze");
+      return withUsage(
+        {
+          ...geminiBody(instant, input.stored, input.ground, input.fields, input.missing, false),
+          jobStatus: "done",
+          pendingSections: [],
+          source: "catalog",
+          tryLater: hipGeminiTryLaterMessage(),
+        },
         usage,
       );
     }
