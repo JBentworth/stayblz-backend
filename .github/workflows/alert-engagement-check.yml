@@ -1,0 +1,162 @@
+# Read-only check that engagement alerts are live on the API server.
+# Run by hand: Actions → "Check engagement alerts" → Run workflow.
+# It prints the deployed commit, health, the signed-out prefs status, pm2 state,
+# the scheduler startup line, recent alert errors, and alert table counts.
+# It does not print DATABASE_URL, SUPABASE_URL, or member records, and it does not reload the API.
+name: Check engagement alerts
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: alert-engagement-check
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Pack the count runner
+        run: |
+          set -eu
+          stage="$RUNNER_TEMP/alert-engagement-check"
+          rm -rf "$stage"
+          mkdir -p "$stage"
+          cp scripts/apply-claim-game-sql.cjs "$stage/apply-claim-game-sql.cjs"
+          cat > "$stage/count-alert-tables.cjs" << 'EOF'
+          "use strict";
+          const { connectionConfig, formatError } = require("./apply-claim-game-sql.cjs");
+          const SQL = `
+          SELECT 'alert_prefs' AS table_name, count(*)::text AS row_count FROM public.alert_prefs
+          UNION ALL SELECT 'alert_deliveries', count(*)::text FROM public.alert_deliveries
+          UNION ALL SELECT 'alert_bundles', count(*)::text FROM public.alert_bundles
+          UNION ALL SELECT 'app_events', count(*)::text FROM public.app_events
+          UNION ALL SELECT 'alert_email_unsubs', count(*)::text FROM public.alert_email_unsubs
+          ORDER BY table_name
+          `.trim();
+          async function main() {
+            const url = process.env.DATABASE_URL == null ? "" : String(process.env.DATABASE_URL).trim();
+            if (!url) throw new Error("DATABASE_URL is not set in the server .env. This workflow does not invent a connection.");
+            const { Client } = require("pg");
+            const config = connectionConfig(url);
+            config.application_name = "stayblz-alert-check";
+            const secret = typeof config.password === "string" ? config.password : "";
+            const client = new Client(config);
+            client.on("error", () => {});
+            try {
+              await client.connect();
+              const result = await client.query(SQL);
+              for (const row of result.rows) console.log(String(row.table_name) + " " + String(row.row_count));
+            } catch (error) {
+              error.secret = secret;
+              throw error;
+            } finally {
+              try { await client.end(); } catch {}
+            }
+          }
+          main().catch((error) => {
+            console.error(formatError(error, error && error.secret));
+            process.exit(1);
+          });
+          EOF
+          npm install --prefix "$stage" --omit=dev --omit=optional --ignore-scripts --no-package-lock --no-fund --no-audit pg@8.23.1
+          tar -czf "$RUNNER_TEMP/alert-engagement-check.tgz" -C "$stage" .
+
+      - name: Send the count runner
+        env:
+          HOST: ${{ secrets.EC2_HOST }}
+          USER_NAME: ${{ secrets.EC2_USER }}
+          KEY: ${{ secrets.EC2_SSH_KEY }}
+        run: |
+          set -eu
+          key=$(mktemp)
+          printf '%s\n' "$KEY" > "$key"
+          chmod 600 "$key"
+          scp -q -i "$key" -o StrictHostKeyChecking=no -o BatchMode=yes -o ConnectTimeout=20 \
+            "$RUNNER_TEMP/alert-engagement-check.tgz" \
+            "$USER_NAME@$HOST:/tmp/stayblz-alert-engagement-check-${{ github.run_id }}.tgz"
+          rm -f "$key"
+
+      - name: Check the live API
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ${{ secrets.EC2_USER }}
+          key: ${{ secrets.EC2_SSH_KEY }}
+          command_timeout: 5m
+          script: |
+            set -eu
+            archive=/tmp/stayblz-alert-engagement-check-${{ github.run_id }}.tgz
+            work=$(mktemp -d /tmp/stayblz-alert-engagement-check.XXXXXX)
+            log=$(mktemp /tmp/stayblz-alert-check.XXXXXX)
+            cleanup() {
+              rm -rf "$work"
+              rm -f "$archive" "$log"
+            }
+            trap cleanup EXIT
+            tar -xzf "$archive" -C "$work"
+            cd "$HOME/stayblz-backend"
+            echo "Deployed code stays at $(git rev-parse --short HEAD)"
+            curl -fsS localhost:4000/api/health
+            echo
+            prefs=$(curl -s -o /dev/null -w "%{http_code}" localhost:4000/api/alerts/prefs)
+            echo "prefs $prefs"
+            if [ "$prefs" != "401" ]; then
+              echo "Signed-out /api/alerts/prefs should answer 401."
+              exit 1
+            fi
+            pm2 jlist | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{const apps=JSON.parse(s);const api=apps.find(p=>p.name==="stayblz-api");if(!api){console.log("PM2 stayblz-api missing");process.exit(1);}console.log("PM2",api.name,api.pm2_env&&api.pm2_env.status,"restarts",api.pm2_env&&api.pm2_env.restart_time);if(!api.pm2_env||api.pm2_env.status!=="online")process.exit(1);})'
+            pm2 logs stayblz-api --nostream --lines 250 --raw > "$log" || true
+            if ! grep -F "Engagement alerts on" "$log" >/dev/null; then
+              echo "Scheduler startup line is missing from recent logs."
+              exit 1
+            fi
+            echo "Scheduler: Engagement alerts on"
+            if grep -F "[alerts] skipped" "$log" >/dev/null; then
+              echo "Recent logs still say the alert migration was skipped."
+              exit 1
+            fi
+            echo "Recent alert errors:"
+            grep -E "\[alerts\]|Engagement alerts|alert" "$log" | grep -Ei "error|fail|skipped|missing" | sed -E 's/postgres(ql)?:\/\/[^[:space:]]+/postgres:\/\/[redacted]/g; s/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/[email]/g' | tail -n 20 || true
+            echo "Recent process errors:"
+            grep -Ei "error|unhandled|exception" "$log" | grep -Eiv "DeprecationWarning|url\.parse" | sed -E 's/postgres(ql)?:\/\/[^[:space:]]+/postgres:\/\/[redacted]/g; s/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/[email]/g' | tail -n 20 || true
+            if [ ! -f .env ]; then
+              echo "The server .env is missing."
+              exit 1
+            fi
+            read_env() {
+              raw=$(grep -E "^$1=" .env | tail -n1 || true)
+              value=${raw#"$1="}
+              value=${value%$'\r'}
+              value=$(printf '%s' "$value" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+              case "$value" in
+                \"*) value=${value#\"}; value=${value%\"} ;;
+                \'*) value=${value#\'}; value=${value%\'} ;;
+              esac
+              printf '%s' "$value"
+            }
+            supabase_url=$(read_env SUPABASE_URL)
+            case "$supabase_url" in
+              *sxeienenawvnysnrtgyd*) echo "Supabase project: sxeienenawvnysnrtgyd" ;;
+              *)
+                echo "SUPABASE_URL is not the production project sxeienenawvnysnrtgyd."
+                unset supabase_url
+                exit 1
+                ;;
+            esac
+            unset supabase_url
+            url=$(read_env DATABASE_URL)
+            if [ -z "$url" ]; then
+              echo "DATABASE_URL is not set in the server .env. This workflow does not invent a connection."
+              exit 1
+            fi
+            export DATABASE_URL="$url"
+            unset url raw value
+            node "$work/count-alert-tables.cjs"
+            unset DATABASE_URL

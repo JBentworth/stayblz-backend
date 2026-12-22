@@ -91,10 +91,10 @@ test("the alert command refuses a missing DATABASE_URL before it asks for pg", (
   assert.equal(result.stdout, "");
 });
 
-test("the alert workflow checks the production project and does not reset the server", () => {
+test("the alert workflow is manual, checks the production project, and does not reset the server", () => {
   const text = fs.readFileSync(path.join(root, ".github/workflows/alert-engagement-db.yml"), "utf8");
   assert.match(text, /workflow_dispatch:/);
-  assert.match(text, /\n\s+push:\n\s+branches: \[main\]\n\s+paths:\n\s+- \.github\/workflows\/alert-engagement-db\.yml/);
+  assert.doesNotMatch(text, /\n\s+push:/);
   assert.doesNotMatch(text, /\bpsql\b/);
   assert.doesNotMatch(text, /git reset/);
   assert.doesNotMatch(text, /git fetch/);
@@ -102,4 +102,15 @@ test("the alert workflow checks the production project and does not reset the se
   assert.match(text, /pg@8\.23\.1/);
   assert.match(text, /sxeienenawvnysnrtgyd/);
   for (const name of MIGRATIONS) assert.match(text, new RegExp(name));
+});
+
+test("the alert go-live check is read-only and does not print secrets", () => {
+  const text = fs.readFileSync(path.join(root, ".github/workflows/alert-engagement-check.yml"), "utf8");
+  assert.match(text, /workflow_dispatch:/);
+  assert.doesNotMatch(text, /\n\s+push:/);
+  assert.doesNotMatch(text, /git reset/);
+  assert.doesNotMatch(text, /pm2 reload/);
+  assert.doesNotMatch(text, /pm2 restart/);
+  assert.match(text, /Engagement alerts on/);
+  assert.match(text, /sxeienenawvnysnrtgyd/);
 });
