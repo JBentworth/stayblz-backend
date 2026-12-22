@@ -1,0 +1,176 @@
+# Switches billing from test to live through billing_set_mode, the same SQL the Go live button calls.
+# Does not change Stripe keys or webhook secrets. Does not confirm or capture a payment.
+# A push to the go-live branch runs it once. Later runs stay manual.
+name: Switch billing to live
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [cursor/billing-go-live-aa03]
+    paths:
+      - .github/workflows/billing-go-live.yml
+
+concurrency:
+  group: billing-go-live
+  cancel-in-progress: false
+
+jobs:
+  golive:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Record mode, switch to live, cancel an unconfirmed PaymentIntent
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ${{ secrets.EC2_USER }}
+          key: ${{ secrets.EC2_SSH_KEY }}
+          command_timeout: 5m
+          script: |
+            set -eu
+            cd ~/stayblz-backend
+            echo "GOLIVE health $(curl -fsS localhost:4000/api/health)"
+            echo "GOLIVE provider $(grep '^BILLING_PROVIDER=' .env | tail -n 1 | cut -d= -f2- || echo unset)"
+            node <<'NODE'
+            const fs = require("fs");
+            const env = {};
+            for (const line of fs.readFileSync(".env", "utf8").split(/\n/)) {
+              const match = /^([A-Z0-9_]+)=(.*)$/.exec(line);
+              if (match) env[match[1]] = match[2].replace(/^["']|["']$/g, "");
+            }
+            const url = (env.SUPABASE_URL || "").replace(/\/$/, "");
+            const key = env.SUPABASE_SECRET_KEY || env.SUPABASE_SERVICE_ROLE_KEY || "";
+            if (!url.includes("sxeienenawvnysnrtgyd") || !key) {
+              console.log("GOLIVE database unread");
+              process.exit(1);
+            }
+            const headers = { apikey: key, Authorization: "Bearer " + key, "Content-Type": "application/json" };
+            const get = async (path) => {
+              const res = await fetch(url + path, { headers });
+              const text = await res.text();
+              if (!res.ok) throw new Error("read " + res.status);
+              return text ? JSON.parse(text) : null;
+            };
+            const rpc = async (name, body) => {
+              const res = await fetch(url + "/rest/v1/rpc/" + name, { method: "POST", headers, body: JSON.stringify(body) });
+              const text = await res.text();
+              if (!res.ok) throw new Error(name + " " + res.status + " " + text.slice(0, 180));
+              return text ? JSON.parse(text) : null;
+            };
+            (async () => {
+              const settings = (await get("/rest/v1/billing_settings?id=eq.true&select=mode,enforce_paywalls,fees,costs,payout_delay_days,bank_settle_minutes"))[0];
+              console.log("GOLIVE_BEFORE mode", settings && settings.mode);
+              const inflight = await get("/rest/v1/billing_payments?status=in.(pending,processing)&channel=neq.offline&select=id");
+              const refunds = await get("/rest/v1/billing_refunds?status=eq.pending&select=id");
+              const payouts = await get("/rest/v1/billing_payouts?status=eq.pending&select=id");
+              console.log("GOLIVE_BEFORE inflight", (inflight || []).length, "refunds", (refunds || []).length, "payouts", (payouts || []).length);
+              if (!settings || settings.mode !== "test") {
+                console.log("GOLIVE stopped: billing mode is not test");
+                process.exit(settings && settings.mode === "live" ? 0 : 1);
+              }
+              if ((inflight || []).length || (refunds || []).length || (payouts || []).length) {
+                console.log("GOLIVE stopped: money is in flight");
+                process.exit(1);
+              }
+              const admins = await get("/rest/v1/accounts?platform_role=eq.superadmin&status=eq.active&select=id&limit=1");
+              const actor = admins && admins[0] && admins[0].id;
+              if (!actor) {
+                console.log("GOLIVE stopped: no active superadmin");
+                process.exit(1);
+              }
+              const switched = await rpc("billing_set_mode", { p_mode: "live", p_provider: "stripe", p_actor: actor });
+              console.log("GOLIVE switched", JSON.stringify(switched));
+              await rpc("billing_event", {
+                p_actor: actor,
+                p_account: null,
+                p_stable: null,
+                p_invoice: null,
+                p_payment: null,
+                p_event: "settings.updated",
+                p_detail: { enforcePaywalls: settings.enforce_paywalls === true, fees: settings.fees, source: "go-live" },
+              });
+              const after = (await get("/rest/v1/billing_settings?id=eq.true&select=mode,enforce_paywalls"))[0];
+              console.log("GOLIVE_AFTER mode", after && after.mode, "paywalls", after && after.enforce_paywalls);
+              const openStable = await get("/rest/v1/billing_invoices?issuer=eq.stable&status=eq.open&select=id,total_cents,amount_paid_cents&limit=20");
+              const payable = (openStable || []).find((row) => (row.total_cents - row.amount_paid_cents) >= 50);
+              if (payable) {
+                try {
+                  const started = await rpc("billing_pay_start", {
+                    p_invoice: payable.id,
+                    p_payer: null,
+                    p_channel: "card",
+                    p_method_id: null,
+                    p_method: {},
+                    p_amount: null,
+                    p_key: "go-live-check-" + Date.now(),
+                    p_actor: actor,
+                    p_auto: false,
+                    p_offline_kind: null,
+                    p_reference: null,
+                    p_provider: "stripe",
+                    p_test: false,
+                  });
+                  const paymentId = started && started.payment && started.payment.id;
+                  console.log("GOLIVE pay_start unexpectedly created a payment");
+                  if (paymentId) await rpc("billing_pay_finish", { p_payment: paymentId, p_status: "failed", p_ref: null, p_code: "go_live_check", p_message: "Go-live check, nothing charged.", p_settles_at: null }).catch(() => undefined);
+                  process.exit(1);
+                } catch (error) {
+                  const message = error && error.message ? error.message : "error";
+                  console.log("GOLIVE pay_start", message.includes("billing_mode_mismatch") ? "billing_mode_mismatch" : message.includes("stable_cannot_take_payments") ? "stable_cannot_take_payments" : "other");
+                  if (message.includes("billing_mode_mismatch")) process.exit(1);
+                }
+              } else {
+                console.log("GOLIVE pay_start skipped: no open stable invoice");
+              }
+              const events = await get("/rest/v1/billing_events?event=in.(billing.mode_live,settings.updated)&select=event,created_at&order=created_at.desc&limit=4");
+              console.log("GOLIVE_AFTER events", JSON.stringify((events || []).map((row) => row.event)));
+            })().catch((error) => {
+              console.log("GOLIVE failed", error && error.message ? error.message : "error");
+              process.exit(1);
+            });
+            NODE
+            curl -fsS localhost:4000/api/pay/processor | node -e '
+              let body = "";
+              process.stdin.on("data", (chunk) => { body += chunk; });
+              process.stdin.on("end", () => {
+                const data = JSON.parse(body);
+                const key = data && data.processor && data.processor.publishableKey;
+                const prefix = typeof key === "string" && key.startsWith("pk_live_") ? "pk_live_" : "other";
+                if (data && data.processor) data.processor.publishableKey = prefix;
+                console.log("GOLIVE processor", JSON.stringify(data));
+                if (!data || !data.processor || data.processor.provider !== "stripe" || data.processor.live !== true) process.exit(1);
+              });
+            '
+            node <<'NODE'
+            const fs = require("fs");
+            const Stripe = require("stripe");
+            const env = {};
+            for (const line of fs.readFileSync(".env", "utf8").split(/\n/)) {
+              const match = /^([A-Z0-9_]+)=(.*)$/.exec(line);
+              if (match) env[match[1]] = match[2].replace(/^["']|["']$/g, "");
+            }
+            (async () => {
+              const stripe = new Stripe(env.STRIPE_SECRET_KEY, { apiVersion: "2026-11-18.endive", maxNetworkRetries: 1, timeout: 20000 });
+              const intent = await stripe.paymentIntents.create({
+                amount: 50,
+                currency: "usd",
+                confirm: false,
+                automatic_payment_methods: { enabled: true, allow_redirects: "never" },
+                metadata: { stayblzCheck: "go-live-unconfirmed" },
+              });
+              console.log("GOLIVE intent", intent.status, "livemode", intent.livemode, "confirmed", intent.status !== "requires_payment_method" && intent.status !== "requires_confirmation");
+              if (intent.status !== "requires_payment_method" && intent.status !== "requires_confirmation") {
+                console.log("GOLIVE intent was not left unconfirmed");
+                process.exit(1);
+              }
+              const canceled = await stripe.paymentIntents.cancel(intent.id);
+              console.log("GOLIVE intent canceled", canceled.status, "livemode", canceled.livemode);
+              if (canceled.status !== "canceled") process.exit(1);
+            })().catch((error) => {
+              console.log("GOLIVE intent failed", error && error.type ? error.type : "error");
+              process.exit(1);
+            });
+            NODE
+            pay_code=$(curl -s -o /tmp/stayblz-pay-check.json -w "%{http_code}" -X POST localhost:4000/api/billing/subscriptions -H "Content-Type: application/json" -d '{"planId":"tv_pass"}' || true)
+            echo "GOLIVE pay_endpoint status ${pay_code}"
+            node -e 'const fs=require("fs"); const text=fs.readFileSync("/tmp/stayblz-pay-check.json","utf8"); let code=""; try { code=JSON.parse(text).code||""; } catch {} console.log("GOLIVE pay_endpoint code", code || "none", "mode_mismatch", /billing_mode_mismatch/.test(text)); if (/billing_mode_mismatch/.test(text)) process.exit(1);'
