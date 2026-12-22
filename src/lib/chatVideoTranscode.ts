@@ -52,6 +52,14 @@ export function iphoneSafe(probe: VideoProbe) {
   return true;
 }
 
+/** H.264 level_idc from the avcC box. 41 means level 4.1. */
+export function levelFromAvcc(bytes: Buffer) {
+  const at = bytes.indexOf(Buffer.from("avcC"));
+  if (at < 0 || at + 8 > bytes.length) return null;
+  const level = bytes[at + 7];
+  return level > 0 ? level : null;
+}
+
 /** moov before mdat. A file with no mdat is not treated as faststart. */
 export function hasFaststart(bytes: Buffer) {
   let offset = 0;
@@ -133,7 +141,14 @@ async function levelFromFfmpeg(file: string) {
 
 function resolveFfprobe() {
   const configured = (process.env.FFPROBE_PATH ?? "").trim();
-  if (configured) return configured;
+  if (configured) {
+    try {
+      accessSync(configured);
+      return configured;
+    } catch {
+      /* Fall through to ffprobe beside ffmpeg, then PATH. */
+    }
+  }
   const ffmpeg = resolveFfmpeg().path;
   const beside = path.join(path.dirname(ffmpeg), process.platform === "win32" ? "ffprobe.exe" : "ffprobe");
   if (beside !== ffmpeg) {
@@ -171,6 +186,7 @@ export async function probeVideoFile(file: string): Promise<VideoProbe> {
     const audio = (parsed.streams ?? []).find((stream) => stream.codec_type === "audio");
     if (!video?.codec_name || !video.width || !video.height) throw new Error("no video stream");
     let level = readLevel(video.level);
+    if (level == null) level = levelFromAvcc(bytes);
     if (level == null) level = await levelFromFfmpeg(file);
     return {
       codec: video.codec_name,
@@ -191,7 +207,7 @@ export async function probeVideoFile(file: string): Promise<VideoProbe> {
   const level = /level\s+(\d+(?:\.\d+)?)/i.exec(text);
   const audio = /Audio:\s*([a-zA-Z0-9_]+)/.exec(text);
   const fps = /([\d.]+)\s+fps/.exec(text);
-  const levelNumber = level ? Math.round(Number(level[1]) * (level[1].includes(".") ? 10 : 1)) : null;
+  const levelNumber = level ? Math.round(Number(level[1]) * (level[1].includes(".") ? 10 : 1)) : levelFromAvcc(bytes);
   return {
     codec: video[1] === "h264" ? "h264" : video[1],
     level: levelNumber,
