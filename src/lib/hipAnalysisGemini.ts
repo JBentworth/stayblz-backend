@@ -13,7 +13,7 @@ import { schemaMissing, warnOnce } from "./schemaGap";
 const GEMINI_HOST = "https://generativelanguage.googleapis.com";
 const DEFAULT_GEMINI_MODEL = "gemini-3.8-flash";
 const GEMINI_NOT_FOUND_FALLBACK = "gemini-3.5-flash-lite";
-const DEFAULT_TIMEOUT_MS = 90_000;
+const DEFAULT_TIMEOUT_MS = 40_000;
 const DEFAULT_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const DEFAULT_USER_HOURLY_CAP = 12;
 const MEMORY_CACHE_MAX = 400;
@@ -83,6 +83,22 @@ export type HipGeminiFacts = {
   firstDamText: string | null;
   secondDamText: string | null;
   unracedOrYearling: boolean;
+  saleCompsOnFile?: string | null;
+};
+
+export const HIP_GEMINI_SECTIONS = ["raceRecord", "dams", "familySales", "estimatedValue"] as const;
+export type HipGeminiSection = (typeof HIP_GEMINI_SECTIONS)[number];
+
+export type HipGeminiSectionPatch = {
+  section: HipGeminiSection;
+  raceRecord?: string;
+  damsBreakdown?: string;
+  familySalesHistory?: HipGeminiSaleRow[];
+  estimatedValue?: HipGeminiValue;
+  sources: HipGeminiCitation[];
+  raceRecordSourced?: boolean;
+  damsSourced?: boolean;
+  valueSourced?: boolean;
 };
 
 type MemoryEntry = { analysis: HipGeminiAnalysis; expires: number };
@@ -697,31 +713,290 @@ async function callGemini(model: string, prompt: string, signal: AbortSignal, ke
     body: JSON.stringify({
       contents: [{ role: "user", parts: [{ text: prompt }] }],
       tools: [{ google_search: {} }],
+      generationConfig: {
+        thinkingConfig: { thinkingLevel: "LOW" },
+      },
     }),
   });
   if (!response.ok) {
     console.warn(`[hip-ai] Gemini search returned HTTP ${response.status} for ${model}`);
-    return { status: response.status, analysis: null as HipGeminiAnalysis | null, inputTokens: 0, outputTokens: 0 };
+    return { status: response.status, texts: [] as string[], grounded: [] as HipGeminiCitation[], inputTokens: 0, outputTokens: 0 };
   }
   const body = (await response.json()) as Record<string, unknown>;
   const grounded = groundingLinks(body);
   const texts = geminiTexts(body);
-  let analysis: HipGeminiAnalysis | null = null;
-  for (const piece of [texts.join("\n"), ...texts]) {
-    analysis = parseHipGeminiJson(piece, grounded, model);
-    if (analysis) break;
-  }
-  if (!analysis) {
-    const joined = texts.join("\n");
-    console.warn(`[hip-ai] Gemini analysis was not usable for ${model} (${joined.length} chars, json ${extractJson(joined) ? "yes" : "no"})`);
-  }
   const usage = body.usageMetadata && typeof body.usageMetadata === "object" ? (body.usageMetadata as Record<string, unknown>) : {};
   return {
     status: response.status,
-    analysis,
+    texts,
+    grounded,
     inputTokens: Number(usage.promptTokenCount ?? 0) || 0,
     outputTokens: Number(usage.candidatesTokenCount ?? 0) || 0,
   };
+}
+
+function factLines(facts: HipGeminiFacts, excerptMax: number) {
+  return [
+    facts.hipNumber ? `Hip: ${facts.hipNumber}.` : "",
+    facts.saleName ? `Sale: ${facts.saleName}.` : "",
+    facts.horseName ? `Horse: ${facts.horseName}.` : "",
+    facts.year ? `Year: ${facts.year}.` : "",
+    facts.sex ? `Sex: ${facts.sex}.` : "",
+    facts.sire ? `Sire: ${facts.sire}.` : "",
+    facts.dam ? `Dam: ${facts.dam}.` : "",
+    facts.damSire ? `Broodmare sire: ${facts.damSire}.` : "",
+    facts.studFeeOnFile ? `Stayblz stallion fee on file: ${facts.studFeeOnFile}.` : "",
+    facts.saleCompsOnFile ? `Stayblz sale comps on file: ${facts.saleCompsOnFile}.` : "",
+    facts.catalogExcerpt ? `Catalog excerpt: ${facts.catalogExcerpt.slice(0, excerptMax)}` : "",
+  ].filter(Boolean);
+}
+
+export function hipGeminiSectionPrompt(facts: HipGeminiFacts, section: HipGeminiSection) {
+  const rules = [
+    "Return JSON only. Use public pages. Do not bypass a login, captcha, or robots restriction.",
+    "Copy a price, fee, or race record only when a page you found published it. Never present a guess as fact.",
+    "sources is [{ label, url }] with https URLs only.",
+  ];
+  if (section === "raceRecord") {
+    return [
+      "Research only race records for this auction hip.",
+      ...rules,
+      ...factLines(facts, 900),
+      facts.unracedOrYearling
+        ? "This hip is a weanling or yearling. raceRecord must start with 'Unraced (YEAR foal)' and then give the dam and notable siblings' race highlights, starts, wins, earnings, and black type."
+        : "raceRecord must give this horse's starts, wins, earnings, black type, and tracks when published.",
+      "JSON keys: raceRecord, raceRecordSourced, sources.",
+    ].join(" ");
+  }
+  if (section === "dams") {
+    return [
+      "Research only the 1st dam and 2nd dam for this auction hip.",
+      ...rules,
+      ...factLines(facts, 1200),
+      facts.firstDamText ? `Catalog 1st dam: ${facts.firstDamText.slice(0, 500)}` : "",
+      facts.secondDamText ? `Catalog 2nd dam: ${facts.secondDamText.slice(0, 500)}` : "",
+      "damsBreakdown must include each dam's race record when found, plus notable produce.",
+      "JSON keys: damsBreakdown, damsSourced, sources.",
+    ]
+      .filter(Boolean)
+      .join(" ");
+  }
+  if (section === "familySales") {
+    return [
+      "Research only commercial sales of this hip's dam, 2nd dam, siblings, half-siblings, and notable produce.",
+      ...rules,
+      ...factLines(facts, 700),
+      "familySalesHistory is [{ horse, relation, sale, year, hip, price, buyer, rna, sourced, sourceUrl }].",
+      "JSON keys: familySalesHistory, sources.",
+    ].join(" ");
+  }
+  return [
+    "Estimate this auction hip's value from comparable published sales.",
+    ...rules,
+    ...factLines(facts, 700),
+    "estimatedValue is { lowUsd, highUsd, range, confidence, why }. range is a short headline such as $150K–$250K. confidence is low, med, or high. why is 3 to 4 short bullets.",
+    "JSON keys: estimatedValue, valueSourced, sources.",
+  ].join(" ");
+}
+
+function catalogBlackType(facts: HipGeminiFacts) {
+  const text = [facts.catalogExcerpt, facts.firstDamText, facts.secondDamText].filter(Boolean).join(" ");
+  const hits = text.match(/\b(?:G[123]|Gr\.?\s*[123]|Group\s*[123]|Listed|stakes winner|black[- ]type)\b[^.]{0,80}/gi) ?? [];
+  return hits.map((line) => clip(line, 120)).filter((line, index, all) => line && all.indexOf(line) === index).slice(0, 4);
+}
+
+export function instantHipGeminiAnalysis(facts: HipGeminiFacts): HipGeminiAnalysis {
+  const bits = [
+    facts.hipNumber ? `Hip ${facts.hipNumber}` : "",
+    facts.horseName || "",
+    facts.year ? `${facts.year}` : "",
+    facts.color || "",
+    facts.sex || "",
+    facts.sire ? `by ${facts.sire}` : "",
+    facts.dam ? `out of ${facts.dam}` : "",
+    facts.damSire ? `by ${facts.damSire}` : "",
+    facts.consignor ? `Consignor ${facts.consignor}.` : "",
+    facts.nominations ? `Catalog notes: ${facts.nominations}.` : "",
+  ].filter(Boolean);
+  const blackType = catalogBlackType(facts);
+  const year = foalYear(facts);
+  const raceLead = youngHip(facts) ? (year ? `Unraced (${year} foal).` : "Unraced.") : "";
+  const raceRecord = [raceLead, blackType.length ? `Catalog black type: ${blackType.join("; ")}.` : ""].filter(Boolean).join(" ");
+  const fee = facts.studFeeOnFile && !/not on file/i.test(facts.studFeeOnFile) ? facts.studFeeOnFile : null;
+  const sireName = facts.stallionName || facts.sire || "The sire";
+  const place = facts.stallionPlace ? ` at ${facts.stallionPlace}` : "";
+  const analysis: HipGeminiAnalysis = {
+    pedigreeRundown: bits.length ? `${bits.join(" ")}.` : "Pedigree details were not found.",
+    raceRecord,
+    sireAndStudFee: fee ? `${sireName} stands${place} with a stud fee of ${fee} on file in Stayblz.` : "",
+    damsBreakdown: [facts.firstDamText ? `1st dam: ${clip(facts.firstDamText, 700)}` : "", facts.secondDamText ? `2nd dam: ${clip(facts.secondDamText, 700)}` : ""]
+      .filter(Boolean)
+      .join(" "),
+    familySalesHistory: [],
+    estimatedValue: {
+      range: "",
+      lowUsd: null,
+      highUsd: null,
+      confidence: "low",
+      why: [],
+      label: "AI valuation estimate",
+      text: "",
+    },
+    sources: [],
+    unsourced: [],
+    pedigreeSourced: Boolean(facts.catalogExcerpt || facts.sire || facts.dam),
+    raceRecordSourced: Boolean(raceRecord),
+    sireSourced: Boolean(fee),
+    damsSourced: Boolean(facts.firstDamText || facts.secondDamText),
+    valueSourced: false,
+    model: "catalog",
+  };
+  const filledNow = completeHipGeminiAnalysis(analysis, facts);
+  if (blackType.length && !/catalog black type/i.test(filledNow.raceRecord)) {
+    filledNow.raceRecord = `${filledNow.raceRecord} Catalog black type: ${blackType.join("; ")}.`.trim();
+  }
+  return filledNow;
+}
+
+function sourcesFrom(row: Record<string, unknown>, grounded: HipGeminiCitation[]) {
+  const sources: HipGeminiCitation[] = [...grounded];
+  for (const item of asList(row.sources)) {
+    const record = asRecord(item);
+    const citation =
+      typeof item === "string"
+        ? { label: "Source", url: item }
+        : record
+          ? { label: clip(record.label ?? record.title, 80) || "Source", url: String(record.url ?? record.uri ?? record.link ?? "") }
+          : null;
+    if (!citation) continue;
+    const url = httpsOnly(citation.url);
+    if (!url || sources.some((have) => have.url === url)) continue;
+    sources.push({ label: clip(citation.label, 80) || "Source", url });
+    if (sources.length >= 12) break;
+  }
+  return sources;
+}
+
+export function parseHipGeminiSection(raw: unknown, section: HipGeminiSection, grounded: HipGeminiCitation[] = []): HipGeminiSectionPatch | null {
+  const parsedUnknown = typeof raw === "string" ? extractJson(raw) : raw;
+  const row = asRecord(parsedUnknown);
+  if (!row) return null;
+  const sources = sourcesFrom(row, grounded);
+  if (section === "raceRecord") {
+    const raceRecord = sectionText(row.raceRecord, 4000);
+    if (!raceRecord) return null;
+    return { section, raceRecord, raceRecordSourced: asBool(row.raceRecordSourced) ?? sources.length > 0, sources };
+  }
+  if (section === "dams") {
+    const damsBreakdown = sectionText(row.damsBreakdown ?? row.dams, 4000);
+    if (!damsBreakdown) return null;
+    return { section, damsBreakdown, damsSourced: asBool(row.damsSourced) ?? sources.length > 0, sources };
+  }
+  if (section === "familySales") {
+    const full = parseHipGeminiJson(
+      {
+        pedigreeRundown: "Family sales.",
+        familySalesHistory: row.familySalesHistory ?? row.familySales ?? row.sales,
+        sources: row.sources,
+      },
+      grounded,
+    );
+    if (!full) return null;
+    return { section, familySalesHistory: full.familySalesHistory, sources: full.sources };
+  }
+  const full = parseHipGeminiJson(
+    {
+      pedigreeRundown: "Value.",
+      estimatedValue: row.estimatedValue ?? row.value,
+      sources: row.sources,
+      valueSourced: row.valueSourced,
+    },
+    grounded,
+  );
+  if (!full || !full.estimatedValue.range) return null;
+  return { section, estimatedValue: full.estimatedValue, valueSourced: full.valueSourced, sources: full.sources };
+}
+
+export function mergeHipGeminiSection(analysis: HipGeminiAnalysis, patch: HipGeminiSectionPatch): HipGeminiAnalysis {
+  const sources = [...analysis.sources];
+  for (const source of patch.sources) {
+    if (!sources.some((have) => have.url === source.url)) sources.push(source);
+  }
+  return {
+    ...analysis,
+    raceRecord: patch.raceRecord || analysis.raceRecord,
+    damsBreakdown: patch.damsBreakdown || analysis.damsBreakdown,
+    familySalesHistory: patch.familySalesHistory ?? analysis.familySalesHistory,
+    estimatedValue: patch.estimatedValue ?? analysis.estimatedValue,
+    sources: sources.slice(0, 12),
+    raceRecordSourced: patch.raceRecordSourced ?? analysis.raceRecordSourced,
+    damsSourced: patch.damsSourced ?? analysis.damsSourced,
+    valueSourced: patch.valueSourced ?? analysis.valueSourced,
+    model: geminiModel(),
+  };
+}
+
+async function callGeminiSection(facts: HipGeminiFacts, section: HipGeminiSection, signal: AbortSignal, key: string) {
+  const prompt = hipGeminiSectionPrompt(facts, section);
+  const model = geminiModel();
+  const first = await callGemini(model, prompt, signal, key);
+  const parse = (result: typeof first) => {
+    for (const piece of [result.texts.join("\n"), ...result.texts]) {
+      const patch = parseHipGeminiSection(piece, section, result.grounded);
+      if (patch) return patch;
+    }
+    return null;
+  };
+  let patch = parse(first);
+  let tokens = { inputTokens: first.inputTokens, outputTokens: first.outputTokens };
+  if (!patch && first.status === 404 && !explicitGeminiModel() && model !== GEMINI_NOT_FOUND_FALLBACK) {
+    const second = await callGemini(GEMINI_NOT_FOUND_FALLBACK, prompt, signal, key);
+    tokens = { inputTokens: second.inputTokens, outputTokens: second.outputTokens };
+    patch = parse(second);
+  }
+  if (!patch) console.warn(`[hip-ai] Gemini ${section} was not usable`);
+  return { patch, ...tokens, status: first.status };
+}
+
+export async function researchHipSections(
+  facts: HipGeminiFacts,
+  seed: HipGeminiAnalysis,
+  onSection?: (analysis: HipGeminiAnalysis, section: HipGeminiSection) => void,
+): Promise<{ analysis: HipGeminiAnalysis; inputTokens: number; outputTokens: number; sectionsFound: number } | null> {
+  const key = geminiKey();
+  if (!key) return null;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs());
+  let analysis = seed;
+  let inputTokens = 0;
+  let outputTokens = 0;
+  let sectionsFound = 0;
+  let mergeChain = Promise.resolve();
+  try {
+    await Promise.all(
+      HIP_GEMINI_SECTIONS.map(async (section) => {
+        try {
+          const result = await callGeminiSection(facts, section, controller.signal, key);
+          await (mergeChain = mergeChain.then(() => {
+            inputTokens += result.inputTokens;
+            outputTokens += result.outputTokens;
+            if (!result.patch) return;
+            analysis = mergeHipGeminiSection(analysis, result.patch);
+            sectionsFound += 1;
+            onSection?.(analysis, section);
+          }));
+        } catch (error) {
+          const aborted = !!error && typeof error === "object" && (error as { name?: string }).name === "AbortError";
+          console.warn(aborted ? `[hip-ai] Gemini ${section} timed out` : `[hip-ai] Gemini ${section} failed`);
+        }
+      }),
+    );
+  } finally {
+    clearTimeout(timer);
+  }
+  const finished = filled(analysis, facts);
+  if (sectionsFound) await writeHipGeminiCache(facts, finished);
+  return { analysis: finished, inputTokens, outputTokens, sectionsFound };
 }
 
 export async function researchHipWithGemini(facts: HipGeminiFacts): Promise<{ analysis: HipGeminiAnalysis; inputTokens: number; outputTokens: number } | null> {
@@ -735,35 +1010,10 @@ export async function researchHipWithGemini(facts: HipGeminiFacts): Promise<{ an
   }
   let tokens = { inputTokens: 0, outputTokens: 0 };
   const job = (async () => {
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs());
-    try {
-      const prompt = hipGeminiPrompt(facts);
-      const model = geminiModel();
-      const first = await callGemini(model, prompt, controller.signal, key);
-      tokens = { inputTokens: first.inputTokens, outputTokens: first.outputTokens };
-      if (first.analysis) {
-        const analysis = filled(first.analysis, facts);
-        await writeHipGeminiCache(facts, analysis);
-        return analysis;
-      }
-      if (first.status === 404 && !explicitGeminiModel() && model !== GEMINI_NOT_FOUND_FALLBACK) {
-        const second = await callGemini(GEMINI_NOT_FOUND_FALLBACK, prompt, controller.signal, key);
-        tokens = { inputTokens: second.inputTokens, outputTokens: second.outputTokens };
-        if (second.analysis) {
-          const analysis = filled(second.analysis, facts);
-          await writeHipGeminiCache(facts, analysis);
-          return analysis;
-        }
-      }
-      return null;
-    } catch (error) {
-      const aborted = !!error && typeof error === "object" && (error as { name?: string }).name === "AbortError";
-      console.warn(aborted ? "[hip-ai] Gemini search timed out" : "[hip-ai] Gemini search failed");
-      return null;
-    } finally {
-      clearTimeout(timer);
-    }
+    const live = await researchHipSections(facts, instantHipGeminiAnalysis(facts));
+    if (!live || !live.sectionsFound) return null;
+    tokens = { inputTokens: live.inputTokens, outputTokens: live.outputTokens };
+    return live.analysis;
   })().finally(() => inflight.delete(cacheKey));
   inflight.set(cacheKey, job);
   const analysis = await job;
