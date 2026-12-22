@@ -110,7 +110,7 @@ export async function promisedHipAiFreeLookups(userId: string) {
   }
   const promised = await configuredHipAiFreeLookups();
   memory.promises.set(userId, promised);
-  await supabase.from("hip_ai_free_promises").upsert({ user_id: userId, free_lookups: promised });
+  await supabase.from("hip_ai_free_promises").upsert({ user_id: userId, free_lookups: promised }, { onConflict: "user_id" });
   return promised;
 }
 
@@ -366,7 +366,7 @@ export async function settleHipAiSuccess(userId: string, hipId: string, saleId =
     if (!hipAiBonusLookOpen(userId)) return;
   }
   memory.freeUsed.set(key, used + 1);
-  await supabase.from("hip_ai_free_uses").upsert({ free_key: key, used_count: used + 1, updated_at: new Date().toISOString() });
+  await supabase.from("hip_ai_free_uses").upsert({ free_key: key, used_count: used + 1, updated_at: new Date().toISOString() }, { onConflict: "free_key" });
   await grantEntitlement(userId, hipId, "free");
   await noteHipAiEvent(userId, "free_used", hipId);
 }

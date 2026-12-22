@@ -71,25 +71,36 @@ function noteSession(signal: Signal, now: number) {
 }
 
 async function persist(userId: string, signal: Signal) {
-  await supabase.from("hip_ai_value_signals").upsert({
-    user_id: userId,
-    free_used: signal.freeUsed,
-    first_seen_at: new Date(signal.firstSeenAt).toISOString(),
-    last_seen_at: new Date(signal.lastSeenAt).toISOString(),
-    last_session_at: new Date(signal.lastSessionAt).toISOString(),
-    session_count: signal.sessionCount,
-    reached_limit_at: signal.reachedLimitAt ? new Date(signal.reachedLimitAt).toISOString() : null,
-    shares: signal.shares,
-    saves: signal.saves,
-    hit_free_limit: signal.hitFreeLimit,
-    hooked_at_free: signal.hookedAtFree,
-    second_session_at_free: signal.secondSessionAtFree,
-    returned_later_day: signal.returnedLaterDay,
-  });
+  await supabase.from("hip_ai_value_signals").upsert(
+    {
+      user_id: userId,
+      free_used: signal.freeUsed,
+      first_seen_at: new Date(signal.firstSeenAt).toISOString(),
+      last_seen_at: new Date(signal.lastSeenAt).toISOString(),
+      last_session_at: new Date(signal.lastSessionAt).toISOString(),
+      session_count: signal.sessionCount,
+      reached_limit_at: signal.reachedLimitAt ? new Date(signal.reachedLimitAt).toISOString() : null,
+      shares: signal.shares,
+      saves: signal.saves,
+      hit_free_limit: signal.hitFreeLimit,
+      hooked_at_free: signal.hookedAtFree,
+      second_session_at_free: signal.secondSessionAtFree,
+      returned_later_day: signal.returnedLaterDay,
+    },
+    { onConflict: "user_id" },
+  );
 }
 
 /** Records a successful analysis. A cached re-view of the same hip does not count again. Runs even while the paywall UI is off. */
 export async function recordHipAiAnalysis(userId: string, hipId: string, cached: boolean, now = Date.now()) {
+  try {
+    await recordHipAiAnalysisNow(userId, hipId, cached, now);
+  } catch {
+    /* Value tracking must not block a finished hip analysis. */
+  }
+}
+
+async function recordHipAiAnalysisNow(userId: string, hipId: string, cached: boolean, now = Date.now()) {
   if (!userId || !hipId) return;
   const signal = row(userId, now);
   noteSession(signal, now);
@@ -103,8 +114,8 @@ export async function recordHipAiAnalysis(userId: string, hipId: string, cached:
     }
   }
   await persist(userId, signal);
-  await supabase.from("hip_ai_value_days").upsert({ user_id: userId, day: dayKey(now) });
-  if (!cached) await supabase.from("hip_ai_value_hips").upsert({ user_id: userId, hip_id: hipId });
+  await supabase.from("hip_ai_value_days").upsert({ user_id: userId, day: dayKey(now) }, { onConflict: "user_id,day" });
+  if (!cached) await supabase.from("hip_ai_value_hips").upsert({ user_id: userId, hip_id: hipId }, { onConflict: "user_id,hip_id" });
 }
 
 export async function recordHipAiShareOrSave(userId: string, kind: "share" | "save") {
