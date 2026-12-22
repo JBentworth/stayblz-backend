@@ -161,8 +161,8 @@ app.use((req, res, next) => {
   // The processor's webhooks are checked against their raw body, so routes/billingWebhook.ts reads it itself.
   if (((largeBodyPath.test(req.path) || taskBodyPath.test(req.path)) && req.method !== "GET") || req.path.startsWith("/api/billing/webhook/"))
     return next();
-  // PostGrid signs the raw body. routes/nominationMail.ts reads it itself.
-  if (req.path === "/api/nominations/mail/postgrid") return next();
+  // PostGrid and Stripe sign the raw body. routes/nominationMail.ts reads it itself.
+  if (req.path === "/api/nominations/mail/postgrid" || req.path === "/api/nominations/mail/stripe") return next();
   if (req.path === "/api/plaid/webhook") return next();
   if (req.path === "/api/sms/webhook") return next();
   smallJson(req, res, next);

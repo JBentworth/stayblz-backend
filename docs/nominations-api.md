@@ -15,7 +15,7 @@ These are the paths in the website client. Older aliases (`PUT .../races/:raceId
 - `GET /api/nominations/horses/:horseId/suggestions` — `{ eligible, unclear, fixes }`. `unclear` is the same list as `unknown`. Each race has `raceId`, `raceName`, `trackName`, `year`, `reasons` (strings), and `fixes: [{ horseId, field, label }]`. An in-foal mare also returns `expectedFoal: { expectedFoal, label, damName, foalYear, coveringStallion, eligible, unclear }`.
 - `GET /api/nominations/horses/:horseId/nominations` — `{ canEdit, nominations: [{ raceId, raceName, trackName, status, deadlines }] }`.
 - `PUT /api/nominations/horses/:horseId/nominations/:raceId` — `{ "status": "nominated" }`.
-- `PUT /api/nominations/horses/:horseId/payments/:deadlineId` — `{ "status": "paid" }`.
+- `PUT /api/nominations/horses/:horseId/payments/:deadlineId` — `{ "status": "paid" }`. After the deadline (or after the race) this answers **409** like any closed payment, with one exception: a stored `mailed` mark can still become `paid` or `confirmed`. Co-owner approval applies as usual, and accepting that request allows the same change. A save that sends only `status` (none of `paidOn`, `amountCents`, `method`, `reference`, `note`, `proofDocumentId`) keeps the stored payment details. Sending any of those fields replaces all six, so an empty or `null` value clears that field. An approved co-owner request behaves the same way as the save it came from.
 - `GET /api/nominations/regions`, `GET /api/nominations/tracks`, `GET /api/nominations/filters`, `GET /api/nominations/races` (race cards, plus `items` for deadlines and race-day events), `GET /api/nominations/races/:raceId` (deadlines are on `race.deadlines`, published events on `race.events`; `documentCount` is on the race and on each race card), `GET /api/nominations/races/:raceId/timeline`, `GET /api/nominations/races/:raceId/documents`, `GET` and `PUT /api/nominations/reminders`, `GET/POST/DELETE /api/nominations/horses/:horseId/deadlines/:deadlineId/reminders`, `POST /api/nominations/corrections`.
 - Admin: `GET/POST /api/admin/nominations/races`, `GET/POST /api/admin/nominations/deadlines` (`raceId` query or body), `GET/POST /api/admin/nominations/payees` (`paymentUrl` is returned to members only when `paymentUrlVerified` is true or the payee `status` is `verified`), `POST /api/admin/nominations/import`, `GET /api/admin/nominations/staging`, `POST /api/admin/nominations/staging/:id/verify` (`publish: true` also publishes the race), `GET/POST /api/admin/nominations/races/:raceId/events`, `PATCH/DELETE /api/admin/nominations/races/:raceId/events/:eventId`, `POST /api/admin/nominations/races/:raceId/events/:eventId/verify`, `POST /api/admin/nominations/races/:raceId/documents`, `DELETE /api/admin/nominations/races/:raceId/documents/:documentId`, `GET /api/admin/nominations/corrections`, `POST /api/admin/nominations/corrections/:id` with `{ "status": "applied" }` or `"declined"`.
 
@@ -41,6 +41,13 @@ Every horse in the person's inventory is included: foals, weanlings, yearlings, 
 ## What a member is allowed to see
 
 A member sees a race only when `status` is `published` and it has at least one deadline with `verification` `verified` and `status` `published`. Other deadlines on that race are left out. Drafts, unverified rows, and calendar leads are admin-only.
+
+Only two admin actions publish anything (Stage 1 safety fix, migration `202612250007_nomination_publish_guard.sql`):
+
+- `POST /api/admin/nominations/deadlines/:id/verify` verifies a deadline against its official source and can publish it.
+- `POST /api/admin/nominations/races/:id/publish` publishes a race with its own official source, once it has a verified, published deadline.
+
+Generic create and edit, staging promote, and bulk review never publish. The database refuses a published deadline unless it is `verified`, its `source_kind` is `official` or `association_email`, its `source_url` is `https://`, and `last_verified_on` is set, and a published race unless it has the same source, link, and date. Rows published before that migration are left as they are until they are checked again or taken offline.
 
 Each race and deadline includes:
 
@@ -461,7 +468,7 @@ Foal-crop races are judged as the expected foal, not as the mare. A mare foaled 
 
 Each race has `eligibilitySummary`, such as `2-year-olds · Fillies`. A futurity is 2-year-olds in the race year, a derby is 3-year-olds, and an oaks is 3-year-old fillies. A horse with no breed is not matched. A missing foaling year or sex is not matched to races that restrict age or sex. A state-bred race the horse might fit is not called eligible; the reason is `Check state-bred eligibility`. Race cards include `fitsHorseCount` and `fitsYourHorses` for the signed-in member.
 
-`schedule` groups one row per race deadline. `eligibleHorses` lists each horse with `status` `nominated`, `eligible`, or `paid`, and `count` is that list's length. Week and the month window show the next payment that is still due, today through 7 days and today through 30 days. Unpaid is only horses already nominated and not paid. `month=YYYY-MM` returns every deadline in that calendar month; a date before today has `status` `passed`. Horses with no breed or no foaling year are not suggested; `skipped.unsetBreed` and `skipped.unsetFoalYear` count them. An expected foal that is eligible sets `expectedFoal`, `damName`, and `foalYear` on the row.
+`schedule` groups one row per race deadline. `eligibleHorses` lists each horse with `status` `nominated`, `eligible`, `paid`, or `mailed` (a check is in the mail: not owed, left out of `window=unpaid`, no reminders, never shown as paid), and `count` is that list's length. Week and the month window show the next payment that is still due, today through 7 days and today through 30 days. Unpaid is only horses already nominated and not paid. `month=YYYY-MM` returns every deadline in that calendar month; a date before today has `status` `passed`. Horses with no breed or no foaling year are not suggested; `skipped.unsetBreed` and `skipped.unsetFoalYear` count them. An expected foal that is eligible sets `expectedFoal`, `damName`, and `foalYear` on the row.
 
 Open foal-crop deadlines for an expected foal are included even when not pointed yet, with `pointed: false`, at most 40 per mare, soonest first, and only when that foal's suggestion is `eligible` or `unknown`.
 
@@ -555,7 +562,7 @@ Automatic reminders may be any of 14, 7, 2, 1, and 0 days before. `0` is the day
 
 Reminders are bell and Web Push through `notify()` only. No email and no SMS. The timer runs every 15 minutes. It sends once the local time in that person's timezone is 9:00 or later, claims the step before sending, and sends each person, deadline, and offset once. `NOMINATION_REMINDERS=off` stops the timer. The flag being off also sends nothing.
 
-Steps are `d14`, `d7`, and `d1`, counted back from `dueOn`. They cover every pointed nomination the account owns or trains, including foals, yearlings, and `{dam} {year} foal`. They stop for `withdrawn`, `ineligible`, and payment `paid`, `confirmed`, or `not_applicable`.
+Steps are `d14`, `d7`, `d2`, `d1`, and `d0`, counted back from `dueOn`. They cover every pointed nomination the account owns or trains, including foals, yearlings, and `{dam} {year} foal`. They stop for `withdrawn`, `ineligible`, and payment `mailed`, `paid`, `confirmed`, or `not_applicable`. When marks, settings, or people can't be read, nothing is sent and the next pass tries again.
 
 Published trials and finals use the same on/off switch and the same 9:00 local send. Those steps are 7 days and 1 day before the event, once per person, event, and offset. A paid mark does not stop a trial or final reminder. The horse has to be nominated (pointed).
 
@@ -575,7 +582,7 @@ or `{ "remindAt": "2026-12-22T16:00:00.000Z", "note": "Mail the check" }`. `days
 
 `DELETE .../reminders/:reminderId` removes one of the caller's rows. A stranger gets **404**. A view-only trainer, vet, or farrier gets **403**.
 
-The same timer sends a row once `remindAt` has passed and `sent_at` is still empty, then sets `sent_at`. A paid, confirmed, or not-applicable mark skips it.
+The same timer sends a row once `remindAt` has passed and `sent_at` is still empty, then sets `sent_at`. A mailed, paid, confirmed, or not-applicable mark skips it.
 
 ### `POST /api/nominations/corrections`
 
@@ -613,7 +620,11 @@ When `require_approval` is on, an accepted co-owner's nomination or payment writ
 
 `kind` is `nomination` or `payment`.
 
-`POST /api/nominations/horses/:horseId/changes/:changeId/accept` — another owner (lead or a different accepted co-owner). The proposer gets **403** `{ "error": "Another owner needs to accept your change.", "code": "not_your_decision" }`. A trainer gets **403** `nomination_access`. **200** `{ "ok": true, "nomination": {} }` or `{ "ok": true, "payment": {} }`. **409** `answered` if it was already decided.
+`GET /api/nominations/horses/:horseId/changes` — the horse's pending changes, oldest first, for the lead owner and accepted co-owners. A trainer gets **403** `nomination_access`; anyone with no tie to the horse gets **404**. **200** `{ "changes": [{ "id", "horseId", "raceId", "raceName", "raceYear", "deadlineId", "deadlineLabel", "dueOn", "kind", "subject", "payload", "proposedBy": { "id", "name" }, "mine", "canAccept", "canDecline", "createdAt" }] }`. `mine` is the caller's own proposal (name `You`): it can be withdrawn with decline but not accepted. Accepted and declined changes are not listed.
+
+`POST /api/nominations/horses/:horseId/changes/:changeId/accept` — another owner (lead or a different accepted co-owner). The proposer gets **403** `{ "error": "Another owner needs to accept your change.", "code": "not_your_decision" }`. A trainer gets **403** `nomination_access`. **200** `{ "ok": true, "nomination": {} }` or `{ "ok": true, "payment": {} }`. **409** `answered` if it was already decided. Before accepting, the request is re-checked. If it fails, it is closed (`declined`, with this owner as the decider) and the answer is **409**: `changed_since` (the race or payment was saved after the request was made), `nomination_missing` (a paid mark's nomination is gone), `not_found` (its deadline is no longer listed), or the `paymentBlock` code (the deadline is closed).
+
+A co-owner's `PUT` that would wait for approval keeps one waiting request per horse, race, kind and subject (and deadline for a paid mark). Sending the same request again answers **202** with the one already waiting. A different request from the same person replaces their older one. If another owner's request is already waiting, the answer is **409** `change_waiting`.
 
 `POST /api/nominations/horses/:horseId/changes/:changeId/decline` — another owner, or the proposer withdrawing it. **200** `{ "ok": true }`.
 
@@ -625,23 +636,49 @@ Admins see drafts, unverified rows, and calendar leads here. Member routes do no
 
 Every create, update, delete, verify, promote, and correction decision appends `nomination_change_log` (`entity`, `entityId`, `changedBy`, `before`, `after`, `reason`).
 
+### Seed rows and cached lists
+
+The admin lists show every database row as stored. They do not merge duplicate stakes or tracks the way the member Shop does, so a duplicate can be found and fixed, and a deadline is never shown under another race's id.
+
+Races and deadlines from the stakes seed file (`src/data/nominationStakesSeed.json`) are unverified leads. Only staff see them, always as `status: draft`, whatever the file says. They are read-only. `seedOnly: true` marks them in `GET /races`, `GET /deadlines`, and `GET /races/:id`. A deadline is marked by its own id, including a seed deadline shown under a database race that has no deadlines of its own. Edit, delete, publish, unpublish, verify, and adding a deadline to a seed race answer **409** `seed_only`. To publish a seed stake, add it as a database race and verify it from its official source.
+
+Members never get a seed race, a seed deadline, or a value filled from one. That covers the Shop, search, the calendar, race and track pages, schedules, suggestions, and new reminders. So taking a race offline hides it, even when the file has the same race. One exception: a published race with no `eligibility_breed` stored is still listed under the breed in the file, because the Shop always filters by breed. `unsetBreed` in `GET /filters` counts those races too. Store the breed with the publish action (**Set breed…** in the admin screen) to end that. `GET /races` for staff returns up to 1,000 rows.
+
+`seedFilled` lists the columns of a database race or deadline that are shown from the seed file because the row leaves them empty (for example `source_url`, `form_url`, `amount_cents`). Those values are not stored and are not checked, and members don't see them: enter each one from the official form before publishing. The admin publish form does not suggest a seed-filled link as the official link.
+
+After any admin write (every method but `GET` and `HEAD`, whether it succeeds or fails), the API forgets its cached member race list and the remembered `GET /api/nominations/races` and `GET /api/nominations/my-schedule` answers, so a race taken offline stops showing on the next request. This is per API process.
+
 ### Races
 
 `GET /api/admin/nominations/races?status=&q=` — at most 200.
 
-`POST /api/admin/nominations/races` creates a draft. Body is the race fields: `name`, `year`, `grade`, `trackId`, `payeeId`, `regionIds`, `distance`, `purseAddedCents`, `purseEstimatedCents`, `trialsText`, `finalsText`, `raceDateStart`, `raceDateEnd`, `eligibilityNote` (at most 200 characters), `formUrl`, `officialPageUrl`, `status`, and the eligibility object. **201** `{ "race": {} }`.
+`POST /api/admin/nominations/races` creates a draft. Body is the race fields: `name`, `year`, `grade`, `trackId`, `payeeId`, `regionIds`, `distance`, `purseAddedCents`, `purseEstimatedCents`, `trialsText`, `finalsText`, `raceDateStart`, `raceDateEnd`, `eligibilityNote` (at most 200 characters), `formUrl`, `officialPageUrl`, `status`, and the eligibility object. `status` may be `draft` (the default), `archived`, or `cancelled`. `published` is **400** `use_publish_endpoint`. **201** `{ "race": {} }`.
 
 `GET /api/admin/nominations/races/:id` — `{ "race": {}, "deadlines": [] }` including unverified deadlines.
 
-`PATCH /api/admin/nominations/races/:id` — same fields, partial.
+`PATCH /api/admin/nominations/races/:id` — same fields, partial, with the same `status` rule. When the race is published and the edit changes something members rely on, the race goes back to `draft` in the same save and the change log says which fields changed. Those fields are `name`, `year`, `grade`, `trackId`, `payeeId`, `distance`, both purses, `trialsText`, `finalsText`, both race dates, `eligibilityNote`, `formUrl`, `officialPageUrl`, `sourceKind`, `sourceUrl`, and every eligibility field. Publish it again after checking the official source. `seriesKey`, `regionIds`, and `sourceLabel` do not take it offline.
+
+`POST /api/admin/nominations/races/:id/publish`
+
+```json
+{ "officialUrl": "https://example.com/stakes", "lastVerifiedOn": "2026-12-01", "sourceLabel": "Los Alamitos", "eligibilityBreed": "quarter_horse" }
+```
+
+`eligibilityBreed` is `quarter_horse` or `thoroughbred`, read from the official form, and is stored with this check. It can be left out only when the race already has a breed stored; otherwise **409** `breed_required`. A breed that only the seed file has does not count. Calling this on a published race records a new check, so a missing breed can be added without taking the race offline.
+
+The only way a race is published. Needs the race's own official `https` link and a last-verified day that is not after today (Mountain Time), and at least one deadline on the race that is `verified`, `published`, from an `official` or `association_email` source, with an `https` source link and a last-verified day. Sets `status` `published`, `sourceKind` `official`, `sourceUrl`, `sourceLabel`, `lastVerifiedOn`, `verifiedBy`, and `verifiedAt`, and writes the change log (`reason` `published`). **200** `{ "race": {} }`. **400** for a missing or non-`https` link, or a missing, invalid, or future date. **409** `no_verified_deadline` when no deadline qualifies. **409** `race_cancelled` for a cancelled race. **404** for an unknown race.
+
+`POST /api/admin/nominations/races/:id/unpublish` — `{ "reason": "optional" }`. Sets a published race back to `draft` and writes the change log. Its deadlines keep their verification. **200** `{ "race": {} }`.
 
 `DELETE /api/admin/nominations/races/:id` — **409** `in_use` when a horse nomination points at it. Otherwise **200** `{ "ok": true }`.
 
 ### Deadlines
 
-`POST /api/admin/nominations/races/:id/deadlines` — the deadline fields. `sourceKind` may be `official`, `association_email`, `calendar_lead`, `owner_suggested`, or `admin`. New rows start `verification: unverified` and `status: draft` unless the body says otherwise. **201** `{ "deadline": {} }`.
+`POST /api/admin/nominations/races/:id/deadlines` — the deadline fields. `sourceKind` may be `official`, `association_email`, `calendar_lead`, `owner_suggested`, or `admin`. New rows start `verification: unverified` and `status: draft`. The body may set `verification` to `unverified` or `disputed`, and `status` to `draft`, `superseded`, or `cancelled`. `verification: verified` or `status: published` is **400** `use_verify_endpoint`. **201** `{ "deadline": {} }`.
 
-`PATCH /api/admin/nominations/deadlines/:id`
+`PATCH /api/admin/nominations/deadlines/:id` — same fields and the same `verification` and `status` rule. When a verified or published deadline changes something members rely on, it goes back to `verification: unverified` and `status: draft` in the same save, and the change log says which fields changed. Those fields are `kind`, `label`, `dueOn`, `dueNote`, `deadlineBasis`, `postmarkGraceDays`, `latestPostmarkOn`, `amountCents`, `amountNote`, `condition`, `payeeId`, `payableToOverride`, `howToPay`, `howToPaySourceUrl`, `formUrl`, `appliesTo`, `foalCropYear`, `sourceKind`, and `sourceUrl`. `seq`, `sourceLabel`, `lateOptionNote`, `postmarkGraceNote`, `paySupported`, and `payNote` do not. Setting `verification` to `disputed` also takes a published deadline offline.
+
+When `dueOn` changes, each person's unsent extra reminders on that deadline move by the same number of days. Reminders already sent are not changed, and the record of automatic reminders already sent (`nomination_reminders_sent`) is kept, so a step that was sent for the old date is not sent again for the new one. If moving them fails, the save still stands and the answer is **503** `reminders_not_moved`.
 
 `DELETE /api/admin/nominations/deadlines/:id` — **409** `in_use` when a payment mark points at it.
 
@@ -651,7 +688,9 @@ Every create, update, delete, verify, promote, and correction decision appends `
 { "officialUrl": "https://example.com/form", "lastVerifiedOn": "2026-12-01", "sourceLabel": "Los Alamitos", "publish": false }
 ```
 
-Sets `sourceKind` to `official`, `sourceUrl` to that URL, `lastVerifiedOn`, `verifiedBy` to the admin, and `verification` to `verified`. `publish: true` also sets `status` to `published`. The default is `false`, so a check does not show the row to members until it is published. The race itself must be `published` before members see it. **200** `{ "deadline": {} }`. **400** when the URL is not `https`.
+The only way a deadline becomes verified or published. Sets `sourceKind` to `official`, `sourceUrl` to that URL, `lastVerifiedOn`, `verifiedBy` to the admin, `verifiedAt` to now, and `verification` to `verified`. `publish: true` also sets `status` to `published`. The default is `false`, so a check does not show the row to members until it is published. The race itself must be published with `POST /races/:id/publish` before members see it. Each call adds one row to `nomination_deadline_sources` and one to the change log. **200** `{ "deadline": {} }`. **400** when the link is missing or not `https`, or the date is missing, not a real date, or after today (Mountain Time). **404** for an unknown deadline. **409** `deadline_closed` for a `cancelled` or `superseded` deadline. **503** `source_not_saved` when the deadline was verified but its source row was not saved; verify it again.
+
+When `REQUIRE_STAFF_MFA=true`, this and every other admin nominations route needs 2-step login (**403** `mfa_setup_required`), through the shared admin guard.
 
 ### Payees and tracks
 
@@ -663,7 +702,9 @@ Sets `sourceKind` to `official`, `sourceUrl` to that URL, `lastVerifiedOn`, `ver
 
 `DELETE /api/admin/nominations/payees/:id` — **409** `in_use` when a race or deadline points at it.
 
-Payee fields: `name`, `payableTo`, `addressLine1`, `addressLine2`, `city`, `state`, `zip`, `phone`, `email`, `acceptedMethods`, `cardFeeNote`, `certifiedRecommended`, `notes` (at most 500 characters), `sourceUrl`, `status` (`draft`, `verified`, `retired`).
+Payee fields: `name`, `payableTo`, `addressLine1`, `addressLine2`, `city`, `state`, `zip`, `phone`, `email`, `acceptedMethods`, `cardFeeNote`, `certifiedRecommended`, `notes` or `howToPay` (the same text, at most 500 characters), `sourceUrl`, `paymentUrl`, `paymentUrlVerified`, `status` (`draft`, `verified`, `retired`).
+
+Setting `status: "verified"` or `paymentUrlVerified: true` needs `officialUrl` (https) and `lastVerifiedOn` (a real day, not in the future), like a deadline. They are stored as `source_url` and `last_verified_on`. Without them the answer is **400**. Sending the same values again on a verified payee needs no new proof. Changing the name, payable-to, address, phone, email, methods, how to pay, payment link, or source without proof takes the verification away: `status` goes to `draft`, `paymentUrlVerified` to false, and the change log says why. Races and deadlines that use the payee stay published, without its payment link. Payees verified before this rule stay verified until they are edited.
 
 `GET /api/admin/nominations/tracks`
 
@@ -710,7 +751,7 @@ Columns that are dropped and not stored, in `raw` or `normalized`: `description`
 
 `PATCH /api/admin/nominations/staging/:id` — `state`, `note`, `matchRaceId`, `matchDeadlineId`.
 
-`POST /api/admin/nominations/staging/:id/promote` — copies factual fields into a **draft** race and deadline, `sourceKind` `calendar_lead`, `verification` `unverified`. It does not publish. **200** `{ "raceId": "uuid", "deadlineId": "uuid" }`. **400** when the row has no race name.
+`POST /api/admin/nominations/staging/:id/promote` — copies factual fields into a **draft** race and deadline, `sourceKind` `calendar_lead`, `verification` `unverified`. It does not publish. A row that was already promoted returns its existing race and deadline instead of making a second copy. Amounts and day counts that are not whole numbers are left empty. **200** `{ "raceId": "uuid", "deadlineId": "uuid" }`. **400** when the row has no race name. **409** `staging_skipped` for a skipped row.
 
 `POST /api/admin/nominations/staging/:id/verify`
 
@@ -718,7 +759,7 @@ Columns that are dropped and not stored, in `raw` or `normalized`: `description`
 { "officialUrl": "https://example.com/form", "lastVerifiedOn": "2026-12-01", "sourceLabel": "Los Alamitos", "publish": true }
 ```
 
-Verifies the lead against that official URL and records `lastVerifiedOn`. `publish: true` sets the deadline to `published` and sets the race's `status` to `published`, so members can see it without a separate race update. Without `publish`, a new race stays `draft`. **200** `{ "deadline": {}, "raceId": "uuid", "published": true }`.
+Checks the official link and date first; when they are wrong (**400**) nothing is promoted or written. Then promotes the row (or reuses its earlier deadline) and verifies the deadline as `POST /deadlines/:id/verify` does. With `publish: true` the deadline is published, and the race is published through the same checks as `POST /races/:id/publish`, using `officialUrl` (or `raceOfficialUrl` when the race has its own page). A race that is already published stays as it is. **200** `{ "deadline": {}, "raceId": "uuid", "published": true, "publishProblem": null }`. `published` is `true` only when members can now see the race. When the race could not be published, `published` is `false` and `publishProblem` says why; the deadline is still verified.
 
 ### Corrections and the change log
 
@@ -785,7 +826,7 @@ Who can prepare a kit is the same as who can change a nomination: the lead owner
 }
 ```
 
-`POST /api/nominations/races/:raceId/kit` — body `{ "horseId", "documentId", "deadlineId", "signaturePng" }`. `signaturePng` is a base64 PNG, with or without a `data:image/png;base64,` prefix. **201**
+`POST /api/nominations/races/:raceId/kit` — body `{ "horseId", "documentId", "deadlineId", "signaturePng", "facts"? }`. `facts` is what the member typed on Review, with the same keys as the preview's `facts`. A changed value replaces the stored one on this kit only (an empty one leaves it blank); nothing is saved to the horse or the owner, and other keys are ignored. **400** when a changed value is over 90 characters, looks like a Social Security or card number, or has a character the kit can't print. Without `facts`, the stored details are used. `signaturePng` is a base64 PNG, with or without a `data:image/png;base64,` prefix. **201**
 
 ```json
 {
@@ -835,9 +876,11 @@ Migration `202612220001_nomination_pay.sql` adds `nomination_form_templates`, `n
 
 ## Bulk verify
 
-`NOMINATIONS_BULK_VERIFY` is on only when the value is exactly `on`. `GET /api/features` includes `nominationsBulkVerify`. While it is off, a signed-in admin gets **404** `route_not_found` from the three routes below. A signed-out caller gets **401**. A member gets **403**. The nominations calendar flag still has to be on, or the whole admin nominations router is **404**.
+Stage 1 safety fix: bulk verify is a **review list only**. A real run is refused, because a PDF on file is not proof that a deadline matches its official source. Verify each deadline with `POST /api/admin/nominations/deadlines/:id/verify`, then publish its race with `POST /api/admin/nominations/races/:id/publish`.
 
-A draft race is eligible when it has a year, no `http://` link on the race, its deadlines, or its documents, at least one PDF, and at least one deadline with a date. Anything else is listed and left unchanged. A deadline with no date is never verified. Running verify again does not create a second batch for rows already verified.
+`NOMINATIONS_BULK_VERIFY` is on only when the value is exactly `on`. `GET /api/features` includes `nominationsBulkVerify`. While it is off, a signed-in admin gets **404** `route_not_found` from the routes below. A signed-out caller gets **401**. A member gets **403**. The nominations calendar flag still has to be on, or the whole admin nominations router is **404**.
+
+The review lists a draft race as ready when it has a year, no `http://` link on the race, its deadlines, or its documents, at least one PDF, and at least one deadline with a date. Ready means worth checking first. It does not mean verified.
 
 `GET /api/admin/nominations/drafts`
 
@@ -851,7 +894,7 @@ A draft race is eligible when it has a year, no `http://` link on the race, its 
 }
 ```
 
-`ready` is eligible drafts. `attention` is draft races that are not eligible. `unmapped` is every race, draft or published, that still has no track or no state after the backfill from its track.
+`ready` is drafts that pass the review. `attention` is draft races that do not. `unmapped` is every race, draft or published, that still has no track or no state after the backfill from its track.
 
 `POST /api/admin/nominations/verify-bulk`
 
@@ -859,20 +902,91 @@ A draft race is eligible when it has a year, no `http://` link on the race, its 
 { "scope": "all_drafts", "dryRun": true }
 ```
 
-or `{ "raceIds": ["uuid"], "dryRun": false }`. Send one of `scope` or `raceIds`, and `dryRun` as a boolean. **200**
+or `{ "raceIds": ["uuid"], "dryRun": true }`. Send one of `scope` or `raceIds`, and `dryRun` as a boolean. **200**
 
 ```json
 {
-  "dryRun": false,
-  "batchId": "uuid",
+  "dryRun": true,
+  "batchId": null,
   "counts": { "races": 1, "deadlines": 2, "documents": 1 },
   "alreadyVerified": { "races": 0, "deadlines": 0, "documents": 0 },
   "ineligible": []
 }
 ```
 
-A real run sets the race to `published` and records `verified_by` and `verified_at` on the race, its dated draft deadlines, and its PDFs. Deadlines are marked `verified` and `published`. It does not publish an ineligible race. `batchId` is null on a dry run, and when nothing changed.
+`dryRun: false` is **409** `bulk_verify_disabled` and changes nothing. The database function `nomination_bulk_verify` raises `bulk_verify_disabled` for a real run too.
 
-`POST /api/admin/nominations/unverify-bulk` takes the same body. It reverts the latest bulk run for that same scope, using the snapshot stored with that batch, and does not touch rows that run did not verify. A second call for a run that is already undone returns `alreadyUndone: true` and zero counts.
+### Undo an earlier batch
 
-Migration `202612230001_nomination_bulk_search.sql` adds `nomination_tracks.slug`, `nomination_races.state`, `verified_at` on races and deadlines, the batch tables, and the indexes. It backfills a race's state from its track when the track's state is a US state. It is applied on production. See `docs/rollback.md`.
+Batches made before the fix can still be undone, one exact batch at a time.
+
+`GET /api/admin/nominations/verify-batches` — the 50 newest batches:
+
+```json
+{
+  "batches": [
+    {
+      "id": "uuid",
+      "createdBy": "uuid",
+      "scope": "all_drafts",
+      "raceIds": [],
+      "createdAt": "2026-12-14T18:00:00.000Z",
+      "undoneAt": null,
+      "undoneBy": null,
+      "counts": { "races": 140, "deadlines": 100, "documents": 90 }
+    }
+  ]
+}
+```
+
+`POST /api/admin/nominations/unverify-bulk`
+
+```json
+{ "batchId": "uuid", "dryRun": true }
+```
+
+Both fields are required (**400** otherwise). **404** when the batch does not exist. A row is reverted to its snapshot only when nobody has changed it since that batch: a race or deadline must still be published (and verified, for a deadline) with `verified_at` and `updated_at` equal to the batch time, and a document must still carry the batch time and verifier. Every other row is left alone and listed in `skipped`. Each reverted race and deadline gets a change-log row (`reason` `bulk undo of batch <id>`). Documents have no change-log entity; the batch's `undoneAt` and `undoneBy` record them. **200**
+
+```json
+{
+  "found": true,
+  "dryRun": false,
+  "batchId": "uuid",
+  "alreadyUndone": false,
+  "counts": { "races": 2, "deadlines": 1, "documents": 2 },
+  "skipped": [{ "entity": "deadline", "id": "uuid", "reason": "changed since the batch" }]
+}
+```
+
+`reason` is `changed since the batch` or `no longer exists`. A second real call for the same batch returns `alreadyUndone: true` and zero counts.
+
+Migration `202612230001_nomination_bulk_search.sql` adds `nomination_tracks.slug`, `nomination_races.state`, `verified_at` on races and deadlines, the batch tables, and the indexes. It backfills a race's state from its track when the track's state is a US state. It is applied on production. Migration `202612250007_nomination_publish_guard.sql` makes bulk verify review only, changes undo to take a batch id, and adds the publish guard. It is not applied anywhere yet. See `docs/rollback.md`.
+
+### Before applying 202612250007: read-only checks
+
+These only read. Run them against production before the migration, to see what the guard will treat as published without an official source. The migration changes none of these rows; cleaning them up is a separate decision.
+
+```sql
+-- Published deadlines without verification, an official source, an https link, and a last-verified day.
+select id, race_id, label, verification, source_kind, source_url, last_verified_on
+from public.nomination_deadlines
+where status = 'published' and not (
+  verification = 'verified' and source_kind in ('official', 'association_email')
+  and coalesce(source_url, '') ~ '^https://' and last_verified_on is not null);
+
+-- Published races without an official source, an https link, and a last-verified day.
+select id, name, year, source_kind, source_url, last_verified_on
+from public.nomination_races
+where status = 'published' and not (
+  source_kind in ('official', 'association_email')
+  and coalesce(source_url, '') ~ '^https://' and last_verified_on is not null);
+
+-- Bulk batches that have not been undone.
+select b.id, b.created_at, b.created_by, b.scope, count(r.*) as rows
+from public.nomination_verify_batches b
+left join public.nomination_verify_batch_rows r on r.batch_id = b.id
+where b.undone_at is null
+group by b.id order by b.created_at desc;
+```
+
+Rows found by the first two queries stay visible to members after the migration. Editing one of them in a way that keeps it published without an official source is **409** `needs_verification`. Verify it again, take it offline, or, when it came from a bulk batch, undo that batch.

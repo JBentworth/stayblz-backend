@@ -1,9 +1,10 @@
 import express, { Router, type Request, type Response } from "express";
+import Stripe from "stripe";
 import { requireAuth, requireRole, type AuthenticatedRequest } from "../middleware/auth";
 import { asyncRoute } from "../middleware/asyncRoute";
 import { nominationMailOn } from "../lib/features";
 import { NominationError } from "../lib/nominations";
-import { applyChequeUpdate, listMailings, mailQuote, mailStatus, startMail } from "../lib/nominationMail";
+import { applyChequeUpdate, applyCheckoutEvent, listMailings, mailWebhookSecret, mailQuote, mailStatus, reasonOf, startMail } from "../lib/nominationMail";
 import { verifyPostgridSignature } from "../lib/nominationMailMath";
 import { postgridConfig } from "../lib/postgridCheque";
 import { BillingError, billingErrorJson } from "../lib/billing/errors";
@@ -81,6 +82,57 @@ router.post(
     try {
       await applyChequeUpdate({ id, status: data?.status, imbStatus: data?.imbStatus, trackingNumber: data?.trackingNumber });
     } catch {
+      return res.status(500).json({ error: "Try again." });
+    }
+    return res.json({ received: true });
+  }),
+);
+
+const loggedAt = new Map<string, number>();
+/** Anyone can call the webhook, so each of these messages is logged at most once a minute. */
+function logRefused(message: string) {
+  const now = Date.now();
+  if (now - (loggedAt.get(message) ?? 0) < 60_000) return;
+  loggedAt.set(message, now);
+  console.error("[nomination-mail] Stripe webhook refused:", message);
+}
+
+/**
+ * Stripe says a mailing's checkout was paid, so the check goes out even when the member never comes back.
+ *   400 = not genuine (bad signature or too old): nothing changes.
+ *   503 = this server isn't set up for it (webhook secret, or a key from the other mode): Stripe sends it again.
+ *   200 = done, already done, or nothing to do.  500 = not finished: Stripe sends the event again.
+ */
+router.post(
+  "/mail/stripe",
+  express.raw({ type: () => true, limit: "256kb" }),
+  asyncRoute(async (req, res) => {
+    if (!nominationMailOn()) return hidden(res);
+    const raw = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+    const { secret, problem } = mailWebhookSecret();
+    if (!secret) {
+      logRefused(problem ?? "no webhook secret");
+      return res.status(503).json({ error: "Not ready." });
+    }
+    let event: Stripe.Event;
+    try {
+      event = Stripe.webhooks.constructEvent(raw, req.header("Stripe-Signature") ?? "", secret);
+    } catch {
+      logRefused(problem ? `the signature doesn't match STRIPE_WEBHOOK_SECRET, used because ${problem}` : "the signature doesn't match, so the request is not from Stripe or STRIPE_NOMINATION_WEBHOOK_SECRET is wrong");
+      return res.status(400).json({ error: "Invalid webhook." });
+    }
+    const checkout = event?.data?.object as unknown as Parameters<typeof applyCheckoutEvent>[1] | undefined;
+    if (typeof event?.type !== "string" || !checkout) return res.status(400).json({ error: "Invalid webhook." });
+    const mailingId = String(checkout.metadata?.mailingId ?? "no mailing").slice(0, 40);
+    // A live event is never applied with a test key, or the reverse.
+    if (event.livemode !== (process.env.STRIPE_SECRET_KEY ?? "").trim().startsWith("sk_live_")) {
+      console.error("[nomination-mail] Stripe event not applied: it and STRIPE_SECRET_KEY are from different modes (test and live)", mailingId);
+      return res.status(503).json({ error: "Not ready." });
+    }
+    try {
+      await applyCheckoutEvent(event.type, checkout);
+    } catch (error) {
+      console.error("[nomination-mail] Stripe event not finished; Stripe will send it again", mailingId, reasonOf(error));
       return res.status(500).json({ error: "Try again." });
     }
     return res.json({ received: true });

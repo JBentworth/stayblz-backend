@@ -5,10 +5,11 @@
  * Extra reminders are rows the person sets, claimed by sent_at before they are sent.
  */
 import { nominationsOn } from "./features";
-import { DONE_PAY, NominationError, POINTED, loadCatalog, openHorse, reminderDays } from "./nominations";
+import { NO_REMINDER_PAY, NominationError, POINTED, loadCatalog, openHorse, reminderDays } from "./nominations";
 import { notify } from "./notify";
 import { supabase } from "./supabase";
 import { isUuid } from "../middleware/stable";
+import { seedRace } from "./nominationStakesSeed";
 
 const DAY = 86_400_000;
 const LEAD_DAYS = [14, 7, 2, 1, 0];
@@ -46,6 +47,43 @@ export function nineAm(day: string, timeZone: string) {
   return new Date(guess + (want - got)).toISOString();
 }
 
+type Row = Record<string, unknown>;
+type Page = PromiseLike<{ data: unknown; error: unknown }>;
+const PAGE = 1000;
+const IDS = 100;
+
+/** Every row, 1,000 at a time. Throws when a page fails, so a reminder is never decided on half the marks. */
+async function readAll(page: (from: number, to: number) => Page): Promise<Row[]> {
+  const rows: Row[] = [];
+  for (;;) {
+    const { data, error } = await page(rows.length, rows.length + PAGE - 1);
+    if (error) throw error;
+    const got = (data ?? []) as Row[];
+    rows.push(...got);
+    if (got.length < PAGE) return rows;
+  }
+}
+
+/** readAll for a list of ids, 100 ids a request so the address stays short. */
+async function readFor(ids: string[], page: (ids: string[], from: number, to: number) => Page): Promise<Row[]> {
+  const rows: Row[] = [];
+  for (let at = 0; at < ids.length; at += IDS) {
+    const some = ids.slice(at, at + IDS);
+    rows.push(...(await readAll((from, to) => page(some, from, to))));
+  }
+  return rows;
+}
+
+const idsOf = (rows: Row[], column: string) => [...new Set(rows.map((row) => row[column] as string))];
+
+/** Nothing is sent after a failed read. The timer tries again in 15 minutes, and a sent step is never repeated. */
+function skipped(part: string) {
+  return (error: unknown) => {
+    console.error(`[nomination-reminders] ${part} skipped`, (error as { message?: string } | null)?.message ?? "read failed");
+    return 0;
+  };
+}
+
 function stepFor(due: string, today: string, days: number[]) {
   for (const offset of LEAD_DAYS) {
     if (!days.includes(offset)) continue;
@@ -62,30 +100,32 @@ function eventStep(due: string, today: string) {
 /** One pass. Returns how many reminders were claimed. */
 export async function runNominationReminders(now = Date.now()): Promise<number> {
   if (!nominationsOn()) return 0;
-  let sent = await automatic(now);
-  sent += await extras(now);
-  return sent;
+  let sent = await automatic(now).catch(skipped("automatic reminders"));
+  sent += await extras(now).catch(skipped("extra reminders"));
+  return sent + (await seedExtras(now).catch(skipped("seed and season reminders")));
 }
 
 async function automatic(now: number) {
-  const nominations = await supabase.from("horse_nominations").select("id,horse_id,race_id,subject,foal_year,status").in("status", [...POINTED]).limit(500);
-  if (nominations.error || !nominations.data?.length) return 0;
-  const raceIds = [...new Set(nominations.data.map((row) => row.race_id as string))];
-  const horseIds = [...new Set(nominations.data.map((row) => row.horse_id as string))];
-  const nomIds = nominations.data.map((row) => row.id as string);
+  const nominations = await readAll((from, to) =>
+    supabase.from("horse_nominations").select("id,horse_id,race_id,subject,foal_year,status").in("status", [...POINTED]).order("id").range(from, to),
+  );
+  if (!nominations.length) return 0;
+  const raceIds = idsOf(nominations, "race_id");
+  const horseIds = idsOf(nominations, "horse_id");
+  const nomIds = idsOf(nominations, "id");
   const [races, deadlines, horses, payments, members, prefs, trainers] = await Promise.all([
-    supabase.from("nomination_races").select("id,name,status").in("id", raceIds).eq("status", "published").limit(500),
-    supabase.from("nomination_deadlines").select("id,race_id,label,due_on,status,verification").in("race_id", raceIds).eq("status", "published").eq("verification", "verified").limit(2000),
-    supabase.from("owner_horses").select("id,owner_id,name").in("id", horseIds).limit(500),
-    supabase.from("horse_nomination_payments").select("nomination_id,deadline_id,status").in("nomination_id", nomIds).limit(2000),
-    supabase.from("owner_horse_members").select("horse_id,account_id").in("horse_id", horseIds).eq("status", "accepted").limit(500),
-    supabase.from("nomination_reminder_prefs").select("account_id,enabled,timezone,days_before").limit(500),
-    supabase.from("care_providers").select("horse_id,account_id,provider_type,access,status").in("horse_id", horseIds).eq("status", "active").eq("provider_type", "trainer").limit(500),
+    readFor(raceIds, (ids, from, to) => supabase.from("nomination_races").select("id,name,status").in("id", ids).eq("status", "published").order("id").range(from, to)),
+    readFor(raceIds, (ids, from, to) => supabase.from("nomination_deadlines").select("id,race_id,label,due_on,status,verification").in("race_id", ids).eq("status", "published").eq("verification", "verified").order("id").range(from, to)),
+    readFor(horseIds, (ids, from, to) => supabase.from("owner_horses").select("id,owner_id,name").in("id", ids).order("id").range(from, to)),
+    readFor(nomIds, (ids, from, to) => supabase.from("horse_nomination_payments").select("nomination_id,deadline_id,status").in("nomination_id", ids).order("id").range(from, to)),
+    readFor(horseIds, (ids, from, to) => supabase.from("owner_horse_members").select("horse_id,account_id").in("horse_id", ids).eq("status", "accepted").order("horse_id").order("account_id").range(from, to)),
+    readAll((from, to) => supabase.from("nomination_reminder_prefs").select("account_id,enabled,timezone,days_before").order("account_id").range(from, to)),
+    readFor(horseIds, (ids, from, to) => supabase.from("care_providers").select("horse_id,account_id,provider_type,access,status").in("horse_id", ids).eq("status", "active").eq("provider_type", "trainer").order("id").range(from, to)),
   ]);
-  if (races.error || deadlines.error || horses.error) return 0;
-  const raceById = new Map((races.data ?? []).map((row) => [row.id as string, row]));
-  const horseById = new Map((horses.data ?? []).map((row) => [row.id as string, row]));
-  const prefById = new Map((prefs.data ?? []).map((row) => [row.account_id as string, row]));
+  const raceById = new Map(races.map((row) => [row.id as string, row]));
+  const horseById = new Map(horses.map((row) => [row.id as string, row]));
+  const prefById = new Map(prefs.map((row) => [row.account_id as string, row]));
+  const statusOf = new Map(payments.map((row) => [`${row.nomination_id}:${row.deadline_id}`, String(row.status)]));
   const prefFor = (accountId: string) => {
     const row = prefById.get(accountId);
     return {
@@ -95,19 +135,18 @@ async function automatic(now: number) {
     };
   };
   let sent = 0;
-  for (const nomination of nominations.data) {
+  for (const nomination of nominations) {
     const race = raceById.get(nomination.race_id as string);
     const horse = horseById.get(nomination.horse_id as string);
     if (!race || !horse) continue;
-    const coowners = (members.data ?? []).filter((row) => row.horse_id === horse.id).map((row) => row.account_id as string);
-    const editors = (trainers.data ?? [])
+    const coowners = members.filter((row) => row.horse_id === horse.id).map((row) => row.account_id as string);
+    const editors = trainers
       .filter((row) => row.horse_id === horse.id && (row.access === "edit_records" || row.access === "edit_records_and_bill"))
       .map((row) => row.account_id as string);
     const recipients = [horse.owner_id as string, ...coowners, ...editors].filter((id) => prefFor(id).enabled);
     const label = nomination.subject === "expected_foal" ? `${horse.name} ${nomination.foal_year} foal` : String(horse.name);
-    for (const deadline of (deadlines.data ?? []).filter((row) => row.race_id === race.id)) {
-      const payment = (payments.data ?? []).find((row) => row.nomination_id === nomination.id && row.deadline_id === deadline.id);
-      if (payment && DONE_PAY.has(String(payment.status))) continue;
+    for (const deadline of deadlines.filter((row) => row.race_id === race.id)) {
+      if (NO_REMINDER_PAY.has(statusOf.get(`${nomination.id}:${deadline.id}`) ?? "")) continue;
       const due = deadline.due_on ? String(deadline.due_on).slice(0, 10) : null;
       if (!due) continue;
       for (const accountId of new Set(recipients)) {
@@ -140,19 +179,23 @@ async function automatic(now: number) {
   }
   const publishedRaceIds = [...raceById.keys()];
   if (!publishedRaceIds.length) return sent;
-  const events = await supabase.from("nomination_race_events").select("id,race_id,kind,event_date").in("race_id", publishedRaceIds).eq("status", "published").limit(500);
-  if (events.error || !events.data?.length) return sent;
-  for (const event of events.data.filter((row) => row.kind === "trial" || row.kind === "final")) {
+  let events: Row[] = [];
+  try {
+    events = await readFor(publishedRaceIds, (ids, from, to) => supabase.from("nomination_race_events").select("id,race_id,kind,event_date").in("race_id", ids).eq("status", "published").order("id").range(from, to));
+  } catch (error) {
+    skipped("trial and final reminders")(error);
+  }
+  for (const event of events.filter((row) => row.kind === "trial" || row.kind === "final")) {
     const race = raceById.get(event.race_id as string);
     const due = event.event_date ? String(event.event_date).slice(0, 10) : "";
     if (!race || !/^\d{4}-\d{2}-\d{2}/.test(due)) continue;
     const names = new Map<string, string[]>();
-    for (const nomination of nominations.data.filter((row) => row.race_id === race.id)) {
+    for (const nomination of nominations.filter((row) => row.race_id === race.id)) {
       const horse = horseById.get(nomination.horse_id as string);
       if (!horse) continue;
       const label = nomination.subject === "expected_foal" ? `${horse.name} ${nomination.foal_year} foal` : String(horse.name);
-      const coowners = (members.data ?? []).filter((row) => row.horse_id === horse.id).map((row) => row.account_id as string);
-      const editors = (trainers.data ?? [])
+      const coowners = members.filter((row) => row.horse_id === horse.id).map((row) => row.account_id as string);
+      const editors = trainers
         .filter((row) => row.horse_id === horse.id && (row.access === "edit_records" || row.access === "edit_records_and_bill"))
         .map((row) => row.account_id as string);
       for (const accountId of new Set([horse.owner_id as string, ...coowners, ...editors].filter((id) => prefFor(id).enabled))) {
@@ -192,38 +235,61 @@ async function automatic(now: number) {
   return sent;
 }
 
+/**
+ * Where a reminder points, and what it adds. A member can open a race only while it is in the member catalog; a seed
+ * race counts when staff have published it as a real race. Otherwise the reminder names the race and says so.
+ */
+function destination(catalog: Awaited<ReturnType<typeof loadCatalog>>, raceId: string, raceName: string) {
+  const lead = seedRace(raceId, catalog);
+  const openId = catalog.races.some((race) => race.id === raceId) ? raceId : lead?.publishedId;
+  if (openId) return { link: `/nominations/races/${openId}`, unlisted: "" };
+  const name = (lead?.name || raceName || "This race").slice(0, 60);
+  return { link: "/nominations", unlisted: ` ${name} isn't listed on Stayblz now. Check its official form.` };
+}
+
+/** Puts a full stop between the member's note and the sentence after it. */
+const sentence = (note: string) => (/[.!?]$/.test(note) ? note : `${note}.`);
+
 async function extras(now: number) {
-  const due = await supabase.from("nomination_reminders").select("*").is("sent_at", null).lte("remind_at", new Date(now).toISOString()).limit(200);
+  const due = await readAll((from, to) => supabase.from("nomination_reminders").select("*").is("sent_at", null).lte("remind_at", new Date(now).toISOString()).order("id").range(from, to));
+  if (!due.length) return 0;
+  const nominations = await readFor(idsOf(due, "horse_id"), (ids, from, to) => supabase.from("horse_nominations").select("id,horse_id").in("horse_id", ids).order("id").range(from, to));
+  const payments = await readFor(idsOf(nominations, "id"), (ids, from, to) => supabase.from("horse_nomination_payments").select("nomination_id,deadline_id,status").in("nomination_id", ids).order("id").range(from, to));
+  const horseOf = new Map(nominations.map((row) => [row.id as string, row.horse_id as string]));
+  // A paid one stays unsent, so these are settled here instead of filling up a page and holding back the rest.
+  const settled = new Set(payments.filter((row) => NO_REMINDER_PAY.has(String(row.status))).map((row) => `${horseOf.get(row.nomination_id as string)}:${row.deadline_id}`));
+  // Read before anything is claimed: when it fails, these reminders wait for the next pass.
+  const catalog = await loadCatalog(false);
   let sent = 0;
-  for (const row of due.error ? [] : (due.data ?? [])) {
-    const nomination = await supabase.from("horse_nominations").select("id").eq("horse_id", row.horse_id).limit(10);
-    const nomIds = (nomination.data ?? []).map((item) => item.id as string);
-    const payment = nomIds.length
-      ? await supabase.from("horse_nomination_payments").select("status,nomination_id").eq("deadline_id", row.deadline_id).in("nomination_id", nomIds).limit(10)
-      : { data: [] };
-    if ((payment.data ?? []).some((item) => DONE_PAY.has(String(item.status)))) continue;
+  for (const row of due) {
+    if (settled.has(`${row.horse_id}:${row.deadline_id}`)) continue;
     const claimed = await supabase
       .from("nomination_reminders")
       .update({ sent_at: new Date(now).toISOString() })
-      .eq("id", row.id)
+      .eq("id", row.id as string)
       .is("sent_at", null)
       .select("id")
       .maybeSingle();
     if (claimed.error || !claimed.data) continue;
-    const horse = await supabase.from("owner_horses").select("name").eq("id", row.horse_id).maybeSingle();
-    const deadline = await supabase.from("nomination_deadlines").select("race_id").eq("id", row.deadline_id).maybeSingle();
+    const horse = await supabase.from("owner_horses").select("name").eq("id", row.horse_id as string).maybeSingle();
+    const deadline = await supabase.from("nomination_deadlines").select("race_id").eq("id", row.deadline_id as string).maybeSingle();
+    const stored = deadline.data ? await supabase.from("nomination_races").select("name").eq("id", deadline.data.race_id).maybeSingle() : null;
+    // The catalog's race id first: a duplicate race is shown to members under the one that was kept.
+    const listed = catalog.deadlines.find((item) => item.id === row.deadline_id);
+    const { link, unlisted } = destination(catalog, String(listed?.race_id ?? deadline.data?.race_id ?? ""), String(stored?.data?.name ?? ""));
+    const note = String(row.note || "a payment reminder you set.");
     notify({
       kind: "nomination",
       to: [row.user_id as string],
       actor: null,
       title: "Nomination reminder",
-      body: `${horse.data?.name ?? "Your horse"}: ${row.note || "a payment reminder you set."}`,
-      link: `/nominations/races/${deadline.data?.race_id ?? row.deadline_id}`,
+      body: `${horse.data?.name ?? "Your horse"}: ${unlisted ? sentence(note) + unlisted : note}`,
+      link,
       ref: `nomextra:${row.id}`,
     });
     sent += 1;
   }
-  return sent + (await seedExtras(now));
+  return sent;
 }
 
 let timer: NodeJS.Timeout | null = null;
@@ -249,6 +315,8 @@ async function editable(viewer: string, horseId: string) {
 const SEED_ON = "nomination.seed_reminder";
 const SEED_OFF = "nomination.seed_reminder_off";
 const SEASON_ON = "nomination.season_watch";
+/** Written once a seed or season reminder goes out. The alert itself is deleted after 30 days, so it can't be the record. */
+const SEED_SENT = "nomination.seed_reminder_sent";
 
 type SeedEvent = { id?: unknown; account_id?: unknown; event?: unknown; detail?: Record<string, unknown> | null };
 
@@ -261,13 +329,12 @@ function seedDetail(row: SeedEvent) {
   const raceId = typeof detail.raceId === "string" ? detail.raceId : "";
   const note = typeof detail.note === "string" && detail.note ? detail.note : null;
   const horseName = typeof detail.horseName === "string" ? detail.horseName : "";
-  return { id, horseId, deadlineId, remindAt, raceId, note, horseName };
+  const raceName = typeof detail.raceName === "string" ? detail.raceName : "";
+  return { id, horseId, deadlineId, remindAt, raceId, note, horseName, raceName };
 }
 
-async function seedEvents(userId?: string): Promise<SeedEvent[]> {
-  let query = supabase.from("account_events").select("id,account_id,event,detail").in("event", [SEED_ON, SEED_OFF, SEASON_ON]).order("id", { ascending: false }).limit(1000);
-  if (userId) query = query.eq("account_id", userId);
-  const { data, error } = await query;
+async function seedEvents(userId: string): Promise<SeedEvent[]> {
+  const { data, error } = await supabase.from("account_events").select("id,account_id,event,detail").eq("account_id", userId).in("event", [SEED_ON, SEED_OFF, SEASON_ON]).order("id", { ascending: false }).limit(1000);
   if (error) throw new NominationError(503, "Nominations are unavailable.", "unavailable");
   return (data ?? []) as SeedEvent[];
 }
@@ -305,28 +372,30 @@ async function seedDeadline(deadlineId: string) {
 }
 
 async function seedExtras(now: number) {
-  let rows: SeedEvent[];
-  try {
-    rows = await seedEvents();
-  } catch {
-    return 0;
-  }
-  const off = new Set(rows.filter((row) => row.event === SEED_OFF).map((row) => seedDetail(row).id).filter(Boolean));
+  const rows = (await readAll((from, to) =>
+    supabase.from("account_events").select("id,account_id,event,detail").in("event", [SEED_ON, SEED_OFF, SEASON_ON, SEED_SENT]).order("id").range(from, to),
+  )) as SeedEvent[];
+  const done = new Set(rows.filter((row) => row.event === SEED_OFF || row.event === SEED_SENT).map((row) => seedDetail(row).id).filter(Boolean));
+  const due = rows
+    .filter((row) => (row.event === SEED_ON || row.event === SEASON_ON) && typeof row.account_id === "string")
+    .map((row) => ({ accountId: row.account_id as string, season: row.event === SEASON_ON, detail: seedDetail(row) }))
+    .filter(({ detail }) => detail.id && !done.has(detail.id) && Date.parse(detail.remindAt) <= now);
+  if (!due.length) return 0;
+  const catalog = await loadCatalog(false);
   let sent = 0;
-  for (const row of rows) {
-    if ((row.event !== SEED_ON && row.event !== SEASON_ON) || typeof row.account_id !== "string") continue;
-    const detail = seedDetail(row);
-    if (!detail.id || off.has(detail.id)) continue;
-    const at = Date.parse(detail.remindAt);
-    if (Number.isNaN(at) || at > now) continue;
+  for (const { accountId, season, detail } of due) {
+    const saved = await supabase.from("account_events").insert({ account_id: accountId, actor_id: null, event: SEED_SENT, detail: { id: detail.id } });
+    if (saved.error) continue;
+    const { link, unlisted } = destination(catalog, detail.raceId, detail.raceName);
+    const note = detail.note || "a payment reminder you set.";
     notify({
       kind: "nomination",
-      to: [row.account_id],
+      to: [accountId],
       actor: null,
       title: "Nomination reminder",
-      body: `${detail.horseName || "Your horse"}: ${detail.note || "a payment reminder you set."}`,
-      link: detail.raceId ? `/nominations/races/${detail.raceId}` : "/nominations",
-      ref: row.event === SEASON_ON ? `nomseason:${detail.id}` : `nomseed:${detail.id}`,
+      body: `${detail.horseName || "Your horse"}: ${unlisted ? sentence(note) + unlisted : note}`,
+      link,
+      ref: season ? `nomseason:${detail.id}` : `nomseed:${detail.id}`,
     });
     sent += 1;
   }

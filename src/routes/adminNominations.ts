@@ -2,11 +2,14 @@ import express, { Router, type Request, type Response } from "express";
 import { requireAuth, requireRole, type AuthenticatedRequest } from "../middleware/auth";
 import { asyncRoute } from "../middleware/asyncRoute";
 import { nominationsBulkVerifyOn, nominationsOn } from "../lib/features";
-import { NominationError, loadCatalog } from "../lib/nominations";
+import { NominationError, forgetNominationCaches, loadCatalog } from "../lib/nominations";
 import { supabase } from "../lib/supabase";
 import * as admin from "../lib/nominationAdmin";
 import * as bulk from "../lib/nominationBulk";
 import * as docs from "../lib/nominationDocuments";
+import { isSeedId } from "../lib/nominationStakesSeed";
+
+const isSeedDeadline = (row: Record<string, unknown>) => row.seed === true || isSeedId("deadline", row.id);
 
 const router = Router();
 const hidden = (res: Response) => res.status(404).json({ error: "Route not found.", code: "route_not_found" });
@@ -14,6 +17,12 @@ const hidden = (res: Response) => res.status(404).json({ error: "Route not found
 router.use(requireAuth);
 router.use((_req, res, next) => (nominationsOn() ? next() : hidden(res)));
 router.use(requireRole("admin"));
+// Any admin write can change what members see. Forget the cached race lists once the request ends, even when it
+// failed part way (a write may have landed before the error).
+router.use((req, res, next) => {
+  if (req.method !== "GET" && req.method !== "HEAD") res.once("close", forgetNominationCaches);
+  next();
+});
 
 const me = (req: Request) => (req as AuthenticatedRequest).user.id;
 const bulkHidden = (res: Response) => res.status(404).json({ error: "Route not found.", code: "route_not_found" });
@@ -45,6 +54,15 @@ router.post("/unverify-bulk", asyncRoute(async (req, res) => {
   }
 }));
 
+router.get("/verify-batches", asyncRoute(async (_req, res) => {
+  if (!nominationsBulkVerifyOn()) return bulkHidden(res);
+  try {
+    res.json(await bulk.listBatches());
+  } catch (err) {
+    fail(res, err);
+  }
+}));
+
 function fail(res: Response, err: unknown) {
   if (err instanceof NominationError) return res.status(err.status).json({ error: err.message, code: err.code });
   console.error("[nominations] database error");
@@ -58,15 +76,24 @@ router.get("/races", asyncRoute(async (req, res) => {
     const q = typeof req.query.q === "string" ? req.query.q.trim().toLowerCase() : "";
     const races = catalog.races
       .filter((race) => (!status || race.status === status) && (!q || String(race.name).toLowerCase().includes(q)))
-      .slice(0, 200)
+      // Room for every database race (at most 500) and every lead in the seed file, which only staff see.
+      .slice(0, 1000)
       .map((race) => ({
         id: race.id,
         name: race.name,
         year: race.year,
         grade: race.grade ?? "",
         trackId: race.track_id ?? "",
+        eligibilityBreed: race.eligibility_breed ?? "",
         status: race.status,
         formUrl: race.form_url ?? "",
+        sourceUrl: race.source_url ?? "",
+        sourceLabel: race.source_label ?? "",
+        lastVerifiedOn: race.last_verified_on ?? null,
+        // Read-only: a race from the stakes seed file, not a database row. It can't be published or edited here.
+        seedOnly: race.seed === true,
+        // Columns of a database race shown from the seed file because the row leaves them empty. Not stored.
+        seedFilled: Array.isArray(race.seed_filled) ? race.seed_filled : [],
       }));
     res.json({ races });
   } catch (err) {
@@ -98,6 +125,22 @@ router.patch("/races/:id", asyncRoute(async (req, res) => {
   }
 }));
 
+router.post("/races/:id/publish", asyncRoute(async (req, res) => {
+  try {
+    res.json(await admin.publishRace(me(req), req.params.id, req.body ?? {}));
+  } catch (err) {
+    fail(res, err);
+  }
+}));
+
+router.post("/races/:id/unpublish", asyncRoute(async (req, res) => {
+  try {
+    res.json(await admin.unpublishRace(me(req), req.params.id, req.body ?? {}));
+  } catch (err) {
+    fail(res, err);
+  }
+}));
+
 router.delete("/races/:id", asyncRoute(async (req, res) => {
   try {
     res.json(await admin.deleteRace(me(req), req.params.id));
@@ -123,6 +166,13 @@ router.get("/deadlines", asyncRoute(async (req, res) => {
         status: row.status,
         verification: row.verification,
         formUrl: row.form_url ?? "",
+        sourceUrl: row.source_url ?? "",
+        sourceLabel: row.source_label ?? "",
+        lastVerifiedOn: row.last_verified_on ?? null,
+        // Read-only: a deadline from the stakes seed file, not a database row. It can't be verified here. Decided by
+        // the deadline itself, because a seed deadline can sit under a database race that has no deadlines of its own.
+        seedOnly: isSeedDeadline(row),
+        seedFilled: Array.isArray(row.seed_filled) ? row.seed_filled : [],
       }));
     res.json({ deadlines });
   } catch (err) {

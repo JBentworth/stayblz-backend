@@ -223,8 +223,9 @@ router.get("/my-schedule", asyncRoute(async (req, res) => {
     const freshMs = Number(process.env.SCHEDULE_CACHE_FRESH_MS ?? 60_000);
     const staleMs = Number(process.env.SCHEDULE_CACHE_STALE_MS ?? 10 * 60_000);
     const key = `my-schedule:${me(req).id}:${window}:${types}:${month}`;
-    // The race list is the one loadCatalog already keeps. This remembers the member's answer on top of that.
-    const body = await remember(key, { ttlMs: freshMs, staleMs: Math.max(staleMs, 10 * 60_000), timeoutMs: 12_000, keepLast: true }, () =>
+    // The race list is the one loadCatalog already keeps. This remembers the member's answer on top of that. No keepLast:
+    // a care visit can end without a write here, and that person's old answer must not outlive staleMs.
+    const body = await remember(key, { ttlMs: freshMs, staleMs: Math.max(staleMs, 10 * 60_000), timeoutMs: 12_000 }, () =>
       nominations.scheduleFor(me(req).id, null, window, types, month),
     );
     res.json(body);
@@ -387,6 +388,14 @@ router.put("/horses/:horseId/deadlines/:deadlineId", asyncRoute(async (req, res)
   try {
     const saved = await nominations.savePayment(me(req).id, req.params.horseId, req.params.deadlineId, req.body ?? {});
     res.status("pending" in saved ? 202 : 200).json(saved);
+  } catch (err) {
+    fail(res, err);
+  }
+}));
+
+router.get("/horses/:horseId/changes", asyncRoute(async (req, res) => {
+  try {
+    res.json(await nominations.listChanges(me(req).id, req.params.horseId));
   } catch (err) {
     fail(res, err);
   }

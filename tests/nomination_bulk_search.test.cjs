@@ -6,7 +6,7 @@ const crypto = require("node:crypto");
 process.env.SUPABASE_URL = "http://127.0.0.1:1";
 process.env.SUPABASE_SECRET_KEY = "test-only";
 process.env.NODE_ENV = "test";
-delete process.env.FEATURE_NOMINATIONS_CALENDAR;
+process.env.FEATURE_NOMINATIONS_CALENDAR = "";
 delete process.env.NOMINATIONS_BULK_VERIFY;
 
 const { installDatabase } = require("./support/pgrest.cjs");
@@ -78,10 +78,10 @@ before(async () => {
     [trackCa, trackOk],
   );
   await db.query(
-    `insert into nomination_races (id, name, year, track_id, status, eligibility_breed, source_kind) values
-      ($1, 'Dash Futurity', 2026, $2, 'published', 'quarter_horse', 'official'),
-      ($3, 'Oklahoma Derby', 2026, $4, 'published', 'thoroughbred', 'official'),
-      ($5, 'Unmapped Stakes', 2026, null, 'published', null, 'official')`,
+    `insert into nomination_races (id, name, year, track_id, status, eligibility_breed, source_kind, source_url, last_verified_on) values
+      ($1, 'Dash Futurity', 2026, $2, 'published', 'quarter_horse', 'official', 'https://example.com/dash', '2026-01-15'),
+      ($3, 'Oklahoma Derby', 2026, $4, 'published', 'thoroughbred', 'official', 'https://example.com/oklahoma', '2026-01-15'),
+      ($5, 'Unmapped Stakes', 2026, null, 'published', null, 'official', 'https://example.com/unmapped', '2026-01-15')`,
     [dash, trackCa, oklahoma, trackOk, unmapped],
   );
   await db.query(
@@ -89,10 +89,10 @@ before(async () => {
     [dash],
   );
   await db.query(
-    `insert into nomination_deadlines (race_id, kind, label, due_on, verification, status) values
-      ($1, 'original_nomination', 'Dash payment', '2027-02-01', 'verified', 'published'),
-      ($2, 'original_nomination', 'Oklahoma payment', '2027-03-01', 'verified', 'published'),
-      ($3, 'original_nomination', 'Unmapped payment', '2027-01-15', 'verified', 'published')`,
+    `insert into nomination_deadlines (race_id, kind, label, due_on, verification, status, source_kind, source_url, last_verified_on) values
+      ($1, 'original_nomination', 'Dash payment', '2027-02-01', 'verified', 'published', 'official', 'https://example.com/dash', '2026-01-15'),
+      ($2, 'original_nomination', 'Oklahoma payment', '2027-03-01', 'verified', 'published', 'official', 'https://example.com/oklahoma', '2026-01-15'),
+      ($3, 'original_nomination', 'Unmapped payment', '2027-01-15', 'verified', 'published', 'official', 'https://example.com/unmapped', '2026-01-15')`,
     [dash, oklahoma, unmapped],
   );
   await db.query(
@@ -105,8 +105,8 @@ before(async () => {
     [ready, trackCa, txRace, missingPdf, httpRace, noDate],
   );
   await db.query(
-    `insert into nomination_deadlines (id, race_id, kind, label, due_on, verification, status, verified_at) values
-      ($1, $2, 'sustaining', 'Already checked', '2026-05-01', 'verified', 'published', '2026-01-01T00:00:00Z')`,
+    `insert into nomination_deadlines (id, race_id, kind, label, due_on, verification, status, verified_at, source_kind, source_url, last_verified_on) values
+      ($1, $2, 'sustaining', 'Already checked', '2026-05-01', 'verified', 'published', '2026-01-01T00:00:00Z', 'official', 'https://example.com/ready', '2026-01-01')`,
     [keptDeadline, ready],
   );
   await db.query(
@@ -249,6 +249,7 @@ test("dry run lists ineligible drafts and a failed write verifies nothing", asyn
     p_dry: false,
   });
   assert.ok(error);
+  assert.match(String(error.message), /bulk_verify_disabled/);
   const afterFail = await db.query("select status, verified_at from nomination_races where id = $1", [ready]);
   assert.equal(afterFail.rows[0].status, "draft");
   assert.equal(afterFail.rows[0].verified_at, null);
@@ -256,70 +257,113 @@ test("dry run lists ineligible drafts and a failed write verifies nothing", asyn
   assert.equal(batchAfter.rows[0].n, 0);
 });
 
-test("a real verify is idempotent and undo restores only that batch", async () => {
-  const first = await call("/api/admin/nominations/verify-bulk", tokens.admin, {
-    method: "POST",
-    body: { scope: "all_drafts", dryRun: false },
-  });
-  assert.equal(first.status, 200, JSON.stringify(first.data));
-  assert.equal(first.data.counts.races, 2);
-  assert.ok(first.data.batchId);
-  const row = await db.query("select status, verified_by, verified_at from nomination_races where id = $1", [ready]);
-  assert.equal(row.rows[0].status, "published");
-  assert.equal(row.rows[0].verified_by, admin);
-  assert.ok(row.rows[0].verified_at);
-  const deadline = await db.query(
-    "select verification, status, verified_by from nomination_deadlines where race_id = $1 and label = 'Ready payment'",
-    [ready],
-  );
-  assert.equal(deadline.rows[0].verification, "verified");
-  assert.equal(deadline.rows[0].status, "published");
-  assert.equal(deadline.rows[0].verified_by, admin);
-  const kept = await db.query("select verification, verified_at from nomination_deadlines where id = $1", [keptDeadline]);
-  assert.equal(kept.rows[0].verification, "verified");
-  assert.equal(new Date(kept.rows[0].verified_at).toISOString(), "2026-01-01T00:00:00.000Z");
-  const doc = await db.query("select verified_by from nomination_documents where race_id = $1", [ready]);
-  assert.equal(doc.rows[0].verified_by, admin);
-  const left = await db.query("select status from nomination_races where id = $1", [missingPdf]);
-  assert.equal(left.rows[0].status, "draft");
+test("a real bulk verify is refused and changes nothing", async () => {
+  for (const body of [{ scope: "all_drafts", dryRun: false }, { raceIds: [ready], dryRun: false }]) {
+    const refused = await call("/api/admin/nominations/verify-bulk", tokens.admin, { method: "POST", body });
+    assert.equal(refused.status, 409, JSON.stringify(refused.data));
+    assert.equal(refused.data.code, "bulk_verify_disabled");
+  }
+  assert.equal((await db.query("select count(*)::int as n from nomination_verify_batches")).rows[0].n, 0);
+  assert.equal((await db.query("select status from nomination_races where id = $1", [ready])).rows[0].status, "draft");
+  const deadline = await db.query("select verification, status from nomination_deadlines where race_id = $1 and label = 'Ready payment'", [ready]);
+  assert.deepEqual({ ...deadline.rows[0] }, { verification: "unverified", status: "draft" });
+  assert.equal((await db.query("select count(*)::int as n from nomination_documents where race_id = $1 and verified_at is not null", [ready])).rows[0].n, 0);
+  const dry = await call("/api/admin/nominations/verify-bulk", tokens.admin, { method: "POST", body: { raceIds: [ready], dryRun: true } });
+  assert.equal(dry.status, 200, JSON.stringify(dry.data));
+  assert.equal(dry.data.dryRun, true);
+});
 
-  const again = await call("/api/admin/nominations/verify-bulk", tokens.admin, {
-    method: "POST",
-    body: { scope: "all_drafts", dryRun: false },
-  });
-  assert.equal(again.data.counts.races, 0);
-  assert.equal(again.data.batchId, null);
-  const batches = await db.query("select count(*)::int as n from nomination_verify_batches");
-  assert.equal(batches.rows[0].n, 1);
+/**
+ * Makes a batch the way the old bulk verify did, before the publish guard existed: one transaction, so the
+ * batch time, verified_at, and updated_at are all the same. The guard is off for that transaction only,
+ * like rows published in production before 202612250007.
+ */
+async function oldBatch(raceIds) {
+  const batch = crypto.randomUUID();
+  await db.exec(`
+    begin;
+    alter table nomination_races disable trigger nomination_races_publish_guard;
+    alter table nomination_deadlines disable trigger nomination_deadlines_publish_guard;
+    insert into nomination_verify_batches (id, created_by, scope, race_ids) values ('${batch}', '${admin}', 'all_drafts', '{}');
+    insert into nomination_verify_batch_rows (batch_id, entity, entity_id, before)
+      select '${batch}', 'race', id, jsonb_build_object('status', status, 'verified_by', verified_by, 'verified_at', verified_at, 'last_verified_on', last_verified_on)
+      from nomination_races where id in ('${raceIds.join("','")}');
+    insert into nomination_verify_batch_rows (batch_id, entity, entity_id, before)
+      select '${batch}', 'deadline', id, jsonb_build_object('status', status, 'verification', verification, 'verified_by', verified_by, 'verified_at', verified_at, 'last_verified_on', last_verified_on)
+      from nomination_deadlines where race_id in ('${raceIds.join("','")}') and status = 'draft' and verification = 'unverified' and due_on is not null;
+    insert into nomination_verify_batch_rows (batch_id, entity, entity_id, before)
+      select '${batch}', 'document', id, jsonb_build_object('verified_by', verified_by, 'verified_at', verified_at)
+      from nomination_documents where race_id in ('${raceIds.join("','")}') and verified_at is null;
+    update nomination_races set status = 'published', verified_by = '${admin}', verified_at = now(), last_verified_on = current_date, updated_at = now()
+      where id in ('${raceIds.join("','")}');
+    update nomination_deadlines set verification = 'verified', status = 'published', verified_by = '${admin}', verified_at = now(), last_verified_on = current_date, updated_at = now()
+      where id in (select entity_id from nomination_verify_batch_rows where batch_id = '${batch}' and entity = 'deadline');
+    update nomination_documents set verified_by = '${admin}', verified_at = now()
+      where id in (select entity_id from nomination_verify_batch_rows where batch_id = '${batch}' and entity = 'document');
+    alter table nomination_races enable trigger nomination_races_publish_guard;
+    alter table nomination_deadlines enable trigger nomination_deadlines_publish_guard;
+    commit;
+  `);
+  return batch;
+}
 
-  const undoDry = await call("/api/admin/nominations/unverify-bulk", tokens.admin, {
+test("undo takes an exact batch id and skips anything changed since that batch", async () => {
+  const batch = await oldBatch([ready, txRace]);
+  const readyPayment = (await db.query("select id from nomination_deadlines where race_id = $1 and label = 'Ready payment'", [ready])).rows[0].id;
+  const txPayment = (await db.query("select id from nomination_deadlines where race_id = $1 and label = 'Transaction payment'", [txRace])).rows[0].id;
+
+  const listed = await call("/api/admin/nominations/verify-batches", tokens.admin);
+  assert.equal(listed.status, 200, JSON.stringify(listed.data));
+  assert.equal(listed.data.batches[0].id, batch);
+  assert.deepEqual(listed.data.batches[0].counts, { races: 2, deadlines: 2, documents: 2 });
+  assert.equal(listed.data.batches[0].undoneAt, null);
+
+  // A row published by the old batch, without an official source, can't be saved as published again.
+  const blocked = await db.query("update nomination_deadlines set source_url = '' where id = $1", [readyPayment]).catch((error) => error);
+  assert.equal(blocked.code, "23514");
+
+  // An admin checks one deadline properly after the batch. Undo must leave that one alone.
+  const checked = await call(`/api/admin/nominations/deadlines/${txPayment}/verify`, tokens.admin, {
     method: "POST",
-    body: { scope: "all_drafts", dryRun: true },
+    body: { officialUrl: "https://example.com/transaction", lastVerifiedOn: "2026-01-15", publish: true },
   });
-  assert.equal(undoDry.data.counts.races, 2);
+  assert.equal(checked.status, 200, JSON.stringify(checked.data));
+
+  assert.equal((await call("/api/admin/nominations/unverify-bulk", tokens.admin, { method: "POST", body: { scope: "all_drafts", dryRun: true } })).status, 400);
+  assert.equal((await call("/api/admin/nominations/unverify-bulk", tokens.admin, { method: "POST", body: { batchId: "nope", dryRun: true } })).status, 400);
+  assert.equal((await call("/api/admin/nominations/unverify-bulk", tokens.admin, { method: "POST", body: { batchId: batch } })).status, 400);
+  const unknown = await call("/api/admin/nominations/unverify-bulk", tokens.admin, { method: "POST", body: { batchId: crypto.randomUUID(), dryRun: true } });
+  assert.equal(unknown.status, 404, JSON.stringify(unknown.data));
+  assert.equal((await call("/api/admin/nominations/unverify-bulk", tokens.member, { method: "POST", body: { batchId: batch, dryRun: true } })).status, 403);
+
+  const dry = await call("/api/admin/nominations/unverify-bulk", tokens.admin, { method: "POST", body: { batchId: batch, dryRun: true } });
+  assert.equal(dry.status, 200, JSON.stringify(dry.data));
+  assert.deepEqual(dry.data.counts, { races: 2, deadlines: 1, documents: 2 });
+  assert.deepEqual(dry.data.skipped, [{ entity: "deadline", id: txPayment, reason: "changed since the batch" }]);
   assert.equal((await db.query("select status from nomination_races where id = $1", [ready])).rows[0].status, "published");
 
-  const undo = await call("/api/admin/nominations/unverify-bulk", tokens.admin, {
-    method: "POST",
-    body: { scope: "all_drafts", dryRun: false },
-  });
-  assert.equal(undo.data.counts.races, 2);
-  assert.equal((await db.query("select status, verified_at from nomination_races where id = $1", [ready])).rows[0].status, "draft");
-  assert.equal((await db.query("select verified_at from nomination_races where id = $1", [ready])).rows[0].verified_at, null);
-  const restored = await db.query(
-    "select verification, status, verified_at from nomination_deadlines where race_id = $1 and label = 'Ready payment'",
-    [ready],
-  );
-  assert.equal(restored.rows[0].verification, "unverified");
-  assert.equal(restored.rows[0].status, "draft");
-  assert.equal(restored.rows[0].verified_at, null);
-  const keptAfter = await db.query("select verification, verified_at from nomination_deadlines where id = $1", [keptDeadline]);
-  assert.equal(keptAfter.rows[0].verification, "verified");
-  assert.equal(new Date(keptAfter.rows[0].verified_at).toISOString(), "2026-01-01T00:00:00.000Z");
-  const second = await call("/api/admin/nominations/unverify-bulk", tokens.admin, {
-    method: "POST",
-    body: { scope: "all_drafts", dryRun: false },
-  });
-  assert.equal(second.data.alreadyUndone, true);
-  assert.equal(second.data.counts.races, 0);
+  const undo = await call("/api/admin/nominations/unverify-bulk", tokens.admin, { method: "POST", body: { batchId: batch, dryRun: false } });
+  assert.equal(undo.status, 200, JSON.stringify(undo.data));
+  assert.deepEqual(undo.data.counts, { races: 2, deadlines: 1, documents: 2 });
+  assert.equal(undo.data.skipped.length, 1);
+  const race = await db.query("select status, verified_by, verified_at, last_verified_on from nomination_races where id = $1", [ready]);
+  assert.deepEqual({ ...race.rows[0] }, { status: "draft", verified_by: null, verified_at: null, last_verified_on: null });
+  const restored = await db.query("select verification, status, verified_at from nomination_deadlines where id = $1", [readyPayment]);
+  assert.deepEqual({ ...restored.rows[0] }, { verification: "unverified", status: "draft", verified_at: null });
+  const kept = await db.query("select verification, status, source_url from nomination_deadlines where id = $1", [txPayment]);
+  assert.deepEqual({ ...kept.rows[0] }, { verification: "verified", status: "published", source_url: "https://example.com/transaction" });
+  const alreadyChecked = await db.query("select verification, verified_at from nomination_deadlines where id = $1", [keptDeadline]);
+  assert.equal(alreadyChecked.rows[0].verification, "verified");
+  assert.equal(new Date(alreadyChecked.rows[0].verified_at).toISOString(), "2026-01-01T00:00:00.000Z");
+  assert.equal((await db.query("select count(*)::int as n from nomination_documents where race_id in ($1, $2) and verified_at is not null", [ready, txRace])).rows[0].n, 0);
+  const logged = await db.query("select entity, changed_by from nomination_change_log where reason = $1 order by entity", ["bulk undo of batch " + batch]);
+  assert.deepEqual(logged.rows.map((row) => row.entity), ["deadline", "race", "race"]);
+  assert.equal(logged.rows.every((row) => row.changed_by === admin), true);
+
+  const again = await call("/api/admin/nominations/unverify-bulk", tokens.admin, { method: "POST", body: { batchId: batch, dryRun: false } });
+  assert.equal(again.status, 200);
+  assert.equal(again.data.alreadyUndone, true);
+  assert.deepEqual(again.data.counts, { races: 0, deadlines: 0, documents: 0 });
+  const after = await call("/api/admin/nominations/verify-batches", tokens.admin);
+  assert.ok(after.data.batches[0].undoneAt);
 });

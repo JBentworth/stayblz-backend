@@ -186,13 +186,13 @@ before(async () => {
     [payee],
   );
   await db.query(
-    `insert into nomination_races (id, name, year, payee_id, status, source_kind)
-     values ($1, 'Two Year Old', 2026, $2, 'published', 'official')`,
+    `insert into nomination_races (id, name, year, payee_id, status, source_kind, source_url, last_verified_on)
+     values ($1, 'Two Year Old', 2026, $2, 'published', 'official', 'https://example.com/two-year-old', '2026-01-15')`,
     [race, payee],
   );
   await db.query(
-    `insert into nomination_deadlines (id, race_id, kind, label, due_on, amount_cents, verification, status)
-     values ($1, $2, 'original_nomination', 'Original nomination', '2027-06-01', 25000, 'verified', 'published')`,
+    `insert into nomination_deadlines (id, race_id, kind, label, due_on, amount_cents, verification, status, source_kind, source_url, last_verified_on)
+     values ($1, $2, 'original_nomination', 'Original nomination', '2027-06-01', 25000, 'verified', 'published', 'official', 'https://example.com/two-year-old', '2026-01-15')`,
     [deadline, race],
   );
   const sha = "ab".repeat(32);
@@ -361,6 +361,36 @@ test("only someone who can edit the horse can preview or print a kit", async () 
     "select column_name from information_schema.columns where table_name = 'nomination_filled_forms'",
   );
   assert.equal(columns.rows.some((row) => /signature|card|ssn/i.test(row.column_name)), false);
+});
+
+test("details typed on Review are printed on the kit and never saved to a profile", async () => {
+  const forms = async () => Number((await db.query("select count(*)::int as n from nomination_filled_forms")).rows[0].n);
+  const horse = async () => (await db.query("select name, sire, color, registration_number from owner_horses where id = $1", [colt])).rows[0];
+  const print = (typed) =>
+    call(`/api/nominations/races/${race}/kit`, tokens.owner, {
+      method: "POST",
+      body: { horseId: colt, documentId: flatDoc, deadlineId: deadline, signaturePng: PNG.toString("base64"), facts: typed },
+    });
+  const horseBefore = await horse();
+  const formsBefore = await forms();
+
+  const printed = await print({ sire: "Typed Sire", color: "", ownerPhone: "555-0142", ownerAddress: "12 Example Rd, Cypress, CA 90630", cardNumber: "ignored key" });
+  assert.equal(printed.status, 201);
+  const text = pdfText(Buffer.from(printed.data.pdfBase64, "base64"));
+  assert.match(text, /Horse: Fast Colt/, "a detail nobody changed comes from the profile");
+  assert.match(text, /Sire: Typed Sire/);
+  assert.equal(text.includes("Dash Sire"), false);
+  assert.equal(text.includes("sorrel"), false, "a cleared detail is left blank");
+  assert.match(text, /Phone: 555-0142/);
+  assert.match(text, /Address: 12 Example Rd, Cypress, CA 90630/);
+  assert.equal(text.includes("ignored key"), false);
+  assert.deepEqual(await horse(), horseBefore);
+  assert.equal(await forms(), formsBefore + 1);
+
+  for (const typed of [{ registrationNumber: "123-45-6789" }, { registrationNumber: "4111 1111 1111 1111" }, { sire: "x".repeat(91) }, { sire: "\u99ac" }]) {
+    assert.equal((await print(typed)).status, 400, JSON.stringify(typed));
+  }
+  assert.equal(await forms(), formsBefore + 1, "a refused detail makes no kit");
 });
 
 test("the payment hook records the fee from config and calls no processor", async () => {

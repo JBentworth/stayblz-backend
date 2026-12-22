@@ -14,6 +14,8 @@ import { startChatSchedule } from './lib/chatSchedule';
 import { startPaddockReminders } from './lib/paddockReminders';
 import { startTaskReminders } from './lib/teamTaskReminders';
 import { startNominationReminders } from './lib/nominationReminders';
+import { mailWebhookSecret } from './lib/nominationMail';
+import { nominationMailOn } from './lib/features';
 import { startWeeklyDigest } from './lib/weeklyDigest';
 import { startOnboardingNudges } from './lib/onboardingNudges';
 import { startCollectionsAutopilot } from './lib/collectionsJob';
@@ -43,6 +45,9 @@ app.listen(port, '0.0.0.0', () => {
   else console.warn('WARNING: Web Push is OFF (the PUSH_VAPID_* settings are missing). Add the SAME pair as before: docs/notifications.md.');
   // Paddock calls between phones on mobile data / strict networks need a relay (2026-12-04: none on EC2).
   if (!relayConfigured()) console.warn('WARNING: Paddock call relay is OFF (PADDOCK_TURN_*): calls between some networks will not connect. docs/production-config.md.');
+  // Without its own webhook secret, a member who pays and never comes back gets no check.
+  const mailWebhook = mailWebhookSecret().problem;
+  if (nominationMailOn() && mailWebhook) console.warn(`WARNING: Nomination mail is on, but ${mailWebhook}: Stripe's payment events may be refused. docs/rollback.md.`);
   // Racing data from The Racing API while the server is awake (needs RACING_API_USERNAME/PASSWORD).
   if (startRacingSchedule()) console.log('Racing data schedule on (The Racing API).');
   if (startRaceMoneyBackfill()) console.log('Race purse and claiming prices refresh on recent cards.');

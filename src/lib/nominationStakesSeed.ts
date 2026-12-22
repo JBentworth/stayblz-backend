@@ -1,6 +1,6 @@
-// Stakes copied from official nomination forms. The shop reads these with the database
-// rows. A database row with the same track, name, and year keeps its own values; an empty
-// field is filled from this file. Nothing here is written back to the database.
+// Stakes leads copied from nomination forms and calendars. None is verified, so only staff see them, as drafts,
+// next to the database rows. A database row with the same track, name, and year keeps its own values; an empty
+// field is filled from this file for staff. Members get only fillSeedBreed. Nothing here is written to the database.
 import seedFile from "../data/nominationStakesSeed.json";
 import type { Catalog } from "./nominations";
 
@@ -31,6 +31,30 @@ export function nominationRaceKey(track: string, name: string, year: unknown) {
   return `${trackKey}|${title}|${year}`;
 }
 
+/** Records which columns of a database row were filled in memory from the seed, for admin screens. */
+function markFilled(row: Record<string, unknown>, fields: string[]) {
+  if (!fields.length) return;
+  const prior = Array.isArray(row.seed_filled) ? (row.seed_filled as string[]) : [];
+  row.seed_filled = [...new Set([...prior, ...fields])];
+}
+
+const SEED_RACE_IDS = new Set(seed.races.map((race) => race.id));
+const SEED_DEADLINE_IDS = new Set(seed.races.flatMap((race) => race.deadlines.map((deadline) => String(deadline.id))));
+
+/** True when this id is a race or deadline from the seed file. Those are read-only: no database row has them. */
+export function isSeedId(kind: "race" | "deadline", id: unknown) {
+  return (kind === "race" ? SEED_RACE_IDS : SEED_DEADLINE_IDS).has(String(id ?? ""));
+}
+
+/** The seed race with this id: its name, and the published race staff made from it, when a member's catalog has one. */
+export function seedRace(id: string, catalog: Catalog) {
+  const row = seed.races.find((race) => race.id === id);
+  if (!row) return null;
+  const key = nominationRaceKey(row.track_slug, row.name, row.year);
+  const published = catalog.races.find((race) => catalogKey(catalog, race) === key);
+  return { name: row.name, publishedId: published ? String(published.id) : null };
+}
+
 function empty(value: unknown) {
   return value == null || (typeof value === "string" && !value.trim());
 }
@@ -52,9 +76,34 @@ const FILL = [
   "foal_year_max",
 ] as const;
 
-/** Adds the seed to a catalog. Tests leave it off unless NOMINATION_STAKES_SEED=on. */
+/** Tests leave the seed off unless NOMINATION_STAKES_SEED=on. */
+const seedOff = () => process.env.NODE_ENV === "test" && process.env.NOMINATION_STAKES_SEED !== "on";
+
+function catalogKey(catalog: Catalog, race: Record<string, unknown>) {
+  const track = race.track_id ? catalog.tracks.get(String(race.track_id)) : undefined;
+  return nominationRaceKey(String(track?.slug ?? track?.name ?? ""), String(race.name ?? ""), race.year);
+}
+
+/**
+ * For members. A published race with no breed stored takes it from the seed: the shop always filters by breed, so the
+ * race would vanish otherwise. It still counts as not set until staff store it. No other lead value, and no seed race or deadline, is ever added to what members see.
+ */
+export function fillSeedBreed(catalog: Catalog) {
+  if (seedOff()) return;
+  const missing = catalog.races.filter((race) => empty(race.eligibility_breed));
+  if (!missing.length) return;
+  const breeds = new Map(seed.races.map((row) => [nominationRaceKey(row.track_slug, row.name, row.year), row.eligibility_breed]));
+  for (const race of missing) {
+    const breed = breeds.get(catalogKey(catalog, race));
+    if (!breed) continue;
+    race.eligibility_breed = breed;
+    markFilled(race, ["eligibility_breed"]);
+  }
+}
+
+/** For staff only: adds the seed to a catalog as drafts. Never call this for a member's catalog. */
 export function applyNominationSeed(catalog: Catalog) {
-  if (process.env.NODE_ENV === "test" && process.env.NOMINATION_STAKES_SEED !== "on") return catalog;
+  if (seedOff()) return catalog;
   const slugToId = new Map<string, string>();
   for (const track of catalog.tracks.values()) {
     const slug = String(track.slug ?? "").trim();
@@ -78,32 +127,48 @@ export function applyNominationSeed(catalog: Catalog) {
   }
   const regionBySlug = new Map([...catalog.regions.values()].map((region) => [region.slug, region.id]));
   const existing = new Map<string, Record<string, unknown>>();
-  for (const race of catalog.races) {
-    const track = race.track_id ? catalog.tracks.get(String(race.track_id)) : undefined;
-    const slug = String(track?.slug ?? track?.name ?? "");
-    existing.set(nominationRaceKey(slug, String(race.name ?? ""), race.year), race);
-  }
+  for (const race of catalog.races) existing.set(catalogKey(catalog, race), race);
   for (const row of seed.races) {
     const key = nominationRaceKey(row.track_slug, row.name, row.year);
     const prior = existing.get(key);
     if (prior) {
+      const filled: string[] = [];
       for (const field of FILL) {
-        if (empty(prior[field]) && !empty(row[field])) prior[field] = row[field];
+        if (empty(prior[field]) && !empty(row[field])) {
+          prior[field] = row[field];
+          filled.push(field);
+        }
       }
       if (empty(prior.payee_id) && row.payee_key) {
         const payee = seed.payees.find((item) => item.key === row.payee_key);
-        if (payee) prior.payee_id = payee.id;
+        if (payee) {
+          prior.payee_id = payee.id;
+          filled.push("payee_id");
+        }
       }
+      markFilled(prior, filled);
       const have = catalog.deadlinesByRace.get(String(prior.id)) ?? [];
       if (!have.length) {
-        for (const deadline of row.deadlines) catalog.deadlines.push({ ...deadline, race_id: prior.id });
+        // Seed deadlines under a database race are still seed rows: no database row has these ids.
+        for (const deadline of row.deadlines) catalog.deadlines.push({ ...deadline, race_id: prior.id, status: "draft", seed: true });
       } else {
         for (const deadline of have) {
           const match = row.deadlines.find((item) => String(item.due_on ?? "") === String(deadline.due_on ?? "") || String(item.label ?? "") === String(deadline.label ?? ""));
           if (!match) continue;
-          if (deadline.amount_cents == null && match.amount_cents != null) deadline.amount_cents = match.amount_cents;
-          if ((!deadline.amount_note || deadline.amount_note === "") && match.amount_note) deadline.amount_note = match.amount_note;
-          if ((!deadline.deadline_basis || deadline.deadline_basis === "unknown") && match.deadline_basis) deadline.deadline_basis = match.deadline_basis;
+          const from: string[] = [];
+          if (deadline.amount_cents == null && match.amount_cents != null) {
+            deadline.amount_cents = match.amount_cents;
+            from.push("amount_cents");
+          }
+          if ((!deadline.amount_note || deadline.amount_note === "") && match.amount_note) {
+            deadline.amount_note = match.amount_note;
+            from.push("amount_note");
+          }
+          if ((!deadline.deadline_basis || deadline.deadline_basis === "unknown") && match.deadline_basis && match.deadline_basis !== "unknown") {
+            deadline.deadline_basis = match.deadline_basis;
+            from.push("deadline_basis");
+          }
+          markFilled(deadline, from);
         }
       }
       continue;
@@ -111,7 +176,7 @@ export function applyNominationSeed(catalog: Catalog) {
     const trackId = slugToId.get(row.track_slug) ?? null;
     const payee = row.payee_key ? seed.payees.find((item) => item.key === row.payee_key) : undefined;
     const { deadlines, region_slugs, track_slug: _slug, payee_key: _payee, ...race } = row;
-    catalog.races.push({ ...race, track_id: trackId, payee_id: payee?.id ?? null });
+    catalog.races.push({ ...race, status: "draft", track_id: trackId, payee_id: payee?.id ?? null });
     for (const slug of region_slugs) {
       const regionId = regionBySlug.get(slug);
       if (!regionId) continue;
@@ -119,7 +184,7 @@ export function applyNominationSeed(catalog: Catalog) {
       list.push(regionId);
       catalog.regionIds.set(row.id, list);
     }
-    for (const deadline of deadlines) catalog.deadlines.push(deadline);
+    for (const deadline of deadlines) catalog.deadlines.push({ ...deadline, status: "draft", seed: true });
     existing.set(key, race);
   }
   catalog.deadlinesByRace = byRace(catalog.deadlines);

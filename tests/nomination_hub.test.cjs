@@ -181,13 +181,13 @@ test("the new track pages resolve and list a calendar deadline for that track", 
       [trackId, name],
     );
     await db.query(
-      "insert into nomination_races (id, name, year, track_id, status, source_kind) values ($1, $2, 2027, $3, 'published', 'official')",
-      [raceId, raceName, trackId],
+      "insert into nomination_races (id, name, year, track_id, status, source_kind, source_url, last_verified_on) values ($1, $2, 2027, $3, 'published', 'official', $4, '2026-12-01')",
+      [raceId, raceName, trackId, "https://example.com/" + id],
     );
     await db.query(
-      `insert into nomination_deadlines (id, race_id, seq, kind, label, due_on, status, verification, source_kind)
-       values ($1, $2, 1, 'original_nomination', 'Payment', '2027-03-15', 'published', 'verified', 'official')`,
-      [deadlineId, raceId],
+      `insert into nomination_deadlines (id, race_id, seq, kind, label, due_on, status, verification, source_kind, source_url, last_verified_on)
+       values ($1, $2, 1, 'original_nomination', 'Payment', '2027-03-15', 'published', 'verified', 'official', $3, '2026-12-01')`,
+      [deadlineId, raceId, "https://example.com/" + id],
     );
     const detail = await get("/api/nominations/tracks/" + id);
     assert.equal(detail.status, 200, JSON.stringify(detail.body));

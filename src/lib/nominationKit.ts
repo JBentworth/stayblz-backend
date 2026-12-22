@@ -6,6 +6,7 @@ import { NominationError, loadCatalog, openHorse } from "./nominations";
 import { utahToday } from "./appTime";
 import { calendarDay, paymentBlock } from "./nominationSeason";
 import {
+  FILL_KEYS,
   buildKit,
   coverFrom,
   emptyFacts,
@@ -141,11 +142,36 @@ export async function previewKit(viewer: string, raceId: string, horseId: string
   };
 }
 
+const FACT_MAX = 90;
+/** What the kit's font can print. */
+const PRINTABLE = /^[\x20-\x7E\xA0-\xFF\u2013\u2014\u2018\u2019\u201C\u201D]*$/;
+/** A Social Security number, or a card number. The kit never prints either. */
+const PRIVATE_NUMBER = /\b\d{3}-\d{2}-\d{4}\b|\b(?:\d[ -]?){14,18}\d\b/;
+
+/**
+ * What the member typed on Review replaces the stored facts, for this kit only. Nothing here is saved.
+ * Only changed values are checked, so a stored one is printed as before. Other keys are ignored.
+ */
+function withTyped(stored: FillFacts, typed: unknown): FillFacts {
+  if (!typed || typeof typed !== "object" || Array.isArray(typed)) return stored;
+  const facts = { ...stored };
+  for (const key of FILL_KEYS) {
+    const value = (typed as Record<string, unknown>)[key];
+    if (typeof value !== "string" || value === stored[key]) continue;
+    const clean = value.replace(/\s+/g, " ").trim();
+    if (clean.length > FACT_MAX) throw new NominationError(400, `Each detail can be up to ${FACT_MAX} characters.`, "invalid");
+    if (PRIVATE_NUMBER.test(clean)) throw new NominationError(400, "Don't put a Social Security or card number in the details.", "invalid");
+    if (!PRINTABLE.test(clean)) throw new NominationError(400, "The details have a letter or symbol the kit can't print. Use plain letters.", "invalid");
+    facts[key] = clean;
+  }
+  return facts;
+}
+
 export async function createKit(viewer: string, raceId: string, body: Record<string, unknown>) {
   const horseId = typeof body.horseId === "string" ? body.horseId : "";
   const documentId = typeof body.documentId === "string" ? body.documentId : "";
   const deadlineId = typeof body.deadlineId === "string" ? body.deadlineId : null;
-  const { facts } = await factsFor(horseId, viewer);
+  const facts = withTyped((await factsFor(horseId, viewer)).facts, body.facts);
   const { race, document } = await officialForm(raceId, documentId);
   const deadline = await deadlineOf(raceId, deadlineId);
   const row = await templateRow(documentId);

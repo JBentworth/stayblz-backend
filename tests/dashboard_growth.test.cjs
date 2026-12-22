@@ -244,6 +244,33 @@ test("the weekly digest sends real entries once per ISO week and skips people wh
   assert.equal((await alerts(ben, "weekly_racing_digest")).rows.length, 1);
 });
 
+test("the weekly facts leave out deadlines of a race taken offline and deadlines nobody verified", async () => {
+  const { weekFacts } = require("../dist/lib/dashboardGrowth");
+  const when = Date.parse("2026-12-21T16:00:00Z");
+  const raceId = (await db.query(
+    "insert into nomination_races (name, year, status, source_kind, source_url, last_verified_on) values ('Digest Futurity', 2027, 'published', 'official', 'https://example.com/digest', '2026-12-01') returning id",
+  )).rows[0].id;
+  await db.query(
+    `insert into nomination_deadlines (race_id, kind, label, due_on, status, verification, source_kind, source_url, last_verified_on)
+     values ($1, 'sustaining', 'Digest payment', '2026-12-28', 'published', 'verified', 'official', 'https://example.com/digest', '2026-12-01')`,
+    [raceId],
+  );
+  await db.query("insert into horse_nominations (horse_id, race_id, subject, status, created_by) values ($1, $2, 'horse', 'nominated', $3)", [stableHorse, raceId, ann]);
+  const listed = async () => (await weekFacts(ann, when)).some((line) => line.includes("Digest payment"));
+  try {
+    assert.equal(await listed(), true, "a published race with a verified deadline is reported");
+    await db.query("update nomination_races set status = 'draft' where id = $1", [raceId]);
+    assert.equal(await listed(), false, "taken offline");
+    await db.query("update nomination_races set status = 'published' where id = $1", [raceId]);
+    assert.equal(await listed(), true);
+    await db.query("update nomination_deadlines set status = 'draft', verification = 'unverified' where race_id = $1", [raceId]);
+    assert.equal(await listed(), false, "not verified");
+  } finally {
+    await db.query("delete from horse_nominations where race_id = $1", [raceId]);
+    await db.query("delete from nomination_races where id = $1", [raceId]);
+  }
+});
+
 test("public horse cards cover stable horses and race-data horses, and count a share", async () => {
   const hidden = await call(null, `/api/public/horses/${(await db.query("select id from owner_horses where name='Hidden Horse'")).rows[0].id}/share`);
   assert.equal(hidden.status, 404);

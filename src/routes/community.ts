@@ -9,6 +9,7 @@ import { authLimit } from "../middleware/authLimits";
 import { isUuid } from "../middleware/stable";
 import { supabase } from "../lib/supabase";
 import { notify } from "../lib/notify";
+import { dropFreshPrefix } from "../lib/freshCache";
 import { suggestIndexForOwnerHorse } from "../lib/workoutIndex";
 import { roleRank } from "../lib/accounts";
 import { LOCKED_COLUMNS, LinkError, bustFollowerCounts, linkColumns, resolveRacingHorse } from "../lib/formFavLink";
@@ -1728,6 +1729,7 @@ router.post(
       .maybeSingle();
     if (error) return unavailable(res, error);
     if (!data) return notFound(res, "That owner");
+    dropFreshPrefix(`my-schedule:${account}:`);
     await supabase
       .from("owner_horse_changes")
       .update({ status: "withdrawn", decided_at: new Date().toISOString() })
@@ -1830,6 +1832,7 @@ router.post(
       .maybeSingle();
     if (error) return unavailable(res, error);
     if (!data) return notFound(res, "That invitation");
+    dropFreshPrefix(`my-schedule:${viewer}:`);
     let horse;
     try {
       horse = await loadCommunityHorse(viewer, req.params.id);

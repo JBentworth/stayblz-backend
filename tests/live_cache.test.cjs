@@ -15,6 +15,7 @@ const auth = require("../dist/middleware/auth");
 const { supabase } = require("../dist/lib/supabase");
 
 const owner = "a1111111-1111-4111-8111-111111111111";
+let database;
 let server;
 let origin;
 let token;
@@ -22,7 +23,7 @@ let reads = 0;
 let delayMs = 0;
 
 before(async () => {
-  const database = await installDatabase(supabase);
+  database = await installDatabase(supabase);
   const inner = supabase.from.bind(supabase);
   supabase.from = (table) => {
     reads += 1;
@@ -41,9 +42,11 @@ before(async () => {
   token = auth.createSession({ id: owner, username: "owner@example.test", displayName: "Owner", role: "member", email: "owner@example.test" });
 });
 
-after(() => {
+after(async () => {
   auth.destroySession(token);
-  return new Promise((resolve) => server.close(resolve));
+  await new Promise((resolve) => server.close(resolve));
+  // The test moves the clock ahead, which can leave the database an 11 minute timer. Closing it lets the process end.
+  await database.close();
 });
 
 test("a warm my-schedule answer is the cached one and does not read the race catalog again", async () => {
@@ -75,4 +78,17 @@ test("a warm my-schedule answer is the cached one and does not read the race cat
   assert.deepEqual(stale.body, cold.body);
   assert.ok(stale.ms < 2000, `stale ${stale.ms}ms`);
   await new Promise((resolve) => setTimeout(resolve, 500));
+
+  // Past 10 minutes the old answer is never shown again, not even once: access may have ended meanwhile.
+  const realNow = Date.now;
+  Date.now = () => realNow() + 11 * 60_000;
+  delayMs = 400;
+  try {
+    const old = await load();
+    assert.equal(old.status, 200);
+    assert.ok(old.ms >= 350, `waited for a new answer, ${old.ms}ms`);
+  } finally {
+    delayMs = 0;
+    Date.now = realNow;
+  }
 });

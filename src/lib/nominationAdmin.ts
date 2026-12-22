@@ -1,13 +1,21 @@
 /**
  * Admin writes for the nominations calendar. Nothing imported here is published.
  * A deadline reaches members only after it is verified and both it and its race are published.
+ *
+ * Only two paths publish (Stage 1 safety fix):
+ * - verifyDeadline (POST /deadlines/:id/verify) marks a deadline verified from its official source and may publish it.
+ * - publishRace (POST /races/:id/publish) publishes a race once it has a verified, published deadline.
+ * Generic create and edit can only save drafts or take things offline. A material edit to a verified deadline,
+ * or to a published race, takes it offline until it is checked again. The database enforces the same rule.
  */
 import { randomUUID } from "crypto";
 import { EVENT_KINDS, presentEvent } from "./nominationEvents";
 import { NominationError, dbProblem, loadCatalog, presentDeadline, presentRace } from "./nominations";
 import { SEXES, type Breed } from "./nominationEligibility";
 import { supabase } from "./supabase";
+import { utahToday } from "./appTime";
 import { isUuid } from "../middleware/stable";
+import { isSeedId } from "./nominationStakesSeed";
 
 const text = (value: unknown) => (typeof value === "string" ? value.trim() : "");
 const KINDS = ["original_nomination", "new_nomination", "sustaining", "late_nomination", "late_payment", "double_payment", "double_late", "supplement", "entry_fee", "trial_entry_fee", "other"];
@@ -26,6 +34,18 @@ const KEEP = [
 
 function bad(message: string): never {
   throw new NominationError(400, message, "invalid");
+}
+
+/** Seed races and deadlines are read-only. They can't be edited, verified, published, or deleted here. */
+function refuseSeed(kind: "race" | "deadline", id: unknown) {
+  if (!isSeedId(kind, id)) return;
+  throw new NominationError(
+    409,
+    kind === "race"
+      ? "This race comes from the stakes seed file and is read-only. Add it as a database race, then verify it from its official source."
+      : "This deadline comes from the stakes seed file and is read-only. Add it to a database race, then verify it from its official source.",
+    "seed_only",
+  );
 }
 
 function https(value: unknown, label: string) {
@@ -54,6 +74,74 @@ function short(value: unknown, max: number, label: string, required = false) {
   if (required && !clean) bad(`${label} is required.`);
   if (clean.length > max) bad(`${label} is too long.`);
   return clean;
+}
+
+/** Sources a member may rely on. Same list as the database publish guard. */
+const OFFICIAL_SOURCES = ["official", "association_email"];
+
+/** Race columns a member relies on. Changing one takes a published race offline until it is published again. */
+const RACE_MATERIAL = [
+  "name", "year", "grade", "track_id", "payee_id", "distance", "purse_added_cents", "purse_estimated_cents",
+  "trials_text", "finals_text", "race_date_start", "race_date_end", "eligibility_note", "form_url", "official_page_url",
+  "source_kind", "source_url", "eligibility_breed", "eligibility_sexes", "foal_year_min", "foal_year_max", "age_min",
+  "age_max", "state_bred", "required_sire", "requires_sire_nomination", "nominates_unborn",
+];
+
+/** Deadline columns a member relies on, including the label. Changing one needs a fresh check of the official source. */
+const DEADLINE_MATERIAL = [
+  "kind", "label", "due_on", "due_note", "deadline_basis", "postmark_grace_days", "latest_postmark_on", "amount_cents",
+  "amount_note", "condition", "payee_id", "payable_to_override", "how_to_pay", "how_to_pay_source_url", "form_url",
+  "applies_to", "foal_crop_year", "source_kind", "source_url",
+];
+
+/** Compares a new value with the stored one. Dates compare by day, arrays by content, and empty matches null. */
+function sameValue(next: unknown, stored: unknown) {
+  const norm = (value: unknown) => {
+    if (value == null || value === "") return "";
+    if (Array.isArray(value)) return JSON.stringify(value);
+    if (typeof value === "string" && /^\d{4}-\d{2}-\d{2}T/.test(value)) return value.slice(0, 10);
+    return String(value);
+  };
+  return norm(next) === norm(stored);
+}
+
+function changedColumns(fields: Record<string, unknown>, stored: Record<string, unknown>, columns: string[]) {
+  return columns.filter((column) => column in fields && !sameValue(fields[column], stored[column]));
+}
+
+function withReason(given: string, added: string) {
+  return (given ? `${given}; ${added}` : added).slice(0, 300);
+}
+
+/** Official link and last-verified day for verify and publish. Checked before anything is written. */
+function officialProof(body: Record<string, unknown>) {
+  const officialUrl = https(body.officialUrl, "Official link");
+  if (!officialUrl) bad("The official link is required.");
+  const lastVerifiedOn = optionalDay(body.lastVerifiedOn, "Last verified");
+  if (!lastVerifiedOn) bad("Last verified is required.");
+  const parsed = new Date(`${lastVerifiedOn}T00:00:00Z`);
+  if (Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== lastVerifiedOn) bad("Last verified is not a real date.");
+  if (lastVerifiedOn > utahToday()) bad("Last verified can't be in the future.");
+  return { officialUrl, lastVerifiedOn };
+}
+
+/** A failed race or deadline write. The publish guard (check 23514) becomes a 409 the admin can act on. */
+function writeFailed(error: unknown): never {
+  const problem = error as { code?: string; message?: string } | null;
+  if (dbProblem(problem) === "check" && /nomination_publish_guard/.test(String(problem?.message ?? ""))) {
+    throw new NominationError(
+      409,
+      "A published record needs an official source and a last-verified date. Verify it again, or take it offline first.",
+      "needs_verification",
+    );
+  }
+  throw new NominationError(503, "Nominations are unavailable.", "unavailable");
+}
+
+function wholeNumber(value: unknown, min: number, max: number) {
+  if (value == null || value === "") return null;
+  const number = Number(value);
+  return Number.isInteger(number) && number >= min && number <= max ? number : null;
 }
 
 async function logChange(entity: string, entityId: string, by: string, before: unknown, after: unknown, reason = "") {
@@ -91,7 +179,10 @@ function raceFields(body: Record<string, unknown>, creating: boolean) {
   if ("officialPageUrl" in body || creating) fields.official_page_url = https(body.officialPageUrl, "Official page");
   if ("status" in body || creating) {
     const status = text(body.status) || "draft";
-    if (!["draft", "published", "archived", "cancelled"].includes(status)) bad("Status is not recognized.");
+    if (status === "published") {
+      throw new NominationError(400, "Publish a race with its publish action, after a deadline is verified.", "use_publish_endpoint");
+    }
+    if (!["draft", "archived", "cancelled"].includes(status)) bad("Status is not recognized.");
     fields.status = status;
   }
   if ("sourceKind" in body || creating) {
@@ -189,7 +280,7 @@ async function setRegions(raceId: string, regionIds: unknown) {
 export async function createRace(adminId: string, body: Record<string, unknown>) {
   const fields = raceFields(body, true);
   const { data, error } = await supabase.from("nomination_races").insert({ ...fields, created_by: adminId, updated_at: new Date().toISOString() }).select("*").single();
-  if (error || !data) throw new NominationError(503, "Nominations are unavailable.", "unavailable");
+  if (error || !data) writeFailed(error);
   if ("regionIds" in body) await setRegions(data.id as string, body.regionIds);
   await ensureStakesDay(data);
   await logChange("race", data.id as string, adminId, {}, data, "created");
@@ -198,21 +289,104 @@ export async function createRace(adminId: string, body: Record<string, unknown>)
 }
 
 export async function updateRace(adminId: string, raceId: string, body: Record<string, unknown>) {
+  refuseSeed("race", raceId);
   if (!isUuid(raceId)) throw new NominationError(404, "That race was not found.", "not_found");
   const current = await supabase.from("nomination_races").select("*").eq("id", raceId).maybeSingle();
   if (current.error) throw new NominationError(503, "Nominations are unavailable.", "unavailable");
   if (!current.data) throw new NominationError(404, "That race was not found.", "not_found");
   const fields = raceFields(body, false);
+  let reason = text(body.reason);
+  const changed = changedColumns(fields, current.data, RACE_MATERIAL);
+  if (current.data.status === "published" && changed.length && !("status" in fields)) {
+    fields.status = "draft";
+    reason = withReason(reason, `changed ${changed.join(", ")}; taken offline until published again`);
+  }
   const { data, error } = await supabase.from("nomination_races").update({ ...fields, updated_at: new Date().toISOString() }).eq("id", raceId).select("*").single();
-  if (error || !data) throw new NominationError(503, "Nominations are unavailable.", "unavailable");
+  if (error || !data) writeFailed(error);
   if ("regionIds" in body) await setRegions(raceId, body.regionIds);
   await ensureStakesDay(data);
-  await logChange("race", raceId, adminId, current.data, data, text(body.reason));
+  await logChange("race", raceId, adminId, current.data, data, reason);
+  const saved = await adminRace(raceId);
+  return { race: saved.race };
+}
+
+/**
+ * The only way a race reaches members. Needs the race's own official link and last-verified day, at least one
+ * deadline that is verified from an official source and published, and the breed, stored on the race with that check.
+ * Calling it on a published race records a new check, which is how a missing breed is added without going offline.
+ */
+export async function publishRace(adminId: string, raceId: string, body: Record<string, unknown>) {
+  refuseSeed("race", raceId);
+  if (!isUuid(raceId)) throw new NominationError(404, "That race was not found.", "not_found");
+  const { officialUrl, lastVerifiedOn } = officialProof(body);
+  const checkedBreed = text(body.eligibilityBreed);
+  if (checkedBreed && checkedBreed !== "quarter_horse" && checkedBreed !== "thoroughbred") bad("Breed is quarter_horse or thoroughbred.");
+  const current = await supabase.from("nomination_races").select("*").eq("id", raceId).maybeSingle();
+  if (current.error) throw new NominationError(503, "Nominations are unavailable.", "unavailable");
+  if (!current.data) throw new NominationError(404, "That race was not found.", "not_found");
+  if (current.data.status === "cancelled") throw new NominationError(409, "A cancelled race can't be published.", "race_cancelled");
+  const ready = await supabase
+    .from("nomination_deadlines")
+    .select("id,source_kind,source_url,last_verified_on")
+    .eq("race_id", raceId)
+    .eq("status", "published")
+    .eq("verification", "verified")
+    .limit(200);
+  if (ready.error) throw new NominationError(503, "Nominations are unavailable.", "unavailable");
+  const sourced = (ready.data ?? []).some(
+    (row) => OFFICIAL_SOURCES.includes(text(row.source_kind)) && /^https:\/\//.test(text(row.source_url)) && !!row.last_verified_on,
+  );
+  if (!sourced) {
+    throw new NominationError(409, "Verify and publish at least one deadline from its official source first.", "no_verified_deadline");
+  }
+  const breed = checkedBreed || text(current.data.eligibility_breed);
+  if (!breed) throw new NominationError(409, "Choose the breed shown on the official form first.", "breed_required");
+  const now = new Date().toISOString();
+  const { data, error } = await supabase
+    .from("nomination_races")
+    .update({
+      status: "published",
+      eligibility_breed: breed,
+      source_kind: "official",
+      source_url: officialUrl,
+      source_label: short(body.sourceLabel ?? current.data.source_label, 120, "Source label"),
+      last_verified_on: lastVerifiedOn,
+      verified_by: adminId,
+      verified_at: now,
+      updated_at: now,
+    })
+    .eq("id", raceId)
+    .select("*")
+    .single();
+  if (error || !data) writeFailed(error);
+  await logChange("race", raceId, adminId, current.data, data, "published");
+  const saved = await adminRace(raceId);
+  return { race: saved.race };
+}
+
+/** Takes a race offline. Its deadlines keep their verification, so publishing again needs only the race check. */
+export async function unpublishRace(adminId: string, raceId: string, body: Record<string, unknown>) {
+  refuseSeed("race", raceId);
+  if (!isUuid(raceId)) throw new NominationError(404, "That race was not found.", "not_found");
+  const current = await supabase.from("nomination_races").select("*").eq("id", raceId).maybeSingle();
+  if (current.error) throw new NominationError(503, "Nominations are unavailable.", "unavailable");
+  if (!current.data) throw new NominationError(404, "That race was not found.", "not_found");
+  if (current.data.status === "published") {
+    const { data, error } = await supabase
+      .from("nomination_races")
+      .update({ status: "draft", updated_at: new Date().toISOString() })
+      .eq("id", raceId)
+      .select("*")
+      .single();
+    if (error || !data) writeFailed(error);
+    await logChange("race", raceId, adminId, current.data, data, text(body.reason) || "unpublished");
+  }
   const saved = await adminRace(raceId);
   return { race: saved.race };
 }
 
 export async function deleteRace(adminId: string, raceId: string) {
+  refuseSeed("race", raceId);
   if (!isUuid(raceId)) throw new NominationError(404, "That race was not found.", "not_found");
   const used = await supabase.from("horse_nominations").select("id").eq("race_id", raceId).limit(1);
   if (used.error) throw new NominationError(503, "Nominations are unavailable.", "unavailable");
@@ -271,18 +445,49 @@ function deadlineFields(body: Record<string, unknown>, creating: boolean) {
   }
   if ("sourceUrl" in body) fields.source_url = https(body.sourceUrl, "Source link");
   if ("sourceLabel" in body) fields.source_label = short(body.sourceLabel, 120, "Source label");
+  // Verified and published come only from verifyDeadline, which records the official source.
   if ("verification" in body) {
-    if (!["unverified", "verified", "disputed"].includes(text(body.verification))) bad("Verification is not recognized.");
+    if (text(body.verification) === "verified") {
+      throw new NominationError(400, "Verify a deadline with its verify action and the official link.", "use_verify_endpoint");
+    }
+    if (!["unverified", "disputed"].includes(text(body.verification))) bad("Verification is not recognized.");
     fields.verification = text(body.verification);
   }
   if ("status" in body) {
-    if (!["draft", "published", "superseded", "cancelled"].includes(text(body.status))) bad("Status is not recognized.");
+    if (text(body.status) === "published") {
+      throw new NominationError(400, "Publish a deadline with its verify action and the official link.", "use_verify_endpoint");
+    }
+    if (!["draft", "superseded", "cancelled"].includes(text(body.status))) bad("Status is not recognized.");
     fields.status = text(body.status);
   }
   return fields;
 }
 
+/**
+ * After a due date moves, each person's unsent extra reminders move by the same number of days.
+ * Reminders already sent stay as they are. The standard reminder ledger (nomination_reminders_sent) is
+ * never cleared here: it is how nominationReminders.ts avoids sending the same step twice.
+ */
+async function moveReminders(deadlineId: string, oldDue: unknown, newDue: unknown) {
+  const failed = () => {
+    throw new NominationError(503, "The deadline was saved, but its reminders were not moved. Contact support before publishing it.", "reminders_not_moved");
+  };
+  const from = typeof oldDue === "string" ? oldDue.slice(0, 10) : "";
+  const to = typeof newDue === "string" ? newDue.slice(0, 10) : "";
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to)) return;
+  const shift = Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`);
+  if (!shift) return;
+  const extras = await supabase.from("nomination_reminders").select("id,remind_at").eq("deadline_id", deadlineId).is("sent_at", null).limit(1000);
+  if (extras.error) failed();
+  for (const row of extras.data ?? []) {
+    const remindAt = new Date(Date.parse(String(row.remind_at)) + shift).toISOString();
+    const moved = await supabase.from("nomination_reminders").update({ remind_at: remindAt }).eq("id", row.id).is("sent_at", null);
+    if (moved.error) failed();
+  }
+}
+
 export async function createDeadline(adminId: string, raceId: string, body: Record<string, unknown>) {
+  refuseSeed("race", raceId);
   if (!isUuid(raceId)) throw new NominationError(404, "That race was not found.", "not_found");
   const race = await supabase.from("nomination_races").select("id").eq("id", raceId).maybeSingle();
   if (!race.data) throw new NominationError(404, "That race was not found.", "not_found");
@@ -292,25 +497,39 @@ export async function createDeadline(adminId: string, raceId: string, body: Reco
     .insert({ ...fields, race_id: raceId, created_by: adminId, verification: fields.verification ?? "unverified", status: fields.status ?? "draft", updated_at: new Date().toISOString() })
     .select("*")
     .single();
-  if (error || !data) throw new NominationError(503, "Nominations are unavailable.", "unavailable");
+  if (error || !data) writeFailed(error);
   await logChange("deadline", data.id as string, adminId, {}, data, "created");
   return { deadline: presentDeadline(data, undefined, undefined) };
 }
 
 export async function updateDeadline(adminId: string, deadlineId: string, body: Record<string, unknown>) {
+  refuseSeed("deadline", deadlineId);
   if (!isUuid(deadlineId)) throw new NominationError(404, "That deadline was not found.", "not_found");
   const current = await supabase.from("nomination_deadlines").select("*").eq("id", deadlineId).maybeSingle();
+  if (current.error) throw new NominationError(503, "Nominations are unavailable.", "unavailable");
   if (!current.data) throw new NominationError(404, "That deadline was not found.", "not_found");
   const fields = deadlineFields(body, false);
+  let reason = text(body.reason);
+  const changed = changedColumns(fields, current.data, DEADLINE_MATERIAL);
+  if (changed.length && (current.data.verification === "verified" || current.data.status === "published")) {
+    // Members relied on the old values, so the deadline goes back to draft until it is checked again.
+    if (!("verification" in fields)) fields.verification = "unverified";
+    reason = withReason(reason, `changed ${changed.join(", ")}; needs verification again`);
+  }
+  const next = { ...current.data, ...fields };
+  if (next.status === "published" && next.verification !== "verified") fields.status = "draft";
   const { data, error } = await supabase.from("nomination_deadlines").update({ ...fields, updated_at: new Date().toISOString() }).eq("id", deadlineId).select("*").single();
-  if (error || !data) throw new NominationError(503, "Nominations are unavailable.", "unavailable");
-  await logChange("deadline", deadlineId, adminId, current.data, data, text(body.reason));
+  if (error || !data) writeFailed(error);
+  await logChange("deadline", deadlineId, adminId, current.data, data, reason);
+  if (changed.includes("due_on")) await moveReminders(deadlineId, current.data.due_on, data.due_on);
   return { deadline: presentDeadline(data, undefined, undefined) };
 }
 
 export async function deleteDeadline(adminId: string, deadlineId: string) {
+  refuseSeed("deadline", deadlineId);
   if (!isUuid(deadlineId)) throw new NominationError(404, "That deadline was not found.", "not_found");
   const used = await supabase.from("horse_nomination_payments").select("id").eq("deadline_id", deadlineId).limit(1);
+  if (used.error) throw new NominationError(503, "Nominations are unavailable.", "unavailable");
   if (used.data?.length) throw new NominationError(409, "A payment mark uses this deadline.", "in_use");
   const current = await supabase.from("nomination_deadlines").select("*").eq("id", deadlineId).maybeSingle();
   if (!current.data) throw new NominationError(404, "That deadline was not found.", "not_found");
@@ -320,14 +539,22 @@ export async function deleteDeadline(adminId: string, deadlineId: string) {
   return { ok: true };
 }
 
+/**
+ * The only way a deadline becomes verified or published. publish:true publishes this deadline only;
+ * its race is published separately with publishRace.
+ */
 export async function verifyDeadline(adminId: string, deadlineId: string, body: Record<string, unknown>) {
-  const officialUrl = https(body.officialUrl, "Official link");
-  if (!officialUrl) bad("The official link is required.");
-  const lastVerifiedOn = optionalDay(body.lastVerifiedOn, "Last verified");
-  if (!lastVerifiedOn) bad("Last verified is required.");
+  refuseSeed("deadline", deadlineId);
+  if (!isUuid(deadlineId)) throw new NominationError(404, "That deadline was not found.", "not_found");
+  const { officialUrl, lastVerifiedOn } = officialProof(body);
   const current = await supabase.from("nomination_deadlines").select("*").eq("id", deadlineId).maybeSingle();
+  if (current.error) throw new NominationError(503, "Nominations are unavailable.", "unavailable");
   if (!current.data) throw new NominationError(404, "That deadline was not found.", "not_found");
+  if (current.data.status === "cancelled" || current.data.status === "superseded") {
+    throw new NominationError(409, "A cancelled or replaced deadline can't be verified.", "deadline_closed");
+  }
   const publish = body.publish === true;
+  const now = new Date().toISOString();
   const fields = {
     source_kind: "official",
     source_url: officialUrl,
@@ -335,13 +562,14 @@ export async function verifyDeadline(adminId: string, deadlineId: string, body: 
     source_label: short(body.sourceLabel ?? current.data.source_label, 120, "Source label"),
     last_verified_on: lastVerifiedOn,
     verified_by: adminId,
+    verified_at: now,
     verification: "verified",
     status: publish ? "published" : current.data.status,
-    updated_at: new Date().toISOString(),
+    updated_at: now,
   };
   const { data, error } = await supabase.from("nomination_deadlines").update(fields).eq("id", deadlineId).select("*").single();
-  if (error || !data) throw new NominationError(503, "Nominations are unavailable.", "unavailable");
-  await supabase.from("nomination_deadline_sources").insert({
+  if (error || !data) writeFailed(error);
+  const source = await supabase.from("nomination_deadline_sources").insert({
     deadline_id: deadlineId,
     source_kind: "official",
     source_url: officialUrl,
@@ -350,8 +578,37 @@ export async function verifyDeadline(adminId: string, deadlineId: string, body: 
     fields: { publish },
     note: "verified",
   });
-  await logChange("deadline", deadlineId, adminId, current.data, data, "verified");
+  if (source.error) {
+    throw new NominationError(503, "The deadline was verified, but its source record was not saved. Verify it again.", "source_not_saved");
+  }
+  await logChange("deadline", deadlineId, adminId, current.data, data, publish ? "verified and published" : "verified");
   return { deadline: presentDeadline(data, undefined, undefined) };
+}
+
+/** What a member pays from. Changing one on a verified payee needs a fresh check of the official form. */
+const PAYEE_MATERIAL = [
+  "name", "payable_to", "address_line1", "address_line2", "city", "state", "zip", "phone", "email", "accepted_methods",
+  "notes", "payment_url", "source_url",
+];
+
+/**
+ * A payee, or its payment link, is verified only from an official link and a last-verified day, like a deadline.
+ * A material edit without that proof takes the verification away. Returns the reason for the change log.
+ */
+function payeeProof(body: Record<string, unknown>, fields: Record<string, unknown>, stored: Record<string, unknown> | null, adminId: string) {
+  const changed = stored ? changedColumns(fields, stored, PAYEE_MATERIAL) : [];
+  const newStatus = fields.status === "verified" && stored?.status !== "verified";
+  const newLink = fields.payment_url_verified === true && stored?.payment_url_verified !== true;
+  const claims = fields.status === "verified" || fields.payment_url_verified === true;
+  if (newStatus || newLink || (claims && changed.length)) {
+    const { officialUrl, lastVerifiedOn } = officialProof(body);
+    Object.assign(fields, { source_url: officialUrl, last_verified_on: lastVerifiedOn, verified_at: new Date().toISOString(), verified_by: adminId });
+    return "";
+  }
+  if (!stored || !changed.length || (stored.status !== "verified" && stored.payment_url_verified !== true)) return "";
+  if (stored.status === "verified" && !("status" in fields)) fields.status = "draft";
+  Object.assign(fields, { payment_url_verified: false, verified_at: null });
+  return `changed ${changed.join(", ")}; needs verification again`;
 }
 
 function payeeFields(body: Record<string, unknown>, creating: boolean) {
@@ -391,7 +648,7 @@ function payeeFields(body: Record<string, unknown>, creating: boolean) {
 
 export async function createPayee(adminId: string, body: Record<string, unknown>) {
   const fields: Record<string, unknown> = { ...payeeFields(body, true), updated_at: new Date().toISOString() };
-  if (fields.status === "verified") Object.assign(fields, { verified_at: new Date().toISOString(), verified_by: adminId });
+  payeeProof(body, fields, null, adminId);
   const { data, error } = await supabase.from("nomination_payees").insert(fields).select("*").single();
   if (error || !data) throw new NominationError(503, "Nominations are unavailable.", "unavailable");
   await logChange("payee", data.id as string, adminId, {}, data, "created");
@@ -403,11 +660,11 @@ export async function updatePayee(adminId: string, id: string, body: Record<stri
   const current = await supabase.from("nomination_payees").select("*").eq("id", id).maybeSingle();
   if (!current.data) throw new NominationError(404, "That payee was not found.", "not_found");
   const fields: Record<string, unknown> = { ...payeeFields(body, false), updated_at: new Date().toISOString() };
-  if (fields.status === "verified") Object.assign(fields, { verified_at: new Date().toISOString(), verified_by: adminId });
-  else if (fields.status) Object.assign(fields, { verified_at: null });
+  if (fields.status && fields.status !== "verified") fields.verified_at = null;
+  const unverified = payeeProof(body, fields, current.data, adminId);
   const { data, error } = await supabase.from("nomination_payees").update(fields).eq("id", id).select("*").single();
   if (error || !data) throw new NominationError(503, "Nominations are unavailable.", "unavailable");
-  await logChange("payee", id, adminId, current.data, data, text(body.reason));
+  await logChange("payee", id, adminId, current.data, data, unverified ? withReason(text(body.reason), unverified) : text(body.reason));
   return { payee: data };
 }
 
@@ -417,6 +674,7 @@ export async function deletePayee(adminId: string, id: string) {
     supabase.from("nomination_races").select("id").eq("payee_id", id).limit(1),
     supabase.from("nomination_deadlines").select("id").eq("payee_id", id).limit(1),
   ]);
+  if (races.error || deadlines.error) throw new NominationError(503, "Nominations are unavailable.", "unavailable");
   if (races.data?.length || deadlines.data?.length) throw new NominationError(409, "A race or deadline uses this payee.", "in_use");
   const current = await supabase.from("nomination_payees").select("*").eq("id", id).maybeSingle();
   if (!current.data) throw new NominationError(404, "That payee was not found.", "not_found");
@@ -457,6 +715,7 @@ export async function updateTrack(adminId: string, id: string, body: Record<stri
 export async function deleteTrack(adminId: string, id: string) {
   if (!isUuid(id)) throw new NominationError(404, "That track was not found.", "not_found");
   const used = await supabase.from("nomination_races").select("id").eq("track_id", id).limit(1);
+  if (used.error) throw new NominationError(503, "Nominations are unavailable.", "unavailable");
   if (used.data?.length) throw new NominationError(409, "A race uses this track.", "in_use");
   const current = await supabase.from("nomination_tracks").select("*").eq("id", id).maybeSingle();
   if (!current.data) throw new NominationError(404, "That track was not found.", "not_found");
@@ -598,7 +857,15 @@ export async function updateStaging(adminId: string, id: string, body: Record<st
 export async function promoteStaging(adminId: string, id: string) {
   if (!isUuid(id)) throw new NominationError(404, "That row was not found.", "not_found");
   const current = await supabase.from("nomination_import_staging").select("*").eq("id", id).maybeSingle();
+  if (current.error) throw new NominationError(503, "Nominations are unavailable.", "unavailable");
   if (!current.data) throw new NominationError(404, "That row was not found.", "not_found");
+  if (current.data.state === "skipped") throw new NominationError(409, "This row was skipped. Change its state before promoting it.", "staging_skipped");
+  // A row that was already promoted keeps its deadline. Promoting again never makes a second copy.
+  if (current.data.match_deadline_id) {
+    const existing = await supabase.from("nomination_deadlines").select("id,race_id").eq("id", current.data.match_deadline_id).maybeSingle();
+    if (existing.error) throw new NominationError(503, "Nominations are unavailable.", "unavailable");
+    if (existing.data) return { raceId: existing.data.race_id as string, deadlineId: existing.data.id as string };
+  }
   const normalized = (current.data.normalized ?? {}) as Record<string, string>;
   if (!text(normalized.race_name)) bad("The row has no race name.");
   const year = Number(normalized.year);
@@ -660,15 +927,15 @@ export async function promoteStaging(adminId: string, id: string) {
       label: (normalized.label ?? "").slice(0, 120),
       due_on: /^\d{4}-\d{2}-\d{2}$/.test(normalized.due_on ?? "") ? normalized.due_on : null,
       due_note: (normalized.due_note ?? "").slice(0, 120),
-      amount_cents: normalized.amount_cents ? Number(normalized.amount_cents) : null,
+      amount_cents: wholeNumber(normalized.amount_cents, 0, 100_000_000),
       deadline_basis: BASES.includes(normalized.deadline_basis) ? normalized.deadline_basis : "unknown",
-      postmark_grace_days: normalized.postmark_grace_days ? Number(normalized.postmark_grace_days) : null,
+      postmark_grace_days: wholeNumber(normalized.postmark_grace_days, 0, 30),
       latest_postmark_on: /^\d{4}-\d{2}-\d{2}$/.test(normalized.latest_postmark_on ?? "") ? normalized.latest_postmark_on : null,
       condition: CONDITIONS.includes(normalized.condition) ? normalized.condition : "always",
       how_to_pay: (normalized.how_to_pay ?? "").slice(0, 200),
       form_url: /^https:\/\//.test(normalized.form_url ?? "") ? normalized.form_url : "",
       applies_to: normalized.applies_to === "foal_crop" ? "foal_crop" : "horse",
-      foal_crop_year: normalized.foal_crop_year ? Number(normalized.foal_crop_year) : null,
+      foal_crop_year: wholeNumber(normalized.foal_crop_year, 1980, 2100),
       source_kind: "calendar_lead",
       source_url: /^https:\/\//.test(normalized.source_url ?? "") ? normalized.source_url : "",
       verification: "unverified",
@@ -678,23 +945,36 @@ export async function promoteStaging(adminId: string, id: string) {
     .select("id")
     .single();
   if (deadline.error || !deadline.data) throw new NominationError(503, "Nominations are unavailable.", "unavailable");
-  await supabase.from("nomination_import_staging").update({ state: "matched", match_race_id: raceId, match_deadline_id: deadline.data.id }).eq("id", id);
+  const marked = await supabase.from("nomination_import_staging").update({ state: "matched", match_race_id: raceId, match_deadline_id: deadline.data.id }).eq("id", id);
+  if (marked.error) throw new NominationError(503, "Nominations are unavailable.", "unavailable");
   await logChange("staging", id, adminId, current.data, { raceId, deadlineId: deadline.data.id }, "promoted to draft");
-  return { raceId, deadlineId: deadline.data.id };
+  return { raceId, deadlineId: deadline.data.id as string };
 }
 
-/** Verify a staging lead. publish:true also publishes the race, so members can see it. */
+/**
+ * Verify a staging lead. The official link and date are checked before anything is written.
+ * publish:true publishes the deadline, then publishes the race through publishRace with the same official
+ * link (or raceOfficialUrl when the race has its own page). published says whether members can now see it.
+ */
 export async function verifyStaging(adminId: string, id: string, body: Record<string, unknown>) {
+  if (!isUuid(id)) throw new NominationError(404, "That row was not found.", "not_found");
+  officialProof(body);
+  const raceProof = { officialUrl: body.raceOfficialUrl ?? body.officialUrl, lastVerifiedOn: body.lastVerifiedOn, sourceLabel: body.sourceLabel, eligibilityBreed: body.eligibilityBreed };
+  if (body.publish === true) officialProof(raceProof);
   const promoted = await promoteStaging(adminId, id);
   const verified = await verifyDeadline(adminId, promoted.deadlineId, body);
-  if (body.publish === true) {
-    const { error } = await supabase
-      .from("nomination_races")
-      .update({ status: "published", updated_at: new Date().toISOString() })
-      .eq("id", promoted.raceId);
-    if (error) throw new NominationError(503, "Nominations are unavailable.", "unavailable");
+  const result = { ...verified, raceId: promoted.raceId, published: false, publishProblem: null as string | null };
+  if (body.publish !== true) return result;
+  const race = await supabase.from("nomination_races").select("status").eq("id", promoted.raceId).maybeSingle();
+  if (race.error) throw new NominationError(503, "Nominations are unavailable.", "unavailable");
+  if (race.data?.status === "published") return { ...result, published: true };
+  try {
+    await publishRace(adminId, promoted.raceId, raceProof);
+    return { ...result, published: true };
+  } catch (err) {
+    if (err instanceof NominationError && err.status < 500) return { ...result, publishProblem: err.message };
+    throw err;
   }
-  return { ...verified, raceId: promoted.raceId, published: body.publish === true };
 }
 
 export async function listCorrections(status: string) {
@@ -752,11 +1032,18 @@ export async function adminRace(id: string) {
   const regions = (catalog.regionIds.get(id) ?? []).map((regionId) => catalog.regions.get(regionId)).filter((row): row is NonNullable<typeof row> => !!row);
   return {
     race: presentRace(race, track, regions),
-    deadlines: catalog.deadlines.filter((row) => row.race_id === id).map((row) => presentDeadline(row, undefined, undefined)),
+    deadlines: catalog.deadlines
+      .filter((row) => row.race_id === id)
+      .map((row) => ({
+        ...presentDeadline(row, undefined, undefined),
+        seedOnly: row.seed === true || isSeedId("deadline", row.id),
+        seedFilled: Array.isArray(row.seed_filled) ? row.seed_filled : [],
+      })),
   };
 }
 
 async function raceRow(raceId: string) {
+  refuseSeed("race", raceId);
   if (!isUuid(raceId)) throw new NominationError(404, "That race was not found.", "not_found");
   const { data, error } = await supabase.from("nomination_races").select("*").eq("id", raceId).maybeSingle();
   if (error) throw new NominationError(503, "Nominations are unavailable.", "unavailable");

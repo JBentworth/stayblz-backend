@@ -714,11 +714,12 @@ test("ffmpeg is FFMPEG_PATH, then PATH, then the bundled binary", () => {
     const bundled = resolveFfmpeg({ env: {}, which: () => null, staticPath: packed });
     assert.equal(bundled.source, "ffmpeg-static");
     assert.equal(bundled.path, packed);
-    assert.ok(fs.statSync(packed).mode & 0o111);
+    // Windows has no Unix execute bits in stat().mode, so these two checks only run elsewhere.
+    if (process.platform !== "win32") assert.ok(fs.statSync(packed).mode & 0o111);
     const real = resolveFfmpeg({ env: { PATH: "" }, which: () => null });
     assert.equal(real.source, "ffmpeg-static");
     assert.match(real.path, /ffmpeg-static/);
-    assert.ok(fs.statSync(real.path).mode & 0o111);
+    if (process.platform !== "win32") assert.ok(fs.statSync(real.path).mode & 0o111);
     const lines = [];
     const orig = console.log;
     console.log = (...args) => lines.push(args.join(" "));

@@ -29,7 +29,8 @@ import {
 import { notifyAfter } from "./notify";
 import { supabase } from "./supabase";
 import { isUuid } from "../middleware/stable";
-import { applyNominationSeed } from "./nominationStakesSeed";
+import { applyNominationSeed, fillSeedBreed } from "./nominationStakesSeed";
+import { dropFreshPrefix } from "./freshCache";
 import { calendarDay, paymentBlock, raceTiming } from "./nominationSeason";
 import { cleanRaceName, raceDedupeKey, trackKey } from "./nominationLabels";
 import { horseDisplayName } from "./horseDisplayName";
@@ -39,7 +40,11 @@ const NOM_STATUS = ["nominated", "considering", "late_nominated", "supplemented"
 const PAY_STATUS = ["unpaid", "planned", "mailed", "paid", "confirmed", "not_applicable", "unknown"];
 const PAY_METHOD = ["card", "ach", "check", "manual"];
 const CLOSED_PAY = ["feeCents", "stayblzFeeCents", "stripePaymentIntentId", "stripeChargeId"];
+/** Payment detail fields a client may send. A save that sends none of them is status-only and keeps the stored details. */
+const PAY_DETAILS = ["paidOn", "amountCents", "method", "reference", "note", "proofDocumentId"];
 const DONE_PAY = new Set(["paid", "confirmed", "not_applicable"]);
+/** Nothing more to pay or remind about: done, or a check is in the mail. Mailed still shows as Mailed, never Paid. */
+const NO_REMINDER_PAY = new Set([...DONE_PAY, "mailed"]);
 
 export class NominationError extends Error {
   constructor(
@@ -62,6 +67,7 @@ export function dbProblem(error: DbError) {
   const message = String(error.message ?? "");
   if (code === "42P01" || /does not exist/i.test(message)) return "missing" as const;
   if (code === "23505" || /duplicate key/i.test(message)) return "duplicate" as const;
+  if (code === "23514") return "check" as const;
   return "error" as const;
 }
 
@@ -521,22 +527,38 @@ function byRace(rows: Record<string, unknown>[]) {
 const MEMBER_CATALOG_MS = 15_000;
 let memberCatalog: { at: number; value: Catalog } | null = null;
 let memberCatalogLoad: Promise<Catalog> | null = null;
+/** Bumped by forgetNominationCaches. A read that started before an admin write is not stored. */
+let catalogGeneration = 0;
 
 export async function loadCatalog(admin: boolean): Promise<Catalog> {
   if (admin || !isProduction()) return readCatalog(admin);
   const hit = memberCatalog;
   if (hit && Date.now() - hit.at < MEMBER_CATALOG_MS) return hit.value;
   if (!memberCatalogLoad) {
-    memberCatalogLoad = readCatalog(false)
+    const generation = catalogGeneration;
+    const load: Promise<Catalog> = readCatalog(false)
       .then((value) => {
-        memberCatalog = { at: Date.now(), value };
+        if (generation === catalogGeneration) memberCatalog = { at: Date.now(), value };
         return value;
       })
       .finally(() => {
-        memberCatalogLoad = null;
+        if (memberCatalogLoad === load) memberCatalogLoad = null;
       });
+    memberCatalogLoad = load;
   }
   return memberCatalogLoad;
+}
+
+/**
+ * Forget every member-facing copy of the race list in this process: the shared catalog and the remembered
+ * /races and /my-schedule answers. Admin writes call this so a race taken offline stops showing at once.
+ */
+export function forgetNominationCaches() {
+  catalogGeneration += 1;
+  memberCatalog = null;
+  memberCatalogLoad = null;
+  dropFreshPrefix("nominations-races:");
+  dropFreshPrefix("my-schedule:");
 }
 
 async function readCatalog(admin: boolean): Promise<Catalog> {
@@ -567,7 +589,7 @@ async function readCatalog(admin: boolean): Promise<Catalog> {
       sort: Number(row.sort ?? 0),
     });
   }
-  if (!ids.length) return dedupeCatalog(applyNominationSeed(catalog));
+  if (!ids.length) return finishCatalog(catalog, admin);
   const [deadlines, links, tracks] = await Promise.all([
     inRaceIdChunks(ids, (chunk) => {
       const deadlineQuery = supabase.from("nomination_deadlines").select("*").in("race_id", chunk).limit(2000);
@@ -600,7 +622,18 @@ async function readCatalog(admin: boolean): Promise<Catalog> {
   const raceIds = new Set(catalog.races.map((race) => race.id));
   catalog.deadlines = deadlineRows.filter((row) => raceIds.has(row.race_id));
   catalog.deadlinesByRace = byRace(catalog.deadlines);
-  return dedupeCatalog(applyNominationSeed(catalog));
+  return finishCatalog(catalog, admin);
+}
+
+/**
+ * Members get one card per stakes. Admins see every database row as stored, duplicates included, so a
+ * duplicate can be found and fixed, and a deadline is never moved under another race's id. Only admins see the seed
+ * file's leads: they are unverified, and one of them must not stand in for a race that was taken offline.
+ */
+function finishCatalog(catalog: Catalog, admin: boolean): Catalog {
+  if (admin) return applyNominationSeed(catalog);
+  fillSeedBreed(catalog);
+  return dedupeCatalog(catalog);
 }
 
 function raceScore(race: Record<string, unknown>, catalog: Catalog): number {
@@ -835,7 +868,8 @@ export async function listFilters(query: Record<string, unknown> = {}) {
   let unsetBreed = 0;
   for (const race of catalog.races) {
     const raceBreed = text(race.eligibility_breed);
-    if (!raceBreed) unsetBreed += 1;
+    // A breed filled from the seed file is not stored on the race, so staff still have to set it.
+    if (!raceBreed || (Array.isArray(race.seed_filled) && race.seed_filled.includes("eligibility_breed"))) unsetBreed += 1;
     if (breed && raceBreed !== breed) continue;
     const code = raceState(catalog, race);
     const track = race.track_id ? catalog.tracks.get(race.track_id as string) : undefined;
@@ -1128,7 +1162,27 @@ export function presentPayment(row: Record<string, unknown>) {
   };
 }
 
+/**
+ * My Schedule answers are kept per person for up to 10 minutes (routes/nominations.ts, key my-schedule:<id>:...).
+ * After a write on a horse, the writer's are dropped at once, and every owner's and trainer's as soon as they're known.
+ * If that lookup fails, every schedule in this process is dropped instead. Other API processes keep theirs until they
+ * expire. Routes that give or end access to a horse drop that person's own.
+ */
+function forgetSchedules(horse: { id: string; owner_id: string }, viewer: string) {
+  dropFreshPrefix(`my-schedule:${viewer}:`);
+  dropFreshPrefix(`my-schedule:${horse.owner_id}:`);
+  const trainers = supabase.from("care_providers").select("account_id").eq("horse_id", horse.id).eq("status", "active").eq("provider_type", "trainer");
+  void Promise.all([ownerIds(horse), trainers])
+    .then(([owners, found]) => {
+      if (found.error) throw found.error;
+      for (const id of [...owners, ...(found.data ?? []).map((row) => row.account_id)]) dropFreshPrefix(`my-schedule:${id}:`);
+    })
+    .catch(() => dropFreshPrefix("my-schedule:"));
+}
+
+/** Every member write on a horse (save, paid mark, request, accepted request) tells its owners and clears their schedules. */
 function tell(horse: { id: string; owner_id: string; name: string }, actor: string, title: string, body: string) {
+  forgetSchedules(horse, actor);
   notifyAfter(async () => ({
     kind: "nomination",
     to: await ownerIds(horse),
@@ -1149,6 +1203,41 @@ async function propose(
   subject: string,
   payload: Record<string, unknown>,
 ) {
+  // One waiting request per horse, race, kind and subject (and deadline, for a paid mark). No unique index backs this,
+  // so two requests sent in the same instant could still both be stored; each is still answered on its own.
+  let query = supabase
+    .from("horse_nomination_changes")
+    .select("*")
+    .eq("horse_id", horse.id)
+    .eq("race_id", raceId)
+    .eq("kind", kind)
+    .eq("subject", subject)
+    .eq("status", "pending");
+  query = deadlineId ? query.eq("deadline_id", deadlineId) : query.is("deadline_id", null);
+  const { data: waiting, error: waitingError } = await query.limit(20);
+  if (waitingError) throwDb(waitingError);
+  if ((waiting ?? []).some((row) => row.proposed_by !== viewer)) {
+    throw new NominationError(
+      409,
+      kind === "payment"
+        ? "Another owner already asked to change this payment. Accept or decline that request first."
+        : "Another owner already asked to change this race. Accept or decline that request first.",
+      "change_waiting",
+    );
+  }
+  // The same request again (a double tap, a retry) answers with the one already waiting.
+  const same = (waiting ?? []).find((row) => samePayload(row.payload, payload));
+  if (same) return { pending: true as const, change: presentChange(same) };
+  // A new request from the same person replaces their older one for this race, so only the latest can be accepted.
+  const older = (waiting ?? []).map((row) => row.id as string);
+  if (older.length) {
+    const replaced = await supabase
+      .from("horse_nomination_changes")
+      .update({ status: "declined", decided_by: viewer, decided_at: new Date().toISOString() })
+      .in("id", older)
+      .eq("status", "pending");
+    if (replaced.error) throwDb(replaced.error);
+  }
   const { data, error } = await supabase
     .from("horse_nomination_changes")
     .insert({
@@ -1159,24 +1248,124 @@ async function propose(
       kind,
       subject,
       payload,
+      // The API's clock, like updated_at on the nominations and payments it is compared with (closedReason).
+      created_at: new Date().toISOString(),
     })
     .select("*")
     .single();
   if (error || !data) throwDb(error);
   tell(horse, viewer, "Nomination change to approve", `${horse.name}: a change is waiting for your OK.`);
+  return { pending: true as const, change: presentChange(data) };
+}
+
+function presentChange(data: Record<string, unknown>) {
   return {
-    pending: true as const,
-    change: {
-      id: data.id,
-      horseId: data.horse_id,
-      raceId: data.race_id,
-      deadlineId: data.deadline_id,
-      kind: data.kind,
-      subject: data.subject,
-      payload: data.payload,
-      createdAt: data.created_at,
-    },
+    id: data.id,
+    horseId: data.horse_id,
+    raceId: data.race_id,
+    deadlineId: data.deadline_id,
+    kind: data.kind,
+    subject: data.subject,
+    payload: data.payload,
+    createdAt: data.created_at,
   };
+}
+
+/** Postgres jsonb reorders keys, so compare with sorted keys. */
+function samePayload(stored: unknown, next: Record<string, unknown>) {
+  const sorted = (value: unknown) =>
+    JSON.stringify(
+      Object.fromEntries(Object.entries((value ?? {}) as Record<string, unknown>).sort(([a], [b]) => a.localeCompare(b))),
+    );
+  return sorted(stored) === sorted(next);
+}
+
+/**
+ * A check marked mailed can still be marked paid or confirmed after the deadline (or after the race), because the
+ * money was sent in time. This is the only change paymentBlock lets through; every other one is still refused.
+ */
+function settlesMailed(current: unknown, next: unknown) {
+  return current === "mailed" && (next === "paid" || next === "confirmed");
+}
+
+/** The stored paid mark for one horse on one deadline, or null when there is none. */
+async function currentPaymentStatus(horseId: string, raceId: string, deadlineId: string, subject: string): Promise<string | null> {
+  const nomination = await supabase
+    .from("horse_nominations")
+    .select("id")
+    .eq("horse_id", horseId)
+    .eq("race_id", raceId)
+    .eq("subject", subject)
+    .maybeSingle();
+  if (nomination.error) throwDb(nomination.error);
+  if (!nomination.data) return null;
+  const payment = await supabase
+    .from("horse_nomination_payments")
+    .select("status")
+    .eq("nomination_id", nomination.data.id as string)
+    .eq("deadline_id", deadlineId)
+    .maybeSingle();
+  if (payment.error) throwDb(payment.error);
+  return payment.data ? String(payment.data.status) : null;
+}
+
+/** Saved after the request was made. Both times come from the API's clock (saveNomination, writePayment, propose). */
+function changedSince(row: Record<string, unknown> | null | undefined, change: Record<string, unknown>) {
+  const saved = Date.parse(String(row?.updated_at ?? ""));
+  const asked = Date.parse(String(change.created_at ?? ""));
+  return Number.isFinite(saved) && Number.isFinite(asked) && saved > asked;
+}
+
+/**
+ * Why a waiting request can no longer be accepted, or null. Checked before it is accepted:
+ * a newer direct save wins over an older request, and a paid mark still needs its nomination and an open deadline.
+ */
+async function closedReason(change: Record<string, unknown>, horse: OpenHorse["horse"]): Promise<{ message: string; code: string } | null> {
+  const subject = change.subject === "expected_foal" ? "expected_foal" : "horse";
+  if (change.kind === "nomination") {
+    const current = await supabase
+      .from("horse_nominations")
+      .select("id,updated_at")
+      .eq("horse_id", horse.id)
+      .eq("race_id", String(change.race_id))
+      .eq("subject", subject)
+      .maybeSingle();
+    if (current.error) throwDb(current.error);
+    if (changedSince(current.data, change)) {
+      return { message: "This race was changed after the request was made, so the request was closed. Ask again if it's still needed.", code: "changed_since" };
+    }
+    return null;
+  }
+  const payload = (change.payload ?? {}) as Record<string, unknown>;
+  const nominationId = text(payload.nominationId);
+  const nomination = isUuid(nominationId)
+    ? await supabase.from("horse_nominations").select("id,horse_id,race_id").eq("id", nominationId).maybeSingle()
+    : { data: null, error: null };
+  if (nomination.error) throwDb(nomination.error);
+  if (!nomination.data || nomination.data.horse_id !== horse.id || nomination.data.race_id !== change.race_id) {
+    return { message: "The nomination this payment belongs to is no longer on file, so the request was closed.", code: "nomination_missing" };
+  }
+  const catalog = await loadCatalog(false);
+  const deadline = catalog.deadlines.find((row) => row.id === change.deadline_id);
+  if (!deadline || deadline.race_id !== change.race_id) {
+    return { message: "That deadline is no longer listed, so the request was closed.", code: "not_found" };
+  }
+  const race = catalog.races.find((row) => row.id === deadline.race_id);
+  const payment = await supabase
+    .from("horse_nomination_payments")
+    .select("id,status,updated_at")
+    .eq("nomination_id", nominationId)
+    .eq("deadline_id", String(change.deadline_id))
+    .maybeSingle();
+  if (payment.error) throwDb(payment.error);
+  const block = paymentBlock(race ?? {}, deadlinesFor(catalog, String(deadline.race_id)), calendarDay(deadline.due_on), utahToday());
+  if (block && !settlesMailed(payment.data?.status, payload.status)) {
+    return { message: `${block.message} The request was closed.`, code: block.code };
+  }
+  if (changedSince(payment.data, change)) {
+    return { message: "This payment was changed after the request was made, so the request was closed. Ask again if it's still needed.", code: "changed_since" };
+  }
+  return null;
 }
 
 function nominationInput(body: Record<string, unknown>, facts: HorseFacts) {
@@ -1276,7 +1465,8 @@ async function paymentInput(horseId: string, body: Record<string, unknown>) {
     if (!doc.data || doc.data.horse_id !== horseId || doc.data.deleted_at) throw new NominationError(400, "That document was not found.", "invalid");
     proof = doc.data.id as string;
   }
-  return { status, method, paidOn, amount, note, reference, proof, subject: body.subject === "expected_foal" ? "expected_foal" : "horse" };
+  const details = PAY_DETAILS.some((key) => key in body);
+  return { status, method, paidOn, amount, note, reference, proof, details, subject: body.subject === "expected_foal" ? "expected_foal" : "horse" };
 }
 
 export async function savePayment(viewer: string, horseId: string, deadlineId: string, body: Record<string, unknown>) {
@@ -1289,7 +1479,9 @@ export async function savePayment(viewer: string, horseId: string, deadlineId: s
   if (!deadline) throw new NominationError(404, "That deadline was not found.", "not_found");
   const race = catalog.races.find((row) => row.id === deadline.race_id);
   const block = paymentBlock(race ?? {}, deadlinesFor(catalog, String(deadline.race_id)), calendarDay(deadline.due_on), utahToday());
-  if (block) throw new NominationError(409, block.message, block.code);
+  if (block && !settlesMailed(await currentPaymentStatus(horseId, String(deadline.race_id), deadlineId, input.subject), input.status)) {
+    throw new NominationError(409, block.message, block.code);
+  }
   const nomination = await supabase
     .from("horse_nominations")
     .select("*")
@@ -1311,19 +1503,26 @@ async function writePayment(
   nominationId: string,
   deadlineId: string,
   viewer: string,
-  input: { status: string; method: string | null; paidOn: string | null; amount: number | null; note: string; reference: string; proof: string | null },
+  input: { status: string; method: string | null; paidOn: string | null; amount: number | null; note: string; reference: string; proof: string | null; details: boolean },
 ) {
   const existing = await supabase.from("horse_nomination_payments").select("*").eq("nomination_id", nominationId).eq("deadline_id", deadlineId).maybeSingle();
   if (existing.error) throwDb(existing.error);
   const now = new Date().toISOString();
+  // Sent details replace the stored ones (an empty value clears that field). A status-only save,
+  // such as Mark as paid on a mailed check, leaves the stored details as they are.
+  const details = input.details || !existing.data
+    ? {
+        paid_on: input.paidOn,
+        amount_cents: input.amount,
+        method: input.method,
+        reference: input.reference,
+        proof_document_id: input.proof,
+        note: input.note,
+      }
+    : {};
   const fields = {
     status: input.status,
-    paid_on: input.paidOn,
-    amount_cents: input.amount,
-    method: input.method,
-    reference: input.reference,
-    proof_document_id: input.proof,
-    note: input.note,
+    ...details,
     marked_by: viewer,
     marked_at: now,
     updated_at: now,
@@ -1333,6 +1532,38 @@ async function writePayment(
     : await supabase.from("horse_nomination_payments").insert({ nomination_id: nominationId, deadline_id: deadlineId, ...fields }).select("*").single();
   if (saved.error || !saved.data) throwDb(saved.error);
   return presentPayment(saved.data);
+}
+
+/**
+ * A check Stayblz mailed marks its own payment as mailed. Safe to repeat: a payment that is already mailed, paid,
+ * confirmed, or not applicable stays as it is, and so does one a person saved after the check went out.
+ * Stored details are kept. Nothing is written when the horse, race, and deadline don't lead to exactly one payment.
+ */
+export async function markMailedPayment(mail: { horseId: string; raceId: string; deadlineId: string; accountId: string; mailedAt: string | null }) {
+  const nominations = await supabase.from("horse_nominations").select("id").eq("horse_id", mail.horseId).eq("race_id", mail.raceId).limit(2);
+  if (nominations.error) throwDb(nominations.error);
+  // A mailing names the horse only. With both the mare and her expected foal nominated, which one it paid for is unknown.
+  if (nominations.data?.length !== 1) return;
+  const nominationId = nominations.data[0].id as string;
+  const deadline = await supabase.from("nomination_deadlines").select("id").eq("id", mail.deadlineId).eq("race_id", mail.raceId).maybeSingle();
+  if (deadline.error) throwDb(deadline.error);
+  if (!deadline.data) return;
+  const existing = await supabase.from("horse_nomination_payments").select("id,status,updated_at").eq("nomination_id", nominationId).eq("deadline_id", mail.deadlineId).maybeSingle();
+  if (existing.error) throwDb(existing.error);
+  const now = new Date().toISOString();
+  const fields = { status: "mailed", marked_by: mail.accountId, marked_at: now, updated_at: now };
+  if (existing.data) {
+    if (!["unpaid", "planned", "unknown"].includes(String(existing.data.status))) return;
+    if (Date.parse(String(existing.data.updated_at)) > Date.parse(String(mail.mailedAt))) return;
+    // The status check keeps a mark saved a moment ago, such as paid, from being overwritten.
+    const saved = await supabase.from("horse_nomination_payments").update(fields).eq("id", existing.data.id).eq("status", existing.data.status);
+    if (saved.error) throwDb(saved.error);
+  } else {
+    const saved = await supabase.from("horse_nomination_payments").insert({ nomination_id: nominationId, deadline_id: mail.deadlineId, ...fields });
+    if (saved.error) throwDb(saved.error);
+  }
+  const horse = await supabase.from("owner_horses").select("id,owner_id").eq("id", mail.horseId).maybeSingle();
+  if (horse.data) forgetSchedules({ id: horse.data.id as string, owner_id: horse.data.owner_id as string }, mail.accountId);
 }
 
 export async function listHorseNominations(viewer: string, horseId: string) {
@@ -1442,6 +1673,8 @@ async function applyChange(change: Record<string, unknown>, viewer: string, hors
     note: text(payload.note),
     reference: text(payload.reference),
     proof: payload.proof == null ? null : text(payload.proof),
+    // Proposals saved before this flag existed always replaced the details, so they still do.
+    details: payload.details !== false,
   });
   tell(horse, viewer, "Payment mark updated", `${horse.name}: ${text(payload.status).replaceAll("_", " ")}.`);
   return { payment };
@@ -1455,6 +1688,19 @@ export async function decideChange(viewer: string, horseId: string, changeId: st
   if (error) throwDb(error);
   if (!change || change.status !== "pending") throw new NominationError(409, "This change has already been answered.", "answered");
   if (accept && change.proposed_by === viewer) throw new NominationError(403, "Another owner needs to accept your change.", "not_your_decision");
+  if (accept) {
+    const reason = await closedReason(change, opened.horse);
+    if (reason) {
+      const closed = await supabase
+        .from("horse_nomination_changes")
+        .update({ status: "declined", decided_by: viewer, decided_at: new Date().toISOString() })
+        .eq("id", changeId)
+        .eq("status", "pending");
+      if (closed.error) throwDb(closed.error);
+      forgetSchedules(opened.horse, viewer);
+      throw new NominationError(409, reason.message, reason.code);
+    }
+  }
   const claimed = await supabase
     .from("horse_nomination_changes")
     .update({ status: accept ? "accepted" : "declined", decided_by: viewer, decided_at: new Date().toISOString() })
@@ -1464,7 +1710,10 @@ export async function decideChange(viewer: string, horseId: string, changeId: st
     .maybeSingle();
   if (claimed.error) throwDb(claimed.error);
   if (!claimed.data) throw new NominationError(409, "This change has already been answered.", "answered");
-  if (!accept) return { ok: true };
+  if (!accept) {
+    forgetSchedules(opened.horse, viewer);
+    return { ok: true };
+  }
   try {
     const applied = await applyChange(claimed.data, viewer, opened.horse);
     return { ok: true, ...applied };
@@ -1472,6 +1721,71 @@ export async function decideChange(viewer: string, horseId: string, changeId: st
     await supabase.from("horse_nomination_changes").update({ status: "pending", decided_by: null, decided_at: null }).eq("id", changeId);
     throw err;
   }
+}
+
+/**
+ * Pending co-owner changes on one horse, oldest first, for the horse's owners to accept or decline.
+ * Owners only (lead or accepted co-owner), the same people decideChange allows. A trainer gets 403.
+ */
+export async function listChanges(viewer: string, horseId: string) {
+  const opened = await openHorse(horseId, viewer);
+  if (opened.access.role === "provider") throw denied();
+  const { data, error } = await supabase
+    .from("horse_nomination_changes")
+    .select("id,race_id,deadline_id,proposed_by,kind,subject,payload,created_at")
+    .eq("horse_id", horseId)
+    .eq("status", "pending")
+    .order("created_at", { ascending: true })
+    .limit(100);
+  if (error) throwDb(error);
+  const rows = data ?? [];
+  const unique = (values: unknown[]) => [...new Set(values.filter((value): value is string => typeof value === "string" && !!value))];
+  const raceIds = unique(rows.map((row) => row.race_id));
+  const deadlineIds = unique(rows.map((row) => row.deadline_id));
+  const people = unique(rows.map((row) => row.proposed_by));
+  const [races, deadlines, accounts] = await Promise.all([
+    raceIds.length ? supabase.from("nomination_races").select("id,name,year").in("id", raceIds) : Promise.resolve({ data: [], error: null }),
+    deadlineIds.length
+      ? supabase.from("nomination_deadlines").select("id,label,due_on").in("id", deadlineIds)
+      : Promise.resolve({ data: [], error: null }),
+    people.length ? supabase.from("accounts").select("id,first_name,last_name").in("id", people) : Promise.resolve({ data: [], error: null }),
+  ]);
+  if (races.error) throwDb(races.error);
+  if (deadlines.error) throwDb(deadlines.error);
+  if (accounts.error) throwDb(accounts.error);
+  const raceById = new Map((races.data ?? []).map((row: Record<string, unknown>) => [String(row.id), row]));
+  const deadlineById = new Map((deadlines.data ?? []).map((row: Record<string, unknown>) => [String(row.id), row]));
+  const nameById = new Map(
+    (accounts.data ?? []).map((row: Record<string, unknown>) => [
+      String(row.id),
+      [text(row.first_name), text(row.last_name)].filter(Boolean).join(" ") || "A co-owner",
+    ]),
+  );
+  return {
+    changes: rows.map((row) => {
+      const race = raceById.get(String(row.race_id));
+      const deadline = row.deadline_id ? deadlineById.get(String(row.deadline_id)) : undefined;
+      const mine = row.proposed_by === viewer;
+      return {
+        id: row.id,
+        horseId,
+        raceId: row.race_id,
+        raceName: text(race?.name),
+        raceYear: race?.year ?? null,
+        deadlineId: row.deadline_id ?? null,
+        deadlineLabel: deadline ? text(deadline.label) : null,
+        dueOn: deadline ? day(deadline.due_on) : null,
+        kind: row.kind,
+        subject: row.subject,
+        payload: row.payload ?? {},
+        proposedBy: { id: row.proposed_by, name: mine ? "You" : nameById.get(String(row.proposed_by)) ?? "A co-owner" },
+        mine,
+        canAccept: !mine,
+        canDecline: true,
+        createdAt: row.created_at,
+      };
+    }),
+  };
 }
 
 async function pointedNameMap(viewer: string) {
@@ -1702,7 +2016,7 @@ export async function scheduleFor(viewer: string, horseId: string | null, window
   type HorseMark = {
     id: string;
     name: string;
-    status: "nominated" | "eligible" | "paid";
+    status: "nominated" | "eligible" | "paid" | "mailed";
     check?: string;
     expectedFoal?: boolean;
     foalYear?: number | null;
@@ -1733,6 +2047,7 @@ export async function scheduleFor(viewer: string, horseId: string | null, window
   const payStatus = (nominationId: string, deadlineId: string) => {
     const payment = (payments.data ?? []).find((row) => row.nomination_id === nominationId && row.deadline_id === deadlineId);
     const status = String(payment?.status ?? "unpaid");
+    if (status === "mailed") return "mailed";
     return DONE_PAY.has(status) ? "paid" : "nominated";
   };
   const stepsFor = (race: Record<string, unknown>, foalOnly: boolean) => {
@@ -1782,7 +2097,8 @@ export async function scheduleFor(viewer: string, horseId: string | null, window
       groups.set(id, group);
     }
     const key = mark.expectedFoal ? `${mark.id}:foal` : mark.id;
-    const rank = { eligible: 0, nominated: 1, paid: 2 };
+    // A check in the mail outranks a bare nomination; a paid mark outranks both.
+    const rank = { eligible: 0, nominated: 1, mailed: 2, paid: 3 };
     const previous = group.horses.get(key);
     if (!previous || rank[mark.status] >= rank[previous.status]) group.horses.set(key, mark);
   };
@@ -1921,13 +2237,18 @@ export async function scheduleFor(viewer: string, horseId: string | null, window
       deadline: group.deadline,
       eligibilitySummary: group.summary,
       eligibleHorses: horsesOn,
-      nominatedHorses: horsesOn.filter((horse) => horse.status === "nominated" || horse.status === "paid"),
+      nominatedHorses: horsesOn.filter((horse) => horse.status !== "eligible"),
       count: horsesOn.length,
-      nominatedCount: horsesOn.filter((horse) => horse.status === "nominated" || horse.status === "paid").length,
+      nominatedCount: horsesOn.filter((horse) => horse.status !== "eligible").length,
       ...(itemStatus ? { status: itemStatus } : {}),
       ...(foalHorse ? { expectedFoal: true, damName: foalHorse.damName ?? "", foalYear: foalHorse.foalYear ?? null } : {}),
-      paymentStatus: horsesOn.some((horse) => horse.status === "nominated" || horse.status === "paid")
-        ? (horsesOn.filter((horse) => horse.status !== "eligible").every((horse) => horse.status === "paid") ? "paid" : "unpaid")
+      // Paid when every nominated horse is paid; mailed when none still owes but a check is in the mail.
+      paymentStatus: horsesOn.some((horse) => horse.status !== "eligible")
+        ? horsesOn.filter((horse) => horse.status !== "eligible").every((horse) => horse.status === "paid")
+          ? "paid"
+          : horsesOn.some((horse) => horse.status === "nominated")
+            ? "unpaid"
+            : "mailed"
         : null,
       unpaid: horsesOn.some((horse) => horse.status === "nominated"),
       payeeName: text(payee?.name),
@@ -1970,7 +2291,7 @@ export async function scheduleFor(viewer: string, horseId: string | null, window
       dueOn: item.dueOn ?? item.date,
       amountCents: item.amountCents ?? null,
       status: horse.status,
-      paymentStatus: horse.status === "paid" ? "paid" : "unpaid",
+      paymentStatus: horse.status === "paid" ? "paid" : horse.status === "mailed" ? "mailed" : "unpaid",
       payable: item.payable === true && horse.status === "nominated",
       unpaid: horse.status === "nominated",
     }));
@@ -2094,4 +2415,4 @@ export async function suggestCorrection(viewer: string, body: Record<string, unk
   return { correction: { id: data.id, status: data.status, createdAt: data.created_at } };
 }
 
-export { DISCLAIMER, DONE_PAY, POINTED as pointedStatuses };
+export { DISCLAIMER, DONE_PAY, NO_REMINDER_PAY, POINTED as pointedStatuses };

@@ -6,6 +6,7 @@ import { authLimit } from "../middleware/authLimits";
 import { isUuid } from "../middleware/stable";
 import { supabase } from "../lib/supabase";
 import { notify } from "../lib/notify";
+import { dropFreshPrefix } from "../lib/freshCache";
 import { suggestIndexForOwnerHorse } from "../lib/workoutIndex";
 import { accountStore } from "../lib/accounts";
 import { siteOrigin } from "../lib/site";
@@ -470,7 +471,7 @@ myHorses.patch(
   asyncRoute(async (req, res) => {
     const horse = await leadHorse(res, req.params.id, me(req).id);
     if (!horse) return;
-    const { data: row, error } = await supabase.from("care_providers").select("id,status,access").eq("id", req.params.pid).eq("horse_id", horse.id).maybeSingle();
+    const { data: row, error } = await supabase.from("care_providers").select("id,status,access,account_id").eq("id", req.params.pid).eq("horse_id", horse.id).maybeSingle();
     if (error) return unavailable(res, error);
     if (!row || row.status === "ended" || row.status === "declined") return notFound(res, "That provider");
     const end = req.body?.end === true || req.body?.status === "ended";
@@ -493,6 +494,7 @@ myHorses.patch(
     if (!Object.keys(patch).length) return res.status(400).json({ error: "Nothing to change." });
     const { data, error: updateError } = await supabase.from("care_providers").update(patch).eq("id", row.id).select("id,status,access,default_payer").single();
     if (updateError || !data) return unavailable(res, updateError);
+    if (row.account_id) dropFreshPrefix(`my-schedule:${row.account_id}:`);
     await logActivity(
       horse.id,
       me(req).id,
@@ -684,6 +686,7 @@ async function acceptInvite(res: Response, row: any, viewer: string) {
     .eq("id", row.id)
     .eq("status", "pending");
   if (error) return unavailable(res, error);
+  dropFreshPrefix(`my-schedule:${viewer}:`);
   await logActivity(horse.id, viewer, "accepted", `Accepted as ${row.provider_type}`);
   notify({ kind: "care", to: [row.created_by], actor: viewer, title: "Invite accepted", body: `{actor} accepted ${horse.name}.`, link: `/community/horses/${horse.id}`, ref: `care-accept:${row.id}` });
   res.json({ ok: true, horseId: horse.id, providerType: row.provider_type });

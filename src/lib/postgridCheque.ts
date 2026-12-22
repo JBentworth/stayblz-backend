@@ -29,6 +29,12 @@ export type ChequeResult = {
   trackingNumber: string | null;
 };
 
+/** PostGrid certainly made no check in this try. Any other error leaves it unknown, and an unknown check is never refunded. */
+export class ChequeNotCreated extends Error {}
+
+/** Answers that refuse the request itself. Not 409 or 429, a server error, or a success without an id. */
+const REFUSED = [400, 401, 403, 404, 422];
+
 type FetchLike = typeof fetch;
 
 export function postgridConfig(env: NodeJS.ProcessEnv = process.env) {
@@ -45,7 +51,7 @@ export function postgridConfig(env: NodeJS.ProcessEnv = process.env) {
 
 export async function createPostgridCheque(input: ChequeRequest, fetchImpl: FetchLike = fetch, env: NodeJS.ProcessEnv = process.env): Promise<ChequeResult> {
   const config = postgridConfig(env);
-  if (!config.ready) throw new Error("PostGrid is not configured.");
+  if (!config.ready) throw new ChequeNotCreated("PostGrid is not configured.");
   const pdf = await letterPdf({
     horse: input.horseName,
     race: input.raceName,
@@ -53,6 +59,8 @@ export async function createPostgridCheque(input: ChequeRequest, fetchImpl: Fetc
     amount: input.amountLabel,
     payee: input.payee,
     formPdf: input.formPdf,
+  }).catch(() => {
+    throw new ChequeNotCreated("The letter couldn't be made.");
   });
   const body = new FormData();
   body.set("bankAccount", config.bankAccountId);
@@ -82,7 +90,8 @@ export async function createPostgridCheque(input: ChequeRequest, fetchImpl: Fetc
     throw new Error("PostGrid could not be reached.");
   }
   const json = (await response.json().catch(() => null)) as { id?: string; status?: string; imbStatus?: string; trackingNumber?: string; error?: { message?: string } } | null;
-  if (!response.ok || !json?.id) throw new Error("PostGrid did not accept the cheque.");
+  if (REFUSED.includes(response.status)) throw new ChequeNotCreated(`PostGrid refused the cheque (${response.status}).`);
+  if (!response.ok || !json?.id) throw new Error(`PostGrid's answer doesn't say whether the cheque was made (${response.status}).`);
   return {
     id: json.id,
     status: json.status ?? null,

@@ -466,16 +466,25 @@ export async function weekFacts(userId: string, now = Date.now()): Promise<strin
       .limit(40);
     const nomRows = (noms ?? []) as { horse_id: string; race_id: string }[];
     if (nomRows.length) {
-      const { data: deadlines } = await supabase
-        .from("nomination_deadlines")
-        .select("race_id,label,due_on,status")
-        .in("race_id", [...new Set(nomRows.map((row) => row.race_id))])
+      // The same rule as the calendar: a race taken offline, or a deadline nobody verified, is not reported.
+      const { data: races } = await supabase
+        .from("nomination_races")
+        .select("id,name")
+        .in("id", [...new Set(nomRows.map((row) => row.race_id))])
         .eq("status", "published")
-        .gte("due_on", today)
-        .lte("due_on", ahead)
         .limit(40);
-      const { data: races } = await supabase.from("nomination_races").select("id,name").in("id", [...new Set(nomRows.map((row) => row.race_id))]).limit(40);
       const raceName = new Map(((races ?? []) as { id: string; name: string }[]).map((race) => [race.id, race.name]));
+      const { data: deadlines } = raceName.size
+        ? await supabase
+            .from("nomination_deadlines")
+            .select("race_id,label,due_on,status")
+            .in("race_id", [...raceName.keys()])
+            .eq("status", "published")
+            .eq("verification", "verified")
+            .gte("due_on", today)
+            .lte("due_on", ahead)
+            .limit(40)
+        : { data: [] };
       for (const deadline of (deadlines ?? []) as { race_id: string; label: string; due_on: string }[]) {
         const nom = nomRows.find((row) => row.race_id === deadline.race_id);
         if (!nom || !deadline.due_on) continue;

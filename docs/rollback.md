@@ -642,9 +642,11 @@ pm2 reload ecosystem.config.cjs --update-env
 pm2 save
 ```
 
+Before going back to an API without the co-owner request `details` flag, have owners accept or decline every waiting request (`select count(*) from horse_nomination_changes where status = 'pending'`). The older API ignores the flag, so accepting a status-only request there clears the saved payment details.
+
 ## Nomination bulk verify and search
 
-`NOMINATIONS_BULK_VERIFY` is off unless it is exactly `on`. Off means a signed-in admin gets 404 from `GET /api/admin/nominations/drafts`, `POST /api/admin/nominations/verify-bulk`, and `POST /api/admin/nominations/unverify-bulk`. `GET /api/features` reports `nominationsBulkVerify: false`. Member search (`GET /api/nominations/races` and `GET /api/nominations/filters`) stays with the nominations calendar flag. Set the bulk line to `off` or delete it, then reload:
+`NOMINATIONS_BULK_VERIFY` is off unless it is exactly `on`. Off means a signed-in admin gets 404 from `GET /api/admin/nominations/drafts`, `POST /api/admin/nominations/verify-bulk`, `POST /api/admin/nominations/unverify-bulk`, and `GET /api/admin/nominations/verify-batches`. `GET /api/features` reports `nominationsBulkVerify: false`. Member search (`GET /api/nominations/races` and `GET /api/nominations/filters`) stays with the nominations calendar flag. Set the bulk line to `off` or delete it, then reload:
 
 ```
 cd ~/stayblz-backend
@@ -658,7 +660,7 @@ The tables can stay. They are additive. To remove them, with Jason's approval, a
 
 ## Nomination mail
 
-`FEATURE_NOMINATION_MAIL` is off unless it is exactly `on`. Missing, empty, `ON`, or `true` leaves it off. `GET /api/features` reports `nominationMail`. While it is off, a signed-in caller gets 404 from `GET /api/nominations/mail/quote`, `POST /api/nominations/mail`, `GET /api/nominations/mail/:id`, the PostGrid webhook, and `GET /api/admin/nominations/mailings`. No charge is opened and no cheque is created.
+`FEATURE_NOMINATION_MAIL` is off unless it is exactly `on`. Missing, empty, `ON`, or `true` leaves it off. `GET /api/features` reports `nominationMail`. While it is off, a signed-in caller gets 404 from `GET /api/nominations/mail/quote`, `POST /api/nominations/mail`, `GET /api/nominations/mail/:id`, the PostGrid and Stripe webhooks, and `GET /api/admin/nominations/mailings`. No charge is opened and no cheque is created.
 
 Turn it on by hand with `.github/workflows/nomination-mail-flag-on.yml` (`Turn on nomination mail`). To turn it off, run `.github/workflows/nomination-mail-flag-off.yml` (`Turn off nomination mail`), or set `FEATURE_NOMINATION_MAIL` to anything other than `on`, or delete it, and reload:
 
@@ -669,6 +671,25 @@ pm2 save
 ```
 
 `POSTGRID_API_KEY` and `POSTGRID_BANK_ACCOUNT_ID` stay in the server environment. They are not in this repo. Delete those lines to stop new cheques. `POSTGRID_WEBHOOK_SECRET` checks the PostGrid signature. Without it, the webhook answers 400 and changes nothing.
+
+### Stripe webhook
+
+Stripe tells `POST /api/nominations/mail/stripe` that a checkout was paid, so the check goes out even when the member never opens the status page again. No migration is needed. Set it up before the flag is turned on:
+
+1. Deploy this API with `FEATURE_NOMINATION_MAIL` still off.
+2. In Stripe, in the same account and mode as the server's `STRIPE_SECRET_KEY`, add a webhook for `https://<api>/api/nominations/mail/stripe` with exactly these events: `checkout.session.completed`, `checkout.session.async_payment_succeeded`, `checkout.session.async_payment_failed`. Nomination mail accepts test keys only.
+3. Put that webhook's signing secret in the server's `.env` as `STRIPE_NOMINATION_WEBHOOK_SECRET`, then reload as above. It is not the secret of the billing webhook.
+4. While the flag is off, the address answers 404. Once it is on, an unsigned request answers 400, and Stripe's own deliveries answer 200. 503 means the secret is missing or malformed, or the event and `STRIPE_SECRET_KEY` are from different modes. The log says which. The server also warns at start when mail is on without a good secret.
+
+Locally: `stripe listen --forward-to localhost:4000/api/nominations/mail/stripe`, with the secret it prints.
+
+200 means done or nothing to do. 500 means not finished. Stripe sends the event again after any answer but 200: for up to three days in live mode, three times over a few hours in a sandbox. Repeats are safe. A refund that stopped partway is finished by a later run after 30 minutes, from a Stripe retry or when the member opens the status page.
+
+A check is different. PostGrid gets up to three tries within two minutes, with one key and an identical letter. The payment is refunded only when every try was clearly refused (400, 401, 403, 404, 422, or no PostGrid settings). If any try was unclear, or the run stopped, the mailing stays `mailing` with no `postgrid_id`: it is not refunded and not sent again, because how long PostGrid remembers a key has not been confirmed. The log says `UNCERTAIN whether a check was made`, or `check made but not saved` with PostGrid's id. Staff look for the check in PostGrid by its amount, payee, and memo (horse and race), then either save its id on the mailing or refund the payment in Stripe.
+
+Look in the log for `payment time not confirmed; mailing held`. When Stripe has no payment time that can be trusted, such as for a bank payment, that mailing stays `paid` with no check and no refund until someone settles it by hand.
+
+Before turning the flag off, check for mailings still `paid` or `mailing`. They wait while it is off, and Stripe stops retrying after the time above.
 
 The table can stay. To remove it, with Jason's approval, after the flag is off and these routes are no longer deployed: apply `migrations/202612250004_nomination_mailings.down.sql`. It drops `nomination_mailings`. It does not delete horses, races, payees, or other payments.
 
@@ -689,6 +710,28 @@ The tables can stay. To remove them, with Jason's approval, after both flags are
 ## Nomination reminder leads
 
 `nomination_reminder_prefs.days_before` may include 2 and 0 as well as 14, 7, and 1. The column default is still `{14,7,1}`. Sent payment reminders may use steps `d2` and `d0`. To put the old check back, with Jason's approval, after this API is no longer deployed: apply `migrations/202612240001_nomination_reminder_days.down.sql`. It removes 2 and 0 from stored lists, deletes `d2` and `d0` sent rows, and restores the 14, 7, and 1 check. It does not delete accounts or nominations.
+
+## Nomination publish guard (Stage 1 safety fix)
+
+No flag. Migration `migrations/202612250007_nomination_publish_guard.sql` adds a trigger on `nomination_races` and `nomination_deadlines` that refuses to save a row as published without an official source, an `https` source link, and a last-verified day (and, for a deadline, `verification` `verified`). It makes `nomination_bulk_verify` review only and changes `nomination_bulk_unverify` to take one batch id. It changes no rows. Rows published before it stay as they are. Before applying it, run the read-only checks in `docs/nominations-api.md` (Bulk verify, "Before applying 202612250007").
+
+The API enforces these rules by itself, and the guard backs them up in the database. Deploy the API first, then apply the migration:
+
+1. Confirm `NOMINATIONS_BULK_VERIFY` is off. Leave it off until step 5 passes.
+2. Run the three read-only checks in `docs/nominations-api.md` ("Before applying 202612250007") and record the results for the legacy-record decision.
+3. Deploy the Stage 1 API and website together, then reload. Until the migration is applied, only exact-batch undo answers 503, because it calls `nomination_bulk_unverify(uuid, uuid, boolean)`, which the migration adds.
+4. With approval, apply `migrations/202612250007_nomination_publish_guard.sql` by hand. It runs as one transaction. If it fails, nothing changes and the API keeps working.
+5. Run the smoke checks. Turn `NOMINATIONS_BULK_VERIFY` on afterwards only if an admin needs exact-batch undo. A real bulk verify stays refused.
+
+Do not apply the migration before the API. The previous API is not written for the guard: its staging verify can publish a deadline and then fail with 503 when publishing the race, and its bulk verify and undo fail.
+
+To roll back, with Jason's approval:
+
+1. Turn `NOMINATIONS_BULK_VERIFY` off and keep it off for as long as Stage 1 is rolled back.
+2. Apply `migrations/202612250007_nomination_publish_guard.down.sql`. It runs as one transaction. It removes both triggers and their functions and puts back the bulk verify and undo functions exactly as `202612230001` made them. It does not change races, deadlines, documents, batches, or the change log. The Stage 1 API keeps working; only exact-batch undo answers 503.
+3. If the code must go back too, deploy the previous API and website and reload.
+
+The rollback file restores the old bulk verify, which publishes without an official source. The previous API can run it, so the bulk flag must stay off while rolled back. Roll back the migration before the code, not after: the previous API on the guarded database gives admins errors and partial staging verifies.
 
 ## Nomination schedule markers
 
@@ -744,7 +787,7 @@ The horse page and the My horses list read their rows together instead of one af
 
 ## Meetings and schedule memory
 
-No flag and no migration. `GET /api/stayblz-data/formfav/meetings` remembers each day's public meetings in the API process for 24 hours. When every FormFav call for that request fails, the last good day is sent with `stale: true`. A day that has never succeeded still answers 503. Odds and prices are not in that memory. `GET /api/nominations/my-schedule` remembers each member's answer for 60 seconds and sends it while a refresh runs. The race list it reads is the catalog memory already used by the calendar.
+No flag and no migration. `GET /api/stayblz-data/formfav/meetings` remembers each day's public meetings in the API process for 24 hours. When every FormFav call for that request fails, the last good day is sent with `stale: true`. A day that has never succeeded still answers 503. Odds and prices are not in that memory. `GET /api/nominations/my-schedule` remembers each member's answer for 60 seconds, then sends it while a refresh runs, for at most 10 minutes. It is dropped when that person gains or loses access to a horse. The race list it reads is the catalog memory already used by the calendar.
 
 To roll back, deploy the previous API commit and reload. The remembered answers go away with the process. No table changes.
 

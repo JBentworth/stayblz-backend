@@ -54,9 +54,11 @@ function keep<T>(key: string, value: T) {
 function start<T>(key: string, load: () => Promise<T>): Promise<T> {
   const running = inflight.get(key) as Promise<T> | undefined;
   if (running) return running;
-  const work = load().then(
+  const work: Promise<T> = load().then(
     (value) => {
-      keep(key, value);
+      // Stored only while this load is still the current one for the key. dropFreshPrefix (or a newer load after
+      // it) replaces it, so a read that started before a write can't put the old answer back.
+      if (inflight.get(key) === work) keep(key, value);
       return value;
     },
     (error) => {
@@ -64,10 +66,10 @@ function start<T>(key: string, load: () => Promise<T>): Promise<T> {
     },
   );
   inflight.set(key, work);
-  work.then(
-    () => inflight.delete(key),
-    () => inflight.delete(key),
-  );
+  const done = () => {
+    if (inflight.get(key) === work) inflight.delete(key);
+  };
+  work.then(done, done);
   return work;
 }
 
@@ -117,9 +119,16 @@ export function clearFreshCache() {
   inflight.clear();
 }
 
+/**
+ * Forget saved answers under a prefix, and any load for them still running: that load's answer is not stored, and
+ * the next caller starts a fresh load instead of joining it.
+ */
 export function dropFreshPrefix(prefix: string) {
   for (const key of [...slots.keys()]) {
     if (key.startsWith(prefix)) slots.delete(key);
+  }
+  for (const key of [...inflight.keys()]) {
+    if (key.startsWith(prefix)) inflight.delete(key);
   }
 }
 

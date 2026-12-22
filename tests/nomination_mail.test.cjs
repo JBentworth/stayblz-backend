@@ -17,6 +17,7 @@ const features = require("../dist/lib/features");
 const mail = require("../dist/lib/nominationMail");
 const routes = require("../dist/routes/nominationMail");
 const auth = require("../dist/middleware/auth");
+const { ChequeNotCreated, createPostgridCheque } = require("../dist/lib/postgridCheque");
 
 const owner = "a1111111-1111-4111-8111-111111111111";
 const horse = "11111111-1111-4111-8111-111111111111";
@@ -70,6 +71,15 @@ function memory() {
       rows[index] = row;
       return row;
     },
+    async move(row, from) {
+      const index = rows.findIndex((item) => item.id === row.id && item.status === from.status);
+      // Nothing in these tests is ever left idle.
+      if (index < 0 || from.idleBefore) return null;
+      if (from.refundedAt === null && rows[index].refundedAt) return null;
+      if (from.postgridId === "" && rows[index].postgridId) return null;
+      rows[index] = { ...row };
+      return rows[index];
+    },
     async get(id) {
       return rows.find((row) => row.id === id) ?? null;
     },
@@ -98,6 +108,15 @@ function charger() {
     },
     async paid(ref) {
       return ref === "cs_test_session";
+    },
+    async paidAt() {
+      return new Date().toISOString();
+    },
+    async state() {
+      return "open";
+    },
+    async expire() {
+      throw new Error("no checkout is replaced in these tests");
     },
     async refund() {
       refunds += 1;
@@ -129,7 +148,7 @@ before(async () => {
     charger: charger(),
     sender: async (input) => {
       cheques.push(input);
-      if (input.raceName === "Boom") throw new Error("PostGrid did not accept the cheque.");
+      if (input.raceName === "Boom") throw new ChequeNotCreated("PostGrid refused the cheque (400).");
       return { id: "cheque_test", status: "ready", imbStatus: null, trackingNumber: null };
     },
     wait: async () => {},
@@ -227,6 +246,87 @@ test("a failed cheque is retried and then refunded, and the cheque amount is onl
   assert.equal(new Set(attempts.map((item) => item.idempotencyKey)).size, 1);
   assert.equal(attempts[0].nominationCents, 25000);
   assert.ok(attempts.every((item) => item.idempotencyKey === "nomination-mail:" + started.data.mailingId));
+});
+
+const chequeRequest = {
+  idempotencyKey: "nomination-mail:one",
+  nominationCents: 25000,
+  payee: "Payee",
+  line1: "1 Track Road",
+  line2: "",
+  city: "Cypress",
+  state: "CA",
+  zip: "90630",
+  horseName: "Fast Colt",
+  raceName: "Two Year Old",
+  ownerName: "Ada Owner",
+  amountLabel: "$250.00",
+  formPdf: null,
+};
+const chequeEnv = { POSTGRID_API_KEY: "test-only", POSTGRID_BANK_ACCOUNT_ID: "bank_test" };
+
+test("only a clear refusal from PostGrid counts as no cheque made", async () => {
+  const failure = async (answer, env = chequeEnv) => {
+    try {
+      await createPostgridCheque(chequeRequest, answer, env);
+    } catch (error) {
+      return error;
+    }
+    return assert.fail("the cheque should have failed");
+  };
+  for (const status of [400, 401, 403, 404, 422]) {
+    assert.ok((await failure(async () => Response.json({ error: {} }, { status }))) instanceof ChequeNotCreated, String(status));
+  }
+  let asked = 0;
+  const unset = await failure(async () => {
+    asked += 1;
+    return Response.json({ id: "cheque" });
+  }, {});
+  assert.ok(unset instanceof ChequeNotCreated, "nothing is sent without the PostGrid settings");
+  assert.equal(asked, 0);
+  const unknown = {
+    lost: async () => {
+      throw new Error("socket closed");
+    },
+    unreadable: async () => new Response("<html>", { status: 200 }),
+    "no id": async () => Response.json({}),
+  };
+  for (const status of [408, 409, 429, 500, 502, 503]) unknown[status] = async () => Response.json({ error: {} }, { status });
+  for (const [name, answer] of Object.entries(unknown)) {
+    assert.ok(!((await failure(answer)) instanceof ChequeNotCreated), `${name}: a cheque may have been made`);
+  }
+});
+
+test("a cheque tried again sends the same key, fields, and letter", async () => {
+  const form = await math.letterPdf({ horse: "Form", race: "Form", owner: "", amount: "", payee: "", formPdf: null });
+  const sent = [];
+  const answer = async (_url, options) => {
+    const fields = {};
+    for (const [name, value] of options.body) fields[name] = typeof value === "string" ? value : Buffer.from(await value.arrayBuffer()).toString("base64");
+    sent.push({ key: options.headers["Idempotency-Key"], fields });
+    return Response.json({ id: "cheque" });
+  };
+  await createPostgridCheque({ ...chequeRequest, formPdf: form }, answer, chequeEnv);
+  // PDF dates are to the second.
+  await new Promise((resolve) => setTimeout(resolve, 1100));
+  await createPostgridCheque({ ...chequeRequest, formPdf: form }, answer, chequeEnv);
+  assert.ok(sent[0].fields.letterPDF.length > 100);
+  assert.deepEqual(sent[1], sent[0]);
+});
+
+test("nomination mail names a missing or malformed webhook secret and never shows it", () => {
+  const good = "whsec_nominationtestsecret";
+  const shared = "whsec_billingtestsecret";
+  const read = (env) => mail.mailWebhookSecret(env);
+  assert.deepEqual(read({ NODE_ENV: "production", STRIPE_NOMINATION_WEBHOOK_SECRET: good }), { secret: good, problem: null });
+  assert.deepEqual(read({ NODE_ENV: "production" }), { secret: null, problem: "STRIPE_NOMINATION_WEBHOOK_SECRET is missing" });
+  assert.equal(read({ NODE_ENV: "production", STRIPE_WEBHOOK_SECRET: shared }).secret, null, "production never uses the billing secret");
+  assert.equal(read({ RENDER: "true", STRIPE_WEBHOOK_SECRET: shared }).secret, null);
+  assert.deepEqual(read({ NODE_ENV: "development", STRIPE_WEBHOOK_SECRET: shared }), { secret: shared, problem: "STRIPE_NOMINATION_WEBHOOK_SECRET is missing" });
+  const bad = read({ NODE_ENV: "development", STRIPE_NOMINATION_WEBHOOK_SECRET: "sk_test_wrongvalue", STRIPE_WEBHOOK_SECRET: shared });
+  assert.equal(bad.secret, null, "a malformed secret is not quietly replaced");
+  assert.match(bad.problem, /^STRIPE_NOMINATION_WEBHOOK_SECRET isn't/);
+  assert.ok(!bad.problem.includes("wrongvalue"));
 });
 
 test("a signed PostGrid webhook moves the cheque forward", async () => {

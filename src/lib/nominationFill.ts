@@ -166,7 +166,7 @@ async function detailsPage(facts: FillFacts, cover: CoverSheet, signature: Buffe
   const font = await pdf.embedFont(StandardFonts.Helvetica);
   const lines = [
     "Nomination details",
-    "These facts were typed from the horse and the owner's profile. Card numbers and tax ids are left blank.",
+    "From the horse and owner's profiles and what was typed on Review. Card numbers and tax ids are left blank.",
     `Horse: ${facts.horseName}`,
     `Sire: ${facts.sire}`,
     `Dam: ${facts.dam}`,

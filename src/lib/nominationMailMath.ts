@@ -211,7 +211,8 @@ function line(value: string) {
 
 /** Cover page, then the official form when we have its PDF. */
 export async function letterPdf(input: { horse: string; race: string; owner: string; amount: string; payee: string; formPdf: Buffer | null }) {
-  const doc = await PDFDocument.create();
+  // No creation date inside the file, so a check tried again sends exactly the same letter.
+  const doc = await PDFDocument.create({ updateMetadata: false });
   const page = doc.addPage();
   const font = await doc.embedFont(StandardFonts.Helvetica);
   const rows = [
