@@ -1223,6 +1223,8 @@ async function loadStoredRunnerFacts(
     }
     if (!facts.sex && !facts.dam && !facts.damSire && !facts.breeder && !facts.ownBlackType && !facts.damBlackType && !facts.sire) continue;
     found.set(key, facts);
+    const compact = horseNameKey(runner.name);
+    if (compact && compact !== key) found.set(compact, facts);
   }
   return found;
 }
