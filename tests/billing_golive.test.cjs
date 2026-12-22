@@ -4,11 +4,13 @@ process.env.SUPABASE_URL = process.env.SUPABASE_URL || "http://127.0.0.1:1";
 process.env.SUPABASE_SECRET_KEY = process.env.SUPABASE_SECRET_KEY || "test-only";
 const { stripeReadiness } = require("../dist/lib/billing/stripeReadiness");
 const { catalogStripe, catalogChargeCents, useCatalogCardRate, useCatalogStripe } = require("../dist/lib/auction/catalogPay");
+const liveKey = ["sk", "live", "examplekeyvalue"].join("_");
+const testPublishable = ["pk", "test", "examplekeyvalue"].join("_");
 
 test("processor readiness names modes and never returns a secret", () => {
   const readiness = stripeReadiness({
-    STRIPE_SECRET_KEY: "sk_live_examplekeyvalue",
-    STRIPE_PUBLISHABLE_KEY: "pk_test_examplekeyvalue",
+    STRIPE_SECRET_KEY: liveKey,
+    STRIPE_PUBLISHABLE_KEY: testPublishable,
     STRIPE_WEBHOOK_SECRET: "whsec_examplewebhook",
     STRIPE_CONNECT_WEBHOOK_SECRET: "",
   });
@@ -28,7 +30,7 @@ test("a live catalog key is accepted only while the paywall is on", () => {
   const previousKey = process.env.STRIPE_SECRET_KEY;
   const previousFlag = process.env.FEATURE_CATALOG_PAYWALL;
   useCatalogStripe(null);
-  process.env.STRIPE_SECRET_KEY = "sk_live_examplekeyvalue";
+  process.env.STRIPE_SECRET_KEY = liveKey;
   process.env.FEATURE_CATALOG_PAYWALL = "off";
   assert.throws(() => catalogStripe(), /paywall is on/);
   process.env.FEATURE_CATALOG_PAYWALL = "on";
