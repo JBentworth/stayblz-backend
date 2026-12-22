@@ -4,8 +4,10 @@ import { KEENELAND_JANUARY } from "./auction/keenelandJanuary";
 import { loadHipAnalysisGround } from "./stayblzAiHipAnalysis";
 import {
   hipAnalysisGeminiOn,
+  hipGeminiSpendAvailable,
   instantHipGeminiAnalysis,
   readHipGeminiCache,
+  recordHipGeminiSpend,
   researchHipSections,
   type HipGeminiFacts,
 } from "./hipAnalysisGemini";
@@ -22,7 +24,7 @@ const ESTIMATED_USD_PER_HIP = 0.12;
 
 function prewarmOn() {
   if (process.env.NODE_ENV === "test") return false;
-  if ((process.env.HIP_ANALYSIS_PREWARM ?? "on").trim() === "off") return false;
+  if ((process.env.HIP_ANALYSIS_PREWARM ?? "off").trim() !== "on") return false;
   return hipAnalysisGeminiOn();
 }
 
@@ -115,9 +117,16 @@ export async function prewarmKeenelandJanuaryHips() {
         skipped += 1;
         continue;
       }
+      if (!hipGeminiSpendAvailable()) {
+        console.log("[hip-ai] cache warm stopped: the daily Gemini spend cap was reached.");
+        skipped += listed.data.length - warmed - skipped;
+        break;
+      }
       const live = await researchHipSections(facts, instantHipGeminiAnalysis(facts));
-      if (live?.sectionsFound) warmed += 1;
-      else skipped += 1;
+      if (live?.sectionsFound) {
+        warmed += 1;
+        recordHipGeminiSpend();
+      } else skipped += 1;
     } catch {
       skipped += 1;
     }

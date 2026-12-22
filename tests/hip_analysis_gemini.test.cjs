@@ -271,6 +271,12 @@ describe("Gemini hip analysis parsing", () => {
     assert.match(partial.raceRecord, /Unraced/);
   });
 
+  test("boot-time cache warm stays off unless the flag is exactly on", () => {
+    const source = fs.readFileSync("src/lib/hipAnalysisPrewarm.ts", "utf8");
+    assert.match(source, /HIP_ANALYSIS_PREWARM \?\? "off"/);
+    assert.match(source, /!== "on"/);
+  });
+
   test("the flag stays off unless it is exactly on", () => {
     const previous = process.env.HIP_ANALYSIS_GEMINI;
     delete process.env.HIP_ANALYSIS_GEMINI;
@@ -425,6 +431,38 @@ describe("Gemini hip analysis route", { concurrency: 1 }, () => {
     assert.equal(second.data.usage.creditsUsedThisRun, 0);
     assert.equal(geminiCalls, 4);
     assert.equal(grokCalls, 0);
+    const cacheStarted = Date.now();
+    const third = await call("/api/ai/hip-analysis", {
+      saleId,
+      hipNumber: "6",
+      horseName: "Hip 6",
+      sire: "Jackie's Warrior",
+      dam: "Heavenly Tap",
+    });
+    assert.equal(third.status, 200, JSON.stringify(third.data));
+    assert.equal(third.data.cached, true);
+    assert.equal(Date.now() - cacheStarted < 300, true);
+    assert.equal(geminiCalls, 4);
+  });
+
+  test("the daily spend cap returns catalog sections and a try-later line", async () => {
+    process.env.HIP_ANALYSIS_GEMINI = "on";
+    process.env.HIP_ANALYSIS_GEMINI_DAILY_USD_CAP = "0";
+    gemini.clearHipGeminiMemoryCache();
+    geminiCalls = 0;
+    const capped = await call("/api/ai/hip-analysis", {
+      hipNumber: "8",
+      horseName: "Capped Hip",
+      sire: "Jackie's Warrior",
+      dam: "Heavenly Tap",
+      catalogPageText: catalogText,
+    });
+    assert.equal(capped.status, 200, JSON.stringify(capped.data));
+    assert.equal(capped.data.source, "catalog");
+    assert.match(capped.data.tryLater, /Try later/);
+    assert.match(capped.data.pedigreeRundown, /Jackie's Warrior|Heavenly Tap|Capped Hip/);
+    assert.equal(geminiCalls, 0);
+    delete process.env.HIP_ANALYSIS_GEMINI_DAILY_USD_CAP;
   });
 
   test("a failed Gemini call falls back to the on-file analysis with no Gemini error text", async () => {

@@ -16,7 +16,10 @@ const GEMINI_NOT_FOUND_FALLBACK = "gemini-3.5-flash-lite";
 const DEFAULT_TIMEOUT_MS = 40_000;
 const DEFAULT_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const DEFAULT_USER_HOURLY_CAP = 12;
+const DEFAULT_DAILY_USD_CAP = 3;
+const ESTIMATED_USD_PER_HIP = 0.12;
 const MEMORY_CACHE_MAX = 400;
+const TRY_LATER = "Gemini research is paused for today. Try later.";
 
 export type HipGeminiCitation = { label: string; url: string };
 
@@ -105,6 +108,8 @@ type MemoryEntry = { analysis: HipGeminiAnalysis; expires: number };
 const memoryCache = new Map<string, MemoryEntry>();
 const inflight = new Map<string, Promise<HipGeminiAnalysis | null>>();
 const userHour = new Map<string, { hour: string; count: number }>();
+let spendDay = "";
+let spendUsd = 0;
 
 /** Loose object check. Gemini field types are normalized in parseHipGeminiJson. */
 export const hipGeminiSchema = z.record(z.string(), z.unknown());
@@ -147,6 +152,42 @@ function cacheTtlMs() {
 function userHourlyCap() {
   const raw = envNumber("HIP_ANALYSIS_GEMINI_USER_HOURLY_CAP");
   return raw != null && raw >= 0 && raw <= 200 ? raw : DEFAULT_USER_HOURLY_CAP;
+}
+
+function dailyUsdCap() {
+  const raw = envNumber("HIP_ANALYSIS_GEMINI_DAILY_USD_CAP");
+  return raw != null && raw >= 0 && raw <= 100 ? raw : DEFAULT_DAILY_USD_CAP;
+}
+
+function utcDay(now = Date.now()) {
+  return new Date(now).toISOString().slice(0, 10);
+}
+
+function rollSpendDay() {
+  const day = utcDay();
+  if (spendDay === day) return;
+  spendDay = day;
+  spendUsd = 0;
+}
+
+export function hipGeminiTryLaterMessage() {
+  return TRY_LATER;
+}
+
+export function hipGeminiSpendAvailable() {
+  rollSpendDay();
+  return spendUsd < dailyUsdCap();
+}
+
+export function recordHipGeminiSpend(usd = ESTIMATED_USD_PER_HIP) {
+  rollSpendDay();
+  spendUsd += Math.max(0, usd);
+  console.log(`[hip-ai] daily spend about $${spendUsd.toFixed(2)} of $${dailyUsdCap().toFixed(2)}`);
+}
+
+export function clearHipGeminiSpend() {
+  spendDay = "";
+  spendUsd = 0;
 }
 
 function hourStamp(now = Date.now()) {
@@ -801,15 +842,21 @@ async function dbSet(key: string, facts: HipGeminiFacts, analysis: HipGeminiAnal
 }
 
 export async function readHipGeminiCache(facts: HipGeminiFacts): Promise<HipGeminiAnalysis | null> {
+  const started = Date.now();
   const key = hipGeminiCacheKey(facts);
   const memory = memoryGet(key);
-  if (memory) return memory;
+  if (memory) {
+    console.log(`[hip-ai] cache hit ${key} ${Date.now() - started}ms memory`);
+    return memory;
+  }
   const stored = await dbGet(key);
   if (stored) {
     const analysis = filled(stored, facts);
     memorySet(key, analysis);
+    console.log(`[hip-ai] cache hit ${key} ${Date.now() - started}ms store`);
     return analysis;
   }
+  console.log(`[hip-ai] cache miss ${key} ${Date.now() - started}ms`);
   return stored;
 }
 
@@ -823,6 +870,7 @@ export function clearHipGeminiMemoryCache() {
   memoryCache.clear();
   inflight.clear();
   userHour.clear();
+  clearHipGeminiSpend();
 }
 
 export function takeHipGeminiUserSlot(userId: string) {
