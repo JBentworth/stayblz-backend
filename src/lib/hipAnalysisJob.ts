@@ -1,6 +1,7 @@
 import {
   hipGeminiCacheKey,
   instantHipGeminiAnalysis,
+  recordHipGeminiSpend,
   researchHipSections,
   type HipGeminiAnalysis,
   type HipGeminiFacts,
@@ -24,6 +25,7 @@ export type HipAnalysisJobView = {
 
 type Job = HipAnalysisJobView & {
   userId: string;
+  readers: Set<string>;
   cacheKey: string;
   expires: number;
 };
@@ -49,7 +51,7 @@ export function clearHipAnalysisJobs() {
 export function readHipAnalysisJob(jobId: string, userId: string): HipAnalysisJobView | null {
   sweep();
   const job = jobs.get(jobId);
-  if (!job || job.userId !== userId) return null;
+  if (!job || !job.readers.has(userId)) return null;
   return job;
 }
 
@@ -58,11 +60,15 @@ export function startHipAnalysisJob(userId: string, facts: HipGeminiFacts): HipA
   const cacheKey = hipGeminiCacheKey(facts);
   const existingId = byCache.get(cacheKey);
   const existing = existingId ? jobs.get(existingId) : null;
-  if (existing && existing.userId === userId && existing.expires > Date.now()) return existing;
+  if (existing && existing.expires > Date.now()) {
+    existing.readers.add(userId);
+    return existing;
+  }
 
   const job: Job = {
     jobId: crypto.randomUUID(),
     userId,
+    readers: new Set([userId]),
     cacheKey,
     jobStatus: "running",
     pendingSections: ["raceRecord", "dams", "familySales", "estimatedValue"],
@@ -88,6 +94,7 @@ export function startHipAnalysisJob(userId: string, facts: HipGeminiFacts): HipA
         job.inputTokens = live.inputTokens;
         job.outputTokens = live.outputTokens;
         job.sectionsFound = live.sectionsFound;
+        if (live.sectionsFound) recordHipGeminiSpend();
       }
       job.pendingSections = [];
       job.jobStatus = "done";
