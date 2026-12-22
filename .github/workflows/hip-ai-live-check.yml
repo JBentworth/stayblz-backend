@@ -16,22 +16,39 @@ concurrency:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 25
     steps:
       - name: Research Hip 6 and read the cache row
         uses: appleboy/ssh-action@v1
+        env:
+          EXPECTED_SHA: ${{ github.sha }}
         with:
           host: ${{ secrets.EC2_HOST }}
           username: ${{ secrets.EC2_USER }}
           key: ${{ secrets.EC2_SSH_KEY }}
-          command_timeout: 8m
+          command_timeout: 20m
+          envs: EXPECTED_SHA
           script: |
             set -eu
             cd ~/stayblz-backend
+            expected=$(printf '%s' "$EXPECTED_SHA" | cut -c1-12)
+            ready=0
+            for i in $(seq 1 90); do
+              health=$(curl -fsS localhost:4000/api/health || true)
+              case "$health" in
+                *"$expected"*) ready=1; break ;;
+              esac
+              sleep 10
+            done
+            if [ "$ready" != "1" ]; then
+              echo "The live API is not yet on $expected."
+              exit 1
+            fi
+            echo "HIP_AI_LIVE health $health"
             node << 'JS'
             require("dotenv").config();
-            process.env.HIP_ANALYSIS_GEMINI_TIMEOUT_MS = process.env.HIP_ANALYSIS_GEMINI_TIMEOUT_MS || "90000";
-            const { researchHipWithGemini } = require("./dist/lib/hipAnalysisGemini");
+            process.env.HIP_ANALYSIS_GEMINI_TIMEOUT_MS = "90000";
+            const { researchHipWithGemini, hipGeminiPrompt, parseHipGeminiJson } = require("./dist/lib/hipAnalysisGemini");
             const { supabase } = require("./dist/lib/supabase");
             const facts = {
               hipId: "b6b67a0d-b6ab-458d-9c84-dbeca2a0dbac",
@@ -53,6 +70,42 @@ jobs:
               studFeeOnFile: null,
             };
             (async () => {
+              const key = (process.env.GEMINI_API_KEY || "").trim();
+              const model = (process.env.GEMINI_HORSE_SEARCH_MODEL || process.env.GEMINI_MODEL || "gemini-3.8-flash").trim();
+              console.log("HIP_AI_LIVE key " + (key ? "set" : "missing") + " model " + model);
+              if (key) {
+                const started = Date.now();
+                const response = await fetch("https://generativelanguage.googleapis.com/v1beta/models/" + encodeURIComponent(model) + ":generateContent", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json", "x-goog-api-key": key, "User-Agent": "StayblzAI/1.0" },
+                  body: JSON.stringify({ contents: [{ role: "user", parts: [{ text: hipGeminiPrompt(facts) }] }], tools: [{ google_search: {} }] }),
+                  signal: AbortSignal.timeout(90000),
+                });
+                const body = await response.json();
+                const parts = (((body.candidates || [])[0] || {}).content || {}).parts || [];
+                const text = parts.map((part) => part && part.text ? part.text : "").join("\n");
+                const parsed = parseHipGeminiJson(text, [], model);
+                const extractedStart = text.indexOf("{");
+                const extractedEnd = text.lastIndexOf("}");
+                let keys = [];
+                try {
+                  const raw = extractedStart >= 0 ? JSON.parse(text.slice(extractedStart, extractedEnd + 1)) : null;
+                  keys = raw && typeof raw === "object" ? Object.keys(raw).slice(0, 16) : [];
+                } catch (error) {
+                  keys = ["json-parse-failed"];
+                }
+                console.log("HIP_AI_LIVE probe " + JSON.stringify({
+                  status: response.status,
+                  ms: Date.now() - started,
+                  chars: text.length,
+                  parsed: Boolean(parsed),
+                  keys,
+                  preview: text.slice(0, 240),
+                  range: parsed && parsed.estimatedValue ? parsed.estimatedValue.range : null,
+                  familySales: parsed && parsed.familySalesHistory ? parsed.familySalesHistory.length : 0,
+                  sources: parsed && parsed.sources ? parsed.sources.length : 0,
+                }));
+              }
               const live = await researchHipWithGemini(facts);
               if (!live || !live.analysis) {
                 console.log("HIP_AI_LIVE empty");
@@ -73,6 +126,18 @@ jobs:
                 cache: cache.error ? cache.error.message : cache.data,
                 analysis,
               }));
+              if (!analysis.estimatedValue || !analysis.estimatedValue.range || analysis.estimatedValue.range === "No sourced range") {
+                console.log("HIP_AI_LIVE missing range");
+                process.exit(1);
+              }
+              if (!(analysis.familySalesHistory || []).length) {
+                console.log("HIP_AI_LIVE missing family sales");
+                process.exit(1);
+              }
+              if (!(analysis.sources || []).length) {
+                console.log("HIP_AI_LIVE missing sources");
+                process.exit(1);
+              }
             })().catch((error) => {
               console.log("HIP_AI_LIVE failed " + (error && error.message ? error.message : "error"));
               process.exit(1);

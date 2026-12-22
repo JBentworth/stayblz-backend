@@ -89,6 +89,15 @@ describe("Gemini hip analysis parsing", () => {
     assert.equal(parsed.sources[0].url, "https://www.keeneland.com/sales/heavenly-tap");
   });
 
+  test("keeps the analysis when one family sale row is incomplete", () => {
+    const parsed = gemini.parseHipGeminiJson({
+      ...geminiJson,
+      familySalesHistory: [...geminiJson.familySalesHistory, { horse: "", relation: "dam", sale: "Unknown" }],
+    });
+    assert.ok(parsed);
+    assert.equal(parsed.familySalesHistory.length, 2);
+  });
+
   test("rejects a non-object and drops http citations", () => {
     assert.equal(gemini.parseHipGeminiJson("not json"), null);
     const parsed = gemini.parseHipGeminiJson({
@@ -97,6 +106,48 @@ describe("Gemini hip analysis parsing", () => {
     });
     assert.ok(parsed);
     assert.equal(parsed.sources.some((source) => source.url.startsWith("http://")), false);
+  });
+
+  test("keeps a messy Gemini answer with string prices, uri citations, and a prose range", () => {
+    const parsed = gemini.parseHipGeminiJson(
+      [
+        "Here is the hip research.",
+        "```json",
+        JSON.stringify({
+          pedigreeRundown: geminiJson.pedigreeRundown,
+          raceRecord: geminiJson.raceRecord,
+          sireAndStudFee: geminiJson.sireAndStudFee,
+          damsBreakdown: geminiJson.damsBreakdown,
+          familySalesHistory: {
+            dam: {
+              name: "Heavenly Tap",
+              relationship: "dam",
+              saleName: "Keeneland November",
+              year: "2022",
+              price: "$180,000",
+              sourced: "true",
+              url: "https://www.keeneland.com/sales/heavenly-tap",
+            },
+          },
+          estimatedValue: {
+            lowUsd: "150000",
+            highUsd: "250000",
+            range: "About $150,000 to $250,000 based on comparable Jackie's Warrior weanlings.",
+            confidence: "medium",
+            why: "Jackie's Warrior weanlings have sold in this band.",
+          },
+          sources: [{ title: "Keeneland", uri: "https://www.keeneland.com/sales/heavenly-tap" }],
+          pedigreeSourced: "true",
+        }),
+        "```",
+      ].join("\n"),
+    );
+    assert.ok(parsed);
+    assert.equal(parsed.estimatedValue.range, "$150K–$250K");
+    assert.equal(parsed.familySalesHistory.length, 1);
+    assert.equal(parsed.familySalesHistory[0].horse, "Heavenly Tap");
+    assert.equal(parsed.sources[0].url, "https://www.keeneland.com/sales/heavenly-tap");
+    assert.equal(parsed.estimatedValue.why[0].includes("Jackie's Warrior"), true);
   });
 
   test("the flag stays off unless it is exactly on", () => {
