@@ -9,6 +9,8 @@ import { supabase } from "../lib/supabase";
 import { mediaStore, supabaseFiles } from "../lib/mediaStore";
 import { r2Storage, StorageError } from "../lib/r2Storage";
 import { notify } from "../lib/notify";
+import { chatVideoTranscodeOn, mp4FileName, playPath, queueVideoTranscode, withPlayCopies } from "../lib/chatVideoTranscode";
+import { writeFile } from "node:fs/promises";
 import { hasCardNumber, CARD_IN_TEXT } from "../lib/sensitiveText";
 import {
   KINDS,
@@ -540,7 +542,7 @@ router.delete(
       const { error } = await supabase.from("team_tasks").delete().eq("id", task.id);
       if (error) return unavailable(res);
       const paths = (pics ?? []).map((p: { storage_path: string }) => p.storage_path);
-      if (paths.length) files.remove(paths).catch(() => undefined);
+      if (paths.length) files.remove(withPlayCopies(paths)).catch(() => undefined);
       res.json({ ok: true });
     } catch {
       unavailable(res);
@@ -670,7 +672,7 @@ router.delete(
       const { error } = await supabase.from("team_task_comments").delete().eq("id", row.id);
       if (error) return unavailable(res);
       const paths = (pics ?? []).map((p: { storage_path: string }) => p.storage_path);
-      if (paths.length) files.remove(paths).catch(() => undefined);
+      if (paths.length) files.remove(withPlayCopies(paths)).catch(() => undefined);
       res.json({ ok: true });
     } catch {
       unavailable(res);
@@ -728,7 +730,7 @@ router.post(
         .select("id,uploaded_by,comment_id,name,content_type,size_bytes,created_at")
         .single();
       if (error || !row) {
-        files.remove([path]).catch(() => undefined);
+        files.remove(withPlayCopies([path])).catch(() => undefined);
         return unavailable(res);
       }
       await touch(task.id, actor);
@@ -745,6 +747,13 @@ router.post(
         });
       }
       res.status(201).json({ file: toFile(row as FileRow) });
+      if (type.startsWith("video/")) {
+        queueVideoTranscode({
+          label: `task ${row.id}`,
+          load: (dest) => writeFile(dest, data),
+          save: (body) => files.upload(playPath(path), body, "video/mp4"),
+        });
+      }
     } catch {
       unavailable(res);
     }
@@ -765,7 +774,7 @@ router.delete(
       if (row.uploaded_by !== user.id && user.role !== "superadmin") return res.status(403).json({ error: "You can only remove files you added." });
       const { error: gone } = await supabase.from("team_task_files").delete().eq("id", row.id);
       if (gone) return unavailable(res);
-      files.remove([row.storage_path]).catch(() => undefined);
+      files.remove(withPlayCopies([row.storage_path])).catch(() => undefined);
       res.json({ ok: true });
     } catch {
       unavailable(res);
@@ -783,11 +792,24 @@ router.get(
       if (error) return unavailable(res);
       if (!data) return res.status(404).json({ error: "That file no longer exists." });
       const row = data as { storage_path: string; content_type: string; name: string };
-      const type = FILES[row.content_type] ? row.content_type : "application/octet-stream";
+      let type = FILES[row.content_type] ? row.content_type : "application/octet-stream";
+      let servedName = row.name;
       const asked = String(req.headers.range ?? "");
+      const byteRange = /^bytes=\d*-\d*$/.test(asked) && asked !== "bytes=-" ? asked : undefined;
       let opened: Awaited<ReturnType<typeof openFile>>;
       try {
-        opened = await openFile(row.storage_path, /^bytes=\d*-\d*$/.test(asked) && asked !== "bytes=-" ? asked : undefined);
+        if (type.startsWith("video/") && chatVideoTranscodeOn()) {
+          try {
+            opened = await openFile(playPath(row.storage_path), byteRange);
+            type = "video/mp4";
+            servedName = mp4FileName(row.name);
+          } catch (playError) {
+            if (playError instanceof StorageError && playError.message === "range_not_satisfiable") throw playError;
+            opened = await openFile(row.storage_path, byteRange);
+          }
+        } else {
+          opened = await openFile(row.storage_path, byteRange);
+        }
       } catch (error) {
         if (error instanceof StorageError && error.message === "range_not_satisfiable") {
           res.setHeader("Content-Range", "bytes */*");
@@ -801,7 +823,7 @@ router.get(
       res.setHeader("Accept-Ranges", "bytes");
       res.setHeader(
         "Content-Disposition",
-        `${type.startsWith("image/") ? "inline" : "attachment"}; filename="${row.name.replace(/[^\x20-\x7e]|"/g, "_")}"; filename*=UTF-8''${encodeURIComponent(row.name)}`,
+        `${type.startsWith("image/") ? "inline" : "attachment"}; filename="${(type === "video/mp4" ? mp4FileName(servedName) : servedName).replace(/[^\x20-\x7e]|"/g, "_")}"; filename*=UTF-8''${encodeURIComponent(type === "video/mp4" ? mp4FileName(servedName) : servedName)}`,
       );
       if ("stream" in opened) {
         // R2: only the bytes asked for, straight through (never the whole video in memory).

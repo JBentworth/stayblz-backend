@@ -62,6 +62,14 @@ Pre-merge `main` on 2026-12-22 was `e1bacc0`. The board reads stored FormFav and
 
 To roll this back, deploy `e1bacc0` and reload. No tables change.
 
+# Chat video transcode
+
+Pre-merge `main` on 2026-12-22 was `7ecacbc`. Chat, team-task, and marketplace videos stay as uploaded unless `CHAT_VIDEO_TRANSCODE` is exactly `on`. When it is on, an iPhone-unsafe video is copied in the background to `<stored path>.play.mp4` as H.264 Main, level 4.1 or lower, yuv420p, at most 1080 on the short side, 30 fps max, AAC, `avc1`, and faststart. The original is served until that copy exists. A missing ffmpeg or a failed encode leaves the original and logs `[chat-video]`. No migration.
+
+To roll this back, set `CHAT_VIDEO_TRANSCODE=off` and reload. The API then serves the original upload again. The `.play.mp4` copies can stay; they are ignored while the flag is off.
+
+If the EC2 host has no `ffmpeg` on PATH, the API still uses the `ffmpeg-static` binary installed by `npm ci`. Install a system ffmpeg only if that bundled binary cannot run. This change does not install packages on the server.
+
 # Alerts default on
 
 Pre-merge `main` on 2026-12-22 was `9da44be5f16a`. Missing notification settings count as opted in for the bell, push, and email. SMS stays off until a verified phone opts in. An explicit off is not overwritten. Migration `migrations/202612290002_alerts_default_on.sql` was applied to production on 2026-12-22. The down file is `migrations/202612290002_alerts_default_on.down.sql`.
