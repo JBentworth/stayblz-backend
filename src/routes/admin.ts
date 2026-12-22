@@ -8,7 +8,17 @@ import { asyncRoute } from "../middleware/asyncRoute";
 import { authLimit } from "../middleware/authLimits";
 import { isUuid } from "../middleware/stable";
 import { supabase } from "../lib/supabase";
-import { AccountError, accountStore, toApiRole } from "../lib/accounts";
+import { AccountError, accountStore } from "../lib/accounts";
+import {
+  ACCOUNT_LIST_LIMIT,
+  ACCOUNT_SEARCH_MAX,
+  canManageAccount,
+  forgetDeletedAccountRow,
+  listAdminAccounts,
+  loadAdminAccount,
+  prepareAccountDelete,
+  toAdminAccount,
+} from "../lib/adminAccounts";
 import { forgetAccount } from "../lib/sessionCache";
 import { UpdateError, announceUpdate, updateInput, updateStore } from "../lib/updates";
 import { listFormFavArchive } from "../lib/formFavArchive";
@@ -123,55 +133,49 @@ router.delete(
   }),
 );
 
-// Superadmin only from here on.
+const accountGuardMessage =
+  "You cannot change your own account, a superadmin account, or another admin account.";
+
+async function mfaByAccount() {
+  try {
+    const listed = await supabase.auth.admin.listUsers({ page: 1, perPage: 1000 });
+    if (listed.error) return null;
+    return new Map(
+      listed.data.users.map((user) => [
+        user.id,
+        (user.factors ?? []).some(
+          (factor) => factor.factor_type === "totp" && factor.status === "verified",
+        ),
+      ]),
+    );
+  } catch {
+    return null;
+  }
+}
+
+// Admins and superadmins: search, suspend, restore, and delete member accounts.
 router.get(
   "/accounts",
-  requireRole("superadmin"),
-  asyncRoute(async (_req, res) => {
-    const { data, error } = await supabase
-      .from("accounts")
-      .select(
-        "id,email,first_name,last_name,platform_role,status,status_reason,created_at",
-      )
-      .order("created_at", { ascending: false })
-      .limit(200);
-    if (error)
-      return res.status(503).json({ error: "Accounts are unavailable." });
-    // 2-step status lives with the sign-in provider. Unknown is shown as unknown.
-    let mfa: Map<string, boolean> | null = null;
+  requireRole("admin"),
+  asyncRoute(async (req, res) => {
+    const q = queryText(req.query.q, ACCOUNT_SEARCH_MAX);
+    if (q === null) return res.status(400).json({ error: "That search is not valid." });
     try {
-      const listed = await supabase.auth.admin.listUsers({ page: 1, perPage: 200 });
-      if (!listed.error)
-        mfa = new Map(
-          listed.data.users.map((user) => [
-            user.id,
-            (user.factors ?? []).some(
-              (factor) => factor.factor_type === "totp" && factor.status === "verified",
-            ),
-          ]),
-        );
+      const rows = await listAdminAccounts(q, ACCOUNT_LIST_LIMIT);
+      const mfa = await mfaByAccount();
+      res.json({
+        accounts: rows.map((row) => toAdminAccount(row, mfa ? (mfa.get(row.id) ?? false) : null)),
+      });
     } catch {
-      mfa = null;
+      res.status(503).json({ error: "Accounts are unavailable." });
     }
-    res.json({
-      accounts: (data ?? []).map((row) => ({
-        id: row.id,
-        email: row.email,
-        name: `${row.first_name} ${row.last_name}`.trim(),
-        role: toApiRole(row.platform_role),
-        status: row.status,
-        statusReason: row.status_reason,
-        createdAt: row.created_at,
-        mfaEnabled: mfa ? (mfa.get(row.id) ?? false) : null,
-      })),
-    });
   }),
 );
 
 router.post(
   "/accounts/:id/status",
   authLimit("admin-status", 30, 60_000),
-  requireRole("superadmin"),
+  requireRole("admin"),
   asyncRoute(async (req, res) => {
     const actor = (req as AuthenticatedRequest).user;
     const subject = String(req.params.id);
@@ -186,6 +190,15 @@ router.post(
     }
     let account;
     try {
+      const target = await loadAdminAccount(subject);
+      if (!target) {
+        res.status(404).json({ error: "That account was not found." });
+        return;
+      }
+      if (!canManageAccount(actor, target)) {
+        res.status(403).json({ error: accountGuardMessage });
+        return;
+      }
       account = await accountStore.setStatus(actor.id, subject, status, reason ?? "");
       // A suspension applies on that person's very next request (lib/sessionCache.ts).
       forgetAccount(subject);
@@ -196,7 +209,7 @@ router.post(
         .json({
           error:
             code === "not_allowed"
-              ? "Superadmin accounts and your own account cannot be changed here."
+              ? accountGuardMessage
               : code === "unknown_account"
                 ? "That account was not found."
                 : "The account could not be updated. Try again.",
@@ -219,6 +232,65 @@ router.post(
     });
   }),
 );
+
+router.delete(
+  "/accounts/:id",
+  authLimit("admin-delete", 30, 60_000),
+  requireRole("admin"),
+  asyncRoute(async (req, res) => {
+    const actor = (req as AuthenticatedRequest).user;
+    const subject = String(req.params.id);
+    const reason = req.body?.reason;
+    if (!isUuid(subject) || (reason !== undefined && (typeof reason !== "string" || reason.length > 300))) {
+      res.status(400).json({ error: "That account could not be deleted." });
+      return;
+    }
+    try {
+      const target = await loadAdminAccount(subject);
+      if (!target) {
+        res.status(404).json({ error: "That account was not found." });
+        return;
+      }
+      if (!canManageAccount(actor, target)) {
+        res.status(403).json({ error: accountGuardMessage });
+        return;
+      }
+      const snapshot = {
+        id: target.id,
+        email: target.email,
+        name: `${target.first_name} ${target.last_name}`.trim(),
+      };
+      await prepareAccountDelete(actor.id, subject);
+      const removed = await supabase.auth.admin.deleteUser(subject);
+      if (removed.error) {
+        res.status(503).json({ error: "The account could not be deleted. Try again." });
+        return;
+      }
+      await forgetDeletedAccountRow(subject);
+      forgetAccount(subject);
+      await accountStore.record("account.deleted", subject, actor.id, {
+        email: snapshot.email,
+        name: snapshot.name,
+        reason: typeof reason === "string" ? reason.trim() : "",
+      });
+      res.json({ ok: true, deleted: true, account: snapshot });
+    } catch (error) {
+      const code = error instanceof AccountError ? error.code : "unavailable";
+      res
+        .status(code === "not_allowed" ? 403 : code === "unknown_account" ? 404 : 503)
+        .json({
+          error:
+            code === "not_allowed"
+              ? accountGuardMessage
+              : code === "unknown_account"
+                ? "That account was not found."
+                : "The account could not be deleted. Try again.",
+        });
+    }
+  }),
+);
+
+// Superadmin only from here on.
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 function calendarDay(value: string) {

@@ -266,9 +266,11 @@ test("claiming-value Stayblz AI uses the saved facts and stays a draft", async (
   const id = share.formfavShareId({ code: "gallops", name: "Value Filly" });
   const profile = await call("/api/public/horses/" + encodeURIComponent(id) + "/claim-value");
   calls.length = 0;
+  await db.query("update billing_settings set enforce_paywalls = true");
   const unpaid = await call("/api/ai/claim-value", { method: "POST", who: blocked, body: { horseName: "Value Filly" } });
   assert.equal(unpaid.status, 402);
   assert.equal(unpaid.data.code, "PAYMENT_METHOD_REQUIRED");
+  await db.query("update billing_settings set enforce_paywalls = false");
   assert.equal(calls.length, 0);
   const missing = await call("/api/ai/claim-value", { method: "POST", who: admin, body: { horseName: "Not In The Report", earningsUsd: 999999 } });
   assert.equal(missing.status, 404);

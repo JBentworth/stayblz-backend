@@ -133,9 +133,11 @@ describe("Stayblz AI listing writer", { concurrency: 1 }, () => {
 
   test("an owner horse past the first forty still writes from the stored profile", async () => {
     scripted = { json: { title: "Forty First", body: "Late Sire and Late Dam.", highlights: [], notChecked: [] } };
+    await db.query("update billing_settings set enforce_paywalls = true");
     const written = await call("/api/ai/listing-writer", { horseId: overflowHorse, format: "sale_listing" }, member);
     assert.equal(written.status, 402);
     assert.equal(written.data.code, "PAYMENT_METHOD_REQUIRED");
+    await db.query("update billing_settings set enforce_paywalls = false");
     const asAdmin = await call("/api/ai/listing-writer", { horseId: overflowHorse, format: "sale_listing" });
     assert.equal(asAdmin.status, 200, JSON.stringify(asAdmin.data));
     assert.equal(lastFacts().onFile.name, "Forty First");

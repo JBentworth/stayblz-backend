@@ -475,8 +475,8 @@ export function listAheadCards(from: string, to: string): AheadCard[] {
 
 async function invalidateClaimBoard() {
   try {
-    const { clearClaimBoardCache } = await import("./claimGame.js");
-    clearClaimBoardCache();
+    const { refreshClaimBoardCache } = await import("./claimGame.js");
+    refreshClaimBoardCache();
   } catch {
     // The entries refresh still finishes when the board cache cannot be cleared.
   }

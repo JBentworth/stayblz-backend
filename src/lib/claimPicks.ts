@@ -1,4 +1,12 @@
-import { addDays, claimingLabelFor, dedupeClaimEntries, loadBoardPool, type BoardEntry } from "./claimGame";
+import {
+  addDays,
+  claimingLabelFor,
+  dedupeClaimEntries,
+  loadPicksBoard,
+  overlayClaimEntries,
+  type BoardEntry,
+} from "./claimGame";
+import { sanitizeClaimText } from "./claimGamePolish";
 import { cachedValueRow } from "./claimGameValue";
 import {
   DEFAULT_SCOUT_RULES,
@@ -80,7 +88,7 @@ export type AnnotatedPick = ClaimPick & {
 export type { RulesSummary, ScoutRules };
 
 function text(value: unknown) {
-  return typeof value === "string" && value.trim() ? value.trim() : null;
+  return sanitizeClaimText(value);
 }
 
 function money(value: unknown) {
@@ -173,12 +181,13 @@ export function sanitizeOwnBlackType(value: string | null, entry: BoardEntry) {
 }
 
 export function labelDamBlackType(value: string | null, damName?: string | null) {
+  void damName;
   const raw = text(value);
   if (!raw) return null;
   const cleaned = raw.split(/\n+/).map((line) => stripStaleNotes(line)).filter(Boolean).join("\n");
   if (!cleaned) return null;
-  if (/^dam'?s record\b/i.test(cleaned) || /^first dam\b/i.test(cleaned)) return cleaned;
-  return damName ? `Dam's record (${damName}): ${cleaned}` : `Dam's record: ${cleaned}`;
+  const stripped = cleaned.replace(/^(?:dam'?s record|first dam)(?:\s*\([^)]*\))?\s*:\s*/i, "").trim();
+  return stripped || cleaned;
 }
 
 function claimingAmount(entry: BoardEntry) {
@@ -484,24 +493,95 @@ export function picksLimit(raw: unknown) {
   return Math.min(value, 20);
 }
 
+type PicksBody = {
+  weekStart: string;
+  weekEnd: string;
+  generatedAt: string;
+  updatedAt: string;
+  count: number;
+  exactMatchCount: number;
+  totalEvaluated: number;
+  emptyReason: string | null;
+  picks: AnnotatedPick[];
+  nearMisses: AnnotatedPick[];
+  rulesSummary: RulesSummary;
+};
+
+const picksMemo = new Map<string, { at: number; body: PicksBody }>();
+const PICKS_MEMO_MS = 60_000;
+
+function picksMemoKey(userId: string, limit: number, rules: ScoutRules, builtAt: number, overlayGeneration: number) {
+  return `${userId}|${limit}|${builtAt}|${overlayGeneration}|${JSON.stringify(rules)}`;
+}
+
+function presentSelectedPicks(
+  selected: ReturnType<typeof selectClaimPicks>,
+  entries: BoardEntry[],
+  briefs: Row[],
+  overlay: Awaited<ReturnType<typeof loadPicksBoard>>["overlay"],
+) {
+  const byStart = new Map<string, BoardEntry>();
+  for (const entry of entries) {
+    byStart.set(`${entry.horseKey}|${entry.raceDate}|${entry.raceNumber ?? ""}`, entry);
+    if (!byStart.has(entry.horseKey)) byStart.set(entry.horseKey, entry);
+  }
+  const wanted = [...selected.picks, ...selected.nearMisses]
+    .map((pick) => byStart.get(`${pick.horseKey}|${pick.raceDate}|${pick.raceNumber ?? ""}`) ?? byStart.get(pick.horseKey))
+    .filter((entry): entry is BoardEntry => !!entry);
+  const overlaid = overlayClaimEntries(wanted, overlay);
+  const presented = new Map<string, BoardEntry>();
+  for (const entry of overlaid) {
+    presented.set(`${entry.horseKey}|${entry.raceDate}|${entry.raceNumber ?? ""}`, entry);
+    if (!presented.has(entry.horseKey)) presented.set(entry.horseKey, entry);
+  }
+  const rebuild = (pick: AnnotatedPick): AnnotatedPick => {
+    const entry = presented.get(`${pick.horseKey}|${pick.raceDate}|${pick.raceNumber ?? ""}`) ?? presented.get(pick.horseKey);
+    if (!entry) return pick;
+    return {
+      ...buildClaimPick(entry, briefs, pick.rank),
+      matchType: pick.matchType,
+      missedRules: [...pick.missedRules],
+    };
+  };
+  return {
+    picks: selected.picks.map(rebuild),
+    nearMisses: selected.nearMisses.map(rebuild),
+  };
+}
+
 export async function loadClaimPicks(userId: string, limit: number, rulesOverride?: ScoutRules | null) {
-  const [pool, rules] = await Promise.all([
-    loadBoardPool(userId),
+  const started = Date.now();
+  const [board, rules] = await Promise.all([
+    loadPicksBoard(userId),
     rulesOverride ? Promise.resolve(cloneRules(rulesOverride)) : loadScoutRules(userId),
   ]);
-  const selected = selectClaimPicks(pool.entries, pool.briefs, pool.today, limit, rules);
+  const memoKey = picksMemoKey(userId, limit, rules, board.builtAt, board.overlayGeneration);
+  const cached = picksMemo.get(memoKey);
+  if (cached && Date.now() - cached.at <= PICKS_MEMO_MS) {
+    console.log(`[claim-game] picks cache=hit ${Date.now() - started}ms count=${cached.body.count}`);
+    return cached.body;
+  }
+  const selected = selectClaimPicks(board.entries, board.briefs, board.today, limit, rules);
+  const presented = presentSelectedPicks(selected, board.entries, board.briefs, board.overlay);
   const generatedAt = new Date().toISOString();
-  return {
+  const body: PicksBody = {
     weekStart: selected.weekStart,
     weekEnd: selected.weekEnd,
     generatedAt,
     updatedAt: generatedAt,
-    count: selected.picks.length,
+    count: presented.picks.length,
     exactMatchCount: selected.exactMatchCount,
     totalEvaluated: selected.totalEvaluated,
-    emptyReason: selected.picks.length || selected.nearMisses.length ? null : pool.entries.length ? EMPTY_NO_PICKS : EMPTY_COMPILING,
-    picks: selected.picks,
-    nearMisses: selected.nearMisses,
+    emptyReason: presented.picks.length || presented.nearMisses.length ? null : board.entries.length ? EMPTY_NO_PICKS : EMPTY_COMPILING,
+    picks: presented.picks,
+    nearMisses: presented.nearMisses,
     rulesSummary: selected.rulesSummary,
   };
+  picksMemo.set(memoKey, { at: Date.now(), body });
+  if (picksMemo.size > 200) {
+    const oldest = picksMemo.keys().next().value;
+    if (oldest) picksMemo.delete(oldest);
+  }
+  console.log(`[claim-game] picks cache=miss ${Date.now() - started}ms count=${body.count} pool=${board.entries.length}`);
+  return body;
 }
