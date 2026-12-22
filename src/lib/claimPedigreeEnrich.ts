@@ -12,8 +12,8 @@ import { isClaimingRace } from "./raceMoney";
 import { fetchPedigreePage, setClaimValueFetch, type ParsedPedigree } from "./claimValueGather";
 import { blackTypeCredential } from "./entriesEnrich";
 
-const GAP_MS = 1_100;
-const MAX_HORSES = 8;
+const GAP_MS = process.env.NODE_ENV === "test" ? 0 : 1_100;
+const MAX_HORSES = 24;
 const MIN_GAP_MS = 2 * 60_000;
 const DEBOUNCE_MS = 30_000;
 const CACHE_LIMIT = 5000;
@@ -27,6 +27,8 @@ export interface PedigreeFact {
   ownBlackTypeText: string | null;
   damBlackType: boolean;
   damBlackTypeText: string | null;
+  ownChecked?: boolean;
+  damChecked?: boolean;
 }
 
 interface DamFact {
@@ -81,6 +83,8 @@ function emptyFact(): PedigreeFact {
     ownBlackTypeText: null,
     damBlackType: false,
     damBlackTypeText: null,
+    ownChecked: false,
+    damChecked: false,
   };
 }
 
@@ -94,11 +98,13 @@ function mergeFact(current: PedigreeFact, next: Partial<PedigreeFact>): Pedigree
     ownBlackTypeText: current.ownBlackTypeText ?? next.ownBlackTypeText ?? null,
     damBlackType: current.damBlackType || next.damBlackType === true,
     damBlackTypeText: current.damBlackTypeText ?? next.damBlackTypeText ?? null,
+    ownChecked: current.ownChecked === true || next.ownChecked === true || current.ownBlackType || next.ownBlackType === true,
+    damChecked: current.damChecked === true || next.damChecked === true || current.damBlackType || next.damBlackType === true,
   };
 }
 
 function useful(fact: PedigreeFact) {
-  return !!(fact.sex || fact.sire || fact.dam || fact.damSire || fact.ownBlackType || fact.damBlackType);
+  return !!(fact.sex || fact.sire || fact.dam || fact.damSire || fact.ownBlackType || fact.damBlackType || fact.ownChecked || fact.damChecked);
 }
 
 export function clearClaimPedigreeCache() {
@@ -153,6 +159,8 @@ function factFromPage(page: ParsedPedigree, damPage: ParsedPedigree | null): Ped
     ownBlackTypeText: own,
     damBlackType: !!damBlack,
     damBlackTypeText: damBlack,
+    ownChecked: page.sawRecord || !!own,
+    damChecked: !!damPage && (damPage.sawRecord || !!damBlack),
   };
 }
 
@@ -178,6 +186,8 @@ async function rememberRow(row: Record<string, unknown>) {
     ownBlackTypeText: ownText,
     damBlackType: !!damText || ((row.dam_black_type === true || damObject.dam_black_type_confirmed === true) && !textOrNull(row.dam_black_type_text) && !textOrNull(damObject.dam_black_type_text)),
     damBlackTypeText: damText,
+    ownChecked: row.own_checked === true || row.own_black_type === true || row.own_black_type === false || !!ownText,
+    damChecked: row.dam_checked === true || row.dam_black_type === true || row.dam_black_type === false || !!damText,
   });
 }
 
@@ -186,11 +196,19 @@ export async function ensurePedigreeCacheLoaded() {
   if (cacheLoaded) return;
   cacheLoaded = true;
   try {
-    const result = await supabase
+    let result = await supabase
       .from("claim_game_pedigree_cache")
-      .select("horse_name,sex,sire,dam,dam_sire,own_black_type,own_black_type_text,dam_black_type,dam_black_type_text")
+      .select("horse_name,sex,sire,dam,dam_sire,own_black_type,own_black_type_text,dam_black_type,dam_black_type_text,own_checked,dam_checked")
       .limit(CACHE_LIMIT);
-    if (result.error) return;
+    if (result.error) {
+      const fallback = await supabase
+        .from("claim_game_pedigree_cache")
+        .select("horse_name,sex,sire,dam,dam_sire,own_black_type,own_black_type_text,dam_black_type,dam_black_type_text")
+        .limit(CACHE_LIMIT);
+      if (fallback.error) return;
+      for (const row of fallback.data ?? []) await rememberRow(row as Record<string, unknown>);
+      return;
+    }
     for (const row of result.data ?? []) await rememberRow(row as Record<string, unknown>);
   } catch {
     // The cache table is optional.
@@ -240,12 +258,33 @@ async function persistFact(name: string, fact: PedigreeFact) {
       sire: fact.sire,
       dam: fact.dam,
       dam_sire: fact.damSire,
-      own_black_type: fact.ownBlackType,
+      own_black_type: fact.ownChecked || fact.ownBlackType ? fact.ownBlackType : null,
       own_black_type_text: fact.ownBlackTypeText,
-      dam_black_type: fact.damBlackType,
+      dam_black_type: fact.damChecked || fact.damBlackType ? fact.damBlackType : null,
       dam_black_type_text: fact.damBlackTypeText,
+      own_checked: fact.ownChecked === true || fact.ownBlackType === true,
+      dam_checked: fact.damChecked === true || fact.damBlackType === true,
+      source: "pedigreequery",
       updated_at: new Date().toISOString(),
     }, { onConflict: "name_key" });
+    if (fact.dam && (fact.damChecked || fact.damBlackType)) {
+      await supabase.from("claim_game_pedigree_cache").upsert({
+        name_key: norm(fact.dam),
+        horse_name: fact.dam,
+        sex: null,
+        sire: fact.damSire,
+        dam: null,
+        dam_sire: null,
+        own_black_type: fact.damBlackType,
+        own_black_type_text: fact.damBlackTypeText,
+        dam_black_type: null,
+        dam_black_type_text: null,
+        own_checked: true,
+        dam_checked: false,
+        source: "pedigreequery",
+        updated_at: new Date().toISOString(),
+      }, { onConflict: "name_key" });
+    }
     if (saved.error && !schemaMissing(saved.error)) return;
     try {
       const { blackTypeFromSources, writeHorseBlackType } = await import("./claimGameBlackType.js");
@@ -253,8 +292,8 @@ async function persistFact(name: string, fact: PedigreeFact) {
         horseName: name,
         ownText: fact.ownBlackTypeText,
         damText: fact.damBlackTypeText,
-        ownKnown: fact.ownBlackType === true || fact.ownBlackType === false || !!fact.ownBlackTypeText,
-        damKnown: fact.damBlackType === true || fact.damBlackType === false || !!fact.damBlackTypeText,
+        ownKnown: fact.ownChecked === true || fact.ownBlackType === true || !!fact.ownBlackTypeText,
+        damKnown: fact.damChecked === true || fact.damBlackType === true || !!fact.damBlackTypeText,
         source: "claim_game_pedigree_cache",
       })]);
     } catch {
@@ -274,6 +313,7 @@ type Target = {
   missingSex: boolean;
   missingOwn: boolean;
   missingDam: boolean;
+  raceDate: string;
 };
 
 function needsFact(target: Target) {
@@ -291,9 +331,10 @@ async function upcomingTargets(): Promise<Target[]> {
     const current = found.get(key) ?? {
       ...target,
       missingSex: !target.sex && !cached?.sex,
-      missingOwn: !cached?.ownBlackType,
-      missingDam: !cached?.damBlackType,
+      missingOwn: cached?.ownChecked !== true && !cached?.ownBlackType,
+      missingDam: cached?.damChecked !== true && !cached?.damBlackType,
     };
+    if (target.raceDate && (!current.raceDate || target.raceDate < current.raceDate)) current.raceDate = target.raceDate;
     if (target.claiming) current.claiming = true;
     if (!current.sex && target.sex) {
       current.sex = target.sex;
@@ -301,20 +342,21 @@ async function upcomingTargets(): Promise<Target[]> {
     }
     if (!current.dam && target.dam) current.dam = target.dam;
     if (!current.sire && target.sire) current.sire = target.sire;
-    if (cached?.ownBlackType) current.missingOwn = false;
-    if (cached?.damBlackType) current.missingDam = false;
+    if (cached?.ownChecked || cached?.ownBlackType) current.missingOwn = false;
+    if (cached?.damChecked || cached?.damBlackType) current.missingDam = false;
     if (cached?.sex) current.missingSex = false;
     found.set(key, current);
   };
   try {
     const ahead = await supabase
       .from("entries_ahead_cards")
-      .select("races")
+      .select("race_date,races")
       .gte("race_date", today)
       .lte("race_date", through)
       .limit(500);
     if (!ahead.error) {
       for (const card of ahead.data ?? []) {
+        const raceDate = String(card.race_date ?? "").slice(0, 10);
         const races = Array.isArray(card.races) ? card.races : [];
         for (const race of races) {
           if (!race || typeof race !== "object") continue;
@@ -338,6 +380,7 @@ async function upcomingTargets(): Promise<Target[]> {
               missingSex: !textOrNull(runner.sex),
               missingOwn: runner.ownBlackType !== true && runner.own_black_type !== true && !textOrNull(runner.ownBlackTypeText),
               missingDam: runner.damBlackType !== true && runner.dam_black_type !== true && !textOrNull(runner.damBlackTypeText),
+              raceDate,
             });
           }
         }
@@ -371,6 +414,7 @@ async function upcomingTargets(): Promise<Target[]> {
           missingSex: !textOrNull(row.sex),
           missingOwn: true,
           missingDam: true,
+          raceDate: String(row.race_date ?? "").slice(0, 10),
         });
       }
     }
@@ -378,6 +422,7 @@ async function upcomingTargets(): Promise<Target[]> {
     // FormFav rows are optional.
   }
   return [...found.values()].filter(needsFact).sort((a, b) => {
+    if (a.raceDate !== b.raceDate) return a.raceDate.localeCompare(b.raceDate);
     if (a.claiming !== b.claiming) return a.claiming ? -1 : 1;
     if (a.missingSex !== b.missingSex) return a.missingSex ? -1 : 1;
     return a.name.localeCompare(b.name);
@@ -388,8 +433,14 @@ function wait(ms: number) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+let loggedPedigreeStatus = false;
+
 async function enrichOne(target: Target) {
   const horsePage = await fetchPedigreePage(target.name);
+  if (!loggedPedigreeStatus) {
+    loggedPedigreeStatus = true;
+    console.log(`[claim-game] PedigreeQuery first status ${horsePage.status}${horsePage.blocked ? " blocked" : ""}`);
+  }
   if (horsePage.blocked || horsePage.ambiguous) return false;
   const damName = horsePage.pedigree.dam ?? target.dam;
   let damPage: ParsedPedigree | null = null;
@@ -454,7 +505,7 @@ export function startClaimPedigreeEnrich() {
   started = true;
   const tick = () => void runClaimPedigreeEnrich().catch(() => undefined);
   const timer = setTimeout(tick, 30_000);
-  const interval = setInterval(tick, 10 * 60_000);
+  const interval = setInterval(tick, 2 * 60_000);
   if (typeof timer.unref === "function") timer.unref();
   if (typeof interval.unref === "function") interval.unref();
   return true;

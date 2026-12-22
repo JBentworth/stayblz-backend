@@ -503,14 +503,14 @@ function emptyPedigree(blocked: boolean): ParsedPedigree {
 }
 
 /** One PedigreeQuery horse or dam page. The caller decides whether a dam page is still needed. */
-export async function fetchPedigreePage(name: string): Promise<{ blocked: boolean; ambiguous: boolean; pedigree: ParsedPedigree }> {
+export async function fetchPedigreePage(name: string): Promise<{ blocked: boolean; ambiguous: boolean; pedigree: ParsedPedigree; status: number }> {
   const cleaned = name.trim();
-  if (!cleaned) return { blocked: true, ambiguous: false, pedigree: emptyPedigree(true) };
+  if (!cleaned) return { blocked: true, ambiguous: false, pedigree: emptyPedigree(true), status: 0 };
   const seen = new Map<string, { blocked: boolean; html: string; status: number }>();
   const page = await readPage(`${PQ}/${pqSlug(cleaned)}`, seen);
-  if (page.blocked) return { blocked: true, ambiguous: false, pedigree: emptyPedigree(true) };
+  if (page.blocked) return { blocked: true, ambiguous: false, pedigree: emptyPedigree(true), status: page.status };
   const pedigree = parsePedigreeQuery(page.html);
-  return { blocked: pedigree.blocked, ambiguous: pedigree.ambiguous, pedigree };
+  return { blocked: pedigree.blocked, ambiguous: pedigree.ambiguous, pedigree, status: page.status };
 }
 
 function vetList() {

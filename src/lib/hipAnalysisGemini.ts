@@ -307,7 +307,12 @@ function clip(value: unknown, max: number) {
 function sectionText(value: unknown, max: number): string {
   if (Array.isArray(value)) return clip(value.map((item) => sectionText(item, max)).filter(Boolean).join(" "), max);
   const record = asRecord(value);
-  if (record) return clip(record.text ?? record.body ?? record.summary ?? record.rundown ?? record.record, max);
+  if (record) {
+    return clip(
+      record.text ?? record.body ?? record.summary ?? record.rundown ?? record.record ?? record.overview ?? record.details ?? record.notes,
+      max,
+    );
+  }
   return clip(value, max);
 }
 
@@ -365,22 +370,86 @@ function httpsOnly(value: unknown) {
   }
 }
 
-function extractJson(raw: string) {
-  const trimmed = raw
-    .trim()
-    .replace(/^```(?:json)?/i, "")
-    .replace(/```$/i, "")
-    .trim();
+const HIP_JSON_KEYS = [
+  "pedigreeRundown",
+  "pedigreePageRundown",
+  "pedigree_rundown",
+  "pedigree",
+  "raceRecord",
+  "race_record",
+  "sireAndStudFee",
+  "sireAndFee",
+  "sire_and_stud_fee",
+  "damsBreakdown",
+  "dams",
+  "dams_breakdown",
+  "familySalesHistory",
+  "family_sales_history",
+  "estimatedValue",
+  "estimated_value",
+];
+
+function repairJsonText(text: string) {
+  return text
+    .replace(/[\u201C\u201D]/g, '"')
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/,\s*([}\]])/g, "$1");
+}
+
+function hipJsonScore(row: Record<string, unknown>) {
+  return HIP_JSON_KEYS.reduce((score, key) => score + (row[key] == null || row[key] === "" ? 0 : 1), 0);
+}
+
+function unwrapHipRow(row: Record<string, unknown>) {
+  let current = row;
+  for (let depth = 0; depth < 3; depth += 1) {
+    const nested = ["analysis", "result", "data", "hip", "hipAnalysis", "hip_analysis"]
+      .map((key) => asRecord(current[key]))
+      .find((item) => item && hipJsonScore(item) > hipJsonScore(current));
+    if (!nested) break;
+    current = nested;
+  }
+  return current;
+}
+
+function aliasHipRow(row: Record<string, unknown>) {
+  const next = { ...row };
+  const pairs: [string, string][] = [
+    ["pedigree_rundown", "pedigreeRundown"],
+    ["pedigree_page_rundown", "pedigreePageRundown"],
+    ["race_record", "raceRecord"],
+    ["sire_and_stud_fee", "sireAndStudFee"],
+    ["sire_and_fee", "sireAndFee"],
+    ["dams_breakdown", "damsBreakdown"],
+    ["family_sales_history", "familySalesHistory"],
+    ["estimated_value", "estimatedValue"],
+    ["estimated_value_why", "estimatedValueWhy"],
+  ];
+  for (const [from, to] of pairs) {
+    if (next[to] == null && next[from] != null) next[to] = next[from];
+  }
+  return next;
+}
+
+function extractJsonObjects(raw: string) {
+  const trimmed = repairJsonText(
+    raw
+      .trim()
+      .replace(/^```(?:json)?/i, "")
+      .replace(/```$/i, "")
+      .trim(),
+  );
+  const found: Record<string, unknown>[] = [];
   const tryParse = (text: string) => {
     try {
-      const value = JSON.parse(text) as unknown;
+      const value = JSON.parse(repairJsonText(text)) as unknown;
       return asRecord(value);
     } catch {
       return null;
     }
   };
   const whole = tryParse(trimmed);
-  if (whole) return whole;
+  if (whole) found.push(whole);
   for (let start = 0; start < trimmed.length; start += 1) {
     if (trimmed[start] !== "{") continue;
     let depth = 0;
@@ -400,13 +469,48 @@ function extractJson(raw: string) {
         depth -= 1;
         if (depth === 0) {
           const parsed = tryParse(trimmed.slice(start, index + 1));
-          if (parsed) return parsed;
+          if (parsed) found.push(parsed);
           break;
         }
       }
     }
   }
-  return null;
+  return found;
+}
+
+function extractJson(raw: string) {
+  const found = extractJsonObjects(raw).map((row) => aliasHipRow(unwrapHipRow(row)));
+  if (!found.length) return null;
+  return found.sort((left, right) => hipJsonScore(right) - hipJsonScore(left))[0] ?? null;
+}
+
+function proseHipSections(raw: string) {
+  const grab = (labels: string[], stops: string[]) => {
+    const lower = raw.toLowerCase();
+    let start = -1;
+    let labelLength = 0;
+    for (const label of labels) {
+      const at = lower.indexOf(label);
+      if (at >= 0 && (start < 0 || at < start)) {
+        start = at;
+        labelLength = label.length;
+      }
+    }
+    if (start < 0) return "";
+    const from = start + labelLength;
+    let end = raw.length;
+    for (const stop of stops) {
+      const at = lower.indexOf(stop, from);
+      if (at >= 0 && at < end) end = at;
+    }
+    return clip(raw.slice(from, end).replace(/^[:\s-]+/, ""), 4000);
+  };
+  return {
+    pedigreeRundown: grab(["pedigree rundown", "pedigree page"], ["race record", "sire and", "1st dam", "estimated value"]),
+    raceRecord: grab(["race record"], ["sire and", "1st dam", "estimated value"]),
+    sireAndStudFee: grab(["sire and stud fee", "sire & stallion", "stud fee"], ["1st dam", "estimated value"]),
+    damsBreakdown: grab(["1st dam", "first dam"], ["estimated value", "family sales"]),
+  };
 }
 
 function groundingLinks(body: Record<string, unknown>): HipGeminiCitation[] {
@@ -453,15 +557,47 @@ function markUnsourced(label: string, sourced: boolean, unsourced: string[]) {
 }
 
 /** Parse and normalize a Gemini hip analysis. Invalid JSON returns null. */
-export function parseHipGeminiJson(raw: unknown, grounded: HipGeminiCitation[] = [], model = geminiModel()): HipGeminiAnalysis | null {
+export function hipGeminiParseFailure(raw: unknown) {
+  if (typeof raw === "string" && !extractJson(raw)) return "no json object";
   const parsedUnknown = typeof raw === "string" ? extractJson(raw) : raw;
   const row = asRecord(parsedUnknown);
-  if (!row) return null;
-  const pedigreeRundown = sectionText(row.pedigreeRundown ?? row.pedigreePageRundown ?? row.pedigree, 4000);
-  const raceRecord = sectionText(row.raceRecord, 4000);
-  const sireAndStudFee = sectionText(row.sireAndStudFee ?? row.sireAndFee, 4000);
-  const damsBreakdown = sectionText(row.damsBreakdown ?? row.dams, 4000);
-  if (!pedigreeRundown && !raceRecord && !sireAndStudFee && !damsBreakdown) return null;
+  if (!row) return "json was not an object";
+  const normalized = aliasHipRow(unwrapHipRow(row));
+  const pedigreeRundown = sectionText(normalized.pedigreeRundown ?? normalized.pedigreePageRundown ?? normalized.pedigree, 4000);
+  const raceRecord = sectionText(normalized.raceRecord, 4000);
+  const sireAndStudFee = sectionText(normalized.sireAndStudFee ?? normalized.sireAndFee, 4000);
+  const damsBreakdown = sectionText(normalized.damsBreakdown ?? normalized.dams, 4000);
+  const sales = asList(normalized.familySalesHistory ?? normalized.familySales ?? normalized.sales).length;
+  const value = normalized.estimatedValue ?? normalized.value;
+  if (!pedigreeRundown && !raceRecord && !sireAndStudFee && !damsBreakdown && !sales && !value) {
+    return "no pedigree, race, sire, dam, sales, or value section";
+  }
+  return null;
+}
+
+export function parseHipGeminiJson(raw: unknown, grounded: HipGeminiCitation[] = [], model = geminiModel()): HipGeminiAnalysis | null {
+  const parsedUnknown = typeof raw === "string" ? extractJson(raw) : raw;
+  const sourceRow = asRecord(parsedUnknown);
+  const prose = typeof raw === "string" ? proseHipSections(raw) : null;
+  const row: Record<string, unknown> | null = sourceRow
+    ? aliasHipRow(unwrapHipRow(sourceRow))
+    : prose && (prose.pedigreeRundown || prose.raceRecord || prose.sireAndStudFee || prose.damsBreakdown)
+      ? prose
+      : null;
+  if (!row) {
+    if (typeof raw === "string") console.warn(`[hip-ai] Gemini parse failed: ${hipGeminiParseFailure(raw) ?? "no json object"}`);
+    return null;
+  }
+  const pedigreeRundown = sectionText(row.pedigreeRundown ?? row.pedigreePageRundown ?? row.pedigree, 4000) || prose?.pedigreeRundown || "";
+  const raceRecord = sectionText(row.raceRecord, 4000) || prose?.raceRecord || "";
+  const sireAndStudFee = sectionText(row.sireAndStudFee ?? row.sireAndFee, 4000) || prose?.sireAndStudFee || "";
+  const damsBreakdown = sectionText(row.damsBreakdown ?? row.dams, 4000) || prose?.damsBreakdown || "";
+  const hasSales = asList(row.familySalesHistory ?? row.familySales ?? row.sales).length > 0;
+  const hasValue = row.estimatedValue != null || row.value != null;
+  if (!pedigreeRundown && !raceRecord && !sireAndStudFee && !damsBreakdown && !hasSales && !hasValue) {
+    console.warn(`[hip-ai] Gemini parse failed: ${hipGeminiParseFailure(typeof raw === "string" ? raw : row) ?? "no usable section"}`);
+    return null;
+  }
 
   const sources: HipGeminiCitation[] = [...grounded];
   for (const item of asList(row.sources)) {
@@ -526,7 +662,10 @@ export function parseHipGeminiJson(raw: unknown, grounded: HipGeminiCitation[] =
     .map((line) => shortBullet(line, 180))
     .filter((line, index, all) => line && all.indexOf(line) === index)
     .slice(0, 4);
-  if (!range && !why.length && !pedigreeRundown) return null;
+  if (!range && !why.length && !pedigreeRundown && !raceRecord && !sireAndStudFee && !damsBreakdown && !familySalesHistory.length) {
+    console.warn("[hip-ai] Gemini parse failed: sections were present but none could be read");
+    return null;
+  }
 
   const unsourced = asTextList(row.unsourced, 16, 80);
   const pedigreeSourced = asBool(row.pedigreeSourced) ?? sources.length > 0;
@@ -954,7 +1093,10 @@ async function callGeminiSection(facts: HipGeminiFacts, section: HipGeminiSectio
     tokens = { inputTokens: second.inputTokens, outputTokens: second.outputTokens };
     patch = parse(second);
   }
-  if (!patch) console.warn(`[hip-ai] Gemini ${section} was not usable`);
+  if (!patch) {
+    const joined = first.texts.join("\n");
+    console.warn(`[hip-ai] Gemini ${section} was not usable (${joined.length} chars, json ${extractJson(joined) ? "yes" : "no"}, reason ${hipGeminiParseFailure(joined) ?? "section field missing"})`);
+  }
   return { patch, ...tokens, status: first.status };
 }
 

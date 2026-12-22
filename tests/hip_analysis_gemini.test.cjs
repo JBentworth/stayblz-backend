@@ -254,6 +254,23 @@ describe("Gemini hip analysis parsing", () => {
     assert.match(fromNotes.sireAndStudFee, /\$35,000/);
   });
 
+  test("keeps a long Gemini reply that the live parser rejected", () => {
+    const raw = fs.readFileSync("tests/fixtures/hip-ai-unusable-7325.txt", "utf8");
+    const padded = raw + "\n" + "Catalog note. ".repeat(480);
+    assert.equal(padded.length >= 7325, true);
+    assert.equal(gemini.hipGeminiParseFailure(padded), null);
+    const parsed = gemini.parseHipGeminiJson(padded);
+    assert.ok(parsed);
+    assert.match(parsed.pedigreeRundown, /Dornoch/);
+    assert.match(parsed.raceRecord, /Unraced \(2026 foal\)/);
+    assert.match(parsed.damsBreakdown, /Halo Dolly/);
+    assert.equal(parsed.familySalesHistory[0].horse, "Halo Dolly");
+    assert.equal(parsed.estimatedValue.range, "$80K–$140K");
+    const partial = gemini.parseHipGeminiJson("Race record: Unraced (2026 foal). Dam is a winner.\nSire and stud fee: Fee not found.");
+    assert.ok(partial);
+    assert.match(partial.raceRecord, /Unraced/);
+  });
+
   test("the flag stays off unless it is exactly on", () => {
     const previous = process.env.HIP_ANALYSIS_GEMINI;
     delete process.env.HIP_ANALYSIS_GEMINI;

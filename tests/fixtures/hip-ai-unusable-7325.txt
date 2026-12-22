@@ -1,0 +1,18 @@
+Research notes for Keeneland January Hip 3. { "search": "Dornoch Halo Dolly", "hits": 4 }
+The catalog page and public sale notes are summarized below. Catalog excerpt follows so the reply is long enough to match the live unusable answer.
+Dornoch is the sire. Halo Dolly is the dam. The filly is a weanling. Catalog notes mention the first dam and second dam produce in ordinary sale language, with no invented price.
+```json
+{
+  "analysis": {
+    "pedigree_rundown": { "overview": "Hip 3 is a weanling filly by Dornoch out of Halo Dolly." },
+    "race_record": "Unraced (2026 foal). Halo Dolly's page is the racing record to read.",
+    "sire_and_stud_fee": "Dornoch's published fee was not repeated in this partial answer.",
+    "dams_breakdown": "1st dam Halo Dolly. 2nd dam notes are on the catalog page.",
+    "family_sales_history": [
+      { "horse": "Halo Dolly", "relation": "dam", "sale": "Keeneland November", "year": "2024", "price": "RNA", "sourced": true, "sourceUrl": "https://www.keeneland.com/sales/halo-dolly" },
+    ],
+    "estimated_value": { "lowUsd": "80000", "highUsd": "140000", "range": "$80K–$140K", "confidence": "low", "why": ["Dornoch weanlings have sold in this band.", "The page is Halo Dolly.",] },
+    "sources": [{ "title": "Keeneland", "uri": "https://www.keeneland.com/" }],
+  },
+}
+```
