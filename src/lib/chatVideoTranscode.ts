@@ -113,6 +113,13 @@ function runCapture(command: string, args: string[], timeoutMs: number) {
   });
 }
 
+async function levelFromFfmpeg(file: string) {
+  const result = await runCapture(resolveFfmpeg().path, ["-hide_banner", "-i", file], 30_000);
+  const level = /level\s+(\d+(?:\.\d+)?)/i.exec(result.stderr);
+  if (!level) return null;
+  return Math.round(Number(level[1]) * (level[1].includes(".") ? 10 : 1));
+}
+
 function resolveFfprobe() {
   const configured = (process.env.FFPROBE_PATH ?? "").trim();
   if (configured) return configured;
@@ -152,9 +159,11 @@ export async function probeVideoFile(file: string): Promise<VideoProbe> {
     const video = (parsed.streams ?? []).find((stream) => stream.codec_type === "video");
     const audio = (parsed.streams ?? []).find((stream) => stream.codec_type === "audio");
     if (!video?.codec_name || !video.width || !video.height) throw new Error("no video stream");
+    let level = typeof video.level === "number" ? video.level : null;
+    if (level == null) level = await levelFromFfmpeg(file);
     return {
       codec: video.codec_name,
-      level: typeof video.level === "number" ? video.level : null,
+      level,
       pixFmt: video.pix_fmt ?? "",
       width: video.width,
       height: video.height,

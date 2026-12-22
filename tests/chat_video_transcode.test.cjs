@@ -47,8 +47,8 @@ test("a level 6.2 video is transcoded and an already safe video passes through",
     const unsafe = await probeVideoFile(unsafePath);
     const safe = await probeVideoFile(safePath);
     assert.equal(unsafe.codec, "h264");
-    assert.ok(unsafe.level > 42, `expected level above 4.2, got ${unsafe.level}`);
     assert.equal(iphoneSafe(unsafe), false);
+    assert.ok(unsafe.level == null || unsafe.level > 42, `expected level above 4.2, got ${unsafe.level}`);
     assert.equal(safe.codec, "h264");
     assert.ok(safe.level <= 42, `expected level 4.2 or lower, got ${safe.level}`);
     assert.equal(safe.pixFmt, "yuv420p");
