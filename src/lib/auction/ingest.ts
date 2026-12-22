@@ -406,11 +406,34 @@ async function saveHip(
   if (existingId) {
     const updated = await supabase.from("auction_hips").update(fields).eq("id", existingId).select("id").single();
     if (updated.error || !updated.data) throw updated.error ?? new Error("hip");
+    await noteHipBlackType(facts);
     return updated.data;
   }
   const inserted = await supabase.from("auction_hips").insert({ sale_id: saleId, ...fields }).select("id").single();
   if (inserted.error || !inserted.data) throw inserted.error ?? new Error("hip");
+  await noteHipBlackType(facts);
   return inserted.data;
+}
+
+async function noteHipBlackType(facts: CatalogFacts) {
+  try {
+    const { blackTypeFromSources, writeHorseBlackType } = await import("../claimGameBlackType.js");
+    const progeny = Array.isArray(facts.damProduce?.progeny) ? facts.damProduce.progeny as Array<{ horse?: string; stakes?: string[] }> : [];
+    const own = progeny.find((item) => String(item.horse ?? "").trim().toLowerCase() === facts.horseName.trim().toLowerCase());
+    const ownText = Array.isArray(own?.stakes) ? own.stakes.join(", ") : "";
+    const damText = facts.familyBlackType.flatMap((row) => row.stakes ?? []).join(", ");
+    if (!facts.horseName) return;
+    await writeHorseBlackType([blackTypeFromSources({
+      horseName: facts.horseName,
+      ownText,
+      damText,
+      ownKnown: !!ownText,
+      damKnown: !!damText,
+      source: "auction_hips",
+    })]);
+  } catch {
+    // Black-type storage is optional until its migration is applied.
+  }
 }
 
 async function saveResult(saleId: string, hipId: string, spec: IngestSpec, facts: CatalogFacts, pdfUrl: string) {

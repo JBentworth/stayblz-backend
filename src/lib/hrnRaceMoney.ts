@@ -228,6 +228,11 @@ export function mappedTrackSlug(name: unknown): string | null {
   return SLUGS[folded] ?? null;
 }
 
+/** Folded alias spellings from the Horse Racing Nation table, including short codes. */
+export function mappedTrackAliasEntries(): Array<readonly [string, string]> {
+  return Object.entries(SLUGS);
+}
+
 /** Published track name when FormFav uses a short alias. The slug stays the one FormFav already returned. */
 const DISPLAY_NAMES: Record<string, string> = {
   "parx-racing": "Parx Racing",

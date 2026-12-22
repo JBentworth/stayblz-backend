@@ -1,0 +1,131 @@
+const { test, before, after } = require("node:test");
+const assert = require("node:assert/strict");
+const { installDatabase } = require("./support/pgrest.cjs");
+process.env.SUPABASE_URL = "http://127.0.0.1:1";
+process.env.SUPABASE_SECRET_KEY = "test-only";
+process.env.NODE_ENV = "test";
+
+const { app } = require("../dist/app");
+const auth = require("../dist/middleware/auth");
+const { supabase } = require("../dist/lib/supabase");
+const game = require("../dist/lib/claimGame");
+const enrich = require("../dist/lib/entriesEnrich");
+
+const jay = "c3333333-3333-4333-8333-333333333333";
+let database, db, server, origin, admin, soon;
+
+before(async () => {
+  database = await installDatabase(supabase);
+  db = database.db;
+  const today = require("../dist/lib/appTime").utahToday();
+  soon = game.addDays(today, 3);
+  await db.query("insert into auth.users(id, email) values ($1, $2)", [jay, "jay-black@example.test"]);
+  await db.query("update accounts set email=$2, first_name=$3, last_name=$4, platform_role='admin' where id=$1", [jay, "jay-black@example.test", "Jay", "Admin"]);
+  admin = auth.createSession({ id: jay, username: "jay-black@example.test", displayName: "Jay Admin", role: "admin", email: "jay-black@example.test" });
+  server = app.listen(0, "127.0.0.1");
+  await new Promise((resolve) => server.once("listening", resolve));
+  origin = "http://127.0.0.1:" + server.address().port;
+});
+
+after(async () => {
+  auth.destroySession(admin);
+  await new Promise((resolve) => server.close(resolve));
+  await database.close();
+});
+
+async function call(path) {
+  const response = await fetch(origin + path, { headers: { Authorization: "Bearer " + admin, "User-Agent": "StayblzTest/1" } });
+  return { status: response.status, data: await response.json() };
+}
+
+function findEntry(board, horseName) {
+  const valued = (board.valueTiers || []).flatMap((tier) => tier.entries || []);
+  const rest = (board.tiers || []).flatMap((tier) => tier.entries || []);
+  return [...(board.entries || []), ...valued, ...rest].find((entry) => entry.horseName === horseName);
+}
+
+test("black type credentials come from stored win and place text, not from a stakes race name", async () => {
+  assert.equal(enrich.blackTypeCredential("At 3: 1st Mike Lee S."), "At 3: 1st Mike Lee S.");
+  assert.equal(enrich.blackTypeCredential("At 4: 3rd Example S."), "At 4: 3rd Example S.");
+  assert.equal(enrich.blackTypeCredential("Won the Test Stakes"), "Won the Test Stakes");
+  assert.equal(enrich.blackTypeCredential("Stakes placed on file."), "Stakes placed on file.");
+  assert.equal(enrich.blackTypeCredential("Acorn S. [G1]"), "Acorn S. [G1]");
+  assert.equal(enrich.blackTypeCredential("King Creole Stakes"), null);
+  assert.equal(enrich.blackTypeCredential("Entered in the Test Stakes"), null);
+  assert.equal(enrich.blackTypeCredential("No black type listed on PedigreeQuery"), null);
+
+  const house = (await db.query("insert into auction_houses (name, slug, breed) values ('Test House', 'test-house-black', 'TB') returning id")).rows[0].id;
+  const sale = (await db.query(
+    "insert into auction_sales (house_id, breed, sale_code, name, year, source) values ($1, 'TB', 'black-26', 'Black Type Sale', 2026, 'test') returning id",
+    [house],
+  )).rows[0].id;
+  await db.query(
+    `insert into auction_hips (sale_id, breed, hip, hip_num, horse_name, sex, sire, dam, damsire, name_key, dam_key, family_black_type, dam_produce)
+     values
+       ($1, 'TB', '1', 1, 'Placed Runner', 'colt', 'Place Sire', 'Place Dam', 'Place Damsire', 'placed runner', 'place dam', $2::jsonb, $3::jsonb),
+       ($1, 'TB', '2', 2, 'Winner Runner', 'filly', 'Win Sire', 'Win Dam', 'Win Damsire', 'winner runner', 'win dam', $4::jsonb, $5::jsonb),
+       ($1, 'TB', '3', 3, 'Named Only', 'gelding', 'Name Sire', 'Name Dam', 'Name Damsire', 'named only', 'name dam', $6::jsonb, $7::jsonb)`,
+    [
+      sale,
+      JSON.stringify([{ horse: "Place Dam", stakes: ["2nd Test S. [G1]"] }]),
+      JSON.stringify({ name: "Place Dam", progeny: [{ horse: "Placed Runner", stakes: ["3rd Example S."] }] }),
+      JSON.stringify(["Won the Test Stakes"]),
+      JSON.stringify({ name: "Win Dam", progeny: [{ horse: "Winner Runner", stakes: ["Acorn S. [G1]"] }] }),
+      JSON.stringify(["King Creole Stakes"]),
+      JSON.stringify({ name: "Name Dam", progeny: [{ horse: "Named Only", stakes: ["Entered in the Test Stakes"] }] }),
+    ],
+  );
+
+  async function card(number, horse, raceClass) {
+    await db.query(
+      `insert into formfav_cards (code, race_date, slug, race_number, track, race_class, claiming, country, status)
+       values ('gallops', $1, 'gulfstream', $2, 'Gulfstream Park', $3, $4, 'us', 'open')`,
+      [soon, number, raceClass, raceClass.startsWith("Claiming") ? "$10,000" : null],
+    );
+    await db.query(
+      `insert into formfav_entries (code, race_date, slug, race_number, horse_key, horse_name, sex, sire, dam, scratched)
+       values ('gallops', $1, 'gulfstream', $2, $3, $4, 'colt', $5, $6, false)`,
+      [soon, number, "gallops|" + horse.toLowerCase(), horse, horse === "Placed Runner" ? "Place Sire" : horse === "Winner Runner" ? "Win Sire" : "Name Sire", horse === "Placed Runner" ? "Place Dam" : horse === "Winner Runner" ? "Win Dam" : "Name Dam"],
+    );
+  }
+  await card(1, "Placed Runner", "Claiming $10,000");
+  await card(2, "Winner Runner", "Claiming $10,000");
+  await card(3, "Named Only", "King Creole Stakes");
+
+  const board = await call("/api/claim-game/board?limit=20");
+  assert.equal(board.status, 200, JSON.stringify(board.data));
+  const placed = findEntry(board.data, "Placed Runner");
+  const winner = findEntry(board.data, "Winner Runner");
+  const named = findEntry(board.data, "Named Only");
+  assert.equal(placed.ownBlackType, true);
+  assert.equal(placed.ownBlackTypeText, "3rd Example S.");
+  assert.equal(placed.damBlackType, true);
+  assert.match(String(placed.damBlackTypeText), /2nd Test S\. \[G1\]/);
+  assert.equal(winner.ownBlackType, true);
+  assert.equal(winner.ownBlackTypeText, "Acorn S. [G1]");
+  assert.equal(winner.damBlackType, true);
+  assert.equal(winner.damBlackTypeText, "Won the Test Stakes");
+  assert.equal(named.ownBlackType, false);
+  assert.equal(named.ownBlackTypeText, null);
+  assert.equal(named.damBlackType, false);
+  assert.equal(named.damBlackTypeText, null);
+  assert.equal(placed.ownStakesPlaced, true);
+  assert.equal(placed.ownStakesWinner, false);
+  assert.equal(winner.ownStakesWinner, true);
+  assert.equal(winner.damStakesWinner, true);
+  assert.equal(named.ownStakesWinner, null);
+  assert.equal(named.ownStakesPlaced, null);
+  const stored = await db.query("select own_stakes_winner, own_stakes_placed, own_black_type_text from claim_game_horse_black_type where horse_key = 'placed runner'");
+  assert.equal(stored.rows[0].own_stakes_placed, true);
+  assert.equal(stored.rows[0].own_black_type_text, "3rd Example S.");
+
+  const own = await call("/api/claim-game/board?signal=own&limit=20");
+  const ownNames = (own.data.entries || []).map((row) => row.horseName);
+  assert.equal(ownNames.includes("Placed Runner"), true);
+  assert.equal(ownNames.includes("Winner Runner"), true);
+  assert.equal(ownNames.includes("Named Only"), false);
+  const dam = await call("/api/claim-game/board?signal=dam&limit=20");
+  const damNames = (dam.data.entries || []).map((row) => row.horseName);
+  assert.equal(damNames.includes("Placed Runner"), true);
+  assert.equal(damNames.includes("Named Only"), false);
+});

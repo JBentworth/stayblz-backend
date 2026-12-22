@@ -276,3 +276,36 @@ test("a failed or empty monthly refresh keeps the last good trainer snapshot", a
     else process.env.FEATURE_CLAIM_GAME_TRACK_TRAINERS = previous;
   }
 });
+
+test("canonical Claim Game track names find trainers stored under FormFav aliases", async () => {
+  const previous = process.env.FEATURE_CLAIM_GAME_TRACK_TRAINERS;
+  process.env.FEATURE_CLAIM_GAME_TRACK_TRAINERS = "on";
+  try {
+    await addTrackCard("Parx", "parx", 7, "Parx Horse", "Parx Trainer");
+    await addTrackCard("Santa Anita", "santa-anita", 8, "Anita Horse", "Anita Trainer");
+    await addTrackCard("Sam Houston", "sam-houston", 9, "Houston Horse", "Houston Trainer");
+    await addTrackCard("Turfway", "turfway", 10, "Turfway Horse", "Turfway Trainer");
+    await addTrackCard("Oaklawn Park", "oaklawn", 11, "Oaklawn Horse", "Oaklawn Trainer");
+    const names = (payload) => payload.trainers.map((row) => row.name);
+    const parx = await call("/api/claim-game/track-trainers?track=Parx%20Racing");
+    assert.equal(parx.status, 200);
+    assert.equal(names(parx.data).includes("Parx Trainer"), true);
+    assert.equal(names(parx.data).includes("Oaklawn Trainer"), false);
+    const parxAlias = await call("/api/claim-game/track-trainers?track=Parx");
+    assert.equal(names(parxAlias.data).includes("Parx Trainer"), true);
+    const prx = await call("/api/claim-game/track-trainers?track=PRX");
+    assert.equal(names(prx.data).includes("Parx Trainer"), true);
+    const anita = await call("/api/claim-game/track-trainers?track=Santa%20Anita%20Park");
+    assert.equal(names(anita.data).includes("Anita Trainer"), true);
+    const houston = await call("/api/claim-game/track-trainers?track=Sam%20Houston%20Race%20Park");
+    assert.equal(names(houston.data).includes("Houston Trainer"), true);
+    const turfway = await call("/api/claim-game/track-trainers?track=Turfway%20Park");
+    assert.equal(names(turfway.data).includes("Turfway Trainer"), true);
+    const oaklawn = await call("/api/claim-game/track-trainers?track=Oaklawn%20Park");
+    assert.equal(names(oaklawn.data).includes("Oaklawn Trainer"), true);
+    assert.equal(names(oaklawn.data).includes("Parx Trainer"), false);
+  } finally {
+    if (previous == null) delete process.env.FEATURE_CLAIM_GAME_TRACK_TRAINERS;
+    else process.env.FEATURE_CLAIM_GAME_TRACK_TRAINERS = previous;
+  }
+});

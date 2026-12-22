@@ -6,7 +6,7 @@
  * `mappedTrackSlug` stays the Horse Racing Nation slug, including Belmont at the Big A
  * as belmont-park. Claim Game files that winter meet with Aqueduct, and leaves Belmont Park separate.
  */
-import { mappedTrackSlug } from "./hrnRaceMoney";
+import { mappedTrackAliasEntries, mappedTrackSlug } from "./hrnRaceMoney";
 
 const CLAIM_ALIASES: Record<string, string> = {
   "belmont at the big a": "aqueduct",
@@ -114,4 +114,37 @@ export function shownTrackName(name: unknown, slug?: unknown): string | null {
   const fromSlug = canonicalTrack(slug);
   if (fromSlug) return fromSlug.name;
   return null;
+}
+
+const SLUG_TOKEN = /^[a-z0-9-]{2,80}$/;
+
+/**
+ * Spellings and slugs that belong to the same Claim Game track.
+ * Used when stored race cards still say `Parx` and the board asks for `Parx Racing`.
+ */
+export function trackLookupAliases(name: unknown): { key: string; names: string[]; slugs: string[] } | null {
+  const canon = canonicalTrack(name);
+  if (!canon) return null;
+  const names = new Set<string>([canon.name]);
+  const slugs = new Set<string>([canon.key]);
+  if (typeof name === "string") {
+    const trimmed = name.replace(/\s+/g, " ").trim();
+    if (trimmed) names.add(trimmed);
+  }
+  const consider = (alias: string) => {
+    const mapped = canonicalTrack(alias);
+    if (!mapped || mapped.key !== canon.key) return;
+    names.add(alias);
+    names.add(mapped.name);
+    const aliasSlug = kebab(fold(alias));
+    if (SLUG_TOKEN.test(aliasSlug)) slugs.add(aliasSlug);
+    if (SLUG_TOKEN.test(mapped.key)) slugs.add(mapped.key);
+  };
+  for (const alias of Object.keys(CLAIM_ALIASES)) consider(alias);
+  for (const [alias] of mappedTrackAliasEntries()) consider(alias);
+  for (const [slug, display] of Object.entries(DISPLAY)) {
+    consider(slug);
+    consider(display);
+  }
+  return { key: canon.key, names: [...names], slugs: [...slugs].filter((slug) => SLUG_TOKEN.test(slug)) };
 }

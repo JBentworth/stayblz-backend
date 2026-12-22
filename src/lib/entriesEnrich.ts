@@ -41,6 +41,34 @@ export interface RunnerEnrichment {
   recentFigures: number[] | null;
 }
 
+/**
+ * Black type from a stored source line. A stakes win or a stakes placing counts.
+ * A race name alone, or a line that only says the horse was entered, does not.
+ * The returned text is the source line, trimmed, never a generated label.
+ */
+export function blackTypeCredential(value: unknown): string | null {
+  const text = typeof value === "string" ? value.replace(/\s+/g, " ").trim() : "";
+  if (!text || /^no black type listed/i.test(text)) return null;
+  if (/\b(entered|entry only|nominated)\b/i.test(text) && !/\b(1st|2nd|3rd|won|winner|placed)\b/i.test(text)) return null;
+  const placed = /\b(2nd|3rd|second|third|placed)\b/i.test(text);
+  const won = /\b(1st|won|wins|winner)\b/i.test(text);
+  const graded = /\[(?:G[123]|L\d?)\]/i.test(text);
+  const catalogStakes = /\bS\.(?:\s|$|\[)/.test(text);
+  const stakesWord = /\b(?:stakes|handicap)\b|\bS\.|\bH\.|\bG[1-3]\b|\bListed\b/i.test(text);
+  if ((placed || won) && (stakesWord || graded || catalogStakes)) return text.slice(0, 400);
+  if (graded || catalogStakes) return text.slice(0, 400);
+  return null;
+}
+
+/** Winner and placed are separate. A catalog stakes line with no placing word is a win. */
+export function blackTypeKind(value: unknown): { text: string; winner: boolean; placed: boolean } | null {
+  const text = blackTypeCredential(value);
+  if (!text) return null;
+  const placed = /\b(2nd|3rd|second|third|placed)\b/i.test(text);
+  const won = /\b(1st|won|wins|winner)\b/i.test(text) || (!placed && (/\[(?:G[123]|L\d?)\]/i.test(text) || /\bS\.(?:\s|$|\[)/.test(text)));
+  return { text, winner: won, placed };
+}
+
 export interface StoredRunnerFacts {
   sex: string | null;
   age: number | null;
@@ -406,17 +434,20 @@ function mergeFacts(current: StoredRunnerFacts, next: Partial<StoredRunnerFacts>
 }
 
 function familyBlackTypeText(value: unknown) {
-  if (!Array.isArray(value) || !value.length) return null;
-  const parts = value
+  const rows = Array.isArray(value) ? value : [];
+  const parts = rows
     .map((item) => {
-      if (typeof item === "string") return item.trim();
-      if (!item || typeof item !== "object") return "";
+      if (typeof item === "string") return blackTypeCredential(item);
+      if (!item || typeof item !== "object") return null;
       const row = item as { horse?: unknown; stakes?: unknown };
       const horse = textOrNull(row.horse) ?? "";
-      const stakes = Array.isArray(row.stakes) ? row.stakes.map((stake) => textOrNull(stake)).filter(Boolean).join(", ") : "";
+      const stakes = Array.isArray(row.stakes)
+        ? row.stakes.map((stake) => blackTypeCredential(stake)).filter(Boolean).join(", ")
+        : blackTypeCredential(row.stakes);
+      if (!stakes) return null;
       return [horse, stakes].filter(Boolean).join(": ");
     })
-    .filter(Boolean);
+    .filter((item): item is string => !!item);
   return parts.length ? parts.join("; ").slice(0, 400) : null;
 }
 
@@ -430,7 +461,9 @@ function produceBlackType(value: unknown, horseName: string, damName: string | n
     if (!item || typeof item !== "object") continue;
     const foal = item as { horse?: unknown; name?: unknown; stakes?: unknown };
     const name = textOrNull(foal.horse) ?? textOrNull(foal.name);
-    const stakes = Array.isArray(foal.stakes) ? foal.stakes.map((stake) => textOrNull(stake)).filter(Boolean).join(", ") : textOrNull(foal.stakes);
+    const stakes = Array.isArray(foal.stakes)
+      ? foal.stakes.map((stake) => blackTypeCredential(stake)).filter(Boolean).join(", ")
+      : blackTypeCredential(foal.stakes);
     if (!name || !stakes) continue;
     if (fold(name) === fold(horseName)) own = stakes.slice(0, 400);
     if (damName && fold(name) === fold(damName)) dam = stakes.slice(0, 400);
@@ -564,8 +597,8 @@ export async function storedRunnerFacts(
       const name = textOrNull(row.horse_name);
       if (!name) continue;
       const dam = row.first_dam && typeof row.first_dam === "object" ? (row.first_dam as Record<string, unknown>) : {};
-      const ownText = textOrNull(row.own_black_type_text);
-      const damText = textOrNull(dam.dam_black_type_text);
+      const ownText = blackTypeCredential(row.own_black_type_text);
+      const damText = blackTypeCredential(dam.dam_black_type_text);
       const age = Number(row.age);
       candidates.push({
         name,
@@ -578,9 +611,9 @@ export async function storedRunnerFacts(
           sire: textOrNull(row.sire),
           dam: textOrNull(row.dam) ?? textOrNull(dam.dam_name),
           damSire: textOrNull(row.dam_sire),
-          ownBlackType: row.own_black_type_confirmed === true || !!ownText,
+          ownBlackType: !!ownText || (row.own_black_type_confirmed === true && !textOrNull(row.own_black_type_text)),
           ownBlackTypeText: ownText,
-          damBlackType: dam.dam_black_type_confirmed === true || !!damText,
+          damBlackType: !!damText || (dam.dam_black_type_confirmed === true && !textOrNull(dam.dam_black_type_text)),
           damBlackTypeText: damText,
         },
       });
