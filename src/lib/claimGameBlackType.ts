@@ -179,6 +179,6 @@ export function applyStoredBlackType(
   if (dam?.placed) entry.damStakesPlaced = true;
   entry.ownBlackType = entry.ownStakesWinner === true || entry.ownStakesPlaced === true || !!own || entry.ownBlackType === true;
   entry.damBlackType = entry.damStakesWinner === true || entry.damStakesPlaced === true || !!dam || entry.damBlackType === true;
-  entry.ownBlackTypeText = own?.text ?? (ownRejected ? null : ownText);
-  entry.damBlackTypeText = dam?.text ?? (damRejected ? null : damText);
+  entry.ownBlackTypeText = own?.text ?? (ownRejected ? blackTypeKind(entry.ownBlackTypeText)?.text ?? null : ownText);
+  entry.damBlackTypeText = dam?.text ?? (damRejected ? blackTypeKind(entry.damBlackTypeText)?.text ?? null : damText);
 }

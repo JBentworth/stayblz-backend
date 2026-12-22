@@ -1,6 +1,12 @@
 # Analyze Hip paywall
 
-Pre-merge base is current `main`. The paywall stays off unless `FEATURE_HIP_AI_PAYWALL` is exactly `on`. Free looks default to 15 and apply only to a verified account. Price arms default to 60, 79, and 99 cents. Migration `migrations/202612290005_hip_ai_paywall.sql` is not applied by deploy. To roll back, leave the flag off. Drop the tables only with `migrations/202612290005_hip_ai_paywall.down.sql` after that API is gone.
+Pre-merge base is current `main`. The paywall stays off unless `FEATURE_HIP_AI_PAYWALL` is exactly `on`. Free looks default to 15 and apply only to a verified account. Price arms default to 60, 79, and 99 cents. Migration `migrations/202612290006_hip_ai_paywall.sql` is not applied by deploy. To roll back, leave the flag off. Drop the tables only with `migrations/202612290006_hip_ai_paywall.down.sql` after that API is gone.
+
+# Claim Game Gemini dam black type fill
+
+Pre-merge base is current `main`. Unknown first dams can be looked up with Gemini Google Search and stored in `claim_game_pedigree_cache`. The extra cache columns are `migrations/202612290005_claim_game_dam_lookup.sql`. Deploy does not apply them. Actions → "Fill Claim Game dam black type with Gemini" applies the tables and fills. This change does not start that workflow.
+
+To roll this back, deploy the previous API. If the columns were applied, drop them only with `migrations/202612290005_claim_game_dam_lookup.down.sql` after that API is gone.
 
 # Claim Game black type fill and pedigree cache
 

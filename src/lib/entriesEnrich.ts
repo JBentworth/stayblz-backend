@@ -160,6 +160,21 @@ function fold(name: string) {
   return name.trim().replace(/\s+/g, " ").toLowerCase();
 }
 
+const COUNTRY_SUFFIXES = ["LA", "KY", "NY", "PA", "MD", "FL", "CA", "ON", "IRE", "GB", "FR", "AUS", "NZ", "JPN", "ARG", "BRZ", "CHI", "SAF", "GER", "ITY"];
+
+/** Board names and stored history names can differ by a trailing country suffix such as (LA). */
+export function horseNameVariants(name: string) {
+  const trimmed = name.trim().replace(/\s+/g, " ");
+  const stripped = trimmed.replace(/\s*\([A-Za-z]{2,3}\)\s*$/g, "").trim();
+  const found = new Set<string>();
+  if (trimmed) found.add(trimmed);
+  if (stripped) found.add(stripped);
+  if (stripped) {
+    for (const suffix of COUNTRY_SUFFIXES) found.add(`${stripped} (${suffix})`);
+  }
+  return [...found];
+}
+
 function pct(value: string | undefined) {
   if (!value) return null;
   const n = Number(value);
@@ -615,23 +630,29 @@ function finishKind(text: string | null) {
 function rememberRaceBlack(map: Map<string, RaceBlackType>, name: string, text: string | null) {
   const kind = finishKind(text);
   if (!kind) return;
-  const key = fold(name);
-  const prev = map.get(key);
-  if (!prev) {
-    map.set(key, kind);
-    return;
+  const keys = [...new Set([fold(name), nameKey(name)].filter(Boolean))];
+  for (const key of keys) {
+    const prev = map.get(key);
+    if (!prev) {
+      map.set(key, kind);
+      continue;
+    }
+    map.set(key, {
+      text: prev.text.includes(kind.text) ? prev.text : `${prev.text}; ${kind.text}`.slice(0, 400),
+      winner: prev.winner || kind.winner,
+      placed: prev.placed || kind.placed,
+    });
   }
-  map.set(key, {
-    text: prev.text.includes(kind.text) ? prev.text : `${prev.text}; ${kind.text}`.slice(0, 400),
-    winner: prev.winner || kind.winner,
-    placed: prev.placed || kind.placed,
-  });
+}
+
+export function raceBlackTypeFor(map: Map<string, RaceBlackType>, name: string) {
+  return map.get(nameKey(name)) ?? map.get(fold(name)) ?? null;
 }
 
 /** Own black type already stored as a finished stakes win or placing. A stakes entry alone does not count. */
 export async function storedRaceBlackType(names: string[]) {
   const found = new Map<string, RaceBlackType>();
-  const wanted = [...new Set(names.map((name) => name.trim()).filter(Boolean))];
+  const wanted = [...new Set(names.flatMap((name) => horseNameVariants(name)).filter(Boolean))];
   if (!wanted.length) return found;
   const keys = wanted.flatMap((name) => [`gallops|${fold(name)}`, `harness|${fold(name)}`]);
   try {
@@ -710,7 +731,7 @@ export async function storedRunnerFacts(
   runners: Array<{ name: string; sire?: string | null; dam?: string | null }>,
   raceDate?: string,
 ) {
-  const wanted = [...new Set(runners.map((runner) => runner.name.trim()).filter(Boolean))];
+  const wanted = [...new Set(runners.flatMap((runner) => horseNameVariants(runner.name)).filter(Boolean))];
   const found = new Map<string, StoredRunnerFacts>();
   if (!wanted.length) return found;
   const candidates: StoredCandidate[] = [];
@@ -882,11 +903,11 @@ export async function storedRunnerFacts(
         damSire: facts.damSire ?? damFact.damSire,
       });
     }
-    const ownRace = raceBlack.get(key) ?? raceBlack.get(fold(runner.name));
+    const ownRace = raceBlackTypeFor(raceBlack, runner.name);
     if (ownRace) {
       facts = mergeFacts(facts, { ownBlackType: true, ownBlackTypeText: ownRace.text });
     }
-    const damRace = damName ? raceBlack.get(fold(damName)) : undefined;
+    const damRace = damName ? raceBlackTypeFor(raceBlack, damName) : undefined;
     if (damRace) {
       facts = mergeFacts(facts, { damBlackType: true, damBlackTypeText: damRace.text, dam: facts.dam ?? damName });
     }
