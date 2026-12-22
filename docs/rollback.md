@@ -1,3 +1,9 @@
+# Admin account search, suspend, and delete
+
+Pre-merge base is current `main`. Admins and superadmins can list and search `GET /api/admin/accounts?q=`, suspend or restore a member, and permanently delete a fake or unwanted member with `DELETE /api/admin/accounts/:id`. Nobody can change their own account or a superadmin. An admin cannot change another admin. Migration `migrations/202612290009_admin_account_management.sql` lets an admin call `set_account_status`, sets `auction_hip_suggestions.confirmed_by` to null when that account is deleted, and adds the checked cleanup functions. Deploy does not apply it. Until it is applied, an admin suspend still fails in the database, and delete falls back to clearing the same blocking rows through the service role.
+
+To roll this back, deploy the previous API. If the migration was applied, restore the old superadmin-only `set_account_status` with `migrations/202612290009_admin_account_management.down.sql`.
+
 # Analyze Hip free while Paid access is off
 
 Pre-merge `main` on 2026-12-22 was `6720b24`. While `billing_settings.enforce_paywalls` is false, a signed-in member can run Analyze Hip and the other Stayblz AI tools with no card and no $19 approval. Turning Paid access on restores the card and consent gate.

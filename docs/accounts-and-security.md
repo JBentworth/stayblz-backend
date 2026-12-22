@@ -12,7 +12,7 @@ owner checklist); this file keeps the account model. This is the current model; 
 | Account | `public.accounts`: one row per identity, created automatically (trigger + `ensure_account()` fallback) | Backend through checked functions only |
 | Platform role | `accounts.platform_role`: `customer` / `admin` / `superadmin` | **SQL editor only**: `public.set_platform_role(email, role)` |
 | View as | `accounts.acting_role`: staff may use the site as a lower role | The person, via Profile |
-| Status | `accounts.status`: `active` / `suspended` / `closed` | Superadmin via Administration (not other superadmins, not self) |
+| Status | `accounts.status`: `active` / `suspended` / `closed` | Admin or superadmin via Administration (not self, not a superadmin; an admin cannot change another admin) |
 | Stable role | `stable_memberships.role`: `owner` / `manager` / `member` per stable | Stable owners/managers |
 | Activity | `public.account_events`: append-only log (sign-ins, 2-step, role/status/view changes) | Backend inserts; nobody can edit or delete |
 
@@ -22,8 +22,8 @@ is the real role and `user.role` is the role in use after "View as".
 What each role can do today:
 
 - **Customer**: racing pages, My Racing, personal messages, create/join stables.
-- **Admin**: everything a customer can, plus Administration → stable directory. (Racing data publishing goes here next.)
-- **Superadmin**: everything an admin can, plus Accounts (suspend/restore) and Account activity.
+- **Admin**: everything a customer can, plus Administration → stable directory, Accounts (search, suspend/restore, and delete a member), and the other admin tabs.
+- **Superadmin**: everything an admin can, plus Account activity. A superadmin can also suspend or delete another admin.
 - No platform role opens private stable records or conversations. That needs real membership.
 
 ### Building future features on accounts
