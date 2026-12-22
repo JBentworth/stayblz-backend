@@ -111,11 +111,21 @@ function sexOf(code: string | undefined) {
   return null;
 }
 
+/** The card date is the "Racing Entries for …" line. The page header date is the day the page was opened. */
+function meadowlandsEntriesDate(html: string) {
+  const text = decode(html);
+  const listed = text.match(
+    /Racing Entries for\s+[A-Za-z]+,\s+(January|February|March|April|May|June|July|August|September|October|November|December)\s+(\d{1,2}),\s+(\d{4})/i,
+  );
+  if (listed) return isoDate(listed[1], listed[2], listed[3]);
+  const dateText = text.match(/\b(January|February|March|April|May|June|July|August|September|October|November|December)\s+(\d{1,2}),\s+(\d{4})\b/i);
+  return dateText ? isoDate(dateText[1], dateText[2], dateText[3]) : null;
+}
+
 /** Meadowlands entries HTML. An empty "not posted" page returns no races. */
 export function parseMeadowlandsEntries(html: string): { date: string | null; races: HarnessRace[] } {
   if (/haven.?t been posted|not posted yet/i.test(html)) return { date: null, races: [] };
-  const dateText = decode(html).match(/\b(January|February|March|April|May|June|July|August|September|October|November|December)\s+(\d{1,2}),\s+(\d{4})\b/i);
-  const date = dateText ? isoDate(dateText[1], dateText[2], dateText[3]) : null;
+  const date = meadowlandsEntriesDate(html);
   const races: HarnessRace[] = [];
   const blocks = html.split(/accordion-item/i).slice(1);
   const source = blocks.length ? blocks : [html];
@@ -333,26 +343,58 @@ async function pdfRaces(url: string, parse: (text: string) => HarnessRace[]) {
   }
 }
 
-export async function fetchMeadowlandsCard(date: string) {
-  if (!DAY.test(date)) return null;
+async function meadowlandsProgramRaces(date: string): Promise<HarnessRace[] | null> {
+  const programs = await pull("https://playmeadowlands.com/download-programs/");
+  if (!programs) return null;
+  const link = parseMeadowlandsPrograms(programs.toString("utf8")).find((item) => item.date === date);
+  if (!link) return [];
+  const races = await pdfRaces(link.url, (text) => parseMeadowlandsProgram(text).races);
+  return races;
+}
+
+function fillMeadowlandsPosts(races: HarnessRace[], program: HarnessRace[]) {
+  if (!program.length) return races;
+  const byNumber = new Map(program.map((race) => [race.number, race.startTime]));
+  return races.map((race) => ({
+    ...race,
+    startTime: race.startTime ?? byNumber.get(race.number) ?? null,
+  }));
+}
+
+/**
+ * Meadowlands card for one date.
+ * `read` is false when the entries page and the program list could not be read.
+ * A page whose Racing Entries date is another day is not reused for `date`.
+ * Entries HTML often has no post time; the program PDF `POST - 6:20` line fills that blank.
+ */
+export async function fetchMeadowlandsCard(date: string): Promise<{ read: boolean; races: HarnessRace[] }> {
+  if (!DAY.test(date)) return { read: true, races: [] };
+  let read = false;
   try {
     const page = await pull("https://playmeadowlands.com/race-day-information/entries/");
     if (page) {
+      read = true;
       const parsed = parseMeadowlandsEntries(page.toString("utf8"));
-      if (parsed.races.length && (!parsed.date || parsed.date === date)) return parsed.races;
+      if (parsed.races.length && parsed.date === date) {
+        let program: HarnessRace[] = [];
+        try {
+          program = (await meadowlandsProgramRaces(date)) ?? [];
+        } catch {
+          program = [];
+        }
+        return { read: true, races: fillMeadowlandsPosts(parsed.races, program) };
+      }
     }
   } catch {
     // The program PDF is the fallback.
   }
   try {
-    const programs = await pull("https://playmeadowlands.com/download-programs/");
-    if (!programs) return null;
-    const link = parseMeadowlandsPrograms(programs.toString("utf8")).find((item) => item.date === date);
-    if (!link) return null;
-    const races = await pdfRaces(link.url, (text) => parseMeadowlandsProgram(text).races);
-    return races.length ? races : null;
+    const races = await meadowlandsProgramRaces(date);
+    if (races == null) return { read, races: [] };
+    read = true;
+    return { read: true, races };
   } catch {
-    return null;
+    return { read, races: [] };
   }
 }
 

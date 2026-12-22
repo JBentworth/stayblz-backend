@@ -74,6 +74,8 @@ Sending the same file again returns `inserted: 0` and `updated` equal to the hor
 
 `GET /api/claim-game/board`
 
+A start stays until its printed post time in the track time zone. A harness clock with no AM/PM, such as Meadowlands `6:20`, is that night card's PM post. The stored `postTime` is not rewritten. With no post time, the start drops when its result chart or a later race on the same card is posted; otherwise it stays through that track's racing day. Harness runners stay on the board with the other upcoming entries.
+
 Existing fields on every entry stay: `horseKey`, `horseName`, `sire`, `dam`, `damSire`, `sex`, `age`, `trackName`, `trackSlug`, `raceNumber`, `raceDate`, `postTime`, `claimingPrice`, `purse`, `raceConditions`, `isOptionalClaiming`, `optionalClaimingNote`, `optionalClaimNote`, `reEntered`, `reEnteredNote`, `notChecked`, `watchlistItem`, `claimingLabel`, `summaryNotes`, `crossNotes`, `scoutAgentName`, `scoutBriefId`, `reportId`, `reviewStatus`, `equibaseUrl`, `source`.
 
 `tiers` is still the five bands (`Under $15,000` through `$100,000+`), each with `id`, `label`, `min`, `max`, `minPrice`, `maxPrice`, and `entries`.

@@ -6,7 +6,7 @@ import { valueFromRow, type ClaimValue } from "./claimGameValue";
 import { utahToday } from "./appTime";
 import { claimingFromText } from "./raceMoney";
 import { horseKey } from "./formFavIndex";
-import { startStillUpcoming, type BoardEntry } from "./claimGame";
+import { startStillUpcoming, warmPostedResults, type BoardEntry } from "./claimGame";
 
 /**
  * A horse profile reads the Claim Game value that was saved on import.
@@ -414,6 +414,7 @@ async function liveUpcomingStart(horseName: string): Promise<LiveStart | null> {
   } catch {
     // Entries ahead is optional.
   }
+  await warmPostedResults(today, found.reduce((latest, row) => (row.raceDate > latest ? row.raceDate : latest), today));
   const upcoming = found
     .filter((row) => /^\d{4}-\d{2}-\d{2}$/.test(row.raceDate))
     .filter((row) =>
