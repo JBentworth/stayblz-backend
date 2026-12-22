@@ -252,3 +252,34 @@ test("novice, handicap, maiden, and virtual stakes finishes are not black type",
   assert.equal(entry.ownBlackType, false);
   assert.equal(entry.ownBlackTypeText, null);
 });
+
+test("Own black type keeps the stored stakes description, including a country suffix", async () => {
+  game.clearClaimBoardCache();
+  const horse = (await db.query(
+    "insert into formfav_horses (horse_key, code, horse_name, last_date) values ('gallops|blessed assurance (la)', 'gallops', 'Blessed Assurance (LA)', '2025-12-23') returning id",
+  )).rows[0];
+  const race = (await db.query(
+    "insert into formfav_races (race_date, code, slug, track, country, race_number, race_name, race_class, distance, field_size) values ('2025-12-23', 'gallops', 'delta', 'Delta Downs', 'us', 8, 'Rosewater Stakes', 'Stakes', '1400m', 8) returning id",
+  )).rows[0];
+  await db.query("insert into formfav_starts (race_id, horse_id, position) values ($1, $2, 2)", [race.id, horse.id]);
+  await db.query(
+    `insert into formfav_cards (code, race_date, slug, race_number, track, race_class, claiming, country, status)
+     values ('gallops', $1, 'delta', 9, 'Delta Downs', 'Claiming $10,000', '$10,000', 'us', 'open')`,
+    [soon],
+  );
+  await db.query(
+    `insert into formfav_entries (code, race_date, slug, race_number, horse_key, horse_name, sex, sire, dam, scratched)
+     values ('gallops', $1, 'delta', 9, 'gallops|blessed assurance', 'Blessed Assurance', 'mare', 'Race Sire', 'Plain Mare', false)`,
+    [soon],
+  );
+  await db.query(
+    `insert into claim_game_horse_black_type (horse_key, horse_name, own_stakes_winner, own_stakes_placed, own_black_type_text)
+     values ('blessed assurance', 'Blessed Assurance', false, true, null)
+     on conflict (horse_key) do update set own_stakes_placed = true, own_black_type_text = null`,
+  );
+  const board = await call("/api/claim-game/board?limit=50");
+  const entry = findEntry(board.data, "Blessed Assurance");
+  assert.equal(entry.ownBlackType, true);
+  assert.match(String(entry.ownBlackTypeText), /Rosewater Stakes/);
+  assert.equal(entry.matchReasons.includes("Own black type"), true);
+});

@@ -148,6 +148,7 @@ test("the fill workflow is manual and does not call FormFav or Gemini", () => {
   assert.match(text, /workflow_dispatch:/);
   assert.doesNotMatch(text, /\n\s+push:/);
   assert.match(text, /202612290004_claim_game_pedigree_cache\.sql/);
+  assert.match(text, /202612290005_claim_game_dam_lookup\.sql/);
   assert.match(text, /scripts\/fill-claim-game-black-type\.cjs/);
   assert.doesNotMatch(text, /FORMFAV_API_KEY/);
   assert.doesNotMatch(text, /GEMINI_API_KEY|generateContent/);
