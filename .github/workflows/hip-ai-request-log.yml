@@ -27,7 +27,20 @@ jobs:
             pm2 jlist | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{try{for(const p of JSON.parse(s)){console.log("HIP_AI_LOG pm2",p.name,p.pm2_env&&p.pm2_env.status,"restarts",p.pm2_env&&p.pm2_env.restart_time,"uptime",p.pm2_env&&p.pm2_env.pm_uptime)}}catch(e){console.log("HIP_AI_LOG pm2 unread")}})'
             echo "HIP_AI_LOG app"
             pm2 logs stayblz-api --lines 250 --nostream 2>/dev/null | grep -E 'hip-ai|hip-analysis|sale_hip|Gemini search|timed out|Error|error' | tail -n 80 || true
+            echo "HIP_AI_LOG cache-warm"
+            if [ -r "$HOME/.pm2/logs/stayblz-api-out.log" ]; then
+              grep -E 'cache warm|Keeneland January hip analysis' "$HOME/.pm2/logs/stayblz-api-out.log" | tail -n 20 || true
+            else
+              echo "HIP_AI_LOG cache-warm log file not readable"
+            fi
+            pm2 logs stayblz-api --lines 2000 --nostream 2>/dev/null | grep -E 'cache warm|Keeneland January hip analysis' | tail -n 20 || true
             echo "HIP_AI_LOG nginx"
+            echo "HIP_AI_LOG nginx conf $(cat /etc/nginx/conf.d/stayblz-ai-timeout.conf 2>/dev/null || echo missing)"
+            if sudo -n nginx -T 2>/dev/null | grep -n 'proxy_read_timeout'; then
+              true
+            else
+              echo "HIP_AI_LOG nginx -T proxy_read_timeout not readable"
+            fi
             if [ -r /var/log/nginx/access.log ]; then
               grep -E 'hip-analysis|sale-hip' /var/log/nginx/access.log | tail -n 40 || true
             else
