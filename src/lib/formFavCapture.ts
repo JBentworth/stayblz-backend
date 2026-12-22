@@ -31,8 +31,8 @@ export function resetFormFavCapture() {
 
 async function invalidateClaimBoard() {
   try {
-    const { clearClaimBoardCache } = await import("./claimGame.js");
-    clearClaimBoardCache();
+    const { refreshClaimBoardCache } = await import("./claimGame.js");
+    refreshClaimBoardCache();
   } catch {
     // A capture pass still finishes when the board cache cannot be cleared.
   }
