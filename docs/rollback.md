@@ -1,3 +1,9 @@
+# Claim Game board paging and nationwide black type
+
+Pre-merge `main` on 2026-12-22 was `7cf806c`. `GET /api/claim-game/board` defaults to 20 horses, sorts hottest claims first, and can filter by sire. Shorter date windows reuse the 14-day board. First-dam black type is read from catalog hips for the dam, and a background PedigreeQuery pass fills sex and black type for upcoming claiming runners. The in-memory entries board stays. Nothing new is required in the database.
+
+To roll this back, deploy `7cf806c` and reload. No tables change.
+
 # Claim Game board cache and in-memory entries
 
 Pre-merge `main` on 2026-12-21 was `3ee4cff`. The Claim Game board reads entries-ahead cards from memory as well as `entries_ahead_cards`. When catalog entries are empty, it uses upcoming meetings already in the FormFav index. A board with no horses is not kept for the 10-minute stale window. Entries-ahead refresh and a FormFav capture that stores new race forms clear the board cache. The warm build does not query the watchlist without a user id. No migration.

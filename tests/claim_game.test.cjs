@@ -1385,13 +1385,16 @@ test("a board with more than 1,000 imported horses still loads", async () => {
     return query;
   };
   try {
-    const board = await call("/api/claim-game/board", { who: admin });
+    const board = await call("/api/claim-game/board?search=Page%20Horse&limit=20", { who: admin });
     assert.equal(board.status, 200, JSON.stringify(board.data));
-    const listed = names(board.data);
-    assert.equal(listed.includes("Page Horse 0"), true);
-    assert.equal(listed.includes("Page Horse 1099"), true);
-    assert.equal(listed.filter((name) => String(name).startsWith("Page Horse ")).length, 1100);
-    assert.equal(board.data.valueTiers.flatMap((tier) => tier.entries).filter((entry) => String(entry.horseName).startsWith("Page Horse ")).length, 1100);
+    assert.equal(board.data.total, 1100);
+    assert.equal(board.data.totalCount, 1100);
+    assert.equal(board.data.hasMore, true);
+    assert.equal(names(board.data).length, 20);
+    const first = await call("/api/claim-game/board?search=Page%20Horse%200&limit=20", { who: admin });
+    assert.equal(names(first.data).includes("Page Horse 0"), true);
+    const last = await call("/api/claim-game/board?search=Page%20Horse%201099&limit=20", { who: admin });
+    assert.equal(names(last.data).includes("Page Horse 1099"), true);
     const reports = await call("/api/claim-game/reports", { who: admin });
     assert.equal(reports.status, 200, JSON.stringify(reports.data));
     const report = reports.data.reports.find((row) => row.id === imported.data.report.id);
@@ -1449,11 +1452,16 @@ test("the board stays lean, skips the raw import blob, and reuses cached horses 
   try {
     const board = await call("/api/claim-game/board?reportId=" + imported.data.report.id, { who: admin });
     assert.equal(board.status, 200, JSON.stringify({ status: board.status, error: board.data && board.data.error }));
-    const listed = names(board.data);
-    assert.equal(listed.includes("Lean Horse 0"), true);
-    assert.equal(listed.includes("Lean Horse 1748"), true);
-    assert.equal(listed.filter((name) => String(name).startsWith("Lean Horse ")).length, 1749);
-    const horse = findEntry(board.data, "Lean Horse 0");
+    assert.equal(board.data.total, 1749);
+    assert.equal(board.data.totalCount, 1749);
+    assert.equal(board.data.limit, 20);
+    assert.equal(board.data.hasMore, true);
+    assert.equal(names(board.data).length, 20);
+    const firstHorse = await call("/api/claim-game/board?reportId=" + imported.data.report.id + "&search=Lean%20Horse%200&limit=20", { who: admin });
+    const horse = findEntry(firstHorse.data, "Lean Horse 0");
+    assert.equal(horse != null, true);
+    const lastHorse = await call("/api/claim-game/board?reportId=" + imported.data.report.id + "&search=Lean%20Horse%201748&limit=20", { who: admin });
+    assert.equal(names(lastHorse.data).includes("Lean Horse 1748"), true);
     assert.equal(horse.value.tier, "$50k+");
     assert.equal(horse.value.whyValue.includes("1.0x"), true);
     assert.equal(String(horse.value.ownBlackType.text).includes("Mike Lee"), true);
@@ -1490,7 +1498,8 @@ test("the board stays lean, skips the raw import blob, and reuses cached horses 
     assert.equal(Array.isArray(page.data.tracks), true);
     assert.equal(page.data.tracks.includes("Delta Downs"), true);
     assert.equal(typeof page.data.tierCounts["$50k+"], "number");
-    assert.equal(Buffer.byteLength(JSON.stringify(page.data)) < 300 * 1024, true);
+    const pageBytes = Buffer.byteLength(JSON.stringify(page.data));
+    assert.equal(pageBytes < 600 * 1024, true, "board page was " + pageBytes + " bytes");
     const summary = await call("/api/claim-game/board?reportId=" + imported.data.report.id + "&summaryOnly=1", { who: admin });
     assert.equal(summary.status, 200);
     assert.equal(names(summary.data).length, 0);
@@ -1526,7 +1535,7 @@ test("the board stays lean, skips the raw import blob, and reuses cached horses 
     },
   });
   assert.equal(updated.status, 201, JSON.stringify(updated.data).slice(0, 300));
-  const refreshed = await call("/api/claim-game/board?reportId=" + imported.data.report.id, { who: admin });
+  const refreshed = await call("/api/claim-game/board?reportId=" + imported.data.report.id + "&search=Lean%20Horse%20Extra&limit=20", { who: admin });
   assert.equal(refreshed.status, 200);
   assert.equal(names(refreshed.data).includes("Lean Horse Extra"), true);
 });

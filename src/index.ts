@@ -27,6 +27,7 @@ import { runHouseCatalogs } from './lib/auction/hipSync';
 import { pushConfig } from './lib/push';
 import { startCatalogWarm } from './lib/catalogWarm';
 import { startClaimBoardWarm } from './lib/claimGame';
+import { startClaimPedigreeEnrich } from './lib/claimPedigreeEnrich';
 import { startRaceBriefingScoring } from './lib/stayblzAiOutcomes';
 import { relayConfigured } from './lib/paddock';
 
@@ -84,5 +85,6 @@ app.listen(port, '0.0.0.0', () => {
   if (startPublicCalendarSchedule()) console.log('Public auction calendar checks once a day.');
   if (startCatalogWarm()) console.log('Public catalog warm-up on.');
   if (startClaimBoardWarm()) console.log('Claim Game board warm-up on.');
+  if (startClaimPedigreeEnrich()) console.log('Claim Game pedigree enricher on.');
   if (startRaceBriefingScoring()) console.log('Stayblz AI race briefing scoring on.');
 });
