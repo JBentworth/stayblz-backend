@@ -29,9 +29,9 @@ jobs:
             set -eu
             cd ~/stayblz-backend
             node << 'JS'
-require("dotenv").config();
-process.env.HIP_ANALYSIS_GEMINI_TIMEOUT_MS = process.env.HIP_ANALYSIS_GEMINI_TIMEOUT_MS || "90000";
-const { researchHipWithGemini } = require("./dist/lib/hipAnalysisGemini");
+            require("dotenv").config();
+            process.env.HIP_ANALYSIS_GEMINI_TIMEOUT_MS = process.env.HIP_ANALYSIS_GEMINI_TIMEOUT_MS || "90000";
+            const { researchHipWithGemini } = require("./dist/lib/hipAnalysisGemini");
             const { supabase } = require("./dist/lib/supabase");
             const facts = {
               hipId: "b6b67a0d-b6ab-458d-9c84-dbeca2a0dbac",
