@@ -1,3 +1,9 @@
+# Claim Game Top 20 Picks speed
+
+Pre-merge `main` on 2026-12-22 was `f5e610a`. After a restart, Top 20 Picks can answer from `/tmp/stayblz-claim-board.json` while the shared board rebuilds. `GET /api/claim-game/picks` sends `Server-Timing: claim-picks`. Dam lines match Race Entries and no longer start with `Dam's record (Name):`. No migration.
+
+To roll this back, deploy `f5e610a`. The snapshot file can be deleted.
+
 # Admin account search, suspend, and delete
 
 Pre-merge base is current `main`. Admins and superadmins can list and search `GET /api/admin/accounts?q=`, suspend or restore a member, and permanently delete a fake or unwanted member with `DELETE /api/admin/accounts/:id`. Nobody can change their own account or a superadmin. An admin cannot change another admin. Migration `migrations/202612290009_admin_account_management.sql` lets an admin call `set_account_status`, sets `auction_hip_suggestions.confirmed_by` to null when that account is deleted, and adds the checked cleanup functions. Deploy does not apply it. Until it is applied, an admin suspend still fails in the database, and delete falls back to clearing the same blocking rows through the service role.

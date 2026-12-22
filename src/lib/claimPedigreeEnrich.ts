@@ -508,6 +508,14 @@ export async function runClaimPedigreeEnrich(options?: { force?: boolean; reason
   } finally {
     running = false;
   }
+  if (fetched > 0) {
+    try {
+      const { refreshClaimBoardCache } = await import("./claimGame.js");
+      refreshClaimBoardCache();
+    } catch {
+      // The next board warm still picks up the stored facts.
+    }
+  }
   return { fetched };
 }
 

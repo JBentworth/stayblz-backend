@@ -34,6 +34,7 @@ import { indexedMeetings } from "./formFavIndex";
 import { canonicalTrack, shownTrackName } from "./trackNames";
 import { trackTimezone } from "./trackTimezone";
 import { listPostedResults, loadPostedResults } from "./resultsArchive";
+import { readClaimBoardSnapshot, writeClaimBoardSnapshot } from "./claimGameSnapshot";
 
 /**
  * Stayblz Claim Game. $99/month is Stayblz's own price for this subscription.
@@ -2330,12 +2331,19 @@ async function loadBoardOverlay(userId: string, today: string, through: string) 
   return { briefsResult, watchResult, actions };
 }
 
+const overlayGeneration = new Map<string, number>();
+
+export function claimOverlayGeneration(userId: string) {
+  return overlayGeneration.get(userId) ?? 0;
+}
+
 export function forgetClaimMemberOverlay(userId: string) {
   if (!userId) return;
   watchCache.delete(userId);
   watchInflight.delete(userId);
   actionCache.delete(userId);
   actionInflight.delete(userId);
+  overlayGeneration.set(userId, (overlayGeneration.get(userId) ?? 0) + 1);
 }
 
 export function forgetClaimBriefs() {
@@ -2355,6 +2363,7 @@ export function clearClaimBoardCache() {
   actionInflight.clear();
   postedWarm = null;
   postedRaceMax.clear();
+  overlayGeneration.clear();
   forgetStoredRunnerFacts();
 }
 
@@ -2409,8 +2418,20 @@ function startBoardBuild(
   const pending = boardInflight.get(cacheKey);
   if (pending) return pending;
   const job = buildSharedBoard(userId, filters, today, through, loadValueWindow, boardValueFromRow).then((shared) => {
-    if (shared.entries.length > 0) boardCache.set(cacheKey, shared);
-    else boardCache.delete(cacheKey);
+    if (shared.entries.length > 0) {
+      boardCache.set(cacheKey, shared);
+      if (!filters.reportId && through === addDays(today, DEFAULT_DAYS)) {
+        writeClaimBoardSnapshot({
+          version: 1,
+          today,
+          through,
+          savedAt: Date.now(),
+          generation: shared.generation,
+          reportOnly: shared.reportOnly,
+          entries: shared.entries,
+        });
+      }
+    } else boardCache.delete(cacheKey);
     return shared;
   }).finally(() => {
     if (boardInflight.get(cacheKey) === job) boardInflight.delete(cacheKey);
@@ -2419,10 +2440,35 @@ function startBoardBuild(
   return job;
 }
 
+/** Put yesterday's saved board in memory so a restart does not wait on a cold build. */
+export function restoreClaimBoardSnapshot() {
+  if (!claimCacheOn()) return false;
+  const snapshot = readClaimBoardSnapshot();
+  if (!snapshot) return false;
+  const today = utahToday();
+  const through = addDays(today, DEFAULT_DAYS);
+  if (snapshot.today !== today || snapshot.through !== through) return false;
+  const cacheKey = boardCacheKey(today, through, null);
+  const cached = boardCache.get(cacheKey);
+  if (cached && cached.entries.length > 0) return true;
+  boardCache.set(cacheKey, {
+    at: 0,
+    generation: snapshot.generation,
+    entries: snapshot.entries as BoardEntry[],
+    reportOnly: snapshot.reportOnly === true,
+  });
+  return true;
+}
+
+function postedWindowReady(today: string, through: string) {
+  return !!postedWarm && postedWarm.from === today && postedWarm.through >= through && Date.now() - postedWarm.at < POSTED_WARM_MS;
+}
+
 async function sharedBoard(userId: string, filters: BoardFilters, today: string, through: string) {
   const { loadValueWindow, boardValueFromRow, valueCacheGeneration } = await import("./claimGameValue.js");
   const cacheThrough = cacheThroughFor(today, through);
   const cacheKey = boardCacheKey(today, cacheThrough, filters.reportId);
+  if (claimCacheOn() && !filters.reportId) restoreClaimBoardSnapshot();
   const cached = claimCacheOn() ? boardCache.get(cacheKey) : undefined;
   const age = cached ? Date.now() - cached.at : Infinity;
   if (cached && cached.entries.length > 0 && cached.generation === valueCacheGeneration() && age <= BOARD_TTL_MS) return cached;
@@ -2443,7 +2489,7 @@ function peekSharedBoard(today: string, through: string, reportId: string | null
 async function loadPresentedEntries(userId: string, days: number) {
   const today = utahToday();
   const through = addDays(today, days);
-  if (peekSharedBoard(today, through, null)) void warmPostedResults(today, through);
+  if (peekSharedBoard(today, through, null) && postedWindowReady(today, through)) void warmPostedResults(today, through);
   else await warmPostedResults(today, through);
   const filters: BoardFilters = {
     minPrice: null,
@@ -2471,14 +2517,15 @@ async function loadPresentedEntries(userId: string, days: number) {
     loadBoardOverlay(userId, today, through),
   ]);
   const windowed = shared.entries.filter((entry) => entry.raceDate <= through && startStillUpcoming(entry));
-  const entries = windowed.map((entry) => overlayEntry(entry, overlay.briefsResult, overlay.watchResult, overlay.actions));
+  const indexes = overlayIndexes(overlay.briefsResult, overlay.watchResult);
+  const entries = windowed.map((entry) => overlayEntry(entry, overlay.briefsResult, overlay.watchResult, overlay.actions, indexes));
   return { today, through, entries, briefs: overlay.briefsResult.rows };
 }
 
 export async function loadBoard(userId: string, filters: BoardFilters) {
   const today = utahToday();
   const through = addDays(today, filters.days);
-  if (peekSharedBoard(today, through, filters.reportId)) void warmPostedResults(today, through);
+  if (peekSharedBoard(today, through, filters.reportId) && postedWindowReady(today, through)) void warmPostedResults(today, through);
   else await warmPostedResults(today, through);
   const [shared, overlay] = await Promise.all([
     sharedBoard(userId, filters, today, through),
@@ -2493,14 +2540,83 @@ export async function loadBoardPool(userId: string) {
   return loadPresentedEntries(userId, DEFAULT_DAYS);
 }
 
+export type ClaimPicksOverlay = {
+  briefsResult: { rows: Row[]; missing: boolean };
+  watchResult: { rows: Row[]; missing: boolean };
+  actions: Map<string, Row>;
+};
+
+/**
+ * Shared upcoming runners for Top 20 Picks. Scoring reads these rows directly.
+ * Watchlist, review, and brief overlays are applied only to the selected picks.
+ */
+export async function loadPicksBoard(userId: string) {
+  const today = utahToday();
+  const through = addDays(today, DEFAULT_DAYS);
+  restoreClaimBoardSnapshot();
+  if (peekSharedBoard(today, through, null) && postedWindowReady(today, through)) void warmPostedResults(today, through);
+  else await warmPostedResults(today, through);
+  const filters: BoardFilters = {
+    minPrice: null,
+    maxPrice: null,
+    sex: null,
+    track: null,
+    days: DEFAULT_DAYS,
+    targetStallion: null,
+    reportId: null,
+    date: null,
+    limit: null,
+    offset: 0,
+    tier: null,
+    search: null,
+    signals: [],
+    sort: null,
+    sire: null,
+    watchlistOnly: false,
+    summaryOnly: false,
+    claimingOnly: false,
+    nonClaiming: false,
+  };
+  const [shared, overlay] = await Promise.all([
+    sharedBoard(userId, filters, today, through),
+    loadBoardOverlay(userId, today, through),
+  ]);
+  const entries = shared.entries.filter((entry) => entry.raceDate <= through && startStillUpcoming(entry));
+  return {
+    today,
+    through,
+    entries,
+    briefs: overlay.briefsResult.rows,
+    overlay,
+    builtAt: shared.at,
+    generation: shared.generation,
+    overlayGeneration: claimOverlayGeneration(userId),
+  };
+}
+
+export function overlayClaimEntries(entries: BoardEntry[], overlay: ClaimPicksOverlay) {
+  const indexes = overlayIndexes(overlay.briefsResult, overlay.watchResult);
+  return entries.map((entry) => overlayEntry(entry, overlay.briefsResult, overlay.watchResult, overlay.actions, indexes));
+}
+
 /** Rebuild the default shared board before a visitor has to wait on a cold build. */
 export async function warmSharedBoard() {
   const today = utahToday();
   const through = addDays(today, DEFAULT_DAYS);
+  restoreClaimBoardSnapshot();
   const filters = { reportId: null, days: DEFAULT_DAYS } as BoardFilters;
   const { loadValueWindow, boardValueFromRow } = await import("./claimGameValue.js");
   const cacheKey = boardCacheKey(today, through, null);
   await startBoardBuild("", filters, today, through, cacheKey, loadValueWindow, boardValueFromRow);
+}
+
+/** Snapshot first, then a background rebuild of the shared board and posted-result window. */
+export async function prewarmClaimBoard() {
+  const today = utahToday();
+  const through = addDays(today, DEFAULT_DAYS);
+  restoreClaimBoardSnapshot();
+  await warmPostedResults(today, through);
+  await warmSharedBoard();
 }
 
 export function startClaimBoardWarm() {
@@ -2509,7 +2625,7 @@ export function startClaimBoardWarm() {
   const run = () => {
     if (rebuilding) return;
     rebuilding = true;
-    void warmSharedBoard().catch(() => undefined).finally(() => {
+    void prewarmClaimBoard().catch(() => undefined).finally(() => {
       rebuilding = false;
     });
   };
@@ -3233,15 +3349,25 @@ function indexWatchRows(rows: Row[]) {
   return byKey;
 }
 
+type OverlayIndexes = { watchByKey: Map<string, Row>; briefByKey: Map<string, Row> };
+
+function overlayIndexes(
+  briefsResult: { rows: Row[]; missing: boolean },
+  watchResult: { rows: Row[]; missing: boolean },
+): OverlayIndexes {
+  return { watchByKey: indexWatchRows(watchResult.rows), briefByKey: briefIndex(briefsResult.rows) };
+}
+
 /** Shallow copy. Shared board rows stay untouched; overlay fields live on this copy. */
 function overlayEntry(
   entry: BoardEntry,
   briefsResult: { rows: Row[]; missing: boolean },
   watchResult: { rows: Row[]; missing: boolean },
   actions: Map<string, Row>,
+  indexes?: OverlayIndexes,
 ) {
-  const watchByKey = indexWatchRows(watchResult.rows);
-  const briefByKey = briefIndex(briefsResult.rows);
+  const watchByKey = indexes?.watchByKey ?? indexWatchRows(watchResult.rows);
+  const briefByKey = indexes?.briefByKey ?? briefIndex(briefsResult.rows);
   const next: BoardEntry = { ...entry, notChecked: [...entry.notChecked], matchReasons: [...(entry.matchReasons ?? [])] };
   const action = next.valueEntryId ? actions.get(next.valueEntryId) ?? null : null;
   if (action) {
@@ -3338,10 +3464,11 @@ async function presentBoard(
     tierCounts[label] = (tierCounts[label] ?? 0) + 1;
   }
   const copies = new Map<BoardEntry, BoardEntry>();
+  const indexes = overlayIndexes(briefsResult, watchResult);
   const copy = (entry: BoardEntry) => {
     let next = copies.get(entry);
     if (!next) {
-      next = overlayEntry(entry, briefsResult, watchResult, actions);
+      next = overlayEntry(entry, briefsResult, watchResult, actions, indexes);
       copies.set(entry, next);
     }
     return next;

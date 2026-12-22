@@ -123,13 +123,17 @@ router.get(
         res.status(400).json({ error: "Limit has to be from 1 to 20.", code: "limit_invalid" });
         return;
       }
+      const started = Date.now();
       assertUnlocked(await statusFor(user));
       const override = rulesFromQuery(req.query as Record<string, unknown>);
       if (override && "error" in override) {
         res.status(400).json(override);
         return;
       }
-      res.json(await loadClaimPicks(user.id, limit, override));
+      const body = await loadClaimPicks(user.id, limit, override);
+      const elapsed = Date.now() - started;
+      res.setHeader("Server-Timing", `claim-picks;dur=${elapsed}`);
+      res.json(body);
     } catch (error) {
       if (fail(error, res)) return;
       throw error;
