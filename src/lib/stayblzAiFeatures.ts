@@ -515,6 +515,35 @@ export async function saleHipAnalyze(user: User, body: Row): Promise<Answer> {
   if (hipAnalysisGeminiOn()) {
     const early = await cachedHipAnswer(user, stored, fields, optionalText(body.saleId, 80));
     if (early) return early;
+    const catalogPageText =
+      typeof (body.catalogPageText ?? body.catalog_page_text) === "string"
+        ? String(body.catalogPageText ?? body.catalog_page_text).trim().slice(0, 20_000) || null
+        : stored.catalogText || null;
+    const catalogPageNumber = body.catalogPageNumber == null || body.catalogPageNumber === "" ? null : Number(body.catalogPageNumber);
+    const gemini = await geminiHipAnswer({
+      user,
+      fields,
+      stored,
+      ground: EMPTY_HIP_GROUND,
+      missing: [],
+      saleId: optionalText(body.saleId, 80),
+      catalogPageText,
+      prepare: async () => {
+        const ground = await loadHipAnalysisGround({
+          sire: fields.sire,
+          dam: fields.dam,
+          storedText: stored.catalogText,
+          catalogPageUrl: optionalText(body.catalogPageUrl ?? body.catalog_page_url, 500) ?? stored.catalogUrl ?? stored.hip?.catalogPageUrl ?? null,
+          catalogPageNumber: Number.isInteger(catalogPageNumber) ? catalogPageNumber : null,
+          catalogPageText,
+          hip: fields.hipNumber,
+          hipNum: stored.hipNum,
+          excludeHipId: stored.hip?.id ? String(stored.hip.id) : null,
+        });
+        return hipGeminiFacts(fields, stored, ground, optionalText(body.saleId, 80));
+      },
+    });
+    if (gemini) return gemini;
   }
   const bundle = fields.horseName ? await loadHorses(user.id) : { horses: [], stableHorses: [], stableIds: [] };
   const onFile = fields.horseName
@@ -775,6 +804,45 @@ function geminiBody(
   };
 }
 
+function hipGeminiFacts(
+  fields: Record<string, string | null>,
+  stored: Awaited<ReturnType<typeof storedSaleHip>>,
+  ground: Awaited<ReturnType<typeof loadHipAnalysisGround>>,
+  saleId: string | null,
+  catalogPageText?: string | null,
+): HipGeminiFacts {
+  const excerpt = ground.catalog.excerpt || catalogPageText || stored.catalogText || null;
+  return {
+    hipId: stored.hip?.id ? String(stored.hip.id) : null,
+    saleId: stored.sale?.id ? String(stored.sale.id) : saleId,
+    hipNumber: fields.hipNumber,
+    saleName: fields.saleName,
+    horseName: fields.horseName,
+    sire: fields.sire,
+    dam: fields.dam,
+    damSire: fields.damSire,
+    sex: fields.sex,
+    color: fields.color,
+    year: fields.year,
+    consignor: fields.consignor,
+    coveringSire: fields.coveringSire,
+    foalingDate: ground.catalog.parsed?.foalingDate ?? null,
+    nominations: ground.catalog.parsed?.flags?.length ? ground.catalog.parsed.flags.join(", ") : null,
+    catalogExcerpt: excerpt,
+    studFeeOnFile: ground.stallion.studFeeOnFile ? ground.stallion.studFee : null,
+    stallionName: ground.stallion.name || fields.sire,
+    stallionPlace: [ground.stallion.farm, ground.stallion.location].filter(Boolean).join(", ") || null,
+    firstDamText: ground.catalog.firstDamText || null,
+    secondDamText: ground.catalog.secondDamText || null,
+    unracedOrYearling: ground.catalog.unracedOrYearling,
+    saleCompsOnFile:
+      ground.saleComps
+        .slice(0, 6)
+        .map((row) => `${row.saleName ?? "Sale"} ${row.saleYear ?? ""} $${row.price}`)
+        .join("; ") || null,
+  };
+}
+
 async function geminiHipAnswer(input: {
   user: User;
   fields: Record<string, string | null>;
@@ -782,36 +850,10 @@ async function geminiHipAnswer(input: {
   ground: Awaited<ReturnType<typeof loadHipAnalysisGround>>;
   missing: string[];
   saleId: string | null;
+  catalogPageText?: string | null;
+  prepare?: () => Promise<HipGeminiFacts>;
 }): Promise<Answer | null> {
-  const facts: HipGeminiFacts = {
-    hipId: input.stored.hip?.id ? String(input.stored.hip.id) : null,
-    saleId: input.stored.sale?.id ? String(input.stored.sale.id) : input.saleId,
-    hipNumber: input.fields.hipNumber,
-    saleName: input.fields.saleName,
-    horseName: input.fields.horseName,
-    sire: input.fields.sire,
-    dam: input.fields.dam,
-    damSire: input.fields.damSire,
-    sex: input.fields.sex,
-    color: input.fields.color,
-    year: input.fields.year,
-    consignor: input.fields.consignor,
-    coveringSire: input.fields.coveringSire,
-    foalingDate: input.ground.catalog.parsed?.foalingDate ?? null,
-    nominations: input.ground.catalog.parsed?.flags?.length ? input.ground.catalog.parsed.flags.join(", ") : null,
-    catalogExcerpt: input.ground.catalog.excerpt || null,
-    studFeeOnFile: input.ground.stallion.studFeeOnFile ? input.ground.stallion.studFee : null,
-    stallionName: input.ground.stallion.name || input.fields.sire,
-    stallionPlace: [input.ground.stallion.farm, input.ground.stallion.location].filter(Boolean).join(", ") || null,
-    firstDamText: input.ground.catalog.firstDamText || null,
-    secondDamText: input.ground.catalog.secondDamText || null,
-    unracedOrYearling: input.ground.catalog.unracedOrYearling,
-    saleCompsOnFile:
-      input.ground.saleComps
-        .slice(0, 6)
-        .map((row) => `${row.saleName ?? "Sale"} ${row.saleYear ?? ""} $${row.price}`)
-        .join("; ") || null,
-  };
+  const facts = hipGeminiFacts(input.fields, input.stored, input.ground, input.saleId, input.catalogPageText);
   try {
     const hipKey = facts.hipId || `${facts.saleId ?? ""}:${facts.hipNumber ?? ""}`;
     if (hipAiPaywallOn() && hipKey) {
@@ -864,7 +906,7 @@ async function geminiHipAnswer(input: {
         usage,
       );
     }
-    const job = startHipAnalysisJob(input.user.id, facts);
+    const job = startHipAnalysisJob(input.user.id, facts, input.prepare);
     const usage = await usageSnapshot(input.user, "sale_hip_analyze");
     return withUsage(hipJobBody(job, input.stored, input.ground, input.fields, input.missing), usage);
   } catch (error) {
