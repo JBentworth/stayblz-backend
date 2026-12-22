@@ -89,6 +89,7 @@ test("switched-off features are hidden and the rest of a horse still works", asy
     claimGameTrackTrainers: false,
     entriesAhead: false,
     resultsArchive: false,
+    hipAnalysisGemini: false,
   });
   const { stableInventoryCardsOn } = require("../dist/lib/features");
   process.env.FEATURE_STABLE_INVENTORY_CARDS = "ON";

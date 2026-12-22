@@ -71,7 +71,13 @@ export function featureFlags() {
     claimGameTrackTrainers: claimGameTrackTrainersOn(),
     entriesAhead: entriesAheadOn(),
     resultsArchive: resultsArchiveOn(),
+    hipAnalysisGemini: hipAnalysisGeminiOn(),
   };
+}
+
+/** Off unless the value is exactly "on". Gemini hip analysis stays on the stored-fact path otherwise. */
+export function hipAnalysisGeminiOn() {
+  return (process.env.HIP_ANALYSIS_GEMINI ?? "").trim() === "on";
 }
 
 /** Off unless the value is exactly "on". Claim Game trainer lists stay hidden otherwise. */
