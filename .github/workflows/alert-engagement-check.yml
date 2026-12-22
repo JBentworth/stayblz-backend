@@ -21,7 +21,7 @@ concurrency:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -108,9 +108,25 @@ jobs:
             trap cleanup EXIT
             tar -xzf "$archive" -C "$work"
             cd "$HOME/stayblz-backend"
+            want=$(printf '%.12s' "${{ github.sha }}")
+            for i in $(seq 1 60); do
+              health=$(curl -fsS localhost:4000/api/health || true)
+              case "$health" in
+                *"$want"*) break ;;
+              esac
+              sleep 15
+            done
             echo "Deployed code stays at $(git rev-parse --short HEAD)"
             curl -fsS localhost:4000/api/health
             echo
+            health=$(curl -fsS localhost:4000/api/health)
+            case "$health" in
+              *"$want"*) ;;
+              *)
+                echo "The live API did not reach this commit."
+                exit 1
+                ;;
+            esac
             prefs=$(curl -s -o /dev/null -w "%{http_code}" localhost:4000/api/alerts/prefs)
             echo "prefs $prefs"
             if [ "$prefs" != "401" ]; then
