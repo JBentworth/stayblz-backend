@@ -32,6 +32,8 @@ import {
   type HipGeminiFacts,
 } from "./hipAnalysisGemini";
 import { readHipAnalysisJob, startHipAnalysisJob, type HipAnalysisJobView } from "./hipAnalysisJob";
+import { hipAiOffer, hipAiPaywallOn, noteHipAiEvent, redactHipAiBody, refundHipAiFailure, rememberHipAiViewer, settleHipAiSuccess } from "./hipAiPaywall";
+import { recordHipAiAnalysis } from "./hipAiValue";
 import { buildRaceBriefing } from "./stayblzAiRaceBriefing";
 import { BillingError } from "./billing/errors";
 import type { User } from "../types";
@@ -811,11 +813,32 @@ async function geminiHipAnswer(input: {
         .join("; ") || null,
   };
   try {
+    const hipKey = facts.hipId || `${facts.saleId ?? ""}:${facts.hipNumber ?? ""}`;
+    if (hipAiPaywallOn() && hipKey) {
+      rememberHipAiViewer({ id: input.user.id, emailVerified: input.user.emailVerified === true });
+      const offer = await hipAiOffer(input.user.id, hipKey, facts.saleId ?? "");
+      if (offer.paywall) {
+        await noteHipAiEvent(input.user.id, "hip_ai_paywall_shown", hipKey);
+        const instant = instantHipGeminiAnalysis(facts);
+        const usage = await usageSnapshot(input.user, "sale_hip_analyze");
+        return withUsage(
+          {
+            ...redactHipAiBody(geminiBody(instant, input.stored, input.ground, input.fields, input.missing, false)),
+            jobStatus: "done",
+            pendingSections: [],
+            paywall: offer,
+          },
+          usage,
+        );
+      }
+    }
     const cached = await readHipGeminiCache(facts);
     if (cached) {
+      if (hipKey) await recordHipAiAnalysis(input.user.id, hipKey, true);
+      if (hipAiPaywallOn() && hipKey) await settleHipAiSuccess(input.user.id, hipKey, facts.saleId ?? "");
       const usage = await usageSnapshot(input.user, "sale_hip_analyze");
       return withUsage(
-        { ...geminiBody(cached, input.stored, input.ground, input.fields, input.missing, true), jobStatus: "done", pendingSections: [] },
+        { ...geminiBody(cached, input.stored, input.ground, input.fields, input.missing, true), jobStatus: "done", pendingSections: [], paywall: hipAiPaywallOn() && hipKey ? await hipAiOffer(input.user.id, hipKey, facts.saleId ?? "") : undefined },
         usage,
       );
     }
@@ -912,6 +935,13 @@ export async function hipAnalysisJobStatus(user: User, jobId: string): Promise<A
     jobStatus: job.jobStatus,
     pendingSections: job.pendingSections,
   };
+  const hipKey = job.hipId;
+  if (hipAiPaywallOn() && hipKey) rememberHipAiViewer({ id: user.id, emailVerified: user.emailVerified === true });
+  if (hipKey && job.jobStatus === "done" && job.sectionsFound > 0) await recordHipAiAnalysis(user.id, hipKey, job.cached);
+  if (hipAiPaywallOn() && hipKey && job.jobStatus === "done") {
+    if (job.sectionsFound > 0) await settleHipAiSuccess(user.id, hipKey, job.saleId);
+    else await refundHipAiFailure(user.id, hipKey);
+  }
   if (job.jobStatus === "done" && job.sectionsFound > 0 && !job.cached) {
     job.cached = true;
     const usage = await meterStayblzAiRun(
