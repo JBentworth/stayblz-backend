@@ -49,6 +49,7 @@ const PUBLIC_ROUTES = [
   'GET /api/health', // uptime check (Render + the website's offline notice)
   'GET /api/db-health', // database reachable yes/no, no details
   'GET /api/status', // public /status page
+  'POST /api/ai/hip-analysis/webhook', // Stripe test webhook; signature-checked, grants nothing without a verified test event
   'POST /api/auth/login',
   'POST /api/auth/signup',
   'POST /api/auth/resend',
@@ -540,7 +541,7 @@ test('sign-up needs the current Terms version (or the previous one for a while) 
       ? Promise.resolve(new Response(JSON.stringify({ mailer_autoconfirm: false }), { status: 200 }))
       : originalFetch(url, options);
   const body = (termsVersion, email) => ({
-    firstName: 'Terms', lastName: 'Check', email, password: 'TestOnlyPassword123', confirmPassword: 'TestOnlyPassword123',
+    firstName: 'Tara', lastName: 'Wells', email, password: 'TestOnlyPassword123', confirmPassword: 'TestOnlyPassword123',
     acceptTerms: true, ageConfirmed: true, termsVersion,
   });
   try {

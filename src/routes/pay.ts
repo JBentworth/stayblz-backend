@@ -6,6 +6,7 @@ import { supabase } from "../lib/supabase";
 import { BillingError, rpc, sendBillingError } from "../lib/billing/errors";
 import { canPayOnline, checkPayment, payInvoice, savedMethod, type InvoiceJson } from "../lib/billing/engine";
 import { paymentProvider } from "../lib/billing/provider";
+import { stripeReadiness } from "../lib/billing/stripeReadiness";
 import * as input from "../lib/billing/input";
 
 /**
@@ -50,7 +51,7 @@ router.get(
   viewLimit,
   asyncRoute(async (_req, res) => {
     res.setHeader("Cache-Control", "no-store");
-    res.json({ processor: paymentProvider().publicConfig() });
+    res.json({ processor: paymentProvider().publicConfig(), readiness: stripeReadiness() });
   }),
 );
 
@@ -60,7 +61,12 @@ router.get(
   handle(async (req, res) => {
     const invoice = await rpc<InvoiceJson | null>(supabase, "billing_by_token", { p_token: token(req) });
     if (!invoice) throw new BillingError(404, "link_not_found", "This pay link isn't valid or is no longer active.");
-    res.json({ invoice, signedIn: !!signedIn(req), canPayOnline: await canPayOnline(invoice), processor: paymentProvider().publicConfig() });
+    res.json({
+      invoice: { ...invoice, livemode: invoice.test === false },
+      signedIn: !!signedIn(req),
+      canPayOnline: await canPayOnline(invoice),
+      processor: paymentProvider().publicConfig(),
+    });
   }),
 );
 

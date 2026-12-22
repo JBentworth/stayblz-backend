@@ -19,6 +19,8 @@ export type HipAnalysisJobView = {
   inputTokens: number;
   outputTokens: number;
   sectionsFound: number;
+  hipId: string;
+  saleId: string;
 };
 
 type Job = HipAnalysisJobView & {
@@ -53,7 +55,11 @@ export function readHipAnalysisJob(jobId: string, userId: string): HipAnalysisJo
   return job;
 }
 
-export function startHipAnalysisJob(userId: string, facts: HipGeminiFacts): HipAnalysisJobView {
+export function startHipAnalysisJob(
+  userId: string,
+  facts: HipGeminiFacts,
+  prepare?: () => Promise<HipGeminiFacts>,
+): HipAnalysisJobView {
   sweep();
   const cacheKey = hipGeminiCacheKey(facts);
   const existingId = byCache.get(cacheKey);
@@ -75,15 +81,28 @@ export function startHipAnalysisJob(userId: string, facts: HipGeminiFacts): HipA
     inputTokens: 0,
     outputTokens: 0,
     sectionsFound: 0,
+    hipId: facts.hipId ?? "",
+    saleId: facts.saleId ?? "",
     expires: Date.now() + JOB_TTL_MS,
   };
   jobs.set(job.jobId, job);
   byCache.set(cacheKey, job.jobId);
 
-  void researchHipSections(facts, job.analysis, (analysis, section) => {
-    job.analysis = analysis;
-    job.pendingSections = job.pendingSections.filter((item) => item !== section);
-  })
+  void (async () => {
+    let ready = facts;
+    if (prepare) {
+      try {
+        ready = await prepare();
+        job.analysis = instantHipGeminiAnalysis(ready);
+      } catch {
+        ready = facts;
+      }
+    }
+    return researchHipSections(ready, job.analysis, (analysis, section) => {
+      job.analysis = analysis;
+      job.pendingSections = job.pendingSections.filter((item) => item !== section);
+    });
+  })()
     .then((live) => {
       if (live) {
         job.analysis = live.analysis;

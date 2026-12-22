@@ -162,17 +162,56 @@ function fold(name: string) {
 
 const COUNTRY_SUFFIXES = ["LA", "KY", "NY", "PA", "MD", "FL", "CA", "ON", "IRE", "GB", "FR", "AUS", "NZ", "JPN", "ARG", "BRZ", "CHI", "SAF", "GER", "ITY"];
 
-/** Board names and stored history names can differ by a trailing country suffix such as (LA). */
+/**
+ * Drop trailing parenthetical sire or country tags so
+ * `Be My Candy (Candy Ride (ARG))` and `Countess Martine (IRE)` match the bare mare name.
+ */
+export function stripHorseNameSuffixes(name: string) {
+  let current = name.trim().replace(/\s+/g, " ");
+  for (let step = 0; step < 6; step += 1) {
+    const next = current.replace(/\s*\((?:[^()]|\([^()]*\))*\)\s*$/u, "").trim();
+    if (!next || next === current) break;
+    current = next;
+  }
+  return current;
+}
+
+/** Stable lookup key for a horse or dam, ignoring case, punctuation, and trailing suffixes. */
+export function horseNameKey(name: string) {
+  return stripHorseNameSuffixes(name)
+    .replace(/['’.]/g, "")
+    .replace(/[^A-Za-z0-9]+/g, " ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .toLowerCase();
+}
+
+/** Compact names used on the first stored-history lookup: the printed name and the stripped name. */
 export function horseNameVariants(name: string) {
   const trimmed = name.trim().replace(/\s+/g, " ");
-  const stripped = trimmed.replace(/\s*\([A-Za-z]{2,3}\)\s*$/g, "").trim();
+  const stripped = stripHorseNameSuffixes(trimmed);
   const found = new Set<string>();
   if (trimmed) found.add(trimmed);
   if (stripped) found.add(stripped);
+  return [...found];
+}
+
+/** Fallback lookups when stored history kept a trailing country suffix such as (LA). */
+export function horseNameSuffixLookups(name: string) {
+  const found = new Set(horseNameVariants(name));
+  const stripped = stripHorseNameSuffixes(name.trim().replace(/\s+/g, " "));
   if (stripped) {
     for (const suffix of COUNTRY_SUFFIXES) found.add(`${stripped} (${suffix})`);
   }
   return [...found];
+}
+
+function compactLookupNames(names: string[]) {
+  return [...new Set(names.flatMap((name) => horseNameVariants(name)).filter(Boolean))];
+}
+
+function suffixLookupNames(names: string[]) {
+  return [...new Set(names.flatMap((name) => horseNameSuffixLookups(name)).filter(Boolean))];
 }
 
 function pct(value: string | undefined) {
@@ -449,21 +488,15 @@ function textOrNull(value: unknown) {
 }
 
 function nameKey(name: string) {
-  return name
-    .replace(/\s*\([A-Za-z]{2,3}\)\s*$/g, "")
-    .replace(/['’.]/g, "")
-    .replace(/[^A-Za-z0-9]+/g, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-    .toLowerCase();
+  return horseNameKey(name);
 }
 
 function parentsAgree(
   runner: { sire?: string | null; dam?: string | null },
   row: { sire?: string | null; dam?: string | null },
 ) {
-  if (runner.sire && row.sire && fold(runner.sire) !== fold(row.sire)) return false;
-  if (runner.dam && row.dam && fold(runner.dam) !== fold(row.dam)) return false;
+  if (runner.sire && row.sire && nameKey(runner.sire) !== nameKey(row.sire)) return false;
+  if (runner.dam && row.dam && nameKey(runner.dam) !== nameKey(row.dam)) return false;
   return true;
 }
 
@@ -572,17 +605,24 @@ async function selectInChunks(table: string, column: string, values: string[], f
 async function selectAllIn(table: string, column: string, values: Array<string | number>, fields: string, order = column) {
   const unique = [...new Set(values.filter((value) => value !== "" && value != null))];
   const rows: Array<Record<string, unknown>> = [];
-  for (let index = 0; index < unique.length; index += FACT_CHUNK) {
-    const chunk = unique.slice(index, index + FACT_CHUNK);
-    for (let from = 0; from < 20_000; from += 1000) {
-      let query = supabase.from(table).select(fields).in(column, chunk).order(order);
-      if (fields.split(",").includes("race_id") && order !== "race_id") query = query.order("race_id");
-      const result = await query.range(from, from + 999);
-      if (result.error) throw result.error;
-      const page = (result.data ?? []) as unknown as Array<Record<string, unknown>>;
-      rows.push(...page);
-      if (page.length < 1000) break;
-    }
+  const chunks: Array<Array<string | number>> = [];
+  for (let index = 0; index < unique.length; index += FACT_CHUNK) chunks.push(unique.slice(index, index + FACT_CHUNK));
+  for (let index = 0; index < chunks.length; index += 3) {
+    const group = chunks.slice(index, index + 3);
+    const pages = await Promise.all(group.map(async (chunk) => {
+      const chunkRows: Array<Record<string, unknown>> = [];
+      for (let from = 0; from < 20_000; from += 1000) {
+        let query = supabase.from(table).select(fields).in(column, chunk).order(order);
+        if (fields.split(",").includes("race_id") && order !== "race_id") query = query.order("race_id");
+        const result = await query.range(from, from + 999);
+        if (result.error) throw result.error;
+        const page = (result.data ?? []) as unknown as Array<Record<string, unknown>>;
+        chunkRows.push(...page);
+        if (page.length < 1000) break;
+      }
+      return chunkRows;
+    }));
+    for (const page of pages) rows.push(...page);
   }
   return rows;
 }
@@ -649,55 +689,189 @@ export function raceBlackTypeFor(map: Map<string, RaceBlackType>, name: string) 
   return map.get(nameKey(name)) ?? map.get(fold(name)) ?? null;
 }
 
+function unmatchedNames(names: string[], foundNames: Iterable<string>) {
+  const matched = new Set([...foundNames].map((name) => nameKey(name)).filter(Boolean));
+  return [...new Set(names.map((name) => name.trim()).filter((name) => name && !matched.has(nameKey(name))))];
+}
+
+const NAME_INDEX_TTL_MS = 5 * 60_000;
+const SUFFIX_FALLBACK_LIMIT = 20;
+type NameIndexSlot = { at: number; rows: Array<Record<string, unknown>> };
+const nameIndexCache = new Map<string, NameIndexSlot>();
+const nameIndexInflight = new Map<string, Promise<Array<Record<string, unknown>>>>();
+
+async function pageTable(table: string, fields: string, order: string) {
+  const rows: Array<Record<string, unknown>> = [];
+  for (let from = 0; from < 50_000; from += 1000) {
+    const result = await supabase.from(table).select(fields).order(order).range(from, from + 999);
+    if (result.error) throw result.error;
+    const page = (result.data ?? []) as unknown as Array<Record<string, unknown>>;
+    rows.push(...page);
+    if (page.length < 1000) break;
+  }
+  return rows;
+}
+
+async function cachedNameIndex(table: string, fields: string, order: string) {
+  const key = `${table}|${fields}`;
+  if (factsCacheOn()) {
+    const hit = nameIndexCache.get(key);
+    if (hit && Date.now() - hit.at <= NAME_INDEX_TTL_MS) return hit.rows;
+    const running = nameIndexInflight.get(key);
+    if (running) return running;
+  }
+  const job = pageTable(table, fields, order).then((rows) => {
+    if (factsCacheOn()) nameIndexCache.set(key, { at: Date.now(), rows });
+    return rows;
+  }).finally(() => {
+    if (nameIndexInflight.get(key) === job) nameIndexInflight.delete(key);
+  });
+  if (factsCacheOn()) nameIndexInflight.set(key, job);
+  return job;
+}
+
+function rowsForNameKeys(rows: Array<Record<string, unknown>>, field: string, names: string[]) {
+  const wanted = new Set(names.map((name) => nameKey(name)).filter(Boolean));
+  return rows.filter((row) => wanted.has(nameKey(textOrNull(row[field]) ?? "")));
+}
+
+async function loadFormfavHorsesByNames(names: string[]) {
+  if (!names.length) return [] as Array<Record<string, unknown>>;
+  const keys = names.flatMap((name) => [`gallops|${fold(name)}`, `harness|${fold(name)}`]);
+  const [byKey, byName] = await Promise.all([
+    selectAllIn("formfav_horses", "horse_key", keys, "id,horse_key,horse_name"),
+    selectInChunks("formfav_horses", "horse_name", names, "id,horse_key,horse_name"),
+  ]);
+  const seen = new Set<number>();
+  const rows: Array<Record<string, unknown>> = [];
+  for (const row of [...byKey, ...byName]) {
+    const id = Number(row.id);
+    if (!Number.isInteger(id) || seen.has(id)) continue;
+    seen.add(id);
+    rows.push(row);
+  }
+  return rows;
+}
+
+async function readFormfavRaceBlack(names: string[], found: Map<string, RaceBlackType>) {
+  const horses = await loadFormfavHorsesByNames(names);
+  const idToName = new Map<number, string>();
+  for (const row of horses) {
+    const id = Number(row.id);
+    const name = textOrNull(row.horse_name);
+    if (Number.isInteger(id) && name) idToName.set(id, name);
+  }
+  const starts = idToName.size
+    ? await selectAllIn("formfav_starts", "horse_id", [...idToName.keys()], "race_id,horse_id,position", "horse_id")
+    : [];
+  const raceIds = [...new Set(starts.map((row) => Number(row.race_id)).filter((id) => Number.isInteger(id)))];
+  const races = raceIds.length
+    ? await selectAllIn("formfav_races", "id", raceIds, "id,race_class,race_name,country,track")
+    : [];
+  const raceById = new Map(races.map((row) => [Number(row.id), row]));
+  for (const start of starts) {
+    const name = idToName.get(Number(start.horse_id));
+    const race = raceById.get(Number(start.race_id));
+    if (!name || !race) continue;
+    rememberRaceBlack(found, name, stakesFinishText(start.position, race.race_class, race.race_name, race.country, race.track));
+  }
+  return horses.map((row) => textOrNull(row.horse_name)).filter((name): name is string => !!name);
+}
+
+async function readRacingRaceBlack(names: string[], found: Map<string, RaceBlackType>) {
+  const horses = names.length ? await selectInChunks("racing_horses", "name", names, "id,name") : [];
+  const idToName = new Map<string, string>();
+  for (const row of horses) {
+    const id = textOrNull(row.id);
+    const name = textOrNull(row.name);
+    if (id && name) idToName.set(id, name);
+  }
+  const history = idToName.size
+    ? await selectAllIn("racing_horse_history", "horse_id", [...idToName.keys()], "horse_id,finish_position,race_name,race_type,track_name")
+    : [];
+  for (const row of history) {
+    const name = idToName.get(String(row.horse_id ?? ""));
+    if (!name) continue;
+    rememberRaceBlack(found, name, stakesFinishText(row.finish_position, row.race_type, row.race_name, null, row.track_name));
+  }
+  return horses.map((row) => textOrNull(row.name)).filter((name): name is string => !!name);
+}
+
 /** Own black type already stored as a finished stakes win or placing. A stakes entry alone does not count. */
 export async function storedRaceBlackType(names: string[]) {
   const found = new Map<string, RaceBlackType>();
-  const wanted = [...new Set(names.flatMap((name) => horseNameVariants(name)).filter(Boolean))];
-  if (!wanted.length) return found;
-  const keys = wanted.flatMap((name) => [`gallops|${fold(name)}`, `harness|${fold(name)}`]);
+  const requested = [...new Set(names.map((name) => name.trim()).filter(Boolean))];
+  if (!requested.length) return found;
+  const compact = compactLookupNames(requested);
+  const seenNames: string[] = [];
   try {
-    const horses = await selectAllIn("formfav_horses", "horse_key", keys, "id,horse_key,horse_name");
-    const idToName = new Map<number, string>();
-    for (const row of horses) {
-      const id = Number(row.id);
-      const name = textOrNull(row.horse_name);
-      if (Number.isInteger(id) && name) idToName.set(id, name);
-    }
-    const starts = idToName.size
-      ? await selectAllIn("formfav_starts", "horse_id", [...idToName.keys()], "race_id,horse_id,position", "horse_id")
-      : [];
-    const raceIds = [...new Set(starts.map((row) => Number(row.race_id)).filter((id) => Number.isInteger(id)))];
-    const races = raceIds.length
-      ? await selectAllIn("formfav_races", "id", raceIds, "id,race_class,race_name,country,track")
-      : [];
-    const raceById = new Map(races.map((row) => [Number(row.id), row]));
-    for (const start of starts) {
-      const name = idToName.get(Number(start.horse_id));
-      const race = raceById.get(Number(start.race_id));
-      if (!name || !race) continue;
-      rememberRaceBlack(found, name, stakesFinishText(start.position, race.race_class, race.race_name, race.country, race.track));
-    }
+    seenNames.push(...await readFormfavRaceBlack(compact, found));
   } catch {
     // FormFav history is optional.
   }
   try {
-    const horses = await selectInChunks("racing_horses", "name", wanted, "id,name");
-    const idToName = new Map<string, string>();
-    for (const row of horses) {
-      const id = textOrNull(row.id);
-      const name = textOrNull(row.name);
-      if (id && name) idToName.set(id, name);
-    }
-    const history = idToName.size
-      ? await selectAllIn("racing_horse_history", "horse_id", [...idToName.keys()], "horse_id,finish_position,race_name,race_type,track_name")
-      : [];
-    for (const row of history) {
-      const name = idToName.get(String(row.horse_id ?? ""));
-      if (!name) continue;
-      rememberRaceBlack(found, name, stakesFinishText(row.finish_position, row.race_type, row.race_name, null, row.track_name));
-    }
+    seenNames.push(...await readRacingRaceBlack(compact, found));
   } catch {
     // Racing history is optional.
+  }
+  const missing = unmatchedNames(requested, seenNames);
+  if (missing.length && missing.length <= SUFFIX_FALLBACK_LIMIT) {
+    const fallback = suffixLookupNames(missing);
+    try {
+      await readFormfavRaceBlack(fallback, found);
+    } catch {
+      // FormFav history is optional.
+    }
+    try {
+      await readRacingRaceBlack(fallback, found);
+    } catch {
+      // Racing history is optional.
+    }
+  } else if (missing.length) {
+    try {
+      const indexed = rowsForNameKeys(await cachedNameIndex("formfav_horses", "id,horse_key,horse_name", "id"), "horse_name", missing);
+      const idToName = new Map<number, string>();
+      for (const row of indexed) {
+        const id = Number(row.id);
+        const name = textOrNull(row.horse_name);
+        if (Number.isInteger(id) && name) idToName.set(id, name);
+      }
+      const starts = idToName.size
+        ? await selectAllIn("formfav_starts", "horse_id", [...idToName.keys()], "race_id,horse_id,position", "horse_id")
+        : [];
+      const raceIds = [...new Set(starts.map((row) => Number(row.race_id)).filter((id) => Number.isInteger(id)))];
+      const races = raceIds.length
+        ? await selectAllIn("formfav_races", "id", raceIds, "id,race_class,race_name,country,track")
+        : [];
+      const raceById = new Map(races.map((row) => [Number(row.id), row]));
+      for (const start of starts) {
+        const name = idToName.get(Number(start.horse_id));
+        const race = raceById.get(Number(start.race_id));
+        if (!name || !race) continue;
+        rememberRaceBlack(found, name, stakesFinishText(start.position, race.race_class, race.race_name, race.country, race.track));
+      }
+    } catch {
+      // FormFav history is optional.
+    }
+    try {
+      const indexed = rowsForNameKeys(await cachedNameIndex("racing_horses", "id,name", "id"), "name", missing);
+      const idToName = new Map<string, string>();
+      for (const row of indexed) {
+        const id = textOrNull(row.id);
+        const name = textOrNull(row.name);
+        if (id && name) idToName.set(id, name);
+      }
+      const history = idToName.size
+        ? await selectAllIn("racing_horse_history", "horse_id", [...idToName.keys()], "horse_id,finish_position,race_name,race_type,track_name")
+        : [];
+      for (const row of history) {
+        const name = idToName.get(String(row.horse_id ?? ""));
+        if (!name) continue;
+        rememberRaceBlack(found, name, stakesFinishText(row.finish_position, row.race_type, row.race_name, null, row.track_name));
+      }
+    } catch {
+      // Racing history is optional.
+    }
   }
   return found;
 }
@@ -727,110 +901,246 @@ function stakesMarked(value: unknown) {
  * First-dam black type also comes from catalog hips filed under the dam's name.
  * A miss leaves the runner unchanged.
  */
-export async function storedRunnerFacts(
+const FACTS_TTL_MS = 60_000;
+type FactsCacheSlot = { at: number; value: Map<string, StoredRunnerFacts> };
+const factsCache = new Map<string, FactsCacheSlot>();
+const factsInflight = new Map<string, Promise<Map<string, StoredRunnerFacts>>>();
+
+function factsCacheOn() {
+  return process.env.NODE_ENV !== "test" || process.env.CLAIM_BOARD_CACHE === "on";
+}
+
+function factsCacheKey(
   runners: Array<{ name: string; sire?: string | null; dam?: string | null }>,
   raceDate?: string,
 ) {
-  const wanted = [...new Set(runners.flatMap((runner) => horseNameVariants(runner.name)).filter(Boolean))];
+  return `${raceDate ?? ""}|${runners.map((runner) => `${fold(runner.name)}:${fold(runner.sire ?? "")}:${fold(runner.dam ?? "")}`).sort().join(";")}`;
+}
+
+export function forgetStoredRunnerFacts() {
+  factsCache.clear();
+  factsInflight.clear();
+  nameIndexCache.clear();
+  nameIndexInflight.clear();
+}
+
+async function loadStoredRunnerFacts(
+  runners: Array<{ name: string; sire?: string | null; dam?: string | null }>,
+  raceDate?: string,
+) {
+  const requested = [...new Set(runners.map((runner) => runner.name.trim()).filter(Boolean))];
+  let wanted = compactLookupNames(requested);
   const found = new Map<string, StoredRunnerFacts>();
   if (!wanted.length) return found;
   const candidates: StoredCandidate[] = [];
   const damFacts = new Map<string, DamCatalogFact>();
   const year = raceDate && /^\d{4}/.test(raceDate) ? Number(raceDate.slice(0, 4)) : null;
+  const seenHorseNames: string[] = [];
 
-  try {
-    const horses = await selectInChunks("racing_horses", "name", wanted, "name,sire,dam,dam_sire,sex,foaled_year,breeder");
-    for (const row of horses) {
-      const name = textOrNull(row.name);
-      if (!name) continue;
-      const foaled = Number(row.foaled_year);
-      candidates.push({
-        name,
-        sire: textOrNull(row.sire),
-        dam: textOrNull(row.dam),
-        facts: {
-          ...emptyFacts(),
-          sex: normalizeRunnerSex(row.sex),
-          age: year && Number.isInteger(foaled) && year - foaled >= 1 && year - foaled <= 30 ? year - foaled : null,
+  const readHorses = async (names: string[]) => {
+    try {
+      const horses = await selectInChunks("racing_horses", "name", names, "name,sire,dam,dam_sire,sex,foaled_year,breeder");
+      for (const row of horses) {
+        const name = textOrNull(row.name);
+        if (!name) continue;
+        seenHorseNames.push(name);
+        const foaled = Number(row.foaled_year);
+        candidates.push({
+          name,
           sire: textOrNull(row.sire),
           dam: textOrNull(row.dam),
-          damSire: textOrNull(row.dam_sire),
-          breeder: textOrNull(row.breeder),
-        },
-      });
+          facts: {
+            ...emptyFacts(),
+            sex: normalizeRunnerSex(row.sex),
+            age: year && Number.isInteger(foaled) && year - foaled >= 1 && year - foaled <= 30 ? year - foaled : null,
+            sire: textOrNull(row.sire),
+            dam: textOrNull(row.dam),
+            damSire: textOrNull(row.dam_sire),
+            breeder: textOrNull(row.breeder),
+          },
+        });
+      }
+    } catch {
+      // Stored pedigree is optional.
     }
-  } catch {
-    // Stored pedigree is optional.
-  }
+  };
 
-  try {
-    const profiles = await selectInChunks("formfav_horse_profiles", "horse_name", wanted, "horse_name,sire,dam,sex");
-    for (const row of profiles) {
-      const name = textOrNull(row.horse_name);
-      if (!name) continue;
-      candidates.push({
-        name,
-        sire: textOrNull(row.sire),
-        dam: textOrNull(row.dam),
-        facts: {
-          ...emptyFacts(),
-          sex: normalizeRunnerSex(row.sex),
+  const readProfiles = async (names: string[]) => {
+    try {
+      const profiles = await selectInChunks("formfav_horse_profiles", "horse_name", names, "horse_name,sire,dam,sex");
+      for (const row of profiles) {
+        const name = textOrNull(row.horse_name);
+        if (!name) continue;
+        seenHorseNames.push(name);
+        candidates.push({
+          name,
           sire: textOrNull(row.sire),
           dam: textOrNull(row.dam),
-        },
-      });
+          facts: {
+            ...emptyFacts(),
+            sex: normalizeRunnerSex(row.sex),
+            sire: textOrNull(row.sire),
+            dam: textOrNull(row.dam),
+          },
+        });
+      }
+    } catch {
+      // Same as racing horses.
     }
-  } catch {
-    // Same as racing horses.
-  }
+  };
 
-  try {
-    const values = await selectInChunks(
-      "claim_game_value_entries",
-      "horse_name",
-      wanted,
-      "horse_name,sire,dam,dam_sire,sex,age,own_black_type_confirmed,own_black_type_text,first_dam",
-    );
-    for (const row of values) {
-      const name = textOrNull(row.horse_name);
-      if (!name) continue;
-      const dam = row.first_dam && typeof row.first_dam === "object" ? (row.first_dam as Record<string, unknown>) : {};
-      const ownText = blackTypeCredential(row.own_black_type_text);
-      const damText = blackTypeCredential(dam.dam_black_type_text);
-      const age = Number(row.age);
-      candidates.push({
-        name,
-        sire: textOrNull(row.sire),
-        dam: textOrNull(row.dam),
-        facts: {
-          ...emptyFacts(),
-          sex: normalizeRunnerSex(row.sex),
-          age: Number.isInteger(age) && age >= 1 && age <= 30 ? age : null,
+  const readValues = async (names: string[]) => {
+    try {
+      const values = await selectInChunks(
+        "claim_game_value_entries",
+        "horse_name",
+        names,
+        "horse_name,sire,dam,dam_sire,sex,age,own_black_type_confirmed,own_black_type_text,first_dam",
+      );
+      for (const row of values) {
+        const name = textOrNull(row.horse_name);
+        if (!name) continue;
+        seenHorseNames.push(name);
+        const dam = row.first_dam && typeof row.first_dam === "object" ? (row.first_dam as Record<string, unknown>) : {};
+        const ownText = blackTypeCredential(row.own_black_type_text);
+        const damText = blackTypeCredential(dam.dam_black_type_text);
+        const age = Number(row.age);
+        candidates.push({
+          name,
           sire: textOrNull(row.sire),
-          dam: textOrNull(row.dam) ?? textOrNull(dam.dam_name),
-          damSire: textOrNull(row.dam_sire),
-          ownBlackType: !!ownText || (row.own_black_type_confirmed === true && !textOrNull(row.own_black_type_text)),
-          ownBlackTypeText: ownText,
-          damBlackType: !!damText || (dam.dam_black_type_confirmed === true && !textOrNull(dam.dam_black_type_text)),
-          damBlackTypeText: damText,
-        },
-      });
+          dam: textOrNull(row.dam),
+          facts: {
+            ...emptyFacts(),
+            sex: normalizeRunnerSex(row.sex),
+            age: Number.isInteger(age) && age >= 1 && age <= 30 ? age : null,
+            sire: textOrNull(row.sire),
+            dam: textOrNull(row.dam) ?? textOrNull(dam.dam_name),
+            damSire: textOrNull(row.dam_sire),
+            ownBlackType: !!ownText || (row.own_black_type_confirmed === true && !textOrNull(row.own_black_type_text)),
+            ownBlackTypeText: ownText,
+            damBlackType: !!damText || (dam.dam_black_type_confirmed === true && !textOrNull(dam.dam_black_type_text)),
+            damBlackTypeText: damText,
+          },
+        });
+      }
+    } catch {
+      // Value rows are optional.
     }
-  } catch {
-    // Value rows are optional.
+  };
+
+  await Promise.all([readHorses(wanted), readProfiles(wanted), readValues(wanted)]);
+  const missing = unmatchedNames(requested, seenHorseNames);
+  if (missing.length && missing.length <= SUFFIX_FALLBACK_LIMIT) {
+    wanted = [...new Set([...wanted, ...suffixLookupNames(missing)])];
+    await Promise.all([readHorses(suffixLookupNames(missing)), readProfiles(suffixLookupNames(missing)), readValues(suffixLookupNames(missing))]);
+  } else if (missing.length) {
+    try {
+      const horses = rowsForNameKeys(
+        await cachedNameIndex("racing_horses", "name,sire,dam,dam_sire,sex,foaled_year,breeder", "id"),
+        "name",
+        missing,
+      );
+      for (const row of horses) {
+        const name = textOrNull(row.name);
+        if (!name) continue;
+        seenHorseNames.push(name);
+        const foaled = Number(row.foaled_year);
+        candidates.push({
+          name,
+          sire: textOrNull(row.sire),
+          dam: textOrNull(row.dam),
+          facts: {
+            ...emptyFacts(),
+            sex: normalizeRunnerSex(row.sex),
+            age: year && Number.isInteger(foaled) && year - foaled >= 1 && year - foaled <= 30 ? year - foaled : null,
+            sire: textOrNull(row.sire),
+            dam: textOrNull(row.dam),
+            damSire: textOrNull(row.dam_sire),
+            breeder: textOrNull(row.breeder),
+          },
+        });
+      }
+    } catch {
+      // Stored pedigree is optional.
+    }
+    try {
+      const profiles = rowsForNameKeys(
+        await cachedNameIndex("formfav_horse_profiles", "horse_name,sire,dam,sex", "horse_key"),
+        "horse_name",
+        missing,
+      );
+      for (const row of profiles) {
+        const name = textOrNull(row.horse_name);
+        if (!name) continue;
+        candidates.push({
+          name,
+          sire: textOrNull(row.sire),
+          dam: textOrNull(row.dam),
+          facts: {
+            ...emptyFacts(),
+            sex: normalizeRunnerSex(row.sex),
+            sire: textOrNull(row.sire),
+            dam: textOrNull(row.dam),
+          },
+        });
+      }
+    } catch {
+      // Same as racing horses.
+    }
+    try {
+      const values = rowsForNameKeys(
+        await cachedNameIndex(
+          "claim_game_value_entries",
+          "horse_name,sire,dam,dam_sire,sex,age,own_black_type_confirmed,own_black_type_text,first_dam",
+          "id",
+        ),
+        "horse_name",
+        missing,
+      );
+      for (const row of values) {
+        const name = textOrNull(row.horse_name);
+        if (!name) continue;
+        const dam = row.first_dam && typeof row.first_dam === "object" ? (row.first_dam as Record<string, unknown>) : {};
+        const ownText = blackTypeCredential(row.own_black_type_text);
+        const damText = blackTypeCredential(dam.dam_black_type_text);
+        const age = Number(row.age);
+        candidates.push({
+          name,
+          sire: textOrNull(row.sire),
+          dam: textOrNull(row.dam),
+          facts: {
+            ...emptyFacts(),
+            sex: normalizeRunnerSex(row.sex),
+            age: Number.isInteger(age) && age >= 1 && age <= 30 ? age : null,
+            sire: textOrNull(row.sire),
+            dam: textOrNull(row.dam) ?? textOrNull(dam.dam_name),
+            damSire: textOrNull(row.dam_sire),
+            ownBlackType: !!ownText || (row.own_black_type_confirmed === true && !textOrNull(row.own_black_type_text)),
+            ownBlackTypeText: ownText,
+            damBlackType: !!damText || (dam.dam_black_type_confirmed === true && !textOrNull(dam.dam_black_type_text)),
+            damBlackTypeText: damText,
+          },
+        });
+      }
+    } catch {
+      // Value rows are optional.
+    }
+    wanted = [...new Set([...wanted, ...missing])];
   }
 
   try {
-    const horseKeys = [...new Set(wanted.map((name) => nameKey(name)).filter(Boolean))];
-    const damNames = [...new Set(runners.map((runner) => (runner.dam ?? "").trim()).filter(Boolean))];
-    const damKeys = [...new Set(damNames.map((name) => nameKey(name)).filter(Boolean))];
+    const horseKeySet = new Set(wanted.map((name) => nameKey(name)).filter(Boolean));
+    const horseKeys = [...horseKeySet];
+    const damNames = [...new Set(runners.flatMap((runner) => horseNameVariants(runner.dam ?? "")).filter(Boolean))];
+    const damKeys = [...new Set(runners.map((runner) => nameKey(runner.dam ?? "")).filter(Boolean))];
     const hipFields = "horse_name,sire,dam,damsire,sex,family_black_type,dam_produce,name_key,dam_key";
-    const [byHorse, byDamName, byDamKey] = await Promise.all([
+    const [byHorse, byDamName, byDamKey, byDamCatalogKey] = await Promise.all([
       horseKeys.length ? selectInChunks("auction_hips", "name_key", horseKeys, hipFields) : Promise.resolve([]),
       damNames.length ? selectInChunks("auction_hips", "dam", damNames, hipFields) : Promise.resolve([]),
       damKeys.length ? selectInChunks("auction_hips", "name_key", damKeys, hipFields) : Promise.resolve([]),
+      damKeys.length ? selectInChunks("auction_hips", "dam_key", damKeys, hipFields) : Promise.resolve([]),
     ]);
-    const hips = [...byHorse, ...byDamName, ...byDamKey];
+    const hips = [...byHorse, ...byDamName, ...byDamKey, ...byDamCatalogKey];
     const seenHip = new Set<string>();
     for (const row of hips) {
       const name = textOrNull(row.horse_name);
@@ -841,7 +1151,7 @@ export async function storedRunnerFacts(
       const family = familyBlackTypeText(row.family_black_type);
       const produce = name ? produceBlackType(row.dam_produce, name, dam) : { own: null, dam: null };
       const flagged = stakesMarked(row.dam_produce) || stakesMarked(row.family_black_type);
-      if (name && horseKeys.includes(nameKey(name))) {
+      if (name && horseKeySet.has(nameKey(name))) {
         candidates.push({
           name,
           sire: textOrNull(row.sire),
@@ -877,7 +1187,7 @@ export async function storedRunnerFacts(
   ];
   let raceBlack = new Map<string, RaceBlackType>();
   try {
-    raceBlack = await storedRaceBlackType([...wanted, ...damNames]);
+    raceBlack = await storedRaceBlackType([...requested, ...damNames]);
   } catch {
     // Stored race results are optional.
   }
@@ -913,8 +1223,34 @@ export async function storedRunnerFacts(
     }
     if (!facts.sex && !facts.dam && !facts.damSire && !facts.breeder && !facts.ownBlackType && !facts.damBlackType && !facts.sire) continue;
     found.set(key, facts);
+    const compact = horseNameKey(runner.name);
+    if (compact && compact !== key) found.set(compact, facts);
   }
   return found;
+}
+
+export async function storedRunnerFacts(
+  runners: Array<{ name: string; sire?: string | null; dam?: string | null }>,
+  raceDate?: string,
+) {
+  if (!factsCacheOn()) return loadStoredRunnerFacts(runners, raceDate);
+  const key = factsCacheKey(runners, raceDate);
+  const hit = factsCache.get(key);
+  if (hit && Date.now() - hit.at <= FACTS_TTL_MS) return hit.value;
+  const running = factsInflight.get(key);
+  if (running) return running;
+  const job = loadStoredRunnerFacts(runners, raceDate).then((value) => {
+    factsCache.set(key, { at: Date.now(), value });
+    if (factsCache.size > 20) {
+      const oldest = factsCache.keys().next().value;
+      if (oldest) factsCache.delete(oldest);
+    }
+    return value;
+  }).finally(() => {
+    if (factsInflight.get(key) === job) factsInflight.delete(key);
+  });
+  factsInflight.set(key, job);
+  return job;
 }
 
 /** Dam and dam sire already stored on a Stayblz horse. A miss leaves the runner unchanged. */

@@ -237,7 +237,7 @@ test("upcoming claiming entries are grouped, and historical races stay off the b
   await entry("los-alamitos", soon, 1, { key: "gallops|fast filly", name: "Fast Filly", sex: "filly", age: 4, sire: "Real Stallion", dam: "Real Dam" });
   await entry("los-alamitos", yesterday, 1, { key: "gallops|fast filly", name: "Fast Filly", sex: "filly", age: 4, sire: "Real Stallion", dam: "Real Dam" });
   await card("los-alamitos", soon, 2, { track: "Los Alamitos", name: "Maiden Optional Claiming", raceClass: "Maiden Optional Claiming $30,000", claiming: "$30,000", conditions: "Maiden optional claiming" });
-  await entry("los-alamitos", soon, 2, { key: "gallops|optional mare", name: "Optional Mare", sex: "mare", age: 3, sire: "Other Sire", dam: "Other Dam" });
+  await entry("los-alamitos", soon, 2, { key: "gallops|optional mare", name: "Optional Mare", sex: "mare", age: 5, sire: "Other Sire", dam: "Other Dam" });
   await card("los-alamitos", soon, 3, { track: "Los Alamitos", raceClass: "Claiming $75,000", claiming: "$75,000" });
   await entry("los-alamitos", soon, 3, { key: "gallops|mid claimer", name: "Mid Claimer", sex: "gelding", age: 5, sire: "Mid Sire", dam: "Mid Dam" });
   await card("delta-downs", soon, 4, { track: "Delta Downs", raceClass: "Claiming $120,000", claiming: "$120,000" });

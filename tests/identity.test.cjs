@@ -13,8 +13,8 @@ const originalStore = { ...accountStore };
 const accountRow = (id, extra = {}) => ({
   id,
   email: 'member@example.test',
-  first_name: 'Member',
-  last_name: 'User',
+  first_name: 'Maya',
+  last_name: 'Chen',
   country: 'PH',
   racing_role: 'trainer',
   platform_role: 'customer',
@@ -43,8 +43,8 @@ const member = {
   email_confirmed_at: '2026-11-01T00:00:00Z',
   app_metadata: {},
   user_metadata: {
-    first_name: 'Member',
-    last_name: 'User',
+    first_name: 'Maya',
+    last_name: 'Chen',
     country: 'PH',
     racing_role: 'trainer',
     role: 'superadmin',
@@ -61,8 +61,8 @@ const post = (body) => ({
   body: JSON.stringify(body),
 });
 const signup = {
-  firstName: 'Member',
-  lastName: 'User',
+  firstName: 'Maya',
+  lastName: 'Chen',
   country: 'PH',
   racingRole: 'fan',
   email: 'new@example.test',
@@ -213,8 +213,8 @@ test('signup saves only profile fields and requires a confirmation before any se
     const { terms_accepted_at, ...data } = saved.options.data;
     assert.match(terms_accepted_at, /^\d{4}-\d{2}-\d{2}T/);
     assert.deepEqual(data, {
-      first_name: 'Member',
-      last_name: 'User',
+      first_name: 'Maya',
+      last_name: 'Chen',
       country: '',
       racing_role: '',
       community_roles: [],
