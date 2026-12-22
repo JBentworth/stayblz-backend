@@ -19,6 +19,12 @@ import {
   type CachedCareerStart,
   type CareerLookupHints,
 } from "./sportingLifeHistory";
+import {
+  canBackfillCareerWithWeb,
+  geminiCareerTablesReady,
+  readGeminiCareerState,
+} from "./geminiCareerHistory";
+import { horseWebPriceCents } from "./horseWebBilling";
 
 export type RaceStatus = "finished" | "entered" | "scratched";
 export type VideoKind = "race_replay" | "race_clip";
@@ -56,6 +62,7 @@ export type HistoryRace = {
   finish: number | null;
   odds: string | null;
   rating: number | null;
+  speedFigure: number | null;
   winnerTime: string | null;
   chartUrl: string | null;
   replayUrl: string | null;
@@ -81,6 +88,9 @@ export type PublicHorseHistory = {
   videoCoverageNote: string | null;
   photo: PublicHorsePhoto | null;
   historyRefreshing: boolean;
+  sources: string[];
+  canBackfillWithWeb: boolean;
+  webBackfillPriceCents: number;
 };
 
 type Row = Record<string, unknown>;
@@ -161,7 +171,8 @@ function emptyRace(partial: Partial<HistoryRace> & Pick<HistoryRace, "date" | "s
     condition: partial.condition ?? null,
     finish: finishPosition,
     odds: partial.odds ?? null,
-    rating: partial.rating ?? null,
+    rating: partial.rating ?? partial.speedFigure ?? null,
+    speedFigure: partial.speedFigure ?? partial.rating ?? null,
     winnerTime: partial.winnerTime ?? null,
     chartUrl: partial.chartUrl ?? null,
     replayUrl: partial.replayUrl ?? null,
@@ -175,9 +186,24 @@ function prefer<T>(primary: T | null | undefined, secondary: T | null | undefine
   return primary ?? secondary ?? null;
 }
 
+function careerSource(source: string | null | undefined) {
+  return source === "sporting_life" || source === "gemini_web";
+}
+
 export function mergeRace(into: HistoryRace, extra: HistoryRace): HistoryRace {
-  const sporting = extra.source === "sporting_life" ? extra : into.source === "sporting_life" ? into : extra;
-  const stored = extra.source === "sporting_life" ? into : into.source === "sporting_life" ? extra : into;
+  const extraCareer = careerSource(extra.source);
+  const intoCareer = careerSource(into.source);
+  const sporting =
+    extraCareer && !intoCareer
+      ? extra
+      : intoCareer && !extraCareer
+        ? into
+        : into.source === "sporting_life"
+          ? into
+          : extra.source === "sporting_life"
+            ? extra
+            : extra;
+  const stored = sporting === extra ? into : extra;
   const finishPosition = prefer(stored.finishPosition, sporting.finishPosition);
   return {
     date: into.date,
@@ -201,6 +227,7 @@ export function mergeRace(into: HistoryRace, extra: HistoryRace): HistoryRace {
     finish: finishPosition,
     odds: prefer(sporting.odds, stored.odds),
     rating: prefer(sporting.rating, stored.rating),
+    speedFigure: prefer(sporting.speedFigure, stored.speedFigure) ?? prefer(sporting.rating, stored.rating),
     winnerTime: prefer(sporting.winnerTime, stored.winnerTime),
     chartUrl: prefer(sporting.chartUrl, stored.chartUrl),
     replayUrl: into.replayUrl ?? extra.replayUrl,
@@ -256,9 +283,12 @@ export function careerStartToRace(start: CachedCareerStart, breed: string | null
     jockey: start.jockey,
     trainer: start.trainer,
     odds: start.odds,
-    rating: start.rating,
+    rating: start.rating ?? start.speedFigure,
+    speedFigure: start.speedFigure ?? start.rating,
     winnerTime: start.winnerTime,
     finalTime: start.finalTime,
+    purse: start.purse,
+    claimingPrice: start.claimingPrice,
     chartUrl: start.chartUrl,
     source: start.source,
     weight: start.weight,
@@ -607,6 +637,17 @@ export async function loadPublicHorseHistory(codeRaw: string, nameRaw: string): 
   const career = await ensureCareerHistory({ horseKey: key, horseName: name, hints, breed: text(racing.horse?.breed) });
   const careerRows = career.starts.map((start) => careerStartToRace(start, text(racing.horse?.breed)));
   const races = mergeHistoryRows([...stored, ...careerRows]).sort((a, b) => b.date.localeCompare(a.date) || (b.raceNumber ?? 0) - (a.raceNumber ?? 0));
+  const sources = [...new Set([...stored.map((row) => row.source), ...career.starts.map((row) => row.source)].filter((value): value is string => !!value))];
+  const newestKnownDate = races.find((row) => row.status === "finished")?.date ?? null;
+  const geminiReady = await geminiCareerTablesReady();
+  const geminiState = geminiReady ? await readGeminiCareerState(key) : null;
+  const sportingStarts = career.starts.filter((row) => row.source === "sporting_life").length;
+  let webPrice = 10;
+  try {
+    webPrice = horseWebPriceCents();
+  } catch {
+    webPrice = 10;
+  }
   for (const race of races) {
     race.video = matchVideo(race, name, clips);
     race.replayUrl = race.video?.embedUrl ?? null;
@@ -643,6 +684,16 @@ export async function loadPublicHorseHistory(codeRaw: string, nameRaw: string): 
     videoCoverageNote: coverageNote(races, clips),
     photo,
     historyRefreshing: career.refreshing,
+    sources,
+    canBackfillWithWeb: canBackfillCareerWithWeb({
+      sportingStarts,
+      sportingStatus: null,
+      sportingRefreshing: career.refreshing,
+      geminiState,
+      newestKnownDate,
+      tablesReady: geminiReady,
+    }),
+    webBackfillPriceCents: webPrice,
   };
 }
 

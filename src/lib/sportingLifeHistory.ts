@@ -102,9 +102,12 @@ export type CachedCareerStart = {
   weight: string | null;
   postPosition: number | null;
   rating: number | null;
+  speedFigure: number | null;
   winnerTime: string | null;
   finalTime: string | null;
   beatenLengths: string | null;
+  purse: number | null;
+  claimingPrice: number | null;
   chartUrl: string | null;
   sourceUrl: string | null;
 };
@@ -593,16 +596,18 @@ async function careerTablesReady(): Promise<boolean> {
   }
 }
 
+const START_COLUMNS =
+  "horse_key,horse_name,source,source_horse_id,race_date,track_name,track_norm,race_number,race_type,breed,distance,surface,condition,finish_position,field_size,jockey,trainer,odds,weight,post_position,rating,winner_time,final_time,beaten_lengths,chart_url,source_url,fetched_at";
+const START_COLUMNS_EXTRA = `${START_COLUMNS},speed_figure,purse_amount,claiming_price`;
+
 async function cachedStarts(horseKey: string): Promise<Row[]> {
+  const extra = await quiet<Row[]>(() =>
+    supabase.from("horse_career_starts").select(START_COLUMNS_EXTRA).eq("horse_key", horseKey).limit(500),
+  );
+  if (extra) return extra;
   return (
     (await quiet<Row[]>(() =>
-      supabase
-        .from("horse_career_starts")
-        .select(
-          "horse_key,horse_name,source,source_horse_id,race_date,track_name,track_norm,race_number,race_type,breed,distance,surface,condition,finish_position,field_size,jockey,trainer,odds,weight,post_position,rating,winner_time,final_time,beaten_lengths,chart_url,source_url,fetched_at",
-        )
-        .eq("horse_key", horseKey)
-        .limit(500),
+      supabase.from("horse_career_starts").select(START_COLUMNS).eq("horse_key", horseKey).limit(500),
     )) ?? []
   );
 }
@@ -688,10 +693,13 @@ export async function readCareerCache(horseKey: string): Promise<{ starts: Cache
         odds: text(row.odds, 20),
         weight: text(row.weight, 20),
         postPosition: int(row.post_position),
-        rating: int(row.rating),
+        rating: int(row.rating) ?? int(row.speed_figure),
+        speedFigure: int(row.speed_figure) ?? int(row.rating),
         winnerTime: text(row.winner_time, 40),
         finalTime: text(row.final_time, 40),
         beatenLengths: text(row.beaten_lengths, 40),
+        purse: int(row.purse_amount),
+        claimingPrice: int(row.claiming_price),
         chartUrl: text(row.chart_url, 400),
         sourceUrl: text(row.source_url, 400),
       } satisfies CachedCareerStart,

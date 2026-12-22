@@ -420,6 +420,8 @@ const MIGRATIONS = [
   "202612290009_admin_account_management.sql",
   // Not applied to production. Cached Sporting Life career starts for public horse history.
   "202612290010_horse_career_starts.sql",
+  // Not applied to production. Gemini career-history fallback cache and lookup log.
+  "202612290011_horse_career_gemini.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */

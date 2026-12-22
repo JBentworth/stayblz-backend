@@ -1,3 +1,9 @@
+# Public career race history Gemini fallback
+
+Pre-merge base is current `main`. `GET /api/public/racing-horses/history` still merges FormFav and Sporting Life career starts, and now also serves cached `gemini_web` rows. Gemini runs only on signed-in `POST /api/public/racing-horses/history/backfill` after the `$0.10` horse web lookup card and approval. Migrations `migrations/202612290010_horse_career_starts.sql` and `migrations/202612290011_horse_career_gemini.sql` are not applied by deploy. Apply them with Actions → "Apply horse career starts migration".
+
+To roll this back, deploy the previous API. If the Gemini migration was applied, drop those tables and extra columns only with `migrations/202612290011_horse_career_gemini.down.sql` after that API is gone.
+
 # Public career race history
 
 Pre-merge base is current `main`. `GET /api/public/racing-horses/history` merges cached Sporting Life career starts with stored FormFav, racing, and Stayblz TV rows. Migration `migrations/202612290010_horse_career_starts.sql` is not applied by deploy. Until it is applied, the route still returns the stored starts.

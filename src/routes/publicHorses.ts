@@ -13,8 +13,8 @@ import { Router, type Request, type Response } from "express";
 import rateLimit from "express-rate-limit";
 import { asyncRoute } from "../middleware/asyncRoute";
 import { authLimit } from "../middleware/authLimits";
-import { optionalAuth, type AuthenticatedRequest } from "../middleware/auth";
-import { isUuid } from "../middleware/stable";
+import { optionalAuth, requireAuth, type AuthenticatedRequest } from "../middleware/auth";
+import { isUuid, readOptionalStableId } from "../middleware/stable";
 import { communityStorage, IMAGE_TYPES } from "../lib/communityStorage";
 import { withoutMetadata } from "../lib/photoMetadata";
 import { brandPng } from "../lib/brandMark";
@@ -31,6 +31,10 @@ import {
 import { loadClaimValueProfile } from "../lib/claimValueProfile";
 import { fillRaceDataHeader } from "../lib/publicHorseCard";
 import { loadPublicHorseHistory } from "../lib/publicHorseHistory";
+import { BillingError, sendBillingError } from "../lib/billing/errors";
+import { horseWebReturnTo } from "../lib/horseWebBilling";
+import { backfillCareerWithGemini } from "../lib/geminiCareerHistory";
+import { horseKey } from "../lib/formFavIndex";
 
 const router = Router();
 const readLimit = authLimit("public-horse", 300, 60_000);
@@ -224,6 +228,62 @@ export const racingHorseHistory = [
     if (!history) return res.status(400).json({ error: "Choose gallops or harness and a horse name." });
     res.set("Cache-Control", "public, max-age=60");
     res.json(history);
+  }),
+] as const;
+
+const backfillLimit = authLimit("career-history-backfill", 5, 60_000, (req) => (req as AuthenticatedRequest).user?.id ?? null);
+
+function returnPath(value: unknown) {
+  if (typeof value !== "string") return horseWebReturnTo("/");
+  const path = value.trim();
+  if (!path.startsWith("/") || path.startsWith("//") || path.includes("://")) return horseWebReturnTo("/");
+  return horseWebReturnTo(path.slice(0, 200));
+}
+
+/** POST /api/public/racing-horses/history/backfill — signed-in Gemini career lookup. Page views never call this. */
+export const racingHorseHistoryBackfill = [
+  requireAuth,
+  backfillLimit,
+  asyncRoute(async (req: Request, res: Response) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const code = typeof body.code === "string" ? body.code : typeof req.query.code === "string" ? req.query.code : "";
+    const nameRaw = typeof body.name === "string" ? body.name : typeof req.query.name === "string" ? req.query.name : "";
+    const name = nameRaw.trim().replace(/\s+/g, " ");
+    if (!code.trim() || !name) return res.status(400).json({ error: "Choose a race code and a horse name." });
+    const history = await loadPublicHorseHistory(code, name);
+    if (!history) return res.status(400).json({ error: "Choose gallops or harness and a horse name." });
+    const viewer = (req as AuthenticatedRequest).user;
+    const key = horseKey(history.name, history.code);
+    try {
+      const filled = await backfillCareerWithGemini({
+        horseKey: key,
+        horseName: history.name,
+        hints: {
+          name: history.name,
+          trainer: history.races.find((row) => row.trainer)?.trainer ?? null,
+          sire: typeof body.sire === "string" ? body.sire : null,
+          dam: typeof body.dam === "string" ? body.dam : null,
+          recentStarts: history.races
+            .filter((row) => row.status === "finished")
+            .slice(0, 6)
+            .map((row) => ({ date: row.date, track: row.track, raceNumber: row.raceNumber })),
+        },
+        breed: history.races.find((row) => row.breed)?.breed ?? null,
+        newestKnownDate: history.races.find((row) => row.status === "finished")?.date ?? null,
+        actor: viewer,
+        stableId: readOptionalStableId(req),
+        returnTo: returnPath(body.returnTo),
+      });
+      const next = await loadPublicHorseHistory(code, name);
+      res.json({
+        ...(next ?? history),
+        webBackfillBilling: filled.billing,
+        webBackfillSkipped: filled.skippedReason,
+      });
+    } catch (error) {
+      if (error instanceof BillingError) return sendBillingError(res, error);
+      throw error;
+    }
   }),
 ] as const;
 
