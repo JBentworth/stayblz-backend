@@ -1,5 +1,7 @@
 # Read-only check that engagement alerts are live on the API server.
 # Run by hand: Actions → "Check engagement alerts" → Run workflow.
+# A push to main that changes this file also runs it once, because this environment
+# cannot dispatch workflows.
 # It prints the deployed commit, health, the signed-out prefs status, pm2 state,
 # the scheduler startup line, recent alert errors, and alert table counts.
 # It does not print DATABASE_URL, SUPABASE_URL, or member records, and it does not reload the API.
@@ -7,6 +9,10 @@ name: Check engagement alerts
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/alert-engagement-check.yml
 
 concurrency:
   group: alert-engagement-check
@@ -15,7 +21,7 @@ concurrency:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -102,24 +108,44 @@ jobs:
             trap cleanup EXIT
             tar -xzf "$archive" -C "$work"
             cd "$HOME/stayblz-backend"
+            want=$(printf '%.12s' "${{ github.sha }}")
+            for i in $(seq 1 60); do
+              health=$(curl -fsS localhost:4000/api/health || true)
+              case "$health" in
+                *"$want"*) break ;;
+              esac
+              sleep 15
+            done
             echo "Deployed code stays at $(git rev-parse --short HEAD)"
             curl -fsS localhost:4000/api/health
             echo
+            health=$(curl -fsS localhost:4000/api/health)
+            case "$health" in
+              *"$want"*) ;;
+              *)
+                echo "The live API did not reach this commit."
+                exit 1
+                ;;
+            esac
             prefs=$(curl -s -o /dev/null -w "%{http_code}" localhost:4000/api/alerts/prefs)
             echo "prefs $prefs"
             if [ "$prefs" != "401" ]; then
               echo "Signed-out /api/alerts/prefs should answer 401."
               exit 1
             fi
-            pm2 jlist | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{const apps=JSON.parse(s);const api=apps.find(p=>p.name==="stayblz-api");if(!api){console.log("PM2 stayblz-api missing");process.exit(1);}console.log("PM2",api.name,api.pm2_env&&api.pm2_env.status,"restarts",api.pm2_env&&api.pm2_env.restart_time);if(!api.pm2_env||api.pm2_env.status!=="online")process.exit(1);})'
-            pm2 logs stayblz-api --nostream --lines 250 --raw > "$log" || true
-            if ! grep -F "Engagement alerts on" "$log" >/dev/null; then
-              echo "Scheduler startup line is missing from recent logs."
+            started=$(pm2 jlist | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{const apps=JSON.parse(s);const api=apps.find(p=>p.name==="stayblz-api");if(!api){console.log("PM2 stayblz-api missing");process.exit(1);}console.log("PM2",api.name,api.pm2_env&&api.pm2_env.status,"restarts",api.pm2_env&&api.pm2_env.restart_time);if(!api.pm2_env||api.pm2_env.status!=="online")process.exit(1);const up=api.pm2_env.pm_uptime;if(!up)process.exit(1);console.error(new Date(up).toISOString());})' 2>/tmp/stayblz-alert-started)
+            echo "$started"
+            since=$(cat /tmp/stayblz-alert-started)
+            rm -f /tmp/stayblz-alert-started
+            echo "Process started $since"
+            pm2 logs stayblz-api --nostream --lines 400 --raw > "$log" || true
+            if ! awk -v since="$since" 'index($0, "Engagement alerts on") && substr($0,1,19) >= substr(since,1,19) { found=1 } END { exit found ? 0 : 1 }' "$log"; then
+              echo "Scheduler startup line is missing since this process started."
               exit 1
             fi
             echo "Scheduler: Engagement alerts on"
-            if grep -F "[alerts] skipped" "$log" >/dev/null; then
-              echo "Recent logs still say the alert migration was skipped."
+            if awk -v since="$since" 'index($0, "[alerts] skipped") && substr($0,1,19) >= substr(since,1,19) { found=1 } END { exit found ? 0 : 1 }' "$log"; then
+              echo "This process still says the alert migration was skipped."
               exit 1
             fi
             echo "Recent alert errors:"
