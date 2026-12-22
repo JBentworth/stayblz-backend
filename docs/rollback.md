@@ -1,3 +1,9 @@
+# Billing go-live preview
+
+This preview does not change the database. Catalog charges read `billing_settings.fees.card`. A live Stripe key is accepted for catalog pages only while `FEATURE_CATALOG_PAYWALL` is on. `GET /api/pay/processor` adds a readiness block that names whether each Stripe setting is present, and whether a key is test or live, without the value. Invoice JSON adds `livemode` from the invoice `test` flag.
+
+To roll this back, deploy the previous API. Leave `BILLING_PROVIDER` and the Stripe keys as they are unless a separate go-live change set them. Dispute migration `202612120004` is not applied by this preview. Its down file stays `migrations/202612120004_billing_dispute_transfers.down.sql`, and only after `202612140004` is undone.
+
 # Claim Game black type fill and pedigree cache
 
 Pre-merge base is current `main`. Stored finishes, stored FormFav recent starts, and PedigreeQuery fill own and first-dam black type. The cache table is `migrations/202612290004_claim_game_pedigree_cache.sql`. Deploy does not apply it. Actions → "Fill Claim Game black type" applies the tables and fills. This change does not start that workflow.

@@ -606,9 +606,9 @@ router.post(
 router.get(
   "/invoices/:id",
   handle(async (req, res) => {
-    const invoice = await rpc(supabase, "billing_stable_invoice", { p_stable: st(req).id, p_invoice: id(req) });
+    const invoice = await rpc<{ test?: boolean } | null>(supabase, "billing_stable_invoice", { p_stable: st(req).id, p_invoice: id(req) });
     if (!invoice) throw new BillingError(404, "invoice_not_found", "That invoice wasn't found.");
-    res.json({ invoice });
+    res.json({ invoice: { ...invoice, livemode: invoice.test === false } });
   }),
 );
 
