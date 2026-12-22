@@ -11,6 +11,7 @@ import { listingFilters, listingInput, mediaInput, MediaInputError } from "../li
 import { notifyChat } from "../lib/chatAlerts";
 import { notify } from "../lib/notify";
 import { chatError } from "./chat";
+import { chatVideoTranscodeOn, mp4FileName, playPath, queueVideoTranscode, writeStream } from "../lib/chatVideoTranscode";
 import { hasCardNumber, CARD_IN_TEXT } from "../lib/sensitiveText";
 import {
   FILE_TYPES,
@@ -237,7 +238,7 @@ async function attachFiles(listingId: string, sellerId: string, mediaIds: string
 
 /** Every R2 key a file uses (a video's poster too). */
 const keysOf = (rows: { storage_key: string; poster_key?: string | null }[]) =>
-  rows.flatMap((r) => (r.poster_key ? [r.storage_key, r.poster_key] : [r.storage_key]));
+  rows.flatMap((r) => (r.poster_key ? [r.storage_key, playPath(r.storage_key), r.poster_key] : [r.storage_key, playPath(r.storage_key)]));
 
 /** Deletes file rows, then their R2 files. Storage failures are logged, never shown. */
 async function dropFiles(rows: Pick<FileRow, "id" | "storage_key" | "poster_key">[]) {
@@ -696,6 +697,14 @@ async function uploadVideo(req: Request, res: Response) {
     return unavailable(res, error);
   }
   res.status(201).json({ file: fileView(data as FileRow) });
+  queueVideoTranscode({
+    label: `marketplace ${data.id}`,
+    load: async (dest) => {
+      const stored = await marketplaceFiles.open(key);
+      await writeStream(stored.stream, dest, 100 * 1024 * 1024);
+    },
+    save: (body) => marketplaceFiles.put(playPath(key), body, "video/mp4"),
+  });
 }
 
 /**
@@ -861,20 +870,33 @@ router.get(
       // Browsers ask for parts of a video (Range) to start quickly and to seek.
       const range = typeof req.headers.range === "string" ? req.headers.range : undefined;
       let file;
+      let servedType = type;
+      let servedSize = f.size_bytes;
       try {
-        file = await marketplaceFiles.open(f.storage_key, range);
+        if (chatVideoTranscodeOn()) {
+          try {
+            file = await marketplaceFiles.open(playPath(f.storage_key), range);
+            servedType = "video/mp4";
+            if (file.size !== null) servedSize = file.size;
+          } catch (playError) {
+            if ((playError as Error).message === "range_not_satisfiable") throw playError;
+            file = await marketplaceFiles.open(f.storage_key, range);
+          }
+        } else {
+          file = await marketplaceFiles.open(f.storage_key, range);
+        }
       } catch (e) {
         if ((e as Error).message === "range_not_satisfiable") {
-          res.setHeader("Content-Range", `bytes */${f.size_bytes}`);
+          res.setHeader("Content-Range", `bytes */${servedSize}`);
           return res.status(416).end();
         }
         if (logStorageFailure("video", e) === "not_found") return res.status(404).json({ error: "File not found." });
         return res.status(503).json({ error: "File storage is busy. Try again in a moment." });
       }
       res.status(file.partial ? 206 : 200);
-      res.setHeader("Content-Type", type);
+      res.setHeader("Content-Type", servedType);
       res.setHeader("Accept-Ranges", "bytes");
-      res.setHeader("Content-Disposition", "inline");
+      res.setHeader("Content-Disposition", `inline; filename="${mp4FileName(f.file_name || "video.mp4")}"`);
       if (file.size !== null) res.setHeader("Content-Length", String(file.size));
       if (file.partial && file.contentRange) res.setHeader("Content-Range", file.contentRange);
       // Stop reading from R2 as soon as the viewer leaves or skips ahead.
