@@ -113,11 +113,22 @@ function runCapture(command: string, args: string[], timeoutMs: number) {
   });
 }
 
+function readLevel(value: unknown) {
+  if (typeof value === "number" && Number.isFinite(value) && value > 0) return value;
+  if (typeof value === "string" && /^\d+(\.\d+)?$/.test(value.trim())) {
+    const parsed = Number(value);
+    return parsed > 0 && parsed < 10 ? Math.round(parsed * 10) : parsed;
+  }
+  return null;
+}
+
 async function levelFromFfmpeg(file: string) {
   const result = await runCapture(resolveFfmpeg().path, ["-hide_banner", "-i", file], 30_000);
-  const level = /level\s+(\d+(?:\.\d+)?)/i.exec(result.stderr);
-  if (!level) return null;
-  return Math.round(Number(level[1]) * (level[1].includes(".") ? 10 : 1));
+  const text = result.stderr;
+  const dotted = /(?:level\s+|,\s*)(\d\.\d)\b/i.exec(text);
+  if (dotted) return Math.round(Number(dotted[1]) * 10);
+  const plain = /level\s+(\d{2})\b/i.exec(text);
+  return plain ? Number(plain[1]) : null;
 }
 
 function resolveFfprobe() {
@@ -159,7 +170,7 @@ export async function probeVideoFile(file: string): Promise<VideoProbe> {
     const video = (parsed.streams ?? []).find((stream) => stream.codec_type === "video");
     const audio = (parsed.streams ?? []).find((stream) => stream.codec_type === "audio");
     if (!video?.codec_name || !video.width || !video.height) throw new Error("no video stream");
-    let level = typeof video.level === "number" ? video.level : null;
+    let level = readLevel(video.level);
     if (level == null) level = await levelFromFfmpeg(file);
     return {
       codec: video.codec_name,

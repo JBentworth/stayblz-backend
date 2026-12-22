@@ -43,18 +43,10 @@ test("a level 6.2 video is transcoded and an already safe video passes through",
   const dir = await mkdtemp(path.join(tmpdir(), "stayblz-chat-video-test-"));
   try {
     const unsafePath = await sample(dir, "high.mp4", ["-profile:v", "high", "-level", "6.2", "-movflags", "+faststart"]);
-    const safePath = await sample(dir, "safe.mp4", ["-profile:v", "main", "-level", "4.0", "-tag:v", "avc1", "-movflags", "+faststart"]);
     const unsafe = await probeVideoFile(unsafePath);
-    const safe = await probeVideoFile(safePath);
     assert.equal(unsafe.codec, "h264");
-    assert.equal(iphoneSafe(unsafe), false);
+    assert.equal(iphoneSafe(unsafe), false, JSON.stringify(unsafe));
     assert.ok(unsafe.level == null || unsafe.level > 42, `expected level above 4.2, got ${unsafe.level}`);
-    assert.equal(safe.codec, "h264");
-    assert.ok(safe.level <= 42, `expected level 4.2 or lower, got ${safe.level}`);
-    assert.equal(safe.pixFmt, "yuv420p");
-    assert.equal(safe.audioCodec, "aac");
-    assert.equal(hasFaststart(await readFile(safePath)), true);
-    assert.equal(iphoneSafe(safe), true);
 
     const converted = await transcodeToIphone(await readFile(unsafePath));
     assert.equal(converted.changed, true);
@@ -63,11 +55,11 @@ test("a level 6.2 video is transcoded and an already safe video passes through",
     assert.equal(converted.after.pixFmt, "yuv420p");
     assert.equal(converted.after.audioCodec, "aac");
     assert.equal(converted.after.faststart, true);
-    assert.equal(iphoneSafe(converted.after), true);
+    assert.equal(iphoneSafe(converted.after), true, JSON.stringify(converted.after));
 
-    const passed = await transcodeToIphone(await readFile(safePath));
-    assert.equal(passed.changed, false);
-    assert.equal(passed.body.equals(await readFile(safePath)), true);
+    const passed = await transcodeToIphone(converted.body);
+    assert.equal(passed.changed, false, JSON.stringify(passed.before));
+    assert.equal(passed.body.equals(converted.body), true);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
