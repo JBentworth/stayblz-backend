@@ -85,59 +85,8 @@ const memoryCache = new Map<string, MemoryEntry>();
 const inflight = new Map<string, Promise<HipGeminiAnalysis | null>>();
 const userHour = new Map<string, { hour: string; count: number }>();
 
-const httpsUrl = z
-  .string()
-  .trim()
-  .max(500)
-  .refine((value) => /^https:\/\//i.test(value), "https only");
-
-const citationSchema = z.object({
-  label: z.string().trim().min(1).max(120).optional(),
-  url: httpsUrl,
-});
-
-const saleRowSchema = z.object({
-  horse: z.string().trim().min(1).max(80),
-  relation: z.string().trim().min(1).max(40),
-  sale: z.string().trim().min(1).max(160),
-  year: z.union([z.number().int(), z.string()]).nullable().optional(),
-  hip: z.union([z.string(), z.number()]).nullable().optional(),
-  price: z.union([z.string(), z.number()]).nullable().optional(),
-  buyer: z.string().trim().max(160).nullable().optional(),
-  rna: z.boolean().optional(),
-  sourced: z.boolean().optional(),
-  sourceUrl: z.string().trim().max(500).nullable().optional(),
-});
-
-const valueSchema = z.object({
-  range: z.string().trim().max(240).optional(),
-  lowUsd: z.number().finite().nullable().optional(),
-  highUsd: z.number().finite().nullable().optional(),
-  low: z.number().finite().nullable().optional(),
-  high: z.number().finite().nullable().optional(),
-  confidence: z.string().trim().max(12).optional(),
-  why: z.array(z.string()).optional(),
-  reasons: z.array(z.string()).optional(),
-});
-
-export const hipGeminiSchema = z.object({
-  pedigreeRundown: z.string().trim().min(1).max(4000).optional(),
-  pedigreePageRundown: z.string().trim().min(1).max(4000).optional(),
-  raceRecord: z.string().trim().min(1).max(4000).optional(),
-  sireAndStudFee: z.string().trim().min(1).max(4000).optional(),
-  sireAndFee: z.string().trim().min(1).max(4000).optional(),
-  damsBreakdown: z.string().trim().min(1).max(4000).optional(),
-  dams: z.string().trim().min(1).max(4000).optional(),
-  familySalesHistory: z.array(saleRowSchema).max(24).optional(),
-  estimatedValue: z.union([valueSchema, z.string()]).optional(),
-  sources: z.array(z.union([citationSchema, z.object({ label: z.string().optional(), url: z.string() }), z.string()])).max(16).optional(),
-  unsourced: z.array(z.string()).max(16).optional(),
-  pedigreeSourced: z.boolean().optional(),
-  raceRecordSourced: z.boolean().optional(),
-  sireSourced: z.boolean().optional(),
-  damsSourced: z.boolean().optional(),
-  valueSourced: z.boolean().optional(),
-});
+/** Loose object check. Gemini field types are normalized in parseHipGeminiJson. */
+export const hipGeminiSchema = z.record(z.string(), z.unknown());
 
 export function hipAnalysisGeminiOn() {
   return (process.env.HIP_ANALYSIS_GEMINI ?? "").trim() === "on";
@@ -223,6 +172,47 @@ function asNumber(value: unknown): number | null {
   return Number.isFinite(amount) ? amount : null;
 }
 
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
+}
+
+function asBool(value: unknown): boolean | undefined {
+  if (typeof value === "boolean") return value;
+  if (typeof value !== "string") return undefined;
+  const raw = value.trim().toLowerCase();
+  if (raw === "true" || raw === "yes" || raw === "1") return true;
+  if (raw === "false" || raw === "no" || raw === "0") return false;
+  return undefined;
+}
+
+function asList(value: unknown): unknown[] {
+  if (Array.isArray(value)) return value;
+  if (typeof value === "string" && value.trim()) return [value];
+  const record = asRecord(value);
+  return record ? Object.values(record) : [];
+}
+
+function asTextList(value: unknown, maxItems: number, maxLen: number) {
+  return asList(value)
+    .map((item) => clip(item, maxLen))
+    .filter(Boolean)
+    .slice(0, maxItems);
+}
+
+function dollarsInText(text: string) {
+  const found: number[] = [];
+  const pattern = /\$\s*([0-9][0-9,]*(?:\.\d+)?)\s*([kKmM])?/g;
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(text))) {
+    let amount = Number(match[1].replace(/,/g, ""));
+    const suffix = (match[2] || "").toLowerCase();
+    if (suffix === "k") amount *= 1000;
+    if (suffix === "m") amount *= 1_000_000;
+    if (Number.isFinite(amount) && amount > 0) found.push(amount);
+  }
+  return found;
+}
+
 function asYear(value: unknown): number | null {
   const amount = asNumber(value);
   if (amount == null) return null;
@@ -258,15 +248,47 @@ function httpsOnly(value: unknown) {
 }
 
 function extractJson(raw: string) {
-  const trimmed = raw.trim().replace(/^```(?:json)?/i, "").replace(/```$/, "").trim();
-  const start = trimmed.indexOf("{");
-  const end = trimmed.lastIndexOf("}");
-  if (start < 0 || end <= start) return null;
-  try {
-    return JSON.parse(trimmed.slice(start, end + 1)) as unknown;
-  } catch {
-    return null;
+  const trimmed = raw
+    .trim()
+    .replace(/^```(?:json)?/i, "")
+    .replace(/```$/i, "")
+    .trim();
+  const tryParse = (text: string) => {
+    try {
+      const value = JSON.parse(text) as unknown;
+      return asRecord(value);
+    } catch {
+      return null;
+    }
+  };
+  const whole = tryParse(trimmed);
+  if (whole) return whole;
+  for (let start = 0; start < trimmed.length; start += 1) {
+    if (trimmed[start] !== "{") continue;
+    let depth = 0;
+    let inString = false;
+    let escape = false;
+    for (let index = start; index < trimmed.length; index += 1) {
+      const ch = trimmed[index];
+      if (inString) {
+        if (escape) escape = false;
+        else if (ch === "\\") escape = true;
+        else if (ch === '"') inString = false;
+        continue;
+      }
+      if (ch === '"') inString = true;
+      else if (ch === "{") depth += 1;
+      else if (ch === "}") {
+        depth -= 1;
+        if (depth === 0) {
+          const parsed = tryParse(trimmed.slice(start, index + 1));
+          if (parsed) return parsed;
+          break;
+        }
+      }
+    }
   }
+  return null;
 }
 
 function groundingLinks(body: Record<string, unknown>): HipGeminiCitation[] {
@@ -315,18 +337,27 @@ function markUnsourced(label: string, sourced: boolean, unsourced: string[]) {
 /** Parse and normalize a Gemini hip analysis. Invalid JSON returns null. */
 export function parseHipGeminiJson(raw: unknown, grounded: HipGeminiCitation[] = [], model = geminiModel()): HipGeminiAnalysis | null {
   const parsedUnknown = typeof raw === "string" ? extractJson(raw) : raw;
-  const checked = hipGeminiSchema.safeParse(parsedUnknown);
-  if (!checked.success) return null;
-  const row = checked.data;
-  const pedigreeRundown = clip(row.pedigreeRundown ?? row.pedigreePageRundown, 4000);
+  const row = asRecord(parsedUnknown);
+  if (!row) return null;
+  const pedigreeRundown = clip(row.pedigreeRundown ?? row.pedigreePageRundown ?? row.pedigree, 4000);
   const raceRecord = clip(row.raceRecord, 4000);
   const sireAndStudFee = clip(row.sireAndStudFee ?? row.sireAndFee, 4000);
   const damsBreakdown = clip(row.damsBreakdown ?? row.dams, 4000);
   if (!pedigreeRundown && !raceRecord && !sireAndStudFee && !damsBreakdown) return null;
 
   const sources: HipGeminiCitation[] = [...grounded];
-  for (const item of row.sources ?? []) {
-    const citation = typeof item === "string" ? { label: "Source", url: item } : { label: item.label || "Source", url: item.url };
+  for (const item of asList(row.sources)) {
+    const record = asRecord(item);
+    const citation =
+      typeof item === "string"
+        ? { label: "Source", url: item }
+        : record
+          ? {
+              label: clip(record.label ?? record.title, 80) || "Source",
+              url: String(record.url ?? record.uri ?? record.link ?? ""),
+            }
+          : null;
+    if (!citation) continue;
     const url = httpsOnly(citation.url);
     if (!url || sources.some((have) => have.url === url)) continue;
     sources.push({ label: clip(citation.label, 80) || "Source", url });
@@ -334,41 +365,56 @@ export function parseHipGeminiJson(raw: unknown, grounded: HipGeminiCitation[] =
   }
 
   const familySalesHistory: HipGeminiSaleRow[] = [];
-  for (const sale of row.familySalesHistory ?? []) {
-    const sourceUrl = httpsOnly(sale.sourceUrl);
-    const sourced = sale.sourced === true || !!sourceUrl;
+  for (const rawSale of asList(row.familySalesHistory ?? row.familySales ?? row.sales).slice(0, 24)) {
+    const sale = asRecord(rawSale);
+    if (!sale) continue;
+    const horse = clip(sale.horse ?? sale.name, 80);
+    const relation = clip(sale.relation ?? sale.relationship, 40) || "family";
+    const saleName = clip(sale.sale ?? sale.saleName ?? sale.auction, 160);
+    if (!horse || !saleName) continue;
+    const sourceUrl = httpsOnly(sale.sourceUrl ?? sale.url ?? sale.uri);
+    const sourced = asBool(sale.sourced) === true || !!sourceUrl;
     familySalesHistory.push({
-      horse: clip(sale.horse, 80),
-      relation: clip(sale.relation, 40),
-      sale: clip(sale.sale, 160),
+      horse,
+      relation,
+      sale: saleName,
       year: asYear(sale.year),
       hip: sale.hip == null || sale.hip === "" ? null : clip(sale.hip, 12),
       price: sale.price == null || sale.price === "" ? null : clip(sale.price, 40),
       buyer: sale.buyer ? clip(sale.buyer, 160) : null,
-      rna: sale.rna === true,
+      rna: asBool(sale.rna) === true,
       sourced,
       sourceUrl,
     });
   }
 
-  const valueRaw = row.estimatedValue;
-  const valueObj = valueRaw && typeof valueRaw === "object" ? valueRaw : null;
-  const lowUsd = asNumber(valueObj?.lowUsd ?? valueObj?.low);
-  const highUsd = asNumber(valueObj?.highUsd ?? valueObj?.high);
-  const range = formatUsdRange(lowUsd, highUsd, typeof valueRaw === "string" ? valueRaw : valueObj?.range ?? "");
-  const why = [...(valueObj?.why ?? []), ...(valueObj?.reasons ?? [])]
-    .map((line) => clip(line, 220))
-    .filter(Boolean)
+  const valueRaw = row.estimatedValue ?? row.value;
+  const valueObj = asRecord(valueRaw);
+  const valueText = typeof valueRaw === "string" ? valueRaw : clip(valueObj?.range ?? valueObj?.text ?? valueObj?.estimate, 240);
+  let lowUsd = asNumber(valueObj?.lowUsd ?? valueObj?.low ?? valueObj?.min);
+  let highUsd = asNumber(valueObj?.highUsd ?? valueObj?.high ?? valueObj?.max);
+  if (lowUsd == null || highUsd == null) {
+    const found = dollarsInText([valueText, clip(valueObj?.range, 240), typeof valueRaw === "string" ? valueRaw : ""].join(" "));
+    if (found.length >= 2) {
+      lowUsd = lowUsd ?? Math.min(...found);
+      highUsd = highUsd ?? Math.max(...found);
+    } else if (found.length === 1) {
+      lowUsd = lowUsd ?? found[0];
+      highUsd = highUsd ?? found[0];
+    }
+  }
+  const range = formatUsdRange(lowUsd, highUsd, valueText);
+  const why = [...asTextList(valueObj?.why, 5, 220), ...asTextList(valueObj?.reasons, 5, 220), ...asTextList(row.estimatedValueWhy, 5, 220)]
     .filter((line, index, all) => all.indexOf(line) === index)
     .slice(0, 5);
-  if (!range && !why.length) return null;
+  if (!range && !why.length && !pedigreeRundown) return null;
 
-  const unsourced = (row.unsourced ?? []).map((line) => clip(line, 80)).filter(Boolean);
-  const pedigreeSourced = row.pedigreeSourced ?? sources.length > 0;
-  const raceRecordSourced = row.raceRecordSourced ?? sources.length > 0;
-  const sireSourced = row.sireSourced ?? sources.length > 0;
-  const damsSourced = row.damsSourced ?? sources.length > 0;
-  const valueSourced = row.valueSourced ?? sources.length > 0;
+  const unsourced = asTextList(row.unsourced, 16, 80);
+  const pedigreeSourced = asBool(row.pedigreeSourced) ?? sources.length > 0;
+  const raceRecordSourced = asBool(row.raceRecordSourced) ?? sources.length > 0;
+  const sireSourced = asBool(row.sireSourced) ?? sources.length > 0;
+  const damsSourced = asBool(row.damsSourced) ?? sources.length > 0;
+  const valueSourced = asBool(row.valueSourced) ?? sources.length > 0;
   markUnsourced("Pedigree rundown", pedigreeSourced, unsourced);
   markUnsourced("Race record", raceRecordSourced, unsourced);
   markUnsourced("Sire and stud fee", sireSourced, unsourced);
@@ -378,7 +424,7 @@ export function parseHipGeminiJson(raw: unknown, grounded: HipGeminiCitation[] =
     if (!sale.sourced) markUnsourced(`${sale.horse} sale`, false, unsourced);
   }
 
-  const confidence = confidenceOf(valueObj?.confidence);
+  const confidence = confidenceOf(valueObj?.confidence ?? row.confidence);
   const headline = range || "No sourced range";
   return {
     pedigreeRundown: pedigreeRundown || "Pedigree details were not sourced.",
@@ -548,6 +594,10 @@ async function callGemini(model: string, prompt: string, signal: AbortSignal, ke
   for (const piece of [texts.join("\n"), ...texts]) {
     analysis = parseHipGeminiJson(piece, grounded, model);
     if (analysis) break;
+  }
+  if (!analysis) {
+    const joined = texts.join("\n");
+    console.warn(`[hip-ai] Gemini analysis was not usable for ${model} (${joined.length} chars, json ${extractJson(joined) ? "yes" : "no"})`);
   }
   const usage = body.usageMetadata && typeof body.usageMetadata === "object" ? (body.usageMetadata as Record<string, unknown>) : {};
   return {
