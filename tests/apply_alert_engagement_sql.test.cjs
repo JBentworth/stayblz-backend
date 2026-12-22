@@ -107,7 +107,7 @@ test("the alert workflow is manual, checks the production project, and does not 
 test("the alert go-live check is read-only and does not print secrets", () => {
   const text = fs.readFileSync(path.join(root, ".github/workflows/alert-engagement-check.yml"), "utf8");
   assert.match(text, /workflow_dispatch:/);
-  assert.match(text, /\n\s+push:\n\s+branches: \[main\]\n\s+paths:\n\s+- \.github\/workflows\/alert-engagement-check\.yml/);
+  assert.doesNotMatch(text, /\n\s+push:/);
   assert.doesNotMatch(text, /git reset/);
   assert.doesNotMatch(text, /pm2 reload/);
   assert.doesNotMatch(text, /pm2 restart/);
