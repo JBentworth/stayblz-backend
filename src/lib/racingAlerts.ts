@@ -1,6 +1,7 @@
 import { supabase } from "./supabase";
 import { bumpPeople } from "./chatLive";
 import { deliver, pushConfig, type PushPayload, type Target } from "./push";
+import { deliverSavedAlerts } from "./alertEngine";
 
 /**
  * Racing alerts (migration 202611190004_racing_follows.sql). After the publishing tool publishes a card, adds
@@ -81,14 +82,13 @@ export async function sendRacingAlerts(event: RacingEvent, ref: string) {
     const { data, error } = await supabase.rpc("racing_notify", { p_event: event, p_ref: ref });
     if (error || !data) return { saved: 0, pushed: 0 };
     const { alerts = [], targets = [] } = data as NotifyResult;
-    bumpPeople(alerts.map((a) => a.userId)); // open apps show it on the bell at once
-    if (!alerts.length || !targets.length || !pushConfig()) return { saved: alerts.length, pushed: 0 };
-    const payloads = racingPushes(event, ref, alerts);
-    // The SQL returns a device once per alert; each device gets one push.
-    const devices = new Map<string, Target>();
-    for (const target of targets) if (target.userId && payloads.has(target.userId)) devices.set(target.endpoint, target);
-    const pushed = await deliver([...devices.values()], (t) => payloads.get(t.userId!)!);
-    return { saved: alerts.length, pushed };
+    const delivered = await deliverSavedAlerts(
+      alerts.map((alert) => ({ id: alert.id, userId: alert.userId, kind: alert.kind, title: alert.title, body: alert.body, link: alert.link })),
+      targets,
+      alerts[0]?.kind ?? "race_entry",
+      { dedupe: `racing:${event}:${ref}` },
+    );
+    return { saved: alerts.length, pushed: delivered.pushed };
   } catch {
     return { saved: 0, pushed: 0 };
   }

@@ -9,6 +9,7 @@ import * as idx from "../lib/formFavIndex";
 import { historyHorse } from "../lib/formFavHistory";
 import { queueHorseDiscovery } from "../lib/horseDiscovery";
 import { noteHorseFollowed } from "../lib/onboardingFunnel";
+import { noteHorseFollowedBy } from "../lib/alertTriggers";
 import { presentRaceMoney } from "../lib/raceMoney";
 import { breedLabelFromRacing } from "../lib/formFavLink";
 import { foldPickerName, isPlaceholderHorseName } from "../lib/inventoryMares";
@@ -417,6 +418,7 @@ router.post(
     if (kind === "horse" && on) {
       queueHorseDiscovery({ actor: userId(req), verb: "followed", racingId: id });
       noteHorseFollowed(userId(req));
+      void noteHorseFollowedBy(userId(req), id).catch(() => undefined);
     }
     res.json({ state: data });
   }),

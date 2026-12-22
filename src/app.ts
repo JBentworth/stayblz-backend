@@ -78,6 +78,7 @@ import { supabase } from "./lib/supabase";
 import { createHash } from "node:crypto";
 import { apiLimit } from "./middleware/authLimits";
 import { frontendOrigins, isProduction, STORE_ORIGINS, storeMayRead } from "./lib/site";
+import alertRoutes, { alertAdminRoutes } from "./routes/alerts";
 import { directCallRefused } from "./lib/clientAddress";
 import { relayState } from "./lib/paddock";
 import { measureRequests, serverSpeed } from "./lib/serverLoad";
@@ -166,6 +167,7 @@ app.use((req, res, next) => {
   if (req.path === "/api/nominations/mail/postgrid") return next();
   if (req.path === "/api/plaid/webhook") return next();
   if (req.path === "/api/sms/webhook") return next();
+  if (req.path === "/api/alerts/sms/inbound") return next();
   smallJson(req, res, next);
 });
 app.use("/api", (req, res, next) => {
@@ -377,6 +379,8 @@ app.use("/api/avatars", avatarRoutes);
 app.use("/api/gifs", gifRoutes);
 // Notification settings + Web Push devices (signed in). Stayblz Chat is the first feature that notifies.
 app.use("/api/notifications", notificationRoutes);
+app.use("/api/alerts", alertRoutes);
+app.use("/api/admin/alerts", alertAdminRoutes);
 app.use("/api/nominations", nominationMailRoutes);
 app.use("/api/nominations", nominationPayRoutes);
 app.use("/api/nominations", nominationRoutes);

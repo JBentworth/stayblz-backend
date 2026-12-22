@@ -400,6 +400,8 @@ const MIGRATIONS = [
   "202612280013_horse_web_lookup.sql",
   // Not applied to production. Per-horse Claim Game black-type booleans. The board still answers without it.
   "202612280014_claim_game_horse_black_type.sql",
+  // Not applied to production. Engagement alerts, last activity, and channel fallback.
+  "202612290001_alert_engagement.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */

@@ -27,5 +27,11 @@ for (const name of [
   // Google and passkeys stay off in the suite unless a test turns them on. A developer's client secret must not leak in.
   "FEATURE_GOOGLE_SIGNIN", "FEATURE_PASSKEYS", "GOOGLE_OAUTH_CLIENT_ID", "GOOGLE_OAUTH_CLIENT_SECRET",
   "WEBAUTHN_RP_ID", "WEBAUTHN_ORIGIN", "WEBAUTHN_RP_NAME",
+  "EMAIL_PROVIDER", "RESEND_API_KEY", "EMAIL_FROM",
+  "SMS_PROVIDER", "TELNYX_API_KEY", "TELNYX_MESSAGING_PROFILE_ID", "TELNYX_FROM_NUMBER", "TELNYX_PUBLIC_KEY",
 ])
   process.env[name] = "";
+// Existing notification tests expect the earlier immediate push path. Alert-rule tests turn this on.
+if (!process.env.ALERT_RULES) process.env.ALERT_RULES = "off";
+if (!process.env.ALERT_SCHEDULER) process.env.ALERT_SCHEDULER = "off";
+if (!process.env.ALERT_BUNDLE_MS) process.env.ALERT_BUNDLE_MS = "0";

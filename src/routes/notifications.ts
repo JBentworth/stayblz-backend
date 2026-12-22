@@ -5,6 +5,7 @@ import { supabase } from "../lib/supabase";
 import { isPushEndpoint, pushConfig, pushTest } from "../lib/push";
 import { forgetUser, rememberUser } from "../lib/userCache";
 import { maskAlertPayload } from "../lib/secretMask";
+import { markPushEnabled } from "../lib/alertStore";
 
 /**
  * Notifications (signed in), mounted at /api/notifications. Every feature's alerts land here (guide: docs/notifications.md).
@@ -158,6 +159,8 @@ router.post(
       p_agent: agent,
     });
     if (error) return unavailable(res);
+    const source = typeof req.body?.source === "string" ? req.body.source.slice(0, 40) : "subscribe";
+    void markPushEnabled(me(req).id, true, source).catch(() => undefined);
     res.status(201).json({ ok: true, devices: data });
   }),
 );
@@ -169,6 +172,8 @@ router.post(
     if (typeof endpoint !== "string" || endpoint.length > 1000) return res.status(400).json({ error: "Unknown device." });
     const { error } = await supabase.rpc("push_subscription_remove", { p_user: me(req).id, p_endpoint: endpoint });
     if (error) return unavailable(res);
+    const left = await supabase.from("push_subscriptions").select("endpoint", { count: "exact", head: true }).eq("user_id", me(req).id);
+    if (!(left.count ?? 0)) void markPushEnabled(me(req).id, false).catch(() => undefined);
     res.json({ ok: true });
   }),
 );

@@ -9,6 +9,7 @@ import { authLimit } from "../middleware/authLimits";
 import { isUuid } from "../middleware/stable";
 import { supabase } from "../lib/supabase";
 import { notify } from "../lib/notify";
+import { noteHorseAdded, noteProfileFollowed } from "../lib/alertTriggers";
 import { suggestIndexForOwnerHorse } from "../lib/workoutIndex";
 import { roleRank } from "../lib/accounts";
 import { LOCKED_COLUMNS, LinkError, bustFollowerCounts, linkColumns, resolveRacingHorse } from "../lib/formFavLink";
@@ -615,6 +616,9 @@ for (const action of ["follow", "unfollow"] as const)
         .eq("followee_id", target);
       if (error) return unavailable(res, error);
       res.json({ isFollowing: action === "follow", followers: count ?? 0 });
+      if (action === "follow") {
+        void noteProfileFollowed(viewer, target).catch(() => undefined);
+      }
     }),
   );
 
@@ -818,6 +822,7 @@ router.post(
       }
     }
     res.status(201).json({ horse: horseView(horse, undefined, { mine: true, showEarnings: true, imageCount: 0 }), shared });
+    void noteHorseAdded(owner, { id: String(data.id), name: String(data.name), sire: data.sire, dam: data.dam }).catch(() => undefined);
   }),
 );
 

@@ -1,3 +1,9 @@
+# Engagement alerts, last activity, and channel fallback
+
+Pre-merge `main` on 2026-12-22 was `dd3a9c3`. Engagement alerts add quiet hours, a daily push cap, bundling, last-activity tracking, win-back, and fallback email/SMS adapters that stay off without keys. Migration `migrations/202612290001_alert_engagement.sql` is not applied by deploy. The down file is `migrations/202612290001_alert_engagement.down.sql`. Flags default on; set `ALERT_RULES=off` or a per-type `ALERT_*=off` and reload to stop a type. Email and SMS stay no-ops until their provider settings exist.
+
+To roll this back, set `ALERT_SCHEDULER=off` and `ALERT_RULES=off`, deploy `dd3a9c3`, and reload. Drop the new tables and `accounts` columns only after that deploy, and only with approval, using the down file.
+
 # Claim Game board paging and nationwide black type
 
 Pre-merge `main` on 2026-12-22 was `7cf806c`. `GET /api/claim-game/board` defaults to 20 horses, sorts hottest claims first, and can filter by sire. Shorter date windows reuse the 14-day board. First-dam black type is read from catalog hips for the dam, and a background PedigreeQuery pass fills sex and black type for upcoming claiming runners. The in-memory entries board stays. Nothing new is required in the database.
