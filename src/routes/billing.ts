@@ -381,9 +381,9 @@ router.get(
 router.get(
   "/invoices/:id",
   handle(async (req, res) => {
-    const invoice = await rpc<{ issuer: string; stableId: string | null } | null>(supabase, "billing_payer_invoice", { p_invoice: id(req), p_account: me(req).id, p_email: me(req).email ?? "" });
+    const invoice = await rpc<{ issuer: string; stableId: string | null; test?: boolean } | null>(supabase, "billing_payer_invoice", { p_invoice: id(req), p_account: me(req).id, p_email: me(req).email ?? "" });
     if (!invoice) throw new BillingError(404, "invoice_not_found", "That bill wasn't found.");
-    res.json({ invoice, canPayOnline: await canPayOnline(invoice) });
+    res.json({ invoice: { ...invoice, livemode: invoice.test === false }, canPayOnline: await canPayOnline(invoice) });
   }),
 );
 
