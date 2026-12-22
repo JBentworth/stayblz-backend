@@ -1,4 +1,4 @@
-import { addDays, claimingLabelFor, loadBoardPool, type BoardEntry } from "./claimGame";
+import { addDays, claimingLabelFor, dedupeClaimEntries, loadBoardPool, type BoardEntry } from "./claimGame";
 import { cachedValueRow } from "./claimGameValue";
 import {
   DEFAULT_SCOUT_RULES,
@@ -439,7 +439,8 @@ function scoredPoolForWeek(entries: BoardEntry[], briefs: Row[], today: string, 
 }
 
 export function selectClaimPicks(entries: BoardEntry[], briefs: Row[], today: string, limit: number, rules: ScoutRules = DEFAULT_SCOUT_RULES) {
-  const { pool, through } = scoredPoolForWeek(entries, briefs, today, limit);
+  const unique = dedupeClaimEntries(entries);
+  const { pool, through } = scoredPoolForWeek(unique, briefs, today, limit);
   const matchPool = pool.map((row) =>
     evaluateScoutMatch(
       row.entry,
@@ -468,7 +469,7 @@ export function selectClaimPicks(entries: BoardEntry[], briefs: Row[], today: st
   return {
     weekStart: today,
     weekEnd: through,
-    totalEvaluated: entries.filter((entry) => eligible(entry, today, through)).length,
+    totalEvaluated: unique.filter((entry) => eligible(entry, today, through)).length,
     picks,
     nearMisses,
     exactMatchCount: filtered.exactMatchCount,
