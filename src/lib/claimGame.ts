@@ -17,6 +17,7 @@ import { foldHorse, sexFromRaceConditions, storedRunnerFacts, type StoredRunnerF
 import { ensurePedigreeCacheLoaded, pedigreeFactFor, type PedigreeFact } from "./claimPedigreeEnrich";
 import { listAheadCards, type AheadCard } from "./entriesAhead";
 import { indexedMeetings } from "./formFavIndex";
+import { canonicalTrack, shownTrackName } from "./trackNames";
 
 /**
  * Stayblz Claim Game. $99/month is Stayblz's own price for this subscription.
@@ -30,8 +31,10 @@ import { indexedMeetings } from "./formFavIndex";
  * Everyone else still approves $99/month and needs a card, a US bank account, or Pro.
  * Claim Game never charges a historical race and never invents a horse.
  * The board, picks, and entries scan read the same upcoming cards as Stayblz Data:
- * entries ahead, stored FormFav, and published racing entries. A race with no
- * claiming price stays on the board and is labeled as not a claiming race.
+ * entries ahead, stored FormFav, and published racing entries. Track aliases
+ * (`Parx` and `Parx Racing`, `GP` and `Gulfstream Park`) share one display name
+ * and one start. A race with no claiming price stays on the board and is labeled
+ * as not a claiming race.
  */
 export const CLAIM_GAME_CONSENT_VERSION = "claim-game-2026-12-17";
 export const CLAIM_GAME_PLAN_NAME = "Stayblz Claim Game";
@@ -287,7 +290,7 @@ export function isHistoricalRace(raceDate: string, today = utahToday()) {
 
 export function claimHorseKey(name: string, raceDate: string, trackOrRef: string) {
   const fold = (value: string) => value.trim().toLowerCase().replace(/[^a-z0-9]+/g, " ").replace(/\s+/g, " ").trim();
-  const track = fold(trackOrRef).replace(/ /g, "-");
+  const track = canonicalTrack(trackOrRef)?.key ?? fold(trackOrRef).replace(/ /g, "-");
   return `${fold(name)}|${raceDate}|${track}`.slice(0, 180);
 }
 
@@ -295,8 +298,24 @@ function foldBoardToken(value: string) {
   return value.trim().toLowerCase().replace(/[^a-z0-9]+/g, " ").replace(/\s+/g, " ").trim();
 }
 
+function trackToken(track: string | null, slug: string | null) {
+  return canonicalTrack(track || "")?.key ?? canonicalTrack(slug || "")?.key ?? foldBoardToken(track || slug || "");
+}
+
 function boardDedupeKey(track: string | null, slug: string | null, raceDate: string, raceNumber: number | null, horseName: string) {
-  return `${foldBoardToken(track || slug || "")}|${raceDate}|${raceNumber ?? ""}|${foldBoardToken(horseName)}`;
+  return `${trackToken(track, slug)}|${raceDate}|${raceNumber ?? ""}|${foldBoardToken(horseName)}`;
+}
+
+function richerText(current: string | null | undefined, next: string | null | undefined) {
+  const left = current?.trim() || "";
+  const right = next?.trim() || "";
+  if (!left) return right || null;
+  if (!right) return left;
+  const foldedLeft = left.toLowerCase();
+  const foldedRight = right.toLowerCase();
+  if (foldedRight.length > foldedLeft.length && foldedRight.includes(foldedLeft)) return right;
+  if (foldedLeft.length > foldedRight.length && foldedLeft.includes(foldedRight)) return left;
+  return left;
 }
 
 const NOT_CLAIMING_LABEL = "Not a claiming race";
@@ -518,6 +537,87 @@ function fill(entry: BoardEntry, patch: Partial<BoardEntry>) {
       (entry as unknown as Row)[key] = next;
     }
   }
+}
+
+function mergeEntry(existing: BoardEntry, entry: BoardEntry) {
+  fill(existing, entry);
+  existing.raceType = richerText(existing.raceType, entry.raceType);
+  existing.raceConditions = richerText(existing.raceConditions, entry.raceConditions);
+  if (entry.reEntered) existing.reEntered = true;
+  if (entry.isOptionalClaiming) {
+    existing.isOptionalClaiming = true;
+    existing.optionalClaimingNote = existing.optionalClaimingNote ?? entry.optionalClaimingNote;
+  }
+  if (entry.claimingPrice != null && entry.claimingPrice > 0) {
+    if (existing.claimingPrice == null || existing.claimingPrice <= 0) {
+      existing.claimingPrice = entry.claimingPrice;
+      existing.claimingLabel = entry.claimingLabel;
+    }
+    existing.isClaiming = true;
+    if (existing.claimingLabel === NOT_CLAIMING_LABEL) existing.claimingLabel = entry.claimingLabel;
+  } else if (entry.isClaiming && !existing.isClaiming && existing.claimingPrice == null) {
+    existing.isClaiming = true;
+    existing.claimingLabel = entry.claimingLabel || "Claiming";
+  }
+  if (entry.ownBlackType) {
+    existing.ownBlackType = true;
+    existing.ownBlackTypeText = existing.ownBlackTypeText || entry.ownBlackTypeText;
+  }
+  if (entry.damBlackType) {
+    existing.damBlackType = true;
+    existing.damBlackTypeText = existing.damBlackTypeText || entry.damBlackTypeText;
+  }
+  const shown = shownTrackName(existing.trackName, existing.trackSlug) ?? shownTrackName(entry.trackName, entry.trackSlug);
+  if (shown) existing.trackName = shown;
+}
+
+/**
+ * One row per horse, date, canonical track, and race number.
+ * A row with no race number joins the numbered start for that horse and track.
+ * Two numbered races stay separate. Blank fields are filled from the later row,
+ * and a longer race type replaces a shorter one it already contains.
+ */
+export function dedupeClaimEntries(entries: BoardEntry[]): BoardEntry[] {
+  const strict = new Map<string, BoardEntry>();
+  const loose = new Map<string, BoardEntry | "conflict">();
+  const out: BoardEntry[] = [];
+  for (const entry of entries) {
+    const shown = shownTrackName(entry.trackName, entry.trackSlug);
+    if (shown) entry.trackName = shown;
+    const trackKey = trackToken(entry.trackName, entry.trackSlug);
+    const horse = foldBoardToken(entry.horseName);
+    if (!horse || !entry.raceDate || !trackKey) {
+      out.push(entry);
+      continue;
+    }
+    const base = `${horse}|${entry.raceDate}|${trackKey}`;
+    const race = entry.raceNumber == null ? "" : String(entry.raceNumber);
+    let existing = strict.get(`${base}|${race}`);
+    if (!existing && entry.raceNumber != null) {
+      const open = strict.get(`${base}|`);
+      if (open && open.raceNumber == null) existing = open;
+    }
+    if (!existing) {
+      const hit = loose.get(base);
+      if (hit && hit !== "conflict" && (hit.raceNumber == null || entry.raceNumber == null || hit.raceNumber === entry.raceNumber)) existing = hit;
+    }
+    if (!existing) {
+      strict.set(`${base}|${race}`, entry);
+      const prev = loose.get(base);
+      if (!prev) loose.set(base, entry);
+      else if (prev !== "conflict" && prev.raceNumber != null && entry.raceNumber != null && prev.raceNumber !== entry.raceNumber) loose.set(base, "conflict");
+      out.push(entry);
+      continue;
+    }
+    mergeEntry(existing, entry);
+    if (existing.raceNumber != null) strict.delete(`${base}|`);
+    strict.set(`${base}|${existing.raceNumber ?? ""}`, existing);
+    const prev = loose.get(base);
+    if (prev === "conflict") continue;
+    if (prev && prev !== existing && prev.raceNumber != null && existing.raceNumber != null && prev.raceNumber !== existing.raceNumber) loose.set(base, "conflict");
+    else loose.set(base, existing);
+  }
+  return out;
 }
 
 async function rows(table: string, build: (query: ReturnType<typeof supabase.from>) => PromiseLike<{ data: Row[] | null; error: { code?: string; message?: string } | null }>) {
@@ -1640,10 +1740,16 @@ function applyFilters(entries: BoardEntry[], filters: BoardFilters, watched?: Se
     }
     if (filters.sex && !sexMatches(entry.sex, filters.sex)) return false;
     if (filters.track) {
-      const track = filters.track.toLowerCase();
-      const name = (entry.trackName ?? "").toLowerCase();
-      const slug = (entry.trackSlug ?? "").toLowerCase();
-      if (!name.includes(track) && !slug.includes(track)) return false;
+      const wanted = canonicalTrack(filters.track);
+      const have = canonicalTrack(entry.trackName) ?? canonicalTrack(entry.trackSlug);
+      if (wanted && have) {
+        if (wanted.key !== have.key) return false;
+      } else {
+        const track = filters.track.toLowerCase();
+        const name = (entry.trackName ?? "").toLowerCase();
+        const slug = (entry.trackSlug ?? "").toLowerCase();
+        if (!name.includes(track) && !slug.includes(track)) return false;
+      }
     }
     if (filters.targetStallion) {
       const stallion = filters.targetStallion.toLowerCase();
@@ -2262,50 +2368,42 @@ async function buildSharedBoard(
 
   const built = new Map<string, BoardEntry>();
   const byDedupe = new Map<string, BoardEntry>();
+  const byLoose = new Map<string, BoardEntry | "conflict">();
   const dedupeKeysFor = (entry: BoardEntry) => {
     const keys = new Set<string>();
     if (entry.trackName) keys.add(boardDedupeKey(entry.trackName, null, entry.raceDate, entry.raceNumber, entry.horseName));
     if (entry.trackSlug) keys.add(boardDedupeKey(null, entry.trackSlug, entry.raceDate, entry.raceNumber, entry.horseName));
     return [...keys].filter((key) => !key.startsWith("|"));
   };
+  const looseId = (entry: BoardEntry) => `${trackToken(entry.trackName, entry.trackSlug)}|${entry.raceDate}|${foldBoardToken(entry.horseName)}`;
+  const storeNew = (entry: BoardEntry) => {
+    const occupied = built.get(entry.horseKey);
+    if (occupied && occupied !== entry && occupied.raceNumber != null && entry.raceNumber != null && occupied.raceNumber !== entry.raceNumber) {
+      built.set(`${entry.horseKey}|${entry.raceNumber}`, entry);
+      return;
+    }
+    built.set(entry.horseKey, entry);
+  };
   const remember = (entry: BoardEntry) => {
-    if (!built.has(entry.horseKey)) built.set(entry.horseKey, entry);
+    storeNew(entry);
     for (const key of dedupeKeysFor(entry)) byDedupe.set(key, entry);
+    const loose = looseId(entry);
+    const prev = byLoose.get(loose);
+    if (!prev) byLoose.set(loose, entry);
+    else if (prev !== "conflict" && prev !== entry && prev.raceNumber != null && entry.raceNumber != null && prev.raceNumber !== entry.raceNumber) byLoose.set(loose, "conflict");
+    else if (prev !== "conflict") byLoose.set(loose, entry);
   };
   const put = (entry: BoardEntry) => {
     const byKey = built.get(entry.horseKey);
     const sameRace = !!byKey && (byKey.raceNumber == null || entry.raceNumber == null || byKey.raceNumber === entry.raceNumber);
-    const existing = dedupeKeysFor(entry).map((key) => byDedupe.get(key)).find((row) => row) ?? (sameRace ? byKey : undefined);
+    const looseHit = byLoose.get(looseId(entry));
+    const loose = looseHit && looseHit !== "conflict" && (looseHit.raceNumber == null || entry.raceNumber == null || looseHit.raceNumber === entry.raceNumber) ? looseHit : undefined;
+    const existing = dedupeKeysFor(entry).map((key) => byDedupe.get(key)).find((row) => row) ?? loose ?? (sameRace ? byKey : undefined);
     if (!existing) {
-      built.set(entry.horseKey, entry);
       remember(entry);
       return;
     }
-    fill(existing, entry);
-    if (entry.reEntered) existing.reEntered = true;
-    if (entry.isOptionalClaiming) {
-      existing.isOptionalClaiming = true;
-      existing.optionalClaimingNote = existing.optionalClaimingNote ?? entry.optionalClaimingNote;
-    }
-    if (entry.claimingPrice != null && entry.claimingPrice > 0) {
-      if (existing.claimingPrice == null || existing.claimingPrice <= 0) {
-        existing.claimingPrice = entry.claimingPrice;
-        existing.claimingLabel = entry.claimingLabel;
-      }
-      existing.isClaiming = true;
-      if (existing.claimingLabel === NOT_CLAIMING_LABEL) existing.claimingLabel = entry.claimingLabel;
-    } else if (entry.isClaiming && !existing.isClaiming && existing.claimingPrice == null) {
-      existing.isClaiming = true;
-      existing.claimingLabel = entry.claimingLabel || "Claiming";
-    }
-    if (entry.ownBlackType) {
-      existing.ownBlackType = true;
-      existing.ownBlackTypeText = existing.ownBlackTypeText || entry.ownBlackTypeText;
-    }
-    if (entry.damBlackType) {
-      existing.damBlackType = true;
-      existing.damBlackTypeText = existing.damBlackTypeText || entry.damBlackTypeText;
-    }
+    mergeEntry(existing, entry);
     remember(existing);
     if (!built.has(entry.horseKey)) built.set(entry.horseKey, existing);
   };
@@ -2329,8 +2427,8 @@ async function buildSharedBoard(
     const horseName = blank(row.horse_name, 120) ?? blank(profile?.horse_name, 120);
     if (!horseName) continue;
     const ref = refOf(details) ?? refOf(profileDetails);
-    const trackName = blank(card?.track, 120);
     const trackSlug = blank(row.slug ?? card?.slug, 100);
+    const trackName = shownTrackName(blank(card?.track, 120), trackSlug);
     const horseKey = claimHorseKey(horseName, raceDate, trackName || trackSlug || ref || "track");
     const optional = isOptionalClaim(...texts) || String(card?.race_class ?? "").toLowerCase().includes("optional");
     const maiden = isMaidenClaim(...texts);
@@ -2385,8 +2483,8 @@ async function buildSharedBoard(
     const racePrice = publishedPrice(race.claiming_price);
     const claim = claimFacts(race.race_type, texts, runnerPrice, racePrice);
     const track = trackById.get(String(day.track_id));
-    const trackName = blank(track?.name, 120);
     const trackSlug = blank(track?.code, 12);
+    const trackName = shownTrackName(blank(track?.name, 120), trackSlug);
     const horseKey = claimHorseKey(horseName, raceDate, trackName || trackSlug || "track");
     const optional = race.race_type === "optional_claiming" || isOptionalClaim(race.name, race.conditions);
     const maiden = race.race_type === "maiden_claiming" || isMaidenClaim(race.name, race.conditions);
@@ -2427,8 +2525,8 @@ async function buildSharedBoard(
   for (const card of aheadCards.rows) {
     const raceDate = dayOf(card.race_date);
     if (!raceDate || isHistoricalRace(raceDate, today) || raceDate > through) continue;
-    const trackName = blank(card.track_name, 120);
     const trackSlug = blank(card.track_slug, 100);
+    const trackName = shownTrackName(blank(card.track_name, 120), trackSlug);
     const code = blank(card.code, 20);
     for (const race of aheadRaces(card.races)) {
       if (race.abandoned === true) continue;
@@ -2499,7 +2597,8 @@ async function buildSharedBoard(
     if (!target.sire) target.sire = blank(brief.sire, 120);
     if (!target.dam) target.dam = blank(brief.dam, 120);
     if (!target.damSire) target.damSire = blank(brief.dam_sire, 120);
-    if (!target.trackName) target.trackName = blank(brief.track_name, 120);
+    if (!target.trackName) target.trackName = shownTrackName(blank(brief.track_name, 120), null);
+    else target.trackName = shownTrackName(target.trackName, target.trackSlug) ?? target.trackName;
     if (!target.raceNumber && brief.race_number != null) target.raceNumber = Number(brief.race_number);
     if (!target.postTime) target.postTime = blank(brief.post_time, 40);
     if (!target.equibaseUrl) target.equibaseUrl = blank(brief.equibase_url, 500);
@@ -2554,7 +2653,8 @@ async function buildSharedBoard(
       if (!target.damBlackTypeText) target.damBlackTypeText = value.firstDam.damBlackTypeText;
     }
     if (target.age == null) target.age = value.age;
-    if (!target.trackName) target.trackName = value.race.track;
+    if (!target.trackName) target.trackName = shownTrackName(value.race.track, value.race.trackSlug);
+    else target.trackName = shownTrackName(target.trackName, target.trackSlug) ?? target.trackName;
     if (!target.trackSlug) target.trackSlug = value.race.trackSlug;
     if (!target.raceNumber && value.race.raceNumber != null) target.raceNumber = value.race.raceNumber;
     if (!target.postTime) target.postTime = value.race.postTime;
@@ -2584,7 +2684,7 @@ async function buildSharedBoard(
     target.scoutBrief = compactBrief(target);
   }
 
-  const all = [...new Set(built.values())];
+  const all = dedupeClaimEntries([...new Set(built.values())]);
   if (imported.reportOnly) applyCachedPedigree(all);
   else await applyNationwideFacts(all);
   return { at: Date.now(), generation: valueCacheGeneration(), entries: all, reportOnly: imported.reportOnly };
@@ -2658,6 +2758,21 @@ function attachRequirements(entry: BoardEntry) {
   if (entry.damBlackType && !entry.damBlackTypeText) entry.damBlackTypeText = damText ?? "Dam black type";
 }
 
+function indexWatchRows(rows: Row[]) {
+  const byKey = new Map<string, Row>();
+  for (const row of rows) {
+    const stored = String(row.horse_key ?? "");
+    if (stored && !byKey.has(stored)) byKey.set(stored, row);
+    const name = blank(row.horse_name, 120);
+    const date = dayOf(row.race_date);
+    const track = blank(row.track_name, 120);
+    if (!name || !date || !track) continue;
+    const computed = claimHorseKey(name, date, track);
+    if (computed && !byKey.has(computed)) byKey.set(computed, row);
+  }
+  return byKey;
+}
+
 /** Shallow copy. Shared board rows stay untouched; overlay fields live on this copy. */
 function overlayEntry(
   entry: BoardEntry,
@@ -2665,7 +2780,7 @@ function overlayEntry(
   watchResult: { rows: Row[]; missing: boolean },
   actions: Map<string, Row>,
 ) {
-  const watchByKey = new Map(watchResult.rows.map((row) => [String(row.horse_key ?? ""), row]));
+  const watchByKey = indexWatchRows(watchResult.rows);
   const briefByKey = briefIndex(briefsResult.rows);
   const next: BoardEntry = { ...entry, notChecked: [...entry.notChecked], matchReasons: [...(entry.matchReasons ?? [])] };
   const action = next.valueEntryId ? actions.get(next.valueEntryId) ?? null : null;
@@ -2674,7 +2789,10 @@ function overlayEntry(
     next.reviewStatus = next.status;
     next.managerNotes = blank(action.manager_notes, 4000);
   }
-  const watch = watchByKey.get(next.horseKey) ?? null;
+  const looseWatch = claimHorseKey(next.horseName, next.raceDate, next.trackName || next.trackSlug || "");
+  const candidate = watchByKey.get(next.horseKey) ?? (looseWatch ? watchByKey.get(looseWatch) : undefined) ?? null;
+  const watchRace = Number(candidate?.race_number);
+  const watch = candidate && (!Number.isInteger(watchRace) || watchRace <= 0 || next.raceNumber == null || next.raceNumber === watchRace) ? candidate : null;
   next.watchlistItem = watch ? watchView(watch, {
     entryId: next.valueEntryId || next.id || watch.horse_key,
     valueEntryId: next.valueEntryId,
@@ -2721,11 +2839,16 @@ async function presentBoard(
   through: string,
 ) {
   void userId;
-  const watched = new Set(watchResult.rows.map((row) => String(row.horse_key ?? "")).filter(Boolean));
+  const watched = new Set(indexWatchRows(watchResult.rows).keys());
   const availableSires = sireChoices(all);
   const matched = applyFilters(all, filters, watched);
   sortBoard(matched, filters.sort);
-  const trackNames = [...new Set(matched.map((entry) => entry.trackName).filter((name): name is string => !!name))].sort((a, b) => a.localeCompare(b));
+  const trackNames = [...new Map(matched.flatMap((entry) => {
+    const name = shownTrackName(entry.trackName, entry.trackSlug) ?? entry.trackName;
+    if (!name) return [];
+    const key = canonicalTrack(name)?.key ?? name.toLowerCase();
+    return [[key, name] as [string, string]];
+  })).values()].sort((a, b) => a.localeCompare(b));
   const tierCounts: Record<string, number> = {};
   for (const entry of matched) {
     const label = entry.value?.tier
@@ -3020,8 +3143,8 @@ export async function loadEntriesScan(query: Row) {
   for (const card of aheadCards.rows) {
     const raceDate = dayOf(card.race_date);
     if (!raceDate || raceDate < from || raceDate > through) continue;
-    const trackName = blank(card.track_name, 120);
     const trackSlug = blank(card.track_slug, 100);
+    const trackName = shownTrackName(blank(card.track_name, 120), trackSlug);
     aheadMeetings.push({
       source: "entries_ahead",
       code: blank(card.code, 20),
@@ -3088,20 +3211,19 @@ export async function loadEntriesScan(query: Row) {
     }
   }
   const scanKey = (row: Row, withHorse: boolean) => {
-    const track = foldBoardToken(String(row.trackName || row.trackSlug || ""));
+    const track = trackToken(row.trackName ?? null, row.trackSlug ?? null) || foldBoardToken(String(row.trackName || row.trackSlug || ""));
     const date = String(row.raceDate ?? "");
     const race = row.raceNumber == null || row.raceNumber === "" ? "" : String(row.raceNumber);
     return withHorse ? `${track}|${date}|${race}|${foldBoardToken(String(row.horseName ?? ""))}` : `${track}|${date}|${race}`;
   };
   const mergeScan = (rows: Row[], withHorse: boolean) => {
     const map = new Map<string, Row>();
-    for (const row of rows) {
-      const key = scanKey(row, withHorse);
-      const existing = map.get(key);
-      if (!existing) {
-        map.set(key, { ...row });
-        continue;
-      }
+    const loose = new Map<string, Row | "conflict">();
+    const baseOf = (row: Row) => {
+      const track = trackToken(row.trackName ?? null, row.trackSlug ?? null) || foldBoardToken(String(row.trackName || row.trackSlug || ""));
+      return `${track}|${String(row.raceDate ?? "")}|${foldBoardToken(String(row.horseName ?? ""))}`;
+    };
+    const take = (existing: Row, row: Row) => {
       for (const [field, value] of Object.entries(row)) {
         if (value == null || value === "") continue;
         if (existing[field] == null || existing[field] === "") existing[field] = value;
@@ -3110,6 +3232,31 @@ export async function loadEntriesScan(query: Row) {
       if (row.abandoned === true) existing.abandoned = true;
       if (row.isClaiming === true) existing.isClaiming = true;
       if (row.claimingPrice != null && existing.claimingPrice == null) existing.claimingPrice = row.claimingPrice;
+      const shown = shownTrackName(existing.trackName, existing.trackSlug) ?? shownTrackName(row.trackName, row.trackSlug);
+      if (shown) existing.trackName = shown;
+    };
+    for (const row of rows) {
+      const shown = shownTrackName(row.trackName, row.trackSlug);
+      if (shown) row.trackName = shown;
+      const key = scanKey(row, withHorse);
+      let existing = map.get(key);
+      if (!existing && withHorse) {
+        const hit = loose.get(baseOf(row));
+        const raceMissing = row.raceNumber == null || row.raceNumber === "";
+        if (hit && hit !== "conflict" && (hit.raceNumber == null || hit.raceNumber === "" || raceMissing || hit.raceNumber === row.raceNumber)) existing = hit;
+      }
+      if (!existing) {
+        const copy = { ...row };
+        map.set(key, copy);
+        if (withHorse) {
+          const base = baseOf(copy);
+          const prev = loose.get(base);
+          if (!prev) loose.set(base, copy);
+          else if (prev !== "conflict" && prev.raceNumber != null && prev.raceNumber !== "" && copy.raceNumber != null && copy.raceNumber !== "" && prev.raceNumber !== copy.raceNumber) loose.set(base, "conflict");
+        }
+        continue;
+      }
+      take(existing, row);
     }
     return [...map.values()];
   };

@@ -577,11 +577,12 @@ function takeWithRaceCap(
   for (const row of rows) {
     if (chosen.length >= limit) break;
     const key = raceKey(row.entry);
-    if (usedKeys.has(row.entry.horseKey)) continue;
+    const start = `${row.entry.horseKey}|${row.entry.raceNumber ?? ""}`;
+    if (usedKeys.has(start)) continue;
     const used = perRace.get(key) ?? 0;
     if (!relaxCap && used >= 2) continue;
     perRace.set(key, used + 1);
-    usedKeys.add(row.entry.horseKey);
+    usedKeys.add(start);
     chosen.push(row);
   }
   return chosen;
