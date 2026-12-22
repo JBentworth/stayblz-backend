@@ -12,10 +12,11 @@ const {
   probeVideoFile,
   transcodeToIphone,
 } = require("../dist/lib/chatVideoTranscode");
+const { resolveFfmpeg } = require("../dist/lib/workoutTranscode");
 
 function ffmpeg(args) {
-  const result = spawnSync("ffmpeg", ["-hide_banner", "-y", ...args], { encoding: "utf8" });
-  assert.equal(result.status, 0, result.stderr);
+  const result = spawnSync(resolveFfmpeg().path, ["-hide_banner", "-y", ...args], { encoding: "utf8" });
+  assert.equal(result.status, 0, result.stderr || result.error);
 }
 
 async function sample(dir, name, extra) {

@@ -823,7 +823,7 @@ router.get(
       res.setHeader("Accept-Ranges", "bytes");
       res.setHeader(
         "Content-Disposition",
-        `${type.startsWith("image/") || type.startsWith("video/") ? "inline" : "attachment"}; filename="${(type === "video/mp4" ? mp4FileName(servedName) : servedName).replace(/[^\x20-\x7e]|"/g, "_")}"; filename*=UTF-8''${encodeURIComponent(type === "video/mp4" ? mp4FileName(servedName) : servedName)}`,
+        `${type.startsWith("image/") ? "inline" : "attachment"}; filename="${(type === "video/mp4" ? mp4FileName(servedName) : servedName).replace(/[^\x20-\x7e]|"/g, "_")}"; filename*=UTF-8''${encodeURIComponent(type === "video/mp4" ? mp4FileName(servedName) : servedName)}`,
       );
       if ("stream" in opened) {
         // R2: only the bytes asked for, straight through (never the whole video in memory).

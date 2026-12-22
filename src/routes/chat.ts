@@ -452,7 +452,7 @@ export function chatRoutes(kind: ChatKind) {
         return res.status(404).json({ error: "This file is no longer available." });
       }
       if (servedType === "video/mp4") servedName = mp4FileName(servedName);
-      const inline = (!!rule?.image || servedType.startsWith("video/")) && req.query.download !== "1";
+      const inline = !!rule?.image && req.query.download !== "1";
       res.status(file.partial ? 206 : 200);
       res.setHeader("Content-Type", servedType);
       res.setHeader("X-Content-Type-Options", "nosniff");
