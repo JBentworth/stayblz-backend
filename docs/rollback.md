@@ -1,3 +1,9 @@
+# Claim Game black type from stored stakes finishes
+
+Pre-merge `main` on 2026-12-22 was `e1bacc0`. The board reads stored FormFav and racing stakes finishes for own and first-dam black type, and an unknown stored black-type row no longer hides a result already on the entry. No migration.
+
+To roll this back, deploy `e1bacc0` and reload. No tables change.
+
 # Alerts default on
 
 Pre-merge `main` on 2026-12-22 was `9da44be5f16a`. Missing notification settings count as opted in for the bell, push, and email. SMS stays off until a verified phone opts in. An explicit off is not overwritten. Migration `migrations/202612290002_alerts_default_on.sql` was applied to production on 2026-12-22. The down file is `migrations/202612290002_alerts_default_on.down.sql`.

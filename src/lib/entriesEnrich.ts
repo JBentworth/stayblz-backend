@@ -504,6 +504,124 @@ async function selectInChunks(table: string, column: string, values: string[], f
   return rows;
 }
 
+/** PostgREST returns at most 1000 rows. Page until a short page. */
+async function selectAllIn(table: string, column: string, values: Array<string | number>, fields: string, order = column) {
+  const unique = [...new Set(values.filter((value) => value !== "" && value != null))];
+  const rows: Array<Record<string, unknown>> = [];
+  for (let index = 0; index < unique.length; index += FACT_CHUNK) {
+    const chunk = unique.slice(index, index + FACT_CHUNK);
+    for (let from = 0; from < 20_000; from += 1000) {
+      let query = supabase.from(table).select(fields).in(column, chunk).order(order);
+      if (fields.split(",").includes("race_id") && order !== "race_id") query = query.order("race_id");
+      const result = await query.range(from, from + 999);
+      if (result.error) throw result.error;
+      const page = (result.data ?? []) as unknown as Array<Record<string, unknown>>;
+      rows.push(...page);
+      if (page.length < 1000) break;
+    }
+  }
+  return rows;
+}
+
+const STAKES_RACE = /\bstakes\b|\bG[1-3]\b|\bgrade\b|\blisted\b|\bfuturity\b|invitational|breeders'?\s*cup|\bderby\b|\boaks\b/i;
+
+function finishWord(position: number) {
+  if (position === 1) return "1st";
+  if (position === 2) return "2nd";
+  if (position === 3) return "3rd";
+  return null;
+}
+
+function stakesFinishText(position: unknown, raceClass: unknown, raceName: unknown) {
+  const place = Number(position);
+  const word = Number.isInteger(place) ? finishWord(place) : null;
+  if (!word) return null;
+  const named = textOrNull(raceName);
+  const klass = textOrNull(raceClass);
+  if (!STAKES_RACE.test(`${named ?? ""} ${klass ?? ""}`)) return null;
+  const candidates = [
+    named ? `${word} ${named}` : null,
+    named && klass ? `${word} ${named} ${klass}` : null,
+    klass ? `${word} ${klass}` : null,
+  ];
+  for (const line of candidates) {
+    const text = blackTypeCredential(line);
+    if (text) return text;
+  }
+  return null;
+}
+
+type RaceBlackType = { text: string; winner: boolean; placed: boolean };
+
+function rememberRaceBlack(map: Map<string, RaceBlackType>, name: string, text: string | null) {
+  const kind = blackTypeKind(text);
+  if (!kind) return;
+  const key = fold(name);
+  const prev = map.get(key);
+  if (!prev) {
+    map.set(key, kind);
+    return;
+  }
+  map.set(key, {
+    text: prev.text.includes(kind.text) ? prev.text : `${prev.text}; ${kind.text}`.slice(0, 400),
+    winner: prev.winner || kind.winner,
+    placed: prev.placed || kind.placed,
+  });
+}
+
+/** Own black type already stored as a finished stakes win or placing. A stakes entry alone does not count. */
+async function storedRaceBlackType(names: string[]) {
+  const found = new Map<string, RaceBlackType>();
+  const wanted = [...new Set(names.map((name) => name.trim()).filter(Boolean))];
+  if (!wanted.length) return found;
+  const keys = wanted.flatMap((name) => [`gallops|${fold(name)}`, `harness|${fold(name)}`]);
+  try {
+    const horses = await selectAllIn("formfav_horses", "horse_key", keys, "id,horse_key,horse_name");
+    const idToName = new Map<number, string>();
+    for (const row of horses) {
+      const id = Number(row.id);
+      const name = textOrNull(row.horse_name);
+      if (Number.isInteger(id) && name) idToName.set(id, name);
+    }
+    const starts = idToName.size
+      ? await selectAllIn("formfav_starts", "horse_id", [...idToName.keys()], "race_id,horse_id,position", "horse_id")
+      : [];
+    const raceIds = [...new Set(starts.map((row) => Number(row.race_id)).filter((id) => Number.isInteger(id)))];
+    const races = raceIds.length
+      ? await selectAllIn("formfav_races", "id", raceIds, "id,race_class,race_name")
+      : [];
+    const raceById = new Map(races.map((row) => [Number(row.id), row]));
+    for (const start of starts) {
+      const name = idToName.get(Number(start.horse_id));
+      const race = raceById.get(Number(start.race_id));
+      if (!name || !race) continue;
+      rememberRaceBlack(found, name, stakesFinishText(start.position, race.race_class, race.race_name));
+    }
+  } catch {
+    // FormFav history is optional.
+  }
+  try {
+    const horses = await selectInChunks("racing_horses", "name", wanted, "id,name");
+    const idToName = new Map<string, string>();
+    for (const row of horses) {
+      const id = textOrNull(row.id);
+      const name = textOrNull(row.name);
+      if (id && name) idToName.set(id, name);
+    }
+    const history = idToName.size
+      ? await selectAllIn("racing_horse_history", "horse_id", [...idToName.keys()], "horse_id,finish_position,race_name,race_type")
+      : [];
+    for (const row of history) {
+      const name = idToName.get(String(row.horse_id ?? ""));
+      if (!name) continue;
+      rememberRaceBlack(found, name, stakesFinishText(row.finish_position, row.race_type, row.race_name));
+    }
+  } catch {
+    // Racing history is optional.
+  }
+  return found;
+}
+
 type DamCatalogFact = { damBlackType: boolean; damBlackTypeText: string | null; damSire: string | null };
 
 function noteDamFact(map: Map<string, DamCatalogFact>, name: string | null, fact: DamCatalogFact) {
@@ -673,6 +791,17 @@ export async function storedRunnerFacts(
     // Catalog rows are optional.
   }
 
+  const damNames = [
+    ...runners.map((runner) => (runner.dam ?? "").trim()).filter(Boolean),
+    ...candidates.map((row) => (row.dam ?? "").trim()).filter(Boolean),
+  ];
+  let raceBlack = new Map<string, RaceBlackType>();
+  try {
+    raceBlack = await storedRaceBlackType([...wanted, ...damNames]);
+  } catch {
+    // Stored race results are optional.
+  }
+
   for (const runner of runners) {
     const key = fold(runner.name);
     if (!key || found.has(key)) continue;
@@ -685,13 +814,22 @@ export async function storedRunnerFacts(
         facts = mergeFacts(facts, row.facts);
       }
     }
-    const damFact = runner.dam ? damFacts.get(nameKey(runner.dam)) : undefined;
+    const damName = (runner.dam ?? facts.dam ?? "").trim();
+    const damFact = damName ? damFacts.get(nameKey(damName)) : undefined;
     if (damFact?.damBlackType || damFact?.damSire) {
       facts = mergeFacts(facts, {
         damBlackType: damFact.damBlackType,
         damBlackTypeText: damFact.damBlackTypeText,
         damSire: facts.damSire ?? damFact.damSire,
       });
+    }
+    const ownRace = raceBlack.get(key) ?? raceBlack.get(fold(runner.name));
+    if (ownRace) {
+      facts = mergeFacts(facts, { ownBlackType: true, ownBlackTypeText: ownRace.text });
+    }
+    const damRace = damName ? raceBlack.get(fold(damName)) : undefined;
+    if (damRace) {
+      facts = mergeFacts(facts, { damBlackType: true, damBlackTypeText: damRace.text, dam: facts.dam ?? damName });
     }
     if (!facts.sex && !facts.dam && !facts.damSire && !facts.breeder && !facts.ownBlackType && !facts.damBlackType && !facts.sire) continue;
     found.set(key, facts);
