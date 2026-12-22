@@ -452,24 +452,64 @@ function pickCandidate(runner: { name: string; sire?: string | null; dam?: strin
   return named.length === 1 ? named[0] : null;
 }
 
+const FACT_CHUNK = 100;
+
+async function selectInChunks(table: string, column: string, values: string[], fields: string) {
+  const unique = [...new Set(values.map((value) => value.trim()).filter(Boolean))];
+  const rows: Array<Record<string, unknown>> = [];
+  const chunks: string[][] = [];
+  for (let index = 0; index < unique.length; index += FACT_CHUNK) chunks.push(unique.slice(index, index + FACT_CHUNK));
+  for (let index = 0; index < chunks.length; index += 3) {
+    const group = chunks.slice(index, index + 3);
+    const pages = await Promise.all(group.map(async (chunk) => {
+      const result = await supabase.from(table).select(fields).in(column, chunk).limit(1000);
+      if (result.error) throw result.error;
+      return (result.data ?? []) as unknown as Array<Record<string, unknown>>;
+    }));
+    for (const page of pages) rows.push(...page);
+  }
+  return rows;
+}
+
+type DamCatalogFact = { damBlackType: boolean; damBlackTypeText: string | null; damSire: string | null };
+
+function noteDamFact(map: Map<string, DamCatalogFact>, name: string | null, fact: DamCatalogFact) {
+  const key = name ? nameKey(name) : "";
+  if (!key) return;
+  const current = map.get(key) ?? { damBlackType: false, damBlackTypeText: null, damSire: null };
+  map.set(key, {
+    damBlackType: current.damBlackType || fact.damBlackType,
+    damBlackTypeText: current.damBlackTypeText ?? fact.damBlackTypeText,
+    damSire: current.damSire ?? fact.damSire,
+  });
+}
+
+function stakesMarked(value: unknown) {
+  if (!value || typeof value !== "object") return false;
+  const row = value as Record<string, unknown>;
+  return row.stakes === true || row.black_type === true || row.blackType === true || row.stakes_winner === true;
+}
+
 /**
  * Sex, pedigree, and black type already stored for this horse.
  * A row is used only when the name matches and the sire or dam does not disagree.
+ * First-dam black type also comes from catalog hips filed under the dam's name.
  * A miss leaves the runner unchanged.
  */
 export async function storedRunnerFacts(
   runners: Array<{ name: string; sire?: string | null; dam?: string | null }>,
   raceDate?: string,
 ) {
-  const wanted = [...new Set(runners.map((runner) => runner.name.trim()).filter(Boolean))].slice(0, 160);
+  const wanted = [...new Set(runners.map((runner) => runner.name.trim()).filter(Boolean))];
   const found = new Map<string, StoredRunnerFacts>();
   if (!wanted.length) return found;
   const candidates: StoredCandidate[] = [];
+  const damFacts = new Map<string, DamCatalogFact>();
   const year = raceDate && /^\d{4}/.test(raceDate) ? Number(raceDate.slice(0, 4)) : null;
 
   try {
-    const horses = await supabase.from("racing_horses").select("name,sire,dam,dam_sire,sex,foaled_year,breeder").in("name", wanted).limit(160);
-    for (const row of horses.data ?? []) {
+    const horses = await selectInChunks("racing_horses", "name", wanted, "name,sire,dam,dam_sire,sex,foaled_year,breeder");
+    for (const row of horses) {
       const name = textOrNull(row.name);
       if (!name) continue;
       const foaled = Number(row.foaled_year);
@@ -493,8 +533,8 @@ export async function storedRunnerFacts(
   }
 
   try {
-    const profiles = await supabase.from("formfav_horse_profiles").select("horse_name,sire,dam,sex").in("horse_name", wanted).limit(160);
-    for (const row of profiles.data ?? []) {
+    const profiles = await selectInChunks("formfav_horse_profiles", "horse_name", wanted, "horse_name,sire,dam,sex");
+    for (const row of profiles) {
       const name = textOrNull(row.horse_name);
       if (!name) continue;
       candidates.push({
@@ -514,12 +554,13 @@ export async function storedRunnerFacts(
   }
 
   try {
-    const values = await supabase
-      .from("claim_game_value_entries")
-      .select("horse_name,sire,dam,dam_sire,sex,age,own_black_type_confirmed,own_black_type_text,first_dam")
-      .in("horse_name", wanted)
-      .limit(160);
-    for (const row of values.data ?? []) {
+    const values = await selectInChunks(
+      "claim_game_value_entries",
+      "horse_name",
+      wanted,
+      "horse_name,sire,dam,dam_sire,sex,age,own_black_type_confirmed,own_black_type_text,first_dam",
+    );
+    for (const row of values) {
       const name = textOrNull(row.horse_name);
       if (!name) continue;
       const dam = row.first_dam && typeof row.first_dam === "object" ? (row.first_dam as Record<string, unknown>) : {};
@@ -549,32 +590,51 @@ export async function storedRunnerFacts(
   }
 
   try {
-    const keys = [...new Set(wanted.map((name) => nameKey(name)).filter(Boolean))];
-    const hips = keys.length
-      ? await supabase.from("auction_hips").select("horse_name,sire,dam,damsire,sex,family_black_type,dam_produce,name_key").in("name_key", keys).limit(160)
-      : { data: [] };
-    for (const row of hips.data ?? []) {
+    const horseKeys = [...new Set(wanted.map((name) => nameKey(name)).filter(Boolean))];
+    const damNames = [...new Set(runners.map((runner) => (runner.dam ?? "").trim()).filter(Boolean))];
+    const damKeys = [...new Set(damNames.map((name) => nameKey(name)).filter(Boolean))];
+    const hipFields = "horse_name,sire,dam,damsire,sex,family_black_type,dam_produce,name_key,dam_key";
+    const [byHorse, byDamName, byDamKey] = await Promise.all([
+      horseKeys.length ? selectInChunks("auction_hips", "name_key", horseKeys, hipFields) : Promise.resolve([]),
+      damNames.length ? selectInChunks("auction_hips", "dam", damNames, hipFields) : Promise.resolve([]),
+      damKeys.length ? selectInChunks("auction_hips", "name_key", damKeys, hipFields) : Promise.resolve([]),
+    ]);
+    const hips = [...byHorse, ...byDamName, ...byDamKey];
+    const seenHip = new Set<string>();
+    for (const row of hips) {
       const name = textOrNull(row.horse_name);
-      if (!name) continue;
       const dam = textOrNull(row.dam);
+      const marker = `${nameKey(name ?? "")}|${nameKey(dam ?? "")}|${String(row.name_key ?? "")}|${String(row.dam_key ?? "")}`;
+      if (seenHip.has(marker)) continue;
+      seenHip.add(marker);
       const family = familyBlackTypeText(row.family_black_type);
-      const produce = produceBlackType(row.dam_produce, name, dam);
-      candidates.push({
-        name,
-        sire: textOrNull(row.sire),
-        dam,
-        facts: {
-          ...emptyFacts(),
-          sex: normalizeRunnerSex(row.sex),
+      const produce = name ? produceBlackType(row.dam_produce, name, dam) : { own: null, dam: null };
+      const flagged = stakesMarked(row.dam_produce) || stakesMarked(row.family_black_type);
+      if (name && horseKeys.includes(nameKey(name))) {
+        candidates.push({
+          name,
           sire: textOrNull(row.sire),
           dam,
-          damSire: textOrNull(row.damsire),
-          ownBlackType: !!produce.own,
-          ownBlackTypeText: produce.own,
-          damBlackType: !!family || !!produce.dam,
-          damBlackTypeText: family ?? produce.dam,
-        },
-      });
+          facts: {
+            ...emptyFacts(),
+            sex: normalizeRunnerSex(row.sex),
+            sire: textOrNull(row.sire),
+            dam,
+            damSire: textOrNull(row.damsire),
+            ownBlackType: !!produce.own,
+            ownBlackTypeText: produce.own,
+            damBlackType: !!family || !!produce.dam || flagged,
+            damBlackTypeText: family ?? produce.dam,
+          },
+        });
+      }
+      const damBlack = !!family || !!produce.dam || flagged;
+      if (dam) noteDamFact(damFacts, dam, { damBlackType: damBlack, damBlackTypeText: family ?? produce.dam, damSire: textOrNull(row.damsire) });
+      if (row.dam_key) noteDamFact(damFacts, String(row.dam_key), { damBlackType: damBlack, damBlackTypeText: family ?? produce.dam, damSire: textOrNull(row.damsire) });
+      const mareText = produce.own ?? family;
+      if (name && (mareText || flagged)) {
+        noteDamFact(damFacts, name, { damBlackType: true, damBlackTypeText: mareText, damSire: textOrNull(row.sire) });
+      }
     }
   } catch {
     // Catalog rows are optional.
@@ -585,11 +645,20 @@ export async function storedRunnerFacts(
     if (!key || found.has(key)) continue;
     const matched = candidates.filter((row) => fold(row.name) === key || nameKey(row.name) === nameKey(runner.name));
     const chosen = pickCandidate(runner, matched);
-    if (!chosen) continue;
     let facts = emptyFacts();
-    for (const row of matched) {
-      if (!parentsAgree(runner, row)) continue;
-      facts = mergeFacts(facts, row.facts);
+    if (chosen) {
+      for (const row of matched) {
+        if (!parentsAgree(runner, row)) continue;
+        facts = mergeFacts(facts, row.facts);
+      }
+    }
+    const damFact = runner.dam ? damFacts.get(nameKey(runner.dam)) : undefined;
+    if (damFact?.damBlackType || damFact?.damSire) {
+      facts = mergeFacts(facts, {
+        damBlackType: damFact.damBlackType,
+        damBlackTypeText: damFact.damBlackTypeText,
+        damSire: facts.damSire ?? damFact.damSire,
+      });
     }
     if (!facts.sex && !facts.dam && !facts.damSire && !facts.breeder && !facts.ownBlackType && !facts.damBlackType && !facts.sire) continue;
     found.set(key, facts);

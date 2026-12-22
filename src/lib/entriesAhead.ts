@@ -1012,6 +1012,7 @@ export function refreshEntriesAhead(): Promise<RefreshStats> {
   if (running) return running;
   running = run().finally(() => {
     running = null;
+    void import("./claimPedigreeEnrich.js").then((mod) => mod.noteEntriesAheadRefreshed()).catch(() => undefined);
   });
   return running;
 }

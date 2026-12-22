@@ -1,3 +1,9 @@
+# Claim Game board paging and nationwide black type
+
+Pre-merge `main` on 2026-12-22 was `3ee4cff`. `GET /api/claim-game/board` defaults to 20 horses, sorts hottest claims first, and can filter by sire. Shorter date windows reuse the 14-day board. First-dam black type is read from catalog hips for the dam, and a background PedigreeQuery pass fills sex and black type for upcoming claiming runners. Nothing new is required in the database.
+
+To roll this back, deploy `3ee4cff` and reload. No tables change.
+
 # Horse public info without a stable, and Gemini web search
 
 Pre-merge `main` on 2026-12-21 was `d21424e`. An owner, co-owner, admin, or superadmin can call `POST /api/horses/lookup-public` and `POST /api/horses/:id/public-facts` with no stable selected. A blank `stableId` is ignored. Stable membership is checked only for a non-owner acting on a horse in that stable. Listing drafts follow the same rule. When `GEMINI_API_KEY` is set, horse web search uses Gemini Google Search grounding first and falls back to xAI `web_search` on `grok-4-fast-non-reasoning` (or `STAYBLZ_AI_WEB_SEARCH_MODEL`) when the chat model is `grok-3`. The Gemini key is not put in the URL. No migration.
