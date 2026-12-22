@@ -416,6 +416,8 @@ const MIGRATIONS = [
   "202612290007_hip_ai_paywall.sql",
   // Not applied to production. Saved cards, monthly pass, checkout, and value signals.
   "202612290008_hip_ai_checkout.sql",
+  // Not applied to production. Admins can search, suspend, and delete member accounts.
+  "202612290009_admin_account_management.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */
