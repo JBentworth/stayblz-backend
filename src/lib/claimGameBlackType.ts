@@ -92,21 +92,52 @@ export function mergeBlackType(left: HorseBlackType, right: HorseBlackType): Hor
   };
 }
 
+async function readBlackTypePages(apply: (query: any) => any) {
+  const rows: Row[] = [];
+  for (let from = 0; from < 20_000; from += 1000) {
+    const result = await apply(supabase.from(TABLE).select("*")).range(from, from + 999);
+    if (result.error) return { rows, error: result.error };
+    const page = (result.data ?? []) as unknown as Row[];
+    rows.push(...page);
+    if (page.length < 1000) break;
+  }
+  return { rows, error: null };
+}
+
 export async function readHorseBlackType(names: string[]): Promise<Map<string, HorseBlackType> | "missing"> {
   const keys = [...new Set(names.map(horseKey).filter((key) => key.length >= 2))];
   const found = new Map<string, HorseBlackType>();
   if (!keys.length) return found;
   try {
-    for (let index = 0; index < keys.length; index += 100) {
-      const result = await supabase.from(TABLE).select("*").in("horse_key", keys.slice(index, index + 100)).limit(100);
-      if (result.error) {
-        if (schemaMissing(result.error)) return "missing";
+    if (keys.length > 150) {
+      const wanted = new Set(keys);
+      const page = await readBlackTypePages((query) => query.order("horse_key"));
+      if (page.error) {
+        if (schemaMissing(page.error)) return "missing";
         warnOnce("claim-game-black-type-read", "[claim-game] stored black type could not be read.");
         return found;
       }
-      for (const row of result.data ?? []) {
-        const item = fromRow(row as Row);
-        if (item.horseKey) found.set(item.horseKey, item);
+      for (const row of page.rows) {
+        const item = fromRow(row);
+        if (item.horseKey && wanted.has(item.horseKey)) found.set(item.horseKey, item);
+      }
+      return found;
+    }
+    const chunks: string[][] = [];
+    for (let index = 0; index < keys.length; index += 100) chunks.push(keys.slice(index, index + 100));
+    for (let index = 0; index < chunks.length; index += 3) {
+      const group = chunks.slice(index, index + 3);
+      const pages = await Promise.all(group.map((chunk) => supabase.from(TABLE).select("*").in("horse_key", chunk).limit(100)));
+      for (const result of pages) {
+        if (result.error) {
+          if (schemaMissing(result.error)) return "missing";
+          warnOnce("claim-game-black-type-read", "[claim-game] stored black type could not be read.");
+          return found;
+        }
+        for (const row of result.data ?? []) {
+          const item = fromRow(row as Row);
+          if (item.horseKey) found.set(item.horseKey, item);
+        }
       }
     }
     return found;

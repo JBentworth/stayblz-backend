@@ -1,3 +1,9 @@
+# Claim Game board timeout and dam-name keys
+
+Pre-merge base is current `main` (`79e2841`). The Claim Game board looks up stored facts with compact horse names, matches parenthetical dam suffixes in memory, and serves the shared board without waiting on black-type writes. Optional read indexes are `migrations/202612290006_claim_game_read_indexes.sql`. Deploy does not apply them.
+
+To roll this back, deploy the previous API. If the indexes were applied, drop them only with `migrations/202612290006_claim_game_read_indexes.down.sql` after that API is gone.
+
 # Billing go-live preview
 
 This preview does not change the database. Catalog charges read `billing_settings.fees.card`. A live Stripe key is accepted for catalog pages only while `FEATURE_CATALOG_PAYWALL` is on. `GET /api/pay/processor` adds a readiness block that names whether each Stripe setting is present, and whether a key is test or live, without the value. Invoice JSON adds `livemode` from the invoice `test` flag.
