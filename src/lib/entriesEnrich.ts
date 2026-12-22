@@ -579,6 +579,10 @@ function finishWord(position: number) {
   return null;
 }
 
+export function stakesFinishFromStart(position: unknown, raceClass: unknown, raceName: unknown, country?: unknown, track?: unknown) {
+  return stakesFinishText(position, raceClass, raceName, country, track);
+}
+
 function stakesFinishText(position: unknown, raceClass: unknown, raceName: unknown, country?: unknown, track?: unknown) {
   const place = Number(position);
   const word = Number.isInteger(place) ? finishWord(place) : null;
@@ -625,7 +629,7 @@ function rememberRaceBlack(map: Map<string, RaceBlackType>, name: string, text: 
 }
 
 /** Own black type already stored as a finished stakes win or placing. A stakes entry alone does not count. */
-async function storedRaceBlackType(names: string[]) {
+export async function storedRaceBlackType(names: string[]) {
   const found = new Map<string, RaceBlackType>();
   const wanted = [...new Set(names.map((name) => name.trim()).filter(Boolean))];
   if (!wanted.length) return found;

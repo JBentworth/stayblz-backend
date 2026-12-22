@@ -36,6 +36,7 @@ const port = Number(process.env.PORT ?? 4000);
 if (!Number.isInteger(port) || port < 1 || port > 65535) {
   throw new Error('PORT must be an integer between 1 and 65535');
 }
+if (startClaimBoardWarm()) console.log('Claim Game board warm-up on.');
 app.listen(port, '0.0.0.0', () => {
   console.log(`Stayblz API running on port ${port}`);
   logFfmpeg();
@@ -86,7 +87,6 @@ app.listen(port, '0.0.0.0', () => {
   onCalendarPass(() => runHouseCatalogs());
   if (startPublicCalendarSchedule()) console.log('Public auction calendar checks once a day.');
   if (startCatalogWarm()) console.log('Public catalog warm-up on.');
-  if (startClaimBoardWarm()) console.log('Claim Game board warm-up on.');
   if (startClaimPedigreeEnrich()) console.log('Claim Game pedigree enricher on.');
   if (startRaceBriefingScoring()) console.log('Stayblz AI race briefing scoring on.');
 });
