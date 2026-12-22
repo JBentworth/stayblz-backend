@@ -180,7 +180,7 @@ export function completeHipGeminiAnalysis(analysis: HipGeminiAnalysis, facts: Hi
     raceRecord = "Race record was not found.";
   }
 
-  const why = analysis.estimatedValue.why.map((line) => clip(line, 160)).filter(Boolean).slice(0, 4);
+  const why = analysis.estimatedValue.why.map((line) => shortBullet(line, 180)).filter(Boolean).slice(0, 4);
   return {
     ...analysis,
     raceRecord,
@@ -299,6 +299,24 @@ function missingSection(value: string) {
   const raw = value.replace(/\s+/g, " ").trim();
   if (!raw) return true;
   return /not sourced\.?$/i.test(raw) || /details were not sourced\.?$/i.test(raw);
+}
+
+function salePrice(value: unknown) {
+  if (value == null || value === "") return null;
+  const raw = clip(value, 40);
+  if (!raw) return null;
+  if (/^\$/.test(raw) || /rna/i.test(raw)) return raw;
+  const amount = asNumber(raw);
+  if (amount == null) return raw;
+  return `$${Math.round(amount).toLocaleString("en-US")}`;
+}
+
+function shortBullet(value: string, max: number) {
+  const text = clip(value, max + 40);
+  if (text.length <= max) return text;
+  const cut = text.slice(0, max);
+  const space = cut.lastIndexOf(" ");
+  return (space > 40 ? cut.slice(0, space) : cut).trim();
 }
 
 function feeInText(text: string) {
@@ -464,7 +482,7 @@ export function parseHipGeminiJson(raw: unknown, grounded: HipGeminiCitation[] =
       sale: saleName,
       year: asYear(sale.year),
       hip: sale.hip == null || sale.hip === "" ? null : clip(sale.hip, 12),
-      price: sale.price == null || sale.price === "" ? null : clip(sale.price, 40),
+      price: salePrice(sale.price),
       buyer: sale.buyer ? clip(sale.buyer, 160) : null,
       rna: asBool(sale.rna) === true,
       sourced,
@@ -488,8 +506,9 @@ export function parseHipGeminiJson(raw: unknown, grounded: HipGeminiCitation[] =
     }
   }
   const range = formatUsdRange(lowUsd, highUsd, valueText);
-  const why = [...asTextList(valueObj?.why, 4, 160), ...asTextList(valueObj?.reasons, 4, 160), ...asTextList(row.estimatedValueWhy, 4, 160)]
-    .filter((line, index, all) => all.indexOf(line) === index)
+  const why = [...asTextList(valueObj?.why, 4, 220), ...asTextList(valueObj?.reasons, 4, 220), ...asTextList(row.estimatedValueWhy, 4, 220)]
+    .map((line) => shortBullet(line, 180))
+    .filter((line, index, all) => line && all.indexOf(line) === index)
     .slice(0, 4);
   if (!range && !why.length && !pedigreeRundown) return null;
 

@@ -1,4 +1,5 @@
 # One-off Hip 6 Gemini preview for the v2 parser. Runs on this branch only.
+# Touch this file to run the preview again after a parser change.
 # It reads the server .env, never prints the Gemini key, and does not reload the API or write the cache.
 name: Preview Gemini hip analysis v2
 
