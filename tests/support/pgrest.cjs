@@ -410,8 +410,12 @@ const MIGRATIONS = [
   "202612290004_claim_game_pedigree_cache.sql",
   // Not applied to production. Permanent Gemini dam-lookup fields on the pedigree cache.
   "202612290005_claim_game_dam_lookup.sql",
-  "202612290006_hip_ai_paywall.sql",
-  "202612290007_hip_ai_checkout.sql",
+  // Not applied to production. Claim Game board read indexes. The board still answers without them.
+  "202612290006_claim_game_read_indexes.sql",
+  // Not applied to production. Analyze Hip paywall wallets, entitlements, and free looks.
+  "202612290007_hip_ai_paywall.sql",
+  // Not applied to production. Saved cards, monthly pass, checkout, and value signals.
+  "202612290008_hip_ai_checkout.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */

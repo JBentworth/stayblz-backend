@@ -10,7 +10,7 @@ import { schemaMissing } from "./schemaGap";
 import { utahToday } from "./appTime";
 import { isClaimingRace } from "./raceMoney";
 import { fetchPedigreePage, setClaimValueFetch, type ParsedPedigree } from "./claimValueGather";
-import { blackTypeCredential } from "./entriesEnrich";
+import { blackTypeCredential, horseNameKey } from "./entriesEnrich";
 
 const GAP_MS = process.env.NODE_ENV === "test" ? 0 : 1_100;
 const MAX_HORSES = 24;
@@ -40,18 +40,13 @@ interface DamFact {
 const horses = new Map<string, PedigreeFact>();
 const dams = new Map<string, DamFact>();
 let cacheLoaded = false;
+let cacheLoad: Promise<void> | null = null;
 let running = false;
 let lastRun = 0;
 let started = false;
 
 function norm(name: string) {
-  return name
-    .replace(/\s*\([A-Za-z]{2,3}\)\s*$/g, "")
-    .replace(/['’.]/g, "")
-    .replace(/[^A-Za-z0-9]+/g, " ")
-    .replace(/\s+/g, " ")
-    .trim()
-    .toLowerCase();
+  return horseNameKey(name);
 }
 
 function textOrNull(value: unknown) {
@@ -111,6 +106,7 @@ export function clearClaimPedigreeCache() {
   horses.clear();
   dams.clear();
   cacheLoaded = false;
+  cacheLoad = null;
   lastRun = 0;
 }
 
@@ -191,34 +187,51 @@ async function rememberRow(row: Record<string, unknown>) {
   });
 }
 
-/** Optional table. Missing on purpose until someone applies it; the board still runs. */
-export async function ensurePedigreeCacheLoaded() {
-  if (cacheLoaded) return;
-  cacheLoaded = true;
-  try {
-    const detailed = await supabase
+async function readPedigreeCachePages(columns: string) {
+  const rows: Array<Record<string, unknown>> = [];
+  for (let from = 0; from < CACHE_LIMIT; from += 1000) {
+    const result = await supabase
       .from("claim_game_pedigree_cache")
-      .select("horse_name,sex,sire,dam,dam_sire,own_black_type,own_black_type_text,dam_black_type,dam_black_type_text,own_checked,dam_checked,own_stakes_winner,own_stakes_placed")
-      .limit(CACHE_LIMIT);
+      .select(columns)
+      .order("name_key")
+      .range(from, Math.min(from + 999, CACHE_LIMIT - 1));
+    if (result.error) return { rows, error: result.error };
+    const page = (result.data ?? []) as unknown as Array<Record<string, unknown>>;
+    rows.push(...page);
+    if (page.length < 1000) break;
+  }
+  return { rows, error: null };
+}
+
+async function loadPedigreeCache() {
+  try {
+    const detailed = await readPedigreeCachePages(
+      "horse_name,sex,sire,dam,dam_sire,own_black_type,own_black_type_text,dam_black_type,dam_black_type_text,own_checked,dam_checked,own_stakes_winner,own_stakes_placed",
+    );
     const result = detailed.error
-      ? await supabase
-        .from("claim_game_pedigree_cache")
-        .select("horse_name,sex,sire,dam,dam_sire,own_black_type,own_black_type_text,dam_black_type,dam_black_type_text,own_checked,dam_checked")
-        .limit(CACHE_LIMIT)
+      ? await readPedigreeCachePages("horse_name,sex,sire,dam,dam_sire,own_black_type,own_black_type_text,dam_black_type,dam_black_type_text,own_checked,dam_checked")
       : detailed;
     if (result.error) {
-      const fallback = await supabase
-        .from("claim_game_pedigree_cache")
-        .select("horse_name,sex,sire,dam,dam_sire,own_black_type,own_black_type_text,dam_black_type,dam_black_type_text")
-        .limit(CACHE_LIMIT);
+      const fallback = await readPedigreeCachePages("horse_name,sex,sire,dam,dam_sire,own_black_type,own_black_type_text,dam_black_type,dam_black_type_text");
       if (fallback.error) return;
-      for (const row of fallback.data ?? []) await rememberRow(row as Record<string, unknown>);
+      for (const row of fallback.rows) await rememberRow(row);
       return;
     }
-    for (const row of result.data ?? []) await rememberRow(row as Record<string, unknown>);
+    for (const row of result.rows) await rememberRow(row);
   } catch {
     // The cache table is optional.
   }
+}
+
+/** Optional table. Missing on purpose until someone applies it; the board still runs. */
+export async function ensurePedigreeCacheLoaded() {
+  if (cacheLoaded) return;
+  if (!cacheLoad) {
+    cacheLoad = loadPedigreeCache().finally(() => {
+      cacheLoaded = true;
+    });
+  }
+  await cacheLoad;
 }
 
 async function persistFact(name: string, fact: PedigreeFact) {
