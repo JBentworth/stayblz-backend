@@ -1,3 +1,9 @@
+# Claim Game black type from stored stakes finishes
+
+Pre-merge `main` on 2026-12-22 was `9da44be`. The board reads stored FormFav and racing stakes finishes for own and first-dam black type, and an unknown stored black-type row no longer hides a result already on the entry. No migration.
+
+To roll this back, deploy `9da44be` and reload. No tables change.
+
 # Claim Game upcoming starts and track trainers
 
 Pre-merge `main` on 2026-12-22 was `dd3a9c3`. Meadowlands entries are dated from the `Racing Entries for …` line, not the page header. A start drops after its printed post. A harness clock with no AM/PM is that night card's PM time. With no post time, a posted chart drops the race. Track-trainer lists also read entries-ahead cards. No migration.

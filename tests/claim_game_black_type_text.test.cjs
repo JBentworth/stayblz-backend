@@ -129,3 +129,92 @@ test("black type credentials come from stored win and place text, not from a sta
   assert.equal(damNames.includes("Placed Runner"), true);
   assert.equal(damNames.includes("Named Only"), false);
 });
+
+test("an unknown stored black-type row does not hide a stakes result already on file", async () => {
+  game.clearClaimBoardCache();
+  await db.query(
+    `insert into claim_game_horse_black_type (horse_key, horse_name, own_stakes_winner, own_stakes_placed, dam_stakes_winner, dam_stakes_placed)
+     values ('placed runner', 'Placed Runner', null, null, null, null)
+     on conflict (horse_key) do update set
+       own_stakes_winner = null, own_stakes_placed = null, dam_stakes_winner = null, dam_stakes_placed = null,
+       own_black_type_text = null, dam_black_type_text = null`,
+  );
+  const board = await call("/api/claim-game/board?limit=20");
+  assert.equal(board.status, 200, JSON.stringify(board.data));
+  const placed = findEntry(board.data, "Placed Runner");
+  assert.equal(placed.ownBlackType, true);
+  assert.equal(placed.ownBlackTypeText, "3rd Example S.");
+  assert.equal(placed.damBlackType, true);
+  const own = await call("/api/claim-game/board?signal=own&limit=20");
+  assert.equal((own.data.entries || []).some((row) => row.horseName === "Placed Runner"), true);
+});
+
+test("stored stakes finishes count as black type, and a stakes entry alone does not", async () => {
+  game.clearClaimBoardCache();
+  const winner = (await db.query(
+    "insert into formfav_horses (horse_key, code, horse_name, last_date) values ('gallops|history winner', 'gallops', 'History Winner', '2026-11-21') returning id",
+  )).rows[0];
+  const placed = (await db.query(
+    "insert into formfav_horses (horse_key, code, horse_name, last_date) values ('gallops|history placed', 'gallops', 'History Placed', '2026-11-28') returning id",
+  )).rows[0];
+  const entered = (await db.query(
+    "insert into formfav_horses (horse_key, code, horse_name, last_date) values ('gallops|stakes entry', 'gallops', 'Stakes Entry', '2026-12-01') returning id",
+  )).rows[0];
+  const dam = (await db.query(
+    "insert into formfav_horses (horse_key, code, horse_name, last_date) values ('gallops|stakes mare', 'gallops', 'Stakes Mare', '2024-08-01') returning id",
+  )).rows[0];
+  const winRace = (await db.query(
+    "insert into formfav_races (race_date, code, slug, track, country, race_number, race_name, race_class, distance, field_size) values ('2026-11-21', 'gallops', 'belmont', 'Belmont Park', 'us', 8, 'Autumn Days Stakes', 'Stakes', '1200m', 9) returning id",
+  )).rows[0];
+  const placeRace = (await db.query(
+    "insert into formfav_races (race_date, code, slug, track, country, race_number, race_name, race_class, distance, field_size) values ('2026-11-28', 'gallops', 'belmont', 'Belmont Park', 'us', 7, 'Jockey Club Oaks', 'Stakes', '2000m', 11) returning id",
+  )).rows[0];
+  const entryRace = (await db.query(
+    "insert into formfav_races (race_date, code, slug, track, country, race_number, race_name, race_class, distance, field_size) values ('2026-12-01', 'gallops', 'belmont', 'Belmont Park', 'us', 4, 'Remsen Stakes', 'Stakes', '1800m', 8) returning id",
+  )).rows[0];
+  const damRace = (await db.query(
+    "insert into formfav_races (race_date, code, slug, track, country, race_number, race_name, race_class, distance, field_size) values ('2024-08-01', 'gallops', 'saratoga', 'Saratoga', 'us', 9, 'Test Stakes', 'Stakes', '1400m', 8) returning id",
+  )).rows[0];
+  await db.query("insert into formfav_starts (race_id, horse_id, position) values ($1, $2, 1), ($3, $4, 3), ($5, $6, null), ($7, $8, 1)", [
+    winRace.id, winner.id, placeRace.id, placed.id, entryRace.id, entered.id, damRace.id, dam.id,
+  ]);
+
+  async function card(number, horse, damName) {
+    await db.query(
+      `insert into formfav_cards (code, race_date, slug, race_number, track, race_class, claiming, country, status)
+       values ('gallops', $1, 'gulfstream', $2, 'Gulfstream Park', 'Claiming $10,000', '$10,000', 'us', 'open')`,
+      [soon, number],
+    );
+    await db.query(
+      `insert into formfav_entries (code, race_date, slug, race_number, horse_key, horse_name, sex, sire, dam, scratched)
+       values ('gallops', $1, 'gulfstream', $2, $3, $4, 'filly', 'Race Sire', $5, false)`,
+      [soon, number, "gallops|" + horse.toLowerCase(), horse, damName],
+    );
+  }
+  await card(4, "History Winner", "Plain Mare");
+  await card(5, "History Placed", "Plain Mare");
+  await card(6, "Stakes Entry", "Plain Mare");
+  await card(7, "Dam Child", "Stakes Mare");
+
+  const board = await call("/api/claim-game/board?limit=20");
+  assert.equal(board.status, 200, JSON.stringify(board.data));
+  const won = findEntry(board.data, "History Winner");
+  const show = findEntry(board.data, "History Placed");
+  const onlyEntered = findEntry(board.data, "Stakes Entry");
+  const child = findEntry(board.data, "Dam Child");
+  assert.equal(won.ownBlackType, true);
+  assert.match(String(show.ownBlackTypeText), /3rd Jockey Club Oaks/);
+  assert.match(String(show.ownBlackTypeText), /Stakes/);
+  assert.equal(onlyEntered.ownBlackType, false);
+  assert.equal(onlyEntered.ownBlackTypeText, null);
+  assert.equal(child.damBlackType, true);
+  assert.match(String(child.damBlackTypeText), /1st Test Stakes/);
+
+  const own = await call("/api/claim-game/board?signal=own&limit=20");
+  const ownNames = (own.data.entries || []).map((row) => row.horseName);
+  assert.equal(ownNames.includes("History Winner"), true);
+  assert.equal(ownNames.includes("History Placed"), true);
+  assert.equal(ownNames.includes("Stakes Entry"), false);
+  const dams = await call("/api/claim-game/board?signal=dam&limit=20");
+  assert.equal((dams.data.entries || []).some((row) => row.horseName === "Dam Child"), true);
+});

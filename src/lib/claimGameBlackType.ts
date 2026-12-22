@@ -143,6 +143,12 @@ export async function writeHorseBlackType(rows: HorseBlackType[]) {
   }
 }
 
+function mergeKnown(current: boolean | null | undefined, stored: boolean | null) {
+  if (current === true || stored === true) return true;
+  if (stored === false || current === false) return false;
+  return null;
+}
+
 export function applyStoredBlackType(
   entry: {
     horseName: string;
@@ -157,12 +163,20 @@ export function applyStoredBlackType(
   },
   row: HorseBlackType,
 ) {
-  entry.ownStakesWinner = row.ownStakesWinner;
-  entry.ownStakesPlaced = row.ownStakesPlaced;
-  entry.damStakesWinner = row.damStakesWinner;
-  entry.damStakesPlaced = row.damStakesPlaced;
-  entry.ownBlackType = row.ownStakesWinner === true || row.ownStakesPlaced === true;
-  entry.damBlackType = row.damStakesWinner === true || row.damStakesPlaced === true;
-  entry.ownBlackTypeText = row.ownBlackTypeText;
-  entry.damBlackTypeText = row.damBlackTypeText;
+  const ownText = row.ownBlackTypeText ?? entry.ownBlackTypeText ?? null;
+  const damText = row.damBlackTypeText ?? entry.damBlackTypeText ?? null;
+  const own = blackTypeKind(ownText);
+  const dam = blackTypeKind(damText);
+  entry.ownStakesWinner = mergeKnown(entry.ownStakesWinner, row.ownStakesWinner);
+  entry.ownStakesPlaced = mergeKnown(entry.ownStakesPlaced, row.ownStakesPlaced);
+  entry.damStakesWinner = mergeKnown(entry.damStakesWinner, row.damStakesWinner);
+  entry.damStakesPlaced = mergeKnown(entry.damStakesPlaced, row.damStakesPlaced);
+  if (own?.winner) entry.ownStakesWinner = true;
+  if (own?.placed) entry.ownStakesPlaced = true;
+  if (dam?.winner) entry.damStakesWinner = true;
+  if (dam?.placed) entry.damStakesPlaced = true;
+  entry.ownBlackType = entry.ownStakesWinner === true || entry.ownStakesPlaced === true || !!own || entry.ownBlackType === true;
+  entry.damBlackType = entry.damStakesWinner === true || entry.damStakesPlaced === true || !!dam || entry.damBlackType === true;
+  entry.ownBlackTypeText = own?.text ?? ownText;
+  entry.damBlackTypeText = dam?.text ?? damText;
 }
