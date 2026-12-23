@@ -11,7 +11,7 @@ const { app } = require("../dist/app");
 const auth = require("../dist/middleware/auth");
 const { supabase } = require("../dist/lib/supabase");
 const { setFormFavFetch, clearFormFavReadCache } = require("../dist/lib/formFav");
-const { clearUpcomingEntrySearchCache, lastSearchExternalSaveCount, setUpcomingEntrySearchTestTiming } = require("../dist/lib/searchUpcomingEntries");
+const { clearUpcomingEntrySearchCache, lastSearchExternalSaveCount, lastSearchFillLookupCount, setUpcomingEntrySearchTestTiming } = require("../dist/lib/searchUpcomingEntries");
 const features = require("../dist/lib/features");
 
 const ann = "a1111111-1111-4111-8111-111111111111";
@@ -324,4 +324,74 @@ test("an exact-name search fills last race from stored FormFav history", async (
   const horse = found.data.results.find((row) => row.horseName === "Exact Last");
   assert.ok(horse, JSON.stringify(found.data));
   assert.equal(horse.lastRace.raceDate, "2023-09-30");
+});
+
+test("slow last-race fill still returns Classic Legacy instead of an empty timeout page", async () => {
+  process.env.FEATURE_SEARCH_UPCOMING_ENTRIES_1223 = "on";
+  process.env.SEARCH_UPCOMING_ENTRIES_BUDGET_MS = "80";
+  clearUpcomingEntrySearchCache();
+  setUpcomingEntrySearchTestTiming({ fillDelayMs: 400 });
+  const started = Date.now();
+  const found = await call("/api/search/upcoming-entries?q=classic%20legacy&limit=8");
+  const elapsed = Date.now() - started;
+  setUpcomingEntrySearchTestTiming(null);
+  delete process.env.SEARCH_UPCOMING_ENTRIES_BUDGET_MS;
+  clearUpcomingEntrySearchCache();
+  assert.equal(found.status, 200, JSON.stringify(found.data));
+  assert.equal(found.data.partial, true);
+  assert.equal(found.data.total >= 1, true, JSON.stringify(found.data));
+  assert.equal(found.data.results.some((row) => /classic legacy/i.test(row.horseName)), true, JSON.stringify(found.data));
+  assert.equal(found.data.results.length > 0, true);
+  assert.equal(elapsed < 1000, true, "slow fill search took " + elapsed + "ms");
+});
+
+test("a broad partial search does not fan out per-horse last-race lookups", async () => {
+  process.env.FEATURE_SEARCH_UPCOMING_ENTRIES_1223 = "on";
+  clearUpcomingEntrySearchCache();
+  for (let i = 1; i <= 46; i += 1) {
+    const name = "Classic Runner " + String(i).padStart(2, "0");
+    await db.query(
+      `insert into horse_career_starts (horse_key, horse_name, source, race_date, track_name, track_norm, race_number, trainer, finish_position)
+       values ($1, $2, 'sporting_life', '2024-03-01', 'Oaklawn Park', 'oaklawn-park', 3, 'Broad Trainer', 4)`,
+      ["gallops|" + name.toLowerCase(), name],
+    );
+  }
+  const found = await call("/api/search/upcoming-entries?q=classic&limit=50");
+  assert.equal(found.status, 200, JSON.stringify(found.data));
+  assert.equal(found.data.total >= 46, true, JSON.stringify(found.data));
+  assert.equal(found.data.results.some((row) => /classic legacy/i.test(row.horseName)), true);
+  assert.equal(lastSearchFillLookupCount() <= 8, true, "fill lookups: " + lastSearchFillLookupCount());
+});
+
+test("an exact-name search still fills last race and stored metadata", async () => {
+  process.env.FEATURE_SEARCH_UPCOMING_ENTRIES_1223 = "on";
+  clearUpcomingEntrySearchCache();
+  await db.query(
+    "insert into stayblz_horses (horse_key, code, horse_name, name_norm, source) values ('gallops|classic fill', 'gallops', 'Classic Fill', 'classic fill', 'formfav')",
+  );
+  await db.query(
+    "insert into racing_horses (name, sex, foaled_year, sire, dam) values ('Classic Fill', 'filly', 2021, 'Fill Sire', 'Fill Dam')",
+  );
+  await db.query(
+    `insert into horse_career_starts (horse_key, horse_name, source, race_date, track_name, track_norm, race_number, trainer, finish_position)
+     values ('gallops|classic fill', 'Classic Fill', 'sporting_life', '2025-11-02', 'Churchill Downs', 'churchill-downs', 6, 'Fill Trainer', 1)`,
+  );
+  const found = await call("/api/search/upcoming-entries?q=classic%20fill&limit=8");
+  assert.equal(found.status, 200, JSON.stringify(found.data));
+  const horse = found.data.results.find((row) => row.horseName === "Classic Fill");
+  assert.ok(horse, JSON.stringify(found.data));
+  assert.equal(horse.lastRace.raceDate, "2025-11-02");
+  assert.equal(horse.sex, "filly");
+  assert.equal(horse.foalYear, 2021);
+  assert.equal(horse.age, new Date().getUTCFullYear() - 2021);
+  assert.equal(horse.sire, "Fill Sire");
+  assert.equal(horse.dam, "Fill Dam");
+  const exact = await call("/api/search/upcoming-entries?q=classic%20legacy&limit=8");
+  assert.equal(exact.status, 200, JSON.stringify(exact.data));
+  const legacy = exact.data.results.find((row) => /classic legacy/i.test(row.horseName));
+  assert.ok(legacy, JSON.stringify(exact.data));
+  assert.equal(legacy.lastRace.raceDate, "2026-12-20");
+  assert.equal(legacy.sire, "Into Mischief");
+  assert.equal(legacy.dam, "Distorted Legacy");
+  assert.equal(legacy.sex, "colt");
 });
