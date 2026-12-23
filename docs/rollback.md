@@ -1,3 +1,9 @@
+# Horse profile sale catalog match confirm, dismiss, and linking
+
+Pre-merge `main` on 2026-12-23 was `f148f2dc55408fa06dd5d112c13478d4a9fd778e`. Confirming a catalog hip now checks that the caller owns that horse id, or is an admin or superadmin. `POST /api/catalog-hips/:id/confirm` still accepts `{ horseId }` and also `{ horseId, accept: false }` to dismiss. Horse-scoped routes are `POST /api/horses/:horseId/catalog-hips/:hipId/confirm`, `.../dismiss`, `.../unlink`, and `DELETE /api/horses/:horseId/catalog-hips/:hipId`. Dismissed hips stay out of active suggestions. The owner can read them in `dismissed`, or with `?includeDismissed=1`. A confirmed hip appears on `GET /api/horses/:id/catalog-pages` with the sale facts that are on file. Migration `migrations/202612290012_catalog_hip_suggestion_horse.sql` drops the racing-horse-only foreign key on `auction_hip_suggestions.horse_id` so a community horse id can be saved. Deploy does not apply it. Apply it with Actions → "Apply catalog hip suggestion horse migration". Until it is applied, confirming a racing horse still saves, and confirming a community horse fails in the database.
+
+To roll this back, deploy `f148f2dc55408fa06dd5d112c13478d4a9fd778e`. If the migration was applied, restore the old foreign key only with `migrations/202612290012_catalog_hip_suggestion_horse.down.sql` after that API is gone, and only after any community-horse match rows are cleared.
+
 # Stayblz AI listing description and Feed update timeout
 
 Pre-merge `main` is `5e78e04a0880c1fce2349e6ac52f027569b00fff`. `POST /api/ai/listing` writes a 2 to 4 sentence Marketplace description, or a 2 to 3 sentence Feed update, from the facts given. A name-only model reply is replaced. The request stops at 25 seconds and still returns a grounded draft. No migration.
