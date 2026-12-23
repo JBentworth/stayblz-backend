@@ -189,6 +189,7 @@ function takeUserSlot(userId: string) {
 
 export function foldHorseName(value: string) {
   return value
+    .replace(/\s*\([A-Za-z]{2,3}\)\s*$/g, "")
     .trim()
     .toLowerCase()
     .replace(/[''`´]/g, "")
@@ -218,10 +219,17 @@ function httpsUrl(value: unknown) {
 }
 
 function yearOf(value: unknown): number | null {
-  const n = typeof value === "number" ? value : typeof value === "string" && /^\d{4}$/.test(value.trim()) ? Number(value) : null;
+  const dated = typeof value === "string" ? /^(\d{4})(?:-\d{2}-\d{2})?$/.exec(value.trim()) : null;
+  const n = typeof value === "number" ? value : dated ? Number(dated[1]) : null;
   if (n == null || !Number.isInteger(n)) return null;
   const thisYear = new Date().getUTCFullYear();
   return n >= 1980 && n <= thisYear ? n : null;
+}
+
+function nameOf(value: unknown, max = 80): string | null {
+  const row = parentRecord(value);
+  if (row) return clip(row.name ?? row.horseName ?? row.horse ?? row.sire ?? row.dam, max);
+  return clip(value, max);
 }
 
 function coverDay(value: unknown): string | null {
@@ -358,22 +366,88 @@ export function parseHorseAiFillBody(body: unknown): { ok: true; value: HorseAiF
   };
 }
 
-function parseJson(raw: string) {
-  const trimmed = raw.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
-  try {
-    const parsed = JSON.parse(trimmed);
-    return parsed && typeof parsed === "object" ? parsed : null;
-  } catch {
-    const start = trimmed.indexOf("{");
-    const end = trimmed.lastIndexOf("}");
-    if (start < 0 || end <= start) return null;
+function repairJsonText(text: string) {
+  return text
+    .replace(/[\u201C\u201D]/g, '"')
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/,\s*([}\]])/g, "$1");
+}
+
+function extractJsonObjects(raw: string) {
+  const trimmed = repairJsonText(
+    raw
+      .trim()
+      .replace(/^```(?:json)?\s*/i, "")
+      .replace(/\s*```$/, "")
+      .trim(),
+  );
+  const found: Record<string, unknown>[] = [];
+  const tryParse = (text: string) => {
     try {
-      const parsed = JSON.parse(trimmed.slice(start, end + 1));
-      return parsed && typeof parsed === "object" ? parsed : null;
+      const value = JSON.parse(repairJsonText(text)) as unknown;
+      return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
     } catch {
       return null;
     }
+  };
+  const whole = tryParse(trimmed);
+  if (whole) found.push(whole);
+  for (let start = 0; start < trimmed.length; start += 1) {
+    if (trimmed[start] !== "{") continue;
+    let depth = 0;
+    let inString = false;
+    let escape = false;
+    for (let index = start; index < trimmed.length; index += 1) {
+      const ch = trimmed[index];
+      if (inString) {
+        if (escape) escape = false;
+        else if (ch === "\\") escape = true;
+        else if (ch === '"') inString = false;
+        continue;
+      }
+      if (ch === '"') inString = true;
+      else if (ch === "{") depth += 1;
+      else if (ch === "}") {
+        depth -= 1;
+        if (depth === 0) {
+          const parsed = tryParse(trimmed.slice(start, index + 1));
+          if (parsed && !found.includes(parsed)) found.push(parsed);
+          break;
+        }
+      }
+    }
   }
+  return found;
+}
+
+function fillScore(row: Record<string, unknown>) {
+  let score = 0;
+  if (parentRecord(row.sire) && parentRecord(row.dam)) score += 8;
+  if (row.name || row.horseName || row.horse) score += 2;
+  if (row.sire || row.sireName) score += 2;
+  if (row.dam || row.damName) score += 1;
+  if (row.breed || row.damSire) score += 1;
+  return score;
+}
+
+function unwrapFillRow(row: Record<string, unknown>) {
+  let current = row;
+  for (let depth = 0; depth < 3; depth += 1) {
+    const nested = ["profile", "horse", "result", "data", "registered"]
+      .map((key) => parentRecord(current[key]))
+      .find((item) => item && fillScore(item) > fillScore(current));
+    if (!nested) break;
+    current = nested;
+  }
+  return current;
+}
+
+function readFillRecord(raw: unknown): Record<string, unknown> | null {
+  if (raw && typeof raw === "object" && !Array.isArray(raw)) return unwrapFillRow(raw as Record<string, unknown>);
+  if (typeof raw !== "string") return null;
+  const objects = extractJsonObjects(raw).map(unwrapFillRow);
+  if (!objects.length) return null;
+  return objects.sort((left, right) => fillScore(right) - fillScore(left))[0] ?? null;
 }
 
 function groundingLinks(body: Record<string, unknown>) {
@@ -389,7 +463,10 @@ function groundingLinks(body: Record<string, unknown>) {
     if (!chunk || typeof chunk !== "object") continue;
     const record = chunk as Record<string, unknown>;
     const web = record.web && typeof record.web === "object" ? (record.web as Record<string, unknown>) : record;
-    const url = httpsUrl(web.uri ?? web.url);
+    const retrieved = record.retrievedContext && typeof record.retrievedContext === "object"
+      ? (record.retrievedContext as Record<string, unknown>)
+      : null;
+    const url = httpsUrl(web.uri ?? web.url ?? retrieved?.uri ?? retrieved?.url ?? record.uri ?? record.url);
     if (url && !urls.includes(url)) urls.push(url);
   }
   return urls;
@@ -417,7 +494,9 @@ function geminiTexts(body: Record<string, unknown>) {
   if (!Array.isArray(parts)) return [] as string[];
   const texts: string[] = [];
   for (const part of parts) {
-    if (part && typeof part === "object" && typeof (part as { text?: unknown }).text === "string") {
+    if (!part || typeof part !== "object") continue;
+    if ((part as { thought?: unknown }).thought === true) continue;
+    if (typeof (part as { text?: unknown }).text === "string") {
       const piece = (part as { text: string }).text.trim();
       if (piece) texts.push(piece);
     }
@@ -431,15 +510,14 @@ function parentRecord(value: unknown): Record<string, unknown> | null {
 
 export function parseRegisteredAiFill(raw: unknown, input: HorseAiFillRequest, groundedUrls: string[]): HorseAiFillProfile | null {
   if (!groundedUrls.filter((url) => /^https:\/\//i.test(url)).length) return null;
-  const body = typeof raw === "string" ? parseJson(raw) : raw && typeof raw === "object" ? raw : null;
-  if (!body || typeof body !== "object") return null;
-  const record = body as Record<string, unknown>;
-  const name = clip(record.name ?? record.horseName ?? record.horse, 80);
-  const sire = clip(record.sire, 80);
+  const record = readFillRecord(raw);
+  if (!record) return null;
+  const name = nameOf(record.name ?? record.horseName ?? record.horse);
+  const sire = nameOf(record.sire);
   if (!name || !sire) return null;
   if (!horseNamesMatch(name, input.name) || !horseNamesMatch(sire, input.sire)) return null;
   if (input.dam) {
-    const dam = clip(record.dam, 80);
+    const dam = nameOf(record.dam);
     if (dam && !horseNamesMatch(dam, input.dam)) return null;
   }
   const sex = normalizeSex(record.sex);
@@ -450,8 +528,8 @@ export function parseRegisteredAiFill(raw: unknown, input: HorseAiFillRequest, g
     foaledYear: yearOf(record.foaledYear ?? record.foaled_year ?? record.year) ?? input.foaledYear,
     color: normalizeColor(record.color),
     sire,
-    dam: clip(record.dam, 80),
-    damSire: clip(record.damSire ?? record.dam_sire ?? record.broodmareSire, 80),
+    dam: nameOf(record.dam),
+    damSire: nameOf(record.damSire ?? record.dam_sire ?? record.broodmareSire),
     status: normalizeStatus(record.status),
     trainer: clip(record.trainer, 80),
     location: clip(record.location, 80),
@@ -465,19 +543,18 @@ export function parseRegisteredAiFill(raw: unknown, input: HorseAiFillRequest, g
 
 export function parseUnregisteredAiFill(raw: unknown, input: HorseAiFillRequest, groundedUrls: string[]): HorseAiFillProfile | null {
   if (!groundedUrls.filter((url) => /^https:\/\//i.test(url)).length) return null;
-  const body = typeof raw === "string" ? parseJson(raw) : raw && typeof raw === "object" ? raw : null;
-  if (!body || typeof body !== "object") return null;
-  const record = body as Record<string, unknown>;
+  const record = readFillRecord(raw);
+  if (!record) return null;
   const sireRow = parentRecord(record.sire) ?? record;
   const damRow = parentRecord(record.dam) ?? record;
-  const sireName = clip(sireRow.name ?? sireRow.sire ?? record.sireName ?? (typeof record.sire === "string" ? record.sire : null), 80);
-  const damName = clip(damRow.name ?? damRow.dam ?? record.damName ?? (typeof record.dam === "string" ? record.dam : null), 80);
+  const sireName = nameOf(sireRow.name ?? sireRow.sire ?? record.sireName ?? (typeof record.sire === "string" ? record.sire : null));
+  const damName = nameOf(damRow.name ?? damRow.dam ?? record.damName ?? (typeof record.dam === "string" ? record.dam : null));
   if (!sireName || !damName) return null;
   if (!horseNamesMatch(sireName, input.sire) || !horseNamesMatch(damName, input.dam)) return null;
   const sireBreed = normalizeBreed(sireRow.breed ?? record.sireBreed);
   const damBreed = normalizeBreed(damRow.breed ?? record.damBreed);
   const sharedBreed = sireBreed && damBreed && foldHorseName(sireBreed) === foldHorseName(damBreed) ? sireBreed : null;
-  const damSire = clip(damRow.sire ?? damRow.damSire ?? record.damSire ?? record.dam_sire, 80);
+  const damSire = nameOf(damRow.sire ?? damRow.damSire ?? record.damSire ?? record.dam_sire);
   return {
     name: input.name || null,
     breed: sharedBreed,
@@ -536,7 +613,15 @@ function emptyUsage(model: string, status: number | null): DamGeminiUsage {
   return { inputTokens: 0, outputTokens: 0, groundingQueries: 0, estimatedUsd: 0, model, httpStatus: status };
 }
 
-async function callGemini(model: string, prompt: string, key: string, signal: AbortSignal) {
+function aborted(error: unknown) {
+  if (!error || typeof error !== "object") return false;
+  const name = (error as { name?: string }).name ?? "";
+  const message = String((error as { message?: unknown }).message ?? "");
+  const cause = (error as { cause?: { name?: string } }).cause;
+  return name === "AbortError" || name === "TimeoutError" || cause?.name === "AbortError" || /abort|timeout/i.test(message);
+}
+
+async function callGemini(model: string, prompt: string, key: string, signal: AbortSignal, thinking: boolean) {
   const endpoint = `${GEMINI_HOST}/v1beta/models/${encodeURIComponent(model)}:generateContent`;
   const send = fetcher ?? fetch;
   return send(endpoint, {
@@ -550,9 +635,23 @@ async function callGemini(model: string, prompt: string, key: string, signal: Ab
     body: JSON.stringify({
       contents: [{ role: "user", parts: [{ text: prompt }] }],
       tools: [{ google_search: {} }],
-      generationConfig: { thinkingConfig: { thinkingLevel: "LOW" } },
+      generationConfig: thinking
+        ? { thinkingConfig: { thinkingLevel: "LOW" }, maxOutputTokens: 8192 }
+        : { maxOutputTokens: 8192 },
     }),
   });
+}
+
+function profileFromAnswer(input: HorseAiFillRequest, body: Record<string, unknown>, grounded: string[]) {
+  const texts = geminiTexts(body);
+  const parse = (raw: unknown) => input.mode === "unregistered"
+    ? parseUnregisteredAiFill(raw, input, grounded)
+    : parseRegisteredAiFill(raw, input, grounded);
+  for (const piece of texts) {
+    const profile = parse(piece);
+    if (profile) return profile;
+  }
+  return texts.length ? parse(texts.join("\n")) : null;
 }
 
 export async function lookupHorseAiFill(input: HorseAiFillRequest): Promise<{
@@ -571,25 +670,36 @@ export async function lookupHorseAiFill(input: HorseAiFillRequest): Promise<{
     return { profile: null, usage: emptyUsage(model, null), grounded: [], transient: true, reason: "GEMINI_API_KEY is not set." };
   }
 
-  const run = async (chosen: string) => {
+  const deadline = Date.now() + timeoutMs();
+  const run = async (chosen: string, thinking: boolean) => {
+    const remaining = deadline - Date.now();
+    if (remaining < 50) return { status: 408, body: null as Record<string, unknown> | null, model: chosen };
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs());
+    const timer = setTimeout(() => controller.abort(), remaining);
     try {
-      const response = await callGemini(chosen, promptFor(input), key, controller.signal);
-      if (!response.ok) return { status: response.status, body: null as Record<string, unknown> | null, model: chosen };
+      const response = await callGemini(chosen, promptFor(input), key, controller.signal, thinking);
+      if (!response.ok) {
+        console.warn(`[horse-ai-fill] Gemini returned HTTP ${response.status} for ${chosen}`);
+        return { status: response.status, body: null as Record<string, unknown> | null, model: chosen };
+      }
       const body = (await response.json()) as Record<string, unknown>;
       return { status: response.status, body, model: chosen };
     } catch (error) {
-      const aborted = !!error && typeof error === "object" && (error as { name?: string }).name === "AbortError";
-      return { status: aborted ? 408 : null, body: null, model: chosen };
+      return { status: aborted(error) ? 408 : null, body: null, model: chosen };
     } finally {
       clearTimeout(timer);
     }
   };
 
-  let answer = await run(model);
+  const runModel = async (chosen: string) => {
+    let next = await run(chosen, true);
+    if (next.status === 400) next = await run(chosen, false);
+    return next;
+  };
+
+  let answer = await runModel(model);
   if (answer.status === 404 && !explicitGeminiModel() && model !== GEMINI_NOT_FOUND_FALLBACK) {
-    answer = await run(GEMINI_NOT_FOUND_FALLBACK);
+    answer = await runModel(GEMINI_NOT_FOUND_FALLBACK);
   }
   if (!answer.body) {
     return {
@@ -616,10 +726,7 @@ export async function lookupHorseAiFill(input: HorseAiFillRequest): Promise<{
     httpStatus: answer.status,
   };
   const grounded = groundingLinks(answer.body);
-  const text = geminiTexts(answer.body).join("\n");
-  const profile = input.mode === "unregistered"
-    ? parseUnregisteredAiFill(text, input, grounded)
-    : parseRegisteredAiFill(text, input, grounded);
+  const profile = profileFromAnswer(input, answer.body, grounded);
   return {
     profile,
     usage,
@@ -700,8 +807,9 @@ export async function fillHorseWithGemini(input: {
     });
   }
 
+  const filledFields = lookup.profile ? filledAndMissing(lookup.profile, input.request).filledFields : [];
   let billed = false;
-  if (!complimentary) {
+  if (!complimentary && filledFields.length) {
     billed = await recordHorseWebLookupCharge({
       userId: input.actor.id,
       stableId: input.stableId ?? null,
@@ -718,7 +826,7 @@ export async function fillHorseWithGemini(input: {
       profile: empty,
       sources: lookup.grounded,
       note: lookup.reason,
-      billing: billingMeta({ cached: false, complimentary, priceCents, billed }),
+      billing: billingMeta({ cached: false, complimentary, priceCents, billed: false }),
     });
   }
 
@@ -727,7 +835,7 @@ export async function fillHorseWithGemini(input: {
     matched: true,
     profile: lookup.profile,
     sources: lookup.grounded,
-    note: null,
+    note: filledFields.length ? null : "No extra verified horse details were found.",
     billing: billingMeta({ cached: false, complimentary, priceCents, billed }),
   });
 }
