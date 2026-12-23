@@ -1,3 +1,9 @@
+# Stayblz AI listing description and Feed update timeout
+
+Pre-merge `main` is `fc1301f7fd1a032271197055447d4de5eea1afd7`. `POST /api/ai/listing` writes a 2 to 4 sentence Marketplace description, or a 2 to 3 sentence Feed update, from the facts given. A name-only model reply is replaced. The request stops at 25 seconds and still returns a grounded draft. No migration.
+
+To roll this back, deploy `fc1301f7fd1a032271197055447d4de5eea1afd7`.
+
 # Add Horse AI Fill About descriptions
 
 Pre-merge `main` is `35c32ee358bc2bb2f5c2f08cbed684466a3c672c`. `POST /api/horses/ai-fill` keeps a verified About bio up to 1,200 characters. A longer bio is trimmed at a sentence or whole word, never mid-word. The prompt asks for a 2 to 4 sentence racing and pedigree write-up from verified facts only. The saved horse `description` column already allows 4,000 characters. No migration.

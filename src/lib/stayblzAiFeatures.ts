@@ -5,7 +5,21 @@ import { isMareSex, isPlaceholderHorseName, foldPickerName } from "./inventoryMa
 import { isUuid, omittedStableId } from "../middleware/stable";
 import { loadCommunityHorse } from "./communityHorses";
 import { loadClaimValueProfile } from "./claimValueProfile";
-import { loadEnrichedHorseFacts } from "./stayblzAiPublicFacts";
+import { loadEnrichedHorseFacts, loadPublicHorseFacts, type PublicFactsResult } from "./stayblzAiPublicFacts";
+import {
+  fallbackListingDraft,
+  latestRaceText,
+  listingDraftPrompt,
+  listingPriceText,
+  listingWebBudgetMs,
+  listingWriterTimeoutMs,
+  parseListingModelDraft,
+  remainingMs,
+  thinListingDraft,
+  withDeadline,
+  type ListingDraftFacts,
+  type ListingDraftFormat,
+} from "./stayblzAiListingDraft";
 import {
   foldHorseName,
   hipSession,
@@ -1407,7 +1421,31 @@ async function raceLinkFor(horseId: string) {
   };
 }
 
+async function ownedListingHorse(userId: string, horseId: string) {
+  const rows = await tableRows("owner_horses", () =>
+    supabase
+      .from("owner_horses")
+      .select("id,name,breed,sex,foaled_year,color,sire,dam,dam_sire,status,trainer,location,description,ownership_status,formfav_name,formfav_code")
+      .eq("id", horseId)
+      .eq("owner_id", userId)
+      .limit(1),
+  );
+  const row = rows[0];
+  if (!row) return null;
+  const records = await recordsFor(horseId);
+  return {
+    horse: {
+      ...horseFromOwner(row),
+      formfavName: typeof row.formfav_name === "string" && row.formfav_name.trim() ? row.formfav_name.trim() : null,
+      formfavCode: typeof row.formfav_code === "string" && row.formfav_code.trim() ? row.formfav_code.trim() : null,
+    },
+    records,
+  };
+}
+
 async function visibleListingHorse(userId: string, horseId: string) {
+  const owned = await ownedListingHorse(userId, horseId);
+  if (owned) return owned;
   const bundle = await loadHorses(userId);
   const onFile = findHorse(bundle, horseId);
   if (onFile) {
@@ -1431,36 +1469,131 @@ async function visibleListingHorse(userId: string, horseId: string) {
   return { horse, records };
 }
 
+function listingFormat(kind: string): ListingDraftFormat | null {
+  if (kind === "sale_listing" || kind === "listing" || kind === "sale") return "sale_listing";
+  if (kind === "syndicate_update" || kind === "syndicate" || kind === "update" || kind === "feed" || kind === "horse_update") return "syndicate_update";
+  if (kind === "share_post" || kind === "share") return "share_post";
+  return null;
+}
+
+function enteredListingFacts(body: Row) {
+  const year = Number.isInteger(body.foaledYear) ? body.foaledYear : Number.isInteger(body.year) ? body.year : Number.isInteger(body.age) ? null : null;
+  return {
+    name: optionalText(body.name ?? body.horseName ?? body.horse, 80),
+    sire: optionalText(body.sire, 80),
+    dam: optionalText(body.dam, 80),
+    damSire: optionalText(body.damSire, 80),
+    sex: optionalText(body.sex ?? body.gender, 40),
+    breed: optionalText(body.breed, 60),
+    foaledYear: year,
+    color: optionalText(body.color, 40),
+    location: optionalText(body.location, 80),
+    description: optionalText(body.description, 1000),
+    price: listingPriceText(body.price ?? body.askingPrice ?? body.asking_price),
+    trainer: optionalText(body.trainer, 80),
+    status: optionalText(body.status, 40),
+  };
+}
+
+function draftFactsFrom(
+  format: ListingDraftFormat,
+  onFile: Row | null,
+  entered: ReturnType<typeof enteredListingFacts>,
+  records: Array<{ raceDate?: unknown; track?: unknown; raceName?: unknown; finish?: unknown }>,
+  publicFacts: PublicFactsResult,
+): ListingDraftFacts {
+  return {
+    format,
+    name: String(entered.name ?? onFile?.name ?? ""),
+    breed: entered.breed ?? onFile?.breed ?? publicFacts.profileFields.breed ?? null,
+    sex: entered.sex ?? onFile?.sex ?? publicFacts.profileFields.sex ?? null,
+    color: entered.color ?? onFile?.color ?? publicFacts.profileFields.color ?? null,
+    foaledYear: onFile?.foaledYear ?? entered.foaledYear,
+    sire: entered.sire ?? onFile?.sire ?? publicFacts.profileFields.sire ?? null,
+    dam: entered.dam ?? onFile?.dam ?? publicFacts.profileFields.dam ?? null,
+    damSire: entered.damSire ?? onFile?.damSire ?? publicFacts.profileFields.damSire ?? null,
+    location: entered.location ?? onFile?.location ?? publicFacts.profileFields.location ?? null,
+    price: entered.price,
+    trainer: entered.trainer ?? onFile?.trainer ?? publicFacts.profileFields.trainer ?? null,
+    status: entered.status ?? onFile?.status ?? null,
+    description: entered.description ?? onFile?.description ?? null,
+    careerRecord: publicFacts.careerRecord,
+    careerEarnings: publicFacts.careerEarnings,
+    latestRace: latestRaceText(records.length ? records : publicFacts.records),
+  };
+}
+
+async function listingPublicFacts(
+  query: Parameters<typeof loadEnrichedHorseFacts>[0],
+  deadline: number,
+): Promise<PublicFactsResult> {
+  const remaining = remainingMs(deadline);
+  const stored = () => loadPublicHorseFacts(query);
+  if (remaining <= 50) return stored();
+  try {
+    return await withDeadline(loadEnrichedHorseFacts(query), listingWebBudgetMs(remaining), "listing_web_timeout");
+  } catch {
+    try {
+      return await withDeadline(stored(), Math.max(50, remainingMs(deadline)), "listing_facts_timeout");
+    } catch {
+      return loadPublicHorseFacts({ name: "" });
+    }
+  }
+}
+
 export async function listingWriter(user: User, body: Row): Promise<Answer> {
+  const deadline = Date.now() + listingWriterTimeoutMs();
+  try {
+    return await withDeadline(writeListingDraft(user, body, deadline), listingWriterTimeoutMs(), "listing_timeout");
+  } catch (error) {
+    if (error instanceof StayblzAiUnavailable) throw error;
+    const name = optionalText(body.name ?? body.horseName ?? body.horse, 80);
+    if (!name && !(typeof body.horseId === "string" && isUuid(body.horseId))) {
+      throw new StayblzAiUnavailable("ai_unavailable", "Stayblz AI couldn't finish that. Try again.");
+    }
+    const format = listingFormat(String(body.format ?? body.kind ?? "listing").trim().toLowerCase().replace(/-/g, "_")) ?? "sale_listing";
+    const entered = enteredListingFacts(body);
+    const facts = draftFactsFrom(format, null, { ...entered, name: entered.name ?? name }, [], await loadPublicHorseFacts({ name: "" }));
+    const draft = fallbackListingDraft(facts);
+    const usage = await withDeadline(usageSnapshot(user, "listing_writer"), 2_000, "listing_usage_timeout");
+    return withUsage(
+      {
+        title: facts.name || "Stayblz draft",
+        body: draft,
+        summary: draft,
+        description: draft,
+        highlights: [],
+        facts: [],
+        sources: [],
+        raceHistory: [],
+        suggestedBio: null,
+        referenceLinks: [],
+        breeder: null,
+        foaledIn: null,
+        foalingDate: null,
+        careerRecord: null,
+        careerEarnings: null,
+        peakSpeedFigure: null,
+        fallback: true,
+        notChecked: ["Stayblz AI timed out", "race records on file", "vet", "sales", "registry papers"],
+      },
+      usage,
+    );
+  }
+}
+
+async function writeListingDraft(user: User, body: Row, deadline: number): Promise<Answer> {
   // An owner, admin, or typed horse name does not need a stable. Blank means use that horse's owner.
   if (omittedStableId(body.stableId)) delete body.stableId;
   if (omittedStableId(body.stable_id)) delete body.stable_id;
   if (omittedStableId(body.stable)) delete body.stable;
   const kind = String(body.format ?? body.kind ?? "").trim().toLowerCase().replace(/-/g, "_");
-  const format =
-    kind === "sale_listing" || kind === "listing" || kind === "sale"
-      ? "sale_listing"
-      : kind === "syndicate_update" || kind === "syndicate" || kind === "update"
-        ? "syndicate_update"
-        : kind === "share_post" || kind === "share"
-          ? "share_post"
-          : null;
+  const format = listingFormat(kind);
   if (!format) return BAD("Choose sale_listing, syndicate_update, update, or share_post.", "format_required");
-  const entered = {
-    name: optionalText(body.name ?? body.horseName ?? body.horse, 80),
-    sire: optionalText(body.sire, 80),
-    dam: optionalText(body.dam, 80),
-    damSire: optionalText(body.damSire, 80),
-    sex: optionalText(body.sex, 40),
-    breed: optionalText(body.breed, 60),
-    foaledYear: Number.isInteger(body.foaledYear) ? body.foaledYear : Number.isInteger(body.year) ? body.year : null,
-    color: optionalText(body.color, 40),
-    location: optionalText(body.location, 80),
-    description: optionalText(body.description, 1000),
-  };
-  const typedOverride = !!(entered.name || entered.sire || entered.dam);
+  const entered = enteredListingFacts(body);
+  const typedOverride = !!(entered.name || entered.sire || entered.dam || entered.breed || entered.location || entered.price);
   const horseId = typeof body.horseId === "string" && isUuid(body.horseId) ? body.horseId : null;
-  const visible = horseId ? await visibleListingHorse(user.id, horseId) : null;
+  const visible = horseId ? await withDeadline(visibleListingHorse(user.id, horseId), Math.max(50, remainingMs(deadline)), "listing_horse_timeout") : null;
   const onFile = visible?.horse ?? null;
   if (!onFile && !entered.name) {
     if (body.horseId != null && body.horseId !== "") return BAD("That horse was not found.", "horse_not_found", 404);
@@ -1471,50 +1604,76 @@ export async function listingWriter(user: User, body: Row): Promise<Answer> {
   const identityName = entered.name ?? onFile?.name ?? "";
   const identitySire = entered.sire ?? onFile?.sire ?? null;
   const identityDam = entered.dam ?? onFile?.dam ?? null;
-  const publicFacts = await loadEnrichedHorseFacts({
-    name: String(identityName),
-    sire: identitySire,
-    dam: identityDam,
-    year: onFile?.foaledYear ?? entered.foaledYear,
-    breed: onFile?.breed ?? entered.breed,
-    sex: onFile?.sex ?? entered.sex,
-    color: onFile?.color ?? entered.color,
-    formfavName: onFile && "formfavName" in onFile ? (onFile as Row).formfavName : optionalText(body.formfavName ?? body.formfav_name, 120),
-    formfavCode: onFile && "formfavCode" in onFile ? (onFile as Row).formfavCode : optionalText(body.formfavCode ?? body.formfav_code, 20),
-    userId: user.id,
-    actor: user,
-    billing: "skip",
-  });
-  const draftKind = format === "sale_listing" ? "Marketplace listing description" : format === "syndicate_update" ? "Feed or owner update" : "share post";
-  const { json, usage } = await runStayblzAi(
-    user,
-    "listing_writer",
-    `Write a ${draftKind} draft. Keep body within 2000 characters. Facts labeled onFile are stored in Stayblz. Facts labeled enteredByMember were typed for this draft and are not a registry check. When enteredByMember includes a horse name, sire, or dam, use those typed values for this draft even if onFile is present. Facts labeled publicFacts were read from Stayblz public tables or a public page found by search, and each one names its source. Use a publicFacts value only when it is listed. JSON: { title: string, body: string, highlights: string[], notChecked: string[] }. Do not invent a price, a buyer, a result, earnings, or a pedigree. If a price, result, pedigree, or earnings figure is not in the given facts, leave it out and name it in notChecked.`,
+  const publicFacts = await listingPublicFacts(
     {
-      format,
-      onFile: onFile ? { ...onFile, records, earningsCentsOnFile: records.length ? earningsOnFile : null } : null,
-      enteredByMember: onFile && !typedOverride ? null : entered,
-      publicFacts: publicFacts.facts,
-      raceHistory: publicFacts.raceHistory,
-      suggestedBio: publicFacts.suggestedBio,
-      referenceLinks: publicFacts.referenceLinks,
+      name: String(identityName),
+      sire: identitySire,
+      dam: identityDam,
+      year: onFile?.foaledYear ?? entered.foaledYear,
+      breed: entered.breed ?? onFile?.breed ?? null,
+      sex: entered.sex ?? onFile?.sex ?? null,
+      color: entered.color ?? onFile?.color ?? null,
+      formfavName: onFile && "formfavName" in onFile ? (onFile as Row).formfavName : optionalText(body.formfavName ?? body.formfav_name, 120),
+      formfavCode: onFile && "formfavCode" in onFile ? (onFile as Row).formfavCode : optionalText(body.formfavCode ?? body.formfav_code, 20),
+      userId: user.id,
+      actor: user,
+      billing: "skip",
     },
+    deadline,
   );
-  const title = typeof json.title === "string" ? json.title.trim().slice(0, 200) : "";
-  const draft = typeof json.body === "string" ? json.body.trim().slice(0, 2000) : "";
+  const facts = draftFactsFrom(format, onFile, entered, records, publicFacts);
+  const fallback = fallbackListingDraft(facts);
+  let json: Row = {};
+  let usage: RunUsage;
+  let fallbackUsed = false;
+  try {
+    const modeled = await runStayblzAi(
+      user,
+      "listing_writer",
+      listingDraftPrompt(format),
+      {
+        format,
+        onFile: onFile ? { ...onFile, records, earningsCentsOnFile: records.length ? earningsOnFile : null } : null,
+        enteredByMember: onFile && !typedOverride ? null : entered,
+        publicFacts: publicFacts.facts,
+        raceHistory: publicFacts.raceHistory,
+        suggestedBio: publicFacts.suggestedBio,
+        referenceLinks: publicFacts.referenceLinks,
+      },
+      { timeoutMs: Math.max(50, remainingMs(deadline)) },
+    );
+    json = modeled.json;
+    usage = modeled.usage;
+  } catch (error) {
+    if (!(error instanceof StayblzAiUnavailable) || (error.code !== "ai_unavailable" && error.code !== "ai_not_configured")) throw error;
+    fallbackUsed = true;
+    usage = await usageSnapshot(user, "listing_writer");
+  }
+  const parsed = parseListingModelDraft(json, facts.name);
+  const title = parsed.title || facts.name;
+  let draft = parsed.body;
+  if (!draft || thinListingDraft(draft, [facts.name, onFile?.name, entered.name, title])) {
+    draft = fallback;
+    fallbackUsed = true;
+  }
+  draft = draft.slice(0, 2000);
   if (!title || !draft) throw new StayblzAiUnavailable("ai_unavailable", "Stayblz AI couldn't finish that. Try again.");
   const gaps = [
     records.length || publicFacts.records.length ? "" : "race records on file",
     "vet",
     publicFacts.facts.some((fact) => /sale/i.test(fact.label)) ? "" : "sales",
     onFile?.ownershipLabel ? "" : "registry papers",
+    fallbackUsed ? "Stayblz AI used the facts on file for this draft" : "",
   ].filter(Boolean);
   const highlights = [...new Set([...stringList(json.highlights), ...publicFacts.highlights])].slice(0, 12);
+  if (/\(wyoming bred\)/i.test(facts.name) && !highlights.some((line) => /wyoming bred/i.test(line))) highlights.unshift("Wyoming Bred");
   return withUsage(
     {
       title,
       body: draft,
-      highlights,
+      summary: draft,
+      description: draft,
+      highlights: highlights.slice(0, 12),
       facts: publicFacts.facts,
       sources: publicFacts.sources,
       raceHistory: publicFacts.raceHistory,
@@ -1526,6 +1685,7 @@ export async function listingWriter(user: User, body: Row): Promise<Answer> {
       careerRecord: publicFacts.careerRecord,
       careerEarnings: publicFacts.careerEarnings,
       peakSpeedFigure: publicFacts.peakSpeedFigure,
+      fallback: fallbackUsed,
       notChecked: mergeNotes(json.notChecked, gaps),
     },
     usage,
