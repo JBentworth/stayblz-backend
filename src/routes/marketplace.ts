@@ -770,6 +770,7 @@ async function roomForUpload(res: Response, sellerId: string, incomingBytes: num
 // Videos held in memory on their way to Supabase (see MAX_BUFFERED_VIDEO_UPLOADS).
 let bufferedVideoUploads = 0;
 
+const queryText = (value: unknown) => (typeof value === "string" ? value : "");
 const dim = (v: unknown) => (typeof v === "string" && /^\d{1,5}$/.test(v) && Number(v) > 0 ? Number(v) : null);
 
 
@@ -787,7 +788,7 @@ async function uploadVideo(req: Request, res: Response) {
   if (length > MAX_VIDEO_BYTES) return res.status(413).json({ error: "Videos can be up to 100 MB." });
   if (marketplaceFiles.backend() === "supabase" && length > MAX_FALLBACK_VIDEO_BYTES)
     return res.status(413).json({ error: "Videos can be up to 50 MB for now." });
-  const duration = dim(req.query.duration);
+  const duration = dim(queryText(req.query.duration));
   if (duration !== null && duration > MAX_VIDEO_SECONDS) return res.status(400).json({ error: "Videos can be up to 3 minutes long." });
   const buffered = marketplaceFiles.backend() === "supabase";
   if (buffered && bufferedVideoUploads >= MAX_BUFFERED_VIDEO_UPLOADS)
@@ -831,7 +832,7 @@ async function uploadVideo(req: Request, res: Response) {
   }
   let videoKind: string | null = null;
   try {
-    videoKind = parseVideoKind(req.query.videoKind ?? req.query.kindLabel);
+    videoKind = parseVideoKind(queryText(req.query.videoKind) || queryText(req.query.kindLabel));
   } catch {
     return res.status(400).json({ error: "Choose a video kind: walking, breeze, gallop, race replay, or other." });
   }
@@ -841,8 +842,8 @@ async function uploadVideo(req: Request, res: Response) {
     storage_key: key,
     content_type: type,
     size_bytes: length,
-    width: dim(req.query.width),
-    height: dim(req.query.height),
+    width: dim(queryText(req.query.width)),
+    height: dim(queryText(req.query.height)),
     duration_seconds: duration,
     ...(videoKind ? { video_kind: videoKind } : {}),
   };
@@ -857,8 +858,8 @@ async function uploadVideo(req: Request, res: Response) {
         storage_key: key,
         content_type: type,
         size_bytes: length,
-        width: dim(req.query.width),
-        height: dim(req.query.height),
+        width: dim(queryText(req.query.width)),
+        height: dim(queryText(req.query.height)),
         duration_seconds: duration,
       })
       .select(fileColumns() as any)
@@ -912,7 +913,7 @@ router.post(
     let angle: string | null = null;
     if (kind === "photo") {
       try {
-        angle = parsePhotoAngle(req.query.angle);
+        angle = parsePhotoAngle(queryText(req.query.angle));
       } catch {
         return res.status(400).json({ error: "That conformation angle isn't valid." });
       }
@@ -923,9 +924,9 @@ router.post(
       storage_key: key,
       content_type: type,
       size_bytes: file.length,
-      width: kind === "photo" ? dim(req.query.width) : null,
-      height: kind === "photo" ? dim(req.query.height) : null,
-      file_name: kind === "document" ? documentName(req.query.name) : "",
+      width: kind === "photo" ? dim(queryText(req.query.width)) : null,
+      height: kind === "photo" ? dim(queryText(req.query.height)) : null,
+      file_name: kind === "document" ? documentName(queryText(req.query.name)) : "",
       ...(angle ? { angle } : {}),
     };
     let { data, error } = await supabase.from("marketplace_files").insert(photoRow).select(fileColumns() as any).single();
@@ -939,9 +940,9 @@ router.post(
           storage_key: key,
           content_type: type,
           size_bytes: file.length,
-          width: kind === "photo" ? dim(req.query.width) : null,
-          height: kind === "photo" ? dim(req.query.height) : null,
-          file_name: kind === "document" ? documentName(req.query.name) : "",
+          width: kind === "photo" ? dim(queryText(req.query.width)) : null,
+          height: kind === "photo" ? dim(queryText(req.query.height)) : null,
+          file_name: kind === "document" ? documentName(queryText(req.query.name)) : "",
         })
         .select(fileColumns() as any)
         .single());
