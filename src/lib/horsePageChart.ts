@@ -71,8 +71,11 @@ export type PublicRaceChart = {
 
 type Row = Record<string, unknown>;
 
+/** Race-level chart. Horse name, finish, and the horse line are filled per request. */
+type RaceChartCache = Omit<PublicRaceChart, "horseName" | "finishPosition" | "horse">;
+
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
-const memory = new Map<string, { at: number; chart: PublicRaceChart }>();
+const memory = new Map<string, { at: number; chart: RaceChartCache }>();
 const MEMORY_MS = 24 * 60 * 60_000;
 
 function fold(value: string) {
@@ -153,6 +156,46 @@ function horseLine(order: ChartRunner[], horseName: string, race: ChartRaceHint 
     trainer: race.trainer,
     weight: race.weight,
     time: race.finalTime,
+  };
+}
+
+function raceLevelChart(chart: PublicRaceChart | RaceChartCache | Row): RaceChartCache | null {
+  const date = day(chart.date);
+  if (!date) return null;
+  const code = chart.code === "harness" ? "harness" : chart.code === "gallops" ? "gallops" : null;
+  if (!code) return null;
+  const order = Array.isArray(chart.finishOrder)
+    ? chart.finishOrder
+        .map((item) => (item && typeof item === "object" ? runnerFrom(item as Row) : null))
+        .filter((item): item is ChartRunner => !!item)
+    : [];
+  return {
+    date,
+    track: text(chart.track),
+    raceNumber: int(chart.raceNumber),
+    code,
+    fieldSize: int(chart.fieldSize),
+    distance: text(chart.distance, 40),
+    surface: text(chart.surface, 40),
+    condition: text(chart.condition, 40),
+    raceClass: text(chart.raceClass, 80),
+    purse: text(chart.purse, 40),
+    finalTime: text(chart.finalTime, 40),
+    winnerTime: text(chart.winnerTime, 40),
+    fractions: Array.isArray(chart.fractions) ? chart.fractions.map(String).filter(Boolean).slice(0, 12) : [],
+    finishOrder: order,
+    source: text(chart.source, 40) ?? "history",
+    chartUrl: text(chart.chartUrl, 400),
+  };
+}
+
+function personalizeChart(chart: RaceChartCache, horseName: string, race: ChartRaceHint | null): PublicRaceChart {
+  const horse = horseLine(chart.finishOrder, horseName, race);
+  return {
+    ...chart,
+    horseName,
+    finishPosition: horse?.finish ?? race?.finishPosition ?? null,
+    horse,
   };
 }
 
@@ -257,7 +300,7 @@ function fromFormFav(body: Awaited<ReturnType<typeof formFavRace>>, code: "gallo
   };
 }
 
-async function readCached(code: string, date: string, track: string | null, raceNumber: number | null): Promise<PublicRaceChart | null> {
+async function readCached(code: string, date: string, track: string | null, raceNumber: number | null): Promise<RaceChartCache | null> {
   const key = chartKey(code, date, track, raceNumber);
   const hit = memory.get(key);
   if (hit && Date.now() - hit.at < MEMORY_MS) return hit.chart;
@@ -274,13 +317,15 @@ async function readCached(code: string, date: string, track: string | null, race
       .eq("race_number", raceNumber)
       .maybeSingle(),
   );
-  const payload = row?.payload && typeof row.payload === "object" ? (row.payload as PublicRaceChart) : null;
-  if (!payload?.date) return null;
-  memory.set(key, { at: Date.now(), chart: payload });
-  return payload;
+  const payload = row?.payload && typeof row.payload === "object" ? (row.payload as Row) : null;
+  // Older rows stored the first horse's name and finish under this race key. Keep only race-level fields.
+  const chart = payload ? raceLevelChart(payload) : null;
+  if (!chart) return null;
+  memory.set(key, { at: Date.now(), chart });
+  return chart;
 }
 
-async function writeCached(chart: PublicRaceChart) {
+async function writeCached(chart: RaceChartCache) {
   const key = chartKey(chart.code, chart.date, chart.track, chart.raceNumber);
   memory.set(key, { at: Date.now(), chart });
   if (!chart.raceNumber) return;
@@ -362,23 +407,25 @@ export async function loadPublicRaceChart(input: {
   const date = day(input.date);
   const name = input.name.trim().replace(/\s+/g, " ");
   if (!code || !date || !name) return null;
-  const cached = await readCached(code, date, input.track, input.raceNumber);
-  if (cached) return cached;
   const race = input.race ?? null;
+  const cached = await readCached(code, date, input.track, input.raceNumber);
+  if (cached) return personalizeChart(cached, name, race);
   const archive = await storedArchive(date, input.track, input.raceNumber, code);
   if (archive) {
     const chart = fromArchive(archive, code, name, race);
-    if (chart) {
-      await writeCached(chart);
-      return chart;
+    const stored = chart ? raceLevelChart(chart) : null;
+    if (chart && stored) {
+      await writeCached(stored);
+      return personalizeChart(stored, name, race);
     }
   }
   const live = await liveFormFav(code, date, input.track, input.raceNumber);
   if (live) {
     const chart = fromFormFav(live, code, name, race);
-    if (chart && chart.date) {
-      await writeCached(chart);
-      return chart;
+    const stored = chart?.date ? raceLevelChart(chart) : null;
+    if (chart && stored) {
+      await writeCached(stored);
+      return personalizeChart(stored, name, race);
     }
   }
   if (race) return thinChart(code, name, race);

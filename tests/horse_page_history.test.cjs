@@ -205,3 +205,61 @@ test("flag on returns career races, sex, FormFav totals, and an in-app chart", a
   assert.equal(JSON.stringify(history.data).includes("test-formfav-key"), false);
   assert.equal(JSON.stringify(chart.data).includes("test-formfav-key"), false);
 });
+
+test("chart cache keeps race data and fills each horse's own name and place", async () => {
+  process.env.FEATURE_HORSE_PAGE_HISTORY_1223 = "on";
+  delete process.env.FORMFAV_API_KEY;
+  setFormFavFetch(null);
+  clearFormFavReadCache();
+  clearHorsePageChartCache();
+
+  const horses = [
+    { name: "Chiringo", key: "gallops|chiringo", finish: 3, jockey: "Amir Mendoza", trainer: "Genaro Garcia" },
+    { name: "Here Comes Braylon", key: "gallops|here comes braylon", finish: 1, jockey: "Rafael Bejarano", trainer: "Chris Hartman" },
+    { name: "Tessuto", key: "gallops|tessuto", finish: 2, jockey: "Ramon A Vazquez", trainer: "Peter Miller" },
+  ];
+  for (const horse of horses) {
+    await db.query(
+      `insert into horse_career_starts (horse_key, horse_name, source, race_date, track_name, track_norm, race_number, race_type, finish_position, field_size, jockey, trainer, odds, winner_time, chart_url)
+       values ($1, $2, 'sporting_life', '2026-12-18', 'Oaklawn Park', 'oaklawn-park', 10, 'Claiming', $3, 12, $4, $5, '5/1', '1m 9.41s', 'https://www.sportinglife.com/racing/results/2026-12-18/oaklawn-park/1/race-10')`,
+      [horse.key, horse.name, horse.finish, horse.jockey, horse.trainer],
+    );
+  }
+  await db.query(
+    `update results_archive_races
+     set finishing_order = '[{"finish":1,"name":"Here Comes Braylon","jockey":"Rafael Bejarano","trainer":"Chris Hartman","margin":"by 2 3/4","odds":"5/2"},{"finish":2,"name":"Tessuto","jockey":"Ramon A Vazquez","trainer":"Peter Miller","margin":"2 3/4","odds":"6/5"},{"finish":3,"name":"Chiringo","jockey":"Amir Mendoza","trainer":"Genaro Garcia","margin":"4","odds":"13/2"}]'::jsonb,
+         fractional_splits = '["22.19","45.70","57.52"]'::jsonb,
+         final_time = '1:09.41',
+         starters = 12,
+         search_text = 'oaklawn race 10'
+     where race_date = '2026-12-18' and track_slug = 'oaklawn-park' and code = 'gallops' and race_number = 10`,
+  );
+  await db.query(
+    `insert into horse_race_charts (code, race_date, track_norm, race_number, track_name, payload, source)
+     values (
+       'gallops', '2026-12-18', 'oaklawn-park', 10, 'Oaklawn Park',
+       '{"date":"2026-12-18","track":"Oaklawn Park","raceNumber":10,"code":"gallops","horseName":"Chiringo","finishPosition":3,"fieldSize":12,"distance":"6f","surface":"dirt","condition":"Fast","raceClass":"CLAIMING","purse":"30000","finalTime":"1:09.41","winnerTime":"1m 9.41s","fractions":[":22.19",":45.70",":57.52"],"finishOrder":[{"finish":1,"name":"Here Comes Braylon","post":7,"program":"7","margin":"by 2 3/4","odds":"2.70","jockey":"Rafael Bejarano","trainer":"Chris Hartman","weight":"122 lb","time":null},{"finish":2,"name":"Tessuto","post":1,"program":"1","margin":"2 3/4","odds":"1.20","jockey":"Ramon A Vazquez","trainer":"Peter Miller","weight":"122 lb","time":null},{"finish":3,"name":"Chiringo","post":6,"program":"6","margin":"4","odds":"5.10","jockey":"Amir Mendoza","trainer":"Genaro Garcia","weight":"122 lb","time":null}],"horse":{"finish":3,"name":"Chiringo","post":6,"program":"6","margin":"4","odds":"5.10","jockey":"Amir Mendoza","trainer":"Genaro Garcia","weight":"122 lb","time":null},"source":"turfarchive","chartUrl":null}'::jsonb,
+       'turfarchive'
+     )
+     on conflict (code, race_date, track_norm, race_number) do update set payload = excluded.payload, source = excluded.source`,
+  );
+
+  const expected = [
+    { name: "Chiringo", finish: 3 },
+    { name: "Here Comes Braylon", finish: 1 },
+    { name: "Tessuto", finish: 2 },
+  ];
+  for (const horse of expected) {
+    const chart = await call(
+      "/api/public/racing-horses/history/chart?code=gallops&name=" +
+        encodeURIComponent(horse.name) +
+        "&date=2026-12-18&track=Oaklawn%20Park&race=10",
+    );
+    assert.equal(chart.status, 200, JSON.stringify(chart.data));
+    assert.equal(chart.data.horseName, horse.name);
+    assert.equal(chart.data.finishPosition, horse.finish);
+    assert.equal(chart.data.horse.name, horse.name);
+    assert.equal(chart.data.horse.finish, horse.finish);
+    assert.equal(chart.data.finishOrder.length, 3);
+  }
+});
