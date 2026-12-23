@@ -21,6 +21,7 @@ import {
 import { parseCatalogPage, type CatalogPage, type CatalogSource } from "./catalogPage";
 import { useKnownParagraphs, withPdfEmphasis } from "./pdfEmphasis";
 import { refreshCatalogIndex } from "./catalogSearch";
+import { dropAuctionSaleReads } from "./saleCache";
 import { extractPdfText } from "./pdfText";
 import { auctionStore, CATALOG_BUCKET, imageType, PHOTO_BUCKET, sha256 } from "./storage";
 
@@ -179,45 +180,49 @@ export async function ingestSale(spec: IngestSpec): Promise<IngestSummary> {
   const messages: string[] = [];
   const house = await ensureHouse(HOUSES[spec.house]!);
   const sale = await ensureSale(house.id, spec);
-  let rows = spec.rows;
-  if (spec.source === "obs" && spec.resultsUrl) {
-    try {
-      const file = await catalogFetch(spec.resultsUrl);
-      if (file.status !== 200) throw new CatalogFetchError(`The results file returned HTTP ${file.status}.`);
-      rows = factsFromSpreadsheet(file.body);
-    } catch (error) {
-      counts.errors += 1;
-      note(messages, error instanceof CatalogFetchError ? error.message : "The results file could not be read.");
-      return { saleId: sale.id, ...counts, messages };
+  try {
+    let rows = spec.rows;
+    if (spec.source === "obs" && spec.resultsUrl) {
+      try {
+        const file = await catalogFetch(spec.resultsUrl);
+        if (file.status !== 200) throw new CatalogFetchError(`The results file returned HTTP ${file.status}.`);
+        rows = factsFromSpreadsheet(file.body);
+      } catch (error) {
+        counts.errors += 1;
+        note(messages, error instanceof CatalogFetchError ? error.message : "The results file could not be read.");
+        return { saleId: sale.id, ...counts, messages };
+      }
+    } else if (spec.source === "robinglenn") {
+      try {
+        const page = await catalogFetch(spec.resultsUrl);
+        if (page.status !== 200) throw new CatalogFetchError(`The catalog page returned HTTP ${page.status}.`);
+        rows = factsFromHtml(page.body.toString("utf8"));
+        if (!rows.length) throw new CatalogFetchError("That catalog page has no hip table.");
+      } catch (error) {
+        counts.errors += 1;
+        note(messages, error instanceof CatalogFetchError ? error.message : "The catalog page could not be read.");
+        return { saleId: sale.id, ...counts, messages };
+      }
     }
-  } else if (spec.source === "robinglenn") {
-    try {
-      const page = await catalogFetch(spec.resultsUrl);
-      if (page.status !== 200) throw new CatalogFetchError(`The catalog page returned HTTP ${page.status}.`);
-      rows = factsFromHtml(page.body.toString("utf8"));
-      if (!rows.length) throw new CatalogFetchError("That catalog page has no hip table.");
-    } catch (error) {
-      counts.errors += 1;
-      note(messages, error instanceof CatalogFetchError ? error.message : "The catalog page could not be read.");
-      return { saleId: sale.id, ...counts, messages };
+    if (spec.onlyHips?.length) {
+      const wanted = new Set(spec.onlyHips);
+      rows = rows.filter((row) => wanted.has(row.hip));
     }
-  }
-  if (spec.onlyHips?.length) {
-    const wanted = new Set(spec.onlyHips);
-    rows = rows.filter((row) => wanted.has(row.hip));
-  }
-  if (spec.maxHips != null) rows = rows.slice(0, spec.maxHips);
-  for (const row of rows) {
-    try {
-      await ingestHip(sale.id, spec, row, counts, messages);
-    } catch (error) {
-      counts.errors += 1;
-      const code = (error as { code?: string; message?: string })?.code;
-      const detail = code === "breed_mismatch" ? "That hip's breed does not match the sale." : ((error as { message?: string })?.message ?? "could not be saved");
-      note(messages, `Hip ${row.hip}: ${detail}`.slice(0, 180));
+    if (spec.maxHips != null) rows = rows.slice(0, spec.maxHips);
+    for (const row of rows) {
+      try {
+        await ingestHip(sale.id, spec, row, counts, messages);
+      } catch (error) {
+        counts.errors += 1;
+        const code = (error as { code?: string; message?: string })?.code;
+        const detail = code === "breed_mismatch" ? "That hip's breed does not match the sale." : ((error as { message?: string })?.message ?? "could not be saved");
+        note(messages, `Hip ${row.hip}: ${detail}`.slice(0, 180));
+      }
     }
+    return { saleId: sale.id, ...counts, messages };
+  } finally {
+    dropAuctionSaleReads(sale.id);
   }
-  return { saleId: sale.id, ...counts, messages };
 }
 
 async function ensureHouse(seed: HouseSeed): Promise<{ id: string }> {
