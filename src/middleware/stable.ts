@@ -46,7 +46,7 @@ function requestPath(req: Request) {
 export function horsePublicInfoWithoutStable(req: Request) {
   if (req.method !== "POST") return false;
   const url = requestPath(req);
-  if (url.endsWith("/lookup-public") || url.endsWith("/public-facts")) return true;
+  if (url.endsWith("/lookup-public") || url.endsWith("/public-facts") || url.endsWith("/ai-fill")) return true;
   return (
     url === "/api/ai/listing" ||
     url === "/api/ai/listing-writer" ||
