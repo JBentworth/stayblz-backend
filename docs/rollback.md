@@ -1,3 +1,9 @@
+# Horse page career history, sex, and in-app charts
+
+Pre-merge `main` is `a82c3d1`. Horse-page career, sex, and in-app charts stay off unless `FEATURE_HORSE_PAGE_HISTORY_1223` is exactly `on`. While off, history, share, and features stay on the current answers and the chart route is 404. While on, history adds sex, FormFav career totals, and per-race chart fields, share cards use career starts, and `GET /api/public/racing-horses/history/chart` returns one race chart. Migration `migrations/202612290014_horse_page_charts.sql` is not applied by deploy. Apply it with Actions → "Apply horse page charts migration". Until it is applied, charts still answer from stored results and FormFav, and the cache write is skipped.
+
+To roll this back, leave `FEATURE_HORSE_PAGE_HISTORY_1223` unset or set it to `off`, then deploy `a82c3d1`. If the migration was applied, drop the chart cache only with `migrations/202612290014_horse_page_charts.down.sql` after that API is gone.
+
 # Stayblz AI listing form fields and Feed draft speed
 
 Pre-merge `main` is `efbcecd6435d2252d40cf8e0a4fa65c237a91eb4`. `POST /api/ai/listing` reads flat and nested Marketplace form fields, overlays them on a visible horse record, and writes a draft from those facts. Feed drafts use a fast Gemini call with thinking off and stop at 12 seconds. `POST /api/ai/feed-draft` is the same writer. No migration.

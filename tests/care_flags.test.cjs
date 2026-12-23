@@ -93,6 +93,7 @@ test("switched-off features are hidden and the rest of a horse still works", asy
     hipAiPaywall: false,
     paywallWinback: false,
     horseAiFill: false,
+    horsePageHistory1223: false,
   });
   const { stableInventoryCardsOn } = require("../dist/lib/features");
   process.env.FEATURE_STABLE_INVENTORY_CARDS = "ON";

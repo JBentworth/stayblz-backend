@@ -26,6 +26,9 @@ import {
   readGeminiCareerState,
 } from "./geminiCareerHistory";
 import { horseWebPriceCents } from "./horseWebBilling";
+import { horsePageHistory1223On } from "./features";
+import { horsePageSex, loadHorsePageDetail, type FormFavCareer, type HorsePageSex } from "./horsePageDetail";
+import { chartFromHistoryRace, chartPath, type PublicRaceChart } from "./horsePageChart";
 
 export type RaceStatus = "finished" | "entered" | "scratched";
 export type VideoKind = "race_replay" | "race_clip";
@@ -70,6 +73,8 @@ export type HistoryRace = {
   source: string | null;
   weight: string | null;
   postPosition: number | null;
+  chart?: PublicRaceChart | null;
+  chartPath?: string | null;
 };
 
 export type CareerStats = {
@@ -92,6 +97,8 @@ export type PublicHorseHistory = {
   sources: string[];
   canBackfillWithWeb: boolean;
   webBackfillPriceCents: number;
+  sex?: HorsePageSex | null;
+  formfavCareer?: FormFavCareer | null;
 };
 
 type Row = Record<string, unknown>;
@@ -682,7 +689,7 @@ export async function loadPublicHorseHistory(codeRaw: string, nameRaw: string): 
     sex: text(racing.horse?.sex, 20) ?? text(profile?.sex, 20),
     foalYear: int(racing.horse?.foaled_year),
   });
-  return {
+  const body: PublicHorseHistory = {
     code,
     name,
     races,
@@ -701,6 +708,26 @@ export async function loadPublicHorseHistory(codeRaw: string, nameRaw: string): 
     }),
     webBackfillPriceCents: webPrice,
   };
+  if (!horsePageHistory1223On()) return body;
+  const detail = await loadHorsePageDetail(code, name);
+  body.sex = detail.sex ?? horsePageSex(racing.horse?.sex) ?? horsePageSex(profile?.sex);
+  body.formfavCareer = detail.formfavCareer;
+  if (detail.formfavCareer?.starts && (!body.careerStats || detail.formfavCareer.starts > body.careerStats.starts)) {
+    body.careerStats = {
+      starts: detail.formfavCareer.starts,
+      wins: detail.formfavCareer.wins ?? body.careerStats?.wins ?? 0,
+      places: detail.formfavCareer.places ?? body.careerStats?.places ?? 0,
+      shows: detail.formfavCareer.shows ?? body.careerStats?.shows ?? 0,
+      earnings: body.careerStats?.earnings ?? null,
+      source: "formfav",
+    };
+  }
+  if (detail.formfavCareer && !body.sources.includes("formfav")) body.sources = [...body.sources, "formfav"];
+  for (const race of body.races) {
+    race.chart = chartFromHistoryRace(code, name, race);
+    race.chartPath = chartPath(code, name, race);
+  }
+  return body;
 }
 
 export async function careerStatsFor(code: string, name: string): Promise<CareerStats | null> {

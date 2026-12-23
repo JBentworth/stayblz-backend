@@ -31,6 +31,8 @@ import {
 import { loadClaimValueProfile } from "../lib/claimValueProfile";
 import { fillRaceDataHeader } from "../lib/publicHorseCard";
 import { loadPublicHorseHistory } from "../lib/publicHorseHistory";
+import { horsePageHistory1223On } from "../lib/features";
+import { loadPublicRaceChart } from "../lib/horsePageChart";
 import { BillingError, sendBillingError } from "../lib/billing/errors";
 import { horseWebReturnTo } from "../lib/horseWebBilling";
 import { backfillCareerWithGemini } from "../lib/geminiCareerHistory";
@@ -108,6 +110,11 @@ router.get(
     res.set("Cache-Control", "public, max-age=60");
     const body = cardJson(card, refOf(req)) as Record<string, unknown>;
     body.photo = filled.photo;
+    if (horsePageHistory1223On() && card.formfavCode && card.name) {
+      const history = await loadPublicHorseHistory(card.formfavCode, card.name).catch(() => null);
+      if (history?.sex) body.sex = history.sex;
+      if (history?.careerStats) body.careerStats = history.careerStats;
+    }
     const value = await loadClaimValueProfile({ horseId: req.params.id, horseName: card.name }).catch(() => null);
     if (value?.stored) body.claimValue = value;
     res.json(body);
@@ -213,6 +220,11 @@ export const racingHorseShare = [
     res.set("Cache-Control", "public, max-age=60");
     const body = cardJson(filled.card, refOf(req)) as Record<string, unknown>;
     body.photo = filled.photo;
+    if (horsePageHistory1223On() && filled.card.formfavCode && filled.card.name) {
+      const history = await loadPublicHorseHistory(filled.card.formfavCode, filled.card.name).catch(() => null);
+      if (history?.sex) body.sex = history.sex;
+      if (history?.careerStats) body.careerStats = history.careerStats;
+    }
     res.json(body);
   }),
 ] as const;
@@ -228,6 +240,38 @@ export const racingHorseHistory = [
     if (!history) return res.status(400).json({ error: "Choose gallops or harness and a horse name." });
     res.set("Cache-Control", "public, max-age=60");
     res.json(history);
+  }),
+] as const;
+
+/** GET /api/public/racing-horses/history/chart?code=&name=&date=&track=&race= — in-app chart. Flag off is 404. */
+export const racingHorseHistoryChart = [
+  readLimit,
+  asyncRoute(async (req: Request, res: Response) => {
+    if (!horsePageHistory1223On()) return res.status(404).json({ error: "Route not found.", code: "route_not_found" });
+    const code = typeof req.query.code === "string" ? req.query.code : "";
+    const name = typeof req.query.name === "string" ? req.query.name : "";
+    const date = typeof req.query.date === "string" ? req.query.date : "";
+    const track = typeof req.query.track === "string" ? req.query.track : "";
+    const raceRaw = typeof req.query.race === "string" ? Number(req.query.race) : NaN;
+    const raceNumber = Number.isInteger(raceRaw) ? raceRaw : null;
+    if (!code.trim() || !name.trim() || !date.trim()) return res.status(400).json({ error: "Choose a race code, a horse name, and a race date." });
+    const history = await loadPublicHorseHistory(code, name);
+    if (!history) return res.status(400).json({ error: "Choose gallops or harness and a horse name." });
+    const race =
+      history.races.find((row) => row.date === date.slice(0, 10) && (raceNumber == null || row.raceNumber === raceNumber) && (!track || (row.track ?? "").toLowerCase() === track.toLowerCase())) ??
+      history.races.find((row) => row.date === date.slice(0, 10) && (raceNumber == null || row.raceNumber === raceNumber)) ??
+      null;
+    const chart = await loadPublicRaceChart({
+      code: history.code,
+      name: history.name,
+      date,
+      track: track || race?.track || null,
+      raceNumber: raceNumber ?? race?.raceNumber ?? null,
+      race,
+    });
+    if (!chart) return res.status(404).json({ error: "That race chart isn't available." });
+    res.set("Cache-Control", "public, max-age=60");
+    res.json(chart);
   }),
 ] as const;
 
