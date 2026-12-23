@@ -1,8 +1,14 @@
 # Horse profile sale catalog match confirm, dismiss, and linking
 
-Pre-merge `main` on 2026-12-23 was `35c32ee358bc2bb2f5c2f08cbed684466a3c672c`. Confirming a catalog hip now checks that the caller owns that horse id, or is an admin or superadmin. `POST /api/catalog-hips/:id/confirm` still accepts `{ horseId }` and also `{ horseId, accept: false }` to dismiss. Horse-scoped routes are `POST /api/horses/:horseId/catalog-hips/:hipId/confirm`, `.../dismiss`, `.../unlink`, and `DELETE /api/horses/:horseId/catalog-hips/:hipId`. Dismissed hips stay out of active suggestions. The owner can read them in `dismissed`, or with `?includeDismissed=1`. A confirmed hip appears on `GET /api/horses/:id/catalog-pages` with the sale facts that are on file. Migration `migrations/202612290012_catalog_hip_suggestion_horse.sql` drops the racing-horse-only foreign key on `auction_hip_suggestions.horse_id` so a community horse id can be saved. Deploy does not apply it. Until it is applied, confirming a racing horse still saves, and confirming a community horse fails in the database.
+Pre-merge `main` on 2026-12-23 was `fc1301f7fd1a032271197055447d4de5eea1afd7`. Confirming a catalog hip now checks that the caller owns that horse id, or is an admin or superadmin. `POST /api/catalog-hips/:id/confirm` still accepts `{ horseId }` and also `{ horseId, accept: false }` to dismiss. Horse-scoped routes are `POST /api/horses/:horseId/catalog-hips/:hipId/confirm`, `.../dismiss`, `.../unlink`, and `DELETE /api/horses/:horseId/catalog-hips/:hipId`. Dismissed hips stay out of active suggestions. The owner can read them in `dismissed`, or with `?includeDismissed=1`. A confirmed hip appears on `GET /api/horses/:id/catalog-pages` with the sale facts that are on file. Migration `migrations/202612290012_catalog_hip_suggestion_horse.sql` drops the racing-horse-only foreign key on `auction_hip_suggestions.horse_id` so a community horse id can be saved. Deploy does not apply it. Until it is applied, confirming a racing horse still saves, and confirming a community horse fails in the database.
 
-To roll this back, deploy `35c32ee358bc2bb2f5c2f08cbed684466a3c672c`. If the migration was applied, restore the old foreign key only with `migrations/202612290012_catalog_hip_suggestion_horse.down.sql` after that API is gone, and only after any community-horse match rows are cleared.
+To roll this back, deploy `fc1301f7fd1a032271197055447d4de5eea1afd7`. If the migration was applied, restore the old foreign key only with `migrations/202612290012_catalog_hip_suggestion_horse.down.sql` after that API is gone, and only after any community-horse match rows are cleared.
+
+# Add Horse AI Fill About descriptions
+
+Pre-merge `main` is `35c32ee358bc2bb2f5c2f08cbed684466a3c672c`. `POST /api/horses/ai-fill` keeps a verified About bio up to 1,200 characters. A longer bio is trimmed at a sentence or whole word, never mid-word. The prompt asks for a 2 to 4 sentence racing and pedigree write-up from verified facts only. The saved horse `description` column already allows 4,000 characters. No migration.
+
+To roll this back, deploy `35c32ee358bc2bb2f5c2f08cbed684466a3c672c`. Leave `FEATURE_HORSE_AI_FILL` as it is unless the whole Add Horse AI Fill feature should be hidden.
 
 # Stayblz AI listing and update writer
 
