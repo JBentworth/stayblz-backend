@@ -130,10 +130,39 @@ type Row = Record<string, unknown>;
 
 let fetcher: Fetcher | null = null;
 const inflight = new Map<string, Promise<void>>();
+const enrichInflight = new Map<string, Promise<void>>();
+const enrichAttempted = new Map<string, number>();
+const refreshStarted = new Map<string, number>();
+const ENRICH_COOLDOWN_MS = 30 * 60_000;
+
+function refreshTimeoutMs() {
+  const raw = Number(process.env.SPORTING_LIFE_REFRESH_TIMEOUT_MS);
+  return Number.isFinite(raw) && raw > 0 ? raw : 15_000;
+}
 
 export function setSportingLifeFetch(fn: Fetcher | null) {
   fetcher = fn;
   inflight.clear();
+  enrichInflight.clear();
+  enrichAttempted.clear();
+  refreshStarted.clear();
+}
+
+function careerRefreshing(horseKey: string) {
+  const started = refreshStarted.get(horseKey);
+  if (started != null && Date.now() - started >= refreshTimeoutMs()) {
+    inflight.delete(horseKey);
+    enrichInflight.delete(horseKey);
+    refreshStarted.delete(horseKey);
+    return false;
+  }
+  const busy = inflight.has(horseKey) || enrichInflight.has(horseKey);
+  if (!busy) refreshStarted.delete(horseKey);
+  return busy;
+}
+
+function markRefresh(horseKey: string) {
+  if (!refreshStarted.has(horseKey)) refreshStarted.set(horseKey, Date.now());
 }
 
 function liveEnabled() {
@@ -812,10 +841,35 @@ async function runSync(horseKey: string, horseName: string, hints: CareerLookupH
 function startSync(horseKey: string, horseName: string, hints: CareerLookupHints, breed: string | null) {
   const running = inflight.get(horseKey);
   if (running) return running;
+  markRefresh(horseKey);
   const work = runSync(horseKey, horseName, hints, breed).finally(() => {
     if (inflight.get(horseKey) === work) inflight.delete(horseKey);
   });
   inflight.set(horseKey, work);
+  const timer = setTimeout(() => {
+    if (inflight.get(horseKey) === work) inflight.delete(horseKey);
+  }, refreshTimeoutMs());
+  timer.unref?.();
+  return work;
+}
+
+function startEnrich(horseKey: string, horseName: string) {
+  const running = enrichInflight.get(horseKey);
+  if (running) return running;
+  const last = enrichAttempted.get(horseKey) ?? 0;
+  if (Date.now() - last < ENRICH_COOLDOWN_MS) return Promise.resolve();
+  markRefresh(horseKey);
+  const work = cachedStarts(horseKey)
+    .then((rows) => enrichStarts(horseName, rows))
+    .finally(() => {
+      enrichAttempted.set(horseKey, Date.now());
+      if (enrichInflight.get(horseKey) === work) enrichInflight.delete(horseKey);
+    });
+  enrichInflight.set(horseKey, work);
+  const timer = setTimeout(() => {
+    if (enrichInflight.get(horseKey) === work) enrichInflight.delete(horseKey);
+  }, refreshTimeoutMs());
+  timer.unref?.();
   return work;
 }
 
@@ -833,10 +887,8 @@ export async function ensureCareerHistory(input: {
   if (fresh) {
     if (cache.starts.length) {
       const needsEnrich = cache.starts.some((row) => row.sourceUrl && (!row.surface || !row.winnerTime));
-      if (needsEnrich) {
-        void enrichStarts(input.horseName, await cachedStarts(input.horseKey));
-      }
-      return { starts: cache.starts, refreshing: needsEnrich };
+      if (needsEnrich) startEnrich(input.horseKey, input.horseName);
+      return { starts: cache.starts, refreshing: careerRefreshing(input.horseKey) };
     }
     return { starts: cache.starts, refreshing: false };
   }
@@ -845,9 +897,9 @@ export async function ensureCareerHistory(input: {
     const waitMs = input.waitMs ?? FIRST_WAIT_MS;
     await Promise.race([work, new Promise((resolve) => setTimeout(resolve, waitMs))]);
     const next = await readCareerCache(input.horseKey);
-    return { starts: next.starts, refreshing: inflight.has(input.horseKey) };
+    return { starts: next.starts, refreshing: careerRefreshing(input.horseKey) };
   }
-  return { starts: cache.starts, refreshing: true };
+  return { starts: cache.starts, refreshing: careerRefreshing(input.horseKey) };
 }
 
 export function careerSyncInflight(horseKey: string) {

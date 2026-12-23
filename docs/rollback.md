@@ -1,6 +1,6 @@
 # Horse page chart cache horse fields
 
-Live `main` is `3be72059ab93`. `GET /api/public/racing-horses/history/chart` now caches finish order, times, and other race-level fields by race, then fills `horseName`, `finishPosition`, and the `horse` line from the requested horse. Older cache rows that stored the first horse under the race key are ignored for those horse fields. No migration.
+Live `main` is `3be72059ab93`. `GET /api/public/racing-horses/history/chart` now caches finish order, times, and other race-level fields by race, then fills `horseName`, `finishPosition`, and the `horse` line from the requested horse. Older cache rows that stored the first horse under the race key are ignored for those horse fields. `historyRefreshing` clears when Sporting Life refresh finishes or times out. A chart without a full finish order returns `Chart unavailable.` No migration.
 
 To roll this chart-cache fix back, deploy `3be72059ab93`. The full horse-page revert is PR #283 and stays unmerged unless that fallback is chosen. The pre-#282 live version was `df09189dd311`.
 

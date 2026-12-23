@@ -6,7 +6,8 @@
  */
 import { supabase } from "./supabase";
 import { schemaMissing, warnOnce } from "./schemaGap";
-import { race as formFavRace } from "./formFav";
+import { meetings as formFavMeetings, race as formFavRace } from "./formFav";
+import { horseKey } from "./formFavIndex";
 import { canonicalTrack } from "./trackNames";
 import { trackTimezone } from "./trackTimezone";
 import { normalizeTrackKey } from "./sportingLifeHistory";
@@ -109,6 +110,24 @@ function chartKey(code: string, date: string, track: string | null, raceNumber: 
 
 function trackSlug(track: string | null) {
   return canonicalTrack(track)?.key ?? (track ? fold(track).replace(/ /g, "-") : "");
+}
+
+function usableRaceNumber(raceNumber: number | null | undefined) {
+  return typeof raceNumber === "number" && Number.isInteger(raceNumber) && raceNumber >= 1 ? raceNumber : null;
+}
+
+function fullFinishOrder(chart: { finishOrder: ChartRunner[]; fieldSize: number | null }) {
+  if (chart.finishOrder.length > 1) return true;
+  return chart.finishOrder.length === 1 && chart.fieldSize === 1;
+}
+
+function horseInOrder(order: unknown, horseName: string) {
+  if (!Array.isArray(order)) return false;
+  return order.some((item) => {
+    if (!item || typeof item !== "object") return false;
+    const name = text((item as Row).name ?? (item as Row).horse, 120);
+    return !!name && fold(name) === fold(horseName);
+  });
 }
 
 async function quiet<T>(read: () => PromiseLike<{ data: T | null; error: { code?: string; message?: string } | null }>): Promise<T | null> {
@@ -269,7 +288,7 @@ function fromFormFav(body: Awaited<ReturnType<typeof formFavRace>>, code: "gallo
     })
     .filter((item): item is ChartRunner => !!item)
     .sort((a, b) => (a.finish ?? 99) - (b.finish ?? 99));
-  if (!order.length && !race) return null;
+  if (!order.length) return null;
   const horse = horseLine(order, horseName, race);
   const sectionals = results?.sectionals && typeof results.sectionals === "object" ? (results.sectionals as Row) : null;
   const fractions = Array.isArray(sectionals?.fractions)
@@ -293,7 +312,7 @@ function fromFormFav(body: Awaited<ReturnType<typeof formFavRace>>, code: "gallo
     finalTime: text(sectionals?.officialTime, 40) ?? text(sectionals?.time, 40) ?? race?.finalTime ?? null,
     winnerTime: race?.winnerTime ?? text(sectionals?.officialTime, 40),
     fractions: fractions.filter(Boolean).slice(0, 12),
-    finishOrder: order.length ? order : horse ? [horse] : [],
+    finishOrder: order,
     horse,
     source: "formfav",
     chartUrl: race?.chartUrl ?? null,
@@ -348,36 +367,105 @@ async function writeCached(chart: RaceChartCache) {
   );
 }
 
-async function storedArchive(date: string, track: string | null, raceNumber: number | null, code: string): Promise<Row | null> {
-  if (!raceNumber) return null;
+function trackMatches(row: Row, track: string | null) {
   const slug = trackSlug(track);
-  const rows = await quiet<Row[]>(() =>
-    supabase
-      .from("results_archive_races")
-      .select("race_date,track_slug,track_name,code,race_number,distance,surface,track_condition,race_class,purse,fractional_splits,final_time,starters,finishing_order,chart_url,source")
-      .eq("race_date", date)
-      .eq("race_number", raceNumber)
-      .eq("code", code)
-      .limit(20),
-  );
   const wanted = normalizeTrackKey(track) || fold(track ?? "");
-  return (
-    (rows ?? []).find((row) => {
-      const names = [row.track_slug, row.track_name].map((value) => normalizeTrackKey(text(value)) || fold(String(value ?? "")));
-      return names.includes(wanted) || (slug && names.includes(slug));
-    }) ?? null
-  );
+  const names = [row.track_slug, row.track_name, row.slug, row.track].map((value) => normalizeTrackKey(text(value)) || fold(String(value ?? "")));
+  return names.includes(wanted) || (!!slug && names.includes(slug));
 }
 
-async function liveFormFav(code: "gallops" | "harness", date: string, track: string | null, raceNumber: number | null) {
+async function storedArchive(date: string, track: string | null, raceNumber: number | null, code: string, horseName: string): Promise<Row | null> {
   const slug = trackSlug(track);
-  if (!slug || !raceNumber) return null;
+  const query = supabase
+    .from("results_archive_races")
+    .select("race_date,track_slug,track_name,code,race_number,distance,surface,track_condition,race_class,purse,fractional_splits,final_time,starters,finishing_order,chart_url,source")
+    .eq("race_date", date)
+    .eq("code", code)
+    .limit(40);
+  const rows = await quiet<Row[]>(() => (raceNumber ? query.eq("race_number", raceNumber) : query));
+  const matched = (rows ?? []).filter((row) => trackMatches(row, track) || (slug && trackMatches(row, slug)));
+  if (raceNumber) return matched[0] ?? null;
+  return matched.find((row) => horseInOrder(row.finishing_order, horseName)) ?? null;
+}
+
+async function storedFormFavRace(date: string, track: string | null, raceNumber: number | null, code: string, horseName: string) {
+  const horse = await quiet<Row>(() =>
+    supabase.from("formfav_horses").select("id").eq("horse_key", horseKey(horseName, code)).maybeSingle(),
+  );
+  if (!horse?.id) return null;
+  const starts = await quiet<Row[]>(() =>
+    supabase.from("formfav_starts").select("race_id,horse_id").eq("horse_id", horse.id).limit(80),
+  );
+  const raceIds = (starts ?? []).map((row) => row.race_id).filter(Boolean);
+  if (!raceIds.length) return null;
+  const races = await quiet<Row[]>(() =>
+    supabase
+      .from("formfav_races")
+      .select("id,race_date,code,slug,track,country,race_number")
+      .in("id", raceIds)
+      .eq("race_date", date)
+      .eq("code", code)
+      .limit(40),
+  );
+  const matched = (races ?? []).filter((row) => trackMatches(row, track));
+  const row = raceNumber ? matched.find((item) => int(item.race_number) === raceNumber) ?? matched[0] : matched[0];
+  if (!row) return null;
+  return { raceNumber: usableRaceNumber(int(row.race_number)), country: text(row.country, 8), slug: text(row.slug, 80) };
+}
+
+async function liveFormFav(
+  code: "gallops" | "harness",
+  date: string,
+  track: string | null,
+  raceNumber: number | null,
+  horseName: string,
+  countryHint: string | null,
+) {
+  const slug = trackSlug(track);
+  if (!slug) return null;
   const timezone = trackTimezone(slug);
-  for (const country of ["us", "ca"] as const) {
+  let race = usableRaceNumber(raceNumber);
+  const countries = [...new Set([countryHint, "us", "ca", "gb", "ire", "fr"].filter((value): value is string => !!value))];
+  if (!race) {
+    for (const zone of [timezone, "Europe/Paris", "Europe/Dublin", "America/New_York"]) {
+      try {
+        const dayCard = await formFavMeetings({ from: date, to: date, raceCodes: [code], countries, timezones: [zone] });
+        const meeting = (dayCard.meetings ?? []).find((item) => trackMatches({ track: item.track, slug: item.slug }, track));
+        if (!meeting) continue;
+        const races = Array.isArray(meeting.races) ? meeting.races : [];
+        for (const item of races.slice(0, 16)) {
+          const number = usableRaceNumber(int((item as Row).number) ?? int((item as Row).raceNumber));
+          if (!number) continue;
+          try {
+            const body = await formFavRace({
+              date,
+              track: text(meeting.slug, 80) || slug,
+              race: number,
+              raceCode: code,
+              country: text(meeting.country, 8) || countries[0],
+              timezone: zone,
+            });
+            const packed = body as { results?: Row | null; form?: Row | null };
+            const names = [
+              ...(Array.isArray(packed.results?.placings) ? packed.results!.placings : []),
+              ...(Array.isArray(packed.form?.runners) ? packed.form!.runners : []),
+            ];
+            if (horseInOrder(names, horseName)) return body;
+          } catch {
+            /* Try the next race on this card. */
+          }
+        }
+      } catch {
+        /* Try the next timezone. */
+      }
+    }
+    return null;
+  }
+  for (const country of countries) {
     try {
-      return await formFavRace({ date, track: slug, race: raceNumber, raceCode: code, country, timezone });
+      return await formFavRace({ date, track: slug, race, raceCode: code, country, timezone });
     } catch {
-      /* Try the other country, then fall back to the stored race line. */
+      /* Try the next country FormFav may file this track under. */
     }
   }
   return null;
@@ -408,27 +496,31 @@ export async function loadPublicRaceChart(input: {
   const name = input.name.trim().replace(/\s+/g, " ");
   if (!code || !date || !name) return null;
   const race = input.race ?? null;
-  const cached = await readCached(code, date, input.track, input.raceNumber);
-  if (cached) return personalizeChart(cached, name, race);
-  const archive = await storedArchive(date, input.track, input.raceNumber, code);
+  let raceNumber = usableRaceNumber(input.raceNumber) ?? usableRaceNumber(race?.raceNumber ?? null);
+  const archiveHit = await storedArchive(date, input.track, raceNumber, code, name);
+  if (!raceNumber) raceNumber = usableRaceNumber(int(archiveHit?.race_number));
+  const storedForm = await storedFormFavRace(date, input.track, raceNumber, code, name);
+  if (!raceNumber) raceNumber = storedForm?.raceNumber ?? null;
+  const cached = await readCached(code, date, input.track, raceNumber);
+  if (cached && fullFinishOrder(cached)) return personalizeChart(cached, name, race);
+  const archive = archiveHit ?? (await storedArchive(date, input.track, raceNumber, code, name));
   if (archive) {
     const chart = fromArchive(archive, code, name, race);
     const stored = chart ? raceLevelChart(chart) : null;
-    if (chart && stored) {
+    if (chart && stored && fullFinishOrder(stored)) {
       await writeCached(stored);
       return personalizeChart(stored, name, race);
     }
   }
-  const live = await liveFormFav(code, date, input.track, input.raceNumber);
+  const live = await liveFormFav(code, date, input.track, raceNumber, name, storedForm?.country ?? null);
   if (live) {
     const chart = fromFormFav(live, code, name, race);
     const stored = chart?.date ? raceLevelChart(chart) : null;
-    if (chart && stored) {
+    if (chart && stored && fullFinishOrder(stored)) {
       await writeCached(stored);
       return personalizeChart(stored, name, race);
     }
   }
-  if (race) return thinChart(code, name, race);
   return null;
 }
 
