@@ -1,8 +1,14 @@
 # Horse profile sale catalog match confirm, dismiss, and linking
 
-Pre-merge `main` on 2026-12-23 was `fc1301f7fd1a032271197055447d4de5eea1afd7`. Confirming a catalog hip now checks that the caller owns that horse id, or is an admin or superadmin. `POST /api/catalog-hips/:id/confirm` still accepts `{ horseId }` and also `{ horseId, accept: false }` to dismiss. Horse-scoped routes are `POST /api/horses/:horseId/catalog-hips/:hipId/confirm`, `.../dismiss`, `.../unlink`, and `DELETE /api/horses/:horseId/catalog-hips/:hipId`. Dismissed hips stay out of active suggestions. The owner can read them in `dismissed`, or with `?includeDismissed=1`. A confirmed hip appears on `GET /api/horses/:id/catalog-pages` with the sale facts that are on file. Migration `migrations/202612290012_catalog_hip_suggestion_horse.sql` drops the racing-horse-only foreign key on `auction_hip_suggestions.horse_id` so a community horse id can be saved. Deploy does not apply it. Until it is applied, confirming a racing horse still saves, and confirming a community horse fails in the database.
+Pre-merge `main` on 2026-12-23 was `5e78e04a0880c1fce2349e6ac52f027569b00fff`. Confirming a catalog hip now checks that the caller owns that horse id, or is an admin or superadmin. `POST /api/catalog-hips/:id/confirm` still accepts `{ horseId }` and also `{ horseId, accept: false }` to dismiss. Horse-scoped routes are `POST /api/horses/:horseId/catalog-hips/:hipId/confirm`, `.../dismiss`, `.../unlink`, and `DELETE /api/horses/:horseId/catalog-hips/:hipId`. Dismissed hips stay out of active suggestions. The owner can read them in `dismissed`, or with `?includeDismissed=1`. A confirmed hip appears on `GET /api/horses/:id/catalog-pages` with the sale facts that are on file. Migration `migrations/202612290012_catalog_hip_suggestion_horse.sql` drops the racing-horse-only foreign key on `auction_hip_suggestions.horse_id` so a community horse id can be saved. Deploy does not apply it. Until it is applied, confirming a racing horse still saves, and confirming a community horse fails in the database.
 
-To roll this back, deploy `fc1301f7fd1a032271197055447d4de5eea1afd7`. If the migration was applied, restore the old foreign key only with `migrations/202612290012_catalog_hip_suggestion_horse.down.sql` after that API is gone, and only after any community-horse match rows are cleared.
+To roll this back, deploy `5e78e04a0880c1fce2349e6ac52f027569b00fff`. If the migration was applied, restore the old foreign key only with `migrations/202612290012_catalog_hip_suggestion_horse.down.sql` after that API is gone, and only after any community-horse match rows are cleared.
+
+# Marketplace Facebook Share Pack (Phase 1)
+
+Pre-merge `main` is `fc1301f7fd1a032271197055447d4de5eea1afd7`. Signed-out visitors can read an active listing at `GET /api/public/marketplace/listings/:id`. `GET /api/share/marketplace/:id` returns Open Graph HTML for Facebook and other crawlers, then sends a person to `https://stayblz-app.com/marketplace/:id`. Seller email, phone, billing, documents, and account id stay off those answers. Browse, inquiries, saves, and edits stay signed in. No migration.
+
+To roll this back, deploy `fc1301f7fd1a032271197055447d4de5eea1afd7`.
 
 # Add Horse AI Fill About descriptions
 
