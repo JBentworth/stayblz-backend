@@ -11,6 +11,7 @@ import { featureOn } from '../lib/features';
 import { searchCatalog } from '../lib/auction/catalogSearch';
 import { moneyAmount, presentRaceMoney } from '../lib/raceMoney';
 import { publicNote, stripWorkoutNotes } from '../lib/publicNotes';
+import { ratesFromRecord } from '../lib/publicHorseFacts';
 
 const router = Router();
 export const kinds = [
@@ -438,14 +439,37 @@ function decorateStarts(body: Json): Json {
   if (horse && horse.breed === 'thoroughbred' && history.some((row: Json) => row && row.breed === 'quarter_horse')) {
     horse.breed = 'quarter_horse';
   }
+  if (horse && typeof horse === 'object') {
+    const foalYear = typeof horse.foaled === 'number' ? horse.foaled : null;
+    horse.foalYear = foalYear;
+    horse.age = foalYear ? new Date().getUTCFullYear() - foalYear : null;
+    horse.about = null;
+    const latest = Array.isArray(body.starts) ? body.starts.find((start: Json) => start?.trainer?.name) : null;
+    horse.trainer = latest?.trainer?.name ?? horse.trainer ?? null;
+  }
+  const stats = body.stats && typeof body.stats === 'object' ? { ...body.stats } : body.stats;
+  if (stats && typeof stats === 'object' && horse) {
+    const rates = ratesFromRecord(stats.starts, stats.wins, stats.places, stats.shows);
+    stats.winRate = rates.winRate;
+    stats.inTheMoneyPct = rates.inTheMoneyPct;
+  }
   const workouts = Array.isArray(body.workouts) ? body.workouts.map((row: Json) => stripWorkoutNotes(row && typeof row === 'object' ? row : {})) : body.workouts;
-  if (!Array.isArray(body.starts)) return { ...body, horse, workouts };
+  const historyRows = history.map((row: Json) =>
+    row && typeof row === 'object'
+      ? { ...row, raceName: row.name ?? row.raceName ?? null, raceNumber: row.race ?? row.raceNumber ?? null, earnings: row.earnings ?? null }
+      : row,
+  );
+  if (!Array.isArray(body.starts)) return { ...body, horse, stats, workouts, history: historyRows };
   return {
     ...body,
     horse,
+    stats,
     workouts,
+    history: historyRows,
     starts: body.starts.map((start: Json) => ({
       ...start,
+      raceNumber: start.race ?? start.raceNumber ?? null,
+      earnings: start.earnings ?? null,
       ...presentRaceMoney({
         purse: start.purse,
         currency: start.currency,

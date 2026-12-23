@@ -53,6 +53,10 @@ function sourceOf(req: Request) {
   return typeof source === "string" ? source : null;
 }
 
+function viewerOf(req: Request) {
+  return (req as AuthenticatedRequest).user?.id ?? null;
+}
+
 export function cardJson(card: HorseCard, ref: string | null) {
   return {
     id: card.id,
@@ -74,6 +78,10 @@ export function cardJson(card: HorseCard, ref: string | null) {
     places: card.top3,
     earnings: card.earnings,
     earningsCents: card.earnings == null ? null : card.earnings * 100,
+    shows: card.shows ?? null,
+    winRate: card.winRate ?? null,
+    inTheMoneyPct: card.inTheMoneyPct ?? null,
+    about: card.about ?? null,
     top3: card.top3,
     recentRaces: card.recentRaces,
     logCount: card.statsWindow === "career" ? card.starts : card.recentRaces,
@@ -89,12 +97,12 @@ export function cardJson(card: HorseCard, ref: string | null) {
 }
 
 export async function sendHorseCard(req: Request, res: Response) {
-  const loaded = await publicHorse(req.params.id, refOf(req));
+  const loaded = await publicHorse(req.params.id, refOf(req), viewerOf(req));
   if (!loaded) return missing(res);
   const card = loaded.source === "race_data" ? (await fillRaceDataHeader(loaded)).card : loaded;
   const page = horseShareUrl(card.id, refOf(req), sourceOf(req));
   res.setHeader("Content-Type", "text/html; charset=utf-8");
-  res.setHeader("Cache-Control", "public, max-age=300");
+  res.setHeader("Cache-Control", viewerOf(req) ? "private, max-age=60" : "public, max-age=300");
   res.setHeader("X-Content-Type-Options", "nosniff");
   res.send(horseCardHtml(card, page));
 }
@@ -102,18 +110,33 @@ export async function sendHorseCard(req: Request, res: Response) {
 router.get(
   "/:id/share",
   readLimit,
+  optionalAuth,
   asyncRoute(async (req, res) => {
-    const loaded = await publicHorse(req.params.id, refOf(req));
+    const loaded = await publicHorse(req.params.id, refOf(req), viewerOf(req));
     if (!loaded) return missing(res);
     const filled = loaded.source === "race_data" ? await fillRaceDataHeader(loaded) : { card: loaded, photo: null };
     const card = filled.card;
-    res.set("Cache-Control", "public, max-age=60");
+    res.set("Cache-Control", viewerOf(req) ? "private, max-age=60" : "public, max-age=60");
     const body = cardJson(card, refOf(req)) as Record<string, unknown>;
     body.photo = filled.photo;
     if (horsePageHistory1223On() && card.formfavCode && card.name) {
       const history = await loadPublicHorseHistory(card.formfavCode, card.name).catch(() => null);
       if (history?.sex) body.sex = history.sex;
       if (history?.careerStats) body.careerStats = history.careerStats;
+      if (history) {
+        body.breed = history.breed || body.breed;
+        body.age = history.age ?? body.age;
+        body.foalYear = history.foalYear ?? body.foalYear;
+        body.color = history.color || body.color;
+        body.sire = history.sire || body.sire;
+        body.dam = history.dam || body.dam;
+        body.damSire = history.damSire || body.damSire;
+        body.trainer = history.trainer || body.trainer;
+        body.about = history.about ?? body.about ?? null;
+        body.shows = history.careerStats?.shows ?? body.shows ?? null;
+        body.winRate = history.winRate ?? body.winRate ?? null;
+        body.inTheMoneyPct = history.inTheMoneyPct ?? body.inTheMoneyPct ?? null;
+      }
     }
     const value = await loadClaimValueProfile({ horseId: req.params.id, horseName: card.name }).catch(() => null);
     if (value?.stored) body.claimValue = value;
@@ -121,7 +144,7 @@ router.get(
   }),
 );
 
-router.get("/:id/card", readLimit, asyncRoute(sendHorseCard));
+router.get("/:id/card", readLimit, optionalAuth, asyncRoute(sendHorseCard));
 
 router.get(
   "/:id/claim-value",
@@ -206,24 +229,39 @@ router.post(
   }),
 );
 
-export const horsePage = [readLimit, asyncRoute(sendHorseCard)] as const;
+export const horsePage = [readLimit, optionalAuth, asyncRoute(sendHorseCard)] as const;
 
 /** GET /api/public/racing-horses/share?code=&name= — a race-data horse when the id is not a uuid. */
 export const racingHorseShare = [
   readLimit,
+  optionalAuth,
   asyncRoute(async (req: Request, res: Response) => {
     const code = typeof req.query.code === "string" ? req.query.code : "";
     const name = typeof req.query.name === "string" ? req.query.name : "";
-    const loaded = await publicRaceByName(code, name, refOf(req));
+    const loaded = await publicRaceByName(code, name, refOf(req), viewerOf(req));
     if (!loaded) return missing(res);
     const filled = await fillRaceDataHeader(loaded);
-    res.set("Cache-Control", "public, max-age=60");
+    res.set("Cache-Control", viewerOf(req) ? "private, max-age=60" : "public, max-age=60");
     const body = cardJson(filled.card, refOf(req)) as Record<string, unknown>;
     body.photo = filled.photo;
     if (horsePageHistory1223On() && filled.card.formfavCode && filled.card.name) {
       const history = await loadPublicHorseHistory(filled.card.formfavCode, filled.card.name).catch(() => null);
       if (history?.sex) body.sex = history.sex;
       if (history?.careerStats) body.careerStats = history.careerStats;
+      if (history) {
+        body.breed = history.breed || body.breed;
+        body.age = history.age ?? body.age;
+        body.foalYear = history.foalYear ?? body.foalYear;
+        body.color = history.color || body.color;
+        body.sire = history.sire || body.sire;
+        body.dam = history.dam || body.dam;
+        body.damSire = history.damSire || body.damSire;
+        body.trainer = history.trainer || body.trainer;
+        body.about = history.about ?? body.about ?? null;
+        body.shows = history.careerStats?.shows ?? body.shows ?? null;
+        body.winRate = history.winRate ?? body.winRate ?? null;
+        body.inTheMoneyPct = history.inTheMoneyPct ?? body.inTheMoneyPct ?? null;
+      }
     }
     res.json(body);
   }),

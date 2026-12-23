@@ -2,6 +2,7 @@ import { Router, type Request, type Response } from "express";
 import rateLimit from "express-rate-limit";
 import { featureGate, searchUpcomingEntries1223On } from "../lib/features";
 import { pageLimit, pageOffset, searchUpcomingEntries } from "../lib/searchUpcomingEntries";
+import { visibleCommunityHorseId } from "../lib/communityHorses";
 import { optionalAuth, requireAuth, type AuthenticatedRequest } from "../middleware/auth";
 import { asyncRoute } from "../middleware/asyncRoute";
 import { authLimit } from "../middleware/authLimits";
@@ -102,11 +103,20 @@ router.get(
     const q = queryText(req.query.q).trim();
     if (q.length < 2 || q.length > 80) return res.status(400).json({ error: "Type at least 2 characters." });
     try {
+      const userId = (req as AuthenticatedRequest).user?.id ?? null;
       const page = await searchUpcomingEntries(q, {
         limit: pageLimit(queryText(req.query.limit) || undefined),
         offset: pageOffset(queryText(req.query.offset) || undefined),
-        userId: (req as AuthenticatedRequest).user?.id ?? null,
+        userId,
       });
+      if (userId) {
+        page.results = await Promise.all(
+          page.results.map(async (horse) => {
+            const communityId = await visibleCommunityHorseId(userId, horse.code, horse.horseName).catch(() => null);
+            return communityId ? { ...horse, profilePath: `/community/horses/${communityId}` } : horse;
+          }),
+        );
+      }
       res.set("Cache-Control", "no-store");
       res.json(page);
     } catch {
