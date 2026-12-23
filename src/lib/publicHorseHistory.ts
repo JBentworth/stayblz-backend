@@ -22,6 +22,7 @@ import {
 import {
   canBackfillCareerWithWeb,
   geminiCareerTablesReady,
+  publishedCareerRaceNumber,
   readGeminiCareerState,
 } from "./geminiCareerHistory";
 import { horseWebPriceCents } from "./horseWebBilling";
@@ -246,8 +247,13 @@ function findMergeSlot(merged: Map<string, HistoryRace>, row: HistoryRace): stri
     return null;
   }
   const track = normalizeTrackKey(row.track) || foldTrackName(row.track ?? "");
-  const sameDay = [...merged.entries()].filter(([slot, race]) => race.date === row.date && (normalizeTrackKey(race.track) || foldTrackName(race.track ?? "")) === track);
-  return sameDay.length === 1 ? sameDay[0][0] : null;
+  const sameDay = [...merged.entries()].filter(([, race]) => race.date === row.date && (normalizeTrackKey(race.track) || foldTrackName(race.track ?? "")) === track);
+  if (sameDay.length === 1) return sameDay[0][0];
+  if (row.finishPosition != null) {
+    const sameFinish = sameDay.filter(([, race]) => race.finishPosition === row.finishPosition);
+    if (sameFinish.length === 1) return sameFinish[0][0];
+  }
+  return null;
 }
 
 export function mergeHistoryRows(rows: HistoryRace[]): HistoryRace[] {
@@ -270,7 +276,7 @@ export function careerStartToRace(start: CachedCareerStart, breed: string | null
   return emptyRace({
     date: start.raceDate,
     track: start.trackName,
-    raceNumber: start.raceNumber,
+    raceNumber: publishedCareerRaceNumber(start),
     status: "finished",
     finishPosition: start.finishPosition,
     fieldSize: start.fieldSize,

@@ -1,3 +1,9 @@
+# Gemini career-history parser and retry
+
+Pre-merge base is current `main`. `POST /api/public/racing-horses/history/backfill` keeps grounded Gemini starts whose public pages published date, track, and finish, including Sporting Life-style dates and summaries with no race number. A pre-fix `not_found` cache retries once after deploy. A lookup that stores no verified starts is not charged. No migration.
+
+To roll this back, deploy the previous API. Cached `gemini_web` rows and `horse_career_gemini_state` stay in place. A rollback does not delete those rows.
+
 # Public career race history Gemini fallback
 
 Pre-merge base is current `main`. `GET /api/public/racing-horses/history` still merges FormFav and Sporting Life career starts, and now also serves cached `gemini_web` rows. Gemini runs only on signed-in `POST /api/public/racing-horses/history/backfill` after the `$0.10` horse web lookup card and approval. Migrations `migrations/202612290010_horse_career_starts.sql` and `migrations/202612290011_horse_career_gemini.sql` are not applied by deploy. Apply them with Actions → "Apply horse career starts migration".
