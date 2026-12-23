@@ -220,8 +220,7 @@ async function quietRead<T>(
 
 function sleep(ms: number) {
   return new Promise<void>((resolve) => {
-    const timer = setTimeout(resolve, ms);
-    if (typeof timer.unref === "function") timer.unref();
+    setTimeout(resolve, ms);
   });
 }
 
@@ -966,21 +965,24 @@ async function fillMissingLastRaces(horses: SearchHorse[]) {
   const filled = await Promise.all(
     horses.map(async (horse) => {
       const bare = bareName(horse.horseName);
-      const [career, formHorses, racing] = await Promise.all([
+      const keys = [...new Set([horse.horseKey, horseKey(horse.horseName, horse.code), horseKey(bare, horse.code)])];
+      const [career, keyedHorses, namedHorses, racing] = await Promise.all([
         quiet<Row[]>(() =>
           supabase
             .from("horse_career_starts")
             .select("horse_name,race_date,track_name,race_number,trainer,finish_position")
-            .ilike("horse_name", `%${bare.replace(/[%_]/g, "")}%`)
+            .ilike("horse_name", `${bare.replace(/[%_]/g, "")}%`)
             .limit(12),
         ),
+        quiet<Row[]>(() => supabase.from("formfav_horses").select("id,horse_key,horse_name,last_date,code").in("horse_key", keys).limit(8)),
         quiet<Row[]>(() =>
-          supabase.from("formfav_horses").select("id,horse_name,last_date,code").ilike("horse_name", `%${bare.replace(/[%_]/g, "")}%`).limit(8),
+          supabase.from("formfav_horses").select("id,horse_key,horse_name,last_date,code").ilike("horse_name", `${bare.replace(/[%_]/g, "")}%`).limit(8),
         ),
         quiet<Row[]>(() =>
-          supabase.from("racing_horses").select("id,name,sex,foaled_year,sire,dam").ilike("name", `%${bare.replace(/[%_]/g, "")}%`).limit(8),
+          supabase.from("racing_horses").select("id,name,sex,foaled_year,sire,dam").ilike("name", `${bare.replace(/[%_]/g, "")}%`).limit(8),
         ),
       ]);
+      const formHorses = [...(keyedHorses ?? []), ...(namedHorses ?? [])];
       const careerHit = (career ?? [])
         .filter((row) => bareName(String(row.horse_name ?? "")) === bare && day(row.race_date) && day(row.race_date)! < todayUtc())
         .sort((a, b) => String(b.race_date ?? "").localeCompare(String(a.race_date ?? "")))[0];
@@ -1135,7 +1137,11 @@ async function collectLocalSources(query: string): Promise<{ hits: RawHit[]; com
   return current;
 }
 
-async function loadSearchHorses(query: string, userId: string | null): Promise<{ horses: SearchHorse[]; partial: boolean }> {
+async function loadSearchHorses(
+  query: string,
+  userId: string | null,
+  onProgress?: (snapshot: { horses: SearchHorse[]; partial: boolean }) => void,
+): Promise<{ horses: SearchHorse[]; partial: boolean }> {
   const cached = readPageCache(query);
   if (cached) return { horses: await markFollowed(cached, userId), partial: false };
   const key = pageCacheKey(query);
@@ -1149,6 +1155,7 @@ async function loadSearchHorses(query: string, userId: string | null): Promise<{
           const local = await collectLocalSources(query);
           let hits = local.hits;
           let partial = local.timedOut || local.pending > 0;
+          onProgress?.({ horses: groupHorses(hits), partial: true });
           const exact = hits.some((hit) => exactNameMatch(hit.horseName, query));
           if (!exact) {
             const fallbackJob = searchFormFavFallback(query);
@@ -1194,12 +1201,13 @@ export async function searchUpcomingEntries(
   const offset = pageOffset(opts.offset ?? 0);
   lastExternalSaveCount = 0;
   if (query.length < 2) return { query, limit, offset, total: 0, hasMore: false, partial: false, results: [] };
-  const deadline = withCap(
-    loadSearchHorses(query, opts.userId ?? null).catch(() => ({ horses: [] as SearchHorse[], partial: true })),
-    searchHardCapMs(),
-    { horses: [] as SearchHorse[], partial: true },
-  );
-  const loaded = await deadline;
+  const snapshot = { horses: [] as SearchHorse[], partial: true };
+  const work = loadSearchHorses(query, opts.userId ?? null, (progress) => {
+    snapshot.horses = progress.horses;
+    snapshot.partial = progress.partial;
+  }).catch(() => ({ horses: snapshot.horses, partial: true }));
+  const deadline = await withCap(work, searchHardCapMs(), snapshot);
+  const loaded = { value: deadline.timedOut ? { horses: snapshot.horses, partial: true } : deadline.value, timedOut: deadline.timedOut };
   const marked = loaded.value.horses;
   const results = marked.slice(offset, offset + limit);
   return {
