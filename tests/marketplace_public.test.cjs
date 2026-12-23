@@ -13,6 +13,7 @@ const { marketplaceFiles } = require("../dist/lib/marketplaceMedia");
 const { withoutMetadata } = require("../dist/lib/photoMetadata");
 
 const seller = "11111111-1111-4111-8111-111111111111";
+const inactive = "22222222-2222-4222-8222-222222222222";
 const STORE = "https://stayblz.com";
 const stored = new Map();
 const realGet = marketplaceFiles.get;
@@ -20,7 +21,13 @@ let server, origin, database;
 
 before(async () => {
   database = await installDatabase(supabase);
-  await database.db.query("insert into auth.users(id,email) values($1,$2)", [seller, "seller@example.test"]);
+  await database.db.query("insert into auth.users(id,email) values($1,$2),($3,$4)", [
+    seller,
+    "seller@example.test",
+    inactive,
+    "gone@example.test",
+  ]);
+  await database.db.query("update accounts set status='suspended' where id=$1", [inactive]);
   marketplaceFiles.get = async (key) => ({ body: stored.get(key), contentType: "" });
   server = app.listen(0, "127.0.0.1");
   await new Promise((resolve) => server.once("listening", resolve));
@@ -41,22 +48,22 @@ const list = async (query = "") => {
   const r = await get("/api/public/marketplace" + query);
   return { ...r, data: JSON.parse(r.buf.toString()) };
 };
-async function listing(name, minutesAgo = 0) {
+async function listing(name, minutesAgo = 0, owner = seller) {
   const { rows } = await database.db.query(
     `insert into marketplace_listings(seller_id,seller_name,name,price,breed,discipline,horse_type,gender,color,age,height_in,location,description,created_at)
      values($1,'Alice Seller',$2,45000,'thoroughbred','flat-racing','racehorse','gelding','bay',4,66,'Lexington, Kentucky','Call Alice on 555-0100',now()-make_interval(mins=>$3)) returning id`,
-    [seller, name, minutesAgo],
+    [owner, name, minutesAgo],
   );
   return rows[0].id;
 }
 let n = 0;
-async function file(listingId, kind, { type = "image/jpeg", body = JPEG, position = 0, poster = null } = {}) {
-  const key = `marketplace/${seller}/file-${++n}`;
+async function file(listingId, kind, { type = "image/jpeg", body = JPEG, position = 0, poster = null, owner = seller } = {}) {
+  const key = `marketplace/${owner}/file-${++n}`;
   stored.set(key, body);
   if (poster) stored.set(key + ".poster.jpg", poster);
   const { rows } = await database.db.query(
     "insert into marketplace_files(listing_id,seller_id,kind,storage_key,poster_key,content_type,size_bytes,position) values($1,$2,$3,$4,$5,$6,100,$7) returning id",
-    [listingId, seller, kind, key, poster ? key + ".poster.jpg" : null, type, position],
+    [listingId, owner, kind, key, poster ? key + ".poster.jpg" : null, type, position],
   );
   return rows[0].id;
 }
@@ -142,10 +149,12 @@ test("the photo route serves only pictures on listings, without camera data", as
   assert.equal(ok.headers.get("content-type"), "image/jpeg");
   assert.equal(ok.headers.get("access-control-allow-origin"), STORE, 'works in <img crossorigin="anonymous">');
   assert.equal(ok.headers.get("cross-origin-resource-policy"), "cross-origin", "works in a plain <img> on the store too");
+  assert.equal(ok.headers.get("cache-control"), "public, max-age=3600");
   assert.equal(ok.text.includes("SECRET"), false);
   const still = await get(`/api/public/marketplace/photos/${await file(id, "video", { type: "video/mp4", body: Buffer.from("the video"), poster: JPEG })}`);
   assert.equal(still.headers.get("content-type"), "image/jpeg", "a video's still frame, never the video");
   assert.equal(still.headers.get("cross-origin-resource-policy"), "cross-origin");
+  assert.equal(still.headers.get("cache-control"), "public, max-age=3600");
   for (const [what, hidden] of [
     ["unsaved upload", await file(null, "photo")],
     ["document", await file(id, "document", { type: "application/pdf" })],
@@ -153,10 +162,12 @@ test("the photo route serves only pictures on listings, without camera data", as
     ["photo that can't be cleaned", await file(id, "photo", { body: Buffer.from("\xff\xd8\xff\xe1broken GPS", "latin1") })],
     ["unknown", "99999999-9999-4999-8999-999999999999"],
     ["not an id", "x"],
+    ["inactive seller listing", await file(await listing("Hidden Seller", 0, inactive), "photo", { owner: inactive })],
   ]) {
     const refused = await get(`/api/public/marketplace/photos/${hidden}`);
     assert.equal(refused.status, 404, what);
     assert.equal(refused.headers.get("cross-origin-resource-policy"), "same-site", `${what}: errors stay same-site`);
+    assert.notEqual(refused.headers.get("cache-control"), "public, max-age=3600", `${what}: refused photos stay uncached as public`);
   }
 });
 
