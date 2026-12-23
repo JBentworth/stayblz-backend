@@ -1,3 +1,9 @@
+# Horse page chart cache horse fields
+
+Live `main` is `3be72059ab93`. `GET /api/public/racing-horses/history/chart` now caches finish order, times, and other race-level fields by race, then fills `horseName`, `finishPosition`, and the `horse` line from the requested horse. Older cache rows that stored the first horse under the race key are ignored for those horse fields. `historyRefreshing` clears when Sporting Life refresh finishes or times out. A chart without a full finish order returns `Chart unavailable.` No migration.
+
+To roll this chart-cache fix back, deploy `3be72059ab93`. The full horse-page revert is PR #283 and stays unmerged unless that fallback is chosen. The pre-#282 live version was `df09189dd311`.
+
 # Horse page career history, sex, and in-app charts
 
 Pre-merge `main` is `df09189`. Horse-page career, sex, and in-app charts stay off unless `FEATURE_HORSE_PAGE_HISTORY_1223` is exactly `on`. While off, history, share, and features stay on the current answers and the chart route is 404. While on, history adds sex, FormFav career totals, and per-race chart fields, share cards use career starts, and `GET /api/public/racing-horses/history/chart` returns one race chart. Migration `migrations/202612290014_horse_page_charts.sql` is not applied by deploy. Apply it with Actions → "Apply horse page charts migration". Until it is applied, charts still answer from stored results and FormFav, and the cache write is skipped.
