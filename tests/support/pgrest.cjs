@@ -432,6 +432,8 @@ const MIGRATIONS = [
   "202612290015_search_upcoming_entries.sql",
   // Not applied to production. Stayblz horse records saved from real searches.
   "202612290016_stayblz_horses.sql",
+  // Not applied to production. Trigram indexes for horse-name search.
+  "202612290017_search_name_trgm.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */
