@@ -90,15 +90,11 @@ export const TRACK_TIMEZONES = [
 ] as const;
 
 function fold(value: string) {
-  const dashed = value
+  return value
     .trim()
     .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-");
-  let start = 0;
-  let end = dashed.length;
-  while (start < end && dashed.charCodeAt(start) === 45) start += 1;
-  while (end > start && dashed.charCodeAt(end - 1) === 45) end -= 1;
-  return dashed.slice(start, end);
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
 }
 
 /** Track local time. `slug` may be the HRN slug or the published track name. */

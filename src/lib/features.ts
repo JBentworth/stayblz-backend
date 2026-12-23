@@ -75,18 +75,12 @@ export function featureFlags() {
     hipAiPaywall: hipAiPaywallOn(),
     paywallWinback: paywallWinbackOn(),
     horseAiFill: horseAiFillOn(),
-    horsePageHistory1223: horsePageHistory1223On(),
   };
 }
 
 /** Off unless the value is exactly "on". Add Horse AI Fill stays hidden otherwise. */
 export function horseAiFillOn() {
   return (process.env.FEATURE_HORSE_AI_FILL ?? "").trim() === "on";
-}
-
-/** Off unless the value is exactly "on". Horse-page career, sex, and in-app charts stay on the current answers otherwise. */
-export function horsePageHistory1223On() {
-  return (process.env.FEATURE_HORSE_PAGE_HISTORY_1223 ?? "").trim() === "on";
 }
 
 /** Off unless the value is exactly "on". Paywall win-back stays quiet otherwise. */
