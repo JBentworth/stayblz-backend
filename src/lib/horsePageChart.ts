@@ -11,6 +11,7 @@ import { horseKey } from "./formFavIndex";
 import { canonicalTrack } from "./trackNames";
 import { trackTimezone } from "./trackTimezone";
 import { normalizeTrackKey } from "./sportingLifeHistory";
+import { horseNameKey } from "./entriesEnrich";
 
 export type ChartRaceHint = {
   date: string;
@@ -83,6 +84,12 @@ function fold(value: string) {
   return value.trim().replace(/\s+/g, " ").toLowerCase();
 }
 
+function sameHorseName(left: string, right: string) {
+  const a = horseNameKey(left);
+  const b = horseNameKey(right);
+  return !!a && a === b;
+}
+
 function text(value: unknown, max = 120): string | null {
   if (typeof value !== "string" && typeof value !== "number") return null;
   const trimmed = String(value).replace(/\s+/g, " ").trim();
@@ -126,7 +133,7 @@ function horseInOrder(order: unknown, horseName: string) {
   return order.some((item) => {
     if (!item || typeof item !== "object") return false;
     const name = text((item as Row).name ?? (item as Row).horse, 120);
-    return !!name && fold(name) === fold(horseName);
+    return !!name && sameHorseName(name, horseName);
   });
 }
 
@@ -161,7 +168,7 @@ function runnerFrom(row: Row, fallbackName = ""): ChartRunner | null {
 }
 
 function horseLine(order: ChartRunner[], horseName: string, race: ChartRaceHint | null): ChartRunner | null {
-  const found = order.find((row) => fold(row.name) === fold(horseName));
+  const found = order.find((row) => sameHorseName(row.name, horseName));
   if (found) return found;
   if (!race) return null;
   return {

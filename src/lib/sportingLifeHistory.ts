@@ -9,6 +9,7 @@ import { supabase } from "./supabase";
 import { schemaMissing, warnOnce } from "./schemaGap";
 import { canonicalTrack } from "./trackNames";
 import { foldTrackName } from "./tvChannels";
+import { stripHorseNameSuffixes } from "./entriesEnrich";
 
 export const SPORTING_LIFE_ORIGIN = "https://www.sportinglife.com";
 const UA = "Mozilla/5.0 (compatible; StayblzHorseHistory/1.0; +https://stayblz-app.com)";
@@ -19,9 +20,10 @@ const FIRST_WAIT_MS = 5_000;
 const ENRICH_LIMIT = 15;
 const ENRICH_PARALLEL = 4;
 const LOOKUP_RACE_CAP = 12;
+const NAME_SEARCH_CAP = 5;
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 /** Bump when name matching changes so cached `not_found` misses retry once. */
-export const SPORTING_LIFE_MATCHER_VERSION = 2;
+export const SPORTING_LIFE_MATCHER_VERSION = 3;
 const MATCHER_ERROR = /^matcher:(\d+):(?:\s*(.*))?$/;
 
 export type CareerHintStart = {
@@ -35,6 +37,8 @@ export type CareerLookupHints = {
   trainer?: string | null;
   sire?: string | null;
   dam?: string | null;
+  sex?: string | null;
+  foalYear?: number | null;
   recentStarts?: CareerHintStart[];
 };
 
@@ -65,6 +69,8 @@ export type ParsedHorseProfile = {
   trainer: string | null;
   sire: string | null;
   dam: string | null;
+  sex: string | null;
+  foalYear: number | null;
   profileUrl: string;
   starts: ParsedCareerStart[];
 };
@@ -219,10 +225,59 @@ function int(value: unknown): number | null {
 
 export function namesMatch(left: string | null | undefined, right: string | null | undefined) {
   if (!left || !right) return false;
-  const a = foldName(left);
-  const b = foldName(right);
+  const a = foldName(stripHorseNameSuffixes(left));
+  const b = foldName(stripHorseNameSuffixes(right));
   if (!a || !b) return false;
   return a === b;
+}
+
+export function sportingLifeHorseSearchUrl(name: string): string {
+  return `${SPORTING_LIFE_ORIGIN}/api/horse-racing/horse?name=${encodeURIComponent(name)}`;
+}
+
+function nameLookupTimeoutMs() {
+  const raw = Number(process.env.SPORTING_LIFE_NAME_LOOKUP_TIMEOUT_MS);
+  return Number.isFinite(raw) && raw > 0 ? raw : 4_000;
+}
+
+function foalYearOf(value: unknown): number | null {
+  const raw = text(value, 20);
+  if (!raw) return int(value);
+  const year = Number(raw.slice(0, 4));
+  return Number.isInteger(year) && year >= 1900 && year <= 2100 ? year : null;
+}
+
+function sexText(value: unknown): string | null {
+  if (value && typeof value === "object") {
+    const row = value as Record<string, unknown>;
+    return text(row.type, 20) ?? text(row.name, 20) ?? text(row.sex, 20);
+  }
+  return text(value, 20);
+}
+
+function sexKey(value: string | null | undefined): string | null {
+  const raw = text(value, 20)?.toLowerCase();
+  if (!raw) return null;
+  if (raw === "c" || raw === "colt") return "colt";
+  if (raw === "f" || raw === "filly") return "filly";
+  if (raw === "g" || raw === "gelding") return "gelding";
+  if (raw === "m" || raw === "mare") return "mare";
+  if (raw === "h" || raw === "horse") return "horse";
+  if (raw === "s" || raw === "stallion") return "stallion";
+  if (raw === "r" || raw === "ridgling" || raw === "rig") return "ridgling";
+  return raw;
+}
+
+function sexesCompatible(hint: string | null | undefined, candidate: string | null | undefined) {
+  const a = sexKey(hint);
+  const b = sexKey(candidate);
+  if (!a || !b) return true;
+  if (a === b) return true;
+  const male = new Set(["colt", "horse", "stallion", "ridgling", "gelding"]);
+  const female = new Set(["filly", "mare"]);
+  if (male.has(a) && female.has(b)) return false;
+  if (female.has(a) && male.has(b)) return false;
+  return true;
 }
 
 export function normalizeTrackKey(track: string | null | undefined): string {
@@ -355,6 +410,8 @@ export function parseHorseProfile(html: string): ParsedHorseProfile | null {
     trainer,
     sire,
     dam,
+    sex: sexText(row.sex),
+    foalYear: foalYearOf(row.foaled) ?? foalYearOf(row.foaled_year),
     profileUrl: sportingLifeProfileUrl(id),
     starts,
   };
@@ -411,6 +468,8 @@ export type ProfileCandidate = {
   trainer: string | null;
   sire: string | null;
   dam: string | null;
+  sex?: string | null;
+  foalYear?: number | null;
   recentStarts?: CareerHintStart[];
 };
 
@@ -425,10 +484,14 @@ export function disambiguateCandidates(candidates: ProfileCandidate[], hints: Ca
     .map((row) => {
       if (hints.sire && row.sire && !namesMatch(hints.sire, row.sire)) return { row, score: -1 };
       if (hints.dam && row.dam && !namesMatch(hints.dam, row.dam)) return { row, score: -1 };
+      if (hints.foalYear && row.foalYear && hints.foalYear !== row.foalYear) return { row, score: -1 };
+      if (!sexesCompatible(hints.sex, row.sex)) return { row, score: -1 };
       let score = 1;
       if (hints.sire && namesMatch(hints.sire, row.sire)) score += 4;
       if (hints.dam && namesMatch(hints.dam, row.dam)) score += 4;
       if (hints.trainer && namesMatch(hints.trainer, row.trainer)) score += 2;
+      if (hints.foalYear && row.foalYear === hints.foalYear) score += 2;
+      if (hints.sex && row.sex && sexesCompatible(hints.sex, row.sex) && sexKey(hints.sex) && sexKey(row.sex)) score += 1;
       for (const hint of hints.recentStarts ?? []) {
         const track = normalizeTrackKey(hint.track);
         const match = (row.recentStarts ?? []).some(
@@ -470,6 +533,21 @@ async function fetchHtml(url: string): Promise<string | null> {
     });
     if (!response.ok) return null;
     return await response.text();
+  } catch {
+    return null;
+  }
+}
+
+async function fetchJson(url: string): Promise<unknown> {
+  const get = fetcher ?? fetch;
+  try {
+    const response = await get(url, {
+      headers: { "User-Agent": UA, Accept: "application/json" },
+      redirect: "follow",
+      signal: AbortSignal.timeout(FETCH_MS),
+    });
+    if (!response.ok) return null;
+    return await response.json();
   } catch {
     return null;
   }
@@ -550,6 +628,95 @@ async function loadProfile(horseId: string): Promise<ParsedHorseProfile | null> 
   return html ? parseHorseProfile(html) : null;
 }
 
+function candidateFromProfile(profile: ParsedHorseProfile): ProfileCandidate {
+  return {
+    sourceHorseId: profile.sourceHorseId,
+    name: profile.name,
+    trainer: profile.trainer,
+    sire: profile.sire,
+    dam: profile.dam,
+    sex: profile.sex,
+    foalYear: profile.foalYear,
+    recentStarts: profile.starts.map((start) => ({ date: start.raceDate, track: start.trackName, raceNumber: start.raceNumber })),
+  };
+}
+
+/** Name-search attach requires a published pedigree or connection match. Name alone is never enough. */
+export function verifiedNameSearchMatch(profile: ProfileCandidate, hints: CareerLookupHints): boolean {
+  if (!namesMatch(profile.name, hints.name)) return false;
+  if (hints.sire && (!profile.sire || !namesMatch(hints.sire, profile.sire))) return false;
+  if (hints.dam && (!profile.dam || !namesMatch(hints.dam, profile.dam))) return false;
+  if (hints.foalYear && profile.foalYear && hints.foalYear !== profile.foalYear) return false;
+  if (!sexesCompatible(hints.sex, profile.sex)) return false;
+  if (hints.trainer && profile.trainer && !namesMatch(hints.trainer, profile.trainer)) {
+    const pedigreeHeld = !!(hints.sire && hints.dam && profile.sire && profile.dam);
+    if (!pedigreeHeld) return false;
+  }
+  if (hints.sire || hints.dam) return true;
+  if (hints.trainer && profile.trainer && namesMatch(hints.trainer, profile.trainer)) return true;
+  if (hints.foalYear && profile.foalYear === hints.foalYear && hints.sex && sexesCompatible(hints.sex, profile.sex)) return true;
+  return false;
+}
+
+type NameSearchHit = {
+  id: string;
+  name: string;
+  sex: string | null;
+  foalYear: number | null;
+};
+
+function parseNameSearchHits(body: unknown, hints: CareerLookupHints): NameSearchHit[] {
+  const rows = Array.isArray(body) ? body : [];
+  const hits: NameSearchHit[] = [];
+  for (const item of rows) {
+    if (!item || typeof item !== "object") continue;
+    const row = item as Record<string, unknown>;
+    const name = text(row.name, 120);
+    const id = int((row.horse_reference as Record<string, unknown> | undefined)?.id) ?? int(row.id);
+    if (!name || !id || !namesMatch(name, hints.name)) continue;
+    const foalYear = foalYearOf(row.foaled) ?? foalYearOf(row.foaled_year);
+    const sex = sexText(row.sex);
+    if (hints.foalYear && foalYear && hints.foalYear !== foalYear) continue;
+    if (!sexesCompatible(hints.sex, sex)) continue;
+    hits.push({ id: String(id), name, sex, foalYear });
+    if (hits.length >= NAME_SEARCH_CAP) break;
+  }
+  return hits;
+}
+
+async function lookupFromName(hints: CareerLookupHints): Promise<ParsedHorseProfile | null> {
+  const query = stripHorseNameSuffixes(hints.name).trim() || hints.name.trim();
+  if (!query) return null;
+  if (!hints.sire && !hints.dam && !hints.trainer && !hints.foalYear && !hints.sex) return null;
+  const body = await fetchJson(sportingLifeHorseSearchUrl(query));
+  const hits = parseNameSearchHits(body, hints);
+  if (!hits.length) return null;
+  const loaded = await Promise.all(hits.map((hit) => loadProfile(hit.id)));
+  const profiles: ParsedHorseProfile[] = [];
+  for (const profile of loaded) {
+    if (!profile) continue;
+    if (!verifiedNameSearchMatch(candidateFromProfile(profile), hints)) continue;
+    profiles.push(profile);
+  }
+  const picked = disambiguateCandidates(profiles.map(candidateFromProfile), hints);
+  if (!picked) return null;
+  return profiles.find((profile) => profile.sourceHorseId === picked.sourceHorseId) ?? null;
+}
+
+async function withNameLookupTimeout<T>(work: Promise<T>, fallback: T): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      work,
+      new Promise<T>((resolve) => {
+        timer = setTimeout(() => resolve(fallback), nameLookupTimeoutMs());
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 export async function lookupSportingLifeHorse(hints: CareerLookupHints, cachedId?: string | null): Promise<ParsedHorseProfile | null> {
   const ids: string[] = [];
   if (cachedId) ids.push(cachedId);
@@ -560,19 +727,9 @@ export async function lookupSportingLifeHorse(hints: CareerLookupHints, cachedId
     const profile = await loadProfile(id);
     if (profile) profiles.push(profile);
   }
-  const picked = disambiguateCandidates(
-    profiles.map((profile) => ({
-      sourceHorseId: profile.sourceHorseId,
-      name: profile.name,
-      trainer: profile.trainer,
-      sire: profile.sire,
-      dam: profile.dam,
-      recentStarts: profile.starts.map((start) => ({ date: start.raceDate, track: start.trackName, raceNumber: start.raceNumber })),
-    })),
-    hints,
-  );
-  if (!picked) return null;
-  return profiles.find((profile) => profile.sourceHorseId === picked.sourceHorseId) ?? null;
+  const picked = disambiguateCandidates(profiles.map(candidateFromProfile), hints);
+  if (picked) return profiles.find((profile) => profile.sourceHorseId === picked.sourceHorseId) ?? null;
+  return withNameLookupTimeout(lookupFromName(hints), null);
 }
 
 function rowFromStart(horseKey: string, horseName: string, profile: ParsedHorseProfile, start: ParsedCareerStart, breed: string | null): Row {

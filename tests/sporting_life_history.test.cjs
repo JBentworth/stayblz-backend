@@ -97,6 +97,9 @@ test("apostrophes and punctuation do not block pedigree or trainer name matches"
   assert.equal(namesMatch("Into Mischief", "Bolt D'oro"), false);
   assert.equal(namesMatch("Bolt", "Bolt D'oro"), false);
   assert.equal(namesMatch("Street Love", "Street Lover"), false);
+  assert.equal(namesMatch("Classic Legacy", "Classic Legacy (KY)"), true);
+  assert.equal(namesMatch("Harbour Light", "Harbour Light (IRE)"), true);
+  assert.equal(namesMatch("Twin Bolt", "Twin Bolt (GB)"), true);
 });
 
 test("disambiguation accepts Stayblz Bolt Doro against Sporting Life Bolt D'oro", () => {
