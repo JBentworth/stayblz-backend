@@ -1,6 +1,12 @@
 # Stayblz AI listing description and Feed update timeout
 
-Pre-merge `main` is `fc1301f7fd1a032271197055447d4de5eea1afd7`. `POST /api/ai/listing` writes a 2 to 4 sentence Marketplace description, or a 2 to 3 sentence Feed update, from the facts given. A name-only model reply is replaced. The request stops at 25 seconds and still returns a grounded draft. No migration.
+Pre-merge `main` is `5e78e04a0880c1fce2349e6ac52f027569b00fff`. `POST /api/ai/listing` writes a 2 to 4 sentence Marketplace description, or a 2 to 3 sentence Feed update, from the facts given. A name-only model reply is replaced. The request stops at 25 seconds and still returns a grounded draft. No migration.
+
+To roll this back, deploy `5e78e04a0880c1fce2349e6ac52f027569b00fff`.
+
+# Marketplace Facebook Share Pack (Phase 1)
+
+Pre-merge `main` is `fc1301f7fd1a032271197055447d4de5eea1afd7`. Signed-out visitors can read an active listing at `GET /api/public/marketplace/listings/:id`. `GET /api/share/marketplace/:id` returns Open Graph HTML for Facebook and other crawlers, then sends a person to `https://stayblz-app.com/marketplace/:id`. Seller email, phone, billing, documents, and account id stay off those answers. Browse, inquiries, saves, and edits stay signed in. No migration.
 
 To roll this back, deploy `fc1301f7fd1a032271197055447d4de5eea1afd7`.
 
