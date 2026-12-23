@@ -11,7 +11,7 @@ const { app } = require("../dist/app");
 const auth = require("../dist/middleware/auth");
 const { supabase } = require("../dist/lib/supabase");
 const { setFormFavFetch, clearFormFavReadCache } = require("../dist/lib/formFav");
-const { clearUpcomingEntrySearchCache, lastSearchExternalSaveCount } = require("../dist/lib/searchUpcomingEntries");
+const { clearUpcomingEntrySearchCache, lastSearchExternalSaveCount, setUpcomingEntrySearchTestTiming } = require("../dist/lib/searchUpcomingEntries");
 const features = require("../dist/lib/features");
 
 const ann = "a1111111-1111-4111-8111-111111111111";
@@ -32,9 +32,11 @@ before(async () => {
 
 after(async () => {
   setFormFavFetch(null);
+  setUpcomingEntrySearchTestTiming(null);
   auth.destroySession(token);
   delete process.env.FEATURE_SEARCH_UPCOMING_ENTRIES_1223;
   delete process.env.FORMFAV_API_KEY;
+  delete process.env.SEARCH_UPCOMING_ENTRIES_BUDGET_MS;
   if (server) await new Promise((resolve) => server.close(resolve));
   if (database) await database.close();
 });
@@ -209,4 +211,63 @@ test("a signed-in search marks followed horses, and follow plus the horse page u
   assert.equal(history.data.races.some((race) => race.date === "2026-12-26" && race.raceNumber === 7 && race.status === "entered"), true);
   const page = await call("/api/public/racing-horses/share?code=gallops&name=Classic%20Legacy%20(KY)");
   assert.equal(page.status, 200, JSON.stringify(page.data));
+});
+
+test("limit=8 and limit=20 share the same total and first horse", async () => {
+  process.env.FEATURE_SEARCH_UPCOMING_ENTRIES_1223 = "on";
+  clearUpcomingEntrySearchCache();
+  const eight = await call("/api/search/upcoming-entries?q=classic%20legacy&limit=8");
+  const twenty = await call("/api/search/upcoming-entries?q=classic%20legacy&limit=20");
+  assert.equal(eight.status, 200, JSON.stringify(eight.data));
+  assert.equal(twenty.status, 200, JSON.stringify(twenty.data));
+  assert.equal(eight.data.limit, 8);
+  assert.equal(twenty.data.limit, 20);
+  assert.equal(eight.data.total, twenty.data.total);
+  assert.equal(eight.data.results[0].horseKey, twenty.data.results[0].horseKey);
+  assert.equal(eight.data.results[0].nextEntry.raceDate, "2026-12-26");
+});
+
+test("a slow local source still returns Classic Legacy instead of an empty timeout page", async () => {
+  process.env.FEATURE_SEARCH_UPCOMING_ENTRIES_1223 = "on";
+  process.env.SEARCH_UPCOMING_ENTRIES_BUDGET_MS = "80";
+  clearUpcomingEntrySearchCache();
+  setUpcomingEntrySearchTestTiming({ slowDelayMs: 250 });
+  const started = Date.now();
+  const found = await call("/api/search/upcoming-entries?q=classic%20legacy&limit=8");
+  const elapsed = Date.now() - started;
+  setUpcomingEntrySearchTestTiming(null);
+  delete process.env.SEARCH_UPCOMING_ENTRIES_BUDGET_MS;
+  clearUpcomingEntrySearchCache();
+  assert.equal(found.status, 200, JSON.stringify(found.data));
+  assert.equal(found.data.total >= 1, true, JSON.stringify(found.data));
+  assert.equal(found.data.results.some((row) => row.horseName === "Classic Legacy (KY)"), true);
+  assert.equal(elapsed < 250, true, "fast sources should answer before the slow history delay finishes");
+});
+
+test("a full local timeout returns 503 instead of a misleading empty 200", async () => {
+  process.env.FEATURE_SEARCH_UPCOMING_ENTRIES_1223 = "on";
+  process.env.SEARCH_UPCOMING_ENTRIES_BUDGET_MS = "40";
+  clearUpcomingEntrySearchCache();
+  setUpcomingEntrySearchTestTiming({ delayMs: 250 });
+  const found = await call("/api/search/upcoming-entries?q=classic%20legacy&limit=8");
+  setUpcomingEntrySearchTestTiming(null);
+  delete process.env.SEARCH_UPCOMING_ENTRIES_BUDGET_MS;
+  clearUpcomingEntrySearchCache();
+  assert.equal(found.status, 503, JSON.stringify(found.data));
+  assert.equal(found.data.code, "search_unavailable");
+  assert.equal(found.data.total, undefined);
+});
+
+test("a warm repeat of the same search stays well under a second", async () => {
+  process.env.FEATURE_SEARCH_UPCOMING_ENTRIES_1223 = "on";
+  clearUpcomingEntrySearchCache();
+  const first = await call("/api/search/upcoming-entries?q=classic%20legacy&limit=8");
+  assert.equal(first.status, 200, JSON.stringify(first.data));
+  const started = Date.now();
+  const warm = await call("/api/search/upcoming-entries?q=classic%20legacy&limit=8");
+  const elapsed = Date.now() - started;
+  assert.equal(warm.status, 200, JSON.stringify(warm.data));
+  assert.equal(warm.data.total, first.data.total);
+  assert.equal(warm.data.results[0].horseName, "Classic Legacy (KY)");
+  assert.equal(elapsed < 200, true, "warm search took " + elapsed + "ms");
 });
