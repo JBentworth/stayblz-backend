@@ -16,6 +16,8 @@ import { BRAND_HEIGHT, BRAND_WIDTH } from "./brandMark";
 import { escapeHtml } from "./horseShare";
 import { PRODUCTION_SITE, siteOrigin } from "./site";
 import { supabase } from "./supabase";
+import { remember } from "./freshCache";
+import { PUBLIC_LISTING_CACHE } from "./marketplacePublicCache";
 import {
   BASE_LISTING_COLUMNS,
   catalogFromRow,
@@ -306,26 +308,33 @@ function publicListing(row: ListingRow, files: FileRow[]): PublicMarketplaceList
   };
 }
 
-/** The public listing, or null when this id is not an active published listing. */
-export async function publicMarketplaceListing(id: string): Promise<PublicMarketplaceListing | null> {
-  if (!isUuid(id)) return null;
+async function loadListingRow(id: string) {
   let { data, error } = await supabase.from("marketplace_listings").select(LISTING_COLUMNS()).eq("id", id).maybeSingle();
   if (error && missingCatalogColumn(error)) {
     markCatalogColumnsReady(false);
     ({ data, error } = await supabase.from("marketplace_listings").select(BASE_LISTING_COLUMNS).eq("id", id).maybeSingle());
   } else if (!error) markCatalogColumnsReady(true);
   if (error) throw error;
-  const row = data as ListingRow | null;
-  if (!row) return null;
-  if (!(await sellerIsActive(row.seller_id))) return null;
-  let files: FileRow[] = [];
-  try {
-    files = await listingFiles(row.id);
-  } catch (fileError) {
+  return data as ListingRow | null;
+}
+
+async function loadPublicMarketplaceListing(id: string): Promise<PublicMarketplaceListing | null> {
+  const filesReady = listingFiles(id).catch((fileError) => {
     const err = fileError as { code?: string; message?: string };
     console.error(`[marketplace] public listing photos couldn't be loaded: ${err.code ?? "?"} ${err.message ?? ""}`);
-  }
+    return [] as FileRow[];
+  });
+  const row = await loadListingRow(id);
+  if (!row) return null;
+  const [active, files] = await Promise.all([sellerIsActive(row.seller_id), filesReady]);
+  if (!active) return null;
   return publicListing(row, files);
+}
+
+/** The public listing, or null when this id is not an active published listing. */
+export async function publicMarketplaceListing(id: string): Promise<PublicMarketplaceListing | null> {
+  if (!isUuid(id)) return null;
+  return remember(`marketplace-listing:${id}`, PUBLIC_LISTING_CACHE, () => loadPublicMarketplaceListing(id));
 }
 
 export function marketplaceShareTitle(

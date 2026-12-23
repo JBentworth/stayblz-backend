@@ -149,12 +149,13 @@ test("the photo route serves only pictures on listings, without camera data", as
   assert.equal(ok.headers.get("content-type"), "image/jpeg");
   assert.equal(ok.headers.get("access-control-allow-origin"), STORE, 'works in <img crossorigin="anonymous">');
   assert.equal(ok.headers.get("cross-origin-resource-policy"), "cross-origin", "works in a plain <img> on the store too");
-  assert.equal(ok.headers.get("cache-control"), "public, max-age=3600");
+  assert.equal(ok.headers.get("cache-control"), "public, max-age=86400, stale-while-revalidate=604800");
+  assert.match(ok.headers.get("etag") ?? "", /^"[0-9a-f]+"$/);
   assert.equal(ok.text.includes("SECRET"), false);
   const still = await get(`/api/public/marketplace/photos/${await file(id, "video", { type: "video/mp4", body: Buffer.from("the video"), poster: JPEG })}`);
   assert.equal(still.headers.get("content-type"), "image/jpeg", "a video's still frame, never the video");
   assert.equal(still.headers.get("cross-origin-resource-policy"), "cross-origin");
-  assert.equal(still.headers.get("cache-control"), "public, max-age=3600");
+  assert.equal(still.headers.get("cache-control"), "public, max-age=86400, stale-while-revalidate=604800");
   for (const [what, hidden] of [
     ["unsaved upload", await file(null, "photo")],
     ["document", await file(id, "document", { type: "application/pdf" })],
@@ -167,7 +168,7 @@ test("the photo route serves only pictures on listings, without camera data", as
     const refused = await get(`/api/public/marketplace/photos/${hidden}`);
     assert.equal(refused.status, 404, what);
     assert.equal(refused.headers.get("cross-origin-resource-policy"), "same-site", `${what}: errors stay same-site`);
-    assert.notEqual(refused.headers.get("cache-control"), "public, max-age=3600", `${what}: refused photos stay uncached as public`);
+    assert.notEqual(refused.headers.get("cache-control"), "public, max-age=86400, stale-while-revalidate=604800", `${what}: refused photos stay uncached as public`);
   }
 });
 

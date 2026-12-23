@@ -4,6 +4,13 @@ import { asyncRoute } from "../middleware/asyncRoute";
 import { authLimit } from "../middleware/authLimits";
 import { isUuid } from "../middleware/stable";
 import { UPDATE_KINDS, UPDATE_REACTIONS, UpdateError, updateStore, type UpdateKind, type UpdateReaction } from "../lib/updates";
+import { dropFreshPrefix, remember } from "../lib/freshCache";
+
+const FEED_CACHE = { ttlMs: 15_000, staleMs: 30_000, timeoutMs: 8_000 };
+
+export function dropUpdatesFeedCache() {
+  dropFreshPrefix("updates:");
+}
 
 const SLUG = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 const reader = (req: unknown) => (req as Partial<AuthenticatedRequest>).user ?? null;
@@ -32,12 +39,14 @@ router.get(
       res.status(400).json({ error: "Those filters aren't valid." });
       return;
     }
-    try {
+    const user = reader(req);
+    const beforeIso = before ? new Date(before).toISOString() : null;
+    const loadFeed = async () => {
       const feed = await updateStore.list({
         members,
         kind,
         query: query || null,
-        before: before ? new Date(before).toISOString() : null,
+        before: beforeIso,
         limit,
       });
       const updates = Array.isArray(feed?.updates) ? feed.updates : [];
@@ -49,7 +58,6 @@ router.get(
             .filter(Boolean),
         ),
       ];
-      const user = reader(req);
       let reactions: Record<string, { counts: Record<string, number>; mine: string[] }> = {};
       if (slugs.length) {
         try {
@@ -64,7 +72,14 @@ router.get(
           const slug = typeof (item as { slug?: unknown }).slug === "string" ? (item as { slug: string }).slug : "";
           return { ...(item as object), reactions: reactions[slug] ?? { counts: {}, mine: [] } };
         });
-      res.json({ ...feed, updates: attach(updates), pinned: attach(pinned), signedIn: members });
+      return { ...feed, updates: attach(updates), pinned: attach(pinned), signedIn: members };
+    };
+    try {
+      const cacheKey = `updates:${user && isUuid(user.id) ? `user:${user.id}` : "guest"}:${kind ?? ""}:${query}:${beforeIso ?? ""}:${limit}`;
+      const body = await remember(cacheKey, FEED_CACHE, loadFeed);
+      // Signed-in readers see members-only posts and their own reactions, so this answer is never shared.
+      res.set("Cache-Control", "private, no-store");
+      res.json(body);
     } catch {
       res.status(503).json({ error: "Updates are unavailable right now. Try again shortly." });
     }
@@ -118,6 +133,7 @@ router.post(
     }
     try {
       const summary = await updateStore.react(user.id, slug, reaction as UpdateReaction, on);
+      dropUpdatesFeedCache();
       res.json({ reactions: summary ?? { counts: {}, mine: [] } });
     } catch (error) {
       const code = error instanceof UpdateError ? error.code : "unavailable";

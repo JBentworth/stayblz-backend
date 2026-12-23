@@ -912,8 +912,11 @@ export function publicStatus(status: ClaimGameStatus) {
 
 export async function loadStatus(userId: string, actor?: ClaimGameActor): Promise<ClaimGameStatus> {
   const complimentary = isComplimentaryClaimGame(actor);
-  const [payment, pro] = await Promise.all([paymentOnFile(userId), proSubscription(userId)]);
-  const probe = await supabase.from("claim_game_consents").select("id,consent_version,price_cents,currency").eq("user_id", userId).limit(20);
+  const [payment, pro, probe] = await Promise.all([
+    paymentOnFile(userId),
+    proSubscription(userId),
+    supabase.from("claim_game_consents").select("id,consent_version,price_cents,currency").eq("user_id", userId).limit(20),
+  ]);
   if (probe.error) {
     if (!schemaMissing(probe.error)) warnOnce("claim-game-consents-error", "[claim-game] consent records could not be read.");
     return statusFrom({
