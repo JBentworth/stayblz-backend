@@ -992,6 +992,7 @@ async function fillMissingLastRaces(horses: SearchHorse[]) {
   }
   const filled = await Promise.all(
     horses.map(async (horse) => {
+      if (horse.lastRace && horse.sex && horse.foalYear) return horse;
       const bare = bareName(horse.horseName);
       const keys = [...new Set([horse.horseKey, horseKey(horse.horseName, horse.code), horseKey(bare, horse.code)])];
       const [career, keyedHorses, namedHorses, racing] = await Promise.all([
@@ -1154,7 +1155,7 @@ async function collectLocalSources(query: string): Promise<{ hits: RawHit[]; com
   };
   let current = snapshot();
   if (current.hits.length && current.pending) {
-    const grace = Math.min(SLOW_GRACE_MS, Math.max(0, hardCap - (Date.now() - started)));
+    const grace = Math.min(SLOW_GRACE_MS, Math.max(0, budget - (Date.now() - started)));
     if (grace) await Promise.race([Promise.all(running), sleep(grace)]);
     current = snapshot();
   } else if (current.pending) {
