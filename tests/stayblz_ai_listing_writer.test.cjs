@@ -18,6 +18,7 @@ describe("Stayblz AI listing writer", { concurrency: 1 }, () => {
   const originalFetch = global.fetch;
   const calls = [];
   let scripted = { json: { title: "Draft", body: "Only listed facts.", highlights: ["On file"], notChecked: [] } };
+  let hangModel = false;
   let communityHorse, privateHorse, overflowHorse, papered;
 
   before(async () => {
@@ -28,6 +29,7 @@ describe("Stayblz AI listing writer", { concurrency: 1 }, () => {
       const target = String(url);
       if (target.startsWith("http://127.0.0.1") || target.startsWith("http://localhost")) return originalFetch(url, init);
       calls.push({ url: target, body: JSON.parse(init.body) });
+      if (hangModel) return new Promise(() => {});
       return new Response(
         JSON.stringify({
           choices: [{ message: { content: JSON.stringify(scripted.json) } }],
@@ -224,7 +226,7 @@ describe("Stayblz AI listing writer", { concurrency: 1 }, () => {
     scripted = {
       json: {
         title: "Papered Mare update",
-        body: "x".repeat(2400),
+        body: `${"Papered Mare is a Thoroughbred mare on Stayblz. "} ${"x".repeat(2400)}`,
         highlights: ["On file"],
         notChecked: [],
       },
@@ -233,7 +235,7 @@ describe("Stayblz AI listing writer", { concurrency: 1 }, () => {
     assert.equal(listing.status, 200, JSON.stringify(listing.data));
     assert.equal(lastFacts().format, "syndicate_update");
     assert.equal(listing.data.body.length, 2000);
-    assert.match(calls.at(-1).body.messages[0].content, /Feed or owner update/);
+    assert.match(calls.at(-1).body.messages[0].content, /Feed update/);
     assert.match(calls.at(-1).body.messages[0].content, /Do not invent a price/);
     assert.equal(typeof listing.data.title, "string");
     assert.ok(Array.isArray(listing.data.highlights));
@@ -261,5 +263,89 @@ describe("Stayblz AI listing writer", { concurrency: 1 }, () => {
       body: JSON.stringify({ horse: "Typed Yearling", kind: "listing" }),
     });
     assert.equal(signedOut.status, 401);
+  });
+
+  test("a sparse Marketplace listing never echoes only the horse name", async () => {
+    scripted = {
+      json: {
+        title: "Go Marfa Go (Wyoming Bred)",
+        body: "Go Marfa Go (Wyoming Bred)",
+        highlights: ["WYOMING BRED"],
+        notChecked: [],
+      },
+    };
+    const listing = await call("/api/ai/listing", {
+      horse: "Go Marfa Go (Wyoming Bred)",
+      breed: "Quarter Horse",
+      price: "$6,500",
+      location: "Lehi, Utah",
+      kind: "listing",
+    });
+    assert.equal(listing.status, 200, JSON.stringify(listing.data));
+    assert.notEqual(listing.data.body, "Go Marfa Go (Wyoming Bred)");
+    assert.equal(listing.data.body.length > 26, true);
+    assert.match(listing.data.body, /Go Marfa Go \(Wyoming Bred\)/);
+    assert.match(listing.data.body, /Quarter Horse/);
+    assert.match(listing.data.body, /\$6,500/);
+    assert.match(listing.data.body, /Lehi, Utah/);
+    assert.equal(listing.data.body.split(/(?<=[.!?])\s+/).filter(Boolean).length >= 2, true);
+    assert.equal(listing.data.summary, listing.data.body);
+    assert.equal(listing.data.description, listing.data.body);
+    assert.doesNotMatch(listing.data.body, /stakes winner|graded stakes|million/i);
+    const facts = lastFacts();
+    assert.equal(facts.format, "sale_listing");
+    assert.equal(facts.enteredByMember.breed, "Quarter Horse");
+    assert.equal(facts.enteredByMember.price, "$6,500");
+    assert.equal(facts.enteredByMember.location, "Lehi, Utah");
+    assert.match(calls.at(-1).body.messages[0].content, /2 to 4 sentences/);
+    assert.match(calls.at(-1).body.messages[0].content, /Never return only the horse name/);
+  });
+
+  test("a Feed update with horseId writes 2 to 3 grounded sentences", async () => {
+    scripted = {
+      json: {
+        title: "Papered Mare",
+        body: "Papered Mare",
+        highlights: ["On file"],
+        notChecked: [],
+      },
+    };
+    const started = Date.now();
+    const update = await call("/api/ai/listing", { horseId: papered, horse: "Papered Mare", kind: "syndicate" });
+    assert.equal(update.status, 200, JSON.stringify(update.data));
+    assert.equal(Date.now() - started < 10_000, true);
+    assert.notEqual(update.data.body, "Papered Mare");
+    assert.match(update.data.body, /Papered Mare/);
+    assert.match(update.data.body, /Thoroughbred/);
+    const sentences = update.data.body.split(/(?<=[.!?])\s+/).filter(Boolean);
+    assert.equal(sentences.length >= 2 && sentences.length <= 3, true, update.data.body);
+    assert.equal(lastFacts().format, "syndicate_update");
+    assert.equal(lastFacts().onFile.name, "Papered Mare");
+    const asUpdate = await call("/api/ai/listing", { horseId: papered, kind: "update" });
+    assert.equal(asUpdate.status, 200, JSON.stringify(asUpdate.data));
+    assert.equal(lastFacts().format, "syndicate_update");
+    assert.equal(asUpdate.data.body.split(/(?<=[.!?])\s+/).filter(Boolean).length >= 2, true);
+  });
+
+  test("a hung listing model still answers with a grounded draft", async () => {
+    hangModel = true;
+    process.env.LISTING_WRITER_TIMEOUT_MS = "400";
+    const started = Date.now();
+    try {
+      const listing = await call("/api/ai/listing", {
+        horseId: papered,
+        horse: "Papered Mare",
+        kind: "syndicate",
+      });
+      const elapsed = Date.now() - started;
+      assert.equal(listing.status, 200, JSON.stringify(listing.data));
+      assert.equal(elapsed < 5_000, true, `hung for ${elapsed}ms`);
+      assert.match(listing.data.body, /Papered Mare/);
+      assert.equal(listing.data.body.split(/(?<=[.!?])\s+/).filter(Boolean).length >= 2, true);
+      assert.equal(typeof listing.data.title, "string");
+    } finally {
+      hangModel = false;
+      delete process.env.LISTING_WRITER_TIMEOUT_MS;
+    }
   });
 });
