@@ -4,6 +4,12 @@ Pre-merge base is current `main`. `POST /api/public/racing-horses/history/backfi
 
 To roll this back, deploy the previous API. Cached `gemini_web` rows and `horse_career_gemini_state` stay in place. A rollback does not delete those rows.
 
+# Add Horse Gemini AI Fill ungrounded JSON answers
+
+Pre-merge `main` is `83ec5da60c86acf7cc01f6b6aaa987b15920d2c3`. `POST /api/horses/ai-fill` keeps a Gemini 200 profile when the horse name and sire match, even if `groundingMetadata` is missing. Grounding chunks are used only for the sources list. JSON arrays, snake_case keys, omitted name or sire, and speed ratings such as `(SI 103)` are read. A same-name horse with a different sire is still rejected. A discarded 200 logs model, candidate count, text length, finish reason, grounding counts, and the rejection reason. Actions → "Read horse AI Fill request logs" is read-only. No migration.
+
+To roll this back, deploy the previous API. Leave `FEATURE_HORSE_AI_FILL` as it is unless the whole Add Horse AI Fill feature should be hidden.
+
 # Add Horse Gemini AI Fill Quarter Horse matching
 
 Pre-merge base is current `main`. `POST /api/horses/ai-fill` keeps a sire-matched Quarter Horse or Thoroughbred Gemini answer when the published name includes a speed rating, breed tag, or country suffix, and when web search ran even if grounding chunks have no https URL. Equibase `M` and `SOR` become Mare and Sorrel. A same-name horse with a different sire is still rejected. No migration.
