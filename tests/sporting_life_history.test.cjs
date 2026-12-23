@@ -16,8 +16,11 @@ const {
   parseRaceLabel,
   disambiguateCandidates,
   lookupSportingLifeHorse,
+  namesMatch,
+  ensureCareerHistory,
   setSportingLifeFetch,
   sportingLifeResultUrl,
+  SPORTING_LIFE_MATCHER_VERSION,
 } = require("../dist/lib/sportingLifeHistory");
 const { mergeHistoryRows, careerStartToRace, mergeRace } = require("../dist/lib/publicHorseHistory");
 
@@ -88,6 +91,34 @@ test("result JSON adds surface, winner time, and post without inventing a beaten
   assert.equal(parseRaceResult(resultHtml, "No Such Horse").horseId, null);
 });
 
+test("apostrophes and punctuation do not block pedigree or trainer name matches", () => {
+  assert.equal(namesMatch("Bolt Doro", "Bolt D'oro"), true);
+  assert.equal(namesMatch("O'Brien", "OBrien"), true);
+  assert.equal(namesMatch("Into Mischief", "Bolt D'oro"), false);
+  assert.equal(namesMatch("Bolt", "Bolt D'oro"), false);
+  assert.equal(namesMatch("Street Love", "Street Lover"), false);
+});
+
+test("disambiguation accepts Stayblz Bolt Doro against Sporting Life Bolt D'oro", () => {
+  const chiringo = {
+    sourceHorseId: "1072842",
+    name: "Chiringo",
+    trainer: "Genaro Garcia",
+    sire: "Bolt D'oro",
+    dam: "Street Love",
+    recentStarts: [{ date: "2026-12-18", track: "Oaklawn Park", raceNumber: 10 }],
+  };
+  const hints = {
+    name: "Chiringo",
+    trainer: "Genaro Garcia",
+    sire: "Bolt Doro",
+    dam: "Street Love",
+    recentStarts: [{ date: "2026-12-18", track: "Oaklawn Park", raceNumber: 10 }],
+  };
+  assert.equal(disambiguateCandidates([chiringo], hints).sourceHorseId, "1072842");
+  assert.equal(disambiguateCandidates([{ ...chiringo, sire: "Into Mischief" }], hints), null);
+});
+
 test("disambiguation rejects a sire mismatch and refuses two equal candidates", () => {
   const chiringo = {
     sourceHorseId: "1072842",
@@ -140,7 +171,7 @@ test("lookup uses a known recent start and does not keep a profile whose pedigre
   try {
     const found = await lookupSportingLifeHorse({
       name: "Chiringo",
-      sire: "Bolt D'oro",
+      sire: "Bolt Doro",
       dam: "Street Love",
       trainer: "Genaro Garcia",
       recentStarts: [{ date: "2026-12-18", track: "Oaklawn Park", raceNumber: 10 }],
@@ -270,6 +301,71 @@ test("merge keeps FormFav purse and Stayblz replay while preserving Sporting Lif
   const joined = mergeRace(stored, career);
   assert.equal(joined.claimingPrice, 16000);
   assert.equal(joined.odds, "13/2");
+});
+
+test("a pre-fix not_found sync row retries and stores the Sporting Life career", async () => {
+  const pages = {
+    "https://www.sportinglife.com/racing/results/2026-12-18": dayHtml,
+    [sportingLifeResultUrl("2026-12-18", "Oaklawn Park", 954695, "Race 10 - Claiming")]: resultHtml,
+    "https://www.sportinglife.com/racing/profiles/horse/1072842": profileHtml,
+  };
+  let fetches = 0;
+  setSportingLifeFetch(async (url) => {
+    fetches += 1;
+    const html = pages[String(url)];
+    if (!html) return new Response("missing", { status: 404 });
+    return new Response(html, { status: 200, headers: { "Content-Type": "text/html" } });
+  });
+  try {
+    await db.query(
+      `insert into horse_career_sync_state (horse_key, source, last_synced_at, status, last_error)
+       values ('gallops|chiringo retry', 'sporting_life', now(), 'not_found', 'No Sporting Life profile matched this horse.')`,
+    );
+    const retried = await ensureCareerHistory({
+      horseKey: "gallops|chiringo retry",
+      horseName: "Chiringo",
+      hints: {
+        name: "Chiringo",
+        sire: "Bolt Doro",
+        dam: "Street Love",
+        trainer: "Genaro Garcia",
+        recentStarts: [{ date: "2026-12-18", track: "Oaklawn Park", raceNumber: 10 }],
+      },
+      waitMs: 8000,
+    });
+    assert.equal(retried.starts.length, 4);
+    assert.equal(retried.starts[0].sourceHorseId, "1072842");
+    const state = (await db.query("select status, source_horse_id, last_error from horse_career_sync_state where horse_key = 'gallops|chiringo retry'")).rows[0];
+    assert.equal(state.status, "ok");
+    assert.equal(state.source_horse_id, "1072842");
+    assert.equal(String(state.last_error).startsWith("matcher:" + SPORTING_LIFE_MATCHER_VERSION), true);
+
+    const fetchesAfterRetry = fetches;
+    await db.query(
+      `update horse_career_sync_state
+       set status = 'not_found', source_horse_id = null, last_synced_at = now(),
+           last_error = 'matcher:' || $1 || ': No Sporting Life profile matched this horse.'
+       where horse_key = 'gallops|chiringo retry'`,
+      [SPORTING_LIFE_MATCHER_VERSION],
+    );
+    await db.query("delete from horse_career_starts where horse_key = 'gallops|chiringo retry'");
+    const cachedMiss = await ensureCareerHistory({
+      horseKey: "gallops|chiringo retry",
+      horseName: "Chiringo",
+      hints: {
+        name: "Chiringo",
+        sire: "Bolt Doro",
+        dam: "Street Love",
+        trainer: "Genaro Garcia",
+        recentStarts: [{ date: "2026-12-18", track: "Oaklawn Park", raceNumber: 10 }],
+      },
+      waitMs: 200,
+    });
+    assert.equal(cachedMiss.starts.length, 0);
+    assert.equal(fetches, fetchesAfterRetry);
+  } finally {
+    setSportingLifeFetch(null);
+  }
 });
 
 test("history endpoint returns cached career starts and keeps stored FormFav money", async () => {
