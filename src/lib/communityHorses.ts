@@ -5,7 +5,7 @@ import { parentForDisplay } from "./parentage";
 import { supabase } from "./supabase";
 import { linkView } from "./formFavLink";
 import { publicNote } from "./publicNotes";
-import { getHorse } from "./formFavIndex";
+import { getHorse, horseKey } from "./formFavIndex";
 const POINTED_NOMINATIONS = new Set(["nominated", "considering", "late_nominated", "supplemented"]);
 
 /**
@@ -183,6 +183,58 @@ export function canSeeHorse(viewer: string, horse: { owner_id: string; visibilit
   return level === "members" || (level === "followers" && ctx.follows);
 }
 
+function bareRaceName(value: string) {
+  const folded = value.trim().replace(/\s+/g, " ").toLowerCase();
+  const open = folded.lastIndexOf(" (");
+  if (open < 1 || !folded.endsWith(")")) return folded;
+  const tag = folded.slice(open + 2, -1);
+  if (tag.length < 2 || tag.length > 3) return folded;
+  for (const ch of tag) if (ch < "a" || ch > "z") return folded;
+  return folded.slice(0, open);
+}
+
+/**
+ * A community horse this signed-in member may open for a race-data key.
+ * Signed-out callers get null. Private and followers-only horses stay hidden from members who cannot see them.
+ */
+export async function visibleCommunityHorseId(
+  viewer: string | null | undefined,
+  code: string,
+  name: string,
+): Promise<string | null> {
+  if (!viewer || (code !== "gallops" && code !== "harness") || !name.trim()) return null;
+  const keys = [...new Set([horseKey(name, code), `${code}|${bareRaceName(name)}`])];
+  const { data, error } = await supabase
+    .from("owner_horses")
+    .select("id,owner_id,visibility,formfav_key,formfav_name,formfav_code,name")
+    .eq("formfav_code", code)
+    .in("formfav_key", keys)
+    .limit(20);
+  if (error) throw error;
+  let rows = data ?? [];
+  if (!rows.length) {
+    const named = await supabase
+      .from("owner_horses")
+      .select("id,owner_id,visibility,formfav_key,formfav_name,formfav_code,name")
+      .eq("formfav_code", code)
+      .ilike("formfav_name", name.trim())
+      .limit(20);
+    if (named.error) throw named.error;
+    const wanted = bareRaceName(name);
+    rows = (named.data ?? []).filter((row) => bareRaceName(String(row.formfav_name || row.name || "")) === wanted);
+  }
+  if (!rows.length) return null;
+  const owned = await coOwnedIds(viewer);
+  const coOwned = new Set(owned);
+  const ranked = [...rows].sort((a, b) => Number(b.owner_id === viewer) - Number(a.owner_id === viewer));
+  for (const horse of ranked) {
+    if (!(await accountActive(String(horse.owner_id)))) continue;
+    const ctx = await ownerContext(viewer, String(horse.owner_id));
+    if (canSeeHorse(viewer, horse, ctx, coOwned.has(horse.id))) return String(horse.id);
+  }
+  return null;
+}
+
 export async function loadStats(ids: string[]) {
   const map = new Map<string, Stats>();
   if (!ids.length) return map;
@@ -338,7 +390,7 @@ export async function loadCommunityHorse(viewer: string, id: string) {
           .eq("account_id", viewer)
           .eq("status", "active")
           .maybeSingle(),
-    supabase.from("owner_horse_records").select("race_name,finish,earnings_cents,race_date").eq("horse_id", horse.id).limit(5000),
+    supabase.from("owner_horse_records").select("race_name,finish,earnings_cents,race_date,track").eq("horse_id", horse.id).limit(5000),
     supabase.from("owner_horse_images").select(IMAGE_COLUMNS).eq("horse_id", horse.id).order("position").order("created_at"),
     supabase.from("owner_horse_records").select(RECORD_FIELDS).eq("horse_id", horse.id).order("race_date", { ascending: false }).limit(500),
     supabase.from("owner_horse_changes").select("id", { count: "exact", head: true }).eq("horse_id", horse.id).eq("status", "pending"),
@@ -402,7 +454,8 @@ export async function loadCommunityHorse(viewer: string, id: string) {
   const accepted = everyOwner.filter((o) => o.status === "accepted");
   const rows = mergeLinkedRecords(horse, records.data ?? []);
   // Race purses only, including rows past the 500 shown on the page. An earnings note is not a start.
-  const pageStats = statsFromRaces([...(raceRows.data ?? []), ...rows.filter((row) => !(raceRows.data ?? []).some((have: { race_date?: string; track?: string }) => have.race_date === row.race_date && have.track === row.track))]);
+  // Stored rows are the earnings source. Extra racing-data rows count only when they are a different start.
+  const pageStats = statsFromRaces(communityStatRows(raceRows.data ?? [], rows));
   const showEarnings = mine || ctx.showEarnings;
   return {
     ...horseView(horse, pageStats, {
@@ -430,6 +483,31 @@ export async function loadCommunityHorse(viewer: string, id: string) {
     pendingChanges: mine ? (pending.count ?? 0) : undefined,
     nominationSummary: mine ? nominationSummaryFrom(nominationRows.data ?? []) : undefined,
   };
+}
+
+const raceDay = (value: unknown) => (value ? String(value).slice(0, 10) : "");
+const raceTrack = (value: unknown) => String(value ?? "").trim().toLowerCase();
+
+function sameStoredStart(
+  stored: { race_date?: string | null; track?: string | null; finish?: number | null },
+  row: { race_date?: string | null; track?: string | null; finish?: number | null },
+) {
+  const day = raceDay(stored.race_date);
+  if (!day || day !== raceDay(row.race_date)) return false;
+  const storedTrack = raceTrack(stored.track);
+  const rowTrack = raceTrack(row.track);
+  if (storedTrack && rowTrack && storedTrack !== rowTrack) return false;
+  if (stored.finish != null && row.finish != null && stored.finish !== row.finish) return false;
+  return true;
+}
+
+/** Stored race rows plus racing-data rows that are not already stored. Null earnings stay null and are not dropped. */
+export function communityStatRows<T extends { race_date?: string | null; track?: string | null; finish?: number | null; race_name?: string | null; earnings_cents?: number | null }>(
+  stored: T[],
+  merged: T[],
+): T[] {
+  const extra = merged.filter((row) => !stored.some((have) => sameStoredStart(have, row)));
+  return [...stored, ...extra];
 }
 
 function mergeLinkedRecords(horse: { formfav_name?: string | null; formfav_code?: string | null; name?: string | null }, rows: any[]) {

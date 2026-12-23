@@ -14,6 +14,7 @@ import { supabase } from "./supabase";
 import { isUuid } from "../middleware/stable";
 import { searchUpcomingEntries1223On } from "./features";
 import { ensureStayblzHorse } from "./searchUpcomingEntries";
+import { visibleCommunityHorseId } from "./communityHorses";
 
 const STATUS: Record<string, string> = {
   racing: "Racing",
@@ -59,6 +60,10 @@ export interface HorseCard {
   wins: number | null;
   /** Top-three finishes. Race data uses the 30-day window when the index has the horse, otherwise the race log. */
   top3: number | null;
+  shows?: number | null;
+  winRate?: number | null;
+  inTheMoneyPct?: number | null;
+  about?: string | null;
   earnings: number | null;
   recentRaces: number;
   /** `30-day` when the figures are the race-data window; `career` when they come from the saved log or racing results. */
@@ -371,7 +376,7 @@ async function raceLogStats(virtualIds: string[]) {
   };
 }
 
-async function raceDataCard(code: IndexCode, name: string, key: string, by: { name: string } | null, address: string): Promise<HorseCard | null> {
+async function raceDataCard(code: IndexCode, name: string, key: string, by: { name: string } | null, address: string, viewer?: string | null): Promise<HorseCard | null> {
   const live = getHorse(name, code);
   const { data: tracked } = await supabase
     .from("virtual_horses")
@@ -393,6 +398,7 @@ async function raceDataCard(code: IndexCode, name: string, key: string, by: { na
   const useWindow = !!live && indexStarts > 0;
   const year = (sample?.foaled_year as number | null) ?? null;
   const display = live?.name || text(sample?.formfav_name) || text(sample?.name) || name;
+  const communityId = await visibleCommunityHorseId(viewer, code, display).catch(() => null);
   return {
     ...blank,
     id: address,
@@ -418,12 +424,12 @@ async function raceDataCard(code: IndexCode, name: string, key: string, by: { na
     statsWindow: useWindow ? "30-day" : log.starts ? "career" : "none",
     formfavKey: key,
     formfavCode: code,
-    profilePath: `/h/${encodeURIComponent(address)}?promptFollow=1`,
+    profilePath: communityId ? `/community/horses/${communityId}?promptFollow=1` : `/h/${encodeURIComponent(address)}?promptFollow=1`,
     sharedBy: by,
   };
 }
 
-async function virtualCard(id: string, by: { name: string } | null): Promise<HorseCard | null> {
+async function virtualCard(id: string, by: { name: string } | null, viewer?: string | null): Promise<HorseCard | null> {
   const { data, error } = await supabase
     .from("virtual_horses")
     .select("id,source,name,breed,sex,foaled_year,color,sire,dam,trainer,community_horse_id,racing_horse_id,formfav_name,formfav_code,formfav_key")
@@ -432,7 +438,7 @@ async function virtualCard(id: string, by: { name: string } | null): Promise<Hor
   if (error || !data) return null;
   if (data.formfav_key && data.formfav_name && data.formfav_code) {
     const parsed = parseRaceKey(`${data.formfav_code}|${data.formfav_name}`);
-    if (parsed) return raceDataCard(parsed.code, parsed.name, String(data.formfav_key), by, id);
+    if (parsed) return raceDataCard(parsed.code, parsed.name, String(data.formfav_key), by, id, viewer);
   }
   if (isUuid(data.racing_horse_id)) {
     const racing = await racingCard(data.racing_horse_id, by);
@@ -482,7 +488,7 @@ async function virtualCard(id: string, by: { name: string } | null): Promise<Hor
   };
 }
 
-function tokenCard(address: string, body: RaceToken, by: { name: string } | null, code: IndexCode, key: string): HorseCard {
+function tokenCard(address: string, body: RaceToken, by: { name: string } | null, code: IndexCode, key: string, communityId?: string | null): HorseCard {
   const starts = numOrNull(body.starts);
   const wins = numOrNull(body.wins);
   const places = numOrNull(body.places);
@@ -503,22 +509,23 @@ function tokenCard(address: string, body: RaceToken, by: { name: string } | null
     statsWindow: starts ? "30-day" : "none",
     formfavKey: key,
     formfavCode: code,
-    profilePath: `/h/${encodeURIComponent(address)}?promptFollow=1`,
+    profilePath: communityId ? `/community/horses/${communityId}?promptFollow=1` : `/h/${encodeURIComponent(address)}?promptFollow=1`,
     sharedBy: by,
   };
 }
 
 /** A race-data horse by FormFav code and name. A real card when Stayblz has the horse; otherwise the name and code only. */
-export async function publicRaceByName(code: string, name: string, ref?: string | null): Promise<HorseCard | null> {
+export async function publicRaceByName(code: string, name: string, ref?: string | null, viewer?: string | null): Promise<HorseCard | null> {
   const parsed = parseRaceKey(`${code}|${name}`);
   if (!parsed) return null;
   if (searchUpcomingEntries1223On()) {
     void ensureStayblzHorse({ horseName: parsed.name, code: parsed.code, source: "horse_page" }).catch(() => undefined);
   }
   const by = await sharedBy(ref);
-  const found = await raceDataCard(parsed.code, parsed.name, parsed.key, by, formfavShareId({ code: parsed.code, name: name.trim() }));
+  const found = await raceDataCard(parsed.code, parsed.name, parsed.key, by, formfavShareId({ code: parsed.code, name: name.trim() }), viewer);
   if (found) return { ...found, name: name.trim() || found.name };
-  return tokenCard(formfavShareId({ code: parsed.code, name: name.trim() }), { code: parsed.code, name: name.trim() }, by, parsed.code, parsed.key);
+  const communityId = await visibleCommunityHorseId(viewer, parsed.code, name.trim()).catch(() => null);
+  return tokenCard(formfavShareId({ code: parsed.code, name: name.trim() }), { code: parsed.code, name: name.trim() }, by, parsed.code, parsed.key, communityId);
 }
 
 /** The horse name on a public profile id, when the id itself carries one. */
@@ -530,7 +537,7 @@ export function publicHorseName(id: string): string | null {
 }
 
 /** The public card, or null when this id is not a horse Stayblz can show. */
-export async function publicHorse(id: string, ref?: string | null): Promise<HorseCard | null> {
+export async function publicHorse(id: string, ref?: string | null, viewer?: string | null): Promise<HorseCard | null> {
   const by = await sharedBy(ref);
   const raw = decodeURIComponentSafe(id).trim();
   if (raw.startsWith("ff_")) {
@@ -539,9 +546,10 @@ export async function publicHorse(id: string, ref?: string | null): Promise<Hors
     if (!body || !name) return null;
     const code: IndexCode = body.code === "harness" ? "harness" : "gallops";
     const key = horseKey(name, code);
-    const found = await raceDataCard(code, name, key, by, raw);
+    const found = await raceDataCard(code, name, key, by, raw, viewer);
     if (found) return found;
-    return tokenCard(raw, { ...body, name }, by, code, key);
+    const communityId = await visibleCommunityHorseId(viewer, code, name).catch(() => null);
+    return tokenCard(raw, { ...body, name }, by, code, key, communityId);
   }
   if (raw.startsWith("mn_")) {
     const body = readToken<ManualToken>(raw.slice(3));
@@ -562,7 +570,7 @@ export async function publicHorse(id: string, ref?: string | null): Promise<Hors
     };
   }
   const race = parseRaceKey(raw);
-  if (race) return raceDataCard(race.code, race.name, race.key, by, race.key);
+  if (race) return raceDataCard(race.code, race.name, race.key, by, race.key, viewer);
   if (!isUuid(id)) return null;
   const { data: stable } = await supabase
     .from("owner_horses")
@@ -577,7 +585,7 @@ export async function publicHorse(id: string, ref?: string | null): Promise<Hors
   }
   const racing = await racingCard(id, by);
   if (racing) return racing;
-  return virtualCard(id, by);
+  return virtualCard(id, by, viewer);
 }
 
 export function escapeHtml(value: string) {

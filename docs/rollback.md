@@ -1,4 +1,11 @@
+# Community horse earnings, share routing, and public horse facts
+
+Pre-merge `main` is `f481f400d3bd37aaf468114b957e6cef227b125b`. Community horse stats count each stored start once, even when racing-data rows overlap. A signed-in member who can see a linked community horse opens `/community/horses/<uuid>` from search or a race-data share; signed-out shares stay on `/h/`. Public history and share cards add stored public facts and leave missing values null. A race purse is never used as that horse's earnings. No migration.
+
+To roll this back, deploy `f481f400d3bd37aaf468114b957e6cef227b125b`.
+
 # Upcoming-entry horse search
+
 
 This search stays off unless `FEATURE_SEARCH_UPCOMING_ENTRIES_1223` is exactly `on`. While off, `GET /api/search/upcoming-entries` is 404 and the older-horse search keeps its earlier partial-match stop. Migrations `migrations/202612290015_search_upcoming_entries.sql` and `migrations/202612290016_stayblz_horses.sql` are not applied by deploy. Search still answers without those indexes or the horse table.
 
