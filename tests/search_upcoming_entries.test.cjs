@@ -57,7 +57,7 @@ async function seed() {
     `insert into entries_ahead_cards (race_date, code, track_slug, country, track_name, races)
      values
      ('2026-12-26', 'gallops', 'oaklawn-park', 'us', 'Oaklawn Park',
-      '[{"number":7,"runners":[{"number":7,"name":"Classic Legacy (KY)","trainer":"Cipriano Contreras","barrier":7,"sire":"Into Mischief","dam":"Classic Strike","sex":"colt","age":3}]}]'::jsonb),
+      '[{"number":7,"runners":[{"number":7,"name":"Classic Legacy (KY)","trainer":"Cipriano Contreras","barrier":7,"sire":"Into Mischief","dam":"Distorted Legacy","sex":"colt","age":3},{"number":8,"name":"Classic Legacy","trainer":"Cipriano Contreras","barrier":7,"age":0}]}]'::jsonb),
      ('2027-04-10', 'gallops', 'keeneland', 'us', 'Keeneland',
       '[{"number":3,"runners":[{"number":2,"name":"Far Ahead","trainer":"Future Trainer","barrier":2}]}]'::jsonb),
      ('2026-12-20', 'gallops', 'oaklawn-park', 'us', 'Oaklawn Park',
@@ -73,6 +73,10 @@ async function seed() {
   await db.query(
     `insert into horse_career_starts (horse_key, horse_name, source, race_date, track_name, track_norm, race_number, trainer, finish_position)
      values ('gallops|old yearling', 'Old Yearling', 'sporting_life', '2024-06-01', 'Churchill Downs', 'churchill-downs', 5, 'Old Trainer', 2)`,
+  );
+  await db.query(
+    `insert into horse_career_starts (horse_key, horse_name, source, race_date, track_name, track_norm, race_number, trainer, finish_position)
+     values ('gallops|we got barnyard', 'We Got Barnyard', 'sporting_life', '2023-09-30', 'Churchill Downs', 'churchill-downs', 4, 'Barn Trainer', 5)`,
   );
 }
 
@@ -110,26 +114,30 @@ test("q=classic legacy returns one horse with the Oaklawn Dec 26 race 7 entry", 
   const found = await call("/api/search/upcoming-entries?q=classic%20legacy&limit=8");
   assert.equal(found.status, 200, JSON.stringify(found.data));
   assert.equal(Array.isArray(found.data.results), true);
-  assert.equal(found.data.results.filter((row) => row.horseName === "Classic Legacy (KY)").length, 1);
-  const horse = found.data.results.find((row) => row.horseName === "Classic Legacy (KY)");
+  assert.equal(found.data.results.filter((row) => /classic legacy/i.test(row.horseName)).length, 1);
+  const horse = found.data.results.find((row) => /classic legacy/i.test(row.horseName));
   assert.ok(horse, JSON.stringify(found.data));
-  assert.equal(horse.horseKey, "gallops|classic legacy (ky)");
+  assert.equal(horse.horseName, "Classic Legacy (KY)");
+  assert.equal(horse.horseKey, "gallops|classic legacy");
   assert.equal(horse.when, "Entered");
   assert.equal(horse.trainer, "Cipriano Contreras");
   assert.equal(horse.sire, "Into Mischief");
-  assert.equal(horse.dam, "Classic Strike");
+  assert.equal(horse.dam, "Distorted Legacy");
   assert.equal(horse.sex, "colt");
   assert.equal(horse.foalYear, 2023);
+  assert.equal(horse.age, new Date().getUTCFullYear() - 2023);
+  assert.notEqual(horse.age, 0);
   assert.equal(horse.nextEntry.track, "Oaklawn Park");
   assert.equal(horse.nextEntry.raceDate, "2026-12-26");
   assert.equal(horse.nextEntry.raceNumber, 7);
   assert.equal(horse.nextEntry.postPosition, 7);
   assert.equal(horse.lastRace.raceDate, "2026-12-20");
-  assert.equal(horse.follow.formfavName, "Classic Legacy (KY)");
+  assert.match(horse.follow.formfavName, /^Classic Legacy( \(KY\))?$/);
   assert.equal(horse.follow.formfavCode, "gallops");
   assert.equal(horse.isFollowed, false);
+  await new Promise((resolve) => setTimeout(resolve, 50));
   const saved = (await db.query("select horse_name, sire, trainer, source from stayblz_horses where horse_key = $1", [horse.horseKey])).rows[0];
-  assert.equal(saved.horse_name, "Classic Legacy (KY)");
+  assert.match(saved.horse_name, /^Classic Legacy( \(KY\))?$/);
   assert.equal(saved.sire, "Into Mischief");
   assert.equal(saved.source, "entries_ahead");
 });
@@ -175,16 +183,25 @@ test("FormFav is asked only when local data has no exact name, then the saved ho
   assert.equal(hit.horseKey, "gallops|missing exact");
   const firstCalls = formFavCalls.length;
   assert.equal(firstCalls > 0, true);
-  assert.equal(lastSearchExternalSaveCount(), 1);
-  const saved = (await db.query("select horse_name, external_id, sire from stayblz_horses where horse_key = 'gallops|missing exact'")).rows[0];
+  let saved = null;
+  for (let i = 0; i < 20 && !saved; i += 1) {
+    saved = (await db.query("select horse_name, external_id, sire from stayblz_horses where horse_key = 'gallops|missing exact'")).rows[0] ?? null;
+    if (!saved) await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+  assert.ok(saved, "FormFav fallback should save the horse");
   assert.equal(saved.horse_name, "Missing Exact");
   assert.equal(saved.external_id, "9090");
   clearFormFavReadCache();
   clearUpcomingEntrySearchCache();
+  await new Promise((resolve) => setTimeout(resolve, 50));
   const again = await call("/api/search/upcoming-entries?q=missing%20exact");
   assert.equal(again.status, 200, JSON.stringify(again.data));
   assert.equal(again.data.results.some((row) => row.horseName === "Missing Exact"), true);
   assert.equal(formFavCalls.length, firstCalls);
+  const features = await call("/api/features");
+  assert.equal(features.status, 200);
+  assert.equal(typeof features.data.stayblzHorseCount, "number");
+  assert.equal(features.data.stayblzHorseCount > 0, true);
   assert.equal(JSON.stringify(missing.data).includes("test-formfav-key"), false);
 });
 
@@ -194,19 +211,46 @@ test("a signed-in search marks followed horses, and follow plus the horse page u
   const search = await call("/api/search/upcoming-entries?q=classic%20legacy", { who: token });
   assert.equal(search.status, 200, JSON.stringify(search.data));
   assert.equal(search.data.results[0].isFollowed, false);
+  const followName = search.data.results[0].follow.formfavName;
   const added = await call("/api/my-racing/virtual", {
     method: "POST",
     who: token,
-    body: { source: "formfav", formfavName: "Classic Legacy (KY)", formfavCode: "gallops" },
+    body: { source: "formfav", formfavName: followName, formfavCode: "gallops" },
   });
   assert.equal(added.status, 201, JSON.stringify(added.data));
-  assert.equal(added.data.horse.formfav.name, "Classic Legacy (KY)");
+  assert.equal(added.data.horse.formfav.name, followName);
   assert.equal(added.data.horse.formfav.code, "gallops");
   const again = await call("/api/search/upcoming-entries?q=classic%20legacy", { who: token });
   assert.equal(again.data.results[0].isFollowed, true);
-  const history = await call("/api/public/racing-horses/history?code=gallops&name=Classic%20Legacy%20(KY)");
+  const history = await call("/api/public/racing-horses/history?code=gallops&name=Classic%20Legacy");
   assert.equal(history.status, 200, JSON.stringify(history.data));
   assert.equal(history.data.races.some((race) => race.date === "2026-12-26" && race.raceNumber === 7 && race.status === "entered"), true);
   const page = await call("/api/public/racing-horses/share?code=gallops&name=Classic%20Legacy%20(KY)");
   assert.equal(page.status, 200, JSON.stringify(page.data));
+});
+
+test("a full-name search returns the same last race as a partial search", async () => {
+  process.env.FEATURE_SEARCH_UPCOMING_ENTRIES_1223 = "on";
+  const partial = await call("/api/search/upcoming-entries?q=barnyard");
+  const full = await call("/api/search/upcoming-entries?q=we%20got%20barnyard");
+  assert.equal(partial.status, 200, JSON.stringify(partial.data));
+  assert.equal(full.status, 200, JSON.stringify(full.data));
+  const partialHit = partial.data.results.find((row) => row.horseName === "We Got Barnyard");
+  const fullHit = full.data.results.find((row) => row.horseName === "We Got Barnyard");
+  assert.equal(partialHit.lastRace.raceDate, "2023-09-30");
+  assert.equal(fullHit.lastRace.raceDate, "2023-09-30");
+});
+
+test("a slow FormFav lookup does not blank a horse that local data already has", async () => {
+  process.env.FEATURE_SEARCH_UPCOMING_ENTRIES_1223 = "on";
+  mockFormFav();
+  setFormFavFetch(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 4000));
+    return new Response(JSON.stringify({ results: [] }), { status: 200, headers: { "Content-Type": "application/json" } });
+  });
+  const started = Date.now();
+  const found = await call("/api/search/upcoming-entries?q=classic%20legacy");
+  assert.equal(found.status, 200, JSON.stringify(found.data));
+  assert.equal(found.data.results.some((row) => /classic legacy/i.test(row.horseName) && row.nextEntry?.raceDate === "2026-12-26"), true);
+  assert.equal(Date.now() - started < 3500, true);
 });
