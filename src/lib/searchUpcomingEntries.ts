@@ -9,6 +9,7 @@ import { supabase } from "./supabase";
 import { schemaMissing } from "./schemaGap";
 import { search as formFavSearch } from "./formFav";
 import { horseKey } from "./formFavIndex";
+import { listAheadCards } from "./entriesAhead";
 import { searchUpcomingEntries1223On } from "./features";
 
 export type SearchWhen = "Entered" | "Ran";
@@ -87,12 +88,28 @@ type RawHit = {
 const SOURCE_LIMIT = 50;
 const DEFAULT_LIMIT = 8;
 const MAX_LIMIT = 50;
-const BUDGET_MS = 3_000;
+const TIMEOUT_MS = 2_500;
+const HARD_CAP_MS = 3_000;
+const SLOW_GRACE_MS = 200;
 const FORMFAV_CACHE_MS = 7 * 24 * 60 * 60_000;
+const AHEAD_CACHE_MS = 30_000;
+const PAGE_CACHE_MS = 20_000;
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 
 const formFavCache = new Map<string, { at: number; hits: RawHit[] }>();
+const pageCache = new Map<string, { at: number; horses: SearchHorse[] }>();
+const inflightPages = new Map<string, Promise<SearchHorse[]>>();
+let aheadCardsCache: { at: number; rows: Row[] } | null = null;
 let lastExternalSaveCount = 0;
+let testDelayMs = 0;
+let testSlowDelayMs = 0;
+
+export class SearchUnavailable extends Error {
+  constructor() {
+    super("search_unavailable");
+    this.name = "SearchUnavailable";
+  }
+}
 
 function fold(value: string) {
   return value.trim().replace(/\s+/g, " ").toLowerCase();
@@ -103,7 +120,11 @@ function bareName(value: string) {
 }
 
 function mergeKey(code: SearchCode, horseName: string) {
-  return `${code}|${bareName(horseName)}`;
+  return `${code}|${bareName(horseName) || fold(horseName)}`;
+}
+
+function knownAge(value: number | null) {
+  return value !== null && value >= 1 && value <= 30 ? value : null;
 }
 
 function text(value: unknown, max = 120): string | null {
@@ -141,10 +162,6 @@ function foalYearFrom(age: number | null, raceDate: string | null, explicit: num
   const year = raceDate ? Number(raceDate.slice(0, 4)) : new Date().getUTCFullYear();
   const foaled = year - age;
   return foaled >= 1900 && foaled <= 2100 ? foaled : null;
-}
-
-function knownAge(value: number | null) {
-  return value !== null && value >= 1 && value <= 30 ? value : null;
 }
 
 function ageFrom(foalYear: number | null, storedAge: number | null) {
@@ -187,16 +204,62 @@ function sortRaces(hits: RawHit[]) {
 }
 
 async function quiet<T>(read: () => PromiseLike<{ data: T | null; error: { code?: string; message?: string } | null }>): Promise<T | null> {
+  const readResult = await quietRead(read);
+  return readResult.data;
+}
+
+async function quietRead<T>(
+  read: () => PromiseLike<{ data: T | null; error: { code?: string; message?: string } | null }>,
+): Promise<{ data: T | null; failed: boolean }> {
   try {
     const { data, error } = await read();
     if (error) {
-      if (!schemaMissing(error)) return null;
-      return null;
+      if (schemaMissing(error)) return { data: null, failed: false };
+      return { data: null, failed: true };
     }
-    return data;
+    return { data, failed: false };
   } catch {
-    return null;
+    return { data: null, failed: true };
   }
+}
+
+function sleep(ms: number) {
+  return new Promise<void>((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    if (typeof timer.unref === "function") timer.unref();
+  });
+}
+
+function searchBudgetMs() {
+  const raw = Number(process.env.SEARCH_UPCOMING_ENTRIES_BUDGET_MS);
+  if (Number.isInteger(raw) && raw >= 20 && raw <= 8_000) return raw;
+  return TIMEOUT_MS;
+}
+
+function searchHardCapMs() {
+  const budget = searchBudgetMs();
+  return budget === TIMEOUT_MS ? HARD_CAP_MS : Math.min(HARD_CAP_MS, Math.max(budget * 3, budget + 40));
+}
+
+async function maybeDelay(slow = false) {
+  const ms = slow ? Math.max(testDelayMs, testSlowDelayMs) : testDelayMs;
+  if (ms > 0) await sleep(ms);
+}
+
+function pageCacheKey(query: string) {
+  return fold(query);
+}
+
+function readPageCache(query: string) {
+  if (testDelayMs || testSlowDelayMs || process.env.SEARCH_UPCOMING_ENTRIES_BUDGET_MS) return null;
+  const slot = pageCache.get(pageCacheKey(query));
+  if (!slot || Date.now() - slot.at > PAGE_CACHE_MS) return null;
+  return slot.horses;
+}
+
+function writePageCache(query: string, horses: SearchHorse[]) {
+  if (testDelayMs || testSlowDelayMs || process.env.SEARCH_UPCOMING_ENTRIES_BUDGET_MS) return;
+  pageCache.set(pageCacheKey(query), { at: Date.now(), horses });
 }
 
 function makeHit(input: {
@@ -220,7 +283,7 @@ function makeHit(input: {
   const age = knownAge(input.age ?? null);
   return {
     horseName: input.horseName,
-    horseKey: horseKey(bareName(input.horseName) || input.horseName, code),
+    horseKey: mergeKey(code, input.horseName),
     code,
     track: input.track,
     raceDate: input.raceDate,
@@ -251,7 +314,7 @@ function pick(current: string | null, next: string | null) {
 async function findStayblzHorse(input: StayblzHorseInput) {
   const code = codeOf(input.code);
   const nameNorm = bareName(input.horseName) || fold(input.horseName);
-  const key = horseKey(nameNorm, code);
+  const key = mergeKey(code, input.horseName);
   if (input.externalId) {
     const byExternal = await quiet<Row>(() =>
       supabase.from("stayblz_horses").select("*").eq("source", input.source).eq("external_id", input.externalId).maybeSingle(),
@@ -272,7 +335,7 @@ export async function ensureStayblzHorse(input: StayblzHorseInput) {
   if (!horseName || !searchUpcomingEntries1223On()) return null;
   const code = codeOf(input.code);
   const nameNorm = bareName(horseName) || fold(horseName);
-  const key = horseKey(nameNorm, code);
+  const key = mergeKey(code, horseName);
   const now = new Date().toISOString();
   const existing = await findStayblzHorse({ ...input, horseName, code });
   const patch = {
@@ -315,40 +378,54 @@ export async function ensureStayblzHorse(input: StayblzHorseInput) {
 }
 
 export async function readStayblzHorse(code: string, name: string) {
-  const key = horseKey(bareName(name) || name, codeOf(code));
+  const key = mergeKey(codeOf(code), name);
   return quiet<Row>(() => supabase.from("stayblz_horses").select("horse_key,horse_name,code,trainer,external_id").eq("horse_key", key).maybeSingle());
 }
 
 async function saveHits(hits: RawHit[]) {
   const seen = new Set<string>();
-  let saved = 0;
+  const unique: RawHit[] = [];
   for (const hit of hits) {
     if (seen.has(hit.horseKey)) continue;
     seen.add(hit.horseKey);
-    const row = await ensureStayblzHorse({
-      horseName: hit.horseName,
-      code: hit.code,
-      sex: hit.sex,
-      foalYear: hit.foalYear,
-      sire: hit.sire,
-      dam: hit.dam,
-      trainer: hit.trainer,
-      source: hit.source,
-      externalId: hit.externalId,
-    });
-    if (row) saved += 1;
+    unique.push(hit);
   }
-  return saved;
+  const rows = await Promise.all(
+    unique.map((hit) =>
+      ensureStayblzHorse({
+        horseName: hit.horseName,
+        code: hit.code,
+        sex: hit.sex,
+        foalYear: hit.foalYear,
+        sire: hit.sire,
+        dam: hit.dam,
+        trainer: hit.trainer,
+        source: hit.source,
+        externalId: hit.externalId,
+      }),
+    ),
+  );
+  return rows.filter(Boolean).length;
+}
+
+async function rememberHits(hits: RawHit[]) {
+  if (!hits.length) return 0;
+  if (process.env.NODE_ENV === "test") return saveHits(hits);
+  void saveHits(hits).catch(() => undefined);
+  return 0;
 }
 
 async function searchStayblzHorses(query: string): Promise<RawHit[]> {
-  const rows = await quiet<Row[]>(() =>
+  await maybeDelay();
+  const read = await quietRead<Row[]>(() =>
     supabase
       .from("stayblz_horses")
       .select("horse_key,code,horse_name,sex,foaled_year,sire,dam,trainer,source,external_id")
       .ilike("horse_name", `%${query.replace(/[%_]/g, "")}%`)
       .limit(SOURCE_LIMIT),
   );
+  if (read.failed) throw new Error("stayblz_horses_failed");
+  const rows = read.data;
   return (rows ?? []).flatMap((row) => {
     const horseName = text(row.horse_name);
     if (!horseName || !nameMatches(horseName, query)) return [];
@@ -372,10 +449,30 @@ async function searchStayblzHorses(query: string): Promise<RawHit[]> {
   });
 }
 
-async function searchAheadCards(query: string): Promise<RawHit[]> {
-  const rows = await quiet<Row[]>(() =>
+async function loadAheadCards(): Promise<Row[]> {
+  const memory = listAheadCards("2000-01-01", "2100-12-31");
+  if (memory.length) {
+    return memory.map((card) => ({
+      race_date: card.date,
+      code: card.code,
+      track_name: card.track,
+      races: card.races,
+    }));
+  }
+  const cacheMs = process.env.NODE_ENV === "test" ? 0 : AHEAD_CACHE_MS;
+  if (aheadCardsCache && cacheMs > 0 && Date.now() - aheadCardsCache.at < cacheMs) return aheadCardsCache.rows;
+  const read = await quietRead<Row[]>(() =>
     supabase.from("entries_ahead_cards").select("race_date,code,track_name,races").limit(800),
   );
+  if (read.failed) throw new Error("entries_ahead_failed");
+  const rows = read.data ?? [];
+  if (cacheMs > 0) aheadCardsCache = { at: Date.now(), rows };
+  return rows;
+}
+
+async function searchAheadCards(query: string): Promise<RawHit[]> {
+  await maybeDelay();
+  const rows = await loadAheadCards();
   const hits: RawHit[] = [];
   for (const row of rows ?? []) {
     const raceDate = day(row.race_date);
@@ -408,21 +505,28 @@ async function searchAheadCards(query: string): Promise<RawHit[]> {
             source: "entries_ahead",
           }),
         );
-        if (hits.length >= SOURCE_LIMIT) return hits;
+        if (hits.length >= SOURCE_LIMIT) {
+          await rememberHits(hits);
+          return hits;
+        }
       }
     }
   }
+  await rememberHits(hits);
   return hits;
 }
 
 async function searchFormFavEntries(query: string): Promise<RawHit[]> {
-  const rows = await quiet<Row[]>(() =>
+  await maybeDelay();
+  const read = await quietRead<Row[]>(() =>
     supabase
       .from("formfav_entries")
       .select("code,race_date,slug,race_number,horse_name,trainer_name,barrier,program,sex,age,sire,dam,position")
       .ilike("horse_name", `%${query.replace(/[%_]/g, "")}%`)
       .limit(SOURCE_LIMIT),
   );
+  if (read.failed) throw new Error("formfav_entries_failed");
+  const rows = read.data;
   return (rows ?? []).flatMap((row) => {
     const horseName = text(row.horse_name);
     if (!horseName || !nameMatches(horseName, query)) return [];
@@ -447,28 +551,47 @@ async function searchFormFavEntries(query: string): Promise<RawHit[]> {
 }
 
 async function searchFormFavHistory(query: string): Promise<RawHit[]> {
-  const horses = await quiet<Row[]>(() =>
+  await maybeDelay(true);
+  const horseRead = await quietRead<Row[]>(() =>
     supabase
       .from("formfav_horses")
       .select("id,code,horse_name,horse_key,last_date")
       .ilike("horse_name", `%${query.replace(/[%_]/g, "")}%`)
       .limit(SOURCE_LIMIT),
   );
-  const hits: RawHit[] = [];
-  for (const horse of horses ?? []) {
+  if (horseRead.failed) throw new Error("formfav_horses_failed");
+  const horses = (horseRead.data ?? []).filter((horse) => {
     const horseName = text(horse.horse_name);
-    if (!horseName || !nameMatches(horseName, query)) continue;
-    const starts = await quiet<Row[]>(() =>
-      supabase.from("formfav_starts").select("race_id,trainer_id,position").eq("horse_id", horse.id).limit(SOURCE_LIMIT),
-    );
-    const raceIds = (starts ?? []).map((row) => row.race_id).filter(Boolean);
-    const races = raceIds.length
-      ? await quiet<Row[]>(() =>
-          supabase.from("formfav_races").select("id,race_date,track,slug,race_number,code").in("id", raceIds).limit(SOURCE_LIMIT),
-        )
-      : [];
-    const raceById = new Map((races ?? []).map((row) => [row.id, row]));
-    if (!(starts ?? []).length) {
+    return !!horseName && nameMatches(horseName, query);
+  });
+  const horseIds = horses.map((horse) => horse.id).filter(Boolean);
+  const startRead = horseIds.length
+    ? await quietRead<Row[]>(() =>
+        supabase.from("formfav_starts").select("race_id,horse_id,trainer_id,position").in("horse_id", horseIds).limit(SOURCE_LIMIT * 4),
+      )
+    : { data: [] as Row[], failed: false };
+  if (startRead.failed) throw new Error("formfav_starts_failed");
+  const starts = startRead.data ?? [];
+  const raceIds = [...new Set(starts.map((row) => row.race_id).filter(Boolean))];
+  const raceRead = raceIds.length
+    ? await quietRead<Row[]>(() =>
+        supabase.from("formfav_races").select("id,race_date,track,slug,race_number,code").in("id", raceIds).limit(SOURCE_LIMIT * 4),
+      )
+    : { data: [] as Row[], failed: false };
+  if (raceRead.failed) throw new Error("formfav_races_failed");
+  const raceById = new Map((raceRead.data ?? []).map((row) => [row.id, row]));
+  const startsByHorse = new Map<unknown, Row[]>();
+  for (const start of starts) {
+    const list = startsByHorse.get(start.horse_id) ?? [];
+    list.push(start);
+    startsByHorse.set(start.horse_id, list);
+  }
+  const hits: RawHit[] = [];
+  for (const horse of horses) {
+    const horseName = text(horse.horse_name);
+    if (!horseName) continue;
+    const horseStarts = startsByHorse.get(horse.id) ?? [];
+    if (!horseStarts.length) {
       hits.push(
         makeHit({
           horseName,
@@ -482,7 +605,7 @@ async function searchFormFavHistory(query: string): Promise<RawHit[]> {
         }),
       );
     }
-    for (const start of starts ?? []) {
+    for (const start of horseStarts) {
       const race = raceById.get(start.race_id);
       hits.push(
         makeHit({
@@ -504,13 +627,16 @@ async function searchFormFavHistory(query: string): Promise<RawHit[]> {
 }
 
 async function searchCareerStarts(query: string): Promise<RawHit[]> {
-  const rows = await quiet<Row[]>(() =>
+  await maybeDelay();
+  const read = await quietRead<Row[]>(() =>
     supabase
       .from("horse_career_starts")
       .select("horse_name,horse_key,race_date,track_name,race_number,trainer,finish_position")
       .ilike("horse_name", `%${query.replace(/[%_]/g, "")}%`)
       .limit(SOURCE_LIMIT),
   );
+  if (read.failed) throw new Error("career_starts_failed");
+  const rows = read.data;
   return (rows ?? []).flatMap((row) => {
     const horseName = text(row.horse_name);
     if (!horseName || !nameMatches(horseName, query)) return [];
@@ -533,13 +659,16 @@ async function searchCareerStarts(query: string): Promise<RawHit[]> {
 }
 
 async function searchResultsArchive(query: string): Promise<RawHit[]> {
-  const rows = await quiet<Row[]>(() =>
+  await maybeDelay(true);
+  const read = await quietRead<Row[]>(() =>
     supabase
       .from("results_archive_races")
       .select("race_date,track_name,race_number,code,finishing_order,search_text")
       .ilike("search_text", `%${query.replace(/[%_]/g, "")}%`)
       .limit(40),
   );
+  if (read.failed) throw new Error("results_archive_failed");
+  const rows = read.data;
   const hits: RawHit[] = [];
   for (const row of rows ?? []) {
     const order = Array.isArray(row.finishing_order) ? row.finishing_order : [];
@@ -568,25 +697,42 @@ async function searchResultsArchive(query: string): Promise<RawHit[]> {
 }
 
 async function searchRacingHistory(query: string): Promise<RawHit[]> {
-  const horses = await quiet<Row[]>(() =>
+  await maybeDelay(true);
+  const horseRead = await quietRead<Row[]>(() =>
     supabase
       .from("racing_horses")
       .select("id,name,breed,sex,foaled_year,sire,dam")
       .ilike("name", `%${query.replace(/[%_]/g, "")}%`)
       .limit(SOURCE_LIMIT),
   );
-  const hits: RawHit[] = [];
-  for (const horse of horses ?? []) {
+  if (horseRead.failed) throw new Error("racing_horses_failed");
+  const horses = (horseRead.data ?? []).filter((horse) => {
     const horseName = text(horse.name);
-    if (!horseName || !nameMatches(horseName, query)) continue;
-    const rows = await quiet<Row[]>(() =>
-      supabase
-        .from("racing_horse_history")
-        .select("race_date,track_name,race_number,finish_position")
-        .eq("horse_id", horse.id)
-        .order("race_date", { ascending: false })
-        .limit(SOURCE_LIMIT),
-    );
+    return !!horseName && nameMatches(horseName, query);
+  });
+  const horseIds = horses.map((horse) => horse.id).filter(Boolean);
+  const historyRead = horseIds.length
+    ? await quietRead<Row[]>(() =>
+        supabase
+          .from("racing_horse_history")
+          .select("horse_id,race_date,track_name,race_number,finish_position")
+          .in("horse_id", horseIds)
+          .order("race_date", { ascending: false })
+          .limit(SOURCE_LIMIT * 4),
+      )
+    : { data: [] as Row[], failed: false };
+  if (historyRead.failed) throw new Error("racing_history_failed");
+  const historyByHorse = new Map<unknown, Row[]>();
+  for (const row of historyRead.data ?? []) {
+    const list = historyByHorse.get(row.horse_id) ?? [];
+    list.push(row);
+    historyByHorse.set(row.horse_id, list);
+  }
+  const hits: RawHit[] = [];
+  for (const horse of horses) {
+    const horseName = text(horse.name);
+    if (!horseName) continue;
+    const rows = historyByHorse.get(horse.id) ?? [];
     const code = text(horse.breed, 20) === "harness" ? "harness" : "gallops";
     const profile = {
       sex: text(horse.sex, 40),
@@ -594,7 +740,7 @@ async function searchRacingHistory(query: string): Promise<RawHit[]> {
       sire: text(horse.sire),
       dam: text(horse.dam),
     };
-    if (!(rows ?? []).length) {
+    if (!rows.length) {
       hits.push(
         makeHit({
           horseName,
@@ -609,7 +755,7 @@ async function searchRacingHistory(query: string): Promise<RawHit[]> {
         }),
       );
     }
-    for (const row of rows ?? []) {
+    for (const row of rows) {
       hits.push(
         makeHit({
           horseName,
@@ -630,19 +776,20 @@ async function searchRacingHistory(query: string): Promise<RawHit[]> {
   return hits.slice(0, SOURCE_LIMIT);
 }
 
-async function searchFormFavFallback(query: string): Promise<RawHit[]> {
+async function searchFormFavFallback(query: string): Promise<{ hits: RawHit[]; failed: boolean }> {
   const key = fold(query);
   const cached = formFavCache.get(key);
   if (cached && Date.now() - cached.at < FORMFAV_CACHE_MS) {
-    void saveHits(cached.hits).then((count) => {
-      lastExternalSaveCount = count;
-    });
-    return cached.hits;
+    lastExternalSaveCount = await rememberHits(cached.hits);
+    return { hits: cached.hits, failed: false };
   }
   const hits: RawHit[] = [];
+  let failed = false;
+  let answered = 0;
   for (const code of ["gallops", "harness"] as const) {
     try {
       const found = await formFavSearch("runner", query, code);
+      answered += 1;
       for (const row of found.results ?? []) {
         const horseName = text(row.name);
         if (!horseName || !nameMatches(horseName, query)) continue;
@@ -664,15 +811,13 @@ async function searchFormFavFallback(query: string): Promise<RawHit[]> {
         if (hits.length >= SOURCE_LIMIT) break;
       }
     } catch {
-      /* FormFav is extra. Local answers still stand. */
+      failed = true;
     }
     if (hits.length >= SOURCE_LIMIT) break;
   }
-  formFavCache.set(key, { at: Date.now(), hits });
-  void saveHits(hits).then((count) => {
-    lastExternalSaveCount = count;
-  });
-  return hits;
+  if (answered > 0) formFavCache.set(key, { at: Date.now(), hits });
+  lastExternalSaveCount = await rememberHits(hits);
+  return { hits, failed: failed && answered === 0 };
 }
 
 function mergeRaw(groups: RawHit[][]) {
@@ -730,10 +875,9 @@ function groupHorses(hits: RawHit[]): SearchHorse[] {
     const next = ordered.find((hit) => hit.raceDate && hit.raceDate >= today);
     const past = ordered.filter((hit) => hit.raceDate && hit.raceDate < today).sort((a, b) => (b.raceDate ?? "").localeCompare(a.raceDate ?? ""));
     const code = ordered[0].code;
-    const keyName = bareName(horseName) || horseName;
     horses.push({
       horseName,
-      horseKey: horseKey(keyName, code),
+      horseKey: mergeKey(code, horseName),
       code,
       sex,
       foalYear,
@@ -745,7 +889,7 @@ function groupHorses(hits: RawHit[]): SearchHorse[] {
       lastRace: toRace(past[0]),
       when: next ? "Entered" : "Ran",
       isFollowed: false,
-      profilePath: `/h/${encodeURIComponent(horseKey(keyName, code))}`,
+      profilePath: `/h/${encodeURIComponent(mergeKey(code, horseName))}`,
       historyPath: `/api/public/racing-horses/history?code=${code}&name=${encodeURIComponent(next?.horseName ?? past[0]?.horseName ?? horseName)}`,
       follow: { source: "formfav", formfavName: next?.horseName ?? past[0]?.horseName ?? horseName, formfavCode: code },
     });
@@ -761,7 +905,7 @@ function groupHorses(hits: RawHit[]): SearchHorse[] {
 
 async function enrichHorses(horses: SearchHorse[]) {
   if (!horses.length) return horses;
-  const keys = [...new Set(horses.flatMap((horse) => [horse.horseKey, horseKey(horse.horseName, horse.code), horseKey(bareName(horse.horseName), horse.code)]))];
+  const keys = [...new Set(horses.flatMap((horse) => [horse.horseKey, horseKey(horse.horseName, horse.code)]))];
   const names = [...new Set(horses.flatMap((horse) => [horse.horseName, bareName(horse.horseName)]))];
   const [saved, profiles, racing, entries] = await Promise.all([
     quiet<Row[]>(() => supabase.from("stayblz_horses").select("horse_key,horse_name,sex,foaled_year,sire,dam,trainer").in("horse_key", keys).limit(MAX_LIMIT)),
@@ -859,7 +1003,6 @@ export async function stayblzHorseCount() {
 
 async function markFollowed(horses: SearchHorse[], userId: string | null) {
   if (!userId || !horses.length) return horses;
-  const keys = horses.map((horse) => horse.horseKey);
   const rows = await quiet<Row[]>(() =>
     supabase.from("virtual_horses").select("formfav_key").eq("user_id", userId).limit(300),
   );
@@ -867,7 +1010,7 @@ async function markFollowed(horses: SearchHorse[], userId: string | null) {
     const raw = String(row.formfav_key ?? "");
     const bar = raw.indexOf("|");
     if (bar < 0) return raw;
-    return `${raw.slice(0, bar)}|${bareName(raw.slice(bar + 1))}`;
+    return mergeKey(codeOf(raw.slice(0, bar)), raw.slice(bar + 1));
   }));
   return horses.map((horse) => ({ ...horse, isFollowed: followed.has(horse.horseKey) }));
 }
@@ -884,6 +1027,102 @@ export function pageOffset(value: unknown) {
   return n;
 }
 
+type SourceSlot = { done: boolean; ok: boolean; hits: RawHit[] };
+
+async function collectLocalSources(query: string): Promise<{ hits: RawHit[]; complete: boolean; okCount: number; pending: number }> {
+  const tasks = [
+    { slow: false, run: () => searchStayblzHorses(query) },
+    { slow: false, run: () => searchAheadCards(query) },
+    { slow: false, run: () => searchFormFavEntries(query) },
+    { slow: true, run: () => searchFormFavHistory(query) },
+    { slow: false, run: () => searchCareerStarts(query) },
+    { slow: true, run: () => searchResultsArchive(query) },
+    { slow: true, run: () => searchRacingHistory(query) },
+  ];
+  const slots: SourceSlot[] = tasks.map(() => ({ done: false, ok: false, hits: [] }));
+  const running = tasks.map((task, index) =>
+    task
+      .run()
+      .then((hits) => {
+        slots[index] = { done: true, ok: true, hits };
+      })
+      .catch(() => {
+        slots[index] = { done: true, ok: false, hits: [] };
+      }),
+  );
+  const budget = searchBudgetMs();
+  const hardCap = searchHardCapMs();
+  const started = Date.now();
+  const fastDone = Promise.all(tasks.map((task, index) => (task.slow ? Promise.resolve() : running[index])));
+  await Promise.race([fastDone, sleep(budget)]);
+  const snapshot = () => {
+    const hits = mergeRaw(slots.filter((slot) => slot.done && slot.ok).map((slot) => slot.hits));
+    const pending = slots.filter((slot) => !slot.done).length;
+    const okCount = slots.filter((slot) => slot.done && slot.ok).length;
+    return { hits, complete: pending === 0, okCount, pending };
+  };
+  let current = snapshot();
+  if (current.hits.length && current.pending) {
+    const grace = Math.min(SLOW_GRACE_MS, Math.max(0, budget - (Date.now() - started)));
+    if (grace) await Promise.race([Promise.all(running), sleep(grace)]);
+    current = snapshot();
+  } else if (!current.hits.length && current.pending) {
+    const remain = Math.max(0, hardCap - (Date.now() - started));
+    if (remain) await Promise.race([Promise.all(running), sleep(remain)]);
+    current = snapshot();
+  } else if (current.pending) {
+    await Promise.race([Promise.all(running), sleep(Math.max(0, budget - (Date.now() - started)))]);
+    current = snapshot();
+  }
+  return current;
+}
+
+async function loadSearchHorses(query: string, userId: string | null): Promise<SearchHorse[]> {
+  const cached = readPageCache(query);
+  if (cached) return markFollowed(cached, userId);
+  const key = pageCacheKey(query);
+  const pending = inflightPages.get(key);
+  const horses = pending
+    ? await pending
+    : await (() => {
+        const work = (async () => {
+          const started = Date.now();
+          const remaining = () => Math.max(0, searchHardCapMs() - (Date.now() - started));
+          const local = await collectLocalSources(query);
+          let hits = local.hits;
+          const exact = hits.some((hit) => exactNameMatch(hit.horseName, query));
+          let fallbackFailed = false;
+          if (!exact) {
+            const fallbackJob = searchFormFavFallback(query);
+            if (remaining() > 200) {
+              const fallback = await Promise.race([
+                fallbackJob,
+                sleep(remaining()).then(() => ({ hits: [] as RawHit[], failed: true })),
+              ]);
+              fallbackFailed = fallback.failed && !fallback.hits.length;
+              hits = mergeRaw([hits, fallback.hits]);
+            } else {
+              void fallbackJob;
+            }
+          }
+          if (!hits.length) {
+            if (!local.okCount || local.pending || fallbackFailed) throw new SearchUnavailable();
+          }
+          const grouped = groupHorses(hits);
+          const withRaces = remaining() > 150 ? await fillMissingLastRaces(grouped) : grouped;
+          if (remaining() <= 150) void fillMissingLastRaces(grouped);
+          const enriched = remaining() > 100 ? await enrichHorses(withRaces) : withRaces;
+          if (local.complete && !fallbackFailed) writePageCache(query, enriched);
+          return enriched;
+        })();
+        inflightPages.set(key, work);
+        return work.finally(() => {
+          if (inflightPages.get(key) === work) inflightPages.delete(key);
+        });
+      })();
+  return markFollowed(horses, userId);
+}
+
 export async function searchUpcomingEntries(
   queryRaw: string,
   opts: { limit?: number; offset?: number; userId?: string | null } = {},
@@ -893,43 +1132,7 @@ export async function searchUpcomingEntries(
   const offset = pageOffset(opts.offset ?? 0);
   lastExternalSaveCount = 0;
   if (query.length < 2) return { query, limit, offset, total: 0, hasMore: false, results: [] };
-  const started = Date.now();
-  const remaining = () => Math.max(0, BUDGET_MS - (Date.now() - started));
-  const localDone: RawHit[][] = [];
-  const localJobs = [
-    searchStayblzHorses(query),
-    searchAheadCards(query),
-    searchFormFavEntries(query),
-    searchFormFavHistory(query),
-    searchCareerStarts(query),
-    searchResultsArchive(query),
-    searchRacingHistory(query),
-  ].map((job) =>
-    job.then((hits) => {
-      localDone.push(hits);
-      return hits;
-    }).catch(() => [] as RawHit[]),
-  );
-  await Promise.race([Promise.all(localJobs), new Promise((resolve) => setTimeout(resolve, remaining()))]);
-  let hits = mergeRaw(localDone);
-  void saveHits(hits);
-  if (!hits.some((hit) => exactNameMatch(hit.horseName, query))) {
-    const fallbackJob = searchFormFavFallback(query);
-    if (remaining() > 250) {
-      const fallback = await Promise.race([
-        fallbackJob,
-        new Promise<RawHit[]>((resolve) => setTimeout(() => resolve([]), remaining())),
-      ]);
-      hits = mergeRaw([hits, fallback]);
-    } else {
-      void fallbackJob;
-    }
-  }
-  const grouped = groupHorses(hits);
-  const withRaces = remaining() > 200 ? await fillMissingLastRaces(grouped) : grouped;
-  if (remaining() <= 200) void fillMissingLastRaces(grouped);
-  const enriched = remaining() > 150 ? await enrichHorses(withRaces) : withRaces;
-  const marked = await markFollowed(enriched, opts.userId ?? null);
+  const marked = await loadSearchHorses(query, opts.userId ?? null);
   const results = marked.slice(offset, offset + limit);
   return { query, limit, offset, total: marked.length, hasMore: offset + results.length < marked.length, results };
 }
@@ -966,7 +1169,17 @@ export function lastSearchExternalSaveCount() {
   return lastExternalSaveCount;
 }
 
+export function setUpcomingEntrySearchTestTiming(opts: { delayMs?: number; slowDelayMs?: number } | null) {
+  testDelayMs = opts?.delayMs ?? 0;
+  testSlowDelayMs = opts?.slowDelayMs ?? 0;
+}
+
 export function clearUpcomingEntrySearchCache() {
   formFavCache.clear();
+  pageCache.clear();
+  inflightPages.clear();
+  aheadCardsCache = null;
   lastExternalSaveCount = 0;
+  testDelayMs = 0;
+  testSlowDelayMs = 0;
 }

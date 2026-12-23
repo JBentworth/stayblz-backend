@@ -2,7 +2,9 @@
 
 This search stays off unless `FEATURE_SEARCH_UPCOMING_ENTRIES_1223` is exactly `on`. While off, `GET /api/search/upcoming-entries` is 404 and the older-horse search keeps its earlier partial-match stop. Migrations `migrations/202612290015_search_upcoming_entries.sql` and `migrations/202612290016_stayblz_horses.sql` are not applied by deploy. Search still answers without those indexes or the horse table.
 
-To roll this back, run Actions → "Turn off upcoming-entry search", or leave `FEATURE_SEARCH_UPCOMING_ENTRIES_1223` unset or `off`, then deploy `30985a13432a`. Drop the name indexes only with `migrations/202612290015_search_upcoming_entries.down.sql`, and drop `stayblz_horses` only with `migrations/202612290016_stayblz_horses.down.sql`, after that API is gone.
+A timeout or failed lookup with no hits returns `503` `search_unavailable` instead of `200` with `total: 0`. Completed local hits are kept. No new migration.
+
+To roll the timeout and latency fix back, deploy `1a26439fe5a9`. To turn the search off, run Actions → "Turn off upcoming-entry search", or leave `FEATURE_SEARCH_UPCOMING_ENTRIES_1223` unset or `off`, then deploy `30985a13432a`. Drop the name indexes only with `migrations/202612290015_search_upcoming_entries.down.sql`, and drop `stayblz_horses` only with `migrations/202612290016_stayblz_horses.down.sql`, after that API is gone.
 
 # Horse page chart cache horse fields
 

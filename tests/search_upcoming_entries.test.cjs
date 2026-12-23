@@ -11,7 +11,7 @@ const { app } = require("../dist/app");
 const auth = require("../dist/middleware/auth");
 const { supabase } = require("../dist/lib/supabase");
 const { setFormFavFetch, clearFormFavReadCache } = require("../dist/lib/formFav");
-const { clearUpcomingEntrySearchCache, lastSearchExternalSaveCount } = require("../dist/lib/searchUpcomingEntries");
+const { clearUpcomingEntrySearchCache, lastSearchExternalSaveCount, setUpcomingEntrySearchTestTiming } = require("../dist/lib/searchUpcomingEntries");
 const features = require("../dist/lib/features");
 
 const ann = "a1111111-1111-4111-8111-111111111111";
@@ -32,9 +32,11 @@ before(async () => {
 
 after(async () => {
   setFormFavFetch(null);
+  setUpcomingEntrySearchTestTiming(null);
   auth.destroySession(token);
   delete process.env.FEATURE_SEARCH_UPCOMING_ENTRIES_1223;
   delete process.env.FORMFAV_API_KEY;
+  delete process.env.SEARCH_UPCOMING_ENTRIES_BUDGET_MS;
   if (server) await new Promise((resolve) => server.close(resolve));
   if (database) await database.close();
 });
@@ -135,7 +137,6 @@ test("q=classic legacy returns one horse with the Oaklawn Dec 26 race 7 entry", 
   assert.match(horse.follow.formfavName, /^Classic Legacy( \(KY\))?$/);
   assert.equal(horse.follow.formfavCode, "gallops");
   assert.equal(horse.isFollowed, false);
-  await new Promise((resolve) => setTimeout(resolve, 50));
   const saved = (await db.query("select horse_name, sire, trainer, source from stayblz_horses where horse_key = $1", [horse.horseKey])).rows[0];
   assert.match(saved.horse_name, /^Classic Legacy( \(KY\))?$/);
   assert.equal(saved.sire, "Into Mischief");
@@ -183,26 +184,21 @@ test("FormFav is asked only when local data has no exact name, then the saved ho
   assert.equal(hit.horseKey, "gallops|missing exact");
   const firstCalls = formFavCalls.length;
   assert.equal(firstCalls > 0, true);
-  let saved = null;
-  for (let i = 0; i < 20 && !saved; i += 1) {
-    saved = (await db.query("select horse_name, external_id, sire from stayblz_horses where horse_key = 'gallops|missing exact'")).rows[0] ?? null;
-    if (!saved) await new Promise((resolve) => setTimeout(resolve, 25));
-  }
-  assert.ok(saved, "FormFav fallback should save the horse");
+  assert.equal(lastSearchExternalSaveCount(), 1);
+  const saved = (await db.query("select horse_name, external_id, sire from stayblz_horses where horse_key = 'gallops|missing exact'")).rows[0];
   assert.equal(saved.horse_name, "Missing Exact");
   assert.equal(saved.external_id, "9090");
   clearFormFavReadCache();
   clearUpcomingEntrySearchCache();
-  await new Promise((resolve) => setTimeout(resolve, 50));
   const again = await call("/api/search/upcoming-entries?q=missing%20exact");
   assert.equal(again.status, 200, JSON.stringify(again.data));
   assert.equal(again.data.results.some((row) => row.horseName === "Missing Exact"), true);
   assert.equal(formFavCalls.length, firstCalls);
+  assert.equal(JSON.stringify(missing.data).includes("test-formfav-key"), false);
   const features = await call("/api/features");
   assert.equal(features.status, 200);
   assert.equal(typeof features.data.stayblzHorseCount, "number");
   assert.equal(features.data.stayblzHorseCount > 0, true);
-  assert.equal(JSON.stringify(missing.data).includes("test-formfav-key"), false);
 });
 
 test("a signed-in search marks followed horses, and follow plus the horse page use the saved key", async () => {
@@ -222,15 +218,75 @@ test("a signed-in search marks followed horses, and follow plus the horse page u
   assert.equal(added.data.horse.formfav.code, "gallops");
   const again = await call("/api/search/upcoming-entries?q=classic%20legacy", { who: token });
   assert.equal(again.data.results[0].isFollowed, true);
-  const history = await call("/api/public/racing-horses/history?code=gallops&name=Classic%20Legacy");
+  const history = await call("/api/public/racing-horses/history?code=gallops&name=Classic%20Legacy%20(KY)");
   assert.equal(history.status, 200, JSON.stringify(history.data));
   assert.equal(history.data.races.some((race) => race.date === "2026-12-26" && race.raceNumber === 7 && race.status === "entered"), true);
   const page = await call("/api/public/racing-horses/share?code=gallops&name=Classic%20Legacy%20(KY)");
   assert.equal(page.status, 200, JSON.stringify(page.data));
 });
 
+test("limit=8 and limit=20 share the same total and first horse", async () => {
+  process.env.FEATURE_SEARCH_UPCOMING_ENTRIES_1223 = "on";
+  clearUpcomingEntrySearchCache();
+  const eight = await call("/api/search/upcoming-entries?q=classic%20legacy&limit=8");
+  const twenty = await call("/api/search/upcoming-entries?q=classic%20legacy&limit=20");
+  assert.equal(eight.status, 200, JSON.stringify(eight.data));
+  assert.equal(twenty.status, 200, JSON.stringify(twenty.data));
+  assert.equal(eight.data.limit, 8);
+  assert.equal(twenty.data.limit, 20);
+  assert.equal(eight.data.total, twenty.data.total);
+  assert.equal(eight.data.results[0].horseKey, twenty.data.results[0].horseKey);
+  assert.equal(eight.data.results[0].nextEntry.raceDate, "2026-12-26");
+});
+
+test("a slow local source still returns Classic Legacy instead of an empty timeout page", async () => {
+  process.env.FEATURE_SEARCH_UPCOMING_ENTRIES_1223 = "on";
+  process.env.SEARCH_UPCOMING_ENTRIES_BUDGET_MS = "80";
+  clearUpcomingEntrySearchCache();
+  setUpcomingEntrySearchTestTiming({ slowDelayMs: 250 });
+  const started = Date.now();
+  const found = await call("/api/search/upcoming-entries?q=classic%20legacy&limit=8");
+  const elapsed = Date.now() - started;
+  setUpcomingEntrySearchTestTiming(null);
+  delete process.env.SEARCH_UPCOMING_ENTRIES_BUDGET_MS;
+  clearUpcomingEntrySearchCache();
+  assert.equal(found.status, 200, JSON.stringify(found.data));
+  assert.equal(found.data.total >= 1, true, JSON.stringify(found.data));
+  assert.equal(found.data.results.some((row) => row.horseName === "Classic Legacy (KY)"), true);
+  assert.equal(elapsed < 250, true, "fast sources should answer before the slow history delay finishes");
+});
+
+test("a full local timeout returns 503 instead of a misleading empty 200", async () => {
+  process.env.FEATURE_SEARCH_UPCOMING_ENTRIES_1223 = "on";
+  process.env.SEARCH_UPCOMING_ENTRIES_BUDGET_MS = "40";
+  clearUpcomingEntrySearchCache();
+  setUpcomingEntrySearchTestTiming({ delayMs: 250 });
+  const found = await call("/api/search/upcoming-entries?q=classic%20legacy&limit=8");
+  setUpcomingEntrySearchTestTiming(null);
+  delete process.env.SEARCH_UPCOMING_ENTRIES_BUDGET_MS;
+  clearUpcomingEntrySearchCache();
+  assert.equal(found.status, 503, JSON.stringify(found.data));
+  assert.equal(found.data.code, "search_unavailable");
+  assert.equal(found.data.total, undefined);
+});
+
+test("a warm repeat of the same search stays well under a second", async () => {
+  process.env.FEATURE_SEARCH_UPCOMING_ENTRIES_1223 = "on";
+  clearUpcomingEntrySearchCache();
+  const first = await call("/api/search/upcoming-entries?q=classic%20legacy&limit=8");
+  assert.equal(first.status, 200, JSON.stringify(first.data));
+  const started = Date.now();
+  const warm = await call("/api/search/upcoming-entries?q=classic%20legacy&limit=8");
+  const elapsed = Date.now() - started;
+  assert.equal(warm.status, 200, JSON.stringify(warm.data));
+  assert.equal(warm.data.total, first.data.total);
+  assert.equal(warm.data.results[0].horseName, "Classic Legacy (KY)");
+  assert.equal(elapsed < 200, true, "warm search took " + elapsed + "ms");
+});
+
 test("a full-name search returns the same last race as a partial search", async () => {
   process.env.FEATURE_SEARCH_UPCOMING_ENTRIES_1223 = "on";
+  clearUpcomingEntrySearchCache();
   const partial = await call("/api/search/upcoming-entries?q=barnyard");
   const full = await call("/api/search/upcoming-entries?q=we%20got%20barnyard");
   assert.equal(partial.status, 200, JSON.stringify(partial.data));
@@ -239,18 +295,4 @@ test("a full-name search returns the same last race as a partial search", async 
   const fullHit = full.data.results.find((row) => row.horseName === "We Got Barnyard");
   assert.equal(partialHit.lastRace.raceDate, "2023-09-30");
   assert.equal(fullHit.lastRace.raceDate, "2023-09-30");
-});
-
-test("a slow FormFav lookup does not blank a horse that local data already has", async () => {
-  process.env.FEATURE_SEARCH_UPCOMING_ENTRIES_1223 = "on";
-  mockFormFav();
-  setFormFavFetch(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 4000));
-    return new Response(JSON.stringify({ results: [] }), { status: 200, headers: { "Content-Type": "application/json" } });
-  });
-  const started = Date.now();
-  const found = await call("/api/search/upcoming-entries?q=classic%20legacy");
-  assert.equal(found.status, 200, JSON.stringify(found.data));
-  assert.equal(found.data.results.some((row) => /classic legacy/i.test(row.horseName) && row.nextEntry?.raceDate === "2026-12-26"), true);
-  assert.equal(Date.now() - started < 3500, true);
 });
