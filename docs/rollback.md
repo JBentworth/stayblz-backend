@@ -1,3 +1,9 @@
+# Marketplace Facebook share cards and public photo caching
+
+Pre-merge `main` is `a82c3d13da89f6ac54004cfe277fdb4d9fd29172`. `GET /api/share/marketplace/:id` puts a stored asking price in the Open Graph title, adds image alt, secure URL, and known dimensions, returns `200` HTML to social crawlers, and `302`s a human browser to `https://stayblz-app.com/marketplace/:id`. Public listing photos send `Cache-Control: public, max-age=3600`. Photos of inactive-seller listings stay 404. No migration.
+
+To roll this back, deploy `a82c3d13da89f6ac54004cfe277fdb4d9fd29172`.
+
 # Stayblz AI listing form fields and Feed draft speed
 
 Pre-merge `main` is `efbcecd6435d2252d40cf8e0a4fa65c237a91eb4`. `POST /api/ai/listing` reads flat and nested Marketplace form fields, overlays them on a visible horse record, and writes a draft from those facts. Feed drafts use a fast Gemini call with thinking off and stop at 12 seconds. `POST /api/ai/feed-draft` is the same writer. No migration.
