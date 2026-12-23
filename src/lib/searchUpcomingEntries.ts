@@ -93,18 +93,25 @@ const TIMEOUT_MS = 2_500;
 const HARD_CAP_MS = 2_800;
 const SOURCE_CAP_MS = 2_000;
 const SLOW_GRACE_MS = 200;
+const FILL_HORSE_CAP = 8;
+const FILL_QUERY_MS = 450;
 const FORMFAV_CACHE_MS = 7 * 24 * 60 * 60_000;
 const AHEAD_CACHE_MS = 30_000;
 const PAGE_CACHE_MS = 20_000;
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
+
+type SearchProgress = { horses: SearchHorse[]; partial: boolean };
 
 const formFavCache = new Map<string, { at: number; hits: RawHit[] }>();
 const pageCache = new Map<string, { at: number; horses: SearchHorse[] }>();
 const inflightPages = new Map<string, Promise<{ horses: SearchHorse[]; partial: boolean }>>();
 let aheadCardsCache: { at: number; rows: Row[] } | null = null;
 let lastExternalSaveCount = 0;
+let lastFillLookupCount = 0;
+let reportedFillLookupCount = 0;
 let testDelayMs = 0;
 let testSlowDelayMs = 0;
+let testFillDelayMs = 0;
 
 function fold(value: string) {
   return value.trim().replace(/\s+/g, " ").toLowerCase();
@@ -220,7 +227,8 @@ async function quietRead<T>(
 
 function sleep(ms: number) {
   return new Promise<void>((resolve) => {
-    setTimeout(resolve, ms);
+    const timer = setTimeout(resolve, ms);
+    if (typeof timer.unref === "function") timer.unref();
   });
 }
 
@@ -256,19 +264,60 @@ async function maybeDelay(slow = false) {
   if (ms > 0) await sleep(ms);
 }
 
+async function maybeFillDelay() {
+  if (testFillDelayMs > 0) await sleep(testFillDelayMs);
+}
+
+function fillQueryMs() {
+  const budget = searchBudgetMs();
+  if (budget !== TIMEOUT_MS) return Math.max(20, Math.min(FILL_QUERY_MS, budget));
+  return FILL_QUERY_MS;
+}
+
+function needsLastRaceFill(horse: SearchHorse, query: string) {
+  if (exactNameMatch(horse.horseName, query)) return true;
+  return !horse.lastRace || !horse.sex || horse.foalYear == null || !horse.sire || !horse.dam;
+}
+
+function fillSlice(horses: SearchHorse[], query: string) {
+  const needed = horses.filter((horse) => needsLastRaceFill(horse, query));
+  const exact = needed.filter((horse) => exactNameMatch(horse.horseName, query));
+  const rest = needed.filter((horse) => !exactNameMatch(horse.horseName, query));
+  const cap = Math.max(FILL_HORSE_CAP, exact.length);
+  return [...exact, ...rest].slice(0, cap);
+}
+
+function nameVariants(horses: SearchHorse[]) {
+  return [...new Set(horses.flatMap((horse) => [horse.horseName, bareName(horse.horseName)]).map((name) => name.replace(/[%_]/g, "").trim()).filter(Boolean))];
+}
+
+function nameFilter(names: string[], column: string) {
+  if (names.length === 1) return { kind: "ilike" as const, column, value: names[0] };
+  return { kind: "or" as const, value: names.map((name) => `${column}.ilike.${name.replace(/,/g, "")}`).join(",") };
+}
+
+async function timedFillRead<T>(
+  read: () => PromiseLike<{ data: T | null; error: { code?: string; message?: string } | null }>,
+): Promise<T | null> {
+  lastFillLookupCount += 1;
+  const capped = await withCap(quiet(read), fillQueryMs(), null);
+  return capped.value;
+}
+
 function pageCacheKey(query: string) {
   return fold(query);
 }
 
 function readPageCache(query: string) {
-  if (testDelayMs || testSlowDelayMs || process.env.SEARCH_UPCOMING_ENTRIES_BUDGET_MS) return null;
+  if (testDelayMs || testSlowDelayMs || testFillDelayMs || process.env.SEARCH_UPCOMING_ENTRIES_BUDGET_MS) return null;
   const slot = pageCache.get(pageCacheKey(query));
   if (!slot || Date.now() - slot.at > PAGE_CACHE_MS) return null;
   return slot.horses;
 }
 
 function writePageCache(query: string, horses: SearchHorse[]) {
-  if (testDelayMs || testSlowDelayMs || process.env.SEARCH_UPCOMING_ENTRIES_BUDGET_MS) return;
+  if (testDelayMs || testSlowDelayMs || testFillDelayMs || process.env.SEARCH_UPCOMING_ENTRIES_BUDGET_MS) return;
+  if (!horses.length) return;
   pageCache.set(pageCacheKey(query), { at: Date.now(), horses });
 }
 
@@ -915,6 +964,7 @@ function groupHorses(hits: RawHit[]): SearchHorse[] {
 
 async function enrichHorses(horses: SearchHorse[]) {
   if (!horses.length) return horses;
+  await maybeFillDelay();
   const keys = [...new Set(horses.flatMap((horse) => [horse.horseKey, horseKey(horse.horseName, horse.code)]))];
   const names = [...new Set(horses.flatMap((horse) => [horse.horseName, bareName(horse.horseName)]))];
   const [saved, profiles, racing, entries] = await Promise.all([
@@ -960,95 +1010,159 @@ async function enrichHorses(horses: SearchHorse[]) {
   });
 }
 
-async function fillMissingLastRaces(horses: SearchHorse[]) {
+async function fillMissingLastRaces(horses: SearchHorse[], query: string) {
   if (!horses.length) return horses;
-  const filled = await Promise.all(
-    horses.map(async (horse) => {
-      const bare = bareName(horse.horseName);
-      const keys = [...new Set([horse.horseKey, horseKey(horse.horseName, horse.code), horseKey(bare, horse.code)])];
-      const [career, keyedHorses, namedHorses, racing] = await Promise.all([
-        quiet<Row[]>(() =>
+  await maybeFillDelay();
+  const selected = fillSlice(horses, query);
+  if (!selected.length) return horses;
+  const keys = [...new Set(selected.flatMap((horse) => [horse.horseKey, horseKey(horse.horseName, horse.code), horseKey(bareName(horse.horseName), horse.code)]))];
+  const names = nameVariants(selected);
+  const rowCap = Math.min(200, Math.max(24, selected.length * 12));
+  const [careerByKey, careerByName, formByKey, formByName, racing] = await Promise.all([
+    keys.length
+      ? timedFillRead<Row[]>(() =>
           supabase
             .from("horse_career_starts")
-            .select("horse_name,race_date,track_name,race_number,trainer,finish_position")
-            .ilike("horse_name", `${bare.replace(/[%_]/g, "")}%`)
-            .limit(12),
-        ),
-        quiet<Row[]>(() => supabase.from("formfav_horses").select("id,horse_key,horse_name,last_date,code").in("horse_key", keys).limit(8)),
-        quiet<Row[]>(() =>
-          supabase.from("formfav_horses").select("id,horse_key,horse_name,last_date,code").ilike("horse_name", `${bare.replace(/[%_]/g, "")}%`).limit(8),
-        ),
-        quiet<Row[]>(() =>
-          supabase.from("racing_horses").select("id,name,sex,foaled_year,sire,dam").ilike("name", `${bare.replace(/[%_]/g, "")}%`).limit(8),
-        ),
-      ]);
-      const formHorses = [...(keyedHorses ?? []), ...(namedHorses ?? [])];
-      const careerHit = (career ?? [])
-        .filter((row) => bareName(String(row.horse_name ?? "")) === bare && day(row.race_date) && day(row.race_date)! < todayUtc())
-        .sort((a, b) => String(b.race_date ?? "").localeCompare(String(a.race_date ?? "")))[0];
-      const formHorse = (formHorses ?? []).find((row) => bareName(String(row.horse_name ?? "")) === bare);
-      const racingHorse = (racing ?? []).find((row) => bareName(String(row.name ?? "")) === bare);
-      let lastRace = horse.lastRace;
-      if (!lastRace && careerHit) {
+            .select("horse_key,horse_name,race_date,track_name,race_number,trainer,finish_position")
+            .in("horse_key", keys)
+            .limit(rowCap),
+        )
+      : Promise.resolve([] as Row[]),
+    names.length
+      ? timedFillRead<Row[]>(() => {
+          const filter = nameFilter(names, "horse_name");
+          const query = supabase
+            .from("horse_career_starts")
+            .select("horse_key,horse_name,race_date,track_name,race_number,trainer,finish_position");
+          return (filter.kind === "ilike" ? query.ilike(filter.column, filter.value) : query.or(filter.value)).limit(rowCap);
+        })
+      : Promise.resolve([] as Row[]),
+    keys.length
+      ? timedFillRead<Row[]>(() =>
+          supabase.from("formfav_horses").select("id,horse_key,horse_name,last_date,code").in("horse_key", keys).limit(rowCap),
+        )
+      : Promise.resolve([] as Row[]),
+    names.length
+      ? timedFillRead<Row[]>(() => {
+          const filter = nameFilter(names, "horse_name");
+          const query = supabase.from("formfav_horses").select("id,horse_key,horse_name,last_date,code");
+          return (filter.kind === "ilike" ? query.ilike(filter.column, filter.value) : query.or(filter.value)).limit(rowCap);
+        })
+      : Promise.resolve([] as Row[]),
+    names.length
+      ? timedFillRead<Row[]>(() => {
+          const filter = nameFilter(names, "name");
+          const query = supabase.from("racing_horses").select("id,name,sex,foaled_year,sire,dam");
+          return (filter.kind === "ilike" ? query.ilike(filter.column, filter.value) : query.or(filter.value)).limit(rowCap);
+        })
+      : Promise.resolve([] as Row[]),
+  ]);
+  const careerRows = [...(careerByKey ?? []), ...(careerByName ?? [])];
+  const formRows = [...(formByKey ?? []), ...(formByName ?? [])];
+  const racingRows = racing ?? [];
+  const careerByBare = new Map<string, Row>();
+  for (const row of careerRows) {
+    const raceDate = day(row.race_date);
+    if (!raceDate || raceDate >= todayUtc()) continue;
+    const bare = bareName(String(row.horse_name ?? ""));
+    if (!bare) continue;
+    const current = careerByBare.get(bare);
+    if (!current || String(raceDate).localeCompare(String(current.race_date ?? "")) > 0) careerByBare.set(bare, row);
+  }
+  const formByBare = new Map<string, Row>();
+  for (const row of formRows) {
+    const bare = bareName(String(row.horse_name ?? ""));
+    if (bare && !formByBare.has(bare)) formByBare.set(bare, row);
+  }
+  const racingByBare = new Map<string, Row>();
+  for (const row of racingRows) {
+    const bare = bareName(String(row.name ?? ""));
+    if (bare && !racingByBare.has(bare)) racingByBare.set(bare, row);
+  }
+  const needStarts = selected.filter((horse) => !horse.lastRace && !careerByBare.get(bareName(horse.horseName)));
+  const formIds = [
+    ...new Set(
+      needStarts
+        .map((horse) => formByBare.get(bareName(horse.horseName))?.id)
+        .filter(Boolean),
+    ),
+  ];
+  const starts = formIds.length
+    ? await timedFillRead<Row[]>(() =>
+        supabase.from("formfav_starts").select("race_id,horse_id,position").in("horse_id", formIds).limit(rowCap),
+      )
+    : [];
+  const raceIds = [...new Set((starts ?? []).map((row) => row.race_id).filter(Boolean))];
+  const races = raceIds.length
+    ? await timedFillRead<Row[]>(() =>
+        supabase.from("formfav_races").select("id,race_date,track,slug,race_number").in("id", raceIds).limit(rowCap),
+      )
+    : [];
+  const raceById = new Map((races ?? []).map((row) => [row.id, row]));
+  const startsByHorse = new Map<unknown, Row[]>();
+  for (const start of starts ?? []) {
+    const list = startsByHorse.get(start.horse_id) ?? [];
+    list.push(start);
+    startsByHorse.set(start.horse_id, list);
+  }
+  const filledByKey = new Map<string, SearchHorse>();
+  for (const horse of selected) {
+    const bare = bareName(horse.horseName);
+    const careerHit = careerByBare.get(bare);
+    const formHorse = formByBare.get(bare);
+    const racingHorse = racingByBare.get(bare);
+    let lastRace = horse.lastRace;
+    if (!lastRace && careerHit) {
+      lastRace = {
+        track: text(careerHit.track_name),
+        raceDate: day(careerHit.race_date),
+        raceNumber: int(careerHit.race_number),
+        postPosition: null,
+        finishPosition: int(careerHit.finish_position),
+        trainer: text(careerHit.trainer),
+      };
+    }
+    if (!lastRace && formHorse?.id) {
+      const past = (startsByHorse.get(formHorse.id) ?? [])
+        .map((start) => {
+          const race = raceById.get(start.race_id);
+          return {
+            track: text(race?.track) ?? text(race?.slug),
+            raceDate: day(race?.race_date),
+            raceNumber: int(race?.race_number),
+            finishPosition: int(start.position),
+          };
+        })
+        .filter((row) => row.raceDate && row.raceDate < todayUtc())
+        .sort((a, b) => String(b.raceDate).localeCompare(String(a.raceDate)))[0];
+      if (past?.raceDate) {
         lastRace = {
-          track: text(careerHit.track_name),
-          raceDate: day(careerHit.race_date),
-          raceNumber: int(careerHit.race_number),
+          track: past.track,
+          raceDate: past.raceDate,
+          raceNumber: past.raceNumber,
           postPosition: null,
-          finishPosition: int(careerHit.finish_position),
-          trainer: text(careerHit.trainer),
+          finishPosition: past.finishPosition,
+          trainer: null,
         };
       }
-      if (!lastRace && formHorse?.id) {
-        const starts = await quiet<Row[]>(() =>
-          supabase.from("formfav_starts").select("race_id,position").eq("horse_id", formHorse.id).limit(20),
-        );
-        const raceIds = [...new Set((starts ?? []).map((row) => row.race_id).filter(Boolean))];
-        const races = raceIds.length
-          ? await quiet<Row[]>(() => supabase.from("formfav_races").select("id,race_date,track,slug,race_number").in("id", raceIds).limit(20))
-          : [];
-        const raceById = new Map((races ?? []).map((row) => [row.id, row]));
-        const past = (starts ?? [])
-          .map((start) => {
-            const race = raceById.get(start.race_id);
-            return {
-              track: text(race?.track) ?? text(race?.slug),
-              raceDate: day(race?.race_date),
-              raceNumber: int(race?.race_number),
-              finishPosition: int(start.position),
-            };
-          })
-          .filter((row) => row.raceDate && row.raceDate < todayUtc())
-          .sort((a, b) => String(b.raceDate).localeCompare(String(a.raceDate)))[0];
-        if (past?.raceDate) {
-          lastRace = {
-            track: past.track,
-            raceDate: past.raceDate,
-            raceNumber: past.raceNumber,
-            postPosition: null,
-            finishPosition: past.finishPosition,
-            trainer: null,
-          };
-        }
-      }
-      const lastDate = day(formHorse?.last_date);
-      if (!lastRace && lastDate && lastDate < todayUtc()) {
-        lastRace = { track: null, raceDate: lastDate, raceNumber: null, postPosition: null, finishPosition: null, trainer: null };
-      }
-      const foalYear = horse.foalYear ?? yearOf(racingHorse?.foaled_year);
-      return {
-        ...horse,
-        sex: horse.sex ?? text(racingHorse?.sex, 40),
-        foalYear,
-        age: ageFrom(foalYear, horse.age),
-        sire: horse.sire ?? text(racingHorse?.sire),
-        dam: horse.dam ?? text(racingHorse?.dam),
-        lastRace,
-        when: horse.nextEntry ? horse.when : lastRace ? ("Ran" as const) : horse.when,
-      };
-    }),
-  );
-  return filled;
+    }
+    const lastDate = day(formHorse?.last_date);
+    if (!lastRace && lastDate && lastDate < todayUtc()) {
+      lastRace = { track: null, raceDate: lastDate, raceNumber: null, postPosition: null, finishPosition: null, trainer: null };
+    }
+    const foalYear = horse.foalYear ?? yearOf(racingHorse?.foaled_year);
+    filledByKey.set(horse.horseKey, {
+      ...horse,
+      sex: horse.sex ?? text(racingHorse?.sex, 40),
+      foalYear,
+      age: ageFrom(foalYear, horse.age),
+      sire: horse.sire ?? text(racingHorse?.sire),
+      dam: horse.dam ?? text(racingHorse?.dam),
+      lastRace,
+      when: horse.nextEntry ? horse.when : lastRace ? ("Ran" as const) : horse.when,
+    });
+  }
+  return horses.map((horse) => filledByKey.get(horse.horseKey) ?? horse);
 }
 
 export async function stayblzHorseCount() {
@@ -1140,10 +1254,17 @@ async function collectLocalSources(query: string): Promise<{ hits: RawHit[]; com
 async function loadSearchHorses(
   query: string,
   userId: string | null,
-  onProgress?: (snapshot: { horses: SearchHorse[]; partial: boolean }) => void,
+  progress?: SearchProgress,
 ): Promise<{ horses: SearchHorse[]; partial: boolean }> {
   const cached = readPageCache(query);
-  if (cached) return { horses: await markFollowed(cached, userId), partial: false };
+  if (cached) {
+    const horses = await markFollowed(cached, userId);
+    if (progress) {
+      progress.horses = horses;
+      progress.partial = false;
+    }
+    return { horses, partial: false };
+  }
   const key = pageCacheKey(query);
   const pending = inflightPages.get(key);
   const loaded = pending
@@ -1152,10 +1273,15 @@ async function loadSearchHorses(
         const work = (async () => {
           const started = Date.now();
           const remaining = () => Math.max(0, searchHardCapMs() - (Date.now() - started));
+          const publish = (horses: SearchHorse[], partial: boolean) => {
+            if (!progress) return;
+            progress.horses = horses;
+            progress.partial = partial;
+          };
           const local = await collectLocalSources(query);
           let hits = local.hits;
           let partial = local.timedOut || local.pending > 0;
-          onProgress?.({ horses: groupHorses(hits), partial: true });
+          if (hits.length) publish(groupHorses(hits), true);
           const exact = hits.some((hit) => exactNameMatch(hit.horseName, query));
           if (!exact) {
             const fallbackJob = searchFormFavFallback(query);
@@ -1164,24 +1290,30 @@ async function loadSearchHorses(
               const fallback = await withCap(fallbackJob, remaining(), { hits: [] as RawHit[], failed: true });
               if (fallback.timedOut || fallback.value.failed) partial = true;
               hits = mergeRaw([hits, fallback.value.hits]);
+              if (hits.length) publish(groupHorses(hits), true);
             } else {
               partial = true;
             }
           }
           const grouped = groupHorses(hits);
-          const fillJob = fillMissingLastRaces(grouped);
-          const filled = remaining() > 80 ? (await withCap(fillJob, remaining(), grouped)).value : grouped;
-          if (filled === grouped && grouped.some((horse) => !horse.lastRace)) {
+          if (grouped.length) publish(grouped, true);
+          const fillJob = fillMissingLastRaces(grouped, query);
+          const filledResult = remaining() > 80 ? await withCap(fillJob, remaining(), grouped) : { value: grouped, timedOut: true };
+          const filled = filledResult.value;
+          if (filledResult.timedOut) {
             partial = true;
             void fillJob;
           }
+          if (filled.length) publish(filled, true);
           const enrichJob = enrichHorses(filled);
-          const enriched = remaining() > 60 ? (await withCap(enrichJob, remaining(), filled)).value : filled;
-          if (enriched === filled && remaining() <= 60) {
+          const enrichedResult = remaining() > 60 ? await withCap(enrichJob, remaining(), filled) : { value: filled, timedOut: true };
+          const enriched = enrichedResult.value;
+          if (enrichedResult.timedOut) {
             partial = true;
             void enrichJob;
           }
-          if (!partial && local.complete) writePageCache(query, enriched);
+          if (!partial && local.complete && enriched.length) writePageCache(query, enriched);
+          publish(enriched, partial);
           return { horses: enriched, partial };
         })();
         inflightPages.set(key, work);
@@ -1189,7 +1321,12 @@ async function loadSearchHorses(
           if (inflightPages.get(key) === work) inflightPages.delete(key);
         });
       })();
-  return { horses: await markFollowed(loaded.horses, userId), partial: loaded.partial };
+  const horses = await markFollowed(loaded.horses, userId);
+  if (progress) {
+    progress.horses = horses;
+    progress.partial = loaded.partial;
+  }
+  return { horses, partial: loaded.partial };
 }
 
 export async function searchUpcomingEntries(
@@ -1200,16 +1337,21 @@ export async function searchUpcomingEntries(
   const limit = pageLimit(opts.limit ?? DEFAULT_LIMIT);
   const offset = pageOffset(opts.offset ?? 0);
   lastExternalSaveCount = 0;
+  lastFillLookupCount = 0;
   if (query.length < 2) return { query, limit, offset, total: 0, hasMore: false, partial: false, results: [] };
-  const snapshot = { horses: [] as SearchHorse[], partial: true };
-  const work = loadSearchHorses(query, opts.userId ?? null, (progress) => {
-    snapshot.horses = progress.horses;
-    snapshot.partial = progress.partial;
-  }).catch(() => ({ horses: snapshot.horses, partial: true }));
-  const deadline = await withCap(work, searchHardCapMs(), snapshot);
-  const loaded = { value: deadline.timedOut ? { horses: snapshot.horses, partial: true } : deadline.value, timedOut: deadline.timedOut };
-  const marked = loaded.value.horses;
+  const progress: SearchProgress = { horses: [], partial: true };
+  const deadline = withCap(
+    loadSearchHorses(query, opts.userId ?? null, progress).catch(() => ({
+      horses: progress.horses,
+      partial: true,
+    })),
+    searchHardCapMs(),
+    progress,
+  );
+  const loaded = await deadline;
+  const marked = loaded.value.horses.length ? loaded.value.horses : progress.horses;
   const results = marked.slice(offset, offset + limit);
+  reportedFillLookupCount = lastFillLookupCount;
   return {
     query,
     limit,
@@ -1253,9 +1395,14 @@ export function lastSearchExternalSaveCount() {
   return lastExternalSaveCount;
 }
 
-export function setUpcomingEntrySearchTestTiming(opts: { delayMs?: number; slowDelayMs?: number } | null) {
+export function lastSearchFillLookupCount() {
+  return reportedFillLookupCount;
+}
+
+export function setUpcomingEntrySearchTestTiming(opts: { delayMs?: number; slowDelayMs?: number; fillDelayMs?: number } | null) {
   testDelayMs = opts?.delayMs ?? 0;
   testSlowDelayMs = opts?.slowDelayMs ?? 0;
+  testFillDelayMs = opts?.fillDelayMs ?? 0;
 }
 
 export function clearUpcomingEntrySearchCache() {
@@ -1264,6 +1411,9 @@ export function clearUpcomingEntrySearchCache() {
   inflightPages.clear();
   aheadCardsCache = null;
   lastExternalSaveCount = 0;
+  lastFillLookupCount = 0;
+  reportedFillLookupCount = 0;
   testDelayMs = 0;
   testSlowDelayMs = 0;
+  testFillDelayMs = 0;
 }

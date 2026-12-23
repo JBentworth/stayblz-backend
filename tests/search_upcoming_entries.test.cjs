@@ -11,7 +11,7 @@ const { app } = require("../dist/app");
 const auth = require("../dist/middleware/auth");
 const { supabase } = require("../dist/lib/supabase");
 const { setFormFavFetch, clearFormFavReadCache } = require("../dist/lib/formFav");
-const { clearUpcomingEntrySearchCache, lastSearchExternalSaveCount, setUpcomingEntrySearchTestTiming } = require("../dist/lib/searchUpcomingEntries");
+const { clearUpcomingEntrySearchCache, lastSearchExternalSaveCount, lastSearchFillLookupCount, setUpcomingEntrySearchTestTiming } = require("../dist/lib/searchUpcomingEntries");
 const features = require("../dist/lib/features");
 
 const ann = "a1111111-1111-4111-8111-111111111111";
@@ -101,6 +101,27 @@ async function seed() {
   );
   await db.query(
     "insert into formfav_horses (horse_key, code, horse_name, last_date) values ('gallops|keyed last', 'gallops', 'Keyed Last', '2024-05-24')",
+  );
+  await db.query(
+    `insert into entries_ahead_cards (race_date, code, track_slug, country, track_name, races)
+     values
+     ('2026-12-27', 'gallops', 'santa-anita', 'us', 'Santa Anita',
+      '[{"number":4,"runners":[{"number":3,"name":"Night Harbour (IRE)","trainer":"Irish Trainer","barrier":3,"sire":"Sea The Stars","dam":"Harbour Light","sex":"filly","age":4}]}]'::jsonb),
+     ('2026-12-28', 'harness', 'meadowlands', 'us', 'Meadowlands',
+      '[{"number":6,"runners":[{"number":2,"name":"Pace Star","trainer":"Harness Trainer","barrier":2,"sex":"gelding","age":5}]}]'::jsonb),
+     ('2026-12-29', 'gallops', 'gulfstream-park', 'us', 'Gulfstream Park',
+      '[{"number":8,"runners":[{"number":1,"name":"Southern Cross (AUS)","trainer":"Aussie Trainer","barrier":1,"sex":"horse","age":6},{"number":5,"name":"Entry Only","trainer":"Card Trainer","barrier":5}]}]'::jsonb)`,
+  );
+  await db.query(
+    "insert into racing_horses (name, country, sex, foaled_year, sire, dam, breed) values ('Night Harbour', 'IE', 'filly', 2022, 'Sea The Stars', 'Harbour Light', 'thoroughbred')",
+  );
+  await db.query(
+    `insert into horse_career_starts (horse_key, horse_name, source, race_date, track_name, track_norm, race_number, trainer, finish_position)
+     values ('gallops|night harbour', 'Night Harbour', 'sporting_life', '2026-08-14', 'Santa Anita', 'santa-anita', 4, 'Irish Trainer', 2)`,
+  );
+  await db.query(
+    `insert into horse_career_starts (horse_key, horse_name, source, race_date, track_name, track_norm, race_number, trainer, finish_position)
+     values ('harness|pace star', 'Pace Star', 'sporting_life', '2026-09-01', 'Meadowlands', 'meadowlands', 6, 'Harness Trainer', 1)`,
   );
 }
 
@@ -341,4 +362,157 @@ test("an exact-name search fills last race from the stored horse key", async () 
   assert.ok(horse, JSON.stringify(found.data));
   assert.equal(horse.lastRace.raceDate, "2024-05-24");
   assert.equal(found.data.partial, false);
+});
+
+test("slow last-race fill still returns Classic Legacy instead of an empty timeout page", async () => {
+  process.env.FEATURE_SEARCH_UPCOMING_ENTRIES_1223 = "on";
+  process.env.SEARCH_UPCOMING_ENTRIES_BUDGET_MS = "80";
+  clearUpcomingEntrySearchCache();
+  setUpcomingEntrySearchTestTiming({ fillDelayMs: 400 });
+  const started = Date.now();
+  const found = await call("/api/search/upcoming-entries?q=classic%20legacy&limit=8");
+  const elapsed = Date.now() - started;
+  setUpcomingEntrySearchTestTiming(null);
+  delete process.env.SEARCH_UPCOMING_ENTRIES_BUDGET_MS;
+  clearUpcomingEntrySearchCache();
+  assert.equal(found.status, 200, JSON.stringify(found.data));
+  assert.equal(found.data.partial, true);
+  assert.equal(found.data.total >= 1, true, JSON.stringify(found.data));
+  assert.equal(found.data.results.some((row) => /classic legacy/i.test(row.horseName)), true, JSON.stringify(found.data));
+  assert.equal(found.data.results.length > 0, true);
+  assert.equal(elapsed < 1000, true, "slow fill search took " + elapsed + "ms");
+});
+
+test("slow last-race fill keeps already-found horses for suffix, harness, upcoming, and historical searches", async () => {
+  process.env.FEATURE_SEARCH_UPCOMING_ENTRIES_1223 = "on";
+  process.env.SEARCH_UPCOMING_ENTRIES_BUDGET_MS = "80";
+  const cases = [
+    { q: "night harbour", match: /night harbour/i },
+    { q: "night harbour (ire)", match: /night harbour/i },
+    { q: "southern cross", match: /southern cross/i },
+    { q: "southern cross (aus)", match: /southern cross/i },
+    { q: "pace star", match: /pace star/i },
+    { q: "far ahead", match: /far ahead/i },
+    { q: "entry only", match: /entry only/i },
+    { q: "old yearling", match: /old yearling/i },
+    { q: "we got barnyard", match: /we got barnyard/i },
+  ];
+  for (const row of cases) {
+    clearUpcomingEntrySearchCache();
+    setUpcomingEntrySearchTestTiming({ fillDelayMs: 400 });
+    const found = await call("/api/search/upcoming-entries?q=" + encodeURIComponent(row.q) + "&limit=8");
+    setUpcomingEntrySearchTestTiming(null);
+    assert.equal(found.status, 200, row.q + " " + JSON.stringify(found.data));
+    assert.equal(found.data.partial, true, row.q + " " + JSON.stringify(found.data));
+    assert.equal(found.data.total >= 1, true, row.q + " " + JSON.stringify(found.data));
+    assert.equal(found.data.results.some((hit) => row.match.test(hit.horseName)), true, row.q + " " + JSON.stringify(found.data));
+  }
+  delete process.env.SEARCH_UPCOMING_ENTRIES_BUDGET_MS;
+  clearUpcomingEntrySearchCache();
+});
+
+test("a broad partial search does not fan out per-horse last-race lookups", async () => {
+  process.env.FEATURE_SEARCH_UPCOMING_ENTRIES_1223 = "on";
+  clearUpcomingEntrySearchCache();
+  for (let i = 1; i <= 46; i += 1) {
+    const name = "Classic Runner " + String(i).padStart(2, "0");
+    await db.query(
+      `insert into horse_career_starts (horse_key, horse_name, source, race_date, track_name, track_norm, race_number, trainer, finish_position)
+       values ($1, $2, 'sporting_life', '2024-03-01', 'Oaklawn Park', 'oaklawn-park', 3, 'Broad Trainer', 4)`,
+      ["gallops|" + name.toLowerCase(), name],
+    );
+  }
+  const found = await call("/api/search/upcoming-entries?q=classic&limit=50");
+  assert.equal(found.status, 200, JSON.stringify(found.data));
+  assert.equal(found.data.total >= 46, true, JSON.stringify(found.data));
+  assert.equal(found.data.results.some((row) => /classic legacy/i.test(row.horseName)), true);
+  assert.equal(lastSearchFillLookupCount() <= 8, true, "fill lookups: " + lastSearchFillLookupCount());
+  clearUpcomingEntrySearchCache();
+  for (let i = 1; i <= 24; i += 1) {
+    const name = "River Horse " + String(i).padStart(2, "0");
+    await db.query(
+      `insert into horse_career_starts (horse_key, horse_name, source, race_date, track_name, track_norm, race_number, trainer, finish_position)
+       values ($1, $2, 'sporting_life', '2024-04-01', 'Keeneland', 'keeneland', 2, 'River Trainer', 3)`,
+      ["gallops|" + name.toLowerCase(), name],
+    );
+  }
+  const river = await call("/api/search/upcoming-entries?q=river&limit=50");
+  assert.equal(river.status, 200, JSON.stringify(river.data));
+  assert.equal(river.data.total >= 24, true, JSON.stringify(river.data));
+  assert.equal(lastSearchFillLookupCount() <= 8, true, "river fill lookups: " + lastSearchFillLookupCount());
+  clearUpcomingEntrySearchCache();
+  for (let i = 1; i <= 20; i += 1) {
+    const name = "Pace Runner " + String(i).padStart(2, "0");
+    await db.query(
+      `insert into horse_career_starts (horse_key, horse_name, source, race_date, track_name, track_norm, race_number, trainer, finish_position)
+       values ($1, $2, 'sporting_life', '2024-05-01', 'Meadowlands', 'meadowlands', 5, 'Pace Trainer', 2)`,
+      ["harness|" + name.toLowerCase(), name],
+    );
+  }
+  const pace = await call("/api/search/upcoming-entries?q=pace&limit=50");
+  assert.equal(pace.status, 200, JSON.stringify(pace.data));
+  assert.equal(pace.data.total >= 20, true, JSON.stringify(pace.data));
+  assert.equal(lastSearchFillLookupCount() <= 8, true, "pace fill lookups: " + lastSearchFillLookupCount());
+});
+
+test("an exact-name search still fills last race and stored metadata", async () => {
+  process.env.FEATURE_SEARCH_UPCOMING_ENTRIES_1223 = "on";
+  clearUpcomingEntrySearchCache();
+  await db.query(
+    "insert into stayblz_horses (horse_key, code, horse_name, name_norm, source) values ('gallops|classic fill', 'gallops', 'Classic Fill', 'classic fill', 'formfav')",
+  );
+  await db.query(
+    "insert into racing_horses (name, sex, foaled_year, sire, dam) values ('Classic Fill', 'filly', 2021, 'Fill Sire', 'Fill Dam')",
+  );
+  await db.query(
+    `insert into horse_career_starts (horse_key, horse_name, source, race_date, track_name, track_norm, race_number, trainer, finish_position)
+     values ('gallops|classic fill', 'Classic Fill', 'sporting_life', '2025-11-02', 'Churchill Downs', 'churchill-downs', 6, 'Fill Trainer', 1)`,
+  );
+  const found = await call("/api/search/upcoming-entries?q=classic%20fill&limit=8");
+  assert.equal(found.status, 200, JSON.stringify(found.data));
+  const horse = found.data.results.find((row) => row.horseName === "Classic Fill");
+  assert.ok(horse, JSON.stringify(found.data));
+  assert.equal(horse.lastRace.raceDate, "2025-11-02");
+  assert.equal(horse.sex, "filly");
+  assert.equal(horse.foalYear, 2021);
+  assert.equal(horse.age, new Date().getUTCFullYear() - 2021);
+  assert.equal(horse.sire, "Fill Sire");
+  assert.equal(horse.dam, "Fill Dam");
+  const exact = await call("/api/search/upcoming-entries?q=classic%20legacy&limit=8");
+  assert.equal(exact.status, 200, JSON.stringify(exact.data));
+  const legacy = exact.data.results.find((row) => /classic legacy/i.test(row.horseName));
+  assert.ok(legacy, JSON.stringify(exact.data));
+  assert.equal(legacy.lastRace.raceDate, "2026-12-20");
+  assert.equal(legacy.sire, "Into Mischief");
+  assert.equal(legacy.dam, "Distorted Legacy");
+  assert.equal(legacy.sex, "colt");
+  const suffixed = await call("/api/search/upcoming-entries?q=night%20harbour&limit=8");
+  assert.equal(suffixed.status, 200, JSON.stringify(suffixed.data));
+  const harbour = suffixed.data.results.find((row) => /night harbour/i.test(row.horseName));
+  assert.ok(harbour, JSON.stringify(suffixed.data));
+  assert.match(harbour.horseName, /Night Harbour( \(IRE\))?/);
+  assert.equal(harbour.lastRace.raceDate, "2026-08-14");
+  assert.equal(harbour.sire, "Sea The Stars");
+  assert.equal(harbour.dam, "Harbour Light");
+  assert.equal(harbour.sex, "filly");
+  assert.equal(harbour.foalYear, 2022);
+  const harness = await call("/api/search/upcoming-entries?q=pace%20star&limit=8");
+  assert.equal(harness.status, 200, JSON.stringify(harness.data));
+  const paceStar = harness.data.results.find((row) => row.horseName === "Pace Star");
+  assert.ok(paceStar, JSON.stringify(harness.data));
+  assert.equal(paceStar.code, "harness");
+  assert.equal(paceStar.nextEntry.raceDate, "2026-12-28");
+  assert.equal(paceStar.lastRace.raceDate, "2026-09-01");
+  const upcoming = await call("/api/search/upcoming-entries?q=entry%20only&limit=8");
+  assert.equal(upcoming.status, 200, JSON.stringify(upcoming.data));
+  const entryOnly = upcoming.data.results.find((row) => row.horseName === "Entry Only");
+  assert.ok(entryOnly, JSON.stringify(upcoming.data));
+  assert.equal(entryOnly.when, "Entered");
+  assert.equal(entryOnly.nextEntry.raceDate, "2026-12-29");
+  const historical = await call("/api/search/upcoming-entries?q=old%20yearling&limit=8");
+  assert.equal(historical.status, 200, JSON.stringify(historical.data));
+  const yearling = historical.data.results.find((row) => row.horseName === "Old Yearling");
+  assert.ok(yearling, JSON.stringify(historical.data));
+  assert.equal(yearling.lastRace.raceDate, "2024-06-01");
+  assert.equal(yearling.when, "Ran");
 });
