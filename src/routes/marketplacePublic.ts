@@ -6,7 +6,7 @@ import { remember } from "../lib/freshCache";
 import { supabase } from "../lib/supabase";
 import { siteOrigin } from "../lib/site";
 import { logStorageFailure, marketplaceFiles } from "../lib/marketplaceMedia";
-import { publicMarketplaceListing } from "../lib/marketplaceShare";
+import { publicMarketplaceListing, publicMarketplacePhotoVisible } from "../lib/marketplaceShare";
 import { withoutMetadata } from "../lib/photoMetadata";
 
 /**
@@ -124,14 +124,20 @@ router.get(
   photoLimit,
   asyncRoute(async (req, res) => {
     const missing = () => res.status(404).json({ error: "Photo not found." });
-    if (!isUuid(req.params.file)) return missing();
+    const fileId = typeof req.params.file === "string" ? req.params.file : "";
+    if (!isUuid(fileId)) return missing();
     const { data: f, error } = await supabase
       .from("marketplace_files")
       .select("listing_id,kind,storage_key,poster_key,content_type")
-      .eq("id", req.params.file)
+      .eq("id", fileId)
       .maybeSingle();
     if (error) return unavailable(res, error);
-    if (!f?.listing_id) return missing();
+    if (!f?.listing_id || typeof f.listing_id !== "string") return missing();
+    try {
+      if (!(await publicMarketplacePhotoVisible(f.listing_id))) return missing();
+    } catch (listingError) {
+      return unavailable(res, listingError as { code?: string; message?: string });
+    }
     const key = f.kind === "photo" ? f.storage_key : f.kind === "video" ? f.poster_key : null;
     if (!key) return missing();
     const type = f.kind === "photo" ? f.content_type : "image/jpeg";
@@ -143,11 +149,11 @@ router.get(
       return res.status(503).json({ error: "File storage is busy. Try again in a moment." });
     }
     const photo = withoutMetadata(stored.body, type);
-    if (!photo) return missing();
+    if (!photo || !Buffer.isBuffer(photo)) return missing();
     res.setHeader("Content-Type", type);
     res.setHeader("Content-Disposition", "inline");
-    res.setHeader("Cache-Control", "private, max-age=3600");
-    res.setHeader("Content-Length", String(photo.length));
+    res.setHeader("Cache-Control", "public, max-age=3600");
+    res.setHeader("Content-Length", String(photo.byteLength));
     // Listing photos are public: other sites (the Shopify store) may show them in a plain <img>, which the API-wide
     // same-site rule in app.ts would block. Only this successful photo answer; errors stay same-site.
     res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");

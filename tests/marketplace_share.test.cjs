@@ -47,8 +47,8 @@ after(async () => {
   await database.close();
 });
 
-const get = async (path, headers = {}) => {
-  const res = await fetch(origin + path, { headers });
+const get = async (path, headers = {}, redirect = "follow") => {
+  const res = await fetch(origin + path, { headers, redirect });
   const buf = Buffer.from(await res.arrayBuffer());
   const text = buf.toString("utf8");
   let data = null;
@@ -59,23 +59,24 @@ const get = async (path, headers = {}) => {
   }
   return { status: res.status, headers: res.headers, text, data };
 };
+const crawler = { "User-Agent": "facebookexternalhit/1.1" };
 
 async function listing(owner, name, extra = {}) {
   const { rows } = await database.db.query(
     `insert into marketplace_listings(seller_id,seller_name,name,price,breed,discipline,horse_type,gender,color,age,height_in,location,description)
-     values($1,$2,$3,45000,'thoroughbred','flat-racing','racehorse','gelding','bay',4,66,'Lexington, Kentucky',$4) returning id`,
-    [owner, extra.sellerName ?? "Alice Seller", name, extra.description ?? "Sound gelding. Call 555-0100 or seller-secret@example.test."],
+     values($1,$2,$3,$4,'thoroughbred','flat-racing','racehorse','gelding','bay',4,66,'Lexington, Kentucky',$5) returning id`,
+    [owner, extra.sellerName ?? "Alice Seller", name, extra.price ?? 45000, extra.description ?? "Sound gelding. Call 555-0100 or seller-secret@example.test."],
   );
   return rows[0].id;
 }
 
 let n = 0;
-async function file(listingId, kind, owner = seller) {
+async function file(listingId, kind, owner = seller, size = { width: 800, height: 600 }) {
   const key = `marketplace/${owner}/share-${++n}`;
   stored.set(key, Buffer.from("photo"));
   const { rows } = await database.db.query(
-    "insert into marketplace_files(listing_id,seller_id,kind,storage_key,content_type,size_bytes,position,width,height) values($1,$2,$3,$4,'image/jpeg',100,0,800,600) returning id",
-    [listingId, owner, kind, key],
+    "insert into marketplace_files(listing_id,seller_id,kind,storage_key,content_type,size_bytes,position,width,height) values($1,$2,$3,$4,'image/jpeg',100,0,$5,$6) returning id",
+    [listingId, owner, kind, key, size.width, size.height],
   );
   return rows[0].id;
 }
@@ -153,9 +154,11 @@ test("missing, removed, and inactive listings are 404", async () => {
     "/api/share/marketplace/99999999-9999-4999-8999-999999999999",
     "/api/share/marketplace/not-an-id",
   ]) {
-    const r = await get(path);
+    const r = await get(path, crawler);
     assert.equal(r.status, 404, path);
     assert.equal(r.data.error, "Listing not found.");
+    const human = await get(path, { "User-Agent": "Mozilla/5.0" }, "manual");
+    assert.equal(human.status, 404, path);
   }
   assert.equal((await get(`/api/public/marketplace/listings/${live}`)).status, 200);
 });
@@ -164,41 +167,64 @@ test("Open Graph HTML is escaped, uses listing facts, and falls back without sir
   const bare = await listing(seller, 'Quote "Horse" <b>');
   const pictured = await listing(seller, "Photo Horse");
   const photo = await file(pictured, "photo");
+  const unsized = await listing(seller, "Unsized Photo");
+  await file(unsized, "photo", seller, { width: null, height: null });
 
-  const fallback = await get(`/api/share/marketplace/${bare}`);
+  const fallback = await get(`/api/share/marketplace/${bare}`, crawler);
   assert.equal(fallback.status, 200);
   assert.match(fallback.headers.get("content-type"), /text\/html/);
+  assert.match(fallback.headers.get("vary") ?? "", /User-Agent/i);
   assert.match(fallback.text, /property="og:type" content="website"/);
   assert.match(fallback.text, /property="og:site_name" content="Stayblz"/);
-  assert.match(fallback.text, /property="og:title" content="Quote &quot;Horse&quot; &lt;b&gt; — Stayblz"/);
+  assert.match(fallback.text, /property="og:title" content="Quote &quot;Horse&quot; &lt;b&gt; — \$45,000 \| Stayblz"/);
   assert.equal(fallback.text.includes("<b>"), false);
   assert.match(fallback.text, /Thoroughbred · 4 years old · Gelding · Lexington, Kentucky/);
   assert.match(fallback.text, /View full pedigree, race record, photos &amp; details on Stayblz\./);
   assert.match(fallback.text, /property="og:image" content="https:\/\/stayblz-app.com\/api\/public\/brand.png"/);
+  assert.match(fallback.text, /property="og:image:secure_url" content="https:\/\/stayblz-app.com\/api\/public\/brand.png"/);
+  assert.match(fallback.text, /property="og:image:alt" content="Quote &quot;Horse&quot; &lt;b&gt;"/);
+  assert.match(fallback.text, /property="og:image:width" content="1200"/);
+  assert.match(fallback.text, /property="og:image:height" content="630"/);
   assert.match(fallback.text, new RegExp(`property="og:url" content="https://stayblz-app.com/marketplace/${bare}"`));
   assert.match(fallback.text, /twitter:card" content="summary_large_image"/);
-  assert.match(fallback.text, /http-equiv="refresh"/);
-  assert.match(fallback.text, new RegExp(`url=https://stayblz-app.com/marketplace/${bare}`));
+  assert.equal(fallback.text.includes("http-equiv=\"refresh\""), false);
   for (const secret of PRIVATE) assert.equal(fallback.text.includes(secret), false, secret);
   assert.equal(fallback.text.includes("Call 555"), false);
 
-  const withPhoto = await get(`/api/share/marketplace/${pictured}`);
+  const withPhoto = await get(`/api/share/marketplace/${pictured}`, crawler);
   assert.match(withPhoto.text, new RegExp(`property="og:image" content="https://stayblz-app.com/api/public/marketplace/photos/${photo}"`));
-  assert.match(withPhoto.text, /property="og:title" content="Photo Horse — Stayblz"/);
+  assert.match(withPhoto.text, new RegExp(`property="og:image:secure_url" content="https://stayblz-app.com/api/public/marketplace/photos/${photo}"`));
+  assert.match(withPhoto.text, /property="og:image:alt" content="Photo Horse"/);
+  assert.match(withPhoto.text, /property="og:image:width" content="800"/);
+  assert.match(withPhoto.text, /property="og:image:height" content="600"/);
+  assert.match(withPhoto.text, /property="og:title" content="Photo Horse — \$45,000 \| Stayblz"/);
 
-  const crawler = await get(`/api/share/marketplace/${pictured}`, { "User-Agent": "facebookexternalhit/1.1" });
-  assert.equal(crawler.status, 200);
-  assert.match(crawler.text, /og:title/);
-  assert.equal(crawler.text.includes("http-equiv=\"refresh\""), false);
+  const unknownSize = await get(`/api/share/marketplace/${unsized}`, crawler);
+  assert.equal(unknownSize.text.includes("og:image:width"), false);
+  assert.equal(unknownSize.text.includes("og:image:height"), false);
+
+  const facebook = await get(`/api/share/marketplace/${pictured}`, crawler);
+  assert.equal(facebook.status, 200);
+  assert.match(facebook.text, /og:title/);
+  assert.equal(facebook.text.includes("http-equiv=\"refresh\""), false);
   const facebot = await get(`/api/share/marketplace/${pictured}`, { "User-Agent": "Facebot" });
+  assert.equal(facebot.status, 200);
   assert.equal(facebot.text.includes("http-equiv=\"refresh\""), false);
+
+  const human = await get(`/api/share/marketplace/${pictured}`, { "User-Agent": "Mozilla/5.0" }, "manual");
+  assert.equal(human.status, 302);
+  assert.equal(human.headers.get("location"), `https://stayblz-app.com/marketplace/${pictured}`);
+  assert.equal(human.text.includes("og:title"), false);
 });
 
-test("share title and description never invent a missing sire or dam", () => {
-  assert.equal(marketplaceShareTitle({ name: "Northern Ledger", sire: "Tapit", dam: "Leslie's Lady" }), "Northern Ledger (Tapit × Leslie's Lady) — Stayblz");
+test("share title includes a formatted asking price and never invents a missing sire, dam, or price", () => {
+  assert.equal(marketplaceShareTitle({ name: "Foal In Utero", sire: null, dam: null, price: 100000 }), "Foal In Utero — $100,000 | Stayblz");
+  assert.equal(marketplaceShareTitle({ name: "Northern Ledger", sire: "Tapit", dam: "Leslie's Lady", price: 45000 }), "Northern Ledger (Tapit × Leslie's Lady) — $45,000 | Stayblz");
   assert.equal(marketplaceShareTitle({ name: "Northern Ledger", sire: "Tapit", dam: null }), "Northern Ledger (Tapit) — Stayblz");
   assert.equal(marketplaceShareTitle({ name: "Northern Ledger", sire: null, dam: "Leslie's Lady" }), "Northern Ledger (Leslie's Lady) — Stayblz");
   assert.equal(marketplaceShareTitle({ name: "Northern Ledger", sire: null, dam: null }), "Northern Ledger — Stayblz");
+  assert.equal(marketplaceShareTitle({ name: "Northern Ledger", sire: null, dam: null, price: 0 }), "Northern Ledger — Stayblz");
+  assert.equal(marketplaceShareTitle({ name: "Northern Ledger", sire: null, dam: null, price: null }), "Northern Ledger — Stayblz");
   assert.equal(
     marketplaceShareDescription({ breed: "quarter-horse", foaledYear: 2022, age: 4, gender: "filly", location: "Ocala, Florida" }),
     "Quarter Horse · 2022 foal · Filly · Ocala, Florida. View full pedigree, race record, photos & details on Stayblz.",
@@ -218,7 +244,7 @@ test("share title and description never invent a missing sire or dam", () => {
       dam: null,
       heightIn: 64,
       location: 'Farm "A"',
-      price: 1,
+      price: 100000,
       description: "<img src=x onerror=alert(1)>",
       photos: [],
       verifiedFacts: [],
@@ -231,7 +257,10 @@ test("share title and description never invent a missing sire or dam", () => {
     },
     { crawler: true },
   );
-  assert.match(html, /A &amp; B &lt;script&gt; — Stayblz/);
+  assert.match(html, /A &amp; B &lt;script&gt; — \$100,000 \| Stayblz/);
+  assert.match(html, /property="og:image:alt" content="A &amp; B &lt;script&gt;"/);
+  assert.match(html, /property="og:image:secure_url"/);
+  assert.equal(html.includes("http-equiv=\"refresh\""), false);
   assert.equal(html.includes("<script>"), false);
   assert.equal(html.includes("onerror"), false);
   assert.match(html, /Farm &quot;A&quot;/);

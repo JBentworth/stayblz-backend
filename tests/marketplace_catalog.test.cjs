@@ -299,7 +299,7 @@ test("public listing exposes catalog badges and keeps private files, contact, an
   for (const secret of [alice, "seller-secret", "Vet-PPE.pdf", "secret-vet.pdf", "file_path", "Verified owner"])
     assert.equal(pub.text.includes(secret), false, secret);
 
-  const share = await fetch(origin + `/api/share/marketplace/${id}`);
+  const share = await fetch(origin + `/api/share/marketplace/${id}`, { headers: { "User-Agent": "facebookexternalhit/1.1" } });
   const html = await share.text();
   assert.equal(share.status, 200);
   assert.match(html, /Public Catalog Mare \(Tapit × Leslie/);
