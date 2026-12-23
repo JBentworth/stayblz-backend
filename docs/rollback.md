@@ -1,3 +1,9 @@
+# Gemini career-history parser and retry
+
+Pre-merge base is current `main`. `POST /api/public/racing-horses/history/backfill` keeps grounded Gemini starts whose public pages published date, track, and finish, including Sporting Life-style dates and summaries with no race number. A pre-fix `not_found` cache retries once after deploy. A lookup that stores no verified starts is not charged. No migration.
+
+To roll this back, deploy the previous API. Cached `gemini_web` rows and `horse_career_gemini_state` stay in place. A rollback does not delete those rows.
+
 # Add Horse Gemini AI Fill
 
 Pre-merge base is current `main`. Add Horse AI Fill stays off unless `FEATURE_HORSE_AI_FILL` is exactly `on`. While it is off, `GET /api/features` reports `horseAiFill: false` and `POST /api/horses/ai-fill` returns 404. When it is on, a signed-in member can fill Add Horse fields from a grounded Gemini Google Search lookup at the existing `$0.10` `horse_web_lookup` price. No migration.

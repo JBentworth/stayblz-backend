@@ -2,8 +2,9 @@
  * Gemini Google Search fallback for a horse's public career starts.
  * Used only when Sporting Life has no verified career list, and only after a
  * signed-in member asks for the live lookup. Page views never call Gemini.
- * A row is stored only when the date, track, race number, and finish are
- * plausible and the search actually grounded a public page. Nothing is invented.
+ * A row is stored only when the date, track, and finish are plausible and the
+ * search actually grounded a public page. A race number is copied when a page
+ * published one. Nothing is invented.
  *
  * Uses the same key and model as horse web search: GEMINI_API_KEY, then
  * GEMINI_HORSE_SEARCH_MODEL, else GEMINI_MODEL, else gemini-3.8-flash.
@@ -37,10 +38,21 @@ const DEFAULT_GEMINI_MODEL = "gemini-3.8-flash";
 const GEMINI_NOT_FOUND_FALLBACK = "gemini-3.5-flash-lite";
 const DEFAULT_TIMEOUT_MS = 40_000;
 const COOLDOWN_MS = 10 * 24 * 60 * 60_000;
+const NOT_FOUND_COOLDOWN_MS = 12 * 60 * 60_000;
 const DEFAULT_USER_DAILY_CAP = 10;
 const DEFAULT_GEMINI_DAILY_CAP = 200;
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 const SOURCE = "gemini_web";
+/** Bump when parsing or the prompt changes so cached `not_found` misses retry once. */
+export const CAREER_GEMINI_PARSER_VERSION = 2;
+/** Stored on `source_horse_id` when a public page did not publish a race number. */
+export const UNPUBLISHED_GEMINI_RACE = "norace";
+const PARSER_ERROR = /^parser:(\d+):(?:\s*(.*))?$/;
+const MONTHS: Record<string, number> = {
+  jan: 1, january: 1, feb: 2, february: 2, mar: 3, march: 3, apr: 4, april: 4,
+  may: 5, jun: 6, june: 6, jul: 7, july: 7, aug: 8, august: 8, sep: 9, sept: 9,
+  september: 9, oct: 10, october: 10, nov: 11, november: 11, dec: 12, december: 12,
+};
 
 export type CareerGeminiFetch = (url: string, init?: RequestInit) => Promise<Response>;
 
@@ -48,7 +60,7 @@ export type GeminiCareerStart = {
   raceDate: string;
   trackName: string;
   trackNorm: string;
-  raceNumber: number;
+  raceNumber: number | null;
   raceType: string | null;
   distance: string | null;
   surface: string | null;
@@ -69,6 +81,8 @@ export type GeminiCareerState = {
   lastSyncedAt: string | null;
   lastRaceDate: string | null;
   status: string;
+  lastError: string | null;
+  parserVersion: number;
 };
 
 export type CareerBackfillResult = {
@@ -164,14 +178,28 @@ function takeUserSlot(userId: string) {
   return true;
 }
 
-function fold(value: string) {
+/** Compare horse names without country/state suffixes, apostrophes, or punctuation. */
+function foldHorseName(value: string) {
   return value
+    .replace(/\s*\([A-Za-z]{2,3}\)\s*$/g, "")
     .trim()
     .toLowerCase()
     .replace(/&/g, " and ")
-    .replace(/[^a-z0-9]+/g, " ")
-    .replace(/\s+/g, " ")
-    .trim();
+    .replace(/[^a-z0-9]+/g, "");
+}
+
+function parserVersionFrom(lastError: string | null | undefined, lookupMeta: unknown) {
+  if (lookupMeta && typeof lookupMeta === "object") {
+    const version = Number((lookupMeta as { parserVersion?: unknown }).parserVersion);
+    if (Number.isInteger(version) && version > 0) return version;
+  }
+  const match = String(lastError ?? "").match(PARSER_ERROR);
+  return match ? Number(match[1]) : 1;
+}
+
+function withParserVersion(message: string | null | undefined) {
+  const detail = text(message, 280);
+  return detail ? `parser:${CAREER_GEMINI_PARSER_VERSION}: ${detail}` : `parser:${CAREER_GEMINI_PARSER_VERSION}`;
 }
 
 function text(value: unknown, max = 120): string | null {
@@ -181,8 +209,7 @@ function text(value: unknown, max = 120): string | null {
   return trimmed ? trimmed.slice(0, max) : null;
 }
 
-function day(value: unknown): string | null {
-  const raw = String(value ?? "").slice(0, 10);
+function isoDay(raw: string): string | null {
   if (!DAY.test(raw)) return null;
   const parsed = Date.parse(`${raw}T00:00:00Z`);
   if (!Number.isFinite(parsed)) return null;
@@ -190,7 +217,55 @@ function day(value: unknown): string | null {
   if (year < 1980 || year > 2100) return null;
   const tomorrow = new Date(Date.now() + 36 * 60 * 60_000).toISOString().slice(0, 10);
   if (raw > tomorrow) return null;
+  const check = new Date(parsed);
+  if (check.getUTCFullYear() !== year || check.getUTCMonth() + 1 !== Number(raw.slice(5, 7)) || check.getUTCDate() !== Number(raw.slice(8, 10))) {
+    return null;
+  }
   return raw;
+}
+
+function expandYear(raw: string): number | null {
+  if (/^\d{4}$/.test(raw)) return Number(raw);
+  if (/^\d{2}$/.test(raw)) {
+    const n = Number(raw);
+    return n >= 80 ? 1900 + n : 2000 + n;
+  }
+  return null;
+}
+
+function ymd(year: number, month: number, dayNum: number): string | null {
+  if (!Number.isInteger(year) || !Number.isInteger(month) || !Number.isInteger(dayNum)) return null;
+  return isoDay(`${String(year).padStart(4, "0")}-${String(month).padStart(2, "0")}-${String(dayNum).padStart(2, "0")}`);
+}
+
+function day(value: unknown): string | null {
+  if (typeof value === "number" && Number.isFinite(value)) value = String(value);
+  const raw = String(value ?? "").trim();
+  if (!raw) return null;
+  const iso = raw.match(/^(\d{4}-\d{2}-\d{2})/);
+  if (iso) return isoDay(iso[1]);
+  const dmyName = raw.match(/^(\d{1,2})[\s\-]*([A-Za-z]{3,9})\.?[\s\-,]*(\d{2}|\d{4})$/);
+  if (dmyName) {
+    const month = MONTHS[dmyName[2].toLowerCase()];
+    const year = expandYear(dmyName[3]);
+    if (month && year) return ymd(year, month, Number(dmyName[1]));
+  }
+  const mdyName = raw.match(/^([A-Za-z]{3,9})\.?[\s\-]*(\d{1,2})(?:st|nd|rd|th)?[\s\-,]*(\d{2}|\d{4})$/);
+  if (mdyName) {
+    const month = MONTHS[mdyName[1].toLowerCase()];
+    const year = expandYear(mdyName[3]);
+    if (month && year) return ymd(year, month, Number(mdyName[2]));
+  }
+  const numeric = raw.match(/^(\d{1,2})[\/\-.](\d{1,2})[\/\-.](\d{2}|\d{4})$/);
+  if (numeric) {
+    const first = Number(numeric[1]);
+    const second = Number(numeric[2]);
+    const year = expandYear(numeric[3]);
+    if (!year) return null;
+    if (first > 12 && second <= 12) return ymd(year, second, first);
+    return ymd(year, first, second);
+  }
+  return isoDay(raw.slice(0, 10));
 }
 
 function int(value: unknown, min: number, max: number): number | null {
@@ -213,12 +288,30 @@ function httpsUrl(value: unknown) {
   return url && /^https:\/\//i.test(url) ? url : null;
 }
 
-function finishOf(value: unknown): number | null {
-  if (typeof value === "string") {
-    const match = value.trim().match(/^(\d{1,2})(?:st|nd|rd|th)?$/i);
-    if (match) return int(Number(match[1]), 1, 40);
+function finishAndField(finishValue: unknown, fieldValue: unknown): { finish: number | null; field: number | null } {
+  let field = int(fieldValue, 1, 40);
+  if (typeof finishValue === "string") {
+    const raw = finishValue.trim();
+    if (/^(won|win|w)$/i.test(raw)) return { finish: 1, field };
+    const placed = raw.match(/^(\d{1,2})(?:st|nd|rd|th)?\s*(?:\/|\s+of\s+)\s*(\d{1,2})$/i);
+    if (placed) {
+      const finish = int(Number(placed[1]), 1, 40);
+      const size = int(Number(placed[2]), 1, 40);
+      return { finish, field: field ?? size };
+    }
+    const ordinal = raw.match(/^(\d{1,2})(?:st|nd|rd|th)?$/i);
+    if (ordinal) return { finish: int(Number(ordinal[1]), 1, 40), field };
   }
-  return int(value, 1, 40);
+  return { finish: int(finishValue, 1, 40), field };
+}
+
+function raceNumberOf(value: unknown): number | null {
+  const direct = int(value, 1, 30);
+  if (direct) return direct;
+  const raw = text(value, 40);
+  if (!raw) return null;
+  const match = raw.match(/^(?:race\s*)?#?\s*(\d{1,2})$/i) ?? raw.match(/\brace\s*#?\s*(\d{1,2})\b/i);
+  return match ? int(Number(match[1]), 1, 30) : null;
 }
 
 async function quiet<T>(read: () => PromiseLike<{ data: T | null; error: { code?: string; message?: string } | null }>): Promise<T | null> {
@@ -251,17 +344,20 @@ export async function readGeminiCareerState(horseKey: string): Promise<GeminiCar
   const row = await quiet<Row>(() =>
     supabase
       .from("horse_career_gemini_state")
-      .select("horse_key,horse_name,last_synced_at,last_race_date,status")
+      .select("horse_key,horse_name,last_synced_at,last_race_date,status,last_error,lookup_meta")
       .eq("horse_key", horseKey)
       .maybeSingle(),
   );
   if (!row) return null;
+  const lastError = text(row.last_error, 300);
   return {
     horseKey,
     horseName: text(row.horse_name, 120) ?? "",
     lastSyncedAt: text(row.last_synced_at, 40),
     lastRaceDate: day(row.last_race_date),
     status: text(row.status, 20) ?? "pending",
+    lastError,
+    parserVersion: parserVersionFrom(lastError, row.lookup_meta),
   };
 }
 
@@ -273,8 +369,10 @@ export function sportingLifeCovered(starts: CachedCareerStart[], sportingStatus:
 export function geminiCacheFresh(state: GeminiCareerState | null, newestKnownDate: string | null) {
   if (!state?.lastSyncedAt) return false;
   if (state.status !== "ok" && state.status !== "not_found") return false;
+  if (state.status === "not_found" && (state.parserVersion ?? 1) < CAREER_GEMINI_PARSER_VERSION) return false;
   const age = Date.now() - Date.parse(state.lastSyncedAt);
-  if (!Number.isFinite(age) || age >= COOLDOWN_MS) return false;
+  const cooldown = state.status === "not_found" ? NOT_FOUND_COOLDOWN_MS : COOLDOWN_MS;
+  if (!Number.isFinite(age) || age >= cooldown) return false;
   if (newestKnownDate && (!state.lastRaceDate || newestKnownDate > state.lastRaceDate)) return false;
   return true;
 }
@@ -294,36 +392,94 @@ export function canBackfillCareerWithWeb(input: {
   return true;
 }
 
+function repairJsonText(raw: string) {
+  return raw
+    .replace(/[\u201C\u201D]/g, '"')
+    .replace(/[\u2018\u2019]/g, "'")
+    .replace(/,\s*([}\]])/g, "$1");
+}
+
+function asCareerBody(value: unknown): Record<string, unknown> | null {
+  if (Array.isArray(value)) return { starts: value };
+  if (!value || typeof value !== "object") return null;
+  const record = value as Record<string, unknown>;
+  const nested = ["result", "data", "history", "career"]
+    .map((key) => record[key])
+    .find((item) => item && typeof item === "object");
+  if (nested && !Array.isArray(record.starts) && !Array.isArray(record.raceHistory)) {
+    return asCareerBody(nested) ?? record;
+  }
+  return record;
+}
+
+function careerJsonScore(value: Record<string, unknown>) {
+  const rows = Array.isArray(value.starts) ? value.starts : Array.isArray(value.raceHistory) ? value.raceHistory : [];
+  return rows.length * 10 + (value.horseName || value.name || value.horse ? 1 : 0);
+}
+
 function parseJson(raw: string) {
-  const trimmed = raw.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
-  try {
-    const parsed = JSON.parse(trimmed);
-    return parsed && typeof parsed === "object" ? parsed : null;
-  } catch {
-    const start = trimmed.indexOf("{");
-    const end = trimmed.lastIndexOf("}");
-    if (start < 0 || end <= start) return null;
+  const trimmed = repairJsonText(raw.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, "").trim());
+  const found: Record<string, unknown>[] = [];
+  const tryParse = (textValue: string) => {
     try {
-      const parsed = JSON.parse(trimmed.slice(start, end + 1));
-      return parsed && typeof parsed === "object" ? parsed : null;
+      return asCareerBody(JSON.parse(repairJsonText(textValue)));
     } catch {
       return null;
     }
+  };
+  const whole = tryParse(trimmed);
+  if (whole) found.push(whole);
+  for (let start = 0; start < trimmed.length; start += 1) {
+    const opener = trimmed[start];
+    if (opener !== "{" && opener !== "[") continue;
+    const closer = opener === "{" ? "}" : "]";
+    let depth = 0;
+    let inString = false;
+    let escape = false;
+    for (let index = start; index < trimmed.length; index += 1) {
+      const ch = trimmed[index];
+      if (inString) {
+        if (escape) escape = false;
+        else if (ch === "\\") escape = true;
+        else if (ch === '"') inString = false;
+        continue;
+      }
+      if (ch === '"') inString = true;
+      else if (ch === opener) depth += 1;
+      else if (ch === closer) {
+        depth -= 1;
+        if (depth === 0) {
+          const parsed = tryParse(trimmed.slice(start, index + 1));
+          if (parsed) found.push(parsed);
+          break;
+        }
+      }
+    }
   }
+  if (!found.length) return null;
+  return found.sort((left, right) => careerJsonScore(right) - careerJsonScore(left))[0] ?? null;
 }
 
 function namesMatch(left: string | null | undefined, right: string | null | undefined) {
   if (!left || !right) return false;
-  return fold(left) === fold(right);
+  const a = foldHorseName(left);
+  const b = foldHorseName(right);
+  return !!a && !!b && a === b;
 }
 
 export function parseGeminiCareerStarts(raw: unknown, horseName: string, groundedUrls: string[]): GeminiCareerStart[] {
-  const body = typeof raw === "string" ? parseJson(raw) : raw && typeof raw === "object" ? raw : null;
+  const body = typeof raw === "string" ? parseJson(raw) : asCareerBody(raw);
   if (!body || typeof body !== "object") return [];
   const record = body as Record<string, unknown>;
   const named = text(record.horseName ?? record.name ?? record.horse, 120);
   if (named && !namesMatch(named, horseName)) return [];
-  const rows = Array.isArray(record.starts) ? record.starts : Array.isArray(record.raceHistory) ? record.raceHistory : [];
+  const rows = Array.isArray(record.starts)
+    ? record.starts
+    : Array.isArray(record.raceHistory)
+      ? record.raceHistory
+      : Array.isArray(record.races)
+        ? record.races
+        : [];
   const grounded = groundedUrls.filter((url) => /^https:\/\//i.test(url));
   if (!grounded.length) return [];
   const out: GeminiCareerStart[] = [];
@@ -332,24 +488,30 @@ export function parseGeminiCareerStarts(raw: unknown, horseName: string, grounde
     if (!item || typeof item !== "object") continue;
     const row = item as Record<string, unknown>;
     const raceDate = day(row.date ?? row.raceDate ?? row.race_date);
-    const trackName = text(row.track ?? row.trackName ?? row.track_name, 120);
-    const raceNumber = int(row.raceNumber ?? row.race_number ?? row.race, 1, 30);
-    const finishPosition = finishOf(row.finishPosition ?? row.finish ?? row.finish_position);
-    if (!raceDate || !trackName || trackName.length < 2 || !raceNumber || !finishPosition) continue;
-    const fieldSize = int(row.fieldSize ?? row.field_size, 1, 40);
+    const trackName = text(row.track ?? row.trackName ?? row.track_name ?? row.course, 120);
+    const raceNumber = raceNumberOf(row.raceNumber ?? row.race_number ?? row.raceNo ?? row.race_no) ?? raceNumberOf(row.race);
+    const placed = finishAndField(
+      row.finishPosition ?? row.finish ?? row.finish_position ?? row.position ?? row.place,
+      row.fieldSize ?? row.field_size ?? row.runners ?? row.field,
+    );
+    const finishPosition = placed.finish;
+    if (!raceDate || !trackName || trackName.length < 2 || !finishPosition) continue;
+    const fieldSize = placed.field;
     if (fieldSize != null && finishPosition > fieldSize) continue;
     const chartUrl = httpsUrl(row.chartUrl ?? row.chart_url ?? row.sourceUrl ?? row.source_url);
     const trackNorm = normalizeTrackKey(trackName);
     if (!trackNorm) continue;
-    const key = `${raceDate}|${trackNorm}|${raceNumber}`;
+    const key = `${raceDate}|${trackNorm}|${raceNumber ?? ""}|${finishPosition}|${text(row.distance, 40) ?? ""}`;
     if (seen.has(key)) continue;
     seen.add(key);
+    const raceClass = text(row.raceClass ?? row.raceType ?? row.race_class ?? row.race_type, 120)
+      ?? (typeof row.race === "string" && !raceNumberOf(row.race) ? text(row.race, 120) : null);
     out.push({
       raceDate,
       trackName,
       trackNorm,
       raceNumber,
-      raceType: text(row.raceClass ?? row.raceType ?? row.race_class ?? row.race, 120),
+      raceType: raceClass,
       distance: text(row.distance, 40),
       surface: text(row.surface, 40),
       finishPosition,
@@ -367,6 +529,11 @@ export function parseGeminiCareerStarts(raw: unknown, horseName: string, grounde
   return out;
 }
 
+export function publishedCareerRaceNumber(start: { source: string; sourceHorseId: string | null; raceNumber: number }) {
+  if (start.source === SOURCE && start.sourceHorseId === UNPUBLISHED_GEMINI_RACE) return null;
+  return start.raceNumber;
+}
+
 function groundingLinks(body: Record<string, unknown>) {
   const candidates = Array.isArray(body.candidates) ? body.candidates : [];
   const first = candidates[0];
@@ -380,7 +547,10 @@ function groundingLinks(body: Record<string, unknown>) {
     if (!chunk || typeof chunk !== "object") continue;
     const record = chunk as Record<string, unknown>;
     const web = record.web && typeof record.web === "object" ? (record.web as Record<string, unknown>) : record;
-    const url = httpsUrl(web.uri ?? web.url);
+    const retrieved = record.retrievedContext && typeof record.retrievedContext === "object"
+      ? (record.retrievedContext as Record<string, unknown>)
+      : null;
+    const url = httpsUrl(web.uri ?? web.url ?? retrieved?.uri ?? retrieved?.url ?? record.uri ?? record.url);
     if (url && !urls.includes(url)) urls.push(url);
   }
   return urls;
@@ -408,7 +578,9 @@ function geminiTexts(body: Record<string, unknown>) {
   if (!Array.isArray(parts)) return [] as string[];
   const texts: string[] = [];
   for (const part of parts) {
-    if (part && typeof part === "object" && typeof (part as { text?: unknown }).text === "string") {
+    if (!part || typeof part !== "object") continue;
+    if ((part as { thought?: unknown }).thought === true) continue;
+    if (typeof (part as { text?: unknown }).text === "string") {
       const piece = (part as { text: string }).text.trim();
       if (piece) texts.push(piece);
     }
@@ -432,9 +604,14 @@ function promptFor(hints: CareerLookupHints, breed: string | null) {
     "Use public pages only. Do not bypass a login, captcha, or robots restriction.",
     "Return JSON only with keys: horseName, starts.",
     "starts is [{ date, track, raceNumber, distance, surface, raceClass, finishPosition, fieldSize, finalTime, speedFigure, jockey, trainer, purse, claimingPrice, chartUrl }].",
-    "date is YYYY-MM-DD. Copy a start only when a public page you actually found published that date, track, race number, and finish.",
+    "Copy every verified career start you found, including older races. A public summary may publish date, track, finish, and field size without a race number.",
+    "date should be YYYY-MM-DD when you can convert a published date such as 18Dec26 or Dec 18, 2026. Keep the published track name.",
+    "finishPosition is the placing. If the page printed 3/12, use finishPosition 3 and fieldSize 12.",
+    "Include raceNumber only when a public page published that race number. Leave raceNumber null when it was not published.",
+    "Copy a start only when a public page you actually found published that date, track, and finish.",
+    "horseName is the horse's name. A trailing country or state suffix such as (KY) or (USA) may be omitted.",
     "Leave every unknown field null. If you cannot verify this horse or any start, return horseName and an empty starts array.",
-    "Do not invent a race, a finish, a speed figure, a purse, or a URL.",
+    "Do not invent a race, a finish, a race number, a speed figure, a purse, or a URL.",
   ]
     .filter(Boolean)
     .join(" ");
@@ -458,7 +635,10 @@ async function callGemini(model: string, prompt: string, key: string, signal: Ab
     body: JSON.stringify({
       contents: [{ role: "user", parts: [{ text: prompt }] }],
       tools: [{ google_search: {} }],
-      generationConfig: { thinkingConfig: { thinkingLevel: "LOW" } },
+      generationConfig: {
+        thinkingConfig: { thinkingLevel: "LOW" },
+        maxOutputTokens: 8192,
+      },
     }),
   });
 }
@@ -524,7 +704,17 @@ export async function lookupCareerWithGemini(hints: CareerLookupHints, breed: st
     httpStatus: answer.status,
   };
   const grounded = groundingLinks(answer.body);
-  const starts = parseGeminiCareerStarts(geminiTexts(answer.body).join("\n"), hints.name, grounded);
+  const raw = geminiTexts(answer.body).join("\n");
+  if (!grounded.length) {
+    return {
+      starts: [],
+      usage,
+      grounded,
+      transient: true,
+      reason: "Gemini search was not grounded.",
+    };
+  }
+  const starts = parseGeminiCareerStarts(raw, hints.name, grounded);
   return { starts, usage, grounded, transient: false, reason: starts.length ? null : "No verified career starts were found." };
 }
 
@@ -545,7 +735,7 @@ async function saveGeminiState(input: {
         last_synced_at: input.synced ? new Date().toISOString() : null,
         last_race_date: input.lastRaceDate,
         status: input.status,
-        last_error: input.lastError ?? null,
+        last_error: input.synced ? withParserVersion(input.lastError) : (input.lastError ?? null),
         lookup_meta: input.lookupMeta ?? null,
         updated_at: new Date().toISOString(),
       },
@@ -557,22 +747,44 @@ async function saveGeminiState(input: {
 async function persistGeminiStarts(horseKey: string, horseName: string, breed: string | null, starts: GeminiCareerStart[], sourceUrl: string | null) {
   if (!starts.length) return;
   const existing = await readCareerCache(horseKey);
-  const kept = new Set(
-    existing.starts
-      .filter((row) => row.source === "sporting_life")
-      .map((row) => `${row.raceDate}|${row.trackNorm}|${row.raceNumber}`),
-  );
-  const rows = starts
-    .filter((start) => !kept.has(`${start.raceDate}|${start.trackNorm}|${start.raceNumber}`))
+  const sporting = existing.starts.filter((row) => row.source === "sporting_life");
+  const kept = new Set(sporting.map((row) => `${row.raceDate}|${row.trackNorm}|${row.raceNumber}`));
+  const sportingDays = new Set(sporting.map((row) => `${row.raceDate}|${row.trackNorm}`));
+  const used = new Map<string, Set<number>>();
+  for (const row of existing.starts) {
+    const dayKey = `${row.raceDate}|${row.trackNorm}`;
+    const set = used.get(dayKey) ?? new Set<number>();
+    set.add(row.raceNumber);
+    used.set(dayKey, set);
+  }
+  const assigned: Array<GeminiCareerStart & { storedRaceNumber: number; unpublished: boolean }> = [];
+  for (const start of starts) {
+    const dayKey = `${start.raceDate}|${start.trackNorm}`;
+    if (start.raceNumber && kept.has(`${start.raceDate}|${start.trackNorm}|${start.raceNumber}`)) continue;
+    if (!start.raceNumber && sportingDays.has(dayKey)) continue;
+    const taken = used.get(dayKey) ?? new Set<number>();
+    let storedRaceNumber = start.raceNumber;
+    let unpublished = false;
+    if (!storedRaceNumber) {
+      storedRaceNumber = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30]
+        .find((n) => !taken.has(n)) ?? null;
+      unpublished = true;
+    }
+    if (!storedRaceNumber) continue;
+    taken.add(storedRaceNumber);
+    used.set(dayKey, taken);
+    assigned.push({ ...start, storedRaceNumber, unpublished });
+  }
+  const rows = assigned
     .map((start) => ({
       horse_key: horseKey,
       horse_name: horseName,
       source: SOURCE,
-      source_horse_id: null,
+      source_horse_id: start.unpublished ? UNPUBLISHED_GEMINI_RACE : null,
       race_date: start.raceDate,
       track_name: start.trackName,
       track_norm: start.trackNorm,
-      race_number: start.raceNumber,
+      race_number: start.storedRaceNumber,
       race_type: start.raceType,
       breed,
       distance: start.distance,
@@ -721,7 +933,7 @@ export async function backfillCareerWithGemini(input: {
         status: "failed",
         lastRaceDate: geminiState?.lastRaceDate ?? null,
         lastError: lookup.reason,
-        lookupMeta: { ...lookup.usage, grounded: lookup.grounded },
+        lookupMeta: { ...lookup.usage, grounded: lookup.grounded, parserVersion: CAREER_GEMINI_PARSER_VERSION },
         synced: true,
       });
       await recordLookup({
@@ -752,12 +964,12 @@ export async function backfillCareerWithGemini(input: {
       status: lookup.starts.length ? "ok" : "not_found",
       lastRaceDate,
       lastError: lookup.reason,
-      lookupMeta: { ...lookup.usage, grounded: lookup.grounded, startCount: lookup.starts.length },
+      lookupMeta: { ...lookup.usage, grounded: lookup.grounded, startCount: lookup.starts.length, parserVersion: CAREER_GEMINI_PARSER_VERSION },
       synced: true,
     });
 
     let billed = false;
-    if (!complimentary) {
+    if (!complimentary && lookup.starts.length) {
       billed = await recordHorseWebLookupCharge({
         userId: input.actor.id,
         stableId: input.stableId ?? null,

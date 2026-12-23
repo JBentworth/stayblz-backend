@@ -15,17 +15,28 @@ delete process.env.HORSE_WEB_LOOKUP_PRICE_CENTS;
 const { app } = require("../dist/app");
 const auth = require("../dist/middleware/auth");
 const { supabase } = require("../dist/lib/supabase");
-const { parseGeminiCareerStarts, setCareerGeminiFetch, resetCareerGeminiSpendForTests } = require("../dist/lib/geminiCareerHistory");
+const {
+  parseGeminiCareerStarts,
+  setCareerGeminiFetch,
+  resetCareerGeminiSpendForTests,
+  backfillCareerWithGemini,
+  CAREER_GEMINI_PARSER_VERSION,
+  UNPUBLISHED_GEMINI_RACE,
+} = require("../dist/lib/geminiCareerHistory");
 const { setSportingLifeFetch } = require("../dist/lib/sportingLifeHistory");
+const { mergeHistoryRows, careerStartToRace } = require("../dist/lib/publicHorseHistory");
 
 const ann = "a1111111-1111-4111-8111-111111111111";
 const ben = "b2222222-2222-4222-8222-222222222222";
 
-function geminiBody(payload, grounded = true) {
+function geminiBody(payload, grounded = true, thought = false) {
+  const parts = [];
+  if (thought) parts.push({ thought: true, text: "Searching public form for {not json}." });
+  parts.push({ text: typeof payload === "string" ? payload : JSON.stringify(payload) });
   return {
     candidates: [
       {
-        content: { parts: [{ text: JSON.stringify(payload) }] },
+        content: { parts },
         groundingMetadata: grounded
           ? {
               webSearchQueries: ["Dash For Cash career starts"],
@@ -61,6 +72,117 @@ const verifiedStarts = {
   ],
 };
 
+const grounded = ["https://www.sportinglife.com/racing/profiles/horse/1072842"];
+
+test("career parser keeps Chiringo starts with country suffix, Sporting Life dates, and no race number", () => {
+  const kept = parseGeminiCareerStarts(
+    {
+      horseName: "Chiringo (KY)",
+      starts: [
+        { date: "18Dec26", track: "Oaklawn Park", finish: "3/12", raceClass: "Claiming", jockey: "Amir Mendoza" },
+        { date: "12/04/2026", track: "Oaklawn Park", finishPosition: "4th of 8" },
+        { date: "Dec 18, 2026", track: "Oaklawn Park", raceNumber: "Race 10", finishPosition: "3rd" },
+        { date: "18 Dec 2026", track: "Oaklawn Park", finishPosition: "Won", fieldSize: 10 },
+      ],
+    },
+    "Chiringo",
+    grounded,
+  );
+  assert.equal(kept.length, 4);
+  assert.equal(kept[0].raceDate, "2026-12-18");
+  assert.equal(kept[0].finishPosition, 3);
+  assert.equal(kept[0].fieldSize, 12);
+  assert.equal(kept[0].raceNumber, null);
+  assert.equal(kept[1].raceDate, "2026-12-04");
+  assert.equal(kept[1].finishPosition, 4);
+  assert.equal(kept[1].fieldSize, 8);
+  assert.equal(kept[2].raceNumber, 10);
+  assert.equal(kept[3].finishPosition, 1);
+});
+
+test("career parser accepts apostrophes, prose-wrapped JSON, and trailing commas", () => {
+  const raw = `Here is the verified history:
+\`\`\`json
+{"horseName":"O'Brien","starts":[{"date":"2024-06-01","track":"Los Alamitos","finishPosition":1,"raceNumber":5,}],}
+\`\`\``;
+  const kept = parseGeminiCareerStarts(raw, "OBrien", grounded);
+  assert.equal(kept.length, 1);
+  assert.equal(kept[0].finishPosition, 1);
+  assert.deepEqual(parseGeminiCareerStarts({ horseName: "Street Lover", starts: verifiedStarts.starts }, "Street Love", grounded), []);
+});
+
+test("an unpublished Gemini race number stays hidden and merges with the stored FormFav start", () => {
+  const race = careerStartToRace({
+    horseKey: "gallops|chiringo",
+    horseName: "Chiringo",
+    source: "gemini_web",
+    sourceHorseId: UNPUBLISHED_GEMINI_RACE,
+    raceDate: "2026-12-18",
+    trackName: "Oaklawn Park",
+    trackNorm: "oaklawn-park",
+    raceNumber: 1,
+    raceType: "Claiming",
+    breed: null,
+    distance: "6f",
+    surface: "Dirt",
+    condition: null,
+    finishPosition: 3,
+    fieldSize: 12,
+    jockey: "Amir Mendoza",
+    trainer: "Genaro Garcia",
+    odds: null,
+    weight: null,
+    postPosition: null,
+    rating: 86,
+    speedFigure: 86,
+    winnerTime: null,
+    finalTime: null,
+    beatenLengths: null,
+    purse: null,
+    claimingPrice: null,
+    chartUrl: null,
+    sourceUrl: grounded[0],
+  }, null);
+  assert.equal(race.raceNumber, null);
+  const merged = mergeHistoryRows([
+    {
+      date: "2026-12-18",
+      track: "Oaklawn Park",
+      raceNumber: 10,
+      status: "finished",
+      finishPosition: 3,
+      fieldSize: 12,
+      distance: "1207m",
+      surface: "Good",
+      raceClass: "CLAIMING",
+      jockey: "Amir Mendoza",
+      trainer: "Genaro Garcia",
+      purse: 30000,
+      claimingPrice: 12500,
+      finalTime: null,
+      video: null,
+      raceType: "CLAIMING",
+      breed: null,
+      condition: null,
+      finish: 3,
+      odds: null,
+      rating: null,
+      speedFigure: null,
+      winnerTime: null,
+      chartUrl: null,
+      replayUrl: null,
+      source: "formfav",
+      weight: null,
+      postPosition: null,
+    },
+    race,
+  ]);
+  assert.equal(merged.length, 1);
+  assert.equal(merged[0].raceNumber, 10);
+  assert.equal(merged[0].purse, 30000);
+  assert.equal(merged[0].speedFigure, 86);
+});
+
 describe("career history Gemini waterfall", { concurrency: 1 }, () => {
   let database;
   let db;
@@ -72,6 +194,7 @@ describe("career history Gemini waterfall", { concurrency: 1 }, () => {
   let geminiCalls = 0;
   let geminiPayload = verifiedStarts;
   let geminiGrounded = true;
+  let geminiThought = false;
   const originalFetch = global.fetch;
 
   before(async () => {
@@ -81,7 +204,7 @@ describe("career history Gemini waterfall", { concurrency: 1 }, () => {
       if (target.hostname === "generativelanguage.googleapis.com") {
         geminiCalls += 1;
         assert.equal(init.headers["x-goog-api-key"], "test-gemini-key");
-        return new Response(JSON.stringify(geminiBody(geminiPayload, geminiGrounded)), {
+        return new Response(JSON.stringify(geminiBody(geminiPayload, geminiGrounded, geminiThought)), {
           status: 200,
           headers: { "content-type": "application/json" },
         });
@@ -285,16 +408,115 @@ describe("career history Gemini waterfall", { concurrency: 1 }, () => {
   test("malformed Gemini output is stored as a checked miss with no invented starts", async () => {
     geminiCalls = 0;
     geminiPayload = { horseName: "Broken Dash", starts: [{ date: "yesterday", track: "X", finishPosition: 99 }] };
-    geminiGrounded = false;
+    geminiGrounded = true;
+    geminiThought = false;
     resetCareerGeminiSpendForTests();
     const backfill = await post("/api/public/racing-horses/history/backfill", payer, { code: "gallops", name: "Broken Dash" }, { "X-Stayblz-Stable": stableId });
     assert.equal(backfill.status, 200, JSON.stringify(backfill.data));
+    assert.equal(backfill.data.webBackfillBilling.billed, false);
     assert.equal(geminiCalls, 1);
     const stored = await db.query("select id from horse_career_starts where horse_key='gallops|broken dash'");
     assert.equal(stored.rows.length, 0);
-    const state = await db.query("select status from horse_career_gemini_state where horse_key='gallops|broken dash'");
+    const state = await db.query("select status, last_error, lookup_meta from horse_career_gemini_state where horse_key='gallops|broken dash'");
     assert.equal(state.rows[0].status, "not_found");
+    assert.equal(String(state.rows[0].last_error).startsWith("parser:" + CAREER_GEMINI_PARSER_VERSION), true);
+    const charges = await db.query("select id from horse_web_lookup_charges where horse_name='Broken Dash'");
+    assert.equal(charges.rows.length, 0);
+    const page = await get("/api/public/racing-horses/history?code=gallops&name=Broken%20Dash");
+    assert.equal(page.data.canBackfillWithWeb, false);
     geminiPayload = verifiedStarts;
     geminiGrounded = true;
+  });
+
+  test("an ungrounded Gemini reply is retryable and is not billed", async () => {
+    geminiCalls = 0;
+    geminiPayload = verifiedStarts;
+    geminiGrounded = false;
+    resetCareerGeminiSpendForTests();
+    const backfill = await backfillCareerWithGemini({
+      horseKey: "gallops|ungrounded dash",
+      horseName: "Ungrounded Dash",
+      hints: { name: "Ungrounded Dash", recentStarts: [] },
+      actor: { id: ben, role: "member", email: "ben@example.test" },
+      stableId,
+    });
+    assert.equal(backfill.billing.billed, false);
+    assert.equal(backfill.skippedReason, "unavailable");
+    const stored = await db.query("select id from horse_career_starts where horse_key='gallops|ungrounded dash'");
+    assert.equal(stored.rows.length, 0);
+    const state = await db.query("select status from horse_career_gemini_state where horse_key='gallops|ungrounded dash'");
+    assert.equal(state.rows[0].status, "failed");
+    const page = await get("/api/public/racing-horses/history?code=gallops&name=Ungrounded%20Dash");
+    assert.equal(page.data.canBackfillWithWeb, true);
+    geminiGrounded = true;
+  });
+
+  test("a Chiringo-style grounded reply stores starts that omitted race numbers", async () => {
+    geminiCalls = 0;
+    geminiThought = true;
+    geminiGrounded = true;
+    geminiPayload = {
+      horseName: "Chiringo (KY)",
+      starts: [
+        { date: "18Dec26", track: "Oaklawn Park", finish: "3/12", raceClass: "Claiming", jockey: "Amir Mendoza", trainer: "Genaro Garcia" },
+        { date: "04Dec26", track: "Oaklawn Park", finishPosition: "4th of 8" },
+        { date: "Aug 4, 2026", track: "Horseshoe Indianapolis", finishPosition: 3, fieldSize: 12 },
+      ],
+    };
+    resetCareerGeminiSpendForTests();
+    const filled = await backfillCareerWithGemini({
+      horseKey: "gallops|chiringo",
+      horseName: "Chiringo",
+      hints: { name: "Chiringo", trainer: "Genaro Garcia", recentStarts: [] },
+      actor: { id: ben, role: "member", email: "ben@example.test" },
+      stableId,
+    });
+    assert.equal(filled.billing.billed, true);
+    const backfill = await get("/api/public/racing-horses/history?code=gallops&name=Chiringo");
+    assert.equal(backfill.status, 200, JSON.stringify(backfill.data));
+    assert.equal(backfill.data.sources.includes("gemini_web"), true);
+    assert.equal(backfill.data.races.length >= 3, true);
+    const oaklawn = backfill.data.races.find((row) => row.date === "2026-12-18" && row.track === "Oaklawn Park");
+    assert.equal(oaklawn.finishPosition, 3);
+    assert.equal(oaklawn.fieldSize, 12);
+    assert.equal(oaklawn.raceNumber, null);
+    const stored = await db.query("select race_number, source_horse_id, finish_position from horse_career_starts where horse_key='gallops|chiringo' order by race_date desc");
+    assert.equal(stored.rows.length, 3);
+    assert.equal(stored.rows[0].source_horse_id, UNPUBLISHED_GEMINI_RACE);
+    geminiThought = false;
+    geminiPayload = verifiedStarts;
+  });
+
+  test("a pre-fix not_found cache retries after the parser version bump", async () => {
+    geminiCalls = 0;
+    geminiThought = true;
+    geminiGrounded = true;
+    geminiPayload = {
+      horseName: "Chiringo Retry",
+      starts: [{ date: "18Dec26", track: "Oaklawn Park", finish: "3/12" }],
+    };
+    resetCareerGeminiSpendForTests();
+    await db.query(
+      `insert into horse_career_gemini_state (horse_key, horse_name, last_synced_at, status, last_error)
+       values ('gallops|chiringo retry', 'Chiringo Retry', now(), 'not_found', 'No verified career starts were found.')`,
+    );
+    const before = await get("/api/public/racing-horses/history?code=gallops&name=Chiringo%20Retry");
+    assert.equal(before.data.canBackfillWithWeb, true);
+    const filled = await backfillCareerWithGemini({
+      horseKey: "gallops|chiringo retry",
+      horseName: "Chiringo Retry",
+      hints: { name: "Chiringo Retry", recentStarts: [] },
+      actor: { id: ben, role: "member", email: "ben@example.test" },
+      stableId,
+    });
+    assert.equal(geminiCalls, 1);
+    assert.equal(filled.starts.some((row) => row.raceDate === "2026-12-18" && row.finishPosition === 3), true);
+    const backfill = await get("/api/public/racing-horses/history?code=gallops&name=Chiringo%20Retry");
+    assert.equal(backfill.data.races.some((row) => row.date === "2026-12-18" && row.finishPosition === 3), true);
+    const state = await db.query("select status, last_error, lookup_meta from horse_career_gemini_state where horse_key='gallops|chiringo retry'");
+    assert.equal(state.rows[0].status, "ok");
+    assert.equal(String(state.rows[0].last_error).startsWith("parser:" + CAREER_GEMINI_PARSER_VERSION), true);
+    geminiThought = false;
+    geminiPayload = verifiedStarts;
   });
 });
