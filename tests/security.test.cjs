@@ -97,7 +97,7 @@ const PUBLIC_ROUTES = [
   'GET /api/public/marketplace/',
   'GET /api/public/marketplace/listings/:id', // one active listing: public horse facts, catalog pedigree/race/videos/badges, photos, description, seller display name. No email, phone, billing, documents, or account id.
   'GET /api/public/marketplace/photos/:file',
-  'GET /api/share/marketplace/:id', // Open Graph HTML for Facebook / Meta crawlers. Missing or inactive listings are 404.
+  'GET /api/share/marketplace/:id', // Open Graph HTML for Facebook / Meta crawlers. Human browsers get a 302 to the listing. Missing or inactive listings are 404.
   // A care invite preview: horse name, breed and the sender's first name. The token is the permission.
   'GET /api/public/invites/:token',
   // A barn's Stayblz invite: barn name and a first name only. The token is the permission. Billing stays off this response.

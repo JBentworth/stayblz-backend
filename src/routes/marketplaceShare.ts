@@ -2,13 +2,14 @@
  * Open Graph preview for a public Marketplace listing.
  *   GET /api/share/marketplace/:id
  *
- * Facebook and Meta crawlers read the HTML tags. Human browsers get the same
- * tags plus a meta refresh to https://stayblz-app.com/marketplace/:id.
+ * Facebook and other social crawlers read the HTML tags. Human browsers get a
+ * 302 to https://stayblz-app.com/marketplace/:id.
  */
 import { Router, type Response } from "express";
 import { asyncRoute } from "../middleware/asyncRoute";
 import { authLimit } from "../middleware/authLimits";
-import { isMetaCrawler, marketplaceShareHtml, publicMarketplaceListing } from "../lib/marketplaceShare";
+import { isUuid } from "../middleware/stable";
+import { isShareCrawler, marketplaceListingUrl, marketplaceShareHtml, publicMarketplaceListing } from "../lib/marketplaceShare";
 
 const router = Router();
 const readLimit = authLimit("marketplace-share", 300, 60_000);
@@ -18,19 +19,26 @@ router.get(
   "/marketplace/:id",
   readLimit,
   asyncRoute(async (req, res) => {
+    const id = typeof req.params.id === "string" ? req.params.id : "";
+    if (!isUuid(id)) return missing(res);
     let listing;
     try {
-      listing = await publicMarketplaceListing(req.params.id);
+      listing = await publicMarketplaceListing(id);
     } catch (error) {
       const err = error as { code?: string; message?: string };
-      console.error(`[marketplace] share ${req.params.id}: ${err.code ?? "?"} ${err.message ?? ""}`);
+      console.error(`[marketplace] share ${id}: ${err.code ?? "?"} ${err.message ?? ""}`);
       return res.status(503).json({ error: "The marketplace is temporarily unavailable. Please try again." });
     }
     if (!listing) return missing(res);
+    res.setHeader("Vary", "User-Agent");
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    if (!isShareCrawler(req.headers["user-agent"])) {
+      res.setHeader("Cache-Control", "private, no-store");
+      return res.redirect(302, marketplaceListingUrl(listing.id));
+    }
     res.setHeader("Content-Type", "text/html; charset=utf-8");
     res.setHeader("Cache-Control", "public, max-age=300");
-    res.setHeader("X-Content-Type-Options", "nosniff");
-    res.send(marketplaceShareHtml(listing, { crawler: isMetaCrawler(req.headers["user-agent"]) }));
+    res.send(marketplaceShareHtml(listing, { crawler: true }));
   }),
 );
 

@@ -12,6 +12,7 @@
  * listing row; missing values are never invented.
  */
 import { isUuid } from "../middleware/stable";
+import { BRAND_HEIGHT, BRAND_WIDTH } from "./brandMark";
 import { escapeHtml } from "./horseShare";
 import { PRODUCTION_SITE, siteOrigin } from "./site";
 import { supabase } from "./supabase";
@@ -152,9 +153,27 @@ export function defaultShareImage() {
   return `${siteOrigin()}/api/public/brand.png`;
 }
 
-export function isMetaCrawler(userAgent: unknown) {
+const SOCIAL_CRAWLER =
+  /facebookexternalhit|facebot|meta-externalagent|twitterbot|linkedinbot|slackbot|slack-imgproxy|whatsapp|discordbot|telegrambot|pinterest|redditbot|embedly|skypeuripreview|applebot|iframely/i;
+
+/** Facebook, Meta, and other link-preview crawlers that need the Open Graph HTML. */
+export function isShareCrawler(userAgent: unknown) {
   const ua = typeof userAgent === "string" ? userAgent : "";
-  return /facebookexternalhit|facebot/i.test(ua);
+  return SOCIAL_CRAWLER.test(ua);
+}
+
+/** @deprecated Use isShareCrawler. Kept so older imports still detect Meta crawlers. */
+export function isMetaCrawler(userAgent: unknown) {
+  return isShareCrawler(userAgent);
+}
+
+const knownDimension = (value: unknown) =>
+  typeof value === "number" && Number.isInteger(value) && value > 0 && value <= 20_000 ? value : null;
+
+/** Asking price for share tags. Missing, zero, or invalid prices stay omitted. */
+export function marketplaceSharePrice(price: unknown) {
+  if (typeof price !== "number" || !Number.isInteger(price) || price < 1) return null;
+  return `$${price.toLocaleString("en-US")}`;
 }
 
 function label(value: string) {
@@ -172,10 +191,19 @@ function photoUrlFor(files: FileRow[]) {
   return poster ? marketplacePhotoUrl(poster.id) : null;
 }
 
-async function sellerIsActive(sellerId: string) {
+export async function sellerIsActive(sellerId: string) {
   const { data, error } = await supabase.from("accounts").select("status").eq("id", sellerId).maybeSingle();
   if (error) throw error;
   return data?.status === "active";
+}
+
+/** True when this file belongs to a listing a signed-out visitor may see. */
+export async function publicMarketplacePhotoVisible(listingId: string) {
+  if (!isUuid(listingId)) return false;
+  const { data, error } = await supabase.from("marketplace_listings").select("seller_id").eq("id", listingId).maybeSingle();
+  if (error) throw error;
+  if (!data?.seller_id) return false;
+  return sellerIsActive(data.seller_id);
 }
 
 async function listingFiles(listingId: string) {
@@ -300,12 +328,27 @@ export async function publicMarketplaceListing(id: string): Promise<PublicMarket
   return publicListing(row, files);
 }
 
-export function marketplaceShareTitle(listing: Pick<PublicMarketplaceListing, "name" | "sire" | "dam">) {
+export function marketplaceShareTitle(
+  listing: Pick<PublicMarketplaceListing, "name" | "sire" | "dam"> & { price?: number | null },
+) {
   const name = listing.name || "Horse";
-  if (listing.sire && listing.dam) return `${name} (${listing.sire} × ${listing.dam}) — Stayblz`;
-  if (listing.sire) return `${name} (${listing.sire}) — Stayblz`;
-  if (listing.dam) return `${name} (${listing.dam}) — Stayblz`;
-  return `${name} — Stayblz`;
+  const pedigree = listing.sire && listing.dam ? `${listing.sire} × ${listing.dam}` : listing.sire || listing.dam || "";
+  const heading = pedigree ? `${name} (${pedigree})` : name;
+  const price = marketplaceSharePrice(listing.price);
+  return price ? `${heading} — ${price} | Stayblz` : `${heading} — Stayblz`;
+}
+
+function shareImageTags(listing: PublicMarketplaceListing) {
+  const image = listing.photoUrl ?? defaultShareImage();
+  const pictured = listing.photos.find((photo) => photo.url === listing.photoUrl);
+  const width = listing.photoUrl ? knownDimension(pictured?.width) : BRAND_WIDTH;
+  const height = listing.photoUrl ? knownDimension(pictured?.height) : BRAND_HEIGHT;
+  return {
+    image,
+    alt: listing.name || "Horse",
+    width: width && height ? width : null,
+    height: width && height ? height : null,
+  };
 }
 
 export function marketplaceShareDescription(
@@ -332,13 +375,18 @@ export function marketplaceShareDescription(
   return (summary ? `${summary}. ${close}` : close).slice(0, 300);
 }
 
-export function marketplaceShareHtml(listing: PublicMarketplaceListing, options: { crawler?: boolean } = {}) {
+export function marketplaceShareHtml(listing: PublicMarketplaceListing, _options: { crawler?: boolean } = {}) {
   const title = marketplaceShareTitle(listing);
   const description = marketplaceShareDescription(listing);
-  const image = listing.photoUrl ?? defaultShareImage();
+  const { image, alt, width, height } = shareImageTags(listing);
   const pageUrl = listing.shareUrl;
   const e = escapeHtml;
-  const refresh = options.crawler ? "" : `<meta http-equiv="refresh" content="0;url=${e(pageUrl)}">\n`;
+  const size =
+    width && height
+      ? `<meta property="og:image:width" content="${width}">
+<meta property="og:image:height" content="${height}">
+`
+      : "";
   return `<!DOCTYPE html>
 <html lang="en">
 <head>
@@ -350,12 +398,14 @@ export function marketplaceShareHtml(listing: PublicMarketplaceListing, options:
 <meta property="og:title" content="${e(title)}">
 <meta property="og:description" content="${e(description)}">
 <meta property="og:image" content="${e(image)}">
-<meta property="og:url" content="${e(pageUrl)}">
+<meta property="og:image:secure_url" content="${e(image)}">
+<meta property="og:image:alt" content="${e(alt)}">
+${size}<meta property="og:url" content="${e(pageUrl)}">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="${e(title)}">
 <meta name="twitter:description" content="${e(description)}">
 <meta name="twitter:image" content="${e(image)}">
-${refresh}</head>
+</head>
 <body>
 <p><a href="${e(pageUrl)}">${e(listing.name)}</a> on Stayblz</p>
 </body>
