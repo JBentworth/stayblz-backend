@@ -49,6 +49,7 @@ const STRIPE_CALLS = [
   "refunds.retrieve",
   "refunds.list",
   "accounts.retrieve",
+  "accounts.update",
   "balanceSettings.update",
   "payouts.create",
   "transfers.create",
@@ -398,14 +399,47 @@ test("a stable's account: Express recipient, Stayblz responsible for losses, man
   await stripe.createMerchant(input);
   assert.equal(called("v2.core.accounts.create")[1].args[1].idempotencyKey, options.idempotencyKey, "a double click gets the same account");
   assert.deepEqual(called("balanceSettings.update")[0].args, [{ payments: { payouts: { schedule: { interval: "manual" } } } }, { stripeAccount: ACCT }]);
+  assert.equal(called("accounts.update").length, 0, "v1 payout settings are only a fallback");
 
   const url = await stripe.onboardingLink({ merchantRef: ACCT, returnUrl: "https://stayblz.test/back?done", refreshUrl: "https://stayblz.test/back?again" });
   assert.match(url, /^https:\/\/connect\.stripe\.com\//);
+  // API 2026-11-18.endive: configurations was removed from account links; sending it fails.
   assert.deepEqual(called("v2.core.accountLinks.create")[0].args[0], {
     account: ACCT,
     use_case: { type: "account_onboarding", account_onboarding: { refresh_url: "https://stayblz.test/back?again", return_url: "https://stayblz.test/back?done" } },
   });
+  assert.equal("configurations" in called("v2.core.accountLinks.create")[0].args[0].use_case.account_onboarding, false);
   await assert.rejects(stripe.merchantStatus("acct_../../v1/balance"), /not a Stripe account/);
+  await assert.rejects(stripe.createMerchant({ ...input, email: "" }), (e) => e.code === "contact_email_required");
+});
+
+test("createMerchant still finishes when a new recipient account refuses a payout-schedule update", async () => {
+  const refused = invalid({ code: "parameter_invalid", param: "payments[payouts]" });
+  let v1Tried = false;
+  const { stripe, called } = make({
+    "v2.core.accounts.create": async () => ({ id: ACCT, object: "v2.core.account" }),
+    "balanceSettings.update": async () => {
+      throw refused;
+    },
+    "accounts.update": async () => {
+      v1Tried = true;
+      throw invalid({ code: "account_invalid" });
+    },
+    "accounts.retrieve": async () => v1Account(),
+  });
+  const input = { stableId: STABLE, legalName: "Bishop Racing LLC", businessType: "company", email: "office@bishop.test", statementName: "BISHOP RACING" };
+  const made = await stripe.createMerchant(input);
+  assert.equal(made.ref, ACCT);
+  assert.equal(v1Tried, true, "falls back to the v1 payout schedule");
+  assert.equal(called("accounts.retrieve").length, 1);
+
+  const down = make({
+    "v2.core.accounts.create": async () => ({ id: ACCT, object: "v2.core.account" }),
+    "balanceSettings.update": async () => {
+      throw new Stripe.errors.StripeConnectionError({ message: RAW });
+    },
+  });
+  await assert.rejects(down.stripe.createMerchant(input), (e) => e instanceof Stripe.errors.StripeConnectionError);
 });
 
 test("a stable's status: the payout bank is shown by name and last 4; a refused account says so", async () => {
@@ -414,7 +448,7 @@ test("a stable's status: the payout bank is shown by name and last 4; a refused 
     requirements: { currently_due: [], past_due: [], pending_verification: [], disabled_reason: null },
     external_accounts: { data: [{ object: "bank_account", bank_name: "STRIPE TEST BANK", last4: "6789", default_for_currency: true }] },
   });
-  const { stripe } = make({ "accounts.retrieve": async () => account });
+  const { stripe } = make({ "accounts.retrieve": async () => account, "balanceSettings.update": async () => ({}) });
   assert.deepEqual(await stripe.merchantStatus(ACCT), { chargesEnabled: true, payoutsEnabled: true, requirements: [], payout: { bankName: "STRIPE TEST BANK", last4: "6789" } });
   account = v1Account({ capabilities: { transfers: "inactive" }, requirements: { currently_due: [], past_due: [], disabled_reason: "rejected.other" } });
   const refused = await stripe.merchantStatus(ACCT);

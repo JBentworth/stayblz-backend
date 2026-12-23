@@ -6,6 +6,7 @@ import type { StableRequest } from "../middleware/stable";
 import { supabase } from "../lib/supabase";
 import { BillingError, rpc, sendBillingError } from "../lib/billing/errors";
 import { paymentProvider } from "../lib/billing/provider";
+import { billingErrorFromStripeSetup, logStripeSetupFailure } from "../lib/billing/stripeSetupError";
 import { payInvoice, payout, refundPayment, type InvoiceJson } from "../lib/billing/engine";
 import { siteOrigin } from "../lib/site";
 import { billingPushSaved } from "../lib/billing/alerts";
@@ -157,11 +158,15 @@ router.put(
     const sameProcessor = !!current && current.provider === provider.name && current.test === !provider.live;
     let account: { account_ref: string; charges_enabled: boolean; payouts_enabled: boolean; requirements: string[]; status: string; provider: string; test: boolean } | null = null;
     if (!sameProcessor || !current?.account_ref) {
+      // Stripe recipient accounts require a contact email. The form still labels it optional for invoices.
+      if (!provider.payoutBankInStayblz && !row.email)
+        throw new BillingError(400, "billing_email_required", "Enter an email address. Stripe needs it to set up this stable's payments account.");
       let made;
       try {
         made = await provider.createMerchant({ stableId: st(req).id, legalName: row.legal_name, businessType, email: row.email, statementName: row.statement_name });
-      } catch {
-        throw new BillingError(503, "billing_unavailable", "The payment processor isn't answering. Try again in a minute.");
+      } catch (error) {
+        logStripeSetupFailure("createMerchant", error);
+        throw billingErrorFromStripeSetup(error);
       }
       account = {
         account_ref: made.ref,
@@ -204,11 +209,14 @@ async function merchantAccount(stableId: string, { create }: { create: boolean }
   if (m.account_ref && m.provider === provider.name && m.test === !provider.live) return m.account_ref as string;
   // Only the owner's onboarding step opens an account at the processor.
   if (!create) throw new BillingError(409, "payments_not_set_up", "The stable's owner needs to finish setting up payments first.");
+  if (!provider.payoutBankInStayblz && !m.email)
+    throw new BillingError(400, "billing_email_required", "Enter an email address. Stripe needs it to set up this stable's payments account.");
   let made;
   try {
     made = await provider.createMerchant({ stableId, legalName: m.legal_name, businessType: m.business_type, email: m.email, statementName: m.statement_name });
-  } catch {
-    throw new BillingError(503, "billing_unavailable", "The payment processor isn't answering. Try again in a minute.");
+  } catch (error) {
+    logStripeSetupFailure("createMerchant", error);
+    throw billingErrorFromStripeSetup(error);
   }
   const { error } = await supabase
     .from("billing_merchants")
@@ -239,8 +247,9 @@ router.post(
     let url: string | null;
     try {
       url = await provider.onboardingLink({ merchantRef: m.account_ref as string, returnUrl: `${back}&onboarding=done`, refreshUrl: `${back}&onboarding=again` });
-    } catch {
-      throw new BillingError(503, "billing_unavailable", "The payment processor isn't answering. Try again in a minute.");
+    } catch (error) {
+      logStripeSetupFailure("onboardingLink", error);
+      throw billingErrorFromStripeSetup(error);
     }
     // Only ever send the owner to the processor's own https pages.
     if (url !== null && !/^https:\/\//.test(url)) throw new BillingError(503, "billing_unavailable", "The payment processor isn't answering. Try again in a minute.");
@@ -258,8 +267,9 @@ router.post(
     let state;
     try {
       state = await provider.merchantStatus(m.account_ref as string);
-    } catch {
-      throw new BillingError(503, "billing_unavailable", "The payment processor isn't answering. Try again in a minute.");
+    } catch (error) {
+      logStripeSetupFailure("merchantStatus", error);
+      throw billingErrorFromStripeSetup(error);
     }
     const r = await rpc(supabase, "billing_merchant_status", {
       p_provider: provider.name,

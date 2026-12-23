@@ -308,6 +308,13 @@ function refusal(e: unknown): StripeErrorLike | null {
   return definite && [400, 401, 403, 404].includes(err.statusCode ?? 0) ? err : null;
 }
 
+/** A 4xx from Stripe (including Accounts v2 errors whose type is not "Stripe…"). 409/429 stay "don't know". */
+function definiteClientError(e: unknown): boolean {
+  if (!e || typeof e !== "object") return false;
+  const status = (e as { statusCode?: unknown }).statusCode;
+  return typeof status === "number" && status >= 400 && status < 500 && status !== 409 && status !== 429;
+}
+
 /** Stripe doesn't have that card (or it belongs to another Stripe account). Stayblz's own key being refused isn't
  *  the card's fault: that throws, and the payer is told billing is unavailable. */
 const notFound = (e: unknown) => {
@@ -358,6 +365,26 @@ export function stripeProvider(options: { env?: NodeJS.ProcessEnv; client?: Stri
   async function callOff(pi: Stripe.PaymentIntent) {
     if (!CANCELABLE.has(pi.status)) return;
     await stripe.paymentIntents.cancel(pi.id).catch(() => undefined);
+  }
+
+  /**
+   * Stayblz pays stables with its own payout button, so Stripe must not pay out by itself.
+   * Accounts v2 uses Balance Settings. A newly created recipient account can refuse that call until
+   * onboarding finishes; then the v1 payout schedule is tried. A definite refusal is left for a later
+   * status check. A timeout or outage still throws.
+   */
+  async function holdPayouts(accountId: string) {
+    try {
+      await stripe.balanceSettings.update({ payments: { payouts: { schedule: { interval: "manual" } } } }, { stripeAccount: accountId });
+      return;
+    } catch (first) {
+      if (!definiteClientError(first) && !refusal(first)) throw first;
+    }
+    try {
+      await stripe.accounts.update(accountId, { settings: { payouts: { schedule: { interval: "manual" } } } });
+    } catch (second) {
+      if (!definiteClientError(second) && !refusal(second)) throw second;
+    }
   }
 
   const provider: PaymentProvider = {
@@ -558,9 +585,11 @@ export function stripeProvider(options: { env?: NodeJS.ProcessEnv; client?: Stri
 
     async createMerchant({ stableId, legalName, businessType, email }) {
       if (!UUID.test(stableId)) throw new Error("not a Stayblz stable id");
+      // Recipient accounts require contact_email. Omitting it is a Stripe 400, not an outage.
+      if (!email) throw Object.assign(new Error("Stripe needs a contact email to create a stable's payments account"), { code: "contact_email_required", statusCode: 400 });
       const params: Stripe.V2.Core.AccountCreateParams = {
         display_name: legalName.slice(0, 120),
-        ...(email ? { contact_email: email } : {}),
+        contact_email: email,
         dashboard: "express",
         identity: { country: "us", entity_type: businessType },
         configuration: { recipient: { capabilities: { stripe_balance: { stripe_transfers: { requested: true } } } } },
@@ -570,13 +599,14 @@ export function stripeProvider(options: { env?: NodeJS.ProcessEnv; client?: Stri
       };
       // A double click (or a retry after a lost answer) gets the same account back, not a second one.
       const account = await stripe.v2.core.accounts.create(params, { idempotencyKey: `stayblz-stable-${stableId}-${short(JSON.stringify(params))}` });
-      // Stayblz decides when a stable is paid out (its payout button), so Stripe never pays out by itself.
-      await stripe.balanceSettings.update({ payments: { payouts: { schedule: { interval: "manual" } } } }, { stripeAccount: account.id });
+      await holdPayouts(account.id);
       return { ref: account.id, state: merchantState(await stripe.accounts.retrieve(account.id)) };
     },
 
     async onboardingLink({ merchantRef, returnUrl, refreshUrl }) {
       if (!isId(ACCOUNT, merchantRef)) throw new Error("not a Stripe account");
+      // stripe@23.3.0 pins API 2026-11-18.endive. From 2026-09-30.endive, account links must not send
+      // use_case.account_onboarding.configurations; Stripe picks recipient/merchant from the account.
       const link = await stripe.v2.core.accountLinks.create({
         account: merchantRef,
         use_case: { type: "account_onboarding", account_onboarding: { refresh_url: refreshUrl, return_url: returnUrl } },
@@ -586,6 +616,7 @@ export function stripeProvider(options: { env?: NodeJS.ProcessEnv; client?: Stri
 
     async merchantStatus(merchantRef) {
       if (!isId(ACCOUNT, merchantRef)) throw new Error("not a Stripe account");
+      await holdPayouts(merchantRef);
       return merchantState(await stripe.accounts.retrieve(merchantRef));
     },
 
