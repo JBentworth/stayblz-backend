@@ -7,7 +7,7 @@ import * as idx from "../lib/formFavIndex";
 import * as hist from "../lib/formFavHistory";
 import { presentRaceMoney } from "../lib/raceMoney";
 import { ENTRIES_AHEAD_HARD_CAP } from "../lib/entriesAhead";
-import { entriesAheadOn } from "../lib/features";
+import { entriesAheadOn, searchUpcomingEntries1223On } from "../lib/features";
 import { TRACK_TIMEZONES } from "../lib/trackTimezone";
 import { noteTrackView } from "../lib/alertTriggers";
 
@@ -482,7 +482,8 @@ router.get(
           .filter((h) => h.kind === "horse" && !idx.getHorse(h.name, h.code))
           .slice(0, OLDER_MAX)
           .map((h) => ({ ...h, source: "history" as const, countryConfirmed: true }));
-        if (fromHistory.length) return { query: q, records: fromHistory };
+        const exactHistory = fromHistory.some((h) => fold(h.name) === fold(q));
+        if (fromHistory.length && (!searchUpcomingEntries1223On() || exactHistory)) return { query: q, records: fromHistory };
         const fromOwn = [];
         for (const code of codes) {
           for (const hit of await ownSearch("runner", q, code)) {
@@ -503,8 +504,9 @@ router.get(
             });
           }
         }
-        if (fromOwn.length) return { query: q, records: fromOwn.slice(0, OLDER_MAX) };
-        const seen = new Set(fromHistory.map((h) => h.key));
+        const exactOwn = fromOwn.some((h) => fold(h.name) === fold(q));
+        if (fromOwn.length && (!searchUpcomingEntries1223On() || exactOwn)) return { query: q, records: fromOwn.slice(0, OLDER_MAX) };
+        const seen = new Set([...fromHistory, ...fromOwn].map((h) => h.key));
         const fromFormFav: Record<string, unknown>[] = [];
         for (const code of codes) {
           let found;
@@ -534,7 +536,7 @@ router.get(
             });
           }
         }
-        return { query: q, records: [...fromHistory, ...fromFormFav].slice(0, OLDER_MAX) };
+        return { query: q, records: [...fromHistory, ...fromOwn, ...fromFormFav].slice(0, OLDER_MAX) };
       }
       const fromHistory = (await hist.historySearch(kind, q, [], OLDER_MAX * 2))
         .filter((p) => !idx.knownPerson(kind, p.name))

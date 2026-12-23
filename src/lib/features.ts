@@ -76,6 +76,7 @@ export function featureFlags() {
     paywallWinback: paywallWinbackOn(),
     horseAiFill: horseAiFillOn(),
     horsePageHistory1223: horsePageHistory1223On(),
+    searchUpcomingEntries1223: searchUpcomingEntries1223On(),
   };
 }
 
@@ -87,6 +88,11 @@ export function horseAiFillOn() {
 /** Off unless the value is exactly "on". Horse-page career, sex, and in-app charts stay on the current answers otherwise. */
 export function horsePageHistory1223On() {
   return (process.env.FEATURE_HORSE_PAGE_HISTORY_1223 ?? "").trim() === "on";
+}
+
+/** Off unless the value is exactly "on". Upcoming-entry horse search stays hidden otherwise. */
+export function searchUpcomingEntries1223On() {
+  return (process.env.FEATURE_SEARCH_UPCOMING_ENTRIES_1223 ?? "").trim() === "on";
 }
 
 /** Off unless the value is exactly "on". Paywall win-back stays quiet otherwise. */

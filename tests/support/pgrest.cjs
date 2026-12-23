@@ -428,6 +428,10 @@ const MIGRATIONS = [
   "202612290013_marketplace_catalog.sql",
   // Not applied to production. Cached in-app race charts for the public horse page.
   "202612290014_horse_page_charts.sql",
+  // Not applied to production. Horse-name indexes for upcoming-entry search.
+  "202612290015_search_upcoming_entries.sql",
+  // Not applied to production. Stayblz horse records saved from real searches.
+  "202612290016_stayblz_horses.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */
