@@ -20,6 +20,9 @@ const ENRICH_LIMIT = 15;
 const ENRICH_PARALLEL = 4;
 const LOOKUP_RACE_CAP = 12;
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
+/** Bump when name matching changes so cached `not_found` misses retry once. */
+export const SPORTING_LIFE_MATCHER_VERSION = 2;
+const MATCHER_ERROR = /^matcher:(\d+):(?:\s*(.*))?$/;
 
 export type CareerHintStart = {
   date: string;
@@ -119,6 +122,7 @@ export type CareerSyncState = {
   sourceProfileUrl: string | null;
   lastSyncedAt: string | null;
   status: string;
+  lastError: string | null;
 };
 
 type Fetcher = (url: string, init?: RequestInit) => Promise<Response>;
@@ -148,6 +152,25 @@ function fold(value: string) {
     .trim();
 }
 
+/** Compare horse, sire, dam, and trainer names without apostrophes, punctuation, or spaces. */
+function foldName(value: string) {
+  return value
+    .trim()
+    .toLowerCase()
+    .replace(/&/g, " and ")
+    .replace(/[^a-z0-9]+/g, "");
+}
+
+function matcherVersionFromError(lastError: string | null | undefined) {
+  const match = String(lastError ?? "").match(MATCHER_ERROR);
+  return match ? Number(match[1]) : 1;
+}
+
+function withMatcherVersion(message: string | null | undefined) {
+  const detail = text(message, 280);
+  return detail ? `matcher:${SPORTING_LIFE_MATCHER_VERSION}: ${detail}` : `matcher:${SPORTING_LIFE_MATCHER_VERSION}`;
+}
+
 function text(value: unknown, max = 120): string | null {
   if (typeof value !== "string" && typeof value !== "number") return null;
   const trimmed = String(value).replace(/\s+/g, " ").trim();
@@ -165,9 +188,12 @@ function int(value: unknown): number | null {
   return Number.isInteger(n) ? n : null;
 }
 
-function namesMatch(left: string | null | undefined, right: string | null | undefined) {
+export function namesMatch(left: string | null | undefined, right: string | null | undefined) {
   if (!left || !right) return false;
-  return fold(left) === fold(right);
+  const a = foldName(left);
+  const b = foldName(right);
+  if (!a || !b) return false;
+  return a === b;
 }
 
 export function normalizeTrackKey(track: string | null | undefined): string {
@@ -318,13 +344,12 @@ export function parseRaceResult(html: string, horseName: string): ResultEnrichme
     surfaceObj && typeof surfaceObj === "object"
       ? text((surfaceObj as Record<string, unknown>).surface, 40)
       : text(raceSummary.course_surface, 40);
-  const wanted = fold(horseName);
   let ride: Record<string, unknown> | null = null;
   for (const item of rides) {
     if (!item || typeof item !== "object") continue;
     const row = item as Record<string, unknown>;
     const horse = row.horse && typeof row.horse === "object" ? (row.horse as Record<string, unknown>) : null;
-    if (horse && fold(String(horse.name ?? "")) === wanted) {
+    if (horse && namesMatch(String(horse.name ?? ""), horseName)) {
       ride = row;
       break;
     }
@@ -570,7 +595,7 @@ async function saveSyncState(state: {
         source_profile_url: state.sourceProfileUrl,
         last_synced_at: state.synced ? new Date().toISOString() : null,
         status: state.status,
-        last_error: state.lastError ?? null,
+        last_error: state.synced ? withMatcherVersion(state.lastError) : (state.lastError ?? null),
         updated_at: new Date().toISOString(),
       },
       { onConflict: "horse_key" },
@@ -661,7 +686,7 @@ export async function readCareerCache(horseKey: string): Promise<{ starts: Cache
     quiet<Row>(() =>
       supabase
         .from("horse_career_sync_state")
-        .select("horse_key,source,source_horse_id,source_profile_url,last_synced_at,status")
+        .select("horse_key,source,source_horse_id,source_profile_url,last_synced_at,status,last_error")
         .eq("horse_key", horseKey)
         .maybeSingle(),
     ),
@@ -713,6 +738,7 @@ export async function readCareerCache(horseKey: string): Promise<{ starts: Cache
         sourceProfileUrl: text(stateRow.source_profile_url, 400),
         lastSyncedAt: text(stateRow.last_synced_at, 40),
         status: text(stateRow.status, 20) ?? "pending",
+        lastError: text(stateRow.last_error, 300),
       }
     : null;
   return { starts, state };
@@ -720,6 +746,9 @@ export async function readCareerCache(horseKey: string): Promise<{ starts: Cache
 
 function isFresh(state: CareerSyncState | null, starts: CachedCareerStart[]) {
   if (!state?.lastSyncedAt) return false;
+  if (state.status === "not_found" && matcherVersionFromError(state.lastError) < SPORTING_LIFE_MATCHER_VERSION) {
+    return false;
+  }
   const age = Date.now() - Date.parse(state.lastSyncedAt);
   if (!Number.isFinite(age)) return false;
   if (state.status === "ok" && starts.length) return age < FRESH_MS;
@@ -801,12 +830,15 @@ export async function ensureCareerHistory(input: {
   const cache = await readCareerCache(input.horseKey);
   if (!liveEnabled()) return { starts: cache.starts, refreshing: false };
   const fresh = isFresh(cache.state, cache.starts);
-  if (fresh && cache.starts.length) {
-    const needsEnrich = cache.starts.some((row) => row.sourceUrl && (!row.surface || !row.winnerTime));
-    if (needsEnrich) {
-      void enrichStarts(input.horseName, await cachedStarts(input.horseKey));
+  if (fresh) {
+    if (cache.starts.length) {
+      const needsEnrich = cache.starts.some((row) => row.sourceUrl && (!row.surface || !row.winnerTime));
+      if (needsEnrich) {
+        void enrichStarts(input.horseName, await cachedStarts(input.horseKey));
+      }
+      return { starts: cache.starts, refreshing: needsEnrich };
     }
-    return { starts: cache.starts, refreshing: needsEnrich };
+    return { starts: cache.starts, refreshing: false };
   }
   const work = startSync(input.horseKey, input.horseName, input.hints, input.breed ?? null);
   if (!cache.starts.length) {
