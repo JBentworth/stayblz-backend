@@ -30,6 +30,15 @@ describe("Stayblz AI listing writer", { concurrency: 1 }, () => {
       if (target.startsWith("http://127.0.0.1") || target.startsWith("http://localhost")) return originalFetch(url, init);
       calls.push({ url: target, body: JSON.parse(init.body) });
       if (hangModel) return new Promise(() => {});
+      if (target.includes("generateContent")) {
+        return new Response(
+          JSON.stringify({
+            candidates: [{ content: { parts: [{ text: JSON.stringify(scripted.json) }] } }],
+            usageMetadata: { promptTokenCount: 8, candidatesTokenCount: 5 },
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
       return new Response(
         JSON.stringify({
           choices: [{ message: { content: JSON.stringify(scripted.json) } }],
@@ -226,7 +235,7 @@ describe("Stayblz AI listing writer", { concurrency: 1 }, () => {
     scripted = {
       json: {
         title: "Papered Mare update",
-        body: `${"Papered Mare is a Thoroughbred mare on Stayblz. "} ${"x".repeat(2400)}`,
+        body: `${"Papered Mare is an 8-year-old Thoroughbred mare by Real Sire out of Real Dam on Stayblz. "} ${"x".repeat(2400)}`,
         highlights: ["On file"],
         notChecked: [],
       },
@@ -325,6 +334,150 @@ describe("Stayblz AI listing writer", { concurrency: 1 }, () => {
     assert.equal(asUpdate.status, 200, JSON.stringify(asUpdate.data));
     assert.equal(lastFacts().format, "syndicate_update");
     assert.equal(asUpdate.data.body.split(/(?<=[.!?])\s+/).filter(Boolean).length >= 2, true);
+  });
+
+  test("Marketplace form fields are used even when they arrive nested and no horse id is sent", async () => {
+    scripted = {
+      json: {
+        title: "Bold Horizon",
+        body: "The details provided include only the name at this time. Buyers are encouraged to request more information directly from the seller.",
+        highlights: [],
+        notChecked: ["sire", "dam", "sex", "breed", "Foaled year", "color", "location", "description", "price", "trainer", "status"],
+      },
+    };
+    const listing = await call("/api/ai/listing", {
+      kind: "listing",
+      horse: {
+        name: "Bold Horizon",
+        breed: "Thoroughbred",
+        age: "5",
+        sex: "Gelding",
+        color: "Bay",
+      },
+      listing: {
+        price: 18000,
+        location: "Lehi, Utah",
+        category: "Racehorse (in training)",
+        discipline: "Flat racing",
+      },
+    });
+    assert.equal(listing.status, 200, JSON.stringify(listing.data));
+    const facts = lastFacts();
+    assert.equal(facts.format, "sale_listing");
+    assert.equal(facts.enteredByMember.name, "Bold Horizon");
+    assert.equal(facts.enteredByMember.breed, "Thoroughbred");
+    assert.equal(facts.enteredByMember.sex, "Gelding");
+    assert.equal(facts.enteredByMember.color, "Bay");
+    assert.equal(facts.enteredByMember.age, 5);
+    assert.equal(facts.enteredByMember.price, "$18,000");
+    assert.equal(facts.enteredByMember.location, "Lehi, Utah");
+    assert.equal(facts.enteredByMember.category, "Racehorse (in training)");
+    assert.equal(facts.enteredByMember.discipline, "Flat racing");
+    assert.match(listing.data.body, /Bold Horizon/);
+    assert.match(listing.data.body, /Thoroughbred/);
+    assert.match(listing.data.body, /Gelding/);
+    assert.match(listing.data.body, /Bay/);
+    assert.match(listing.data.body, /\$18,000/);
+    assert.match(listing.data.body, /Lehi, Utah/);
+    assert.match(listing.data.body, /Racehorse \(in training\)|Flat racing/);
+    assert.doesNotMatch(listing.data.body, /only the name at this time/i);
+    assert.doesNotMatch(listing.data.body, /stakes winner|graded stakes|million/i);
+    const missing = (listing.data.notChecked ?? []).map((item) => String(item).toLowerCase());
+    for (const field of ["sex", "breed", "color", "location", "price"]) {
+      assert.equal(missing.includes(field), false, `${field} was listed missing`);
+    }
+    assert.equal(missing.includes("foaled year"), false);
+  });
+
+  test("flat Marketplace fields overlay a visible horse record", async () => {
+    scripted = {
+      json: {
+        title: "Edited Mare",
+        body: "Edited Mare is a gray Thoroughbred mare offered at $9,000 in Lehi, Utah.",
+        highlights: [],
+        notChecked: [],
+      },
+    };
+    const listing = await call("/api/ai/listing", {
+      horseId: papered,
+      name: "Edited Mare",
+      breed: "Thoroughbred",
+      sex: "Mare",
+      color: "Gray",
+      age: 8,
+      price: "9000",
+      location: "Lehi, Utah",
+      kind: "listing",
+    });
+    assert.equal(listing.status, 200, JSON.stringify(listing.data));
+    const facts = lastFacts();
+    assert.equal(facts.onFile.name, "Papered Mare");
+    assert.equal(facts.enteredByMember.name, "Edited Mare");
+    assert.equal(facts.enteredByMember.color, "Gray");
+    assert.equal(facts.facts.color, "Gray");
+    assert.equal(facts.facts.price, "$9,000");
+    assert.match(listing.data.body, /Edited Mare/);
+    assert.match(listing.data.body, /Gray|gray/);
+    assert.match(listing.data.body, /\$9,000/);
+    assert.match(listing.data.body, /Lehi, Utah/);
+  });
+
+  test("a Feed draft uses the tagged horse and the member note without waiting on a hung model", async () => {
+    hangModel = true;
+    process.env.LISTING_WRITER_TIMEOUT_MS = "400";
+    const started = Date.now();
+    try {
+      const update = await call("/api/ai/feed-draft", {
+        horseId: papered,
+        horse: "Papered Mare",
+        notes: "Sharp 4-furlong breeze this morning, came back cool and bright",
+        kind: "syndicate",
+      });
+      const elapsed = Date.now() - started;
+      assert.equal(update.status, 200, JSON.stringify(update.data));
+      assert.equal(elapsed < 5_000, true, `hung for ${elapsed}ms`);
+      assert.match(update.data.body, /Papered Mare/);
+      assert.match(update.data.body, /Sharp 4-furlong breeze this morning/);
+      assert.equal(update.data.body.split(/(?<=[.!?])\s+/).filter(Boolean).length >= 2, true);
+    } finally {
+      hangModel = false;
+      delete process.env.LISTING_WRITER_TIMEOUT_MS;
+    }
+  });
+
+  test("listing drafts call Gemini with thinkingBudget 0 when a Gemini key is set", async () => {
+    process.env.GEMINI_API_KEY = "test-gemini-key";
+    process.env.GEMINI_LISTING_MODEL = "gemini-3.5-flash-lite";
+    const before = calls.length;
+    try {
+      const listing = await call("/api/ai/listing", {
+        horse: "Bold Horizon",
+        breed: "Thoroughbred",
+        sex: "Gelding",
+        color: "Bay",
+        age: 5,
+        price: 18000,
+        location: "Lehi, Utah",
+        category: "Racehorse (in training)",
+        discipline: "Flat racing",
+        kind: "listing",
+      });
+      assert.equal(listing.status, 200, JSON.stringify(listing.data));
+      const geminiCall = calls.slice(before).find((row) => String(row.url).includes("generateContent"));
+      assert.ok(geminiCall, "expected a Gemini generateContent call");
+      assert.equal(geminiCall.body.generationConfig.thinkingConfig.thinkingBudget, 0);
+      assert.match(String(geminiCall.url), /gemini-3.5-flash-lite/);
+      const prompt = geminiCall.body.contents[0].parts[0].text;
+      assert.match(prompt, /Bold Horizon/);
+      assert.match(prompt, /Thoroughbred/);
+      assert.match(prompt, /Lehi, Utah/);
+      assert.match(prompt, /thinkingBudget|Use every enteredByMember/);
+      assert.match(listing.data.body, /Thoroughbred/);
+      assert.match(listing.data.body, /\$18,000/);
+    } finally {
+      delete process.env.GEMINI_API_KEY;
+      delete process.env.GEMINI_LISTING_MODEL;
+    }
   });
 
   test("a hung listing model still answers with a grounded draft", async () => {

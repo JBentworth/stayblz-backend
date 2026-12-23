@@ -51,9 +51,13 @@ export function horsePublicInfoWithoutStable(req: Request) {
     url === "/api/ai/listing" ||
     url === "/api/ai/listing-writer" ||
     url === "/api/ai/listing_writer" ||
+    url === "/api/ai/feed-draft" ||
+    url === "/api/ai/feed_draft" ||
     url.endsWith("/ai/listing") ||
     url.endsWith("/ai/listing-writer") ||
-    url.endsWith("/ai/listing_writer")
+    url.endsWith("/ai/listing_writer") ||
+    url.endsWith("/ai/feed-draft") ||
+    url.endsWith("/ai/feed_draft")
   );
 }
 

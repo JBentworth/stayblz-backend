@@ -189,7 +189,7 @@ describe("horse public web enrichment", { concurrency: 1 }, () => {
     assert.equal(blank.rows[0].color, "");
   });
 
-  test("Fill from public info and listing drafts include the richer web fields", async () => {
+  test("Fill from public info includes the richer web fields, and listing drafts stay on stored facts", async () => {
     searchMode = "ok";
     const horseId = (await db.query(
       `insert into owner_horses (owner_id, name, breed) values ($1, 'KCross Poolboy', 'Quarter Horse') returning id`,
@@ -205,8 +205,8 @@ describe("horse public web enrichment", { concurrency: 1 }, () => {
     assert.equal(memberships.rows[0].n, 0);
     const listing = await call("/api/ai/listing", { who: admin, body: { horseId, kind: "listing", stableId: null, stable: "" } });
     assert.equal(listing.status, 200, JSON.stringify(listing.data));
-    assert.equal(listing.data.breeder, "KCross Ranch");
-    assert.equal(listing.data.peakSpeedFigure, "92");
-    assert.ok(listing.data.referenceLinks.length >= 1);
+    assert.equal(listing.data.breeder, null);
+    assert.match(String(listing.data.body ?? listing.data.description ?? ""), /KCross Poolboy/);
+    assert.doesNotMatch(String(listing.data.body ?? ""), /KCross Ranch/);
   });
 });
