@@ -8,6 +8,22 @@ import { supabase } from "../lib/supabase";
 import { peek } from "../lib/streamPeek";
 import { roleRank } from "../lib/accounts";
 import { listingFilters, listingInput, mediaInput, MediaInputError } from "../lib/marketplaceInput";
+import {
+  catalogFromRow,
+  catalogInput,
+  catalogView,
+  fileSelectColumns,
+  listingSelectColumns,
+  markCatalogColumnsReady,
+  markCatalogFileColumnsReady,
+  missingCatalogColumn,
+  missingCatalogFileColumn,
+  parsePhotoAngle,
+  parseVideoKind,
+  stripCatalogWrite,
+} from "../lib/marketplaceCatalog";
+import { prefillHorseForSeller } from "../lib/marketplacePrefill";
+import { enhanceMarketplaceListing, MARKETPLACE_ENHANCE_TIMEOUT_MS } from "../lib/marketplaceEnhance";
 import { notifyChat } from "../lib/chatAlerts";
 import { notify } from "../lib/notify";
 import { chatError } from "./chat";
@@ -55,10 +71,47 @@ router.use((req, res, next) => {
 });
 
 const PAGE = 60;
-const COLUMNS =
-  "id,seller_id,seller_name,name,price,breed,discipline,horse_type,gender,color,age,height_in,location,description,featured_until,created_at,updated_at";
-const FILE_COLUMNS =
-  "id,listing_id,seller_id,kind,storage_key,poster_key,content_type,size_bytes,width,height,duration_seconds,file_name,position,created_at";
+const listingColumns = () => listingSelectColumns();
+const fileColumns = () => fileSelectColumns();
+
+async function selectListings(build: (columns: any) => any) {
+  let result = await build(listingColumns());
+  if (result.error && missingCatalogColumn(result.error)) {
+    markCatalogColumnsReady(false);
+    result = await build(listingColumns());
+  } else if (!result.error) markCatalogColumnsReady(true);
+  return result as { data: any; error: any };
+}
+
+async function selectFiles(build: (columns: any) => any) {
+  let result = await build(fileColumns());
+  if (result.error && missingCatalogFileColumn(result.error)) {
+    markCatalogFileColumnsReady(false);
+    result = await build(fileColumns());
+  } else if (!result.error) markCatalogFileColumnsReady(true);
+  return result;
+}
+
+function readCatalog(body: unknown) {
+  try {
+    return catalogInput(body);
+  } catch {
+    throw new Error("invalid_catalog");
+  }
+}
+
+async function writeListing(mode: "insert" | "update", payload: Record<string, unknown>, match?: { id: string; sellerId: string }) {
+  const run = (row: Record<string, unknown>) => {
+    if (mode === "insert") return supabase.from("marketplace_listings").insert(row).select(listingColumns() as any).single();
+    return supabase.from("marketplace_listings").update(row).eq("id", match!.id).eq("seller_id", match!.sellerId).select(listingColumns() as any).maybeSingle();
+  };
+  let result = await run(payload);
+  if (result.error && missingCatalogColumn(result.error)) {
+    markCatalogColumnsReady(false);
+    result = await run(stripCatalogWrite(payload));
+  } else if (!result.error) markCatalogColumnsReady(true);
+  return result as { data: any; error: any };
+}
 const user = (req: Request) => (req as AuthenticatedRequest).user;
 /** The photo/video table or its columns are missing: the marketplace migrations haven't been run. */
 const needsMigration = (error?: { code?: string; message?: string } | null) =>
@@ -119,6 +172,8 @@ type FileRow = {
   file_name: string;
   position: number;
   created_at: string;
+  angle?: string | null;
+  video_kind?: string | null;
 };
 
 /** A photo or video as the gallery shows it. Videos say whether they have a poster image. */
@@ -127,7 +182,8 @@ const mediaView = (f: FileRow) => ({
   kind: f.kind as "photo" | "video",
   width: f.width,
   height: f.height,
-  ...(f.kind === "video" ? { duration: f.duration_seconds, poster: !!f.poster_key } : {}),
+  ...(f.kind === "photo" && f.angle ? { angle: f.angle } : {}),
+  ...(f.kind === "video" ? { duration: f.duration_seconds, poster: !!f.poster_key, ...(f.video_kind ? { videoKind: f.video_kind } : {}) } : {}),
 });
 const documentView = (f: FileRow) => ({ id: f.id, name: f.file_name || "Document.pdf", size: f.size_bytes });
 const fileView = (f: FileRow) => ({
@@ -167,9 +223,19 @@ function view(row: any, viewer: string, media: Media = noMedia, full = false) {
     photoCount: media.media.filter((f) => f.kind === "photo").length,
     videoCount: media.media.filter((f) => f.kind === "video").length,
     documentCount: media.documents.length,
-    // The description, photos and documents are only sent for one listing, not for the cards.
+    // Catalog header fields are useful on cards when they are stored. Missing columns stay null.
+    sire: catalogFromRow(row).sire,
+    dam: catalogFromRow(row).dam,
+    foaledYear: catalogFromRow(row).foaledYear,
+    // The description, photos, documents, and full catalog are only sent for one listing.
     ...(full
-      ? { description: row.description ?? "", media: media.media.map(mediaView), documents: media.documents.map(documentView) }
+      ? {
+          description: row.description ?? "",
+          media: media.media.map(mediaView),
+          documents: media.documents.map(documentView),
+          photos: media.media.filter((f) => f.kind === "photo").map(mediaView),
+          ...catalogView(catalogFromRow(row), { includePrivateHorseId: row.seller_id === viewer }),
+        }
       : {}),
   };
 }
@@ -178,12 +244,14 @@ function view(row: any, viewer: string, media: Media = noMedia, full = false) {
 async function loadMedia(listingIds: string[]) {
   const map = new Map<string, Media>();
   if (!listingIds.length) return map;
-  const { data, error } = await supabase
-    .from("marketplace_files")
-    .select(FILE_COLUMNS)
-    .in("listing_id", listingIds)
-    .order("position", { ascending: true })
-    .order("created_at", { ascending: true });
+  const { data, error } = await selectFiles((columns) =>
+    supabase
+      .from("marketplace_files")
+      .select(columns)
+      .in("listing_id", listingIds)
+      .order("position", { ascending: true })
+      .order("created_at", { ascending: true }),
+  );
   if (error) throw error;
   for (const f of (data ?? []) as FileRow[]) {
     const media = map.get(f.listing_id!) ?? { media: [], documents: [] };
@@ -200,7 +268,7 @@ async function loadMedia(listingIds: string[]) {
  */
 async function claimFiles(sellerId: string, listingId: string | null, mediaIds: string[], documentIds: string[]) {
   const ids = [...mediaIds, ...documentIds];
-  const { data, error } = await supabase.from("marketplace_files").select(FILE_COLUMNS).in("id", ids).eq("seller_id", sellerId);
+  const { data, error } = await selectFiles((columns) => supabase.from("marketplace_files").select(columns).in("id", ids).eq("seller_id", sellerId));
   if (error) throw error;
   const byId = new Map(((data ?? []) as FileRow[]).map((f) => [f.id, f]));
   const usable = (id: string, kinds: FileKind[]) => {
@@ -252,6 +320,62 @@ function readMedia(body: any) {
   return mediaInput(body, { minMedia: MIN_MEDIA, maxMedia: MAX_PHOTOS + MAX_VIDEOS, maxDocuments: MAX_DOCUMENTS });
 }
 
+const enhanceLimit = authLimit("marketplace-enhance", 20, 10 * 60_000, perUser);
+
+/**
+ * GET /prefill/:horseId and GET /prefill-horse/:horseId — one-click listing draft
+ * from a horse the seller owns. Copies stored vitals, photos, pedigree, race rows,
+ * workouts, and papers flags. The shorter path is the one the listing modal calls.
+ */
+const prefillHorse = asyncRoute(async (req, res) => {
+  if (!isUuid(req.params.horseId)) return res.status(404).json({ error: "Horse not found." });
+  try {
+    const payload = await prefillHorseForSeller(user(req).id, req.params.horseId);
+    if (!payload) return res.status(404).json({ error: "Horse not found." });
+    res.json(payload);
+  } catch (error) {
+    unavailable(res, error as { code?: string; message?: string });
+  }
+});
+router.get("/prefill/:horseId", prefillHorse);
+router.get("/prefill-horse/:horseId", prefillHorse);
+
+/**
+ * POST /enhance — fill missing verified catalog facts and write a grounded catalog narrative.
+ * Always answers inside 25 seconds. Missing facts stay blank.
+ */
+router.post(
+  "/enhance",
+  enhanceLimit,
+  asyncRoute(async (req, res) => {
+    try {
+      const result = await Promise.race([
+        enhanceMarketplaceListing(user(req), req.body ?? {}),
+        new Promise<never>((_, reject) => setTimeout(() => reject(new Error("enhance_timeout")), MARKETPLACE_ENHANCE_TIMEOUT_MS)),
+      ]);
+      res.json(result);
+    } catch (error) {
+      console.error(`[marketplace] enhance failed: ${(error as Error).message ?? error}`);
+      try {
+        const fallback = await enhanceMarketplaceListing(user(req), { ...(req.body ?? {}), skipAi: true });
+        res.json({ ...fallback, fallback: true, source: "stored_facts" });
+      } catch {
+        res.status(200).json({
+          listing: req.body?.listing ?? req.body ?? {},
+          catalogNarrative: "",
+          description: typeof req.body?.description === "string" ? req.body.description : "",
+          highlights: [],
+          filled: [],
+          notChecked: ["Stayblz AI narrative"],
+          grounded: true,
+          fallback: true,
+          source: "stored_facts",
+        });
+      }
+    }
+  }),
+);
+
 /* ---------- Listings ---------- */
 
 router.get(
@@ -264,8 +388,8 @@ router.get(
       return res.status(400).json({ error: "Those filters aren't valid. Clear them and try again." });
     }
     const me = user(req).id;
-    const filtered = () => {
-      let query = supabase.from("marketplace_listings").select(COLUMNS);
+    const filtered = (columns: string) => {
+      let query = supabase.from("marketplace_listings").select(columns);
       if (f.mine) query = query.eq("seller_id", me);
       if (f.breed) query = query.eq("breed", f.breed);
       if (f.discipline) query = query.eq("discipline", f.discipline);
@@ -281,22 +405,38 @@ router.get(
       if (f.location) query = query.ilike("location", `%${f.location}%`);
       return query;
     };
-    let query = filtered();
-    if (f.sort === "price-asc" || f.sort === "price-desc")
-      query = query.order("price", { ascending: f.sort === "price-asc" });
-    else if (f.sort === "age-asc") query = query.order("age", { ascending: true });
-    query = query.order("created_at", { ascending: false }).order("id", { ascending: false });
     // One extra row tells the page there are more than it shows.
-    const { data, error } = await query.limit(PAGE + 1);
+    const ordered = (columns: string) => {
+      let next = supabase.from("marketplace_listings").select(columns);
+      if (f.mine) next = next.eq("seller_id", me);
+      if (f.breed) next = next.eq("breed", f.breed);
+      if (f.discipline) next = next.eq("discipline", f.discipline);
+      if (f.type) next = next.eq("horse_type", f.type);
+      if (f.gender) next = next.eq("gender", f.gender);
+      if (f.color) next = next.eq("color", f.color);
+      if (f.priceMin !== undefined) next = next.gte("price", f.priceMin);
+      if (f.priceMax !== undefined) next = next.lte("price", f.priceMax);
+      if (f.ageMin !== undefined) next = next.gte("age", f.ageMin);
+      if (f.ageMax !== undefined) next = next.lte("age", f.ageMax);
+      if (f.heightMin !== undefined) next = next.gte("height_in", f.heightMin);
+      if (f.heightMax !== undefined) next = next.lte("height_in", f.heightMax);
+      if (f.location) next = next.ilike("location", `%${f.location}%`);
+      if (f.sort === "price-asc" || f.sort === "price-desc") next = next.order("price", { ascending: f.sort === "price-asc" });
+      else if (f.sort === "age-asc") next = next.order("age", { ascending: true });
+      return next.order("created_at", { ascending: false }).order("id", { ascending: false }).limit(PAGE + 1);
+    };
+    const { data, error } = await selectListings(ordered);
     if (error) return unavailable(res, error);
     // Newest first (the default): featured listings that match the filters go on top.
     let featured: any[] = [];
     if (!f.mine && f.sort === "newest") {
-      const { data: top } = await filtered().gt("featured_until", new Date().toISOString()).order("featured_until", { ascending: false }).limit(12);
+      const { data: top } = await selectListings((columns) =>
+        filtered(columns).gt("featured_until", new Date().toISOString()).order("featured_until", { ascending: false }).limit(12),
+      );
       featured = top ?? [];
     }
     const featuredIds = new Set(featured.map((r) => r.id));
-    const rows = [...featured, ...(data ?? []).filter((r) => !featuredIds.has(r.id))].slice(0, PAGE);
+    const rows = [...featured, ...((data ?? []) as any[]).filter((r) => !featuredIds.has(r.id))].slice(0, PAGE);
     // Browsing must keep working even if photos can't be loaded (e.g. the media migrations aren't run yet).
     let media = new Map<string, Media>();
     try {
@@ -305,7 +445,7 @@ router.get(
       const err = e as { code?: string; message?: string };
       console.error(`[marketplace] photos couldn't be loaded: ${err.code ?? "?"} ${err.message ?? ""}${needsMigration(err) ? ` — ${MIGRATION_HELP}` : ""}`);
     }
-    res.json({ listings: rows.map((row) => view(row, me, media.get(row.id))), more: featured.length + (data ?? []).filter((r) => !featuredIds.has(r.id)).length > PAGE });
+    res.json({ listings: rows.map((row) => view(row, me, media.get(row.id))), more: featured.length + ((data ?? []) as any[]).filter((r) => !featuredIds.has(r.id)).length > PAGE });
   }),
 );
 
@@ -315,7 +455,7 @@ router.get(
   asyncRoute(async (req, res) => {
     if (!isUuid(req.params.id)) return notFound(res);
     const me = user(req).id;
-    const { data, error } = await supabase.from("marketplace_listings").select(COLUMNS).eq("id", req.params.id).maybeSingle();
+    const { data, error } = await selectListings((columns) => supabase.from("marketplace_listings").select(columns).eq("id", req.params.id).maybeSingle());
     if (error) return unavailable(res, error);
     if (!data) return notFound(res);
     try {
@@ -342,7 +482,7 @@ router.post(
       return res.status(400).json({ error: `Write a message of up to ${MAX_INQUIRY.toLocaleString("en-US")} characters.` });
     if (hasCardNumber(body)) return res.status(422).json(CARD_IN_TEXT);
     const me = user(req);
-    const { data: row, error } = await supabase.from("marketplace_listings").select(COLUMNS).eq("id", req.params.id).maybeSingle();
+    const { data: row, error } = await selectListings((columns) => supabase.from("marketplace_listings").select(columns).eq("id", req.params.id).maybeSingle());
     if (error) return unavailable(res, error);
     if (!row) return gone(res);
     if (row.seller_id === me.id) return res.status(400).json({ error: "This is your own listing.", code: "self" });
@@ -450,15 +590,22 @@ router.post(
     } catch (e) {
       return res.status(400).json({ error: e instanceof MediaInputError ? e.message : "Check the photos and try again." });
     }
+    let catalog;
+    try {
+      catalog = readCatalog(req.body);
+    } catch {
+      return res.status(400).json({ error: "Check the catalog fields: pedigree, race record, videos, and papers flags." });
+    }
     const me = user(req);
     const claimed = await claimFiles(me.id, null, files.mediaIds, files.documentIds).catch((e) => ({ error: e }));
     if ("error" in claimed) return unavailable(res, claimed.error);
     if ("problem" in claimed) return res.status(400).json({ error: claimed.problem });
-    const { data, error } = await supabase
-      .from("marketplace_listings")
-      .insert({ ...input, seller_id: me.id, seller_name: me.displayName.slice(0, 120) || "Stayblz member" })
-      .select(COLUMNS)
-      .single();
+    const { data, error } = (await writeListing("insert", {
+      ...input,
+      ...catalog,
+      seller_id: me.id,
+      seller_name: me.displayName.slice(0, 120) || "Stayblz member",
+    })) as { data: any; error: any };
     if (error || !data) return unavailable(res, error);
     try {
       await attachFiles(data.id, me.id, files.mediaIds, files.documentIds);
@@ -501,14 +648,18 @@ router.patch(
     const claimed = await claimFiles(me.id, own.id, files.mediaIds, files.documentIds).catch((e) => ({ error: e }));
     if ("error" in claimed) return unavailable(res, claimed.error);
     if ("problem" in claimed) return res.status(400).json({ error: claimed.problem });
+    let catalog;
+    try {
+      catalog = readCatalog(req.body);
+    } catch {
+      return res.status(400).json({ error: "Check the catalog fields: pedigree, race record, videos, and papers flags." });
+    }
 
-    const { data, error } = await supabase
-      .from("marketplace_listings")
-      .update({ ...input, updated_at: new Date().toISOString() })
-      .eq("id", own.id)
-      .eq("seller_id", me.id)
-      .select(COLUMNS)
-      .maybeSingle();
+    const { data, error } = (await writeListing(
+      "update",
+      { ...input, ...catalog, updated_at: new Date().toISOString() },
+      { id: own.id, sellerId: me.id },
+    )) as { data: any; error: any };
     if (error) return unavailable(res, error);
     if (!data) return notFound(res);
     try {
@@ -619,7 +770,10 @@ async function roomForUpload(res: Response, sellerId: string, incomingBytes: num
 // Videos held in memory on their way to Supabase (see MAX_BUFFERED_VIDEO_UPLOADS).
 let bufferedVideoUploads = 0;
 
-const dim = (v: unknown) => (typeof v === "string" && /^\d{1,5}$/.test(v) && Number(v) > 0 ? Number(v) : null);
+const dim = (v: unknown) => {
+  const text = typeof v === "string" ? v : "";
+  return /^\d{1,5}$/.test(text) && Number(text) > 0 ? Number(text) : null;
+};
 
 
 /**
@@ -636,7 +790,8 @@ async function uploadVideo(req: Request, res: Response) {
   if (length > MAX_VIDEO_BYTES) return res.status(413).json({ error: "Videos can be up to 100 MB." });
   if (marketplaceFiles.backend() === "supabase" && length > MAX_FALLBACK_VIDEO_BYTES)
     return res.status(413).json({ error: "Videos can be up to 50 MB for now." });
-  const duration = dim(req.query.duration);
+  const durationParam = req.query.duration;
+  const duration = dim(typeof durationParam === "string" ? durationParam : "");
   if (duration !== null && duration > MAX_VIDEO_SECONDS) return res.status(400).json({ error: "Videos can be up to 3 minutes long." });
   const buffered = marketplaceFiles.backend() === "supabase";
   if (buffered && bufferedVideoUploads >= MAX_BUFFERED_VIDEO_UPLOADS)
@@ -678,27 +833,52 @@ async function uploadVideo(req: Request, res: Response) {
     req.resume();
     return storageDown(res, "video upload", e);
   }
-  const { data, error } = await supabase
-    .from("marketplace_files")
-    .insert({
-      seller_id: me.id,
-      kind: "video",
-      storage_key: key,
-      content_type: type,
-      size_bytes: length,
-      width: dim(req.query.width),
-      height: dim(req.query.height),
-      duration_seconds: duration,
-    })
-    .select(FILE_COLUMNS)
-    .single();
+  let videoKind: string | null = null;
+  try {
+    const videoKindParam = req.query.videoKind;
+    const kindLabelParam = req.query.kindLabel;
+    videoKind = parseVideoKind(
+      (typeof videoKindParam === "string" ? videoKindParam : "") || (typeof kindLabelParam === "string" ? kindLabelParam : ""),
+    );
+  } catch {
+    return res.status(400).json({ error: "Choose a video kind: walking, breeze, gallop, race replay, or other." });
+  }
+  const videoRow = {
+    seller_id: me.id,
+    kind: "video" as const,
+    storage_key: key,
+    content_type: type,
+    size_bytes: length,
+    width: dim(typeof req.query.width === "string" ? req.query.width : ""),
+    height: dim(typeof req.query.height === "string" ? req.query.height : ""),
+    duration_seconds: duration,
+    ...(videoKind ? { video_kind: videoKind } : {}),
+  };
+  let { data, error } = await supabase.from("marketplace_files").insert(videoRow).select(fileColumns() as any).single();
+  if (error && missingCatalogFileColumn(error)) {
+    markCatalogFileColumnsReady(false);
+    ({ data, error } = await supabase
+      .from("marketplace_files")
+      .insert({
+        seller_id: me.id,
+        kind: "video",
+        storage_key: key,
+        content_type: type,
+        size_bytes: length,
+        width: dim(typeof req.query.width === "string" ? req.query.width : ""),
+        height: dim(typeof req.query.height === "string" ? req.query.height : ""),
+        duration_seconds: duration,
+      })
+      .select(fileColumns() as any)
+      .single());
+  }
   if (error || !data) {
     await marketplaceFiles.remove([key]).catch(() => undefined);
     return unavailable(res, error);
   }
-  res.status(201).json({ file: fileView(data as FileRow) });
+  res.status(201).json({ file: fileView(data as unknown as FileRow) });
   queueVideoTranscode({
-    label: `marketplace ${data.id}`,
+    label: `marketplace ${(data as unknown as FileRow).id}`,
     load: async (dest) => {
       const stored = await marketplaceFiles.open(key);
       await writeStream(stored.stream, dest, 100 * 1024 * 1024);
@@ -726,36 +906,64 @@ router.post(
     if (!kind || !spec || spec.kind !== kind)
       return res.status(415).json({ error: kind === "document" ? "Documents must be PDF files." : "Photos must be JPG, PNG or WebP." });
     if (!Buffer.isBuffer(file) || !file.length) return res.status(400).json({ error: "That file couldn't be read." });
-    if (file.length > spec.maxBytes)
+    const sizeBytes = file.byteLength;
+    if (sizeBytes > spec.maxBytes)
       return res.status(413).json({ error: kind === "photo" ? "Photos can be up to 8 MB." : "Documents can be up to 10 MB." });
     if (!spec.looksRight(file)) return res.status(415).json({ error: "That file doesn't look like the type it claims to be." });
 
-    if (!(await roomForUpload(res, me.id, file.length))) return;
+    if (!(await roomForUpload(res, me.id, sizeBytes))) return;
     const key = marketplaceFiles.key(me.id, type);
     try {
       await marketplaceFiles.put(key, file, type);
     } catch (e) {
       return storageDown(res, "upload", e);
     }
-    const { data, error } = await supabase
-      .from("marketplace_files")
-      .insert({
-        seller_id: me.id,
-        kind,
-        storage_key: key,
-        content_type: type,
-        size_bytes: file.length,
-        width: kind === "photo" ? dim(req.query.width) : null,
-        height: kind === "photo" ? dim(req.query.height) : null,
-        file_name: kind === "document" ? documentName(req.query.name) : "",
-      })
-      .select(FILE_COLUMNS)
-      .single();
+    let angle: string | null = null;
+    if (kind === "photo") {
+      try {
+        const angleParam = req.query.angle;
+        angle = parsePhotoAngle(typeof angleParam === "string" ? angleParam : "");
+      } catch {
+        return res.status(400).json({ error: "That conformation angle isn't valid." });
+      }
+    }
+    const widthParam = req.query.width;
+    const heightParam = req.query.height;
+    const nameParam = req.query.name;
+    const photoRow = {
+      seller_id: me.id,
+      kind,
+      storage_key: key,
+      content_type: type,
+      size_bytes: sizeBytes,
+      width: kind === "photo" ? dim(typeof widthParam === "string" ? widthParam : "") : null,
+      height: kind === "photo" ? dim(typeof heightParam === "string" ? heightParam : "") : null,
+      file_name: kind === "document" ? documentName(typeof nameParam === "string" ? nameParam : "") : "",
+      ...(angle ? { angle } : {}),
+    };
+    let { data, error } = await supabase.from("marketplace_files").insert(photoRow).select(fileColumns() as any).single();
+    if (error && missingCatalogFileColumn(error)) {
+      markCatalogFileColumnsReady(false);
+      ({ data, error } = await supabase
+        .from("marketplace_files")
+        .insert({
+          seller_id: me.id,
+          kind,
+          storage_key: key,
+          content_type: type,
+          size_bytes: sizeBytes,
+          width: kind === "photo" ? dim(typeof widthParam === "string" ? widthParam : "") : null,
+          height: kind === "photo" ? dim(typeof heightParam === "string" ? heightParam : "") : null,
+          file_name: kind === "document" ? documentName(typeof nameParam === "string" ? nameParam : "") : "",
+        })
+        .select(fileColumns() as any)
+        .single());
+    }
     if (error || !data) {
       await marketplaceFiles.remove([key]).catch(() => undefined);
       return unavailable(res, error);
     }
-    res.status(201).json({ file: fileView(data as FileRow) });
+    res.status(201).json({ file: fileView(data as unknown as FileRow) });
   }),
 );
 
@@ -830,7 +1038,7 @@ async function visibleFile(req: Request, res: Response): Promise<FileRow | null>
     res.status(404).json({ error: "File not found." });
     return null;
   }
-  const { data, error } = await supabase.from("marketplace_files").select(FILE_COLUMNS).eq("id", req.params.file).maybeSingle();
+  const { data, error } = await selectFiles((columns) => supabase.from("marketplace_files").select(columns).eq("id", req.params.file).maybeSingle());
   if (error) {
     unavailable(res, error);
     return null;

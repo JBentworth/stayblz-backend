@@ -424,6 +424,8 @@ const MIGRATIONS = [
   "202612290011_horse_career_gemini.sql",
   // Not applied to production. Catalog match rows may use a racing horse or a community horse id.
   "202612290012_catalog_hip_suggestion_horse.sql",
+  // Not applied to production. Marketplace catalog pedigree, race record, videos, and papers flags.
+  "202612290013_marketplace_catalog.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */
