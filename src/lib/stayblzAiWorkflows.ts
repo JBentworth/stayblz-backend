@@ -1,4 +1,5 @@
 import type { StayblzAiFeature } from "./stayblzAiEngine";
+import { flattenListingBody } from "./stayblzAiListingDraft";
 
 /**
  * Stayblz AI workflow names. The app posts kebab-case paths and short field names.
@@ -39,6 +40,9 @@ const ALIASES: Record<string, StayblzAiFeature> = {
   listing: "listing_writer",
   "listing-writer": "listing_writer",
   listing_writer: "listing_writer",
+  "feed-draft": "listing_writer",
+  feed_draft: "listing_writer",
+  feeddraft: "listing_writer",
   "claim-value": "claiming_value",
   claim_value: "claiming_value",
   "claiming-value": "claiming_value",
@@ -83,6 +87,8 @@ export const WORKFLOW_PATHS: [string, StayblzAiFeature][] = [
   ["/listing", "listing_writer"],
   ["/listing-writer", "listing_writer"],
   ["/listing_writer", "listing_writer"],
+  ["/feed-draft", "listing_writer"],
+  ["/feed_draft", "listing_writer"],
   ["/claim-value", "claiming_value"],
   ["/claim_value", "claiming_value"],
   ["/claiming-value", "claiming_value"],
@@ -173,6 +179,7 @@ export function normalizeWorkflowBody(feature: StayblzAiFeature, input: Row): Ro
     copy(body, "horseName", ["horseName", "horse_name", "horse"]);
   }
   if (feature === "listing_writer") {
+    Object.assign(body, flattenListingBody(body));
     copy(body, "horseName", ["horseName", "horse_name", "horse", "name"]);
     copy(body, "name", ["name", "horseName", "horse"]);
     copy(body, "damSire", ["damSire", "dam_sire", "damsire", "broodmareSire"]);
@@ -184,9 +191,18 @@ export function normalizeWorkflowBody(feature: StayblzAiFeature, input: Row): Ro
     copy(body, "price", ["price", "askingPrice", "asking_price"]);
     copy(body, "sex", ["sex", "gender"]);
     copy(body, "color", ["color", "colour"]);
+    copy(body, "age", ["age"]);
+    copy(body, "foaledYear", ["foaledYear", "foaled_year", "yearFoaled", "year_foaled", "year"]);
+    copy(body, "category", ["category", "type", "listingType", "listing_type"]);
+    copy(body, "discipline", ["discipline"]);
+    copy(body, "trainer", ["trainer"]);
+    copy(body, "status", ["status"]);
+    copy(body, "notes", ["notes", "note", "prompt", "update", "caption"]);
+    copy(body, "description", ["description"]);
+    copy(body, "height", ["height", "heightIn", "height_in", "heightHands"]);
     const kind = String(body.format ?? body.kind ?? "").trim().toLowerCase().replace(/-/g, "_");
     if (kind === "listing" || kind === "sale_listing" || kind === "sale") body.format = "sale_listing";
-    else if (kind === "syndicate" || kind === "syndicate_update" || kind === "update" || kind === "feed" || kind === "horse_update") body.format = "syndicate_update";
+    else if (kind === "syndicate" || kind === "syndicate_update" || kind === "update" || kind === "feed" || kind === "horse_update" || kind === "feed_draft") body.format = "syndicate_update";
     else if (kind === "share_post" || kind === "share") body.format = "share_post";
     else if (!body.format) body.format = "sale_listing";
   }
