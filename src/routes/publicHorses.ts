@@ -270,7 +270,7 @@ export const racingHorseHistoryChart = [
       raceNumber: raceNumber ?? race?.raceNumber ?? null,
       race,
     });
-    if (!chart) return res.status(404).json({ error: "That race chart isn't available." });
+    if (!chart) return res.status(404).json({ error: "Chart unavailable.", code: "chart_unavailable" });
     res.set("Cache-Control", "public, max-age=60");
     res.json(chart);
   }),

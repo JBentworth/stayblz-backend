@@ -12,6 +12,7 @@ const { supabase } = require("../dist/lib/supabase");
 const { formfavShareId } = require("../dist/lib/horseShare");
 const { setFormFavFetch, clearFormFavReadCache } = require("../dist/lib/formFav");
 const { clearHorsePageChartCache } = require("../dist/lib/horsePageChart");
+const { setSportingLifeFetch } = require("../dist/lib/sportingLifeHistory");
 const features = require("../dist/lib/features");
 const { trackTimezone } = require("../dist/lib/trackTimezone");
 
@@ -29,8 +30,10 @@ before(async () => {
 
 after(async () => {
   setFormFavFetch(null);
+  setSportingLifeFetch(null);
   delete process.env.FEATURE_HORSE_PAGE_HISTORY_1223;
   delete process.env.FORMFAV_API_KEY;
+  delete process.env.SPORTING_LIFE_REFRESH_TIMEOUT_MS;
   if (server) await new Promise((resolve) => server.close(resolve));
   if (database) await database.close();
 });
@@ -204,4 +207,167 @@ test("flag on returns career races, sex, FormFav totals, and an in-app chart", a
   assert.equal(share.data.careerStats.starts, 6);
   assert.equal(JSON.stringify(history.data).includes("test-formfav-key"), false);
   assert.equal(JSON.stringify(chart.data).includes("test-formfav-key"), false);
+});
+
+test("chart cache keeps race data and fills each horse's own name and place", async () => {
+  process.env.FEATURE_HORSE_PAGE_HISTORY_1223 = "on";
+  delete process.env.FORMFAV_API_KEY;
+  setFormFavFetch(null);
+  clearFormFavReadCache();
+  clearHorsePageChartCache();
+
+  const horses = [
+    { name: "Chiringo", key: "gallops|chiringo", finish: 3, jockey: "Amir Mendoza", trainer: "Genaro Garcia" },
+    { name: "Here Comes Braylon", key: "gallops|here comes braylon", finish: 1, jockey: "Rafael Bejarano", trainer: "Chris Hartman" },
+    { name: "Tessuto", key: "gallops|tessuto", finish: 2, jockey: "Ramon A Vazquez", trainer: "Peter Miller" },
+  ];
+  for (const horse of horses) {
+    await db.query(
+      `insert into horse_career_starts (horse_key, horse_name, source, race_date, track_name, track_norm, race_number, race_type, finish_position, field_size, jockey, trainer, odds, winner_time, chart_url)
+       values ($1, $2, 'sporting_life', '2026-12-18', 'Oaklawn Park', 'oaklawn-park', 10, 'Claiming', $3, 12, $4, $5, '5/1', '1m 9.41s', 'https://www.sportinglife.com/racing/results/2026-12-18/oaklawn-park/1/race-10')`,
+      [horse.key, horse.name, horse.finish, horse.jockey, horse.trainer],
+    );
+  }
+  await db.query(
+    `update results_archive_races
+     set finishing_order = '[{"finish":1,"name":"Here Comes Braylon","jockey":"Rafael Bejarano","trainer":"Chris Hartman","margin":"by 2 3/4","odds":"5/2"},{"finish":2,"name":"Tessuto","jockey":"Ramon A Vazquez","trainer":"Peter Miller","margin":"2 3/4","odds":"6/5"},{"finish":3,"name":"Chiringo","jockey":"Amir Mendoza","trainer":"Genaro Garcia","margin":"4","odds":"13/2"}]'::jsonb,
+         fractional_splits = '["22.19","45.70","57.52"]'::jsonb,
+         final_time = '1:09.41',
+         starters = 12,
+         search_text = 'oaklawn race 10'
+     where race_date = '2026-12-18' and track_slug = 'oaklawn-park' and code = 'gallops' and race_number = 10`,
+  );
+  await db.query(
+    `insert into horse_race_charts (code, race_date, track_norm, race_number, track_name, payload, source)
+     values (
+       'gallops', '2026-12-18', 'oaklawn-park', 10, 'Oaklawn Park',
+       '{"date":"2026-12-18","track":"Oaklawn Park","raceNumber":10,"code":"gallops","horseName":"Chiringo","finishPosition":3,"fieldSize":12,"distance":"6f","surface":"dirt","condition":"Fast","raceClass":"CLAIMING","purse":"30000","finalTime":"1:09.41","winnerTime":"1m 9.41s","fractions":[":22.19",":45.70",":57.52"],"finishOrder":[{"finish":1,"name":"Here Comes Braylon","post":7,"program":"7","margin":"by 2 3/4","odds":"2.70","jockey":"Rafael Bejarano","trainer":"Chris Hartman","weight":"122 lb","time":null},{"finish":2,"name":"Tessuto","post":1,"program":"1","margin":"2 3/4","odds":"1.20","jockey":"Ramon A Vazquez","trainer":"Peter Miller","weight":"122 lb","time":null},{"finish":3,"name":"Chiringo","post":6,"program":"6","margin":"4","odds":"5.10","jockey":"Amir Mendoza","trainer":"Genaro Garcia","weight":"122 lb","time":null}],"horse":{"finish":3,"name":"Chiringo","post":6,"program":"6","margin":"4","odds":"5.10","jockey":"Amir Mendoza","trainer":"Genaro Garcia","weight":"122 lb","time":null},"source":"turfarchive","chartUrl":null}'::jsonb,
+       'turfarchive'
+     )
+     on conflict (code, race_date, track_norm, race_number) do update set payload = excluded.payload, source = excluded.source`,
+  );
+
+  const expected = [
+    { name: "Chiringo", finish: 3 },
+    { name: "Here Comes Braylon", finish: 1 },
+    { name: "Tessuto", finish: 2 },
+  ];
+  for (const horse of expected) {
+    const chart = await call(
+      "/api/public/racing-horses/history/chart?code=gallops&name=" +
+        encodeURIComponent(horse.name) +
+        "&date=2026-12-18&track=Oaklawn%20Park&race=10",
+    );
+    assert.equal(chart.status, 200, JSON.stringify(chart.data));
+    assert.equal(chart.data.horseName, horse.name);
+    assert.equal(chart.data.finishPosition, horse.finish);
+    assert.equal(chart.data.horse.name, horse.name);
+    assert.equal(chart.data.horse.finish, horse.finish);
+    assert.equal(chart.data.finishOrder.length, 3);
+  }
+});
+
+test("historyRefreshing flips to false after enrichment finishes or times out", async () => {
+  process.env.FEATURE_HORSE_PAGE_HISTORY_1223 = "on";
+  await db.query(
+    `insert into horse_career_starts (horse_key, horse_name, source, race_date, track_name, track_norm, race_number, race_type, finish_position, field_size, jockey, trainer, chart_url, source_url)
+     values ('gallops|refresh horse', 'Refresh Horse', 'sporting_life', '2026-12-18', 'Oaklawn Park', 'oaklawn-park', 10, 'Claiming', 3, 12, 'Page Rider', 'Page Trainer',
+     'https://www.sportinglife.com/racing/results/2026-12-18/oaklawn-park/1/race-10',
+     'https://www.sportinglife.com/racing/results/2026-12-18/oaklawn-park/1/race-10')`,
+  );
+  await db.query(
+    `insert into horse_career_sync_state (horse_key, source, status, last_synced_at)
+     values ('gallops|refresh horse', 'sporting_life', 'ok', now())`,
+  );
+  setSportingLifeFetch(async () => new Response("<html></html>", { status: 200, headers: { "Content-Type": "text/html" } }));
+  const first = await call("/api/public/racing-horses/history?code=gallops&name=Refresh%20Horse");
+  assert.equal(first.status, 200, JSON.stringify(first.data));
+  let settled = first;
+  for (let i = 0; i < 20 && settled.data.historyRefreshing; i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    settled = await call("/api/public/racing-horses/history?code=gallops&name=Refresh%20Horse");
+  }
+  assert.equal(settled.data.historyRefreshing, false);
+
+  setSportingLifeFetch(() => new Promise(() => {}));
+  process.env.SPORTING_LIFE_REFRESH_TIMEOUT_MS = "150";
+  await db.query("update horse_career_starts set winner_time = null, surface = null where horse_key = 'gallops|refresh horse'");
+  setSportingLifeFetch(null);
+  setSportingLifeFetch(() => new Promise(() => {}));
+  const hanging = await call("/api/public/racing-horses/history?code=gallops&name=Refresh%20Horse");
+  assert.equal(hanging.status, 200, JSON.stringify(hanging.data));
+  await new Promise((resolve) => setTimeout(resolve, 250));
+  const afterTimeout = await call("/api/public/racing-horses/history?code=gallops&name=Refresh%20Horse");
+  assert.equal(afterTimeout.status, 200, JSON.stringify(afterTimeout.data));
+  assert.equal(afterTimeout.data.historyRefreshing, false);
+  setSportingLifeFetch(null);
+  delete process.env.SPORTING_LIFE_REFRESH_TIMEOUT_MS;
+});
+
+test("chart route returns the full FormFav field for race 0 and otherwise chart unavailable", async () => {
+  process.env.FEATURE_HORSE_PAGE_HISTORY_1223 = "on";
+  clearHorsePageChartCache();
+  clearFormFavReadCache();
+  await db.query(
+    `insert into horse_career_starts (horse_key, horse_name, source, race_date, track_name, track_norm, race_number, race_type, finish_position, field_size, jockey)
+     values
+     ('gallops|bacchilide', 'Bacchilide', 'sporting_life', '2026-11-25', 'Deauville', 'deauville', 4, 'Flat', 14, 16, 'Xavier Bergeron'),
+     ('gallops|an lachin beag', 'An Lachin Beag', 'sporting_life', '2026-10-05', 'Fairyhouse', 'fairyhouse', 1, 'Hurdle', 7, 10, 'Conor Smithers')`,
+  );
+
+  process.env.FORMFAV_API_KEY = "test-formfav-key";
+  setFormFavFetch(async (url) => {
+    const address = String(url);
+    if (address.includes("/form/meetings") && address.includes("2026-11-25")) {
+      return new Response(JSON.stringify({
+        date: "2026-11-25",
+        raceType: "gallops",
+        meetings: [{ track: "Deauville", slug: "deauville", country: "fr", races: [{ raceNumber: 4, raceName: "Prix", numberOfRunners: 3 }] }],
+      }), { status: 200, headers: { "Content-Type": "application/json" } });
+    }
+    if (address.includes("/form/meetings")) {
+      return new Response(JSON.stringify({ date: "2026-10-05", raceType: "gallops", meetings: [] }), { status: 200, headers: { "Content-Type": "application/json" } });
+    }
+    if ((address.includes("/results") || address.includes("/form")) && address.includes("deauville") && address.includes("race=4")) {
+      if (address.includes("/results")) {
+        return new Response(JSON.stringify({
+          date: "2026-11-25",
+          track: "Deauville",
+          raceNumber: 4,
+          numberOfRunners: 3,
+          placings: [
+            { name: "Winner Gal", position: 1, startingPrice: 2.5 },
+            { name: "Place Gal", position: 2, startingPrice: 4 },
+            { name: "Bacchilide", position: 14, startingPrice: 12 },
+          ],
+        }), { status: 200, headers: { "Content-Type": "application/json" } });
+      }
+      return new Response(JSON.stringify({
+        date: "2026-11-25",
+        track: "Deauville",
+        raceNumber: 4,
+        numberOfRunners: 3,
+        runners: [
+          { name: "Winner Gal", barrier: 1 },
+          { name: "Place Gal", barrier: 2 },
+          { name: "Bacchilide", barrier: 3 },
+        ],
+      }), { status: 200, headers: { "Content-Type": "application/json" } });
+    }
+    return new Response("{}", { status: 404, headers: { "Content-Type": "application/json" } });
+  });
+
+  const full = await call("/api/public/racing-horses/history/chart?code=gallops&name=Bacchilide&date=2026-11-25&track=Deauville&race=0");
+  assert.equal(full.status, 200, JSON.stringify(full.data));
+  assert.equal(full.data.horseName, "Bacchilide");
+  assert.equal(full.data.raceNumber, 4);
+  assert.equal(full.data.finishOrder.length, 3);
+  assert.equal(full.data.finishOrder[2].name, "Bacchilide");
+
+  const missing = await call("/api/public/racing-horses/history/chart?code=gallops&name=An%20Lachin%20Beag&date=2026-10-05&track=Fairyhouse&race=0");
+  assert.equal(missing.status, 404, JSON.stringify(missing.data));
+  assert.equal(missing.data.error, "Chart unavailable.");
+  assert.equal(missing.data.code, "chart_unavailable");
+  setFormFavFetch(null);
+  delete process.env.FORMFAV_API_KEY;
 });
