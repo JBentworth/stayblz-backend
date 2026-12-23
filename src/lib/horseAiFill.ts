@@ -21,7 +21,7 @@ import {
 } from "./horseWebBilling";
 import { estimateLookupUsd, type DamGeminiUsage } from "./claimGameDamGemini";
 import { HORSE_STATUSES } from "./communityInput";
-import { normalizeSex, stateCodeFromFoaledIn } from "./stayblzAiPublicFacts";
+import { normalizeHorseColor, normalizeSex, stateCodeFromFoaledIn } from "./stayblzAiPublicFacts";
 
 const GEMINI_HOST = "https://generativelanguage.googleapis.com";
 const DEFAULT_GEMINI_MODEL = "gemini-3.8-flash";
@@ -187,10 +187,22 @@ function takeUserSlot(userId: string) {
   return true;
 }
 
+export function cleanHorseName(value: string) {
+  let name = value.replace(/\s+/g, " ").trim();
+  for (let step = 0; step < 6; step += 1) {
+    const next = name
+      .replace(/\s+si\s*\d{2,3}$/i, "")
+      .replace(/\s*\((?:qh|tb|sb)\)\s*$/i, "")
+      .replace(/\s*\([A-Za-z]{2,3}\)\s*$/g, "")
+      .trim();
+    if (next === name) break;
+    name = next;
+  }
+  return name;
+}
+
 export function foldHorseName(value: string) {
-  return value
-    .replace(/\s*\([A-Za-z]{2,3}\)\s*$/g, "")
-    .trim()
+  return cleanHorseName(value)
     .toLowerCase()
     .replace(/[''`´]/g, "")
     .replace(/&/g, " and ")
@@ -228,8 +240,10 @@ function yearOf(value: unknown): number | null {
 
 function nameOf(value: unknown, max = 80): string | null {
   const row = parentRecord(value);
-  if (row) return clip(row.name ?? row.horseName ?? row.horse ?? row.sire ?? row.dam, max);
-  return clip(value, max);
+  const raw = row ? clip(row.name ?? row.horseName ?? row.horse ?? row.sire ?? row.dam, max) : clip(value, max);
+  if (!raw) return null;
+  const cleaned = cleanHorseName(raw);
+  return cleaned ? clip(cleaned, max) : raw;
 }
 
 function coverDay(value: unknown): string | null {
@@ -238,10 +252,6 @@ function coverDay(value: unknown): string | null {
   const parsed = Date.parse(`${raw}T00:00:00Z`);
   if (!Number.isFinite(parsed) || new Date(parsed).toISOString().slice(0, 10) !== raw) return null;
   return raw;
-}
-
-function titleCase(value: string) {
-  return value.replace(/\b[a-z]/g, (letter) => letter.toUpperCase());
 }
 
 function normalizeBreed(value: unknown): string | null {
@@ -254,13 +264,11 @@ function normalizeBreed(value: unknown): string | null {
   if (folded === "arabian") return "Arabian";
   if (folded === "paint" || folded === "paint horse") return "Paint";
   if (folded === "appaloosa") return "Appaloosa";
-  return titleCase(raw);
+  return raw.replace(/\b[a-z]/g, (letter) => letter.toUpperCase());
 }
 
 function normalizeColor(value: unknown): string | null {
-  const raw = clip(value, 40);
-  if (!raw) return null;
-  return titleCase(raw.toLowerCase());
+  return normalizeHorseColor(value);
 }
 
 function normalizeStatus(value: unknown): string | null {
@@ -472,16 +480,65 @@ function groundingLinks(body: Record<string, unknown>) {
   return urls;
 }
 
-function groundingQueryCount(body: Record<string, unknown>) {
+function groundingMeta(body: Record<string, unknown>) {
   const candidates = Array.isArray(body.candidates) ? body.candidates : [];
   const first = candidates[0];
-  if (!first || typeof first !== "object") return 0;
+  if (!first || typeof first !== "object") return null;
   const meta = (first as { groundingMetadata?: unknown }).groundingMetadata;
-  if (!meta || typeof meta !== "object") return 0;
-  const queries = (meta as { webSearchQueries?: unknown }).webSearchQueries;
-  if (Array.isArray(queries) && queries.length) return queries.length;
-  const chunks = (meta as { groundingChunks?: unknown }).groundingChunks;
-  return Array.isArray(chunks) && chunks.length ? 1 : 0;
+  return meta && typeof meta === "object" ? (meta as Record<string, unknown>) : null;
+}
+
+function groundingChunkCount(body: Record<string, unknown>) {
+  const chunks = groundingMeta(body)?.groundingChunks;
+  return Array.isArray(chunks) ? chunks.length : 0;
+}
+
+function groundingSupportCount(body: Record<string, unknown>) {
+  const supports = groundingMeta(body)?.groundingSupports;
+  return Array.isArray(supports) ? supports.length : 0;
+}
+
+function webSearchQueryCount(body: Record<string, unknown>) {
+  const queries = groundingMeta(body)?.webSearchQueries;
+  return Array.isArray(queries) ? queries.length : 0;
+}
+
+function groundingQueryCount(body: Record<string, unknown>) {
+  const queries = webSearchQueryCount(body);
+  if (queries) return queries;
+  return groundingChunkCount(body) ? 1 : 0;
+}
+
+function finishReasonOf(body: Record<string, unknown>) {
+  const candidates = Array.isArray(body.candidates) ? body.candidates : [];
+  const first = candidates[0];
+  if (!first || typeof first !== "object") return null;
+  const reason = (first as { finishReason?: unknown }).finishReason;
+  return typeof reason === "string" && reason.trim() ? reason.trim() : null;
+}
+
+export type HorseAiFillGrounding = string[] | {
+  urls?: string[];
+  queryCount?: number;
+  supportCount?: number;
+  chunkCount?: number;
+};
+
+export type HorseAiFillRejectReason =
+  | "no_grounding"
+  | "json_parse_failed"
+  | "name_mismatch"
+  | "sire_mismatch"
+  | "no_extra_fields";
+
+function groundingUrlsOf(grounded: HorseAiFillGrounding) {
+  return Array.isArray(grounded) ? grounded : grounded.urls ?? [];
+}
+
+function hasSearchGrounding(grounded: HorseAiFillGrounding) {
+  if (groundingUrlsOf(grounded).some((url) => /^https:\/\//i.test(url))) return true;
+  if (Array.isArray(grounded)) return false;
+  return (grounded.queryCount ?? 0) > 0 || (grounded.supportCount ?? 0) > 0 || (grounded.chunkCount ?? 0) > 0;
 }
 
 function geminiTexts(body: Record<string, unknown>) {
@@ -508,17 +565,23 @@ function parentRecord(value: unknown): Record<string, unknown> | null {
   return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : null;
 }
 
-export function parseRegisteredAiFill(raw: unknown, input: HorseAiFillRequest, groundedUrls: string[]): HorseAiFillProfile | null {
-  if (!groundedUrls.filter((url) => /^https:\/\//i.test(url)).length) return null;
+function parseRegisteredAiFillResult(
+  raw: unknown,
+  input: HorseAiFillRequest,
+  grounded: HorseAiFillGrounding,
+): { profile: HorseAiFillProfile | null; reason: HorseAiFillRejectReason | null } {
+  if (!hasSearchGrounding(grounded)) return { profile: null, reason: "no_grounding" };
   const record = readFillRecord(raw);
-  if (!record) return null;
+  if (!record) return { profile: null, reason: "json_parse_failed" };
   const name = nameOf(record.name ?? record.horseName ?? record.horse);
   const sire = nameOf(record.sire);
-  if (!name || !sire) return null;
-  if (!horseNamesMatch(name, input.name) || !horseNamesMatch(sire, input.sire)) return null;
+  if (!name) return { profile: null, reason: "name_mismatch" };
+  if (!sire) return { profile: null, reason: "sire_mismatch" };
+  if (!horseNamesMatch(name, input.name)) return { profile: null, reason: "name_mismatch" };
+  if (!horseNamesMatch(sire, input.sire)) return { profile: null, reason: "sire_mismatch" };
   if (input.dam) {
     const dam = nameOf(record.dam);
-    if (dam && !horseNamesMatch(dam, input.dam)) return null;
+    if (dam && !horseNamesMatch(dam, input.dam)) return { profile: null, reason: "name_mismatch" };
   }
   const sex = normalizeSex(record.sex);
   const profile: HorseAiFillProfile = {
@@ -534,44 +597,61 @@ export function parseRegisteredAiFill(raw: unknown, input: HorseAiFillRequest, g
     trainer: clip(record.trainer, 80),
     location: clip(record.location, 80),
     stateBred: stateCodeFromFoaledIn(record.stateBred ?? record.state_bred ?? record.foaledIn ?? record.foaled_in),
-    inFoalTo: sex === "mare" || sex === "filly" ? clip(record.inFoalTo ?? record.in_foal_to ?? record.coveringSire, 80) : null,
+    inFoalTo: sex === "mare" || sex === "filly" ? nameOf(record.inFoalTo ?? record.in_foal_to ?? record.coveringSire) : null,
     coverDate: coverDay(record.coverDate ?? record.cover_date),
     description: clip(record.description ?? record.notes, 400),
   };
-  return profile;
+  return { profile, reason: null };
 }
 
-export function parseUnregisteredAiFill(raw: unknown, input: HorseAiFillRequest, groundedUrls: string[]): HorseAiFillProfile | null {
-  if (!groundedUrls.filter((url) => /^https:\/\//i.test(url)).length) return null;
+export function parseRegisteredAiFill(raw: unknown, input: HorseAiFillRequest, grounded: HorseAiFillGrounding): HorseAiFillProfile | null {
+  return parseRegisteredAiFillResult(raw, input, grounded).profile;
+}
+
+function parseUnregisteredAiFillResult(
+  raw: unknown,
+  input: HorseAiFillRequest,
+  grounded: HorseAiFillGrounding,
+): { profile: HorseAiFillProfile | null; reason: HorseAiFillRejectReason | null } {
+  if (!hasSearchGrounding(grounded)) return { profile: null, reason: "no_grounding" };
   const record = readFillRecord(raw);
-  if (!record) return null;
+  if (!record) return { profile: null, reason: "json_parse_failed" };
   const sireRow = parentRecord(record.sire) ?? record;
   const damRow = parentRecord(record.dam) ?? record;
   const sireName = nameOf(sireRow.name ?? sireRow.sire ?? record.sireName ?? (typeof record.sire === "string" ? record.sire : null));
   const damName = nameOf(damRow.name ?? damRow.dam ?? record.damName ?? (typeof record.dam === "string" ? record.dam : null));
-  if (!sireName || !damName) return null;
-  if (!horseNamesMatch(sireName, input.sire) || !horseNamesMatch(damName, input.dam)) return null;
+  if (!sireName) return { profile: null, reason: "sire_mismatch" };
+  if (!damName) return { profile: null, reason: "name_mismatch" };
+  if (!horseNamesMatch(sireName, input.sire)) return { profile: null, reason: "sire_mismatch" };
+  if (!horseNamesMatch(damName, input.dam)) return { profile: null, reason: "name_mismatch" };
   const sireBreed = normalizeBreed(sireRow.breed ?? record.sireBreed);
   const damBreed = normalizeBreed(damRow.breed ?? record.damBreed);
   const sharedBreed = sireBreed && damBreed && foldHorseName(sireBreed) === foldHorseName(damBreed) ? sireBreed : null;
   const damSire = nameOf(damRow.sire ?? damRow.damSire ?? record.damSire ?? record.dam_sire);
   return {
-    name: input.name || null,
-    breed: sharedBreed,
-    sex: null,
-    foaledYear: null,
-    color: null,
-    sire: sireName,
-    dam: damName,
-    damSire,
-    status: null,
-    trainer: null,
-    location: null,
-    stateBred: null,
-    inFoalTo: null,
-    coverDate: null,
-    description: clip(record.notes ?? record.description, 400),
+    profile: {
+      name: input.name || null,
+      breed: sharedBreed,
+      sex: null,
+      foaledYear: null,
+      color: null,
+      sire: sireName,
+      dam: damName,
+      damSire,
+      status: null,
+      trainer: null,
+      location: null,
+      stateBred: null,
+      inFoalTo: null,
+      coverDate: null,
+      description: clip(record.notes ?? record.description, 400),
+    },
+    reason: null,
   };
+}
+
+export function parseUnregisteredAiFill(raw: unknown, input: HorseAiFillRequest, grounded: HorseAiFillGrounding): HorseAiFillProfile | null {
+  return parseUnregisteredAiFillResult(raw, input, grounded).profile;
 }
 
 function promptFor(input: HorseAiFillRequest) {
@@ -580,10 +660,12 @@ function promptFor(input: HorseAiFillRequest) {
       `Look up the public pedigree of the sire named ${input.sire} and the dam named ${input.dam}.`,
       input.name ? `The foal may be named ${input.name}.` : "The foal is unregistered and may have no public race name.",
       input.breed ? `Breed hint: ${input.breed}.` : "",
-      "Use Google Search. Prefer Equibase, AQHA, PedigreeQuery, AllBreedPedigree, BloodHorse, StallioneSearch, sale catalogs, and track charts.",
+      "Use Google Search. Prefer Equibase, AQHA, Equibase Quarter Horse pages, Heritage Place, All Breed Pedigree, PedigreeQuery, BloodHorse, StallioneSearch, sale catalogs, and track charts.",
+      "Cover Quarter Horse, Thoroughbred, and Standardbred public records. Matching by sire and dam disambiguates horses that share a name across breeds.",
       "Use public pages only. Do not bypass a login, captcha, or robots restriction.",
       "Return JSON only with keys: sire, dam, notes.",
       "sire is { name, breed }. dam is { name, breed, sire } where sire is the dam's sire.",
+      "Write name, sire, and dam without speed ratings such as SI 103, without breed tags such as (QH) or (TB), and without state or country suffixes such as (CA) or (USA).",
       "Copy a parent name or breed only when a public page you actually found published it.",
       "Leave every unknown field null. Do not invent a foaling year, sex, color, trainer, location, state bred, covering, or foal identity.",
       "If you cannot verify both the sire and the dam, return null names.",
@@ -596,14 +678,19 @@ function promptFor(input: HorseAiFillRequest) {
     input.dam ? `Dam hint: ${input.dam}.` : "",
     input.breed ? `Breed hint: ${input.breed}.` : "",
     input.foaledYear ? `Foaled year hint: ${input.foaledYear}.` : "",
-    "Use Google Search. Prefer Equibase, AQHA, PedigreeQuery, AllBreedPedigree, BloodHorse, StallioneSearch, sale catalogs, and track charts.",
+    "Use Google Search. Prefer Equibase, AQHA, Equibase Quarter Horse pages, Heritage Place, All Breed Pedigree, PedigreeQuery, BloodHorse, StallioneSearch, sale catalogs, and track charts.",
+    "Cover Quarter Horse (AQHA, Equibase QH, Heritage Place, All Breed Pedigree), Thoroughbred, and Standardbred public records.",
+    "When more than one horse shares this name, keep only the horse whose sire matches. A same-name horse of another breed with a different sire is the wrong horse.",
     "Use public pages only. Do not bypass a login, captcha, or robots restriction.",
     "Return JSON only with keys: name, breed, sex, foaledYear, color, sire, dam, damSire, status, trainer, location, stateBred, inFoalTo, coverDate, description.",
-    "sex is colt, filly, mare, stallion, gelding, or ridgling. status is racing, training, resting, injured, retired, for_sale, or breeding.",
+    "Write name, sire, dam, and damSire without speed ratings such as SI 103, without breed tags such as (QH) or (TB), and without state or country suffixes such as (CA) or (USA).",
+    "sex is colt, filly, mare, stallion, gelding, or ridgling. Equibase abbreviations M, F, C, G, H, and R mean mare, filly, colt, gelding, stallion, and ridgling.",
+    "color may be a published name or an Equibase code such as SOR, BAY, CH, GR, BLK, BR, PAL, BUC, ROA, or DUN.",
+    "status is racing, training, resting, injured, retired, for_sale, or breeding.",
     "stateBred is a 2-letter US state code when the foaling state is published. foaledYear is a 4-digit year. coverDate is YYYY-MM-DD.",
     "Copy a field only when a public page you actually found published it for this horse and this sire.",
     "Leave every unknown field null. If the name or sire does not match, return null for name and sire.",
-    "Do not invent a pedigree, a year, a color, a trainer, a location, or a URL.",
+    "Do not invent a pedigree, a year, a color, a trainer, a location, or a URL. Never invent facts that were not found in the search results.",
   ]
     .filter(Boolean)
     .join(" ");
@@ -642,16 +729,39 @@ async function callGemini(model: string, prompt: string, key: string, signal: Ab
   });
 }
 
-function profileFromAnswer(input: HorseAiFillRequest, body: Record<string, unknown>, grounded: string[]) {
+function profileFromAnswer(input: HorseAiFillRequest, body: Record<string, unknown>, grounded: HorseAiFillGrounding) {
   const texts = geminiTexts(body);
   const parse = (raw: unknown) => input.mode === "unregistered"
-    ? parseUnregisteredAiFill(raw, input, grounded)
-    : parseRegisteredAiFill(raw, input, grounded);
+    ? parseUnregisteredAiFillResult(raw, input, grounded)
+    : parseRegisteredAiFillResult(raw, input, grounded);
+  let reason: HorseAiFillRejectReason = texts.length ? "json_parse_failed" : "json_parse_failed";
   for (const piece of texts) {
-    const profile = parse(piece);
-    if (profile) return profile;
+    const parsed = parse(piece);
+    if (parsed.profile) return parsed;
+    if (parsed.reason && parsed.reason !== "json_parse_failed") reason = parsed.reason;
+    else if (parsed.reason) reason = parsed.reason;
   }
-  return texts.length ? parse(texts.join("\n")) : null;
+  if (texts.length > 1) {
+    const parsed = parse(texts.join("\n"));
+    if (parsed.profile) return parsed;
+    if (parsed.reason && parsed.reason !== "json_parse_failed") reason = parsed.reason;
+    else if (parsed.reason) reason = parsed.reason;
+  }
+  return { profile: null, reason };
+}
+
+function logDiscardedGemini200(input: {
+  reason: HorseAiFillRejectReason;
+  groundingChunkCount: number;
+  groundingQueryCount: number;
+  finishReason: string | null;
+}) {
+  console.warn("[horse-ai-fill] discarded Gemini 200", {
+    reason: input.reason,
+    groundingChunkCount: input.groundingChunkCount,
+    groundingQueryCount: input.groundingQueryCount,
+    finishReason: input.finishReason,
+  });
 }
 
 export async function lookupHorseAiFill(input: HorseAiFillRequest): Promise<{
@@ -726,7 +836,26 @@ export async function lookupHorseAiFill(input: HorseAiFillRequest): Promise<{
     httpStatus: answer.status,
   };
   const grounded = groundingLinks(answer.body);
-  const profile = profileFromAnswer(input, answer.body, grounded);
+  const parsed = profileFromAnswer(input, answer.body, {
+    urls: grounded,
+    queryCount: webSearchQueryCount(answer.body),
+    supportCount: groundingSupportCount(answer.body),
+    chunkCount: groundingChunkCount(answer.body),
+  });
+  const profile = parsed.profile;
+  const discardReason = !profile
+    ? (parsed.reason ?? "json_parse_failed")
+    : filledAndMissing(profile, input).filledFields.length
+      ? null
+      : "no_extra_fields";
+  if (discardReason) {
+    logDiscardedGemini200({
+      reason: discardReason,
+      groundingChunkCount: groundingChunkCount(answer.body),
+      groundingQueryCount: webSearchQueryCount(answer.body),
+      finishReason: finishReasonOf(answer.body),
+    });
+  }
   return {
     profile,
     usage,
