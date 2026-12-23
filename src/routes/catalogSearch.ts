@@ -83,8 +83,8 @@ router.get("/catalog", featureGate("auctionArchive"), searchLimit, catalogQuery)
 /** GET /api/search/upcoming-entries?q=&limit=&offset= One horse per result. Public. Signed-in users also get isFollowed. */
 router.get(
   "/upcoming-entries",
-  searchLimit,
   optionalAuth,
+  searchLimit,
   asyncRoute(async (req: Request, res: Response) => {
     if (!searchUpcomingEntries1223On()) return res.status(404).json({ error: "Route not found.", code: "route_not_found" });
     const q = queryText(req.query.q).trim();
