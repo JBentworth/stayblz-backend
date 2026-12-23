@@ -23,6 +23,8 @@ const {
   parseHorseAiFillBody,
   horseNamesMatch,
   foldHorseName,
+  clipHorseAiFillDescription,
+  HORSE_AI_FILL_DESCRIPTION_MAX,
   setHorseAiFillFetch,
   resetHorseAiFillSpendForTests,
 } = require("../dist/lib/horseAiFill");
@@ -95,6 +97,9 @@ const unregisteredProfile = {
   notes: null,
 };
 
+const compellingPerfectPracticeAbout =
+  "Perfect Practice is a 2019 sorrel Quarter Horse mare by One Famous Eagle out of Little Talks, by First Down Dash. Public race pages list her as a stakes winner with a published Speed Index of 103 and career earnings from those verified starts. She was foaled in Texas, and her sire is a leading Quarter Horse racing sire whose runners include graded winners.";
+
 describe("horse AI Fill", { concurrency: 1 }, () => {
   let database;
   let db;
@@ -112,6 +117,7 @@ describe("horse AI Fill", { concurrency: 1 }, () => {
   let geminiRejectThinking = false;
   let geminiRawBody = null;
   let geminiRetryPayload = null;
+  let lastGeminiPrompt = "";
   const originalFetch = global.fetch;
 
   before(async () => {
@@ -122,6 +128,7 @@ describe("horse AI Fill", { concurrency: 1 }, () => {
         geminiCalls += 1;
         assert.equal(init.headers["x-goog-api-key"], "test-gemini-key");
         const body = JSON.parse(String(init.body ?? "{}"));
+        lastGeminiPrompt = String(body.contents?.[0]?.parts?.[0]?.text ?? "");
         assert.deepEqual(body.tools, [{ google_search: {} }]);
         if (geminiHang) {
           await new Promise((_, reject) => {
@@ -884,6 +891,69 @@ describe("horse AI Fill", { concurrency: 1 }, () => {
     assert.equal(geminiCalls, 2);
     geminiRetryPayload = null;
     geminiGrounded = true;
+    geminiPayload = registeredProfile;
+  });
+
+  test("a compelling About bio longer than 255 characters is kept in full", () => {
+    assert.equal(compellingPerfectPracticeAbout.length > 255, true);
+    assert.equal(compellingPerfectPracticeAbout.length < HORSE_AI_FILL_DESCRIPTION_MAX, true);
+    assert.equal(/\w$/.test(compellingPerfectPracticeAbout), false);
+    const parsed = parseHorseAiFillBody({ name: "Perfect Practice", sire: "One Famous Eagle" });
+    const kept = parseRegisteredAiFill(
+      { ...registeredProfile, description: compellingPerfectPracticeAbout },
+      parsed.value,
+      ["https://www.aqha.com/perfect-practice"],
+    );
+    assert.equal(kept.description, compellingPerfectPracticeAbout);
+    assert.equal(kept.description.includes("Quarter Horse racing sire"), true);
+    assert.equal(kept.description.endsWith("graded winners."), true);
+    const fromAbout = parseRegisteredAiFill(
+      { ...registeredProfile, about: compellingPerfectPracticeAbout },
+      parsed.value,
+      ["https://www.aqha.com/perfect-practice"],
+    );
+    assert.equal(fromAbout.description, compellingPerfectPracticeAbout);
+    const unreg = parseHorseAiFillBody({ unregistered: true, sire: "One Famous Eagle", dam: "Cashing In" });
+    const notes = parseUnregisteredAiFill(
+      { ...unregisteredProfile, notes: compellingPerfectPracticeAbout },
+      unreg.value,
+      ["https://www.aqha.com/x"],
+    );
+    assert.equal(notes.description, compellingPerfectPracticeAbout);
+  });
+
+  test("an over-long About bio is trimmed at a sentence, never mid-word", () => {
+    const extra = " Later starts added more published placings without changing the verified pedigree.";
+    let longBio = compellingPerfectPracticeAbout;
+    while (longBio.length <= HORSE_AI_FILL_DESCRIPTION_MAX) longBio += extra;
+    const clipped = clipHorseAiFillDescription(longBio);
+    assert.equal(clipped.length <= HORSE_AI_FILL_DESCRIPTION_MAX, true);
+    assert.equal(clipped.length > 255, true);
+    assert.equal(/[.!?]$/.test(clipped), true);
+    assert.equal(longBio.startsWith(clipped), true);
+    assert.equal(longBio[clipped.length] === " " || longBio.length === clipped.length, true);
+    const midWord = `${"Stakes".repeat(8)} ${"Champion".repeat(20)}`;
+    const wordClipped = clipHorseAiFillDescription(midWord, 80);
+    assert.equal(wordClipped, "Stakes".repeat(8));
+    assert.equal(wordClipped.includes("Champ"), false);
+  });
+
+  test("AI Fill returns the full compelling About bio and asks Gemini for a complete racing write-up", async () => {
+    process.env.FEATURE_HORSE_AI_FILL = "on";
+    geminiCalls = 0;
+    geminiPayload = { ...registeredProfile, description: compellingPerfectPracticeAbout };
+    geminiGrounded = true;
+    resetHorseAiFillSpendForTests();
+    const fill = await post("/api/horses/ai-fill", payer, { name: "Perfect Practice", sire: "One Famous Eagle" });
+    assert.equal(fill.status, 200, JSON.stringify(fill.data));
+    assert.equal(fill.data.matched, true);
+    assert.equal(fill.data.profile.description, compellingPerfectPracticeAbout);
+    assert.equal(fill.data.profile.description.length > 255, true);
+    assert.equal(fill.data.filledFields.includes("description"), true);
+    assert.match(lastGeminiPrompt, /2 to 4 sentence racing and pedigree bio/);
+    assert.match(lastGeminiPrompt, /1,200 characters/);
+    assert.match(lastGeminiPrompt, /Speed Index or grade/);
+    assert.match(lastGeminiPrompt, /Do not cut a word/);
     geminiPayload = registeredProfile;
   });
 });
