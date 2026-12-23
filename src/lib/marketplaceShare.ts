@@ -1,9 +1,10 @@
 /**
  * Public Marketplace listing card and Facebook / social Open Graph HTML.
  *
- * Signed-out visitors may read an active listing's public horse facts, photos,
- * description, and the seller's display name. Seller account id, email, phone,
- * billing, documents, and internal notes stay off the card.
+ * Signed-out visitors may read an active listing's public horse facts, catalog
+ * pedigree, race record, videos, papers badges, photos, description, and the
+ * seller's display name. Seller account id, email, phone, billing, documents,
+ * and private repository files stay off the card.
  *
  * Listings are published as soon as they are saved. A missing listing, a listing
  * whose seller is not an active account, and a bad id all answer as missing.
@@ -14,15 +15,24 @@ import { isUuid } from "../middleware/stable";
 import { escapeHtml } from "./horseShare";
 import { PRODUCTION_SITE, siteOrigin } from "./site";
 import { supabase } from "./supabase";
+import {
+  BASE_LISTING_COLUMNS,
+  catalogFromRow,
+  listingSelectColumns,
+  markCatalogColumnsReady,
+  missingCatalogColumn,
+  publicBadges,
+  publicCatalogView,
+} from "./marketplaceCatalog";
 
-const LISTING_COLUMNS =
-  "id,seller_id,seller_name,name,price,breed,discipline,horse_type,gender,color,age,height_in,location,description,featured_until,created_at";
+const LISTING_COLUMNS = listingSelectColumns;
 
 export type PublicMarketplacePhoto = {
   id: string;
   url: string;
   width: number | null;
   height: number | null;
+  angle: string | null;
 };
 
 export type PublicMarketplaceListing = {
@@ -49,6 +59,23 @@ export type PublicMarketplaceListing = {
   createdAt: string;
   photoUrl: string | null;
   shareUrl: string;
+  broodmareSire: string | null;
+  secondDam: string | null;
+  femaleFamilyHighlights: string | null;
+  stateBred: string | null;
+  registrationNumber: string | null;
+  tattooOrMicrochip: string | null;
+  consignorName: string | null;
+  barnName: string | null;
+  pedigreeTree: ReturnType<typeof publicCatalogView>["pedigreeTree"];
+  raceRecord: ReturnType<typeof publicCatalogView>["raceRecord"];
+  trainingStatus: string | null;
+  soundnessNotes: string | null;
+  videos: ReturnType<typeof publicCatalogView>["videos"];
+  breedingStatus: ReturnType<typeof publicCatalogView>["breedingStatus"];
+  repositoryDocs: ReturnType<typeof publicCatalogView>["repositoryDocs"];
+  badges: ReturnType<typeof publicBadges>;
+  catalogNarrative: string | null;
 };
 
 type ListingRow = {
@@ -71,6 +98,22 @@ type ListingRow = {
   sire?: string | null;
   dam?: string | null;
   foaled_year?: number | null;
+  broodmare_sire?: string | null;
+  second_dam?: string | null;
+  female_family_highlights?: string | null;
+  state_bred?: string | null;
+  registration_number?: string | null;
+  tattoo_or_microchip?: string | null;
+  consignor_name?: string | null;
+  barn_name?: string | null;
+  pedigree_tree?: unknown;
+  race_record?: unknown;
+  training_status?: string | null;
+  soundness_notes?: string | null;
+  catalog_videos?: unknown;
+  repository_docs?: unknown;
+  breeding_status?: unknown;
+  catalog_narrative?: string | null;
 };
 
 type FileRow = {
@@ -80,6 +123,9 @@ type FileRow = {
   poster_key: string | null;
   width: number | null;
   height: number | null;
+  duration_seconds?: number | null;
+  angle?: string | null;
+  video_kind?: string | null;
 };
 
 const text = (value: unknown, max = 80) => (typeof value === "string" ? value.trim().slice(0, max) : "");
@@ -133,13 +179,22 @@ async function sellerIsActive(sellerId: string) {
 }
 
 async function listingFiles(listingId: string) {
-  const { data, error } = await supabase
+  let { data, error }: { data: FileRow[] | null; error: { code?: string; message?: string } | null } = await supabase
     .from("marketplace_files")
-    .select("id,listing_id,kind,poster_key,width,height")
+    .select("id,listing_id,kind,poster_key,width,height,duration_seconds,angle,video_kind")
     .eq("listing_id", listingId)
     .in("kind", ["photo", "video"])
     .order("position", { ascending: true })
     .order("created_at", { ascending: true });
+  if (error && missingCatalogColumn(error)) {
+    ({ data, error } = await supabase
+      .from("marketplace_files")
+      .select("id,listing_id,kind,poster_key,width,height,duration_seconds")
+      .eq("listing_id", listingId)
+      .in("kind", ["photo", "video"])
+      .order("position", { ascending: true })
+      .order("created_at", { ascending: true }));
+  }
   if (error) throw error;
   return (data ?? []) as FileRow[];
 }
@@ -152,7 +207,33 @@ function publicListing(row: ListingRow, files: FileRow[]): PublicMarketplaceList
       url: marketplacePhotoUrl(file.id),
       width: file.width ?? null,
       height: file.height ?? null,
+      angle: optionalText(file.angle, 40),
     }));
+  const catalog = publicCatalogView(catalogFromRow(row as unknown as Record<string, unknown>));
+  const fileVideos = files
+    .filter((file) => file.kind === "video")
+    .map((file) => ({
+      kind: (file.video_kind as "walking" | "breeze" | "gallop" | "race_replay" | "other") || "other",
+      url: null as string | null,
+      title: null as string | null,
+      duration: file.duration_seconds ?? null,
+      fileId: file.id,
+      posterUrl: file.poster_key ? marketplacePhotoUrl(file.id) : null,
+    }));
+  const videos = [
+    ...fileVideos,
+    ...catalog.videos
+      .filter((video) => video.url)
+      .map((video) => ({
+        kind: video.kind,
+        url: video.url,
+        title: video.title,
+        duration: video.duration,
+        fileId: video.fileId,
+        posterUrl: null as string | null,
+      })),
+  ];
+  const badges = publicBadges(catalog.repositoryDocs);
   return {
     id: row.id,
     name: text(row.name),
@@ -162,28 +243,49 @@ function publicListing(row: ListingRow, files: FileRow[]): PublicMarketplaceList
     gender: text(row.gender, 40),
     color: text(row.color, 40),
     age: row.age,
-    foaledYear: optionalYear(row.foaled_year),
-    sire: optionalText(row.sire),
-    dam: optionalText(row.dam),
+    foaledYear: optionalYear(row.foaled_year) ?? catalog.foaledYear,
+    sire: optionalText(row.sire) ?? catalog.sire,
+    dam: optionalText(row.dam) ?? catalog.dam,
     heightIn: row.height_in,
     location: text(row.location),
     price: row.price,
     description: typeof row.description === "string" ? row.description : "",
     photos,
-    verifiedFacts: [],
+    verifiedFacts: badges.map((badge) => ({ label: badge.label, value: badge.label })),
     sellerName: text(row.seller_name, 120) || "Stayblz member",
     sellerHandle: null,
     featured: !!row.featured_until && new Date(row.featured_until).getTime() > Date.now(),
     createdAt: row.created_at,
     photoUrl: photoUrlFor(files),
     shareUrl: marketplaceListingUrl(row.id),
+    broodmareSire: catalog.broodmareSire,
+    secondDam: catalog.secondDam,
+    femaleFamilyHighlights: catalog.femaleFamilyHighlights,
+    stateBred: catalog.stateBred,
+    registrationNumber: catalog.registrationNumber,
+    tattooOrMicrochip: catalog.tattooOrMicrochip,
+    consignorName: catalog.consignorName,
+    barnName: catalog.barnName,
+    pedigreeTree: catalog.pedigreeTree,
+    raceRecord: catalog.raceRecord,
+    trainingStatus: catalog.trainingStatus,
+    soundnessNotes: catalog.soundnessNotes,
+    videos,
+    breedingStatus: catalog.breedingStatus,
+    repositoryDocs: catalog.repositoryDocs,
+    badges,
+    catalogNarrative: catalog.catalogNarrative,
   };
 }
 
 /** The public listing, or null when this id is not an active published listing. */
 export async function publicMarketplaceListing(id: string): Promise<PublicMarketplaceListing | null> {
   if (!isUuid(id)) return null;
-  const { data, error } = await supabase.from("marketplace_listings").select(LISTING_COLUMNS).eq("id", id).maybeSingle();
+  let { data, error } = await supabase.from("marketplace_listings").select(LISTING_COLUMNS()).eq("id", id).maybeSingle();
+  if (error && missingCatalogColumn(error)) {
+    markCatalogColumnsReady(false);
+    ({ data, error } = await supabase.from("marketplace_listings").select(BASE_LISTING_COLUMNS).eq("id", id).maybeSingle());
+  } else if (!error) markCatalogColumnsReady(true);
   if (error) throw error;
   const row = data as ListingRow | null;
   if (!row) return null;
@@ -206,12 +308,24 @@ export function marketplaceShareTitle(listing: Pick<PublicMarketplaceListing, "n
   return `${name} — Stayblz`;
 }
 
-export function marketplaceShareDescription(listing: Pick<PublicMarketplaceListing, "breed" | "foaledYear" | "age" | "gender" | "location">) {
+export function marketplaceShareDescription(
+  listing: Pick<PublicMarketplaceListing, "breed" | "foaledYear" | "age" | "gender" | "location"> & {
+    raceRecord?: PublicMarketplaceListing["raceRecord"];
+    badges?: PublicMarketplaceListing["badges"];
+  },
+) {
+  const record =
+    listing.raceRecord?.starts != null
+      ? `${listing.raceRecord.starts} start${listing.raceRecord.starts === 1 ? "" : "s"}`
+      : "";
+  const papers = listing.badges?.some((badge) => badge.key === "registryPapersOnFile") ? "Registry papers on file" : "";
   const bits = [
     listing.breed ? label(listing.breed) : "",
     listing.foaledYear ? `${listing.foaledYear} foal` : Number.isInteger(listing.age) ? `${listing.age} year${listing.age === 1 ? "" : "s"} old` : "",
     listing.gender ? label(listing.gender) : "",
     listing.location,
+    record,
+    papers,
   ].filter(Boolean);
   const summary = bits.join(" · ");
   const close = "View full pedigree, race record, photos & details on Stayblz.";

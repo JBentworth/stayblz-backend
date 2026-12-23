@@ -13,8 +13,9 @@ import { withoutMetadata } from "../lib/photoMetadata";
  * Marketplace, public side (/api/public/marketplace): the listings as cards with one photo each, for the Shopify store
  * and anyone else. The card list has no sign-in and nothing about the seller: no name, no account id, no description
  * or documents (both often hold phone numbers and names). GET /listings/:id is the share-page read: public horse
- * facts, photos, description, and the seller display name, still without account id, email, phone, billing, or
- * documents. Messaging a seller stays in routes/marketplace.ts, signed in.
+ * facts, catalog pedigree, race record, videos, papers badges, photos, description, and the seller display name,
+ * still without account id, email, phone, billing, documents, or private repository files. Messaging a seller stays
+ * in routes/marketplace.ts, signed in.
  */
 const router = Router();
 const PAGE = 60;

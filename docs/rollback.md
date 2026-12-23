@@ -1,3 +1,9 @@
+# Marketplace catalog and 1-click seller enhancement
+
+Pre-merge `main` is `3e0279e8005c3d09b17305dfa734cfe1d08ea6f5`. Signed-in sellers can prefill a listing from an owned horse at `GET /api/marketplace/prefill-horse/:horseId` and enhance a draft at `POST /api/marketplace/enhance`. Public listing and share cards add stored pedigree, race record, videos, breeding status, and papers badges. Private files, seller contact, and account ids stay off those answers. Migration `migrations/202612290013_marketplace_catalog.sql` is not applied by deploy. Until it is applied, listings still save and read without the new columns.
+
+To roll this back, deploy `3e0279e8005c3d09b17305dfa734cfe1d08ea6f5`. If the migration was applied, drop the catalog columns only with `migrations/202612290013_marketplace_catalog.down.sql` after that API is gone.
+
 # Auction sale and hip page read speed
 
 Pre-merge `main` is `213a802984a06792c6970acc5ff314db6661cc55`. `GET /api/auction/sales/:id` and `GET /api/auction/sales/:id/hips` coalesce identical reads, cache every hip page, and drop those caches after a catalog write. The hip list still returns the same fields. No migration.
