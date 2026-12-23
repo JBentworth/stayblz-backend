@@ -10,6 +10,7 @@ import { asyncRoute } from "../middleware/asyncRoute";
 import { authLimit } from "../middleware/authLimits";
 import { isUuid } from "../middleware/stable";
 import { isShareCrawler, marketplaceListingUrl, marketplaceShareHtml, publicMarketplaceListing } from "../lib/marketplaceShare";
+import { readShareHtml, writeShareHtml } from "../lib/marketplacePublicCache";
 
 const router = Router();
 const readLimit = authLimit("marketplace-share", 300, 60_000);
@@ -21,6 +22,18 @@ router.get(
   asyncRoute(async (req, res) => {
     const id = typeof req.params.id === "string" ? req.params.id : "";
     if (!isUuid(id)) return missing(res);
+    res.setHeader("Vary", "User-Agent");
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    if (!isShareCrawler(req.headers["user-agent"])) {
+      res.setHeader("Cache-Control", "private, no-store");
+      return res.redirect(302, marketplaceListingUrl(id));
+    }
+    const cached = readShareHtml(id);
+    if (cached) {
+      res.setHeader("Content-Type", "text/html; charset=utf-8");
+      res.setHeader("Cache-Control", "public, max-age=300");
+      return res.send(cached);
+    }
     let listing;
     try {
       listing = await publicMarketplaceListing(id);
@@ -30,15 +43,11 @@ router.get(
       return res.status(503).json({ error: "The marketplace is temporarily unavailable. Please try again." });
     }
     if (!listing) return missing(res);
-    res.setHeader("Vary", "User-Agent");
-    res.setHeader("X-Content-Type-Options", "nosniff");
-    if (!isShareCrawler(req.headers["user-agent"])) {
-      res.setHeader("Cache-Control", "private, no-store");
-      return res.redirect(302, marketplaceListingUrl(listing.id));
-    }
+    const html = marketplaceShareHtml(listing, { crawler: true });
+    writeShareHtml(id, html);
     res.setHeader("Content-Type", "text/html; charset=utf-8");
     res.setHeader("Cache-Control", "public, max-age=300");
-    res.send(marketplaceShareHtml(listing, { crawler: true }));
+    res.send(html);
   }),
 );
 

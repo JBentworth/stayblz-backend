@@ -158,7 +158,13 @@ test("missing, removed, and inactive listings are 404", async () => {
     assert.equal(r.status, 404, path);
     assert.equal(r.data.error, "Listing not found.");
     const human = await get(path, { "User-Agent": "Mozilla/5.0" }, "manual");
-    assert.equal(human.status, 404, path);
+    if (path.startsWith("/api/share/marketplace/") && !path.endsWith("not-an-id")) {
+      const id = path.slice("/api/share/marketplace/".length);
+      assert.equal(human.status, 302, path);
+      assert.equal(human.headers.get("location"), `https://stayblz-app.com/marketplace/${id}`);
+    } else {
+      assert.equal(human.status, 404, path);
+    }
   }
   assert.equal((await get(`/api/public/marketplace/listings/${live}`)).status, 200);
 });
