@@ -1,3 +1,9 @@
+# Add Horse Gemini AI Fill
+
+Pre-merge base is current `main`. Add Horse AI Fill stays off unless `FEATURE_HORSE_AI_FILL` is exactly `on`. While it is off, `GET /api/features` reports `horseAiFill: false` and `POST /api/horses/ai-fill` returns 404. When it is on, a signed-in member can fill Add Horse fields from a grounded Gemini Google Search lookup at the existing `$0.10` `horse_web_lookup` price. No migration.
+
+To roll this back, leave `FEATURE_HORSE_AI_FILL` unset or set it to `off`, then deploy the previous API. No tables change.
+
 # Public career race history Gemini fallback
 
 Pre-merge base is current `main`. `GET /api/public/racing-horses/history` still merges FormFav and Sporting Life career starts, and now also serves cached `gemini_web` rows. Gemini runs only on signed-in `POST /api/public/racing-horses/history/backfill` after the `$0.10` horse web lookup card and approval. Migrations `migrations/202612290010_horse_career_starts.sql` and `migrations/202612290011_horse_career_gemini.sql` are not applied by deploy. Apply them with Actions → "Apply horse career starts migration".

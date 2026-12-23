@@ -74,7 +74,13 @@ export function featureFlags() {
     hipAnalysisGemini: hipAnalysisGeminiOn(),
     hipAiPaywall: hipAiPaywallOn(),
     paywallWinback: paywallWinbackOn(),
+    horseAiFill: horseAiFillOn(),
   };
+}
+
+/** Off unless the value is exactly "on". Add Horse AI Fill stays hidden otherwise. */
+export function horseAiFillOn() {
+  return (process.env.FEATURE_HORSE_AI_FILL ?? "").trim() === "on";
 }
 
 /** Off unless the value is exactly "on". Paywall win-back stays quiet otherwise. */
