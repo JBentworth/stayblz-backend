@@ -6,12 +6,15 @@ import { remember } from "../lib/freshCache";
 import { supabase } from "../lib/supabase";
 import { siteOrigin } from "../lib/site";
 import { logStorageFailure, marketplaceFiles } from "../lib/marketplaceMedia";
+import { publicMarketplaceListing } from "../lib/marketplaceShare";
 import { withoutMetadata } from "../lib/photoMetadata";
 
 /**
  * Marketplace, public side (/api/public/marketplace): the listings as cards with one photo each, for the Shopify store
- * and anyone else. No sign-in, and nothing about the seller: no name, no account id, no description or documents (both
- * often hold phone numbers and names). Messaging a seller stays in routes/marketplace.ts, signed in.
+ * and anyone else. The card list has no sign-in and nothing about the seller: no name, no account id, no description
+ * or documents (both often hold phone numbers and names). GET /listings/:id is the share-page read: public horse
+ * facts, photos, description, and the seller display name, still without account id, email, phone, billing, or
+ * documents. Messaging a seller stays in routes/marketplace.ts, signed in.
  */
 const router = Router();
 const PAGE = 60;
@@ -25,6 +28,7 @@ const unavailable = (res: Response, error: { code?: string; message?: string }) 
   console.error(`[marketplace] public ${res.req?.path}: ${error.code ?? "?"} ${error.message ?? ""}`);
   return res.status(503).json({ error: "The marketplace is temporarily unavailable. Please try again." });
 };
+const listingMissing = (res: Response) => res.status(404).json({ error: "Listing not found." });
 
 /** The picture for each listing: its first photo, else the still frame of its first video. */
 async function covers(listingIds: string[]) {
@@ -87,6 +91,26 @@ router.get(
       };
     });
       res.json(body);
+    } catch (error) {
+      return unavailable(res, error as { code?: string; message?: string });
+    }
+  }),
+);
+
+/**
+ * GET /listings/:id — one active listing for a signed-out visitor or a share page.
+ * GET /api/marketplace/listings/:id stays signed-in and still returns the member gallery, including documents.
+ */
+router.get(
+  "/listings/:id",
+  readLimit,
+  asyncRoute(async (req, res) => {
+    if (!isUuid(req.params.id)) return listingMissing(res);
+    try {
+      const listing = await publicMarketplaceListing(req.params.id);
+      if (!listing) return listingMissing(res);
+      res.set("Cache-Control", "public, max-age=60");
+      res.json({ listing });
     } catch (error) {
       return unavailable(res, error as { code?: string; message?: string });
     }

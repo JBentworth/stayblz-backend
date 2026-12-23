@@ -1,3 +1,9 @@
+# Marketplace Facebook Share Pack (Phase 1)
+
+Pre-merge `main` is `35c32ee358bc2bb2f5c2f08cbed684466a3c672c`. Signed-out visitors can read an active listing at `GET /api/public/marketplace/listings/:id`. `GET /api/share/marketplace/:id` returns Open Graph HTML for Facebook and other crawlers, then sends a person to `https://stayblz-app.com/marketplace/:id`. Seller email, phone, billing, documents, and account id stay off those answers. Browse, inquiries, saves, and edits stay signed in. No migration.
+
+To roll this back, deploy `35c32ee358bc2bb2f5c2f08cbed684466a3c672c`.
+
 # Stayblz AI listing and update writer
 
 Pre-merge `main` is `054d457602128d30f8291a23fe463313c0c669cd`. `POST /api/ai/listing` keeps a visible horse's saved record and also uses typed `horse`, `sire`, and `dam` when those fields are sent. A missing or non-visible `horseId` falls back to the typed horse name. `kind: "update"` writes a Feed or owner update. Listing and Feed drafts stay within 2,000 characters. No migration.
