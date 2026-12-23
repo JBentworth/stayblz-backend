@@ -96,6 +96,12 @@ async function seed() {
   await db.query(
     "insert into formfav_horses (horse_key, code, horse_name, last_date) values ('gallops|exact last', 'gallops', 'Exact Last', '2023-09-30')",
   );
+  await db.query(
+    "insert into stayblz_horses (horse_key, code, horse_name, name_norm, source) values ('gallops|keyed last', 'gallops', 'Keyed Last', 'keyed last', 'formfav')",
+  );
+  await db.query(
+    "insert into formfav_horses (horse_key, code, horse_name, last_date) values ('gallops|keyed last', 'gallops', 'Keyed Last', '2024-05-24')",
+  );
 }
 
 function mockFormFav() {
@@ -324,4 +330,15 @@ test("an exact-name search fills last race from stored FormFav history", async (
   const horse = found.data.results.find((row) => row.horseName === "Exact Last");
   assert.ok(horse, JSON.stringify(found.data));
   assert.equal(horse.lastRace.raceDate, "2023-09-30");
+});
+
+test("an exact-name search fills last race from the stored horse key", async () => {
+  process.env.FEATURE_SEARCH_UPCOMING_ENTRIES_1223 = "on";
+  clearUpcomingEntrySearchCache();
+  const found = await call("/api/search/upcoming-entries?q=keyed%20last");
+  assert.equal(found.status, 200, JSON.stringify(found.data));
+  const horse = found.data.results.find((row) => row.horseName === "Keyed Last");
+  assert.ok(horse, JSON.stringify(found.data));
+  assert.equal(horse.lastRace.raceDate, "2024-05-24");
+  assert.equal(found.data.partial, false);
 });
