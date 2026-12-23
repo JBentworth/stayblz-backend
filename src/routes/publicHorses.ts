@@ -41,6 +41,16 @@ import { horseKey } from "../lib/formFavIndex";
 const router = Router();
 const readLimit = authLimit("public-horse", 300, 60_000);
 const photoLimit = authLimit("public-horse-photo", 600, 60_000);
+const shareAuthLimit = rateLimit({
+  windowMs: 60_000,
+  limit: 300,
+  standardHeaders: false,
+  legacyHeaders: false,
+  validate: { trustProxy: false, xForwardedForHeader: false },
+  handler: (_req, res) => {
+    res.status(429).json({ error: "Too many attempts. Please try again later.", code: "auth_rate_limited" });
+  },
+});
 const missing = (res: Response) => res.status(404).json({ error: "That horse isn't available." });
 
 function refOf(req: Request) {
@@ -110,6 +120,7 @@ export async function sendHorseCard(req: Request, res: Response) {
 router.get(
   "/:id/share",
   readLimit,
+  shareAuthLimit,
   optionalAuth,
   asyncRoute(async (req, res) => {
     const loaded = await publicHorse(req.params.id, refOf(req), viewerOf(req));
@@ -144,7 +155,7 @@ router.get(
   }),
 );
 
-router.get("/:id/card", readLimit, optionalAuth, asyncRoute(sendHorseCard));
+router.get("/:id/card", readLimit, shareAuthLimit, optionalAuth, asyncRoute(sendHorseCard));
 
 router.get(
   "/:id/claim-value",
@@ -229,11 +240,12 @@ router.post(
   }),
 );
 
-export const horsePage = [readLimit, optionalAuth, asyncRoute(sendHorseCard)] as const;
+export const horsePage = [readLimit, shareAuthLimit, optionalAuth, asyncRoute(sendHorseCard)] as const;
 
 /** GET /api/public/racing-horses/share?code=&name= — a race-data horse when the id is not a uuid. */
 export const racingHorseShare = [
   readLimit,
+  shareAuthLimit,
   optionalAuth,
   asyncRoute(async (req: Request, res: Response) => {
     const code = typeof req.query.code === "string" ? req.query.code : "";

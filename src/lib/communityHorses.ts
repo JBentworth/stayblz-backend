@@ -183,7 +183,15 @@ export function canSeeHorse(viewer: string, horse: { owner_id: string; visibilit
   return level === "members" || (level === "followers" && ctx.follows);
 }
 
-const bareRaceName = (value: string) => value.trim().replace(/\s+/g, " ").toLowerCase().replace(/\s*\([a-z]{2,3}\)\s*$/i, "").trim();
+function bareRaceName(value: string) {
+  const folded = value.trim().replace(/\s+/g, " ").toLowerCase();
+  const open = folded.lastIndexOf(" (");
+  if (open < 1 || !folded.endsWith(")")) return folded;
+  const tag = folded.slice(open + 2, -1);
+  if (tag.length < 2 || tag.length > 3) return folded;
+  for (const ch of tag) if (ch < "a" || ch > "z") return folded;
+  return folded.slice(0, open);
+}
 
 /**
  * A community horse this signed-in member may open for a race-data key.
