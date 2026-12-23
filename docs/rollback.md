@@ -1,3 +1,9 @@
+# Horse profile sale catalog match confirm, dismiss, and linking
+
+Pre-merge `main` on 2026-12-23 was `35c32ee358bc2bb2f5c2f08cbed684466a3c672c`. Confirming a catalog hip now checks that the caller owns that horse id, or is an admin or superadmin. `POST /api/catalog-hips/:id/confirm` still accepts `{ horseId }` and also `{ horseId, accept: false }` to dismiss. Horse-scoped routes are `POST /api/horses/:horseId/catalog-hips/:hipId/confirm`, `.../dismiss`, `.../unlink`, and `DELETE /api/horses/:horseId/catalog-hips/:hipId`. Dismissed hips stay out of active suggestions. The owner can read them in `dismissed`, or with `?includeDismissed=1`. A confirmed hip appears on `GET /api/horses/:id/catalog-pages` with the sale facts that are on file. Migration `migrations/202612290012_catalog_hip_suggestion_horse.sql` drops the racing-horse-only foreign key on `auction_hip_suggestions.horse_id` so a community horse id can be saved. Deploy does not apply it. Until it is applied, confirming a racing horse still saves, and confirming a community horse fails in the database.
+
+To roll this back, deploy `35c32ee358bc2bb2f5c2f08cbed684466a3c672c`. If the migration was applied, restore the old foreign key only with `migrations/202612290012_catalog_hip_suggestion_horse.down.sql` after that API is gone, and only after any community-horse match rows are cleared.
+
 # Stayblz AI listing and update writer
 
 Pre-merge `main` is `054d457602128d30f8291a23fe463313c0c669cd`. `POST /api/ai/listing` keeps a visible horse's saved record and also uses typed `horse`, `sire`, and `dam` when those fields are sent. A missing or non-visible `horseId` falls back to the typed horse name. `kind: "update"` writes a Feed or owner update. Listing and Feed drafts stay within 2,000 characters. No migration.

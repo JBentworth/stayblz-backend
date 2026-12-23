@@ -15,7 +15,7 @@ import { latestCatalogSync, runHouseCatalogs, syncGoldCoastCatalog, syncHeritage
 import { isJanuarySale, januarySession, saleNameKey } from "../lib/auction/keenelandJanuary";
 import { samplePublicIndexes } from "../lib/auction/hipCrawl";
 import { catalogSheet, type CatalogParagraph } from "../lib/auction/pdfEmphasis";
-import { suggestionsForHorse } from "../lib/auction/catalogLookup";
+import { canManageCatalogHorse, catalogMatchesForHorse, confirmedArchiveHipIds, confirmedCatalogPages, loadCatalogHorse } from "../lib/auction/catalogLookup";
 import { auctionBreed } from "../lib/auction/facts";
 import { auctionStore, PHOTO_BUCKET, SIGNED_URL_SECONDS } from "../lib/auction/storage";
 import { CatalogPageError, catalogPagePdfForHip } from "../lib/auction/catalogPagePdf";
@@ -262,11 +262,46 @@ export const horseCatalogPages = [
     if (history.error) return down(res, history.error);
     const matches = await supabase.from("hip_matches").select("hip_id").eq(historyColumn, horse.id).eq("confirmed", true).eq("rejected", false).limit(50);
     if (matches.error) return down(res, matches.error);
-    const suggestions = featureOn("catalogLookup")
-      ? await suggestionsForHorse({ id: horse.id, sire: horse.sire, dam: horse.dam, year: horse.year, breed: horse.breed })
-      : [];
-    const hipIds = [...new Set([...(history.data ?? []).map((row: { hip_id: string }) => row.hip_id), ...(matches.data ?? []).map((row: { hip_id: string }) => row.hip_id)])];
-    if (!hipIds.length) return res.json({ horseId: horse.id, raceRecord: record.record, pages: [], suggestions });
+    const viewer = (req as Partial<AuthenticatedRequest>).user;
+    const includeDismissed = String(req.query.includeDismissed ?? "") === "1";
+    const catalogHorse = await loadCatalogHorse(horse.id);
+    const canSeeDismissed = !!(
+      viewer &&
+      catalogHorse &&
+      !("error" in catalogHorse) &&
+      (await canManageCatalogHorse(viewer.id, viewer.role, catalogHorse))
+    );
+    const matchesForHorse = featureOn("catalogLookup")
+      ? await catalogMatchesForHorse(
+          { id: horse.id, sire: horse.sire, dam: horse.dam, year: horse.year, breed: horse.breed },
+          { includeDismissed: includeDismissed && canSeeDismissed },
+        )
+      : { suggestions: [], dismissed: [] };
+    const suggestions = matchesForHorse.suggestions;
+    const dismissed = canSeeDismissed ? matchesForHorse.dismissed : [];
+    const confirmedHipIds = await confirmedArchiveHipIds(horse.id);
+    const hipIds = [...new Set([
+      ...(history.data ?? []).map((row: { hip_id: string }) => row.hip_id),
+      ...(matches.data ?? []).map((row: { hip_id: string }) => row.hip_id),
+      ...confirmedHipIds,
+    ])];
+    const linkedPages = async (pagesOut: Record<string, unknown>[]) => {
+      const urls = new Set(pagesOut.map((page) => String(page.officialCatalogUrl || page.officialUrl || "")).filter(Boolean));
+      const hips = new Set(pagesOut.map((page) => String(page.hipId || "")).filter(Boolean));
+      const extra = await confirmedCatalogPages(horse.id, { urls, hips });
+      const confirmedIds = new Set((matchesForHorse.suggestions ?? []).filter((row) => row.status === "confirmed").map((row) => row.hipIndexId));
+      const marked = pagesOut.map((page) => {
+        const url = String(page.officialCatalogUrl || page.officialUrl || "");
+        const hipIndexId = (matchesForHorse.suggestions ?? []).find((row) => row.officialUrl === url)?.hipIndexId;
+        if (hipIndexId && confirmedIds.has(hipIndexId)) return { ...page, hipIndexId, status: "confirmed", confirmationStatus: "confirmed" };
+        return page;
+      });
+      return [...marked, ...extra].sort((a, b) => ((Number((b.sale as { year?: number } | null)?.year) || 0) - (Number((a.sale as { year?: number } | null)?.year) || 0)) || String(a.hipId).localeCompare(String(b.hipId)));
+    };
+    if (!hipIds.length) {
+      const pages = await linkedPages([]);
+      return res.json({ horseId: horse.id, raceRecord: record.record, pages, suggestions, dismissed });
+    }
     const pages = await supabase.from("auction_catalog_pages").select("id,hip_id,source,document").in("hip_id", hipIds).limit(50);
     if (pages.error) return down(res, pages.error);
     const hips = await supabase.from("auction_hips").select("id,sale_id,hip,source_pdf_url").in("id", hipIds).limit(50);
@@ -323,7 +358,7 @@ export const horseCatalogPages = [
         };
       })
       .sort((a, b) => ((b.sale?.year ?? 0) - (a.sale?.year ?? 0)) || String(a.hipId).localeCompare(String(b.hipId)));
-    res.json({ horseId: horse.id, raceRecord: record.record, pages: pagesOut, suggestions });
+    res.json({ horseId: horse.id, raceRecord: record.record, pages: await linkedPages(pagesOut), suggestions, dismissed });
   }),
 ];
 

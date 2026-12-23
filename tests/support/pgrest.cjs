@@ -422,6 +422,8 @@ const MIGRATIONS = [
   "202612290010_horse_career_starts.sql",
   // Not applied to production. Gemini career-history fallback cache and lookup log.
   "202612290011_horse_career_gemini.sql",
+  // Not applied to production. Catalog match rows may use a racing horse or a community horse id.
+  "202612290012_catalog_hip_suggestion_horse.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */

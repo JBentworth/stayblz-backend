@@ -3,7 +3,7 @@
  * A card is captured only after the accuracy gate accepts the page.
  */
 import { supabase } from "../supabase";
-import { auctionNameKey, listedHorse } from "./facts";
+import { auctionBreed, auctionNameKey, listedHorse } from "./facts";
 import { catalogFetch } from "./http";
 import { rankHipMatches, type HipIdentity } from "./hipMatch";
 import { prepareCatalogPdf, previewOf } from "./catalogOpen";
@@ -11,12 +11,14 @@ import { BLACK_TYPE_NOTE, type IndexFacts } from "./catalogAccuracy";
 import { catalogChargeCents, catalogPriceCents, catalogStripe, takeCatalogSlot } from "./catalogPay";
 import { CATALOG_PARSER_VERSION } from "./catalogAccuracy";
 import { catalogPaywallOn } from "../features";
-import { sourceLine } from "./catalogMatch";
+import { sourceLine, type CatalogSourceLine } from "./catalogMatch";
 import { catalogDate, pedigreeFrom, sourceLabel, type BuiltCatalog } from "./catalogBuild";
 import type { CatalogSource } from "./catalogPage";
 import { breedForHouse, isQhHouse, qhHouseName, qhSlug, qhWebsite } from "./qhHouses";
 import { builtQhForRow } from "./qhIndex";
 import { applyHorseName, loadOwnCatalogPage, serveStoredCatalog } from "./catalogBuilt";
+import { horseRole } from "../communityHorses";
+import { roleRank } from "../accounts";
 
 export type IndexRow = {
   id: string;
@@ -50,22 +52,42 @@ function indexBreed(row: { breed?: string | null; house?: string }): "TB" | "QH"
   return "TB";
 }
 
-export async function suggestionsForHorse(horse: { id: string; sire: string; dam: string; year: number | null; breed?: string | null }) {
-  const sire = auctionNameKey(horse.sire);
-  const dam = auctionNameKey(horse.dam);
-  if (!sire || !dam) return [];
-  const want = horse.breed === "QH" || horse.breed === "TB" ? horse.breed : "";
-  let query = supabase.from("auction_hip_index").select(INDEX_COLS).eq("sire_key", sire).eq("dam_key", dam).limit(20);
-  if (want) query = query.eq("breed", want);
-  const found = await query;
-  if (found.error) return [];
-  const rows = ((found.data ?? []) as IndexRow[]).filter((row) => !want || indexBreed(row) === want);
-  const saved = await supabase.from("auction_hip_suggestions").select("hip_index_id,status").eq("horse_id", horse.id).limit(20);
-  const status = new Map((saved.data ?? []).map((row: { hip_index_id: string; status: string }) => [row.hip_index_id, row.status]));
-  return rankHipMatches(
-    horse,
-    rows.map((row) => identity(row)),
-  ).map((hip) => ({
+export type CatalogMatchStatus = "suggested" | "confirmed" | "dismissed";
+
+export type CatalogMatch = {
+  hipIndexId: string;
+  sale: string;
+  saleDate: string | null;
+  hip: string;
+  sire: string;
+  dam: string;
+  foalingYear: number | null;
+  sex: string;
+  officialUrl: string;
+  status: CatalogMatchStatus;
+  yearMatch: boolean;
+};
+
+export type CatalogHorse = {
+  kind: "racing" | "owner";
+  id: string;
+  name: string;
+  sire: string;
+  dam: string;
+  year: number | null;
+  breed: "TB" | "QH" | "";
+  ownerId: string | null;
+};
+
+type SavedMatch = { hip_index_id: string; status: string };
+
+function matchStatus(value: string | undefined): CatalogMatchStatus {
+  if (value === "confirmed" || value === "dismissed") return value;
+  return "suggested";
+}
+
+function matchFromHip(hip: HipIdentity & { yearMatch?: boolean }, status: CatalogMatchStatus): CatalogMatch {
+  return {
     hipIndexId: hip.id,
     sale: hip.saleName,
     saleDate: hip.saleDate,
@@ -75,9 +97,66 @@ export async function suggestionsForHorse(horse: { id: string; sire: string; dam
     foalingYear: hip.foalingYear,
     sex: hip.sex,
     officialUrl: hip.catalogUrl,
-    status: status.get(hip.id) === "confirmed" ? "confirmed" : "suggested",
-    yearMatch: hip.yearMatch,
-  }));
+    status,
+    yearMatch: hip.yearMatch === true,
+  };
+}
+
+async function savedMatches(horseId: string): Promise<SavedMatch[]> {
+  const saved = await supabase.from("auction_hip_suggestions").select("hip_index_id,status").eq("horse_id", horseId).limit(50);
+  if (saved.error || !saved.data) return [];
+  return saved.data as SavedMatch[];
+}
+
+async function indexRowsById(ids: string[]): Promise<IndexRow[]> {
+  if (!ids.length) return [];
+  const named = await supabase.from("auction_hip_index").select(INDEX_COLS_NAMED).in("id", ids).limit(50);
+  if (!named.error && named.data) return named.data as unknown as IndexRow[];
+  const plain = await supabase.from("auction_hip_index").select(INDEX_COLS).in("id", ids).limit(50);
+  if (plain.error || !plain.data) return [];
+  return plain.data as IndexRow[];
+}
+
+export async function catalogMatchesForHorse(
+  horse: { id: string; sire: string; dam: string; year: number | null; breed?: string | null },
+  options: { includeDismissed?: boolean } = {},
+): Promise<{ suggestions: CatalogMatch[]; dismissed: CatalogMatch[] }> {
+  const saved = await savedMatches(horse.id);
+  const status = new Map(saved.map((row) => [row.hip_index_id, matchStatus(row.status)]));
+  const sire = auctionNameKey(horse.sire);
+  const dam = auctionNameKey(horse.dam);
+  const want = horse.breed === "QH" || horse.breed === "TB" ? horse.breed : "";
+  let rows: IndexRow[] = [];
+  if (sire && dam) {
+    let query = supabase.from("auction_hip_index").select(INDEX_COLS).eq("sire_key", sire).eq("dam_key", dam).limit(20);
+    if (want) query = query.eq("breed", want);
+    const found = await query;
+    if (!found.error) rows = ((found.data ?? []) as IndexRow[]).filter((row) => !want || indexBreed(row) === want);
+  }
+  const ranked = rankHipMatches(
+    horse,
+    rows.map((row) => identity(row)),
+  );
+  const seen = new Set(ranked.map((hip) => hip.id));
+  const extraIds = saved.map((row) => row.hip_index_id).filter((id) => !seen.has(id));
+  const extra = (await indexRowsById(extraIds)).map((row) => identity(row));
+  const suggestions: CatalogMatch[] = [];
+  const dismissed: CatalogMatch[] = [];
+  for (const hip of [...ranked, ...extra.map((row) => ({ ...row, yearMatch: horse.year != null && row.foalingYear === horse.year }))]) {
+    const savedStatus = status.get(hip.id) ?? "suggested";
+    const item = matchFromHip(hip, savedStatus);
+    if (savedStatus === "dismissed") {
+      dismissed.push(item);
+      if (options.includeDismissed) suggestions.push(item);
+      continue;
+    }
+    suggestions.push(item);
+  }
+  return { suggestions, dismissed };
+}
+
+export async function suggestionsForHorse(horse: { id: string; sire: string; dam: string; year: number | null; breed?: string | null }) {
+  return (await catalogMatchesForHorse(horse)).suggestions;
 }
 
 function identity(row: IndexRow): HipIdentity {
@@ -391,24 +470,298 @@ export async function searchHipIndex(raw: string | HipSearchAsk): Promise<Scored
   return trimIndex(ranked());
 }
 
-export async function confirmHip(userId: string, hipIndexId: string, horseId: string): Promise<{ ok: true } | { ok: false; status: number; error: string }> {
-  const horse = await supabase.from("racing_horses").select("id,sire,dam").eq("id", horseId).maybeSingle();
-  if (horse.error) return { ok: false, status: 503, error: "The catalog could not be saved." };
-  if (!horse.data) return { ok: false, status: 404, error: "That horse is not on file." };
-  const owned = await supabase.from("owner_horses").select("id").eq("owner_id", userId).eq("sire", horse.data.sire).eq("dam", horse.data.dam).limit(1);
-  if (owned.error) return { ok: false, status: 503, error: "The catalog could not be saved." };
-  if (!owned.data?.length) return { ok: false, status: 403, error: "Only the horse's owner can confirm a catalog." };
-  const index = await supabase.from("auction_hip_index").select("id,sire_key,dam_key").eq("id", hipIndexId).maybeSingle();
+export async function loadCatalogHorse(horseId: string): Promise<CatalogHorse | null | { error: true }> {
+  const owner = await supabase.from("owner_horses").select("id,owner_id,name,sire,dam,foaled_year,breed").eq("id", horseId).maybeSingle();
+  if (owner.error) return { error: true };
+  if (owner.data) {
+    return {
+      kind: "owner",
+      id: owner.data.id,
+      name: owner.data.name ?? "",
+      sire: owner.data.sire ?? "",
+      dam: owner.data.dam ?? "",
+      year: owner.data.foaled_year ?? null,
+      breed: auctionBreed(owner.data.breed) ?? "",
+      ownerId: owner.data.owner_id ?? null,
+    };
+  }
+  const racing = await supabase.from("racing_horses").select("id,name,sire,dam,foaled_year,breed").eq("id", horseId).maybeSingle();
+  if (racing.error) return { error: true };
+  if (!racing.data) return null;
+  return {
+    kind: "racing",
+    id: racing.data.id,
+    name: racing.data.name ?? "",
+    sire: racing.data.sire ?? "",
+    dam: racing.data.dam ?? "",
+    year: racing.data.foaled_year ?? null,
+    breed: auctionBreed(racing.data.breed) ?? "",
+    ownerId: null,
+  };
+}
+
+function staffRole(role: string | undefined): boolean {
+  return roleRank(role) >= roleRank("admin");
+}
+
+/** The caller owns this horse id, co-owns it, or is staff. A community horse is checked by that id, not by sire and dam. */
+export async function canManageCatalogHorse(userId: string, role: string | undefined, horse: CatalogHorse): Promise<boolean> {
+  if (staffRole(role)) return true;
+  if (horse.kind === "owner" && horse.ownerId) {
+    const owned = await horseRole({ id: horse.id, owner_id: horse.ownerId }, userId);
+    return owned === "lead" || owned === "coowner";
+  }
+  if (horse.kind !== "racing") return false;
+  const owned = await supabase.from("owner_horses").select("id,owner_id,name,sire,dam,foaled_year").eq("owner_id", userId).limit(200);
+  if (owned.error) return false;
+  const mine = (owned.data ?? []) as { id: string; owner_id: string; name: string; sire: string; dam: string; foaled_year: number | null }[];
+  const coOwned = await supabase.from("owner_horse_members").select("horse_id").eq("account_id", userId).eq("status", "accepted").limit(200);
+  const extraIds = (coOwned.data ?? []).map((row: { horse_id: string }) => row.horse_id).filter((id) => !mine.some((row) => row.id === id));
+  if (extraIds.length) {
+    const extra = await supabase.from("owner_horses").select("id,owner_id,name,sire,dam,foaled_year").in("id", extraIds).limit(200);
+    for (const row of (extra.data ?? []) as typeof mine) mine.push(row);
+  }
+  const name = auctionNameKey(horse.name);
+  const sire = auctionNameKey(horse.sire);
+  const dam = auctionNameKey(horse.dam);
+  return mine.some((row) => {
+    if (name && auctionNameKey(row.name) !== name) return false;
+    if (sire && auctionNameKey(row.sire) !== sire) return false;
+    if (dam && auctionNameKey(row.dam) !== dam) return false;
+    if (horse.year != null && row.foaled_year != null && horse.year !== row.foaled_year) return false;
+    return !!(name || (sire && dam));
+  });
+}
+
+type HipWrite = { ok: true; status: CatalogMatchStatus } | { ok: false; status: number; error: string };
+
+async function requireManagedHorse(userId: string, role: string | undefined, horseId: string): Promise<{ horse: CatalogHorse } | HipWrite> {
+  const horse = await loadCatalogHorse(horseId);
+  if (horse && "error" in horse) return { ok: false, status: 503, error: "The catalog could not be saved." };
+  if (!horse) return { ok: false, status: 404, error: "That horse is not on file." };
+  if (!(await canManageCatalogHorse(userId, role, horse))) return { ok: false, status: 403, error: "Only the horse's owner can change a catalog match." };
+  return { horse };
+}
+
+async function hipParentsMatch(horse: CatalogHorse, hipIndexId: string): Promise<HipWrite | { index: { id: string; sire_key: string; dam_key: string; sire: string; dam: string; registered_name?: string | null; foaling_year?: number | null } }> {
+  const named = await supabase.from("auction_hip_index").select("id,sire,dam,sire_key,dam_key,registered_name,foaling_year").eq("id", hipIndexId).maybeSingle();
+  const index = named.error
+    ? await supabase.from("auction_hip_index").select("id,sire,dam,sire_key,dam_key,foaling_year").eq("id", hipIndexId).maybeSingle()
+    : named;
+  if (index.error) return { ok: false, status: 503, error: "The catalog could not be saved." };
   if (!index.data) return { ok: false, status: 404, error: "That catalog hip is not on file." };
-  if (auctionNameKey(horse.data.sire) !== index.data.sire_key || auctionNameKey(horse.data.dam) !== index.data.dam_key)
+  const listed = listedHorse(index.data as { sire: string; dam: string; registered_name?: string | null; foaling_year?: number | null; sire_key: string; dam_key: string });
+  const sireKey = auctionNameKey(listed.sire) || index.data.sire_key;
+  const damKey = auctionNameKey(listed.dam) || index.data.dam_key;
+  if (auctionNameKey(horse.sire) !== sireKey || auctionNameKey(horse.dam) !== damKey)
     return { ok: false, status: 409, error: "That hip is not a sire and dam match for this horse." };
+  const hipYear = listed.foaling_year ?? index.data.foaling_year ?? null;
+  if (horse.year != null && hipYear != null && horse.year !== hipYear)
+    return { ok: false, status: 409, error: "That hip is not a sire and dam match for this horse." };
+  return { index: index.data };
+}
+
+async function writeHipStatus(
+  userId: string,
+  hipIndexId: string,
+  horseId: string,
+  status: CatalogMatchStatus,
+): Promise<HipWrite> {
   const existing = await supabase.from("auction_hip_suggestions").select("id").eq("hip_index_id", hipIndexId).eq("horse_id", horseId).maybeSingle();
-  const fields = { status: "confirmed", confirmed_by: userId, confirmed_at: new Date().toISOString() };
+  if (existing.error) return { ok: false, status: 503, error: "The catalog could not be saved." };
+  const fields =
+    status === "confirmed"
+      ? { status, confirmed_by: userId, confirmed_at: new Date().toISOString() }
+      : { status, confirmed_by: null, confirmed_at: null };
   const saved = existing.data
     ? await supabase.from("auction_hip_suggestions").update(fields).eq("id", existing.data.id)
     : await supabase.from("auction_hip_suggestions").insert({ hip_index_id: hipIndexId, horse_id: horseId, ...fields });
   if (saved.error) return { ok: false, status: 503, error: "The catalog could not be saved." };
-  return { ok: true };
+  return { ok: true, status };
+}
+
+export async function confirmHip(
+  userId: string,
+  hipIndexId: string,
+  horseId: string,
+  role?: string,
+): Promise<HipWrite> {
+  const managed = await requireManagedHorse(userId, role, horseId);
+  if (!("horse" in managed)) return managed;
+  const matched = await hipParentsMatch(managed.horse, hipIndexId);
+  if ("ok" in matched) return matched;
+  return writeHipStatus(userId, hipIndexId, horseId, "confirmed");
+}
+
+export async function dismissHip(
+  userId: string,
+  hipIndexId: string,
+  horseId: string,
+  role?: string,
+): Promise<HipWrite> {
+  const managed = await requireManagedHorse(userId, role, horseId);
+  if (!("horse" in managed)) return managed;
+  const index = await supabase.from("auction_hip_index").select("id").eq("id", hipIndexId).maybeSingle();
+  if (index.error) return { ok: false, status: 503, error: "The catalog could not be saved." };
+  if (!index.data) return { ok: false, status: 404, error: "That catalog hip is not on file." };
+  return writeHipStatus(userId, hipIndexId, horseId, "dismissed");
+}
+
+export async function unlinkHip(
+  userId: string,
+  hipIndexId: string,
+  horseId: string,
+  role?: string,
+): Promise<HipWrite> {
+  const managed = await requireManagedHorse(userId, role, horseId);
+  if (!("horse" in managed)) return managed;
+  const existing = await supabase.from("auction_hip_suggestions").select("id,status").eq("hip_index_id", hipIndexId).eq("horse_id", horseId).maybeSingle();
+  if (existing.error) return { ok: false, status: 503, error: "The catalog could not be saved." };
+  if (!existing.data) return { ok: true, status: "suggested" };
+  const saved = await supabase.from("auction_hip_suggestions").update({ status: "suggested", confirmed_by: null, confirmed_at: null }).eq("id", existing.data.id);
+  if (saved.error) return { ok: false, status: 503, error: "The catalog could not be saved." };
+  return { ok: true, status: "suggested" };
+}
+
+export type ConfirmedCatalogLink = {
+  hipIndexId: string;
+  catalogUrl: string;
+  hip: string;
+  saleName: string;
+  saleDate: string | null;
+  sire: string;
+  dam: string;
+  foalingYear: number | null;
+  consignor: string;
+  house: string;
+  fetchedAt: string;
+};
+
+export type ConfirmedCatalogPage = {
+  id: string;
+  horseId: string;
+  hipId: string;
+  hipIndexId: string;
+  hip: string;
+  sire: string;
+  dam: string;
+  foalingYear: number | null;
+  year: number | null;
+  saleName: string;
+  saleDate: string | null;
+  consignor?: string;
+  officialUrl: string | null;
+  officialCatalogUrl: string | null;
+  sale: { name: string; startDate: string | null; year: number | null } | null;
+  result: { status: string; price: number | null; currency: string; buyer: string; consignor: string } | null;
+  saleCompany: string;
+  sourceDate: string;
+  source: CatalogSourceLine;
+  status: "confirmed";
+  confirmationStatus: "confirmed";
+};
+
+export async function confirmedCatalogLinks(horseId: string): Promise<ConfirmedCatalogLink[]> {
+  const saved = await savedMatches(horseId);
+  const ids = saved.filter((row) => row.status === "confirmed").map((row) => row.hip_index_id);
+  const rows = await indexRowsById(ids);
+  return rows.map((row) => {
+    const horse = listedHorse(row);
+    return {
+      hipIndexId: row.id,
+      catalogUrl: row.catalog_url,
+      hip: row.hip,
+      saleName: row.sale_name,
+      saleDate: row.sale_date ? String(row.sale_date).slice(0, 10) : null,
+      sire: horse.sire,
+      dam: horse.dam,
+      foalingYear: horse.foaling_year,
+      consignor: row.consignor ?? "",
+      house: row.house,
+      fetchedAt: row.fetched_at ?? "",
+    };
+  });
+}
+
+function moneyValue(value: unknown): number | null {
+  if (value == null || value === "") return null;
+  const amount = Number(value);
+  return Number.isFinite(amount) ? amount : null;
+}
+
+/** Catalog cards for confirmed hips that do not already have a stored catalog page. Missing facts stay missing. */
+export async function confirmedCatalogPages(horseId: string, already: { urls: Set<string>; hips: Set<string> }): Promise<ConfirmedCatalogPage[]> {
+  const links = await confirmedCatalogLinks(horseId);
+  if (!links.length) return [];
+  const urls = links.map((link) => link.catalogUrl).filter((url) => url.startsWith("https://"));
+  const hips = urls.length
+    ? await supabase.from("auction_hips").select("id,hip,source_pdf_url,sale_id").in("source_pdf_url", urls).limit(50)
+    : { data: [], error: null };
+  const hipByUrl = new Map(((hips.data ?? []) as { id: string; hip: string; source_pdf_url: string; sale_id: string }[]).map((row) => [row.source_pdf_url, row]));
+  const hipIds = [...hipByUrl.values()].map((row) => row.id);
+  const history = hipIds.length
+    ? await supabase.from("sales_history").select("hip_id,status,price,currency,buyer,consignor").in("hip_id", hipIds).limit(50)
+    : { data: [], error: null };
+  const resultByHip = new Map(((history.data ?? []) as { hip_id: string; status: string; price?: unknown; currency?: string; buyer?: string; consignor?: string }[]).map((row) => [row.hip_id, row]));
+  const pages: ConfirmedCatalogPage[] = [];
+  for (const link of links) {
+    const url = link.catalogUrl.startsWith("https://") ? link.catalogUrl : "";
+    if ((url && already.urls.has(url)) || already.hips.has(link.hipIndexId)) continue;
+    const stored = url ? hipByUrl.get(url) : undefined;
+    if (stored && already.hips.has(stored.id)) continue;
+    const saleYear = link.saleDate ? Number(link.saleDate.slice(0, 4)) : null;
+    const provenance = sourceLine({
+      url,
+      house: link.house,
+      sale: link.saleName,
+      hip: link.hip,
+      saleDate: link.saleDate,
+      fetchedAt: link.fetchedAt,
+    });
+    const resultRow = stored ? resultByHip.get(stored.id) : undefined;
+    const page: ConfirmedCatalogPage = {
+      id: stored?.id ?? link.hipIndexId,
+      horseId,
+      hipId: stored?.id ?? link.hipIndexId,
+      hipIndexId: link.hipIndexId,
+      hip: link.hip,
+      sire: link.sire,
+      dam: link.dam,
+      foalingYear: link.foalingYear,
+      year: link.foalingYear,
+      saleName: link.saleName,
+      saleDate: link.saleDate,
+      officialUrl: url || null,
+      officialCatalogUrl: url || null,
+      sale: { name: link.saleName, startDate: link.saleDate, year: Number.isInteger(saleYear) ? saleYear : null },
+      result: resultRow
+        ? {
+            status: resultRow.status,
+            price: moneyValue(resultRow.price),
+            currency: resultRow.currency || "USD",
+            buyer: resultRow.buyer ?? "",
+            consignor: resultRow.consignor ?? "",
+          }
+        : null,
+      saleCompany: provenance.company,
+      sourceDate: provenance.sourceDate,
+      source: provenance,
+      status: "confirmed",
+      confirmationStatus: "confirmed",
+    };
+    if (link.consignor) page.consignor = link.consignor;
+    pages.push(page);
+  }
+  return pages;
+}
+
+export async function confirmedArchiveHipIds(horseId: string): Promise<string[]> {
+  const links = await confirmedCatalogLinks(horseId);
+  const urls = links.map((link) => link.catalogUrl).filter((url) => url.startsWith("https://"));
+  if (!urls.length) return [];
+  const hips = await supabase.from("auction_hips").select("id,source_pdf_url").in("source_pdf_url", urls).limit(50);
+  if (hips.error || !hips.data) return [];
+  return (hips.data as { id: string }[]).map((row) => row.id);
 }
 
 export type OpenResult =

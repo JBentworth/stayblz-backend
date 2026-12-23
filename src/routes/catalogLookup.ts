@@ -4,7 +4,7 @@ import { optionalAuth, requireAuth, requireRole, type AuthenticatedRequest } fro
 import { asyncRoute } from "../middleware/asyncRoute";
 import { authLimit } from "../middleware/authLimits";
 import { isUuid } from "../middleware/stable";
-import { catalogHipRecord, confirmHip, findIndexedHipId, openIndexedHip, refundPurchase } from "../lib/auction/catalogLookup";
+import { catalogHipRecord, confirmHip, dismissHip, findIndexedHipId, openIndexedHip, refundPurchase, unlinkHip } from "../lib/auction/catalogLookup";
 import { remember } from "../lib/freshCache";
 
 const readLimit = authLimit("catalog-lookup", 30, 60_000);
@@ -64,22 +64,77 @@ router.post(
   }),
 );
 
-/** POST /api/catalog-hips/:id/confirm { horseId } The owner accepts a suggested hip. Never automatic. */
+function caller(req: Request) {
+  return (req as AuthenticatedRequest).user;
+}
+
+async function hipFromParam(raw: string, res: Response): Promise<string | null> {
+  const hipId = await findIndexedHipId(raw);
+  if (!hipId) {
+    res.status(404).json({ error: "That catalog hip is not on file." });
+    return null;
+  }
+  return hipId;
+}
+
+/** POST /api/catalog-hips/:id/confirm { horseId } or { horseId, accept }. accept false dismisses the hip. */
 router.post(
   "/:id/confirm",
   requireAuth,
   asyncRoute(async (req: Request, res: Response) => {
-    const hipId = await findIndexedHipId(req.params.id);
-    if (!hipId) return res.status(404).json({ error: "That catalog hip is not on file." });
+    const hipId = await hipFromParam(req.params.id, res);
+    if (!hipId) return;
     const horseId = typeof req.body?.horseId === "string" ? req.body.horseId : "";
     if (!isUuid(horseId)) return res.status(400).json({ error: "Choose the horse this catalog belongs to." });
-    const saved = await confirmHip((req as AuthenticatedRequest).user.id, hipId, horseId);
+    const user = caller(req);
+    const accept = req.body?.accept;
+    const saved = accept === false
+      ? await dismissHip(user.id, hipId, horseId, user.role)
+      : await confirmHip(user.id, hipId, horseId, user.role);
     if (!saved.ok) return res.status(saved.status).json({ error: saved.error });
-    res.json({ hipIndexId: hipId, horseId, status: "confirmed" });
+    res.json({ hipIndexId: hipId, horseId, status: saved.status });
   }),
 );
 
 export default router;
+
+async function horseHipAction(
+  req: Request,
+  res: Response,
+  action: "confirm" | "dismiss" | "unlink",
+) {
+  if (!isUuid(req.params.horseId)) return res.status(404).json({ error: "That horse is not on file." });
+  const hipId = await hipFromParam(req.params.hipId, res);
+  if (!hipId) return;
+  const user = caller(req);
+  const saved =
+    action === "confirm"
+      ? await confirmHip(user.id, hipId, req.params.horseId, user.role)
+      : action === "dismiss"
+        ? await dismissHip(user.id, hipId, req.params.horseId, user.role)
+        : await unlinkHip(user.id, hipId, req.params.horseId, user.role);
+  if (!saved.ok) return res.status(saved.status).json({ error: saved.error });
+  res.json({ hipIndexId: hipId, horseId: req.params.horseId, status: saved.status });
+}
+
+/** Horse-scoped catalog match actions. Confirm attaches the hip to the profile. */
+export const horseCatalogConfirm = [
+  featureGate("catalogLookup"),
+  requireAuth,
+  asyncRoute(async (req: Request, res: Response) => horseHipAction(req, res, "confirm")),
+];
+
+export const horseCatalogDismiss = [
+  featureGate("catalogLookup"),
+  requireAuth,
+  asyncRoute(async (req: Request, res: Response) => horseHipAction(req, res, "dismiss")),
+];
+
+export const horseCatalogUnlink = [
+  featureGate("catalogLookup"),
+  requireAuth,
+  asyncRoute(async (req: Request, res: Response) => horseHipAction(req, res, "unlink")),
+];
 
 export const catalogRefund = [
   featureGate("catalogLookup"),
