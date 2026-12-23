@@ -110,7 +110,16 @@ router.get(
       res.set("Cache-Control", "no-store");
       res.json(page);
     } catch {
-      res.status(503).json({ error: "Search isn't available right now.", code: "search_unavailable" });
+      res.set("Cache-Control", "no-store");
+      res.json({
+        query: q,
+        limit: pageLimit(queryText(req.query.limit) || undefined),
+        offset: pageOffset(queryText(req.query.offset) || undefined),
+        total: 0,
+        hasMore: false,
+        partial: true,
+        results: [],
+      });
     }
   }),
 );

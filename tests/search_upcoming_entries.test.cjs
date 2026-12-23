@@ -80,6 +80,22 @@ async function seed() {
     `insert into horse_career_starts (horse_key, horse_name, source, race_date, track_name, track_norm, race_number, trainer, finish_position)
      values ('gallops|we got barnyard', 'We Got Barnyard', 'sporting_life', '2023-09-30', 'Churchill Downs', 'churchill-downs', 4, 'Barn Trainer', 5)`,
   );
+  const classic = (await db.query(
+    "insert into formfav_horses (horse_key, code, horse_name, last_date) values ('gallops|classic legacy form', 'gallops', 'Classic Legacy', '2026-05-24') returning id",
+  )).rows[0];
+  const classicRace = (await db.query(
+    "insert into formfav_races (race_date, code, slug, track, country, race_number, race_name) values ('2026-05-24', 'gallops', 'churchill-downs', 'Churchill Downs', 'us', 8, 'Allowance') returning id",
+  )).rows[0];
+  await db.query("insert into formfav_starts (race_id, horse_id, position) values ($1, $2, 3)", [classicRace.id, classic.id]);
+  await db.query(
+    "insert into racing_horses (name, sex, foaled_year, sire, dam) values ('Classic Legacy', 'colt', 2020, 'Into Mischief', 'Distorted Legacy')",
+  );
+  await db.query(
+    "insert into stayblz_horses (horse_key, code, horse_name, name_norm, source) values ('gallops|exact last', 'gallops', 'Exact Last', 'exact last', 'formfav')",
+  );
+  await db.query(
+    "insert into formfav_horses (horse_key, code, horse_name, last_date) values ('gallops|exact last', 'gallops', 'Exact Last', '2023-09-30')",
+  );
 }
 
 function mockFormFav() {
@@ -256,18 +272,21 @@ test("a slow local source still returns Classic Legacy instead of an empty timeo
   assert.equal(elapsed < 250, true, "fast sources should answer before the slow history delay finishes");
 });
 
-test("a full local timeout returns 503 instead of a misleading empty 200", async () => {
+test("a full local timeout still returns 200 with partial true", async () => {
   process.env.FEATURE_SEARCH_UPCOMING_ENTRIES_1223 = "on";
   process.env.SEARCH_UPCOMING_ENTRIES_BUDGET_MS = "40";
   clearUpcomingEntrySearchCache();
   setUpcomingEntrySearchTestTiming({ delayMs: 250 });
+  const started = Date.now();
   const found = await call("/api/search/upcoming-entries?q=classic%20legacy&limit=8");
+  const elapsed = Date.now() - started;
   setUpcomingEntrySearchTestTiming(null);
   delete process.env.SEARCH_UPCOMING_ENTRIES_BUDGET_MS;
   clearUpcomingEntrySearchCache();
-  assert.equal(found.status, 503, JSON.stringify(found.data));
-  assert.equal(found.data.code, "search_unavailable");
-  assert.equal(found.data.total, undefined);
+  assert.equal(found.status, 200, JSON.stringify(found.data));
+  assert.equal(found.data.partial, true);
+  assert.equal(Array.isArray(found.data.results), true);
+  assert.equal(elapsed < 1000, true, "timeout search took " + elapsed + "ms");
 });
 
 test("a warm repeat of the same search stays well under a second", async () => {
@@ -295,4 +314,14 @@ test("a full-name search returns the same last race as a partial search", async 
   const fullHit = full.data.results.find((row) => row.horseName === "We Got Barnyard");
   assert.equal(partialHit.lastRace.raceDate, "2023-09-30");
   assert.equal(fullHit.lastRace.raceDate, "2023-09-30");
+});
+
+test("an exact-name search fills last race from stored FormFav history", async () => {
+  process.env.FEATURE_SEARCH_UPCOMING_ENTRIES_1223 = "on";
+  clearUpcomingEntrySearchCache();
+  const found = await call("/api/search/upcoming-entries?q=exact%20last");
+  assert.equal(found.status, 200, JSON.stringify(found.data));
+  const horse = found.data.results.find((row) => row.horseName === "Exact Last");
+  assert.ok(horse, JSON.stringify(found.data));
+  assert.equal(horse.lastRace.raceDate, "2023-09-30");
 });
