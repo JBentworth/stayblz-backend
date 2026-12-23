@@ -62,6 +62,7 @@ import adminBillingRoutes from "./routes/adminBilling";
 import stallionRoutes from "./routes/stallions";
 import publicStallionRoutes from "./routes/stallionsPublic";
 import publicMarketplaceRoutes from "./routes/marketplacePublic";
+import marketplaceShareRoutes from "./routes/marketplaceShare";
 import publicPostRoutes from "./routes/publicPosts";
 import publicHorseRoutes, { horsePage, racingHorseHistory, racingHorseHistoryBackfill, racingHorseShare, sendBrand } from "./routes/publicHorses";
 import dashboardGrowthRoutes from "./routes/dashboardGrowth";
@@ -305,8 +306,10 @@ app.get("/api/public/racing/horses/:id/sales-history", ...horseSalesHistory);
 app.get("/api/public/racing/horses/:id/catalog-pages", ...horseCatalogPages);
 // Stayblz Stallions: the public directory and pages (before the other public routes), and the signed-in side.
 app.use("/api/public/stallions", publicStallionRoutes);
-// Marketplace cards without anything about the seller; the marketplace itself needs sign-in.
+// Marketplace cards without anything about the seller; one listing's public details for share pages.
 app.use("/api/public/marketplace", publicMarketplaceRoutes);
+// Facebook / social Open Graph HTML for a public listing. The marketplace itself still needs sign-in.
+app.use("/api/share", marketplaceShareRoutes);
 // Community posts the author has opened to the web (share links). Private posts stay 404.
 app.use("/api/public/posts", publicPostRoutes);
 // Public horse cards (stable horses, racing horses, and Virtual Stable race-data horses) and the unfurl image.

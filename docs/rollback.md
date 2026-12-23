@@ -1,3 +1,9 @@
+# Marketplace Facebook Share Pack (Phase 1)
+
+Pre-merge `main` is `fc1301f7fd1a032271197055447d4de5eea1afd7`. Signed-out visitors can read an active listing at `GET /api/public/marketplace/listings/:id`. `GET /api/share/marketplace/:id` returns Open Graph HTML for Facebook and other crawlers, then sends a person to `https://stayblz-app.com/marketplace/:id`. Seller email, phone, billing, documents, and account id stay off those answers. Browse, inquiries, saves, and edits stay signed in. No migration.
+
+To roll this back, deploy `fc1301f7fd1a032271197055447d4de5eea1afd7`.
+
 # Add Horse AI Fill About descriptions
 
 Pre-merge `main` is `35c32ee358bc2bb2f5c2f08cbed684466a3c672c`. `POST /api/horses/ai-fill` keeps a verified About bio up to 1,200 characters. A longer bio is trimmed at a sentence or whole word, never mid-word. The prompt asks for a 2 to 4 sentence racing and pedigree write-up from verified facts only. The saved horse `description` column already allows 4,000 characters. No migration.
