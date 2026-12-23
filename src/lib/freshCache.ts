@@ -56,7 +56,8 @@ function start<T>(key: string, load: () => Promise<T>): Promise<T> {
   if (running) return running;
   const work = load().then(
     (value) => {
-      keep(key, value);
+      // A write may have dropped this key while the load was in flight. Do not put the older answer back.
+      if (inflight.get(key) === work) keep(key, value);
       return value;
     },
     (error) => {
@@ -65,8 +66,12 @@ function start<T>(key: string, load: () => Promise<T>): Promise<T> {
   );
   inflight.set(key, work);
   work.then(
-    () => inflight.delete(key),
-    () => inflight.delete(key),
+    () => {
+      if (inflight.get(key) === work) inflight.delete(key);
+    },
+    () => {
+      if (inflight.get(key) === work) inflight.delete(key);
+    },
   );
   return work;
 }
@@ -120,6 +125,9 @@ export function clearFreshCache() {
 export function dropFreshPrefix(prefix: string) {
   for (const key of [...slots.keys()]) {
     if (key.startsWith(prefix)) slots.delete(key);
+  }
+  for (const key of [...inflight.keys()]) {
+    if (key.startsWith(prefix)) inflight.delete(key);
   }
 }
 

@@ -1,3 +1,9 @@
+# Auction sale and hip page read speed
+
+Pre-merge `main` is `213a802984a06792c6970acc5ff314db6661cc55`. `GET /api/auction/sales/:id` and `GET /api/auction/sales/:id/hips` coalesce identical reads, cache every hip page, and drop those caches after a catalog write. The hip list still returns the same fields. No migration.
+
+To roll this back, deploy `213a802984a06792c6970acc5ff314db6661cc55`.
+
 # Horse profile sale catalog match confirm, dismiss, and linking
 
 Pre-merge `main` on 2026-12-23 was `f148f2dc55408fa06dd5d112c13478d4a9fd778e`. Confirming a catalog hip now checks that the caller owns that horse id, or is an admin or superadmin. `POST /api/catalog-hips/:id/confirm` still accepts `{ horseId }` and also `{ horseId, accept: false }` to dismiss. Horse-scoped routes are `POST /api/horses/:horseId/catalog-hips/:hipId/confirm`, `.../dismiss`, `.../unlink`, and `DELETE /api/horses/:horseId/catalog-hips/:hipId`. Dismissed hips stay out of active suggestions. The owner can read them in `dismissed`, or with `?includeDismissed=1`. A confirmed hip appears on `GET /api/horses/:id/catalog-pages` with the sale facts that are on file. Migration `migrations/202612290012_catalog_hip_suggestion_horse.sql` drops the racing-horse-only foreign key on `auction_hip_suggestions.horse_id` so a community horse id can be saved. Deploy does not apply it. Apply it with Actions → "Apply catalog hip suggestion horse migration". Until it is applied, confirming a racing horse still saves, and confirming a community horse fails in the database.

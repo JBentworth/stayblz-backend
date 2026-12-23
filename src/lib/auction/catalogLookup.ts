@@ -16,6 +16,7 @@ import { catalogDate, pedigreeFrom, sourceLabel, type BuiltCatalog } from "./cat
 import type { CatalogSource } from "./catalogPage";
 import { breedForHouse, isQhHouse, qhHouseName, qhSlug, qhWebsite } from "./qhHouses";
 import { builtQhForRow } from "./qhIndex";
+import { dropAuctionSaleReads } from "./saleCache";
 import { applyHorseName, loadOwnCatalogPage, serveStoredCatalog } from "./catalogBuilt";
 import { horseRole } from "../communityHorses";
 import { roleRank } from "../accounts";
@@ -1052,6 +1053,7 @@ async function ensureHip(row: IndexRow, saleId: string): Promise<string | null> 
     consignor: row.consignor,
     source_pdf_url: row.catalog_url,
   }).select("id").single();
+  if (inserted.data?.id) dropAuctionSaleReads(saleId);
   return (inserted.data?.id as string) ?? null;
 }
 
