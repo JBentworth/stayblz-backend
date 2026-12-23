@@ -1,0 +1,55 @@
+# Turns upcoming-entry horse search off.
+# A push to main that changes this file runs it once, because this environment cannot dispatch workflows.
+# Later runs stay manual. Changes only FEATURE_SEARCH_UPCOMING_ENTRIES_1223. Secrets are never printed.
+name: Turn off upcoming-entry search
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/search-upcoming-entries-flag-off.yml
+
+concurrency:
+  group: search-upcoming-entries-flag
+  cancel-in-progress: false
+
+jobs:
+  flag:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Set FEATURE_SEARCH_UPCOMING_ENTRIES_1223 off and reload
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ${{ secrets.EC2_USER }}
+          key: ${{ secrets.EC2_SSH_KEY }}
+          command_timeout: 5m
+          script: |
+            set -eu
+            cd ~/stayblz-backend
+            if [ ! -f .env ]; then
+              echo "The server .env is missing."
+              exit 1
+            fi
+            umask 077
+            cp .env ".env.before-search-upcoming-entries-off-$(date -u +%Y%m%d%H%M%S)"
+            key=FEATURE_SEARCH_UPCOMING_ENTRIES_1223
+            if grep -q "^${key}=" .env; then
+              sed -i "s/^${key}=.*/${key}=off/" .env
+            else
+              printf '\n%s=off\n' "$key" >> .env
+            fi
+            grep -q '^FEATURE_SEARCH_UPCOMING_ENTRIES_1223=off$' .env
+            export RENDER_GIT_COMMIT=$(git rev-parse HEAD)
+            pm2 reload ecosystem.config.cjs --update-env
+            pm2 save
+            for i in 1 2 3 4 5 6 7 8 9 10; do
+              if curl -fsS localhost:4000/api/health >/dev/null; then break; fi
+              sleep 3
+            done
+            curl -fsS localhost:4000/api/health >/dev/null
+            features=$(curl -fsS localhost:4000/api/features)
+            echo "$features" | tr ',' '\n' | grep searchUpcomingEntries1223 || true
+            echo "$features" | grep -q '"searchUpcomingEntries1223":false'
