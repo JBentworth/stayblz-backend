@@ -1,8 +1,8 @@
 # Stayblz AI listing and update writer
 
-Pre-merge `main` is `83ec5da60c86acf7cc01f6b6aaa987b15920d2c3`. `POST /api/ai/listing` keeps a visible horse's saved record and also uses typed `horse`, `sire`, and `dam` when those fields are sent. A missing or non-visible `horseId` falls back to the typed horse name. `kind: "update"` writes a Feed or owner update. Listing and Feed drafts stay within 2,000 characters. No migration.
+Pre-merge `main` is `054d457602128d30f8291a23fe463313c0c669cd`. `POST /api/ai/listing` keeps a visible horse's saved record and also uses typed `horse`, `sire`, and `dam` when those fields are sent. A missing or non-visible `horseId` falls back to the typed horse name. `kind: "update"` writes a Feed or owner update. Listing and Feed drafts stay within 2,000 characters. No migration.
 
-To roll this back, deploy `83ec5da60c86acf7cc01f6b6aaa987b15920d2c3`.
+To roll this back, deploy `054d457602128d30f8291a23fe463313c0c669cd`.
 
 # Gemini career-history parser and retry
 
