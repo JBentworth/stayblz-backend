@@ -31,11 +31,14 @@ const ann = "a1111111-1111-4111-8111-111111111111";
 const ben = "b2222222-2222-4222-8222-222222222222";
 const cam = "c3333333-3333-4333-8333-333333333333";
 
-function geminiBody(payload, grounded = true) {
+function geminiBody(payload, grounded = true, thought = false) {
+  const parts = [];
+  if (thought) parts.push({ thought: true, text: "Searching public pages for {Perfect Practice}." });
+  parts.push({ text: typeof payload === "string" ? payload : JSON.stringify(payload) });
   return {
     candidates: [
       {
-        content: { parts: [{ text: JSON.stringify(payload) }] },
+        content: { parts },
         groundingMetadata: grounded
           ? {
               webSearchQueries: ["Perfect Practice One Famous Eagle"],
@@ -84,6 +87,9 @@ describe("horse AI Fill", { concurrency: 1 }, () => {
   let geminiPayload = registeredProfile;
   let geminiGrounded = true;
   let geminiStatus = 200;
+  let geminiThought = false;
+  let geminiHang = false;
+  let geminiRejectThinking = false;
   const originalFetch = global.fetch;
 
   before(async () => {
@@ -95,14 +101,33 @@ describe("horse AI Fill", { concurrency: 1 }, () => {
         assert.equal(init.headers["x-goog-api-key"], "test-gemini-key");
         const body = JSON.parse(String(init.body ?? "{}"));
         assert.deepEqual(body.tools, [{ google_search: {} }]);
-        assert.equal(body.generationConfig.thinkingConfig.thinkingLevel, "LOW");
+        if (geminiHang) {
+          await new Promise((_, reject) => {
+            const fail = () => {
+              const error = new Error("aborted");
+              error.name = "AbortError";
+              reject(error);
+            };
+            if (init.signal?.aborted) fail();
+            else init.signal?.addEventListener("abort", fail, { once: true });
+          });
+        }
+        if (geminiRejectThinking && body.generationConfig?.thinkingConfig) {
+          return new Response(JSON.stringify({ error: { message: "invalid thinkingConfig" } }), {
+            status: 400,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        if (body.generationConfig?.thinkingConfig) {
+          assert.equal(body.generationConfig.thinkingConfig.thinkingLevel, "LOW");
+        }
         if (geminiStatus !== 200) {
           return new Response(JSON.stringify({ error: { message: "unavailable" } }), {
             status: geminiStatus,
             headers: { "content-type": "application/json" },
           });
         }
-        return new Response(JSON.stringify(geminiBody(geminiPayload, geminiGrounded)), {
+        return new Response(JSON.stringify(geminiBody(geminiPayload, geminiGrounded, geminiThought)), {
           status: 200,
           headers: { "content-type": "application/json" },
         });
@@ -144,6 +169,9 @@ describe("horse AI Fill", { concurrency: 1 }, () => {
     delete process.env.HORSE_AI_FILL_USER_DAILY_CAP;
     delete process.env.HORSE_AI_FILL_GEMINI_DAILY_CAP;
     delete process.env.STAYBLZ_AI_COMPLIMENTARY_EMAILS;
+    geminiHang = false;
+    geminiThought = false;
+    geminiRejectThinking = false;
     for (const session of [unpaid, payer, guest]) auth.destroySession(session);
     if (server) await new Promise((resolve) => server.close(resolve));
     if (database) await database.close();
@@ -213,6 +241,37 @@ describe("horse AI Fill", { concurrency: 1 }, () => {
       ["https://www.aqha.com/warriors-reward"],
     );
     assert.equal(apostrophe.name, "Warrior's Reward");
+    assert.equal(horseNamesMatch("One Famous Eagle (USA)", "One Famous Eagle"), true);
+    const suffixed = parseRegisteredAiFill(
+      { ...registeredProfile, name: "Perfect Practice (TX)", sire: "One Famous Eagle (USA)" },
+      parsed.value,
+      ["https://www.aqha.com/perfect-practice"],
+    );
+    assert.equal(suffixed.dam, "Cashing In");
+    const nested = parseRegisteredAiFill(
+      { profile: registeredProfile },
+      parsed.value,
+      ["https://www.aqha.com/perfect-practice"],
+    );
+    assert.equal(nested.breed, "Quarter Horse");
+    const thoughtThenJson = parseRegisteredAiFill(
+      'Searching public pages for {Perfect Practice}.\n' + JSON.stringify(registeredProfile),
+      parsed.value,
+      ["https://www.aqha.com/perfect-practice"],
+    );
+    assert.equal(thoughtThenJson.foaledYear, 2018);
+    const trailing = parseRegisteredAiFill(
+      JSON.stringify(registeredProfile).replace(/}$/, ",}"),
+      parsed.value,
+      ["https://www.aqha.com/perfect-practice"],
+    );
+    assert.equal(trailing.color, "Sorrel");
+    const dated = parseRegisteredAiFill(
+      { ...registeredProfile, foaledYear: "2018-04-12" },
+      parsed.value,
+      ["https://www.aqha.com/perfect-practice"],
+    );
+    assert.equal(dated.foaledYear, 2018);
   });
 
   test("registered mode needs a name and sire, unregistered mode needs a sire and dam", () => {
@@ -355,13 +414,16 @@ describe("horse AI Fill", { concurrency: 1 }, () => {
     geminiPayload = registeredProfile;
     geminiGrounded = false;
     resetHorseAiFillSpendForTests();
+    const beforeUngrounded = (await charges()).length;
     const fill = await post("/api/horses/ai-fill", payer, { name: "Ghost Horse", sire: "One Famous Eagle" });
     assert.equal(fill.status, 200, JSON.stringify(fill.data));
     assert.equal(fill.data.matched, false);
     assert.equal(fill.data.profile.breed, null);
     assert.equal(fill.data.profile.dam, null);
     assert.equal(fill.data.profile.sex, null);
+    assert.equal(fill.data.billing.billed, false);
     assert.equal(geminiCalls, 1);
+    assert.equal((await charges()).length, beforeUngrounded);
     geminiGrounded = true;
   });
 
@@ -419,5 +481,91 @@ describe("horse AI Fill", { concurrency: 1 }, () => {
     assert.match(providerCap.data.note, /today/);
     assert.equal(geminiCalls, 0);
     delete process.env.HORSE_AI_FILL_GEMINI_DAILY_CAP;
+  });
+
+  test("thought parts, nested JSON, and a country suffix still fill verified fields", async () => {
+    process.env.FEATURE_HORSE_AI_FILL = "on";
+    geminiCalls = 0;
+    geminiThought = true;
+    geminiPayload = {
+      profile: { ...registeredProfile, name: "Perfect Practice (TX)", sire: "One Famous Eagle (USA)" },
+    };
+    geminiGrounded = true;
+    resetHorseAiFillSpendForTests();
+    const fill = await post("/api/horses/ai-fill", payer, { name: "Perfect Practice", sire: "One Famous Eagle" });
+    assert.equal(fill.status, 200, JSON.stringify(fill.data));
+    assert.equal(fill.data.matched, true);
+    assert.equal(fill.data.profile.dam, "Cashing In");
+    assert.equal(fill.data.profile.breed, "Quarter Horse");
+    assert.equal(fill.data.billing.billed, true);
+    assert.equal(geminiCalls, 1);
+    geminiThought = false;
+    geminiPayload = registeredProfile;
+  });
+
+  test("a hanging Gemini call is aborted and is not billed", async () => {
+    process.env.FEATURE_HORSE_AI_FILL = "on";
+    geminiCalls = 0;
+    geminiHang = true;
+    process.env.HORSE_AI_FILL_GEMINI_TIMEOUT_MS = "200";
+    resetHorseAiFillSpendForTests();
+    const before = (await charges()).length;
+    const started = Date.now();
+    const fill = await post("/api/horses/ai-fill", payer, { name: "Perfect Practice", sire: "One Famous Eagle" });
+    assert.equal(fill.status, 200, JSON.stringify(fill.data));
+    assert.equal(fill.data.matched, false);
+    assert.equal(fill.data.billing.billed, false);
+    assert.match(fill.data.note, /could not finish/);
+    assert.equal((await charges()).length, before);
+    assert.equal(Date.now() - started < 4_000, true);
+    geminiHang = false;
+    process.env.HORSE_AI_FILL_GEMINI_TIMEOUT_MS = "5000";
+  });
+
+  test("a 400 on thinkingConfig retries once without thinking and still fills", async () => {
+    process.env.FEATURE_HORSE_AI_FILL = "on";
+    geminiCalls = 0;
+    geminiRejectThinking = true;
+    geminiPayload = registeredProfile;
+    geminiGrounded = true;
+    resetHorseAiFillSpendForTests();
+    const fill = await post("/api/horses/ai-fill", payer, { name: "Perfect Practice", sire: "One Famous Eagle" });
+    assert.equal(fill.status, 200, JSON.stringify(fill.data));
+    assert.equal(fill.data.matched, true);
+    assert.equal(fill.data.profile.dam, "Cashing In");
+    assert.equal(geminiCalls, 2);
+    geminiRejectThinking = false;
+  });
+
+  test("a lookup that verifies no extra fields is not billed", async () => {
+    process.env.FEATURE_HORSE_AI_FILL = "on";
+    geminiCalls = 0;
+    geminiPayload = {
+      name: "Perfect Practice",
+      sire: "One Famous Eagle",
+      breed: null,
+      sex: null,
+      foaledYear: null,
+      color: null,
+      dam: null,
+      damSire: null,
+      status: null,
+      trainer: null,
+      location: null,
+      stateBred: null,
+      inFoalTo: null,
+      coverDate: null,
+      description: null,
+    };
+    geminiGrounded = true;
+    resetHorseAiFillSpendForTests();
+    const before = (await charges()).length;
+    const fill = await post("/api/horses/ai-fill", payer, { name: "Perfect Practice", sire: "One Famous Eagle" });
+    assert.equal(fill.status, 200, JSON.stringify(fill.data));
+    assert.equal(fill.data.matched, true);
+    assert.deepEqual(fill.data.filledFields, []);
+    assert.equal(fill.data.billing.billed, false);
+    assert.equal((await charges()).length, before);
+    geminiPayload = registeredProfile;
   });
 });
