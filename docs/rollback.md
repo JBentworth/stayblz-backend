@@ -633,7 +633,7 @@ Migration `migrations/202612260010_sale_shortlist_workbooks.sql` is not applied.
 
 # Bank linking
 
-`FEATURE_BANK_LINK` is off unless it is exactly `on`. Missing, empty, `ON`, or `true` leaves it off. `GET /api/features` reports `bankLink`. While it is off, `/api/workspace/billing/bank` answers 404. The Plaid webhook at `POST /api/plaid/webhook` answers `{ received: true, ignored: "off" }` and does not sync. Owners and managers are the only roles that can see a stable's bank when the flag is on. Members get 403.
+`FEATURE_BANK_LINK` is off unless it is exactly `on`. Missing, empty, `ON`, or `true` leaves it off. `GET /api/features` reports `bankLink`. While it is off, `/api/workspace/billing/bank` answers 404. The Plaid webhook at `POST /api/plaid/webhook` answers `{ received: true, ignored: "off" }` and does not sync. Owners and managers are the only roles that can see a stable's bank when the flag is on. Members get 403. Turn the flag on or off by hand with Actions → "Toggle Bank Link (Plaid) Feature Flag" (`.github/workflows/toggle-bank-link.yml`). The default run is `status`, which prints whether the Plaid and bank-token settings are set and does not change `.env`. Turning the flag on is refused when `PLAID_CLIENT_ID`, `PLAID_SECRET`, or `BANK_TOKEN_ENC_KEY` is missing. The workflow never prints secret values.
 
 The access token is encrypted with AES-GCM. The key is `BANK_TOKEN_ENC_KEY` (32 bytes, base64) from the environment. Plaid uses `PLAID_CLIENT_ID`, `PLAID_SECRET`, `PLAID_ENV` (sandbox when unset), and `PLAID_WEBHOOK_URL`. None of those values belong in the repo. The token is never returned to the browser and is not written to the log.
 
