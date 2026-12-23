@@ -89,7 +89,7 @@ const SOURCE_LIMIT = 50;
 const DEFAULT_LIMIT = 8;
 const MAX_LIMIT = 50;
 const TIMEOUT_MS = 2_500;
-const HARD_CAP_MS = 8_000;
+const HARD_CAP_MS = 3_000;
 const SLOW_GRACE_MS = 200;
 const FORMFAV_CACHE_MS = 7 * 24 * 60 * 60_000;
 const AHEAD_CACHE_MS = 30_000;
@@ -117,6 +117,14 @@ function fold(value: string) {
 
 function bareName(value: string) {
   return fold(value).replace(/\s*\([a-z]{2,3}\)\s*$/i, "").trim();
+}
+
+function mergeKey(code: SearchCode, horseName: string) {
+  return `${code}|${bareName(horseName) || fold(horseName)}`;
+}
+
+function knownAge(value: number | null) {
+  return value !== null && value >= 1 && value <= 30 ? value : null;
 }
 
 function text(value: unknown, max = 120): string | null {
@@ -157,8 +165,11 @@ function foalYearFrom(age: number | null, raceDate: string | null, explicit: num
 }
 
 function ageFrom(foalYear: number | null, storedAge: number | null) {
-  if (foalYear) return Math.max(0, new Date().getUTCFullYear() - foalYear);
-  return storedAge;
+  if (foalYear) {
+    const age = new Date().getUTCFullYear() - foalYear;
+    return age >= 1 && age <= 30 ? age : null;
+  }
+  return knownAge(storedAge);
 }
 
 export function nameMatches(horseName: string, query: string) {
@@ -178,7 +189,7 @@ function whenOf(raceDate: string | null): SearchWhen {
 }
 
 function raceKey(hit: RawHit) {
-  return [hit.horseKey, hit.raceDate ?? "", fold(hit.track ?? ""), hit.raceNumber ?? ""].join("|");
+  return [mergeKey(hit.code, hit.horseName), hit.raceDate ?? "", fold(hit.track ?? ""), hit.raceNumber ?? ""].join("|");
 }
 
 function sortRaces(hits: RawHit[]) {
@@ -269,10 +280,10 @@ function makeHit(input: {
   externalId?: string | null;
 }): RawHit {
   const code = codeOf(input.code);
-  const age = input.age ?? null;
+  const age = knownAge(input.age ?? null);
   return {
     horseName: input.horseName,
-    horseKey: horseKey(input.horseName, code),
+    horseKey: mergeKey(code, input.horseName),
     code,
     track: input.track,
     raceDate: input.raceDate,
@@ -302,8 +313,8 @@ function pick(current: string | null, next: string | null) {
 
 async function findStayblzHorse(input: StayblzHorseInput) {
   const code = codeOf(input.code);
-  const nameNorm = fold(input.horseName);
-  const key = horseKey(input.horseName, code);
+  const nameNorm = bareName(input.horseName) || fold(input.horseName);
+  const key = mergeKey(code, input.horseName);
   if (input.externalId) {
     const byExternal = await quiet<Row>(() =>
       supabase.from("stayblz_horses").select("*").eq("source", input.source).eq("external_id", input.externalId).maybeSingle(),
@@ -323,8 +334,8 @@ export async function ensureStayblzHorse(input: StayblzHorseInput) {
   const horseName = text(input.horseName, 120);
   if (!horseName || !searchUpcomingEntries1223On()) return null;
   const code = codeOf(input.code);
-  const nameNorm = fold(horseName);
-  const key = horseKey(horseName, code);
+  const nameNorm = bareName(horseName) || fold(horseName);
+  const key = mergeKey(code, horseName);
   const now = new Date().toISOString();
   const existing = await findStayblzHorse({ ...input, horseName, code });
   const patch = {
@@ -367,7 +378,7 @@ export async function ensureStayblzHorse(input: StayblzHorseInput) {
 }
 
 export async function readStayblzHorse(code: string, name: string) {
-  const key = horseKey(name, codeOf(code));
+  const key = mergeKey(codeOf(code), name);
   return quiet<Row>(() => supabase.from("stayblz_horses").select("horse_key,horse_name,code,trainer,external_id").eq("horse_key", key).maybeSingle());
 }
 
@@ -837,9 +848,10 @@ function groupHorses(hits: RawHit[]): SearchHorse[] {
   const today = todayUtc();
   const byKey = new Map<string, RawHit[]>();
   for (const hit of hits) {
-    const list = byKey.get(hit.horseKey) ?? [];
+    const key = mergeKey(hit.code, hit.horseName);
+    const list = byKey.get(key) ?? [];
     list.push(hit);
-    byKey.set(hit.horseKey, list);
+    byKey.set(key, list);
   }
   const horses: SearchHorse[] = [];
   for (const group of byKey.values()) {
@@ -865,7 +877,7 @@ function groupHorses(hits: RawHit[]): SearchHorse[] {
     const code = ordered[0].code;
     horses.push({
       horseName,
-      horseKey: ordered[0].horseKey,
+      horseKey: mergeKey(code, horseName),
       code,
       sex,
       foalYear,
@@ -877,9 +889,9 @@ function groupHorses(hits: RawHit[]): SearchHorse[] {
       lastRace: toRace(past[0]),
       when: next ? "Entered" : "Ran",
       isFollowed: false,
-      profilePath: `/h/${encodeURIComponent(ordered[0].horseKey)}`,
-      historyPath: `/api/public/racing-horses/history?code=${code}&name=${encodeURIComponent(horseName)}`,
-      follow: { source: "formfav", formfavName: horseName, formfavCode: code },
+      profilePath: `/h/${encodeURIComponent(mergeKey(code, horseName))}`,
+      historyPath: `/api/public/racing-horses/history?code=${code}&name=${encodeURIComponent(next?.horseName ?? past[0]?.horseName ?? horseName)}`,
+      follow: { source: "formfav", formfavName: next?.horseName ?? past[0]?.horseName ?? horseName, formfavCode: code },
     });
   }
   return horses.sort((a, b) => {
@@ -893,41 +905,113 @@ function groupHorses(hits: RawHit[]): SearchHorse[] {
 
 async function enrichHorses(horses: SearchHorse[]) {
   if (!horses.length) return horses;
-  const keys = horses.map((horse) => horse.horseKey);
-  const names = horses.map((horse) => horse.horseName);
-  const [saved, profiles, racing] = await Promise.all([
+  const keys = [...new Set(horses.flatMap((horse) => [horse.horseKey, horseKey(horse.horseName, horse.code)]))];
+  const names = [...new Set(horses.flatMap((horse) => [horse.horseName, bareName(horse.horseName)]))];
+  const [saved, profiles, racing, entries] = await Promise.all([
     quiet<Row[]>(() => supabase.from("stayblz_horses").select("horse_key,horse_name,sex,foaled_year,sire,dam,trainer").in("horse_key", keys).limit(MAX_LIMIT)),
     quiet<Row[]>(() => supabase.from("formfav_horse_profiles").select("horse_key,horse_name,sex,sire,dam").in("horse_key", keys).limit(MAX_LIMIT)),
     quiet<Row[]>(() => supabase.from("racing_horses").select("name,sex,foaled_year,sire,dam").in("name", names).limit(MAX_LIMIT)),
+    quiet<Row[]>(() => supabase.from("formfav_entries").select("horse_key,horse_name,sex,age,sire,dam,race_date").in("horse_key", keys).limit(MAX_LIMIT)),
   ]);
-  const savedByKey = new Map((saved ?? []).map((row) => [String(row.horse_key), row]));
-  const profileByKey = new Map((profiles ?? []).map((row) => [String(row.horse_key), row]));
-  const racingByName = new Map((racing ?? []).map((row) => [fold(String(row.name ?? "")), row]));
+  const byBare = (rows: Row[] | null, nameKey: string) => {
+    const map = new Map<string, Row>();
+    for (const row of rows ?? []) {
+      const name = text(row[nameKey]) ?? text(row.horse_name) ?? text(row.name);
+      if (!name) continue;
+      map.set(bareName(name), row);
+    }
+    return map;
+  };
+  const savedByName = byBare(saved, "horse_name");
+  const profileByName = byBare(profiles, "horse_name");
+  const racingByName = byBare(racing, "name");
+  const entryByName = byBare(entries, "horse_name");
   return horses.map((horse) => {
-    const local = savedByKey.get(horse.horseKey);
-    const profile = profileByKey.get(horse.horseKey);
-    const racingHorse = racingByName.get(fold(horse.horseName));
-    const foalYear = horse.foalYear ?? yearOf(local?.foaled_year) ?? yearOf(racingHorse?.foaled_year);
+    const bare = bareName(horse.horseName);
+    const local = savedByName.get(bare);
+    const profile = profileByName.get(bare);
+    const racingHorse = racingByName.get(bare);
+    const entry = entryByName.get(bare);
+    const foalYear =
+      horse.foalYear ??
+      yearOf(local?.foaled_year) ??
+      yearOf(racingHorse?.foaled_year) ??
+      foalYearFrom(knownAge(int(entry?.age)), day(entry?.race_date), null);
     return {
       ...horse,
-      horseName: richerName(horse.horseName, text(local?.horse_name) ?? text(profile?.horse_name) ?? horse.horseName),
-      sex: horse.sex ?? text(local?.sex, 40) ?? text(profile?.sex, 40) ?? text(racingHorse?.sex, 40),
+      horseName: richerName(horse.horseName, text(local?.horse_name) ?? text(profile?.horse_name) ?? text(entry?.horse_name) ?? horse.horseName),
+      sex: horse.sex ?? text(local?.sex, 40) ?? text(profile?.sex, 40) ?? text(racingHorse?.sex, 40) ?? text(entry?.sex, 40),
       foalYear,
-      age: ageFrom(foalYear, horse.age),
-      sire: horse.sire ?? text(local?.sire) ?? text(profile?.sire) ?? text(racingHorse?.sire),
-      dam: horse.dam ?? text(local?.dam) ?? text(profile?.dam) ?? text(racingHorse?.dam),
+      age: ageFrom(foalYear, horse.age ?? knownAge(int(entry?.age))),
+      sire: horse.sire ?? text(local?.sire) ?? text(profile?.sire) ?? text(racingHorse?.sire) ?? text(entry?.sire),
+      dam: horse.dam ?? text(local?.dam) ?? text(profile?.dam) ?? text(racingHorse?.dam) ?? text(entry?.dam),
       trainer: horse.trainer ?? text(local?.trainer),
     };
   });
 }
 
+async function fillMissingLastRaces(horses: SearchHorse[]) {
+  const missing = horses.filter((horse) => !horse.lastRace);
+  if (!missing.length) return horses;
+  const filled = await Promise.all(
+    missing.map(async (horse) => {
+      const bare = bareName(horse.horseName);
+      const career = await quiet<Row[]>(() =>
+        supabase
+          .from("horse_career_starts")
+          .select("horse_name,race_date,track_name,race_number,trainer,finish_position")
+          .ilike("horse_name", `%${bare.replace(/[%_]/g, "")}%`)
+          .order("race_date", { ascending: false })
+          .limit(8),
+      );
+      const careerHit = (career ?? []).find((row) => bareName(String(row.horse_name ?? "")) === bare && day(row.race_date) && day(row.race_date)! < todayUtc());
+      if (careerHit) {
+        return {
+          ...horse,
+          lastRace: {
+            track: text(careerHit.track_name),
+            raceDate: day(careerHit.race_date),
+            raceNumber: int(careerHit.race_number),
+            postPosition: null,
+            finishPosition: int(careerHit.finish_position),
+            trainer: text(careerHit.trainer),
+          },
+          when: horse.nextEntry ? horse.when : ("Ran" as const),
+        };
+      }
+      const starts = await quiet<Row[]>(() =>
+        supabase.from("formfav_horses").select("id,horse_name,last_date,code").ilike("horse_name", `%${bare.replace(/[%_]/g, "")}%`).limit(8),
+      );
+      const formHorse = (starts ?? []).find((row) => bareName(String(row.horse_name ?? "")) === bare);
+      const lastDate = day(formHorse?.last_date);
+      if (!lastDate || lastDate >= todayUtc()) return horse;
+      return {
+        ...horse,
+        lastRace: { track: null, raceDate: lastDate, raceNumber: null, postPosition: null, finishPosition: null, trainer: null },
+        when: horse.nextEntry ? horse.when : ("Ran" as const),
+      };
+    }),
+  );
+  const byKey = new Map(filled.map((horse) => [horse.horseKey, horse]));
+  return horses.map((horse) => byKey.get(horse.horseKey) ?? horse);
+}
+
+export async function stayblzHorseCount() {
+  const rows = await quiet<Row[]>(() => supabase.from("stayblz_horses").select("id").limit(1000));
+  return rows ? rows.length : null;
+}
+
 async function markFollowed(horses: SearchHorse[], userId: string | null) {
   if (!userId || !horses.length) return horses;
-  const keys = horses.map((horse) => horse.horseKey);
   const rows = await quiet<Row[]>(() =>
-    supabase.from("virtual_horses").select("formfav_key").eq("user_id", userId).in("formfav_key", keys).limit(MAX_LIMIT),
+    supabase.from("virtual_horses").select("formfav_key").eq("user_id", userId).limit(300),
   );
-  const followed = new Set((rows ?? []).map((row) => String(row.formfav_key)));
+  const followed = new Set((rows ?? []).map((row) => {
+    const raw = String(row.formfav_key ?? "");
+    const bar = raw.indexOf("|");
+    if (bar < 0) return raw;
+    return mergeKey(codeOf(raw.slice(0, bar)), raw.slice(bar + 1));
+  }));
   return horses.map((horse) => ({ ...horse, isFollowed: followed.has(horse.horseKey) }));
 }
 
@@ -1002,24 +1086,34 @@ async function loadSearchHorses(query: string, userId: string | null): Promise<S
     ? await pending
     : await (() => {
         const work = (async () => {
+          const started = Date.now();
+          const remaining = () => Math.max(0, searchHardCapMs() - (Date.now() - started));
           const local = await collectLocalSources(query);
           let hits = local.hits;
           const exact = hits.some((hit) => exactNameMatch(hit.horseName, query));
           let fallbackFailed = false;
           if (!exact) {
-            const fallback = await Promise.race([
-              searchFormFavFallback(query),
-              sleep(searchBudgetMs()).then(() => ({ hits: [] as RawHit[], failed: true })),
-            ]);
-            fallbackFailed = fallback.failed && !fallback.hits.length;
-            hits = mergeRaw([hits, fallback.hits]);
+            const fallbackJob = searchFormFavFallback(query);
+            if (remaining() > 200) {
+              const fallback = await Promise.race([
+                fallbackJob,
+                sleep(remaining()).then(() => ({ hits: [] as RawHit[], failed: true })),
+              ]);
+              fallbackFailed = fallback.failed && !fallback.hits.length;
+              hits = mergeRaw([hits, fallback.hits]);
+            } else {
+              void fallbackJob;
+            }
           }
           if (!hits.length) {
             if (!local.okCount || local.pending || fallbackFailed) throw new SearchUnavailable();
           }
-          const grouped = await enrichHorses(groupHorses(hits));
-          if (local.complete && !fallbackFailed) writePageCache(query, grouped);
-          return grouped;
+          const grouped = groupHorses(hits);
+          const withRaces = remaining() > 150 ? await fillMissingLastRaces(grouped) : grouped;
+          if (remaining() <= 150) void fillMissingLastRaces(grouped);
+          const enriched = remaining() > 100 ? await enrichHorses(withRaces) : withRaces;
+          if (local.complete && !fallbackFailed) writePageCache(query, enriched);
+          return enriched;
         })();
         inflightPages.set(key, work);
         return work.finally(() => {

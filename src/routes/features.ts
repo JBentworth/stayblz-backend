@@ -1,10 +1,16 @@
 import { Router } from "express";
-import { featureFlags } from "../lib/features";
+import { featureFlags, searchUpcomingEntries1223On } from "../lib/features";
+import { stayblzHorseCount } from "../lib/searchUpcomingEntries";
 
 const router = Router();
 
-router.get("/", (_req, res) => {
-  res.json(featureFlags());
+router.get("/", async (_req, res) => {
+  const flags = featureFlags();
+  if (!searchUpcomingEntries1223On()) {
+    res.json(flags);
+    return;
+  }
+  res.json({ ...flags, stayblzHorseCount: await stayblzHorseCount() });
 });
 
 export default router;
