@@ -323,22 +323,22 @@ function readMedia(body: any) {
 const enhanceLimit = authLimit("marketplace-enhance", 20, 10 * 60_000, perUser);
 
 /**
- * GET /prefill-horse/:horseId — one-click listing draft from a horse the seller owns.
- * Copies stored vitals, photos, pedigree, race rows, workouts, and papers flags.
+ * GET /prefill/:horseId and GET /prefill-horse/:horseId — one-click listing draft
+ * from a horse the seller owns. Copies stored vitals, photos, pedigree, race rows,
+ * workouts, and papers flags. The shorter path is the one the listing modal calls.
  */
-router.get(
-  "/prefill-horse/:horseId",
-  asyncRoute(async (req, res) => {
-    if (!isUuid(req.params.horseId)) return res.status(404).json({ error: "Horse not found." });
-    try {
-      const payload = await prefillHorseForSeller(user(req).id, req.params.horseId);
-      if (!payload) return res.status(404).json({ error: "Horse not found." });
-      res.json(payload);
-    } catch (error) {
-      unavailable(res, error as { code?: string; message?: string });
-    }
-  }),
-);
+const prefillHorse = asyncRoute(async (req, res) => {
+  if (!isUuid(req.params.horseId)) return res.status(404).json({ error: "Horse not found." });
+  try {
+    const payload = await prefillHorseForSeller(user(req).id, req.params.horseId);
+    if (!payload) return res.status(404).json({ error: "Horse not found." });
+    res.json(payload);
+  } catch (error) {
+    unavailable(res, error as { code?: string; message?: string });
+  }
+});
+router.get("/prefill/:horseId", prefillHorse);
+router.get("/prefill-horse/:horseId", prefillHorse);
 
 /**
  * POST /enhance — fill missing verified catalog facts and write a grounded catalog narrative.

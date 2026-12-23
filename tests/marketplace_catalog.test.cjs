@@ -150,7 +150,12 @@ test("older listing bodies still save, and catalog fields round-trip when sent",
 
 test("prefill copies owned horse facts and hides another member's horse", async () => {
   assert.equal((await call(null, `/api/marketplace/prefill-horse/${horseId}`)).status, 401);
+  assert.equal((await call(null, `/api/marketplace/prefill/${horseId}`)).status, 401);
   const mine = await call(alice, `/api/marketplace/prefill-horse/${horseId}`);
+  const alias = await call(alice, `/api/marketplace/prefill/${horseId}`);
+  assert.equal(alias.status, 200);
+  assert.equal(alias.data.listing.name, "Catalog Mare");
+  assert.equal(alias.data.listing.sire, "Tapit");
   assert.equal(mine.status, 200);
   assert.equal(mine.data.listing.name, "Catalog Mare");
   assert.equal(mine.data.listing.sire, "Tapit");
