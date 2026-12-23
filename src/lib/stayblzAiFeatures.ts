@@ -1436,9 +1436,16 @@ export async function listingWriter(user: User, body: Row): Promise<Answer> {
   if (omittedStableId(body.stableId)) delete body.stableId;
   if (omittedStableId(body.stable_id)) delete body.stable_id;
   if (omittedStableId(body.stable)) delete body.stable;
-  const kind = String(body.format ?? body.kind ?? "").trim().toLowerCase();
-  const format = kind === "sale_listing" || kind === "listing" ? "sale_listing" : kind === "syndicate_update" || kind === "syndicate" ? "syndicate_update" : kind === "share_post" ? "share_post" : null;
-  if (!format) return BAD("Choose sale_listing, syndicate_update, or share_post.", "format_required");
+  const kind = String(body.format ?? body.kind ?? "").trim().toLowerCase().replace(/-/g, "_");
+  const format =
+    kind === "sale_listing" || kind === "listing" || kind === "sale"
+      ? "sale_listing"
+      : kind === "syndicate_update" || kind === "syndicate" || kind === "update"
+        ? "syndicate_update"
+        : kind === "share_post" || kind === "share"
+          ? "share_post"
+          : null;
+  if (!format) return BAD("Choose sale_listing, syndicate_update, update, or share_post.", "format_required");
   const entered = {
     name: optionalText(body.name ?? body.horseName ?? body.horse, 80),
     sire: optionalText(body.sire, 80),
@@ -1451,6 +1458,7 @@ export async function listingWriter(user: User, body: Row): Promise<Answer> {
     location: optionalText(body.location, 80),
     description: optionalText(body.description, 1000),
   };
+  const typedOverride = !!(entered.name || entered.sire || entered.dam);
   const horseId = typeof body.horseId === "string" && isUuid(body.horseId) ? body.horseId : null;
   const visible = horseId ? await visibleListingHorse(user.id, horseId) : null;
   const onFile = visible?.horse ?? null;
@@ -1460,11 +1468,13 @@ export async function listingWriter(user: User, body: Row): Promise<Answer> {
   }
   const records = visible?.records ?? [];
   const earningsOnFile = records.reduce((sum, row) => sum + row.earningsCents, 0);
-  const identity = onFile ?? entered;
+  const identityName = entered.name ?? onFile?.name ?? "";
+  const identitySire = entered.sire ?? onFile?.sire ?? null;
+  const identityDam = entered.dam ?? onFile?.dam ?? null;
   const publicFacts = await loadEnrichedHorseFacts({
-    name: String(identity.name ?? entered.name ?? ""),
-    sire: onFile?.sire ?? entered.sire,
-    dam: onFile?.dam ?? entered.dam,
+    name: String(identityName),
+    sire: identitySire,
+    dam: identityDam,
     year: onFile?.foaledYear ?? entered.foaledYear,
     breed: onFile?.breed ?? entered.breed,
     sex: onFile?.sex ?? entered.sex,
@@ -1475,22 +1485,23 @@ export async function listingWriter(user: User, body: Row): Promise<Answer> {
     actor: user,
     billing: "skip",
   });
+  const draftKind = format === "sale_listing" ? "Marketplace listing description" : format === "syndicate_update" ? "Feed or owner update" : "share post";
   const { json, usage } = await runStayblzAi(
     user,
     "listing_writer",
-    `Write a ${format.replaceAll("_", " ")} draft. Facts labeled onFile are stored in Stayblz. Facts labeled enteredByMember were typed for this draft and are not a registry check. Facts labeled publicFacts were read from Stayblz public tables or a public page found by search, and each one names its source. Use a publicFacts value only when it is listed. JSON: { title: string, body: string, highlights: string[], notChecked: string[] }. Do not invent a price, a buyer, a result, earnings, or a pedigree.`,
+    `Write a ${draftKind} draft. Keep body within 2000 characters. Facts labeled onFile are stored in Stayblz. Facts labeled enteredByMember were typed for this draft and are not a registry check. When enteredByMember includes a horse name, sire, or dam, use those typed values for this draft even if onFile is present. Facts labeled publicFacts were read from Stayblz public tables or a public page found by search, and each one names its source. Use a publicFacts value only when it is listed. JSON: { title: string, body: string, highlights: string[], notChecked: string[] }. Do not invent a price, a buyer, a result, earnings, or a pedigree. If a price, result, pedigree, or earnings figure is not in the given facts, leave it out and name it in notChecked.`,
     {
       format,
       onFile: onFile ? { ...onFile, records, earningsCentsOnFile: records.length ? earningsOnFile : null } : null,
-      enteredByMember: onFile ? null : entered,
+      enteredByMember: onFile && !typedOverride ? null : entered,
       publicFacts: publicFacts.facts,
       raceHistory: publicFacts.raceHistory,
       suggestedBio: publicFacts.suggestedBio,
       referenceLinks: publicFacts.referenceLinks,
     },
   );
-  const title = typeof json.title === "string" ? json.title.trim() : "";
-  const draft = typeof json.body === "string" ? json.body.trim() : "";
+  const title = typeof json.title === "string" ? json.title.trim().slice(0, 200) : "";
+  const draft = typeof json.body === "string" ? json.body.trim().slice(0, 2000) : "";
   if (!title || !draft) throw new StayblzAiUnavailable("ai_unavailable", "Stayblz AI couldn't finish that. Try again.");
   const gaps = [
     records.length || publicFacts.records.length ? "" : "race records on file",

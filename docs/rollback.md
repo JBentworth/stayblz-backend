@@ -1,3 +1,9 @@
+# Stayblz AI listing and update writer
+
+Pre-merge `main` is `054d457602128d30f8291a23fe463313c0c669cd`. `POST /api/ai/listing` keeps a visible horse's saved record and also uses typed `horse`, `sire`, and `dam` when those fields are sent. A missing or non-visible `horseId` falls back to the typed horse name. `kind: "update"` writes a Feed or owner update. Listing and Feed drafts stay within 2,000 characters. No migration.
+
+To roll this back, deploy `054d457602128d30f8291a23fe463313c0c669cd`.
+
 # Gemini career-history parser and retry
 
 Pre-merge base is current `main`. `POST /api/public/racing-horses/history/backfill` keeps grounded Gemini starts whose public pages published date, track, and finish, including Sporting Life-style dates and summaries with no race number. A pre-fix `not_found` cache retries once after deploy. A lookup that stores no verified starts is not charged. No migration.

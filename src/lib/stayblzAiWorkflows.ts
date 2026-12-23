@@ -177,9 +177,11 @@ export function normalizeWorkflowBody(feature: StayblzAiFeature, input: Row): Ro
     copy(body, "name", ["name", "horseName", "horse"]);
     copy(body, "damSire", ["damSire", "dam_sire", "damsire", "broodmareSire"]);
     copy(body, "horseId", ["horseId", "horse_id"]);
+    copy(body, "sire", ["sire"]);
+    copy(body, "dam", ["dam"]);
     const kind = String(body.format ?? body.kind ?? "").trim().toLowerCase().replace(/-/g, "_");
     if (kind === "listing" || kind === "sale_listing" || kind === "sale") body.format = "sale_listing";
-    else if (kind === "syndicate" || kind === "syndicate_update") body.format = "syndicate_update";
+    else if (kind === "syndicate" || kind === "syndicate_update" || kind === "update") body.format = "syndicate_update";
     else if (kind === "share_post" || kind === "share") body.format = "share_post";
     else if (!body.format) body.format = "sale_listing";
   }
