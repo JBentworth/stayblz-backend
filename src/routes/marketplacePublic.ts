@@ -8,6 +8,15 @@ import { siteOrigin } from "../lib/site";
 import { logStorageFailure, marketplaceFiles } from "../lib/marketplaceMedia";
 import { publicMarketplaceListing, publicMarketplacePhotoVisible } from "../lib/marketplaceShare";
 import { withoutMetadata } from "../lib/photoMetadata";
+import {
+  LISTING_CACHE_CONTROL,
+  PHOTO_CACHE_CONTROL,
+  PUBLIC_SHORT_CACHE,
+  etagMatches,
+  photoEtag,
+  readPhotoCache,
+  writePhotoCache,
+} from "../lib/marketplacePublicCache";
 
 /**
  * Marketplace, public side (/api/public/marketplace): the listings as cards with one photo each, for the Shopify store
@@ -91,6 +100,7 @@ router.get(
         more: (data ?? []).length > PAGE,
       };
     });
+      res.set("Cache-Control", PUBLIC_SHORT_CACHE);
       res.json(body);
     } catch (error) {
       return unavailable(res, error as { code?: string; message?: string });
@@ -110,7 +120,7 @@ router.get(
     try {
       const listing = await publicMarketplaceListing(req.params.id);
       if (!listing) return listingMissing(res);
-      res.set("Cache-Control", "public, max-age=60");
+      res.set("Cache-Control", LISTING_CACHE_CONTROL);
       res.json({ listing });
     } catch (error) {
       return unavailable(res, error as { code?: string; message?: string });
@@ -126,6 +136,26 @@ router.get(
     const missing = () => res.status(404).json({ error: "Photo not found." });
     const fileId = typeof req.params.file === "string" ? req.params.file : "";
     if (!isUuid(fileId)) return missing();
+    const sendPhoto = (type: string, photo: Buffer, etag: string) => {
+      res.setHeader("Content-Type", type);
+      res.setHeader("Content-Disposition", "inline");
+      res.setHeader("Cache-Control", PHOTO_CACHE_CONTROL);
+      res.setHeader("ETag", etag);
+      // Listing photos are public: other sites (the Shopify store) may show them in a plain <img>, which the API-wide
+      // same-site rule in app.ts would block. Only this successful photo answer; errors stay same-site.
+      res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
+      if (etagMatches(req.headers["if-none-match"], etag)) {
+        res.status(304).end();
+        return;
+      }
+      res.setHeader("Content-Length", String(photo.byteLength));
+      res.end(photo);
+    };
+    const cached = readPhotoCache(fileId);
+    if (cached) {
+      sendPhoto(cached.type, cached.bytes, cached.etag);
+      return;
+    }
     const { data: f, error } = await supabase
       .from("marketplace_files")
       .select("listing_id,kind,storage_key,poster_key,content_type")
@@ -150,14 +180,9 @@ router.get(
     }
     const photo = withoutMetadata(stored.body, type);
     if (!photo || !Buffer.isBuffer(photo)) return missing();
-    res.setHeader("Content-Type", type);
-    res.setHeader("Content-Disposition", "inline");
-    res.setHeader("Cache-Control", "public, max-age=3600");
-    res.setHeader("Content-Length", String(photo.byteLength));
-    // Listing photos are public: other sites (the Shopify store) may show them in a plain <img>, which the API-wide
-    // same-site rule in app.ts would block. Only this successful photo answer; errors stay same-site.
-    res.setHeader("Cross-Origin-Resource-Policy", "cross-origin");
-    res.end(photo);
+    const etag = photoEtag(photo);
+    writePhotoCache(fileId, f.listing_id, type, photo, etag);
+    sendPhoto(type, photo, etag);
   }),
 );
 

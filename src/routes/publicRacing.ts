@@ -172,6 +172,7 @@ router.get('/racing-overview', async (_req, res) => {
       );
       return { sections: Object.fromEntries(sections), fetchedAt: new Date().toISOString() };
     });
+    res.set('Cache-Control', 'public, max-age=30, stale-while-revalidate=60');
     res.json(body);
   } catch {
     res
@@ -522,15 +523,24 @@ for (const [path, fn, what] of [
   });
 router.get('/racing/search', async (req, res) => {
   const q = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 60) : '';
-  const data = await rpc(res, 'racing_search', { p_query: q });
-  if (data === undefined) return;
-  const horses = Array.isArray(data.horses) ? data.horses : [];
-  if (featureOn('auctionArchive') && horses.length < 2) {
-    const catalog = await searchCatalog(q);
-    data.catalog = catalog.results;
-    data.suggestions = horses.length === 0 && catalog.results.length === 0 ? catalog.suggestions : [];
+  try {
+    const data = await remember(`racing-search:${q.toLowerCase()}`, { ttlMs: 50_000, staleMs: 60_000, timeoutMs: 12_000 }, async () => {
+      const found = await loadRpc('racing_search', { p_query: q });
+      const body: Record<string, unknown> =
+        found && typeof found === 'object' ? { ...(found as Record<string, unknown>) } : { horses: [], people: [], tracks: [] };
+      const horses = Array.isArray(body.horses) ? body.horses : [];
+      if (featureOn('auctionArchive') && horses.length < 2) {
+        const catalog = await searchCatalog(q);
+        body.catalog = catalog.results;
+        body.suggestions = horses.length === 0 && catalog.results.length === 0 ? catalog.suggestions : [];
+      }
+      return body;
+    });
+    res.set('Cache-Control', 'public, max-age=30, stale-while-revalidate=60');
+    res.json(data);
+  } catch {
+    unavailable(res);
   }
-  res.json(data);
 });
 router.get('/racing/leaders', async (req, res) => {
   const role = String(req.query.role ?? 'jockey');
@@ -543,7 +553,10 @@ router.get('/racing/leaders', async (req, res) => {
   )
     return res.status(400).json({ error: "Those filters aren't valid." });
   const data = await rpc(res, 'racing_leaders', { p_role: role, p_year: year, p_breed: breed, p_limit: 50 });
-  if (data !== undefined) res.json({ role, year, breed, leaders: data ?? [] });
+  if (data !== undefined) {
+    res.set('Cache-Control', 'public, max-age=30, stale-while-revalidate=60');
+    res.json({ role, year, breed, leaders: data ?? [] });
+  }
 });
 router.get('/racing/stakes', async (req, res) => {
   const range = dateRange(req.query.from, req.query.to, 120, 400);

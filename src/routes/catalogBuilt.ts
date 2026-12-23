@@ -76,6 +76,7 @@ router.get("/recent", optionalAuth, asyncRoute(async (_req: Request, res: Respon
         matchReason: "name",
       }));
     });
+    res.set("Cache-Control", "public, max-age=30, stale-while-revalidate=60");
     res.json({ recent });
   } catch {
     res.status(503).json({ error: "Recent catalog pages aren't available right now.", code: "catalog_unavailable" });

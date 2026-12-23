@@ -21,6 +21,7 @@ import {
 } from "../lib/adminAccounts";
 import { forgetAccount } from "../lib/sessionCache";
 import { UpdateError, announceUpdate, updateInput, updateStore } from "../lib/updates";
+import { dropUpdatesFeedCache } from "./updates";
 import { listFormFavArchive } from "../lib/formFavArchive";
 
 const router = Router();
@@ -85,6 +86,7 @@ router.post(
     if ("error" in parsed) return res.status(400).json({ error: parsed.error });
     try {
       const saved = await updateStore.save((req as AuthenticatedRequest).user.id, null, parsed.value);
+      dropUpdatesFeedCache();
       res.status(201).json({ update: saved });
       announceUpdate(saved);
     } catch (error) {
@@ -106,6 +108,7 @@ router.put(
     if ("error" in parsed) return res.status(400).json({ error: parsed.error });
     try {
       const saved = await updateStore.save((req as AuthenticatedRequest).user.id, id, parsed.value);
+      dropUpdatesFeedCache();
       res.json({ update: saved });
       announceUpdate(saved);
     } catch (error) {
@@ -125,6 +128,7 @@ router.delete(
     if (!isUuid(id)) return res.status(404).json({ error: "That post no longer exists." });
     try {
       await updateStore.remove((req as AuthenticatedRequest).user.id, id);
+      dropUpdatesFeedCache();
       res.json({ deleted: true });
     } catch (error) {
       const failure = updateFailure(error);

@@ -29,6 +29,7 @@ import { notify } from "../lib/notify";
 import { chatError } from "./chat";
 import { chatVideoTranscodeOn, mp4FileName, playPath, queueVideoTranscode, writeStream } from "../lib/chatVideoTranscode";
 import { hasCardNumber, CARD_IN_TEXT } from "../lib/sensitiveText";
+import { dropMarketplacePublicCache, dropPhotoCache } from "../lib/marketplacePublicCache";
 import {
   FILE_TYPES,
   MAX_DOCUMENTS,
@@ -313,6 +314,7 @@ async function dropFiles(rows: Pick<FileRow, "id" | "storage_key" | "poster_key"
   if (!rows.length) return;
   const { error } = await supabase.from("marketplace_files").delete().in("id", rows.map((r) => r.id));
   if (error) throw error;
+  for (const row of rows) dropPhotoCache(row.id);
   await marketplaceFiles.remove(keysOf(rows)).catch((e) => logStorageFailure("remove", e));
 }
 
@@ -609,6 +611,7 @@ router.post(
     if (error || !data) return unavailable(res, error);
     try {
       await attachFiles(data.id, me.id, files.mediaIds, files.documentIds);
+      dropMarketplacePublicCache(data.id);
       const media = await loadMedia([data.id]);
       res.status(201).json({ listing: view(data, me.id, media.get(data.id), true) });
     } catch (e) {
@@ -672,6 +675,7 @@ router.patch(
         .eq("listing_id", own.id);
       if (currentError) throw currentError;
       await dropFiles((current ?? []).filter((f) => !keep.has(f.id)));
+      dropMarketplacePublicCache(own.id);
       const media = await loadMedia([own.id]);
       res.json({ listing: view(data, me.id, media.get(own.id), true) });
     } catch (e) {
@@ -698,6 +702,7 @@ router.post(
     if (error) return unavailable(res, error);
     if (!data) return notFound(res);
     await marketplaceFiles.remove(keysOf(stored ?? [])).catch((e) => logStorageFailure("remove listing", e));
+    dropMarketplacePublicCache(data.id);
     res.json({ ok: true });
     // Taken down by an admin: the seller hears it from Stayblz (sellers removing their own hear nothing).
     if (data.seller_id !== me.id)

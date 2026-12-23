@@ -55,7 +55,8 @@ router.get(
   "/status",
   asyncRoute(async (req, res) => {
     const user = me(req as AuthenticatedRequest);
-    const status = await loadStatus(user.id, user);
+    const status = await statusFor(user);
+    res.set("Cache-Control", "private, no-store");
     res.json(publicStatus(status));
   }),
 );
