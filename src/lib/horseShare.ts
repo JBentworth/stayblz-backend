@@ -12,6 +12,8 @@ import { statsFromRaces, type RaceStatRow } from "./earningsRecord";
 import { siteOrigin, PRODUCTION_SITE } from "./site";
 import { supabase } from "./supabase";
 import { isUuid } from "../middleware/stable";
+import { searchUpcomingEntries1223On } from "./features";
+import { ensureStayblzHorse } from "./searchUpcomingEntries";
 
 const STATUS: Record<string, string> = {
   racing: "Racing",
@@ -510,6 +512,9 @@ function tokenCard(address: string, body: RaceToken, by: { name: string } | null
 export async function publicRaceByName(code: string, name: string, ref?: string | null): Promise<HorseCard | null> {
   const parsed = parseRaceKey(`${code}|${name}`);
   if (!parsed) return null;
+  if (searchUpcomingEntries1223On()) {
+    void ensureStayblzHorse({ horseName: parsed.name, code: parsed.code, source: "horse_page" }).catch(() => undefined);
+  }
   const by = await sharedBy(ref);
   const found = await raceDataCard(parsed.code, parsed.name, parsed.key, by, formfavShareId({ code: parsed.code, name: name.trim() }));
   if (found) return { ...found, name: name.trim() || found.name };

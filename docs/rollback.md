@@ -1,3 +1,9 @@
+# Upcoming-entry horse search
+
+This search stays off unless `FEATURE_SEARCH_UPCOMING_ENTRIES_1223` is exactly `on`. While off, `GET /api/search/upcoming-entries` is 404 and the older-horse search keeps its earlier partial-match stop. Migrations `migrations/202612290015_search_upcoming_entries.sql` and `migrations/202612290016_stayblz_horses.sql` are not applied by deploy. Search still answers without those indexes or the horse table.
+
+To roll this back, leave `FEATURE_SEARCH_UPCOMING_ENTRIES_1223` unset or `off`, then deploy the previous API. Drop the name indexes only with `migrations/202612290015_search_upcoming_entries.down.sql`, and drop `stayblz_horses` only with `migrations/202612290016_stayblz_horses.down.sql`, after that API is gone.
+
 # Horse page chart cache horse fields
 
 Live `main` is `3be72059ab93`. `GET /api/public/racing-horses/history/chart` now caches finish order, times, and other race-level fields by race, then fills `horseName`, `finishPosition`, and the `horse` line from the requested horse. Older cache rows that stored the first horse under the race key are ignored for those horse fields. `historyRefreshing` clears when Sporting Life refresh finishes or times out. A chart without a full finish order returns `Chart unavailable.` No migration.

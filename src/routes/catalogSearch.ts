@@ -1,6 +1,7 @@
 import { Router, type Request, type Response } from "express";
-import { featureGate } from "../lib/features";
-import { requireAuth, type AuthenticatedRequest } from "../middleware/auth";
+import { featureGate, searchUpcomingEntries1223On } from "../lib/features";
+import { pageLimit, pageOffset, searchUpcomingEntries } from "../lib/searchUpcomingEntries";
+import { optionalAuth, requireAuth, type AuthenticatedRequest } from "../middleware/auth";
 import { asyncRoute } from "../middleware/asyncRoute";
 import { authLimit } from "../middleware/authLimits";
 import { isUuid } from "../middleware/stable";
@@ -78,6 +79,29 @@ const catalogQuery = asyncRoute(async (req: Request, res: Response) => {
 
 router.get("/", featureGate("auctionArchive"), searchLimit, catalogQuery);
 router.get("/catalog", featureGate("auctionArchive"), searchLimit, catalogQuery);
+
+/** GET /api/search/upcoming-entries?q=&limit=&offset= One horse per result. Public. Signed-in users also get isFollowed. */
+router.get(
+  "/upcoming-entries",
+  searchLimit,
+  optionalAuth,
+  asyncRoute(async (req: Request, res: Response) => {
+    if (!searchUpcomingEntries1223On()) return res.status(404).json({ error: "Route not found.", code: "route_not_found" });
+    const q = queryText(req.query.q).trim();
+    if (q.length < 2 || q.length > 80) return res.status(400).json({ error: "Type at least 2 characters." });
+    try {
+      const page = await searchUpcomingEntries(q, {
+        limit: pageLimit(queryText(req.query.limit) || undefined),
+        offset: pageOffset(queryText(req.query.offset) || undefined),
+        userId: (req as AuthenticatedRequest).user?.id ?? null,
+      });
+      res.set("Cache-Control", "no-store");
+      res.json(page);
+    } catch {
+      res.status(503).json({ error: "Search isn't available right now.", code: "search_unavailable" });
+    }
+  }),
+);
 
 /** POST /api/search/alerts {q} Remember a name. One note when it shows up. At most 20 per person. */
 router.post(
