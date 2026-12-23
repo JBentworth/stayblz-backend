@@ -174,6 +174,74 @@ describe("Stayblz AI listing writer", { concurrency: 1 }, () => {
     assert.equal(calls.length, before);
   });
 
+  test("typed horse, sire, and dam overrides are used with a visible horse id", async () => {
+    scripted = { json: { title: "Edited Mare", body: "Edited Sire and Edited Dam.", highlights: [], notChecked: [] } };
+    const listing = await call("/api/ai/listing", {
+      horseId: papered,
+      horse: "Edited Mare",
+      sire: "Edited Sire",
+      dam: "Edited Dam",
+      kind: "listing",
+    });
+    assert.equal(listing.status, 200, JSON.stringify(listing.data));
+    const facts = lastFacts();
+    assert.equal(facts.format, "sale_listing");
+    assert.equal(facts.onFile.name, "Papered Mare");
+    assert.equal(facts.onFile.sire, "Real Sire");
+    assert.equal(facts.onFile.dam, "Real Dam");
+    assert.equal(facts.onFile.breed, "Thoroughbred");
+    assert.equal(facts.enteredByMember.name, "Edited Mare");
+    assert.equal(facts.enteredByMember.sire, "Edited Sire");
+    assert.equal(facts.enteredByMember.dam, "Edited Dam");
+    assert.match(calls.at(-1).body.messages[0].content, /typed values/);
+    assert.equal(listing.data.body.length <= 2000, true);
+    assert.ok(Array.isArray(listing.data.highlights));
+    assert.ok(Array.isArray(listing.data.facts));
+    assert.ok(Array.isArray(listing.data.sources));
+    assert.ok(Array.isArray(listing.data.notChecked));
+  });
+
+  test("a private horse id falls back to the typed horse name", async () => {
+    scripted = { json: { title: "Typed Yearling", body: "Sire and dam as entered.", highlights: [], notChecked: [] } };
+    const listing = await call("/api/ai/listing", {
+      horseId: privateHorse,
+      horse: "Typed Yearling",
+      sire: "Typed Sire",
+      dam: "Typed Dam",
+      kind: "listing",
+    });
+    assert.equal(listing.status, 200, JSON.stringify(listing.data));
+    const facts = lastFacts();
+    assert.equal(facts.onFile, null);
+    assert.equal(facts.enteredByMember.name, "Typed Yearling");
+    assert.equal(facts.enteredByMember.sire, "Typed Sire");
+    assert.equal(facts.enteredByMember.dam, "Typed Dam");
+    assert.equal(JSON.stringify(facts).includes("Hidden Colt"), false);
+    assert.equal(JSON.stringify(facts).includes("Hidden Sire"), false);
+  });
+
+  test("kind update writes a Feed owner update from the same listing route", async () => {
+    scripted = {
+      json: {
+        title: "Papered Mare update",
+        body: "x".repeat(2400),
+        highlights: ["On file"],
+        notChecked: [],
+      },
+    };
+    const listing = await call("/api/ai/listing", { horseId: papered, kind: "update" });
+    assert.equal(listing.status, 200, JSON.stringify(listing.data));
+    assert.equal(lastFacts().format, "syndicate_update");
+    assert.equal(listing.data.body.length, 2000);
+    assert.match(calls.at(-1).body.messages[0].content, /Feed or owner update/);
+    assert.match(calls.at(-1).body.messages[0].content, /Do not invent a price/);
+    assert.equal(typeof listing.data.title, "string");
+    assert.ok(Array.isArray(listing.data.highlights));
+    assert.ok(Array.isArray(listing.data.facts));
+    assert.ok(Array.isArray(listing.data.sources));
+    assert.ok(Array.isArray(listing.data.notChecked));
+  });
+
   test("listing and syndicate drafts include labeled public facts and keep payment gating", async () => {
     scripted = { json: { title: "Papered Mare", body: "Registry papers on file.", highlights: ["Los Alamitos"], notChecked: [] } };
     const listing = await call("/api/ai/listing", { horseId: papered, kind: "listing" });
