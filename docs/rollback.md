@@ -1,3 +1,9 @@
+# Horse page career history, sex, and in-app charts
+
+Pre-merge `main` is `df09189`. Horse-page career, sex, and in-app charts stay off unless `FEATURE_HORSE_PAGE_HISTORY_1223` is exactly `on`. While off, history, share, and features stay on the current answers and the chart route is 404. While on, history adds sex, FormFav career totals, and per-race chart fields, share cards use career starts, and `GET /api/public/racing-horses/history/chart` returns one race chart. Migration `migrations/202612290014_horse_page_charts.sql` is not applied by deploy. Apply it with Actions → "Apply horse page charts migration". Until it is applied, charts still answer from stored results and FormFav, and the cache write is skipped.
+
+To roll this back, leave `FEATURE_HORSE_PAGE_HISTORY_1223` unset or set it to `off`, then deploy `df09189`. If the migration was applied, drop the chart cache only with `migrations/202612290014_horse_page_charts.down.sql` after that API is gone.
+
 # Marketplace Facebook share cards and public photo caching
 
 Pre-merge `main` is `a82c3d13da89f6ac54004cfe277fdb4d9fd29172`. `GET /api/share/marketplace/:id` puts a stored asking price in the Open Graph title, adds image alt, secure URL, and known dimensions, returns `200` HTML to social crawlers, and `302`s a human browser to `https://stayblz-app.com/marketplace/:id`. Public listing photos send `Cache-Control: public, max-age=3600`. Photos of inactive-seller listings stay 404. No migration.

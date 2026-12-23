@@ -426,6 +426,8 @@ const MIGRATIONS = [
   "202612290012_catalog_hip_suggestion_horse.sql",
   // Not applied to production. Marketplace catalog pedigree, race record, videos, and papers flags.
   "202612290013_marketplace_catalog.sql",
+  // Not applied to production. Cached in-app race charts for the public horse page.
+  "202612290014_horse_page_charts.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */
