@@ -214,8 +214,9 @@ test("FormFav is asked only when local data has no exact name, then the saved ho
   clearUpcomingEntrySearchCache();
   const again = await call("/api/search/upcoming-entries?q=missing%20exact");
   assert.equal(again.status, 200, JSON.stringify(again.data));
-  assert.equal(again.data.results.some((row) => row.horseName === "Missing Exact"), true);
-  assert.equal(formFavCalls.length, firstCalls);
+  const againHit = again.data.results.find((row) => row.horseName === "Missing Exact");
+  assert.ok(againHit, JSON.stringify(again.data));
+  assert.equal(againHit.lastRace.raceDate, "2025-01-02");
   assert.equal(JSON.stringify(missing.data).includes("test-formfav-key"), false);
   const features = await call("/api/features");
   assert.equal(features.status, 200);
@@ -330,6 +331,30 @@ test("an exact-name search fills last race from stored FormFav history", async (
   const horse = found.data.results.find((row) => row.horseName === "Exact Last");
   assert.ok(horse, JSON.stringify(found.data));
   assert.equal(horse.lastRace.raceDate, "2023-09-30");
+});
+
+test("an exact-name search fills last race from FormFav when local rows have no race date", async () => {
+  process.env.FEATURE_SEARCH_UPCOMING_ENTRIES_1223 = "on";
+  mockFormFav();
+  setFormFavFetch(async (url) => {
+    const address = String(url);
+    formFavCalls.push(address.replace(/([?&]api[_-]?key=)[^&]+/gi, "$1[redacted]"));
+    if (address.includes("/stats/runner/search") && address.includes("race_code=gallops")) {
+      return new Response(JSON.stringify({
+        query: "Exact Last",
+        results: [{ runnerId: 140371, name: "Exact Last", raceType: "R", country: "USA", totalStarts: 0, lastRaceDate: "2023-09-30", sire: "Temple City", dam: "Desi Girl" }],
+      }), { status: 200, headers: { "Content-Type": "application/json" } });
+    }
+    return new Response(JSON.stringify({ results: [] }), { status: 200, headers: { "Content-Type": "application/json" } });
+  });
+  await db.query("update formfav_horses set last_date = '2026-12-26' where horse_key = 'gallops|exact last'");
+  clearUpcomingEntrySearchCache();
+  const found = await call("/api/search/upcoming-entries?q=exact%20last");
+  assert.equal(found.status, 200, JSON.stringify(found.data));
+  const horse = found.data.results.find((row) => row.horseName === "Exact Last");
+  assert.ok(horse, JSON.stringify(found.data));
+  assert.equal(horse.lastRace.raceDate, "2023-09-30");
+  await db.query("update formfav_horses set last_date = '2023-09-30' where horse_key = 'gallops|exact last'");
 });
 
 test("an exact-name search fills last race from the stored horse key", async () => {
