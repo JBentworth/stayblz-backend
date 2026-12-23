@@ -1186,7 +1186,8 @@ async function loadSearchHorses(
           let partial = local.timedOut || local.pending > 0;
           onProgress?.({ horses: groupHorses(hits), partial: true });
           const exact = hits.some((hit) => exactNameMatch(hit.horseName, query));
-          if (!exact) {
+          const exactMissingLastRace = groupHorses(hits).some((horse) => exactNameMatch(horse.horseName, query) && !horse.lastRace);
+          if (!exact || exactMissingLastRace) {
             const fallbackJob = searchFormFavFallback(query);
             void fallbackJob.then((fallback) => rememberHits(fallback.hits)).catch(() => undefined);
             if (remaining() > 200) {
