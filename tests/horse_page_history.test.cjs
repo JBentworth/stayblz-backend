@@ -13,6 +13,7 @@ const { formfavShareId } = require("../dist/lib/horseShare");
 const { setFormFavFetch, clearFormFavReadCache } = require("../dist/lib/formFav");
 const { clearHorsePageChartCache } = require("../dist/lib/horsePageChart");
 const features = require("../dist/lib/features");
+const { trackTimezone } = require("../dist/lib/trackTimezone");
 
 let database, db, server, origin;
 const formFavCalls = [];
@@ -134,6 +135,11 @@ function mockFormFav() {
     return new Response("{}", { status: 404, headers: { "Content-Type": "application/json" } });
   });
 }
+
+test("track timezone folding stays linear on a long hyphen run", () => {
+  assert.equal(trackTimezone("Oaklawn Park"), "America/Chicago");
+  assert.equal(trackTimezone("-".repeat(5000) + "oaklawn" + "-".repeat(5000)), "America/Chicago");
+});
 
 test("the horse-page flag stays off unless FEATURE_HORSE_PAGE_HISTORY_1223 is exactly on", async () => {
   delete process.env.FEATURE_HORSE_PAGE_HISTORY_1223;

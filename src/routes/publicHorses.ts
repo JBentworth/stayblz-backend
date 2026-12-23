@@ -251,10 +251,11 @@ export const racingHorseHistoryChart = [
     const code = typeof req.query.code === "string" ? req.query.code : "";
     const name = typeof req.query.name === "string" ? req.query.name : "";
     const date = typeof req.query.date === "string" ? req.query.date : "";
-    const track = typeof req.query.track === "string" ? req.query.track : "";
+    const track = typeof req.query.track === "string" ? req.query.track.slice(0, 120) : "";
     const raceRaw = typeof req.query.race === "string" ? Number(req.query.race) : NaN;
     const raceNumber = Number.isInteger(raceRaw) ? raceRaw : null;
     if (!code.trim() || !name.trim() || !date.trim()) return res.status(400).json({ error: "Choose a race code, a horse name, and a race date." });
+    if (name.trim().length > 100 || date.trim().length > 10) return res.status(400).json({ error: "Choose a race code, a horse name, and a race date." });
     const history = await loadPublicHorseHistory(code, name);
     if (!history) return res.status(400).json({ error: "Choose gallops or harness and a horse name." });
     const race =
