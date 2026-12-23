@@ -4,6 +4,12 @@ Pre-merge base is current `main`. `POST /api/public/racing-horses/history/backfi
 
 To roll this back, deploy the previous API. Cached `gemini_web` rows and `horse_career_gemini_state` stay in place. A rollback does not delete those rows.
 
+# Add Horse Gemini AI Fill Quarter Horse matching
+
+Pre-merge base is current `main`. `POST /api/horses/ai-fill` keeps a sire-matched Quarter Horse or Thoroughbred Gemini answer when the published name includes a speed rating, breed tag, or country suffix, and when web search ran even if grounding chunks have no https URL. Equibase `M` and `SOR` become Mare and Sorrel. A same-name horse with a different sire is still rejected. No migration.
+
+To roll this back, deploy the previous API. Leave `FEATURE_HORSE_AI_FILL` as it is unless the whole Add Horse AI Fill feature should be hidden.
+
 # Add Horse Gemini AI Fill parser, timeout, and billing
 
 Pre-merge base is current `main`. `POST /api/horses/ai-fill` keeps a grounded Gemini answer when the horse identity matches after apostrophes and a trailing country or state suffix, including thought parts and nested JSON. The Gemini call is aborted at the configured timeout. A 400 on `thinkingConfig` retries once without thinking. A charge is recorded only when at least one extra verified field is returned. No migration.

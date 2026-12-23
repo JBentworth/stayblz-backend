@@ -22,9 +22,11 @@ const {
   parseUnregisteredAiFill,
   parseHorseAiFillBody,
   horseNamesMatch,
+  foldHorseName,
   setHorseAiFillFetch,
   resetHorseAiFillSpendForTests,
 } = require("../dist/lib/horseAiFill");
+const { normalizeHorseColor, normalizeSex } = require("../dist/lib/stayblzAiPublicFacts");
 const { horseAiFillOn } = require("../dist/lib/features");
 
 const ann = "a1111111-1111-4111-8111-111111111111";
@@ -39,7 +41,12 @@ function geminiBody(payload, grounded = true, thought = false) {
     candidates: [
       {
         content: { parts },
-        groundingMetadata: grounded
+        groundingMetadata: grounded === "queries"
+          ? {
+              webSearchQueries: ["Perfect Practice One Famous Eagle"],
+              groundingChunks: [],
+            }
+          : grounded
           ? {
               webSearchQueries: ["Perfect Practice One Famous Eagle"],
               groundingChunks: [{ web: { uri: "https://www.aqha.com/perfect-practice", title: "AQHA" } }],
@@ -274,6 +281,80 @@ describe("horse AI Fill", { concurrency: 1 }, () => {
     assert.equal(dated.foaledYear, 2018);
   });
 
+  test("Quarter Horse speed ratings, breed tags, and Equibase abbreviations still match", () => {
+    assert.equal(horseNamesMatch("Perfect Practice SI 103", "Perfect Practice"), true);
+    assert.equal(horseNamesMatch("One Famous Eagle SI 101", "One Famous Eagle"), true);
+    assert.equal(horseNamesMatch("Perfect Practice (QH)", "Perfect Practice"), true);
+    assert.equal(horseNamesMatch("Perfect Practice (CA)", "Perfect Practice"), true);
+    assert.equal(foldHorseName("Little Talks SI 94"), "little talks");
+    assert.equal(normalizeSex("M"), "mare");
+    assert.equal(normalizeSex("mare"), "mare");
+    assert.equal(normalizeHorseColor("SOR"), "Sorrel");
+    assert.equal(normalizeHorseColor("Sorrel"), "Sorrel");
+    const parsed = parseHorseAiFillBody({ name: "Perfect Practice", sire: "One Famous Eagle" });
+    const kept = parseRegisteredAiFill(
+      {
+        name: "Perfect Practice SI 103",
+        breed: "Quarter Horse",
+        sex: "M",
+        foaledYear: 2019,
+        color: "SOR",
+        sire: "One Famous Eagle SI 101",
+        dam: "Little Talks",
+      },
+      parsed.value,
+      ["https://www.equibase.com/profiles/Results.cfm?type=Horse&refno=perfect-practice"],
+    );
+    assert.equal(kept.name, "Perfect Practice");
+    assert.equal(kept.sire, "One Famous Eagle");
+    assert.equal(kept.dam, "Little Talks");
+    assert.equal(kept.sex, "mare");
+    assert.equal(kept.color, "Sorrel");
+    assert.equal(kept.foaledYear, 2019);
+    assert.equal(kept.breed, "Quarter Horse");
+    const queried = parseRegisteredAiFill(
+      {
+        name: "Perfect Practice SI 103",
+        breed: "Quarter Horse",
+        sex: "M",
+        foaledYear: 2019,
+        color: "SOR",
+        sire: "One Famous Eagle SI 101",
+        dam: "Little Talks",
+      },
+      parsed.value,
+      { urls: [], queryCount: 1, chunkCount: 0 },
+    );
+    assert.equal(queried.dam, "Little Talks");
+    assert.equal(
+      parseRegisteredAiFill(
+        { name: "Perfect Practice", sire: "One Famous Eagle", dam: "Little Talks" },
+        parsed.value,
+        { urls: [], queryCount: 0, chunkCount: 0 },
+      ),
+      null,
+    );
+  });
+
+  test("a same-name Thoroughbred with a different sire is still rejected", () => {
+    const parsed = parseHorseAiFillBody({ name: "Perfect Practice", sire: "One Famous Eagle" });
+    assert.equal(
+      parseRegisteredAiFill(
+        {
+          name: "Perfect Practice (GB)",
+          breed: "Thoroughbred",
+          sex: "Gelding",
+          foaledYear: 2014,
+          sire: "Shamardal",
+          dam: "Prowess",
+        },
+        parsed.value,
+        ["https://www.equibase.com/profiles/Results.cfm?type=Horse&refno=perfect-practice-gb"],
+      ),
+      null,
+    );
+  });
+
   test("registered mode needs a name and sire, unregistered mode needs a sire and dam", () => {
     assert.equal(parseHorseAiFillBody({ name: "Perfect Practice" }).ok, false);
     assert.match(parseHorseAiFillBody({ name: "Perfect Practice" }).error, /name and sire/);
@@ -405,6 +486,38 @@ describe("horse AI Fill", { concurrency: 1 }, () => {
     assert.equal(fill.data.profile.stateBred, null);
     assert.equal(fill.data.billing.billed, true);
     assert.equal(geminiCalls, 1);
+    geminiPayload = registeredProfile;
+  });
+
+  test("web search queries keep a valid fill when grounding chunks are empty", async () => {
+    process.env.FEATURE_HORSE_AI_FILL = "on";
+    geminiCalls = 0;
+    geminiPayload = {
+      name: "Perfect Practice SI 103",
+      breed: "Quarter Horse",
+      sex: "M",
+      foaledYear: 2019,
+      color: "SOR",
+      sire: "One Famous Eagle SI 101",
+      dam: "Little Talks",
+      trainer: "Armando Alamos",
+    };
+    geminiGrounded = "queries";
+    resetHorseAiFillSpendForTests();
+    const fill = await post("/api/horses/ai-fill", payer, { name: "Perfect Practice", sire: "One Famous Eagle" });
+    assert.equal(fill.status, 200, JSON.stringify(fill.data));
+    assert.equal(fill.data.matched, true);
+    assert.equal(fill.data.profile.name, "Perfect Practice");
+    assert.equal(fill.data.profile.sire, "One Famous Eagle");
+    assert.equal(fill.data.profile.dam, "Little Talks");
+    assert.equal(fill.data.profile.sex, "mare");
+    assert.equal(fill.data.profile.color, "Sorrel");
+    assert.equal(fill.data.profile.foaledYear, 2019);
+    assert.equal(fill.data.profile.breed, "Quarter Horse");
+    assert.equal(fill.data.profile.trainer, "Armando Alamos");
+    assert.deepEqual(fill.data.sources, []);
+    assert.equal(geminiCalls, 1);
+    geminiGrounded = true;
     geminiPayload = registeredProfile;
   });
 

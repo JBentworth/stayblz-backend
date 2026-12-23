@@ -600,6 +600,29 @@ export async function loadPublicHorseFacts(query: PublicFactsQuery): Promise<Pub
 }
 
 const SEXES = new Set(["colt", "filly", "mare", "stallion", "gelding", "ridgling"]);
+const SEX_CODES: Record<string, string> = {
+  m: "mare",
+  f: "filly",
+  c: "colt",
+  g: "gelding",
+  h: "stallion",
+  r: "ridgling",
+};
+const COLOR_CODES: Record<string, string> = {
+  sor: "Sorrel",
+  bay: "Bay",
+  ch: "Chestnut",
+  chest: "Chestnut",
+  gr: "Gray",
+  gry: "Gray",
+  blk: "Black",
+  br: "Brown",
+  brn: "Brown",
+  pal: "Palomino",
+  buc: "Buckskin",
+  roa: "Roan",
+  dun: "Dun",
+};
 const STATE_CODES: Record<string, string> = {
   alabama: "AL", alaska: "AK", arizona: "AZ", arkansas: "AR", california: "CA", colorado: "CO", connecticut: "CT", delaware: "DE", florida: "FL", georgia: "GA",
   hawaii: "HI", idaho: "ID", illinois: "IL", indiana: "IN", iowa: "IA", kansas: "KS", kentucky: "KY", louisiana: "LA", maine: "ME", maryland: "MD",
@@ -614,7 +637,15 @@ export function normalizeSex(value: unknown) {
   if (SEXES.has(raw)) return raw;
   if (raw === "horse" || raw === "entire") return "stallion";
   if (raw === "female") return "mare";
-  return null;
+  return SEX_CODES[raw] ?? null;
+}
+
+export function normalizeHorseColor(value: unknown) {
+  const raw = text(value, 40);
+  if (!raw) return null;
+  const mapped = COLOR_CODES[raw.toLowerCase().replace(/[^a-z]/g, "")];
+  if (mapped) return mapped;
+  return raw.toLowerCase().replace(/\b[a-z]/g, (letter) => letter.toUpperCase());
 }
 
 export function stateCodeFromFoaledIn(value: unknown) {
