@@ -77,6 +77,7 @@ export function featureFlags() {
     horseAiFill: horseAiFillOn(),
     horsePageHistory1223: horsePageHistory1223On(),
     searchUpcomingEntries1223: searchUpcomingEntries1223On(),
+    communityHorseProfile1223: communityHorseProfile1223Flag(),
   };
 }
 
@@ -93,6 +94,16 @@ export function horsePageHistory1223On() {
 /** Off unless the value is exactly "on". Upcoming-entry horse search stays hidden otherwise. */
 export function searchUpcomingEntries1223On() {
   return (process.env.FEATURE_SEARCH_UPCOMING_ENTRIES_1223 ?? "").trim() === "on";
+}
+
+/** Off unless the value is exactly "on". Boolean true, ON, unset, and every other value stay off. */
+export function communityHorseProfile1223On() {
+  return (process.env.FEATURE_COMMUNITY_HORSE_PROFILE_1223 ?? "").trim() === "on";
+}
+
+/** The website turns the community horse profile on only for the exact string "on". Off is "off". */
+export function communityHorseProfile1223Flag() {
+  return communityHorseProfile1223On() ? "on" : "off";
 }
 
 /** Off unless the value is exactly "on". Paywall win-back stays quiet otherwise. */

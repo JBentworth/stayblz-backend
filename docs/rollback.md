@@ -1,3 +1,11 @@
+# Community horse profile flag
+
+Pre-merge `main` is `0e7b5c56129cebd9c9b8c770304e5dba6de18381`. The signed-in community horse profile stays off unless `FEATURE_COMMUNITY_HORSE_PROFILE_1223` is exactly `on`. Missing, empty, `ON`, `true`, or any other value leaves it off. `GET /api/features` then reports `communityHorseProfile1223` as the exact string `"on"` or `"off"`. The website turns the profile on only for `"on"`. Boolean `true` stays off. No migration.
+
+This change does not run the toggle workflow and does not flip the flag. After this API is live, turn the flag on or off by hand with Actions → "Toggle community horse profile" (`.github/workflows/toggle-community-horse-profile.yml`). Choose `state=on` or `state=off`. The default is `off`. The workflow runs only when started by hand. It copies `.env` first, changes only that flag, reloads pm2, and fails unless both localhost and public `GET /api/features` then report the chosen state.
+
+To turn the profile off, run that workflow with `state=off`, or set `FEATURE_COMMUNITY_HORSE_PROFILE_1223` to `off` and reload. To roll this API change back, deploy `0e7b5c56129cebd9c9b8c770304e5dba6de18381`.
+
 # Community horse earnings, share routing, and public horse facts
 
 Pre-merge `main` is `f481f400d3bd37aaf468114b957e6cef227b125b`. Community horse stats count each stored start once, even when racing-data rows overlap. A signed-in member who can see a linked community horse opens `/community/horses/<uuid>` from search or a race-data share; signed-out shares stay on `/h/`. Public history and share cards add stored public facts and leave missing values null. A race purse is never used as that horse's earnings. No migration.
