@@ -31,6 +31,8 @@ const DEFAULT_USER_DAILY_CAP = 10;
 const DEFAULT_GEMINI_DAILY_CAP = 200;
 const DEFAULT_RETURN_TO = "/account/horses?edit=new";
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
+/** Add Horse About / description. The saved column allows 4,000; AI Fill keeps a complete bio up to this length. */
+export const HORSE_AI_FILL_DESCRIPTION_MAX = 1200;
 
 export const HORSE_AI_FILL_FIELDS = [
   "name",
@@ -224,6 +226,41 @@ function clip(value: unknown, max: number): string | null {
   if (typeof value !== "string") return null;
   const trimmed = value.replace(/\s+/g, " ").trim();
   return trimmed ? trimmed.slice(0, max) : null;
+}
+
+function lastSentenceEnd(text: string) {
+  let end = -1;
+  for (let index = 0; index < text.length; index += 1) {
+    const ch = text[index];
+    if (ch !== "." && ch !== "!" && ch !== "?") continue;
+    const next = text[index + 1];
+    if (next == null || /\s/.test(next)) end = index;
+  }
+  return end;
+}
+
+/**
+ * Keep a horse About bio intact when it fits. If a hard cap is required, stop at
+ * a sentence boundary, otherwise at a whole word. Never cut mid-word.
+ */
+export function clipHorseAiFillDescription(value: unknown, max = HORSE_AI_FILL_DESCRIPTION_MAX): string | null {
+  if (typeof value === "number" && Number.isFinite(value)) value = String(value);
+  if (typeof value !== "string") return null;
+  const trimmed = value.replace(/\s+/g, " ").trim();
+  if (!trimmed) return null;
+  if (trimmed.length <= max) return trimmed;
+  const window = trimmed.slice(0, max);
+  const sentenceEnd = lastSentenceEnd(window);
+  if (sentenceEnd >= 0) return window.slice(0, sentenceEnd + 1).trim();
+  const lastSpace = window.lastIndexOf(" ");
+  if (lastSpace > 0) return window.slice(0, lastSpace).trim();
+  return null;
+}
+
+function descriptionOf(record: Record<string, unknown>) {
+  return clipHorseAiFillDescription(
+    firstField(record, ["description", "about", "bio", "notes", "suggestedBio", "suggested_bio"]),
+  );
 }
 
 function httpsUrl(value: unknown) {
@@ -622,7 +659,7 @@ function parseRegisteredRecord(
     stateBred: stateCodeFromFoaledIn(firstField(record, ["stateBred", "state_bred", "foaledIn", "foaled_in"])),
     inFoalTo: sex === "mare" || sex === "filly" ? nameOf(firstField(record, ["inFoalTo", "in_foal_to", "coveringSire", "covering_sire"])) : null,
     coverDate: coverDay(firstField(record, ["coverDate", "cover_date"])),
-    description: clip(record.description ?? record.notes, 400),
+    description: descriptionOf(record),
   };
   return { profile, reason: null };
 }
@@ -685,7 +722,7 @@ function parseUnregisteredRecord(
       stateBred: null,
       inFoalTo: null,
       coverDate: null,
-      description: clip(record.notes ?? record.description, 400),
+      description: descriptionOf(record),
     },
     reason: null,
   };
@@ -724,6 +761,9 @@ function promptFor(input: HorseAiFillRequest) {
       "sire is { name, breed }. dam is { name, breed, sire } where sire is the dam's sire.",
       "Write name, sire, and dam without speed ratings such as SI 103, without breed tags such as (QH) or (TB), and without state or country suffixes such as (CA) or (USA).",
       "Copy a parent name or breed only when a public page you actually found published it.",
+      "notes is a crisp, compelling 2 to 4 sentence pedigree bio of this mating, up to 1,200 characters, using only verified sire, dam, dam's sire, stakes, Speed Index, and breeder facts.",
+      "Write complete sentences that end on a period. Do not cut a word. Do not invent a race, placing, earning, speed figure, trainer, or breeder.",
+      "If you cannot verify enough facts for a bio, return notes as null.",
       "Only return facts you are confident are accurate; use null for unknown fields.",
       "Leave every unknown field null. Do not invent a foaling year, sex, color, trainer, location, state bred, covering, or foal identity.",
       "If you cannot verify both the sire and the dam, return null names.",
@@ -746,6 +786,10 @@ function promptFor(input: HorseAiFillRequest) {
     "color may be a published name or an Equibase code such as SOR, BAY, CH, GR, BLK, BR, PAL, BUC, ROA, or DUN.",
     "status is racing, training, resting, injured, retired, for_sale, or breeding.",
     "stateBred is a 2-letter US state code when the foaling state is published. foaledYear is a 4-digit year. coverDate is YYYY-MM-DD.",
+    "description is a crisp, compelling 2 to 4 sentence racing and pedigree bio of this horse, up to 1,200 characters.",
+    "Highlight verified pedigree, stakes wins or placings, earnings, Speed Index or grade, and trainer or breeder when a public page published them.",
+    "Write complete sentences that end on a period. Do not cut a word. Do not stop mid-sentence.",
+    "If you cannot verify enough facts for a bio, return description as null. Never invent a race, placing, earning, speed figure, trainer, or breeder.",
     "Copy a field only when a public page you actually found published it for this horse and this sire.",
     "Only return facts you are confident are accurate; use null for unknown fields.",
     "Leave every unknown field null. If the name or sire does not match, return null for name and sire.",
