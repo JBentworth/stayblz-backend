@@ -1,6 +1,7 @@
 # Turns upcoming-entry horse search on after the new API code is live.
 # A push to main that changes this file runs it once, because this environment cannot dispatch workflows.
 # Later runs stay manual. Changes only FEATURE_SEARCH_UPCOMING_ENTRIES_1223. Secrets are never printed.
+# Re-run marker: 2026-12-23, after the off workflow ran on the same merge and left the flag off.
 name: Turn on upcoming-entry search
 
 on:

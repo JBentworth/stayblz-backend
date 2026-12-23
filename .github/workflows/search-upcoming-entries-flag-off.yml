@@ -1,14 +1,10 @@
 # Turns upcoming-entry horse search off.
-# A push to main that changes this file runs it once, because this environment cannot dispatch workflows.
-# Later runs stay manual. Changes only FEATURE_SEARCH_UPCOMING_ENTRIES_1223. Secrets are never printed.
+# Run by hand. Nothing here runs on push, so merging this file cannot turn the search off.
+# Changes only FEATURE_SEARCH_UPCOMING_ENTRIES_1223. Secrets are never printed.
 name: Turn off upcoming-entry search
 
 on:
   workflow_dispatch:
-  push:
-    branches: [main]
-    paths:
-      - .github/workflows/search-upcoming-entries-flag-off.yml
 
 concurrency:
   group: search-upcoming-entries-flag
