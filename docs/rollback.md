@@ -1,3 +1,7 @@
+# Horse page career history, sex, and in-app charts (reverted)
+
+PR #282 squash-merged as `3be72059ab93`. Live chart requests for a second horse in the same race reused the first horse's cached chart. This revert removes that code. Deploying this revert is the rollback. The recorded pre-merge live version was `df09189dd311`.
+
 # Marketplace Facebook share cards and public photo caching
 
 Pre-merge `main` is `a82c3d13da89f6ac54004cfe277fdb4d9fd29172`. `GET /api/share/marketplace/:id` puts a stored asking price in the Open Graph title, adds image alt, secure URL, and known dimensions, returns `200` HTML to social crawlers, and `302`s a human browser to `https://stayblz-app.com/marketplace/:id`. Public listing photos send `Cache-Control: public, max-age=3600`. Photos of inactive-seller listings stay 404. No migration.
