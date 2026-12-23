@@ -90,7 +90,7 @@ const SOURCE_LIMIT = 50;
 const DEFAULT_LIMIT = 8;
 const MAX_LIMIT = 50;
 const TIMEOUT_MS = 2_500;
-const HARD_CAP_MS = 2_800;
+const HARD_CAP_MS = 2_500;
 const SOURCE_CAP_MS = 2_000;
 const SLOW_GRACE_MS = 200;
 const FORMFAV_CACHE_MS = 7 * 24 * 60 * 60_000;
@@ -962,6 +962,34 @@ async function enrichHorses(horses: SearchHorse[]) {
 
 async function fillMissingLastRaces(horses: SearchHorse[]) {
   if (!horses.length) return horses;
+  const missing = horses.filter((horse) => !horse.lastRace);
+  if (missing.length) {
+    const extra = (
+      await Promise.all(
+        missing.flatMap((horse) => {
+          const bare = bareName(horse.horseName) || horse.horseName;
+          return [searchFormFavHistory(bare), searchCareerStarts(bare)];
+        }),
+      )
+    ).flat();
+    if (extra.length) {
+      const byKey = new Map(groupHorses(extra).map((horse) => [horse.horseKey, horse]));
+      horses = horses.map((horse) => {
+        const found = byKey.get(horse.horseKey);
+        if (!found?.lastRace) return horse;
+        return {
+          ...horse,
+          lastRace: found.lastRace,
+          sex: horse.sex ?? found.sex,
+          foalYear: horse.foalYear ?? found.foalYear,
+          age: horse.age ?? found.age,
+          sire: horse.sire ?? found.sire,
+          dam: horse.dam ?? found.dam,
+          when: horse.nextEntry ? horse.when : "Ran",
+        };
+      });
+    }
+  }
   const filled = await Promise.all(
     horses.map(async (horse) => {
       const bare = bareName(horse.horseName);
@@ -1181,7 +1209,7 @@ async function loadSearchHorses(
             partial = true;
             void enrichJob;
           }
-          if (!partial && local.complete) writePageCache(query, enriched);
+          if (!partial && local.complete && enriched.every((horse) => horse.lastRace || horse.nextEntry)) writePageCache(query, enriched);
           return { horses: enriched, partial };
         })();
         inflightPages.set(key, work);
