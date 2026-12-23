@@ -108,6 +108,7 @@ const inflightPages = new Map<string, Promise<{ horses: SearchHorse[]; partial: 
 let aheadCardsCache: { at: number; rows: Row[] } | null = null;
 let lastExternalSaveCount = 0;
 let lastFillLookupCount = 0;
+let reportedFillLookupCount = 0;
 let testDelayMs = 0;
 let testSlowDelayMs = 0;
 let testFillDelayMs = 0;
@@ -1014,7 +1015,7 @@ async function fillMissingLastRaces(horses: SearchHorse[], query: string) {
   await maybeFillDelay();
   const selected = fillSlice(horses, query);
   if (!selected.length) return horses;
-  const keys = [...new Set(selected.flatMap((horse) => [horse.horseKey, horseKey(horse.horseName, horse.code)]))];
+  const keys = [...new Set(selected.flatMap((horse) => [horse.horseKey, horseKey(horse.horseName, horse.code), horseKey(bareName(horse.horseName), horse.code)]))];
   const names = nameVariants(selected);
   const rowCap = Math.min(200, Math.max(24, selected.length * 12));
   const [careerByKey, careerByName, formByKey, formByName, racing] = await Promise.all([
@@ -1350,6 +1351,7 @@ export async function searchUpcomingEntries(
   const loaded = await deadline;
   const marked = loaded.value.horses.length ? loaded.value.horses : progress.horses;
   const results = marked.slice(offset, offset + limit);
+  reportedFillLookupCount = lastFillLookupCount;
   return {
     query,
     limit,
@@ -1394,7 +1396,7 @@ export function lastSearchExternalSaveCount() {
 }
 
 export function lastSearchFillLookupCount() {
-  return lastFillLookupCount;
+  return reportedFillLookupCount;
 }
 
 export function setUpcomingEntrySearchTestTiming(opts: { delayMs?: number; slowDelayMs?: number; fillDelayMs?: number } | null) {
@@ -1410,6 +1412,7 @@ export function clearUpcomingEntrySearchCache() {
   aheadCardsCache = null;
   lastExternalSaveCount = 0;
   lastFillLookupCount = 0;
+  reportedFillLookupCount = 0;
   testDelayMs = 0;
   testSlowDelayMs = 0;
   testFillDelayMs = 0;
