@@ -770,8 +770,10 @@ async function roomForUpload(res: Response, sellerId: string, incomingBytes: num
 // Videos held in memory on their way to Supabase (see MAX_BUFFERED_VIDEO_UPLOADS).
 let bufferedVideoUploads = 0;
 
-const queryText = (value: unknown) => (typeof value === "string" ? value : "");
-const dim = (v: unknown) => (typeof v === "string" && /^\d{1,5}$/.test(v) && Number(v) > 0 ? Number(v) : null);
+const dim = (v: unknown) => {
+  const text = typeof v === "string" ? v : "";
+  return /^\d{1,5}$/.test(text) && Number(text) > 0 ? Number(text) : null;
+};
 
 
 /**
@@ -788,7 +790,8 @@ async function uploadVideo(req: Request, res: Response) {
   if (length > MAX_VIDEO_BYTES) return res.status(413).json({ error: "Videos can be up to 100 MB." });
   if (marketplaceFiles.backend() === "supabase" && length > MAX_FALLBACK_VIDEO_BYTES)
     return res.status(413).json({ error: "Videos can be up to 50 MB for now." });
-  const duration = dim(queryText(req.query.duration));
+  const durationParam = req.query.duration;
+  const duration = dim(typeof durationParam === "string" ? durationParam : "");
   if (duration !== null && duration > MAX_VIDEO_SECONDS) return res.status(400).json({ error: "Videos can be up to 3 minutes long." });
   const buffered = marketplaceFiles.backend() === "supabase";
   if (buffered && bufferedVideoUploads >= MAX_BUFFERED_VIDEO_UPLOADS)
@@ -832,7 +835,11 @@ async function uploadVideo(req: Request, res: Response) {
   }
   let videoKind: string | null = null;
   try {
-    videoKind = parseVideoKind(queryText(req.query.videoKind) || queryText(req.query.kindLabel));
+    const videoKindParam = req.query.videoKind;
+    const kindLabelParam = req.query.kindLabel;
+    videoKind = parseVideoKind(
+      (typeof videoKindParam === "string" ? videoKindParam : "") || (typeof kindLabelParam === "string" ? kindLabelParam : ""),
+    );
   } catch {
     return res.status(400).json({ error: "Choose a video kind: walking, breeze, gallop, race replay, or other." });
   }
@@ -842,8 +849,8 @@ async function uploadVideo(req: Request, res: Response) {
     storage_key: key,
     content_type: type,
     size_bytes: length,
-    width: dim(queryText(req.query.width)),
-    height: dim(queryText(req.query.height)),
+    width: dim(typeof req.query.width === "string" ? req.query.width : ""),
+    height: dim(typeof req.query.height === "string" ? req.query.height : ""),
     duration_seconds: duration,
     ...(videoKind ? { video_kind: videoKind } : {}),
   };
@@ -858,8 +865,8 @@ async function uploadVideo(req: Request, res: Response) {
         storage_key: key,
         content_type: type,
         size_bytes: length,
-        width: dim(queryText(req.query.width)),
-        height: dim(queryText(req.query.height)),
+        width: dim(typeof req.query.width === "string" ? req.query.width : ""),
+        height: dim(typeof req.query.height === "string" ? req.query.height : ""),
         duration_seconds: duration,
       })
       .select(fileColumns() as any)
@@ -899,11 +906,12 @@ router.post(
     if (!kind || !spec || spec.kind !== kind)
       return res.status(415).json({ error: kind === "document" ? "Documents must be PDF files." : "Photos must be JPG, PNG or WebP." });
     if (!Buffer.isBuffer(file) || !file.length) return res.status(400).json({ error: "That file couldn't be read." });
-    if (file.length > spec.maxBytes)
+    const sizeBytes = file.byteLength;
+    if (sizeBytes > spec.maxBytes)
       return res.status(413).json({ error: kind === "photo" ? "Photos can be up to 8 MB." : "Documents can be up to 10 MB." });
     if (!spec.looksRight(file)) return res.status(415).json({ error: "That file doesn't look like the type it claims to be." });
 
-    if (!(await roomForUpload(res, me.id, file.length))) return;
+    if (!(await roomForUpload(res, me.id, sizeBytes))) return;
     const key = marketplaceFiles.key(me.id, type);
     try {
       await marketplaceFiles.put(key, file, type);
@@ -913,20 +921,24 @@ router.post(
     let angle: string | null = null;
     if (kind === "photo") {
       try {
-        angle = parsePhotoAngle(queryText(req.query.angle));
+        const angleParam = req.query.angle;
+        angle = parsePhotoAngle(typeof angleParam === "string" ? angleParam : "");
       } catch {
         return res.status(400).json({ error: "That conformation angle isn't valid." });
       }
     }
+    const widthParam = req.query.width;
+    const heightParam = req.query.height;
+    const nameParam = req.query.name;
     const photoRow = {
       seller_id: me.id,
       kind,
       storage_key: key,
       content_type: type,
-      size_bytes: file.length,
-      width: kind === "photo" ? dim(queryText(req.query.width)) : null,
-      height: kind === "photo" ? dim(queryText(req.query.height)) : null,
-      file_name: kind === "document" ? documentName(queryText(req.query.name)) : "",
+      size_bytes: sizeBytes,
+      width: kind === "photo" ? dim(typeof widthParam === "string" ? widthParam : "") : null,
+      height: kind === "photo" ? dim(typeof heightParam === "string" ? heightParam : "") : null,
+      file_name: kind === "document" ? documentName(typeof nameParam === "string" ? nameParam : "") : "",
       ...(angle ? { angle } : {}),
     };
     let { data, error } = await supabase.from("marketplace_files").insert(photoRow).select(fileColumns() as any).single();
@@ -939,10 +951,10 @@ router.post(
           kind,
           storage_key: key,
           content_type: type,
-          size_bytes: file.length,
-          width: kind === "photo" ? dim(queryText(req.query.width)) : null,
-          height: kind === "photo" ? dim(queryText(req.query.height)) : null,
-          file_name: kind === "document" ? documentName(queryText(req.query.name)) : "",
+          size_bytes: sizeBytes,
+          width: kind === "photo" ? dim(typeof widthParam === "string" ? widthParam : "") : null,
+          height: kind === "photo" ? dim(typeof heightParam === "string" ? heightParam : "") : null,
+          file_name: kind === "document" ? documentName(typeof nameParam === "string" ? nameParam : "") : "",
         })
         .select(fileColumns() as any)
         .single());
