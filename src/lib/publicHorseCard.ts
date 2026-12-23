@@ -1,17 +1,24 @@
 import type { HorseCard } from "./horseShare";
 import { horsePageHistory1223On } from "./features";
 import { loadHorsePageDetail } from "./horsePageDetail";
-import { careerStatsFor, loadPublicHorseHistory } from "./publicHorseHistory";
+import { careerStatsFor, loadPublicHorseHistory, type PublicHorseHistory } from "./publicHorseHistory";
 import { loadPublicHorsePhoto, type PublicHorsePhoto } from "./publicHorsePhoto";
 
+export type FilledRaceDataHeader = {
+  card: HorseCard;
+  photo: PublicHorsePhoto | null;
+  history: PublicHorseHistory | null;
+};
+
 /** Fill a race-data header from stored starts or Claim Value. Leave null when nothing is on file. */
-export async function fillRaceDataHeader(card: HorseCard): Promise<{ card: HorseCard; photo: PublicHorsePhoto | null }> {
-  if (card.source !== "race_data" || !card.formfavCode || !card.name) return { card, photo: null };
+export async function fillRaceDataHeader(card: HorseCard): Promise<FilledRaceDataHeader> {
+  if (card.source !== "race_data" || !card.formfavCode || !card.name) return { card, photo: null, history: null };
   const pageHistory = horsePageHistory1223On();
   const missing = card.statsWindow === "none" || card.starts == null || card.wins == null || (card.starts === 0 && (card.wins === 0 || card.wins == null));
   let next = card;
+  let history: PublicHorseHistory | null = null;
   if (pageHistory) {
-    const history = await loadPublicHorseHistory(card.formfavCode, card.name).catch(() => null);
+    history = await loadPublicHorseHistory(card.formfavCode, card.name).catch(() => null);
     const stats = history?.careerStats ?? null;
     const finished = history?.races.filter((race) => race.status === "finished").length ?? 0;
     if (stats && stats.starts > 0) {
@@ -29,8 +36,11 @@ export async function fillRaceDataHeader(card: HorseCard): Promise<{ card: Horse
       next = { ...card, sex: history.sex };
     }
     if (!next.sex) {
-      const detail = await loadHorsePageDetail(card.formfavCode, card.name).catch(() => null);
+      const detail = history ? { sex: history.sex ?? null } : await loadHorsePageDetail(card.formfavCode, card.name).catch(() => null);
       if (detail?.sex) next = { ...next, sex: detail.sex };
+    }
+    if (history?.formfavCareer?.foalYear && next.foalYear == null) {
+      next = { ...next, foalYear: history.formfavCareer.foalYear, age: next.age ?? new Date().getUTCFullYear() - history.formfavCareer.foalYear };
     }
   } else if (missing) {
     const stats = await careerStatsFor(card.formfavCode, card.name).catch(() => null);
@@ -56,5 +66,5 @@ export async function fillRaceDataHeader(card: HorseCard): Promise<{ card: Horse
     foalYear: next.foalYear,
   }).catch(() => null);
   if (photo && !next.photoUrl) next = { ...next, photoUrl: photo.url };
-  return { card: next, photo };
+  return { card: next, photo, history };
 }

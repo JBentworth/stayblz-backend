@@ -105,13 +105,13 @@ router.get(
   asyncRoute(async (req, res) => {
     const loaded = await publicHorse(req.params.id, refOf(req));
     if (!loaded) return missing(res);
-    const filled = loaded.source === "race_data" ? await fillRaceDataHeader(loaded) : { card: loaded, photo: null };
+    const filled = loaded.source === "race_data" ? await fillRaceDataHeader(loaded) : { card: loaded, photo: null, history: null };
     const card = filled.card;
     res.set("Cache-Control", "public, max-age=60");
     const body = cardJson(card, refOf(req)) as Record<string, unknown>;
     body.photo = filled.photo;
     if (horsePageHistory1223On() && card.formfavCode && card.name) {
-      const history = await loadPublicHorseHistory(card.formfavCode, card.name).catch(() => null);
+      const history = filled.history;
       if (history?.sex) body.sex = history.sex;
       if (history?.careerStats) body.careerStats = history.careerStats;
     }
@@ -221,7 +221,7 @@ export const racingHorseShare = [
     const body = cardJson(filled.card, refOf(req)) as Record<string, unknown>;
     body.photo = filled.photo;
     if (horsePageHistory1223On() && filled.card.formfavCode && filled.card.name) {
-      const history = await loadPublicHorseHistory(filled.card.formfavCode, filled.card.name).catch(() => null);
+      const history = filled.history;
       if (history?.sex) body.sex = history.sex;
       if (history?.careerStats) body.careerStats = history.careerStats;
     }

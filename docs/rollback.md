@@ -1,3 +1,9 @@
+# Horse page race cards, free career lookup, and share loads
+
+Pre-merge live SHA for the Classic Legacy horse-page bugs is `2c93d015ee7ccb98281d23f8347fb24afc2d05ef`. Current `main` when this change was branched is `c07ea668f8f0acc23c4192df4dd05d1b51674d50`. Horse pages now keep published entries-ahead card fields, free Sporting Life name lookup attaches only a pedigree-checked profile, FormFav detail matches suffix names, and share loads history once. No migration. The paid web backfill stays opt-in.
+
+To roll this horse-page fix back, deploy `c07ea668f8f0acc23c4192df4dd05d1b51674d50`. Deploying `2c93d015ee7ccb98281d23f8347fb24afc2d05ef` also undoes the later search follow-up on `main`.
+
 # Upcoming-entry horse search
 
 This search stays off unless `FEATURE_SEARCH_UPCOMING_ENTRIES_1223` is exactly `on`. While off, `GET /api/search/upcoming-entries` is 404 and the older-horse search keeps its earlier partial-match stop. Migrations `migrations/202612290015_search_upcoming_entries.sql` and `migrations/202612290016_stayblz_horses.sql` are not applied by deploy. Search still answers without those indexes or the horse table.
