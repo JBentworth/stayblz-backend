@@ -21,9 +21,12 @@ const FIRST_WAIT_MS = 1_500;
 const ENRICH_LIMIT = 15;
 const ENRICH_PARALLEL = 4;
 const LOOKUP_RACE_CAP = 12;
+/** A date-only hint has no track, so the horse can be past the first meetings on a full card. */
+const LOOKUP_DAY_RACE_CAP = 240;
+const LOOKUP_DAY_BUDGET_MS = 20_000;
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 /** Bump when name matching changes so cached `not_found` misses retry once. */
-export const SPORTING_LIFE_MATCHER_VERSION = 3;
+export const SPORTING_LIFE_MATCHER_VERSION = 4;
 const MATCHER_ERROR = /^matcher:(\d+):(?:\s*(.*))?$/;
 
 export type CareerHintStart = {
@@ -149,7 +152,7 @@ const ENRICH_COOLDOWN_MS = 30 * 60_000;
 
 function refreshTimeoutMs() {
   const raw = Number(process.env.SPORTING_LIFE_REFRESH_TIMEOUT_MS);
-  return Number.isFinite(raw) && raw > 0 ? raw : 15_000;
+  return Number.isFinite(raw) && raw > 0 ? raw : 30_000;
 }
 
 export function setSportingLifeFetch(fn: Fetcher | null) {
@@ -562,9 +565,11 @@ async function lookupFromStarts(hints: CareerLookupHints): Promise<string | null
       const numbered = races.filter((race) => race.raceNumber === start.raceNumber);
       if (numbered.length) races = numbered;
     }
-    const cap = start.track ? LOOKUP_RACE_CAP : Math.max(LOOKUP_RACE_CAP, 80);
+    const cap = start.track ? LOOKUP_RACE_CAP : LOOKUP_DAY_RACE_CAP;
     const batch = races.slice(0, cap);
+    const deadline = Date.now() + (start.track ? 12_000 : LOOKUP_DAY_BUDGET_MS);
     for (let index = 0; index < batch.length; index += 6) {
+      if (Date.now() >= deadline) break;
       const ids = await Promise.all(
         batch.slice(index, index + 6).map((race) => (race.url ? horseIdFromRace(race.url, hints.name) : Promise.resolve(null))),
       );
