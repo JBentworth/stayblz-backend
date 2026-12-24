@@ -459,7 +459,15 @@ export async function createClientInvite(input: {
   };
 }
 
-const hiddenInvite = { barnName: null as string | null, clientFirstName: null as string | null, valid: false, alreadyAccepted: false };
+const hiddenInvite = {
+  barnName: null as string | null,
+  clientFirstName: null as string | null,
+  clientName: null as string | null,
+  valid: false,
+  alreadyAccepted: false,
+  expired: false,
+  status: "invalid" as const,
+};
 
 export async function previewClientInvite(token: string) {
   const clean = clientInviteToken(token);
@@ -476,11 +484,16 @@ export async function previewClientInvite(token: string) {
   ]);
   if (client.error && !missingSchema(client.error)) throw client.error;
   if (stable.error && !missingSchema(stable.error)) throw stable.error;
+  const alreadyAccepted = !!found.data.accepted_at;
+  const clientFirstName = firstName(client.data?.name);
   return {
     barnName: String(stable.data?.name ?? "").trim() || null,
-    clientFirstName: firstName(client.data?.name),
+    clientFirstName,
+    clientName: clientFirstName,
     valid: true,
-    alreadyAccepted: !!found.data.accepted_at,
+    alreadyAccepted,
+    expired: false,
+    status: alreadyAccepted ? ("used" as const) : ("valid" as const),
   };
 }
 
