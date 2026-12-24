@@ -247,22 +247,25 @@ export function pedigreeQueryMatches(
   return !hints.sire && !hints.dam && !hints.foalYear;
 }
 
-function allowedPedigreeQueryUrl(url: string) {
+function safePedigreeQueryUrl(url: string) {
   let parsed: URL;
   try {
     parsed = new URL(url);
   } catch {
-    return false;
+    return null;
   }
-  return parsed.protocol === "https:" && parsed.hostname === "www.pedigreequery.com" && /^\/[a-z0-9+]+$/.test(parsed.pathname);
+  if (parsed.protocol !== "https:" || parsed.hostname !== "www.pedigreequery.com") return null;
+  if (!/^\/[a-z0-9+]+$/.test(parsed.pathname) || parsed.search || parsed.hash) return null;
+  return parsed.href;
 }
 
 async function fetchHtml(url: string) {
   if (process.env.NODE_ENV === "test" && !fetcher) return null;
-  if (!allowedPedigreeQueryUrl(url)) return null;
+  const safe = safePedigreeQueryUrl(url);
+  if (!safe) return null;
   const get = fetcher ?? fetch;
   try {
-    const response = await get(url, {
+    const response = await get(safe, {
       headers: { "User-Agent": UA, Accept: "text/html" },
       redirect: "error",
       signal: AbortSignal.timeout(FETCH_MS),

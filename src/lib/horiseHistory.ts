@@ -70,20 +70,23 @@ export function parseHoriseStarts(html: string): HoriseStart[] {
   return starts;
 }
 
-function allowedHoriseUrl(url: string) {
+function safeHoriseUrl(url: string) {
   let parsed: URL;
   try {
     parsed = new URL(url);
   } catch {
-    return false;
+    return null;
   }
-  return parsed.protocol === "https:" && parsed.hostname === "www.horise.com" && /^\/horse\/[a-z0-9-]+\/$/.test(parsed.pathname);
+  if (parsed.protocol !== "https:" || parsed.hostname !== "www.horise.com") return null;
+  if (!/^\/horse\/[a-z0-9-]+\/$/.test(parsed.pathname) || parsed.search || parsed.hash) return null;
+  return parsed.href;
 }
 
 export async function loadHoriseStarts(name: string): Promise<HoriseStart[]> {
   if (process.env.NODE_ENV === "test" && !fetcher) return [];
-  const url = horiseHorseUrl(name);
-  if (!url || !allowedHoriseUrl(url)) return [];
+  const built = horiseHorseUrl(name);
+  const url = built ? safeHoriseUrl(built) : null;
+  if (!url) return [];
   const get = fetcher ?? fetch;
   try {
     const response = await get(url, {
