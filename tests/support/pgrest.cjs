@@ -442,6 +442,8 @@ const MIGRATIONS = [
   "202612290020_barn_assistant_schedules.sql",
   // Not applied to production. Anna barn-setup drafts and apply/invite actions.
   "202612290021_barn_assistant_setup.sql",
+  // Not applied to production. QuickBooks connection and import batches.
+  "202612290022_quickbooks_import.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */

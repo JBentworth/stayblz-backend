@@ -6,6 +6,7 @@ We will build step by step. Previous plans and design decisions are not carried 
 Existing application source remains in place; this setup does not rebuild the application.
 
 ## Agreed decisions
+- 2026-12-24: QuickBooks import stays off unless `FEATURE_QUICKBOOKS_IMPORT` is exactly `on`. Online uses Intuit OAuth with encrypted tokens. Desktop uses CSV or IIF. Import is idempotent and undoable. Imported invoices are not sent. Migration `202612290022_quickbooks_import.sql` has a down file and is not applied. Do not merge until asked.
 - 2026-12-24: Anna can set up a barn by chat: she prefills known horses and clients, gathers the rest, shows one review card, and applies horses, clients, shares, settings, and a monthly schedule after confirm. Stripe identity stays on Stripe's pages. Invites need a separate confirm. Migration `202612290021_barn_assistant_setup.sql` has a down file and is not applied. Do not merge until asked.
 - 2026-12-24: Anna prices are config-driven and not approved yet. Suggested defaults: $49/month, $490/year, founding $29/month for 3 months, plus tier $79/month. Partner shares may total 100%. No migration. Do not merge until asked.
 - 2026-12-24: Anna can look up unpaid nomination payments, explain how to pay from Nominations, and draft owner reminders. A reminder is sent only after the owner confirms. Stayblz does not pay the track from that reminder. No new migration. Do not merge until asked.

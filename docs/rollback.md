@@ -1,3 +1,7 @@
+# QuickBooks import
+
+Pre-merge parent is the Anna setup branch. Flag `FEATURE_QUICKBOOKS_IMPORT` stays off. Migration `migrations/202612290022_quickbooks_import.sql` is not applied by deploy. Pair: `migrations/202612290022_quickbooks_import.down.sql`. After a squash-merge, revert that squash commit. If the migration was applied, run the down file by hand after the code is reverted.
+
 # Anna barn setup
 
 Migration `migrations/202612290021_barn_assistant_setup.sql` is not applied by deploy. Pair: `migrations/202612290021_barn_assistant_setup.down.sql`. After a squash-merge, revert that squash commit. If the migration was applied, run the down file by hand after the code is reverted.
