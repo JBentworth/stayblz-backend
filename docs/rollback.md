@@ -8,11 +8,11 @@ Pre-merge parent is the Anna schedules branch. No migration. After a squash-merg
 
 # Anna monthly billing schedules
 
-Pre-merge parent is the Anna core branch. Migration `migrations/202612290020_barn_assistant_schedules.sql` is not applied by deploy. Pair: `migrations/202612290020_barn_assistant_schedules.down.sql`. After a squash-merge, revert that squash commit. If the migration was applied, run the down file by hand after the code is reverted.
+Pre-merge parent is the Anna core branch. Migration `migrations/202612290022_barn_assistant_schedules.sql` is not applied by deploy. Pair: `migrations/202612290022_barn_assistant_schedules.down.sql`. After a squash-merge, revert that squash commit. If the migration was applied, run the down file by hand after the code is reverted.
 
 # Anna Barn Office assistant
 
-Pre-merge `main` is `a3d95a5c878cfaeb71400e1598d29dc82ee383a8`. Anna stays off unless `FEATURE_BARN_ASSISTANT` is exactly `on`. Migration `migrations/202612290019_barn_assistant.sql` is not applied by deploy. Pair: `migrations/202612290019_barn_assistant.down.sql`. Do not apply it until asked.
+Pre-merge `main` is `a3d95a5c878cfaeb71400e1598d29dc82ee383a8`. Anna stays off unless `FEATURE_BARN_ASSISTANT` is exactly `on`. Migration `migrations/202612290021_barn_assistant.sql` is not applied by deploy. Pair: `migrations/202612290021_barn_assistant.down.sql`. Do not apply it until asked.
 
 To roll this back, revert the squash-merge, or deploy `a3d95a5c878cfaeb71400e1598d29dc82ee383a8`. If the migration was applied, run the down file by hand after the code is reverted. Leave the flag off.
 
@@ -75,6 +75,24 @@ To roll this back, deploy `7e790d0a2f676a3df72be3c5582d2a8dfa13ad0d`.
 Pre-merge `main` is `644c14f14e208890baf37a06f97b6051a34f8c4a`. `GET /api/public/stallions/by-name?name=` finds a published stallion by exact name after a country suffix. A miss stays `200` with `listed: false`. Existing stallion id pages are unchanged. No migration. No feature-flag change.
 
 To roll this back, deploy `644c14f14e208890baf37a06f97b6051a34f8c4a`.
+
+# Card fee, platform fee, and barn disputes
+
+Pre-merge `main` is `cb20f6829444b1b176d03127f6ac17d6ecb786c1`. A credit-card barn payment can add a capped card processing fee. Debit, prepaid, ACH, CT, and MA are not surcharged. The barn still pays Stayblz 1%, and `application_fee_amount` also covers the Stripe fee so Stayblz is not out of pocket. A refund reverses the transfer and returns only the Stayblz fee. `charge.dispute.created` is treated as funds withdrawn, so the barn transfer is reversed and the dispute fee is recovered. The invoice response shows `Disputed` and the evidence deadline. The client is not messaged.
+
+Migrations `202612290019_refund_platform_fee.sql` and `202612290020_card_surcharge.sql` are not applied by deploy. Until Jason applies `020`, the API charges the invoice amount only and the barn absorbs the Stripe fee. Undo with the matching `.down.sql` files.
+
+The `/pay` page still has to show the fee before confirm. Spec: `docs/pay-card-fee-frontend.md`.
+
+To roll this back, deploy `cb20f6829444b1b176d03127f6ac17d6ecb786c1`.
+
+# Barn platform fee
+
+Pre-merge `main` is `cb20f6829444b1b176d03127f6ac17d6ecb786c1`. A barn invoice card or bank payment takes Stayblz's fee from the barn: default 1% (`STAYBLZ_PLATFORM_FEE_BPS=100`), with optional min and max. The client pays the invoice amount. The PaymentIntent is a destination charge with `transfer_data.destination` and `application_fee_amount`, and metadata `stayblz_fee_cents` and `fee_bps`. A refund uses `reverse_transfer` and `refund_application_fee`. Payment responses include `fee`, `net`, `feeCents`, and `netCents`.
+
+Migration `migrations/202612290019_refund_platform_fee.sql` is not applied by deploy. Until Jason applies it, Stayblz books still keep the fee on a refund even though Stripe returns it. Undo that SQL with `migrations/202612290019_refund_platform_fee.down.sql`.
+
+To roll this back, deploy `cb20f6829444b1b176d03127f6ac17d6ecb786c1`.
 
 # Stallion directory sync dry run
 

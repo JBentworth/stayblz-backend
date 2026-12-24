@@ -302,7 +302,7 @@ test("findCharge: searches only by a checked Stayblz id; with a customer, lists 
 
 /* ---------------------------------------------------------------- refunds */
 
-test("refunds: a stable's refund comes back out of the stable's account and Stayblz keeps its fee", async () => {
+test("refunds: a stable's refund comes back out of the stable's account and Stayblz returns its fee", async () => {
   let fail = null;
   const { stripe, called } = make({
     "refunds.create": async () => {
@@ -658,7 +658,7 @@ test("saving a card: details come from Stripe; someone else's card or a bank isn
   assert.deepEqual(await stripe.startSetup({ customerRef: CUS, type: "card" }), { clientSecret: "seti_123_secret_456" });
   assert.deepEqual(called("setupIntents.create")[0].args[0], { customer: CUS, usage: "off_session", allowed_payment_method_types: ["card"] });
 
-  const details = { type: "card", brand: "visa", last4: "4242", bankName: "", expMonth: 12, expYear: 2030 };
+  const details = { type: "card", brand: "visa", last4: "4242", bankName: "", expMonth: 12, expYear: 2030, funding: "unknown", billingState: null };
   assert.deepEqual(await stripe.saveMethod({ customerRef: CUS, token: PM, type: "card" }), { ok: true, ref: PM, details });
   pm = { ...pm, customer: "cus_SomeoneElse00001" };
   assert.equal((await stripe.saveMethod({ customerRef: CUS, token: PM, type: "card" })).ok, false);
@@ -750,6 +750,22 @@ test("webhooks: only events signed by Stripe, turned into Stayblz's shape", asyn
   const refund = parse(event("refund.failed", { id: "re_1TestRefund000001", status: "failed", failure_reason: "lost_or_stolen_card" }));
   assert.deepEqual([refund.kind, refund.ok], ["refund", false]);
   assert.ok(!refund.message.includes("lost_or_stolen"));
+
+  const opened = parse(
+    event("charge.dispute.created", {
+      id: "dp_1TestDispute000001",
+      object: "dispute",
+      amount: 10_000,
+      payment_intent: PI,
+      status: "needs_response",
+      reason: "fraudulent",
+      evidence_details: { due_by: Date.parse("2026-12-20T00:00:00Z") / 1000 },
+      balance_transactions: [],
+    }),
+  );
+  assert.equal(opened.kind, "dispute");
+  assert.equal(opened.fundsWithdrawn, true, "a new dispute pulls the barn transfer back");
+  assert.equal(opened.respondBy, "2026-12-20T00:00:00.000Z");
 
   const dispute = parse(
     event("charge.dispute.funds_withdrawn", {
