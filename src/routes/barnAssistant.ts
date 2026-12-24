@@ -56,10 +56,9 @@ router.post(
   chatLimit,
   asyncRoute(async (req, res) => {
     try {
-      await requirePaidFeatureConsent(me(req), "barn_assistant", st(req).id);
       const message = typeof req.body?.message === "string" ? req.body.message : "";
       const threadId = typeof req.body?.threadId === "string" && isUuid(req.body.threadId) ? req.body.threadId : null;
-      res.json(await runAssistantTurn({ stableId: st(req).id, userId: me(req).id, message, threadId }));
+      res.json(await runAssistantTurn({ stableId: st(req).id, userId: me(req).id, user: me(req), message, threadId }));
     } catch (error) {
       fail(res, error);
     }
@@ -76,7 +75,8 @@ router.post(
         res.status(404).json({ error: "That confirm card wasn't found.", code: "not_found" });
         return;
       }
-      res.json(await confirmAssistantAction(st(req).id, me(req).id, req.params.id));
+      const meta = { ip: req.ip ?? null, userAgent: req.get("user-agent") ?? null };
+      res.json(await confirmAssistantAction(st(req).id, me(req).id, req.params.id, meta));
     } catch (error) {
       fail(res, error);
     }
@@ -87,7 +87,6 @@ router.post(
   "/actions/:id/cancel",
   asyncRoute(async (req, res) => {
     try {
-      await requirePaidFeatureConsent(me(req), "barn_assistant", st(req).id);
       if (!isUuid(req.params.id)) {
         res.status(404).json({ error: "That confirm card wasn't found.", code: "not_found" });
         return;

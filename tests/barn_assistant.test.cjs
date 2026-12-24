@@ -29,6 +29,12 @@ before(async () => {
   stableA = (await db.query("insert into member_stables(name, owner_id) values ('Barn A', $1) returning id", [ann])).rows[0].id;
   stableB = (await db.query("insert into member_stables(name, owner_id) values ('Barn B', $1) returning id", [ben])).rows[0].id;
   await db.query("insert into stable_memberships(stable_id, user_id, display_name, role) values ($1, $2, 'Ann Archer', 'owner')", [stableA, ann]);
+  await db.query(
+    `insert into paid_feature_consents (stable_id, user_id, feature_key, price_summary, price_cents, billing_unit, terms_version)
+     values ($1, $2, 'barn_assistant', 'Anna, Stayblz Barn Assistant — $49.00 per month per barn', 4900, 'monthly', '2026-12-17'),
+            ($3, $4, 'barn_assistant', 'Anna, Stayblz Barn Assistant — $49.00 per month per barn', 4900, 'monthly', '2026-12-17')`,
+    [stableA, ann, stableB, ben],
+  );
   await db.query("insert into stable_memberships(stable_id, user_id, display_name, role) values ($1, $2, 'Ben Bishop', 'owner'), ($3, $2, 'Ben Bishop', 'member')", [stableB, ben, stableA]);
   await db.query("insert into billing_clients(id, stable_id, name, email, created_by) values ($1, $2, 'Ada', 'ada@example.test', $3), ($4, $5, 'Bea', 'bea@example.test', $6)", [
     clientA,
@@ -102,15 +108,6 @@ test("the assistant stays hidden until the flag is exactly on, and a barn only s
   assert.equal(status.data.offer.foundingMonthlyCents, 2900);
   assert.equal(status.data.offer.plusMonthlyCents, 7900);
   assert.equal(status.data.offer.approved, false);
-
-  const blocked = await call("/api/workspace/billing/assistant/chat", { method: "POST", stable: stableA, body: { message: "Who owes me money?" } });
-  assert.equal(blocked.status, 402);
-  assert.equal(blocked.data.code, "FEATURE_CONSENT_REQUIRED");
-  await db.query(
-    `insert into paid_feature_consents (stable_id, user_id, feature_key, price_summary, price_cents, billing_unit, terms_version)
-     values ($1, $2, 'barn_assistant', 'Anna, Stayblz Barn Assistant — $49.00 per month per barn', 4900, 'monthly', '2026-12-17')`,
-    [stableA, ann],
-  );
 
   const asked = await call("/api/workspace/billing/assistant/chat", { method: "POST", stable: stableA, body: { message: "Who owes me money?" } });
   assert.equal(asked.status, 200, JSON.stringify(asked.data));

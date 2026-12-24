@@ -454,6 +454,8 @@ const MIGRATIONS = [
   "202612290026_barn_passthrough.sql",
   // Not applied to production. Late-fee rules and applied fees.
   "202612290027_barn_late_fees.sql",
+  // Not applied to production. Billing authorization ledger, fee acceptance, and autopay mandates.
+  "202612290028_billing_authorizations.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */

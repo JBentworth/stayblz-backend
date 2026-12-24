@@ -11,7 +11,8 @@ import { loadStableInvoices, addEvent, draftForClient } from "./collectionsStore
 import { deliverClientNotice } from "./barnAssistantSend";
 import { planAssistantTurn, SUGGESTED_PROMPTS, type AssistantIntent } from "./barnAssistantPlan";
 import { annaHelpCatalog, findAnnaArticle } from "./annaKnowledge";
-import { barnAssistantOffer } from "./paidFeatures";
+import { barnAssistantOffer, requirePaidFeatureConsent } from "./paidFeatures";
+import { recordUserBillingConsent } from "./billing/consents";
 import { executeScheduleRun, listSchedules, saveSchedule } from "./barnAssistantSchedules";
 import { nominationDues, nominationReply, sendNominationReminders } from "./barnAssistantNominations";
 import { applySetup, continueSetup, inviteDraftClients, loadSetup, savedSetup, setupReviewSummary, stripeHandoff, type SetupDraft } from "./barnAssistantSetup";
@@ -109,7 +110,14 @@ async function bumpUsage(stableId: string, model: boolean) {
   }
 }
 
-async function audit(stableId: string, userId: string | null, kind: string, detail: Record<string, unknown>, actionId?: string | null) {
+async function audit(
+  stableId: string,
+  userId: string | null,
+  kind: string,
+  detail: Record<string, unknown>,
+  actionId?: string | null,
+  required = false,
+) {
   const { error } = await supabase.from("barn_assistant_audit").insert({
     stable_id: stableId,
     user_id: userId,
@@ -117,8 +125,23 @@ async function audit(stableId: string, userId: string | null, kind: string, deta
     kind,
     detail,
   });
-  if (error && !missing(error)) console.error("[barn-assistant] audit skipped");
+  if (error) {
+    if (missing(error) && !required) return;
+    if (required) throw new BillingError(503, "audit_unavailable", "The confirm couldn't be recorded. Nothing was treated as finished.");
+    console.error("[barn-assistant] audit skipped");
+  }
 }
+
+const WRITE_INTENTS = new Set([
+  "remind_late",
+  "bill_owners",
+  "monthly_schedule",
+  "promise",
+  "setup",
+  "day_rate",
+  "pass_through",
+  "late_fee",
+]);
 
 async function threadFor(stableId: string, userId: string, threadId?: string | null) {
   if (threadId) {
@@ -327,6 +350,7 @@ export async function assistantStatus(stableId: string) {
 export async function runAssistantTurn(input: {
   stableId: string;
   userId: string;
+  user?: { id: string; role: string };
   message: string;
   threadId?: string | null;
 }): Promise<AssistantTurn> {
@@ -349,6 +373,9 @@ export async function runAssistantTurn(input: {
       intent = classified;
       usedModel = true;
     }
+  }
+  if (WRITE_INTENTS.has(intent.kind) && input.user) {
+    await requirePaidFeatureConsent(input.user, "barn_assistant", input.stableId);
   }
   await bumpUsage(input.stableId, usedModel);
 
@@ -678,6 +705,7 @@ async function finishClaimedAction(
   kind: string,
   status: "confirmed" | "failed",
   result: Record<string, unknown>,
+  payload: Record<string, unknown> = {},
 ) {
   const patch =
     status === "confirmed"
@@ -690,14 +718,58 @@ async function finishClaimedAction(
     .eq("stable_id", stableId)
     .eq("status", "in_progress");
   if (error) throw error;
-  await audit(stableId, userId, status === "confirmed" ? "action.confirmed" : "action.failed", { kind }, actionId);
+  if (status === "failed") await audit(stableId, userId, "action.failed", { kind }, actionId);
 }
 
-export async function confirmAssistantAction(stableId: string, userId: string, actionId: string) {
+function confirmAuditDetail(kind: string, payload: Record<string, unknown>, result: Record<string, unknown>) {
+  const clients = Array.isArray(payload.clients) ? (payload.clients as { clientId?: string; clientName?: string; balanceCents?: number; invoiceIds?: string[] }[]) : [];
+  const invoiceIds = [
+    ...(typeof payload.invoiceId === "string" ? [payload.invoiceId] : []),
+    ...clients.flatMap((client) => (Array.isArray(client.invoiceIds) ? client.invoiceIds : [])),
+  ];
+  const recipients = clients.map((client) => ({
+    name: client.clientName ?? "",
+    amountCents: typeof client.balanceCents === "number" ? client.balanceCents : undefined,
+  }));
+  const amountCents =
+    typeof payload.amountCents === "number"
+      ? payload.amountCents
+      : typeof payload.unitCents === "number"
+        ? payload.unitCents
+        : typeof payload.dayRateCents === "number"
+          ? payload.dayRateCents
+          : clients.reduce((sum, client) => sum + (typeof client.balanceCents === "number" ? client.balanceCents : 0), 0) || null;
+  return {
+    kind,
+    amountCents,
+    invoiceIds,
+    recipients,
+    invoices: clients.map((client) => ({
+      clientName: client.clientName ?? "",
+      amountCents: client.balanceCents ?? null,
+      invoiceIds: client.invoiceIds ?? [],
+    })),
+    result,
+  };
+}
+
+export async function confirmAssistantAction(
+  stableId: string,
+  userId: string,
+  actionId: string,
+  meta?: { ip?: string | null; userAgent?: string | null },
+) {
   const action = await claimPendingAction(stableId, userId, actionId);
   const kind = text(action.kind);
   const payload = action.payload && typeof action.payload === "object" ? (action.payload as Record<string, unknown>) : {};
   let result: Record<string, unknown> = {};
+
+  try {
+    await audit(stableId, userId, "action.confirmed", confirmAuditDetail(kind, payload, {}), actionId, true);
+  } catch (error) {
+    await supabase.from("barn_assistant_actions").update({ status: "pending" }).eq("id", actionId).eq("status", "in_progress");
+    throw error;
+  }
 
   try {
     if (kind === "send_reminders") {
@@ -823,7 +895,18 @@ export async function confirmAssistantAction(stableId: string, userId: string, a
     throw error;
   }
 
-  await finishClaimedAction(stableId, userId, actionId, kind, "confirmed", result);
+  await finishClaimedAction(stableId, userId, actionId, kind, "confirmed", result, payload);
+  await recordUserBillingConsent({
+    userId,
+    stableId,
+    consentKind: "anna_action",
+    featureKey: "barn_assistant",
+    disclosureSummary: `Confirmed Anna action ${kind}.`,
+    amountCents: typeof payload.amountCents === "number" ? payload.amountCents : typeof payload.unitCents === "number" ? payload.unitCents : null,
+    ip: meta?.ip ?? null,
+    userAgent: meta?.userAgent ?? null,
+    metadata: confirmAuditDetail(kind, payload, result),
+  });
   return { ok: true, kind, result };
 }
 
