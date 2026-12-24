@@ -82,8 +82,9 @@ type WatchList =
   | { kind: "stable"; id: string; source: string; stableId: string; stableName: string }
   | { kind: "owned"; id: string; role: "lead" | "coowner" };
 /**
- * A linked horse's race status: the 30-day window, and when it hasn't run there, its latest runs from the Stayblz
- * race history (lastStart and up to 3 finishes; starts/wins/places stay the window's, i.e. 0).
+ * A linked horse's race status: the 30-day window, and when the window has no last start, its latest runs from the
+ * Stayblz race history. History runs inside the same New York window still count toward starts, wins, and places.
+ * `fromHistory` is only set when every stored run is older than that window.
  */
 async function raceWithHistory(name: string, code: string) {
   const now = idx.raceStatus(name, code);
@@ -91,11 +92,14 @@ async function raceWithHistory(name: string, code: string) {
   const older = await historyHorse(idx.horseKey(name, code), null).catch(() => null);
   const runs = older?.starts ?? [];
   if (!runs.length) return now;
+  const from = idx.indexStatus().coverage.from;
+  const windowRuns = runs.filter((run) => run.date >= from);
+  const counted = windowRuns.length ? windowRuns : [];
   const last = runs[0];
   return {
-    starts: now?.starts ?? 0,
-    wins: now?.wins ?? 0,
-    places: now?.places ?? 0,
+    starts: counted.length,
+    wins: counted.filter((run) => run.position === 1).length,
+    places: counted.filter((run) => run.position !== null && run.position <= 3).length,
     nextEntry: now?.nextEntry ?? null,
     trainer: now?.trainer ?? last.trainer,
     jockey: now?.jockey ?? last.jockey,
@@ -118,7 +122,7 @@ async function raceWithHistory(name: string, code: string) {
       fieldSize: x.fieldSize,
       ...presentRaceMoney(x),
     })),
-    fromHistory: true,
+    fromHistory: counted.length === 0,
   };
 }
 

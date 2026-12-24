@@ -6,6 +6,7 @@ We will build step by step. Previous plans and design decisions are not carried 
 Existing application source remains in place; this setup does not rebuild the application.
 
 ## Agreed decisions
+- 2026-12-24: Dashboard "Your horses" counts Stayblz history runs that fall inside the same New York 30-day window when the live index has no last start. Those runs used to show as `0-0-0` with "No runs in the last 30 days". A run older than the window still uses history and keeps the zero window record. No migration. Rebased onto `main` `8e66a7dc66491d3da6b935e091e2214b7b3090d7`. Do not merge until asked.
 - 2026-12-24: `GET /api/ai/hip-analysis/payment-method` returns the saved hip-analysis card. Stayblz AI was mounted first, so `/hip-analysis/:jobId` treated `payment-method` as a job and answered `404` `hip_job_missing`. The paywall routes now mount first, and those named paths are not read as job ids. No migration. Do not merge until asked.
 
 - 2026-12-24: Dashboard race data no longer stays on `building` after the first index load fails or runs past 90 seconds. `GET /api/stayblz-data/formfav/overview` waits up to 2 seconds for a first load already running. If that load finishes with no days, the route returns `503` instead of an empty building answer. No migration. Rebased onto `main` `89ad2ac9365384380dcf2900cf7f026f58e96861`. Do not merge until asked.
