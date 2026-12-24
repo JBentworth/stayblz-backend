@@ -10,9 +10,11 @@ import { search, runner } from "./formFav";
 import { lookupPedigreeQueryHorse, namesAgree, type PedigreeQueryHorse } from "./pedigreeQueryHorse";
 import {
   lookupSportingLifeHorse,
+  readCareerCache,
   type CareerLookupHints,
   type ParsedHorseProfile,
 } from "./sportingLifeHistory";
+import { dropFreshPrefix } from "./freshCache";
 
 type Row = Record<string, unknown>;
 
@@ -303,6 +305,7 @@ async function writeCache(code: "gallops" | "harness", name: string, profile: Pu
   if (profile.sire) row.sire = profile.sire;
   if (profile.dam) row.dam = profile.dam;
   await quiet(() => supabase.from("formfav_horse_profiles").upsert(row, { onConflict: "horse_key" }));
+  dropFreshPrefix(`horse-history:${code}:${name.toLowerCase()}`);
 }
 
 export async function lastKnownStartHint(code: string, name: string): Promise<CareerLookupHints["recentStarts"]> {
@@ -375,10 +378,24 @@ function splitRows(rows: unknown, labelKeys: string[]): ProfileSplit[] {
   });
 }
 
+async function storedSportingLifeId(code: "gallops" | "harness", name: string) {
+  const cached = await readCareerCache(horseKey(name, code)).catch(() => null);
+  return cached?.state?.sourceHorseId ?? cached?.starts.find((row) => row.sourceHorseId)?.sourceHorseId ?? null;
+}
+
 async function buildProfile(code: "gallops" | "harness", name: string, hints: CareerLookupHints): Promise<PublicHorseProfile> {
   const profile = emptyProfile(code, name);
   const sources: string[] = [];
-  const sporting: ParsedHorseProfile | null = await lookupSportingLifeHorse(hints).catch(() => null);
+  const cachedId = await storedSportingLifeId(code, name);
+  const [sporting, pqEarly] = await Promise.all([
+    cachedId ? lookupSportingLifeHorse(hints, cachedId, { walkStarts: false }).catch(() => null) : Promise.resolve(null),
+    lookupPedigreeQueryHorse({
+      name,
+      sire: hints.sire,
+      dam: hints.dam,
+      foalYear: null,
+    }).catch(() => null),
+  ]);
   if (sporting) {
     sources.push("sporting_life");
     profile.sex = sexName(sporting.sex);
@@ -408,12 +425,15 @@ async function buildProfile(code: "gallops" | "harness", name: string, hints: Ca
     profile.yearStats = yearStatsFromStarts(sporting.starts);
   }
 
-  const pq = await lookupPedigreeQueryHorse({
-    name,
-    sire: hints.sire ?? profile.sire,
-    dam: hints.dam ?? profile.dam,
-    foalYear: profile.foalYear,
-  }).catch(() => null);
+  const pq =
+    pqEarly && (!profile.foalYear || !pqEarly.foalYear || pqEarly.foalYear === profile.foalYear)
+      ? pqEarly
+      : await lookupPedigreeQueryHorse({
+          name,
+          sire: hints.sire ?? profile.sire,
+          dam: hints.dam ?? profile.dam,
+          foalYear: profile.foalYear,
+        }).catch(() => null);
   if (pq) {
     sources.push("pedigreequery");
     profile.sex = profile.sex ?? sexName(pq.sexLetter);
@@ -489,8 +509,59 @@ async function buildProfile(code: "gallops" | "harness", name: string, hints: Ca
     (sporting?.starts ?? []).map((row) => ({ surface: row.condition, distance: row.distance, finishPosition: row.finishPosition })),
   );
   profile.sources = sources;
-  profile.fetchedAt = new Date().toISOString();
   profile.family.summary = groundedFamilySummary(profile);
+  let sportingProfile = sporting;
+  const career = await readCareerCache(horseKey(name, code)).catch(() => null);
+  if (!sportingProfile) {
+    const lateId = career?.state?.sourceHorseId ?? career?.starts.find((row) => row.sourceHorseId)?.sourceHorseId ?? null;
+    if (lateId) sportingProfile = await lookupSportingLifeHorse(hints, lateId, { walkStarts: false }).catch(() => null);
+  }
+  if (sportingProfile && !sources.includes("sporting_life")) {
+    sources.push("sporting_life");
+    profile.sources = sources;
+    profile.sex = profile.sex ?? sexName(sportingProfile.sex);
+    profile.color = profile.color ?? colorName(sportingProfile.color);
+    profile.foaled = profile.foaled ?? sportingProfile.foaled;
+    profile.owner = profile.owner ?? sportingProfile.owner;
+    profile.trainer = profile.trainer ?? sportingProfile.trainer;
+    profile.jockey = profile.jockey ?? sportingProfile.starts[0]?.jockey ?? null;
+    if (!profile.jockeys.length) {
+      profile.jockeys = [...new Set(sportingProfile.starts.map((row) => row.jockey).filter((value): value is string => !!value))];
+    }
+    if (!profile.yearStats.length) profile.yearStats = yearStatsFromStarts(sportingProfile.starts);
+    if (!profile.surfaceSplits.length) {
+      profile.surfaceSplits = splitsFromStarts(
+        sportingProfile.starts.map((row) => ({ surface: row.condition, distance: row.distance, finishPosition: row.finishPosition })),
+        "surface",
+      );
+    }
+    if (!profile.distanceSplits.length) {
+      profile.distanceSplits = splitsFromStarts(
+        sportingProfile.starts.map((row) => ({ surface: row.condition, distance: row.distance, finishPosition: row.finishPosition })),
+        "distance",
+      );
+    }
+    if (!profile.career && (sportingProfile.careerStarts != null || sportingProfile.starts.length)) {
+      profile.career = {
+        year: "career",
+        starts: Math.max(sportingProfile.careerStarts ?? 0, sportingProfile.starts.length) || null,
+        wins: sportingProfile.careerWins,
+        places: sportingProfile.careerSeconds,
+        shows: sportingProfile.careerThirds,
+        earnings: null,
+        bestFigure: sportingProfile.starts.reduce<number | null>((best, row) => (row.rating != null ? Math.max(best ?? 0, row.rating) : best), null),
+      };
+    }
+    profile.family.summary = groundedFamilySummary(profile);
+  }
+  const status = career?.state?.status;
+  const sportingSettled = !!sportingProfile || status === "not_found" || status === "ok" || status === "failed";
+  if (!sportingSettled) {
+    profile.fetchedAt = null;
+    profile.refreshing = true;
+    return profile;
+  }
+  profile.fetchedAt = new Date().toISOString();
   profile.refreshing = false;
   return profile;
 }

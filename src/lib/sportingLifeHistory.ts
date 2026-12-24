@@ -10,13 +10,14 @@ import { schemaMissing, warnOnce } from "./schemaGap";
 import { canonicalTrack } from "./trackNames";
 import { foldTrackName } from "./tvChannels";
 import { loadHoriseStarts, shiftDay } from "./horiseHistory";
+import { dropFreshPrefix } from "./freshCache";
 
 export const SPORTING_LIFE_ORIGIN = "https://www.sportinglife.com";
 const UA = "Mozilla/5.0 (compatible; StayblzHorseHistory/1.0; +https://stayblz-app.com)";
 const FETCH_MS = 8_000;
 const FRESH_MS = 24 * 60 * 60_000;
 const FAIL_RETRY_MS = 30 * 60_000;
-const FIRST_WAIT_MS = 5_000;
+const FIRST_WAIT_MS = 1_500;
 const ENRICH_LIMIT = 15;
 const ENRICH_PARALLEL = 4;
 const LOOKUP_RACE_CAP = 12;
@@ -562,9 +563,12 @@ async function lookupFromStarts(hints: CareerLookupHints): Promise<string | null
       if (numbered.length) races = numbered;
     }
     const cap = start.track ? LOOKUP_RACE_CAP : Math.max(LOOKUP_RACE_CAP, 80);
-    for (const race of races.slice(0, cap)) {
-      if (!race.url) continue;
-      const id = await horseIdFromRace(race.url, hints.name);
+    const batch = races.slice(0, cap);
+    for (let index = 0; index < batch.length; index += 6) {
+      const ids = await Promise.all(
+        batch.slice(index, index + 6).map((race) => (race.url ? horseIdFromRace(race.url, hints.name) : Promise.resolve(null))),
+      );
+      const id = ids.find((value) => !!value);
       if (id) return id;
     }
   }
@@ -658,11 +662,17 @@ async function loadProfile(horseId: string): Promise<ParsedHorseProfile | null> 
   return html ? parseHorseProfile(html) : null;
 }
 
-export async function lookupSportingLifeHorse(hints: CareerLookupHints, cachedId?: string | null): Promise<ParsedHorseProfile | null> {
+export async function lookupSportingLifeHorse(
+  hints: CareerLookupHints,
+  cachedId?: string | null,
+  options?: { walkStarts?: boolean },
+): Promise<ParsedHorseProfile | null> {
   const ids: string[] = [];
   if (cachedId) ids.push(cachedId);
-  const fromStarts = await lookupFromStarts(hints);
-  if (fromStarts && !ids.includes(fromStarts)) ids.push(fromStarts);
+  if (options?.walkStarts !== false) {
+    const fromStarts = await lookupFromStarts(hints);
+    if (fromStarts && !ids.includes(fromStarts)) ids.push(fromStarts);
+  }
   const profiles: ParsedHorseProfile[] = [];
   for (const id of ids) {
     const profile = await loadProfile(id);
@@ -953,6 +963,8 @@ function startSync(horseKey: string, horseName: string, hints: CareerLookupHints
   markRefresh(horseKey);
   const work = runSync(horseKey, horseName, hints, breed).finally(() => {
     if (inflight.get(horseKey) === work) inflight.delete(horseKey);
+    const split = horseKey.indexOf("|");
+    if (split > 0) dropFreshPrefix(`horse-history:${horseKey.slice(0, split)}:${horseKey.slice(split + 1)}`);
   });
   inflight.set(horseKey, work);
   const timer = setTimeout(() => {

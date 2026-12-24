@@ -11,7 +11,7 @@ import { horseKey } from "./formFavIndex";
 import { channelIdsForTrack, foldTrackName, tvChannel } from "./tvChannels";
 import { raceDayOf } from "./youtubeFeed";
 import { clipWindow, decodeClipMeta, raceClipEmbedUrl } from "./youtubeRaceChapters";
-import { loadPublicHorsePhoto, type PublicHorsePhoto } from "./publicHorsePhoto";
+import { horsePhotoRefreshing, loadPublicHorsePhoto, type PublicHorsePhoto } from "./publicHorsePhoto";
 import { horseNameKey } from "./claimValueProfile";
 import {
   ensureCareerHistory,
@@ -28,7 +28,7 @@ import {
 import { horseWebPriceCents } from "./horseWebBilling";
 import { horsePageHistory1223On, searchUpcomingEntries1223On } from "./features";
 import { ensureStayblzHorse } from "./searchUpcomingEntries";
-import { horsePageSex, loadHorsePageDetail, type FormFavCareer, type HorsePageSex } from "./horsePageDetail";
+import { formFavCareerRefreshing, horsePageSex, loadHorsePageDetail, type FormFavCareer, type HorsePageSex } from "./horsePageDetail";
 import { chartFromHistoryRace, chartPath, type PublicRaceChart } from "./horsePageChart";
 import { horseEarningsFromStored, loadStoredPublicHorseFacts, ratesFromRecord, type StoredPublicHorseFacts } from "./publicHorseFacts";
 import { remember } from "./freshCache";
@@ -687,7 +687,7 @@ function coverageNote(races: HistoryRace[], clips: Row[]): string | null {
   return notes.length ? notes.join(" ") : null;
 }
 
-const HISTORY_CACHE = { ttlMs: 30_000, staleMs: 5 * 60_000, timeoutMs: 12_000 };
+const HISTORY_CACHE = { ttlMs: 60_000, staleMs: 10 * 60_000, timeoutMs: 8_000 };
 
 async function loadPublicHorseHistoryUncached(code: "gallops" | "harness", name: string): Promise<PublicHorseHistory | null> {
   const key = horseKey(name, code);
@@ -727,7 +727,7 @@ async function loadPublicHorseHistoryUncached(code: "gallops" | "harness", name:
   };
   if (!hints.recentStarts?.length) hints.recentStarts = await lastKnownStartHint(code, name);
   const [career, horseProfile] = await Promise.all([
-    ensureCareerHistory({ horseKey: key, horseName: name, hints, breed: text(racing.horse?.breed) }),
+    ensureCareerHistory({ horseKey: key, horseName: name, hints, breed: text(racing.horse?.breed), waitMs: 1_500 }),
     loadPublicHorseProfile(code, name, hints).catch(() => null),
   ]);
   const careerRows = career.starts.map((start) => careerStartToRace(start, text(racing.horse?.breed)));
@@ -783,7 +783,10 @@ async function loadPublicHorseHistoryUncached(code: "gallops" | "harness", name:
     careerStats,
     videoCoverageNote: coverageNote(races, clips),
     photo,
-    historyRefreshing: career.refreshing,
+    historyRefreshing:
+      career.refreshing ||
+      formFavCareerRefreshing(code, name) ||
+      horsePhotoRefreshing({ name, code, breed, sex: text(racing.horse?.sex, 20) ?? text(profile?.sex, 20), foalYear: int(racing.horse?.foaled_year) }),
     sources,
     canBackfillWithWeb: canBackfillCareerWithWeb({
       sportingStarts,
@@ -796,30 +799,12 @@ async function loadPublicHorseHistoryUncached(code: "gallops" | "harness", name:
     webBackfillPriceCents: webPrice,
   };
   applyStoredPublicFacts(body, facts);
-  if (!pageHistory) return body;
-  body.sex = detail?.sex ?? horsePageSex(racing.horse?.sex) ?? horsePageSex(profile?.sex) ?? body.sex;
-  body.formfavCareer = detail?.formfavCareer ?? null;
-  if (detail?.formfavCareer?.starts && (!body.careerStats || detail.formfavCareer.starts > body.careerStats.starts)) {
-    body.careerStats = {
-      starts: detail.formfavCareer.starts,
-      wins: detail.formfavCareer.wins ?? body.careerStats?.wins ?? 0,
-      places: detail.formfavCareer.places ?? body.careerStats?.places ?? 0,
-      shows: detail.formfavCareer.shows ?? body.careerStats?.shows ?? 0,
-      earnings: body.careerStats?.earnings ?? null,
-      source: "formfav",
-    };
-  }
-  if (detail?.formfavCareer && !body.sources.includes("formfav")) body.sources = [...body.sources, "formfav"];
-  const rates = ratesFromRecord(body.careerStats?.starts, body.careerStats?.wins, body.careerStats?.places, body.careerStats?.shows);
-  body.winRate = rates.winRate;
-  body.inTheMoneyPct = rates.inTheMoneyPct;
-  for (const race of body.races) {
-    race.chart = chartFromHistoryRace(code, name, race);
-    race.chartPath = chartPath(code, name, race);
-  }
   if (horseProfile) {
     body.profile = horseProfile;
     body.profileRefreshing = horseProfile.refreshing;
+  }
+  if (!pageHistory) return body;
+  if (horseProfile) {
     body.sex = body.sex ?? horsePageSex(horseProfile.sex);
     body.color = body.color || horseProfile.color;
     body.age = body.age ?? horseProfile.age;
@@ -840,7 +825,26 @@ async function loadPublicHorseHistoryUncached(code: "gallops" | "harness", name:
     } else if (body.careerStats && body.careerStats.earnings == null && horseProfile.career?.earnings != null) {
       body.careerStats = { ...body.careerStats, earnings: horseProfile.career.earnings };
     }
-    body.profileRefreshing = horseProfile.refreshing;
+  }
+  body.sex = detail?.sex ?? horsePageSex(racing.horse?.sex) ?? horsePageSex(profile?.sex) ?? body.sex;
+  body.formfavCareer = detail?.formfavCareer ?? null;
+  if (detail?.formfavCareer?.starts && (!body.careerStats || detail.formfavCareer.starts > body.careerStats.starts)) {
+    body.careerStats = {
+      starts: detail.formfavCareer.starts,
+      wins: detail.formfavCareer.wins ?? body.careerStats?.wins ?? 0,
+      places: detail.formfavCareer.places ?? body.careerStats?.places ?? 0,
+      shows: detail.formfavCareer.shows ?? body.careerStats?.shows ?? 0,
+      earnings: body.careerStats?.earnings ?? null,
+      source: "formfav",
+    };
+  }
+  if (detail?.formfavCareer && !body.sources.includes("formfav")) body.sources = [...body.sources, "formfav"];
+  const rates = ratesFromRecord(body.careerStats?.starts, body.careerStats?.wins, body.careerStats?.places, body.careerStats?.shows);
+  body.winRate = rates.winRate;
+  body.inTheMoneyPct = rates.inTheMoneyPct;
+  for (const race of body.races) {
+    race.chart = chartFromHistoryRace(code, name, race);
+    race.chartPath = chartPath(code, name, race);
   }
   return body;
 }
@@ -849,7 +853,8 @@ export async function loadPublicHorseHistory(codeRaw: string, nameRaw: string): 
   const code = codeRaw.trim().toLowerCase();
   const name = nameRaw.trim().replace(/\s+/g, " ");
   if ((code !== "gallops" && code !== "harness") || name.length < 1 || name.length > 100) return null;
-  return remember(`horse-history:${code}:${name.toLowerCase()}`, HISTORY_CACHE, () => loadPublicHorseHistoryUncached(code, name));
+  const page = horsePageHistory1223On() ? ":page" : "";
+  return remember(`horse-history:${code}:${name.toLowerCase()}${page}`, HISTORY_CACHE, () => loadPublicHorseHistoryUncached(code, name));
 }
 
 function sumStoredHorseEarnings(races: HistoryRace[]): number | null {

@@ -152,7 +152,7 @@ router.get(
     ]);
     const filled = loaded.source === "race_data" ? await fillRaceDataHeader(loaded, history ?? undefined) : { card: loaded, photo: null };
     const card = filled.card;
-    res.set("Cache-Control", viewerOf(req) ? "private, max-age=60" : "public, max-age=30, stale-while-revalidate=120");
+    res.set("Cache-Control", viewerOf(req) ? "private, max-age=60" : "public, max-age=60, stale-while-revalidate=300");
     const body = cardJson(card, refOf(req)) as Record<string, unknown>;
     body.photo = filled.photo;
     applyHistoryToShare(body, history);
@@ -263,7 +263,7 @@ export const racingHorseShare = [
         ? await loadPublicHorseHistory(loaded.formfavCode, loaded.name).catch(() => null)
         : null;
     const filled = await fillRaceDataHeader(loaded, history ?? undefined);
-    res.set("Cache-Control", viewerOf(req) ? "private, max-age=60" : "public, max-age=30, stale-while-revalidate=120");
+    res.set("Cache-Control", viewerOf(req) ? "private, max-age=60" : "public, max-age=60, stale-while-revalidate=300");
     const body = cardJson(filled.card, refOf(req)) as Record<string, unknown>;
     body.photo = filled.photo;
     applyHistoryToShare(body, history);
@@ -280,7 +280,12 @@ export const racingHorseHistory = [
     if (!code.trim() || !name.trim()) return res.status(400).json({ error: "Choose a race code and a horse name." });
     const history = await loadPublicHorseHistory(code, name);
     if (!history) return res.status(400).json({ error: "Choose gallops or harness and a horse name." });
-    res.set("Cache-Control", "public, max-age=30, stale-while-revalidate=120");
+    res.set(
+      "Cache-Control",
+      history.historyRefreshing || history.profileRefreshing
+        ? "public, max-age=5, stale-while-revalidate=30"
+        : "public, max-age=60, stale-while-revalidate=300",
+    );
     res.json(history);
   }),
 ] as const;
