@@ -56,7 +56,7 @@ export function planAssistantTurn(raw: string): AssistantIntent {
   const text = fold(raw).slice(0, 500);
   if (!text) return { kind: "help" };
 
-  if (/\b(setup|set up|checklist|get(?:ting)? started|onboard)/.test(text) && /\b(barn|office|billing|stripe|anna)\b/.test(text)) {
+  if (/\bset up my barn\b/.test(text) || (/\b(setup|set up|checklist|get(?:ting)? started|onboard)/.test(text) && /\b(barn|office|billing|stripe|anna)\b/.test(text))) {
     return { kind: "setup" };
   }
   if (/\b(how do i|how to|walk me|teach|show me how|where do i|ask anna how)\b/.test(text) || /\b(help me (?:use|with)|what can you)\b/.test(text)) {
@@ -90,6 +90,7 @@ export const SUGGESTED_PROMPTS = [
   "Bill all my owners on the 1st of every month for board",
   "Send a reminder to everyone 15+ days late",
   "Remind owners about the nomination payment due for a horse",
+  "Set up my barn with Anna",
   "Walk me through Barn Office setup",
   "How do I add a client?",
 ] as const;

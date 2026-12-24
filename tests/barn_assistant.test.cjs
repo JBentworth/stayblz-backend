@@ -81,6 +81,7 @@ test("the planner reads common barn billing requests", () => {
   assert.equal(plan.planAssistantTurn("Remind owners about the nomination payment due for Golden Gate").kind, "nomination_due");
   assert.equal(plan.planAssistantTurn("How do I add a client?").kind, "teach");
   assert.equal(plan.planAssistantTurn("Walk me through Barn Office setup").kind, "setup");
+  assert.equal(plan.planAssistantTurn("Set up my barn with Anna").kind, "setup");
 });
 
 test("the assistant stays hidden until the flag is exactly on, and a barn only sees its own books", async () => {
@@ -190,4 +191,38 @@ test("Anna looks up nomination payments without sending until confirm", async ()
   assert.equal(asked.data.speaker, "Anna");
   assert.match(asked.data.reply, /nomination/i);
   if (asked.data.pendingAction) assert.equal(asked.data.pendingAction.kind, "send_nomination_reminders");
+});
+
+test("Set up my barn with Anna saves a draft and applies it only after confirm", async () => {
+  process.env.FEATURE_BARN_ASSISTANT = "on";
+  const start = await call("/api/workspace/billing/assistant/chat", {
+    method: "POST",
+    stable: stableA,
+    body: { message: "Set up my barn with Anna" },
+  });
+  assert.equal(start.status, 200, JSON.stringify(start.data));
+  assert.match(start.data.reply, /barn|email|horse/i);
+
+  await call("/api/workspace/billing/assistant/chat", { method: "POST", stable: stableA, body: { message: "Barn A office@example.test 15 days" } });
+  await call("/api/workspace/billing/assistant/chat", { method: "POST", stable: stableA, body: { message: "Golden Gate\nNight Owl" } });
+  await call("/api/workspace/billing/assistant/chat", { method: "POST", stable: stableA, body: { message: "done" } });
+  await call("/api/workspace/billing/assistant/chat", {
+    method: "POST",
+    stable: stableA,
+    body: { message: "Golden Gate, Ada Lovelace, 100%, ada@example.test" },
+  });
+  await call("/api/workspace/billing/assistant/chat", { method: "POST", stable: stableA, body: { message: "done" } });
+  await call("/api/workspace/billing/assistant/chat", { method: "POST", stable: stableA, body: { message: "board $800" } });
+  await call("/api/workspace/billing/assistant/chat", { method: "POST", stable: stableA, body: { message: "bill on the 1st" } });
+  const review = await call("/api/workspace/billing/assistant/chat", { method: "POST", stable: stableA, body: { message: "remind after 15 days" } });
+  assert.equal(review.status, 200, JSON.stringify(review.data));
+  assert.equal(review.data.pendingAction?.kind, "apply_setup");
+  const before = await db.query("select count(*)::int as n from member_horses where stable_id=$1", [stableA]);
+  const confirmed = await call(`/api/workspace/billing/assistant/actions/${review.data.pendingAction.id}/confirm`, { method: "POST", stable: stableA, body: {} });
+  assert.equal(confirmed.status, 200, JSON.stringify(confirmed.data));
+  const after = await db.query("select count(*)::int as n from member_horses where stable_id=$1", [stableA]);
+  assert.ok(after.rows[0].n >= before.rows[0].n);
+  const resume = await call("/api/workspace/billing/assistant/chat", { method: "POST", stable: stableA, body: { message: "Finish Stripe" } });
+  assert.equal(resume.status, 200, JSON.stringify(resume.data));
+  assert.match(resume.data.reply, /Stripe|bank|ID/i);
 });

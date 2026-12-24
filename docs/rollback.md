@@ -1,3 +1,7 @@
+# Anna barn setup
+
+Migration `migrations/202612290021_barn_assistant_setup.sql` is not applied by deploy. Pair: `migrations/202612290021_barn_assistant_setup.down.sql`. After a squash-merge, revert that squash commit. If the migration was applied, run the down file by hand after the code is reverted.
+
 # Anna pricing and partner-share copy
 
 No migration. Prices come from env. After a squash-merge, revert that squash commit.

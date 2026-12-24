@@ -440,6 +440,8 @@ const MIGRATIONS = [
   "202612290019_barn_assistant.sql",
   // Not applied to production. Anna monthly billing schedules.
   "202612290020_barn_assistant_schedules.sql",
+  // Not applied to production. Anna barn-setup drafts and apply/invite actions.
+  "202612290021_barn_assistant_setup.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */

@@ -14,6 +14,7 @@ import { annaHelpCatalog, findAnnaArticle } from "./annaKnowledge";
 import { barnAssistantOffer } from "./paidFeatures";
 import { listSchedules, saveSchedule } from "./barnAssistantSchedules";
 import { nominationDues, nominationReply, sendNominationReminders } from "./barnAssistantNominations";
+import { applySetup, continueSetup, inviteDraftClients, loadSetup, savedSetup, setupReviewSummary, stripeHandoff, type SetupDraft } from "./barnAssistantSetup";
 import { aiConnection } from "./stayblzAiEngine";
 import { deliverInvoiceEmail } from "./invoiceEmail";
 import { billingPushSaved } from "./billing/alerts";
@@ -326,11 +327,18 @@ export async function runAssistantTurn(input: {
   message: string;
   threadId?: string | null;
 }): Promise<AssistantTurn> {
-  const message = input.message.trim().slice(0, 500);
+  const message = input.message.trim().slice(0, 4000);
   if (!message) throw new BillingError(400, "message_required", "Type or say what you want Anna to do.");
   if (!allowHour(input.stableId)) throw new BillingError(429, "rate_limited", "Anna is busy. Try again in a little while.");
 
+  const existingSetup = await savedSetup(input.stableId).catch(() => null);
   let intent = planAssistantTurn(message);
+  if (existingSetup && existingSetup.step && existingSetup.step !== "stripe" && existingSetup.step !== "done") {
+    intent = { kind: "setup" };
+  }
+  if (/\bset up my barn\b/i.test(message) || /\binvite (?:the )?(?:clients|owners)\b/i.test(message) || /\bfinish stripe\b/i.test(message)) {
+    intent = { kind: "setup" };
+  }
   let usedModel = false;
   if (intent.kind === "help") {
     const classified = await classifyWithModel(message);
@@ -425,14 +433,49 @@ export async function runAssistantTurn(input: {
       reply = `${summary}\nI can remind the horse owners. Confirm the card before anything is sent. Stayblz does not pay the track from this reminder.`;
     }
   } else if (intent.kind === "setup") {
-    const checklist = await setupChecklist(input.stableId);
-    const next = checklist.steps.find((step) => !step.done);
-    reply = next
-      ? `Here's the Barn Office setup list, ${checklist.done} of ${checklist.total} done. Next: ${next.label}.`
-      : "Barn Office setup looks complete. You can still ask me who owes money or how a screen works.";
-    facts = checklist;
-    navigateTo = next?.path ?? "/workspace/billing";
-    highlight = next?.highlight ?? "overview";
+    const { data: account } = await supabase.from("accounts").select("email").eq("id", input.userId).maybeSingle();
+    if (/\bfinish stripe\b/i.test(message)) {
+      const handoff = await stripeHandoff(input.stableId);
+      reply = handoff.note;
+      facts = handoff;
+      navigateTo = handoff.url && handoff.url.startsWith("/") ? handoff.url : "/workspace/billing/settings";
+      highlight = "settings";
+    } else if (/\binvite (?:the )?(?:clients|owners)\b/i.test(message)) {
+      const draft = await loadSetup(input.stableId, input.userId, text(account?.email));
+      pending = await pendingAction({
+        stableId: input.stableId,
+        userId: input.userId,
+        threadId,
+        kind: "send_invites",
+        title: "Send client invites",
+        summary: "This emails or prepares Stayblz invites for the barn's clients. Nothing is sent until you confirm.",
+        payload: { draft },
+        confirmLabel: "Send invites",
+      });
+      reply = "I can invite the clients. Confirm the card before anything is sent.";
+    } else {
+      const next = await continueSetup({
+        stableId: input.stableId,
+        userId: input.userId,
+        email: text(account?.email),
+        message,
+      });
+      reply = next.reply;
+      facts = next.draft as unknown as Record<string, unknown>;
+      navigateTo = next.navigateTo;
+      if (next.review) {
+        pending = await pendingAction({
+          stableId: input.stableId,
+          userId: input.userId,
+          threadId,
+          kind: "apply_setup",
+          title: "Apply this barn setup",
+          summary: setupReviewSummary(next.draft),
+          payload: { draft: next.draft },
+          confirmLabel: "Create this setup",
+        });
+      }
+    }
   } else if (intent.kind === "teach") {
     const article = findAnnaArticle(intent.topic);
     if (article) {
@@ -574,6 +617,14 @@ export async function confirmAssistantAction(stableId: string, userId: string, a
   } else if (kind === "send_nomination_reminders") {
     const dues = Array.isArray(payload.dues) ? payload.dues : [];
     result = await sendNominationReminders({ stableId, userId, dues: dues as never });
+  } else if (kind === "apply_setup") {
+    const draft = payload.draft as SetupDraft;
+    const created = await applySetup(stableId, userId, draft);
+    const handoff = await stripeHandoff(stableId);
+    result = { created, stripe: handoff };
+  } else if (kind === "send_invites") {
+    const draft = (payload.draft as SetupDraft) || (await loadSetup(stableId, userId, ""));
+    result = await inviteDraftClients(stableId, userId, draft);
   } else {
     throw new BillingError(400, "unknown_action", "That confirm card can't be run.");
   }
