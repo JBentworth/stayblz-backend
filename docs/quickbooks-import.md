@@ -30,15 +30,15 @@ A second import of the same external ids does not create a second copy. Undo rem
 
 ## Migration
 
-`migrations/202612290022_quickbooks_import.sql` with down file. Deploy does not apply it.
+`migrations/202612290024_quickbooks_import.sql` with down file `migrations/202612290024_quickbooks_import.down.sql`. Deploy does not apply it. Apply it by hand with Actions → "Apply Anna migrations".
 
 ## Routes
 
 Under `/api/workspace/billing/quickbooks`, signed-in owner or manager:
 
 - `POST /connect`
-- `GET /callback`
+- `GET /callback` uses the signed-in session and the one-time OAuth state. It does not need `X-Stayblz-Stable`.
 - `POST /disconnect`
 - `POST /preview` `{ source: "qbo" | "desktop", filename?, body? }`
 - `POST /import` `{ batchId, confirm: true }`
-- `POST /undo` `{ batchId }`
+- `POST /undo` `{ batchId, confirm: true }`
