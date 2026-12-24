@@ -1,22 +1,8 @@
-# Supreme Q Racing Challenge (Stage 1)
+# Supreme Q Racing Challenge
 
-Backend module for the nationwide Quarter Horse bonus program. Stage 1 adds the schema, point engine, seed data, and read APIs. Stripe, e-sign, Equibase sync, and disbursement stay stubs.
+Backend module for the nationwide Quarter Horse bonus program.
 
-Migration `migrations/202612300001_supreme_q_challenge.sql` is additive and is not applied by deploy.
-
-## Tables
-
-Spec names map onto `challenge_*` so they do not collide with the nominations calendar or stallion directory.
-
-| Spec | Stayblz |
-| --- | --- |
-| `challenge_config` | `challenge_config` |
-| `stallion_slots` | `challenge_stallion_slots` |
-| `nominations` | `challenge_nominations` |
-| `race_results_points` | `challenge_race_results` |
-| `quarterly_payouts` | `challenge_quarterly_payouts` |
-
-Users are `accounts`. Horses are `owner_horses`. Fees, splits, `max_stallion_slots` (default 60), point values, class multipliers, field-bonus cap, and Top-10 weights live on `challenge_config`.
+Migrations `migrations/202612300001_supreme_q_challenge.sql` and `migrations/202612300002_supreme_q_challenge_payments.sql` are additive and are not applied by deploy.
 
 ## Seed
 
@@ -24,12 +10,16 @@ Users are `accounts`. Horses are `owner_horses`. Fees, splits, `max_stallion_slo
 npm run challenge:seed -- --pglite
 ```
 
-With a real project, set `SUPABASE_URL` and `SUPABASE_SECRET_KEY`, apply the migration, then `npm run challenge:seed`.
+## Payments
+
+Stripe **test mode only**. Live keys are refused. If `STRIPE_SECRET_KEY` is missing, `POST /api/challenge/nominate` falls back to the Stage 1 stub and the app still runs.
+
+`POST /api/challenge/webhook` verifies the Stripe signature over the raw body and ignores live events.
 
 ## Endpoints
 
-`GET /api/challenge/pool-summary` and `GET /api/challenge/leaderboard?quarter=2027-Q1&division=2YO_CG` are public reads. They return pool totals and standings only.
+Public: `GET /api/challenge/pool-summary`, `GET /api/challenge/leaderboard`, `GET /api/challenge/slots`.
 
-`POST /api/challenge/nominate` needs sign-in and returns placeholder payment and e-sign ids.
+Signed in: `POST /api/challenge/nominate`, `GET /api/challenge/payout-ledger`.
 
-`POST /api/challenge/cron/equibase-sync` and `POST /api/challenge/quarter/lock-and-disburse` are admin Stage 4 stubs (`501`).
+Admin: `POST /api/challenge/cron/equibase-sync`, `POST /api/challenge/quarter/lock-and-disburse`.

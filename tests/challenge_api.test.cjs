@@ -102,7 +102,12 @@ test("GET /api/challenge/leaderboard returns ranked divisions with spec fields",
 });
 
 test("POST /api/challenge/nominate is a payment and e-sign stub", async () => {
-  const horse = (await db.query("select id from owner_horses where owner_id=$1 limit 1", [CHALLENGE_DEMO_OWNERS[0].id])).rows[0];
+  const horse = (
+    await db.query(
+      "insert into owner_horses (owner_id, name, breed, sex, foaled_year, sire, dam) values ($1, 'Stub Colt', 'Quarter Horse', 'colt', 2025, 'First Down Dash', 'Dashin Follies') returning id",
+      [CHALLENGE_DEMO_OWNERS[0].id],
+    )
+  ).rows[0];
   const slot = (await db.query("select id from challenge_stallion_slots limit 1")).rows[0];
   const denied = await fetch(origin + "/api/challenge/nominate", {
     method: "POST",
@@ -130,17 +135,22 @@ test("POST /api/challenge/nominate is a payment and e-sign stub", async () => {
   assert.match(body.eSignUrl, /^https:\/\/stayblz-app.com\/challenge\/esign\/stub\//);
 });
 
-test("Stage 4 Equibase sync and lock-and-disburse stay stubs", async () => {
+test("Stage 4 Equibase sync and lock-and-disburse run for an admin", async () => {
   const sync = await fetch(origin + "/api/challenge/cron/equibase-sync", {
     method: "POST",
-    headers: { authorization: "Bearer " + admin },
+    headers: { authorization: "Bearer " + admin, "content-type": "application/json" },
+    body: JSON.stringify({ raceDate: "2027-03-27" }),
   });
   const lock = await fetch(origin + "/api/challenge/quarter/lock-and-disburse", {
     method: "POST",
-    headers: { authorization: "Bearer " + admin },
+    headers: { authorization: "Bearer " + admin, "content-type": "application/json" },
+    body: JSON.stringify({ quarter: "2027-Q1" }),
   });
-  assert.equal(sync.status, 501);
-  assert.equal(lock.status, 501);
-  assert.equal((await sync.json()).stage, 4);
-  assert.equal((await lock.json()).stub, true);
+  assert.equal(sync.status, 200);
+  assert.equal(lock.status, 200);
+  const syncBody = await sync.json();
+  const lockBody = await lock.json();
+  assert.equal(syncBody.raceDate, "2027-03-27");
+  assert.ok(syncBody.matched >= 1);
+  assert.equal(lockBody.phase, "provisional");
 });
