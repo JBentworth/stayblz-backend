@@ -18,6 +18,7 @@ import { applySetup, continueSetup, inviteDraftClients, loadSetup, savedSetup, s
 import { aiConnection } from "./stayblzAiEngine";
 import { deliverInvoiceEmail } from "./invoiceEmail";
 import { accrueDayRates, explainDayRates, monthBounds, previewDayRates, recordHorseStatus, saveDayRates, statusFromWords } from "./barnDayRates";
+import { categoryFromBill, parseBillText, passThroughSummary, savePassThrough } from "./barnPassThrough";
 import { billingPushSaved } from "./billing/alerts";
 import type { InvoiceJson } from "./billing/engine";
 import { utahToday } from "./appTime";
@@ -506,6 +507,25 @@ export async function runAssistantTurn(input: {
         reply = `I can record that ${client.name} promised ${money(intent.amountCents)} on ${intent.on}. Confirm the card to save it.`;
       }
     }
+  } else if (intent.kind === "pass_through") {
+    const { data: horses } = await supabase.from("member_horses").select("id,inventory").eq("stable_id", input.stableId).limit(500);
+    const named = (horses ?? []).map((row) => ({ id: String(row.id), name: String((row.inventory as { horseName?: string } | null)?.horseName ?? "") })).filter((row) => row.name);
+    const lines = parseBillText(intent.text, named);
+    if (!lines.length) {
+      reply = "Paste the vet, farrier, or shipping bill, one line per horse with the amount. I can also read a photo after you upload it on Charges. Nothing is saved until you confirm.";
+    } else {
+      pending = await pendingAction({
+        stableId: input.stableId,
+        userId: input.userId,
+        threadId,
+        kind: "save_pass_through",
+        title: "Save pass-through charges",
+        summary: `${passThroughSummary(lines, 0)}\nOwner shares are applied when you bill owners. Nothing is saved until you confirm.`,
+        payload: { category: categoryFromBill(intent.text), lines, markupBps: 0 },
+        confirmLabel: "Save pass-through charges",
+      });
+      reply = "I read the bill. Confirm the card to save the pass-through charges. Markup stays off unless you add it.";
+    }
   } else if (intent.kind === "day_rate") {
     if (intent.status) {
       const status = statusFromWords(intent.status);
@@ -675,6 +695,22 @@ export async function confirmAssistantAction(stableId: string, userId: string, a
     const created = await applySetup(stableId, userId, draft);
     const handoff = await stripeHandoff(stableId);
     result = { created, stripe: handoff };
+  } else if (kind === "save_pass_through") {
+    const lines = Array.isArray(payload.lines) ? payload.lines as { horseId?: string; horseName?: string; description?: string; costCents?: number }[] : [];
+    const saved = [];
+    for (const line of lines) {
+      saved.push(await savePassThrough({
+        stableId,
+        userId,
+        horseId: text(line.horseId) || null,
+        horseName: text(line.horseName),
+        category: text(payload.category) || "vet",
+        description: text(line.description) || "Pass-through charge",
+        costCents: Number(line.costCents),
+        markupBps: Number(payload.markupBps) || 0,
+      }));
+    }
+    result = { saved };
   } else if (kind === "save_day_rate") {
     result = await saveDayRates(stableId, userId, Number(payload.dayRateCents), payload.layupRateCents == null ? null : Number(payload.layupRateCents));
   } else if (kind === "set_horse_status") {

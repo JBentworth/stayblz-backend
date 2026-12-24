@@ -446,6 +446,8 @@ const MIGRATIONS = [
   "202612290022_quickbooks_import.sql",
   // Not applied to production. Status-driven day-rate billing.
   "202612290023_barn_day_rates.sql",
+  // Not applied to production. Pass-through receipts and markup.
+  "202612290024_barn_passthrough.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */
