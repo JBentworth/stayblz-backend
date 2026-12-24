@@ -22,7 +22,8 @@ alter table public.barn_assistant_actions
   add constraint barn_assistant_actions_kind_check
   check (kind in (
     'send_reminders', 'send_invoice', 'create_invoice', 'bill_owners',
-    'record_promise', 'save_schedule', 'send_nomination_reminders'
+    'record_promise', 'save_schedule', 'send_nomination_reminders',
+    'run_schedule'
   ));
 
 notify pgrst, 'reload schema';
