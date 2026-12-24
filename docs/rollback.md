@@ -1,6 +1,6 @@
 # Anna barn setup
 
-Migration `migrations/202612290021_barn_assistant_setup.sql` is not applied by deploy. Pair: `migrations/202612290021_barn_assistant_setup.down.sql`. After a squash-merge, revert that squash commit. If the migration was applied, run the down file by hand after the code is reverted.
+Migration `migrations/202612290023_barn_assistant_setup.sql` is not applied by deploy. Pair: `migrations/202612290023_barn_assistant_setup.down.sql`. After a squash-merge, revert that squash commit. If the migration was applied, run the down file by hand after the code is reverted.
 
 # Anna pricing and partner-share copy
 
@@ -12,11 +12,11 @@ Pre-merge parent is the Anna schedules branch. No migration. After a squash-merg
 
 # Anna monthly billing schedules
 
-Pre-merge parent is the Anna core branch. Migration `migrations/202612290020_barn_assistant_schedules.sql` is not applied by deploy. Pair: `migrations/202612290020_barn_assistant_schedules.down.sql`. After a squash-merge, revert that squash commit. If the migration was applied, run the down file by hand after the code is reverted.
+Pre-merge parent is the Anna core branch. Migration `migrations/202612290022_barn_assistant_schedules.sql` is not applied by deploy. Pair: `migrations/202612290022_barn_assistant_schedules.down.sql`. After a squash-merge, revert that squash commit. If the migration was applied, run the down file by hand after the code is reverted.
 
 # Anna Barn Office assistant
 
-Pre-merge `main` is `a3d95a5c878cfaeb71400e1598d29dc82ee383a8`. Anna stays off unless `FEATURE_BARN_ASSISTANT` is exactly `on`. Migration `migrations/202612290019_barn_assistant.sql` is not applied by deploy. Pair: `migrations/202612290019_barn_assistant.down.sql`. Do not apply it until asked.
+Pre-merge `main` is `a3d95a5c878cfaeb71400e1598d29dc82ee383a8`. Anna stays off unless `FEATURE_BARN_ASSISTANT` is exactly `on`. Migration `migrations/202612290021_barn_assistant.sql` is not applied by deploy. Pair: `migrations/202612290021_barn_assistant.down.sql`. Do not apply it until asked.
 
 To roll this back, revert the squash-merge, or deploy `a3d95a5c878cfaeb71400e1598d29dc82ee383a8`. If the migration was applied, run the down file by hand after the code is reverted. Leave the flag off.
 
