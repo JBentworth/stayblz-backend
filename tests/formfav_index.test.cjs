@@ -54,6 +54,9 @@ function fakeFormFav(url) {
           runner('Dot Two', 'J D Acosta', 'Bob Baffert', 7),
           runner('Mid One', 'Jeffrey Alderson', 'Todd Pletcher', 8),
           runner('Mid Two', 'Jeffrey Ian Alderson', 'Todd Pletcher', 9),
+          runner('Comma One', 'Oscar Andrade Jr', 'Todd Pletcher', 10),
+          runner('Comma Two', 'Oscar Andrade, Jr.', 'Todd Pletcher', 11),
+          runner('Open Ride', 'To Announced', 'Todd Pletcher', 12),
         ] : []);
     else if (p.track === 'woodbine') placings = [runner(p.date === TODAY ? 'Entered Today' : 'Northern Dancer Two', 'Patrick Husbands', 'Andres Adame (Jnr)', 1)];
     else if (p.track === 'mohawk') placings = [runner('Pacer Uno', 'Doug McNair', 'Richard Moreau', 1)];
@@ -146,8 +149,9 @@ test('horses: A–Z, 20 per page, pages cover everyone once', async () => {
   for (const name of ['apple Pie', 'Émile', 'Zephyr', 'Pacer Uno', 'Northern Dancer Two', 'Entered Today', 'Scratched Sam']) assert.ok(seen.includes(name), name);
   assert.ok(seen.indexOf('Horse 2') < seen.indexOf('Horse 10'), 'numbers sort as numbers');
   // 50 pool horses + Northern Dancer Two + Entered Today + Scratched Sam + Pacer Uno
-  // + the four mounts used to show one jockey written two ways.
-  assert.equal(total, 58);
+  // + the four mounts used to show one jockey written two ways
+  // + two Oscar Andrade spellings and one To Announced mount.
+  assert.equal(total, 61);
 });
 
 test('horse counts skip scratchings and races not run yet; filters by name, code and country', async () => {
@@ -188,7 +192,9 @@ test('one horse: every start and entry, newest first; unknown horse is 404', asy
 test('jockeys and trainers: A–Z by surname, with ride counts', async () => {
   await index.refreshIndex();
   const jockeys = await json('/people?kind=jockey');
-  assert.deepEqual(jockeys.records.map(p => p.name), ['J. D. Acosta', 'Jeffrey Ian Alderson', 'Patrick Husbands', 'Doug McNair', 'Irad Ortiz Jr.', 'Flavien Prat', 'Joel Rosario', 'John Velazquez']);
+  assert.deepEqual(jockeys.records.map(p => p.name), ['J. D. Acosta', 'Jeffrey Ian Alderson', 'Oscar Andrade, Jr.', 'Patrick Husbands', 'Doug McNair', 'Irad Ortiz Jr.', 'Flavien Prat', 'Joel Rosario', 'John Velazquez']);
+  assert.equal(jockeys.records.some(p => /announced/i.test(p.name)), false);
+  assert.equal(jockeys.records.find(p => p.name === 'Oscar Andrade, Jr.').upcoming, 2);
   const acosta = jockeys.records.find(p => p.name === 'J. D. Acosta');
   assert.equal(acosta.upcoming, 2, 'J D Acosta and J. D. Acosta are one jockey');
   const alderson = jockeys.records.find(p => p.name === 'Jeffrey Ian Alderson');
@@ -207,9 +213,9 @@ test('jockeys and trainers: A–Z by surname, with ride counts', async () => {
   assert.deepEqual(harness.records.map(p => p.name), ['Doug McNair']);
   assert.equal((await json('/people?kind=jockey&q=ortiz')).records[0].name, 'Irad Ortiz Jr.');
   const paged = await json('/people?kind=jockey&limit=2&offset=2');
-  assert.deepEqual(paged.records.map(p => p.name), ['Patrick Husbands', 'Doug McNair']);
+  assert.deepEqual(paged.records.map(p => p.name), ['Oscar Andrade, Jr.', 'Patrick Husbands']);
   assert.equal(paged.nextOffset, 4);
-  assert.equal(paged.total, 8);
+  assert.equal(paged.total, 9);
 });
 
 test('finished days are saved once and read back instead of asking FormFav', async () => {

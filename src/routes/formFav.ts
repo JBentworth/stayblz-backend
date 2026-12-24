@@ -257,9 +257,12 @@ for (const kind of ["jockey", "trainer"] as const) {
         const inWindow = idx.knownPerson(kind, name);
         const history = await hist.historyPerson(kind, name);
         const own = await ownPerson(kind, name, code, window);
+        const windowStats = idx.personWindow(kind, name);
         if (own) {
           return {
             ...own,
+            rides: windowStats?.rides ?? own.totalStarts,
+            upcoming: windowStats?.upcoming ?? 0,
             countryConfirmed: true,
             history,
           };
@@ -292,6 +295,8 @@ for (const kind of ["jockey", "trainer"] as const) {
             conditions: null,
           }),
           noStats: !stats,
+          rides: windowStats?.rides ?? (typeof stats?.totalStarts === "number" ? stats.totalStarts : history?.rides ?? null),
+          upcoming: windowStats?.upcoming ?? 0,
           countryConfirmed: inWindow || !!history,
           history,
           ...(savedStats ? { saved: true, stale: true, savedAt: null, source: "history" as const } : {}),

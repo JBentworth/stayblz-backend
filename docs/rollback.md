@@ -1,3 +1,7 @@
+# Person stats and names
+
+Pre-merge `main` is `af1a9dfe20428d92a7c5af8b6efb52fa10205337`. Person career counts include Stayblz history, placeholder jockeys are omitted, and comma suffixes merge. No migration.
+
 # Person career track names
 
 Pre-merge `main` is `0d04342cdf23e19e99cbe4950d9ba9c24f1f7bd4`. Jockey and trainer career-by-track rows use one display name per track. No migration.
