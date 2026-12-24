@@ -7,7 +7,7 @@ export type AssistantIntent =
   | { kind: "receivables" }
   | { kind: "remind_late"; minDays: number }
   | { kind: "bill_owners" }
-  | { kind: "monthly_schedule"; day: number; category: "board" | "training" | "other" }
+  | { kind: "monthly_schedule"; day: number; category: "board" | "training" | "other"; amountCents: number | null }
   | { kind: "nomination_due"; horseName: string | null }
   | { kind: "promise"; clientName: string | null; on: string | null; amountCents: number | null }
   | { kind: "teach"; topic: string }
@@ -71,7 +71,7 @@ export function planAssistantTurn(raw: string): AssistantIntent {
   }
   if (/\b(every month|each month|monthly|recurring|bill(?:ing)? date)\b/.test(text) && /\b(bill|board|train)/.test(text)) {
     const category = /\btrain/.test(text) ? "training" : /\bboard/.test(text) ? "board" : "other";
-    return { kind: "monthly_schedule", day: dayOfMonth(text), category };
+    return { kind: "monthly_schedule", day: dayOfMonth(text), category, amountCents: moneyCents(text) };
   }
   if (/\b(bill all|bill owners|bill my owners|send (?:the )?bills)\b/.test(text)) {
     return { kind: "bill_owners" };

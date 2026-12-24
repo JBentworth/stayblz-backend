@@ -11,6 +11,7 @@ import { loadStableInvoices, addEvent, draftForClient } from "./collectionsStore
 import { deliverClientNotice } from "./barnAssistantSend";
 import { planAssistantTurn, SUGGESTED_PROMPTS, type AssistantIntent } from "./barnAssistantPlan";
 import { annaHelpCatalog, findAnnaArticle } from "./annaKnowledge";
+import { listSchedules, saveSchedule } from "./barnAssistantSchedules";
 import { aiConnection } from "./stayblzAiEngine";
 import { deliverInvoiceEmail } from "./invoiceEmail";
 import { billingPushSaved } from "./billing/alerts";
@@ -196,6 +197,7 @@ export async function setupChecklist(stableId: string) {
     { id: "clients", label: "Add the horse owners you bill", done: (clients.data ?? []).length > 0, path: "/workspace/billing/clients", highlight: "clients" },
     { id: "charges", label: "Add a board, training, vet, or farrier charge", done: (charges.data ?? []).length > 0 || (invoices.data ?? []).length > 0, path: "/workspace/billing/charges", highlight: "charges" },
     { id: "bill", label: "Bill owners and send the first invoice", done: (invoices.data ?? []).length > 0, path: "/workspace/billing/invoices", highlight: "invoices" },
+    { id: "schedule", label: "Set a monthly billing day with Anna", done: (await listSchedules(stableId)).length > 0, path: "/workspace/billing", highlight: "anna" },
   ];
   return { steps, done: steps.filter((step) => step.done).length, total: steps.length };
 }
@@ -287,7 +289,7 @@ async function classifyWithModel(message: string): Promise<AssistantIntent | nul
     if (kind === "monthly_schedule") {
       const day = Number(parsed.day);
       const category = parsed.category === "training" || parsed.category === "other" ? parsed.category : "board";
-      return { kind: "monthly_schedule", day: day >= 1 && day <= 28 ? day : 1, category };
+      return { kind: "monthly_schedule", day: day >= 1 && day <= 28 ? day : 1, category, amountCents: Number.isInteger(parsed.amountCents) ? Number(parsed.amountCents) : null };
     }
     if (kind === "nomination_due") return { kind: "nomination_due", horseName: text(parsed.horseName) || null };
     if (kind === "promise") return { kind: "promise", clientName: text(parsed.clientName) || null, on: text(parsed.on) || null, amountCents: Number.isInteger(parsed.amountCents) ? Number(parsed.amountCents) : null };
@@ -381,17 +383,21 @@ export async function runAssistantTurn(input: {
     });
     reply = "I can turn unbilled charges into draft invoices for each owner. Confirm the card to create the drafts. Nothing is sent yet.";
   } else if (intent.kind === "monthly_schedule") {
-    pending = await pendingAction({
-      stableId: input.stableId,
-      userId: input.userId,
-      threadId,
-      kind: "save_schedule",
-      title: `Bill owners on day ${intent.day} of each month`,
-      summary: `Standing rule: on day ${intent.day} of each month, create ${intent.category} charges and draft invoices. Invoices are not sent unless you also approve sending on that schedule.`,
-      payload: { dayOfMonth: intent.day, category: intent.category, sendInvoices: false },
-      confirmLabel: "Save this monthly schedule",
-    });
-    reply = `I can bill owners on day ${intent.day} of every month for ${intent.category}. Confirm the card to save that standing rule.`;
+    if (!intent.amountCents) {
+      reply = `I can bill owners on day ${intent.day} of every month for ${intent.category}. Tell me the monthly amount for each horse, such as $800.`;
+    } else {
+      pending = await pendingAction({
+        stableId: input.stableId,
+        userId: input.userId,
+        threadId,
+        kind: "save_schedule",
+        title: `Bill owners on day ${intent.day} of each month`,
+        summary: `Standing rule: on day ${intent.day} of each month, create ${intent.category} charges of ${money(intent.amountCents)} per horse and draft invoices. Invoices are not sent unless you also approve sending on that schedule.`,
+        payload: { dayOfMonth: intent.day, category: intent.category, unitCents: intent.amountCents, sendInvoices: false },
+        confirmLabel: "Save this monthly schedule",
+      });
+      reply = `I can bill owners ${money(intent.amountCents)} per horse on day ${intent.day} of every month for ${intent.category}. Confirm the card to save that standing rule.`;
+    }
   } else if (intent.kind === "nomination_due") {
     reply = intent.horseName
       ? `I can look up the nomination payment due for ${intent.horseName} and draft reminders for the owners. Confirming a send is a separate card.`
@@ -536,7 +542,17 @@ export async function confirmAssistantAction(stableId: string, userId: string, a
     billingPushSaved(sent.notify as never);
     const delivery = await deliverInvoiceEmail(sent.invoice);
     result = { invoice: sent.invoice, delivered: delivery.delivered, deliveryNote: delivery.deliveryNote };
-  } else if (kind === "save_schedule" || kind === "send_nomination_reminders") {
+  } else if (kind === "save_schedule") {
+    const saved = await saveSchedule({
+      stableId,
+      userId,
+      dayOfMonth: Number(payload.dayOfMonth),
+      category: text(payload.category) || "board",
+      unitCents: Number(payload.unitCents),
+      sendInvoices: payload.sendInvoices === true,
+    });
+    result = { schedule: saved };
+  } else if (kind === "send_nomination_reminders") {
     throw new BillingError(409, "not_ready", "That assistant action is not available yet.");
   } else {
     throw new BillingError(400, "unknown_action", "That confirm card can't be run.");

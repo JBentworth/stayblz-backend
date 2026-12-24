@@ -438,6 +438,8 @@ const MIGRATIONS = [
   "202612290018_stallion_discipline.sql",
   // Not applied to production. Barn Office assistant tables and paid-feature key.
   "202612290019_barn_assistant.sql",
+  // Not applied to production. Anna monthly billing schedules.
+  "202612290020_barn_assistant_schedules.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */

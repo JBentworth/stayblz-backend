@@ -77,6 +77,7 @@ test("the planner reads common barn billing requests", () => {
   assert.equal(plan.planAssistantTurn("Who owes me money?").kind, "receivables");
   assert.deepEqual(plan.planAssistantTurn("Send a reminder to everyone 15+ days late"), { kind: "remind_late", minDays: 15 });
   assert.equal(plan.planAssistantTurn("Bill all my owners on the 1st of every month for board").kind, "monthly_schedule");
+  assert.equal(plan.planAssistantTurn("Bill all my owners on the 1st of every month for board at $800").amountCents, 80000);
   assert.equal(plan.planAssistantTurn("Remind owners about the nomination payment due for Golden Gate").kind, "nomination_due");
   assert.equal(plan.planAssistantTurn("How do I add a client?").kind, "teach");
   assert.equal(plan.planAssistantTurn("Walk me through Barn Office setup").kind, "setup");
@@ -153,4 +154,23 @@ test("a reminder is a confirm card and is not sent until the owner confirms", as
   const audit = await call("/api/workspace/billing/assistant/audit", { stable: stableA });
   assert.equal(audit.status, 200);
   assert.ok(audit.data.events.some((event) => event.kind === "action.confirmed"));
+});
+
+test("a monthly board schedule is saved only after the owner confirms", async () => {
+  process.env.FEATURE_BARN_ASSISTANT = "on";
+  const asked = await call("/api/workspace/billing/assistant/chat", {
+    method: "POST",
+    stable: stableA,
+    body: { message: "Bill all my owners on the 1st of every month for board at $800" },
+  });
+  assert.equal(asked.status, 200, JSON.stringify(asked.data));
+  assert.equal(asked.data.pendingAction.kind, "save_schedule");
+  const before = await db.query("select count(*)::int as n from barn_billing_schedules where stable_id=$1", [stableA]);
+  assert.equal(before.rows[0].n, 0);
+  const confirmed = await call(`/api/workspace/billing/assistant/actions/${asked.data.pendingAction.id}/confirm`, { method: "POST", stable: stableA, body: {} });
+  assert.equal(confirmed.status, 200, JSON.stringify(confirmed.data));
+  const afterSave = await db.query("select day_of_month, unit_cents, send_invoices from barn_billing_schedules where stable_id=$1", [stableA]);
+  assert.equal(afterSave.rows[0].day_of_month, 1);
+  assert.equal(Number(afterSave.rows[0].unit_cents), 80000);
+  assert.equal(afterSave.rows[0].send_invoices, false);
 });

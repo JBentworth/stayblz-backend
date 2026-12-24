@@ -10,7 +10,7 @@ The owner types or speaks. The API plans one intent, reads only that stable's bi
 
 Reads such as "who owes me money?" do not need a card.
 
-An approved monthly schedule is a standing rule. After that confirm, the schedule may create that month's charges and drafts on the chosen day. Sending those invoices still needs its own confirm unless the owner approved sending on the schedule card.
+An approved monthly schedule is a standing rule. After that confirm, the schedule creates that month's horse charges and draft invoices on the chosen day. Sending those invoices still needs its own confirm unless the owner approved sending on the schedule card. Say the amount, such as `$800`, when you ask Anna to bill on the 1st.
 
 ## Paid access
 

@@ -18,6 +18,7 @@ import {
   runAssistantTurn,
   setupChecklist,
 } from "../lib/barnAssistant";
+import { listSchedules } from "../lib/barnAssistantSchedules";
 
 const router = Router();
 const st = (req: Request) => (req as StableRequest).stable;
@@ -92,6 +93,17 @@ router.post(
         return;
       }
       res.json(await cancelAssistantAction(st(req).id, me(req).id, req.params.id));
+    } catch (error) {
+      fail(res, error);
+    }
+  }),
+);
+
+router.get(
+  "/schedules",
+  asyncRoute(async (req, res) => {
+    try {
+      res.json({ schedules: await listSchedules(st(req).id) });
     } catch (error) {
       fail(res, error);
     }
