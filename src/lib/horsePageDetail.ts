@@ -1,14 +1,15 @@
 /**
  * Horse-page sex and FormFav career totals.
  * Used only while FEATURE_HORSE_PAGE_HISTORY_1223 is exactly on.
- * FormFav is asked once per horse (search, then runner stats) and the existing
- * FormFav cache keeps that answer. Stored profile rows are read first.
+ * FormFav career totals are stored on the profile row. A live FormFav read on
+ * the page request is capped; a miss finishes in the background.
  * A field the source did not publish stays null.
  */
 import { supabase } from "./supabase";
 import { horseKey } from "./formFavIndex";
 import { sexFrom } from "./formFavLink";
 import { runner, search } from "./formFav";
+import { dropFreshPrefix } from "./freshCache";
 
 export type HorsePageSex = "colt" | "filly" | "gelding" | "mare" | "horse" | "stallion" | "ridgling";
 
@@ -116,37 +117,109 @@ function careerFromStats(stats: Awaited<ReturnType<typeof runner>>): FormFavCare
   };
 }
 
+const CAREER_FRESH_MS = 6 * 60 * 60_000;
+const CAREER_REFRESH_MS = 30 * 60_000;
+const REQUEST_BUDGET_MS = 1_500;
+const refreshing = new Map<string, Promise<FormFavCareer | null>>();
+
+function careerFromDetails(details: unknown): { career: FormFavCareer; at: number } | null {
+  if (!details || typeof details !== "object") return null;
+  const raw = (details as Row).formfavCareer;
+  if (!raw || typeof raw !== "object") return null;
+  const row = raw as Row;
+  const at = typeof row.at === "string" ? Date.parse(row.at) : NaN;
+  if (!Number.isFinite(at)) return null;
+  return {
+    at,
+    career: {
+      runnerId: int(row.runnerId),
+      sex: horsePageSex(row.sex),
+      starts: int(row.starts),
+      wins: int(row.wins),
+      places: int(row.places),
+      shows: int(row.shows),
+      sire: text(row.sire),
+      dam: text(row.dam),
+    },
+  };
+}
+
 async function rememberProfile(code: string, name: string, career: FormFavCareer) {
   const key = horseKey(name, code);
+  const existing = await quiet<Row>(() =>
+    supabase.from("formfav_horse_profiles").select("details").eq("horse_key", key).maybeSingle(),
+  );
+  const details = existing?.details && typeof existing.details === "object" ? { ...(existing.details as Row) } : {};
+  details.formfavCareer = { ...career, at: new Date().toISOString() };
   const row: Row = {
     horse_key: key,
     code,
     horse_name: name.slice(0, 120),
     last_seen_at: new Date().toISOString(),
+    details,
   };
   if (career.runnerId != null) row.runner_id = career.runnerId;
   if (career.sex) row.sex = career.sex;
   if (career.sire) row.sire = career.sire;
   if (career.dam) row.dam = career.dam;
   await quiet(() => supabase.from("formfav_horse_profiles").upsert(row, { onConflict: "horse_key" }));
+  dropFreshPrefix(`horse-history:${code}:${name.trim().toLowerCase()}`);
 }
 
-/** Stored sex first. FormFav runner stats fill a missing sex and career totals. */
-export async function loadHorsePageDetail(code: string, name: string): Promise<{ sex: HorsePageSex | null; formfavCareer: FormFavCareer | null }> {
-  const stored = await storedSex(code, name);
-  let formfavCareer: FormFavCareer | null = null;
-  try {
-    const found = await search("runner", name, code === "harness" ? "harness" : "gallops");
-    const hits = (found.results ?? []).filter((row) => fold(String(row.name ?? "")) === fold(name) && row.id != null);
-    const pick = hits.length === 1 ? hits[0] : hits.sort((a, b) => (b.totalStarts ?? 0) - (a.totalStarts ?? 0))[0];
-    if (pick?.id != null) {
-      const stats = await runner(pick.id);
-      formfavCareer = careerFromStats(stats);
-      if (!formfavCareer.starts && pick.totalStarts != null) formfavCareer.starts = pick.totalStarts;
-      await rememberProfile(code, name, formfavCareer);
-    }
-  } catch {
-    formfavCareer = null;
+async function fetchFormFavCareer(code: string, name: string): Promise<FormFavCareer | null> {
+  const found = await search("runner", name, code === "harness" ? "harness" : "gallops");
+  const hits = (found.results ?? []).filter((row) => fold(String(row.name ?? "")) === fold(name) && row.id != null);
+  const pick = hits.length === 1 ? hits[0] : hits.sort((a, b) => (b.totalStarts ?? 0) - (a.totalStarts ?? 0))[0];
+  if (pick?.id == null) return null;
+  const stats = await runner(pick.id);
+  const formfavCareer = careerFromStats(stats);
+  if (!formfavCareer.starts && pick.totalStarts != null) formfavCareer.starts = pick.totalStarts;
+  await rememberProfile(code, name, formfavCareer);
+  return formfavCareer;
+}
+
+function refreshFormFavCareer(code: string, name: string) {
+  const key = horseKey(name, code);
+  const running = refreshing.get(key);
+  if (running) return running;
+  const work = fetchFormFavCareer(code, name)
+    .catch(() => null)
+    .finally(() => {
+      if (refreshing.get(key) === work) refreshing.delete(key);
+    });
+  refreshing.set(key, work);
+  return work;
+}
+
+export function formFavCareerRefreshing(code: string, name: string) {
+  return refreshing.has(horseKey(name, code));
+}
+
+/** Stored profile career first. A live FormFav read is capped and otherwise finishes in the background. */
+export async function loadHorsePageDetail(
+  code: string,
+  name: string,
+  budgetMs = REQUEST_BUDGET_MS,
+): Promise<{ sex: HorsePageSex | null; formfavCareer: FormFavCareer | null }> {
+  const key = horseKey(name, code);
+  const profile = await quiet<Row>(() =>
+    supabase.from("formfav_horse_profiles").select("sex,horse_name,details,runner_id").eq("horse_key", key).maybeSingle(),
+  );
+  const storedCareer = careerFromDetails(profile?.details);
+  const storedSexValue = horsePageSex(profile?.sex) ?? (await storedSex(code, name));
+  if (storedCareer && Date.now() - storedCareer.at < CAREER_FRESH_MS) {
+    if (Date.now() - storedCareer.at > CAREER_REFRESH_MS) refreshFormFavCareer(code, name);
+    return { sex: storedSexValue ?? storedCareer.career.sex, formfavCareer: storedCareer.career };
   }
-  return { sex: stored ?? formfavCareer?.sex ?? null, formfavCareer };
+  let formfavCareer: FormFavCareer | null = storedCareer?.career ?? null;
+  try {
+    const live = await Promise.race([
+      refreshFormFavCareer(code, name),
+      new Promise<null>((resolve) => setTimeout(() => resolve(null), budgetMs)),
+    ]);
+    if (live) formfavCareer = live;
+  } catch {
+    refreshFormFavCareer(code, name);
+  }
+  return { sex: storedSexValue ?? formfavCareer?.sex ?? null, formfavCareer };
 }

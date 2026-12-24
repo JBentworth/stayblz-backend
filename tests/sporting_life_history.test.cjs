@@ -368,6 +368,29 @@ test("a pre-fix not_found sync row retries and stores the Sporting Life career",
   }
 });
 
+test("a slow first career fill returns stored rows within the page budget", async () => {
+  setSportingLifeFetch(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 4000));
+    return new Response("missing", { status: 404 });
+  });
+  try {
+    const started = Date.now();
+    const result = await ensureCareerHistory({
+      horseKey: "gallops|slow cold horse",
+      horseName: "Slow Cold Horse",
+      hints: {
+        name: "Slow Cold Horse",
+        recentStarts: [{ date: "2026-12-18", track: "Oaklawn Park", raceNumber: 10 }],
+      },
+    });
+    assert.equal(Date.now() - started < 2500, true);
+    assert.equal(result.starts.length, 0);
+    assert.equal(result.refreshing, true);
+  } finally {
+    setSportingLifeFetch(null);
+  }
+});
+
 test("history endpoint returns cached career starts and keeps stored FormFav money", async () => {
   await db.query(
     "insert into formfav_horses (horse_key, code, horse_name, last_date) values ('gallops|career cache', 'gallops', 'Career Cache', '2026-12-18')",

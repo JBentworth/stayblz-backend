@@ -31,6 +31,7 @@ import { startClaimBoardWarm } from './lib/claimGame';
 import { startClaimPedigreeEnrich } from './lib/claimPedigreeEnrich';
 import { startRaceBriefingScoring } from './lib/stayblzAiOutcomes';
 import { startHipAnalysisPrewarm } from './lib/hipAnalysisPrewarm';
+import { startHorseCareerPrefetch } from './lib/horseCareerPrefetch';
 import { relayConfigured } from './lib/paddock';
 import { deliveryReadiness } from './lib/deliveryReadiness';
 
@@ -97,4 +98,5 @@ app.listen(port, '0.0.0.0', () => {
   if (startClaimPedigreeEnrich()) console.log('Claim Game pedigree enricher on.');
   if (startRaceBriefingScoring()) console.log('Stayblz AI race briefing scoring on.');
   if (startHipAnalysisPrewarm()) console.log('Keeneland January hip analysis cache warm on.');
+  if (startHorseCareerPrefetch()) console.log('Horse career prefetch on.');
 });

@@ -30,7 +30,7 @@ import {
 } from "../lib/horseShare";
 import { loadClaimValueProfile } from "../lib/claimValueProfile";
 import { fillRaceDataHeader } from "../lib/publicHorseCard";
-import { loadPublicHorseHistory } from "../lib/publicHorseHistory";
+import { loadPublicHorseHistory, type PublicHorseHistory } from "../lib/publicHorseHistory";
 import { horsePageHistory1223On } from "../lib/features";
 import { loadPublicRaceChart } from "../lib/horsePageChart";
 import { BillingError, sendBillingError } from "../lib/billing/errors";
@@ -65,6 +65,24 @@ function sourceOf(req: Request) {
 
 function viewerOf(req: Request) {
   return (req as AuthenticatedRequest).user?.id ?? null;
+}
+
+function applyHistoryToShare(body: Record<string, unknown>, history: PublicHorseHistory | null) {
+  if (!horsePageHistory1223On() || !history) return;
+  if (history.sex) body.sex = history.sex;
+  if (history.careerStats) body.careerStats = history.careerStats;
+  body.breed = history.breed || body.breed;
+  body.age = history.age ?? body.age;
+  body.foalYear = history.foalYear ?? body.foalYear;
+  body.color = history.color || body.color;
+  body.sire = history.sire || body.sire;
+  body.dam = history.dam || body.dam;
+  body.damSire = history.damSire || body.damSire;
+  body.trainer = history.trainer || body.trainer;
+  body.about = history.about ?? body.about ?? null;
+  body.shows = history.careerStats?.shows ?? body.shows ?? null;
+  body.winRate = history.winRate ?? body.winRate ?? null;
+  body.inTheMoneyPct = history.inTheMoneyPct ?? body.inTheMoneyPct ?? null;
 }
 
 export function cardJson(card: HorseCard, ref: string | null) {
@@ -112,7 +130,7 @@ export async function sendHorseCard(req: Request, res: Response) {
   const card = loaded.source === "race_data" ? (await fillRaceDataHeader(loaded)).card : loaded;
   const page = horseShareUrl(card.id, refOf(req), sourceOf(req));
   res.setHeader("Content-Type", "text/html; charset=utf-8");
-  res.setHeader("Cache-Control", viewerOf(req) ? "private, max-age=60" : "public, max-age=300");
+  res.setHeader("Cache-Control", viewerOf(req) ? "private, max-age=60" : "public, max-age=60, stale-while-revalidate=300");
   res.setHeader("X-Content-Type-Options", "nosniff");
   res.send(horseCardHtml(card, page));
 }
@@ -125,31 +143,19 @@ router.get(
   asyncRoute(async (req, res) => {
     const loaded = await publicHorse(req.params.id, refOf(req), viewerOf(req));
     if (!loaded) return missing(res);
-    const filled = loaded.source === "race_data" ? await fillRaceDataHeader(loaded) : { card: loaded, photo: null };
+    const raceData = loaded.source === "race_data" && loaded.formfavCode && loaded.name;
+    const [history, value] = await Promise.all([
+      raceData && horsePageHistory1223On()
+        ? loadPublicHorseHistory(loaded.formfavCode!, loaded.name).catch(() => null)
+        : Promise.resolve(null),
+      loadClaimValueProfile({ horseId: req.params.id, horseName: loaded.name }).catch(() => null),
+    ]);
+    const filled = loaded.source === "race_data" ? await fillRaceDataHeader(loaded, history ?? undefined) : { card: loaded, photo: null };
     const card = filled.card;
-    res.set("Cache-Control", viewerOf(req) ? "private, max-age=60" : "public, max-age=60");
+    res.set("Cache-Control", viewerOf(req) ? "private, max-age=60" : "public, max-age=60, stale-while-revalidate=300");
     const body = cardJson(card, refOf(req)) as Record<string, unknown>;
     body.photo = filled.photo;
-    if (horsePageHistory1223On() && card.formfavCode && card.name) {
-      const history = await loadPublicHorseHistory(card.formfavCode, card.name).catch(() => null);
-      if (history?.sex) body.sex = history.sex;
-      if (history?.careerStats) body.careerStats = history.careerStats;
-      if (history) {
-        body.breed = history.breed || body.breed;
-        body.age = history.age ?? body.age;
-        body.foalYear = history.foalYear ?? body.foalYear;
-        body.color = history.color || body.color;
-        body.sire = history.sire || body.sire;
-        body.dam = history.dam || body.dam;
-        body.damSire = history.damSire || body.damSire;
-        body.trainer = history.trainer || body.trainer;
-        body.about = history.about ?? body.about ?? null;
-        body.shows = history.careerStats?.shows ?? body.shows ?? null;
-        body.winRate = history.winRate ?? body.winRate ?? null;
-        body.inTheMoneyPct = history.inTheMoneyPct ?? body.inTheMoneyPct ?? null;
-      }
-    }
-    const value = await loadClaimValueProfile({ horseId: req.params.id, horseName: card.name }).catch(() => null);
+    applyHistoryToShare(body, history);
     if (value?.stored) body.claimValue = value;
     res.json(body);
   }),
@@ -252,29 +258,15 @@ export const racingHorseShare = [
     const name = typeof req.query.name === "string" ? req.query.name : "";
     const loaded = await publicRaceByName(code, name, refOf(req), viewerOf(req));
     if (!loaded) return missing(res);
-    const filled = await fillRaceDataHeader(loaded);
-    res.set("Cache-Control", viewerOf(req) ? "private, max-age=60" : "public, max-age=60");
+    const history =
+      horsePageHistory1223On() && loaded.formfavCode && loaded.name
+        ? await loadPublicHorseHistory(loaded.formfavCode, loaded.name).catch(() => null)
+        : null;
+    const filled = await fillRaceDataHeader(loaded, history ?? undefined);
+    res.set("Cache-Control", viewerOf(req) ? "private, max-age=60" : "public, max-age=60, stale-while-revalidate=300");
     const body = cardJson(filled.card, refOf(req)) as Record<string, unknown>;
     body.photo = filled.photo;
-    if (horsePageHistory1223On() && filled.card.formfavCode && filled.card.name) {
-      const history = await loadPublicHorseHistory(filled.card.formfavCode, filled.card.name).catch(() => null);
-      if (history?.sex) body.sex = history.sex;
-      if (history?.careerStats) body.careerStats = history.careerStats;
-      if (history) {
-        body.breed = history.breed || body.breed;
-        body.age = history.age ?? body.age;
-        body.foalYear = history.foalYear ?? body.foalYear;
-        body.color = history.color || body.color;
-        body.sire = history.sire || body.sire;
-        body.dam = history.dam || body.dam;
-        body.damSire = history.damSire || body.damSire;
-        body.trainer = history.trainer || body.trainer;
-        body.about = history.about ?? body.about ?? null;
-        body.shows = history.careerStats?.shows ?? body.shows ?? null;
-        body.winRate = history.winRate ?? body.winRate ?? null;
-        body.inTheMoneyPct = history.inTheMoneyPct ?? body.inTheMoneyPct ?? null;
-      }
-    }
+    applyHistoryToShare(body, history);
     res.json(body);
   }),
 ] as const;
@@ -288,7 +280,12 @@ export const racingHorseHistory = [
     if (!code.trim() || !name.trim()) return res.status(400).json({ error: "Choose a race code and a horse name." });
     const history = await loadPublicHorseHistory(code, name);
     if (!history) return res.status(400).json({ error: "Choose gallops or harness and a horse name." });
-    res.set("Cache-Control", "public, max-age=60");
+    res.set(
+      "Cache-Control",
+      history.historyRefreshing || history.profileRefreshing
+        ? "public, max-age=5, stale-while-revalidate=30"
+        : "public, max-age=60, stale-while-revalidate=300",
+    );
     res.json(history);
   }),
 ] as const;

@@ -11,7 +11,7 @@ import { horseKey } from "./formFavIndex";
 import { channelIdsForTrack, foldTrackName, tvChannel } from "./tvChannels";
 import { raceDayOf } from "./youtubeFeed";
 import { clipWindow, decodeClipMeta, raceClipEmbedUrl } from "./youtubeRaceChapters";
-import { loadPublicHorsePhoto, type PublicHorsePhoto } from "./publicHorsePhoto";
+import { horsePhotoRefreshing, loadPublicHorsePhoto, type PublicHorsePhoto } from "./publicHorsePhoto";
 import { horseNameKey } from "./claimValueProfile";
 import {
   ensureCareerHistory,
@@ -28,9 +28,11 @@ import {
 import { horseWebPriceCents } from "./horseWebBilling";
 import { horsePageHistory1223On, searchUpcomingEntries1223On } from "./features";
 import { ensureStayblzHorse } from "./searchUpcomingEntries";
-import { horsePageSex, loadHorsePageDetail, type FormFavCareer, type HorsePageSex } from "./horsePageDetail";
+import { formFavCareerRefreshing, horsePageSex, loadHorsePageDetail, type FormFavCareer, type HorsePageSex } from "./horsePageDetail";
 import { chartFromHistoryRace, chartPath, type PublicRaceChart } from "./horsePageChart";
 import { horseEarningsFromStored, loadStoredPublicHorseFacts, ratesFromRecord, type StoredPublicHorseFacts } from "./publicHorseFacts";
+import { remember } from "./freshCache";
+import { lastKnownStartHint, loadPublicHorseProfile, type PublicHorseProfile } from "./publicHorseProfile";
 
 export type RaceStatus = "finished" | "entered" | "scratched";
 export type VideoKind = "race_replay" | "race_clip";
@@ -116,6 +118,8 @@ export type PublicHorseHistory = {
   winRate?: number | null;
   inTheMoneyPct?: number | null;
   facts?: StoredPublicHorseFacts;
+  profile?: PublicHorseProfile | null;
+  profileRefreshing?: boolean;
 };
 
 type Row = Record<string, unknown>;
@@ -629,8 +633,12 @@ function videoPayload(clip: Row, kind: VideoKind, label: string, startSeconds: n
   };
 }
 
+let clipsCache: { at: number; rows: Row[] } | null = null;
+const CLIPS_TTL_MS = 60_000;
+
 async function loadClips(): Promise<Row[]> {
-  return (
+  if (clipsCache && Date.now() - clipsCache.at < CLIPS_TTL_MS && process.env.NODE_ENV !== "test") return clipsCache.rows;
+  const rows =
     (await quiet<Row[]>(() =>
       supabase
         .from("workout_clips")
@@ -638,8 +646,9 @@ async function loadClips(): Promise<Row[]> {
         .eq("hidden", false)
         .eq("source", "youtube")
         .limit(2000),
-    )) ?? []
-  );
+    )) ?? [];
+  clipsCache = { at: Date.now(), rows };
+  return rows;
 }
 
 function matchVideo(race: HistoryRace, horse: string, clips: Row[]): HistoryVideo | null {
@@ -678,15 +687,15 @@ function coverageNote(races: HistoryRace[], clips: Row[]): string | null {
   return notes.length ? notes.join(" ") : null;
 }
 
-export async function loadPublicHorseHistory(codeRaw: string, nameRaw: string): Promise<PublicHorseHistory | null> {
-  const code = codeRaw.trim().toLowerCase();
-  const name = nameRaw.trim().replace(/\s+/g, " ");
-  if ((code !== "gallops" && code !== "harness") || name.length < 1 || name.length > 100) return null;
+const HISTORY_CACHE = { ttlMs: 60_000, staleMs: 10 * 60_000, timeoutMs: 8_000 };
+
+async function loadPublicHorseHistoryUncached(code: "gallops" | "harness", name: string): Promise<PublicHorseHistory | null> {
   const key = horseKey(name, code);
   if (searchUpcomingEntries1223On()) {
     void ensureStayblzHorse({ horseName: name, code, source: "horse_page" }).catch(() => undefined);
   }
-  const [history, entries, ahead, racing, claims, clips, profile] = await Promise.all([
+  const pageHistory = horsePageHistory1223On();
+  const [history, entries, ahead, racing, claims, clips, profile, detail] = await Promise.all([
     formfavHistory(code, name),
     formfavEntries(code, name),
     entriesAheadHistory(code, name),
@@ -696,6 +705,7 @@ export async function loadPublicHorseHistory(codeRaw: string, nameRaw: string): 
     quiet<Row>(() =>
       supabase.from("formfav_horse_profiles").select("career_prize,details,sex,horse_name,sire,dam").eq("horse_key", key).maybeSingle(),
     ),
+    pageHistory ? loadHorsePageDetail(code, name).catch(() => null) : Promise.resolve(null),
   ]);
   const stored = mergeHistoryRows([...history, ...entries, ...ahead, ...racing.races]);
   for (const claim of claims) {
@@ -715,13 +725,15 @@ export async function loadPublicHorseHistory(codeRaw: string, nameRaw: string): 
       .slice(0, 6)
       .map((row) => ({ date: row.date, track: row.track, raceNumber: row.raceNumber })),
   };
-  const career = await ensureCareerHistory({ horseKey: key, horseName: name, hints, breed: text(racing.horse?.breed) });
+  if (!hints.recentStarts?.length) hints.recentStarts = await lastKnownStartHint(code, name);
+  const [career, horseProfile] = await Promise.all([
+    ensureCareerHistory({ horseKey: key, horseName: name, hints, breed: text(racing.horse?.breed), waitMs: 1_500 }),
+    loadPublicHorseProfile(code, name, hints).catch(() => null),
+  ]);
   const careerRows = career.starts.map((start) => careerStartToRace(start, text(racing.horse?.breed)));
   const races = mergeHistoryRows([...stored, ...careerRows]).sort((a, b) => b.date.localeCompare(a.date) || (b.raceNumber ?? 0) - (a.raceNumber ?? 0));
   const sources = [...new Set([...stored.map((row) => row.source), ...career.starts.map((row) => row.source)].filter((value): value is string => !!value))];
   const newestKnownDate = races.find((row) => row.status === "finished")?.date ?? null;
-  const geminiReady = await geminiCareerTablesReady();
-  const geminiState = geminiReady ? await readGeminiCareerState(key) : null;
   const sportingStarts = career.starts.filter((row) => row.source === "sporting_life").length;
   let webPrice = 10;
   try {
@@ -752,13 +764,18 @@ export async function loadPublicHorseHistory(codeRaw: string, nameRaw: string): 
     : fromClaim
       ? fromClaim
       : null;
-  const photo = await loadPublicHorsePhoto({
-    name,
-    code,
-    breed,
-    sex: text(racing.horse?.sex, 20) ?? text(profile?.sex, 20),
-    foalYear: int(racing.horse?.foaled_year),
-  });
+  const [photo, facts, geminiReady] = await Promise.all([
+    loadPublicHorsePhoto({
+      name,
+      code,
+      breed,
+      sex: text(racing.horse?.sex, 20) ?? text(profile?.sex, 20),
+      foalYear: int(racing.horse?.foaled_year),
+    }),
+    loadStoredPublicHorseFacts(code, name),
+    geminiCareerTablesReady(),
+  ]);
+  const geminiState = geminiReady ? await readGeminiCareerState(key) : null;
   const body: PublicHorseHistory = {
     code,
     name,
@@ -766,7 +783,10 @@ export async function loadPublicHorseHistory(codeRaw: string, nameRaw: string): 
     careerStats,
     videoCoverageNote: coverageNote(races, clips),
     photo,
-    historyRefreshing: career.refreshing,
+    historyRefreshing:
+      career.refreshing ||
+      formFavCareerRefreshing(code, name) ||
+      horsePhotoRefreshing({ name, code, breed, sex: text(racing.horse?.sex, 20) ?? text(profile?.sex, 20), foalYear: int(racing.horse?.foaled_year) }),
     sources,
     canBackfillWithWeb: canBackfillCareerWithWeb({
       sportingStarts,
@@ -778,12 +798,37 @@ export async function loadPublicHorseHistory(codeRaw: string, nameRaw: string): 
     }),
     webBackfillPriceCents: webPrice,
   };
-  await attachStoredPublicFacts(body);
-  if (!horsePageHistory1223On()) return body;
-  const detail = await loadHorsePageDetail(code, name);
-  body.sex = detail.sex ?? horsePageSex(racing.horse?.sex) ?? horsePageSex(profile?.sex) ?? body.sex;
-  body.formfavCareer = detail.formfavCareer;
-  if (detail.formfavCareer?.starts && (!body.careerStats || detail.formfavCareer.starts > body.careerStats.starts)) {
+  applyStoredPublicFacts(body, facts);
+  if (horseProfile) {
+    body.profile = horseProfile;
+    body.profileRefreshing = horseProfile.refreshing;
+  }
+  if (!pageHistory) return body;
+  if (horseProfile) {
+    body.sex = body.sex ?? horsePageSex(horseProfile.sex);
+    body.color = body.color || horseProfile.color;
+    body.age = body.age ?? horseProfile.age;
+    body.foalYear = body.foalYear ?? horseProfile.foalYear;
+    body.sire = body.sire || horseProfile.sire;
+    body.dam = body.dam || horseProfile.dam;
+    body.damSire = body.damSire || horseProfile.damSire;
+    body.trainer = body.trainer || horseProfile.trainer;
+    if (horseProfile.career?.starts && (!body.careerStats || horseProfile.career.starts > body.careerStats.starts)) {
+      body.careerStats = {
+        starts: horseProfile.career.starts,
+        wins: horseProfile.career.wins ?? 0,
+        places: horseProfile.career.places ?? 0,
+        shows: horseProfile.career.shows ?? 0,
+        earnings: horseProfile.career.earnings ?? body.careerStats?.earnings ?? null,
+        source: horseProfile.sources[0] ?? "profile",
+      };
+    } else if (body.careerStats && body.careerStats.earnings == null && horseProfile.career?.earnings != null) {
+      body.careerStats = { ...body.careerStats, earnings: horseProfile.career.earnings };
+    }
+  }
+  body.sex = detail?.sex ?? horsePageSex(racing.horse?.sex) ?? horsePageSex(profile?.sex) ?? body.sex;
+  body.formfavCareer = detail?.formfavCareer ?? null;
+  if (detail?.formfavCareer?.starts && (!body.careerStats || detail.formfavCareer.starts > body.careerStats.starts)) {
     body.careerStats = {
       starts: detail.formfavCareer.starts,
       wins: detail.formfavCareer.wins ?? body.careerStats?.wins ?? 0,
@@ -793,7 +838,7 @@ export async function loadPublicHorseHistory(codeRaw: string, nameRaw: string): 
       source: "formfav",
     };
   }
-  if (detail.formfavCareer && !body.sources.includes("formfav")) body.sources = [...body.sources, "formfav"];
+  if (detail?.formfavCareer && !body.sources.includes("formfav")) body.sources = [...body.sources, "formfav"];
   const rates = ratesFromRecord(body.careerStats?.starts, body.careerStats?.wins, body.careerStats?.places, body.careerStats?.shows);
   body.winRate = rates.winRate;
   body.inTheMoneyPct = rates.inTheMoneyPct;
@@ -802,6 +847,14 @@ export async function loadPublicHorseHistory(codeRaw: string, nameRaw: string): 
     race.chartPath = chartPath(code, name, race);
   }
   return body;
+}
+
+export async function loadPublicHorseHistory(codeRaw: string, nameRaw: string): Promise<PublicHorseHistory | null> {
+  const code = codeRaw.trim().toLowerCase();
+  const name = nameRaw.trim().replace(/\s+/g, " ");
+  if ((code !== "gallops" && code !== "harness") || name.length < 1 || name.length > 100) return null;
+  const page = horsePageHistory1223On() ? ":page" : "";
+  return remember(`horse-history:${code}:${name.toLowerCase()}${page}`, HISTORY_CACHE, () => loadPublicHorseHistoryUncached(code, name));
 }
 
 function sumStoredHorseEarnings(races: HistoryRace[]): number | null {
@@ -851,8 +904,7 @@ async function fillRacingHorseEarnings(name: string, races: HistoryRace[]) {
   }
 }
 
-async function attachStoredPublicFacts(body: PublicHorseHistory) {
-  const facts = await loadStoredPublicHorseFacts(body.code, body.name);
+function applyStoredPublicFacts(body: PublicHorseHistory, facts: StoredPublicHorseFacts) {
   body.facts = facts;
   body.breed = facts.breed;
   if (horsePageHistory1223On()) body.sex = body.sex ?? horsePageSex(facts.sex);
