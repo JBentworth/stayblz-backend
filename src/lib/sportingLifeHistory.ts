@@ -638,18 +638,13 @@ async function startFromResults(date: string, track: string, horseName: string, 
 
 async function fetchHrnCard(slug: string, date: string): Promise<string | null> {
   if (!/^[a-z0-9-]{2,80}$/.test(slug) || !DAY.test(date)) return null;
-  const url = `https://entries.horseracingnation.com/entries-results/${slug}/${date}`;
-  let parsed: URL;
-  try {
-    parsed = new URL(url);
-  } catch {
-    return null;
-  }
-  if (parsed.protocol !== "https:" || parsed.hostname !== "entries.horseracingnation.com" || parsed.search || parsed.hash) return null;
+  const url = new URL(`/entries-results/${slug}/${date}`, "https://entries.horseracingnation.com");
+  if (url.protocol !== "https:" || url.hostname !== "entries.horseracingnation.com") return null;
+  if (url.pathname !== `/entries-results/${slug}/${date}` || url.search || url.hash) return null;
   if (process.env.NODE_ENV === "test" && !fetcher) return null;
   const get = fetcher ?? fetch;
   try {
-    const response = await get(url, {
+    const response = await get(url.href, {
       headers: { "User-Agent": UA, Accept: "text/html" },
       redirect: "manual",
       signal: AbortSignal.timeout(FETCH_MS),

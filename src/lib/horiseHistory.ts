@@ -27,15 +27,28 @@ export function setHoriseFetch(fn: HoriseFetch | null) {
   fetcher = fn;
 }
 
-export function horiseHorseUrl(name: string) {
+function horiseSlug(name: string) {
   const slug = name
     .trim()
     .toLowerCase()
     .replace(/\([^)]*\)/g, " ")
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-|-$/g, "");
-  if (!slug || slug.length > 80) return null;
-  return `${ORIGIN}/horse/${slug}/`;
+  return /^[a-z0-9-]{1,80}$/.test(slug) ? slug : null;
+}
+
+/** Build the request URL from a fixed origin and a slug that cannot change the host or path. */
+function horiseRequestUrl(slug: string) {
+  if (!/^[a-z0-9-]{1,80}$/.test(slug)) return null;
+  const url = new URL(`/horse/${slug}/`, ORIGIN);
+  if (url.protocol !== "https:" || url.hostname !== "www.horise.com") return null;
+  if (url.pathname !== `/horse/${slug}/` || url.search || url.hash || url.username || url.password) return null;
+  return url;
+}
+
+export function horiseHorseUrl(name: string) {
+  const slug = horiseSlug(name);
+  return slug ? horiseRequestUrl(slug)?.href ?? null : null;
 }
 
 /** Only a constructed Horise horse page on www.horise.com may be requested. */
@@ -46,16 +59,8 @@ export function horiseUrlAllowed(url: string) {
   } catch {
     return false;
   }
-  return (
-    parsed.protocol === "https:" &&
-    parsed.hostname === "www.horise.com" &&
-    parsed.pathname === parsed.pathname.toLowerCase() &&
-    /^\/horse\/[a-z0-9-]{1,80}\/$/.test(parsed.pathname) &&
-    !parsed.search &&
-    !parsed.hash &&
-    !parsed.username &&
-    !parsed.password
-  );
+  const slug = parsed.pathname.match(/^\/horse\/([a-z0-9-]{1,80})\/$/)?.[1];
+  return !!slug && horiseRequestUrl(slug)?.href === parsed.href;
 }
 
 function horiseDay(raw: string): string | null {
@@ -92,12 +97,13 @@ export function parseHoriseStarts(html: string): HoriseStart[] {
 }
 
 export async function loadHoriseStarts(name: string): Promise<HoriseStart[]> {
-  const url = horiseHorseUrl(name);
-  if (!url || !horiseUrlAllowed(url)) return [];
+  const slug = horiseSlug(name);
+  const url = slug ? horiseRequestUrl(slug) : null;
+  if (!url || url.hostname !== "www.horise.com") return [];
   if (process.env.NODE_ENV === "test" && !fetcher) return [];
   const get = fetcher ?? fetch;
   try {
-    const response = await get(url, {
+    const response = await get(url.href, {
       headers: { "User-Agent": UA, Accept: "text/html" },
       redirect: "manual",
       signal: AbortSignal.timeout(FETCH_MS),
