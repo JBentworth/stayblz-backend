@@ -19,6 +19,7 @@ import { aiConnection } from "./stayblzAiEngine";
 import { deliverInvoiceEmail } from "./invoiceEmail";
 import { accrueDayRates, explainDayRates, monthBounds, previewDayRates, recordHorseStatus, saveDayRates, statusFromWords } from "./barnDayRates";
 import { categoryFromBill, parseBillText, passThroughSummary, savePassThrough } from "./barnPassThrough";
+import { applyLateFees, previewLateFees, saveLateFeeRule } from "./barnLateFees";
 import { billingPushSaved } from "./billing/alerts";
 import type { InvoiceJson } from "./billing/engine";
 import { utahToday } from "./appTime";
@@ -507,6 +508,35 @@ export async function runAssistantTurn(input: {
         reply = `I can record that ${client.name} promised ${money(intent.amountCents)} on ${intent.on}. Confirm the card to save it.`;
       }
     }
+  } else if (intent.kind === "late_fee") {
+    if (intent.apply) {
+      const preview = await previewLateFees(input.stableId);
+      pending = await pendingAction({
+        stableId: input.stableId,
+        userId: input.userId,
+        threadId,
+        kind: "apply_late_fees",
+        title: "Apply late fees",
+        summary: `${preview.rows.length} late fee${preview.rows.length === 1 ? "" : "s"} ready. Nothing is invoiced until you confirm.`,
+        payload: {},
+        confirmLabel: "Apply late fees",
+      });
+      reply = "I can apply the late fees. Confirm the card before any invoice is created.";
+    } else if (!intent.amountCents) {
+      reply = "Tell me the late fee, such as $25 after 5 days.";
+    } else {
+      pending = await pendingAction({
+        stableId: input.stableId,
+        userId: input.userId,
+        threadId,
+        kind: "save_late_fee_rule",
+        title: "Save the late-fee rule",
+        summary: `Flat late fee of ${money(intent.amountCents)} after ${intent.graceDays} days. Saving the rule does not apply fees.`,
+        payload: { kind: "flat", amountCents: intent.amountCents, graceDays: intent.graceDays, standingRule: false },
+        confirmLabel: "Save late-fee rule",
+      });
+      reply = "I can save that late-fee rule. Confirm the card first. Applying fees is a separate confirm.";
+    }
   } else if (intent.kind === "pass_through") {
     const { data: horses } = await supabase.from("member_horses").select("id,inventory").eq("stable_id", input.stableId).limit(500);
     const named = (horses ?? []).map((row) => ({ id: String(row.id), name: String((row.inventory as { horseName?: string } | null)?.horseName ?? "") })).filter((row) => row.name);
@@ -774,6 +804,16 @@ export async function confirmAssistantAction(stableId: string, userId: string, a
         }));
       }
       result = { saved };
+    } else if (kind === "save_late_fee_rule") {
+      result = { rule: await saveLateFeeRule(stableId, userId, {
+        kind: text(payload.kind) || "flat",
+        amountCents: payload.amountCents == null ? null : Number(payload.amountCents),
+        percentBps: payload.percentBps == null ? null : Number(payload.percentBps),
+        graceDays: Number(payload.graceDays) || 0,
+        standingRule: payload.standingRule === true,
+      }) };
+    } else if (kind === "apply_late_fees") {
+      result = await applyLateFees(stableId, userId, true);
     } else {
       throw new BillingError(400, "unknown_action", "That confirm card can't be run.");
     }
