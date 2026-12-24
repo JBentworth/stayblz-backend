@@ -1,6 +1,6 @@
 # Pass-through receipts
 
-Pre-merge parent is the day-rate branch. Hidden unless `FEATURE_BARN_ASSISTANT` is exactly `on`. Migration `migrations/202612290024_barn_passthrough.sql` is not applied by deploy. Pair: `migrations/202612290024_barn_passthrough.down.sql`. After a squash-merge, revert that squash commit. If the migration was applied, run the down file by hand after the code is reverted.
+Pre-merge parent is the day-rate branch. Hidden unless `FEATURE_BARN_ASSISTANT` is exactly `on`. Migration `migrations/202612290026_barn_passthrough.sql` is not applied by deploy. Pair: `migrations/202612290026_barn_passthrough.down.sql`. Actions → "Apply Anna migrations" applies `021` through `026`, or rolls them back in reverse. After a squash-merge, revert that squash commit. If the migration was applied, run that workflow with `direction=rollback` after the code is reverted.
 
 # Day-rate billing
 
