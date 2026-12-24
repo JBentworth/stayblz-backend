@@ -12,6 +12,26 @@ import { sourceLicensed } from "./racingFeed/licence";
 import { schemaMissing, warnOnce } from "./schemaGap";
 import { supabase } from "./supabase";
 
+const SAVED_READ_CACHE_MS = 60_000;
+const SAVED_READ_CACHE_MAX = 400;
+const savedReadCache = new Map<string, { at: number; value: SavedBody | null }>();
+
+/** Tests and a FormFav cache clear drop the short saved-body memory. */
+export function clearSavedReadCache() {
+  savedReadCache.clear();
+}
+
+function rememberSaved(url: string, value: SavedBody | null) {
+  savedReadCache.set(url, { at: Date.now(), value });
+  while (savedReadCache.size > SAVED_READ_CACHE_MAX) savedReadCache.delete(savedReadCache.keys().next().value as string);
+}
+
+function cachedSaved(url: string): SavedBody | null | undefined {
+  const hit = savedReadCache.get(url);
+  if (!hit || Date.now() - hit.at > SAVED_READ_CACHE_MS) return undefined;
+  return hit.value;
+}
+
 export function savedReadsEnabled() {
   const flag = process.env.FORMFAV_SAVED?.trim().toLowerCase();
   if (flag === "off") return false;
@@ -88,37 +108,108 @@ async function quiet<T>(label: string, read: () => Promise<{ data: T | null; err
   }
 }
 
+function newerSaved(archive: { body: unknown; savedAt: string } | null, snapshot: { body: unknown; savedAt: string } | null): SavedBody | null {
+  if (archive && (!snapshot || archive.savedAt >= snapshot.savedAt)) return { body: archive.body, savedAt: archive.savedAt, source: "archive" };
+  if (snapshot) return { body: snapshot.body, savedAt: snapshot.savedAt, source: "snapshot" };
+  return null;
+}
+
 /** The newest raw FormFav body saved for this exact request, or null. */
 export async function readSavedResponse(url: string): Promise<SavedBody | null> {
   const parsed = fromUrl(url);
   if (!parsed || !savedReadsEnabled()) return null;
   const fields = classify(parsed.endpoint, parsed.params);
   if (!fields.entityKey) return null;
-  const archive = await quiet<Array<{ response: unknown; fetched_at: string }>>("archive", async () =>
-    supabase
-      .from("formfav_archive")
-      .select("response,fetched_at")
-      .eq("endpoint", parsed.endpoint)
-      .eq("entity_key", fields.entityKey)
-      .order("fetched_at", { ascending: false })
-      .limit(1),
-  );
-  const snapshots = await quiet<Array<{ payload: unknown; last_seen_at: string }>>("snapshot", async () =>
-    supabase
-      .from("formfav_snapshots")
-      .select("payload,last_seen_at")
-      .eq("source_endpoint", parsed.endpoint)
-      .eq("entity_key", fields.entityKey)
-      .order("last_seen_at", { ascending: false })
-      .limit(1),
-  );
+  const cached = cachedSaved(url);
+  if (cached !== undefined) return cached;
+  const [archive, snapshots] = await Promise.all([
+    quiet<Array<{ response: unknown; fetched_at: string }>>("archive", async () =>
+      supabase
+        .from("formfav_archive")
+        .select("response,fetched_at")
+        .eq("endpoint", parsed.endpoint)
+        .eq("entity_key", fields.entityKey)
+        .order("fetched_at", { ascending: false })
+        .limit(1),
+    ),
+    quiet<Array<{ payload: unknown; last_seen_at: string }>>("snapshot", async () =>
+      supabase
+        .from("formfav_snapshots")
+        .select("payload,last_seen_at")
+        .eq("source_endpoint", parsed.endpoint)
+        .eq("entity_key", fields.entityKey)
+        .order("last_seen_at", { ascending: false })
+        .limit(1),
+    ),
+  ]);
   const archived = archive?.[0];
   const snapped = snapshots?.[0];
   const archivedAt = archived ? iso(archived.fetched_at) : null;
   const snappedAt = snapped ? iso(snapped.last_seen_at) : null;
-  if (archived && archivedAt && (!snappedAt || archivedAt >= snappedAt)) return { body: archived.response, savedAt: archivedAt, source: "archive" };
-  if (snapped && snappedAt) return { body: snapped.payload, savedAt: snappedAt, source: "snapshot" };
-  return null;
+  const saved = newerSaved(
+    archived && archivedAt ? { body: archived.response, savedAt: archivedAt } : null,
+    snapped && snappedAt ? { body: snapped.payload, savedAt: snappedAt } : null,
+  );
+  rememberSaved(url, saved);
+  return saved;
+}
+
+function meetingsEntityKey(date: string, raceCode: string, timezone: string) {
+  return [date, raceCode, timezone].filter(Boolean).join("|");
+}
+
+/**
+ * Newest stored `/form/meetings` bodies for a date range, keyed by `date|race_code|timezone`.
+ * One archive read and one snapshot read replace a lookup per day, code, and zone.
+ */
+export async function savedMeetingsRange(from: string, to: string): Promise<Map<string, SavedBody>> {
+  const out = new Map<string, SavedBody>();
+  if (!savedReadsEnabled() || !DAY.test(from) || !DAY.test(to)) return out;
+  const [archive, snapshots] = await Promise.all([
+    quiet<Array<{ entity_key: string | null; response: unknown; fetched_at: string }>>("archive-meetings", async () =>
+      supabase
+        .from("formfav_archive")
+        .select("entity_key,response,fetched_at")
+        .eq("endpoint", "/form/meetings")
+        .gte("race_date", from)
+        .lte("race_date", to)
+        .order("fetched_at", { ascending: false })
+        .limit(2000),
+    ),
+    quiet<Array<{ entity_key: string | null; payload: unknown; last_seen_at: string }>>("snapshot-meetings", async () =>
+      supabase
+        .from("formfav_snapshots")
+        .select("entity_key,payload,last_seen_at")
+        .eq("source_endpoint", "/form/meetings")
+        .gte("race_date", from)
+        .lte("race_date", to)
+        .order("last_seen_at", { ascending: false })
+        .limit(2000),
+    ),
+  ]);
+  const archived = new Map<string, { body: unknown; savedAt: string }>();
+  for (const row of archive ?? []) {
+    const key = typeof row.entity_key === "string" ? row.entity_key : "";
+    const savedAt = iso(row.fetched_at);
+    if (!key || !savedAt || archived.has(key)) continue;
+    archived.set(key, { body: row.response, savedAt });
+  }
+  const snapped = new Map<string, { body: unknown; savedAt: string }>();
+  for (const row of snapshots ?? []) {
+    const key = typeof row.entity_key === "string" ? row.entity_key : "";
+    const savedAt = iso(row.last_seen_at);
+    if (!key || !savedAt || snapped.has(key)) continue;
+    snapped.set(key, { body: row.payload, savedAt });
+  }
+  for (const key of new Set([...archived.keys(), ...snapped.keys()])) {
+    const saved = newerSaved(archived.get(key) ?? null, snapped.get(key) ?? null);
+    if (saved) out.set(key, saved);
+  }
+  return out;
+}
+
+export function savedMeetingsKey(date: string, raceCode: string, timezone: string) {
+  return meetingsEntityKey(date, raceCode, timezone);
 }
 
 export interface CatalogMeetingQuery {
@@ -153,16 +244,58 @@ function moneyFields(prize: unknown, country: string | null, raceClass: unknown,
   });
 }
 
+async function readRangePages(
+  label: string,
+  table: "formfav_meetings" | "formfav_cards",
+  columns: string,
+  from: string,
+  to: string,
+  pageSize: number,
+  maxRows: number,
+): Promise<Record<string, unknown>[]> {
+  const out: Record<string, unknown>[] = [];
+  for (let offset = 0; offset < maxRows; offset += pageSize) {
+    const end = Math.min(offset + pageSize, maxRows) - 1;
+    const page = await quiet<Record<string, unknown>[]>(label, async () => {
+      const result = await supabase.from(table).select(columns).gte("race_date", from).lte("race_date", to).order("race_date").order("id").range(offset, end);
+      return { data: (result.data ?? null) as Record<string, unknown>[] | null, error: result.error };
+    });
+    if (!page?.length) break;
+    out.push(...page);
+    if (page.length < pageSize) break;
+  }
+  return out;
+}
+
+function catalogCountry(value: unknown): string {
+  const raw = typeof value === "string" ? value.trim().toLowerCase() : "";
+  if (raw === "usa") return "us";
+  if (raw === "can") return "ca";
+  return raw;
+}
+
 /** Meetings and race headers stored in the catalog. No horse is added here. */
 export async function catalogMeetings(q: CatalogMeetingQuery): Promise<{ meetings: CatalogMeeting[]; savedAt: string | null } | null> {
   if (!savedReadsEnabled() || !DAY.test(q.from) || !DAY.test(q.to)) return null;
-  const meetings = await quiet<Record<string, unknown>[]>("catalog-meetings", async () =>
-    supabase.from("formfav_meetings").select("*").gte("race_date", q.from).lte("race_date", q.to).limit(500),
+  const meetings = await readRangePages(
+    "catalog-meetings",
+    "formfav_meetings",
+    "code,race_date,slug,timezone,country,track,abandoned,last_seen_at",
+    q.from,
+    q.to,
+    500,
+    4000,
   );
-  const cards = await quiet<Record<string, unknown>[]>("catalog-cards", async () =>
-    supabase.from("formfav_cards").select("*").gte("race_date", q.from).lte("race_date", q.to).limit(2000),
+  const cards = await readRangePages(
+    "catalog-cards",
+    "formfav_cards",
+    "code,race_date,slug,race_number,race_name,distance,race_class,abandoned,start_time,timezone,field_size,prize_money,last_seen_at",
+    q.from,
+    q.to,
+    1000,
+    16000,
   );
-  if (!meetings?.length) return null;
+  if (!meetings.length) return null;
   const racesByMeeting = new Map<string, Record<string, unknown>[]>();
   for (const card of cards ?? []) {
     const date = iso(card.race_date)?.slice(0, 10) ?? String(card.race_date ?? "").slice(0, 10);
@@ -180,7 +313,7 @@ export async function catalogMeetings(q: CatalogMeetingQuery): Promise<{ meeting
     const slug = typeof row.slug === "string" ? row.slug : "";
     const code = typeof row.code === "string" ? row.code : "";
     const timezone = typeof row.timezone === "string" ? row.timezone : "";
-    const country = typeof row.country === "string" ? row.country : "";
+    const country = catalogCountry(row.country);
     if (!DAY.test(date) || !slug || !q.raceCodes.includes(code) || !q.timezones.includes(timezone) || !q.countries.includes(country)) continue;
     const savedAt = iso(row.last_seen_at);
     times.push(savedAt);
