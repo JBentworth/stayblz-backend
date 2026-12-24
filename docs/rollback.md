@@ -1,6 +1,6 @@
 # Billing authorizations
 
-Pre-merge parent is the Anna setup extras branch (`cursor/anna-setup-extras-fd67`, PR #346). Migration `migrations/202612290028_billing_authorizations.sql` is not applied by deploy. Pair: `migrations/202612290028_billing_authorizations.down.sql`. Actions → "Apply Anna migrations" applies `021` through `028`, or rolls them back in reverse. After a squash-merge, revert that squash commit. If the migration was applied, run that workflow with `direction=rollback` after the code is reverted. `GET /api/billing/consents` returns `{ consents: [] }` until `028` is applied.
+This lands on `main` with the Anna stack after `#334` (`eab34f55`). Migration `migrations/202612290028_billing_authorizations.sql` is not applied by deploy. Pair: `migrations/202612290028_billing_authorizations.down.sql`. Actions → "Apply Anna migrations" applies `021` through `028`, or rolls them back in reverse. After a squash-merge, revert that squash commit. If the migration was applied, run that workflow with `direction=rollback` after the code is reverted. `GET /api/billing/consents` returns `{ consents: [] }` until `028` is applied.
 
 # Anna setup extras
 
