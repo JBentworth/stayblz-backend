@@ -142,6 +142,7 @@ const PUBLIC_ROUTES = [
   // Pay links: the long random token in the link is the permission (card-testing limits inside).
   'GET /api/pay/:token',
   'POST /api/pay/:token/pay',
+  'POST /api/pay/:token/quote', // card fee quote on a pay link; the token is the permission.
   'POST /api/pay/:token/bank', // guest ACH on a pay link; 404 unless FEATURE_GUEST_ACH is exactly on. The token is the permission.
   // …and the bank check after paying by link: only a payment on that link's invoice (same limits).
   'POST /api/pay/:token/payments/:id/check',

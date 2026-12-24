@@ -436,8 +436,12 @@ const MIGRATIONS = [
   "202612290017_search_name_trgm.sql",
   // Not applied to production. Quarter Horse discipline for the stallion directory.
   "202612290018_stallion_discipline.sql",
+  // Not applied to production. Refunds return Stayblz's platform fee in proportion.
+  "202612290019_refund_platform_fee.sql",
+  // Not applied to production. Credit-card surcharge columns and payment amount rules.
+  "202612290020_card_surcharge.sql",
   // Not applied to production. Barn Office assistant tables and paid-feature key.
-  "202612290019_barn_assistant.sql",
+  "202612290021_barn_assistant.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */
