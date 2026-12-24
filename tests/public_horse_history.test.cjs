@@ -144,6 +144,11 @@ test("history returns stored starts, entries, a race replay, a chapter clip, and
   assert.equal(blank.data.wins, null);
   assert.equal(blank.data.photo, null);
 
+  const older = await call("/api/public/horses/" + encodeURIComponent("gallops|art collector") + "/share");
+  assert.equal(older.status, 200, JSON.stringify(older.data));
+  assert.equal(older.data.name, "art collector");
+  assert.equal(older.data.source, "race_data");
+
   const missing = await call("/api/public/racing-horses/history?code=gallops");
   assert.equal(missing.status, 400);
 });
