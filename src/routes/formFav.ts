@@ -387,7 +387,12 @@ router.get(
     };
     return async () => {
       idx.ensureIndex();
-      return idx.overview(q);
+      if (idx.indexStatus().building) {
+        await Promise.race([idx.indexSettled().catch(() => undefined), new Promise((resolve) => setTimeout(resolve, 2_000))]);
+      }
+      const body = idx.overview(q);
+      if (!body.building && body.loadError && !idx.hasIndexedDays()) throw new ff.FormFavError(503);
+      return body;
     };
   }),
 );
