@@ -10,6 +10,7 @@ import { sanitizeDisplayName, sanitizeStatementName } from "./statementName";
  *
  * Online cards include Apple Pay and Google Pay (Stripe turns a wallet payment into a card).
  * Saved US bank accounts can be set up, saved, and charged. ACH stays `processing` until the bank settles.
+ * Guest ACH on a pay link is a separate PaymentIntent path.
  * Card readers are refused in plain words until they're built.
  *
  * How the money moves:
@@ -517,10 +518,54 @@ export function stripeProvider(options: { env?: NodeJS.ProcessEnv; client?: Stri
       }
     },
 
+    async startGuestBank(request) {
+      const merchant = request.merchant;
+      if (merchant && !isId(ACCOUNT, merchant.ref)) return { status: "failed", providerRef: "", failureCode: "merchant_not_ready", failureMessage: STABLE_NOT_READY };
+      if (!Number.isInteger(request.amountCents) || request.amountCents < 1)
+        return { status: "failed", providerRef: "", failureCode: "processing_error", failureMessage: NOT_STARTED };
+      const suffix = merchant ? descriptorSuffix(merchant.statementName) : null;
+      try {
+        const pi = await stripe.paymentIntents.create(
+          {
+            amount: request.amountCents,
+            currency: "usd",
+            allowed_payment_method_types: ["us_bank_account"],
+            payment_method_options: {
+              us_bank_account: {
+                financial_connections: { permissions: ["payment_method"] },
+                verification_method: "automatic",
+              },
+            },
+            description: request.description.slice(0, 200),
+            metadata: { ...request.metadata, guestAch: "1" },
+            ...(merchant
+              ? {
+                  transfer_data: { destination: merchant.ref as string },
+                  ...(merchant.feeCents > 0 ? { application_fee_amount: merchant.feeCents } : {}),
+                  ...(suffix ? { statement_descriptor_suffix: suffix } : {}),
+                }
+              : {}),
+          },
+          { idempotencyKey: `stayblz-pay-${request.idempotencyKey}` },
+        );
+        if (!pi.client_secret) throw new Error("Stripe did not return a client secret");
+        return { status: "requires_action", providerRef: pi.id, clientSecret: pi.client_secret };
+      } catch (e) {
+        return chargeRefused(e);
+      }
+    },
+
     async retrieve(providerRef) {
       if (!isId(PAYMENT_INTENT, providerRef)) throw new Error("not a Stripe payment");
       const pi = await stripe.paymentIntents.retrieve(providerRef);
-      const outcome = mapIntent(pi, false);
+      const waitingGuest =
+        pi.metadata?.guestAch === "1" &&
+        (pi.status === "requires_payment_method" || pi.status === "requires_confirmation") &&
+        !pi.last_payment_error &&
+        !!pi.client_secret;
+      const outcome = waitingGuest
+        ? { status: "requires_action" as const, providerRef: pi.id, clientSecret: pi.client_secret as string }
+        : mapIntent(pi, false);
       // A payment Stayblz now records as failed can't be finished later in an old browser tab.
       if (outcome.status === "failed") await callOff(pi);
       return outcome;
