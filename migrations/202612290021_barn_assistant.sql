@@ -59,7 +59,7 @@ create table if not exists public.barn_assistant_actions (
     'send_reminders', 'send_invoice', 'create_invoice', 'bill_owners',
     'record_promise', 'save_schedule', 'send_nomination_reminders'
   )),
-  status text not null default 'pending' check (status in ('pending', 'confirmed', 'cancelled', 'expired', 'failed')),
+  status text not null default 'pending' check (status in ('pending', 'in_progress', 'confirmed', 'cancelled', 'expired', 'failed')),
   title text not null check (char_length(btrim(title)) between 1 and 160),
   summary text not null check (char_length(summary) <= 2000),
   payload jsonb not null default '{}'::jsonb,
