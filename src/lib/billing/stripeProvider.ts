@@ -35,7 +35,7 @@ import { sanitizeDisplayName, sanitizeStatementName } from "./statementName";
 /** The parts of the Stripe client used here. Tests pass a fake with the same shape. */
 export type StripeClient = Pick<
   Stripe,
-  "customers" | "setupIntents" | "paymentMethods" | "paymentIntents" | "refunds" | "accounts" | "accountLinks" | "balanceSettings" | "payouts" | "transfers" | "charges" | "v2"
+  "customers" | "setupIntents" | "paymentMethods" | "paymentIntents" | "refunds" | "applicationFees" | "accounts" | "accountLinks" | "balanceSettings" | "payouts" | "transfers" | "charges" | "v2"
 >;
 
 /** The Stripe API version this file is written and tested against. Changing it means checking every call again. */
@@ -244,7 +244,9 @@ function bankDetails(bank: NonNullable<Stripe.PaymentMethod["us_bank_account"]>)
   };
 }
 
-function cardDetails(card: Stripe.PaymentMethod.Card): MethodDetails {
+function cardDetails(card: Stripe.PaymentMethod.Card, state?: string | null): MethodDetails {
+  const funding = card.funding === "credit" || card.funding === "debit" || card.funding === "prepaid" ? card.funding : "unknown";
+  const region = typeof state === "string" ? state.trim().toUpperCase() : "";
   return {
     type: "card",
     brand: String(card.brand ?? "").slice(0, 20),
@@ -252,6 +254,8 @@ function cardDetails(card: Stripe.PaymentMethod.Card): MethodDetails {
     bankName: "",
     expMonth: Number.isInteger(card.exp_month) ? card.exp_month : null,
     expYear: Number.isInteger(card.exp_year) ? card.exp_year : null,
+    funding,
+    billingState: /^[A-Z]{2}$/.test(region) ? region : null,
   };
 }
 
@@ -492,7 +496,20 @@ export function stripeProvider(options: { env?: NodeJS.ProcessEnv; client?: Stri
       if (pm.customer) return null;
       if (type === "bank") return pm.type === "us_bank_account" && pm.us_bank_account ? bankDetails(pm.us_bank_account) : null;
       if (pm.type !== "card" || !pm.card) return null;
-      return cardDetails(pm.card);
+      return cardDetails(pm.card, pm.billing_details?.address?.state);
+    },
+
+    async inspectMethod(ref) {
+      if (!isId(PAYMENT_METHOD, ref)) return null;
+      try {
+        const pm = await stripe.paymentMethods.retrieve(ref);
+        if (pm.type === "us_bank_account" && pm.us_bank_account) return bankDetails(pm.us_bank_account);
+        if (pm.type === "card" && pm.card) return cardDetails(pm.card, pm.billing_details?.address?.state);
+        return null;
+      } catch (e) {
+        if (notFound(e)) return null;
+        throw e;
+      }
     },
 
     async removeMethod({ ref }) {
@@ -605,7 +622,8 @@ export function stripeProvider(options: { env?: NodeJS.ProcessEnv; client?: Stri
         payment_intent: paymentRef,
         amount: amountCents,
         metadata: { refundId: idempotencyKey },
-        // A stable's payment: the refund comes back out of the stable's account, and Stayblz keeps its fee.
+        // Pull the refund back from the stable. The card-fee part of the application fee stays with Stayblz,
+        // because Stripe does not return its processing fee. The Stayblz fee is returned separately, in proportion.
         ...(merchantRef ? { reverse_transfer: true, refund_application_fee: false } : {}),
       };
       try {
@@ -615,6 +633,15 @@ export function stripeProvider(options: { env?: NodeJS.ProcessEnv; client?: Stri
         if (!no) throw e;
         return { status: "failed", providerRef: null, message: refundWords(no.code) };
       }
+    },
+
+    async returnPlatformFee({ paymentRef, amountCents, idempotencyKey }) {
+      if (!isId(PAYMENT_INTENT, paymentRef) || !Number.isInteger(amountCents) || amountCents < 1) return;
+      const pi = await stripe.paymentIntents.retrieve(paymentRef, { expand: ["latest_charge"] });
+      const charge = pi.latest_charge && typeof pi.latest_charge === "object" ? pi.latest_charge : null;
+      const feeRef = typeof charge?.application_fee === "string" ? charge.application_fee : charge?.application_fee?.id;
+      if (!feeRef || !feeRef.startsWith("fee_")) return;
+      await stripe.applicationFees.createRefund(feeRef, { amount: amountCents }, { idempotencyKey: `stayblz-fee-refund-${idempotencyKey}` });
     },
 
     async retrieveRefund(providerRef) {
@@ -1070,7 +1097,9 @@ function disputeEvent(base: { id: string; test: boolean }, type: string, dp: Str
     // Stripe's dispute fee, taken with the disputed money (a returned fee shows as a negative fee).
     feeCents: moves.reduce((sum, bt) => sum + Math.max(0, fee(bt)), 0),
     respondBy: typeof dueBy === "number" && Number.isInteger(dueBy) ? new Date(dueBy * 1000).toISOString() : null,
-    fundsWithdrawn: type === "charge.dispute.funds_withdrawn" || moves.some((bt) => bt.amount < 0),
+    // Destination-charge disputes debit Stayblz when the dispute opens. Treat created the same as funds withdrawn
+    // so the barn's transfer is reversed without waiting for a second event.
+    fundsWithdrawn: type === "charge.dispute.created" || type === "charge.dispute.funds_withdrawn" || moves.some((bt) => bt.amount < 0),
     fundsReturned: type === "charge.dispute.funds_reinstated" || moves.some((bt) => bt.amount > 0),
     feeReturned: moves.some((bt) => fee(bt) < 0),
   };

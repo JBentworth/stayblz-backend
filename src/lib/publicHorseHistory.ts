@@ -32,7 +32,8 @@ import { formFavCareerRefreshing, horsePageSex, loadHorsePageDetail, type FormFa
 import { chartFromHistoryRace, chartPath, type PublicRaceChart } from "./horsePageChart";
 import { horseEarningsFromStored, loadStoredPublicHorseFacts, ratesFromRecord, type StoredPublicHorseFacts } from "./publicHorseFacts";
 import { remember } from "./freshCache";
-import { lastKnownStartHint, loadPublicHorseProfile, type PublicHorseProfile } from "./publicHorseProfile";
+import { careerFromMergedStarts, lastKnownStartHint, loadPublicHorseProfile, type PublicHorseProfile } from "./publicHorseProfile";
+import { usdCareerPrize } from "./horseProfileSources";
 
 export type RaceStatus = "finished" | "entered" | "scratched";
 export type VideoKind = "race_replay" | "race_clip";
@@ -759,7 +760,7 @@ async function loadPublicHorseHistoryUncached(code: "gallops" | "harness", name:
     ? {
         ...fromStarts,
         source: career.starts.length > (storedStats?.starts ?? 0) ? "career_starts" : fromStarts.source,
-        earnings: fromClaim?.earnings ?? money(profile?.career_prize) ?? sumStoredHorseEarnings(races),
+        earnings: fromClaim?.earnings ?? storedEquibaseEarnings(profile?.details) ?? usdCareerPrize(profile?.career_prize) ?? sumStoredHorseEarnings(races),
       }
     : fromClaim
       ? fromClaim
@@ -800,6 +801,31 @@ async function loadPublicHorseHistoryUncached(code: "gallops" | "harness", name:
   };
   applyStoredPublicFacts(body, facts);
   if (horseProfile) {
+    const figures = careerFromMergedStarts(
+      races
+        .filter((race) => race.status === "finished" && race.finishPosition)
+        .map((race) => ({
+          raceDate: race.date,
+          finishPosition: race.finishPosition,
+          rating: race.speedFigure,
+          surface: race.surface,
+          distance: race.distance,
+          condition: race.condition,
+        })),
+    );
+    if (figures && body.careerStats) {
+      horseProfile.career = {
+        year: "career",
+        starts: body.careerStats.starts,
+        wins: body.careerStats.wins,
+        places: body.careerStats.places,
+        shows: body.careerStats.shows ?? 0,
+        earnings: body.careerStats.earnings ?? horseProfile.career?.earnings ?? null,
+        bestFigure: figures.career.bestFigure ?? horseProfile.career?.bestFigure ?? null,
+      };
+      if (figures.yearStats.length) horseProfile.yearStats = figures.yearStats;
+      horseProfile.family.summary = horseProfile.family.summary;
+    }
     body.profile = horseProfile;
     body.profileRefreshing = horseProfile.refreshing;
   }
@@ -855,6 +881,13 @@ export async function loadPublicHorseHistory(codeRaw: string, nameRaw: string): 
   if ((code !== "gallops" && code !== "harness") || name.length < 1 || name.length > 100) return null;
   const page = horsePageHistory1223On() ? ":page" : "";
   return remember(`horse-history:${code}:${name.toLowerCase()}${page}`, HISTORY_CACHE, () => loadPublicHorseHistoryUncached(code, name));
+}
+
+function storedEquibaseEarnings(details: unknown): number | null {
+  if (!details || typeof details !== "object") return null;
+  const stored = (details as { stayblzProfile?: { sources?: unknown; career?: { earnings?: unknown } } }).stayblzProfile;
+  if (!stored || !Array.isArray(stored.sources) || !stored.sources.includes("equibase")) return null;
+  return usdCareerPrize(stored.career?.earnings);
 }
 
 function sumStoredHorseEarnings(races: HistoryRace[]): number | null {

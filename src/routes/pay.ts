@@ -7,6 +7,8 @@ import { BillingError, rpc, sendBillingError } from "../lib/billing/errors";
 import { canPayOnline, checkPayment, payInvoice, savedMethod, startGuestBankPayment, type InvoiceJson } from "../lib/billing/engine";
 import { guestAchOn } from "../lib/features";
 import { paymentProvider } from "../lib/billing/provider";
+import { platformFeeConfig, quoteBarnPayment } from "../lib/billing/platformFee";
+import { cardSurchargeReady, passCardFeesFor } from "../lib/billing/engine";
 import { stripeReadiness } from "../lib/billing/stripeReadiness";
 import * as input from "../lib/billing/input";
 
@@ -62,12 +64,60 @@ router.get(
   handle(async (req, res) => {
     const invoice = await rpc<InvoiceJson | null>(supabase, "billing_by_token", { p_token: token(req) });
     if (!invoice) throw new BillingError(404, "link_not_found", "This pay link isn't valid or is no longer active.");
+    const fees = platformFeeConfig();
     res.json({
       invoice: { ...invoice, livemode: invoice.test === false },
       signedIn: !!signedIn(req),
       canPayOnline: await canPayOnline(invoice),
       processor: paymentProvider().publicConfig(),
       guestAch: guestAchOn(),
+      cardFee: {
+        label: "Card processing fee",
+        percentBps: fees.cardBps,
+        fixedCents: fees.cardFixedCents,
+        maxBps: fees.surchargeMaxBps,
+        blockedStates: fees.blockedStates,
+        creditCardsOnly: true,
+      },
+    });
+  }),
+);
+
+// Exact card fee after the browser has a PaymentMethod. Debit, prepaid, ACH, and blocked states return cardFeeCents 0.
+router.post(
+  "/:token/quote",
+  viewLimit,
+  handle(async (req, res) => {
+    const invoice = await rpc<InvoiceJson | null>(supabase, "billing_by_token", { p_token: token(req) });
+    if (!invoice) throw new BillingError(404, "link_not_found", "This pay link isn't valid or is no longer active.");
+    const b = req.body ?? {};
+    const provider = paymentProvider();
+    let funding: string | null = null;
+    let billingState: string | null = null;
+    let channel: "card" | "bank" = b.type === "bank" ? "bank" : "card";
+    if (typeof b.paymentMethod === "string" && b.paymentMethod.length <= 200) {
+      const details = provider.inspectMethod ? await provider.inspectMethod(b.paymentMethod) : await provider.describe({ token: b.paymentMethod, type: channel });
+      if (!details) throw new BillingError(400, "invalid_method", "This card or bank account can't be used. Check the details and try again.");
+      channel = details.type === "bank" ? "bank" : "card";
+      funding = details.funding ?? null;
+      billingState = details.billingState ?? null;
+    }
+    const ready = await cardSurchargeReady();
+    const quote = quoteBarnPayment({
+      invoiceCents: invoice.due,
+      channel,
+      funding,
+      billingState,
+      passCardFees: ready && (await passCardFeesFor(invoice.stableId)),
+    });
+    res.json({
+      label: "Card processing fee",
+      invoiceCents: quote.invoiceCents,
+      cardFeeCents: quote.cardFeeCents,
+      totalCents: quote.totalCents,
+      surchargeApplied: quote.surchargeApplied,
+      funding: quote.funding,
+      collecting: ready,
     });
   }),
 );
