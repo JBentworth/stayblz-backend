@@ -95,13 +95,15 @@ test("the assistant stays hidden until the flag is exactly on, and a barn only s
   assert.equal(status.data.name, "Anna");
   assert.ok(status.data.suggestedPrompts.includes("Who owes me money?"));
   assert.ok(status.data.help.some((article) => article.id === "clients"));
+  assert.equal(status.data.offer.monthlyCents, 4900);
+  assert.equal(status.data.offer.approved, false);
 
   const blocked = await call("/api/workspace/billing/assistant/chat", { method: "POST", stable: stableA, body: { message: "Who owes me money?" } });
   assert.equal(blocked.status, 402);
   assert.equal(blocked.data.code, "FEATURE_CONSENT_REQUIRED");
   await db.query(
     `insert into paid_feature_consents (stable_id, user_id, feature_key, price_summary, price_cents, billing_unit, terms_version)
-     values ($1, $2, 'barn_assistant', 'Anna, Stayblz Barn Assistant — $29.00 per month per barn', 2900, 'monthly', '2026-12-17')`,
+     values ($1, $2, 'barn_assistant', 'Anna, Stayblz Barn Assistant — $49.00 per month per barn', 4900, 'monthly', '2026-12-17')`,
     [stableA, ann],
   );
 
@@ -144,7 +146,7 @@ test("a reminder is a confirm card and is not sent until the owner confirms", as
 
   await db.query(
     `insert into paid_feature_consents (stable_id, user_id, feature_key, price_summary, price_cents, billing_unit, terms_version)
-     values ($1, $2, 'barn_assistant', 'Anna, Stayblz Barn Assistant — $29.00 per month per barn', 2900, 'monthly', '2026-12-17')`,
+     values ($1, $2, 'barn_assistant', 'Anna, Stayblz Barn Assistant — $49.00 per month per barn', 4900, 'monthly', '2026-12-17')`,
     [stableB, ben],
   );
   const stolen = await call(`/api/workspace/billing/assistant/actions/${again.data.pendingAction.id}/confirm`, { method: "POST", stable: stableB, who: other, body: {} });
@@ -153,4 +155,33 @@ test("a reminder is a confirm card and is not sent until the owner confirms", as
   const audit = await call("/api/workspace/billing/assistant/audit", { stable: stableA });
   assert.equal(audit.status, 200);
   assert.ok(audit.data.events.some((event) => event.kind === "action.confirmed"));
+});
+
+test("confirming the same card twice cannot send the reminder twice", async () => {
+  process.env.FEATURE_BARN_ASSISTANT = "on";
+  const asked = await call("/api/workspace/billing/assistant/chat", {
+    method: "POST",
+    stable: stableA,
+    body: { message: "Send a reminder to everyone 15+ days late" },
+  });
+  assert.equal(asked.status, 200, JSON.stringify(asked.data));
+  const actionId = asked.data.pendingAction.id;
+  const before = await db.query("select count(*)::int as n from billing_collection_events where stable_id=$1 and kind='sent'", [stableA]);
+
+  const [first, second] = await Promise.all([
+    call(`/api/workspace/billing/assistant/actions/${actionId}/confirm`, { method: "POST", stable: stableA, body: {} }),
+    call(`/api/workspace/billing/assistant/actions/${actionId}/confirm`, { method: "POST", stable: stableA, body: {} }),
+  ]);
+  const statuses = [first.status, second.status].sort();
+  assert.deepEqual(statuses, [200, 409], JSON.stringify({ first, second }));
+  const loser = first.status === 409 ? first : second;
+  assert.equal(loser.data.code, "already_answered");
+
+  const after = await db.query("select count(*)::int as n from billing_collection_events where stable_id=$1 and kind='sent'", [stableA]);
+  assert.equal(after.rows[0].n, before.rows[0].n + 1);
+
+  const again = await call(`/api/workspace/billing/assistant/actions/${actionId}/confirm`, { method: "POST", stable: stableA, body: {} });
+  assert.equal(again.status, 409);
+  const stored = await db.query("select status from barn_assistant_actions where id=$1", [actionId]);
+  assert.equal(stored.rows[0].status, "confirmed");
 });
