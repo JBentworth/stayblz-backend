@@ -58,6 +58,24 @@ Pre-merge `main` is `644c14f14e208890baf37a06f97b6051a34f8c4a`. `GET /api/public
 
 To roll this back, deploy `644c14f14e208890baf37a06f97b6051a34f8c4a`.
 
+# Card fee, platform fee, and barn disputes
+
+Pre-merge `main` is `cb20f6829444b1b176d03127f6ac17d6ecb786c1`. A credit-card barn payment can add a capped card processing fee. Debit, prepaid, ACH, CT, and MA are not surcharged. The barn still pays Stayblz 1%, and `application_fee_amount` also covers the Stripe fee so Stayblz is not out of pocket. A refund reverses the transfer and returns only the Stayblz fee. `charge.dispute.created` is treated as funds withdrawn, so the barn transfer is reversed and the dispute fee is recovered. The invoice response shows `Disputed` and the evidence deadline. The client is not messaged.
+
+Migrations `202612290019_refund_platform_fee.sql` and `202612290020_card_surcharge.sql` are not applied by deploy. Until Jason applies `020`, the API charges the invoice amount only and the barn absorbs the Stripe fee. Undo with the matching `.down.sql` files.
+
+The `/pay` page still has to show the fee before confirm. Spec: `docs/pay-card-fee-frontend.md`.
+
+To roll this back, deploy `cb20f6829444b1b176d03127f6ac17d6ecb786c1`.
+
+# Barn platform fee
+
+Pre-merge `main` is `cb20f6829444b1b176d03127f6ac17d6ecb786c1`. A barn invoice card or bank payment takes Stayblz's fee from the barn: default 1% (`STAYBLZ_PLATFORM_FEE_BPS=100`), with optional min and max. The client pays the invoice amount. The PaymentIntent is a destination charge with `transfer_data.destination` and `application_fee_amount`, and metadata `stayblz_fee_cents` and `fee_bps`. A refund uses `reverse_transfer` and `refund_application_fee`. Payment responses include `fee`, `net`, `feeCents`, and `netCents`.
+
+Migration `migrations/202612290019_refund_platform_fee.sql` is not applied by deploy. Until Jason applies it, Stayblz books still keep the fee on a refund even though Stripe returns it. Undo that SQL with `migrations/202612290019_refund_platform_fee.down.sql`.
+
+To roll this back, deploy `cb20f6829444b1b176d03127f6ac17d6ecb786c1`.
+
 # Stallion directory sync dry run
 
 Pre-merge `main` is `e42b9c88db8be86ef2a77d57f9341d486b7969b5`. `npm run stallions:sync` reads the public Stayblz stallion directory and, with `--file`, compares a local permissioned roster. It does not fetch BloodHorse or Stallion e-Search, and it does not write stallions. No migration.
