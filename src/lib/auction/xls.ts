@@ -292,14 +292,81 @@ function readChain(file: Buffer, start: number, size: number, fat: number[], sec
   return size > 0 ? all.subarray(0, size) : all;
 }
 
+function indexOfOpenTag(lower: string, tag: string, from: number): number {
+  let at = from;
+  while (at < lower.length) {
+    const found = lower.indexOf("<" + tag, at);
+    if (found < 0) return -1;
+    const next = lower.charCodeAt(found + 1 + tag.length);
+    const letter = (next >= 97 && next <= 122) || (next >= 65 && next <= 90) || (next >= 48 && next <= 57);
+    if (!letter) return found;
+    at = found + 1;
+  }
+  return -1;
+}
+
+function stripTags(value: string): string {
+  let out = "";
+  for (let i = 0; i < value.length; i++) {
+    if (value[i] !== "<") {
+      out += value[i];
+      continue;
+    }
+    const end = value.indexOf(">", i + 1);
+    if (end < 0) {
+      out += value.slice(i);
+      break;
+    }
+    out += " ";
+    i = end;
+  }
+  return out;
+}
+
+function cellsFromRow(row: string): string[] {
+  const lower = row.toLowerCase();
+  const cells: string[] = [];
+  let cursor = 0;
+  while (cursor < row.length) {
+    const td = indexOfOpenTag(lower, "td", cursor);
+    const th = indexOfOpenTag(lower, "th", cursor);
+    let start = -1;
+    if (td >= 0 && (th < 0 || td <= th)) start = td;
+    else if (th >= 0) start = th;
+    else break;
+    const openEnd = row.indexOf(">", start);
+    if (openEnd < 0) break;
+    const closeTd = lower.indexOf("</td>", openEnd + 1);
+    const closeTh = lower.indexOf("</th>", openEnd + 1);
+    let closeAt = -1;
+    if (closeTd >= 0 && (closeTh < 0 || closeTd <= closeTh)) closeAt = closeTd;
+    else if (closeTh >= 0) closeAt = closeTh;
+    if (closeAt < 0) break;
+    const inner = row.slice(openEnd + 1, closeAt);
+    cells.push(decodeHtml(stripTags(inner)).replace(/\s+/g, " ").trim());
+    cursor = closeAt + 5;
+  }
+  return cells;
+}
+
 function gridFromHtml(html: string): string[][] {
-  const table = html.match(/<table[\s\S]*?<\/table>/i)?.[0] ?? html;
+  const lower = html.toLowerCase();
+  const tableStart = indexOfOpenTag(lower, "table", 0);
+  const tableEnd = tableStart >= 0 ? lower.indexOf("</table>", tableStart) : -1;
+  const table = tableStart >= 0 && tableEnd >= 0 ? html.slice(tableStart, tableEnd + 8) : html;
+  const tableLower = table.toLowerCase();
   const rows: string[][] = [];
-  for (const row of table.match(/<tr[\s\S]*?<\/tr>/gi) ?? []) {
-    const cells = [...row.matchAll(/<t[dh][^>]*>([\s\S]*?)<\/t[dh]>/gi)].map((m) =>
-      decodeHtml(m[1]!.replace(/<[^>]+>/g, " ")).replace(/\s+/g, " ").trim(),
-    );
+  let cursor = 0;
+  while (cursor < table.length) {
+    const rowStart = indexOfOpenTag(tableLower, "tr", cursor);
+    if (rowStart < 0) break;
+    const rowOpenEnd = table.indexOf(">", rowStart);
+    if (rowOpenEnd < 0) break;
+    const rowEnd = tableLower.indexOf("</tr>", rowOpenEnd + 1);
+    if (rowEnd < 0) break;
+    const cells = cellsFromRow(table.slice(rowOpenEnd + 1, rowEnd));
     if (cells.some(Boolean)) rows.push(cells);
+    cursor = rowEnd + 5;
   }
   return rows;
 }
