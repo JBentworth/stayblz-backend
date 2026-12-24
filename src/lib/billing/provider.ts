@@ -158,6 +158,8 @@ export interface PaymentProvider {
 
   /* ---- Money in ---- */
   charge(request: ChargeRequest): Promise<ChargeOutcome>;
+  /** Guest ACH on a pay link: create an unconfirmed PaymentIntent. The browser collects the bank, then retrieve() finishes it. */
+  startGuestBank?(request: Omit<ChargeRequest, "method">): Promise<ChargeOutcome>;
   /** The current state of a payment (after a bank check, a "processing" bank transfer, or a lost answer).
    *  `hint` is only read by the test processor (its pretend bank check); real processors ignore it. */
   retrieve(providerRef: string, hint?: { testAction?: "approve" | "fail" }): Promise<ChargeOutcome>;

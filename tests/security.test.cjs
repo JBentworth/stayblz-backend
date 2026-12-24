@@ -67,6 +67,7 @@ const PUBLIC_ROUTES = [
   'GET /api/public/stallions/',
   'GET /api/public/stallions/compare',
   'GET /api/public/stallions/lookup',
+  'GET /api/public/stallions/by-name', // published stallion facts for a horse-page sire name
   'POST /api/public/stallions/pedigree-fill',
   'POST /api/public/stallions/matches',
   'GET /api/public/stallions/media/:file',
@@ -141,6 +142,7 @@ const PUBLIC_ROUTES = [
   // Pay links: the long random token in the link is the permission (card-testing limits inside).
   'GET /api/pay/:token',
   'POST /api/pay/:token/pay',
+  'POST /api/pay/:token/bank', // guest ACH on a pay link; 404 unless FEATURE_GUEST_ACH is exactly on. The token is the permission.
   // …and the bank check after paying by link: only a payment on that link's invoice (same limits).
   'POST /api/pay/:token/payments/:id/check',
   // Which card fields to show (processor name + publishable key): public config, never a secret.

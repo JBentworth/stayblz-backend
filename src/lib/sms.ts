@@ -29,6 +29,12 @@ export function normalizePhoneE164(value: unknown): string | null {
   return `+${national}`;
 }
 
+/** Barn client texts go to US numbers only: +1 and a 10-digit national number. */
+export function normalizeUsPhoneE164(value: unknown): string | null {
+  const e164 = normalizePhoneE164(value);
+  return e164 && /^\+1[2-9][0-9]{9}$/.test(e164) ? e164 : null;
+}
+
 export function segmentCount(text: string) {
   const chars = [...text];
   const unicode = chars.some((ch) => !GSM.has(ch));
@@ -45,7 +51,11 @@ export function smsPriceCents() {
 
 /** The shared Stayblz messaging profile. Each barn still sends from its own number. */
 export function smsConfigured() {
-  return !!(process.env.TELNYX_API_KEY?.trim() && process.env.TELNYX_MESSAGING_PROFILE_ID?.trim());
+  return !!(
+    process.env.TELNYX_API_KEY?.trim() &&
+    process.env.TELNYX_MESSAGING_PROFILE_ID?.trim() &&
+    process.env.TELNYX_PUBLIC_KEY?.trim()
+  );
 }
 
 /** On only when the flag is exactly "on" and Telnyx is configured. */
@@ -78,8 +88,9 @@ export function verifyTelnyxSignature(body: Buffer, signature: string, timestamp
   }
 }
 
-export const STOP_WORDS = new Set(["STOP", "UNSUBSCRIBE", "CANCEL", "QUIT"]);
+export const STOP_WORDS = new Set(["STOP", "UNSUBSCRIBE", "CANCEL", "QUIT", "END", "STOPALL"]);
 export const START_WORDS = new Set(["START", "UNSTOP"]);
+export const HELP_WORDS = new Set(["HELP", "INFO"]);
 
 export function optKeyword(body: string): "stop" | "start" | null {
   const word = body.trim().toUpperCase().split(/\s+/)[0] ?? "";
@@ -88,30 +99,43 @@ export function optKeyword(body: string): "stop" | "start" | null {
   return null;
 }
 
+export function helpKeyword(body: string) {
+  const word = body.trim().toUpperCase().split(/\s+/)[0] ?? "";
+  return HELP_WORDS.has(word);
+}
+
+export const HELP_REPLY =
+  "Stayblz barn texts: invoice and invite messages from this barn. Reply STOP to opt out. Help: https://stayblz-app.com";
+
 export async function sendSms(input: { to: string; from: string; text: string; profileId?: string | null }): Promise<{ sent: boolean; id: string | null; segments: number; billedCents: number; reason?: string }> {
   const segments = segmentCount(input.text);
   const billedCents = segments * smsPriceCents();
   const profile = (input.profileId || process.env.TELNYX_MESSAGING_PROFILE_ID || "").trim();
   if (!smsAvailable() || !input.from || !profile) return { sent: false, id: null, segments, billedCents: 0, reason: "off" };
-  const response = await fetchImpl("https://api.telnyx.com/v2/messages", {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${process.env.TELNYX_API_KEY!.trim()}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
-      to: input.to,
-      text: input.text,
-      from: input.from,
-      messaging_profile_id: profile,
-    }),
-  });
-  if (!response.ok) {
-    console.error(`[sms] telnyx refused the message (${response.status})`);
-    return { sent: false, id: null, segments, billedCents: 0, reason: "provider" };
+  try {
+    const response = await fetchImpl("https://api.telnyx.com/v2/messages", {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${process.env.TELNYX_API_KEY!.trim()}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        to: input.to,
+        text: input.text,
+        from: input.from,
+        messaging_profile_id: profile,
+      }),
+    });
+    if (!response.ok) {
+      console.error(`[sms] telnyx refused the message (${response.status})`);
+      return { sent: false, id: null, segments, billedCents: 0, reason: "provider" };
+    }
+    const payload = (await response.json().catch(() => null)) as { data?: { id?: string } } | null;
+    return { sent: true, id: payload?.data?.id ?? null, segments, billedCents };
+  } catch {
+    console.error("[sms] telnyx send failed");
+    return { sent: false, id: null, segments, billedCents: 0, reason: "error" };
   }
-  const payload = (await response.json().catch(() => null)) as { data?: { id?: string } } | null;
-  return { sent: true, id: payload?.data?.id ?? null, segments, billedCents };
 }
 
 export function invoiceSmsText(input: { barn: string; number: string; amount: string; due: string; payUrl: string | null; includeStop: boolean }) {

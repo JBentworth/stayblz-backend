@@ -65,6 +65,7 @@ export interface PayResult {
   invoice: InvoiceJson;
   paid: boolean;
   replayed?: boolean;
+  already?: boolean;
   action?: PaymentAction;
 }
 
@@ -239,6 +240,8 @@ async function resolve(payerId: string | null, channel: Channel, method: PayMeth
   return { methodId: null, snapshot: { type: details.type, brand: details.brand, last4: details.last4, bankName: details.bankName, ref: method.token } };
 }
 
+export const GUEST_ACH_REF = "guest_ach";
+
 /** The processor request for a payment SQL has started (same request every time for the same payment). */
 export function chargeRequest(c: ChargeContext, offSession: boolean): ChargeRequest {
   if (!c.methodRef) throw new BillingError(409, "payment_in_progress", "A payment for this bill is already in progress. Wait for it to finish before trying again.");
@@ -329,9 +332,57 @@ export async function payInvoice(opts: {
   }
   const result = await finishPayment(context.paymentId, outcome);
   // The payer sees a failure on screen; an automatic attempt schedules its retry before the sweep moves on.
-  if (result.payment.status === "succeeded") void announcePaid(result).catch(() => undefined);
+  // A webhook or the schedule may already have finished this payment; announce only the first time.
+  if (result.payment.status === "succeeded" && !result.already) void announcePaid(result).catch(() => undefined);
   else if (result.payment.status === "failed" && opts.auto) await afterFailure(context.invoiceId, result.payment.failureCode, true).catch(() => undefined);
   return result;
+}
+
+/** Guest ACH on a pay link. Creates an unconfirmed bank PaymentIntent; the browser collects the account. */
+export async function startGuestBankPayment(opts: { invoiceId: string; payerId: string | null; actorId: string | null; key: string }): Promise<PayResult> {
+  const provider = paymentProvider();
+  if (!provider.startGuestBank) throw new BillingError(409, "guest_ach_unavailable", "Bank pay from this link isn't available yet.");
+  const start = await rpc<PayResult & { charge?: ChargeContext }>(supabase, "billing_pay_start", {
+    p_invoice: opts.invoiceId,
+    p_payer: opts.payerId,
+    p_channel: "bank",
+    p_method_id: null,
+    p_method: { type: "bank", brand: "", last4: "", bankName: "", ref: GUEST_ACH_REF },
+    p_amount: null,
+    p_key: opts.key,
+    p_actor: opts.actorId,
+    p_auto: false,
+    p_offline_kind: null,
+    p_reference: null,
+    p_provider: provider.name,
+    p_test: !provider.live,
+  });
+  if (start.replayed && start.payment.status !== "pending") return start;
+  const context = start.charge;
+  if (!context) throw new BillingError(409, "payment_in_progress", "A payment for this bill is already in progress. Wait for it to finish before trying again.");
+  if (context.provider !== provider.name) throw new BillingError(409, "payment_in_progress", "A payment for this bill is already in progress. Wait for it to finish before trying again.");
+  if (start.replayed && context.providerRef) {
+    const current = await checkPayment(context.paymentId);
+    return current;
+  }
+  let outcome: ChargeOutcome;
+  try {
+    outcome = await provider.startGuestBank({
+      idempotencyKey: context.paymentId,
+      amountCents: context.amount,
+      currency: "usd",
+      channel: "bank",
+      customerRef: null,
+      offSession: false,
+      merchant: context.issuer === "stable" ? { ref: context.merchantRef, feeCents: context.fee, statementName: context.statementName ?? "" } : null,
+      description: `Stayblz ${context.issuer === "stable" ? "invoice" : "bill"} ${context.invoiceNumber ?? ""}`.trim(),
+      metadata: { paymentId: context.paymentId, invoiceId: context.invoiceId, ...(context.stableId ? { stableId: context.stableId } : {}) },
+    });
+  } catch (error) {
+    if (error instanceof BillingError) throw error;
+    throw new BillingError(503, "payment_unconfirmed", "We couldn't confirm this payment yet. We'll check again in a minute; please don't pay again in the meantime.");
+  }
+  return finishPayment(context.paymentId, outcome);
 }
 
 /**

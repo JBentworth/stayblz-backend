@@ -138,6 +138,12 @@ export function testCharge(input: ChargeInput): ChargeOutcome {
 
 /** How a payment stands now. A bank check is decided by the browser's test dialog (hint); without one it's still waiting. */
 export function testRetrieve(providerRef: string, hint?: { testAction?: "approve" | "fail" }): ChargeOutcome {
+  if (/^tpg_[0-9a-f]{24}$/.test(providerRef)) {
+    if (hint?.testAction === "approve") return { status: "processing", providerRef: `tpb_${providerRef.slice(4)}_ok` };
+    if (hint?.testAction === "fail")
+      return { status: "failed", providerRef, failureCode: "authentication_failed", failureMessage: CHECK_WORDS.authentication_failed };
+    return { status: "requires_action", providerRef, clientSecret: `${providerRef}_secret_test` };
+  }
   if (/^tpc_[0-9a-f]{24}_3ds$/.test(providerRef)) {
     if (hint?.testAction === "approve") return { status: "succeeded", providerRef };
     if (hint?.testAction === "fail")
@@ -246,6 +252,10 @@ export const testProvider: PaymentProvider = {
       expYear: request.method.expYear,
       offSession: request.offSession,
     });
+  },
+  async startGuestBank(request) {
+    const providerRef = ref("tpg", request.idempotencyKey);
+    return { status: "requires_action", providerRef, clientSecret: `${providerRef}_secret_test` };
   },
   async retrieve(providerRef, hint) {
     return testRetrieve(providerRef, hint);

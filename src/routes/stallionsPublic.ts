@@ -6,7 +6,7 @@ import { authLimit } from "../middleware/authLimits";
 import { remember } from "../lib/freshCache";
 import { supabase } from "../lib/supabase";
 import { roleRank } from "../lib/accounts";
-import { horseName, mareInput, pedigreeInput, searchInput, StallionInputError } from "../lib/stallionInput";
+import { horseName, mareInput, pedigreeInput, searchInput, stallionKey, StallionInputError } from "../lib/stallionInput";
 import { matingReport, quickMatch, type MareForMating, type StallionForMating } from "../lib/stallionMating";
 import { MARE_DEPTH, STALLION_DEPTH, nameKey, type Pedigree } from "../lib/stallionPedigree";
 import { cleanGenetics } from "../lib/stallionGenetics";
@@ -130,6 +130,62 @@ router.get(
     const failed = results.find((r) => r.error);
     if (failed) return stallionsDown(res, failed.error);
     res.json({ stallions: results.map((r) => r.data).filter(Boolean) });
+  }),
+);
+
+/** Escape `%`, `_`, and `\` so a typed stallion name is matched as text. */
+function likeText(value: string) {
+  return value.replace(/\\/g, "\\\\").replace(/%/g, "\\%").replace(/_/g, "\\_");
+}
+
+/**
+ * GET /by-name?name=&breed= — published stallions whose name matches after case, spacing, and a country suffix.
+ * Used by horse pages. A miss is `{ listed: false, stallion: null, matches: [] }`, not 404, so a missing listing
+ * is distinct from an unknown route. `/:id` stays unchanged.
+ */
+router.get(
+  "/by-name",
+  readLimit,
+  asyncRoute(async (req, res) => {
+    const name = typeof req.query.name === "string" ? req.query.name.replace(/\s+/g, " ").trim().slice(0, 60) : "";
+    const breed = typeof req.query.breed === "string" ? req.query.breed.trim().toLowerCase().slice(0, 40) : "";
+    if (!name) return res.status(400).json({ error: "Type a stallion name." });
+    const key = stallionKey(name);
+    if (!key) return res.json({ name, listed: false, stallion: null, matches: [] });
+    const stripped = name.replace(/\s*\([A-Za-z]{2,3}\)\s*$/, "").replace(/\s+/g, " ").trim();
+    const prefix = likeText(stripped);
+    try {
+      const [exact, suffixed] = await Promise.all([
+        supabase.from("stallions").select("id, name, breed, status").eq("status", "published").ilike("name", prefix),
+        supabase.from("stallions").select("id, name, breed, status").eq("status", "published").ilike("name", `${prefix} (%)`),
+      ]);
+      if (exact.error || suffixed.error) return stallionsDown(res, exact.error ?? suffixed.error);
+      const seen = new Set<string>();
+      const rows = [...(exact.data ?? []), ...(suffixed.data ?? [])].filter((row) => {
+        if (!row?.id || seen.has(row.id) || stallionKey(row.name) !== key) return false;
+        seen.add(row.id);
+        return true;
+      });
+      const preferred = breed ? rows.filter((row) => row.breed === breed) : [];
+      const chosen = preferred.length ? preferred : rows;
+      const profiles = [];
+      for (const row of chosen.slice(0, 5)) {
+        const loaded = await loadProfile(row.id, viewer(req)?.id ?? null, staff(req));
+        if (loaded.error) return stallionsDown(res, loaded.error);
+        if (loaded.data && loaded.data.status === "published") {
+          profiles.push({ ...loaded.data, photoUrl: photoUrl(loaded.data.cover, loaded.data.photo) });
+        }
+      }
+      res.set("Cache-Control", "public, max-age=60, stale-while-revalidate=300");
+      res.json({
+        name,
+        listed: profiles.length > 0,
+        stallion: profiles.length === 1 ? profiles[0] : null,
+        matches: profiles,
+      });
+    } catch (error) {
+      return stallionsDown(res, error as { code?: string; message?: string });
+    }
   }),
 );
 
