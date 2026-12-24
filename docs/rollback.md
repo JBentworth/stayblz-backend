@@ -1,3 +1,9 @@
+# Your horses 30-day record
+
+Pre-merge `main` is `8e66a7dc66491d3da6b935e091e2214b7b3090d7`. History runs inside the 30-day window count on the dashboard record. No migration.
+
+To roll this back, deploy `8e66a7dc66491d3da6b935e091e2214b7b3090d7`.
+
 # Hip analysis payment method
 
 Pre-merge `main` is `0c9cac9cd2df114f7fc95130dc9069a8fd86ffb1`. `GET /api/ai/hip-analysis/payment-method` returns the saved card instead of `hip_job_missing`. No migration.
