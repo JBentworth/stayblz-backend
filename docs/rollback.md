@@ -1,6 +1,6 @@
 # Hip analysis payment method
 
-Pre-merge `main` is `89ad2ac9365384380dcf2900cf7f026f58e96861`. `GET /api/ai/hip-analysis/payment-method` returns the saved card instead of `hip_job_missing`. No migration.
+Pre-merge `main` is `0c9cac9cd2df114f7fc95130dc9069a8fd86ffb1`. `GET /api/ai/hip-analysis/payment-method` returns the saved card instead of `hip_job_missing`. No migration.
 
 # Dashboard race-data first load
 
