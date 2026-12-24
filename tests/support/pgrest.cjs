@@ -434,6 +434,8 @@ const MIGRATIONS = [
   "202612290016_stayblz_horses.sql",
   // Not applied to production. Trigram indexes for horse-name search.
   "202612290017_search_name_trgm.sql",
+  // Not applied to production. Quarter Horse discipline for the stallion directory.
+  "202612290018_stallion_discipline.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */
