@@ -9,15 +9,22 @@ const fs = require("fs");
 const path = require("path");
 const { connectionConfig, formatError, statementsOf } = require("./apply-claim-game-sql.cjs");
 
-const APPLY = ["202612290021_barn_assistant.sql", "202612290022_barn_assistant_schedules.sql"];
-const ROLLBACK = ["202612290022_barn_assistant_schedules.down.sql", "202612290021_barn_assistant.down.sql"];
+const APPLY = ["202612290021_barn_assistant.sql", "202612290022_barn_assistant_schedules.sql", "202612290023_barn_assistant_setup.sql", "202612290024_quickbooks_import.sql", "202612290025_barn_day_rates.sql"];
+const ROLLBACK = ["202612290025_barn_day_rates.down.sql", "202612290024_quickbooks_import.down.sql", "202612290023_barn_assistant_setup.down.sql", "202612290022_barn_assistant_schedules.down.sql", "202612290021_barn_assistant.down.sql"];
 const TABLES = [
   "barn_assistant_actions",
   "barn_assistant_audit",
   "barn_assistant_messages",
+  "barn_assistant_setup",
   "barn_assistant_threads",
   "barn_assistant_usage",
   "barn_billing_schedules",
+  "barn_day_rates",
+  "barn_horse_status_events",
+  "quickbooks_connections",
+  "quickbooks_import_batches",
+  "quickbooks_import_rows",
+  "quickbooks_oauth_states",
 ];
 
 const CHECK_SQL = `
@@ -30,7 +37,15 @@ WHERE table_schema = 'public'
     'barn_assistant_messages',
     'barn_assistant_threads',
     'barn_assistant_usage',
-    'barn_billing_schedules'
+    'barn_billing_schedules',
+    'barn_assistant_setup',
+    'barn_billing_schedules',
+    'barn_day_rates',
+    'barn_horse_status_events',
+    'quickbooks_connections',
+    'quickbooks_import_batches',
+    'quickbooks_import_rows',
+    'quickbooks_oauth_states'
   )
 ORDER BY table_name
 `.trim();
