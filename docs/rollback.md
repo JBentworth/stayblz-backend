@@ -1,8 +1,8 @@
 # Client invite token check
 
-Pre-merge `main` is `644c14f14e208890baf37a06f97b6051a34f8c4a`. `GET /api/public/client-invites/:token` reports `valid`, `used`, or `invalid` without extra personal data. No migration.
+Pre-merge `main` is `7e790d0a2f676a3df72be3c5582d2a8dfa13ad0d`. `GET /api/public/client-invites/:token` reports `valid`, `used`, or `invalid` without extra personal data. No migration.
 
-To roll this back, deploy `644c14f14e208890baf37a06f97b6051a34f8c4a`.
+To roll this back, deploy `7e790d0a2f676a3df72be3c5582d2a8dfa13ad0d`.
 
 # Unread and paddock alert polls
 
