@@ -21,6 +21,7 @@ import { accrueDayRates, explainDayRates, monthBounds, previewDayRates, recordHo
 import { billingPushSaved } from "./billing/alerts";
 import type { InvoiceJson } from "./billing/engine";
 import { utahToday } from "./appTime";
+import { barnAssistantOffer } from "./paidFeatures";
 
 type Row = Record<string, unknown>;
 
@@ -591,111 +592,156 @@ export async function cancelAssistantAction(stableId: string, userId: string, ac
   return { ok: true };
 }
 
-export async function confirmAssistantAction(stableId: string, userId: string, actionId: string) {
+async function claimPendingAction(stableId: string, userId: string, actionId: string) {
   const action = await loadAction(stableId, userId, actionId);
   if (text(action.status) !== "pending") throw new BillingError(409, "already_answered", "That card was already answered.");
   if (Date.parse(text(action.expires_at)) < Date.now()) {
-    await supabase.from("barn_assistant_actions").update({ status: "expired" }).eq("id", actionId).eq("stable_id", stableId);
+    await supabase
+      .from("barn_assistant_actions")
+      .update({ status: "expired" })
+      .eq("id", actionId)
+      .eq("stable_id", stableId)
+      .eq("user_id", userId)
+      .eq("status", "pending");
     throw new BillingError(409, "expired", "That confirm card expired. Ask again.");
   }
+  const { data, error } = await supabase
+    .from("barn_assistant_actions")
+    .update({ status: "in_progress" })
+    .eq("id", actionId)
+    .eq("stable_id", stableId)
+    .eq("user_id", userId)
+    .eq("status", "pending")
+    .select("*")
+    .maybeSingle();
+  if (error) {
+    if (missing(error)) throw unavailable();
+    throw error;
+  }
+  if (!data) throw new BillingError(409, "already_answered", "That card was already answered.");
+  return data as Row;
+}
 
+async function finishClaimedAction(
+  stableId: string,
+  userId: string,
+  actionId: string,
+  kind: string,
+  status: "confirmed" | "failed",
+  result: Record<string, unknown>,
+) {
+  const patch =
+    status === "confirmed"
+      ? { status, confirmed_at: new Date().toISOString(), result }
+      : { status, result };
+  const { error } = await supabase
+    .from("barn_assistant_actions")
+    .update(patch)
+    .eq("id", actionId)
+    .eq("stable_id", stableId)
+    .eq("status", "in_progress");
+  if (error) throw error;
+  await audit(stableId, userId, status === "confirmed" ? "action.confirmed" : "action.failed", { kind }, actionId);
+}
+
+export async function confirmAssistantAction(stableId: string, userId: string, actionId: string) {
+  const action = await claimPendingAction(stableId, userId, actionId);
   const kind = text(action.kind);
   const payload = action.payload && typeof action.payload === "object" ? (action.payload as Record<string, unknown>) : {};
   let result: Record<string, unknown> = {};
 
-  if (kind === "send_reminders") {
-    const clients = Array.isArray(payload.clients) ? (payload.clients as { clientId: string; clientName: string }[]) : [];
-    const sent: { clientId: string; delivered: boolean; note: string }[] = [];
-    for (const client of clients) {
-      if (!client?.clientId) continue;
-      const draft = await draftForClient(stableId, client.clientId, "firm");
-      const body = draft?.body || `${client.clientName}, a payment is still open with the barn.`;
-      const notice = await deliverClientNotice({
-        stableId,
-        accountId: userId,
-        clientId: client.clientId,
-        invoiceId: draft?.invoiceIds[0] ?? null,
-        subject: draft?.subject || "Payment reminder",
-        body,
-        channel: "email",
+  try {
+    if (kind === "send_reminders") {
+      const clients = Array.isArray(payload.clients) ? (payload.clients as { clientId: string; clientName: string }[]) : [];
+      const sent: { clientId: string; delivered: boolean; note: string }[] = [];
+      for (const client of clients) {
+        if (!client?.clientId) continue;
+        const draft = await draftForClient(stableId, client.clientId, "firm");
+        const body = draft?.body || `${client.clientName}, a payment is still open with the barn.`;
+        const notice = await deliverClientNotice({
+          stableId,
+          accountId: userId,
+          clientId: client.clientId,
+          invoiceId: draft?.invoiceIds[0] ?? null,
+          subject: draft?.subject || "Payment reminder",
+          body,
+          channel: "email",
+        });
+        await addEvent({
+          stableId,
+          clientId: client.clientId,
+          invoiceId: draft?.invoiceIds[0] ?? null,
+          kind: "sent",
+          channel: notice.channel,
+          body,
+          actorId: userId,
+        }).catch(() => undefined);
+        sent.push({ clientId: client.clientId, delivered: notice.delivered, note: notice.deliveryNote });
+      }
+      result = { sent };
+    } else if (kind === "bill_owners") {
+      const billed = await rpc(supabase, "billing_bill_owners", { p_stable: stableId, p_actor: userId, p_through: null, p_horses: [] });
+      result = { billed };
+    } else if (kind === "record_promise") {
+      const clientId = text(payload.clientId);
+      const on = text(payload.on);
+      const amountCents = Number(payload.amountCents);
+      if (!clientId || !/^\d{4}-\d{2}-\d{2}$/.test(on) || !Number.isInteger(amountCents) || amountCents < 0) {
+        throw new BillingError(400, "bad_promise", "A promise needs a client, a date, and an amount.");
+      }
+      const { data: client } = await supabase.from("billing_clients").select("id").eq("id", clientId).eq("stable_id", stableId).maybeSingle();
+      if (!client) throw new BillingError(404, "not_found", "That client is not in this barn.");
+      await addEvent({ stableId, clientId, kind: "promised", amountCents, on, body: "", actorId: userId });
+      result = { ok: true };
+    } else if (kind === "create_invoice") {
+      throw new BillingError(400, "not_ready", "Creating a one-off invoice from chat needs the invoice lines on the confirm card.");
+    } else if (kind === "send_invoice") {
+      const invoiceId = text(payload.invoiceId);
+      const sent = await rpc<{ invoice: InvoiceJson & { payToken?: string }; notify: unknown }>(supabase, "billing_invoice_send", {
+        p_stable: stableId,
+        p_invoice: invoiceId,
+        p_actor: userId,
       });
-      await addEvent({
+      billingPushSaved(sent.notify as never);
+      const delivery = await deliverInvoiceEmail(sent.invoice);
+      result = { invoice: sent.invoice, delivered: delivery.delivered, deliveryNote: delivery.deliveryNote };
+    } else if (kind === "send_nomination_reminders") {
+      const dues = Array.isArray(payload.dues) ? payload.dues : [];
+      result = await sendNominationReminders({ stableId, userId, dues: dues as never });
+    } else if (kind === "save_schedule") {
+      const saved = await saveSchedule({
         stableId,
-        clientId: client.clientId,
-        invoiceId: draft?.invoiceIds[0] ?? null,
-        kind: "sent",
-        channel: notice.channel,
-        body,
-        actorId: userId,
-      }).catch(() => undefined);
-      sent.push({ clientId: client.clientId, delivered: notice.delivered, note: notice.deliveryNote });
+        userId,
+        dayOfMonth: Number(payload.dayOfMonth),
+        category: text(payload.category) || "board",
+        unitCents: Number(payload.unitCents),
+        sendInvoices: payload.sendInvoices === true,
+      });
+      result = { schedule: saved };
+    } else if (kind === "apply_setup") {
+      const draft = payload.draft as SetupDraft;
+      const created = await applySetup(stableId, userId, draft);
+      const handoff = await stripeHandoff(stableId);
+      result = { created, stripe: handoff };
+    } else if (kind === "send_invites") {
+      const draft = (payload.draft as SetupDraft) || (await loadSetup(stableId, userId, ""));
+      result = await inviteDraftClients(stableId, userId, draft);
+    } else if (kind === "save_day_rate") {
+      result = await saveDayRates(stableId, userId, Number(payload.dayRateCents), payload.layupRateCents == null ? null : Number(payload.layupRateCents));
+    } else if (kind === "set_horse_status") {
+      result = await recordHorseStatus(stableId, userId, text(payload.horseId), text(payload.status) as never, text(payload.startedOn));
+    } else if (kind === "accrue_day_rates") {
+      result = await accrueDayRates(stableId, userId, text(payload.from), text(payload.through));
+    } else {
+      throw new BillingError(400, "unknown_action", "That confirm card can't be run.");
     }
-    result = { sent };
-  } else if (kind === "bill_owners") {
-    const billed = await rpc(supabase, "billing_bill_owners", { p_stable: stableId, p_actor: userId, p_through: null, p_horses: [] });
-    result = { billed };
-  } else if (kind === "record_promise") {
-    const clientId = text(payload.clientId);
-    const on = text(payload.on);
-    const amountCents = Number(payload.amountCents);
-    if (!clientId || !/^\d{4}-\d{2}-\d{2}$/.test(on) || !Number.isInteger(amountCents) || amountCents < 0) {
-      throw new BillingError(400, "bad_promise", "A promise needs a client, a date, and an amount.");
-    }
-    const { data: client } = await supabase.from("billing_clients").select("id").eq("id", clientId).eq("stable_id", stableId).maybeSingle();
-    if (!client) throw new BillingError(404, "not_found", "That client is not in this barn.");
-    await addEvent({ stableId, clientId, kind: "promised", amountCents, on, body: "", actorId: userId });
-    result = { ok: true };
-  } else if (kind === "create_invoice") {
-    throw new BillingError(400, "not_ready", "Creating a one-off invoice from chat needs the invoice lines on the confirm card.");
-  } else if (kind === "send_invoice") {
-    const invoiceId = text(payload.invoiceId);
-    const sent = await rpc<{ invoice: InvoiceJson & { payToken?: string }; notify: unknown }>(supabase, "billing_invoice_send", {
-      p_stable: stableId,
-      p_invoice: invoiceId,
-      p_actor: userId,
-    });
-    billingPushSaved(sent.notify as never);
-    const delivery = await deliverInvoiceEmail(sent.invoice);
-    result = { invoice: sent.invoice, delivered: delivery.delivered, deliveryNote: delivery.deliveryNote };
-  } else if (kind === "save_schedule") {
-    const saved = await saveSchedule({
-      stableId,
-      userId,
-      dayOfMonth: Number(payload.dayOfMonth),
-      category: text(payload.category) || "board",
-      unitCents: Number(payload.unitCents),
-      sendInvoices: payload.sendInvoices === true,
-    });
-    result = { schedule: saved };
-  } else if (kind === "send_nomination_reminders") {
-    const dues = Array.isArray(payload.dues) ? payload.dues : [];
-    result = await sendNominationReminders({ stableId, userId, dues: dues as never });
-  } else if (kind === "apply_setup") {
-    const draft = payload.draft as SetupDraft;
-    const created = await applySetup(stableId, userId, draft);
-    const handoff = await stripeHandoff(stableId);
-    result = { created, stripe: handoff };
-  } else if (kind === "save_day_rate") {
-    result = await saveDayRates(stableId, userId, Number(payload.dayRateCents), payload.layupRateCents == null ? null : Number(payload.layupRateCents));
-  } else if (kind === "set_horse_status") {
-    result = await recordHorseStatus(stableId, userId, text(payload.horseId), text(payload.status) as never, text(payload.startedOn));
-  } else if (kind === "accrue_day_rates") {
-    result = await accrueDayRates(stableId, userId, text(payload.from), text(payload.through));
-  } else if (kind === "send_invites") {
-    const draft = (payload.draft as SetupDraft) || (await loadSetup(stableId, userId, ""));
-    result = await inviteDraftClients(stableId, userId, draft);
-  } else {
-    throw new BillingError(400, "unknown_action", "That confirm card can't be run.");
+  } catch (error) {
+    const message = error instanceof Error ? error.message : "The confirm card could not be run.";
+    await finishClaimedAction(stableId, userId, actionId, kind, "failed", { error: message }).catch(() => undefined);
+    throw error;
   }
 
-  const { error } = await supabase
-    .from("barn_assistant_actions")
-    .update({ status: "confirmed", confirmed_at: new Date().toISOString(), result })
-    .eq("id", actionId)
-    .eq("stable_id", stableId)
-    .eq("status", "pending");
-  if (error) throw error;
-  await audit(stableId, userId, "action.confirmed", { kind }, actionId);
+  await finishClaimedAction(stableId, userId, actionId, kind, "confirmed", result);
   return { ok: true, kind, result };
 }
 
