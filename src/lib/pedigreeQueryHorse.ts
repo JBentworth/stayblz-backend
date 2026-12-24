@@ -247,7 +247,8 @@ export function pedigreeQueryMatches(
   return !hints.sire && !hints.dam && !hints.foalYear;
 }
 
-function safePedigreeQueryUrl(url: string) {
+async function fetchHtml(url: string) {
+  if (process.env.NODE_ENV === "test" && !fetcher) return null;
   let parsed: URL;
   try {
     parsed = new URL(url);
@@ -255,21 +256,15 @@ function safePedigreeQueryUrl(url: string) {
     return null;
   }
   if (parsed.protocol !== "https:" || parsed.hostname !== "www.pedigreequery.com") return null;
-  if (!/^\/[a-z0-9+]+$/.test(parsed.pathname) || parsed.search || parsed.hash) return null;
-  return parsed.href;
-}
-
-async function fetchHtml(url: string) {
-  if (process.env.NODE_ENV === "test" && !fetcher) return null;
-  const safe = safePedigreeQueryUrl(url);
-  if (!safe) return null;
+  if (!/^\/[a-z0-9+]+$/.test(parsed.pathname)) return null;
   const get = fetcher ?? fetch;
   try {
-    const response = await get(safe, {
+    const response = await get(parsed.href, {
       headers: { "User-Agent": UA, Accept: "text/html" },
-      redirect: "error",
+      redirect: "manual",
       signal: AbortSignal.timeout(FETCH_MS),
     });
+    if (response.status >= 300 && response.status < 400) return null;
     if (!response.ok) return null;
     return await response.text();
   } catch {

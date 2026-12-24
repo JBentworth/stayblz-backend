@@ -70,30 +70,26 @@ export function parseHoriseStarts(html: string): HoriseStart[] {
   return starts;
 }
 
-function safeHoriseUrl(url: string) {
-  let parsed: URL;
-  try {
-    parsed = new URL(url);
-  } catch {
-    return null;
-  }
-  if (parsed.protocol !== "https:" || parsed.hostname !== "www.horise.com") return null;
-  if (!/^\/horse\/[a-z0-9-]+\/$/.test(parsed.pathname) || parsed.search || parsed.hash) return null;
-  return parsed.href;
-}
-
 export async function loadHoriseStarts(name: string): Promise<HoriseStart[]> {
   if (process.env.NODE_ENV === "test" && !fetcher) return [];
   const built = horiseHorseUrl(name);
-  const url = built ? safeHoriseUrl(built) : null;
-  if (!url) return [];
+  if (!built) return [];
+  let parsed: URL;
+  try {
+    parsed = new URL(built);
+  } catch {
+    return [];
+  }
+  if (parsed.protocol !== "https:" || parsed.hostname !== "www.horise.com") return [];
+  if (!/^\/horse\/[a-z0-9-]+\/$/.test(parsed.pathname)) return [];
   const get = fetcher ?? fetch;
   try {
-    const response = await get(url, {
+    const response = await get(parsed.href, {
       headers: { "User-Agent": UA, Accept: "text/html" },
-      redirect: "error",
+      redirect: "manual",
       signal: AbortSignal.timeout(FETCH_MS),
     });
+    if (response.status >= 300 && response.status < 400) return [];
     if (!response.ok) return [];
     return parseHoriseStarts(await response.text());
   } catch {
