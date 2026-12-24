@@ -9,12 +9,13 @@ const fs = require("fs");
 const path = require("path");
 const { connectionConfig, formatError, statementsOf } = require("./apply-claim-game-sql.cjs");
 
-const APPLY = ["202612290021_barn_assistant.sql", "202612290022_barn_assistant_schedules.sql"];
-const ROLLBACK = ["202612290022_barn_assistant_schedules.down.sql", "202612290021_barn_assistant.down.sql"];
+const APPLY = ["202612290021_barn_assistant.sql", "202612290022_barn_assistant_schedules.sql", "202612290023_barn_assistant_setup.sql"];
+const ROLLBACK = ["202612290023_barn_assistant_setup.down.sql", "202612290022_barn_assistant_schedules.down.sql", "202612290021_barn_assistant.down.sql"];
 const TABLES = [
   "barn_assistant_actions",
   "barn_assistant_audit",
   "barn_assistant_messages",
+  "barn_assistant_setup",
   "barn_assistant_threads",
   "barn_assistant_usage",
   "barn_billing_schedules",
@@ -30,7 +31,8 @@ WHERE table_schema = 'public'
     'barn_assistant_messages',
     'barn_assistant_threads',
     'barn_assistant_usage',
-    'barn_billing_schedules'
+    'barn_billing_schedules',
+    'barn_assistant_setup'
   )
 ORDER BY table_name
 `.trim();

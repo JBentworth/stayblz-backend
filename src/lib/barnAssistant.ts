@@ -448,8 +448,8 @@ export async function runAssistantTurn(input: {
         threadId,
         kind: "send_invites",
         title: "Send client invites",
-        summary: "This emails or prepares Stayblz invites for the barn's clients. Nothing is sent until you confirm.",
-        payload: { draft },
+        summary: `This emails or prepares Stayblz invites only for the clients on the setup review card: ${draft.clients.map((client) => client.name).filter(Boolean).join(", ") || "none"}. Nothing is sent until you confirm.`,
+        payload: { draft, clients: draft.clients },
         confirmLabel: "Send invites",
       });
       reply = "I can invite the clients. Confirm the card before anything is sent.";
