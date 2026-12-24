@@ -6,6 +6,7 @@
 import { sourceLicensed } from "./racingFeed/licence";
 import { schemaMissing, warnOnce } from "./schemaGap";
 import { savedReadsEnabled } from "./formFavSaved";
+import { canonicalTrackName, hrnSlug } from "./hrnRaceMoney";
 import { supabase } from "./supabase";
 
 const DAY_MS = 86_400_000;
@@ -114,6 +115,21 @@ function tally(starts: Start[]) {
   };
 }
 
+/** One track, whether the stored row used a slug, a short name, or the published name. */
+export function trackVenue(track: string | null | undefined, slug?: string | null) {
+  const key = hrnSlug(track) ?? hrnSlug(slug) ?? (slug || track || "").trim().toLowerCase();
+  if (!key) return null;
+  const named = canonicalTrackName(key) ?? canonicalTrackName(track) ?? canonicalTrackName(slug);
+  if (named) return { key, venue: named };
+  const source = track && !/^[a-z0-9-]+$/.test(track) ? track : key;
+  const venue = source
+    .split(/[-_\s]+/)
+    .filter(Boolean)
+    .map((word) => word.charAt(0).toUpperCase() + word.slice(1).toLowerCase())
+    .join(" ");
+  return { key, venue: venue || key };
+}
+
 function group(starts: Start[], keyOf: (start: Start) => string | null, label: string) {
   const buckets = new Map<string, Start[]>();
   for (const start of starts) {
@@ -127,6 +143,21 @@ function group(starts: Start[], keyOf: (start: Start) => string | null, label: s
     ReturnType<typeof tally> & Record<string, string | number | null>
   >;
   return rows.sort((a, b) => Number(b.totalStarts) - Number(a.totalStarts) || String(a[label]).localeCompare(String(b[label])));
+}
+
+function groupTracks(starts: Start[]) {
+  const buckets = new Map<string, { venue: string; starts: Start[] }>();
+  for (const start of starts) {
+    const named = trackVenue(start.track, start.slug);
+    if (!named) continue;
+    const held = buckets.get(named.key) ?? { venue: named.venue, starts: [] };
+    held.starts.push(start);
+    if (named.venue.length > held.venue.length) held.venue = named.venue;
+    buckets.set(named.key, held);
+  }
+  return [...buckets.values()]
+    .map((row) => ({ venue: row.venue, ...tally(row.starts) }))
+    .sort((a, b) => b.totalStarts - a.totalStarts || a.venue.localeCompare(b.venue));
 }
 
 async function entryStarts(filter: { code?: string; slug?: string; horseKey?: string; name?: string; role?: "jockey" | "trainer" }): Promise<Start[]> {
@@ -378,7 +409,7 @@ export async function ownPerson(kind: "jockey" | "trainer", name: string, code?:
     ambiguous: false,
     bestCondition: ranked.length ? String(ranked[0].condition) : null,
     worstCondition: ranked.length > 1 ? String(ranked[ranked.length - 1].condition) : ranked.length ? String(ranked[0].condition) : null,
-    tracks: group(starts, (start) => start.track, "venue").slice(0, 40),
+    tracks: groupTracks(starts).slice(0, 40),
     conditions: conditions.length ? conditions.slice(0, 20) : [],
     recent: {
       totalStarts: starts.filter((start) => inWindow(start.date, 30)).length,

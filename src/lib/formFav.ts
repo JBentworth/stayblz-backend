@@ -14,6 +14,7 @@ import { noteFormFavResponse } from "./formFavArchive";
 import { aheadRace, attachAheadDetails, ENTRIES_AHEAD_RANGE_DAYS, entriesAheadToday, FORMFAV_FETCH_AHEAD_DAYS, mergeEntriesAhead } from "./entriesAhead";
 import { entriesAheadOn } from "./features";
 import { applyHrnMeetings, applyHrnRace, canonicalTrackName } from "./hrnRaceMoney";
+import { trackVenue } from "./formFavOwnStats";
 import { applyFormFavCardFields, attachStoredCardFields } from "./formFavCardFields";
 import { catalogMeetings, catalogRace, ownMeetings, racingRace, readSavedResponse, type SavedBody } from "./formFavSaved";
 import { moneyAmount, presentRaceMoney, purseFromFormFav, resolveClaiming } from "./raceMoney";
@@ -1055,6 +1056,28 @@ export function search(kind: SearchKind, q: string, raceCode?: RaceCode) {
 
 const sortByStarts = (rows: any[]) => [...rows].sort((a, b) => (b?.totalStarts ?? 0) - (a?.totalStarts ?? 0));
 
+/** Career-by-track rows use one display name per track, even when FormFav sent a slug. */
+function mergeTrackStats(rows: any[]) {
+  const buckets = new Map<string, Record<string, unknown>>();
+  for (const row of rows) {
+    const named = trackVenue(typeof row?.venue === "string" ? row.venue : null, typeof row?.slug === "string" ? row.slug : null);
+    if (!named) continue;
+    const held = buckets.get(named.key);
+    if (!held) {
+      buckets.set(named.key, { ...block(row, 2), venue: named.venue });
+      continue;
+    }
+    for (const field of ["totalStarts", "wins", "seconds", "thirds", "places"]) {
+      const next = Number(held[field] ?? 0) + Number(row?.[field] ?? 0);
+      if (Number.isFinite(next) && (held[field] != null || row?.[field] != null)) held[field] = next;
+    }
+    const starts = Number(held.totalStarts ?? 0);
+    const wins = Number(held.wins ?? 0);
+    if (starts > 0 && held.winRate != null) held.winRate = wins / starts;
+  }
+  return sortByStarts([...buckets.values()]).slice(0, 40);
+}
+
 function person(kind: "jockey" | "trainer", name: string, raceCode?: RaceCode, window?: number) {
   const params: Params = { window };
   if (raceCode && raceCode !== "greyhounds") params.race_code = raceCode;
@@ -1069,7 +1092,7 @@ function person(kind: "jockey" | "trainer", name: string, raceCode?: RaceCode, w
     ambiguous: bool(b?.isAmbiguous),
     bestCondition: str(b?.bestCondition),
     worstCondition: str(b?.worstCondition),
-    tracks: block(sortByStarts(list(b?.trackStats)).slice(0, 40), 2),
+    tracks: mergeTrackStats(list(b?.trackStats)),
     conditions: block(list(b?.conditionStats, 20), 2),
     recent: block(b?.recentStats, 2),
   }));
