@@ -107,7 +107,7 @@ test("the assistant stays hidden until the flag is exactly on, and a barn only s
   assert.equal(status.data.offer.yearlyCents, 49000);
   assert.equal(status.data.offer.foundingMonthlyCents, 2900);
   assert.equal(status.data.offer.plusMonthlyCents, 7900);
-  assert.equal(status.data.offer.approved, false);
+  assert.equal(status.data.offer.approved, true);
 
   const asked = await call("/api/workspace/billing/assistant/chat", { method: "POST", stable: stableA, body: { message: "Who owes me money?" } });
   assert.equal(asked.status, 200, JSON.stringify(asked.data));

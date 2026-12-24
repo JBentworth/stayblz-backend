@@ -14,7 +14,7 @@ An approved monthly schedule is a standing rule. On the chosen day the job only 
 
 ## Paid access
 
-Suggested Stayblz prices, not yet approved by Jason, all config-driven: `$49.00` per month (`BARN_ASSISTANT_PRICE_CENTS_MONTHLY`, default 4900), `$490.00` per year (`BARN_ASSISTANT_PRICE_CENTS_YEARLY`), founding `$29.00` per month for 3 months, and an optional `$79.00` plus tier. The consent catalog uses the monthly figure. `approved` stays `false` until Jason approves the price.
+Jason approved these Stayblz prices, all config-driven: `$49.00` per month (`BARN_ASSISTANT_PRICE_CENTS_MONTHLY`, default 4900), `$490.00` per year (`BARN_ASSISTANT_PRICE_CENTS_YEARLY`), founding `$29.00` per month for 3 months, and an optional `$79.00` plus tier. The consent catalog uses the monthly figure. `approved` is `true`.
 
 The barn owner approves it the same way as Collections: a card or bank on file once paywalls are on, then a `paid_feature_consents` row for `barn_assistant`. Staff skip both. Jason creates the Stripe product and price in the Stripe dashboard if platform billing should charge that subscription. This change does not create a live Stripe product.
 

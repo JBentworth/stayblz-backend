@@ -100,7 +100,7 @@ export function paidFeatureCatalog(): PaidFeatureOffer[] {
   ];
 }
 
-/** Suggested Anna prices. Jason has not approved them; every figure comes from env. */
+/** Anna prices Jason approved. Every figure still comes from env, with these defaults. */
 export function barnAssistantOffer() {
   const monthly = centsFrom("BARN_ASSISTANT_PRICE_CENTS_MONTHLY", 4900);
   const yearly = centsFrom("BARN_ASSISTANT_PRICE_CENTS_YEARLY", 49000);
@@ -117,7 +117,7 @@ export function barnAssistantOffer() {
     yearlySummary: `${usd(yearly)} per year per barn`,
     foundingSummary: `${usd(founding)} per month for ${foundingMonths} months`,
     plusSummary: `${usd(plus)} per month per barn`,
-    approved: false,
+    approved: true,
   };
 }
 

@@ -66,7 +66,7 @@ To undo an apply, run the same workflow with `direction=rollback`, then revert t
 
 # Update server env workflow
 
-Pre-merge `main` is `86c1509578fbc18f4d553dbb8c805c6233a2d4ea`. Actions → "Update server env" can upsert selected API settings on EC2. It does not run on push. Adding the workflow does not change the server.
+Pre-merge `main` is `86c1509578fbc18f4d553dbb8c805c6233a2d4ea`. Actions → "Update server env" can upsert selected API settings on EC2, including the approved exact-`on` flags. A blank input leaves that key untouched. It does not run on push. Adding the workflow does not change the server.
 
 To undo a settings write, run Actions → "Update server env" again and set `rollback_backup` to the `.env.bak-<UTC>` path the earlier run printed. That restores the file, reloads pm2, and checks `/api/health`. To remove the workflow itself, revert this change and deploy. No migration.
 
