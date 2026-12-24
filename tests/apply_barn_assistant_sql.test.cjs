@@ -11,8 +11,8 @@ test("apply runs the Anna migrations in order, and rollback runs the down files 
   assert.deepEqual(filesFor("apply"), APPLY);
   assert.deepEqual(filesFor("rollback"), ROLLBACK);
   assert.equal(APPLY[0], "202612290021_barn_assistant.sql");
-  assert.equal(APPLY[APPLY.length - 1], "202612290024_quickbooks_import.sql");
-  assert.equal(ROLLBACK[0], "202612290024_quickbooks_import.down.sql");
+  assert.equal(APPLY[APPLY.length - 1], "202612290025_barn_day_rates.sql");
+  assert.equal(ROLLBACK[0], "202612290025_barn_day_rates.down.sql");
   assert.equal(ROLLBACK[ROLLBACK.length - 1], "202612290021_barn_assistant.down.sql");
   assert.throws(() => filesFor("drop"), /apply or rollback/);
   assertFiles("apply", filesFor("apply").map((name) => path.join(dir, name)));
@@ -29,6 +29,8 @@ test("schema checks require the Anna tables after apply and none after rollback"
     "barn_assistant_threads",
     "barn_assistant_usage",
     "barn_billing_schedules",
+    "barn_day_rates",
+    "barn_horse_status_events",
     "quickbooks_connections",
     "quickbooks_import_batches",
     "quickbooks_import_rows",
@@ -48,5 +50,6 @@ test("the Anna apply workflow is manual and does not run on push", () => {
   assert.match(text, /202612290022_barn_assistant_schedules\.sql/);
   assert.match(text, /202612290023_barn_assistant_setup\.sql/);
   assert.match(text, /202612290024_quickbooks_import\.sql/);
+  assert.match(text, /202612290025_barn_day_rates\.sql/);
   assert.match(text, /sxeienenawvnysnrtgyd/);
 });
