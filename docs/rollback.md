@@ -1,3 +1,9 @@
+# FormFav horse lookup for upcoming entries
+
+Pre-merge `main` is `1e4cd12bfc7b640ea5b5c4de75e85b025093b69e`. `GET /api/stayblz-data/formfav/horse` still reads the FormFav window and Stayblz race history first. When those miss, it matches a trailing state or country suffix such as `(KY)` and then reads stored entries-ahead cards, FormFav entries, career starts, and horse rows. A horse that is only entered, with no finished start on file, returns `200` with that entry and `starts: 0`. A race purse is never copied into horse earnings. Unknown names stay `404`. No migration. No feature-flag change.
+
+To roll this back, deploy `1e4cd12bfc7b640ea5b5c4de75e85b025093b69e`.
+
 # Community horse profile flag
 
 Pre-merge `main` is `0e7b5c56129cebd9c9b8c770304e5dba6de18381`. The signed-in community horse profile stays off unless `FEATURE_COMMUNITY_HORSE_PROFILE_1223` is exactly `on`. Missing, empty, `ON`, `true`, or any other value leaves it off. `GET /api/features` then reports `communityHorseProfile1223` as the exact string `"on"` or `"off"`. The website turns the profile on only for `"on"`. Boolean `true` stays off. No migration.

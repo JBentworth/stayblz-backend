@@ -806,6 +806,28 @@ export function getHorse(name: string, code: IndexCode) {
   return { ...horseSummary(h, span().today), history: h.starts };
 }
 
+const HORSE_SUFFIX = /\s*\([a-z]{2,3}\)\s*$/i;
+/** Folded name without a trailing state or country suffix such as `(KY)` or `(IRE)`. */
+export function bareHorseName(name: string) {
+  return fold(name).replace(HORSE_SUFFIX, "").trim();
+}
+
+/**
+ * Window horse whose name matches after a trailing `(KY)` / `(IRE)` suffix.
+ * Used only after an exact `getHorse` miss. Two different suffixed names stay unmatched.
+ */
+export function getHorseByBareName(name: string, code: IndexCode) {
+  const exact = getHorse(name, code);
+  if (exact) return exact;
+  const bare = bareHorseName(name);
+  if (!bare) return null;
+  const matches = derived.horses.filter((h) => h.code === code && bareHorseName(h.name) === bare);
+  if (matches.length !== 1) return null;
+  const only = matches[0];
+  if (fold(name) !== bare && fold(only.name) !== bare && fold(only.name) !== fold(name)) return null;
+  return { ...horseSummary(only, span().today), history: only.starts };
+}
+
 type PersonRow = {
   kind: "jockey" | "trainer";
   name: string;
