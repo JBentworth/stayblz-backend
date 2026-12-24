@@ -4,7 +4,8 @@ import { asyncRoute } from "../middleware/asyncRoute";
 import { authLimit } from "../middleware/authLimits";
 import { supabase } from "../lib/supabase";
 import { BillingError, rpc, sendBillingError } from "../lib/billing/errors";
-import { canPayOnline, checkPayment, payInvoice, savedMethod, type InvoiceJson } from "../lib/billing/engine";
+import { canPayOnline, checkPayment, payInvoice, savedMethod, startGuestBankPayment, type InvoiceJson } from "../lib/billing/engine";
+import { guestAchOn } from "../lib/features";
 import { paymentProvider } from "../lib/billing/provider";
 import { stripeReadiness } from "../lib/billing/stripeReadiness";
 import * as input from "../lib/billing/input";
@@ -66,6 +67,7 @@ router.get(
       signedIn: !!signedIn(req),
       canPayOnline: await canPayOnline(invoice),
       processor: paymentProvider().publicConfig(),
+      guestAch: guestAchOn(),
     });
   }),
 );
@@ -95,6 +97,28 @@ router.post(
     }
     const result = await payInvoice({ invoiceId: invoice.id, payerId: user?.id ?? null, actorId: user?.id ?? null, channel, method, key: input.key(b.key) });
     // Signed in and paying it: the bill is now also listed in your own Billing page.
+    if (user && result.payment.status !== "failed")
+      await supabase.from("billing_invoices").update({ account_id: user.id }).eq("id", invoice.id).is("account_id", null);
+    const fresh = await rpc<InvoiceJson | null>(supabase, "billing_by_token", { p_token: token(req) });
+    const body = { payment: result.payment, invoice: fresh, paid: result.paid, ...(result.action ? { action: result.action } : {}) };
+    if (result.payment.status === "failed")
+      return res.status(402).json({ code: result.payment.failureCode, error: result.payment.failureMessage ?? "The payment didn't go through.", ...body });
+    res.status(result.action ? 202 : 200).json(body);
+  }),
+);
+
+// Guest ACH. Off unless FEATURE_GUEST_ACH is exactly "on". The browser collects the bank with the returned client secret.
+router.post(
+  "/:token/bank",
+  payLimitIp,
+  payLimitLink,
+  handle(async (req, res) => {
+    if (!guestAchOn()) throw new BillingError(404, "route_not_found", "Route not found.");
+    const invoice = await rpc<InvoiceJson | null>(supabase, "billing_by_token", { p_token: token(req) });
+    if (!invoice) throw new BillingError(404, "link_not_found", "This pay link isn't valid or is no longer active.");
+    if (invoice.allowBank === false) throw new BillingError(409, "method_not_accepted", "This invoice doesn't accept bank payments.");
+    const user = signedIn(req);
+    const result = await startGuestBankPayment({ invoiceId: invoice.id, payerId: user?.id ?? null, actorId: user?.id ?? null, key: input.key(req.body?.key) });
     if (user && result.payment.status !== "failed")
       await supabase.from("billing_invoices").update({ account_id: user.id }).eq("id", invoice.id).is("account_id", null);
     const fresh = await rpc<InvoiceJson | null>(supabase, "billing_by_token", { p_token: token(req) });
