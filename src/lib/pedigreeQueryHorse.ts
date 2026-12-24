@@ -269,7 +269,11 @@ export async function lookupPedigreeQueryHorse(hints: {
     const html = await fetchHtml(slug);
     if (!html) continue;
     const parsed = parsePedigreeQueryHorse(html, slug);
-    if (parsed && pedigreeQueryMatches(parsed, hints)) matches.push(parsed);
+    if (parsed && pedigreeQueryMatches(parsed, hints)) {
+      matches.push(parsed);
+      // A parent or foal year already separates same-name horses. Later slugs are other horses.
+      if (matches.length === 1 && (hints.sire || hints.dam || hints.foalYear)) return parsed;
+    }
   }
   if (matches.length === 1) return matches[0];
   if (matches.length > 1 && (hints.sire || hints.dam || hints.foalYear)) {

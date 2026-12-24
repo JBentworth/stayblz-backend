@@ -293,6 +293,9 @@ async function writeCache(code: "gallops" | "harness", name: string, profile: Pu
     supabase.from("formfav_horse_profiles").select("details,horse_name,code").eq("horse_key", key).maybeSingle(),
   );
   const details = current?.details && typeof current.details === "object" ? { ...(current.details as Row) } : {};
+  const existing = details.stayblzProfile && typeof details.stayblzProfile === "object" ? (details.stayblzProfile as PublicHorseProfile) : null;
+  // A slow partial fill must not replace a profile that already finished.
+  if (existing && !existing.refreshing && profile.refreshing) return;
   details.stayblzProfile = profile;
   const row: Row = {
     horse_key: key,
@@ -383,8 +386,36 @@ async function storedSportingLifeId(code: "gallops" | "harness", name: string) {
   return cached?.state?.sourceHorseId ?? cached?.starts.find((row) => row.sourceHorseId)?.sourceHorseId ?? null;
 }
 
+const PROFILE_BUILD_MS = 4_000;
+
 async function buildProfile(code: "gallops" | "harness", name: string, hints: CareerLookupHints): Promise<PublicHorseProfile> {
   const profile = emptyProfile(code, name);
+  const work = fillProfile(profile, code, name, hints);
+  if (process.env.NODE_ENV === "test") return work;
+  const raced = await Promise.race([
+    work,
+    new Promise<null>((resolve) => {
+      const timer = setTimeout(() => resolve(null), PROFILE_BUILD_MS);
+      timer.unref?.();
+    }),
+  ]);
+  if (raced) return raced;
+  // Keep whatever the fill has already written onto the profile. The fill continues and saves the finished row.
+  profile.refreshing = true;
+  profile.fetchedAt = null;
+  if (!profile.family.summary) profile.family.summary = groundedFamilySummary(profile);
+  void work
+    .then((done) => writeCache(code, name, done))
+    .catch(() => undefined);
+  return profile;
+}
+
+async function fillProfile(
+  profile: PublicHorseProfile,
+  code: "gallops" | "harness",
+  name: string,
+  hints: CareerLookupHints,
+): Promise<PublicHorseProfile> {
   const sources: string[] = [];
   const cachedId = await storedSportingLifeId(code, name);
   const [sporting, pqEarly] = await Promise.all([
@@ -567,7 +598,7 @@ async function buildProfile(code: "gallops" | "harness", name: string, hints: Ca
 }
 
 function isFresh(profile: PublicHorseProfile | null) {
-  if (!profile?.fetchedAt) return false;
+  if (!profile?.fetchedAt || profile.refreshing) return false;
   const age = Date.now() - Date.parse(profile.fetchedAt);
   return Number.isFinite(age) && age < FRESH_MS && (!!profile.sire || !!profile.career);
 }
