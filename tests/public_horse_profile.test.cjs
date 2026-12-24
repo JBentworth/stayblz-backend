@@ -216,6 +216,22 @@ test("Equibase profile keeps career earnings, breeder, sales, and workouts", () 
   assert.equal(parsed.sales, "not sold via public auction");
   assert.equal(parsed.sire, "Into Mischief");
   assert.equal(parsed.workouts[0].time, "48.80");
+  const markdown = `
+    Horse Profile for Classic Legacy
+    Classic Legacy (KY)
+    ( Into Mischief - Distorted Legacy, by Distorted Humor )
+    Breeder: W. Bruce Lunsford
+    ##### Career Statistics*
+    | Starts | Firsts | Seconds | Thirds | Earnings |
+    | --- | --- | --- | --- | --- |
+    | 30 | 3 | 9 | 5 | $448,030 |
+    | Oaklawn Park | 12/17/2026 | Dirt | 4F | 48.80 | Breezing | 20/81 |
+    This horse has not been sold via public auction.
+  `;
+  const fromReader = parseEquibaseProfile(markdown, "Classic Legacy", "10740572");
+  assert.equal(fromReader.earnings, 448030);
+  assert.equal(fromReader.breeder, "W. Bruce Lunsford");
+  assert.equal(fromReader.workouts[0].track, "Oaklawn Park");
   assert.equal(equibaseHorseUrl("10740572"), "https://www.equibase.com/profiles/Results.cfm?type=Horse&refno=10740572&registry=T");
   assert.equal(equibaseHorseUrl("10740572&next=https://evil.example"), null);
   assert.equal(jinaReaderUrl("https://evil.example/profiles/Results.cfm?type=Horse&refno=1&registry=T"), null);
