@@ -16,6 +16,7 @@ import smsBillingRoutes from "./smsBilling";
 import { createClientInvite, decorateClients, type InviteChannel } from "../lib/clientInvites";
 import { sanitizeStatementName, statementNameProblem } from "../lib/billing/statementName";
 import { deliverInvoiceEmail } from "../lib/invoiceEmail";
+import { textInvoice, SmsError } from "../lib/smsDelivery";
 
 /**
  * Stable billing ("Barn office"), mounted at /api/workspace/billing behind requireAuth + requireStable.
@@ -660,7 +661,18 @@ router.post(
     const delivery = wantsEmail
       ? await deliverInvoiceEmail(result.invoice)
       : { delivered: false, deliveryNote: "Email was not requested. Share the pay link, or send a text if texting is on." };
-    res.json({ invoice: result.invoice, delivered: delivery.delivered, deliveryNote: delivery.deliveryNote });
+    // Text only when the owner asks. Saving or sending without sms: true never texts.
+    let sms: { delivered: boolean; deliveryNote: string } | undefined;
+    if (req.body?.sms === true) {
+      try {
+        await textInvoice({ stableId: st(req).id, accountId: me(req).id, invoiceId: result.invoice.id });
+        sms = { delivered: true, deliveryNote: "Invoice texted to the client." };
+      } catch (error) {
+        const note = error instanceof SmsError ? error.message : "The text could not be sent. Share the pay link instead.";
+        sms = { delivered: false, deliveryNote: note };
+      }
+    }
+    res.json({ invoice: result.invoice, delivered: delivery.delivered, deliveryNote: delivery.deliveryNote, ...(sms ? { sms } : {}) });
   }),
 );
 

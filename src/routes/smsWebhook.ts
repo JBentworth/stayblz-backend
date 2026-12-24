@@ -5,7 +5,8 @@
 import express, { Router } from "express";
 import { asyncRoute } from "../middleware/asyncRoute";
 import { supabase } from "../lib/supabase";
-import { normalizePhoneE164, optKeyword, verifyTelnyxSignature } from "../lib/sms";
+import { helpKeyword, normalizePhoneE164, optKeyword, verifyTelnyxSignature } from "../lib/sms";
+import { replyHelp } from "../lib/smsDelivery";
 import { applyAlertSmsEvent } from "../lib/alertSms";
 
 const router = Router();
@@ -49,13 +50,15 @@ export const telnyxWebhook = [
     if (type === "message.sent" || type === "message.finalized") {
       const errors = Array.isArray(payload.errors) ? payload.errors : [];
       const first = errors[0] as { detail?: string; title?: string } | undefined;
-      const failed = errors.length > 0;
+      const toList = Array.isArray(payload.to) ? payload.to : [];
+      const toStatus = String((toList[0] as { status?: string } | undefined)?.status ?? "").toLowerCase();
+      const failed = errors.length > 0 || toStatus === "sending_failed" || toStatus === "delivery_failed";
       if (providerId) {
         await supabase
           .from("sms_messages")
           .update({
-            status: type === "message.sent" && !failed ? "sent" : failed ? "failed" : "delivered",
-            error_message: first?.detail || first?.title || null,
+            status: failed ? "failed" : type === "message.sent" && toStatus !== "delivered" ? "sent" : "delivered",
+            error_message: first?.detail || first?.title || (failed ? "The text was not delivered." : null),
             updated_at: new Date().toISOString(),
           })
           .eq("provider_message_id", providerId);
@@ -85,6 +88,8 @@ export const telnyxWebhook = [
           { stable_id: owner.stable_id, phone_e164: from, opted_out: word === "stop", source: "inbound", updated_at: new Date().toISOString() },
           { onConflict: "stable_id,phone_e164" },
         );
+      } else if (helpKeyword(body)) {
+        await replyHelp(owner.stable_id, from).catch(() => undefined);
       }
       await supabase.from("sms_messages").insert({
         stable_id: owner.stable_id,

@@ -15,7 +15,7 @@ import { PRODUCTION_SITE } from "./site";
 import { schemaMissing, warnOnce } from "./schemaGap";
 import { isUuid } from "../middleware/stable";
 import { deliverText, SmsError } from "./smsDelivery";
-import { normalizePhoneE164, smsAvailable } from "./sms";
+import { normalizeUsPhoneE164, smsAvailable } from "./sms";
 import { escapeHtml, sendTransactionalEmail, stayblzEmailHtml } from "./transactionalEmail";
 
 export type InviteChannel = "link" | "email" | "sms";
@@ -323,8 +323,8 @@ async function deliverInvite(input: {
     return { delivered: false, deliveryNote: "Nothing was sent. Share this link with your client." };
   }
   if (input.channel === "email") return emailInvite({ email: input.email, name: input.name, barn: await stableName(input.stableId), inviteUrl: input.inviteUrl });
-  const phone = normalizePhoneE164(input.phone);
-  if (!phone) return { delivered: false, deliveryNote: "This client has no valid phone number. Share the link instead." };
+  const phone = normalizeUsPhoneE164(input.phone);
+  if (!phone) return { delivered: false, deliveryNote: "This client has no valid US phone number. Share the link instead." };
   if (!smsAvailable()) return { delivered: false, deliveryNote: "Texting isn't set up. Share the link instead." };
   const who = firstName(input.name) ?? "you";
   try {

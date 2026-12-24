@@ -5,7 +5,7 @@
 import { randomBytes } from "node:crypto";
 import { supabase } from "./supabase";
 import { siteOrigin } from "./site";
-import { invoiceSmsText, normalizePhoneE164, sendSms, smsAvailable, smsPriceCents } from "./sms";
+import { HELP_REPLY, invoiceSmsText, normalizePhoneE164, normalizeUsPhoneE164, sendSms, smsAvailable, smsPriceCents } from "./sms";
 import { requirePaidFeatureConsent } from "./paidFeatures";
 
 export class SmsError extends Error {
@@ -74,8 +74,8 @@ export async function deliverText(input: {
   if (!smsAvailable()) throw new SmsError(404, "sms_off", "Texting is off.");
   const number = await assignedNumber(input.stableId);
   if (!number) throw new SmsError(409, "SMS_NUMBER_REQUIRED", "No dedicated texting number is assigned to this barn yet.");
-  const to = normalizePhoneE164(input.to);
-  if (!to) throw new SmsError(400, "bad_phone", "That client needs a valid phone number.");
+  const to = normalizeUsPhoneE164(input.to);
+  if (!to) throw new SmsError(400, "bad_phone", "That client needs a valid US phone number.");
   if (await optedOut(input.stableId, to)) throw new SmsError(409, "opted_out", "This client opted out of texts from this barn.");
   if (!(await hasPaymentMethod(input.accountId))) {
     throw new SmsError(402, "PAYMENT_METHOD_REQUIRED", "Add a card or bank account on file to send text messages.");
@@ -101,14 +101,23 @@ export async function deliverText(input: {
   };
   const { data, error } = await supabase.from("sms_messages").insert(message).select("id").single();
   if (error || !data) throw new SmsError(503, "sms_unavailable", "The text was sent but could not be recorded.");
-  await supabase.from("sms_usage_charges").insert({
+  const billed = await supabase.from("sms_usage_charges").insert({
     stable_id: input.stableId,
     account_id: input.accountId,
     message_id: data.id,
     segment_count: sent.segments,
     billed_cents: sent.billedCents,
   });
+  if (billed.error) throw new SmsError(503, "sms_unavailable", "The text was sent but the usage charge could not be recorded.");
   return { id: data.id as string, to, from: number.from_e164, segments: sent.segments, billedCents: sent.billedCents };
+}
+
+/** HELP replies are not billed to the barn. */
+export async function replyHelp(stableId: string, to: string) {
+  const number = await assignedNumber(stableId);
+  const phone = normalizeUsPhoneE164(to);
+  if (!number || !phone || !smsAvailable()) return;
+  await sendSms({ to: phone, from: number.from_e164, text: HELP_REPLY, profileId: number.messaging_profile_id });
 }
 
 export async function smsUsage(stableId: string) {
