@@ -1,8 +1,8 @@
 # Dashboard race-data first load
 
-Pre-merge `main` is `10a50e1efa89f28e7f608f24d951aa95ec9fddf6`. The first race-data load finishes or returns `503` instead of staying on `building`. No migration.
+Pre-merge `main` is `2e6a5855f1dd755dbdf1e34d0b8cb590695fe325`. The first race-data load finishes or returns `503` instead of staying on `building`. No migration.
 
-To roll this back, deploy `10a50e1efa89f28e7f608f24d951aa95ec9fddf6`.
+To roll this back, deploy `2e6a5855f1dd755dbdf1e34d0b8cb590695fe325`.
 
 # Client invite token check
 
