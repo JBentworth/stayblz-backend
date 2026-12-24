@@ -448,6 +448,8 @@ const MIGRATIONS = [
   "202612290023_barn_day_rates.sql",
   // Not applied to production. Pass-through receipts and markup.
   "202612290024_barn_passthrough.sql",
+  // Not applied to production. Late-fee rules and applied fees.
+  "202612290025_barn_late_fees.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */
