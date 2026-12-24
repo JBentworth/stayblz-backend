@@ -611,7 +611,13 @@ router.get(
     const status = typeof req.query.status === "string" && ["draft", "open", "paid", "void", "uncollectible", "overdue"].includes(req.query.status) ? req.query.status : null;
     const client = input.isUuid(req.query.clientId) ? req.query.clientId : null;
     const before = typeof req.query.before === "string" && !Number.isNaN(Date.parse(req.query.before)) ? req.query.before : null;
-    res.json({ invoices: await rpc(supabase, "billing_stable_invoices", { p_stable: st(req).id, p_status: status, p_client: client, p_limit: 100, p_before: before }) });
+    const rawLimit = typeof req.query.limit === "string" ? Number(req.query.limit) : 100;
+    const limit = Number.isInteger(rawLimit) ? Math.min(100, Math.max(1, rawLimit)) : 100;
+    const rows = await rpc<InvoiceJson[]>(supabase, "billing_stable_invoices", { p_stable: st(req).id, p_status: status, p_client: client, p_limit: limit + 1, p_before: before });
+    const invoices = (rows ?? []).slice(0, limit);
+    const hasMore = (rows ?? []).length > limit;
+    const nextBefore = hasMore ? invoices[invoices.length - 1]?.createdAt ?? null : null;
+    res.json({ invoices, hasMore, nextBefore, limit });
   }),
 );
 
