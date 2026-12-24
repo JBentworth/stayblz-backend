@@ -12,6 +12,7 @@ import { deliverClientNotice } from "./barnAssistantSend";
 import { planAssistantTurn, SUGGESTED_PROMPTS, type AssistantIntent } from "./barnAssistantPlan";
 import { annaHelpCatalog, findAnnaArticle } from "./annaKnowledge";
 import { listSchedules, saveSchedule } from "./barnAssistantSchedules";
+import { nominationDues, nominationReply, sendNominationReminders } from "./barnAssistantNominations";
 import { aiConnection } from "./stayblzAiEngine";
 import { deliverInvoiceEmail } from "./invoiceEmail";
 import { billingPushSaved } from "./billing/alerts";
@@ -399,12 +400,28 @@ export async function runAssistantTurn(input: {
       reply = `I can bill owners ${money(intent.amountCents)} per horse on day ${intent.day} of every month for ${intent.category}. Confirm the card to save that standing rule.`;
     }
   } else if (intent.kind === "nomination_due") {
-    reply = intent.horseName
-      ? `I can look up the nomination payment due for ${intent.horseName} and draft reminders for the owners. Confirming a send is a separate card.`
-      : "Tell me the horse name and I will look up the nomination payment that is due.";
-    facts = { horseName: intent.horseName, nominations: [] };
+    const found = await nominationDues(input.userId, input.stableId, intent.horseName);
+    facts = found;
     navigateTo = "/nominations";
     highlight = "nominations";
+    if (!found.available) {
+      reply = found.note;
+    } else if (!found.dues.length) {
+      reply = `${found.note} ${nominationReply(found.dues, intent.horseName)}`.trim();
+    } else {
+      const summary = nominationReply(found.dues, intent.horseName);
+      pending = await pendingAction({
+        stableId: input.stableId,
+        userId: input.userId,
+        threadId,
+        kind: "send_nomination_reminders",
+        title: "Remind owners about nomination payments",
+        summary: `These nomination payments are still open. Nothing is sent until you confirm.\n${summary}`,
+        payload: { dues: found.dues },
+        confirmLabel: "Send nomination reminders",
+      });
+      reply = `${summary}\nI can remind the horse owners. Confirm the card before anything is sent. Stayblz does not pay the track from this reminder.`;
+    }
   } else if (intent.kind === "setup") {
     const checklist = await setupChecklist(input.stableId);
     const next = checklist.steps.find((step) => !step.done);
@@ -553,7 +570,8 @@ export async function confirmAssistantAction(stableId: string, userId: string, a
     });
     result = { schedule: saved };
   } else if (kind === "send_nomination_reminders") {
-    throw new BillingError(409, "not_ready", "That assistant action is not available yet.");
+    const dues = Array.isArray(payload.dues) ? payload.dues : [];
+    result = await sendNominationReminders({ stableId, userId, dues: dues as never });
   } else {
     throw new BillingError(400, "unknown_action", "That confirm card can't be run.");
   }

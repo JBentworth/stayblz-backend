@@ -174,3 +174,16 @@ test("a monthly board schedule is saved only after the owner confirms", async ()
   assert.equal(Number(afterSave.rows[0].unit_cents), 80000);
   assert.equal(afterSave.rows[0].send_invoices, false);
 });
+
+test("Anna looks up nomination payments without sending until confirm", async () => {
+  process.env.FEATURE_BARN_ASSISTANT = "on";
+  const asked = await call("/api/workspace/billing/assistant/chat", {
+    method: "POST",
+    stable: stableA,
+    body: { message: "Remind owners about the nomination payment due for Golden Gate" },
+  });
+  assert.equal(asked.status, 200, JSON.stringify(asked.data));
+  assert.equal(asked.data.speaker, "Anna");
+  assert.match(asked.data.reply, /nomination/i);
+  if (asked.data.pendingAction) assert.equal(asked.data.pendingAction.kind, "send_nomination_reminders");
+});
