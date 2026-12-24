@@ -6,6 +6,7 @@ import { supabase } from "./supabase";
 import { horseKey } from "./formFavIndex";
 import { ensureCareerHistory } from "./sportingLifeHistory";
 import { loadHorsePageDetail } from "./horsePageDetail";
+import { warmPublicHorseProfile } from "./publicHorseProfile";
 import { horsePageHistory1223On } from "./features";
 
 const PASS_MS = 10 * 60_000;
@@ -62,6 +63,7 @@ async function prefetchOne(target: Target) {
   if (horsePageHistory1223On()) {
     await loadHorsePageDetail(target.code, target.name, 8_000).catch(() => null);
   }
+  await warmPublicHorseProfile(target.code, target.name, { name: target.name }).catch(() => null);
 }
 
 export async function prefetchHorseCareers() {
