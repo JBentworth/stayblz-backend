@@ -28,6 +28,12 @@ Pre-merge `main` is `a449dd9cce5f1777fe7d5d3f5f8f3f65dd0e2c45`. Anna stays off u
 
 To roll this back, revert the squash-merge, or deploy `a449dd9cce5f1777fe7d5d3f5f8f3f65dd0e2c45`. If the migration was applied, run the same workflow with `direction=rollback` after the code is reverted. Leave the flag off.
 
+# Meetings load timeout
+
+Pre-merge `main` is `a449dd9cce5f1777fe7d5d3f5f8f3f65dd0e2c45`. `GET /api/stayblz-data/formfav/meetings` reads stored catalog and archive meetings in a few queries, returns that copy if a live refresh is still running after 6s, and keeps purse fill and entries-ahead inside a short budget. `GET /people` still answers while the index is building. No migration. pm2 stays fork mode with 1 instance.
+
+To roll this back, deploy `a449dd9cce5f1777fe7d5d3f5f8f3f65dd0e2c45`.
+
 # Apply fee migrations 019 and 020
 
 Pre-merge `main` is `7b0c2a22221ea490fa2c06b2fd6c20087b318442`. Actions → "Apply fee migrations 019+020" applies `202612290019` then `202612290020`, or with `direction=rollback` runs `020.down` then `019.down`. It does not run on push. Adding the workflow does not change the database.
