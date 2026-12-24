@@ -100,7 +100,7 @@ export function paidFeatureCatalog(): PaidFeatureOffer[] {
   ];
 }
 
-/** Suggested Anna prices. Jason has not approved them; every figure comes from env. */
+/** Anna prices Jason approved. Every figure still comes from env, with these defaults. */
 export function barnAssistantOffer() {
   const monthly = centsFrom("BARN_ASSISTANT_PRICE_CENTS_MONTHLY", 4900);
   const yearly = centsFrom("BARN_ASSISTANT_PRICE_CENTS_YEARLY", 49000);
@@ -117,7 +117,7 @@ export function barnAssistantOffer() {
     yearlySummary: `${usd(yearly)} per year per barn`,
     foundingSummary: `${usd(founding)} per month for ${foundingMonths} months`,
     plusSummary: `${usd(plus)} per month per barn`,
-    approved: false,
+    approved: true,
   };
 }
 
@@ -261,7 +261,7 @@ export async function acceptPaidFeatureConsent(input: {
 /**
  * A paid write needs a card or bank on file (once paywalls are on), then a stored approval of the current price.
  * Staff skip both, matching the payment-method gate, so existing staff tests stay open.
- * A missing table does not block the feature and does not answer 500.
+ * A missing table fails closed with 503.
  * Barn text sends go through the same check. A missing approval there is a 402, and autopilot sends the reminder as email instead.
  */
 export async function requirePaidFeatureConsent(
@@ -281,7 +281,9 @@ export async function requirePaidFeatureConsent(
     throw error;
   }
   const rows = await rowsFor(stableId, stableId ? null : user.id);
-  if (rows === "missing") return;
+  if (rows === "missing") {
+    throw new BillingError(503, "consent_unavailable", "Paid feature records aren't ready yet.");
+  }
   const row = stableId
     ? rows.find((item) => item.feature_key === feature.featureKey)
     : rows.find((item) => item.feature_key === feature.featureKey && item.user_id === user.id);

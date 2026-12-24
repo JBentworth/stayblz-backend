@@ -11,12 +11,19 @@ import { loadStableInvoices, addEvent, draftForClient } from "./collectionsStore
 import { deliverClientNotice } from "./barnAssistantSend";
 import { planAssistantTurn, SUGGESTED_PROMPTS, type AssistantIntent } from "./barnAssistantPlan";
 import { annaHelpCatalog, findAnnaArticle } from "./annaKnowledge";
+import { barnAssistantOffer, requirePaidFeatureConsent } from "./paidFeatures";
+import { recordUserBillingConsent } from "./billing/consents";
+import { executeScheduleRun, listSchedules, saveSchedule } from "./barnAssistantSchedules";
+import { nominationDues, nominationReply, sendNominationReminders } from "./barnAssistantNominations";
+import { applySetup, continueSetup, inviteDraftClients, loadSetup, savedSetup, setupReviewSummary, stripeHandoff, type SetupDraft } from "./barnAssistantSetup";
 import { aiConnection } from "./stayblzAiEngine";
 import { deliverInvoiceEmail } from "./invoiceEmail";
+import { accrueDayRates, explainDayRates, monthBounds, previewDayRates, recordHorseStatus, saveDayRates, statusFromWords } from "./barnDayRates";
+import { categoryFromBill, parseBillText, passThroughSummary, savePassThrough } from "./barnPassThrough";
+import { applyLateFees, previewLateFees, saveLateFeeRule } from "./barnLateFees";
 import { billingPushSaved } from "./billing/alerts";
 import type { InvoiceJson } from "./billing/engine";
 import { utahToday } from "./appTime";
-import { barnAssistantOffer } from "./paidFeatures";
 
 type Row = Record<string, unknown>;
 
@@ -103,7 +110,14 @@ async function bumpUsage(stableId: string, model: boolean) {
   }
 }
 
-async function audit(stableId: string, userId: string | null, kind: string, detail: Record<string, unknown>, actionId?: string | null) {
+async function audit(
+  stableId: string,
+  userId: string | null,
+  kind: string,
+  detail: Record<string, unknown>,
+  actionId?: string | null,
+  required = false,
+) {
   const { error } = await supabase.from("barn_assistant_audit").insert({
     stable_id: stableId,
     user_id: userId,
@@ -111,8 +125,23 @@ async function audit(stableId: string, userId: string | null, kind: string, deta
     kind,
     detail,
   });
-  if (error && !missing(error)) console.error("[barn-assistant] audit skipped");
+  if (error) {
+    if (missing(error) && !required) return;
+    if (required) throw new BillingError(503, "audit_unavailable", "The confirm couldn't be recorded. Nothing was treated as finished.");
+    console.error("[barn-assistant] audit skipped");
+  }
 }
+
+const WRITE_INTENTS = new Set([
+  "remind_late",
+  "bill_owners",
+  "monthly_schedule",
+  "promise",
+  "setup",
+  "day_rate",
+  "pass_through",
+  "late_fee",
+]);
 
 async function threadFor(stableId: string, userId: string, threadId?: string | null) {
   if (threadId) {
@@ -197,6 +226,7 @@ export async function setupChecklist(stableId: string) {
     { id: "clients", label: "Add the horse owners you bill", done: (clients.data ?? []).length > 0, path: "/workspace/billing/clients", highlight: "clients" },
     { id: "charges", label: "Add a board, training, vet, or farrier charge", done: (charges.data ?? []).length > 0 || (invoices.data ?? []).length > 0, path: "/workspace/billing/charges", highlight: "charges" },
     { id: "bill", label: "Bill owners and send the first invoice", done: (invoices.data ?? []).length > 0, path: "/workspace/billing/invoices", highlight: "invoices" },
+    { id: "schedule", label: "Set a monthly billing day with Anna", done: (await listSchedules(stableId)).length > 0, path: "/workspace/billing", highlight: "anna" },
   ];
   return { steps, done: steps.filter((step) => step.done).length, total: steps.length };
 }
@@ -288,7 +318,7 @@ async function classifyWithModel(message: string): Promise<AssistantIntent | nul
     if (kind === "monthly_schedule") {
       const day = Number(parsed.day);
       const category = parsed.category === "training" || parsed.category === "other" ? parsed.category : "board";
-      return { kind: "monthly_schedule", day: day >= 1 && day <= 28 ? day : 1, category };
+      return { kind: "monthly_schedule", day: day >= 1 && day <= 28 ? day : 1, category, amountCents: Number.isInteger(parsed.amountCents) ? Number(parsed.amountCents) : null };
     }
     if (kind === "nomination_due") return { kind: "nomination_due", horseName: text(parsed.horseName) || null };
     if (kind === "promise") return { kind: "promise", clientName: text(parsed.clientName) || null, on: text(parsed.on) || null, amountCents: Number.isInteger(parsed.amountCents) ? Number(parsed.amountCents) : null };
@@ -320,14 +350,22 @@ export async function assistantStatus(stableId: string) {
 export async function runAssistantTurn(input: {
   stableId: string;
   userId: string;
+  user?: { id: string; role: string };
   message: string;
   threadId?: string | null;
 }): Promise<AssistantTurn> {
-  const message = input.message.trim().slice(0, 500);
+  const message = input.message.trim().slice(0, 4000);
   if (!message) throw new BillingError(400, "message_required", "Type or say what you want Anna to do.");
   if (!allowHour(input.stableId)) throw new BillingError(429, "rate_limited", "Anna is busy. Try again in a little while.");
 
+  const existingSetup = await savedSetup(input.stableId).catch(() => null);
   let intent = planAssistantTurn(message);
+  if (existingSetup && existingSetup.step && existingSetup.step !== "stripe" && existingSetup.step !== "done") {
+    intent = { kind: "setup" };
+  }
+  if (/\bset up my barn\b/i.test(message) || /\binvite (?:the )?(?:clients|owners)\b/i.test(message) || /\bfinish stripe\b/i.test(message)) {
+    intent = { kind: "setup" };
+  }
   let usedModel = false;
   if (intent.kind === "help") {
     const classified = await classifyWithModel(message);
@@ -335,6 +373,9 @@ export async function runAssistantTurn(input: {
       intent = classified;
       usedModel = true;
     }
+  }
+  if (WRITE_INTENTS.has(intent.kind) && input.user) {
+    await requirePaidFeatureConsent(input.user, "barn_assistant", input.stableId);
   }
   await bumpUsage(input.stableId, usedModel);
 
@@ -383,33 +424,88 @@ export async function runAssistantTurn(input: {
     });
     reply = "I can turn unbilled charges into draft invoices for each owner. Confirm the card to create the drafts. Nothing is sent yet.";
   } else if (intent.kind === "monthly_schedule") {
-    pending = await pendingAction({
-      stableId: input.stableId,
-      userId: input.userId,
-      threadId,
-      kind: "save_schedule",
-      title: `Bill owners on day ${intent.day} of each month`,
-      summary: `Standing rule: on day ${intent.day} of each month, create ${intent.category} charges and draft invoices. Invoices are not sent unless you also approve sending on that schedule.`,
-      payload: { dayOfMonth: intent.day, category: intent.category, sendInvoices: false },
-      confirmLabel: "Save this monthly schedule",
-    });
-    reply = `I can bill owners on day ${intent.day} of every month for ${intent.category}. Confirm the card to save that standing rule.`;
+    if (!intent.amountCents) {
+      reply = `I can bill owners on day ${intent.day} of every month for ${intent.category}. Tell me the monthly amount for each horse, such as $800.`;
+    } else {
+      pending = await pendingAction({
+        stableId: input.stableId,
+        userId: input.userId,
+        threadId,
+        kind: "save_schedule",
+        title: `Bill owners on day ${intent.day} of each month`,
+        summary: `Standing rule: on day ${intent.day} of each month, create ${intent.category} charges of ${money(intent.amountCents)} per horse and draft invoices. Invoices are not sent unless you also approve sending on that schedule.`,
+        payload: { dayOfMonth: intent.day, category: intent.category, unitCents: intent.amountCents, sendInvoices: false },
+        confirmLabel: "Save this monthly schedule",
+      });
+      reply = `I can bill owners ${money(intent.amountCents)} per horse on day ${intent.day} of every month for ${intent.category}. Confirm the card to save that standing rule.`;
+    }
   } else if (intent.kind === "nomination_due") {
-    reply = intent.horseName
-      ? `I can look up the nomination payment due for ${intent.horseName} and draft reminders for the owners. Confirming a send is a separate card.`
-      : "Tell me the horse name and I will look up the nomination payment that is due.";
-    facts = { horseName: intent.horseName, nominations: [] };
+    const found = await nominationDues(input.userId, input.stableId, intent.horseName);
+    facts = found;
     navigateTo = "/nominations";
     highlight = "nominations";
+    if (!found.available) {
+      reply = found.note;
+    } else if (!found.dues.length) {
+      reply = `${found.note} ${nominationReply(found.dues, intent.horseName)}`.trim();
+    } else {
+      const summary = nominationReply(found.dues, intent.horseName);
+      pending = await pendingAction({
+        stableId: input.stableId,
+        userId: input.userId,
+        threadId,
+        kind: "send_nomination_reminders",
+        title: "Remind owners about nomination payments",
+        summary: `These nomination payments are still open. Nothing is sent until you confirm.\n${summary}`,
+        payload: { dues: found.dues },
+        confirmLabel: "Send nomination reminders",
+      });
+      reply = `${summary}\nI can remind the horse owners. Confirm the card before anything is sent. Stayblz does not pay the track from this reminder.`;
+    }
   } else if (intent.kind === "setup") {
-    const checklist = await setupChecklist(input.stableId);
-    const next = checklist.steps.find((step) => !step.done);
-    reply = next
-      ? `Here's the Barn Office setup list, ${checklist.done} of ${checklist.total} done. Next: ${next.label}.`
-      : "Barn Office setup looks complete. You can still ask me who owes money or how a screen works.";
-    facts = checklist;
-    navigateTo = next?.path ?? "/workspace/billing";
-    highlight = next?.highlight ?? "overview";
+    const { data: account } = await supabase.from("accounts").select("email").eq("id", input.userId).maybeSingle();
+    if (/\bfinish stripe\b/i.test(message)) {
+      const handoff = await stripeHandoff(input.stableId);
+      reply = handoff.note;
+      facts = handoff;
+      navigateTo = handoff.url && handoff.url.startsWith("/") ? handoff.url : "/workspace/billing/settings";
+      highlight = "settings";
+    } else if (/\binvite (?:the )?(?:clients|owners)\b/i.test(message)) {
+      const draft = await loadSetup(input.stableId, input.userId, text(account?.email));
+      pending = await pendingAction({
+        stableId: input.stableId,
+        userId: input.userId,
+        threadId,
+        kind: "send_invites",
+        title: "Send client invites",
+        summary: `This emails or prepares Stayblz invites only for the clients on the setup review card: ${draft.clients.map((client) => client.name).filter(Boolean).join(", ") || "none"}. Nothing is sent until you confirm.`,
+        payload: { draft, clients: draft.clients },
+        confirmLabel: "Send invites",
+      });
+      reply = "I can invite the clients. Confirm the card before anything is sent.";
+    } else {
+      const next = await continueSetup({
+        stableId: input.stableId,
+        userId: input.userId,
+        email: text(account?.email),
+        message,
+      });
+      reply = next.reply;
+      facts = next.draft as unknown as Record<string, unknown>;
+      navigateTo = next.navigateTo;
+      if (next.review) {
+        pending = await pendingAction({
+          stableId: input.stableId,
+          userId: input.userId,
+          threadId,
+          kind: "apply_setup",
+          title: "Apply this barn setup",
+          summary: setupReviewSummary(next.draft),
+          payload: { draft: next.draft },
+          confirmLabel: "Create this setup",
+        });
+      }
+    }
   } else if (intent.kind === "teach") {
     const article = findAnnaArticle(intent.topic);
     if (article) {
@@ -438,6 +534,106 @@ export async function runAssistantTurn(input: {
         });
         reply = `I can record that ${client.name} promised ${money(intent.amountCents)} on ${intent.on}. Confirm the card to save it.`;
       }
+    }
+  } else if (intent.kind === "late_fee") {
+    if (intent.apply) {
+      const preview = await previewLateFees(input.stableId);
+      pending = await pendingAction({
+        stableId: input.stableId,
+        userId: input.userId,
+        threadId,
+        kind: "apply_late_fees",
+        title: "Apply late fees",
+        summary: `${preview.rows.length} late fee${preview.rows.length === 1 ? "" : "s"} ready. Nothing is invoiced until you confirm.`,
+        payload: {},
+        confirmLabel: "Apply late fees",
+      });
+      reply = "I can apply the late fees. Confirm the card before any invoice is created.";
+    } else if (!intent.amountCents) {
+      reply = "Tell me the late fee, such as $25 after 5 days.";
+    } else {
+      pending = await pendingAction({
+        stableId: input.stableId,
+        userId: input.userId,
+        threadId,
+        kind: "save_late_fee_rule",
+        title: "Save the late-fee rule",
+        summary: `Flat late fee of ${money(intent.amountCents)} after ${intent.graceDays} days. Saving the rule does not apply fees.`,
+        payload: { kind: "flat", amountCents: intent.amountCents, graceDays: intent.graceDays, standingRule: false },
+        confirmLabel: "Save late-fee rule",
+      });
+      reply = "I can save that late-fee rule. Confirm the card first. Applying fees is a separate confirm.";
+    }
+  } else if (intent.kind === "pass_through") {
+    const { data: horses } = await supabase.from("member_horses").select("id,inventory").eq("stable_id", input.stableId).limit(500);
+    const named = (horses ?? []).map((row) => ({ id: String(row.id), name: String((row.inventory as { horseName?: string } | null)?.horseName ?? "") })).filter((row) => row.name);
+    const lines = parseBillText(intent.text, named);
+    if (!lines.length) {
+      reply = "Paste the vet, farrier, or shipping bill, one line per horse with the amount. I can also read a photo after you upload it on Charges. Nothing is saved until you confirm.";
+    } else {
+      pending = await pendingAction({
+        stableId: input.stableId,
+        userId: input.userId,
+        threadId,
+        kind: "save_pass_through",
+        title: "Save pass-through charges",
+        summary: `${passThroughSummary(lines, 0)}\nOwner shares are applied when you bill owners. Nothing is saved until you confirm.`,
+        payload: { category: categoryFromBill(intent.text), lines, markupBps: 0 },
+        confirmLabel: "Save pass-through charges",
+      });
+      reply = "I read the bill. Confirm the card to save the pass-through charges. Markup stays off unless you add it.";
+    }
+  } else if (intent.kind === "day_rate") {
+    if (intent.status) {
+      const status = statusFromWords(intent.status);
+      const horseName = intent.horseName;
+      const { data: horses } = await supabase.from("member_horses").select("id,inventory").eq("stable_id", input.stableId).limit(500);
+      const horse = (horses ?? []).find((row) => String((row.inventory as { horseName?: string } | null)?.horseName ?? "").toLowerCase() === (horseName || "").toLowerCase())
+        ?? (horses ?? []).find((row) => horseName && String((row.inventory as { horseName?: string } | null)?.horseName ?? "").toLowerCase().includes(horseName.toLowerCase()));
+      if (!status || !horse) {
+        reply = "Tell me the horse and the status: laid up, shipped out, claimed, sold, returned, or in the barn.";
+      } else {
+        const startedOn = denverToday();
+        pending = await pendingAction({
+          stableId: input.stableId,
+          userId: input.userId,
+          threadId,
+          kind: "set_horse_status",
+          title: `Mark ${String((horse.inventory as { horseName?: string }).horseName)} ${status.replace("_", " ")}`,
+          summary: `Day-rate billing changes from ${startedOn}. Nothing is saved until you confirm.`,
+          payload: { horseId: horse.id, status, startedOn },
+          confirmLabel: "Save horse status",
+        });
+        reply = `I can mark that horse ${status.replace("_", " ")} from ${startedOn}. Confirm the card to change day-rate billing.`;
+      }
+    } else if (intent.accrue) {
+      const bounds = monthBounds();
+      const preview = await previewDayRates(input.stableId, bounds.from, bounds.through);
+      pending = await pendingAction({
+        stableId: input.stableId,
+        userId: input.userId,
+        threadId,
+        kind: "accrue_day_rates",
+        title: "Create day-rate charges",
+        summary: preview.lines.map((line) => `${line.horseName}: ${line.days} days, ${money(line.amountCents)}`).join("\n") || "No billable days.",
+        payload: bounds,
+        confirmLabel: "Create day-rate charges",
+      });
+      reply = `I can create day-rate charges for ${bounds.from} through ${bounds.through}. Confirm the card first.`;
+    } else if (intent.amountCents) {
+      pending = await pendingAction({
+        stableId: input.stableId,
+        userId: input.userId,
+        threadId,
+        kind: "save_day_rate",
+        title: "Save the day rate",
+        summary: `Day rate ${money(intent.amountCents)}${intent.layupCents != null ? `. Laid-up rate ${money(intent.layupCents)}` : ""}. Nothing is saved until you confirm.`,
+        payload: { dayRateCents: intent.amountCents, layupRateCents: intent.layupCents },
+        confirmLabel: "Save day rate",
+      });
+      reply = `I can save a ${money(intent.amountCents)} day rate. Confirm the card first.`;
+    } else {
+      reply = await explainDayRates(input.stableId);
     }
   } else {
     reply = "I'm Anna. I can tell you who owes money, draft late reminders, bill owners, set a monthly billing day, record a promise to pay, help with nomination payments, and walk you through Barn Office. Try one of the suggestions.";
@@ -509,6 +705,7 @@ async function finishClaimedAction(
   kind: string,
   status: "confirmed" | "failed",
   result: Record<string, unknown>,
+  payload: Record<string, unknown> = {},
 ) {
   const patch =
     status === "confirmed"
@@ -521,14 +718,58 @@ async function finishClaimedAction(
     .eq("stable_id", stableId)
     .eq("status", "in_progress");
   if (error) throw error;
-  await audit(stableId, userId, status === "confirmed" ? "action.confirmed" : "action.failed", { kind }, actionId);
+  if (status === "failed") await audit(stableId, userId, "action.failed", { kind }, actionId);
 }
 
-export async function confirmAssistantAction(stableId: string, userId: string, actionId: string) {
+function confirmAuditDetail(kind: string, payload: Record<string, unknown>, result: Record<string, unknown>) {
+  const clients = Array.isArray(payload.clients) ? (payload.clients as { clientId?: string; clientName?: string; balanceCents?: number; invoiceIds?: string[] }[]) : [];
+  const invoiceIds = [
+    ...(typeof payload.invoiceId === "string" ? [payload.invoiceId] : []),
+    ...clients.flatMap((client) => (Array.isArray(client.invoiceIds) ? client.invoiceIds : [])),
+  ];
+  const recipients = clients.map((client) => ({
+    name: client.clientName ?? "",
+    amountCents: typeof client.balanceCents === "number" ? client.balanceCents : undefined,
+  }));
+  const amountCents =
+    typeof payload.amountCents === "number"
+      ? payload.amountCents
+      : typeof payload.unitCents === "number"
+        ? payload.unitCents
+        : typeof payload.dayRateCents === "number"
+          ? payload.dayRateCents
+          : clients.reduce((sum, client) => sum + (typeof client.balanceCents === "number" ? client.balanceCents : 0), 0) || null;
+  return {
+    kind,
+    amountCents,
+    invoiceIds,
+    recipients,
+    invoices: clients.map((client) => ({
+      clientName: client.clientName ?? "",
+      amountCents: client.balanceCents ?? null,
+      invoiceIds: client.invoiceIds ?? [],
+    })),
+    result,
+  };
+}
+
+export async function confirmAssistantAction(
+  stableId: string,
+  userId: string,
+  actionId: string,
+  meta?: { ip?: string | null; userAgent?: string | null },
+) {
   const action = await claimPendingAction(stableId, userId, actionId);
   const kind = text(action.kind);
   const payload = action.payload && typeof action.payload === "object" ? (action.payload as Record<string, unknown>) : {};
   let result: Record<string, unknown> = {};
+
+  try {
+    await audit(stableId, userId, "action.confirmed", confirmAuditDetail(kind, payload, {}), actionId, true);
+  } catch (error) {
+    await supabase.from("barn_assistant_actions").update({ status: "pending" }).eq("id", actionId).eq("status", "in_progress");
+    throw error;
+  }
 
   try {
     if (kind === "send_reminders") {
@@ -585,8 +826,66 @@ export async function confirmAssistantAction(stableId: string, userId: string, a
       billingPushSaved(sent.notify as never);
       const delivery = await deliverInvoiceEmail(sent.invoice);
       result = { invoice: sent.invoice, delivered: delivery.delivered, deliveryNote: delivery.deliveryNote };
-    } else if (kind === "save_schedule" || kind === "send_nomination_reminders") {
-      throw new BillingError(409, "not_ready", "That assistant action is not available yet.");
+    } else if (kind === "run_schedule") {
+      const scheduleId = text(payload.scheduleId);
+      const runOn = text(payload.runOn);
+      if (!scheduleId || !/^\d{4}-\d{2}-\d{2}$/.test(runOn)) {
+        throw new BillingError(400, "bad_schedule_run", "That schedule run is missing its schedule or date.");
+      }
+      result = await executeScheduleRun(stableId, userId, scheduleId, runOn);
+    } else if (kind === "send_nomination_reminders") {
+      const dues = Array.isArray(payload.dues) ? payload.dues : [];
+      result = await sendNominationReminders({ stableId, userId, dues: dues as never });
+    } else if (kind === "save_schedule") {
+      const saved = await saveSchedule({
+        stableId,
+        userId,
+        dayOfMonth: Number(payload.dayOfMonth),
+        category: text(payload.category) || "board",
+        unitCents: Number(payload.unitCents),
+        sendInvoices: payload.sendInvoices === true,
+      });
+      result = { schedule: saved };
+    } else if (kind === "apply_setup") {
+      const draft = payload.draft as SetupDraft;
+      const created = await applySetup(stableId, userId, draft);
+      const handoff = await stripeHandoff(stableId);
+      result = { created, stripe: handoff };
+    } else if (kind === "send_invites") {
+      const draft = (payload.draft as SetupDraft) || (await loadSetup(stableId, userId, ""));
+      result = await inviteDraftClients(stableId, userId, draft);
+    } else if (kind === "save_day_rate") {
+      result = await saveDayRates(stableId, userId, Number(payload.dayRateCents), payload.layupRateCents == null ? null : Number(payload.layupRateCents));
+    } else if (kind === "set_horse_status") {
+      result = await recordHorseStatus(stableId, userId, text(payload.horseId), text(payload.status) as never, text(payload.startedOn));
+    } else if (kind === "accrue_day_rates") {
+      result = await accrueDayRates(stableId, userId, text(payload.from), text(payload.through));
+    } else if (kind === "save_pass_through") {
+      const lines = Array.isArray(payload.lines) ? payload.lines as { horseId?: string; horseName?: string; description?: string; costCents?: number }[] : [];
+      const saved = [];
+      for (const line of lines) {
+        saved.push(await savePassThrough({
+          stableId,
+          userId,
+          horseId: text(line.horseId) || null,
+          horseName: text(line.horseName),
+          category: text(payload.category) || "vet",
+          description: text(line.description) || "Pass-through charge",
+          costCents: Number(line.costCents),
+          markupBps: Number(payload.markupBps) || 0,
+        }));
+      }
+      result = { saved };
+    } else if (kind === "save_late_fee_rule") {
+      result = { rule: await saveLateFeeRule(stableId, userId, {
+        kind: text(payload.kind) || "flat",
+        amountCents: payload.amountCents == null ? null : Number(payload.amountCents),
+        percentBps: payload.percentBps == null ? null : Number(payload.percentBps),
+        graceDays: Number(payload.graceDays) || 0,
+        standingRule: payload.standingRule === true,
+      }) };
+    } else if (kind === "apply_late_fees") {
+      result = await applyLateFees(stableId, userId, true);
     } else {
       throw new BillingError(400, "unknown_action", "That confirm card can't be run.");
     }
@@ -596,7 +895,18 @@ export async function confirmAssistantAction(stableId: string, userId: string, a
     throw error;
   }
 
-  await finishClaimedAction(stableId, userId, actionId, kind, "confirmed", result);
+  await finishClaimedAction(stableId, userId, actionId, kind, "confirmed", result, payload);
+  await recordUserBillingConsent({
+    userId,
+    stableId,
+    consentKind: "anna_action",
+    featureKey: "barn_assistant",
+    disclosureSummary: `Confirmed Anna action ${kind}.`,
+    amountCents: typeof payload.amountCents === "number" ? payload.amountCents : typeof payload.unitCents === "number" ? payload.unitCents : null,
+    ip: meta?.ip ?? null,
+    userAgent: meta?.userAgent ?? null,
+    metadata: confirmAuditDetail(kind, payload, result),
+  });
   return { ok: true, kind, result };
 }
 

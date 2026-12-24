@@ -338,8 +338,9 @@ export async function lockPlatformFee(context: ChargeContext): Promise<ChargeCon
   });
   const fee = quote.applicationFeeCents;
   const platform = platformFeeCents(invoiceCents);
-  if (fee === context.fee && surcharge === 0) return context;
   const patch: Record<string, number> = { fee_cents: fee };
+  // Always persist the Stayblz platform fee, even when the surcharge is 0 and fee_cents already matches.
+  // A later refund uses platform_fee_cents; leaving the default 0 would treat the platform fee as nothing.
   if (ready) patch.platform_fee_cents = platform;
   const { error } = await supabase.from("billing_payments").update(patch).eq("id", context.paymentId).eq("status", "pending").is("provider_ref", null);
   if (error) throw new BillingError(503, "billing_unavailable", "Billing is temporarily unavailable. Please try again.");

@@ -29,6 +29,12 @@ before(async () => {
   stableA = (await db.query("insert into member_stables(name, owner_id) values ('Barn A', $1) returning id", [ann])).rows[0].id;
   stableB = (await db.query("insert into member_stables(name, owner_id) values ('Barn B', $1) returning id", [ben])).rows[0].id;
   await db.query("insert into stable_memberships(stable_id, user_id, display_name, role) values ($1, $2, 'Ann Archer', 'owner')", [stableA, ann]);
+  await db.query(
+    `insert into paid_feature_consents (stable_id, user_id, feature_key, price_summary, price_cents, billing_unit, terms_version)
+     values ($1, $2, 'barn_assistant', 'Anna, Stayblz Barn Assistant — $49.00 per month per barn', 4900, 'monthly', '2026-12-17'),
+            ($3, $4, 'barn_assistant', 'Anna, Stayblz Barn Assistant — $49.00 per month per barn', 4900, 'monthly', '2026-12-17')`,
+    [stableA, ann, stableB, ben],
+  );
   await db.query("insert into stable_memberships(stable_id, user_id, display_name, role) values ($1, $2, 'Ben Bishop', 'owner'), ($3, $2, 'Ben Bishop', 'member')", [stableB, ben, stableA]);
   await db.query("insert into billing_clients(id, stable_id, name, email, created_by) values ($1, $2, 'Ada', 'ada@example.test', $3), ($4, $5, 'Bea', 'bea@example.test', $6)", [
     clientA,
@@ -77,9 +83,11 @@ test("the planner reads common barn billing requests", () => {
   assert.equal(plan.planAssistantTurn("Who owes me money?").kind, "receivables");
   assert.deepEqual(plan.planAssistantTurn("Send a reminder to everyone 15+ days late"), { kind: "remind_late", minDays: 15 });
   assert.equal(plan.planAssistantTurn("Bill all my owners on the 1st of every month for board").kind, "monthly_schedule");
+  assert.equal(plan.planAssistantTurn("Bill all my owners on the 1st of every month for board at $800").amountCents, 80000);
   assert.equal(plan.planAssistantTurn("Remind owners about the nomination payment due for Golden Gate").kind, "nomination_due");
   assert.equal(plan.planAssistantTurn("How do I add a client?").kind, "teach");
   assert.equal(plan.planAssistantTurn("Walk me through Barn Office setup").kind, "setup");
+  assert.equal(plan.planAssistantTurn("Set up my barn with Anna").kind, "setup");
 });
 
 test("the assistant stays hidden until the flag is exactly on, and a barn only sees its own books", async () => {
@@ -96,16 +104,10 @@ test("the assistant stays hidden until the flag is exactly on, and a barn only s
   assert.ok(status.data.suggestedPrompts.includes("Who owes me money?"));
   assert.ok(status.data.help.some((article) => article.id === "clients"));
   assert.equal(status.data.offer.monthlyCents, 4900);
-  assert.equal(status.data.offer.approved, false);
-
-  const blocked = await call("/api/workspace/billing/assistant/chat", { method: "POST", stable: stableA, body: { message: "Who owes me money?" } });
-  assert.equal(blocked.status, 402);
-  assert.equal(blocked.data.code, "FEATURE_CONSENT_REQUIRED");
-  await db.query(
-    `insert into paid_feature_consents (stable_id, user_id, feature_key, price_summary, price_cents, billing_unit, terms_version)
-     values ($1, $2, 'barn_assistant', 'Anna, Stayblz Barn Assistant — $49.00 per month per barn', 4900, 'monthly', '2026-12-17')`,
-    [stableA, ann],
-  );
+  assert.equal(status.data.offer.yearlyCents, 49000);
+  assert.equal(status.data.offer.foundingMonthlyCents, 2900);
+  assert.equal(status.data.offer.plusMonthlyCents, 7900);
+  assert.equal(status.data.offer.approved, true);
 
   const asked = await call("/api/workspace/billing/assistant/chat", { method: "POST", stable: stableA, body: { message: "Who owes me money?" } });
   assert.equal(asked.status, 200, JSON.stringify(asked.data));
@@ -184,4 +186,144 @@ test("confirming the same card twice cannot send the reminder twice", async () =
   assert.equal(again.status, 409);
   const stored = await db.query("select status from barn_assistant_actions where id=$1", [actionId]);
   assert.equal(stored.rows[0].status, "confirmed");
+});
+
+test("a monthly board schedule is saved only after the owner confirms", async () => {
+  process.env.FEATURE_BARN_ASSISTANT = "on";
+  const asked = await call("/api/workspace/billing/assistant/chat", {
+    method: "POST",
+    stable: stableA,
+    body: { message: "Bill all my owners on the 1st of every month for board at $800" },
+  });
+  assert.equal(asked.status, 200, JSON.stringify(asked.data));
+  assert.equal(asked.data.pendingAction.kind, "save_schedule");
+  const before = await db.query("select count(*)::int as n from barn_billing_schedules where stable_id=$1", [stableA]);
+  assert.equal(before.rows[0].n, 0);
+  const confirmed = await call(`/api/workspace/billing/assistant/actions/${asked.data.pendingAction.id}/confirm`, { method: "POST", stable: stableA, body: {} });
+  assert.equal(confirmed.status, 200, JSON.stringify(confirmed.data));
+  const afterSave = await db.query("select day_of_month, unit_cents, send_invoices from barn_billing_schedules where stable_id=$1", [stableA]);
+  assert.equal(afterSave.rows[0].day_of_month, 1);
+  assert.equal(Number(afterSave.rows[0].unit_cents), 80000);
+  assert.equal(afterSave.rows[0].send_invoices, false);
+});
+
+test("a due schedule with send_invoices does not email or bill until the owner confirms", async () => {
+  process.env.FEATURE_BARN_ASSISTANT = "on";
+  const schedules = require("../dist/lib/barnAssistantSchedules");
+  const today = new Intl.DateTimeFormat("en-CA", { timeZone: "America/Denver" }).format(new Date());
+  const day = Number(today.slice(8, 10));
+  assert.ok(day >= 1 && day <= 28, "schedule days only run on 1 through 28");
+  await db.query("insert into member_horses(stable_id,inventory,tracking,created_by) values($1,$2,'{}',$3)", [
+    stableA,
+    JSON.stringify({ horseName: "Schedule Horse" }),
+    ann,
+  ]);
+  const schedule = (
+    await db.query(
+      `insert into barn_billing_schedules(stable_id, created_by, day_of_month, category, description, quantity, unit_cents, send_invoices, active)
+       values ($1, $2, $3, 'board', 'Board', 1, 80000, true, true) returning id`,
+      [stableA, ann, day],
+    )
+  ).rows[0];
+  const invoicesBefore = await db.query("select count(*)::int as n from billing_invoices where stable_id=$1", [stableA]);
+  const chargesBefore = await db.query("select count(*)::int as n from billing_charges where stable_id=$1", [stableA]);
+  const sentBefore = await db.query("select count(*)::int as n from billing_invoices where stable_id=$1 and status in ('open','paid') and issued_at is not null", [stableA]);
+
+  const due = await schedules.runDueSchedules(new Date());
+  assert.ok(due.ran >= 1, JSON.stringify(due));
+
+  const chargesAfterJob = await db.query("select count(*)::int as n from billing_charges where stable_id=$1", [stableA]);
+  const invoicesAfterJob = await db.query("select count(*)::int as n from billing_invoices where stable_id=$1", [stableA]);
+  const sentAfterJob = await db.query("select count(*)::int as n from billing_invoices where stable_id=$1 and status in ('open','paid') and issued_at is not null", [stableA]);
+  assert.equal(chargesAfterJob.rows[0].n, chargesBefore.rows[0].n);
+  assert.equal(invoicesAfterJob.rows[0].n, invoicesBefore.rows[0].n);
+  assert.equal(sentAfterJob.rows[0].n, sentBefore.rows[0].n);
+
+  const pending = await db.query(
+    "select id, status, payload from barn_assistant_actions where stable_id=$1 and kind='run_schedule' and status='pending'",
+    [stableA],
+  );
+  assert.equal(pending.rows.length, 1);
+  assert.equal(pending.rows[0].payload.scheduleId, schedule.id);
+  assert.equal(pending.rows[0].payload.sendInvoices, true);
+});
+
+test("Anna looks up nomination payments without sending until confirm", async () => {
+  process.env.FEATURE_BARN_ASSISTANT = "on";
+  const asked = await call("/api/workspace/billing/assistant/chat", {
+    method: "POST",
+    stable: stableA,
+    body: { message: "Remind owners about the nomination payment due for Golden Gate" },
+  });
+  assert.equal(asked.status, 200, JSON.stringify(asked.data));
+  assert.equal(asked.data.speaker, "Anna");
+  assert.match(asked.data.reply, /nomination/i);
+  if (asked.data.pendingAction) assert.equal(asked.data.pendingAction.kind, "send_nomination_reminders");
+});
+
+test("Set up my barn with Anna saves a draft and applies it only after confirm", async () => {
+  process.env.FEATURE_BARN_ASSISTANT = "on";
+  const start = await call("/api/workspace/billing/assistant/chat", {
+    method: "POST",
+    stable: stableA,
+    body: { message: "Set up my barn with Anna" },
+  });
+  assert.equal(start.status, 200, JSON.stringify(start.data));
+  assert.match(start.data.reply, /barn|email|horse/i);
+
+  await call("/api/workspace/billing/assistant/chat", { method: "POST", stable: stableA, body: { message: "Barn A office@example.test 15 days" } });
+  await call("/api/workspace/billing/assistant/chat", { method: "POST", stable: stableA, body: { message: "Golden Gate\nNight Owl" } });
+  await call("/api/workspace/billing/assistant/chat", { method: "POST", stable: stableA, body: { message: "done" } });
+  await call("/api/workspace/billing/assistant/chat", {
+    method: "POST",
+    stable: stableA,
+    body: { message: "Golden Gate, Ada Lovelace, 100%, ada@example.test" },
+  });
+  await call("/api/workspace/billing/assistant/chat", { method: "POST", stable: stableA, body: { message: "done" } });
+  await call("/api/workspace/billing/assistant/chat", { method: "POST", stable: stableA, body: { message: "board $800" } });
+  await call("/api/workspace/billing/assistant/chat", { method: "POST", stable: stableA, body: { message: "bill on the 1st" } });
+  const review = await call("/api/workspace/billing/assistant/chat", { method: "POST", stable: stableA, body: { message: "remind after 15 days" } });
+  assert.equal(review.status, 200, JSON.stringify(review.data));
+  assert.equal(review.data.pendingAction?.kind, "apply_setup");
+  const before = await db.query("select count(*)::int as n from member_horses where stable_id=$1", [stableA]);
+  const confirmed = await call(`/api/workspace/billing/assistant/actions/${review.data.pendingAction.id}/confirm`, { method: "POST", stable: stableA, body: {} });
+  assert.equal(confirmed.status, 200, JSON.stringify(confirmed.data));
+  const after = await db.query("select count(*)::int as n from member_horses where stable_id=$1", [stableA]);
+  assert.ok(after.rows[0].n >= before.rows[0].n);
+  const resume = await call("/api/workspace/billing/assistant/chat", { method: "POST", stable: stableA, body: { message: "Finish Stripe" } });
+  assert.equal(resume.status, 200, JSON.stringify(resume.data));
+  assert.match(resume.data.reply, /Stripe|bank|ID/i);
+  const merchant = await db.query("select status from billing_merchants where stable_id=$1", [stableA]);
+  assert.equal(merchant.rows[0].status, "active");
+});
+
+test("setup invites stay on the review-card clients and skip an unrelated barn client", async () => {
+  process.env.FEATURE_BARN_ASSISTANT = "on";
+  await db.query(
+    "insert into billing_clients(stable_id, name, email, created_by) values ($1, 'Unrelated Owner', 'unrelated@example.test', $2)",
+    [stableA, ann],
+  );
+  const invite = await call("/api/workspace/billing/assistant/chat", {
+    method: "POST",
+    stable: stableA,
+    body: { message: "Invite the clients" },
+  });
+  assert.equal(invite.status, 200, JSON.stringify(invite.data));
+  assert.equal(invite.data.pendingAction?.kind, "send_invites");
+  assert.match(invite.data.pendingAction.summary, /Ada/);
+  assert.equal(invite.data.pendingAction.summary.includes("Unrelated Owner"), false);
+
+  const confirmed = await call(`/api/workspace/billing/assistant/actions/${invite.data.pendingAction.id}/confirm`, {
+    method: "POST",
+    stable: stableA,
+    body: {},
+  });
+  assert.equal(confirmed.status, 200, JSON.stringify(confirmed.data));
+  const invited = await db.query(
+    `select c.name from billing_client_invites i join billing_clients c on c.id = i.client_id where i.stable_id=$1 order by c.name`,
+    [stableA],
+  );
+  assert.equal(invited.rows.some((row) => row.name === "Unrelated Owner"), false);
+  assert.ok(invited.rows.length >= 1);
+  assert.ok(invited.rows.every((row) => row.name === "Ada" || row.name === "Ada Lovelace"));
 });

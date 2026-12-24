@@ -1,8 +1,8 @@
 # Applies the Anna SQL migrations on the API server. Run by hand:
 # Actions → "Apply Anna migrations" → Run workflow.
 #
-# Default direction is apply: 202612290021.
-# direction=rollback runs 202612290021.down.
+# Default direction is apply: 202612290021, then 202612290022.
+# direction=rollback runs 022.down, then 021.down.
 # Both directions are safe to re-run. Apply uses IF NOT EXISTS.
 #
 # It reads DATABASE_URL and SUPABASE_URL from the server .env and does not print those values.
@@ -47,9 +47,23 @@ jobs:
           cp scripts/apply-claim-game-sql.cjs "$stage/apply-claim-game-sql.cjs"
           cp migrations/202612290021_barn_assistant.sql "$stage/"
           cp migrations/202612290021_barn_assistant.down.sql "$stage/"
+          cp migrations/202612290022_barn_assistant_schedules.sql "$stage/"
+          cp migrations/202612290022_barn_assistant_schedules.down.sql "$stage/"
+          cp migrations/202612290023_barn_assistant_setup.sql "$stage/"
+          cp migrations/202612290023_barn_assistant_setup.down.sql "$stage/"
+          cp migrations/202612290024_quickbooks_import.sql "$stage/"
+          cp migrations/202612290024_quickbooks_import.down.sql "$stage/"
+          cp migrations/202612290025_barn_day_rates.sql "$stage/"
+          cp migrations/202612290025_barn_day_rates.down.sql "$stage/"
+          cp migrations/202612290026_barn_passthrough.sql "$stage/"
+          cp migrations/202612290026_barn_passthrough.down.sql "$stage/"
+          cp migrations/202612290027_barn_late_fees.sql "$stage/"
+          cp migrations/202612290027_barn_late_fees.down.sql "$stage/"
+          cp migrations/202612290028_billing_authorizations.sql "$stage/"
+          cp migrations/202612290028_billing_authorizations.down.sql "$stage/"
           npm install --prefix "$stage" --omit=dev --omit=optional --ignore-scripts --no-package-lock --no-fund --no-audit pg@8.23.1
           NODE_PATH="$stage/node_modules" node -e 'require("pg"); require("pg-connection-string")'
-          if node "$stage/apply-barn-assistant-sql.cjs" apply "$stage/202612290021_barn_assistant.sql"; then
+          if node "$stage/apply-barn-assistant-sql.cjs" apply "$stage/202612290021_barn_assistant.sql" "$stage/202612290022_barn_assistant_schedules.sql" "$stage/202612290023_barn_assistant_setup.sql" "$stage/202612290024_quickbooks_import.sql" "$stage/202612290025_barn_day_rates.sql" "$stage/202612290026_barn_passthrough.sql" "$stage/202612290027_barn_late_fees.sql" "$stage/202612290028_billing_authorizations.sql"; then
             echo "The runner should refuse to start without DATABASE_URL."
             exit 1
           fi
@@ -139,9 +153,23 @@ jobs:
             unset url raw value
             if [ "$DIRECTION" = "apply" ]; then
               node "$work/apply-barn-assistant-sql.cjs" apply \
-                "$work/202612290021_barn_assistant.sql"
+                "$work/202612290021_barn_assistant.sql" \
+                "$work/202612290022_barn_assistant_schedules.sql" \
+                "$work/202612290023_barn_assistant_setup.sql" \
+                "$work/202612290024_quickbooks_import.sql" \
+                "$work/202612290025_barn_day_rates.sql" \
+                "$work/202612290026_barn_passthrough.sql" \
+                "$work/202612290027_barn_late_fees.sql" \
+                "$work/202612290028_billing_authorizations.sql"
             else
               node "$work/apply-barn-assistant-sql.cjs" rollback \
+                "$work/202612290028_billing_authorizations.down.sql" \
+                "$work/202612290027_barn_late_fees.down.sql" \
+                "$work/202612290026_barn_passthrough.down.sql" \
+                "$work/202612290025_barn_day_rates.down.sql" \
+                "$work/202612290024_quickbooks_import.down.sql" \
+                "$work/202612290023_barn_assistant_setup.down.sql" \
+                "$work/202612290022_barn_assistant_schedules.down.sql" \
                 "$work/202612290021_barn_assistant.down.sql"
             fi
             unset DATABASE_URL
