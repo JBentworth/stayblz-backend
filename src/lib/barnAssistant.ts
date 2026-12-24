@@ -19,7 +19,6 @@ import { deliverInvoiceEmail } from "./invoiceEmail";
 import { billingPushSaved } from "./billing/alerts";
 import type { InvoiceJson } from "./billing/engine";
 import { utahToday } from "./appTime";
-import { barnAssistantOffer } from "./paidFeatures";
 
 type Row = Record<string, unknown>;
 
