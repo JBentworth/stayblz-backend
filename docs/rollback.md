@@ -1,3 +1,9 @@
+# Client invite token check
+
+Pre-merge `main` is `54ef894cec91e0457000c8985a88842f24bf5f2e`. `GET /api/public/client-invites/:token` reports `valid`, `used`, or `invalid` without extra personal data. No migration.
+
+To roll this back, deploy `54ef894cec91e0457000c8985a88842f24bf5f2e`.
+
 # Unread and paddock alert polls
 
 Pre-merge `main` is `7e790d0a2f676a3df72be3c5582d2a8dfa13ad0d`. `GET /api/messages/unread` and `GET /api/paddock/alerts` wait at most 8 seconds and answer `200`. No migration.
