@@ -84,8 +84,8 @@ export function pedigreeQuerySlug(name: string) {
 
 function textOf(html: string) {
   return html
-    .replace(/<script[\s\S]*?<\/script>/gi, " ")
-    .replace(/<style[\s\S]*?<\/style>/gi, " ")
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script\b[^>]*>/gi, " ")
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style\b[^>]*>/gi, " ")
     .replace(/<[^>]+>/g, " ")
     .replace(/&nbsp;/gi, " ")
     .replace(/&amp;/gi, "&")
@@ -94,7 +94,7 @@ function textOf(html: string) {
 }
 
 function cells(html: string) {
-  const stripped = html.replace(/<script[\s\S]*?<\/script>/gi, " ").replace(/<style[\s\S]*?<\/style>/gi, " ");
+  const stripped = html.replace(/<script\b[^>]*>[\s\S]*?<\/script\b[^>]*>/gi, " ").replace(/<style\b[^>]*>[\s\S]*?<\/style\b[^>]*>/gi, " ");
   const parts = stripped.split(/<t[dh]\b[^>]*>/i).slice(1);
   return parts.map((part) => textOf(part.split(/<\/t[dh]>|<\/tr>/i)[0] ?? "")).filter(Boolean);
 }
@@ -247,13 +247,24 @@ export function pedigreeQueryMatches(
   return !hints.sire && !hints.dam && !hints.foalYear;
 }
 
+function allowedPedigreeQueryUrl(url: string) {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return false;
+  }
+  return parsed.protocol === "https:" && parsed.hostname === "www.pedigreequery.com" && /^\/[a-z0-9+]+$/.test(parsed.pathname);
+}
+
 async function fetchHtml(url: string) {
   if (process.env.NODE_ENV === "test" && !fetcher) return null;
+  if (!allowedPedigreeQueryUrl(url)) return null;
   const get = fetcher ?? fetch;
   try {
     const response = await get(url, {
       headers: { "User-Agent": UA, Accept: "text/html" },
-      redirect: "follow",
+      redirect: "error",
       signal: AbortSignal.timeout(FETCH_MS),
     });
     if (!response.ok) return null;
