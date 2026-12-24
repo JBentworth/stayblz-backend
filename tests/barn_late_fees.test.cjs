@@ -70,3 +70,15 @@ test("late fees stay hidden, then wait for approval and create a separate line",
   const again = await call("/api/workspace/billing/late-fees/apply", { method: "POST", body: { confirm: true } });
   assert.equal(again.data.created.length, 0);
 });
+
+test("a standing late-fee rule still refuses an unconfirmed apply", async () => {
+  process.env.FEATURE_BARN_ASSISTANT = "on";
+  const saved = await call("/api/workspace/billing/late-fees", {
+    method: "POST",
+    body: { confirm: true, kind: "flat", amountCents: 2500, graceDays: 5, standingRule: true },
+  });
+  assert.equal(saved.status, 200, JSON.stringify(saved.data));
+  const blocked = await call("/api/workspace/billing/late-fees/apply", { method: "POST", body: {} });
+  assert.equal(blocked.status, 400);
+  assert.equal(blocked.data.code, "confirm_required");
+});

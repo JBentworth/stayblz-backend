@@ -14,6 +14,7 @@ export type AssistantIntent =
   | { kind: "setup" }
   | { kind: "day_rate"; amountCents: number | null; layupCents: number | null; explain: boolean; accrue: boolean; status: string | null; horseName: string | null }
   | { kind: "pass_through"; text: string }
+  | { kind: "late_fee"; apply: boolean; amountCents: number | null; graceDays: number }
   | { kind: "help" };
 
 const DAY = /\b(?:on\s+)?(?:the\s+)?(\d{1,2})(?:st|nd|rd|th)?\b/;
@@ -86,6 +87,14 @@ export function planAssistantTurn(raw: string): AssistantIntent {
   }
   if (/\b(vet bill|farrier bill|shipping bill|pass-through|pass through|receipt)\b/.test(text)) {
     return { kind: "pass_through", text: raw };
+  }
+  if (/\blate fees?\b/.test(text)) {
+    return {
+      kind: "late_fee",
+      apply: /\b(apply|charge|bill)\b/.test(text),
+      amountCents: moneyCents(text),
+      graceDays: lateDays(text),
+    };
   }
   if (/\b(day rate|day-rate|laid up|layup|shipped out|claimed|sold|returned)\b/.test(text)) {
     const amounts = [...text.matchAll(/\$\s*(\d+(?:\.\d{1,2})?)/g)].map((match) => Math.round(Number(match[1]) * 100));

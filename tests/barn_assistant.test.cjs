@@ -296,4 +296,37 @@ test("Set up my barn with Anna saves a draft and applies it only after confirm",
   const resume = await call("/api/workspace/billing/assistant/chat", { method: "POST", stable: stableA, body: { message: "Finish Stripe" } });
   assert.equal(resume.status, 200, JSON.stringify(resume.data));
   assert.match(resume.data.reply, /Stripe|bank|ID/i);
+  const merchant = await db.query("select status from billing_merchants where stable_id=$1", [stableA]);
+  assert.equal(merchant.rows[0].status, "active");
+});
+
+test("setup invites stay on the review-card clients and skip an unrelated barn client", async () => {
+  process.env.FEATURE_BARN_ASSISTANT = "on";
+  await db.query(
+    "insert into billing_clients(stable_id, name, email, created_by) values ($1, 'Unrelated Owner', 'unrelated@example.test', $2)",
+    [stableA, ann],
+  );
+  const invite = await call("/api/workspace/billing/assistant/chat", {
+    method: "POST",
+    stable: stableA,
+    body: { message: "Invite the clients" },
+  });
+  assert.equal(invite.status, 200, JSON.stringify(invite.data));
+  assert.equal(invite.data.pendingAction?.kind, "send_invites");
+  assert.match(invite.data.pendingAction.summary, /Ada/);
+  assert.equal(invite.data.pendingAction.summary.includes("Unrelated Owner"), false);
+
+  const confirmed = await call(`/api/workspace/billing/assistant/actions/${invite.data.pendingAction.id}/confirm`, {
+    method: "POST",
+    stable: stableA,
+    body: {},
+  });
+  assert.equal(confirmed.status, 200, JSON.stringify(confirmed.data));
+  const invited = await db.query(
+    `select c.name from billing_client_invites i join billing_clients c on c.id = i.client_id where i.stable_id=$1 order by c.name`,
+    [stableA],
+  );
+  assert.equal(invited.rows.some((row) => row.name === "Unrelated Owner"), false);
+  assert.ok(invited.rows.length >= 1);
+  assert.ok(invited.rows.every((row) => row.name === "Ada" || row.name === "Ada Lovelace"));
 });
