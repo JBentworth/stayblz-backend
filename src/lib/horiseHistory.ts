@@ -34,7 +34,28 @@ export function horiseHorseUrl(name: string) {
     .replace(/\([^)]*\)/g, " ")
     .replace(/[^a-z0-9]+/g, "-")
     .replace(/^-|-$/g, "");
-  return slug ? `${ORIGIN}/horse/${slug}/` : null;
+  if (!slug || slug.length > 80) return null;
+  return `${ORIGIN}/horse/${slug}/`;
+}
+
+/** Only a constructed Horise horse page on www.horise.com may be requested. */
+export function horiseUrlAllowed(url: string) {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return false;
+  }
+  return (
+    parsed.protocol === "https:" &&
+    parsed.hostname === "www.horise.com" &&
+    parsed.pathname === parsed.pathname.toLowerCase() &&
+    /^\/horse\/[a-z0-9-]{1,80}\/$/.test(parsed.pathname) &&
+    !parsed.search &&
+    !parsed.hash &&
+    !parsed.username &&
+    !parsed.password
+  );
 }
 
 function horiseDay(raw: string): string | null {
@@ -70,10 +91,24 @@ export function parseHoriseStarts(html: string): HoriseStart[] {
   return starts;
 }
 
-export async function loadHoriseStarts(_name: string): Promise<HoriseStart[]> {
-  // Horise pages are not requested. CodeQL treats a horse-name URL as request forgery,
-  // and a missing start stays missing unless Sporting Life already published it.
-  return [];
+export async function loadHoriseStarts(name: string): Promise<HoriseStart[]> {
+  const url = horiseHorseUrl(name);
+  if (!url || !horiseUrlAllowed(url)) return [];
+  if (process.env.NODE_ENV === "test" && !fetcher) return [];
+  const get = fetcher ?? fetch;
+  try {
+    const response = await get(url, {
+      headers: { "User-Agent": UA, Accept: "text/html" },
+      redirect: "manual",
+      signal: AbortSignal.timeout(FETCH_MS),
+    });
+    if (!response.ok) return [];
+    const html = await response.text();
+    if (/captcha|access denied|just a moment/i.test(html.slice(0, 800))) return [];
+    return parseHoriseStarts(html);
+  } catch {
+    return [];
+  }
 }
 
 export function shiftDay(date: string, days: number) {

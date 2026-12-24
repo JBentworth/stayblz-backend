@@ -6,7 +6,7 @@ process.env.NODE_ENV = "test";
 const { parsePedigreeQueryHorse, pedigreeQueryMatches, lookupPedigreeQueryHorse, setPedigreeQueryFetch } = require("../dist/lib/pedigreeQueryHorse");
 const { parseHorseProfile } = require("../dist/lib/sportingLifeHistory");
 const { groundedFamilySummary } = require("../dist/lib/publicHorseProfile");
-const { parseHoriseStarts } = require("../dist/lib/horiseHistory");
+const { parseHoriseStarts, horiseUrlAllowed, horiseHorseUrl } = require("../dist/lib/horiseHistory");
 
 const pqHtml = `
 <html><head><title>Classic Legacy Horse Pedigree</title></head><body>
@@ -166,4 +166,12 @@ test("family summary uses only stored facts", () => {
   assert.match(summary, /Distorted Legacy/);
   assert.match(summary, /Art Collector/);
   assert.doesNotMatch(summary, /448,030/);
+});
+
+test("Horise requests stay on a constructed www.horise.com horse page", () => {
+  assert.equal(horiseHorseUrl("Classic Legacy"), "https://www.horise.com/horse/classic-legacy/");
+  assert.equal(horiseUrlAllowed("https://www.horise.com/horse/classic-legacy/"), true);
+  assert.equal(horiseUrlAllowed("https://evil.example/horse/classic-legacy/"), false);
+  assert.equal(horiseUrlAllowed("https://www.horise.com/horse/classic-legacy/?next=https://evil.example"), false);
+  assert.equal(horiseHorseUrl("Classic Legacy/../../etc"), "https://www.horise.com/horse/classic-legacy-etc/");
 });
