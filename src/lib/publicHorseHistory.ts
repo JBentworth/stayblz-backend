@@ -32,6 +32,7 @@ import { horsePageSex, loadHorsePageDetail, type FormFavCareer, type HorsePageSe
 import { chartFromHistoryRace, chartPath, type PublicRaceChart } from "./horsePageChart";
 import { horseEarningsFromStored, loadStoredPublicHorseFacts, ratesFromRecord, type StoredPublicHorseFacts } from "./publicHorseFacts";
 import { remember } from "./freshCache";
+import { lastKnownStartHint, loadPublicHorseProfile, type PublicHorseProfile } from "./publicHorseProfile";
 
 export type RaceStatus = "finished" | "entered" | "scratched";
 export type VideoKind = "race_replay" | "race_clip";
@@ -117,6 +118,8 @@ export type PublicHorseHistory = {
   winRate?: number | null;
   inTheMoneyPct?: number | null;
   facts?: StoredPublicHorseFacts;
+  profile?: PublicHorseProfile | null;
+  profileRefreshing?: boolean;
 };
 
 type Row = Record<string, unknown>;
@@ -722,7 +725,11 @@ async function loadPublicHorseHistoryUncached(code: "gallops" | "harness", name:
       .slice(0, 6)
       .map((row) => ({ date: row.date, track: row.track, raceNumber: row.raceNumber })),
   };
-  const career = await ensureCareerHistory({ horseKey: key, horseName: name, hints, breed: text(racing.horse?.breed) });
+  if (!hints.recentStarts?.length) hints.recentStarts = await lastKnownStartHint(code, name);
+  const [career, horseProfile] = await Promise.all([
+    ensureCareerHistory({ horseKey: key, horseName: name, hints, breed: text(racing.horse?.breed) }),
+    loadPublicHorseProfile(code, name, hints).catch(() => null),
+  ]);
   const careerRows = career.starts.map((start) => careerStartToRace(start, text(racing.horse?.breed)));
   const races = mergeHistoryRows([...stored, ...careerRows]).sort((a, b) => b.date.localeCompare(a.date) || (b.raceNumber ?? 0) - (a.raceNumber ?? 0));
   const sources = [...new Set([...stored.map((row) => row.source), ...career.starts.map((row) => row.source)].filter((value): value is string => !!value))];
@@ -809,6 +816,31 @@ async function loadPublicHorseHistoryUncached(code: "gallops" | "harness", name:
   for (const race of body.races) {
     race.chart = chartFromHistoryRace(code, name, race);
     race.chartPath = chartPath(code, name, race);
+  }
+  if (horseProfile) {
+    body.profile = horseProfile;
+    body.profileRefreshing = horseProfile.refreshing;
+    body.sex = body.sex ?? horsePageSex(horseProfile.sex);
+    body.color = body.color || horseProfile.color;
+    body.age = body.age ?? horseProfile.age;
+    body.foalYear = body.foalYear ?? horseProfile.foalYear;
+    body.sire = body.sire || horseProfile.sire;
+    body.dam = body.dam || horseProfile.dam;
+    body.damSire = body.damSire || horseProfile.damSire;
+    body.trainer = body.trainer || horseProfile.trainer;
+    if (horseProfile.career?.starts && (!body.careerStats || horseProfile.career.starts > body.careerStats.starts)) {
+      body.careerStats = {
+        starts: horseProfile.career.starts,
+        wins: horseProfile.career.wins ?? 0,
+        places: horseProfile.career.places ?? 0,
+        shows: horseProfile.career.shows ?? 0,
+        earnings: horseProfile.career.earnings ?? body.careerStats?.earnings ?? null,
+        source: horseProfile.sources[0] ?? "profile",
+      };
+    } else if (body.careerStats && body.careerStats.earnings == null && horseProfile.career?.earnings != null) {
+      body.careerStats = { ...body.careerStats, earnings: horseProfile.career.earnings };
+    }
+    body.profileRefreshing = horseProfile.refreshing;
   }
   return body;
 }
