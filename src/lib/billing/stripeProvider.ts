@@ -8,8 +8,9 @@ import { sanitizeDisplayName, sanitizeStatementName } from "./statementName";
 /**
  * Stripe as Stayblz's payment processor (provider.ts is the contract; docs/billing-processor-handoff.md the plan).
  *
- * Round 1 = online cards, which includes Apple Pay and Google Pay (Stripe turns a wallet payment into a card).
- * Bank (ACH) payments and card readers are refused in plain words until they're built.
+ * Online cards include Apple Pay and Google Pay (Stripe turns a wallet payment into a card).
+ * Saved US bank accounts can be set up, saved, and charged. ACH stays `processing` until the bank settles.
+ * Card readers are refused in plain words until they're built.
  *
  * How the money moves:
  *  - Stayblz's own sales (plans, featured listings): a normal charge; the money stays with Stayblz.

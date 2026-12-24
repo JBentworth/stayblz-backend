@@ -3,10 +3,9 @@
 For the developer who connects Stayblz Billing to a real payment processor (Stripe Connect is the expected choice).
 Written 2026-12-03. Read `billing.md` first for the money rules; this guide is about the processor part.
 
-**The short version:** everything around the processor is built and tested with the Stayblz test processor. You
-write **one backend object** (`PaymentProvider`, ~300 lines for Stripe) and **one browser component + one function**
-(the processor's hosted card fields and its bank-check step). You don't touch SQL, routes, the schedule, or the
-dialogs. Then you test with the processor's **test keys** until everything below passes, and only then go live.
+**The short version:** Stripe is connected in production (`src/lib/billing/stripeProvider.ts`). The test processor
+is still the default when `BILLING_PROVIDER` is unset. This guide is the original mapping and the "done when"
+checklist. Saved US bank accounts work. Guest ACH on a pay link is a separate gated path. Card readers are not built.
 
 ---
 
