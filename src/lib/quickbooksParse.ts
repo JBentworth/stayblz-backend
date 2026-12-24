@@ -19,10 +19,11 @@ export type QbPreview = {
   schedules: QbSchedule[];
   duplicates: string[];
   ambiguous: string[];
+  skipped: string[];
 };
 
 function emptyPreview(): QbPreview {
-  return { clients: [], horses: [], invoices: [], items: [], payments: [], schedules: [], duplicates: [], ambiguous: [] };
+  return { clients: [], horses: [], invoices: [], items: [], payments: [], schedules: [], duplicates: [], ambiguous: [], skipped: [] };
 }
 
 function cents(value: string) {
@@ -184,10 +185,61 @@ export function parseQuickbooksCsv(raw: string): QbPreview {
   return preview;
 }
 
+function iifIndex(header: string[] | null, name: string, fallback: number) {
+  if (!header) return fallback;
+  const at = header.findIndex((col) => col.replace(/^!/, "").toUpperCase() === name);
+  return at >= 0 ? at : fallback;
+}
+
 export function parseQuickbooksIif(raw: string) {
   const preview = emptyPreview();
+  let trnsHeader: string[] | null = null;
   for (const line of raw.split(/\r?\n/)) {
     const cols = line.split("\t");
+    if (cols[0] === "!TRNS") {
+      trnsHeader = cols;
+      continue;
+    }
+    if (cols[0] === "TRNS") {
+      const type = (cols[iifIndex(trnsHeader, "TRNSTYPE", 2)] || "").trim().toUpperCase();
+      const name = (cols[iifIndex(trnsHeader, "NAME", 5)] || "").trim();
+      const amount = Math.abs(cents(cols[iifIndex(trnsHeader, "AMOUNT", 6)] || ""));
+      const number = (cols[iifIndex(trnsHeader, "DOCNUM", 7)] || "").trim();
+      const date = isoDay(cols[iifIndex(trnsHeader, "DATE", 3)] || "");
+      const id = (cols[iifIndex(trnsHeader, "TRNSID", 1)] || number || `${type}:${preview.invoices.length + preview.payments.length}`).trim();
+      if (type === "INVOICE") {
+        if (!name || amount <= 0) {
+          preview.skipped.push(`invoice:${id || "missing"}`);
+          continue;
+        }
+        preview.invoices.push({
+          externalId: `inv:${id}`,
+          number: number || id,
+          clientName: name.includes(":") ? name.split(":")[0] : name,
+          horseName: name.includes(":") ? name.split(":")[1] : null,
+          issuedOn: date,
+          dueOn: date,
+          totalCents: amount,
+          balanceCents: amount,
+        });
+      } else if (type === "PAYMENT") {
+        if (!name || amount <= 0) {
+          preview.skipped.push(`payment:${id || "missing"}`);
+          continue;
+        }
+        preview.payments.push({
+          externalId: `pay:${id}`,
+          clientName: name.includes(":") ? name.split(":")[0] : name,
+          invoiceNumber: number || null,
+          amountCents: amount,
+          paidOn: date,
+        });
+      } else if (type) {
+        preview.skipped.push(`trns:${type}:${id}`);
+      }
+      continue;
+    }
+    if (cols[0] === "SPL" || cols[0] === "!SPL" || cols[0] === "ENDTRNS" || cols[0] === "!ENDTRNS") continue;
     if (cols[0] === "CUST") {
       const name = (cols[1] || "").trim();
       if (!name) continue;
@@ -211,5 +263,6 @@ export function parseQuickbooksIif(raw: string) {
 export function previewSummary(preview: QbPreview) {
   const outstanding = preview.invoices.reduce((sum, invoice) => sum + invoice.balanceCents, 0);
   const dollars = (outstanding / 100).toLocaleString("en-US", { style: "currency", currency: "USD" });
-  return `I found ${preview.clients.length} clients, ${preview.horses.length} horses, ${dollars} outstanding across ${preview.invoices.length} invoices.`;
+  const skipped = preview.skipped.length ? ` ${preview.skipped.length} unsupported rows were kept in the skipped list.` : "";
+  return `I found ${preview.clients.length} clients, ${preview.horses.length} horses, ${dollars} outstanding across ${preview.invoices.length} invoices.${skipped}`;
 }

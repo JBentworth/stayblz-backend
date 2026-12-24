@@ -4,19 +4,19 @@ Pre-merge parent is the pass-through branch. Hidden unless `FEATURE_BARN_ASSISTA
 
 # Pass-through receipts
 
-Pre-merge parent is the day-rate branch. Hidden unless `FEATURE_BARN_ASSISTANT` is exactly `on`. Migration `migrations/202612290024_barn_passthrough.sql` is not applied by deploy. Pair: `migrations/202612290024_barn_passthrough.down.sql`. After a squash-merge, revert that squash commit. If the migration was applied, run the down file by hand after the code is reverted.
+Pre-merge parent is the day-rate branch. Hidden unless `FEATURE_BARN_ASSISTANT` is exactly `on`. Migration `migrations/202612290026_barn_passthrough.sql` is not applied by deploy. Pair: `migrations/202612290026_barn_passthrough.down.sql`. Actions → "Apply Anna migrations" applies `021` through `026`, or rolls them back in reverse. After a squash-merge, revert that squash commit. If the migration was applied, run that workflow with `direction=rollback` after the code is reverted.
 
 # Day-rate billing
 
-Pre-merge parent is the QuickBooks import branch. Hidden unless `FEATURE_BARN_ASSISTANT` is exactly `on`. Migration `migrations/202612290023_barn_day_rates.sql` is not applied by deploy. Pair: `migrations/202612290023_barn_day_rates.down.sql`. After a squash-merge, revert that squash commit. If the migration was applied, run the down file by hand after the code is reverted.
+Pre-merge parent is the QuickBooks import branch. Hidden unless `FEATURE_BARN_ASSISTANT` is exactly `on`. Migration `migrations/202612290025_barn_day_rates.sql` is not applied by deploy. Pair: `migrations/202612290025_barn_day_rates.down.sql`. Actions → "Apply Anna migrations" applies `021` through `025`, or rolls them back in reverse. After a squash-merge, revert that squash commit. If the migration was applied, run that workflow with `direction=rollback` after the code is reverted.
 
 # QuickBooks import
 
-Pre-merge parent is the Anna setup branch. Flag `FEATURE_QUICKBOOKS_IMPORT` stays off. Migration `migrations/202612290022_quickbooks_import.sql` is not applied by deploy. Pair: `migrations/202612290022_quickbooks_import.down.sql`. After a squash-merge, revert that squash commit. If the migration was applied, run the down file by hand after the code is reverted.
+Pre-merge parent is the Anna setup branch. Flag `FEATURE_QUICKBOOKS_IMPORT` stays off. Migration `migrations/202612290024_quickbooks_import.sql` is not applied by deploy. Pair: `migrations/202612290024_quickbooks_import.down.sql`. Actions → "Apply Anna migrations" applies `021` through `024`, or rolls them back in reverse. After a squash-merge, revert that squash commit. If the migration was applied, run that workflow with `direction=rollback` after the code is reverted.
 
 # Anna barn setup
 
-Migration `migrations/202612290023_barn_assistant_setup.sql` is not applied by deploy. Pair: `migrations/202612290023_barn_assistant_setup.down.sql`. After a squash-merge, revert that squash commit. If the migration was applied, run the down file by hand after the code is reverted.
+Migration `migrations/202612290023_barn_assistant_setup.sql` is not applied by deploy. Pair: `migrations/202612290023_barn_assistant_setup.down.sql`. Actions → "Apply Anna migrations" applies `021` through `023`, or rolls them back in reverse. After a squash-merge, revert that squash commit. If the migration was applied, run that workflow with `direction=rollback` after the code is reverted.
 
 # Anna pricing and partner-share copy
 
@@ -32,9 +32,9 @@ Pre-merge parent is the Anna core branch. Migration `migrations/202612290022_bar
 
 # Anna Barn Office assistant
 
-Pre-merge `main` is `a449dd9cce5f1777fe7d5d3f5f8f3f65dd0e2c45`. Anna stays off unless `FEATURE_BARN_ASSISTANT` is exactly `on`. Migration `migrations/202612290021_barn_assistant.sql` is not applied by deploy. Pair: `migrations/202612290021_barn_assistant.down.sql`. Actions → "Apply Anna migrations" can apply or roll back that file by hand. Adding the workflow does not change the database. Do not apply it until asked.
+Pre-merge `main` is `5be107daa0350532c621c150a19becd9085dd4c2`. Anna stays off unless `FEATURE_BARN_ASSISTANT` is exactly `on`. Migration `migrations/202612290021_barn_assistant.sql` is not applied by deploy. Pair: `migrations/202612290021_barn_assistant.down.sql`. Actions → "Apply Anna migrations" can apply or roll back that file by hand. Adding the workflow does not change the database. Do not apply it until asked.
 
-To roll this back, revert the squash-merge, or deploy `a449dd9cce5f1777fe7d5d3f5f8f3f65dd0e2c45`. If the migration was applied, run the same workflow with `direction=rollback` after the code is reverted. Leave the flag off.
+To roll this back, revert the squash-merge, or deploy `5be107daa0350532c621c150a19becd9085dd4c2`. If the migration was applied, run the same workflow with `direction=rollback` after the code is reverted. Leave the flag off.
 
 # Meetings load timeout
 

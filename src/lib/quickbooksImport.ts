@@ -12,6 +12,7 @@ import { categoryForItem, isoDay, parseQuickbooksCsv, parseQuickbooksGrid, parse
 import { readSpreadsheet } from "./auction/xls";
 import { siteOrigin } from "./site";
 import { denverToday } from "./collectionsMath";
+import { payInvoice } from "./billing/engine";
 
 const AUTH = "https://appcenter.intuit.com/connect/oauth2";
 const TOKEN = "https://oauth.platform.intuit.com/oauth2/v1/tokens/bearer";
@@ -58,6 +59,7 @@ export async function startQuickbooksConnect(stableId: string, userId: string) {
 }
 
 async function exchangeCode(code: string) {
+  if (!quickbooksConfigured()) throw new BillingError(503, "quickbooks_unavailable", "QuickBooks isn't set up on this server yet.");
   const basic = Buffer.from(`${process.env.QUICKBOOKS_CLIENT_ID!.trim()}:${process.env.QUICKBOOKS_CLIENT_SECRET!.trim()}`).toString("base64");
   const body = new URLSearchParams({ grant_type: "authorization_code", code, redirect_uri: redirectUri() });
   const response = await fetch(TOKEN, {
@@ -69,9 +71,15 @@ async function exchangeCode(code: string) {
   return (await response.json()) as { access_token?: string; refresh_token?: string; expires_in?: number };
 }
 
-export async function finishQuickbooksConnect(stableId: string, userId: string, code: string, state: string, realmId: string) {
-  const { data } = await supabase.from("quickbooks_oauth_states").select("*").eq("state", state).eq("stable_id", stableId).eq("user_id", userId).maybeSingle();
+export async function finishQuickbooksConnect(userId: string, code: string, state: string, realmId: string) {
+  const { data } = await supabase.from("quickbooks_oauth_states").delete().eq("state", state).select("*").maybeSingle();
   if (!data || Date.parse(String(data.expires_at)) < Date.now()) throw new BillingError(400, "quickbooks_state", "That QuickBooks connection expired. Start again.");
+  if (String(data.user_id) !== userId) throw new BillingError(403, "quickbooks_state", "That QuickBooks connection belongs to another sign-in.");
+  const stableId = String(data.stable_id);
+  const { data: member } = await supabase.from("stable_memberships").select("role").eq("stable_id", stableId).eq("user_id", userId).maybeSingle();
+  if (!member || !["owner", "manager"].includes(String(member.role))) {
+    throw new BillingError(403, "billing_staff_only", "Only this stable's owner and managers can connect QuickBooks.");
+  }
   const tokens = await exchangeCode(code);
   if (!tokens.access_token || !tokens.refresh_token) throw new BillingError(502, "quickbooks_oauth", "QuickBooks did not return tokens.");
   const { error } = await supabase.from("quickbooks_connections").upsert({
@@ -84,8 +92,7 @@ export async function finishQuickbooksConnect(stableId: string, userId: string, 
     updated_at: new Date().toISOString(),
   });
   if (error) throw error;
-  await supabase.from("quickbooks_oauth_states").delete().eq("state", state);
-  return { connected: true };
+  return { connected: true, stableId };
 }
 
 async function refreshIfNeeded(stableId: string) {
@@ -128,7 +135,7 @@ export async function previewFromQuickbooks(stableId: string): Promise<QbPreview
   const items = await qboQuery(stableId, "select * from Item maxresults 1000");
   const payments = await qboQuery(stableId, "select * from Payment maxresults 1000").catch(() => ({ QueryResponse: {} as Record<string, unknown> }));
   const recurring = await qboQuery(stableId, "select * from RecurringTransaction maxresults 1000").catch(() => ({ QueryResponse: {} as Record<string, unknown> }));
-  const preview: QbPreview = { clients: [], horses: [], invoices: [], items: [], payments: [], schedules: [], duplicates: [], ambiguous: [] };
+  const preview: QbPreview = { clients: [], horses: [], invoices: [], items: [], payments: [], schedules: [], duplicates: [], ambiguous: [], skipped: [] };
   for (const row of ((customers.QueryResponse?.Customer as Record<string, unknown>[]) ?? [])) {
     const name = text(row.DisplayName) || text(row.FullyQualifiedName);
     const parent = row.ParentRef && typeof row.ParentRef === "object" ? text((row.ParentRef as { name?: string }).name) : "";
@@ -336,7 +343,6 @@ export async function applyImport(stableId: string, userId: string, batchId: str
     const { data: existing } = await supabase.from("quickbooks_import_rows").select("local_id").eq("stable_id", stableId).eq("kind", "invoice").eq("external_id", invoice.externalId).maybeSingle();
     if (existing?.local_id) continue;
     const clientId = clientIds.get(invoice.clientName.toLowerCase()) ?? null;
-    const paid = Math.max(0, invoice.totalCents - invoice.balanceCents);
     const inserted = await supabase.from("billing_invoices").insert({
       issuer: "stable",
       stable_id: stableId,
@@ -347,7 +353,7 @@ export async function applyImport(stableId: string, userId: string, batchId: str
       number: invoice.number.slice(0, 40),
       subtotal_cents: invoice.totalCents,
       total_cents: invoice.totalCents,
-      amount_paid_cents: paid,
+      amount_paid_cents: 0,
       due_on: isoDay(invoice.dueOn),
       issued_at: isoDay(invoice.issuedOn) ? `${isoDay(invoice.issuedOn)}T12:00:00.000Z` : null,
       memo: "Imported from QuickBooks. Not sent.",
@@ -382,27 +388,26 @@ export async function applyImport(stableId: string, userId: string, batchId: str
       invoiceId = invoice?.id ? String(invoice.id) : null;
     }
     if (!invoiceId) continue;
-    const inserted = await supabase.from("billing_payments").insert({
-      invoice_id: invoiceId,
-      stable_id: stableId,
+    const { data: merchant } = await supabase.from("billing_merchants").select("test").eq("stable_id", stableId).maybeSingle();
+    const { data: settings } = await supabase.from("billing_settings").select("mode").eq("id", true).maybeSingle();
+    const testMode = merchant ? merchant.test === true : settings?.mode !== "live";
+    const key = `qb-${payment.externalId}`.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 120).padEnd(8, "0");
+    const recorded = await payInvoice({
+      invoiceId,
+      payerId: null,
+      actorId: userId,
       channel: "offline",
-      offline_kind: "other",
-      reference: "QuickBooks import",
-      amount_cents: payment.amountCents,
-      status: "succeeded",
-      provider: "offline",
-      test: true,
-      idempotency_key: `qb-${payment.externalId}`.slice(0, 120),
-      created_by: userId,
-      finished_at: payment.paidOn ? `${payment.paidOn}T12:00:00.000Z` : new Date().toISOString(),
-    }).select("id").single();
-    if (inserted.data?.id) {
+      method: { kind: "offline", offlineKind: "other", reference: "QuickBooks import", amountCents: payment.amountCents },
+      key,
+    });
+    if (recorded.payment?.id) {
+      await supabase.from("billing_payments").update({ test: testMode }).eq("id", recorded.payment.id).eq("stable_id", stableId);
       await supabase.from("quickbooks_import_rows").upsert({
         batch_id: batchId,
         stable_id: stableId,
         kind: "payment",
         external_id: payment.externalId,
-        local_id: inserted.data.id,
+        local_id: recorded.payment.id,
         payload: payment,
       }, { onConflict: "stable_id,kind,external_id" });
     }
@@ -411,7 +416,8 @@ export async function applyImport(stableId: string, userId: string, batchId: str
   return { ok: true, alreadyImported: false };
 }
 
-export async function undoImport(stableId: string, batchId: string) {
+export async function undoImport(stableId: string, batchId: string, confirmed: boolean) {
+  if (!confirmed) throw new BillingError(400, "confirm_required", "Confirm undo before removing an imported QuickBooks batch.");
   const { data: batch } = await supabase.from("quickbooks_import_batches").select("*").eq("id", batchId).eq("stable_id", stableId).maybeSingle();
   if (!batch) throw new BillingError(404, "not_found", "That import wasn't found.");
   const { data: rows } = await supabase.from("quickbooks_import_rows").select("kind,local_id").eq("batch_id", batchId).eq("stable_id", stableId);

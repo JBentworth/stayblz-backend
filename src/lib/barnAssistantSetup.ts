@@ -328,7 +328,7 @@ export async function applySetup(stableId: string, userId: string, draft: SetupD
       ? await supabase.from("billing_merchants").update(row).eq("stable_id", stableId)
       : await supabase.from("billing_merchants").insert({
           ...row,
-          status: "pending",
+          status: "active",
           charges_enabled: false,
           payouts_enabled: false,
           terms_accepted_at: new Date().toISOString(),
@@ -457,10 +457,30 @@ export async function stripeHandoff(stableId: string) {
   }
 }
 
+function sameText(left: string, right: string) {
+  return left.trim().toLowerCase() === right.trim().toLowerCase();
+}
+
 export async function inviteDraftClients(stableId: string, userId: string, draft: SetupDraft) {
   const sent: { name: string; ok: boolean; note: string }[] = [];
+  const wanted = Array.isArray(draft?.clients) ? draft.clients : [];
+  if (!wanted.length) return { sent, draft };
   const { data: clients } = await supabase.from("billing_clients").select("id,name,email,phone").eq("stable_id", stableId).eq("archived", false);
-  for (const client of clients ?? []) {
+  const rows = clients ?? [];
+  const invited = new Set<string>();
+  for (const target of wanted) {
+    const email = text(target.email).toLowerCase();
+    const name = text(target.name);
+    const client = rows.find((row) => {
+      if (invited.has(String(row.id))) return false;
+      if (email) return sameText(text(row.email), email);
+      return !!name && sameText(text(row.name), name);
+    });
+    if (!client) {
+      sent.push({ name: name || email, ok: false, note: "That client from the review card was not found in this barn." });
+      continue;
+    }
+    invited.add(String(client.id));
     const result = await createClientInvite({
       stableId,
       clientId: String(client.id),
