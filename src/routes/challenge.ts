@@ -1,9 +1,14 @@
-import { Router } from "express";
+import express, { Router } from "express";
 import { requireAuth, requireRole, type AuthenticatedRequest } from "../middleware/auth";
 import { asyncRoute } from "../middleware/asyncRoute";
 import { ChallengeUnavailable } from "../lib/challenge/config";
 import { loadLeaderboard, loadPoolSummary } from "../lib/challenge/ranking";
-import { stubNominate } from "../lib/challenge/nominate";
+import { nominateChallenge, handleChallengeStripeEvent } from "../lib/challenge/payments";
+import { loadSlotScarcity } from "../lib/challenge/slots";
+import { loadPayoutLedger } from "../lib/challenge/ledger";
+import { priorRaceDate, syncEquibaseNight } from "../lib/challenge/sync";
+import { lockAndDisburse } from "../lib/challenge/lock";
+import { utahToday } from "../lib/appTime";
 
 const router = Router();
 const UNAVAILABLE = { error: "The Supreme Q Racing Challenge is unavailable.", code: "challenge_unavailable" };
@@ -40,18 +45,27 @@ router.get(
   }),
 );
 
-router.post(
-  "/nominate",
+router.get(
+  "/slots",
+  asyncRoute(async (_req, res) => {
+    try {
+      res.json(await loadSlotScarcity());
+    } catch (error) {
+      if (fail(error, res)) return;
+      res.status(503).json(UNAVAILABLE);
+    }
+  }),
+);
+
+router.get(
+  "/payout-ledger",
   requireAuth,
   asyncRoute(async (req, res) => {
     try {
       const user = (req as AuthenticatedRequest).user;
-      const result = await stubNominate(user.id, (req.body ?? {}) as Record<string, unknown>);
-      if ("error" in result) {
-        res.status(Number(result.status)).json({ error: result.error, code: result.code });
-        return;
-      }
-      res.status(201).json(result);
+      const quarter = typeof req.query.quarter === "string" ? req.query.quarter : undefined;
+      const horseId = typeof req.query.horseId === "string" ? req.query.horseId : undefined;
+      res.json(await loadPayoutLedger(user.id, quarter, horseId));
     } catch (error) {
       if (fail(error, res)) return;
       throw error;
@@ -60,16 +74,51 @@ router.post(
 );
 
 router.post(
+  "/nominate",
+  requireAuth,
+  asyncRoute(async (req, res) => {
+    try {
+      const user = (req as AuthenticatedRequest).user;
+      const result = await nominateChallenge(user.id, (req.body ?? {}) as Record<string, unknown>);
+      if ("error" in result) {
+        res.status(Number(result.status)).json({ error: result.error, code: result.code });
+        return;
+      }
+      res.status(result.waitlisted ? 202 : 201).json(result);
+    } catch (error) {
+      if (fail(error, res)) return;
+      throw error;
+    }
+  }),
+);
+
+router.post(
+  "/webhook",
+  express.raw({ type: () => true, limit: "256kb" }),
+  asyncRoute(async (req, res) => {
+    const raw = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+    const signature = String(req.headers["stripe-signature"] ?? "");
+    const handled = await handleChallengeStripeEvent(raw, signature);
+    if (!handled.ok) {
+      res.status(400).json({ error: "Invalid webhook." });
+      return;
+    }
+    res.json({ received: true });
+  }),
+);
+
+router.post(
   "/cron/equibase-sync",
   requireAuth,
   requireRole("admin"),
-  asyncRoute(async (_req, res) => {
-    res.status(501).json({
-      stub: true,
-      stage: 4,
-      endpoint: "POST /api/challenge/cron/equibase-sync",
-      message: "Nightly Equibase sync is a Stage 4 stub. No race results were fetched.",
-    });
+  asyncRoute(async (req, res) => {
+    try {
+      const raceDate = typeof req.body?.raceDate === "string" ? req.body.raceDate : priorRaceDate(utahToday());
+      res.json(await syncEquibaseNight(raceDate));
+    } catch (error) {
+      if (fail(error, res)) return;
+      throw error;
+    }
   }),
 );
 
@@ -77,13 +126,19 @@ router.post(
   "/quarter/lock-and-disburse",
   requireAuth,
   requireRole("admin"),
-  asyncRoute(async (_req, res) => {
-    res.status(501).json({
-      stub: true,
-      stage: 4,
-      endpoint: "POST /api/challenge/quarter/lock-and-disburse",
-      message: "Quarter lock and Stripe Connect disbursement is a Stage 4 stub. No payouts were sent.",
-    });
+  asyncRoute(async (req, res) => {
+    try {
+      const quarter = typeof req.body?.quarter === "string" ? req.body.quarter : undefined;
+      const result = await lockAndDisburse(quarter);
+      if ("error" in result) {
+        res.status(Number(result.status)).json({ error: result.error, code: result.code });
+        return;
+      }
+      res.json(result);
+    } catch (error) {
+      if (fail(error, res)) return;
+      throw error;
+    }
   }),
 );
 
