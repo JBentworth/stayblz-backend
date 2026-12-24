@@ -190,6 +190,37 @@ test("lookup uses a known recent start and does not keep a profile whose pedigre
   }
 });
 
+test("a future entry date is skipped so the last finished start can still match", async () => {
+  const pages = {
+    "https://www.sportinglife.com/racing/results/2026-12-18": dayHtml,
+    [sportingLifeResultUrl("2026-12-18", "Oaklawn Park", 954695, "Race 10 - Claiming")]: resultHtml,
+    "https://www.sportinglife.com/racing/profiles/horse/1072842": profileHtml,
+  };
+  const seen = [];
+  setSportingLifeFetch(async (url) => {
+    seen.push(String(url));
+    const html = pages[String(url)];
+    if (!html) return new Response("missing", { status: 404 });
+    return new Response(html, { status: 200, headers: { "Content-Type": "text/html" } });
+  });
+  try {
+    const found = await lookupSportingLifeHorse({
+      name: "Chiringo",
+      sire: "Bolt Doro",
+      dam: "Street Love",
+      trainer: "Genaro Garcia",
+      recentStarts: [
+        { date: "2099-12-26", track: null, raceNumber: null },
+        { date: "2026-12-18", track: "Oaklawn Park", raceNumber: 10 },
+      ],
+    });
+    assert.equal(found.sourceHorseId, "1072842");
+    assert.equal(seen.some((url) => url.includes("2099-12-26")), false);
+  } finally {
+    setSportingLifeFetch(null);
+  }
+});
+
 test("a date-only lookup still finds a horse after the first 80 races on the card", async () => {
   const filler = Array.from({ length: 90 }, (_, index) => ({
     race_summary_reference: { id: 800000 + index },

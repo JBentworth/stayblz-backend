@@ -319,18 +319,23 @@ export async function lastKnownStartHint(code: string, name: string): Promise<Ca
   const key = horseKey(name, code);
   const stored = await quiet<Row>(() => supabase.from("formfav_horses").select("last_date").eq("horse_key", key).maybeSingle());
   const last = text(stored?.last_date, 10);
-  if (last && /^\d{4}-\d{2}-\d{2}$/.test(last)) return [{ date: last, track: null, raceNumber: null }];
+  // An upcoming entry is stored as last_date. That card has no result to match.
+  if (last && pastOrToday(last)) return [{ date: last, track: null, raceNumber: null }];
   if (process.env.NODE_ENV === "test") return [];
   try {
     const found = await search("runner", name, code === "harness" ? "harness" : "gallops");
     const hits = (found.results ?? []).filter((row) => namesAgree(String(row.name ?? ""), name));
     const pick = hits.length === 1 ? hits[0] : hits.sort((a, b) => (b.totalStarts ?? 0) - (a.totalStarts ?? 0))[0];
     const date = text(pick?.lastRaceDate, 10);
-    if (date && /^\d{4}-\d{2}-\d{2}$/.test(date)) return [{ date, track: null, raceNumber: null }];
+    if (date && pastOrToday(date)) return [{ date, track: null, raceNumber: null }];
   } catch {
     return [];
   }
   return [];
+}
+
+function pastOrToday(date: string) {
+  return /^\d{4}-\d{2}-\d{2}$/.test(date) && date <= new Date().toISOString().slice(0, 10);
 }
 
 function workoutsFromFormFav(fav: Row | null): ProfileWorkout[] {
