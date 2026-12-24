@@ -153,6 +153,13 @@ test("only an admin can post an unclaimed stallion, and nobody is shown as the o
   r = await call(admin, "/api/stallions/unclaimed", { body: unclaimedBody({ name: "Second Horse", registration: "QH-200", pedigree: { s: "Dash", d: "Mare" } }) });
   assert.equal(r.status, 201, JSON.stringify(r.data));
   second = r.data.stallion;
+  const beforeName = hero.name;
+  const classified = await call(admin, "/api/stallions/discipline", { body: { rows: [{ stallionId: hero.id, discipline: "barrel" }] } });
+  assert.equal(classified.status, 200, JSON.stringify(classified.data));
+  const after = await call(null, `/api/public/stallions/${hero.id}`);
+  assert.equal(after.data.stallion.discipline, "barrel");
+  assert.equal(after.data.stallion.name, beforeName);
+  assert.equal((await call(owner, "/api/stallions/discipline", { body: { rows: [{ stallionId: hero.id, discipline: "racing" }] } })).status, 403);
   assert.equal(second.farmContact.id, hero.farmContact.id, "both horses stand at the one farm");
 
   const mine = await call(admin, "/api/stallions/mine");

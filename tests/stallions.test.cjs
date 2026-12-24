@@ -168,6 +168,19 @@ test("guests browse the directory; filters and sorts work", async () => {
   assert.deepEqual(names(await search(null, "breed=unicorn")).length, 2, "an unknown filter is ignored, not an error");
 });
 
+test("Quarter Horse discipline filters the directory and a blank split stays in Racing", async () => {
+  assert.equal(sprinter.discipline, "", "a listing without a discipline stays blank");
+  assert.deepEqual(names(await search(null, "breed=quarter_horse&discipline=racing")), ["Quick Sprinter"]);
+  assert.deepEqual(names(await search(null, "breed=quarter_horse&discipline=barrel")), []);
+  const set = await db.query("update stallions set discipline='barrel' where id=$1 returning discipline", [sprinter.id]);
+  assert.equal(set.rows[0].discipline, "barrel");
+  assert.deepEqual(names(await search(null, "breed=quarter_horse&discipline=racing")), []);
+  assert.deepEqual(names(await search(null, "breed=quarter_horse&discipline=barrel")), ["Quick Sprinter"]);
+  const card = (await search(null, "breed=quarter_horse&discipline=barrel")).data.stallions[0];
+  assert.equal(card.discipline, "barrel");
+  await db.query("update stallions set discipline='' where id=$1", [sprinter.id]);
+});
+
 test("saves: signed in only; counted on cards; the 'saved' filter shows your shortlist", async () => {
   assert.equal((await call(null, `/api/stallions/${ledger.id}/save`, { body: { on: true } })).status, 401);
   let r = await call(breeder, `/api/stallions/${ledger.id}/save`, { body: { on: true } });
