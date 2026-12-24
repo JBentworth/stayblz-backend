@@ -65,6 +65,7 @@ export interface PayResult {
   invoice: InvoiceJson;
   paid: boolean;
   replayed?: boolean;
+  already?: boolean;
   action?: PaymentAction;
 }
 
@@ -329,7 +330,8 @@ export async function payInvoice(opts: {
   }
   const result = await finishPayment(context.paymentId, outcome);
   // The payer sees a failure on screen; an automatic attempt schedules its retry before the sweep moves on.
-  if (result.payment.status === "succeeded") void announcePaid(result).catch(() => undefined);
+  // A webhook or the schedule may already have finished this payment; announce only the first time.
+  if (result.payment.status === "succeeded" && !result.already) void announcePaid(result).catch(() => undefined);
   else if (result.payment.status === "failed" && opts.auto) await afterFailure(context.invoiceId, result.payment.failureCode, true).catch(() => undefined);
   return result;
 }
