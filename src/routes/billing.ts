@@ -8,6 +8,7 @@ import { paymentProvider } from "../lib/billing/provider";
 import { canPayOnline, checkPayment, defaultPaymentMethodId, ensureCustomer, hasActivePaymentMethod, payInvoice, purchase, requirePaymentMethodOnFile, savedMethod, subscribe, subscriptionJson, type PaymentAction, type PaymentJson } from "../lib/billing/engine";
 import * as input from "../lib/billing/input";
 import { forgetBeforeAnswer } from "../lib/userCache";
+import ownerAnnaRoutes from "./ownerAnna";
 
 /**
  * Your Billing (signed in): plans, cards and bank accounts, invoices and receipts, bills from stables, autopay.
@@ -29,6 +30,7 @@ router.use((req, res, next) => {
   next();
 });
 
+router.use("/anna", ownerAnnaRoutes);
 const me = (req: Request) => (req as AuthenticatedRequest).user;
 const perUser = (req: Request) => (req as Partial<AuthenticatedRequest>).user?.id ?? null;
 // Card-testing guard: adding cards and paying are limited per person.
