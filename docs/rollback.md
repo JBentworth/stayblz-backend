@@ -1,3 +1,7 @@
+# Meetings country filter
+
+Pre-merge `main` is `05cd853ca7afa7164eb1e64215801fb83ad8b85f`. `GET /api/stayblz-data/formfav/meetings?countries=ca` returns only Canada meetings. No migration.
+
 # Your horses 30-day record
 
 Pre-merge `main` is `8e66a7dc66491d3da6b935e091e2214b7b3090d7`. History runs inside the 30-day window count on the dashboard record. No migration.
