@@ -1,3 +1,9 @@
+# Public horse cold load
+
+Pre-merge `main` is `5be107daa0350532c621c150a19becd9085dd4c2`. Uncached `GET /api/public/horses/:id/share` and `GET /api/public/racing-horses/history` return stored starts, facts, and claim rows without waiting on Sporting Life, FormFav, profile fill, or posted-result warm-up. Background fill still sets `historyRefreshing` and `profileRefreshing`. No migration. pm2 stays fork mode with 1 instance.
+
+To roll this back, deploy `5be107daa0350532c621c150a19becd9085dd4c2`.
+
 # Meetings load timeout
 
 Pre-merge `main` is `a449dd9cce5f1777fe7d5d3f5f8f3f65dd0e2c45`. `GET /api/stayblz-data/formfav/meetings` reads stored catalog and archive meetings in a few queries, returns that copy if a live refresh is still running after 6s, and keeps purse fill and entries-ahead inside a short budget. `GET /people` still answers while the index is building. No migration. pm2 stays fork mode with 1 instance.

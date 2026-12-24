@@ -24,6 +24,7 @@ import {
   horseCardHtml,
   horseShareUrl,
   publicHorse,
+  publicHorseRaceRef,
   publicRaceByName,
   SHARE_NETWORKS,
   type HorseCard,
@@ -65,6 +66,25 @@ function sourceOf(req: Request) {
 
 function viewerOf(req: Request) {
   return (req as AuthenticatedRequest).user?.id ?? null;
+}
+
+const SHARE_CLAIM_MS = 800;
+
+function withBudget<T>(work: Promise<T>, ms: number): Promise<T | null> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(() => resolve(null), ms);
+    timer.unref?.();
+    work.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      () => {
+        clearTimeout(timer);
+        resolve(null);
+      },
+    );
+  });
 }
 
 function applyHistoryToShare(body: Record<string, unknown>, history: PublicHorseHistory | null) {
@@ -141,16 +161,23 @@ router.get(
   shareAuthLimit,
   optionalAuth,
   asyncRoute(async (req, res) => {
+    const raceRef = publicHorseRaceRef(req.params.id);
+    const historyWait =
+      raceRef && horsePageHistory1223On()
+        ? loadPublicHorseHistory(raceRef.code, raceRef.name).catch(() => null)
+        : Promise.resolve(null);
     const loaded = await publicHorse(req.params.id, refOf(req), viewerOf(req));
     if (!loaded) return missing(res);
     const raceData = loaded.source === "race_data" && loaded.formfavCode && loaded.name;
     const [history, value] = await Promise.all([
       raceData && horsePageHistory1223On()
-        ? loadPublicHorseHistory(loaded.formfavCode!, loaded.name).catch(() => null)
+        ? raceRef && raceRef.code === loaded.formfavCode && raceRef.name.toLowerCase() === loaded.name.toLowerCase()
+          ? historyWait
+          : loadPublicHorseHistory(loaded.formfavCode!, loaded.name).catch(() => null)
         : Promise.resolve(null),
-      loadClaimValueProfile({ horseId: req.params.id, horseName: loaded.name }).catch(() => null),
+      withBudget(loadClaimValueProfile({ horseId: req.params.id, horseName: loaded.name }).catch(() => null), SHARE_CLAIM_MS),
     ]);
-    const filled = loaded.source === "race_data" ? await fillRaceDataHeader(loaded, history ?? undefined) : { card: loaded, photo: null };
+    const filled = loaded.source === "race_data" ? await fillRaceDataHeader(loaded, history) : { card: loaded, photo: null };
     const card = filled.card;
     res.set("Cache-Control", viewerOf(req) ? "private, max-age=60" : "public, max-age=60, stale-while-revalidate=300");
     const body = cardJson(card, refOf(req)) as Record<string, unknown>;
@@ -256,13 +283,14 @@ export const racingHorseShare = [
   asyncRoute(async (req: Request, res: Response) => {
     const code = typeof req.query.code === "string" ? req.query.code : "";
     const name = typeof req.query.name === "string" ? req.query.name : "";
+    const historyWait =
+      horsePageHistory1223On() && code.trim() && name.trim()
+        ? loadPublicHorseHistory(code, name).catch(() => null)
+        : Promise.resolve(null);
     const loaded = await publicRaceByName(code, name, refOf(req), viewerOf(req));
     if (!loaded) return missing(res);
-    const history =
-      horsePageHistory1223On() && loaded.formfavCode && loaded.name
-        ? await loadPublicHorseHistory(loaded.formfavCode, loaded.name).catch(() => null)
-        : null;
-    const filled = await fillRaceDataHeader(loaded, history ?? undefined);
+    const history = loaded.formfavCode && loaded.name ? await historyWait : null;
+    const filled = await fillRaceDataHeader(loaded, history);
     res.set("Cache-Control", viewerOf(req) ? "private, max-age=60" : "public, max-age=60, stale-while-revalidate=300");
     const body = cardJson(filled.card, refOf(req)) as Record<string, unknown>;
     body.photo = filled.photo;

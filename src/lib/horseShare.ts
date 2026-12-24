@@ -536,6 +536,19 @@ export function publicHorseName(id: string): string | null {
   return parseRaceKey(raw)?.name ?? null;
 }
 
+/** Race-data code and name from a public id, when the id itself carries them. */
+export function publicHorseRaceRef(id: string): { code: "gallops" | "harness"; name: string } | null {
+  const raw = decodeURIComponentSafe(id).trim();
+  if (raw.startsWith("ff_")) {
+    const body = readToken<RaceToken>(raw.slice(3));
+    const name = text(body?.name, 100);
+    if (!body || !name) return null;
+    return { code: body.code === "harness" ? "harness" : "gallops", name };
+  }
+  const race = parseRaceKey(raw);
+  return race ? { code: race.code, name: race.name } : null;
+}
+
 /** The public card, or null when this id is not a horse Stayblz can show. */
 export async function publicHorse(id: string, ref?: string | null, viewer?: string | null): Promise<HorseCard | null> {
   const by = await sharedBy(ref);

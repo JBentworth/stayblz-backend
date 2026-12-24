@@ -357,30 +357,40 @@ async function liveUpcomingStart(horseName: string): Promise<LiveStart | null> {
       .gte("race_date", today)
       .limit(40);
     if (!entries.error) {
-      for (const row of entries.data ?? []) {
-        if (row.scratched === true) continue;
+      const upcoming = (entries.data ?? []).flatMap((row) => {
+        if (row.scratched === true) return [];
         const raceDate = String(row.race_date ?? "").slice(0, 10);
         const slug = String(row.slug ?? "");
         const raceNumber = Number(row.race_number);
-        if (!/^\d{4}-\d{2}-\d{2}$/.test(raceDate) || !slug) continue;
-        const card = await supabase
-          .from("formfav_cards")
-          .select("track,claiming,race_class,race_name,conditions,start_time,slug")
-          .eq("race_date", raceDate)
-          .eq("slug", slug)
-          .eq("race_number", raceNumber)
-          .limit(1);
-        const race = card.data?.[0];
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(raceDate) || !slug) return [];
+        return [{ raceDate, slug, raceNumber }];
+      });
+      const dates = [...new Set(upcoming.map((row) => row.raceDate))];
+      const cards = dates.length
+        ? await supabase
+            .from("formfav_cards")
+            .select("track,claiming,race_class,race_name,conditions,start_time,slug,race_date,race_number")
+            .in("race_date", dates)
+            .limit(400)
+        : { data: [] as Array<Record<string, unknown>> };
+      const cardByRace = new Map(
+        ((cards.data ?? []) as Array<Record<string, unknown>>).map((card) => [
+          `${String(card.race_date ?? "").slice(0, 10)}|${card.slug}|${card.race_number}`,
+          card,
+        ]),
+      );
+      for (const row of upcoming) {
+        const race = cardByRace.get(`${row.raceDate}|${row.slug}|${row.raceNumber}`);
         const tagged = claimingFromText(race?.claiming, race?.race_class, race?.race_name, race?.conditions)?.price ?? null;
         const digits = String(race?.claiming ?? "").replace(/[^0-9]/g, "");
         const price = tagged ?? (digits ? Number(digits) : null);
         found.push({
-          raceDate,
-          trackName: String(race?.track ?? slug),
-          raceNumber: Number.isInteger(raceNumber) ? raceNumber : null,
+          raceDate: row.raceDate,
+          trackName: String(race?.track ?? row.slug),
+          raceNumber: Number.isInteger(row.raceNumber) ? row.raceNumber : null,
           claimingPrice: price != null && price > 0 ? price : null,
           postTime: typeof race?.start_time === "string" ? race.start_time : null,
-          trackSlug: slug,
+          trackSlug: row.slug,
         });
       }
     }
@@ -414,7 +424,7 @@ async function liveUpcomingStart(horseName: string): Promise<LiveStart | null> {
   } catch {
     // Entries ahead is optional.
   }
-  await warmPostedResults(today, found.reduce((latest, row) => (row.raceDate > latest ? row.raceDate : latest), today));
+  void warmPostedResults(today, found.reduce((latest, row) => (row.raceDate > latest ? row.raceDate : latest), today)).catch(() => undefined);
   const upcoming = found
     .filter((row) => /^\d{4}-\d{2}-\d{2}$/.test(row.raceDate))
     .filter((row) =>

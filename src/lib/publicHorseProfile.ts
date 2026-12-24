@@ -1,8 +1,8 @@
 /**
  * Stored Thoroughbred / Quarter Horse profile for the public /h/ page.
- * Reads the database first. Sporting Life, PedigreeQuery, FormFav, and stored
- * workouts fill a cache in the background. Equibase is never requested.
- * A field no source published stays null. Nothing is invented.
+ * Reads the database first. Sporting Life, PedigreeQuery, FormFav, Equibase,
+ * and stored workouts fill a cache in the background. A page request does not
+ * wait on that fill. A field no source published stays null. Nothing is invented.
  */
 import { supabase } from "./supabase";
 import { horseKey } from "./formFavIndex";
@@ -328,13 +328,14 @@ async function writeCache(code: "gallops" | "harness", name: string, profile: Pu
   dropFreshPrefix(`horse-history:${code}:${name.toLowerCase()}`);
 }
 
-export async function lastKnownStartHint(code: string, name: string): Promise<CareerLookupHints["recentStarts"]> {
+export async function lastKnownStartHint(code: string, name: string, live = false): Promise<CareerLookupHints["recentStarts"]> {
   const key = horseKey(name, code);
   const stored = await quiet<Row>(() => supabase.from("formfav_horses").select("last_date").eq("horse_key", key).maybeSingle());
   const last = text(stored?.last_date, 10);
   // An upcoming entry is stored as last_date. That card has no result to match.
   if (last && pastOrToday(last)) return [{ date: last, track: null, raceNumber: null }];
-  if (process.env.NODE_ENV === "test") return [];
+  // Page requests stay on the stored date. A live FormFav search can take 8s and belongs in the background fill.
+  if (!live || process.env.NODE_ENV === "test") return [];
   try {
     const found = await search("runner", name, code === "harness" ? "harness" : "gallops");
     const hits = (found.results ?? []).filter((row) => namesAgree(String(row.name ?? ""), name));
@@ -880,7 +881,7 @@ export async function warmPublicHorseProfile(codeRaw: string, nameRaw: string, h
   const cached = await readCache(key);
   if (isFresh(cached)) return;
   const lookupHints: CareerLookupHints = hints ?? { name };
-  if (!lookupHints.recentStarts?.length) lookupHints.recentStarts = await lastKnownStartHint(code, name);
+  if (!lookupHints.recentStarts?.length) lookupHints.recentStarts = await lastKnownStartHint(code, name, true);
   const running = inflight.get(key);
   const work =
     running ??
@@ -924,10 +925,6 @@ export async function loadPublicHorseProfile(codeRaw: string, nameRaw: string, h
     return { ...cached, refreshing: true };
   }
   if (process.env.NODE_ENV === "test") return work;
-  const raced = await Promise.race([
-    work,
-    new Promise<null>((resolve) => setTimeout(() => resolve(null), 1500)),
-  ]);
-  if (raced) return raced;
+  void work;
   return { ...emptyProfile(code, name), refreshing: true };
 }
