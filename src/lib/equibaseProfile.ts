@@ -82,6 +82,7 @@ function plain(html: string) {
     .replace(/<[^>]+>/g, " ")
     .replace(/&nbsp;/gi, " ")
     .replace(/&amp;/gi, "&")
+    .replace(/[|#*_`]+/g, " ")
     .replace(/\s+/g, " ")
     .trim();
 }
