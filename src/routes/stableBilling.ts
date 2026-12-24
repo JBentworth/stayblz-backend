@@ -14,6 +14,7 @@ import * as input from "../lib/billing/input";
 import collectionsRoutes from "./collections";
 import smsBillingRoutes from "./smsBilling";
 import { createClientInvite, decorateClients, type InviteChannel } from "../lib/clientInvites";
+import { sanitizeStatementName, statementNameProblem } from "../lib/billing/statementName";
 
 /**
  * Stable billing ("Barn office"), mounted at /api/workspace/billing behind requireAuth + requireStable.
@@ -99,7 +100,7 @@ router.get(
     const p = paymentProvider();
     res.json({
       merchant,
-      suggested: { legalName: name, statementName: name.slice(0, 22), invoicePrefix: input.prefixFrom(name) },
+      suggested: { legalName: name, statementName: sanitizeStatementName(name).slice(0, 22), invoicePrefix: input.prefixFrom(name) },
       processor: p.publicConfig(),
       // Set up with another processor or mode (e.g. before billing went live): it must be set up again.
       needsNewSetup: !!data && (data.provider !== p.name || data.test !== !p.live),
@@ -142,7 +143,7 @@ router.put(
       business_type: businessType,
       email: input.email(b.email),
       phone: input.text(b.phone, 40, { label: "Phone" }),
-      statement_name: input.text(b.statementName, 22, { required: true, label: "Statement name" }),
+      statement_name: sanitizeStatementName(input.text(b.statementName, 40, { required: true, label: "Statement name" })),
       invoice_prefix: prefix,
       terms_days: termsDays,
       default_memo: input.text(b.defaultMemo, 1000, { label: "Invoice note" }),
@@ -153,14 +154,26 @@ router.put(
       updated_at: now,
     };
     if (row.legal_name.length < 2) throw new BillingError(400, "invalid_input", "Enter the business name.");
-    if (row.statement_name.length < 2) throw new BillingError(400, "invalid_input", "Enter a statement name.");
-    // The stable's account at the processor: made once per processor and mode (again after billing goes live).
+    const statementProblem = statementNameProblem(row.statement_name);
+    if (statementProblem) throw new BillingError(400, "invalid_input", statementProblem);
+    // Stripe recipient accounts require a contact email. The form still labels it optional for invoices.
+    if (!provider.payoutBankInStayblz && !row.email)
+      throw new BillingError(400, "billing_email_required", "Enter an email address. Stripe needs it to set up this stable's payments account.");
+    // Save the business details first. A Stripe refusal must not throw the email and statement name away.
     const sameProcessor = !!current && current.provider === provider.name && current.test === !provider.live;
+    const pending = {
+      ...row,
+      ...(!sameProcessor || !current?.account_ref
+        ? { status: "pending", charges_enabled: false, payouts_enabled: false, provider: provider.name, test: !provider.live }
+        : {}),
+    };
+    const saved = current
+      ? await supabase.from("billing_merchants").update(pending).eq("stable_id", st(req).id)
+      : await supabase.from("billing_merchants").insert({ ...pending, terms_accepted_at: now, terms_accepted_by: me(req).id });
+    if (saved.error) throw saved.error;
+    // The stable's account at the processor: made once per processor and mode (again after billing goes live).
     let account: { account_ref: string; charges_enabled: boolean; payouts_enabled: boolean; requirements: string[]; status: string; provider: string; test: boolean } | null = null;
     if (!sameProcessor || !current?.account_ref) {
-      // Stripe recipient accounts require a contact email. The form still labels it optional for invoices.
-      if (!provider.payoutBankInStayblz && !row.email)
-        throw new BillingError(400, "billing_email_required", "Enter an email address. Stripe needs it to set up this stable's payments account.");
       let made;
       try {
         made = await provider.createMerchant({ stableId: st(req).id, legalName: row.legal_name, businessType, email: row.email, statementName: row.statement_name });
@@ -182,11 +195,9 @@ router.put(
         row.payout = made.state.payout ?? {};
         row.payout_ref = null;
       }
+      const updated = await supabase.from("billing_merchants").update({ ...row, ...account }).eq("stable_id", st(req).id);
+      if (updated.error) throw updated.error;
     }
-    const { error } = current
-      ? await supabase.from("billing_merchants").update({ ...row, ...(account ?? {}) }).eq("stable_id", st(req).id)
-      : await supabase.from("billing_merchants").insert({ ...row, ...(account ?? {}), terms_accepted_at: now, terms_accepted_by: me(req).id });
-    if (error) throw error;
     await rpc(supabase, "billing_event", {
       p_actor: me(req).id,
       p_account: null,
@@ -600,7 +611,13 @@ router.get(
     const status = typeof req.query.status === "string" && ["draft", "open", "paid", "void", "uncollectible", "overdue"].includes(req.query.status) ? req.query.status : null;
     const client = input.isUuid(req.query.clientId) ? req.query.clientId : null;
     const before = typeof req.query.before === "string" && !Number.isNaN(Date.parse(req.query.before)) ? req.query.before : null;
-    res.json({ invoices: await rpc(supabase, "billing_stable_invoices", { p_stable: st(req).id, p_status: status, p_client: client, p_limit: 100, p_before: before }) });
+    const rawLimit = typeof req.query.limit === "string" ? Number(req.query.limit) : 100;
+    const limit = Number.isInteger(rawLimit) ? Math.min(100, Math.max(1, rawLimit)) : 100;
+    const rows = await rpc<InvoiceJson[]>(supabase, "billing_stable_invoices", { p_stable: st(req).id, p_status: status, p_client: client, p_limit: limit + 1, p_before: before });
+    const invoices = (rows ?? []).slice(0, limit);
+    const hasMore = (rows ?? []).length > limit;
+    const nextBefore = hasMore ? invoices[invoices.length - 1]?.createdAt ?? null : null;
+    res.json({ invoices, hasMore, nextBefore, limit });
   }),
 );
 

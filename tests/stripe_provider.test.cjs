@@ -390,9 +390,9 @@ test("a stable's account: Express recipient, Stayblz responsible for losses, man
     display_name: "Bishop Racing LLC",
     contact_email: "office@bishop.test",
     dashboard: "express",
-    identity: { country: "us", entity_type: "company" },
+    identity: { country: "us", entity_type: "company", business_details: { registered_name: "Bishop Racing LLC" } },
     configuration: { recipient: { capabilities: { stripe_balance: { stripe_transfers: { requested: true } } } } },
-    defaults: { currency: "usd", responsibilities: { fees_collector: "application", losses_collector: "application" } },
+    defaults: { currency: "usd", responsibilities: { fees_collector: "application", losses_collector: "application" }, profile: { doing_business_as: "BISHOP RACING" } },
     metadata: { stableId: STABLE },
   });
   assert.match(options.idempotencyKey, new RegExp(`^stayblz-stable-${STABLE}-[0-9a-f]{16}$`));

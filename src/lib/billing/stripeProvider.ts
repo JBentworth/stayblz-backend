@@ -3,12 +3,14 @@ import Stripe from "stripe";
 import { WebhookRejected } from "./errors";
 import { FAILURE_WORDS } from "./testProcessor";
 import type { ChargeOutcome, ChargeRequest, MerchantState, MethodDetails, PaymentProvider, ProviderEvent, RefundOutcome } from "./provider";
+import { sanitizeDisplayName, sanitizeStatementName } from "./statementName";
 
 /**
  * Stripe as Stayblz's payment processor (provider.ts is the contract; docs/billing-processor-handoff.md the plan).
  *
- * Round 1 = online cards, which includes Apple Pay and Google Pay (Stripe turns a wallet payment into a card).
- * Bank (ACH) payments and card readers are refused in plain words until they're built.
+ * Online cards include Apple Pay and Google Pay (Stripe turns a wallet payment into a card).
+ * Saved US bank accounts can be set up, saved, and charged. ACH stays `processing` until the bank settles.
+ * Card readers are refused in plain words until they're built.
  *
  * How the money moves:
  *  - Stayblz's own sales (plans, featured listings): a normal charge; the money stays with Stayblz.
@@ -583,22 +585,34 @@ export function stripeProvider(options: { env?: NodeJS.ProcessEnv; client?: Stri
 
     /* ---- Stables ---- */
 
-    async createMerchant({ stableId, legalName, businessType, email }) {
+    async createMerchant({ stableId, legalName, businessType, email, statementName }) {
       if (!UUID.test(stableId)) throw new Error("not a Stayblz stable id");
       // Recipient accounts require contact_email. Omitting it is a Stripe 400, not an outage.
       if (!email) throw Object.assign(new Error("Stripe needs a contact email to create a stable's payments account"), { code: "contact_email_required", statusCode: 400 });
+      const displayName = sanitizeDisplayName(legalName) || legalName.slice(0, 120);
+      const doingBusinessAs = sanitizeStatementName(statementName) || displayName.slice(0, 22);
       const params: Stripe.V2.Core.AccountCreateParams = {
-        display_name: legalName.slice(0, 120),
+        display_name: displayName,
         contact_email: email,
         dashboard: "express",
-        identity: { country: "us", entity_type: businessType },
+        identity: {
+          country: "us",
+          entity_type: businessType,
+          ...(businessType === "company" ? { business_details: { registered_name: displayName } } : {}),
+        },
         configuration: { recipient: { capabilities: { stripe_balance: { stripe_transfers: { requested: true } } } } },
         // Express needs Stayblz to be responsible for the stable's losses and Stripe fees. Set once; can't change.
-        defaults: { currency: "usd", responsibilities: { fees_collector: "application", losses_collector: "application" } },
+        defaults: {
+          currency: "usd",
+          responsibilities: { fees_collector: "application", losses_collector: "application" },
+          profile: { doing_business_as: doingBusinessAs },
+        },
         metadata: { stableId },
       };
       // A double click (or a retry after a lost answer) gets the same account back, not a second one.
       const account = await stripe.v2.core.accounts.create(params, { idempotencyKey: `stayblz-stable-${stableId}-${short(JSON.stringify(params))}` });
+      const requestId = (account as { lastResponse?: { requestId?: string } }).lastResponse?.requestId;
+      if (requestId) console.info(`[billing] Stripe createMerchant request ${String(requestId).slice(0, 80)}`);
       await holdPayouts(account.id);
       return { ref: account.id, state: merchantState(await stripe.accounts.retrieve(account.id)) };
     },

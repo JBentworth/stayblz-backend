@@ -16,12 +16,22 @@ test("processor readiness names modes and never returns a secret", () => {
   });
   assert.deepEqual(readiness, {
     secretKey: "live",
+    secretKeyKind: "secret",
     publishableKey: "test",
     webhookSecret: "present",
     connectWebhookSecret: "missing",
   });
-  const text = JSON.stringify(readiness);
+  const restricted = stripeReadiness({
+    STRIPE_SECRET_KEY: ["rk", "live", "examplekeyvalue"].join("_"),
+    STRIPE_PUBLISHABLE_KEY: testPublishable,
+    STRIPE_WEBHOOK_SECRET: "whsec_examplewebhook",
+    STRIPE_CONNECT_WEBHOOK_SECRET: "",
+  });
+  assert.equal(restricted.secretKey, "live");
+  assert.equal(restricted.secretKeyKind, "restricted");
+  const text = JSON.stringify(readiness) + JSON.stringify(restricted);
   assert.equal(text.includes("sk_"), false);
+  assert.equal(text.includes("rk_"), false);
   assert.equal(text.includes("pk_"), false);
   assert.equal(text.includes("whsec_"), false);
 });
