@@ -1082,6 +1082,7 @@ function runnerStats(id: number, window?: number) {
     runningStyle: block(b?.runningStyle, 1),
     formTrend: block(b?.formTrend, 1),
     trialForm: block(b?.trialForm, 1),
+    workouts: block(list(b?.workouts, 40), 2),
     sire: block(b?.sireProfile, 1),
     recent: block(b?.recentStats, 2),
   }));
