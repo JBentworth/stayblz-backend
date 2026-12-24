@@ -9,13 +9,14 @@ import { supabase } from "./supabase";
 import { schemaMissing, warnOnce } from "./schemaGap";
 import { canonicalTrack } from "./trackNames";
 import { foldTrackName } from "./tvChannels";
+import { dropFreshPrefix } from "./freshCache";
 
 export const SPORTING_LIFE_ORIGIN = "https://www.sportinglife.com";
 const UA = "Mozilla/5.0 (compatible; StayblzHorseHistory/1.0; +https://stayblz-app.com)";
 const FETCH_MS = 8_000;
 const FRESH_MS = 24 * 60 * 60_000;
 const FAIL_RETRY_MS = 30 * 60_000;
-const FIRST_WAIT_MS = 5_000;
+const FIRST_WAIT_MS = 1_500;
 const ENRICH_LIMIT = 15;
 const ENRICH_PARALLEL = 4;
 const LOOKUP_RACE_CAP = 12;
@@ -844,6 +845,8 @@ function startSync(horseKey: string, horseName: string, hints: CareerLookupHints
   markRefresh(horseKey);
   const work = runSync(horseKey, horseName, hints, breed).finally(() => {
     if (inflight.get(horseKey) === work) inflight.delete(horseKey);
+    const split = horseKey.indexOf("|");
+    if (split > 0) dropFreshPrefix(`horse-history:${horseKey.slice(0, split)}:${horseKey.slice(split + 1)}`);
   });
   inflight.set(horseKey, work);
   const timer = setTimeout(() => {

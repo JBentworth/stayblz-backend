@@ -4,6 +4,7 @@
  * No generic horse photo, namesake, or agency/stock image is returned.
  */
 import { supabase } from "./supabase";
+import { dropFreshPrefix } from "./freshCache";
 import { horseKey } from "./formFavIndex";
 import { schemaMissing } from "./schemaGap";
 import { siteOrigin } from "./site";
@@ -243,7 +244,30 @@ async function commonsPhoto(horse: PhotoHorse): Promise<PublicHorsePhoto | null>
   return photo;
 }
 
+const photoLookups = new Set<string>();
+
+function photoKey(horse: PhotoHorse) {
+  return `${horse.code ?? ""}|${fold(horse.name)}|${horse.foalYear ?? ""}|${horse.sex ?? ""}`;
+}
+
+export function horsePhotoRefreshing(horse: PhotoHorse) {
+  return photoLookups.has(photoKey(horse));
+}
+
+/** Stored photos return at once. A Commons lookup fills the cache in the background. */
 export async function loadPublicHorsePhoto(horse: PhotoHorse): Promise<PublicHorsePhoto | null> {
   if (!horse.name.trim()) return null;
-  return (await storedPhoto(horse)) ?? (await commonsPhoto(horse));
+  const stored = await storedPhoto(horse);
+  if (stored) return stored;
+  const key = photoKey(horse);
+  const hit = cache.get(key);
+  if (hit && Date.now() - hit.at < CACHE_MS) return hit.photo;
+  if (!photoLookups.has(key)) {
+    photoLookups.add(key);
+    void commonsPhoto(horse).finally(() => {
+      photoLookups.delete(key);
+      dropFreshPrefix(`horse-history:${horse.code ?? ""}:${horse.name.trim().toLowerCase()}`);
+    });
+  }
+  return null;
 }
