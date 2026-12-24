@@ -10,9 +10,8 @@ import { loadNominationCatalog, loadPublicFeeConfig } from "../lib/challenge/cat
 import { loadHorseChallengeProfile } from "../lib/challenge/profile";
 import { loadMyBarn } from "../lib/challenge/barn";
 import { isUuid } from "../middleware/stable";
-import { priorRaceDate, syncChallengeNight } from "../lib/challenge/sync";
+import { syncChallengeNight } from "../lib/challenge/sync";
 import { lockAndDisburse } from "../lib/challenge/lock";
-import { utahToday } from "../lib/appTime";
 import {
   listAdminVerifications,
   listMyVerifications,
@@ -257,7 +256,7 @@ router.post(
   requireRole("admin"),
   asyncRoute(async (req, res) => {
     try {
-      const raceDate = typeof req.body?.raceDate === "string" ? req.body.raceDate : priorRaceDate(utahToday());
+      const raceDate = typeof req.body?.raceDate === "string" ? req.body.raceDate : undefined;
       const source = req.body?.source;
       const period = typeof req.body?.period === "string" ? req.body.period : undefined;
       const quarter = typeof req.body?.quarter === "string" ? req.body.quarter : undefined;

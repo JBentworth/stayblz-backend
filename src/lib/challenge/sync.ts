@@ -354,13 +354,16 @@ export function resolveSyncSource(raw: unknown): ChallengeSyncSource {
   return "stayblz";
 }
 
-export async function syncChallengeNight(input: { raceDate: string; source?: unknown; period?: string; quarter?: string }) {
+export async function syncChallengeNight(input: { raceDate?: string; source?: unknown; period?: string; quarter?: string }) {
   const source = resolveSyncSource(input.source);
-  if (source === "fixture" || source === "equibase") return syncEquibaseNight(input.raceDate);
+  const raceDate = input.raceDate || priorRaceDate(utahToday());
+  if (source === "fixture" || source === "equibase") return syncEquibaseNight(raceDate);
   const config = await loadChallengeConfig();
-  const period = parseChallengePeriod({ period: input.period, quarter: input.quarter }, config.activeQuarter);
-  if (input.raceDate && !input.period && !input.quarter) return syncStayblzResults({ raceDate: input.raceDate });
-  return syncStayblzResults({ raceDate: input.raceDate, period: period ?? undefined });
+  if ((input.period || input.quarter) && !input.raceDate) {
+    const period = parseChallengePeriod({ period: input.period, quarter: input.quarter }, config.activeQuarter);
+    return syncStayblzResults({ period: period ?? undefined });
+  }
+  return syncStayblzResults({ raceDate: input.raceDate || raceDate });
 }
 
 export async function refreshChallengeFromStayblz(input: { raceDate?: string } = {}) {

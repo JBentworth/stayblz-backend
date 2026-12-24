@@ -230,3 +230,36 @@ test("admin cron defaults to Stayblz source and missing schema stays safe", asyn
   const skipped = await refreshChallengeFromStayblz({ raceDate: "2027-03-28" });
   assert.ok(skipped === null || skipped.source === "stayblz");
 });
+
+test("admin cron period=ytd syncs the full year instead of yesterday", async () => {
+  const horse = await nominatedHorse("n.status='eligible' and n.qtr_sustaining_paid=true");
+  await insertOfficialStart({
+    horse,
+    raceDate: "2027-04-18",
+    trackCode: "EVD",
+    trackName: "Evangeline Downs",
+    raceNumber: 6,
+    raceType: "allowance",
+    finish: 1,
+    field: 8,
+  });
+
+  const sync = await fetch(origin + "/api/challenge/cron/equibase-sync", {
+    method: "POST",
+    headers: { authorization: "Bearer " + admin, "content-type": "application/json" },
+    body: JSON.stringify({ source: "stayblz", period: "ytd", quarter: "2027-YTD" }),
+  });
+  const body = await sync.json();
+  assert.equal(sync.status, 200);
+  assert.equal(body.source, "stayblz");
+  assert.equal(body.from, "2027-01-01");
+  assert.equal(body.to, "2027-12-31");
+  assert.ok(body.matched >= 1);
+
+  const rows = await db.query(
+    "select count(*)::int as n, max(points_awarded)::float as pts from challenge_race_results where horse_id=$1 and race_date='2027-04-18' and track_code='EVD' and race_number=6",
+    [horse.horse_id],
+  );
+  assert.equal(rows.rows[0].n, 1);
+  assert.ok(rows.rows[0].pts > 0);
+});
