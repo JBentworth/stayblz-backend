@@ -5,6 +5,7 @@ import * as ff from "../lib/formFav";
 import { ownPerson, ownRunner, ownSearch, ownTrackBias } from "../lib/formFavOwnStats";
 import * as idx from "../lib/formFavIndex";
 import * as hist from "../lib/formFavHistory";
+import { historyHorseByName, storedFormFavHorse } from "../lib/formFavHorseLookup";
 import { presentRaceMoney } from "../lib/raceMoney";
 import { ENTRIES_AHEAD_HARD_CAP } from "../lib/entriesAhead";
 import { entriesAheadOn, searchUpcomingEntries1223On } from "../lib/features";
@@ -362,8 +363,15 @@ router.get(
       // Older runs from the Stayblz race history (before the window, or all of them for a horse not in it).
       const stored = await hist.historyHorse(idx.horseKey(name, code), horse ? idx.windowStart() : null);
       const older = stored && stored.starts.length ? stored : null;
-      if (!horse && !older) throw new ff.FormFavError(404);
-      return withHistory(horse, older, code);
+      if (horse || older) return withHistory(horse, older, code);
+      // Exact window/history miss: a trailing `(KY)` name, then stored entries and career rows.
+      const suffixHorse = idx.getHorseByBareName(name, code);
+      const suffixStored = await historyHorseByName(suffixHorse?.name ?? name, code, suffixHorse ? idx.windowStart() : null);
+      const suffixOlder = suffixStored && suffixStored.starts.length ? suffixStored : null;
+      if (suffixHorse || suffixOlder) return withHistory(suffixHorse, suffixOlder, code);
+      const fallback = await storedFormFavHorse(name, code);
+      if (!fallback) throw new ff.FormFavError(404);
+      return fallback;
     };
   }),
 );
