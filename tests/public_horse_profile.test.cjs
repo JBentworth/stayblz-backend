@@ -3,7 +3,7 @@ const assert = require("node:assert/strict");
 process.env.SUPABASE_URL = "http://127.0.0.1:1";
 process.env.SUPABASE_SECRET_KEY = "test-only";
 process.env.NODE_ENV = "test";
-const { parsePedigreeQueryHorse, pedigreeQueryMatches } = require("../dist/lib/pedigreeQueryHorse");
+const { parsePedigreeQueryHorse, pedigreeQueryMatches, lookupPedigreeQueryHorse, setPedigreeQueryFetch } = require("../dist/lib/pedigreeQueryHorse");
 const { parseHorseProfile } = require("../dist/lib/sportingLifeHistory");
 const { groundedFamilySummary } = require("../dist/lib/publicHorseProfile");
 const { parseHoriseStarts } = require("../dist/lib/horiseHistory");
@@ -100,6 +100,25 @@ test("Horise parser keeps a published start and does not invent a race number", 
   assert.equal(starts[0].track, "Ellis Park");
   assert.equal(starts[0].finishPosition, 3);
   assert.equal(starts[0].fieldSize, 5);
+});
+
+test("PedigreeQuery lookup stops once sire and dam identify the horse", async () => {
+  const seen = [];
+  setPedigreeQueryFetch(async (url) => {
+    seen.push(String(url));
+    return new Response(pqHtml, { status: 200, headers: { "content-type": "text/html" } });
+  });
+  try {
+    const horse = await lookupPedigreeQueryHorse({
+      name: "Classic Legacy",
+      sire: "Into Mischief",
+      dam: "Distorted Legacy",
+    });
+    assert.equal(horse?.sire, "INTO MISCHIEF");
+    assert.equal(seen.length, 1);
+  } finally {
+    setPedigreeQueryFetch(null);
+  }
 });
 
 test("family summary uses only stored facts", () => {
