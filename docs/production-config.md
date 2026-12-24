@@ -38,6 +38,16 @@ browser only through the same-origin proxy `https://stayblz-app.com/api/*` (`ver
 | `RACING_API_REGIONS` | unset (every region on the plan) | unset | Optional comma list of provider regions to import (e.g. `gb,ire,fr,hk`). |
 | `RACING_FEED_AUTO` | unset | unset | `off` stops the automatic pulls (manual pulls still work). |
 | `RACING_FEED_LICENSED` | **unset** until the boss confirms a licence for the collected Equibase data | unset | Which *other* sources may be published: comma list (e.g. `equibase`) or `yes` for all (`lib/racingFeed/licence.ts`). The Racing API is allowed by its terms and needs nothing here. Unset = collected Equibase files import as drafts and every publish of them is refused. See `racing-data-feed.md`. |
+| `STAYBLZ_PLATFORM_FEE_BPS` | unset (`100` = 1%) | unset | Stayblz's fee on a barn invoice card or bank payment, in basis points. Deducted from the barn with Stripe `application_fee_amount`. The client pays the invoice amount. |
+| `STAYBLZ_PLATFORM_FEE_MIN_CENTS` | unset (`0`) | unset | Minimum platform fee in cents, still never the whole charge. |
+| `STAYBLZ_PLATFORM_FEE_MAX_CENTS` | unset (no cap) | unset | Optional maximum platform fee in cents. |
+| `STAYBLZ_CARD_FEE_PERCENT_BPS` | unset (`290`) | unset | Stripe card percent used to size the client card fee, in basis points. |
+| `STAYBLZ_CARD_FEE_FIXED_CENTS` | unset (`30`) | unset | Stripe card fixed fee in cents, included in the gross-up. |
+| `STAYBLZ_SURCHARGE_MAX_BPS` | unset (`300`) | unset | Card fee cap, 3% of the invoice. |
+| `STAYBLZ_SURCHARGE_BLOCKED_STATES` | unset (`CT,MA`) | unset | Billing states that are not surcharged. |
+| `STAYBLZ_PASS_CARD_FEES` | unset (on) | unset | `off` stops the client card fee for every barn until the per-barn column exists. |
+| `STAYBLZ_ACH_FEE_PERCENT_BPS` | unset (`80`) | unset | ACH fee absorbed by the barn, in basis points. |
+| `STAYBLZ_ACH_FEE_CAP_CENTS` | unset (`500`) | unset | ACH fee cap, $5. |
 | `BILLING_PROVIDER` | `stripe` on EC2 since 2026-12-22 (was `test`). Unset still means the Stayblz test processor. | unset, or `stripe` to try Stripe with sandbox keys | Picks the payment processor (`lib/billing/provider.ts` → `PROCESSORS`). Real money needs the processor's LIVE keys **and** a superadmin's "Go live" in Billing admin; the database refuses any mismatch. If the Stripe settings below are missing or don't fit together, the API logs `[billing] processor "stripe" isn't set up` and uses the test processor instead, which can never take real money (in live mode every card payment is refused). Guide: `billing-processor-handoff.md`. Actions → "Connect Stripe billing processor" sets this to `stripe` and does not change the keys. |
 | `BILLING_TEST_WEBHOOK_SECRET` | **unset** | optional (16+ characters) | Signs the test processor's webhooks (`POST /api/billing/webhook/test`). Unset = off. |
 | `BILLING_SCHEDULE` | unset | unset | `off` stops the every-minute billing schedule on this server (set it on any second copy of the API). |
