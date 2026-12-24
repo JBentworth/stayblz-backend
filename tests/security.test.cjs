@@ -67,6 +67,7 @@ const PUBLIC_ROUTES = [
   'GET /api/public/stallions/',
   'GET /api/public/stallions/compare',
   'GET /api/public/stallions/lookup',
+  'GET /api/public/stallions/by-name', // published stallion facts for a horse-page sire name
   'POST /api/public/stallions/pedigree-fill',
   'POST /api/public/stallions/matches',
   'GET /api/public/stallions/media/:file',

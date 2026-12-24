@@ -536,6 +536,36 @@ test("when a Stallion Showcase plan is on sale and paywalls are on, listing need
   await db.query("update billing_catalog set status = 'draft' where id = 'stallion_showcase'");
 });
 
+test("by-name finds a published stallion after a country suffix and ignores drafts", async () => {
+  const listed = await call(null, "/api/public/stallions/by-name?name=" + encodeURIComponent("Ledger Line (GB)"));
+  assert.equal(listed.status, 200, JSON.stringify(listed.data));
+  assert.equal(listed.data.listed, true);
+  assert.equal(listed.data.stallion?.id, ledger.id);
+  assert.equal(listed.data.stallion?.sire, "Northern Ledger");
+  assert.equal(listed.data.stallion?.dam, "Quiet Line");
+  assert.equal(listed.data.stallion?.damSire, "Big Sire");
+  assert.equal(typeof listed.data.stallion?.fee, "number");
+  assert.equal(listed.data.stallion?.raceRecord?.starts, 12);
+  assert.equal(listed.headers.get("cache-control"), "public, max-age=60, stale-while-revalidate=300");
+
+  const missing = await call(null, "/api/public/stallions/by-name?name=Demarchelier");
+  assert.equal(missing.status, 200);
+  assert.equal(missing.data.listed, false);
+  assert.equal(missing.data.stallion, null);
+  assert.deepEqual(missing.data.matches, []);
+
+  const draftHit = await call(null, "/api/public/stallions/by-name?name=Draft%20Horse");
+  assert.equal(draftHit.status, 200);
+  assert.equal(draftHit.data.listed, false);
+
+  const blank = await call(null, "/api/public/stallions/by-name");
+  assert.equal(blank.status, 400);
+
+  const stillUuid = await call(null, `/api/public/stallions/${ledger.id}`);
+  assert.equal(stillUuid.status, 200);
+  assert.equal(stillUuid.data.stallion.id, ledger.id);
+});
+
 test("writing help is refused cleanly when it isn't set up", async () => {
   const r = await call(owner, "/api/stallions/write-description", { body: { name: "Ledger Line" } });
   assert.equal(r.status, 503);

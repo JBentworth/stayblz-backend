@@ -1,3 +1,9 @@
+# Stallion by-name lookup
+
+Pre-merge `main` is `644c14f14e208890baf37a06f97b6051a34f8c4a`. `GET /api/public/stallions/by-name?name=` finds a published stallion by exact name after a country suffix. A miss stays `200` with `listed: false`. Existing stallion id pages are unchanged. No migration. No feature-flag change.
+
+To roll this back, deploy `644c14f14e208890baf37a06f97b6051a34f8c4a`.
+
 # Stallion directory sync dry run
 
 Pre-merge `main` is `e42b9c88db8be86ef2a77d57f9341d486b7969b5`. `npm run stallions:sync` reads the public Stayblz stallion directory and, with `--file`, compares a local permissioned roster. It does not fetch BloodHorse or Stallion e-Search, and it does not write stallions. No migration.
