@@ -17,6 +17,7 @@ import { nominationDues, nominationReply, sendNominationReminders } from "./barn
 import { applySetup, continueSetup, inviteDraftClients, loadSetup, savedSetup, setupReviewSummary, stripeHandoff, type SetupDraft } from "./barnAssistantSetup";
 import { aiConnection } from "./stayblzAiEngine";
 import { deliverInvoiceEmail } from "./invoiceEmail";
+import { accrueDayRates, explainDayRates, monthBounds, previewDayRates, recordHorseStatus, saveDayRates, statusFromWords } from "./barnDayRates";
 import { billingPushSaved } from "./billing/alerts";
 import type { InvoiceJson } from "./billing/engine";
 import { utahToday } from "./appTime";
@@ -505,6 +506,58 @@ export async function runAssistantTurn(input: {
         reply = `I can record that ${client.name} promised ${money(intent.amountCents)} on ${intent.on}. Confirm the card to save it.`;
       }
     }
+  } else if (intent.kind === "day_rate") {
+    if (intent.status) {
+      const status = statusFromWords(intent.status);
+      const horseName = intent.horseName;
+      const { data: horses } = await supabase.from("member_horses").select("id,inventory").eq("stable_id", input.stableId).limit(500);
+      const horse = (horses ?? []).find((row) => String((row.inventory as { horseName?: string } | null)?.horseName ?? "").toLowerCase() === (horseName || "").toLowerCase())
+        ?? (horses ?? []).find((row) => horseName && String((row.inventory as { horseName?: string } | null)?.horseName ?? "").toLowerCase().includes(horseName.toLowerCase()));
+      if (!status || !horse) {
+        reply = "Tell me the horse and the status: laid up, shipped out, claimed, sold, returned, or in the barn.";
+      } else {
+        const startedOn = denverToday();
+        pending = await pendingAction({
+          stableId: input.stableId,
+          userId: input.userId,
+          threadId,
+          kind: "set_horse_status",
+          title: `Mark ${String((horse.inventory as { horseName?: string }).horseName)} ${status.replace("_", " ")}`,
+          summary: `Day-rate billing changes from ${startedOn}. Nothing is saved until you confirm.`,
+          payload: { horseId: horse.id, status, startedOn },
+          confirmLabel: "Save horse status",
+        });
+        reply = `I can mark that horse ${status.replace("_", " ")} from ${startedOn}. Confirm the card to change day-rate billing.`;
+      }
+    } else if (intent.accrue) {
+      const bounds = monthBounds();
+      const preview = await previewDayRates(input.stableId, bounds.from, bounds.through);
+      pending = await pendingAction({
+        stableId: input.stableId,
+        userId: input.userId,
+        threadId,
+        kind: "accrue_day_rates",
+        title: "Create day-rate charges",
+        summary: preview.lines.map((line) => `${line.horseName}: ${line.days} days, ${money(line.amountCents)}`).join("\n") || "No billable days.",
+        payload: bounds,
+        confirmLabel: "Create day-rate charges",
+      });
+      reply = `I can create day-rate charges for ${bounds.from} through ${bounds.through}. Confirm the card first.`;
+    } else if (intent.amountCents) {
+      pending = await pendingAction({
+        stableId: input.stableId,
+        userId: input.userId,
+        threadId,
+        kind: "save_day_rate",
+        title: "Save the day rate",
+        summary: `Day rate ${money(intent.amountCents)}${intent.layupCents != null ? `. Laid-up rate ${money(intent.layupCents)}` : ""}. Nothing is saved until you confirm.`,
+        payload: { dayRateCents: intent.amountCents, layupRateCents: intent.layupCents },
+        confirmLabel: "Save day rate",
+      });
+      reply = `I can save a ${money(intent.amountCents)} day rate. Confirm the card first.`;
+    } else {
+      reply = await explainDayRates(input.stableId);
+    }
   } else {
     reply = "I'm Anna. I can tell you who owes money, draft late reminders, bill owners, set a monthly billing day, record a promise to pay, help with nomination payments, and walk you through Barn Office. Try one of the suggestions.";
   }
@@ -622,6 +675,12 @@ export async function confirmAssistantAction(stableId: string, userId: string, a
     const created = await applySetup(stableId, userId, draft);
     const handoff = await stripeHandoff(stableId);
     result = { created, stripe: handoff };
+  } else if (kind === "save_day_rate") {
+    result = await saveDayRates(stableId, userId, Number(payload.dayRateCents), payload.layupRateCents == null ? null : Number(payload.layupRateCents));
+  } else if (kind === "set_horse_status") {
+    result = await recordHorseStatus(stableId, userId, text(payload.horseId), text(payload.status) as never, text(payload.startedOn));
+  } else if (kind === "accrue_day_rates") {
+    result = await accrueDayRates(stableId, userId, text(payload.from), text(payload.through));
   } else if (kind === "send_invites") {
     const draft = (payload.draft as SetupDraft) || (await loadSetup(stableId, userId, ""));
     result = await inviteDraftClients(stableId, userId, draft);

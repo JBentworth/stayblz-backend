@@ -444,6 +444,8 @@ const MIGRATIONS = [
   "202612290021_barn_assistant_setup.sql",
   // Not applied to production. QuickBooks connection and import batches.
   "202612290022_quickbooks_import.sql",
+  // Not applied to production. Status-driven day-rate billing.
+  "202612290023_barn_day_rates.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */

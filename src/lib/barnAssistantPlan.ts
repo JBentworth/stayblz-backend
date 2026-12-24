@@ -12,6 +12,7 @@ export type AssistantIntent =
   | { kind: "promise"; clientName: string | null; on: string | null; amountCents: number | null }
   | { kind: "teach"; topic: string }
   | { kind: "setup" }
+  | { kind: "day_rate"; amountCents: number | null; layupCents: number | null; explain: boolean; accrue: boolean; status: string | null; horseName: string | null }
   | { kind: "help" };
 
 const DAY = /\b(?:on\s+)?(?:the\s+)?(\d{1,2})(?:st|nd|rd|th)?\b/;
@@ -81,6 +82,18 @@ export function planAssistantTurn(raw: string): AssistantIntent {
   }
   if (/\b(who owes|owed|receivable|aging|open balance|unpaid|past due)\b/.test(text)) {
     return { kind: "receivables" };
+  }
+  if (/\b(day rate|day-rate|laid up|layup|shipped out|claimed|sold|returned)\b/.test(text)) {
+    const amounts = [...text.matchAll(/\$\s*(\d+(?:\.\d{1,2})?)/g)].map((match) => Math.round(Number(match[1]) * 100));
+    return {
+      kind: "day_rate",
+      amountCents: amounts[0] ?? null,
+      layupCents: /\blaid up|layup\b/.test(text) && amounts[1] != null ? amounts[1] : /\blaid up|layup\b/.test(text) ? amounts[0] ?? null : null,
+      explain: /\b(explain|what is|how's|how does)\b/.test(text) || (!amounts.length && !/\b(bill|accrue|charge)\b/.test(text) && !/\b(laid up|shipped|claimed|sold|returned)\b/.test(text)),
+      accrue: /\b(bill|accrue|charge)\b/.test(text) && /\bday/.test(text),
+      status: /\b(laid up|layup|shipped|claimed|sold|returned|in the barn)\b/.test(text) ? text : null,
+      horseName: horseAfter(raw),
+    };
   }
   return { kind: "help" };
 }

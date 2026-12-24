@@ -1,3 +1,7 @@
+# Day-rate billing
+
+Pre-merge parent is the QuickBooks import branch. Hidden unless `FEATURE_BARN_ASSISTANT` is exactly `on`. Migration `migrations/202612290023_barn_day_rates.sql` is not applied by deploy. Pair: `migrations/202612290023_barn_day_rates.down.sql`. After a squash-merge, revert that squash commit. If the migration was applied, run the down file by hand after the code is reverted.
+
 # QuickBooks import
 
 Pre-merge parent is the Anna setup branch. Flag `FEATURE_QUICKBOOKS_IMPORT` stays off. Migration `migrations/202612290022_quickbooks_import.sql` is not applied by deploy. Pair: `migrations/202612290022_quickbooks_import.down.sql`. After a squash-merge, revert that squash commit. If the migration was applied, run the down file by hand after the code is reverted.
