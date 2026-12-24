@@ -127,6 +127,10 @@ const days = new Map<string, Day>(); // `${code}/${date}`
 let running: Promise<void> | null = null;
 let everRefreshed = false;
 let updatedAt: string | null = null;
+let refreshStartedAt = 0;
+let loadError: string | null = null;
+/** A first load that never finishes must not leave the dashboard on "building" forever. */
+const BUILD_LIMIT_MS = 90_000;
 let lastRun: { startedAt: string; finishedAt: string | null; calls: number; daysRead: number; daysLoaded: number; failed: number } | null =
   null;
 let clock: () => Date = () => new Date();
@@ -137,6 +141,8 @@ export function resetIndex(now?: () => Date) {
   running = null;
   everRefreshed = false;
   updatedAt = null;
+  refreshStartedAt = 0;
+  loadError = null;
   lastRun = null;
   clock = now ?? (() => new Date());
   derived = emptyDerived();
@@ -412,6 +418,7 @@ function mergeMoney(saved: Day, live: Day): Day {
 /** Reads what's due (unfinished days, yesterday … +2, anything missing), keeping old data for days that fail. */
 export function refreshIndex(): Promise<void> {
   if (running) return running;
+  refreshStartedAt = clock().getTime();
   running = (async () => {
     const run = { startedAt: clock().toISOString(), finishedAt: null as string | null, calls: 0, daysRead: 0, daysLoaded: 0, failed: 0 };
     lastRun = run;
@@ -474,6 +481,7 @@ export function refreshIndex(): Promise<void> {
         }
       }),
     );
+    loadError = run.failed > 0 && days.size === 0 ? "Race data couldn't be loaded." : null;
     everRefreshed = true;
     updatedAt = clock().toISOString();
     run.finishedAt = updatedAt;
@@ -485,7 +493,12 @@ export function refreshIndex(): Promise<void> {
         // a listener's problem never fails the refresh
       }
     }
-  })().finally(() => {
+  })().catch(() => {
+    loadError = "Race data couldn't be loaded.";
+    everRefreshed = true;
+    updatedAt = clock().toISOString();
+    if (lastRun && !lastRun.finishedAt) lastRun.finishedAt = updatedAt;
+  }).finally(() => {
     running = null;
   });
   return running;
@@ -528,7 +541,8 @@ export function indexStatus() {
   const outage = !!formFavFailure() || (lastRun?.failed ?? 0) > 0;
   const saved = stored.length > 0 && outage;
   const savedAt = saved ? stored.map((day) => day.savedAt).filter((value): value is string => !!value).sort()[0] ?? null : null;
-  return { building: !everRefreshed, updatedAt, coverage: { from, to }, lastRun, saved, stale: saved, savedAt };
+  const overdue = !everRefreshed && refreshStartedAt > 0 && clock().getTime() - refreshStartedAt > BUILD_LIMIT_MS;
+  return { building: !everRefreshed && !overdue, updatedAt, coverage: { from, to }, lastRun, saved, stale: saved, savedAt, loadError: loadError ?? (overdue ? "Race data couldn't be loaded." : null) };
 }
 
 /**

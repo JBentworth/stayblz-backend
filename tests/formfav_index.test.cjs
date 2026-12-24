@@ -251,6 +251,18 @@ test('a day FormFav fails on keeps what we had', async () => {
   assert.deepEqual((await json('/horses?codes=gallops&countries=ca')).records.map(h => h.name), before);
 });
 
+test('a first load that cannot read any day finishes instead of staying on building', async () => {
+  index.resetIndex(NOW);
+  fail = () => 503;
+  await index.refreshIndex();
+  fail = null;
+  const status = index.indexStatus();
+  assert.equal(status.building, false);
+  assert.equal(status.loadError, "Race data couldn't be loaded.");
+  assert.equal(index.hasIndexedDays(), false);
+  await index.refreshIndex();
+});
+
 test('bad list requests are 400', async () => {
   for (const p of ['/horses?limit=0', '/horses?limit=51', '/horses?offset=-1', '/horses?offset=abc', '/horses?codes=greyhounds', '/horses?countries=au',
     '/horses?q=a&q=b', '/people', '/people?kind=owner', '/horse?name=Zephyr', '/horse?code=gallops', '/horse?name=Zephyr&code=camels'])
