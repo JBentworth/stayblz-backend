@@ -34,7 +34,7 @@ import { sanitizeDisplayName, sanitizeStatementName } from "./statementName";
 /** The parts of the Stripe client used here. Tests pass a fake with the same shape. */
 export type StripeClient = Pick<
   Stripe,
-  "customers" | "setupIntents" | "paymentMethods" | "paymentIntents" | "refunds" | "accounts" | "balanceSettings" | "payouts" | "transfers" | "charges" | "v2"
+  "customers" | "setupIntents" | "paymentMethods" | "paymentIntents" | "refunds" | "accounts" | "accountLinks" | "balanceSettings" | "payouts" | "transfers" | "charges" | "v2"
 >;
 
 /** The Stripe API version this file is written and tested against. Changing it means checking every call again. */
@@ -315,6 +315,16 @@ function definiteClientError(e: unknown): boolean {
   if (!e || typeof e !== "object") return false;
   const status = (e as { statusCode?: unknown }).statusCode;
   return typeof status === "number" && status >= 400 && status < 500 && status !== 409 && status !== 429;
+}
+
+/** A restricted key that can use Connect v1 but not Accounts v2 recipient create. */
+function accountsV2PermissionDenied(e: unknown): boolean {
+  if (!e || typeof e !== "object") return false;
+  const status = (e as { statusCode?: unknown }).statusCode;
+  const type = String((e as { type?: unknown }).type ?? "");
+  const message = String((e as { message?: unknown }).message ?? "").toLowerCase();
+  if (status !== 403 && type !== "StripePermissionError") return false;
+  return /permission|configuration\.recipient|accounts v2|recipient/.test(message) || status === 403;
 }
 
 /** Stripe doesn't have that card (or it belongs to another Stripe account). Stayblz's own key being refused isn't
@@ -610,22 +620,66 @@ export function stripeProvider(options: { env?: NodeJS.ProcessEnv; client?: Stri
         metadata: { stableId },
       };
       // A double click (or a retry after a lost answer) gets the same account back, not a second one.
-      const account = await stripe.v2.core.accounts.create(params, { idempotencyKey: `stayblz-stable-${stableId}-${short(JSON.stringify(params))}` });
-      const requestId = (account as { lastResponse?: { requestId?: string } }).lastResponse?.requestId;
-      if (requestId) console.info(`[billing] Stripe createMerchant request ${String(requestId).slice(0, 80)}`);
-      await holdPayouts(account.id);
-      return { ref: account.id, state: merchantState(await stripe.accounts.retrieve(account.id)) };
+      let accountId: string;
+      try {
+        const account = await stripe.v2.core.accounts.create(params, { idempotencyKey: `stayblz-stable-${stableId}-${short(JSON.stringify(params))}` });
+        const requestId = (account as { lastResponse?: { requestId?: string } }).lastResponse?.requestId;
+        if (requestId) console.info(`[billing] Stripe createMerchant request ${String(requestId).slice(0, 80)}`);
+        accountId = account.id;
+      } catch (error) {
+        if (!accountsV2PermissionDenied(error)) throw error;
+        console.error("[billing] Stripe createMerchant v2 recipient create was refused; trying v1 Express", {
+          statusCode: (error as { statusCode?: number }).statusCode,
+          requestId: (error as { requestId?: string }).requestId,
+        });
+        const v1: Stripe.AccountCreateParams = {
+          country: "US",
+          email,
+          business_type: businessType,
+          controller: {
+            stripe_dashboard: { type: "express" },
+            fees: { payer: "application" },
+            losses: { payments: "application" },
+          },
+          capabilities: {
+            card_payments: { requested: true },
+            transfers: { requested: true },
+            us_bank_account_ach_payments: { requested: true },
+          },
+          business_profile: { name: displayName },
+          settings: {
+            payouts: { schedule: { interval: "manual" } },
+            payments: { statement_descriptor: doingBusinessAs },
+          },
+          metadata: { stableId },
+        };
+        const account = await stripe.accounts.create(v1, { idempotencyKey: `stayblz-stable-v1-${stableId}-${short(JSON.stringify(v1))}` });
+        accountId = account.id;
+      }
+      await holdPayouts(accountId);
+      return { ref: accountId, state: merchantState(await stripe.accounts.retrieve(accountId)) };
     },
 
     async onboardingLink({ merchantRef, returnUrl, refreshUrl }) {
       if (!isId(ACCOUNT, merchantRef)) throw new Error("not a Stripe account");
       // stripe@23.3.0 pins API 2026-11-18.endive. From 2026-09-30.endive, account links must not send
       // use_case.account_onboarding.configurations; Stripe picks recipient/merchant from the account.
-      const link = await stripe.v2.core.accountLinks.create({
-        account: merchantRef,
-        use_case: { type: "account_onboarding", account_onboarding: { refresh_url: refreshUrl, return_url: returnUrl } },
-      });
-      return link.url;
+      try {
+        const link = await stripe.v2.core.accountLinks.create({
+          account: merchantRef,
+          use_case: { type: "account_onboarding", account_onboarding: { refresh_url: refreshUrl, return_url: returnUrl } },
+        });
+        return link.url;
+      } catch (error) {
+        if (!accountsV2PermissionDenied(error)) throw error;
+        const link = await stripe.accountLinks.create({
+          account: merchantRef,
+          refresh_url: refreshUrl,
+          return_url: returnUrl,
+          type: "account_onboarding",
+        });
+        return link.url;
+      }
     },
 
     async merchantStatus(merchantRef) {

@@ -48,8 +48,10 @@ const STRIPE_CALLS = [
   "refunds.create",
   "refunds.retrieve",
   "refunds.list",
+  "accounts.create",
   "accounts.retrieve",
   "accounts.update",
+  "accountLinks.create",
   "balanceSettings.update",
   "payouts.create",
   "transfers.create",
@@ -440,6 +442,58 @@ test("createMerchant still finishes when a new recipient account refuses a payou
     },
   });
   await assert.rejects(down.stripe.createMerchant(input), (e) => e instanceof Stripe.errors.StripeConnectionError);
+});
+
+test("createMerchant falls back to v1 Express when the key cannot create a v2 recipient account", async () => {
+  const denied = new Stripe.errors.StripePermissionError({
+    statusCode: 403,
+    message: "Permission denied. API Key does not have permission to create an Account with `configuration.recipient`.",
+    requestId: "req_v2_denied",
+  });
+  const { stripe, called } = make({
+    "v2.core.accounts.create": async () => {
+      throw denied;
+    },
+    "accounts.create": async () => v1Account(),
+    "balanceSettings.update": async () => ({}),
+    "accounts.retrieve": async () => v1Account(),
+    "v2.core.accountLinks.create": async () => {
+      throw denied;
+    },
+    "accountLinks.create": async () => ({ url: "https://connect.stripe.com/setup/e/acct_1TestStable000001/v1" }),
+  });
+  const input = { stableId: STABLE, legalName: "Bishop Racing LLC", businessType: "company", email: "office@bishop.test", statementName: "BISHOP RACING" };
+  const made = await stripe.createMerchant(input);
+  assert.equal(made.ref, ACCT);
+  assert.equal(called("accounts.create").length, 1);
+  const [params, options] = called("accounts.create")[0].args;
+  assert.equal(params.controller.stripe_dashboard.type, "express");
+  assert.equal(params.controller.fees.payer, "application");
+  assert.equal(params.controller.losses.payments, "application");
+  assert.equal(params.capabilities.transfers.requested, true);
+  assert.equal(params.settings.payouts.schedule.interval, "manual");
+  assert.match(options.idempotencyKey, new RegExp(`^stayblz-stable-v1-${STABLE}-[0-9a-f]{16}$`));
+  const url = await stripe.onboardingLink({ merchantRef: ACCT, returnUrl: "https://stayblz.test/back?done", refreshUrl: "https://stayblz.test/back?again" });
+  assert.match(url, /\/v1$/);
+  assert.deepEqual(called("accountLinks.create")[0].args[0], {
+    account: ACCT,
+    refresh_url: "https://stayblz.test/back?again",
+    return_url: "https://stayblz.test/back?done",
+    type: "account_onboarding",
+  });
+});
+
+test("createMerchant does not fall back to v1 when Stripe refuses the business details", async () => {
+  const { stripe, called } = make({
+    "v2.core.accounts.create": async () => {
+      throw invalid({ param: "display_name", code: "parameter_invalid_empty" });
+    },
+  });
+  await assert.rejects(
+    stripe.createMerchant({ stableId: STABLE, legalName: "Bishop Racing LLC", businessType: "company", email: "office@bishop.test", statementName: "BISHOP RACING" }),
+    (e) => e instanceof Stripe.errors.StripeInvalidRequestError,
+  );
+  assert.equal(called("accounts.create").length, 0);
 });
 
 test("a stable's status: the payout bank is shown by name and last 4; a refused account says so", async () => {
