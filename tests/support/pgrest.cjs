@@ -444,6 +444,8 @@ const MIGRATIONS = [
   "202612300001_supreme_q_challenge.sql",
   // Not applied to production. Supreme Q Stages 3 and 4 payments, waitlist, sync, and disbursement.
   "202612300002_supreme_q_challenge_payments.sql",
+  // Not applied to production. Supreme Q ownership verification and nationwide compliance.
+  "202612300003_challenge_ownership_compliance.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */

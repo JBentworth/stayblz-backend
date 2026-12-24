@@ -91,5 +91,7 @@ export async function loadPublicFeeConfig() {
     jockeyPayoutPct: config.jockeyPayoutPct,
     activeQuarter: config.activeQuarter,
     rules: config.rules,
+    excludedStates: config.excludedStates,
+    activeRulesVersion: config.activeRulesVersion,
   };
 }

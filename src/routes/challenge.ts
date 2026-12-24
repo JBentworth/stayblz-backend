@@ -13,6 +13,12 @@ import { isUuid } from "../middleware/stable";
 import { priorRaceDate, syncEquibaseNight } from "../lib/challenge/sync";
 import { lockAndDisburse } from "../lib/challenge/lock";
 import { utahToday } from "../lib/appTime";
+import {
+  listAdminVerifications,
+  listMyVerifications,
+  reviewOwnershipVerification,
+  submitOwnershipVerification,
+} from "../lib/challenge/verification";
 
 const router = Router();
 const UNAVAILABLE = { error: "The Supreme Q Racing Challenge is unavailable.", code: "challenge_unavailable" };
@@ -134,6 +140,74 @@ router.get(
       const quarter = typeof req.query.quarter === "string" ? req.query.quarter : undefined;
       const horseId = typeof req.query.horseId === "string" ? req.query.horseId : undefined;
       res.json(await loadPayoutLedger(user.id, quarter, horseId));
+    } catch (error) {
+      if (fail(error, res)) return;
+      throw error;
+    }
+  }),
+);
+
+router.post(
+  "/verifications",
+  requireAuth,
+  asyncRoute(async (req, res) => {
+    try {
+      const user = (req as AuthenticatedRequest).user;
+      const result = await submitOwnershipVerification(user.id, (req.body ?? {}) as Record<string, unknown>);
+      if ("error" in result) {
+        res.status(Number(result.status)).json({ error: result.error, code: result.code });
+        return;
+      }
+      res.status(201).json(result);
+    } catch (error) {
+      if (fail(error, res)) return;
+      throw error;
+    }
+  }),
+);
+
+router.get(
+  "/verifications/mine",
+  requireAuth,
+  asyncRoute(async (req, res) => {
+    try {
+      const user = (req as AuthenticatedRequest).user;
+      res.json(await listMyVerifications(user.id));
+    } catch (error) {
+      if (fail(error, res)) return;
+      throw error;
+    }
+  }),
+);
+
+router.get(
+  "/admin/verifications",
+  requireAuth,
+  requireRole("admin"),
+  asyncRoute(async (req, res) => {
+    try {
+      const status = typeof req.query.status === "string" ? req.query.status : undefined;
+      res.json(await listAdminVerifications(status));
+    } catch (error) {
+      if (fail(error, res)) return;
+      throw error;
+    }
+  }),
+);
+
+router.post(
+  "/admin/verifications/:id/review",
+  requireAuth,
+  requireRole("admin"),
+  asyncRoute(async (req, res) => {
+    try {
+      const user = (req as AuthenticatedRequest).user;
+      const result = await reviewOwnershipVerification(user.id, String(req.params.id ?? ""), (req.body ?? {}) as Record<string, unknown>);
+      if ("error" in result) {
+        res.status(Number(result.status)).json({ error: result.error, code: result.code });
+        return;
+      }
+      res.json(result);
     } catch (error) {
       if (fail(error, res)) return;
       throw error;

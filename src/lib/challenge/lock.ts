@@ -4,6 +4,7 @@ import { ChallengeUnavailable, loadChallengeConfig, roundMoney } from "./config"
 import { persistProvisionalPayouts } from "./ranking";
 import { quarterBounds } from "./quarters";
 import { challengeStripe, challengeStripeLiveRefused, createChallengeTransfer } from "./stripe";
+import { isOwnershipVerified } from "./verification";
 
 const WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -130,14 +131,17 @@ export async function lockAndDisburse(quarterId?: string, now = new Date()) {
 
   const transfers = [];
   const dryRun = !challengeStripe();
+  let heldForVerification = 0;
   for (const payout of payouts ?? []) {
     const nomination = nomByHorse.get(payout.horse_id);
+    const stallionSlotId = nomination?.sire_slot_id ?? null;
     const lines = buildDisbursementLines({
       ...payout,
       ownerUserId: horseById.get(payout.horse_id)?.owner_id ?? null,
       breederUserId: nomination?.breeder_user_id ?? null,
       stallionUserId: nomination ? slotById.get(nomination.sire_slot_id)?.owner_user_id ?? null : null,
     });
+    let payoutHeld = false;
     for (const line of lines) {
       const idempotencyKey = `supreme-q:${quarter}:${payout.id}:${line.stakeholder}`;
       const { data: already } = await supabase
@@ -145,19 +149,30 @@ export async function lockAndDisburse(quarterId?: string, now = new Date()) {
         .select("id,status,stripe_transfer_id,amount,stakeholder,user_id,horse_id")
         .eq("idempotency_key", idempotencyKey)
         .maybeSingle();
-      if (already) {
+      if (already && already.status !== "pending_verification") {
         transfers.push(already);
         continue;
       }
-      let status: "dry_run" | "sent" | "skipped" = dryRun ? "dry_run" : "skipped";
+      const verified = await isOwnershipVerified({
+        userId: line.userId,
+        stakeholder: line.stakeholder,
+        horseId: payout.horse_id,
+        stallionSlotId,
+      });
+      const unassignedRole = (line.stakeholder === "trainer" || line.stakeholder === "jockey") && !line.userId;
+      let status: "dry_run" | "sent" | "skipped" | "pending_verification" = verified || unassignedRole
+        ? dryRun
+          ? "dry_run"
+          : "skipped"
+        : "pending_verification";
       let transferId: string | null = null;
-      if (!dryRun && line.userId) {
+      if (verified && !dryRun && line.userId) {
         const { data: account } = await supabase
           .from("challenge_connect_accounts")
-          .select("stripe_account_id,connect_status")
+          .select("stripe_account_id,connect_status,w9_status")
           .eq("user_id", line.userId)
           .maybeSingle();
-        if (account?.stripe_account_id && account.connect_status === "ready") {
+        if (account?.stripe_account_id && account.connect_status === "ready" && account.w9_status === "verified") {
           transferId = await createChallengeTransfer({
             amount: line.amount,
             destination: account.stripe_account_id,
@@ -167,6 +182,10 @@ export async function lockAndDisburse(quarterId?: string, now = new Date()) {
           });
           status = "sent";
         }
+      }
+      if (status === "pending_verification") {
+        heldForVerification += 1;
+        payoutHeld = true;
       }
       const row = {
         quarter_id: quarter,
@@ -179,17 +198,38 @@ export async function lockAndDisburse(quarterId?: string, now = new Date()) {
         stripe_transfer_id: transferId,
         idempotency_key: idempotencyKey,
       };
-      const { data: saved, error } = await supabase.from("challenge_disbursements").insert(row).select("*").single();
-      throwIfMissing(error);
-      transfers.push(saved);
+      if (already?.status === "pending_verification") {
+        const { data: saved, error } = await supabase
+          .from("challenge_disbursements")
+          .update({
+            status,
+            stripe_transfer_id: transferId,
+            user_id: line.userId,
+            amount: line.amount,
+          })
+          .eq("id", already.id)
+          .select("*")
+          .single();
+        throwIfMissing(error);
+        transfers.push(saved);
+      } else {
+        const { data: saved, error } = await supabase.from("challenge_disbursements").insert(row).select("*").single();
+        throwIfMissing(error);
+        transfers.push(saved);
+      }
     }
-    await supabase.from("challenge_quarterly_payouts").update({ payout_status: "disbursed" }).eq("id", payout.id);
+    if (!payoutHeld) {
+      await supabase.from("challenge_quarterly_payouts").update({ payout_status: "disbursed" }).eq("id", payout.id);
+    }
   }
 
-  await supabase
-    .from("challenge_quarter_locks")
-    .update({ status: "disbursed", disbursed_at: now.toISOString() })
-    .eq("quarter_id", quarter);
+  if (heldForVerification === 0) {
+    await supabase
+      .from("challenge_quarter_locks")
+      .update({ status: "disbursed", disbursed_at: now.toISOString() })
+      .eq("quarter_id", quarter);
+    return { quarter, phase: "disbursed", dryRun, transfers, heldForVerification };
+  }
 
-  return { quarter, phase: "disbursed", dryRun, transfers };
+  return { quarter, phase: "locked", dryRun, transfers, heldForVerification };
 }

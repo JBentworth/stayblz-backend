@@ -233,6 +233,33 @@ test("Equibase sync is idempotent and DQ clears points", async () => {
   assert.equal(dq.rows[0].is_disqualified, true);
 });
 
+async function verifySeededRelatedParties() {
+  const rows = (
+    await db.query(
+      `select n.horse_id, n.sire_slot_id, n.breeder_user_id, h.owner_id, s.owner_user_id as stallion_owner_id
+       from challenge_nominations n
+       join owner_horses h on h.id = n.horse_id
+       join challenge_stallion_slots s on s.id = n.sire_slot_id`,
+    )
+  ).rows;
+  for (const row of rows) {
+    const inserts = [
+      [row.owner_id, row.horse_id, null, "owner", "aqha_registration"],
+      [row.breeder_user_id, row.horse_id, null, "breeder", "aqha_registration"],
+      [row.stallion_owner_id, row.horse_id, row.sire_slot_id, "stallion_owner", "stallion_farm_agreement"],
+    ];
+    for (const [userId, horseId, slotId, role, proof] of inserts) {
+      if (!userId) continue;
+      await db.query(
+        `insert into challenge_ownership_verifications
+          (claimant_user_id, horse_id, stallion_slot_id, role, proof_document_type, document_reference, verification_status, audit_trail)
+         values ($1, $2, $3, $4, $5, 'QH-PROOF', 'verified', '[]'::jsonb)`,
+        [userId, horseId, slotId, role, proof],
+      );
+    }
+  }
+}
+
 test("lock and disburse math splits stakeholder shares and stays idempotent", async () => {
   const lines = buildDisbursementLines({
     id: "p1",
@@ -259,6 +286,7 @@ test("lock and disburse math splits stakeholder shares and stays idempotent", as
   assert.equal(started.phase, "provisional");
   const stillOpen = await lockAndDisburse("2027-Q1", new Date("2027-04-03T00:00:00Z"));
   assert.equal(stillOpen.phase, "provisional");
+  await verifySeededRelatedParties();
   const done = await lockAndDisburse("2027-Q1", new Date("2027-04-09T00:00:00Z"));
   assert.equal(done.phase, "disbursed");
   assert.ok(done.transfers.length > 0);

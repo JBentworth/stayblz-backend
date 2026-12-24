@@ -69,7 +69,27 @@ export function configFromRow(row: Record<string, unknown>): ChallengeConfig {
     jockeyPayoutPct: num(row.jockey_payout_pct, 0),
     activeQuarter: String(row.active_quarter ?? "2027-Q1"),
     rules: parseRules(row.rules),
+    excludedStates: parseExcludedStates(row.excluded_states),
+    activeRulesVersion: String(row.active_rules_version ?? "2026-v1").trim() || "2026-v1",
   };
+}
+
+export function parseExcludedStates(raw: unknown): string[] {
+  const values = Array.isArray(raw) ? raw : [];
+  const states = new Set<string>();
+  for (const value of values) {
+    const code = String(value ?? "")
+      .trim()
+      .toUpperCase();
+    if (/^[A-Z]{2}$/.test(code)) states.add(code);
+  }
+  return [...states];
+}
+
+export function normalizeParticipantState(raw: unknown): string | null {
+  if (raw == null || raw === "") return null;
+  const code = String(raw).trim().toUpperCase();
+  return /^[A-Z]{2}$/.test(code) ? code : null;
 }
 
 export async function loadChallengeConfig(): Promise<ChallengeConfig> {

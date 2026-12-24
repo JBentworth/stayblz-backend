@@ -7,6 +7,7 @@ import { ChallengeUnavailable, loadChallengeConfig, nominationFeeFor } from "./c
 import { esignProvider } from "./esign";
 import { addWaitlistEntry, loadSlotScarcity, nextSlotNumber } from "./slots";
 import { challengeStripe, challengeStripeLiveRefused, challengeStripeSettings, createChallengeCheckout } from "./stripe";
+import { evaluateNominationCompliance } from "./compliance";
 
 function throwIfMissing(error: { code?: string; message?: string } | null) {
   if (!error) return;
@@ -59,6 +60,8 @@ async function startCheckout(payment: { id: string; user_id: string; kind: strin
 
 export async function nominateChallenge(userId: string, body: Record<string, unknown>): Promise<Record<string, unknown>> {
   const config = await loadChallengeConfig();
+  const compliance = await evaluateNominationCompliance(body, config);
+  if ("error" in compliance) return compliance;
   const kind = body.kind === "stallion_slot" ? "stallion_slot" : body.kind === "sustaining" ? "sustaining" : "offspring";
 
   if (kind === "stallion_slot") {
@@ -137,6 +140,18 @@ export async function nominateChallenge(userId: string, body: Record<string, unk
     const { data: horse, error: horseError } = await supabase.from("owner_horses").select("id,owner_id,name").eq("id", nomination.horse_id).maybeSingle();
     throwIfMissing(horseError);
     if (!horse || horse.owner_id !== userId) return { error: "That horse was not found.", status: 404, code: "not_found" };
+    if (compliance.participantState || compliance.rulesVersion || compliance.rulesAcceptedAt) {
+      const { error: complianceError } = await supabase
+        .from("challenge_nominations")
+        .update({
+          participant_state: compliance.participantState,
+          rules_version: compliance.rulesVersion,
+          rules_accepted_at: compliance.rulesAcceptedAt,
+          updated_at: new Date().toISOString(),
+        })
+        .eq("id", nomination.id);
+      throwIfMissing(complianceError);
+    }
     const envelope = await esignProvider().createEnvelope({ userId, kind, nominationId: nomination.id });
     const payment = await insertPayment({
       user_id: userId,
@@ -199,6 +214,9 @@ export async function nominateChallenge(userId: string, body: Record<string, unk
       nomination_fee_paid: false,
       equibase_horse_id: body.equibaseHorseId ? String(body.equibaseHorseId).trim() : null,
       breeder_user_id: isUuid(body.breederUserId) ? body.breederUserId : userId,
+      participant_state: compliance.participantState,
+      rules_version: compliance.rulesVersion,
+      rules_accepted_at: compliance.rulesAcceptedAt,
     })
     .select("id")
     .single();
@@ -240,6 +258,9 @@ export async function nominateChallenge(userId: string, body: Record<string, unk
     sustaining,
     pendingRegistration: !registrationNumber,
     status: registrationNumber ? "pending_payment" : "pending_reg",
+    participantState: compliance.participantState,
+    rulesVersion: compliance.rulesVersion,
+    rulesAcceptedAt: compliance.rulesAcceptedAt,
   };
 }
 

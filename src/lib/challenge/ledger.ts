@@ -1,6 +1,7 @@
 import { supabase } from "../supabase";
 import { schemaMissing } from "../schemaGap";
 import { ChallengeUnavailable, loadChallengeConfig } from "./config";
+import { lookupOwnershipStatus } from "./verification";
 
 function throwIfMissing(error: { code?: string; message?: string } | null) {
   if (!error) return;
@@ -69,13 +70,33 @@ export async function loadPayoutLedger(userId: string, quarterId?: string, horse
     if (!involved && horseId !== payout.horse_id) continue;
     if (!involved) continue;
     const disbursed = payout.payout_status === "disbursed";
-    const stakeholder = async (role: string, amount: number, userId: string | null) => ({
-      role,
-      amount,
-      projectedAmount: amount,
-      disbursedAmount: disbursed ? amount : 0,
-      ...(await connectStatus(userId)),
-    });
+    const stallionSlotId = nomination?.sire_slot_id ?? null;
+    const stakeholder = async (role: string, amount: number, stakeholderUserId: string | null) => {
+      const ownershipStatus = await lookupOwnershipStatus({
+        userId: stakeholderUserId,
+        stakeholder: role,
+        horseId: payout.horse_id,
+        stallionSlotId,
+      });
+      const connect = await connectStatus(stakeholderUserId);
+      const payable = ownershipStatus === "verified" && connect.w9Status === "verified" && connect.connectStatus === "ready";
+      return {
+        role,
+        amount,
+        projectedAmount: amount,
+        disbursedAmount: disbursed && payable ? amount : 0,
+        ownershipStatus,
+        payoutHold:
+          ownershipStatus === "verified"
+            ? payable
+              ? null
+              : "awaiting_w9_or_connect"
+            : stakeholderUserId
+              ? "pending_verification"
+              : "unassigned",
+        ...connect,
+      };
+    };
     rows.push({
       payoutId: payout.id,
       quarter: payout.quarter_id,

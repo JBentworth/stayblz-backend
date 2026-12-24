@@ -27,7 +27,24 @@ export type ChallengeConfig = {
   jockeyPayoutPct: number;
   activeQuarter: string;
   rules: ChallengeRules;
+  excludedStates: string[];
+  activeRulesVersion: string;
 };
+
+export const OWNERSHIP_ROLES = ["owner", "stallion_owner", "stallion_farm", "breeder", "trainer", "jockey"] as const;
+export type OwnershipRole = (typeof OWNERSHIP_ROLES)[number];
+
+export const PROOF_DOCUMENT_TYPES = [
+  "aqha_registration",
+  "jockey_club_registration",
+  "transfer_papers",
+  "stallion_farm_agreement",
+  "trainer_license",
+  "jockey_license",
+] as const;
+export type ProofDocumentType = (typeof PROOF_DOCUMENT_TYPES)[number];
+
+export type OwnershipStatus = "unverified" | "pending_verification" | "verified" | "rejected";
 
 export type NominationEligibility = {
   status: string;
