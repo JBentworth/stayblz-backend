@@ -101,6 +101,7 @@ test("the assistant stays hidden until the flag is exactly on, and a barn only s
   assert.equal(status.data.offer.yearlyCents, 49000);
   assert.equal(status.data.offer.foundingMonthlyCents, 2900);
   assert.equal(status.data.offer.plusMonthlyCents, 7900);
+  assert.equal(status.data.offer.approved, false);
 
   const blocked = await call("/api/workspace/billing/assistant/chat", { method: "POST", stable: stableA, body: { message: "Who owes me money?" } });
   assert.equal(blocked.status, 402);
@@ -159,6 +160,35 @@ test("a reminder is a confirm card and is not sent until the owner confirms", as
   const audit = await call("/api/workspace/billing/assistant/audit", { stable: stableA });
   assert.equal(audit.status, 200);
   assert.ok(audit.data.events.some((event) => event.kind === "action.confirmed"));
+});
+
+test("confirming the same card twice cannot send the reminder twice", async () => {
+  process.env.FEATURE_BARN_ASSISTANT = "on";
+  const asked = await call("/api/workspace/billing/assistant/chat", {
+    method: "POST",
+    stable: stableA,
+    body: { message: "Send a reminder to everyone 15+ days late" },
+  });
+  assert.equal(asked.status, 200, JSON.stringify(asked.data));
+  const actionId = asked.data.pendingAction.id;
+  const before = await db.query("select count(*)::int as n from billing_collection_events where stable_id=$1 and kind='sent'", [stableA]);
+
+  const [first, second] = await Promise.all([
+    call(`/api/workspace/billing/assistant/actions/${actionId}/confirm`, { method: "POST", stable: stableA, body: {} }),
+    call(`/api/workspace/billing/assistant/actions/${actionId}/confirm`, { method: "POST", stable: stableA, body: {} }),
+  ]);
+  const statuses = [first.status, second.status].sort();
+  assert.deepEqual(statuses, [200, 409], JSON.stringify({ first, second }));
+  const loser = first.status === 409 ? first : second;
+  assert.equal(loser.data.code, "already_answered");
+
+  const after = await db.query("select count(*)::int as n from billing_collection_events where stable_id=$1 and kind='sent'", [stableA]);
+  assert.equal(after.rows[0].n, before.rows[0].n + 1);
+
+  const again = await call(`/api/workspace/billing/assistant/actions/${actionId}/confirm`, { method: "POST", stable: stableA, body: {} });
+  assert.equal(again.status, 409);
+  const stored = await db.query("select status from barn_assistant_actions where id=$1", [actionId]);
+  assert.equal(stored.rows[0].status, "confirmed");
 });
 
 test("a monthly board schedule is saved only after the owner confirms", async () => {
