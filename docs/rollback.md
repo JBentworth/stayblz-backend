@@ -32,6 +32,12 @@ Pre-merge `main` is `a3d95a5c878cfaeb71400e1598d29dc82ee383a8`. Anna stays off u
 
 To roll this back, revert the squash-merge, or deploy `a3d95a5c878cfaeb71400e1598d29dc82ee383a8`. If the migration was applied, run the down file by hand after the code is reverted. Leave the flag off.
 
+# Apply fee migrations 019 and 020
+
+Pre-merge `main` is `7b0c2a22221ea490fa2c06b2fd6c20087b318442`. Actions → "Apply fee migrations 019+020" applies `202612290019` then `202612290020`, or with `direction=rollback` runs `020.down` then `019.down`. It does not run on push. Adding the workflow does not change the database.
+
+To undo an apply, run the same workflow with `direction=rollback`, then revert the fee code if that code is still deployed. The rollback SHA for the fee code is `1cee9b62`.
+
 # Update server env workflow
 
 Pre-merge `main` is `86c1509578fbc18f4d553dbb8c805c6233a2d4ea`. Actions → "Update server env" can upsert selected API settings on EC2. It does not run on push. Adding the workflow does not change the server.
