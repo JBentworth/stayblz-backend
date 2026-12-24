@@ -308,6 +308,16 @@ already copied onto the public `stallion-photos` bucket is not replaced by a lat
 `PATCH /api/stallions/:id` (`photoUrl`, `photoCredit`, `photoLicenseUrl`, `photoPageUrl`, `photoSource`). Sending
 `photoUrl: ""` clears it. The same fields are accepted on `POST /api/stallions/unclaimed`.
 
+## Directory coverage and the BloodHorse / Stallion e-Search block
+
+Live published counts come from `GET /api/public/stallions` (page size 24). On 2026-12-24 that directory had 336 published stallions: 196 Thoroughbred and 140 Quarter Horse. 333 were unclaimed farm-roster listings. Three were claimed owner listings.
+
+The public BloodHorse Stallion Register search heading on the same day said 1,211 stallions. Stallion e-Search does not print a total on its first stallion page.
+
+Those two directories are not crawled. BloodHorse Terms of Use forbid using a robot, spider, or other automatic device, or a manual process, to copy or scrape the site without express written permission. Stallion e-Search Terms of Use require manual access and forbid storing directory content for other than personal use without written permission. `robots.txt` allowing a path does not override those terms.
+
+`npm run stallions:sync -- --counts` reads only the public Stayblz directory. `--file roster.json` compares a local permissioned roster and reports rows that would be inserted, updated, or skipped because the listing is claimed. The script refuses `--yes` and refuses a file whose source URL is BloodHorse or Stallion e-Search. It does not write to the database. After a roster is approved, an admin posts it to `POST /api/stallions/import`. Re-posting the same file updates unclaimed horses. `source_updated_at` is the last sync time.
+
 ## Not done yet
 
 US/Canada offspring (needs US data), booking contracts/deposits through Billing, stallion season auctions,

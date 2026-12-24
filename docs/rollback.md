@@ -1,3 +1,9 @@
+# Stallion directory sync dry run
+
+Pre-merge `main` is `e42b9c88db8be86ef2a77d57f9341d486b7969b5`. `npm run stallions:sync` reads the public Stayblz stallion directory and, with `--file`, compares a local permissioned roster. It does not fetch BloodHorse or Stallion e-Search, and it does not write stallions. No migration.
+
+To roll this back, deploy `e42b9c88db8be86ef2a77d57f9341d486b7969b5`.
+
 # FormFav horse lookup for upcoming entries
 
 Pre-merge `main` is `1e4cd12bfc7b640ea5b5c4de75e85b025093b69e`. `GET /api/stayblz-data/formfav/horse` still reads the FormFav window and Stayblz race history first. When those miss, it matches a trailing state or country suffix such as `(KY)` and then reads stored entries-ahead cards, FormFav entries, career starts, and horse rows. A horse that is only entered, with no finished start on file, returns `200` with that entry and `starts: 0`. A race purse is never copied into horse earnings. Unknown names stay `404`. No migration. No feature-flag change.
