@@ -111,7 +111,7 @@ export type PublicHorseProfile = {
 
 const FRESH_MS = 12 * 60 * 60_000;
 const PQ_RETRY_MS = 60 * 60_000;
-const PROFILE_FILL_VERSION = 3;
+const PROFILE_FILL_VERSION = 4;
 const inflight = new Map<string, Promise<PublicHorseProfile | null>>();
 
 function text(value: unknown, max = 160): string | null {
@@ -513,6 +513,74 @@ async function storedSportingLifeId(code: "gallops" | "harness", name: string) {
 
 const PROFILE_BUILD_MS = 4_000;
 
+function familyRecordFromEquibase(page: Awaited<ReturnType<typeof lookupEquibaseProfile>>) {
+  if (!page || page.starts == null) return null;
+  return {
+    record: `${page.starts} starts, ${page.wins ?? 0}-${page.places ?? 0}-${page.shows ?? 0}`,
+    earnings: page.earnings,
+  };
+}
+
+async function fillEquibaseFamily(profile: PublicHorseProfile, sources: string[]) {
+  if (process.env.NODE_ENV === "test") return;
+  const names = [profile.sire, profile.dam, profile.damSire].filter((name): name is string => Boolean(name));
+  const pages = new Map<string, NonNullable<Awaited<ReturnType<typeof lookupEquibaseProfile>>>>();
+  for (const name of names) {
+    const page = await lookupEquibaseProfile(name).catch(() => null);
+    if (page) pages.set(name.toLowerCase(), page);
+  }
+  const attach = (role: FamilyHorse["role"], name: string | null) => {
+    if (!name) return;
+    const current = role === "sire" ? profile.family.sire : role === "dam" ? profile.family.dam : profile.family.damsire;
+    if (current?.record) return;
+    const page = pages.get(name.toLowerCase());
+    const record = familyRecordFromEquibase(page ?? null);
+    if (!record) return;
+    const row = { name, role, record: record.record, earnings: record.earnings, blackType: [], studNote: null };
+    if (role === "sire") profile.family.sire = row;
+    else if (role === "dam") profile.family.dam = row;
+    else profile.family.damsire = row;
+    if (!sources.includes("equibase")) sources.push("equibase");
+  };
+  attach("sire", profile.sire);
+  attach("dam", profile.dam);
+  attach("damsire", profile.damSire);
+
+  if (profile.pedigree.length >= 14 || !profile.sire || !profile.dam) return;
+  const tree: PublicHorseProfile["pedigree"] = [];
+  const seen = new Set<string>();
+  const add = (name: string | null, page: { stateBred: string | null } | null) => {
+    if (!name || seen.has(name.toLowerCase())) return;
+    seen.add(name.toLowerCase());
+    tree.push({ name, country: page?.stateBred ?? null, year: null });
+  };
+  const sire = pages.get(profile.sire.toLowerCase()) ?? null;
+  const dam = pages.get(profile.dam.toLowerCase()) ?? null;
+  add(profile.sire, sire);
+  add(profile.dam, dam);
+  const grandparents = [sire?.sire, sire?.dam, dam?.sire, dam?.dam];
+  for (const name of grandparents) {
+    if (!name) continue;
+    const page = pages.get(name.toLowerCase()) ?? await lookupEquibaseProfile(name).catch(() => null);
+    if (page) pages.set(name.toLowerCase(), page);
+    add(name, page);
+  }
+  for (const name of grandparents) {
+    if (!name) continue;
+    const page = pages.get(name.toLowerCase());
+    if (!page) continue;
+    for (const parent of [page.sire, page.dam]) {
+      if (!parent) continue;
+      const parentPage = await lookupEquibaseProfile(parent).catch(() => null);
+      add(parent, parentPage);
+    }
+  }
+  if (tree.length > profile.pedigree.length) {
+    profile.pedigree = tree;
+    if (!sources.includes("equibase")) sources.push("equibase");
+  }
+}
+
 async function buildProfile(code: "gallops" | "harness", name: string, hints: CareerLookupHints): Promise<PublicHorseProfile> {
   const profile = emptyProfile(code, name);
   const work = fillProfile(profile, code, name, hints);
@@ -684,9 +752,12 @@ async function fillProfile(
       profile.career.earnings = equibase.earnings;
     }
   }
-  const card = workouts.length ? { workouts: [], careerPrize: null } : await workoutsFromLatestCard(code, name);
-  profile.workouts = workouts.length ? workouts : card.workouts.length ? card.workouts : workoutsFromFormFav(fav);
-  if (profile.workouts.length && !workouts.length && !sources.includes("formfav")) sources.push("formfav");
+  await fillEquibaseFamily(profile, sources);
+  const card = profile.workouts.length || workouts.length ? { workouts: [], careerPrize: null } : await workoutsFromLatestCard(code, name);
+  if (!profile.workouts.length) {
+    profile.workouts = workouts.length ? workouts : card.workouts.length ? card.workouts : workoutsFromFormFav(fav);
+    if (profile.workouts.length && !workouts.length && !sources.includes("formfav")) sources.push("formfav");
+  }
   profile.pqCheckedAt = new Date().toISOString();
   const storedPrize = await quiet<Row>(() =>
     supabase.from("formfav_horse_profiles").select("career_prize").eq("horse_key", horseKey(name, code)).maybeSingle(),
