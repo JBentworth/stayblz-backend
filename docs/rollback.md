@@ -1,3 +1,7 @@
+# Person career track names
+
+Pre-merge `main` is `0d04342cdf23e19e99cbe4950d9ba9c24f1f7bd4`. Jockey and trainer career-by-track rows use one display name per track. No migration.
+
 # Meetings country filter
 
 Pre-merge `main` is `05cd853ca7afa7164eb1e64215801fb83ad8b85f`. `GET /api/stayblz-data/formfav/meetings?countries=ca` returns only Canada meetings. No migration.
