@@ -189,6 +189,16 @@ test('one horse: every start and entry, newest first; unknown horse is 404', asy
   assert.equal((await json('/horse?name=Pacer%20Uno&code=gallops', 404)).error, 'Not found.');
 });
 
+test('stats lists answer while the index is still building', async () => {
+  index.resetIndex(NOW);
+  const started = Date.now();
+  const jockeys = await json('/people?kind=jockey');
+  const elapsed = Date.now() - started;
+  assert.ok(elapsed < 2_000, 'people answered in ' + elapsed + 'ms');
+  assert.equal(jockeys.building, true);
+  assert.ok(Array.isArray(jockeys.records));
+});
+
 test('jockeys and trainers: A–Z by surname, with ride counts', async () => {
   await index.refreshIndex();
   const jockeys = await json('/people?kind=jockey');
