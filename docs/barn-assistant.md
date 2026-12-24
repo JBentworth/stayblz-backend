@@ -28,7 +28,7 @@ The assistant reuses `STAYBLZ_AI_API_KEY`, then `XAI_API_KEY`, then `OPENAI_API_
 
 ## Migration
 
-`migrations/202612290019_barn_assistant.sql` adds the assistant tables and widens `paid_feature_consents`. Pair: `migrations/202612290019_barn_assistant.down.sql`. Deploy does not apply it. Do not apply it until Jason approves.
+`migrations/202612290021_barn_assistant.sql` adds the assistant tables and widens `paid_feature_consents`. Pair: `migrations/202612290021_barn_assistant.down.sql`. Deploy does not apply it. Do not apply it until Jason approves.
 
 ## Teaching
 

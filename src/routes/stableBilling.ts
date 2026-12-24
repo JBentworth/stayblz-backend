@@ -7,7 +7,7 @@ import { supabase } from "../lib/supabase";
 import { BillingError, rpc, sendBillingError } from "../lib/billing/errors";
 import { paymentProvider } from "../lib/billing/provider";
 import { billingErrorFromStripeSetup, logStripeSetupFailure } from "../lib/billing/stripeSetupError";
-import { payInvoice, payout, refundPayment, type InvoiceJson } from "../lib/billing/engine";
+import { payInvoice, payout, refundPayment, withFeeFields, type InvoiceJson } from "../lib/billing/engine";
 import { siteOrigin } from "../lib/site";
 import { billingPushSaved } from "../lib/billing/alerts";
 import * as input from "../lib/billing/input";
@@ -649,7 +649,18 @@ router.get(
   handle(async (req, res) => {
     const invoice = await rpc<{ test?: boolean } | null>(supabase, "billing_stable_invoice", { p_stable: st(req).id, p_invoice: id(req) });
     if (!invoice) throw new BillingError(404, "invoice_not_found", "That invoice wasn't found.");
-    res.json({ invoice: { ...invoice, livemode: invoice.test === false } });
+    const payments = Array.isArray((invoice as { payments?: { dispute?: { status?: string; respondBy?: string | null } }[] }).payments)
+      ? (invoice as { payments: { dispute?: { status?: string; respondBy?: string | null } }[] }).payments
+      : [];
+    const openDispute = payments.map((p) => p.dispute).find((d) => d && (d.status === "needs_response" || d.status === "under_review"));
+    res.json({
+      invoice: {
+        ...invoice,
+        livemode: invoice.test === false,
+        displayStatus: openDispute ? "Disputed" : (invoice as { status?: string }).status,
+        disputeRespondBy: openDispute?.respondBy ?? null,
+      },
+    });
   }),
 );
 
@@ -761,7 +772,8 @@ router.get(
   handle(async (req, res) => {
     const from = input.date(req.query.from, { label: "From" });
     const to = input.date(req.query.to, { label: "To" });
-    res.json({ payments: await rpc(supabase, "billing_stable_payments", { p_stable: st(req).id, p_limit: 200, p_from: from, p_to: to }) });
+    const payments = await rpc<{ fee: number; net: number }[]>(supabase, "billing_stable_payments", { p_stable: st(req).id, p_limit: 200, p_from: from, p_to: to });
+    res.json({ payments: payments.map((payment) => withFeeFields(payment)) });
   }),
 );
 

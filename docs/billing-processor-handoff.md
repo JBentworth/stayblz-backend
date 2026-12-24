@@ -173,7 +173,7 @@ const PROCESSORS: Record<string, () => PaymentProvider> = {
 | `retrieve` | `paymentIntents.retrieve(ref)` → same mapping (ignore `hint`) |
 | `findCharge` | Only asked about payments at least 12 hours old: the PaymentIntent whose `metadata.paymentId` is our id (a search by metadata is fine at that age; with `customerRef`, a list by customer is exact) → same mapping; none → `null` |
 | `cancel` | `paymentIntents.cancel(ref)` → failed `"authentication_timeout"` (if it had already succeeded, return succeeded) |
-| `refund` | `refunds.create({ payment_intent: paymentRef, amount, refund_application_fee: false, ...(merchantRef && { reverse_transfer: true }) }, { idempotencyKey })` → `succeeded` / `pending` / `failed` |
+| `refund` | `refunds.create({ payment_intent: paymentRef, amount, refund_application_fee: true, ...(merchantRef && { reverse_transfer: true }) }, { idempotencyKey })` → `succeeded` / `pending` / `failed` |
 | `retrieveRefund` | `refunds.retrieve(ref)` |
 | `findRefund` | Asked before a never-answered refund is sent again: `refunds.list({ payment_intent })` (listed exactly, paged), the refund whose `metadata.refundId` is our id → same mapping; none → `null` |
 | `createMerchant` | `accounts.create({ type: "express", country: "US", email, business_type, business_profile: { name: legalName }, capabilities: { card_payments: { requested: true }, transfers: { requested: true }, us_bank_account_ach_payments: { requested: true } }, settings: { payouts: { schedule: { interval: "manual" } }, payments: { statement_descriptor } }, metadata: { stableId } })` → `{ ref: account.id, state }` |
