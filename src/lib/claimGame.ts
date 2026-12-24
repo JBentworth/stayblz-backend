@@ -1673,7 +1673,7 @@ export function filtersFromQuery(query: Row): BoardFilters | { error: string; co
   return {
     minPrice,
     maxPrice,
-    sex: one(query.sex, 40),
+    sex: blank(Array.isArray(query.sex) ? query.sex.join(",") : query.sex, 40),
     track: one(query.track, 80),
     days,
     targetStallion: one(query.targetStallion, 80),
@@ -1776,7 +1776,7 @@ function entryBase(input: {
   };
 }
 
-function sexMatches(sex: string | null, filter: string) {
+function sexMatchesOne(sex: string | null, filter: string) {
   if (!sex) return false;
   const left = sex.toLowerCase();
   const right = filter.toLowerCase().replace(/[\s-&]+/g, "_").replace(/_+/g, "_");
@@ -1788,6 +1788,12 @@ function sexMatches(sex: string | null, filter: string) {
   }
   if (right === "colt_gelding" || right === "cg" || right === "male") return /colt|gelding|ridgling|entire|\bhorse\b/.test(left);
   return left === right || left.startsWith(right);
+}
+
+function sexMatches(sex: string | null, filter: string) {
+  const parts = filter.split(",").map((item) => item.trim()).filter(Boolean);
+  if (parts.length > 1) return parts.some((part) => sexMatchesOne(sex, part));
+  return sexMatchesOne(sex, parts[0] ?? filter);
 }
 
 function localDay(at: Date, zone: string) {

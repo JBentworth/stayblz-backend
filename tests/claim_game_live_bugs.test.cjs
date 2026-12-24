@@ -107,6 +107,14 @@ test("Claim Game filters, search, post times, dates, and the current profile ent
   const entires = await call("/api/claim-game/board?sex=ce&limit=50");
   assert.equal(names(entires.data).includes("Chiringo"), true);
   assert.equal(names(entires.data).includes("Belmont Street"), false);
+  const maresOrEntires = await call("/api/claim-game/board?sex=fm,ce&limit=50");
+  assert.equal(names(maresOrEntires.data).includes("Chiringo"), true);
+  assert.equal(names(maresOrEntires.data).includes("Delta Runner"), true);
+  assert.equal(names(maresOrEntires.data).includes("Belmont Street"), false);
+  const parsedSex = game.filtersFromQuery({ sex: "fm,ce" });
+  assert.equal(parsedSex.sex, "fm,ce");
+  const parsedSexList = game.filtersFromQuery({ sex: ["fm", "gelding"] });
+  assert.equal(parsedSexList.sex, "fm,gelding");
 
   const open = await call("/api/claim-game/board?nonClaiming=1&limit=50");
   assert.equal(names(open.data).includes("Belmont Street"), true);
