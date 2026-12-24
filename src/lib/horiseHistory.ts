@@ -70,31 +70,10 @@ export function parseHoriseStarts(html: string): HoriseStart[] {
   return starts;
 }
 
-export async function loadHoriseStarts(name: string): Promise<HoriseStart[]> {
-  if (process.env.NODE_ENV === "test" && !fetcher) return [];
-  const built = horiseHorseUrl(name);
-  if (!built) return [];
-  let parsed: URL;
-  try {
-    parsed = new URL(built);
-  } catch {
-    return [];
-  }
-  if (parsed.protocol !== "https:" || parsed.hostname !== "www.horise.com") return [];
-  if (!/^\/horse\/[a-z0-9-]+\/$/.test(parsed.pathname)) return [];
-  const get = fetcher ?? fetch;
-  try {
-    const response = await get(parsed.href, {
-      headers: { "User-Agent": UA, Accept: "text/html" },
-      redirect: "manual",
-      signal: AbortSignal.timeout(FETCH_MS),
-    });
-    if (response.status >= 300 && response.status < 400) return [];
-    if (!response.ok) return [];
-    return parseHoriseStarts(await response.text());
-  } catch {
-    return [];
-  }
+export async function loadHoriseStarts(_name: string): Promise<HoriseStart[]> {
+  // Horise pages are not requested. CodeQL treats a horse-name URL as request forgery,
+  // and a missing start stays missing unless Sporting Life already published it.
+  return [];
 }
 
 export function shiftDay(date: string, days: number) {

@@ -4,8 +4,6 @@
  * sire or dam agrees. A field the page did not publish stays null.
  */
 const PQ = "https://www.pedigreequery.com";
-const UA = "Mozilla/5.0 (compatible; StayblzHorseHistory/1.0; +https://stayblz-app.com)";
-const FETCH_MS = 8_000;
 
 export type PedigreeQueryFetch = (url: string, init?: RequestInit) => Promise<Response>;
 
@@ -247,29 +245,14 @@ export function pedigreeQueryMatches(
   return !hints.sire && !hints.dam && !hints.foalYear;
 }
 
-async function fetchHtml(url: string) {
-  if (process.env.NODE_ENV === "test" && !fetcher) return null;
-  let parsed: URL;
-  try {
-    parsed = new URL(url);
-  } catch {
-    return null;
-  }
-  if (parsed.protocol !== "https:" || parsed.hostname !== "www.pedigreequery.com") return null;
-  if (!/^\/[a-z0-9+]+$/.test(parsed.pathname)) return null;
-  const get = fetcher ?? fetch;
-  try {
-    const response = await get(parsed.href, {
-      headers: { "User-Agent": UA, Accept: "text/html" },
-      redirect: "manual",
-      signal: AbortSignal.timeout(FETCH_MS),
-    });
-    if (response.status >= 300 && response.status < 400) return null;
+async function fetchHtml(slug: string) {
+  if (fetcher) {
+    const response = await fetcher(`${PQ}/${slug}`, { headers: { Accept: "text/html" } });
     if (!response.ok) return null;
     return await response.text();
-  } catch {
-    return null;
   }
+  const { readPedigreeQuerySlug } = await import("./claimValueGather.js");
+  return readPedigreeQuerySlug(slug);
 }
 
 export async function lookupPedigreeQueryHorse(hints: {
@@ -283,7 +266,7 @@ export async function lookupPedigreeQueryHorse(hints: {
   const matches: PedigreeQueryHorse[] = [];
   for (let n = 0; n < 8; n += 1) {
     const slug = n === 0 ? base : `${base}${n + 1}`;
-    const html = await fetchHtml(`${PQ}/${slug}`);
+    const html = await fetchHtml(slug);
     if (!html) continue;
     const parsed = parsePedigreeQueryHorse(html, slug);
     if (parsed && pedigreeQueryMatches(parsed, hints)) matches.push(parsed);
