@@ -1077,14 +1077,19 @@ function datesOf(from: string, to: string) {
   return out;
 }
 
-async function ensure(dates: string[]) {
+async function ensure(dates: string[], waitMs = REQUEST_WAIT_MS) {
   const missing = dates.filter((date) => !scans.get(date)?.ok && !meetingsOn(date).length);
   if (!missing.length) {
     if (dates.some((date) => !indexFresh(date))) void refreshEntriesAhead().catch(() => undefined);
     return;
   }
   const job = refreshEntriesAhead();
-  await Promise.race([job, new Promise((resolve) => setTimeout(resolve, REQUEST_WAIT_MS))]);
+  const wait = Math.max(0, waitMs);
+  if (!wait) {
+    void job.catch(() => undefined);
+    return;
+  }
+  await Promise.race([job, new Promise((resolve) => setTimeout(resolve, wait))]);
 }
 
 function firstStart(meeting: { date?: string; races?: Array<{ startTime?: string | null }> }) {
@@ -1137,7 +1142,10 @@ function dedupeMeetings(rows: Array<Record<string, unknown>>) {
 }
 
 /** Add thoroughbred meetings FormFav did not already return. Past days and an off flag stay as they were. */
-export async function mergeEntriesAhead<T extends { from?: string; to?: string; meetings: Array<Record<string, unknown>> }>(body: T): Promise<T> {
+export async function mergeEntriesAhead<T extends { from?: string; to?: string; meetings: Array<Record<string, unknown>> }>(
+  body: T,
+  waitMs = REQUEST_WAIT_MS,
+): Promise<T> {
   if (!entriesAheadOn()) return body;
   const from = typeof body.from === "string" ? body.from : "";
   const to = typeof body.to === "string" ? body.to : from;
@@ -1145,7 +1153,7 @@ export async function mergeEntriesAhead<T extends { from?: string; to?: string; 
   const dates = datesOf(from, to);
   if (!dates.length) return body;
   await loadStored(dates[0], dates[dates.length - 1]);
-  await ensure(dates);
+  await ensure(dates, waitMs);
   const kept = dedupeMeetings(body.meetings);
   const seen = new Set(kept.map((meeting) => aheadMeetingKey(meeting)));
   const extra = dates.flatMap((date) => meetingsOn(date)).filter((meeting) => !seen.has(aheadMeetingKey(meeting))).map((meeting) => namedMeeting(meeting));
