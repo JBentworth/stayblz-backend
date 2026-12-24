@@ -8,6 +8,7 @@ import type { StableRequest } from "../middleware/stable";
 import { isUuid } from "../middleware/stable";
 import { quickbooksImportOn } from "../lib/features";
 import { BillingError, billingErrorJson } from "../lib/billing/errors";
+import { siteOrigin } from "../lib/site";
 import {
   applyImport,
   disconnectQuickbooks,
@@ -51,7 +52,8 @@ router.get("/callback", asyncRoute(async (req, res) => {
     const state = typeof req.query.state === "string" ? req.query.state : "";
     const realmId = typeof req.query.realmId === "string" ? req.query.realmId : "";
     if (!code || !state || !realmId) throw new BillingError(400, "quickbooks_oauth", "QuickBooks did not finish the connection.");
-    res.json(await finishQuickbooksConnect(st(req).id, me(req).id, code, state, realmId));
+    await finishQuickbooksConnect(st(req).id, me(req).id, code, state, realmId);
+    res.redirect(302, `${siteOrigin()}/workspace/billing?quickbooks=connected`);
   } catch (error) {
     fail(res, error);
   }
@@ -69,7 +71,11 @@ router.post("/preview", asyncRoute(async (req, res) => {
   try {
     const source = req.body?.source === "desktop" ? "desktop" : "qbo";
     const preview = source === "desktop"
-      ? previewFromUpload(typeof req.body?.filename === "string" ? req.body.filename : "export.csv", typeof req.body?.body === "string" ? req.body.body : "")
+      ? previewFromUpload(
+          typeof req.body?.filename === "string" ? req.body.filename : "export.csv",
+          typeof req.body?.body === "string" ? req.body.body : "",
+          typeof req.body?.bodyBase64 === "string" ? req.body.bodyBase64 : undefined,
+        )
       : await previewFromQuickbooks(st(req).id);
     res.json(await savePreview(st(req).id, me(req).id, source, preview));
   } catch (error) {
@@ -81,7 +87,7 @@ router.post("/import", asyncRoute(async (req, res) => {
   try {
     const batchId = typeof req.body?.batchId === "string" ? req.body.batchId : "";
     if (!isUuid(batchId)) throw new BillingError(404, "not_found", "That import wasn't found.");
-    res.json(await applyImport(st(req).id, me(req).id, batchId));
+    res.json(await applyImport(st(req).id, me(req).id, batchId, req.body?.confirm === true));
   } catch (error) {
     fail(res, error);
   }

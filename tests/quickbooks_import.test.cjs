@@ -52,6 +52,12 @@ test("Desktop CSV maps customers, horse sub-customers, and open invoices", () =>
   assert.equal(invoices.invoices[0].number, "QB-9");
   assert.equal(invoices.invoices[0].balanceCents, 50000);
   assert.match(parse.previewSummary(invoices), /1 clients|0 clients/);
+  const items = parse.parseQuickbooksCsv("Item,Price\nMonthly board,800.00\n");
+  assert.equal(items.items[0].name, "Monthly board");
+  assert.equal(items.items[0].rateCents, 80000);
+  const pays = parse.parseQuickbooksCsv("Customer,Payment,Amount,Date,Num\nAda,yes,100.00,11/02/2026,QB-9\n");
+  assert.equal(pays.payments[0].amountCents, 10000);
+  assert.equal(pays.payments[0].paidOn, "2026-11-02");
 });
 
 test("QuickBooks import stays hidden until the flag is on, then imports and undoes a Desktop file", async () => {
@@ -67,9 +73,11 @@ test("QuickBooks import stays hidden until the flag is on, then imports and undo
   });
   assert.equal(preview.status, 200, JSON.stringify(preview.data));
   assert.match(preview.data.summary, /outstanding/);
-  const imported = await call("/api/workspace/billing/quickbooks/import", { method: "POST", body: { batchId: preview.data.batchId } });
+  const blocked = await call("/api/workspace/billing/quickbooks/import", { method: "POST", body: { batchId: preview.data.batchId } });
+  assert.equal(blocked.status, 400);
+  const imported = await call("/api/workspace/billing/quickbooks/import", { method: "POST", body: { batchId: preview.data.batchId, confirm: true } });
   assert.equal(imported.status, 200, JSON.stringify(imported.data));
-  const again = await call("/api/workspace/billing/quickbooks/import", { method: "POST", body: { batchId: preview.data.batchId } });
+  const again = await call("/api/workspace/billing/quickbooks/import", { method: "POST", body: { batchId: preview.data.batchId, confirm: true } });
   assert.equal(again.data.alreadyImported, true);
   const invoices = await db.query("select number, status, memo from billing_invoices where stable_id=$1", [stableA]);
   assert.equal(invoices.rows[0].number, "QB-9");

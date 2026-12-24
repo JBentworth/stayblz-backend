@@ -8,8 +8,10 @@ import { supabase } from "./supabase";
 import { schemaMissing, warnOnce } from "./schemaGap";
 import { BillingError } from "./billing/errors";
 import { decryptQuickbooksToken, encryptQuickbooksToken, quickbooksCryptoReady } from "./quickbooksCrypto";
-import { parseQuickbooksCsv, parseQuickbooksIif, previewSummary, type QbPreview } from "./quickbooksParse";
+import { categoryForItem, isoDay, parseQuickbooksCsv, parseQuickbooksGrid, parseQuickbooksIif, previewSummary, type QbPreview } from "./quickbooksParse";
+import { readSpreadsheet } from "./auction/xls";
 import { siteOrigin } from "./site";
+import { denverToday } from "./collectionsMath";
 
 const AUTH = "https://appcenter.intuit.com/connect/oauth2";
 const TOKEN = "https://oauth.platform.intuit.com/oauth2/v1/tokens/bearer";
@@ -124,7 +126,9 @@ export async function previewFromQuickbooks(stableId: string): Promise<QbPreview
   const customers = await qboQuery(stableId, "select * from Customer maxresults 1000");
   const invoices = await qboQuery(stableId, "select * from Invoice where Balance > '0' maxresults 1000");
   const items = await qboQuery(stableId, "select * from Item maxresults 1000");
-  const preview: QbPreview = { clients: [], horses: [], invoices: [], items: [], payments: [], duplicates: [], ambiguous: [] };
+  const payments = await qboQuery(stableId, "select * from Payment maxresults 1000").catch(() => ({ QueryResponse: {} as Record<string, unknown> }));
+  const recurring = await qboQuery(stableId, "select * from RecurringTransaction maxresults 1000").catch(() => ({ QueryResponse: {} as Record<string, unknown> }));
+  const preview: QbPreview = { clients: [], horses: [], invoices: [], items: [], payments: [], schedules: [], duplicates: [], ambiguous: [] };
   for (const row of ((customers.QueryResponse?.Customer as Record<string, unknown>[]) ?? [])) {
     const name = text(row.DisplayName) || text(row.FullyQualifiedName);
     const parent = row.ParentRef && typeof row.ParentRef === "object" ? text((row.ParentRef as { name?: string }).name) : "";
@@ -161,13 +165,38 @@ export async function previewFromQuickbooks(stableId: string): Promise<QbPreview
       rateCents: row.UnitPrice == null ? null : Math.round(Number(row.UnitPrice) * 100),
     });
   }
+  for (const row of ((payments.QueryResponse?.Payment as Record<string, unknown>[]) ?? [])) {
+    preview.payments.push({
+      externalId: `qbo-pay:${text(row.Id)}`,
+      clientName: text((row.CustomerRef as { name?: string } | undefined)?.name),
+      invoiceNumber: null,
+      amountCents: Math.round(Number(row.TotalAmt) * 100) || 0,
+      paidOn: isoDay(text(row.TxnDate)),
+    });
+  }
+  for (const row of ((recurring.QueryResponse?.RecurringTransaction as Record<string, unknown>[]) ?? [])) {
+    const name = text(row.Name) || text((row.RecurringInfo as { Name?: string } | undefined)?.Name);
+    if (!name) continue;
+    preview.schedules.push({
+      externalId: `qbo-sched:${text(row.Id) || name.toLowerCase()}`,
+      name,
+      dayOfMonth: 1,
+      amountCents: Math.round(Number((row.Invoice as { TotalAmt?: number } | undefined)?.TotalAmt) * 100) || 0,
+      category: categoryForItem(name),
+    });
+  }
   return preview;
 }
 
-export function previewFromUpload(filename: string, body: string) {
+export function previewFromUpload(filename: string, body: string, bodyBase64?: string) {
   const lower = filename.toLowerCase();
   if (lower.endsWith(".xlsx") || lower.endsWith(".xls")) {
-    throw new BillingError(400, "excel_csv", "Save the Excel file as CSV, then upload that CSV.");
+    if (!bodyBase64) throw new BillingError(400, "excel_file", "Upload the Excel file again.");
+    try {
+      return parseQuickbooksGrid(readSpreadsheet(Buffer.from(bodyBase64, "base64")).rows);
+    } catch {
+      throw new BillingError(400, "excel_file", "That Excel file couldn't be read. Save it as CSV and upload that.");
+    }
   }
   if (lower.endsWith(".iif") || body.startsWith("!CUST") || body.includes("\nCUST\t")) return parseQuickbooksIif(body);
   return parseQuickbooksCsv(body);
@@ -187,7 +216,8 @@ export async function savePreview(stableId: string, userId: string, source: "qbo
   return { batchId: String(data.id), summary: previewSummary(preview), preview };
 }
 
-export async function applyImport(stableId: string, userId: string, batchId: string) {
+export async function applyImport(stableId: string, userId: string, batchId: string, confirmed: boolean) {
+  if (!confirmed) throw new BillingError(400, "confirm_required", "Review the QuickBooks card and confirm before anything is imported.");
   const { data: batch } = await supabase.from("quickbooks_import_batches").select("*").eq("id", batchId).eq("stable_id", stableId).maybeSingle();
   if (!batch) throw new BillingError(404, "not_found", "That import wasn't found.");
   if (batch.status === "imported") return { ok: true, alreadyImported: true };
@@ -197,6 +227,11 @@ export async function applyImport(stableId: string, userId: string, batchId: str
     const { data: existing } = await supabase.from("quickbooks_import_rows").select("local_id").eq("stable_id", stableId).eq("kind", "client").eq("external_id", client.externalId).maybeSingle();
     if (existing?.local_id) {
       clientIds.set(client.name.toLowerCase(), String(existing.local_id));
+      continue;
+    }
+    const { data: already } = await supabase.from("billing_clients").select("id").eq("stable_id", stableId).ilike("name", client.name).maybeSingle();
+    if (already?.id) {
+      clientIds.set(client.name.toLowerCase(), String(already.id));
       continue;
     }
     const inserted = await supabase.from("billing_clients").insert({
@@ -228,6 +263,15 @@ export async function applyImport(stableId: string, userId: string, batchId: str
       tracking: {},
     }).select("id").single();
     if (inserted.data?.id) {
+      const ownerId = horse.ownerName ? clientIds.get(horse.ownerName.toLowerCase()) : undefined;
+      if (ownerId) {
+        await supabase.from("billing_horse_owners").upsert({
+          horse_id: inserted.data.id,
+          client_id: ownerId,
+          stable_id: stableId,
+          share_bps: 10000,
+        });
+      }
       await supabase.from("quickbooks_import_rows").upsert({
         batch_id: batchId,
         stable_id: stableId,
@@ -235,6 +279,56 @@ export async function applyImport(stableId: string, userId: string, batchId: str
         external_id: horse.externalId,
         local_id: inserted.data.id,
         payload: horse,
+      }, { onConflict: "stable_id,kind,external_id" });
+    }
+  }
+  for (const item of preview.items ?? []) {
+    const { data: existing } = await supabase.from("quickbooks_import_rows").select("local_id").eq("stable_id", stableId).eq("kind", "item").eq("external_id", item.externalId).maybeSingle();
+    if (existing?.local_id || !item.rateCents || item.rateCents <= 0) continue;
+    const inserted = await supabase.from("billing_charges").insert({
+      stable_id: stableId,
+      category: categoryForItem(item.name),
+      description: item.name.slice(0, 200),
+      quantity: 1,
+      unit_cents: item.rateCents,
+      amount_cents: item.rateCents,
+      service_on: denverToday(),
+      status: "unbilled",
+      created_by: userId,
+    }).select("id").single();
+    if (inserted.data?.id) {
+      await supabase.from("quickbooks_import_rows").upsert({
+        batch_id: batchId,
+        stable_id: stableId,
+        kind: "item",
+        external_id: item.externalId,
+        local_id: inserted.data.id,
+        payload: item,
+      }, { onConflict: "stable_id,kind,external_id" });
+    }
+  }
+  for (const schedule of preview.schedules ?? []) {
+    const { data: existing } = await supabase.from("quickbooks_import_rows").select("local_id").eq("stable_id", stableId).eq("kind", "schedule").eq("external_id", schedule.externalId).maybeSingle();
+    if (existing?.local_id || schedule.amountCents <= 0) continue;
+    const inserted = await supabase.from("barn_billing_schedules").insert({
+      stable_id: stableId,
+      created_by: userId,
+      day_of_month: schedule.dayOfMonth,
+      category: ["training", "board", "vet", "farrier", "other"].includes(schedule.category) ? schedule.category : "other",
+      description: schedule.name.slice(0, 200),
+      quantity: 1,
+      unit_cents: schedule.amountCents,
+      send_invoices: false,
+      active: true,
+    }).select("id").single();
+    if (inserted.data?.id) {
+      await supabase.from("quickbooks_import_rows").upsert({
+        batch_id: batchId,
+        stable_id: stableId,
+        kind: "schedule",
+        external_id: schedule.externalId,
+        local_id: inserted.data.id,
+        payload: schedule,
       }, { onConflict: "stable_id,kind,external_id" });
     }
   }
@@ -254,7 +348,8 @@ export async function applyImport(stableId: string, userId: string, batchId: str
       subtotal_cents: invoice.totalCents,
       total_cents: invoice.totalCents,
       amount_paid_cents: paid,
-      due_on: invoice.dueOn,
+      due_on: isoDay(invoice.dueOn),
+      issued_at: isoDay(invoice.issuedOn) ? `${isoDay(invoice.issuedOn)}T12:00:00.000Z` : null,
       memo: "Imported from QuickBooks. Not sent.",
     }).select("id").single();
     if (inserted.data?.id) {
@@ -278,6 +373,40 @@ export async function applyImport(stableId: string, userId: string, batchId: str
       }, { onConflict: "stable_id,kind,external_id" });
     }
   }
+  for (const payment of preview.payments ?? []) {
+    const { data: existing } = await supabase.from("quickbooks_import_rows").select("local_id").eq("stable_id", stableId).eq("kind", "payment").eq("external_id", payment.externalId).maybeSingle();
+    if (existing?.local_id || payment.amountCents <= 0) continue;
+    let invoiceId: string | null = null;
+    if (payment.invoiceNumber) {
+      const { data: invoice } = await supabase.from("billing_invoices").select("id").eq("stable_id", stableId).eq("number", payment.invoiceNumber).maybeSingle();
+      invoiceId = invoice?.id ? String(invoice.id) : null;
+    }
+    if (!invoiceId) continue;
+    const inserted = await supabase.from("billing_payments").insert({
+      invoice_id: invoiceId,
+      stable_id: stableId,
+      channel: "offline",
+      offline_kind: "other",
+      reference: "QuickBooks import",
+      amount_cents: payment.amountCents,
+      status: "succeeded",
+      provider: "offline",
+      test: true,
+      idempotency_key: `qb-${payment.externalId}`.slice(0, 120),
+      created_by: userId,
+      finished_at: payment.paidOn ? `${payment.paidOn}T12:00:00.000Z` : new Date().toISOString(),
+    }).select("id").single();
+    if (inserted.data?.id) {
+      await supabase.from("quickbooks_import_rows").upsert({
+        batch_id: batchId,
+        stable_id: stableId,
+        kind: "payment",
+        external_id: payment.externalId,
+        local_id: inserted.data.id,
+        payload: payment,
+      }, { onConflict: "stable_id,kind,external_id" });
+    }
+  }
   await supabase.from("quickbooks_import_batches").update({ status: "imported", imported_at: new Date().toISOString() }).eq("id", batchId).eq("stable_id", stableId);
   return { ok: true, alreadyImported: false };
 }
@@ -288,10 +417,18 @@ export async function undoImport(stableId: string, batchId: string) {
   const { data: rows } = await supabase.from("quickbooks_import_rows").select("kind,local_id").eq("batch_id", batchId).eq("stable_id", stableId);
   for (const row of rows ?? []) {
     if (!row.local_id) continue;
-    if (row.kind === "invoice") {
+    if (row.kind === "payment") {
+      await supabase.from("billing_payments").delete().eq("id", row.local_id).eq("stable_id", stableId);
+    } else if (row.kind === "invoice") {
+      await supabase.from("billing_payments").delete().eq("invoice_id", row.local_id).eq("stable_id", stableId);
       await supabase.from("billing_invoice_lines").delete().eq("invoice_id", row.local_id);
       await supabase.from("billing_invoices").delete().eq("id", row.local_id).eq("stable_id", stableId);
+    } else if (row.kind === "item") {
+      await supabase.from("billing_charges").delete().eq("id", row.local_id).eq("stable_id", stableId);
+    } else if (row.kind === "schedule") {
+      await supabase.from("barn_billing_schedules").delete().eq("id", row.local_id).eq("stable_id", stableId);
     } else if (row.kind === "horse") {
+      await supabase.from("billing_horse_owners").delete().eq("horse_id", row.local_id).eq("stable_id", stableId);
       await supabase.from("member_horses").delete().eq("id", row.local_id).eq("stable_id", stableId);
     } else if (row.kind === "client") {
       await supabase.from("billing_clients").delete().eq("id", row.local_id).eq("stable_id", stableId);

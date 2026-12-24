@@ -20,7 +20,7 @@ The connect scope is read-only accounting: `com.intuit.quickbooks.accounting`. T
 
 ## QuickBooks Desktop
 
-Upload the standard exports as CSV or IIF: customer list, open invoices or A/R aging, and item list. Save Excel as CSV first.
+Upload the standard exports as CSV, IIF, or Excel: customer list, open invoices or A/R aging, item list, payment history, and recurring transactions.
 
 ## Import
 
@@ -40,5 +40,5 @@ Under `/api/workspace/billing/quickbooks`, signed-in owner or manager:
 - `GET /callback`
 - `POST /disconnect`
 - `POST /preview` `{ source: "qbo" | "desktop", filename?, body? }`
-- `POST /import` `{ batchId }`
+- `POST /import` `{ batchId, confirm: true }`
 - `POST /undo` `{ batchId }`
