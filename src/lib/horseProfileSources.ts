@@ -69,7 +69,7 @@ export function abrHorseUrl(name: string): string | null {
 }
 
 export function siblingsFromAbrBio(html: string, horseName: string): string[] {
-  const textBody = html.replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, " ").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
+  const textBody = html.replace(/<script\b[^>]*>[\s\S]*?<\/script[^>]*>/gi, " ").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ");
   if (!namesAgree(horseName, textBody.match(/<title>([^|<]+)/i)?.[1] ?? horseName) && !textBody.toLowerCase().includes(horseName.toLowerCase())) {
     return [];
   }
