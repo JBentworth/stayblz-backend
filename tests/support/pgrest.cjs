@@ -436,20 +436,24 @@ const MIGRATIONS = [
   "202612290017_search_name_trgm.sql",
   // Not applied to production. Quarter Horse discipline for the stallion directory.
   "202612290018_stallion_discipline.sql",
+  // Not applied to production. Refunds return Stayblz's platform fee in proportion.
+  "202612290019_refund_platform_fee.sql",
+  // Not applied to production. Credit-card surcharge columns and payment amount rules.
+  "202612290020_card_surcharge.sql",
   // Not applied to production. Barn Office assistant tables and paid-feature key.
-  "202612290019_barn_assistant.sql",
+  "202612290021_barn_assistant.sql",
   // Not applied to production. Anna monthly billing schedules.
-  "202612290020_barn_assistant_schedules.sql",
+  "202612290022_barn_assistant_schedules.sql",
   // Not applied to production. Anna barn-setup drafts and apply/invite actions.
-  "202612290021_barn_assistant_setup.sql",
+  "202612290023_barn_assistant_setup.sql",
   // Not applied to production. QuickBooks connection and import batches.
-  "202612290022_quickbooks_import.sql",
+  "202612290024_quickbooks_import.sql",
   // Not applied to production. Status-driven day-rate billing.
-  "202612290023_barn_day_rates.sql",
+  "202612290025_barn_day_rates.sql",
   // Not applied to production. Pass-through receipts and markup.
-  "202612290024_barn_passthrough.sql",
+  "202612290026_barn_passthrough.sql",
   // Not applied to production. Late-fee rules and applied fees.
-  "202612290025_barn_late_fees.sql",
+  "202612290027_barn_late_fees.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */
