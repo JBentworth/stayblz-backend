@@ -18,8 +18,8 @@ Stripe **test mode only**. Live keys are refused. If `STRIPE_SECRET_KEY` is miss
 
 ## Endpoints
 
-Public: `GET /api/challenge/pool-summary`, `GET /api/challenge/leaderboard`, `GET /api/challenge/slots`.
+Public: `GET /api/challenge/pool-summary`, `GET /api/challenge/leaderboard`, `GET /api/challenge/slots`, `GET /api/challenge/config`, `GET /api/challenge/horses/:horseId`.
 
-Signed in: `POST /api/challenge/nominate`, `GET /api/challenge/payout-ledger`.
+Signed in: `POST /api/challenge/nominate`, `GET /api/challenge/payout-ledger`, `GET /api/challenge/nomination-catalog`, `GET /api/challenge/my-barn`.
 
 Admin: `POST /api/challenge/cron/equibase-sync`, `POST /api/challenge/quarter/lock-and-disburse`.

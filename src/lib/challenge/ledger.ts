@@ -68,6 +68,14 @@ export async function loadPayoutLedger(userId: string, quarterId?: string, horse
     const involved = [ownerId, breederId, stallionOwnerId].includes(userId);
     if (!involved && horseId !== payout.horse_id) continue;
     if (!involved) continue;
+    const disbursed = payout.payout_status === "disbursed";
+    const stakeholder = async (role: string, amount: number, userId: string | null) => ({
+      role,
+      amount,
+      projectedAmount: amount,
+      disbursedAmount: disbursed ? amount : 0,
+      ...(await connectStatus(userId)),
+    });
     rows.push({
       payoutId: payout.id,
       quarter: payout.quarter_id,
@@ -76,13 +84,15 @@ export async function loadPayoutLedger(userId: string, quarterId?: string, horse
       horseName: horse?.name ?? "",
       rank: payout.rank,
       totalAward: Number(payout.total_award),
+      projectedAmount: Number(payout.total_award),
+      disbursedAmount: disbursed ? Number(payout.total_award) : 0,
       payoutStatus: payout.payout_status,
       stakeholders: [
-        { role: "owner", amount: Number(payout.owner_share), ...(await connectStatus(ownerId)) },
-        { role: "breeder", amount: Number(payout.breeder_share), ...(await connectStatus(breederId)) },
-        { role: "stallion", amount: Number(payout.stallion_share), ...(await connectStatus(stallionOwnerId)) },
-        { role: "trainer", amount: Number(payout.trainer_share), ...(await connectStatus(null)) },
-        { role: "jockey", amount: Number(payout.jockey_share), ...(await connectStatus(null)) },
+        await stakeholder("owner", Number(payout.owner_share), ownerId),
+        await stakeholder("breeder", Number(payout.breeder_share), breederId),
+        await stakeholder("stallion", Number(payout.stallion_share), stallionOwnerId),
+        await stakeholder("trainer", Number(payout.trainer_share), null),
+        await stakeholder("jockey", Number(payout.jockey_share), null),
       ],
     });
   }

@@ -6,6 +6,10 @@ import { loadLeaderboard, loadPoolSummary } from "../lib/challenge/ranking";
 import { nominateChallenge, handleChallengeStripeEvent } from "../lib/challenge/payments";
 import { loadSlotScarcity } from "../lib/challenge/slots";
 import { loadPayoutLedger } from "../lib/challenge/ledger";
+import { loadNominationCatalog, loadPublicFeeConfig } from "../lib/challenge/catalog";
+import { loadHorseChallengeProfile } from "../lib/challenge/profile";
+import { loadMyBarn } from "../lib/challenge/barn";
+import { isUuid } from "../middleware/stable";
 import { priorRaceDate, syncEquibaseNight } from "../lib/challenge/sync";
 import { lockAndDisburse } from "../lib/challenge/lock";
 import { utahToday } from "../lib/appTime";
@@ -38,6 +42,70 @@ router.get(
       const quarter = typeof req.query.quarter === "string" ? req.query.quarter : undefined;
       const division = typeof req.query.division === "string" ? req.query.division : undefined;
       res.json(await loadLeaderboard(quarter, division));
+    } catch (error) {
+      if (fail(error, res)) return;
+      res.status(503).json(UNAVAILABLE);
+    }
+  }),
+);
+
+router.get(
+  "/config",
+  asyncRoute(async (_req, res) => {
+    try {
+      res.json(await loadPublicFeeConfig());
+    } catch (error) {
+      if (fail(error, res)) return;
+      res.status(503).json(UNAVAILABLE);
+    }
+  }),
+);
+
+router.get(
+  "/nomination-catalog",
+  requireAuth,
+  asyncRoute(async (req, res) => {
+    try {
+      const user = (req as AuthenticatedRequest).user;
+      res.json(await loadNominationCatalog(user.id));
+    } catch (error) {
+      if (fail(error, res)) return;
+      throw error;
+    }
+  }),
+);
+
+router.get(
+  "/my-barn",
+  requireAuth,
+  asyncRoute(async (req, res) => {
+    try {
+      const user = (req as AuthenticatedRequest).user;
+      const quarter = typeof req.query.quarter === "string" ? req.query.quarter : undefined;
+      res.json(await loadMyBarn(user.id, quarter));
+    } catch (error) {
+      if (fail(error, res)) return;
+      throw error;
+    }
+  }),
+);
+
+router.get(
+  "/horses/:horseId",
+  asyncRoute(async (req, res) => {
+    try {
+      const horseId = String(req.params.horseId ?? "");
+      if (!isUuid(horseId)) {
+        res.status(404).json({ error: "That horse was not found.", code: "not_found" });
+        return;
+      }
+      const quarter = typeof req.query.quarter === "string" ? req.query.quarter : undefined;
+      const profile = await loadHorseChallengeProfile(horseId, quarter);
+      if (!profile) {
+        res.status(404).json({ error: "That horse was not found.", code: "not_found" });
+        return;
+      }
+      res.json(profile);
     } catch (error) {
       if (fail(error, res)) return;
       res.status(503).json(UNAVAILABLE);

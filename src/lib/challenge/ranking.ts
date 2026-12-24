@@ -242,7 +242,7 @@ async function rankedDivision(quarter: string, division: ChallengeDivision, conf
 
   scored.sort(compareHorses);
   const tenthPoints = scored[9]?.totalPoints ?? 0;
-  return scored.slice(0, 50).map((row, index) => {
+  return scored.map((row, index) => {
     const rank = index + 1;
     const previous = previousByHorse.get(row.horseId);
     const nextPoints = rank === 1 ? row.totalPoints : scored[rank - 2]?.totalPoints ?? row.totalPoints;
@@ -263,12 +263,24 @@ export async function loadLeaderboard(quarterId: string | undefined, divisionId:
   const quarter = quarterId && /^\d{4}-Q[1-4]$/.test(quarterId) ? quarterId : config.activeQuarter;
   const division = divisionId && isChallengeDivision(divisionId) ? divisionId : "2YO_CG";
   const summary = await loadPoolSummary(quarter);
-  const horses = await rankedDivision(quarter, division, config, summary.bonusPool);
+  const horses = (await rankedDivision(quarter, division, config, summary.bonusPool)).slice(0, 50);
   return {
     quarter,
     division,
     bonusPool: summary.bonusPool,
     horses,
+  };
+}
+
+export async function loadDivisionStandings(quarterId: string | undefined, division: ChallengeDivision) {
+  const config = await loadChallengeConfig();
+  const quarter = quarterId && /^\d{4}-Q[1-4]$/.test(quarterId) ? quarterId : config.activeQuarter;
+  const summary = await loadPoolSummary(quarter);
+  return {
+    quarter,
+    division,
+    bonusPool: summary.bonusPool,
+    horses: await rankedDivision(quarter, division, config, summary.bonusPool),
   };
 }
 

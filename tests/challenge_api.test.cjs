@@ -135,6 +135,71 @@ test("POST /api/challenge/nominate is a payment and e-sign stub", async () => {
   assert.match(body.eSignUrl, /^https:\/\/stayblz-app.com\/challenge\/esign\/stub\//);
 });
 
+test("GET /api/challenge/config returns public fees, splits, and slot cap", async () => {
+  const { status, body } = await get("/api/challenge/config");
+  assert.equal(status, 200);
+  assert.equal(body.maxStallionSlots, 60);
+  assert.equal(body.stallionAnnualFee, 5000);
+  assert.equal(body.weanlingFee, 700);
+  assert.equal(body.yearlingFee, 700);
+  assert.equal(body.twoYoEntryFee, 1000);
+  assert.equal(body.quarterlySustainingFee, 500);
+  assert.equal(body.pursePoolSplit, 70);
+  assert.equal(body.ownerPayoutPct, 80);
+});
+
+test("GET /api/challenge/nomination-catalog lists the signed-in user's horses and stallion slots", async () => {
+  const denied = await fetch(origin + "/api/challenge/nomination-catalog");
+  assert.equal(denied.status, 401);
+  const res = await fetch(origin + "/api/challenge/nomination-catalog", {
+    headers: { authorization: "Bearer " + token },
+  });
+  const body = await res.json();
+  assert.equal(res.status, 200);
+  assert.ok(Array.isArray(body.horses));
+  assert.ok(body.slots.length >= 1);
+  assert.ok(body.slots[0].id);
+  assert.ok(body.slots[0].stallionName);
+  assert.ok(body.slots[0].equibaseSireId);
+  if (body.horses[0]) {
+    assert.ok("foalYear" in body.horses[0]);
+    assert.ok("sex" in body.horses[0]);
+    assert.ok("registrationNumber" in body.horses[0]);
+    assert.equal(typeof body.horses[0].eligibleToNominate, "boolean");
+  }
+});
+
+test("GET /api/challenge/horses/:id returns the quarter race log and fee status", async () => {
+  const horse = (await db.query("select horse_id from challenge_nominations limit 1")).rows[0];
+  const { status, body } = await get(`/api/challenge/horses/${horse.horse_id}?quarter=2027-Q1`);
+  assert.equal(status, 200);
+  assert.equal(body.horseId, horse.horse_id);
+  assert.ok(body.races.length >= 1);
+  const race = body.races[0];
+  for (const field of ["date", "trackName", "raceClass", "finishPosition", "fieldSize", "basePoints", "classMultiplier", "fieldBonus", "totalPoints", "chartPdfUrl", "replayUrl"]) {
+    assert.ok(field in race, `missing ${field}`);
+  }
+  assert.equal(typeof body.nominationFeePaid, "boolean");
+  assert.equal(typeof body.qtrSustainingPaid, "boolean");
+  assert.ok(body.nominationStatus);
+});
+
+test("GET /api/challenge/my-barn returns the signed-in user's best horse per division", async () => {
+  const denied = await fetch(origin + "/api/challenge/my-barn");
+  assert.equal(denied.status, 401);
+  const res = await fetch(origin + "/api/challenge/my-barn?quarter=2027-Q1", {
+    headers: { authorization: "Bearer " + token },
+  });
+  const body = await res.json();
+  assert.equal(res.status, 200);
+  assert.equal(body.divisions.length, 4);
+  assert.ok(body.top);
+  assert.ok(body.top.horseId);
+  assert.equal(typeof body.top.rank, "number");
+  assert.equal(typeof body.top.totalPoints, "number");
+  assert.ok("pointsNeededForTop10" in body.top);
+});
+
 test("Stage 4 Equibase sync and lock-and-disburse run for an admin", async () => {
   const sync = await fetch(origin + "/api/challenge/cron/equibase-sync", {
     method: "POST",

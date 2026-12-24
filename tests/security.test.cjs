@@ -49,6 +49,8 @@ const PUBLIC_ROUTES = [
   'GET /api/challenge/pool-summary', // Supreme Q quarterly pool totals; no account or payment details
   'GET /api/challenge/leaderboard', // Supreme Q division standings; horse names and points only
   'GET /api/challenge/slots', // Supreme Q stallion slot scarcity; counts only
+  'GET /api/challenge/config', // Supreme Q fees, splits, and slot cap; no account data
+  'GET /api/challenge/horses/:horseId', // Supreme Q horse race log for a nominated horse; no owner contact data
   'POST /api/challenge/webhook', // Stripe test webhook; signature-checked, grants nothing without a verified test event
   'GET /api/health', // uptime check (Render + the website's offline notice)
   'GET /api/db-health', // database reachable yes/no, no details

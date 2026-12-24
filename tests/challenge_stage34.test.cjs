@@ -279,5 +279,10 @@ test("payout ledger returns stakeholder Connect stubs for the signed-in owner", 
   if (body.horses[0]) {
     assert.ok(Array.isArray(body.horses[0].stakeholders));
     assert.equal(body.horses[0].stakeholders[0].connectStatus, "not_configured");
+    assert.equal(typeof body.horses[0].projectedAmount, "number");
+    assert.equal(typeof body.horses[0].disbursedAmount, "number");
+    assert.equal(typeof body.horses[0].stakeholders[0].projectedAmount, "number");
+    assert.equal(typeof body.horses[0].stakeholders[0].disbursedAmount, "number");
+    assert.equal(body.horses[0].totalAward, body.horses[0].projectedAmount);
   }
 });
