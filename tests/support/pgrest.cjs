@@ -437,13 +437,13 @@ const MIGRATIONS = [
   // Not applied to production. Quarter Horse discipline for the stallion directory.
   "202612290018_stallion_discipline.sql",
   // Not applied to production. Barn Office assistant tables and paid-feature key.
-  "202612290019_barn_assistant.sql",
+  "202612290021_barn_assistant.sql",
   // Not applied to production. Anna monthly billing schedules.
-  "202612290020_barn_assistant_schedules.sql",
+  "202612290022_barn_assistant_schedules.sql",
   // Not applied to production. Anna barn-setup drafts and apply/invite actions.
-  "202612290021_barn_assistant_setup.sql",
+  "202612290023_barn_assistant_setup.sql",
   // Not applied to production. QuickBooks connection and import batches.
-  "202612290022_quickbooks_import.sql",
+  "202612290024_quickbooks_import.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */
