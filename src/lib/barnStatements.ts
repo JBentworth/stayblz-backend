@@ -36,11 +36,13 @@ export async function horseStatement(stableId: string, horseId: string, clientId
     ? (await supabase.from("billing_charge_receipts").select("charge_id,file_name").eq("stable_id", stableId).in("charge_id", chargeIds)).data ?? []
     : [];
   const receiptByCharge = new Map(receipts.map((row) => [String(row.charge_id), String(row.file_name)]));
-  const { data: lines } = await supabase.from("billing_invoice_lines").select("invoice_id,description,amount_cents,horse_name,share_bps").eq("horse_name", name).limit(200);
-  const invoiceIds = [...new Set((lines ?? []).map((row) => String(row.invoice_id)))];
-  const invoices = invoiceIds.length
-    ? (await supabase.from("billing_invoices").select("id,number,status,client_id,total_cents,amount_paid_cents,due_on").eq("stable_id", stableId).in("id", invoiceIds)).data ?? []
-    : [];
+  const { data: barnInvoices } = await supabase.from("billing_invoices").select("id,number,status,client_id,total_cents,amount_paid_cents,due_on").eq("stable_id", stableId).limit(1000);
+  const barnInvoiceIds = (barnInvoices ?? []).map((row) => String(row.id));
+  const { data: lines } = barnInvoiceIds.length
+    ? await supabase.from("billing_invoice_lines").select("invoice_id,description,amount_cents,horse_name,share_bps").in("invoice_id", barnInvoiceIds).eq("horse_name", name).limit(200)
+    : { data: [] as { invoice_id: string }[] };
+  const invoiceIds = new Set((lines ?? []).map((row) => String(row.invoice_id)));
+  const invoices = (barnInvoices ?? []).filter((row) => invoiceIds.has(String(row.id)));
   const visibleInvoices = clientId ? invoices.filter((row) => String(row.client_id) === clientId) : invoices;
   let entries: { raceDate: string; raceNumber: number | null; track: string }[] = [];
   let results: { raceDate: string; finish: string; track: string }[] = [];
