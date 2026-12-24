@@ -1,3 +1,9 @@
+# Unread and paddock alert polls
+
+Pre-merge `main` is `7e790d0a2f676a3df72be3c5582d2a8dfa13ad0d`. `GET /api/messages/unread` and `GET /api/paddock/alerts` wait at most 8 seconds and answer `200`. No migration.
+
+To roll this back, deploy `7e790d0a2f676a3df72be3c5582d2a8dfa13ad0d`.
+
 # Stallion by-name lookup
 
 Pre-merge `main` is `644c14f14e208890baf37a06f97b6051a34f8c4a`. `GET /api/public/stallions/by-name?name=` finds a published stallion by exact name after a country suffix. A miss stays `200` with `listed: false`. Existing stallion id pages are unchanged. No migration. No feature-flag change.

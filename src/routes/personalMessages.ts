@@ -7,7 +7,7 @@ import { supabase } from "../lib/supabase";
 import { text } from "../lib/workspace";
 import { presenceParam, touch } from "../lib/presence";
 import { bumpChat, bumpPeople, deliveredTo, liveParams, personVersion, waitForPerson } from "../lib/chatLive";
-import { forgetBeforeAnswer, rememberUser } from "../lib/userCache";
+import { forgetBeforeAnswer, peekUser, rememberUser } from "../lib/userCache";
 import { maskAlertPayload } from "../lib/secretMask";
 import { chatError, chatRoutes, loadThread } from "./chat";
 import chatPeople from "./chatPeople";
@@ -88,15 +88,22 @@ router.get(
     const uv = personVersion(me);
     // This poll also marks new messages as "Delivered" to this person (writes only when something is new),
     // and lets the senders' open chats show it.
-    const { data: marked } = await supabase.rpc("chat_mark_delivered", { p_user: me });
-    if (Number(marked ?? 0) > 0) deliveredTo(me);
+    try {
+      const { data: marked } = await supabase.rpc("chat_mark_delivered", { p_user: me });
+      if (Number(marked ?? 0) > 0) deliveredTo(me);
+    } catch {
+      // Delivery marks can wait. The unread answer still has to return.
+    }
     let data: Record<string, unknown>;
     try {
       data = live.waitMs
         ? await unreadNow(me)
         : await rememberUser(me, "unread", () => unreadNow(me));
     } catch {
-      return unavailable(res);
+      // A busy database used to 503 this poll. The site proxy then showed 502 on pages such as Inventory.
+      // Keep the last good counts so the badge request still answers 200.
+      const kept = peekUser<Record<string, unknown>>(me, "unread");
+      data = kept ?? { personal: 0, requests: 0, team: 0 };
     }
     const since = req.query.since;
     if (typeof since !== "string") return res.json(data);
@@ -105,27 +112,31 @@ router.get(
     // A few seconds of overlap so a clock difference between this server and the database never drops a message;
     // the browser ignores ones it already showed.
     const overlap = new Date(Date.parse(since) - 5_000).toISOString();
-    const [incoming, alerts] = await Promise.all([
-      supabase.rpc("chat_incoming", { p_user: user(req).id, p_since: overlap }),
-      // Everything new for the bell and on-screen alerts: messages, mentions, replies, reactions, requests, friends.
-      // racing=1: this app also shows racing alerts (entries, results, scratches, workouts you follow).
-      // all=1: this app draws every kind of alert (stables, community, security, news…), not only the ones it knew.
-      supabase.rpc("chat_alerts_list", {
-        p_user: user(req).id,
-        p_since: overlap,
-        p_limit: 20,
-        p_racing: req.query.racing === "1" || req.query.all === "1",
-        p_all: req.query.all === "1",
-      }),
-    ]);
-    res.json({
-      ...data,
-      incoming: incoming.error ? [] : (incoming.data ?? []),
-      alerts: alerts.error ? [] : ((maskAlertPayload(alerts.data?.items ?? []) as unknown[]) ?? []),
-      alertsUnread: alerts.error ? null : (alerts.data?.unread ?? 0),
-      now,
-      uv,
-    });
+    try {
+      const [incoming, alerts] = await Promise.all([
+        supabase.rpc("chat_incoming", { p_user: user(req).id, p_since: overlap }),
+        // Everything new for the bell and on-screen alerts: messages, mentions, replies, reactions, requests, friends.
+        // racing=1: this app also shows racing alerts (entries, results, scratches, workouts you follow).
+        // all=1: this app draws every kind of alert (stables, community, security, news…), not only the ones it knew.
+        supabase.rpc("chat_alerts_list", {
+          p_user: user(req).id,
+          p_since: overlap,
+          p_limit: 20,
+          p_racing: req.query.racing === "1" || req.query.all === "1",
+          p_all: req.query.all === "1",
+        }),
+      ]);
+      res.json({
+        ...data,
+        incoming: incoming.error ? [] : (incoming.data ?? []),
+        alerts: alerts.error ? [] : ((maskAlertPayload(alerts.data?.items ?? []) as unknown[]) ?? []),
+        alertsUnread: alerts.error ? null : (alerts.data?.unread ?? 0),
+        now,
+        uv,
+      });
+    } catch {
+      res.json({ ...data, incoming: [], alerts: [], alertsUnread: null, now, uv });
+    }
   }),
 );
 

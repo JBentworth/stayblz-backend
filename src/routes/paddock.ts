@@ -184,11 +184,16 @@ router.get(
     res.on("close", () => {
       if (!res.writableEnded) cancel?.();
     });
-    const answer = await alerts.waitFor(user(req).id, since, wait, (fn) => {
-      cancel = fn;
-    });
-    if (res.writableEnded || res.destroyed) return;
-    res.json(answer);
+    try {
+      const answer = await alerts.waitFor(user(req).id, since, wait, (fn) => {
+        cancel = fn;
+      });
+      if (res.writableEnded || res.destroyed) return;
+      res.json(answer);
+    } catch {
+      if (res.writableEnded || res.destroyed) return;
+      res.json({ version: since, alerts: [] });
+    }
   }),
 );
 
