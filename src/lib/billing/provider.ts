@@ -35,6 +35,10 @@ export interface MethodDetails {
   bankName: string; // "" for cards
   expMonth: number | null; // cards only
   expYear: number | null; // cards only, 4 digits
+  /** Stripe card.funding: credit, debit, prepaid, or unknown. Missing means unknown, and unknown is not surcharged. */
+  funding?: string | null;
+  /** Two-letter billing state when the processor has one. */
+  billingState?: string | null;
 }
 
 export type ChargeOutcome =
@@ -153,6 +157,8 @@ export interface PaymentProvider {
   }): Promise<{ ok: true; ref: string; details: MethodDetails } | { ok: false; code: string; message: string }>;
   /** A one-off token (pay link without an account, a card typed in by a stable) → what may be shown. Null = unusable. */
   describe(input: { token: string; type: MethodType }): Promise<MethodDetails | null>;
+  /** A saved method, including one already attached to a customer. Used to read card funding before a charge. */
+  inspectMethod?(ref: string): Promise<MethodDetails | null>;
   /** Removing a saved method. Best effort: Stayblz marks it removed even if this throws. */
   removeMethod(input: { customerRef: string | null; ref: string }): Promise<void>;
 
@@ -174,7 +180,9 @@ export interface PaymentProvider {
 
   /* ---- Money back ---- */
   /** Refund (part of) a payment. A stable's payment (merchantRef set): take it back from the stable's account
-   *  (Stripe: reverse_transfer = true) and keep Stayblz's fee (refund_application_fee = false). */
+   *  (Stripe: reverse_transfer = true). The card processing fee stays with Stayblz (refund_application_fee = false);
+   *  returnPlatformFee sends the Stayblz fee back in proportion. */
+  returnPlatformFee?(input: { paymentRef: string; amountCents: number; idempotencyKey: string }): Promise<void>;
   refund(input: { paymentRef: string; amountCents: number; idempotencyKey: string; merchantRef: string | null }): Promise<RefundOutcome>;
   retrieveRefund(providerRef: string): Promise<RefundOutcome>;
   /** REQUIRED for a processor that forgets idempotency keys (like `findCharge`). The refund `refund` made under this
