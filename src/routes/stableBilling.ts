@@ -15,6 +15,7 @@ import collectionsRoutes from "./collections";
 import smsBillingRoutes from "./smsBilling";
 import { createClientInvite, decorateClients, type InviteChannel } from "../lib/clientInvites";
 import { sanitizeStatementName, statementNameProblem } from "../lib/billing/statementName";
+import { deliverInvoiceEmail } from "../lib/invoiceEmail";
 
 /**
  * Stable billing ("Barn office"), mounted at /api/workspace/billing behind requireAuth + requireStable.
@@ -652,9 +653,11 @@ router.post(
   "/invoices/:id/send",
   sendLimit,
   handle(async (req, res) => {
-    const result = await rpc<{ invoice: InvoiceJson; notify: unknown }>(supabase, "billing_invoice_send", { p_stable: st(req).id, p_invoice: id(req), p_actor: me(req).id });
+    const result = await rpc<{ invoice: InvoiceJson & { payToken?: string }; notify: unknown }>(supabase, "billing_invoice_send", { p_stable: st(req).id, p_invoice: id(req), p_actor: me(req).id });
     billingPushSaved(result.notify as never);
-    res.json({ invoice: result.invoice });
+    // Email only on this explicit Send. Saving a draft never emails. A missing address does not fail the send.
+    const delivery = await deliverInvoiceEmail(result.invoice);
+    res.json({ invoice: result.invoice, delivered: delivery.delivered, deliveryNote: delivery.deliveryNote });
   }),
 );
 
