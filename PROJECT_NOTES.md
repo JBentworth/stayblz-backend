@@ -6,6 +6,7 @@ We will build step by step. Previous plans and design decisions are not carried 
 Existing application source remains in place; this setup does not rebuild the application.
 
 ## Agreed decisions
+- 2026-12-24: Jockey and trainer career counts include Stayblz history rides, and the person card and modal share the same window ride and upcoming counts. `To Announced` is left out of the jockeys list. `Oscar Andrade Jr` and `Oscar Andrade, Jr.` are one person. No migration. Do not merge until asked.
 - 2026-12-24: Jockey and trainer career-by-track rows use one display name per track. `laurel-park`, `parx`, and `Parx` become `Laurel Park` and `Parx Racing`, and the starts are added together. No migration. Do not merge until asked.
 - 2026-12-24: `GET /api/stayblz-data/formfav/meetings?countries=ca` returns only Canada meetings. Country codes `USA`/`CAN` count as `us`/`ca`, and meetings added after the FormFav read are filtered the same way. No migration. Do not merge until asked.
 - 2026-12-24: Dashboard "Your horses" counts Stayblz history runs that fall inside the same New York 30-day window when the live index has no last start. Those runs used to show as `0-0-0` with "No runs in the last 30 days". A run older than the window still uses history and keeps the zero window record. No migration. Rebased onto `main` `8e66a7dc66491d3da6b935e091e2214b7b3090d7`. Do not merge until asked.
