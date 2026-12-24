@@ -1,8 +1,8 @@
 # Unread and paddock alert polls
 
-Pre-merge `main` is `60ec4d7970fc01b517b07192b8e0909e8c48731e`. `GET /api/messages/unread` and `GET /api/paddock/alerts` wait at most 8 seconds and answer `200`. No migration.
+Pre-merge `main` is `644c14f14e208890baf37a06f97b6051a34f8c4a`. `GET /api/messages/unread` and `GET /api/paddock/alerts` wait at most 8 seconds and answer `200`. No migration.
 
-To roll this back, deploy `60ec4d7970fc01b517b07192b8e0909e8c48731e`.
+To roll this back, deploy `644c14f14e208890baf37a06f97b6051a34f8c4a`.
 
 # Stallion by-name lookup
 
