@@ -46,6 +46,8 @@ const post = (body, headers = {}) => ({
  */
 const PUBLIC_ROUTES = [
   'GET /api/features/', // which care-network features are switched on; booleans only, no private data
+  'GET /api/challenge/pool-summary', // Supreme Q quarterly pool totals; no account or payment details
+  'GET /api/challenge/leaderboard', // Supreme Q division standings; horse names and points only
   'GET /api/health', // uptime check (Render + the website's offline notice)
   'GET /api/db-health', // database reachable yes/no, no details
   'GET /api/status', // public /status page
