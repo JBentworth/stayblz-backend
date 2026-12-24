@@ -283,9 +283,13 @@ export interface HistoryPerson {
   lastRide: string | null;
 }
 export async function historyPerson(kind: "jockey" | "trainer", name: string): Promise<HistoryPerson | null> {
-  const key = idx.personKey(name);
-  if (!key) return null;
-  const p = await read<any>("formfav_history_person", { p_kind: kind, p_key: key });
+  const keys = [...new Set([idx.personKey(name), name.trim().replace(/\s+/g, " ").toLowerCase().replace(/\./g, " ")].filter(Boolean))];
+  if (!keys.length) return null;
+  let p: any = null;
+  for (const key of keys) {
+    p = await read<any>("formfav_history_person", { p_kind: kind, p_key: key });
+    if (p && typeof p.name === "string") break;
+  }
   if (!p || typeof p.name !== "string") return null;
   return {
     name: p.name,

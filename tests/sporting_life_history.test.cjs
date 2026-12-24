@@ -190,6 +190,74 @@ test("lookup uses a known recent start and does not keep a profile whose pedigre
   }
 });
 
+test("a future entry date is skipped so the last finished start can still match", async () => {
+  const pages = {
+    "https://www.sportinglife.com/racing/results/2026-12-18": dayHtml,
+    [sportingLifeResultUrl("2026-12-18", "Oaklawn Park", 954695, "Race 10 - Claiming")]: resultHtml,
+    "https://www.sportinglife.com/racing/profiles/horse/1072842": profileHtml,
+  };
+  const seen = [];
+  setSportingLifeFetch(async (url) => {
+    seen.push(String(url));
+    const html = pages[String(url)];
+    if (!html) return new Response("missing", { status: 404 });
+    return new Response(html, { status: 200, headers: { "Content-Type": "text/html" } });
+  });
+  try {
+    const found = await lookupSportingLifeHorse({
+      name: "Chiringo",
+      sire: "Bolt Doro",
+      dam: "Street Love",
+      trainer: "Genaro Garcia",
+      recentStarts: [
+        { date: "2099-12-26", track: null, raceNumber: null },
+        { date: "2026-12-18", track: "Oaklawn Park", raceNumber: 10 },
+      ],
+    });
+    assert.equal(found.sourceHorseId, "1072842");
+    assert.equal(seen.some((url) => url.includes("2099-12-26")), false);
+  } finally {
+    setSportingLifeFetch(null);
+  }
+});
+
+test("a date-only lookup still finds a horse after the first 80 races on the card", async () => {
+  const filler = Array.from({ length: 90 }, (_, index) => ({
+    race_summary_reference: { id: 800000 + index },
+    name: `Race ${index + 1} - Maiden`,
+    course_name: "Filler Downs",
+    date: "2026-12-18",
+  }));
+  const day = JSON.parse(dayHtml.match(/<script id="__NEXT_DATA__" type="application\/json">(.*?)<\/script>/)[1]);
+  day.props.pageProps.meetings = [
+    { meeting_summary: { date: "2026-12-18", course: { name: "Filler Downs" } }, races: filler },
+    ...day.props.pageProps.meetings,
+  ];
+  const wideDay = `<script id="__NEXT_DATA__" type="application/json">${JSON.stringify(day)}</script>`;
+  const pages = {
+    "https://www.sportinglife.com/racing/results/2026-12-18": wideDay,
+    [sportingLifeResultUrl("2026-12-18", "Oaklawn Park", 954695, "Race 10 - Claiming")]: resultHtml,
+    "https://www.sportinglife.com/racing/profiles/horse/1072842": profileHtml,
+  };
+  setSportingLifeFetch(async (url) => {
+    const html = pages[String(url)];
+    if (!html) return new Response("missing", { status: 404 });
+    return new Response(html, { status: 200, headers: { "Content-Type": "text/html" } });
+  });
+  try {
+    const found = await lookupSportingLifeHorse({
+      name: "Chiringo",
+      sire: "Bolt Doro",
+      dam: "Street Love",
+      trainer: "Genaro Garcia",
+      recentStarts: [{ date: "2026-12-18", track: null, raceNumber: null }],
+    });
+    assert.equal(found.sourceHorseId, "1072842");
+  } finally {
+    setSportingLifeFetch(null);
+  }
+});
+
 test("merge keeps FormFav purse and Stayblz replay while preserving Sporting Life career fields", () => {
   const stored = {
     date: "2026-12-18",
@@ -363,6 +431,29 @@ test("a pre-fix not_found sync row retries and stores the Sporting Life career",
     });
     assert.equal(cachedMiss.starts.length, 0);
     assert.equal(fetches, fetchesAfterRetry);
+  } finally {
+    setSportingLifeFetch(null);
+  }
+});
+
+test("a slow first career fill returns stored rows within the page budget", async () => {
+  setSportingLifeFetch(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 4000));
+    return new Response("missing", { status: 404 });
+  });
+  try {
+    const started = Date.now();
+    const result = await ensureCareerHistory({
+      horseKey: "gallops|slow cold horse",
+      horseName: "Slow Cold Horse",
+      hints: {
+        name: "Slow Cold Horse",
+        recentStarts: [{ date: "2026-12-18", track: "Oaklawn Park", raceNumber: 10 }],
+      },
+    });
+    assert.equal(Date.now() - started < 2500, true);
+    assert.equal(result.starts.length, 0);
+    assert.equal(result.refreshing, true);
   } finally {
     setSportingLifeFetch(null);
   }

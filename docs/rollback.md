@@ -1,3 +1,93 @@
+# Apply fee migrations 019 and 020
+
+Pre-merge `main` is `7b0c2a22221ea490fa2c06b2fd6c20087b318442`. Actions → "Apply fee migrations 019+020" applies `202612290019` then `202612290020`, or with `direction=rollback` runs `020.down` then `019.down`. It does not run on push. Adding the workflow does not change the database.
+
+To undo an apply, run the same workflow with `direction=rollback`, then revert the fee code if that code is still deployed. The rollback SHA for the fee code is `1cee9b62`.
+
+# Update server env workflow
+
+Pre-merge `main` is `86c1509578fbc18f4d553dbb8c805c6233a2d4ea`. Actions → "Update server env" can upsert selected API settings on EC2. It does not run on push. Adding the workflow does not change the server.
+
+To undo a settings write, run Actions → "Update server env" again and set `rollback_backup` to the `.env.bak-<UTC>` path the earlier run printed. That restores the file, reloads pm2, and checks `/api/health`. To remove the workflow itself, revert this change and deploy. No migration.
+
+# Stripe key permission status
+
+Pre-merge `main` is `9580ecceeba32fa4a4651017cc92ce873cb8c543`. A Stripe key permission refusal on barn payment setup answers HTTP 424 `stripe_key_permission` instead of 503. The body and code stay the same. No migration.
+
+To roll this back, deploy `9580ecceeba32fa4a4651017cc92ce873cb8c543`.
+
+# Person stats and names
+
+Pre-merge `main` is `af1a9dfe20428d92a7c5af8b6efb52fa10205337`. Person career counts include Stayblz history, placeholder jockeys are omitted, and comma suffixes merge. No migration.
+
+# Person career track names
+
+Pre-merge `main` is `0d04342cdf23e19e99cbe4950d9ba9c24f1f7bd4`. Jockey and trainer career-by-track rows use one display name per track. No migration.
+
+# Meetings country filter
+
+Pre-merge `main` is `05cd853ca7afa7164eb1e64215801fb83ad8b85f`. `GET /api/stayblz-data/formfav/meetings?countries=ca` returns only Canada meetings. No migration.
+
+# Your horses 30-day record
+
+Pre-merge `main` is `8e66a7dc66491d3da6b935e091e2214b7b3090d7`. History runs inside the 30-day window count on the dashboard record. No migration.
+
+To roll this back, deploy `8e66a7dc66491d3da6b935e091e2214b7b3090d7`.
+
+# Hip analysis payment method
+
+Pre-merge `main` is `0c9cac9cd2df114f7fc95130dc9069a8fd86ffb1`. `GET /api/ai/hip-analysis/payment-method` returns the saved card instead of `hip_job_missing`. No migration.
+
+# Dashboard race-data first load
+
+Pre-merge `main` is `89ad2ac9365384380dcf2900cf7f026f58e96861`. The first race-data load finishes or returns `503` instead of staying on `building`. No migration.
+
+To roll this back, deploy `89ad2ac9365384380dcf2900cf7f026f58e96861`.
+
+# Client invite token check
+
+Pre-merge `main` is `54ef894cec91e0457000c8985a88842f24bf5f2e`. `GET /api/public/client-invites/:token` reports `valid`, `used`, or `invalid` without extra personal data. No migration.
+
+To roll this back, deploy `54ef894cec91e0457000c8985a88842f24bf5f2e`.
+
+
+# Unread and paddock alert polls
+
+Pre-merge `main` is `7e790d0a2f676a3df72be3c5582d2a8dfa13ad0d`. `GET /api/messages/unread` and `GET /api/paddock/alerts` wait at most 8 seconds and answer `200`. No migration.
+
+To roll this back, deploy `7e790d0a2f676a3df72be3c5582d2a8dfa13ad0d`.
+
+
+# Stallion by-name lookup
+
+Pre-merge `main` is `644c14f14e208890baf37a06f97b6051a34f8c4a`. `GET /api/public/stallions/by-name?name=` finds a published stallion by exact name after a country suffix. A miss stays `200` with `listed: false`. Existing stallion id pages are unchanged. No migration. No feature-flag change.
+
+To roll this back, deploy `644c14f14e208890baf37a06f97b6051a34f8c4a`.
+
+# Card fee, platform fee, and barn disputes
+
+Pre-merge `main` is `cb20f6829444b1b176d03127f6ac17d6ecb786c1`. A credit-card barn payment can add a capped card processing fee. Debit, prepaid, ACH, CT, and MA are not surcharged. The barn still pays Stayblz 1%, and `application_fee_amount` also covers the Stripe fee so Stayblz is not out of pocket. A refund reverses the transfer and returns only the Stayblz fee. `charge.dispute.created` is treated as funds withdrawn, so the barn transfer is reversed and the dispute fee is recovered. The invoice response shows `Disputed` and the evidence deadline. The client is not messaged.
+
+Migrations `202612290019_refund_platform_fee.sql` and `202612290020_card_surcharge.sql` are not applied by deploy. Until Jason applies `020`, the API charges the invoice amount only and the barn absorbs the Stripe fee. Undo with the matching `.down.sql` files.
+
+The `/pay` page still has to show the fee before confirm. Spec: `docs/pay-card-fee-frontend.md`.
+
+To roll this back, deploy `cb20f6829444b1b176d03127f6ac17d6ecb786c1`.
+
+# Barn platform fee
+
+Pre-merge `main` is `cb20f6829444b1b176d03127f6ac17d6ecb786c1`. A barn invoice card or bank payment takes Stayblz's fee from the barn: default 1% (`STAYBLZ_PLATFORM_FEE_BPS=100`), with optional min and max. The client pays the invoice amount. The PaymentIntent is a destination charge with `transfer_data.destination` and `application_fee_amount`, and metadata `stayblz_fee_cents` and `fee_bps`. A refund uses `reverse_transfer` and `refund_application_fee`. Payment responses include `fee`, `net`, `feeCents`, and `netCents`.
+
+Migration `migrations/202612290019_refund_platform_fee.sql` is not applied by deploy. Until Jason applies it, Stayblz books still keep the fee on a refund even though Stripe returns it. Undo that SQL with `migrations/202612290019_refund_platform_fee.down.sql`.
+
+To roll this back, deploy `cb20f6829444b1b176d03127f6ac17d6ecb786c1`.
+
+# Stallion directory sync dry run
+
+Pre-merge `main` is `e42b9c88db8be86ef2a77d57f9341d486b7969b5`. `npm run stallions:sync` reads the public Stayblz stallion directory and, with `--file`, compares a local permissioned roster. It does not fetch BloodHorse or Stallion e-Search, and it does not write stallions. No migration.
+
+To roll this back, deploy `e42b9c88db8be86ef2a77d57f9341d486b7969b5`.
+
 # FormFav horse lookup for upcoming entries
 
 Pre-merge `main` is `1e4cd12bfc7b640ea5b5c4de75e85b025093b69e`. `GET /api/stayblz-data/formfav/horse` still reads the FormFav window and Stayblz race history first. When those miss, it matches a trailing state or country suffix such as `(KY)` and then reads stored entries-ahead cards, FormFav entries, career starts, and horse rows. A horse that is only entered, with no finished start on file, returns `200` with that entry and `starts: 0`. A race purse is never copied into horse earnings. Unknown names stay `404`. No migration. No feature-flag change.

@@ -9,19 +9,26 @@ import { supabase } from "./supabase";
 import { schemaMissing, warnOnce } from "./schemaGap";
 import { canonicalTrack } from "./trackNames";
 import { foldTrackName } from "./tvChannels";
+import { loadHoriseStarts, shiftDay } from "./horiseHistory";
+import { hrnSlug } from "./hrnRaceMoney";
+import { parseHrnResults } from "./resultsParse";
+import { dropFreshPrefix } from "./freshCache";
 
 export const SPORTING_LIFE_ORIGIN = "https://www.sportinglife.com";
 const UA = "Mozilla/5.0 (compatible; StayblzHorseHistory/1.0; +https://stayblz-app.com)";
 const FETCH_MS = 8_000;
 const FRESH_MS = 24 * 60 * 60_000;
 const FAIL_RETRY_MS = 30 * 60_000;
-const FIRST_WAIT_MS = 5_000;
+const FIRST_WAIT_MS = 1_500;
 const ENRICH_LIMIT = 15;
 const ENRICH_PARALLEL = 4;
 const LOOKUP_RACE_CAP = 12;
+/** A date-only hint has no track, so the horse can be past the first meetings on a full card. */
+const LOOKUP_DAY_RACE_CAP = 240;
+const LOOKUP_DAY_BUDGET_MS = 20_000;
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 /** Bump when name matching changes so cached `not_found` misses retry once. */
-export const SPORTING_LIFE_MATCHER_VERSION = 2;
+export const SPORTING_LIFE_MATCHER_VERSION = 5;
 const MATCHER_ERROR = /^matcher:(\d+):(?:\s*(.*))?$/;
 
 export type CareerHintStart = {
@@ -65,6 +72,16 @@ export type ParsedHorseProfile = {
   trainer: string | null;
   sire: string | null;
   dam: string | null;
+  damSire: string | null;
+  owner: string | null;
+  foaled: string | null;
+  age: number | null;
+  color: string | null;
+  sex: string | null;
+  careerStarts: number | null;
+  careerWins: number | null;
+  careerSeconds: number | null;
+  careerThirds: number | null;
   profileUrl: string;
   starts: ParsedCareerStart[];
 };
@@ -137,7 +154,7 @@ const ENRICH_COOLDOWN_MS = 30 * 60_000;
 
 function refreshTimeoutMs() {
   const raw = Number(process.env.SPORTING_LIFE_REFRESH_TIMEOUT_MS);
-  return Number.isFinite(raw) && raw > 0 ? raw : 15_000;
+  return Number.isFinite(raw) && raw > 0 ? raw : 30_000;
 }
 
 export function setSportingLifeFetch(fn: Fetcher | null) {
@@ -349,12 +366,26 @@ export function parseHorseProfile(html: string): ParsedHorseProfile | null {
   const trainer = row.trainer && typeof row.trainer === "object" ? text((row.trainer as Record<string, unknown>).name, 120) : text(row.trainer, 120);
   const sire = row.sire && typeof row.sire === "object" ? text((row.sire as Record<string, unknown>).name, 120) : text(row.sire, 120);
   const dam = row.dam && typeof row.dam === "object" ? text((row.dam as Record<string, unknown>).name, 120) : text(row.dam, 120);
+  const damSire = row.damsire && typeof row.damsire === "object" ? text((row.damsire as Record<string, unknown>).name, 120) : text(row.damsire, 120);
+  const sexObj = row.sex && typeof row.sex === "object" ? (row.sex as Record<string, unknown>) : null;
+  const stats = row.stats && typeof row.stats === "object" ? (row.stats as Record<string, unknown>) : null;
+  const total = stats?.total && typeof stats.total === "object" ? (stats.total as Record<string, unknown>) : null;
   return {
     sourceHorseId: String(id),
     name,
     trainer,
     sire,
     dam,
+    damSire,
+    owner: text(row.owner, 160),
+    foaled: day(row.foaled),
+    age: int(row.age),
+    color: text(row.colour, 20) ?? text(row.color, 20),
+    sex: text(sexObj?.type, 20) ?? text(row.sex, 20),
+    careerStarts: int(total?.runs),
+    careerWins: int(total?.wins),
+    careerSeconds: int(total?.seconds),
+    careerThirds: int(total?.thirds),
     profileUrl: sportingLifeProfileUrl(id),
     starts,
   };
@@ -526,23 +557,193 @@ async function horseIdFromRace(url: string, horseName: string): Promise<string |
   return parseRaceResult(html, horseName)?.horseId ?? null;
 }
 
+function todayUtc() {
+  return new Date().toISOString().slice(0, 10);
+}
+
 async function lookupFromStarts(hints: CareerLookupHints): Promise<string | null> {
   const starts = (hints.recentStarts ?? []).filter((row) => day(row.date)).slice(0, 4);
   for (const start of starts) {
-    const dayHtml = await fetchHtml(`${SPORTING_LIFE_ORIGIN}/racing/results/${start.date}`);
-    if (!dayHtml) continue;
-    let races = racesFromDay(dayHtml, start.date, start.track);
-    if (start.raceNumber) {
-      const numbered = races.filter((race) => race.raceNumber === start.raceNumber);
-      if (numbered.length) races = numbered;
-    }
-    for (const race of races.slice(0, LOOKUP_RACE_CAP)) {
-      if (!race.url) continue;
-      const id = await horseIdFromRace(race.url, hints.name);
-      if (id) return id;
+    // A future entry date has no result page for this horse.
+    if (start.date > todayUtc()) continue;
+    const dates = start.track
+      ? [start.date, shiftDay(start.date, -1), shiftDay(start.date, 1)].filter((value): value is string => !!value && value <= todayUtc())
+      : [start.date];
+    for (const date of dates) {
+      const dayHtml = await fetchHtml(`${SPORTING_LIFE_ORIGIN}/racing/results/${date}`);
+      if (!dayHtml) continue;
+      let races = racesFromDay(dayHtml, date, start.track);
+      if (start.raceNumber && date === start.date) {
+        const numbered = races.filter((race) => race.raceNumber === start.raceNumber);
+        if (numbered.length) races = numbered;
+      }
+      const cap = start.track ? LOOKUP_RACE_CAP : LOOKUP_DAY_RACE_CAP;
+      const batch = races.slice(0, cap);
+      const deadline = Date.now() + (start.track ? 12_000 : LOOKUP_DAY_BUDGET_MS);
+      for (let index = 0; index < batch.length; index += 6) {
+        if (Date.now() >= deadline) break;
+        const ids = await Promise.all(
+          batch.slice(index, index + 6).map((race) => (race.url ? horseIdFromRace(race.url, hints.name) : Promise.resolve(null))),
+        );
+        const id = ids.find((value) => !!value);
+        if (id) return id;
+      }
     }
   }
   return null;
+}
+
+function startCovered(starts: ParsedCareerStart[], date: string, track: string) {
+  const trackKey = normalizeTrackKey(track);
+  return starts.some((start) => {
+    if (!tracksMatch(start.trackName, track) && normalizeTrackKey(start.trackName) !== trackKey) return false;
+    return start.raceDate === date || start.raceDate === shiftDay(date, -1) || start.raceDate === shiftDay(date, 1);
+  });
+}
+
+async function startFromResults(date: string, track: string, horseName: string, profile: ParsedHorseProfile, breed: string | null, horseKey: string) {
+  const dayHtml = await fetchHtml(`${SPORTING_LIFE_ORIGIN}/racing/results/${date}`);
+  if (!dayHtml) return null;
+  const races = racesFromDay(dayHtml, date, track);
+  for (const race of races.slice(0, 20)) {
+    if (!race.url || !race.raceNumber) continue;
+    const html = await fetchHtml(race.url);
+    if (!html) continue;
+    const extra = parseRaceResult(html, horseName);
+    if (!extra?.horseId || extra.horseId !== profile.sourceHorseId) continue;
+    const start: ParsedCareerStart = {
+      raceDate: date,
+      trackName: race.track || track,
+      trackNorm: normalizeTrackKey(race.track || track),
+      raceNumber: race.raceNumber,
+      raceType: parseRaceLabel(race.raceName).raceType,
+      distance: null,
+      condition: extra.condition,
+      finishPosition: extra.finishPosition,
+      fieldSize: extra.fieldSize,
+      jockey: extra.jockey,
+      trainer: extra.trainer,
+      odds: extra.odds,
+      weight: null,
+      rating: extra.rating,
+      beatenLengths: null,
+      chartUrl: race.url,
+      sourceUrl: race.url,
+      raceId: race.raceId,
+    };
+    return rowFromStart(horseKey, horseName, profile, start, breed);
+  }
+  return null;
+}
+
+async function fetchHrnCard(slug: string, date: string): Promise<string | null> {
+  if (!/^[a-z0-9-]{2,80}$/.test(slug) || !DAY.test(date)) return null;
+  const url = new URL(`/entries-results/${slug}/${date}`, "https://entries.horseracingnation.com");
+  if (url.protocol !== "https:" || url.hostname !== "entries.horseracingnation.com") return null;
+  if (url.pathname !== `/entries-results/${slug}/${date}` || url.search || url.hash) return null;
+  if (process.env.NODE_ENV === "test" && !fetcher) return null;
+  const get = fetcher ?? fetch;
+  try {
+    const response = await get(url.href, {
+      headers: { "User-Agent": UA, Accept: "text/html" },
+      redirect: "manual",
+      signal: AbortSignal.timeout(FETCH_MS),
+    });
+    if (!response.ok) return null;
+    return await response.text();
+  } catch {
+    return null;
+  }
+}
+
+async function startFromHrn(
+  date: string,
+  track: string,
+  horseName: string,
+  profile: ParsedHorseProfile,
+  breed: string | null,
+  horseKey: string,
+  hint: { finishPosition: number | null; fieldSize: number | null; jockey: string | null },
+) {
+  const slug = hrnSlug(track);
+  if (!slug) return null;
+  const html = await fetchHrnCard(slug, date);
+  if (!html) return null;
+  const races = parseHrnResults(html, date, slug, track);
+  for (const race of races) {
+    const runner = race.finishingOrder.find((row) => namesMatch(row.name, horseName));
+    if (!runner || !race.raceNumber) continue;
+    const start: ParsedCareerStart = {
+      raceDate: date,
+      trackName: race.trackName || track,
+      trackNorm: normalizeTrackKey(race.trackName || track),
+      raceNumber: race.raceNumber,
+      raceType: race.raceClass,
+      distance: race.distance,
+      condition: race.trackCondition,
+      finishPosition: runner.finish ?? hint.finishPosition,
+      fieldSize: race.finishingOrder.length || hint.fieldSize,
+      jockey: runner.jockey ?? hint.jockey,
+      trainer: runner.trainer,
+      odds: runner.odds,
+      weight: runner.weight,
+      rating: null,
+      beatenLengths: runner.margin,
+      chartUrl: race.chartUrl,
+      sourceUrl: race.chartUrl,
+      raceId: null,
+    };
+    const row = rowFromStart(horseKey, horseName, profile, start, breed);
+    row.source = "hrn";
+    row.surface = race.surface;
+    return row;
+  }
+  return null;
+}
+
+async function fillOmittedStarts(horseKey: string, horseName: string, profile: ParsedHorseProfile, breed: string | null) {
+  const horise = await loadHoriseStarts(horseName);
+  if (!horise.length) return;
+  const known = [...profile.starts];
+  const extra: Row[] = [];
+  for (const hint of horise.slice(0, 40)) {
+    if (startCovered(known, hint.date, hint.track)) continue;
+    const dates = [hint.date, shiftDay(hint.date, -1), shiftDay(hint.date, 1)].filter((value): value is string => !!value);
+    let found: Row | null = null;
+    for (const date of dates) {
+      found = await startFromResults(date, hint.track, horseName, profile, breed, horseKey);
+      if (found) break;
+    }
+    if (!found) {
+      for (const date of dates) {
+        found = await startFromHrn(date, hint.track, horseName, profile, breed, horseKey, hint);
+        if (found) break;
+      }
+    }
+    if (!found) continue;
+    extra.push(found);
+    known.push({
+      raceDate: String(found.race_date),
+      trackName: typeof found.track_name === "string" ? found.track_name : hint.track,
+      trackNorm: String(found.track_norm),
+      raceNumber: Number(found.race_number),
+      raceType: null,
+      distance: null,
+      condition: null,
+      finishPosition: null,
+      fieldSize: null,
+      jockey: null,
+      trainer: null,
+      odds: null,
+      weight: null,
+      rating: null,
+      beatenLengths: null,
+      chartUrl: null,
+      sourceUrl: null,
+      raceId: null,
+    });
+  }
+  if (extra.length) await upsertStarts(extra);
 }
 
 async function loadProfile(horseId: string): Promise<ParsedHorseProfile | null> {
@@ -550,11 +751,26 @@ async function loadProfile(horseId: string): Promise<ParsedHorseProfile | null> 
   return html ? parseHorseProfile(html) : null;
 }
 
-export async function lookupSportingLifeHorse(hints: CareerLookupHints, cachedId?: string | null): Promise<ParsedHorseProfile | null> {
+export async function lookupSportingLifeHorse(
+  hints: CareerLookupHints,
+  cachedId?: string | null,
+  options?: { walkStarts?: boolean },
+): Promise<ParsedHorseProfile | null> {
   const ids: string[] = [];
   if (cachedId) ids.push(cachedId);
-  const fromStarts = await lookupFromStarts(hints);
-  if (fromStarts && !ids.includes(fromStarts)) ids.push(fromStarts);
+  if (options?.walkStarts !== false) {
+    const fromStarts = await lookupFromStarts(hints);
+    if (fromStarts && !ids.includes(fromStarts)) ids.push(fromStarts);
+    if (!ids.length) {
+      const horise = await loadHoriseStarts(hints.name);
+      const recent = horise
+        .filter((row) => row.date <= todayUtc() || (shiftDay(row.date, -1) ?? "") <= todayUtc())
+        .slice(0, 2)
+        .map((row) => ({ date: row.date, track: row.track, raceNumber: null }));
+      const fromHorise = recent.length ? await lookupFromStarts({ ...hints, recentStarts: recent }) : null;
+      if (fromHorise) ids.push(fromHorise);
+    }
+  }
   const profiles: ParsedHorseProfile[] = [];
   for (const id of ids) {
     const profile = await loadProfile(id);
@@ -818,6 +1034,7 @@ async function runSync(horseKey: string, horseName: string, hints: CareerLookupH
       row.post_position = prior.post_position ?? null;
     }
     await upsertStarts(rows);
+    await fillOmittedStarts(horseKey, horseName, profile, breed);
     await saveSyncState({
       horseKey,
       sourceHorseId: profile.sourceHorseId,
@@ -844,6 +1061,8 @@ function startSync(horseKey: string, horseName: string, hints: CareerLookupHints
   markRefresh(horseKey);
   const work = runSync(horseKey, horseName, hints, breed).finally(() => {
     if (inflight.get(horseKey) === work) inflight.delete(horseKey);
+    const split = horseKey.indexOf("|");
+    if (split > 0) dropFreshPrefix(`horse-history:${horseKey.slice(0, split)}:${horseKey.slice(split + 1)}`);
   });
   inflight.set(horseKey, work);
   const timer = setTimeout(() => {

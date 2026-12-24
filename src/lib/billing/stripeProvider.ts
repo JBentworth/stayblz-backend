@@ -3,12 +3,15 @@ import Stripe from "stripe";
 import { WebhookRejected } from "./errors";
 import { FAILURE_WORDS } from "./testProcessor";
 import type { ChargeOutcome, ChargeRequest, MerchantState, MethodDetails, PaymentProvider, ProviderEvent, RefundOutcome } from "./provider";
+import { sanitizeDisplayName, sanitizeStatementName } from "./statementName";
 
 /**
  * Stripe as Stayblz's payment processor (provider.ts is the contract; docs/billing-processor-handoff.md the plan).
  *
- * Round 1 = online cards, which includes Apple Pay and Google Pay (Stripe turns a wallet payment into a card).
- * Bank (ACH) payments and card readers are refused in plain words until they're built.
+ * Online cards include Apple Pay and Google Pay (Stripe turns a wallet payment into a card).
+ * Saved US bank accounts can be set up, saved, and charged. ACH stays `processing` until the bank settles.
+ * Guest ACH on a pay link is a separate PaymentIntent path.
+ * Card readers are refused in plain words until they're built.
  *
  * How the money moves:
  *  - Stayblz's own sales (plans, featured listings): a normal charge; the money stays with Stayblz.
@@ -32,7 +35,7 @@ import type { ChargeOutcome, ChargeRequest, MerchantState, MethodDetails, Paymen
 /** The parts of the Stripe client used here. Tests pass a fake with the same shape. */
 export type StripeClient = Pick<
   Stripe,
-  "customers" | "setupIntents" | "paymentMethods" | "paymentIntents" | "refunds" | "accounts" | "balanceSettings" | "payouts" | "transfers" | "charges" | "v2"
+  "customers" | "setupIntents" | "paymentMethods" | "paymentIntents" | "refunds" | "applicationFees" | "accounts" | "accountLinks" | "balanceSettings" | "payouts" | "transfers" | "charges" | "v2"
 >;
 
 /** The Stripe API version this file is written and tested against. Changing it means checking every call again. */
@@ -241,7 +244,9 @@ function bankDetails(bank: NonNullable<Stripe.PaymentMethod["us_bank_account"]>)
   };
 }
 
-function cardDetails(card: Stripe.PaymentMethod.Card): MethodDetails {
+function cardDetails(card: Stripe.PaymentMethod.Card, state?: string | null): MethodDetails {
+  const funding = card.funding === "credit" || card.funding === "debit" || card.funding === "prepaid" ? card.funding : "unknown";
+  const region = typeof state === "string" ? state.trim().toUpperCase() : "";
   return {
     type: "card",
     brand: String(card.brand ?? "").slice(0, 20),
@@ -249,6 +254,8 @@ function cardDetails(card: Stripe.PaymentMethod.Card): MethodDetails {
     bankName: "",
     expMonth: Number.isInteger(card.exp_month) ? card.exp_month : null,
     expYear: Number.isInteger(card.exp_year) ? card.exp_year : null,
+    funding,
+    billingState: /^[A-Z]{2}$/.test(region) ? region : null,
   };
 }
 
@@ -313,6 +320,16 @@ function definiteClientError(e: unknown): boolean {
   if (!e || typeof e !== "object") return false;
   const status = (e as { statusCode?: unknown }).statusCode;
   return typeof status === "number" && status >= 400 && status < 500 && status !== 409 && status !== 429;
+}
+
+/** A restricted key that can use Connect v1 but not Accounts v2 recipient create. */
+function accountsV2PermissionDenied(e: unknown): boolean {
+  if (!e || typeof e !== "object") return false;
+  const status = (e as { statusCode?: unknown }).statusCode;
+  const type = String((e as { type?: unknown }).type ?? "");
+  const message = String((e as { message?: unknown }).message ?? "").toLowerCase();
+  if (status !== 403 && type !== "StripePermissionError") return false;
+  return /permission|configuration\.recipient|accounts v2|recipient/.test(message) || status === 403;
 }
 
 /** Stripe doesn't have that card (or it belongs to another Stripe account). Stayblz's own key being refused isn't
@@ -479,7 +496,20 @@ export function stripeProvider(options: { env?: NodeJS.ProcessEnv; client?: Stri
       if (pm.customer) return null;
       if (type === "bank") return pm.type === "us_bank_account" && pm.us_bank_account ? bankDetails(pm.us_bank_account) : null;
       if (pm.type !== "card" || !pm.card) return null;
-      return cardDetails(pm.card);
+      return cardDetails(pm.card, pm.billing_details?.address?.state);
+    },
+
+    async inspectMethod(ref) {
+      if (!isId(PAYMENT_METHOD, ref)) return null;
+      try {
+        const pm = await stripe.paymentMethods.retrieve(ref);
+        if (pm.type === "us_bank_account" && pm.us_bank_account) return bankDetails(pm.us_bank_account);
+        if (pm.type === "card" && pm.card) return cardDetails(pm.card, pm.billing_details?.address?.state);
+        return null;
+      } catch (e) {
+        if (notFound(e)) return null;
+        throw e;
+      }
     },
 
     async removeMethod({ ref }) {
@@ -505,10 +535,54 @@ export function stripeProvider(options: { env?: NodeJS.ProcessEnv; client?: Stri
       }
     },
 
+    async startGuestBank(request) {
+      const merchant = request.merchant;
+      if (merchant && !isId(ACCOUNT, merchant.ref)) return { status: "failed", providerRef: "", failureCode: "merchant_not_ready", failureMessage: STABLE_NOT_READY };
+      if (!Number.isInteger(request.amountCents) || request.amountCents < 1)
+        return { status: "failed", providerRef: "", failureCode: "processing_error", failureMessage: NOT_STARTED };
+      const suffix = merchant ? descriptorSuffix(merchant.statementName) : null;
+      try {
+        const pi = await stripe.paymentIntents.create(
+          {
+            amount: request.amountCents,
+            currency: "usd",
+            allowed_payment_method_types: ["us_bank_account"],
+            payment_method_options: {
+              us_bank_account: {
+                financial_connections: { permissions: ["payment_method"] },
+                verification_method: "automatic",
+              },
+            },
+            description: request.description.slice(0, 200),
+            metadata: { ...request.metadata, guestAch: "1" },
+            ...(merchant
+              ? {
+                  transfer_data: { destination: merchant.ref as string },
+                  ...(merchant.feeCents > 0 ? { application_fee_amount: merchant.feeCents } : {}),
+                  ...(suffix ? { statement_descriptor_suffix: suffix } : {}),
+                }
+              : {}),
+          },
+          { idempotencyKey: `stayblz-pay-${request.idempotencyKey}` },
+        );
+        if (!pi.client_secret) throw new Error("Stripe did not return a client secret");
+        return { status: "requires_action", providerRef: pi.id, clientSecret: pi.client_secret };
+      } catch (e) {
+        return chargeRefused(e);
+      }
+    },
+
     async retrieve(providerRef) {
       if (!isId(PAYMENT_INTENT, providerRef)) throw new Error("not a Stripe payment");
       const pi = await stripe.paymentIntents.retrieve(providerRef);
-      const outcome = mapIntent(pi, false);
+      const waitingGuest =
+        pi.metadata?.guestAch === "1" &&
+        (pi.status === "requires_payment_method" || pi.status === "requires_confirmation") &&
+        !pi.last_payment_error &&
+        !!pi.client_secret;
+      const outcome = waitingGuest
+        ? { status: "requires_action" as const, providerRef: pi.id, clientSecret: pi.client_secret as string }
+        : mapIntent(pi, false);
       // A payment Stayblz now records as failed can't be finished later in an old browser tab.
       if (outcome.status === "failed") await callOff(pi);
       return outcome;
@@ -548,7 +622,8 @@ export function stripeProvider(options: { env?: NodeJS.ProcessEnv; client?: Stri
         payment_intent: paymentRef,
         amount: amountCents,
         metadata: { refundId: idempotencyKey },
-        // A stable's payment: the refund comes back out of the stable's account, and Stayblz keeps its fee.
+        // Pull the refund back from the stable. The card-fee part of the application fee stays with Stayblz,
+        // because Stripe does not return its processing fee. The Stayblz fee is returned separately, in proportion.
         ...(merchantRef ? { reverse_transfer: true, refund_application_fee: false } : {}),
       };
       try {
@@ -558,6 +633,15 @@ export function stripeProvider(options: { env?: NodeJS.ProcessEnv; client?: Stri
         if (!no) throw e;
         return { status: "failed", providerRef: null, message: refundWords(no.code) };
       }
+    },
+
+    async returnPlatformFee({ paymentRef, amountCents, idempotencyKey }) {
+      if (!isId(PAYMENT_INTENT, paymentRef) || !Number.isInteger(amountCents) || amountCents < 1) return;
+      const pi = await stripe.paymentIntents.retrieve(paymentRef, { expand: ["latest_charge"] });
+      const charge = pi.latest_charge && typeof pi.latest_charge === "object" ? pi.latest_charge : null;
+      const feeRef = typeof charge?.application_fee === "string" ? charge.application_fee : charge?.application_fee?.id;
+      if (!feeRef || !feeRef.startsWith("fee_")) return;
+      await stripe.applicationFees.createRefund(feeRef, { amount: amountCents }, { idempotencyKey: `stayblz-fee-refund-${idempotencyKey}` });
     },
 
     async retrieveRefund(providerRef) {
@@ -583,35 +667,91 @@ export function stripeProvider(options: { env?: NodeJS.ProcessEnv; client?: Stri
 
     /* ---- Stables ---- */
 
-    async createMerchant({ stableId, legalName, businessType, email }) {
+    async createMerchant({ stableId, legalName, businessType, email, statementName }) {
       if (!UUID.test(stableId)) throw new Error("not a Stayblz stable id");
       // Recipient accounts require contact_email. Omitting it is a Stripe 400, not an outage.
       if (!email) throw Object.assign(new Error("Stripe needs a contact email to create a stable's payments account"), { code: "contact_email_required", statusCode: 400 });
+      const displayName = sanitizeDisplayName(legalName) || legalName.slice(0, 120);
+      const doingBusinessAs = sanitizeStatementName(statementName) || displayName.slice(0, 22);
       const params: Stripe.V2.Core.AccountCreateParams = {
-        display_name: legalName.slice(0, 120),
+        display_name: displayName,
         contact_email: email,
         dashboard: "express",
-        identity: { country: "us", entity_type: businessType },
+        identity: {
+          country: "us",
+          entity_type: businessType,
+          ...(businessType === "company" ? { business_details: { registered_name: displayName } } : {}),
+        },
         configuration: { recipient: { capabilities: { stripe_balance: { stripe_transfers: { requested: true } } } } },
         // Express needs Stayblz to be responsible for the stable's losses and Stripe fees. Set once; can't change.
-        defaults: { currency: "usd", responsibilities: { fees_collector: "application", losses_collector: "application" } },
+        defaults: {
+          currency: "usd",
+          responsibilities: { fees_collector: "application", losses_collector: "application" },
+          profile: { doing_business_as: doingBusinessAs },
+        },
         metadata: { stableId },
       };
       // A double click (or a retry after a lost answer) gets the same account back, not a second one.
-      const account = await stripe.v2.core.accounts.create(params, { idempotencyKey: `stayblz-stable-${stableId}-${short(JSON.stringify(params))}` });
-      await holdPayouts(account.id);
-      return { ref: account.id, state: merchantState(await stripe.accounts.retrieve(account.id)) };
+      let accountId: string;
+      try {
+        const account = await stripe.v2.core.accounts.create(params, { idempotencyKey: `stayblz-stable-${stableId}-${short(JSON.stringify(params))}` });
+        const requestId = (account as { lastResponse?: { requestId?: string } }).lastResponse?.requestId;
+        if (requestId) console.info(`[billing] Stripe createMerchant request ${String(requestId).slice(0, 80)}`);
+        accountId = account.id;
+      } catch (error) {
+        if (!accountsV2PermissionDenied(error)) throw error;
+        console.error("[billing] Stripe createMerchant v2 recipient create was refused; trying v1 Express", {
+          statusCode: (error as { statusCode?: number }).statusCode,
+          requestId: (error as { requestId?: string }).requestId,
+        });
+        const v1: Stripe.AccountCreateParams = {
+          country: "US",
+          email,
+          business_type: businessType,
+          controller: {
+            stripe_dashboard: { type: "express" },
+            fees: { payer: "application" },
+            losses: { payments: "application" },
+          },
+          capabilities: {
+            card_payments: { requested: true },
+            transfers: { requested: true },
+            us_bank_account_ach_payments: { requested: true },
+          },
+          business_profile: { name: displayName },
+          settings: {
+            payouts: { schedule: { interval: "manual" } },
+            payments: { statement_descriptor: doingBusinessAs },
+          },
+          metadata: { stableId },
+        };
+        const account = await stripe.accounts.create(v1, { idempotencyKey: `stayblz-stable-v1-${stableId}-${short(JSON.stringify(v1))}` });
+        accountId = account.id;
+      }
+      await holdPayouts(accountId);
+      return { ref: accountId, state: merchantState(await stripe.accounts.retrieve(accountId)) };
     },
 
     async onboardingLink({ merchantRef, returnUrl, refreshUrl }) {
       if (!isId(ACCOUNT, merchantRef)) throw new Error("not a Stripe account");
       // stripe@23.3.0 pins API 2026-11-18.endive. From 2026-09-30.endive, account links must not send
       // use_case.account_onboarding.configurations; Stripe picks recipient/merchant from the account.
-      const link = await stripe.v2.core.accountLinks.create({
-        account: merchantRef,
-        use_case: { type: "account_onboarding", account_onboarding: { refresh_url: refreshUrl, return_url: returnUrl } },
-      });
-      return link.url;
+      try {
+        const link = await stripe.v2.core.accountLinks.create({
+          account: merchantRef,
+          use_case: { type: "account_onboarding", account_onboarding: { refresh_url: refreshUrl, return_url: returnUrl } },
+        });
+        return link.url;
+      } catch (error) {
+        if (!accountsV2PermissionDenied(error)) throw error;
+        const link = await stripe.accountLinks.create({
+          account: merchantRef,
+          refresh_url: refreshUrl,
+          return_url: returnUrl,
+          type: "account_onboarding",
+        });
+        return link.url;
+      }
     },
 
     async merchantStatus(merchantRef) {
@@ -957,7 +1097,9 @@ function disputeEvent(base: { id: string; test: boolean }, type: string, dp: Str
     // Stripe's dispute fee, taken with the disputed money (a returned fee shows as a negative fee).
     feeCents: moves.reduce((sum, bt) => sum + Math.max(0, fee(bt)), 0),
     respondBy: typeof dueBy === "number" && Number.isInteger(dueBy) ? new Date(dueBy * 1000).toISOString() : null,
-    fundsWithdrawn: type === "charge.dispute.funds_withdrawn" || moves.some((bt) => bt.amount < 0),
+    // Destination-charge disputes debit Stayblz when the dispute opens. Treat created the same as funds withdrawn
+    // so the barn's transfer is reversed without waiting for a second event.
+    fundsWithdrawn: type === "charge.dispute.created" || type === "charge.dispute.funds_withdrawn" || moves.some((bt) => bt.amount < 0),
     fundsReturned: type === "charge.dispute.funds_reinstated" || moves.some((bt) => bt.amount > 0),
     feeReturned: moves.some((bt) => fee(bt) < 0),
   };

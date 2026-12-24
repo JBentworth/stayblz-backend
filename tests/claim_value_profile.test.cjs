@@ -259,7 +259,7 @@ test("a horse profile shows the saved claiming value and does not recompute it",
   const shared = await call("/api/public/horses/" + encodeURIComponent(id) + "/share");
   assert.equal(shared.status, 200);
   assert.equal(shared.data.claimValue.pedigree, again.data.pedigree);
-  assert.equal(shared.data.sire == null || shared.data.sire === "", true);
+  assert.equal(shared.data.sire, "Army Mule");
 });
 
 test("claiming-value Stayblz AI uses the saved facts and stays a draft", async () => {

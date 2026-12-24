@@ -38,6 +38,16 @@ browser only through the same-origin proxy `https://stayblz-app.com/api/*` (`ver
 | `RACING_API_REGIONS` | unset (every region on the plan) | unset | Optional comma list of provider regions to import (e.g. `gb,ire,fr,hk`). |
 | `RACING_FEED_AUTO` | unset | unset | `off` stops the automatic pulls (manual pulls still work). |
 | `RACING_FEED_LICENSED` | **unset** until the boss confirms a licence for the collected Equibase data | unset | Which *other* sources may be published: comma list (e.g. `equibase`) or `yes` for all (`lib/racingFeed/licence.ts`). The Racing API is allowed by its terms and needs nothing here. Unset = collected Equibase files import as drafts and every publish of them is refused. See `racing-data-feed.md`. |
+| `STAYBLZ_PLATFORM_FEE_BPS` | unset (`100` = 1%) | unset | Stayblz's fee on a barn invoice card or bank payment, in basis points. Deducted from the barn with Stripe `application_fee_amount`. The client pays the invoice amount. |
+| `STAYBLZ_PLATFORM_FEE_MIN_CENTS` | unset (`0`) | unset | Minimum platform fee in cents, still never the whole charge. |
+| `STAYBLZ_PLATFORM_FEE_MAX_CENTS` | unset (no cap) | unset | Optional maximum platform fee in cents. |
+| `STAYBLZ_CARD_FEE_PERCENT_BPS` | unset (`290`) | unset | Stripe card percent used to size the client card fee, in basis points. |
+| `STAYBLZ_CARD_FEE_FIXED_CENTS` | unset (`30`) | unset | Stripe card fixed fee in cents, included in the gross-up. |
+| `STAYBLZ_SURCHARGE_MAX_BPS` | unset (`300`) | unset | Card fee cap, 3% of the invoice. |
+| `STAYBLZ_SURCHARGE_BLOCKED_STATES` | unset (`CT,MA`) | unset | Billing states that are not surcharged. |
+| `STAYBLZ_PASS_CARD_FEES` | unset (on) | unset | `off` stops the client card fee for every barn until the per-barn column exists. |
+| `STAYBLZ_ACH_FEE_PERCENT_BPS` | unset (`80`) | unset | ACH fee absorbed by the barn, in basis points. |
+| `STAYBLZ_ACH_FEE_CAP_CENTS` | unset (`500`) | unset | ACH fee cap, $5. |
 | `BILLING_PROVIDER` | `stripe` on EC2 since 2026-12-22 (was `test`). Unset still means the Stayblz test processor. | unset, or `stripe` to try Stripe with sandbox keys | Picks the payment processor (`lib/billing/provider.ts` → `PROCESSORS`). Real money needs the processor's LIVE keys **and** a superadmin's "Go live" in Billing admin; the database refuses any mismatch. If the Stripe settings below are missing or don't fit together, the API logs `[billing] processor "stripe" isn't set up` and uses the test processor instead, which can never take real money (in live mode every card payment is refused). Guide: `billing-processor-handoff.md`. Actions → "Connect Stripe billing processor" sets this to `stripe` and does not change the keys. |
 | `BILLING_TEST_WEBHOOK_SECRET` | **unset** | optional (16+ characters) | Signs the test processor's webhooks (`POST /api/billing/webhook/test`). Unset = off. |
 | `BILLING_SCHEDULE` | unset | unset | `off` stops the every-minute billing schedule on this server (set it on any second copy of the API). |
@@ -47,6 +57,8 @@ browser only through the same-origin proxy `https://stayblz-app.com/api/*` (`ver
 | `STRIPE_SECRET_KEY`, `STRIPE_PUBLISHABLE_KEY` | only when connecting Stripe; sandbox (test) keys first | sandbox keys only | Stripe's secret key (`sk_…` or a restricted `rk_…`) and publishable key (`pk_…`), both from the same mode. Whether Stayblz takes real money comes from the secret key itself (`sk_live_…`). Server only, never `VITE_*`. The publishable key reaches browsers through the API (`GET /api/pay/processor`). |
 | `STRIPE_WEBHOOK_SECRET` | with Stripe | the secret `stripe listen` prints | Signing secret (`whsec_…`) of the Stripe webhook for Stayblz's own account: `https://<api>/api/billing/webhook/stripe`. |
 | `STRIPE_CONNECT_WEBHOOK_SECRET` | with Stripe | unset (`stripe listen` signs both with one secret) | Signing secret of the second Stripe webhook, for events on stables' accounts ("Connected accounts": `account.updated`, payouts). Same address. Without it, stables' status and payout results only update when the owner presses refresh. |
+| `EMAIL_PROVIDER`, `RESEND_API_KEY`, `EMAIL_FROM` | set when invoice and invite email should send | unset | Resend transactional email. `GET /api/status` → `delivery.email` reports whether each setting is present, as booleans only. |
+| `SMS_PROVIDER`, `TELNYX_API_KEY`, `TELNYX_PUBLIC_KEY`, `TELNYX_MESSAGING_PROFILE_ID`, `TELNYX_FROM_NUMBER` | set when texting should send | unset | Telnyx. `GET /api/status` → `delivery.sms` reports whether each setting is present, as booleans only. `FEATURE_SMS` still has to be exactly `on` before barn texts send. |
 | `FEATURE_SMS` | unset (off) until Telnyx is set up | unset | Barn texting (`routes/smsBilling.ts`, `lib/sms.ts`). On only when exactly `on`. Needs `TELNYX_API_KEY`, `TELNYX_PUBLIC_KEY` (the webhook signing key, base64) and `TELNYX_MESSAGING_PROFILE_ID`. Telnyx's messaging webhook must point at `https://api.stayblz-app.com/api/sms/webhook` (unsigned calls get 401). A barn's sending number is set by Stayblz staff only (admin/superadmin who owns the barn, or `PUT /api/admin/sms/stables/:stableId`): since 2026-12-18 regular owners get 403 `staff_assigns_numbers`, because a self-assigned number would text on Stayblz's Telnyx bill. Turning it on without SSH: put the keys in the repo's Actions secrets (`TELNYX_API_KEY`, `TELNYX_PUBLIC_KEY`), then run Actions → "Turn on texting and Stayblz AI" (`.github/workflows/sms-ai-on.yml`). |
 | `SMS_PRICE_CENTS_PER_SEGMENT` | unset (5) | unset | Stayblz's price per text segment, in cents. |
 | `XAI_API_KEY` (or `STAYBLZ_AI_API_KEY`, `OPENAI_API_KEY`) | unset until the boss's key is added | unset | Stayblz AI (`lib/stayblzAiEngine.ts`). `STAYBLZ_AI_API_KEY` wins, then xAI (Grok, `grok-3-mini` unless `STAYBLZ_AI_MODEL`), then OpenAI. No key = `/api/ai/*` answers 503 "isn't ready yet". Prices: `STAYBLZ_AI_PRICE_CENTS` (1900), `STAYBLZ_AI_INCLUDED_CREDITS` (100), `STAYBLZ_AI_OVERAGE_CENTS` (25); `STAYBLZ_AI_COMPLIMENTARY_EMAILS` = free list (admins already free). Members' questions are sent to that AI company. Same workflow as texting: Actions secret `XAI_API_KEY` (optional `STAYBLZ_AI_COMPLIMENTARY_EMAILS`) → run "Turn on texting and Stayblz AI". Horse public-info search uses this key only when Gemini is unset or returns nothing. `grok-3` models are not used for that live `web_search` call; the fallback model is `STAYBLZ_AI_WEB_SEARCH_MODEL` or `grok-4-fast-non-reasoning`. |
@@ -75,6 +87,15 @@ dev dependency, and npm skips those when `NODE_ENV=production`); start `npm star
   pm2 can hold an old copy of a setting, and that copy wins over `.env`. The API's start-up log then says
   `[env] … has a different value for NAME`. If it does, start it once with a clean environment (a few seconds offline):
   `env -u NAME pm2 delete stayblz-api; env -u NAME pm2 start ecosystem.config.cjs && pm2 save`.
+  Actions → "Update server env" (`.github/workflows/update-server-env.yml`) does that write and reload by hand.
+  It reads `STRIPE_SECRET_KEY`, `TELNYX_API_KEY`, `TELNYX_PUBLIC_KEY`, `TELNYX_FROM_NUMBER`, and `RESEND_API_KEY`
+  from Actions secrets, and takes `SMS_PROVIDER`, `EMAIL_PROVIDER`, `EMAIL_FROM`, and `FEATURE_SMS` as inputs.
+  A blank secret or input leaves that name untouched. `FEATURE_SMS` turns texting on only when the input is exactly `on`.
+  The live API reads `~/stayblz-backend/.env` first, then `/etc/secrets/.env` if that file exists. pm2's saved environment
+  still wins over both files, so the workflow exports the new values, reloads with `--update-env`, and saves pm2.
+  It keeps fork mode and 1 instance. Before writing it copies each file it will change to `.env.bak-<UTC>` with mode 600
+  and prints that path. Logs show only key names and `set` or `unchanged`.
+  To undo, run the same workflow again and put the printed backup path in `rollback_backup`. That restores the file and reloads.
 
 ## Website (Vercel → Project)
 

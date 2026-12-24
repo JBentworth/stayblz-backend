@@ -14,6 +14,7 @@ import { noteFormFavResponse } from "./formFavArchive";
 import { aheadRace, attachAheadDetails, ENTRIES_AHEAD_RANGE_DAYS, entriesAheadToday, FORMFAV_FETCH_AHEAD_DAYS, mergeEntriesAhead } from "./entriesAhead";
 import { entriesAheadOn } from "./features";
 import { applyHrnMeetings, applyHrnRace, canonicalTrackName } from "./hrnRaceMoney";
+import { trackVenue } from "./formFavOwnStats";
 import { applyFormFavCardFields, attachStoredCardFields } from "./formFavCardFields";
 import { catalogMeetings, catalogRace, ownMeetings, racingRace, readSavedResponse, type SavedBody } from "./formFavSaved";
 import { moneyAmount, presentRaceMoney, purseFromFormFav, resolveClaiming } from "./raceMoney";
@@ -495,6 +496,16 @@ export const COUNTRIES = ["us", "ca"] as const;
  * "USA"/"CAN" on runners; both count, any case.
  */
 export const isNorthAmerica = (country: unknown) => typeof country === "string" && ["us", "ca", "usa", "can"].includes(country.trim().toLowerCase());
+/** FormFav writes us/ca or USA/CAN. Other country codes stay lowercase so a caller that asked for them can still match. */
+export function meetingCountry(country: unknown): string | null {
+  if (typeof country !== "string") return null;
+  const code = country.trim().toLowerCase();
+  if (!code) return null;
+  if (code === "usa") return "us";
+  if (code === "can") return "ca";
+  if (code === "gbr" || code === "uk") return "gb";
+  return code;
+}
 export const TIMEZONES = ["America/New_York", "America/Los_Angeles"] as const;
 /** FormFav only files a card under New York or Los Angeles. A track zone is asked as New York. */
 export function formFavTimezone(zone: string) {
@@ -754,16 +765,17 @@ export async function meetings(q: MeetingsQuery) {
     fallbackDate: string,
     timezone: string,
   ) => {
-    if (!meeting.slug || !meeting.country || !q.countries.includes(meeting.country)) return;
+    const country = meetingCountry(meeting.country);
+    if (!meeting.slug || !country || !q.countries.includes(country)) return;
     const first = (meeting.races as Array<{ startTime?: string | null }>).find((race) => race.startTime)?.startTime ?? fallbackDate;
-    const key = `${raceCode}|${meeting.country}|${meeting.slug}|${first.slice(0, 13)}`;
+    const key = `${raceCode}|${country}|${meeting.slug}|${first.slice(0, 13)}`;
     if (seen.has(key)) return;
     seen.add(key);
     const track = canonicalTrackName(meeting.slug) ?? canonicalTrackName(meeting.track) ?? meeting.track;
     out.push({
       track,
       slug: meeting.slug,
-      country: meeting.country,
+      country,
       abandoned: meeting.abandoned,
       races: meeting.races,
       date: meeting.date ?? fallbackDate,
@@ -813,7 +825,10 @@ export async function meetings(q: MeetingsQuery) {
     ...savedStamp(marks),
     meetings: out.map(({ firstStart: _first, ...meeting }) => meeting),
   }));
-  const meetings = merged.meetings.filter((meeting) => q.raceCodes.includes(String(meeting.raceCode) as RaceCode));
+  const meetings = merged.meetings.filter((meeting) => {
+    const country = meetingCountry(meeting.country);
+    return !!country && q.countries.includes(country) && q.raceCodes.includes(String(meeting.raceCode) as RaceCode);
+  }).map((meeting) => ({ ...meeting, country: meetingCountry(meeting.country) }));
   if (!meetings.length && jobs.length > 0 && failed.length === jobs.length) throw (failed[0] as { reason: unknown }).reason;
   return { ...merged, meetings, partial: meetingsArePartial(failed, missed, meetings) };
 }
@@ -844,6 +859,8 @@ function form(w: RaceWhere) {
       sire: str(r?.sire),
       dam: str(r?.dam),
       careerPrizeMoney: str(r?.careerPrizeMoney),
+      workouts: list(r?.workouts, 20),
+      trials: list(r?.trials, 10),
       form: str(r?.form),
       last20Starts: str(r?.last20Starts),
       scratched: bool(r?.scratched),
@@ -1035,11 +1052,33 @@ export function search(kind: SearchKind, q: string, raceCode?: RaceCode) {
       kind === "runner"
         ? { id: num(x?.runnerId), name: str(x?.name), country: str(x?.country), totalStarts: num(x?.totalStarts), lastRaceDate: str(x?.lastRaceDate), sire: str(x?.sire), dam: str(x?.dam) }
         : { name: str(x?.name), totalStarts: num(x?.totalStarts), ambiguous: bool(x?.isAmbiguous) },
-    ).filter((x: any) => kind !== "runner" || isNorthAmerica(x.country)), // FormFav's runner search is worldwide
+    ).filter((x: any) => kind !== "runner" || !x.country || isNorthAmerica(x.country)), // FormFav's runner search is worldwide; a missing country is kept for an exact-name profile match
   }));
 }
 
 const sortByStarts = (rows: any[]) => [...rows].sort((a, b) => (b?.totalStarts ?? 0) - (a?.totalStarts ?? 0));
+
+/** Career-by-track rows use one display name per track, even when FormFav sent a slug. */
+function mergeTrackStats(rows: any[]) {
+  const buckets = new Map<string, Record<string, unknown>>();
+  for (const row of rows) {
+    const named = trackVenue(typeof row?.venue === "string" ? row.venue : null, typeof row?.slug === "string" ? row.slug : null);
+    if (!named) continue;
+    const held = buckets.get(named.key);
+    if (!held) {
+      buckets.set(named.key, { ...block(row, 2), venue: named.venue });
+      continue;
+    }
+    for (const field of ["totalStarts", "wins", "seconds", "thirds", "places"]) {
+      const next = Number(held[field] ?? 0) + Number(row?.[field] ?? 0);
+      if (Number.isFinite(next) && (held[field] != null || row?.[field] != null)) held[field] = next;
+    }
+    const starts = Number(held.totalStarts ?? 0);
+    const wins = Number(held.wins ?? 0);
+    if (starts > 0 && held.winRate != null) held.winRate = wins / starts;
+  }
+  return sortByStarts([...buckets.values()]).slice(0, 40);
+}
 
 function person(kind: "jockey" | "trainer", name: string, raceCode?: RaceCode, window?: number) {
   const params: Params = { window };
@@ -1055,7 +1094,7 @@ function person(kind: "jockey" | "trainer", name: string, raceCode?: RaceCode, w
     ambiguous: bool(b?.isAmbiguous),
     bestCondition: str(b?.bestCondition),
     worstCondition: str(b?.worstCondition),
-    tracks: block(sortByStarts(list(b?.trackStats)).slice(0, 40), 2),
+    tracks: mergeTrackStats(list(b?.trackStats)),
     conditions: block(list(b?.conditionStats, 20), 2),
     recent: block(b?.recentStats, 2),
   }));
@@ -1068,6 +1107,20 @@ export async function runner(id: number, window?: number) {
   const stats = await runnerStats(id, window);
   if (!isNorthAmerica((stats.runner as any)?.country)) throw new FormFavError(404);
   return stats;
+}
+
+/**
+ * Profile fill already knows the horse is a North American runner.
+ * FormFav sometimes omits country on the stats row; keep that row when the name matches.
+ */
+export async function runnerForKnownHorse(id: number, expectedName: string, window?: number) {
+  const stats = await runnerStats(id, window);
+  const country = (stats.runner as { country?: unknown } | null)?.country;
+  const name = (stats.runner as { name?: unknown } | null)?.name;
+  if (isNorthAmerica(country)) return stats;
+  const fold = (value: unknown) => String(value ?? "").trim().replace(/\s+/g, " ").toLowerCase();
+  if ((country == null || country === "") && fold(name) === fold(expectedName)) return stats;
+  throw new FormFavError(404);
 }
 function runnerStats(id: number, window?: number) {
   return call(`/stats/runner/${id}`, { window }, 60 * MIN, (b) => ({
@@ -1082,6 +1135,7 @@ function runnerStats(id: number, window?: number) {
     runningStyle: block(b?.runningStyle, 1),
     formTrend: block(b?.formTrend, 1),
     trialForm: block(b?.trialForm, 1),
+    workouts: block(list(b?.workouts, 40), 2),
     sire: block(b?.sireProfile, 1),
     recent: block(b?.recentStats, 2),
   }));
