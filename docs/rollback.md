@@ -1,6 +1,6 @@
 # Anna Barn Office assistant
 
-Pre-merge `main` is `a3d95a5c878cfaeb71400e1598d29dc82ee383a8`. Anna stays off unless `FEATURE_BARN_ASSISTANT` is exactly `on`. Migration `migrations/202612290019_barn_assistant.sql` is not applied by deploy. Pair: `migrations/202612290019_barn_assistant.down.sql`. Do not apply it until asked.
+Pre-merge `main` is `a3d95a5c878cfaeb71400e1598d29dc82ee383a8`. Anna stays off unless `FEATURE_BARN_ASSISTANT` is exactly `on`. Migration `migrations/202612290021_barn_assistant.sql` is not applied by deploy. Pair: `migrations/202612290021_barn_assistant.down.sql`. Do not apply it until asked.
 
 To roll this back, revert the squash-merge, or deploy `a3d95a5c878cfaeb71400e1598d29dc82ee383a8`. If the migration was applied, run the down file by hand after the code is reverted. Leave the flag off.
 
