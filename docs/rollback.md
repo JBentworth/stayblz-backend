@@ -1,3 +1,7 @@
+# Anna pricing and partner-share copy
+
+No migration. Prices come from env. After a squash-merge, revert that squash commit.
+
 # Anna nomination reminders
 
 Pre-merge parent is the Anna schedules branch. No migration. After a squash-merge, revert that squash commit. Leave `FEATURE_BARN_ASSISTANT` off.

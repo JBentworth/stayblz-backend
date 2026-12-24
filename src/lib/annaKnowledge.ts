@@ -34,7 +34,7 @@ export const ANNA_ARTICLES: AnnaArticle[] = [
     title: "Horses and owner shares",
     path: "/workspace/billing/charges",
     highlight: "horses",
-    body: "Barn horses come from Inventory. On Charges, each horse can list owners and shares in basis points, up to 100%. Bill owners splits a horse charge by those shares. The rest stays with the stable.",
+    body: "Barn horses come from Inventory. On Charges, each horse can list owners and shares. Shares may total 100% when partners own the whole horse. If they total less than 100%, the rest stays with the stable. Bill owners splits each horse charge by those shares, rounded to the cent on each line.",
     keywords: ["horse", "share", "partner", "inventory", "owners"],
   },
   {

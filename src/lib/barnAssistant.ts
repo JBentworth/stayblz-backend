@@ -11,6 +11,7 @@ import { loadStableInvoices, addEvent, draftForClient } from "./collectionsStore
 import { deliverClientNotice } from "./barnAssistantSend";
 import { planAssistantTurn, SUGGESTED_PROMPTS, type AssistantIntent } from "./barnAssistantPlan";
 import { annaHelpCatalog, findAnnaArticle } from "./annaKnowledge";
+import { barnAssistantOffer } from "./paidFeatures";
 import { listSchedules, saveSchedule } from "./barnAssistantSchedules";
 import { nominationDues, nominationReply, sendNominationReminders } from "./barnAssistantNominations";
 import { aiConnection } from "./stayblzAiEngine";
@@ -314,6 +315,7 @@ export async function assistantStatus(stableId: string) {
     modelReady: !!aiConnection(),
     help: annaHelpCatalog(),
     checklist,
+    offer: barnAssistantOffer(),
     stableId,
   };
 }

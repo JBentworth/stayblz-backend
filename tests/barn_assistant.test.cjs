@@ -96,13 +96,17 @@ test("the assistant stays hidden until the flag is exactly on, and a barn only s
   assert.equal(status.data.name, "Anna");
   assert.ok(status.data.suggestedPrompts.includes("Who owes me money?"));
   assert.ok(status.data.help.some((article) => article.id === "clients"));
+  assert.equal(status.data.offer.monthlyCents, 4900);
+  assert.equal(status.data.offer.yearlyCents, 49000);
+  assert.equal(status.data.offer.foundingMonthlyCents, 2900);
+  assert.equal(status.data.offer.plusMonthlyCents, 7900);
 
   const blocked = await call("/api/workspace/billing/assistant/chat", { method: "POST", stable: stableA, body: { message: "Who owes me money?" } });
   assert.equal(blocked.status, 402);
   assert.equal(blocked.data.code, "FEATURE_CONSENT_REQUIRED");
   await db.query(
     `insert into paid_feature_consents (stable_id, user_id, feature_key, price_summary, price_cents, billing_unit, terms_version)
-     values ($1, $2, 'barn_assistant', 'Anna, Stayblz Barn Assistant — $29.00 per month per barn', 2900, 'monthly', '2026-12-17')`,
+     values ($1, $2, 'barn_assistant', 'Anna, Stayblz Barn Assistant — $49.00 per month per barn', 4900, 'monthly', '2026-12-17')`,
     [stableA, ann],
   );
 
@@ -145,7 +149,7 @@ test("a reminder is a confirm card and is not sent until the owner confirms", as
 
   await db.query(
     `insert into paid_feature_consents (stable_id, user_id, feature_key, price_summary, price_cents, billing_unit, terms_version)
-     values ($1, $2, 'barn_assistant', 'Anna, Stayblz Barn Assistant — $29.00 per month per barn', 2900, 'monthly', '2026-12-17')`,
+     values ($1, $2, 'barn_assistant', 'Anna, Stayblz Barn Assistant — $49.00 per month per barn', 4900, 'monthly', '2026-12-17')`,
     [stableB, ben],
   );
   const stolen = await call(`/api/workspace/billing/assistant/actions/${again.data.pendingAction.id}/confirm`, { method: "POST", stable: stableB, who: other, body: {} });

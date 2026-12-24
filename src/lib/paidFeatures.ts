@@ -40,7 +40,7 @@ export function paidFeatureCatalog(): PaidFeatureOffer[] {
   const collections = centsFrom("AI_COLLECTIONS_PRICE_CENTS_MONTHLY", 1900);
   const mail = centsFrom("POSTGRID_PRICE_CENTS_PER_ITEM", 250);
   const horseWeb = centsFrom("HORSE_WEB_LOOKUP_PRICE_CENTS", 10);
-  const assistant = centsFrom("BARN_ASSISTANT_PRICE_CENTS_MONTHLY", 2900);
+  const assistant = centsFrom("BARN_ASSISTANT_PRICE_CENTS_MONTHLY", 4900);
   const termsVersion = PAID_FEATURE_TERMS_VERSION;
   return [
     {
@@ -98,6 +98,27 @@ export function paidFeatureCatalog(): PaidFeatureOffer[] {
       termsVersion,
     },
   ];
+}
+
+/** Suggested Anna prices. Jason has not approved them; every figure comes from env. */
+export function barnAssistantOffer() {
+  const monthly = centsFrom("BARN_ASSISTANT_PRICE_CENTS_MONTHLY", 4900);
+  const yearly = centsFrom("BARN_ASSISTANT_PRICE_CENTS_YEARLY", 49000);
+  const founding = centsFrom("BARN_ASSISTANT_FOUNDING_PRICE_CENTS_MONTHLY", 2900);
+  const foundingMonths = centsFrom("BARN_ASSISTANT_FOUNDING_MONTHS", 3);
+  const plus = centsFrom("BARN_ASSISTANT_PLUS_PRICE_CENTS_MONTHLY", 7900);
+  return {
+    monthlyCents: monthly,
+    yearlyCents: yearly,
+    foundingMonthlyCents: founding,
+    foundingMonths,
+    plusMonthlyCents: plus,
+    monthlySummary: `${usd(monthly)} per month per barn`,
+    yearlySummary: `${usd(yearly)} per year per barn`,
+    foundingSummary: `${usd(founding)} per month for ${foundingMonths} months`,
+    plusSummary: `${usd(plus)} per month per barn`,
+    approved: false,
+  };
 }
 
 export function paidFeature(key: string): PaidFeatureOffer | null {
