@@ -495,6 +495,14 @@ export const COUNTRIES = ["us", "ca"] as const;
  * "USA"/"CAN" on runners; both count, any case.
  */
 export const isNorthAmerica = (country: unknown) => typeof country === "string" && ["us", "ca", "usa", "can"].includes(country.trim().toLowerCase());
+/** FormFav and stored cards write us/ca, USA/CAN, or US/CA. Meetings keep the short code. */
+export function meetingCountry(country: unknown): "us" | "ca" | null {
+  if (typeof country !== "string") return null;
+  const code = country.trim().toLowerCase();
+  if (code === "us" || code === "usa") return "us";
+  if (code === "ca" || code === "can") return "ca";
+  return null;
+}
 export const TIMEZONES = ["America/New_York", "America/Los_Angeles"] as const;
 /** FormFav only files a card under New York or Los Angeles. A track zone is asked as New York. */
 export function formFavTimezone(zone: string) {
@@ -754,16 +762,17 @@ export async function meetings(q: MeetingsQuery) {
     fallbackDate: string,
     timezone: string,
   ) => {
-    if (!meeting.slug || !meeting.country || !q.countries.includes(meeting.country)) return;
+    const country = meetingCountry(meeting.country);
+    if (!meeting.slug || !country || !q.countries.includes(country)) return;
     const first = (meeting.races as Array<{ startTime?: string | null }>).find((race) => race.startTime)?.startTime ?? fallbackDate;
-    const key = `${raceCode}|${meeting.country}|${meeting.slug}|${first.slice(0, 13)}`;
+    const key = `${raceCode}|${country}|${meeting.slug}|${first.slice(0, 13)}`;
     if (seen.has(key)) return;
     seen.add(key);
     const track = canonicalTrackName(meeting.slug) ?? canonicalTrackName(meeting.track) ?? meeting.track;
     out.push({
       track,
       slug: meeting.slug,
-      country: meeting.country,
+      country,
       abandoned: meeting.abandoned,
       races: meeting.races,
       date: meeting.date ?? fallbackDate,
@@ -813,7 +822,10 @@ export async function meetings(q: MeetingsQuery) {
     ...savedStamp(marks),
     meetings: out.map(({ firstStart: _first, ...meeting }) => meeting),
   }));
-  const meetings = merged.meetings.filter((meeting) => q.raceCodes.includes(String(meeting.raceCode) as RaceCode));
+  const meetings = merged.meetings.filter((meeting) => {
+    const country = meetingCountry(meeting.country);
+    return !!country && q.countries.includes(country) && q.raceCodes.includes(String(meeting.raceCode) as RaceCode);
+  }).map((meeting) => ({ ...meeting, country: meetingCountry(meeting.country) }));
   if (!meetings.length && jobs.length > 0 && failed.length === jobs.length) throw (failed[0] as { reason: unknown }).reason;
   return { ...merged, meetings, partial: meetingsArePartial(failed, missed, meetings) };
 }

@@ -167,6 +167,26 @@ test('meetings: a range, chosen codes, one zone and one country', async () => {
   assert.deepEqual([...new Set(body.meetings.map(m => m.date))].sort(), [TODAY, iso(1), to]);
 });
 
+test('meetings: countries=ca keeps Canada and drops US cards, including USA spellings', async () => {
+  const previous = answers['/v1/form/meetings'];
+  answers['/v1/form/meetings'] = (u) => {
+    const date = u.searchParams.get('date'), code = u.searchParams.get('race_code');
+    const meeting = (track, slug, country, hour) => ({ track, slug, country, abandoned: false,
+      races: [{ raceNumber: 1, raceName: track + ' Opener', distance: '1200m', raceClass: 'MDN', abandoned: false, startTime: date + 'T' + hour + ':00:00Z', timezone: 'America/New_York', numberOfRunners: 8 }] });
+    const meetings = code === 'gallops'
+      ? [meeting('Woodbine', 'woodbine', 'CAN', '18'), meeting('Parx', 'parx', 'USA', '21'), meeting('Gulfstream Park', 'gulfstream-park', 'us', '22'), meeting('Tampa Bay Downs', 'tampa-bay-downs', 'USA', '19')]
+      : [];
+    return reply(200, { date, raceType: code, meetings });
+  };
+  try {
+    const body = await json('/meetings?from=' + TODAY + '&race_codes=gallops&timezones=America/New_York&countries=ca');
+    assert.deepEqual(body.meetings.map(m => m.slug), ['woodbine']);
+    assert.equal(body.meetings[0].country, 'ca');
+  } finally {
+    answers['/v1/form/meetings'] = previous;
+  }
+});
+
 test('meetings: one day is read together, and a later outage serves that day marked stale', async () => {
   const day = iso(-4);
   let open = 0;
