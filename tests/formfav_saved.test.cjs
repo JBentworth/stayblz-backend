@@ -360,3 +360,35 @@ test("a published Stayblz card is served before FormFav, and an unlicensed card 
   assert.deepEqual(card.form.runners.map((runner) => [runner.name, runner.scratched]), [["Own Card Horse", true]]);
   assert.equal(JSON.stringify(meetings).includes("Blocked Park"), false);
 });
+
+test("a stale catalog answers meetings when FormFav hangs", async () => {
+  await db.query("delete from racing_runners where race_id in (select id from racing_races where day_id in (select id from racing_days where track_id in (select id from racing_tracks where code in ('ZZGP', 'ZZEQ'))))");
+  await db.query("delete from racing_races where day_id in (select id from racing_days where track_id in (select id from racing_tracks where code in ('ZZGP', 'ZZEQ')))");
+  await db.query("delete from racing_days where track_id in (select id from racing_tracks where code in ('ZZGP', 'ZZEQ'))");
+  await db.query("delete from formfav_archive");
+  await db.query("delete from formfav_snapshots");
+  await db.query("delete from formfav_entries");
+  await db.query("delete from formfav_cards");
+  await db.query("delete from formfav_meetings");
+  await db.query(
+    `insert into formfav_meetings (code, race_date, slug, timezone, country, track, abandoned, last_seen_at)
+     values ('gallops', $1::date, 'gulfstream-park', 'America/New_York', 'us', 'Gulfstream Park', false, $2::timestamptz)`,
+    [TODAY, SAVED_AT],
+  );
+  await db.query(
+    `insert into formfav_cards (code, race_date, slug, race_number, country, track, race_name, race_class, distance, field_size, last_seen_at)
+     values ('gallops', $1::date, 'gulfstream-park', 1, 'us', 'Gulfstream Park', 'Maiden', 'MDN', '6f', 1, $2::timestamptz)`,
+    [TODAY, SAVED_AT],
+  );
+  formFav.clearFormFavReadCache();
+  formFav.setFormFavFetch(() => new Promise(() => undefined));
+  const started = Date.now();
+  const meetings = await json("/meetings?from=" + TODAY + "&race_codes=gallops&timezones=America/New_York&countries=us");
+  const elapsed = Date.now() - started;
+  assert.ok(elapsed < 8_000, "stale catalog meetings answered in " + elapsed + "ms");
+  assert.equal(meetings.saved, true);
+  assert.equal(meetings.stale, true);
+  assert.deepEqual(meetings.meetings.map((meeting) => meeting.slug), ["gulfstream-park"]);
+  assert.equal(meetings.meetings[0].races[0].name, "Maiden");
+  formFav.setFormFavFetch(down);
+});
