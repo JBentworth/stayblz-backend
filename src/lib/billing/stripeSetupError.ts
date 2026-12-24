@@ -56,6 +56,7 @@ const CONNECT_NOT_READY = new Set([
 
 const EMAIL_REQUIRED = "Enter an email address. Stripe needs it to set up this stable's payments account.";
 const CONNECT_WORDS = "Stripe Connect isn't ready for Stayblz yet. Contact Stayblz support.";
+const PERMISSION_WORDS = "Stayblz's Stripe key isn't allowed to create this barn's payments account. Contact Stayblz support.";
 const INVALID_WORDS = "Stripe refused these payment settings. Check the business details and try again.";
 
 function ownerSafeStripeText(details: StripeSetupLog) {
@@ -87,6 +88,13 @@ function looksLikeConnectProblem(details: StripeSetupLog) {
   return /accounts v2 is not enabled|connect is not enabled|platform profile|cannot create connected accounts|liability unacknowledged/.test(message);
 }
 
+function looksLikePermissionProblem(details: StripeSetupLog) {
+  if (details.statusCode === 403 || details.statusCode === 401) return true;
+  if (details.type === "StripePermissionError" || details.type === "StripeAuthenticationError") return true;
+  const message = (details.message ?? "").toLowerCase();
+  return /permission denied|does not have permission|api key does not have permission/.test(message);
+}
+
 /**
  * A processor setup failure → a BillingError the owner can act on.
  * Known Stripe refusals keep a distinct code; outages stay `billing_unavailable`.
@@ -96,6 +104,7 @@ export function billingErrorFromStripeSetup(error: unknown): BillingError {
   if (error instanceof BillingError) return error;
   const details = stripeSetupLog(error);
   if (looksLikeEmailProblem(details)) return new BillingError(400, "billing_email_required", EMAIL_REQUIRED);
+  if (looksLikePermissionProblem(details)) return new BillingError(503, "stripe_key_permission", PERMISSION_WORDS);
   if (looksLikeConnectProblem(details)) return new BillingError(503, "stripe_connect_not_ready", CONNECT_WORDS);
   const status = details.statusCode ?? 0;
   const definite = status >= 400 && status < 500 && status !== 409 && status !== 429;
