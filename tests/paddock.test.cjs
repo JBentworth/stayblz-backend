@@ -616,3 +616,14 @@ test("adding people from a call rings them; scheduled meetings tell invitees, an
   await call(null, "/api/paddock/live/leave", { body: { seat: opened.seat } });
   assert.equal((await call(null, "/api/paddock/alerts")).status, 401);
 });
+
+test("paddock alerts answer 200 even when the browser asks to wait longer than the proxy-safe cap", async () => {
+  const since = (await alertsOf(teammate)).data.version;
+  const started = Date.now();
+  const answer = await alertsOf(teammate, { since, wait: 20_000 });
+  const elapsed = Date.now() - started;
+  assert.equal(answer.status, 200, JSON.stringify(answer.data));
+  assert.ok(Array.isArray(answer.data.alerts));
+  assert.ok(elapsed >= 7_000, `alerts returned too soon (${elapsed} ms)`);
+  assert.ok(elapsed < 12_000, "alerts must answer before a long proxy wait");
+});
