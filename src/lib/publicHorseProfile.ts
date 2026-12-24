@@ -6,7 +6,17 @@
  */
 import { supabase } from "./supabase";
 import { horseKey } from "./formFavIndex";
-import { search, runner } from "./formFav";
+import { search } from "./formFav";
+import { lookupEquibaseProfile } from "./equibaseProfile";
+import {
+  formFavFamilyRecord,
+  formFavPedigreeTree,
+  lookupFormFavRunner,
+  readAbrFamily,
+  storedBreeder,
+  usdCareerPrize,
+  workoutsFromLatestCard,
+} from "./horseProfileSources";
 import { lookupPedigreeQueryHorse, namesAgree, type PedigreeQueryHorse } from "./pedigreeQueryHorse";
 import {
   lookupSportingLifeHorse,
@@ -95,11 +105,13 @@ export type PublicHorseProfile = {
   sources: string[];
   fetchedAt: string | null;
   pqCheckedAt: string | null;
+  fillVersion?: number;
   refreshing: boolean;
 };
 
 const FRESH_MS = 12 * 60 * 60_000;
 const PQ_RETRY_MS = 60 * 60_000;
+const PROFILE_FILL_VERSION = 3;
 const inflight = new Map<string, Promise<PublicHorseProfile | null>>();
 
 function text(value: unknown, max = 160): string | null {
@@ -196,6 +208,7 @@ function emptyProfile(code: "gallops" | "harness", name: string): PublicHorsePro
     sources: [],
     fetchedAt: null,
     pqCheckedAt: null,
+    fillVersion: PROFILE_FILL_VERSION,
     refreshing: false,
   };
 }
@@ -411,17 +424,67 @@ async function loadWorkouts(code: string, name: string): Promise<ProfileWorkout[
   });
 }
 
-async function formFavSplits(code: string, name: string) {
+async function formFavSplits(code: string, name: string, hints?: { sire?: string | null; dam?: string | null }) {
   if (process.env.NODE_ENV === "test") return null;
   try {
-    const found = await search("runner", name, code === "harness" ? "harness" : "gallops");
-    const hits = (found.results ?? []).filter((row) => namesAgree(String(row.name ?? ""), name) && row.id != null);
-    const pick = hits.length === 1 ? hits[0] : hits.sort((a, b) => (b.totalStarts ?? 0) - (a.totalStarts ?? 0))[0];
-    if (pick?.id == null) return null;
-    return await runner(pick.id);
+    return await lookupFormFavRunner(code, name, hints);
   } catch {
     return null;
   }
+}
+
+export function careerFromMergedStarts(
+  starts: Array<{ raceDate: string; finishPosition: number | null; rating: number | null; surface?: string | null; distance?: string | null; condition?: string | null }>,
+) {
+  const finished = starts.filter((row) => row.finishPosition != null && /^\d{4}-\d{2}-\d{2}$/.test(row.raceDate));
+  if (!finished.length) return null;
+  return {
+    career: {
+      year: "career" as const,
+      starts: finished.length,
+      wins: finished.filter((row) => row.finishPosition === 1).length,
+      places: finished.filter((row) => row.finishPosition === 2).length,
+      shows: finished.filter((row) => row.finishPosition === 3).length,
+      earnings: null as number | null,
+      bestFigure: finished.reduce<number | null>((best, row) => (row.rating != null ? Math.max(best ?? 0, row.rating) : best), null),
+    },
+    yearStats: yearStatsFromStarts(finished),
+    surfaceSplits: splitsFromStarts(
+      finished.map((row) => ({ surface: row.surface ?? row.condition ?? null, distance: row.distance ?? null, finishPosition: row.finishPosition })),
+      "surface",
+    ),
+    distanceSplits: splitsFromStarts(
+      finished.map((row) => ({ surface: row.surface ?? row.condition ?? null, distance: row.distance ?? null, finishPosition: row.finishPosition })),
+      "distance",
+    ),
+  };
+}
+
+async function applyMergedCareer(profile: PublicHorseProfile, code: string, name: string) {
+  const cached = await readCareerCache(horseKey(name, code)).catch(() => null);
+  const figures = careerFromMergedStarts(
+    (cached?.starts ?? []).map((row) => ({
+      raceDate: row.raceDate,
+      finishPosition: row.finishPosition,
+      rating: row.rating ?? row.speedFigure,
+      surface: row.surface,
+      distance: row.distance,
+      condition: row.condition,
+    })),
+  );
+  if (!figures) return;
+  const earnings = profile.career?.earnings ?? null;
+  profile.career = { ...figures.career, earnings };
+  profile.yearStats = figures.yearStats;
+  if (figures.surfaceSplits.length) profile.surfaceSplits = figures.surfaceSplits;
+  if (figures.distanceSplits.length) profile.distanceSplits = figures.distanceSplits;
+  profile.family.aptitude = aptitudeFrom(
+    (cached?.starts ?? []).map((row) => ({
+      surface: row.surface ?? row.condition,
+      distance: row.distance,
+      finishPosition: row.finishPosition,
+    })),
+  );
 }
 
 function splitRows(rows: unknown, labelKeys: string[]): ProfileSplit[] {
@@ -565,19 +628,82 @@ async function fillProfile(
     profile.dam ? lookupPedigreeQueryHorse({ name: profile.dam }).catch(() => null) : Promise.resolve(null),
     profile.damSire ? lookupPedigreeQueryHorse({ name: profile.damSire }).catch(() => null) : Promise.resolve(null),
     loadWorkouts(code, name),
-    formFavSplits(code, name),
+    formFavSplits(code, name, { sire: profile.sire, dam: profile.dam }),
   ]);
   profile.family.sire = familyFrom("sire", sirePage);
   profile.family.dam = familyFrom("dam", damPage);
   profile.family.damsire = familyFrom("damsire", damsirePage);
   if (damPage?.produceNote) profile.family.siblings = [damPage.produceNote];
-  profile.workouts = workouts.length ? workouts : workoutsFromFormFav(fav);
+  if (!profile.breeder) profile.breeder = await storedBreeder(name);
+  if (!profile.pedigree.length && profile.sire && profile.dam) {
+    const tree = await formFavPedigreeTree(code, { name, sire: profile.sire, dam: profile.dam });
+    if (tree.length) {
+      profile.pedigree = tree;
+      if (!sources.includes("formfav")) sources.push("formfav");
+    }
+  }
+  if (!profile.family.sire && profile.sire) {
+    const record = await formFavFamilyRecord(code, profile.sire);
+    if (record?.record) profile.family.sire = { name: profile.sire, role: "sire", record: record.record, earnings: record.earnings, blackType: [], studNote: null };
+  }
+  if (!profile.family.dam && profile.dam) {
+    const record = await formFavFamilyRecord(code, profile.dam);
+    if (record?.record) profile.family.dam = { name: profile.dam, role: "dam", record: record.record, earnings: record.earnings, blackType: [], studNote: null };
+  }
+  if (!profile.family.damsire && profile.damSire) {
+    const record = await formFavFamilyRecord(code, profile.damSire);
+    if (record?.record) profile.family.damsire = { name: profile.damSire, role: "damsire", record: record.record, earnings: record.earnings, blackType: [], studNote: null };
+  }
+  const abr = await readAbrFamily(name, profile.sire, profile.dam);
+  if (!profile.family.siblings.length && abr.siblings.length) {
+    profile.family.siblings = abr.siblings;
+    if (!sources.includes("americas_best_racing")) sources.push("americas_best_racing");
+  }
+  if (!profile.stateBred && abr.foaledPlace) profile.stateBred = abr.foaledPlace;
+  const equibase = await lookupEquibaseProfile(name, abr.equibaseRefno);
+  if (equibase) {
+    if (!sources.includes("equibase")) sources.push("equibase");
+    profile.breeder = equibase.breeder ?? profile.breeder;
+    profile.stateBred = profile.stateBred ?? equibase.stateBred;
+    profile.sire = profile.sire ?? equibase.sire;
+    profile.dam = profile.dam ?? equibase.dam;
+    profile.damSire = profile.damSire ?? equibase.damSire;
+    profile.sales = equibase.sales ?? profile.sales;
+    if (equibase.workouts.length) profile.workouts = equibase.workouts;
+    if (!profile.career) {
+      profile.career = {
+        year: "career",
+        starts: equibase.starts,
+        wins: equibase.wins,
+        places: equibase.places,
+        shows: equibase.shows,
+        earnings: equibase.earnings,
+        bestFigure: null,
+      };
+    } else if (equibase.earnings != null) {
+      profile.career.earnings = equibase.earnings;
+    }
+  }
+  const card = workouts.length ? { workouts: [], careerPrize: null } : await workoutsFromLatestCard(code, name);
+  profile.workouts = workouts.length ? workouts : card.workouts.length ? card.workouts : workoutsFromFormFav(fav);
+  if (profile.workouts.length && !workouts.length && !sources.includes("formfav")) sources.push("formfav");
   profile.pqCheckedAt = new Date().toISOString();
+  const storedPrize = await quiet<Row>(() =>
+    supabase.from("formfav_horse_profiles").select("career_prize").eq("horse_key", horseKey(name, code)).maybeSingle(),
+  );
+  const prize = usdCareerPrize(card.careerPrize) ?? usdCareerPrize(storedPrize?.career_prize);
+  if (prize != null) {
+    if (!profile.career) {
+      profile.career = { year: "career", starts: null, wins: null, places: null, shows: null, earnings: prize, bestFigure: null };
+    } else if (profile.career.earnings == null) {
+      profile.career.earnings = prize;
+    }
+  }
   if (fav) {
     sources.push("formfav");
     const career = (fav.career ?? {}) as Row;
-    const earnings = int(career.prize) ?? int(career.earnings) ?? int(career.totalPrize);
-    if (profile.career && earnings != null) profile.career.earnings = earnings;
+    const earnings = usdCareerPrize(career.prize) ?? usdCareerPrize(career.earnings) ?? usdCareerPrize(career.totalPrize);
+    if (profile.career && earnings != null && !sources.includes("equibase")) profile.career.earnings = earnings;
     const distances = splitRows(fav.distances, ["distance", "name", "label"]);
     const conditions = splitRows(fav.conditions, ["condition", "going", "name", "label"]);
     if (distances.length) profile.distanceSplits = distances;
@@ -649,6 +775,8 @@ async function fillProfile(
     }
     profile.family.summary = groundedFamilySummary(profile);
   }
+  await applyMergedCareer(profile, code, name);
+  profile.family.summary = groundedFamilySummary(profile);
   const status = career?.state?.status;
   const sportingSettled = !!sportingProfile || status === "not_found" || status === "ok" || status === "failed";
   if (!sportingSettled) {
@@ -657,17 +785,44 @@ async function fillProfile(
     return profile;
   }
   profile.fetchedAt = new Date().toISOString();
+  profile.fillVersion = PROFILE_FILL_VERSION;
   profile.refreshing = false;
   return profile;
 }
 
 function isFresh(profile: PublicHorseProfile | null) {
   if (!profile?.fetchedAt || profile.refreshing) return false;
+  if (profile.fillVersion !== PROFILE_FILL_VERSION) return false;
   const age = Date.now() - Date.parse(profile.fetchedAt);
   if (!Number.isFinite(age) || age >= FRESH_MS || !(profile.sire || profile.career)) return false;
   if (profile.pedigree?.length) return true;
   const checked = profile.pqCheckedAt ? Date.now() - Date.parse(profile.pqCheckedAt) : Number.POSITIVE_INFINITY;
   return Number.isFinite(checked) && checked < PQ_RETRY_MS;
+}
+
+/** Wait for the stored profile fill. Page requests use loadPublicHorseProfile and do not wait. */
+export async function warmPublicHorseProfile(codeRaw: string, nameRaw: string, hints?: CareerLookupHints): Promise<void> {
+  const code = codeRaw.trim().toLowerCase();
+  const name = nameRaw.trim().replace(/\s+/g, " ");
+  if ((code !== "gallops" && code !== "harness") || name.length < 1 || name.length > 100) return;
+  const key = horseKey(name, code);
+  const cached = await readCache(key);
+  if (isFresh(cached)) return;
+  const lookupHints: CareerLookupHints = hints ?? { name };
+  if (!lookupHints.recentStarts?.length) lookupHints.recentStarts = await lastKnownStartHint(code, name);
+  const running = inflight.get(key);
+  const work =
+    running ??
+    buildProfile(code, name, lookupHints)
+      .then(async (profile) => {
+        await writeCache(code, name, profile);
+        return profile;
+      })
+      .finally(() => {
+        if (inflight.get(key) === work) inflight.delete(key);
+      });
+  if (!running) inflight.set(key, work);
+  await work;
 }
 
 export async function loadPublicHorseProfile(codeRaw: string, nameRaw: string, hints?: CareerLookupHints): Promise<PublicHorseProfile | null> {
