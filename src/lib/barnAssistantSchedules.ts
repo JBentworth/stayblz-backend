@@ -1,7 +1,7 @@
 /**
  * Approved monthly billing schedules. A schedule is a standing rule the owner confirmed.
- * On the chosen day Anna's job creates horse charges and draft invoices. Sending those
- * invoices happens only when the owner also approved send_invoices on that schedule.
+ * On the chosen day the job only stages a confirm card. Charges, draft invoices, and any
+ * send run only after the owner confirms that card for this run.
  */
 import { supabase } from "./supabase";
 import { schemaMissing, warnOnce } from "./schemaGap";
@@ -13,6 +13,8 @@ import { billingPushSaved } from "./billing/alerts";
 import type { InvoiceJson } from "./billing/engine";
 
 type Row = Record<string, unknown>;
+
+const RUN_TTL_MS = 24 * 60 * 60_000;
 
 function text(value: unknown) {
   return typeof value === "string" ? value : "";
@@ -77,15 +79,68 @@ async function horseRows(stableId: string) {
   }));
 }
 
-export async function runSchedule(schedule: Row, today = denverToday()) {
+async function alreadyStaged(stableId: string, scheduleId: string, today: string) {
+  const { data, error } = await supabase
+    .from("barn_assistant_actions")
+    .select("id,status,payload")
+    .eq("stable_id", stableId)
+    .eq("kind", "run_schedule")
+    .in("status", ["pending", "in_progress", "confirmed", "cancelled"]);
+  if (error) {
+    if (missing(error)) return false;
+    throw error;
+  }
+  return (data ?? []).some((row) => {
+    const payload = row.payload && typeof row.payload === "object" ? (row.payload as Record<string, unknown>) : {};
+    return text(payload.scheduleId) === scheduleId && text(payload.runOn) === today;
+  });
+}
+
+async function stageScheduleRun(schedule: Row, today: string) {
   const stableId = text(schedule.stable_id);
   const scheduleId = text(schedule.id);
-  if (!stableId || !scheduleId) return { charges: 0, invoices: 0 };
-  if (text(schedule.last_run_on).slice(0, 10) === today) return { charges: 0, invoices: 0 };
+  const userId = text(schedule.created_by);
+  if (!stableId || !scheduleId || !userId) return false;
+  if (text(schedule.last_run_on).slice(0, 10) === today) return false;
+  if (await alreadyStaged(stableId, scheduleId, today)) return false;
+  const send = schedule.send_invoices === true;
+  const { error } = await supabase.from("barn_assistant_actions").insert({
+    stable_id: stableId,
+    user_id: userId,
+    kind: "run_schedule",
+    title: "Run this month's billing schedule",
+    summary: send
+      ? `Confirm to create today's charges and draft invoices, then send those invoices. Nothing is charged or sent until you confirm.`
+      : `Confirm to create today's charges and draft invoices. Nothing is charged or sent until you confirm.`,
+    payload: { scheduleId, runOn: today, sendInvoices: send },
+    expires_at: new Date(Date.now() + RUN_TTL_MS).toISOString(),
+  });
+  if (error) {
+    if (missing(error)) return false;
+    throw error;
+  }
+  return true;
+}
+
+export async function executeScheduleRun(stableId: string, userId: string, scheduleId: string, today: string) {
+  const { data: schedule, error } = await supabase
+    .from("barn_billing_schedules")
+    .select("*")
+    .eq("id", scheduleId)
+    .eq("stable_id", stableId)
+    .eq("active", true)
+    .maybeSingle();
+  if (error) {
+    if (missing(error)) throw new BillingError(503, "assistant_unavailable", "Monthly schedules aren't ready yet.");
+    throw error;
+  }
+  if (!schedule) throw new BillingError(404, "not_found", "That billing schedule wasn't found.");
+  if (text(schedule.last_run_on).slice(0, 10) === today) return { charges: 0, invoices: 0, sent: 0 };
+
   const horses = await horseRows(stableId);
   let charges = 0;
   for (const horse of horses) {
-    const { error } = await supabase.from("billing_charges").insert({
+    const { error: chargeError } = await supabase.from("billing_charges").insert({
       stable_id: stableId,
       horse_id: horse.id,
       horse_name: horse.name.slice(0, 120),
@@ -95,33 +150,39 @@ export async function runSchedule(schedule: Row, today = denverToday()) {
       unit_cents: Number(schedule.unit_cents) || 0,
       amount_cents: Math.round((Number(schedule.quantity) || 1) * (Number(schedule.unit_cents) || 0)),
       service_on: today,
-      created_by: schedule.created_by || null,
+      created_by: userId,
     });
-    if (!error) charges += 1;
+    if (!chargeError) charges += 1;
   }
-  const actor = text(schedule.created_by) || null;
-  const billed = actor
-    ? await rpc<{ invoices?: InvoiceJson[] }>(supabase, "billing_bill_owners", { p_stable: stableId, p_actor: actor, p_through: today, p_horses: [] })
-    : { invoices: [] };
+  const billed = await rpc<{ invoices?: InvoiceJson[] }>(supabase, "billing_bill_owners", {
+    p_stable: stableId,
+    p_actor: userId,
+    p_through: today,
+    p_horses: [],
+  });
   const invoices = Array.isArray(billed?.invoices) ? billed.invoices : [];
-  if (schedule.send_invoices === true && actor) {
+  let sent = 0;
+  if (schedule.send_invoices === true) {
     for (const invoice of invoices) {
       if (!invoice?.id) continue;
-      try {
-        const sent = await rpc<{ invoice: InvoiceJson & { payToken?: string }; notify: unknown }>(supabase, "billing_invoice_send", {
-          p_stable: stableId,
-          p_invoice: invoice.id,
-          p_actor: actor,
-        });
-        billingPushSaved(sent.notify as never);
-        await deliverInvoiceEmail(sent.invoice);
-      } catch {
-        /* A send failure leaves the draft or open invoice for the owner. */
-      }
+      const delivered = await rpc<{ invoice: InvoiceJson & { payToken?: string }; notify: unknown }>(supabase, "billing_invoice_send", {
+        p_stable: stableId,
+        p_invoice: invoice.id,
+        p_actor: userId,
+      });
+      billingPushSaved(delivered.notify as never);
+      await deliverInvoiceEmail(delivered.invoice);
+      sent += 1;
     }
   }
   await supabase.from("barn_billing_schedules").update({ last_run_on: today, updated_at: new Date().toISOString() }).eq("id", scheduleId).eq("stable_id", stableId);
-  return { charges, invoices: invoices.length };
+  return { charges, invoices: invoices.length, sent };
+}
+
+/** Kept for callers that used to run a schedule immediately. The due job no longer sends. */
+export async function runSchedule(schedule: Row, today = denverToday()) {
+  const staged = await stageScheduleRun(schedule, today);
+  return { charges: 0, invoices: 0, staged };
 }
 
 export async function runDueSchedules(now = new Date()) {
@@ -135,8 +196,7 @@ export async function runDueSchedules(now = new Date()) {
   }
   let ran = 0;
   for (const row of data ?? []) {
-    await runSchedule(row as Row, today);
-    ran += 1;
+    if (await stageScheduleRun(row as Row, today)) ran += 1;
   }
   return { ran };
 }
