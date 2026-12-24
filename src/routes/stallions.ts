@@ -184,6 +184,8 @@ router.patch(
     }
     const now = new Date().toISOString();
     const patch: Record<string, unknown> = { ...input, farm_id: farmId, updated_at: now };
+    // An edit that does not mention discipline leaves the stored Quarter Horse split alone.
+    if (req.body?.discipline === undefined) delete patch.discipline;
     if (ownerEdit) {
       patch.owner_name = me(req).displayName.slice(0, 120) || own.owner_name;
       patch.owner_confirmed_at = now;

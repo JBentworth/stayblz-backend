@@ -61,6 +61,7 @@ const METHOD_ALIAS: Record<string, (typeof METHODS)[number]> = {
 const HEADER: Record<string, string> = {
   name: "name", stallion: "name", horse: "name", stallion_name: "name", horse_name: "name",
   breed: "breed",
+  discipline: "discipline",
   foaled: "foaled", foaled_year: "foaled", year: "foaled", yob: "foaled", year_of_birth: "foaled", birth_year: "foaled",
   registration: "registration", registration_number: "registration", reg_number: "registration", reg: "registration",
   registry: "registry",
@@ -276,6 +277,7 @@ export interface ImportReady {
   row: number;
   name: string;
   breed: string;
+  discipline: string;
   registry: string;
   registration: string;
   foaled_year: number | null;
@@ -403,6 +405,7 @@ export function normalizeImportRecord(input: unknown, row: number, defaults: { s
   const body = {
     name: text("name"),
     breed,
+    discipline: text("discipline"),
     registry: text("registry"),
     registration,
     foaled: foaledRaw ? Number(foaledRaw) : null,
@@ -443,6 +446,7 @@ export function normalizeImportRecord(input: unknown, row: number, defaults: { s
     row,
     name: fields.name,
     breed: fields.breed,
+    discipline: fields.discipline,
     registry: fields.registry,
     registration: fields.registration,
     foaled_year: fields.foaled_year,
