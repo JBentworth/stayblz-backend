@@ -77,6 +77,15 @@ dev dependency, and npm skips those when `NODE_ENV=production`); start `npm star
   pm2 can hold an old copy of a setting, and that copy wins over `.env`. The API's start-up log then says
   `[env] … has a different value for NAME`. If it does, start it once with a clean environment (a few seconds offline):
   `env -u NAME pm2 delete stayblz-api; env -u NAME pm2 start ecosystem.config.cjs && pm2 save`.
+  Actions → "Update server env" (`.github/workflows/update-server-env.yml`) does that write and reload by hand.
+  It reads `STRIPE_SECRET_KEY`, `TELNYX_API_KEY`, `TELNYX_PUBLIC_KEY`, `TELNYX_FROM_NUMBER`, and `RESEND_API_KEY`
+  from Actions secrets, and takes `SMS_PROVIDER`, `EMAIL_PROVIDER`, `EMAIL_FROM`, and `FEATURE_SMS` as inputs.
+  A blank secret or input leaves that name untouched. `FEATURE_SMS` turns texting on only when the input is exactly `on`.
+  The live API reads `~/stayblz-backend/.env` first, then `/etc/secrets/.env` if that file exists. pm2's saved environment
+  still wins over both files, so the workflow exports the new values, reloads with `--update-env`, and saves pm2.
+  It keeps fork mode and 1 instance. Before writing it copies each file it will change to `.env.bak-<UTC>` with mode 600
+  and prints that path. Logs show only key names and `set` or `unchanged`.
+  To undo, run the same workflow again and put the printed backup path in `rollback_backup`. That restores the file and reloads.
 
 ## Website (Vercel → Project)
 

@@ -1,3 +1,9 @@
+# Update server env workflow
+
+Pre-merge `main` is `86c1509578fbc18f4d553dbb8c805c6233a2d4ea`. Actions → "Update server env" can upsert selected API settings on EC2. It does not run on push. Adding the workflow does not change the server.
+
+To undo a settings write, run Actions → "Update server env" again and set `rollback_backup` to the `.env.bak-<UTC>` path the earlier run printed. That restores the file, reloads pm2, and checks `/api/health`. To remove the workflow itself, revert this change and deploy. No migration.
+
 # Stripe key permission status
 
 Pre-merge `main` is `9580ecceeba32fa4a4651017cc92ce873cb8c543`. A Stripe key permission refusal on barn payment setup answers HTTP 424 `stripe_key_permission` instead of 503. The body and code stay the same. No migration.
