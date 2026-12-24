@@ -16,6 +16,7 @@ import { schemaMissing, warnOnce } from "./schemaGap";
 import { isUuid } from "../middleware/stable";
 import { deliverText, SmsError } from "./smsDelivery";
 import { normalizePhoneE164, smsAvailable } from "./sms";
+import { escapeHtml, sendTransactionalEmail, stayblzEmailHtml } from "./transactionalEmail";
 
 export type InviteChannel = "link" | "email" | "sms";
 
@@ -274,12 +275,38 @@ async function stableName(stableId: string) {
 }
 
 /**
- * Email for a barn invite. Account mail goes through Supabase Auth, which is not a mailer a barn can use
- * to write to a client. Nothing is sent. The link is still returned.
+ * Email for a barn invite. Sent only when the barn calls the invite route with channel "email".
+ * Saving a client never emails. A missing address or a mailer that is off still returns the link.
  */
-function emailNote(email: string): { delivered: boolean; deliveryNote: string } {
+async function emailInvite(input: { email: string; name: string; barn: string; inviteUrl: string }): Promise<{ delivered: boolean; deliveryNote: string }> {
+  const email = normEmail(input.email);
   if (!email) return { delivered: false, deliveryNote: "This client has no email address on file. Share the link instead." };
-  return { delivered: false, deliveryNote: "Email isn't set up for barn invites. Share the link instead." };
+  const who = firstName(input.name) ?? "there";
+  const barn = input.barn.trim() || "Your barn";
+  const subject = `${barn} invited you to Stayblz`;
+  const text = [
+    `Hi ${who},`,
+    "",
+    `${barn} invited you to Stayblz so you can see your horses and bills.`,
+    "",
+    `Open the invite: ${input.inviteUrl}`,
+    "",
+    "If you were not expecting this, you can ignore the email.",
+  ].join("\n");
+  const html = stayblzEmailHtml({
+    preview: `${barn} invited you to Stayblz.`,
+    kicker: "Invitation",
+    title: `${barn} invited you to Stayblz`,
+    bodyHtml: `<p style="margin:0 0 18px;font:15px/1.65 'Archivo', 'Helvetica Neue', Helvetica, Arial, sans-serif;color:#2a3332;">Hi ${escapeHtml(who)}, ${escapeHtml(barn)} invited you to Stayblz so you can see your horses and bills.</p>`,
+    buttonLabel: "Open the invite",
+    buttonUrl: input.inviteUrl,
+    footer: "If you were not expecting this, you can ignore the email. No account is created until you accept.",
+  });
+  const result = await sendTransactionalEmail({ to: email, subject, text, html });
+  if (result.sent) return { delivered: true, deliveryNote: "Invite emailed to the client." };
+  if (result.reason === "off" || result.reason === "test")
+    return { delivered: false, deliveryNote: "Email isn't set up. Share the link instead." };
+  return { delivered: false, deliveryNote: "The invite email could not be sent. Share the link instead." };
 }
 
 async function deliverInvite(input: {
@@ -295,7 +322,7 @@ async function deliverInvite(input: {
   if (input.channel === "link") {
     return { delivered: false, deliveryNote: "Nothing was sent. Share this link with your client." };
   }
-  if (input.channel === "email") return emailNote(normEmail(input.email));
+  if (input.channel === "email") return emailInvite({ email: input.email, name: input.name, barn: await stableName(input.stableId), inviteUrl: input.inviteUrl });
   const phone = normalizePhoneE164(input.phone);
   if (!phone) return { delivered: false, deliveryNote: "This client has no valid phone number. Share the link instead." };
   if (!smsAvailable()) return { delivered: false, deliveryNote: "Texting isn't set up. Share the link instead." };
