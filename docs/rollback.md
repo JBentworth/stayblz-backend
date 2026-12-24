@@ -1,6 +1,6 @@
 # QuickBooks import
 
-Pre-merge parent is the Anna setup branch. Flag `FEATURE_QUICKBOOKS_IMPORT` stays off. Migration `migrations/202612290022_quickbooks_import.sql` is not applied by deploy. Pair: `migrations/202612290022_quickbooks_import.down.sql`. After a squash-merge, revert that squash commit. If the migration was applied, run the down file by hand after the code is reverted.
+Pre-merge parent is the Anna setup branch. Flag `FEATURE_QUICKBOOKS_IMPORT` stays off. Migration `migrations/202612290024_quickbooks_import.sql` is not applied by deploy. Pair: `migrations/202612290024_quickbooks_import.down.sql`. Actions → "Apply Anna migrations" applies `021` through `024`, or rolls them back in reverse. After a squash-merge, revert that squash commit. If the migration was applied, run that workflow with `direction=rollback` after the code is reverted.
 
 # Anna barn setup
 

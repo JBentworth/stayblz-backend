@@ -5,6 +5,7 @@
 import { Router, type Request, type Response } from "express";
 import { asyncRoute } from "../middleware/asyncRoute";
 import type { StableRequest } from "../middleware/stable";
+import type { AuthenticatedRequest } from "../middleware/auth";
 import { isUuid } from "../middleware/stable";
 import { quickbooksImportOn } from "../lib/features";
 import { BillingError, billingErrorJson } from "../lib/billing/errors";
@@ -46,18 +47,22 @@ router.post("/connect", asyncRoute(async (req, res) => {
   }
 }));
 
-router.get("/callback", asyncRoute(async (req, res) => {
+export const quickbooksCallback = asyncRoute(async (req: Request, res: Response) => {
+  if (!quickbooksImportOn()) {
+    res.status(404).json({ error: "Route not found.", code: "route_not_found" });
+    return;
+  }
   try {
     const code = typeof req.query.code === "string" ? req.query.code : "";
     const state = typeof req.query.state === "string" ? req.query.state : "";
     const realmId = typeof req.query.realmId === "string" ? req.query.realmId : "";
     if (!code || !state || !realmId) throw new BillingError(400, "quickbooks_oauth", "QuickBooks did not finish the connection.");
-    await finishQuickbooksConnect(st(req).id, me(req).id, code, state, realmId);
+    await finishQuickbooksConnect((req as AuthenticatedRequest).user.id, code, state, realmId);
     res.redirect(302, `${siteOrigin()}/workspace/billing?quickbooks=connected`);
   } catch (error) {
     fail(res, error);
   }
-}));
+});
 
 router.post("/disconnect", asyncRoute(async (req, res) => {
   try {
@@ -97,7 +102,7 @@ router.post("/undo", asyncRoute(async (req, res) => {
   try {
     const batchId = typeof req.body?.batchId === "string" ? req.body.batchId : "";
     if (!isUuid(batchId)) throw new BillingError(404, "not_found", "That import wasn't found.");
-    res.json(await undoImport(st(req).id, batchId));
+    res.json(await undoImport(st(req).id, batchId, req.body?.confirm === true));
   } catch (error) {
     fail(res, error);
   }
