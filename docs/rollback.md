@@ -16,7 +16,7 @@ Pre-merge parent is the Anna schedules branch. No migration. After a squash-merg
 
 # Anna monthly billing schedules
 
-Pre-merge parent is the Anna core branch. Migration `migrations/202612290022_barn_assistant_schedules.sql` is not applied by deploy. Pair: `migrations/202612290022_barn_assistant_schedules.down.sql`. After a squash-merge, revert that squash commit. If the migration was applied, run the down file by hand after the code is reverted.
+Pre-merge parent is the Anna core branch. Migration `migrations/202612290022_barn_assistant_schedules.sql` is not applied by deploy. Pair: `migrations/202612290022_barn_assistant_schedules.down.sql`. Actions → "Apply Anna migrations" applies `021` then `022`, or rolls them back in reverse. After a squash-merge, revert that squash commit. If the migration was applied, run that workflow with `direction=rollback` after the code is reverted.
 
 # Anna Barn Office assistant
 
