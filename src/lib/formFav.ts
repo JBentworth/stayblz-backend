@@ -495,13 +495,15 @@ export const COUNTRIES = ["us", "ca"] as const;
  * "USA"/"CAN" on runners; both count, any case.
  */
 export const isNorthAmerica = (country: unknown) => typeof country === "string" && ["us", "ca", "usa", "can"].includes(country.trim().toLowerCase());
-/** FormFav and stored cards write us/ca, USA/CAN, or US/CA. Meetings keep the short code. */
-export function meetingCountry(country: unknown): "us" | "ca" | null {
+/** FormFav writes us/ca or USA/CAN. Other country codes stay lowercase so a caller that asked for them can still match. */
+export function meetingCountry(country: unknown): string | null {
   if (typeof country !== "string") return null;
   const code = country.trim().toLowerCase();
-  if (code === "us" || code === "usa") return "us";
-  if (code === "ca" || code === "can") return "ca";
-  return null;
+  if (!code) return null;
+  if (code === "usa") return "us";
+  if (code === "can") return "ca";
+  if (code === "gbr" || code === "uk") return "gb";
+  return code;
 }
 export const TIMEZONES = ["America/New_York", "America/Los_Angeles"] as const;
 /** FormFav only files a card under New York or Los Angeles. A track zone is asked as New York. */
