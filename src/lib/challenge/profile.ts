@@ -3,6 +3,7 @@ import { schemaMissing } from "../schemaGap";
 import { ChallengeUnavailable, loadChallengeConfig } from "./config";
 import { divisionForHorse } from "./divisions";
 import { computeRacePoints } from "./points";
+import { parseChallengePeriod } from "./period";
 import { loadDivisionStandings } from "./ranking";
 
 function throwIfMissing(error: { code?: string; message?: string } | null) {
@@ -17,7 +18,8 @@ function asDate(value: unknown): string {
 
 export async function loadHorseChallengeProfile(horseId: string, quarterId?: string) {
   const config = await loadChallengeConfig();
-  const quarter = quarterId && /^\d{4}-Q[1-4]$/.test(quarterId) ? quarterId : config.activeQuarter;
+  const period = parseChallengePeriod({ quarter: quarterId }, config.activeQuarter);
+  const quarter = period?.kind === "ytd" ? `${period.year}-Q1` : period?.id ?? config.activeQuarter;
 
   const { data: nomination, error } = await supabase
     .from("challenge_nominations")
@@ -41,18 +43,19 @@ export async function loadHorseChallengeProfile(horseId: string, quarterId?: str
     .eq("id", nomination.sire_slot_id)
     .maybeSingle();
 
-  const { data: races, error: raceError } = await supabase
+  let raceQuery = supabase
     .from("challenge_race_results")
     .select("id,track_code,track_name,race_date,race_class,finish_position,field_size,official_earnings,speed_index,points_awarded,chart_pdf_url,is_disqualified")
     .eq("horse_id", horseId)
-    .eq("quarter_id", quarter)
     .order("race_date")
     .limit(200);
+  raceQuery = period?.kind === "ytd" ? raceQuery.in("quarter_id", period.quarters) : raceQuery.eq("quarter_id", quarter);
+  const { data: races, error: raceError } = await raceQuery;
   throwIfMissing(raceError);
 
   const foalYear = horse.foaled_year ?? nomination.foal_year;
   const division = divisionForHorse({ foalYear, sex: horse.sex, quarterId: quarter });
-  const standings = division ? await loadDivisionStandings(quarter, division) : null;
+  const standings = division ? await loadDivisionStandings(period?.id ?? quarter, division, period?.kind === "ytd" ? "ytd" : undefined) : null;
   const row = standings?.horses.find((item) => item.horseId === horseId) ?? null;
 
   const eligibility = {
@@ -103,7 +106,7 @@ export async function loadHorseChallengeProfile(horseId: string, quarterId?: str
     horseName: horse.name,
     sireName: slot?.stallion_name || horse.sire,
     damName: nomination.dam_name || horse.dam,
-    quarter,
+    quarter: period?.id ?? quarter,
     division,
     rank: row?.rank ?? null,
     totalPoints: row?.totalPoints ?? raceLog.reduce((sum, race) => sum + race.totalPoints, 0),

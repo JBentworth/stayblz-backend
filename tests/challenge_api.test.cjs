@@ -204,7 +204,7 @@ test("Stage 4 Equibase sync and lock-and-disburse run for an admin", async () =>
   const sync = await fetch(origin + "/api/challenge/cron/equibase-sync", {
     method: "POST",
     headers: { authorization: "Bearer " + admin, "content-type": "application/json" },
-    body: JSON.stringify({ raceDate: "2027-03-27" }),
+    body: JSON.stringify({ raceDate: "2027-03-27", source: "fixture" }),
   });
   const lock = await fetch(origin + "/api/challenge/quarter/lock-and-disburse", {
     method: "POST",

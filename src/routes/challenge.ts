@@ -10,7 +10,7 @@ import { loadNominationCatalog, loadPublicFeeConfig } from "../lib/challenge/cat
 import { loadHorseChallengeProfile } from "../lib/challenge/profile";
 import { loadMyBarn } from "../lib/challenge/barn";
 import { isUuid } from "../middleware/stable";
-import { priorRaceDate, syncEquibaseNight } from "../lib/challenge/sync";
+import { priorRaceDate, syncChallengeNight } from "../lib/challenge/sync";
 import { lockAndDisburse } from "../lib/challenge/lock";
 import { utahToday } from "../lib/appTime";
 import {
@@ -33,7 +33,8 @@ router.get(
   asyncRoute(async (req, res) => {
     try {
       const quarter = typeof req.query.quarter === "string" ? req.query.quarter : undefined;
-      res.json(await loadPoolSummary(quarter));
+      const period = typeof req.query.period === "string" ? req.query.period : undefined;
+      res.json(await loadPoolSummary(quarter, period));
     } catch (error) {
       if (fail(error, res)) return;
       res.status(503).json(UNAVAILABLE);
@@ -46,8 +47,9 @@ router.get(
   asyncRoute(async (req, res) => {
     try {
       const quarter = typeof req.query.quarter === "string" ? req.query.quarter : undefined;
+      const period = typeof req.query.period === "string" ? req.query.period : undefined;
       const division = typeof req.query.division === "string" ? req.query.division : undefined;
-      res.json(await loadLeaderboard(quarter, division));
+      res.json(await loadLeaderboard(quarter, division, period));
     } catch (error) {
       if (fail(error, res)) return;
       res.status(503).json(UNAVAILABLE);
@@ -87,7 +89,7 @@ router.get(
   asyncRoute(async (req, res) => {
     try {
       const user = (req as AuthenticatedRequest).user;
-      const quarter = typeof req.query.quarter === "string" ? req.query.quarter : undefined;
+      const quarter = typeof req.query.quarter === "string" ? req.query.quarter : typeof req.query.period === "string" ? req.query.period : undefined;
       res.json(await loadMyBarn(user.id, quarter));
     } catch (error) {
       if (fail(error, res)) return;
@@ -105,7 +107,7 @@ router.get(
         res.status(404).json({ error: "That horse was not found.", code: "not_found" });
         return;
       }
-      const quarter = typeof req.query.quarter === "string" ? req.query.quarter : undefined;
+      const quarter = typeof req.query.quarter === "string" ? req.query.quarter : typeof req.query.period === "string" ? req.query.period : undefined;
       const profile = await loadHorseChallengeProfile(horseId, quarter);
       if (!profile) {
         res.status(404).json({ error: "That horse was not found.", code: "not_found" });
@@ -256,7 +258,10 @@ router.post(
   asyncRoute(async (req, res) => {
     try {
       const raceDate = typeof req.body?.raceDate === "string" ? req.body.raceDate : priorRaceDate(utahToday());
-      res.json(await syncEquibaseNight(raceDate));
+      const source = req.body?.source;
+      const period = typeof req.body?.period === "string" ? req.body.period : undefined;
+      const quarter = typeof req.body?.quarter === "string" ? req.body.quarter : undefined;
+      res.json(await syncChallengeNight({ raceDate, source, period, quarter }));
     } catch (error) {
       if (fail(error, res)) return;
       throw error;

@@ -26,6 +26,10 @@ A related party must have a `verified` ownership/role record before lock-and-dis
 
 Public: `GET /api/challenge/pool-summary`, `GET /api/challenge/leaderboard`, `GET /api/challenge/slots`, `GET /api/challenge/config`, `GET /api/challenge/horses/:horseId`.
 
+Full-year standings: `period=ytd` or `quarter=2027-YTD` on pool-summary and leaderboard.
+
 Signed in: `POST /api/challenge/nominate`, `GET /api/challenge/payout-ledger`, `GET /api/challenge/nomination-catalog`, `GET /api/challenge/my-barn`, `POST /api/challenge/verifications`, `GET /api/challenge/verifications/mine`.
 
 Admin: `POST /api/challenge/cron/equibase-sync`, `POST /api/challenge/quarter/lock-and-disburse`, `GET /api/challenge/admin/verifications`, `POST /api/challenge/admin/verifications/:id/review`.
+
+The cron sync defaults to Stayblz race results (`source: "stayblz"`). Pass `source: "fixture"` for the Equibase fixture client, or `source: "equibase"` when Equibase credentials exist. Official published `racing_*` cards, FormFav US history, racing horse history, results archive charts, and owner horse records are scored idempotently into `challenge_race_results`.

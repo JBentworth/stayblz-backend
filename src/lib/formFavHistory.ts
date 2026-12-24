@@ -15,6 +15,7 @@
  */
 import { supabase } from "./supabase";
 import * as idx from "./formFavIndex";
+import { queueChallengeRefresh } from "./challenge/sync";
 
 /** The first day saved to R2 (nothing earlier exists anywhere). */
 export const FIRST_SAVED_DAY = "2026-10-26";
@@ -150,6 +151,7 @@ export function archiveDays(): Promise<ArchiveResult> {
       result.failed += b.failed;
       backfillDone = b.failed === 0;
     }
+    if (result.saved || result.backfilled) queueChallengeRefresh();
     return result;
   })().finally(() => {
     running = null;

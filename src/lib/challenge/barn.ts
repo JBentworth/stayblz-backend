@@ -2,6 +2,7 @@ import { supabase } from "../supabase";
 import { schemaMissing } from "../schemaGap";
 import { ChallengeUnavailable, loadChallengeConfig, roundPoints } from "./config";
 import { CHALLENGE_DIVISIONS } from "./types";
+import { parseChallengePeriod } from "./period";
 import { loadDivisionStandings } from "./ranking";
 
 function throwIfMissing(error: { code?: string; message?: string } | null) {
@@ -12,14 +13,15 @@ function throwIfMissing(error: { code?: string; message?: string } | null) {
 
 export async function loadMyBarn(userId: string, quarterId?: string) {
   const config = await loadChallengeConfig();
-  const quarter = quarterId && /^\d{4}-Q[1-4]$/.test(quarterId) ? quarterId : config.activeQuarter;
+  const period = parseChallengePeriod({ quarter: quarterId }, config.activeQuarter);
+  const quarter = period?.id ?? config.activeQuarter;
   const { data: horses, error } = await supabase.from("owner_horses").select("id").eq("owner_id", userId).limit(500);
   throwIfMissing(error);
   const owned = new Set((horses ?? []).map((row) => row.id));
 
   const divisions = [];
   for (const division of CHALLENGE_DIVISIONS) {
-    const standings = await loadDivisionStandings(quarter, division);
+    const standings = await loadDivisionStandings(quarter, division, period?.kind === "ytd" ? "ytd" : undefined);
     const mine = standings.horses.filter((row) => owned.has(row.horseId));
     const best = mine[0] ?? null;
     const tenth = standings.horses[9]?.totalPoints ?? 0;
