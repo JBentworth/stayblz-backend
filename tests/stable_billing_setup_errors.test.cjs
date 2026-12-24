@@ -107,9 +107,13 @@ test("Stripe setup error mapping: secret-free log fields, actionable answers, ou
   assert.match(connect.message, /Contact Stayblz support/);
   assert.ok(!connect.message.includes("Accounts v2"), "never Stripe's own wording");
 
-  const invalid = billingErrorFromStripeSetup(new Stripe.errors.StripeInvalidRequestError({ statusCode: 400, message: "Invalid string", param: "display_name", code: "parameter_invalid_empty" }));
+  const invalid = billingErrorFromStripeSetup(new Stripe.errors.StripeInvalidRequestError({ statusCode: 400, message: "Invalid string", param: "display_name", code: "parameter_invalid_empty", requestId: "req_display" }));
   assert.equal(invalid.status, 400);
   assert.equal(invalid.code, "stripe_setup_invalid");
+  assert.match(invalid.message, /display_name/);
+  assert.match(invalid.message, /Invalid string/);
+  assert.equal(invalid.extra.stripeParam, "display_name");
+  assert.equal(invalid.extra.stripeRequestId, "req_display");
 
   const email = billingErrorFromStripeSetup(Object.assign(new Error("Stripe needs a contact email"), { code: "contact_email_required", statusCode: 400 }));
   assert.equal(email.code, "billing_email_required");
@@ -152,6 +156,44 @@ test("PUT /setup without an email is 400; a Stripe refusal is logged and answere
     assert.equal(line[1].type, "StripeInvalidRequestError");
   } finally {
     console.error = saved;
+    provider.setPaymentProviderForTests(null);
+  }
+});
+
+test("PUT /setup saves the email even when Stripe refuses, and sanitizes the statement name", async () => {
+  provider.setPaymentProviderForTests(
+    pretendProcessor(async () => {
+      throw new Stripe.errors.StripeInvalidRequestError({
+        statusCode: 400,
+        message: "Statement descriptor is invalid.",
+        code: "statement_invalid",
+        param: "display_name",
+        requestId: "req_statement",
+      });
+    }),
+  );
+  try {
+    const refused = await sb("/setup", {
+      method: "PUT",
+      body: setupBody({
+        legalName: "LG Racing / Supreme Q Racing",
+        email: "jason@supremeqracing.com",
+        phone: "",
+        statementName: "LG Racing / Supreme Q ",
+        invoicePrefix: "LRSQ",
+      }),
+    });
+    assert.equal(refused.status, 400, JSON.stringify(refused.data));
+    assert.equal(refused.data.code, "stripe_setup_invalid");
+    assert.match(refused.data.error, /statement_invalid|Statement descriptor|display_name/);
+    assert.equal(refused.data.stripeParam, "display_name");
+    assert.equal(refused.data.stripeRequestId, "req_statement");
+    const saved = (await db.query("select email, statement_name, invoice_prefix, account_ref from billing_merchants where stable_id=$1", [stable])).rows[0];
+    assert.equal(saved.email, "jason@supremeqracing.com");
+    assert.equal(saved.statement_name, "LG Racing Supreme Q");
+    assert.equal(saved.invoice_prefix, "LRSQ");
+    assert.equal(saved.account_ref, null);
+  } finally {
     provider.setPaymentProviderForTests(null);
   }
 });

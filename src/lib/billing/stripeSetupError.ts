@@ -57,6 +57,16 @@ const CONNECT_NOT_READY = new Set([
 const EMAIL_REQUIRED = "Enter an email address. Stripe needs it to set up this stable's payments account.";
 const CONNECT_WORDS = "Stripe Connect isn't ready for Stayblz yet. Contact Stayblz support.";
 const INVALID_WORDS = "Stripe refused these payment settings. Check the business details and try again.";
+
+function ownerSafeStripeText(details: StripeSetupLog) {
+  const bits = [
+    details.param ? `field ${details.param}` : "",
+    details.code ? details.code : "",
+    details.message ?? "",
+    details.requestId ? `Stripe request ${details.requestId}` : "",
+  ].filter(Boolean);
+  return bits.join(". ");
+}
 const UNAVAILABLE_WORDS = "The payment processor isn't answering. Try again in a minute.";
 
 function looksLikeEmailProblem(details: StripeSetupLog) {
@@ -89,6 +99,14 @@ export function billingErrorFromStripeSetup(error: unknown): BillingError {
   if (looksLikeConnectProblem(details)) return new BillingError(503, "stripe_connect_not_ready", CONNECT_WORDS);
   const status = details.statusCode ?? 0;
   const definite = status >= 400 && status < 500 && status !== 409 && status !== 429;
-  if (definite) return new BillingError(400, "stripe_setup_invalid", INVALID_WORDS);
+  if (definite) {
+    const detail = ownerSafeStripeText(details);
+    return new BillingError(400, "stripe_setup_invalid", detail ? `${INVALID_WORDS} ${detail}` : INVALID_WORDS, {
+      stripeParam: details.param ?? null,
+      stripeCode: details.code ?? null,
+      stripeMessage: details.message ?? null,
+      stripeRequestId: details.requestId ?? null,
+    });
+  }
   return new BillingError(503, "billing_unavailable", UNAVAILABLE_WORDS);
 }
