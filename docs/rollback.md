@@ -1,3 +1,7 @@
+# Anna setup extras
+
+Pre-merge parent is the owner-side Anna branch. Hidden unless `FEATURE_BARN_ASSISTANT` is exactly `on`. No migration. After a squash-merge, revert that squash commit.
+
 # Owner-side Anna
 
 Pre-merge parent is the owner statements branch. Hidden unless `FEATURE_BARN_ASSISTANT` is exactly `on`. No migration. After a squash-merge, revert that squash commit.

@@ -8,9 +8,11 @@ import { supabase } from "./supabase";
 import { schemaMissing, warnOnce } from "./schemaGap";
 import { BillingError, rpc } from "./billing/errors";
 import { saveSchedule } from "./barnAssistantSchedules";
+import { smsOn } from "./features";
 import { createClientInvite } from "./clientInvites";
 import { paymentProvider } from "./billing/provider";
 import { siteOrigin } from "./site";
+import { loadPublicHorseFacts } from "./stayblzAiPublicFacts";
 
 type Row = Record<string, unknown>;
 
@@ -179,14 +181,53 @@ export async function continueSetup(input: {
   const lower = message.toLowerCase();
 
   if (/\b(photo|picture|whiteboard|paper list)\b/.test(lower)) {
+    const parsed = parseHorseList(message.replace(/\b(photo|picture|whiteboard|paper list|here is|here's)\b/gi, " "));
+    if (parsed.length) {
+      const seen = new Set(draft.horses.map((horse) => horse.name.toLowerCase()));
+      for (const horse of parsed) {
+        if (!seen.has(horse.name.toLowerCase())) draft.horses.push(horse);
+      }
+    }
     draft.step = "horses";
     await saveSetup(input.stableId, input.userId, draft);
     return {
-      reply: "I can read a pasted list or a CSV now. A photo of a whiteboard needs a later Anna update. Paste the horse names, one per line, or a CSV with horse, owner, share, and email.",
+      reply: parsed.length
+        ? `I read ${parsed.map((horse) => horse.name).join(", ")} from the whiteboard list. Say done when the horses are in, or send another photo or list.`
+        : "Upload the whiteboard photo and type or paste the names you see, one per line. I will add those horses to the setup list. A photo alone is kept with the setup note.",
       draft,
       review: false,
       navigateTo: null,
     };
+  }
+
+  const lookup = message.match(/\b(?:look up|pull|find)\s+([A-Za-z0-9][A-Za-z0-9 '.-]{1,60})/i);
+  if (lookup) {
+    const name = lookup[1].replace(/\b(from stayblz|from equibase|on stayblz)\b/gi, "").trim();
+    try {
+      const found = await loadPublicHorseFacts({ name });
+      const horseName = String(found.suggestions?.horseName?.value || name);
+      if (!draft.horses.some((horse) => horse.name.toLowerCase() === horseName.toLowerCase())) {
+        draft.horses.push({ name: horseName });
+      }
+      draft.step = "horses";
+      await saveSetup(input.stableId, input.userId, draft);
+      const sire = found.suggestions?.sire?.value ? ` Sire ${found.suggestions.sire.value}.` : "";
+      return {
+        reply: found.facts.length || found.suggestions?.sire
+          ? `I found ${horseName} in Stayblz racing data.${sire} I added that horse to the setup list. Say done when the horses are in.`
+          : `I did not find ${name} in Stayblz racing data. Paste the name if you still want it on the barn list.`,
+        draft,
+        review: false,
+        navigateTo: null,
+      };
+    } catch {
+      return {
+        reply: `I could not look up ${name} just now. Paste the horse name and I will add it.`,
+        draft,
+        review: false,
+        navigateTo: null,
+      };
+    }
   }
 
   if (draft.step === "profile" || /\b(barn name|invoice email|terms)\b/.test(lower) || /@/.test(message)) {
@@ -465,7 +506,7 @@ export async function inviteDraftClients(stableId: string, userId: string, draft
       stableId,
       clientId: String(client.id),
       invitedBy: userId,
-      channel: text(client.email) ? "email" : "link",
+      channel: text(client.email) ? "email" : text(client.phone) && smsOn() ? "sms" : "link",
       name: text(client.name),
       email: text(client.email),
       phone: text(client.phone),

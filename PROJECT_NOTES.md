@@ -6,6 +6,7 @@ We will build step by step. Previous plans and design decisions are not carried 
 Existing application source remains in place; this setup does not rebuild the application.
 
 ## Agreed decisions
+- 2026-12-24: Barn setup can take a whiteboard list, look up a horse in Stayblz racing data, and send invites by email or, when texting is on, by text. Hidden unless `FEATURE_BARN_ASSISTANT` is exactly `on`. No migration. Do not merge until asked.
 - 2026-12-24: Owner-side Anna lets a linked barn client ask about their own bills, horses, and nomination payments, and open a pay link for their own invoice. Hidden unless `FEATURE_BARN_ASSISTANT` is exactly `on`. No migration. Do not merge until asked.
 - 2026-12-24: A per-horse owner statement shows the horse photo, charges, receipts, race entries and results on file, and each partner's share. Hidden unless `FEATURE_BARN_ASSISTANT` is exactly `on`. No migration. Do not merge until asked.
 - 2026-12-24: Late fees can be flat or percent, after grace days. They wait for approval unless a standing rule is saved. Each fee is its own invoice line and is not a card surcharge. Hidden unless `FEATURE_BARN_ASSISTANT` is exactly `on`. Migration `202612290025_barn_late_fees.sql` has a down file and is not applied. Do not merge until asked.
