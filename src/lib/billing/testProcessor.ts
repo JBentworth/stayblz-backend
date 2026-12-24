@@ -76,7 +76,9 @@ export function describeToken(token: unknown, type: "card" | "bank"): MethodDeta
   if (typeof token !== "string") return null;
   if (type === "card") {
     const card = Object.hasOwn(TEST_CARDS, token) ? TEST_CARDS[token] : null;
-    return card ? { type, brand: card.brand, last4: card.last4, bankName: "", expMonth: null, expYear: null } : null;
+    return card
+      ? { type, brand: card.brand, last4: card.last4, bankName: "", expMonth: null, expYear: null, funding: token === "tok_visa_debit" ? "debit" : "credit", billingState: null }
+      : null;
   }
   const bank = Object.hasOwn(TEST_BANKS, token) ? TEST_BANKS[token] : null;
   return bank ? { type, brand: "", last4: bank.last4, bankName: bank.bankName, expMonth: null, expYear: null } : null;
@@ -240,6 +242,9 @@ export const testProvider: PaymentProvider = {
   },
   async describe(input) {
     return describeToken(input.token, input.type);
+  },
+  async inspectMethod(ref) {
+    return describeToken(ref, ref.startsWith("btok_") ? "bank" : "card");
   },
   async removeMethod() {},
   async charge(request: ChargeRequest) {

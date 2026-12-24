@@ -292,7 +292,7 @@ test("refunds and payouts that fail later come back to the balance once", async 
   const bounced = { id: "evt_rf_1", kind: "refund", providerRef: ref, ok: false, message: "The card was closed." };
   assert.equal((await hook(bounced)).status, 200);
   await hook({ ...bounced, id: "evt_rf_2" });
-  assert.equal((await balance()).available, afterRefund + 20000);
+  assert.equal((await balance()).available, afterRefund + pay.data.payment.amount - pay.data.payment.platformFee);
   const p = (await db.query("select amount_refunded_cents::int r from billing_payments where id=$1", [pay.data.payment.id])).rows[0];
   assert.equal(p.r, 0, "the payment shows as not refunded again");
   await billingAlertsSettled();
@@ -459,7 +459,7 @@ test("going live: the interlock, test money stops counting, test plans end, stab
     assert.deepEqual(row, { provider: "fakepay", test: false });
     assert.equal(real.data.invoice.test, false, "a real receipt never says test");
     assert.deepEqual(await marks(inv), [false, false]);
-    assert.equal((await balance()).available, 25000 - real.data.payment.fee, "only real money in the balance");
+    assert.equal((await balance()).available, real.data.payment.amount - real.data.payment.fee, "only real money in the balance");
     const out = await sb(ben, "/payouts", { body: { key: key() } });
     assert.equal(out.data.payout.status, "paid");
 
