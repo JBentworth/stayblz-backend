@@ -177,6 +177,8 @@ export async function seedChallenge(options?: { ownerIds?: string[] }) {
     sustaining_paid_on: horse.sustainingPaidOn,
     active_quarter: quarter,
     nomination_fee_paid: horse.status !== "pending_reg",
+    equibase_horse_id: `QH-HORSE-${String(index + 1).padStart(3, "0")}`,
+    breeder_user_id: ownerIds[index % ownerIds.length],
   }));
   await insertRows("challenge_nominations", nominationRows);
   const { data: nominations, error: nomError } = await supabase

@@ -1,0 +1,195 @@
+import { supabase } from "../supabase";
+import { schemaMissing } from "../schemaGap";
+import { ChallengeUnavailable, loadChallengeConfig, roundMoney } from "./config";
+import { persistProvisionalPayouts } from "./ranking";
+import { quarterBounds } from "./quarters";
+import { challengeStripe, challengeStripeLiveRefused, createChallengeTransfer } from "./stripe";
+
+const WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
+
+function throwIfMissing(error: { code?: string; message?: string } | null) {
+  if (!error) return;
+  if (schemaMissing(error)) throw new ChallengeUnavailable();
+  throw error;
+}
+
+export function provisionalUntil(startedAt: Date): Date {
+  return new Date(startedAt.getTime() + WINDOW_MS);
+}
+
+export function buildDisbursementLines(payout: {
+  id: string;
+  horse_id: string;
+  owner_share: number;
+  breeder_share: number;
+  stallion_share: number;
+  trainer_share: number;
+  jockey_share: number;
+  ownerUserId: string | null;
+  breederUserId: string | null;
+  stallionUserId: string | null;
+}) {
+  return [
+    { stakeholder: "owner" as const, amount: roundMoney(Number(payout.owner_share)), userId: payout.ownerUserId },
+    { stakeholder: "breeder" as const, amount: roundMoney(Number(payout.breeder_share)), userId: payout.breederUserId },
+    { stakeholder: "stallion" as const, amount: roundMoney(Number(payout.stallion_share)), userId: payout.stallionUserId },
+    { stakeholder: "trainer" as const, amount: roundMoney(Number(payout.trainer_share)), userId: null },
+    { stakeholder: "jockey" as const, amount: roundMoney(Number(payout.jockey_share)), userId: null },
+  ].filter((line) => line.amount > 0);
+}
+
+async function loadLock(quarterId: string) {
+  const { data, error } = await supabase.from("challenge_quarter_locks").select("*").eq("quarter_id", quarterId).maybeSingle();
+  throwIfMissing(error);
+  return data;
+}
+
+export async function lockAndDisburse(quarterId?: string, now = new Date()) {
+  if (challengeStripeLiveRefused()) {
+    return { error: "Supreme Q disbursement stays in Stripe test mode.", status: 503, code: "live_keys_refused" };
+  }
+  const config = await loadChallengeConfig();
+  const quarter = quarterId && /^\d{4}-Q[1-4]$/.test(quarterId) ? quarterId : config.activeQuarter;
+  const bounds = quarterBounds(quarter);
+  let lock = await loadLock(quarter);
+  if (!lock || lock.status === "provisional") await persistProvisionalPayouts(quarter);
+  if (!lock) {
+    const until = provisionalUntil(now);
+    const { error } = await supabase.from("challenge_quarter_locks").insert({
+      quarter_id: quarter,
+      status: "provisional",
+      provisional_started_at: now.toISOString(),
+      provisional_until: until.toISOString(),
+    });
+    throwIfMissing(error);
+    return {
+      quarter,
+      phase: "provisional",
+      provisionalUntil: until.toISOString(),
+      quarterEndsOn: bounds?.end ?? null,
+      transfers: [],
+    };
+  }
+
+  if (lock.status === "disbursed") {
+    const { data: existing, error } = await supabase
+      .from("challenge_disbursements")
+      .select("id,stakeholder,amount,status,stripe_transfer_id,user_id,horse_id")
+      .eq("quarter_id", quarter)
+      .limit(1000);
+    throwIfMissing(error);
+    return { quarter, phase: "disbursed", transfers: existing ?? [], idempotent: true };
+  }
+
+  if (lock.status === "provisional" && now.getTime() < Date.parse(lock.provisional_until)) {
+    return {
+      quarter,
+      phase: "provisional",
+      provisionalUntil: lock.provisional_until,
+      transfers: [],
+    };
+  }
+
+  if (lock.status === "provisional") {
+    const { error } = await supabase
+      .from("challenge_quarterly_payouts")
+      .update({ payout_status: "locked" })
+      .eq("quarter_id", quarter)
+      .eq("payout_status", "provisional");
+    throwIfMissing(error);
+    const { error: lockError } = await supabase
+      .from("challenge_quarter_locks")
+      .update({ status: "locked", locked_at: now.toISOString() })
+      .eq("quarter_id", quarter);
+    throwIfMissing(lockError);
+    lock = { ...lock, status: "locked" };
+  }
+
+  const { data: payouts, error: payoutError } = await supabase
+    .from("challenge_quarterly_payouts")
+    .select("id,horse_id,owner_share,breeder_share,stallion_share,trainer_share,jockey_share,payout_status")
+    .eq("quarter_id", quarter)
+    .in("payout_status", ["locked", "disbursed"])
+    .limit(200);
+  throwIfMissing(payoutError);
+
+  const horseIds = [...new Set((payouts ?? []).map((row) => row.horse_id))];
+  const { data: horses } = horseIds.length
+    ? await supabase.from("owner_horses").select("id,owner_id").in("id", horseIds).limit(200)
+    : { data: [] };
+  const { data: nominations } = horseIds.length
+    ? await supabase.from("challenge_nominations").select("horse_id,sire_slot_id,breeder_user_id").in("horse_id", horseIds).limit(200)
+    : { data: [] };
+  const slotIds = [...new Set((nominations ?? []).map((row) => row.sire_slot_id))];
+  const { data: slots } = slotIds.length
+    ? await supabase.from("challenge_stallion_slots").select("id,owner_user_id").in("id", slotIds).limit(200)
+    : { data: [] };
+  const horseById = new Map((horses ?? []).map((row) => [row.id, row]));
+  const nomByHorse = new Map((nominations ?? []).map((row) => [row.horse_id, row]));
+  const slotById = new Map((slots ?? []).map((row) => [row.id, row]));
+
+  const transfers = [];
+  const dryRun = !challengeStripe();
+  for (const payout of payouts ?? []) {
+    const nomination = nomByHorse.get(payout.horse_id);
+    const lines = buildDisbursementLines({
+      ...payout,
+      ownerUserId: horseById.get(payout.horse_id)?.owner_id ?? null,
+      breederUserId: nomination?.breeder_user_id ?? null,
+      stallionUserId: nomination ? slotById.get(nomination.sire_slot_id)?.owner_user_id ?? null : null,
+    });
+    for (const line of lines) {
+      const idempotencyKey = `supreme-q:${quarter}:${payout.id}:${line.stakeholder}`;
+      const { data: already } = await supabase
+        .from("challenge_disbursements")
+        .select("id,status,stripe_transfer_id,amount,stakeholder,user_id,horse_id")
+        .eq("idempotency_key", idempotencyKey)
+        .maybeSingle();
+      if (already) {
+        transfers.push(already);
+        continue;
+      }
+      let status: "dry_run" | "sent" | "skipped" = dryRun ? "dry_run" : "skipped";
+      let transferId: string | null = null;
+      if (!dryRun && line.userId) {
+        const { data: account } = await supabase
+          .from("challenge_connect_accounts")
+          .select("stripe_account_id,connect_status")
+          .eq("user_id", line.userId)
+          .maybeSingle();
+        if (account?.stripe_account_id && account.connect_status === "ready") {
+          transferId = await createChallengeTransfer({
+            amount: line.amount,
+            destination: account.stripe_account_id,
+            idempotencyKey,
+            quarterId: quarter,
+            stakeholder: line.stakeholder,
+          });
+          status = "sent";
+        }
+      }
+      const row = {
+        quarter_id: quarter,
+        payout_id: payout.id,
+        horse_id: payout.horse_id,
+        stakeholder: line.stakeholder,
+        user_id: line.userId,
+        amount: line.amount,
+        status,
+        stripe_transfer_id: transferId,
+        idempotency_key: idempotencyKey,
+      };
+      const { data: saved, error } = await supabase.from("challenge_disbursements").insert(row).select("*").single();
+      throwIfMissing(error);
+      transfers.push(saved);
+    }
+    await supabase.from("challenge_quarterly_payouts").update({ payout_status: "disbursed" }).eq("id", payout.id);
+  }
+
+  await supabase
+    .from("challenge_quarter_locks")
+    .update({ status: "disbursed", disbursed_at: now.toISOString() })
+    .eq("quarter_id", quarter);
+
+  return { quarter, phase: "disbursed", dryRun, transfers };
+}
