@@ -1,3 +1,9 @@
+# Stripe key permission status
+
+Pre-merge `main` is `9580ecceeba32fa4a4651017cc92ce873cb8c543`. A Stripe key permission refusal on barn payment setup answers HTTP 424 `stripe_key_permission` instead of 503. The body and code stay the same. No migration.
+
+To roll this back, deploy `9580ecceeba32fa4a4651017cc92ce873cb8c543`.
+
 # Person stats and names
 
 Pre-merge `main` is `af1a9dfe20428d92a7c5af8b6efb52fa10205337`. Person career counts include Stayblz history, placeholder jockeys are omitted, and comma suffixes merge. No migration.

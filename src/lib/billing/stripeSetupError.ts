@@ -104,7 +104,8 @@ export function billingErrorFromStripeSetup(error: unknown): BillingError {
   if (error instanceof BillingError) return error;
   const details = stripeSetupLog(error);
   if (looksLikeEmailProblem(details)) return new BillingError(400, "billing_email_required", EMAIL_REQUIRED);
-  if (looksLikePermissionProblem(details)) return new BillingError(503, "stripe_key_permission", PERMISSION_WORDS);
+  // 424, not 503: the website treats 503 as a Stayblz outage.
+  if (looksLikePermissionProblem(details)) return new BillingError(424, "stripe_key_permission", PERMISSION_WORDS);
   if (looksLikeConnectProblem(details)) return new BillingError(503, "stripe_connect_not_ready", CONNECT_WORDS);
   const status = details.statusCode ?? 0;
   const definite = status >= 400 && status < 500 && status !== 409 && status !== 429;
