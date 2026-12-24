@@ -10,18 +10,9 @@ import { nominationDues } from "./barnAssistantNominations";
 
 type ClientRow = { id: string; stable_id: string; name: string; email: string };
 
-export async function clientsForOwner(userId: string, email: string) {
+export async function clientsForOwner(userId: string, _email: string) {
   const linked = await supabase.from("billing_clients").select("id,stable_id,name,email").eq("linked_user_id", userId).eq("archived", false);
-  const byEmail = email
-    ? await supabase.from("billing_clients").select("id,stable_id,name,email").ilike("email", email).eq("archived", false)
-    : { data: [] as ClientRow[] };
-  const rows = [...(linked.data ?? []), ...(byEmail.data ?? [])] as ClientRow[];
-  const seen = new Set<string>();
-  return rows.filter((row) => {
-    if (seen.has(row.id)) return false;
-    seen.add(row.id);
-    return true;
-  });
+  return (linked.data ?? []) as ClientRow[];
 }
 
 async function ownScope(userId: string, email: string) {

@@ -67,3 +67,34 @@ test("owner Anna stays hidden, then shows only that owner's bill and pay link", 
   assert.match(other.data.reply, /B-9/);
   assert.doesNotMatch(other.data.reply, /A-1/);
 });
+
+test("an unlinked client or a wildcard email cannot reveal another owner's bill or pay token", async () => {
+  process.env.FEATURE_BARN_ASSISTANT = "on";
+  const wildcardUser = "e5555555-5555-4555-8555-555555555555";
+  const unlinked = "f6666666-6666-4666-8666-666666666666";
+  const wildcardClient = "a7777777-7777-4777-8777-777777777777";
+  const stableB = (await db.query("insert into member_stables(name, owner_id) values ('Barn B', $1) returning id", [bea])).rows[0].id;
+  await db.query("insert into auth.users(id, email) values ($1, $2)", [wildcardUser, "ada_@example.test"]);
+  await db.query("update accounts set email='ada_@example.test' where id=$1", [wildcardUser]);
+  await db.query(
+    "insert into billing_clients(id, stable_id, name, email, linked_user_id) values ($1, $2, 'Unlinked Ada', 'ada@example.test', null), ($3, $4, 'Wildcard', 'adaX@example.test', null)",
+    [unlinked, stableB, wildcardClient, stableA],
+  );
+  await db.query(
+    `insert into billing_invoices (issuer, stable_id, kind, status, number, client_id, total_cents, amount_paid_cents, due_on, bill_to, pay_token)
+     values ('stable', $1, 'stable', 'open', 'UNLINKED-1', $2, 12000, 0, '2026-12-01', '{"name":"Unlinked Ada"}', $3),
+            ('stable', $4, 'stable', 'open', 'WILD-1', $5, 13000, 0, '2026-12-01', '{"name":"Wildcard"}', $6)`,
+    [stableB, unlinked, "c".repeat(64), stableA, wildcardClient, "d".repeat(64)],
+  );
+  const adaBills = await call(adaToken, "/api/billing/anna/chat", { message: "What do I owe?" });
+  assert.equal(adaBills.status, 200, JSON.stringify(adaBills.data));
+  assert.doesNotMatch(adaBills.data.reply, /UNLINKED-1/);
+  const adaPay = await call(adaToken, "/api/billing/anna/chat", { message: "Pay my bill" });
+  assert.equal(String(adaPay.data.payPath || "").includes("c".repeat(64)), false);
+
+  const token = auth.createSession({ id: wildcardUser, username: "ada_@example.test", displayName: "Wildcard", role: "member", email: "ada_@example.test" });
+  const wild = await call(token, "/api/billing/anna/chat", { message: "What do I owe?" });
+  assert.equal(wild.status, 404);
+  assert.equal(JSON.stringify(wild.data).includes("d".repeat(64)), false);
+  auth.destroySession(token);
+});

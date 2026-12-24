@@ -1,11 +1,11 @@
 /**
  * Late fees for barn invoices. Flat or percent, after grace days.
  * A fee is its own invoice line on a separate late-fee invoice, never a card surcharge.
- * Applying a fee waits for owner approval unless a standing rule was already approved.
+ * Applying a fee always waits for owner approval, including when a standing rule is saved.
  */
 import { supabase } from "./supabase";
 import { schemaMissing, warnOnce } from "./schemaGap";
-import { BillingError } from "./billing/errors";
+import { BillingError, rpc } from "./billing/errors";
 import { denverToday, daysOverdue, money } from "./collectionsMath";
 
 function missing(error: { code?: string; message?: string } | null) {
@@ -81,42 +81,39 @@ export async function previewLateFees(stableId: string, today = denverToday()) {
 
 export async function applyLateFees(stableId: string, userId: string, approved: boolean) {
   const preview = await previewLateFees(stableId);
-  if (!approved && preview.standingRule !== true) {
-    throw new BillingError(400, "confirm_required", "Approve the late fees, or save a standing rule first.");
+  if (!approved) {
+    throw new BillingError(400, "confirm_required", "Approve the late fees before they are applied.");
   }
   const created = [];
   for (const row of preview.rows) {
-    const invoice = await supabase.from("billing_invoices").insert({
-      issuer: "stable",
-      stable_id: stableId,
-      kind: "stable",
-      client_id: row.clientId,
-      bill_to: { name: row.clientName },
-      status: "open",
-      number: `LF-${row.number}`.slice(0, 40),
-      subtotal_cents: row.amountCents,
-      total_cents: row.amountCents,
-      amount_paid_cents: 0,
-      memo: `${row.label}. This is a late fee, not a card surcharge.`,
-      created_by: userId,
-    }).select("id").single();
-    if (!invoice.data?.id) continue;
-    await supabase.from("billing_invoice_lines").insert({
-      invoice_id: invoice.data.id,
-      position: 0,
-      category: "late_fee",
-      description: row.label.slice(0, 200),
-      quantity: 1,
-      unit_cents: row.amountCents,
-      amount_cents: row.amountCents,
+    if (!row.clientId) continue;
+    const invoice = await rpc<{ id?: string }>(supabase, "billing_invoice_save", {
+      p_stable: stableId,
+      p_actor: userId,
+      p_invoice: null,
+      p_client: row.clientId,
+      p_lines: [{
+        category: "other",
+        description: row.label.slice(0, 200),
+        quantity: 1,
+        unitCents: row.amountCents,
+        taxable: false,
+      }],
+      p_memo: `${row.label}. This is a late fee, not a card surcharge.`,
+      p_due_on: null,
+      p_tax_bps: 0,
+      p_allow_card: true,
+      p_allow_bank: true,
     });
+    if (!invoice?.id) continue;
+    await supabase.from("billing_invoice_lines").update({ category: "late_fee" }).eq("invoice_id", invoice.id);
     await supabase.from("barn_late_fee_applied").insert({
       invoice_id: row.invoiceId,
       stable_id: stableId,
-      fee_invoice_id: invoice.data.id,
+      fee_invoice_id: invoice.id,
       amount_cents: row.amountCents,
     });
-    created.push({ invoiceId: row.invoiceId, feeInvoiceId: String(invoice.data.id), amountCents: row.amountCents });
+    created.push({ invoiceId: row.invoiceId, feeInvoiceId: String(invoice.id), amountCents: row.amountCents });
   }
   return { created };
 }
@@ -124,5 +121,5 @@ export async function applyLateFees(stableId: string, userId: string, approved: 
 export function lateFeeExplanation(rule: { kind: string; amount_cents?: number | null; percent_bps?: number | null; grace_days?: number | null; standing_rule?: boolean | null } | null) {
   if (!rule) return "No late fee is saved. A late fee can be a flat amount or a percent, after grace days. It shows as its own invoice line. It is not a card surcharge.";
   const amount = rule.kind === "percent" ? `${Number(rule.percent_bps) / 100}%` : money(Number(rule.amount_cents));
-  return `Late fee: ${amount} after ${rule.grace_days || 0} grace days. It appears as its own line. ${rule.standing_rule ? "The standing rule is approved." : "Each fee waits for your approval."}`;
+  return `Late fee: ${amount} after ${rule.grace_days || 0} grace days. It appears as its own line. Each fee waits for your approval.`;
 }
