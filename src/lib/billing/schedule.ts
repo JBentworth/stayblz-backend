@@ -1,7 +1,7 @@
 import { supabase } from "../supabase";
 import { paymentProvider, providerFor, type PaymentProvider, type RefundOutcome } from "./provider";
 import { rpc } from "./errors";
-import { announceRefund, billingSettings, chargeRequest, finishPayment, payInvoice, type ChargeContext, type PaymentOutcome } from "./engine";
+import { announceRefund, billingSettings, chargeRequest, finishPayment, GUEST_ACH_REF, payInvoice, type ChargeContext, type PaymentOutcome } from "./engine";
 import { afterFailure, afterPayment } from "./outcomes";
 import { billingAlert, money } from "./alerts";
 import { syncDisputeTransfer } from "./disputeTransfers";
@@ -53,6 +53,19 @@ async function neverAnswered(provider: PaymentProvider, p: StaleRow): Promise<Pa
   // The same request with the same key (never a second charge). It must be the SAME request as the first try,
   // off-session flag included (p.auto, as payInvoice sent it): a processor that gets a different request under a used
   // key refuses it instead of answering, and the payment would stay pending until the key is forgotten.
+  if (p.methodRef === GUEST_ACH_REF && provider.startGuestBank) {
+    return provider.startGuestBank({
+      idempotencyKey: p.paymentId,
+      amountCents: p.amount,
+      currency: "usd",
+      channel: "bank",
+      customerRef: null,
+      offSession: false,
+      merchant: p.issuer === "stable" ? { ref: p.merchantRef, feeCents: p.fee, statementName: p.statementName ?? "" } : null,
+      description: `Stayblz ${p.issuer === "stable" ? "invoice" : "bill"} ${p.invoiceNumber ?? ""}`.trim(),
+      metadata: { paymentId: p.paymentId, invoiceId: p.invoiceId, ...(p.stableId ? { stableId: p.stableId } : {}) },
+    });
+  }
   return provider.charge(chargeRequest(p, p.auto));
 }
 
