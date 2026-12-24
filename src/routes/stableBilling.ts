@@ -655,8 +655,11 @@ router.post(
   handle(async (req, res) => {
     const result = await rpc<{ invoice: InvoiceJson & { payToken?: string }; notify: unknown }>(supabase, "billing_invoice_send", { p_stable: st(req).id, p_invoice: id(req), p_actor: me(req).id });
     billingPushSaved(result.notify as never);
-    // Email only on this explicit Send. Saving a draft never emails. A missing address does not fail the send.
-    const delivery = await deliverInvoiceEmail(result.invoice);
+    // Email only on this explicit Send. Saving a draft never emails. `{ email: false }` skips mail so the owner can text instead.
+    const wantsEmail = req.body?.email !== false;
+    const delivery = wantsEmail
+      ? await deliverInvoiceEmail(result.invoice)
+      : { delivered: false, deliveryNote: "Email was not requested. Share the pay link, or send a text if texting is on." };
     res.json({ invoice: result.invoice, delivered: delivery.delivered, deliveryNote: delivery.deliveryNote });
   }),
 );

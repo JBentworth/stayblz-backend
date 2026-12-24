@@ -110,6 +110,15 @@ test("saving a draft never emails; Send emails the client a pay link", async () 
   assert.match(sent[0].body.html, /\/pay\/[0-9a-f]{64}/);
   assert.match(sent[0].body.text, /\/pay\/[0-9a-f]{64}/);
   assert.equal(send.data.invoice.status, "open");
+  const skipClient = await sb("/clients", { body: { name: "Skip Mail", email: "skip.mail@example.test" } });
+  const skipDraft = await sb("/invoices", {
+    body: { clientId: skipClient.data.client.id, lines: [{ category: "other", description: "Skip", quantity: 1, unitCents: 5000 }] },
+  });
+  sent.length = 0;
+  const skipped = await sb(`/invoices/${skipDraft.data.invoice.id}/send`, { body: { email: false } });
+  assert.equal(skipped.status, 200, JSON.stringify(skipped.data));
+  assert.equal(skipped.data.delivered, false);
+  assert.equal(sent.length, 0, "email: false does not send mail");
 });
 
 test("a client with no email still gets a numbered invoice, and nothing is emailed", async () => {
