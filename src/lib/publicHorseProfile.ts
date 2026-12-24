@@ -7,6 +7,7 @@
 import { supabase } from "./supabase";
 import { horseKey } from "./formFavIndex";
 import { search } from "./formFav";
+import { lookupEquibaseProfile } from "./equibaseProfile";
 import {
   formFavFamilyRecord,
   formFavPedigreeTree,
@@ -110,7 +111,7 @@ export type PublicHorseProfile = {
 
 const FRESH_MS = 12 * 60 * 60_000;
 const PQ_RETRY_MS = 60 * 60_000;
-const PROFILE_FILL_VERSION = 2;
+const PROFILE_FILL_VERSION = 3;
 const inflight = new Map<string, Promise<PublicHorseProfile | null>>();
 
 function text(value: unknown, max = 160): string | null {
@@ -653,13 +654,35 @@ async function fillProfile(
     const record = await formFavFamilyRecord(code, profile.damSire);
     if (record?.record) profile.family.damsire = { name: profile.damSire, role: "damsire", record: record.record, earnings: record.earnings, blackType: [], studNote: null };
   }
-  if (!profile.family.siblings.length) {
-    const abr = await readAbrFamily(name, profile.sire, profile.dam);
-    if (abr.siblings.length) {
-      profile.family.siblings = abr.siblings;
-      if (!sources.includes("americas_best_racing")) sources.push("americas_best_racing");
+  const abr = await readAbrFamily(name, profile.sire, profile.dam);
+  if (!profile.family.siblings.length && abr.siblings.length) {
+    profile.family.siblings = abr.siblings;
+    if (!sources.includes("americas_best_racing")) sources.push("americas_best_racing");
+  }
+  if (!profile.stateBred && abr.foaledPlace) profile.stateBred = abr.foaledPlace;
+  const equibase = await lookupEquibaseProfile(name, abr.equibaseRefno);
+  if (equibase) {
+    if (!sources.includes("equibase")) sources.push("equibase");
+    profile.breeder = equibase.breeder ?? profile.breeder;
+    profile.stateBred = profile.stateBred ?? equibase.stateBred;
+    profile.sire = profile.sire ?? equibase.sire;
+    profile.dam = profile.dam ?? equibase.dam;
+    profile.damSire = profile.damSire ?? equibase.damSire;
+    profile.sales = equibase.sales ?? profile.sales;
+    if (equibase.workouts.length) profile.workouts = equibase.workouts;
+    if (!profile.career) {
+      profile.career = {
+        year: "career",
+        starts: equibase.starts,
+        wins: equibase.wins,
+        places: equibase.places,
+        shows: equibase.shows,
+        earnings: equibase.earnings,
+        bestFigure: null,
+      };
+    } else if (equibase.earnings != null) {
+      profile.career.earnings = equibase.earnings;
     }
-    if (!profile.stateBred && abr.foaledPlace) profile.stateBred = abr.foaledPlace;
   }
   const card = workouts.length ? { workouts: [], careerPrize: null } : await workoutsFromLatestCard(code, name);
   profile.workouts = workouts.length ? workouts : card.workouts.length ? card.workouts : workoutsFromFormFav(fav);
@@ -680,7 +703,7 @@ async function fillProfile(
     sources.push("formfav");
     const career = (fav.career ?? {}) as Row;
     const earnings = usdCareerPrize(career.prize) ?? usdCareerPrize(career.earnings) ?? usdCareerPrize(career.totalPrize);
-    if (profile.career && earnings != null) profile.career.earnings = earnings;
+    if (profile.career && earnings != null && !sources.includes("equibase")) profile.career.earnings = earnings;
     const distances = splitRows(fav.distances, ["distance", "name", "label"]);
     const conditions = splitRows(fav.conditions, ["condition", "going", "name", "label"]);
     if (distances.length) profile.distanceSplits = distances;

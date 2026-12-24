@@ -760,7 +760,7 @@ async function loadPublicHorseHistoryUncached(code: "gallops" | "harness", name:
     ? {
         ...fromStarts,
         source: career.starts.length > (storedStats?.starts ?? 0) ? "career_starts" : fromStarts.source,
-        earnings: fromClaim?.earnings ?? usdCareerPrize(profile?.career_prize) ?? sumStoredHorseEarnings(races),
+        earnings: fromClaim?.earnings ?? storedEquibaseEarnings(profile?.details) ?? usdCareerPrize(profile?.career_prize) ?? sumStoredHorseEarnings(races),
       }
     : fromClaim
       ? fromClaim
@@ -881,6 +881,13 @@ export async function loadPublicHorseHistory(codeRaw: string, nameRaw: string): 
   if ((code !== "gallops" && code !== "harness") || name.length < 1 || name.length > 100) return null;
   const page = horsePageHistory1223On() ? ":page" : "";
   return remember(`horse-history:${code}:${name.toLowerCase()}${page}`, HISTORY_CACHE, () => loadPublicHorseHistoryUncached(code, name));
+}
+
+function storedEquibaseEarnings(details: unknown): number | null {
+  if (!details || typeof details !== "object") return null;
+  const stored = (details as { stayblzProfile?: { sources?: unknown; career?: { earnings?: unknown } } }).stayblzProfile;
+  if (!stored || !Array.isArray(stored.sources) || !stored.sources.includes("equibase")) return null;
+  return usdCareerPrize(stored.career?.earnings);
 }
 
 function sumStoredHorseEarnings(races: HistoryRace[]): number | null {

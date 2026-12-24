@@ -7,6 +7,7 @@ const { parsePedigreeQueryHorse, pedigreeQueryMatches, lookupPedigreeQueryHorse,
 const { parseHorseProfile } = require("../dist/lib/sportingLifeHistory");
 const { groundedFamilySummary, careerFromMergedStarts } = require("../dist/lib/publicHorseProfile");
 const { usdCareerPrize, abrHorseUrl, siblingsFromAbrBio } = require("../dist/lib/horseProfileSources");
+const { parseEquibaseProfile, equibaseHorseUrl, jinaReaderUrl, equibaseRefFromText } = require("../dist/lib/equibaseProfile");
 const { parseHoriseStarts, horiseUrlAllowed, horiseHorseUrl } = require("../dist/lib/horiseHistory");
 
 const pqHtml = `
@@ -192,6 +193,35 @@ test("career prize keeps a US dollar figure and drops another currency", () => {
   assert.deepEqual(
     siblingsFromAbrBio("<title>Classic Legacy</title><p>Classic Legacy is a half-sibling to 2023 Pegasus World Cup Invitational Stakes winner Art Collector.</p>", "Classic Legacy"),
     ["Art Collector"],
+  );
+});
+
+test("Equibase profile keeps career earnings, breeder, sales, and workouts", () => {
+  const page = `
+    Horse Profile for Classic Legacy
+    Classic Legacy (KY)
+    ( Into Mischief - Distorted Legacy, by Distorted Humor )
+    Breeder: W. Bruce Lunsford
+    Career Statistics*
+    Starts Firsts Seconds Thirds Earnings
+    30 3 9 5 $448,030
+    Oaklawn Park 12/17/2026 Dirt 4F 48.80 Breezing 20/81
+    This horse has not been sold via public auction.
+  `;
+  const parsed = parseEquibaseProfile(page, "Classic Legacy", "10740572");
+  assert.equal(parsed.earnings, 448030);
+  assert.equal(parsed.starts, 30);
+  assert.equal(parsed.shows, 5);
+  assert.equal(parsed.breeder, "W. Bruce Lunsford");
+  assert.equal(parsed.sales, "not sold via public auction");
+  assert.equal(parsed.sire, "Into Mischief");
+  assert.equal(parsed.workouts[0].time, "48.80");
+  assert.equal(equibaseHorseUrl("10740572"), "https://www.equibase.com/profiles/Results.cfm?type=Horse&refno=10740572&registry=T");
+  assert.equal(equibaseHorseUrl("10740572&next=https://evil.example"), null);
+  assert.equal(jinaReaderUrl("https://evil.example/profiles/Results.cfm?type=Horse&refno=1&registry=T"), null);
+  assert.equal(
+    equibaseRefFromText('href="http://www.equibase.com/profiles/Results.cfm?type=Horse&refno=10740572&registry=T"'),
+    "10740572",
   );
 });
 

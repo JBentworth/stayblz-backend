@@ -2,7 +2,7 @@
  * Reachable profile sources used when PedigreeQuery refuses the request.
  * FormFav supplies sire, dam, career records, and race-card workouts.
  * America's Best Racing horse pages can name a half-sibling in the published bio.
- * Equibase, Daily Racing Form, and BloodHorse are not requested.
+ * Equibase is read only by the background fill, through the public reader. Daily Racing Form and BloodHorse are not requested.
  */
 import { race, runnerForKnownHorse, search } from "./formFav";
 import { namesAgree } from "./pedigreeQueryHorse";
@@ -251,24 +251,25 @@ export async function workoutsFromLatestCard(code: string, name: string): Promis
   }
 }
 
-export async function readAbrFamily(name: string, sire: string | null, dam: string | null): Promise<{ siblings: string[]; foaledPlace: string | null }> {
-  if (process.env.NODE_ENV === "test") return { siblings: [], foaledPlace: null };
+export async function readAbrFamily(name: string, sire: string | null, dam: string | null): Promise<{ siblings: string[]; foaledPlace: string | null; equibaseRefno: string | null }> {
+  if (process.env.NODE_ENV === "test") return { siblings: [], foaledPlace: null, equibaseRefno: null };
   const url = abrHorseUrl(name);
-  if (!url) return { siblings: [], foaledPlace: null };
+  if (!url) return { siblings: [], foaledPlace: null, equibaseRefno: null };
   try {
     const response = await fetch(url, {
       headers: { "User-Agent": UA, Accept: "text/html" },
       redirect: "manual",
       signal: AbortSignal.timeout(8_000),
     });
-    if (!response.ok) return { siblings: [], foaledPlace: null };
+    if (!response.ok) return { siblings: [], foaledPlace: null, equibaseRefno: null };
     const html = await response.text();
-    if (sire && !html.toLowerCase().includes(sire.toLowerCase())) return { siblings: [], foaledPlace: null };
-    if (dam && !html.toLowerCase().includes(dam.toLowerCase())) return { siblings: [], foaledPlace: null };
+    if (sire && !html.toLowerCase().includes(sire.toLowerCase())) return { siblings: [], foaledPlace: null, equibaseRefno: null };
+    if (dam && !html.toLowerCase().includes(dam.toLowerCase())) return { siblings: [], foaledPlace: null, equibaseRefno: null };
     const place = html.match(/\bin\s+([A-Z]{2})\b/)?.[1] ?? null;
-    return { siblings: siblingsFromAbrBio(html, name), foaledPlace: place };
+    const equibaseRefno = html.match(/equibase\.com\/profiles\/Results\.cfm\?[^"'<\s]*refno=(\d{1,12})/i)?.[1] ?? null;
+    return { siblings: siblingsFromAbrBio(html, name), foaledPlace: place, equibaseRefno };
   } catch {
-    return { siblings: [], foaledPlace: null };
+    return { siblings: [], foaledPlace: null, equibaseRefno: null };
   }
 }
 
