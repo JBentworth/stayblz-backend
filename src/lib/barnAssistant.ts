@@ -9,7 +9,7 @@ import { BillingError, rpc } from "./billing/errors";
 import { denverToday, daysOverdue, money, aging, balanceCents, type CollectionInvoice } from "./collectionsMath";
 import { loadStableInvoices, addEvent, draftForClient } from "./collectionsStore";
 import { deliverClientNotice } from "./barnAssistantSend";
-import { planAssistantTurn, SUGGESTED_PROMPTS, type AssistantIntent } from "./barnAssistantPlan";
+import { planAssistantTurn, shouldContinueSetupWalkthrough, SUGGESTED_PROMPTS, type AssistantIntent } from "./barnAssistantPlan";
 import { annaHelpCatalog, findAnnaArticle } from "./annaKnowledge";
 import { barnAssistantOffer, requirePaidFeatureConsent } from "./paidFeatures";
 import { recordUserBillingConsent } from "./billing/consents";
@@ -360,7 +360,8 @@ export async function runAssistantTurn(input: {
 
   const existingSetup = await savedSetup(input.stableId).catch(() => null);
   let intent = planAssistantTurn(message);
-  if (existingSetup && existingSetup.step && existingSetup.step !== "stripe" && existingSetup.step !== "done") {
+  const setupInProgress = !!(existingSetup && existingSetup.step && existingSetup.step !== "stripe" && existingSetup.step !== "done");
+  if (setupInProgress && shouldContinueSetupWalkthrough(message, intent)) {
     intent = { kind: "setup" };
   }
   if (/\bset up my barn\b/i.test(message) || /\binvite (?:the )?(?:clients|owners)\b/i.test(message) || /\bfinish stripe\b/i.test(message)) {
@@ -393,6 +394,16 @@ export async function runAssistantTurn(input: {
     const board = await receivables(input.stableId);
     reply = board.reply;
     facts = board.facts;
+  } else if (intent.kind === "billing_status") {
+    const checklist = await setupChecklist(input.stableId);
+    const board = await receivables(input.stableId);
+    const open = checklist.steps.filter((step) => !step.done).map((step) => step.label);
+    reply = [
+      `Barn Office setup is ${checklist.done}/${checklist.total}.`,
+      open.length ? `Still open: ${open.join("; ")}.` : "The Barn Office checklist is complete.",
+      board.reply,
+    ].join("\n");
+    facts = { checklist, outstandingCents: board.facts.outstandingCents, clients: board.facts.clients, invoices: board.facts.invoices };
   } else if (intent.kind === "remind_late") {
     const clients = await lateClients(input.stableId, intent.minDays);
     if (!clients.length) {
@@ -637,6 +648,10 @@ export async function runAssistantTurn(input: {
     }
   } else {
     reply = "I'm Anna. I can tell you who owes money, draft late reminders, bill owners, set a monthly billing day, record a promise to pay, help with nomination payments, and walk you through Barn Office. Try one of the suggestions.";
+  }
+
+  if (setupInProgress && intent.kind !== "setup" && reply && !/\bsetup is still in progress\b/i.test(reply)) {
+    reply = `${reply}\nBarn setup is still in progress. Send the next setup answer when you want to continue.`;
   }
 
   await saveMessage(threadId, input.stableId, "assistant", reply, pending?.id ?? null);
