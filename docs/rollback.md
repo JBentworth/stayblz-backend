@@ -1,5 +1,9 @@
 # Stallion by-name lookup
 
+Pre-merge `main` is `22839b6966cb5edf38fd4b0a3dcec5d7ecd9de37`. `GET /api/public/stallions/by-name?name=` finds a published stallion by exact name after a country suffix. A miss stays `200` with `listed: false`. Existing stallion id pages are unchanged. No migration. No feature-flag change.
+
+To roll this back, deploy `22839b6966cb5edf38fd4b0a3dcec5d7ecd9de37`.
+
 Pre-merge `main` is `e42b9c88db8be86ef2a77d57f9341d486b7969b5`. `GET /api/public/stallions/by-name?name=` finds a published stallion by exact name after a country suffix. A miss stays `200` with `listed: false`. Existing stallion id pages are unchanged. No migration. No feature-flag change.
 # Stallion directory sync dry run
 
