@@ -12,7 +12,7 @@ import { deliverClientNotice } from "./barnAssistantSend";
 import { planAssistantTurn, SUGGESTED_PROMPTS, type AssistantIntent } from "./barnAssistantPlan";
 import { annaHelpCatalog, findAnnaArticle } from "./annaKnowledge";
 import { barnAssistantOffer } from "./paidFeatures";
-import { listSchedules, saveSchedule } from "./barnAssistantSchedules";
+import { executeScheduleRun, listSchedules, saveSchedule } from "./barnAssistantSchedules";
 import { nominationDues, nominationReply, sendNominationReminders } from "./barnAssistantNominations";
 import { applySetup, continueSetup, inviteDraftClients, loadSetup, savedSetup, setupReviewSummary, stripeHandoff, type SetupDraft } from "./barnAssistantSetup";
 import { aiConnection } from "./stayblzAiEngine";
@@ -651,6 +651,13 @@ export async function confirmAssistantAction(stableId: string, userId: string, a
       billingPushSaved(sent.notify as never);
       const delivery = await deliverInvoiceEmail(sent.invoice);
       result = { invoice: sent.invoice, delivered: delivery.delivered, deliveryNote: delivery.deliveryNote };
+    } else if (kind === "run_schedule") {
+      const scheduleId = text(payload.scheduleId);
+      const runOn = text(payload.runOn);
+      if (!scheduleId || !/^\d{4}-\d{2}-\d{2}$/.test(runOn)) {
+        throw new BillingError(400, "bad_schedule_run", "That schedule run is missing its schedule or date.");
+      }
+      result = await executeScheduleRun(stableId, userId, scheduleId, runOn);
     } else if (kind === "send_nomination_reminders") {
       const dues = Array.isArray(payload.dues) ? payload.dues : [];
       result = await sendNominationReminders({ stableId, userId, dues: dues as never });
