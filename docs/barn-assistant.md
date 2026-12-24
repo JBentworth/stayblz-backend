@@ -6,15 +6,15 @@ The website panel lives on `/workspace/billing`. Keys stay on the API. Nothing i
 
 ## What it does
 
-The owner types or speaks. The API plans one intent, reads only that stable's billing rows, and answers. A send, a new invoice batch, a promise, or a schedule change comes back as a confirm card. The write runs only after `POST /api/workspace/billing/assistant/actions/:id/confirm`.
+The owner types or speaks. The API plans one intent, reads only that stable's billing rows, and answers. A send, a new invoice batch, a promise, or a schedule change comes back as a confirm card. The write runs only after `POST /api/workspace/billing/assistant/actions/:id/confirm`. Confirm claims the card first (`pending` → `in_progress`) so a second tap cannot send or bill twice. A failed run is stored as `failed`.
 
 Reads such as "who owes me money?" do not need a card.
 
-An approved monthly schedule is a standing rule. After that confirm, the schedule creates that month's horse charges and draft invoices on the chosen day. Sending those invoices still needs its own confirm unless the owner approved sending on the schedule card. Say the amount, such as `$800`, when you ask Anna to bill on the 1st.
+An approved monthly schedule is a standing rule. On the chosen day the job only stages a confirm card. Charges, draft invoices, and any send run only after the owner confirms that card for this run. Saving the schedule does not send invoices by itself. Say the amount, such as `$800`, when you ask Anna to bill on the 1st.
 
 ## Paid access
 
-Stayblz price: `$29.00` per month per barn (`BARN_ASSISTANT_PRICE_CENTS_MONTHLY`, default 2900). This is a Stayblz price.
+Suggested Stayblz prices, not yet approved by Jason, all config-driven: `$49.00` per month (`BARN_ASSISTANT_PRICE_CENTS_MONTHLY`, default 4900), `$490.00` per year (`BARN_ASSISTANT_PRICE_CENTS_YEARLY`), founding `$29.00` per month for 3 months, and an optional `$79.00` plus tier. The consent catalog uses the monthly figure. `approved` stays `false` until Jason approves the price.
 
 The barn owner approves it the same way as Collections: a card or bank on file once paywalls are on, then a `paid_feature_consents` row for `barn_assistant`. Staff skip both. Jason creates the Stripe product and price in the Stripe dashboard if platform billing should charge that subscription. This change does not create a live Stripe product.
 
@@ -28,7 +28,7 @@ The assistant reuses `STAYBLZ_AI_API_KEY`, then `XAI_API_KEY`, then `OPENAI_API_
 
 ## Migration
 
-`migrations/202612290021_barn_assistant.sql` adds the assistant tables and widens `paid_feature_consents`. Pair: `migrations/202612290021_barn_assistant.down.sql`. Deploy does not apply it. Do not apply it until Jason approves.
+`migrations/202612290021_barn_assistant.sql` adds the assistant tables and widens `paid_feature_consents`. Pair: `migrations/202612290021_barn_assistant.down.sql`. `migrations/202612290022_barn_assistant_schedules.sql` adds monthly schedules and the `run_schedule` confirm kind. Pair: `migrations/202612290022_barn_assistant_schedules.down.sql`. Deploy does not apply them. Apply them by hand with Actions → "Apply Anna migrations" (`.github/workflows/apply-barn-assistant-migrations.yml`). Do not apply them until Jason approves.
 
 ## Teaching
 

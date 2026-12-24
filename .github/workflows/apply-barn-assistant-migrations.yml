@@ -1,0 +1,151 @@
+# Applies the Anna SQL migrations on the API server. Run by hand:
+# Actions → "Apply Anna migrations" → Run workflow.
+#
+# Default direction is apply: 202612290021, then 202612290022.
+# direction=rollback runs 022.down, then 021.down.
+# Both directions are safe to re-run. Apply uses IF NOT EXISTS.
+#
+# It reads DATABASE_URL and SUPABASE_URL from the server .env and does not print those values.
+# It refuses to run unless SUPABASE_URL is the production project sxeienenawvnysnrtgyd.
+# The server checkout, .env, and flags are left as they are. The API is not reloaded.
+# Adding this workflow does not apply the migration.
+name: Apply Anna migrations
+
+on:
+  workflow_dispatch:
+    inputs:
+      direction:
+        description: apply runs the Anna SQL files in order. rollback runs the down files in reverse.
+        type: choice
+        required: true
+        default: apply
+        options:
+          - apply
+          - rollback
+
+concurrency:
+  group: barn-assistant-migrations-db
+  cancel-in-progress: false
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Pack the SQL runner
+        run: |
+          set -eu
+          stage="$RUNNER_TEMP/barn-assistant-migrations-sql"
+          rm -rf "$stage"
+          mkdir -p "$stage"
+          cp scripts/apply-barn-assistant-sql.cjs "$stage/apply-barn-assistant-sql.cjs"
+          cp scripts/apply-claim-game-sql.cjs "$stage/apply-claim-game-sql.cjs"
+          cp migrations/202612290021_barn_assistant.sql "$stage/"
+          cp migrations/202612290021_barn_assistant.down.sql "$stage/"
+          cp migrations/202612290022_barn_assistant_schedules.sql "$stage/"
+          cp migrations/202612290022_barn_assistant_schedules.down.sql "$stage/"
+          npm install --prefix "$stage" --omit=dev --omit=optional --ignore-scripts --no-package-lock --no-fund --no-audit pg@8.23.1
+          NODE_PATH="$stage/node_modules" node -e 'require("pg"); require("pg-connection-string")'
+          if node "$stage/apply-barn-assistant-sql.cjs" apply "$stage/202612290021_barn_assistant.sql" "$stage/202612290022_barn_assistant_schedules.sql"; then
+            echo "The runner should refuse to start without DATABASE_URL."
+            exit 1
+          fi
+          tar -czf "$RUNNER_TEMP/barn-assistant-migrations-sql.tgz" -C "$stage" .
+
+      - name: Send the SQL runner
+        env:
+          HOST: ${{ secrets.EC2_HOST }}
+          USER_NAME: ${{ secrets.EC2_USER }}
+          KEY: ${{ secrets.EC2_SSH_KEY }}
+        run: |
+          set -eu
+          key=$(mktemp)
+          printf '%s\n' "$KEY" > "$key"
+          chmod 600 "$key"
+          scp -q -i "$key" -o StrictHostKeyChecking=no -o BatchMode=yes -o ConnectTimeout=20 \
+            "$RUNNER_TEMP/barn-assistant-migrations-sql.tgz" \
+            "$USER_NAME@$HOST:/tmp/stayblz-barn-assistant-migrations-sql-${{ github.run_id }}.tgz"
+          rm -f "$key"
+
+      - name: Apply the Anna migrations
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ${{ secrets.EC2_USER }}
+          key: ${{ secrets.EC2_SSH_KEY }}
+          command_timeout: 10m
+          script: |
+            set -eu
+            DIRECTION="${{ inputs.direction }}"
+            archive=/tmp/stayblz-barn-assistant-migrations-sql-${{ github.run_id }}.tgz
+            work=$(mktemp -d /tmp/stayblz-barn-assistant-migrations-sql.XXXXXX)
+            cleanup() {
+              rm -rf "$work"
+              rm -f "$archive"
+            }
+            trap cleanup EXIT
+            case "$DIRECTION" in
+              apply|rollback) ;;
+              *)
+                echo "direction must be apply or rollback."
+                exit 1
+                ;;
+            esac
+            if ! command -v node >/dev/null 2>&1; then
+              echo "node is not on the server. This workflow does not install packages."
+              exit 1
+            fi
+            if [ ! -f "$archive" ]; then
+              echo "The SQL runner was not copied to the server."
+              exit 1
+            fi
+            tar -xzf "$archive" -C "$work"
+            cd "$HOME/stayblz-backend"
+            echo "Deployed code stays at $(git rev-parse --short HEAD)"
+            if [ ! -f .env ]; then
+              echo "The server .env is missing."
+              exit 1
+            fi
+            read_env() {
+              raw=$(grep -E "^$1=" .env | tail -n1 || true)
+              value=${raw#"$1="}
+              value=${value%$'\r'}
+              value=$(printf '%s' "$value" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')
+              case "$value" in
+                \"*) value=${value#\"}; value=${value%\"} ;;
+                \'*) value=${value#\'}; value=${value%\'} ;;
+              esac
+              printf '%s' "$value"
+            }
+            supabase_url=$(read_env SUPABASE_URL)
+            case "$supabase_url" in
+              *sxeienenawvnysnrtgyd*) echo "Supabase project: sxeienenawvnysnrtgyd" ;;
+              *)
+                echo "SUPABASE_URL is not the production project sxeienenawvnysnrtgyd. This workflow does not apply migrations elsewhere."
+                unset supabase_url
+                exit 1
+                ;;
+            esac
+            unset supabase_url
+            url=$(read_env DATABASE_URL)
+            if [ -z "$url" ]; then
+              echo "DATABASE_URL is not set in the server .env. This workflow does not invent a connection."
+              exit 1
+            fi
+            export DATABASE_URL="$url"
+            unset url raw value
+            if [ "$DIRECTION" = "apply" ]; then
+              node "$work/apply-barn-assistant-sql.cjs" apply \
+                "$work/202612290021_barn_assistant.sql" \
+                "$work/202612290022_barn_assistant_schedules.sql"
+            else
+              node "$work/apply-barn-assistant-sql.cjs" rollback \
+                "$work/202612290022_barn_assistant_schedules.down.sql" \
+                "$work/202612290021_barn_assistant.down.sql"
+            fi
+            unset DATABASE_URL

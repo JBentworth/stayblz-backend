@@ -1,0 +1,45 @@
+// The Anna-migration runner accepts only the listed apply files, or the down files in reverse.
+const { test } = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const { filesFor, assertFiles, assertChecks, APPLY, ROLLBACK } = require("../scripts/apply-barn-assistant-sql.cjs");
+
+const dir = path.join(__dirname, "..", "migrations");
+
+test("apply runs the Anna migrations in order, and rollback runs the down files in reverse", () => {
+  assert.deepEqual(filesFor("apply"), APPLY);
+  assert.deepEqual(filesFor("rollback"), ROLLBACK);
+  assert.equal(APPLY[0], "202612290021_barn_assistant.sql");
+  assert.equal(APPLY[APPLY.length - 1], "202612290022_barn_assistant_schedules.sql");
+  assert.equal(ROLLBACK[0], "202612290022_barn_assistant_schedules.down.sql");
+  assert.equal(ROLLBACK[ROLLBACK.length - 1], "202612290021_barn_assistant.down.sql");
+  assert.throws(() => filesFor("drop"), /apply or rollback/);
+  assertFiles("apply", filesFor("apply").map((name) => path.join(dir, name)));
+  assertFiles("rollback", filesFor("rollback").map((name) => path.join(dir, name)));
+  assert.throws(() => assertFiles("apply", filesFor("rollback").map((name) => path.join(dir, name))), /021/);
+});
+
+test("schema checks require the Anna tables after apply and none after rollback", () => {
+  const tables = [
+    "barn_assistant_actions",
+    "barn_assistant_audit",
+    "barn_assistant_messages",
+    "barn_assistant_threads",
+    "barn_assistant_usage",
+    "barn_billing_schedules",
+  ].map((table_name) => ({ table_name }));
+  assertChecks("apply", tables);
+  assertChecks("rollback", []);
+  assert.throws(() => assertChecks("apply", []), /Anna assistant tables/);
+  assert.throws(() => assertChecks("rollback", tables), /gone/);
+});
+
+test("the Anna apply workflow is manual and does not run on push", () => {
+  const text = fs.readFileSync(path.join(__dirname, "..", ".github/workflows/apply-barn-assistant-migrations.yml"), "utf8");
+  assert.match(text, /workflow_dispatch/);
+  assert.equal(text.includes("push:"), false);
+  assert.match(text, /202612290021_barn_assistant\.sql/);
+  assert.match(text, /202612290022_barn_assistant_schedules\.sql/);
+  assert.match(text, /sxeienenawvnysnrtgyd/);
+});
