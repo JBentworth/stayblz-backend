@@ -190,6 +190,43 @@ test("lookup uses a known recent start and does not keep a profile whose pedigre
   }
 });
 
+test("a date-only lookup still finds a horse after the first 80 races on the card", async () => {
+  const filler = Array.from({ length: 90 }, (_, index) => ({
+    race_summary_reference: { id: 800000 + index },
+    name: `Race ${index + 1} - Maiden`,
+    course_name: "Filler Downs",
+    date: "2026-12-18",
+  }));
+  const day = JSON.parse(dayHtml.match(/<script id="__NEXT_DATA__" type="application\/json">(.*?)<\/script>/)[1]);
+  day.props.pageProps.meetings = [
+    { meeting_summary: { date: "2026-12-18", course: { name: "Filler Downs" } }, races: filler },
+    ...day.props.pageProps.meetings,
+  ];
+  const wideDay = `<script id="__NEXT_DATA__" type="application/json">${JSON.stringify(day)}</script>`;
+  const pages = {
+    "https://www.sportinglife.com/racing/results/2026-12-18": wideDay,
+    [sportingLifeResultUrl("2026-12-18", "Oaklawn Park", 954695, "Race 10 - Claiming")]: resultHtml,
+    "https://www.sportinglife.com/racing/profiles/horse/1072842": profileHtml,
+  };
+  setSportingLifeFetch(async (url) => {
+    const html = pages[String(url)];
+    if (!html) return new Response("missing", { status: 404 });
+    return new Response(html, { status: 200, headers: { "Content-Type": "text/html" } });
+  });
+  try {
+    const found = await lookupSportingLifeHorse({
+      name: "Chiringo",
+      sire: "Bolt Doro",
+      dam: "Street Love",
+      trainer: "Genaro Garcia",
+      recentStarts: [{ date: "2026-12-18", track: null, raceNumber: null }],
+    });
+    assert.equal(found.sourceHorseId, "1072842");
+  } finally {
+    setSportingLifeFetch(null);
+  }
+});
+
 test("merge keeps FormFav purse and Stayblz replay while preserving Sporting Life career fields", () => {
   const stored = {
     date: "2026-12-18",

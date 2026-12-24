@@ -15,6 +15,7 @@ import {
   type ParsedHorseProfile,
 } from "./sportingLifeHistory";
 import { dropFreshPrefix } from "./freshCache";
+import { horseNameKey } from "./claimValueProfile";
 
 type Row = Record<string, unknown>;
 
@@ -93,10 +94,12 @@ export type PublicHorseProfile = {
   };
   sources: string[];
   fetchedAt: string | null;
+  pqCheckedAt: string | null;
   refreshing: boolean;
 };
 
 const FRESH_MS = 12 * 60 * 60_000;
+const PQ_RETRY_MS = 60 * 60_000;
 const inflight = new Map<string, Promise<PublicHorseProfile | null>>();
 
 function text(value: unknown, max = 160): string | null {
@@ -192,6 +195,7 @@ function emptyProfile(code: "gallops" | "harness", name: string): PublicHorsePro
     },
     sources: [],
     fetchedAt: null,
+    pqCheckedAt: null,
     refreshing: false,
   };
 }
@@ -327,6 +331,59 @@ export async function lastKnownStartHint(code: string, name: string): Promise<Ca
     return [];
   }
   return [];
+}
+
+function workoutsFromFormFav(fav: Row | null): ProfileWorkout[] {
+  if (!fav) return [];
+  const lists = [fav.workouts, fav.trialForm].filter(Array.isArray) as unknown[];
+  const rows = lists.flatMap((list) => (Array.isArray(list) ? list : []));
+  return rows.flatMap((item) => {
+    if (!item || typeof item !== "object") return [];
+    const row = item as Row;
+    const date = text(row.date, 10) ?? text(row.workDate, 10) ?? text(row.work_date, 10);
+    const time = text(row.time, 20) ?? text(row.workTime, 20) ?? text(row.timeText, 20);
+    if (!date && !time) return [];
+    return [{
+      date,
+      track: text(row.track, 80) ?? text(row.venue, 80),
+      distance: text(row.distance, 40) ?? text(row.dist, 40),
+      surface: text(row.surface, 40) ?? text(row.course, 40),
+      time,
+      note: text(row.note, 80) ?? text(row.type, 80),
+      rank: text(row.rank, 20),
+    }];
+  }).slice(0, 40);
+}
+
+async function applyStoredClaimFacts(profile: PublicHorseProfile, sources: string[]) {
+  const key = horseNameKey(profile.name);
+  if (!key) return;
+  const row = await quiet<Row>(() =>
+    supabase
+      .from("claim_game_value_entries")
+      .select("sire,dam,dam_sire,sales_history,earnings_usd,record_text,own_black_type_text,first_dam,sex,age")
+      .eq("name_key", key)
+      .order("race_date", { ascending: false })
+      .limit(1)
+      .maybeSingle(),
+  );
+  if (!row) return;
+  sources.push("claim_value");
+  profile.sources = sources;
+  profile.sire = profile.sire ?? text(row.sire, 120);
+  profile.dam = profile.dam ?? text(row.dam, 120);
+  profile.damSire = profile.damSire ?? text(row.dam_sire, 120);
+  profile.sex = profile.sex ?? text(row.sex, 40);
+  profile.age = profile.age ?? int(row.age);
+  const sales = row.sales_history && typeof row.sales_history === "object" ? (row.sales_history as Row) : {};
+  profile.sales = profile.sales ?? text(sales.sales_pq, 120) ?? text(sales.salesPq, 120);
+  const earnings = int(row.earnings_usd);
+  if (profile.career && profile.career.earnings == null && earnings != null) profile.career.earnings = earnings;
+  const dam = row.first_dam && typeof row.first_dam === "object" ? (row.first_dam as Row) : {};
+  const damNote = text(dam.text, 240) ?? text(dam.black_type, 240);
+  if (damNote && profile.dam && !profile.family.dam) {
+    profile.family.dam = { name: profile.dam, role: "dam", record: null, earnings: null, blackType: [damNote], studNote: null };
+  }
 }
 
 async function loadWorkouts(code: string, name: string): Promise<ProfileWorkout[]> {
@@ -465,6 +522,7 @@ async function fillProfile(
           dam: hints.dam ?? profile.dam,
           foalYear: profile.foalYear,
         }).catch(() => null);
+  if (!pq) await applyStoredClaimFacts(profile, sources);
   if (pq) {
     sources.push("pedigreequery");
     profile.sex = profile.sex ?? sexName(pq.sexLetter);
@@ -508,7 +566,8 @@ async function fillProfile(
   profile.family.dam = familyFrom("dam", damPage);
   profile.family.damsire = familyFrom("damsire", damsirePage);
   if (damPage?.produceNote) profile.family.siblings = [damPage.produceNote];
-  profile.workouts = workouts;
+  profile.workouts = workouts.length ? workouts : workoutsFromFormFav(fav);
+  profile.pqCheckedAt = new Date().toISOString();
   if (fav) {
     sources.push("formfav");
     const career = (fav.career ?? {}) as Row;
@@ -600,7 +659,10 @@ async function fillProfile(
 function isFresh(profile: PublicHorseProfile | null) {
   if (!profile?.fetchedAt || profile.refreshing) return false;
   const age = Date.now() - Date.parse(profile.fetchedAt);
-  return Number.isFinite(age) && age < FRESH_MS && (!!profile.sire || !!profile.career);
+  if (!Number.isFinite(age) || age >= FRESH_MS || !(profile.sire || profile.career)) return false;
+  if (profile.pedigree?.length) return true;
+  const checked = profile.pqCheckedAt ? Date.now() - Date.parse(profile.pqCheckedAt) : Number.POSITIVE_INFINITY;
+  return Number.isFinite(checked) && checked < PQ_RETRY_MS;
 }
 
 export async function loadPublicHorseProfile(codeRaw: string, nameRaw: string, hints?: CareerLookupHints): Promise<PublicHorseProfile | null> {
