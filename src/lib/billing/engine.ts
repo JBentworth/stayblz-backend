@@ -3,6 +3,7 @@ import { paymentProvider, providerFor, type ChargeOutcome, type ChargeRequest, t
 import { BillingError, rpc } from "./errors";
 import { billingAlert, money, stableStaff } from "./alerts";
 import { afterFailure, afterPayment, announcePaid } from "./outcomes";
+import { platformFeeCents, platformFeeConfig, quoteBarnPayment } from "./platformFee";
 
 /**
  * Stayblz Billing engine: the steps between the API and the payment processor.
@@ -28,6 +29,8 @@ export interface PaymentJson {
   amount: number;
   fee: number;
   net: number;
+  feeCents?: number;
+  netCents?: number;
   refunded: number;
   status: "pending" | "processing" | "succeeded" | "failed";
   failureCode: string | null;
@@ -218,7 +221,7 @@ async function resolve(payerId: string | null, channel: Channel, method: PayMeth
     if (m.type !== wantType) throw new BillingError(400, "invalid_channel", "That card or bank account can't be used this way.");
     return {
       methodId: m.id,
-      snapshot: { type: m.type, brand: m.brand, last4: m.last4, bankName: m.bank_name, holder: m.holder_name, ref: m.provider_ref },
+      snapshot: { type: m.type, brand: m.brand, last4: m.last4, bankName: m.bank_name, holder: m.holder_name, ref: m.provider_ref, ...(await cardFacts(m.provider_ref, m.type)) },
     };
   }
   if (method.type !== wantType) throw new BillingError(400, "invalid_channel", "That card or bank account can't be used this way.");
@@ -237,7 +240,38 @@ async function resolve(payerId: string | null, channel: Channel, method: PayMeth
         ? "This card or bank account can't be used. Check the details and try again."
         : "Use one of the Stayblz test cards or banks. Real cards can't be used while billing is in test mode.",
     );
-  return { methodId: null, snapshot: { type: details.type, brand: details.brand, last4: details.last4, bankName: details.bankName, ref: method.token } };
+  return {
+    methodId: null,
+    snapshot: { type: details.type, brand: details.brand, last4: details.last4, bankName: details.bankName, ref: method.token, funding: details.funding ?? null, billingState: details.billingState ?? null },
+  };
+}
+
+async function cardFacts(ref: string, type: string): Promise<{ funding?: string | null; billingState?: string | null }> {
+  if (type !== "card") return {};
+  const p = paymentProvider();
+  try {
+    const details = p.inspectMethod ? await p.inspectMethod(ref) : null;
+    return { funding: details?.funding ?? null, billingState: details?.billingState ?? null };
+  } catch {
+    return { funding: null, billingState: null };
+  }
+}
+
+let surchargeReady: boolean | null = null;
+/** The surcharge columns exist only after Jason applies the fee migration. Until then the invoice amount is charged. */
+export async function cardSurchargeReady(): Promise<boolean> {
+  if (surchargeReady !== null) return surchargeReady;
+  const { error } = await supabase.from("billing_payments").select("surcharge_cents").limit(1);
+  surchargeReady = !error;
+  return surchargeReady;
+}
+
+export async function passCardFeesFor(stableId: string | null): Promise<boolean> {
+  const fallback = platformFeeConfig().passCardFeesDefault;
+  if (!stableId) return fallback;
+  const { data, error } = await supabase.from("billing_merchants").select("pass_card_fees").eq("stable_id", stableId).maybeSingle();
+  if (error || !data || typeof data.pass_card_fees !== "boolean") return fallback;
+  return data.pass_card_fees;
 }
 
 export const GUEST_ACH_REF = "guest_ach";
@@ -255,8 +289,61 @@ export function chargeRequest(c: ChargeContext, offSession: boolean): ChargeRequ
     offSession,
     merchant: c.issuer === "stable" ? { ref: c.merchantRef, feeCents: c.fee, statementName: c.statementName ?? "" } : null,
     description: `Stayblz ${c.issuer === "stable" ? "invoice" : "bill"} ${c.invoiceNumber ?? ""}`.trim(),
-    metadata: { paymentId: c.paymentId, invoiceId: c.invoiceId, ...(c.stableId ? { stableId: c.stableId } : {}) },
+    metadata: chargeMetadata(c),
   };
+}
+
+function chargeMetadata(c: ChargeContext): Record<string, string> {
+  const metadata: Record<string, string> = { paymentId: c.paymentId, invoiceId: c.invoiceId, ...(c.stableId ? { stableId: c.stableId } : {}) };
+  if (c.issuer === "stable") {
+    metadata.stayblz_fee_cents = String(c.fee);
+    metadata.fee_bps = String(platformFeeConfig().platformBps);
+  }
+  return metadata;
+}
+
+/** Barn Office and the payer see gross, Stayblz fee, and net. `fee` / `net` stay for the current screens. */
+export function withFeeFields<T extends { fee: number; net: number }>(payment: T): T & { feeCents: number; netCents: number } {
+  return { ...payment, feeCents: payment.fee, netCents: payment.net };
+}
+
+function withPayFees(result: PayResult): PayResult {
+  return { ...result, payment: withFeeFields(result.payment) };
+}
+
+/**
+ * The fee SQL stored comes from Billing settings (card 2.99%, and so on). The live platform fee is the env rate,
+ * deducted from the barn. Write it on the pending row before the processor sees the charge, so the ledger, the
+ * retry, and Stripe's application_fee_amount are the same number. A payment the processor already answered keeps
+ * the fee it was sent with.
+ */
+export async function lockPlatformFee(context: ChargeContext): Promise<ChargeContext> {
+  if (context.issuer !== "stable" || context.channel === "offline" || context.providerRef) return context;
+  const ready = await cardSurchargeReady();
+  const { data: row } = await supabase.from("billing_payments").select("amount_cents,channel,method").eq("id", context.paymentId).maybeSingle();
+  const method = (row?.method ?? {}) as { funding?: string | null; billingState?: string | null; surchargeCents?: number };
+  let storedSurcharge = 0;
+  if (ready) {
+    const extra = await supabase.from("billing_payments").select("surcharge_cents").eq("id", context.paymentId).maybeSingle();
+    storedSurcharge = Number((extra.data as { surcharge_cents?: number } | null)?.surcharge_cents ?? 0) || 0;
+  }
+  const surcharge = storedSurcharge || Number(method.surchargeCents ?? 0) || 0;
+  const invoiceCents = Math.max(0, context.amount - surcharge);
+  const quote = quoteBarnPayment({
+    invoiceCents,
+    channel: context.channel,
+    funding: method.funding ?? null,
+    billingState: method.billingState ?? null,
+    passCardFees: surcharge > 0,
+  });
+  const fee = quote.applicationFeeCents;
+  const platform = platformFeeCents(invoiceCents);
+  if (fee === context.fee && surcharge === 0) return context;
+  const patch: Record<string, number> = { fee_cents: fee };
+  if (ready) patch.platform_fee_cents = platform;
+  const { error } = await supabase.from("billing_payments").update(patch).eq("id", context.paymentId).eq("status", "pending").is("provider_ref", null);
+  if (error) throw new BillingError(503, "billing_unavailable", "Billing is temporarily unavailable. Please try again.");
+  return { ...context, fee };
 }
 
 /** How a payment ends: the processor's answer, or "the processor never received it" (no processor reference). */
@@ -275,13 +362,31 @@ export async function finishPayment(paymentId: string, outcome: PaymentOutcome):
   });
   if (outcome.status === "requires_action" && result.payment.status === "pending")
     result.action = { type: "confirm", paymentId, clientSecret: outcome.clientSecret };
-  return result;
+  return withPayFees(result);
 }
 
 /**
  * Pays an invoice. `key` = the browser's idempotency key for this attempt (or the schedule's for automatic
  * collection). Same key again = the same payment back, never a second charge.
  */
+/** Amount to charge. Null means the invoice balance. A credit-card surcharge is added only after the fee migration. */
+async function chargeAmountFor(invoiceId: string, channel: Channel, snapshot: Record<string, unknown>): Promise<number | null> {
+  if (channel === "offline" || channel === "bank") return null;
+  if (!(await cardSurchargeReady())) return null;
+  const { data: inv } = await supabase.from("billing_invoices").select("issuer,stable_id,total_cents,amount_paid_cents,status").eq("id", invoiceId).maybeSingle();
+  if (!inv || inv.issuer !== "stable" || inv.status !== "open") return null;
+  const due = Number(inv.total_cents) - Number(inv.amount_paid_cents);
+  const quote = quoteBarnPayment({
+    invoiceCents: due,
+    channel,
+    funding: typeof snapshot.funding === "string" ? snapshot.funding : null,
+    billingState: typeof snapshot.billingState === "string" ? snapshot.billingState : null,
+    passCardFees: await passCardFeesFor(inv.stable_id as string | null),
+  });
+  snapshot.surchargeCents = quote.cardFeeCents;
+  return quote.cardFeeCents > 0 ? quote.totalCents : null;
+}
+
 export async function payInvoice(opts: {
   invoiceId: string;
   payerId: string | null;
@@ -299,7 +404,7 @@ export async function payInvoice(opts: {
     p_channel: opts.channel,
     p_method_id: resolved.methodId,
     p_method: resolved.snapshot,
-    p_amount: opts.method.kind === "offline" ? opts.method.amountCents : null,
+    p_amount: opts.method.kind === "offline" ? opts.method.amountCents : await chargeAmountFor(opts.invoiceId, opts.channel, resolved.snapshot),
     p_key: opts.key,
     p_actor: opts.actorId,
     p_auto: opts.auto ?? false,
@@ -310,15 +415,16 @@ export async function payInvoice(opts: {
   });
   if (opts.channel === "offline") {
     void announcePaid(start).catch(() => undefined);
-    return start;
+    return withPayFees(start);
   }
   // The same attempt again: report how it ended, or (still pending) finish it with the same key. A retried attempt is
   // always sent with the card/bank it started with (never one chosen later), so the processor sees the same request.
-  if (start.replayed && start.payment.status !== "pending") return start;
-  const context = start.charge;
-  if (!context) throw new BillingError(409, "payment_in_progress", "A payment for this bill is already in progress. Wait for it to finish before trying again.");
+  if (start.replayed && start.payment.status !== "pending") return withPayFees(start);
+  const started = start.charge;
+  if (!started) throw new BillingError(409, "payment_in_progress", "A payment for this bill is already in progress. Wait for it to finish before trying again.");
   // A payment started with a processor that's no longer in use can't be finished from here (the sweep reports it).
-  if (context.provider !== provider.name) throw new BillingError(409, "payment_in_progress", "A payment for this bill is already in progress. Wait for it to finish before trying again.");
+  if (started.provider !== provider.name) throw new BillingError(409, "payment_in_progress", "A payment for this bill is already in progress. Wait for it to finish before trying again.");
+  const context = await lockPlatformFee(started);
   let outcome: ChargeOutcome;
   try {
     outcome = await provider.charge(chargeRequest(context, opts.auto ?? false));
@@ -357,14 +463,15 @@ export async function startGuestBankPayment(opts: { invoiceId: string; payerId: 
     p_provider: provider.name,
     p_test: !provider.live,
   });
-  if (start.replayed && start.payment.status !== "pending") return start;
-  const context = start.charge;
-  if (!context) throw new BillingError(409, "payment_in_progress", "A payment for this bill is already in progress. Wait for it to finish before trying again.");
-  if (context.provider !== provider.name) throw new BillingError(409, "payment_in_progress", "A payment for this bill is already in progress. Wait for it to finish before trying again.");
-  if (start.replayed && context.providerRef) {
-    const current = await checkPayment(context.paymentId);
+  if (start.replayed && start.payment.status !== "pending") return withPayFees(start);
+  const started = start.charge;
+  if (!started) throw new BillingError(409, "payment_in_progress", "A payment for this bill is already in progress. Wait for it to finish before trying again.");
+  if (started.provider !== provider.name) throw new BillingError(409, "payment_in_progress", "A payment for this bill is already in progress. Wait for it to finish before trying again.");
+  if (start.replayed && started.providerRef) {
+    const current = await checkPayment(started.paymentId);
     return current;
   }
+  const context = await lockPlatformFee(started);
   let outcome: ChargeOutcome;
   try {
     outcome = await provider.startGuestBank({
@@ -376,7 +483,7 @@ export async function startGuestBankPayment(opts: { invoiceId: string; payerId: 
       offSession: false,
       merchant: context.issuer === "stable" ? { ref: context.merchantRef, feeCents: context.fee, statementName: context.statementName ?? "" } : null,
       description: `Stayblz ${context.issuer === "stable" ? "invoice" : "bill"} ${context.invoiceNumber ?? ""}`.trim(),
-      metadata: { paymentId: context.paymentId, invoiceId: context.invoiceId, ...(context.stableId ? { stableId: context.stableId } : {}) },
+      metadata: chargeMetadata(context),
     });
   } catch (error) {
     if (error instanceof BillingError) throw error;
@@ -412,7 +519,7 @@ export async function checkPayment(paymentId: string, hint?: { testAction?: "app
 export async function currentResult(paymentId: string): Promise<PayResult> {
   const result = await rpc<PayResult | null>(supabase, "billing_payment_result", { p_payment: paymentId });
   if (!result) throw new BillingError(404, "payment_not_found", "That payment wasn't found.");
-  return result;
+  return withPayFees(result);
 }
 
 /** Can a bill be paid by card/bank right now? Stayblz's own bills: yes. A stable's: only once its processor account
@@ -551,6 +658,21 @@ export async function refundPayment(opts: {
       throw new BillingError(503, "refund_unconfirmed", "We couldn't confirm the refund yet. Try again in a minute; it won't be sent twice.");
     }
     done = await applyRefund(start.refund.id, outcome.status === "failed" ? { status: "failed", providerRef: outcome.providerRef, message: outcome.message } : outcome);
+    if (outcome.status === "succeeded" && start.merchantRef && provider.returnPlatformFee) {
+      const ready = await cardSurchargeReady();
+      const { data: paid } = await supabase.from("billing_payments").select("amount_cents").eq("id", opts.paymentId).maybeSingle();
+      const charged = Number(paid?.amount_cents ?? 0);
+      let surcharge = 0;
+      let platform = platformFeeCents(charged);
+      if (ready) {
+        const extra = await supabase.from("billing_payments").select("platform_fee_cents,surcharge_cents").eq("id", opts.paymentId).maybeSingle();
+        const fees = extra.data as { platform_fee_cents?: number; surcharge_cents?: number } | null;
+        surcharge = Number(fees?.surcharge_cents ?? 0) || 0;
+        platform = Number(fees?.platform_fee_cents ?? 0) || platformFeeCents(Math.max(0, charged - surcharge));
+      }
+      const back = charged > 0 && platform > 0 ? Math.round((platform * start.refund.amount_cents) / charged) : 0;
+      if (back > 0) await provider.returnPlatformFee({ paymentRef: start.paymentRef ?? "", amountCents: back, idempotencyKey: start.refund.id }).catch(() => undefined);
+    }
   }
   announceRefund(done, !!start.offline);
   return done;

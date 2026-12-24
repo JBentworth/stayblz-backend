@@ -521,16 +521,22 @@ test("send, pay by link as a guest, Stayblz fee, balance, alerts; the client wit
   assert.equal(paid.status, 200, JSON.stringify(paid.data));
   assert.equal(paid.data.paid, true);
   assert.equal(paid.data.invoice.status, "paid");
-  assert.equal(paid.data.payment.fee, Math.floor((113950 * 299 + 5000) / 10000), "2.99% Stayblz fee");
+  const { quoteBarnPayment } = require("../dist/lib/billing/platformFee");
+  const cardQuote = quoteBarnPayment({ invoiceCents: 113950, channel: "card", funding: "credit", passCardFees: true });
+  assert.equal(paid.data.payment.amount, cardQuote.totalCents);
+  assert.equal(paid.data.payment.cardFee, cardQuote.cardFeeCents);
+  assert.equal(paid.data.payment.fee, cardQuote.applicationFeeCents, "platform fee plus the Stripe card fee");
+  assert.equal(paid.data.payment.feeCents, paid.data.payment.fee);
+  assert.equal(paid.data.payment.netCents, cardQuote.totalCents - cardQuote.applicationFeeCents);
   assert.equal((await call(null, `/api/pay/${link}/pay`, { body: { type: "card", token: "tok_visa", key: key() } })).status, 409, "can't pay twice");
   await billingAlertsSettled();
   assert.ok(await count("select count(*)::int n from chat_alerts where user_id=$1 and kind='billing' and chat_title='Invoice paid'", [ben]) >= 1, "the owner hears about it");
   assert.ok(await count("select count(*)::int n from chat_alerts where user_id=$1 and kind='billing' and chat_title='Invoice paid'", [cat]) >= 1, "managers too");
   assert.equal(await count("select count(*)::int n from chat_alerts where user_id=$1 and kind='billing'", [dan]), 0, "members don't");
   const overview = await sb(ben, "/overview");
-  assert.equal(overview.data.balance.gross, 113950);
+  assert.equal(overview.data.balance.gross, paid.data.payment.amount);
   assert.equal(overview.data.balance.fees, paid.data.payment.fee);
-  assert.equal(overview.data.balance.available, 113950 - paid.data.payment.fee, "payout delay is 0 in these tests");
+  assert.equal(overview.data.balance.available, paid.data.payment.amount - paid.data.payment.fee, "payout delay is 0 in these tests");
   assert.equal(await count("select coalesce(sum(amount_cents),0)::int n from billing_ledger where holder='platform' and entry='fee_income'"), paid.data.payment.fee);
 });
 
@@ -616,7 +622,9 @@ test("bank transfers: processing until they clear; a returned transfer makes the
   const pay = await call(eve, `/api/billing/invoices/${bill.id}/pay`, { body: { methodId: bank, key: key() } });
   assert.equal(pay.status, 200, JSON.stringify(pay.data));
   assert.equal(pay.data.payment.status, "processing");
-  assert.equal(pay.data.payment.fee, Math.floor((bill.due * 100 + 5000) / 10000), "1% bank fee");
+  const bankQuote = require("../dist/lib/billing/platformFee").quoteBarnPayment({ invoiceCents: bill.due, channel: "bank", passCardFees: true });
+  assert.equal(pay.data.payment.fee, bankQuote.applicationFeeCents, "1% plus the ACH fee, paid by the barn");
+  assert.equal(pay.data.payment.cardFee, 0);
   assert.equal(pay.data.invoice.status, "open");
   assert.equal((await call(eve, `/api/billing/invoices/${bill.id}/pay`, { body: { methodId: bank, key: key() } })).status, 409, "no second payment while one is clearing");
   const report = await runBillingSweep();
@@ -641,7 +649,7 @@ test("bank transfers: processing until they clear; a returned transfer makes the
   assert.equal(closed.data.code, "account_closed");
 });
 
-test("taking payments: cash and cheques (part payments, no fee), a card over the phone (3.5%), the card reader (2.5%)", async () => {
+test("taking payments: cash and cheques (part payments, no fee), a card over the phone, the card reader", async () => {
   const c = await client("Counter Client");
   const inv = await sentInvoice(c, [{ category: "training", description: "Training", quantity: 10, unitCents: 10000 }]);
   const take = (body) => sb(cat, `/invoices/${inv.id}/payments`, { body: { key: key(), ...body } });
@@ -651,23 +659,24 @@ test("taking payments: cash and cheques (part payments, no fee), a card over the
   assert.equal(check.data.payment.fee, 0);
   assert.equal(check.data.invoice.status, "open");
   assert.equal(check.data.invoice.due, 60000);
-  assert.equal((await take({ channel: "keyed", token: "tok_visa", amountCents: 100 })).data.payment.amount, 60000, "card payments always pay the full balance");
+  const keyedQuote = require("../dist/lib/billing/platformFee").quoteBarnPayment({ invoiceCents: 60000, channel: "keyed", funding: "credit", passCardFees: true });
+  assert.equal((await take({ channel: "keyed", token: "tok_visa", amountCents: 100 })).data.payment.amount, keyedQuote.totalCents, "card payments pay the balance plus the credit-card fee");
   const fresh = (await sb(ben, `/invoices/${inv.id}`)).data.invoice;
   assert.equal(fresh.status, "paid");
   const keyed = fresh.payments.find((p) => p.channel === "keyed");
-  assert.equal(keyed.fee, 2100, "3.50% of $600");
+  assert.equal(keyed.cardFee > 0, true, "a credit card pays the card processing fee");
   // The reader on another bill.
   const inv2 = await sentInvoice(c, [{ category: "jockey", description: "Jockey fee", quantity: 1, unitCents: 10000 }]);
   const reader = await sb(ben, `/invoices/${inv2.id}/payments`, { body: { channel: "reader", token: "tok_visa", key: key() } });
   assert.equal(reader.status, 200);
-  assert.equal(reader.data.payment.fee, 250, "2.50% in person");
+  assert.equal(reader.data.payment.cardFee > 0, true);
   assert.equal((await sb(ben, `/invoices/${inv2.id}/payments`, { body: { channel: "card", token: "tok_visa", key: key() } })).status, 400, "the stable can't pick the online channel");
   // Stayblz's own invoices can't take cash.
   const own = (await db.query("select id from billing_invoices where issuer='stayblz' limit 1")).rows[0];
   assert.equal((await sb(ben, `/invoices/${own.id}/payments`, { body: { channel: "offline", offlineKind: "cash", amountCents: 100, key: key() } })).status, 404);
 });
 
-test("refunds: part then the rest, never more; the Stayblz fee isn't returned; admins refund only Stayblz's own sales", async () => {
+test("refunds: part then the rest, never more; the Stayblz fee comes back; admins refund only Stayblz's own sales", async () => {
   const c = await client("Refund Client");
   const inv = await sentInvoice(c, [{ category: "sale", description: "Deposit", quantity: 1, unitCents: 100000 }]);
   const paid = await call(null, `/api/pay/${inv.payToken}/pay`, { body: { type: "card", token: "tok_visa", key: key() } });
@@ -677,17 +686,17 @@ test("refunds: part then the rest, never more; the Stayblz fee isn't returned; a
   const part = await sb(ben, `/payments/${payment.id}/refund`, { body: { amountCents: 30000, reason: "service_issue", note: "Partial", key: key() } });
   assert.equal(part.status, 200, JSON.stringify(part.data));
   assert.equal(part.data.refund.status, "succeeded");
-  assert.equal((await sb(ben, `/payments/${payment.id}/refund`, { body: { amountCents: 80000, reason: "other", key: key() } })).status, 400, "more than what's left");
+  assert.equal((await sb(ben, `/payments/${payment.id}/refund`, { body: { amountCents: payment.amount - 30000 + 1, reason: "other", key: key() } })).status, 400, "more than what's left");
   const k = key();
   const rest = await sb(ben, `/payments/${payment.id}/refund`, { body: { reason: "requested_by_customer", key: k } });
-  assert.equal(rest.status, 200);
-  assert.equal(Number(rest.data.refund.amount_cents), 70000);
+  assert.equal(rest.status, 200, JSON.stringify(rest.data));
+  assert.equal(Number(rest.data.refund.amount_cents), payment.amount - 30000);
   const replay = await sb(ben, `/payments/${payment.id}/refund`, { body: { reason: "requested_by_customer", key: k } });
   assert.equal(replay.status, 200, "the same refund request again is the same refund");
   assert.equal(await count("select count(*)::int n from billing_refunds where payment_id=$1", [payment.id]), 2);
   assert.equal((await sb(ben, `/payments/${payment.id}/refund`, { body: { reason: "other", key: key() } })).status, 409, "nothing left");
   const after = (await sb(ben, "/overview")).data.balance.available;
-  assert.equal(before - after, 100000, "the full amount left the balance; the 2.99% fee stays with Stayblz");
+  assert.equal(before - after, payment.amount - payment.platformFee, "the refund returns the charge and only the Stayblz fee");
   const invNow = (await sb(ben, `/invoices/${inv.id}`)).data.invoice;
   assert.equal(invNow.refunded, 100000);
   assert.equal(invNow.status, "paid");

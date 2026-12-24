@@ -859,6 +859,8 @@ function form(w: RaceWhere) {
       sire: str(r?.sire),
       dam: str(r?.dam),
       careerPrizeMoney: str(r?.careerPrizeMoney),
+      workouts: list(r?.workouts, 20),
+      trials: list(r?.trials, 10),
       form: str(r?.form),
       last20Starts: str(r?.last20Starts),
       scratched: bool(r?.scratched),
@@ -1050,7 +1052,7 @@ export function search(kind: SearchKind, q: string, raceCode?: RaceCode) {
       kind === "runner"
         ? { id: num(x?.runnerId), name: str(x?.name), country: str(x?.country), totalStarts: num(x?.totalStarts), lastRaceDate: str(x?.lastRaceDate), sire: str(x?.sire), dam: str(x?.dam) }
         : { name: str(x?.name), totalStarts: num(x?.totalStarts), ambiguous: bool(x?.isAmbiguous) },
-    ).filter((x: any) => kind !== "runner" || isNorthAmerica(x.country)), // FormFav's runner search is worldwide
+    ).filter((x: any) => kind !== "runner" || !x.country || isNorthAmerica(x.country)), // FormFav's runner search is worldwide; a missing country is kept for an exact-name profile match
   }));
 }
 
@@ -1105,6 +1107,20 @@ export async function runner(id: number, window?: number) {
   const stats = await runnerStats(id, window);
   if (!isNorthAmerica((stats.runner as any)?.country)) throw new FormFavError(404);
   return stats;
+}
+
+/**
+ * Profile fill already knows the horse is a North American runner.
+ * FormFav sometimes omits country on the stats row; keep that row when the name matches.
+ */
+export async function runnerForKnownHorse(id: number, expectedName: string, window?: number) {
+  const stats = await runnerStats(id, window);
+  const country = (stats.runner as { country?: unknown } | null)?.country;
+  const name = (stats.runner as { name?: unknown } | null)?.name;
+  if (isNorthAmerica(country)) return stats;
+  const fold = (value: unknown) => String(value ?? "").trim().replace(/\s+/g, " ").toLowerCase();
+  if ((country == null || country === "") && fold(name) === fold(expectedName)) return stats;
+  throw new FormFavError(404);
 }
 function runnerStats(id: number, window?: number) {
   return call(`/stats/runner/${id}`, { window }, 60 * MIN, (b) => ({
