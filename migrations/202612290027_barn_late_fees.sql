@@ -48,7 +48,8 @@ alter table public.barn_assistant_actions
     'record_promise', 'save_schedule', 'send_nomination_reminders',
     'apply_setup', 'send_invites',
     'save_day_rate', 'set_horse_status', 'accrue_day_rates',
-    'save_pass_through', 'save_late_fee_rule', 'apply_late_fees'
+    'save_pass_through', 'save_late_fee_rule', 'apply_late_fees',
+    'run_schedule'
   ));
 
 notify pgrst, 'reload schema';

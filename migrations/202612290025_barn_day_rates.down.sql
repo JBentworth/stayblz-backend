@@ -7,5 +7,6 @@ alter table public.barn_assistant_actions
   check (kind in (
     'send_reminders', 'send_invoice', 'create_invoice', 'bill_owners',
     'record_promise', 'save_schedule', 'send_nomination_reminders',
-    'apply_setup', 'send_invites'
+    'apply_setup', 'send_invites',
+    'run_schedule'
   ));
