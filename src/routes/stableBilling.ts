@@ -12,6 +12,7 @@ import { siteOrigin } from "../lib/site";
 import { billingPushSaved } from "../lib/billing/alerts";
 import * as input from "../lib/billing/input";
 import collectionsRoutes from "./collections";
+import barnAssistantRoutes from "./barnAssistant";
 import smsBillingRoutes from "./smsBilling";
 import { createClientInvite, decorateClients, type InviteChannel } from "../lib/clientInvites";
 import { sanitizeStatementName, statementNameProblem } from "../lib/billing/statementName";
@@ -48,6 +49,7 @@ router.use((req, res, next) => {
   next();
 });
 router.use("/collections", collectionsRoutes);
+router.use("/assistant", barnAssistantRoutes);
 router.use(smsBillingRoutes);
 const ownerOnly = (req: Request, res: Response, next: NextFunction) => {
   if (st(req).role !== "owner") {

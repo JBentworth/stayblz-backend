@@ -1,0 +1,568 @@
+/**
+ * Barn Office assistant. Reads and writes stay inside the signed-in owner's stable.
+ * A send, a charge, a new invoice, or a schedule change is stored as a pending action
+ * and runs only after the owner confirms that card. Tests never call a model.
+ */
+import { supabase } from "./supabase";
+import { schemaMissing, warnOnce } from "./schemaGap";
+import { BillingError, rpc } from "./billing/errors";
+import { denverToday, daysOverdue, money, aging, balanceCents, type CollectionInvoice } from "./collectionsMath";
+import { loadStableInvoices, addEvent, draftForClient } from "./collectionsStore";
+import { deliverClientNotice } from "./barnAssistantSend";
+import { planAssistantTurn, SUGGESTED_PROMPTS, type AssistantIntent } from "./barnAssistantPlan";
+import { annaHelpCatalog, findAnnaArticle } from "./annaKnowledge";
+import { aiConnection } from "./stayblzAiEngine";
+import { deliverInvoiceEmail } from "./invoiceEmail";
+import { billingPushSaved } from "./billing/alerts";
+import type { InvoiceJson } from "./billing/engine";
+import { utahToday } from "./appTime";
+
+type Row = Record<string, unknown>;
+
+export type PendingCard = {
+  id: string;
+  kind: string;
+  title: string;
+  summary: string;
+  confirmLabel: string;
+};
+
+export type AssistantTurn = {
+  threadId: string;
+  reply: string;
+  pendingAction: PendingCard | null;
+  facts: Record<string, unknown> | null;
+  suggestedPrompts: readonly string[];
+  navigateTo: string | null;
+  highlight: string | null;
+  speaker: "Anna";
+};
+
+const HOURLY_CAP = () => cap("BARN_ASSISTANT_HOURLY_CAP", 40);
+const DAILY_CAP = () => cap("BARN_ASSISTANT_DAILY_CAP", 200);
+const ACTION_TTL_MS = 30 * 60_000;
+
+function cap(name: string, fallback: number) {
+  const raw = (process.env[name] ?? "").trim();
+  if (!/^\d+$/.test(raw)) return fallback;
+  const value = Number(raw);
+  return value >= 1 && value <= 5000 ? value : fallback;
+}
+
+function text(value: unknown) {
+  return typeof value === "string" ? value : "";
+}
+
+function missing(error: { code?: string; message?: string } | null) {
+  if (!schemaMissing(error)) return false;
+  warnOnce("barn-assistant-schema", "[barn-assistant] tables are not available yet.");
+  return true;
+}
+
+function unavailable() {
+  return new BillingError(503, "assistant_unavailable", "The barn assistant isn't ready yet.");
+}
+
+const hourHits = new Map<string, number[]>();
+
+export function resetBarnAssistantLimits() {
+  hourHits.clear();
+}
+
+function allowHour(stableId: string, now = Date.now()) {
+  const recent = (hourHits.get(stableId) ?? []).filter((at) => now - at < 60 * 60_000);
+  if (recent.length >= HOURLY_CAP()) {
+    hourHits.set(stableId, recent);
+    return false;
+  }
+  recent.push(now);
+  hourHits.set(stableId, recent);
+  return true;
+}
+
+async function bumpUsage(stableId: string, model: boolean) {
+  const day = utahToday();
+  const { data, error } = await supabase.from("barn_assistant_usage").select("turns,model_calls").eq("stable_id", stableId).eq("day", day).maybeSingle();
+  if (error) {
+    if (missing(error)) throw unavailable();
+    throw error;
+  }
+  const turns = Number(data?.turns ?? 0) + 1;
+  const modelCalls = Number(data?.model_calls ?? 0) + (model ? 1 : 0);
+  if (turns > DAILY_CAP()) {
+    throw new BillingError(429, "rate_limited", "This barn has used today's assistant turns. Try again tomorrow.");
+  }
+  const saved = await supabase.from("barn_assistant_usage").upsert(
+    { stable_id: stableId, day, turns, model_calls: modelCalls },
+    { onConflict: "stable_id,day" },
+  );
+  if (saved.error) {
+    if (missing(saved.error)) throw unavailable();
+    throw saved.error;
+  }
+}
+
+async function audit(stableId: string, userId: string | null, kind: string, detail: Record<string, unknown>, actionId?: string | null) {
+  const { error } = await supabase.from("barn_assistant_audit").insert({
+    stable_id: stableId,
+    user_id: userId,
+    action_id: actionId ?? null,
+    kind,
+    detail,
+  });
+  if (error && !missing(error)) console.error("[barn-assistant] audit skipped");
+}
+
+async function threadFor(stableId: string, userId: string, threadId?: string | null) {
+  if (threadId) {
+    const { data, error } = await supabase.from("barn_assistant_threads").select("id").eq("id", threadId).eq("stable_id", stableId).eq("user_id", userId).maybeSingle();
+    if (error) {
+      if (missing(error)) throw unavailable();
+      throw error;
+    }
+    if (data?.id) return String(data.id);
+  }
+  const created = await supabase.from("barn_assistant_threads").insert({ stable_id: stableId, user_id: userId }).select("id").single();
+  if (created.error || !created.data) {
+    if (missing(created.error)) throw unavailable();
+    throw created.error ?? unavailable();
+  }
+  return String(created.data.id);
+}
+
+async function saveMessage(threadId: string, stableId: string, role: "owner" | "assistant", body: string, pendingActionId?: string | null) {
+  const { error } = await supabase.from("barn_assistant_messages").insert({
+    thread_id: threadId,
+    stable_id: stableId,
+    role,
+    body: body.slice(0, 4000),
+    pending_action_id: pendingActionId ?? null,
+  });
+  if (error) {
+    if (missing(error)) throw unavailable();
+    throw error;
+  }
+  await supabase.from("barn_assistant_threads").update({ updated_at: new Date().toISOString() }).eq("id", threadId).eq("stable_id", stableId);
+}
+
+async function horseNamesFor(invoiceIds: string[]) {
+  const names = new Map<string, string[]>();
+  if (!invoiceIds.length) return names;
+  const { data } = await supabase.from("billing_invoice_lines").select("invoice_id,horse_name").in("invoice_id", invoiceIds);
+  for (const row of data ?? []) {
+    const id = text((row as Row).invoice_id);
+    const horse = text((row as Row).horse_name).trim();
+    if (!id || !horse) continue;
+    const list = names.get(id) ?? [];
+    if (!list.includes(horse)) list.push(horse);
+    names.set(id, list);
+  }
+  return names;
+}
+
+async function receivables(stableId: string) {
+  const today = denverToday();
+  const invoices = (await loadStableInvoices(stableId)).filter((invoice) => invoice.status === "open" && balanceCents(invoice) > 0);
+  const totals = aging(invoices, today);
+  const horses = await horseNamesFor(invoices.map((invoice) => invoice.id));
+  const lines = invoices
+    .slice()
+    .sort((a, b) => daysOverdue(b.dueOn, today) - daysOverdue(a.dueOn, today))
+    .slice(0, 12)
+    .map((invoice) => {
+      const days = daysOverdue(invoice.dueOn, today);
+      const late = days > 0 ? `${days} days late` : "not yet due";
+      const horse = (horses.get(invoice.id) ?? []).join(", ");
+      const forHorse = horse ? ` for ${horse}` : "";
+      return `${invoice.clientName}: ${money(balanceCents(invoice))} on ${invoice.number || "an invoice"}${forHorse} (${late})`;
+    });
+  const reply = invoices.length
+    ? [`You're owed ${money(totals.outstanding)} across ${totals.clients} owner${totals.clients === 1 ? "" : "s"}.`, ...lines].join("\n")
+    : "No open balances. Nobody owes this barn money right now.";
+  return { reply, facts: { outstandingCents: totals.outstanding, clients: totals.clients, aging: totals.buckets, invoices } };
+}
+
+export async function setupChecklist(stableId: string) {
+  const [{ data: merchant }, horses, clients, charges, invoices] = await Promise.all([
+    supabase.from("billing_merchants").select("status,charges_enabled").eq("stable_id", stableId).maybeSingle(),
+    supabase.from("member_horses").select("id").eq("stable_id", stableId).limit(1),
+    supabase.from("billing_clients").select("id").eq("stable_id", stableId).eq("archived", false).limit(1),
+    supabase.from("billing_charges").select("id").eq("stable_id", stableId).limit(1),
+    supabase.from("billing_invoices").select("id").eq("stable_id", stableId).eq("issuer", "stable").limit(1),
+  ]);
+  const steps = [
+    { id: "stripe", label: "Finish Stripe setup so owners can pay by card", done: merchant?.charges_enabled === true, path: "/workspace/billing/settings", highlight: "settings" },
+    { id: "horses", label: "Add the horses in this barn", done: (horses.data ?? []).length > 0, path: "/inventory?new=1", highlight: "inventory" },
+    { id: "clients", label: "Add the horse owners you bill", done: (clients.data ?? []).length > 0, path: "/workspace/billing/clients", highlight: "clients" },
+    { id: "charges", label: "Add a board, training, vet, or farrier charge", done: (charges.data ?? []).length > 0 || (invoices.data ?? []).length > 0, path: "/workspace/billing/charges", highlight: "charges" },
+    { id: "bill", label: "Bill owners and send the first invoice", done: (invoices.data ?? []).length > 0, path: "/workspace/billing/invoices", highlight: "invoices" },
+  ];
+  return { steps, done: steps.filter((step) => step.done).length, total: steps.length };
+}
+
+async function pendingAction(input: {
+  stableId: string;
+  userId: string;
+  threadId: string;
+  kind: string;
+  title: string;
+  summary: string;
+  payload: Record<string, unknown>;
+  confirmLabel: string;
+}): Promise<PendingCard> {
+  const expires = new Date(Date.now() + ACTION_TTL_MS).toISOString();
+  const { data, error } = await supabase
+    .from("barn_assistant_actions")
+    .insert({
+      stable_id: input.stableId,
+      user_id: input.userId,
+      thread_id: input.threadId,
+      kind: input.kind,
+      title: input.title.slice(0, 160),
+      summary: input.summary.slice(0, 2000),
+      payload: input.payload,
+      expires_at: expires,
+    })
+    .select("id,kind,title,summary")
+    .single();
+  if (error || !data) {
+    if (missing(error)) throw unavailable();
+    throw error ?? unavailable();
+  }
+  await audit(input.stableId, input.userId, "action.proposed", { kind: input.kind }, String(data.id));
+  return { id: String(data.id), kind: String(data.kind), title: String(data.title), summary: String(data.summary), confirmLabel: input.confirmLabel };
+}
+
+async function lateClients(stableId: string, minDays: number) {
+  const today = denverToday();
+  const invoices = (await loadStableInvoices(stableId)).filter((invoice) => invoice.status === "open" && balanceCents(invoice) > 0 && daysOverdue(invoice.dueOn, today) >= minDays);
+  const byClient = new Map<string, { clientId: string; clientName: string; balanceCents: number; invoiceIds: string[] }>();
+  for (const invoice of invoices) {
+    const row = byClient.get(invoice.clientId) ?? { clientId: invoice.clientId, clientName: invoice.clientName, balanceCents: 0, invoiceIds: [] };
+    row.balanceCents += balanceCents(invoice);
+    row.invoiceIds.push(invoice.id);
+    byClient.set(invoice.clientId, row);
+  }
+  return [...byClient.values()];
+}
+
+async function classifyWithModel(message: string): Promise<AssistantIntent | null> {
+  if (process.env.NODE_ENV === "test" && process.env.BARN_ASSISTANT_AI_IN_TESTS !== "1") return null;
+  const connection = aiConnection();
+  if (!connection) return null;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 12_000);
+  try {
+    const response = await fetch(`${connection.baseUrl}/chat/completions`, {
+      method: "POST",
+      signal: controller.signal,
+      headers: {
+        Authorization: `Bearer ${connection.apiKey}`,
+        "Content-Type": "application/json",
+        "User-Agent": "StayblzBarnAssistant/1.0",
+      },
+      body: JSON.stringify({
+        model: connection.model,
+        temperature: 0,
+        response_format: { type: "json_object" },
+        messages: [
+          {
+            role: "system",
+            content:
+              "Classify a barn owner's billing request. Return JSON only: { kind: receivables|remind_late|bill_owners|monthly_schedule|nomination_due|promise|help, minDays?: number, day?: number, category?: board|training|other, horseName?: string }. Do not invent amounts or send anything.",
+          },
+          { role: "user", content: message.slice(0, 500) },
+        ],
+      }),
+    });
+    if (!response.ok) return null;
+    const body = (await response.json()) as { choices?: { message?: { content?: string } }[] };
+    const raw = body.choices?.[0]?.message?.content;
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    const kind = text(parsed.kind);
+    if (kind === "receivables") return { kind: "receivables" };
+    if (kind === "bill_owners") return { kind: "bill_owners" };
+    if (kind === "remind_late") return { kind: "remind_late", minDays: Number(parsed.minDays) >= 1 ? Math.min(365, Number(parsed.minDays)) : 15 };
+    if (kind === "monthly_schedule") {
+      const day = Number(parsed.day);
+      const category = parsed.category === "training" || parsed.category === "other" ? parsed.category : "board";
+      return { kind: "monthly_schedule", day: day >= 1 && day <= 28 ? day : 1, category };
+    }
+    if (kind === "nomination_due") return { kind: "nomination_due", horseName: text(parsed.horseName) || null };
+    if (kind === "promise") return { kind: "promise", clientName: text(parsed.clientName) || null, on: text(parsed.on) || null, amountCents: Number.isInteger(parsed.amountCents) ? Number(parsed.amountCents) : null };
+    return { kind: "help" };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function assistantStatus(stableId: string) {
+  const checklist = await setupChecklist(stableId).catch(() => ({ steps: [], done: 0, total: 0 }));
+  return {
+    name: "Anna",
+    persona: "Anna is the barn's billing helper. She talks like someone who knows horses, owners, and the books.",
+    welcome: "Hi, I'm Anna. I can tell you who owes money, set a monthly board bill, remind owners, and walk you through Barn Office.",
+    suggestedPrompts: SUGGESTED_PROMPTS,
+    hourlyCap: HOURLY_CAP(),
+    dailyCap: DAILY_CAP(),
+    modelReady: !!aiConnection(),
+    help: annaHelpCatalog(),
+    checklist,
+    stableId,
+  };
+}
+
+export async function runAssistantTurn(input: {
+  stableId: string;
+  userId: string;
+  message: string;
+  threadId?: string | null;
+}): Promise<AssistantTurn> {
+  const message = input.message.trim().slice(0, 500);
+  if (!message) throw new BillingError(400, "message_required", "Type or say what you want Anna to do.");
+  if (!allowHour(input.stableId)) throw new BillingError(429, "rate_limited", "Anna is busy. Try again in a little while.");
+
+  let intent = planAssistantTurn(message);
+  let usedModel = false;
+  if (intent.kind === "help") {
+    const classified = await classifyWithModel(message);
+    if (classified) {
+      intent = classified;
+      usedModel = true;
+    }
+  }
+  await bumpUsage(input.stableId, usedModel);
+
+  const threadId = await threadFor(input.stableId, input.userId, input.threadId);
+  await saveMessage(threadId, input.stableId, "owner", message);
+  await audit(input.stableId, input.userId, "chat", { intent: intent.kind });
+
+  let reply = "";
+  let pending: PendingCard | null = null;
+  let facts: Record<string, unknown> | null = null;
+  let navigateTo: string | null = null;
+  let highlight: string | null = null;
+
+  if (intent.kind === "receivables") {
+    const board = await receivables(input.stableId);
+    reply = board.reply;
+    facts = board.facts;
+  } else if (intent.kind === "remind_late") {
+    const clients = await lateClients(input.stableId, intent.minDays);
+    if (!clients.length) {
+      reply = `No client is ${intent.minDays} or more days late.`;
+    } else {
+      const summary = clients.map((row) => `${row.clientName}: ${money(row.balanceCents)}`).join("\n");
+      pending = await pendingAction({
+        stableId: input.stableId,
+        userId: input.userId,
+        threadId,
+        kind: "send_reminders",
+        title: `Send reminders to ${clients.length} client${clients.length === 1 ? "" : "s"}`,
+        summary: `These clients are ${intent.minDays}+ days late. Nothing is sent until you confirm.\n${summary}`,
+        payload: { minDays: intent.minDays, clients },
+        confirmLabel: "Send reminders",
+      });
+      reply = `I can remind ${clients.length} client${clients.length === 1 ? "" : "s"} who ${clients.length === 1 ? "is" : "are"} ${intent.minDays}+ days late. Review the card and confirm before anything is sent.`;
+    }
+  } else if (intent.kind === "bill_owners") {
+    pending = await pendingAction({
+      stableId: input.stableId,
+      userId: input.userId,
+      threadId,
+      kind: "bill_owners",
+      title: "Bill owners for unbilled charges",
+      summary: "This creates one draft invoice per owner from unbilled charges, split by horse shares. Drafts are not sent until you confirm a send.",
+      payload: {},
+      confirmLabel: "Create draft invoices",
+    });
+    reply = "I can turn unbilled charges into draft invoices for each owner. Confirm the card to create the drafts. Nothing is sent yet.";
+  } else if (intent.kind === "monthly_schedule") {
+    pending = await pendingAction({
+      stableId: input.stableId,
+      userId: input.userId,
+      threadId,
+      kind: "save_schedule",
+      title: `Bill owners on day ${intent.day} of each month`,
+      summary: `Standing rule: on day ${intent.day} of each month, create ${intent.category} charges and draft invoices. Invoices are not sent unless you also approve sending on that schedule.`,
+      payload: { dayOfMonth: intent.day, category: intent.category, sendInvoices: false },
+      confirmLabel: "Save this monthly schedule",
+    });
+    reply = `I can bill owners on day ${intent.day} of every month for ${intent.category}. Confirm the card to save that standing rule.`;
+  } else if (intent.kind === "nomination_due") {
+    reply = intent.horseName
+      ? `I can look up the nomination payment due for ${intent.horseName} and draft reminders for the owners. Confirming a send is a separate card.`
+      : "Tell me the horse name and I will look up the nomination payment that is due.";
+    facts = { horseName: intent.horseName, nominations: [] };
+    navigateTo = "/nominations";
+    highlight = "nominations";
+  } else if (intent.kind === "setup") {
+    const checklist = await setupChecklist(input.stableId);
+    const next = checklist.steps.find((step) => !step.done);
+    reply = next
+      ? `Here's the Barn Office setup list, ${checklist.done} of ${checklist.total} done. Next: ${next.label}.`
+      : "Barn Office setup looks complete. You can still ask me who owes money or how a screen works.";
+    facts = checklist;
+    navigateTo = next?.path ?? "/workspace/billing";
+    highlight = next?.highlight ?? "overview";
+  } else if (intent.kind === "teach") {
+    const article = findAnnaArticle(intent.topic);
+    if (article) {
+      reply = `${article.title}. ${article.body}`;
+      navigateTo = article.path;
+      highlight = article.highlight;
+      facts = { articleId: article.id, path: article.path };
+    } else {
+      reply = "I can walk you through clients, horses, charges, invoices, pay links, Stripe setup, payouts, nominations, and late payments. Ask about one of those.";
+    }
+  } else if (intent.kind === "promise") {
+    reply = "To record a promise to pay, name the client, the date, and the amount. I will show a confirm card before it is saved.";
+    if (intent.clientName && intent.on && intent.amountCents && intent.amountCents > 0) {
+      const { data: clients } = await supabase.from("billing_clients").select("id,name").eq("stable_id", input.stableId).ilike("name", intent.clientName).limit(2);
+      const client = (clients ?? [])[0] as { id: string; name: string } | undefined;
+      if (client) {
+        pending = await pendingAction({
+          stableId: input.stableId,
+          userId: input.userId,
+          threadId,
+          kind: "record_promise",
+          title: `Record ${client.name}'s promise to pay`,
+          summary: `${client.name} promised ${money(intent.amountCents)} on ${intent.on}. This is a note on the collections board. No money is charged.`,
+          payload: { clientId: client.id, on: intent.on, amountCents: intent.amountCents },
+          confirmLabel: "Save promise",
+        });
+        reply = `I can record that ${client.name} promised ${money(intent.amountCents)} on ${intent.on}. Confirm the card to save it.`;
+      }
+    }
+  } else {
+    reply = "I'm Anna. I can tell you who owes money, draft late reminders, bill owners, set a monthly billing day, record a promise to pay, help with nomination payments, and walk you through Barn Office. Try one of the suggestions.";
+  }
+
+  await saveMessage(threadId, input.stableId, "assistant", reply, pending?.id ?? null);
+  return { threadId, reply, pendingAction: pending, facts, suggestedPrompts: SUGGESTED_PROMPTS, navigateTo, highlight, speaker: "Anna" };
+}
+
+async function loadAction(stableId: string, userId: string, actionId: string) {
+  const { data, error } = await supabase
+    .from("barn_assistant_actions")
+    .select("*")
+    .eq("id", actionId)
+    .eq("stable_id", stableId)
+    .eq("user_id", userId)
+    .maybeSingle();
+  if (error) {
+    if (missing(error)) throw unavailable();
+    throw error;
+  }
+  if (!data) throw new BillingError(404, "not_found", "That confirm card wasn't found.");
+  return data as Row;
+}
+
+export async function cancelAssistantAction(stableId: string, userId: string, actionId: string) {
+  const action = await loadAction(stableId, userId, actionId);
+  if (text(action.status) !== "pending") throw new BillingError(409, "already_answered", "That card was already answered.");
+  const { error } = await supabase.from("barn_assistant_actions").update({ status: "cancelled" }).eq("id", actionId).eq("stable_id", stableId).eq("status", "pending");
+  if (error) throw error;
+  await audit(stableId, userId, "action.cancelled", { kind: text(action.kind) }, actionId);
+  return { ok: true };
+}
+
+export async function confirmAssistantAction(stableId: string, userId: string, actionId: string) {
+  const action = await loadAction(stableId, userId, actionId);
+  if (text(action.status) !== "pending") throw new BillingError(409, "already_answered", "That card was already answered.");
+  if (Date.parse(text(action.expires_at)) < Date.now()) {
+    await supabase.from("barn_assistant_actions").update({ status: "expired" }).eq("id", actionId).eq("stable_id", stableId);
+    throw new BillingError(409, "expired", "That confirm card expired. Ask again.");
+  }
+
+  const kind = text(action.kind);
+  const payload = action.payload && typeof action.payload === "object" ? (action.payload as Record<string, unknown>) : {};
+  let result: Record<string, unknown> = {};
+
+  if (kind === "send_reminders") {
+    const clients = Array.isArray(payload.clients) ? (payload.clients as { clientId: string; clientName: string }[]) : [];
+    const sent: { clientId: string; delivered: boolean; note: string }[] = [];
+    for (const client of clients) {
+      if (!client?.clientId) continue;
+      const draft = await draftForClient(stableId, client.clientId, "firm");
+      const body = draft?.body || `${client.clientName}, a payment is still open with the barn.`;
+      const notice = await deliverClientNotice({
+        stableId,
+        accountId: userId,
+        clientId: client.clientId,
+        invoiceId: draft?.invoiceIds[0] ?? null,
+        subject: draft?.subject || "Payment reminder",
+        body,
+        channel: "email",
+      });
+      await addEvent({
+        stableId,
+        clientId: client.clientId,
+        invoiceId: draft?.invoiceIds[0] ?? null,
+        kind: "sent",
+        channel: notice.channel,
+        body,
+        actorId: userId,
+      }).catch(() => undefined);
+      sent.push({ clientId: client.clientId, delivered: notice.delivered, note: notice.deliveryNote });
+    }
+    result = { sent };
+  } else if (kind === "bill_owners") {
+    const billed = await rpc(supabase, "billing_bill_owners", { p_stable: stableId, p_actor: userId, p_through: null, p_horses: [] });
+    result = { billed };
+  } else if (kind === "record_promise") {
+    const clientId = text(payload.clientId);
+    const on = text(payload.on);
+    const amountCents = Number(payload.amountCents);
+    if (!clientId || !/^\d{4}-\d{2}-\d{2}$/.test(on) || !Number.isInteger(amountCents) || amountCents < 0) {
+      throw new BillingError(400, "bad_promise", "A promise needs a client, a date, and an amount.");
+    }
+    const { data: client } = await supabase.from("billing_clients").select("id").eq("id", clientId).eq("stable_id", stableId).maybeSingle();
+    if (!client) throw new BillingError(404, "not_found", "That client is not in this barn.");
+    await addEvent({ stableId, clientId, kind: "promised", amountCents, on, body: "", actorId: userId });
+    result = { ok: true };
+  } else if (kind === "create_invoice") {
+    throw new BillingError(400, "not_ready", "Creating a one-off invoice from chat needs the invoice lines on the confirm card.");
+  } else if (kind === "send_invoice") {
+    const invoiceId = text(payload.invoiceId);
+    const sent = await rpc<{ invoice: InvoiceJson & { payToken?: string }; notify: unknown }>(supabase, "billing_invoice_send", {
+      p_stable: stableId,
+      p_invoice: invoiceId,
+      p_actor: userId,
+    });
+    billingPushSaved(sent.notify as never);
+    const delivery = await deliverInvoiceEmail(sent.invoice);
+    result = { invoice: sent.invoice, delivered: delivery.delivered, deliveryNote: delivery.deliveryNote };
+  } else if (kind === "save_schedule" || kind === "send_nomination_reminders") {
+    throw new BillingError(409, "not_ready", "That assistant action is not available yet.");
+  } else {
+    throw new BillingError(400, "unknown_action", "That confirm card can't be run.");
+  }
+
+  const { error } = await supabase
+    .from("barn_assistant_actions")
+    .update({ status: "confirmed", confirmed_at: new Date().toISOString(), result })
+    .eq("id", actionId)
+    .eq("stable_id", stableId)
+    .eq("status", "pending");
+  if (error) throw error;
+  await audit(stableId, userId, "action.confirmed", { kind }, actionId);
+  return { ok: true, kind, result };
+}
+
+export async function assistantAudit(stableId: string) {
+  const { data, error } = await supabase
+    .from("barn_assistant_audit")
+    .select("id,kind,detail,created_at,action_id")
+    .eq("stable_id", stableId)
+    .order("created_at", { ascending: false })
+    .limit(40);
+  if (error) {
+    if (missing(error)) throw unavailable();
+    throw error;
+  }
+  return { events: data ?? [] };
+}

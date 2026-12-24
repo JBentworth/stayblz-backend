@@ -1,3 +1,9 @@
+# Anna Barn Office assistant
+
+Pre-merge `main` is `a3d95a5c878cfaeb71400e1598d29dc82ee383a8`. Anna stays off unless `FEATURE_BARN_ASSISTANT` is exactly `on`. Migration `migrations/202612290019_barn_assistant.sql` is not applied by deploy. Pair: `migrations/202612290019_barn_assistant.down.sql`. Do not apply it until asked.
+
+To roll this back, revert the squash-merge, or deploy `a3d95a5c878cfaeb71400e1598d29dc82ee383a8`. If the migration was applied, run the down file by hand after the code is reverted. Leave the flag off.
+
 # Update server env workflow
 
 Pre-merge `main` is `86c1509578fbc18f4d553dbb8c805c6233a2d4ea`. Actions → "Update server env" can upsert selected API settings on EC2. It does not run on push. Adding the workflow does not change the server.
