@@ -10,7 +10,7 @@ The owner types or speaks. The API plans one intent, reads only that stable's bi
 
 Reads such as "who owes me money?" do not need a card.
 
-An approved monthly schedule is a standing rule. After that confirm, the schedule creates that month's horse charges and draft invoices on the chosen day. Sending those invoices still needs its own confirm unless the owner approved sending on the schedule card. Say the amount, such as `$800`, when you ask Anna to bill on the 1st.
+An approved monthly schedule is a standing rule. On the chosen day the job only stages a confirm card. Charges, draft invoices, and any send run only after the owner confirms that card for this run. Saving the schedule does not send invoices by itself. Say the amount, such as `$800`, when you ask Anna to bill on the 1st.
 
 ## Paid access
 
@@ -28,7 +28,7 @@ The assistant reuses `STAYBLZ_AI_API_KEY`, then `XAI_API_KEY`, then `OPENAI_API_
 
 ## Migration
 
-`migrations/202612290021_barn_assistant.sql` adds the assistant tables and widens `paid_feature_consents`. Pair: `migrations/202612290021_barn_assistant.down.sql`. Deploy does not apply it. Apply it by hand with Actions → "Apply Anna migrations" (`.github/workflows/apply-barn-assistant-migrations.yml`). Do not apply it until Jason approves.
+`migrations/202612290021_barn_assistant.sql` adds the assistant tables and widens `paid_feature_consents`. Pair: `migrations/202612290021_barn_assistant.down.sql`. `migrations/202612290022_barn_assistant_schedules.sql` adds monthly schedules and the `run_schedule` confirm kind. Pair: `migrations/202612290022_barn_assistant_schedules.down.sql`. Deploy does not apply them. Apply them by hand with Actions → "Apply Anna migrations" (`.github/workflows/apply-barn-assistant-migrations.yml`). Do not apply them until Jason approves.
 
 ## Teaching
 
