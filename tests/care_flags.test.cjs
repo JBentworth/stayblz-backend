@@ -97,6 +97,7 @@ test("switched-off features are hidden and the rest of a horse still works", asy
     searchUpcomingEntries1223: false,
     communityHorseProfile1223: "off",
     guestAch: false,
+    barnAssistant: false,
   });
   const { stableInventoryCardsOn } = require("../dist/lib/features");
   process.env.FEATURE_STABLE_INVENTORY_CARDS = "ON";

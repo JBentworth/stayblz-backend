@@ -1,3 +1,9 @@
+# Anna Barn Office assistant
+
+Pre-merge `main` is `a449dd9cce5f1777fe7d5d3f5f8f3f65dd0e2c45`. Anna stays off unless `FEATURE_BARN_ASSISTANT` is exactly `on`. Migration `migrations/202612290021_barn_assistant.sql` is not applied by deploy. Pair: `migrations/202612290021_barn_assistant.down.sql`. Actions → "Apply Anna migrations" can apply or roll back that file by hand. Adding the workflow does not change the database. Do not apply it until asked.
+
+To roll this back, revert the squash-merge, or deploy `a449dd9cce5f1777fe7d5d3f5f8f3f65dd0e2c45`. If the migration was applied, run the same workflow with `direction=rollback` after the code is reverted. Leave the flag off.
+
 # Meetings load timeout
 
 Pre-merge `main` is `a449dd9cce5f1777fe7d5d3f5f8f3f65dd0e2c45`. `GET /api/stayblz-data/formfav/meetings` reads stored catalog and archive meetings in a few queries, returns that copy if a live refresh is still running after 6s, and keeps purse fill and entries-ahead inside a short budget. `GET /people` still answers while the index is building. No migration. pm2 stays fork mode with 1 instance.
