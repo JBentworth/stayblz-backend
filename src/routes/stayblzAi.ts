@@ -73,17 +73,23 @@ router.get(
   }),
 );
 
+const HIP_ANALYSIS_RESERVED = new Set(["payment-method", "offer", "checkout", "approve", "setup", "card-prompt", "purchase", "undo", "signal", "webhook"]);
+
 router.get(
   "/hip-analysis/:jobId",
-  asyncRoute(async (req, res) => {
-    try {
-      const result = await hipAnalysisJobStatus(me(req as AuthenticatedRequest), String(req.params.jobId ?? ""));
-      res.status(result.status).json(result.body);
-    } catch (error) {
-      if (fail(error, res)) return;
-      throw error;
-    }
-  }),
+  (req, res, next) => {
+    // Named hip-analysis routes belong to the paywall router, not a job id.
+    if (HIP_ANALYSIS_RESERVED.has(String(req.params.jobId ?? ""))) return next();
+    return asyncRoute(async (innerReq, innerRes) => {
+      try {
+        const result = await hipAnalysisJobStatus(me(innerReq as AuthenticatedRequest), String(innerReq.params.jobId ?? ""));
+        innerRes.status(result.status).json(result.body);
+      } catch (error) {
+        if (fail(error, innerRes)) return;
+        throw error;
+      }
+    })(req, res, next);
+  },
 );
 
 router.get(

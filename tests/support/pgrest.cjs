@@ -434,6 +434,12 @@ const MIGRATIONS = [
   "202612290016_stayblz_horses.sql",
   // Not applied to production. Trigram indexes for horse-name search.
   "202612290017_search_name_trgm.sql",
+  // Not applied to production. Quarter Horse discipline for the stallion directory.
+  "202612290018_stallion_discipline.sql",
+  // Not applied to production. Refunds return Stayblz's platform fee in proportion.
+  "202612290019_refund_platform_fee.sql",
+  // Not applied to production. Credit-card surcharge columns and payment amount rules.
+  "202612290020_card_surcharge.sql",
   // Not applied to production. Supreme Q Racing Challenge Stage 1 tables.
   "202612300001_supreme_q_challenge.sql",
   // Not applied to production. Supreme Q Stages 3 and 4 payments, waitlist, sync, and disbursement.

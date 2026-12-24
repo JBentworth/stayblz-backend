@@ -127,6 +127,10 @@ const days = new Map<string, Day>(); // `${code}/${date}`
 let running: Promise<void> | null = null;
 let everRefreshed = false;
 let updatedAt: string | null = null;
+let refreshStartedAt = 0;
+let loadError: string | null = null;
+/** A first load that never finishes must not leave the dashboard on "building" forever. */
+const BUILD_LIMIT_MS = 90_000;
 let lastRun: { startedAt: string; finishedAt: string | null; calls: number; daysRead: number; daysLoaded: number; failed: number } | null =
   null;
 let clock: () => Date = () => new Date();
@@ -137,6 +141,8 @@ export function resetIndex(now?: () => Date) {
   running = null;
   everRefreshed = false;
   updatedAt = null;
+  refreshStartedAt = 0;
+  loadError = null;
   lastRun = null;
   clock = now ?? (() => new Date());
   derived = emptyDerived();
@@ -412,6 +418,7 @@ function mergeMoney(saved: Day, live: Day): Day {
 /** Reads what's due (unfinished days, yesterday … +2, anything missing), keeping old data for days that fail. */
 export function refreshIndex(): Promise<void> {
   if (running) return running;
+  refreshStartedAt = clock().getTime();
   running = (async () => {
     const run = { startedAt: clock().toISOString(), finishedAt: null as string | null, calls: 0, daysRead: 0, daysLoaded: 0, failed: 0 };
     lastRun = run;
@@ -474,6 +481,7 @@ export function refreshIndex(): Promise<void> {
         }
       }),
     );
+    loadError = run.failed > 0 && days.size === 0 ? "Race data couldn't be loaded." : null;
     everRefreshed = true;
     updatedAt = clock().toISOString();
     run.finishedAt = updatedAt;
@@ -485,7 +493,12 @@ export function refreshIndex(): Promise<void> {
         // a listener's problem never fails the refresh
       }
     }
-  })().finally(() => {
+  })().catch(() => {
+    loadError = "Race data couldn't be loaded.";
+    everRefreshed = true;
+    updatedAt = clock().toISOString();
+    if (lastRun && !lastRun.finishedAt) lastRun.finishedAt = updatedAt;
+  }).finally(() => {
     running = null;
   });
   return running;
@@ -528,7 +541,8 @@ export function indexStatus() {
   const outage = !!formFavFailure() || (lastRun?.failed ?? 0) > 0;
   const saved = stored.length > 0 && outage;
   const savedAt = saved ? stored.map((day) => day.savedAt).filter((value): value is string => !!value).sort()[0] ?? null : null;
-  return { building: !everRefreshed, updatedAt, coverage: { from, to }, lastRun, saved, stale: saved, savedAt };
+  const overdue = !everRefreshed && refreshStartedAt > 0 && clock().getTime() - refreshStartedAt > BUILD_LIMIT_MS;
+  return { building: !everRefreshed && !overdue, updatedAt, coverage: { from, to }, lastRun, saved, stale: saved, savedAt, loadError: loadError ?? (overdue ? "Race data couldn't be loaded." : null) };
 }
 
 /**
@@ -591,16 +605,21 @@ const fold = (s: string) => s.trim().replace(/\s+/g, " ").toLowerCase();
 /** How a race-data horse is keyed everywhere outside this file (virtual_horses.formfav_key, follower counts). */
 export const horseKey = (name: string, code: string) => `${code}|${fold(name)}`;
 /** A person's name for comparing (FormFav writes "J. Acosta" one day and "J Acosta" the next). */
-export const personKey = (name: string | null | undefined) => (name ? fold(name.replace(/\./g, " ")) : "");
+export const personKey = (name: string | null | undefined) => (name ? fold(name.replace(/[.'’,]/g, " ")) : "");
 const collator = new Intl.Collator("en", { sensitivity: "base", numeric: true });
 const SUFFIX = /^\(?(jr|jnr|sr|snr|ii|iii|iv)\.?\)?$/i;
 /** "Joel Rosario" → "Rosario, Joel"; "Robert Medina Jr." / "Andres Adame (Jnr)" → "Medina, Robert Jr." (for sorting only). */
 export function surnameKey(name: string) {
-  const words = name.trim().split(/\s+/);
+  const words = name.replace(/,/g, " ").trim().split(/\s+/).filter(Boolean);
   let i = words.length - 1;
   while (i > 0 && SUFFIX.test(words[i])) i--;
   if (i <= 0) return name.trim();
   return `${words[i]}, ${[...words.slice(0, i), ...words.slice(i + 1)].join(" ")}`;
+}
+const PLACEHOLDER_PERSON = /^(to announced|tba|tbd|n\/?a|unknown|none)$/i;
+/** Entry cards use "To Announced" when the rider or trainer is not named yet. */
+export function placeholderPerson(name: string | null | undefined) {
+  return !name || PLACEHOLDER_PERSON.test(name.trim().replace(/\s+/g, " "));
 }
 const isRide = (s: Start) => !s.scratched && s.status === "final";
 const isUpcoming = (s: Start, today: string) => !s.scratched && s.status !== "final" && s.status !== "abandoned" && s.date >= today;
@@ -610,7 +629,7 @@ function rebuild() {
   const people = new Map<string, PersonEntry>();
   const { today } = span();
   const person = (kind: "jockey" | "trainer", name: string | null, s: Start) => {
-    if (!name) return;
+    if (!name || placeholderPerson(name)) return;
     // Punctuation, spacing, and a middle name are one person. Nothing on disk is renamed.
     const key = `${kind}|${personGroup(name)}`;
     let p = people.get(key);
@@ -777,8 +796,17 @@ export function listHorses(q: ListQuery, opts: { rank?: Map<string, number>; onl
 
 /** Did this jockey/driver or trainer ride or train in the US/Canada window? (Their FormFav stats are shown only then.) */
 export function knownPerson(kind: "jockey" | "trainer", name: string) {
+  if (placeholderPerson(name)) return false;
   const needle = personGroup(name);
   return (kind === "jockey" ? derived.jockeys : derived.trainers).some((p) => personGroup(p.name) === needle);
+}
+
+/** Window rides and upcoming mounts for one merged person, matching the A–Z card. */
+export function personWindow(kind: "jockey" | "trainer", name: string) {
+  if (placeholderPerson(name)) return null;
+  const needle = personGroup(name);
+  const row = personRows(kind, { codes: INDEX_CODES, countries: ["us", "ca"] }).find((p) => personGroup(p.name) === needle);
+  return row ? { name: row.name, rides: row.rides, wins: row.wins, places: row.places, upcoming: row.upcoming } : null;
 }
 /** Is this a US/Canada track in the window (by FormFav slug)? */
 export function knownTrack(slug: string) {

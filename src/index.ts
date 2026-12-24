@@ -31,7 +31,9 @@ import { startClaimBoardWarm } from './lib/claimGame';
 import { startClaimPedigreeEnrich } from './lib/claimPedigreeEnrich';
 import { startRaceBriefingScoring } from './lib/stayblzAiOutcomes';
 import { startHipAnalysisPrewarm } from './lib/hipAnalysisPrewarm';
+import { startHorseCareerPrefetch } from './lib/horseCareerPrefetch';
 import { relayConfigured } from './lib/paddock';
+import { deliveryReadiness } from './lib/deliveryReadiness';
 
 const port = Number(process.env.PORT ?? 4000);
 if (!Number.isInteger(port) || port < 1 || port > 65535) {
@@ -47,6 +49,11 @@ app.listen(port, '0.0.0.0', () => {
   else console.warn('WARNING: Web Push is OFF (the PUSH_VAPID_* settings are missing). Add the SAME pair as before: docs/notifications.md.');
   // Paddock calls between phones on mobile data / strict networks need a relay (2026-12-04: none on EC2).
   if (!relayConfigured()) console.warn('WARNING: Paddock call relay is OFF (PADDOCK_TURN_*): calls between some networks will not connect. docs/production-config.md.');
+  const delivery = deliveryReadiness();
+  if (delivery.email.configured) console.log('Email delivery configured.');
+  else console.warn('WARNING: Email delivery is OFF (email provider settings are missing).');
+  if (delivery.sms.configured) console.log('SMS delivery configured.');
+  else console.warn('WARNING: SMS delivery is OFF (Telnyx key, public key, messaging profile, or from number is missing).');
   // Racing data from The Racing API while the server is awake (needs RACING_API_USERNAME/PASSWORD).
   if (startRacingSchedule()) console.log('Racing data schedule on (The Racing API).');
   if (startRaceMoneyBackfill()) console.log('Race purse and claiming prices refresh on recent cards.');
@@ -91,4 +98,5 @@ app.listen(port, '0.0.0.0', () => {
   if (startClaimPedigreeEnrich()) console.log('Claim Game pedigree enricher on.');
   if (startRaceBriefingScoring()) console.log('Stayblz AI race briefing scoring on.');
   if (startHipAnalysisPrewarm()) console.log('Keeneland January hip analysis cache warm on.');
+  if (startHorseCareerPrefetch()) console.log('Horse career prefetch on.');
 });

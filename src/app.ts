@@ -1,6 +1,7 @@
 import { remember } from "./lib/freshCache";
 import { probeTimedOut, statusResponse, type DatabaseState } from "./lib/apiStatus";
 import { pushConfig } from "./lib/push";
+import { deliveryReadiness } from "./lib/deliveryReadiness";
 import express, { Request, Response, ErrorRequestHandler } from "express";
 import cors from "cors";
 import authRoutes from "./routes/auth";
@@ -277,6 +278,8 @@ app.get("/api/status", async (_req: Request, res: Response) => {
     // Phone/computer alerts while Stayblz is closed (Web Push): "off" means the server has no PUSH_VAPID_* keys.
     // Alerts still reach the bell and open apps. (Production lost them once in a host move, 2026-11-27.)
     pushAlerts: pushConfig() ? "on" : "off",
+    // Invoice and invite delivery. Booleans only: whether Resend and Telnyx settings are present.
+    delivery: deliveryReadiness(),
     // Paddock calls between phones on mobile data or strict office Wi-Fi need a relay (PADDOCK_TURN_*): "off" = none set.
     // "failing" = keys are set but the relay refused the last request for addresses (wrong or expired key).
     callRelay: relayState(),
@@ -296,8 +299,10 @@ app.use("/api/auction", auctionPublicRoutes);
 app.use("/api/shortlist-workbooks", shortlistWorkbookRoutes);
 app.use("/api/claim-game", claimGameRoutes);
 app.use("/api/challenge", challengeRoutes);
-app.use("/api/ai", stayblzAiRoutes);
+// Hip payment routes sit in front of Stayblz AI so GET /api/ai/hip-analysis/payment-method
+// is not read as a job id by /hip-analysis/:jobId.
 app.use("/api", hipAiPaywallRoutes);
+app.use("/api/ai", stayblzAiRoutes);
 app.use("/api/auctions", auctionShortlistRoutes);
 app.use("/api/search", catalogSearchRoutes);
 app.use("/api/catalog-hips", catalogHipRoutes);

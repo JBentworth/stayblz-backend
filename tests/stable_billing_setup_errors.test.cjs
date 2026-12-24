@@ -121,6 +121,20 @@ test("Stripe setup error mapping: secret-free log fields, actionable answers, ou
   const down = billingErrorFromStripeSetup(new Stripe.errors.StripeConnectionError({ message: "socket hang up" }));
   assert.equal(down.status, 503);
   assert.equal(down.code, "billing_unavailable");
+
+  const denied = billingErrorFromStripeSetup(
+    new Stripe.errors.StripePermissionError({
+      statusCode: 403,
+      message: "Permission denied. API Key does not have permission to create an Account with `configuration.recipient`.",
+      requestId: "req_v22YBhJBVCD5oHLoA",
+    }),
+  );
+  assert.equal(denied.status, 424);
+  assert.equal(denied.code, "stripe_key_permission");
+  assert.match(denied.message, /Contact Stayblz support/);
+  assert.ok(!denied.message.includes("Permission denied"));
+  assert.ok(!denied.message.includes("configuration.recipient"));
+  assert.ok(!JSON.stringify(denied.extra ?? {}).includes("configuration.recipient"));
 });
 
 test("PUT /setup without an email is 400; a Stripe refusal is logged and answered without a silent 503", async () => {
@@ -193,6 +207,32 @@ test("PUT /setup saves the email even when Stripe refuses, and sanitizes the sta
     assert.equal(saved.statement_name, "LG Racing Supreme Q");
     assert.equal(saved.invoice_prefix, "LRSQ");
     assert.equal(saved.account_ref, null);
+  } finally {
+    provider.setPaymentProviderForTests(null);
+  }
+});
+
+test("POST /setup/onboarding answers 424 stripe_key_permission when Stripe refuses account creation", async () => {
+  provider.setPaymentProviderForTests(
+    pretendProcessor(async () => {
+      throw new Stripe.errors.StripePermissionError({
+        statusCode: 403,
+        message: "Permission denied. API Key does not have permission to create an Account with `configuration.recipient`.",
+        requestId: "req_onboarding_denied",
+      });
+    }),
+  );
+  try {
+    const saved = await sb("/setup", { method: "PUT", body: setupBody() });
+    assert.equal(saved.status, 424, JSON.stringify(saved.data));
+    assert.equal(saved.data.code, "stripe_key_permission");
+
+    const onboarding = await sb("/setup/onboarding", { body: {} });
+    assert.equal(onboarding.status, 424, JSON.stringify(onboarding.data));
+    assert.equal(onboarding.data.code, "stripe_key_permission");
+    assert.match(onboarding.data.error, /Contact Stayblz support/);
+    assert.ok(!JSON.stringify(onboarding.data).includes("Permission denied"));
+    assert.ok(!JSON.stringify(onboarding.data).includes("configuration.recipient"));
   } finally {
     provider.setPaymentProviderForTests(null);
   }

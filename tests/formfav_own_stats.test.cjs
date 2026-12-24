@@ -132,6 +132,27 @@ test("stored results answer search, person, track bias, and runner with no FormF
   assert.equal(runner.sire.sireName, "Own Sire");
   assert.equal(runner.sire.winRate, null);
   assert.equal(runner.distances[0].distanceMeters, 1200);
+
+  await db.query(
+    `insert into formfav_cards (code, race_date, slug, race_number, country, track, distance, condition, last_seen_at)
+     values
+       ('gallops', $1::date, 'parx', 2, 'us', 'parx', '1200m', 'Fast', now()),
+       ('gallops', $1::date, 'parx-racing', 3, 'us', 'Parx', '1200m', 'Fast', now()),
+       ('gallops', $1::date, 'laurel-park', 4, 'us', 'laurel-park', '1200m', 'Fast', now())`,
+    [TODAY],
+  );
+  await db.query(
+    `insert into formfav_entries (code, race_date, slug, race_number, horse_key, program, horse_name, jockey_name, trainer_name, barrier, sire, dam, scratched, position, last_seen_at)
+     values
+       ('gallops', $1::date, 'parx', 2, 'gallops|parx-horse', 1, 'Parx Horse', 'J Own', 'T Own', 1, 'S', 'D', false, 2, now()),
+       ('gallops', $1::date, 'parx-racing', 3, 'gallops|parx-horse-2', 1, 'Parx Horse Two', 'J Own', 'T Own', 1, 'S', 'D', false, 1, now()),
+       ('gallops', $1::date, 'laurel-park', 4, 'gallops|laurel-horse', 1, 'Laurel Horse', 'J Own', 'T Own', 1, 'S', 'D', false, 3, now())`,
+    [TODAY],
+  );
+  const tracks = await json("/jockey/" + encodeURIComponent("J Own") + "?race_code=gallops&older=1");
+  const venues = tracks.tracks.map((row) => row.venue).sort();
+  assert.deepEqual(venues, ["Gulfstream Park", "Laurel Park", "Parx Racing"]);
+  assert.equal(tracks.tracks.find((row) => row.venue === "Parx Racing").totalStarts, 2);
 });
 
 test("an empty store falls back to FormFav and does not invent a stat", async () => {

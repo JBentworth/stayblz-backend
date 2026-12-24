@@ -7,7 +7,7 @@ import { supabase } from "../lib/supabase";
 import { BillingError, rpc, sendBillingError } from "../lib/billing/errors";
 import { paymentProvider } from "../lib/billing/provider";
 import { billingErrorFromStripeSetup, logStripeSetupFailure } from "../lib/billing/stripeSetupError";
-import { payInvoice, payout, refundPayment, type InvoiceJson } from "../lib/billing/engine";
+import { payInvoice, payout, refundPayment, withFeeFields, type InvoiceJson } from "../lib/billing/engine";
 import { siteOrigin } from "../lib/site";
 import { billingPushSaved } from "../lib/billing/alerts";
 import * as input from "../lib/billing/input";
@@ -15,6 +15,8 @@ import collectionsRoutes from "./collections";
 import smsBillingRoutes from "./smsBilling";
 import { createClientInvite, decorateClients, type InviteChannel } from "../lib/clientInvites";
 import { sanitizeStatementName, statementNameProblem } from "../lib/billing/statementName";
+import { deliverInvoiceEmail } from "../lib/invoiceEmail";
+import { textInvoice, SmsError } from "../lib/smsDelivery";
 
 /**
  * Stable billing ("Barn office"), mounted at /api/workspace/billing behind requireAuth + requireStable.
@@ -611,7 +613,13 @@ router.get(
     const status = typeof req.query.status === "string" && ["draft", "open", "paid", "void", "uncollectible", "overdue"].includes(req.query.status) ? req.query.status : null;
     const client = input.isUuid(req.query.clientId) ? req.query.clientId : null;
     const before = typeof req.query.before === "string" && !Number.isNaN(Date.parse(req.query.before)) ? req.query.before : null;
-    res.json({ invoices: await rpc(supabase, "billing_stable_invoices", { p_stable: st(req).id, p_status: status, p_client: client, p_limit: 100, p_before: before }) });
+    const rawLimit = typeof req.query.limit === "string" ? Number(req.query.limit) : 100;
+    const limit = Number.isInteger(rawLimit) ? Math.min(100, Math.max(1, rawLimit)) : 100;
+    const rows = await rpc<InvoiceJson[]>(supabase, "billing_stable_invoices", { p_stable: st(req).id, p_status: status, p_client: client, p_limit: limit + 1, p_before: before });
+    const invoices = (rows ?? []).slice(0, limit);
+    const hasMore = (rows ?? []).length > limit;
+    const nextBefore = hasMore ? invoices[invoices.length - 1]?.createdAt ?? null : null;
+    res.json({ invoices, hasMore, nextBefore, limit });
   }),
 );
 
@@ -629,7 +637,18 @@ router.get(
   handle(async (req, res) => {
     const invoice = await rpc<{ test?: boolean } | null>(supabase, "billing_stable_invoice", { p_stable: st(req).id, p_invoice: id(req) });
     if (!invoice) throw new BillingError(404, "invoice_not_found", "That invoice wasn't found.");
-    res.json({ invoice: { ...invoice, livemode: invoice.test === false } });
+    const payments = Array.isArray((invoice as { payments?: { dispute?: { status?: string; respondBy?: string | null } }[] }).payments)
+      ? (invoice as { payments: { dispute?: { status?: string; respondBy?: string | null } }[] }).payments
+      : [];
+    const openDispute = payments.map((p) => p.dispute).find((d) => d && (d.status === "needs_response" || d.status === "under_review"));
+    res.json({
+      invoice: {
+        ...invoice,
+        livemode: invoice.test === false,
+        displayStatus: openDispute ? "Disputed" : (invoice as { status?: string }).status,
+        disputeRespondBy: openDispute?.respondBy ?? null,
+      },
+    });
   }),
 );
 
@@ -646,9 +665,25 @@ router.post(
   "/invoices/:id/send",
   sendLimit,
   handle(async (req, res) => {
-    const result = await rpc<{ invoice: InvoiceJson; notify: unknown }>(supabase, "billing_invoice_send", { p_stable: st(req).id, p_invoice: id(req), p_actor: me(req).id });
+    const result = await rpc<{ invoice: InvoiceJson & { payToken?: string }; notify: unknown }>(supabase, "billing_invoice_send", { p_stable: st(req).id, p_invoice: id(req), p_actor: me(req).id });
     billingPushSaved(result.notify as never);
-    res.json({ invoice: result.invoice });
+    // Email only on this explicit Send. Saving a draft never emails. `{ email: false }` skips mail so the owner can text instead.
+    const wantsEmail = req.body?.email !== false;
+    const delivery = wantsEmail
+      ? await deliverInvoiceEmail(result.invoice)
+      : { delivered: false, deliveryNote: "Email was not requested. Share the pay link, or send a text if texting is on." };
+    // Text only when the owner asks. Saving or sending without sms: true never texts.
+    let sms: { delivered: boolean; deliveryNote: string } | undefined;
+    if (req.body?.sms === true) {
+      try {
+        await textInvoice({ stableId: st(req).id, accountId: me(req).id, invoiceId: result.invoice.id });
+        sms = { delivered: true, deliveryNote: "Invoice texted to the client." };
+      } catch (error) {
+        const note = error instanceof SmsError ? error.message : "The text could not be sent. Share the pay link instead.";
+        sms = { delivered: false, deliveryNote: note };
+      }
+    }
+    res.json({ invoice: result.invoice, delivered: delivery.delivered, deliveryNote: delivery.deliveryNote, ...(sms ? { sms } : {}) });
   }),
 );
 
@@ -725,7 +760,8 @@ router.get(
   handle(async (req, res) => {
     const from = input.date(req.query.from, { label: "From" });
     const to = input.date(req.query.to, { label: "To" });
-    res.json({ payments: await rpc(supabase, "billing_stable_payments", { p_stable: st(req).id, p_limit: 200, p_from: from, p_to: to }) });
+    const payments = await rpc<{ fee: number; net: number }[]>(supabase, "billing_stable_payments", { p_stable: st(req).id, p_limit: 200, p_from: from, p_to: to });
+    res.json({ payments: payments.map((payment) => withFeeFields(payment)) });
   }),
 );
 

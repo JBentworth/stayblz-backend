@@ -48,8 +48,10 @@ const STRIPE_CALLS = [
   "refunds.create",
   "refunds.retrieve",
   "refunds.list",
+  "accounts.create",
   "accounts.retrieve",
   "accounts.update",
+  "accountLinks.create",
   "balanceSettings.update",
   "payouts.create",
   "transfers.create",
@@ -300,7 +302,7 @@ test("findCharge: searches only by a checked Stayblz id; with a customer, lists 
 
 /* ---------------------------------------------------------------- refunds */
 
-test("refunds: a stable's refund comes back out of the stable's account and Stayblz keeps its fee", async () => {
+test("refunds: a stable's refund comes back out of the stable's account and Stayblz returns its fee", async () => {
   let fail = null;
   const { stripe, called } = make({
     "refunds.create": async () => {
@@ -440,6 +442,58 @@ test("createMerchant still finishes when a new recipient account refuses a payou
     },
   });
   await assert.rejects(down.stripe.createMerchant(input), (e) => e instanceof Stripe.errors.StripeConnectionError);
+});
+
+test("createMerchant falls back to v1 Express when the key cannot create a v2 recipient account", async () => {
+  const denied = new Stripe.errors.StripePermissionError({
+    statusCode: 403,
+    message: "Permission denied. API Key does not have permission to create an Account with `configuration.recipient`.",
+    requestId: "req_v2_denied",
+  });
+  const { stripe, called } = make({
+    "v2.core.accounts.create": async () => {
+      throw denied;
+    },
+    "accounts.create": async () => v1Account(),
+    "balanceSettings.update": async () => ({}),
+    "accounts.retrieve": async () => v1Account(),
+    "v2.core.accountLinks.create": async () => {
+      throw denied;
+    },
+    "accountLinks.create": async () => ({ url: "https://connect.stripe.com/setup/e/acct_1TestStable000001/v1" }),
+  });
+  const input = { stableId: STABLE, legalName: "Bishop Racing LLC", businessType: "company", email: "office@bishop.test", statementName: "BISHOP RACING" };
+  const made = await stripe.createMerchant(input);
+  assert.equal(made.ref, ACCT);
+  assert.equal(called("accounts.create").length, 1);
+  const [params, options] = called("accounts.create")[0].args;
+  assert.equal(params.controller.stripe_dashboard.type, "express");
+  assert.equal(params.controller.fees.payer, "application");
+  assert.equal(params.controller.losses.payments, "application");
+  assert.equal(params.capabilities.transfers.requested, true);
+  assert.equal(params.settings.payouts.schedule.interval, "manual");
+  assert.match(options.idempotencyKey, new RegExp(`^stayblz-stable-v1-${STABLE}-[0-9a-f]{16}$`));
+  const url = await stripe.onboardingLink({ merchantRef: ACCT, returnUrl: "https://stayblz.test/back?done", refreshUrl: "https://stayblz.test/back?again" });
+  assert.match(url, /\/v1$/);
+  assert.deepEqual(called("accountLinks.create")[0].args[0], {
+    account: ACCT,
+    refresh_url: "https://stayblz.test/back?again",
+    return_url: "https://stayblz.test/back?done",
+    type: "account_onboarding",
+  });
+});
+
+test("createMerchant does not fall back to v1 when Stripe refuses the business details", async () => {
+  const { stripe, called } = make({
+    "v2.core.accounts.create": async () => {
+      throw invalid({ param: "display_name", code: "parameter_invalid_empty" });
+    },
+  });
+  await assert.rejects(
+    stripe.createMerchant({ stableId: STABLE, legalName: "Bishop Racing LLC", businessType: "company", email: "office@bishop.test", statementName: "BISHOP RACING" }),
+    (e) => e instanceof Stripe.errors.StripeInvalidRequestError,
+  );
+  assert.equal(called("accounts.create").length, 0);
 });
 
 test("a stable's status: the payout bank is shown by name and last 4; a refused account says so", async () => {
@@ -604,7 +658,7 @@ test("saving a card: details come from Stripe; someone else's card or a bank isn
   assert.deepEqual(await stripe.startSetup({ customerRef: CUS, type: "card" }), { clientSecret: "seti_123_secret_456" });
   assert.deepEqual(called("setupIntents.create")[0].args[0], { customer: CUS, usage: "off_session", allowed_payment_method_types: ["card"] });
 
-  const details = { type: "card", brand: "visa", last4: "4242", bankName: "", expMonth: 12, expYear: 2030 };
+  const details = { type: "card", brand: "visa", last4: "4242", bankName: "", expMonth: 12, expYear: 2030, funding: "unknown", billingState: null };
   assert.deepEqual(await stripe.saveMethod({ customerRef: CUS, token: PM, type: "card" }), { ok: true, ref: PM, details });
   pm = { ...pm, customer: "cus_SomeoneElse00001" };
   assert.equal((await stripe.saveMethod({ customerRef: CUS, token: PM, type: "card" })).ok, false);
@@ -696,6 +750,22 @@ test("webhooks: only events signed by Stripe, turned into Stayblz's shape", asyn
   const refund = parse(event("refund.failed", { id: "re_1TestRefund000001", status: "failed", failure_reason: "lost_or_stolen_card" }));
   assert.deepEqual([refund.kind, refund.ok], ["refund", false]);
   assert.ok(!refund.message.includes("lost_or_stolen"));
+
+  const opened = parse(
+    event("charge.dispute.created", {
+      id: "dp_1TestDispute000001",
+      object: "dispute",
+      amount: 10_000,
+      payment_intent: PI,
+      status: "needs_response",
+      reason: "fraudulent",
+      evidence_details: { due_by: Date.parse("2026-12-20T00:00:00Z") / 1000 },
+      balance_transactions: [],
+    }),
+  );
+  assert.equal(opened.kind, "dispute");
+  assert.equal(opened.fundsWithdrawn, true, "a new dispute pulls the barn transfer back");
+  assert.equal(opened.respondBy, "2026-12-20T00:00:00.000Z");
 
   const dispute = parse(
     event("charge.dispute.funds_withdrawn", {

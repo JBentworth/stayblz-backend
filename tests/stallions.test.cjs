@@ -168,6 +168,19 @@ test("guests browse the directory; filters and sorts work", async () => {
   assert.deepEqual(names(await search(null, "breed=unicorn")).length, 2, "an unknown filter is ignored, not an error");
 });
 
+test("Quarter Horse discipline filters the directory and a blank split stays in Racing", async () => {
+  assert.equal(sprinter.discipline, "", "a listing without a discipline stays blank");
+  assert.deepEqual(names(await search(null, "breed=quarter_horse&discipline=racing")), ["Quick Sprinter"]);
+  assert.deepEqual(names(await search(null, "breed=quarter_horse&discipline=barrel")), []);
+  const set = await db.query("update stallions set discipline='barrel' where id=$1 returning discipline", [sprinter.id]);
+  assert.equal(set.rows[0].discipline, "barrel");
+  assert.deepEqual(names(await search(null, "breed=quarter_horse&discipline=racing")), []);
+  assert.deepEqual(names(await search(null, "breed=quarter_horse&discipline=barrel")), ["Quick Sprinter"]);
+  const card = (await search(null, "breed=quarter_horse&discipline=barrel")).data.stallions[0];
+  assert.equal(card.discipline, "barrel");
+  await db.query("update stallions set discipline='' where id=$1", [sprinter.id]);
+});
+
 test("saves: signed in only; counted on cards; the 'saved' filter shows your shortlist", async () => {
   assert.equal((await call(null, `/api/stallions/${ledger.id}/save`, { body: { on: true } })).status, 401);
   let r = await call(breeder, `/api/stallions/${ledger.id}/save`, { body: { on: true } });
@@ -534,6 +547,36 @@ test("when a Stallion Showcase plan is on sale and paywalls are on, listing need
   assert.equal((await call(admin, "/api/stallions", { body: stallion({ name: "Staff Horse" }) })).status, 201, "staff always can");
   await db.query("update billing_settings set enforce_paywalls = false");
   await db.query("update billing_catalog set status = 'draft' where id = 'stallion_showcase'");
+});
+
+test("by-name finds a published stallion after a country suffix and ignores drafts", async () => {
+  const listed = await call(null, "/api/public/stallions/by-name?name=" + encodeURIComponent("Ledger Line (GB)"));
+  assert.equal(listed.status, 200, JSON.stringify(listed.data));
+  assert.equal(listed.data.listed, true);
+  assert.equal(listed.data.stallion?.id, ledger.id);
+  assert.equal(listed.data.stallion?.sire, "Northern Ledger");
+  assert.equal(listed.data.stallion?.dam, "Quiet Line");
+  assert.equal(listed.data.stallion?.damSire, "Big Sire");
+  assert.equal(typeof listed.data.stallion?.fee, "number");
+  assert.equal(listed.data.stallion?.raceRecord?.starts, 12);
+  assert.equal(listed.headers.get("cache-control"), "public, max-age=60, stale-while-revalidate=300");
+
+  const missing = await call(null, "/api/public/stallions/by-name?name=Demarchelier");
+  assert.equal(missing.status, 200);
+  assert.equal(missing.data.listed, false);
+  assert.equal(missing.data.stallion, null);
+  assert.deepEqual(missing.data.matches, []);
+
+  const draftHit = await call(null, "/api/public/stallions/by-name?name=Draft%20Horse");
+  assert.equal(draftHit.status, 200);
+  assert.equal(draftHit.data.listed, false);
+
+  const blank = await call(null, "/api/public/stallions/by-name");
+  assert.equal(blank.status, 400);
+
+  const stillUuid = await call(null, `/api/public/stallions/${ledger.id}`);
+  assert.equal(stillUuid.status, 200);
+  assert.equal(stillUuid.data.stallion.id, ledger.id);
 });
 
 test("writing help is refused cleanly when it isn't set up", async () => {

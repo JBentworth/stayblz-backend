@@ -6,6 +6,8 @@
 import { sourceLicensed } from "./racingFeed/licence";
 import { schemaMissing, warnOnce } from "./schemaGap";
 import { savedReadsEnabled } from "./formFavSaved";
+import { canonicalTrackName, hrnSlug } from "./hrnRaceMoney";
+import { personGroup } from "./personName";
 import { supabase } from "./supabase";
 
 const DAY_MS = 86_400_000;
@@ -114,6 +116,21 @@ function tally(starts: Start[]) {
   };
 }
 
+/** One track, whether the stored row used a slug, a short name, or the published name. */
+export function trackVenue(track: string | null | undefined, slug?: string | null) {
+  const key = hrnSlug(track) ?? hrnSlug(slug) ?? (slug || track || "").trim().toLowerCase();
+  if (!key) return null;
+  const named = canonicalTrackName(key) ?? canonicalTrackName(track) ?? canonicalTrackName(slug);
+  if (named) return { key, venue: named };
+  const source = track && !/^[a-z0-9-]+$/.test(track) ? track : key;
+  const venue = source
+    .split(/[-_\s]+/)
+    .filter(Boolean)
+    .map((word) => word.charAt(0).toUpperCase() + word.slice(1).toLowerCase())
+    .join(" ");
+  return { key, venue: venue || key };
+}
+
 function group(starts: Start[], keyOf: (start: Start) => string | null, label: string) {
   const buckets = new Map<string, Start[]>();
   for (const start of starts) {
@@ -129,6 +146,21 @@ function group(starts: Start[], keyOf: (start: Start) => string | null, label: s
   return rows.sort((a, b) => Number(b.totalStarts) - Number(a.totalStarts) || String(a[label]).localeCompare(String(b[label])));
 }
 
+function groupTracks(starts: Start[]) {
+  const buckets = new Map<string, { venue: string; starts: Start[] }>();
+  for (const start of starts) {
+    const named = trackVenue(start.track, start.slug);
+    if (!named) continue;
+    const held = buckets.get(named.key) ?? { venue: named.venue, starts: [] };
+    held.starts.push(start);
+    if (named.venue.length > held.venue.length) held.venue = named.venue;
+    buckets.set(named.key, held);
+  }
+  return [...buckets.values()]
+    .map((row) => ({ venue: row.venue, ...tally(row.starts) }))
+    .sort((a, b) => b.totalStarts - a.totalStarts || a.venue.localeCompare(b.venue));
+}
+
 async function entryStarts(filter: { code?: string; slug?: string; horseKey?: string; name?: string; role?: "jockey" | "trainer" }): Promise<Start[]> {
   const entries = await rows<Record<string, unknown>[]>("entries", async () => {
     let query = supabase
@@ -138,8 +170,8 @@ async function entryStarts(filter: { code?: string; slug?: string; horseKey?: st
     if (filter.code) query = query.eq("code", filter.code);
     if (filter.slug) query = query.eq("slug", filter.slug);
     if (filter.horseKey) query = query.eq("horse_key", filter.horseKey);
-    if (filter.name && filter.role === "jockey") query = query.ilike("jockey_name", filter.name);
-    if (filter.name && filter.role === "trainer") query = query.ilike("trainer_name", filter.name);
+    if (filter.name && filter.role === "jockey") query = query.ilike("jockey_name", `%${filter.name.split(/\s+/).filter(Boolean).slice(-1)[0] ?? filter.name}%`);
+    if (filter.name && filter.role === "trainer") query = query.ilike("trainer_name", `%${filter.name.split(/\s+/).filter(Boolean).slice(-1)[0] ?? filter.name}%`);
     return query;
   });
   if (!entries?.length) return [];
@@ -182,9 +214,9 @@ async function entryStarts(filter: { code?: string; slug?: string; horseKey?: st
 async function historyStarts(role: "jockey" | "trainer" | "horse", name: string, code?: string): Promise<Start[]> {
   const people = role === "horse"
     ? null
-    : await rows<Record<string, unknown>[]>("history-people", async () =>
-        supabase.from("formfav_people").select("id,kind,name").eq("kind", role).ilike("name", name).limit(5),
-      );
+    : (await rows<Record<string, unknown>[]>("history-people", async () =>
+        supabase.from("formfav_people").select("id,kind,name").eq("kind", role).ilike("name", `%${name.split(/\s+/).filter(Boolean).slice(-1)[0] ?? name}%`).limit(40),
+      ))?.filter((row) => typeof row.name === "string" && personGroup(row.name) === personGroup(name)) ?? null;
   const horses = role === "horse"
     ? await rows<Record<string, unknown>[]>("history-horses", async () => {
         let query = supabase.from("formfav_horses").select("id,horse_name,code").ilike("horse_name", name).limit(5);
@@ -227,8 +259,8 @@ async function historyStarts(role: "jockey" | "trainer" | "horse", name: string,
       country: text(race.country, 8),
       raceNumber: Number.isInteger(Number(race.race_number)) ? Number(race.race_number) : null,
       horse,
-      jockey: null,
-      trainer: null,
+      jockey: role === "jockey" ? name : null,
+      trainer: role === "trainer" ? name : null,
       position,
       barrier: null,
       condition: null,
@@ -297,8 +329,8 @@ async function racingStarts(role: "jockey" | "trainer" | "horse" | "track", name
     const jockey = typeof runner.jockey_id === "string" ? personById.get(runner.jockey_id) ?? null : null;
     const trainer = typeof runner.trainer_id === "string" ? personById.get(runner.trainer_id) ?? null : null;
     if (role === "horse" && fold(horseName) !== fold(name)) continue;
-    if (role === "jockey" && (!jockey || fold(jockey) !== fold(name))) continue;
-    if (role === "trainer" && (!trainer || fold(trainer) !== fold(name))) continue;
+    if (role === "jockey" && (!jockey || personGroup(jockey) !== personGroup(name))) continue;
+    if (role === "trainer" && (!trainer || personGroup(trainer) !== personGroup(name))) continue;
     const unit = text(race.distance_unit, 12);
     const value = race.distance_value == null ? null : Number(race.distance_value);
     const distance = value != null && unit ? `${value} ${unit}` : null;
@@ -345,7 +377,7 @@ function personStarts(starts: Start[], name: string, role: "jockey" | "trainer",
     if (code && start.code !== code) return false;
     if (!inWindow(start.date, window)) return false;
     const who = role === "jockey" ? start.jockey : start.trainer;
-    return !!who && fold(who) === fold(name);
+    return !!who && personGroup(who) === personGroup(name);
   });
 }
 
@@ -378,7 +410,7 @@ export async function ownPerson(kind: "jockey" | "trainer", name: string, code?:
     ambiguous: false,
     bestCondition: ranked.length ? String(ranked[0].condition) : null,
     worstCondition: ranked.length > 1 ? String(ranked[ranked.length - 1].condition) : ranked.length ? String(ranked[0].condition) : null,
-    tracks: group(starts, (start) => start.track, "venue").slice(0, 40),
+    tracks: groupTracks(starts).slice(0, 40),
     conditions: conditions.length ? conditions.slice(0, 20) : [],
     recent: {
       totalStarts: starts.filter((start) => inWindow(start.date, 30)).length,

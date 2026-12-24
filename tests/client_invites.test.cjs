@@ -162,8 +162,11 @@ test("a client who is not a member can be invited by link, email, or text, and o
   assert.deepEqual(preview.data, {
     barnName: "Invite Barn",
     clientFirstName: "Pat",
+    clientName: "Pat",
     valid: true,
     alreadyAccepted: false,
+    expired: false,
+    status: "valid",
   });
   const emailed = await sb(cat, `/clients/${id}/invite`, { body: { channel: "email" } });
   assert.equal(emailed.status, 200, JSON.stringify(emailed.data));
@@ -211,9 +214,12 @@ test("a client who is not a member can be invited by link, email, or text, and o
   assert.equal(seen.data.alreadyAccepted, true);
   assert.equal(seen.data.valid, true);
   assert.equal(seen.data.clientFirstName, "Pat");
+  assert.equal(seen.data.clientName, "Pat");
+  assert.equal(seen.data.status, "used");
+  assert.equal(seen.data.expired, false);
   const missing = await call(null, "/api/public/client-invites/not-a-token");
   assert.equal(missing.status, 200);
-  assert.deepEqual(missing.data, { barnName: null, clientFirstName: null, valid: false, alreadyAccepted: false });
+  assert.deepEqual(missing.data, { barnName: null, clientFirstName: null, clientName: null, valid: false, alreadyAccepted: false, expired: false, status: "invalid" });
 });
 
 test("sign-in completion with the invite token links the client", async () => {
