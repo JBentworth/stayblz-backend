@@ -11,7 +11,7 @@ import { loadStableInvoices, addEvent, draftForClient } from "./collectionsStore
 import { deliverClientNotice } from "./barnAssistantSend";
 import { planAssistantTurn, SUGGESTED_PROMPTS, type AssistantIntent } from "./barnAssistantPlan";
 import { annaHelpCatalog, findAnnaArticle } from "./annaKnowledge";
-import { listSchedules, saveSchedule } from "./barnAssistantSchedules";
+import { executeScheduleRun, listSchedules, saveSchedule } from "./barnAssistantSchedules";
 import { aiConnection } from "./stayblzAiEngine";
 import { deliverInvoiceEmail } from "./invoiceEmail";
 import { billingPushSaved } from "./billing/alerts";
@@ -591,6 +591,13 @@ export async function confirmAssistantAction(stableId: string, userId: string, a
       billingPushSaved(sent.notify as never);
       const delivery = await deliverInvoiceEmail(sent.invoice);
       result = { invoice: sent.invoice, delivered: delivery.delivered, deliveryNote: delivery.deliveryNote };
+    } else if (kind === "run_schedule") {
+      const scheduleId = text(payload.scheduleId);
+      const runOn = text(payload.runOn);
+      if (!scheduleId || !/^\d{4}-\d{2}-\d{2}$/.test(runOn)) {
+        throw new BillingError(400, "bad_schedule_run", "That schedule run is missing its schedule or date.");
+      }
+      result = await executeScheduleRun(stableId, userId, scheduleId, runOn);
     } else if (kind === "send_nomination_reminders") {
       throw new BillingError(409, "not_ready", "That assistant action is not available yet.");
     } else if (kind === "save_schedule") {
