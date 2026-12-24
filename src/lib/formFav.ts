@@ -10,13 +10,14 @@
  * copied into the private formfav_archive and formfav_snapshots tables (lib/formFavArchive.ts) without another
  * FormFav call, and the races, entries and people in it are upserted. Tests never reach FormFav (see setFormFavFetch).
  */
+import { AsyncLocalStorage } from "node:async_hooks";
 import { noteFormFavResponse } from "./formFavArchive";
 import { aheadRace, attachAheadDetails, ENTRIES_AHEAD_RANGE_DAYS, entriesAheadToday, FORMFAV_FETCH_AHEAD_DAYS, mergeEntriesAhead } from "./entriesAhead";
 import { entriesAheadOn } from "./features";
 import { applyHrnMeetings, applyHrnRace, canonicalTrackName } from "./hrnRaceMoney";
 import { trackVenue } from "./formFavOwnStats";
 import { applyFormFavCardFields, attachStoredCardFields } from "./formFavCardFields";
-import { catalogMeetings, catalogRace, ownMeetings, racingRace, readSavedResponse, type SavedBody } from "./formFavSaved";
+import { catalogMeetings, catalogRace, clearSavedReadCache, ownMeetings, racingRace, readSavedResponse, savedMeetingsKey, savedMeetingsRange, type SavedBody } from "./formFavSaved";
 import { moneyAmount, presentRaceMoney, purseFromFormFav, resolveClaiming } from "./raceMoney";
 const API = "https://api.formfav.com/v1";
 const TIMEOUT_MS = 8000;
@@ -75,7 +76,9 @@ export function setFormFavFetch(fn: Fetcher | null) {
   fetchInflight.clear();
   fetchMarks.clear();
   dayHold.clear();
+  meetingsAnswer.clear();
   quotaUntil = 0;
+  clearSavedReadCache();
 }
 
 /** Drop the short FormFav answers. The last good meeting day is kept. */
@@ -83,6 +86,8 @@ export function clearFormFavReadCache() {
   cache.clear();
   inflight.clear();
   fetchInflight.clear();
+  meetingsAnswer.clear();
+  clearSavedReadCache();
 }
 
 /**
@@ -188,11 +193,42 @@ function outageReason(status: number): FormFavFailureReason {
   return "upstream";
 }
 
+const meetingsSavedHint = new AsyncLocalStorage<Map<string, SavedBody>>();
+
 async function savedBody(url: string): Promise<SavedBody | null> {
+  const hint = meetingsSavedHint.getStore();
+  if (hint && url.includes("/form/meetings")) {
+    try {
+      const parsed = new URL(url);
+      const key = savedMeetingsKey(parsed.searchParams.get("date") ?? "", parsed.searchParams.get("race_code") ?? "", parsed.searchParams.get("timezone") ?? "");
+      return hint.get(key) ?? null;
+    } catch {
+      return null;
+    }
+  }
   try {
     return await readSavedResponse(url);
   } catch {
     return null;
+  }
+}
+
+function sleep(ms: number) {
+  return new Promise<void>((resolve) => setTimeout(resolve, ms));
+}
+
+async function withBudget<T>(work: Promise<T>, ms: number, fallback: T): Promise<T> {
+  if (ms <= 0) return fallback;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      work,
+      new Promise<T>((resolve) => {
+        timer = setTimeout(() => resolve(fallback), ms);
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
   }
 }
 
@@ -457,11 +493,8 @@ export async function status() {
   return { enabled: !!formFavKey() && keyAnswer !== "refused" };
 }
 
-/** Meetings on a day for one race code; `timezone` decides which racing falls on `date`. */
-function meetingsOn(w: Where) {
-  // A day that's over doesn't change much any more; today and later can (scratchings, abandonments).
-  const past = w.date < new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
-  return call("/form/meetings", { date: w.date, race_code: w.raceCode, timezone: w.timezone }, past ? 60 * MIN : 5 * MIN, (b) => ({
+function shapeMeetingsBody(b: any) {
+  return {
     date: str(b?.date),
     raceCode: str(b?.raceType),
     meetings: list(b?.meetings, 300).map((m) => ({
@@ -486,7 +519,29 @@ function meetingsOn(w: Where) {
         }).fields,
       })),
     })),
-  }));
+  };
+}
+
+/** Meetings on a day for one race code; `timezone` decides which racing falls on `date`. */
+function meetingsOn(w: Where) {
+  // A day that's over doesn't change much any more; today and later can (scratchings, abandonments).
+  const past = w.date < new Date(Date.now() - 86_400_000).toISOString().slice(0, 10);
+  return call("/form/meetings", { date: w.date, race_code: w.raceCode, timezone: w.timezone }, past ? 60 * MIN : 5 * MIN, shapeMeetingsBody);
+}
+
+function savedMeetingsJob(job: Where) {
+  const saved = meetingsSavedHint.getStore()?.get(savedMeetingsKey(job.date, job.raceCode, job.timezone));
+  if (!saved) return null;
+  const shaped = shapeMeetingsBody(saved.body);
+  return {
+    date: shaped.date ?? job.date,
+    raceCode: shaped.raceCode ?? job.raceCode,
+    meetings: shaped.meetings,
+    saved: true as const,
+    stale: true,
+    savedAt: saved.savedAt,
+    source: saved.source,
+  };
 }
 
 /** Stayblz Data shows North American racing only, by New York or Los Angeles days. */
@@ -652,6 +707,7 @@ function ownJob(
 function heldCatalogJob(
   catalog: Awaited<ReturnType<typeof catalogMeetings>>,
   job: Where,
+  allowStale = false,
 ) {
   if (!catalog) return null;
   const rows = catalog.meetings.filter((meeting) => meeting.date === job.date && meeting.raceCode === job.raceCode && meeting.timezone === job.timezone);
@@ -659,8 +715,19 @@ function heldCatalogJob(
   const savedAt = rows.map((row) => row.savedAt).filter((value): value is string => !!value).sort()[0] ?? null;
   if (!savedAt) return null;
   const decision = storedDecision(urlFor("/form/meetings", { date: job.date, race_code: job.raceCode, timezone: job.timezone }), { savedAt, body: {} });
-  if (!decision.use) return null;
-  return { date: job.date, raceCode: job.raceCode, meetings: rows, saved: true as const, stale: decision.stale, savedAt };
+  if (!decision.use && !allowStale) return null;
+  return { date: job.date, raceCode: job.raceCode, meetings: rows, saved: true as const, stale: decision.stale || !decision.use, savedAt };
+}
+
+const MEETINGS_LIVE_WAIT_MS = 6_000;
+const MEETINGS_LIVE_WAIT_NO_FALLBACK_MS = 9_000;
+const MEETINGS_CATALOG_WAIT_MS = 3_000;
+const MEETINGS_ENRICH_WAIT_MS = 2_000;
+const MEETINGS_ANSWER_MS = 45_000;
+const meetingsAnswer = new Map<string, { at: number; value: unknown }>();
+
+function meetingsAnswerKey(q: MeetingsQuery) {
+  return [q.from, q.to, [...q.raceCodes].join(","), [...q.timezones].join(","), [...q.countries].join(",")].join("|");
 }
 
 function meetingsArePartial(
@@ -679,6 +746,8 @@ function meetingsArePartial(
 }
 
 export async function meetings(q: MeetingsQuery) {
+  const cached = process.env.NODE_ENV === "test" ? null : meetingsAnswer.get(meetingsAnswerKey(q));
+  if (cached && Date.now() - cached.at < MEETINGS_ANSWER_MS) return cached.value as Awaited<ReturnType<typeof finishMeetings>>;
   const jobs: Where[] = [];
   const utcToday = new Date().toISOString().slice(0, 10);
   const formFavThrough = new Date(Date.parse(`${utcToday}T12:00:00Z`) + FORMFAV_FETCH_AHEAD_DAYS * 86_400_000).toISOString().slice(0, 10);
@@ -688,34 +757,70 @@ export async function meetings(q: MeetingsQuery) {
     if (ahead && date > formFavThrough) continue;
     for (const raceCode of q.raceCodes) for (const timezone of q.timezones) jobs.push({ date, raceCode, timezone });
   }
-  const [own, catalogFirst] = await Promise.all([
-    ownMeetings(q).catch(() => null),
-    catalogMeetings(q).catch(() => null),
+  const [own, catalogFirst, savedRange] = await Promise.all([
+    withBudget(ownMeetings(q).catch(() => null), MEETINGS_CATALOG_WAIT_MS, null),
+    withBudget(catalogMeetings(q).catch(() => null), MEETINGS_CATALOG_WAIT_MS, null),
+    withBudget(savedMeetingsRange(q.from, q.to).catch(() => new Map<string, SavedBody>()), MEETINGS_CATALOG_WAIT_MS, new Map<string, SavedBody>()),
   ]);
+  return meetingsSavedHint.run(savedRange, () => finishMeetings(q, jobs, own, catalogFirst, ahead));
+}
+
+async function finishMeetings(
+  q: MeetingsQuery,
+  jobs: Where[],
+  own: Awaited<ReturnType<typeof ownMeetings>>,
+  catalogFirst: Awaited<ReturnType<typeof catalogMeetings>>,
+  ahead: boolean,
+) {
   const primaryZone = q.timezones[0] ?? "";
+  const hasFallback = !!(catalogFirst?.meetings.length || own?.meetings.length || (meetingsSavedHint.getStore()?.size ?? 0) > 0);
+  const liveWait = hasFallback ? MEETINGS_LIVE_WAIT_MS : MEETINGS_LIVE_WAIT_NO_FALLBACK_MS;
   // Every code and zone for these days starts together. A pool that waited on each call made one slow day block the next.
   // A Stayblz card or a stored catalog day is not sent to FormFav.
-  const settled = await Promise.all(
-    jobs.map((job) => {
-      const published = ownJob(own, job, primaryZone);
-      if (published) return Promise.resolve({ status: "fulfilled" as const, value: published, job });
-      const held = heldCatalogJob(catalogFirst, job);
-      if (held) return Promise.resolve({ status: "fulfilled" as const, value: held, job });
-      return meetingsOn(job).then(
-        (value) => ({ status: "fulfilled" as const, value, job }),
-        (reason) => {
-          // FormFav has no card for this day, code, or zone (404, 400, or 422). That is not a failed load.
-          if (reason instanceof FormFavError && (reason.status === 404 || reason.status === 400 || reason.status === 422)) {
-            return { status: "fulfilled" as const, value: { date: job.date, raceCode: job.raceCode, meetings: [] }, job };
-          }
-          return { status: "rejected" as const, reason, job };
-        },
-      );
-    }),
-  );
+  const pending = jobs.map((job) => {
+    const published = ownJob(own, job, primaryZone);
+    if (published) return Promise.resolve({ status: "fulfilled" as const, value: published, job });
+    const held = heldCatalogJob(catalogFirst, job);
+    if (held) return Promise.resolve({ status: "fulfilled" as const, value: held, job });
+    return meetingsOn(job).then(
+      (value) => ({ status: "fulfilled" as const, value, job }),
+      (reason) => {
+        // FormFav has no card for this day, code, or zone (404, 400, or 422). That is not a failed load.
+        if (reason instanceof FormFavError && (reason.status === 404 || reason.status === 400 || reason.status === 422)) {
+          return { status: "fulfilled" as const, value: { date: job.date, raceCode: job.raceCode, meetings: [] }, job };
+        }
+        return { status: "rejected" as const, reason, job };
+      },
+    );
+  });
+  const settled: Array<Awaited<(typeof pending)[number]>> = jobs.map((job) => ({
+    status: "rejected" as const,
+    reason: new FormFavError(503, "timeout"),
+    job,
+  }));
+  await Promise.race([
+    Promise.all(
+      pending.map((work, index) =>
+        work.then((row) => {
+          settled[index] = row;
+        }),
+      ),
+    ),
+    sleep(liveWait),
+  ]);
+  for (let index = 0; index < jobs.length; index++) {
+    if (settled[index]?.status === "fulfilled") continue;
+    const held = heldCatalogJob(catalogFirst, jobs[index], true);
+    if (held) {
+      settled[index] = { status: "fulfilled", value: held, job: jobs[index] };
+      continue;
+    }
+    const saved = savedMeetingsJob(jobs[index]);
+    if (saved) settled[index] = { status: "fulfilled", value: saved, job: jobs[index] };
+  }
   const failed = settled.filter((row) => row.status === "rejected");
   const outage = failed.filter((row) => row.reason instanceof FormFavError && row.reason.status === 503);
-  const catalog = outage.length ? catalogFirst ?? (await catalogMeetings(q).catch(() => null)) : null;
+  const catalog = outage.length ? catalogFirst ?? (await withBudget(catalogMeetings(q).catch(() => null), MEETINGS_CATALOG_WAIT_MS, null)) : null;
   const covered = new Set<string>();
   let memoryMeetings: HeldMeeting[] = [];
   let memoryAt: string | null = null;
@@ -740,7 +845,7 @@ export async function meetings(q: MeetingsQuery) {
         savedAt: times.sort()[0] ?? null,
         source: "memory",
         meetings: recovered,
-      }));
+      }), MEETINGS_ENRICH_WAIT_MS);
       return { ...merged, meetings: merged.meetings.filter((meeting) => q.raceCodes.includes(String(meeting.raceCode) as RaceCode)) };
     }
     memoryMeetings = recovered;
@@ -790,7 +895,20 @@ export async function meetings(q: MeetingsQuery) {
     if (row.status !== "fulfilled") continue;
     const stamp = row.value as { saved?: boolean; stale?: boolean; savedAt?: string | null };
     marks.push(stamp);
-    for (const meeting of row.value.meetings) pushMeeting(stamp.savedAt ? { ...meeting, savedAt: stamp.savedAt } : meeting, row.job.raceCode, row.job.date, row.job.timezone);
+    for (const meeting of row.value.meetings) {
+      const item = meeting as {
+        track: string | null;
+        slug: string | null;
+        country: string | null;
+        abandoned: boolean;
+        races: unknown[];
+        date?: string;
+        raceCode?: string;
+        timezone?: string;
+        savedAt?: string | null;
+      };
+      pushMeeting(stamp.savedAt ? { ...item, savedAt: stamp.savedAt } : item, row.job.raceCode, row.job.date, row.job.timezone);
+    }
   }
   for (const meeting of catalog?.meetings ?? []) {
     const key = jobKey({ date: meeting.date, raceCode: meeting.raceCode as RaceCode, timezone: meeting.timezone });
@@ -818,19 +936,27 @@ export async function meetings(q: MeetingsQuery) {
     if (live.length && live.every((row) => !row.value.saved && !row.value.stale)) rememberDay(date, q, byDate.get(date) ?? []);
   }
   const missed = outage.filter((row) => !covered.has(jobKey(row.job)) && !settled.some((item) => item.status === "fulfilled" && jobKey(item.job) === jobKey(row.job)));
-  const merged = await mergeEntriesAhead(await applyHrnMeetings({
+  const assembled = {
     from: q.from,
     to: q.to,
     partial: false,
     ...savedStamp(marks),
     meetings: out.map(({ firstStart: _first, ...meeting }) => meeting),
-  }));
+  };
+  const withMoney = await withBudget(applyHrnMeetings(assembled), MEETINGS_ENRICH_WAIT_MS, assembled);
+  const aheadWait = withMoney.meetings.length ? MEETINGS_ENRICH_WAIT_MS : 4_000;
+  const merged = await withBudget(mergeEntriesAhead(withMoney, aheadWait), aheadWait + 500, withMoney);
   const meetings = merged.meetings.filter((meeting) => {
     const country = meetingCountry(meeting.country);
     return !!country && q.countries.includes(country) && q.raceCodes.includes(String(meeting.raceCode) as RaceCode);
   }).map((meeting) => ({ ...meeting, country: meetingCountry(meeting.country) }));
   if (!meetings.length && jobs.length > 0 && failed.length === jobs.length) throw (failed[0] as { reason: unknown }).reason;
-  return { ...merged, meetings, partial: meetingsArePartial(failed, missed, meetings) };
+  const answer = { ...merged, meetings, partial: meetingsArePartial(failed, missed, meetings) };
+  if (process.env.NODE_ENV !== "test") {
+    meetingsAnswer.set(meetingsAnswerKey(q), { at: Date.now(), value: answer });
+    while (meetingsAnswer.size > 80) meetingsAnswer.delete(meetingsAnswer.keys().next().value as string);
+  }
+  return answer;
 }
 
 const raceParams = (w: RaceWhere): Params => ({ date: w.date, track: w.track, race: w.race, race_code: w.raceCode, country: w.country, timezone: w.timezone });

@@ -441,6 +441,21 @@ test('with the entries-ahead flag off, a date 20 days ahead and a range longer t
   assert.equal(calls.length, 0);
 });
 
+test('meetings: a hung FormFav lookup answers inside the live wait', async () => {
+  const previous = answers['/v1/form/meetings'];
+  answers['/v1/form/meetings'] = () => new Promise(() => undefined);
+  const started = Date.now();
+  const body = await json('/meetings?from=' + iso(-8) + '&race_codes=gallops&timezones=America/New_York', 503);
+  const elapsed = Date.now() - started;
+  answers['/v1/form/meetings'] = previous;
+  formFav.setFormFavFetch(async (url) => {
+    const u = new URL(url);
+    return (answers[decodeURIComponent(u.pathname)] ?? (() => reply(404, { detail: 'Not Found' })))(u);
+  });
+  assert.equal(body.error, "Stayblz Racing Data isn't available right now.");
+  assert.ok(elapsed < 12_000, 'hung meetings answered in ' + elapsed + 'ms');
+});
+
 test('race data leaves checking after a bounded startup probe', async () => {
   formFav.setFormFavFetch(async (url) => {
     const u = new URL(url);
