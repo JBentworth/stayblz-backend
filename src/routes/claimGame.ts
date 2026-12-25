@@ -34,6 +34,7 @@ import { gatherClaimValues } from "../lib/claimValueGather";
 import { forgetUserPrefix, rememberUser } from "../lib/userCache";
 import { claimGameTrackTrainersOn } from "../lib/features";
 import { loadTrackTrainers } from "../lib/claimGameTrackTrainers";
+import { enrichBoardTrainerMeta, loadTrainerCard, withStayblzTrainerMatches } from "../lib/claimGameTrainerCard";
 
 const router = Router();
 router.use(requireAuth);
@@ -170,7 +171,35 @@ router.get(
         res.status(400).json({ error: "Name the track.", code: "track_required" });
         return;
       }
-      res.json(await loadTrackTrainers(track));
+      res.json(await withStayblzTrainerMatches(await loadTrackTrainers(track)));
+    } catch (error) {
+      if (fail(error, res)) return;
+      throw error;
+    }
+  }),
+);
+
+router.get(
+  "/trainer-card",
+  asyncRoute(async (req, res) => {
+    try {
+      const user = me(req as AuthenticatedRequest);
+      assertUnlocked(await statusFor(user));
+      const trainer = String(req.query.trainer ?? "").replace(/\s+/g, " ").trim();
+      const track = String(req.query.track ?? "").replace(/\s+/g, " ").trim();
+      if (trainer.length < 2 || trainer.length > 160) {
+        res.status(400).json({ error: "Name the trainer.", code: "trainer_required" });
+        return;
+      }
+      if (track.length < 2 || track.length > 120) {
+        res.status(400).json({ error: "Name the track.", code: "track_required" });
+        return;
+      }
+      const started = Date.now();
+      const body = await loadTrainerCard(user.id, trainer, track);
+      res.set("Cache-Control", "private, no-store");
+      res.setHeader("Server-Timing", `claim-trainer-card;dur=${Date.now() - started}`);
+      res.json(body);
     } catch (error) {
       if (fail(error, res)) return;
       throw error;
@@ -189,7 +218,7 @@ router.get(
         return;
       }
       assertUnlocked(await statusFor(user));
-      res.json(await loadBoard(user.id, filters));
+      res.json(await enrichBoardTrainerMeta(await loadBoard(user.id, filters)));
     } catch (error) {
       if (fail(error, res)) return;
       throw error;

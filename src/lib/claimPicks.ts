@@ -19,6 +19,7 @@ import {
   type RulesSummary,
   type ScoutRules,
 } from "./claimGameScoutRules";
+import { enrichPicksTrainerMeta } from "./claimGameTrainerCard";
 import {
   datesInRange,
   nextActiveRacingDate,
@@ -90,6 +91,28 @@ export type ClaimPick = {
   risks: string[];
   matchType?: "exact" | "closest";
   missedRules?: string[];
+  trainerTrackStats?: {
+    starts: number;
+    wins: number;
+    places: number;
+    winPct: number | null;
+    itmPct: number | null;
+    claimingStarts: number;
+    claimingWins: number;
+    classDropStarts: number;
+  } | null;
+  trainerStayblzMatched?: boolean;
+  trainerStayblz?: {
+    matched: boolean;
+    userId: string | null;
+    profileId: string | null;
+    displayName: string | null;
+    handle: null;
+    profilePath: string | null;
+    messagePath: string | null;
+    chatStartPath: string | null;
+    canMessage: boolean;
+  } | null;
 };
 
 export type AnnotatedPick = ClaimPick & RelativeValue & {
@@ -707,6 +730,7 @@ export async function loadClaimPicks(userId: string, limit: number, rulesOverrid
   }
   const selected = selectClaimPicks(board.entries, board.briefs, board.today, limit, rules, window);
   const presented = presentSelectedPicks(selected, board.entries, board.briefs, board.overlay);
+  const enriched = await enrichPicksTrainerMeta(presented);
   const generatedAt = new Date().toISOString();
   const body: PicksBody = {
     window: selected.window,
@@ -719,7 +743,7 @@ export async function loadClaimPicks(userId: string, limit: number, rulesOverrid
     windowPoolSize: selected.windowPoolSize,
     generatedAt,
     updatedAt: generatedAt,
-    count: presented.picks.length,
+    count: enriched.picks.length,
     exactMatchCount: selected.exactMatchCount,
     totalEvaluated: selected.totalEvaluated,
     evaluatedDates: selected.evaluatedDates,
@@ -728,9 +752,9 @@ export async function loadClaimPicks(userId: string, limit: number, rulesOverrid
     todayPickCount: selected.todayPickCount,
     tomorrowPickCount: selected.tomorrowPickCount,
     weekPickCount: selected.weekPickCount,
-    emptyReason: presented.picks.length || presented.nearMisses.length ? null : board.entries.length ? EMPTY_NO_PICKS : EMPTY_COMPILING,
-    picks: presented.picks,
-    nearMisses: presented.nearMisses,
+    emptyReason: enriched.picks.length || enriched.nearMisses.length ? null : board.entries.length ? EMPTY_NO_PICKS : EMPTY_COMPILING,
+    picks: enriched.picks,
+    nearMisses: enriched.nearMisses,
     rulesSummary: selected.rulesSummary,
   };
   picksMemo.set(memoKey, { at: Date.now(), body });
