@@ -59,6 +59,7 @@ const aiJson = express.json({ limit: "8mb" });
 const st = (req: Request) => (req as StableRequest).stable;
 const me = (req: Request) => (req as StableRequest).user;
 const bodyOf = (req: Request) => (req.body && typeof req.body === "object" && !Buffer.isBuffer(req.body) ? (req.body as Record<string, unknown>) : {});
+const textParam = (value: unknown) => (typeof value === "string" ? value : "");
 
 function gate(req: Request, res: Response, next: () => void) {
   if (!featureOn("reproduction")) {
@@ -243,7 +244,7 @@ staff.get(
   "/cycles",
   asyncRoute(async (req, res) => {
     let q = supabase.from("repro_cycles").select("*").eq("stable_id", st(req).id);
-    const horseId = asUuid(req.query.memberHorseId);
+    const horseId = asUuid(textParam(req.query.memberHorseId));
     if (horseId) q = q.eq("member_horse_id", horseId);
     const { data, error } = await q.order("season_year", { ascending: false }).limit(300);
     if (error) return missingSchema(res, error) ? undefined : unavailable(res);
@@ -467,7 +468,7 @@ staff.get(
   "/checks",
   asyncRoute(async (req, res) => {
     let q = supabase.from("repro_mare_checks").select("*").eq("stable_id", st(req).id);
-    const horseId = asUuid(req.query.memberHorseId);
+    const horseId = asUuid(textParam(req.query.memberHorseId));
     if (horseId) q = q.eq("member_horse_id", horseId);
     const { data, error } = await q.order("checked_at", { ascending: false }).limit(300);
     if (error) return missingSchema(res, error) ? undefined : unavailable(res);
@@ -595,12 +596,14 @@ staff.post(
     if (!check.data) return notFound(res, "That check");
     const type = String(req.headers["content-type"] ?? "").split(";")[0].trim().toLowerCase();
     const looksRight = type === "image/jpeg" || type === "image/png" || type === "image/webp" ? REPRO_IMAGE_TYPES[type] : null;
-    const file = req.body as Buffer;
-    if (!looksRight || !Buffer.isBuffer(file) || !looksRight(file)) return res.status(415).json({ error: "Upload a JPG, PNG, or WebP ultrasound image." });
+    const file = req.body;
+    if (!Buffer.isBuffer(file) || !file.length) return res.status(400).json({ error: "That image couldn't be read." });
+    if (!looksRight || !looksRight(file)) return res.status(415).json({ error: "Upload a JPG, PNG, or WebP ultrasound image." });
+    const bytes = Buffer.from(file);
     const ext = type === "image/png" ? "png" : type === "image/webp" ? "webp" : "jpg";
     const path = `repro/${st(req).id}/${check.data.id}-${Date.now()}.${ext}`;
     try {
-      await communityStorage.upload(path, file, type);
+      await communityStorage.upload(path, bytes, type);
     } catch {
       return res.status(503).json({ error: "File storage is busy. Try again in a moment." });
     }
@@ -613,7 +616,7 @@ staff.post(
         path,
         file_name: `ultrasound.${ext}`,
         content_type: type,
-        size_bytes: file.length,
+        size_bytes: bytes.length,
         created_by: me(req).id,
       })
       .select("*")
@@ -768,8 +771,8 @@ staff.get(
   "/reminders",
   asyncRoute(async (req, res) => {
     let q = supabase.from("repro_reminders").select("*").eq("stable_id", st(req).id);
-    if (typeof req.query.status === "string") q = q.eq("status", req.query.status);
-    const horseId = asUuid(req.query.memberHorseId);
+    if (typeof req.query.status === "string") q = q.eq("status", textParam(req.query.status));
+    const horseId = asUuid(textParam(req.query.memberHorseId));
     if (horseId) q = q.eq("member_horse_id", horseId);
     const { data, error } = await q.order("due_at", { ascending: true }).limit(300);
     if (error) return missingSchema(res, error) ? undefined : unavailable(res);
@@ -908,7 +911,7 @@ staff.get(
   "/pregnancies",
   asyncRoute(async (req, res) => {
     let q = supabase.from("repro_pregnancies").select("*").eq("stable_id", st(req).id);
-    if (typeof req.query.status === "string") q = q.eq("status", req.query.status);
+    if (typeof req.query.status === "string") q = q.eq("status", textParam(req.query.status));
     const { data, error } = await q.order("expected_foaling_date", { ascending: true }).limit(300);
     if (error) return missingSchema(res, error) ? undefined : unavailable(res);
     res.json({ pregnancies: (data ?? []).map((row) => pregnancyOut(row as Record<string, unknown>)) });
@@ -1163,7 +1166,7 @@ staff.get(
   "/shares",
   asyncRoute(async (req, res) => {
     let q = supabase.from("repro_client_shares").select("*").eq("stable_id", st(req).id);
-    const horseId = asUuid(req.query.memberHorseId);
+    const horseId = asUuid(textParam(req.query.memberHorseId));
     if (horseId) q = q.eq("member_horse_id", horseId);
     const { data, error } = await q.order("created_at", { ascending: false }).limit(200);
     if (error) return missingSchema(res, error) ? undefined : unavailable(res);
@@ -1282,7 +1285,7 @@ async function loadActiveShare(token: string) {
 publicShare.get(
   "/:token",
   asyncRoute(async (req, res) => {
-    const loaded = await loadActiveShare(String(req.params.token ?? ""));
+    const loaded = await loadActiveShare(textParam(req.params.token));
     if ("error" in loaded) {
       if (loaded.error === "schema") return missingSchema(res, { code: "42P01" });
       if (loaded.error === "unavailable") return unavailable(res);
@@ -1378,14 +1381,14 @@ publicShare.get(
 publicShare.get(
   "/:token/media/:mediaId",
   asyncRoute(async (req, res) => {
-    const loaded = await loadActiveShare(String(req.params.token ?? ""));
+    const loaded = await loadActiveShare(textParam(req.params.token));
     if ("error" in loaded) {
       if (loaded.error === "schema") return missingSchema(res, { code: "42P01" });
       if (loaded.error === "unavailable") return unavailable(res);
       return notFound(res, "That image");
     }
     const share = loaded.data as Record<string, unknown>;
-    const mediaId = String(req.params.mediaId ?? "");
+    const mediaId = textParam(req.params.mediaId);
     const included = Array.isArray(share.included_media_ids) ? (share.included_media_ids as string[]) : [];
     if (!isUuid(mediaId) || !included.includes(mediaId)) return notFound(res, "That image");
     const { data, error } = await supabase
