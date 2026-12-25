@@ -705,6 +705,7 @@ export async function loadClaimPicks(userId: string, limit: number, rulesOverrid
     console.log(`[claim-game] picks cache=hit ${Date.now() - started}ms count=${cached.body.count}`);
     return cached.body;
   }
+  await new Promise<void>((resolve) => setImmediate(resolve));
   const selected = selectClaimPicks(board.entries, board.briefs, board.today, limit, rules, window);
   const presented = presentSelectedPicks(selected, board.entries, board.briefs, board.overlay);
   const generatedAt = new Date().toISOString();

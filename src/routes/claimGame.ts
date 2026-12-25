@@ -55,8 +55,10 @@ router.get(
   "/status",
   asyncRoute(async (req, res) => {
     const user = me(req as AuthenticatedRequest);
+    const started = Date.now();
     const status = await statusFor(user);
     res.set("Cache-Control", "private, no-store");
+    res.set("Server-Timing", `claim-status;dur=${Date.now() - started}`);
     res.json(publicStatus(status));
   }),
 );
@@ -86,8 +88,17 @@ router.get(
   asyncRoute(async (req, res) => {
     try {
       const user = me(req as AuthenticatedRequest);
-      assertUnlocked(await loadStatus(user.id, user));
-      res.json(await loadPreferences(user.id));
+      const started = Date.now();
+      const statusPending = statusFor(user);
+      const prefsPending = loadPreferences(user.id).then(
+        (body) => ({ ok: true as const, body }),
+        (error: unknown) => ({ ok: false as const, error }),
+      );
+      assertUnlocked(await statusPending);
+      const prefs = await prefsPending;
+      if (!prefs.ok) throw prefs.error;
+      res.set("Server-Timing", `claim-preferences;dur=${Date.now() - started}`);
+      res.json(prefs.body);
     } catch (error) {
       if (fail(error, res)) return;
       throw error;

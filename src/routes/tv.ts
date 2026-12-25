@@ -44,6 +44,7 @@ router.get(
   "/status",
   asyncRoute(async (req, res) => {
     const user = (req as AuthenticatedRequest).user;
+    const started = Date.now();
     const body = await rememberUser(user.id, `tv-status:${user.role}`, async () => {
       const featured = tvSettings();
       const [access, yt] = await Promise.all([featureAccess(user, "tv.watch"), youtubeStatus()]);
@@ -73,6 +74,7 @@ router.get(
         latest: yt.latest,
       };
     });
+    res.set("Server-Timing", `tv-status;dur=${Date.now() - started}`);
     res.json(body);
   }),
 );
