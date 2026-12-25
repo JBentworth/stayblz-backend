@@ -2360,6 +2360,53 @@ async function readActions(userId: string) {
   return cachedClaimRead(actionCache, actionInflight, userId, () => loadBoardActions(userId));
 }
 
+type PresentedBoard = Awaited<ReturnType<typeof presentBoard>>;
+const presentedCache = new Map<string, { at: number; boardAt: number; overlay: number; body: PresentedBoard }>();
+const PRESENTED_TTL_MS = 20_000;
+
+function presentedCacheOn() {
+  return process.env.NODE_ENV !== "test" || process.env.CLAIM_BOARD_CACHE === "on";
+}
+
+function presentedKey(userId: string, filters: BoardFilters) {
+  return `${userId}|${JSON.stringify(filters)}`;
+}
+
+function readPresentedBoard(userId: string, filters: BoardFilters, boardAt: number) {
+  if (!presentedCacheOn()) return null;
+  const hit = presentedCache.get(presentedKey(userId, filters));
+  if (!hit) return null;
+  if (hit.boardAt !== boardAt || hit.overlay !== claimOverlayGeneration(userId)) return null;
+  if (Date.now() - hit.at > PRESENTED_TTL_MS) return null;
+  const generatedAt = new Date().toISOString();
+  return { ...hit.body, generatedAt, updatedAt: generatedAt };
+}
+
+function keepPresentedBoard(userId: string, filters: BoardFilters, boardAt: number, body: PresentedBoard) {
+  if (!presentedCacheOn()) return;
+  presentedCache.set(presentedKey(userId, filters), {
+    at: Date.now(),
+    boardAt,
+    overlay: claimOverlayGeneration(userId),
+    body,
+  });
+  while (presentedCache.size > 200) {
+    const oldest = presentedCache.keys().next().value;
+    if (oldest === undefined) break;
+    presentedCache.delete(oldest);
+  }
+}
+
+function forgetPresentedBoards(userId?: string) {
+  if (!userId) {
+    presentedCache.clear();
+    return;
+  }
+  for (const key of [...presentedCache.keys()]) {
+    if (key.startsWith(`${userId}|`)) presentedCache.delete(key);
+  }
+}
+
 async function loadBoardOverlay(userId: string, today: string, through: string) {
   const [briefsResult, watchResult, actions] = await Promise.all([
     readBriefs(today, through),
@@ -2389,6 +2436,7 @@ export function forgetClaimMemberOverlay(userId: string) {
   actionCache.delete(userId);
   actionInflight.delete(userId);
   overlayGeneration.set(userId, (overlayGeneration.get(userId) ?? 0) + 1);
+  forgetPresentedBoards(userId);
   dropClaimPicks?.(userId);
 }
 
@@ -2397,6 +2445,7 @@ export function forgetClaimBriefs() {
   briefInflight.clear();
   boardCache.clear();
   boardInflight.clear();
+  forgetPresentedBoards();
 }
 
 export function clearClaimBoardCache() {
@@ -2410,6 +2459,7 @@ export function clearClaimBoardCache() {
   postedWarm = null;
   postedRaceMax.clear();
   overlayGeneration.clear();
+  forgetPresentedBoards();
   forgetStoredRunnerFacts();
 }
 
@@ -2571,14 +2621,25 @@ async function loadPresentedEntries(userId: string, days: number) {
 export async function loadBoard(userId: string, filters: BoardFilters) {
   const today = utahToday();
   const through = addDays(today, filters.days);
-  if (peekSharedBoard(today, through, filters.reportId) && postedWindowReady(today, through)) void warmPostedResults(today, through);
+  const peeked = peekSharedBoard(today, through, filters.reportId);
+  if (peeked) {
+    const cached = readPresentedBoard(userId, filters, peeked.at);
+    if (cached) {
+      void warmPostedResults(today, through);
+      return cached;
+    }
+  }
+  // A warm shared board answers without waiting on the posted-result refresh.
+  if (peeked) void warmPostedResults(today, through);
   else await warmPostedResults(today, through);
   const [shared, overlay] = await Promise.all([
     sharedBoard(userId, filters, today, through),
     loadBoardOverlay(userId, today, through),
   ]);
   const windowed = shared.entries.filter((entry) => entry.raceDate <= through && startStillUpcoming(entry));
-  return presentBoard(userId, filters, windowed, shared.reportOnly, overlay.briefsResult, overlay.watchResult, overlay.actions, today, through);
+  const body = await presentBoard(userId, filters, windowed, shared.reportOnly, overlay.briefsResult, overlay.watchResult, overlay.actions, today, through);
+  keepPresentedBoard(userId, filters, shared.at, body);
+  return body;
 }
 
 /** The same presented board entries the Claim Game board already builds, for the weekly picks. */

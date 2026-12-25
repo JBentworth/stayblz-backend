@@ -198,7 +198,33 @@ function scoreRow(row: Row, ask: ReturnType<typeof parseAsk>): Scored | null {
 const SEARCH_COLS =
   "hip_id,registered_name,title,sire,dam,damsire,sex,foaling_year,sale_name,sale_date,hip,consignor,source,family_names,identity_text,family_text,horse_id";
 
+const CATALOG_MEMO_MS = 5 * 60_000;
+const CATALOG_EMPTY_MS = 30_000;
+const catalogMemo = new Map<string, { at: number; value: CatalogSearch }>();
+let catalogSearchEmpty: { at: number; empty: boolean } | null = null;
+const suggestBuckets = new Map<string, { at: number; names: string[] }>();
+
+function catalogMemoOn() {
+  return process.env.NODE_ENV !== "test" || process.env.FRESH_CACHE === "on";
+}
+
+function catalogMemoKey(fields: { q: string; name: string; sire: string; dam: string; year: number | null; breed: string }) {
+  return JSON.stringify(fields);
+}
+
+/** Production catalog search rows are empty. Skip the ilike scans until a row appears. */
+async function catalogSearchReady(): Promise<boolean> {
+  const now = Date.now();
+  if (catalogSearchEmpty && now - catalogSearchEmpty.at < CATALOG_EMPTY_MS) return !catalogSearchEmpty.empty;
+  const probe = await supabase.from("auction_catalog_search").select("hip_id").limit(1);
+  if (probe.error) return true;
+  const empty = !probe.data?.length;
+  catalogSearchEmpty = { at: now, empty };
+  return !empty;
+}
+
 async function candidates(ask: ReturnType<typeof parseAsk>, extra: string[] = []): Promise<Row[]> {
+  if (!(await catalogSearchReady())) return [];
   const found = new Map<string, Row>();
   const take = (data: Row[] | null) => {
     for (const row of data ?? []) found.set(row.hip_id, row);
@@ -238,6 +264,23 @@ export async function searchCatalog(raw: string | CatalogFields): Promise<Catalo
   const fields: Required<Omit<CatalogFields, "year">> & { year: number | null } = typeof raw === "string"
     ? { q: clip(raw), name: "", sire: "", dam: "", year: null, breed: "" }
     : { q: clip(raw.q), name: clip(raw.name), sire: clip(raw.sire), dam: clip(raw.dam), year: raw.year ?? null, breed: auctionBreed(raw.breed) ?? "" };
+  const key = catalogMemoKey(fields);
+  if (catalogMemoOn()) {
+    const hit = catalogMemo.get(key);
+    if (hit && Date.now() - hit.at < CATALOG_MEMO_MS) return hit.value;
+  }
+  const value = await searchCatalogNow(fields);
+  if (catalogMemoOn()) {
+    catalogMemo.set(key, { at: Date.now(), value });
+    if (catalogMemo.size > 400) {
+      const oldest = catalogMemo.keys().next().value;
+      if (oldest !== undefined) catalogMemo.delete(oldest);
+    }
+  }
+  return value;
+}
+
+async function searchCatalogNow(fields: Required<Omit<CatalogFields, "year">> & { year: number | null }): Promise<CatalogSearch> {
   const shown = fields.q || fields.name || [fields.sire, fields.dam].filter(Boolean).join(" x ");
   const searchable = [fields.q, fields.name, fields.sire, fields.dam].some((part) => normalizeQuery(part).length >= 2);
   if (!searchable) return { q: shown, results: [], suggestions: [], resolveStatus: "off" };
@@ -254,7 +297,11 @@ export async function searchCatalog(raw: string | CatalogFields): Promise<Catalo
   if (fields.sire) ask.sire = normalizeQuery(fields.sire);
   if (fields.dam) ask.dam = normalizeQuery(fields.dam);
   const quarter = fields.breed === "TB" ? Promise.resolve({ hits: [] as QhSearchHit[], conflict: null }) : searchQhCatalog(fields);
-  const indexed = featureOn("catalogLookup") ? await indexedRows(fields, ask.hip) : [];
+  const extra = [fields.name, fields.sire, fields.dam].flatMap((part) => normalizeQuery(part).split(" ")).filter((token) => token.length >= 3);
+  // Miss-path reads start beside the hip index. An exact index hit still ignores them.
+  const indexedWait = featureOn("catalogLookup") ? indexedRows(fields, ask.hip) : Promise.resolve([] as ScoredIndex[]);
+  const missWait = Promise.all([candidates(ask, extra).catch(() => null), onlineHits(fields), quarter, qhFoalsOf(parent)]);
+  const indexed = await indexedWait;
   if (featureOn("catalogLookup") && !resolveOnRequest()) {
     const asked = fields.name || (!fields.sire && !fields.dam ? fields.q : "");
     const exact = indexResults(indexed, { ...fields, name: asked }).filter((hit) => hit.identity === "exact");
@@ -265,8 +312,7 @@ export async function searchCatalog(raw: string | CatalogFields): Promise<Catalo
       return { q: shown, results: merged, suggestions: [], resolveStatus: "ready" };
     }
   }
-  const extra = [fields.name, fields.sire, fields.dam].flatMap((part) => normalizeQuery(part).split(" ")).filter((token) => token.length >= 3);
-  const [rows, online, qh, foals] = await Promise.all([candidates(ask, extra).catch(() => null), onlineHits(fields), quarter, qhFoalsOf(parent)]);
+  const [rows, online, qh, foals] = await missWait;
   if (!rows) return { q: shown, results: [], suggestions: [], resolveStatus: "off" };
   const ranked = rows
     .filter((row) => !isQhHouse(row.source))
@@ -549,18 +595,27 @@ export async function suggestNames(raw: string): Promise<string[]> {
   const letter = q[0] ?? "";
   const like = `${letter}%`;
   const names: string[] = [];
-  const [horses, stallions, pages] = await Promise.all([
-    supabase.from("racing_horses").select("name").ilike("name", like).limit(80),
-    supabase.from("stallions").select("name").ilike("name", like).limit(80),
-    Promise.all(
-      ["registered_name", "sire", "dam", "title"].map((column) =>
-        supabase.from("auction_catalog_search").select("registered_name,sire,dam,title").ilike(column, like).limit(40),
-      ),
-    ),
-  ]);
-  for (const row of horses.data ?? []) names.push(row.name);
-  for (const row of stallions.data ?? []) names.push(row.name);
-  for (const page of pages) for (const row of page.data ?? []) names.push(row.registered_name, row.sire, row.dam, row.title);
+  const cached = catalogMemoOn() ? suggestBuckets.get(letter) : undefined;
+  if (cached && Date.now() - cached.at < CATALOG_MEMO_MS) {
+    names.push(...cached.names);
+  } else {
+    const catalogPages = (await catalogSearchReady())
+      ? Promise.all(
+          ["registered_name", "sire", "dam", "title"].map((column) =>
+            supabase.from("auction_catalog_search").select("registered_name,sire,dam,title").ilike(column, like).limit(40),
+          ),
+        )
+      : Promise.resolve([]);
+    const [horses, stallions, pages] = await Promise.all([
+      supabase.from("racing_horses").select("name").ilike("name", like).limit(80),
+      supabase.from("stallions").select("name").ilike("name", like).limit(80),
+      catalogPages,
+    ]);
+    for (const row of horses.data ?? []) names.push(row.name);
+    for (const row of stallions.data ?? []) names.push(row.name);
+    for (const page of pages) for (const row of page.data ?? []) names.push(row.registered_name, row.sire, row.dam, row.title);
+    if (catalogMemoOn()) suggestBuckets.set(letter, { at: Date.now(), names: [...names] });
+  }
   const best = new Map<string, { name: string; score: number }>();
   for (const name of names) {
     const clean = name?.trim();

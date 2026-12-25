@@ -4,7 +4,7 @@ import { indexedMeetings, indexStatus, type Meeting, type Race } from '../lib/fo
 import { BREEDS, dateRange } from '../lib/racingInput';
 import { instantUtc, postTimeUtc, trackTimeZone } from '../lib/raceTime';
 import { remember } from '../lib/freshCache';
-import { runAsBackground } from '../lib/dbGate';
+import { runAsBackground, withDatabaseDeadline } from '../lib/dbGate';
 import { supabase } from '../lib/supabase';
 import { asyncRoute } from '../middleware/asyncRoute';
 import { authLimit } from '../middleware/authLimits';
@@ -565,21 +565,26 @@ for (const [path, fn, what] of [
     }
   });
 router.get('/racing/search', async (req, res) => {
+  const started = Date.now();
   const q = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 60) : '';
   try {
-    const data = await remember(`racing-search:${q.toLowerCase()}`, { ttlMs: 50_000, staleMs: 60_000, timeoutMs: 12_000 }, async () => {
-      const found = await loadRpc('racing_search', { p_query: q });
-      const body: Record<string, unknown> =
-        found && typeof found === 'object' ? { ...(found as Record<string, unknown>) } : { horses: [], people: [], tracks: [] };
-      const horses = Array.isArray(body.horses) ? body.horses : [];
-      if (featureOn('auctionArchive') && horses.length < 2) {
-        const catalog = await searchCatalog(q);
-        body.catalog = catalog.results;
-        body.suggestions = horses.length === 0 && catalog.results.length === 0 ? catalog.suggestions : [];
-      }
-      return body;
+    const data = await remember(`racing-search:${q.toLowerCase()}`, { ttlMs: 5 * 60_000, staleMs: 15 * 60_000, timeoutMs: 4_000 }, async () => {
+      return withDatabaseDeadline(3_500, async () => {
+        const catalogWait = featureOn('auctionArchive') && q.length >= 2 ? searchCatalog(q) : null;
+        const found = await loadRpc('racing_search', { p_query: q });
+        const body: Record<string, unknown> =
+          found && typeof found === 'object' ? { ...(found as Record<string, unknown>) } : { horses: [], people: [], tracks: [] };
+        const horses = Array.isArray(body.horses) ? body.horses : [];
+        if (catalogWait && horses.length < 2) {
+          const catalog = await catalogWait;
+          body.catalog = catalog.results;
+          body.suggestions = horses.length === 0 && catalog.results.length === 0 ? catalog.suggestions : [];
+        }
+        return body;
+      });
     });
-    res.set('Cache-Control', 'public, max-age=30, stale-while-revalidate=60');
+    res.set('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
+    res.set('Server-Timing', `racing-search;dur=${Date.now() - started}`);
     res.json(data);
   } catch {
     unavailable(res);
