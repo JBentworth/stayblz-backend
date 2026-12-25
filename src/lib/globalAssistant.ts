@@ -37,6 +37,7 @@ import { formatRaceDate, lookupHorseRace } from "./globalAssistantRacing";
 import { loadAssistantAccountContext, type AssistantAccountContext } from "./globalAssistantContext";
 import {
   fallbackAssistantReply,
+  formatAssistantText,
   globalAssistantModelMessages,
   groundedAccountAnswer,
   sanitizeAssistantReply,
@@ -230,7 +231,7 @@ async function loadThreadTurns(userId: string, threadId: string | null): Promise
     missing(messages.error);
     return [];
   }
-  return historyFromStoredTurns(((messages.data ?? []) as Row[]).map((row) => ({ role: String(row.role), body: text(row.body, 4000) })));
+  return historyFromStoredTurns(((messages.data ?? []) as Row[]).map((row) => ({ role: String(row.role), body: formatAssistantText(String(row.body ?? ""), 4000) })));
 }
 
 async function ensureThread(userId: string, threadId: string | null, route: string, ready: boolean) {
@@ -495,9 +496,18 @@ export async function loadProactiveAssistant(user: User, stableId: string | null
   return rememberUser(user.id, `assistant-proactive:${stableId ?? ""}`, () => proactiveAssistant(user, stableId), PROACTIVE_TTL_MS);
 }
 
-function modeledReply(raw: string, spoken: string, context: AssistantAccountContext) {
-  const parsed = JSON.parse(raw) as Record<string, unknown>;
-  const reply = sanitizeAssistantReply(text(parsed.reply, 4000), spoken, context);
+function unwrapModelText(raw: string) {
+  const trimmed = raw.trim();
+  const whole = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+  if (whole) return whole[1].trim();
+  const inner = trimmed.match(/```(?:json)?\s*([\s\S]*?)\s*```/i);
+  if (inner) return inner[1].trim();
+  return trimmed;
+}
+
+function modeledFromParsed(parsed: Record<string, unknown>, spoken: string, context: AssistantAccountContext) {
+  const replySource = typeof parsed.reply === "string" || typeof parsed.reply === "number" ? String(parsed.reply) : "";
+  const reply = sanitizeAssistantReply(formatAssistantText(replySource, 4000), spoken, context);
   if (!reply) return null;
   const chips = Array.isArray(parsed.chips)
     ? parsed.chips
@@ -522,7 +532,60 @@ function modeledReply(raw: string, spoken: string, context: AssistantAccountCont
   };
 }
 
-async function callGlobalModel(input: {
+export function modeledReply(raw: string, spoken: string, context: AssistantAccountContext) {
+  const unwrapped = unwrapModelText(raw);
+  if (!unwrapped) return null;
+  try {
+    const parsed = JSON.parse(unwrapped) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      const reply = sanitizeAssistantReply(formatAssistantText(unwrapped, 4000), spoken, context);
+      return reply ? { reply, navigateTo: null, highlight: null, chips: [], unanswered: false } : null;
+    }
+    return modeledFromParsed(parsed as Record<string, unknown>, spoken, context);
+  } catch {
+    const reply = sanitizeAssistantReply(formatAssistantText(unwrapped, 4000), spoken, context);
+    if (!reply) return null;
+    return {
+      reply,
+      navigateTo: null,
+      highlight: null,
+      chips: [],
+      unanswered: false,
+    };
+  }
+}
+
+type ModelCallFailure = {
+  errorType: "timeout" | "non-2xx" | "json-parse" | "empty" | "network";
+  status?: number;
+  retryable: boolean;
+};
+
+function providerHostname(baseUrl: string) {
+  try {
+    return new URL(baseUrl).hostname || "unknown";
+  } catch {
+    return "unknown";
+  }
+}
+
+function logModelFailure(
+  level: "warn" | "error",
+  failure: ModelCallFailure,
+  host: string,
+  model: string,
+) {
+  const status = failure.status != null ? ` status=${failure.status}` : "";
+  const line = `[global-assistant] model ${failure.errorType}${status} host=${host} model=${model}`;
+  if (level === "error") console.error(line);
+  else console.warn(line);
+}
+
+function isRetryableStatus(status: number) {
+  return status === 429 || status >= 500;
+}
+
+async function callGlobalModelOnce(input: {
   message: string;
   spoken: string;
   route: string;
@@ -531,27 +594,30 @@ async function callGlobalModel(input: {
   knowledge: { title: string; body: string }[];
   context: AssistantAccountContext;
   stream?: AssistantChatStream;
-}) {
-  if (process.env.NODE_ENV === "test" && process.env.GLOBAL_ASSISTANT_AI_IN_TESTS !== "1") return null;
-  const connection = aiConnection();
-  if (!connection) return null;
+  connection: { apiKey: string; baseUrl: string; model: string };
+}): Promise<{ reply: ReturnType<typeof modeledReply>; failure: ModelCallFailure | null; emitted: boolean }> {
   const streaming = !!input.stream?.onDelta;
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), streaming ? 20_000 : 12_000);
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort();
+  }, streaming ? 20_000 : 12_000);
   const onParentAbort = () => controller.abort();
   input.stream?.signal?.addEventListener("abort", onParentAbort, { once: true });
+  let emitted = false;
   try {
     throwIfAborted(input.stream?.signal);
-    const response = await fetch(`${connection.baseUrl}/chat/completions`, {
+    const response = await fetch(`${input.connection.baseUrl}/chat/completions`, {
       method: "POST",
       signal: controller.signal,
       headers: {
-        Authorization: `Bearer ${connection.apiKey}`,
+        Authorization: `Bearer ${input.connection.apiKey}`,
         "Content-Type": "application/json",
         "User-Agent": "StayblzGlobalAssistant/1.0",
       },
       body: JSON.stringify({
-        model: connection.model,
+        model: input.connection.model,
         temperature: 0.2,
         response_format: { type: "json_object" },
         ...(streaming ? { stream: true } : {}),
@@ -566,32 +632,84 @@ async function callGlobalModel(input: {
         }),
       }),
     });
-    if (!response.ok) return null;
-    let raw = "";
-    if (streaming) {
-      let emitted = "";
-      raw = await readChatCompletionStream(
-        response,
-        (full) => {
-          const next = nextReplyDelta(full, emitted);
-          emitted = next.emitted;
-          if (next.delta) input.stream?.onDelta?.(next.delta);
-        },
-        input.stream?.signal,
-      );
-    } else {
-      const body = (await response.json()) as { choices?: { message?: { content?: string } }[] };
-      raw = body.choices?.[0]?.message?.content ?? "";
+    if (!response.ok) {
+      return {
+        reply: null,
+        failure: { errorType: "non-2xx", status: response.status, retryable: isRetryableStatus(response.status) },
+        emitted,
+      };
     }
-    if (!raw) return null;
-    return modeledReply(raw, input.spoken, input.context);
+    let raw = "";
+    try {
+      if (streaming) {
+        let seen = "";
+        raw = await readChatCompletionStream(
+          response,
+          (full) => {
+            const next = nextReplyDelta(full, seen);
+            seen = next.emitted;
+            if (next.delta) {
+              emitted = true;
+              input.stream?.onDelta?.(next.delta);
+            }
+          },
+          input.stream?.signal,
+        );
+      } else {
+        const body = (await response.json()) as { choices?: { message?: { content?: string } }[] };
+        raw = body.choices?.[0]?.message?.content ?? "";
+      }
+    } catch (error) {
+      if (input.stream?.signal?.aborted || isAssistantStreamAborted(error)) throw error;
+      if (timedOut || (error instanceof Error && error.name === "AbortError")) {
+        return { reply: null, failure: { errorType: "timeout", retryable: true }, emitted };
+      }
+      return { reply: null, failure: { errorType: "json-parse", retryable: false }, emitted };
+    }
+    if (!raw) return { reply: null, failure: { errorType: "empty", retryable: false }, emitted };
+    const modeled = modeledReply(raw, input.spoken, input.context);
+    if (!modeled) return { reply: null, failure: { errorType: "empty", retryable: false }, emitted };
+    return { reply: modeled, failure: null, emitted };
   } catch (error) {
     if (input.stream?.signal?.aborted || isAssistantStreamAborted(error)) throw new AssistantStreamAborted();
-    return null;
+    if (timedOut || (error instanceof Error && error.name === "AbortError")) {
+      return { reply: null, failure: { errorType: "timeout", retryable: true }, emitted };
+    }
+    return { reply: null, failure: { errorType: "network", retryable: true }, emitted };
   } finally {
     clearTimeout(timer);
     input.stream?.signal?.removeEventListener("abort", onParentAbort);
   }
+}
+
+async function callGlobalModel(input: {
+  message: string;
+  spoken: string;
+  route: string;
+  pageContext: unknown;
+  history: AssistantChatTurn[];
+  knowledge: { title: string; body: string }[];
+  context: AssistantAccountContext;
+  stream?: AssistantChatStream;
+}) {
+  if (process.env.NODE_ENV === "test" && process.env.GLOBAL_ASSISTANT_AI_IN_TESTS !== "1") return null;
+  const connection = aiConnection();
+  if (!connection) {
+    console.warn("[global-assistant] model empty host=none model=none");
+    return null;
+  }
+  const host = providerHostname(connection.baseUrl);
+  const first = await callGlobalModelOnce({ ...input, connection });
+  if (first.reply) return first.reply;
+  if (first.failure) logModelFailure("warn", first.failure, host, connection.model);
+  if (first.failure?.retryable && !first.emitted) {
+    const second = await callGlobalModelOnce({ ...input, connection });
+    if (second.reply) return second.reply;
+    if (second.failure) logModelFailure("error", second.failure, host, connection.model);
+    return null;
+  }
+  if (first.failure) logModelFailure("error", first.failure, host, connection.model);
+  return null;
 }
 
 async function annaTurn(input: {
