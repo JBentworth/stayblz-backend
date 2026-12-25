@@ -556,13 +556,23 @@ router.post(
   authLimit("session-address", 1200, 60_000),
   authLimit("session", 60, 60_000, sessionKey),
   asyncRoute(async (req, res) => {
+    const started = Date.now();
     res.setHeader("Cache-Control", "no-store");
+    const timed = () => res.setHeader("Server-Timing", `auth-session;dur=${Date.now() - started}`);
     if (accessToken(req)) {
       const checked = await checkSession(req, true);
-      if (checked.ok) return void res.json({ user: checked.user, passSeconds: passSecondsLeft(accessToken(req)) });
-      if (checked.status !== 401) return void res.status(checked.status).json(checked.body);
+      if (checked.ok) {
+        timed();
+        return void res.json({ user: checked.user, passSeconds: passSecondsLeft(accessToken(req)) });
+      }
+      if (checked.status !== 401) {
+        timed();
+        return void res.status(checked.status).json(checked.body);
+      }
     }
     const user = await renewSession(req, res);
+    if (res.headersSent) return;
+    timed();
     if (user === "signed_out") {
       if (accessToken(req)) clearSession(res);
       res.json({ user: null });

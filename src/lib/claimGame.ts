@@ -35,6 +35,7 @@ import { canonicalTrack, shownTrackName } from "./trackNames";
 import { trackTimezone } from "./trackTimezone";
 import { listPostedResults, loadPostedResults } from "./resultsArchive";
 import { readClaimBoardSnapshot, writeClaimBoardSnapshot } from "./claimGameSnapshot";
+import { runAsBackground } from "./dbGate";
 
 /**
  * Stayblz Claim Game. $99/month is Stayblz's own price for this subscription.
@@ -2462,11 +2463,11 @@ function startBoardBuild(
 ) {
   const pending = boardInflight.get(cacheKey);
   if (pending) return pending;
-  const job = buildSharedBoard(userId, filters, today, through, loadValueWindow, boardValueFromRow).then((shared) => {
+  const job = buildSharedBoard(userId, filters, today, through, loadValueWindow, boardValueFromRow).then(async (shared) => {
     if (shared.entries.length > 0) {
       boardCache.set(cacheKey, shared);
       if (!filters.reportId && through === addDays(today, DEFAULT_DAYS)) {
-        writeClaimBoardSnapshot({
+        await writeClaimBoardSnapshot({
           version: 1,
           today,
           through,
@@ -2488,14 +2489,14 @@ function startBoardBuild(
 /** Put yesterday's saved board in memory so a restart does not wait on a cold build. */
 export function restoreClaimBoardSnapshot() {
   if (!claimCacheOn()) return false;
-  const snapshot = readClaimBoardSnapshot();
-  if (!snapshot) return false;
   const today = utahToday();
   const through = addDays(today, DEFAULT_DAYS);
-  if (snapshot.today !== today || snapshot.through !== through) return false;
   const cacheKey = boardCacheKey(today, through, null);
   const cached = boardCache.get(cacheKey);
   if (cached && cached.entries.length > 0) return true;
+  const snapshot = readClaimBoardSnapshot();
+  if (!snapshot) return false;
+  if (snapshot.today !== today || snapshot.through !== through) return false;
   boardCache.set(cacheKey, {
     at: 0,
     generation: snapshot.generation,
@@ -2518,7 +2519,7 @@ async function sharedBoard(userId: string, filters: BoardFilters, today: string,
   const age = cached ? Date.now() - cached.at : Infinity;
   if (cached && cached.entries.length > 0 && cached.generation === valueCacheGeneration() && age <= BOARD_TTL_MS) return cached;
   if (cached && cached.entries.length > 0) {
-    void startBoardBuild(userId, filters, today, cacheThrough, cacheKey, loadValueWindow, boardValueFromRow).catch(() => undefined);
+    void runAsBackground(() => startBoardBuild(userId, filters, today, cacheThrough, cacheKey, loadValueWindow, boardValueFromRow)).catch(() => undefined);
     return cached;
   }
   return startBoardBuild(userId, filters, today, cacheThrough, cacheKey, loadValueWindow, boardValueFromRow);
@@ -2668,11 +2669,12 @@ export async function prewarmClaimBoard() {
 
 export function startClaimBoardWarm() {
   if (process.env.NODE_ENV === "test") return false;
+  restoreClaimBoardSnapshot();
   let rebuilding = false;
   const run = () => {
     if (rebuilding) return;
     rebuilding = true;
-    void prewarmClaimBoard().catch(() => undefined).finally(() => {
+    void runAsBackground(() => prewarmClaimBoard()).catch(() => undefined).finally(() => {
       rebuilding = false;
     });
   };
@@ -3145,6 +3147,7 @@ async function buildSharedBoard(
   else await applyNationwideFacts(all);
   await syncStoredBlackType(all);
   await fillMissingBlackTypeText(all);
+  await new Promise<void>((resolve) => setImmediate(resolve));
   settleBoardEntries(all);
   return { at: Date.now(), generation: valueCacheGeneration(), entries: all, reportOnly: imported.reportOnly };
 }

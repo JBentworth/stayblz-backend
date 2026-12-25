@@ -42,8 +42,9 @@ router.get(
   "/summary",
   asyncRoute(async (req, res) => {
     const id = userId(req);
+    const started = Date.now();
     try {
-      res.json(await rememberUser(id, "racing-summary", async () => {
+      const body = await rememberUser(id, "racing-summary", async () => {
         const results = await Promise.all([
           supabase
             .from("member_watchlist")
@@ -69,7 +70,9 @@ router.get(
           notes: results[1].count ?? 0,
           conversations: results[2].count ?? 0,
         };
-      }));
+      });
+      res.set("Server-Timing", `racing-summary;dur=${Date.now() - started}`);
+      res.json(body);
     } catch {
       unavailable(res);
     }
@@ -166,11 +169,15 @@ router.get(
   "/race-watch",
   asyncRoute(async (req, res) => {
     const id = userId(req);
+    const started = Date.now();
     res.set("Cache-Control", "no-store");
     idx.ensureIndex();
     const status = idx.indexStatus();
     const meta = { building: status.building, updatedAt: status.updatedAt, saved: status.saved, stale: status.stale, savedAt: status.savedAt };
-    if (!isUuid(id)) return void res.json({ horses: [], ...meta });
+    if (!isUuid(id)) {
+      res.set("Server-Timing", `race-watch;dur=${Date.now() - started}`);
+      return void res.json({ horses: [], ...meta });
+    }
     try {
       const picked = await rememberUser(id, "race-watch", async () => {
       const VCOLS = "id,user_id,stable_id,source,name,formfav_name,formfav_code,formfav_key";
@@ -281,6 +288,7 @@ router.get(
       });
       return picked;
       });
+      res.set("Server-Timing", `race-watch;dur=${Date.now() - started}`);
       res.json({ horses: picked, ...meta });
     } catch {
       unavailable(res);

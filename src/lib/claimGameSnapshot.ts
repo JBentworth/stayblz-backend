@@ -3,7 +3,8 @@
  * A deploy or restart can answer Top 20 Picks from this file while the next
  * in-memory build runs. Tests leave it off unless CLAIM_BOARD_SNAPSHOT is on.
  */
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { readFileSync, statSync } from "node:fs";
+import { mkdir, rename, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
 
 export type ClaimBoardSnapshot = {
@@ -15,6 +16,9 @@ export type ClaimBoardSnapshot = {
   reportOnly: boolean;
   entries: unknown[];
 };
+
+let parsed: { path: string; mtimeMs: number; size: number; snapshot: ClaimBoardSnapshot } | null = null;
+let diskReads = 0;
 
 export function claimBoardSnapshotOn() {
   if (process.env.CLAIM_BOARD_SNAPSHOT === "off") return false;
@@ -28,26 +32,57 @@ export function claimBoardSnapshotPath() {
   return process.env.CLAIM_BOARD_SNAPSHOT_PATH || "/tmp/stayblz-claim-board.json";
 }
 
+/** Tests: how many times the snapshot file was read and parsed. */
+export function claimBoardSnapshotDiskReads() {
+  return diskReads;
+}
+
+export function clearClaimBoardSnapshotMemory() {
+  parsed = null;
+  diskReads = 0;
+}
+
+function validSnapshot(value: ClaimBoardSnapshot | null): value is ClaimBoardSnapshot {
+  return !!value && value.version === 1 && Array.isArray(value.entries) && value.entries.length > 0 && !!value.today && !!value.through;
+}
+
 export function readClaimBoardSnapshot(): ClaimBoardSnapshot | null {
   if (!claimBoardSnapshotOn()) return null;
+  const path = claimBoardSnapshotPath();
   try {
-    const parsed = JSON.parse(readFileSync(claimBoardSnapshotPath(), "utf8")) as ClaimBoardSnapshot;
-    if (parsed?.version !== 1 || !Array.isArray(parsed.entries) || parsed.entries.length === 0) return null;
-    if (!parsed.today || !parsed.through) return null;
-    return parsed;
+    const stat = statSync(path);
+    if (parsed && parsed.path === path && parsed.mtimeMs === stat.mtimeMs && parsed.size === stat.size) {
+      return parsed.snapshot;
+    }
+    diskReads += 1;
+    const next = JSON.parse(readFileSync(path, "utf8")) as ClaimBoardSnapshot;
+    if (!validSnapshot(next)) {
+      parsed = null;
+      return null;
+    }
+    parsed = { path, mtimeMs: stat.mtimeMs, size: stat.size, snapshot: next };
+    return next;
   } catch {
+    parsed = null;
     return null;
   }
 }
 
-export function writeClaimBoardSnapshot(snapshot: ClaimBoardSnapshot) {
+export async function writeClaimBoardSnapshot(snapshot: ClaimBoardSnapshot) {
   if (!claimBoardSnapshotOn() || snapshot.entries.length === 0) return;
   try {
     const path = claimBoardSnapshotPath();
-    mkdirSync(dirname(path), { recursive: true });
+    await mkdir(dirname(path), { recursive: true });
     const tmp = `${path}.${process.pid}.tmp`;
-    writeFileSync(tmp, JSON.stringify(snapshot));
-    renameSync(tmp, path);
+    const body = JSON.stringify(snapshot);
+    await writeFile(tmp, body);
+    await rename(tmp, path);
+    try {
+      const stat = statSync(path);
+      parsed = { path, mtimeMs: stat.mtimeMs, size: stat.size, snapshot };
+    } catch {
+      parsed = { path, mtimeMs: Date.now(), size: body.length, snapshot };
+    }
   } catch {
     // A failed snapshot write leaves the in-memory board in place.
   }
