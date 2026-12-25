@@ -42,6 +42,15 @@ import {
 } from "./globalAssistantPrompt";
 import { normalizeAssistantSpeech } from "./globalAssistantVoice";
 import { expertAssistantAnswer } from "./globalAssistantKnowledge";
+import {
+  assistantConversationId,
+  historyFromStoredTurns,
+  isAssistantFollowUp,
+  readAssistantConversation,
+  rememberAssistantConversationAliases,
+  sanitizeAssistantHistory,
+  type AssistantChatTurn,
+} from "./globalAssistantMemory";
 import type { User } from "../types";
 
 type Row = Record<string, unknown>;
@@ -168,8 +177,8 @@ async function loadApprovedKnowledge(route: string, message: string) {
     .map((row) => ({ title: text(row.title, 160), body: text(row.body, 4000) }));
 }
 
-async function loadThreadTurns(userId: string, threadId: string | null) {
-  if (!threadId) return [] as { role: string; body: string }[];
+async function loadThreadTurns(userId: string, threadId: string | null): Promise<AssistantChatTurn[]> {
+  if (!threadId) return [];
   const thread = await supabase.from("global_assistant_threads").select("id").eq("id", threadId).eq("user_id", userId).maybeSingle();
   if (thread.error) {
     missing(thread.error);
@@ -187,7 +196,7 @@ async function loadThreadTurns(userId: string, threadId: string | null) {
     missing(messages.error);
     return [];
   }
-  return ((messages.data ?? []) as Row[]).map((row) => ({ role: String(row.role), body: text(row.body, 4000) }));
+  return historyFromStoredTurns(((messages.data ?? []) as Row[]).map((row) => ({ role: String(row.role), body: text(row.body, 4000) })));
 }
 
 async function ensureThread(userId: string, threadId: string | null, route: string, ready: boolean) {
@@ -426,7 +435,7 @@ async function callGlobalModel(input: {
   spoken: string;
   route: string;
   pageContext: unknown;
-  history: { role: string; body: string }[];
+  history: AssistantChatTurn[];
   knowledge: { title: string; body: string }[];
   context: AssistantAccountContext;
 }) {
@@ -571,11 +580,31 @@ async function annaTurn(input: {
   return null;
 }
 
+function resolvePriorTurns(input: {
+  userId: string;
+  dbHistory: AssistantChatTurn[];
+  conversationId: string | null;
+  clientSentId: boolean;
+  bodyHistory: unknown;
+  message: string;
+}): AssistantChatTurn[] {
+  if (input.dbHistory.length) return input.dbHistory;
+  const memory = readAssistantConversation(input.userId, input.conversationId);
+  if (memory.length) return memory;
+  if (!input.clientSentId) {
+    const fallback = readAssistantConversation(input.userId, "default");
+    if (fallback.length) return fallback;
+  }
+  return sanitizeAssistantHistory(input.bodyHistory, input.message);
+}
+
 export async function runGlobalChat(input: {
   user: User;
   message: string;
   route?: unknown;
   threadId?: string | null;
+  conversationId?: string | null;
+  history?: unknown;
   pageContext?: unknown;
   stableId?: string | null;
 }): Promise<GlobalChatTurn> {
@@ -584,7 +613,18 @@ export async function runGlobalChat(input: {
   const spoken = normalizeAssistantSpeech(message);
   const route = normalizeRoute(input.route);
   const ready = await globalAssistantTablesReady();
-  const history = ready ? await loadThreadTurns(input.user.id, input.threadId ?? null) : [];
+  const clientConversationId = assistantConversationId(input.conversationId ?? input.threadId ?? null);
+  const clientSentId = !!clientConversationId;
+  const dbHistory = ready ? await loadThreadTurns(input.user.id, input.threadId ?? null) : [];
+  const history = resolvePriorTurns({
+    userId: input.user.id,
+    dbHistory,
+    conversationId: clientConversationId,
+    clientSentId,
+    bodyHistory: input.history,
+    message,
+  });
+  const followUp = history.length > 0 && isAssistantFollowUp(spoken);
   const threadId = await ensureThread(input.user.id, input.threadId ?? null, route, ready);
   const member = await membership(input.user.id, input.stableId ?? null);
   const page = pageForRoute(route);
@@ -600,7 +640,7 @@ export async function runGlobalChat(input: {
   let unanswered = false;
   let migrationPending = !ready;
 
-  if (isRaceRunAsk(spoken) || isRaceRunAsk(message)) {
+  if (!followUp && (isRaceRunAsk(spoken) || isRaceRunAsk(message))) {
     const asked = extractHorseNameFromRaceAsk(spoken) ?? extractHorseNameFromRaceAsk(message) ?? "";
     const found = await lookupHorseRace(asked);
     const horse = found.horseName || asked;
@@ -651,7 +691,7 @@ export async function runGlobalChat(input: {
       facts = { horse, upcoming: null, found: found.found };
     }
     unanswered = false;
-  } else if (isReminderRequest(spoken) || isReminderRequest(message)) {
+  } else if (!followUp && (isReminderRequest(spoken) || isReminderRequest(message))) {
     const title = reminderTitle(message);
     const specified = reminderTimeSpecified(spoken) || reminderTimeSpecified(message);
     if (!specified && (isEventTiedReminder(spoken) || isEventTiedReminder(message))) {
@@ -682,7 +722,7 @@ export async function runGlobalChat(input: {
       highlight = entity.entityType === "general" ? page.highlight : entity.entityType;
       unanswered = false;
     }
-  } else if (billingIntent(spoken, route) || billingIntent(message, route)) {
+  } else if (!followUp && (billingIntent(spoken, route) || billingIntent(message, route))) {
     const anna = await annaTurn({
       user: input.user,
       message: spoken,
@@ -701,7 +741,7 @@ export async function runGlobalChat(input: {
     }
   }
 
-  if (!reply) {
+  if (!reply && !followUp) {
     const walk = walkthroughFor(route, spoken);
     if (walk) {
       reply = walk.reply;
@@ -711,7 +751,7 @@ export async function runGlobalChat(input: {
     }
   }
 
-  if (!reply) {
+  if (!reply && !followUp) {
     const dest = destinationFromMessage(spoken);
     if (dest) {
       reply = `Opening ${dest.title}.`;
@@ -722,7 +762,7 @@ export async function runGlobalChat(input: {
 
   if (!reply) {
     const context = await loadAssistantAccountContext(input.user, route, input.pageContext);
-    const grounded = groundedAccountAnswer(spoken, context);
+    const grounded = followUp ? null : groundedAccountAnswer(spoken, context);
     if (grounded) {
       reply = grounded.reply;
       navigateTo = grounded.navigateTo;
@@ -733,7 +773,7 @@ export async function runGlobalChat(input: {
         horses: context.horses.map((horse) => ({ name: horse.name, registrationNumber: horse.registrationNumber, registry: horse.registry })),
         stallions: context.stallions.map((stallion) => ({ name: stallion.name, registration: stallion.registration, registry: stallion.registry })),
       };
-    } else {
+    } else if (!followUp) {
       const expert = expertAssistantAnswer(spoken, route);
       if (expert) {
         reply = expert.reply;
@@ -786,6 +826,13 @@ export async function runGlobalChat(input: {
     payload: { navigateTo, highlight, chips, pendingAction, speaker },
     unanswered,
   });
+
+  rememberAssistantConversationAliases(
+    input.user.id,
+    [clientConversationId, clientSentId ? null : "default", threadId],
+    message,
+    reply,
+  );
 
   return {
     threadId,

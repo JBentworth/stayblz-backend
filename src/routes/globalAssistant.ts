@@ -45,13 +45,23 @@ router.post(
   chatLimit,
   asyncRoute(async (req, res) => {
     try {
-      const threadId = typeof req.body?.threadId === "string" && isUuid(req.body.threadId) ? req.body.threadId : null;
+      const conversationId =
+        typeof req.body?.threadId === "string"
+          ? req.body.threadId
+          : typeof req.body?.conversationId === "string"
+            ? req.body.conversationId
+            : typeof req.body?.conversation_id === "string"
+              ? req.body.conversation_id
+              : null;
+      const threadId = conversationId && isUuid(conversationId) ? conversationId : null;
       res.json(
         await runGlobalChat({
           user: me(req),
           message: typeof req.body?.message === "string" ? req.body.message : "",
-          route: req.body?.route,
+          route: req.body?.route ?? req.body?.pathname,
           threadId,
+          conversationId,
+          history: req.body?.history,
           pageContext: req.body?.pageContext,
           stableId: stableOf(req),
         }),
