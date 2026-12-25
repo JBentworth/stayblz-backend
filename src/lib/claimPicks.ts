@@ -102,11 +102,15 @@ export type ClaimPick = {
   sireFarm: string | null;
   siblingsAvailable: false;
   siblingsNote: "Not on file";
+  stayblzScore: number;
   overallScore: number;
   overallGrade: ClaimPickCard["overallGrade"];
+  scoreTrack: ClaimPickCard["scoreTrack"];
+  dataConfidence: ClaimPickCard["dataConfidence"];
+  dataCoveragePct: number;
   scoreBreakdown: ScoreBreakdown;
   factorsAvailableCount: number;
-  factorsTotalCount: 8;
+  factorsTotalCount: 7;
   whatsGood: string[];
   whatsNotGood: string[];
   commercialValueEstimate: CommercialValueEstimate | null;
@@ -122,13 +126,15 @@ export type ClaimPick = {
   missedRules?: string[];
 };
 
-export type AnnotatedPick = ClaimPick & RelativeValue & {
+export type AnnotatedPick = ClaimPick & Omit<RelativeValue, "valueTier" | "valueTierLabel" | "valueTierPhrase"> & {
   matchType: "exact" | "closest";
   missedRules: string[];
 };
 
 function pickCardFor(entry: BoardEntry, facts: ReturnType<typeof storedFacts>): ClaimPickCard {
-  if (entry.pickCard && typeof entry.pickCard.overallScore === "number") return entry.pickCard;
+  if (entry.pickCard && typeof entry.pickCard.stayblzScore === "number" && entry.pickCard.scoreBreakdown?.factorsTotalCount === 7) {
+    return entry.pickCard;
+  }
   return buildClaimPickCard({
     ...scoreInputFor(entry),
     record: facts.record,
@@ -140,6 +146,7 @@ function pickCardFor(entry: BoardEntry, facts: ReturnType<typeof storedFacts>): 
     ownStakesPlaced: entry.ownStakesPlaced ?? null,
     damStakesWinner: entry.damStakesWinner ?? null,
     damStakesPlaced: entry.damStakesPlaced ?? null,
+    damBlackTypeText: facts.firstDamText,
   });
 }
 
@@ -503,11 +510,15 @@ export function buildClaimPick(entry: BoardEntry, briefs: Row[], rank: number): 
     sireFarm: card.sireFarm,
     siblingsAvailable: false,
     siblingsNote: "Not on file",
+    stayblzScore: card.stayblzScore,
     overallScore: card.overallScore,
     overallGrade: card.overallGrade,
+    scoreTrack: card.scoreTrack,
+    dataConfidence: card.dataConfidence,
+    dataCoveragePct: card.dataCoveragePct,
     scoreBreakdown: card.scoreBreakdown,
     factorsAvailableCount: card.scoreBreakdown.factorsAvailableCount,
-    factorsTotalCount: 8,
+    factorsTotalCount: 7,
     whatsGood: card.whatsGood,
     whatsNotGood: card.whatsNotGood,
     commercialValueEstimate: card.commercialValueEstimate,

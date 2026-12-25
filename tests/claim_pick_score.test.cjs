@@ -8,6 +8,29 @@ const stakes = require("../dist/lib/claimPickStakes");
 const score = require("../dist/lib/claimPickScore");
 const enrich = require("../dist/lib/claimPickEnrich");
 const picks = require("../dist/lib/claimPicks");
+const publicScore = require("../dist/lib/publicHorseStayblzScore");
+
+function baseInput(overrides = {}) {
+  return {
+    horseName: "Test Horse",
+    sex: "filly",
+    age: 4,
+    claimingPrice: 20000,
+    optionalClaiming: false,
+    record: "11 sts: 3-5-3",
+    earningsUsd: 100000,
+    salePriceUsd: null,
+    ownBlackType: false,
+    ownBlackTypeText: null,
+    ownStakesWinner: false,
+    ownStakesPlaced: false,
+    damStakesWinner: null,
+    damStakesPlaced: null,
+    careerStarts: null,
+    studFee: score.emptyStudFee(),
+    ...overrides,
+  };
+}
 
 test("She's Lookin Lucky G3 Cardinal S. 2nd is Grade 3 Placed", () => {
   const fromText = stakes.aggregateStakesCredentials({
@@ -68,65 +91,137 @@ test("2027 stud fee wins, and 2026 is the fallback when 2027 is missing", () => 
   assert.equal(zero.sireStudFeeCents, null);
 });
 
-test("missing factors are left out of the overall-score denominator", () => {
-  const thin = score.buildClaimPickCard({
-    horseName: "Thin Filly",
-    sex: "filly",
-    age: 4,
+test("three sex tracks use the approved weights", () => {
+  assert.equal(score.scoreTrackFor("filly"), "fillies_mares");
+  assert.equal(score.scoreTrackFor("mare"), "fillies_mares");
+  assert.equal(score.scoreTrackFor("colt"), "intact_males");
+  assert.equal(score.scoreTrackFor("horse"), "intact_males");
+  assert.equal(score.scoreTrackFor("ridgling"), "intact_males");
+  assert.equal(score.scoreTrackFor("gelding"), "geldings");
+  assert.equal(score.scoreTrackFor(null), "geldings");
+  assert.equal(score.scoreTrackFor("not verified"), "geldings");
+
+  const filly = score.buildClaimPickCard(baseInput({ sex: "filly" }));
+  const male = score.buildClaimPickCard(baseInput({ sex: "colt" }));
+  const gelding = score.buildClaimPickCard(baseInput({ sex: "gelding" }));
+  assert.equal(filly.scoreTrack, "fillies_mares");
+  assert.equal(male.scoreTrack, "intact_males");
+  assert.equal(gelding.scoreTrack, "geldings");
+  assert.equal(filly.scoreBreakdown.factors.find((factor) => factor.key === "earnings_per_start").weight, 22);
+  assert.equal(male.scoreBreakdown.factors.find((factor) => factor.key === "earnings_per_start").weight, 26);
+  assert.equal(gelding.scoreBreakdown.factors.find((factor) => factor.key === "earnings_per_start").weight, 30);
+  assert.equal(filly.scoreBreakdown.factors.find((factor) => factor.key === "form_soundness").weight, 14);
+  assert.equal(gelding.scoreBreakdown.factors.find((factor) => factor.key === "form_soundness").weight, 22);
+  assert.equal(filly.scoreBreakdown.factors.reduce((sum, factor) => sum + factor.weight, 0), 100);
+  assert.equal(male.scoreBreakdown.factors.reduce((sum, factor) => sum + factor.weight, 0), 100);
+  assert.equal(gelding.scoreBreakdown.factors.reduce((sum, factor) => sum + factor.weight, 0), 100);
+});
+
+test("small-sample shrinkage pulls a one-start outlier toward 0.45", () => {
+  const raw = 1;
+  const one = score.shrinkTowardNeutral(raw, 1, 3);
+  const many = score.shrinkTowardNeutral(raw, 12, 3);
+  assert.equal(one, (1 * 1 + 3 * 0.45) / 4);
+  assert.equal(many > one, true);
+  assert.equal(one < 1, true);
+
+  const thin = score.buildClaimPickCard(baseInput({
+    record: "1 sts: 1-0-0",
+    earningsUsd: 20000,
     claimingPrice: 20000,
+    ownStakesWinner: false,
+    ownStakesPlaced: false,
+  }));
+  const thick = score.buildClaimPickCard(baseInput({
+    record: "12 sts: 6-3-2",
+    earningsUsd: 240000,
+    claimingPrice: 20000,
+    ownStakesWinner: false,
+    ownStakesPlaced: false,
+  }));
+  const thinEps = thin.scoreBreakdown.factors.find((factor) => factor.key === "earnings_per_start");
+  const thickEps = thick.scoreBreakdown.factors.find((factor) => factor.key === "earnings_per_start");
+  assert.equal(thinEps.available, true);
+  assert.equal(thinEps.ratio < thickEps.ratio, true);
+  assert.equal(thinEps.ratio, score.shrinkTowardNeutral(1, 1, 3));
+});
+
+test("missing factors stay in the denominator at the neutral 0.45 baseline", () => {
+  const thin = score.buildClaimPickCard(baseInput({
+    salePriceUsd: null,
+    damStakesWinner: null,
+    damStakesPlaced: null,
+    studFee: score.emptyStudFee(),
+  }));
+  const sales = thin.scoreBreakdown.factors.find((factor) => factor.key === "sales_history");
+  const fee = thin.scoreBreakdown.factors.find((factor) => factor.key === "sire_appeal");
+  const family = thin.scoreBreakdown.factors.find((factor) => factor.key === "female_family");
+  assert.equal(sales.available, false);
+  assert.equal(fee.available, false);
+  assert.equal(family.available, false);
+  assert.equal(sales.ratio, 0.45);
+  assert.equal(sales.note, "Not on file (neutral baseline)");
+  assert.equal(thin.scoreBreakdown.factorsTotalCount, 7);
+  assert.equal(thin.scoreBreakdown.factors.length, 7);
+  assert.equal(thin.dataCoveragePct < 100, true);
+
+  const weighted = thin.scoreBreakdown.factors.reduce((sum, factor) => sum + factor.weight * (factor.available ? factor.ratio : 0.45), 0);
+  assert.equal(thin.stayblzScore, Math.round(weighted));
+  assert.equal(thin.overallScore, thin.stayblzScore);
+
+  const withFee = score.buildClaimPickCard(baseInput({
+    studFee: { sireStudFeeCents: 8000000, sireStudFeeYear: 2027, sireStudFeeLabel: "$80,000", sireFarm: "Lane's End" },
+  }));
+  assert.equal(withFee.scoreBreakdown.factorsAvailableCount, thin.scoreBreakdown.factorsAvailableCount + 1);
+  assert.equal(withFee.dataCoveragePct, thin.dataCoveragePct + 10);
+  assert.equal(withFee.sireStudFeeLabel, "$80,000");
+});
+
+test("a thin-data horse like About to Set Sail cannot inflate to 85 or Elite", () => {
+  const thin = score.buildClaimPickCard({
+    horseName: "About to Set Sail",
+    sex: "gelding",
+    age: null,
+    claimingPrice: 16000,
     optionalClaiming: false,
-    record: "11 sts: 3-5-3",
-    earningsUsd: 100000,
+    record: "8 sts: 3-2-1",
+    earningsUsd: 90000,
     salePriceUsd: null,
     ownBlackType: false,
     ownBlackTypeText: null,
-    ownStakesWinner: false,
-    ownStakesPlaced: false,
+    ownStakesWinner: null,
+    ownStakesPlaced: null,
     damStakesWinner: null,
     damStakesPlaced: null,
     careerStarts: null,
     studFee: score.emptyStudFee(),
   });
-  const siblings = thin.scoreBreakdown.factors.find((factor) => factor.key === "siblings");
-  const fee = thin.scoreBreakdown.factors.find((factor) => factor.key === "stallionFee");
-  const sales = thin.scoreBreakdown.factors.find((factor) => factor.key === "salesHistory");
-  assert.equal(siblings.tier, "unavailable");
-  assert.equal(siblings.displayValue, "Not on file");
-  assert.equal(fee.tier, "unavailable");
-  assert.equal(sales.tier, "unavailable");
-  assert.equal(thin.scoreBreakdown.factorsTotalCount, 8);
-  assert.equal(thin.factorsAvailableCount ?? thin.scoreBreakdown.factorsAvailableCount, thin.scoreBreakdown.factorsAvailableCount);
-  assert.equal(thin.scoreBreakdown.factorsAvailableCount < 8, true);
-  assert.equal(thin.scoreBreakdown.factorsAvailableCount >= 4, true);
-
-  const available = thin.scoreBreakdown.factors.filter((factor) => factor.tier !== "unavailable");
-  const earned = available.reduce((sum, factor) => sum + factor.score, 0);
-  const possible = available.reduce((sum, factor) => sum + factor.maxWeight, 0);
-  assert.equal(thin.overallScore, Math.round((earned / possible) * 100));
-
-  const withFee = score.buildClaimPickCard({
-    horseName: "Thin Filly",
-    sex: "filly",
-    age: 4,
-    claimingPrice: 20000,
-    optionalClaiming: false,
-    record: "11 sts: 3-5-3",
-    earningsUsd: 100000,
-    salePriceUsd: null,
-    ownBlackType: false,
-    ownBlackTypeText: null,
-    ownStakesWinner: false,
-    ownStakesPlaced: false,
-    damStakesWinner: null,
-    damStakesPlaced: null,
-    careerStarts: null,
-    studFee: { sireStudFeeCents: 8000000, sireStudFeeYear: 2027, sireStudFeeLabel: "$80,000", sireFarm: "Lane's End" },
-  });
-  assert.equal(withFee.scoreBreakdown.factorsAvailableCount, thin.scoreBreakdown.factorsAvailableCount + 1);
-  assert.equal(withFee.sireStudFeeLabel, "$80,000");
+  const available = thin.scoreBreakdown.factors.filter((factor) => factor.available);
+  const earned = available.reduce((sum, factor) => sum + factor.weight * factor.ratio, 0);
+  const possible = available.reduce((sum, factor) => sum + factor.weight, 0);
+  const inflated = possible > 0 ? Math.round((earned / possible) * 100) : 0;
+  assert.equal(thin.dataConfidence, "low");
+  assert.equal(thin.dataCoveragePct < 55, true);
+  assert.equal(thin.stayblzScore < 85, true);
+  assert.equal(thin.valueTier <= 3, true);
+  assert.notEqual(thin.valueTierLabel, "Elite");
+  assert.notEqual(thin.overallGrade, "elite");
+  assert.equal(inflated >= thin.stayblzScore, true);
 });
 
-test("overall score, grade, and valueTier stay aligned", () => {
+test("low confidence caps valueTier at Solid even when the numeric score is 70+", () => {
+  assert.equal(score.cappedValueTier(88, "low"), 3);
+  assert.equal(score.cappedValueTier(72, "low"), 3);
+  assert.equal(score.cappedValueTier(72, "medium"), 4);
+  assert.equal(score.cappedValueTier(88, "high"), 5);
+  assert.equal(score.dataConfidenceFor(80, true), "high");
+  assert.equal(score.dataConfidenceFor(79, true), "medium");
+  assert.equal(score.dataConfidenceFor(54, true), "low");
+  assert.equal(score.dataConfidenceFor(90, false), "medium");
+  assert.equal(score.dataConfidenceFor(60, false), "low");
+});
+
+test("unified 85/70/55/40 tiers and Stayblz Score phrases", () => {
   assert.equal(score.valueTierForOverallScore(85), 5);
   assert.equal(score.valueTierForOverallScore(84), 4);
   assert.equal(score.valueTierForOverallScore(70), 4);
@@ -138,6 +233,11 @@ test("overall score, grade, and valueTier stay aligned", () => {
   assert.equal(score.overallGradeFor(60), "solid");
   assert.equal(score.overallGradeFor(44), "fair");
   assert.equal(score.overallGradeFor(12), "caution");
+  assert.equal(score.VALUE_TIER_FROM_SCORE[5], "Elite");
+  assert.equal(score.VALUE_TIER_FROM_SCORE[4], "Strong");
+  assert.equal(score.VALUE_TIER_FROM_SCORE[3], "Solid");
+  assert.equal(score.VALUE_TIER_FROM_SCORE[2], "Playable");
+  assert.equal(score.VALUE_TIER_FROM_SCORE[1], "Caution");
 });
 
 test("commercial value stays null without earnings, age, sex, and a second signal", () => {
@@ -205,7 +305,7 @@ test("commercial value stays null without earnings, age, sex, and a second signa
   assert.equal(mare.whatsGood.some((line) => /Grade 3/.test(line)), true);
 });
 
-test("buildClaimPick serializes black-type flags and the new card fields", () => {
+test("buildClaimPick serializes black-type flags and the Stayblz Score card fields", () => {
   const entry = {
     horseKey: "lucky",
     horseName: "She's Lookin Lucky",
@@ -277,12 +377,47 @@ test("buildClaimPick serializes black-type flags and the new card fields", () =>
   assert.equal(pick.stakesGradeRespectLabel, "Grade 3 Placed");
   assert.equal(pick.siblingsAvailable, false);
   assert.equal(pick.siblingsNote, "Not on file");
-  assert.equal(typeof pick.overallScore, "number");
+  assert.equal(typeof pick.stayblzScore, "number");
+  assert.equal(pick.stayblzScore, pick.overallScore);
   assert.equal(pick.overallScore >= 0 && pick.overallScore <= 100, true);
-  assert.equal(pick.scoreBreakdown.factors.length, 8);
-  assert.equal(pick.factorsTotalCount, 8);
-  assert.equal(pick.valueTier, score.valueTierForOverallScore(pick.overallScore));
+  assert.equal(pick.scoreBreakdown.factors.length, 7);
+  assert.equal(pick.factorsTotalCount, 7);
+  assert.equal(pick.scoreTrack, "fillies_mares");
+  assert.equal(["high", "medium", "low"].includes(pick.dataConfidence), true);
   assert.equal(pick.valueTierLabel, score.VALUE_TIER_FROM_SCORE[pick.valueTier]);
+  assert.match(pick.valueTierPhrase, /^Stayblz Score \d+ · /);
   assert.equal(Array.isArray(pick.whatsGood), true);
   assert.equal(Array.isArray(pick.whatsNotGood), true);
+});
+
+test("public horse profile Stayblz Score payload uses stored facts only", () => {
+  const payload = publicScore.stayblzScoreFromPublicFacts({
+    horseName: "History Star",
+    sex: "gelding",
+    age: 5,
+    starts: 4,
+    wins: 1,
+    places: 1,
+    shows: 0,
+    earningsUsd: 42000,
+    history: {
+      code: "gallops",
+      name: "History Star",
+      races: [
+        { date: "2026-12-26", status: "entered", claimingPrice: 16000, finishPosition: null, raceNumber: 5, track: "Aqueduct", race: "Claiming", raceClass: "Claiming", raceType: "Claiming", speedFigure: null, rating: null },
+        { date: "2026-11-20", status: "finished", claimingPrice: 16000, finishPosition: 1, raceNumber: 7, track: "Aqueduct", race: "Claiming", raceClass: "Claiming", raceType: "Claiming", speedFigure: 78, rating: 78 },
+        { date: "2026-10-01", status: "finished", claimingPrice: 20000, finishPosition: 2, raceNumber: 1, track: "Aqueduct", race: "Claiming", raceClass: "Claiming", raceType: "Claiming", speedFigure: 74, rating: 74 },
+      ],
+      careerStats: { starts: 4, wins: 1, places: 1, shows: 0, earnings: 42000, source: "career_starts" },
+      profile: { workouts: [{ date: "2026-12-10" }], sales: null, family: { dam: { blackType: [] }, siblings: [] }, sex: "gelding", age: 5, sire: "Sire" },
+    },
+  });
+  assert.equal(typeof payload.stayblzScore, "number");
+  assert.equal(payload.stayblzScore, payload.overallScore);
+  assert.equal(payload.scoreBreakdown.factorsTotalCount, 7);
+  assert.equal(payload.scoreTrack, "geldings");
+  assert.match(payload.valueTierPhrase, /^Stayblz Score \d+ · /);
+  const sales = payload.scoreBreakdown.factors.find((factor) => factor.key === "sales_history");
+  assert.equal(sales.available, false);
+  assert.equal(sales.note, "Not on file (neutral baseline)");
 });

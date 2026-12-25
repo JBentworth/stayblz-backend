@@ -1,8 +1,8 @@
 # Own archive stats and saved-first meeting flags
 
-Pre-merge `main` is `efffd640ef55add35f32a817877de6c960c63dd0`. Search, `/older`, jockey and trainer stats, runner career, and track bias count final starts from `results_archive_races` before FormFav. Saved-first meetings keep `stale: false` when Stayblz chose a stored copy and FormFav is healthy. No migration. pm2 stays fork mode with 1 instance.
+Pre-merge `main` is `f5b58d8b9196ba7b12aa4fdc9e060a12147f9b28`. Search, `/older`, jockey and trainer stats, runner career, and track bias count final starts from `results_archive_races` before FormFav. Saved-first meetings keep `stale: false` when Stayblz chose a stored copy and FormFav is healthy. No migration. pm2 stays fork mode with 1 instance.
 
-To roll this back, revert the squash-merge, or deploy `efffd640ef55add35f32a817877de6c960c63dd0`. Rollback SHA: `efffd640ef55add35f32a817877de6c960c63dd0`.
+To roll this back, revert the squash-merge, or deploy `f5b58d8b9196ba7b12aa4fdc9e060a12147f9b28`. Rollback SHA: `f5b58d8b9196ba7b12aa4fdc9e060a12147f9b28`.
 
 # 10-minute pre-race push notifications
 
