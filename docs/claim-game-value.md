@@ -90,6 +90,23 @@ Imported horses are listed once, in `valueTiers`. `tiers` still lists upcoming h
 
 `GET /api/claim-game/board?reportId=<value report id>` returns that report's upcoming horses only. A scout-report id does not remove horses. `?sex=filly_mare` is fillies and mares. `?sex=colt_gelding` is colts, geldings, ridglings, and entire horses. `?sex=filly` still means a sex that starts with "filly".
 
+`?signal=` and `?signals=` accept a comma-separated OR list. Existing tokens stay: `own` / `ownBlackType`, `dam` / `damBlackType`, `drop` / `classDrop`, `breeding` / `breedingUpside`, `standout`. `stakes_sibling` (also `stakesSibling`) keeps horses with a verified notable first-dam sibling.
+
+Every board entry and weekly pick now also returns:
+
+| Field | Meaning |
+| --- | --- |
+| `hasStakesSibling` | True when a stored first-dam sibling, catalog produce name, or stored `family.siblings` name is a stakes winner, graded stakes runner, high career earner (`$100,000+`), or high seller (`$75,000+`). The claiming horse is never counted as its own sibling. |
+| `notableSiblings` | Top 1–3 of those siblings. Each item has `name`, `relation` (`full-sibling`, `half-sibling`, or `sibling`), `stakesWinner`, `gradedStakes`, `stakesNote`, `earningsUsd`, `salePriceUsd`, `saleLabel`, and `summary`. Picks keep a missing fact as `null`. The board omits an empty sibling fact so a 60-horse page stays lean. |
+| `stakesSiblingSummary` | One-line callout from the top sibling, such as `Half-sibling to Art Star (G1W, $4.2M)`, or `null`. |
+| `raceUpsideScore` | 0–100 keep-and-run score from earnings vs. tag, win/ITM record, class drop, own black type, and an active claiming profile. |
+| `auctionUpsideScore` | 0–100 flip / broodmare score from filly/mare value, own and first-dam black type, notable siblings, sale vs. tag, and stored sire or damsire quality. |
+| `upsideStrategy` | `race`, `auction`, `dual`, or `watch`. |
+| `upsideStrategyLabel` | `Race Upside`, `Auction Flip`, `Dual Upside (Race + Flip)`, or `Value Watch`. |
+| `upsideSummary` | One sentence that quotes the stored facts behind that strategy. |
+
+Sibling matching and both upside scores read stored rows only. They do not scrape a live catalog or race page on the board or picks request. `pickScore` adds 4, 6, or 8 for a notable sibling, below own black type (`+25`) and a full earnings multiple (`+30`).
+
 ### Entry fields added for a value horse
 
 | Field | Meaning |

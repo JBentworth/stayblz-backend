@@ -30,6 +30,8 @@ import {
   type WindowSlice,
 } from "./claimPicksWindow";
 import { peekUser } from "./userCache";
+import { emptyStakesSiblingFacts, stakesSiblingPoints, type NotableSibling } from "./claimGameSiblings";
+import { computeUpsideFacts, type UpsideStrategy } from "./claimGameUpside";
 
 /**
  * Weekly Claim Game picks. The pool is the board already built for this member.
@@ -90,6 +92,14 @@ export type ClaimPick = {
   risks: string[];
   matchType?: "exact" | "closest";
   missedRules?: string[];
+  hasStakesSibling: boolean;
+  notableSiblings: NotableSibling[];
+  stakesSiblingSummary: string | null;
+  raceUpsideScore: number;
+  auctionUpsideScore: number;
+  upsideStrategy: UpsideStrategy;
+  upsideStrategyLabel: string;
+  upsideSummary: string;
 };
 
 export type AnnotatedPick = ClaimPick & RelativeValue & {
@@ -303,12 +313,15 @@ export function scoreClaimPick(entry: BoardEntry, briefs: Row[] = []) {
   if (longLayoff(entry)) score -= 5;
   if (entry.value?.race.alsoEligible) score -= 3;
   if (entry.isOptionalClaiming || entry.value?.race.optionalClaiming) score -= 3;
+  const siblingPoints = stakesSiblingPoints(entry);
+  score += siblingPoints;
   const signal = (facts.earningsToTag != null && facts.earningsToTag > 1)
     || facts.ownConfirmed
     || facts.damConfirmed
     || (facts.saleToTag != null && facts.saleToTag > 1)
     || entry.value?.standout === true
-    || drop;
+    || drop
+    || siblingPoints > 0;
   return { score: Math.round(score * 10) / 10, signal, facts, drop };
 }
 
@@ -335,7 +348,8 @@ function pillsFor(entry: BoardEntry, scored: ReturnType<typeof scoreClaimPick>) 
   }
   if (scored.drop) pills.push("Class drop");
   if (breedingUpside(entry)) pills.push("Breeding upside");
-  return pills.slice(0, 4);
+  if (entry.hasStakesSibling) pills.push("Stakes sibling");
+  return pills.slice(0, 5);
 }
 
 function moneyWords(amount: number) {
@@ -396,6 +410,20 @@ export function buildClaimPick(entry: BoardEntry, briefs: Row[], rank: number): 
   const scored = scoreClaimPick(entry, briefs);
   const pills = pillsFor(entry, scored);
   const price = claimingAmount(entry);
+  const siblings = entry.hasStakesSibling == null ? emptyStakesSiblingFacts() : {
+    hasStakesSibling: entry.hasStakesSibling === true,
+    notableSiblings: entry.notableSiblings ?? [],
+    stakesSiblingSummary: entry.stakesSiblingSummary ?? null,
+  };
+  const upside = entry.raceUpsideScore != null && entry.upsideStrategy
+    ? {
+      raceUpsideScore: entry.raceUpsideScore,
+      auctionUpsideScore: entry.auctionUpsideScore ?? 0,
+      upsideStrategy: entry.upsideStrategy,
+      upsideStrategyLabel: entry.upsideStrategyLabel ?? "Value Watch",
+      upsideSummary: entry.upsideSummary ?? "",
+    }
+    : computeUpsideFacts({ ...entry, ...siblings });
   const risks = [
     ...scored.facts.riskFlags,
     ...(entry.riskNotes ? [entry.riskNotes] : []),
@@ -445,6 +473,14 @@ export function buildClaimPick(entry: BoardEntry, briefs: Row[], rank: number): 
     reEnteredNote: entry.reEnteredNote,
     notChecked: entry.notChecked ?? entry.value?.notChecked ?? [],
     risks,
+    hasStakesSibling: siblings.hasStakesSibling,
+    notableSiblings: siblings.notableSiblings,
+    stakesSiblingSummary: siblings.stakesSiblingSummary,
+    raceUpsideScore: upside.raceUpsideScore,
+    auctionUpsideScore: upside.auctionUpsideScore,
+    upsideStrategy: upside.upsideStrategy,
+    upsideStrategyLabel: upside.upsideStrategyLabel,
+    upsideSummary: upside.upsideSummary,
   };
 }
 

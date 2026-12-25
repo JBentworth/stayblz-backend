@@ -8,6 +8,10 @@ Pre-merge `main` is `3ad8808`. `GET /api/messages/unread` can answer from the sa
 
 To roll this back, revert the squash-merge, or deploy `3ad8808`.
 
+# Claim Game stakes siblings and upside scores
+
+`GET /api/claim-game/board` and `GET /api/claim-game/picks` add first-dam sibling fields and race/auction upside scores. `?signal=stakes_sibling` filters the board. No migration. After a squash-merge, revert that squash commit.
+
 # Challenge optional Equibase sire ID
 
 `POST /api/challenge/nominate` stallion-slot enrollment requires `stallionName`. `equibaseSireId` is optional. A blank ID is matched by name from Stayblz stallion or racing records, or stored as `pending:<slug>`. No migration. After a squash-merge, revert that squash commit.

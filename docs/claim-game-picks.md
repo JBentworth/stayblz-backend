@@ -93,3 +93,5 @@ Each object in `picks` and `nearMisses` keeps every field it already had, includ
 Tiers use percentile bands plus a `pickScore` floor, then a pool-size cap. Rare Standout needs a pool of at least 20, top 5%, and a strong score. A pool smaller than 20 cannot produce Rare Standout. A pool smaller than 5 cannot produce Strong Value. A 3-horse holiday card therefore cannot label every horse Rare Standout.
 
 Relative rank always uses the full evaluated 7- or 14-day claiming pool, including when the request asks for `window=today` or `window=tomorrow`.
+
+Each pick also returns the sibling and upside fields documented in `docs/claim-game-value.md`: `hasStakesSibling`, `notableSiblings`, `stakesSiblingSummary`, `raceUpsideScore`, `auctionUpsideScore`, `upsideStrategy`, `upsideStrategyLabel`, and `upsideSummary`. A notable sibling adds 4–8 to `pickScore` before `percentile` and `valueTier` are ranked.
