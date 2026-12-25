@@ -279,10 +279,11 @@ export function sexFromRaceConditions(conditions: unknown, age?: number | null):
   const text = String(conditions ?? "");
   if (!text.trim()) return null;
   const fillies = /\bfillies\b/i.test(text);
-  const mares = /\bmares\b/i.test(text) || /\bf\s*&\s*m\b/i.test(text) || /\bf\s*\/\s*m\b/i.test(text);
-  if (fillies && mares) return age != null && age >= 5 ? "mare" : "filly";
+  const maresWord = /\bmares\b/i.test(text);
+  const filliesAndMares = /\bf\s*&\s*m\b/i.test(text) || /\bf\s*\/\s*m\b/i.test(text) || /\bf&m\b/i.test(text);
+  if ((fillies && (maresWord || filliesAndMares)) || filliesAndMares) return age != null && age >= 5 ? "mare" : "filly";
   if (fillies) return "filly";
-  if (/\bmares\b/i.test(text) && !/\b(?:colts?|geldings?|horses)\b/i.test(text)) return "mare";
+  if (maresWord && !/\b(?:colts?|geldings?|horses)\b/i.test(text)) return "mare";
   return null;
 }
 
