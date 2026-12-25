@@ -11,6 +11,7 @@ import { evaluateNominationCompliance } from "./compliance";
 import { insertWithBreedFallback, parseBreedInput } from "./breed";
 import { recordHorseNominated, recordStallionEnrolled } from "./activity";
 import { readProvidedSireId, readStallionName, resolveEquibaseSireId } from "./sireId";
+import { dropChallengeReads } from "./readCache";
 import {
   parseMaresBred,
   quoteStallionPrice,
@@ -157,6 +158,7 @@ export async function nominateChallenge(userId: string, body: Record<string, unk
       annualFee,
       isFoundingSlot,
     });
+    dropChallengeReads();
     return {
       stub: checkout.stub,
       kind,
@@ -220,6 +222,7 @@ export async function nominateChallenge(userId: string, body: Record<string, unk
     });
     const checkout = await startCheckout(payment, `Supreme Q quarterly sustaining — ${horse.name}`, true);
     if ("error" in checkout) return checkout;
+    dropChallengeReads();
     return {
       stub: checkout.stub,
       kind,
@@ -316,6 +319,7 @@ export async function nominateChallenge(userId: string, body: Record<string, unk
     sustaining = await nominateChallenge(userId, { kind: "sustaining", nominationId: nomination.id });
   }
 
+  dropChallengeReads();
   return {
     stub: checkout.stub,
     kind: "offspring",
@@ -408,6 +412,7 @@ export async function applyChallengePayment(paymentId: string, extras?: { checko
     paid_on: paidOn,
   });
   throwIfMissing(ledgerError);
+  dropChallengeReads();
   return { applied: true, paymentId };
 }
 
