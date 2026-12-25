@@ -34,6 +34,7 @@ import { gatherClaimValues } from "../lib/claimValueGather";
 import { forgetUserPrefix, rememberUser } from "../lib/userCache";
 import { claimGameTrackTrainersOn } from "../lib/features";
 import { loadTrackTrainers } from "../lib/claimGameTrackTrainers";
+import { hydrateTargetItems, persistTargetSnapshot } from "../lib/claimGameTargets";
 
 const router = Router();
 router.use(requireAuth);
@@ -236,7 +237,7 @@ router.get(
     try {
       const user = me(req as AuthenticatedRequest);
       assertUnlocked(await statusFor(user));
-      res.json({ items: await rememberUser(user.id, "claim-watch", () => listWatchlist(user.id)) });
+      res.json({ items: await rememberUser(user.id, "claim-watch", async () => hydrateTargetItems(await listWatchlist(user.id))) });
     } catch (error) {
       if (fail(error, res)) return;
       throw error;
@@ -266,6 +267,9 @@ router.post(
       }
       forgetUserPrefix(user.id, "claim-watch");
       forgetClaimPicks(user.id);
+      if ("item" in saved && saved.item) {
+        (saved as { item: Record<string, unknown> }).item = await persistTargetSnapshot(user.id, saved.item as Record<string, unknown>);
+      }
       res.status("updated" in saved || "deleted" in saved ? 200 : 201).json(saved);
     } catch (error) {
       if (fail(error, res)) return;
@@ -295,6 +299,9 @@ router.patch(
       }
       forgetUserPrefix(user.id, "claim-watch");
       forgetClaimPicks(user.id);
+      if ("item" in saved && saved.item) {
+        (saved as { item: Record<string, unknown> }).item = await persistTargetSnapshot(user.id, saved.item as Record<string, unknown>);
+      }
       res.json(saved);
     } catch (error) {
       if (fail(error, res)) return;
@@ -305,6 +312,107 @@ router.patch(
 
 router.delete(
   "/watchlist/:id",
+  asyncRoute(async (req, res) => {
+    try {
+      const user = me(req as AuthenticatedRequest);
+      assertUnlocked(await loadStatus(user.id, user));
+      const removed = await deleteWatch(user.id, req.params.id);
+      if (!removed) {
+        res.status(404).json({ error: "That watchlist item is not on your account.", code: "watchlist_not_found" });
+        return;
+      }
+      forgetUserPrefix(user.id, "claim-watch");
+      forgetClaimPicks(user.id);
+      res.json({ deleted: true });
+    } catch (error) {
+      if (fail(error, res)) return;
+      throw error;
+    }
+  }),
+);
+
+router.get(
+  "/targets",
+  asyncRoute(async (req, res) => {
+    try {
+      const user = me(req as AuthenticatedRequest);
+      assertUnlocked(await statusFor(user));
+      const items = await rememberUser(user.id, "claim-watch", async () => hydrateTargetItems(await listWatchlist(user.id)));
+      res.json({ items, targets: items });
+    } catch (error) {
+      if (fail(error, res)) return;
+      throw error;
+    }
+  }),
+);
+
+router.post(
+  "/targets",
+  asyncRoute(async (req, res) => {
+    try {
+      const user = me(req as AuthenticatedRequest);
+      assertUnlocked(await loadStatus(user.id, user));
+      const saved = await createWatch(user.id, (req.body ?? {}) as Record<string, unknown>);
+      if ("code" in saved && saved.code === "historical_race") {
+        res.status(409).json(saved);
+        return;
+      }
+      if ("code" in saved && saved.code === "watchlist_not_found") {
+        res.status(404).json(saved);
+        return;
+      }
+      if ("error" in saved) {
+        const status = saved.code === "watchlist_exists" ? 409 : 400;
+        res.status(status).json(saved);
+        return;
+      }
+      forgetUserPrefix(user.id, "claim-watch");
+      forgetClaimPicks(user.id);
+      if ("item" in saved && saved.item) {
+        (saved as { item: Record<string, unknown> }).item = await persistTargetSnapshot(user.id, saved.item as Record<string, unknown>);
+      }
+      res.status("updated" in saved || "deleted" in saved ? 200 : 201).json(saved);
+    } catch (error) {
+      if (fail(error, res)) return;
+      throw error;
+    }
+  }),
+);
+
+router.patch(
+  "/targets/:id",
+  asyncRoute(async (req, res) => {
+    try {
+      const user = me(req as AuthenticatedRequest);
+      assertUnlocked(await loadStatus(user.id, user));
+      const saved = await patchWatch(user.id, req.params.id, (req.body ?? {}) as Record<string, unknown>);
+      if (!saved) {
+        res.status(404).json({ error: "That watchlist item is not on your account.", code: "watchlist_not_found" });
+        return;
+      }
+      if ("code" in saved && saved.code === "historical_race") {
+        res.status(409).json(saved);
+        return;
+      }
+      if ("error" in saved) {
+        res.status(400).json(saved);
+        return;
+      }
+      forgetUserPrefix(user.id, "claim-watch");
+      forgetClaimPicks(user.id);
+      if ("item" in saved && saved.item) {
+        (saved as { item: Record<string, unknown> }).item = await persistTargetSnapshot(user.id, saved.item as Record<string, unknown>);
+      }
+      res.json(saved);
+    } catch (error) {
+      if (fail(error, res)) return;
+      throw error;
+    }
+  }),
+);
+
+router.delete(
+  "/targets/:id",
   asyncRoute(async (req, res) => {
     try {
       const user = me(req as AuthenticatedRequest);
