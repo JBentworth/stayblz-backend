@@ -791,7 +791,11 @@ async function rebuild() {
     await yieldLoop();
   }
   const byTime = (a: Start, b: Start) => (b.date + (b.startTime ?? "")).localeCompare(a.date + (a.startTime ?? ""));
-  for (const h of horseByKey.values()) h.starts.sort(byTime);
+  let sorted = 0;
+  for (const h of horseByKey.values()) {
+    h.starts.sort(byTime);
+    if (++sorted % 400 === 0) await yieldLoop();
+  }
   await yieldLoop();
   const horses = [...horseByKey.values()].sort((a, b) => collator.compare(a.name, b.name) || a.code.localeCompare(b.code));
   const sortPeople = (kind: "jockey" | "trainer") =>

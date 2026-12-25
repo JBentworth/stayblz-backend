@@ -3,6 +3,7 @@
  * A miss leaves the Horse Racing Nation or FormFav runner unchanged. Equibase is never requested.
  * Past-performance, chart, and live paths on Turf Archive are not fetched.
  */
+import { htmlRows } from "./htmlScan";
 import { supabase } from "./supabase";
 
 const ORIGIN = "https://turfarchive.com";
@@ -311,7 +312,7 @@ export function parseTurfArchiveEntries(html: string): RunnerEnrichment[] {
     const raceNumber = Number(marks[i][1]);
     if (!Number.isInteger(raceNumber) || raceNumber < 1 || raceNumber > 20) continue;
     const slice = html.slice(marks[i].index ?? 0, marks[i + 1]?.index ?? html.length);
-    for (const row of slice.match(/<tr\b[\s\S]*?<\/tr>/gi) ?? []) {
+    for (const row of htmlRows(slice)) {
       const name = decodeHtml(row.match(/<div class="h-name">([\s\S]*?)<\/div>/i)?.[1] ?? "");
       if (!name) continue;
       const kitHtml = row.match(/<div class="h-kit">([\s\S]*?)<\/div>/i)?.[1] ?? "";

@@ -13,6 +13,7 @@ import { sourceLicensed } from "./racingFeed/licence";
 import { schemaMissing, warnOnce } from "./schemaGap";
 import { supabase } from "./supabase";
 import { canonicalTrack } from "./trackNames";
+import { yieldLoop } from "./yieldLoop";
 
 const SAVED_READ_CACHE_MS = 60_000;
 const SAVED_READ_CACHE_MAX = 400;
@@ -52,6 +53,7 @@ export function clearSavedReadCache() {
   publishedDays.clear();
   catalogRaceCache.clear();
   racingRaceCache.clear();
+  meetingsRangeCache = null;
 }
 
 /** Published racing days and tracks for one date. Two reads, then reused for 30 seconds. */
@@ -235,38 +237,28 @@ function meetingsEntityKey(date: string, raceCode: string, timezone: string) {
  * Newest stored `/form/meetings` bodies for a date range, keyed by `date|race_code|timezone`.
  * One archive read and one snapshot read replace a lookup per day, code, and zone.
  */
+const MEETINGS_RANGE_CACHE_MS = 30_000;
+let meetingsRangeCache: { key: string; at: number; value: Map<string, SavedBody> } | null = null;
+
 export async function savedMeetingsRange(from: string, to: string): Promise<Map<string, SavedBody>> {
   const out = new Map<string, SavedBody>();
   if (!savedReadsEnabled() || !DAY.test(from) || !DAY.test(to)) return out;
-  const [archive, snapshots] = await Promise.all([
-    quiet<Array<{ entity_key: string | null; response: unknown; fetched_at: string }>>("archive-meetings", async () =>
-      supabase
-        .from("formfav_archive")
-        .select("entity_key,response,fetched_at")
-        .eq("endpoint", "/form/meetings")
-        .gte("race_date", from)
-        .lte("race_date", to)
-        .order("fetched_at", { ascending: false })
-        .limit(2000),
-    ),
-    quiet<Array<{ entity_key: string | null; payload: unknown; last_seen_at: string }>>("snapshot-meetings", async () =>
-      supabase
-        .from("formfav_snapshots")
-        .select("entity_key,payload,last_seen_at")
-        .eq("source_endpoint", "/form/meetings")
-        .gte("race_date", from)
-        .lte("race_date", to)
-        .order("last_seen_at", { ascending: false })
-        .limit(2000),
-    ),
-  ]);
-  const archived = new Map<string, { body: unknown; savedAt: string }>();
-  for (const row of archive ?? []) {
-    const key = typeof row.entity_key === "string" ? row.entity_key : "";
-    const savedAt = iso(row.fetched_at);
-    if (!key || !savedAt || archived.has(key)) continue;
-    archived.set(key, { body: row.response, savedAt });
+  const cacheKey = `${from}|${to}`;
+  if (meetingsRangeCache && meetingsRangeCache.key === cacheKey && Date.now() - meetingsRangeCache.at < MEETINGS_RANGE_CACHE_MS) {
+    return meetingsRangeCache.value;
   }
+  // Snapshots keep one newest body per entity. Archive keeps every fetch, so read
+  // keys first and only then the newest payload for a key the snapshot missed.
+  const snapshots = await quiet<Array<{ entity_key: string | null; payload: unknown; last_seen_at: string }>>("snapshot-meetings", async () =>
+    supabase
+      .from("formfav_snapshots")
+      .select("entity_key,payload,last_seen_at")
+      .eq("source_endpoint", "/form/meetings")
+      .gte("race_date", from)
+      .lte("race_date", to)
+      .order("last_seen_at", { ascending: false })
+      .limit(500),
+  );
   const snapped = new Map<string, { body: unknown; savedAt: string }>();
   for (const row of snapshots ?? []) {
     const key = typeof row.entity_key === "string" ? row.entity_key : "";
@@ -274,10 +266,52 @@ export async function savedMeetingsRange(from: string, to: string): Promise<Map<
     if (!key || !savedAt || snapped.has(key)) continue;
     snapped.set(key, { body: row.payload, savedAt });
   }
+  const archiveKeys = await quiet<Array<{ entity_key: string | null; fetched_at: string }>>("archive-meetings-keys", async () =>
+    supabase
+      .from("formfav_archive")
+      .select("entity_key,fetched_at")
+      .eq("endpoint", "/form/meetings")
+      .gte("race_date", from)
+      .lte("race_date", to)
+      .order("fetched_at", { ascending: false })
+      .limit(500),
+  );
+  const newestArchive = new Map<string, string>();
+  for (const row of archiveKeys ?? []) {
+    const key = typeof row.entity_key === "string" ? row.entity_key : "";
+    const savedAt = iso(row.fetched_at);
+    if (!key || !savedAt || newestArchive.has(key)) continue;
+    newestArchive.set(key, savedAt);
+  }
+  const missing = [...newestArchive.entries()].filter(([key, savedAt]) => {
+    const snap = snapped.get(key);
+    return !snap || savedAt > snap.savedAt;
+  });
+  const archived = new Map<string, { body: unknown; savedAt: string }>();
+  for (let i = 0; i < missing.length; i += 20) {
+    const chunk = missing.slice(i, i + 20);
+    const keys = chunk.map(([key]) => key);
+    const rows = await quiet<Array<{ entity_key: string | null; response: unknown; fetched_at: string }>>("archive-meetings", async () =>
+      supabase
+        .from("formfav_archive")
+        .select("entity_key,response,fetched_at")
+        .eq("endpoint", "/form/meetings")
+        .in("entity_key", keys)
+        .order("fetched_at", { ascending: false })
+        .limit(40),
+    );
+    for (const row of rows ?? []) {
+      const key = typeof row.entity_key === "string" ? row.entity_key : "";
+      const savedAt = iso(row.fetched_at);
+      if (!key || !savedAt || archived.has(key)) continue;
+      archived.set(key, { body: row.response, savedAt });
+    }
+  }
   for (const key of new Set([...archived.keys(), ...snapped.keys()])) {
     const saved = newerSaved(archived.get(key) ?? null, snapped.get(key) ?? null);
     if (saved) out.set(key, saved);
   }
+  meetingsRangeCache = { key: cacheKey, at: Date.now(), value: out };
   return out;
 }
 
@@ -372,7 +406,9 @@ export async function catalogMeetings(q: CatalogMeetingQuery): Promise<{ meeting
   ]);
   if (!meetings.length) return null;
   const racesByMeeting = new Map<string, Record<string, unknown>[]>();
+  let seenCards = 0;
   for (const card of cards ?? []) {
+    if (++seenCards % 500 === 0) await yieldLoop();
     const date = iso(card.race_date)?.slice(0, 10) ?? String(card.race_date ?? "").slice(0, 10);
     const slug = typeof card.slug === "string" ? card.slug : "";
     const code = typeof card.code === "string" ? card.code : "";
