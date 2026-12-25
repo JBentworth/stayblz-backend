@@ -145,10 +145,23 @@ test("a successful card payment emails a receipt once", async () => {
   const send = await sb(`/invoices/${draft.data.invoice.id}/send`, { body: {} });
   assert.equal(send.status, 200, JSON.stringify(send.data));
   sent.length = 0;
+  const quote = await fetch(origin + `/api/pay/${send.data.invoice.payToken}/quote`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ paymentMethod: "tok_visa", type: "card" }),
+  });
+  const quoteBody = await quote.json();
   const paid = await fetch(origin + `/api/pay/${send.data.invoice.payToken}/pay`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ type: "card", token: "tok_visa", key: "receipt-pay-key-0001" }),
+    body: JSON.stringify({
+      type: "card",
+      token: "tok_visa",
+      key: "receipt-pay-key-0001",
+      ...(quoteBody.cardFeeCents > 0
+        ? { acceptedTotalCents: quoteBody.totalCents, acceptedSurchargeCents: quoteBody.cardFeeCents, feeTermsVersion: quoteBody.feeTermsVersion }
+        : {}),
+    }),
   });
   const paidBody = await paid.json();
   assert.equal(paid.status, 200, JSON.stringify(paidBody));

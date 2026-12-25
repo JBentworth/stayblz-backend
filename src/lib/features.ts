@@ -79,7 +79,19 @@ export function featureFlags() {
     searchUpcomingEntries1223: searchUpcomingEntries1223On(),
     communityHorseProfile1223: communityHorseProfile1223Flag(),
     guestAch: guestAchOn(),
+    barnAssistant: barnAssistantOn(),
+    quickbooksImport: quickbooksImportOn(),
   };
+}
+
+/** Off unless the value is exactly "on". QuickBooks import stays hidden otherwise. */
+export function quickbooksImportOn() {
+  return (process.env.FEATURE_QUICKBOOKS_IMPORT ?? "").trim() === "on";
+}
+
+/** Off unless the value is exactly "on". The Barn Office assistant stays hidden otherwise. */
+export function barnAssistantOn() {
+  return (process.env.FEATURE_BARN_ASSISTANT ?? "").trim() === "on";
 }
 
 /** Off unless the value is exactly "on". Guest bank pay on a pay link stays hidden otherwise. */
