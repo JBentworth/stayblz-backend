@@ -14,7 +14,7 @@ import { suggestIndexForOwnerHorse } from "../lib/workoutIndex";
 import { roleRank } from "../lib/accounts";
 import { forgetUserKey, forgetUserPrefix, rememberUser } from "../lib/userCache";
 import { rememberHorseMedia } from "../lib/horseMediaCache";
-import { rememberMediaLookup } from "../lib/mediaLookupCache";
+import { dropMediaLookup, rememberMediaLookup } from "../lib/mediaLookupCache";
 import { LOCKED_COLUMNS, LinkError, bustFollowerCounts, linkColumns, resolveRacingHorse } from "../lib/formFavLink";
 import { syncLinkedHorse } from "../lib/formFavSync";
 import { latestBreedEvidence } from "../lib/breedConfirm";
@@ -107,7 +107,10 @@ router.use((req, res, next) => {
   if (!isUuid(user.id)) return void res.status(409).json({ error: "Development profiles can't use the community." });
   if (req.method !== "GET" && user.passwordSetupRequired)
     return void res.status(403).json({ error: "Complete password setup before posting or adding horses." });
-  if (req.method !== "GET" && req.method !== "HEAD") forgetUserPrefix(user.id, "people-horses:");
+  if (req.method !== "GET" && req.method !== "HEAD") {
+    forgetUserPrefix(user.id, "people-horses:");
+    dropMediaLookup("horse-media:");
+  }
   next();
 });
 
@@ -2552,14 +2555,23 @@ async function visibleHorseMedia(req: Request, res: Response) {
         .maybeSingle();
       if (error) throw error;
       if (!data) return null;
-      const { data: horse, error: horseError } = await supabase.from("owner_horses").select("owner_id,visibility").eq("id", data.horse_id).maybeSingle();
+      // Image rows stay under the lead owner, so the owner can skip the horse visibility round-trip.
+      if (viewer === data.owner_id) return data;
+      const horsePromise = supabase.from("owner_horses").select("owner_id,visibility").eq("id", data.horse_id).maybeSingle();
+      const accessPromise = horseAccess({ id: data.horse_id, owner_id: data.owner_id }, viewer);
+      const activePromise = accountActive(data.owner_id);
+      const ctxPromise = ownerContext(viewer, data.owner_id);
+      const [{ data: horse, error: horseError }, access, active, ctx] = await Promise.all([
+        horsePromise,
+        accessPromise,
+        activePromise,
+        ctxPromise,
+      ]);
       if (horseError) throw horseError;
       if (!horse) return null;
       if (viewer === horse.owner_id) return data;
-      const access = await horseAccess({ id: data.horse_id, owner_id: horse.owner_id }, viewer);
       if (access) return data;
-      if (!(await accountActive(horse.owner_id))) return null;
-      const ctx = await ownerContext(viewer, horse.owner_id);
+      if (!active) return null;
       if (!canSeeHorse(viewer, horse, ctx, false)) return null;
       return data;
     });

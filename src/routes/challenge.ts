@@ -57,11 +57,12 @@ router.get(
         res.status(400).json({ error: "breed must be QH, TB, or ALL.", code: "invalid_breed" });
         return;
       }
-      res.json(
-        await rememberChallengeRead(challengeReadKey("pool-summary", { quarter, period, breed }), () =>
-          loadPoolSummary(quarter, period, breed),
-        ),
+      const started = Date.now();
+      const body = await rememberChallengeRead(challengeReadKey("pool-summary", { quarter, period, breed }), () =>
+        loadPoolSummary(quarter, period, breed),
       );
+      res.set("Server-Timing", `challenge-pool;dur=${Date.now() - started}`);
+      res.json(body);
     } catch (error) {
       if (fail(error, res)) return;
       res.status(503).json(UNAVAILABLE);
@@ -97,7 +98,10 @@ router.get(
   "/config",
   asyncRoute(async (_req, res) => {
     try {
-      res.json(await rememberChallengeRead(challengeReadKey("config"), () => loadPublicFeeConfig()));
+      const started = Date.now();
+      const body = await rememberChallengeRead(challengeReadKey("config"), () => loadPublicFeeConfig());
+      res.set("Server-Timing", `challenge-config;dur=${Date.now() - started}`);
+      res.json(body);
     } catch (error) {
       if (fail(error, res)) return;
       res.status(503).json(UNAVAILABLE);
@@ -126,9 +130,10 @@ router.get(
     try {
       const user = (req as AuthenticatedRequest).user;
       const quarter = typeof req.query.quarter === "string" ? req.query.quarter : typeof req.query.period === "string" ? req.query.period : undefined;
-      res.json(
-        await rememberChallengeRead(challengeReadKey("my-barn", { userId: user.id, quarter }), () => loadMyBarn(user.id, quarter)),
-      );
+      const started = Date.now();
+      const body = await rememberChallengeRead(challengeReadKey("my-barn", { userId: user.id, quarter }), () => loadMyBarn(user.id, quarter));
+      res.set("Server-Timing", `challenge-barn;dur=${Date.now() - started}`);
+      res.json(body);
     } catch (error) {
       if (fail(error, res)) return;
       throw error;
@@ -173,7 +178,10 @@ router.get(
         res.status(400).json({ error: "breed must be QH, TB, or ALL.", code: "invalid_breed" });
         return;
       }
-      res.json(await rememberChallengeRead(challengeReadKey("slots", { breed }), () => loadSlotScarcity(breed)));
+      const started = Date.now();
+      const body = await rememberChallengeRead(challengeReadKey("slots", { breed }), () => loadSlotScarcity(breed));
+      res.set("Server-Timing", `challenge-slots;dur=${Date.now() - started}`);
+      res.json(body);
     } catch (error) {
       if (fail(error, res)) return;
       res.status(503).json(UNAVAILABLE);
@@ -207,12 +215,13 @@ router.get(
   "/activity",
   asyncRoute(async (req, res) => {
     try {
-      res.json(
-        await rememberChallengeRead(
-          challengeReadKey("activity", { breed: typeof req.query.breed === "string" ? req.query.breed : undefined }),
-          () => loadChallengeActivity(req.query.breed),
-        ),
+      const started = Date.now();
+      const body = await rememberChallengeRead(
+        challengeReadKey("activity", { breed: typeof req.query.breed === "string" ? req.query.breed : undefined }),
+        () => loadChallengeActivity(req.query.breed),
       );
+      res.set("Server-Timing", `challenge-activity;dur=${Date.now() - started}`);
+      res.json(body);
     } catch (error) {
       const err = error as { status?: number; code?: string; message?: string };
       if (err.status === 400) {
@@ -233,11 +242,12 @@ router.get(
       const user = (req as AuthenticatedRequest).user;
       const quarter = typeof req.query.quarter === "string" ? req.query.quarter : undefined;
       const horseId = typeof req.query.horseId === "string" ? req.query.horseId : undefined;
-      res.json(
-        await rememberChallengeRead(challengeReadKey("payout-ledger", { userId: user.id, quarter, horseId }), () =>
-          loadPayoutLedger(user.id, quarter, horseId),
-        ),
+      const started = Date.now();
+      const body = await rememberChallengeRead(challengeReadKey("payout-ledger", { userId: user.id, quarter, horseId }), () =>
+        loadPayoutLedger(user.id, quarter, horseId),
       );
+      res.set("Server-Timing", `challenge-ledger;dur=${Date.now() - started}`);
+      res.json(body);
     } catch (error) {
       if (fail(error, res)) return;
       throw error;

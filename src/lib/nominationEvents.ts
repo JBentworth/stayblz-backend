@@ -73,38 +73,69 @@ export async function inRaceIdChunks(
   return { data, error: null };
 }
 
-let publishedEvents: { key: string; at: number; rows: Record<string, unknown>[] } | null = null;
+let publishedEvents: { at: number; rows: Record<string, unknown>[] } | null = null;
 let publishedEventsLoad: Promise<{ rows: Record<string, unknown>[]; error: ChunkError }> | null = null;
-const EVENTS_TTL_MS = 15_000;
+const EVENTS_TTL_MS = 30_000;
+const EVENTS_STALE_MS = 5 * 60_000;
+
+async function readPublishedEvents(): Promise<{ rows: Record<string, unknown>[]; error: ChunkError }> {
+  const rows: Record<string, unknown>[] = [];
+  for (let from = 0; ; from += 1000) {
+    const page = await supabase
+      .from("nomination_race_events")
+      .select("*")
+      .eq("status", "published")
+      .order("id")
+      .range(from, from + 999);
+    if (page.error) return { rows, error: page.error };
+    const batch = (page.data ?? []) as Record<string, unknown>[];
+    rows.push(...batch);
+    if (batch.length < 1000) break;
+  }
+  return { rows, error: null };
+}
+
+function rememberPublishedEvents(): Promise<{ rows: Record<string, unknown>[]; error: ChunkError }> {
+  if (publishedEventsLoad) return publishedEventsLoad;
+  publishedEventsLoad = readPublishedEvents()
+    .then((result) => {
+      if (!result.error) publishedEvents = { at: Date.now(), rows: result.rows };
+      return result;
+    })
+    .finally(() => {
+      publishedEventsLoad = null;
+    });
+  return publishedEventsLoad;
+}
+
+/** All published race-day events, shared by the race list and My schedule. */
+export async function loadPublishedEvents(): Promise<{ rows: Record<string, unknown>[]; error: ChunkError }> {
+  if (process.env.NODE_ENV === "test") return readPublishedEvents();
+  const hit = publishedEvents;
+  if (hit && Date.now() - hit.at < EVENTS_TTL_MS) return { rows: hit.rows, error: null };
+  if (hit && Date.now() - hit.at < EVENTS_STALE_MS) {
+    void rememberPublishedEvents();
+    return { rows: hit.rows, error: null };
+  }
+  return rememberPublishedEvents();
+}
+
+export function dropPublishedEvents() {
+  publishedEvents = null;
+  publishedEventsLoad = null;
+}
 
 export async function eventsFor(
   raceIds: string[],
   publishedOnly: boolean,
 ): Promise<{ rows: Record<string, unknown>[]; error: ChunkError }> {
   if (!raceIds.length) return { rows: [], error: null };
-  const key = publishedOnly ? [...raceIds].sort().join(",") : "";
-  if (publishedOnly && process.env.NODE_ENV !== "test" && publishedEvents && publishedEvents.key === key && Date.now() - publishedEvents.at < EVENTS_TTL_MS) {
-    return { rows: publishedEvents.rows, error: null };
+  if (publishedOnly) {
+    const loaded = await loadPublishedEvents();
+    if (loaded.error) return loaded;
+    const wanted = new Set(raceIds);
+    return { rows: loaded.rows.filter((row) => wanted.has(String(row.race_id ?? ""))), error: null };
   }
-  if (publishedOnly && process.env.NODE_ENV !== "test" && publishedEventsLoad && publishedEvents?.key === key) {
-    return publishedEventsLoad;
-  }
-  const load = (async () => {
-    const loaded = await inRaceIdChunks(raceIds, (chunk) => {
-      const query = supabase.from("nomination_race_events").select("*").in("race_id", chunk).limit(2000);
-      return publishedOnly ? query.eq("status", "published") : query;
-    });
-    const result = { rows: (loaded.data ?? []) as Record<string, unknown>[], error: loaded.error };
-    if (publishedOnly && !result.error && process.env.NODE_ENV !== "test") {
-      publishedEvents = { key, at: Date.now(), rows: result.rows };
-    }
-    return result;
-  })();
-  if (publishedOnly && process.env.NODE_ENV !== "test") {
-    publishedEventsLoad = load.finally(() => {
-      publishedEventsLoad = null;
-    });
-    return publishedEventsLoad;
-  }
-  return load;
+  const loaded = await inRaceIdChunks(raceIds, (chunk) => supabase.from("nomination_race_events").select("*").in("race_id", chunk).limit(2000));
+  return { rows: (loaded.data ?? []) as Record<string, unknown>[], error: loaded.error };
 }

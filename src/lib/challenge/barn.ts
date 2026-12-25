@@ -1,6 +1,7 @@
 import { supabase } from "../supabase";
 import { schemaMissing } from "../schemaGap";
 import { ChallengeUnavailable, roundPoints } from "./config";
+import { rememberUser } from "../userCache";
 import { loadBarnStandings } from "./ranking";
 
 function throwIfMissing(error: { code?: string; message?: string } | null) {
@@ -11,7 +12,11 @@ function throwIfMissing(error: { code?: string; message?: string } | null) {
 
 export async function loadMyBarn(userId: string, quarterId?: string) {
   const [{ data: horses, error }, standings] = await Promise.all([
-    supabase.from("owner_horses").select("id").eq("owner_id", userId).limit(500),
+    rememberUser(userId, "challenge-barn-horses", async () => {
+      const owned = await supabase.from("owner_horses").select("id").eq("owner_id", userId).limit(500);
+      throwIfMissing(owned.error);
+      return owned;
+    }, 20_000),
     loadBarnStandings(quarterId),
   ]);
   throwIfMissing(error);

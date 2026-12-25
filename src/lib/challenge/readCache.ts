@@ -5,12 +5,14 @@
  */
 import { dropFreshPrefix, remember } from "../freshCache";
 
-export const CHALLENGE_READ_TTL_MS = 20_000;
+export const CHALLENGE_READ_TTL_MS = 45_000;
+export const CHALLENGE_READ_STALE_MS = 5 * 60_000;
 
 const READ_OPTS = {
   ttlMs: CHALLENGE_READ_TTL_MS,
-  staleMs: CHALLENGE_READ_TTL_MS,
+  staleMs: CHALLENGE_READ_STALE_MS,
   timeoutMs: 15_000,
+  keepLast: true,
 };
 
 const inflight = new Map<string, Promise<unknown>>();
@@ -34,13 +36,15 @@ export function challengeReadKey(
     | "slot-rows"
     | "ranking"
     | "my-barn"
-    | "payout-ledger",
+    | "payout-ledger"
+    | "waitlist",
   parts: Record<string, string | undefined> = {},
 ) {
   if (kind === "config") return "challenge:config";
   if (kind === "config-row") return "challenge:config-row";
   if (kind === "slots") return `challenge:slots:${cachePart(parts.breed, "ALL")}`;
   if (kind === "slot-rows") return "challenge:slot-rows";
+  if (kind === "waitlist") return "challenge:waitlist";
   if (kind === "activity") return `challenge:activity:${cachePart(parts.breed, "ALL")}`;
   if (kind === "ranking") {
     return `challenge:ranking:${cachePart(parts.quarter, "-")}:${cachePart(parts.period, "-")}`;

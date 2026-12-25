@@ -3,7 +3,7 @@
  * Members only receive published races and verified, published deadlines.
  */
 import { utahToday } from "./appTime";
-import { eventDate, eventLabel, eventType, eventsFor, inRaceIdChunks, parseTypes, presentEvent } from "./nominationEvents";
+import { eventDate, eventLabel, eventType, eventsFor, inRaceIdChunks, loadPublishedEvents, parseTypes, presentEvent } from "./nominationEvents";
 import { careVisitOpen, horseAccess, ownerIds, type HorseAccess } from "./communityHorses";
 import { isProduction } from "./site";
 import {
@@ -29,7 +29,8 @@ import {
 import { notifyAfter } from "./notify";
 import { supabase } from "./supabase";
 import { isUuid } from "../middleware/stable";
-import { rememberUser } from "./userCache";
+import { forgetUserPrefix, rememberUser } from "./userCache";
+import { dropFreshPrefix } from "./freshCache";
 import { applyNominationSeed } from "./nominationStakesSeed";
 import { calendarDay, paymentBlock, raceTiming } from "./nominationSeason";
 import { cleanRaceName, raceDedupeKey, trackKey } from "./nominationLabels";
@@ -117,57 +118,37 @@ export async function openHorse(horseId: string, viewer: string): Promise<OpenHo
   return { horse: data, access, level };
 }
 
-async function candidateIds(viewer: string) {
-  const [owned, shared, care] = await Promise.all([
-    supabase.from("owner_horses").select("id").eq("owner_id", viewer).limit(80),
-    supabase.from("owner_horse_members").select("horse_id").eq("account_id", viewer).eq("status", "accepted").limit(80),
-    supabase.from("care_providers").select("horse_id").eq("account_id", viewer).eq("status", "active").eq("provider_type", "trainer").limit(80),
-  ]);
-  if (owned.error) throwDb(owned.error);
-  if (shared.error) throwDb(shared.error);
-  if (care.error) throwDb(care.error);
-  return [
-    ...new Set([
-      ...(owned.data ?? []).map((row) => row.id as string),
-      ...(shared.data ?? []).map((row) => row.horse_id as string),
-      ...(care.data ?? []).map((row) => row.horse_id as string),
-    ]),
-  ].slice(0, 80);
-}
-
 function openedHorse(horse: OpenHorse["horse"], access: HorseAccess): OpenHorse {
   const level = access.role === "provider" && access.level === "view" ? "view" : "edit";
   return { horse, access, level };
 }
 
+const CARE_GRANT_COLUMNS =
+  "id,horse_id,provider_type,access,paper_ids,record_ids,status,last_record_at,accepted_at,created_at";
+
 /** Every inventory horse this person can see nominations for, foals included. */
 export async function visibleHorses(viewer: string) {
-  const ids = await candidateIds(viewer);
-  if (!ids.length) return [];
-  const { data, error } = await supabase.from("owner_horses").select(HORSE_LIST).in("id", ids).limit(80);
-  if (error) throwDb(error);
-  const byId = new Map((data ?? []).map((row) => [String(row.id), row]));
-  const others = ids.filter((id) => {
-    const horse = byId.get(id);
-    return !!horse && horse.owner_id !== viewer;
-  });
-  const memberIds = new Set<string>();
+  const [owned, shared, care] = await Promise.all([
+    supabase.from("owner_horses").select(HORSE_LIST).eq("owner_id", viewer).limit(80),
+    supabase.from("owner_horse_members").select("horse_id").eq("account_id", viewer).eq("status", "accepted").limit(80),
+    supabase.from("care_providers").select(CARE_GRANT_COLUMNS).eq("account_id", viewer).eq("status", "active").eq("provider_type", "trainer").limit(80),
+  ]);
+  if (owned.error) throwDb(owned.error);
+  if (shared.error) throwDb(shared.error);
+  if (care.error) throwDb(care.error);
+  const ownedRows = (owned.data ?? []) as OpenHorse["horse"][];
+  const ownedIds = new Set(ownedRows.map((row) => String(row.id)));
+  const memberIds = new Set((shared.data ?? []).map((row) => String(row.horse_id)));
   const grantByHorse = new Map<string, Record<string, unknown>>();
-  if (others.length) {
-    const [members, care] = await Promise.all([
-      supabase.from("owner_horse_members").select("horse_id").in("horse_id", others).eq("account_id", viewer).eq("status", "accepted").limit(80),
-      supabase
-        .from("care_providers")
-        .select("id,horse_id,provider_type,access,paper_ids,record_ids,status,last_record_at,accepted_at,created_at")
-        .in("horse_id", others)
-        .eq("account_id", viewer)
-        .eq("status", "active")
-        .limit(80),
-    ]);
-    if (members.error) throwDb(members.error);
-    if (care.error) throwDb(care.error);
-    for (const row of members.data ?? []) memberIds.add(String(row.horse_id));
-    for (const row of care.data ?? []) grantByHorse.set(String(row.horse_id), row);
+  for (const row of care.data ?? []) grantByHorse.set(String(row.horse_id), row);
+  const otherIds = [...new Set([...memberIds, ...grantByHorse.keys()])].filter((id) => !ownedIds.has(id));
+  const ids = [...ownedIds, ...otherIds].slice(0, 80);
+  const byId = new Map(ownedRows.map((row) => [String(row.id), row]));
+  const missing = ids.filter((id) => !byId.has(id));
+  if (missing.length) {
+    const found = await supabase.from("owner_horses").select(HORSE_LIST).in("id", missing).limit(80);
+    if (found.error) throwDb(found.error);
+    for (const row of found.data ?? []) byId.set(String(row.id), row);
   }
   const opened: OpenHorse[] = [];
   for (const id of ids) {
@@ -216,6 +197,14 @@ export async function visibleHorses(viewer: string) {
     );
   }
   return opened;
+}
+
+/** Drop this member's schedule and race-list answers after a nomination or payment write. */
+export function forgetNominationReads(viewer: string) {
+  if (!viewer) return;
+  dropFreshPrefix(`my-schedule:${viewer}:`);
+  dropFreshPrefix(`nominations-races:${viewer}:`);
+  forgetUserPrefix(viewer, "nomination-");
 }
 
 function agree(values: string[], keyOf: (value: string) => string) {
@@ -520,14 +509,12 @@ function byRace(rows: Record<string, unknown>[]) {
   return map;
 }
 
-const MEMBER_CATALOG_MS = 15_000;
+const MEMBER_CATALOG_MS = 30_000;
+const MEMBER_CATALOG_STALE_MS = 5 * 60_000;
 let memberCatalog: { at: number; value: Catalog } | null = null;
 let memberCatalogLoad: Promise<Catalog> | null = null;
 
-export async function loadCatalog(admin: boolean): Promise<Catalog> {
-  if (admin || !isProduction()) return readCatalog(admin);
-  const hit = memberCatalog;
-  if (hit && Date.now() - hit.at < MEMBER_CATALOG_MS) return hit.value;
+function refreshMemberCatalog() {
   if (!memberCatalogLoad) {
     memberCatalogLoad = readCatalog(false)
       .then((value) => {
@@ -541,15 +528,28 @@ export async function loadCatalog(admin: boolean): Promise<Catalog> {
   return memberCatalogLoad;
 }
 
+export async function loadCatalog(admin: boolean): Promise<Catalog> {
+  if (admin || !isProduction()) return readCatalog(admin);
+  const hit = memberCatalog;
+  if (hit && Date.now() - hit.at < MEMBER_CATALOG_MS) return hit.value;
+  if (hit && Date.now() - hit.at < MEMBER_CATALOG_STALE_MS) {
+    void refreshMemberCatalog();
+    return hit.value;
+  }
+  return refreshMemberCatalog();
+}
+
 async function readCatalog(admin: boolean): Promise<Catalog> {
   // id is unique, so a table larger than this cap still returns the same races.
   const raceQuery = supabase.from("nomination_races").select("*").order("id").limit(500);
-  const [raceResult, regionResult] = await Promise.all([
+  const [raceResult, regionResult, trackResult] = await Promise.all([
     admin ? raceQuery : raceQuery.eq("status", "published"),
     supabase.from("nomination_regions").select("id,slug,name,sort").limit(50),
+    supabase.from("nomination_tracks").select("*").limit(500),
   ]);
   if (raceResult.error) throwDb(raceResult.error);
   if (regionResult.error) throwDb(regionResult.error);
+  if (trackResult.error) throwDb(trackResult.error);
   const races = raceResult.data ?? [];
   const ids = races.map((row) => row.id as string);
   const catalog: Catalog = {
@@ -569,18 +569,17 @@ async function readCatalog(admin: boolean): Promise<Catalog> {
       sort: Number(row.sort ?? 0),
     });
   }
+  for (const row of trackResult.data ?? []) catalog.tracks.set(row.id as string, row);
   if (!ids.length) return dedupeCatalog(applyNominationSeed(catalog));
-  const [deadlines, links, tracks] = await Promise.all([
+  const [deadlines, links] = await Promise.all([
     inRaceIdChunks(ids, (chunk) => {
       const deadlineQuery = supabase.from("nomination_deadlines").select("*").in("race_id", chunk).limit(2000);
       return admin ? deadlineQuery : deadlineQuery.eq("status", "published").eq("verification", "verified");
     }),
     inRaceIdChunks(ids, (chunk) => supabase.from("nomination_race_regions").select("race_id,region_id").in("race_id", chunk).limit(2000)),
-    supabase.from("nomination_tracks").select("*").limit(500),
   ]);
   if (deadlines.error) throwDb(deadlines.error);
   if (links.error) throwDb(links.error);
-  if (tracks.error) throwDb(tracks.error);
   const visible = new Set(ids);
   const deadlineRows = (deadlines.data ?? []).filter((row) => visible.has(row.race_id));
   const payeeIds = [
@@ -591,7 +590,6 @@ async function readCatalog(admin: boolean): Promise<Catalog> {
     if (payees.error) throwDb(payees.error);
     for (const row of payees.data ?? []) catalog.payees.set(row.id as string, row);
   }
-  for (const row of tracks.data ?? []) catalog.tracks.set(row.id as string, row);
   for (const link of links.data ?? []) {
     const listFor = catalog.regionIds.get(link.race_id) ?? [];
     listFor.push(link.region_id);
@@ -913,12 +911,25 @@ export async function listRaces(query: Record<string, unknown>, viewer = "") {
   if (!Number.isInteger(offset) || offset < 0) throw new NominationError(400, "Offset is zero or more.", "invalid");
   const picked = parseTypes(text(query.types));
   if (picked.error) throw new NominationError(400, picked.error, "invalid");
-  const catalog = await loadCatalog(false);
   const today = utahToday();
+  const catalogPromise = loadCatalog(false);
   const horsePromise = viewer
     ? rememberUser(viewer, "nomination-horses", () => visibleHorses(viewer), 20_000)
     : Promise.resolve([]);
-  const loaded = await eventsFor(catalog.races.map((race) => race.id as string), true);
+  const factsPromise = horsePromise.then((opened) =>
+    viewer
+      ? rememberUser(viewer, "nomination-facts", () => loadFactsMany(opened.map((row) => row.horse)), 20_000)
+      : new Map(),
+  );
+  const eventsPromise = loadPublishedEvents();
+  const docsPromise = raceDocumentCounts();
+  const [catalog, horses, loaded, allCounts, facts] = await Promise.all([
+    catalogPromise,
+    horsePromise,
+    eventsPromise,
+    docsPromise,
+    factsPromise,
+  ]);
   if (loaded.error) throwDb(loaded.error);
   const events = groupEvents(loaded.rows);
   const matched = catalog.races.filter((race) => {
@@ -946,8 +957,8 @@ export async function listRaces(query: Record<string, unknown>, viewer = "") {
     .sort((a, b) => a.sort.localeCompare(b.sort) || String(a.name).localeCompare(String(b.name)));
   const page = ordered.slice(offset, offset + limit).map(({ sort: _sort, ...race }) => race);
   const pageIds = page.map((race) => race.id as string);
-  const [counts, horses] = await Promise.all([raceDocumentCounts(pageIds), horsePromise]);
-  const fits = await fitsByRace(viewer, catalog, pageIds, horses);
+  const fits = fitsByRace(viewer, catalog, pageIds, horses, facts);
+  const counts = allCounts;
   const withCounts = page.map((race) => ({
     ...race,
     documentCount: counts.get(race.id as string) ?? 0,
@@ -1005,19 +1016,25 @@ function calendarItems(catalog: Catalog, events: Map<string, Record<string, unkn
   return items.sort((a, b) => a.date.localeCompare(b.date) || a.raceName.localeCompare(b.raceName));
 }
 
-async function fitsByRace(viewer: string, catalog: Catalog, raceIds: string[], openedHorses?: OpenHorse[]) {
+function fitsByRace(
+  viewer: string,
+  catalog: Catalog,
+  raceIds: string[],
+  horses: OpenHorse[],
+  facts: Map<string, HorseFacts>,
+) {
   const counts = new Map<string, { eligible: number }>();
   for (const id of raceIds) counts.set(id, { eligible: 0 });
   if (!viewer || !raceIds.length) return counts;
-  const horses = openedHorses ?? (await rememberUser(viewer, "nomination-horses", () => visibleHorses(viewer), 20_000));
-  const facts = await rememberUser(viewer, "nomination-facts", () => loadFactsMany(horses.map((opened) => opened.horse)), 20_000);
   const wanted = new Set(raceIds);
+  const rulesByRace = new Map(catalog.races.map((race) => [String(race.id), rulesOf(race)]));
   for (const opened of horses) {
     const fact = facts.get(String(opened.horse.id));
     if (!fact) continue;
     for (const race of catalog.races) {
       if (!wanted.has(race.id as string)) continue;
-      if (judge(fact, rulesOf(race), "", false, false).bucket !== "eligible") continue;
+      const rules = rulesByRace.get(String(race.id));
+      if (!rules || judge(fact, rules, "", false, false).bucket !== "eligible") continue;
       const row = counts.get(race.id as string);
       if (row) row.eligible += 1;
     }
@@ -1025,13 +1042,49 @@ async function fitsByRace(viewer: string, catalog: Catalog, raceIds: string[], o
   return counts;
 }
 
-async function raceDocumentCounts(raceIds: string[]) {
+let documentCounts: { at: number; value: Map<string, number> } | null = null;
+let documentCountsLoad: Promise<Map<string, number>> | null = null;
+const DOCUMENT_COUNT_MS = 30_000;
+
+async function readDocumentCounts() {
   const counts = new Map<string, number>();
-  if (!raceIds.length) return counts;
-  const { data, error } = await supabase.from("nomination_documents").select("race_id").in("race_id", raceIds).limit(5000);
-  if (error) throwDb(error);
-  for (const row of data ?? []) counts.set(row.race_id as string, (counts.get(row.race_id as string) ?? 0) + 1);
+  for (let from = 0; ; from += 1000) {
+    const page = await supabase.from("nomination_documents").select("race_id").order("id").range(from, from + 999);
+    if (page.error) throwDb(page.error);
+    const rows = page.data ?? [];
+    for (const row of rows) counts.set(row.race_id as string, (counts.get(row.race_id as string) ?? 0) + 1);
+    if (rows.length < 1000) break;
+  }
   return counts;
+}
+
+async function raceDocumentCounts(raceIds?: string[]) {
+  const all = await loadDocumentCounts();
+  if (!raceIds) return all;
+  const counts = new Map<string, number>();
+  for (const id of raceIds) counts.set(id, all.get(id) ?? 0);
+  return counts;
+}
+
+async function loadDocumentCounts() {
+  if (!isProduction()) return readDocumentCounts();
+  const hit = documentCounts;
+  if (hit && Date.now() - hit.at < DOCUMENT_COUNT_MS) return hit.value;
+  if (!documentCountsLoad) {
+    documentCountsLoad = readDocumentCounts()
+      .then((value) => {
+        documentCounts = { at: Date.now(), value };
+        return value;
+      })
+      .finally(() => {
+        documentCountsLoad = null;
+      });
+  }
+  if (hit) {
+    void documentCountsLoad;
+    return hit.value;
+  }
+  return documentCountsLoad;
 }
 
 export async function raceDetail(raceId: string, admin: boolean) {
@@ -1253,6 +1306,7 @@ export async function saveNomination(viewer: string, horseId: string, raceId: st
         .select("*")
         .single();
   if (saved.error || !saved.data) throwDb(saved.error);
+  forgetNominationReads(viewer);
   tell(opened.horse, viewer, "Nomination updated", `${opened.horse.name}: ${input.status.replaceAll("_", " ")}.`);
   return { nomination: presentNomination(saved.data, opened.horse.name) };
 }
@@ -1307,6 +1361,7 @@ export async function savePayment(viewer: string, horseId: string, deadlineId: s
     return propose(opened.horse, viewer, "payment", deadline.race_id as string, deadlineId, input.subject, { ...input, nominationId: nomination.data.id });
   }
   const payment = await writePayment(nomination.data.id as string, deadlineId, viewer, input);
+  forgetNominationReads(viewer);
   tell(opened.horse, viewer, "Payment mark updated", `${opened.horse.name}: ${input.status.replaceAll("_", " ")}.`);
   return { payment };
 }
@@ -1448,6 +1503,7 @@ async function applyChange(change: Record<string, unknown>, viewer: string, hors
     reference: text(payload.reference),
     proof: payload.proof == null ? null : text(payload.proof),
   });
+  forgetNominationReads(viewer);
   tell(horse, viewer, "Payment mark updated", `${horse.name}: ${text(payload.status).replaceAll("_", " ")}.`);
   return { payment };
 }
@@ -1675,8 +1731,12 @@ export async function scheduleFor(viewer: string, horseId: string | null, window
     ? openHorse(horseId, viewer).then((opened) => [opened])
     : rememberUser(viewer, "nomination-horses", () => visibleHorses(viewer), 20_000);
   const catalogPromise = loadCatalog(false);
+  const eventsPromise = loadPublishedEvents();
+  const docsPromise = raceDocumentCounts();
   const horses = await horsesPromise.catch((err) => {
     catalogPromise.catch(() => undefined);
+    eventsPromise.catch(() => undefined);
+    docsPromise.catch(() => undefined);
     throw err;
   });
   const today = utahToday();
@@ -1686,18 +1746,38 @@ export async function scheduleFor(viewer: string, horseId: string | null, window
   const nominationsPromise = horseIds.length
     ? supabase.from("horse_nominations").select("id,horse_id,race_id,status,subject,foal_year").in("horse_id", horseIds).limit(500)
     : Promise.resolve({ data: [] as Record<string, unknown>[], error: null });
-  const [catalog, factsByHorse, nominations] = await Promise.all([catalogPromise, factsPromise, nominationsPromise]);
-  if (nominations.error) throwDb(nominations.error);
-  const nomIds = (nominations.data ?? []).map((row) => row.id as string);
-  const pointedRaceIds = [...new Set((nominations.data ?? []).filter((row) => POINTED.has(String(row.status))).map((row) => row.race_id as string))];
-  const [payments, loadedEvents] = await Promise.all([
-    nomIds.length
-      ? supabase.from("horse_nomination_payments").select("nomination_id,deadline_id,status").in("nomination_id", nomIds).limit(1000)
-      : Promise.resolve({ data: [] as Record<string, unknown>[], error: null }),
-    eventsFor(pointedRaceIds, true),
+  const paymentsPromise = nominationsPromise.then(async (nominations) => {
+    if (nominations.error) return { data: [] as Record<string, unknown>[], error: nominations.error };
+    const nomIds = (nominations.data ?? []).map((row) => row.id as string);
+    if (!nomIds.length) return { data: [] as Record<string, unknown>[], error: null };
+    return supabase.from("horse_nomination_payments").select("nomination_id,deadline_id,status").in("nomination_id", nomIds).limit(1000);
+  });
+  const [catalog, factsByHorse, nominations, payments, loadedEvents, documentCounts] = await Promise.all([
+    catalogPromise,
+    factsPromise,
+    nominationsPromise,
+    paymentsPromise,
+    eventsPromise,
+    docsPromise,
   ]);
+  if (nominations.error) throwDb(nominations.error);
   if (payments.error) throwDb(payments.error);
   if (loadedEvents.error) throwDb(loadedEvents.error);
+  const pointedRaceIds = new Set((nominations.data ?? []).filter((row) => POINTED.has(String(row.status))).map((row) => row.race_id as string));
+  const raceById = new Map(catalog.races.map((race) => [String(race.id), race]));
+  const nominationsByHorse = new Map<string, Record<string, unknown>[]>();
+  for (const row of nominations.data ?? []) {
+    const id = String(row.horse_id);
+    const list = nominationsByHorse.get(id);
+    if (list) list.push(row);
+    else nominationsByHorse.set(id, [row]);
+  }
+  const payByKey = new Map((payments.data ?? []).map((row) => [`${row.nomination_id}:${row.deadline_id}`, row]));
+  const eventsByRace = groupEvents(loadedEvents.rows.filter((row) => pointedRaceIds.has(String(row.race_id ?? ""))));
+  const rulesByRace = new Map(catalog.races.map((race) => [String(race.id), rulesOf(race)]));
+  const seasonByRace = new Map(
+    catalog.races.map((race) => [String(race.id), seasonFields(race, deadlinesFor(catalog, race.id as string), today)]),
+  );
   const calendarMonth = /^\d{4}-\d{2}$/.test(month) ? month : "";
   if (month && !calendarMonth) throw new NominationError(400, "Month is YYYY-MM.", "invalid");
   const picked = parseTypes(types);
@@ -1738,14 +1818,14 @@ export async function scheduleFor(viewer: string, horseId: string | null, window
   };
   const knownBreed = (facts: HorseFacts) => facts.breed === "quarter_horse" || facts.breed === "thoroughbred";
   const payStatus = (nominationId: string, deadlineId: string) => {
-    const payment = (payments.data ?? []).find((row) => row.nomination_id === nominationId && row.deadline_id === deadlineId);
+    const payment = payByKey.get(`${nominationId}:${deadlineId}`);
     const status = String(payment?.status ?? "unpaid");
     return DONE_PAY.has(status) ? "paid" : "nominated";
   };
   const stepsFor = (race: Record<string, unknown>, foalOnly: boolean) => {
     const rows = deadlinesFor(catalog, race.id as string).filter((row) => {
       if (!foalOnly) return true;
-      return row.applies_to === "foal_crop" || row.foal_crop_year != null || rulesOf(race).nominatesUnborn;
+      return row.applies_to === "foal_crop" || row.foal_crop_year != null || (rulesByRace.get(String(race.id)) ?? rulesOf(race)).nominatesUnborn;
     });
     const dated = rows
       .map((row) => ({ row, due: day(row.due_on) }))
@@ -1780,13 +1860,15 @@ export async function scheduleFor(viewer: string, horseId: string | null, window
         },
         payee,
         horses: new Map(),
-        summary: describeRace(rulesOf(race)).summary,
+        summary: describeRace(rulesByRace.get(String(race.id)) ?? rulesOf(race)).summary,
         seedOnly: race.seed === true,
         formUrl: orNull(text(race.form_url)),
-        payable: seasonFields(race, deadlinesFor(catalog, race.id as string), today).payable,
-        closedLabel: seasonFields(race, deadlinesFor(catalog, race.id as string), today).closedLabel,
+        payable: seasonByRace.get(String(race.id))?.payable === true,
+        closedLabel: seasonByRace.get(String(race.id))?.closedLabel ?? "",
       };
       groups.set(id, group);
+    } else {
+      group = groups.get(id) as DeadlineGroup;
     }
     const key = mark.expectedFoal ? `${mark.id}:foal` : mark.id;
     const rank = { eligible: 0, nominated: 1, paid: 2 };
@@ -1801,16 +1883,16 @@ export async function scheduleFor(viewer: string, horseId: string | null, window
     if (!breedOk) skipped.unsetBreed += 1;
     if (!yearOk) skipped.unsetFoalYear += 1;
     const foal = expectedFoal(facts);
-    const mine = (nominations.data ?? []).filter((row) => row.horse_id === opened.horse.id);
+    const mine = nominationsByHorse.get(String(opened.horse.id)) ?? [];
     const href = `/community/horses/${opened.horse.id}`;
     for (const nomination of mine.filter((row) => POINTED.has(String(row.status)))) {
-      const race = catalog.races.find((row) => row.id === nomination.race_id);
+      const race = raceById.get(String(nomination.race_id));
       if (!race) continue;
       const track = race.track_id ? catalog.tracks.get(race.track_id as string) : undefined;
       const subject = subjectView(opened.horse, nomination, foal?.label ?? null);
       const foalNom = nomination.subject === "expected_foal";
       for (const step of stepsFor(race, foalNom)) {
-        if (foalNom && step.row.applies_to === "horse" && !isFoalCrop(rulesOf(race), [{ appliesTo: String(step.row.applies_to), foalCropYear: step.row.foal_crop_year == null ? null : Number(step.row.foal_crop_year) }])) continue;
+        if (foalNom && step.row.applies_to === "horse" && !isFoalCrop(rulesByRace.get(String(race.id)) ?? rulesOf(race), [{ appliesTo: String(step.row.applies_to), foalCropYear: step.row.foal_crop_year == null ? null : Number(step.row.foal_crop_year) }])) continue;
         addHorse(race, step.row, step.due, {
           id: opened.horse.id as string,
           name: foalNom ? foal?.label ?? horseDisplayName(opened.horse) : horseDisplayName(opened.horse),
@@ -1834,7 +1916,7 @@ export async function scheduleFor(viewer: string, horseId: string | null, window
         });
       }
       if (!calendarMonth) {
-        for (const event of loadedEvents.rows.filter((row) => row.race_id === race.id)) {
+        for (const event of eventsByRace.get(String(race.id)) ?? []) {
           const when = eventDate(event.event_date);
           items.push(flatItem({
             date: when,
@@ -1858,7 +1940,7 @@ export async function scheduleFor(viewer: string, horseId: string | null, window
     if (breedOk) {
       for (const race of catalog.races) {
         if (mine.some((row) => row.race_id === race.id && row.subject !== "expected_foal" && POINTED.has(String(row.status)))) continue;
-        const judged = judge(facts, rulesOf(race), href, false, false);
+        const judged = judge(facts, rulesByRace.get(String(race.id)) ?? rulesOf(race), href, false, false);
         if (judged.bucket === "unknown") remember(opened.horse.id as string, opened.horse.name, judged);
         if (judged.bucket !== "eligible" && !judged.checkState) continue;
         for (const step of stepsFor(race, false)) {
@@ -1876,7 +1958,7 @@ export async function scheduleFor(viewer: string, horseId: string | null, window
       for (const race of catalog.races) {
         if (extra >= 40) break;
         if (mine.some((row) => row.race_id === race.id && row.subject === "expected_foal" && POINTED.has(String(row.status)))) continue;
-        const rules = rulesOf(race);
+        const rules = rulesByRace.get(String(race.id)) ?? rulesOf(race);
         const shaped = deadlinesFor(catalog, race.id as string).map((row) => ({ appliesTo: String(row.applies_to), foalCropYear: row.foal_crop_year == null ? null : Number(row.foal_crop_year) }));
         if (!isFoalCrop(rules, shaped)) continue;
         const judged = judge(foal.facts, rules, href, false, true);
@@ -1964,8 +2046,7 @@ export async function scheduleFor(viewer: string, horseId: string | null, window
     const race = item.race as { id?: string } | null;
     return race?.id ?? "";
   };
-  const counts = await raceDocumentCounts(filtered.map(raceKey));
-  const schedule: Record<string, unknown>[] = filtered.map((item) => ({ ...item, documentCount: counts.get(raceKey(item)) ?? 0 }));
+  const schedule: Record<string, unknown>[] = filtered.map((item) => ({ ...item, documentCount: documentCounts.get(raceKey(item)) ?? 0 }));
   const nominated = schedule.flatMap((item) => {
     const horses = Array.isArray(item.nominatedHorses) ? item.nominatedHorses as Array<Record<string, unknown>> : [];
     return horses.map((horse) => ({

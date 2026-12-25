@@ -74,9 +74,12 @@ export async function loadSlotScarcity(breedFilter: ChallengeBreedFilter = "ALL"
   const [config, allSlots, waitlist] = await Promise.all([
     loadChallengeConfig(),
     loadAllSlotRows(),
-    supabase.from("challenge_slot_waitlist").select("id").eq("status", "waiting").limit(1000),
+    rememberChallengeRead(challengeReadKey("waitlist"), async () => {
+      const waiting = await supabase.from("challenge_slot_waitlist").select("id").eq("status", "waiting").limit(1000);
+      throwIfMissing(waiting.error);
+      return waiting.data ?? [];
+    }),
   ]);
-  throwIfMissing(waitlist.error);
   const slots = allSlots.filter((slot) => slot.status === "pending" || slot.status === "active" || slot.status === "grace_period");
   const visible = slots.filter((slot) => breedMatches(slot.breed, breedFilter));
   const filled = slots.length;
@@ -89,7 +92,7 @@ export async function loadSlotScarcity(breedFilter: ChallengeBreedFilter = "ALL"
     max: null,
     open: null,
     uncapped: true,
-    waitlistCount: (waitlist.data ?? []).length,
+    waitlistCount: waitlist.length,
     breed: breedFilter,
     foundingWaveSlots: config.foundingWaveSlots,
     foundingSlotsRemaining: remaining,
