@@ -1,4 +1,4 @@
-// The reproduction migration runner accepts only the listed apply file, or the down file.
+// The reproduction migration runner accepts only the listed apply files, or the down files.
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
@@ -7,15 +7,17 @@ const { filesFor, assertFiles, assertChecks, APPLY, ROLLBACK } = require("../scr
 
 const dir = path.join(__dirname, "..", "migrations");
 
-test("apply runs the reproduction migration, and rollback runs the down file", () => {
+test("apply runs the reproduction migrations, and rollback runs the down files", () => {
   assert.deepEqual(filesFor("apply"), APPLY);
   assert.deepEqual(filesFor("rollback"), ROLLBACK);
   assert.equal(APPLY[0], "202612310001_reproduction.sql");
-  assert.equal(ROLLBACK[0], "202612310001_reproduction.down.sql");
+  assert.equal(APPLY[1], "202612310006_reproduction_hybrid.sql");
+  assert.equal(ROLLBACK[0], "202612310006_reproduction_hybrid.down.sql");
+  assert.equal(ROLLBACK[1], "202612310001_reproduction.down.sql");
   assert.throws(() => filesFor("drop"), /apply or rollback/);
   assertFiles("apply", filesFor("apply").map((name) => path.join(dir, name)));
   assertFiles("rollback", filesFor("rollback").map((name) => path.join(dir, name)));
-  assert.throws(() => assertFiles("apply", filesFor("rollback").map((name) => path.join(dir, name))), /202612310001/);
+  assert.throws(() => assertFiles("apply", [path.join(dir, "202612310001_reproduction.sql")]), /202612310006/);
 });
 
 test("schema checks require the reproduction tables after apply and none after rollback", () => {
@@ -26,6 +28,7 @@ test("schema checks require the reproduction tables after apply and none after r
     "repro_foal_watch_logs",
     "repro_foaling_records",
     "repro_frozen_embryos",
+    "repro_icsi_sessions",
     "repro_mare_checks",
     "repro_mares",
     "repro_pregnancies",
@@ -44,4 +47,6 @@ test("the reproduction apply workflow is manual and does not run on push", () =>
   assert.equal(text.includes("push:"), false);
   assert.match(text, /202612310001_reproduction\.sql/);
   assert.match(text, /202612310001_reproduction\.down\.sql/);
+  assert.match(text, /202612310006_reproduction_hybrid\.sql/);
+  assert.match(text, /202612310006_reproduction_hybrid\.down\.sql/);
 });

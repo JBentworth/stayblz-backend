@@ -366,6 +366,7 @@ app.get("/api/workspace/billing/quickbooks/callback", requireAuth, quickbooksCal
 app.use("/api/workspace/billing", requireAuth, requireStable, stableBillingRoutes);
 app.use("/api/workspace/reproduction", requireAuth, requireStable, reproductionStaff);
 app.use("/api/reproduction/share", reproductionPublic);
+app.use("/api/reproduction", requireAuth, requireStable, reproductionStaff);
 app.use("/api/plaid/webhook", plaidWebhookRouter);
 app.use("/api/sms", smsWebhookRoutes);
 app.use("/api/admin/sms", requireAuth, requireRole("admin"), adminSmsRouter);

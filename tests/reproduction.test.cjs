@@ -310,3 +310,268 @@ test("frozen embryo inventory can be created, filtered, updated, transferred, an
   assert.equal(removed.status, 200);
   assert.equal(removed.data.ok, true);
 });
+
+test("mares, cycles, checks, and transfers keep in-house or outsourced clinic fields", async () => {
+  const listed = await call("/api/workspace/reproduction/mares", { as: member, stable });
+  assert.equal(listed.status, 200);
+  assert.equal(listed.data.mares[0].serviceMode, "in_house");
+  assert.equal(listed.data.mares[0].providerName, null);
+  assert.equal(listed.data.mares[0].locationName, null);
+
+  const patched = await call(`/api/workspace/reproduction/mares/${horseId}`, {
+    as: member,
+    stable,
+    method: "PATCH",
+    json: { serviceMode: "outsourced", providerName: "Equine Medical Services", locationName: "At EMS Clinic" },
+  });
+  assert.equal(patched.status, 200, JSON.stringify(patched.data));
+  assert.equal(patched.data.mare.serviceMode, "outsourced");
+  assert.equal(patched.data.mare.providerName, "Equine Medical Services");
+  assert.equal(patched.data.mare.locationName, "At EMS Clinic");
+
+  const alias = await call(`/api/reproduction/mares/${horseId}`, { as: member, stable });
+  assert.equal(alias.status, 200, JSON.stringify(alias.data));
+  assert.equal(alias.data.mare.serviceMode, "outsourced");
+
+  const cycle = await call("/api/reproduction/cycles", {
+    as: member,
+    stable,
+    json: {
+      memberHorseId: horseId,
+      seasonYear: 2026,
+      breedingMethod: "embryo_transfer",
+      stallionName: "Dash For Cash",
+      serviceMode: "outsourced",
+      providerName: "Equine Medical Services",
+      locationName: "Recipient Farm",
+    },
+  });
+  assert.equal(cycle.status, 201, JSON.stringify(cycle.data));
+  assert.equal(cycle.data.cycle.serviceMode, "outsourced");
+  const cyclePatch = await call(`/api/workspace/reproduction/cycles/${cycle.data.cycle.id}`, {
+    as: member,
+    stable,
+    method: "PATCH",
+    json: { locationName: "At Ranch" },
+  });
+  assert.equal(cyclePatch.status, 200, JSON.stringify(cyclePatch.data));
+  assert.equal(cyclePatch.data.cycle.locationName, "At Ranch");
+
+  const check = await call("/api/workspace/reproduction/checks", {
+    as: member,
+    stable,
+    json: {
+      memberHorseId: horseId,
+      checkType: "ultrasound",
+      serviceMode: "outsourced",
+      providerName: "Equine Medical Services",
+      locationName: "At EMS Clinic",
+    },
+  });
+  assert.equal(check.status, 201, JSON.stringify(check.data));
+  assert.equal(check.data.check.serviceMode, "outsourced");
+  const checkPatch = await call(`/api/workspace/reproduction/checks/${check.data.check.id}`, {
+    as: member,
+    stable,
+    method: "PATCH",
+    json: { memberHorseId: horseId, checkType: "ultrasound", locationName: "At Ranch" },
+  });
+  assert.equal(checkPatch.status, 200, JSON.stringify(checkPatch.data));
+  assert.equal(checkPatch.data.check.locationName, "At Ranch");
+
+  const transfer = await call("/api/reproduction/transfers", {
+    as: member,
+    stable,
+    json: {
+      donorHorseId: horseId,
+      transferType: "fresh",
+      serviceMode: "outsourced",
+      providerName: "Equine Medical Services",
+      locationName: "Recipient Farm",
+    },
+  });
+  assert.equal(transfer.status, 201, JSON.stringify(transfer.data));
+  assert.equal(transfer.data.embryoTransfer.serviceMode, "outsourced");
+  const transferPatch = await call(`/api/workspace/reproduction/embryo-transfers/${transfer.data.embryoTransfer.id}`, {
+    as: member,
+    stable,
+    method: "PATCH",
+    json: { locationName: "At Ranch" },
+  });
+  assert.equal(transferPatch.status, 200, JSON.stringify(transferPatch.data));
+  assert.equal(transferPatch.data.embryoTransfer.locationName, "At Ranch");
+});
+
+test("billingClientId persists on mares, inventory, frozen embryos, and ICSI sessions", async () => {
+  const createdClient = await call("/api/workspace/billing/clients", {
+    as: owner,
+    stable,
+    json: { name: "Dana Smith", email: "dana@example.test" },
+  });
+  assert.equal(createdClient.status, 201, JSON.stringify(createdClient.data));
+  const clientId = createdClient.data.client.id;
+
+  const ownerList = await call("/api/workspace/billing/clients", { as: owner, stable });
+  assert.equal(ownerList.status, 200, JSON.stringify(ownerList.data));
+  assert.ok(ownerList.data.clients.some((row) => row.id === clientId));
+  assert.equal((await call("/api/workspace/billing/clients", { as: member, stable })).status, 403);
+  const staffList = await call("/api/workspace/reproduction/clients", { as: member, stable });
+  assert.equal(staffList.status, 200, JSON.stringify(staffList.data));
+  assert.ok(staffList.data.clients.some((row) => row.id === clientId && row.name === "Dana Smith"));
+
+  const horse = await call("/api/inventory", {
+    as: owner,
+    stable,
+    json: { breed: "Quarter Horse", horseName: "Client Mare", ownership: "client", clientName: "Dana Smith", billingClientId: clientId },
+  });
+  assert.equal(horse.status, 201, JSON.stringify(horse.data));
+  assert.equal(horse.data.item.billingClientId, clientId);
+  const kept = await call(`/api/inventory/${horse.data.item.id}`, {
+    as: owner,
+    stable,
+    method: "PATCH",
+    json: { breed: "Quarter Horse", horseName: "Client Mare II", ownership: "client", clientName: "Dana Smith" },
+  });
+  assert.equal(kept.status, 200, JSON.stringify(kept.data));
+  assert.equal(kept.data.item.billingClientId, clientId);
+
+  const mare = await call("/api/workspace/reproduction/mares", {
+    as: member,
+    stable,
+    json: { memberHorseId: horse.data.item.id, role: "donor", billingClientId: clientId },
+  });
+  assert.equal(mare.status, 201, JSON.stringify(mare.data));
+  assert.equal(mare.data.mare.billingClientId, clientId);
+  const mares = await call("/api/workspace/reproduction/mares", { as: member, stable });
+  assert.ok(mares.data.mares.some((row) => row.memberHorseId === horse.data.item.id && row.billingClientId === clientId));
+
+  const embryo = await call("/api/workspace/reproduction/frozen-embryos", {
+    as: member,
+    stable,
+    json: {
+      ownership: "client",
+      billingClientId: clientId,
+      donorMareName: "Client Mare",
+      stallionName: "Dash For Cash",
+      origin: "icsi",
+    },
+  });
+  assert.equal(embryo.status, 201, JSON.stringify(embryo.data));
+  assert.equal(embryo.data.item.billingClientId, clientId);
+  const embryoPatch = await call(`/api/workspace/reproduction/embryos/${embryo.data.item.id}`, {
+    as: member,
+    stable,
+    method: "PATCH",
+    json: { notes: "Client embryo" },
+  });
+  assert.equal(embryoPatch.status, 200, JSON.stringify(embryoPatch.data));
+  assert.equal(embryoPatch.data.item.billingClientId, clientId);
+});
+
+test("ICSI sessions can be created, filtered, frozen into embryos, and deleted", async () => {
+  const created = await call("/api/workspace/reproduction/icsi-sessions", {
+    as: member,
+    stable,
+    json: {
+      donorMareId: horseId,
+      donorName: "Daisy",
+      stallionName: "Dash For Cash",
+      aspirationDate: "2026-05-10",
+      clinicName: "Equine Medical Services",
+      labName: "North Lab",
+      oocytesCollected: 12,
+      oocytesMatured: 9,
+      cleavedCount: 6,
+      embryosProduced: 2,
+      status: "in_lab",
+      ownership: "client",
+      notes: "Ship oocytes overnight",
+    },
+  });
+  assert.equal(created.status, 201, JSON.stringify(created.data));
+  assert.equal(created.data.session.serviceMode, "outsourced");
+  assert.equal(created.data.session.embryosProduced, 2);
+  const sessionId = created.data.session.id;
+
+  const listed = await call(`/api/reproduction/icsi-sessions?ownership=client&status=in_lab&donorMareId=${horseId}`, { as: member, stable });
+  assert.equal(listed.status, 200, JSON.stringify(listed.data));
+  assert.equal(listed.data.sessions.length, 1);
+
+  const patched = await call(`/api/workspace/reproduction/icsi-sessions/${sessionId}`, {
+    as: member,
+    stable,
+    method: "PATCH",
+    json: { status: "aspirated", labName: "West Lab" },
+  });
+  assert.equal(patched.status, 200, JSON.stringify(patched.data));
+  assert.equal(patched.data.session.labName, "West Lab");
+
+  const frozen = await call(`/api/workspace/reproduction/icsi-sessions/${sessionId}/freeze`, {
+    as: member,
+    stable,
+    json: {
+      storageFacility: "Ranch Tank Room",
+      tank: "Tank A",
+      canister: "2",
+      cane: "C12",
+      straw: "S4",
+      grade: "1",
+      freezeDate: "2026-05-18",
+    },
+  });
+  assert.equal(frozen.status, 201, JSON.stringify(frozen.data));
+  assert.equal(frozen.data.items.length, 2);
+  assert.equal(frozen.data.session.status, "embryos_frozen");
+  assert.equal(frozen.data.items[0].origin, "icsi");
+  assert.equal(frozen.data.items[0].donorMareName, "Daisy");
+  assert.equal(frozen.data.items[0].labName, "West Lab");
+  assert.equal(frozen.data.items[0].tankName, "Tank A");
+  assert.equal(frozen.data.items[0].icsiSessionId, sessionId);
+  assert.equal(frozen.data.items[0].ownership, "client");
+
+  const embryos = await call("/api/workspace/reproduction/frozen-embryos?origin=icsi", { as: member, stable });
+  assert.ok(embryos.data.items.some((row) => row.icsiSessionId === sessionId));
+
+  const spare = await call("/api/workspace/reproduction/icsi-sessions", {
+    as: member,
+    stable,
+    json: { donorName: "Daisy", stallionName: "Dash For Cash", status: "scheduled" },
+  });
+  assert.equal(spare.status, 201, JSON.stringify(spare.data));
+  const removed = await call(`/api/workspace/reproduction/icsi-sessions/${spare.data.session.id}`, { as: member, stable, method: "DELETE" });
+  assert.equal(removed.status, 200);
+  assert.equal(removed.data.ok, true);
+});
+
+test("existing reproduction writes still work before the hybrid migration is applied", async () => {
+  await db.exec(`
+    alter table repro_frozen_embryos drop column if exists icsi_session_id;
+    drop table if exists repro_icsi_sessions;
+    alter table repro_mares drop column if exists billing_client_id;
+    alter table repro_mares drop column if exists location_name;
+    alter table repro_mares drop column if exists provider_name;
+    alter table repro_mares drop column if exists service_mode;
+    alter table repro_cycles drop column if exists location_name;
+    alter table repro_cycles drop column if exists provider_name;
+    alter table repro_cycles drop column if exists service_mode;
+    alter table repro_mare_checks drop column if exists location_name;
+    alter table repro_mare_checks drop column if exists provider_name;
+    alter table repro_mare_checks drop column if exists service_mode;
+    alter table repro_embryo_transfers drop column if exists location_name;
+    alter table repro_embryo_transfers drop column if exists provider_name;
+    alter table repro_embryo_transfers drop column if exists service_mode;
+  `);
+  const mares = await call("/api/workspace/reproduction/mares", { as: member, stable });
+  assert.equal(mares.status, 200, JSON.stringify(mares.data));
+  assert.equal(mares.data.mares[0].serviceMode, "in_house");
+  const cycle = await call("/api/workspace/reproduction/cycles", {
+    as: member,
+    stable,
+    json: { memberHorseId: horseId, seasonYear: 2027, breedingMethod: "cooled_ai", stallionName: "Dash For Cash", serviceMode: "outsourced" },
+  });
+  assert.equal(cycle.status, 201, JSON.stringify(cycle.data));
+  assert.equal(cycle.data.cycle.serviceMode, "in_house");
+  const pending = await call("/api/workspace/reproduction/icsi-sessions", { as: member, stable });
+  assert.equal(pending.status, 503);
+  assert.equal(pending.data.code, "schema_pending");
+});
