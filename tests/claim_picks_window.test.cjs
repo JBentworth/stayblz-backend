@@ -249,32 +249,33 @@ test("relative value ranks against the full evaluated pool, not the top-20 slice
   assert.ok(rare);
   assert.equal(rare.topPercent <= 5, true);
   assert.equal(rare.percentile >= 95, true);
-  assert.equal(rare.valueTier, 5);
-  assert.equal(rare.valueTierLabel, "Rare Standout");
-  assert.match(rare.valueTierPhrase, /this week's pool/);
   assert.equal(rare.relativeValueScore >= 95, true);
+  assert.equal(rare.valueTier, require("../dist/lib/claimPickScore").valueTierForOverallScore(rare.overallScore));
+  assert.equal(rare.valueTierLabel, require("../dist/lib/claimPickScore").VALUE_TIER_FROM_SCORE[rare.valueTier]);
+  assert.match(rare.valueTierPhrase, /Overall /);
   const plain = selected.picks.find((pick) => pick.horseName.startsWith("Plain"));
   assert.ok(plain);
-  assert.equal(plain.valueTier < 5, true);
+  assert.equal(plain.valueTier, require("../dist/lib/claimPickScore").valueTierForOverallScore(plain.overallScore));
   assert.equal(selected.picks.every((pick) => pick.relativeValueScore >= 1 && pick.relativeValueScore <= 100), true);
+  assert.equal(selected.picks.every((pick) => pick.valueTier === require("../dist/lib/claimPickScore").valueTierForOverallScore(pick.overallScore)), true);
 });
 
-test("a three-horse holiday card never labels every horse Rare Standout", () => {
+test("a three-horse holiday card keeps valueTier aligned with overallScore", () => {
   const board = [
     entry({ horseName: "Best of Three", raceDate: TODAY, earningsToTag: 6, ownBlackType: true, damBlackType: true, standout: true }),
     entry({ horseName: "Middle", raceDate: TODAY, raceNumber: 4, earningsToTag: 3 }),
     entry({ horseName: "Last", raceDate: TODAY, raceNumber: 5, purse: 10000, raceConditions: "$20,000 Claiming" }),
   ];
   const selected = picks.selectClaimPicks(board, [], TODAY, 20, undefined, "today");
+  const score = require("../dist/lib/claimPickScore");
   assert.equal(selected.poolSize, 3);
   assert.equal(selected.picks.length, 3);
-  assert.equal(selected.picks.every((pick) => pick.valueTier < 5), true);
-  assert.equal(selected.picks.every((pick) => pick.valueTierLabel !== "Rare Standout"), true);
+  assert.equal(selected.picks.every((pick) => pick.valueTier === score.valueTierForOverallScore(pick.overallScore)), true);
+  assert.equal(selected.picks.every((pick) => pick.valueTierLabel === score.VALUE_TIER_FROM_SCORE[pick.valueTier]), true);
   const best = selected.picks.find((pick) => pick.horseName === "Best of Three");
   assert.ok(best);
   assert.equal(best.topPercent, 34);
-  assert.equal(best.valueTier <= 3, true);
-  assert.match(best.valueTierPhrase, /Top 34% of this (week's|14-day) pool/);
+  assert.match(best.valueTierPhrase, /Overall /);
 });
 
 test("percentile and tier helpers stay stable on ties, one-horse pools, and 14-day fallbacks", () => {
@@ -295,11 +296,12 @@ test("percentile and tier helpers stay stable on ties, one-horse pools, and 14-d
   assert.equal(fallback.weekEnd, game.addDays(TODAY, 13));
   assert.equal(fallback.windowDays, 14);
   assert.equal(fallback.picks[0].horseName, "Only Later");
-  assert.match(fallback.picks[0].valueTierPhrase, /14-day pool/);
+  assert.match(fallback.picks[0].valueTierPhrase, /Overall /);
+  assert.equal(fallback.picks[0].valueTier, require("../dist/lib/claimPickScore").valueTierForOverallScore(fallback.picks[0].overallScore));
   assert.equal(fallback.nextActiveRacingDate, game.addDays(TODAY, 9));
 });
 
-test("classifyValueTier keeps Rare Standout for a true top-5 percent horse in a large pool", () => {
+test("classifyValueTier keeps the top percentile band for a true top-5 percent horse in a large pool", () => {
   assert.equal(windows.classifyValueTier({ percentile: 98, topPercent: 3, poolSize: 40, pickScore: 80 }), 5);
   assert.equal(windows.classifyValueTier({ percentile: 90, topPercent: 10, poolSize: 40, pickScore: 45 }), 4);
   assert.equal(windows.classifyValueTier({ percentile: 70, topPercent: 30, poolSize: 40, pickScore: 28 }), 3);

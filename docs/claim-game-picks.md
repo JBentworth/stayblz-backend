@@ -66,7 +66,7 @@ Added on the response:
 
 Empty `picks` still uses `emptyReason`. A compiling board stays `"This week's value picks are still being compiled."` A window with no claiming horses stays `"No upcoming claiming horses are in this window."`
 
-## Pick fields added for relative value
+## Pick fields added for relative value and card scoring
 
 Each object in `picks` and `nearMisses` keeps every field it already had, including `pickScore`. Added:
 
@@ -75,21 +75,49 @@ Each object in `picks` and `nearMisses` keeps every field it already had, includ
   "relativeValueScore": 97,
   "percentile": 97.4,
   "topPercent": 3,
-  "valueTier": 5,
-  "valueTierLabel": "Rare Standout",
-  "valueTierPhrase": "Top 3% of this week's pool"
+  "ownBlackType": true,
+  "ownStakesWinner": false,
+  "ownStakesPlaced": true,
+  "damStakesWinner": false,
+  "damStakesPlaced": true,
+  "ownBlackTypeText": "At 4: 2nd Cardinal S. [G3]",
+  "damBlackTypeText": "Dam won a stakes",
+  "highestStakesGrade": "G3",
+  "stakesGradeRespectLabel": "Grade 3 Placed",
+  "sireStudFeeCents": 8000000,
+  "sireStudFeeYear": 2027,
+  "sireStudFeeLabel": "$80,000",
+  "overallScore": 72,
+  "overallGrade": "strong",
+  "valueTier": 4,
+  "valueTierLabel": "Strong Value",
+  "valueTierPhrase": "Overall 72 · Strong Value"
 }
 ```
 
 | Field | Meaning |
 | --- | --- |
-| `relativeValueScore` | 1–100. Higher is better. Rounded pool percentile, minimum 1. |
+| `relativeValueScore` | 1–100. Higher is better. Rounded pool percentile, minimum 1. Kept for existing clients. |
 | `percentile` | 0–100, one decimal. Share of the evaluated pool this horse beats, with ties sharing the midrank. |
 | `topPercent` | Exact rank from the top, as a percent of `poolSize`. `3` means this horse is in the top 3% of the evaluated pool. |
-| `valueTier` | `1`–`5`. |
-| `valueTierLabel` | `5` Rare Standout, `4` Strong Value, `3` Solid Value, `2` Playable, `1` Watchlist. |
-| `valueTierPhrase` | `Top N% of this week's pool`, or `Top N% of this 14-day pool` after the 14-day fallback. |
+| `ownBlackType` / `ownStakesWinner` / `ownStakesPlaced` / `damStakesWinner` / `damStakesPlaced` | Stored black-type flags. Career starts can raise a winner or placed flag that the black-type table missed. Unknown stays `null`. |
+| `ownBlackTypeText` / `damBlackTypeText` | Stored black-type lines. |
+| `highestStakesGrade` | `G1`, `G2`, `G3`, `Listed`, `Black-Type`, or `null`. |
+| `stakesWins` / `stakesPlaced` | Counts by grade: `g1`, `g2`, `g3`, `listed`, `blackType`, `total`. Placings are 2nd or 3rd. |
+| `stakesGradeRespectLabel` | Short label such as `Grade 3 Placed` or `Listed Stakes Winner`. |
+| `sireStudFeeCents` / `sireStudFeeYear` / `sireStudFeeLabel` / `sireFarm` | Published 2027 fee when `fee_cents > 0`, otherwise 2026. Missing stays `null`. |
+| `overallScore` | Integer 0–100 from the eight stored factors. |
+| `overallGrade` | `elite`, `strong`, `solid`, `fair`, or `caution`. |
+| `scoreBreakdown` | Eight factors with `score`, `maxWeight`, `tier`, `displayValue`, and `note`. Unavailable factors are left out of the denominator. |
+| `factorsAvailableCount` / `factorsTotalCount` | How many of the 8 factors had stored data. |
+| `whatsGood` / `whatsNotGood` | Up to 4 data-backed lines each. |
+| `commercialValueEstimate` | Rule-based range, or `null` when earnings, age, sex, and a second signal are not all on file. |
+| `valueTier` | `1`–`5`, aligned with `overallScore`. |
+| `valueTierLabel` | `5` Elite Value, `4` Strong Value, `3` Solid Value, `2` Playable, `1` Caution/Watchlist. |
+| `valueTierPhrase` | `Overall N ·` plus the matching label. |
 
-Tiers use percentile bands plus a `pickScore` floor, then a pool-size cap. Rare Standout needs a pool of at least 20, top 5%, and a strong score. A pool smaller than 20 cannot produce Rare Standout. A pool smaller than 5 cannot produce Strong Value. A 3-horse holiday card therefore cannot label every horse Rare Standout.
+`valueTier` follows `overallScore`: 85+ = 5, 70–84 = 4, 55–69 = 3, 40–54 = 2, below 40 = 1. The dots, label, and 0–100 score use that same scale. `relativeValueScore`, `percentile`, and `topPercent` still rank the horse against the evaluated 7- or 14-day claiming pool.
 
-Relative rank always uses the full evaluated 7- or 14-day claiming pool, including when the request asks for `window=today` or `window=tomorrow`.
+Siblings stay `siblingsAvailable: false` and `"Not on file"` until sibling black type is stored. A missing stud fee, sale, or sibling line is `unavailable` and does not count as a zero.
+
+Relative rank always uses the full evaluated 7- or 14-day claiming pool, including when the request asks for `window=today` or `window=tomorrow`. Stud fees, career-start stakes grades, and the scored card are loaded in bulk during board build and cached on each pick.
