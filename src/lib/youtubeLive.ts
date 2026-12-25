@@ -4,6 +4,7 @@ import {
   VIDEO_ID,
   channelFeeds,
   classify,
+  dedupeReplays,
   youtubeReplays,
   type Feed,
   type YouTubeVideo,
@@ -275,10 +276,10 @@ export async function youtubeStatus(env: NodeJS.ProcessEnv = process.env, now = 
 export async function youtubeBroadcasts(env: NodeJS.ProcessEnv = process.env, now = Date.now()) {
   const replays = await youtubeReplays(env, now);
   const key = youtubeKey(env);
-  if (!key || replays.failed) return replays;
+  if (!key || replays.failed) return { ...replays, videos: dedupeReplays(replays.videos) };
   const info = await videoDetails(replays.videos.map((v) => v.id), key, now);
   return {
     ...replays,
-    videos: replays.videos.map((v) => withDetails(v, info.get(v.id))).filter((v) => v.liveState === null),
+    videos: dedupeReplays(replays.videos.map((v) => withDetails(v, info.get(v.id))).filter((v) => v.liveState === null)),
   };
 }

@@ -223,6 +223,37 @@ test("claim picks reuse the short answer and drop it after a watchlist write", a
   assert.ok(watchedPick.watchlistItem, "watchlist write left a stale picks answer");
 });
 
+test("claim preferences reuse cached status and load beside scout rules", async () => {
+  clearUserCache();
+  const reads = { consents: 0, rules: 0 };
+  const originalFrom = supabase.from.bind(supabase);
+  supabase.from = (table) => {
+    if (table === "claim_game_consents") reads.consents += 1;
+    if (table === "claim_game_scout_rules") reads.rules += 1;
+    return originalFrom(table);
+  };
+  try {
+    const status = await call(adminToken, "/api/claim-game/status");
+    assert.equal(status.status, 200, JSON.stringify(status.data));
+    assert.match(String(status.timing || ""), /claim-status;dur=\d+/);
+    const afterStatus = reads.consents;
+    assert.equal(afterStatus >= 1, true);
+    const first = await call(adminToken, "/api/claim-game/preferences");
+    assert.equal(first.status, 200, JSON.stringify(first.data));
+    assert.match(String(first.timing || ""), /claim-preferences;dur=\d+/);
+    assert.equal(reads.consents, afterStatus, "preferences re-read Claim Game status");
+    const afterFirst = { ...reads };
+    const second = await call(adminToken, "/api/claim-game/preferences");
+    assert.equal(second.status, 200);
+    assert.deepEqual(second.data.rules, first.data.rules);
+    assert.equal(reads.consents, afterFirst.consents, "warm preferences re-read consents");
+    assert.equal(reads.rules, afterFirst.rules, "warm preferences re-read scout rules");
+    assert.equal(second.ms < 200, true, "warm preferences took " + second.ms + "ms");
+  } finally {
+    supabase.from = originalFrom;
+  }
+});
+
 test("missing assistant tables short-circuit later proactive reads", async () => {
   clearUserCache();
   assistant.resetAssistantSchemaCache();

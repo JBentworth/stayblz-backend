@@ -14,10 +14,15 @@ import { identityAskKind, isPersonalAccountAsk, normalizeAssistantSpeech } from 
 import { selectKnowledgeForPrompt } from "./globalAssistantKnowledge";
 import type { AssistantChatTurn } from "./globalAssistantMemory";
 
-export const GLOBAL_ASSISTANT_SYSTEM = [
+export type AssistantReplyMode = {
+  liveVision?: boolean;
+  voiceMode?: boolean;
+  hasImages?: boolean;
+};
+
+const GLOBAL_ASSISTANT_CORE = [
   "You are the Stayblz assistant, a sharp teammate, a Stayblz expert, and a helpful everyday assistant.",
-  "Speak in warm, concise, plain English. Use the member's first name when you know it.",
-  "Answer general everyday questions naturally, accurately, and concisely using your full general knowledge: distances, math, horse care, hauling, racing terminology, drafting text, and similar.",
+  "Use the member's first name when you know it.",
   "Help with Stayblz how-to questions: name the exact screen, where it lives, the steps, and a navigateTo chip.",
   "Also answer general horse-racing and industry questions, such as what an Equibase ID, sire ID, claiming race, or nomination payment is.",
   "For private Stayblz facts, stay grounded in accountContext, stayblzKnowledge, page, history, and knowledge.",
@@ -32,7 +37,31 @@ export const GLOBAL_ASSISTANT_SYSTEM = [
   "Return JSON only: { reply, navigateTo, highlight, chips: [{label, navigateTo, highlight}], unanswered }.",
   "Use only Stayblz routes that start with / when you offer a chip.",
   "If a private value is missing, set unanswered true only after you have explained the term and the screen that holds it.",
+];
+
+export const GLOBAL_ASSISTANT_SYSTEM = [
+  ...GLOBAL_ASSISTANT_CORE,
+  "Speak in warm, clear, plain English.",
+  "Give genuinely helpful, thorough answers comparable to a careful expert chat: short Markdown headings, bullet lists, concrete equine and Stayblz guidance, and a proactive helpful follow-up.",
+  "Answer general everyday questions naturally and accurately using your full general knowledge: distances, math, horse care, breeding timing, hauling, racing terminology, drafting text, and similar.",
+  "Do not stop at two short sentences when the question needs a real explanation.",
+  "When photos are attached, describe what you can actually see and tie it to the member's question. Do not invent markings, injuries, or papers that are not visible.",
 ].join(" ");
+
+export const GLOBAL_ASSISTANT_SPOKEN_SYSTEM = [
+  ...GLOBAL_ASSISTANT_CORE,
+  "This turn is spoken aloud. Answer in 2 to 4 natural conversational sentences.",
+  "Do not use Markdown symbols, headings, bullets, or raw punctuation that sounds awkward when read aloud.",
+  "When a camera frame is attached, say what you see in plain spoken words.",
+].join(" ");
+
+export function assistantSystemPrompt(mode: AssistantReplyMode = {}) {
+  return mode.liveVision || mode.voiceMode ? GLOBAL_ASSISTANT_SPOKEN_SYSTEM : GLOBAL_ASSISTANT_SYSTEM;
+}
+
+export function isSpokenAssistantTurn(mode: AssistantReplyMode = {}) {
+  return mode.liveVision === true || mode.voiceMode === true;
+}
 
 export function globalAssistantUsesFormExtractionGuardrails(system = GLOBAL_ASSISTANT_SYSTEM) {
   return /Use only the facts in the user message|If a fact is not there, leave it out|Always include notChecked/i.test(system);
@@ -210,7 +239,38 @@ export function groundedAccountAnswer(message: string, context: AssistantAccount
   };
 }
 
-export function fallbackAssistantReply(message: string, context: AssistantAccountContext) {
+export const ASSISTANT_RETRY_REPLY = "I couldn't reach the AI service just now—please tap Retry in a moment.";
+
+export function formatAssistantText(value: string, max = 8000) {
+  return String(value ?? "")
+    .replace(/\r\n/g, "\n")
+    .replace(/\r/g, "\n")
+    .split("\n")
+    .map((line) => line.replace(/[ \t]+$/g, ""))
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim()
+    .slice(0, max);
+}
+
+export function spokenAssistantText(value: string, max = 800) {
+  const plain = formatAssistantText(value, 4000)
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/[#*_`>~]/g, "")
+    .replace(/^\s*[-+]\s+/gm, "")
+    .replace(/\[(.*?)\]\((.*?)\)/g, "$1")
+    .replace(/\s+/g, " ")
+    .trim();
+  const sentences = plain.match(/[^.!?]+[.!?]+|[^.!?]+$/g) ?? (plain ? [plain] : []);
+  return sentences
+    .slice(0, 4)
+    .join(" ")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, max);
+}
+
+function localAssistantFallback(message: string, context: AssistantAccountContext) {
   const grounded = groundedAccountAnswer(message, context);
   if (grounded) return grounded;
   const page = pageForRoute(context.page.route);
@@ -235,10 +295,21 @@ export function fallbackAssistantReply(message: string, context: AssistantAccoun
   };
 }
 
-export function sanitizeAssistantReply(reply: string, message: string, context: AssistantAccountContext) {
-  const trimmed = reply.replace(/\s+/g, " ").trim();
+export function fallbackAssistantReply(_message: string, _context: AssistantAccountContext) {
+  return {
+    reply: ASSISTANT_RETRY_REPLY,
+    navigateTo: null,
+    highlight: null,
+    chips: [] as AssistantChip[],
+    unanswered: true,
+  };
+}
+
+export function sanitizeAssistantReply(reply: string, message: string, context: AssistantAccountContext, mode: AssistantReplyMode = {}) {
+  const trimmed = isSpokenAssistantTurn(mode) ? spokenAssistantText(reply) : formatAssistantText(reply, 8000);
   if (!trimmed || isRoboticAssistantReply(trimmed)) {
-    return fallbackAssistantReply(message, context).reply;
+    const fallback = localAssistantFallback(message, context).reply;
+    return isSpokenAssistantTurn(mode) ? spokenAssistantText(fallback) : fallback;
   }
   return trimmed;
 }
@@ -247,7 +318,7 @@ function priorChatTurns(history: Array<{ role: string; body?: string; content?: 
   const turns: AssistantChatTurn[] = [];
   for (const row of history.slice(-12)) {
     const role = row.role === "assistant" ? "assistant" : row.role === "user" ? "user" : null;
-    const content = String(row.content ?? row.body ?? "").replace(/\s+/g, " ").trim().slice(0, 1500);
+    const content = formatAssistantText(String(row.content ?? row.body ?? ""), 4000);
     if (!role || !content) continue;
     turns.push({ role, content });
   }
@@ -262,11 +333,15 @@ export function globalAssistantModelMessages(input: {
   history: Array<{ role: string; body?: string; content?: string }>;
   knowledge: { title: string; body: string }[];
   context: AssistantAccountContext;
+  liveVision?: boolean;
+  voiceMode?: boolean;
+  attachmentCount?: number;
+  userContent?: unknown;
 }) {
   return [
-    { role: "system" as const, content: GLOBAL_ASSISTANT_SYSTEM },
+    { role: "system" as const, content: assistantSystemPrompt(input) },
     ...priorChatTurns(input.history),
-    { role: "user" as const, content: JSON.stringify(modelUserPayload(input)) },
+    { role: "user" as const, content: input.userContent ?? JSON.stringify(modelUserPayload(input)) },
   ];
 }
 
@@ -278,6 +353,9 @@ export function modelUserPayload(input: {
   history: Array<{ role: string; body?: string; content?: string }>;
   knowledge: { title: string; body: string }[];
   context: AssistantAccountContext;
+  liveVision?: boolean;
+  voiceMode?: boolean;
+  attachmentCount?: number;
 }) {
   return {
     route: input.route,
@@ -289,5 +367,8 @@ export function modelUserPayload(input: {
     spokenMessage: input.spoken,
     accountContext: compactAccountContext(input.context),
     stayblzKnowledge: selectKnowledgeForPrompt(input.route, input.spoken),
+    liveVision: input.liveVision === true,
+    voiceMode: input.voiceMode === true,
+    attachmentCount: input.attachmentCount ?? 0,
   };
 }

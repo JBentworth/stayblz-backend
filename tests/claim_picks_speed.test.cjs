@@ -95,8 +95,12 @@ test("boot pre-warm writes a snapshot and a cold picks request serves it with Se
   if (pick.firstDamText) assert.doesNotMatch(String(pick.firstDamText), /^Dam's record/);
 
   game.clearClaimBoardCache();
+  snapshot.clearClaimBoardSnapshotMemory();
   const restored = game.restoreClaimBoardSnapshot();
   assert.equal(restored, true);
+  const readsAfterRestore = snapshot.claimBoardSnapshotDiskReads();
+  assert.equal(game.restoreClaimBoardSnapshot(), true);
+  assert.equal(snapshot.claimBoardSnapshotDiskReads(), readsAfterRestore, "warm restore re-parsed the snapshot file");
   const started = Date.now();
   const cold = await call("/api/claim-game/picks?limit=20");
   const elapsed = Date.now() - started;

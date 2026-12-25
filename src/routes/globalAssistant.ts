@@ -3,15 +3,22 @@
  * no payment-method check and no billing_unavailable gate.
  * Mounted at /api/ai/assistant before the Stayblz AI workflow router.
  */
-import { Router, type Request, type Response } from "express";
+import express, { Router, type Request, type Response } from "express";
 import { requireAuth, requireRole, type AuthenticatedRequest } from "../middleware/auth";
 import { asyncRoute } from "../middleware/asyncRoute";
 import { authLimit } from "../middleware/authLimits";
 import { isUuid, readOptionalStableId } from "../middleware/stable";
 import { BillingError, billingErrorJson } from "../lib/billing/errors";
 import {
-  cancelGlobalAnnaAction,
-  confirmGlobalAnnaAction,
+  applyAssistantSseHeaders,
+  endAssistantSse,
+  isAssistantStreamAborted,
+  watchAssistantClientClose,
+  writeAssistantSse,
+} from "../lib/globalAssistantStream";
+import {
+  cancelGlobalAssistantAction,
+  confirmGlobalAssistantAction,
   createReminder,
   deleteReminder,
   listKnowledge,
@@ -23,6 +30,7 @@ import {
   runGlobalChat,
   saveFeedback,
 } from "../lib/globalAssistant";
+import { ASSISTANT_CHAT_JSON_LIMIT, parseAssistantAttachments } from "../lib/globalAssistantVision";
 
 const router = Router();
 router.use(requireAuth);
@@ -30,6 +38,7 @@ router.use(requireAuth);
 const me = (req: Request) => (req as AuthenticatedRequest).user;
 const chatLimit = authLimit("global-assistant-chat", 60, 10 * 60_000, (req) => me(req)?.id ?? null);
 const writeLimit = authLimit("global-assistant-write", 40, 10 * 60_000, (req) => me(req)?.id ?? null);
+const assistantChatJson = express.json({ limit: ASSISTANT_CHAT_JSON_LIMIT });
 
 function fail(res: Response, error: unknown) {
   if (error instanceof BillingError) return res.status(error.status).json(billingErrorJson(error));
@@ -41,34 +50,107 @@ function stableOf(req: Request) {
   return readOptionalStableId(req);
 }
 
+function chatRequest(req: Request) {
+  const conversationId =
+    typeof req.body?.threadId === "string"
+      ? req.body.threadId
+      : typeof req.body?.conversationId === "string"
+        ? req.body.conversationId
+        : typeof req.body?.conversation_id === "string"
+          ? req.body.conversation_id
+          : null;
+  return {
+    conversationId,
+    threadId: conversationId && isUuid(conversationId) ? conversationId : null,
+    message: typeof req.body?.message === "string" ? req.body.message : "",
+    route: req.body?.route ?? req.body?.pathname,
+    history: req.body?.history,
+    pageContext: req.body?.pageContext,
+    stableId: stableOf(req),
+    attachments: parseAssistantAttachments(req.body?.attachments),
+    liveVision: req.body?.liveVision === true,
+    voiceMode: req.body?.voiceMode === true,
+  };
+}
+
+function streamErrorPayload(error: unknown) {
+  if (error instanceof BillingError) return billingErrorJson(error);
+  console.error("[global-assistant] request failed");
+  return { error: "Stayblz assistant isn't ready yet.", code: "assistant_unavailable" };
+}
+
 router.post(
   "/chat",
   chatLimit,
+  assistantChatJson,
   asyncRoute(async (req, res) => {
     try {
-      const conversationId =
-        typeof req.body?.threadId === "string"
-          ? req.body.threadId
-          : typeof req.body?.conversationId === "string"
-            ? req.body.conversationId
-            : typeof req.body?.conversation_id === "string"
-              ? req.body.conversation_id
-              : null;
-      const threadId = conversationId && isUuid(conversationId) ? conversationId : null;
+      const input = chatRequest(req);
       const turn = await runGlobalChat({
         user: me(req),
-        message: typeof req.body?.message === "string" ? req.body.message : "",
-        route: req.body?.route ?? req.body?.pathname,
-        threadId,
-        conversationId,
-        history: req.body?.history,
-        pageContext: req.body?.pageContext,
-        stableId: stableOf(req),
+        message: input.message,
+        route: input.route,
+        threadId: input.threadId,
+        conversationId: input.conversationId,
+        history: input.history,
+        pageContext: input.pageContext,
+        stableId: input.stableId,
+        attachments: input.attachments,
+        liveVision: input.liveVision,
+        voiceMode: input.voiceMode,
       });
       if (turn.reminder) forgetAssistantProactive(me(req).id);
       res.json(turn);
     } catch (error) {
       fail(res, error);
+    }
+  }),
+);
+
+router.post(
+  "/chat/stream",
+  chatLimit,
+  assistantChatJson,
+  asyncRoute(async (req, res) => {
+    const abort = new AbortController();
+    const stopWatching = watchAssistantClientClose(res, () => abort.abort());
+    applyAssistantSseHeaders(res);
+    try {
+      const input = chatRequest(req);
+      const turn = await runGlobalChat({
+        user: me(req),
+        message: input.message,
+        route: input.route,
+        threadId: input.threadId,
+        conversationId: input.conversationId,
+        history: input.history,
+        pageContext: input.pageContext,
+        stableId: input.stableId,
+        attachments: input.attachments,
+        liveVision: input.liveVision,
+        voiceMode: input.voiceMode,
+        stream: {
+          signal: abort.signal,
+          onStatus: (status) => {
+            if (!abort.signal.aborted) writeAssistantSse(res, "status", status);
+          },
+          onDelta: (text) => {
+            if (!abort.signal.aborted) writeAssistantSse(res, "delta", { text });
+          },
+        },
+      });
+      if (abort.signal.aborted) return;
+      if (turn.reminder) forgetAssistantProactive(me(req).id);
+      writeAssistantSse(res, "done", {
+        ...turn,
+        conversationId: turn.threadId ?? input.conversationId,
+      });
+    } catch (error) {
+      if (isAssistantStreamAborted(error) || abort.signal.aborted) return;
+      writeAssistantSse(res, "error", streamErrorPayload(error));
+    } finally {
+      stopWatching();
+      endAssistantSse(res);
     }
   }),
 );
@@ -161,6 +243,24 @@ router.post(
 );
 
 router.post(
+  "/confirm",
+  chatLimit,
+  asyncRoute(async (req, res) => {
+    try {
+      const actionId = typeof req.body?.id === "string" ? req.body.id : typeof req.body?.actionId === "string" ? req.body.actionId : "";
+      if (!isUuid(actionId)) {
+        res.status(404).json({ error: "That confirm card wasn't found.", code: "not_found" });
+        return;
+      }
+      const meta = { ip: req.ip ?? null, userAgent: req.get("user-agent") ?? null };
+      res.json(await confirmGlobalAssistantAction(me(req), actionId, stableOf(req), meta));
+    } catch (error) {
+      fail(res, error);
+    }
+  }),
+);
+
+router.post(
   "/actions/:id/confirm",
   chatLimit,
   asyncRoute(async (req, res) => {
@@ -169,13 +269,8 @@ router.post(
         res.status(404).json({ error: "That confirm card wasn't found.", code: "not_found" });
         return;
       }
-      const stableId = stableOf(req);
-      if (!stableId) {
-        res.status(403).json({ error: "Choose a stable you belong to.", code: "stable_required" });
-        return;
-      }
       const meta = { ip: req.ip ?? null, userAgent: req.get("user-agent") ?? null };
-      res.json(await confirmGlobalAnnaAction(me(req), stableId, req.params.id, meta));
+      res.json(await confirmGlobalAssistantAction(me(req), req.params.id, stableOf(req), meta));
     } catch (error) {
       fail(res, error);
     }
@@ -190,12 +285,7 @@ router.post(
         res.status(404).json({ error: "That confirm card wasn't found.", code: "not_found" });
         return;
       }
-      const stableId = stableOf(req);
-      if (!stableId) {
-        res.status(403).json({ error: "Choose a stable you belong to.", code: "stable_required" });
-        return;
-      }
-      res.json(await cancelGlobalAnnaAction(me(req), stableId, req.params.id));
+      res.json(await cancelGlobalAssistantAction(me(req), req.params.id, stableOf(req)));
     } catch (error) {
       fail(res, error);
     }

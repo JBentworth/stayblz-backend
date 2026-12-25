@@ -239,30 +239,9 @@ router.post(
       return;
     }
     try {
-      // Never silently create auto-confirmed accounts if provider settings drift.
-      const settings = await fetch(
-        `${process.env.SUPABASE_URL}/auth/v1/settings`,
-        {
-          headers: {
-            apikey:
-              process.env.SUPABASE_PUBLISHABLE_KEY ||
-              process.env.SUPABASE_SECRET_KEY!,
-          },
-          signal: AbortSignal.timeout(8000),
-        },
-      );
-      const config = (await settings.json()) as {
-        mailer_autoconfirm?: boolean;
-      };
-      if (!settings.ok || config.mailer_autoconfirm !== false) {
-        res
-          .status(503)
-          .json({ error: "Verified registration is not available right now." });
-        return;
-      }
       const referral = await signupReferral(body);
       const clientInvite = clientInviteToken(body.clientInvite);
-      const { error } = await identity.client().auth.signUp({
+      const { data, error } = await identity.client().auth.signUp({
         email: body.email.trim().toLowerCase(),
         password: body.password,
         options: {
@@ -287,6 +266,29 @@ router.post(
           error,
           "Registration could not be completed. Please try again later.",
         );
+        return;
+      }
+      // Duplicate emails stay generic: never start a session and never say the address is taken.
+      // Confirm-email-on returns no session (or an obfuscated user with empty identities).
+      const identities = data?.user?.identities;
+      const obfuscated = Array.isArray(identities) && identities.length === 0;
+      const alreadyExists = ["user_already_exists", "email_exists"].includes(
+        error?.code ?? "",
+      );
+      if (
+        !alreadyExists &&
+        !obfuscated &&
+        data?.session &&
+        data.user?.email_confirmed_at
+      ) {
+        const user = await startSession(res, data.user, data.session);
+        if (!user) return;
+        await keepClientInvite(user.id, clientInvite);
+        res.json({ requiresVerification: false, user });
+        // Instant sign-up never hits /confirm, so the admins hear about the new member here.
+        // SQL still sends the alert once if a later confirm also runs.
+        memberJoined(String(user.id));
+        void noteMemberJoined(String(user.id)).catch(() => undefined);
         return;
       }
       res.status(202).json({
@@ -556,13 +558,23 @@ router.post(
   authLimit("session-address", 1200, 60_000),
   authLimit("session", 60, 60_000, sessionKey),
   asyncRoute(async (req, res) => {
+    const started = Date.now();
     res.setHeader("Cache-Control", "no-store");
+    const timed = () => res.setHeader("Server-Timing", `auth-session;dur=${Date.now() - started}`);
     if (accessToken(req)) {
       const checked = await checkSession(req, true);
-      if (checked.ok) return void res.json({ user: checked.user, passSeconds: passSecondsLeft(accessToken(req)) });
-      if (checked.status !== 401) return void res.status(checked.status).json(checked.body);
+      if (checked.ok) {
+        timed();
+        return void res.json({ user: checked.user, passSeconds: passSecondsLeft(accessToken(req)) });
+      }
+      if (checked.status !== 401) {
+        timed();
+        return void res.status(checked.status).json(checked.body);
+      }
     }
     const user = await renewSession(req, res);
+    if (res.headersSent) return;
+    timed();
     if (user === "signed_out") {
       if (accessToken(req)) clearSession(res);
       res.json({ user: null });

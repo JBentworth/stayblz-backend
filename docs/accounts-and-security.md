@@ -93,7 +93,7 @@ Do these in the Supabase dashboard. They protect accounts beyond our code:
 
 1. **Owner account**: turn on 2-step login for your own Supabase (and GitHub, Vercel, Render) logins. Whoever
    controls these controls Stayblz.
-2. **Auth → Providers → Email**: keep "Confirm email" on (our sign-up already refuses to run if it's off).
+2. **Auth → Providers → Email**: "Confirm email" may stay on (sign-up then waits for the emailed link) or be turned off (a new confirmed account is signed in at once). Duplicate emails still get the same generic check-your-email answer.
    Set minimum password length to 12.
 3. **Auth → Rate limits**: keep the defaults or lower.
 4. **Auth → Attack protection**: enable CAPTCHA (hCaptcha/Turnstile) once the frontend supports it; enable

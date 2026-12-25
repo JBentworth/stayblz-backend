@@ -20,6 +20,8 @@ const prompt = require("../dist/lib/globalAssistantPrompt");
 const contextLib = require("../dist/lib/globalAssistantContext");
 const knowledge = require("../dist/lib/globalAssistantKnowledge");
 const memory = require("../dist/lib/globalAssistantMemory");
+const streamLib = require("../dist/lib/globalAssistantStream");
+const assistant = require("../dist/lib/globalAssistant");
 
 const ann = "a1111111-1111-4111-8111-111111111111";
 const ben = "b2222222-2222-4222-8222-222222222222";
@@ -251,6 +253,103 @@ function tomorrowUtcDay() {
   return isoDayFromNow(1);
 }
 
+function assistantContext() {
+  return {
+    userId: ann,
+    firstName: "Ann",
+    lastName: "Archer",
+    displayName: "Ann Archer",
+    racingRole: "owner",
+    organisation: "Barn A",
+    city: null,
+    stables: [],
+    horses: [],
+    stallions: [],
+    raceWatch: [],
+    unpaidInvoiceCount: null,
+    page: { route: "/dashboard", title: "Dashboard", heading: null, horseId: null, stallionId: null, horseName: null },
+    partial: false,
+  };
+}
+
+function denverParts(due) {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/Denver",
+    weekday: "long",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).formatToParts(due);
+  const pick = (type) => parts.find((part) => part.type === type)?.value ?? "";
+  return {
+    weekday: pick("weekday"),
+    year: pick("year"),
+    month: pick("month"),
+    day: pick("day"),
+    hour: Number(pick("hour")) % 24,
+    minute: Number(pick("minute")),
+  };
+}
+
+test("modeledReply reads fenced JSON and keeps a plain-text model answer", () => {
+  const context = assistantContext();
+  const fenced = assistant.modeledReply(
+    "```json\n" + JSON.stringify({
+      reply: "Bring a lead rope.\n\n- Halter\n- Water",
+      navigateTo: "/account/horses",
+      highlight: "horses",
+      chips: [],
+      unanswered: false,
+    }) + "\n```",
+    "What should I pack?",
+    context,
+  );
+  assert.ok(fenced);
+  assert.match(fenced.reply, /Bring a lead rope/);
+  assert.match(fenced.reply, /\n\n- Halter\n- Water/);
+  assert.equal(fenced.navigateTo, "/account/horses");
+
+  const plain = assistant.modeledReply("California is west of New Mexico.", "Where is California?", context);
+  assert.ok(plain);
+  assert.equal(plain.reply, "California is west of New Mexico.");
+  assert.equal(plain.navigateTo, null);
+});
+
+test("sanitizeAssistantReply keeps paragraph breaks and bullet lists", () => {
+  const cleaned = prompt.sanitizeAssistantReply(
+    "Pack these:\r\n\r\n- Halter  \r\n- Water\r\n\r\n\r\nThen leave.",
+    "What should I pack?",
+    assistantContext(),
+  );
+  assert.equal(cleaned, "Pack these:\n\n- Halter\n- Water\n\nThen leave.");
+});
+
+test("fallbackAssistantReply does not navigate and asks the member to retry", () => {
+  const fallback = prompt.fallbackAssistantReply("How far is it from California to New Mexico?", assistantContext());
+  assert.equal(fallback.navigateTo, null);
+  assert.equal(fallback.reply, "I couldn't reach the AI service just now—please tap Retry in a moment.");
+  assert.doesNotMatch(fallback.reply, /I can help with everyday questions and with Stayblz/);
+});
+
+test("parseReminderDueAt reads clock times in America/Denver and cleans titles", () => {
+  const now = new Date("2026-12-23T18:00:00Z");
+  const noon = reminders.parseReminderDueAt("remind me tomorrow at noon to check", now);
+  assert.deepEqual(denverParts(noon), { weekday: "Thursday", year: "2026", month: "12", day: "24", hour: 12, minute: 0 });
+
+  const three = reminders.parseReminderDueAt("remind me tomorrow at 3pm to check", now);
+  assert.deepEqual(denverParts(three), { weekday: "Thursday", year: "2026", month: "12", day: "24", hour: 15, minute: 0 });
+
+  const friday = reminders.parseReminderDueAt("remind me Friday at 7:30 am to call the vet", now);
+  assert.deepEqual(denverParts(friday), { weekday: "Friday", year: "2026", month: "12", day: "25", hour: 7, minute: 30 });
+
+  assert.equal(reminders.reminderTitle("Check tomorrow at noon"), "Check");
+  assert.equal(reminders.reminderTitle("remind me Friday at 7:30 am to call the vet"), "call the vet");
+  assert.equal(reminders.reminderTimeSpecified("remind me tomorrow at noon"), true);
+});
+
 test("race-run asks extract the horse and never invent a due date", () => {
   assert.equal(reminders.extractHorseNameFromRaceAsk("Remind me when Kiss n rose runs"), "Kiss n rose");
   assert.equal(reminders.extractHorseNameFromRaceAsk("when does Kiss n rose run?"), "Kiss n rose");
@@ -378,6 +477,11 @@ test("robotic model phrasing is rewritten into a natural Stayblz reply", () => {
   assert.match(cleaned, /Equibase|sire|registration|horses|stallion/i);
   assert.match(prompt.GLOBAL_ASSISTANT_SYSTEM, /Never invent a member's IDs/);
   assert.doesNotMatch(prompt.GLOBAL_ASSISTANT_SYSTEM, /Use only the facts in the user message/);
+  assert.doesNotMatch(prompt.GLOBAL_ASSISTANT_SYSTEM, /\bconcise\b/i);
+  assert.match(prompt.GLOBAL_ASSISTANT_SYSTEM, /Markdown headings/);
+  assert.match(prompt.GLOBAL_ASSISTANT_SPOKEN_SYSTEM, /2 to 4 natural conversational sentences/);
+  assert.match(prompt.assistantSystemPrompt({ liveVision: true }), /spoken aloud/);
+  assert.match(prompt.assistantSystemPrompt({ voiceMode: true }), /Do not use Markdown/);
   assert.equal(prompt.globalAssistantUsesFormExtractionGuardrails(), false);
 });
 
@@ -660,12 +764,12 @@ function priorTurns(payload) {
 }
 
 test("in-memory conversation buffer stays bounded, expires, and isolates users", () => {
-  const long = "x".repeat(2000);
+  const long = "x".repeat(5000);
   memory.rememberAssistantConversation(ann, "default", long, long);
   const stored = memory.readAssistantConversation(ann, "default");
   assert.equal(stored.length, 2);
-  assert.equal(stored[0].content.length, 1500);
-  assert.equal(stored[1].content.length, 1500);
+  assert.equal(stored[0].content.length, 4000);
+  assert.equal(stored[1].content.length, 4000);
 
   for (let i = 0; i < 7; i += 1) {
     memory.rememberAssistantConversation(ann, "clip", `user ${i}`, `assistant ${i}`);
@@ -768,6 +872,246 @@ test("assistant memory never leaks User A turns to User B", async () => {
     assert.equal(leaked.some((row) => /foaling season/i.test(String(row.content))), false);
     assert.match(otherAsk.data.reply, /nomination/i);
   });
+});
+
+function parseSse(text) {
+  const events = [];
+  for (const block of String(text).split(/\n\n/)) {
+    if (!block.trim()) continue;
+    let event = "message";
+    const data = [];
+    for (const line of block.split(/\n/)) {
+      if (line.startsWith("event:")) event = line.slice(6).trim();
+      else if (line.startsWith("data:")) data.push(line.slice(5).trim());
+    }
+    events.push({ event, data: data.length ? JSON.parse(data.join("\n")) : null });
+  }
+  return events;
+}
+
+async function streamCall(path, { body, who = token, signal } = {}) {
+  const response = await fetch(origin + path, {
+    method: "POST",
+    headers: {
+      ...(who ? { Authorization: "Bearer " + who } : {}),
+      "Content-Type": "application/json",
+      Accept: "text/event-stream",
+    },
+    ...(body ? { body: JSON.stringify(body) } : {}),
+    signal,
+  });
+  const text = await response.text();
+  return { status: response.status, headers: response.headers, text, events: parseSse(text) };
+}
+
+function modelJson(reply) {
+  return JSON.stringify({ reply, navigateTo: null, highlight: null, chips: [], unanswered: false });
+}
+
+function modelSseBody(reply) {
+  const json = modelJson(reply);
+  const mid = Math.max(8, Math.floor(json.length / 2));
+  const parts = [json.slice(0, mid), json.slice(mid)];
+  const encoder = new TextEncoder();
+  return new ReadableStream({
+    start(controller) {
+      for (const part of parts) {
+        controller.enqueue(encoder.encode(`data: ${JSON.stringify({ choices: [{ delta: { content: part } }] })}\n\n`));
+      }
+      controller.enqueue(encoder.encode("data: [DONE]\n\n"));
+      controller.close();
+    },
+  });
+}
+
+async function withAssistantStreamModel(run, { delayMs = 0 } = {}) {
+  const previous = {
+    ai: process.env.GLOBAL_ASSISTANT_AI_IN_TESTS,
+    key: process.env.STAYBLZ_AI_API_KEY,
+    base: process.env.STAYBLZ_AI_BASE_URL,
+  };
+  process.env.GLOBAL_ASSISTANT_AI_IN_TESTS = "1";
+  process.env.STAYBLZ_AI_API_KEY = "test-assistant-key";
+  process.env.STAYBLZ_AI_BASE_URL = "http://assistant-model.test";
+  const seen = [];
+  const originalFetch = global.fetch;
+  global.fetch = async (url, init) => {
+    if (String(url).includes("/chat/completions")) {
+      const payload = JSON.parse(String(init.body));
+      seen.push(payload);
+      const reply = foalingReply(payload.messages);
+      if (payload.stream) {
+        if (delayMs) {
+          const encoder = new TextEncoder();
+          let timer = null;
+          const body = new ReadableStream({
+            start(controller) {
+              timer = setTimeout(() => {
+                controller.enqueue(encoder.encode(`data: ${JSON.stringify({ choices: [{ delta: { content: modelJson(reply) } }] })}\n\n`));
+                controller.enqueue(encoder.encode("data: [DONE]\n\n"));
+                controller.close();
+              }, delayMs);
+            },
+            cancel() {
+              if (timer) clearTimeout(timer);
+            },
+          });
+          return { ok: true, body };
+        }
+        return { ok: true, body: modelSseBody(reply) };
+      }
+      return {
+        ok: true,
+        json: async () => ({ choices: [{ message: { content: modelJson(reply) } }] }),
+      };
+    }
+    return originalFetch(url, init);
+  };
+  try {
+    await run(seen);
+  } finally {
+    global.fetch = originalFetch;
+    if (previous.ai == null) delete process.env.GLOBAL_ASSISTANT_AI_IN_TESTS;
+    else process.env.GLOBAL_ASSISTANT_AI_IN_TESTS = previous.ai;
+    if (previous.key == null) delete process.env.STAYBLZ_AI_API_KEY;
+    else process.env.STAYBLZ_AI_API_KEY = previous.key;
+    if (previous.base == null) delete process.env.STAYBLZ_AI_BASE_URL;
+    else process.env.STAYBLZ_AI_BASE_URL = previous.base;
+  }
+}
+
+test("stream reply extractor reads JSON deltas without waiting for the full object", () => {
+  assert.equal(streamLib.replyPrefixFromModelJson('{"reply":"Foaling'), "Foaling");
+  assert.equal(streamLib.replyPrefixFromModelJson('{"reply":"Foaling season","chips":[]}'), "Foaling season");
+  assert.equal(streamLib.replyPrefixFromModelJson('{"reply":"Say \\"hello'), 'Say "hello');
+  const first = streamLib.nextReplyDelta('{"reply":"Foal', "");
+  assert.equal(first.delta, "Foal");
+  const second = streamLib.nextReplyDelta('{"reply":"Foaling season"', first.emitted);
+  assert.equal(second.delta, "ing season");
+});
+
+test("signed-out assistant stream stays closed", async () => {
+  const chat = await streamCall("/api/ai/assistant/chat/stream", { who: null, body: { message: "Hello", route: "/dashboard" } });
+  assert.equal(chat.status, 401);
+});
+
+test("assistant stream sets SSE headers and emits matcher replies as delta then done", async () => {
+  const streamed = await streamCall("/api/ai/assistant/chat/stream", {
+    body: { message: "Walk me through this page", route: "/claim-game" },
+  });
+  assert.equal(streamed.status, 200, streamed.text);
+  assert.match(String(streamed.headers.get("content-type")), /text\/event-stream/);
+  assert.equal(streamed.headers.get("cache-control"), "no-cache, no-transform");
+  assert.equal(streamed.headers.get("connection"), "keep-alive");
+  assert.equal(streamed.headers.get("x-accel-buffering"), "no");
+  assert.equal(streamed.events[0].event, "status");
+  assert.equal(streamed.events[0].data.phase, "thinking");
+  const deltas = streamed.events.filter((row) => row.event === "delta").map((row) => row.data.text).join("");
+  const done = streamed.events.find((row) => row.event === "done");
+  assert.ok(done, streamed.text);
+  assert.match(deltas, /Claim Game/);
+  assert.match(done.data.reply, /Claim Game/);
+  assert.equal(done.data.speaker, "Stayblz");
+  assert.equal(done.data.route, "/claim-game");
+  assert.equal(done.data.beta, true);
+  assert.ok(done.data.threadId);
+  assert.equal(done.data.conversationId, done.data.threadId);
+  assert.ok(Array.isArray(done.data.chips));
+  assert.equal(streamed.events.at(-1).event, "done");
+});
+
+test("assistant stream looks up Stayblz race data and still returns the JSON chat fallback", async () => {
+  const streamed = await streamCall("/api/ai/assistant/chat/stream", {
+    body: { message: "when does Kiss n rose run?", pathname: "/dashboard" },
+  });
+  assert.equal(streamed.status, 200, streamed.text);
+  assert.ok(streamed.events.some((row) => row.event === "status" && row.data.phase === "searching" && row.data.kind === "race"));
+  const done = streamed.events.find((row) => row.event === "done");
+  assert.ok(done, streamed.text);
+  assert.match(done.data.reply, /Kiss N Rose/i);
+  assert.equal(done.data.route, "/dashboard");
+
+  const json = await call("/api/ai/assistant/chat", {
+    method: "POST",
+    body: { message: "Walk me through this page", route: "/dashboard" },
+  });
+  assert.equal(json.status, 200, JSON.stringify(json.data));
+  assert.match(json.data.reply, /Dashboard/);
+  assert.equal(json.data.beta, true);
+  assert.ok(json.data.threadId);
+});
+
+test("assistant stream emits model reply deltas and keeps multi-turn memory", async () => {
+  await withAssistantStreamModel(async (seen) => {
+    const first = await streamCall("/api/ai/assistant/chat/stream", {
+      body: { message: "When is foaling season", route: "/dashboard" },
+    });
+    assert.equal(first.status, 200, first.text);
+    const firstDeltas = first.events.filter((row) => row.event === "delta");
+    assert.ok(firstDeltas.length >= 2, first.text);
+    const firstDone = first.events.find((row) => row.event === "done");
+    assert.match(firstDone.data.reply, /Foaling season/i);
+    assert.equal(seen[0].stream, true);
+
+    const second = await streamCall("/api/ai/assistant/chat/stream", {
+      body: { message: "How many in April every year", route: "/dashboard" },
+    });
+    assert.equal(second.status, 200, second.text);
+    const secondDone = second.events.find((row) => row.event === "done");
+    assert.match(secondDone.data.reply, /April/i);
+    assert.doesNotMatch(secondDone.data.reply, /nomination/i);
+    assert.equal(seen.length, 2);
+    const prior = priorTurns(seen[1]);
+    assert.ok(prior.some((row) => row.role === "user" && /When is foaling season/i.test(row.content)));
+    assert.ok(prior.some((row) => row.role === "assistant" && /Foaling season/i.test(row.content)));
+  });
+});
+
+test("assistant stream reports a missing message and JSON chat stays unchanged", async () => {
+  const streamed = await streamCall("/api/ai/assistant/chat/stream", {
+    body: { message: "   ", route: "/dashboard" },
+  });
+  assert.equal(streamed.status, 200, streamed.text);
+  const error = streamed.events.find((row) => row.event === "error");
+  assert.ok(error, streamed.text);
+  assert.equal(error.data.code, "message_required");
+  assert.match(error.data.error, /Type or say/i);
+  assert.equal(streamed.events.some((row) => row.event === "done"), false);
+
+  const json = await call("/api/ai/assistant/chat", {
+    method: "POST",
+    body: { message: "   ", route: "/dashboard" },
+  });
+  assert.equal(json.status, 400);
+  assert.equal(json.data.code, "message_required");
+});
+
+test("assistant stream abort does not leak the model request or break the next chat", async () => {
+  const leaked = [];
+  const onReject = (reason) => leaked.push(reason);
+  process.on("unhandledRejection", onReject);
+  try {
+    await withAssistantStreamModel(async () => {
+      const abort = new AbortController();
+      const pending = streamCall("/api/ai/assistant/chat/stream", {
+        body: { message: "When is foaling season", route: "/dashboard" },
+        signal: abort.signal,
+      });
+      setTimeout(() => abort.abort(), 40);
+      await assert.rejects(pending, (error) => error && (error.name === "AbortError" || /aborted/i.test(String(error.message ?? error))));
+      await new Promise((resolve) => setTimeout(resolve, 80));
+    }, { delayMs: 400 });
+
+    const next = await call("/api/ai/assistant/chat", {
+      method: "POST",
+      body: { message: "Walk me through this page", route: "/dashboard" },
+    });
+    assert.equal(next.status, 200, JSON.stringify(next.data));
+    assert.match(next.data.reply, /Dashboard/);
+    assert.equal(leaked.length, 0, String(leaked[0] ?? ""));
+  } finally {
+    process.off("unhandledRejection", onReject);
+  }
 });
 
 test("missing assistant tables still keep multi-turn foaling history in memory", async () => {

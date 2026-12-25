@@ -30,6 +30,7 @@ import { pushConfig } from './lib/push';
 import { startCatalogWarm } from './lib/catalogWarm';
 import { startClaimBoardWarm } from './lib/claimGame';
 import { startMeetingsWarm } from './lib/formFav';
+import { startRacingOverviewWarm } from './routes/publicRacing';
 import { startClaimPedigreeEnrich } from './lib/claimPedigreeEnrich';
 import { startRaceBriefingScoring } from './lib/stayblzAiOutcomes';
 import { startGlobalAssistantLearning } from './lib/globalAssistantLearn';
@@ -43,11 +44,12 @@ const port = Number(process.env.PORT ?? 4000);
 if (!Number.isInteger(port) || port < 1 || port > 65535) {
   throw new Error('PORT must be an integer between 1 and 65535');
 }
+if (startClaimBoardWarm()) console.log('Claim Game board warm-up on.');
 app.listen(port, '0.0.0.0', () => {
   console.log(`Stayblz API running on port ${port}`);
   logFfmpeg();
-  if (startClaimBoardWarm()) console.log('Claim Game board warm-up on.');
   if (startMeetingsWarm()) console.log('Stayblz Data meetings warm-up on.');
+  if (startRacingOverviewWarm()) console.log('Racing overview warm-up on.');
   // Phone/computer alerts while Stayblz is closed. Without the keys every push is silently skipped, so say it loudly
   // (production ran without them from 2026-11-27 after a host move, and nobody noticed for a week).
   if (pushConfig()) console.log('Web Push on (alerts reach phones and computers while Stayblz is closed).');
@@ -64,7 +66,7 @@ app.listen(port, '0.0.0.0', () => {
   if (startRaceMoneyBackfill()) console.log('Race purse and claiming prices refresh on recent cards.');
   // Renewals, retries, bank clearing and autopay (Stayblz Billing), every minute while awake.
   if (startBillingSchedule()) console.log('Billing schedule on.');
-  // Stayblz Data's A–Z horses / jockeys / trainers from FormFav (needs FORMFAV_API_KEY), every 30 min while awake.
+  // Stayblz Data's A–Z horses / jockeys / trainers from FormFav (needs FORMFAV_API_KEY). Full window every 30 min; race-day cards every 3 min.
   void import("./lib/formFav.js").then(({ settleRaceData }) => settleRaceData());
   if (startFormFavIndex()) {
     console.log('FormFav index schedule on.');
