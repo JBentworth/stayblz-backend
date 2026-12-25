@@ -71,13 +71,43 @@ function connectFromRow(userId: string | null, row: ConnectRow | undefined) {
 export async function loadPayoutLedger(userId: string, quarterId?: string, horseId?: string) {
   const config = await loadChallengeConfig();
   const quarter = quarterId && /^\d{4}-Q[1-4]$/.test(quarterId) ? quarterId : config.activeQuarter;
-  let query = supabase
+
+  const [owned, bred, ownedSlots] = await Promise.all([
+    supabase.from("owner_horses").select("id,name,owner_id").eq("owner_id", userId).limit(500),
+    supabase.from("challenge_nominations").select("horse_id,sire_slot_id,breeder_user_id").eq("breeder_user_id", userId).limit(500),
+    supabase.from("challenge_stallion_slots").select("id,owner_user_id,stallion_name").eq("owner_user_id", userId).limit(500),
+  ]);
+  throwIfMissing(owned.error);
+  throwIfMissing(bred.error);
+  throwIfMissing(ownedSlots.error);
+
+  const ownedSlotIds = new Set((ownedSlots.data ?? []).map((row) => row.id));
+  const slotNominations = ownedSlotIds.size
+    ? await supabase
+        .from("challenge_nominations")
+        .select("horse_id,sire_slot_id,breeder_user_id")
+        .in("sire_slot_id", [...ownedSlotIds])
+        .limit(500)
+    : { data: [] as { horse_id: string; sire_slot_id: string; breeder_user_id: string | null }[], error: null };
+  throwIfMissing(slotNominations.error);
+
+  const involvedIds = [
+    ...new Set(
+      [
+        ...(owned.data ?? []).map((row) => row.id),
+        ...(bred.data ?? []).map((row) => row.horse_id),
+        ...(slotNominations.data ?? []).map((row) => row.horse_id),
+      ].filter((id) => !horseId || id === horseId),
+    ),
+  ];
+  if (!involvedIds.length) return { quarter, horses: [] };
+
+  const { data: payouts, error } = await supabase
     .from("challenge_quarterly_payouts")
     .select("id,quarter_id,division,horse_id,rank,purse_weight_pct,total_award,owner_share,breeder_share,stallion_share,trainer_share,jockey_share,payout_status")
     .eq("quarter_id", quarter)
+    .in("horse_id", involvedIds)
     .limit(200);
-  if (horseId) query = query.eq("horse_id", horseId);
-  const { data: payouts, error } = await query;
   throwIfMissing(error);
 
   const horseIds = [...new Set((payouts ?? []).map((row) => row.horse_id))];

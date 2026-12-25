@@ -254,9 +254,32 @@ export async function visibleCommunityHorseId(
 export async function loadStats(ids: string[]) {
   const map = new Map<string, Stats>();
   if (!ids.length) return map;
-  const { data, error } = await supabase.from("owner_horse_stats").select("*").in("horse_id", ids);
-  if (error) throw error;
-  for (const row of data ?? []) map.set(row.horse_id, row as Stats);
+  const unique = [...new Set(ids)];
+  const { data, error } = await supabase
+    .from("owner_horse_records")
+    .select("horse_id,finish,earnings_cents,race_date")
+    .in("horse_id", unique)
+    .limit(5000);
+  if (error) {
+    const fallback = await supabase.from("owner_horse_stats").select("*").in("horse_id", unique);
+    if (fallback.error) throw fallback.error;
+    for (const row of fallback.data ?? []) map.set(row.horse_id, row as Stats);
+    return map;
+  }
+  for (const id of unique) {
+    map.set(id, { starts: 0, wins: 0, places: 0, shows: 0, earnings_cents: 0, last_race: null });
+  }
+  for (const row of data ?? []) {
+    const current = map.get(row.horse_id as string);
+    if (!current) continue;
+    current.starts += 1;
+    if (row.finish === 1) current.wins += 1;
+    if (row.finish === 2) current.places += 1;
+    if (row.finish === 3) current.shows += 1;
+    current.earnings_cents = Number(current.earnings_cents ?? 0) + Number(row.earnings_cents ?? 0);
+    const day = row.race_date ? String(row.race_date).slice(0, 10) : null;
+    if (day && (!current.last_race || day > String(current.last_race))) current.last_race = day;
+  }
   return map;
 }
 

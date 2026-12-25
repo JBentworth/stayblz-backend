@@ -177,6 +177,32 @@ async function names(ids: (string | null)[]) {
     updatedAt: e.updated_at,
   });
 
+  async function loadVirtualEntryCounts(ids: string[]) {
+    const rpc = await supabase.rpc("virtual_horse_entry_counts_for", { p_ids: ids });
+    if (!rpc.error && Array.isArray(rpc.data)) return { data: rpc.data as any[], error: null };
+    const view = await supabase.from("virtual_horse_entry_counts").select("*").in("virtual_horse_id", ids);
+    if (!view.error) return view;
+    const entries = await supabase
+      .from("virtual_horse_entries")
+      .select("virtual_horse_id,kind,entry_date")
+      .in("virtual_horse_id", ids)
+      .limit(5000);
+    if (entries.error) return entries;
+    const map = new Map<string, { virtual_horse_id: string; workouts: number; races: number; sales: number; notes: number; last_entry: string | null }>();
+    for (const id of ids) map.set(id, { virtual_horse_id: id, workouts: 0, races: 0, sales: 0, notes: 0, last_entry: null });
+    for (const row of entries.data ?? []) {
+      const current = map.get(row.virtual_horse_id as string);
+      if (!current) continue;
+      if (row.kind === "workout") current.workouts += 1;
+      if (row.kind === "race") current.races += 1;
+      if (row.kind === "sale") current.sales += 1;
+      if (row.kind === "note") current.notes += 1;
+      const day = row.entry_date ? String(row.entry_date).slice(0, 10) : null;
+      if (day && (!current.last_entry || day > current.last_entry)) current.last_entry = day;
+    }
+    return { data: [...map.values()], error: null };
+  }
+
   /* ------------------------------ The list ------------------------------ */
 
   router.get(
@@ -205,9 +231,7 @@ async function names(ids: (string | null)[]) {
       const ids = rows.map((r) => r.id);
       const communityIds = rows.map((r) => r.community_horse_id).filter(Boolean) as string[];
         const [counts, community] = await Promise.all([
-          ids.length
-            ? supabase.from("virtual_horse_entry_counts").select("*").in("virtual_horse_id", ids)
-            : Promise.resolve({ data: [], error: null }),
+          ids.length ? loadVirtualEntryCounts(ids) : Promise.resolve({ data: [] as any[], error: null }),
           communityIds.length
             ? supabase.from("owner_horses").select("id,owner_id,visibility,cover_image_id,status").in("id", communityIds)
             : Promise.resolve({ data: [], error: null }),
@@ -215,13 +239,15 @@ async function names(ids: (string | null)[]) {
         if (counts.error || community.error) throw counts.error ?? community.error;
         // Live cover and stats only for community horses this viewer can still see.
         const ownerIdsForList = [...new Set((community.data ?? []).map((h: any) => h.owner_id as string))];
-        const contexts = await ownerContexts(viewer, ownerIdsForList);
+        const [contexts, stats] = await Promise.all([
+          ownerContexts(viewer, ownerIdsForList),
+          loadStats(communityIds),
+        ]);
         const visible = new Map<string, any>();
         for (const h of (community.data ?? []) as any[]) {
           const ctx = contexts.get(h.owner_id)!;
           if (canSeeHorse(viewer, h, ctx)) visible.set(h.id, { ...h, showEarnings: ctx.showEarnings || h.owner_id === viewer });
         }
-        const stats = await loadStats([...visible.keys()]);
         const countMap = new Map((counts.data ?? []).map((c: any) => [c.virtual_horse_id, c]));
         return {
           horses: rows.map((r) => {

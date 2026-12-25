@@ -480,6 +480,8 @@ const MIGRATIONS = [
   "202612310001_reproduction.sql",
   // Not applied to production. Updates feed helper, admin racing day counts, and the breeding-agent queue index.
   "202612310002_chunk4_read_speed.sql",
+  // Not applied to production. Challenge, Virtual Stayblz, and Team tasks read speed.
+  "202612310004_challenge_racing_tasks_speed.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */
@@ -499,7 +501,7 @@ async function installDatabase(supabase) {
   supabase.from = (table) => new Query(table);
   supabase.rpc = async (name, args) => {
     try {
-      const values = Object.values(args).map(param);
+      const values = Object.values(args ?? {}).map(param);
       const { rows } = await db.query(
         `select * from public.${identifier(name)}(${values.map((_, i) => "$" + (i + 1))})`,
         values,
