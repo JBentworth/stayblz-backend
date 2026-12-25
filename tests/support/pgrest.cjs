@@ -476,6 +476,8 @@ const MIGRATIONS = [
   "202612300008_pre_race_alerts.sql",
   // Not applied to production. Reproduction, foaling, ultrasound media, and client share tokens.
   "202612310001_reproduction.sql",
+  // Not applied to production. Barn Office inventory, team chat, and Virtual Stayblz read indexes.
+  "202612310002_barn_office_read_indexes.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */

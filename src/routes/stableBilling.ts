@@ -24,6 +24,9 @@ import barnStatementRoutes from "./barnStatements";
 import smsBillingRoutes from "./smsBilling";
 import { createClientInvite, decorateClients, type InviteChannel } from "../lib/clientInvites";
 import { sanitizeStatementName, statementNameProblem } from "../lib/billing/statementName";
+import { merchantRefreshAnswer, merchantStatusFresh, refreshMerchantFromProcessor, refreshMerchantIfStale } from "../lib/billing/merchantRefresh";
+import { forgetUserKey, rememberUser } from "../lib/userCache";
+import { withDatabaseDeadline } from "../lib/dbGate";
 import { deliverInvoiceEmail } from "../lib/invoiceEmail";
 import { textInvoice, SmsError } from "../lib/smsDelivery";
 
@@ -109,24 +112,36 @@ async function stableName(stableId: string) {
 router.get(
   "/setup",
   handle(async (req, res) => {
-    const { data, error } = await supabase.from("billing_merchants").select("*").eq("stable_id", st(req).id).maybeSingle();
-    if (error) throw error;
-    const name = await stableName(st(req).id);
-    // The processor's ids stay on the server.
-    const merchant = data
-      ? (({ payout_ref: _hidden, account_ref: _account, ...rest }) => ({
-          ...rest,
-          passCardFees: typeof rest.pass_card_fees === "boolean" ? rest.pass_card_fees : true,
-        }))(data as Record<string, unknown>)
-      : null;
-    const p = paymentProvider();
-    res.json({
-      merchant,
-      suggested: { legalName: name, statementName: sanitizeStatementName(name).slice(0, 22), invoicePrefix: input.prefixFrom(name) },
-      processor: p.publicConfig(),
-      // Set up with another processor or mode (e.g. before billing went live): it must be set up again.
-      needsNewSetup: !!data && (data.provider !== p.name || data.test !== !p.live),
-    });
+    const started = Date.now();
+    const stableId = st(req).id;
+    const body = await rememberUser(me(req).id, `billing-setup:${stableId}`, () =>
+      withDatabaseDeadline(2_500, async () => {
+        const [merchantRead, name] = await Promise.all([
+          supabase.from("billing_merchants").select("*").eq("stable_id", stableId).maybeSingle(),
+          stableName(stableId),
+        ]);
+        if (merchantRead.error) throw merchantRead.error;
+        const data = merchantRead.data;
+        refreshMerchantIfStale(data);
+        // The processor's ids stay on the server.
+        const merchant = data
+          ? (({ payout_ref: _hidden, account_ref: _account, ...rest }) => ({
+              ...rest,
+              passCardFees: typeof rest.pass_card_fees === "boolean" ? rest.pass_card_fees : true,
+            }))(data as Record<string, unknown>)
+          : null;
+        const p = paymentProvider();
+        return {
+          merchant,
+          suggested: { legalName: name, statementName: sanitizeStatementName(name).slice(0, 22), invoicePrefix: input.prefixFrom(name) },
+          processor: p.publicConfig(),
+          // Set up with another processor or mode (e.g. before billing went live): it must be set up again.
+          needsNewSetup: !!data && (data.provider !== p.name || data.test !== !p.live),
+        };
+      }),
+    );
+    res.set("Server-Timing", `billing-setup;dur=${Date.now() - started}`);
+    res.json(body);
   }),
 );
 
@@ -303,6 +318,7 @@ router.put(
       p_event: current ? "merchant.updated" : "merchant.created",
       p_detail: {},
     });
+    forgetUserKey(me(req).id, `billing-setup:${st(req).id}`);
     res.json({ ok: true });
   }),
 );
@@ -369,24 +385,37 @@ router.post(
   "/setup/refresh",
   takeLimit,
   handle(async (req, res) => {
-    const provider = paymentProvider();
-    const m = { account_ref: await merchantAccount(st(req).id, { create: false }) };
-    let state;
-    try {
-      state = await provider.merchantStatus(m.account_ref as string);
-    } catch (error) {
-      logStripeSetupFailure("merchantStatus", error);
-      throw billingErrorFromStripeSetup(error);
+    const started = Date.now();
+    const stableId = st(req).id;
+    const { data: row, error } = await supabase
+      .from("billing_merchants")
+      .select("stable_id,account_ref,provider,test,status,charges_enabled,payouts_enabled,status_checked_at")
+      .eq("stable_id", stableId)
+      .maybeSingle();
+    if (error) throw error;
+    const accountRef = await merchantAccount(stableId, { create: false });
+    // A recent processor check is already on the merchant row. Serve that instead of another live Stripe round trip.
+    if (row && merchantStatusFresh(row.status_checked_at) && row.account_ref === accountRef) {
+      res.set("Server-Timing", `billing-setup-refresh;dur=${Date.now() - started}`);
+      res.json(merchantRefreshAnswer(row));
+      return;
     }
-    const r = await rpc(supabase, "billing_merchant_status", {
-      p_provider: provider.name,
-      p_account_ref: m.account_ref,
-      p_charges: state.chargesEnabled,
-      p_payouts: state.payoutsEnabled,
-      p_requirements: state.requirements.slice(0, 20),
-      p_payout: state.payout,
-    });
-    res.json(r);
+    try {
+      const r = await refreshMerchantFromProcessor(accountRef);
+      forgetUserKey(me(req).id, `billing-setup:${stableId}`);
+      res.set("Server-Timing", `billing-setup-refresh;dur=${Date.now() - started}`);
+      res.json(r);
+    } catch (error) {
+      // A bounded timeout must not hide a barn that already has a saved Connect state.
+      const unavailable = error instanceof BillingError && error.code === "billing_unavailable";
+      if (row?.status && unavailable) {
+        logStripeSetupFailure("merchantStatus", error);
+        res.set("Server-Timing", `billing-setup-refresh;dur=${Date.now() - started}`);
+        res.json(merchantRefreshAnswer(row));
+        return;
+      }
+      throw error;
+    }
   }),
 );
 

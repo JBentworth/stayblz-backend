@@ -26,6 +26,14 @@ import {
 } from "../lib/workspace";
 import { mergeTrainer, papersLabel } from "../lib/inventoryTrainer";
 import { barnTrainingStatus } from "../lib/barnStatus";
+import { withDatabaseDeadline } from "../lib/dbGate";
+
+const inventoryCache = new Map<string, { at: number; body: Record<string, unknown> }>();
+const INVENTORY_TTL_MS = 15_000;
+const inventoryCacheOn = () => process.env.NODE_ENV !== "test" || process.env.USER_CACHE === "on";
+function forgetInventory(stableId: string) {
+  inventoryCache.delete(stableId);
+}
 function breedsDiffer(current: unknown, next: unknown) {
   const left = typeof current === "string" ? current : "";
   const right = typeof next === "string" ? next : "";
@@ -40,6 +48,14 @@ export const memberInventory = Router(),
   memberFeed = Router();
 for (const router of [memberInventory, memberFeed])
   router.use(requireAuth, requireStable);
+memberInventory.use((req, res, next) => {
+  if (req.method !== "GET" && req.method !== "HEAD") {
+    res.on("finish", () => {
+      if (res.statusCode < 400) forgetInventory(scope(req).stable.id);
+    });
+  }
+  next();
+});
 // Public-facts and name lookup are owner routes. A missing stable must not answer them.
 memberHorses.use(requireAuth, (req, res, next) => {
   if (req.method === "POST" && (req.path === "/lookup-public" || req.path === "/ai-fill" || req.path.endsWith("/public-facts"))) {
@@ -114,16 +130,35 @@ async function checkClient(req: Request, res: Response, inventory: ReturnType<ty
 memberInventory.get(
   "/",
   asyncRoute(async (req, res) => {
-    const { data, error } = await supabase
-      .from("member_horses")
-      .select("id,inventory,owner_horse_id")
-      .eq("stable_id", scope(req).stable.id)
-      .order("created_at");
-    if (error) return unavailable(res);
-    const rows = data ?? [];
+    const started = Date.now();
+    const { stable } = scope(req);
     try {
-      const body: Record<string, unknown> = { items: await withOwnerClaims(rows, await shownItems(req, rows)) };
-      if (featureOn("ownershipStates")) body.disclaimer = "Stayblz does not establish legal ownership. Ownership is recorded by The Jockey Club (Thoroughbreds) and AQHA (Quarter Horses).";
+      const cached = inventoryCacheOn() ? inventoryCache.get(stable.id) : undefined;
+      const body =
+        cached && Date.now() - cached.at < INVENTORY_TTL_MS
+          ? cached.body
+          : await withDatabaseDeadline(2_500, async () => {
+              const { data, error } = await supabase
+                .from("member_horses")
+                .select("id,inventory,owner_horse_id")
+                .eq("stable_id", stable.id)
+                .order("created_at");
+              if (error) throw error;
+              const rows = data ?? [];
+              const items = rows.map(inventoryRecord);
+              // Client names and owner-claim flags are independent reads of the same horse list.
+              const [named, claimed] = await Promise.all([withClientMembers(stable.id, items), withOwnerClaims(rows, items)]);
+              const merged = named.map((item, index) => ({
+                ...claimed[index],
+                clientName: item.clientName,
+                clientUserId: item.clientUserId,
+              }));
+              const payload: Record<string, unknown> = { items: merged };
+              if (featureOn("ownershipStates")) payload.disclaimer = "Stayblz does not establish legal ownership. Ownership is recorded by The Jockey Club (Thoroughbreds) and AQHA (Quarter Horses).";
+              if (inventoryCacheOn()) inventoryCache.set(stable.id, { at: Date.now(), body: payload });
+              return payload;
+            });
+      res.set("Server-Timing", `inventory;dur=${Date.now() - started}`);
       res.json(body);
     } catch {
       unavailable(res);
