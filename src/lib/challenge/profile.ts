@@ -17,6 +17,12 @@ function asDate(value: unknown): string {
   return String(value ?? "").slice(0, 10);
 }
 
+export async function resolveHorseChallengeQuarter(quarterId?: string) {
+  const config = await loadChallengeConfig();
+  const period = parseChallengePeriod({ quarter: quarterId }, config.activeQuarter);
+  return period?.id ?? config.activeQuarter;
+}
+
 export async function loadHorseChallengeProfile(horseId: string, quarterId?: string) {
   const config = await loadChallengeConfig();
   const period = parseChallengePeriod({ quarter: quarterId }, config.activeQuarter);
@@ -115,6 +121,7 @@ export async function loadHorseChallengeProfile(horseId: string, quarterId?: str
   });
 
   return {
+    nominated: true,
     horseId: horse.id,
     horseName: horse.name,
     sireName: slot?.stallion_name || horse.sire,

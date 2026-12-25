@@ -30,6 +30,8 @@ Full-year standings: `period=ytd` or `quarter=2027-YTD` on pool-summary and lead
 
 `GET /api/challenge/leaderboard` horses and `GET /api/challenge/horses/:horseId` include `ownerName`, `breederName`, `stallionFarmName`, `trainerName`, `jockeyName`, and `earnedPayout`. Names are `null` when no stored record is available. `earnedPayout` is the sum of locked or disbursed Challenge awards for that horse in the requested quarter or YTD period, and defaults to `0`.
 
+`GET /api/challenge/horses/:horseId` returns the nominated horse profile with `nominated: true`. A horse that is not nominated still answers `404` unless the caller passes `optional=1` or `optional=true`. That optional read answers `200` with `{ nominated: false, horseId, quarter }` so a Stayblz horse profile can check Challenge status without a browser-console 404.
+
 Signed in: `POST /api/challenge/nominate`, `GET /api/challenge/payout-ledger`, `GET /api/challenge/nomination-catalog`, `GET /api/challenge/my-barn`, `POST /api/challenge/verifications`, `GET /api/challenge/verifications/mine`, `POST /api/challenge/signatures`, `GET /api/challenge/signatures/me`, `POST /api/challenge/w9`, `GET /api/challenge/w9/me`.
 
 Admin: `POST /api/challenge/cron/equibase-sync`, `POST /api/challenge/quarter/lock-and-disburse`, `GET /api/challenge/admin/verifications`, `POST /api/challenge/admin/verifications/:id/review`, `GET /api/challenge/admin/w9`, `POST /api/challenge/admin/w9/:id/review`.

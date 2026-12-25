@@ -7,7 +7,7 @@ import { nominateChallenge, handleChallengeStripeEvent } from "../lib/challenge/
 import { loadSlotScarcity } from "../lib/challenge/slots";
 import { loadPayoutLedger } from "../lib/challenge/ledger";
 import { loadNominationCatalog, loadPublicFeeConfig } from "../lib/challenge/catalog";
-import { loadHorseChallengeProfile } from "../lib/challenge/profile";
+import { loadHorseChallengeProfile, resolveHorseChallengeQuarter } from "../lib/challenge/profile";
 import { loadMyBarn } from "../lib/challenge/barn";
 import { isUuid } from "../middleware/stable";
 import { syncChallengeNight } from "../lib/challenge/sync";
@@ -24,6 +24,12 @@ import { listAdminW9, loadMyW9, reviewChallengeW9, submitChallengeW9 } from "../
 
 const router = Router();
 const UNAVAILABLE = { error: "The Supreme Q Racing Challenge is unavailable.", code: "challenge_unavailable" };
+
+function queryFlag(value: unknown) {
+  if (typeof value !== "string") return false;
+  const flag = value.trim().toLowerCase();
+  return flag === "1" || flag === "true";
+}
 
 function fail(error: unknown, res: { status: (code: number) => { json: (body: unknown) => unknown } }) {
   if (error instanceof ChallengeUnavailable) return !!res.status(503).json(UNAVAILABLE);
@@ -110,8 +116,13 @@ router.get(
         return;
       }
       const quarter = typeof req.query.quarter === "string" ? req.query.quarter : typeof req.query.period === "string" ? req.query.period : undefined;
+      const optional = queryFlag(req.query.optional);
       const profile = await loadHorseChallengeProfile(horseId, quarter);
       if (!profile) {
+        if (optional) {
+          res.json({ nominated: false, horseId, quarter: await resolveHorseChallengeQuarter(quarter) });
+          return;
+        }
         res.status(404).json({ error: "That horse was not found.", code: "not_found" });
         return;
       }
