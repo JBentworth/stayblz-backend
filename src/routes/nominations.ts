@@ -224,9 +224,11 @@ router.get("/my-schedule", asyncRoute(async (req, res) => {
     const staleMs = Number(process.env.SCHEDULE_CACHE_STALE_MS ?? 10 * 60_000);
     const key = `my-schedule:${me(req).id}:${window}:${types}:${month}`;
     // The race list is the one loadCatalog already keeps. This remembers the member's answer on top of that.
+    const started = Date.now();
     const body = await remember(key, { ttlMs: freshMs, staleMs: Math.max(staleMs, 10 * 60_000), timeoutMs: 12_000, keepLast: true }, () =>
       nominations.scheduleFor(me(req).id, null, window, types, month),
     );
+    res.set("Server-Timing", `my-schedule;dur=${Date.now() - started}`);
     res.json(body);
   } catch (err) {
     fail(res, err);
