@@ -22,6 +22,12 @@ import type { PendingCard } from "./barnAssistant";
 import type { AssistantChip } from "./globalAssistantNav";
 import type { User } from "../types";
 
+export type AssistantBarnChoice = {
+  label: string;
+  prompt: string;
+  barnId: string;
+};
+
 type Row = Record<string, unknown>;
 
 export type CustomerActionKind = "add_stable_horse" | "register_horse" | "create_invoice";
@@ -43,6 +49,7 @@ export type CustomerActionTurn = {
   navigateTo: string | null;
   highlight: string | null;
   chips: AssistantChip[];
+  choices?: AssistantBarnChoice[];
   pendingAction: PendingCard | null;
   facts: Record<string, unknown> | null;
   reminder: {
@@ -62,6 +69,14 @@ export type CustomerActionTurn = {
 
 const ACTION_TTL_MS = 30 * 60_000;
 const pending = new Map<string, CustomerPending>();
+const settled = new Map<string, {
+  userId: string;
+  status: "confirmed" | "canceled";
+  kind: CustomerActionKind;
+  reply: string;
+  result: unknown;
+}>();
+const inflight = new Set<string>();
 
 function text(value: unknown, max = 200) {
   if (typeof value !== "string" && typeof value !== "number") return "";
@@ -76,6 +91,8 @@ function prunePending(now = Date.now()) {
 
 export function resetCustomerPendingForTests() {
   pending.clear();
+  settled.clear();
+  inflight.clear();
 }
 
 function rememberPending(row: CustomerPending) {
@@ -102,8 +119,16 @@ async function managedStables(userId: string) {
   }));
 }
 
-async function resolveBarn(userId: string, stableId: string | null) {
+function barnNamedInMessage(message: string, stables: { id: string; name: string; role: "owner" | "manager" }[]) {
+  const hay = message.toLowerCase();
+  const matches = stables.filter((row) => row.name && hay.includes(row.name.toLowerCase()));
+  return matches.length === 1 ? matches[0]! : null;
+}
+
+async function resolveBarn(userId: string, stableId: string | null, message = "") {
   const stables = await managedStables(userId);
+  const named = barnNamedInMessage(message, stables);
+  if (named) return { barn: named, stables, ambiguous: false as const };
   if (stableId) {
     const match = stables.find((row) => row.id === stableId);
     if (!match) throw new BillingError(403, "stable_access_denied", "Choose a barn you own or manage.");
@@ -114,9 +139,34 @@ async function resolveBarn(userId: string, stableId: string | null) {
   return { barn: null, stables, ambiguous: true as const };
 }
 
+function barnChoices(stables: { id: string; name: string }[], original: string): AssistantBarnChoice[] {
+  const trimmed = original.replace(/\s+/g, " ").trim();
+  return stables.map((barn) => ({
+    label: barn.name,
+    prompt: new RegExp(`\\bin\\s+${barn.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*$`, "i").test(trimmed)
+      ? trimmed
+      : `${trimmed} in ${barn.name}`,
+    barnId: barn.id,
+  }));
+}
+
 function barnChoiceReply(stables: { name: string }[]) {
   const names = stables.map((row) => row.name).join(", ");
-  return `You have more than one barn (${names}). Choose the barn first so Supreme Q Racing and LG Racing stay separate, then ask again.`;
+  return `You have more than one barn (${names}). Tap the barn for this action so each barn stays separate.`;
+}
+
+function barnChoiceTurn(stables: { id: string; name: string }[], original: string): CustomerActionTurn {
+  return {
+    reply: barnChoiceReply(stables),
+    navigateTo: null,
+    highlight: null,
+    chips: [],
+    choices: barnChoices(stables, original),
+    pendingAction: null,
+    facts: { stables: stables.map((row) => ({ id: row.id, name: row.name })), choices: barnChoices(stables, original) },
+    reminder: null,
+    unanswered: false,
+  };
 }
 
 function cleanName(value: string) {
@@ -312,8 +362,9 @@ function propose(input: Omit<CustomerPending, "id" | "expiresAt">): CustomerActi
     navigateTo: row.kind === "create_invoice" ? "/workspace/billing/invoices" : row.kind === "add_stable_horse" ? "/inventory" : "/account/horses",
     highlight: row.kind === "create_invoice" ? "invoices" : "horses",
     chips: [],
+    choices: [],
     pendingAction: cardFrom(row),
-    facts: { customerAction: { kind: row.kind, stableId: row.stableId, payload: row.payload } },
+    facts: { customerAction: { kind: row.kind, stableId: row.stableId, payload: row.payload, status: "pending" } },
     reminder: null,
     unanswered: false,
   };
@@ -330,7 +381,7 @@ export async function runCustomerActionTurn(input: {
 
   if (isListHorses(message)) {
     const horses = await listOwnerHorses(input.user.id);
-    const barn = await resolveBarn(input.user.id, input.stableId);
+    const barn = await resolveBarn(input.user.id, input.stableId, message);
     const barnHorses = barn.barn ? await listBarnHorses(barn.barn.id) : [];
     const lines = [
       horses.length ? `Your horses: ${horses.map((horse) => horse.name).join(", ")}.` : "You don't have a registered horse on Stayblz yet.",
@@ -351,7 +402,7 @@ export async function runCustomerActionTurn(input: {
   if (isListReminders(message) || isUpcoming(message)) {
     const listed = await listReminderRows(input.user.id);
     const open = listed.reminders.filter((row) => row.status === "open" || row.status === "snoozed").slice(0, 8);
-    const barn = await resolveBarn(input.user.id, input.stableId);
+    const barn = await resolveBarn(input.user.id, input.stableId, message);
     const invoices = barn.barn ? (await listInvoices(barn.barn.id)).filter((row) => row.status === "open" || row.status === "draft") : [];
     const reminderLines = open.length
       ? open.map((row) => `${row.title} (${formatReminderWhen(new Date(row.dueAt))})`).join("; ")
@@ -464,25 +515,17 @@ export async function runCustomerActionTurn(input: {
   }
 
   if (isListClients(message) || isListInvoices(message) || isBillClient(message) || isAddStableHorse(message)) {
-    const barn = await resolveBarn(input.user.id, input.stableId);
+    const barn = await resolveBarn(input.user.id, input.stableId, message);
     if (barn.ambiguous) {
-      return {
-        reply: barnChoiceReply(barn.stables),
-        navigateTo: "/workspace/billing",
-        highlight: "overview",
-        chips: [],
-        pendingAction: null,
-        facts: { stables: barn.stables.map((row) => ({ name: row.name, role: row.role })) },
-        reminder: null,
-        unanswered: false,
-      };
+      return barnChoiceTurn(barn.stables, input.message || message);
     }
     if (!barn.barn) {
       return {
         reply: "That barn action needs a stable you own or manage. Choose the barn, then ask again.",
-        navigateTo: "/workspace/billing",
-        highlight: "overview",
+        navigateTo: null,
+        highlight: null,
         chips: [],
+        choices: [],
         pendingAction: null,
         facts: null,
         reminder: null,
@@ -643,14 +686,29 @@ export async function runCustomerActionTurn(input: {
   return null;
 }
 
-async function pendingFromMessages(userId: string, actionId: string): Promise<CustomerPending | null> {
+type StoredCustomerAction = {
+  messageId: string | null;
+  payload: Row;
+  pending: CustomerPending;
+  status: "pending" | "confirmed" | "canceled";
+  reply: string;
+  result: unknown;
+};
+
+function actionStatus(card: Row | null, stored: Row | null): "pending" | "confirmed" | "canceled" {
+  const raw = String(card?.status ?? stored?.status ?? "pending");
+  if (raw === "confirmed" || raw === "canceled") return raw;
+  return "pending";
+}
+
+async function storedFromMessages(userId: string, actionId: string): Promise<StoredCustomerAction | null> {
   const { data, error } = await supabase
     .from("global_assistant_messages")
-    .select("payload")
+    .select("id,payload")
     .eq("user_id", userId)
     .eq("role", "assistant")
     .order("created_at", { ascending: false })
-    .limit(30);
+    .limit(50);
   if (error || !data) return null;
   for (const row of data as Row[]) {
     const payload = row.payload && typeof row.payload === "object" ? (row.payload as Row) : {};
@@ -659,26 +717,59 @@ async function pendingFromMessages(userId: string, actionId: string): Promise<Cu
     if (!card || String(card.id) !== actionId || !stored) continue;
     const kind = stored.kind;
     if (kind !== "add_stable_horse" && kind !== "register_horse" && kind !== "create_invoice") continue;
+    const settledRow = payload.confirmResult && typeof payload.confirmResult === "object" ? (payload.confirmResult as Row) : {};
     return {
-      id: actionId,
-      userId,
-      stableId: typeof stored.stableId === "string" ? stored.stableId : null,
-      kind,
-      title: text(card.title, 160),
-      summary: text(card.summary, 2000),
-      confirmLabel: text(card.confirmLabel, 80) || "Confirm",
-      payload: stored.payload && typeof stored.payload === "object" ? (stored.payload as Record<string, unknown>) : {},
-      expiresAt: Date.now() + ACTION_TTL_MS,
+      messageId: typeof row.id === "string" ? row.id : null,
+      payload,
+      pending: {
+        id: actionId,
+        userId,
+        stableId: typeof stored.stableId === "string" ? stored.stableId : null,
+        kind,
+        title: text(card.title, 160),
+        summary: text(card.summary, 2000),
+        confirmLabel: text(card.confirmLabel, 80) || "Confirm",
+        payload: stored.payload && typeof stored.payload === "object" ? (stored.payload as Record<string, unknown>) : {},
+        expiresAt: Date.now() + ACTION_TTL_MS,
+      },
+      status: actionStatus(card, stored),
+      reply: text(settledRow.reply, 2000),
+      result: settledRow.result ?? null,
     };
   }
   return null;
+}
+
+async function persistActionStatus(
+  userId: string,
+  actionId: string,
+  status: "confirmed" | "canceled",
+  done?: { reply: string; result: unknown },
+) {
+  const stored = await storedFromMessages(userId, actionId);
+  if (!stored?.messageId) return;
+  const card = stored.payload.pendingAction && typeof stored.payload.pendingAction === "object"
+    ? { ...(stored.payload.pendingAction as Row), status }
+    : stored.payload.pendingAction;
+  const customerAction = stored.payload.customerAction && typeof stored.payload.customerAction === "object"
+    ? { ...(stored.payload.customerAction as Row), status }
+    : stored.payload.customerAction;
+  const next = {
+    ...stored.payload,
+    pendingAction: card,
+    customerAction,
+    confirmResult: done ? { status, reply: done.reply, result: done.result ?? null } : { status },
+  };
+  await supabase.from("global_assistant_messages").update({ payload: next }).eq("id", stored.messageId).eq("user_id", userId);
 }
 
 async function loadPending(userId: string, actionId: string) {
   prunePending();
   const memory = pending.get(actionId);
   if (memory && memory.userId === userId) return memory;
-  return pendingFromMessages(userId, actionId);
+  const stored = await storedFromMessages(userId, actionId);
+  if (!stored || stored.status !== "pending") return null;
+  return stored.pending;
 }
 
 async function executePending(user: User, row: CustomerPending) {
@@ -741,27 +832,71 @@ async function executePending(user: User, row: CustomerPending) {
   };
 }
 
+function alreadyDone(row: { status: "confirmed" | "canceled"; kind: CustomerActionKind; reply: string; result: unknown }) {
+  if (row.status === "canceled") {
+    return { ok: true, alreadyCompleted: true, cancelled: true, kind: row.kind, reply: row.reply || "That card was already canceled.", result: row.result ?? null };
+  }
+  return {
+    ok: true,
+    alreadyCompleted: true,
+    kind: row.kind,
+    reply: row.reply || "That card was already confirmed.",
+    result: row.result ?? null,
+  };
+}
+
 export async function confirmCustomerAction(user: User, actionId: string) {
+  const memoryDone = settled.get(actionId);
+  if (memoryDone && memoryDone.userId === user.id) return alreadyDone(memoryDone);
+  const stored = await storedFromMessages(user.id, actionId);
+  if (stored && stored.pending.userId === user.id && stored.status !== "pending") {
+    const done = { userId: user.id, status: stored.status, kind: stored.pending.kind, reply: stored.reply, result: stored.result };
+    settled.set(actionId, done);
+    return alreadyDone(done);
+  }
+  if (inflight.has(actionId)) {
+    const again = settled.get(actionId);
+    if (again && again.userId === user.id) return alreadyDone(again);
+  }
   const row = await loadPending(user.id, actionId);
-  if (!row) return null;
+  if (!row) return stored && stored.status !== "pending" ? alreadyDone({ status: stored.status, kind: stored.pending.kind, reply: stored.reply, result: stored.result }) : null;
+  inflight.add(actionId);
   pending.delete(actionId);
   try {
     const done = await executePending(user, row);
+    const finished = { userId: user.id, status: "confirmed" as const, kind: row.kind, reply: done.reply, result: done.result };
+    settled.set(actionId, finished);
+    await persistActionStatus(user.id, actionId, "confirmed", done);
     return { ok: true, kind: row.kind, reply: done.reply, result: done.result };
   } catch (error) {
     rememberPending({ ...row, expiresAt: Date.now() + ACTION_TTL_MS });
     throw error;
+  } finally {
+    inflight.delete(actionId);
   }
 }
 
 export async function cancelCustomerAction(user: User, actionId: string) {
+  const memoryDone = settled.get(actionId);
+  if (memoryDone && memoryDone.userId === user.id) {
+    return { ok: true, cancelled: true, alreadyCompleted: true, kind: memoryDone.kind };
+  }
+  const stored = await storedFromMessages(user.id, actionId);
+  if (stored && stored.status !== "pending") {
+    settled.set(actionId, { userId: user.id, status: stored.status, kind: stored.pending.kind, reply: stored.reply, result: stored.result });
+    return { ok: true, cancelled: stored.status === "canceled", alreadyCompleted: true, kind: stored.pending.kind };
+  }
   const row = await loadPending(user.id, actionId);
   if (!row) return null;
   pending.delete(actionId);
+  settled.set(actionId, { userId: user.id, status: "canceled", kind: row.kind, reply: "That card was canceled.", result: null });
+  await persistActionStatus(user.id, actionId, "canceled", { reply: "That card was canceled.", result: null });
   return { ok: true, cancelled: true, kind: row.kind };
 }
 
 export function customerActionPayload(facts: Record<string, unknown> | null) {
-  return facts?.customerAction ?? null;
+  const stored = facts?.customerAction;
+  if (!stored || typeof stored !== "object") return stored ?? null;
+  return { ...(stored as Record<string, unknown>), status: (stored as Record<string, unknown>).status ?? "pending" };
 }
 

@@ -12,6 +12,7 @@ const { app } = require("../dist/app");
 const auth = require("../dist/middleware/auth");
 const { supabase } = require("../dist/lib/supabase");
 const prompt = require("../dist/lib/globalAssistantPrompt");
+const knowledge = require("../dist/lib/globalAssistantKnowledge");
 const vision = require("../dist/lib/globalAssistantVision");
 const engine = require("../dist/lib/stayblzAiEngine");
 const actions = require("../dist/lib/globalAssistantActions");
@@ -94,7 +95,11 @@ test("vision model selection prefers a vision-capable Grok or GPT model", () => 
 test("standard chat prompt asks for thorough Markdown and spoken turns stay brief", () => {
   assert.match(prompt.GLOBAL_ASSISTANT_SYSTEM, /thorough answers/);
   assert.match(prompt.GLOBAL_ASSISTANT_SYSTEM, /bullet lists/);
+  assert.match(prompt.GLOBAL_ASSISTANT_SYSTEM, /## and ### headings/);
+  assert.match(prompt.GLOBAL_ASSISTANT_SYSTEM, /bold lead-ins/);
   assert.match(prompt.GLOBAL_ASSISTANT_SYSTEM, /Do not stop at two short sentences/);
+  assert.match(prompt.GLOBAL_ASSISTANT_SYSTEM, /short plain paragraph/);
+  assert.equal(knowledge.expertAssistantAnswer("When should I start breeding the mares this year", "/dashboard"), null);
   const spoken = prompt.sanitizeAssistantReply("## Timing\n\n- February\n- March\n\nWant the Utah window?", "When should I start breeding the mares this year", {
     firstName: "Ann",
     horses: [],
@@ -291,6 +296,134 @@ test("barn actions ask which barn when Supreme Q Racing and LG Racing are both a
   assert.match(asked.data.reply, /Supreme Q Racing/);
   assert.match(asked.data.reply, /LG Racing/);
   assert.equal(asked.data.pendingAction, null);
+  assert.equal(asked.data.navigateTo, null);
+  assert.deepEqual(asked.data.chips, []);
+  assert.doesNotMatch(asked.data.reply, /ask again/i);
+});
+
+test("breeding Q&A uses the full Markdown model prompt and emits no unsolicited nav links", async () => {
+  const previous = {
+    ai: process.env.GLOBAL_ASSISTANT_AI_IN_TESTS,
+    key: process.env.STAYBLZ_AI_API_KEY,
+    base: process.env.STAYBLZ_AI_BASE_URL,
+    model: process.env.STAYBLZ_AI_MODEL,
+  };
+  process.env.GLOBAL_ASSISTANT_AI_IN_TESTS = "1";
+  process.env.STAYBLZ_AI_API_KEY = "test-assistant-key";
+  process.env.STAYBLZ_AI_BASE_URL = "https://api.x.ai/v1";
+  process.env.STAYBLZ_AI_MODEL = "grok-3-mini";
+  const seen = [];
+  const originalFetch = global.fetch;
+  const markdown = [
+    "## Breeding window",
+    "",
+    "**Timing:** Most mares are covered from February through June.",
+    "",
+    "- Watch teasing and follicle checks",
+    "- Match the stallion booking to the mare's cycle",
+    "",
+    "Want the Utah breeding calendar next?",
+  ].join("\n");
+  global.fetch = async (url, init) => {
+    if (String(url).includes("/chat/completions")) {
+      seen.push(JSON.parse(String(init.body)));
+      return {
+        ok: true,
+        json: async () => ({
+          choices: [{ message: { content: JSON.stringify({ reply: markdown, navigateTo: "/stallions/mating", highlight: "mating", chips: [{ label: "Open Stallions → Mating", navigateTo: "/stallions/mating", highlight: "mating" }], unanswered: false }) } }],
+        }),
+      };
+    }
+    return originalFetch(url, init);
+  };
+  try {
+    const asked = await call("/api/ai/assistant/chat", {
+      method: "POST",
+      body: { message: "When should I start breeding the mares this year", route: "/dashboard" },
+    });
+    assert.equal(asked.status, 200, JSON.stringify(asked.data));
+    assert.equal(seen.length, 1);
+    assert.equal(seen[0].max_tokens, 2800);
+    assert.match(seen[0].messages[0].content, /## and ### headings/);
+    assert.match(seen[0].messages[0].content, /structured Markdown/);
+    assert.doesNotMatch(seen[0].messages[0].content, /spoken aloud/);
+    assert.match(asked.data.reply, /## Breeding window/);
+    assert.match(asked.data.reply, /\n- Watch teasing/);
+    assert.equal(asked.data.navigateTo, null);
+    assert.deepEqual(asked.data.chips, []);
+    assert.doesNotMatch(JSON.stringify(asked.data.chips), /Open Stallions|View my stallions|Open Stayblz Data|Open my horses|Open Race Watch/);
+  } finally {
+    global.fetch = originalFetch;
+    if (previous.ai == null) delete process.env.GLOBAL_ASSISTANT_AI_IN_TESTS;
+    else process.env.GLOBAL_ASSISTANT_AI_IN_TESTS = previous.ai;
+    if (previous.key == null) delete process.env.STAYBLZ_AI_API_KEY;
+    else process.env.STAYBLZ_AI_API_KEY = previous.key;
+    if (previous.base == null) delete process.env.STAYBLZ_AI_BASE_URL;
+    else process.env.STAYBLZ_AI_BASE_URL = previous.base;
+    if (previous.model == null) delete process.env.STAYBLZ_AI_MODEL;
+    else process.env.STAYBLZ_AI_MODEL = previous.model;
+  }
+});
+
+test("multi-barn add-horse returns structured barn choices and zero unrelated nav links", async () => {
+  const asked = await call("/api/ai/assistant/chat", {
+    method: "POST",
+    body: { message: "Add a horse named Sunrise, a Quarter Horse, to my stable", route: "/inventory" },
+  });
+  assert.equal(asked.status, 200, JSON.stringify(asked.data));
+  assert.equal(asked.data.pendingAction, null);
+  assert.equal(asked.data.navigateTo, null);
+  assert.deepEqual(asked.data.chips, []);
+  assert.doesNotMatch(asked.data.reply, /ask again/i);
+  assert.ok(Array.isArray(asked.data.choices));
+  assert.equal(asked.data.choices.length, 2);
+  const labels = asked.data.choices.map((row) => row.label).sort();
+  assert.deepEqual(labels, ["LG Racing", "Supreme Q Racing"]);
+  for (const choice of asked.data.choices) {
+    assert.match(choice.prompt, /Sunrise/);
+    assert.match(choice.prompt, new RegExp(choice.label));
+    assert.ok(choice.barnId === stableA || choice.barnId === stableB);
+  }
+
+  const picked = asked.data.choices.find((row) => row.label === "Supreme Q Racing");
+  const confirmAsk = await call("/api/ai/assistant/chat", {
+    method: "POST",
+    body: { message: picked.prompt, route: "/inventory" },
+  });
+  assert.equal(confirmAsk.status, 200, JSON.stringify(confirmAsk.data));
+  assert.ok(confirmAsk.data.pendingAction);
+  assert.equal(confirmAsk.data.pendingAction.kind, "add_stable_horse");
+  assert.match(confirmAsk.data.pendingAction.summary, /Supreme Q Racing/);
+});
+
+test("reconfirming an already-confirmed action after clearing memory does not duplicate the write", async () => {
+  const add = await call("/api/ai/assistant/chat", {
+    method: "POST",
+    stable: stableB,
+    body: { message: "Add a horse named Cacheclear, a Quarter Horse, to my stable", route: "/inventory" },
+  });
+  assert.equal(add.status, 200, JSON.stringify(add.data));
+  assert.ok(add.data.pendingAction);
+  const first = await call("/api/ai/assistant/confirm", {
+    method: "POST",
+    stable: stableB,
+    body: { id: add.data.pendingAction.id },
+  });
+  assert.equal(first.status, 200, JSON.stringify(first.data));
+  actions.resetCustomerPendingForTests();
+  const second = await call("/api/ai/assistant/confirm", {
+    method: "POST",
+    stable: stableB,
+    body: { id: add.data.pendingAction.id },
+  });
+  assert.equal(second.status, 200, JSON.stringify(second.data));
+  assert.equal(second.data.alreadyCompleted, true);
+  const barnHorses = await db.query("select inventory from member_horses where stable_id=$1", [stableB]);
+  assert.equal(barnHorses.rows.filter((row) => row.inventory.horseName === "Cacheclear").length, 1);
+  const saved = await db.query("select payload from global_assistant_messages where user_id=$1 and role='assistant' order by created_at desc limit 8", [ann]);
+  const card = saved.rows.map((row) => row.payload && row.payload.pendingAction).find((row) => row && row.id === add.data.pendingAction.id);
+  assert.ok(card);
+  assert.equal(card.status, "confirmed");
 });
 
 test("set reminder, list, complete, and keep reminders user-isolated", async () => {

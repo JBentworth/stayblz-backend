@@ -415,6 +415,10 @@ export function expertAssistantAnswer(message: string, route: string): {
   unanswered: boolean;
 } | null {
   const spoken = normalizeAssistantSpeech(message);
+  if (/\b(when should i|how should i|start breeding|breeding timing|train(?:ing)?|nutrition|feed(?:ing)?|race strategy|racing strategy)\b/i.test(spoken)
+    && !/\b(how do i|how can i|how to|where (?:is|do i|can i)|open|go to|navigate)\b/i.test(spoken)) {
+    return null;
+  }
   if (!isHelpAsk(spoken) && !/\b(claiming race|nomination payment|equibase id|sire id)\b/i.test(spoken)) return null;
   const hay = spoken.toLowerCase();
   const term = STAYBLZ_TERMS.find((row) => row.keywords.some((word) => hay.includes(word)));
