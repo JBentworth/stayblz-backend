@@ -1,4 +1,4 @@
-const { test, before, after } = require("node:test");
+const { test, before, after, beforeEach } = require("node:test");
 const assert = require("node:assert/strict");
 const { installDatabase } = require("./support/pgrest.cjs");
 process.env.SUPABASE_URL = "http://127.0.0.1:1";
@@ -19,6 +19,7 @@ const voice = require("../dist/lib/globalAssistantVoice");
 const prompt = require("../dist/lib/globalAssistantPrompt");
 const contextLib = require("../dist/lib/globalAssistantContext");
 const knowledge = require("../dist/lib/globalAssistantKnowledge");
+const memory = require("../dist/lib/globalAssistantMemory");
 
 const ann = "a1111111-1111-4111-8111-111111111111";
 const ben = "b2222222-2222-4222-8222-222222222222";
@@ -62,6 +63,11 @@ after(async () => {
   auth.destroySession(adminToken);
   await new Promise((resolve) => server.close(resolve));
   await database.close();
+});
+
+beforeEach(() => {
+  memory.resetAssistantConversationMemory();
+  memory.setAssistantConversationNowForTests(null);
 });
 
 async function call(path, { method = "GET", body, stable, who = token } = {}) {
@@ -577,7 +583,7 @@ test("global assistant chat uses a conversational prompt and can answer general 
     assert.doesNotMatch(system, /Always include notChecked/);
     assert.match(system, /general knowledge/i);
     assert.match(system, /Never invent a member's IDs/);
-    const userPayload = JSON.parse(seen[0].messages[1].content);
+    const userPayload = JSON.parse(seen[0].messages[seen[0].messages.length - 1].content);
     assert.equal(userPayload.message, "How far is it from California to New Mexico?");
     assert.ok(userPayload.stayblzKnowledge);
     assert.ok(userPayload.accountContext);
@@ -599,6 +605,202 @@ test("global assistant chat uses a conversational prompt and can answer general 
     if (previous.base == null) delete process.env.STAYBLZ_AI_BASE_URL;
     else process.env.STAYBLZ_AI_BASE_URL = previous.base;
   }
+});
+
+function foalingReply(messages) {
+  const blob = JSON.stringify(messages);
+  const followUp = messages.some((row) => row.role === "user" && /foaling season/i.test(String(row.content)))
+    && messages.some((row) => /how many in april/i.test(String(row.content)));
+  if (followUp) return "Most Thoroughbred and Quarter Horse foals arrive in April, with a smaller share in May.";
+  if (/foaling season/i.test(blob)) {
+    return "Foaling season for Thoroughbreds and Quarter Horses runs January through June in the Northern Hemisphere, with most births in April and May.";
+  }
+  return "April nomination payments keep a horse eligible for several stakes.";
+}
+
+async function withAssistantModel(run) {
+  const previous = {
+    ai: process.env.GLOBAL_ASSISTANT_AI_IN_TESTS,
+    key: process.env.STAYBLZ_AI_API_KEY,
+    base: process.env.STAYBLZ_AI_BASE_URL,
+  };
+  process.env.GLOBAL_ASSISTANT_AI_IN_TESTS = "1";
+  process.env.STAYBLZ_AI_API_KEY = "test-assistant-key";
+  process.env.STAYBLZ_AI_BASE_URL = "http://assistant-model.test";
+  const seen = [];
+  const originalFetch = global.fetch;
+  global.fetch = async (url, init) => {
+    if (String(url).includes("/chat/completions")) {
+      const payload = JSON.parse(String(init.body));
+      seen.push(payload);
+      return {
+        ok: true,
+        json: async () => ({
+          choices: [{ message: { content: JSON.stringify({ reply: foalingReply(payload.messages), navigateTo: null, highlight: null, chips: [], unanswered: false }) } }],
+        }),
+      };
+    }
+    return originalFetch(url, init);
+  };
+  try {
+    await run(seen);
+  } finally {
+    global.fetch = originalFetch;
+    if (previous.ai == null) delete process.env.GLOBAL_ASSISTANT_AI_IN_TESTS;
+    else process.env.GLOBAL_ASSISTANT_AI_IN_TESTS = previous.ai;
+    if (previous.key == null) delete process.env.STAYBLZ_AI_API_KEY;
+    else process.env.STAYBLZ_AI_API_KEY = previous.key;
+    if (previous.base == null) delete process.env.STAYBLZ_AI_BASE_URL;
+    else process.env.STAYBLZ_AI_BASE_URL = previous.base;
+  }
+}
+
+function priorTurns(payload) {
+  return payload.messages.filter((row, index) => index > 0 && index < payload.messages.length - 1);
+}
+
+test("in-memory conversation buffer stays bounded, expires, and isolates users", () => {
+  const long = "x".repeat(2000);
+  memory.rememberAssistantConversation(ann, "default", long, long);
+  const stored = memory.readAssistantConversation(ann, "default");
+  assert.equal(stored.length, 2);
+  assert.equal(stored[0].content.length, 1500);
+  assert.equal(stored[1].content.length, 1500);
+
+  for (let i = 0; i < 7; i += 1) {
+    memory.rememberAssistantConversation(ann, "clip", `user ${i}`, `assistant ${i}`);
+  }
+  const clipped = memory.readAssistantConversation(ann, "clip");
+  assert.equal(clipped.length, 12);
+  assert.equal(clipped[0].content, "user 1");
+  assert.equal(clipped[11].content, "assistant 6");
+
+  memory.rememberAssistantConversation(ann, "mine", "When is foaling season", "Foaling season runs January through June.");
+  assert.equal(memory.readAssistantConversation(ben, "mine").length, 0);
+  assert.equal(memory.readAssistantConversation(ben, "default").length, 0);
+  assert.match(memory.readAssistantConversation(ann, "mine")[0].content, /foaling season/i);
+
+  let now = 1_000_000;
+  memory.setAssistantConversationNowForTests(() => now);
+  memory.rememberAssistantConversation(ann, "ttl", "When is foaling season", "January through June.");
+  now += memory.ASSISTANT_MEMORY_TTL_MS + 1;
+  assert.equal(memory.readAssistantConversation(ann, "ttl").length, 0);
+
+  memory.resetAssistantConversationMemory();
+  memory.setAssistantConversationNowForTests(null);
+  for (let i = 0; i < memory.ASSISTANT_MEMORY_MAX_CONVERSATIONS + 1; i += 1) {
+    memory.rememberAssistantConversation(ann, `c${i}`, `ask ${i}`, `reply ${i}`);
+  }
+  assert.equal(memory.assistantConversationCount(), memory.ASSISTANT_MEMORY_MAX_CONVERSATIONS);
+  assert.equal(memory.readAssistantConversation(ann, "c0").length, 0);
+  assert.equal(memory.readAssistantConversation(ann, `c${memory.ASSISTANT_MEMORY_MAX_CONVERSATIONS}`).length, 2);
+});
+
+test("follow-up foaling questions keep Turn 1 in the LLM messages via memory", async () => {
+  await withAssistantModel(async (seen) => {
+    const first = await call("/api/ai/assistant/chat", {
+      method: "POST",
+      body: { message: "When is foaling season", route: "/dashboard" },
+    });
+    assert.equal(first.status, 200, JSON.stringify(first.data));
+    assert.match(first.data.reply, /Foaling season/i);
+
+    const second = await call("/api/ai/assistant/chat", {
+      method: "POST",
+      body: { message: "How many in April every year", route: "/dashboard" },
+    });
+    assert.equal(second.status, 200, JSON.stringify(second.data));
+    assert.match(second.data.reply, /April/i);
+    assert.doesNotMatch(second.data.reply, /nomination/i);
+    assert.equal(seen.length, 2);
+    const follow = seen[1];
+    const prior = priorTurns(follow);
+    assert.ok(prior.some((row) => row.role === "user" && /When is foaling season/i.test(row.content)));
+    assert.ok(prior.some((row) => row.role === "assistant" && /Foaling season/i.test(row.content)));
+    const current = JSON.parse(follow.messages[follow.messages.length - 1].content);
+    assert.equal(current.message, "How many in April every year");
+    assert.equal(knowledge.expertAssistantAnswer("How many in April every year", "/dashboard"), null);
+    assert.equal(memory.isAssistantFollowUp("How many in April every year"), true);
+  });
+});
+
+test("follow-up foaling questions keep Turn 1 from req.body.history", async () => {
+  await withAssistantModel(async (seen) => {
+    const asked = await call("/api/ai/assistant/chat", {
+      method: "POST",
+      body: {
+        message: "How many in April every year",
+        route: "/dashboard",
+        history: [
+          { role: "user", content: "When is foaling season" },
+          { role: "assistant", content: "Foaling season for Thoroughbreds and Quarter Horses runs January through June in the Northern Hemisphere, with most births in April and May." },
+          { role: "user", content: "How many in April every year" },
+        ],
+      },
+    });
+    assert.equal(asked.status, 200, JSON.stringify(asked.data));
+    assert.match(asked.data.reply, /April/i);
+    assert.doesNotMatch(asked.data.reply, /nomination/i);
+    assert.equal(seen.length, 1);
+    const prior = priorTurns(seen[0]);
+    assert.equal(prior.filter((row) => row.role === "user" && /How many in April every year/i.test(row.content)).length, 0);
+    assert.ok(prior.some((row) => row.role === "user" && /When is foaling season/i.test(row.content)));
+    assert.ok(prior.some((row) => row.role === "assistant" && /Foaling season/i.test(row.content)));
+  });
+});
+
+test("assistant memory never leaks User A turns to User B", async () => {
+  await withAssistantModel(async (seen) => {
+    const first = await call("/api/ai/assistant/chat", {
+      method: "POST",
+      body: { message: "When is foaling season", route: "/dashboard" },
+    });
+    assert.equal(first.status, 200, JSON.stringify(first.data));
+
+    const otherAsk = await call("/api/ai/assistant/chat", {
+      method: "POST",
+      who: other,
+      body: { message: "How many in April every year", route: "/dashboard" },
+    });
+    assert.equal(otherAsk.status, 200, JSON.stringify(otherAsk.data));
+    assert.equal(seen.length, 2);
+    const leaked = priorTurns(seen[1]);
+    assert.equal(leaked.some((row) => /foaling season/i.test(String(row.content))), false);
+    assert.match(otherAsk.data.reply, /nomination/i);
+  });
+});
+
+test("missing assistant tables still keep multi-turn foaling history in memory", async () => {
+  await db.exec(`
+    drop table if exists global_assistant_feedback;
+    drop table if exists global_assistant_messages;
+    drop table if exists global_assistant_reminders;
+    drop table if exists global_assistant_knowledge;
+    drop table if exists global_assistant_threads;
+  `);
+
+  await withAssistantModel(async (seen) => {
+    const first = await call("/api/ai/assistant/chat", {
+      method: "POST",
+      body: { message: "When is foaling season", pathname: "/dashboard" },
+    });
+    assert.equal(first.status, 200, JSON.stringify(first.data));
+    assert.equal(first.data.threadId, null);
+    assert.equal(first.data.migrationPending, true);
+    assert.match(first.data.reply, /Foaling season/i);
+
+    const second = await call("/api/ai/assistant/chat", {
+      method: "POST",
+      body: { message: "How many in April every year", pathname: "/dashboard" },
+    });
+    assert.equal(second.status, 200, JSON.stringify(second.data));
+    assert.match(second.data.reply, /foals arrive in April/i);
+    assert.doesNotMatch(second.data.reply, /nomination/i);
+    assert.equal(seen.length, 2);
+    const prior = priorTurns(seen[1]);
+    assert.ok(prior.some((row) => row.role === "user" && row.content === "When is foaling season"));
+    assert.ok(prior.some((row) => row.role === "assistant" && /Foaling season/i.test(row.content)));
+  });
 });
 
 test("missing assistant tables degrade without 500s", async () => {
