@@ -1,3 +1,9 @@
+# Instant email/password signup
+
+Pre-merge `main` is `020abe52c40574c50a6b707cce46b11d2b639255`. `POST /api/auth/signup` starts a cookie session when Supabase returns a live confirmed session, and still answers `202` `{ requiresVerification: true }` while Confirm email is on or the address is already taken. No migration. pm2 stays fork mode with 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `020abe52c40574c50a6b707cce46b11d2b639255`. Rollback SHA: `020abe52c40574c50a6b707cce46b11d2b639255`.
+
 # Morning speed check: cold public search and Claim Game board
 
 Pre-merge `main` is `b74f28620c793141c1d531cc40f011c82f321b08`. Cold public horse search overlaps racing and catalog reads, skips empty catalog-search scans, and stops near 3.5s. A warm signed-in Claim Game board reuses a 20s presented answer. No migration. pm2 stays fork mode with 1 instance.
