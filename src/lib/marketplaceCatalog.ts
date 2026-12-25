@@ -14,6 +14,12 @@ export const CATALOG_LISTING_COLUMNS =
 
 export const FULL_LISTING_COLUMNS = `${BASE_LISTING_COLUMNS},${CATALOG_LISTING_COLUMNS}`;
 
+/** Browse cards never send the description or the heavy catalog JSON. */
+export const BASE_CARD_LISTING_COLUMNS =
+  "id,seller_id,seller_name,name,price,breed,discipline,horse_type,gender,color,age,height_in,location,featured_until,created_at,updated_at";
+export const CATALOG_CARD_LISTING_COLUMNS = "sire,dam,foaled_year";
+export const FULL_CARD_LISTING_COLUMNS = `${BASE_CARD_LISTING_COLUMNS},${CATALOG_CARD_LISTING_COLUMNS}`;
+
 export const BASE_FILE_COLUMNS =
   "id,listing_id,seller_id,kind,storage_key,poster_key,content_type,size_bytes,width,height,duration_seconds,file_name,position,created_at";
 
@@ -65,6 +71,10 @@ export function catalogFileColumnsKnownMissing() {
 
 export function listingSelectColumns() {
   return catalogColumnsReady === false ? BASE_LISTING_COLUMNS : FULL_LISTING_COLUMNS;
+}
+
+export function listingCardColumns() {
+  return catalogColumnsReady === false ? BASE_CARD_LISTING_COLUMNS : FULL_CARD_LISTING_COLUMNS;
 }
 
 export function fileSelectColumns() {
