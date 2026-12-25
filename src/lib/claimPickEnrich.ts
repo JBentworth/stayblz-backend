@@ -27,26 +27,38 @@ export type EnrichableEntry = {
   age?: number | null;
   claimingPrice?: number | null;
   isOptionalClaiming?: boolean;
+  raceDate?: string | null;
+  classDrop?: boolean;
   ownBlackType?: boolean;
   ownBlackTypeText?: string | null;
   ownStakesWinner?: boolean | null;
   ownStakesPlaced?: boolean | null;
   damStakesWinner?: boolean | null;
   damStakesPlaced?: boolean | null;
+  damBlackTypeText?: string | null;
+  firstDamText?: string | null;
   formfavCode?: "gallops" | "harness" | null;
   value?: {
     record?: string | null;
     earningsUsd?: number | null;
     salesHistory?: { maxSalePriceUsd?: number | null } | null;
-    race?: { optionalClaiming?: boolean; claimingPrice?: number | null } | null;
+    race?: { optionalClaiming?: boolean; claimingPrice?: number | null; date?: string | null } | null;
     sex?: string | null;
     age?: number | null;
+    firstDam?: { damBlackTypeText?: string | null } | null;
+    layoff?: {
+      daysSinceLastStart?: number | null;
+      daysSinceLastStartForEntry?: number | null;
+      lastStartDate?: string | null;
+    } | null;
   } | null;
   pickCard?: ClaimPickCard | null;
 };
 
-const START_COLUMNS = "horse_key,horse_name,race_date,track_name,race_type,finish_position";
+const START_COLUMNS = "horse_key,horse_name,race_date,track_name,race_type,finish_position,rating";
 const START_COLUMNS_NAMED = `${START_COLUMNS},race_name`;
+const START_COLUMNS_LEGACY = "horse_key,horse_name,race_date,track_name,race_type,finish_position";
+const START_COLUMNS_NAMED_LEGACY = `${START_COLUMNS_LEGACY},race_name`;
 const STALLION_COLUMNS = "name,breed,season_year,fee_cents,fee_currency,fee_terms,farm,status";
 const PAGE = 1000;
 const IN_BATCH = 80;
@@ -178,6 +190,7 @@ function startFact(row: Row): CareerStartFact {
     finishPosition: num(row.finish_position),
     raceDate: text(row.race_date)?.slice(0, 10) ?? null,
     trackName: text(row.track_name),
+    rating: num(row.rating),
   };
 }
 
@@ -200,6 +213,14 @@ async function loadCareerStarts(entries: EnrichableEntry[]) {
       fields = START_COLUMNS;
       keyed = await readIn("horse_career_starts", "horse_key", keys, fields);
     }
+    if (keyed.error && schemaMissing(keyed.error)) {
+      fields = START_COLUMNS_NAMED_LEGACY;
+      keyed = await readIn("horse_career_starts", "horse_key", keys, fields);
+    }
+    if (keyed.error && schemaMissing(keyed.error)) {
+      fields = START_COLUMNS_LEGACY;
+      keyed = await readIn("horse_career_starts", "horse_key", keys, fields);
+    }
     if (keyed.error) {
       if (!schemaMissing(keyed.error)) warnOnce("claim-pick-career", "[claim-game] career starts could not be read.");
       return byName;
@@ -216,7 +237,74 @@ async function loadCareerStarts(entries: EnrichableEntry[]) {
   }
 }
 
-export function scoreInputFor(entry: EnrichableEntry, extras?: { starts?: CareerStartFact[] | null; studFee?: StudFeeFact | null }): ClaimPickScoreInput {
+async function loadWorkouts(entries: EnrichableEntry[]) {
+  const byName = new Map<string, Array<{ date: string | null }>>();
+  const keys = entries.flatMap((entry) => careerKeys(entry.horseName, entry.formfavCode));
+  try {
+    const keyed = await readIn("formfav_workouts", "horse_key", keys, "horse_key,horse_name,work_date");
+    if (keyed.error) {
+      if (!schemaMissing(keyed.error)) warnOnce("claim-pick-workouts", "[claim-game] stored workouts could not be read.");
+      return byName;
+    }
+    for (const row of keyed.rows) {
+      const horseName = text(row.horse_name);
+      if (!horseName) continue;
+      const key = nameKey(horseName);
+      const list = byName.get(key) ?? [];
+      list.push({ date: text(row.work_date)?.slice(0, 10) ?? null });
+      byName.set(key, list);
+    }
+    return byName;
+  } catch {
+    return byName;
+  }
+}
+
+export async function loadStudFeeForSire(sireName: string | null | undefined, preferQh = false): Promise<StudFeeFact> {
+  const name = sireName?.trim() ?? "";
+  if (!name) return emptyStudFee();
+  try {
+    const page = await supabase
+      .from("stallions")
+      .select(STALLION_COLUMNS)
+      .in("season_year", [2026, 2027])
+      .in("breed", ["thoroughbred", "quarter_horse"])
+      .ilike("name", name)
+      .limit(20);
+    if (page.error) {
+      if (!schemaMissing(page.error)) warnOnce("claim-pick-stallion-one", "[claim-game] one sire stud fee could not be read.");
+      return emptyStudFee();
+    }
+    const rows = (Array.isArray(page.data) ? page.data as Row[] : []).flatMap((row) => {
+      const stallion = text(row.name);
+      const year = num(row.season_year);
+      if (!stallion || year == null) return [];
+      return [{
+        name: stallion,
+        breed: text(row.breed),
+        seasonYear: year,
+        feeCents: num(row.fee_cents),
+        feeCurrency: text(row.fee_currency),
+        farm: text(row.farm),
+        status: text(row.status),
+      }];
+    });
+    return pickStudFee(rows, name, preferQh);
+  } catch {
+    return emptyStudFee();
+  }
+}
+
+function layoffDaysFor(entry: EnrichableEntry) {
+  const layoff = entry.value?.layoff;
+  const forEntry = layoff?.daysSinceLastStartForEntry;
+  if (typeof forEntry === "number" && Number.isFinite(forEntry) && forEntry >= 0) return forEntry;
+  const days = layoff?.daysSinceLastStart;
+  if (typeof days === "number" && Number.isFinite(days) && days >= 0) return days;
+  return null;
+}
+
+export function scoreInputFor(entry: EnrichableEntry, extras?: { starts?: CareerStartFact[] | null; studFee?: StudFeeFact | null; workouts?: Array<{ date: string | null }> | null }): ClaimPickScoreInput {
   const sale = entry.value?.salesHistory?.maxSalePriceUsd;
   return {
     horseName: entry.horseName,
@@ -233,13 +321,24 @@ export function scoreInputFor(entry: EnrichableEntry, extras?: { starts?: Career
     ownStakesPlaced: entry.ownStakesPlaced ?? null,
     damStakesWinner: entry.damStakesWinner ?? null,
     damStakesPlaced: entry.damStakesPlaced ?? null,
+    damBlackTypeText: entry.damBlackTypeText ?? entry.firstDamText ?? entry.value?.firstDam?.damBlackTypeText ?? null,
     careerStarts: extras?.starts ?? null,
     studFee: extras?.studFee ?? entry.pickCard ?? emptyStudFee(),
+    entryDate: entry.raceDate ?? entry.value?.race?.date ?? null,
+    layoffDays: layoffDaysFor(entry),
+    lastStartDate: entry.value?.layoff?.lastStartDate ?? null,
+    classDrop: entry.classDrop === true ? true : entry.classDrop === false ? false : null,
+    workouts: extras?.workouts ?? null,
+    notableSiblingCount: null,
   };
 }
 
+function cardIsCurrent(card: ClaimPickCard | null | undefined) {
+  return !!card && typeof card.stayblzScore === "number" && card.scoreBreakdown?.factorsTotalCount === 7;
+}
+
 export function cardFromEntry(entry: EnrichableEntry): ClaimPickCard {
-  if (entry.pickCard && typeof entry.pickCard.overallScore === "number") return entry.pickCard;
+  if (cardIsCurrent(entry.pickCard)) return entry.pickCard as ClaimPickCard;
   return buildClaimPickCard(scoreInputFor(entry));
 }
 
@@ -253,22 +352,23 @@ function applyCard(entry: EnrichableEntry, card: ClaimPickCard) {
 /** Score from facts already on the entry. Used when a snapshot has no cached card yet. */
 export function attachLocalPickCards(entries: EnrichableEntry[]) {
   for (const entry of entries) {
-    if (entry.pickCard && typeof entry.pickCard.overallScore === "number") continue;
+    if (cardIsCurrent(entry.pickCard)) continue;
     applyCard(entry, buildClaimPickCard(scoreInputFor(entry)));
   }
 }
 
-/** Bulk-load stud fees and career starts, then cache a scored card on every entry. */
+/** Bulk-load stud fees, career starts, and stored workouts, then cache a scored card on every entry. */
 export async function enrichClaimPickCards(entries: EnrichableEntry[]) {
   if (!entries.length) return;
-  const [fees, starts] = await Promise.all([loadStallionFees(), loadCareerStarts(entries)]);
+  const [fees, starts, workouts] = await Promise.all([loadStallionFees(), loadCareerStarts(entries), loadWorkouts(entries)]);
   for (const entry of entries) {
     const studFee = entry.sire ? pickStudFee(fees, entry.sire, entry.formfavCode === "harness") : emptyStudFee();
     const career = starts.get(nameKey(entry.horseName)) ?? [];
-    applyCard(entry, buildClaimPickCard(scoreInputFor(entry, { starts: career, studFee })));
+    const works = workouts.get(nameKey(entry.horseName)) ?? [];
+    applyCard(entry, buildClaimPickCard(scoreInputFor(entry, { starts: career, studFee, workouts: works.length ? works : null })));
   }
 }
 
 export function boardNeedsPickCards(entries: Array<{ pickCard?: ClaimPickCard | null }>) {
-  return entries.some((entry) => !entry.pickCard || typeof entry.pickCard.overallScore !== "number");
+  return entries.some((entry) => !cardIsCurrent(entry.pickCard));
 }

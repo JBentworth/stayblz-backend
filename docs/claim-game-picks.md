@@ -87,11 +87,15 @@ Each object in `picks` and `nearMisses` keeps every field it already had, includ
   "sireStudFeeCents": 8000000,
   "sireStudFeeYear": 2027,
   "sireStudFeeLabel": "$80,000",
+  "stayblzScore": 72,
   "overallScore": 72,
   "overallGrade": "strong",
+  "scoreTrack": "fillies_mares",
+  "dataConfidence": "medium",
+  "dataCoveragePct": 76,
   "valueTier": 4,
-  "valueTierLabel": "Strong Value",
-  "valueTierPhrase": "Overall 72 · Strong Value"
+  "valueTierLabel": "Strong",
+  "valueTierPhrase": "Stayblz Score 72 · Strong"
 }
 ```
 
@@ -106,18 +110,24 @@ Each object in `picks` and `nearMisses` keeps every field it already had, includ
 | `stakesWins` / `stakesPlaced` | Counts by grade: `g1`, `g2`, `g3`, `listed`, `blackType`, `total`. Placings are 2nd or 3rd. |
 | `stakesGradeRespectLabel` | Short label such as `Grade 3 Placed` or `Listed Stakes Winner`. |
 | `sireStudFeeCents` / `sireStudFeeYear` / `sireStudFeeLabel` / `sireFarm` | Published 2027 fee when `fee_cents > 0`, otherwise 2026. Missing stays `null`. |
-| `overallScore` | Integer 0–100 from the eight stored factors. |
+| `stayblzScore` | Integer 0–100 Stayblz Score from seven stored factors. Same number as `overallScore`. |
+| `overallScore` | Compatibility alias of `stayblzScore`. |
 | `overallGrade` | `elite`, `strong`, `solid`, `fair`, or `caution`. |
-| `scoreBreakdown` | Eight factors with `score`, `maxWeight`, `tier`, `displayValue`, and `note`. Unavailable factors are left out of the denominator. |
-| `factorsAvailableCount` / `factorsTotalCount` | How many of the 8 factors had stored data. |
+| `scoreTrack` | `fillies_mares`, `intact_males`, or `geldings`. Unknown sex uses `geldings`. |
+| `dataCoveragePct` | Sum of weights of factors that had stored data, 0–100. |
+| `dataConfidence` | `high` at 80%+, `medium` at 55–79%, `low` below 55%. Unverified sex lowers this one level. |
+| `scoreBreakdown` | Seven factors with `key`, `label`, `weight`, `maxWeight`, `ratio`, `score`, `available`, `displayValue`, and `note`. A missing factor stays in the denominator at the neutral baseline `0.45` and is marked `available: false` with note `Not on file (neutral baseline)`. |
+| `factorsAvailableCount` / `factorsTotalCount` | How many of the 7 factors had stored data. |
 | `whatsGood` / `whatsNotGood` | Up to 4 data-backed lines each. |
 | `commercialValueEstimate` | Rule-based range, or `null` when earnings, age, sex, and a second signal are not all on file. |
-| `valueTier` | `1`–`5`, aligned with `overallScore`. |
-| `valueTierLabel` | `5` Elite Value, `4` Strong Value, `3` Solid Value, `2` Playable, `1` Caution/Watchlist. |
-| `valueTierPhrase` | `Overall N ·` plus the matching label. |
+| `valueTier` | `1`–`5`. Follows `stayblzScore`, then caps at `3` (`Solid`) when `dataConfidence` is `low`. |
+| `valueTierLabel` | `5` Elite, `4` Strong, `3` Solid, `2` Playable, `1` Caution. |
+| `valueTierPhrase` | `Stayblz Score N ·` plus the matching label. |
 
-`valueTier` follows `overallScore`: 85+ = 5, 70–84 = 4, 55–69 = 3, 40–54 = 2, below 40 = 1. The dots, label, and 0–100 score use that same scale. `relativeValueScore`, `percentile`, and `topPercent` still rank the horse against the evaluated 7- or 14-day claiming pool.
+`stayblzScore` is `Math.round(sum(weight × ratio))` across all 7 factors. The denominator is always 100. Missing data uses `0.45` and does not drop the factor. Weights by track: fillies/mares 22/14/16/14/14/10/10; intact males 26/16/16/18/8/8/8; geldings 30/18/12/22/6/4/8 for earnings per start, ITM %, own black type, form/soundness, female family, sire appeal, and sales vs tag.
 
-Siblings stay `siblingsAvailable: false` and `"Not on file"` until sibling black type is stored. A missing stud fee, sale, or sibling line is `unavailable` and does not count as a zero.
+Tiers: 85–100 Elite, 70–84 Strong, 55–69 Solid, 40–54 Playable, 0–39 Caution. `relativeValueScore`, `percentile`, and `topPercent` still rank the horse against the evaluated 7- or 14-day claiming pool.
+
+Siblings stay `siblingsAvailable: false` and `"Not on file"` until sibling black type is stored. A missing stud fee, sale, or family line uses the neutral baseline and lowers `dataCoveragePct`.
 
 Relative rank always uses the full evaluated 7- or 14-day claiming pool, including when the request asks for `window=today` or `window=tomorrow`. Stud fees, career-start stakes grades, and the scored card are loaded in bulk during board build and cached on each pick.

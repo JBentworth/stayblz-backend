@@ -71,6 +71,18 @@ export interface ClaimValueProfile {
   reportGenerated: string | null;
   entries: ClaimValueStart[];
   notChecked: string[];
+  stayblzScore?: number;
+  overallScore?: number;
+  overallGrade?: string;
+  scoreTrack?: string;
+  dataConfidence?: string;
+  dataCoveragePct?: number;
+  valueTier?: number;
+  valueTierLabel?: string;
+  valueTierPhrase?: string;
+  scoreBreakdown?: unknown;
+  factorsAvailableCount?: number;
+  factorsTotalCount?: number;
 }
 
 export function horseNameKey(name: string) {
