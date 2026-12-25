@@ -14,12 +14,38 @@
  */
 
 import { AsyncLocalStorage } from "node:async_hooks";
+import type { NextFunction, Request, Response } from "express";
 
 type Fetch = typeof globalThis.fetch;
 
 const deadlines = new AsyncLocalStorage<number>();
+const httpRequests = new AsyncLocalStorage<boolean>();
+const backgroundJobs = new AsyncLocalStorage<boolean>();
 const QUEUE_MS = 2_000;
 const SLOW_MS = 2_000;
+
+/** Live HTTP work keeps the full PostgREST cap. Background jobs share the rest. */
+export function markHttpRequest(_req: Request, _res: Response, next: NextFunction) {
+  httpRequests.run(true, next);
+}
+
+/** Keep a sibling-race warm-up from taking the live request's PostgREST slots. */
+export function runAsBackground<T>(work: () => Promise<T>): Promise<T> {
+  return backgroundJobs.run(true, work);
+}
+
+/** Tests: treat the following database calls as a live HTTP request. */
+export function runAsHttp<T>(work: () => Promise<T>): Promise<T> {
+  return httpRequests.run(true, work);
+}
+
+function backgroundLimit(max: number) {
+  if (max <= 0) return 0;
+  if (process.env.NODE_ENV === "test") return max;
+  if (backgroundJobs.getStore()) return Math.max(4, Math.floor(max / 2));
+  if (httpRequests.getStore()) return max;
+  return Math.max(4, Math.floor(max / 2));
+}
 
 export class DatabaseBusyError extends Error {
   constructor() {
@@ -46,7 +72,7 @@ let active = 0;
 const waiters: Array<{ go: () => void }> = [];
 
 function acquire(): Promise<void> {
-  const max = limit();
+  const max = backgroundLimit(limit());
   if (max <= 0) return Promise.resolve();
   if (active < max) {
     active += 1;

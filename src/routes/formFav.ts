@@ -149,6 +149,7 @@ router.get(
     const userId = (req as AuthenticatedRequest).user.id;
     return async () => {
       const body = await ff.race(w);
+      ff.prewarmMeetingRaces(w);
       void noteTrackView(userId, w.track, String(w.race)).catch(() => undefined);
       return body;
     };
