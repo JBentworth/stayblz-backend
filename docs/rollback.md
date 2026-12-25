@@ -1,3 +1,7 @@
+# Challenge QA: my-slots, pool-summary count, catalog horses (SB-069, SB-070, SB-072)
+
+`GET /api/challenge/my-slots` returns only the signed-in caller's stallion program slots. `GET /api/challenge/pool-summary` adds `activeNominatedHorses`. Nomination catalog horses drop placeholder names, dedupe case-insensitively, and sort A–Z. No migration. Stripe stays test-mode only. After a squash-merge, revert that squash commit.
+
 # Cold dashboard and Claim Game burst (SB-054)
 
 Pre-merge `main` is `73e16c7`. A warm Claim Game board no longer re-parses the snapshot file on every picks read. A stale board rebuild runs as background PostgREST work. `GET /api/claim-game/preferences` uses the cached Claim Game status beside scout rules. Racing overview answers inside 6.5s and warms after boot. No migration. pm2 stays fork mode with 1 instance.

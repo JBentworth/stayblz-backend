@@ -175,17 +175,27 @@ export async function loadPoolSummary(quarterId?: string, periodId?: string, bre
     "id,status",
     (query) => query.in("status", ["active", "grace_period"]),
   );
-  const nominations = await selectWithBreedFallback<{ id: string; status: string }>(
+  const nominations = await selectWithBreedFallback<{
+    id: string;
+    horse_id: string;
+    status: string;
+    active_quarter: string | null;
+  }>(
     "challenge_nominations",
-    "id,status,breed",
-    "id,status",
+    "id,horse_id,status,breed,active_quarter",
+    "id,horse_id,status,active_quarter",
     (query) => query,
   );
   const breeds = emptyBreedCounts();
   for (const slot of slots) breeds[slot.breed].stallionSlots += 1;
+  const scopedHorseIds = new Set<string>();
   for (const nomination of nominations) {
     if (nomination.status === "lapsed") continue;
     breeds[nomination.breed].activeHorses += 1;
+    if (!breedMatches(nomination.breed, breedFilter)) continue;
+    const activeQuarter = String(nomination.active_quarter ?? "").trim();
+    if (activeQuarter && !period.quarters.includes(activeQuarter)) continue;
+    scopedHorseIds.add(nomination.horse_id || nomination.id);
   }
   const filteredSlots = slots.filter((slot) => breedMatches(slot.breed, breedFilter));
   const grossInflows = roundMoney(ledger.reduce((sum, row) => sum + asNumber(row.amount), 0));
@@ -203,6 +213,7 @@ export async function loadPoolSummary(quarterId?: string, periodId?: string, bre
     pursePoolSplit: config.pursePoolSplit,
     adminReserveSplit: config.adminReserveSplit,
     activeStallionSlots: breedFilter === "ALL" ? slots.length : filteredSlots.length,
+    activeNominatedHorses: scopedHorseIds.size,
     maxStallionSlots: config.maxStallionSlots,
     daysRemaining: period.kind === "ytd" ? Math.max(0, Math.round((Date.parse(`${bounds.end}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`)) / 86_400_000)) : daysRemaining(period.id, today),
     quarterStartsOn: bounds.start,
