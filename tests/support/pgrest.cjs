@@ -472,6 +472,8 @@ const MIGRATIONS = [
   "202612300006_challenge_waves_swaps_activity.sql",
   // Not applied to production. My Targets status for a watched horse with no value-report row.
   "202612300007_claim_game_watch_status.sql",
+  // Not applied to production. 10-minute pre-race personal and community alerts.
+  "202612300008_pre_race_alerts.sql",
   // Not applied to production. Verified exact-horse photos for Claim Game picks and public profiles.
   "202612300009_horse_verified_photos.sql",
 ];
