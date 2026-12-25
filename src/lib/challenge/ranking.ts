@@ -25,6 +25,7 @@ type HorseRow = {
   foaled_year: number | null;
   sire: string;
   dam: string;
+  dam_sire: string | null;
   owner_id: string;
   trainer: string | null;
   formfav_key: string | null;
@@ -70,6 +71,7 @@ export type LeaderboardRow = {
   horseName: string;
   sireName: string;
   damName: string;
+  damSire: string | null;
   sex: string;
   foalYear: number;
   totalPoints: number;
@@ -295,7 +297,7 @@ async function loadLeaderboardInputsUncached(period: ChallengePeriod): Promise<L
   ]);
   const horseIds = nominations.map((row) => row.horse_id);
   const horses = horseIds.length
-    ? await loadAll<HorseRow>("owner_horses", "id,name,sex,foaled_year,sire,dam,owner_id,trainer,formfav_key", (query) => query.in("id", horseIds))
+    ? await loadAll<HorseRow>("owner_horses", "id,name,sex,foaled_year,sire,dam,dam_sire,owner_id,trainer,formfav_key", (query) => query.in("id", horseIds))
     : [];
   return { nominations, horses, races, slots, snapshots };
 }
@@ -335,6 +337,7 @@ function rankedDivisionFromInputs(
     horseName: string;
     sireName: string;
     damName: string;
+    damSire: string | null;
     sex: string;
     foalYear: number;
     totalPoints: number;
@@ -365,6 +368,7 @@ function rankedDivisionFromInputs(
       horseName: horse.name,
       sireName: slot?.stallion_name || horse.sire,
       damName: nomination.dam_name || horse.dam,
+      damSire: horse.dam_sire || null,
       sex: horse.sex,
       foalYear,
       totalPoints: roundPoints(horseRaces.reduce((sum, race) => sum + asNumber(race.points_awarded), 0)),
@@ -507,7 +511,7 @@ async function attachLeaderboardConnections(
   const horseIds = new Set(rows.map((row) => row.horseId));
   const horses = preloaded
     ? preloaded.horses.filter((horse) => horseIds.has(horse.id))
-    : await loadAll<HorseRow>("owner_horses", "id,name,sex,foaled_year,sire,dam,owner_id,trainer,formfav_key", (query) =>
+    : await loadAll<HorseRow>("owner_horses", "id,name,sex,foaled_year,sire,dam,dam_sire,owner_id,trainer,formfav_key", (query) =>
         query.in("id", [...horseIds]),
       );
   const nominations = preloaded

@@ -194,7 +194,7 @@ router.get(
         source: "history" as const,
         results: hits.map((hit) =>
           hit.kind === "horse"
-            ? { id: null, name: hit.name, country: null, totalStarts: hit.starts, lastRaceDate: hit.lastDate, sire: null, dam: null }
+            ? { id: null, name: hit.name, country: null, totalStarts: hit.starts, lastRaceDate: hit.lastDate, sire: null, dam: null, damSire: null }
             : { name: hit.name, totalStarts: hit.rides, ambiguous: false },
         ),
       };
@@ -204,7 +204,7 @@ router.get(
       const history = await hist.historySearch(kind === "runner" ? "horse" : kind, q, code ? [code] : idx.INDEX_CODES, 50);
       const results = kind === "runner"
         ? [
-            ...hits.map((hit) => ({ id: hit.id, name: hit.name, country: hit.country, totalStarts: hit.totalStarts, lastRaceDate: hit.lastRaceDate, sire: hit.sire, dam: hit.dam })),
+            ...hits.map((hit) => ({ id: hit.id, name: hit.name, country: hit.country, totalStarts: hit.totalStarts, lastRaceDate: hit.lastRaceDate, sire: hit.sire, dam: hit.dam, damSire: hit.damSire })),
             ...history.filter((hit) => hit.kind === "horse" && !hits.some((own) => own.name.toLowerCase() === hit.name.toLowerCase())).map((hit) =>
               hit.kind === "horse" ? { id: null, name: hit.name, country: null, totalStarts: hit.starts, lastRaceDate: hit.lastDate, sire: null, dam: null } : null,
             ).filter((hit) => hit !== null),
@@ -533,6 +533,7 @@ router.get(
               country: hit.country,
               sire: hit.sire,
               dam: hit.dam,
+              damSire: hit.damSire,
               source: "stayblz" as const,
               countryConfirmed: true,
             });

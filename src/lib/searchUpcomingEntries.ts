@@ -33,6 +33,7 @@ export type SearchHorse = {
   age: number | null;
   sire: string | null;
   dam: string | null;
+  damSire: string | null;
   trainer: string | null;
   nextEntry: SearchRace | null;
   lastRace: SearchRace | null;
@@ -872,6 +873,7 @@ function groupHorses(hits: RawHit[]): SearchHorse[] {
     let age: number | null = null;
     let sire: string | null = null;
     let dam: string | null = null;
+    let damSire: string | null = null;
     let trainer: string | null = null;
     for (const hit of ordered) {
       horseName = richerName(horseName, hit.horseName);
@@ -880,6 +882,7 @@ function groupHorses(hits: RawHit[]): SearchHorse[] {
       age = age ?? hit.age;
       sire = pick(sire, hit.sire);
       dam = pick(dam, hit.dam);
+      damSire = pick(damSire, (hit as { damSire?: string | null }).damSire ?? null);
       trainer = pick(trainer, hit.trainer);
     }
     const next = ordered.find((hit) => hit.raceDate && hit.raceDate >= today);
@@ -894,6 +897,7 @@ function groupHorses(hits: RawHit[]): SearchHorse[] {
       age: ageFrom(foalYear, age),
       sire,
       dam,
+      damSire,
       trainer: trainer ?? next?.trainer ?? past[0]?.trainer ?? null,
       nextEntry: toRace(next),
       lastRace: toRace(past[0]),
@@ -920,7 +924,7 @@ async function enrichHorses(horses: SearchHorse[]) {
   const [saved, profiles, racing, entries] = await Promise.all([
     quiet<Row[]>(() => supabase.from("stayblz_horses").select("horse_key,horse_name,sex,foaled_year,sire,dam,trainer").in("horse_key", keys).limit(MAX_LIMIT)),
     quiet<Row[]>(() => supabase.from("formfav_horse_profiles").select("horse_key,horse_name,sex,sire,dam").in("horse_key", keys).limit(MAX_LIMIT)),
-    quiet<Row[]>(() => supabase.from("racing_horses").select("name,sex,foaled_year,sire,dam").in("name", names).limit(MAX_LIMIT)),
+    quiet<Row[]>(() => supabase.from("racing_horses").select("name,sex,foaled_year,sire,dam,dam_sire").in("name", names).limit(MAX_LIMIT)),
     quiet<Row[]>(() => supabase.from("formfav_entries").select("horse_key,horse_name,sex,age,sire,dam,race_date").in("horse_key", keys).limit(MAX_LIMIT)),
   ]);
   const byBare = (rows: Row[] | null, nameKey: string) => {
@@ -955,6 +959,7 @@ async function enrichHorses(horses: SearchHorse[]) {
       age: ageFrom(foalYear, horse.age ?? knownAge(int(entry?.age))),
       sire: horse.sire ?? text(local?.sire) ?? text(profile?.sire) ?? text(racingHorse?.sire) ?? text(entry?.sire),
       dam: horse.dam ?? text(local?.dam) ?? text(profile?.dam) ?? text(racingHorse?.dam) ?? text(entry?.dam),
+      damSire: horse.damSire ?? text(racingHorse?.dam_sire),
       trainer: horse.trainer ?? text(local?.trainer),
     };
   });
@@ -985,6 +990,7 @@ async function fillMissingLastRaces(horses: SearchHorse[]) {
           age: horse.age ?? found.age,
           sire: horse.sire ?? found.sire,
           dam: horse.dam ?? found.dam,
+          damSire: horse.damSire ?? found.damSire,
           when: horse.nextEntry ? horse.when : "Ran",
         };
       });
@@ -1008,7 +1014,7 @@ async function fillMissingLastRaces(horses: SearchHorse[]) {
           supabase.from("formfav_horses").select("id,horse_key,horse_name,last_date,code").ilike("horse_name", `${bare.replace(/[%_]/g, "")}%`).limit(8),
         ),
         quiet<Row[]>(() =>
-          supabase.from("racing_horses").select("id,name,sex,foaled_year,sire,dam").ilike("name", `${bare.replace(/[%_]/g, "")}%`).limit(8),
+          supabase.from("racing_horses").select("id,name,sex,foaled_year,sire,dam,dam_sire").ilike("name", `${bare.replace(/[%_]/g, "")}%`).limit(8),
         ),
       ]);
       const formHorses = [...(keyedHorses ?? []), ...(namedHorses ?? [])];
@@ -1072,6 +1078,7 @@ async function fillMissingLastRaces(horses: SearchHorse[]) {
         age: ageFrom(foalYear, horse.age),
         sire: horse.sire ?? text(racingHorse?.sire),
         dam: horse.dam ?? text(racingHorse?.dam),
+        damSire: horse.damSire ?? text(racingHorse?.dam_sire),
         lastRace,
         when: horse.nextEntry ? horse.when : lastRace ? ("Ran" as const) : horse.when,
       };

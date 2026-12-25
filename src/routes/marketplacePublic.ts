@@ -7,6 +7,7 @@ import { supabase } from "../lib/supabase";
 import { siteOrigin } from "../lib/site";
 import { logStorageFailure, marketplaceFiles } from "../lib/marketplaceMedia";
 import { publicMarketplaceListing, publicMarketplacePhotoVisible } from "../lib/marketplaceShare";
+import { catalogFromRow, markCatalogColumnsReady, missingCatalogColumn } from "../lib/marketplaceCatalog";
 import { withoutMetadata } from "../lib/photoMetadata";
 import {
   LISTING_CACHE_CONTROL,
@@ -30,6 +31,7 @@ const router = Router();
 const PAGE = 60;
 // seller_id, seller_name and description are never read here, so they can't end up in an answer.
 const CARD_COLUMNS = "id,name,price,breed,discipline,horse_type,gender,color,age,height_in,location,featured_until,created_at";
+const CARD_PEDIGREE_COLUMNS = `${CARD_COLUMNS},sire,dam,broodmare_sire`;
 const readLimit = authLimit("marketplace-public", 300, 60_000);
 // Each photo is read from storage and rewritten without its metadata: limited per address like the list.
 const photoLimit = authLimit("marketplace-public-photo", 600, 60_000);
@@ -70,14 +72,20 @@ router.get(
     try {
       const body = await remember(`marketplace:${asked}`, { ttlMs: 20_000, staleMs: 5 * 60_000, timeoutMs: 8_000 }, async () => {
         // One extra row says whether there's another page.
-        const { data, error } = await supabase
-          .from("marketplace_listings")
-          .select(CARD_COLUMNS)
-          .order("created_at", { ascending: false })
-          .order("id", { ascending: false })
-          .range(from, from + PAGE);
+        const readCards = (columns: string) =>
+          supabase
+            .from("marketplace_listings")
+            .select(columns)
+            .order("created_at", { ascending: false })
+            .order("id", { ascending: false })
+            .range(from, from + PAGE);
+        let { data, error } = await readCards(CARD_PEDIGREE_COLUMNS);
+        if (error && missingCatalogColumn(error)) {
+          markCatalogColumnsReady(false);
+          ({ data, error } = await readCards(CARD_COLUMNS));
+        }
         if (error) throw error;
-        const rows = (data ?? []).slice(0, PAGE);
+        const rows = ((data ?? []) as Record<string, any>[]).slice(0, PAGE);
         const photos = await covers(rows.map((r) => r.id));
         return {
       listings: rows.map((r) => ({
@@ -94,6 +102,10 @@ router.get(
         location: r.location,
         featured: !!r.featured_until && new Date(r.featured_until).getTime() > Date.now(),
         createdAt: r.created_at,
+        sire: catalogFromRow(r).sire,
+        dam: catalogFromRow(r).dam,
+        damSire: catalogFromRow(r).broodmareSire,
+        broodmareSire: catalogFromRow(r).broodmareSire,
         // A full address, so it works on other websites too.
           photoUrl: photos.has(r.id) ? `${siteOrigin()}/api/public/marketplace/photos/${photos.get(r.id)}` : null,
         })),
