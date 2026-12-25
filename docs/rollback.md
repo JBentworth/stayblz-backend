@@ -1,8 +1,8 @@
 # Challenge, My racing, and Team tasks read speed
 
-Pre-merge `main` is `8e124b7`. `GET /api/challenge/my-barn` ranks every division from one shared standings load. Leaderboard, pool-summary, slots, config, my-barn, and payout-ledger reuse short in-process reads, and concurrent Challenge page calls share the same ranking and slot tables. Virtual Stayblz list counts and community stats read only the listed horses. Team tasks board counts can use `team_task_board_counts` and keep a 15s per-person cache that writes drop. Migration `migrations/202612310004_challenge_racing_tasks_speed.sql` is additive and is not applied by deploy. Pair: `migrations/202612310004_challenge_racing_tasks_speed.down.sql`. The API keeps the previous query path until that file is applied. pm2 stays fork mode, 1 instance.
+Pre-merge `main` is `5b80f91`. `GET /api/challenge/my-barn` ranks every division from one shared standings load. Leaderboard, pool-summary, slots, config, my-barn, and payout-ledger reuse short in-process reads, and concurrent Challenge page calls share the same ranking and slot tables. Virtual Stayblz list counts and community stats read only the listed horses. Team tasks board counts can use `team_task_board_counts` and keep a 15s per-person cache that writes drop. Migration `migrations/202612310004_challenge_racing_tasks_speed.sql` is additive and is not applied by deploy. Pair: `migrations/202612310004_challenge_racing_tasks_speed.down.sql`. The API keeps the previous query path until that file is applied. pm2 stays fork mode, 1 instance.
 
-To roll this back, revert the squash-merge, or deploy `8e124b7`. If the migration was applied, run the down file after the code is no longer deployed. Rollback SHA: `8e124b7`.
+To roll this back, revert the squash-merge, or deploy `5b80f91`. If the migration was applied, run the down file after the code is no longer deployed. Rollback SHA: `5b80f91`.
 
 # Chunk 4 Account, Updates, and Admin read speed
 

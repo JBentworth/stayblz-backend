@@ -3,6 +3,7 @@ import type { AuthenticatedRequest } from "../middleware/auth";
 import { asyncRoute } from "../middleware/asyncRoute";
 import { isUuid } from "../middleware/stable";
 import { supabase } from "../lib/supabase";
+import { rememberUser } from "../lib/userCache";
 
 /**
  * Your own chat folders (shared by personal and team chats). Chats are put in a folder with
@@ -19,14 +20,22 @@ const duplicate = (error: any) => error?.code === "23505" || /chat_folders_name|
 router.get(
   "/",
   asyncRoute(async (req, res) => {
-    const { data, error } = await supabase
-      .from("chat_folders")
-      .select("id,name,position")
-      .eq("user_id", me(req))
-      .order("position", { ascending: true })
-      .order("created_at", { ascending: true });
-    if (error) return unavailable(res);
-    res.json({ folders: data ?? [] });
+    try {
+      const folders = await rememberUser(me(req), "chat-folders", async () => {
+        const { data, error } = await supabase
+          .from("chat_folders")
+          .select("id,name,position")
+          .eq("user_id", me(req))
+          .order("position", { ascending: true })
+          .order("created_at", { ascending: true });
+        if (error) throw error;
+        return data ?? [];
+      });
+      res.setHeader("Cache-Control", "private, max-age=10");
+      res.json({ folders });
+    } catch {
+      return unavailable(res);
+    }
   }),
 );
 
