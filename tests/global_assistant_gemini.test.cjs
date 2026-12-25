@@ -77,6 +77,15 @@ async function call(path, { method = "GET", body, stable } = {}) {
   return { status: response.status, data };
 }
 
+function geminiRequest(url) {
+  try {
+    const parsed = new URL(String(url));
+    return parsed.hostname === "generativelanguage.googleapis.com" ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
 test("Gemini stays off for Stayblz AI chat until provider or model is switched", () => {
   const previous = {
     key: process.env.GEMINI_API_KEY,
@@ -145,7 +154,7 @@ test("Stayblz AI chat calls Gemini generateContent when the provider is switched
   const seen = [];
   const originalFetch = global.fetch;
   global.fetch = async (url, init) => {
-    if (String(url).includes("generativelanguage.googleapis.com")) {
+    if (geminiRequest(url)) {
       seen.push({ url: String(url), headers: init.headers, body: JSON.parse(String(init.body)) });
       return {
         ok: true,
@@ -199,9 +208,10 @@ test("Gemini photo chat sends inline image data and streams SSE deltas", async (
   const seen = [];
   const originalFetch = global.fetch;
   global.fetch = async (url, init) => {
-    if (String(url).includes("generativelanguage.googleapis.com")) {
+    const geminiUrl = geminiRequest(url);
+    if (geminiUrl) {
       seen.push({ url: String(url), body: JSON.parse(String(init.body)) });
-      if (String(url).includes("streamGenerateContent")) {
+      if (geminiUrl.pathname.includes("streamGenerateContent")) {
         const json = JSON.stringify({ reply: "I can see a bay mare standing square.", navigateTo: null, highlight: null, chips: [], unanswered: false });
         const encoder = new TextEncoder();
         const body = new ReadableStream({
@@ -405,7 +415,7 @@ test("Google Search grounding stays off for Stayblz directory questions and on f
   const seen = [];
   const originalFetch = global.fetch;
   global.fetch = async (url, init) => {
-    if (String(url).includes("generativelanguage.googleapis.com")) {
+    if (geminiRequest(url)) {
       seen.push(JSON.parse(String(init.body)));
       return {
         ok: true,
