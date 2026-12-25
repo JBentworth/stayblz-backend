@@ -1,8 +1,6 @@
-# Stayblz AI Loop 1: Gemini chat, live grounding, and prompt upgrade
+# Reproduction and foaling management
 
-Pre-merge `main` is `2e97e51d83168011c8f0431ec5ae96444ab656df`. Stayblz AI chat keeps the current xAI/OpenAI env until `STAYBLZ_AI_PROVIDER=gemini` or a `gemini-` model is set. Chat then uses Gemini Flash by default, selective Google Search, Stallion Directory grounding, and SSE that always returns a non-empty timeout or error payload. Static FAQ shortcuts do not answer named stallion or stud-fee questions. No migration. pm2 stays fork mode with 1 instance.
-
-To roll this back, revert the squash-merge, or deploy `2e97e51d83168011c8f0431ec5ae96444ab656df`. Rollback SHA: `2e97e51d83168011c8f0431ec5ae96444ab656df`.
+Staff routes at `/api/workspace/reproduction` and public share reads at `/api/reproduction/share/:token`. Migration `migrations/202612310001_reproduction.sql` is additive and is not applied by deploy. Pair: `migrations/202612310001_reproduction.down.sql`. `FEATURE_REPRODUCTION` unset means on. After a squash-merge, revert that squash commit. If the migration was applied, run Actions → "Apply reproduction migration" with `direction=rollback` after the code is reverted.
 
 # Own archive stats and saved-first meeting flags
 
@@ -15,6 +13,7 @@ To roll this back, revert the squash-merge, or deploy `f5b58d8b9196ba7b12aa4fdc9
 Pre-merge `main` is `014899a929311dfb48d19dc7c449e2886c190425`. Personal `pre_race_followed` alerts fire about 10 minutes before a followed or Virtual Stayblz horse races. Community `pre_race_community` alerts tell other members, at most 3 per person per day. Flags `ALERT_PRE_RACE` and `ALERT_PRE_RACE_BROADCAST` stay off until set to `on`. Migration `migrations/202612300008_pre_race_alerts.sql` is additive and is not applied by deploy. Pair: `migrations/202612300008_pre_race_alerts.down.sql`. Apply by hand with Actions → "Apply pre-race alerts migration". Toggle the flags by hand with Actions → "Toggle pre-race alerts". pm2 stays fork mode with 1 instance.
 
 To roll this back, revert the squash-merge, or deploy `014899a929311dfb48d19dc7c449e2886c190425`. If the migration was applied, run that workflow with `direction=rollback` after the code is no longer deployed. Rollback SHA: `014899a929311dfb48d19dc7c449e2886c190425`.
+
 
 # Stayblz AI Loop 2 polish
 
@@ -45,6 +44,7 @@ To roll this back, revert the squash-merge, or deploy `8dca1723952e10adc2712585a
 Pre-merge `main` is `020abe52c40574c50a6b707cce46b11d2b639255`. `POST /api/auth/signup` starts a cookie session when Supabase returns a live confirmed session, and still answers `202` `{ requiresVerification: true }` while Confirm email is on or the address is already taken. No migration. pm2 stays fork mode with 1 instance.
 
 To roll this back, revert the squash-merge, or deploy `020abe52c40574c50a6b707cce46b11d2b639255`. Rollback SHA: `020abe52c40574c50a6b707cce46b11d2b639255`.
+
 
 # Morning speed check: cold public search and Claim Game board
 

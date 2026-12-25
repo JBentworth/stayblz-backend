@@ -19,7 +19,7 @@ import { deliverSavedAlerts } from "./alertEngine";
  * Adding a feature: register its kind in a migration (notification_kinds; a new category if none fits), add it to
  * NOTIFY_KINDS below, then call notify() right after the action succeeds — only with people who are part of it.
  */
-export const NOTIFY_KINDS = ["call", "security", "stable", "community", "stallion", "marketplace", "news", "task", "care", "workout", "search", "nomination", "horse_discovery", "weekly_racing_digest", "onboarding_nudge", "tv_live", "follow_got", "new_members", "welcome", "horse_added", "results_ready", "win_back", "week_summary", "push_nudge", "pre_race_followed", "pre_race_community"] as const;
+export const NOTIFY_KINDS = ["call", "security", "stable", "community", "stallion", "marketplace", "news", "task", "care", "workout", "search", "nomination", "horse_discovery", "weekly_racing_digest", "onboarding_nudge", "tv_live", "follow_got", "new_members", "welcome", "horse_added", "results_ready", "win_back", "week_summary", "push_nudge", "pre_race_followed", "pre_race_community", "reproduction"] as const;
 export type NotifyKind = (typeof NOTIFY_KINDS)[number];
 
 export interface Notice {
