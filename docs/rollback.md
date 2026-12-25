@@ -1,3 +1,7 @@
+# Claim Game day windows and relative value
+
+`GET /api/claim-game/picks` accepts optional `window=today|tomorrow|week`. Omitting `window` keeps the current rolling week. The response adds window counts, evaluated racing dates, `nextActiveRacingDate`, and pool-relative `percentile` / `valueTier` fields on each pick. No migration. After a squash-merge, revert that squash commit.
+
 # Dashboard unread, proactive, and picks reads
 
 Pre-merge `main` is `3ad8808`. `GET /api/messages/unread` can answer from the saved per-person count without waiting on delivery marks. `GET /api/ai/assistant/proactive` keeps a 45s per-person answer and short-circuits when assistant tables are missing. `GET /api/claim-game/picks` overlaps status, scout rules, and the board. No migration. pm2 stays fork mode with 1 instance.
