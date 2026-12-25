@@ -365,6 +365,7 @@ export function parseSaved(body: string, date: string, code: IndexCode): Day | n
           claimingPrice: money ? moneyAmount(r?.claimingPrice) : null,
           claimingPriceMin: money ? moneyAmount(r?.claimingPriceMin) : null,
           claimingPriceMax: money ? moneyAmount(r?.claimingPriceMax) : null,
+          conditions: str(r?.conditions),
           sexRestriction: sexRestrictionOf(r),
           runners: list(r?.runners, 40)
             .map((p) => ({

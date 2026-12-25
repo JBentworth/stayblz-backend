@@ -442,6 +442,7 @@ export async function catalogMeetings(q: CatalogMeetingQuery): Promise<{ meeting
           timezone: typeof card.timezone === "string" ? card.timezone : timezone,
           runners: Number.isInteger(Number(card.field_size)) ? Number(card.field_size) : null,
           ...moneyFields(card.prize_money, country, card.race_class, card.race_name),
+          conditions: typeof card.conditions === "string" && card.conditions.trim() ? card.conditions : null,
           sexRestriction: sexRestrictionOf({
             conditions: card.conditions,
             raceClass: card.race_class,
@@ -880,6 +881,7 @@ export async function ownMeetings(q: CatalogMeetingQuery): Promise<{ meetings: O
           claimingPriceMin: claiming?.min ?? null,
           claimingPriceMax: claiming?.max ?? null,
         }),
+        conditions: text(race.conditions, 300),
         sexRestriction: sexRestrictionOf({
           conditions: race.conditions,
           name: race.name,
@@ -962,6 +964,7 @@ export async function catalogIndexDay(date: string, code: "gallops" | "harness")
           claimingPrice: typeof race.claimingPrice === "number" ? race.claimingPrice : null,
           claimingPriceMin: typeof race.claimingPriceMin === "number" ? race.claimingPriceMin : null,
           claimingPriceMax: typeof race.claimingPriceMax === "number" ? race.claimingPriceMax : null,
+          conditions: typeof race.conditions === "string" && race.conditions ? race.conditions : null,
           sexRestriction: sexRestrictionOf(race),
           runners,
         };

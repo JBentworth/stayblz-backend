@@ -1150,7 +1150,69 @@ function dedupeMeetings(rows: Array<Record<string, unknown>>) {
   return order.map((key) => byKey.get(key)!).filter((meeting) => meetingRaceCount(meeting) > 0);
 }
 
-/** Add thoroughbred meetings FormFav did not already return. Past days and an off flag stay as they were. */
+function raceNumberOf(race: Record<string, unknown>) {
+  const raw = race.number ?? race.raceNumber;
+  if (typeof raw === "number" && Number.isInteger(raw)) return raw;
+  const parsed = Number(raw);
+  return Number.isInteger(parsed) ? parsed : null;
+}
+
+function raceConditionsText(race: Record<string, unknown>) {
+  for (const key of ["conditions", "raceConditions", "race_conditions", "conditionBook", "restrictions"]) {
+    const value = race[key];
+    if (typeof value !== "string" && typeof value !== "number") continue;
+    const trimmed = String(value).replace(/\s+/g, " ").trim();
+    if (trimmed) return trimmed;
+  }
+  return null;
+}
+
+function missingSexFields(race: Record<string, unknown>) {
+  const sex = race.sexRestriction;
+  return !raceConditionsText(race) || sex == null || sex === "";
+}
+
+/** Copy Horse Racing Nation conditions onto a FormFav/catalog race that has none, then recompute sexRestriction. */
+function enrichRaceFromAhead(race: unknown, ahead: Record<string, unknown> | undefined) {
+  if (!race || typeof race !== "object") return race;
+  const row = race as Record<string, unknown>;
+  if (!missingSexFields(row)) return row;
+  const copied = !raceConditionsText(row) ? raceConditionsText(ahead ?? {}) : null;
+  const next = copied ? { ...row, conditions: copied } : row;
+  const sexRestriction = sexRestrictionOf(next);
+  if (next === row && sexRestriction === (row.sexRestriction ?? null) && (row.conditions ?? null) === (next.conditions ?? null)) return row;
+  return { ...next, sexRestriction };
+}
+
+function enrichMeetingFromAhead(meeting: Record<string, unknown>, ahead: Record<string, unknown> | undefined) {
+  if (!Array.isArray(meeting.races)) return meeting;
+  const byNumber = new Map<number, Record<string, unknown>>();
+  if (ahead && Array.isArray(ahead.races)) {
+    for (const race of ahead.races) {
+      if (!race || typeof race !== "object") continue;
+      const number = raceNumberOf(race as Record<string, unknown>);
+      if (number != null) byNumber.set(number, race as Record<string, unknown>);
+    }
+  }
+  let changed = false;
+  const races = meeting.races.map((race) => {
+    if (!race || typeof race !== "object") return race;
+    const row = race as Record<string, unknown>;
+    const number = raceNumberOf(row);
+    const next = enrichRaceFromAhead(row, number != null ? byNumber.get(number) : undefined);
+    if (next !== race) changed = true;
+    return next;
+  });
+  return changed ? { ...meeting, races } : meeting;
+}
+
+/**
+ * Add thoroughbred meetings FormFav did not already return, and fill missing
+ * conditions / sexRestriction on a meeting FormFav or the catalog already listed.
+ * Matching uses the same track+date key as deduplication. Past days and an off
+ * flag stay as they were. Cards already in memory or `entries_ahead_cards` are
+ * reused; this does not fetch a race page per meeting.
+ */
 export async function mergeEntriesAhead<T extends { from?: string; to?: string; meetings: Array<Record<string, unknown>> }>(
   body: T,
   waitMs = REQUEST_WAIT_MS,
@@ -1164,10 +1226,16 @@ export async function mergeEntriesAhead<T extends { from?: string; to?: string; 
   await loadStored(dates[0], dates[dates.length - 1]);
   await ensure(dates, waitMs);
   const kept = dedupeMeetings(body.meetings);
-  const seen = new Set(kept.map((meeting) => aheadMeetingKey(meeting)));
+  const aheadByKey = new Map<string, Record<string, unknown>>();
+  for (const date of dates) {
+    for (const meeting of meetingsOn(date)) aheadByKey.set(aheadMeetingKey(meeting), meeting);
+  }
+  const enriched = kept.map((meeting) => enrichMeetingFromAhead(meeting, aheadByKey.get(aheadMeetingKey(meeting))));
+  const seen = new Set(enriched.map((meeting) => aheadMeetingKey(meeting)));
   const extra = dates.flatMap((date) => meetingsOn(date)).filter((meeting) => !seen.has(aheadMeetingKey(meeting))).map((meeting) => namedMeeting(meeting));
-  if (!extra.length && kept.every((meeting, index) => meeting === body.meetings[index])) return body;
-  const meetings = [...kept, ...extra].sort(
+  const unchanged = !extra.length && enriched.every((meeting, index) => meeting === kept[index]) && kept.every((meeting, index) => meeting === body.meetings[index]);
+  if (unchanged) return body;
+  const meetings = [...enriched, ...extra].sort(
     (a, b) => firstStart(a).localeCompare(firstStart(b)) || String(a.track ?? "").localeCompare(String(b.track ?? "")),
   );
   return { ...body, meetings };
