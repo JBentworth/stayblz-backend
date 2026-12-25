@@ -45,7 +45,7 @@ router.get(
   }),
 );
 
-router.use(optionalAuth);
+router.use(viewLimit, optionalAuth);
 
 // 12 tries per address per 10 minutes (BILLING_LINK_PAY_LIMIT changes it, e.g. for tests).
 const payLimitIp = authLimit("billing-link-pay", () => Number(process.env.BILLING_LINK_PAY_LIMIT ?? 12), 10 * 60_000);
@@ -71,7 +71,6 @@ const handle =
 
 router.get(
   "/:token",
-  viewLimit,
   handle(async (req, res) => {
     const invoice = await rpc<InvoiceJson | null>(supabase, "billing_by_token", { p_token: token(req) });
     if (!invoice) throw new BillingError(404, "link_not_found", "This pay link isn't valid or is no longer active.");
@@ -97,7 +96,6 @@ router.get(
 // Exact card fee after the browser has a PaymentMethod. Debit, prepaid, ACH, and blocked states return cardFeeCents 0.
 router.post(
   "/:token/quote",
-  viewLimit,
   handle(async (req, res) => {
     const invoice = await rpc<InvoiceJson | null>(supabase, "billing_by_token", { p_token: token(req) });
     if (!invoice) throw new BillingError(404, "link_not_found", "This pay link isn't valid or is no longer active.");
