@@ -1,8 +1,8 @@
 # Race-list sex restriction on FormFav meetings
 
-Pre-merge `main` is `cac7e5c`. When FormFav or the stored catalog already lists a track, `mergeEntriesAhead` copies Horse Racing Nation `conditions` onto races that lack them and recomputes `sexRestriction`. Meeting shaping keeps `conditions` from FormFav and stored catalog rows. `FEATURE_ENTRIES_AHEAD` stays off unless it is exactly `on`. No migration. pm2 stays fork mode, 1 instance.
+Pre-merge `main` is `cebd8b8`. When FormFav or the stored catalog already lists a track, `mergeEntriesAhead` copies Horse Racing Nation `conditions` onto races that lack them and recomputes `sexRestriction`. Meeting shaping keeps `conditions` from FormFav and stored catalog rows. `FEATURE_ENTRIES_AHEAD` stays off unless it is exactly `on`. No migration. pm2 stays fork mode, 1 instance.
 
-To roll this back, revert the squash-merge, or deploy `cac7e5c`. Rollback SHA: `cac7e5c`.
+To roll this back, revert the squash-merge, or deploy `cebd8b8`. Rollback SHA: `cebd8b8`.
 
 # Live API stall freeze
 
