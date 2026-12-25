@@ -191,7 +191,7 @@ test("horse photos: saved in R2 under stayblz/community/, shown to members, remo
   assert.deepEqual(seen.buffer, JPEG);
   assert.equal(seen.headers.get("content-type"), "image/jpeg");
   assert.match(String(seen.headers.get("etag") || ""), /^"[0-9a-f]{40}"$/);
-  assert.equal(seen.headers.get("cache-control"), "private, max-age=600");
+  assert.equal(seen.headers.get("cache-control"), "private, max-age=3600");
   const cached = await fetch(origin + `/api/community/media/horse/${up.data.image.id}`, {
     headers: { Authorization: "Bearer " + tokens[viewer], "if-none-match": seen.headers.get("etag") },
   });

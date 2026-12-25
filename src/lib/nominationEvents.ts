@@ -73,14 +73,38 @@ export async function inRaceIdChunks(
   return { data, error: null };
 }
 
+let publishedEvents: { key: string; at: number; rows: Record<string, unknown>[] } | null = null;
+let publishedEventsLoad: Promise<{ rows: Record<string, unknown>[]; error: ChunkError }> | null = null;
+const EVENTS_TTL_MS = 15_000;
+
 export async function eventsFor(
   raceIds: string[],
   publishedOnly: boolean,
 ): Promise<{ rows: Record<string, unknown>[]; error: ChunkError }> {
   if (!raceIds.length) return { rows: [], error: null };
-  const loaded = await inRaceIdChunks(raceIds, (chunk) => {
-    const query = supabase.from("nomination_race_events").select("*").in("race_id", chunk).limit(2000);
-    return publishedOnly ? query.eq("status", "published") : query;
-  });
-  return { rows: (loaded.data ?? []) as Record<string, unknown>[], error: loaded.error };
+  const key = publishedOnly ? [...raceIds].sort().join(",") : "";
+  if (publishedOnly && process.env.NODE_ENV !== "test" && publishedEvents && publishedEvents.key === key && Date.now() - publishedEvents.at < EVENTS_TTL_MS) {
+    return { rows: publishedEvents.rows, error: null };
+  }
+  if (publishedOnly && process.env.NODE_ENV !== "test" && publishedEventsLoad && publishedEvents?.key === key) {
+    return publishedEventsLoad;
+  }
+  const load = (async () => {
+    const loaded = await inRaceIdChunks(raceIds, (chunk) => {
+      const query = supabase.from("nomination_race_events").select("*").in("race_id", chunk).limit(2000);
+      return publishedOnly ? query.eq("status", "published") : query;
+    });
+    const result = { rows: (loaded.data ?? []) as Record<string, unknown>[], error: loaded.error };
+    if (publishedOnly && !result.error && process.env.NODE_ENV !== "test") {
+      publishedEvents = { key, at: Date.now(), rows: result.rows };
+    }
+    return result;
+  })();
+  if (publishedOnly && process.env.NODE_ENV !== "test") {
+    publishedEventsLoad = load.finally(() => {
+      publishedEventsLoad = null;
+    });
+    return publishedEventsLoad;
+  }
+  return load;
 }

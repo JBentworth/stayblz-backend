@@ -14,6 +14,7 @@ import { suggestIndexForOwnerHorse } from "../lib/workoutIndex";
 import { roleRank } from "../lib/accounts";
 import { forgetUserKey, forgetUserPrefix, rememberUser } from "../lib/userCache";
 import { rememberHorseMedia } from "../lib/horseMediaCache";
+import { rememberMediaLookup } from "../lib/mediaLookupCache";
 import { LOCKED_COLUMNS, LinkError, bustFollowerCounts, linkColumns, resolveRacingHorse } from "../lib/formFavLink";
 import { syncLinkedHorse } from "../lib/formFavSync";
 import { latestBreedEvidence } from "../lib/breedConfirm";
@@ -2531,7 +2532,7 @@ async function sendImage(req: Request, res: Response, path: string, type: string
   res.setHeader("Content-Type", IMAGE_TYPES[type] ? type : "application/octet-stream");
   res.setHeader("Content-Disposition", "inline");
   // Private: only this browser may cache it, briefly, so privacy changes take effect.
-  res.setHeader("Cache-Control", "private, max-age=600");
+  res.setHeader("Cache-Control", "private, max-age=3600");
   res.setHeader("ETag", etag);
   if (req.headers["if-none-match"] === etag) return res.status(304).end();
   res.setHeader("Content-Length", String(file.length));
@@ -2541,27 +2542,32 @@ async function sendImage(req: Request, res: Response, path: string, type: string
 /** A horse photo or video row, when this viewer may see the horse (answers 404/503 itself otherwise). */
 async function visibleHorseMedia(req: Request, res: Response) {
   const viewer = me(req).id;
-  const { data: image, error } = await supabase
-    .from("owner_horse_images")
-    .select("path,kind,content_type,size_bytes,poster_path,horse_id,owner_id")
-    .eq("id", req.params.image)
-    .maybeSingle();
-  if (error) return void unavailable(res, error);
-  if (!image) return void notFound(res, "That photo");
-  const { data: horse, error: horseError } = await supabase.from("owner_horses").select("owner_id,visibility").eq("id", image.horse_id).maybeSingle();
-  if (horseError) return void unavailable(res, horseError);
-  if (!horse) return void notFound(res, "That photo");
-  if (viewer === horse.owner_id) return image;
+  const imageId = String(req.params.image);
   try {
-    const access = await horseAccess({ id: image.horse_id, owner_id: horse.owner_id }, viewer);
-    if (access) return image;
-    if (!(await accountActive(horse.owner_id))) return void notFound(res, "That photo");
-    const ctx = await ownerContext(viewer, horse.owner_id);
-    if (!canSeeHorse(viewer, horse, ctx, false)) return void notFound(res, "That photo");
+    const image = await rememberMediaLookup(`horse-media:${viewer}:${imageId}`, async () => {
+      const { data, error } = await supabase
+        .from("owner_horse_images")
+        .select("path,kind,content_type,size_bytes,poster_path,horse_id,owner_id")
+        .eq("id", imageId)
+        .maybeSingle();
+      if (error) throw error;
+      if (!data) return null;
+      const { data: horse, error: horseError } = await supabase.from("owner_horses").select("owner_id,visibility").eq("id", data.horse_id).maybeSingle();
+      if (horseError) throw horseError;
+      if (!horse) return null;
+      if (viewer === horse.owner_id) return data;
+      const access = await horseAccess({ id: data.horse_id, owner_id: horse.owner_id }, viewer);
+      if (access) return data;
+      if (!(await accountActive(horse.owner_id))) return null;
+      const ctx = await ownerContext(viewer, horse.owner_id);
+      if (!canSeeHorse(viewer, horse, ctx, false)) return null;
+      return data;
+    });
+    if (!image) return void notFound(res, "That photo");
+    return image;
   } catch (err) {
     return void unavailable(res, err as DbError);
   }
-  return image;
 }
 
 /** GET /media/horse/:image — a horse photo, or a video streamed in parts (Range) so it can start and seek quickly. */
@@ -2588,7 +2594,7 @@ router.get(
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader("Accept-Ranges", "bytes");
     res.setHeader("Content-Disposition", "inline");
-    res.setHeader("Cache-Control", "private, max-age=600");
+    res.setHeader("Cache-Control", "private, max-age=3600");
     if (file.size !== null) res.setHeader("Content-Length", String(file.size));
     if (file.partial && file.contentRange) res.setHeader("Content-Range", file.contentRange);
     // Stop reading from storage as soon as the viewer leaves or skips ahead.

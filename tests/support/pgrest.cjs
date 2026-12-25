@@ -484,6 +484,8 @@ const MIGRATIONS = [
   "202612310003_barn_office_read_indexes.sql",
   // Not applied to production. Challenge, Virtual Stayblz, and Team tasks read speed.
   "202612310004_challenge_racing_tasks_speed.sql",
+  // Not applied to production. Remaining route read indexes and faster leaders / stallion horse lookup.
+  "202612310005_remaining_routes_speed.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */

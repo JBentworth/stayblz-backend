@@ -181,7 +181,10 @@ test("public racing search and other public GETs send short shared caching", asy
   ]) {
     const res = await fetch(origin + path);
     assert.equal(res.status, 200, path);
-    assert.equal(res.headers.get("cache-control"), "public, max-age=30, stale-while-revalidate=60", path);
+    const expected = path === "/api/public/racing-overview"
+      ? "public, max-age=60, stale-while-revalidate=300"
+      : "public, max-age=30, stale-while-revalidate=60";
+    assert.equal(res.headers.get("cache-control"), expected, path);
   }
 });
 

@@ -29,6 +29,7 @@ import {
 import { notifyAfter } from "./notify";
 import { supabase } from "./supabase";
 import { isUuid } from "../middleware/stable";
+import { rememberUser } from "./userCache";
 import { applyNominationSeed } from "./nominationStakesSeed";
 import { calendarDay, paymentBlock, raceTiming } from "./nominationSeason";
 import { cleanRaceName, raceDedupeKey, trackKey } from "./nominationLabels";
@@ -908,13 +909,15 @@ export async function listRaces(query: Record<string, unknown>, viewer = "") {
   const offsetRaw = text(query.offset);
   const limit = limitRaw ? Number(limitRaw) : 50;
   const offset = offsetRaw ? Number(offsetRaw) : 0;
-  if (!Number.isInteger(limit) || limit < 1 || limit > 100) throw new NominationError(400, "Limit is 1 to 100.", "invalid");
+  if (!Number.isInteger(limit) || limit < 1 || limit > 200) throw new NominationError(400, "Limit is 1 to 200.", "invalid");
   if (!Number.isInteger(offset) || offset < 0) throw new NominationError(400, "Offset is zero or more.", "invalid");
   const picked = parseTypes(text(query.types));
   if (picked.error) throw new NominationError(400, picked.error, "invalid");
   const catalog = await loadCatalog(false);
   const today = utahToday();
-  const horsePromise = viewer ? visibleHorses(viewer) : Promise.resolve([]);
+  const horsePromise = viewer
+    ? rememberUser(viewer, "nomination-horses", () => visibleHorses(viewer), 20_000)
+    : Promise.resolve([]);
   const loaded = await eventsFor(catalog.races.map((race) => race.id as string), true);
   if (loaded.error) throwDb(loaded.error);
   const events = groupEvents(loaded.rows);
@@ -1006,8 +1009,8 @@ async function fitsByRace(viewer: string, catalog: Catalog, raceIds: string[], o
   const counts = new Map<string, { eligible: number }>();
   for (const id of raceIds) counts.set(id, { eligible: 0 });
   if (!viewer || !raceIds.length) return counts;
-  const horses = openedHorses ?? (await visibleHorses(viewer));
-  const facts = await loadFactsMany(horses.map((opened) => opened.horse));
+  const horses = openedHorses ?? (await rememberUser(viewer, "nomination-horses", () => visibleHorses(viewer), 20_000));
+  const facts = await rememberUser(viewer, "nomination-facts", () => loadFactsMany(horses.map((opened) => opened.horse)), 20_000);
   const wanted = new Set(raceIds);
   for (const opened of horses) {
     const fact = facts.get(String(opened.horse.id));
@@ -1668,7 +1671,9 @@ function flatItem(
 }
 
 export async function scheduleFor(viewer: string, horseId: string | null, window = "", types = "", month = "") {
-  const horsesPromise = horseId ? openHorse(horseId, viewer).then((opened) => [opened]) : visibleHorses(viewer);
+  const horsesPromise = horseId
+    ? openHorse(horseId, viewer).then((opened) => [opened])
+    : rememberUser(viewer, "nomination-horses", () => visibleHorses(viewer), 20_000);
   const catalogPromise = loadCatalog(false);
   const horses = await horsesPromise.catch((err) => {
     catalogPromise.catch(() => undefined);
@@ -1677,7 +1682,7 @@ export async function scheduleFor(viewer: string, horseId: string | null, window
   const today = utahToday();
   const items: Record<string, unknown>[] = [];
   const horseIds = horses.map((opened) => opened.horse.id as string);
-  const factsPromise = loadFactsMany(horses.map((opened) => opened.horse));
+  const factsPromise = rememberUser(viewer, "nomination-facts", () => loadFactsMany(horses.map((opened) => opened.horse)), 20_000);
   const nominationsPromise = horseIds.length
     ? supabase.from("horse_nominations").select("id,horse_id,race_id,status,subject,foal_year").in("horse_id", horseIds).limit(500)
     : Promise.resolve({ data: [] as Record<string, unknown>[], error: null });
