@@ -2485,6 +2485,14 @@ function startBoardBuild(
   return job;
 }
 
+/** Cached upcoming board rows, if a snapshot or earlier build is already in memory. This does not rebuild the board. */
+export function peekClaimBoardEntries() {
+  const today = utahToday();
+  const through = addDays(today, DEFAULT_DAYS);
+  restoreClaimBoardSnapshot();
+  return peekSharedBoard(today, through, null)?.entries ?? [];
+}
+
 /** Put yesterday's saved board in memory so a restart does not wait on a cold build. */
 export function restoreClaimBoardSnapshot() {
   if (!claimCacheOn()) return false;

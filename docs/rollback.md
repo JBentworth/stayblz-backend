@@ -1,3 +1,7 @@
+# Claim Game My Targets horse snapshot
+
+Pre-merge `main` is `3ad88086ace3f11ca85834422f4f9eae80f1b708`. `GET /api/claim-game/targets` and `GET /api/claim-game/watchlist` hydrate each saved target with the stored horse snapshot the My Targets card reads, including `stayblzProfileUrl`. `/watchlist` stays in place. No migration. After a squash-merge, revert that squash commit.
+
 # Challenge optional Equibase sire ID
 
 `POST /api/challenge/nominate` stallion-slot enrollment requires `stallionName`. `equibaseSireId` is optional. A blank ID is matched by name from Stayblz stallion or racing records, or stored as `pending:<slug>`. No migration. After a squash-merge, revert that squash commit.
