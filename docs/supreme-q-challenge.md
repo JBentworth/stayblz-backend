@@ -2,7 +2,7 @@
 
 Backend module for the nationwide Quarter Horse bonus program.
 
-Migrations `migrations/202612300001_supreme_q_challenge.sql`, `migrations/202612300002_supreme_q_challenge_payments.sql`, `migrations/202612300003_challenge_ownership_compliance.sql`, and `migrations/202612300004_challenge_esign_w9.sql` are additive and are not applied by deploy. The stallion enrollment cap is 50.
+Migrations `migrations/202612300001_supreme_q_challenge.sql`, `migrations/202612300002_supreme_q_challenge_payments.sql`, `migrations/202612300003_challenge_ownership_compliance.sql`, and `migrations/202612300004_challenge_esign_w9.sql` are additive and are not applied by deploy. Apply them by hand with Actions → "Apply Challenge migrations" (`.github/workflows/apply-challenge-migrations.yml`). Default `apply` runs `001` through `004`. `rollback` runs the down files in reverse. The stallion enrollment cap is 50.
 
 Attorney review packet: `docs/CHALLENGE_LEGAL_REVIEW_CHECKLIST.md`. Live Stripe charges stay off until that review is signed.
 
