@@ -4,6 +4,9 @@
 # Default direction is apply: 202612300001, then 202612300002, then 202612300003, then 202612300004, then 202612300005, then 202612300006.
 # direction=rollback runs 006.down, then 005.down, then 004.down, then 003.down, then 002.down, then 001.down.
 # Apply is safe to re-run. Apply uses IF NOT EXISTS.
+# After apply, the runner confirms the Challenge tables, breed on challenge_stallion_slots
+# and challenge_nominations, the 202612300006 wave and split columns on challenge_config,
+# and that challenge_activity_events has RLS enabled with service_role-only access.
 #
 # It reads DATABASE_URL and SUPABASE_URL from the server .env and does not print those values.
 # It refuses to run unless SUPABASE_URL is the production project sxeienenawvnysnrtgyd.
