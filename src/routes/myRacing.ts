@@ -449,20 +449,30 @@ const keys = [
 router.get(
   "/preferences",
   asyncRoute(async (req, res) => {
-    const { data, error } = await supabase
-      .from("racing_preferences")
-      .select(keys.join(","))
-      .eq("user_id", userId(req))
-      .maybeSingle();
-    if (error) return unavailable(res);
-    const values = data as unknown as Record<string, unknown> | null;
-    // No saved choice = racing alerts and email on. A saved false stays off.
-    res.json({
-      preferences: Object.fromEntries(
-        keys.map((k) => [k, values ? values[k] === true : true]),
-      ),
-      ...delivery,
-    });
+    const id = userId(req);
+    const started = Date.now();
+    try {
+      const body = await rememberUser(id, "racing-preferences", async () => {
+        const { data, error } = await supabase
+          .from("racing_preferences")
+          .select(keys.join(","))
+          .eq("user_id", id)
+          .maybeSingle();
+        if (error) throw new Error("preferences_unavailable");
+        const values = data as unknown as Record<string, unknown> | null;
+        // No saved choice = racing alerts and email on. A saved false stays off.
+        return {
+          preferences: Object.fromEntries(
+            keys.map((k) => [k, values ? values[k] === true : true]),
+          ),
+          ...delivery,
+        };
+      });
+      res.set("Server-Timing", `racing-preferences;dur=${Date.now() - started}`);
+      res.json(body);
+    } catch {
+      unavailable(res);
+    }
   }),
 );
 router.patch(
@@ -482,6 +492,7 @@ router.patch(
         { onConflict: "user_id" },
       );
     if (error) return unavailable(res);
+    forgetUserKey(userId(req), "racing-preferences");
     res.json({ preferences, ...delivery });
   }),
 );

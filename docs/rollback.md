@@ -1,3 +1,9 @@
+# Chunk 4 Account, Updates, and Admin read speed
+
+Pre-merge `main` is `f5b58d8b9196`. `GET /api/updates` loads the feed and reaction counts in one helper when `list_site_updates_with_reactions` is on the database, and still uses the previous two calls until then. Guest and signed-in feeds stay cached separately. `GET /api/alerts/prefs` and `GET /api/my-racing/preferences` reuse a 20s per-person answer and drop it on save. Admin racing, accounts, stables, care queues, and breeding-agent queues reuse a 15s read cache that writes drop. `/api/admin/accounts` loads MFA beside the directory. Admin role checks stay. Migration `migrations/202612300009_chunk4_read_speed.sql` is additive and is not applied by deploy. Pair: `migrations/202612300009_chunk4_read_speed.down.sql`. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `f5b58d8b9196`. If the migration was applied, run the down file after the code is no longer deployed. Rollback SHA: `f5b58d8b9196`.
+
 # 10-minute pre-race push notifications
 
 Pre-merge `main` is `014899a929311dfb48d19dc7c449e2886c190425`. Personal `pre_race_followed` alerts fire about 10 minutes before a followed or Virtual Stayblz horse races. Community `pre_race_community` alerts tell other members, at most 3 per person per day. Flags `ALERT_PRE_RACE` and `ALERT_PRE_RACE_BROADCAST` stay off until set to `on`. Migration `migrations/202612300008_pre_race_alerts.sql` is additive and is not applied by deploy. Pair: `migrations/202612300008_pre_race_alerts.down.sql`. Apply by hand with Actions → "Apply pre-race alerts migration". Toggle the flags by hand with Actions → "Toggle pre-race alerts". pm2 stays fork mode with 1 instance.

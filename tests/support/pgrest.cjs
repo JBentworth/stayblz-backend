@@ -474,6 +474,8 @@ const MIGRATIONS = [
   "202612300007_claim_game_watch_status.sql",
   // Not applied to production. 10-minute pre-race personal and community alerts.
   "202612300008_pre_race_alerts.sql",
+  // Not applied to production. Updates feed helper, admin racing day counts, and the breeding-agent queue index.
+  "202612300009_chunk4_read_speed.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */

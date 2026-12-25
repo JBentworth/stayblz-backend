@@ -11,6 +11,7 @@ import { cardsFromFile, importCards } from "../lib/racingFeed/importCards";
 import { licences, sourceLicensed } from "../lib/racingFeed/licence";
 import { pullState, racingApiStatus, racingToday, scheduleState, shiftISO, startPull } from "../lib/racingFeed/pull";
 import { queueChallengeRefresh } from "../lib/challenge/sync";
+import { dropAdminReadCache, rememberAdminRead } from "../lib/adminReadCache";
 import {
   dateRange,
   dayInput,
@@ -32,6 +33,14 @@ const router = Router();
 router.use(requireAuth);
 router.use(requireRole("admin"));
 router.use(authLimit("admin-racing", 240, 60_000));
+router.use((req, res, next) => {
+  if (req.method !== "GET" && req.method !== "HEAD") {
+    res.on("finish", () => {
+      if (res.statusCode < 400) dropAdminReadCache("racing:");
+    });
+  }
+  next();
+});
 
 type DbError = { code?: string; message?: string } | null;
 const failures: Record<string, [number, string]> = {
@@ -81,9 +90,18 @@ async function dayOfRace(raceId: string): Promise<string | null> {
 router.get(
   "/tracks",
   asyncRoute(async (_req, res) => {
-    const { data, error } = await supabase.from("racing_tracks").select("*").order("name", { ascending: true }).limit(500);
-    if (error) return sendDbError(res, error);
-    res.json({ tracks: data ?? [] });
+    const started = Date.now();
+    try {
+      const tracks = await rememberAdminRead("racing:tracks", async () => {
+        const { data, error } = await supabase.from("racing_tracks").select("*").order("name", { ascending: true }).limit(500);
+        if (error) throw error;
+        return data ?? [];
+      });
+      res.set("Server-Timing", `admin-racing-tracks;dur=${Date.now() - started}`);
+      res.json({ tracks });
+    } catch (error) {
+      return sendDbError(res, error as { code?: string; message?: string });
+    }
   }),
 );
 for (const method of ["post", "put"] as const)
@@ -168,9 +186,18 @@ router.get(
       800,
     );
     if (!range) return res.status(400).json({ error: "Choose a valid date range (up to about two years)." });
-    const { data, error } = await supabase.rpc("racing_admin_days", { p_from: range.from, p_to: range.to });
-    if (error) return sendDbError(res, error);
-    res.json({ days: data ?? [], ...range });
+    const started = Date.now();
+    try {
+      const days = await rememberAdminRead(`racing:days:${range.from}:${range.to}`, async () => {
+        const { data, error } = await supabase.rpc("racing_admin_days", { p_from: range.from, p_to: range.to });
+        if (error) throw error;
+        return data ?? [];
+      });
+      res.set("Server-Timing", `admin-racing-days;dur=${Date.now() - started}`);
+      res.json({ days, ...range });
+    } catch (error) {
+      return sendDbError(res, error as { code?: string; message?: string });
+    }
   }),
 );
 router.post(

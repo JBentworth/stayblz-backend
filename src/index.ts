@@ -32,6 +32,7 @@ import { startCatalogWarm } from './lib/catalogWarm';
 import { startClaimBoardWarm } from './lib/claimGame';
 import { startMeetingsWarm } from './lib/formFav';
 import { startRacingOverviewWarm } from './routes/publicRacing';
+import { startUpdatesFeedWarm } from './routes/updates';
 import { startClaimPedigreeEnrich } from './lib/claimPedigreeEnrich';
 import { startRaceBriefingScoring } from './lib/stayblzAiOutcomes';
 import { startGlobalAssistantLearning } from './lib/globalAssistantLearn';
@@ -51,6 +52,7 @@ app.listen(port, '0.0.0.0', () => {
   logFfmpeg();
   if (startMeetingsWarm()) console.log('Stayblz Data meetings warm-up on.');
   if (startRacingOverviewWarm()) console.log('Racing overview warm-up on.');
+  if (startUpdatesFeedWarm()) console.log('Updates feed warm-up on.');
   // Phone/computer alerts while Stayblz is closed. Without the keys every push is silently skipped, so say it loudly
   // (production ran without them from 2026-11-27 after a host move, and nobody noticed for a week).
   if (pushConfig()) console.log('Web Push on (alerts reach phones and computers while Stayblz is closed).');
