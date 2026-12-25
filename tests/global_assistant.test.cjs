@@ -128,33 +128,38 @@ test("natural-language reminders can be listed, snoozed, completed, and stay use
     body: { message: "remind me Friday to send a stakes nomination payment", route: "/nominations" },
   });
   assert.equal(created.status, 200, JSON.stringify(created.data));
-  assert.ok(created.data.reminder);
-  assert.match(created.data.reminder.title, /stakes nomination payment/i);
-  assert.equal(created.data.reminder.entityType, "nomination");
+  assert.equal(created.data.reminder, null);
+  assert.ok(created.data.pendingAction);
+  assert.equal(created.data.pendingAction.kind, "create_reminder");
+  const confirmed = await call("/api/ai/assistant/confirm", { method: "POST", body: { id: created.data.pendingAction.id } });
+  assert.equal(confirmed.status, 200, JSON.stringify(confirmed.data));
+  assert.ok(confirmed.data.reminder);
+  assert.match(confirmed.data.reminder.title, /stakes nomination payment/i);
+  assert.equal(confirmed.data.reminder.entityType, "nomination");
 
   const listed = await call("/api/ai/assistant/reminders");
   assert.equal(listed.status, 200);
   assert.equal(listed.data.migrationPending, false);
-  assert.ok(listed.data.reminders.some((row) => row.id === created.data.reminder.id));
+  assert.ok(listed.data.reminders.some((row) => row.id === confirmed.data.reminder.id));
 
   const otherList = await call("/api/ai/assistant/reminders", { who: other });
-  assert.equal(otherList.data.reminders.some((row) => row.id === created.data.reminder.id), false);
+  assert.equal(otherList.data.reminders.some((row) => row.id === confirmed.data.reminder.id), false);
 
-  const stolen = await call("/api/ai/assistant/reminders/" + created.data.reminder.id, {
+  const stolen = await call("/api/ai/assistant/reminders/" + confirmed.data.reminder.id, {
     method: "PATCH",
     who: other,
     body: { status: "completed" },
   });
   assert.equal(stolen.status, 404);
 
-  const snoozed = await call("/api/ai/assistant/reminders/" + created.data.reminder.id, {
+  const snoozed = await call("/api/ai/assistant/reminders/" + confirmed.data.reminder.id, {
     method: "PATCH",
     body: { status: "snoozed", snoozeUntil: "2026-12-28T16:00:00.000Z" },
   });
   assert.equal(snoozed.status, 200, JSON.stringify(snoozed.data));
   assert.equal(snoozed.data.reminder.status, "snoozed");
 
-  const done = await call("/api/ai/assistant/reminders/" + created.data.reminder.id, {
+  const done = await call("/api/ai/assistant/reminders/" + confirmed.data.reminder.id, {
     method: "PATCH",
     body: { status: "completed" },
   });
@@ -434,7 +439,8 @@ test("undated to-do reminders label the default time and undated nominations ask
   assert.equal(todo.status, 200, JSON.stringify(todo.data));
   assert.match(todo.data.reply, /tomorrow at 9:00 AM \(change anytime\)/i);
   assert.doesNotMatch(todo.data.reply, /assistant tables/i);
-  assert.ok(todo.data.reminder);
+  assert.equal(todo.data.pendingAction.kind, "create_reminder");
+  assert.equal(todo.data.reminder, null);
 
   const nomination = await call("/api/ai/assistant/chat", {
     method: "POST",
@@ -694,7 +700,7 @@ test("global assistant chat uses a conversational prompt and can answer general 
     assert.doesNotMatch(system, /Always include notChecked/);
     assert.match(system, /general knowledge/i);
     assert.match(system, /Never invent a member's IDs/);
-    const userPayload = JSON.parse(seen[0].messages[seen[0].messages.length - 1].content);
+    const userPayload = prompt.parseAssistantUserPayload(seen[0].messages[seen[0].messages.length - 1].content);
     assert.equal(userPayload.message, "How far is it from California to New Mexico?");
     assert.ok(userPayload.stayblzKnowledge);
     assert.ok(userPayload.accountContext);
@@ -828,7 +834,7 @@ test("follow-up foaling questions keep Turn 1 in the LLM messages via memory", a
     const prior = priorTurns(follow);
     assert.ok(prior.some((row) => row.role === "user" && /When is foaling season/i.test(row.content)));
     assert.ok(prior.some((row) => row.role === "assistant" && /Foaling season/i.test(row.content)));
-    const current = JSON.parse(follow.messages[follow.messages.length - 1].content);
+    const current = prompt.parseAssistantUserPayload(follow.messages[follow.messages.length - 1].content);
     assert.equal(current.message, "How many in April every year");
     assert.equal(knowledge.expertAssistantAnswer("How many in April every year", "/dashboard"), null);
     assert.equal(memory.isAssistantFollowUp("How many in April every year"), true);
@@ -1176,9 +1182,10 @@ test("missing assistant tables degrade without 500s", async () => {
     body: { message: "remind me Friday to send a stakes nomination payment", route: "/nominations" },
   });
   assert.equal(pendingReminder.status, 200, JSON.stringify(pendingReminder.data));
-  assert.match(pendingReminder.data.reply, /Reminders are almost ready on this account/i);
+  assert.equal(pendingReminder.data.pendingAction.kind, "create_reminder");
   assert.doesNotMatch(pendingReminder.data.reply, /assistant tables/i);
-  assert.equal(pendingReminder.data.migrationPending, true);
+  const pendingConfirm = await call("/api/ai/assistant/confirm", { method: "POST", body: { id: pendingReminder.data.pendingAction.id } });
+  assert.equal(pendingConfirm.status, 503, JSON.stringify(pendingConfirm.data));
 
   const pendingRace = await call("/api/ai/assistant/chat", {
     method: "POST",
@@ -1227,7 +1234,7 @@ test("breeding stream Q&A uses the Markdown model prompt and emits no unsolicite
     const done = streamed.events.find((row) => row.event === "done");
     assert.ok(done, streamed.text);
     assert.equal(seen.length, 1);
-    assert.equal(seen[0].max_tokens, 2800);
+    assert.equal(seen[0].max_tokens, 4096);
     assert.equal(seen[0].stream, true);
     assert.match(seen[0].messages[0].content, /## and ### headings/);
     assert.match(seen[0].messages[0].content, /structured Markdown/);

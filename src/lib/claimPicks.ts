@@ -33,6 +33,8 @@ import { peekUser } from "./userCache";
 import { cardFromEntry, scoreInputFor } from "./claimPickEnrich";
 import { buildClaimPickCard, type ClaimPickCard, type CommercialValueEstimate, type ScoreBreakdown } from "./claimPickScore";
 import type { StakesCount, StakesGrade } from "./claimPickStakes";
+import { attachStoredHorsePhotos, storedPhotoAccepted, type ClaimPickPhoto } from "./horseVerifiedPhoto";
+import { queueClaimPickPhotoEnrichment } from "./claimPickPhotoEnrich";
 
 /**
  * Weekly Claim Game picks. The pool is the board already built for this member.
@@ -122,6 +124,7 @@ export type ClaimPick = {
   reEnteredNote: string | null;
   notChecked: string[];
   risks: string[];
+  photo: ClaimPickPhoto | null;
   matchType?: "exact" | "closest";
   missedRules?: string[];
 };
@@ -530,6 +533,7 @@ export function buildClaimPick(entry: BoardEntry, briefs: Row[], rank: number): 
     reEnteredNote: entry.reEnteredNote,
     notChecked: entry.notChecked ?? entry.value?.notChecked ?? [],
     risks,
+    photo: storedPhotoAccepted(entry.verifiedPhoto ?? null) ? entry.verifiedPhoto! : null,
   };
 }
 
@@ -794,7 +798,29 @@ export async function loadClaimPicks(userId: string, limit: number, rulesOverrid
   }
   await new Promise<void>((resolve) => setImmediate(resolve));
   const selected = selectClaimPicks(board.entries, board.briefs, board.today, limit, rules, window);
+  const wantedKeys = new Set([...selected.picks, ...selected.nearMisses].map((pick) => pick.horseKey));
+  const photoEntries = board.entries.filter((entry) => wantedKeys.has(entry.horseKey));
+  if (photoEntries.some((entry) => entry.verifiedPhoto === undefined)) {
+    await attachStoredHorsePhotos(photoEntries);
+  }
   const presented = presentSelectedPicks(selected, board.entries, board.briefs, board.overlay);
+  queueClaimPickPhotoEnrichment(
+    [...presented.picks, ...presented.nearMisses].map((pick) => {
+      const entry = photoEntries.find((row) => row.horseKey === pick.horseKey);
+      return {
+        horseName: pick.horseName,
+        sire: entry?.sire ?? null,
+        dam: entry?.dam ?? null,
+        formfavCode: pick.formfavCode,
+        verifiedPhoto: pick.photo,
+        ownStakesWinner: pick.ownStakesWinner,
+        ownStakesPlaced: pick.ownStakesPlaced,
+        highestStakesGrade: pick.highestStakesGrade,
+        ownBlackType: pick.ownBlackType,
+        rank: pick.rank,
+      };
+    }),
+  );
   const generatedAt = new Date().toISOString();
   const body: PicksBody = {
     window: selected.window,

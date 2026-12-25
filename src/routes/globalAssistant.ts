@@ -113,8 +113,14 @@ router.post(
   assistantChatJson,
   asyncRoute(async (req, res) => {
     const abort = new AbortController();
+    let timedOut = false;
+    const deadline = setTimeout(() => {
+      timedOut = true;
+      abort.abort();
+    }, 28_000);
     const stopWatching = watchAssistantClientClose(res, () => abort.abort());
     applyAssistantSseHeaders(res);
+    writeAssistantSse(res, "status", { phase: "thinking" });
     try {
       const input = chatRequest(req);
       const turn = await runGlobalChat({
@@ -139,16 +145,45 @@ router.post(
           },
         },
       });
+      if (timedOut) {
+        writeAssistantSse(res, "error", { error: "Stayblz AI took too long. Please tap Retry.", code: "assistant_timeout" });
+        writeAssistantSse(res, "done", {
+          reply: "Stayblz AI took too long. Please tap Retry.",
+          unanswered: true,
+          conversationId: input.conversationId,
+        });
+        return;
+      }
       if (abort.signal.aborted) return;
       if (turn.reminder) forgetAssistantProactive(me(req).id);
+      const reply = turn.reply?.trim() ? turn.reply : "Stayblz AI couldn't finish that. Please tap Retry.";
+      if (!turn.reply?.trim()) writeAssistantSse(res, "error", { error: reply, code: "assistant_empty" });
       writeAssistantSse(res, "done", {
         ...turn,
+        reply,
         conversationId: turn.threadId ?? input.conversationId,
       });
     } catch (error) {
+      if (timedOut) {
+        writeAssistantSse(res, "error", { error: "Stayblz AI took too long. Please tap Retry.", code: "assistant_timeout" });
+        writeAssistantSse(res, "done", {
+          reply: "Stayblz AI took too long. Please tap Retry.",
+          unanswered: true,
+          conversationId: null,
+        });
+        return;
+      }
       if (isAssistantStreamAborted(error) || abort.signal.aborted) return;
       writeAssistantSse(res, "error", streamErrorPayload(error));
+      if (!(error instanceof BillingError)) {
+        writeAssistantSse(res, "done", {
+          reply: "Stayblz assistant isn't ready yet.",
+          unanswered: true,
+          conversationId: null,
+        });
+      }
     } finally {
+      clearTimeout(deadline);
       stopWatching();
       endAssistantSse(res);
     }
