@@ -210,7 +210,21 @@ export function groundedAccountAnswer(message: string, context: AssistantAccount
   };
 }
 
-export function fallbackAssistantReply(message: string, context: AssistantAccountContext) {
+export const ASSISTANT_RETRY_REPLY = "I couldn't reach the AI service just now—please tap Retry in a moment.";
+
+export function formatAssistantText(value: string, max = 4000) {
+  return String(value ?? "")
+    .replace(/\r\n/g, "\n")
+    .replace(/\r/g, "\n")
+    .split("\n")
+    .map((line) => line.replace(/[ \t]+$/g, ""))
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim()
+    .slice(0, max);
+}
+
+function localAssistantFallback(message: string, context: AssistantAccountContext) {
   const grounded = groundedAccountAnswer(message, context);
   if (grounded) return grounded;
   const page = pageForRoute(context.page.route);
@@ -235,10 +249,20 @@ export function fallbackAssistantReply(message: string, context: AssistantAccoun
   };
 }
 
+export function fallbackAssistantReply(_message: string, _context: AssistantAccountContext) {
+  return {
+    reply: ASSISTANT_RETRY_REPLY,
+    navigateTo: null,
+    highlight: null,
+    chips: [] as AssistantChip[],
+    unanswered: true,
+  };
+}
+
 export function sanitizeAssistantReply(reply: string, message: string, context: AssistantAccountContext) {
-  const trimmed = reply.replace(/\s+/g, " ").trim();
+  const trimmed = formatAssistantText(reply, 4000);
   if (!trimmed || isRoboticAssistantReply(trimmed)) {
-    return fallbackAssistantReply(message, context).reply;
+    return localAssistantFallback(message, context).reply;
   }
   return trimmed;
 }
@@ -247,7 +271,7 @@ function priorChatTurns(history: Array<{ role: string; body?: string; content?: 
   const turns: AssistantChatTurn[] = [];
   for (const row of history.slice(-12)) {
     const role = row.role === "assistant" ? "assistant" : row.role === "user" ? "user" : null;
-    const content = String(row.content ?? row.body ?? "").replace(/\s+/g, " ").trim().slice(0, 1500);
+    const content = formatAssistantText(String(row.content ?? row.body ?? ""), 1500);
     if (!role || !content) continue;
     turns.push({ role, content });
   }

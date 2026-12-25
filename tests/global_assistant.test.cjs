@@ -21,6 +21,7 @@ const contextLib = require("../dist/lib/globalAssistantContext");
 const knowledge = require("../dist/lib/globalAssistantKnowledge");
 const memory = require("../dist/lib/globalAssistantMemory");
 const streamLib = require("../dist/lib/globalAssistantStream");
+const assistant = require("../dist/lib/globalAssistant");
 
 const ann = "a1111111-1111-4111-8111-111111111111";
 const ben = "b2222222-2222-4222-8222-222222222222";
@@ -251,6 +252,103 @@ function isoDayFromNow(days) {
 function tomorrowUtcDay() {
   return isoDayFromNow(1);
 }
+
+function assistantContext() {
+  return {
+    userId: ann,
+    firstName: "Ann",
+    lastName: "Archer",
+    displayName: "Ann Archer",
+    racingRole: "owner",
+    organisation: "Barn A",
+    city: null,
+    stables: [],
+    horses: [],
+    stallions: [],
+    raceWatch: [],
+    unpaidInvoiceCount: null,
+    page: { route: "/dashboard", title: "Dashboard", heading: null, horseId: null, stallionId: null, horseName: null },
+    partial: false,
+  };
+}
+
+function denverParts(due) {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/Denver",
+    weekday: "long",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).formatToParts(due);
+  const pick = (type) => parts.find((part) => part.type === type)?.value ?? "";
+  return {
+    weekday: pick("weekday"),
+    year: pick("year"),
+    month: pick("month"),
+    day: pick("day"),
+    hour: Number(pick("hour")) % 24,
+    minute: Number(pick("minute")),
+  };
+}
+
+test("modeledReply reads fenced JSON and keeps a plain-text model answer", () => {
+  const context = assistantContext();
+  const fenced = assistant.modeledReply(
+    "```json\n" + JSON.stringify({
+      reply: "Bring a lead rope.\n\n- Halter\n- Water",
+      navigateTo: "/account/horses",
+      highlight: "horses",
+      chips: [],
+      unanswered: false,
+    }) + "\n```",
+    "What should I pack?",
+    context,
+  );
+  assert.ok(fenced);
+  assert.match(fenced.reply, /Bring a lead rope/);
+  assert.match(fenced.reply, /\n\n- Halter\n- Water/);
+  assert.equal(fenced.navigateTo, "/account/horses");
+
+  const plain = assistant.modeledReply("California is west of New Mexico.", "Where is California?", context);
+  assert.ok(plain);
+  assert.equal(plain.reply, "California is west of New Mexico.");
+  assert.equal(plain.navigateTo, null);
+});
+
+test("sanitizeAssistantReply keeps paragraph breaks and bullet lists", () => {
+  const cleaned = prompt.sanitizeAssistantReply(
+    "Pack these:\r\n\r\n- Halter  \r\n- Water\r\n\r\n\r\nThen leave.",
+    "What should I pack?",
+    assistantContext(),
+  );
+  assert.equal(cleaned, "Pack these:\n\n- Halter\n- Water\n\nThen leave.");
+});
+
+test("fallbackAssistantReply does not navigate and asks the member to retry", () => {
+  const fallback = prompt.fallbackAssistantReply("How far is it from California to New Mexico?", assistantContext());
+  assert.equal(fallback.navigateTo, null);
+  assert.equal(fallback.reply, "I couldn't reach the AI service just now—please tap Retry in a moment.");
+  assert.doesNotMatch(fallback.reply, /I can help with everyday questions and with Stayblz/);
+});
+
+test("parseReminderDueAt reads clock times in America/Denver and cleans titles", () => {
+  const now = new Date("2026-12-23T18:00:00Z");
+  const noon = reminders.parseReminderDueAt("remind me tomorrow at noon to check", now);
+  assert.deepEqual(denverParts(noon), { weekday: "Thursday", year: "2026", month: "12", day: "24", hour: 12, minute: 0 });
+
+  const three = reminders.parseReminderDueAt("remind me tomorrow at 3pm to check", now);
+  assert.deepEqual(denverParts(three), { weekday: "Thursday", year: "2026", month: "12", day: "24", hour: 15, minute: 0 });
+
+  const friday = reminders.parseReminderDueAt("remind me Friday at 7:30 am to call the vet", now);
+  assert.deepEqual(denverParts(friday), { weekday: "Friday", year: "2026", month: "12", day: "25", hour: 7, minute: 30 });
+
+  assert.equal(reminders.reminderTitle("Check tomorrow at noon"), "Check");
+  assert.equal(reminders.reminderTitle("remind me Friday at 7:30 am to call the vet"), "call the vet");
+  assert.equal(reminders.reminderTimeSpecified("remind me tomorrow at noon"), true);
+});
 
 test("race-run asks extract the horse and never invent a due date", () => {
   assert.equal(reminders.extractHorseNameFromRaceAsk("Remind me when Kiss n rose runs"), "Kiss n rose");
