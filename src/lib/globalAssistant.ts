@@ -3,12 +3,16 @@
  * feedback. Barn Office billing intents reuse Anna. Missing tables degrade
  * instead of throwing. Beta routes are free for signed-in members.
  */
+import { randomUUID } from "node:crypto";
 import { supabase } from "./supabase";
 import { schemaMissing, warnOnce } from "./schemaGap";
 import { forgetUserPrefix, rememberUser } from "./userCache";
 import { APP_ZONE } from "./appTime";
 import { BillingError } from "./billing/errors";
-import { aiConnection, visionModelFor } from "./stayblzAiEngine";
+import { aiConnection, assistantChatConfigured, assistantQuestionNeedsWebSearch, geminiAssistantConnection, visionModelFor } from "./stayblzAiEngine";
+import { callGeminiAssistant } from "./stayblzAiGeminiChat";
+import { assistantNowFacts, groundedDirectoryReply, groundedWeekendStakesReply, loadLiveStayblzFacts, parseStallionAsk, type LiveStayblzFacts } from "./globalAssistantGrounding";
+import { searchPublicAssistantContext } from "./stayblzAiSearch";
 import {
   cancelCustomerAction,
   confirmCustomerAction,
@@ -54,13 +58,14 @@ import {
   globalAssistantModelMessages,
   groundedAccountAnswer,
   isSpokenAssistantTurn,
+  assistantUserTurnText,
   modelUserPayload,
   sanitizeAssistantReply,
   spokenAssistantText,
   type AssistantReplyMode,
 } from "./globalAssistantPrompt";
 import { normalizeAssistantSpeech } from "./globalAssistantVoice";
-import { expertAssistantAnswer } from "./globalAssistantKnowledge";
+import { expertAssistantAnswer, isSubstantiveAssistantAsk } from "./globalAssistantKnowledge";
 import {
   assistantConversationId,
   historyFromStoredTurns,
@@ -120,6 +125,30 @@ export type GlobalChatTurn = {
   beta: true;
   unanswered: boolean;
 };
+
+type PendingReminder = {
+  id: string;
+  userId: string;
+  title: string;
+  body: string;
+  dueAt: string;
+  entityType: ReminderEntity;
+  actionRoute: string | null;
+  expiresAt: number;
+};
+
+const pendingReminders = new Map<string, PendingReminder>();
+const REMINDER_PENDING_MS = 30 * 60_000;
+
+function prunePendingReminders(now = Date.now()) {
+  for (const [id, row] of pendingReminders) {
+    if (row.expiresAt <= now) pendingReminders.delete(id);
+  }
+}
+
+export function resetAssistantReminderPendingForTests() {
+  pendingReminders.clear();
+}
 
 const ENTITY_TYPES = new Set<ReminderEntity>(["invoice", "owner", "horse", "nomination", "race", "general"]);
 const STATUSES = new Set<ReminderStatus>(["open", "completed", "snoozed", "dismissed"]);
@@ -626,6 +655,11 @@ async function callGlobalModelOnce(input: {
   liveVision?: boolean;
   voiceMode?: boolean;
   model?: string;
+  liveStayblzFacts?: unknown;
+  webSearchNotes?: string | null;
+  now?: unknown;
+  gemini?: boolean;
+  search?: boolean;
 }): Promise<{ reply: ReturnType<typeof modeledReply>; failure: ModelCallFailure | null; emitted: boolean }> {
   const streaming = !!input.stream?.onDelta;
   const spokenTurn = isSpokenAssistantTurn(input);
@@ -636,11 +670,11 @@ async function callGlobalModelOnce(input: {
   const timer = setTimeout(() => {
     timedOut = true;
     controller.abort();
-  }, streaming ? 32_000 : 25_000);
+  }, streaming ? 22_000 : 20_000);
   const onParentAbort = () => controller.abort();
   input.stream?.signal?.addEventListener("abort", onParentAbort, { once: true });
   let emitted = false;
-  const payload = modelUserPayload({
+  const payloadInput = {
     message: input.message,
     spoken: input.spoken,
     route: input.route,
@@ -651,12 +685,57 @@ async function callGlobalModelOnce(input: {
     liveVision: input.liveVision,
     voiceMode: input.voiceMode,
     attachmentCount: attachments.length,
-  });
+    liveStayblzFacts: input.liveStayblzFacts,
+    webSearchNotes: input.webSearchNotes,
+    now: input.now,
+  };
   const userText = attachments.length
-    ? `${JSON.stringify(payload)}\nThe member attached ${attachments.length} photo${attachments.length === 1 ? "" : "s"}. Describe what you can see and answer the question.`
-    : JSON.stringify(payload);
+    ? `${assistantUserTurnText(payloadInput)}\nThe member attached ${attachments.length} photo${attachments.length === 1 ? "" : "s"}. Describe what you can see and answer the question.`
+    : assistantUserTurnText(payloadInput);
+  const messages = globalAssistantModelMessages({
+    ...payloadInput,
+    userContent: multimodalUserContent(userText, attachments),
+  });
   try {
     throwIfAborted(input.stream?.signal);
+    if (input.gemini) {
+      let seen = "";
+      const gemini = await callGeminiAssistant({
+        messages,
+        attachments,
+        spoken: spokenTurn,
+        stream: streaming,
+        search: input.search === true,
+        message: input.message,
+        userId: input.context.userId,
+        liveVision: input.liveVision,
+        signal: controller.signal,
+        onDeltaContent: streaming
+          ? (full) => {
+              const next = nextReplyDelta(full, seen);
+              seen = next.emitted;
+              if (next.delta) {
+                emitted = true;
+                input.stream?.onDelta?.(next.delta);
+              }
+            }
+          : undefined,
+      });
+      if (!gemini.ok) {
+        return {
+          reply: null,
+          failure: {
+            errorType: gemini.status ? "non-2xx" : "empty",
+            status: gemini.status,
+            retryable: gemini.retryable,
+          },
+          emitted,
+        };
+      }
+      const modeled = modeledReply(gemini.raw, input.spoken, input.context, mode);
+      if (!modeled) return { reply: null, failure: { errorType: "empty", retryable: false }, emitted };
+      return { reply: modeled, failure: null, emitted };
+    }
     const response = await fetch(`${input.connection.baseUrl}/chat/completions`, {
       method: "POST",
       signal: controller.signal,
@@ -668,22 +747,10 @@ async function callGlobalModelOnce(input: {
       body: JSON.stringify({
         model: input.model ?? input.connection.model,
         temperature: spokenTurn ? 0.3 : 0.4,
-        max_tokens: spokenTurn ? 320 : 2800,
+        max_tokens: spokenTurn ? 320 : 4096,
         response_format: { type: "json_object" },
         ...(streaming ? { stream: true } : {}),
-        messages: globalAssistantModelMessages({
-          message: input.message,
-          spoken: input.spoken,
-          route: input.route,
-          pageContext: input.pageContext,
-          history: input.history,
-          knowledge: input.knowledge,
-          context: input.context,
-          liveVision: input.liveVision,
-          voiceMode: input.voiceMode,
-          attachmentCount: attachments.length,
-          userContent: multimodalUserContent(userText, attachments),
-        }),
+        messages,
       }),
     });
     if (!response.ok) {
@@ -748,34 +815,72 @@ async function callGlobalModel(input: {
   attachments?: AssistantImageAttachment[];
   liveVision?: boolean;
   voiceMode?: boolean;
+  liveStayblzFacts?: unknown;
+  webSearchNotes?: string | null;
+  now?: unknown;
 }) {
   if (process.env.NODE_ENV === "test" && process.env.GLOBAL_ASSISTANT_AI_IN_TESTS !== "1") return null;
-  const connection = aiConnection();
+  const gemini = geminiAssistantConnection();
+  const connection = aiConnection() ?? (gemini ? { apiKey: gemini.apiKey, baseUrl: `https://${gemini.host}`, model: gemini.model, source: "stayblz" as const } : null);
   if (!connection) {
     console.warn("[global-assistant] model empty host=none model=none");
     return null;
   }
-  const host = providerHostname(connection.baseUrl);
+  const host = gemini ? gemini.host : providerHostname(connection.baseUrl);
   const attachments = input.attachments ?? [];
-  const visionModel = attachments.length ? visionModelFor(connection) : connection.model;
-  const first = await callGlobalModelOnce({ ...input, connection, model: visionModel });
+  const visionModel = gemini ? gemini.model : attachments.length ? visionModelFor(connection) : connection.model;
+  const search = assistantQuestionNeedsWebSearch(input.message);
+  const first = await callGlobalModelOnce({ ...input, connection, model: visionModel, gemini: !!gemini, search });
   if (first.reply) return first.reply;
   if (first.failure) logModelFailure("warn", first.failure, host, visionModel);
-  if (attachments.length && first.failure?.errorType === "non-2xx" && visionModel !== connection.model) {
+  if (!gemini && attachments.length && first.failure?.errorType === "non-2xx" && visionModel !== connection.model) {
     console.warn(`[global-assistant] vision model rejected host=${host} model=${visionModel} status=${first.failure.status ?? "none"}`);
-    const fallback = await callGlobalModelOnce({ ...input, connection, model: connection.model });
+    const fallback = await callGlobalModelOnce({ ...input, connection, model: connection.model, search });
     if (fallback.reply) return fallback.reply;
     if (fallback.failure) logModelFailure("error", fallback.failure, host, connection.model);
     return null;
   }
-  if (first.failure?.retryable && !first.emitted) {
-    const second = await callGlobalModelOnce({ ...input, connection, model: visionModel });
+  if (first.failure?.retryable && !first.emitted && !input.stream) {
+    const second = await callGlobalModelOnce({ ...input, connection, model: visionModel, gemini: !!gemini, search });
     if (second.reply) return second.reply;
     if (second.failure) logModelFailure("error", second.failure, host, visionModel);
     return null;
   }
   if (first.failure) logModelFailure("error", first.failure, host, visionModel);
   return null;
+}
+
+function assistantModelReady() {
+  if (process.env.NODE_ENV === "test" && process.env.GLOBAL_ASSISTANT_AI_IN_TESTS !== "1") return false;
+  return assistantChatConfigured();
+}
+
+function relevantAssistantChips(message: string, chips: AssistantChip[]) {
+  const hay = message.toLowerCase();
+  return chips.filter((chip) => {
+    const path = chip.navigateTo;
+    if (path.startsWith("/stallions")) return /\bstallion|stud fee|sire|mating|directory\b/.test(hay);
+    if (path.startsWith("/claim-game")) return /\bclaim/.test(hay);
+    if (path.startsWith("/stayblz-data") || path.startsWith("/my-racing")) return /\b(race|stakes|entry|entries|weekend|runs?)\b/.test(hay);
+    if (path.startsWith("/account/horses") || path.startsWith("/horses") || path.startsWith("/community/horses")) return /\bhorse|mare|registration|equibase\b/.test(hay);
+    if (path.startsWith("/workspace/billing")) return /\b(barn|invoice|bill|client|anna)\b/.test(hay);
+    return true;
+  }).slice(0, 4);
+}
+
+function reinforceGroundedReply(reply: string, message: string, facts: LiveStayblzFacts, todayLabel: string) {
+  let next = reply;
+  if (parseStallionAsk(message).directory && facts.stallions.length) {
+    const named = facts.stallions.some((row) => next.toLowerCase().includes(String(row.name ?? "").toLowerCase()));
+    const extra = groundedDirectoryReply(facts);
+    if (!named && extra) next = `${next}\n\n${extra}`.trim();
+  }
+  if (/\bstakes|weekend\b/i.test(message) && facts.weekendStakes.length) {
+    const named = facts.weekendStakes.some((row) => next.toLowerCase().includes(String(row.raceName ?? "").toLowerCase()) && String(row.raceName ?? ""));
+    const extra = groundedWeekendStakesReply(facts, todayLabel);
+    if (!named && extra) next = `${next}\n\n${extra}`.trim();
+  }
+  return next;
 }
 
 async function annaTurn(input: {
@@ -899,7 +1004,10 @@ export async function runGlobalChat(input: {
   const stream = input.stream;
   throwIfAborted(stream?.signal);
   stream?.onStatus?.({ phase: "thinking" });
-  const ready = await globalAssistantTablesReady();
+  const [ready, member] = await Promise.all([
+    globalAssistantTablesReady(),
+    membership(input.user.id, input.stableId ?? null),
+  ]);
   throwIfAborted(stream?.signal);
   const clientConversationId = assistantConversationId(input.conversationId ?? input.threadId ?? null);
   const clientSentId = !!clientConversationId;
@@ -913,8 +1021,7 @@ export async function runGlobalChat(input: {
     message,
   });
   const followUp = history.length > 0 && isAssistantFollowUp(spoken);
-  const threadId = await ensureThread(input.user.id, input.threadId ?? null, route, ready);
-  const member = await membership(input.user.id, input.stableId ?? null);
+  const threadReady = ensureThread(input.user.id, input.threadId ?? null, route, ready);
   const page = pageForRoute(route);
 
   let reply = "";
@@ -997,26 +1104,32 @@ export async function runGlobalChat(input: {
     } else {
       const due = parseReminderDueAt(spoken);
       const entity = reminderEntity(message);
-      const created = await createReminderRow(input.user.id, {
+      const when = formatReminderWhen(due);
+      const labeled = specified ? when : "tomorrow at 9:00 AM (change anytime)";
+      prunePendingReminders();
+      const pendingId = randomUUID();
+      pendingReminders.set(pendingId, {
+        id: pendingId,
+        userId: input.user.id,
         title,
         body: message,
         dueAt: due.toISOString(),
         entityType: entity.entityType,
         actionRoute: entity.actionRoute,
+        expiresAt: Date.now() + REMINDER_PENDING_MS,
       });
-      reminder = created.reminder;
-      migrationPending = created.migrationPending || migrationPending;
-      const when = formatReminderWhen(due);
-      const labeled = specified ? when : "tomorrow at 9:00 AM (change anytime)";
-      reply = created.reminder
-        ? specified
-          ? `I'll remind you ${when} to ${title}.`
-          : `I'll remind you ${labeled} to ${title}.`
-        : specified
-          ? `Reminders are almost ready on this account—in the meantime, ${title} (${when}).`
-          : `Reminders are almost ready on this account—in the meantime, I can note ${title} for ${labeled}.`;
+      pendingAction = {
+        id: pendingId,
+        kind: "create_reminder",
+        title: "Save this reminder?",
+        summary: `${title} · ${labeled}`,
+        confirmLabel: "Save reminder",
+      };
+      reply = `I can remind you ${labeled} to ${title}. Confirm the card to save it.`;
       navigateTo = entity.actionRoute;
       highlight = entity.entityType === "general" ? page.highlight : entity.entityType;
+      chips = [];
+      facts = { pendingReminder: { title, dueAt: due.toISOString() } };
       unanswered = false;
     }
   } else if (!followUp && !attachments.length) {
@@ -1061,7 +1174,7 @@ export async function runGlobalChat(input: {
     }
   }
 
-  if (!reply && !followUp && !attachments.length && !liveVision) {
+  if (!reply && !followUp && !attachments.length && !liveVision && !assistantModelReady()) {
     const walk = walkthroughFor(route, spoken);
     if (walk) {
       reply = walk.reply;
@@ -1071,7 +1184,7 @@ export async function runGlobalChat(input: {
     }
   }
 
-  if (!reply && !followUp && !attachments.length && !liveVision) {
+  if (!reply && !followUp && !attachments.length && !liveVision && !assistantModelReady()) {
     const dest = destinationFromMessage(spoken);
     if (dest) {
       reply = `Opening ${dest.title}.`;
@@ -1083,7 +1196,7 @@ export async function runGlobalChat(input: {
   if (!reply) {
     stream?.onStatus?.({ phase: "searching", kind: "account" });
     throwIfAborted(stream?.signal);
-    const context = await loadAssistantAccountContext(input.user, route, input.pageContext);
+    const context = await loadAssistantAccountContext(input.user, route, input.pageContext, member?.stableId ?? input.stableId ?? null);
     const grounded = followUp || attachments.length ? null : groundedAccountAnswer(spoken, context);
     if (grounded) {
       reply = grounded.reply;
@@ -1095,7 +1208,7 @@ export async function runGlobalChat(input: {
         horses: context.horses.map((horse) => ({ name: horse.name, registrationNumber: horse.registrationNumber, registry: horse.registry })),
         stallions: context.stallions.map((stallion) => ({ name: stallion.name, registration: stallion.registration, registry: stallion.registry })),
       };
-    } else if (!followUp && !attachments.length) {
+    } else if (!followUp && !attachments.length && !assistantModelReady() && !isSubstantiveAssistantAsk(spoken)) {
       const expert = expertAssistantAnswer(spoken, route);
       if (expert) {
         reply = expert.reply;
@@ -1108,7 +1221,25 @@ export async function runGlobalChat(input: {
     if (!reply) {
       if (ready) stream?.onStatus?.({ phase: "searching", kind: "knowledge" });
       throwIfAborted(stream?.signal);
-      const knowledge = ready ? await loadApprovedKnowledge(route, spoken) : [];
+      const now = assistantNowFacts();
+      const prework = Promise.all([
+        ready ? loadApprovedKnowledge(route, spoken) : Promise.resolve([] as { title: string; body: string }[]),
+        loadLiveStayblzFacts({
+          userId: input.user.id,
+          message: spoken,
+          context,
+          stableId: member?.stableId ?? input.stableId ?? null,
+          route,
+        }),
+        searchPublicAssistantContext(spoken),
+      ]);
+      const emptyFacts = { horses: [], stallions: [], races: [], weekendStakes: [], claimGame: [], barn: null };
+      const [knowledge, liveStayblzFacts, webSearchNotes] = await Promise.race([
+        prework,
+        new Promise<[ { title: string; body: string }[], typeof emptyFacts, string | null]>((resolve) => {
+          setTimeout(() => resolve([[], emptyFacts, null]), 2500);
+        }),
+      ]);
       const modeled = await callGlobalModel({
         message,
         spoken,
@@ -1120,6 +1251,9 @@ export async function runGlobalChat(input: {
         attachments,
         liveVision,
         voiceMode,
+        liveStayblzFacts,
+        webSearchNotes,
+        now,
         stream: stream
           ? {
               signal: stream.signal,
@@ -1131,11 +1265,24 @@ export async function runGlobalChat(input: {
         reply = modeled.reply;
         navigateTo = modeled.navigateTo;
         highlight = modeled.highlight;
-        chips = modeled.chips.length ? modeled.chips : chips;
+        chips = relevantAssistantChips(spoken, modeled.chips);
         unanswered = modeled.unanswered;
+        reply = reinforceGroundedReply(reply, spoken, liveStayblzFacts, now.label);
       } else {
+        const directory = parseStallionAsk(spoken).directory ? groundedDirectoryReply(liveStayblzFacts) : null;
+        const stakes = /\bstakes|weekend\b/i.test(spoken) ? groundedWeekendStakesReply(liveStayblzFacts, now.label) : null;
         const known = knowledge[0];
-        if (known) {
+        if (directory) {
+          reply = directory;
+          navigateTo = "/stallions";
+          highlight = "stallions";
+          chips = [{ label: "Open Stallions", navigateTo: "/stallions", highlight: "stallions" }];
+        } else if (stakes) {
+          reply = stakes;
+          navigateTo = "/stayblz-data";
+          highlight = "stayblz-data";
+          chips = [{ label: "Open Stayblz Data", navigateTo: "/stayblz-data", highlight: "stayblz-data" }];
+        } else if (known) {
           reply = sanitizeAssistantReply(known.body, spoken, context, replyMode);
         } else {
           const fallback = fallbackAssistantReply(spoken, context);
@@ -1156,8 +1303,14 @@ export async function runGlobalChat(input: {
     highlight = null;
     chips = [];
   }
+  if (!reply) {
+    const fallback = fallbackAssistantReply(spoken, await loadAssistantAccountContext(input.user, route, input.pageContext, member?.stableId ?? input.stableId ?? null));
+    reply = fallback.reply;
+    unanswered = true;
+  }
   if (reply && !emittedDelta) emitDelta(reply);
 
+  const threadId = await threadReady;
   const saved = await saveTurn({
     ready,
     threadId,
@@ -1291,12 +1444,46 @@ export async function reviewKnowledge(adminId: string, id: string, body: Record<
   return { entry: saved.data, migrationPending: false };
 }
 
+async function confirmPendingReminder(user: User, actionId: string) {
+  prunePendingReminders();
+  const row = pendingReminders.get(actionId);
+  if (!row || row.userId !== user.id) return null;
+  pendingReminders.delete(actionId);
+  const created = await createReminderRow(user.id, {
+    title: row.title,
+    body: row.body,
+    dueAt: row.dueAt,
+    entityType: row.entityType,
+    actionRoute: row.actionRoute,
+  });
+  if (!created.reminder) {
+    pendingReminders.set(actionId, { ...row, expiresAt: Date.now() + REMINDER_PENDING_MS });
+    throw new BillingError(503, "reminders_unavailable", "Reminders aren't ready on this account yet.");
+  }
+  return {
+    ok: true,
+    kind: "create_reminder",
+    reply: `Saved. I'll remind you ${formatReminderWhen(new Date(created.reminder.dueAt))} to ${created.reminder.title}.`,
+    reminder: created.reminder,
+  };
+}
+
+function cancelPendingReminder(user: User, actionId: string) {
+  prunePendingReminders();
+  const row = pendingReminders.get(actionId);
+  if (!row || row.userId !== user.id) return null;
+  pendingReminders.delete(actionId);
+  return { ok: true, cancelled: true, kind: "create_reminder" };
+}
+
 export async function confirmGlobalAssistantAction(
   user: User,
   actionId: string,
   stableId: string | null,
   meta: { ip: string | null; userAgent: string | null },
 ) {
+  const reminder = await confirmPendingReminder(user, actionId);
+  if (reminder) return reminder;
   const customer = await confirmCustomerAction(user, actionId);
   if (customer) return customer;
   if (!stableId) throw new BillingError(403, "stable_required", "Choose a stable you belong to.");
@@ -1304,6 +1491,8 @@ export async function confirmGlobalAssistantAction(
 }
 
 export async function cancelGlobalAssistantAction(user: User, actionId: string, stableId: string | null) {
+  const reminder = cancelPendingReminder(user, actionId);
+  if (reminder) return reminder;
   const customer = await cancelCustomerAction(user, actionId);
   if (customer) return customer;
   if (!stableId) throw new BillingError(403, "stable_required", "Choose a stable you belong to.");

@@ -39,6 +39,7 @@ import { startGlobalAssistantLearning } from './lib/globalAssistantLearn';
 import { startHipAnalysisPrewarm } from './lib/hipAnalysisPrewarm';
 import { startHorseCareerPrefetch } from './lib/horseCareerPrefetch';
 import { startChallengeSchedule } from './lib/challenge/sync';
+import { startReproReminders } from './lib/reproReminders';
 import { relayConfigured } from './lib/paddock';
 import { deliveryReadiness } from './lib/deliveryReadiness';
 
@@ -113,4 +114,5 @@ app.listen(port, '0.0.0.0', () => {
   if (startHipAnalysisPrewarm()) console.log('Keeneland January hip analysis cache warm on.');
   if (startHorseCareerPrefetch()) console.log('Horse career prefetch on.');
   if (startChallengeSchedule()) console.log('Challenge standings refresh on (Stayblz race results).');
+  if (startReproReminders()) console.log('Reproduction reminders on.');
 });

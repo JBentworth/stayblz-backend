@@ -1,4 +1,4 @@
-import { aiConnection } from "./stayblzAiEngine";
+import { aiConnection, assistantQuestionNeedsWebSearch, assistantWebSearchEnabled, geminiAssistantConnection } from "./stayblzAiEngine";
 
 /**
  * Optional public web search for a race briefing.
@@ -104,6 +104,48 @@ function outputText(body: Record<string, unknown>) {
     }
   }
   return parts.join(" ").trim();
+}
+
+/** Short public web notes for Stayblz AI chat. Gemini chat uses native Google Search instead. */
+export async function searchPublicAssistantContext(message: string): Promise<string | null> {
+  if (geminiAssistantConnection()) return null;
+  if (!assistantWebSearchEnabled() || !assistantQuestionNeedsWebSearch(message)) return null;
+  if (!webSearchEnabled() && (process.env.STAYBLZ_AI_WEB_SEARCH ?? "").trim().toLowerCase() !== "on") return null;
+  const connection = aiConnection();
+  if (!connection) return null;
+  const prompt = [
+    `Find current public facts that help answer this Stayblz member question: ${message.slice(0, 500)}`,
+    "Use today's date and the current racing or breeding season. Prefer this weekend's actual stakes card over a generic summer-track example.",
+    "If a stallion's stud fee is asked, return the current advertised season fee and name the year.",
+    "Do not use equibase.com. Do not bypass a login, captcha, or robots restriction.",
+    "Return a short factual note. Leave out anything you did not find on a public page.",
+  ].join(" ");
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), SEARCH_TIMEOUT_MS);
+  try {
+    const response = await fetch(`${connection.baseUrl}/responses`, {
+      method: "POST",
+      signal: controller.signal,
+      headers: {
+        Authorization: `Bearer ${connection.apiKey}`,
+        "Content-Type": "application/json",
+        "User-Agent": "StayblzAI/1.0",
+      },
+      body: JSON.stringify({
+        model: connection.model,
+        input: prompt,
+        tools: [{ type: "web_search", filters: { excluded_domains: BLOCKED } }],
+      }),
+    });
+    if (!response.ok) return null;
+    const body = (await response.json()) as Record<string, unknown>;
+    const notes = cleanNotes(outputText(body));
+    return notes || null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export async function searchPublicRaceContext(input: {

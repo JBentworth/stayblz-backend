@@ -91,6 +91,7 @@ import { relayState } from "./lib/paddock";
 import { measureRequests, serverSpeed } from "./lib/serverLoad";
 import { markHttpRequest } from "./lib/dbGate";
 import { breedingAgentQueue } from "./routes/breedingReports";
+import { reproductionPublic, reproductionStaff } from "./routes/reproduction";
 
 export const app = express();
 app.disable("x-powered-by");
@@ -183,6 +184,10 @@ app.use((req, res, next) => {
   if (req.path === "/api/ai/hip-analysis/webhook") return next();
   if (req.path === "/api/challenge/webhook") return next();
   if (req.path === "/api/alerts/sms/inbound") return next();
+  // Ultrasound stills and live-camera frames are larger than the 32 KB JSON cap. The reproduction routes
+  // read those bodies themselves after sign-in (staff) or after the share token check (public media is GET).
+  if (req.method === "POST" && /^\/api\/workspace\/reproduction\/(ai\/(analyze-ultrasound|walkthrough)|checks\/[0-9a-f-]{36}\/media)$/.test(req.path))
+    return next();
   smallJson(req, res, next);
 });
 app.use("/api", (req, res, next) => {
@@ -359,6 +364,8 @@ app.use("/api/workspace/billing/feature-consents", requireAuth, requireStable, f
 // Intuit redirects the browser here without X-Stayblz-Stable. The signed-in user and the one-time state carry the barn.
 app.get("/api/workspace/billing/quickbooks/callback", requireAuth, quickbooksCallback);
 app.use("/api/workspace/billing", requireAuth, requireStable, stableBillingRoutes);
+app.use("/api/workspace/reproduction", requireAuth, requireStable, reproductionStaff);
+app.use("/api/reproduction/share", reproductionPublic);
 app.use("/api/plaid/webhook", plaidWebhookRouter);
 app.use("/api/sms", smsWebhookRoutes);
 app.use("/api/admin/sms", requireAuth, requireRole("admin"), adminSmsRouter);

@@ -1,5 +1,5 @@
 -- Restores the previous racing_admin_days body and drops the Updates feed helper
--- and the breeding-agent queue index added by 202612300009_chunk4_read_speed.sql.
+-- and the breeding-agent queue index added by 202612310002_chunk4_read_speed.sql.
 
 begin;
 

@@ -426,6 +426,7 @@ test("picks use the same unlock gate as the board and keep the full stored scout
   assert.equal(listed.data.exactMatchCount, 2);
   assert.deepEqual(listed.data.nearMisses, []);
   assert.equal(listed.data.picks[0].horseName, "Scout Filly");
+  assert.equal(listed.data.picks[0].photo, null);
   assert.doesNotMatch(listed.data.picks[0].firstDamText, /^Dam's record/);
   assert.match(listed.data.picks[0].firstDamText, /Miz Ida won the G3 Valley View/);
   assert.equal(listed.data.picks[0].firstDamText.length > 180, true);
