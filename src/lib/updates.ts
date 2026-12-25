@@ -1,5 +1,6 @@
 import { supabase } from "./supabase";
 import { notifyEveryone } from "./notify";
+import { schemaMissing } from "./schemaGap";
 import type { UpdateInput } from "./updateInput";
 
 export { UPDATE_KINDS, UPDATE_TAGS, updateInput, slugify, type UpdateKind, type UpdateInput } from "./updateInput";
@@ -39,6 +40,54 @@ export const updateStore = {
       p_before: opts.before,
       p_limit: opts.limit,
     }),
+  /** Feed plus reaction counts in one round trip when the helper is on the database. */
+  async listWithReactions(opts: {
+    members: boolean;
+    kind: string | null;
+    query: string | null;
+    before: string | null;
+    limit: number;
+    account: string | null;
+  }) {
+    const { data, error } = await supabase.rpc("list_site_updates_with_reactions", {
+      p_members: opts.members,
+      p_kind: opts.kind,
+      p_query: opts.query,
+      p_before: opts.before,
+      p_limit: opts.limit,
+      p_account: opts.account,
+    });
+    if (!error && data && typeof data === "object") {
+      return data as {
+        updates: unknown[];
+        pinned: unknown[];
+        hasMore: boolean;
+        reactions?: Record<string, ReactionSummary>;
+      };
+    }
+    if (error && !schemaMissing(error)) {
+      throw new UpdateError("unavailable");
+    }
+    const feed = await updateStore.list(opts);
+    const updates = Array.isArray(feed?.updates) ? feed.updates : [];
+    const pinned = Array.isArray(feed?.pinned) ? feed.pinned : [];
+    const slugs = [
+      ...new Set(
+        [...updates, ...pinned]
+          .map((item) => (item && typeof item === "object" && typeof (item as { slug?: unknown }).slug === "string" ? (item as { slug: string }).slug : ""))
+          .filter(Boolean),
+      ),
+    ];
+    let reactions: Record<string, ReactionSummary> = {};
+    if (slugs.length) {
+      try {
+        reactions = (await updateStore.reactions(slugs, opts.members, opts.account)) ?? {};
+      } catch {
+        reactions = {};
+      }
+    }
+    return { ...feed, reactions };
+  },
   get: (slug: string, members: boolean) =>
     rpc<{ update: unknown; newer: unknown; older: unknown } | null>("get_site_update", {
       p_slug: slug,

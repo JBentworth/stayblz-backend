@@ -1,3 +1,9 @@
+# Chunk 4 Account, Updates, and Admin read speed
+
+Pre-merge `main` is `a74b3cc`. `GET /api/updates` loads the feed and reaction counts in one helper when `list_site_updates_with_reactions` is on the database, and still uses the previous two calls until then. Guest and signed-in feeds stay cached separately. `GET /api/alerts/prefs` and `GET /api/my-racing/preferences` reuse a 20s per-person answer and drop it on save. Admin racing, accounts, stables, care queues, and breeding-agent queues reuse a 15s read cache that writes drop. `/api/admin/accounts` loads MFA beside the directory. Admin role checks stay. Migration `migrations/202612310002_chunk4_read_speed.sql` is additive and is not applied by deploy. Pair: `migrations/202612310002_chunk4_read_speed.down.sql`. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `a74b3cc`. If the migration was applied, run the down file after the code is no longer deployed. Rollback SHA: `a74b3cc`.
+
 # Chunk 2 Challenge, shell, media, and horse-list speed
 
 Pre-merge `main` is `d2a3d2e`. Challenge public reads share one ranking load and a 20s cache. Payout ledger lookups are batched. Feature flags, assistant reminders, horse photos, Virtual Stayblz, and people-horse lists reuse short caches. Horse photos send `ETag`. No migration. pm2 stays fork mode with 1 instance.

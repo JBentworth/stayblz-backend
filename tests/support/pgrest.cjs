@@ -478,6 +478,8 @@ const MIGRATIONS = [
   "202612300009_horse_verified_photos.sql",
   // Not applied to production. Reproduction, foaling, ultrasound media, and client share tokens.
   "202612310001_reproduction.sql",
+  // Not applied to production. Updates feed helper, admin racing day counts, and the breeding-agent queue index.
+  "202612310002_chunk4_read_speed.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */
