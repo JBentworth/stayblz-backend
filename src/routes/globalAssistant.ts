@@ -3,7 +3,7 @@
  * no payment-method check and no billing_unavailable gate.
  * Mounted at /api/ai/assistant before the Stayblz AI workflow router.
  */
-import { Router, type Request, type Response } from "express";
+import express, { Router, type Request, type Response } from "express";
 import { requireAuth, requireRole, type AuthenticatedRequest } from "../middleware/auth";
 import { asyncRoute } from "../middleware/asyncRoute";
 import { authLimit } from "../middleware/authLimits";
@@ -17,8 +17,8 @@ import {
   writeAssistantSse,
 } from "../lib/globalAssistantStream";
 import {
-  cancelGlobalAnnaAction,
-  confirmGlobalAnnaAction,
+  cancelGlobalAssistantAction,
+  confirmGlobalAssistantAction,
   createReminder,
   deleteReminder,
   listKnowledge,
@@ -30,6 +30,7 @@ import {
   runGlobalChat,
   saveFeedback,
 } from "../lib/globalAssistant";
+import { ASSISTANT_CHAT_JSON_LIMIT, parseAssistantAttachments } from "../lib/globalAssistantVision";
 
 const router = Router();
 router.use(requireAuth);
@@ -37,6 +38,7 @@ router.use(requireAuth);
 const me = (req: Request) => (req as AuthenticatedRequest).user;
 const chatLimit = authLimit("global-assistant-chat", 60, 10 * 60_000, (req) => me(req)?.id ?? null);
 const writeLimit = authLimit("global-assistant-write", 40, 10 * 60_000, (req) => me(req)?.id ?? null);
+const assistantChatJson = express.json({ limit: ASSISTANT_CHAT_JSON_LIMIT });
 
 function fail(res: Response, error: unknown) {
   if (error instanceof BillingError) return res.status(error.status).json(billingErrorJson(error));
@@ -65,6 +67,9 @@ function chatRequest(req: Request) {
     history: req.body?.history,
     pageContext: req.body?.pageContext,
     stableId: stableOf(req),
+    attachments: parseAssistantAttachments(req.body?.attachments),
+    liveVision: req.body?.liveVision === true,
+    voiceMode: req.body?.voiceMode === true,
   };
 }
 
@@ -77,6 +82,7 @@ function streamErrorPayload(error: unknown) {
 router.post(
   "/chat",
   chatLimit,
+  assistantChatJson,
   asyncRoute(async (req, res) => {
     try {
       const input = chatRequest(req);
@@ -89,6 +95,9 @@ router.post(
         history: input.history,
         pageContext: input.pageContext,
         stableId: input.stableId,
+        attachments: input.attachments,
+        liveVision: input.liveVision,
+        voiceMode: input.voiceMode,
       });
       if (turn.reminder) forgetAssistantProactive(me(req).id);
       res.json(turn);
@@ -101,6 +110,7 @@ router.post(
 router.post(
   "/chat/stream",
   chatLimit,
+  assistantChatJson,
   asyncRoute(async (req, res) => {
     const abort = new AbortController();
     const stopWatching = watchAssistantClientClose(res, () => abort.abort());
@@ -116,6 +126,9 @@ router.post(
         history: input.history,
         pageContext: input.pageContext,
         stableId: input.stableId,
+        attachments: input.attachments,
+        liveVision: input.liveVision,
+        voiceMode: input.voiceMode,
         stream: {
           signal: abort.signal,
           onStatus: (status) => {
@@ -230,6 +243,24 @@ router.post(
 );
 
 router.post(
+  "/confirm",
+  chatLimit,
+  asyncRoute(async (req, res) => {
+    try {
+      const actionId = typeof req.body?.id === "string" ? req.body.id : typeof req.body?.actionId === "string" ? req.body.actionId : "";
+      if (!isUuid(actionId)) {
+        res.status(404).json({ error: "That confirm card wasn't found.", code: "not_found" });
+        return;
+      }
+      const meta = { ip: req.ip ?? null, userAgent: req.get("user-agent") ?? null };
+      res.json(await confirmGlobalAssistantAction(me(req), actionId, stableOf(req), meta));
+    } catch (error) {
+      fail(res, error);
+    }
+  }),
+);
+
+router.post(
   "/actions/:id/confirm",
   chatLimit,
   asyncRoute(async (req, res) => {
@@ -238,13 +269,8 @@ router.post(
         res.status(404).json({ error: "That confirm card wasn't found.", code: "not_found" });
         return;
       }
-      const stableId = stableOf(req);
-      if (!stableId) {
-        res.status(403).json({ error: "Choose a stable you belong to.", code: "stable_required" });
-        return;
-      }
       const meta = { ip: req.ip ?? null, userAgent: req.get("user-agent") ?? null };
-      res.json(await confirmGlobalAnnaAction(me(req), stableId, req.params.id, meta));
+      res.json(await confirmGlobalAssistantAction(me(req), req.params.id, stableOf(req), meta));
     } catch (error) {
       fail(res, error);
     }
@@ -259,12 +285,7 @@ router.post(
         res.status(404).json({ error: "That confirm card wasn't found.", code: "not_found" });
         return;
       }
-      const stableId = stableOf(req);
-      if (!stableId) {
-        res.status(403).json({ error: "Choose a stable you belong to.", code: "stable_required" });
-        return;
-      }
-      res.json(await cancelGlobalAnnaAction(me(req), stableId, req.params.id));
+      res.json(await cancelGlobalAssistantAction(me(req), req.params.id, stableOf(req)));
     } catch (error) {
       fail(res, error);
     }
