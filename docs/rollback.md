@@ -1,3 +1,9 @@
+# Chunk 2 Challenge, shell, media, and horse-list speed
+
+Pre-merge `main` is `d2a3d2e`. Challenge public reads share one ranking load and a 20s cache. Payout ledger lookups are batched. Feature flags, assistant reminders, horse photos, Virtual Stayblz, and people-horse lists reuse short caches. Horse photos send `ETag`. No migration. pm2 stays fork mode with 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `d2a3d2e`. Rollback SHA: `d2a3d2e`.
+
 # Claim Game verified exact-horse photos
 
 Pre-merge `main` is `6e07978b1c341a34cbc4aaf00783d9ae96ec71f0`. `#397` landed as `2e97e51d83168011c8f0431ec5ae96444ab656df`; `#393` then moved `main` to `6e07978`. `GET /api/claim-game/picks` serializes a stored `photo` (`url`, `credit`, `sourceUrl`, `sourceType`, `verifiedMatch`) or `null`. Photos come from one bulk stored-photo read of `horse_verified_photos`, non-private `owner_horses` covers, and `auction_hip_index.page_image_url` only when registered name and sire/dam both match. `/picks` does not call America's Best Racing, Wikimedia, or any other external photo host. A background enricher may persist verified ABR or Commons matches after the board is built. Public horse profiles also read `horse_verified_photos`. Migration `migrations/202612300009_horse_verified_photos.sql` is already applied in Supabase and is left unchanged. Pair: `migrations/202612300009_horse_verified_photos.down.sql`. pm2 stays fork mode with 1 instance.

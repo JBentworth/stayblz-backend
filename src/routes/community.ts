@@ -12,7 +12,8 @@ import { notify } from "../lib/notify";
 import { noteHorseAdded, noteProfileFollowed } from "../lib/alertTriggers";
 import { suggestIndexForOwnerHorse } from "../lib/workoutIndex";
 import { roleRank } from "../lib/accounts";
-import { forgetUserKey, rememberUser } from "../lib/userCache";
+import { forgetUserKey, forgetUserPrefix, rememberUser } from "../lib/userCache";
+import { rememberHorseMedia } from "../lib/horseMediaCache";
 import { LOCKED_COLUMNS, LinkError, bustFollowerCounts, linkColumns, resolveRacingHorse } from "../lib/formFavLink";
 import { syncLinkedHorse } from "../lib/formFavSync";
 import { latestBreedEvidence } from "../lib/breedConfirm";
@@ -104,6 +105,7 @@ router.use((req, res, next) => {
   if (!isUuid(user.id)) return void res.status(409).json({ error: "Development profiles can't use the community." });
   if (req.method !== "GET" && user.passwordSetupRequired)
     return void res.status(403).json({ error: "Complete password setup before posting or adding horses." });
+  if (req.method !== "GET" && req.method !== "HEAD") forgetUserPrefix(user.id, "people-horses:");
   next();
 });
 
@@ -468,86 +470,83 @@ router.get(
   asyncRoute(async (req, res) => {
     const viewer = me(req).id;
     const owner = req.params.id;
-    const self = viewer === owner;
-    let ctx;
-    let coOwned: Set<string>;
-    let data;
     try {
-      const [active, context, sharedIds, owned] = await Promise.all([
-        accountActive(owner),
-        ownerContext(viewer, owner),
-        coOwnedIds(viewer),
-        supabase.from("owner_horses").select(LIST_COLUMNS).eq("owner_id", owner).order("created_at", { ascending: false }).limit(500),
-      ]);
-      if (!active) return notFound(res, "That member");
-      if (owned.error) return unavailable(res, owned.error);
-      ctx = context;
-      coOwned = new Set(sharedIds);
-      data = owned.data;
+      const body = await rememberUser(viewer, `people-horses:${owner}`, () => loadPeopleHorses(viewer, owner));
+      if (!body) {
+        forgetUserKey(viewer, `people-horses:${owner}`);
+        return notFound(res, "That member");
+      }
+      res.json(body);
     } catch (err) {
       return unavailable(res, err as DbError);
     }
-    const horses = (data ?? []).filter((h) => canSeeHorse(viewer, h, ctx, coOwned.has(h.id)));
-    // My horses: the horses I co-own with other members are mine too.
-    if (self && coOwned.size) {
-      const shared = await supabase.from("owner_horses").select(LIST_COLUMNS).in("id", [...coOwned]).neq("owner_id", viewer);
-      if (shared.error) return unavailable(res, shared.error);
-      const ownerIds = [...new Set((shared.data ?? []).map((h) => h.owner_id as string))];
-      const accounts = ownerIds.length
-        ? await supabase.from("accounts").select("id,status").in("id", ownerIds)
-        : { data: [] as { id: string; status: string }[], error: null };
-      if (accounts.error) return unavailable(res, accounts.error);
-      const active = new Set((accounts.data ?? []).filter((row) => row.status === "active").map((row) => row.id));
-      horses.push(...(shared.data ?? []).filter((h) => active.has(h.owner_id)));
-      horses.sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
-    }
-    const ids = horses.map((h) => h.id);
-    let coCounts: Map<string, number>;
-    let stats;
-    let images;
-    let changes;
-    let breedEvidence;
-    try {
-      [coCounts, stats, images, changes, breedEvidence] = await Promise.all([
-        coOwnerCounts(ids),
-        loadStats(ids),
-        ids.length
-          ? supabase.from("owner_horse_images").select("horse_id").in("horse_id", ids)
-          : Promise.resolve({ data: [] as { horse_id: string }[], error: null }),
-        self && ids.length
-          ? supabase.from("owner_horse_changes").select("horse_id").in("horse_id", ids).eq("status", "pending")
-          : Promise.resolve({ data: [] as { horse_id: string }[], error: null }),
-        latestBreedEvidence(ids),
-      ]);
-    } catch (err) {
-      return unavailable(res, err as DbError);
-    }
-    if (images.error || changes.error) return unavailable(res, images.error, changes.error);
-    const counts = new Map<string, number>();
-    for (const i of images.data ?? []) counts.set(i.horse_id, (counts.get(i.horse_id) ?? 0) + 1);
-    const waiting = new Map<string, number>();
-    for (const c of changes.data ?? []) waiting.set(c.horse_id, (waiting.get(c.horse_id) ?? 0) + 1);
-    res.json({
-      horses: horses.map((h) => {
-        const role: HorseRole | null = h.owner_id === viewer ? "lead" : coOwned.has(h.id) ? "coowner" : null;
-        const mine = role !== null;
-        return {
-          ...horseView(h, stats.get(h.id), {
-            mine,
-            role,
-            coOwners: coCounts.get(h.id) ?? 0,
-            showEarnings: ctx.showEarnings,
-            imageCount: counts.get(h.id) ?? 0,
-            breedEvidence: mine ? breedEvidence.get(h.id) ?? null : null,
-          }),
-          pendingChanges: mine ? (waiting.get(h.id) ?? 0) : undefined,
-        };
-      }),
-      // Tells the page whether horses are missing because of privacy rather than because there are none.
-      restricted: !self && (data ?? []).length > horses.length,
-    });
   }),
 );
+
+async function loadPeopleHorses(viewer: string, owner: string) {
+  const self = viewer === owner;
+  const [active, context, sharedIds, owned] = await Promise.all([
+    accountActive(owner),
+    ownerContext(viewer, owner),
+    coOwnedIds(viewer),
+    supabase.from("owner_horses").select(LIST_COLUMNS).eq("owner_id", owner).order("created_at", { ascending: false }).limit(500),
+  ]);
+  if (!active) return null;
+  if (owned.error) throw owned.error;
+  const ctx = context;
+  const coOwned = new Set(sharedIds);
+  const data = owned.data;
+  const horses = (data ?? []).filter((h) => canSeeHorse(viewer, h, ctx, coOwned.has(h.id)));
+  // My horses: the horses I co-own with other members are mine too.
+  if (self && coOwned.size) {
+    const shared = await supabase.from("owner_horses").select(LIST_COLUMNS).in("id", [...coOwned]).neq("owner_id", viewer);
+    if (shared.error) throw shared.error;
+    const ownerIdsForShared = [...new Set((shared.data ?? []).map((h) => h.owner_id as string))];
+    const accounts = ownerIdsForShared.length
+      ? await supabase.from("accounts").select("id,status").in("id", ownerIdsForShared)
+      : { data: [] as { id: string; status: string }[], error: null };
+    if (accounts.error) throw accounts.error;
+    const activeOwners = new Set((accounts.data ?? []).filter((row) => row.status === "active").map((row) => row.id));
+    horses.push(...(shared.data ?? []).filter((h) => activeOwners.has(h.owner_id)));
+    horses.sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
+  }
+  const ids = horses.map((h) => h.id);
+  const [coCounts, stats, images, changes, breedEvidence] = await Promise.all([
+    coOwnerCounts(ids),
+    loadStats(ids),
+    ids.length
+      ? supabase.from("owner_horse_images").select("horse_id").in("horse_id", ids)
+      : Promise.resolve({ data: [] as { horse_id: string }[], error: null }),
+    self && ids.length
+      ? supabase.from("owner_horse_changes").select("horse_id").in("horse_id", ids).eq("status", "pending")
+      : Promise.resolve({ data: [] as { horse_id: string }[], error: null }),
+    latestBreedEvidence(ids),
+  ]);
+  if (images.error || changes.error) throw images.error ?? changes.error;
+  const counts = new Map<string, number>();
+  for (const i of images.data ?? []) counts.set(i.horse_id, (counts.get(i.horse_id) ?? 0) + 1);
+  const waiting = new Map<string, number>();
+  for (const c of changes.data ?? []) waiting.set(c.horse_id, (waiting.get(c.horse_id) ?? 0) + 1);
+  return {
+    horses: horses.map((h) => {
+      const role: HorseRole | null = h.owner_id === viewer ? "lead" : coOwned.has(h.id) ? "coowner" : null;
+      const mine = role !== null;
+      return {
+        ...horseView(h, stats.get(h.id), {
+          mine,
+          role,
+          coOwners: coCounts.get(h.id) ?? 0,
+          showEarnings: ctx.showEarnings,
+          imageCount: counts.get(h.id) ?? 0,
+          breedEvidence: mine ? breedEvidence.get(h.id) ?? null : null,
+        }),
+        pendingChanges: mine ? (waiting.get(h.id) ?? 0) : undefined,
+      };
+    }),
+    // Tells the page whether horses are missing because of privacy rather than because there are none.
+    restricted: !self && (data ?? []).length > horses.length,
+  };
+}
 
 router.get(
   "/people/:id/posts",
@@ -2504,18 +2503,23 @@ router.post(
 
 /* ============================== Photos (streamed after a visibility check) ============================== */
 
-async function sendImage(res: Response, path: string, type: string) {
+async function sendImage(req: Request, res: Response, path: string, type: string) {
   let file: Buffer;
+  let etag: string;
   try {
-    file = await communityStorage.download(path);
+    const cached = await rememberHorseMedia(path, type, () => communityStorage.download(path));
+    file = cached.body;
+    etag = cached.etag;
   } catch {
     return notFound(res, "That photo");
   }
   res.setHeader("Content-Type", IMAGE_TYPES[type] ? type : "application/octet-stream");
-  res.setHeader("Content-Length", String(file.length));
   res.setHeader("Content-Disposition", "inline");
   // Private: only this browser may cache it, briefly, so privacy changes take effect.
   res.setHeader("Cache-Control", "private, max-age=600");
+  res.setHeader("ETag", etag);
+  if (req.headers["if-none-match"] === etag) return res.status(304).end();
+  res.setHeader("Content-Length", String(file.length));
   res.end(file);
 }
 
@@ -2532,15 +2536,15 @@ async function visibleHorseMedia(req: Request, res: Response) {
   const { data: horse, error: horseError } = await supabase.from("owner_horses").select("owner_id,visibility").eq("id", image.horse_id).maybeSingle();
   if (horseError) return void unavailable(res, horseError);
   if (!horse) return void notFound(res, "That photo");
+  if (viewer === horse.owner_id) return image;
   try {
-    if (await horseAccess({ id: image.horse_id, owner_id: horse.owner_id }, viewer)) return image;
+    const access = await horseAccess({ id: image.horse_id, owner_id: horse.owner_id }, viewer);
+    if (access) return image;
+    if (!(await accountActive(horse.owner_id))) return void notFound(res, "That photo");
+    const ctx = await ownerContext(viewer, horse.owner_id);
+    if (!canSeeHorse(viewer, horse, ctx, false)) return void notFound(res, "That photo");
   } catch (err) {
     return void unavailable(res, err as DbError);
-  }
-  if (viewer !== horse.owner_id) {
-    if (!(await accountActive(horse.owner_id))) return void notFound(res, "That photo");
-    const [ctx, role] = await Promise.all([ownerContext(viewer, horse.owner_id), horseRole({ id: image.horse_id, owner_id: horse.owner_id }, viewer)]);
-    if (!canSeeHorse(viewer, horse, ctx, role === "coowner")) return void notFound(res, "That photo");
   }
   return image;
 }
@@ -2551,7 +2555,7 @@ router.get(
   asyncRoute(async (req, res) => {
     const image = await visibleHorseMedia(req, res);
     if (!image) return;
-    if (image.kind !== "video") return sendImage(res, image.path, image.content_type);
+    if (image.kind !== "video") return sendImage(req, res, image.path, image.content_type);
     const range = typeof req.headers.range === "string" ? req.headers.range : undefined;
     let file;
     try {
@@ -2586,7 +2590,7 @@ router.get(
     const image = await visibleHorseMedia(req, res);
     if (!image) return;
     if (image.kind !== "video" || !image.poster_path) return notFound(res, "That picture");
-    await sendImage(res, image.poster_path, "image/jpeg");
+    await sendImage(req, res, image.poster_path, "image/jpeg");
   }),
 );
 
@@ -2609,7 +2613,7 @@ router.get(
       if (post === undefined) return unavailable(res);
       if (!post) return notFound(res, "That photo");
     }
-    await sendImage(res, image.path, image.content_type);
+    await sendImage(req, res, image.path, image.content_type);
   }),
 );
 

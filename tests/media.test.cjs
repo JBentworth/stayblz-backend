@@ -190,6 +190,12 @@ test("horse photos: saved in R2 under stayblz/community/, shown to members, remo
   assert.equal(seen.status, 200);
   assert.deepEqual(seen.buffer, JPEG);
   assert.equal(seen.headers.get("content-type"), "image/jpeg");
+  assert.match(String(seen.headers.get("etag") || ""), /^"[0-9a-f]{40}"$/);
+  assert.equal(seen.headers.get("cache-control"), "private, max-age=600");
+  const cached = await fetch(origin + `/api/community/media/horse/${up.data.image.id}`, {
+    headers: { Authorization: "Bearer " + tokens[viewer], "if-none-match": seen.headers.get("etag") },
+  });
+  assert.equal(cached.status, 304);
 
   // Private horse: other members get 404, the owner still sees it.
   await call(`/api/community/horses/${id}`, { as: owner, method: "PATCH", json: { name: "Storage Star", breed: "Thoroughbred", visibility: "private" } });
