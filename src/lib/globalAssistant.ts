@@ -13,6 +13,7 @@ import {
   cancelCustomerAction,
   confirmCustomerAction,
   customerActionPayload,
+  isAdviceOrOpenAsk,
   runCustomerActionTurn,
 } from "./globalAssistantActions";
 import {
@@ -25,6 +26,7 @@ import { runAssistantTurn, confirmAssistantAction, cancelAssistantAction, type P
 import { ownerAnnaTurn, clientsForOwner } from "./ownerAnna";
 import { findAnnaArticle, annaHelpCatalog } from "./annaKnowledge";
 import {
+  askedToNavigate,
   destinationFromMessage,
   isBarnOfficeRoute,
   normalizeRoute,
@@ -95,6 +97,12 @@ export type AssistantReminder = {
   snoozedUntil: string | null;
 };
 
+export type AssistantChoice = {
+  label: string;
+  prompt: string;
+  barnId: string;
+};
+
 export type GlobalChatTurn = {
   threadId: string | null;
   messageId: string | null;
@@ -104,6 +112,7 @@ export type GlobalChatTurn = {
   navigateTo: string | null;
   highlight: string | null;
   chips: AssistantChip[];
+  choices: AssistantChoice[];
   pendingAction: PendingCard | null;
   facts: Record<string, unknown> | null;
   reminder: AssistantReminder | null;
@@ -195,6 +204,9 @@ async function ownedStableIds(userId: string) {
 }
 
 function billingIntent(message: string, route: string) {
+  if (isAdviceOrOpenAsk(message) && !/\b(anna|barn office|who owes|invoice|bill owners|receivable|payout|stripe setup|bill all)\b/i.test(message)) {
+    return false;
+  }
   if (isBarnOfficeRoute(route)) return true;
   if (/\b(how do i|how can i|how to|where do i|what is|what's|whats|explain)\b/i.test(message) && !/\banna\b/i.test(message)) {
     return false;
@@ -909,7 +921,8 @@ export async function runGlobalChat(input: {
   let speaker: "Stayblz" | "Anna" = "Stayblz";
   let navigateTo: string | null = null;
   let highlight: string | null = null;
-  let chips: AssistantChip[] = page.chips;
+  let chips: AssistantChip[] = [];
+  let choices: AssistantChoice[] = [];
   let pendingAction: PendingCard | null = null;
   let facts: Record<string, unknown> | null = null;
   let reminder: AssistantReminder | null = null;
@@ -1018,6 +1031,7 @@ export async function runGlobalChat(input: {
       navigateTo = action.navigateTo;
       highlight = action.highlight;
       chips = action.chips.length ? action.chips : chips;
+      choices = action.choices ?? [];
       pendingAction = action.pendingAction;
       facts = action.facts;
       reminder = action.reminder;
@@ -1137,6 +1151,11 @@ export async function runGlobalChat(input: {
 
   throwIfAborted(stream?.signal);
   if (reply && isSpokenAssistantTurn(replyMode)) reply = spokenAssistantText(reply) || reply;
+  if (!askedToNavigate(spoken) && !askedToNavigate(message)) {
+    navigateTo = null;
+    highlight = null;
+    chips = [];
+  }
   if (reply && !emittedDelta) emitDelta(reply);
 
   const saved = await saveTurn({
@@ -1146,7 +1165,15 @@ export async function runGlobalChat(input: {
     route,
     userBody: message,
     reply,
-    payload: { navigateTo, highlight, chips, pendingAction, speaker, customerAction: customerActionPayload(facts) },
+    payload: {
+      navigateTo,
+      highlight,
+      chips,
+      choices,
+      pendingAction: pendingAction ? { ...pendingAction, status: "pending" } : null,
+      speaker,
+      customerAction: customerActionPayload(facts),
+    },
     unanswered,
   });
 
@@ -1167,6 +1194,7 @@ export async function runGlobalChat(input: {
     navigateTo,
     highlight,
     chips,
+    choices,
     pendingAction,
     facts,
     reminder,

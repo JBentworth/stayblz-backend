@@ -239,6 +239,10 @@ export function isBarnOfficeRoute(route: string) {
   return /^\/workspace\/billing(?:\/|$)/.test(route);
 }
 
+export function askedToNavigate(message: string) {
+  return /\b(go to|take me(?: to)?|open|navigate(?: to)?|walk me(?: through)?|show me around|how do i get(?: to)?)\b/i.test(message);
+}
+
 export function destinationFromMessage(message: string) {
   const text = message.trim();
   if (!/\b(go to|take me|open|show me|navigate|walk me|where is|how do i get)\b/i.test(text) && !/\bwalkthrough\b/i.test(text)) {
