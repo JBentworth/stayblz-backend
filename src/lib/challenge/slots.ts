@@ -3,9 +3,12 @@ import { schemaMissing } from "../schemaGap";
 import { ChallengeUnavailable, loadChallengeConfig } from "./config";
 import { breedMatches, selectWithBreedFallback, type ChallengeBreedFilter } from "./breed";
 import {
+  MAX_SWAPS_PER_SEASON,
   currentWaveForNextSlot,
   foundingSlotsRemaining,
   quoteStallionPrice,
+  seasonYearFromQuarter,
+  swapsUsedThisSeason,
   waveColumnMissing,
   waveScheduleFromConfig,
   waveTierForSlot,
@@ -36,6 +39,25 @@ const SLOT_COLUMNS_WAVE =
   "id,stallion_name,equibase_sire_id,status,slot_number,breed,wave_tier,is_founding_slot,locked_renewal_fee,mares_bred_per_year,transferable";
 const SLOT_COLUMNS_BREED = "id,stallion_name,equibase_sire_id,status,slot_number,breed";
 const SLOT_COLUMNS_BASE = "id,stallion_name,equibase_sire_id,status,slot_number";
+const MY_SLOT_COLUMNS_WAVE =
+  "id,stallion_name,equibase_sire_id,status,slot_number,owner_user_id,breed,wave_tier,is_founding_slot,locked_renewal_fee,mares_bred_per_year,swaps_used_this_season,swap_season_year,transferable";
+const MY_SLOT_COLUMNS_BREED = "id,stallion_name,equibase_sire_id,status,slot_number,owner_user_id,breed";
+const MY_SLOT_COLUMNS_BASE = "id,stallion_name,equibase_sire_id,status,slot_number,owner_user_id";
+
+type MySlotRow = SlotListRow & {
+  owner_user_id: string | null;
+  swaps_used_this_season?: number | null;
+  swap_season_year?: number | null;
+};
+
+/** Frontend `/challenge` and `/challenge/payouts` parse these wave ids. */
+export function frontendWaveId(tier: WaveTier | string | null | undefined): "early_founding" | "founding_tier2" | "founding_tier3" | "growth" | "open" {
+  if (tier === "founding_1" || tier === "founding" || tier === "early_founding") return "early_founding";
+  if (tier === "founding_2" || tier === "founding_tier2") return "founding_tier2";
+  if (tier === "founding_3" || tier === "founding_tier3") return "founding_tier3";
+  if (tier === "growth") return "growth";
+  return "open";
+}
 
 async function loadSlotRows(): Promise<SlotListRow[]> {
   const withWave = await supabase
@@ -112,6 +134,56 @@ export async function loadSlotScarcity(breedFilter: ChallengeBreedFilter = "ALL"
       maresBredPerYear: slot.mares_bred_per_year ?? null,
       transferable: slot.transferable ?? true,
     })),
+  };
+}
+
+async function loadOwnedSlotRows(userId: string): Promise<MySlotRow[]> {
+  const withWave = await supabase
+    .from("challenge_stallion_slots")
+    .select(MY_SLOT_COLUMNS_WAVE)
+    .eq("owner_user_id", userId)
+    .order("slot_number")
+    .limit(500);
+  if (!withWave.error) return (withWave.data ?? []) as MySlotRow[];
+  if (!waveColumnMissing(withWave.error) && withWave.error.code !== "42703" && withWave.error.code !== "PGRST204") {
+    throwIfMissing(withWave.error);
+    throw withWave.error;
+  }
+  return selectWithBreedFallback<MySlotRow>(
+    "challenge_stallion_slots",
+    MY_SLOT_COLUMNS_BREED,
+    MY_SLOT_COLUMNS_BASE,
+    (query) => query.eq("owner_user_id", userId).order("slot_number"),
+    500,
+  );
+}
+
+/** Stallion program slots owned by this signed-in account only. */
+export async function loadMySlots(userId: string) {
+  const config = await loadChallengeConfig();
+  const season = seasonYearFromQuarter(config.activeQuarter);
+  const slots = (await loadOwnedSlotRows(userId)).filter((slot) => slot.owner_user_id === userId);
+  return {
+    slots: slots.map((slot) => {
+      const waveTier = (slot.wave_tier as WaveTier | undefined) ?? waveTierForSlot(slot.slot_number, config);
+      return {
+        slotId: slot.id,
+        id: slot.id,
+        slotNumber: slot.slot_number,
+        stallionName: slot.stallion_name,
+        equibaseSireId: slot.equibase_sire_id,
+        breed: slot.breed ?? "QH",
+        wave: frontendWaveId(waveTier),
+        waveTier,
+        lockedRenewalFee: slot.locked_renewal_fee == null ? 0 : Number(slot.locked_renewal_fee),
+        maresBred: slot.mares_bred_per_year ?? 0,
+        swapsUsed: swapsUsedThisSeason(slot.swaps_used_this_season, slot.swap_season_year, season),
+        swapsAllowed: MAX_SWAPS_PER_SEASON,
+        status: slot.status,
+        isFoundingSlot: slot.is_founding_slot ?? slot.slot_number <= config.foundingWaveSlots,
+        transferable: slot.transferable ?? true,
+      };
+    }),
   };
 }
 

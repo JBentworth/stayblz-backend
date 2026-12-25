@@ -5,7 +5,7 @@ import { ChallengeUnavailable } from "../lib/challenge/config";
 import { loadLeaderboard, loadPoolSummary } from "../lib/challenge/ranking";
 import { parseBreedFilter } from "../lib/challenge/breed";
 import { nominateChallenge, handleChallengeStripeEvent } from "../lib/challenge/payments";
-import { loadSlotScarcity, loadStallionPricingQuote } from "../lib/challenge/slots";
+import { loadMySlots, loadSlotScarcity, loadStallionPricingQuote } from "../lib/challenge/slots";
 import { loadChallengeActivity } from "../lib/challenge/activity";
 import { swapStallionOnSlot, transferStallionSlot } from "../lib/challenge/slotOps";
 import { updateChallengeAdminConfig } from "../lib/challenge/adminConfig";
@@ -149,6 +149,20 @@ router.get(
     } catch (error) {
       if (fail(error, res)) return;
       res.status(503).json(UNAVAILABLE);
+    }
+  }),
+);
+
+router.get(
+  "/my-slots",
+  requireAuth,
+  asyncRoute(async (req, res) => {
+    try {
+      const user = (req as AuthenticatedRequest).user;
+      res.json(await loadMySlots(user.id));
+    } catch (error) {
+      if (fail(error, res)) return;
+      throw error;
     }
   }),
 );
