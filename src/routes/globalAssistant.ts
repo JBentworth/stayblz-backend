@@ -10,6 +10,13 @@ import { authLimit } from "../middleware/authLimits";
 import { isUuid, readOptionalStableId } from "../middleware/stable";
 import { BillingError, billingErrorJson } from "../lib/billing/errors";
 import {
+  applyAssistantSseHeaders,
+  endAssistantSse,
+  isAssistantStreamAborted,
+  watchAssistantClientClose,
+  writeAssistantSse,
+} from "../lib/globalAssistantStream";
+import {
   cancelGlobalAnnaAction,
   confirmGlobalAnnaAction,
   createReminder,
@@ -41,34 +48,96 @@ function stableOf(req: Request) {
   return readOptionalStableId(req);
 }
 
+function chatRequest(req: Request) {
+  const conversationId =
+    typeof req.body?.threadId === "string"
+      ? req.body.threadId
+      : typeof req.body?.conversationId === "string"
+        ? req.body.conversationId
+        : typeof req.body?.conversation_id === "string"
+          ? req.body.conversation_id
+          : null;
+  return {
+    conversationId,
+    threadId: conversationId && isUuid(conversationId) ? conversationId : null,
+    message: typeof req.body?.message === "string" ? req.body.message : "",
+    route: req.body?.route ?? req.body?.pathname,
+    history: req.body?.history,
+    pageContext: req.body?.pageContext,
+    stableId: stableOf(req),
+  };
+}
+
+function streamErrorPayload(error: unknown) {
+  if (error instanceof BillingError) return billingErrorJson(error);
+  console.error("[global-assistant] request failed");
+  return { error: "Stayblz assistant isn't ready yet.", code: "assistant_unavailable" };
+}
+
 router.post(
   "/chat",
   chatLimit,
   asyncRoute(async (req, res) => {
     try {
-      const conversationId =
-        typeof req.body?.threadId === "string"
-          ? req.body.threadId
-          : typeof req.body?.conversationId === "string"
-            ? req.body.conversationId
-            : typeof req.body?.conversation_id === "string"
-              ? req.body.conversation_id
-              : null;
-      const threadId = conversationId && isUuid(conversationId) ? conversationId : null;
+      const input = chatRequest(req);
       const turn = await runGlobalChat({
         user: me(req),
-        message: typeof req.body?.message === "string" ? req.body.message : "",
-        route: req.body?.route ?? req.body?.pathname,
-        threadId,
-        conversationId,
-        history: req.body?.history,
-        pageContext: req.body?.pageContext,
-        stableId: stableOf(req),
+        message: input.message,
+        route: input.route,
+        threadId: input.threadId,
+        conversationId: input.conversationId,
+        history: input.history,
+        pageContext: input.pageContext,
+        stableId: input.stableId,
       });
       if (turn.reminder) forgetAssistantProactive(me(req).id);
       res.json(turn);
     } catch (error) {
       fail(res, error);
+    }
+  }),
+);
+
+router.post(
+  "/chat/stream",
+  chatLimit,
+  asyncRoute(async (req, res) => {
+    const abort = new AbortController();
+    const stopWatching = watchAssistantClientClose(res, () => abort.abort());
+    applyAssistantSseHeaders(res);
+    try {
+      const input = chatRequest(req);
+      const turn = await runGlobalChat({
+        user: me(req),
+        message: input.message,
+        route: input.route,
+        threadId: input.threadId,
+        conversationId: input.conversationId,
+        history: input.history,
+        pageContext: input.pageContext,
+        stableId: input.stableId,
+        stream: {
+          signal: abort.signal,
+          onStatus: (status) => {
+            if (!abort.signal.aborted) writeAssistantSse(res, "status", status);
+          },
+          onDelta: (text) => {
+            if (!abort.signal.aborted) writeAssistantSse(res, "delta", { text });
+          },
+        },
+      });
+      if (abort.signal.aborted) return;
+      if (turn.reminder) forgetAssistantProactive(me(req).id);
+      writeAssistantSse(res, "done", {
+        ...turn,
+        conversationId: turn.threadId ?? input.conversationId,
+      });
+    } catch (error) {
+      if (isAssistantStreamAborted(error) || abort.signal.aborted) return;
+      writeAssistantSse(res, "error", streamErrorPayload(error));
+    } finally {
+      stopWatching();
+      endAssistantSse(res);
     }
   }),
 );
