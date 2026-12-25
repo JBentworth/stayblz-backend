@@ -4,6 +4,7 @@ import { indexedMeetings, indexStatus, type Meeting, type Race } from '../lib/fo
 import { BREEDS, dateRange } from '../lib/racingInput';
 import { instantUtc, postTimeUtc, trackTimeZone } from '../lib/raceTime';
 import { remember } from '../lib/freshCache';
+import { loadRacingOverviewFast } from '../lib/racingOverviewLoad';
 import { runAsBackground, withDatabaseDeadline } from '../lib/dbGate';
 import { supabase } from '../lib/supabase';
 import { asyncRoute } from '../middleware/asyncRoute';
@@ -121,7 +122,7 @@ export function publicRecord(
 }
 
 const RACING = { ttlMs: 20_000, staleMs: 10 * 60_000, timeoutMs: 12_000 };
-const OVERVIEW = { ttlMs: 20_000, staleMs: 10 * 60_000, timeoutMs: 6_500 };
+const OVERVIEW = { ttlMs: 60_000, staleMs: 10 * 60_000, timeoutMs: 8_000, keepLast: true };
 
 function rpcKey(name: string, args: Record<string, unknown>) {
   const keys = Object.keys(args).sort();
@@ -167,11 +168,19 @@ export async function racingSection(kind: Kind, offset: number, limit: number) {
   return remember(`racing-section:${kind}:${offset}:${limit}`, RACING, () => loadRacingSection(kind, offset, limit));
 }
 
-async function racingOverviewBody() {
+async function racingOverviewFromSections() {
   const sections = await Promise.all(
     kinds.map(async (kind) => [kind, await racingSection(kind, 0, 30)] as const),
   );
   return { sections: Object.fromEntries(sections), fetchedAt: new Date().toISOString() };
+}
+
+async function racingOverviewBody() {
+  try {
+    return await loadRacingOverviewFast();
+  } catch {
+    return racingOverviewFromSections();
+  }
 }
 
 /** Fill the dashboard racing overview after boot so the first visitor is not the cold path. */
@@ -182,7 +191,7 @@ export function startRacingOverviewWarm() {
   };
   const first = setTimeout(run, 1_500);
   first.unref?.();
-  const timer = setInterval(run, 20_000);
+  const timer = setInterval(run, 45_000);
   timer.unref?.();
   return true;
 }
@@ -191,7 +200,7 @@ router.get('/racing-overview', async (_req, res) => {
   const started = Date.now();
   try {
     const body = await remember('racing-overview', OVERVIEW, racingOverviewBody);
-    res.set('Cache-Control', 'public, max-age=30, stale-while-revalidate=60');
+    res.set('Cache-Control', 'public, max-age=60, stale-while-revalidate=300');
     res.set('Server-Timing', `racing-overview;dur=${Date.now() - started}`);
     res.json(body);
   } catch {

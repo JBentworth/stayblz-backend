@@ -4,6 +4,7 @@ import { isUuid } from "../middleware/stable";
 import { asyncRoute } from "../middleware/asyncRoute";
 import { authLimit } from "../middleware/authLimits";
 import { remember } from "../lib/freshCache";
+import { loadStallionDirectoryFast } from "../lib/stallionDirectoryLoad";
 import { supabase } from "../lib/supabase";
 import { roleRank } from "../lib/accounts";
 import { horseName, mareInput, pedigreeInput, searchInput, stallionKey, StallionInputError } from "../lib/stallionInput";
@@ -59,18 +60,26 @@ export async function loadProfile(id: string, viewerId: string | null, isStaff: 
 
 /** The public directory. The startup warm-up fills the same saved answer a guest gets. */
 export async function stallionDirectory(who: string, q: ReturnType<typeof searchInput>) {
-  return remember(`stallions:${who}:${JSON.stringify(q)}`, { ttlMs: 20_000, staleMs: 3 * 60_000, timeoutMs: 6_000 }, async () => {
-    const [found, facets] = await Promise.all([
-      rpc<any>("stallions_search", { p_viewer: who || null, p_q: q }),
-      q.page === "0" ? rpc("stallions_facets", {}) : Promise.resolve({ data: null, error: null }),
-    ]);
-    if (found.error) throw found.error;
-    const page = found.data ?? { stallions: [], total: 0, more: false };
-    return {
-      ...page,
-      stallions: page.stallions.map((s: any) => ({ ...s, photoUrl: photoUrl(s.cover, s.photo) })),
-      facets: facets.data ?? undefined,
-    };
+  return remember(`stallions:${who}:${JSON.stringify(q)}`, { ttlMs: 60_000, staleMs: 5 * 60_000, timeoutMs: 6_000, keepLast: true }, async () => {
+    try {
+      const page = await loadStallionDirectoryFast(who, q);
+      return {
+        ...page,
+        stallions: page.stallions.map((s: any) => ({ ...s, photoUrl: photoUrl(s.cover, s.photo) })),
+      };
+    } catch {
+      const [found, facets] = await Promise.all([
+        rpc<any>("stallions_search", { p_viewer: who || null, p_q: q }),
+        q.page === "0" ? rpc("stallions_facets", {}) : Promise.resolve({ data: null, error: null }),
+      ]);
+      if (found.error) throw found.error;
+      const page = found.data ?? { stallions: [], total: 0, more: false };
+      return {
+        ...page,
+        stallions: page.stallions.map((s: any) => ({ ...s, photoUrl: photoUrl(s.cover, s.photo) })),
+        facets: facets.data ?? undefined,
+      };
+    }
   });
 }
 

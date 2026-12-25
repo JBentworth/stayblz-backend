@@ -32,7 +32,9 @@ import { notify } from "../lib/notify";
 import { chatError } from "./chat";
 import { chatVideoTranscodeOn, mp4FileName, playPath, queueVideoTranscode, writeStream } from "../lib/chatVideoTranscode";
 import { hasCardNumber, CARD_IN_TEXT } from "../lib/sensitiveText";
-import { dropMarketplacePublicCache, dropPhotoCache } from "../lib/marketplacePublicCache";
+import { dropMarketplacePublicCache, dropPhotoCache, etagMatches, photoEtag } from "../lib/marketplacePublicCache";
+import { rememberHorseMedia } from "../lib/horseMediaCache";
+import { rememberMediaLookup } from "../lib/mediaLookupCache";
 import {
   FILE_TYPES,
   MAX_DOCUMENTS,
@@ -1063,28 +1065,35 @@ async function visibleFile(req: Request, res: Response): Promise<FileRow | null>
     res.status(404).json({ error: "File not found." });
     return null;
   }
-  const { data, error } = await selectFiles((columns) => supabase.from("marketplace_files").select(columns).eq("id", req.params.file).maybeSingle());
-  if (error) {
-    unavailable(res, error);
+  try {
+    const f = await rememberMediaLookup(`marketplace-media:${user(req).id}:${req.params.file}`, async () => {
+      const { data, error } = await selectFiles((columns) => supabase.from("marketplace_files").select(columns).eq("id", req.params.file).maybeSingle());
+      if (error) throw error;
+      return (data as FileRow | null) ?? null;
+    });
+    if (!f || (f.listing_id === null && f.seller_id !== user(req).id)) {
+      res.status(404).json({ error: "File not found." });
+      return null;
+    }
+    return f;
+  } catch (error) {
+    unavailable(res, error as { code?: string; message?: string });
     return null;
   }
-  const f = data as FileRow | null;
-  if (!f || (f.listing_id === null && f.seller_id !== user(req).id)) {
-    res.status(404).json({ error: "File not found." });
-    return null;
-  }
-  return f;
 }
 
-async function sendWhole(res: Response, key: string, contentType: string) {
+async function sendWhole(req: Request, res: Response, key: string, contentType: string) {
   let stored;
   try {
-    stored = await marketplaceFiles.get(key);
+    stored = await rememberHorseMedia(key, contentType, async () => (await marketplaceFiles.get(key)).body);
   } catch (e) {
     if (logStorageFailure("download", e) === "not_found") return res.status(404).json({ error: "File not found." });
     return res.status(503).json({ error: "File storage is busy. Try again in a moment." });
   }
+  const etag = stored.etag || photoEtag(stored.body);
   res.setHeader("Content-Type", contentType);
+  res.setHeader("ETag", etag);
+  if (etagMatches(req.headers["if-none-match"], etag)) return res.status(304).end();
   res.setHeader("Content-Length", String(stored.body.length));
   res.end(stored.body);
 }
@@ -1144,7 +1153,7 @@ router.get(
       const ascii = documentName(f.file_name).replace(/[^\x20-\x7e]+/g, "_").replace(/["\\]/g, "");
       res.setHeader("Content-Disposition", `attachment; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(f.file_name)}`);
     } else res.setHeader("Content-Disposition", "inline");
-    await sendWhole(res, f.storage_key, type);
+    await sendWhole(req, res, f.storage_key, type);
   }),
 );
 
@@ -1158,7 +1167,7 @@ router.get(
     res.setHeader("X-Content-Type-Options", "nosniff");
     res.setHeader("Cache-Control", "private, max-age=3600");
     res.setHeader("Content-Disposition", "inline");
-    await sendWhole(res, f.poster_key, "image/jpeg");
+    await sendWhole(req, res, f.poster_key, "image/jpeg");
   }),
 );
 

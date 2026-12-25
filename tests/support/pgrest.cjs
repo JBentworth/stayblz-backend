@@ -482,6 +482,8 @@ const MIGRATIONS = [
   "202612310002_chunk4_read_speed.sql",
   // Not applied to production. Barn Office inventory, team chat, and Virtual Stayblz read indexes.
   "202612310003_barn_office_read_indexes.sql",
+  // Not applied to production. Remaining route read indexes and faster leaders / stallion horse lookup.
+  "202612310005_remaining_routes_speed.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */
