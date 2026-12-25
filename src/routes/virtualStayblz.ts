@@ -3,7 +3,7 @@ import { requireAuth, type AuthenticatedRequest } from "../middleware/auth";
 import { asyncRoute } from "../middleware/asyncRoute";
 import { isUuid, type StableRequest } from "../middleware/stable";
 import { supabase } from "../lib/supabase";
-import { canSeeHorse, loadCommunityHorse, loadStats, type OwnerContext } from "../lib/communityHorses";
+import { canSeeHorse, loadCommunityHorse, loadStats, ownerContexts } from "../lib/communityHorses";
 import { VirtualInputError, entryNotesInput, virtualEntryInput, virtualHorseInput } from "../lib/virtualInput";
 import * as ff from "../lib/formFav";
 import * as idx from "../lib/formFavIndex";
@@ -69,7 +69,7 @@ export function virtualRouter(mode: Mode) {
       if (id) {
         forgetUserKey(id, "race-watch");
         forgetUserKey(id, "racing-summary");
-        forgetUserPrefix(id, "virtual:");
+        forgetUserPrefix(id, "virtual-list");
       }
     }
     next();
@@ -180,103 +180,14 @@ async function names(ids: (string | null)[]) {
 
   /* ------------------------------ The list ------------------------------ */
 
-  async function ownerContexts(viewer: string, owners: string[]) {
-    const unique = [...new Set(owners)];
-    const contexts = new Map<string, OwnerContext>();
-    if (!unique.length) return contexts;
-    const others = unique.filter((id) => id !== viewer);
-    const [profiles, follows] = await Promise.all([
-      supabase.from("community_profiles").select("user_id,inventory_visibility,show_earnings,headline").in("user_id", unique),
-      others.length
-        ? supabase.from("community_follows").select("followee_id").eq("follower_id", viewer).in("followee_id", others)
-        : Promise.resolve({ data: [] as { followee_id: string }[], error: null }),
-    ]);
-    if (profiles.error || follows.error) throw profiles.error ?? follows.error;
-    const profileMap = new Map((profiles.data ?? []).map((row: any) => [row.user_id as string, row]));
-    const followed = new Set((follows.data ?? []).map((row: any) => row.followee_id as string));
-    for (const owner of unique) {
-      const profile = profileMap.get(owner);
-      contexts.set(owner, {
-        level: (profile?.inventory_visibility as OwnerContext["level"]) ?? "members",
-        showEarnings: profile?.show_earnings ?? true,
-        follows: owner !== viewer && followed.has(owner),
-        headline: profile?.headline ?? "",
-      });
-    }
-    return contexts;
-  }
-
   router.get(
     "/",
     asyncRoute(async (req, res) => {
       const started = Date.now();
       const viewer = me(req).id;
-      const cacheKey = mode === "stable" ? `virtual:stable:${stable(req).id}` : "virtual:personal";
+      const cacheKey = mode === "personal" ? "virtual-list" : `virtual-list:${stable(req).id}`;
       try {
-        const body = await rememberUser(viewer, cacheKey, () =>
-          withDatabaseDeadline(2_500, async () => {
-            // Everything in the list, racing horses (source 'formfav') included: the app shows them in their own section.
-            const { data, error } = await scoped(supabase.from("virtual_horses").select(HORSE_COLS), req)
-              .order("created_at", { ascending: false })
-              .limit(MAX_VIRTUAL_HORSES + MAX_RACING_HORSES);
-            if (error) throw error;
-            const rows = (data ?? []) as any[];
-            const ids = rows.map((r) => r.id);
-            const communityIds = rows.map((r) => r.community_horse_id).filter(Boolean) as string[];
-            const [counts, community] = await Promise.all([
-              ids.length
-                ? supabase.from("virtual_horse_entry_counts").select("*").in("virtual_horse_id", ids)
-                : Promise.resolve({ data: [], error: null }),
-              communityIds.length
-                ? supabase.from("owner_horses").select("id,owner_id,visibility,cover_image_id,status").in("id", communityIds)
-                : Promise.resolve({ data: [], error: null }),
-            ]);
-            if (counts.error || community.error) throw counts.error ?? community.error;
-            // Live cover and stats only for community horses this viewer can still see.
-            const contexts = await ownerContexts(
-              viewer,
-              (community.data ?? []).map((h: any) => h.owner_id as string),
-            );
-            const visible = new Map<string, any>();
-            for (const h of (community.data ?? []) as any[]) {
-              const ctx = contexts.get(h.owner_id)!;
-              if (canSeeHorse(viewer, h, ctx)) visible.set(h.id, { ...h, showEarnings: ctx.showEarnings || h.owner_id === viewer });
-            }
-            const stats = await loadStats([...visible.keys()]);
-            const countMap = new Map((counts.data ?? []).map((c: any) => [c.virtual_horse_id, c]));
-            return {
-              horses: rows.map((r) => {
-                const c: any = countMap.get(r.id);
-                const live = r.community_horse_id ? visible.get(r.community_horse_id) : null;
-                const s: any = live ? stats.get(live.id) : null;
-                return horseView(req, r, {
-                  counts: {
-                    workouts: c?.workouts ?? 0,
-                    races: c?.races ?? 0,
-                    sales: c?.sales ?? 0,
-                    notes: c?.notes ?? 0,
-                  },
-                  lastEntry: day(c?.last_entry),
-                  live: live
-                    ? {
-                        coverImageId: live.cover_image_id,
-                        status: live.status,
-                        starts: Number(s?.starts ?? 0),
-                        wins: Number(s?.wins ?? 0),
-                        places: Number(s?.places ?? 0),
-                        shows: Number(s?.shows ?? 0),
-                        earningsCents: live.showEarnings ? Number(s?.earnings_cents ?? 0) : null,
-                      }
-                    : null,
-                  // Linked to race data: what the index has on it now (no FormFav call; null outside the window).
-                  race: r.formfav_key ? raceSummary(r) : null,
-                });
-              }),
-              limit: MAX_VIRTUAL_HORSES,
-              racingLimit: MAX_RACING_HORSES,
-            };
-          }),
-        );
+        const body = await rememberUser(viewer, cacheKey, () => withDatabaseDeadline(2_500, () => loadVirtualList(req)));
         res.set("Cache-Control", "no-store");
         res.set("Server-Timing", `workspace-virtual;dur=${Date.now() - started}`);
         res.json(body);
@@ -285,6 +196,68 @@ async function names(ids: (string | null)[]) {
       }
     }),
   );
+
+  async function loadVirtualList(req: Request) {
+      const viewer = me(req).id;
+      // Everything in the list, racing horses (source 'formfav') included: the app shows them in their own section.
+      const { data, error } = await scoped(supabase.from("virtual_horses").select(HORSE_COLS), req)
+        .order("created_at", { ascending: false })
+        .limit(MAX_VIRTUAL_HORSES + MAX_RACING_HORSES);
+      if (error) throw error;
+      const rows = (data ?? []) as any[];
+      const ids = rows.map((r) => r.id);
+      const communityIds = rows.map((r) => r.community_horse_id).filter(Boolean) as string[];
+        const [counts, community] = await Promise.all([
+          ids.length
+            ? supabase.from("virtual_horse_entry_counts").select("*").in("virtual_horse_id", ids)
+            : Promise.resolve({ data: [], error: null }),
+          communityIds.length
+            ? supabase.from("owner_horses").select("id,owner_id,visibility,cover_image_id,status").in("id", communityIds)
+            : Promise.resolve({ data: [], error: null }),
+        ]);
+        if (counts.error || community.error) throw counts.error ?? community.error;
+        // Live cover and stats only for community horses this viewer can still see.
+        const ownerIdsForList = [...new Set((community.data ?? []).map((h: any) => h.owner_id as string))];
+        const contexts = await ownerContexts(viewer, ownerIdsForList);
+        const visible = new Map<string, any>();
+        for (const h of (community.data ?? []) as any[]) {
+          const ctx = contexts.get(h.owner_id)!;
+          if (canSeeHorse(viewer, h, ctx)) visible.set(h.id, { ...h, showEarnings: ctx.showEarnings || h.owner_id === viewer });
+        }
+        const stats = await loadStats([...visible.keys()]);
+        const countMap = new Map((counts.data ?? []).map((c: any) => [c.virtual_horse_id, c]));
+        return {
+          horses: rows.map((r) => {
+            const c: any = countMap.get(r.id);
+            const live = r.community_horse_id ? visible.get(r.community_horse_id) : null;
+            const s: any = live ? stats.get(live.id) : null;
+            return horseView(req, r, {
+              counts: {
+                workouts: c?.workouts ?? 0,
+                races: c?.races ?? 0,
+                sales: c?.sales ?? 0,
+                notes: c?.notes ?? 0,
+              },
+              lastEntry: day(c?.last_entry),
+              live: live
+                ? {
+                    coverImageId: live.cover_image_id,
+                    status: live.status,
+                    starts: Number(s?.starts ?? 0),
+                    wins: Number(s?.wins ?? 0),
+                    places: Number(s?.places ?? 0),
+                    shows: Number(s?.shows ?? 0),
+                    earningsCents: live.showEarnings ? Number(s?.earnings_cents ?? 0) : null,
+                  }
+                : null,
+              // Linked to race data: what the index has on it now (no FormFav call; null outside the window).
+              race: r.formfav_key ? raceSummary(r) : null,
+            });
+          }),
+          limit: MAX_VIRTUAL_HORSES,
+          racingLimit: MAX_RACING_HORSES,
+        };
+  }
 
   /* ------------------------------ Racing horses (race data) ------------------------------ */
 

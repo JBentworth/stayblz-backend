@@ -252,10 +252,16 @@ router.get(
     try {
       const user = me(req as AuthenticatedRequest);
       const started = Date.now();
-      assertUnlocked(await statusFor(user));
-      const items = await rememberUser(user.id, "claim-watch", () => listWatchlist(user.id));
+      const statusPending = statusFor(user);
+      const itemsPending = rememberUser(user.id, "claim-watch", () => listWatchlist(user.id)).then(
+        (items) => ({ ok: true as const, items }),
+        (error: unknown) => ({ ok: false as const, error }),
+      );
+      assertUnlocked(await statusPending);
+      const loaded = await itemsPending;
+      if (!loaded.ok) throw loaded.error;
       res.set("Server-Timing", `claim-watch;dur=${Date.now() - started}`);
-      res.json({ items });
+      res.json({ items: loaded.items });
     } catch (error) {
       if (fail(error, res)) return;
       throw error;

@@ -1,4 +1,4 @@
--- LOCAL until a release is approved. Apply after 202612310001_reproduction.sql.
+-- LOCAL until a release is approved. Apply after 202612310002_chunk4_read_speed.sql.
 -- Additive read indexes for Barn Office inventory, team chats, and Virtual Stayblz lists.
 -- Safe to re-run. Removes no data.
 

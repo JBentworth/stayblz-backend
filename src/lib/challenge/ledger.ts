@@ -1,8 +1,8 @@
 import { supabase } from "../supabase";
 import { schemaMissing } from "../schemaGap";
 import { ChallengeUnavailable, loadChallengeConfig } from "./config";
-import { lookupOwnershipStatus } from "./verification";
-import { loadW9Status } from "./w9";
+import type { OwnershipStatus } from "./types";
+import { W9_STATUSES } from "./w9";
 
 function throwIfMissing(error: { code?: string; message?: string } | null) {
   if (!error) return;
@@ -10,21 +10,61 @@ function throwIfMissing(error: { code?: string; message?: string } | null) {
   throw error;
 }
 
-async function connectStatus(userId: string | null) {
+type ConnectRow = {
+  user_id: string;
+  stripe_account_id: string | null;
+  connect_status: string | null;
+  w9_status: string | null;
+};
+
+type VerificationLite = {
+  claimant_user_id: string;
+  verification_status: string;
+  role: string;
+  horse_id: string | null;
+  stallion_slot_id: string | null;
+  created_at: string;
+};
+
+function rolesForStakeholder(stakeholder: string): string[] {
+  if (stakeholder === "owner") return ["owner"];
+  if (stakeholder === "breeder") return ["breeder"];
+  if (stakeholder === "stallion") return ["stallion_owner", "stallion_farm"];
+  if (stakeholder === "trainer") return ["trainer"];
+  if (stakeholder === "jockey") return ["jockey"];
+  return [];
+}
+
+function ownershipFromRows(
+  rows: VerificationLite[],
+  input: { userId: string | null; stakeholder: string; horseId: string; stallionSlotId?: string | null },
+): OwnershipStatus {
+  if (!input.userId) return "unverified";
+  const roles = rolesForStakeholder(input.stakeholder);
+  if (!roles.length) return "unverified";
+  const matches = rows
+    .filter((row) => row.claimant_user_id === input.userId && roles.includes(row.role))
+    .filter((row) => {
+      if (input.stakeholder === "stallion") {
+        return row.stallion_slot_id === input.stallionSlotId || row.horse_id === input.horseId;
+      }
+      return row.horse_id === input.horseId;
+    });
+  if (matches.some((row) => row.verification_status === "verified")) return "verified";
+  if (matches.some((row) => row.verification_status === "pending_verification")) return "pending_verification";
+  if (matches.some((row) => row.verification_status === "rejected")) return "rejected";
+  return "unverified";
+}
+
+function connectFromRow(userId: string | null, row: ConnectRow | undefined) {
   if (!userId) {
     return { userId: null, connectStatus: "not_configured", w9Status: "not_started", stripeAccountId: null };
   }
-  const { data, error } = await supabase
-    .from("challenge_connect_accounts")
-    .select("stripe_account_id,connect_status,w9_status")
-    .eq("user_id", userId)
-    .maybeSingle();
-  throwIfMissing(error);
   return {
     userId,
-    connectStatus: data?.connect_status ?? "not_configured",
-    w9Status: data?.w9_status ?? "not_started",
-    stripeAccountId: data?.stripe_account_id ?? null,
+    connectStatus: row?.connect_status ?? "not_configured",
+    w9Status: row?.w9_status ?? "not_started",
+    stripeAccountId: row?.stripe_account_id ?? null,
   };
 }
 
@@ -41,13 +81,15 @@ export async function loadPayoutLedger(userId: string, quarterId?: string, horse
   throwIfMissing(error);
 
   const horseIds = [...new Set((payouts ?? []).map((row) => row.horse_id))];
-  const { data: horses, error: horseError } = horseIds.length
-    ? await supabase.from("owner_horses").select("id,name,owner_id").in("id", horseIds).limit(200)
-    : { data: [], error: null };
+  const [{ data: horses, error: horseError }, { data: nominations, error: nomError }] = await Promise.all([
+    horseIds.length
+      ? supabase.from("owner_horses").select("id,name,owner_id").in("id", horseIds).limit(200)
+      : Promise.resolve({ data: [] as { id: string; name: string; owner_id: string }[], error: null }),
+    horseIds.length
+      ? supabase.from("challenge_nominations").select("horse_id,sire_slot_id,breeder_user_id").in("horse_id", horseIds).limit(200)
+      : Promise.resolve({ data: [] as { horse_id: string; sire_slot_id: string; breeder_user_id: string | null }[], error: null }),
+  ]);
   throwIfMissing(horseError);
-  const { data: nominations, error: nomError } = horseIds.length
-    ? await supabase.from("challenge_nominations").select("horse_id,sire_slot_id,breeder_user_id").in("horse_id", horseIds).limit(200)
-    : { data: [], error: null };
   throwIfMissing(nomError);
   const slotIds = [...new Set((nominations ?? []).map((row) => row.sire_slot_id))];
   const { data: slots, error: slotError } = slotIds.length
@@ -59,28 +101,81 @@ export async function loadPayoutLedger(userId: string, quarterId?: string, horse
   const nomByHorse = new Map((nominations ?? []).map((row) => [row.horse_id, row]));
   const slotById = new Map((slots ?? []).map((row) => [row.id, row]));
 
+  const involvedPayouts = (payouts ?? []).filter((payout) => {
+    const horse = horseById.get(payout.horse_id);
+    const nomination = nomByHorse.get(payout.horse_id);
+    const slot = nomination ? slotById.get(nomination.sire_slot_id) : null;
+    return [horse?.owner_id ?? null, nomination?.breeder_user_id ?? null, slot?.owner_user_id ?? null].includes(userId);
+  });
+  const stakeholderIds = [
+    ...new Set(
+      involvedPayouts.flatMap((payout) => {
+        const horse = horseById.get(payout.horse_id);
+        const nomination = nomByHorse.get(payout.horse_id);
+        const slot = nomination ? slotById.get(nomination.sire_slot_id) : null;
+        return [horse?.owner_id, nomination?.breeder_user_id, slot?.owner_user_id].filter((id): id is string => !!id);
+      }),
+    ),
+  ];
+  const involvedHorseIds = [...new Set(involvedPayouts.map((row) => row.horse_id))];
+  const involvedSlotIds = [
+    ...new Set(involvedPayouts.map((row) => nomByHorse.get(row.horse_id)?.sire_slot_id).filter((id): id is string => !!id)),
+  ];
+
+  const [connectRows, w9Rows, verificationRows] = await Promise.all([
+    stakeholderIds.length
+      ? supabase.from("challenge_connect_accounts").select("user_id,stripe_account_id,connect_status,w9_status").in("user_id", stakeholderIds).limit(500)
+      : Promise.resolve({ data: [] as ConnectRow[], error: null }),
+    stakeholderIds.length
+      ? supabase.from("challenge_w9_submissions").select("user_id,status").in("user_id", stakeholderIds).limit(500)
+      : Promise.resolve({ data: [] as { user_id: string; status: string }[], error: null }),
+    stakeholderIds.length
+      ? supabase
+          .from("challenge_ownership_verifications")
+          .select("claimant_user_id,verification_status,role,horse_id,stallion_slot_id,created_at")
+          .in("claimant_user_id", stakeholderIds)
+          .order("created_at", { ascending: false })
+          .limit(2000)
+      : Promise.resolve({ data: [] as VerificationLite[], error: null }),
+  ]);
+  throwIfMissing(connectRows.error);
+  throwIfMissing(w9Rows.error);
+  throwIfMissing(verificationRows.error);
+
+  const connectByUser = new Map((connectRows.data ?? []).map((row) => [row.user_id, row as ConnectRow]));
+  const w9ByUser = new Map((w9Rows.data ?? []).map((row) => [row.user_id, row.status]));
+  const verifications = ((verificationRows.data ?? []) as VerificationLite[]).filter(
+    (row) =>
+      (row.horse_id && involvedHorseIds.includes(row.horse_id)) ||
+      (row.stallion_slot_id && involvedSlotIds.includes(row.stallion_slot_id)),
+  );
+
+  const w9StatusFor = (stakeholderUserId: string | null) => {
+    if (!stakeholderUserId) return "not_started";
+    const status = w9ByUser.get(stakeholderUserId);
+    if (!status) return "not_started";
+    return (W9_STATUSES as readonly string[]).includes(status) ? status : "not_started";
+  };
+
   const rows = [];
-  for (const payout of payouts ?? []) {
+  for (const payout of involvedPayouts) {
     const horse = horseById.get(payout.horse_id);
     const nomination = nomByHorse.get(payout.horse_id);
     const slot = nomination ? slotById.get(nomination.sire_slot_id) : null;
     const ownerId = horse?.owner_id ?? null;
     const breederId = nomination?.breeder_user_id ?? null;
     const stallionOwnerId = slot?.owner_user_id ?? null;
-    const involved = [ownerId, breederId, stallionOwnerId].includes(userId);
-    if (!involved && horseId !== payout.horse_id) continue;
-    if (!involved) continue;
     const disbursed = payout.payout_status === "disbursed";
     const stallionSlotId = nomination?.sire_slot_id ?? null;
-    const stakeholder = async (role: string, amount: number, stakeholderUserId: string | null) => {
-      const ownershipStatus = await lookupOwnershipStatus({
+    const stakeholder = (role: string, amount: number, stakeholderUserId: string | null) => {
+      const ownershipStatus = ownershipFromRows(verifications, {
         userId: stakeholderUserId,
         stakeholder: role,
         horseId: payout.horse_id,
         stallionSlotId,
       });
-      const connect = await connectStatus(stakeholderUserId);
-      const w9Status = await loadW9Status(stakeholderUserId);
+      const connect = connectFromRow(stakeholderUserId, stakeholderUserId ? connectByUser.get(stakeholderUserId) : undefined);
+      const w9Status = w9StatusFor(stakeholderUserId);
       const payable = ownershipStatus === "verified" && w9Status === "verified" && connect.connectStatus === "ready";
       return {
         role,
@@ -114,11 +209,11 @@ export async function loadPayoutLedger(userId: string, quarterId?: string, horse
       disbursedAmount: disbursed ? Number(payout.total_award) : 0,
       payoutStatus: payout.payout_status,
       stakeholders: [
-        await stakeholder("owner", Number(payout.owner_share), ownerId),
-        await stakeholder("breeder", Number(payout.breeder_share), breederId),
-        await stakeholder("stallion", Number(payout.stallion_share), stallionOwnerId),
-        await stakeholder("trainer", Number(payout.trainer_share), null),
-        await stakeholder("jockey", Number(payout.jockey_share), null),
+        stakeholder("owner", Number(payout.owner_share), ownerId),
+        stakeholder("breeder", Number(payout.breeder_share), breederId),
+        stakeholder("stallion", Number(payout.stallion_share), stallionOwnerId),
+        stakeholder("trainer", Number(payout.trainer_share), null),
+        stakeholder("jockey", Number(payout.jockey_share), null),
       ],
     });
   }

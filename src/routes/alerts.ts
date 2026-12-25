@@ -3,6 +3,7 @@ import { requireAuth, requireRole, type AuthenticatedRequest } from "../middlewa
 import { asyncRoute } from "../middleware/asyncRoute";
 import { isUuid } from "../middleware/stable";
 import { loadPrefs, markOpened, recordAppEvent, savePrefs, unsubscribeEmail } from "../lib/alertStore";
+import { forgetUserKey, rememberUser } from "../lib/userCache";
 import { readAlertToken } from "../lib/alertSign";
 import { supabase } from "../lib/supabase";
 import { schemaMissing } from "../lib/schemaGap";
@@ -59,7 +60,11 @@ router.use(requireAuth);
 router.get(
   "/prefs",
   asyncRoute(async (req, res) => {
-    res.json({ prefs: await loadPrefs(me(req).id) });
+    const id = me(req).id;
+    const started = Date.now();
+    const prefs = await rememberUser(id, "alert-prefs", () => loadPrefs(id));
+    res.set("Server-Timing", `alert-prefs;dur=${Date.now() - started}`);
+    res.json({ prefs });
   }),
 );
 
@@ -73,7 +78,9 @@ router.post(
     if (Number.isInteger(body.quietEnd)) patch.quietEnd = body.quietEnd;
     if (Number.isInteger(body.dailyPushCap)) patch.dailyPushCap = body.dailyPushCap;
     if (typeof body.liveRacing === "boolean") patch.liveRacing = body.liveRacing;
-    res.json({ prefs: await savePrefs(me(req).id, patch) });
+    const prefs = await savePrefs(me(req).id, patch);
+    forgetUserKey(me(req).id, "alert-prefs");
+    res.json({ prefs });
   }),
 );
 

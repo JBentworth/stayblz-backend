@@ -12,6 +12,7 @@ import { updateChallengeAdminConfig } from "../lib/challenge/adminConfig";
 import { parseMaresBred } from "../lib/challenge/waves";
 import { loadPayoutLedger } from "../lib/challenge/ledger";
 import { loadNominationCatalog, loadPublicFeeConfig } from "../lib/challenge/catalog";
+import { challengeReadKey, dropChallengeReads, rememberChallengeRead } from "../lib/challenge/readCache";
 import { loadHorseChallengeProfile, resolveHorseChallengeQuarter } from "../lib/challenge/profile";
 import { loadMyBarn } from "../lib/challenge/barn";
 import { isUuid } from "../middleware/stable";
@@ -56,7 +57,11 @@ router.get(
         res.status(400).json({ error: "breed must be QH, TB, or ALL.", code: "invalid_breed" });
         return;
       }
-      res.json(await loadPoolSummary(quarter, period, breed));
+      res.json(
+        await rememberChallengeRead(challengeReadKey("pool-summary", { quarter, period, breed }), () =>
+          loadPoolSummary(quarter, period, breed),
+        ),
+      );
     } catch (error) {
       if (fail(error, res)) return;
       res.status(503).json(UNAVAILABLE);
@@ -76,7 +81,11 @@ router.get(
         res.status(400).json({ error: "breed must be QH, TB, or ALL.", code: "invalid_breed" });
         return;
       }
-      res.json(await loadLeaderboard(quarter, division, period, breed));
+      res.json(
+        await rememberChallengeRead(challengeReadKey("leaderboard", { quarter, period, division, breed }), () =>
+          loadLeaderboard(quarter, division, period, breed),
+        ),
+      );
     } catch (error) {
       if (fail(error, res)) return;
       res.status(503).json(UNAVAILABLE);
@@ -88,7 +97,7 @@ router.get(
   "/config",
   asyncRoute(async (_req, res) => {
     try {
-      res.json(await loadPublicFeeConfig());
+      res.json(await rememberChallengeRead(challengeReadKey("config"), () => loadPublicFeeConfig()));
     } catch (error) {
       if (fail(error, res)) return;
       res.status(503).json(UNAVAILABLE);
@@ -196,7 +205,12 @@ router.get(
   "/activity",
   asyncRoute(async (req, res) => {
     try {
-      res.json(await loadChallengeActivity(req.query.breed));
+      res.json(
+        await rememberChallengeRead(
+          challengeReadKey("activity", { breed: typeof req.query.breed === "string" ? req.query.breed : undefined }),
+          () => loadChallengeActivity(req.query.breed),
+        ),
+      );
     } catch (error) {
       const err = error as { status?: number; code?: string; message?: string };
       if (err.status === 400) {
@@ -285,6 +299,7 @@ router.post(
         res.status(Number(result.status)).json({ error: result.error, code: result.code });
         return;
       }
+      dropChallengeReads();
       res.json(result);
     } catch (error) {
       if (fail(error, res)) return;
@@ -394,6 +409,7 @@ router.post(
         res.status(Number(result.status)).json({ error: result.error, code: result.code });
         return;
       }
+      dropChallengeReads();
       res.json(result);
     } catch (error) {
       if (fail(error, res)) return;
@@ -413,6 +429,7 @@ router.post(
         res.status(Number(result.status)).json({ error: result.error, code: result.code });
         return;
       }
+      dropChallengeReads();
       res.json(result);
     } catch (error) {
       if (fail(error, res)) return;
@@ -432,6 +449,7 @@ router.post(
         res.status(Number(result.status)).json({ error: result.error, code: result.code });
         return;
       }
+      dropChallengeReads();
       res.json(result);
     } catch (error) {
       if (fail(error, res)) return;
@@ -451,6 +469,7 @@ router.patch(
         res.status(Number(result.status)).json({ error: result.error, code: result.code });
         return;
       }
+      dropChallengeReads();
       res.json(result);
     } catch (error) {
       if (fail(error, res)) return;
@@ -470,6 +489,7 @@ router.post(
         res.status(Number(result.status)).json({ error: result.error, code: result.code });
         return;
       }
+      dropChallengeReads();
       res.status(result.waitlisted ? 202 : 201).json(result);
     } catch (error) {
       if (fail(error, res)) return;
@@ -489,6 +509,7 @@ router.post(
       res.status(400).json({ error: "Invalid webhook." });
       return;
     }
+    dropChallengeReads();
     res.json({ received: true });
   }),
 );
@@ -503,7 +524,9 @@ router.post(
       const source = req.body?.source;
       const period = typeof req.body?.period === "string" ? req.body.period : undefined;
       const quarter = typeof req.body?.quarter === "string" ? req.body.quarter : undefined;
-      res.json(await syncChallengeNight({ raceDate, source, period, quarter }));
+      const synced = await syncChallengeNight({ raceDate, source, period, quarter });
+      dropChallengeReads();
+      res.json(synced);
     } catch (error) {
       if (fail(error, res)) return;
       throw error;
@@ -523,6 +546,7 @@ router.post(
         res.status(Number(result.status)).json({ error: result.error, code: result.code });
         return;
       }
+      dropChallengeReads();
       res.json(result);
     } catch (error) {
       if (fail(error, res)) return;

@@ -253,7 +253,7 @@ router.get(
       return void res.json({ horses: [], ...meta });
     }
     try {
-      const picked = await rememberUser(id, "race-watch", async () => {
+      const loadWatch = async () => {
       const VCOLS = "id,user_id,stable_id,source,name,formfav_name,formfav_code,formfav_key";
       const OCOLS = "id,owner_id,name,breed,status,cover_image_id,formfav_name,formfav_code,formfav_key";
       const [memberships, personal, mine, coOwned] = await Promise.all([
@@ -323,9 +323,12 @@ router.get(
 
       const order = { owned: 0, personal: 1, stable: 2 } as const;
       const deadline = Date.now() + HISTORY_ENRICH_BUDGET_MS;
+      const building = idx.indexStatus().building;
       const horses = await mapLimit([...rows.values()], HISTORY_CONCURRENCY, async (r) => {
         const filled = r.raceData
-          ? await raceWithHistory(r.raceData.name, r.raceData.code, deadline - Date.now())
+          ? building
+            ? { race: idx.raceStatus(r.raceData.name, r.raceData.code), timedOut: false }
+            : await raceWithHistory(r.raceData.name, r.raceData.code, deadline - Date.now())
           : { race: null, timedOut: false };
         return {
           ...r,
@@ -347,7 +350,9 @@ router.get(
       sortWatchHorses(picked);
       warmRaceWatchHistory(id, picked);
       return picked;
-      });
+      };
+      // A first index build must not freeze a half-filled horse list into the 20s cache.
+      const picked = status.building ? await loadWatch() : await rememberUser(id, "race-watch", loadWatch);
       res.set("Server-Timing", `race-watch;dur=${Date.now() - started}`);
       res.json({ horses: picked, ...meta });
     } catch {
@@ -449,20 +454,30 @@ const keys = [
 router.get(
   "/preferences",
   asyncRoute(async (req, res) => {
-    const { data, error } = await supabase
-      .from("racing_preferences")
-      .select(keys.join(","))
-      .eq("user_id", userId(req))
-      .maybeSingle();
-    if (error) return unavailable(res);
-    const values = data as unknown as Record<string, unknown> | null;
-    // No saved choice = racing alerts and email on. A saved false stays off.
-    res.json({
-      preferences: Object.fromEntries(
-        keys.map((k) => [k, values ? values[k] === true : true]),
-      ),
-      ...delivery,
-    });
+    const id = userId(req);
+    const started = Date.now();
+    try {
+      const body = await rememberUser(id, "racing-preferences", async () => {
+        const { data, error } = await supabase
+          .from("racing_preferences")
+          .select(keys.join(","))
+          .eq("user_id", id)
+          .maybeSingle();
+        if (error) throw new Error("preferences_unavailable");
+        const values = data as unknown as Record<string, unknown> | null;
+        // No saved choice = racing alerts and email on. A saved false stays off.
+        return {
+          preferences: Object.fromEntries(
+            keys.map((k) => [k, values ? values[k] === true : true]),
+          ),
+          ...delivery,
+        };
+      });
+      res.set("Server-Timing", `racing-preferences;dur=${Date.now() - started}`);
+      res.json(body);
+    } catch {
+      unavailable(res);
+    }
   }),
 );
 router.patch(
@@ -482,6 +497,7 @@ router.patch(
         { onConflict: "user_id" },
       );
     if (error) return unavailable(res);
+    forgetUserKey(userId(req), "racing-preferences");
     res.json({ preferences, ...delivery });
   }),
 );

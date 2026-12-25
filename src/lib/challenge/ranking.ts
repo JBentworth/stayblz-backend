@@ -159,28 +159,35 @@ function emptyBreedCounts() {
   };
 }
 
-export async function loadPoolSummary(quarterId?: string, periodId?: string, breedFilter: ChallengeBreedFilter = "ALL") {
-  const config = await loadChallengeConfig();
+export async function loadPoolSummary(
+  quarterId?: string,
+  periodId?: string,
+  breedFilter: ChallengeBreedFilter = "ALL",
+  preloaded?: ChallengeConfig,
+) {
+  const config = preloaded ?? (await loadChallengeConfig());
   const period = resolvePeriod(quarterId, periodId, config.activeQuarter);
   const quarter = period.kind === "ytd" ? period.id : period.id;
   const bounds = period.kind === "ytd" ? yearBounds(period.year) : quarterBounds(period.id);
   if (!bounds) throw new ChallengeUnavailable("That quarter is not valid.");
 
-  const ledger = await loadAll<{ amount: number | string; quarter_id: string }>("challenge_fee_ledger", "amount,quarter_id", (query) =>
-    period.kind === "ytd" ? query.in("quarter_id", period.quarters) : query.eq("quarter_id", period.id),
-  );
-  const slots = await selectWithBreedFallback<{ id: string; status: string }>(
-    "challenge_stallion_slots",
-    "id,status,breed",
-    "id,status",
-    (query) => query.in("status", ["active", "grace_period"]),
-  );
-  const nominations = await selectWithBreedFallback<{ id: string; status: string }>(
-    "challenge_nominations",
-    "id,status,breed",
-    "id,status",
-    (query) => query,
-  );
+  const [ledger, slots, nominations] = await Promise.all([
+    loadAll<{ amount: number | string; quarter_id: string }>("challenge_fee_ledger", "amount,quarter_id", (query) =>
+      period.kind === "ytd" ? query.in("quarter_id", period.quarters) : query.eq("quarter_id", period.id),
+    ),
+    selectWithBreedFallback<{ id: string; status: string }>(
+      "challenge_stallion_slots",
+      "id,status,breed",
+      "id,status",
+      (query) => query.in("status", ["active", "grace_period"]),
+    ),
+    selectWithBreedFallback<{ id: string; status: string }>(
+      "challenge_nominations",
+      "id,status,breed",
+      "id,status",
+      (query) => query,
+    ),
+  ]);
   const breeds = emptyBreedCounts();
   for (const slot of slots) breeds[slot.breed].stallionSlots += 1;
   for (const nomination of nominations) {
@@ -213,14 +220,22 @@ export async function loadPoolSummary(quarterId?: string, periodId?: string, bre
   };
 }
 
-async function rankedDivision(
-  period: ChallengePeriod,
-  division: ChallengeDivision,
-  config: ChallengeConfig,
-  bonusPool: number,
-  breedFilter: ChallengeBreedFilter = "ALL",
-) {
-  const quarter = period.kind === "ytd" ? `${period.year}-Q1` : period.id;
+type RankSnapshotRow = {
+  horse_id: string;
+  previous_rank: number | null;
+  current_rank: number;
+  division?: string;
+};
+
+type LeaderboardInputs = {
+  nominations: NominationRow[];
+  horses: HorseRow[];
+  races: RaceRow[];
+  slots: SlotRow[];
+  snapshots: RankSnapshotRow[];
+};
+
+async function loadLeaderboardInputs(period: ChallengePeriod, divisions: ChallengeDivision[]): Promise<LeaderboardInputs> {
   const nominations = await selectWithBreedFallback<Omit<NominationRow, "breed">>(
     "challenge_nominations",
     "id,horse_id,sire_slot_id,dam_name,foal_year,status,qtr_sustaining_paid,sustaining_paid_on,active_quarter,breeder_user_id,breed",
@@ -228,30 +243,45 @@ async function rankedDivision(
     (query) => query,
   );
   const horseIds = nominations.map((row) => row.horse_id);
-  if (!horseIds.length) return [] as LeaderboardRow[];
+  const [horses, races, slots, snapshots] = await Promise.all([
+    horseIds.length
+      ? loadAll<HorseRow>("owner_horses", "id,name,sex,foaled_year,sire,dam,owner_id,trainer,formfav_key", (query) => query.in("id", horseIds))
+      : Promise.resolve([] as HorseRow[]),
+    loadAll<RaceRow>(
+      "challenge_race_results",
+      "horse_id,quarter_id,track_code,track_name,race_date,race_class,finish_position,points_awarded,is_disqualified",
+      (query) => (period.kind === "ytd" ? query.in("quarter_id", period.quarters) : query.eq("quarter_id", period.id)),
+    ),
+    selectWithBreedFallback<Omit<SlotRow, "breed">>(
+      "challenge_stallion_slots",
+      "id,stallion_name,status,breed",
+      "id,stallion_name,status",
+      (query) => query,
+    ),
+    loadAll<RankSnapshotRow>(
+      "challenge_rank_snapshots",
+      "horse_id,previous_rank,current_rank,division",
+      (query) => {
+        const scoped = period.kind === "ytd" ? query.in("quarter_id", period.quarters) : query.eq("quarter_id", period.id);
+        return divisions.length === 1 ? scoped.eq("division", divisions[0]) : scoped.in("division", divisions);
+      },
+    ),
+  ]);
+  return { nominations, horses, races, slots, snapshots };
+}
 
-  const horses = await loadAll<HorseRow>("owner_horses", "id,name,sex,foaled_year,sire,dam,owner_id,trainer,formfav_key", (query) =>
-    query.in("id", horseIds),
-  );
-  const races = await loadAll<RaceRow>(
-    "challenge_race_results",
-    "horse_id,quarter_id,track_code,track_name,race_date,race_class,finish_position,points_awarded,is_disqualified",
-    (query) => (period.kind === "ytd" ? query.in("quarter_id", period.quarters) : query.eq("quarter_id", period.id)),
-  );
-  const slots = await selectWithBreedFallback<Omit<SlotRow, "breed">>(
-    "challenge_stallion_slots",
-    "id,stallion_name,status,breed",
-    "id,stallion_name,status",
-    (query) => query,
-  );
-  const snapshots = await loadAll<{ horse_id: string; previous_rank: number | null; current_rank: number }>(
-    "challenge_rank_snapshots",
-    "horse_id,previous_rank,current_rank",
-    (query) =>
-      period.kind === "ytd"
-        ? query.in("quarter_id", period.quarters).eq("division", division)
-        : query.eq("quarter_id", period.id).eq("division", division),
-  );
+function rankedDivisionFromInputs(
+  period: ChallengePeriod,
+  division: ChallengeDivision,
+  config: ChallengeConfig,
+  bonusPool: number,
+  breedFilter: ChallengeBreedFilter,
+  inputs: LeaderboardInputs,
+) {
+  const quarter = period.kind === "ytd" ? `${period.year}-Q1` : period.id;
+  const { nominations, horses, races, slots } = inputs;
+  if (!nominations.length) return [] as LeaderboardRow[];
+  const snapshots = inputs.snapshots.filter((row) => !row.division || row.division === division);
 
   const horseById = new Map(horses.map((horse) => [horse.id, horse]));
   const slotById = new Map(slots.map((slot) => [slot.id, slot]));
@@ -346,6 +376,17 @@ async function rankedDivision(
   });
 }
 
+async function rankedDivision(
+  period: ChallengePeriod,
+  division: ChallengeDivision,
+  config: ChallengeConfig,
+  bonusPool: number,
+  breedFilter: ChallengeBreedFilter = "ALL",
+) {
+  const inputs = await loadLeaderboardInputs(period, [division]);
+  return rankedDivisionFromInputs(period, division, config, bonusPool, breedFilter, inputs);
+}
+
 export function parseLeaderboardDivision(divisionId: string | undefined): ChallengeDivision | "ALL" {
   if (!divisionId) return "2YO_CG";
   if (divisionId.trim().toUpperCase() === "ALL") return "ALL";
@@ -361,14 +402,16 @@ export async function loadLeaderboard(
   const config = await loadChallengeConfig();
   const period = resolvePeriod(quarterId, periodId, config.activeQuarter);
   const division = parseLeaderboardDivision(divisionId);
-  const summary = await loadPoolSummary(period.id, period.kind === "ytd" ? "ytd" : undefined, breedFilter);
+  const divisions = division === "ALL" ? [...CHALLENGE_DIVISIONS] : [division];
+  const [summary, inputs] = await Promise.all([
+    loadPoolSummary(period.id, period.kind === "ytd" ? "ytd" : undefined, breedFilter, config),
+    loadLeaderboardInputs(period, divisions),
+  ]);
   const ranked =
     division === "ALL"
-      ? (
-          await Promise.all(CHALLENGE_DIVISIONS.map((item) => rankedDivision(period, item, config, summary.bonusPool, breedFilter)))
-        ).flatMap((rows) => rows.slice(0, 50))
-      : (await rankedDivision(period, division, config, summary.bonusPool, breedFilter)).slice(0, 50);
-  const horses = await attachLeaderboardConnections(ranked, period);
+      ? divisions.flatMap((item) => rankedDivisionFromInputs(period, item, config, summary.bonusPool, breedFilter, inputs).slice(0, 50))
+      : rankedDivisionFromInputs(period, division, config, summary.bonusPool, breedFilter, inputs).slice(0, 50);
+  const horses = await attachLeaderboardConnections(ranked, period, inputs);
   return {
     quarter: period.id,
     period: period.kind,
@@ -381,24 +424,34 @@ export async function loadLeaderboard(
   };
 }
 
-async function attachLeaderboardConnections(rows: LeaderboardRow[], period: ChallengePeriod): Promise<LeaderboardRow[]> {
+async function attachLeaderboardConnections(
+  rows: LeaderboardRow[],
+  period: ChallengePeriod,
+  preloaded?: LeaderboardInputs,
+): Promise<LeaderboardRow[]> {
   if (!rows.length) return rows;
-  const horseIds = rows.map((row) => row.horseId);
-  const horses = await loadAll<HorseRow>("owner_horses", "id,name,sex,foaled_year,sire,dam,owner_id,trainer,formfav_key", (query) =>
-    query.in("id", horseIds),
-  );
-  const nominations = await selectWithBreedFallback<Omit<NominationRow, "breed">>(
-    "challenge_nominations",
-    "id,horse_id,sire_slot_id,dam_name,foal_year,status,qtr_sustaining_paid,sustaining_paid_on,active_quarter,breeder_user_id,breed",
-    "id,horse_id,sire_slot_id,dam_name,foal_year,status,qtr_sustaining_paid,sustaining_paid_on,active_quarter,breeder_user_id",
-    (query) => query.in("horse_id", horseIds),
-  );
-  const slots = await selectWithBreedFallback<Omit<SlotRow, "breed">>(
-    "challenge_stallion_slots",
-    "id,stallion_name,status,breed",
-    "id,stallion_name,status",
-    (query) => query,
-  );
+  const horseIds = new Set(rows.map((row) => row.horseId));
+  const horses = preloaded
+    ? preloaded.horses.filter((horse) => horseIds.has(horse.id))
+    : await loadAll<HorseRow>("owner_horses", "id,name,sex,foaled_year,sire,dam,owner_id,trainer,formfav_key", (query) =>
+        query.in("id", [...horseIds]),
+      );
+  const nominations = preloaded
+    ? preloaded.nominations.filter((row) => horseIds.has(row.horse_id))
+    : await selectWithBreedFallback<Omit<NominationRow, "breed">>(
+        "challenge_nominations",
+        "id,horse_id,sire_slot_id,dam_name,foal_year,status,qtr_sustaining_paid,sustaining_paid_on,active_quarter,breeder_user_id,breed",
+        "id,horse_id,sire_slot_id,dam_name,foal_year,status,qtr_sustaining_paid,sustaining_paid_on,active_quarter,breeder_user_id",
+        (query) => query.in("horse_id", [...horseIds]),
+      );
+  const slots = preloaded
+    ? preloaded.slots
+    : await selectWithBreedFallback<Omit<SlotRow, "breed">>(
+        "challenge_stallion_slots",
+        "id,stallion_name,status,breed",
+        "id,stallion_name,status",
+        (query) => query,
+      );
   const connections = await loadHorseConnections({
     horses,
     nominations,
@@ -417,13 +470,16 @@ export async function loadDivisionStandings(
 ) {
   const config = await loadChallengeConfig();
   const period = resolvePeriod(quarterId, periodId, config.activeQuarter);
-  const summary = await loadPoolSummary(period.id, period.kind === "ytd" ? "ytd" : undefined, breedFilter);
+  const [summary, inputs] = await Promise.all([
+    loadPoolSummary(period.id, period.kind === "ytd" ? "ytd" : undefined, breedFilter, config),
+    loadLeaderboardInputs(period, [division]),
+  ]);
   return {
     quarter: period.id,
     division,
     breed: breedFilter,
     bonusPool: summary.bonusPool,
-    horses: await rankedDivision(period, division, config, summary.bonusPool, breedFilter),
+    horses: rankedDivisionFromInputs(period, division, config, summary.bonusPool, breedFilter, inputs),
   };
 }
 
