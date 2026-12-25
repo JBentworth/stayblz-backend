@@ -79,6 +79,8 @@ export function setFormFavFetch(fn: Fetcher | null) {
   meetingsAnswer.clear();
   quotaUntil = 0;
   clearSavedReadCache();
+  raceAnswer.clear();
+  raceInflight.clear();
 }
 
 /** Drop the short FormFav answers. The last good meeting day is kept. */
@@ -88,6 +90,8 @@ export function clearFormFavReadCache() {
   fetchInflight.clear();
   meetingsAnswer.clear();
   clearSavedReadCache();
+  raceAnswer.clear();
+  raceInflight.clear();
 }
 
 /**
@@ -1120,9 +1124,40 @@ async function storedCatalogCard(w: RaceWhere) {
   return { ...card, stale: decision.stale };
 }
 
+const RACE_ANSWER_MS = 30_000;
+const RACE_ANSWER_MAX = 200;
+const raceAnswer = new Map<string, { at: number; value: unknown }>();
+const raceInflight = new Map<string, Promise<unknown>>();
+
+function raceCacheOn() {
+  return process.env.NODE_ENV !== "test" || process.env.FRESH_CACHE === "on";
+}
+
+function raceAnswerKey(w: RaceWhere) {
+  return `${w.date}|${w.track}|${w.race}|${w.raceCode}|${w.country}|${w.timezone}`;
+}
+
 /** One race: form (required) plus predictions and results when FormFav has them (else null). */
 export async function race(input: RaceWhere) {
   const w = { ...input, timezone: formFavTimezone(input.timezone) };
+  if (!raceCacheOn()) return raceUncached(w);
+  const key = raceAnswerKey(w);
+  const hit = raceAnswer.get(key);
+  if (hit && Date.now() - hit.at < RACE_ANSWER_MS) return hit.value;
+  const running = raceInflight.get(key);
+  if (running) return running;
+  const job = raceUncached(w).then((value) => {
+    raceAnswer.set(key, { at: Date.now(), value });
+    while (raceAnswer.size > RACE_ANSWER_MAX) raceAnswer.delete(raceAnswer.keys().next().value as string);
+    return value;
+  }).finally(() => {
+    if (raceInflight.get(key) === job) raceInflight.delete(key);
+  });
+  raceInflight.set(key, job);
+  return job;
+}
+
+async function raceUncached(w: RaceWhere) {
   const own = await ownRace(w);
   if (own) return own;
   const stored = await storedCatalogCard(w);

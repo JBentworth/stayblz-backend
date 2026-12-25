@@ -222,8 +222,8 @@ router.get(
   asyncRoute(async (req, res) => {
     try {
       const user = me(req as AuthenticatedRequest);
-      assertUnlocked(await loadStatus(user.id, user));
-      res.json({ items: await listWatchlist(user.id) });
+      assertUnlocked(await statusFor(user));
+      res.json({ items: await rememberUser(user.id, "claim-watch", () => listWatchlist(user.id)) });
     } catch (error) {
       if (fail(error, res)) return;
       throw error;
@@ -251,6 +251,7 @@ router.post(
         res.status(status).json(saved);
         return;
       }
+      forgetUserPrefix(user.id, "claim-watch");
       res.status("updated" in saved || "deleted" in saved ? 200 : 201).json(saved);
     } catch (error) {
       if (fail(error, res)) return;
@@ -278,6 +279,7 @@ router.patch(
         res.status(400).json(saved);
         return;
       }
+      forgetUserPrefix(user.id, "claim-watch");
       res.json(saved);
     } catch (error) {
       if (fail(error, res)) return;
@@ -297,6 +299,7 @@ router.delete(
         res.status(404).json({ error: "That watchlist item is not on your account.", code: "watchlist_not_found" });
         return;
       }
+      forgetUserPrefix(user.id, "claim-watch");
       res.json({ deleted: true });
     } catch (error) {
       if (fail(error, res)) return;
