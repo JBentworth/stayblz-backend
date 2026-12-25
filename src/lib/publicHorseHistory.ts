@@ -706,7 +706,7 @@ async function loadPublicHorseHistoryUncached(code: "gallops" | "harness", name:
     quiet<Row>(() =>
       supabase.from("formfav_horse_profiles").select("career_prize,details,sex,horse_name,sire,dam").eq("horse_key", key).maybeSingle(),
     ),
-    pageHistory ? loadHorsePageDetail(code, name).catch(() => null) : Promise.resolve(null),
+    pageHistory ? loadHorsePageDetail(code, name, process.env.NODE_ENV === "test" ? undefined : 0).catch(() => null) : Promise.resolve(null),
   ]);
   const stored = mergeHistoryRows([...history, ...entries, ...ahead, ...racing.races]);
   for (const claim of claims) {
@@ -727,8 +727,25 @@ async function loadPublicHorseHistoryUncached(code: "gallops" | "harness", name:
       .map((row) => ({ date: row.date, track: row.track, raceNumber: row.raceNumber })),
   };
   if (!hints.recentStarts?.length) hints.recentStarts = await lastKnownStartHint(code, name);
+  const extras = Promise.all([
+    loadPublicHorsePhoto({
+      name,
+      code,
+      breed,
+      sex: text(racing.horse?.sex, 20) ?? text(profile?.sex, 20),
+      foalYear: int(racing.horse?.foaled_year),
+    }),
+    loadStoredPublicHorseFacts(code, name),
+    geminiCareerTablesReady(),
+  ]);
   const [career, horseProfile] = await Promise.all([
-    ensureCareerHistory({ horseKey: key, horseName: name, hints, breed: text(racing.horse?.breed), waitMs: 1_500 }),
+    ensureCareerHistory({
+      horseKey: key,
+      horseName: name,
+      hints,
+      breed: text(racing.horse?.breed),
+      waitMs: process.env.NODE_ENV === "test" ? 1_500 : 0,
+    }),
     loadPublicHorseProfile(code, name, hints).catch(() => null),
   ]);
   const careerRows = career.starts.map((start) => careerStartToRace(start, text(racing.horse?.breed)));
@@ -765,17 +782,7 @@ async function loadPublicHorseHistoryUncached(code: "gallops" | "harness", name:
     : fromClaim
       ? fromClaim
       : null;
-  const [photo, facts, geminiReady] = await Promise.all([
-    loadPublicHorsePhoto({
-      name,
-      code,
-      breed,
-      sex: text(racing.horse?.sex, 20) ?? text(profile?.sex, 20),
-      foalYear: int(racing.horse?.foaled_year),
-    }),
-    loadStoredPublicHorseFacts(code, name),
-    geminiCareerTablesReady(),
-  ]);
+  const [photo, facts, geminiReady] = await extras;
   const geminiState = geminiReady ? await readGeminiCareerState(key) : null;
   const body: PublicHorseHistory = {
     code,

@@ -1,8 +1,8 @@
 /**
  * Horse-page sex and FormFav career totals.
  * Used only while FEATURE_HORSE_PAGE_HISTORY_1223 is exactly on.
- * FormFav career totals are stored on the profile row. A live FormFav read on
- * the page request is capped; a miss finishes in the background.
+ * FormFav career totals are stored on the profile row. A page request returns
+ * the stored copy and lets a live FormFav read finish in the background.
  * A field the source did not publish stays null.
  */
 import { supabase } from "./supabase";
@@ -212,6 +212,10 @@ export async function loadHorsePageDetail(
     return { sex: storedSexValue ?? storedCareer.career.sex, formfavCareer: storedCareer.career };
   }
   let formfavCareer: FormFavCareer | null = storedCareer?.career ?? null;
+  if (budgetMs <= 0) {
+    void refreshFormFavCareer(code, name);
+    return { sex: storedSexValue ?? formfavCareer?.sex ?? null, formfavCareer };
+  }
   try {
     const live = await Promise.race([
       refreshFormFavCareer(code, name),

@@ -1114,7 +1114,7 @@ export async function ensureCareerHistory(input: {
   const work = startSync(input.horseKey, input.horseName, input.hints, input.breed ?? null);
   if (!cache.starts.length) {
     const waitMs = input.waitMs ?? FIRST_WAIT_MS;
-    await Promise.race([work, new Promise((resolve) => setTimeout(resolve, waitMs))]);
+    if (waitMs > 0) await Promise.race([work, new Promise((resolve) => setTimeout(resolve, waitMs))]);
     const next = await readCareerCache(input.horseKey);
     return { starts: next.starts, refreshing: careerRefreshing(input.horseKey) };
   }
