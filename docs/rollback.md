@@ -1,8 +1,8 @@
 # Stayblz AI Loop 1: Gemini chat, live grounding, and prompt upgrade
 
-Pre-merge `main` is `efffd640ef55add35f32a817877de6c960c63dd0`. Stayblz AI chat keeps the current xAI/OpenAI env until `STAYBLZ_AI_PROVIDER=gemini` or a `gemini-` model is set. Chat then uses Gemini Flash by default, selective Google Search, Stallion Directory grounding, and SSE that always returns a non-empty timeout or error payload. Static FAQ shortcuts do not answer named stallion or stud-fee questions. No migration. pm2 stays fork mode with 1 instance.
+Pre-merge `main` is `f5b58d8b9196ba7b12aa4fdc9e060a12147f9b28`. Stayblz AI chat keeps the current xAI/OpenAI env until `STAYBLZ_AI_PROVIDER=gemini` or a `gemini-` model is set. Chat then uses Gemini Flash by default, selective Google Search, Stallion Directory grounding, and SSE that always returns a non-empty timeout or error payload. Static FAQ shortcuts do not answer named stallion or stud-fee questions. No migration. pm2 stays fork mode with 1 instance.
 
-To roll this back, revert the squash-merge, or deploy `efffd640ef55add35f32a817877de6c960c63dd0`. Rollback SHA: `efffd640ef55add35f32a817877de6c960c63dd0`.
+To roll this back, revert the squash-merge, or deploy `f5b58d8b9196ba7b12aa4fdc9e060a12147f9b28`. Rollback SHA: `f5b58d8b9196ba7b12aa4fdc9e060a12147f9b28`.
 
 # 10-minute pre-race push notifications
 
