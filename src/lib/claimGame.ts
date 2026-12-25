@@ -2599,8 +2599,8 @@ export async function loadPicksBoard(userId: string) {
   const today = utahToday();
   const through = addDays(today, DEFAULT_DAYS);
   restoreClaimBoardSnapshot();
-  if (peekSharedBoard(today, through, null)) void warmPostedResults(today, through);
-  else await warmPostedResults(today, through);
+  const boardReady = !!peekSharedBoard(today, through, null);
+  if (boardReady) void warmPostedResults(today, through);
   const filters: BoardFilters = {
     minPrice: null,
     maxPrice: null,
@@ -2623,7 +2623,9 @@ export async function loadPicksBoard(userId: string) {
     nonClaiming: false,
   };
   const [shared, overlay] = await Promise.all([
-    sharedBoard(userId, filters, today, through),
+    boardReady
+      ? sharedBoard(userId, filters, today, through)
+      : Promise.all([warmPostedResults(today, through), sharedBoard(userId, filters, today, through)]).then(([, built]) => built),
     loadBoardOverlay(userId, today, through),
   ]);
   const entries = shared.entries.filter((entry) => entry.raceDate <= through && startStillUpcoming(entry));
