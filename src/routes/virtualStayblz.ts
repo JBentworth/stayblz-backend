@@ -22,7 +22,8 @@ import {
 import { syncLinkedHorse } from "../lib/formFavSync";
 import { queueHorseDiscovery } from "../lib/horseDiscovery";
 import { noteHorseFollowed } from "../lib/onboardingFunnel";
-import { forgetUserKey, rememberUser } from "../lib/userCache";
+import { forgetUserKey, forgetUserPrefix, rememberUser } from "../lib/userCache";
+import { withDatabaseDeadline } from "../lib/dbGate";
 
 /**
  * Virtual Stayblz: horses someone tracks without owning them, plus what they log about them.
@@ -68,7 +69,7 @@ export function virtualRouter(mode: Mode) {
       if (id) {
         forgetUserKey(id, "race-watch");
         forgetUserKey(id, "racing-summary");
-        forgetUserKey(id, "virtual-list");
+        forgetUserPrefix(id, "virtual-list");
       }
     }
     next();
@@ -182,11 +183,13 @@ async function names(ids: (string | null)[]) {
   router.get(
     "/",
     asyncRoute(async (req, res) => {
+      const started = Date.now();
       const viewer = me(req).id;
       const cacheKey = mode === "personal" ? "virtual-list" : `virtual-list:${stable(req).id}`;
       try {
-        const body = await rememberUser(viewer, cacheKey, () => loadVirtualList(req));
+        const body = await rememberUser(viewer, cacheKey, () => withDatabaseDeadline(2_500, () => loadVirtualList(req)));
         res.set("Cache-Control", "no-store");
+        res.set("Server-Timing", `workspace-virtual;dur=${Date.now() - started}`);
         res.json(body);
       } catch (err) {
         unavailable(res, err as DbError);

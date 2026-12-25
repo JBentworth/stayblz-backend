@@ -480,6 +480,8 @@ const MIGRATIONS = [
   "202612310001_reproduction.sql",
   // Not applied to production. Updates feed helper, admin racing day counts, and the breeding-agent queue index.
   "202612310002_chunk4_read_speed.sql",
+  // Not applied to production. Barn Office inventory, team chat, and Virtual Stayblz read indexes.
+  "202612310003_barn_office_read_indexes.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */

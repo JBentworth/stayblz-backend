@@ -168,12 +168,20 @@ export function chatRoutes(kind: ChatKind) {
       const others = [...new Set(rows.map((c) => c.otherId).filter(isUuid))] as string[];
       if (others.length) {
         const me = user(req).id;
-        const { data: hidden } = await supabase
-          .from("chat_profiles")
-          .select("user_id")
-          .in("user_id", [...others, me])
-          .eq("show_active", false);
-        const off = new Set((hidden ?? []).map((r: any) => r.user_id));
+        const loadHidden = async () => {
+          const { data: hidden } = await supabase
+            .from("chat_profiles")
+            .select("user_id")
+            .in("user_id", [...others, me])
+            .eq("show_active", false);
+          return (hidden ?? []).map((r: any) => r.user_id as string);
+        };
+        // Team list is on the Barn Office path; keep personal /api/messages on the existing read.
+        const hiddenIds =
+          kind === "team"
+            ? await rememberUser(me, `team-chat-hidden:${[...others, me].sort().join(",")}`, loadHidden)
+            : await loadHidden();
+        const off = new Set(hiddenIds);
         for (const c of rows) {
           const shown = !off.has(me) && !!c.otherId && !off.has(c.otherId);
           c.presence = shown ? presenceOf(c.otherId) : null;
