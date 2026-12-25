@@ -4,7 +4,7 @@ import { isUuid } from "../middleware/stable";
 import { asyncRoute } from "../middleware/asyncRoute";
 import { supabase } from "../lib/supabase";
 import { text } from "../lib/workspace";
-import { accountActive, coOwnedIds } from "../lib/communityHorses";
+import { coOwnedIds } from "../lib/communityHorses";
 import * as idx from "../lib/formFavIndex";
 import { historyHorse } from "../lib/formFavHistory";
 import { queueHorseDiscovery } from "../lib/horseDiscovery";
@@ -13,6 +13,7 @@ import { noteHorseFollowedBy } from "../lib/alertTriggers";
 import { presentRaceMoney } from "../lib/raceMoney";
 import { breedLabelFromRacing } from "../lib/formFavLink";
 import { foldPickerName, isPlaceholderHorseName } from "../lib/inventoryMares";
+import { forgetUserKey, rememberUser } from "../lib/userCache";
 const router = Router();
 router.use(requireAuth);
 router.use((req, res, next) => {
@@ -41,31 +42,37 @@ router.get(
   "/summary",
   asyncRoute(async (req, res) => {
     const id = userId(req);
-    const results = await Promise.all([
-      supabase
-        .from("member_watchlist")
-        .select("record_id", { count: "exact", head: true })
-        .eq("user_id", id),
-      supabase
-        .from("racing_notes")
-        .select("id", { count: "exact", head: true })
-        .eq("user_id", id),
-      supabase
-        .from("personal_conversations")
-        .select("id", { count: "exact", head: true })
-        .contains("member_ids", [id]),
-      supabase
-        .from("racing_follows")
-        .select("id", { count: "exact", head: true })
-        .eq("user_id", id),
-    ]);
-    if (results.some((r) => r.error)) return unavailable(res);
-    res.json({
-      // Earlier flat-record follows + follows on the linked racing data.
-      following: (results[0].count ?? 0) + (results[3].count ?? 0),
-      notes: results[1].count ?? 0,
-      conversations: results[2].count ?? 0,
-    });
+    try {
+      res.json(await rememberUser(id, "racing-summary", async () => {
+        const results = await Promise.all([
+          supabase
+            .from("member_watchlist")
+            .select("record_id", { count: "exact", head: true })
+            .eq("user_id", id),
+          supabase
+            .from("racing_notes")
+            .select("id", { count: "exact", head: true })
+            .eq("user_id", id),
+          supabase
+            .from("personal_conversations")
+            .select("id", { count: "exact", head: true })
+            .contains("member_ids", [id]),
+          supabase
+            .from("racing_follows")
+            .select("id", { count: "exact", head: true })
+            .eq("user_id", id),
+        ]);
+        if (results.some((r) => r.error)) throw new Error("summary_unavailable");
+        return {
+          // Earlier flat-record follows + follows on the linked racing data.
+          following: (results[0].count ?? 0) + (results[3].count ?? 0),
+          notes: results[1].count ?? 0,
+          conversations: results[2].count ?? 0,
+        };
+      }));
+    } catch {
+      unavailable(res);
+    }
   }),
 );
 /**
@@ -77,6 +84,29 @@ router.get(
  */
 /** Per list: a Virtual Stayblz list holds at most 300 horses + 300 racing horses. */
 const WATCH_LIMIT = 600;
+const HISTORY_CONCURRENCY = 4;
+
+async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+  const out = new Array<R>(items.length);
+  let next = 0;
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (next < items.length) {
+      const index = next;
+      next += 1;
+      out[index] = await fn(items[index]!);
+    }
+  });
+  await Promise.all(workers);
+  return out;
+}
+
+async function activeOwnerIds(ids: string[]) {
+  const unique = [...new Set(ids.filter(Boolean))];
+  if (!unique.length) return new Set<string>();
+  const { data, error } = await supabase.from("accounts").select("id,status").in("id", unique);
+  if (error) throw error;
+  return new Set((data ?? []).filter((row) => row.status === "active").map((row) => String(row.id)));
+}
 type WatchList =
   | { kind: "personal"; id: string; source: string }
   | { kind: "stable"; id: string; source: string; stableId: string; stableName: string }
@@ -136,6 +166,7 @@ router.get(
     const meta = { building: status.building, updatedAt: status.updatedAt, saved: status.saved, stale: status.stale, savedAt: status.savedAt };
     if (!isUuid(id)) return void res.json({ horses: [], ...meta });
     try {
+      const picked = await rememberUser(id, "race-watch", async () => {
       const VCOLS = "id,user_id,stable_id,source,name,formfav_name,formfav_code,formfav_key";
       const OCOLS = "id,owner_id,name,breed,status,cover_image_id,formfav_name,formfav_code,formfav_key";
       const [memberships, personal, mine, coOwned] = await Promise.all([
@@ -144,7 +175,7 @@ router.get(
         supabase.from("owner_horses").select(OCOLS).eq("owner_id", id).limit(500),
         coOwnedIds(id),
       ]);
-      if (memberships.error || personal.error || mine.error) return unavailable(res);
+      if (memberships.error || personal.error || mine.error) throw new Error("race_watch_unavailable");
       const stables = new Map<string, string>(
         ((memberships.data ?? []) as any[])
           .filter((m) => m.member_stables)
@@ -158,10 +189,10 @@ router.get(
           ? supabase.from("owner_horses").select(OCOLS).in("id", coOwned).neq("owner_id", id)
           : Promise.resolve({ data: [] as any[], error: null }),
       ]);
-      if (stableHorses.error || shared.error) return unavailable(res);
+      if (stableHorses.error || shared.error) throw new Error("race_watch_unavailable");
       // Co-owned horses whose lead owner's account is no longer active are left out (as in My horses).
       const sharedRows = (shared.data ?? []) as any[];
-      const active = await Promise.all(sharedRows.map((h) => accountActive(h.owner_id)));
+      const activeOwners = await activeOwnerIds(sharedRows.map((h) => String(h.owner_id ?? "")));
 
       type Row = {
         key: string;
@@ -197,20 +228,18 @@ router.get(
         row.lists.push(list);
       };
       for (const h of (mine.data ?? []) as any[]) add(h, { kind: "owned", id: h.id, role: "lead" }, { coverImageId: h.cover_image_id });
-      sharedRows.forEach((h, i) => active[i] && add(h, { kind: "owned", id: h.id, role: "coowner" }, { coverImageId: h.cover_image_id }));
+      sharedRows.forEach((h) => activeOwners.has(String(h.owner_id)) && add(h, { kind: "owned", id: h.id, role: "coowner" }, { coverImageId: h.cover_image_id }));
       // Virtual horses only when linked to race data (otherwise there is nothing to show here).
       for (const h of (personal.data ?? []) as any[]) if (h.formfav_key) add(h, { kind: "personal", id: h.id, source: h.source });
       for (const h of (stableHorses.data ?? []) as any[])
         if (h.formfav_key) add(h, { kind: "stable", id: h.id, source: h.source, stableId: h.stable_id, stableName: stables.get(h.stable_id) ?? "Stable" });
 
       const order = { owned: 0, personal: 1, stable: 2 } as const;
-      const horses = await Promise.all(
-        [...rows.values()].map(async (r) => ({
-          ...r,
-          lists: r.lists.sort((a, b) => order[a.kind] - order[b.kind]),
-          race: r.raceData ? await raceWithHistory(r.raceData.name, r.raceData.code) : null,
-        })),
-      );
+      const horses = await mapLimit([...rows.values()], HISTORY_CONCURRENCY, async (r) => ({
+        ...r,
+        lists: r.lists.sort((a, b) => order[a.kind] - order[b.kind]),
+        race: r.raceData ? await raceWithHistory(r.raceData.name, r.raceData.code) : null,
+      }));
       const nextAt = (h: (typeof horses)[number]) => {
         const n = h.race?.nextEntry;
         return n ? n.date + (n.startTime ?? "~") : null;
@@ -243,6 +272,8 @@ router.get(
         const lb = lastAt(b);
         if (la || lb) return !la ? 1 : !lb ? -1 : lb.localeCompare(la) || a.name.localeCompare(b.name);
         return a.name.localeCompare(b.name, "en", { sensitivity: "base" });
+      });
+      return picked;
       });
       res.json({ horses: picked, ...meta });
     } catch {
@@ -285,6 +316,7 @@ router.post(
       .select("id,title,body,updated_at")
       .single();
     if (error) return unavailable(res);
+    forgetUserKey(userId(req), "racing-summary");
     res.status(201).json({ note: data });
   }),
 );
@@ -310,6 +342,7 @@ router.patch(
       .maybeSingle();
     if (error) return unavailable(res);
     if (!data) return res.status(404).json({ error: "Note not found." });
+    forgetUserKey(userId(req), "racing-summary");
     res.json({ note: data });
   }),
 );
@@ -327,6 +360,7 @@ router.post(
       .maybeSingle();
     if (error) return unavailable(res);
     if (!data) return res.status(404).json({ error: "Note not found." });
+    forgetUserKey(userId(req), "racing-summary");
     res.json({ ok: true });
   }),
 );

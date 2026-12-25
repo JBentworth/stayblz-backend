@@ -16,6 +16,7 @@ import {
   type StayblzAiFeature,
 } from "../lib/stayblzAiEngine";
 import { warnOnce } from "../lib/schemaGap";
+import { forgetUserKey, rememberUser } from "../lib/userCache";
 
 const router = Router();
 router.use(requireAuth);
@@ -34,7 +35,8 @@ router.get(
   "/status",
   asyncRoute(async (req, res) => {
     try {
-      res.json(publicStatus(await loadStatus(me(req as AuthenticatedRequest))));
+      const user = me(req as AuthenticatedRequest);
+      res.json(publicStatus(await rememberUser(user.id, "ai-status", () => loadStatus(user))));
     } catch (error) {
       if (fail(error, res)) return;
       throw error;
@@ -53,6 +55,7 @@ router.post(
       const user = me(req as AuthenticatedRequest);
       const agent = req.get("user-agent");
       const status = await recordConsent(user, visitorAddress(req), agent ? agent.slice(0, 300) : null);
+      forgetUserKey(user.id, "ai-status");
       res.json(publicStatus(status));
     } catch (error) {
       if (fail(error, res)) return;

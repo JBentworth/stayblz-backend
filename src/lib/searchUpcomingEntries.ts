@@ -1080,9 +1080,17 @@ async function fillMissingLastRaces(horses: SearchHorse[]) {
   return filled;
 }
 
+let horseCountCache: { at: number; value: number | null } | null = null;
+const HORSE_COUNT_MS = 30_000;
+
 export async function stayblzHorseCount() {
+  if (horseCountCache && Date.now() - horseCountCache.at < HORSE_COUNT_MS && process.env.NODE_ENV !== "test") {
+    return horseCountCache.value;
+  }
   const rows = await quiet<Row[]>(() => supabase.from("stayblz_horses").select("id").limit(1000));
-  return rows ? rows.length : null;
+  const value = rows ? rows.length : null;
+  if (process.env.NODE_ENV !== "test") horseCountCache = { at: Date.now(), value };
+  return value;
 }
 
 async function markFollowed(horses: SearchHorse[], userId: string | null) {
