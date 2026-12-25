@@ -3,6 +3,7 @@ import { requireAuth, requireRole, type AuthenticatedRequest } from "../middlewa
 import { asyncRoute } from "../middleware/asyncRoute";
 import { ChallengeUnavailable } from "../lib/challenge/config";
 import { loadLeaderboard, loadPoolSummary } from "../lib/challenge/ranking";
+import { parseBreedFilter } from "../lib/challenge/breed";
 import { nominateChallenge, handleChallengeStripeEvent } from "../lib/challenge/payments";
 import { loadSlotScarcity } from "../lib/challenge/slots";
 import { loadPayoutLedger } from "../lib/challenge/ledger";
@@ -36,13 +37,22 @@ function fail(error: unknown, res: { status: (code: number) => { json: (body: un
   return false;
 }
 
+function breedFromQuery(value: unknown) {
+  return parseBreedFilter(typeof value === "string" ? value : value == null ? undefined : value);
+}
+
 router.get(
   "/pool-summary",
   asyncRoute(async (req, res) => {
     try {
       const quarter = typeof req.query.quarter === "string" ? req.query.quarter : undefined;
       const period = typeof req.query.period === "string" ? req.query.period : undefined;
-      res.json(await loadPoolSummary(quarter, period));
+      const breed = breedFromQuery(req.query.breed);
+      if (!breed) {
+        res.status(400).json({ error: "breed must be QH, TB, or ALL.", code: "invalid_breed" });
+        return;
+      }
+      res.json(await loadPoolSummary(quarter, period, breed));
     } catch (error) {
       if (fail(error, res)) return;
       res.status(503).json(UNAVAILABLE);
@@ -57,7 +67,12 @@ router.get(
       const quarter = typeof req.query.quarter === "string" ? req.query.quarter : undefined;
       const period = typeof req.query.period === "string" ? req.query.period : undefined;
       const division = typeof req.query.division === "string" ? req.query.division : undefined;
-      res.json(await loadLeaderboard(quarter, division, period));
+      const breed = breedFromQuery(req.query.breed);
+      if (!breed) {
+        res.status(400).json({ error: "breed must be QH, TB, or ALL.", code: "invalid_breed" });
+        return;
+      }
+      res.json(await loadLeaderboard(quarter, division, period, breed));
     } catch (error) {
       if (fail(error, res)) return;
       res.status(503).json(UNAVAILABLE);
@@ -136,9 +151,14 @@ router.get(
 
 router.get(
   "/slots",
-  asyncRoute(async (_req, res) => {
+  asyncRoute(async (req, res) => {
     try {
-      res.json(await loadSlotScarcity());
+      const breed = breedFromQuery(req.query.breed);
+      if (!breed) {
+        res.status(400).json({ error: "breed must be QH, TB, or ALL.", code: "invalid_breed" });
+        return;
+      }
+      res.json(await loadSlotScarcity(breed));
     } catch (error) {
       if (fail(error, res)) return;
       res.status(503).json(UNAVAILABLE);

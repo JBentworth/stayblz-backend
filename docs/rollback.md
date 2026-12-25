@@ -1,3 +1,7 @@
+# Challenge QH and TB breeds
+
+`GET /api/challenge/leaderboard`, `GET /api/challenge/pool-summary`, and `GET /api/challenge/slots` accept optional `breed=QH` or `breed=TB`. Nominations and stallion slots store `breed` (`QH` or `TB`, default `QH`). Migration `migrations/202612300005_challenge_breeds.sql` is additive and is not applied by deploy. Pair: `migrations/202612300005_challenge_breeds.down.sql`. Until it is applied, reads treat every Challenge horse and stallion as `QH`. After a squash-merge, revert that squash commit. If the migration was applied, run Actions → "Apply Challenge migrations" with `direction=rollback` after the code is reverted.
+
 # Challenge horse profile optional miss
 
 `GET /api/challenge/horses/:horseId` still answers `404` when the horse is not nominated. Pass `optional=1` or `optional=true` and a miss is `200` `{ nominated: false, horseId, quarter }`. A nominated horse includes `nominated: true` on the existing profile. No migration. After a squash-merge, revert that squash commit.

@@ -6,6 +6,7 @@ import { computeRacePoints } from "./points";
 import { parseChallengePeriod } from "./period";
 import { connectionsFor, loadHorseConnections } from "./connections";
 import { loadDivisionStandings } from "./ranking";
+import { selectOneWithBreedFallback } from "./breed";
 
 function throwIfMissing(error: { code?: string; message?: string } | null) {
   if (!error) return;
@@ -28,12 +29,24 @@ export async function loadHorseChallengeProfile(horseId: string, quarterId?: str
   const period = parseChallengePeriod({ quarter: quarterId }, config.activeQuarter);
   const quarter = period?.kind === "ytd" ? `${period.year}-Q1` : period?.id ?? config.activeQuarter;
 
-  const { data: nomination, error } = await supabase
-    .from("challenge_nominations")
-    .select("id,horse_id,sire_slot_id,dam_name,foal_year,status,qtr_sustaining_paid,sustaining_paid_on,nomination_fee_paid,registration_number,breeder_user_id")
-    .eq("horse_id", horseId)
-    .maybeSingle();
-  throwIfMissing(error);
+  const nomination = await selectOneWithBreedFallback<{
+    id: string;
+    horse_id: string;
+    sire_slot_id: string;
+    dam_name: string;
+    foal_year: number;
+    status: string;
+    qtr_sustaining_paid: boolean;
+    sustaining_paid_on: string | null;
+    nomination_fee_paid: boolean;
+    registration_number: string | null;
+    breeder_user_id: string | null;
+  }>(
+    "challenge_nominations",
+    "id,horse_id,sire_slot_id,dam_name,foal_year,status,qtr_sustaining_paid,sustaining_paid_on,nomination_fee_paid,registration_number,breeder_user_id,breed",
+    "id,horse_id,sire_slot_id,dam_name,foal_year,status,qtr_sustaining_paid,sustaining_paid_on,nomination_fee_paid,registration_number,breeder_user_id",
+    (query) => query.eq("horse_id", horseId),
+  );
   if (!nomination) return null;
 
   const { data: horse, error: horseError } = await supabase
@@ -126,6 +139,7 @@ export async function loadHorseChallengeProfile(horseId: string, quarterId?: str
     horseName: horse.name,
     sireName: slot?.stallion_name || horse.sire,
     damName: nomination.dam_name || horse.dam,
+    breed: nomination.breed,
     quarter: period?.id ?? quarter,
     division,
     rank: row?.rank ?? null,

@@ -14,8 +14,10 @@ const APPLY = [
   "202612300002_supreme_q_challenge_payments.sql",
   "202612300003_challenge_ownership_compliance.sql",
   "202612300004_challenge_esign_w9.sql",
+  "202612300005_challenge_breeds.sql",
 ];
 const ROLLBACK = [
+  "202612300005_challenge_breeds.down.sql",
   "202612300004_challenge_esign_w9.down.sql",
   "202612300003_challenge_ownership_compliance.down.sql",
   "202612300002_supreme_q_challenge_payments.down.sql",

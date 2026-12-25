@@ -8,6 +8,7 @@ import { esignProvider } from "./esign";
 import { addWaitlistEntry, loadSlotScarcity, nextSlotNumber } from "./slots";
 import { challengeStripe, challengeStripeLiveRefused, challengeStripeSettings, createChallengeCheckout } from "./stripe";
 import { evaluateNominationCompliance } from "./compliance";
+import { insertWithBreedFallback, parseBreedInput } from "./breed";
 
 function throwIfMissing(error: { code?: string; message?: string } | null) {
   if (!error) return;
@@ -70,6 +71,8 @@ export async function nominateChallenge(userId: string, body: Record<string, unk
     if (!stallionName || !equibaseSireId) {
       return { error: "stallionName and equibaseSireId are required.", status: 400, code: "invalid_slot" };
     }
+    const breed = parseBreedInput(body.breed);
+    if (!breed) return { error: "breed must be QH or TB.", status: 400, code: "invalid_breed" };
     const scarcity = await loadSlotScarcity();
     if (scarcity.filled >= config.maxStallionSlots) {
       const waitlistId = await addWaitlistEntry(userId, stallionName, equibaseSireId);
@@ -84,9 +87,9 @@ export async function nominateChallenge(userId: string, body: Record<string, unk
       };
     }
     const slotNumber = await nextSlotNumber();
-    const { data: slot, error } = await supabase
-      .from("challenge_stallion_slots")
-      .insert({
+    const slot = await insertWithBreedFallback(
+      "challenge_stallion_slots",
+      {
         slot_number: slotNumber,
         stallion_name: stallionName,
         equibase_sire_id: equibaseSireId,
@@ -94,11 +97,11 @@ export async function nominateChallenge(userId: string, body: Record<string, unk
         status: "pending",
         enrollment_year: Number(config.activeQuarter.slice(0, 4)),
         annual_fee_paid: false,
-      })
-      .select("id")
-      .single();
-    throwIfMissing(error);
-    if (!slot) throw new ChallengeUnavailable();
+      },
+      breed,
+      "id",
+    );
+    if (!slot?.id) throw new ChallengeUnavailable();
     const envelope = await esignProvider().createEnvelope({ userId, kind, stallionSlotId: slot.id });
     const payment = await insertPayment({
       user_id: userId,
@@ -116,6 +119,7 @@ export async function nominateChallenge(userId: string, body: Record<string, unk
       kind,
       slotId: slot.id,
       applicationId: slot.id,
+      breed,
       paymentId: payment.id,
       paymentIntentId: checkout.paymentIntentId ?? `pi_stub_${String(payment.id).replace(/-/g, "").slice(0, 16)}`,
       checkoutUrl: checkout.checkoutUrl,
@@ -191,6 +195,8 @@ export async function nominateChallenge(userId: string, body: Record<string, unk
   if (!["weanling", "yearling", "2yo", "3yo", "4yo_plus"].includes(ageCategory)) {
     return { error: "ageCategory is not valid.", status: 400, code: "invalid_nomination" };
   }
+  const breed = parseBreedInput(body.breed);
+  if (!breed) return { error: "breed must be QH or TB.", status: 400, code: "invalid_breed" };
 
   const { data: horse, error: horseError } = await supabase.from("owner_horses").select("id,owner_id,name").eq("id", horseId).maybeSingle();
   throwIfMissing(horseError);
@@ -199,9 +205,9 @@ export async function nominateChallenge(userId: string, body: Record<string, unk
   const { data: existing } = await supabase.from("challenge_nominations").select("id").eq("horse_id", horseId).maybeSingle();
   if (existing) return { error: "That horse is already nominated.", status: 409, code: "already_nominated" };
 
-  const { data: nomination, error: nomError } = await supabase
-    .from("challenge_nominations")
-    .insert({
+  const nomination = await insertWithBreedFallback(
+    "challenge_nominations",
+    {
       horse_id: horseId,
       sire_slot_id: sireSlotId,
       dam_name: damName,
@@ -217,11 +223,11 @@ export async function nominateChallenge(userId: string, body: Record<string, unk
       participant_state: compliance.participantState,
       rules_version: compliance.rulesVersion,
       rules_accepted_at: compliance.rulesAcceptedAt,
-    })
-    .select("id")
-    .single();
-  throwIfMissing(nomError);
-  if (!nomination) throw new ChallengeUnavailable();
+    },
+    breed,
+    "id",
+  );
+  if (!nomination?.id) throw new ChallengeUnavailable();
 
   const envelope = await esignProvider().createEnvelope({ userId, kind: "offspring", nominationId: nomination.id });
   await supabase.from("challenge_nominations").update({ esign_envelope_id: envelope.envelopeId }).eq("id", nomination.id);
@@ -248,6 +254,7 @@ export async function nominateChallenge(userId: string, body: Record<string, unk
     stub: checkout.stub,
     kind: "offspring",
     nominationId: nomination.id,
+    breed,
     paymentId: payment.id,
     paymentIntentId: checkout.paymentIntentId ?? `pi_stub_${String(payment.id).replace(/-/g, "").slice(0, 16)}`,
     checkoutUrl: checkout.checkoutUrl,

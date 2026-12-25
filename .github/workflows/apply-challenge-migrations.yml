@@ -1,8 +1,8 @@
 # Applies the Stayblz Racing Challenge SQL migrations on the API server. Run by hand:
 # Actions → "Apply Challenge migrations" → Run workflow.
 #
-# Default direction is apply: 202612300001, then 202612300002, then 202612300003, then 202612300004.
-# direction=rollback runs 004.down, then 003.down, then 002.down, then 001.down.
+# Default direction is apply: 202612300001, then 202612300002, then 202612300003, then 202612300004, then 202612300005.
+# direction=rollback runs 005.down, then 004.down, then 003.down, then 002.down, then 001.down.
 # Apply is safe to re-run. Apply uses IF NOT EXISTS.
 #
 # It reads DATABASE_URL and SUPABASE_URL from the server .env and does not print those values.
@@ -53,9 +53,11 @@ jobs:
           cp migrations/202612300003_challenge_ownership_compliance.down.sql "$stage/"
           cp migrations/202612300004_challenge_esign_w9.sql "$stage/"
           cp migrations/202612300004_challenge_esign_w9.down.sql "$stage/"
+          cp migrations/202612300005_challenge_breeds.sql "$stage/"
+          cp migrations/202612300005_challenge_breeds.down.sql "$stage/"
           npm install --prefix "$stage" --omit=dev --omit=optional --ignore-scripts --no-package-lock --no-fund --no-audit pg@8.23.1
           NODE_PATH="$stage/node_modules" node -e 'require("pg"); require("pg-connection-string")'
-          if node "$stage/apply-challenge-sql.cjs" apply "$stage/202612300001_supreme_q_challenge.sql" "$stage/202612300002_supreme_q_challenge_payments.sql" "$stage/202612300003_challenge_ownership_compliance.sql" "$stage/202612300004_challenge_esign_w9.sql"; then
+          if node "$stage/apply-challenge-sql.cjs" apply "$stage/202612300001_supreme_q_challenge.sql" "$stage/202612300002_supreme_q_challenge_payments.sql" "$stage/202612300003_challenge_ownership_compliance.sql" "$stage/202612300004_challenge_esign_w9.sql" "$stage/202612300005_challenge_breeds.sql"; then
             echo "The runner should refuse to start without DATABASE_URL."
             exit 1
           fi
@@ -148,9 +150,11 @@ jobs:
                 "$work/202612300001_supreme_q_challenge.sql" \
                 "$work/202612300002_supreme_q_challenge_payments.sql" \
                 "$work/202612300003_challenge_ownership_compliance.sql" \
-                "$work/202612300004_challenge_esign_w9.sql"
+                "$work/202612300004_challenge_esign_w9.sql" \
+                "$work/202612300005_challenge_breeds.sql"
             else
               node "$work/apply-challenge-sql.cjs" rollback \
+                "$work/202612300005_challenge_breeds.down.sql" \
                 "$work/202612300004_challenge_esign_w9.down.sql" \
                 "$work/202612300003_challenge_ownership_compliance.down.sql" \
                 "$work/202612300002_supreme_q_challenge_payments.down.sql" \

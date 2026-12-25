@@ -2,6 +2,8 @@ import { supabase } from "../supabase";
 import { schemaMissing } from "../schemaGap";
 import { ChallengeUnavailable, loadChallengeConfig } from "./config";
 import { horseAge } from "./divisions";
+import { CHALLENGE_BREEDS, selectWithBreedFallback } from "./breed";
+import { CHALLENGE_DIVISIONS } from "./types";
 
 function throwIfMissing(error: { code?: string; message?: string } | null) {
   if (!error) return;
@@ -36,12 +38,19 @@ export async function loadNominationCatalog(userId: string) {
   throwIfMissing(nomError);
   const nominated = new Set((nominations ?? []).map((row) => row.horse_id));
 
-  const { data: slots, error: slotError } = await supabase
-    .from("challenge_stallion_slots")
-    .select("id,stallion_name,equibase_sire_id,status,annual_fee_paid")
-    .in("status", ["active", "grace_period"])
-    .limit(500);
-  throwIfMissing(slotError);
+  const slots = await selectWithBreedFallback<{
+    id: string;
+    stallion_name: string;
+    equibase_sire_id: string;
+    status: string;
+    annual_fee_paid: boolean;
+  }>(
+    "challenge_stallion_slots",
+    "id,stallion_name,equibase_sire_id,status,annual_fee_paid,breed",
+    "id,stallion_name,equibase_sire_id,status,annual_fee_paid",
+    (query) => query.in("status", ["active", "grace_period"]),
+    500,
+  );
 
   return {
     quarter: config.activeQuarter,
@@ -62,13 +71,14 @@ export async function loadNominationCatalog(userId: string) {
         eligibleToNominate: !alreadyNominated,
       };
     }),
-    slots: (slots ?? []).map((slot) => ({
+    slots: slots.map((slot) => ({
       id: slot.id,
       sireSlotId: slot.id,
       stallionName: slot.stallion_name,
       equibaseSireId: slot.equibase_sire_id,
       sireId: slot.equibase_sire_id,
       status: slot.status,
+      breed: slot.breed,
     })),
   };
 }
@@ -93,5 +103,7 @@ export async function loadPublicFeeConfig() {
     rules: config.rules,
     excludedStates: config.excludedStates,
     activeRulesVersion: config.activeRulesVersion,
+    supportedBreeds: [...CHALLENGE_BREEDS],
+    divisions: [...CHALLENGE_DIVISIONS],
   };
 }
