@@ -102,6 +102,14 @@ test("a dashboard visit keeps the saved growth answer current and leaves other s
     assert.equal(dismissed.data.saved, true);
     const hidden = await call("/api/dashboard/growth");
     assert.equal(hidden.data.checklist.dismissed, true);
+
+    const viewed = await call("/api/dashboard/growth/events", { body: { event: "onboarding_strip_viewed", surface: "dashboard" } });
+    assert.equal(viewed.status, 200, JSON.stringify(viewed.data));
+    growthReads = 0;
+    const afterView = await call("/api/dashboard/growth");
+    assert.equal(afterView.status, 200);
+    assert.equal(growthReads, 0, "a view event dropped the saved growth answer");
+    assert.equal(afterView.ms < 800, true, "growth after a view event took " + afterView.ms + "ms");
   } finally {
     supabase.from = originalFrom;
   }

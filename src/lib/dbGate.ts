@@ -24,8 +24,24 @@ const backgroundJobs = new AsyncLocalStorage<boolean>();
 const QUEUE_MS = 2_000;
 const SLOW_MS = 2_000;
 
+let liveHttp = 0;
+
+/** How many HTTP requests are still open. Sibling-race warm-up waits while this is above zero. */
+export function liveHttpCount() {
+  return liveHttp;
+}
+
 /** Live HTTP work keeps the full PostgREST cap. Background jobs share the rest. */
-export function markHttpRequest(_req: Request, _res: Response, next: NextFunction) {
+export function markHttpRequest(_req: Request, res: Response, next: NextFunction) {
+  liveHttp += 1;
+  let done = false;
+  const finish = () => {
+    if (done) return;
+    done = true;
+    liveHttp = Math.max(0, liveHttp - 1);
+  };
+  res.on("finish", finish);
+  res.on("close", finish);
   httpRequests.run(true, next);
 }
 
@@ -69,17 +85,26 @@ function limit() {
 }
 
 let active = 0;
-const waiters: Array<{ go: () => void }> = [];
+const waiters: Array<{ go: () => void; http: boolean }> = [];
+
+function takeWaiter() {
+  const httpIndex = waiters.findIndex((waiter) => waiter.http);
+  if (httpIndex >= 0) return waiters.splice(httpIndex, 1)[0];
+  return waiters.shift();
+}
 
 function acquire(): Promise<void> {
   const max = backgroundLimit(limit());
   if (max <= 0) return Promise.resolve();
-  if (active < max) {
+  const http = !!httpRequests.getStore();
+  const httpQueued = waiters.some((waiter) => waiter.http);
+  if (active < max && (http || !httpQueued)) {
     active += 1;
     return Promise.resolve();
   }
   return new Promise((resolve, reject) => {
     const waiter = {
+      http,
       go: () => {
         clearTimeout(timer);
         active += 1;
@@ -98,7 +123,7 @@ function acquire(): Promise<void> {
 function release() {
   if (limit() <= 0) return;
   active = Math.max(0, active - 1);
-  const next = waiters.shift();
+  const next = takeWaiter();
   if (next) next.go();
 }
 

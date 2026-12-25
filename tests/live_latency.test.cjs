@@ -102,6 +102,72 @@ test("workspaces stay on the signed-in person", async () => {
   assert.equal(benAfter.stables.some((row) => row.name === "Ann Barn"), false);
 });
 
+test("stale catalog meetings answer without waiting on a hung FormFav refresh", async () => {
+  await db.query("delete from formfav_archive");
+  await db.query("delete from formfav_snapshots");
+  await db.query("delete from formfav_cards");
+  await db.query("delete from formfav_meetings");
+  await db.query(
+    `insert into formfav_meetings (code, race_date, slug, timezone, country, track, abandoned, last_seen_at)
+     values ('gallops', $1::date, 'gulfstream-park', 'America/New_York', 'us', 'Gulfstream Park', false, '2026-12-18T18:04:00.000Z')`,
+    [TODAY],
+  );
+  await db.query(
+    `insert into formfav_cards (code, race_date, slug, race_number, country, track, race_name, race_class, distance, field_size, last_seen_at)
+     values ('gallops', $1::date, 'gulfstream-park', 1, 'us', 'Gulfstream Park', 'Maiden', 'MDN', '6f', 1, '2026-12-18T18:04:00.000Z')`,
+    [TODAY],
+  );
+  formFav.clearFormFavReadCache();
+  formFav.setFormFavFetch(() => new Promise(() => undefined));
+  const started = Date.now();
+  const body = await json(annToken, `/api/stayblz-data/formfav/meetings?from=${TODAY}&race_codes=gallops&timezones=America/New_York&countries=us`);
+  const elapsed = Date.now() - started;
+  assert.ok(body.meetings.length >= 1, JSON.stringify(body.meetings));
+  assert.ok(elapsed < 800, "stored meetings took " + elapsed + "ms");
+  formFav.setFormFavFetch(async () => new Response(JSON.stringify({ detail: "down" }), { status: 503, headers: { "Content-Type": "application/json" } }));
+});
+
+test("a live database waiter is served before a queued background waiter", async () => {
+  const previousEnv = process.env.NODE_ENV;
+  const previousGate = process.env.DB_REQUEST_GATE;
+  const previousLimit = process.env.DB_REQUEST_GATE_LIMIT;
+  try {
+    process.env.NODE_ENV = "production";
+    process.env.DB_REQUEST_GATE = "on";
+    process.env.DB_REQUEST_GATE_LIMIT = "8";
+    resetDatabaseGate();
+    let release;
+    let hang = true;
+    const held = [];
+    const capped = databaseFetch(() => {
+      if (!hang) return Promise.resolve(new Response("ok", { status: 200 }));
+      return new Promise((resolve) => {
+        held.push(() => resolve(new Response("ok", { status: 200 })));
+        if (held.length === 8) release = () => held.splice(0, 8).forEach((go) => go());
+      });
+    });
+    const filling = runAsHttp(() => Promise.all(Array.from({ length: 8 }, () => capped("http://db.example/rest"))));
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    const order = [];
+    const background = runAsBackground(() => capped("http://db.example/bg").then(() => order.push("background")));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    const live = runAsHttp(() => capped("http://db.example/live").then(() => order.push("live")));
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    hang = false;
+    release();
+    await Promise.race([live, new Promise((_, reject) => setTimeout(() => reject(new Error("live waiter stayed queued")), 500))]);
+    assert.equal(order[0], "live");
+    await Promise.all([filling, background, live]);
+  } finally {
+    process.env.NODE_ENV = previousEnv;
+    if (previousGate === undefined) delete process.env.DB_REQUEST_GATE;
+    else process.env.DB_REQUEST_GATE = previousGate;
+    if (previousLimit === undefined) delete process.env.DB_REQUEST_GATE_LIMIT;
+    else process.env.DB_REQUEST_GATE_LIMIT = previousLimit;
+    resetDatabaseGate();
+  }
+});
+
 test("background jobs cannot take every PostgREST slot", async () => {
   const previousEnv = process.env.NODE_ENV;
   const previousGate = process.env.DB_REQUEST_GATE;

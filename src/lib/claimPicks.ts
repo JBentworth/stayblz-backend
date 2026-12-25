@@ -3,6 +3,7 @@ import {
   claimingLabelFor,
   dedupeClaimEntries,
   loadPicksBoard,
+  onClaimPicksForget,
   overlayClaimEntries,
   type BoardEntry,
 } from "./claimGame";
@@ -509,10 +510,36 @@ type PicksBody = {
 
 const picksMemo = new Map<string, { at: number; body: PicksBody }>();
 const PICKS_MEMO_MS = 60_000;
+const picksFast = new Map<string, { at: number; body: PicksBody }>();
+const PICKS_FAST_MS = 20_000;
+const PICKS_FAST_MAX = 200;
 
 function picksMemoKey(userId: string, limit: number, rules: ScoutRules, builtAt: number, overlayGeneration: number) {
   return `${userId}|${limit}|${builtAt}|${overlayGeneration}|${JSON.stringify(rules)}`;
 }
+
+function picksFastKey(userId: string, limit: number, rules: ScoutRules) {
+  return `${userId}|${limit}|${JSON.stringify(rules)}`;
+}
+
+function rememberFastPicks(key: string, body: PicksBody) {
+  picksFast.set(key, { at: Date.now(), body });
+  while (picksFast.size > PICKS_FAST_MAX) picksFast.delete(picksFast.keys().next().value as string);
+}
+
+function picksFastOn() {
+  return process.env.NODE_ENV !== "test" || process.env.USER_CACHE === "on";
+}
+
+/** Drop this member's short picks answers after a watchlist, review, or scout-rule write. */
+export function forgetClaimPicks(userId: string) {
+  if (!userId) return;
+  const prefix = `${userId}|`;
+  for (const key of [...picksFast.keys()]) if (key.startsWith(prefix)) picksFast.delete(key);
+  for (const key of [...picksMemo.keys()]) if (key.startsWith(prefix)) picksMemo.delete(key);
+}
+
+onClaimPicksForget(forgetClaimPicks);
 
 function presentSelectedPicks(
   selected: ReturnType<typeof selectClaimPicks>,
@@ -551,13 +578,20 @@ function presentSelectedPicks(
 
 export async function loadClaimPicks(userId: string, limit: number, rulesOverride?: ScoutRules | null) {
   const started = Date.now();
-  const [board, rules] = await Promise.all([
-    loadPicksBoard(userId),
-    rulesOverride ? Promise.resolve(cloneRules(rulesOverride)) : loadScoutRules(userId),
-  ]);
+  const rules = rulesOverride ? cloneRules(rulesOverride) : await loadScoutRules(userId);
+  const fastKey = picksFastKey(userId, limit, rules);
+  if (!rulesOverride && picksFastOn()) {
+    const fast = picksFast.get(fastKey);
+    if (fast && Date.now() - fast.at <= PICKS_FAST_MS) {
+      console.log(`[claim-game] picks cache=hit ${Date.now() - started}ms count=${fast.body.count}`);
+      return fast.body;
+    }
+  }
+  const board = await loadPicksBoard(userId);
   const memoKey = picksMemoKey(userId, limit, rules, board.builtAt, board.overlayGeneration);
   const cached = picksMemo.get(memoKey);
   if (cached && Date.now() - cached.at <= PICKS_MEMO_MS) {
+    if (!rulesOverride && picksFastOn()) rememberFastPicks(fastKey, cached.body);
     console.log(`[claim-game] picks cache=hit ${Date.now() - started}ms count=${cached.body.count}`);
     return cached.body;
   }
@@ -582,6 +616,7 @@ export async function loadClaimPicks(userId: string, limit: number, rulesOverrid
     const oldest = picksMemo.keys().next().value;
     if (oldest) picksMemo.delete(oldest);
   }
+  if (!rulesOverride && picksFastOn()) rememberFastPicks(fastKey, body);
   console.log(`[claim-game] picks cache=miss ${Date.now() - started}ms count=${body.count} pool=${board.entries.length}`);
   return body;
 }
