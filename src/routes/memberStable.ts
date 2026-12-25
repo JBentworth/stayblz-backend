@@ -27,6 +27,16 @@ import {
 import { mergeTrainer, papersLabel } from "../lib/inventoryTrainer";
 import { barnTrainingStatus } from "../lib/barnStatus";
 import { withDatabaseDeadline } from "../lib/dbGate";
+import { parentForDisplay } from "../lib/parentage";
+import {
+  LINK_MY_HORSES_CAP,
+  inventoryFromPersonalHorse,
+  linkedMemberHorses,
+  loadPersonalHorses,
+  personalHorseCard,
+  trackingForLinkedHorse,
+  type PersonalHorseRow,
+} from "../lib/linkMyHorses";
 
 const inventoryCache = new Map<string, { at: number; body: Record<string, unknown> }>();
 const INVENTORY_TTL_MS = 15_000;
@@ -78,11 +88,28 @@ const shownItems = (req: Request, rows: any[]) => withClientMembers(scope(req).s
  * A barn horse sent from an owner's horse carries that link and the registry state.
  * `owned` is the old name for `registryDocumented`. A barn-only horse has neither.
  */
+type LinkedOwnerHorse = {
+  ownership_status: string;
+  breed_source: string;
+  breed: string;
+  sex?: string;
+  color?: string;
+  foaled_year?: number | null;
+  status?: string;
+  sire?: string;
+  dam?: string;
+  dam_sire?: string | null;
+  name?: string;
+};
+
 async function withOwnerClaims<T extends { id: string }>(rows: any[], items: T[]) {
   const ids = [...new Set(rows.map((row) => row.owner_horse_id).filter((id): id is string => typeof id === "string"))];
-  const claims = new Map<string, { ownership_status: string; breed_source: string; breed: string; sire?: string; dam?: string; dam_sire?: string | null }>();
+  const claims = new Map<string, LinkedOwnerHorse>();
   if (ids.length) {
-    const { data, error } = await supabase.from("owner_horses").select("id,ownership_status,breed_source,breed,sire,dam,dam_sire").in("id", ids);
+    const { data, error } = await supabase
+      .from("owner_horses")
+      .select("id,name,ownership_status,breed_source,breed,sex,color,foaled_year,status,sire,dam,dam_sire")
+      .in("id", ids);
     if (error) throw error;
     for (const horse of data ?? []) claims.set(horse.id as string, horse);
   }
@@ -91,12 +118,35 @@ async function withOwnerClaims<T extends { id: string }>(rows: any[], items: T[]
     const ownerHorseId = linked.get(item.id) ?? null;
     const horse = ownerHorseId ? claims.get(ownerHorseId) : undefined;
     const extra: Record<string, unknown> = { ownerHorseId };
+    const current = item as {
+      horseName?: string;
+      sire?: string;
+      dam?: string;
+      damSire?: string;
+      sex?: string;
+      breed?: string;
+      color?: string;
+      foalYear?: number | null;
+      category?: string;
+      ownership?: string;
+    };
     if (horse) {
-      const current = item as { sire?: string; dam?: string; damSire?: string };
-      if (!current.sire && horse.sire) extra.sire = horse.sire;
-      if (!current.dam && horse.dam) extra.dam = horse.dam;
-      if (!current.damSire && horse.dam_sire) extra.damSire = horse.dam_sire;
+      const name = current.horseName || horse.name || "";
+      const sire = parentForDisplay(name, horse.sire);
+      const dam = parentForDisplay(name, horse.dam);
+      const damSire = parentForDisplay(name, horse.dam_sire);
+      if (sire) extra.sire = sire;
+      if (dam) extra.dam = dam;
+      if (damSire) extra.damSire = damSire;
+      if (typeof horse.sex === "string" && horse.sex.trim()) extra.sex = horse.sex.trim();
+      if (typeof horse.breed === "string" && horse.breed.trim()) extra.breed = horse.breed.trim();
+      if (typeof horse.color === "string") extra.color = horse.color.trim();
+      if (typeof horse.foaled_year === "number") extra.foalYear = horse.foaled_year;
+      if (typeof horse.status === "string" && horse.status.trim()) extra.category = horse.status.trim();
+    } else if (typeof current.category === "string" && current.category.trim()) {
+      extra.category = current.category.trim();
     }
+    extra.sentByOwner = current.ownership === "client" && !!ownerHorseId;
     if (featureOn("ownershipStates")) {
       const ownerClaim = horse?.ownership_status ?? null;
       extra.ownerClaim = ownerClaim;
@@ -104,7 +154,7 @@ async function withOwnerClaims<T extends { id: string }>(rows: any[], items: T[]
       extra.owned = extra.registryDocumented;
     }
     if (featureOn("breedConfirmation")) {
-      Object.assign(extra, horse ? breedConfirmState(horse.breed, horse.breed_source) : breedConfirmState((item as { breed?: string }).breed, "owner_entered"));
+      Object.assign(extra, horse ? breedConfirmState(horse.breed, horse.breed_source) : breedConfirmState(current.breed, "owner_entered"));
     }
     return { ...item, ...extra };
   });
@@ -166,6 +216,83 @@ memberInventory.get(
             });
       res.set("Server-Timing", `inventory;dur=${Date.now() - started}`);
       res.json(body);
+    } catch {
+      unavailable(res);
+    }
+  }),
+);
+memberInventory.get(
+  "/my-horses",
+  asyncRoute(async (req, res) => {
+    const { stable, user } = scope(req);
+    try {
+      const [horses, linked] = await Promise.all([loadPersonalHorses(user.id), linkedMemberHorses(stable.id)]);
+      res.json({
+        horses: horses.map((horse) => personalHorseCard(horse, linked.get(horse.id.toLowerCase()) ?? null)),
+      });
+    } catch {
+      unavailable(res);
+    }
+  }),
+);
+memberInventory.post(
+  "/link-my-horses",
+  requireStableManager,
+  asyncRoute(async (req, res) => {
+    const rawIds = req.body?.ownerHorseIds;
+    if (!Array.isArray(rawIds) || !rawIds.length) {
+      return res.status(400).json({ error: "Choose at least one of your horses.", code: "horses_required" });
+    }
+    if (rawIds.length > LINK_MY_HORSES_CAP) {
+      return res.status(400).json({ error: `Link up to ${LINK_MY_HORSES_CAP} horses at a time.`, code: "too_many_horses" });
+    }
+    if (rawIds.some((id) => typeof id !== "string" || !isUuid(id))) {
+      return res.status(400).json({ error: "Choose horses from your list.", code: "invalid_horse" });
+    }
+    const ownership = req.body?.ownership === undefined ? "stable" : req.body.ownership;
+    if (ownership !== "stable" && ownership !== "client") {
+      return res.status(400).json({ error: "Choose stable or client ownership.", code: "invalid_ownership" });
+    }
+    const ownerHorseIds = [...new Set((rawIds as string[]).map((id) => id.toLowerCase()))];
+    const { stable, user } = scope(req);
+    try {
+      const mine = await loadPersonalHorses(user.id);
+      const byId = new Map(mine.map((horse) => [horse.id.toLowerCase(), horse]));
+      if (ownerHorseIds.some((id) => !byId.has(id))) {
+        return res.status(403).json({ error: "Those horses aren't on your list.", code: "horse_not_owned" });
+      }
+      const linked = await linkedMemberHorses(stable.id);
+      const toLink: PersonalHorseRow[] = [];
+      let skippedCount = 0;
+      for (const id of ownerHorseIds) {
+        if (linked.has(id)) {
+          skippedCount += 1;
+          continue;
+        }
+        toLink.push(byId.get(id)!);
+      }
+      const created: { ownerHorseId: string; memberHorseId: string; name: string }[] = [];
+      for (const horse of toLink) {
+        const { data, error } = await supabase
+          .from("member_horses")
+          .insert({
+            stable_id: stable.id,
+            owner_horse_id: horse.id,
+            created_by: user.id,
+            inventory: inventoryFromPersonalHorse(horse, ownership),
+            tracking: trackingForLinkedHorse(),
+          })
+          .select("id")
+          .single();
+        if (error || !data) return unavailable(res);
+        created.push({ ownerHorseId: horse.id, memberHorseId: data.id as string, name: horse.name });
+        linked.set(horse.id, data.id as string);
+      }
+      res.status(created.length ? 201 : 200).json({
+        linked: created,
+        linkedCount: created.length,
+        skippedCount,
+      });
     } catch {
       unavailable(res);
     }
