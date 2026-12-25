@@ -75,6 +75,19 @@ function asNumber(value: unknown): number {
   return Number.isFinite(n) ? n : 0;
 }
 
+type StallionLite = { id: string; name: string; farm: string; farm_id: string | null; status: string };
+let stallionDirectory: { at: number; rows: StallionLite[] } | null = null;
+const STALLION_DIRECTORY_MS = 60_000;
+
+async function loadStallionDirectory(): Promise<StallionLite[]> {
+  if (stallionDirectory && Date.now() - stallionDirectory.at < STALLION_DIRECTORY_MS && process.env.NODE_ENV !== "test") {
+    return stallionDirectory.rows;
+  }
+  const rows = await readOptional<StallionLite>(() => supabase.from("stallions").select("id,name,farm,farm_id,status").limit(5000));
+  if (process.env.NODE_ENV !== "test") stallionDirectory = { at: Date.now(), rows };
+  return rows;
+}
+
 async function readOptional<T>(run: () => PromiseLike<QueryResult<T>>): Promise<T[]> {
   const { data, error } = await run();
   if (error && schemaMissing(error)) return [];
@@ -211,11 +224,7 @@ export async function loadHorseConnections(input: {
             .limit(5000),
         )
       : Promise.resolve([]),
-    stallionNames.length
-      ? readOptional<{ id: string; name: string; farm: string; farm_id: string | null; status: string }>(() =>
-          supabase.from("stallions").select("id,name,farm,farm_id,status").limit(5000),
-        )
-      : Promise.resolve([]),
+    stallionNames.length ? loadStallionDirectory() : Promise.resolve([]),
     horseNames.length
       ? readOptional<{ id: string; name: string; sire: string; foaled_year: number | null; breeder: string }>(() =>
           supabase.from("racing_horses").select("id,name,sire,foaled_year,breeder").in("name", horseNames).limit(5000),
