@@ -407,6 +407,13 @@ export function isHelpAsk(message: string) {
   );
 }
 
+export function isSubstantiveAssistantAsk(message: string) {
+  const spoken = normalizeAssistantSpeech(message);
+  if (/\b(stud fee|stands?|pedigree|sire line|stakes|weekend|claiming value|recommend|nicking|into mischief)\b/i.test(spoken)) return true;
+  if (/\b(current|this season|where does)\b/i.test(spoken) && /\b(stallion|sire|fee|stand|he|she)\b/i.test(spoken)) return true;
+  return /\b[A-Z][a-z]+(?:\s+[A-Z][a-z]+)+\b/.test(spoken) && /\b(fee|stand|farm|sire|stallion|pedigree|race)\b/i.test(spoken);
+}
+
 export function expertAssistantAnswer(message: string, route: string): {
   reply: string;
   navigateTo: string;
@@ -415,6 +422,7 @@ export function expertAssistantAnswer(message: string, route: string): {
   unanswered: boolean;
 } | null {
   const spoken = normalizeAssistantSpeech(message);
+  if (isSubstantiveAssistantAsk(spoken)) return null;
   if (/\b(should i|recommend|breed|mate|nick|stallion|mare|when should i|how should i|start breeding|breeding timing|train(?:ing)?|nutrition|feed(?:ing)?|race strategy|racing strategy|best|compare)\b/i.test(spoken)
     && !/\b(how do i|how can i|how to|where (?:is|do i|can i)|open|go to|navigate)\b/i.test(spoken)) {
     return null;

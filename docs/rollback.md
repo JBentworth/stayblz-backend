@@ -1,3 +1,9 @@
+# Stayblz AI Loop 1: Gemini chat, live grounding, and prompt upgrade
+
+Pre-merge `main` is `efffd640ef55add35f32a817877de6c960c63dd0`. Stayblz AI chat keeps the current xAI/OpenAI env until `STAYBLZ_AI_PROVIDER=gemini` or a `gemini-` model is set. Chat then uses Gemini Flash by default, selective Google Search, Stallion Directory grounding, and SSE that always returns a non-empty timeout or error payload. Static FAQ shortcuts do not answer named stallion or stud-fee questions. No migration. pm2 stays fork mode with 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `efffd640ef55add35f32a817877de6c960c63dd0`. Rollback SHA: `efffd640ef55add35f32a817877de6c960c63dd0`.
+
 # 10-minute pre-race push notifications
 
 Pre-merge `main` is `014899a929311dfb48d19dc7c449e2886c190425`. Personal `pre_race_followed` alerts fire about 10 minutes before a followed or Virtual Stayblz horse races. Community `pre_race_community` alerts tell other members, at most 3 per person per day. Flags `ALERT_PRE_RACE` and `ALERT_PRE_RACE_BROADCAST` stay off until set to `on`. Migration `migrations/202612300008_pre_race_alerts.sql` is additive and is not applied by deploy. Pair: `migrations/202612300008_pre_race_alerts.down.sql`. Apply by hand with Actions → "Apply pre-race alerts migration". Toggle the flags by hand with Actions → "Toggle pre-race alerts". pm2 stays fork mode with 1 instance.
