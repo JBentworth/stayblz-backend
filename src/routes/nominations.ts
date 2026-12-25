@@ -173,10 +173,12 @@ router.get("/races", asyncRoute(async (req, res) => {
   try {
     const viewer = me(req).id;
     const key = `nominations-races:${viewer}:${JSON.stringify(req.query)}`;
+    const started = Date.now();
     const body = await remember(key, { ttlMs: 15_000, staleMs: 10 * 60_000, timeoutMs: 8_000, keepLast: true }, () =>
       nominations.listRaces(req.query as Record<string, unknown>, viewer),
     );
     sharedList(res);
+    res.set("Server-Timing", `nominations-races;dur=${Date.now() - started}`);
     res.json(body);
   } catch (err) {
     fail(res, err);

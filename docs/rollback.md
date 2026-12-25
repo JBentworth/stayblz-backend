@@ -1,3 +1,9 @@
+# Nominations, Challenge, and horse-media read speed
+
+Pre-merge `main` is `720539d`. `GET /api/nominations/my-schedule` and `/api/nominations/races` share published events, horse facts, and document counts, and nomination or payment writes drop that member's saved answers. Challenge `config`, `slots`, `pool-summary`, `activity`, `my-barn`, and `payout-ledger` reuse a 45s read that stays available while a refresh runs, and the process warms those reads after boot. `GET /api/community/media/horse/:id` still checks visibility for every viewer; the lead owner skips the extra horse row, and other viewers run the remaining checks together. Horse-card `sire`/`dam`/`damSire` stay. No migration. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `720539d`. Rollback SHA: `720539d`.
+
 # Challenge, My racing, and Team tasks read speed
 
 Pre-merge `main` is `5b80f91`. `GET /api/challenge/my-barn` ranks every division from one shared standings load. Leaderboard, pool-summary, slots, config, my-barn, and payout-ledger reuse short in-process reads, and concurrent Challenge page calls share the same ranking and slot tables. Virtual Stayblz list counts and community stats read only the listed horses. Team tasks board counts can use `team_task_board_counts` and keep a 15s per-person cache that writes drop. Migration `migrations/202612310004_challenge_racing_tasks_speed.sql` is additive and is not applied by deploy. Pair: `migrations/202612310004_challenge_racing_tasks_speed.down.sql`. The API keeps the previous query path until that file is applied. pm2 stays fork mode, 1 instance.

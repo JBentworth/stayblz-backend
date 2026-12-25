@@ -69,14 +69,13 @@ function connectFromRow(userId: string | null, row: ConnectRow | undefined) {
 }
 
 export async function loadPayoutLedger(userId: string, quarterId?: string, horseId?: string) {
-  const config = await loadChallengeConfig();
-  const quarter = quarterId && /^\d{4}-Q[1-4]$/.test(quarterId) ? quarterId : config.activeQuarter;
-
-  const [owned, bred, ownedSlots] = await Promise.all([
+  const [config, owned, bred, ownedSlots] = await Promise.all([
+    loadChallengeConfig(),
     supabase.from("owner_horses").select("id,name,owner_id").eq("owner_id", userId).limit(500),
     supabase.from("challenge_nominations").select("horse_id,sire_slot_id,breeder_user_id").eq("breeder_user_id", userId).limit(500),
     supabase.from("challenge_stallion_slots").select("id,owner_user_id,stallion_name").eq("owner_user_id", userId).limit(500),
   ]);
+  const quarter = quarterId && /^\d{4}-Q[1-4]$/.test(quarterId) ? quarterId : config.activeQuarter;
   throwIfMissing(owned.error);
   throwIfMissing(bred.error);
   throwIfMissing(ownedSlots.error);
