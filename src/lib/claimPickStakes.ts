@@ -31,6 +31,7 @@ export type CareerStartFact = {
   finishPosition?: number | null;
   raceDate?: string | null;
   trackName?: string | null;
+  rating?: number | null;
 };
 
 const GRADE_RANK: Record<StakesGrade, number> = {

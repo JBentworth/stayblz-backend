@@ -29,6 +29,8 @@ import {
   type HorseCard,
 } from "../lib/horseShare";
 import { loadClaimValueProfile } from "../lib/claimValueProfile";
+import { loadStudFeeForSire } from "../lib/claimPickEnrich";
+import { applyStayblzScore, stayblzFromHistory, stayblzScoreFromPublicFacts } from "../lib/publicHorseStayblzScore";
 import { fillRaceDataHeader } from "../lib/publicHorseCard";
 import { loadPublicHorseHistory, type PublicHorseHistory } from "../lib/publicHorseHistory";
 import { horsePageHistory1223On } from "../lib/features";
@@ -157,6 +159,24 @@ router.get(
     body.photo = filled.photo;
     applyHistoryToShare(body, history);
     if (value?.stored) body.claimValue = value;
+    const fromHistory = stayblzFromHistory(history);
+    if (fromHistory) applyStayblzScore(body, fromHistory);
+    else {
+      const studFee = await loadStudFeeForSire(typeof body.sire === "string" ? body.sire : card.sire, card.formfavCode === "harness").catch(() => null);
+      applyStayblzScore(body, stayblzScoreFromPublicFacts({
+        horseName: card.name,
+        sex: typeof body.sex === "string" ? body.sex : card.sex,
+        age: typeof body.age === "number" ? body.age : card.age,
+        history,
+        claim: value,
+        studFee,
+        starts: card.starts,
+        wins: card.wins,
+        places: card.top3 != null && card.wins != null ? Math.max(0, card.top3 - card.wins) : card.top3,
+        shows: typeof body.shows === "number" ? body.shows : card.shows ?? 0,
+        earningsUsd: card.earnings,
+      }));
+    }
     res.json(body);
   }),
 );
@@ -169,6 +189,14 @@ router.get(
   asyncRoute(async (req, res) => {
     const value = await loadClaimValueProfile({ horseId: req.params.id });
     if (!value) return missing(res);
+    const studFee = await loadStudFeeForSire(value.sire).catch(() => null);
+    applyStayblzScore(value as unknown as Record<string, unknown>, stayblzScoreFromPublicFacts({
+      horseName: value.horseName ?? "",
+      sex: value.sex,
+      age: value.age,
+      claim: value,
+      studFee,
+    }));
     res.set("Cache-Control", "public, max-age=60");
     res.json(value);
   }),
@@ -267,6 +295,23 @@ export const racingHorseShare = [
     const body = cardJson(filled.card, refOf(req)) as Record<string, unknown>;
     body.photo = filled.photo;
     applyHistoryToShare(body, history);
+    const fromHistory = stayblzFromHistory(history);
+    if (fromHistory) applyStayblzScore(body, fromHistory);
+    else {
+      const studFee = await loadStudFeeForSire(typeof body.sire === "string" ? body.sire : filled.card.sire, filled.card.formfavCode === "harness").catch(() => null);
+      applyStayblzScore(body, stayblzScoreFromPublicFacts({
+        horseName: filled.card.name,
+        sex: typeof body.sex === "string" ? body.sex : filled.card.sex,
+        age: typeof body.age === "number" ? body.age : filled.card.age,
+        history,
+        studFee,
+        starts: filled.card.starts,
+        wins: filled.card.wins,
+        places: filled.card.top3 != null && filled.card.wins != null ? Math.max(0, filled.card.top3 - filled.card.wins) : filled.card.top3,
+        shows: typeof body.shows === "number" ? body.shows : filled.card.shows ?? 0,
+        earningsUsd: filled.card.earnings,
+      }));
+    }
     res.json(body);
   }),
 ] as const;
