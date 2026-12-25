@@ -326,6 +326,24 @@ export function isHistoricalRace(raceDate: string, today = utahToday()) {
   return raceDate < today;
 }
 
+/** Path ids may still contain `%7C` when a proxy leaves the horse key encoded. */
+export function claimLookupId(raw: string) {
+  const trimmed = String(raw ?? "").trim();
+  if (!trimmed.includes("%")) return trimmed;
+  try {
+    return decodeURIComponent(trimmed);
+  } catch {
+    return trimmed;
+  }
+}
+
+const WATCH_PIPELINE = new Set(["new", "shortlisted", "watching", "claimed", "dismissed"]);
+
+function watchPipelineStatus(row: Row | null | undefined) {
+  const status = blank(row?.review_status, 20);
+  return status && WATCH_PIPELINE.has(status) ? status : null;
+}
+
 export function claimHorseKey(name: string, raceDate: string, trackOrRef: string) {
   const fold = (value: string) => value.trim().toLowerCase().replace(/[^a-z0-9]+/g, " ").replace(/\s+/g, " ").trim();
   const track = canonicalTrack(trackOrRef)?.key ?? fold(trackOrRef).replace(/ /g, "-");
@@ -1117,7 +1135,7 @@ async function valueLinkForHorseKey(horseKey: string) {
 
 async function enrichWatch(userId: string, row: Row) {
   const link = await valueLinkForHorseKey(String(row.horse_key ?? ""));
-  let status = "watching";
+  let status = watchPipelineStatus(row) ?? "watching";
   if (link.valueEntryId) {
     const { loadBoardActions } = await import("./claimGameValue.js");
     const actions = await loadBoardActions(userId);
@@ -1242,7 +1260,7 @@ export async function listWatchlist(userId: string) {
     const key = String(row.horse_key ?? "");
     const found = entries.get(key) ?? null;
     const valueEntryId = found ? String(found.id) : null;
-    let status = "watching";
+    let status = watchPipelineStatus(row) ?? "watching";
     if (valueEntryId) {
       const action = actions.get(valueEntryId);
       if (action?.review_status) status = String(action.review_status);
@@ -1320,6 +1338,47 @@ export async function patchWatch(userId: string, id: string, body: Row) {
   forgetClaimMemberOverlay(userId);
   const item = await enrichWatch(userId, saved.data as Row);
   return { item, postTimeAlert: item.postTimeAlert, alertBeforePost: item.alertBeforePost, watching: true };
+}
+
+/** Save My Targets status on a watched horse that has no value-report row. */
+export async function patchWatchPipeline(userId: string, id: string, body: Row) {
+  const existing = await findWatchRow(userId, claimLookupId(id));
+  if (!existing) return null;
+  const raceDate = dayOf(existing.race_date);
+  if (!raceDate || isHistoricalRace(raceDate)) {
+    return { error: "Claim Game is for upcoming races. Historical races are not charged and cannot be saved.", code: "historical_race" as const };
+  }
+  const sent = body.status ?? body.reviewStatus ?? body.review_status;
+  const notesSent = body.managerNotes !== undefined || body.manager_notes !== undefined || body.barnNotes !== undefined;
+  if (sent == null && !notesSent) return { error: "Choose what to update.", code: "brief_update_empty" as const };
+  const fields: Row = { updated_at: new Date().toISOString() };
+  if (sent != null) {
+    const status = normalizeReviewStatus(sent);
+    if (!status || !WATCH_PIPELINE.has(status)) {
+      return { error: "That review status isn't one Claim Game uses.", code: "review_status_invalid" as const };
+    }
+    fields.review_status = status;
+  }
+  if (notesSent) fields.scout_notes = blank(body.managerNotes ?? body.manager_notes ?? body.barnNotes, 2000);
+  const saved = await supabase.from("claim_game_watchlist").update(fields).eq("id", existing.id).eq("user_id", userId).select("*").single();
+  if (saved.error || !saved.data) {
+    if (schemaMissing(saved.error)) throw new ClaimGameUnavailable("That status couldn't be saved. Try again.");
+    throw new ClaimGameUnavailable("That status couldn't be saved. Try again.");
+  }
+  forgetClaimMemberOverlay(userId);
+  const row = saved.data as Row;
+  const status = watchPipelineStatus(row) ?? "watching";
+  return {
+    brief: {
+      id: String(row.id),
+      reviewStatus: status,
+      status,
+      managerNotes: row.scout_notes ?? null,
+      horseName: row.horse_name,
+      raceDate,
+      horseKey: row.horse_key,
+    },
+  };
 }
 
 export async function deleteWatch(userId: string, id: string) {
@@ -2350,9 +2409,7 @@ async function readBriefs(today: string, through: string) {
 
 async function readWatch(userId: string) {
   if (!userId) return { rows: [] as Row[], missing: false };
-  return cachedClaimRead(watchCache, watchInflight, userId, () =>
-    rows("claim_game_watchlist", (query) => query.select(WATCH_COLUMNS).eq("user_id", userId).limit(500)),
-  );
+  return cachedClaimRead(watchCache, watchInflight, userId, () => readWatchRows(userId));
 }
 
 async function readActions(userId: string) {
@@ -2491,6 +2548,23 @@ const HORSE_COLUMNS = "id,name,sire,dam,dam_sire,sex,foaled_year";
 const TRACK_COLUMNS = "id,name,code,breed";
 const BRIEF_COLUMNS = "id,horse_key,horse_name,race_date,claiming_price,track_name,race_number,post_time,equibase_url,sire,dam,dam_sire,summary_notes,cross_notes,scout_agent_name,report_id,review_status,claiming_label,is_optional_claiming,re_entered,re_entered_note,manager_notes,published,not_checked";
 const WATCH_COLUMNS = "id,user_id,horse_key,horse_name,race_date,track_name,race_number,claiming_price,sire,dam,dam_sire,equibase_url,scout_notes,cross_note,sales_checked,vet_checked,alert_before_post,created_at,updated_at";
+const WATCH_COLUMNS_STATUS = `${WATCH_COLUMNS},review_status`;
+let watchStatusColumn: boolean | null = null;
+
+function watchSelectColumns() {
+  return watchStatusColumn === false ? WATCH_COLUMNS : WATCH_COLUMNS_STATUS;
+}
+
+async function readWatchRows(userId: string) {
+  const columns = watchSelectColumns();
+  const result = await rows("claim_game_watchlist", (query) => query.select(columns).eq("user_id", userId).limit(500));
+  if (result.missing && columns !== WATCH_COLUMNS) {
+    watchStatusColumn = false;
+    return rows("claim_game_watchlist", (query) => query.select(WATCH_COLUMNS).eq("user_id", userId).limit(500));
+  }
+  if (!result.missing && columns !== WATCH_COLUMNS) watchStatusColumn = true;
+  return result;
+}
 
 function boardCacheKey(today: string, through: string, reportId: string | null) {
   return `${today}|${through}|${reportId ?? ""}`;
@@ -2556,10 +2630,6 @@ export function restoreClaimBoardSnapshot() {
   return true;
 }
 
-function postedWindowReady(today: string, through: string) {
-  return !!postedWarm && postedWarm.from === today && postedWarm.through >= through && Date.now() - postedWarm.at < POSTED_WARM_MS;
-}
-
 async function sharedBoard(userId: string, filters: BoardFilters, today: string, through: string) {
   const { loadValueWindow, boardValueFromRow, valueCacheGeneration } = await import("./claimGameValue.js");
   const cacheThrough = cacheThroughFor(today, through);
@@ -2585,8 +2655,7 @@ function peekSharedBoard(today: string, through: string, reportId: string | null
 async function loadPresentedEntries(userId: string, days: number) {
   const today = utahToday();
   const through = addDays(today, days);
-  if (peekSharedBoard(today, through, null) && postedWindowReady(today, through)) void warmPostedResults(today, through);
-  else await warmPostedResults(today, through);
+  void warmPostedResults(today, through);
   const filters: BoardFilters = {
     minPrice: null,
     maxPrice: null,
@@ -2629,9 +2698,8 @@ export async function loadBoard(userId: string, filters: BoardFilters) {
       return cached;
     }
   }
-  // A warm shared board answers without waiting on the posted-result refresh.
-  if (peeked) void warmPostedResults(today, through);
-  else await warmPostedResults(today, through);
+  // Posted-result refresh stays off the request. A just-posted race can remain until the next warm.
+  void warmPostedResults(today, through);
   const [shared, overlay] = await Promise.all([
     sharedBoard(userId, filters, today, through),
     loadBoardOverlay(userId, today, through),
@@ -2661,8 +2729,7 @@ export async function loadPicksBoard(userId: string) {
   const today = utahToday();
   const through = addDays(today, DEFAULT_DAYS);
   restoreClaimBoardSnapshot();
-  const boardReady = !!peekSharedBoard(today, through, null);
-  if (boardReady) void warmPostedResults(today, through);
+  void warmPostedResults(today, through);
   const filters: BoardFilters = {
     minPrice: null,
     maxPrice: null,
@@ -2685,9 +2752,7 @@ export async function loadPicksBoard(userId: string) {
     nonClaiming: false,
   };
   const [shared, overlay] = await Promise.all([
-    boardReady
-      ? sharedBoard(userId, filters, today, through)
-      : Promise.all([warmPostedResults(today, through), sharedBoard(userId, filters, today, through)]).then(([, built]) => built),
+    sharedBoard(userId, filters, today, through),
     loadBoardOverlay(userId, today, through),
   ]);
   const entries = shared.entries.filter((entry) => entry.raceDate <= through && startStillUpcoming(entry));
@@ -2764,7 +2829,7 @@ async function buildSharedBoard(
     reportOnly ? emptyRead : rows("racing_days", (query) => query.select(DAY_COLUMNS).gte("race_date", today).lte("race_date", through).eq("status", "published").limit(400)),
     reportOnly ? emptyRead : rows("claim_game_scout_briefs", (query) => query.select(BRIEF_COLUMNS).gte("race_date", today).lte("race_date", through).limit(500)),
     userId
-      ? rows("claim_game_watchlist", (query) => query.select(WATCH_COLUMNS).eq("user_id", userId).limit(500))
+      ? readWatchRows(userId)
       : Promise.resolve(emptyRead),
     reportOnly ? emptyRead : loadAheadCards(today, through),
     valuePromise,
@@ -3481,20 +3546,26 @@ function overlayEntry(
   const briefByKey = indexes?.briefByKey ?? briefIndex(briefsResult.rows);
   const next: BoardEntry = { ...entry, notChecked: [...entry.notChecked], matchReasons: [...(entry.matchReasons ?? [])] };
   const action = next.valueEntryId ? actions.get(next.valueEntryId) ?? null : null;
-  if (action) {
-    next.status = blank(action.review_status, 20);
-    next.reviewStatus = next.status;
-    next.managerNotes = blank(action.manager_notes, 4000);
-  }
   const looseWatch = claimHorseKey(next.horseName, next.raceDate, next.trackName || next.trackSlug || "");
   const candidate = watchByKey.get(next.horseKey) ?? (looseWatch ? watchByKey.get(looseWatch) : undefined) ?? null;
   const watchRace = Number(candidate?.race_number);
   const watch = candidate && (!Number.isInteger(watchRace) || watchRace <= 0 || next.raceNumber == null || next.raceNumber === watchRace) ? candidate : null;
+  if (action) {
+    next.status = blank(action.review_status, 20);
+    next.reviewStatus = next.status;
+    next.managerNotes = blank(action.manager_notes, 4000);
+  } else {
+    const stored = watchPipelineStatus(watch);
+    if (stored) {
+      next.status = stored;
+      next.reviewStatus = stored;
+    }
+  }
   next.watchlistItem = watch ? watchView(watch, {
     entryId: next.valueEntryId || next.id || watch.horse_key,
     valueEntryId: next.valueEntryId,
     scoutBriefId: next.scoutBriefId,
-    status: next.status ?? "watching",
+    status: next.status ?? watchPipelineStatus(watch) ?? "watching",
   }) : null;
   const brief = briefByKey.get(next.horseKey) ?? null;
   if (next.value) {
