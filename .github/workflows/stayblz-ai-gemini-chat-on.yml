@@ -1,0 +1,107 @@
+# Switches Stayblz AI chat onto Google Gemini after the Loop 1 API code is live.
+# Run by hand: Actions → "Turn on Stayblz AI Gemini chat" → Run workflow.
+# Does not run on push. Does not print GEMINI_API_KEY. Keeps pm2 in fork mode.
+#
+# Needs GEMINI_API_KEY in Actions secrets, or already on the server from
+# "Turn on Google Gemini horse search".
+name: Turn on Stayblz AI Gemini chat
+
+on:
+  workflow_dispatch:
+    inputs:
+      stayblz_ai_model:
+        description: "STAYBLZ_AI_MODEL. Flash-tier default gemini-3.8-flash. gemini-2.5-flash is accepted if the key still has it. Do not use a Pro model unless Jason asks."
+        type: string
+        default: gemini-3.8-flash
+      stayblz_ai_web_search:
+        description: "STAYBLZ_AI_WEB_SEARCH. on lets timely questions use Google Search. off disables grounding."
+        type: string
+        default: on
+
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+jobs:
+  setup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Write Gemini chat settings and reload the API
+        uses: appleboy/ssh-action@v1
+        env:
+          NEW_GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          IN_STAYBLZ_AI_MODEL: ${{ inputs.stayblz_ai_model }}
+          IN_STAYBLZ_AI_WEB_SEARCH: ${{ inputs.stayblz_ai_web_search }}
+        with:
+          host: ${{ secrets.EC2_HOST }}
+          username: ${{ secrets.EC2_USER }}
+          key: ${{ secrets.EC2_SSH_KEY }}
+          command_timeout: 5m
+          envs: NEW_GEMINI_API_KEY,IN_STAYBLZ_AI_MODEL,IN_STAYBLZ_AI_WEB_SEARCH
+          script: |
+            set -eu
+            cd ~/stayblz-backend
+            umask 077
+            model="${IN_STAYBLZ_AI_MODEL:-gemini-3.8-flash}"
+            search="${IN_STAYBLZ_AI_WEB_SEARCH:-on}"
+            case "$model" in
+              gemini-*) ;;
+              *) echo "STAYBLZ_AI_MODEL must start with gemini-"; exit 1 ;;
+            esac
+            case "$model" in
+              *pro*) echo "Refusing a Pro model on this cost-guarded workflow. Use a Flash model."; exit 1 ;;
+            esac
+            if [ "$search" != "on" ] && [ "$search" != "off" ]; then
+              echo "STAYBLZ_AI_WEB_SEARCH must be on or off"
+              exit 1
+            fi
+            touch .env
+            cp .env ".env.before-stayblz-ai-gemini-$(date -u +%Y%m%d%H%M%S)"
+            put() {
+              [ -n "$2" ] || { echo "skipped $1 (no value given)"; return 0; }
+              grep -v "^$1=" .env > .env.next || true
+              printf '%s=%s\n' "$1" "$2" >> .env.next
+              cat .env.next > .env
+              rm -f .env.next
+              echo "set $1"
+            }
+            put GEMINI_API_KEY "${NEW_GEMINI_API_KEY:-}"
+            if ! grep -q '^GEMINI_API_KEY=.' .env; then
+              echo "GEMINI_API_KEY is not set. Chat was left on the current provider."
+              exit 1
+            fi
+            put STAYBLZ_AI_PROVIDER gemini
+            put STAYBLZ_AI_MODEL "$model"
+            put STAYBLZ_AI_WEB_SEARCH "$search"
+            key=$(grep '^GEMINI_API_KEY=' .env | tail -n1 | cut -d= -f2-)
+            code=$(curl -s -o /dev/null -w '%{http_code}' \
+              -H "Content-Type: application/json" \
+              -H "x-goog-api-key: $key" \
+              -d '{"contents":[{"parts":[{"text":"ping"}]}]}' \
+              "https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent" || echo fail)
+            unset key
+            echo "Gemini chat key check: $code (200 = works)"
+            if [ "$code" != "200" ]; then
+              echo "The Gemini chat model check did not return 200. Provider was written; confirm the model id."
+            fi
+            export RENDER_GIT_COMMIT=$(git rev-parse HEAD)
+            pm2 reload ecosystem.config.cjs --update-env
+            pm2 save
+            for i in 1 2 3 4 5 6 7 8 9 10; do
+              if curl -fsS localhost:4000/api/health >/dev/null 2>&1; then break; fi
+              sleep 3
+            done
+            pm2 jlist | node -e '
+              let s = "";
+              process.stdin.on("data", (d) => s += d);
+              process.stdin.on("end", () => {
+                const apps = JSON.parse(s).filter((p) => p.name === "stayblz-api");
+                if (apps.length !== 1) process.exit(1);
+                const env = apps[0].pm2_env || {};
+                if (env.exec_mode !== "fork_mode" && env.exec_mode !== "fork") process.exit(1);
+                if (Number(env.instances || 1) !== 1) process.exit(1);
+              });
+            '
+            curl -fsS localhost:4000/api/health
+            echo
