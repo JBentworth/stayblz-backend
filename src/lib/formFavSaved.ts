@@ -337,24 +337,26 @@ function catalogCountry(value: unknown): string {
 /** Meetings and race headers stored in the catalog. No horse is added here. */
 export async function catalogMeetings(q: CatalogMeetingQuery): Promise<{ meetings: CatalogMeeting[]; savedAt: string | null } | null> {
   if (!savedReadsEnabled() || !DAY.test(q.from) || !DAY.test(q.to)) return null;
-  const meetings = await readRangePages(
-    "catalog-meetings",
-    "formfav_meetings",
-    "code,race_date,slug,timezone,country,track,abandoned,last_seen_at",
-    q.from,
-    q.to,
-    500,
-    4000,
-  );
-  const cards = await readRangePages(
-    "catalog-cards",
-    "formfav_cards",
-    "code,race_date,slug,race_number,race_name,distance,race_class,abandoned,start_time,timezone,field_size,prize_money,last_seen_at",
-    q.from,
-    q.to,
-    1000,
-    16000,
-  );
+  const [meetings, cards] = await Promise.all([
+    readRangePages(
+      "catalog-meetings",
+      "formfav_meetings",
+      "code,race_date,slug,timezone,country,track,abandoned,last_seen_at",
+      q.from,
+      q.to,
+      500,
+      4000,
+    ),
+    readRangePages(
+      "catalog-cards",
+      "formfav_cards",
+      "code,race_date,slug,race_number,race_name,distance,race_class,abandoned,start_time,timezone,field_size,prize_money,last_seen_at",
+      q.from,
+      q.to,
+      1000,
+      16000,
+    ),
+  ]);
   if (!meetings.length) return null;
   const racesByMeeting = new Map<string, Record<string, unknown>[]>();
   for (const card of cards ?? []) {
@@ -766,12 +768,14 @@ export async function ownMeetings(q: CatalogMeetingQuery): Promise<{ meetings: O
   if (!licensed.length) return null;
   const trackIds = [...new Set(licensed.map((day) => String(day.track_id)))];
   const dayIds = licensed.map((day) => String(day.id));
-  const tracks = await quiet<Record<string, unknown>[]>("own-tracks", async () =>
-    supabase.from("racing_tracks").select("id,name,code,country,source,breed").in("id", trackIds).limit(200),
-  );
-  const races = await quiet<Record<string, unknown>[]>("own-races", async () =>
-    supabase.from("racing_races").select("day_id,race_number,name,breed,post_time,distance_value,distance_unit,surface,purse,currency,status,conditions,updated_at").in("day_id", dayIds).limit(2000),
-  );
+  const [tracks, races] = await Promise.all([
+    quiet<Record<string, unknown>[]>("own-tracks", async () =>
+      supabase.from("racing_tracks").select("id,name,code,country,source,breed").in("id", trackIds).limit(200),
+    ),
+    quiet<Record<string, unknown>[]>("own-races", async () =>
+      supabase.from("racing_races").select("day_id,race_number,name,breed,post_time,distance_value,distance_unit,surface,purse,currency,status,conditions,updated_at").in("day_id", dayIds).limit(2000),
+    ),
+  ]);
   if (!tracks || !races) return null;
   const trackById = new Map(tracks.map((track) => [String(track.id), track]));
   const racesByDay = new Map<string, Record<string, unknown>[]>();
