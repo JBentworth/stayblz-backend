@@ -91,8 +91,12 @@ export async function loadPublicFeeConfig() {
   let foundingClaimed = 0;
   let nextSlot = 1;
   try {
-    foundingClaimed = await claimedFoundingSlotCount(config.foundingWaveSlots);
-    nextSlot = await nextSlotNumber();
+    const [claimed, next] = await Promise.all([
+      claimedFoundingSlotCount(config.foundingWaveSlots),
+      nextSlotNumber(),
+    ]);
+    foundingClaimed = claimed;
+    nextSlot = next;
   } catch (error) {
     if (!(error instanceof ChallengeUnavailable)) throw error;
   }

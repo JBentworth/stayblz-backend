@@ -126,7 +126,9 @@ router.get(
     try {
       const user = (req as AuthenticatedRequest).user;
       const quarter = typeof req.query.quarter === "string" ? req.query.quarter : typeof req.query.period === "string" ? req.query.period : undefined;
-      res.json(await loadMyBarn(user.id, quarter));
+      res.json(
+        await rememberChallengeRead(challengeReadKey("my-barn", { userId: user.id, quarter }), () => loadMyBarn(user.id, quarter)),
+      );
     } catch (error) {
       if (fail(error, res)) return;
       throw error;
@@ -171,7 +173,7 @@ router.get(
         res.status(400).json({ error: "breed must be QH, TB, or ALL.", code: "invalid_breed" });
         return;
       }
-      res.json(await loadSlotScarcity(breed));
+      res.json(await rememberChallengeRead(challengeReadKey("slots", { breed }), () => loadSlotScarcity(breed)));
     } catch (error) {
       if (fail(error, res)) return;
       res.status(503).json(UNAVAILABLE);
@@ -231,7 +233,11 @@ router.get(
       const user = (req as AuthenticatedRequest).user;
       const quarter = typeof req.query.quarter === "string" ? req.query.quarter : undefined;
       const horseId = typeof req.query.horseId === "string" ? req.query.horseId : undefined;
-      res.json(await loadPayoutLedger(user.id, quarter, horseId));
+      res.json(
+        await rememberChallengeRead(challengeReadKey("payout-ledger", { userId: user.id, quarter, horseId }), () =>
+          loadPayoutLedger(user.id, quarter, horseId),
+        ),
+      );
     } catch (error) {
       if (fail(error, res)) return;
       throw error;
