@@ -2,6 +2,12 @@
 
 Staff routes at `/api/workspace/reproduction` and public share reads at `/api/reproduction/share/:token`. Migration `migrations/202612310001_reproduction.sql` is additive and is not applied by deploy. Pair: `migrations/202612310001_reproduction.down.sql`. `FEATURE_REPRODUCTION` unset means on. After a squash-merge, revert that squash commit. If the migration was applied, run Actions → "Apply reproduction migration" with `direction=rollback` after the code is reverted.
 
+# Claim Game card scoring, stud fees, and commercial value
+
+Pre-merge `main` is `a0b603ec1c5c1b022095332ed858868d68fb5aa9`. The task started from `8dca1723952e10adc2712585aabd3d1420328344`; `#395`, `#394`, and `#349` landed on `main` before this branch was rebased. `GET /api/claim-game/picks` now serializes stored black-type flags, a stakes-grade scale, 2027/2026 sire stud fees, one 0–100 overall score with an 8-factor breakdown, What's Good / Watch-Outs, and a rule-based commercial value estimate. Stud fees and career starts are bulk-loaded during board build and cached on the pick card. `/picks` does not look those tables up per horse. No migration. pm2 stays fork mode with 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `a0b603ec1c5c1b022095332ed858868d68fb5aa9`. Rollback SHA: `a0b603ec1c5c1b022095332ed858868d68fb5aa9`. Task-start `main` was `8dca1723952e10adc2712585aabd3d1420328344`.
+
 # Horse race result alerts (SB-077)
 
 Pre-merge `main` is `d995808502a3202df10e62285d1350aecde6710e`. Stored FormFav `/results/meeting` copies refresh on race day while races are still open, finish alerts also fire from `results_archive_races`, race-day cards poll every 3 minutes, and the result window is 5 days. No migration. pm2 stays fork mode with 1 instance.
