@@ -38,3 +38,16 @@ test("the pre-race alerts apply workflow is manual and does not run on push", ()
   assert.match(text, /202612300008_pre_race_alerts\.sql/);
   assert.match(text, /202612300008_pre_race_alerts\.down\.sql/);
 });
+
+test("the pre-race alerts toggle workflow is manual and prints only on/off flag state", () => {
+  const text = fs.readFileSync(path.join(__dirname, "..", ".github/workflows/toggle-pre-race-alerts.yml"), "utf8");
+  assert.match(text, /name: Toggle pre-race alerts/);
+  assert.match(text, /workflow_dispatch/);
+  assert.equal(text.includes("push:"), false);
+  assert.match(text, /ALERT_PRE_RACE/);
+  assert.match(text, /ALERT_PRE_RACE_BROADCAST/);
+  assert.match(text, /fork_mode/);
+  assert.match(text, /instances/);
+  assert.equal(text.includes("cat .env"), false);
+  assert.equal(/echo "\$val"/.test(text), false);
+});
