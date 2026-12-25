@@ -8,8 +8,9 @@ These beta routes are free for every signed-in member. They do not check a payme
 
 All under `/api/ai/assistant`, behind sign-in:
 
-- `POST /chat` `{ message, route?, pathname?, threadId?, conversationId?, history?, pageContext? }`
+- `POST /chat` `{ message, route?, pathname?, threadId?, conversationId?, history?, pageContext?, attachments?, liveVision?, voiceMode? }`
 - `POST /chat/stream` same body as `POST /chat`. Server-sent events for incremental replies.
+- `POST /confirm` `{ id }` or `{ actionId }` runs a pending customer or Barn Office confirm card.
 - `GET /proactive`
 - `GET /reminders`
 - `POST /reminders`
@@ -28,9 +29,11 @@ Chat loads a short signed-in snapshot of the member's profile, horses, stallions
 
 The assistant also carries a Stayblz App Expert Knowledge Map in `src/lib/globalAssistantKnowledge.ts`. Paths match the website routes: Dashboard and Race Watch, Stayblz Data, horses and registry papers, Barn Office, Stallions, Claim Game, Nominations, Auctions and Marketplace, TV, Community, Chat, and Account. How-to questions get the screen, the steps, and a chip. General racing questions such as `What is an Equibase ID?` or `What is a claiming race?` get a plain explanation plus the Stayblz screen that holds the related work. The assistant does not invent a member's private ID or an unlisted race date.
 
-`POST /api/ai/assistant/chat` uses its own conversational system prompt. It does not prepend Stayblz AI `GUARDRAILS`, including `Use only the facts in the user message`. Everyday questions such as hauling distance, math, horse care, or drafting text are answered from general knowledge. Private Stayblz values still come only from the signed-in snapshot.
+`POST /api/ai/assistant/chat` uses its own conversational system prompt. It does not prepend Stayblz AI `GUARDRAILS`, including `Use only the facts in the user message`. Everyday questions such as hauling distance, math, horse care, breeding timing, or drafting text get a thorough Markdown answer with short headings, bullets, and a helpful follow-up. `liveVision: true` and `voiceMode: true` stay at 2 to 4 spoken sentences without Markdown symbols. Private Stayblz values still come only from the signed-in snapshot.
 
-Prior turns go to the model as real `{ role, content }` chat messages. History comes from `global_assistant_messages` when that table has rows, otherwise from a bounded in-memory buffer keyed by user and `threadId` / `conversationId` (or `default` when the client sent none), otherwise from a sanitized `history` array on the request. The website currently sends `threadId` and keeps it only after the server returns one. Until the assistant migration is applied, `threadId` stays null, so the in-memory `default` buffer is what keeps a follow-up such as `How many in April every year` on the previous foaling-season turn. The buffer keeps 12 messages, 1,500 characters each, for 2 hours, and at most 500 conversations. Short follow-ups with prior turns go to the model instead of a Stayblz how-to or nomination matcher. No migration. pm2 stays fork mode, 1 instance.
+Optional `attachments` are up to 3 JPEG, PNG, or WebP photos, 4 MB each, as `data:image/...;base64,...`. Photo turns go to a vision-capable model for the configured provider. A customer can ask Stayblz AI to list horses, clients, invoices, reminders, and race cards, set or finish a reminder, add a barn horse, register a horse, or draft a Barn Office invoice. Reads and reminder writes run immediately. Horse and invoice writes return a `pendingAction` card and run only after `POST /api/ai/assistant/confirm`. Barn queries stay on the selected stable, so Supreme Q Racing and LG Racing stay separate. Stayblz keeps 1% of a barn invoice. A credit-card fee passed to the client is capped at 3%.
+
+Prior turns go to the model as real `{ role, content }` chat messages. History comes from `global_assistant_messages` when that table has rows, otherwise from a bounded in-memory buffer keyed by user and `threadId` / `conversationId` (or `default` when the client sent none), otherwise from a sanitized `history` array on the request. The website currently sends `threadId` and keeps it only after the server returns one. Until the assistant migration is applied, `threadId` stays null, so the in-memory `default` buffer is what keeps a follow-up such as `How many in April every year` on the previous foaling-season turn. The buffer keeps 12 messages, 4,000 characters each, for 2 hours, and at most 500 conversations. Short follow-ups with prior turns go to the model instead of a Stayblz how-to or nomination matcher. No migration. pm2 stays fork mode, 1 instance.
 
 ## Streaming chat
 

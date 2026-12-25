@@ -1,8 +1,8 @@
 # Claim Game My Targets status and cold board wait
 
-Pre-merge `main` is `ca99be75f50d8baea773b03d8a22a3c6fcf73a72`. `PATCH /api/claim-game/scout-briefs/:id` accepts a My Targets horse key and stores status on that member's watchlist when the horse has no value-report row. Claim Game board and picks no longer wait on posted-result refresh. Migration `migrations/202612300007_claim_game_watch_status.sql` adds `claim_game_watchlist.review_status`. Pair: `migrations/202612300007_claim_game_watch_status.down.sql`. Deploy does not apply it. Until it is applied, a watched horse with no value row still 404s on status change, and the board still loads. pm2 stays fork mode with 1 instance.
+Pre-merge `main` is `8dca1723952e10adc2712585aabd3d1420328344`. `PATCH /api/claim-game/scout-briefs/:id` accepts a My Targets horse key and stores status on that member's watchlist when the horse has no value-report row. Claim Game board and picks no longer wait on posted-result refresh. Migration `migrations/202612300007_claim_game_watch_status.sql` adds `claim_game_watchlist.review_status`. Pair: `migrations/202612300007_claim_game_watch_status.down.sql`. Deploy does not apply it. Until it is applied, a watched horse with no value row still 404s on status change, and the board still loads. pm2 stays fork mode with 1 instance.
 
-To roll this back, revert the squash-merge, or deploy `ca99be75f50d8baea773b03d8a22a3c6fcf73a72`. If the migration was applied, run `migrations/202612300007_claim_game_watch_status.down.sql` after that code is no longer deployed. Rollback SHA: `ca99be75f50d8baea773b03d8a22a3c6fcf73a72`.
+To roll this back, revert the squash-merge, or deploy `8dca1723952e10adc2712585aabd3d1420328344`. If the migration was applied, run `migrations/202612300007_claim_game_watch_status.down.sql` after that code is no longer deployed. Rollback SHA: `8dca1723952e10adc2712585aabd3d1420328344`.
 
 # Instant email/password signup
 
