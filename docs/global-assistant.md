@@ -9,6 +9,7 @@ These beta routes are free for every signed-in member. They do not check a payme
 All under `/api/ai/assistant`, behind sign-in:
 
 - `POST /chat` `{ message, route?, pathname?, threadId?, conversationId?, history?, pageContext? }`
+- `POST /chat/stream` same body as `POST /chat`. Server-sent events for incremental replies.
 - `GET /proactive`
 - `GET /reminders`
 - `POST /reminders`
@@ -30,6 +31,28 @@ The assistant also carries a Stayblz App Expert Knowledge Map in `src/lib/global
 `POST /api/ai/assistant/chat` uses its own conversational system prompt. It does not prepend Stayblz AI `GUARDRAILS`, including `Use only the facts in the user message`. Everyday questions such as hauling distance, math, horse care, or drafting text are answered from general knowledge. Private Stayblz values still come only from the signed-in snapshot.
 
 Prior turns go to the model as real `{ role, content }` chat messages. History comes from `global_assistant_messages` when that table has rows, otherwise from a bounded in-memory buffer keyed by user and `threadId` / `conversationId` (or `default` when the client sent none), otherwise from a sanitized `history` array on the request. The website currently sends `threadId` and keeps it only after the server returns one. Until the assistant migration is applied, `threadId` stays null, so the in-memory `default` buffer is what keeps a follow-up such as `How many in April every year` on the previous foaling-season turn. The buffer keeps 12 messages, 1,500 characters each, for 2 hours, and at most 500 conversations. Short follow-ups with prior turns go to the model instead of a Stayblz how-to or nomination matcher. No migration. pm2 stays fork mode, 1 instance.
+
+## Streaming chat
+
+`POST /api/ai/assistant/chat` still returns one JSON object and is the fallback for older clients.
+
+`POST /api/ai/assistant/chat/stream` accepts the same JSON body and the same sign-in, rate limit, `threadId` / `conversationId` / `conversation_id`, `route ?? pathname`, voice cleanup, and per-user memory as `POST /chat`. The response headers are:
+
+- `Content-Type: text/event-stream; charset=utf-8`
+- `Cache-Control: no-cache, no-transform`
+- `Connection: keep-alive`
+- `X-Accel-Buffering: no`
+
+Each event is `event: <name>` plus one `data:` JSON line.
+
+| Event | `data` |
+| --- | --- |
+| `status` | `{ "phase": "thinking" }` at the start of the turn. `{ "phase": "searching", "kind": "race" \| "account" \| "knowledge" \| "billing" }` while a Stayblz lookup runs. |
+| `delta` | `{ "text": "<chunk>" }`. Model turns emit reply text as the JSON `reply` field arrives. Matcher, reminder, walkthrough, and fallback turns emit the finished reply once. |
+| `done` | The same fields as the JSON `/chat` response, plus `conversationId` (`threadId` when the assistant tables assigned one, otherwise the client conversation id). `done.reply` is the cleaned full reply and is authoritative if it differs from the joined deltas. |
+| `error` | `{ "error": "<plain words>", "code": "<code>" }` for a failed turn, including a missing `message`. |
+
+Signed-out calls still answer `401` JSON. Rate-limit answers stay JSON. If the client disconnects, the server aborts the model request and ends the stream. A later `POST /chat` or `POST /chat/stream` on the same process keeps working.
 
 ## Learning
 

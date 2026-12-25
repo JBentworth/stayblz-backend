@@ -52,6 +52,14 @@ import {
   sanitizeAssistantHistory,
   type AssistantChatTurn,
 } from "./globalAssistantMemory";
+import {
+  AssistantStreamAborted,
+  isAssistantStreamAborted,
+  nextReplyDelta,
+  readChatCompletionStream,
+  throwIfAborted,
+  type AssistantChatStream,
+} from "./globalAssistantStream";
 import type { User } from "../types";
 
 type Row = Record<string, unknown>;
@@ -487,6 +495,33 @@ export async function loadProactiveAssistant(user: User, stableId: string | null
   return rememberUser(user.id, `assistant-proactive:${stableId ?? ""}`, () => proactiveAssistant(user, stableId), PROACTIVE_TTL_MS);
 }
 
+function modeledReply(raw: string, spoken: string, context: AssistantAccountContext) {
+  const parsed = JSON.parse(raw) as Record<string, unknown>;
+  const reply = sanitizeAssistantReply(text(parsed.reply, 4000), spoken, context);
+  if (!reply) return null;
+  const chips = Array.isArray(parsed.chips)
+    ? parsed.chips
+        .slice(0, 4)
+        .map((chip) => {
+          const row = chip && typeof chip === "object" ? (chip as Record<string, unknown>) : {};
+          return {
+            label: text(row.label, 80),
+            navigateTo: text(row.navigateTo, 240),
+            highlight: text(row.highlight, 80) || null,
+          };
+        })
+        .filter((chip) => chip.label && chip.navigateTo.startsWith("/"))
+    : [];
+  const navigateTo = text(parsed.navigateTo, 240);
+  return {
+    reply,
+    navigateTo: navigateTo.startsWith("/") ? navigateTo : null,
+    highlight: text(parsed.highlight, 80) || null,
+    chips,
+    unanswered: parsed.unanswered === true,
+  };
+}
+
 async function callGlobalModel(input: {
   message: string;
   spoken: string;
@@ -495,13 +530,18 @@ async function callGlobalModel(input: {
   history: AssistantChatTurn[];
   knowledge: { title: string; body: string }[];
   context: AssistantAccountContext;
+  stream?: AssistantChatStream;
 }) {
   if (process.env.NODE_ENV === "test" && process.env.GLOBAL_ASSISTANT_AI_IN_TESTS !== "1") return null;
   const connection = aiConnection();
   if (!connection) return null;
+  const streaming = !!input.stream?.onDelta;
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 12_000);
+  const timer = setTimeout(() => controller.abort(), streaming ? 20_000 : 12_000);
+  const onParentAbort = () => controller.abort();
+  input.stream?.signal?.addEventListener("abort", onParentAbort, { once: true });
   try {
+    throwIfAborted(input.stream?.signal);
     const response = await fetch(`${connection.baseUrl}/chat/completions`, {
       method: "POST",
       signal: controller.signal,
@@ -514,6 +554,7 @@ async function callGlobalModel(input: {
         model: connection.model,
         temperature: 0.2,
         response_format: { type: "json_object" },
+        ...(streaming ? { stream: true } : {}),
         messages: globalAssistantModelMessages({
           message: input.message,
           spoken: input.spoken,
@@ -526,37 +567,30 @@ async function callGlobalModel(input: {
       }),
     });
     if (!response.ok) return null;
-    const body = (await response.json()) as { choices?: { message?: { content?: string } }[] };
-    const raw = body.choices?.[0]?.message?.content;
+    let raw = "";
+    if (streaming) {
+      let emitted = "";
+      raw = await readChatCompletionStream(
+        response,
+        (full) => {
+          const next = nextReplyDelta(full, emitted);
+          emitted = next.emitted;
+          if (next.delta) input.stream?.onDelta?.(next.delta);
+        },
+        input.stream?.signal,
+      );
+    } else {
+      const body = (await response.json()) as { choices?: { message?: { content?: string } }[] };
+      raw = body.choices?.[0]?.message?.content ?? "";
+    }
     if (!raw) return null;
-    const parsed = JSON.parse(raw) as Record<string, unknown>;
-    const reply = sanitizeAssistantReply(text(parsed.reply, 4000), input.spoken, input.context);
-    if (!reply) return null;
-    const chips = Array.isArray(parsed.chips)
-      ? parsed.chips
-          .slice(0, 4)
-          .map((chip) => {
-            const row = chip && typeof chip === "object" ? (chip as Record<string, unknown>) : {};
-            return {
-              label: text(row.label, 80),
-              navigateTo: text(row.navigateTo, 240),
-              highlight: text(row.highlight, 80) || null,
-            };
-          })
-          .filter((chip) => chip.label && chip.navigateTo.startsWith("/"))
-      : [];
-    const navigateTo = text(parsed.navigateTo, 240);
-    return {
-      reply,
-      navigateTo: navigateTo.startsWith("/") ? navigateTo : null,
-      highlight: text(parsed.highlight, 80) || null,
-      chips,
-      unanswered: parsed.unanswered === true,
-    };
-  } catch {
+    return modeledReply(raw, input.spoken, input.context);
+  } catch (error) {
+    if (input.stream?.signal?.aborted || isAssistantStreamAborted(error)) throw new AssistantStreamAborted();
     return null;
   } finally {
     clearTimeout(timer);
+    input.stream?.signal?.removeEventListener("abort", onParentAbort);
   }
 }
 
@@ -664,12 +698,17 @@ export async function runGlobalChat(input: {
   history?: unknown;
   pageContext?: unknown;
   stableId?: string | null;
+  stream?: AssistantChatStream;
 }): Promise<GlobalChatTurn> {
   const message = text(input.message, 4000);
   if (!message) throw new BillingError(400, "message_required", "Type or say what you want Stayblz to do.");
   const spoken = normalizeAssistantSpeech(message);
   const route = normalizeRoute(input.route);
+  const stream = input.stream;
+  throwIfAborted(stream?.signal);
+  stream?.onStatus?.({ phase: "thinking" });
   const ready = await globalAssistantTablesReady();
+  throwIfAborted(stream?.signal);
   const clientConversationId = assistantConversationId(input.conversationId ?? input.threadId ?? null);
   const clientSentId = !!clientConversationId;
   const dbHistory = ready ? await loadThreadTurns(input.user.id, input.threadId ?? null) : [];
@@ -696,8 +735,16 @@ export async function runGlobalChat(input: {
   let reminder: AssistantReminder | null = null;
   let unanswered = false;
   let migrationPending = !ready;
+  let emittedDelta = false;
+  const emitDelta = (delta: string) => {
+    if (!delta || !stream?.onDelta) return;
+    emittedDelta = true;
+    stream.onDelta(delta);
+  };
 
   if (!followUp && (isRaceRunAsk(spoken) || isRaceRunAsk(message))) {
+    stream?.onStatus?.({ phase: "searching", kind: "race" });
+    throwIfAborted(stream?.signal);
     const asked = extractHorseNameFromRaceAsk(spoken) ?? extractHorseNameFromRaceAsk(message) ?? "";
     const found = await lookupHorseRace(asked);
     const horse = found.horseName || asked;
@@ -780,6 +827,8 @@ export async function runGlobalChat(input: {
       unanswered = false;
     }
   } else if (!followUp && (billingIntent(spoken, route) || billingIntent(message, route))) {
+    stream?.onStatus?.({ phase: "searching", kind: "billing" });
+    throwIfAborted(stream?.signal);
     const anna = await annaTurn({
       user: input.user,
       message: spoken,
@@ -818,6 +867,8 @@ export async function runGlobalChat(input: {
   }
 
   if (!reply) {
+    stream?.onStatus?.({ phase: "searching", kind: "account" });
+    throwIfAborted(stream?.signal);
     const context = await loadAssistantAccountContext(input.user, route, input.pageContext);
     const grounded = followUp ? null : groundedAccountAnswer(spoken, context);
     if (grounded) {
@@ -841,6 +892,8 @@ export async function runGlobalChat(input: {
       }
     }
     if (!reply) {
+      if (ready) stream?.onStatus?.({ phase: "searching", kind: "knowledge" });
+      throwIfAborted(stream?.signal);
       const knowledge = ready ? await loadApprovedKnowledge(route, spoken) : [];
       const modeled = await callGlobalModel({
         message,
@@ -850,6 +903,12 @@ export async function runGlobalChat(input: {
         history,
         knowledge,
         context,
+        stream: stream
+          ? {
+              signal: stream.signal,
+              onDelta: emitDelta,
+            }
+          : undefined,
       });
       if (modeled) {
         reply = modeled.reply;
@@ -873,6 +932,9 @@ export async function runGlobalChat(input: {
     }
   }
 
+  throwIfAborted(stream?.signal);
+  if (reply && !emittedDelta) emitDelta(reply);
+
   const saved = await saveTurn({
     ready,
     threadId,
@@ -884,6 +946,7 @@ export async function runGlobalChat(input: {
     unanswered,
   });
 
+  throwIfAborted(stream?.signal);
   rememberAssistantConversationAliases(
     input.user.id,
     [clientConversationId, clientSentId ? null : "default", threadId],
