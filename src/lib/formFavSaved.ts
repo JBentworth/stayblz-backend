@@ -8,6 +8,7 @@
  */
 import { classify } from "./formFavArchive";
 import { claimingFromCondition, presentRaceMoney, purseFromFormFav, resolveClaiming } from "./raceMoney";
+import { sexRestrictionOf } from "./sexRestriction";
 import { sourceLicensed } from "./racingFeed/licence";
 import { schemaMissing, warnOnce } from "./schemaGap";
 import { supabase } from "./supabase";
@@ -362,7 +363,7 @@ export async function catalogMeetings(q: CatalogMeetingQuery): Promise<{ meeting
     readRangePages(
       "catalog-cards",
       "formfav_cards",
-      "code,race_date,slug,race_number,race_name,distance,race_class,abandoned,start_time,timezone,field_size,prize_money,last_seen_at",
+      "code,race_date,slug,race_number,race_name,distance,race_class,conditions,abandoned,start_time,timezone,field_size,prize_money,last_seen_at",
       q.from,
       q.to,
       1000,
@@ -405,6 +406,11 @@ export async function catalogMeetings(q: CatalogMeetingQuery): Promise<{ meeting
           timezone: typeof card.timezone === "string" ? card.timezone : timezone,
           runners: Number.isInteger(Number(card.field_size)) ? Number(card.field_size) : null,
           ...moneyFields(card.prize_money, country, card.race_class, card.race_name),
+          sexRestriction: sexRestrictionOf({
+            conditions: card.conditions,
+            raceClass: card.race_class,
+            name: card.race_name,
+          }),
         };
       })
       .sort((a, b) => (a.number ?? 99) - (b.number ?? 99));
@@ -838,6 +844,10 @@ export async function ownMeetings(q: CatalogMeetingQuery): Promise<{ meetings: O
           claimingPriceMin: claiming?.min ?? null,
           claimingPriceMax: claiming?.max ?? null,
         }),
+        sexRestriction: sexRestrictionOf({
+          conditions: race.conditions,
+          name: race.name,
+        }),
       });
       grouped.set(kind, list);
     }
@@ -916,6 +926,7 @@ export async function catalogIndexDay(date: string, code: "gallops" | "harness")
           claimingPrice: typeof race.claimingPrice === "number" ? race.claimingPrice : null,
           claimingPriceMin: typeof race.claimingPriceMin === "number" ? race.claimingPriceMin : null,
           claimingPriceMax: typeof race.claimingPriceMax === "number" ? race.claimingPriceMax : null,
+          sexRestriction: sexRestrictionOf(race),
           runners,
         };
       }),

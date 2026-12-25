@@ -149,6 +149,7 @@ test('meetings: one day, every code and both zones by default, US and Canada onl
     number: 1, name: 'Woodbine Opener', distance: '1200m', raceClass: 'MDN', abandoned: false,
     startTime: TODAY + 'T18:00:00Z', timezone: 'America/New_York', runners: 8,
     purse: null, purseCurrency: null, purseFormatted: null, claimingPrice: null, claimingPriceMin: null, claimingPriceMax: null,
+    sexRestriction: null,
   });
   // Same request again: served from the cache, FormFav not asked twice.
   await json('/meetings?from=' + TODAY);

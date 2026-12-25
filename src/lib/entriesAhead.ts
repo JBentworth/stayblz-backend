@@ -30,6 +30,7 @@ import {
 } from "./entriesEnrich";
 import { entriesAheadOn } from "./features";
 import { claimingFromCondition, presentRaceMoney, purseFromFormFav } from "./raceMoney";
+import { sexRestrictionOf, type SexRestriction } from "./sexRestriction";
 import { supabase } from "./supabase";
 import { trackTimezone } from "./trackTimezone";
 import { fetchLosAlamitosIndex, fetchLosAlamitosProgram, type ProgramRace } from "./losAlamitosProgram";
@@ -127,6 +128,7 @@ export interface AheadRace {
   claimingPrice: number | null;
   claimingPriceMin: number | null;
   claimingPriceMax: number | null;
+  sexRestriction: SexRestriction | null;
 }
 
 export interface AheadCard {
@@ -414,6 +416,7 @@ export function parseEntriesCard(html: string, country: "us" | "ca", slug = ""):
       runners,
       runnerCount: runners.filter((runner) => !runner.scratched).length,
       ...money,
+      sexRestriction: sexRestrictionOf({ conditions, raceClass: split.raceClass, name: named }),
     });
   }
   return races;
@@ -508,6 +511,7 @@ function meetingsOn(date: string) {
       claimingPrice: race.claimingPrice,
       claimingPriceMin: race.claimingPriceMin,
       claimingPriceMax: race.claimingPriceMax,
+      sexRestriction: race.sexRestriction ?? sexRestrictionOf(race),
     })),
     date: card.date,
     raceCode: card.code,
@@ -592,6 +596,7 @@ function asRaces(value: unknown, slug: string, country: "us" | "ca"): AheadRace[
       timezone: zone,
       runners,
       runnerCount: runners.filter((runner) => !runner.scratched).length,
+      sexRestriction: sexRestrictionOf(race),
     });
   }
   return races;
@@ -761,6 +766,7 @@ function raceShell(number: number, timezone: string, runners: AheadRunner[], ext
     claimingPrice: extra.claimingPrice ?? null,
     claimingPriceMin: null,
     claimingPriceMax: null,
+    sexRestriction: sexRestrictionOf(extra),
   };
 }
 
@@ -831,9 +837,11 @@ function mergeProgram(card: AheadCard, races: AheadRace[]) {
     const extra = byRace.get(race.number);
     if (!extra) return race;
     const byName = new Map(extra.runners.map((runner) => [foldHorse(runner.name), runner]));
+    const conditions = race.conditions ?? extra.conditions;
     return {
       ...race,
-      conditions: race.conditions ?? extra.conditions,
+      conditions,
+      sexRestriction: sexRestrictionOf({ ...race, conditions }),
       distance: race.distance ?? extra.distance,
       purse: race.purse ?? extra.purse,
       runners: race.runners.map((runner) => {
@@ -1227,6 +1235,7 @@ export async function aheadRace(where: { date: string; track: string; race: numb
     claimingPrice: race.claimingPrice,
     claimingPriceMin: race.claimingPriceMin,
     claimingPriceMax: race.claimingPriceMax,
+    sexRestriction: race.sexRestriction ?? sexRestrictionOf(race),
     runners: race.runners.map((runner) => ({
       number: runner.number,
       name: runner.name,
