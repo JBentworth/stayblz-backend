@@ -1,0 +1,1405 @@
+/**
+ * Reproduction & Foaling. Staff routes mount at /api/workspace/reproduction
+ * behind requireAuth + requireStable. Public share reads mount at /api/reproduction/share.
+ */
+import express, { Router, type Request, type Response } from "express";
+import { asyncRoute } from "../middleware/asyncRoute";
+import { isUuid, type StableRequest } from "../middleware/stable";
+import { supabase } from "../lib/supabase";
+import { communityStorage } from "../lib/communityStorage";
+import { contentDisposition } from "../lib/horsePapers";
+import { featureOn } from "../lib/features";
+import { schemaMissing } from "../lib/schemaGap";
+import { recommendTiming, pregnancyDates, BREEDING_METHODS, INDUCTION_PREFS, type BreedingMethod, type InductionPref } from "../lib/reproTiming";
+import { analyzeUltrasoundImage, walkthroughTurn } from "../lib/reproGemini";
+import { sendTransactionalEmail, stayblzEmailHtml, escapeHtml } from "../lib/transactionalEmail";
+import { sendAlertSms } from "../lib/alertSms";
+import { siteOrigin } from "../lib/site";
+import {
+  BILLING_PRESETS,
+  MAX_ULTRASOUND_BYTES,
+  REPRO_IMAGE_TYPES,
+  asBool,
+  asDay,
+  asInt,
+  asIso,
+  asNum,
+  asUuid,
+  bad,
+  checkOut,
+  clientCheckOut,
+  clip,
+  cycleOut,
+  ensurePregnancy,
+  etOut,
+  foalingOut,
+  horseName,
+  horseOwnership,
+  insertMilestones,
+  loadStableHorse,
+  mareOut,
+  mediaOut,
+  missingSchema,
+  newShareToken,
+  notFound,
+  pregnancyOut,
+  reminderOut,
+  resolveBillingClient,
+  shareIsActive,
+  shareOut,
+  unavailable,
+  watchOut,
+} from "../lib/repro";
+
+const staff = Router();
+const publicShare = Router();
+const rawImage = express.raw({ type: () => true, limit: MAX_ULTRASOUND_BYTES });
+const aiJson = express.json({ limit: "8mb" });
+
+const st = (req: Request) => (req as StableRequest).stable;
+const me = (req: Request) => (req as StableRequest).user;
+const bodyOf = (req: Request) => (req.body && typeof req.body === "object" && !Buffer.isBuffer(req.body) ? (req.body as Record<string, unknown>) : {});
+
+function gate(req: Request, res: Response, next: () => void) {
+  if (!featureOn("reproduction")) {
+    res.status(404).json({ error: "Route not found.", code: "route_not_found" });
+    return;
+  }
+  next();
+}
+
+staff.use(gate);
+publicShare.use(gate);
+
+async function horsesById(stableId: string, ids: string[]) {
+  const unique = [...new Set(ids.filter(Boolean))];
+  if (!unique.length) return new Map<string, Record<string, unknown>>();
+  const { data } = await supabase.from("member_horses").select("id,inventory,owner_horse_id").eq("stable_id", stableId).in("id", unique);
+  return new Map((data ?? []).map((row) => [row.id as string, row as Record<string, unknown>]));
+}
+
+async function requireHorse(req: Request, res: Response, horseId: unknown) {
+  const id = asUuid(horseId);
+  if (!id) {
+    bad(res, "Choose a horse in this stable.");
+    return null;
+  }
+  const found = await loadStableHorse(st(req).id, id);
+  if (found.error) {
+    if (missingSchema(res, found.error)) return null;
+    unavailable(res);
+    return null;
+  }
+  if (!found.data) {
+    notFound(res, "That horse");
+    return null;
+  }
+  return found.data as Record<string, unknown>;
+}
+
+function managerOnly(req: Request, res: Response) {
+  if (!["owner", "manager"].includes(st(req).role)) {
+    res.status(403).json({ error: "Only this stable's owner and managers can create breeding charges.", code: "billing_staff_only" });
+    return false;
+  }
+  return true;
+}
+
+staff.get(
+  "/overview",
+  asyncRoute(async (req, res) => {
+    const stableId = st(req).id;
+    const today = new Date();
+    const start = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate())).toISOString();
+    const end = new Date(Date.parse(start) + 86_400_000).toISOString();
+    const [mares, recips, ets, pregnancies, reminders, checks] = await Promise.all([
+      supabase.from("repro_mares").select("id,reproductive_status,role,recip_status").eq("stable_id", stableId),
+      supabase.from("repro_mares").select("id").eq("stable_id", stableId).in("role", ["recip", "both"]).in("recip_status", ["available", "synced"]),
+      supabase.from("repro_embryo_transfers").select("id").eq("stable_id", stableId).in("outcome", ["pending", "transferred"]),
+      supabase.from("repro_pregnancies").select("id,status").eq("stable_id", stableId).in("status", ["in_foal", "foal_watch"]),
+      supabase.from("repro_reminders").select("id,title,due_at,member_horse_id,reminder_type,status").eq("stable_id", stableId).eq("status", "pending").order("due_at").limit(20),
+      supabase.from("repro_reminders").select("id").eq("stable_id", stableId).eq("status", "pending").eq("reminder_type", "mare_check").gte("due_at", start).lt("due_at", end),
+    ]);
+    const firstError = [mares, recips, ets, pregnancies, reminders, checks].find((row) => row.error)?.error;
+    if (firstError) {
+      if (missingSchema(res, firstError)) return;
+      return unavailable(res);
+    }
+    const mareRows = mares.data ?? [];
+    const pregRows = pregnancies.data ?? [];
+    res.json({
+      activeMares: mareRows.filter((row) => row.reproductive_status !== "archived").length,
+      maresDueForCheckToday: (checks.data ?? []).length,
+      openSyncedRecips: (recips.data ?? []).length,
+      activeEmbryoTransfers: (ets.data ?? []).length,
+      inFoalCount: pregRows.filter((row) => row.status === "in_foal").length,
+      foalWatchCount: pregRows.filter((row) => row.status === "foal_watch").length,
+      upcomingReminders: (reminders.data ?? []).map((row) => reminderOut(row as Record<string, unknown>)),
+    });
+  }),
+);
+
+staff.get(
+  "/mares",
+  asyncRoute(async (req, res) => {
+    const { data, error } = await supabase.from("repro_mares").select("*").eq("stable_id", st(req).id).order("updated_at", { ascending: false }).limit(500);
+    if (error) return missingSchema(res, error) ? undefined : unavailable(res);
+    const horses = await horsesById(st(req).id, (data ?? []).map((row) => row.member_horse_id as string));
+    res.json({ mares: (data ?? []).map((row) => mareOut(row as Record<string, unknown>, horses.get(row.member_horse_id as string))) });
+  }),
+);
+
+staff.get(
+  "/recips",
+  asyncRoute(async (req, res) => {
+    const { data, error } = await supabase.from("repro_mares").select("*").eq("stable_id", st(req).id).in("role", ["recip", "both"]).order("updated_at", { ascending: false }).limit(500);
+    if (error) return missingSchema(res, error) ? undefined : unavailable(res);
+    const horses = await horsesById(st(req).id, (data ?? []).map((row) => row.member_horse_id as string));
+    res.json({ recips: (data ?? []).map((row) => mareOut(row as Record<string, unknown>, horses.get(row.member_horse_id as string))) });
+  }),
+);
+
+staff.post(
+  "/mares",
+  asyncRoute(async (req, res) => {
+    const b = bodyOf(req);
+    const horse = await requireHorse(req, res, b.memberHorseId ?? b.horseId);
+    if (!horse) return;
+    const role = typeof b.role === "string" ? b.role : "broodmare";
+    const status = typeof b.reproductiveStatus === "string" ? b.reproductiveStatus : "open";
+    if (!["broodmare", "donor", "recip", "both"].includes(role)) return bad(res, "Choose a mare role.");
+    const recipStatus = typeof b.recipStatus === "string" ? b.recipStatus : role === "recip" || role === "both" ? "available" : null;
+    const row = {
+      stable_id: st(req).id,
+      member_horse_id: horse.id,
+      role,
+      reproductive_status: status,
+      recip_status: recipStatus,
+      recip_sync_date: asDay(b.recipSyncDate),
+      recip_notes: clip(b.recipNotes, 2000),
+      notes: clip(b.notes, 4000),
+      created_by: me(req).id,
+    };
+    const { data, error } = await supabase.from("repro_mares").upsert(row, { onConflict: "stable_id,member_horse_id" }).select("*").single();
+    if (error || !data) return missingSchema(res, error) ? undefined : unavailable(res);
+    res.status(201).json({ mare: mareOut(data as Record<string, unknown>, horse) });
+  }),
+);
+
+staff.get(
+  "/mares/:horseId",
+  asyncRoute(async (req, res) => {
+    const horse = await requireHorse(req, res, req.params.horseId);
+    if (!horse) return;
+    const { data, error } = await supabase.from("repro_mares").select("*").eq("stable_id", st(req).id).eq("member_horse_id", horse.id).maybeSingle();
+    if (error) return missingSchema(res, error) ? undefined : unavailable(res);
+    if (!data) return notFound(res, "That mare profile");
+    const [cycles, checks, pregnancy] = await Promise.all([
+      supabase.from("repro_cycles").select("*").eq("member_horse_id", horse.id).eq("stable_id", st(req).id).order("season_year", { ascending: false }).limit(20),
+      supabase.from("repro_mare_checks").select("*").eq("member_horse_id", horse.id).eq("stable_id", st(req).id).order("checked_at", { ascending: false }).limit(20),
+      supabase.from("repro_pregnancies").select("*").eq("carrying_horse_id", horse.id).eq("stable_id", st(req).id).in("status", ["in_foal", "foal_watch"]).maybeSingle(),
+    ]);
+    res.json({
+      mare: mareOut(data as Record<string, unknown>, horse),
+      cycles: (cycles.data ?? []).map((row) => cycleOut(row as Record<string, unknown>)),
+      checks: (checks.data ?? []).map((row) => checkOut(row as Record<string, unknown>)),
+      pregnancy: pregnancy.data ? pregnancyOut(pregnancy.data as Record<string, unknown>) : null,
+    });
+  }),
+);
+
+staff.patch(
+  "/mares/:horseId",
+  asyncRoute(async (req, res) => {
+    const horse = await requireHorse(req, res, req.params.horseId);
+    if (!horse) return;
+    const b = bodyOf(req);
+    const patch: Record<string, unknown> = { updated_at: new Date().toISOString() };
+    if (typeof b.role === "string") patch.role = b.role;
+    if (typeof b.reproductiveStatus === "string") patch.reproductive_status = b.reproductiveStatus;
+    if (b.recipStatus === null || typeof b.recipStatus === "string") patch.recip_status = b.recipStatus;
+    if (b.recipSyncDate === null || asDay(b.recipSyncDate)) patch.recip_sync_date = b.recipSyncDate === null ? null : asDay(b.recipSyncDate);
+    if (b.recipNotes !== undefined) patch.recip_notes = clip(b.recipNotes, 2000);
+    if (b.notes !== undefined) patch.notes = clip(b.notes, 4000);
+    const { data, error } = await supabase.from("repro_mares").update(patch).eq("stable_id", st(req).id).eq("member_horse_id", horse.id).select("*").maybeSingle();
+    if (error) return missingSchema(res, error) ? undefined : unavailable(res);
+    if (!data) return notFound(res, "That mare profile");
+    res.json({ mare: mareOut(data as Record<string, unknown>, horse) });
+  }),
+);
+
+staff.delete(
+  "/mares/:horseId",
+  asyncRoute(async (req, res) => {
+    const horse = await requireHorse(req, res, req.params.horseId);
+    if (!horse) return;
+    const { error } = await supabase.from("repro_mares").update({ reproductive_status: "archived", updated_at: new Date().toISOString() }).eq("stable_id", st(req).id).eq("member_horse_id", horse.id);
+    if (error) return missingSchema(res, error) ? undefined : unavailable(res);
+    res.json({ ok: true });
+  }),
+);
+
+staff.get(
+  "/cycles",
+  asyncRoute(async (req, res) => {
+    let q = supabase.from("repro_cycles").select("*").eq("stable_id", st(req).id);
+    const horseId = asUuid(req.query.memberHorseId);
+    if (horseId) q = q.eq("member_horse_id", horseId);
+    const { data, error } = await q.order("season_year", { ascending: false }).limit(300);
+    if (error) return missingSchema(res, error) ? undefined : unavailable(res);
+    res.json({ cycles: (data ?? []).map((row) => cycleOut(row as Record<string, unknown>)) });
+  }),
+);
+
+staff.post(
+  "/cycles",
+  asyncRoute(async (req, res) => {
+    const b = bodyOf(req);
+    const horse = await requireHorse(req, res, b.memberHorseId);
+    if (!horse) return;
+    const method = typeof b.breedingMethod === "string" ? b.breedingMethod : "cooled_ai";
+    if (!BREEDING_METHODS.includes(method as BreedingMethod)) return bad(res, "Choose a breeding method.");
+    const year = asInt(b.seasonYear, 2000, 2100) ?? new Date().getUTCFullYear();
+    const { data, error } = await supabase
+      .from("repro_cycles")
+      .insert({
+        stable_id: st(req).id,
+        member_horse_id: horse.id,
+        season_year: year,
+        cycle_number: asInt(b.cycleNumber, 1, 40) ?? 1,
+        breeding_method: method,
+        stallion_id: asUuid(b.stallionId),
+        stallion_name: clip(b.stallionName, 120),
+        stallion_farm: clip(b.stallionFarm, 120),
+        stallion_contact: clip(b.stallionContact, 200),
+        breeding_dates: Array.isArray(b.breedingDates) ? b.breedingDates.filter((d) => asDay(d)) : [],
+        induction_agent: typeof b.inductionAgent === "string" ? b.inductionAgent : "none",
+        induction_at: asIso(b.inductionAt),
+        ovulation_at: asIso(b.ovulationAt),
+        status: typeof b.status === "string" ? b.status : "active",
+        notes: clip(b.notes, 4000),
+        created_by: me(req).id,
+      })
+      .select("*")
+      .single();
+    if (error || !data) return missingSchema(res, error) ? undefined : unavailable(res);
+    res.status(201).json({ cycle: cycleOut(data as Record<string, unknown>) });
+  }),
+);
+
+staff.get(
+  "/cycles/:id",
+  asyncRoute(async (req, res) => {
+    if (!isUuid(req.params.id)) return notFound(res, "That cycle");
+    const { data, error } = await supabase.from("repro_cycles").select("*").eq("id", req.params.id).eq("stable_id", st(req).id).maybeSingle();
+    if (error) return missingSchema(res, error) ? undefined : unavailable(res);
+    if (!data) return notFound(res, "That cycle");
+    res.json({ cycle: cycleOut(data as Record<string, unknown>) });
+  }),
+);
+
+staff.patch(
+  "/cycles/:id",
+  asyncRoute(async (req, res) => {
+    if (!isUuid(req.params.id)) return notFound(res, "That cycle");
+    const current = await supabase.from("repro_cycles").select("*").eq("id", req.params.id).eq("stable_id", st(req).id).maybeSingle();
+    if (current.error) return missingSchema(res, current.error) ? undefined : unavailable(res);
+    if (!current.data) return notFound(res, "That cycle");
+    const b = bodyOf(req);
+    const patch: Record<string, unknown> = { updated_at: new Date().toISOString() };
+    if (typeof b.breedingMethod === "string") patch.breeding_method = b.breedingMethod;
+    if (b.stallionId === null || asUuid(b.stallionId)) patch.stallion_id = b.stallionId === null ? null : asUuid(b.stallionId);
+    if (b.stallionName !== undefined) patch.stallion_name = clip(b.stallionName, 120);
+    if (b.stallionFarm !== undefined) patch.stallion_farm = clip(b.stallionFarm, 120);
+    if (b.stallionContact !== undefined) patch.stallion_contact = clip(b.stallionContact, 200);
+    if (Array.isArray(b.breedingDates)) patch.breeding_dates = b.breedingDates.filter((d) => asDay(d));
+    if (typeof b.inductionAgent === "string") patch.induction_agent = b.inductionAgent;
+    if (b.inductionAt === null || asIso(b.inductionAt)) patch.induction_at = b.inductionAt === null ? null : asIso(b.inductionAt);
+    if (b.ovulationAt === null || asIso(b.ovulationAt)) patch.ovulation_at = b.ovulationAt === null ? null : asIso(b.ovulationAt);
+    if (typeof b.status === "string") patch.status = b.status;
+    if (b.notes !== undefined) patch.notes = clip(b.notes, 4000);
+    const { data, error } = await supabase.from("repro_cycles").update(patch).eq("id", req.params.id).eq("stable_id", st(req).id).select("*").single();
+    if (error || !data) return unavailable(res);
+    const horse = await loadStableHorse(st(req).id, data.member_horse_id as string);
+    const name = horseName(horse.data?.inventory);
+    if (!current.data.induction_at && data.induction_at) {
+      await insertMilestones({ stableId: st(req).id, horseId: data.member_horse_id as string, horseName: name, kind: "deslorelin", at: new Date(data.induction_at as string), cycleId: data.id as string, userId: me(req).id });
+    }
+    if ((!current.data.breeding_dates || !(current.data.breeding_dates as string[]).length) && Array.isArray(data.breeding_dates) && data.breeding_dates.length) {
+      await insertMilestones({ stableId: st(req).id, horseId: data.member_horse_id as string, horseName: name, kind: "breeding", at: new Date(), cycleId: data.id as string, userId: me(req).id });
+    }
+    if (!current.data.ovulation_at && data.ovulation_at) {
+      await insertMilestones({ stableId: st(req).id, horseId: data.member_horse_id as string, horseName: name, kind: "ovulation", at: new Date(data.ovulation_at as string), cycleId: data.id as string, userId: me(req).id });
+    }
+    res.json({ cycle: cycleOut(data as Record<string, unknown>) });
+  }),
+);
+
+staff.delete(
+  "/cycles/:id",
+  asyncRoute(async (req, res) => {
+    if (!isUuid(req.params.id)) return notFound(res, "That cycle");
+    const { data, error } = await supabase.from("repro_cycles").update({ status: "cancelled", updated_at: new Date().toISOString() }).eq("id", req.params.id).eq("stable_id", st(req).id).select("id").maybeSingle();
+    if (error) return missingSchema(res, error) ? undefined : unavailable(res);
+    if (!data) return notFound(res, "That cycle");
+    res.json({ ok: true });
+  }),
+);
+
+staff.get(
+  "/embryo-transfers",
+  asyncRoute(async (req, res) => {
+    const { data, error } = await supabase.from("repro_embryo_transfers").select("*").eq("stable_id", st(req).id).order("created_at", { ascending: false }).limit(300);
+    if (error) return missingSchema(res, error) ? undefined : unavailable(res);
+    res.json({ embryoTransfers: (data ?? []).map((row) => etOut(row as Record<string, unknown>)) });
+  }),
+);
+
+staff.post(
+  "/embryo-transfers",
+  asyncRoute(async (req, res) => {
+    const b = bodyOf(req);
+    const donor = await requireHorse(req, res, b.donorHorseId);
+    if (!donor) return;
+    if (b.recipHorseId && !(await requireHorse(req, res, b.recipHorseId))) return;
+    const { data, error } = await supabase
+      .from("repro_embryo_transfers")
+      .insert({
+        stable_id: st(req).id,
+        donor_horse_id: donor.id,
+        cycle_id: asUuid(b.cycleId),
+        flush_date: asDay(b.flushDate),
+        embryo_count: asInt(b.embryoCount, 0, 20),
+        embryo_grade: asInt(b.embryoGrade, 1, 4),
+        embryo_stage: clip(b.embryoStage, 80),
+        embryo_size: clip(b.embryoSize, 40),
+        transfer_type: typeof b.transferType === "string" ? b.transferType : "fresh",
+        transfer_date: asDay(b.transferDate),
+        recip_horse_id: asUuid(b.recipHorseId),
+        outcome: typeof b.outcome === "string" ? b.outcome : "pending",
+        notes: clip(b.notes, 4000),
+        created_by: me(req).id,
+      })
+      .select("*")
+      .single();
+    if (error || !data) return missingSchema(res, error) ? undefined : unavailable(res);
+    if (data.flush_date) {
+      await insertMilestones({
+        stableId: st(req).id,
+        horseId: (data.recip_horse_id as string) || (donor.id as string),
+        horseName: horseName(donor.inventory),
+        kind: "flush",
+        at: new Date(`${data.flush_date}T12:00:00Z`),
+        cycleId: data.cycle_id as string | null,
+        userId: me(req).id,
+      });
+    }
+    res.status(201).json({ embryoTransfer: etOut(data as Record<string, unknown>) });
+  }),
+);
+
+staff.get(
+  "/embryo-transfers/:id",
+  asyncRoute(async (req, res) => {
+    if (!isUuid(req.params.id)) return notFound(res, "That embryo transfer");
+    const { data, error } = await supabase.from("repro_embryo_transfers").select("*").eq("id", req.params.id).eq("stable_id", st(req).id).maybeSingle();
+    if (error) return missingSchema(res, error) ? undefined : unavailable(res);
+    if (!data) return notFound(res, "That embryo transfer");
+    res.json({ embryoTransfer: etOut(data as Record<string, unknown>) });
+  }),
+);
+
+staff.patch(
+  "/embryo-transfers/:id",
+  asyncRoute(async (req, res) => {
+    if (!isUuid(req.params.id)) return notFound(res, "That embryo transfer");
+    const b = bodyOf(req);
+    const patch: Record<string, unknown> = { updated_at: new Date().toISOString() };
+    if (asDay(b.flushDate) || b.flushDate === null) patch.flush_date = b.flushDate === null ? null : asDay(b.flushDate);
+    if (b.embryoCount === null || asInt(b.embryoCount, 0, 20) != null) patch.embryo_count = b.embryoCount === null ? null : asInt(b.embryoCount, 0, 20);
+    if (b.embryoGrade === null || asInt(b.embryoGrade, 1, 4) != null) patch.embryo_grade = b.embryoGrade === null ? null : asInt(b.embryoGrade, 1, 4);
+    if (b.embryoStage !== undefined) patch.embryo_stage = clip(b.embryoStage, 80);
+    if (b.embryoSize !== undefined) patch.embryo_size = clip(b.embryoSize, 40);
+    if (typeof b.transferType === "string") patch.transfer_type = b.transferType;
+    if (asDay(b.transferDate) || b.transferDate === null) patch.transfer_date = b.transferDate === null ? null : asDay(b.transferDate);
+    if (b.recipHorseId === null || asUuid(b.recipHorseId)) patch.recip_horse_id = b.recipHorseId === null ? null : asUuid(b.recipHorseId);
+    if (typeof b.outcome === "string") patch.outcome = b.outcome;
+    if (b.notes !== undefined) patch.notes = clip(b.notes, 4000);
+    const { data, error } = await supabase.from("repro_embryo_transfers").update(patch).eq("id", req.params.id).eq("stable_id", st(req).id).select("*").maybeSingle();
+    if (error) return missingSchema(res, error) ? undefined : unavailable(res);
+    if (!data) return notFound(res, "That embryo transfer");
+    res.json({ embryoTransfer: etOut(data as Record<string, unknown>) });
+  }),
+);
+
+staff.delete(
+  "/embryo-transfers/:id",
+  asyncRoute(async (req, res) => {
+    if (!isUuid(req.params.id)) return notFound(res, "That embryo transfer");
+    const { error } = await supabase.from("repro_embryo_transfers").delete().eq("id", req.params.id).eq("stable_id", st(req).id);
+    if (error) return missingSchema(res, error) ? undefined : unavailable(res);
+    res.json({ ok: true });
+  }),
+);
+
+staff.post(
+  "/timing-recommendation",
+  asyncRoute(async (req, res) => {
+    const b = bodyOf(req);
+    const method = typeof b.breedingMethod === "string" ? b.breedingMethod : "cooled_ai";
+    const pref = typeof b.inductionPreference === "string" ? b.inductionPreference : "deslorelin";
+    if (!BREEDING_METHODS.includes(method as BreedingMethod)) return bad(res, "Choose a breeding method.");
+    if (!INDUCTION_PREFS.includes(pref as InductionPref)) return bad(res, "Choose Deslorelin, hCG, or natural.");
+    res.json({
+      recommendation: recommendTiming({
+        leftFollicleMm: asNum(b.leftFollicleMm, 0, 120),
+        rightFollicleMm: asNum(b.rightFollicleMm, 0, 120),
+        follicleMm: asNum(b.follicleMm, 0, 120),
+        uterineEdemaGrade: asNum(b.uterineEdemaGrade, 0, 5),
+        breedingMethod: method as BreedingMethod,
+        inductionPreference: pref as InductionPref,
+      }),
+    });
+  }),
+);
+
+staff.get(
+  "/checks",
+  asyncRoute(async (req, res) => {
+    let q = supabase.from("repro_mare_checks").select("*").eq("stable_id", st(req).id);
+    const horseId = asUuid(req.query.memberHorseId);
+    if (horseId) q = q.eq("member_horse_id", horseId);
+    const { data, error } = await q.order("checked_at", { ascending: false }).limit(300);
+    if (error) return missingSchema(res, error) ? undefined : unavailable(res);
+    res.json({ checks: (data ?? []).map((row) => checkOut(row as Record<string, unknown>)) });
+  }),
+);
+
+function checkFields(b: Record<string, unknown>, userId: string) {
+  return {
+    cycle_id: asUuid(b.cycleId),
+    embryo_transfer_id: asUuid(b.embryoTransferId),
+    checked_at: asIso(b.checkedAt) ?? new Date().toISOString(),
+    checked_by: userId,
+    check_type: typeof b.checkType === "string" ? b.checkType : "ultrasound",
+    left_follicle_mm: asNum(b.leftFollicleMm, 0, 120),
+    right_follicle_mm: asNum(b.rightFollicleMm, 0, 120),
+    uterine_edema_grade: asInt(b.uterineEdemaGrade, 0, 5),
+    cervix_tone: clip(b.cervixTone, 40),
+    cl_present: asBool(b.clPresent),
+    ovulation_detected: asBool(b.ovulationDetected),
+    pregnancy_status: typeof b.pregnancyStatus === "string" ? b.pregnancyStatus : "unknown",
+    gestational_days: asInt(b.gestationalDays, 0, 400),
+    vesicle_size_mm: asNum(b.vesicleSizeMm, 0, 200),
+    heartbeat_detected: asBool(b.heartbeatDetected),
+    treatment_given: clip(b.treatmentGiven, 400),
+    notes: clip(b.notes, 4000),
+  };
+}
+
+staff.post(
+  "/checks",
+  asyncRoute(async (req, res) => {
+    const b = bodyOf(req);
+    const horse = await requireHorse(req, res, b.memberHorseId);
+    if (!horse) return;
+    const { data, error } = await supabase
+      .from("repro_mare_checks")
+      .insert({ stable_id: st(req).id, member_horse_id: horse.id, ...checkFields(b, me(req).id) })
+      .select("*")
+      .single();
+    if (error || !data) return missingSchema(res, error) ? undefined : unavailable(res);
+    if (data.ovulation_detected) {
+      await insertMilestones({ stableId: st(req).id, horseId: horse.id as string, horseName: horseName(horse.inventory), kind: "ovulation", at: new Date(data.checked_at as string), cycleId: data.cycle_id as string | null, userId: me(req).id });
+    }
+    if (data.pregnancy_status === "pregnant" || data.pregnancy_status === "twin") {
+      const conception = data.gestational_days
+        ? new Date(Date.parse(data.checked_at as string) - Number(data.gestational_days) * 86_400_000).toISOString().slice(0, 10)
+        : String(data.checked_at).slice(0, 10);
+      const pregnancyId = await ensurePregnancy({
+        stableId: st(req).id,
+        carryingHorseId: horse.id as string,
+        cycleId: data.cycle_id as string | null,
+        embryoTransferId: data.embryo_transfer_id as string | null,
+        conceptionDate: conception,
+        userId: me(req).id,
+      });
+      await insertMilestones({
+        stableId: st(req).id,
+        horseId: horse.id as string,
+        horseName: horseName(horse.inventory),
+        kind: "pregnancy",
+        at: new Date(`${conception}T12:00:00Z`),
+        cycleId: data.cycle_id as string | null,
+        pregnancyId,
+        userId: me(req).id,
+      });
+      await supabase.from("repro_mares").update({ reproductive_status: "in_foal", updated_at: new Date().toISOString() }).eq("stable_id", st(req).id).eq("member_horse_id", horse.id);
+    }
+    const recommendation = recommendTiming({
+      leftFollicleMm: data.left_follicle_mm == null ? null : Number(data.left_follicle_mm),
+      rightFollicleMm: data.right_follicle_mm == null ? null : Number(data.right_follicle_mm),
+      uterineEdemaGrade: data.uterine_edema_grade as number | null,
+      breedingMethod: "cooled_ai",
+      inductionPreference: "deslorelin",
+    });
+    res.status(201).json({ check: checkOut(data as Record<string, unknown>), recommendation });
+  }),
+);
+
+staff.get(
+  "/checks/:id",
+  asyncRoute(async (req, res) => {
+    if (!isUuid(req.params.id)) return notFound(res, "That check");
+    const { data, error } = await supabase.from("repro_mare_checks").select("*").eq("id", req.params.id).eq("stable_id", st(req).id).maybeSingle();
+    if (error) return missingSchema(res, error) ? undefined : unavailable(res);
+    if (!data) return notFound(res, "That check");
+    const media = await supabase.from("repro_ultrasound_media").select("*").eq("check_id", data.id).order("created_at", { ascending: false });
+    res.json({ check: checkOut(data as Record<string, unknown>), media: (media.data ?? []).map((row) => mediaOut(row as Record<string, unknown>)) });
+  }),
+);
+
+staff.patch(
+  "/checks/:id",
+  asyncRoute(async (req, res) => {
+    if (!isUuid(req.params.id)) return notFound(res, "That check");
+    const b = bodyOf(req);
+    const patch = { ...checkFields(b, me(req).id), updated_at: new Date().toISOString() };
+    const { data, error } = await supabase.from("repro_mare_checks").update(patch).eq("id", req.params.id).eq("stable_id", st(req).id).select("*").maybeSingle();
+    if (error) return missingSchema(res, error) ? undefined : unavailable(res);
+    if (!data) return notFound(res, "That check");
+    res.json({ check: checkOut(data as Record<string, unknown>) });
+  }),
+);
+
+staff.delete(
+  "/checks/:id",
+  asyncRoute(async (req, res) => {
+    if (!isUuid(req.params.id)) return notFound(res, "That check");
+    const media = await supabase.from("repro_ultrasound_media").select("path").eq("check_id", req.params.id).eq("stable_id", st(req).id);
+    const { error } = await supabase.from("repro_mare_checks").delete().eq("id", req.params.id).eq("stable_id", st(req).id);
+    if (error) return missingSchema(res, error) ? undefined : unavailable(res);
+    const paths = (media.data ?? []).map((row) => row.path as string);
+    if (paths.length) await communityStorage.remove(paths).catch(() => undefined);
+    res.json({ ok: true });
+  }),
+);
+
+staff.post(
+  "/checks/:checkId/media",
+  rawImage,
+  asyncRoute(async (req, res) => {
+    if (!isUuid(req.params.checkId)) return notFound(res, "That check");
+    const check = await supabase.from("repro_mare_checks").select("id,member_horse_id").eq("id", req.params.checkId).eq("stable_id", st(req).id).maybeSingle();
+    if (check.error) return missingSchema(res, check.error) ? undefined : unavailable(res);
+    if (!check.data) return notFound(res, "That check");
+    const type = String(req.headers["content-type"] ?? "").split(";")[0].trim().toLowerCase();
+    const looksRight = type === "image/jpeg" || type === "image/png" || type === "image/webp" ? REPRO_IMAGE_TYPES[type] : null;
+    const file = req.body as Buffer;
+    if (!looksRight || !Buffer.isBuffer(file) || !looksRight(file)) return res.status(415).json({ error: "Upload a JPG, PNG, or WebP ultrasound image." });
+    const ext = type === "image/png" ? "png" : type === "image/webp" ? "webp" : "jpg";
+    const path = `repro/${st(req).id}/${check.data.id}-${Date.now()}.${ext}`;
+    try {
+      await communityStorage.upload(path, file, type);
+    } catch {
+      return res.status(503).json({ error: "File storage is busy. Try again in a moment." });
+    }
+    const { data, error } = await supabase
+      .from("repro_ultrasound_media")
+      .insert({
+        stable_id: st(req).id,
+        check_id: check.data.id,
+        member_horse_id: check.data.member_horse_id,
+        path,
+        file_name: `ultrasound.${ext}`,
+        content_type: type,
+        size_bytes: file.length,
+        created_by: me(req).id,
+      })
+      .select("*")
+      .single();
+    if (error || !data) {
+      await communityStorage.remove([path]).catch(() => undefined);
+      return missingSchema(res, error) ? undefined : unavailable(res);
+    }
+    res.status(201).json({ media: mediaOut(data as Record<string, unknown>) });
+  }),
+);
+
+staff.get(
+  "/checks/:checkId/media",
+  asyncRoute(async (req, res) => {
+    if (!isUuid(req.params.checkId)) return notFound(res, "That check");
+    const { data, error } = await supabase.from("repro_ultrasound_media").select("*").eq("check_id", req.params.checkId).eq("stable_id", st(req).id).order("created_at", { ascending: false });
+    if (error) return missingSchema(res, error) ? undefined : unavailable(res);
+    res.json({ media: (data ?? []).map((row) => mediaOut(row as Record<string, unknown>)) });
+  }),
+);
+
+async function streamMedia(res: Response, row: { path: string; content_type: string; file_name: string }) {
+  let body: Buffer;
+  try {
+    body = await communityStorage.download(row.path);
+  } catch {
+    return res.status(503).json({ error: "File storage is busy. Try again in a moment." });
+  }
+  res.setHeader("Content-Type", row.content_type);
+  res.setHeader("Content-Length", String(body.length));
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("Cache-Control", "private, no-store");
+  res.setHeader("Content-Disposition", contentDisposition("inline", row.file_name));
+  res.end(body);
+}
+
+staff.get(
+  "/media/:mediaId",
+  asyncRoute(async (req, res) => {
+    if (!isUuid(req.params.mediaId)) return notFound(res, "That image");
+    const { data, error } = await supabase.from("repro_ultrasound_media").select("path,content_type,file_name").eq("id", req.params.mediaId).eq("stable_id", st(req).id).maybeSingle();
+    if (error) return missingSchema(res, error) ? undefined : unavailable(res);
+    if (!data) return notFound(res, "That image");
+    await streamMedia(res, data as { path: string; content_type: string; file_name: string });
+  }),
+);
+
+staff.delete(
+  "/media/:mediaId",
+  asyncRoute(async (req, res) => {
+    if (!isUuid(req.params.mediaId)) return notFound(res, "That image");
+    const { data, error } = await supabase.from("repro_ultrasound_media").select("id,path").eq("id", req.params.mediaId).eq("stable_id", st(req).id).maybeSingle();
+    if (error) return missingSchema(res, error) ? undefined : unavailable(res);
+    if (!data) return notFound(res, "That image");
+    await supabase.from("repro_ultrasound_media").delete().eq("id", data.id);
+    await communityStorage.remove([data.path as string]).catch(() => undefined);
+    res.json({ ok: true });
+  }),
+);
+
+async function mareContext(stableId: string, horseId: string | null) {
+  if (!horseId) return {};
+  const horse = await loadStableHorse(stableId, horseId);
+  const [check, cycle] = await Promise.all([
+    supabase.from("repro_mare_checks").select("*").eq("stable_id", stableId).eq("member_horse_id", horseId).order("checked_at", { ascending: false }).limit(1).maybeSingle(),
+    supabase.from("repro_cycles").select("*").eq("stable_id", stableId).eq("member_horse_id", horseId).order("created_at", { ascending: false }).limit(1).maybeSingle(),
+  ]);
+  return {
+    mareName: horseName(horse.data?.inventory),
+    leftFollicleMm: check.data?.left_follicle_mm == null ? null : Number(check.data.left_follicle_mm),
+    rightFollicleMm: check.data?.right_follicle_mm == null ? null : Number(check.data.right_follicle_mm),
+    edemaGrade: check.data?.uterine_edema_grade ?? null,
+    breedingMethod: cycle.data?.breeding_method ?? null,
+    lastBreedingAt: Array.isArray(cycle.data?.breeding_dates) ? cycle.data?.breeding_dates[0] ?? null : null,
+    ovulationAt: cycle.data?.ovulation_at ?? null,
+    deslorelinAt: cycle.data?.induction_at ?? null,
+    pregnancyStatus: check.data?.pregnancy_status ?? null,
+    gestationalDays: check.data?.gestational_days ?? null,
+    stallionName: cycle.data?.stallion_name ?? null,
+  };
+}
+
+staff.post(
+  "/ai/analyze-ultrasound",
+  aiJson,
+  asyncRoute(async (req, res) => {
+    const b = bodyOf(req);
+    let imageBase64 = typeof b.imageBase64 === "string" ? b.imageBase64 : "";
+    let mimeType = typeof b.mimeType === "string" ? b.mimeType : "image/jpeg";
+    if (asUuid(b.mediaId)) {
+      const media = await supabase.from("repro_ultrasound_media").select("*").eq("id", b.mediaId).eq("stable_id", st(req).id).maybeSingle();
+      if (media.error) return missingSchema(res, media.error) ? undefined : unavailable(res);
+      if (!media.data) return notFound(res, "That image");
+      try {
+        const bytes = await communityStorage.download(media.data.path as string);
+        imageBase64 = bytes.toString("base64");
+        mimeType = media.data.content_type as string;
+      } catch {
+        return res.status(503).json({ error: "File storage is busy. Try again in a moment." });
+      }
+    }
+    if (!imageBase64) return bad(res, "Send an ultrasound image or a media id.");
+    const horseId = asUuid(b.mareHorseId ?? b.memberHorseId);
+    const context = { ...(await mareContext(st(req).id, horseId)), ...(typeof b.mareContext === "object" && b.mareContext ? (b.mareContext as object) : {}) };
+    const analysis = await analyzeUltrasoundImage({ imageBase64, mimeType, context });
+    if ("error" in analysis) {
+      return res.status(analysis.error === "unconfigured" ? 503 : 502).json({
+        error: analysis.error === "unconfigured" ? "Ultrasound analysis is not configured." : "Ultrasound analysis is unavailable right now.",
+        code: analysis.error,
+      });
+    }
+    if (asUuid(b.mareCheckId)) {
+      await supabase.from("repro_mare_checks").update({ ai_analysis: analysis, updated_at: new Date().toISOString() }).eq("id", b.mareCheckId).eq("stable_id", st(req).id);
+    }
+    res.json({ analysis });
+  }),
+);
+
+staff.post(
+  "/ai/walkthrough",
+  aiJson,
+  asyncRoute(async (req, res) => {
+    const b = bodyOf(req);
+    const message = clip(b.message, 800);
+    if (!message && typeof b.imageBase64 !== "string") return bad(res, "Ask a question or send a camera frame.");
+    const horseId = asUuid(b.mareHorseId);
+    const context = { ...(await mareContext(st(req).id, horseId)), ...(typeof b.mareContext === "object" && b.mareContext ? (b.mareContext as object) : {}) };
+    const history = Array.isArray(b.history)
+      ? b.history
+          .filter((turn) => turn && typeof turn === "object")
+          .map((turn) => ({ role: clip((turn as { role?: unknown }).role, 20) || "user", text: clip((turn as { text?: unknown }).text, 400) }))
+      : [];
+    const reply = await walkthroughTurn({
+      imageBase64: typeof b.imageBase64 === "string" ? b.imageBase64 : null,
+      mimeType: typeof b.mimeType === "string" ? b.mimeType : null,
+      message: message || "What am I looking at?",
+      history,
+      context,
+    });
+    if ("error" in reply) {
+      return res.status(reply.error === "unconfigured" ? 503 : 502).json({
+        error: reply.error === "unconfigured" ? "The barn walkthrough is not configured." : "The barn walkthrough is unavailable right now.",
+        code: reply.error,
+      });
+    }
+    res.json(reply);
+  }),
+);
+
+staff.get(
+  "/reminders",
+  asyncRoute(async (req, res) => {
+    let q = supabase.from("repro_reminders").select("*").eq("stable_id", st(req).id);
+    if (typeof req.query.status === "string") q = q.eq("status", req.query.status);
+    const horseId = asUuid(req.query.memberHorseId);
+    if (horseId) q = q.eq("member_horse_id", horseId);
+    const { data, error } = await q.order("due_at", { ascending: true }).limit(300);
+    if (error) return missingSchema(res, error) ? undefined : unavailable(res);
+    res.json({ reminders: (data ?? []).map((row) => reminderOut(row as Record<string, unknown>)) });
+  }),
+);
+
+staff.post(
+  "/reminders",
+  asyncRoute(async (req, res) => {
+    const b = bodyOf(req);
+    const horse = await requireHorse(req, res, b.memberHorseId);
+    if (!horse) return;
+    const due = asIso(b.dueAt);
+    const title = clip(b.title, 160);
+    if (!due || !title) return bad(res, "Give the reminder a title and due time.");
+    const { data, error } = await supabase
+      .from("repro_reminders")
+      .insert({
+        stable_id: st(req).id,
+        member_horse_id: horse.id,
+        cycle_id: asUuid(b.cycleId),
+        pregnancy_id: asUuid(b.pregnancyId),
+        reminder_type: typeof b.reminderType === "string" ? b.reminderType : "custom",
+        title,
+        due_at: due,
+        notes: clip(b.notes, 2000),
+        created_by: me(req).id,
+      })
+      .select("*")
+      .single();
+    if (error || !data) return missingSchema(res, error) ? undefined : unavailable(res);
+    res.status(201).json({ reminder: reminderOut(data as Record<string, unknown>) });
+  }),
+);
+
+staff.patch(
+  "/reminders/:id",
+  asyncRoute(async (req, res) => {
+    if (!isUuid(req.params.id)) return notFound(res, "That reminder");
+    const b = bodyOf(req);
+    const patch: Record<string, unknown> = { updated_at: new Date().toISOString() };
+    if (typeof b.status === "string") patch.status = b.status;
+    if (b.title !== undefined) patch.title = clip(b.title, 160);
+    if (asIso(b.dueAt)) patch.due_at = asIso(b.dueAt);
+    if (b.notes !== undefined) patch.notes = clip(b.notes, 2000);
+    const { data, error } = await supabase.from("repro_reminders").update(patch).eq("id", req.params.id).eq("stable_id", st(req).id).select("*").maybeSingle();
+    if (error) return missingSchema(res, error) ? undefined : unavailable(res);
+    if (!data) return notFound(res, "That reminder");
+    res.json({ reminder: reminderOut(data as Record<string, unknown>) });
+  }),
+);
+
+staff.post(
+  "/reminders/:id/complete",
+  asyncRoute(async (req, res) => {
+    if (!isUuid(req.params.id)) return notFound(res, "That reminder");
+    const { data, error } = await supabase.from("repro_reminders").update({ status: "completed", updated_at: new Date().toISOString() }).eq("id", req.params.id).eq("stable_id", st(req).id).select("*").maybeSingle();
+    if (error) return missingSchema(res, error) ? undefined : unavailable(res);
+    if (!data) return notFound(res, "That reminder");
+    res.json({ reminder: reminderOut(data as Record<string, unknown>) });
+  }),
+);
+
+staff.post(
+  "/reminders/:id/dismiss",
+  asyncRoute(async (req, res) => {
+    if (!isUuid(req.params.id)) return notFound(res, "That reminder");
+    const { data, error } = await supabase.from("repro_reminders").update({ status: "dismissed", updated_at: new Date().toISOString() }).eq("id", req.params.id).eq("stable_id", st(req).id).select("*").maybeSingle();
+    if (error) return missingSchema(res, error) ? undefined : unavailable(res);
+    if (!data) return notFound(res, "That reminder");
+    res.json({ reminder: reminderOut(data as Record<string, unknown>) });
+  }),
+);
+
+staff.get("/billing/presets", (_req, res) => {
+  res.json({ presets: BILLING_PRESETS });
+});
+
+staff.post(
+  "/billing/charge",
+  asyncRoute(async (req, res) => {
+    if (!managerOnly(req, res)) return;
+    const b = bodyOf(req);
+    const horse = await requireHorse(req, res, b.memberHorseId ?? b.horseId);
+    if (!horse) return;
+    const preset = BILLING_PRESETS.find((item) => item.id === b.presetId);
+    const description = clip(b.description, 200) || preset?.description || "";
+    const unitCents = asInt(b.unitCents, 0, 100_000_000) ?? preset?.unitCents ?? null;
+    const quantity = typeof b.quantity === "number" && b.quantity > 0 ? b.quantity : 1;
+    if (!description || unitCents == null) return bad(res, "Give the charge a description and amount.");
+    const client = await resolveBillingClient(st(req).id, horse.id as string, asUuid(b.billingClientId ?? b.clientId));
+    const amount = Math.round(quantity * unitCents);
+    const inserted = await supabase
+      .from("billing_charges")
+      .insert({
+        stable_id: st(req).id,
+        horse_id: horse.id,
+        horse_name: horseName(horse.inventory).slice(0, 120),
+        client_id: client?.id ?? null,
+        category: "breeding",
+        description,
+        quantity,
+        unit_cents: unitCents,
+        amount_cents: amount,
+        service_on: asDay(b.serviceOn) ?? new Date().toISOString().slice(0, 10),
+        status: "unbilled",
+        created_by: me(req).id,
+      })
+      .select("id,horse_id,horse_name,client_id,category,description,quantity,unit_cents,amount_cents,service_on,status")
+      .single();
+    if (inserted.error || !inserted.data) return unavailable(res);
+    const chargeId = inserted.data.id as string;
+    if (asUuid(b.checkId)) await supabase.from("repro_mare_checks").update({ billing_charge_id: chargeId }).eq("id", b.checkId).eq("stable_id", st(req).id);
+    if (asUuid(b.embryoTransferId)) await supabase.from("repro_embryo_transfers").update({ billing_charge_id: chargeId }).eq("id", b.embryoTransferId).eq("stable_id", st(req).id);
+    if (asUuid(b.foalingRecordId)) await supabase.from("repro_foaling_records").update({ billing_charge_id: chargeId }).eq("id", b.foalingRecordId).eq("stable_id", st(req).id);
+    res.status(201).json({
+      charge: {
+        id: inserted.data.id,
+        horseId: inserted.data.horse_id,
+        horseName: inserted.data.horse_name,
+        clientId: inserted.data.client_id,
+        category: inserted.data.category,
+        description: inserted.data.description,
+        quantity: Number(inserted.data.quantity),
+        unitCents: Number(inserted.data.unit_cents),
+        amountCents: Number(inserted.data.amount_cents),
+        serviceOn: inserted.data.service_on,
+        status: inserted.data.status,
+      },
+    });
+  }),
+);
+
+staff.get(
+  "/pregnancies",
+  asyncRoute(async (req, res) => {
+    let q = supabase.from("repro_pregnancies").select("*").eq("stable_id", st(req).id);
+    if (typeof req.query.status === "string") q = q.eq("status", req.query.status);
+    const { data, error } = await q.order("expected_foaling_date", { ascending: true }).limit(300);
+    if (error) return missingSchema(res, error) ? undefined : unavailable(res);
+    res.json({ pregnancies: (data ?? []).map((row) => pregnancyOut(row as Record<string, unknown>)) });
+  }),
+);
+
+staff.post(
+  "/pregnancies",
+  asyncRoute(async (req, res) => {
+    const b = bodyOf(req);
+    const horse = await requireHorse(req, res, b.carryingHorseId ?? b.memberHorseId);
+    if (!horse) return;
+    const conception = asDay(b.conceptionDate);
+    if (!conception) return bad(res, "Give the conception date.");
+    const dates = pregnancyDates(conception);
+    const { data, error } = await supabase
+      .from("repro_pregnancies")
+      .insert({
+        stable_id: st(req).id,
+        carrying_horse_id: horse.id,
+        donor_horse_id: asUuid(b.donorHorseId),
+        stallion_id: asUuid(b.stallionId),
+        stallion_name: clip(b.stallionName, 120),
+        cycle_id: asUuid(b.cycleId),
+        embryo_transfer_id: asUuid(b.embryoTransferId),
+        conception_date: conception,
+        expected_foaling_date: asDay(b.expectedFoalingDate) ?? dates.expectedFoalingDate,
+        foal_watch_start_date: asDay(b.foalWatchStartDate) ?? dates.foalWatchStartDate,
+        status: typeof b.status === "string" ? b.status : "in_foal",
+        notes: clip(b.notes, 4000),
+        created_by: me(req).id,
+      })
+      .select("*")
+      .single();
+    if (error || !data) return missingSchema(res, error) ? undefined : unavailable(res);
+    await insertMilestones({ stableId: st(req).id, horseId: horse.id as string, horseName: horseName(horse.inventory), kind: "pregnancy", at: new Date(`${conception}T12:00:00Z`), pregnancyId: data.id as string, cycleId: data.cycle_id as string | null, userId: me(req).id });
+    res.status(201).json({ pregnancy: pregnancyOut(data as Record<string, unknown>) });
+  }),
+);
+
+staff.get(
+  "/pregnancies/:id",
+  asyncRoute(async (req, res) => {
+    if (!isUuid(req.params.id)) return notFound(res, "That pregnancy");
+    const { data, error } = await supabase.from("repro_pregnancies").select("*").eq("id", req.params.id).eq("stable_id", st(req).id).maybeSingle();
+    if (error) return missingSchema(res, error) ? undefined : unavailable(res);
+    if (!data) return notFound(res, "That pregnancy");
+    const [logs, foaling] = await Promise.all([
+      supabase.from("repro_foal_watch_logs").select("*").eq("pregnancy_id", data.id).order("checked_at", { ascending: false }).limit(50),
+      supabase.from("repro_foaling_records").select("*").eq("pregnancy_id", data.id).maybeSingle(),
+    ]);
+    res.json({
+      pregnancy: pregnancyOut(data as Record<string, unknown>),
+      watchLogs: (logs.data ?? []).map((row) => watchOut(row as Record<string, unknown>)),
+      foaling: foaling.data ? foalingOut(foaling.data as Record<string, unknown>) : null,
+    });
+  }),
+);
+
+staff.patch(
+  "/pregnancies/:id",
+  asyncRoute(async (req, res) => {
+    if (!isUuid(req.params.id)) return notFound(res, "That pregnancy");
+    const b = bodyOf(req);
+    const patch: Record<string, unknown> = { updated_at: new Date().toISOString() };
+    if (typeof b.status === "string") patch.status = b.status;
+    if (b.notes !== undefined) patch.notes = clip(b.notes, 4000);
+    if (b.stallionName !== undefined) patch.stallion_name = clip(b.stallionName, 120);
+    if (asDay(b.expectedFoalingDate)) patch.expected_foaling_date = asDay(b.expectedFoalingDate);
+    if (asDay(b.foalWatchStartDate)) patch.foal_watch_start_date = asDay(b.foalWatchStartDate);
+    const { data, error } = await supabase.from("repro_pregnancies").update(patch).eq("id", req.params.id).eq("stable_id", st(req).id).select("*").maybeSingle();
+    if (error) return missingSchema(res, error) ? undefined : unavailable(res);
+    if (!data) return notFound(res, "That pregnancy");
+    res.json({ pregnancy: pregnancyOut(data as Record<string, unknown>) });
+  }),
+);
+
+staff.get(
+  "/pregnancies/:id/watch-logs",
+  asyncRoute(async (req, res) => {
+    if (!isUuid(req.params.id)) return notFound(res, "That pregnancy");
+    const { data, error } = await supabase.from("repro_foal_watch_logs").select("*").eq("pregnancy_id", req.params.id).eq("stable_id", st(req).id).order("checked_at", { ascending: false }).limit(100);
+    if (error) return missingSchema(res, error) ? undefined : unavailable(res);
+    res.json({ watchLogs: (data ?? []).map((row) => watchOut(row as Record<string, unknown>)) });
+  }),
+);
+
+staff.post(
+  "/pregnancies/:id/watch-logs",
+  asyncRoute(async (req, res) => {
+    if (!isUuid(req.params.id)) return notFound(res, "That pregnancy");
+    const pregnancy = await supabase.from("repro_pregnancies").select("id,carrying_horse_id").eq("id", req.params.id).eq("stable_id", st(req).id).maybeSingle();
+    if (pregnancy.error) return missingSchema(res, pregnancy.error) ? undefined : unavailable(res);
+    if (!pregnancy.data) return notFound(res, "That pregnancy");
+    const b = bodyOf(req);
+    const { data, error } = await supabase
+      .from("repro_foal_watch_logs")
+      .insert({
+        stable_id: st(req).id,
+        pregnancy_id: pregnancy.data.id,
+        checked_at: asIso(b.checkedAt) ?? new Date().toISOString(),
+        checked_by: me(req).id,
+        udder_score: asInt(b.udderScore, 0, 5),
+        waxing: asBool(b.waxing),
+        milk_calcium_ppm: asInt(b.milkCalciumPpm, 0, 1000),
+        milk_ph: asNum(b.milkPh, 4, 9),
+        vulva_relaxation: asInt(b.vulvaRelaxation, 0, 5),
+        tailhead_relaxation: asInt(b.tailheadRelaxation, 0, 5),
+        temperature_f: asNum(b.temperatureF, 90, 110),
+        alert_level: typeof b.alertLevel === "string" ? b.alertLevel : "normal",
+        notes: clip(b.notes, 2000),
+      })
+      .select("*")
+      .single();
+    if (error || !data) return missingSchema(res, error) ? undefined : unavailable(res);
+    if (data.alert_level === "imminent" || data.alert_level === "watching") {
+      await supabase.from("repro_pregnancies").update({ status: "foal_watch", updated_at: new Date().toISOString() }).eq("id", pregnancy.data.id);
+    }
+    res.status(201).json({ watchLog: watchOut(data as Record<string, unknown>) });
+  }),
+);
+
+staff.post(
+  "/pregnancies/:id/foal",
+  asyncRoute(async (req, res) => {
+    if (!isUuid(req.params.id)) return notFound(res, "That pregnancy");
+    const pregnancy = await supabase.from("repro_pregnancies").select("*").eq("id", req.params.id).eq("stable_id", st(req).id).maybeSingle();
+    if (pregnancy.error) return missingSchema(res, pregnancy.error) ? undefined : unavailable(res);
+    if (!pregnancy.data) return notFound(res, "That pregnancy");
+    const b = bodyOf(req);
+    const { data, error } = await supabase
+      .from("repro_foaling_records")
+      .upsert(
+        {
+          stable_id: st(req).id,
+          pregnancy_id: pregnancy.data.id,
+          foaled_at: asIso(b.foaledAt) ?? new Date().toISOString(),
+          presentation: clip(b.presentation, 80),
+          assistance_needed: b.assistanceNeeded === true,
+          foal_sex: b.foalSex === "colt" || b.foalSex === "filly" ? b.foalSex : "",
+          foal_color: clip(b.foalColor, 40),
+          foal_markings: clip(b.foalMarkings, 400),
+          birth_weight_lbs: asNum(b.birthWeightLbs, 1, 250),
+          placenta_passed_at: asIso(b.placentaPassedAt),
+          placenta_intact: asBool(b.placentaIntact),
+          stood_at: asIso(b.stoodAt),
+          nursed_at: asIso(b.nursedAt),
+          igg_level: asNum(b.iggLevel, 0, 4000),
+          vet_notes: clip(b.vetNotes, 4000),
+          created_by: me(req).id,
+          updated_at: new Date().toISOString(),
+        },
+        { onConflict: "pregnancy_id" },
+      )
+      .select("*")
+      .single();
+    if (error || !data) return missingSchema(res, error) ? undefined : unavailable(res);
+    await supabase.from("repro_pregnancies").update({ status: "foaled", updated_at: new Date().toISOString() }).eq("id", pregnancy.data.id);
+    await supabase.from("repro_mares").update({ reproductive_status: "foaled", updated_at: new Date().toISOString() }).eq("stable_id", st(req).id).eq("member_horse_id", pregnancy.data.carrying_horse_id);
+    res.status(201).json({ foaling: foalingOut(data as Record<string, unknown>) });
+  }),
+);
+
+staff.post(
+  "/foalings/:id/create-foal",
+  asyncRoute(async (req, res) => {
+    if (!isUuid(req.params.id)) return notFound(res, "That foaling record");
+    const foaling = await supabase.from("repro_foaling_records").select("*").eq("id", req.params.id).eq("stable_id", st(req).id).maybeSingle();
+    if (foaling.error) return missingSchema(res, foaling.error) ? undefined : unavailable(res);
+    if (!foaling.data) return notFound(res, "That foaling record");
+    if (foaling.data.created_member_horse_id) {
+      return res.status(409).json({ error: "This foal is already on the horse list.", code: "already_created", memberHorseId: foaling.data.created_member_horse_id });
+    }
+    const pregnancy = await supabase.from("repro_pregnancies").select("*").eq("id", foaling.data.pregnancy_id).maybeSingle();
+    if (!pregnancy.data) return notFound(res, "That pregnancy");
+    const damId = (pregnancy.data.donor_horse_id as string) || (pregnancy.data.carrying_horse_id as string);
+    const dam = await loadStableHorse(st(req).id, damId);
+    const carrier = await loadStableHorse(st(req).id, pregnancy.data.carrying_horse_id as string);
+    if (!dam.data || !carrier.data) return notFound(res, "The dam");
+    const b = bodyOf(req);
+    const own = horseOwnership(carrier.data.inventory);
+    const foaledYear = Number(String(foaling.data.foaled_at).slice(0, 4));
+    const sex = foaling.data.foal_sex === "colt" || foaling.data.foal_sex === "filly" ? foaling.data.foal_sex : "Not recorded";
+    const inventory = {
+      horseName: clip(b.name, 120) || `${horseName(dam.data.inventory)} foal`,
+      breed: clip((dam.data.inventory as { breed?: unknown })?.breed, 80) || "Not recorded",
+      age: 0,
+      sex: sex === "colt" ? "Colt" : sex === "filly" ? "Filly" : "Not recorded",
+      status: "Active",
+      ownership: own.ownership,
+      clientName: own.clientName,
+      clientUserId: own.clientUserId,
+      stable: "Stable",
+      valueUsd: 0,
+      acquiredAt: String(foaling.data.foaled_at).slice(0, 10),
+      saddlecloth: 0,
+      silksColor: "#365b43",
+      coatColor: "#704a32",
+      maneColor: "#2f261e",
+      blaze: false,
+      sire: clip(b.sire, 80) || pregnancy.data.stallion_name || "",
+      dam: horseName(dam.data.inventory),
+      foaledYear,
+      color: foaling.data.foal_color || "",
+    };
+    const created = await supabase
+      .from("member_horses")
+      .insert({
+        stable_id: st(req).id,
+        created_by: me(req).id,
+        inventory,
+        tracking: { status: "Resting", condition: 0, trainer: "", jockey: "", form: "", lastWorkout: "", nextRace: null, location: "" },
+      })
+      .select("id,inventory,owner_horse_id")
+      .single();
+    if (created.error || !created.data) return unavailable(res);
+    let ownerHorseId: string | null = null;
+    if (dam.data.owner_horse_id) {
+      const ownerHorse = await supabase.from("owner_horses").select("owner_id,breed").eq("id", dam.data.owner_horse_id).maybeSingle();
+      if (ownerHorse.data?.owner_id) {
+        const inserted = await supabase
+          .from("owner_horses")
+          .insert({
+            owner_id: ownerHorse.data.owner_id,
+            name: inventory.horseName.slice(0, 80),
+            breed: clip(ownerHorse.data.breed, 60),
+            sex: foaling.data.foal_sex || "",
+            foaled_year: foaledYear >= 1980 && foaledYear <= 2100 ? foaledYear : null,
+            color: clip(foaling.data.foal_color, 40),
+            sire: clip(inventory.sire, 80),
+            dam: clip(inventory.dam, 80),
+            status: "breeding",
+          })
+          .select("id")
+          .single();
+        ownerHorseId = (inserted.data?.id as string | undefined) ?? null;
+        if (ownerHorseId) await supabase.from("member_horses").update({ owner_horse_id: ownerHorseId }).eq("id", created.data.id);
+      }
+    }
+    await supabase
+      .from("repro_foaling_records")
+      .update({ created_member_horse_id: created.data.id, created_owner_horse_id: ownerHorseId, updated_at: new Date().toISOString() })
+      .eq("id", foaling.data.id);
+    res.status(201).json({
+      horse: { id: created.data.id, ...inventory, ownerHorseId },
+      foaling: foalingOut({ ...foaling.data, created_member_horse_id: created.data.id, created_owner_horse_id: ownerHorseId } as Record<string, unknown>),
+    });
+  }),
+);
+
+staff.get(
+  "/shares",
+  asyncRoute(async (req, res) => {
+    let q = supabase.from("repro_client_shares").select("*").eq("stable_id", st(req).id);
+    const horseId = asUuid(req.query.memberHorseId);
+    if (horseId) q = q.eq("member_horse_id", horseId);
+    const { data, error } = await q.order("created_at", { ascending: false }).limit(200);
+    if (error) return missingSchema(res, error) ? undefined : unavailable(res);
+    res.json({ shares: (data ?? []).map((row) => shareOut(row as Record<string, unknown>)) });
+  }),
+);
+
+staff.post(
+  "/shares",
+  asyncRoute(async (req, res) => {
+    const b = bodyOf(req);
+    const horse = await requireHorse(req, res, b.memberHorseId);
+    if (!horse) return;
+    const reportType = typeof b.reportType === "string" ? b.reportType : "update";
+    if (!["update", "pregnancy_report", "foaling_report", "mare_check"].includes(reportType)) return bad(res, "Choose a report type.");
+    const checkIds = Array.isArray(b.includedCheckIds) ? b.includedCheckIds.filter((id) => isUuid(id)) : [];
+    const mediaIds = Array.isArray(b.includedMediaIds) ? b.includedMediaIds.filter((id) => isUuid(id)) : [];
+    if (checkIds.length) {
+      const checks = await supabase.from("repro_mare_checks").select("id").eq("stable_id", st(req).id).eq("member_horse_id", horse.id).in("id", checkIds);
+      if ((checks.data ?? []).length !== checkIds.length) return bad(res, "Choose mare checks for this horse.");
+    }
+    if (mediaIds.length) {
+      const media = await supabase.from("repro_ultrasound_media").select("id").eq("stable_id", st(req).id).eq("member_horse_id", horse.id).in("id", mediaIds);
+      if ((media.data ?? []).length !== mediaIds.length) return bad(res, "Choose ultrasound images for this horse.");
+    }
+    const client = await resolveBillingClient(st(req).id, horse.id as string, asUuid(b.billingClientId));
+    const email = clip(b.recipientEmail, 254) || (client?.email as string) || "";
+    const phone = clip(b.recipientPhone, 40) || (client?.phone as string) || "";
+    const sendEmail = b.sendEmail === true;
+    const sendSms = b.sendSms === true;
+    const sentVia = sendEmail && sendSms ? "both" : sendEmail ? "email" : sendSms ? "sms" : "link";
+    const token = newShareToken();
+    const { data, error } = await supabase
+      .from("repro_client_shares")
+      .insert({
+        stable_id: st(req).id,
+        member_horse_id: horse.id,
+        billing_client_id: client?.id ?? asUuid(b.billingClientId),
+        share_token: token,
+        report_type: reportType,
+        title: clip(b.title, 160) || `${horseName(horse.inventory)} update`,
+        custom_note: clip(b.customNote, 4000),
+        included_check_ids: checkIds,
+        included_media_ids: mediaIds,
+        pregnancy_id: asUuid(b.pregnancyId),
+        foaling_record_id: asUuid(b.foalingRecordId),
+        recipient_name: clip(b.recipientName, 120) || (client?.name as string) || "",
+        recipient_email: email,
+        recipient_phone: phone,
+        sent_via: sentVia,
+        expires_at: asIso(b.expiresAt),
+        created_by: me(req).id,
+      })
+      .select("*")
+      .single();
+    if (error || !data) return missingSchema(res, error) ? undefined : unavailable(res);
+    const sharePath = `/repro/share/${token}`;
+    const shareUrl = `${siteOrigin()}${sharePath}`;
+    let emailSent = false;
+    let smsSent = false;
+    if (sendEmail && email) {
+      const title = String(data.title);
+      const sent = await sendTransactionalEmail({
+        to: email,
+        subject: title,
+        text: `${title}\n\n${clip(b.customNote, 4000)}\n\nView the report: ${shareUrl}`,
+        html: stayblzEmailHtml({
+          preview: title,
+          kicker: "Barn update",
+          title,
+          bodyHtml: `<p>${escapeHtml(clip(b.customNote, 4000) || "Your barn shared a reproduction update.")}</p>`,
+          buttonLabel: "View report",
+          buttonUrl: shareUrl,
+          footer: "This link was sent by your barn. It can expire or be turned off.",
+        }),
+      });
+      emailSent = sent.sent;
+    }
+    if (sendSms && phone) {
+      const sent = await sendAlertSms({ to: phone, text: `${horseName(horse.inventory)} update from the barn: ${shareUrl}` });
+      smsSent = sent.sent;
+    }
+    if (emailSent || smsSent) {
+      await supabase.from("repro_client_shares").update({ sent_at: new Date().toISOString() }).eq("id", data.id);
+      data.sent_at = new Date().toISOString();
+    }
+    res.status(201).json({ share: shareOut(data as Record<string, unknown>), sharePath, emailSent, smsSent });
+  }),
+);
+
+staff.post(
+  "/shares/:id/revoke",
+  asyncRoute(async (req, res) => {
+    if (!isUuid(req.params.id)) return notFound(res, "That share");
+    const { data, error } = await supabase
+      .from("repro_client_shares")
+      .update({ revoked_at: new Date().toISOString() })
+      .eq("id", req.params.id)
+      .eq("stable_id", st(req).id)
+      .select("*")
+      .maybeSingle();
+    if (error) return missingSchema(res, error) ? undefined : unavailable(res);
+    if (!data) return notFound(res, "That share");
+    res.json({ share: shareOut(data as Record<string, unknown>) });
+  }),
+);
+
+async function loadActiveShare(token: string) {
+  if (!token || token.length < 24 || token.length > 80) return { error: "missing" as const };
+  const { data, error } = await supabase.from("repro_client_shares").select("*").eq("share_token", token).maybeSingle();
+  if (error) return { error: schemaMissing(error) ? ("schema" as const) : ("unavailable" as const) };
+  if (!data || !shareIsActive(data as { revoked_at?: string | null; expires_at?: string | null })) return { error: "missing" as const };
+  return { data };
+}
+
+publicShare.get(
+  "/:token",
+  asyncRoute(async (req, res) => {
+    const loaded = await loadActiveShare(String(req.params.token ?? ""));
+    if ("error" in loaded) {
+      if (loaded.error === "schema") return missingSchema(res, { code: "42P01" });
+      if (loaded.error === "unavailable") return unavailable(res);
+      return notFound(res, "That report");
+    }
+    const share = loaded.data as Record<string, unknown>;
+    const horse = await supabase.from("member_horses").select("id,inventory").eq("id", share.member_horse_id).eq("stable_id", share.stable_id).maybeSingle();
+    const stable = await supabase.from("member_stables").select("name").eq("id", share.stable_id).maybeSingle();
+    const checkIds = Array.isArray(share.included_check_ids) ? (share.included_check_ids as string[]) : [];
+    const mediaIds = Array.isArray(share.included_media_ids) ? (share.included_media_ids as string[]) : [];
+    const checks = checkIds.length
+      ? await supabase.from("repro_mare_checks").select("*").eq("stable_id", share.stable_id).eq("member_horse_id", share.member_horse_id).in("id", checkIds)
+      : { data: [] };
+    const media = mediaIds.length
+      ? await supabase.from("repro_ultrasound_media").select("id,check_id,content_type,created_at").eq("stable_id", share.stable_id).in("id", mediaIds)
+      : { data: [] };
+    let pregnancy = null;
+    if (share.pregnancy_id) {
+      const row = await supabase.from("repro_pregnancies").select("*").eq("id", share.pregnancy_id).eq("stable_id", share.stable_id).maybeSingle();
+      if (row.data) {
+        pregnancy = {
+          status: row.data.status,
+          stallionName: row.data.stallion_name,
+          conceptionDate: String(row.data.conception_date).slice(0, 10),
+          expectedFoalingDate: String(row.data.expected_foaling_date).slice(0, 10),
+          foalWatchStartDate: String(row.data.foal_watch_start_date).slice(0, 10),
+        };
+      }
+    }
+    let foaling = null;
+    if (share.foaling_record_id) {
+      const row = await supabase.from("repro_foaling_records").select("*").eq("id", share.foaling_record_id).eq("stable_id", share.stable_id).maybeSingle();
+      if (row.data) {
+        foaling = {
+          foaledAt: row.data.foaled_at,
+          foalSex: row.data.foal_sex,
+          foalColor: row.data.foal_color,
+          foalMarkings: row.data.foal_markings,
+          birthWeightLbs: row.data.birth_weight_lbs == null ? null : Number(row.data.birth_weight_lbs),
+          stoodAt: row.data.stood_at,
+          nursedAt: row.data.nursed_at,
+        };
+      }
+    }
+    const cycle = await supabase
+      .from("repro_cycles")
+      .select("stallion_name,breeding_method,breeding_dates,ovulation_at")
+      .eq("stable_id", share.stable_id)
+      .eq("member_horse_id", share.member_horse_id)
+      .order("created_at", { ascending: false })
+      .limit(1)
+      .maybeSingle();
+    await supabase
+      .from("repro_client_shares")
+      .update({ view_count: Number(share.view_count ?? 0) + 1 })
+      .eq("id", share.id);
+    const inventory = horse.data?.inventory as Record<string, unknown> | undefined;
+    res.json({
+      report: {
+        title: share.title,
+        reportType: share.report_type,
+        customNote: share.custom_note,
+        stableName: stable.data?.name ?? "Barn",
+        mare: {
+          name: horseName(inventory),
+          breed: typeof inventory?.breed === "string" ? inventory.breed : "",
+          color: typeof inventory?.color === "string" ? inventory.color : "",
+        },
+        breeding: cycle.data
+          ? {
+              stallionName: cycle.data.stallion_name,
+              breedingMethod: cycle.data.breeding_method,
+              breedingDates: cycle.data.breeding_dates ?? [],
+              ovulationAt: cycle.data.ovulation_at,
+            }
+          : null,
+        checks: (checks.data ?? []).map((row) => clientCheckOut(row as Record<string, unknown>)),
+        pregnancy,
+        foaling,
+        media: (media.data ?? []).map((row) => ({
+          id: row.id,
+          checkId: row.check_id,
+          contentType: row.content_type,
+          createdAt: row.created_at,
+          url: `/api/reproduction/share/${share.share_token}/media/${row.id}`,
+        })),
+        expiresAt: share.expires_at,
+      },
+    });
+  }),
+);
+
+publicShare.get(
+  "/:token/media/:mediaId",
+  asyncRoute(async (req, res) => {
+    const loaded = await loadActiveShare(String(req.params.token ?? ""));
+    if ("error" in loaded) {
+      if (loaded.error === "schema") return missingSchema(res, { code: "42P01" });
+      if (loaded.error === "unavailable") return unavailable(res);
+      return notFound(res, "That image");
+    }
+    const share = loaded.data as Record<string, unknown>;
+    const mediaId = String(req.params.mediaId ?? "");
+    const included = Array.isArray(share.included_media_ids) ? (share.included_media_ids as string[]) : [];
+    if (!isUuid(mediaId) || !included.includes(mediaId)) return notFound(res, "That image");
+    const { data, error } = await supabase
+      .from("repro_ultrasound_media")
+      .select("path,content_type,file_name,member_horse_id")
+      .eq("id", mediaId)
+      .eq("stable_id", share.stable_id)
+      .eq("member_horse_id", share.member_horse_id)
+      .maybeSingle();
+    if (error) return missingSchema(res, error) ? undefined : unavailable(res);
+    if (!data) return notFound(res, "That image");
+    await streamMedia(res, data as { path: string; content_type: string; file_name: string });
+  }),
+);
+
+export const reproductionStaff = staff;
+export const reproductionPublic = publicShare;
