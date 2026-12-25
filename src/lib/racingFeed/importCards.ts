@@ -3,6 +3,7 @@ import { notifyRacing } from "../racingAlerts";
 import { cardInput } from "./card";
 import { applyCardMoney } from "../raceMoneySync";
 import { cardsFromApifyEquibase, isApifyEquibase } from "./apifyEquibase";
+import { queueChallengeRefresh } from "../challenge/sync";
 
 /**
  * Racing data feed (docs/racing-data-feed.md). Every source becomes Stayblz cards (lib/racingFeed/card.ts), each
@@ -76,6 +77,7 @@ export async function importCards(actor: string | null, cards: unknown[], publis
     for (const id of scratchedRunnerIds) notifyRacing("scratch", id);
     for (const id of officialRaceIds) notifyRacing("race", id);
     for (const id of workoutIds) notifyRacing("workout", id);
+    if (officialRaceIds.length) queueChallengeRefresh({ raceDate: parsed.value.date });
   }
   return results;
 }

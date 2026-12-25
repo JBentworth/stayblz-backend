@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import type { User as ProviderUser } from "@supabase/supabase-js";
-import type { AccountRow } from "./accounts";
+import { clearAccountRows, forgetAccountRow, type AccountRow } from "./accounts";
 
 /**
  * A short memory of "this sign-in was just checked" (docs/accounts-and-security.md → "Checked sign-ins").
@@ -97,6 +97,7 @@ export async function checkedSession(token: string, check: () => Promise<Checked
 /** This account changed (profile, role, status, password, 2-step, signed out everywhere): check again next time. */
 export function forgetAccount(accountId: string | null | undefined) {
   if (!accountId) return;
+  forgetAccountRow(accountId);
   generations.set(accountId, ++globalGeneration);
   if (generations.size > MAX_ENTRIES * 2) generations.delete(generations.keys().next().value!);
   for (const [key, entry] of entries) if (entry.accountId === accountId) entries.delete(key);
@@ -117,5 +118,6 @@ export function clearSessionCache() {
   entries.clear();
   pending.clear();
   generations.clear();
+  clearAccountRows();
 }
 export const sessionCacheSize = () => entries.size;

@@ -1,8 +1,90 @@
 # Public horse cold load
 
-Pre-merge `main` is `5be107daa0350532c621c150a19becd9085dd4c2`. Uncached `GET /api/public/horses/:id/share` and `GET /api/public/racing-horses/history` return stored starts, facts, and claim rows without waiting on Sporting Life, FormFav, profile fill, or posted-result warm-up. Background fill still sets `historyRefreshing` and `profileRefreshing`. No migration. pm2 stays fork mode with 1 instance.
+Pre-merge `main` is `b2f70ef03c5f8e40f4ee248738ebd00c643de9bb`. Uncached `GET /api/public/horses/:id/share` and `GET /api/public/racing-horses/history` return stored starts, facts, and claim rows without waiting on Sporting Life, FormFav, profile fill, or posted-result warm-up. Background fill still sets `historyRefreshing` and `profileRefreshing`. No migration. pm2 stays fork mode with 1 instance.
 
-To roll this back, deploy `5be107daa0350532c621c150a19becd9085dd4c2`.
+To roll this back, deploy `b2f70ef03c5f8e40f4ee248738ebd00c643de9bb`.
+
+# Claim Game day windows and relative value
+
+`GET /api/claim-game/picks` accepts optional `window=today|tomorrow|week`. Omitting `window` keeps the current rolling week. The response adds window counts, evaluated racing dates, `nextActiveRacingDate`, and pool-relative `percentile` / `valueTier` fields on each pick. No migration. After a squash-merge, revert that squash commit.
+
+# Dashboard unread, proactive, and picks reads
+
+Pre-merge `main` is `3ad8808`. `GET /api/messages/unread` can answer from the saved per-person count without waiting on delivery marks. `GET /api/ai/assistant/proactive` keeps a 45s per-person answer and short-circuits when assistant tables are missing. `GET /api/claim-game/picks` overlaps status, scout rules, and the board. No migration. pm2 stays fork mode with 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `3ad8808`.
+
+# Challenge optional Equibase sire ID
+
+`POST /api/challenge/nominate` stallion-slot enrollment requires `stallionName`. `equibaseSireId` is optional. A blank ID is matched by name from Stayblz stallion or racing records, or stored as `pending:<slug>`. No migration. After a squash-merge, revert that squash commit.
+
+# Challenge QH and TB breeds
+
+`GET /api/challenge/leaderboard`, `GET /api/challenge/pool-summary`, and `GET /api/challenge/slots` accept optional `breed=QH` or `breed=TB`. Nominations and stallion slots store `breed` (`QH` or `TB`, default `QH`). Migration `migrations/202612300005_challenge_breeds.sql` is additive and is not applied by deploy. Pair: `migrations/202612300005_challenge_breeds.down.sql`. Until it is applied, reads treat every Challenge horse and stallion as `QH`. After a squash-merge, revert that squash commit. If the migration was applied, run Actions → "Apply Challenge migrations" with `direction=rollback` after the code is reverted.
+
+# Challenge horse profile optional miss
+
+`GET /api/challenge/horses/:horseId` still answers `404` when the horse is not nominated. Pass `optional=1` or `optional=true` and a miss is `200` `{ nominated: false, horseId, quarter }`. A nominated horse includes `nominated: true` on the existing profile. No migration. After a squash-merge, revert that squash commit.
+
+# Meetings, picks, and growth events after #367
+
+Pre-merge `main` is `9ed75881755980b414517f48b1eabe6141265f4f`. Cold `GET /api/stayblz-data/formfav/meetings` returns a stored catalog or archive copy without waiting on a live FormFav refresh. Sibling-race pre-warm yields to open HTTP requests. Claim Game picks keep a short per-person answer. A Getting Started view event does not drop the saved dashboard growth answer. No migration. pm2 stays fork mode with 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `9ed75881755980b414517f48b1eabe6141265f4f`.
+
+# Billing authorizations
+
+This lands on `main` with the Anna stack after `#334` (`eab34f55`). Migration `migrations/202612290028_billing_authorizations.sql` is not applied by deploy. Pair: `migrations/202612290028_billing_authorizations.down.sql`. Actions → "Apply Anna migrations" applies `021` through `028`, or rolls them back in reverse. After a squash-merge, revert that squash commit. If the migration was applied, run that workflow with `direction=rollback` after the code is reverted. `GET /api/billing/consents` returns `{ consents: [] }` until `028` is applied.
+
+# Anna setup extras
+
+Pre-merge parent is the owner-side Anna branch. Hidden unless `FEATURE_BARN_ASSISTANT` is exactly `on`. No migration. After a squash-merge, revert that squash commit.
+
+# Owner-side Anna
+
+Pre-merge parent is the owner statements branch. Hidden unless `FEATURE_BARN_ASSISTANT` is exactly `on`. No migration. After a squash-merge, revert that squash commit.
+
+# Owner statements
+
+Pre-merge parent is the late-fee branch. Hidden unless `FEATURE_BARN_ASSISTANT` is exactly `on`. No migration. After a squash-merge, revert that squash commit.
+
+# Late fees
+
+Pre-merge parent is the pass-through branch. Hidden unless `FEATURE_BARN_ASSISTANT` is exactly `on`. Migration `migrations/202612290027_barn_late_fees.sql` is not applied by deploy. Pair: `migrations/202612290027_barn_late_fees.down.sql`. Actions → "Apply Anna migrations" applies `021` through `027`, or rolls them back in reverse. After a squash-merge, revert that squash commit. If the migration was applied, run that workflow with `direction=rollback` after the code is reverted.
+
+# Pass-through receipts
+
+Pre-merge parent is the day-rate branch. Hidden unless `FEATURE_BARN_ASSISTANT` is exactly `on`. Migration `migrations/202612290026_barn_passthrough.sql` is not applied by deploy. Pair: `migrations/202612290026_barn_passthrough.down.sql`. Actions → "Apply Anna migrations" applies `021` through `026`, or rolls them back in reverse. After a squash-merge, revert that squash commit. If the migration was applied, run that workflow with `direction=rollback` after the code is reverted.
+
+# Day-rate billing
+
+Pre-merge parent is the QuickBooks import branch. Hidden unless `FEATURE_BARN_ASSISTANT` is exactly `on`. Migration `migrations/202612290025_barn_day_rates.sql` is not applied by deploy. Pair: `migrations/202612290025_barn_day_rates.down.sql`. Actions → "Apply Anna migrations" applies `021` through `025`, or rolls them back in reverse. After a squash-merge, revert that squash commit. If the migration was applied, run that workflow with `direction=rollback` after the code is reverted.
+
+# QuickBooks import
+
+Pre-merge parent is the Anna setup branch. Flag `FEATURE_QUICKBOOKS_IMPORT` stays off. Migration `migrations/202612290024_quickbooks_import.sql` is not applied by deploy. Pair: `migrations/202612290024_quickbooks_import.down.sql`. Actions → "Apply Anna migrations" applies `021` through `024`, or rolls them back in reverse. After a squash-merge, revert that squash commit. If the migration was applied, run that workflow with `direction=rollback` after the code is reverted.
+
+# Anna barn setup
+
+Migration `migrations/202612290023_barn_assistant_setup.sql` is not applied by deploy. Pair: `migrations/202612290023_barn_assistant_setup.down.sql`. Actions → "Apply Anna migrations" applies `021` through `023`, or rolls them back in reverse. After a squash-merge, revert that squash commit. If the migration was applied, run that workflow with `direction=rollback` after the code is reverted.
+
+# Anna pricing and partner-share copy
+
+No migration. Prices come from env. After a squash-merge, revert that squash commit.
+
+# Anna nomination reminders
+
+Pre-merge parent is the Anna schedules branch. No migration. After a squash-merge, revert that squash commit. Leave `FEATURE_BARN_ASSISTANT` off.
+
+# Anna monthly billing schedules
+
+Pre-merge parent is the Anna core branch. Migration `migrations/202612290022_barn_assistant_schedules.sql` is not applied by deploy. Pair: `migrations/202612290022_barn_assistant_schedules.down.sql`. Actions → "Apply Anna migrations" applies `021` then `022`, or rolls them back in reverse. After a squash-merge, revert that squash commit. If the migration was applied, run that workflow with `direction=rollback` after the code is reverted.
+
+# Anna Barn Office assistant
+
+Pre-merge `main` is `5be107daa0350532c621c150a19becd9085dd4c2`. Anna stays off unless `FEATURE_BARN_ASSISTANT` is exactly `on`. Migration `migrations/202612290021_barn_assistant.sql` is not applied by deploy. Pair: `migrations/202612290021_barn_assistant.down.sql`. Actions → "Apply Anna migrations" can apply or roll back that file by hand. Adding the workflow does not change the database. Do not apply it until asked.
+
+To roll this back, revert the squash-merge, or deploy `5be107daa0350532c621c150a19becd9085dd4c2`. If the migration was applied, run the same workflow with `direction=rollback` after the code is reverted. Leave the flag off.
 
 # Meetings load timeout
 
@@ -18,7 +100,7 @@ To undo an apply, run the same workflow with `direction=rollback`, then revert t
 
 # Update server env workflow
 
-Pre-merge `main` is `86c1509578fbc18f4d553dbb8c805c6233a2d4ea`. Actions → "Update server env" can upsert selected API settings on EC2. It does not run on push. Adding the workflow does not change the server.
+Pre-merge `main` is `86c1509578fbc18f4d553dbb8c805c6233a2d4ea`. Actions → "Update server env" can upsert selected API settings on EC2, including the approved exact-`on` flags. A blank input leaves that key untouched. It does not run on push. Adding the workflow does not change the server.
 
 To undo a settings write, run Actions → "Update server env" again and set `rollback_backup` to the `.env.bak-<UTC>` path the earlier run printed. That restores the file, reloads pm2, and checks `/api/health`. To remove the workflow itself, revert this change and deploy. No migration.
 

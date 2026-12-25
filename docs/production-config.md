@@ -69,6 +69,8 @@ browser only through the same-origin proxy `https://stayblz-app.com/api/*` (`ver
 | `HORSE_WEB_LOOKUP_PRICE_CENTS` | unset (`10`) | unset | Stayblz price for one live web horse lookup, in cents. Default `$0.10`. A Stayblz database match and a 24-hour cache hit are not billed. A regular member needs a card or US bank account and a `paid_feature_consents` row for `horse_web_lookup` before the live call. Admins and `STAYBLZ_AI_COMPLIMENTARY_EMAILS` are not billed. Each live call is recorded in `horse_web_lookup_charges`. Migration `migrations/202612280013_horse_web_lookup.sql` is not applied by deploy. |
 | `FEATURE_HORSE_AI_FILL` | unset (off) | unset | Add Horse AI Fill (`POST /api/horses/ai-fill`) stays hidden unless this is exactly `on`. `/api/features` then reports `horseAiFill: true`. The lookup reuses the `$0.10` `horse_web_lookup` card and consent. A charge is recorded only when at least one extra verified field is returned. The Gemini call stops at `HORSE_AI_FILL_GEMINI_TIMEOUT_MS` (default 40 seconds). Daily caps default to `HORSE_AI_FILL_USER_DAILY_CAP` 10 and `HORSE_AI_FILL_GEMINI_DAILY_CAP` 200. No migration. |
 | `FEATURE_COMMUNITY_HORSE_PROFILE_1223` | unset (off) | unset | Signed-in community horse profile. On only when exactly `on`. Missing, empty, `ON`, or `true` leaves it off. `/api/features` then reports `communityHorseProfile1223` as `"on"` or `"off"`. The website turns the profile on only for the exact string `"on"`. Turn it on or off by hand with Actions → "Toggle community horse profile" (`.github/workflows/toggle-community-horse-profile.yml`). Default `state` is `off`. The workflow does not run on push. |
+| `FEATURE_QUICKBOOKS_IMPORT` | unset (off) | unset | QuickBooks import. On only when exactly `on`. `/api/features` then reports `quickbooksImport: true`. Needs `QUICKBOOKS_CLIENT_ID`, `QUICKBOOKS_CLIENT_SECRET`, `QUICKBOOKS_TOKEN_ENC_KEY`, and optional `QUICKBOOKS_REDIRECT_URI`. Guide: `docs/quickbooks-import.md`. Migration `202612290024_quickbooks_import.sql` is not applied by deploy. |
+| `FEATURE_BARN_ASSISTANT` | unset (off) | unset | Anna, the Barn Office assistant. On only when exactly `on`. `/api/features` then reports `barnAssistant: true`. Approved prices: `BARN_ASSISTANT_PRICE_CENTS_MONTHLY` (4900), `BARN_ASSISTANT_PRICE_CENTS_YEARLY` (49000), `BARN_ASSISTANT_FOUNDING_PRICE_CENTS_MONTHLY` (2900), `BARN_ASSISTANT_FOUNDING_MONTHS` (3), `BARN_ASSISTANT_PLUS_PRICE_CENTS_MONTHLY` (7900). Caps: `BARN_ASSISTANT_HOURLY_CAP` (40), `BARN_ASSISTANT_DAILY_CAP` (200). Uses the Stayblz AI key. Migration `202612290021_barn_assistant.sql` is not applied by deploy. Guide: `docs/barn-assistant.md`. |
 | `PORT`, `RENDER`, `RENDER_GIT_COMMIT` | set by Render | — | |
 
 Render service settings: Node 22.12 or newer; build `npm ci --include=dev && npm run build` (TypeScript is a
@@ -90,7 +92,12 @@ dev dependency, and npm skips those when `NODE_ENV=production`); start `npm star
   Actions → "Update server env" (`.github/workflows/update-server-env.yml`) does that write and reload by hand.
   It reads `STRIPE_SECRET_KEY`, `TELNYX_API_KEY`, `TELNYX_PUBLIC_KEY`, `TELNYX_FROM_NUMBER`, and `RESEND_API_KEY`
   from Actions secrets, and takes `SMS_PROVIDER`, `EMAIL_PROVIDER`, `EMAIL_FROM`, and `FEATURE_SMS` as inputs.
+  Optional flag inputs can also set `FEATURE_BARN_ASSISTANT`, `FEATURE_QUICKBOOKS_IMPORT`, `FEATURE_AI_COLLECTIONS`,
+  `FEATURE_BANK_LINK`, `FEATURE_GUEST_ACH`, `FEATURE_CATALOG_PAYWALL`, `FEATURE_HIP_AI_PAYWALL`, `FEATURE_PAYWALL_WINBACK`,
+  `NOMINATION_CHECKS`, `NOMINATIONS_BULK_VERIFY`, `NOMINATIONS_HUB_REFRESH`, `FEATURE_NOMINATION_MAIL`,
+  `FEATURE_QH_CATALOGS`, `CATALOG_RESOLVE_ONLINE`, and `FEATURE_TRACK_PHOTO_UPLOAD`.
   A blank secret or input leaves that name untouched. `FEATURE_SMS` turns texting on only when the input is exactly `on`.
+  Each other flag input accepts only `on` or `off`.
   The live API reads `~/stayblz-backend/.env` first, then `/etc/secrets/.env` if that file exists. pm2's saved environment
   still wins over both files, so the workflow exports the new values, reloads with `--update-env`, and saves pm2.
   It keeps fork mode and 1 instance. Before writing it copies each file it will change to `.env.bak-<UTC>` with mode 600

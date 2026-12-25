@@ -13,6 +13,7 @@ import { chatStorage } from "../lib/chatStorage";
 import { communityStorage } from "../lib/communityStorage";
 import { bumpPeople } from "../lib/chatLive";
 import { stableAlerts } from "../lib/stableAlerts";
+import { forgetUserKey, rememberUser } from "../lib/userCache";
 const router = Router();
 router.use(requireAuth);
 const failure = (res: any) =>
@@ -26,21 +27,27 @@ router.get(
   "/",
   asyncRoute(async (req, res) => {
     const user = (req as AuthenticatedRequest).user;
-    const { data, error } = await supabase
-      .from("stable_memberships")
-      .select("stable_id,role,member_stables(id,name)")
-      .eq("user_id", user.id)
-      .order("stable_id");
-    if (error) return failure(res);
-    res.json({
-      stables: (data ?? [])
-        .filter((r: any) => r.member_stables)
-        .map((r: any) => ({
-          id: r.stable_id,
-          name: r.member_stables.name,
-          role: r.role,
-        })),
-    });
+    try {
+      res.json(await rememberUser(user.id, "workspaces", async () => {
+        const { data, error } = await supabase
+          .from("stable_memberships")
+          .select("stable_id,role,member_stables(id,name)")
+          .eq("user_id", user.id)
+          .order("stable_id");
+        if (error) throw error;
+        return {
+          stables: (data ?? [])
+            .filter((r: any) => r.member_stables)
+            .map((r: any) => ({
+              id: r.stable_id,
+              name: r.member_stables.name,
+              role: r.role,
+            })),
+        };
+      }));
+    } catch {
+      return failure(res);
+    }
   }),
 );
 router.post(
@@ -74,6 +81,7 @@ router.post(
           .json({ error: "You can own up to ten stables." });
       return failure(res);
     }
+    forgetUserKey(user.id, "workspaces");
     res.status(201).json({ stable: { id: data, name, role: "owner" } });
   }),
 );
@@ -506,6 +514,7 @@ router.post(
       .eq("invited_by", user.id)
       .is("accepted_at", null);
     if (invitations.error) console.warn("[stables] open invitations of someone who left were not removed");
+    forgetUserKey(user.id, "workspaces");
     res.json({ ok: true });
     bumpPeople([user.id]); // its team chats leave their list and badge now
     stableAlerts.left(stable.id, user.id);

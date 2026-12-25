@@ -18,6 +18,7 @@ import { startWeeklyDigest } from './lib/weeklyDigest';
 import { startOnboardingNudges } from './lib/onboardingNudges';
 import { startAlertScheduler } from './lib/alertScheduler';
 import { startCollectionsAutopilot } from './lib/collectionsJob';
+import { startBarnAssistantSchedules } from './lib/barnAssistantSchedules';
 import { startHubRefresh } from './lib/nominationHubRefresh';
 import { startMembershipReminders } from './lib/membershipReminders';
 import { startWorkoutIngest } from './lib/workoutIngest';
@@ -28,10 +29,13 @@ import { runHouseCatalogs } from './lib/auction/hipSync';
 import { pushConfig } from './lib/push';
 import { startCatalogWarm } from './lib/catalogWarm';
 import { startClaimBoardWarm } from './lib/claimGame';
+import { startMeetingsWarm } from './lib/formFav';
 import { startClaimPedigreeEnrich } from './lib/claimPedigreeEnrich';
 import { startRaceBriefingScoring } from './lib/stayblzAiOutcomes';
+import { startGlobalAssistantLearning } from './lib/globalAssistantLearn';
 import { startHipAnalysisPrewarm } from './lib/hipAnalysisPrewarm';
 import { startHorseCareerPrefetch } from './lib/horseCareerPrefetch';
+import { startChallengeSchedule } from './lib/challenge/sync';
 import { relayConfigured } from './lib/paddock';
 import { deliveryReadiness } from './lib/deliveryReadiness';
 
@@ -43,6 +47,7 @@ app.listen(port, '0.0.0.0', () => {
   console.log(`Stayblz API running on port ${port}`);
   logFfmpeg();
   if (startClaimBoardWarm()) console.log('Claim Game board warm-up on.');
+  if (startMeetingsWarm()) console.log('Stayblz Data meetings warm-up on.');
   // Phone/computer alerts while Stayblz is closed. Without the keys every push is silently skipped, so say it loudly
   // (production ran without them from 2026-11-27 after a host move, and nobody noticed for a week).
   if (pushConfig()) console.log('Web Push on (alerts reach phones and computers while Stayblz is closed).');
@@ -88,6 +93,7 @@ app.listen(port, '0.0.0.0', () => {
   if (startOnboardingNudges()) console.log('Onboarding return nudges on (Day 1 and Day 3, opted-in members only).');
   if (startAlertScheduler()) console.log('Engagement alerts on (quiet hours, push cap, win-back, weekly summary).');
   if (startCollectionsAutopilot()) console.log('Collections autopilot on.');
+  if (startBarnAssistantSchedules()) console.log('Anna monthly billing schedules on.');
   if (startHubRefresh()) console.log('Nominations hub refresh on (Monday and Thursday, 3:00 AM Denver).');
   if (startWorkoutIngest()) console.log('Workout video ingest on (daily).');
   // Auction catalogs stay manual unless AUCTION_INGEST_SCHEDULE=on, and even then a person starts each sale.
@@ -97,6 +103,8 @@ app.listen(port, '0.0.0.0', () => {
   if (startCatalogWarm()) console.log('Public catalog warm-up on.');
   if (startClaimPedigreeEnrich()) console.log('Claim Game pedigree enricher on.');
   if (startRaceBriefingScoring()) console.log('Stayblz AI race briefing scoring on.');
+  if (startGlobalAssistantLearning()) console.log('Stayblz AI global assistant learning on (daily).');
   if (startHipAnalysisPrewarm()) console.log('Keeneland January hip analysis cache warm on.');
   if (startHorseCareerPrefetch()) console.log('Horse career prefetch on.');
+  if (startChallengeSchedule()) console.log('Challenge standings refresh on (Stayblz race results).');
 });

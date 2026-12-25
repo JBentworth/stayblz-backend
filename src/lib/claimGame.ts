@@ -1217,7 +1217,42 @@ export async function listWatchlist(userId: string) {
     throw new ClaimGameUnavailable("Claim Game isn't ready yet.");
   }
   const rows = (data ?? []) as Row[];
-  return Promise.all(rows.map((row) => enrichWatch(userId, row)));
+  if (!rows.length) return [];
+  const keys = [...new Set(rows.map((row) => String(row.horse_key ?? "")).filter(Boolean))];
+  const uuidKeys = keys.filter(looksLikeUuid);
+  const { loadBoardActions } = await import("./claimGameValue.js");
+  const [byId, byKey, actions] = await Promise.all([
+    uuidKeys.length
+      ? supabase.from("claim_game_value_entries").select("id,race_date,entry_key,horse_name").in("id", uuidKeys)
+      : Promise.resolve({ data: [] as Row[], error: null }),
+    keys.length
+      ? supabase.from("claim_game_value_entries").select("id,race_date,entry_key,horse_name").in("entry_key", keys)
+      : Promise.resolve({ data: [] as Row[], error: null }),
+    loadBoardActions(userId),
+  ]);
+  if (byId.error && !schemaMissing(byId.error)) throw new ClaimGameUnavailable("Claim Game isn't ready yet.");
+  if (byKey.error && !schemaMissing(byKey.error)) throw new ClaimGameUnavailable("Claim Game isn't ready yet.");
+  const entries = new Map<string, Row>();
+  for (const row of [...((byId.data ?? []) as Row[]), ...((byKey.data ?? []) as Row[])]) {
+    if (row.id) entries.set(String(row.id), row);
+    if (row.entry_key) entries.set(String(row.entry_key), row);
+  }
+  return rows.map((row) => {
+    const key = String(row.horse_key ?? "");
+    const found = entries.get(key) ?? null;
+    const valueEntryId = found ? String(found.id) : null;
+    let status = "watching";
+    if (valueEntryId) {
+      const action = actions.get(valueEntryId);
+      if (action?.review_status) status = String(action.review_status);
+    }
+    return watchView(row, {
+      entryId: valueEntryId ?? row.horse_key,
+      valueEntryId,
+      scoutBriefId: valueEntryId,
+      status,
+    });
+  });
 }
 
 export async function createWatch(userId: string, body: Row) {
@@ -2340,6 +2375,12 @@ export function claimOverlayGeneration(userId: string) {
   return overlayGeneration.get(userId) ?? 0;
 }
 
+let dropClaimPicks: ((userId: string) => void) | null = null;
+
+export function onClaimPicksForget(drop: (userId: string) => void) {
+  dropClaimPicks = drop;
+}
+
 export function forgetClaimMemberOverlay(userId: string) {
   if (!userId) return;
   watchCache.delete(userId);
@@ -2347,6 +2388,7 @@ export function forgetClaimMemberOverlay(userId: string) {
   actionCache.delete(userId);
   actionInflight.delete(userId);
   overlayGeneration.set(userId, (overlayGeneration.get(userId) ?? 0) + 1);
+  dropClaimPicks?.(userId);
 }
 
 export function forgetClaimBriefs() {
@@ -2557,8 +2599,8 @@ export async function loadPicksBoard(userId: string) {
   const today = utahToday();
   const through = addDays(today, DEFAULT_DAYS);
   restoreClaimBoardSnapshot();
-  if (peekSharedBoard(today, through, null) && postedWindowReady(today, through)) void warmPostedResults(today, through);
-  else await warmPostedResults(today, through);
+  const boardReady = !!peekSharedBoard(today, through, null);
+  if (boardReady) void warmPostedResults(today, through);
   const filters: BoardFilters = {
     minPrice: null,
     maxPrice: null,
@@ -2581,7 +2623,9 @@ export async function loadPicksBoard(userId: string) {
     nonClaiming: false,
   };
   const [shared, overlay] = await Promise.all([
-    sharedBoard(userId, filters, today, through),
+    boardReady
+      ? sharedBoard(userId, filters, today, through)
+      : Promise.all([warmPostedResults(today, through), sharedBoard(userId, filters, today, through)]).then(([, built]) => built),
     loadBoardOverlay(userId, today, through),
   ]);
   const entries = shared.entries.filter((entry) => entry.raceDate <= through && startStillUpcoming(entry));

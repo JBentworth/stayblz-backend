@@ -56,12 +56,13 @@ function refresh<T>(slotKey: string, load: () => Promise<T>) {
     });
 }
 
-export async function rememberUser<T>(userId: string, key: string, load: () => Promise<T>): Promise<T> {
+export async function rememberUser<T>(userId: string, key: string, load: () => Promise<T>, ttlMs = TTL_MS): Promise<T> {
   if (!cacheOn() || !userId) return load();
   const slotKey = `${userId}:${key}`;
   const hit = slots.get(slotKey);
   const age = hit ? Date.now() - hit.at : Infinity;
-  if (hit && age < TTL_MS) return hit.value as T;
+  const freshMs = Number.isFinite(ttlMs) && ttlMs > 0 ? ttlMs : TTL_MS;
+  if (hit && age < freshMs) return hit.value as T;
   if (hit && age < STALE_MS) {
     refresh(slotKey, load);
     return hit.value as T;

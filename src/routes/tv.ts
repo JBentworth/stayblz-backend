@@ -5,6 +5,7 @@ import { featureAccess } from "../lib/billing/engine";
 import { tvSettings, youtubeEmbed } from "../lib/tv";
 import { CHANNEL_ID, youtubeChannels } from "../lib/youtubeFeed";
 import { youtubeBroadcasts, youtubeStatus } from "../lib/youtubeLive";
+import { rememberUser } from "../lib/userCache";
 import { broadcastHorseName, chooseMatch, horseSlug, type MatchHorse } from "../lib/workoutMatch";
 import { loadHorses } from "../lib/workoutIngest";
 
@@ -42,33 +43,37 @@ async function horsesForTitles(titles: (string | null | undefined)[]) {
 router.get(
   "/status",
   asyncRoute(async (req, res) => {
-    const featured = tvSettings();
-    const [access, yt] = await Promise.all([featureAccess((req as AuthenticatedRequest).user, "tv.watch"), youtubeStatus()]);
-    const featuredLive = featured.state === "live";
-    const state = featuredLive || yt.live.length ? "live" : featured.state === "upcoming" || yt.upcoming ? "upcoming" : "off_air";
-    // The featured broadcast's own "next" time wins over a track's when it is sooner.
-    const startsAt = state === "upcoming" ? earliest(featured.startsAt, yt.upcoming?.startsAt ?? null) : null;
-    const title =
-      state === "live"
-        ? featuredLive
-          ? featured.title
-          : yt.live[0].title
-        : state === "upcoming"
-          ? startsAt === featured.startsAt
+    const user = (req as AuthenticatedRequest).user;
+    const body = await rememberUser(user.id, `tv-status:${user.role}`, async () => {
+      const featured = tvSettings();
+      const [access, yt] = await Promise.all([featureAccess(user, "tv.watch"), youtubeStatus()]);
+      const featuredLive = featured.state === "live";
+      const state = featuredLive || yt.live.length ? "live" : featured.state === "upcoming" || yt.upcoming ? "upcoming" : "off_air";
+      // The featured broadcast's own "next" time wins over a track's when it is sooner.
+      const startsAt = state === "upcoming" ? earliest(featured.startsAt, yt.upcoming?.startsAt ?? null) : null;
+      const title =
+        state === "live"
+          ? featuredLive
             ? featured.title
-            : yt.upcoming?.title ?? null
-          : null;
-    res.json({
-      state,
-      title,
-      startsAt,
-      access: { allowed: access.allowed, reason: access.reason, plan: "tv_monthly" },
-      featured: featuredLive,
-      // Track streams are free, so their video ids may be listed (for thumbnails); the featured stream's address never is.
-      live: yt.live.map(({ channelId, channelName, track, videoId, title, startedAt, viewers }) => ({ channelId, channelName, track, videoId, title, startedAt, viewers })),
-      upcoming: yt.upcoming && { channelId: yt.upcoming.channelId, channelName: yt.upcoming.channelName, title: yt.upcoming.title, startsAt: yt.upcoming.startsAt },
-      latest: yt.latest,
+            : yt.live[0].title
+          : state === "upcoming"
+            ? startsAt === featured.startsAt
+              ? featured.title
+              : yt.upcoming?.title ?? null
+            : null;
+      return {
+        state,
+        title,
+        startsAt,
+        access: { allowed: access.allowed, reason: access.reason, plan: "tv_monthly" },
+        featured: featuredLive,
+        // Track streams are free, so their video ids may be listed (for thumbnails); the featured stream's address never is.
+        live: yt.live.map(({ channelId, channelName, track, videoId, title, startedAt, viewers }) => ({ channelId, channelName, track, videoId, title, startedAt, viewers })),
+        upcoming: yt.upcoming && { channelId: yt.upcoming.channelId, channelName: yt.upcoming.channelName, title: yt.upcoming.title, startsAt: yt.upcoming.startsAt },
+        latest: yt.latest,
+      };
     });
+    res.json(body);
   }),
 );
 

@@ -69,6 +69,34 @@ test("in-flight database calls are capped unless the gate is exactly off", async
   }
 });
 
+test("sign-in checks do not take a PostgREST pool slot", async () => {
+  const previousGate = process.env.DB_REQUEST_GATE;
+  const previousLimit = process.env.DB_REQUEST_GATE_LIMIT;
+  try {
+    process.env.DB_REQUEST_GATE = "on";
+    process.env.DB_REQUEST_GATE_LIMIT = "1";
+    resetDatabaseGate();
+    let releaseFirst;
+    const held = databaseFetch((input) => {
+      const url = String(input);
+      if (url.includes("/auth/v1/")) return Promise.resolve(new Response("ok", { status: 200 }));
+      return new Promise((resolve) => {
+        releaseFirst = () => resolve(new Response("ok", { status: 200 }));
+      });
+    });
+    const first = held("http://db.example/rest/v1/accounts");
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    const started = Date.now();
+    const auth = await held("http://db.example/auth/v1/user");
+    assert.equal(auth.status, 200);
+    assert.ok(Date.now() - started < 500, "auth waited behind the database cap");
+    releaseFirst();
+    assert.equal((await first).status, 200);
+  } finally {
+    restoreGate(previousGate, previousLimit);
+  }
+});
+
 test("a full database cap fails in about 2 seconds, and a slow 503 is not tried again", async () => {
   const previousGate = process.env.DB_REQUEST_GATE;
   const previousLimit = process.env.DB_REQUEST_GATE_LIMIT;

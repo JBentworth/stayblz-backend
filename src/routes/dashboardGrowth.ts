@@ -12,7 +12,7 @@ import rateLimit from "express-rate-limit";
 import { requireAuth, requireRole, type AuthenticatedRequest } from "../middleware/auth";
 import { asyncRoute } from "../middleware/asyncRoute";
 import { checklistFor, dismissChecklist, emptyGrowth, growthFor, recordVisit } from "../lib/dashboardGrowth";
-import { emptyFunnel, funnelSummary, parseOnboardingEvent, recordOnboardingEvent, touchOnboardingState } from "../lib/onboardingFunnel";
+import { emptyFunnel, eventChangesGrowth, funnelSummary, parseOnboardingEvent, recordOnboardingEvent, touchOnboardingState } from "../lib/onboardingFunnel";
 import { forgetUserKey, peekUser, rememberUser, storeUser } from "../lib/userCache";
 import type { GrowthPayload } from "../lib/dashboardGrowth";
 
@@ -107,10 +107,13 @@ router.post(
     const id = (req as AuthenticatedRequest).user.id;
     try {
       const saved = await recordOnboardingEvent(id, parsed.value);
-      if (saved.saved) forgetUserKey(id, "growth");
+      if (saved.saved && eventChangesGrowth(parsed.value)) forgetUserKey(id, "growth");
       if (saved.saved) {
-        const list = await checklistFor(id, false).catch(() => null);
-        if (list && list.completedCount >= list.totalCount) await touchOnboardingState(id, { complete: true });
+        void checklistFor(id, false)
+          .then((list) => {
+            if (list && list.completedCount >= list.totalCount) return touchOnboardingState(id, { complete: true });
+          })
+          .catch(() => undefined);
       }
       res.json({ ok: true, saved: saved.saved, shareCompleted: saved.shareCompleted });
     } catch {

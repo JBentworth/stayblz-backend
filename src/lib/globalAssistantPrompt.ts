@@ -1,0 +1,293 @@
+/**
+ * Voice, grounding, and reply cleanup for the global Stayblz assistant.
+ * Answers stay inside stored Stayblz facts and never talk about prompt JSON.
+ */
+import type { AssistantChip } from "./globalAssistantNav";
+import { pageForRoute } from "./globalAssistantNav";
+import {
+  compactAccountContext,
+  type AssistantAccountContext,
+  type AssistantHorseFact,
+  type AssistantStallionFact,
+} from "./globalAssistantContext";
+import { identityAskKind, isPersonalAccountAsk, normalizeAssistantSpeech } from "./globalAssistantVoice";
+import { selectKnowledgeForPrompt } from "./globalAssistantKnowledge";
+import type { AssistantChatTurn } from "./globalAssistantMemory";
+
+export const GLOBAL_ASSISTANT_SYSTEM = [
+  "You are the Stayblz assistant, a sharp teammate, a Stayblz expert, and a helpful everyday assistant.",
+  "Speak in warm, concise, plain English. Use the member's first name when you know it.",
+  "Answer general everyday questions naturally, accurately, and concisely using your full general knowledge: distances, math, horse care, hauling, racing terminology, drafting text, and similar.",
+  "Help with Stayblz how-to questions: name the exact screen, where it lives, the steps, and a navigateTo chip.",
+  "Also answer general horse-racing and industry questions, such as what an Equibase ID, sire ID, claiming race, or nomination payment is.",
+  "For private Stayblz facts, stay grounded in accountContext, stayblzKnowledge, page, history, and knowledge.",
+  "Read the prior user and assistant turns. A short follow-up such as how many, in April, or that one continues the previous topic.",
+  "Stay on that previous topic unless the member clearly starts a new Stayblz task. Do not switch a foaling or racing follow-up onto nomination payments.",
+  "Never invent a member's IDs, earnings, race dates, pedigrees, stats, bills, balances, or registration numbers.",
+  "Stayblz profiles do not store a personal Equibase account ID. Horses may have a registry and registration number. Stallions may have a registry and registration. Say only what is saved.",
+  "If a personal detail is not saved yet, explain plainly what it is and point to the exact Stayblz screen where they can check or enter it. Offer a navigateTo path and a chip.",
+  "Never stonewall. Never say robotic phrases such as \"not provided in the given data\", \"in the provided context\", \"based on the JSON\", \"as an AI\", \"I don't have that in the JSON\", or \"in the given facts\".",
+  "Voice dictation can misspell racing words. Treat Equibase sire ID, Equibase ID, FormFav, Barn Office, and Race Watch as those Stayblz names.",
+  "Never mention prompts, migrations, or internal table names.",
+  "Return JSON only: { reply, navigateTo, highlight, chips: [{label, navigateTo, highlight}], unanswered }.",
+  "Use only Stayblz routes that start with / when you offer a chip.",
+  "If a private value is missing, set unanswered true only after you have explained the term and the screen that holds it.",
+].join(" ");
+
+export function globalAssistantUsesFormExtractionGuardrails(system = GLOBAL_ASSISTANT_SYSTEM) {
+  return /Use only the facts in the user message|If a fact is not there, leave it out|Always include notChecked/i.test(system);
+}
+
+const ROBOTIC =
+  /\b(in the given data|in the provided context|based on the json|as an ai|not provided in the given|provided facts|from the json|given facts|in the prompt)\b/i;
+
+export function isRoboticAssistantReply(reply: string) {
+  return ROBOTIC.test(reply);
+}
+
+function registryLabel(registry: string | null) {
+  if (registry === "JC") return "Jockey Club";
+  if (registry === "AQHA") return "AQHA";
+  return registry;
+}
+
+function horseIdLine(horse: AssistantHorseFact) {
+  if (!horse.registrationNumber) return null;
+  const registry = registryLabel(horse.registry);
+  return registry ? `${horse.name} has ${registry} registration ${horse.registrationNumber} saved` : `${horse.name} has registration ${horse.registrationNumber} saved`;
+}
+
+function stallionIdLine(stallion: AssistantStallionFact) {
+  if (!stallion.registration) return null;
+  const registry = registryLabel(stallion.registry);
+  return registry
+    ? `${stallion.name} has ${registry} registration ${stallion.registration} saved`
+    : `${stallion.name} has registration ${stallion.registration} saved`;
+}
+
+function namedHorse(context: AssistantAccountContext, message: string) {
+  if (context.page.horseId) {
+    const byId = context.horses.find((horse) => horse.id === context.page.horseId);
+    if (byId) return byId;
+  }
+  if (context.page.horseName) {
+    const byPage = context.horses.find((horse) => horse.name.toLowerCase() === context.page.horseName!.toLowerCase());
+    if (byPage) return byPage;
+  }
+  const hay = message.toLowerCase();
+  return context.horses.find((horse) => hay.includes(horse.name.toLowerCase())) ?? null;
+}
+
+function namedStallion(context: AssistantAccountContext, message: string) {
+  if (context.page.stallionId) {
+    const byId = context.stallions.find((stallion) => stallion.id === context.page.stallionId);
+    if (byId) return byId;
+  }
+  const hay = message.toLowerCase();
+  return context.stallions.find((stallion) => hay.includes(stallion.name.toLowerCase())) ?? null;
+}
+
+function hello(context: AssistantAccountContext) {
+  return context.firstName ? `${context.firstName}, ` : "";
+}
+
+export type GroundedAssistantAnswer = {
+  reply: string;
+  navigateTo: string | null;
+  highlight: string | null;
+  chips: AssistantChip[];
+  unanswered: boolean;
+};
+
+export function groundedAccountAnswer(message: string, context: AssistantAccountContext): GroundedAssistantAnswer | null {
+  const spoken = normalizeAssistantSpeech(message);
+  const kind = identityAskKind(spoken);
+  if (!kind || !isPersonalAccountAsk(spoken)) return null;
+
+  const horse = namedHorse(context, spoken);
+  const stallion = namedStallion(context, spoken);
+  const horseLines = context.horses.map(horseIdLine).filter((line): line is string => !!line);
+  const stallionLines = context.stallions.map(stallionIdLine).filter((line): line is string => !!line);
+  const horsesChip = { label: "Open my horses", navigateTo: "/account/horses", highlight: "horses" };
+  const stallionsChip = { label: "Open stallions", navigateTo: "/stallions", highlight: "stallions" };
+  const accountChip = { label: "Open account", navigateTo: "/account", highlight: "account" };
+
+  if (kind === "sire" || (kind === "equibase" && /\bsire\b/i.test(spoken))) {
+    if (stallion?.registration) {
+      return {
+        reply: `${hello(context)}a sire ID is the registration or reference number for the stallion. ${stallionIdLine(stallion)}. Stayblz stores that registration on the stallion listing. I don't have a separate Equibase sire ID saved.`,
+        navigateTo: stallion.managePath,
+        highlight: "stallion",
+        chips: [{ label: `Open ${stallion.name}`, navigateTo: stallion.managePath, highlight: "stallion" }, stallionsChip],
+        unanswered: false,
+      };
+    }
+    if (stallion) {
+      return {
+        reply: `${hello(context)}${stallion.name} doesn't have a registration number saved on Stayblz yet. Open his listing to add the registry and registration. I also don't have an Equibase sire ID on file.`,
+        navigateTo: stallion.managePath,
+        highlight: "stallion",
+        chips: [{ label: `Open ${stallion.name}`, navigateTo: stallion.managePath, highlight: "stallion" }, stallionsChip],
+        unanswered: false,
+      };
+    }
+    if (stallionLines.length) {
+      return {
+        reply: `${hello(context)}here's what I have saved for your stallions: ${stallionLines.join("; ")}. Stayblz does not store a separate Equibase sire ID. Open a listing if you want to add or check a registration.`,
+        navigateTo: "/stallions",
+        highlight: "stallions",
+        chips: [stallionsChip, horsesChip],
+        unanswered: false,
+      };
+    }
+    if (context.stallions.length) {
+      const names = context.stallions.map((row) => row.name).join(", ");
+      return {
+        reply: `${hello(context)}I don't see a sire registration or Equibase sire ID saved for ${names} yet. Open the stallion listing to add the registry and registration number.`,
+        navigateTo: context.stallions[0]?.managePath ?? "/stallions",
+        highlight: "stallions",
+        chips: [stallionsChip],
+        unanswered: false,
+      };
+    }
+    return {
+      reply: `${hello(context)}I don't see a stallion on your Stayblz account yet, so there's no sire registration or Equibase sire ID to read back. You can add a stallion from the Stallions page.`,
+      navigateTo: "/stallions",
+      highlight: "stallions",
+      chips: [stallionsChip, horsesChip],
+      unanswered: false,
+    };
+  }
+
+  if (horse?.registrationNumber) {
+    return {
+      reply: `${hello(context)}an Equibase ID is Equibase's reference number for a horse. Stayblz does not store a personal Equibase account ID on your profile. ${horseIdLine(horse)}. Open the horse if you want to add or check papers.`,
+      navigateTo: horse.editPath,
+      highlight: "horse",
+      chips: [{ label: `Open ${horse.name}`, navigateTo: horse.path, highlight: "horse" }, horsesChip],
+      unanswered: false,
+    };
+  }
+
+  if (horse) {
+    return {
+      reply: `${hello(context)}${horse.name} doesn't have a registration number saved on Stayblz yet, and your profile does not store an Equibase ID. Open the horse to add the registry and registration number.`,
+      navigateTo: horse.editPath,
+      highlight: "horse",
+      chips: [{ label: `Open ${horse.name}`, navigateTo: horse.path, highlight: "horse" }, horsesChip],
+      unanswered: false,
+    };
+  }
+
+  if (horseLines.length || stallionLines.length) {
+    const bits = [...horseLines, ...stallionLines];
+    return {
+      reply: `${hello(context)}your Stayblz profile does not store a personal Equibase ID. Here's the registration I do have saved: ${bits.join("; ")}. Open My horses or a stallion listing to add or check papers.`,
+      navigateTo: horseLines.length ? "/account/horses" : "/stallions",
+      highlight: horseLines.length ? "horses" : "stallions",
+      chips: [horsesChip, stallionsChip],
+      unanswered: false,
+    };
+  }
+
+  if (context.horses.length) {
+    const names = context.horses.slice(0, 5).map((row) => row.name).join(", ");
+    return {
+      reply: `${hello(context)}I don't see an Equibase ID on your Stayblz profile, and ${names} ${context.horses.length === 1 ? "doesn't" : "don't"} have a registration number saved yet. Open My horses to add the registry and registration number.`,
+      navigateTo: "/account/horses",
+      highlight: "horses",
+      chips: [horsesChip, accountChip],
+      unanswered: false,
+    };
+  }
+
+  return {
+    reply: `${hello(context)}an Equibase ID is Equibase's reference number for a horse or racing person. I don't see one saved on your Stayblz profile, and there isn't a horse registration number on file yet. Open My horses to add a horse and save its registry papers, or open Account if you were looking for a profile detail.`,
+    navigateTo: "/account/horses",
+    highlight: "horses",
+    chips: [horsesChip, accountChip],
+    unanswered: false,
+  };
+}
+
+export function fallbackAssistantReply(message: string, context: AssistantAccountContext) {
+  const grounded = groundedAccountAnswer(message, context);
+  if (grounded) return grounded;
+  const page = pageForRoute(context.page.route);
+  const name = hello(context);
+  const horseHint = context.horses[0] ? ` I can also look at ${context.horses[0].name} and the rest of your horses.` : "";
+  const general = !/\b(stayblz|horse|stallion|invoice|barn|claim|nominat|auction|dashboard|race)\b/i.test(message);
+  if (general) {
+    return {
+      reply: `${name}I can help with everyday questions and with Stayblz. Ask me again in a moment if you still need that answer, or ask me where something lives in the app.`,
+      navigateTo: page.path.startsWith("/h") ? context.page.route : page.path,
+      highlight: page.highlight,
+      chips: page.chips,
+      unanswered: true,
+    };
+  }
+  return {
+    reply: `${name}you're on ${page.title}. ${page.body}${horseHint} Ask me to walk you through this page, open another Stayblz screen, set a reminder, or help with Barn Office.`,
+    navigateTo: page.path.startsWith("/h") ? context.page.route : page.path,
+    highlight: page.highlight,
+    chips: page.chips,
+    unanswered: !/\b(help|what can you|hello|hi)\b/i.test(message),
+  };
+}
+
+export function sanitizeAssistantReply(reply: string, message: string, context: AssistantAccountContext) {
+  const trimmed = reply.replace(/\s+/g, " ").trim();
+  if (!trimmed || isRoboticAssistantReply(trimmed)) {
+    return fallbackAssistantReply(message, context).reply;
+  }
+  return trimmed;
+}
+
+function priorChatTurns(history: Array<{ role: string; body?: string; content?: string }>): AssistantChatTurn[] {
+  const turns: AssistantChatTurn[] = [];
+  for (const row of history.slice(-12)) {
+    const role = row.role === "assistant" ? "assistant" : row.role === "user" ? "user" : null;
+    const content = String(row.content ?? row.body ?? "").replace(/\s+/g, " ").trim().slice(0, 1500);
+    if (!role || !content) continue;
+    turns.push({ role, content });
+  }
+  return turns;
+}
+
+export function globalAssistantModelMessages(input: {
+  message: string;
+  spoken: string;
+  route: string;
+  pageContext: unknown;
+  history: Array<{ role: string; body?: string; content?: string }>;
+  knowledge: { title: string; body: string }[];
+  context: AssistantAccountContext;
+}) {
+  return [
+    { role: "system" as const, content: GLOBAL_ASSISTANT_SYSTEM },
+    ...priorChatTurns(input.history),
+    { role: "user" as const, content: JSON.stringify(modelUserPayload(input)) },
+  ];
+}
+
+export function modelUserPayload(input: {
+  message: string;
+  spoken: string;
+  route: string;
+  pageContext: unknown;
+  history: Array<{ role: string; body?: string; content?: string }>;
+  knowledge: { title: string; body: string }[];
+  context: AssistantAccountContext;
+}) {
+  return {
+    route: input.route,
+    page: pageForRoute(input.route),
+    pageContext: input.context.page,
+    history: priorChatTurns(input.history),
+    knowledge: input.knowledge,
+    message: input.message,
+    spokenMessage: input.spoken,
+    accountContext: compactAccountContext(input.context),
+    stayblzKnowledge: selectKnowledgeForPrompt(input.route, input.spoken),
+  };
+}
