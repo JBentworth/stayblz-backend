@@ -14,6 +14,7 @@ const auth = require("../dist/middleware/auth");
 const { supabase } = require("../dist/lib/supabase");
 const learn = require("../dist/lib/globalAssistantLearn");
 const reminders = require("../dist/lib/globalAssistantReminders");
+const racing = require("../dist/lib/globalAssistantRacing");
 
 const ann = "a1111111-1111-4111-8111-111111111111";
 const ben = "b2222222-2222-4222-8222-222222222222";
@@ -230,6 +231,110 @@ test("feedback and the daily job create draft knowledge, never auto-approved not
   assert.equal(approved.data.entry.status, "approved");
 });
 
+function isoDayFromNow(days) {
+  const at = new Date();
+  at.setUTCDate(at.getUTCDate() + days);
+  return at.toISOString().slice(0, 10);
+}
+
+function tomorrowUtcDay() {
+  return isoDayFromNow(1);
+}
+
+test("race-run asks extract the horse and never invent a due date", () => {
+  assert.equal(reminders.extractHorseNameFromRaceAsk("Remind me when Kiss n rose runs"), "Kiss n rose");
+  assert.equal(reminders.extractHorseNameFromRaceAsk("when does Kiss n rose run?"), "Kiss n rose");
+  assert.equal(reminders.extractHorseNameFromRaceAsk("tell me when Kiss n rose is entered"), "Kiss n rose");
+  assert.equal(reminders.isRaceRunAsk("Remind me when Kiss n rose runs"), true);
+  assert.equal(reminders.reminderTimeSpecified("Remind me when Kiss n rose runs"), false);
+  assert.equal(reminders.isEventTiedReminder("remind me to bill John"), false);
+});
+
+test("Remind me when Kiss n rose runs with no upcoming entry does not invent a date", async () => {
+  await db.query(
+    "insert into formfav_horses (horse_key, code, horse_name, last_date) values ('gallops|kiss n rose', 'gallops', 'Kiss N Rose', '2026-11-02')",
+  );
+  const asked = await call("/api/ai/assistant/chat", {
+    method: "POST",
+    body: { message: "Remind me when Kiss n rose runs", route: "/dashboard" },
+  });
+  assert.equal(asked.status, 200, JSON.stringify(asked.data));
+  assert.match(asked.data.reply, /Kiss N Rose doesn't have an upcoming entry listed yet/i);
+  assert.doesNotMatch(asked.data.reply, /assistant tables/i);
+  assert.doesNotMatch(asked.data.reply, /migration/i);
+  assert.doesNotMatch(asked.data.reply, /9:00 AM/);
+  assert.doesNotMatch(asked.data.reply, /For now:/);
+  assert.equal(asked.data.reminder, null);
+  assert.ok(asked.data.chips.some((chip) => /Race Watch|Kiss N Rose|Stayblz Data/i.test(chip.label)));
+  const lookup = await racing.lookupHorseRace("Kiss n rose");
+  assert.equal(lookup.horseName, "Kiss N Rose");
+  assert.equal(lookup.upcoming, null);
+});
+
+test("Remind me when Kiss n rose runs quotes the stored upcoming entry", async () => {
+  const raceDay = isoDayFromNow(5);
+  const postTime = `${raceDay}T20:30:00.000Z`;
+  await db.query(
+    "insert into formfav_cards (code, race_date, slug, race_number, track, country, race_name, start_time, timezone, status) values ('gallops', $1, 'oaklawn-park', 7, 'Oaklawn Park', 'us', 'Allowance', $2, 'America/Chicago', 'pending')",
+    [raceDay, postTime],
+  );
+  await db.query(
+    "insert into formfav_entries (code, race_date, slug, race_number, horse_key, horse_name, scratched) values ('gallops', $1, 'oaklawn-park', 7, 'gallops|kiss n rose', 'Kiss N Rose', false)",
+    [raceDay],
+  );
+  const asked = await call("/api/ai/assistant/chat", {
+    method: "POST",
+    body: { message: "Remind me when Kiss n rose runs", route: "/dashboard" },
+  });
+  assert.equal(asked.status, 200, JSON.stringify(asked.data));
+  assert.match(asked.data.reply, /Kiss N Rose is entered/i);
+  assert.match(asked.data.reply, /Oaklawn Park/);
+  assert.match(asked.data.reply, /race 7/);
+  const denverPost = new Date(postTime).toLocaleString("en-US", {
+    timeZone: "America/Denver",
+    hour: "numeric",
+    minute: "2-digit",
+  });
+  assert.match(asked.data.reply, new RegExp(denverPost.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+  assert.doesNotMatch(asked.data.reply, /assistant tables/i);
+  assert.doesNotMatch(asked.data.reply, /9:00 AM/);
+  if (raceDay !== tomorrowUtcDay()) {
+    assert.doesNotMatch(asked.data.reply, /tomorrow/i);
+  }
+  assert.ok(asked.data.reminder);
+  assert.equal(asked.data.reminder.entityType, "race");
+  assert.equal(new Date(asked.data.reminder.dueAt).toISOString(), new Date(postTime).toISOString());
+  assert.ok(asked.data.chips.some((chip) => chip.navigateTo.includes("/stayblz-data") || chip.navigateTo.includes("/h/")));
+
+  const question = await call("/api/ai/assistant/chat", {
+    method: "POST",
+    body: { message: "when does Kiss n rose run?", route: "/dashboard" },
+  });
+  assert.equal(question.status, 200, JSON.stringify(question.data));
+  assert.match(question.data.reply, /Oaklawn Park/);
+  assert.equal(question.data.reminder, null);
+});
+
+test("undated to-do reminders label the default time and undated nominations ask when", async () => {
+  const todo = await call("/api/ai/assistant/chat", {
+    method: "POST",
+    body: { message: "remind me to bill John", route: "/workspace/billing" },
+  });
+  assert.equal(todo.status, 200, JSON.stringify(todo.data));
+  assert.match(todo.data.reply, /tomorrow at 9:00 AM \(change anytime\)/i);
+  assert.doesNotMatch(todo.data.reply, /assistant tables/i);
+  assert.ok(todo.data.reminder);
+
+  const nomination = await call("/api/ai/assistant/chat", {
+    method: "POST",
+    body: { message: "remind me when the stakes nomination is due", route: "/nominations" },
+  });
+  assert.equal(nomination.status, 200, JSON.stringify(nomination.data));
+  assert.match(nomination.data.reply, /When should I remind you/i);
+  assert.doesNotMatch(nomination.data.reply, /9:00 AM/);
+  assert.equal(nomination.data.reminder, null);
+});
+
 test("missing assistant tables degrade without 500s", async () => {
   await db.exec(`
     drop table if exists global_assistant_feedback;
@@ -246,6 +351,24 @@ test("missing assistant tables degrade without 500s", async () => {
   assert.equal(chat.status, 200, JSON.stringify(chat.data));
   assert.match(chat.data.reply, /Dashboard/);
   assert.equal(chat.data.migrationPending, true);
+
+  const pendingReminder = await call("/api/ai/assistant/chat", {
+    method: "POST",
+    body: { message: "remind me Friday to send a stakes nomination payment", route: "/nominations" },
+  });
+  assert.equal(pendingReminder.status, 200, JSON.stringify(pendingReminder.data));
+  assert.match(pendingReminder.data.reply, /Reminders are almost ready on this account/i);
+  assert.doesNotMatch(pendingReminder.data.reply, /assistant tables/i);
+  assert.equal(pendingReminder.data.migrationPending, true);
+
+  const pendingRace = await call("/api/ai/assistant/chat", {
+    method: "POST",
+    body: { message: "Remind me when Kiss n rose runs", route: "/dashboard" },
+  });
+  assert.equal(pendingRace.status, 200, JSON.stringify(pendingRace.data));
+  assert.doesNotMatch(pendingRace.data.reply, /assistant tables/i);
+  assert.doesNotMatch(pendingRace.data.reply, /9:00 AM/);
+  assert.match(pendingRace.data.reply, /Kiss N Rose/i);
 
   const billing = await call("/api/ai/assistant/chat", {
     method: "POST",
