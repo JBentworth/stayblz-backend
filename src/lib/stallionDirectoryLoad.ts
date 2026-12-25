@@ -5,6 +5,7 @@
  */
 import { stallionKey, type searchInput } from "./stallionInput";
 import { fetchAll, fetchInChunksAll, supabase } from "./pageQuery";
+import { yieldLoop } from "./yieldLoop";
 
 type Row = Record<string, unknown>;
 type Query = ReturnType<typeof searchInput>;
@@ -18,7 +19,7 @@ const num = (value: unknown) => {
 
 let runnerCache: { at: number; counts: Map<string, number> } | null = null;
 let runnerLoad: Promise<Map<string, number>> | null = null;
-const RUNNER_TTL_MS = 60_000;
+const RUNNER_TTL_MS = 5 * 60_000;
 
 function likeMatch(hay: string, needle: string) {
   return hay.toLowerCase().includes(needle.toLowerCase());
@@ -88,24 +89,26 @@ async function publicRunnerCounts() {
       ? await fetchInChunksAll<Row>(dayIds, (chunk) => supabase.from("racing_races").select("id,day_id").in("day_id", chunk))
       : [];
     const raceIds = races.map((race) => text(race.id));
-    const [runners, workouts, horses] = await Promise.all([
+    const [runners, workouts] = await Promise.all([
       raceIds.length
         ? fetchInChunksAll<Row>(raceIds, (chunk) => supabase.from("racing_runners").select("horse_id").in("race_id", chunk))
         : Promise.resolve([] as Row[]),
       fetchAll<Row>(() => supabase.from("racing_workouts").select("horse_id,status,published_at").eq("status", "published").lte("published_at", now)),
-      fetchAll<Row>(() => supabase.from("racing_horses").select("id,sire")),
     ]);
-    const publicIds = new Set<string>([
+    const publicIds = [...new Set<string>([
       ...runners.map((row) => text(row.horse_id)),
       ...workouts.map((row) => text(row.horse_id)),
-    ]);
+    ].filter(Boolean))];
+    const horses = publicIds.length
+      ? await fetchInChunksAll<Row>(publicIds, (chunk) => supabase.from("racing_horses").select("id,sire").in("id", chunk))
+      : [];
     const counts = new Map<string, number>();
     for (const horse of horses) {
-      if (!publicIds.has(text(horse.id))) continue;
       const key = stallionKey(text(horse.sire));
       if (!key) continue;
       counts.set(key, (counts.get(key) ?? 0) + 1);
     }
+    await yieldLoop();
     if (cacheOn) runnerCache = { at: Date.now(), counts };
     return counts;
   })();
@@ -192,7 +195,7 @@ export async function loadStallionDirectoryFast(who: string, q: Query) {
   const [stallions, saves, views, files, claims] = await Promise.all([
     fetchAll<Row>(() => supabase.from("stallions").select("*").eq("status", "published")),
     fetchAll<Row>(() => supabase.from("stallion_saves").select("stallion_id,account_id")),
-    fetchAll<Row>(() => supabase.from("stallion_views").select("stallion_id,views,day")),
+    fetchAll<Row>(() => supabase.from("stallion_views").select("stallion_id,views,day").gte("day", new Date(Date.now() - 30 * 864e5).toISOString().slice(0, 10))),
     fetchAll<Row>(() => supabase.from("stallion_files").select("id,stallion_id,kind,poster_key,position,created_at,owner_id")),
     fetchAll<Row>(() => supabase.from("stallion_claims").select("stallion_id,farm_id,status,scope").eq("status", "pending")),
   ]);

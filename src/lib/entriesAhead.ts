@@ -36,6 +36,7 @@ import { trackTimezone } from "./trackTimezone";
 import { fetchLosAlamitosIndex, fetchLosAlamitosProgram, type ProgramRace } from "./losAlamitosProgram";
 import { fetchMeadowlandsCard, fetchMohawkCard, type HarnessRace } from "./harnessEntries";
 import { canonicalTrackName, hrnSlug } from "./hrnRaceMoney";
+import { htmlRows } from "./htmlScan";
 
 const ORIGIN = "https://entries.horseracingnation.com";
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
@@ -267,7 +268,7 @@ export function parseEntriesDay(html: string, date: string): DayTrack[] {
   const section = html.slice(start, next < 0 ? html.length : start + 1 + next);
   const tracks: DayTrack[] = [];
   const seen = new Set<string>();
-  for (const row of section.match(/<tr\b[\s\S]*?<\/tr>/gi) ?? []) {
+  for (const row of htmlRows(section)) {
     const href = row.match(new RegExp(`href="/entries-results/([a-z0-9-]{2,80})/${date}"`, "i"));
     if (!href) continue;
     const slug = href[1].toLowerCase();
@@ -396,7 +397,7 @@ export function parseEntriesCard(html: string, country: "us" | "ca", slug = ""):
     });
     const startRaw = slice.match(/<time\b[^>]*datetime="([^"]+)"/i)?.[1] ?? null;
     const inferredSex = sexFromRaceConditions(conditions, null);
-    const runners = (slice.match(/<tr\b[\s\S]*?<\/tr>/gi) ?? [])
+    const runners = htmlRows(slice)
       .map((row) => parseRunner(row, money.claimingPrice))
       .filter((row): row is AheadRunner => !!row)
       .map((runner) => ({ ...runner, sex: runner.sex ?? inferredSex }));
