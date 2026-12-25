@@ -80,9 +80,9 @@ const shownItems = (req: Request, rows: any[]) => withClientMembers(scope(req).s
  */
 async function withOwnerClaims<T extends { id: string }>(rows: any[], items: T[]) {
   const ids = [...new Set(rows.map((row) => row.owner_horse_id).filter((id): id is string => typeof id === "string"))];
-  const claims = new Map<string, { ownership_status: string; breed_source: string; breed: string }>();
+  const claims = new Map<string, { ownership_status: string; breed_source: string; breed: string; sire?: string; dam?: string; dam_sire?: string | null }>();
   if (ids.length) {
-    const { data, error } = await supabase.from("owner_horses").select("id,ownership_status,breed_source,breed").in("id", ids);
+    const { data, error } = await supabase.from("owner_horses").select("id,ownership_status,breed_source,breed,sire,dam,dam_sire").in("id", ids);
     if (error) throw error;
     for (const horse of data ?? []) claims.set(horse.id as string, horse);
   }
@@ -91,6 +91,12 @@ async function withOwnerClaims<T extends { id: string }>(rows: any[], items: T[]
     const ownerHorseId = linked.get(item.id) ?? null;
     const horse = ownerHorseId ? claims.get(ownerHorseId) : undefined;
     const extra: Record<string, unknown> = { ownerHorseId };
+    if (horse) {
+      const current = item as { sire?: string; dam?: string; damSire?: string };
+      if (!current.sire && horse.sire) extra.sire = horse.sire;
+      if (!current.dam && horse.dam) extra.dam = horse.dam;
+      if (!current.damSire && horse.dam_sire) extra.damSire = horse.dam_sire;
+    }
     if (featureOn("ownershipStates")) {
       const ownerClaim = horse?.ownership_status ?? null;
       extra.ownerClaim = ownerClaim;
@@ -103,7 +109,7 @@ async function withOwnerClaims<T extends { id: string }>(rows: any[], items: T[]
     return { ...item, ...extra };
   });
 }
-const shownItem = async (req: Request, row: any) => (await shownItems(req, [row]))[0];
+const shownItem = async (req: Request, row: any) => (await withOwnerClaims([row], await shownItems(req, [row])))[0];
 const NOT_ON_TEAM = "Pick someone on this team, or type the client's name.";
 /**
  * A client linked to a team member: they must be on this stable's team, and the horse saves their name as it is now.
@@ -231,7 +237,7 @@ async function linkedHorse(id: unknown) {
   if (typeof id !== "string" || !isUuid(id)) return null;
   const { data, error } = await supabase
     .from("owner_horses")
-    .select("name,breed,sex,foaled_year,color,sire,dam,registration_number,registry,ownership_status,location,description")
+    .select("name,breed,sex,foaled_year,color,sire,dam,dam_sire,registration_number,registry,ownership_status,location,description")
     .eq("id", id)
     .maybeSingle();
   if (error || !data) return null;
@@ -245,7 +251,7 @@ async function linkedHorse(id: unknown) {
     color: textOrNull(data.color),
     sire: textOrNull(data.sire),
     dam: textOrNull(data.dam),
-    damSire: null,
+    damSire: textOrNull(data.dam_sire),
     registrationNumber: textOrNull(data.registration_number),
     registry: textOrNull(data.registry),
     papers,

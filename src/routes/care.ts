@@ -581,7 +581,7 @@ providerInvites.get(
     const open = (data ?? []).filter((row) => careVisitOpen(row));
     const ids = [...new Set(open.map((row) => row.horse_id as string))];
     const { data: horses, error: horseError } = ids.length
-      ? await supabase.from("owner_horses").select("id,name,breed").in("id", ids)
+      ? await supabase.from("owner_horses").select("id,name,breed,sire,dam,dam_sire").in("id", ids)
       : { data: [], error: null };
     if (horseError) return unavailable(res, horseError);
     const byId = new Map((horses ?? []).map((horse) => [horse.id as string, horse]));
@@ -593,6 +593,9 @@ providerInvites.get(
           horseId: horse.id,
           name: horse.name,
           breed: horse.breed,
+          sire: horse.sire ?? "",
+          dam: horse.dam ?? "",
+          damSire: horse.dam_sire ?? "",
           providerType: row.provider_type,
           access: row.access,
         }];

@@ -24,6 +24,7 @@ import { queueHorseDiscovery } from "../lib/horseDiscovery";
 import { noteHorseFollowed } from "../lib/onboardingFunnel";
 import { forgetUserKey, forgetUserPrefix, rememberUser } from "../lib/userCache";
 import { withDatabaseDeadline } from "../lib/dbGate";
+import { ownerPedigreeById, racingPedigreeById, withPedigree } from "../lib/horsePedigree";
 
 /**
  * Virtual Stayblz: horses someone tracks without owning them, plus what they log about them.
@@ -130,6 +131,18 @@ async function names(ids: (string | null)[]) {
     return new Map((data ?? []).map((a: any) => [a.id, `${a.first_name ?? ""} ${a.last_name ?? ""}`.trim() || "Stayblz member"]));
   }
 
+  async function pedigreeFor(h: any) {
+    if (h?.community_horse_id) {
+      const found = await ownerPedigreeById([h.community_horse_id]);
+      return found.get(h.community_horse_id) ?? null;
+    }
+    if (h?.racing_horse_id) {
+      const found = await racingPedigreeById([h.racing_horse_id]);
+      return found.get(h.racing_horse_id) ?? null;
+    }
+    return null;
+  }
+
   const horseView = (req: Request, h: any, extra: Record<string, unknown> = {}) => ({
     id: h.id,
     source: h.source,
@@ -142,6 +155,7 @@ async function names(ids: (string | null)[]) {
     color: h.color,
     sire: h.sire,
     dam: h.dam,
+    damSire: h.damSire ?? h.dam_sire ?? "",
     trainer: h.trainer,
     ownerName: h.owner_name,
     location: h.location,
@@ -207,13 +221,16 @@ async function names(ids: (string | null)[]) {
       const rows = (data ?? []) as any[];
       const ids = rows.map((r) => r.id);
       const communityIds = rows.map((r) => r.community_horse_id).filter(Boolean) as string[];
-        const [counts, community] = await Promise.all([
+      const racingIds = rows.map((r) => r.racing_horse_id).filter(Boolean) as string[];
+        const [counts, community, communityPedigree, racingPedigree] = await Promise.all([
           ids.length
             ? supabase.from("virtual_horse_entry_counts").select("*").in("virtual_horse_id", ids)
             : Promise.resolve({ data: [], error: null }),
           communityIds.length
-            ? supabase.from("owner_horses").select("id,owner_id,visibility,cover_image_id,status").in("id", communityIds)
+            ? supabase.from("owner_horses").select("id,owner_id,visibility,cover_image_id,status,sire,dam,dam_sire").in("id", communityIds)
             : Promise.resolve({ data: [], error: null }),
+          ownerPedigreeById(communityIds),
+          racingPedigreeById(racingIds),
         ]);
         if (counts.error || community.error) throw counts.error ?? community.error;
         // Live cover and stats only for community horses this viewer can still see.
@@ -231,7 +248,10 @@ async function names(ids: (string | null)[]) {
             const c: any = countMap.get(r.id);
             const live = r.community_horse_id ? visible.get(r.community_horse_id) : null;
             const s: any = live ? stats.get(live.id) : null;
-            return horseView(req, r, {
+            const pedigree = (r.community_horse_id && communityPedigree.get(r.community_horse_id))
+              || (r.racing_horse_id && racingPedigree.get(r.racing_horse_id))
+              || null;
+            return horseView(req, withPedigree(r, pedigree), {
               counts: {
                 workouts: c?.workouts ?? 0,
                 races: c?.races ?? 0,
@@ -509,12 +529,13 @@ async function names(ids: (string | null)[]) {
         formfavCode: (data as any).formfav_code,
       });
       noteHorseFollowed(viewer);
-      if (!racing) return void res.status(201).json({ horse: horseView(req, data) });
+      if (!racing) return void res.status(201).json({ horse: horseView(req, withPedigree(data as any, await pedigreeFor(data))) });
       // Details and the window's results straight away; the next refresh takes it from there.
       bustFollowerCounts();
       await syncLinkedHorse("virtual", (data as any).id, { name: fields.formfav_name as string, code: fields.formfav_code as string });
       const fresh = await loadHorse(req, (data as any).id).catch(() => null);
-      res.status(201).json({ horse: horseView(req, fresh ?? data) });
+      const saved = fresh ?? data;
+      res.status(201).json({ horse: horseView(req, withPedigree(saved as any, await pedigreeFor(saved))) });
     }),
   );
 
@@ -565,8 +586,12 @@ async function names(ids: (string | null)[]) {
           };
         }
         res.set("Cache-Control", "no-store");
+        const racingHorse = racing && "data" in racing ? (racing.data as { horse?: Record<string, unknown> } | null)?.horse : null;
+        const pedigree = community
+          ? { sire: community.sire, dam: community.dam, damSire: community.damSire }
+          : racingHorse ?? null;
         res.json({
-          horse: horseView(req, horse, {
+          horse: horseView(req, withPedigree(horse, pedigree), {
             addedByName: horse.added_by ? (authors.get(horse.added_by) ?? "Stayblz member") : null,
           }),
           entries: (entries.data ?? []).map((e: any) => entryView(req, e, authors, horse)),
@@ -614,7 +639,7 @@ async function names(ids: (string | null)[]) {
         .maybeSingle();
       if (error) return unavailable(res, error);
       if (!data) return notFound(res);
-      res.json({ horse: horseView(req, data) });
+      res.json({ horse: horseView(req, withPedigree(data, await pedigreeFor(data))) });
     }),
   );
 
@@ -678,7 +703,7 @@ async function names(ids: (string | null)[]) {
       bustFollowerCounts();
       await syncLinkedHorse("virtual", horse.id, target);
       const fresh = await loadHorse(req, horse.id).catch(() => null);
-      res.json({ horse: horseView(req, fresh ?? horse) });
+      res.json({ horse: horseView(req, withPedigree((fresh ?? horse) as any, await pedigreeFor(fresh ?? horse))) });
     }),
   );
 
@@ -702,7 +727,7 @@ async function names(ids: (string | null)[]) {
       if (error) return unavailable(res, error);
       bustFollowerCounts();
       const fresh = await loadHorse(req, horse.id).catch(() => null);
-      res.json({ horse: horseView(req, fresh ?? horse) });
+      res.json({ horse: horseView(req, withPedigree((fresh ?? horse) as any, await pedigreeFor(fresh ?? horse))) });
     }),
   );
 

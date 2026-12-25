@@ -27,6 +27,7 @@ export type CatalogHit = {
   saleDate: string | null;
   sire: string;
   dam: string;
+  damSire: string;
   matchReason: "name" | "sire_dam" | "hip" | "family" | "title" | "consignor" | "sale";
   source: "page" | "index";
   hipIndexId?: string | null;
@@ -159,6 +160,7 @@ function hit(row: Row, reason: CatalogHit["matchReason"]): CatalogHit {
     saleDate: day(row.sale_date),
     sire: row.sire,
     dam: row.dam,
+    damSire: row.damsire ?? "",
     matchReason: reason,
     source: "page",
   };
@@ -288,7 +290,7 @@ async function searchCatalogNow(fields: Required<Omit<CatalogFields, "year">> & 
   const parent = fields.name || fields.sire || fields.dam || fields.breed === "TB" ? "" : fields.q;
   if (fields.breed === "QH") {
     const [qh, foals] = await Promise.all([searchQhCatalog(fields), qhFoalsOf(parent)]);
-    const results = groupCatalogHits(arrangeHits(fields, dedupeCatalog([...qh.hits, ...foals].map(qhHit)), false)).slice(0, 12);
+    const results = await fillCatalogDamSire(groupCatalogHits(arrangeHits(fields, dedupeCatalog([...qh.hits, ...foals].map(qhHit)), false)).slice(0, 12));
     const resolveStatus = results.length ? "ready" : qhResolveStatus();
     const suggestions = results.length ? [] : await suggestNames(fields.name || fields.dam || fields.sire || fields.q || shown);
     return { q: shown, results, suggestions, resolveStatus, ...(qh.conflict ? { conflict: qh.conflict } : {}) };
@@ -308,7 +310,7 @@ async function searchCatalogNow(fields: Required<Omit<CatalogFields, "year">> & 
     if (exact.length) {
       // A Quarter Horse and a Thoroughbred can carry the same name. Both are shown.
       const alsoQh = (await quarter).hits.filter((hit) => hit.identity === "exact").map(qhHit);
-      const merged = groupCatalogHits(arrangeHits(fields, [...exact.map((hit) => ({ ...hit, breed: "TB" as const })), ...alsoQh], false)).slice(0, 12);
+      const merged = await fillCatalogDamSire(groupCatalogHits(arrangeHits(fields, [...exact.map((hit) => ({ ...hit, breed: "TB" as const })), ...alsoQh], false)).slice(0, 12));
       return { q: shown, results: merged, suggestions: [], resolveStatus: "ready" };
     }
   }
@@ -342,7 +344,25 @@ async function searchCatalogNow(fields: Required<Omit<CatalogFields, "year">> & 
       if (hit.breed !== "QH" && hit.identity === "exact" && hit.hipIndexId) ensureStoredCatalogById(hit.hipIndexId);
     }
   }
-  return { q: shown, results: merged, suggestions, resolveStatus, ...(qh.conflict ? { conflict: qh.conflict } : {}) };
+  return { q: shown, results: await fillCatalogDamSire(merged), suggestions, resolveStatus, ...(qh.conflict ? { conflict: qh.conflict } : {}) };
+}
+
+function damSireFromBuilt(built: BuiltCatalog | undefined): string {
+  const named = built?.bracket?.find((row) => row.role === "ds")?.name;
+  return typeof named === "string" ? named.trim() : "";
+}
+
+export async function fillCatalogDamSire(hits: CatalogHit[]): Promise<CatalogHit[]> {
+  const missing = hits.filter((hit) => !hit.damSire && hit.hip);
+  if (!missing.length) return hits;
+  const hips = [...new Set(missing.map((hit) => hit.hip))];
+  const { data } = await supabase.from("auction_catalog_search").select("hip,sale_name,sire,dam,damsire").in("hip", hips).limit(80);
+  const rows = data ?? [];
+  return hits.map((hit) => {
+    if (hit.damSire) return hit;
+    const found = rows.find((row) => row.hip === hit.hip && (!hit.sale || row.sale_name === hit.sale) && (!hit.sire || row.sire === hit.sire) && (!hit.dam || row.dam === hit.dam));
+    return found?.damsire ? { ...hit, damSire: String(found.damsire) } : hit;
+  });
 }
 
 function qhResolveStatus(): ResolveStatus {
@@ -416,6 +436,7 @@ function qhHit(hit: QhSearchHit): CatalogHit {
     saleDate: hit.saleDate,
     sire: hit.sire,
     dam: hit.dam,
+    damSire: damSireFromBuilt(hit.built),
     ...(hit.foalingYear ? { foalingYear: hit.foalingYear } : {}),
     ...(hit.officialCatalogUrl.startsWith("https://") ? { officialCatalogUrl: hit.officialCatalogUrl } : {}),
     matchReason: hit.matchReason,
@@ -476,6 +497,7 @@ async function resolvedHits(fields: { q: string; name: string; sire: string; dam
       saleDate: hit.saleDate,
       sire: hit.sire,
       dam: hit.dam,
+      damSire: "",
       ...(hit.foalingYear ? { foalingYear: hit.foalingYear } : {}),
       ...(hit.officialCatalogUrl.startsWith("https://") ? { officialCatalogUrl: hit.officialCatalogUrl } : {}),
       matchReason: hit.identity === "exact" ? "name" as const : "sire_dam" as const,
@@ -506,6 +528,7 @@ function resolveHit(hit: Awaited<ReturnType<typeof resolveOnline>>[number]): Cat
     saleDate: hit.saleDate,
     sire: hit.sire,
     dam: hit.dam,
+    damSire: "",
     ...(hit.foalingYear ? { foalingYear: hit.foalingYear } : {}),
     ...(hit.officialCatalogUrl.startsWith("https://") ? { officialCatalogUrl: hit.officialCatalogUrl } : {}),
     matchReason: hit.identity === "exact" ? "name" as const : "sire_dam" as const,
@@ -578,6 +601,7 @@ function indexResults(rows: ScoredIndex[], fields: IndexAsk): CatalogHit[] {
     saleDate: row.sale_date ? String(row.sale_date).slice(0, 10) : null,
     sire: row.sire,
     dam: row.dam,
+    damSire: "",
     ...(row.foaling_year ? { foalingYear: row.foaling_year } : {}),
     ...(row.catalog_url.startsWith("https://") ? { officialCatalogUrl: row.catalog_url } : {}),
     matchReason: row.matchReason,

@@ -10,6 +10,7 @@ import { asyncRoute } from '../middleware/asyncRoute';
 import { authLimit } from '../middleware/authLimits';
 import { featureOn } from '../lib/features';
 import { searchCatalog } from '../lib/auction/catalogSearch';
+import { fillRacingHorsePedigree } from '../lib/horsePedigree';
 import { moneyAmount, presentRaceMoney } from '../lib/raceMoney';
 import { publicNote, stripWorkoutNotes } from '../lib/publicNotes';
 import { ratesFromRecord } from '../lib/publicHorseFacts';
@@ -575,6 +576,7 @@ router.get('/racing/search', async (req, res) => {
         const body: Record<string, unknown> =
           found && typeof found === 'object' ? { ...(found as Record<string, unknown>) } : { horses: [], people: [], tracks: [] };
         const horses = Array.isArray(body.horses) ? body.horses : [];
+        body.horses = await fillRacingHorsePedigree(horses as { id?: unknown }[]);
         if (catalogWait && horses.length < 2) {
           const catalog = await catalogWait;
           body.catalog = catalog.results;

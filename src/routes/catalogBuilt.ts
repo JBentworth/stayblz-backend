@@ -60,7 +60,7 @@ router.get("/recent", optionalAuth, asyncRoute(async (_req: Request, res: Respon
       const found = await query;
       if (found.error) throw found.error;
       const rows = (found.data ?? []).filter((row) => qhCatalogsOn() || (row.breed !== "QH" && !isQhHouse(String(row.house ?? ""))));
-      return rows.slice(0, 12).map((row) => listedHorse(row)).map((row) => ({
+      const recent = rows.slice(0, 12).map((row) => listedHorse(row)).map((row) => ({
         hipIndexId: row.id,
         catalogPageId: row.id,
         displayName: listedTitle({ ...row, foaling_year: null }) || `Hip ${row.hip}`,
@@ -69,12 +69,21 @@ router.get("/recent", optionalAuth, asyncRoute(async (_req: Request, res: Respon
         saleDate: row.sale_date ? String(row.sale_date).slice(0, 10) : "",
         sire: row.sire,
         dam: row.dam,
+        damSire: "",
         foalingYear: row.foaling_year,
         officialCatalogUrl: typeof row.catalog_url === "string" && row.catalog_url.startsWith("https://") ? row.catalog_url : "",
         source: "index",
         identity: row.registered_name ? "exact" : "suggested",
         matchReason: "name",
       }));
+      const hips = [...new Set(recent.map((row) => row.hip).filter(Boolean))];
+      if (!hips.length) return recent;
+      const foundSearch = await supabase.from("auction_catalog_search").select("hip,sale_name,sire,dam,damsire").in("hip", hips).limit(40);
+      const searchRows = foundSearch.data ?? [];
+      return recent.map((row) => {
+        const match = searchRows.find((item) => item.hip === row.hip && (!row.sale || item.sale_name === row.sale) && (!row.sire || item.sire === row.sire) && (!row.dam || item.dam === row.dam));
+        return match?.damsire ? { ...row, damSire: String(match.damsire) } : row;
+      });
     });
     res.set("Cache-Control", "public, max-age=30, stale-while-revalidate=60");
     res.json({ recent });
