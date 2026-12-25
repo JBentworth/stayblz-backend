@@ -7,7 +7,11 @@ import { BillingError, rpc, sendBillingError } from "../lib/billing/errors";
 import { paymentProvider } from "../lib/billing/provider";
 import { canPayOnline, checkPayment, defaultPaymentMethodId, ensureCustomer, hasActivePaymentMethod, payInvoice, purchase, requirePaymentMethodOnFile, savedMethod, subscribe, subscriptionJson, type PaymentAction, type PaymentJson } from "../lib/billing/engine";
 import * as input from "../lib/billing/input";
+import { AUTOPAY_MANDATE_VERSION, listUserBillingConsents, recordUserBillingConsent, revokeUserBillingConsent } from "../lib/billing/consents";
+import { feeRequestMeta, inspectQuoteMethod, quoteInvoiceFee, requireFeeAcceptance, storeFeeAcceptance } from "../lib/billing/feeAcceptance";
+import { consentRequestMeta } from "../lib/paidFeatures";
 import { forgetBeforeAnswer } from "../lib/userCache";
+import ownerAnnaRoutes from "./ownerAnna";
 
 /**
  * Your Billing (signed in): plans, cards and bank accounts, invoices and receipts, bills from stables, autopay.
@@ -29,6 +33,7 @@ router.use((req, res, next) => {
   next();
 });
 
+router.use("/anna", ownerAnnaRoutes);
 const me = (req: Request) => (req as AuthenticatedRequest).user;
 const perUser = (req: Request) => (req as Partial<AuthenticatedRequest>).user?.id ?? null;
 // Card-testing guard: adding cards and paying are limited per person.
@@ -379,6 +384,13 @@ router.get(
 );
 
 router.get(
+  "/consents",
+  handle(async (req, res) => {
+    res.json(await listUserBillingConsents(me(req).id));
+  }),
+);
+
+router.get(
   "/invoices/:id",
   handle(async (req, res) => {
     const invoice = await rpc<{ issuer: string; stableId: string | null; test?: boolean } | null>(supabase, "billing_payer_invoice", { p_invoice: id(req), p_account: me(req).id, p_email: me(req).email ?? "" });
@@ -388,14 +400,44 @@ router.get(
 );
 
 router.post(
+  "/invoices/:id/quote",
+  payLimit,
+  handle(async (req, res) => {
+    const invoice = await rpc<{ id: string; due: number; issuer: string; stableId: string | null } | null>(supabase, "billing_payer_invoice", { p_invoice: id(req), p_account: me(req).id, p_email: me(req).email ?? "" });
+    if (!invoice) throw new BillingError(404, "invoice_not_found", "That bill wasn't found.");
+    const facts = await inspectQuoteMethod({ userId: me(req).id, methodId: req.body?.methodId, paymentMethod: req.body?.paymentMethod, token: req.body?.token, type: req.body?.type });
+    res.json(await quoteInvoiceFee({
+      invoiceId: invoice.id,
+      due: invoice.due,
+      stableId: invoice.stableId,
+      issuer: invoice.issuer,
+      channel: facts.channel,
+      funding: facts.funding,
+      billingState: facts.billingState,
+    }));
+  }),
+);
+
+router.post(
   "/invoices/:id/pay",
   payLimit,
   handle(async (req, res) => {
     const b = req.body ?? {};
-    const invoice = await rpc<{ id: string; status: string } | null>(supabase, "billing_payer_invoice", { p_invoice: id(req), p_account: me(req).id, p_email: me(req).email ?? "" });
+    const invoice = await rpc<{ id: string; status: string; due: number; issuer: string; stableId: string | null } | null>(supabase, "billing_payer_invoice", { p_invoice: id(req), p_account: me(req).id, p_email: me(req).email ?? "" });
     if (!invoice) throw new BillingError(404, "invoice_not_found", "That bill wasn't found.");
     if (!input.isUuid(b.methodId)) throw new BillingError(400, "invalid_input", "Choose a card or bank account.");
     const method = await savedMethod(me(req).id, b.methodId);
+    const facts = await inspectQuoteMethod({ userId: me(req).id, methodId: method.id });
+    const quote = await requireFeeAcceptance({
+      invoiceId: invoice.id,
+      due: invoice.due,
+      stableId: invoice.stableId,
+      issuer: invoice.issuer,
+      channel: method.type === "bank" ? "bank" : "card",
+      funding: facts.funding,
+      billingState: facts.billingState,
+      body: b,
+    });
     const result = await payInvoice({
       invoiceId: invoice.id,
       payerId: me(req).id,
@@ -403,6 +445,16 @@ router.post(
       channel: method.type === "bank" ? "bank" : "card",
       method: { kind: "saved", methodId: method.id },
       key: input.key(b.key),
+    });
+    const meta = feeRequestMeta(req);
+    await storeFeeAcceptance({
+      paymentId: result.payment.id,
+      userId: me(req).id,
+      stableId: invoice.stableId,
+      quote,
+      last4: method.last4,
+      ip: meta.ip,
+      userAgent: meta.userAgent,
     });
     // Paying it yourself also claims the bill for your account (so it shows here even if your email changes).
     await supabase.from("billing_invoices").update({ account_id: me(req).id }).eq("id", invoice.id).is("account_id", null);
@@ -466,13 +518,54 @@ router.put(
   handle(async (req, res) => {
     const b = req.body ?? {};
     if (!input.isUuid(b.stableId) || !input.isUuid(b.methodId)) throw new BillingError(400, "invalid_input", "Choose a stable and a card or bank account.");
-    await savedMethod(me(req).id, b.methodId);
+    const method = await savedMethod(me(req).id, b.methodId);
     const overview = await rpc<{ billers: { stableId: string }[] }>(supabase, "billing_overview", { p_account: me(req).id, p_email: me(req).email ?? "" });
     if (!overview.billers.some((x) => x.stableId === b.stableId)) throw new BillingError(404, "not_found", "Autopay can be set up for stables that have sent you a bill.");
-    const { error } = await supabase.from("billing_autopay").upsert({ account_id: me(req).id, stable_id: b.stableId, method_id: b.methodId, created_at: new Date().toISOString() }, { onConflict: "account_id,stable_id" });
-    if (error) throw error;
-    // Bills from this stable that are already open start paying themselves on their due date.
+    if (b.acceptedMandate !== true) throw new BillingError(400, "mandate_required", "Confirm the autopay mandate before turning autopay on.");
+    const mandateVersion = typeof b.mandateVersion === "string" && b.mandateVersion.trim() ? b.mandateVersion.trim().slice(0, 40) : AUTOPAY_MANDATE_VERSION;
+    if (mandateVersion !== AUTOPAY_MANDATE_VERSION) throw new BillingError(400, "terms_changed", "Review the current autopay mandate and approve it again.");
+    const meta = consentRequestMeta(req);
     const now = new Date().toISOString();
+    const row = {
+      account_id: me(req).id,
+      stable_id: b.stableId,
+      method_id: b.methodId,
+      created_at: now,
+      mandate_version: mandateVersion,
+      accepted_at: now,
+      accepted_ip: meta.ip && meta.ip !== "unknown" ? meta.ip.slice(0, 80) : null,
+      accepted_user_agent: meta.userAgent,
+      surcharge_disclosed: true,
+      revoked_at: null,
+      revoked_by: null,
+    };
+    const { error } = await supabase.from("billing_autopay").upsert(row, { onConflict: "account_id,stable_id" });
+    if (error) {
+      if (/mandate_version|revoked_at|schema cache|does not exist/i.test(String(error.message ?? ""))) {
+        const fallback = await supabase.from("billing_autopay").upsert({ account_id: me(req).id, stable_id: b.stableId, method_id: b.methodId, created_at: now }, { onConflict: "account_id,stable_id" });
+        if (fallback.error) throw fallback.error;
+      } else throw error;
+    }
+    await rpc(supabase, "billing_event", {
+      p_actor: me(req).id,
+      p_account: me(req).id,
+      p_stable: b.stableId,
+      p_invoice: null,
+      p_payment: null,
+      p_event: "autopay.enabled",
+      p_detail: { last4: method.last4, stable_id: b.stableId, actor: me(req).id, ip: meta.ip, mandateVersion },
+    }).catch(() => undefined);
+    await recordUserBillingConsent({
+      userId: me(req).id,
+      stableId: b.stableId,
+      consentKind: "autopay_mandate",
+      termsVersion: mandateVersion,
+      disclosureSummary: `Autopay on for this barn with the card or bank ending ${method.last4}. A credit-card fee of up to 3% may apply.`,
+      paymentMethodLast4: method.last4,
+      ip: meta.ip,
+      userAgent: meta.userAgent,
+    });
+    // Bills from this stable that are already open start paying themselves on their due date.
     const { data: open } = await supabase.from("billing_invoices").select("id,due_on,account_id,auto_collect").eq("stable_id", b.stableId).eq("status", "open").eq("account_id", me(req).id);
     for (const inv of open ?? [])
       if (!inv.auto_collect)
@@ -489,8 +582,35 @@ router.post(
   handle(async (req, res) => {
     const b = req.body ?? {};
     if (!input.isUuid(b.stableId)) throw new BillingError(400, "invalid_input", "Choose a stable.");
-    await supabase.from("billing_autopay").delete().eq("account_id", me(req).id).eq("stable_id", b.stableId);
+    const meta = consentRequestMeta(req);
+    const now = new Date().toISOString();
+    const revoked = await supabase
+      .from("billing_autopay")
+      .update({ revoked_at: now, revoked_by: me(req).id })
+      .eq("account_id", me(req).id)
+      .eq("stable_id", b.stableId)
+      .is("revoked_at", null);
+    if (revoked.error) {
+      if (/revoked_at|schema cache|does not exist/i.test(String(revoked.error.message ?? ""))) {
+        await supabase.from("billing_autopay").delete().eq("account_id", me(req).id).eq("stable_id", b.stableId);
+      } else throw revoked.error;
+    }
     await supabase.from("billing_invoices").update({ auto_collect: false, next_attempt_at: null }).eq("stable_id", b.stableId).eq("account_id", me(req).id).eq("status", "open");
+    await rpc(supabase, "billing_event", {
+      p_actor: me(req).id,
+      p_account: me(req).id,
+      p_stable: b.stableId,
+      p_invoice: null,
+      p_payment: null,
+      p_event: "autopay.revoked",
+      p_detail: { stable_id: b.stableId, actor: me(req).id, ip: meta.ip },
+    }).catch(() => undefined);
+    await revokeUserBillingConsent({
+      userId: me(req).id,
+      consentKind: "autopay_mandate",
+      stableId: b.stableId,
+      revokedBy: me(req).id,
+    });
     res.json({ ok: true });
   }),
 );
