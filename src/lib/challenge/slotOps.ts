@@ -12,6 +12,7 @@ import {
   waveColumnMissing,
 } from "./waves";
 import { readProvidedSireId, readStallionName, resolveEquibaseSireId } from "./sireId";
+import { dropChallengeReads } from "./readCache";
 
 function throwIfMissing(error: { code?: string; message?: string } | null) {
   if (!error) return;
@@ -150,6 +151,7 @@ export async function swapStallionOnSlot(userId: string, slotId: string, body: R
     stallionName,
     actorDisplay: await actorDisplayName(userId),
   });
+  dropChallengeReads();
 
   return {
     slotId: slot.id,
@@ -212,6 +214,7 @@ export async function transferStallionSlot(userId: string, slotId: string, body:
     stallionName: slot.stallion_name,
     actorDisplay: await actorDisplayName(userId),
   });
+  dropChallengeReads();
 
   return {
     slotId: slot.id,

@@ -90,14 +90,14 @@ export async function loadPublicFeeConfig() {
   let foundingClaimed = 0;
   let nextSlot = 1;
   try {
-    foundingClaimed = await claimedFoundingSlotCount(config.foundingWaveSlots);
-    nextSlot = await nextSlotNumber();
+    [foundingClaimed, nextSlot] = await Promise.all([claimedFoundingSlotCount(config.foundingWaveSlots), nextSlotNumber()]);
   } catch (error) {
     if (!(error instanceof ChallengeUnavailable)) throw error;
   }
   const remaining = foundingSlotsRemaining(foundingClaimed, config.foundingWaveSlots);
   return {
     maxStallionSlots: config.foundingWaveSlots,
+    foundingStallionSlots: config.foundingWaveSlots,
     uncappedStallions: true,
     stallionAnnualFee: config.stallionAnnualFee,
     weanlingFee: config.weanlingFee,

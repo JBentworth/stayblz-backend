@@ -140,6 +140,7 @@ test("GET /api/challenge/config returns public fees, splits, and wave schedule",
   const { status, body } = await get("/api/challenge/config");
   assert.equal(status, 200);
   assert.equal(body.maxStallionSlots, 50);
+  assert.equal(body.foundingStallionSlots, 50);
   assert.equal(body.uncappedStallions, true);
   assert.equal(body.founding1Fee, 500);
   assert.equal(body.founding2Fee, 1500);

@@ -74,17 +74,16 @@ export async function claimedFoundingSlotCount(foundingWaveSlots: number): Promi
 
 export async function loadSlotScarcity(breedFilter: ChallengeBreedFilter = "ALL") {
   const config = await loadChallengeConfig();
-  const slots = await loadSlotRows();
-  const { data: waitlist, error: waitError } = await supabase
-    .from("challenge_slot_waitlist")
-    .select("id")
-    .eq("status", "waiting")
-    .limit(1000);
-  throwIfMissing(waitError);
+  const [slots, waitlistResult, nextSlot, foundingClaimed] = await Promise.all([
+    loadSlotRows(),
+    supabase.from("challenge_slot_waitlist").select("id").eq("status", "waiting").limit(1000),
+    nextSlotNumber(),
+    claimedFoundingSlotCount(config.foundingWaveSlots),
+  ]);
+  throwIfMissing(waitlistResult.error);
+  const waitlist = waitlistResult.data;
   const visible = slots.filter((slot) => breedMatches(slot.breed, breedFilter));
   const filled = slots.length;
-  const nextSlot = await nextSlotNumber();
-  const foundingClaimed = await claimedFoundingSlotCount(config.foundingWaveSlots);
   const remaining = foundingSlotsRemaining(foundingClaimed, config.foundingWaveSlots);
   const currentWave = currentWaveForNextSlot(nextSlot, config);
   return {
@@ -143,8 +142,7 @@ export async function addWaitlistEntry(userId: string, stallionName: string, equ
 
 export async function loadStallionPricingQuote(maresBred: number) {
   const config = await loadChallengeConfig();
-  const nextSlot = await nextSlotNumber();
-  const foundingClaimed = await claimedFoundingSlotCount(config.foundingWaveSlots);
+  const [nextSlot, foundingClaimed] = await Promise.all([nextSlotNumber(), claimedFoundingSlotCount(config.foundingWaveSlots)]);
   return {
     ...quoteStallionPrice({
       nextSlotNumber: nextSlot,
