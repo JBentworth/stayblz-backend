@@ -470,6 +470,8 @@ const MIGRATIONS = [
   "202612300005_challenge_breeds.sql",
   // Not applied to production. Uncapped waves, stallion swap, slot transfer, and activity ticker.
   "202612300006_challenge_waves_swaps_activity.sql",
+  // Not applied to production. My Targets status for a watched horse with no value-report row.
+  "202612300007_claim_game_watch_status.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */

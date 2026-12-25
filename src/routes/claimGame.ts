@@ -16,12 +16,14 @@ import {
   filtersFromQuery,
   listReports,
   listWatchlist,
+  claimLookupId,
   loadBoard,
   loadEntriesScan,
   loadProfile,
   loadStatus,
   patchBrief,
   patchWatch,
+  patchWatchPipeline,
   publicStatus,
   publishScout,
   recordConsent,
@@ -249,8 +251,11 @@ router.get(
   asyncRoute(async (req, res) => {
     try {
       const user = me(req as AuthenticatedRequest);
+      const started = Date.now();
       assertUnlocked(await statusFor(user));
-      res.json({ items: await rememberUser(user.id, "claim-watch", () => listWatchlist(user.id)) });
+      const items = await rememberUser(user.id, "claim-watch", () => listWatchlist(user.id));
+      res.set("Server-Timing", `claim-watch;dur=${Date.now() - started}`);
+      res.json({ items });
     } catch (error) {
       if (fail(error, res)) return;
       throw error;
@@ -456,8 +461,9 @@ router.patch(
   "/scout-briefs/:id",
   asyncRoute(async (req, res) => {
     const user = me(req as AuthenticatedRequest);
+    const id = claimLookupId(req.params.id);
     try {
-      const found = await findValueEntryForMember(user.id, req.params.id);
+      const found = await findValueEntryForMember(user.id, id);
       if (!found.missing && found.row) {
         assertUnlocked(await loadStatus(user.id, user));
         const saved = await patchValueAction(user.id, String(found.row.id), (req.body ?? {}) as Record<string, unknown>);
@@ -470,15 +476,33 @@ router.patch(
           return;
         }
         if (saved) {
+          forgetUserPrefix(user.id, "claim-watch");
+          forgetClaimPicks(user.id);
           res.json(saved);
           return;
         }
+      }
+      assertUnlocked(await loadStatus(user.id, user));
+      const watched = await patchWatchPipeline(user.id, id, (req.body ?? {}) as Record<string, unknown>);
+      if (watched && "code" in watched && watched.code === "historical_race") {
+        res.status(409).json(watched);
+        return;
+      }
+      if (watched && "error" in watched && watched.error) {
+        res.status(400).json(watched);
+        return;
+      }
+      if (watched) {
+        forgetUserPrefix(user.id, "claim-watch");
+        forgetClaimPicks(user.id);
+        res.json(watched);
+        return;
       }
     } catch (error) {
       if (fail(error, res)) return;
       throw error;
     }
-    if (!isUuid(req.params.id)) {
+    if (!isUuid(id)) {
       res.status(404).json({ error: "That scout brief is not on file.", code: "scout_brief_not_found" });
       return;
     }
@@ -487,7 +511,7 @@ router.patch(
       return;
     }
     try {
-      const saved = await patchBrief(req.params.id, (req.body ?? {}) as Record<string, unknown>);
+      const saved = await patchBrief(id, (req.body ?? {}) as Record<string, unknown>);
       if (!saved) {
         res.status(404).json({ error: "That scout brief is not on file.", code: "scout_brief_not_found" });
         return;

@@ -182,7 +182,7 @@ Imported horses are listed once, in `valueTiers`. `tiers` still lists upcoming h
 
 ## Acting on a horse
 
-`PATCH /api/claim-game/scout-briefs/<id>` with the entry's `id`. The same route also accepts that horse's watchlist id or horse key.
+`PATCH /api/claim-game/scout-briefs/<id>` with the entry's `id`. The same route also accepts that horse's watchlist id or horse key, including a key whose `|` is still `%7C`. A watched horse with no value-report row stores status on that member's watchlist. The route does not invent a value entry.
 
 ```json
 { "status": "shortlisted", "managerNotes": "Claim if the price holds." }
