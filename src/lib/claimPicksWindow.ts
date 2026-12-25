@@ -10,11 +10,11 @@ export const PICKS_WINDOWS = ["today", "tomorrow", "week"] as const;
 export type PicksWindow = (typeof PICKS_WINDOWS)[number];
 
 export const VALUE_TIER_LABELS = {
-  5: "Rare Standout",
+  5: "Elite Value",
   4: "Strong Value",
   3: "Solid Value",
   2: "Playable",
-  1: "Watchlist",
+  1: "Caution/Watchlist",
 } as const;
 
 export type ValueTier = 1 | 2 | 3 | 4 | 5;

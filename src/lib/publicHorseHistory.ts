@@ -34,6 +34,8 @@ import { horseEarningsFromStored, loadStoredPublicHorseFacts, ratesFromRecord, t
 import { remember } from "./freshCache";
 import { careerFromMergedStarts, lastKnownStartHint, loadPublicHorseProfile, type PublicHorseProfile } from "./publicHorseProfile";
 import { usdCareerPrize } from "./horseProfileSources";
+import { loadStudFeeForSire } from "./claimPickEnrich";
+import { stayblzScoreFromPublicFacts } from "./publicHorseStayblzScore";
 
 export type RaceStatus = "finished" | "entered" | "scratched";
 export type VideoKind = "race_replay" | "race_clip";
@@ -121,6 +123,18 @@ export type PublicHorseHistory = {
   facts?: StoredPublicHorseFacts;
   profile?: PublicHorseProfile | null;
   profileRefreshing?: boolean;
+  stayblzScore?: number;
+  overallScore?: number;
+  overallGrade?: string;
+  scoreTrack?: string;
+  dataConfidence?: string;
+  dataCoveragePct?: number;
+  valueTier?: number;
+  valueTierLabel?: string;
+  valueTierPhrase?: string;
+  scoreBreakdown?: unknown;
+  factorsAvailableCount?: number;
+  factorsTotalCount?: number;
 };
 
 type Row = Record<string, unknown>;
@@ -543,12 +557,13 @@ function parseRecord(value: string | null): CareerStats | null {
 
 async function claimRows(name: string): Promise<Row[]> {
   const key = horseNameKey(name);
+  const columns = "horse_name,record_text,earnings_usd,layoff,race_date,track_name,race_number,jockey,trainer,claiming_price,purse_amount,distance_surface,sex,age,sire,own_black_type_confirmed,own_black_type_text,first_dam,sales_history";
   const keyed = await quiet<Row[]>(() =>
-    supabase.from("claim_game_value_entries").select("horse_name,record_text,earnings_usd,layoff,race_date,track_name,race_number,jockey,trainer,claiming_price,purse_amount,distance_surface").eq("name_key", key).limit(20),
+    supabase.from("claim_game_value_entries").select(columns).eq("name_key", key).limit(20),
   );
   if (keyed) return keyed.filter((row) => fold(String(row.horse_name ?? "")) === fold(name));
   const all = await quiet<Row[]>(() =>
-    supabase.from("claim_game_value_entries").select("horse_name,record_text,earnings_usd,layoff,race_date,track_name,race_number,jockey,trainer,claiming_price,purse_amount,distance_surface").limit(2000),
+    supabase.from("claim_game_value_entries").select(columns).limit(2000),
   );
   return (all ?? []).filter((row) => horseNameKey(String(row.horse_name ?? "")) === key);
 }
@@ -829,7 +844,10 @@ async function loadPublicHorseHistoryUncached(code: "gallops" | "harness", name:
     body.profile = horseProfile;
     body.profileRefreshing = horseProfile.refreshing;
   }
-  if (!pageHistory) return body;
+  if (!pageHistory) {
+    await attachStayblzScore(body, { code, name, claims, horseProfile });
+    return body;
+  }
   if (horseProfile) {
     body.sex = body.sex ?? horsePageSex(horseProfile.sex);
     body.color = body.color || horseProfile.color;
@@ -872,7 +890,95 @@ async function loadPublicHorseHistoryUncached(code: "gallops" | "harness", name:
     race.chart = chartFromHistoryRace(code, name, race);
     race.chartPath = chartPath(code, name, race);
   }
+  await attachStayblzScore(body, { code, name, claims, horseProfile });
   return body;
+}
+
+async function attachStayblzScore(
+  body: PublicHorseHistory,
+  input: { code: "gallops" | "harness"; name: string; claims: Row[]; horseProfile: PublicHorseProfile | null },
+) {
+  const claimHint = input.claims[0] ?? null;
+  const saleRaw = claimHint?.sales_history && typeof claimHint.sales_history === "object"
+    ? (claimHint.sales_history as { maxSalePriceUsd?: unknown; max_sale_price_usd?: unknown })
+    : null;
+  const saleUsd = typeof saleRaw?.maxSalePriceUsd === "number"
+    ? saleRaw.maxSalePriceUsd
+    : typeof saleRaw?.max_sale_price_usd === "number"
+      ? saleRaw.max_sale_price_usd
+      : null;
+  const dam = claimHint?.first_dam && typeof claimHint.first_dam === "object" ? claimHint.first_dam as Row : null;
+  const layoff = claimHint?.layoff && typeof claimHint.layoff === "object" ? claimHint.layoff as Row : null;
+  const studFee = await loadStudFeeForSire(body.sire ?? text(claimHint?.sire) ?? input.horseProfile?.sire ?? null, input.code === "harness").catch(() => null);
+  Object.assign(body, stayblzScoreFromPublicFacts({
+    horseName: input.name,
+    sex: body.sex ?? input.horseProfile?.sex ?? text(claimHint?.sex, 20),
+    age: body.age ?? input.horseProfile?.age ?? int(claimHint?.age),
+    history: body,
+    claim: claimHint ? {
+      stored: true,
+      unavailable: false,
+      horseName: input.name,
+      nameLine: input.name,
+      pedigree: null,
+      sire: body.sire ?? text(claimHint.sire),
+      dam: body.dam ?? null,
+      damSire: body.damSire ?? null,
+      sex: text(claimHint.sex, 20),
+      sexLine: null,
+      breedingFutureCategory: null,
+      breedingFutureLabel: "",
+      gelding: null,
+      age: int(claimHint.age),
+      followPath: null,
+      profilePath: null,
+      updatedAt: null,
+      reportGenerated: null,
+      notChecked: [],
+      entries: [{
+        id: "history",
+        raceDate: day(claimHint.race_date),
+        trackName: text(claimHint.track_name),
+        raceNumber: int(claimHint.race_number),
+        claimingPrice: money(claimHint.claiming_price),
+        tier: null,
+        standout: false,
+        age: int(claimHint.age),
+        ownBlackType: {
+          confirmed: typeof claimHint.own_black_type_confirmed === "boolean" ? claimHint.own_black_type_confirmed : null,
+          text: text(claimHint.own_black_type_text, 500),
+          source: null,
+          status: text(claimHint.own_black_type_text, 500) ?? "Not checked",
+        },
+        firstDamBlackType: {
+          confirmed: typeof dam?.damBlackTypeConfirmed === "boolean" ? dam.damBlackTypeConfirmed as boolean : typeof dam?.dam_black_type_confirmed === "boolean" ? dam.dam_black_type_confirmed as boolean : null,
+          text: text(dam?.damBlackTypeText ?? dam?.dam_black_type_text, 500),
+          damName: text(dam?.damName ?? dam?.dam_name),
+          source: null,
+          status: text(dam?.damBlackTypeText ?? dam?.dam_black_type_text, 500) ?? "Not checked",
+        },
+        record: text(claimHint.record_text, 200),
+        earningsUsd: money(claimHint.earnings_usd),
+        earningsToTag: null,
+        earningsComparedWithTag: null,
+        salesHistory: { salesPq: null, catalogSales: null, maxSalePriceUsd: saleUsd, sources: [], lastCheckedMt: null },
+        saleToTag: null,
+        saleComparedWithTag: null,
+        whyValue: null,
+        riskFlags: [],
+        scratched: false,
+        alsoEligible: false,
+        longLayoff: "Not checked",
+        layoffDays: int(layoff?.daysSinceLastStartForEntry ?? layoff?.days_since_last_start_for_entry ?? layoff?.daysSinceLastStart ?? layoff?.days_since_last_start),
+        lastStartDate: day(layoff?.lastStartDate ?? layoff?.last_start_date),
+        vetsList: { checked: null, onList: null, status: "Not checked", statusNote: null },
+        sources: [],
+        checkedAt: null,
+        notChecked: [],
+      }],
+    } : null,
+    studFee,
+  }));
 }
 
 export async function loadPublicHorseHistory(codeRaw: string, nameRaw: string): Promise<PublicHorseHistory | null> {

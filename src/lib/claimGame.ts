@@ -36,6 +36,9 @@ import { trackTimezone } from "./trackTimezone";
 import { listPostedResults, loadPostedResults } from "./resultsArchive";
 import { readClaimBoardSnapshot, writeClaimBoardSnapshot } from "./claimGameSnapshot";
 import { runAsBackground } from "./dbGate";
+import { attachLocalPickCards, boardNeedsPickCards, enrichClaimPickCards } from "./claimPickEnrich";
+import { attachStoredHorsePhotos } from "./horseVerifiedPhoto";
+import { queueClaimPickPhotoEnrichment } from "./claimPickPhotoEnrich";
 
 /**
  * Stayblz Claim Game. $99/month is Stayblz's own price for this subscription.
@@ -183,6 +186,8 @@ export interface BoardEntry {
   ownStakesPlaced?: boolean | null;
   damStakesWinner?: boolean | null;
   damStakesPlaced?: boolean | null;
+  pickCard?: import("./claimPickScore").ClaimPickCard | null;
+  verifiedPhoto?: import("./horseVerifiedPhoto").ClaimPickPhoto | null;
   firstDamText?: string | null;
   classDrop?: boolean;
   breedingUpside?: boolean;
@@ -2280,7 +2285,7 @@ const REQUIREMENT_FIELDS = new Set([
 function leanBoardEntry(entry: BoardEntry, keepValue: boolean): BoardEntry {
   const next: Row = {};
   for (const [key, value] of Object.entries(entry)) {
-    if (key === "value") continue;
+    if (key === "value" || key === "pickCard" || key === "verifiedPhoto") continue;
     if (REQUIREMENT_FIELDS.has(key)) {
       next[key] = value ?? (key === "matchReasons" ? [] : null);
       continue;
@@ -2621,10 +2626,21 @@ export function restoreClaimBoardSnapshot() {
   const snapshot = readClaimBoardSnapshot();
   if (!snapshot) return false;
   if (snapshot.today !== today || snapshot.through !== through) return false;
+  const entries = snapshot.entries as BoardEntry[];
+  if (boardNeedsPickCards(entries)) {
+    attachLocalPickCards(entries);
+    void runAsBackground(() => enrichClaimPickCards(entries)).catch(() => undefined);
+  }
+  if (entries.some((entry) => entry.verifiedPhoto === undefined)) {
+    void runAsBackground(async () => {
+      await attachStoredHorsePhotos(entries);
+      queueClaimPickPhotoEnrichment(entries);
+    }).catch(() => undefined);
+  }
   boardCache.set(cacheKey, {
     at: 0,
     generation: snapshot.generation,
-    entries: snapshot.entries as BoardEntry[],
+    entries,
     reportOnly: snapshot.reportOnly === true,
   });
   return true;
@@ -3275,6 +3291,9 @@ async function buildSharedBoard(
   await fillMissingBlackTypeText(all);
   await new Promise<void>((resolve) => setImmediate(resolve));
   settleBoardEntries(all);
+  await enrichClaimPickCards(all);
+  await attachStoredHorsePhotos(all);
+  queueClaimPickPhotoEnrichment(all);
   return { at: Date.now(), generation: valueCacheGeneration(), entries: all, reportOnly: imported.reportOnly };
 }
 

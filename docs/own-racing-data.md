@@ -36,7 +36,7 @@ These were checked and are not collected: equibase.com (terms ban scrapers), the
 
 ## Search and stats
 
-`GET /search`, `GET /older`, `GET /jockey/:name`, `GET /trainer/:name`, `GET /runner/:id`, and `GET /track-bias/:track` read Stayblz's stored results first. A jockey or trainer total, a runner's career, and a track's barrier bias are counted only from stored final positions. A field the stored races do not have stays null or empty: trial form, running style, class profile, and spells are not invented. `bestCondition` and `worstCondition` are set only when a stored track condition exists. The answer is `saved: true`, `stale: false`, `source: "stayblz"`.
+`GET /search`, `GET /older`, `GET /jockey/:name`, `GET /trainer/:name`, `GET /runner/:id`, and `GET /track-bias/:track` read Stayblz's stored results first, including final starts in `results_archive_races`. A jockey or trainer total, a runner's career, and a track's barrier bias are counted only from stored final positions. The same start is counted once when it is already in the catalog, the race history, a published card, or the results archive. A field the stored races do not have stays null or empty: trial form, running style, class profile, and spells are not invented. `bestCondition` and `worstCondition` are set only when a stored track condition exists. The answer is `saved: true`, `stale: false`, `source: "stayblz"`.
 
 If Stayblz has no stored match, a FormFav stats body already archived is used. FormFav is called live only when both are missing. `/older` does not call FormFav when the race history or the stored profiles already have a match.
 

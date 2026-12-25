@@ -18,6 +18,7 @@
     "stallions:sync": "npm run build && node scripts/stallion-directory-sync.cjs",
     "dev": "tsx watch src/index.ts",
     "build": "tsc",
+    "typecheck": "tsc --noEmit",
     "start": "node dist/index.js",
     "post-update": "npm run build && node scripts/post-update.cjs",
     "r2:check": "npm run build && node scripts/r2-check.cjs",
