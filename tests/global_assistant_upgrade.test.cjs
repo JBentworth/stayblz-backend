@@ -568,6 +568,76 @@ test("Show my horses still lists inventory and summarizes repeated Pending rows"
   assert.deepEqual(listed.data.chips, []);
 });
 
+test("add-horse breed follow-up keeps Test Runner in Supreme Q Racing and returns a confirm card", async () => {
+  const first = await call("/api/ai/assistant/chat", {
+    method: "POST",
+    body: { message: "Add a horse named Test Runner to my stable", route: "/inventory" },
+  });
+  assert.equal(first.status, 200, JSON.stringify(first.data));
+  assert.equal(first.data.pendingAction, null);
+  assert.ok(Array.isArray(first.data.choices));
+  assert.equal(first.data.choices.length, 2);
+  const picked = first.data.choices.find((row) => row.label === "Supreme Q Racing");
+  assert.ok(picked);
+  assert.match(picked.prompt, /Test Runner/);
+  assert.match(picked.prompt, /Supreme Q Racing/);
+
+  const second = await call("/api/ai/assistant/chat", {
+    method: "POST",
+    body: {
+      message: "Add a horse named Test Runner to my stable in Supreme Q Racing",
+      route: "/inventory",
+      threadId: first.data.threadId,
+    },
+  });
+  assert.equal(second.status, 200, JSON.stringify(second.data));
+  assert.equal(second.data.pendingAction, null);
+  assert.match(second.data.reply, /What breed is Test Runner\?/);
+  assert.match(second.data.reply, /Supreme Q Racing/);
+  assert.doesNotMatch(second.data.reply, /Horse Added/i);
+
+  const third = await call("/api/ai/assistant/chat", {
+    method: "POST",
+    body: {
+      message: "Thoroughbred",
+      route: "/inventory",
+      threadId: second.data.threadId || first.data.threadId,
+    },
+  });
+  assert.equal(third.status, 200, JSON.stringify(third.data));
+  assert.ok(third.data.pendingAction, JSON.stringify(third.data));
+  assert.equal(third.data.pendingAction.kind, "add_stable_horse");
+  assert.match(third.data.pendingAction.summary, /Test Runner/);
+  assert.match(third.data.pendingAction.summary, /Thoroughbred/);
+  assert.match(third.data.pendingAction.summary, /Supreme Q Racing/);
+  assert.equal(third.data.facts.customerAction.kind, "add_stable_horse");
+  assert.equal(third.data.facts.customerAction.stableId, stableA);
+  assert.equal(third.data.facts.customerAction.payload.horseName, "Test Runner");
+  assert.equal(third.data.facts.customerAction.payload.breed, "Thoroughbred");
+  assert.doesNotMatch(third.data.reply, /Horse Added/i);
+  assert.doesNotMatch(third.data.reply, /## Horse Added/);
+  const barnHorses = await db.query("select inventory from member_horses where stable_id=$1", [stableA]);
+  assert.equal(barnHorses.rows.some((row) => row.inventory.horseName === "Test Runner"), false);
+});
+
+test("model replies cannot claim a horse or invoice write without a confirm card", () => {
+  assert.match(prompt.GLOBAL_ASSISTANT_SYSTEM, /never say Horse Added, Invoice Created, or Done/i);
+  assert.match(prompt.GLOBAL_ASSISTANT_SPOKEN_SYSTEM, /pendingAction card/);
+  const cleaned = prompt.sanitizeAssistantReply(
+    "## Horse Added to Supreme Q Racing\n\nOpen Inventory and add Test Runner yourself.",
+    "Thoroughbred",
+    {
+      firstName: "Ann",
+      horses: [],
+      stallions: [],
+      page: { route: "/inventory", title: "Inventory", heading: null, horseId: null, stallionId: null, horseName: null },
+    },
+  );
+  assert.doesNotMatch(cleaned, /Horse Added/i);
+  assert.match(cleaned, /Confirm card/);
+  assert.match(cleaned, /nothing was added or created/i);
+});
+
 test("two simultaneous confirms of the same card add the horse only once", async () => {
   const add = await call("/api/ai/assistant/chat", {
     method: "POST",

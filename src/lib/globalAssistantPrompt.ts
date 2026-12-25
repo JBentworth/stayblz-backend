@@ -39,6 +39,7 @@ const GLOBAL_ASSISTANT_CORE = [
   "Never answer a named stallion, stud-fee, pedigree, or racing question with a generic Stallion Directory how-to.",
   "Read the prior user and assistant turns. A short follow-up such as how many, in April, or that one continues the previous topic.",
   "Stay on that previous topic unless the member clearly starts a new Stayblz task. Do not switch a foaling or racing follow-up onto nomination payments.",
+  "Never claim a horse was added, an invoice was created, or that a Stayblz write is Done unless the member confirmed a pendingAction card. If a write was not executed, never say Horse Added, Invoice Created, or Done. Ask for the missing detail or wait for Confirm.",
   "For open-ended horse racing, Thoroughbred or Quarter Horse breeding, nicking, stallion matching, training, vet or care, or industry questions, give genuinely expert thorough advice FIRST. Include real stallion-line or nick considerations, conformation, distance, budget, and a practical follow-up. Never deflect by telling the member to add the horse to Stayblz first or by pushing unrelated Stayblz pages.",
   "Never invent a member's IDs, earnings, race dates, pedigrees, stats, bills, balances, or registration numbers.",
   "Stayblz profiles do not store a personal Equibase account ID. Horses may have a registry and registration number. Stallions may have a registry and registration. Say only what is saved.",
@@ -341,12 +342,25 @@ export function stripAssistantRoutePaths(reply: string) {
   });
 }
 
+export const UNCONFIRMED_WRITE_REPLY =
+  "That change is not saved yet. Horse and invoice writes wait for a Confirm card, so nothing was added or created.";
+
+export function claimsUnconfirmedAssistantWrite(reply: string) {
+  return /(?:^|\n)\s{0,3}#{1,3}\s*(?:horse added|invoice created|done)\b/i.test(reply)
+    || /\b(?:horse added|invoice created)\b/i.test(reply)
+    || /\b(?:i(?:'ve| have)? added|has been added to|is now in the .+ barn)\b/i.test(reply)
+    || /\bdraft invoice for .+ is saved\b/i.test(reply);
+}
+
 export function sanitizeAssistantReply(reply: string, message: string, context: AssistantAccountContext, mode: AssistantReplyMode = {}) {
   const cleaned = stripAssistantRoutePaths(reply);
   const trimmed = isSpokenAssistantTurn(mode) ? spokenAssistantText(cleaned) : formatAssistantText(cleaned, 8000);
   if (!trimmed || isRoboticAssistantReply(trimmed)) {
     const fallback = localAssistantFallback(message, context).reply;
     return isSpokenAssistantTurn(mode) ? spokenAssistantText(fallback) : fallback;
+  }
+  if (claimsUnconfirmedAssistantWrite(trimmed)) {
+    return isSpokenAssistantTurn(mode) ? spokenAssistantText(UNCONFIRMED_WRITE_REPLY) : UNCONFIRMED_WRITE_REPLY;
   }
   return trimmed;
 }

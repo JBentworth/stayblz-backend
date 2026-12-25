@@ -18,6 +18,7 @@ import {
   confirmCustomerAction,
   customerActionPayload,
   isAdviceOrOpenAsk,
+  isCustomerActionSlotFollowUp,
   runCustomerActionTurn,
 } from "./globalAssistantActions";
 import {
@@ -1026,6 +1027,7 @@ export async function runGlobalChat(input: {
     message,
   });
   const followUp = history.length > 0 && isAssistantFollowUp(spoken);
+  const slotFollowUp = isCustomerActionSlotFollowUp(history, spoken) || isCustomerActionSlotFollowUp(history, message);
   const threadReady = ensureThread(input.user.id, input.threadId ?? null, route, ready);
   const page = pageForRoute(route);
 
@@ -1137,12 +1139,13 @@ export async function runGlobalChat(input: {
       facts = { pendingReminder: { title, dueAt: due.toISOString() } };
       unanswered = false;
     }
-  } else if (!followUp && !attachments.length) {
+  } else if ((!followUp || slotFollowUp) && !attachments.length) {
     const action = await runCustomerActionTurn({
       user: input.user,
       message,
       spoken,
       stableId: member?.stableId ?? input.stableId ?? null,
+      history,
     });
     if (action) {
       reply = action.reply;

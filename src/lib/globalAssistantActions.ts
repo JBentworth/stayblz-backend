@@ -211,10 +211,126 @@ function amountCentsFrom(message: string) {
 }
 
 function breedFrom(message: string) {
-  if (/\bquarter horse\b/i.test(message)) return "Quarter Horse";
-  if (/\bthoroughbred\b/i.test(message)) return "Thoroughbred";
-  const match = message.match(/\b(?:breed(?: is)?|a)\s+(Quarter Horse|Thoroughbred|Paint|Appaloosa)\b/i);
+  const hay = text(message, 200);
+  if (/\bquarter horses?\b/i.test(hay) || /\bqh\b/i.test(hay)) return "Quarter Horse";
+  if (/\bthoroughbreds?\b/i.test(hay) || /\btb\b/i.test(hay)) return "Thoroughbred";
+  const match = hay.match(/\b(?:breed(?: is)?|a)\s+(Quarter Horse|Thoroughbred|Paint|Appaloosa)\b/i);
   return match?.[1] ?? "";
+}
+
+type ActionHistoryTurn = { role: string; content?: string; body?: string };
+
+function historyContent(turn: ActionHistoryTurn) {
+  return text(turn.content ?? turn.body ?? "", 4000);
+}
+
+function priorActionTurns(history: ActionHistoryTurn[] | undefined) {
+  if (!history?.length) return null;
+  let lastUser = "";
+  let lastAssistant = "";
+  for (const turn of history) {
+    const content = historyContent(turn);
+    if (!content) continue;
+    if (turn.role === "assistant") lastAssistant = content;
+    else if (turn.role === "user") lastUser = content;
+  }
+  if (!lastAssistant) return null;
+  return { lastUser, lastAssistant };
+}
+
+function isFreshCustomerAction(message: string) {
+  return isAddStableHorse(message) || isRegisterHorse(message) || isBillClient(message)
+    || isListHorses(message) || isListClients(message) || isListInvoices(message) || isListReminders(message);
+}
+
+function shortSlotAnswer(message: string) {
+  const value = text(message, 200);
+  return !!value && value.length <= 80 && !isFreshCustomerAction(value);
+}
+
+function horseNameAnswer(message: string) {
+  const stripped = text(message, 80)
+    .replace(/^(?:it's|it is|named|called|the horse is)\s+/i, "")
+    .replace(/[?.!,]+$/g, "")
+    .trim();
+  const name = cleanName(stripped);
+  if (!name || name.split(" ").length > 6) return "";
+  if (/^(yes|no|ok|okay|thanks|thank you|please)$/i.test(name)) return "";
+  return name;
+}
+
+function amountAnswerCents(message: string) {
+  const direct = amountCentsFrom(message);
+  if (direct) return direct;
+  const bare = text(message, 40).match(/^\$?\s*(\d{1,7}(?:\.\d{1,2})?)\s*$/);
+  if (!bare) return null;
+  return amountCentsFrom(`$${bare[1]}`);
+}
+
+/** Rebuild the original customer action when the member answers a missing-slot question. */
+export function continueCustomerActionMessage(message: string, history?: ActionHistoryTurn[]) {
+  const prior = priorActionTurns(history);
+  if (!prior || !shortSlotAnswer(message)) return null;
+  const current = text(message, 200);
+
+  const breedAsk = prior.lastAssistant.match(/What breed is ([^?]+)\?/i);
+  if (breedAsk) {
+    const breed = breedFrom(current);
+    if (!breed) return null;
+    if (prior.lastUser && (isAddStableHorse(prior.lastUser) || isRegisterHorse(prior.lastUser))) {
+      return `${prior.lastUser} ${breed}`;
+    }
+    const horseName = text(breedAsk[1], 80);
+    if (/register/i.test(prior.lastAssistant)) return `Register a horse named ${horseName} as a ${breed}`;
+    const barn = prior.lastAssistant.match(/add the horse to ([^.]+)\./i)?.[1]?.trim();
+    return barn
+      ? `Add a horse named ${horseName} to my stable in ${barn} as a ${breed}`
+      : `Add a horse named ${horseName} to my stable as a ${breed}`;
+  }
+
+  if (/\bwhat(?:'s| is) the horse's name\?/i.test(prior.lastAssistant)) {
+    const name = horseNameAnswer(current);
+    if (!name) return null;
+    const breed = breedFrom(current);
+    if (/register/i.test(prior.lastAssistant) || (prior.lastUser && isRegisterHorse(prior.lastUser))) {
+      return breed ? `Register a horse named ${name} as a ${breed}` : `Register a horse named ${name}`;
+    }
+    const barn = prior.lastAssistant.match(/I'll add it to ([^.]+) after you confirm/i)?.[1]?.trim()
+      || (prior.lastUser ? prior.lastUser.match(/\bin\s+(.+)$/i)?.[1]?.trim() : "");
+    const named = barn
+      ? `Add a horse named ${name} to my stable in ${barn}`
+      : `Add a horse named ${name} to my stable`;
+    return breed ? `${named} as a ${breed}` : named;
+  }
+
+  if (/more than one barn/i.test(prior.lastAssistant) || /tap the barn/i.test(prior.lastAssistant)) {
+    if (!prior.lastUser || !isFreshCustomerAction(prior.lastUser)) return null;
+    if (new RegExp(`\\bin\\s+${current.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*$`, "i").test(prior.lastUser)) {
+      return prior.lastUser;
+    }
+    return `${prior.lastUser} in ${current}`;
+  }
+
+  if (/which .+ client should i bill\?/i.test(prior.lastAssistant)) {
+    const client = horseNameAnswer(current) || cleanName(current);
+    if (!client) return null;
+    const amount = amountCentsFrom(prior.lastUser) ?? amountAnswerCents(current);
+    return amount ? `Bill my client ${client} $${(amount / 100).toFixed(2)}` : `Bill my client ${client}`;
+  }
+
+  const amountAsk = prior.lastAssistant.match(/How much should I put on the draft invoice for ([^?]+)\?/i);
+  if (amountAsk) {
+    const amount = amountAnswerCents(current);
+    const client = text(amountAsk[1], 80);
+    if (!amount || !client) return null;
+    return `Bill my client ${client} $${(amount / 100).toFixed(amount % 100 === 0 ? 0 : 2)}`;
+  }
+
+  return null;
+}
+
+export function isCustomerActionSlotFollowUp(history: ActionHistoryTurn[] | undefined, message: string) {
+  return !!continueCustomerActionMessage(message, history);
 }
 
 function money(cents: number) {
@@ -407,9 +523,12 @@ export async function runCustomerActionTurn(input: {
   message: string;
   spoken: string;
   stableId: string | null;
+  history?: ActionHistoryTurn[];
 }): Promise<CustomerActionTurn | null> {
-  const message = input.spoken || input.message;
-  if (/\b(how do i|how can i|how to|where do i|what is|what's|whats|explain)\b/i.test(message)) return null;
+  const continued = continueCustomerActionMessage(input.spoken || input.message, input.history)
+    || continueCustomerActionMessage(input.message, input.history);
+  const message = continued || input.spoken || input.message;
+  if (!continued && /\b(how do i|how can i|how to|where do i|what is|what's|whats|explain)\b/i.test(message)) return null;
 
   if (isListHorses(message)) {
     const horses = await listOwnerHorses(input.user.id);
