@@ -28,7 +28,7 @@ import {
   saveProfile,
 } from "../lib/claimGame";
 import { findValueEntryForMember, importValueReport, patchValueAction } from "../lib/claimGameValue";
-import { forgetClaimPicks, loadClaimPicks, picksLimit } from "../lib/claimPicks";
+import { forgetClaimPicks, loadClaimPicks, parsePicksWindow, picksLimit } from "../lib/claimPicks";
 import { loadPreferences, rulesFromQuery, saveScoutRules } from "../lib/claimGameScoutRules";
 import { gatherClaimValues } from "../lib/claimValueGather";
 import { forgetUserPrefix, rememberUser } from "../lib/userCache";
@@ -125,6 +125,11 @@ router.get(
         res.status(400).json({ error: "Limit has to be from 1 to 20.", code: "limit_invalid" });
         return;
       }
+      const window = parsePicksWindow(req.query.window);
+      if (window == null) {
+        res.status(400).json({ error: "Window has to be today, tomorrow, or week.", code: "window_invalid" });
+        return;
+      }
       const started = Date.now();
       const override = rulesFromQuery(req.query as Record<string, unknown>);
       if (override && "error" in override) {
@@ -132,7 +137,7 @@ router.get(
         return;
       }
       const statusPending = statusFor(user);
-      const picksPending = loadClaimPicks(user.id, limit, override).then(
+      const picksPending = loadClaimPicks(user.id, limit, override, window).then(
         (body) => ({ ok: true as const, body }),
         (error: unknown) => ({ ok: false as const, error }),
       );
