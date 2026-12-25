@@ -17,7 +17,8 @@ import {
   listKnowledge,
   listReminders,
   patchReminder,
-  proactiveAssistant,
+  forgetAssistantProactive,
+  loadProactiveAssistant,
   reviewKnowledge,
   runGlobalChat,
   saveFeedback,
@@ -46,16 +47,16 @@ router.post(
   asyncRoute(async (req, res) => {
     try {
       const threadId = typeof req.body?.threadId === "string" && isUuid(req.body.threadId) ? req.body.threadId : null;
-      res.json(
-        await runGlobalChat({
-          user: me(req),
-          message: typeof req.body?.message === "string" ? req.body.message : "",
-          route: req.body?.route,
-          threadId,
-          pageContext: req.body?.pageContext,
-          stableId: stableOf(req),
-        }),
-      );
+      const turn = await runGlobalChat({
+        user: me(req),
+        message: typeof req.body?.message === "string" ? req.body.message : "",
+        route: req.body?.route,
+        threadId,
+        pageContext: req.body?.pageContext,
+        stableId: stableOf(req),
+      });
+      if (turn.reminder) forgetAssistantProactive(me(req).id);
+      res.json(turn);
     } catch (error) {
       fail(res, error);
     }
@@ -66,7 +67,10 @@ router.get(
   "/proactive",
   asyncRoute(async (req, res) => {
     try {
-      res.json(await proactiveAssistant(me(req), stableOf(req)));
+      const started = Date.now();
+      const body = await loadProactiveAssistant(me(req), stableOf(req));
+      res.set("Server-Timing", `assistant-proactive;dur=${Date.now() - started}`);
+      res.json(body);
     } catch (error) {
       fail(res, error);
     }
@@ -90,6 +94,7 @@ router.post(
   asyncRoute(async (req, res) => {
     try {
       const saved = await createReminder(me(req).id, (req.body ?? {}) as Record<string, unknown>);
+      forgetAssistantProactive(me(req).id);
       res.status(saved.migrationPending ? 200 : 201).json(saved);
     } catch (error) {
       fail(res, error);
@@ -106,7 +111,9 @@ router.patch(
         res.status(404).json({ error: "That reminder wasn't found.", code: "not_found" });
         return;
       }
-      res.json(await patchReminder(me(req).id, req.params.id, (req.body ?? {}) as Record<string, unknown>));
+      const saved = await patchReminder(me(req).id, req.params.id, (req.body ?? {}) as Record<string, unknown>);
+      forgetAssistantProactive(me(req).id);
+      res.json(saved);
     } catch (error) {
       fail(res, error);
     }
@@ -122,7 +129,9 @@ router.delete(
         res.status(404).json({ error: "That reminder wasn't found.", code: "not_found" });
         return;
       }
-      res.json(await deleteReminder(me(req).id, req.params.id));
+      const saved = await deleteReminder(me(req).id, req.params.id);
+      forgetAssistantProactive(me(req).id);
+      res.json(saved);
     } catch (error) {
       fail(res, error);
     }
