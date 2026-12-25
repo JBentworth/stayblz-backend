@@ -2,6 +2,7 @@ import { supabase } from "../supabase";
 import { schemaMissing } from "../schemaGap";
 import { ChallengeUnavailable, loadChallengeConfig } from "./config";
 import { loadPublicFeeConfig } from "./catalog";
+import { dropChallengeReads } from "./readCache";
 import { waveColumnMissing } from "./waves";
 
 function throwIfMissing(error: { code?: string; message?: string } | null) {
@@ -93,6 +94,7 @@ export async function updateChallengeAdminConfig(body: Record<string, unknown>) 
     }
   }
 
+  dropChallengeReads();
   await loadChallengeConfig();
   return loadPublicFeeConfig();
 }

@@ -141,6 +141,7 @@ export function resetAssistantSchemaCache() {
 
 export function forgetAssistantProactive(userId: string) {
   forgetUserPrefix(userId, "assistant-proactive");
+  forgetUserPrefix(userId, "assistant-reminders");
 }
 
 function schemaKnownMissing() {
@@ -346,7 +347,7 @@ async function createReminderRow(userId: string, input: {
   return { reminder: reminderFrom(saved.data as Row), migrationPending: false };
 }
 
-export async function listReminders(userId: string) {
+async function listRemindersUncached(userId: string) {
   if (schemaKnownMissing()) {
     return { reminders: [] as AssistantReminder[], migrationPending: true };
   }
@@ -362,6 +363,10 @@ export async function listReminders(userId: string) {
   }
   rememberSchema(true);
   return { reminders: ((data ?? []) as Row[]).map(reminderFrom), migrationPending: false };
+}
+
+export async function listReminders(userId: string) {
+  return rememberUser(userId, "assistant-reminders", () => listRemindersUncached(userId));
 }
 
 export async function createReminder(userId: string, body: Record<string, unknown>) {

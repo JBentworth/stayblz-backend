@@ -1087,8 +1087,8 @@ export async function stayblzHorseCount() {
   if (horseCountCache && Date.now() - horseCountCache.at < HORSE_COUNT_MS && process.env.NODE_ENV !== "test") {
     return horseCountCache.value;
   }
-  const rows = await quiet<Row[]>(() => supabase.from("stayblz_horses").select("id").limit(1000));
-  const value = rows ? rows.length : null;
+  const counted = await quietRead<Row[]>(() => supabase.from("stayblz_horses").select("id").limit(1000));
+  const value = counted.failed || counted.data == null ? null : counted.data.length;
   if (process.env.NODE_ENV !== "test") horseCountCache = { at: Date.now(), value };
   return value;
 }
