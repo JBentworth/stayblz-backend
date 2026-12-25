@@ -464,6 +464,8 @@ const MIGRATIONS = [
   "202612300003_challenge_ownership_compliance.sql",
   // Not applied to production. 50-stallion cap, native e-sign, and W-9 payout gate.
   "202612300004_challenge_esign_w9.sql",
+  // Not applied to production. Global self-learning Stayblz AI assistant.
+  "202612300005_global_assistant.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */

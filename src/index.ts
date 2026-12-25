@@ -31,6 +31,7 @@ import { startCatalogWarm } from './lib/catalogWarm';
 import { startClaimBoardWarm } from './lib/claimGame';
 import { startClaimPedigreeEnrich } from './lib/claimPedigreeEnrich';
 import { startRaceBriefingScoring } from './lib/stayblzAiOutcomes';
+import { startGlobalAssistantLearning } from './lib/globalAssistantLearn';
 import { startHipAnalysisPrewarm } from './lib/hipAnalysisPrewarm';
 import { startHorseCareerPrefetch } from './lib/horseCareerPrefetch';
 import { startChallengeSchedule } from './lib/challenge/sync';
@@ -100,6 +101,7 @@ app.listen(port, '0.0.0.0', () => {
   if (startCatalogWarm()) console.log('Public catalog warm-up on.');
   if (startClaimPedigreeEnrich()) console.log('Claim Game pedigree enricher on.');
   if (startRaceBriefingScoring()) console.log('Stayblz AI race briefing scoring on.');
+  if (startGlobalAssistantLearning()) console.log('Stayblz AI global assistant learning on (daily).');
   if (startHipAnalysisPrewarm()) console.log('Keeneland January hip analysis cache warm on.');
   if (startHorseCareerPrefetch()) console.log('Horse career prefetch on.');
   if (startChallengeSchedule()) console.log('Challenge standings refresh on (Stayblz race results).');

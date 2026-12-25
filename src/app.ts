@@ -74,6 +74,7 @@ import shortlistWorkbookRoutes, { auctionShortlistRoutes } from "./routes/shortl
 import claimGameRoutes from "./routes/claimGame";
 import challengeRoutes from "./routes/challenge";
 import stayblzAiRoutes from "./routes/stayblzAi";
+import globalAssistantRoutes from "./routes/globalAssistant";
 import hipAiPaywallRoutes from "./routes/hipAiPaywall";
 import horsePublicFactsRoutes from "./routes/horsePublicFacts";
 import horseAiFillRoutes from "./routes/horseAiFill";
@@ -303,6 +304,8 @@ app.use("/api/challenge", challengeRoutes);
 // Hip payment routes sit in front of Stayblz AI so GET /api/ai/hip-analysis/payment-method
 // is not read as a job id by /hip-analysis/:jobId.
 app.use("/api", hipAiPaywallRoutes);
+// Global assistant sits in front of Stayblz AI so /assistant/* is not read as a workflow name.
+app.use("/api/ai/assistant", globalAssistantRoutes);
 app.use("/api/ai", stayblzAiRoutes);
 app.use("/api/auctions", auctionShortlistRoutes);
 app.use("/api/search", catalogSearchRoutes);
