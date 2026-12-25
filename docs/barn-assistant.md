@@ -8,7 +8,7 @@ The website panel lives on `/workspace/billing`. Keys stay on the API. Nothing i
 
 The owner types or speaks. The API plans one intent, reads only that stable's billing rows, and answers. A send, a new invoice batch, a promise, or a schedule change comes back as a confirm card. The write runs only after `POST /api/workspace/billing/assistant/actions/:id/confirm`. Confirm claims the card first (`pending` → `in_progress`) so a second tap cannot send or bill twice. A failed run is stored as `failed`.
 
-Reads such as "who owes me money?" do not need a card.
+Reads such as "who owes me money?" do not need a card. A billing or setup-status question is answered even while the barn setup walkthrough is in progress, and that question is never saved as a horse name.
 
 An approved monthly schedule is a standing rule. On the chosen day the job only stages a confirm card. Charges, draft invoices, and any send run only after the owner confirms that card for this run. Saving the schedule does not send invoices by itself. Say the amount, such as `$800`, when you ask Anna to bill on the 1st.
 
