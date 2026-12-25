@@ -3,7 +3,8 @@ const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
-const { filesFor, assertFiles, assertChecks, APPLY, ROLLBACK, TABLES } = require("../scripts/apply-challenge-sql.cjs");
+const { filesFor, assertFiles, assertChecks, APPLY, ROLLBACK, TABLES, COLUMNS, SERVICE_GRANTS, CHECK_SQL, run } = require("../scripts/apply-challenge-sql.cjs");
+const { statementsOf } = require("../scripts/apply-claim-game-sql.cjs");
 
 const dir = path.join(__dirname, "..", "migrations");
 
@@ -28,12 +29,37 @@ test("apply runs the Challenge migrations in order, and rollback runs the down f
   assert.throws(() => assertFiles("apply", filesFor("rollback").map((name) => path.join(dir, name))), /001/);
 });
 
+function applyRows(overrides = {}) {
+  return [
+    ...TABLES.map((detail) => ({ item: "table", detail })),
+    ...COLUMNS.map((detail) => ({ item: "column", detail })),
+    { item: "rls", detail: "challenge_activity_events" },
+    ...SERVICE_GRANTS.map((detail) => ({ item: "service_grant", detail })),
+    ...(overrides.extra || []),
+  ];
+}
+
 test("schema checks require the Challenge tables after apply and none after rollback", () => {
-  const tables = TABLES.map((table_name) => ({ table_name }));
-  assertChecks("apply", tables);
+  const rows = applyRows();
+  assertChecks("apply", rows);
   assertChecks("rollback", []);
   assert.throws(() => assertChecks("apply", []), /Challenge tables/);
-  assert.throws(() => assertChecks("rollback", tables), /gone/);
+  assert.throws(() => assertChecks("apply", rows.filter((row) => row.item !== "column")), /breed, wave, and split columns/);
+  assert.throws(() => assertChecks("apply", rows.filter((row) => row.item !== "rls")), /RLS/);
+  assert.throws(() => assertChecks("apply", rows.concat([{ item: "browser_grant", detail: "anon:SELECT" }])), /browser roles/);
+  assert.throws(() => assertChecks("apply", rows.concat([{ item: "policy", detail: "open=anon" }])), /service_role only/);
+  assertChecks("apply", rows.concat([{ item: "policy", detail: "service_only=service_role" }]));
+  assert.throws(() => assertChecks("rollback", rows), /gone/);
+  assert.match(CHECK_SQL, /challenge_stallion_slots/);
+  assert.match(CHECK_SQL, /challenge_nominations/);
+  assert.match(CHECK_SQL, /breed/);
+  assert.match(CHECK_SQL, /founding_wave_fee/);
+  assert.match(CHECK_SQL, /purse_pool_split/);
+  assert.match(CHECK_SQL, /admin_reserve_split/);
+  assert.match(CHECK_SQL, /challenge_activity_events/);
+  assert.match(CHECK_SQL, /relrowsecurity/);
+  assert.match(CHECK_SQL, /service_role/);
+  assert.match(CHECK_SQL, /pg_policies/);
 });
 
 test("the Challenge apply workflow is manual and does not run on push", () => {
@@ -56,9 +82,61 @@ test("the Challenge apply workflow is manual and does not run on push", () => {
   assert.match(text, /202612300002_supreme_q_challenge_payments\.down\.sql/);
   assert.match(text, /202612300001_supreme_q_challenge\.down\.sql/);
   assert.match(text, /sxeienenawvnysnrtgyd/);
+  assert.match(text, /breed on challenge_stallion_slots/);
+  assert.match(text, /challenge_activity_events has RLS enabled with service_role-only access/);
   assert.match(text, /The runner should refuse to start without DATABASE_URL/);
   assert.equal(text.includes("echo \"$url\""), false);
   assert.equal(text.includes("echo \"$DATABASE_URL\""), false);
   assert.equal(text.includes("echo \"$SUPABASE_URL\""), false);
   assert.equal(text.includes("pm2"), false);
+});
+
+test("Challenge migrations 0001-0006 apply twice, including after 0001-0004 are already present", async () => {
+  const { PGlite } = require("@electric-sql/pglite");
+  const db = new PGlite();
+  await db.exec(
+    "create table public.accounts(id uuid primary key);" +
+      "create table public.owner_horses(id uuid primary key);" +
+      "create role anon; create role authenticated; create role service_role bypassrls;",
+  );
+  const client = {
+    async query(sql) {
+      const text = String(sql).replace(/^\uFEFF/, "").trim();
+      if (/^select\b/i.test(text)) return db.query(text);
+      await db.exec(sql);
+      return { rows: [] };
+    },
+  };
+  const files = APPLY.map((name) => path.join(dir, name));
+  try {
+    for (const name of APPLY.slice(0, 4)) {
+      for (const statement of statementsOf(fs.readFileSync(path.join(dir, name), "utf8"))) {
+        await client.query(statement);
+      }
+    }
+    const first = await run("apply", files, client, () => {});
+    assertChecks("apply", first);
+    const second = await run("apply", files, client, () => {});
+    assertChecks("apply", second);
+    const breed = await db.query(
+      "select table_name, column_name from information_schema.columns where table_schema='public' and column_name='breed' and table_name in ('challenge_stallion_slots','challenge_nominations') order by table_name",
+    );
+    assert.deepEqual(
+      breed.rows.map((row) => row.table_name),
+      ["challenge_nominations", "challenge_stallion_slots"],
+    );
+    const waves = await db.query(
+      "select column_name from information_schema.columns where table_schema='public' and table_name='challenge_config' and column_name in ('founding_wave_fee','open_wave_fee','purse_pool_split','admin_reserve_split') order by column_name",
+    );
+    assert.deepEqual(
+      waves.rows.map((row) => row.column_name),
+      ["admin_reserve_split", "founding_wave_fee", "open_wave_fee", "purse_pool_split"],
+    );
+    const activity = await db.query(
+      "select c.relrowsecurity from pg_class c join pg_namespace n on n.oid=c.relnamespace where n.nspname='public' and c.relname='challenge_activity_events'",
+    );
+    assert.equal(activity.rows[0] && activity.rows[0].relrowsecurity, true);
+  } finally {
+    await db.close();
+  }
 });
