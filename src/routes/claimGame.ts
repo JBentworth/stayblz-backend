@@ -28,7 +28,7 @@ import {
   saveProfile,
 } from "../lib/claimGame";
 import { findValueEntryForMember, importValueReport, patchValueAction } from "../lib/claimGameValue";
-import { loadClaimPicks, picksLimit } from "../lib/claimPicks";
+import { forgetClaimPicks, loadClaimPicks, parsePicksWindow, picksLimit } from "../lib/claimPicks";
 import { loadPreferences, rulesFromQuery, saveScoutRules } from "../lib/claimGameScoutRules";
 import { gatherClaimValues } from "../lib/claimValueGather";
 import { forgetUserPrefix, rememberUser } from "../lib/userCache";
@@ -106,6 +106,7 @@ router.put(
         res.status(400).json(saved);
         return;
       }
+      forgetClaimPicks(user.id);
       res.json({ rules: saved.rules, defaults: saved.defaults, saved: saved.saved });
     } catch (error) {
       if (fail(error, res)) return;
@@ -124,14 +125,26 @@ router.get(
         res.status(400).json({ error: "Limit has to be from 1 to 20.", code: "limit_invalid" });
         return;
       }
+      const window = parsePicksWindow(req.query.window);
+      if (window == null) {
+        res.status(400).json({ error: "Window has to be today, tomorrow, or week.", code: "window_invalid" });
+        return;
+      }
       const started = Date.now();
-      assertUnlocked(await statusFor(user));
       const override = rulesFromQuery(req.query as Record<string, unknown>);
       if (override && "error" in override) {
         res.status(400).json(override);
         return;
       }
-      const body = await loadClaimPicks(user.id, limit, override);
+      const statusPending = statusFor(user);
+      const picksPending = loadClaimPicks(user.id, limit, override, window).then(
+        (body) => ({ ok: true as const, body }),
+        (error: unknown) => ({ ok: false as const, error }),
+      );
+      assertUnlocked(await statusPending);
+      const picks = await picksPending;
+      if (!picks.ok) throw picks.error;
+      const body = picks.body;
       const elapsed = Date.now() - started;
       res.setHeader("Server-Timing", `claim-picks;dur=${elapsed}`);
       res.json(body);
@@ -222,8 +235,8 @@ router.get(
   asyncRoute(async (req, res) => {
     try {
       const user = me(req as AuthenticatedRequest);
-      assertUnlocked(await loadStatus(user.id, user));
-      res.json({ items: await listWatchlist(user.id) });
+      assertUnlocked(await statusFor(user));
+      res.json({ items: await rememberUser(user.id, "claim-watch", () => listWatchlist(user.id)) });
     } catch (error) {
       if (fail(error, res)) return;
       throw error;
@@ -251,6 +264,8 @@ router.post(
         res.status(status).json(saved);
         return;
       }
+      forgetUserPrefix(user.id, "claim-watch");
+      forgetClaimPicks(user.id);
       res.status("updated" in saved || "deleted" in saved ? 200 : 201).json(saved);
     } catch (error) {
       if (fail(error, res)) return;
@@ -278,6 +293,8 @@ router.patch(
         res.status(400).json(saved);
         return;
       }
+      forgetUserPrefix(user.id, "claim-watch");
+      forgetClaimPicks(user.id);
       res.json(saved);
     } catch (error) {
       if (fail(error, res)) return;
@@ -297,6 +314,8 @@ router.delete(
         res.status(404).json({ error: "That watchlist item is not on your account.", code: "watchlist_not_found" });
         return;
       }
+      forgetUserPrefix(user.id, "claim-watch");
+      forgetClaimPicks(user.id);
       res.json({ deleted: true });
     } catch (error) {
       if (fail(error, res)) return;

@@ -58,6 +58,27 @@ async function unreadNow(userId: string) {
   return data;
 }
 
+async function markDelivered(userId: string) {
+  try {
+    const { data: marked } = await supabase.rpc("chat_mark_delivered", { p_user: userId });
+    if (Number(marked ?? 0) > 0) deliveredTo(userId);
+  } catch {
+    // Delivery marks can wait. The unread answer still has to return.
+  }
+}
+
+async function unreadCounts(userId: string, fresh: boolean) {
+  try {
+    return (fresh
+      ? await unreadNow(userId)
+      : await rememberUser(userId, "unread", () => unreadNow(userId))) as Record<string, unknown>;
+  } catch {
+    // A busy database used to 503 this poll. The site proxy then showed 502 on pages such as Inventory.
+    // Keep the last good counts so the badge request still answers 200.
+    return peekUser<Record<string, unknown>>(userId, "unread") ?? { personal: 0, requests: 0, team: 0 };
+  }
+}
+
 /**
  * Menu badge: unread personal chats, message requests, and unread team chats.
  * With `?since=<time from the previous answer>` it also lists the newest unread message per chat that arrived
@@ -86,34 +107,39 @@ router.get(
       touch(me, presence);
     }
     const uv = personVersion(me);
+    const started = Date.now();
+    const since = req.query.since;
+    const dashboard = !live.waitMs && typeof since !== "string";
+    // Dashboard badge: a saved count answers at once. Delivery marks still run, without holding the response.
+    if (dashboard) {
+      const kept = peekUser<Record<string, unknown>>(me, "unread");
+      if (kept) {
+        void markDelivered(me);
+        res.set("Server-Timing", `messages-unread;dur=${Date.now() - started}`);
+        return res.json(kept);
+      }
+    }
     // This poll also marks new messages as "Delivered" to this person (writes only when something is new),
     // and lets the senders' open chats show it.
-    try {
-      const { data: marked } = await supabase.rpc("chat_mark_delivered", { p_user: me });
-      if (Number(marked ?? 0) > 0) deliveredTo(me);
-    } catch {
-      // Delivery marks can wait. The unread answer still has to return.
+    const delivered = markDelivered(me);
+    if (typeof since !== "string") {
+      const [, data] = await Promise.all([delivered, unreadCounts(me, !!live.waitMs)]);
+      res.set("Server-Timing", `messages-unread;dur=${Date.now() - started}`);
+      return res.json(data);
     }
-    let data: Record<string, unknown>;
-    try {
-      data = live.waitMs
-        ? await unreadNow(me)
-        : await rememberUser(me, "unread", () => unreadNow(me));
-    } catch {
-      // A busy database used to 503 this poll. The site proxy then showed 502 on pages such as Inventory.
-      // Keep the last good counts so the badge request still answers 200.
-      const kept = peekUser<Record<string, unknown>>(me, "unread");
-      data = kept ?? { personal: 0, requests: 0, team: 0 };
-    }
-    const since = req.query.since;
-    if (typeof since !== "string") return res.json(data);
     const now = new Date().toISOString();
-    if (!ISO.test(since) || !Number.isFinite(Date.parse(since))) return res.json({ ...data, incoming: [], now, uv });
+    if (!ISO.test(since) || !Number.isFinite(Date.parse(since))) {
+      const [, data] = await Promise.all([delivered, unreadCounts(me, !!live.waitMs)]);
+      res.set("Server-Timing", `messages-unread;dur=${Date.now() - started}`);
+      return res.json({ ...data, incoming: [], now, uv });
+    }
     // A few seconds of overlap so a clock difference between this server and the database never drops a message;
     // the browser ignores ones it already showed.
     const overlap = new Date(Date.parse(since) - 5_000).toISOString();
     try {
-      const [incoming, alerts] = await Promise.all([
+      const [, data, incoming, alerts] = await Promise.all([
+        delivered,
+        unreadCounts(me, !!live.waitMs),
         supabase.rpc("chat_incoming", { p_user: user(req).id, p_since: overlap }),
         // Everything new for the bell and on-screen alerts: messages, mentions, replies, reactions, requests, friends.
         // racing=1: this app also shows racing alerts (entries, results, scratches, workouts you follow).
@@ -126,6 +152,7 @@ router.get(
           p_all: req.query.all === "1",
         }),
       ]);
+      res.set("Server-Timing", `messages-unread;dur=${Date.now() - started}`);
       res.json({
         ...data,
         incoming: incoming.error ? [] : (incoming.data ?? []),
@@ -135,6 +162,8 @@ router.get(
         uv,
       });
     } catch {
+      const data = await unreadCounts(me, !!live.waitMs);
+      res.set("Server-Timing", `messages-unread;dur=${Date.now() - started}`);
       res.json({ ...data, incoming: [], alerts: [], alertsUnread: null, now, uv });
     }
   }),

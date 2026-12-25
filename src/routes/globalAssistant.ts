@@ -1,0 +1,224 @@
+/**
+ * Global Stayblz AI assistant. Signed-in beta routes. Free during beta:
+ * no payment-method check and no billing_unavailable gate.
+ * Mounted at /api/ai/assistant before the Stayblz AI workflow router.
+ */
+import { Router, type Request, type Response } from "express";
+import { requireAuth, requireRole, type AuthenticatedRequest } from "../middleware/auth";
+import { asyncRoute } from "../middleware/asyncRoute";
+import { authLimit } from "../middleware/authLimits";
+import { isUuid, readOptionalStableId } from "../middleware/stable";
+import { BillingError, billingErrorJson } from "../lib/billing/errors";
+import {
+  cancelGlobalAnnaAction,
+  confirmGlobalAnnaAction,
+  createReminder,
+  deleteReminder,
+  listKnowledge,
+  listReminders,
+  patchReminder,
+  forgetAssistantProactive,
+  loadProactiveAssistant,
+  reviewKnowledge,
+  runGlobalChat,
+  saveFeedback,
+} from "../lib/globalAssistant";
+
+const router = Router();
+router.use(requireAuth);
+
+const me = (req: Request) => (req as AuthenticatedRequest).user;
+const chatLimit = authLimit("global-assistant-chat", 60, 10 * 60_000, (req) => me(req)?.id ?? null);
+const writeLimit = authLimit("global-assistant-write", 40, 10 * 60_000, (req) => me(req)?.id ?? null);
+
+function fail(res: Response, error: unknown) {
+  if (error instanceof BillingError) return res.status(error.status).json(billingErrorJson(error));
+  console.error("[global-assistant] request failed");
+  return res.status(503).json({ error: "Stayblz assistant isn't ready yet.", code: "assistant_unavailable" });
+}
+
+function stableOf(req: Request) {
+  return readOptionalStableId(req);
+}
+
+router.post(
+  "/chat",
+  chatLimit,
+  asyncRoute(async (req, res) => {
+    try {
+      const threadId = typeof req.body?.threadId === "string" && isUuid(req.body.threadId) ? req.body.threadId : null;
+      const turn = await runGlobalChat({
+        user: me(req),
+        message: typeof req.body?.message === "string" ? req.body.message : "",
+        route: req.body?.route,
+        threadId,
+        pageContext: req.body?.pageContext,
+        stableId: stableOf(req),
+      });
+      if (turn.reminder) forgetAssistantProactive(me(req).id);
+      res.json(turn);
+    } catch (error) {
+      fail(res, error);
+    }
+  }),
+);
+
+router.get(
+  "/proactive",
+  asyncRoute(async (req, res) => {
+    try {
+      const started = Date.now();
+      const body = await loadProactiveAssistant(me(req), stableOf(req));
+      res.set("Server-Timing", `assistant-proactive;dur=${Date.now() - started}`);
+      res.json(body);
+    } catch (error) {
+      fail(res, error);
+    }
+  }),
+);
+
+router.get(
+  "/reminders",
+  asyncRoute(async (req, res) => {
+    try {
+      res.json(await listReminders(me(req).id));
+    } catch (error) {
+      fail(res, error);
+    }
+  }),
+);
+
+router.post(
+  "/reminders",
+  writeLimit,
+  asyncRoute(async (req, res) => {
+    try {
+      const saved = await createReminder(me(req).id, (req.body ?? {}) as Record<string, unknown>);
+      forgetAssistantProactive(me(req).id);
+      res.status(saved.migrationPending ? 200 : 201).json(saved);
+    } catch (error) {
+      fail(res, error);
+    }
+  }),
+);
+
+router.patch(
+  "/reminders/:id",
+  writeLimit,
+  asyncRoute(async (req, res) => {
+    try {
+      if (!isUuid(req.params.id)) {
+        res.status(404).json({ error: "That reminder wasn't found.", code: "not_found" });
+        return;
+      }
+      const saved = await patchReminder(me(req).id, req.params.id, (req.body ?? {}) as Record<string, unknown>);
+      forgetAssistantProactive(me(req).id);
+      res.json(saved);
+    } catch (error) {
+      fail(res, error);
+    }
+  }),
+);
+
+router.delete(
+  "/reminders/:id",
+  writeLimit,
+  asyncRoute(async (req, res) => {
+    try {
+      if (!isUuid(req.params.id)) {
+        res.status(404).json({ error: "That reminder wasn't found.", code: "not_found" });
+        return;
+      }
+      const saved = await deleteReminder(me(req).id, req.params.id);
+      forgetAssistantProactive(me(req).id);
+      res.json(saved);
+    } catch (error) {
+      fail(res, error);
+    }
+  }),
+);
+
+router.post(
+  "/feedback",
+  writeLimit,
+  asyncRoute(async (req, res) => {
+    try {
+      res.json(await saveFeedback(me(req), (req.body ?? {}) as Record<string, unknown>));
+    } catch (error) {
+      fail(res, error);
+    }
+  }),
+);
+
+router.post(
+  "/actions/:id/confirm",
+  chatLimit,
+  asyncRoute(async (req, res) => {
+    try {
+      if (!isUuid(req.params.id)) {
+        res.status(404).json({ error: "That confirm card wasn't found.", code: "not_found" });
+        return;
+      }
+      const stableId = stableOf(req);
+      if (!stableId) {
+        res.status(403).json({ error: "Choose a stable you belong to.", code: "stable_required" });
+        return;
+      }
+      const meta = { ip: req.ip ?? null, userAgent: req.get("user-agent") ?? null };
+      res.json(await confirmGlobalAnnaAction(me(req), stableId, req.params.id, meta));
+    } catch (error) {
+      fail(res, error);
+    }
+  }),
+);
+
+router.post(
+  "/actions/:id/cancel",
+  asyncRoute(async (req, res) => {
+    try {
+      if (!isUuid(req.params.id)) {
+        res.status(404).json({ error: "That confirm card wasn't found.", code: "not_found" });
+        return;
+      }
+      const stableId = stableOf(req);
+      if (!stableId) {
+        res.status(403).json({ error: "Choose a stable you belong to.", code: "stable_required" });
+        return;
+      }
+      res.json(await cancelGlobalAnnaAction(me(req), stableId, req.params.id));
+    } catch (error) {
+      fail(res, error);
+    }
+  }),
+);
+
+router.get(
+  "/admin/knowledge",
+  requireRole("admin"),
+  asyncRoute(async (req, res) => {
+    try {
+      const status = typeof req.query.status === "string" ? req.query.status : "draft";
+      res.json(await listKnowledge(status));
+    } catch (error) {
+      fail(res, error);
+    }
+  }),
+);
+
+router.patch(
+  "/admin/knowledge/:id",
+  requireRole("admin"),
+  asyncRoute(async (req, res) => {
+    try {
+      if (!isUuid(req.params.id)) {
+        res.status(404).json({ error: "That knowledge entry wasn't found.", code: "not_found" });
+        return;
+      }
+      res.json(await reviewKnowledge(me(req).id, req.params.id, (req.body ?? {}) as Record<string, unknown>));
+    } catch (error) {
+      fail(res, error);
+    }
+  }),
+);
+
+export default router;

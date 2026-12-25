@@ -21,7 +21,8 @@
     "start": "node dist/index.js",
     "post-update": "npm run build && node scripts/post-update.cjs",
     "r2:check": "npm run build && node scripts/r2-check.cjs",
-    "push:keys": "node scripts/push-keys.cjs"
+    "push:keys": "node scripts/push-keys.cjs",
+    "challenge:seed": "node scripts/challenge-seed.cjs"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.12.0",

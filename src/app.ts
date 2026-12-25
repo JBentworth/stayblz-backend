@@ -54,6 +54,7 @@ import { formFavFailure, raceDataState, settleRaceData } from "./lib/formFav";
 import billingRoutes from "./routes/billing";
 import billingWebhookRoutes from "./routes/billingWebhook";
 import stableBillingRoutes from "./routes/stableBilling";
+import { quickbooksCallback } from "./routes/quickbooksImport";
 import featureConsentRoutes from "./routes/featureConsents";
 import bankLinkRoutes, { plaidWebhookRouter } from "./routes/bankLink";
 import smsWebhookRoutes from "./routes/smsWebhook";
@@ -71,7 +72,9 @@ import teamTaskRoutes from "./routes/teamTasks";
 import auctionPublicRoutes, { auctionAdminRouter, communitySalesHistory, horseCatalogPages, horseSalesHistory, stallionSalesHistory } from "./routes/auction";
 import shortlistWorkbookRoutes, { auctionShortlistRoutes } from "./routes/shortlistWorkbooks";
 import claimGameRoutes from "./routes/claimGame";
+import challengeRoutes from "./routes/challenge";
 import stayblzAiRoutes from "./routes/stayblzAi";
+import globalAssistantRoutes from "./routes/globalAssistant";
 import hipAiPaywallRoutes from "./routes/hipAiPaywall";
 import horsePublicFactsRoutes from "./routes/horsePublicFacts";
 import horseAiFillRoutes from "./routes/horseAiFill";
@@ -86,6 +89,7 @@ import alertRoutes, { alertAdminRoutes } from "./routes/alerts";
 import { directCallRefused } from "./lib/clientAddress";
 import { relayState } from "./lib/paddock";
 import { measureRequests, serverSpeed } from "./lib/serverLoad";
+import { markHttpRequest } from "./lib/dbGate";
 import { breedingAgentQueue } from "./routes/breedingReports";
 
 export const app = express();
@@ -141,6 +145,8 @@ app.use("/api", (req, res, next) =>
 );
 // Timings only, for the Status page's speed check (lib/serverLoad.ts).
 app.use(measureRequests);
+// Live requests keep the full PostgREST cap; background jobs share a smaller slice.
+app.use(markHttpRequest);
 // Request bodies stay small. The admin endpoints that need more room (Update posts, race-card imports and
 // racing data-feed files) read their body inside their routes, only after sign-in and the admin check,
 // so nobody can make the server read a large body anonymously.
@@ -172,6 +178,7 @@ app.use((req, res, next) => {
   if (req.path === "/api/plaid/webhook") return next();
   if (req.path === "/api/sms/webhook") return next();
   if (req.path === "/api/ai/hip-analysis/webhook") return next();
+  if (req.path === "/api/challenge/webhook") return next();
   if (req.path === "/api/alerts/sms/inbound") return next();
   smallJson(req, res, next);
 });
@@ -296,9 +303,12 @@ app.use("/api/auth", authRoutes);
 app.use("/api/auction", auctionPublicRoutes);
 app.use("/api/shortlist-workbooks", shortlistWorkbookRoutes);
 app.use("/api/claim-game", claimGameRoutes);
+app.use("/api/challenge", challengeRoutes);
 // Hip payment routes sit in front of Stayblz AI so GET /api/ai/hip-analysis/payment-method
 // is not read as a job id by /hip-analysis/:jobId.
 app.use("/api", hipAiPaywallRoutes);
+// Global assistant sits in front of Stayblz AI so /assistant/* is not read as a workflow name.
+app.use("/api/ai/assistant", globalAssistantRoutes);
 app.use("/api/ai", stayblzAiRoutes);
 app.use("/api/auctions", auctionShortlistRoutes);
 app.use("/api/search", catalogSearchRoutes);
@@ -343,6 +353,8 @@ app.use("/api/billing/webhook", billingWebhookRoutes);
 app.use("/api/billing", billingRoutes);
 app.use("/api/workspace/billing/bank", requireAuth, requireStable, bankLinkRoutes);
 app.use("/api/workspace/billing/feature-consents", requireAuth, requireStable, featureConsentRoutes);
+// Intuit redirects the browser here without X-Stayblz-Stable. The signed-in user and the one-time state carry the barn.
+app.get("/api/workspace/billing/quickbooks/callback", requireAuth, quickbooksCallback);
 app.use("/api/workspace/billing", requireAuth, requireStable, stableBillingRoutes);
 app.use("/api/plaid/webhook", plaidWebhookRouter);
 app.use("/api/sms", smsWebhookRoutes);

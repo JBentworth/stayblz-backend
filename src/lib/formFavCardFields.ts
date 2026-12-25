@@ -1,5 +1,7 @@
 import { supabase } from "./supabase";
-import { schemaMissing, warnOnce } from "./schemaGap";
+import { warnOnce } from "./schemaGap";
+import { publishedRacingIndex } from "./formFavSaved";
+import { canonicalTrack } from "./trackNames";
 
 /**
  * Extra race-card fields the website can show. FormFav's race form does not publish them.
@@ -94,26 +96,28 @@ export async function attachStoredCardFields<T extends CardBody>(
   if (!("surface" in body.form)) body.form.surface = null;
   if (where.country !== "us" && where.country !== "ca") return body;
   try {
-    const days = await supabase.from("racing_days").select("id,track_id").eq("race_date", where.date).eq("status", "published").limit(80);
-    if (days.error || !days.data?.length) {
-      if (days.error && !schemaMissing(days.error)) warnOnce("formfav-card-fields", "[formfav] stored card fields could not be read.");
-      return body;
-    }
-    const trackIds = [...new Set(days.data.map((row) => String(row.track_id)))];
-    const tracks = await supabase.from("racing_tracks").select("id,name,code,country").in("id", trackIds).limit(80);
-    if (tracks.error || !tracks.data) return body;
+    const index = await publishedRacingIndex(where.date);
+    if (!index?.days.length) return body;
+    const days = { data: index.days };
+    const tracks = { data: index.tracks };
     const want = new Set([foldTrack(where.track), foldTrack(String(body.form.track ?? ""))].filter(Boolean));
+    const wantKeys = new Set(
+      [canonicalTrack(where.track)?.key, canonicalTrack(String(body.form.track ?? ""))?.key].filter((key): key is string => !!key),
+    );
     const matchedTracks = tracks.data.filter((track) => {
       const country = String(track.country ?? "").toUpperCase();
       if (country && country !== where.country.toUpperCase()) return false;
       const name = foldTrack(String(track.name ?? ""));
       const code = foldTrack(String(track.code ?? ""));
-      return want.has(name) || (code.length >= 4 && want.has(code));
+      if (want.has(name) || (code.length >= 3 && want.has(code))) return true;
+      const nameKey = canonicalTrack(String(track.name ?? ""))?.key ?? "";
+      const codeKey = canonicalTrack(String(track.code ?? ""))?.key ?? "";
+      return wantKeys.has(nameKey) || wantKeys.has(codeKey);
     });
     if (matchedTracks.length !== 1) return body;
     const day = days.data.find((row) => String(row.track_id) === String(matchedTracks[0].id));
     if (!day) return body;
-    const races = await supabase.from("racing_races").select("id,surface").eq("day_id", day.id).eq("race_number", where.race).limit(2);
+    const races = await supabase.from("racing_races").select("id,surface").eq("day_id", String(day.id)).eq("race_number", where.race).limit(2);
     if (races.error || races.data?.length !== 1) return body;
     const race = races.data[0];
     const storedRunners = await supabase.from("racing_runners").select("horse_id,owner_id,morning_line").eq("race_id", race.id).limit(40);
