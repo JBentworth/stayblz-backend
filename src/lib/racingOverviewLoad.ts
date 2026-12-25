@@ -1,11 +1,11 @@
 /**
- * Public racing overview from table reads. The older path called racing_section
- * seven times; horses, jockeys and trainers each rescanned every official runner
- * through racing_leaders. This loader reads published days once, then builds the
- * same eight sections the landing page already expects.
+ * Public racing overview from table reads. Cards, results, and stakes come from
+ * published days. Leaders stay in Postgres (`racing_leaders`) so this process
+ * does not pull every official runner onto the Node thread.
  */
 import { publicNote } from "./publicNotes";
 import { fetchAll, fetchInChunksAll, supabase } from "./pageQuery";
+import { yieldLoop } from "./yieldLoop";
 
 type Row = Record<string, unknown>;
 
@@ -102,9 +102,8 @@ export async function loadRacingOverviewFast() {
   const resultRaces = [...official].sort((a, b) => raceOrder(a, b, dayById, trackById, -1)).slice(0, 30);
   const stakeRaces = [...stakes].sort((a, b) => raceOrder(a, b, dayById, trackById, 1)).slice(0, 30);
   const neededRaceIds = [...new Set([...cardRaces, ...resultRaces, ...stakeRaces].map((race) => text(race.id)))];
-  const officialIds = official.map((race) => text(race.id));
 
-  const [cardRunners, officialRunners, workouts] = await Promise.all([
+  const [cardRunners, workouts, leaders] = await Promise.all([
     neededRaceIds.length
       ? fetchInChunksAll<Row>(neededRaceIds, (chunk) =>
           supabase
@@ -113,15 +112,8 @@ export async function loadRacingOverviewFast() {
             .in("race_id", chunk),
         )
       : Promise.resolve([] as Row[]),
-    officialIds.length
-      ? fetchInChunksAll<Row>(officialIds, (chunk) =>
-          supabase
-            .from("racing_runners")
-            .select("race_id,horse_id,jockey_id,trainer_id,scratched,finish_position,earnings")
-            .in("race_id", chunk),
-        )
-      : Promise.resolve([] as Row[]),
     loadWorkouts(now),
+    loadLeaders(),
   ]);
 
   const runnersByRace = groupBy(cardRunners, (row) => text(row.race_id));
@@ -129,27 +121,12 @@ export async function loadRacingOverviewFast() {
   const peopleIds = [
     ...new Set(cardRunners.flatMap((row) => [text(row.jockey_id), text(row.trainer_id)]).filter(Boolean)),
   ];
-  const leaderHorseIds = [...new Set(officialRunners.filter((row) => !row.scratched).map((row) => text(row.horse_id)).filter(Boolean))];
-  const leaderPeopleIds = [
-    ...new Set(
-      officialRunners
-        .filter((row) => !row.scratched)
-        .flatMap((row) => [text(row.jockey_id), text(row.trainer_id)])
-        .filter(Boolean),
-    ),
-  ];
-  const [horses, people, leaderHorses, leaderPeople] = await Promise.all([
+  const [horses, people] = await Promise.all([
     horseIds.length ? fetchInChunksAll<Row>(horseIds, (chunk) => supabase.from("racing_horses").select("id,name,breed").in("id", chunk)) : Promise.resolve([] as Row[]),
     peopleIds.length ? fetchInChunksAll<Row>(peopleIds, (chunk) => supabase.from("racing_people").select("id,name").in("id", chunk)) : Promise.resolve([] as Row[]),
-    leaderHorseIds.length
-      ? fetchInChunksAll<Row>(leaderHorseIds, (chunk) => supabase.from("racing_horses").select("id,name").in("id", chunk))
-      : Promise.resolve([] as Row[]),
-    leaderPeopleIds.length
-      ? fetchInChunksAll<Row>(leaderPeopleIds, (chunk) => supabase.from("racing_people").select("id,name").in("id", chunk))
-      : Promise.resolve([] as Row[]),
   ]);
-  const horseById = new Map([...horses, ...leaderHorses].map((row) => [text(row.id), row]));
-  const personById = new Map([...people, ...leaderPeople].map((row) => [text(row.id), text(row.name)]));
+  const horseById = new Map(horses.map((row) => [text(row.id), row]));
+  const personById = new Map(people.map((row) => [text(row.id), text(row.name)]));
 
   const racecards = cardRaces.map((race) => {
     const day = dayById.get(text(race.day_id))!;
@@ -216,7 +193,7 @@ export async function loadRacingOverviewFast() {
     });
   });
 
-  const leaders = rankLeaders(officialRunners, horseById, personById);
+  await yieldLoop();
   return {
     sections: {
       racecards,
@@ -260,16 +237,37 @@ async function loadNotes() {
     .filter(Boolean);
 }
 
+async function loadLeaders() {
+  const read = async (role: "horse" | "jockey" | "trainer", horsesKind: boolean) => {
+    const { data, error } = await supabase.rpc("racing_leaders", { p_role: role, p_year: null, p_breed: null, p_limit: 30 });
+    if (error) throw error;
+    const rows = Array.isArray(data) ? (data as Row[]) : [];
+    return rows
+      .map((row) =>
+        stripNulls({
+          id: text(row.id),
+          name: text(row.name),
+          starts: num(row.starts),
+          wins: num(row.wins),
+          detail: horsesKind ? `Earnings ${earningsLabel(row.earnings)}` : `Win rate ${Math.round(num(row.winPct) || (num(row.starts) ? (100 * num(row.wins)) / num(row.starts) : 0))}%`,
+        }),
+      )
+      .filter((row) => row.name);
+  };
+  const [horses, jockeys, trainers] = await Promise.all([read("horse", true), read("jockey", false), read("trainer", false)]);
+  return { horses, jockeys, trainers };
+}
+
 async function loadWorkouts(now: string) {
-  const rows = await fetchAll<Row>(() =>
-    supabase
-      .from("racing_workouts")
-      .select("id,horse_id,track_id,work_date,time_seconds,distance_value,distance_unit,note,rank,rank_of,status,published_at")
-      .eq("status", "published")
-      .lte("published_at", now)
-      .order("work_date", { ascending: false }),
-  );
-  const top = rows.slice(0, 30);
+  const { data, error } = await supabase
+    .from("racing_workouts")
+    .select("id,horse_id,track_id,work_date,time_seconds,distance_value,distance_unit,note,rank,rank_of,status,published_at")
+    .eq("status", "published")
+    .lte("published_at", now)
+    .order("work_date", { ascending: false })
+    .limit(30);
+  if (error) throw error;
+  const top = (data ?? []) as Row[];
   const horseIds = [...new Set(top.map((row) => text(row.horse_id)))];
   const trackIds = [...new Set(top.map((row) => text(row.track_id)))];
   const [horses, tracks] = await Promise.all([
@@ -317,50 +315,3 @@ function groupBy(rows: Row[], keyOf: (row: Row) => string) {
   return map;
 }
 
-function rankLeaders(runners: Row[], horses: Map<string, Row>, people: Map<string, string>) {
-  const horsesAgg = new Map<string, { starts: number; wins: number; places: number; shows: number; earnings: number }>();
-  const jockeysAgg = new Map<string, { starts: number; wins: number; places: number; shows: number; earnings: number }>();
-  const trainersAgg = new Map<string, { starts: number; wins: number; places: number; shows: number; earnings: number }>();
-  const bump = (map: Map<string, { starts: number; wins: number; places: number; shows: number; earnings: number }>, id: string, finish: number, earnings: number) => {
-    if (!id) return;
-    const row = map.get(id) ?? { starts: 0, wins: 0, places: 0, shows: 0, earnings: 0 };
-    row.starts += 1;
-    if (finish === 1) row.wins += 1;
-    if (finish === 2) row.places += 1;
-    if (finish === 3) row.shows += 1;
-    row.earnings += earnings;
-    map.set(id, row);
-  };
-  for (const runner of runners) {
-    if (runner.scratched) continue;
-    const finish = Number(runner.finish_position) || 0;
-    const earnings = num(runner.earnings);
-    bump(horsesAgg, text(runner.horse_id), finish, earnings);
-    bump(jockeysAgg, text(runner.jockey_id), finish, earnings);
-    bump(trainersAgg, text(runner.trainer_id), finish, earnings);
-  }
-  const present = (
-    map: Map<string, { starts: number; wins: number; places: number; shows: number; earnings: number }>,
-    nameOf: (id: string) => string,
-    horsesKind: boolean,
-  ) =>
-    [...map.entries()]
-      .map(([id, row]) => ({ id, name: nameOf(id), ...row }))
-      .filter((row) => row.name)
-      .sort((a, b) => b.wins - a.wins || b.earnings - a.earnings || b.places - a.places || b.shows - a.shows || compareText(a.name, b.name))
-      .slice(0, 30)
-      .map((row) =>
-        stripNulls({
-          id: row.id,
-          name: row.name,
-          starts: row.starts,
-          wins: row.wins,
-          detail: horsesKind ? `Earnings ${earningsLabel(row.earnings)}` : `Win rate ${Math.round((100 * row.wins) / row.starts)}%`,
-        }),
-      );
-  return {
-    horses: present(horsesAgg, (id) => text(horses.get(id)?.name), true),
-    jockeys: present(jockeysAgg, (id) => people.get(id) ?? "", false),
-    trainers: present(trainersAgg, (id) => people.get(id) ?? "", false),
-  };
-}

@@ -3,8 +3,10 @@
  * walk `.range()` until a short page arrives.
  */
 import { supabase } from "./supabase";
+import { yieldLoop } from "./yieldLoop";
 
 const PAGE = 1000;
+const MAX_PAGES = 40;
 
 type QueryError = { code?: string; message?: string } | null;
 
@@ -14,12 +16,14 @@ export async function fetchAll<T extends Record<string, unknown>>(
   },
 ): Promise<T[]> {
   const rows: T[] = [];
-  for (let from = 0; ; from += PAGE) {
+  for (let pageNo = 0; pageNo < MAX_PAGES; pageNo++) {
+    const from = pageNo * PAGE;
     const { data, error } = await build().range(from, from + PAGE - 1);
     if (error) throw error;
     const page = data ?? [];
     rows.push(...page);
     if (page.length < PAGE) break;
+    await yieldLoop();
   }
   return rows;
 }
@@ -51,6 +55,7 @@ export async function fetchInChunksAll<T extends Record<string, unknown>>(
   const rows: T[] = [];
   for (let start = 0; start < unique.length; start += size) {
     rows.push(...(await fetchAll(() => build(unique.slice(start, start + size)))));
+    await yieldLoop();
   }
   return rows;
 }

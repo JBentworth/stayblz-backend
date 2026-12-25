@@ -35,9 +35,11 @@ const CONDITION_KEYS = ["conditions", "raceConditions", "race_conditions", "cond
 
 const TEXT_KEYS = ["raceClass", "race_class", "name", "raceName", "race_name", "type", "raceType", "race_type"] as const;
 
+const MAX_TEXT = 400;
+
 function textOf(value: unknown): string | null {
   if (typeof value !== "string" && typeof value !== "number") return null;
-  const trimmed = String(value).replace(/\s+/g, " ").trim();
+  const trimmed = String(value).slice(0, MAX_TEXT).replace(/\s+/g, " ").trim();
   return trimmed ? trimmed : null;
 }
 

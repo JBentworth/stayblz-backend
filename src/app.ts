@@ -141,6 +141,19 @@ app.use((req, res, next) => {
   if (!directCallRefused(req)) return next();
   res.status(403).json({ error: "Use https://stayblz-app.com to reach Stayblz.", code: "direct_call_refused" });
 });
+// Answer before the rate limiter, JSON parsing, and the PostgREST gate. CORS still runs so the store can read health.
+app.get("/api/health", (_req: Request, res: Response) => {
+  res.json({
+    ok: true,
+    service: "stayblz-api",
+    version: process.env.RENDER_GIT_COMMIT?.slice(0, 12) ?? "local",
+    authProvider: createHash("sha256")
+      .update(process.env.SUPABASE_URL ?? "")
+      .digest("hex")
+      .slice(0, 12),
+    time: new Date().toISOString(),
+  });
+});
 app.use("/api", (req, res, next) =>
   req.path === "/health" ? next() : apiLimit(req, res, next),
 );
@@ -200,19 +213,6 @@ app.use("/api", (req, res, next) => {
     return;
   }
   next();
-});
-
-app.get("/api/health", (_req: Request, res: Response) => {
-  res.json({
-    ok: true,
-    service: "stayblz-api",
-    version: process.env.RENDER_GIT_COMMIT?.slice(0, 12) ?? "local",
-    authProvider: createHash("sha256")
-      .update(process.env.SUPABASE_URL ?? "")
-      .digest("hex")
-      .slice(0, 12),
-    time: new Date().toISOString(),
-  });
 });
 
 app.get("/api/db-health", async (_req: Request, res: Response) => {
