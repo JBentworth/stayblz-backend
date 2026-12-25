@@ -1,3 +1,7 @@
+# Claim Game day windows and relative value
+
+`GET /api/claim-game/picks` accepts optional `window=today|tomorrow|week`. Omitting `window` keeps the current rolling week. The response adds window counts, evaluated racing dates, `nextActiveRacingDate`, and pool-relative `percentile` / `valueTier` fields on each pick. No migration. After a squash-merge, revert that squash commit.
+
 # Challenge optional Equibase sire ID
 
 `POST /api/challenge/nominate` stallion-slot enrollment requires `stallionName`. `equibaseSireId` is optional. A blank ID is matched by name from Stayblz stallion or racing records, or stored as `pending:<slug>`. No migration. After a squash-merge, revert that squash commit.

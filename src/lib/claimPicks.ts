@@ -19,6 +19,16 @@ import {
   type RulesSummary,
   type ScoutRules,
 } from "./claimGameScoutRules";
+import {
+  datesInRange,
+  nextActiveRacingDate,
+  parsePicksWindow,
+  relativeValueForScore,
+  windowBounds,
+  type PicksWindow,
+  type RelativeValue,
+  type WindowSlice,
+} from "./claimPicksWindow";
 
 /**
  * Weekly Claim Game picks. The pool is the board already built for this member.
@@ -81,12 +91,13 @@ export type ClaimPick = {
   missedRules?: string[];
 };
 
-export type AnnotatedPick = ClaimPick & {
+export type AnnotatedPick = ClaimPick & RelativeValue & {
   matchType: "exact" | "closest";
   missedRules: string[];
 };
 
-export type { RulesSummary, ScoutRules };
+export type { PicksWindow, RelativeValue, RulesSummary, ScoutRules, WindowSlice };
+export { parsePicksWindow };
 
 function text(value: unknown) {
   return sanitizeClaimText(value);
@@ -436,6 +447,8 @@ export function buildClaimPick(entry: BoardEntry, briefs: Row[], rank: number): 
   };
 }
 
+type ScoredRow = { entry: BoardEntry; scored: ReturnType<typeof scoreClaimPick> };
+
 function scoredPoolForWeek(entries: BoardEntry[], briefs: Row[], today: string, limit: number) {
   const weekEnd = addDays(today, 6);
   const fallbackEnd = addDays(today, 13);
@@ -445,12 +458,14 @@ function scoredPoolForWeek(entries: BoardEntry[], briefs: Row[], today: string, 
   const week = scored.filter((row) => row.entry.raceDate <= weekEnd);
   const pool = week.length >= Math.min(limit, TARGET_PICKS) ? week : scored;
   const through = week.length >= Math.min(limit, TARGET_PICKS) ? weekEnd : fallbackEnd;
-  return { pool, through, weekEnd, fallbackEnd };
+  return { pool, scored, through, weekEnd, fallbackEnd };
 }
 
-export function selectClaimPicks(entries: BoardEntry[], briefs: Row[], today: string, limit: number, rules: ScoutRules = DEFAULT_SCOUT_RULES) {
-  const unique = dedupeClaimEntries(entries);
-  const { pool, through } = scoredPoolForWeek(unique, briefs, today, limit);
+function slicePool(pool: ScoredRow[], start: string, end: string) {
+  return pool.filter((row) => row.entry.raceDate >= start && row.entry.raceDate <= end);
+}
+
+function selectFromPool(pool: ScoredRow[], briefs: Row[], rules: ScoutRules, limit: number, rankingScores: number[], windowDays: number) {
   const matchPool = pool.map((row) =>
     evaluateScoutMatch(
       row.entry,
@@ -470,20 +485,86 @@ export function selectClaimPicks(entries: BoardEntry[], briefs: Row[], today: st
     const pick = buildClaimPick(row.entry, briefs, index + 1);
     return {
       ...pick,
+      ...relativeValueForScore(pick.pickScore, rankingScores, windowDays),
       matchType: row.missedRules.length ? "closest" : "exact",
       missedRules: [...row.missedRules],
     };
   };
-  const picks: AnnotatedPick[] = filtered.exact.map(annotate);
-  const nearMisses: AnnotatedPick[] = filtered.nearMisses.map(annotate);
   return {
-    weekStart: today,
-    weekEnd: through,
-    totalEvaluated: unique.filter((entry) => eligible(entry, today, through)).length,
-    picks,
-    nearMisses,
+    picks: filtered.exact.map(annotate) as AnnotatedPick[],
+    nearMisses: filtered.nearMisses.map(annotate) as AnnotatedPick[],
     exactMatchCount: filtered.exactMatchCount,
     rulesSummary: filtered.rulesSummary,
+  };
+}
+
+function windowSlice(
+  scored: ScoredRow[],
+  briefs: Row[],
+  rules: ScoutRules,
+  limit: number,
+  start: string,
+  end: string,
+  rankingScores: number[],
+  windowDays: number,
+): WindowSlice {
+  const pool = slicePool(scored, start, end);
+  const selected = selectFromPool(pool, briefs, rules, limit, rankingScores, windowDays);
+  return {
+    start,
+    end,
+    pickCount: selected.picks.length,
+    poolSize: pool.length,
+    dates: datesInRange(pool.map((row) => row.entry.raceDate), start, end),
+  };
+}
+
+export function selectClaimPicks(
+  entries: BoardEntry[],
+  briefs: Row[],
+  today: string,
+  limit: number,
+  rules: ScoutRules = DEFAULT_SCOUT_RULES,
+  window: PicksWindow = "week",
+) {
+  const unique = dedupeClaimEntries(entries);
+  const { pool, scored, through, fallbackEnd } = scoredPoolForWeek(unique, briefs, today, limit);
+  const rankingScores = pool.map((row) => row.scored.score);
+  const windowDays = through === fallbackEnd ? 14 : 7;
+  const bounds = windowBounds(today, window, through);
+  const selectedPool = window === "week" ? pool : slicePool(scored, bounds.start, bounds.end);
+  const selected = selectFromPool(selectedPool, briefs, rules, limit, rankingScores, windowDays);
+  const todayBounds = windowBounds(today, "today", through);
+  const tomorrowBounds = windowBounds(today, "tomorrow", through);
+  const weekBounds = windowBounds(today, "week", through);
+  const windows = {
+    today: windowSlice(scored, briefs, rules, limit, todayBounds.start, todayBounds.end, rankingScores, windowDays),
+    tomorrow: windowSlice(scored, briefs, rules, limit, tomorrowBounds.start, tomorrowBounds.end, rankingScores, windowDays),
+    week: windowSlice(pool, briefs, rules, limit, weekBounds.start, weekBounds.end, rankingScores, windowDays),
+  };
+  const evaluatedDates = datesInRange(selectedPool.map((row) => row.entry.raceDate), bounds.start, bounds.end);
+  const racingDates = scored.map((row) => row.entry.raceDate);
+  const nextDate = nextActiveRacingDate(racingDates, today);
+  return {
+    window,
+    windowStart: bounds.start,
+    windowEnd: bounds.end,
+    weekStart: today,
+    weekEnd: through,
+    windowDays,
+    poolSize: pool.length,
+    windowPoolSize: selectedPool.length,
+    totalEvaluated: unique.filter((entry) => eligible(entry, today, through)).length,
+    evaluatedDates,
+    nextActiveRacingDate: windows.today.pickCount === 0 ? nextDate : null,
+    windows,
+    todayPickCount: windows.today.pickCount,
+    tomorrowPickCount: windows.tomorrow.pickCount,
+    weekPickCount: windows.week.pickCount,
+    picks: selected.picks,
+    nearMisses: selected.nearMisses,
+    exactMatchCount: selected.exactMatchCount,
+    rulesSummary: selected.rulesSummary,
   };
 }
 
@@ -495,13 +576,25 @@ export function picksLimit(raw: unknown) {
 }
 
 type PicksBody = {
+  window: PicksWindow;
+  windowStart: string;
+  windowEnd: string;
   weekStart: string;
   weekEnd: string;
+  windowDays: number;
+  poolSize: number;
+  windowPoolSize: number;
   generatedAt: string;
   updatedAt: string;
   count: number;
   exactMatchCount: number;
   totalEvaluated: number;
+  evaluatedDates: string[];
+  nextActiveRacingDate: string | null;
+  windows: { today: WindowSlice; tomorrow: WindowSlice; week: WindowSlice };
+  todayPickCount: number;
+  tomorrowPickCount: number;
+  weekPickCount: number;
   emptyReason: string | null;
   picks: AnnotatedPick[];
   nearMisses: AnnotatedPick[];
@@ -514,12 +607,12 @@ const picksFast = new Map<string, { at: number; body: PicksBody }>();
 const PICKS_FAST_MS = 20_000;
 const PICKS_FAST_MAX = 200;
 
-function picksMemoKey(userId: string, limit: number, rules: ScoutRules, builtAt: number, overlayGeneration: number) {
-  return `${userId}|${limit}|${builtAt}|${overlayGeneration}|${JSON.stringify(rules)}`;
+function picksMemoKey(userId: string, limit: number, rules: ScoutRules, builtAt: number, overlayGeneration: number, window: PicksWindow) {
+  return `${userId}|${limit}|${window}|${builtAt}|${overlayGeneration}|${JSON.stringify(rules)}`;
 }
 
-function picksFastKey(userId: string, limit: number, rules: ScoutRules) {
-  return `${userId}|${limit}|${JSON.stringify(rules)}`;
+function picksFastKey(userId: string, limit: number, rules: ScoutRules, window: PicksWindow) {
+  return `${userId}|${limit}|${window}|${JSON.stringify(rules)}`;
 }
 
 function rememberFastPicks(key: string, body: PicksBody) {
@@ -566,6 +659,12 @@ function presentSelectedPicks(
     if (!entry) return pick;
     return {
       ...buildClaimPick(entry, briefs, pick.rank),
+      relativeValueScore: pick.relativeValueScore,
+      percentile: pick.percentile,
+      topPercent: pick.topPercent,
+      valueTier: pick.valueTier,
+      valueTierLabel: pick.valueTierLabel,
+      valueTierPhrase: pick.valueTierPhrase,
       matchType: pick.matchType,
       missedRules: [...pick.missedRules],
     };
@@ -576,10 +675,10 @@ function presentSelectedPicks(
   };
 }
 
-export async function loadClaimPicks(userId: string, limit: number, rulesOverride?: ScoutRules | null) {
+export async function loadClaimPicks(userId: string, limit: number, rulesOverride?: ScoutRules | null, window: PicksWindow = "week") {
   const started = Date.now();
   const rules = rulesOverride ? cloneRules(rulesOverride) : await loadScoutRules(userId);
-  const fastKey = picksFastKey(userId, limit, rules);
+  const fastKey = picksFastKey(userId, limit, rules, window);
   if (!rulesOverride && picksFastOn()) {
     const fast = picksFast.get(fastKey);
     if (fast && Date.now() - fast.at <= PICKS_FAST_MS) {
@@ -588,24 +687,36 @@ export async function loadClaimPicks(userId: string, limit: number, rulesOverrid
     }
   }
   const board = await loadPicksBoard(userId);
-  const memoKey = picksMemoKey(userId, limit, rules, board.builtAt, board.overlayGeneration);
+  const memoKey = picksMemoKey(userId, limit, rules, board.builtAt, board.overlayGeneration, window);
   const cached = picksMemo.get(memoKey);
   if (cached && Date.now() - cached.at <= PICKS_MEMO_MS) {
     if (!rulesOverride && picksFastOn()) rememberFastPicks(fastKey, cached.body);
     console.log(`[claim-game] picks cache=hit ${Date.now() - started}ms count=${cached.body.count}`);
     return cached.body;
   }
-  const selected = selectClaimPicks(board.entries, board.briefs, board.today, limit, rules);
+  const selected = selectClaimPicks(board.entries, board.briefs, board.today, limit, rules, window);
   const presented = presentSelectedPicks(selected, board.entries, board.briefs, board.overlay);
   const generatedAt = new Date().toISOString();
   const body: PicksBody = {
+    window: selected.window,
+    windowStart: selected.windowStart,
+    windowEnd: selected.windowEnd,
     weekStart: selected.weekStart,
     weekEnd: selected.weekEnd,
+    windowDays: selected.windowDays,
+    poolSize: selected.poolSize,
+    windowPoolSize: selected.windowPoolSize,
     generatedAt,
     updatedAt: generatedAt,
     count: presented.picks.length,
     exactMatchCount: selected.exactMatchCount,
     totalEvaluated: selected.totalEvaluated,
+    evaluatedDates: selected.evaluatedDates,
+    nextActiveRacingDate: selected.nextActiveRacingDate,
+    windows: selected.windows,
+    todayPickCount: selected.todayPickCount,
+    tomorrowPickCount: selected.tomorrowPickCount,
+    weekPickCount: selected.weekPickCount,
     emptyReason: presented.picks.length || presented.nearMisses.length ? null : board.entries.length ? EMPTY_NO_PICKS : EMPTY_COMPILING,
     picks: presented.picks,
     nearMisses: presented.nearMisses,
