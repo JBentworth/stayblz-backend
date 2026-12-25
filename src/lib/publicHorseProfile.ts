@@ -1,8 +1,8 @@
 /**
  * Stored Thoroughbred / Quarter Horse profile for the public /h/ page.
- * Reads the database first. Sporting Life, PedigreeQuery, FormFav, and stored
- * workouts fill a cache in the background. Equibase is never requested.
- * A field no source published stays null. Nothing is invented.
+ * Reads the database first. Sporting Life, PedigreeQuery, FormFav, stored
+ * workouts, and the Equibase public reader fill a cache in the background.
+ * The page request does not call Equibase. A field no source published stays null.
  */
 import { supabase } from "./supabase";
 import { horseKey } from "./formFavIndex";
@@ -105,13 +105,15 @@ export type PublicHorseProfile = {
   sources: string[];
   fetchedAt: string | null;
   pqCheckedAt: string | null;
+  equibaseCheckedAt?: string | null;
   fillVersion?: number;
   refreshing: boolean;
 };
 
 const FRESH_MS = 12 * 60 * 60_000;
 const PQ_RETRY_MS = 60 * 60_000;
-const PROFILE_FILL_VERSION = 4;
+const EQUIBASE_RETRY_MS = 60 * 60_000;
+const PROFILE_FILL_VERSION = 5;
 const inflight = new Map<string, Promise<PublicHorseProfile | null>>();
 
 function text(value: unknown, max = 160): string | null {
@@ -208,6 +210,7 @@ function emptyProfile(code: "gallops" | "harness", name: string): PublicHorsePro
     sources: [],
     fetchedAt: null,
     pqCheckedAt: null,
+    equibaseCheckedAt: null,
     fillVersion: PROFILE_FILL_VERSION,
     refreshing: false,
   };
@@ -521,13 +524,22 @@ function familyRecordFromEquibase(page: Awaited<ReturnType<typeof lookupEquibase
   };
 }
 
-async function fillEquibaseFamily(profile: PublicHorseProfile, sources: string[]) {
-  if (process.env.NODE_ENV === "test") return;
-  const names = [profile.sire, profile.dam, profile.damSire].filter((name): name is string => Boolean(name));
+async function lookupFamilyPage(name: string | null, refno?: string | null) {
+  if (!name) return null;
+  return lookupEquibaseProfile(name, refno).catch(() => null);
+}
+
+async function fillEquibaseFamily(
+  profile: PublicHorseProfile,
+  sources: string[],
+  refs?: { sire?: string | null; dam?: string | null; damSire?: string | null },
+) {
+  const sire = await lookupFamilyPage(profile.sire, refs?.sire);
+  const dam = await lookupFamilyPage(profile.dam, refs?.dam);
+  const damsire = await lookupFamilyPage(profile.damSire, refs?.damSire);
   const pages = new Map<string, NonNullable<Awaited<ReturnType<typeof lookupEquibaseProfile>>>>();
-  for (const name of names) {
-    const page = await lookupEquibaseProfile(name).catch(() => null);
-    if (page) pages.set(name.toLowerCase(), page);
+  for (const page of [sire, dam, damsire]) {
+    if (page) pages.set(page.name.toLowerCase(), page);
   }
   const attach = (role: FamilyHorse["role"], name: string | null) => {
     if (!name) return;
@@ -554,26 +566,13 @@ async function fillEquibaseFamily(profile: PublicHorseProfile, sources: string[]
     seen.add(name.toLowerCase());
     tree.push({ name, country: page?.stateBred ?? null, year: null });
   };
-  const sire = pages.get(profile.sire.toLowerCase()) ?? null;
-  const dam = pages.get(profile.dam.toLowerCase()) ?? null;
   add(profile.sire, sire);
   add(profile.dam, dam);
-  const grandparents = [sire?.sire, sire?.dam, dam?.sire, dam?.dam];
-  for (const name of grandparents) {
-    if (!name) continue;
-    const page = pages.get(name.toLowerCase()) ?? await lookupEquibaseProfile(name).catch(() => null);
-    if (page) pages.set(name.toLowerCase(), page);
-    add(name, page);
-  }
-  for (const name of grandparents) {
-    if (!name) continue;
-    const page = pages.get(name.toLowerCase());
-    if (!page) continue;
-    for (const parent of [page.sire, page.dam]) {
-      if (!parent) continue;
-      const parentPage = await lookupEquibaseProfile(parent).catch(() => null);
-      add(parent, parentPage);
-    }
+  if (profile.damSire) add(profile.damSire, damsire);
+  for (const page of [sire, dam, damsire]) {
+    add(page?.sire ?? null, null);
+    add(page?.dam ?? null, null);
+    add(page?.damSire ?? null, null);
   }
   if (tree.length > profile.pedigree.length) {
     profile.pedigree = tree;
@@ -729,6 +728,7 @@ async function fillProfile(
   }
   if (!profile.stateBred && abr.foaledPlace) profile.stateBred = abr.foaledPlace;
   const equibase = await lookupEquibaseProfile(name, abr.equibaseRefno);
+  profile.equibaseCheckedAt = new Date().toISOString();
   if (equibase) {
     if (!sources.includes("equibase")) sources.push("equibase");
     profile.breeder = equibase.breeder ?? profile.breeder;
@@ -738,6 +738,11 @@ async function fillProfile(
     profile.damSire = profile.damSire ?? equibase.damSire;
     profile.sales = equibase.sales ?? profile.sales;
     if (equibase.workouts.length) profile.workouts = equibase.workouts;
+    if (!profile.pedigree.length && (equibase.sire || equibase.dam || equibase.damSire)) {
+      profile.pedigree = [equibase.sire, equibase.dam, equibase.damSire]
+        .filter((value): value is string => Boolean(value))
+        .map((parent) => ({ name: parent, country: null, year: null }));
+    }
     if (!profile.career) {
       profile.career = {
         year: "career",
@@ -751,8 +756,15 @@ async function fillProfile(
     } else if (equibase.earnings != null) {
       profile.career.earnings = equibase.earnings;
     }
+    profile.family.summary = groundedFamilySummary(profile);
+    profile.sources = sources;
+    await writeCache(code, name, { ...profile, refreshing: true, fetchedAt: null });
   }
-  await fillEquibaseFamily(profile, sources);
+  await fillEquibaseFamily(profile, sources, {
+    sire: equibase?.sireRefno,
+    dam: equibase?.damRefno,
+    damSire: equibase?.damSireRefno,
+  });
   const card = profile.workouts.length || workouts.length ? { workouts: [], careerPrize: null } : await workoutsFromLatestCard(code, name);
   if (!profile.workouts.length) {
     profile.workouts = workouts.length ? workouts : card.workouts.length ? card.workouts : workoutsFromFormFav(fav);
@@ -850,7 +862,7 @@ async function fillProfile(
   profile.family.summary = groundedFamilySummary(profile);
   const status = career?.state?.status;
   const sportingSettled = !!sportingProfile || status === "not_found" || status === "ok" || status === "failed";
-  if (!sportingSettled) {
+  if (!sportingSettled && !profile.sire && !profile.career) {
     profile.fetchedAt = null;
     profile.refreshing = true;
     return profile;
@@ -866,7 +878,11 @@ function isFresh(profile: PublicHorseProfile | null) {
   if (profile.fillVersion !== PROFILE_FILL_VERSION) return false;
   const age = Date.now() - Date.parse(profile.fetchedAt);
   if (!Number.isFinite(age) || age >= FRESH_MS || !(profile.sire || profile.career)) return false;
-  if (profile.pedigree?.length) return true;
+  if (profile.code === "gallops" && !(profile.sources ?? []).includes("equibase")) {
+    const checked = profile.equibaseCheckedAt ? Date.now() - Date.parse(profile.equibaseCheckedAt) : Number.POSITIVE_INFINITY;
+    if (!Number.isFinite(checked) || checked >= EQUIBASE_RETRY_MS) return false;
+  }
+  if ((profile.pedigree?.length ?? 0) >= 6) return true;
   const checked = profile.pqCheckedAt ? Date.now() - Date.parse(profile.pqCheckedAt) : Number.POSITIVE_INFINITY;
   return Number.isFinite(checked) && checked < PQ_RETRY_MS;
 }

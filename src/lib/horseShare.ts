@@ -570,7 +570,12 @@ export async function publicHorse(id: string, ref?: string | null, viewer?: stri
     };
   }
   const race = parseRaceKey(raw);
-  if (race) return raceDataCard(race.code, race.name, race.key, by, race.key, viewer);
+  if (race) {
+    const found = await raceDataCard(race.code, race.name, race.key, by, race.key, viewer);
+    if (found) return found;
+    const communityId = await visibleCommunityHorseId(viewer, race.code, race.name).catch(() => null);
+    return tokenCard(formfavShareId({ code: race.code, name: race.name }), { code: race.code, name: race.name }, by, race.code, race.key, communityId);
+  }
   if (!isUuid(id)) return null;
   const { data: stable } = await supabase
     .from("owner_horses")
