@@ -7,7 +7,7 @@ import { supabase } from "./supabase";
 import { schemaMissing, warnOnce } from "./schemaGap";
 import { APP_ZONE } from "./appTime";
 import { BillingError } from "./billing/errors";
-import { aiConnection, GUARDRAILS } from "./stayblzAiEngine";
+import { aiConnection } from "./stayblzAiEngine";
 import { planAssistantTurn } from "./barnAssistantPlan";
 import { runAssistantTurn, confirmAssistantAction, cancelAssistantAction, type PendingCard } from "./barnAssistant";
 import { ownerAnnaTurn, clientsForOwner } from "./ownerAnna";
@@ -33,6 +33,15 @@ import {
   reminderTitle,
 } from "./globalAssistantReminders";
 import { formatRaceDate, lookupHorseRace } from "./globalAssistantRacing";
+import { loadAssistantAccountContext, type AssistantAccountContext } from "./globalAssistantContext";
+import {
+  fallbackAssistantReply,
+  globalAssistantModelMessages,
+  groundedAccountAnswer,
+  sanitizeAssistantReply,
+} from "./globalAssistantPrompt";
+import { normalizeAssistantSpeech } from "./globalAssistantVoice";
+import { expertAssistantAnswer } from "./globalAssistantKnowledge";
 import type { User } from "../types";
 
 type Row = Record<string, unknown>;
@@ -128,6 +137,9 @@ async function ownedStableIds(userId: string) {
 
 function billingIntent(message: string, route: string) {
   if (isBarnOfficeRoute(route)) return true;
+  if (/\b(how do i|how can i|how to|where do i|what is|what's|whats|explain)\b/i.test(message) && !/\banna\b/i.test(message)) {
+    return false;
+  }
   if (/\b(anna|barn office|who owes|invoice|bill owners|receivable|payout|stripe setup|bill all)\b/i.test(message)) return true;
   const planned = planAssistantTurn(message);
   return planned.kind !== "help" && planned.kind !== "teach";
@@ -411,10 +423,12 @@ export async function proactiveAssistant(user: User, stableId: string | null) {
 
 async function callGlobalModel(input: {
   message: string;
+  spoken: string;
   route: string;
   pageContext: unknown;
   history: { role: string; body: string }[];
   knowledge: { title: string; body: string }[];
+  context: AssistantAccountContext;
 }) {
   if (process.env.NODE_ENV === "test" && process.env.GLOBAL_ASSISTANT_AI_IN_TESTS !== "1") return null;
   const connection = aiConnection();
@@ -432,25 +446,17 @@ async function callGlobalModel(input: {
       },
       body: JSON.stringify({
         model: connection.model,
-        temperature: 0,
+        temperature: 0.2,
         response_format: { type: "json_object" },
-        messages: [
-          {
-            role: "system",
-            content: `${GUARDRAILS} You are the global Stayblz assistant. Return JSON only: { reply, navigateTo, highlight, chips: [{label, navigateTo, highlight}], unanswered }. Use only Stayblz routes. If you cannot answer from the given facts, set unanswered true and say what is missing. Do not invent race results, earnings, or bills.`,
-          },
-          {
-            role: "user",
-            content: JSON.stringify({
-              route: input.route,
-              page: pageForRoute(input.route),
-              pageContext: input.pageContext ?? null,
-              history: input.history.slice(-12),
-              knowledge: input.knowledge,
-              message: input.message,
-            }),
-          },
-        ],
+        messages: globalAssistantModelMessages({
+          message: input.message,
+          spoken: input.spoken,
+          route: input.route,
+          pageContext: input.pageContext,
+          history: input.history,
+          knowledge: input.knowledge,
+          context: input.context,
+        }),
       }),
     });
     if (!response.ok) return null;
@@ -458,7 +464,7 @@ async function callGlobalModel(input: {
     const raw = body.choices?.[0]?.message?.content;
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Record<string, unknown>;
-    const reply = text(parsed.reply, 4000);
+    const reply = sanitizeAssistantReply(text(parsed.reply, 4000), input.spoken, input.context);
     if (!reply) return null;
     const chips = Array.isArray(parsed.chips)
       ? parsed.chips
@@ -575,6 +581,7 @@ export async function runGlobalChat(input: {
 }): Promise<GlobalChatTurn> {
   const message = text(input.message, 4000);
   if (!message) throw new BillingError(400, "message_required", "Type or say what you want Stayblz to do.");
+  const spoken = normalizeAssistantSpeech(message);
   const route = normalizeRoute(input.route);
   const ready = await globalAssistantTablesReady();
   const history = ready ? await loadThreadTurns(input.user.id, input.threadId ?? null) : [];
@@ -593,11 +600,11 @@ export async function runGlobalChat(input: {
   let unanswered = false;
   let migrationPending = !ready;
 
-  if (isRaceRunAsk(message)) {
-    const asked = extractHorseNameFromRaceAsk(message) ?? "";
+  if (isRaceRunAsk(spoken) || isRaceRunAsk(message)) {
+    const asked = extractHorseNameFromRaceAsk(spoken) ?? extractHorseNameFromRaceAsk(message) ?? "";
     const found = await lookupHorseRace(asked);
     const horse = found.horseName || asked;
-    const wantsReminder = isReminderRequest(message);
+    const wantsReminder = isReminderRequest(spoken) || isReminderRequest(message);
     const horseChip = found.profilePath
       ? { label: `Open ${horse}`, navigateTo: found.profilePath, highlight: "horse" }
       : null;
@@ -644,14 +651,14 @@ export async function runGlobalChat(input: {
       facts = { horse, upcoming: null, found: found.found };
     }
     unanswered = false;
-  } else if (isReminderRequest(message)) {
+  } else if (isReminderRequest(spoken) || isReminderRequest(message)) {
     const title = reminderTitle(message);
-    const specified = reminderTimeSpecified(message);
-    if (!specified && isEventTiedReminder(message)) {
+    const specified = reminderTimeSpecified(spoken) || reminderTimeSpecified(message);
+    if (!specified && (isEventTiedReminder(spoken) || isEventTiedReminder(message))) {
       reply = `When should I remind you about ${title}? I don't have a date on file for that yet.`;
       unanswered = false;
     } else {
-      const due = parseReminderDueAt(message);
+      const due = parseReminderDueAt(spoken);
       const entity = reminderEntity(message);
       const created = await createReminderRow(input.user.id, {
         title,
@@ -675,10 +682,10 @@ export async function runGlobalChat(input: {
       highlight = entity.entityType === "general" ? page.highlight : entity.entityType;
       unanswered = false;
     }
-  } else if (billingIntent(message, route)) {
+  } else if (billingIntent(spoken, route) || billingIntent(message, route)) {
     const anna = await annaTurn({
       user: input.user,
-      message,
+      message: spoken,
       stableId: member?.stableId ?? input.stableId ?? null,
       role: member?.role ?? null,
     });
@@ -695,7 +702,7 @@ export async function runGlobalChat(input: {
   }
 
   if (!reply) {
-    const walk = walkthroughFor(route, message);
+    const walk = walkthroughFor(route, spoken);
     if (walk) {
       reply = walk.reply;
       navigateTo = walk.navigateTo;
@@ -705,7 +712,7 @@ export async function runGlobalChat(input: {
   }
 
   if (!reply) {
-    const dest = destinationFromMessage(message);
+    const dest = destinationFromMessage(spoken);
     if (dest) {
       reply = `Opening ${dest.title}.`;
       navigateTo = dest.path;
@@ -714,21 +721,57 @@ export async function runGlobalChat(input: {
   }
 
   if (!reply) {
-    const knowledge = ready ? await loadApprovedKnowledge(route, message) : [];
-    const modeled = await callGlobalModel({ message, route, pageContext: input.pageContext, history, knowledge });
-    if (modeled) {
-      reply = modeled.reply;
-      navigateTo = modeled.navigateTo;
-      highlight = modeled.highlight;
-      chips = modeled.chips.length ? modeled.chips : chips;
-      unanswered = modeled.unanswered;
+    const context = await loadAssistantAccountContext(input.user, route, input.pageContext);
+    const grounded = groundedAccountAnswer(spoken, context);
+    if (grounded) {
+      reply = grounded.reply;
+      navigateTo = grounded.navigateTo;
+      highlight = grounded.highlight;
+      chips = grounded.chips;
+      unanswered = grounded.unanswered;
+      facts = {
+        horses: context.horses.map((horse) => ({ name: horse.name, registrationNumber: horse.registrationNumber, registry: horse.registry })),
+        stallions: context.stallions.map((stallion) => ({ name: stallion.name, registration: stallion.registration, registry: stallion.registry })),
+      };
     } else {
-      const known = knowledge[0];
-      if (known) {
-        reply = known.body;
+      const expert = expertAssistantAnswer(spoken, route);
+      if (expert) {
+        reply = expert.reply;
+        navigateTo = expert.navigateTo;
+        highlight = expert.highlight;
+        chips = expert.chips;
+        unanswered = expert.unanswered;
+      }
+    }
+    if (!reply) {
+      const knowledge = ready ? await loadApprovedKnowledge(route, spoken) : [];
+      const modeled = await callGlobalModel({
+        message,
+        spoken,
+        route,
+        pageContext: input.pageContext,
+        history,
+        knowledge,
+        context,
+      });
+      if (modeled) {
+        reply = modeled.reply;
+        navigateTo = modeled.navigateTo;
+        highlight = modeled.highlight;
+        chips = modeled.chips.length ? modeled.chips : chips;
+        unanswered = modeled.unanswered;
       } else {
-        reply = `You're on ${page.title}. ${page.body} Ask me to walk you through this page, open another Stayblz screen, set a reminder, or help with Barn Office.`;
-        unanswered = !/\b(help|what can you|hello|hi)\b/i.test(message);
+        const known = knowledge[0];
+        if (known) {
+          reply = sanitizeAssistantReply(known.body, spoken, context);
+        } else {
+          const fallback = fallbackAssistantReply(spoken, context);
+          reply = fallback.reply;
+          navigateTo = fallback.navigateTo;
+          highlight = fallback.highlight;
+          chips = fallback.chips;
+          unanswered = fallback.unanswered;
+        }
       }
     }
   }
