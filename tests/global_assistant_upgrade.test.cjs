@@ -99,6 +99,13 @@ test("standard chat prompt asks for thorough Markdown and spoken turns stay brie
   assert.match(prompt.GLOBAL_ASSISTANT_SYSTEM, /bold lead-ins/);
   assert.match(prompt.GLOBAL_ASSISTANT_SYSTEM, /Do not stop at two short sentences/);
   assert.match(prompt.GLOBAL_ASSISTANT_SYSTEM, /short plain paragraph/);
+  assert.match(prompt.GLOBAL_ASSISTANT_SYSTEM, /latest message directly first/);
+  assert.match(prompt.GLOBAL_ASSISTANT_SYSTEM, /can't hear you/);
+  assert.match(prompt.GLOBAL_ASSISTANT_SYSTEM, /unless they actually asked about that page/);
+  assert.match(prompt.GLOBAL_ASSISTANT_SYSTEM, /give genuinely expert thorough advice FIRST/);
+  assert.match(prompt.GLOBAL_ASSISTANT_SYSTEM, /Never deflect by telling the member to add the horse/);
+  assert.match(prompt.GLOBAL_ASSISTANT_SPOKEN_SYSTEM, /latest spoken message first/);
+  assert.match(prompt.GLOBAL_ASSISTANT_SPOKEN_SYSTEM, /can't hear you/);
   assert.equal(knowledge.expertAssistantAnswer("When should I start breeding the mares this year", "/dashboard"), null);
   const spoken = prompt.sanitizeAssistantReply("## Timing\n\n- February\n- March\n\nWant the Utah window?", "When should I start breeding the mares this year", {
     firstName: "Ann",
@@ -450,4 +457,127 @@ test("set reminder, list, complete, and keep reminders user-isolated", async () 
 
   const otherList = await call("/api/ai/assistant/reminders", { who: other });
   assert.equal(otherList.data.reminders.some((row) => row.id === created.data.reminder.id), false);
+});
+
+async function withAdviceModel(run) {
+  const previous = {
+    ai: process.env.GLOBAL_ASSISTANT_AI_IN_TESTS,
+    key: process.env.STAYBLZ_AI_API_KEY,
+    base: process.env.STAYBLZ_AI_BASE_URL,
+    model: process.env.STAYBLZ_AI_MODEL,
+  };
+  process.env.GLOBAL_ASSISTANT_AI_IN_TESTS = "1";
+  process.env.STAYBLZ_AI_API_KEY = "test-assistant-key";
+  process.env.STAYBLZ_AI_BASE_URL = "https://api.x.ai/v1";
+  process.env.STAYBLZ_AI_MODEL = "grok-3-mini";
+  const seen = [];
+  const originalFetch = global.fetch;
+  const markdown = [
+    "## Tapit mare nick",
+    "",
+    "**Cross:** Look for a stallion whose book complements Tapit's speed and stamina.",
+    "",
+    "- Check dosage and female family",
+    "- Prefer a proven nick over a fashion sire",
+    "",
+    "Want a short list of nick patterns for this mare?",
+  ].join("\n");
+  global.fetch = async (url, init) => {
+    if (String(url).includes("/chat/completions")) {
+      seen.push(JSON.parse(String(init.body)));
+      return {
+        ok: true,
+        json: async () => ({
+          choices: [{ message: { content: JSON.stringify({ reply: markdown, navigateTo: "/stallions/mating", highlight: "mating", chips: [{ label: "Open my horses", navigateTo: "/account/horses", highlight: "horses" }], unanswered: false }) } }],
+        }),
+      };
+    }
+    return originalFetch(url, init);
+  };
+  try {
+    await run(seen);
+  } finally {
+    global.fetch = originalFetch;
+    if (previous.ai == null) delete process.env.GLOBAL_ASSISTANT_AI_IN_TESTS;
+    else process.env.GLOBAL_ASSISTANT_AI_IN_TESTS = previous.ai;
+    if (previous.key == null) delete process.env.STAYBLZ_AI_API_KEY;
+    else process.env.STAYBLZ_AI_API_KEY = previous.key;
+    if (previous.base == null) delete process.env.STAYBLZ_AI_BASE_URL;
+    else process.env.STAYBLZ_AI_BASE_URL = previous.base;
+    if (previous.model == null) delete process.env.STAYBLZ_AI_MODEL;
+    else process.env.STAYBLZ_AI_MODEL = previous.model;
+  }
+}
+
+test("Tapit mare advice typo does not trigger list_horses and routes to the Markdown model", async () => {
+  await withAdviceModel(async (seen) => {
+    const asked = await call("/api/ai/assistant/chat", {
+      method: "POST",
+      body: { message: "What horse should I need my tapit mare to", route: "/dashboard" },
+    });
+    assert.equal(asked.status, 200, JSON.stringify(asked.data));
+    assert.equal(seen.length, 1);
+    assert.match(seen[0].messages[0].content, /## and ### headings/);
+    assert.match(seen[0].messages[0].content, /structured Markdown/);
+    assert.doesNotMatch(asked.data.reply, /Your horses:/i);
+    assert.doesNotMatch(asked.data.reply, /Pending, Pending/);
+    assert.match(asked.data.reply, /## Tapit mare nick/);
+    assert.equal(asked.data.navigateTo, null);
+    assert.deepEqual(asked.data.chips, []);
+  });
+});
+
+test("stallion recommendation for a Tapit mare routes to the Markdown model", async () => {
+  await withAdviceModel(async (seen) => {
+    const asked = await call("/api/ai/assistant/chat", {
+      method: "POST",
+      body: { message: "What stallion should I breed my Tapit mare to?", route: "/dashboard" },
+    });
+    assert.equal(asked.status, 200, JSON.stringify(asked.data));
+    assert.equal(seen.length, 1);
+    assert.match(seen[0].messages[0].content, /structured Markdown/);
+    assert.doesNotMatch(asked.data.reply, /Your horses:/i);
+    assert.match(asked.data.reply, /## Tapit mare nick/);
+    assert.equal(asked.data.navigateTo, null);
+    assert.deepEqual(asked.data.chips, []);
+  });
+});
+
+test("Show my horses still lists inventory and summarizes repeated Pending rows", async () => {
+  await db.query(
+    `insert into owner_horses (owner_id, name, breed, registry, registration_number)
+     values ($1, 'Pending', 'Thoroughbred', 'JC', 'PEND-1'),
+            ($1, 'Pending', 'Thoroughbred', 'JC', 'PEND-2'),
+            ($1, 'Pending', 'Thoroughbred', 'JC', 'PEND-3'),
+            ($1, 'Aintnoloveinoaklahoma', 'Thoroughbred', 'JC', 'NAMED-1')`,
+    [ann],
+  );
+  const listed = await call("/api/ai/assistant/chat", {
+    method: "POST",
+    body: { message: "Show my horses", route: "/dashboard" },
+  });
+  assert.equal(listed.status, 200, JSON.stringify(listed.data));
+  assert.match(listed.data.reply, /Aintnoloveinoaklahoma/);
+  assert.match(listed.data.reply, /\+ 3 pending horses/);
+  assert.doesNotMatch(listed.data.reply, /Pending, Pending/);
+  assert.equal(listed.data.navigateTo, null);
+  assert.deepEqual(listed.data.chips, []);
+});
+
+test("two simultaneous confirms of the same card add the horse only once", async () => {
+  const add = await call("/api/ai/assistant/chat", {
+    method: "POST",
+    stable: stableA,
+    body: { message: "Add a horse named Twinconfirm, a Quarter Horse, to my stable", route: "/inventory" },
+  });
+  assert.equal(add.status, 200, JSON.stringify(add.data));
+  assert.ok(add.data.pendingAction);
+  const [first, second] = await Promise.all([
+    call("/api/ai/assistant/confirm", { method: "POST", stable: stableA, body: { id: add.data.pendingAction.id } }),
+    call("/api/ai/assistant/confirm", { method: "POST", stable: stableA, body: { id: add.data.pendingAction.id } }),
+  ]);
+  assert.equal(first.status, 200, JSON.stringify(first.data));
+  assert.equal(second.status, 200, JSON.stringify(second.data));
+  const barnHorses = await db.query("select inventory from member_horses where stable_id=$1", [stableA]);
+  assert.equal(barnHorses.rows.filter((row) => row.inventory.horseName === "Twinconfirm").length, 1);
 });

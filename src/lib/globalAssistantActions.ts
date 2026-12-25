@@ -18,6 +18,7 @@ import {
   reminderTitle,
 } from "./globalAssistantReminders";
 import { lookupHorseRace } from "./globalAssistantRacing";
+import { isPlaceholderHorseName } from "./inventoryMares";
 import type { PendingCard } from "./barnAssistant";
 import type { AssistantChip } from "./globalAssistantNav";
 import type { User } from "../types";
@@ -76,7 +77,7 @@ const settled = new Map<string, {
   reply: string;
   result: unknown;
 }>();
-const inflight = new Set<string>();
+const inflight = new Map<string, Promise<unknown>>();
 
 function text(value: unknown, max = 200) {
   if (typeof value !== "string" && typeof value !== "number") return "";
@@ -239,28 +240,59 @@ function isBillClient(message: string) {
   return /\b(bill my client|bill (?:the )?client|create (?:a )?(?:draft )?invoice|draft invoice|invoice (?:my )?client)\b/i.test(message);
 }
 
+/** Advice, recommendations, and open-ended questions belong to the model, not a list dump. */
+export function isAdviceOrOpenAsk(message: string) {
+  return /\b(should i|recommend(?:ation|ed|s)?|breed(?:ing)?|mate|mating|nick(?:ing)?|stallions?|mares?|how do i|how can i|how to|why|when|best|compare)\b/i.test(message)
+    || /\bwhat horse should i\b/i.test(message);
+}
+
 function isListHorses(message: string) {
-  return /\b((?:list|show|what|which)\b.+\bhorses?\b|my horses)\b/i.test(message) && !/\b(add|register|when)\b/i.test(message);
+  if (isAdviceOrOpenAsk(message)) return false;
+  return /\b(?:list|show|display)\b.+\b(?:horses?|stable|barn|inventory)\b/i.test(message)
+    || /\bwhat horses do i have\b/i.test(message)
+    || /\bwhich horses (?:do i have|are (?:in|on) (?:my )?(?:stable|barn|account))\b/i.test(message)
+    || /\bwho is in my (?:stable|barn)\b/i.test(message)
+    || /^(?:my horses|horses)\??$/i.test(message.trim());
 }
 
 function isListClients(message: string) {
-  return /\b((?:list|show|what|which)\b.+\b(clients?|owners?)\b|my clients)\b/i.test(message);
+  if (isAdviceOrOpenAsk(message)) return false;
+  return /\b(?:list|show|display)\b.+\b(?:clients?|owners?)\b/i.test(message)
+    || /\bwhat (?:clients?|owners?) do i have\b/i.test(message)
+    || /\bmy clients\b/i.test(message);
 }
 
 function isListInvoices(message: string) {
-  return /\b((?:list|show|what|which)\b.+\binvoices?\b|my invoices|open invoices)\b/i.test(message);
+  if (isAdviceOrOpenAsk(message)) return false;
+  return /\b(?:list|show|display)\b.+\binvoices?\b/i.test(message)
+    || /\bwhat invoices do i have\b/i.test(message)
+    || /\b(?:my invoices|open invoices)\b/i.test(message);
 }
 
 function isListReminders(message: string) {
-  return /\b((?:list|show|what)\b.+\breminders?\b|my reminders)\b/i.test(message);
+  if (isAdviceOrOpenAsk(message)) return false;
+  return /\b(?:list|show|display)\b.+\breminders?\b/i.test(message)
+    || /\bwhat reminders do i have\b/i.test(message)
+    || /\bmy reminders\b/i.test(message);
 }
 
 function isUpcoming(message: string) {
+  if (isAdviceOrOpenAsk(message)) return false;
   return /\b(upcoming deadlines?|what(?:'s| is) coming up|deadlines)\b/i.test(message);
 }
 
+function summarizeHorseNames(horses: { name: string }[]) {
+  const named = horses.map((horse) => horse.name).filter((name) => !isPlaceholderHorseName(name));
+  const pending = horses.length - named.length;
+  const bits = [...named];
+  if (pending === 1) bits.push("+ 1 pending horse");
+  else if (pending > 1) bits.push(`+ ${pending} pending horses`);
+  return bits.join(", ");
+}
+
 function isRaceCards(message: string) {
-  return /\b(race cards?|today'?s races|entries today)\b/i.test(message);
+  if (isAdviceOrOpenAsk(message)) return false;
+  return /\b((?:list|show)\b.+\brace cards?|today'?s races|entries today|race cards?)\b/i.test(message);
 }
 
 function reminderMutation(message: string): { kind: "complete" | "snooze" | "delete"; title: string } | null {
@@ -383,9 +415,11 @@ export async function runCustomerActionTurn(input: {
     const horses = await listOwnerHorses(input.user.id);
     const barn = await resolveBarn(input.user.id, input.stableId, message);
     const barnHorses = barn.barn ? await listBarnHorses(barn.barn.id) : [];
+    const horseSummary = summarizeHorseNames(horses);
+    const barnSummary = summarizeHorseNames(barnHorses);
     const lines = [
-      horses.length ? `Your horses: ${horses.map((horse) => horse.name).join(", ")}.` : "You don't have a registered horse on Stayblz yet.",
-      barn.barn ? (barnHorses.length ? `${barn.barn.name} barn horses: ${barnHorses.map((horse) => horse.name).join(", ")}.` : `${barn.barn.name} doesn't have a barn horse saved yet.`) : null,
+      horses.length ? `Your horses: ${horseSummary}.` : "You don't have a registered horse on Stayblz yet.",
+      barn.barn ? (barnHorses.length ? `${barn.barn.name} barn horses: ${barnSummary}.` : `${barn.barn.name} doesn't have a barn horse saved yet.`) : null,
     ].filter(Boolean);
     return {
       reply: lines.join(" "),
@@ -760,7 +794,12 @@ async function persistActionStatus(
     customerAction,
     confirmResult: done ? { status, reply: done.reply, result: done.result ?? null } : { status },
   };
-  await supabase.from("global_assistant_messages").update({ payload: next }).eq("id", stored.messageId).eq("user_id", userId);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const saved = await supabase.from("global_assistant_messages").update({ payload: next }).eq("id", stored.messageId).eq("user_id", userId);
+    if (!saved.error) return true;
+  }
+  console.warn("[global-assistant] could not persist confirm-card status");
+  return false;
 }
 
 async function loadPending(userId: string, actionId: string) {
@@ -845,7 +884,7 @@ function alreadyDone(row: { status: "confirmed" | "canceled"; kind: CustomerActi
   };
 }
 
-export async function confirmCustomerAction(user: User, actionId: string) {
+async function confirmCustomerActionOnce(user: User, actionId: string) {
   const memoryDone = settled.get(actionId);
   if (memoryDone && memoryDone.userId === user.id) return alreadyDone(memoryDone);
   const stored = await storedFromMessages(user.id, actionId);
@@ -854,13 +893,8 @@ export async function confirmCustomerAction(user: User, actionId: string) {
     settled.set(actionId, done);
     return alreadyDone(done);
   }
-  if (inflight.has(actionId)) {
-    const again = settled.get(actionId);
-    if (again && again.userId === user.id) return alreadyDone(again);
-  }
   const row = await loadPending(user.id, actionId);
   if (!row) return stored && stored.status !== "pending" ? alreadyDone({ status: stored.status, kind: stored.pending.kind, reply: stored.reply, result: stored.result }) : null;
-  inflight.add(actionId);
   pending.delete(actionId);
   try {
     const done = await executePending(user, row);
@@ -871,8 +905,30 @@ export async function confirmCustomerAction(user: User, actionId: string) {
   } catch (error) {
     rememberPending({ ...row, expiresAt: Date.now() + ACTION_TTL_MS });
     throw error;
+  }
+}
+
+export async function confirmCustomerAction(user: User, actionId: string) {
+  const running = inflight.get(actionId);
+  if (running) {
+    await running.catch(() => undefined);
+    const memoryDone = settled.get(actionId);
+    if (memoryDone && memoryDone.userId === user.id) return alreadyDone(memoryDone);
+    const stored = await storedFromMessages(user.id, actionId);
+    if (stored && stored.pending.userId === user.id && stored.status !== "pending") {
+      return alreadyDone({ status: stored.status, kind: stored.pending.kind, reply: stored.reply, result: stored.result });
+    }
+  }
+  let release: (value?: unknown) => void = () => undefined;
+  const gate = new Promise((resolve) => {
+    release = resolve;
+  });
+  inflight.set(actionId, gate);
+  try {
+    return await confirmCustomerActionOnce(user, actionId);
   } finally {
-    inflight.delete(actionId);
+    if (inflight.get(actionId) === gate) inflight.delete(actionId);
+    release();
   }
 }
 
@@ -885,6 +941,12 @@ export async function cancelCustomerAction(user: User, actionId: string) {
   if (stored && stored.status !== "pending") {
     settled.set(actionId, { userId: user.id, status: stored.status, kind: stored.pending.kind, reply: stored.reply, result: stored.result });
     return { ok: true, cancelled: stored.status === "canceled", alreadyCompleted: true, kind: stored.pending.kind };
+  }
+  const running = inflight.get(actionId);
+  if (running) await running.catch(() => undefined);
+  const afterWait = settled.get(actionId);
+  if (afterWait && afterWait.userId === user.id) {
+    return { ok: true, cancelled: afterWait.status === "canceled", alreadyCompleted: true, kind: afterWait.kind };
   }
   const row = await loadPending(user.id, actionId);
   if (!row) return null;

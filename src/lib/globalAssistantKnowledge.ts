@@ -415,7 +415,7 @@ export function expertAssistantAnswer(message: string, route: string): {
   unanswered: boolean;
 } | null {
   const spoken = normalizeAssistantSpeech(message);
-  if (/\b(when should i|how should i|start breeding|breeding timing|train(?:ing)?|nutrition|feed(?:ing)?|race strategy|racing strategy)\b/i.test(spoken)
+  if (/\b(should i|recommend|breed|mate|nick|stallion|mare|when should i|how should i|start breeding|breeding timing|train(?:ing)?|nutrition|feed(?:ing)?|race strategy|racing strategy|best|compare)\b/i.test(spoken)
     && !/\b(how do i|how can i|how to|where (?:is|do i|can i)|open|go to|navigate)\b/i.test(spoken)) {
     return null;
   }

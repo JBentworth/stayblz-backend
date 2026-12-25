@@ -13,6 +13,7 @@ import {
   cancelCustomerAction,
   confirmCustomerAction,
   customerActionPayload,
+  isAdviceOrOpenAsk,
   runCustomerActionTurn,
 } from "./globalAssistantActions";
 import {
@@ -203,6 +204,9 @@ async function ownedStableIds(userId: string) {
 }
 
 function billingIntent(message: string, route: string) {
+  if (isAdviceOrOpenAsk(message) && !/\b(anna|barn office|who owes|invoice|bill owners|receivable|payout|stripe setup|bill all)\b/i.test(message)) {
+    return false;
+  }
   if (isBarnOfficeRoute(route)) return true;
   if (/\b(how do i|how can i|how to|where do i|what is|what's|whats|explain)\b/i.test(message) && !/\banna\b/i.test(message)) {
     return false;
