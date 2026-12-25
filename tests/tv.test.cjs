@@ -7,7 +7,7 @@ process.env.ENABLE_PUBLIC_DEMO = "true";
 const { app } = require("../dist/app");
 const auth = require("../dist/middleware/auth");
 const { tvSettings, streamUrl, youtubeEmbed } = require("../dist/lib/tv");
-const { parseFeed, youtubeChannels, clearYouTubeCache, youtubeReplays, raceDayOf, classify } = require("../dist/lib/youtubeFeed");
+const { parseFeed, youtubeChannels, clearYouTubeCache, youtubeReplays, raceDayOf, classify, dedupeReplays } = require("../dist/lib/youtubeFeed");
 const { parseVideos, parseDuration, clearLiveCache, youtubeStatus } = require("../dist/lib/youtubeLive");
 const { TV_CHANNELS } = require("../dist/lib/tvChannels");
 const { supabase } = require("../dist/lib/supabase");
@@ -267,6 +267,84 @@ test("kinds: cards, single-race replays, previews; sales and draws are never car
   const loose = classify(v("Lone Star Live - Saturday, November 21, 2026", "A 10-race card. First post 1:10 p.m."), true);
   assert.deepEqual([loose.races, loose.firstPost, loose.highlight], [10, "1:10 PM", null]);
   assert.deepEqual([classify(v("Preview Show - Los Alamitos Trials", "8 races starting at 1:10 PM")).races], [null], "card details only on cards");
+});
+
+test("same-day daytime and night cards keep distinct labels", () => {
+  const card = (id, title, publishedAt, description = "") =>
+    classify({
+      id,
+      channelId: CH,
+      title,
+      kind: "video",
+      heading: title,
+      publishedAt,
+      raceDay: raceDayOf(title, publishedAt),
+      races: null,
+      firstPost: null,
+      highlight: null,
+      description,
+      views: null,
+      durationSec: null,
+      wasLive: null,
+      liveState: null,
+    });
+  const night = card("iJH0sL46PG0", "Los Alamitos NIGHTTIME Live Stream - Two Million night Sunday, December 13", "2026-12-14T05:39:28.000Z");
+  const day = card("xNg6ao_fjY8", "Live Stream of Winter Meet CLOSING DAY - Sunday, December 13", "2026-12-14T01:14:59.000Z");
+  assert.equal(night.kind, "card");
+  assert.equal(day.kind, "card");
+  assert.equal(night.raceDay, "2026-12-13");
+  assert.equal(day.raceDay, "2026-12-13");
+  assert.equal(night.heading, "Sunday night card");
+  assert.equal(day.heading, "Sunday day card");
+  assert.notEqual(night.heading, day.heading);
+  assert.equal(card("YQw8HC3yxHo", "Los Alamitos Winter Thoroughbred Daytime Races - Full Card & Replays - Sunday, December 6", "2026-12-07T00:37:25.000Z").heading, "Sunday day card");
+  assert.equal(card("DmCY93uYMV8", "Live Stream of Winter Daytime Meet - Saturday, December 12", "2026-12-13T01:39:55.000Z").heading, "Saturday day card");
+  assert.equal(card("G93zwD3L0yA", "Live Stream of Nighttime Meet - Saturday, December 12", "2026-12-13T05:52:27.000Z").heading, "Saturday night card");
+  const kept = dedupeReplays([night, day]);
+  assert.deepEqual(kept.map((v) => v.id).sort(), ["iJH0sL46PG0", "xNg6ao_fjY8"]);
+});
+
+test("exact same-day re-uploads collapse to one card", () => {
+  const title = "Los Alamitos Nighttime Races - Full Card & Replays - Sunday Night, December 6";
+  const copy = (id, publishedAt, views) =>
+    classify({
+      id,
+      channelId: CH,
+      title,
+      kind: "video",
+      heading: title,
+      publishedAt,
+      raceDay: raceDayOf(title, publishedAt),
+      races: null,
+      firstPost: null,
+      highlight: null,
+      description: "8 races starting at 5:10 PM. Pick 6 Carryover of $8k and the Winter Championships are races 4 and 8!",
+      views,
+      durationSec: null,
+      wasLive: null,
+      liveState: null,
+    });
+  const original = copy("bxihachArHU", "2026-12-07T04:49:18.000Z", 19272);
+  const reupload = copy("80no0Lopuxw", "2026-12-09T19:58:53.000Z", 297);
+  assert.equal(original.heading, "Sunday night card");
+  assert.equal(reupload.heading, "Sunday night card");
+  const kept = dedupeReplays([reupload, original]);
+  assert.equal(kept.length, 1);
+  assert.equal(kept[0].id, "bxihachArHU", "the higher-view canonical copy is kept");
+  const daytime = classify({
+    ...original,
+    id: "YQw8HC3yxHo",
+    title: "Los Alamitos Winter Thoroughbred Daytime Races - Full Card & Replays - Sunday, December 6",
+    heading: "Los Alamitos Winter Thoroughbred Daytime Races - Full Card & Replays - Sunday, December 6",
+    publishedAt: "2026-12-07T00:37:25.000Z",
+    raceDay: "2026-12-06",
+    views: 32010,
+  });
+  const mixed = dedupeReplays([reupload, original, daytime]);
+  assert.deepEqual(mixed.map((v) => [v.id, v.heading]), [
+    ["bxihachArHU", "Sunday night card"],
+    ["YQw8HC3yxHo", "Sunday day card"],
+  ]);
 });
 
 test("GET /youtube: members only; lists videos; serves the cached copy when YouTube fails; 502 with nothing to show", async () => {
