@@ -1,6 +1,6 @@
 # Claim Game My Targets horse snapshot
 
-Pre-merge `main` is `4542dcd`. `GET /api/claim-game/targets` and `GET /api/claim-game/watchlist` hydrate each saved target with the stored horse snapshot the My Targets card reads, including `stayblzProfileUrl`. `/watchlist` stays in place. No migration. After a squash-merge, revert that squash commit.
+Pre-merge `main` is `b2f70ef`. `GET /api/claim-game/targets` and `GET /api/claim-game/watchlist` hydrate each saved target with the stored horse snapshot the My Targets card reads, including `stayblzProfileUrl`. `/watchlist` stays in place. No migration. After a squash-merge, revert that squash commit.
 
 # Claim Game day windows and relative value
 
