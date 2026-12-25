@@ -81,6 +81,18 @@ function methodOf(input: RequestInfo | URL, init?: RequestInit) {
   return String(raw || "GET").toUpperCase();
 }
 
+function requestUrl(input: RequestInfo | URL) {
+  if (typeof input === "string") return input;
+  if (input instanceof URL) return input.href;
+  if (typeof Request !== "undefined" && input instanceof Request) return input.url;
+  return String(input);
+}
+
+/** Sign-in checks are not PostgREST. Holding a pool slot for them starves page reads. */
+function usesDatabaseGate(input: RequestInfo | URL) {
+  return !requestUrl(input).includes("/auth/v1/");
+}
+
 const read = (method: string) => method === "GET" || method === "HEAD";
 
 /** A 15s abort that is tried again makes one slow read take about 30s. Timeouts are not retried. */
@@ -99,6 +111,7 @@ function withTimeout(init: RequestInit | undefined): RequestInit | undefined {
 }
 
 async function once(base: Fetch, input: RequestInfo | URL, init: RequestInit | undefined) {
+  if (!usesDatabaseGate(input)) return base(input, init);
   await acquire();
   try {
     return await base(input, init);

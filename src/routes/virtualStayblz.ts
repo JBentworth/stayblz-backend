@@ -22,6 +22,7 @@ import {
 import { syncLinkedHorse } from "../lib/formFavSync";
 import { queueHorseDiscovery } from "../lib/horseDiscovery";
 import { noteHorseFollowed } from "../lib/onboardingFunnel";
+import { forgetUserKey } from "../lib/userCache";
 
 /**
  * Virtual Stayblz: horses someone tracks without owning them, plus what they log about them.
@@ -61,6 +62,16 @@ type DbError = { code?: string; message?: string } | null | undefined;
 export function virtualRouter(mode: Mode) {
   const router = Router();
   if (mode === "personal") router.use(requireAuth);
+  router.use((req, _res, next) => {
+    if (req.method !== "GET" && req.method !== "HEAD") {
+      const id = (req as Partial<AuthenticatedRequest>).user?.id;
+      if (id) {
+        forgetUserKey(id, "race-watch");
+        forgetUserKey(id, "racing-summary");
+      }
+    }
+    next();
+  });
 
   const me = (req: Request) => (req as AuthenticatedRequest).user;
   const stable = (req: Request) => (req as StableRequest).stable;

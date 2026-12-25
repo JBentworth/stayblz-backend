@@ -12,6 +12,7 @@ import { notify } from "../lib/notify";
 import { noteHorseAdded, noteProfileFollowed } from "../lib/alertTriggers";
 import { suggestIndexForOwnerHorse } from "../lib/workoutIndex";
 import { roleRank } from "../lib/accounts";
+import { forgetUserKey, rememberUser } from "../lib/userCache";
 import { LOCKED_COLUMNS, LinkError, bustFollowerCounts, linkColumns, resolveRacingHorse } from "../lib/formFavLink";
 import { syncLinkedHorse } from "../lib/formFavSync";
 import { latestBreedEvidence } from "../lib/breedConfirm";
@@ -325,21 +326,27 @@ router.get(
   "/me",
   asyncRoute(async (req, res) => {
     const user = me(req);
-    const [profile, people] = await Promise.all([
-      supabase.from("community_profiles").select("headline,inventory_visibility,show_earnings,listed").eq("user_id", user.id).maybeSingle(),
-      supabase.rpc("community_people", { p_viewer: user.id, p_query: null, p_sort: null, p_limit: 1, p_offset: 0, p_only: user.id }),
-    ]);
-    if (profile.error || people.error) return unavailable(res, profile.error, people.error);
-    const row = Array.isArray(people.data) ? people.data[0] : null;
-    res.json({
-      settings: {
-        headline: profile.data?.headline ?? "",
-        inventoryVisibility: profile.data?.inventory_visibility ?? "members",
-        showEarnings: profile.data?.show_earnings ?? true,
-        listed: profile.data?.listed ?? true,
-      },
-      person: row ? personView(row) : null,
-    });
+    try {
+      res.json(await rememberUser(user.id, "community-me", async () => {
+        const [profile, people] = await Promise.all([
+          supabase.from("community_profiles").select("headline,inventory_visibility,show_earnings,listed").eq("user_id", user.id).maybeSingle(),
+          supabase.rpc("community_people", { p_viewer: user.id, p_query: null, p_sort: null, p_limit: 1, p_offset: 0, p_only: user.id }),
+        ]);
+        if (profile.error || people.error) throw profile.error || people.error;
+        const row = Array.isArray(people.data) ? people.data[0] : null;
+        return {
+          settings: {
+            headline: profile.data?.headline ?? "",
+            inventoryVisibility: profile.data?.inventory_visibility ?? "members",
+            showEarnings: profile.data?.show_earnings ?? true,
+            listed: profile.data?.listed ?? true,
+          },
+          person: row ? personView(row) : null,
+        };
+      }));
+    } catch (error) {
+      return unavailable(res, error as { code?: string; message?: string; hint?: string });
+    }
   }),
 );
 
@@ -358,6 +365,7 @@ router.patch(
       .select("headline,inventory_visibility,show_earnings,listed")
       .single();
     if (error || !data) return unavailable(res, error);
+    forgetUserKey(me(req).id, "community-me");
     res.json({
       settings: {
         headline: data.headline,
