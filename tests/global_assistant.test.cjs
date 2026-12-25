@@ -477,6 +477,11 @@ test("robotic model phrasing is rewritten into a natural Stayblz reply", () => {
   assert.match(cleaned, /Equibase|sire|registration|horses|stallion/i);
   assert.match(prompt.GLOBAL_ASSISTANT_SYSTEM, /Never invent a member's IDs/);
   assert.doesNotMatch(prompt.GLOBAL_ASSISTANT_SYSTEM, /Use only the facts in the user message/);
+  assert.doesNotMatch(prompt.GLOBAL_ASSISTANT_SYSTEM, /\bconcise\b/i);
+  assert.match(prompt.GLOBAL_ASSISTANT_SYSTEM, /Markdown headings/);
+  assert.match(prompt.GLOBAL_ASSISTANT_SPOKEN_SYSTEM, /2 to 4 natural conversational sentences/);
+  assert.match(prompt.assistantSystemPrompt({ liveVision: true }), /spoken aloud/);
+  assert.match(prompt.assistantSystemPrompt({ voiceMode: true }), /Do not use Markdown/);
   assert.equal(prompt.globalAssistantUsesFormExtractionGuardrails(), false);
 });
 
@@ -759,12 +764,12 @@ function priorTurns(payload) {
 }
 
 test("in-memory conversation buffer stays bounded, expires, and isolates users", () => {
-  const long = "x".repeat(2000);
+  const long = "x".repeat(5000);
   memory.rememberAssistantConversation(ann, "default", long, long);
   const stored = memory.readAssistantConversation(ann, "default");
   assert.equal(stored.length, 2);
-  assert.equal(stored[0].content.length, 1500);
-  assert.equal(stored[1].content.length, 1500);
+  assert.equal(stored[0].content.length, 4000);
+  assert.equal(stored[1].content.length, 4000);
 
   for (let i = 0; i < 7; i += 1) {
     memory.rememberAssistantConversation(ann, "clip", `user ${i}`, `assistant ${i}`);
