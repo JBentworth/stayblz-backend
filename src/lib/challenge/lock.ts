@@ -6,6 +6,7 @@ import { quarterBounds } from "./quarters";
 import { challengeStripe, challengeStripeLiveRefused, createChallengeTransfer } from "./stripe";
 import { isOwnershipVerified } from "./verification";
 import { isW9Verified } from "./w9";
+import { dropChallengeReads } from "./readCache";
 
 const WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -64,6 +65,7 @@ export async function lockAndDisburse(quarterId?: string, now = new Date()) {
       provisional_until: until.toISOString(),
     });
     throwIfMissing(error);
+    dropChallengeReads();
     return {
       quarter,
       phase: "provisional",
@@ -244,8 +246,10 @@ export async function lockAndDisburse(quarterId?: string, now = new Date()) {
       .from("challenge_quarter_locks")
       .update({ status: "disbursed", disbursed_at: now.toISOString() })
       .eq("quarter_id", quarter);
+    dropChallengeReads();
     return { quarter, phase: "disbursed", dryRun, transfers, heldForVerification, heldForTaxForm };
   }
 
+  dropChallengeReads();
   return { quarter, phase: "locked", dryRun, transfers, heldForVerification, heldForTaxForm };
 }
