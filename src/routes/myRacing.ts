@@ -119,7 +119,13 @@ type WatchList =
 async function raceWithHistory(name: string, code: string) {
   const now = idx.raceStatus(name, code);
   if (now?.lastStart) return now;
-  const older = await historyHorse(idx.horseKey(name, code), null).catch(() => null);
+  const older = await Promise.race([
+    historyHorse(idx.horseKey(name, code), null).catch(() => null),
+    new Promise<null>((resolve) => {
+      const timer = setTimeout(() => resolve(null), 500);
+      timer.unref?.();
+    }),
+  ]);
   const runs = older?.starts ?? [];
   if (!runs.length) return now;
   const from = idx.indexStatus().coverage.from;

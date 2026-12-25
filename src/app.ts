@@ -89,6 +89,7 @@ import alertRoutes, { alertAdminRoutes } from "./routes/alerts";
 import { directCallRefused } from "./lib/clientAddress";
 import { relayState } from "./lib/paddock";
 import { measureRequests, serverSpeed } from "./lib/serverLoad";
+import { markHttpRequest } from "./lib/dbGate";
 import { breedingAgentQueue } from "./routes/breedingReports";
 
 export const app = express();
@@ -144,6 +145,8 @@ app.use("/api", (req, res, next) =>
 );
 // Timings only, for the Status page's speed check (lib/serverLoad.ts).
 app.use(measureRequests);
+// Live requests keep the full PostgREST cap; background jobs share a smaller slice.
+app.use(markHttpRequest);
 // Request bodies stay small. The admin endpoints that need more room (Update posts, race-card imports and
 // racing data-feed files) read their body inside their routes, only after sign-in and the admin check,
 // so nobody can make the server read a large body anonymously.

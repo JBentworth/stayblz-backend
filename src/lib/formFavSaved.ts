@@ -11,6 +11,7 @@ import { claimingFromCondition, presentRaceMoney, purseFromFormFav, resolveClaim
 import { sourceLicensed } from "./racingFeed/licence";
 import { schemaMissing, warnOnce } from "./schemaGap";
 import { supabase } from "./supabase";
+import { canonicalTrack } from "./trackNames";
 
 const SAVED_READ_CACHE_MS = 60_000;
 const SAVED_READ_CACHE_MAX = 400;
@@ -578,12 +579,16 @@ export async function racingRace(w: RaceWhere): Promise<SavedRace | null> {
   const days = index.days;
   const tracks = index.tracks;
   const want = foldTrack(w.track);
+  const wantKey = canonicalTrack(w.track)?.key ?? "";
   const matched = tracks.filter((track) => {
     const country = String(track.country ?? "").toLowerCase();
     if (country && country !== w.country) return false;
     const name = foldTrack(String(track.name ?? ""));
     const code = foldTrack(String(track.code ?? ""));
-    return want === name || (code.length >= 4 && want === code);
+    if (want === name || (code.length >= 3 && want === code)) return true;
+    const nameKey = canonicalTrack(String(track.name ?? ""))?.key ?? "";
+    const codeKey = canonicalTrack(String(track.code ?? ""))?.key ?? "";
+    return !!wantKey && (wantKey === nameKey || wantKey === codeKey);
   });
   if (matched.length !== 1) return null;
   const provider = typeof matched[0].source === "string" ? matched[0].source : "";
@@ -609,12 +614,14 @@ export async function racingRace(w: RaceWhere): Promise<SavedRace | null> {
   if (!runners?.length) return null;
   const horseIds = [...new Set(runners.map((row) => String(row.horse_id)))];
   const personIds = [...new Set(runners.flatMap((row) => [row.jockey_id, row.trainer_id]).filter((id): id is string => typeof id === "string"))];
-  const horses = await quiet<Record<string, unknown>[]>("racing-horses", async () =>
-    supabase.from("racing_horses").select("id,name,sire,dam").in("id", horseIds).limit(40),
-  );
-  const people = personIds.length
-    ? await quiet<Record<string, unknown>[]>("racing-people", async () => supabase.from("racing_people").select("id,name").in("id", personIds).limit(80))
-    : [];
+  const [horses, people] = await Promise.all([
+    quiet<Record<string, unknown>[]>("racing-horses", async () =>
+      supabase.from("racing_horses").select("id,name,sire,dam").in("id", horseIds).limit(40),
+    ),
+    personIds.length
+      ? quiet<Record<string, unknown>[]>("racing-people", async () => supabase.from("racing_people").select("id,name").in("id", personIds).limit(80))
+      : Promise.resolve([] as Record<string, unknown>[]),
+  ]);
   if (!horses) return null;
   const horseById = new Map(horses.map((row) => [String(row.id), row]));
   const personById = new Map((people ?? []).map((row) => [String(row.id), text(row.name, 120)]));

@@ -14,10 +14,11 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { noteFormFavResponse } from "./formFavArchive";
 import { aheadRace, attachAheadDetails, ENTRIES_AHEAD_RANGE_DAYS, entriesAheadToday, FORMFAV_FETCH_AHEAD_DAYS, mergeEntriesAhead } from "./entriesAhead";
 import { entriesAheadOn } from "./features";
-import { applyHrnMeetings, applyHrnRace, canonicalTrackName } from "./hrnRaceMoney";
+import { applyHrnMeetings, applyHrnRace, canonicalTrackName, RACE_HRN_BUDGET_MS } from "./hrnRaceMoney";
 import { trackVenue } from "./formFavOwnStats";
 import { applyFormFavCardFields, attachStoredCardFields } from "./formFavCardFields";
 import { catalogMeetings, catalogRace, clearSavedReadCache, ownMeetings, racingRace, readSavedResponse, savedMeetingsKey, savedMeetingsRange, type SavedBody } from "./formFavSaved";
+import { runAsBackground } from "./dbGate";
 import { moneyAmount, presentRaceMoney, purseFromFormFav, resolveClaiming } from "./raceMoney";
 const API = "https://api.formfav.com/v1";
 const TIMEOUT_MS = 8000;
@@ -81,6 +82,7 @@ export function setFormFavFetch(fn: Fetcher | null) {
   clearSavedReadCache();
   raceAnswer.clear();
   raceInflight.clear();
+  meetingWarm.clear();
 }
 
 /** Drop the short FormFav answers. The last good meeting day is kept. */
@@ -92,6 +94,7 @@ export function clearFormFavReadCache() {
   clearSavedReadCache();
   raceAnswer.clear();
   raceInflight.clear();
+  meetingWarm.clear();
 }
 
 /**
@@ -1071,6 +1074,7 @@ async function ownRace(w: RaceWhere) {
       results: typeof own.results;
     },
     w,
+    RACE_HRN_BUDGET_MS,
   );
   const markedCard = await attachStoredCardFields(body as { form: { track?: string | null; surface?: string | null; runners?: Record<string, unknown>[] } }, w);
   return { ...markedCard, saved: true as const, stale: false, savedAt: own.savedAt, source: own.source };
@@ -1125,9 +1129,12 @@ async function storedCatalogCard(w: RaceWhere) {
 }
 
 const RACE_ANSWER_MS = 30_000;
+const RACE_STALE_MS = 5 * 60_000;
 const RACE_ANSWER_MAX = 200;
+const RACE_ENRICH_MS = 1_500;
 const raceAnswer = new Map<string, { at: number; value: unknown }>();
 const raceInflight = new Map<string, Promise<unknown>>();
+const meetingWarm = new Set<string>();
 
 function raceCacheOn() {
   return process.env.NODE_ENV !== "test" || process.env.FRESH_CACHE === "on";
@@ -1137,18 +1144,16 @@ function raceAnswerKey(w: RaceWhere) {
   return `${w.date}|${w.track}|${w.race}|${w.raceCode}|${w.country}|${w.timezone}`;
 }
 
-/** One race: form (required) plus predictions and results when FormFav has them (else null). */
-export async function race(input: RaceWhere) {
-  const w = { ...input, timezone: formFavTimezone(input.timezone) };
-  if (!raceCacheOn()) return raceUncached(w);
-  const key = raceAnswerKey(w);
-  const hit = raceAnswer.get(key);
-  if (hit && Date.now() - hit.at < RACE_ANSWER_MS) return hit.value;
+function rememberRace(key: string, value: unknown) {
+  raceAnswer.set(key, { at: Date.now(), value });
+  while (raceAnswer.size > RACE_ANSWER_MAX) raceAnswer.delete(raceAnswer.keys().next().value as string);
+}
+
+function startRaceLoad(w: RaceWhere, key: string) {
   const running = raceInflight.get(key);
   if (running) return running;
   const job = raceUncached(w).then((value) => {
-    raceAnswer.set(key, { at: Date.now(), value });
-    while (raceAnswer.size > RACE_ANSWER_MAX) raceAnswer.delete(raceAnswer.keys().next().value as string);
+    rememberRace(key, value);
     return value;
   }).finally(() => {
     if (raceInflight.get(key) === job) raceInflight.delete(key);
@@ -1157,22 +1162,101 @@ export async function race(input: RaceWhere) {
   return job;
 }
 
-async function raceUncached(w: RaceWhere) {
-  const own = await ownRace(w);
-  if (own) return own;
-  const stored = await storedCatalogCard(w);
-  if (stored) {
-    const body = await applyHrnRace(
-      { form: stored.form, predictions: stored.predictions, results: stored.results } as {
-        form: typeof stored.form;
-        predictions: typeof stored.predictions;
-        results: typeof stored.results;
+async function warmStoredRace(w: RaceWhere) {
+  const key = raceAnswerKey(w);
+  if (raceAnswer.has(key) || raceInflight.has(key)) return;
+  // Fill the source memories only. The click still builds the finished card.
+  await Promise.all([
+    racingRace(w).catch(() => null),
+    catalogRace(w).catch(() => null),
+    readSavedResponse(urlFor("/form", raceParams(w))).catch(() => null),
+  ]);
+}
+
+/** Warm the other races on a card that was just opened. Stored copies only; live FormFav stays on the click. */
+export function prewarmMeetingRaces(input: RaceWhere) {
+  if (!raceCacheOn()) return;
+  const w = { ...input, timezone: formFavTimezone(input.timezone) };
+  const meeting = `${w.date}|${w.track}|${w.raceCode}|${w.country}|${w.timezone}`;
+  if (meetingWarm.has(meeting)) return;
+  meetingWarm.add(meeting);
+  if (meetingWarm.size > 40) meetingWarm.delete(meetingWarm.keys().next().value as string);
+  void runAsBackground(async () => {
+    for (let raceNumber = 1; raceNumber <= 12; raceNumber += 1) {
+      if (raceNumber === w.race) continue;
+      await warmStoredRace({ ...w, race: raceNumber }).catch(() => undefined);
+    }
+  });
+}
+
+/** One race: form (required) plus predictions and results when FormFav has them (else null). */
+export async function race(input: RaceWhere) {
+  const w = { ...input, timezone: formFavTimezone(input.timezone) };
+  if (!raceCacheOn()) return raceUncached(w);
+  const key = raceAnswerKey(w);
+  const hit = raceAnswer.get(key);
+  const age = hit ? Date.now() - hit.at : Infinity;
+  if (hit && age < RACE_ANSWER_MS) return hit.value;
+  if (hit && age < RACE_STALE_MS) {
+    void startRaceLoad(w, key).catch(() => undefined);
+    return hit.value;
+  }
+  return startRaceLoad(w, key);
+}
+
+async function enrichRaceCard<T extends { form: Record<string, unknown>; predictions?: unknown; results?: unknown }>(
+  body: T,
+  w: RaceWhere,
+  stamp: Record<string, unknown>,
+) {
+  const work = (async () => {
+    const withHrn = await applyHrnRace(
+      {
+        form: body.form,
+        predictions: body.predictions,
+        results: (body.results ?? null) as Record<string, unknown> | null,
       },
       w,
+      RACE_HRN_BUDGET_MS,
     );
-    const markedCard = await attachStoredCardFields(body as { form: { track?: string | null; surface?: string | null; runners?: Record<string, unknown>[] } }, w);
-    const enriched = await attachAheadDetails(markedCard, w);
-    return { ...enriched, saved: true as const, stale: stored.stale, savedAt: stored.savedAt, source: "saved" as const };
+    const marked = await attachStoredCardFields(withHrn as { form: { track?: string | null; surface?: string | null; runners?: Record<string, unknown>[] } }, w);
+    const enriched = await attachAheadDetails(marked, w);
+    return { ...enriched, ...stamp };
+  })();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timed = await Promise.race([
+    work,
+    new Promise<null>((resolve) => {
+      timer = setTimeout(() => resolve(null), RACE_ENRICH_MS);
+      timer.unref?.();
+    }),
+  ]);
+  if (timer) clearTimeout(timer);
+  if (timed) return timed;
+  void work.then((value) => {
+    if (raceCacheOn()) rememberRace(raceAnswerKey(w), value);
+  }).catch(() => undefined);
+  return { ...body, ...stamp };
+}
+
+async function raceUncached(w: RaceWhere) {
+  const racingP = racingRace(w).catch(() => null);
+  const storedP = storedCatalogCard(w).catch(() => null);
+  const own = await racingP;
+  if (own?.form) {
+    return enrichRaceCard(
+      { form: own.form, predictions: own.predictions, results: own.results },
+      w,
+      { saved: true as const, stale: false, savedAt: own.savedAt, source: own.source },
+    );
+  }
+  const stored = await storedP;
+  if (stored) {
+    return enrichRaceCard(
+      { form: stored.form, predictions: stored.predictions, results: stored.results },
+      w,
+      { saved: true as const, stale: stored.stale, savedAt: stored.savedAt, source: "saved" as const },
+    );
   }
   const [f, p, r] = await Promise.allSettled([form(w), predictions(w), results(w)]);
   let formValue: Record<string, unknown> | null = f.status === "fulfilled" ? (f.value as Record<string, unknown>) : null;
@@ -1195,10 +1279,11 @@ async function raceUncached(w: RaceWhere) {
   }
   const stamp = fallback ?? liftSaved([formValue, predictionsValue, resultsValue]);
   // Predictions and results are extras: missing (404), not on the plan, or a hiccup there shouldn't hide the form.
-  const body = await applyHrnRace({ form: formValue, predictions: predictionsValue, results: resultsValue } as { form: typeof formValue; predictions: typeof predictionsValue; results: typeof resultsValue }, w);
-  const marked = await attachStoredCardFields(body as { form: { track?: string | null; surface?: string | null; runners?: Record<string, unknown>[] } }, w);
-  const enriched = await attachAheadDetails(marked, w);
-  return { ...enriched, ...stamp };
+  return enrichRaceCard(
+    { form: formValue, predictions: predictionsValue, results: resultsValue },
+    w,
+    stamp as Record<string, unknown>,
+  );
 }
 
 export type SearchKind = "jockey" | "trainer" | "runner";
