@@ -90,9 +90,10 @@ test("GET /api/challenge/leaderboard returns ranked divisions with spec fields",
     assert.equal(body.division, division);
     assert.ok(body.horses.length >= 10);
     const top = body.horses[0];
-    for (const field of ["rank", "rankDelta", "totalPoints", "starts", "wins", "lastRace", "badges", "projectedPayout", "pointsToNextTier"]) {
+    for (const field of ["rank", "rankDelta", "totalPoints", "starts", "wins", "lastRace", "badges", "projectedPayout", "pointsToNextTier", "ownerName", "breederName", "stallionFarmName", "trainerName", "jockeyName", "earnedPayout"]) {
       assert.ok(field in top, `${division} missing ${field}`);
     }
+    assert.equal(typeof top.earnedPayout, "number");
     assert.equal(top.rank, 1);
     assert.match(String(top.lastRace.date), /^\d{4}-\d{2}-\d{2}$/);
     assert.ok(top.projectedPayout > 0);
@@ -182,6 +183,10 @@ test("GET /api/challenge/horses/:id returns the quarter race log and fee status"
   assert.equal(typeof body.nominationFeePaid, "boolean");
   assert.equal(typeof body.qtrSustainingPaid, "boolean");
   assert.ok(body.nominationStatus);
+  for (const field of ["ownerName", "breederName", "stallionFarmName", "trainerName", "jockeyName", "earnedPayout"]) {
+    assert.ok(field in body, `missing ${field}`);
+  }
+  assert.equal(typeof body.earnedPayout, "number");
 });
 
 test("GET /api/challenge/my-barn returns the signed-in user's best horse per division", async () => {

@@ -4,6 +4,7 @@ import { ChallengeUnavailable, loadChallengeConfig } from "./config";
 import { divisionForHorse } from "./divisions";
 import { computeRacePoints } from "./points";
 import { parseChallengePeriod } from "./period";
+import { connectionsFor, loadHorseConnections } from "./connections";
 import { loadDivisionStandings } from "./ranking";
 
 function throwIfMissing(error: { code?: string; message?: string } | null) {
@@ -23,7 +24,7 @@ export async function loadHorseChallengeProfile(horseId: string, quarterId?: str
 
   const { data: nomination, error } = await supabase
     .from("challenge_nominations")
-    .select("id,horse_id,sire_slot_id,dam_name,foal_year,status,qtr_sustaining_paid,sustaining_paid_on,nomination_fee_paid,registration_number")
+    .select("id,horse_id,sire_slot_id,dam_name,foal_year,status,qtr_sustaining_paid,sustaining_paid_on,nomination_fee_paid,registration_number,breeder_user_id")
     .eq("horse_id", horseId)
     .maybeSingle();
   throwIfMissing(error);
@@ -31,7 +32,7 @@ export async function loadHorseChallengeProfile(horseId: string, quarterId?: str
 
   const { data: horse, error: horseError } = await supabase
     .from("owner_horses")
-    .select("id,name,sex,foaled_year,sire,dam")
+    .select("id,name,sex,foaled_year,sire,dam,owner_id,trainer,formfav_key")
     .eq("id", horseId)
     .maybeSingle();
   throwIfMissing(horseError);
@@ -39,7 +40,7 @@ export async function loadHorseChallengeProfile(horseId: string, quarterId?: str
 
   const { data: slot } = await supabase
     .from("challenge_stallion_slots")
-    .select("stallion_name")
+    .select("id,stallion_name")
     .eq("id", nomination.sire_slot_id)
     .maybeSingle();
 
@@ -55,8 +56,20 @@ export async function loadHorseChallengeProfile(horseId: string, quarterId?: str
 
   const foalYear = horse.foaled_year ?? nomination.foal_year;
   const division = divisionForHorse({ foalYear, sex: horse.sex, quarterId: quarter });
+  const resolvedPeriod = period ?? parseChallengePeriod({}, config.activeQuarter)!;
   const standings = division ? await loadDivisionStandings(period?.id ?? quarter, division, period?.kind === "ytd" ? "ytd" : undefined) : null;
   const row = standings?.horses.find((item) => item.horseId === horseId) ?? null;
+  const lastRaceDate = [...(races ?? [])].map((race) => asDate(race.race_date)).sort().at(-1) ?? null;
+  const connections = connectionsFor(
+    await loadHorseConnections({
+      horses: [horse],
+      nominations: [nomination],
+      slots: slot ? [{ id: slot.id ?? nomination.sire_slot_id, stallion_name: slot.stallion_name }] : [],
+      period: resolvedPeriod,
+      lastRaces: lastRaceDate ? [{ horseId, date: lastRaceDate }] : [],
+    }),
+    horseId,
+  );
 
   const eligibility = {
     status: nomination.status,
@@ -122,5 +135,11 @@ export async function loadHorseChallengeProfile(horseId: string, quarterId?: str
     sustainingPaidOn: eligibility.sustainingPaidOn,
     registrationNumber: nomination.registration_number,
     races: raceLog,
+    ownerName: connections.ownerName,
+    breederName: connections.breederName,
+    stallionFarmName: connections.stallionFarmName,
+    trainerName: connections.trainerName,
+    jockeyName: connections.jockeyName,
+    earnedPayout: connections.earnedPayout,
   };
 }

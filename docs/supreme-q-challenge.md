@@ -28,6 +28,8 @@ Public: `GET /api/challenge/pool-summary`, `GET /api/challenge/leaderboard`, `GE
 
 Full-year standings: `period=ytd` or `quarter=2027-YTD` on pool-summary and leaderboard.
 
+`GET /api/challenge/leaderboard` horses and `GET /api/challenge/horses/:horseId` include `ownerName`, `breederName`, `stallionFarmName`, `trainerName`, `jockeyName`, and `earnedPayout`. Names are `null` when no stored record is available. `earnedPayout` is the sum of locked or disbursed Challenge awards for that horse in the requested quarter or YTD period, and defaults to `0`.
+
 Signed in: `POST /api/challenge/nominate`, `GET /api/challenge/payout-ledger`, `GET /api/challenge/nomination-catalog`, `GET /api/challenge/my-barn`, `POST /api/challenge/verifications`, `GET /api/challenge/verifications/mine`.
 
 Admin: `POST /api/challenge/cron/equibase-sync`, `POST /api/challenge/quarter/lock-and-disburse`, `GET /api/challenge/admin/verifications`, `POST /api/challenge/admin/verifications/:id/review`.
