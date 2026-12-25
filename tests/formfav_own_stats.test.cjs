@@ -50,6 +50,7 @@ async function seed() {
   await db.query("delete from formfav_entries");
   await db.query("delete from formfav_cards");
   await db.query("delete from formfav_horse_profiles");
+  await db.query("delete from results_archive_races");
   await db.query(
     `insert into formfav_cards (code, race_date, slug, race_number, country, track, distance, condition, last_seen_at)
      values ('gallops', $1::date, 'gulfstream-park', 1, 'us', 'Gulfstream Park', '1200m', 'Fast', now())`,
@@ -159,6 +160,7 @@ test("an empty store falls back to FormFav and does not invent a stat", async ()
   await db.query("delete from formfav_entries");
   await db.query("delete from formfav_cards");
   await db.query("delete from formfav_horse_profiles");
+  await db.query("delete from results_archive_races");
   calls = 0;
   formFav.setFormFavFetch(async (url) => {
     calls += 1;
@@ -182,4 +184,103 @@ test("an empty store falls back to FormFav and does not invent a stat", async ()
   assert.equal(stats.source, undefined);
   await json("/runner/77", 404);
   assert.equal(calls, 3);
+});
+
+test("results archive answers search and stats, and the same start is not counted twice", async () => {
+  await seed();
+  await db.query("delete from formfav_entries");
+  await db.query("delete from formfav_cards");
+  await db.query(
+    `insert into formfav_horse_profiles (horse_key, code, horse_name, runner_id, sex, sire, dam, country, last_date, last_seen_at)
+     values ('gallops|archive-horse', 'gallops', 'Archive Horse', 5252, 'filly', 'Archive Sire', 'Archive Dam', 'us', $1::date, now())`,
+    [TODAY],
+  );
+  await db.query(
+    `insert into results_archive_races (
+       race_date, track_slug, track_name, country, code, race_number, distance, track_condition,
+       finishing_order, source, search_text, updated_at
+     ) values (
+       $1::date, 'gulfstream-park', 'Gulfstream Park', 'us', 'gallops', 1, '6f', 'Fast',
+       $2::jsonb, 'turfarchive', 'gulfstream park archive horse other archive j archive t archive', now()
+     )`,
+    [
+      TODAY,
+      JSON.stringify([
+        { finish: 1, name: "Archive Horse", post: 2, jockey: "J Archive", trainer: "T Archive", sire: "Archive Sire" },
+        { finish: 2, name: "Other Archive", post: 5, jockey: "J Other", trainer: "T Other" },
+        { finish: null, name: "No Finish", post: 7, jockey: "J Archive", trainer: "T Archive" },
+      ]),
+    ],
+  );
+  formFav.setFormFavFetch(async () => {
+    calls += 1;
+    throw new Error("FormFav should not be called");
+  });
+  calls = 0;
+
+  const horses = await json("/search?kind=runner&q=Archive");
+  assert.equal(calls, 0);
+  assert.equal(horses.source, "stayblz");
+  assert.equal(horses.results.some((row) => row.name === "Archive Horse"), true);
+
+  const people = await json("/search?kind=jockey&q=Archive");
+  assert.equal(calls, 0);
+  assert.deepEqual(people.results.map((row) => row.name), ["J Archive"]);
+  assert.equal(people.results[0].totalStarts, 1);
+
+  const older = await json("/older?kind=jockey&q=Archive");
+  assert.equal(calls, 0);
+  assert.equal(older.records.some((row) => row.name === "J Archive"), true);
+
+  const jockey = await json("/jockey/" + encodeURIComponent("J Archive") + "?race_code=gallops&older=1");
+  assert.equal(calls, 0);
+  assert.equal(jockey.source, "stayblz");
+  assert.equal(jockey.totalStarts, 1);
+  assert.equal(jockey.totalWins, 1);
+  assert.equal(jockey.bestCondition, "Fast");
+  assert.equal(jockey.tracks[0].venue, "Gulfstream Park");
+
+  const trainer = await json("/trainer/" + encodeURIComponent("T Archive") + "?older=1");
+  assert.equal(calls, 0);
+  assert.equal(trainer.totalStarts, 1);
+  assert.equal(trainer.totalWins, 1);
+
+  const bias = await json("/track-bias/gulfstream-park?race_code=gallops&country=us");
+  assert.equal(calls, 0);
+  assert.equal(bias.source, "stayblz");
+  assert.equal(bias.totalRaces, 1);
+  assert.equal(bias.strongestBarrier, 2);
+  assert.equal(bias.weakestBarrier, 5);
+
+  const runner = await json("/runner/5252");
+  assert.equal(calls, 0);
+  assert.equal(runner.source, "stayblz");
+  assert.equal(runner.runner.name, "Archive Horse");
+  assert.equal(runner.career.totalStarts, 1);
+  assert.equal(runner.career.wins, 1);
+  assert.equal(runner.trialForm, null);
+  assert.equal(runner.runningStyle, null);
+  assert.equal(runner.classProfile, null);
+  assert.deepEqual(runner.spells, []);
+
+  await seed();
+  await db.query(
+    `insert into results_archive_races (
+       race_date, track_slug, track_name, country, code, race_number, distance, track_condition,
+       finishing_order, source, search_text, updated_at
+     ) values (
+       $1::date, 'gulfstream-park', 'Gulfstream Park', 'us', 'gallops', 1, '1200m', 'Fast',
+       $2::jsonb, 'turfarchive', 'gulfstream park own horse other horse j own t own', now()
+     )`,
+    [
+      TODAY,
+      JSON.stringify([
+        { finish: 1, name: "Own Horse", post: 2, jockey: "J Own", trainer: "T Own" },
+        { finish: 2, name: "Other Horse", post: 5, jockey: "J Other", trainer: "T Other" },
+      ]),
+    ],
+  );
+  const again = await json("/jockey/" + encodeURIComponent("J Own") + "?race_code=gallops&older=1");
+  assert.equal(again.totalStarts, 1);
+  assert.equal(again.totalWins, 1);
 });
