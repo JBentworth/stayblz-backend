@@ -15,6 +15,10 @@ const { supabase } = require("../dist/lib/supabase");
 const learn = require("../dist/lib/globalAssistantLearn");
 const reminders = require("../dist/lib/globalAssistantReminders");
 const racing = require("../dist/lib/globalAssistantRacing");
+const voice = require("../dist/lib/globalAssistantVoice");
+const prompt = require("../dist/lib/globalAssistantPrompt");
+const contextLib = require("../dist/lib/globalAssistantContext");
+const knowledge = require("../dist/lib/globalAssistantKnowledge");
 
 const ann = "a1111111-1111-4111-8111-111111111111";
 const ben = "b2222222-2222-4222-8222-222222222222";
@@ -333,6 +337,268 @@ test("undated to-do reminders label the default time and undated nominations ask
   assert.match(nomination.data.reply, /When should I remind you/i);
   assert.doesNotMatch(nomination.data.reply, /9:00 AM/);
   assert.equal(nomination.data.reminder, null);
+});
+
+test("voice dictation maps racing misspellings onto Stayblz names", () => {
+  assert.equal(voice.normalizeAssistantSpeech("What's my equibase sure ID?"), "What's my Equibase sire ID?");
+  assert.equal(voice.normalizeAssistantSpeech("Open form fav"), "Open FormFav");
+  assert.equal(voice.normalizeAssistantSpeech("take me to barn office"), "take me to Barn Office");
+  assert.equal(voice.identityAskKind("What's my equibase sure ID?"), "sire");
+  assert.equal(voice.isIdentityAsk("What's my Equibase ID?"), true);
+});
+
+test("robotic model phrasing is rewritten into a natural Stayblz reply", () => {
+  const context = {
+    userId: ann,
+    firstName: "Ann",
+    lastName: "Archer",
+    displayName: "Ann Archer",
+    racingRole: "owner",
+    organisation: "Barn A",
+    city: null,
+    stables: [],
+    horses: [],
+    stallions: [],
+    raceWatch: [],
+    unpaidInvoiceCount: null,
+    page: { route: "/dashboard", title: "Dashboard", heading: null, horseId: null, stallionId: null, horseName: null },
+    partial: false,
+  };
+  const cleaned = prompt.sanitizeAssistantReply("No equibase sure ID is provided in the given data.", "What's my equibase sure ID?", context);
+  assert.doesNotMatch(cleaned, /in the given data/i);
+  assert.doesNotMatch(cleaned, /provided context/i);
+  assert.doesNotMatch(cleaned, /as an AI/i);
+  assert.match(cleaned, /Ann/);
+  assert.match(cleaned, /Equibase|sire|registration|horses|stallion/i);
+  assert.match(prompt.GLOBAL_ASSISTANT_SYSTEM, /Never invent a member's IDs/);
+  assert.doesNotMatch(prompt.GLOBAL_ASSISTANT_SYSTEM, /Use only the facts in the user message/);
+  assert.equal(prompt.globalAssistantUsesFormExtractionGuardrails(), false);
+});
+
+test("Equibase ID questions stay natural, grounded, and user-isolated", async () => {
+  await db.query(
+    `insert into owner_horses (owner_id, name, breed, registry, registration_number)
+     values ($1, 'Secret Colt', 'Thoroughbred', 'JC', 'SECRET-BEN-99')`,
+    [ben],
+  );
+
+  const missing = await call("/api/ai/assistant/chat", {
+    method: "POST",
+    body: { message: "What's my equibase sure ID?", route: "/dashboard" },
+  });
+  assert.equal(missing.status, 200, JSON.stringify(missing.data));
+  assert.equal(missing.data.speaker, "Stayblz");
+  assert.doesNotMatch(missing.data.reply, /in the given data/i);
+  assert.doesNotMatch(missing.data.reply, /provided context/i);
+  assert.doesNotMatch(missing.data.reply, /based on the JSON/i);
+  assert.doesNotMatch(missing.data.reply, /SECRET-BEN-99/);
+  assert.match(missing.data.reply, /Ann/);
+  assert.match(missing.data.reply, /Equibase|registration|stallion|horses/i);
+  assert.ok(missing.data.chips.some((chip) => String(chip.navigateTo).startsWith("/")));
+  assert.ok(missing.data.navigateTo && missing.data.navigateTo.startsWith("/"));
+
+  const horseId = (
+    await db.query(
+      `insert into owner_horses (owner_id, name, breed, registry, registration_number)
+       values ($1, 'Papered Mare', 'Thoroughbred', 'JC', '12345678') returning id`,
+      [ann],
+    )
+  ).rows[0].id;
+  await db.query(
+    `insert into stallions (owner_id, owner_name, owner_confirmed_at, status, name, breed, registry, registration, location, region, season_year, published_at)
+     values ($1, 'Ann Archer', now(), 'published', 'Kentucky Star', 'thoroughbred', 'JC', 'T-998877', 'Lexington KY', 'US-KY', 2026, now())`,
+    [ann],
+  );
+
+  const saved = await call("/api/ai/assistant/chat", {
+    method: "POST",
+    body: {
+      message: "What's my Equibase ID?",
+      route: "/community/horses/" + horseId,
+      pageContext: { horseId, horseName: "Papered Mare", heading: "Papered Mare" },
+    },
+  });
+  assert.equal(saved.status, 200, JSON.stringify(saved.data));
+  assert.match(saved.data.reply, /Papered Mare/);
+  assert.match(saved.data.reply, /12345678/);
+  assert.doesNotMatch(saved.data.reply, /SECRET-BEN-99/);
+  assert.doesNotMatch(saved.data.reply, /in the given data/i);
+  assert.ok(saved.data.chips.some((chip) => /Papered Mare|horses/i.test(chip.label)));
+
+  const sire = await call("/api/ai/assistant/chat", {
+    method: "POST",
+    body: { message: "What's my equibase sure ID?", route: "/stallions" },
+  });
+  assert.equal(sire.status, 200, JSON.stringify(sire.data));
+  assert.match(sire.data.reply, /Kentucky Star/);
+  assert.match(sire.data.reply, /T-998877/);
+  assert.doesNotMatch(sire.data.reply, /SECRET-BEN-99/);
+  assert.doesNotMatch(sire.data.reply, /in the given data/i);
+
+  const snapshot = await contextLib.loadAssistantAccountContext(
+    { id: ann, username: "ann@example.test", displayName: "Ann Archer", role: "member", email: "ann@example.test", profile: { firstName: "Ann", lastName: "Archer", country: "US", racingRole: "owner" } },
+    "/dashboard",
+    null,
+  );
+  assert.equal(snapshot.horses.some((horse) => horse.registrationNumber === "12345678"), true);
+  assert.equal(snapshot.horses.some((horse) => horse.registrationNumber === "SECRET-BEN-99"), false);
+  assert.equal(snapshot.stallions.some((stallion) => stallion.registration === "T-998877"), true);
+  assert.equal(snapshot.unpaidInvoiceCount >= 1, true);
+
+  const other = await contextLib.loadAssistantAccountContext(
+    { id: ben, username: "ben@example.test", displayName: "Ben Bishop", role: "member", email: "ben@example.test" },
+    "/dashboard",
+    null,
+  );
+  assert.equal(other.horses.some((horse) => horse.registrationNumber === "12345678"), false);
+  assert.equal(other.stallions.some((stallion) => stallion.registration === "T-998877"), false);
+});
+
+test("voice dictation still opens FormFav and Barn Office", async () => {
+  const formfav = await call("/api/ai/assistant/chat", {
+    method: "POST",
+    body: { message: "Open form fav", route: "/dashboard" },
+  });
+  assert.equal(formfav.status, 200, JSON.stringify(formfav.data));
+  assert.equal(formfav.data.navigateTo, "/stayblz-data");
+
+  const barn = await call("/api/ai/assistant/chat", {
+    method: "POST",
+    stable: stableA,
+    body: { message: "Who owes me money?", route: "/workspace/billing" },
+  });
+  assert.equal(barn.status, 200, JSON.stringify(barn.data));
+  assert.equal(barn.data.speaker, "Anna");
+});
+
+test("Stayblz expert answers how-to and racing-term questions with a real screen", async () => {
+  const map = knowledge.knowledgeMapIndex();
+  assert.ok(map.some((row) => row.section === "Barn Office & Billing"));
+  assert.ok(map.some((row) => row.section === "Horses, Profiles & Registry"));
+  const selected = knowledge.selectKnowledgeForPrompt("/dashboard", "How do I add a horse?");
+  assert.ok(selected.articles.some((row) => row.path === "/account/horses"));
+  assert.ok(selected.map.length >= 8);
+
+  const addHorse = await call("/api/ai/assistant/chat", {
+    method: "POST",
+    body: { message: "How do I add a horse?", route: "/dashboard" },
+  });
+  assert.equal(addHorse.status, 200, JSON.stringify(addHorse.data));
+  assert.match(addHorse.data.reply, /My horses|Add horse/i);
+  assert.equal(addHorse.data.navigateTo, "/account/horses");
+  assert.doesNotMatch(addHorse.data.reply, /in the given data/i);
+  assert.ok(addHorse.data.chips.some((chip) => chip.navigateTo === "/account/horses"));
+
+  const invoice = await call("/api/ai/assistant/chat", {
+    method: "POST",
+    body: { message: "How do I send an invoice?", route: "/dashboard" },
+  });
+  assert.equal(invoice.status, 200, JSON.stringify(invoice.data));
+  assert.match(invoice.data.reply, /invoice|Barn Office|Send/i);
+  assert.ok(String(invoice.data.navigateTo).startsWith("/workspace/billing"));
+  assert.doesNotMatch(invoice.data.reply, /JSON/i);
+
+  const claiming = await call("/api/ai/assistant/chat", {
+    method: "POST",
+    body: { message: "What is a claiming race?", route: "/dashboard" },
+  });
+  assert.equal(claiming.status, 200, JSON.stringify(claiming.data));
+  assert.match(claiming.data.reply, /claiming price/i);
+  assert.equal(claiming.data.navigateTo, "/claim-game");
+
+  const nomination = await call("/api/ai/assistant/chat", {
+    method: "POST",
+    body: { message: "What is a nomination payment?", route: "/nominations" },
+  });
+  assert.equal(nomination.status, 200, JSON.stringify(nomination.data));
+  assert.match(nomination.data.reply, /nominat/i);
+  assert.equal(nomination.data.navigateTo, "/nominations");
+
+  const equibaseTerm = await call("/api/ai/assistant/chat", {
+    method: "POST",
+    body: { message: "What is an Equibase ID?", route: "/dashboard" },
+  });
+  assert.equal(equibaseTerm.status, 200, JSON.stringify(equibaseTerm.data));
+  assert.match(equibaseTerm.data.reply, /Equibase/i);
+  assert.match(equibaseTerm.data.reply, /reference number|registration/i);
+  assert.doesNotMatch(equibaseTerm.data.reply, /in the given data/i);
+  assert.ok(equibaseTerm.data.navigateTo && equibaseTerm.data.navigateTo.startsWith("/"));
+});
+
+test("global assistant chat uses a conversational prompt and can answer general questions", async () => {
+  const previous = {
+    ai: process.env.GLOBAL_ASSISTANT_AI_IN_TESTS,
+    key: process.env.STAYBLZ_AI_API_KEY,
+    base: process.env.STAYBLZ_AI_BASE_URL,
+  };
+  process.env.GLOBAL_ASSISTANT_AI_IN_TESTS = "1";
+  process.env.STAYBLZ_AI_API_KEY = "test-assistant-key";
+  process.env.STAYBLZ_AI_BASE_URL = "http://assistant-model.test";
+  const seen = [];
+  const originalFetch = global.fetch;
+  global.fetch = async (url, init) => {
+    if (String(url).includes("/chat/completions")) {
+      seen.push(JSON.parse(String(init.body)));
+      return {
+        ok: true,
+        json: async () => ({
+          choices: [
+            {
+              message: {
+                content: JSON.stringify({
+                  reply: "California to New Mexico is roughly 700 to 900 miles, depending on the route.",
+                  navigateTo: null,
+                  highlight: null,
+                  chips: [],
+                  unanswered: false,
+                }),
+              },
+            },
+          ],
+        }),
+      };
+    }
+    return originalFetch(url, init);
+  };
+  try {
+    const asked = await call("/api/ai/assistant/chat", {
+      method: "POST",
+      body: { message: "How far is it from California to New Mexico?", route: "/dashboard" },
+    });
+    assert.equal(asked.status, 200, JSON.stringify(asked.data));
+    assert.match(asked.data.reply, /California to New Mexico/i);
+    assert.match(asked.data.reply, /miles/i);
+    assert.doesNotMatch(asked.data.reply, /in the given data/i);
+    assert.equal(seen.length, 1);
+    const system = seen[0].messages[0].content;
+    assert.equal(seen[0].messages[0].role, "system");
+    assert.doesNotMatch(system, /Use only the facts in the user message/);
+    assert.doesNotMatch(system, /If a fact is not there, leave it out/);
+    assert.doesNotMatch(system, /Always include notChecked/);
+    assert.match(system, /general knowledge/i);
+    assert.match(system, /Never invent a member's IDs/);
+    const userPayload = JSON.parse(seen[0].messages[1].content);
+    assert.equal(userPayload.message, "How far is it from California to New Mexico?");
+    assert.ok(userPayload.stayblzKnowledge);
+    assert.ok(userPayload.accountContext);
+
+    const privateAsk = await call("/api/ai/assistant/chat", {
+      method: "POST",
+      body: { message: "What's my Equibase ID?", route: "/dashboard" },
+    });
+    assert.equal(privateAsk.status, 200, JSON.stringify(privateAsk.data));
+    assert.doesNotMatch(privateAsk.data.reply, /SECRET-BEN-99/);
+    assert.match(privateAsk.data.reply, /Equibase|registration|horses/i);
+    assert.doesNotMatch(privateAsk.data.reply, /in the given data/i);
+  } finally {
+    global.fetch = originalFetch;
+    if (previous.ai == null) delete process.env.GLOBAL_ASSISTANT_AI_IN_TESTS;
+    else process.env.GLOBAL_ASSISTANT_AI_IN_TESTS = previous.ai;
+    if (previous.key == null) delete process.env.STAYBLZ_AI_API_KEY;
+    else process.env.STAYBLZ_AI_API_KEY = previous.key;
+    if (previous.base == null) delete process.env.STAYBLZ_AI_BASE_URL;
+    else process.env.STAYBLZ_AI_BASE_URL = previous.base;
+  }
 });
 
 test("missing assistant tables degrade without 500s", async () => {
