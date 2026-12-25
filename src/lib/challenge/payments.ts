@@ -5,10 +5,18 @@ import { isUuid } from "../../middleware/stable";
 import { utahToday } from "../appTime";
 import { ChallengeUnavailable, loadChallengeConfig, nominationFeeFor } from "./config";
 import { esignProvider } from "./esign";
-import { addWaitlistEntry, loadSlotScarcity, nextSlotNumber } from "./slots";
+import { claimedFoundingSlotCount, nextSlotNumber } from "./slots";
 import { challengeStripe, challengeStripeLiveRefused, challengeStripeSettings, createChallengeCheckout } from "./stripe";
 import { evaluateNominationCompliance } from "./compliance";
 import { insertWithBreedFallback, parseBreedInput } from "./breed";
+import { recordHorseNominated, recordStallionEnrolled } from "./activity";
+import {
+  parseMaresBred,
+  quoteStallionPrice,
+  stallionAnnualFee,
+  waveColumnMissing,
+  waveTierForSlot,
+} from "./waves";
 
 function throwIfMissing(error: { code?: string; message?: string } | null) {
   if (!error) return;
@@ -20,6 +28,27 @@ function feeKind(ageCategory: string): "weanling" | "yearling" | "two_yo_entry" 
   if (ageCategory === "weanling") return "weanling";
   if (ageCategory === "yearling") return "yearling";
   return "two_yo_entry";
+}
+
+async function insertStallionSlot(row: Record<string, unknown>, breed: "QH" | "TB") {
+  const withWave = await supabase
+    .from("challenge_stallion_slots")
+    .insert({ ...row, breed })
+    .select("id")
+    .single();
+  if (!withWave.error && withWave.data) return withWave.data as { id: string };
+  if (waveColumnMissing(withWave.error) || schemaMissing(withWave.error)) {
+    const legacy = { ...row };
+    delete legacy.wave_tier;
+    delete legacy.is_founding_slot;
+    delete legacy.locked_renewal_fee;
+    delete legacy.mares_bred_per_year;
+    delete legacy.swaps_used_this_season;
+    delete legacy.transferable;
+    return insertWithBreedFallback("challenge_stallion_slots", legacy, breed, "id");
+  }
+  throwIfMissing(withWave.error);
+  throw withWave.error ?? new ChallengeUnavailable();
 }
 
 async function insertPayment(row: Record<string, unknown>) {
@@ -73,22 +102,22 @@ export async function nominateChallenge(userId: string, body: Record<string, unk
     }
     const breed = parseBreedInput(body.breed);
     if (!breed) return { error: "breed must be QH or TB.", status: 400, code: "invalid_breed" };
-    const scarcity = await loadSlotScarcity();
-    if (scarcity.filled >= config.maxStallionSlots) {
-      const waitlistId = await addWaitlistEntry(userId, stallionName, equibaseSireId);
-      return {
-        waitlisted: true,
-        kind,
-        waitlistId,
-        filled: scarcity.filled,
-        max: config.maxStallionSlots,
-        waitlistCount: scarcity.waitlistCount + 1,
-        status: "waitlisted",
-      };
+    const maresBred = parseMaresBred(body.maresBredPerYear ?? body.maresBred);
+    if (maresBred == null) {
+      return { error: "maresBredPerYear must be a whole number of 1 or more.", status: 400, code: "invalid_mares_bred" };
     }
     const slotNumber = await nextSlotNumber();
-    const slot = await insertWithBreedFallback(
-      "challenge_stallion_slots",
+    const foundingClaimed = await claimedFoundingSlotCount(config.foundingWaveSlots);
+    const quote = quoteStallionPrice({
+      nextSlotNumber: slotNumber,
+      claimedFoundingSlots: foundingClaimed,
+      maresBred,
+      config,
+    });
+    const annualFee = stallionAnnualFee(slotNumber, maresBred, config);
+    const waveTier = waveTierForSlot(slotNumber, config);
+    const isFoundingSlot = waveTier === "founding_1" || waveTier === "founding_2" || waveTier === "founding_3";
+    const slot = await insertStallionSlot(
       {
         slot_number: slotNumber,
         stallion_name: stallionName,
@@ -97,23 +126,36 @@ export async function nominateChallenge(userId: string, body: Record<string, unk
         status: "pending",
         enrollment_year: Number(config.activeQuarter.slice(0, 4)),
         annual_fee_paid: false,
+        wave_tier: waveTier,
+        is_founding_slot: isFoundingSlot,
+        locked_renewal_fee: isFoundingSlot ? annualFee : null,
+        mares_bred_per_year: maresBred,
+        swaps_used_this_season: 0,
+        transferable: true,
       },
       breed,
-      "id",
     );
     if (!slot?.id) throw new ChallengeUnavailable();
     const envelope = await esignProvider().createEnvelope({ userId, kind, stallionSlotId: slot.id });
     const payment = await insertPayment({
       user_id: userId,
       kind: "stallion_annual",
-      amount: config.stallionAnnualFee,
+      amount: annualFee,
       quarter_id: config.activeQuarter,
       stallion_slot_id: slot.id,
       status: challengeStripe() ? "pending" : "stub",
       stub: !challengeStripe(),
     });
-    const checkout = await startCheckout(payment, `Supreme Q stallion slot — ${stallionName}`, false);
+    const checkout = await startCheckout(payment, `Supreme Q stallion program slot — ${stallionName}`, false);
     if ("error" in checkout) return checkout;
+    await recordStallionEnrolled({
+      userId,
+      breed,
+      slotNumber,
+      stallionName,
+      annualFee,
+      isFoundingSlot,
+    });
     return {
       stub: checkout.stub,
       kind,
@@ -125,8 +167,15 @@ export async function nominateChallenge(userId: string, body: Record<string, unk
       checkoutUrl: checkout.checkoutUrl,
       eSignUrl: envelope.signUrl,
       envelopeId: envelope.envelopeId,
-      amount: config.stallionAnnualFee,
-      maxStallionSlots: config.maxStallionSlots,
+      amount: annualFee,
+      maresBredPerYear: maresBred,
+      waveTier,
+      isFoundingSlot,
+      lockedRenewalFee: isFoundingSlot ? annualFee : null,
+      foundingSlotsRemaining: quote.foundingSlotsRemaining,
+      currentWave: quote.currentWave,
+      uncappedStallions: true,
+      maxStallionSlots: config.foundingWaveSlots,
       status: "pending_payment",
     };
   }
@@ -244,6 +293,20 @@ export async function nominateChallenge(userId: string, body: Record<string, unk
   });
   const checkout = await startCheckout(payment, `Supreme Q ${ageCategory} nomination — ${horse.name}`, false);
   if ("error" in checkout) return checkout;
+
+  const { data: sireSlot } = await supabase
+    .from("challenge_stallion_slots")
+    .select("slot_number,stallion_name")
+    .eq("id", sireSlotId)
+    .maybeSingle();
+  await recordHorseNominated({
+    userId,
+    breed,
+    horseName: horse.name,
+    stallionName: sireSlot?.stallion_name ?? null,
+    slotNumber: sireSlot?.slot_number ?? null,
+    amount,
+  });
 
   let sustaining = null;
   if (body.autoPaySustaining === true) {

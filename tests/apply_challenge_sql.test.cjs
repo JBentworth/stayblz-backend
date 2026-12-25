@@ -15,11 +15,13 @@ test("apply runs the Challenge migrations in order, and rollback runs the down f
   assert.equal(APPLY[2], "202612300003_challenge_ownership_compliance.sql");
   assert.equal(APPLY[3], "202612300004_challenge_esign_w9.sql");
   assert.equal(APPLY[4], "202612300005_challenge_breeds.sql");
-  assert.equal(ROLLBACK[0], "202612300005_challenge_breeds.down.sql");
-  assert.equal(ROLLBACK[1], "202612300004_challenge_esign_w9.down.sql");
-  assert.equal(ROLLBACK[2], "202612300003_challenge_ownership_compliance.down.sql");
-  assert.equal(ROLLBACK[3], "202612300002_supreme_q_challenge_payments.down.sql");
-  assert.equal(ROLLBACK[4], "202612300001_supreme_q_challenge.down.sql");
+  assert.equal(APPLY[5], "202612300006_challenge_waves_swaps_activity.sql");
+  assert.equal(ROLLBACK[0], "202612300006_challenge_waves_swaps_activity.down.sql");
+  assert.equal(ROLLBACK[1], "202612300005_challenge_breeds.down.sql");
+  assert.equal(ROLLBACK[2], "202612300004_challenge_esign_w9.down.sql");
+  assert.equal(ROLLBACK[3], "202612300003_challenge_ownership_compliance.down.sql");
+  assert.equal(ROLLBACK[4], "202612300002_supreme_q_challenge_payments.down.sql");
+  assert.equal(ROLLBACK[5], "202612300001_supreme_q_challenge.down.sql");
   assert.throws(() => filesFor("drop"), /apply or rollback/);
   assertFiles("apply", filesFor("apply").map((name) => path.join(dir, name)));
   assertFiles("rollback", filesFor("rollback").map((name) => path.join(dir, name)));
@@ -47,6 +49,8 @@ test("the Challenge apply workflow is manual and does not run on push", () => {
   assert.match(text, /202612300004_challenge_esign_w9\.sql/);
   assert.match(text, /202612300005_challenge_breeds\.sql/);
   assert.match(text, /202612300005_challenge_breeds\.down\.sql/);
+  assert.match(text, /202612300006_challenge_waves_swaps_activity\.sql/);
+  assert.match(text, /202612300006_challenge_waves_swaps_activity\.down\.sql/);
   assert.match(text, /202612300004_challenge_esign_w9\.down\.sql/);
   assert.match(text, /202612300003_challenge_ownership_compliance\.down\.sql/);
   assert.match(text, /202612300002_supreme_q_challenge_payments\.down\.sql/);

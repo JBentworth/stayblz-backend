@@ -4,6 +4,8 @@ import { ChallengeUnavailable, loadChallengeConfig } from "./config";
 import { horseAge } from "./divisions";
 import { CHALLENGE_BREEDS, selectWithBreedFallback } from "./breed";
 import { CHALLENGE_DIVISIONS } from "./types";
+import { claimedFoundingSlotCount, nextSlotNumber } from "./slots";
+import { currentWaveForNextSlot, foundingSlotsRemaining, waveScheduleFromConfig } from "./waves";
 
 function throwIfMissing(error: { code?: string; message?: string } | null) {
   if (!error) return;
@@ -85,13 +87,39 @@ export async function loadNominationCatalog(userId: string) {
 
 export async function loadPublicFeeConfig() {
   const config = await loadChallengeConfig();
+  let foundingClaimed = 0;
+  let nextSlot = 1;
+  try {
+    foundingClaimed = await claimedFoundingSlotCount(config.foundingWaveSlots);
+    nextSlot = await nextSlotNumber();
+  } catch (error) {
+    if (!(error instanceof ChallengeUnavailable)) throw error;
+  }
+  const remaining = foundingSlotsRemaining(foundingClaimed, config.foundingWaveSlots);
   return {
-    maxStallionSlots: config.maxStallionSlots,
+    maxStallionSlots: config.foundingWaveSlots,
+    uncappedStallions: true,
     stallionAnnualFee: config.stallionAnnualFee,
     weanlingFee: config.weanlingFee,
     yearlingFee: config.yearlingFee,
     twoYoEntryFee: config.twoYoEntryFee,
     quarterlySustainingFee: config.quarterlySustainingFee,
+    foundingWaveFee: config.founding1Fee,
+    founding1Fee: config.founding1Fee,
+    founding2Fee: config.founding2Fee,
+    founding3Fee: config.founding3Fee,
+    growthWaveFee: config.growthWaveFee,
+    openWaveFee: config.openWaveFee,
+    waveLadder: waveScheduleFromConfig(config).waveLadder,
+    smallBookMultiplier: config.smallBookMultiplier,
+    midBookMultiplier: config.midBookMultiplier,
+    commercialBookMultiplier: config.commercialBookMultiplier,
+    foundingWaveSlots: config.foundingWaveSlots,
+    growthWaveEnd: config.growthWaveEnd,
+    foundingSlotsRemaining: remaining,
+    currentWave: currentWaveForNextSlot(nextSlot, config),
+    nextSlotNumber: nextSlot,
+    feeSchedule: waveScheduleFromConfig(config),
     pursePoolSplit: config.pursePoolSplit,
     adminReserveSplit: config.adminReserveSplit,
     ownerPayoutPct: config.ownerPayoutPct,

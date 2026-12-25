@@ -23,22 +23,15 @@ export async function stubNominate(userId: string, body: Record<string, unknown>
     if (!stallionName || !equibaseSireId) {
       return { error: "stallionName and equibaseSireId are required.", status: 400, code: "invalid_slot" };
     }
-    const { count, error } = await supabase
-      .from("challenge_stallion_slots")
-      .select("id", { count: "exact" })
-      .in("status", ["active", "grace_period"]);
-    throwIfMissing(error);
-    if ((count ?? 0) >= config.maxStallionSlots) {
-      return { error: "Every stallion slot is filled.", status: 409, code: "slots_full" };
-    }
     return {
       stub: true,
       kind,
       applicationId: stubId,
       paymentIntentId,
       eSignUrl,
-      amount: config.stallionAnnualFee,
-      maxStallionSlots: config.maxStallionSlots,
+      amount: config.founding1Fee,
+      maxStallionSlots: config.foundingWaveSlots,
+      uncappedStallions: true,
       status: "pending_payment",
     };
   }
