@@ -37,6 +37,9 @@ import {
   frozenEmbryoOut,
   horseName,
   horseOwnership,
+  hybridWrite,
+  icsiSessionOut,
+  ICSI_STATUSES,
   insertMilestones,
   loadStableHorse,
   mareOut,
@@ -51,6 +54,7 @@ import {
   shareOut,
   unavailable,
   watchOut,
+  writeWithHybridFallback,
 } from "../lib/repro";
 
 const staff = Router();
@@ -73,6 +77,15 @@ function gate(req: Request, res: Response, next: () => void) {
 
 staff.use(gate);
 publicShare.use(gate);
+staff.use((req, _res, next) => {
+  const url = req.url || "";
+  if (url === "/transfers" || url.startsWith("/transfers?") || url.startsWith("/transfers/")) {
+    req.url = "/embryo-transfers" + url.slice("/transfers".length);
+  } else if (url === "/embryos" || url.startsWith("/embryos?") || url.startsWith("/embryos/")) {
+    req.url = "/frozen-embryos" + url.slice("/embryos".length);
+  }
+  next();
+});
 
 async function horsesById(stableId: string, ids: string[]) {
   const unique = [...new Set(ids.filter(Boolean))];
@@ -106,6 +119,44 @@ function managerOnly(req: Request, res: Response) {
     return false;
   }
   return true;
+}
+
+async function billingClientOk(stableId: string, clientId: string | null) {
+  if (!clientId) return { ok: true as const };
+  const { data, error } = await supabase.from("billing_clients").select("id").eq("id", clientId).eq("stable_id", stableId).maybeSingle();
+  if (error) return { ok: false as const, error };
+  if (!data) return { ok: false as const, missing: true };
+  return { ok: true as const };
+}
+
+function hybridFields(res: Response, body: Record<string, unknown>, options: { partial?: boolean; defaultMode?: "in_house" | "outsourced" } = {}) {
+  const parsed = hybridWrite(body, options);
+  if ("error" in parsed) {
+    bad(res, parsed.error);
+    return null;
+  }
+  return parsed.row;
+}
+
+async function mareBillingPatch(res: Response, stableId: string, body: Record<string, unknown>, partial: boolean) {
+  if (partial && body.billingClientId === undefined) return {};
+  if (body.billingClientId === null || body.billingClientId === "") return { billing_client_id: null };
+  if (body.billingClientId === undefined) return { billing_client_id: null };
+  const id = asUuid(body.billingClientId);
+  if (!id) {
+    bad(res, "Choose one of this stable's clients.");
+    return null;
+  }
+  const client = await billingClientOk(stableId, id);
+  if (client.error) {
+    missingSchema(res, client.error) || unavailable(res);
+    return null;
+  }
+  if (!client.ok) {
+    bad(res, "Choose one of this stable's clients.");
+    return null;
+  }
+  return { billing_client_id: id };
 }
 
 staff.get(
@@ -174,6 +225,10 @@ staff.post(
     const status = typeof b.reproductiveStatus === "string" ? b.reproductiveStatus : "open";
     if (!["broodmare", "donor", "recip", "both"].includes(role)) return bad(res, "Choose a mare role.");
     const recipStatus = typeof b.recipStatus === "string" ? b.recipStatus : role === "recip" || role === "both" ? "available" : null;
+    const hybrid = hybridFields(res, b);
+    if (!hybrid) return;
+    const billing = await mareBillingPatch(res, st(req).id, b, false);
+    if (!billing) return;
     const row = {
       stable_id: st(req).id,
       member_horse_id: horse.id,
@@ -184,8 +239,13 @@ staff.post(
       recip_notes: clip(b.recipNotes, 2000),
       notes: clip(b.notes, 4000),
       created_by: me(req).id,
+      ...hybrid,
+      ...billing,
     };
-    const { data, error } = await supabase.from("repro_mares").upsert(row, { onConflict: "stable_id,member_horse_id" }).select("*").single();
+    const { data, error } = await writeWithHybridFallback(
+      (next) => supabase.from("repro_mares").upsert(next, { onConflict: "stable_id,member_horse_id" }).select("*").single(),
+      row,
+    );
     if (error || !data) return missingSchema(res, error) ? undefined : unavailable(res);
     res.status(201).json({ mare: mareOut(data as Record<string, unknown>, horse) });
   }),
@@ -226,7 +286,15 @@ staff.patch(
     if (b.recipSyncDate === null || asDay(b.recipSyncDate)) patch.recip_sync_date = b.recipSyncDate === null ? null : asDay(b.recipSyncDate);
     if (b.recipNotes !== undefined) patch.recip_notes = clip(b.recipNotes, 2000);
     if (b.notes !== undefined) patch.notes = clip(b.notes, 4000);
-    const { data, error } = await supabase.from("repro_mares").update(patch).eq("stable_id", st(req).id).eq("member_horse_id", horse.id).select("*").maybeSingle();
+    const hybrid = hybridFields(res, b, { partial: true });
+    if (!hybrid) return;
+    const billing = await mareBillingPatch(res, st(req).id, b, true);
+    if (!billing) return;
+    Object.assign(patch, hybrid, billing);
+    const { data, error } = await writeWithHybridFallback(
+      (next) => supabase.from("repro_mares").update(next).eq("stable_id", st(req).id).eq("member_horse_id", horse.id).select("*").maybeSingle(),
+      patch,
+    );
     if (error) return missingSchema(res, error) ? undefined : unavailable(res);
     if (!data) return notFound(res, "That mare profile");
     res.json({ mare: mareOut(data as Record<string, unknown>, horse) });
@@ -265,9 +333,11 @@ staff.post(
     const method = typeof b.breedingMethod === "string" ? b.breedingMethod : "cooled_ai";
     if (!BREEDING_METHODS.includes(method as BreedingMethod)) return bad(res, "Choose a breeding method.");
     const year = asInt(b.seasonYear, 2000, 2100) ?? new Date().getUTCFullYear();
-    const { data, error } = await supabase
-      .from("repro_cycles")
-      .insert({
+    const hybrid = hybridFields(res, b);
+    if (!hybrid) return;
+    const { data, error } = await writeWithHybridFallback(
+      (next) => supabase.from("repro_cycles").insert(next).select("*").single(),
+      {
         stable_id: st(req).id,
         member_horse_id: horse.id,
         season_year: year,
@@ -284,9 +354,9 @@ staff.post(
         status: typeof b.status === "string" ? b.status : "active",
         notes: clip(b.notes, 4000),
         created_by: me(req).id,
-      })
-      .select("*")
-      .single();
+        ...hybrid,
+      },
+    );
     if (error || !data) return missingSchema(res, error) ? undefined : unavailable(res);
     res.status(201).json({ cycle: cycleOut(data as Record<string, unknown>) });
   }),
@@ -323,8 +393,14 @@ staff.patch(
     if (b.ovulationAt === null || asIso(b.ovulationAt)) patch.ovulation_at = b.ovulationAt === null ? null : asIso(b.ovulationAt);
     if (typeof b.status === "string") patch.status = b.status;
     if (b.notes !== undefined) patch.notes = clip(b.notes, 4000);
-    const { data, error } = await supabase.from("repro_cycles").update(patch).eq("id", req.params.id).eq("stable_id", st(req).id).select("*").single();
-    if (error || !data) return unavailable(res);
+    const hybrid = hybridFields(res, b, { partial: true });
+    if (!hybrid) return;
+    Object.assign(patch, hybrid);
+    const { data, error } = await writeWithHybridFallback(
+      (next) => supabase.from("repro_cycles").update(next).eq("id", req.params.id).eq("stable_id", st(req).id).select("*").single(),
+      patch,
+    );
+    if (error || !data) return missingSchema(res, error) ? undefined : unavailable(res);
     const horse = await loadStableHorse(st(req).id, data.member_horse_id as string);
     const name = horseName(horse.data?.inventory);
     if (!current.data.induction_at && data.induction_at) {
@@ -367,9 +443,11 @@ staff.post(
     const donor = await requireHorse(req, res, b.donorHorseId);
     if (!donor) return;
     if (b.recipHorseId && !(await requireHorse(req, res, b.recipHorseId))) return;
-    const { data, error } = await supabase
-      .from("repro_embryo_transfers")
-      .insert({
+    const hybrid = hybridFields(res, b);
+    if (!hybrid) return;
+    const { data, error } = await writeWithHybridFallback(
+      (next) => supabase.from("repro_embryo_transfers").insert(next).select("*").single(),
+      {
         stable_id: st(req).id,
         donor_horse_id: donor.id,
         cycle_id: asUuid(b.cycleId),
@@ -384,9 +462,9 @@ staff.post(
         outcome: typeof b.outcome === "string" ? b.outcome : "pending",
         notes: clip(b.notes, 4000),
         created_by: me(req).id,
-      })
-      .select("*")
-      .single();
+        ...hybrid,
+      },
+    );
     if (error || !data) return missingSchema(res, error) ? undefined : unavailable(res);
     if (data.flush_date) {
       await insertMilestones({
@@ -430,7 +508,13 @@ staff.patch(
     if (b.recipHorseId === null || asUuid(b.recipHorseId)) patch.recip_horse_id = b.recipHorseId === null ? null : asUuid(b.recipHorseId);
     if (typeof b.outcome === "string") patch.outcome = b.outcome;
     if (b.notes !== undefined) patch.notes = clip(b.notes, 4000);
-    const { data, error } = await supabase.from("repro_embryo_transfers").update(patch).eq("id", req.params.id).eq("stable_id", st(req).id).select("*").maybeSingle();
+    const hybrid = hybridFields(res, b, { partial: true });
+    if (!hybrid) return;
+    Object.assign(patch, hybrid);
+    const { data, error } = await writeWithHybridFallback(
+      (next) => supabase.from("repro_embryo_transfers").update(next).eq("id", req.params.id).eq("stable_id", st(req).id).select("*").maybeSingle(),
+      patch,
+    );
     if (error) return missingSchema(res, error) ? undefined : unavailable(res);
     if (!data) return notFound(res, "That embryo transfer");
     res.json({ embryoTransfer: etOut(data as Record<string, unknown>) });
@@ -475,6 +559,7 @@ const frozenCreate = z.object({
   status: frozenStatus.optional(),
   acquisitionCostCents: z.number().int().min(0).max(100_000_000).nullable().optional(),
   notes: z.string().max(4000).nullable().optional(),
+  icsiSessionId: z.string().uuid().nullable().optional(),
 });
 const frozenPatch = frozenCreate.partial();
 const frozenTransfer = z.object({
@@ -506,6 +591,7 @@ function frozenRow(input: z.infer<typeof frozenPatch>) {
   if (input.status !== undefined) row.status = input.status;
   if (input.acquisitionCostCents !== undefined) row.acquisition_cost_cents = input.acquisitionCostCents;
   if (input.notes !== undefined) row.notes = input.notes;
+  if (input.icsiSessionId !== undefined) row.icsi_session_id = input.icsiSessionId;
   return row;
 }
 
@@ -545,18 +631,17 @@ staff.post(
       if (client.error) return missingSchema(res, client.error) ? undefined : unavailable(res);
       if (!client.data) return bad(res, "Choose one of this stable's clients.");
     }
-    const { data, error } = await supabase
-      .from("repro_frozen_embryos")
-      .insert({
+    const { data, error } = await writeWithHybridFallback(
+      (next) => supabase.from("repro_frozen_embryos").insert(next).select("*").single(),
+      {
         stable_id: st(req).id,
         ownership: parsed.data.ownership ?? "stable",
         origin: parsed.data.origin ?? "icsi",
         sex: parsed.data.sex ?? "unknown",
         status: parsed.data.status ?? "in_storage",
         ...frozenRow(parsed.data),
-      })
-      .select("*")
-      .single();
+      },
+    );
     if (error || !data) return missingSchema(res, error) ? undefined : unavailable(res);
     res.status(201).json({ item: frozenEmbryoOut(data as Record<string, unknown>) });
   }),
@@ -569,13 +654,22 @@ staff.patch(
     const parsed = frozenPatch.safeParse(bodyOf(req));
     if (!parsed.success) return bad(res, "Check the frozen embryo details.");
     if (parsed.data.donorHorseId && !(await requireHorse(req, res, parsed.data.donorHorseId))) return;
-    const { data, error } = await supabase
-      .from("repro_frozen_embryos")
-      .update({ ...frozenRow(parsed.data), updated_at: new Date().toISOString() })
-      .eq("id", req.params.id)
-      .eq("stable_id", st(req).id)
-      .select("*")
-      .maybeSingle();
+    if (parsed.data.billingClientId) {
+      const client = await billingClientOk(st(req).id, parsed.data.billingClientId);
+      if (client.error) return missingSchema(res, client.error) ? undefined : unavailable(res);
+      if (!client.ok) return bad(res, "Choose one of this stable's clients.");
+    }
+    const { data, error } = await writeWithHybridFallback(
+      (next) =>
+        supabase
+          .from("repro_frozen_embryos")
+          .update(next)
+          .eq("id", req.params.id)
+          .eq("stable_id", st(req).id)
+          .select("*")
+          .maybeSingle(),
+      { ...frozenRow(parsed.data), updated_at: new Date().toISOString() },
+    );
     if (error) return missingSchema(res, error) ? undefined : unavailable(res);
     if (!data) return notFound(res, "That frozen embryo");
     res.json({ item: frozenEmbryoOut(data as Record<string, unknown>) });
@@ -645,6 +739,262 @@ staff.post(
   }),
 );
 
+const icsiCreate = z.object({
+  donorMareId: z.string().uuid().nullable().optional(),
+  donorName: z.string().trim().min(1).max(120),
+  stallionName: z.string().trim().min(1).max(120),
+  aspirationDate: frozenDay.nullable().optional(),
+  serviceMode: z.enum(["in_house", "outsourced"]).optional(),
+  clinicName: z.string().max(120).nullable().optional(),
+  labName: z.string().max(120).nullable().optional(),
+  oocytesCollected: z.number().int().min(0).max(200).nullable().optional(),
+  oocytesMatured: z.number().int().min(0).max(200).nullable().optional(),
+  cleavedCount: z.number().int().min(0).max(200).nullable().optional(),
+  embryosProduced: z.number().int().min(0).max(200).nullable().optional(),
+  status: z.enum(ICSI_STATUSES).optional(),
+  ownership: frozenOwnership.optional(),
+  billingClientId: z.string().uuid().nullable().optional(),
+  notes: z.string().max(4000).nullable().optional(),
+});
+const icsiPatch = icsiCreate.partial();
+const icsiFreeze = z.object({
+  count: z.number().int().min(1).max(40).optional(),
+  storageFacility: z.string().max(120).nullable().optional(),
+  tank: z.string().max(80).nullable().optional(),
+  tankName: z.string().max(80).nullable().optional(),
+  canister: z.string().max(40).nullable().optional(),
+  cane: z.string().max(40).nullable().optional(),
+  caneCode: z.string().max(40).nullable().optional(),
+  straw: z.string().max(40).nullable().optional(),
+  strawId: z.string().max(40).nullable().optional(),
+  grade: frozenGrade.nullable().optional(),
+  freezeDate: frozenDay.nullable().optional(),
+  markSessionFrozen: z.boolean().optional(),
+});
+
+function icsiRow(input: z.infer<typeof icsiPatch>) {
+  const row: Record<string, unknown> = {};
+  if (input.donorMareId !== undefined) row.donor_horse_id = input.donorMareId;
+  if (input.donorName !== undefined) row.donor_name = input.donorName;
+  if (input.stallionName !== undefined) row.stallion_name = input.stallionName;
+  if (input.aspirationDate !== undefined) row.aspiration_date = input.aspirationDate;
+  if (input.serviceMode !== undefined) row.service_mode = input.serviceMode;
+  if (input.clinicName !== undefined) row.clinic_name = input.clinicName;
+  if (input.labName !== undefined) row.lab_name = input.labName;
+  if (input.oocytesCollected !== undefined) row.oocytes_collected = input.oocytesCollected;
+  if (input.oocytesMatured !== undefined) row.oocytes_matured = input.oocytesMatured;
+  if (input.cleavedCount !== undefined) row.cleaved_count = input.cleavedCount;
+  if (input.embryosProduced !== undefined) row.embryos_produced = input.embryosProduced;
+  if (input.status !== undefined) row.status = input.status;
+  if (input.ownership !== undefined) row.ownership = input.ownership;
+  if (input.billingClientId !== undefined) row.billing_client_id = input.billingClientId;
+  if (input.notes !== undefined) row.notes = input.notes;
+  return row;
+}
+
+staff.get(
+  "/clients",
+  asyncRoute(async (req, res) => {
+    const { data, error } = await supabase
+      .from("billing_clients")
+      .select("id,name,email,phone")
+      .eq("stable_id", st(req).id)
+      .eq("archived", false)
+      .order("name")
+      .limit(1000);
+    if (error) return missingSchema(res, error) ? undefined : unavailable(res);
+    res.json({
+      clients: (data ?? []).map((row) => ({
+        id: row.id,
+        name: row.name,
+        email: row.email,
+        phone: row.phone,
+      })),
+    });
+  }),
+);
+
+staff.get(
+  "/billing/clients",
+  asyncRoute(async (req, res) => {
+    const { data, error } = await supabase
+      .from("billing_clients")
+      .select("id,name,email,phone")
+      .eq("stable_id", st(req).id)
+      .eq("archived", false)
+      .order("name")
+      .limit(1000);
+    if (error) return missingSchema(res, error) ? undefined : unavailable(res);
+    res.json({
+      clients: (data ?? []).map((row) => ({
+        id: row.id,
+        name: row.name,
+        email: row.email,
+        phone: row.phone,
+      })),
+    });
+  }),
+);
+
+staff.get(
+  "/icsi-sessions",
+  asyncRoute(async (req, res) => {
+    let q = supabase.from("repro_icsi_sessions").select("*").eq("stable_id", st(req).id);
+    const ownership = textParam(req.query.ownership);
+    const status = textParam(req.query.status);
+    const donorMareId = asUuid(textParam(req.query.donorMareId));
+    if (ownership) {
+      if (!frozenOwnership.safeParse(ownership).success) return bad(res, "Choose stable or client ownership.");
+      q = q.eq("ownership", ownership);
+    }
+    if (status) {
+      if (!ICSI_STATUSES.includes(status as (typeof ICSI_STATUSES)[number])) return bad(res, "Choose an ICSI session status.");
+      q = q.eq("status", status);
+    }
+    if (donorMareId) q = q.eq("donor_horse_id", donorMareId);
+    const { data, error } = await q.order("aspiration_date", { ascending: false }).limit(500);
+    if (error) return missingSchema(res, error) ? undefined : unavailable(res);
+    res.json({ sessions: (data ?? []).map((row) => icsiSessionOut(row as Record<string, unknown>)) });
+  }),
+);
+
+staff.post(
+  "/icsi-sessions",
+  asyncRoute(async (req, res) => {
+    const parsed = icsiCreate.safeParse(bodyOf(req));
+    if (!parsed.success) return bad(res, "Check the ICSI session details.");
+    if (parsed.data.donorMareId && !(await requireHorse(req, res, parsed.data.donorMareId))) return;
+    if (parsed.data.billingClientId) {
+      const client = await billingClientOk(st(req).id, parsed.data.billingClientId);
+      if (client.error) return missingSchema(res, client.error) ? undefined : unavailable(res);
+      if (!client.ok) return bad(res, "Choose one of this stable's clients.");
+    }
+    const { data, error } = await supabase
+      .from("repro_icsi_sessions")
+      .insert({
+        stable_id: st(req).id,
+        service_mode: parsed.data.serviceMode ?? "outsourced",
+        status: parsed.data.status ?? "scheduled",
+        ownership: parsed.data.ownership ?? "stable",
+        created_by: me(req).id,
+        ...icsiRow(parsed.data),
+      })
+      .select("*")
+      .single();
+    if (error || !data) return missingSchema(res, error) ? undefined : unavailable(res);
+    res.status(201).json({ session: icsiSessionOut(data as Record<string, unknown>) });
+  }),
+);
+
+staff.get(
+  "/icsi-sessions/:id",
+  asyncRoute(async (req, res) => {
+    if (!isUuid(req.params.id)) return notFound(res, "That ICSI session");
+    const { data, error } = await supabase.from("repro_icsi_sessions").select("*").eq("id", req.params.id).eq("stable_id", st(req).id).maybeSingle();
+    if (error) return missingSchema(res, error) ? undefined : unavailable(res);
+    if (!data) return notFound(res, "That ICSI session");
+    res.json({ session: icsiSessionOut(data as Record<string, unknown>) });
+  }),
+);
+
+staff.patch(
+  "/icsi-sessions/:id",
+  asyncRoute(async (req, res) => {
+    if (!isUuid(req.params.id)) return notFound(res, "That ICSI session");
+    const parsed = icsiPatch.safeParse(bodyOf(req));
+    if (!parsed.success) return bad(res, "Check the ICSI session details.");
+    if (parsed.data.donorMareId && !(await requireHorse(req, res, parsed.data.donorMareId))) return;
+    if (parsed.data.billingClientId) {
+      const client = await billingClientOk(st(req).id, parsed.data.billingClientId);
+      if (client.error) return missingSchema(res, client.error) ? undefined : unavailable(res);
+      if (!client.ok) return bad(res, "Choose one of this stable's clients.");
+    }
+    const { data, error } = await supabase
+      .from("repro_icsi_sessions")
+      .update({ ...icsiRow(parsed.data), updated_at: new Date().toISOString() })
+      .eq("id", req.params.id)
+      .eq("stable_id", st(req).id)
+      .select("*")
+      .maybeSingle();
+    if (error) return missingSchema(res, error) ? undefined : unavailable(res);
+    if (!data) return notFound(res, "That ICSI session");
+    res.json({ session: icsiSessionOut(data as Record<string, unknown>) });
+  }),
+);
+
+staff.delete(
+  "/icsi-sessions/:id",
+  asyncRoute(async (req, res) => {
+    if (!isUuid(req.params.id)) return notFound(res, "That ICSI session");
+    const { data, error } = await supabase.from("repro_icsi_sessions").delete().eq("id", req.params.id).eq("stable_id", st(req).id).select("id").maybeSingle();
+    if (error) return missingSchema(res, error) ? undefined : unavailable(res);
+    if (!data) return notFound(res, "That ICSI session");
+    res.json({ ok: true });
+  }),
+);
+
+staff.post(
+  "/icsi-sessions/:id/freeze",
+  asyncRoute(async (req, res) => {
+    if (!isUuid(req.params.id)) return notFound(res, "That ICSI session");
+    const parsed = icsiFreeze.safeParse(bodyOf(req));
+    if (!parsed.success) return bad(res, "Check the freeze details.");
+    const session = await supabase.from("repro_icsi_sessions").select("*").eq("id", req.params.id).eq("stable_id", st(req).id).maybeSingle();
+    if (session.error) return missingSchema(res, session.error) ? undefined : unavailable(res);
+    if (!session.data) return notFound(res, "That ICSI session");
+    if (session.data.status === "canceled" || session.data.status === "failed") {
+      return res.status(409).json({ error: "This ICSI session cannot be frozen.", code: "session_closed" });
+    }
+    const produced = session.data.embryos_produced == null ? null : Number(session.data.embryos_produced);
+    const count = parsed.data.count ?? (produced && produced > 0 ? produced : null);
+    if (!count) return bad(res, "Enter how many embryos to freeze.");
+    const tank = parsed.data.tankName ?? parsed.data.tank ?? null;
+    const cane = parsed.data.caneCode ?? parsed.data.cane ?? null;
+    const straw = parsed.data.strawId ?? parsed.data.straw ?? null;
+    const rows = Array.from({ length: count }, () => ({
+      stable_id: st(req).id,
+      ownership: session.data.ownership ?? "stable",
+      billing_client_id: session.data.billing_client_id ?? null,
+      donor_horse_id: session.data.donor_horse_id ?? null,
+      donor_mare_name: session.data.donor_name,
+      stallion_name: session.data.stallion_name,
+      origin: "icsi",
+      grade: parsed.data.grade ?? null,
+      freeze_date: parsed.data.freezeDate ?? session.data.aspiration_date ?? null,
+      lab_name: session.data.lab_name ?? null,
+      storage_facility: parsed.data.storageFacility ?? null,
+      tank_name: tank,
+      canister: parsed.data.canister ?? null,
+      cane_code: cane,
+      straw_id: straw,
+      status: "in_storage",
+      icsi_session_id: session.data.id,
+    }));
+    const items = [];
+    for (const row of rows) {
+      const inserted = await writeWithHybridFallback(
+        (next) => supabase.from("repro_frozen_embryos").insert(next).select("*").single(),
+        row,
+      );
+      if (inserted.error || !inserted.data) return missingSchema(res, inserted.error) ? undefined : unavailable(res);
+      items.push(frozenEmbryoOut(inserted.data as Record<string, unknown>));
+    }
+    let sessionOut = icsiSessionOut(session.data as Record<string, unknown>);
+    if (parsed.data.markSessionFrozen !== false) {
+      const updated = await supabase
+        .from("repro_icsi_sessions")
+        .update({ status: "embryos_frozen", updated_at: new Date().toISOString() })
+        .eq("id", session.data.id)
+        .eq("stable_id", st(req).id)
+        .select("*")
+        .single();
+      if (updated.error || !updated.data) return unavailable(res);
+      sessionOut = icsiSessionOut(updated.data as Record<string, unknown>);
+    }
+    res.status(201).json({ session: sessionOut, items });
+  }),
+);
+
 staff.post(
   "/timing-recommendation",
   asyncRoute(async (req, res) => {
@@ -700,17 +1050,22 @@ function checkFields(b: Record<string, unknown>, userId: string) {
   };
 }
 
+function checkHybrid(res: Response, b: Record<string, unknown>, partial: boolean) {
+  return hybridFields(res, b, { partial });
+}
+
 staff.post(
   "/checks",
   asyncRoute(async (req, res) => {
     const b = bodyOf(req);
     const horse = await requireHorse(req, res, b.memberHorseId);
     if (!horse) return;
-    const { data, error } = await supabase
-      .from("repro_mare_checks")
-      .insert({ stable_id: st(req).id, member_horse_id: horse.id, ...checkFields(b, me(req).id) })
-      .select("*")
-      .single();
+    const hybrid = checkHybrid(res, b, false);
+    if (!hybrid) return;
+    const { data, error } = await writeWithHybridFallback(
+      (next) => supabase.from("repro_mare_checks").insert(next).select("*").single(),
+      { stable_id: st(req).id, member_horse_id: horse.id, ...checkFields(b, me(req).id), ...hybrid },
+    );
     if (error || !data) return missingSchema(res, error) ? undefined : unavailable(res);
     if (data.ovulation_detected) {
       await insertMilestones({ stableId: st(req).id, horseId: horse.id as string, horseName: horseName(horse.inventory), kind: "ovulation", at: new Date(data.checked_at as string), cycleId: data.cycle_id as string | null, userId: me(req).id });
@@ -767,8 +1122,13 @@ staff.patch(
   asyncRoute(async (req, res) => {
     if (!isUuid(req.params.id)) return notFound(res, "That check");
     const b = bodyOf(req);
-    const patch = { ...checkFields(b, me(req).id), updated_at: new Date().toISOString() };
-    const { data, error } = await supabase.from("repro_mare_checks").update(patch).eq("id", req.params.id).eq("stable_id", st(req).id).select("*").maybeSingle();
+    const hybrid = checkHybrid(res, b, true);
+    if (!hybrid) return;
+    const patch = { ...checkFields(b, me(req).id), ...hybrid, updated_at: new Date().toISOString() };
+    const { data, error } = await writeWithHybridFallback(
+      (next) => supabase.from("repro_mare_checks").update(next).eq("id", req.params.id).eq("stable_id", st(req).id).select("*").maybeSingle(),
+      patch,
+    );
     if (error) return missingSchema(res, error) ? undefined : unavailable(res);
     if (!data) return notFound(res, "That check");
     res.json({ check: checkOut(data as Record<string, unknown>) });

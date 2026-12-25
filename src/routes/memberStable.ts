@@ -182,6 +182,24 @@ async function checkClient(req: Request, res: Response, inventory: ReturnType<ty
   inventory.clientName = member.displayName.slice(0, 120);
   return true;
 }
+async function checkBillingClient(req: Request, res: Response, inventory: ReturnType<typeof horseInput>) {
+  if (!inventory.billingClientId) return true;
+  const { data, error } = await supabase
+    .from("billing_clients")
+    .select("id")
+    .eq("id", inventory.billingClientId)
+    .eq("stable_id", scope(req).stable.id)
+    .maybeSingle();
+  if (error) {
+    unavailable(res);
+    return false;
+  }
+  if (!data) {
+    res.status(400).json({ error: "Choose one of this stable's clients.", code: "client_not_found" });
+    return false;
+  }
+  return true;
+}
 
 memberInventory.get(
   "/",
@@ -399,13 +417,14 @@ memberInventory.post(
         .json({ error: "Enter a horse name and valid horse details." });
     }
     if (!(await checkClient(req, res, inventory))) return;
+    if (!(await checkBillingClient(req, res, inventory))) return;
     const { stable, user } = scope(req);
     const { data, error } = await supabase
       .from("member_horses")
       .insert({
         stable_id: stable.id,
         created_by: user.id,
-        inventory,
+        inventory: { ...inventory, billingClientId: inventory.billingClientId ?? null },
         tracking: trackingInput({}),
       })
       .select("id,inventory")
@@ -437,6 +456,10 @@ memberInventory.patch(
       .maybeSingle();
     if (current.error) return unavailable(res);
     if (!current.data) return res.status(404).json({ error: "Record not found." });
+    if (inventory.billingClientId === undefined) {
+      inventory.billingClientId = isUuid(current.data.inventory?.billingClientId) ? current.data.inventory.billingClientId : null;
+    }
+    if (!(await checkBillingClient(req, res, inventory))) return;
     if (featureOn("ownershipStates") && current.data.owner_horse_id && breedsDiffer(current.data.inventory?.breed, inventory.breed)) {
       const linked = await supabase.from("owner_horses").select("ownership_status").eq("id", current.data.owner_horse_id).maybeSingle();
       if (linked.data?.ownership_status === "registry_documented")
@@ -446,6 +469,7 @@ memberInventory.patch(
     const trainer = current.data.inventory?.trainer;
     const nextInventory = {
       ...inventory,
+      billingClientId: inventory.billingClientId ?? null,
       ...(photo ? { photo } : {}),
       ...(trainer ? { trainer } : {}),
     };

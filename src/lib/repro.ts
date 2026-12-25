@@ -30,6 +30,80 @@ export function missingSchema(res: Response, error: { code?: string; message?: s
   return true;
 }
 
+export const SERVICE_MODES = ["in_house", "outsourced"] as const;
+export type ServiceMode = (typeof SERVICE_MODES)[number];
+export const ICSI_STATUSES = ["scheduled", "aspirated", "in_lab", "embryos_frozen", "transferred", "failed", "canceled"] as const;
+export type IcsiStatus = (typeof ICSI_STATUSES)[number];
+
+const HYBRID_COLUMNS = ["service_mode", "provider_name", "location_name", "billing_client_id", "clinic_name", "lab_name", "icsi_session_id"] as const;
+
+/** True when 202612310006 is not on the database yet. Existing reproduction tables can still be read. */
+export function hybridSchemaGap(error: { code?: string; message?: string } | null | undefined) {
+  if (!error) return false;
+  const code = String(error.code ?? "");
+  const message = String(error.message ?? "");
+  if (["42P01", "PGRST205"].includes(code) && /repro_icsi_sessions/i.test(message)) return true;
+  return (
+    ["42703", "PGRST204"].includes(code) ||
+    /column .*(service_mode|provider_name|location_name|billing_client_id|icsi_session_id|clinic_name).* does not exist|Could not find the ['"]?(service_mode|provider_name|location_name|billing_client_id|icsi_session_id|clinic_name)/i.test(
+      message,
+    )
+  );
+}
+
+export function stripHybrid(row: Record<string, unknown>) {
+  const next = { ...row };
+  for (const key of HYBRID_COLUMNS) delete next[key];
+  return next;
+}
+
+export function parseServiceMode(value: unknown, fallback: ServiceMode): ServiceMode | null {
+  if (value === undefined || value === null || value === "") return fallback;
+  return value === "in_house" || value === "outsourced" ? value : null;
+}
+
+export function nullableClip(value: unknown, max: number) {
+  if (value == null || value === "") return null;
+  const text = clip(value, max);
+  return text || null;
+}
+
+export function hybridOut(row: Record<string, unknown>, fallback: ServiceMode = "in_house") {
+  return {
+    serviceMode: row.service_mode === "outsourced" ? "outsourced" : row.service_mode === "in_house" ? "in_house" : fallback,
+    providerName: nullableClip(row.provider_name, 120),
+    locationName: nullableClip(row.location_name, 120),
+  };
+}
+
+export function hybridWrite(
+  body: Record<string, unknown>,
+  options: { partial?: boolean; defaultMode?: ServiceMode } = {},
+): { error: string } | { row: Record<string, unknown> } {
+  const row: Record<string, unknown> = {};
+  const fallback = options.defaultMode ?? "in_house";
+  if (!options.partial || body.serviceMode !== undefined) {
+    const mode = parseServiceMode(body.serviceMode, fallback);
+    if (!mode) return { error: "Choose in-house or outsourced." };
+    row.service_mode = mode;
+  }
+  if (!options.partial || body.providerName !== undefined) row.provider_name = nullableClip(body.providerName, 120);
+  if (!options.partial || body.locationName !== undefined) row.location_name = nullableClip(body.locationName, 120);
+  return { row };
+}
+
+type WriteResult = { data: any; error: { code?: string; message?: string } | null };
+
+/** Insert or update a reproduction row. If hybrid columns are missing, retry without them. */
+export async function writeWithHybridFallback(
+  run: (row: Record<string, unknown>) => PromiseLike<WriteResult>,
+  row: Record<string, unknown>,
+): Promise<WriteResult> {
+  const first = await run(row);
+  if (!first.error || !hybridSchemaGap(first.error)) return first;
+  return run(stripHybrid(row));
+}
+
 export function unavailable(res: Response) {
   return res.status(503).json({ error: "Reproduction records are unavailable. Please try again later." });
 }
@@ -93,6 +167,7 @@ export function horseOwnership(inventory: unknown) {
     ownership: row.ownership === "client" ? "client" : "stable",
     clientName: row.ownership === "client" && typeof row.clientName === "string" ? row.clientName : "",
     clientUserId: row.ownership === "client" && isUuid(row.clientUserId) ? row.clientUserId : null,
+    billingClientId: isUuid(row.billingClientId) ? row.billingClientId : null,
   };
 }
 
@@ -215,6 +290,8 @@ export function mareOut(row: Record<string, unknown>, horse?: Record<string, unk
     recipSyncDate: dayOut(row.recip_sync_date),
     recipNotes: row.recip_notes,
     notes: row.notes,
+    billingClientId: row.billing_client_id ?? own.billingClientId,
+    ...hybridOut(row),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -237,6 +314,7 @@ export function cycleOut(row: Record<string, unknown>) {
     ovulationAt: row.ovulation_at,
     status: row.status,
     notes: row.notes,
+    ...hybridOut(row),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -267,6 +345,7 @@ export function frozenEmbryoOut(row: Record<string, unknown>) {
     embryoTransferId: row.embryo_transfer_id,
     acquisitionCostCents: row.acquisition_cost_cents == null ? null : Number(row.acquisition_cost_cents),
     notes: row.notes,
+    icsiSessionId: row.icsi_session_id ?? null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -288,6 +367,7 @@ export function etOut(row: Record<string, unknown>) {
     outcome: row.outcome,
     notes: row.notes,
     billingChargeId: row.billing_charge_id,
+    ...hybridOut(row),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -316,6 +396,30 @@ export function checkOut(row: Record<string, unknown>) {
     notes: row.notes,
     aiAnalysis: row.ai_analysis,
     billingChargeId: row.billing_charge_id,
+    ...hybridOut(row),
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+export function icsiSessionOut(row: Record<string, unknown>) {
+  return {
+    id: row.id,
+    donorMareId: row.donor_horse_id ?? null,
+    donorName: row.donor_name,
+    stallionName: row.stallion_name,
+    aspirationDate: dayOut(row.aspiration_date),
+    serviceMode: row.service_mode === "in_house" ? "in_house" : "outsourced",
+    clinicName: nullableClip(row.clinic_name, 120),
+    labName: nullableClip(row.lab_name, 120),
+    oocytesCollected: row.oocytes_collected == null ? null : Number(row.oocytes_collected),
+    oocytesMatured: row.oocytes_matured == null ? null : Number(row.oocytes_matured),
+    cleavedCount: row.cleaved_count == null ? null : Number(row.cleaved_count),
+    embryosProduced: row.embryos_produced == null ? null : Number(row.embryos_produced),
+    status: row.status,
+    ownership: row.ownership === "client" ? "client" : "stable",
+    billingClientId: row.billing_client_id ?? null,
+    notes: row.notes ?? null,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
