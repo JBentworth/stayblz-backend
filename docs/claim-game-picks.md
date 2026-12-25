@@ -68,7 +68,7 @@ Empty `picks` still uses `emptyReason`. A compiling board stays `"This week's va
 
 ## Pick fields added for relative value and card scoring
 
-Each object in `picks` and `nearMisses` keeps every field it already had, including `pickScore`. Added:
+Each object in `picks` and `nearMisses` keeps every field it already had, including `pickScore`. Each pick also has `photo`: `{ url, credit, sourceUrl, sourceType, verifiedMatch }` when a stored exact-horse photo is on file, otherwise `null`. `/picks` reads stored photos only. Added:
 
 ```json
 {
