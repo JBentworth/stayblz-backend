@@ -456,6 +456,14 @@ const MIGRATIONS = [
   "202612290027_barn_late_fees.sql",
   // Not applied to production. Billing authorization ledger, fee acceptance, and autopay mandates.
   "202612290028_billing_authorizations.sql",
+  // Not applied to production. Supreme Q Racing Challenge Stage 1 tables.
+  "202612300001_supreme_q_challenge.sql",
+  // Not applied to production. Supreme Q Stages 3 and 4 payments, waitlist, sync, and disbursement.
+  "202612300002_supreme_q_challenge_payments.sql",
+  // Not applied to production. Supreme Q ownership verification and nationwide compliance.
+  "202612300003_challenge_ownership_compliance.sql",
+  // Not applied to production. 50-stallion cap, native e-sign, and W-9 payout gate.
+  "202612300004_challenge_esign_w9.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */

@@ -10,6 +10,7 @@ import { notifyRacing } from "../lib/racingAlerts";
 import { cardsFromFile, importCards } from "../lib/racingFeed/importCards";
 import { licences, sourceLicensed } from "../lib/racingFeed/licence";
 import { pullState, racingApiStatus, racingToday, scheduleState, shiftISO, startPull } from "../lib/racingFeed/pull";
+import { queueChallengeRefresh } from "../lib/challenge/sync";
 import {
   dateRange,
   dayInput,
@@ -247,6 +248,10 @@ for (const action of ["publish", "unpublish"] as const)
       await audit(req, `racing.day_${action}ed`, { day: id });
       // Followers of these horses, people and families hear about the entries (once per runner).
       if (action === "publish") notifyRacing("day", id);
+      if (action === "publish") {
+        const published = await supabase.from("racing_days").select("race_date").eq("id", id).maybeSingle();
+        queueChallengeRefresh({ raceDate: String(published.data?.race_date ?? "").slice(0, 10) || undefined });
+      }
       res.json({ day: await dayJson(id) });
     }),
   );
@@ -341,6 +346,11 @@ router.put(
     const { data, error } = await supabase.rpc("racing_save_results", { p_actor: actor(req), p_race: id, p_data: parsed.value });
     if (error) return sendDbError(res, error);
     notifyRacing("race", id); // only once the race is official on a published day
+    const race = await supabase.from("racing_races").select("day_id").eq("id", id).maybeSingle();
+    const day = race.data?.day_id
+      ? await supabase.from("racing_days").select("race_date").eq("id", race.data.day_id).maybeSingle()
+      : { data: null };
+    queueChallengeRefresh({ raceDate: String(day.data?.race_date ?? "").slice(0, 10) || undefined });
     res.json({ day: data });
   }),
 );

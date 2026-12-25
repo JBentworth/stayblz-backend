@@ -1,0 +1,145 @@
+import { supabase } from "../supabase";
+import { schemaMissing } from "../schemaGap";
+import { ChallengeUnavailable, loadChallengeConfig } from "./config";
+import { divisionForHorse } from "./divisions";
+import { computeRacePoints } from "./points";
+import { parseChallengePeriod } from "./period";
+import { connectionsFor, loadHorseConnections } from "./connections";
+import { loadDivisionStandings } from "./ranking";
+
+function throwIfMissing(error: { code?: string; message?: string } | null) {
+  if (!error) return;
+  if (schemaMissing(error)) throw new ChallengeUnavailable();
+  throw error;
+}
+
+function asDate(value: unknown): string {
+  return String(value ?? "").slice(0, 10);
+}
+
+export async function loadHorseChallengeProfile(horseId: string, quarterId?: string) {
+  const config = await loadChallengeConfig();
+  const period = parseChallengePeriod({ quarter: quarterId }, config.activeQuarter);
+  const quarter = period?.kind === "ytd" ? `${period.year}-Q1` : period?.id ?? config.activeQuarter;
+
+  const { data: nomination, error } = await supabase
+    .from("challenge_nominations")
+    .select("id,horse_id,sire_slot_id,dam_name,foal_year,status,qtr_sustaining_paid,sustaining_paid_on,nomination_fee_paid,registration_number,breeder_user_id")
+    .eq("horse_id", horseId)
+    .maybeSingle();
+  throwIfMissing(error);
+  if (!nomination) return null;
+
+  const { data: horse, error: horseError } = await supabase
+    .from("owner_horses")
+    .select("id,name,sex,foaled_year,sire,dam,owner_id,trainer,formfav_key")
+    .eq("id", horseId)
+    .maybeSingle();
+  throwIfMissing(horseError);
+  if (!horse) return null;
+
+  const { data: slot } = await supabase
+    .from("challenge_stallion_slots")
+    .select("id,stallion_name")
+    .eq("id", nomination.sire_slot_id)
+    .maybeSingle();
+
+  let raceQuery = supabase
+    .from("challenge_race_results")
+    .select("id,track_code,track_name,race_date,race_class,finish_position,field_size,official_earnings,speed_index,points_awarded,chart_pdf_url,is_disqualified")
+    .eq("horse_id", horseId)
+    .order("race_date")
+    .limit(200);
+  raceQuery = period?.kind === "ytd" ? raceQuery.in("quarter_id", period.quarters) : raceQuery.eq("quarter_id", quarter);
+  const { data: races, error: raceError } = await raceQuery;
+  throwIfMissing(raceError);
+
+  const foalYear = horse.foaled_year ?? nomination.foal_year;
+  const division = divisionForHorse({ foalYear, sex: horse.sex, quarterId: quarter });
+  const resolvedPeriod = period ?? parseChallengePeriod({}, config.activeQuarter)!;
+  const standings = division ? await loadDivisionStandings(period?.id ?? quarter, division, period?.kind === "ytd" ? "ytd" : undefined) : null;
+  const row = standings?.horses.find((item) => item.horseId === horseId) ?? null;
+  const lastRaceDate = [...(races ?? [])].map((race) => asDate(race.race_date)).sort().at(-1) ?? null;
+  const connections = connectionsFor(
+    await loadHorseConnections({
+      horses: [horse],
+      nominations: [nomination],
+      slots: slot ? [{ id: slot.id ?? nomination.sire_slot_id, stallion_name: slot.stallion_name }] : [],
+      period: resolvedPeriod,
+      lastRaces: lastRaceDate ? [{ horseId, date: lastRaceDate }] : [],
+    }),
+    horseId,
+  );
+
+  const eligibility = {
+    status: nomination.status,
+    qtrSustainingPaid: nomination.qtr_sustaining_paid,
+    sustainingPaidOn: nomination.sustaining_paid_on ? asDate(nomination.sustaining_paid_on) : null,
+  };
+
+  const raceLog = (races ?? []).map((race) => {
+    const date = asDate(race.race_date);
+    const breakdown = computeRacePoints(
+      {
+        finishPosition: race.finish_position,
+        fieldSize: race.field_size,
+        raceClass: race.race_class,
+        isDisqualified: race.is_disqualified,
+      },
+      config.rules,
+      eligibility,
+      date,
+    );
+    const pointsAwarded = Number(race.points_awarded);
+    return {
+      id: race.id,
+      date,
+      trackCode: race.track_code,
+      trackName: race.track_name,
+      raceClass: race.race_class,
+      finishPosition: race.finish_position,
+      fieldSize: race.field_size,
+      officialEarnings: Number(race.official_earnings ?? 0),
+      speedIndex: race.speed_index,
+      basePoints: breakdown.basePoints,
+      classMultiplier: breakdown.classMultiplier,
+      fieldBonus: breakdown.fieldBonus,
+      totalPoints: pointsAwarded,
+      pointsAwarded,
+      breakdown: `${breakdown.basePoints} pts base × ${breakdown.classMultiplier}x ${race.race_class ?? "race"} + ${breakdown.fieldBonus} field bonus = ${breakdown.rawPoints} pts`,
+      chartPdfUrl: race.chart_pdf_url,
+      replayUrl: null,
+      isDisqualified: race.is_disqualified,
+      counted: pointsAwarded > 0,
+    };
+  });
+
+  return {
+    horseId: horse.id,
+    horseName: horse.name,
+    sireName: slot?.stallion_name || horse.sire,
+    damName: nomination.dam_name || horse.dam,
+    quarter: period?.id ?? quarter,
+    division,
+    rank: row?.rank ?? null,
+    totalPoints: row?.totalPoints ?? raceLog.reduce((sum, race) => sum + race.totalPoints, 0),
+    starts: row?.starts ?? raceLog.filter((race) => !race.isDisqualified).length,
+    wins: row?.wins ?? raceLog.filter((race) => !race.isDisqualified && race.finishPosition === 1).length,
+    badges: row?.badges ?? [],
+    projectedPayout: row?.projectedPayout ?? 0,
+    pointsToNextTier: row?.pointsToNextTier ?? 0,
+    eligible: nomination.status === "eligible" && nomination.qtr_sustaining_paid,
+    qtrSustainingPaid: nomination.qtr_sustaining_paid,
+    nominationFeePaid: nomination.nomination_fee_paid,
+    nominationStatus: nomination.status,
+    sustainingPaidOn: eligibility.sustainingPaidOn,
+    registrationNumber: nomination.registration_number,
+    races: raceLog,
+    ownerName: connections.ownerName,
+    breederName: connections.breederName,
+    stallionFarmName: connections.stallionFarmName,
+    trainerName: connections.trainerName,
+    jockeyName: connections.jockeyName,
+    earnedPayout: connections.earnedPayout,
+  };
+}

@@ -72,6 +72,7 @@ import teamTaskRoutes from "./routes/teamTasks";
 import auctionPublicRoutes, { auctionAdminRouter, communitySalesHistory, horseCatalogPages, horseSalesHistory, stallionSalesHistory } from "./routes/auction";
 import shortlistWorkbookRoutes, { auctionShortlistRoutes } from "./routes/shortlistWorkbooks";
 import claimGameRoutes from "./routes/claimGame";
+import challengeRoutes from "./routes/challenge";
 import stayblzAiRoutes from "./routes/stayblzAi";
 import hipAiPaywallRoutes from "./routes/hipAiPaywall";
 import horsePublicFactsRoutes from "./routes/horsePublicFacts";
@@ -173,6 +174,7 @@ app.use((req, res, next) => {
   if (req.path === "/api/plaid/webhook") return next();
   if (req.path === "/api/sms/webhook") return next();
   if (req.path === "/api/ai/hip-analysis/webhook") return next();
+  if (req.path === "/api/challenge/webhook") return next();
   if (req.path === "/api/alerts/sms/inbound") return next();
   smallJson(req, res, next);
 });
@@ -297,6 +299,7 @@ app.use("/api/auth", authRoutes);
 app.use("/api/auction", auctionPublicRoutes);
 app.use("/api/shortlist-workbooks", shortlistWorkbookRoutes);
 app.use("/api/claim-game", claimGameRoutes);
+app.use("/api/challenge", challengeRoutes);
 // Hip payment routes sit in front of Stayblz AI so GET /api/ai/hip-analysis/payment-method
 // is not read as a job id by /hip-analysis/:jobId.
 app.use("/api", hipAiPaywallRoutes);
