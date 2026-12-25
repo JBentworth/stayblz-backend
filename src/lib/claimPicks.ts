@@ -29,6 +29,7 @@ import {
   type RelativeValue,
   type WindowSlice,
 } from "./claimPicksWindow";
+import { peekUser } from "./userCache";
 
 /**
  * Weekly Claim Game picks. The pool is the board already built for this member.
@@ -677,7 +678,18 @@ function presentSelectedPicks(
 
 export async function loadClaimPicks(userId: string, limit: number, rulesOverride?: ScoutRules | null, window: PicksWindow = "week") {
   const started = Date.now();
-  const rules = rulesOverride ? cloneRules(rulesOverride) : await loadScoutRules(userId);
+  const peekedRules = rulesOverride ? cloneRules(rulesOverride) : peekUser<ScoutRules>(userId, "claim-scout-rules");
+  if (!rulesOverride && peekedRules && picksFastOn()) {
+    const peekedFast = picksFast.get(picksFastKey(userId, limit, peekedRules, window));
+    if (peekedFast && Date.now() - peekedFast.at <= PICKS_FAST_MS) {
+      console.log(`[claim-game] picks cache=hit ${Date.now() - started}ms count=${peekedFast.body.count}`);
+      return peekedFast.body;
+    }
+  }
+  const [rules, board] = await Promise.all([
+    rulesOverride ? Promise.resolve(cloneRules(rulesOverride)) : loadScoutRules(userId),
+    loadPicksBoard(userId),
+  ]);
   const fastKey = picksFastKey(userId, limit, rules, window);
   if (!rulesOverride && picksFastOn()) {
     const fast = picksFast.get(fastKey);
@@ -686,7 +698,6 @@ export async function loadClaimPicks(userId: string, limit: number, rulesOverrid
       return fast.body;
     }
   }
-  const board = await loadPicksBoard(userId);
   const memoKey = picksMemoKey(userId, limit, rules, board.builtAt, board.overlayGeneration, window);
   const cached = picksMemo.get(memoKey);
   if (cached && Date.now() - cached.at <= PICKS_MEMO_MS) {
