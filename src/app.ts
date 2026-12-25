@@ -183,9 +183,13 @@ const taskBodyPath = /^\/api\/team-tasks(\/[0-9a-f-]{36})?$/;
 const callSignals = express.json({ limit: "256kb" });
 // Stayblz AI photo attachments are parsed on the signed-in chat routes, up to 3 images of 4 MB each.
 const assistantChatBodyPath = /^\/api\/ai\/assistant\/chat(?:\/stream)?$/;
+// Challenge e-sign: a drawn iPhone Retina signature is a PNG data URL well over 32 KB.
+// routes/challenge.ts reads up to 2 MB on these two POSTs, only after sign-in.
+const challengeEsignBodyPath = /^\/api\/challenge\/(signatures|w9)$/;
 app.use((req, res, next) => {
   if (req.path === "/api/paddock/live/send" && req.method === "POST") return callSignals(req, res, next);
   if (req.method === "POST" && assistantChatBodyPath.test(req.path)) return next();
+  if (req.method === "POST" && challengeEsignBodyPath.test(req.path)) return next();
   if (req.method === "POST" && (stallionImportPath.test(req.path) || nominationImportPath.test(req.path) || nominationDocPath.test(req.path) || valueReportPath.test(req.path) || valueGatherPath.test(req.path))) return next();
   // The processor's webhooks are checked against their raw body, so routes/billingWebhook.ts reads it itself.
   if (((largeBodyPath.test(req.path) || taskBodyPath.test(req.path)) && req.method !== "GET") || req.path.startsWith("/api/billing/webhook/"))

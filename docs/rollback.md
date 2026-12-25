@@ -1,3 +1,9 @@
+# Challenge drawn-signature size
+
+Pre-merge `main` is `cebd8b8`. `POST /api/challenge/signatures` and `POST /api/challenge/w9` read JSON up to 2 MB after sign-in, and a drawn signature may be a Retina PNG data URL up to 1 MB. Other routes keep the 32 KB body cap. Migration `migrations/202612310006_challenge_drawn_signature_size.sql` raises `challenge_signatures.signature_data` from 64 KB to 1.5 million characters. Deploy does not apply that file. Pair: `migrations/202612310006_challenge_drawn_signature_size.down.sql`. Until the migration is applied, a drawn signature longer than 64 KB still fails on insert. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `cebd8b8`. If the migration was applied, run the down file after the code is no longer deployed. The down file fails if any stored signature is already longer than 64 KB. Rollback SHA: `cebd8b8`.
+
 # Live API stall freeze
 
 Pre-merge `main` is `c462f51`. `/api/health` answers before CORS, the rate limiter, JSON parsing, and the PostgREST gate. Catalog warm-up, racing overview leaders, saved meetings range reads, and HTML race-card parsers no longer pull unbounded history or rescan unclosed table rows on the Node thread. No migration. pm2 stays fork mode, 1 instance.

@@ -38,6 +38,8 @@ Full-year standings: `period=ytd` or `quarter=2027-YTD` on pool-summary and lead
 
 Signed in: `POST /api/challenge/nominate`, `GET /api/challenge/payout-ledger`, `GET /api/challenge/nomination-catalog`, `GET /api/challenge/my-barn`, `POST /api/challenge/verifications`, `GET /api/challenge/verifications/mine`, `POST /api/challenge/signatures`, `GET /api/challenge/signatures/me`, `POST /api/challenge/w9`, `GET /api/challenge/w9/me`, `POST /api/challenge/slots/:slotId/swap-stallion`, `POST /api/challenge/slots/:slotId/transfer`.
 
+`POST /api/challenge/signatures` and `POST /api/challenge/w9` accept a drawn PNG, JPEG, or SVG up to 1 MB (about 1.5 million data-URL characters) so an iPhone Retina canvas can enroll a stallion. Those two routes read JSON up to 2 MB after sign-in. Other Challenge writes keep the 32 KB body cap. Migration `migrations/202612310006_challenge_drawn_signature_size.sql` raises `challenge_signatures.signature_data` from 64 KB to 1.5 million characters. Deploy does not apply that file.
+
 A slot owner may swap the active stallion once per season. Offspring already nominated to that program slot stay grandfathered. A Founding or active slot owner may transfer the stallion program slot to another Stayblz account; `is_founding_slot` and `locked_renewal_fee` stay with the slot.
 
 The default pool split is 80% Bonus Pool / 20% Admin Reserve. `PATCH /api/challenge/admin/config` can retune `pursePoolSplit` and `adminReserveSplit`; the two values must sum to 100.
