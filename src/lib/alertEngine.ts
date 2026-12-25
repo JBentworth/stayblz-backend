@@ -148,28 +148,30 @@ export async function deliverSavedAlerts(
   if (!alerts.length) return { pushed: 0, emailed: 0, texted: 0 };
   bumpPeople(alerts.map((a) => a.userId));
   const alertType = kindToAlertType(kind);
-  if (!alertRulesOn() || !alertType || alertsSchemaMissing()) {
+  const preRacePersonal = kind === "pre_race_followed";
+  const preRace = preRacePersonal || kind === "pre_race_community";
+  if (!alertRulesOn() || (!alertType && !preRace) || alertsSchemaMissing()) {
     if (opts.push === false || !pushConfig()) return { pushed: 0, emailed: 0, texted: 0 };
     let pushed = 0;
     for (const alert of alerts) pushed += await pushOne(alert, targets, kind);
     return { pushed, emailed: 0, texted: 0 };
   }
-  if (!alertTypeOn(alertType)) return { pushed: 0, emailed: 0, texted: 0 };
+  if (alertType && !alertTypeOn(alertType)) return { pushed: 0, emailed: 0, texted: 0 };
 
   const windowMs = bundleWindowMs();
-  if (!opts.skipBundle && windowMs > 0 && shouldBundle(alertType)) {
+  if (!preRace && !opts.skipBundle && windowMs > 0 && alertType && shouldBundle(alertType)) {
     const ends = new Date(Date.now() + windowMs).toISOString();
     for (const alert of alerts) {
       await queueBundle({
         userId: alert.userId,
         bundleKey: opts.bundleKey ?? `${alertType}:${alert.link ?? "x"}`,
-        alertType,
+        alertType: alertType!,
         item: { title: alert.title, body: alert.body, link: alert.link, alertId: alert.id, kind },
         windowEndsAt: ends,
       });
       await claimDelivery({
         userId: alert.userId,
-        alertType,
+        alertType: alertType!,
         channel: "bell",
         dedupeKey: opts.dedupe ?? `bell:${alert.id}`,
         title: alert.title ?? undefined,
@@ -181,6 +183,8 @@ export async function deliverSavedAlerts(
     return { pushed: 0, emailed: 0, texted: 0 };
   }
 
+  const deliveryType = alertType ?? "racing_follow";
+
   let pushed = 0;
   let emailed = 0;
   let texted = 0;
@@ -190,22 +194,22 @@ export async function deliverSavedAlerts(
     const dedupe = opts.dedupe ?? `alert:${alert.id}`;
     await claimDelivery({
       userId: alert.userId,
-      alertType,
+      alertType: deliveryType,
       channel: "bell",
       dedupeKey: `bell:${dedupe}`,
       title: alert.title ?? undefined,
       body: alert.body,
       link: alert.link ?? undefined,
     });
-    const quiet = inQuietHours(now, { start: prefs.quietStart, end: prefs.quietEnd, timeZone: prefs.timezone });
+    const quiet = !preRacePersonal && inQuietHours(now, { start: prefs.quietStart, end: prefs.quietEnd, timeZone: prefs.timezone });
     const sentToday = await pushesSentToday(alert.userId, dayStartIso(now));
-    const capped = !underPushCap(sentToday, prefs.dailyPushCap);
+    const capped = !preRacePersonal && !underPushCap(sentToday, prefs.dailyPushCap);
     const subscribed = await hasPushSubscription(alert.userId);
     const link = withClickRef(alert.link ?? "/dashboard", alert.id);
     if (opts.push !== false && subscribed && !quiet && !capped) {
       const claimed = await claimDelivery({
         userId: alert.userId,
-        alertType,
+        alertType: deliveryType,
         channel: "push",
         dedupeKey: dedupe,
         title: alert.title ?? undefined,
@@ -218,7 +222,7 @@ export async function deliverSavedAlerts(
     if (!subscribed) {
       const fallback = await fallbackChannels({
         userId: alert.userId,
-        alertType,
+        alertType: deliveryType,
         title: alert.title ?? "Stayblz",
         body: alert.body,
         link,
