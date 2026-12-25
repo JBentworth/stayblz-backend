@@ -22,6 +22,7 @@ import * as input from "../lib/billing/input";
  * then calls POST /:token/payments/:id/check (that payment must belong to this link's invoice).
  */
 const router = Router();
+router.use(optionalAuth);
 
 const viewLimit = authLimit("billing-link-view", 120, 10 * 60_000);
 let processorAnswer: { at: number; body: { processor: unknown; readiness: unknown } } | null = null;
@@ -34,18 +35,14 @@ function processorBody() {
   return body;
 }
 
-// What the browser may know about the payment processor (which card fields to show, its publishable key).
-// Public on purpose: a pay link works without an account. Never a secret. No session lookup.
-router.get(
-  "/processor",
+/** Public processor config. Mounted on the app before the pay router so this read skips optionalAuth. */
+export const payProcessor = [
   viewLimit,
-  asyncRoute(async (_req, res) => {
+  asyncRoute(async (_req: Request, res: Response) => {
     res.setHeader("Cache-Control", "public, max-age=60, stale-while-revalidate=300");
     res.json(processorBody());
   }),
-);
-
-router.use(viewLimit, optionalAuth);
+] as const;
 
 // 12 tries per address per 10 minutes (BILLING_LINK_PAY_LIMIT changes it, e.g. for tests).
 const payLimitIp = authLimit("billing-link-pay", () => Number(process.env.BILLING_LINK_PAY_LIMIT ?? 12), 10 * 60_000);
@@ -71,6 +68,7 @@ const handle =
 
 router.get(
   "/:token",
+  viewLimit,
   handle(async (req, res) => {
     const invoice = await rpc<InvoiceJson | null>(supabase, "billing_by_token", { p_token: token(req) });
     if (!invoice) throw new BillingError(404, "link_not_found", "This pay link isn't valid or is no longer active.");
@@ -96,6 +94,7 @@ router.get(
 // Exact card fee after the browser has a PaymentMethod. Debit, prepaid, ACH, and blocked states return cardFeeCents 0.
 router.post(
   "/:token/quote",
+  viewLimit,
   handle(async (req, res) => {
     const invoice = await rpc<InvoiceJson | null>(supabase, "billing_by_token", { p_token: token(req) });
     if (!invoice) throw new BillingError(404, "link_not_found", "This pay link isn't valid or is no longer active.");
