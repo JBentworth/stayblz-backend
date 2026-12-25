@@ -5,6 +5,7 @@
  */
 import { supabase } from "./supabase";
 import { schemaMissing, warnOnce } from "./schemaGap";
+import { forgetUserPrefix, rememberUser } from "./userCache";
 import { APP_ZONE } from "./appTime";
 import { BillingError } from "./billing/errors";
 import { aiConnection } from "./stayblzAiEngine";
@@ -86,15 +87,40 @@ function text(value: unknown, max = 4000) {
   return String(value).replace(/\s+/g, " ").trim().slice(0, max);
 }
 
+const SCHEMA_TTL_MS = 60_000;
+let schemaReady: { at: number; ready: boolean } | null = null;
+
 function missing(error: { code?: string; message?: string } | null | undefined) {
   if (!schemaMissing(error)) return false;
   warnOnce("global-assistant-schema", "[global-assistant] tables are not available yet.");
+  schemaReady = { at: Date.now(), ready: false };
   return true;
 }
 
+function rememberSchema(ready: boolean) {
+  schemaReady = { at: Date.now(), ready };
+}
+
+/** Tests drop assistant tables in-process; forget the last probe so the next read sees the new schema. */
+export function resetAssistantSchemaCache() {
+  schemaReady = null;
+}
+
+export function forgetAssistantProactive(userId: string) {
+  forgetUserPrefix(userId, "assistant-proactive");
+}
+
+function schemaKnownMissing() {
+  return !!schemaReady && !schemaReady.ready && Date.now() - schemaReady.at < SCHEMA_TTL_MS;
+}
+
 export async function globalAssistantTablesReady() {
+  if (schemaKnownMissing()) return false;
   const { error } = await supabase.from("global_assistant_threads").select("id").limit(1);
-  if (!error) return true;
+  if (!error) {
+    rememberSchema(true);
+    return true;
+  }
   if (missing(error)) return false;
   warnOnce("global-assistant-probe", "[global-assistant] table probe failed.");
   return false;
@@ -283,13 +309,17 @@ async function createReminderRow(userId: string, input: {
     if (missing(saved.error)) return { reminder: null, migrationPending: true };
     throw saved.error;
   }
+  forgetAssistantProactive(userId);
   return { reminder: reminderFrom(saved.data as Row), migrationPending: false };
 }
 
 export async function listReminders(userId: string) {
+  if (schemaKnownMissing()) {
+    return { reminders: [] as AssistantReminder[], migrationPending: true };
+  }
   const { data, error } = await supabase
     .from("global_assistant_reminders")
-    .select("*")
+    .select("id,title,body,due_at,status,entity_type,entity_id,action_route,snoozed_until")
     .eq("user_id", userId)
     .order("due_at", { ascending: true })
     .limit(100);
@@ -297,6 +327,7 @@ export async function listReminders(userId: string) {
     if (missing(error)) return { reminders: [] as AssistantReminder[], migrationPending: true };
     throw error;
   }
+  rememberSchema(true);
   return { reminders: ((data ?? []) as Row[]).map(reminderFrom), migrationPending: false };
 }
 
@@ -346,6 +377,7 @@ export async function patchReminder(userId: string, id: string, body: Record<str
     if (missing(saved.error)) return { reminder: null, migrationPending: true };
     throw saved.error;
   }
+  forgetAssistantProactive(userId);
   return { reminder: reminderFrom(saved.data as Row), migrationPending: false };
 }
 
@@ -361,17 +393,20 @@ export async function deleteReminder(userId: string, id: string) {
     if (missing(removed.error)) return { ok: true, migrationPending: true };
     throw removed.error;
   }
+  forgetAssistantProactive(userId);
   return { ok: true, migrationPending: false };
 }
 
 async function automaticNudges(user: User, stableId: string | null) {
   const nudges: { id: string; title: string; body: string; actionRoute: string | null; kind: string }[] = [];
-  const stables = stableId ? [stableId] : await ownedStableIds(user.id);
+  const stables = stableId
+    ? [stableId]
+    : await rememberUser(user.id, "assistant-owned-stables", () => ownedStableIds(user.id), 45_000);
   if (stables.length) {
     const today = new Intl.DateTimeFormat("en-CA", { timeZone: APP_ZONE, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
     const invoices = await supabase
       .from("billing_invoices")
-      .select("id,number,due_on,status,stable_id,total_cents,amount_paid_cents")
+      .select("id,number,due_on,status,stable_id")
       .in("stable_id", stables)
       .eq("issuer", "stable")
       .eq("status", "open")
@@ -392,8 +427,25 @@ async function automaticNudges(user: User, stableId: string | null) {
   return nudges.slice(0, 5);
 }
 
+const EMPTY_PROACTIVE = {
+  reminders: [] as AssistantReminder[],
+  nudges: [] as { id: string; title: string; body: string; actionRoute: string | null; kind: string }[],
+  speech: null as string | null,
+  migrationPending: true,
+  beta: true as const,
+};
+
 export async function proactiveAssistant(user: User, stableId: string | null) {
-  const listed = await listReminders(user.id);
+  if (schemaKnownMissing()) {
+    return { ...EMPTY_PROACTIVE, reminders: [], nudges: [] };
+  }
+  const [listed, nudges] = await Promise.all([
+    listReminders(user.id),
+    automaticNudges(user, stableId),
+  ]);
+  if (listed.migrationPending) {
+    return { ...EMPTY_PROACTIVE, reminders: [], nudges: [] };
+  }
   const now = Date.now();
   const soon = now + 48 * 60 * 60_000;
   const due = listed.reminders
@@ -403,7 +455,6 @@ export async function proactiveAssistant(user: User, stableId: string | null) {
       return new Date(row.dueAt).getTime() <= soon;
     })
     .slice(0, 5);
-  const nudges = listed.migrationPending ? [] : await automaticNudges(user, stableId);
   const top = due[0] ?? null;
   const speech = top
     ? top.title
@@ -416,9 +467,15 @@ export async function proactiveAssistant(user: User, stableId: string | null) {
     reminders: due,
     nudges,
     speech,
-    migrationPending: listed.migrationPending,
+    migrationPending: false,
     beta: true as const,
   };
+}
+
+const PROACTIVE_TTL_MS = 45_000;
+
+export async function loadProactiveAssistant(user: User, stableId: string | null) {
+  return rememberUser(user.id, `assistant-proactive:${stableId ?? ""}`, () => proactiveAssistant(user, stableId), PROACTIVE_TTL_MS);
 }
 
 async function callGlobalModel(input: {
