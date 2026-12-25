@@ -69,7 +69,7 @@ format `postTimeUtc` in `America/Denver`; when it's `null`, show `postTime` as "
           "id": "uuid", "number": 1, "postTime": "13:40", "postTimeUtc": "2099-06-01T12:40:00.000Z",
           "name": "Fixture Race 1", "type": "handicap", "grade": null,
           "breed": "thoroughbred", "distance": "7 f", "distanceValue": 7, "distanceUnit": "furlongs", "surface": "turf",
-          "condition": "", "purse": 5000, "currency": "GBP", "conditions": "", "status": "official", "runnerCount": 2,
+          "condition": "", "purse": 5000, "currency": "GBP", "conditions": "", "sexRestriction": null, "status": "official", "runnerCount": 2,
           "entries": [
             {
               "id": "uuid", "program": "1", "post": 1,

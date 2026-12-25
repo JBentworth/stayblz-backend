@@ -20,6 +20,7 @@ import { applyFormFavCardFields, attachStoredCardFields } from "./formFavCardFie
 import { catalogMeetings, catalogRace, clearSavedReadCache, ownMeetings, racingRace, readSavedResponse, savedMeetingsKey, savedMeetingsRange, type SavedBody } from "./formFavSaved";
 import { liveHttpCount, runAsBackground } from "./dbGate";
 import { moneyAmount, presentRaceMoney, purseFromFormFav, resolveClaiming } from "./raceMoney";
+import { sexRestrictionOf, stampMeetingSexRestrictions } from "./sexRestriction";
 const API = "https://api.formfav.com/v1";
 const TIMEOUT_MS = 8000;
 const MAX_CACHE = 500;
@@ -620,6 +621,7 @@ function raceHead(b: any) {
     timezone: str(b?.timezone),
     prizeMoney: str(b?.prizeMoney),
     numberOfRunners: num(b?.numberOfRunners),
+    sexRestriction: sexRestrictionOf(b),
   };
 }
 
@@ -652,6 +654,7 @@ function shapeMeetingsBody(b: any) {
           raceClass: r?.raceClass,
           name: r?.raceName,
         }).fields,
+        sexRestriction: sexRestrictionOf(r),
       })),
     })),
   };
@@ -751,6 +754,7 @@ function heldMeetings(rows: HeldMeeting[]): HeldMeeting[] {
         claimingPrice: item.claimingPrice ?? null,
         claimingPriceMin: item.claimingPriceMin ?? null,
         claimingPriceMax: item.claimingPriceMax ?? null,
+        sexRestriction: sexRestrictionOf(item),
       };
     }),
     date: row.date,
@@ -1062,7 +1066,10 @@ async function finishMeetings(
         source: "memory",
         meetings: recovered,
       }), MEETINGS_ENRICH_WAIT_MS);
-      return { ...merged, meetings: merged.meetings.filter((meeting) => q.raceCodes.includes(String(meeting.raceCode) as RaceCode)) };
+      return {
+        ...merged,
+        meetings: stampMeetingSexRestrictions(merged.meetings.filter((meeting) => q.raceCodes.includes(String(meeting.raceCode) as RaceCode))),
+      };
     }
     memoryMeetings = recovered;
     memoryAt = times.sort()[0] ?? null;
@@ -1168,10 +1175,11 @@ async function finishMeetings(
     const country = meetingCountry(meeting.country);
     return !!country && q.countries.includes(country) && q.raceCodes.includes(String(meeting.raceCode) as RaceCode);
   }).map((meeting) => ({ ...meeting, country: meetingCountry(meeting.country) }));
-  if (!meetings.length && jobs.length > 0 && failed.length === jobs.length) throw (failed[0] as { reason: unknown }).reason;
-  const partialFailed = cutoffOnly && meetings.length ? failed.filter((row) => !cutoff.has(jobKey(row.job))) : failed;
-  const partialMissed = cutoffOnly && meetings.length ? missed.filter((row) => !cutoff.has(jobKey(row.job))) : missed;
-  const answer = { ...merged, meetings, partial: meetingsArePartial(partialFailed, partialMissed, meetings) };
+  const stamped = stampMeetingSexRestrictions(meetings);
+  if (!stamped.length && jobs.length > 0 && failed.length === jobs.length) throw (failed[0] as { reason: unknown }).reason;
+  const partialFailed = cutoffOnly && stamped.length ? failed.filter((row) => !cutoff.has(jobKey(row.job))) : failed;
+  const partialMissed = cutoffOnly && stamped.length ? missed.filter((row) => !cutoff.has(jobKey(row.job))) : missed;
+  const answer = { ...merged, meetings: stamped, partial: meetingsArePartial(partialFailed, partialMissed, stamped) };
   if (meetingsCacheOn()) {
     meetingsAnswer.set(meetingsAnswerKey(q), { at: Date.now(), value: answer });
     while (meetingsAnswer.size > 80) meetingsAnswer.delete(meetingsAnswer.keys().next().value as string);

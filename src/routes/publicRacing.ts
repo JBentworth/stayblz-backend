@@ -13,6 +13,7 @@ import { featureOn } from '../lib/features';
 import { searchCatalog } from '../lib/auction/catalogSearch';
 import { fillRacingHorsePedigree } from '../lib/horsePedigree';
 import { moneyAmount, presentRaceMoney } from '../lib/raceMoney';
+import { sexRestrictionOf, withSexRestriction } from '../lib/sexRestriction';
 import { publicNote, stripWorkoutNotes } from '../lib/publicNotes';
 import { ratesFromRecord } from '../lib/publicHorseFacts';
 
@@ -299,6 +300,7 @@ function publicRace(race: Json, date: unknown, zone: string | null) {
     claimingPriceMin: money.claimingPriceMin,
     claimingPriceMax: money.claimingPriceMax,
     conditions: race.conditions,
+    sexRestriction: sexRestrictionOf(race),
     status: race.status,
     runnerCount: race.runnerCount,
     entries: [...runners].sort(cardOrder).map((r) => ({
@@ -375,6 +377,7 @@ function formFavRace(r: Race) {
     status: r.status,
     abandoned: r.abandoned,
     runnerCount: r.runners.filter((x) => !x.scratched).length,
+    sexRestriction: r.sexRestriction ?? sexRestrictionOf(r),
     ...presentRaceMoney(r),
     entries: [...r.runners]
       .sort((a, b) => byNumber(a, b) || a.name.localeCompare(b.name))
@@ -448,7 +451,7 @@ function decorateRunner(runner: Json): Json {
 }
 function decorateRace(race: Json): Json {
   if (!race || typeof race !== 'object') return race;
-  const next: Json = { ...race, ...presentRaceMoney(race) };
+  const next: Json = { ...race, ...presentRaceMoney(race), sexRestriction: sexRestrictionOf(race) };
   if (Array.isArray(race.runners)) next.runners = race.runners.map(decorateRunner);
   if (Array.isArray(race.entries)) next.entries = race.entries.map(decorateRunner);
   return next;
@@ -621,7 +624,10 @@ router.get('/racing/stakes', async (req, res) => {
   const range = dateRange(req.query.from, req.query.to, 120, 400);
   if (!range) return res.status(400).json({ error: 'Choose a valid date range.' });
   const data = await rpc(res, 'racing_stakes', { p_from: range.from, p_to: range.to });
-  if (data !== undefined) res.json({ races: data ?? [], ...range });
+  if (data !== undefined) {
+    const races = Array.isArray(data) ? data.map((race) => (race && typeof race === 'object' ? withSexRestriction(race as Json) : race)) : [];
+    res.json({ races, ...range });
+  }
 });
 router.get('/racing/workouts', async (req, res) => {
   const range = dateRange(

@@ -15,6 +15,7 @@
 import { FormFavError, bool, fetchJson, formFavFailure, formFavKey, formFavMark, list, num, str } from "./formFav";
 import { catalogIndexDay, savedReadsEnabled } from "./formFavSaved";
 import { moneyAmount, presentRaceMoney, purseFromFormFav, resolveClaiming } from "./raceMoney";
+import { sexRestrictionOf, type SexRestriction } from "./sexRestriction";
 import { personGroup, richerPersonName } from "./personName";
 import { r2Storage, StorageError } from "./r2Storage";
 import { runAsBackground } from "./dbGate";
@@ -67,6 +68,7 @@ export interface Race {
   claimingPrice?: number | null;
   claimingPriceMin?: number | null;
   claimingPriceMax?: number | null;
+  sexRestriction?: SexRestriction | null;
 }
 export interface Meeting {
   track: string | null;
@@ -251,6 +253,7 @@ function toRace(r: any, facts: ListingFacts, country: string): Race {
     startTime: str(r?.startTime),
     status: str(r?.resultStatus),
     abandoned: bool(r?.abandoned),
+    sexRestriction: sexRestrictionOf({ ...r, raceClass, name }),
     ...fields,
     runners: raw.map((p, index) => ({
       name: p.name,
@@ -362,6 +365,7 @@ export function parseSaved(body: string, date: string, code: IndexCode): Day | n
           claimingPrice: money ? moneyAmount(r?.claimingPrice) : null,
           claimingPriceMin: money ? moneyAmount(r?.claimingPriceMin) : null,
           claimingPriceMax: money ? moneyAmount(r?.claimingPriceMax) : null,
+          sexRestriction: sexRestrictionOf(r),
           runners: list(r?.runners, 40)
             .map((p) => ({
               name: str(p?.name) ?? "",
@@ -1033,6 +1037,7 @@ export interface OverviewRace {
   claimingPrice: number | null;
   claimingPriceMin: number | null;
   claimingPriceMax: number | null;
+  sexRestriction: SexRestriction | null;
 }
 export interface OverviewResult extends OverviewRace {
   placings: { position: number; name: string; jockey: string | null; trainer: string | null; claimingPrice: number | null }[];
@@ -1097,6 +1102,7 @@ export function overview(q: OverviewQuery) {
           claimingPrice: r.claimingPrice ?? null,
           claimingPriceMin: r.claimingPriceMin ?? null,
           claimingPriceMax: r.claimingPriceMax ?? null,
+          sexRestriction: r.sexRestriction ?? sexRestrictionOf(r),
         };
         if (ahead) {
           const at = r.startTime ? Date.parse(r.startTime) : NaN;

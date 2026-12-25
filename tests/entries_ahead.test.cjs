@@ -321,6 +321,7 @@ test("a card keeps race conditions, the wager menu, and the track timezone", () 
     </tr></table>`;
   const races = ahead.parseEntriesCard(html, "us", "santa-anita");
   assert.equal(races[0].conditions, "Open | 3 Year Olds And Up");
+  assert.equal(races[0].sexRestriction, "Open");
   assert.equal(races[0].wagers, "Daily Double / Pick 3 / Exacta / 50 cent Trifecta / Pick 4 / 10 cent Superfecta");
   assert.equal(races[0].timezone, "America/Los_Angeles");
   assert.deepEqual(races[0].runners[0].recentFigures, [96]);
@@ -349,6 +350,7 @@ test("Fillies and Fillies & Mares restrictions infer a female sex", () => {
     </tr></table>`;
   const races = ahead.parseEntriesCard(html, "us", "parx-racing");
   assert.equal(races[0].runners[0].sex, "filly");
+  assert.equal(races[0].sexRestriction, "Fillies & Mares");
 });
 
 test("Turf Archive entries fill weight, Lasix, equipment, pedigree, and jockey and trainer stats", () => {
