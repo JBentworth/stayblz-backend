@@ -1,3 +1,9 @@
+# Morning speed check: cold public search and Claim Game board
+
+Pre-merge `main` is `b74f28620c793141c1d531cc40f011c82f321b08`. Cold public horse search overlaps racing and catalog reads, skips empty catalog-search scans, and stops near 3.5s. A warm signed-in Claim Game board reuses a 20s presented answer. No migration. pm2 stays fork mode with 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `b74f28620c793141c1d531cc40f011c82f321b08`. Rollback SHA: `b74f28620c793141c1d531cc40f011c82f321b08`.
+
 # Cold race-watch history budget (SB-070)
 
 Pre-merge `main` is `7f564bdf08f2`. Cold `GET /api/my-racing/race-watch` waits at most about 700ms for `formfav_history_horse` fills, then answers with upcoming entries and already-known starts. Skipped history fills continue in the background. No migration. pm2 stays fork mode with 1 instance.

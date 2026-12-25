@@ -199,8 +199,11 @@ router.get(
         res.status(400).json(filters);
         return;
       }
+      const started = Date.now();
       assertUnlocked(await statusFor(user));
-      res.json(await loadBoard(user.id, filters));
+      const body = await loadBoard(user.id, filters);
+      res.set("Server-Timing", `claim-board;dur=${Date.now() - started}`);
+      res.json(body);
     } catch (error) {
       if (fail(error, res)) return;
       throw error;
