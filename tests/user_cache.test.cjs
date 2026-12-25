@@ -74,6 +74,34 @@ test("a read that started before a write does not bring the old answer back", as
   }
 });
 
+test("a caller can keep a per-person answer longer than the default window", async () => {
+  process.env.USER_CACHE = "on";
+  const cache = require("../dist/lib/userCache");
+  cache.clearUserCache();
+  const realNow = Date.now;
+  let now = realNow();
+  Date.now = () => now;
+  let loads = 0;
+  const load = async () => {
+    loads += 1;
+    return { n: loads };
+  };
+  try {
+    assert.deepEqual(await cache.rememberUser("person-5", "assistant-proactive:", load, 45_000), { n: 1 });
+    now += 21_000;
+    assert.deepEqual(await cache.rememberUser("person-5", "assistant-proactive:", load, 45_000), { n: 1 });
+    assert.equal(loads, 1);
+    now += 25_000;
+    assert.deepEqual(await cache.rememberUser("person-5", "assistant-proactive:", load, 45_000), { n: 1 });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(loads, 2);
+  } finally {
+    Date.now = realNow;
+    delete process.env.USER_CACHE;
+    cache.clearUserCache();
+  }
+});
+
 test("a failed read is not remembered", async () => {
   process.env.USER_CACHE = "on";
   const cache = require("../dist/lib/userCache");

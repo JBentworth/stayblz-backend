@@ -126,13 +126,20 @@ router.get(
         return;
       }
       const started = Date.now();
-      assertUnlocked(await statusFor(user));
       const override = rulesFromQuery(req.query as Record<string, unknown>);
       if (override && "error" in override) {
         res.status(400).json(override);
         return;
       }
-      const body = await loadClaimPicks(user.id, limit, override);
+      const statusPending = statusFor(user);
+      const picksPending = loadClaimPicks(user.id, limit, override).then(
+        (body) => ({ ok: true as const, body }),
+        (error: unknown) => ({ ok: false as const, error }),
+      );
+      assertUnlocked(await statusPending);
+      const picks = await picksPending;
+      if (!picks.ok) throw picks.error;
+      const body = picks.body;
       const elapsed = Date.now() - started;
       res.setHeader("Server-Timing", `claim-picks;dur=${elapsed}`);
       res.json(body);
