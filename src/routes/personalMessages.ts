@@ -1,6 +1,7 @@
 import { Router } from "express";
 import { createHash, randomBytes } from "node:crypto";
 import { requireAuth, type AuthenticatedRequest } from "../middleware/auth";
+import { rejectMissingSession } from "../middleware/fastAuth";
 import { isUuid } from "../middleware/stable";
 import { asyncRoute } from "../middleware/asyncRoute";
 import { supabase } from "../lib/supabase";
@@ -15,6 +16,7 @@ import { notifyPerson } from "../lib/chatAlerts";
 import chatFolders from "./chatFolders";
 import chatSchedule from "./chatSchedule";
 const router = Router();
+router.use(rejectMissingSession);
 router.use(requireAuth);
 router.use((req, res, next) => {
   if ((req as AuthenticatedRequest).user.passwordSetupRequired) {
