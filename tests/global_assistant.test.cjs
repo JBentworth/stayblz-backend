@@ -374,7 +374,8 @@ test("Remind me when Kiss n rose runs with no upcoming entry does not invent a d
   assert.doesNotMatch(asked.data.reply, /9:00 AM/);
   assert.doesNotMatch(asked.data.reply, /For now:/);
   assert.equal(asked.data.reminder, null);
-  assert.ok(asked.data.chips.some((chip) => /Race Watch|Kiss N Rose|Stayblz Data/i.test(chip.label)));
+  assert.equal(asked.data.navigateTo, null);
+  assert.deepEqual(asked.data.chips, []);
   const lookup = await racing.lookupHorseRace("Kiss n rose");
   assert.equal(lookup.horseName, "Kiss N Rose");
   assert.equal(lookup.upcoming, null);
@@ -413,7 +414,8 @@ test("Remind me when Kiss n rose runs quotes the stored upcoming entry", async (
   assert.ok(asked.data.reminder);
   assert.equal(asked.data.reminder.entityType, "race");
   assert.equal(new Date(asked.data.reminder.dueAt).toISOString(), new Date(postTime).toISOString());
-  assert.ok(asked.data.chips.some((chip) => chip.navigateTo.includes("/stayblz-data") || chip.navigateTo.includes("/h/")));
+  assert.equal(asked.data.navigateTo, null);
+  assert.deepEqual(asked.data.chips, []);
 
   const question = await call("/api/ai/assistant/chat", {
     method: "POST",
@@ -504,8 +506,8 @@ test("Equibase ID questions stay natural, grounded, and user-isolated", async ()
   assert.doesNotMatch(missing.data.reply, /SECRET-BEN-99/);
   assert.match(missing.data.reply, /Ann/);
   assert.match(missing.data.reply, /Equibase|registration|stallion|horses/i);
-  assert.ok(missing.data.chips.some((chip) => String(chip.navigateTo).startsWith("/")));
-  assert.ok(missing.data.navigateTo && missing.data.navigateTo.startsWith("/"));
+  assert.equal(missing.data.navigateTo, null);
+  assert.deepEqual(missing.data.chips, []);
 
   const horseId = (
     await db.query(
@@ -533,7 +535,8 @@ test("Equibase ID questions stay natural, grounded, and user-isolated", async ()
   assert.match(saved.data.reply, /12345678/);
   assert.doesNotMatch(saved.data.reply, /SECRET-BEN-99/);
   assert.doesNotMatch(saved.data.reply, /in the given data/i);
-  assert.ok(saved.data.chips.some((chip) => /Papered Mare|horses/i.test(chip.label)));
+  assert.equal(saved.data.navigateTo, null);
+  assert.deepEqual(saved.data.chips, []);
 
   const sire = await call("/api/ai/assistant/chat", {
     method: "POST",
@@ -595,9 +598,9 @@ test("Stayblz expert answers how-to and racing-term questions with a real screen
   });
   assert.equal(addHorse.status, 200, JSON.stringify(addHorse.data));
   assert.match(addHorse.data.reply, /My horses|Add horse/i);
-  assert.equal(addHorse.data.navigateTo, "/account/horses");
+  assert.equal(addHorse.data.navigateTo, null);
   assert.doesNotMatch(addHorse.data.reply, /in the given data/i);
-  assert.ok(addHorse.data.chips.some((chip) => chip.navigateTo === "/account/horses"));
+  assert.deepEqual(addHorse.data.chips, []);
 
   const invoice = await call("/api/ai/assistant/chat", {
     method: "POST",
@@ -605,7 +608,8 @@ test("Stayblz expert answers how-to and racing-term questions with a real screen
   });
   assert.equal(invoice.status, 200, JSON.stringify(invoice.data));
   assert.match(invoice.data.reply, /invoice|Barn Office|Send/i);
-  assert.ok(String(invoice.data.navigateTo).startsWith("/workspace/billing"));
+  assert.equal(invoice.data.navigateTo, null);
+  assert.deepEqual(invoice.data.chips, []);
   assert.doesNotMatch(invoice.data.reply, /JSON/i);
 
   const claiming = await call("/api/ai/assistant/chat", {
@@ -614,7 +618,8 @@ test("Stayblz expert answers how-to and racing-term questions with a real screen
   });
   assert.equal(claiming.status, 200, JSON.stringify(claiming.data));
   assert.match(claiming.data.reply, /claiming price/i);
-  assert.equal(claiming.data.navigateTo, "/claim-game");
+  assert.equal(claiming.data.navigateTo, null);
+  assert.deepEqual(claiming.data.chips, []);
 
   const nomination = await call("/api/ai/assistant/chat", {
     method: "POST",
@@ -622,7 +627,8 @@ test("Stayblz expert answers how-to and racing-term questions with a real screen
   });
   assert.equal(nomination.status, 200, JSON.stringify(nomination.data));
   assert.match(nomination.data.reply, /nominat/i);
-  assert.equal(nomination.data.navigateTo, "/nominations");
+  assert.equal(nomination.data.navigateTo, null);
+  assert.deepEqual(nomination.data.chips, []);
 
   const equibaseTerm = await call("/api/ai/assistant/chat", {
     method: "POST",
@@ -632,7 +638,8 @@ test("Stayblz expert answers how-to and racing-term questions with a real screen
   assert.match(equibaseTerm.data.reply, /Equibase/i);
   assert.match(equibaseTerm.data.reply, /reference number|registration/i);
   assert.doesNotMatch(equibaseTerm.data.reply, /in the given data/i);
-  assert.ok(equibaseTerm.data.navigateTo && equibaseTerm.data.navigateTo.startsWith("/"));
+  assert.equal(equibaseTerm.data.navigateTo, null);
+  assert.deepEqual(equibaseTerm.data.chips, []);
 });
 
 test("global assistant chat uses a conversational prompt and can answer general questions", async () => {
@@ -1209,4 +1216,24 @@ test("missing assistant tables degrade without 500s", async () => {
 
   const learned = await learn.runGlobalAssistantLearning();
   assert.equal(learned.skipped, true);
+});
+
+test("breeding stream Q&A uses the Markdown model prompt and emits no unsolicited nav links", async () => {
+  await withAssistantStreamModel(async (seen) => {
+    const streamed = await streamCall("/api/ai/assistant/chat/stream", {
+      body: { message: "When should I start breeding the mares this year", route: "/dashboard" },
+    });
+    assert.equal(streamed.status, 200, streamed.text);
+    const done = streamed.events.find((row) => row.event === "done");
+    assert.ok(done, streamed.text);
+    assert.equal(seen.length, 1);
+    assert.equal(seen[0].max_tokens, 2800);
+    assert.equal(seen[0].stream, true);
+    assert.match(seen[0].messages[0].content, /## and ### headings/);
+    assert.match(seen[0].messages[0].content, /structured Markdown/);
+    assert.doesNotMatch(seen[0].messages[0].content, /spoken aloud/);
+    assert.equal(done.data.navigateTo, null);
+    assert.deepEqual(done.data.chips, []);
+    assert.equal(knowledge.expertAssistantAnswer("When should I start breeding the mares this year", "/dashboard"), null);
+  });
 });
