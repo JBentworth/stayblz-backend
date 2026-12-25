@@ -10,6 +10,7 @@ import { challengeStripe, challengeStripeLiveRefused, challengeStripeSettings, c
 import { evaluateNominationCompliance } from "./compliance";
 import { insertWithBreedFallback, parseBreedInput } from "./breed";
 import { recordHorseNominated, recordStallionEnrolled } from "./activity";
+import { readProvidedSireId, readStallionName, resolveEquibaseSireId } from "./sireId";
 import {
   parseMaresBred,
   quoteStallionPrice,
@@ -95,11 +96,11 @@ export async function nominateChallenge(userId: string, body: Record<string, unk
   const kind = body.kind === "stallion_slot" ? "stallion_slot" : body.kind === "sustaining" ? "sustaining" : "offspring";
 
   if (kind === "stallion_slot") {
-    const stallionName = String(body.stallionName ?? "").trim();
-    const equibaseSireId = String(body.equibaseSireId ?? "").trim();
-    if (!stallionName || !equibaseSireId) {
-      return { error: "stallionName and equibaseSireId are required.", status: 400, code: "invalid_slot" };
+    const stallionName = readStallionName(body);
+    if (!stallionName) {
+      return { error: "stallionName is required.", status: 400, code: "invalid_slot" };
     }
+    const equibaseSireId = await resolveEquibaseSireId(stallionName, readProvidedSireId(body));
     const breed = parseBreedInput(body.breed);
     if (!breed) return { error: "breed must be QH or TB.", status: 400, code: "invalid_breed" };
     const maresBred = parseMaresBred(body.maresBredPerYear ?? body.maresBred);
@@ -161,6 +162,8 @@ export async function nominateChallenge(userId: string, body: Record<string, unk
       kind,
       slotId: slot.id,
       applicationId: slot.id,
+      stallionName,
+      equibaseSireId,
       breed,
       paymentId: payment.id,
       paymentIntentId: checkout.paymentIntentId ?? `pi_stub_${String(payment.id).replace(/-/g, "").slice(0, 16)}`,

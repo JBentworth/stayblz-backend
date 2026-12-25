@@ -3,6 +3,7 @@ import { supabase } from "../supabase";
 import { schemaMissing } from "../schemaGap";
 import { isUuid } from "../../middleware/stable";
 import { ChallengeUnavailable, loadChallengeConfig, nominationFeeFor } from "./config";
+import { readProvidedSireId, readStallionName, resolveEquibaseSireId } from "./sireId";
 
 function throwIfMissing(error: { code?: string; message?: string } | null) {
   if (!error) return;
@@ -18,11 +19,11 @@ export async function stubNominate(userId: string, body: Record<string, unknown>
   const eSignUrl = `https://stayblz-app.com/challenge/esign/stub/${stubId}`;
 
   if (kind === "stallion_slot") {
-    const stallionName = String(body.stallionName ?? "").trim();
-    const equibaseSireId = String(body.equibaseSireId ?? "").trim();
-    if (!stallionName || !equibaseSireId) {
-      return { error: "stallionName and equibaseSireId are required.", status: 400, code: "invalid_slot" };
+    const stallionName = readStallionName(body);
+    if (!stallionName) {
+      return { error: "stallionName is required.", status: 400, code: "invalid_slot" };
     }
+    const equibaseSireId = await resolveEquibaseSireId(stallionName, readProvidedSireId(body));
     return {
       stub: true,
       kind,
@@ -33,6 +34,8 @@ export async function stubNominate(userId: string, body: Record<string, unknown>
       maxStallionSlots: config.foundingWaveSlots,
       uncappedStallions: true,
       status: "pending_payment",
+      stallionName,
+      equibaseSireId,
     };
   }
 

@@ -11,6 +11,7 @@ import {
   swapsUsedThisSeason,
   waveColumnMissing,
 } from "./waves";
+import { readProvidedSireId, readStallionName, resolveEquibaseSireId } from "./sireId";
 
 function throwIfMissing(error: { code?: string; message?: string } | null) {
   if (!error) return;
@@ -79,11 +80,11 @@ async function resolveTargetAccount(body: Record<string, unknown>): Promise<{ id
 }
 
 export async function swapStallionOnSlot(userId: string, slotId: string, body: Record<string, unknown>) {
-  const stallionName = String(body.stallionName ?? "").trim();
-  const equibaseSireId = String(body.equibaseSireId ?? "").trim();
-  if (!stallionName || !equibaseSireId) {
-    return { error: "stallionName and equibaseSireId are required.", status: 400, code: "invalid_swap" };
+  const stallionName = readStallionName(body);
+  if (!stallionName) {
+    return { error: "stallionName is required.", status: 400, code: "invalid_swap" };
   }
+  const equibaseSireId = await resolveEquibaseSireId(stallionName, readProvidedSireId(body));
   const maresProvided = body.maresBredPerYear != null || body.maresBred != null;
   const maresBred = maresProvided ? parseMaresBred(body.maresBredPerYear ?? body.maresBred) : null;
   if (maresProvided && maresBred == null) {
