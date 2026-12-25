@@ -1,3 +1,9 @@
+# Cold race-watch history budget (SB-070)
+
+Pre-merge `main` is `7f564bdf08f2`. Cold `GET /api/my-racing/race-watch` waits at most about 700ms for `formfav_history_horse` fills, then answers with upcoming entries and already-known starts. Skipped history fills continue in the background. No migration. pm2 stays fork mode with 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `7f564bdf08f2`. Rollback SHA: `7f564bdf08f2`.
+
 # Cold dashboard and Claim Game burst (SB-054)
 
 Pre-merge `main` is `73e16c7`. A warm Claim Game board no longer re-parses the snapshot file on every picks read. A stale board rebuild runs as background PostgREST work. `GET /api/claim-game/preferences` uses the cached Claim Game status beside scout rules. Racing overview answers inside 6.5s and warms after boot. No migration. pm2 stays fork mode with 1 instance.

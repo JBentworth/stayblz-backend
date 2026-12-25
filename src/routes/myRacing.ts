@@ -13,7 +13,8 @@ import { noteHorseFollowedBy } from "../lib/alertTriggers";
 import { presentRaceMoney } from "../lib/raceMoney";
 import { breedLabelFromRacing } from "../lib/formFavLink";
 import { foldPickerName, isPlaceholderHorseName } from "../lib/inventoryMares";
-import { forgetUserKey, rememberUser } from "../lib/userCache";
+import { runAsBackground } from "../lib/dbGate";
+import { forgetUserKey, peekUser, rememberUser, storeUser, userCacheOn } from "../lib/userCache";
 const router = Router();
 router.use(requireAuth);
 router.use((req, res, next) => {
@@ -88,6 +89,11 @@ router.get(
 /** Per list: a Virtual Stayblz list holds at most 300 horses + 300 racing horses. */
 const WATCH_LIMIT = 600;
 const HISTORY_CONCURRENCY = 4;
+/** Cold `/race-watch` waits this long for history fills, then answers with what it has. */
+const HISTORY_ENRICH_BUDGET_MS = 700;
+/** One `formfav_history_horse` lookup never waits longer than this, or the remaining budget. */
+const HISTORY_LOOKUP_MS = 500;
+const warmingWatch = new Set<string>();
 
 async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
   const out = new Array<R>(items.length);
@@ -114,55 +120,123 @@ type WatchList =
   | { kind: "personal"; id: string; source: string }
   | { kind: "stable"; id: string; source: string; stableId: string; stableName: string }
   | { kind: "owned"; id: string; role: "lead" | "coowner" };
+type WatchHorse = {
+  key: string;
+  name: string;
+  linked: boolean;
+  raceData: { name: string; code: string } | null;
+  coverImageId: string | null;
+  breed: string;
+  lists: WatchList[];
+  race: Awaited<ReturnType<typeof raceWithHistory>>["race"];
+};
+
+function nextAt(horse: { race?: { nextEntry?: { date: string; startTime?: string | null } | null } | null }) {
+  const next = horse.race?.nextEntry;
+  return next ? next.date + (next.startTime ?? "~") : null;
+}
+function lastAt(horse: { race?: { lastStart?: { date: string } | null } | null }) {
+  return horse.race?.lastStart?.date ?? null;
+}
+function sortWatchHorses<T extends { name: string; race?: WatchHorse["race"] }>(horses: T[]) {
+  horses.sort((a, b) => {
+    const na = nextAt(a);
+    const nb = nextAt(b);
+    if (na || nb) return !na ? 1 : !nb ? -1 : na.localeCompare(nb) || a.name.localeCompare(b.name);
+    const la = lastAt(a);
+    const lb = lastAt(b);
+    if (la || lb) return !la ? 1 : !lb ? -1 : lb.localeCompare(la) || a.name.localeCompare(b.name);
+    return a.name.localeCompare(b.name, "en", { sensitivity: "base" });
+  });
+  return horses;
+}
+
 /**
  * A linked horse's race status: the 30-day window, and when the window has no last start, its latest runs from the
  * Stayblz race history. History runs inside the same New York window still count toward starts, wins, and places.
  * `fromHistory` is only set when every stored run is older than that window.
+ * `waitMs` is the remaining enrichment budget; 0 skips the history lookup and keeps the index answer.
  */
-async function raceWithHistory(name: string, code: string) {
+async function raceWithHistory(name: string, code: string, waitMs = HISTORY_LOOKUP_MS) {
   const now = idx.raceStatus(name, code);
-  if (now?.lastStart) return now;
+  if (now?.lastStart) return { race: now, timedOut: false };
+  const cap = Math.min(HISTORY_LOOKUP_MS, Math.max(0, waitMs));
+  if (cap <= 0) return { race: now, timedOut: true };
+  let timedOut = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
   const older = await Promise.race([
     historyHorse(idx.horseKey(name, code), null).catch(() => null),
     new Promise<null>((resolve) => {
-      const timer = setTimeout(() => resolve(null), 500);
+      timer = setTimeout(() => {
+        timedOut = true;
+        resolve(null);
+      }, cap);
       timer.unref?.();
     }),
   ]);
+  if (timer) clearTimeout(timer);
   const runs = older?.starts ?? [];
-  if (!runs.length) return now;
+  if (!runs.length) return { race: now, timedOut };
   const from = idx.indexStatus().coverage.from;
   const windowRuns = runs.filter((run) => run.date >= from);
   const counted = windowRuns.length ? windowRuns : [];
-  const last = runs[0];
+  const last = runs[0]!;
   return {
-    starts: counted.length,
-    wins: counted.filter((run) => run.position === 1).length,
-    places: counted.filter((run) => run.position !== null && run.position <= 3).length,
-    nextEntry: now?.nextEntry ?? null,
-    trainer: now?.trainer ?? last.trainer,
-    jockey: now?.jockey ?? last.jockey,
-    lastStart: {
-      date: last.date,
-      track: last.track,
-      slug: last.slug,
-      position: last.position,
-      raceNumber: last.raceNumber,
-      code: last.code,
-      country: last.country,
-      timezone: "America/New_York",
-      fieldSize: last.fieldSize,
-      ...presentRaceMoney(last),
+    race: {
+      starts: counted.length,
+      wins: counted.filter((run) => run.position === 1).length,
+      places: counted.filter((run) => run.position !== null && run.position <= 3).length,
+      nextEntry: now?.nextEntry ?? null,
+      trainer: now?.trainer ?? last.trainer,
+      jockey: now?.jockey ?? last.jockey,
+      lastStart: {
+        date: last.date,
+        track: last.track,
+        slug: last.slug,
+        position: last.position,
+        raceNumber: last.raceNumber,
+        code: last.code,
+        country: last.country,
+        timezone: "America/New_York",
+        fieldSize: last.fieldSize,
+        ...presentRaceMoney(last),
+      },
+      recent: runs.slice(0, 3).map((x) => ({
+        date: x.date,
+        position: x.position,
+        track: x.track,
+        fieldSize: x.fieldSize,
+        ...presentRaceMoney(x),
+      })),
+      fromHistory: counted.length === 0,
     },
-    recent: runs.slice(0, 3).map((x) => ({
-      date: x.date,
-      position: x.position,
-      track: x.track,
-      fieldSize: x.fieldSize,
-      ...presentRaceMoney(x),
-    })),
-    fromHistory: counted.length === 0,
+    timedOut: false,
   };
+}
+
+function needsHistory(horse: { raceData: { name: string; code: string } | null; race: WatchHorse["race"] }) {
+  return !!horse.raceData && !horse.race?.lastStart;
+}
+
+/** Fill skipped history after the HTTP answer, on the background PostgREST slice. */
+function warmRaceWatchHistory(userId: string, horses: WatchHorse[]) {
+  if (!userId || !userCacheOn() || warmingWatch.has(userId)) return;
+  if (!horses.some(needsHistory)) return;
+  warmingWatch.add(userId);
+  const started = horses;
+  setImmediate(() => {
+    void runAsBackground(async () => {
+      const filled = await mapLimit(started, HISTORY_CONCURRENCY, async (horse) => {
+        if (!needsHistory(horse) || !horse.raceData) return horse;
+        const filledRace = await raceWithHistory(horse.raceData.name, horse.raceData.code, HISTORY_LOOKUP_MS);
+        return { ...horse, race: filledRace.race };
+      });
+      sortWatchHorses(filled);
+      if (peekUser<WatchHorse[]>(userId, "race-watch") === started) storeUser(userId, "race-watch", filled);
+    })
+      .catch(() => undefined)
+      .finally(() => warmingWatch.delete(userId));
+  });
 }
 
 router.get(
@@ -248,27 +322,20 @@ router.get(
         if (h.formfav_key) add(h, { kind: "stable", id: h.id, source: h.source, stableId: h.stable_id, stableName: stables.get(h.stable_id) ?? "Stable" });
 
       const order = { owned: 0, personal: 1, stable: 2 } as const;
-      const horses = await mapLimit([...rows.values()], HISTORY_CONCURRENCY, async (r) => ({
-        ...r,
-        lists: r.lists.sort((a, b) => order[a.kind] - order[b.kind]),
-        race: r.raceData ? await raceWithHistory(r.raceData.name, r.raceData.code) : null,
-      }));
-      const nextAt = (h: (typeof horses)[number]) => {
-        const n = h.race?.nextEntry;
-        return n ? n.date + (n.startTime ?? "~") : null;
-      };
-      const lastAt = (h: (typeof horses)[number]) => h.race?.lastStart?.date ?? null;
-      horses.sort((a, b) => {
-        const na = nextAt(a);
-        const nb = nextAt(b);
-        if (na || nb) return !na ? 1 : !nb ? -1 : na.localeCompare(nb) || a.name.localeCompare(b.name);
-        const la = lastAt(a);
-        const lb = lastAt(b);
-        if (la || lb) return !la ? 1 : !lb ? -1 : lb.localeCompare(la) || a.name.localeCompare(b.name);
-        return a.name.localeCompare(b.name, "en", { sensitivity: "base" });
+      const deadline = Date.now() + HISTORY_ENRICH_BUDGET_MS;
+      const horses = await mapLimit([...rows.values()], HISTORY_CONCURRENCY, async (r) => {
+        const filled = r.raceData
+          ? await raceWithHistory(r.raceData.name, r.raceData.code, deadline - Date.now())
+          : { race: null, timedOut: false };
+        return {
+          ...r,
+          lists: r.lists.sort((a, b) => order[a.kind] - order[b.kind]),
+          race: filled.race,
+        };
       });
+      sortWatchHorses(horses);
       const seenName = new Set<string>();
-      const picked = [];
+      const picked: typeof horses = [];
       const named = [...horses].sort((a, b) => Number(b.linked) - Number(a.linked) || a.name.localeCompare(b.name) || a.key.localeCompare(b.key));
       for (const horse of named) {
         if (isPlaceholderHorseName(horse.name)) continue;
@@ -277,15 +344,8 @@ router.get(
         seenName.add(folded);
         picked.push(horse);
       }
-      picked.sort((a, b) => {
-        const na = nextAt(a);
-        const nb = nextAt(b);
-        if (na || nb) return !na ? 1 : !nb ? -1 : na.localeCompare(nb) || a.name.localeCompare(b.name);
-        const la = lastAt(a);
-        const lb = lastAt(b);
-        if (la || lb) return !la ? 1 : !lb ? -1 : lb.localeCompare(la) || a.name.localeCompare(b.name);
-        return a.name.localeCompare(b.name, "en", { sensitivity: "base" });
-      });
+      sortWatchHorses(picked);
+      warmRaceWatchHistory(id, picked);
       return picked;
       });
       res.set("Server-Timing", `race-watch;dur=${Date.now() - started}`);
