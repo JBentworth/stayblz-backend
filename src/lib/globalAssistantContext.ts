@@ -68,6 +68,8 @@ export type AssistantAccountContext = {
   stallions: AssistantStallionFact[];
   raceWatch: AssistantRaceWatchItem[];
   unpaidInvoiceCount: number | null;
+  selectedStableId: string | null;
+  selectedStableName: string | null;
   page: AssistantPageFacts;
   partial: boolean;
 };
@@ -131,6 +133,8 @@ function emptyContext(user: User, route: string, pageContext: unknown): Assistan
     stallions: [],
     raceWatch: [],
     unpaidInvoiceCount: null,
+    selectedStableId: null,
+    selectedStableName: null,
     page: pageFactsFrom(route, pageContext),
     partial: true,
   };
@@ -291,8 +295,14 @@ async function loadWatch(userId: string, horses: AssistantHorseFact[]) {
   return items;
 }
 
-async function unpaidCount(stables: { id: string; role: string }[]) {
-  const ids = stables.filter((row) => row.role === "owner" || row.role === "manager").map((row) => row.id);
+async function unpaidCount(stables: { id: string; role: string }[], selectedStableId: string | null) {
+  const managed = stables.filter((row) => row.role === "owner" || row.role === "manager");
+  let ids = managed.map((row) => row.id);
+  if (selectedStableId) {
+    ids = managed.some((row) => row.id === selectedStableId) ? [selectedStableId] : [];
+  } else if (managed.length > 1) {
+    return null;
+  }
   if (!ids.length) return null;
   const invoices = await quiet<Row[]>(() =>
     supabase.from("billing_invoices").select("id").in("stable_id", ids).eq("issuer", "stable").eq("status", "open").limit(50),
@@ -301,7 +311,7 @@ async function unpaidCount(stables: { id: string; role: string }[]) {
   return invoices.data.length;
 }
 
-async function loadFresh(user: User, route: string, pageContext: unknown): Promise<AssistantAccountContext> {
+async function loadFresh(user: User, route: string, pageContext: unknown, stableId: string | null): Promise<AssistantAccountContext> {
   const fallback = emptyContext(user, route, pageContext);
   const [account, stables, horses, stallions] = await Promise.all([
     bound(loadAccount(user), QUERY_MS, null),
@@ -311,9 +321,12 @@ async function loadFresh(user: User, route: string, pageContext: unknown): Promi
   ]);
   const first = text(account?.first_name, 60) || fallback.firstName;
   const last = text(account?.last_name, 60) || fallback.lastName;
+  const selected = stableId ? stables.find((row) => row.id === stableId) ?? null : stables.filter((row) => row.role === "owner" || row.role === "manager").length === 1
+    ? stables.find((row) => row.role === "owner" || row.role === "manager") ?? null
+    : null;
   const [raceWatch, unpaidInvoiceCount] = await Promise.all([
     bound(loadWatch(user.id, horses), QUERY_MS, [] as AssistantRaceWatchItem[]),
-    bound(unpaidCount(stables), QUERY_MS, null as number | null),
+    bound(unpaidCount(stables, selected?.id ?? stableId), QUERY_MS, null as number | null),
   ]);
   return {
     userId: user.id,
@@ -328,14 +341,16 @@ async function loadFresh(user: User, route: string, pageContext: unknown): Promi
     stallions,
     raceWatch,
     unpaidInvoiceCount,
+    selectedStableId: selected?.id ?? null,
+    selectedStableName: selected?.name ?? null,
     page: pageFactsFrom(route, pageContext),
     partial: !account,
   };
 }
 
-export async function loadAssistantAccountContext(user: User, route: string, pageContext: unknown) {
+export async function loadAssistantAccountContext(user: User, route: string, pageContext: unknown, stableId: string | null = null) {
   const fallback = emptyContext(user, route, pageContext);
-  const loaded = await rememberUser(user.id, "assistant-context", () => bound(loadFresh(user, route, pageContext), TOTAL_MS, fallback));
+  const loaded = await rememberUser(user.id, `assistant-context:${stableId ?? ""}`, () => bound(loadFresh(user, route, pageContext, stableId), TOTAL_MS, fallback));
   return { ...loaded, page: pageFactsFrom(route, pageContext) };
 }
 
@@ -348,6 +363,7 @@ export function compactAccountContext(context: AssistantAccountContext) {
       organisation: context.organisation,
       city: context.city,
       stables: context.stables.map((row) => ({ name: row.name, role: row.role })),
+      selectedBarn: context.selectedStableName,
       profileHasEquibaseId: false,
     },
     horses: context.horses.map((horse) => ({

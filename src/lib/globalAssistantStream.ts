@@ -110,7 +110,8 @@ export function replyPrefixFromModelJson(raw: string) {
 }
 
 export function nextReplyDelta(raw: string, alreadyEmitted: string) {
-  const prefix = replyPrefixFromModelJson(raw);
+  const jsonPrefix = replyPrefixFromModelJson(raw);
+  const prefix = jsonPrefix || (!/"reply"\s*:/.test(raw) && !raw.trim().startsWith("{") ? raw : jsonPrefix);
   if (!prefix.startsWith(alreadyEmitted)) return { delta: prefix, emitted: prefix };
   return { delta: prefix.slice(alreadyEmitted.length), emitted: prefix };
 }

@@ -187,7 +187,7 @@ test("photo chat sends multimodal content to a vision model", async () => {
     assert.match(photo.data.reply, /bay mare/);
     assert.equal(seen.length, 1);
     assert.equal(seen[0].model, "grok-2-vision-1212");
-    assert.equal(seen[0].max_tokens, 2800);
+    assert.equal(seen[0].max_tokens, 4096);
     const user = seen[0].messages[seen[0].messages.length - 1];
     assert.equal(Array.isArray(user.content), true);
     assert.equal(user.content[0].type, "text");
@@ -350,7 +350,7 @@ test("breeding Q&A uses the full Markdown model prompt and emits no unsolicited 
     });
     assert.equal(asked.status, 200, JSON.stringify(asked.data));
     assert.equal(seen.length, 1);
-    assert.equal(seen[0].max_tokens, 2800);
+    assert.equal(seen[0].max_tokens, 4096);
     assert.match(seen[0].messages[0].content, /## and ### headings/);
     assert.match(seen[0].messages[0].content, /structured Markdown/);
     assert.doesNotMatch(seen[0].messages[0].content, /spoken aloud/);
@@ -439,9 +439,13 @@ test("set reminder, list, complete, and keep reminders user-isolated", async () 
     body: { message: "Set a reminder tomorrow at noon to check the mares", route: "/dashboard" },
   });
   assert.equal(created.status, 200, JSON.stringify(created.data));
-  assert.ok(created.data.reminder);
-  assert.ok(created.data.reminder.id);
-  assert.ok(created.data.reminder.dueAt);
+  assert.equal(created.data.reminder, null);
+  assert.equal(created.data.pendingAction.kind, "create_reminder");
+  const confirmed = await call("/api/ai/assistant/confirm", { method: "POST", body: { id: created.data.pendingAction.id } });
+  assert.equal(confirmed.status, 200, JSON.stringify(confirmed.data));
+  assert.ok(confirmed.data.reminder);
+  assert.ok(confirmed.data.reminder.id);
+  assert.ok(confirmed.data.reminder.dueAt);
 
   const listed = await call("/api/ai/assistant/chat", {
     method: "POST",
@@ -456,7 +460,7 @@ test("set reminder, list, complete, and keep reminders user-isolated", async () 
   assert.match(done.data.reply, /completed/i);
 
   const otherList = await call("/api/ai/assistant/reminders", { who: other });
-  assert.equal(otherList.data.reminders.some((row) => row.id === created.data.reminder.id), false);
+  assert.equal(otherList.data.reminders.some((row) => row.id === confirmed.data.reminder.id), false);
 });
 
 async function withAdviceModel(run) {

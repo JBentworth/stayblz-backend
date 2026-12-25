@@ -97,6 +97,22 @@ on:
         description: "STAYBLZ_AI_BASE_URL. Blank leaves the server value untouched."
         type: string
         default: ""
+      stayblz_ai_provider:
+        description: "STAYBLZ_AI_PROVIDER. Use gemini to switch Stayblz AI chat to Google Gemini. Blank leaves the server value untouched."
+        type: string
+        default: ""
+      stayblz_ai_web_search:
+        description: "STAYBLZ_AI_WEB_SEARCH. on or off. Blank leaves the server value untouched."
+        type: string
+        default: ""
+      gemini_model:
+        description: "GEMINI_MODEL, e.g. gemini-3.8-flash. Blank leaves the server value untouched."
+        type: string
+        default: ""
+      stayblz_ai_vision_model:
+        description: "STAYBLZ_AI_VISION_MODEL. Blank leaves the server value untouched."
+        type: string
+        default: ""
       rollback_backup:
         description: "Undo: path of a backup printed by an earlier run, such as /home/ubuntu/stayblz-backend/.env.bak-20261224T131500Z. Blank updates settings."
         type: string
@@ -133,6 +149,7 @@ jobs:
           NEW_XAI_API_KEY: ${{ secrets.XAI_API_KEY }}
           NEW_STAYBLZ_AI_API_KEY: ${{ secrets.STAYBLZ_AI_API_KEY }}
           NEW_OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          NEW_GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           IN_SMS_PROVIDER: ${{ inputs.sms_provider }}
           IN_EMAIL_PROVIDER: ${{ inputs.email_provider }}
           IN_EMAIL_FROM: ${{ inputs.email_from }}
@@ -154,13 +171,17 @@ jobs:
           IN_FEATURE_TRACK_PHOTO_UPLOAD: ${{ inputs.feature_track_photo_upload }}
           IN_STAYBLZ_AI_MODEL: ${{ inputs.stayblz_ai_model }}
           IN_STAYBLZ_AI_BASE_URL: ${{ inputs.stayblz_ai_base_url }}
+          IN_STAYBLZ_AI_PROVIDER: ${{ inputs.stayblz_ai_provider }}
+          IN_STAYBLZ_AI_WEB_SEARCH: ${{ inputs.stayblz_ai_web_search }}
+          IN_GEMINI_MODEL: ${{ inputs.gemini_model }}
+          IN_STAYBLZ_AI_VISION_MODEL: ${{ inputs.stayblz_ai_vision_model }}
           IN_ROLLBACK_BACKUP: ${{ inputs.rollback_backup }}
         with:
           host: ${{ secrets.EC2_HOST }}
           username: ${{ secrets.EC2_USER }}
           key: ${{ secrets.EC2_SSH_KEY }}
           command_timeout: 5m
-          envs: NEW_STRIPE_SECRET_KEY,NEW_TELNYX_API_KEY,NEW_TELNYX_PUBLIC_KEY,NEW_TELNYX_FROM_NUMBER,NEW_RESEND_API_KEY,NEW_XAI_API_KEY,NEW_STAYBLZ_AI_API_KEY,NEW_OPENAI_API_KEY,IN_SMS_PROVIDER,IN_EMAIL_PROVIDER,IN_EMAIL_FROM,IN_FEATURE_SMS,IN_FEATURE_BARN_ASSISTANT,IN_FEATURE_QUICKBOOKS_IMPORT,IN_FEATURE_AI_COLLECTIONS,IN_FEATURE_BANK_LINK,IN_FEATURE_GUEST_ACH,IN_FEATURE_CATALOG_PAYWALL,IN_FEATURE_HIP_AI_PAYWALL,IN_FEATURE_PAYWALL_WINBACK,IN_NOMINATION_CHECKS,IN_NOMINATIONS_BULK_VERIFY,IN_NOMINATIONS_HUB_REFRESH,IN_FEATURE_NOMINATION_MAIL,IN_FEATURE_QH_CATALOGS,IN_CATALOG_RESOLVE_ONLINE,IN_FEATURE_TRACK_PHOTO_UPLOAD,IN_STAYBLZ_AI_MODEL,IN_STAYBLZ_AI_BASE_URL,IN_ROLLBACK_BACKUP
+          envs: NEW_STRIPE_SECRET_KEY,NEW_TELNYX_API_KEY,NEW_TELNYX_PUBLIC_KEY,NEW_TELNYX_FROM_NUMBER,NEW_RESEND_API_KEY,NEW_XAI_API_KEY,NEW_STAYBLZ_AI_API_KEY,NEW_OPENAI_API_KEY,NEW_GEMINI_API_KEY,IN_SMS_PROVIDER,IN_EMAIL_PROVIDER,IN_EMAIL_FROM,IN_FEATURE_SMS,IN_FEATURE_BARN_ASSISTANT,IN_FEATURE_QUICKBOOKS_IMPORT,IN_FEATURE_AI_COLLECTIONS,IN_FEATURE_BANK_LINK,IN_FEATURE_GUEST_ACH,IN_FEATURE_CATALOG_PAYWALL,IN_FEATURE_HIP_AI_PAYWALL,IN_FEATURE_PAYWALL_WINBACK,IN_NOMINATION_CHECKS,IN_NOMINATIONS_BULK_VERIFY,IN_NOMINATIONS_HUB_REFRESH,IN_FEATURE_NOMINATION_MAIL,IN_FEATURE_QH_CATALOGS,IN_CATALOG_RESOLVE_ONLINE,IN_FEATURE_TRACK_PHOTO_UPLOAD,IN_STAYBLZ_AI_MODEL,IN_STAYBLZ_AI_BASE_URL,IN_STAYBLZ_AI_PROVIDER,IN_STAYBLZ_AI_WEB_SEARCH,IN_GEMINI_MODEL,IN_STAYBLZ_AI_VISION_MODEL,IN_ROLLBACK_BACKUP
           script: |
             set -eu
             cd ~/stayblz-backend
@@ -196,7 +217,7 @@ jobs:
             }
 
             reload_api() {
-              local names="STRIPE_SECRET_KEY TELNYX_API_KEY TELNYX_PUBLIC_KEY TELNYX_FROM_NUMBER RESEND_API_KEY XAI_API_KEY STAYBLZ_AI_API_KEY OPENAI_API_KEY STAYBLZ_AI_MODEL STAYBLZ_AI_BASE_URL SMS_PROVIDER EMAIL_PROVIDER EMAIL_FROM FEATURE_SMS FEATURE_BARN_ASSISTANT FEATURE_QUICKBOOKS_IMPORT FEATURE_AI_COLLECTIONS FEATURE_BANK_LINK FEATURE_GUEST_ACH FEATURE_CATALOG_PAYWALL FEATURE_HIP_AI_PAYWALL FEATURE_PAYWALL_WINBACK NOMINATION_CHECKS NOMINATIONS_BULK_VERIFY NOMINATIONS_HUB_REFRESH FEATURE_NOMINATION_MAIL FEATURE_QH_CATALOGS CATALOG_RESOLVE_ONLINE FEATURE_TRACK_PHOTO_UPLOAD"
+              local names="STRIPE_SECRET_KEY TELNYX_API_KEY TELNYX_PUBLIC_KEY TELNYX_FROM_NUMBER RESEND_API_KEY XAI_API_KEY STAYBLZ_AI_API_KEY OPENAI_API_KEY GEMINI_API_KEY STAYBLZ_AI_MODEL STAYBLZ_AI_BASE_URL STAYBLZ_AI_PROVIDER STAYBLZ_AI_WEB_SEARCH GEMINI_MODEL STAYBLZ_AI_VISION_MODEL SMS_PROVIDER EMAIL_PROVIDER EMAIL_FROM FEATURE_SMS FEATURE_BARN_ASSISTANT FEATURE_QUICKBOOKS_IMPORT FEATURE_AI_COLLECTIONS FEATURE_BANK_LINK FEATURE_GUEST_ACH FEATURE_CATALOG_PAYWALL FEATURE_HIP_AI_PAYWALL FEATURE_PAYWALL_WINBACK NOMINATION_CHECKS NOMINATIONS_BULK_VERIFY NOMINATIONS_HUB_REFRESH FEATURE_NOMINATION_MAIL FEATURE_QH_CATALOGS CATALOG_RESOLVE_ONLINE FEATURE_TRACK_PHOTO_UPLOAD"
               local name
               for name in $names; do
                 export_from_file .env "$name"
@@ -211,7 +232,7 @@ jobs:
                 sleep 3
               done
               sleep 2
-              if pm2 logs stayblz-api --lines 40 --nostream 2>/dev/null | grep "different value for" | grep -qE "STRIPE_SECRET_KEY|TELNYX_API_KEY|TELNYX_PUBLIC_KEY|TELNYX_FROM_NUMBER|RESEND_API_KEY|XAI_API_KEY|STAYBLZ_AI_API_KEY|OPENAI_API_KEY|STAYBLZ_AI_MODEL|STAYBLZ_AI_BASE_URL|SMS_PROVIDER|EMAIL_PROVIDER|EMAIL_FROM|FEATURE_SMS|FEATURE_BARN_ASSISTANT|FEATURE_QUICKBOOKS_IMPORT|FEATURE_AI_COLLECTIONS|FEATURE_BANK_LINK|FEATURE_GUEST_ACH|FEATURE_CATALOG_PAYWALL|FEATURE_HIP_AI_PAYWALL|FEATURE_PAYWALL_WINBACK|NOMINATION_CHECKS|NOMINATIONS_BULK_VERIFY|NOMINATIONS_HUB_REFRESH|FEATURE_NOMINATION_MAIL|FEATURE_QH_CATALOGS|CATALOG_RESOLVE_ONLINE|FEATURE_TRACK_PHOTO_UPLOAD"; then
+              if pm2 logs stayblz-api --lines 40 --nostream 2>/dev/null | grep "different value for" | grep -qE "STRIPE_SECRET_KEY|TELNYX_API_KEY|TELNYX_PUBLIC_KEY|TELNYX_FROM_NUMBER|RESEND_API_KEY|XAI_API_KEY|STAYBLZ_AI_API_KEY|OPENAI_API_KEY|GEMINI_API_KEY|STAYBLZ_AI_MODEL|STAYBLZ_AI_BASE_URL|STAYBLZ_AI_PROVIDER|STAYBLZ_AI_WEB_SEARCH|GEMINI_MODEL|STAYBLZ_AI_VISION_MODEL|SMS_PROVIDER|EMAIL_PROVIDER|EMAIL_FROM|FEATURE_SMS|FEATURE_BARN_ASSISTANT|FEATURE_QUICKBOOKS_IMPORT|FEATURE_AI_COLLECTIONS|FEATURE_BANK_LINK|FEATURE_GUEST_ACH|FEATURE_CATALOG_PAYWALL|FEATURE_HIP_AI_PAYWALL|FEATURE_PAYWALL_WINBACK|NOMINATION_CHECKS|NOMINATIONS_BULK_VERIFY|NOMINATIONS_HUB_REFRESH|FEATURE_NOMINATION_MAIL|FEATURE_QH_CATALOGS|CATALOG_RESOLVE_ONLINE|FEATURE_TRACK_PHOTO_UPLOAD"; then
                 echo "pm2 held old copies: starting the API once with a clean environment"
                 local clean=""
                 for name in $names; do clean="$clean -u $name"; done
@@ -337,6 +358,16 @@ jobs:
             check_flag FEATURE_QH_CATALOGS "${IN_FEATURE_QH_CATALOGS:-}"
             check_flag CATALOG_RESOLVE_ONLINE "${IN_CATALOG_RESOLVE_ONLINE:-}"
             check_flag FEATURE_TRACK_PHOTO_UPLOAD "${IN_FEATURE_TRACK_PHOTO_UPLOAD:-}"
+            provider="${IN_STAYBLZ_AI_PROVIDER:-}"
+            if [ -n "$provider" ] && [ "$provider" != "gemini" ] && [ "$provider" != "xai" ] && [ "$provider" != "openai" ] && [ "$provider" != "stayblz" ]; then
+              echo "STAYBLZ_AI_PROVIDER must be blank, gemini, xai, openai, or stayblz"
+              exit 1
+            fi
+            search="${IN_STAYBLZ_AI_WEB_SEARCH:-}"
+            if [ -n "$search" ] && [ "$search" != "on" ] && [ "$search" != "off" ]; then
+              echo "STAYBLZ_AI_WEB_SEARCH must be blank, on, or off"
+              exit 1
+            fi
 
             touch .env
             chmod 600 .env
@@ -362,6 +393,7 @@ jobs:
               ["XAI_API_KEY", process.env.NEW_XAI_API_KEY],
               ["STAYBLZ_AI_API_KEY", process.env.NEW_STAYBLZ_AI_API_KEY],
               ["OPENAI_API_KEY", process.env.NEW_OPENAI_API_KEY],
+              ["GEMINI_API_KEY", process.env.NEW_GEMINI_API_KEY],
               ["SMS_PROVIDER", process.env.IN_SMS_PROVIDER],
               ["EMAIL_PROVIDER", process.env.IN_EMAIL_PROVIDER],
               ["EMAIL_FROM", process.env.IN_EMAIL_FROM],
@@ -383,6 +415,10 @@ jobs:
               ["FEATURE_TRACK_PHOTO_UPLOAD", process.env.IN_FEATURE_TRACK_PHOTO_UPLOAD],
               ["STAYBLZ_AI_MODEL", process.env.IN_STAYBLZ_AI_MODEL],
               ["STAYBLZ_AI_BASE_URL", process.env.IN_STAYBLZ_AI_BASE_URL],
+              ["STAYBLZ_AI_PROVIDER", process.env.IN_STAYBLZ_AI_PROVIDER],
+              ["STAYBLZ_AI_WEB_SEARCH", process.env.IN_STAYBLZ_AI_WEB_SEARCH],
+              ["GEMINI_MODEL", process.env.IN_GEMINI_MODEL],
+              ["STAYBLZ_AI_VISION_MODEL", process.env.IN_STAYBLZ_AI_VISION_MODEL],
             ];
 
             function currentValue(text, name) {
