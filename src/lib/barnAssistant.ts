@@ -353,6 +353,8 @@ export async function runAssistantTurn(input: {
   user?: { id: string; role: string };
   message: string;
   threadId?: string | null;
+  /** Global assistant beta: skip the paid Barn Assistant consent. Confirm cards still apply. */
+  betaFree?: boolean;
 }): Promise<AssistantTurn> {
   const message = input.message.trim().slice(0, 4000);
   if (!message) throw new BillingError(400, "message_required", "Type or say what you want Anna to do.");
@@ -374,7 +376,7 @@ export async function runAssistantTurn(input: {
       usedModel = true;
     }
   }
-  if (WRITE_INTENTS.has(intent.kind) && input.user) {
+  if (WRITE_INTENTS.has(intent.kind) && input.user && !input.betaFree) {
     await requirePaidFeatureConsent(input.user, "barn_assistant", input.stableId);
   }
   await bumpUsage(input.stableId, usedModel);
