@@ -12,6 +12,7 @@ import {
 } from "./globalAssistantContext";
 import { identityAskKind, isPersonalAccountAsk, normalizeAssistantSpeech } from "./globalAssistantVoice";
 import { selectKnowledgeForPrompt } from "./globalAssistantKnowledge";
+import type { AssistantChatTurn } from "./globalAssistantMemory";
 
 export const GLOBAL_ASSISTANT_SYSTEM = [
   "You are the Stayblz assistant, a sharp teammate, a Stayblz expert, and a helpful everyday assistant.",
@@ -20,6 +21,8 @@ export const GLOBAL_ASSISTANT_SYSTEM = [
   "Help with Stayblz how-to questions: name the exact screen, where it lives, the steps, and a navigateTo chip.",
   "Also answer general horse-racing and industry questions, such as what an Equibase ID, sire ID, claiming race, or nomination payment is.",
   "For private Stayblz facts, stay grounded in accountContext, stayblzKnowledge, page, history, and knowledge.",
+  "Read the prior user and assistant turns. A short follow-up such as how many, in April, or that one continues the previous topic.",
+  "Stay on that previous topic unless the member clearly starts a new Stayblz task. Do not switch a foaling or racing follow-up onto nomination payments.",
   "Never invent a member's IDs, earnings, race dates, pedigrees, stats, bills, balances, or registration numbers.",
   "Stayblz profiles do not store a personal Equibase account ID. Horses may have a registry and registration number. Stallions may have a registry and registration. Say only what is saved.",
   "If a personal detail is not saved yet, explain plainly what it is and point to the exact Stayblz screen where they can check or enter it. Offer a navigateTo path and a chip.",
@@ -240,17 +243,29 @@ export function sanitizeAssistantReply(reply: string, message: string, context: 
   return trimmed;
 }
 
+function priorChatTurns(history: Array<{ role: string; body?: string; content?: string }>): AssistantChatTurn[] {
+  const turns: AssistantChatTurn[] = [];
+  for (const row of history.slice(-12)) {
+    const role = row.role === "assistant" ? "assistant" : row.role === "user" ? "user" : null;
+    const content = String(row.content ?? row.body ?? "").replace(/\s+/g, " ").trim().slice(0, 1500);
+    if (!role || !content) continue;
+    turns.push({ role, content });
+  }
+  return turns;
+}
+
 export function globalAssistantModelMessages(input: {
   message: string;
   spoken: string;
   route: string;
   pageContext: unknown;
-  history: { role: string; body: string }[];
+  history: Array<{ role: string; body?: string; content?: string }>;
   knowledge: { title: string; body: string }[];
   context: AssistantAccountContext;
 }) {
   return [
     { role: "system" as const, content: GLOBAL_ASSISTANT_SYSTEM },
+    ...priorChatTurns(input.history),
     { role: "user" as const, content: JSON.stringify(modelUserPayload(input)) },
   ];
 }
@@ -260,7 +275,7 @@ export function modelUserPayload(input: {
   spoken: string;
   route: string;
   pageContext: unknown;
-  history: { role: string; body: string }[];
+  history: Array<{ role: string; body?: string; content?: string }>;
   knowledge: { title: string; body: string }[];
   context: AssistantAccountContext;
 }) {
@@ -268,7 +283,7 @@ export function modelUserPayload(input: {
     route: input.route,
     page: pageForRoute(input.route),
     pageContext: input.context.page,
-    history: input.history.slice(-12),
+    history: priorChatTurns(input.history),
     knowledge: input.knowledge,
     message: input.message,
     spokenMessage: input.spoken,
