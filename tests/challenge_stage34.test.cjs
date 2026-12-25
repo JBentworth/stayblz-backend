@@ -55,25 +55,25 @@ after(async () => {
   await new Promise((resolve) => server.close(resolve));
 });
 
-test("slot scarcity reports filled, max, and waitlist, and a full barn waitlists", async () => {
+test("slot scarcity reports filled founding slots and stays uncapped past the old waitlist wall", async () => {
   const summary = await fetch(origin + "/api/challenge/slots");
   const body = await summary.json();
   assert.equal(summary.status, 200);
-  assert.equal(body.max, 50);
+  assert.equal(body.uncapped, true);
+  assert.equal(body.foundingWaveSlots, 50);
   assert.ok(body.filled >= 49);
 
-  await db.query("update challenge_config set max_stallion_slots = $1 where id=1", [body.filled]);
   const res = await fetch(origin + "/api/challenge/nominate", {
     method: "POST",
     headers: { "content-type": "application/json", authorization: "Bearer " + token },
     body: JSON.stringify({ kind: "stallion_slot", stallionName: "Waitlist Dash", equibaseSireId: "QH-SIRE-WAIT" }),
   });
-  const wait = await res.json();
-  assert.equal(res.status, 202);
-  assert.equal(wait.waitlisted, true);
+  const enrolled = await res.json();
+  assert.equal(res.status, 201);
+  assert.equal(enrolled.waitlisted, undefined);
+  assert.ok(enrolled.slotId);
   const after = await loadSlotScarcity();
-  assert.ok(after.waitlistCount >= 1);
-  await db.query("update challenge_config set max_stallion_slots = 50 where id=1");
+  assert.equal(after.uncapped, true);
 });
 
 test("webhook payment marks stallion fee paid and is idempotent", async () => {

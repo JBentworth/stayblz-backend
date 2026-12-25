@@ -14,14 +14,19 @@ const APPLY = [
   "202612300002_supreme_q_challenge_payments.sql",
   "202612300003_challenge_ownership_compliance.sql",
   "202612300004_challenge_esign_w9.sql",
+  "202612300005_challenge_breeds.sql",
+  "202612300006_challenge_waves_swaps_activity.sql",
 ];
 const ROLLBACK = [
+  "202612300006_challenge_waves_swaps_activity.down.sql",
+  "202612300005_challenge_breeds.down.sql",
   "202612300004_challenge_esign_w9.down.sql",
   "202612300003_challenge_ownership_compliance.down.sql",
   "202612300002_supreme_q_challenge_payments.down.sql",
   "202612300001_supreme_q_challenge.down.sql",
 ];
 const TABLES = [
+  "challenge_activity_events",
   "challenge_config",
   "challenge_connect_accounts",
   "challenge_disbursements",
@@ -64,7 +69,8 @@ WHERE table_schema = 'public'
     'challenge_stallion_slots',
     'challenge_stripe_events',
     'challenge_sync_runs',
-    'challenge_w9_submissions'
+    'challenge_w9_submissions',
+    'challenge_activity_events'
   )
 ORDER BY table_name
 `.trim();

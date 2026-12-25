@@ -3,6 +3,7 @@ import { supabase } from "../supabase";
 import { schemaMissing } from "../schemaGap";
 import { isUuid } from "../../middleware/stable";
 import { ChallengeUnavailable, loadChallengeConfig, nominationFeeFor } from "./config";
+import { readProvidedSireId, readStallionName, resolveEquibaseSireId } from "./sireId";
 
 function throwIfMissing(error: { code?: string; message?: string } | null) {
   if (!error) return;
@@ -18,28 +19,23 @@ export async function stubNominate(userId: string, body: Record<string, unknown>
   const eSignUrl = `https://stayblz-app.com/challenge/esign/stub/${stubId}`;
 
   if (kind === "stallion_slot") {
-    const stallionName = String(body.stallionName ?? "").trim();
-    const equibaseSireId = String(body.equibaseSireId ?? "").trim();
-    if (!stallionName || !equibaseSireId) {
-      return { error: "stallionName and equibaseSireId are required.", status: 400, code: "invalid_slot" };
+    const stallionName = readStallionName(body);
+    if (!stallionName) {
+      return { error: "stallionName is required.", status: 400, code: "invalid_slot" };
     }
-    const { count, error } = await supabase
-      .from("challenge_stallion_slots")
-      .select("id", { count: "exact" })
-      .in("status", ["active", "grace_period"]);
-    throwIfMissing(error);
-    if ((count ?? 0) >= config.maxStallionSlots) {
-      return { error: "Every stallion slot is filled.", status: 409, code: "slots_full" };
-    }
+    const equibaseSireId = await resolveEquibaseSireId(stallionName, readProvidedSireId(body));
     return {
       stub: true,
       kind,
       applicationId: stubId,
       paymentIntentId,
       eSignUrl,
-      amount: config.stallionAnnualFee,
-      maxStallionSlots: config.maxStallionSlots,
+      amount: config.founding1Fee,
+      maxStallionSlots: config.foundingWaveSlots,
+      uncappedStallions: true,
       status: "pending_payment",
+      stallionName,
+      equibaseSireId,
     };
   }
 

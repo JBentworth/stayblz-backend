@@ -72,21 +72,23 @@ async function json(path, options = {}) {
   return { status: res.status, body: await res.json() };
 }
 
-test("pool-summary and stallion slots report a 50-stallion cap", async () => {
+test("pool-summary and stallion slots report founding-wave size and uncapped enrollment", async () => {
   const pool = await json("/api/challenge/pool-summary");
   assert.equal(pool.status, 200);
   assert.equal(pool.body.maxStallionSlots, 50);
 
   const slots = await json("/api/challenge/slots");
   assert.equal(slots.status, 200);
-  assert.equal(slots.body.max, 50);
-  assert.ok(slots.body.filled <= 50);
+  assert.equal(slots.body.uncapped, true);
+  assert.equal(slots.body.foundingWaveSlots, 50);
+  assert.equal(typeof slots.body.foundingSlotsRemaining, "number");
 
   const config = await json("/api/challenge/config");
   assert.equal(config.body.maxStallionSlots, 50);
+  assert.equal(config.body.uncappedStallions, true);
 });
 
-test("the 51st stallion enrollment is waitlisted at the 50-stallion cap", async () => {
+test("stallion enrollment continues past the founding wave instead of waitlisting", async () => {
   const first = await fetch(origin + "/api/challenge/nominate", {
     method: "POST",
     headers: { "content-type": "application/json", authorization: "Bearer " + token },
@@ -101,10 +103,11 @@ test("the 51st stallion enrollment is waitlisted at the 50-stallion cap", async 
     headers: { "content-type": "application/json", authorization: "Bearer " + token },
     body: JSON.stringify({ kind: "stallion_slot", stallionName: "Over Cap Dash", equibaseSireId: "QH-SIRE-CAP-51" }),
   });
-  const wait = await second.json();
-  assert.equal(second.status, 202);
-  assert.equal(wait.waitlisted, true);
-  assert.equal(wait.max, 50);
+  const next = await second.json();
+  assert.equal(second.status, 201);
+  assert.equal(next.waitlisted, undefined);
+  assert.equal(next.uncappedStallions, true);
+  assert.ok(next.slotId);
 });
 
 test("POST /api/challenge/signatures stores an ESIGN consent record and SHA-256 hash", async () => {

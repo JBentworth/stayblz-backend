@@ -9,7 +9,7 @@ Counsel should sign off on every item below **before** live Stripe charges, live
 The Supreme Q Racing Challenge is designed as a closed Quarter Horse industry bonus program:
 
 - Entry is limited to nominated offspring of enrolled stallions and the related industry parties (owners, breeders, stallion owners/farms, and, when configured, trainers and jockeys).
-- Stallion enrollment is capped at **50** stallions.
+- Stallion program slots are uncapped. The first **50** slots are Founding slots with a locked renewal rate. Later waves step the base fee up.
 - Money in is nomination, stallion, and sustaining fees from those industry participants.
 - Money out is a published points-and-rank award to those same related parties after official race results.
 - There is no public stake, no odds, no house bank against a predicted outcome, and no payment to a person who is not a verified related party of a nominated horse.
@@ -19,8 +19,8 @@ The Supreme Q Racing Challenge is designed as a closed Quarter Horse industry bo
 1. Does this fee-in / award-out structure qualify as a bona fide breed or industry incentive in every state where Stayblz will accept nominations?
 2. Are any states treating a points-based owner/breeder/stallion bonus as a lottery, gambling, or prize promotion that needs registration, bonding, or a different prize structure?
 3. Must official rules, fee schedule, and award weights be published and frozen before the first paid nomination?
-4. Can Stayblz keep a 30% admin reserve without that reserve being characterized as a wagering takeout?
-5. Is a 50-stallion enrollment cap acceptable for the published program rules?
+4. Can Stayblz keep a 20% admin reserve without that reserve being characterized as a wagering takeout?
+5. Are uncapped stallion program slots, Founding locked renewal rates, one stallion swap per season, and slot transfer acceptable for the published program rules?
 
 ## 2. Ownership and role verification before any payout
 
