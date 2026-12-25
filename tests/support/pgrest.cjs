@@ -470,6 +470,8 @@ const MIGRATIONS = [
   "202612300005_challenge_breeds.sql",
   // Not applied to production. Uncapped waves, stallion swap, slot transfer, and activity ticker.
   "202612300006_challenge_waves_swaps_activity.sql",
+  // Not applied to production. My Targets status for a watched horse with no value-report row.
+  "202612300007_claim_game_watch_status.sql",
   // Not applied to production. Reproduction, foaling, ultrasound media, and client share tokens.
   "202612310001_reproduction.sql",
 ];
