@@ -440,6 +440,22 @@ const MIGRATIONS = [
   "202612290019_refund_platform_fee.sql",
   // Not applied to production. Credit-card surcharge columns and payment amount rules.
   "202612290020_card_surcharge.sql",
+  // Not applied to production. Barn Office assistant tables and paid-feature key.
+  "202612290021_barn_assistant.sql",
+  // Not applied to production. Anna monthly billing schedules.
+  "202612290022_barn_assistant_schedules.sql",
+  // Not applied to production. Anna barn-setup drafts and apply/invite actions.
+  "202612290023_barn_assistant_setup.sql",
+  // Not applied to production. QuickBooks connection and import batches.
+  "202612290024_quickbooks_import.sql",
+  // Not applied to production. Status-driven day-rate billing.
+  "202612290025_barn_day_rates.sql",
+  // Not applied to production. Pass-through receipts and markup.
+  "202612290026_barn_passthrough.sql",
+  // Not applied to production. Late-fee rules and applied fees.
+  "202612290027_barn_late_fees.sql",
+  // Not applied to production. Billing authorization ledger, fee acceptance, and autopay mandates.
+  "202612290028_billing_authorizations.sql",
   // Not applied to production. Supreme Q Racing Challenge Stage 1 tables.
   "202612300001_supreme_q_challenge.sql",
   // Not applied to production. Supreme Q Stages 3 and 4 payments, waitlist, sync, and disbursement.

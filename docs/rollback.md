@@ -1,3 +1,63 @@
+# Billing authorizations
+
+This lands on `main` with the Anna stack after `#334` (`eab34f55`). Migration `migrations/202612290028_billing_authorizations.sql` is not applied by deploy. Pair: `migrations/202612290028_billing_authorizations.down.sql`. Actions → "Apply Anna migrations" applies `021` through `028`, or rolls them back in reverse. After a squash-merge, revert that squash commit. If the migration was applied, run that workflow with `direction=rollback` after the code is reverted. `GET /api/billing/consents` returns `{ consents: [] }` until `028` is applied.
+
+# Anna setup extras
+
+Pre-merge parent is the owner-side Anna branch. Hidden unless `FEATURE_BARN_ASSISTANT` is exactly `on`. No migration. After a squash-merge, revert that squash commit.
+
+# Owner-side Anna
+
+Pre-merge parent is the owner statements branch. Hidden unless `FEATURE_BARN_ASSISTANT` is exactly `on`. No migration. After a squash-merge, revert that squash commit.
+
+# Owner statements
+
+Pre-merge parent is the late-fee branch. Hidden unless `FEATURE_BARN_ASSISTANT` is exactly `on`. No migration. After a squash-merge, revert that squash commit.
+
+# Late fees
+
+Pre-merge parent is the pass-through branch. Hidden unless `FEATURE_BARN_ASSISTANT` is exactly `on`. Migration `migrations/202612290027_barn_late_fees.sql` is not applied by deploy. Pair: `migrations/202612290027_barn_late_fees.down.sql`. Actions → "Apply Anna migrations" applies `021` through `027`, or rolls them back in reverse. After a squash-merge, revert that squash commit. If the migration was applied, run that workflow with `direction=rollback` after the code is reverted.
+
+# Pass-through receipts
+
+Pre-merge parent is the day-rate branch. Hidden unless `FEATURE_BARN_ASSISTANT` is exactly `on`. Migration `migrations/202612290026_barn_passthrough.sql` is not applied by deploy. Pair: `migrations/202612290026_barn_passthrough.down.sql`. Actions → "Apply Anna migrations" applies `021` through `026`, or rolls them back in reverse. After a squash-merge, revert that squash commit. If the migration was applied, run that workflow with `direction=rollback` after the code is reverted.
+
+# Day-rate billing
+
+Pre-merge parent is the QuickBooks import branch. Hidden unless `FEATURE_BARN_ASSISTANT` is exactly `on`. Migration `migrations/202612290025_barn_day_rates.sql` is not applied by deploy. Pair: `migrations/202612290025_barn_day_rates.down.sql`. Actions → "Apply Anna migrations" applies `021` through `025`, or rolls them back in reverse. After a squash-merge, revert that squash commit. If the migration was applied, run that workflow with `direction=rollback` after the code is reverted.
+
+# QuickBooks import
+
+Pre-merge parent is the Anna setup branch. Flag `FEATURE_QUICKBOOKS_IMPORT` stays off. Migration `migrations/202612290024_quickbooks_import.sql` is not applied by deploy. Pair: `migrations/202612290024_quickbooks_import.down.sql`. Actions → "Apply Anna migrations" applies `021` through `024`, or rolls them back in reverse. After a squash-merge, revert that squash commit. If the migration was applied, run that workflow with `direction=rollback` after the code is reverted.
+
+# Anna barn setup
+
+Migration `migrations/202612290023_barn_assistant_setup.sql` is not applied by deploy. Pair: `migrations/202612290023_barn_assistant_setup.down.sql`. Actions → "Apply Anna migrations" applies `021` through `023`, or rolls them back in reverse. After a squash-merge, revert that squash commit. If the migration was applied, run that workflow with `direction=rollback` after the code is reverted.
+
+# Anna pricing and partner-share copy
+
+No migration. Prices come from env. After a squash-merge, revert that squash commit.
+
+# Anna nomination reminders
+
+Pre-merge parent is the Anna schedules branch. No migration. After a squash-merge, revert that squash commit. Leave `FEATURE_BARN_ASSISTANT` off.
+
+# Anna monthly billing schedules
+
+Pre-merge parent is the Anna core branch. Migration `migrations/202612290022_barn_assistant_schedules.sql` is not applied by deploy. Pair: `migrations/202612290022_barn_assistant_schedules.down.sql`. Actions → "Apply Anna migrations" applies `021` then `022`, or rolls them back in reverse. After a squash-merge, revert that squash commit. If the migration was applied, run that workflow with `direction=rollback` after the code is reverted.
+
+# Anna Barn Office assistant
+
+Pre-merge `main` is `5be107daa0350532c621c150a19becd9085dd4c2`. Anna stays off unless `FEATURE_BARN_ASSISTANT` is exactly `on`. Migration `migrations/202612290021_barn_assistant.sql` is not applied by deploy. Pair: `migrations/202612290021_barn_assistant.down.sql`. Actions → "Apply Anna migrations" can apply or roll back that file by hand. Adding the workflow does not change the database. Do not apply it until asked.
+
+To roll this back, revert the squash-merge, or deploy `5be107daa0350532c621c150a19becd9085dd4c2`. If the migration was applied, run the same workflow with `direction=rollback` after the code is reverted. Leave the flag off.
+
+# Meetings load timeout
+
+Pre-merge `main` is `a449dd9cce5f1777fe7d5d3f5f8f3f65dd0e2c45`. `GET /api/stayblz-data/formfav/meetings` reads stored catalog and archive meetings in a few queries, returns that copy if a live refresh is still running after 6s, and keeps purse fill and entries-ahead inside a short budget. `GET /people` still answers while the index is building. No migration. pm2 stays fork mode with 1 instance.
+
+To roll this back, deploy `a449dd9cce5f1777fe7d5d3f5f8f3f65dd0e2c45`.
+
 # Apply fee migrations 019 and 020
 
 Pre-merge `main` is `7b0c2a22221ea490fa2c06b2fd6c20087b318442`. Actions → "Apply fee migrations 019+020" applies `202612290019` then `202612290020`, or with `direction=rollback` runs `020.down` then `019.down`. It does not run on push. Adding the workflow does not change the database.
@@ -6,7 +66,7 @@ To undo an apply, run the same workflow with `direction=rollback`, then revert t
 
 # Update server env workflow
 
-Pre-merge `main` is `86c1509578fbc18f4d553dbb8c805c6233a2d4ea`. Actions → "Update server env" can upsert selected API settings on EC2. It does not run on push. Adding the workflow does not change the server.
+Pre-merge `main` is `86c1509578fbc18f4d553dbb8c805c6233a2d4ea`. Actions → "Update server env" can upsert selected API settings on EC2, including the approved exact-`on` flags. A blank input leaves that key untouched. It does not run on push. Adding the workflow does not change the server.
 
 To undo a settings write, run Actions → "Update server env" again and set `rollback_backup` to the `.env.bak-<UTC>` path the earlier run printed. That restores the file, reloads pm2, and checks `/api/health`. To remove the workflow itself, revert this change and deploy. No migration.
 
