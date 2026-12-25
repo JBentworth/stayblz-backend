@@ -189,6 +189,9 @@ test("name keys, breeds, and scores keep TB and QH apart", () => {
 });
 
 test("OBS rows, a catalog page, and a Robinglenn table become facts", async () => {
+  const started = Date.now();
+  parse.factsFromSpreadsheet(Buffer.from("<table>" + "<tr>".repeat(20000)));
+  assert.ok(Date.now() - started < 1000);
   const rows = parse.factsFromSpreadsheet(Buffer.from(RESULTS));
   assert.equal(rows.length, 3);
   assert.equal(rows[0].horseName, "Catalog Star (IRE)");
