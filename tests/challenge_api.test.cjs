@@ -55,13 +55,13 @@ async function get(path) {
   return { status: res.status, body: await res.json() };
 }
 
-test("seed loads 60 stallions, 48 horses, and race logs including unpaid cases", async () => {
+test("seed loads 50 stallions, 48 horses, and race logs including unpaid cases", async () => {
   const slots = await db.query("select count(*)::int as n from challenge_stallion_slots");
   const horses = await db.query("select count(*)::int as n from challenge_nominations");
   const races = await db.query("select count(*)::int as n from challenge_race_results");
   const zero = await db.query("select count(*)::int as n from challenge_race_results where points_awarded = 0");
   const tracks = await db.query("select distinct track_name from challenge_race_results order by track_name");
-  assert.equal(slots.rows[0].n, 60);
+  assert.equal(slots.rows[0].n, 50);
   assert.equal(horses.rows[0].n, 48);
   assert.ok(races.rows[0].n >= 40);
   assert.ok(zero.rows[0].n > 0);
@@ -77,8 +77,8 @@ test("GET /api/challenge/pool-summary returns inflows, 70/30 split, slots, and d
   assert.ok(body.grossInflows > 0);
   assert.equal(body.bonusPool, Math.round(body.grossInflows * 0.7 * 100) / 100);
   assert.equal(body.adminReserve, Math.round((body.grossInflows - body.bonusPool) * 100) / 100);
-  assert.equal(body.maxStallionSlots, 60);
-  assert.ok(body.activeStallionSlots >= 58);
+  assert.equal(body.maxStallionSlots, 50);
+  assert.ok(body.activeStallionSlots >= 48);
   assert.equal(typeof body.daysRemaining, "number");
   assert.equal(body.quarterEndsOn, "2027-03-31");
 });
@@ -139,7 +139,7 @@ test("POST /api/challenge/nominate is a payment and e-sign stub", async () => {
 test("GET /api/challenge/config returns public fees, splits, and slot cap", async () => {
   const { status, body } = await get("/api/challenge/config");
   assert.equal(status, 200);
-  assert.equal(body.maxStallionSlots, 60);
+  assert.equal(body.maxStallionSlots, 50);
   assert.equal(body.stallionAnnualFee, 5000);
   assert.equal(body.weanlingFee, 700);
   assert.equal(body.yearlingFee, 700);

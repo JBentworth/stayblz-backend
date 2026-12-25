@@ -2,6 +2,9 @@ import { supabase } from "../supabase";
 import { schemaMissing } from "../schemaGap";
 import { CHALLENGE_DIVISIONS, type ChallengeConfig, type ChallengeDivision, type ChallengeRules } from "./types";
 
+/** Locked-in Supreme Q stallion enrollment cap. */
+export const MAX_STALLION_SLOTS = 50;
+
 export class ChallengeUnavailable extends Error {
   code = "challenge_unavailable";
   constructor(message = "The Supreme Q Racing Challenge is unavailable.") {
@@ -54,7 +57,7 @@ export function parseRules(raw: unknown): ChallengeRules {
 export function configFromRow(row: Record<string, unknown>): ChallengeConfig {
   return {
     id: num(row.id, 1),
-    maxStallionSlots: num(row.max_stallion_slots, 60),
+    maxStallionSlots: Math.min(Math.max(1, num(row.max_stallion_slots, MAX_STALLION_SLOTS)), MAX_STALLION_SLOTS),
     stallionAnnualFee: num(row.stallion_annual_fee, 5000),
     weanlingFee: num(row.weanling_fee, 700),
     yearlingFee: num(row.yearling_fee, 700),

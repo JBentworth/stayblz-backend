@@ -59,8 +59,8 @@ test("slot scarcity reports filled, max, and waitlist, and a full barn waitlists
   const summary = await fetch(origin + "/api/challenge/slots");
   const body = await summary.json();
   assert.equal(summary.status, 200);
-  assert.equal(body.max, 60);
-  assert.ok(body.filled >= 59);
+  assert.equal(body.max, 50);
+  assert.ok(body.filled >= 49);
 
   await db.query("update challenge_config set max_stallion_slots = $1 where id=1", [body.filled]);
   const res = await fetch(origin + "/api/challenge/nominate", {
@@ -73,7 +73,7 @@ test("slot scarcity reports filled, max, and waitlist, and a full barn waitlists
   assert.equal(wait.waitlisted, true);
   const after = await loadSlotScarcity();
   assert.ok(after.waitlistCount >= 1);
-  await db.query("update challenge_config set max_stallion_slots = 60 where id=1");
+  await db.query("update challenge_config set max_stallion_slots = 50 where id=1");
 });
 
 test("webhook payment marks stallion fee paid and is idempotent", async () => {
@@ -233,6 +233,38 @@ test("Equibase sync is idempotent and DQ clears points", async () => {
   assert.equal(dq.rows[0].is_disqualified, true);
 });
 
+async function seedVerifiedW9s() {
+  const users = (
+    await db.query(
+      `select distinct user_id from (
+         select owner_id as user_id from owner_horses
+         union
+         select breeder_user_id from challenge_nominations
+         union
+         select owner_user_id from challenge_stallion_slots
+       ) related where user_id is not null`,
+    )
+  ).rows;
+  for (const row of users) {
+    const signature = (
+      await db.query(
+        `insert into challenge_signatures
+          (user_id, document_type, document_version, document_hash, signer_name, signer_email, signature_method, signature_data, consent_accepted)
+         values ($1, 'w9_certification', 'w9-2026-v1', $2, 'Demo Signer', 'demo@example.test', 'typed', 'Demo Signer', true)
+         returning id`,
+        [row.user_id, "b".repeat(64)],
+      )
+    ).rows[0];
+    await db.query(
+      `insert into challenge_w9_submissions
+        (user_id, legal_name, tax_classification, address_line1, city, state, postal_code, tin_type, tin_last4, signature_id, status)
+       values ($1, 'Demo Entity', 'individual', '1 Ranch Rd', 'Austin', 'TX', '78701', 'ssn', '1234', $2, 'verified')
+       on conflict (user_id) do update set status = 'verified', signature_id = excluded.signature_id, updated_at = now()`,
+      [row.user_id, signature.id],
+    );
+  }
+}
+
 async function verifySeededRelatedParties() {
   const rows = (
     await db.query(
@@ -287,6 +319,7 @@ test("lock and disburse math splits stakeholder shares and stays idempotent", as
   const stillOpen = await lockAndDisburse("2027-Q1", new Date("2027-04-03T00:00:00Z"));
   assert.equal(stillOpen.phase, "provisional");
   await verifySeededRelatedParties();
+  await seedVerifiedW9s();
   const done = await lockAndDisburse("2027-Q1", new Date("2027-04-09T00:00:00Z"));
   assert.equal(done.phase, "disbursed");
   assert.ok(done.transfers.length > 0);

@@ -2,6 +2,7 @@ import { supabase } from "../supabase";
 import { schemaMissing } from "../schemaGap";
 import { ChallengeUnavailable, loadChallengeConfig } from "./config";
 import { lookupOwnershipStatus } from "./verification";
+import { loadW9Status } from "./w9";
 
 function throwIfMissing(error: { code?: string; message?: string } | null) {
   if (!error) return;
@@ -79,7 +80,8 @@ export async function loadPayoutLedger(userId: string, quarterId?: string, horse
         stallionSlotId,
       });
       const connect = await connectStatus(stakeholderUserId);
-      const payable = ownershipStatus === "verified" && connect.w9Status === "verified" && connect.connectStatus === "ready";
+      const w9Status = await loadW9Status(stakeholderUserId);
+      const payable = ownershipStatus === "verified" && w9Status === "verified" && connect.connectStatus === "ready";
       return {
         role,
         amount,
@@ -88,13 +90,16 @@ export async function loadPayoutLedger(userId: string, quarterId?: string, horse
         ownershipStatus,
         payoutHold:
           ownershipStatus === "verified"
-            ? payable
-              ? null
-              : "awaiting_w9_or_connect"
+            ? w9Status !== "verified"
+              ? "pending_tax_form"
+              : payable
+                ? null
+                : "awaiting_w9_or_connect"
             : stakeholderUserId
               ? "pending_verification"
               : "unassigned",
         ...connect,
+        w9Status,
       };
     };
     rows.push({

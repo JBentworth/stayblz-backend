@@ -18,6 +18,9 @@ import {
   reviewOwnershipVerification,
   submitOwnershipVerification,
 } from "../lib/challenge/verification";
+import { visitorAddress } from "../lib/clientAddress";
+import { createChallengeSignature, listMySignatures } from "../lib/challenge/signatures";
+import { listAdminW9, loadMyW9, reviewChallengeW9, submitChallengeW9 } from "../lib/challenge/w9";
 
 const router = Router();
 const UNAVAILABLE = { error: "The Supreme Q Racing Challenge is unavailable.", code: "challenge_unavailable" };
@@ -204,6 +207,115 @@ router.post(
     try {
       const user = (req as AuthenticatedRequest).user;
       const result = await reviewOwnershipVerification(user.id, String(req.params.id ?? ""), (req.body ?? {}) as Record<string, unknown>);
+      if ("error" in result) {
+        res.status(Number(result.status)).json({ error: result.error, code: result.code });
+        return;
+      }
+      res.json(result);
+    } catch (error) {
+      if (fail(error, res)) return;
+      throw error;
+    }
+  }),
+);
+
+function requestMeta(req: AuthenticatedRequest) {
+  return {
+    ipAddress: visitorAddress(req),
+    userAgent: req.get("user-agent") ?? null,
+    signerEmail: req.user.email ?? null,
+  };
+}
+
+router.post(
+  "/signatures",
+  requireAuth,
+  asyncRoute(async (req, res) => {
+    try {
+      const user = (req as AuthenticatedRequest).user;
+      const result = await createChallengeSignature(user.id, (req.body ?? {}) as Record<string, unknown>, requestMeta(req as AuthenticatedRequest));
+      if ("error" in result) {
+        res.status(Number(result.status)).json({ error: result.error, code: result.code });
+        return;
+      }
+      res.status(201).json(result);
+    } catch (error) {
+      if (fail(error, res)) return;
+      throw error;
+    }
+  }),
+);
+
+router.get(
+  "/signatures/me",
+  requireAuth,
+  asyncRoute(async (req, res) => {
+    try {
+      const user = (req as AuthenticatedRequest).user;
+      res.json(await listMySignatures(user.id));
+    } catch (error) {
+      if (fail(error, res)) return;
+      throw error;
+    }
+  }),
+);
+
+router.post(
+  "/w9",
+  requireAuth,
+  asyncRoute(async (req, res) => {
+    try {
+      const user = (req as AuthenticatedRequest).user;
+      const result = await submitChallengeW9(user.id, (req.body ?? {}) as Record<string, unknown>, requestMeta(req as AuthenticatedRequest));
+      if ("error" in result) {
+        res.status(Number(result.status)).json({ error: result.error, code: result.code });
+        return;
+      }
+      res.status(201).json(result);
+    } catch (error) {
+      if (fail(error, res)) return;
+      throw error;
+    }
+  }),
+);
+
+router.get(
+  "/w9/me",
+  requireAuth,
+  asyncRoute(async (req, res) => {
+    try {
+      const user = (req as AuthenticatedRequest).user;
+      res.json(await loadMyW9(user.id));
+    } catch (error) {
+      if (fail(error, res)) return;
+      throw error;
+    }
+  }),
+);
+
+router.get(
+  "/admin/w9",
+  requireAuth,
+  requireRole("admin"),
+  asyncRoute(async (req, res) => {
+    try {
+      const status = typeof req.query.status === "string" ? req.query.status : undefined;
+      res.json(await listAdminW9(status));
+    } catch (error) {
+      if (fail(error, res)) return;
+      throw error;
+    }
+  }),
+);
+
+router.post(
+  "/admin/w9/:id/review",
+  requireAuth,
+  requireRole("admin"),
+  asyncRoute(async (req, res) => {
+    try {
+      const user = (req as AuthenticatedRequest).user;
+      const result = await reviewChallengeW9(user.id, String(req.params.id ?? ""), (req.body ?? {}) as Record<string, unknown>);
       if ("error" in result) {
         res.status(Number(result.status)).json({ error: result.error, code: result.code });
         return;

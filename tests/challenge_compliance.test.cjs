@@ -72,6 +72,38 @@ async function ownedHorse() {
   ).rows[0];
 }
 
+async function seedVerifiedW9s() {
+  const users = (
+    await db.query(
+      `select distinct user_id from (
+         select owner_id as user_id from owner_horses
+         union
+         select breeder_user_id from challenge_nominations
+         union
+         select owner_user_id from challenge_stallion_slots
+       ) related where user_id is not null`,
+    )
+  ).rows;
+  for (const row of users) {
+    const signature = (
+      await db.query(
+        `insert into challenge_signatures
+          (user_id, document_type, document_version, document_hash, signer_name, signer_email, signature_method, signature_data, consent_accepted)
+         values ($1, 'w9_certification', 'w9-2026-v1', $2, 'Demo Signer', 'demo@example.test', 'typed', 'Demo Signer', true)
+         returning id`,
+        [row.user_id, "a".repeat(64)],
+      )
+    ).rows[0];
+    await db.query(
+      `insert into challenge_w9_submissions
+        (user_id, legal_name, tax_classification, address_line1, city, state, postal_code, tin_type, tin_last4, signature_id, status)
+       values ($1, 'Demo Entity', 'individual', '1 Ranch Rd', 'Austin', 'TX', '78701', 'ssn', '1234', $2, 'verified')
+       on conflict (user_id) do update set status = 'verified', signature_id = excluded.signature_id, updated_at = now()`,
+      [row.user_id, signature.id],
+    );
+  }
+}
+
 async function verifyRelatedParties() {
   const rows = (
     await db.query(
@@ -301,6 +333,7 @@ test("unverified related parties are held, then dry-run after ownership is verif
   }
 
   await verifyRelatedParties();
+  await seedVerifiedW9s();
   const paid = await lockAndDisburse("2027-Q1", new Date("2027-04-10T00:00:00Z"));
   assert.equal(paid.phase, "disbursed");
   assert.equal(paid.heldForVerification, 0);

@@ -28,8 +28,7 @@ const STALLIONS = [
   "Royal Quick Dash", "Dash Ta Fame", "Holland Ease", "Special Leader", "Chicks Beduino", "Sixarun",
   "Strawfly Special", "Leaving Memories", "Game Patriot", "Wave Carver", "Country Quick Dash", "Okey Dokey Dale",
   "Hawkinson", "Dean Miracle", "Mighty Invictus", "Kiss My Hocks", "Duponte", "Fantastic Corona Jr",
-  "Hes Relentless", "Jess Good Candy", "Apollitical Blood", "Five Bar Cartel", "Kvncauseschaos", "Moonist",
-  "Tempting Dash Too", "Eagle On The Fly", "Coronado Cartel", "First Moonflash Too", "Jess A Chicks", "Valiant Hero Too",
+  "Hes Relentless", "Jess Good Candy",
 ];
 
 const DAMS = [
@@ -129,7 +128,7 @@ export async function seedChallenge(options?: { ownerIds?: string[] }) {
 
   const { data: existingSlots, error: existingError } = await supabase.from("challenge_stallion_slots").select("id").limit(100);
   if (existingError) throw existingError;
-  if ((existingSlots ?? []).length >= 60) {
+  if ((existingSlots ?? []).length >= 50) {
     return { skipped: true, stallions: existingSlots.length, horses: 0, races: 0 };
   }
 
@@ -138,9 +137,9 @@ export async function seedChallenge(options?: { ownerIds?: string[] }) {
     stallion_name: name,
     equibase_sire_id: `QH-SIRE-${String(index + 1).padStart(3, "0")}`,
     owner_user_id: ownerIds[index % ownerIds.length],
-    status: index === 58 ? "grace_period" : index === 59 ? "inactive" : "active",
+    status: index === 48 ? "grace_period" : index === 49 ? "inactive" : "active",
     enrollment_year: 2026,
-    annual_fee_paid: index !== 59,
+    annual_fee_paid: index !== 49,
   }));
   await insertRows("challenge_stallion_slots", slotRows);
   const { data: slots, error: slotError } = await supabase

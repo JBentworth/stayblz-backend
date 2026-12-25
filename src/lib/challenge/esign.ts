@@ -27,7 +27,7 @@ function throwIfMissing(error: { code?: string; message?: string } | null) {
   throw error;
 }
 
-/** Stub provider. DocuSign or Dropbox Sign can replace this later without changing nominate. */
+/** Nomination checkout still records a stub envelope. Native Stayblz ESIGN/UETA signatures live in challenge_signatures. */
 export class StubESignProvider implements ESignProvider {
   async createEnvelope(input: {
     userId: string;

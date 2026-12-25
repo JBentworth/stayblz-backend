@@ -12,7 +12,7 @@ const { divisionForHorse } = require("../dist/lib/challenge/divisions");
 
 const rules = parseRules(null);
 const config = configFromRow({
-  max_stallion_slots: 60,
+  max_stallion_slots: 50,
   purse_pool_split: 70,
   admin_reserve_split: 30,
   owner_payout_pct: 80,

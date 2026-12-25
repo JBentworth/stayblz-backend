@@ -5,6 +5,7 @@ import { persistProvisionalPayouts } from "./ranking";
 import { quarterBounds } from "./quarters";
 import { challengeStripe, challengeStripeLiveRefused, createChallengeTransfer } from "./stripe";
 import { isOwnershipVerified } from "./verification";
+import { isW9Verified } from "./w9";
 
 const WINDOW_MS = 7 * 24 * 60 * 60 * 1000;
 
@@ -132,6 +133,7 @@ export async function lockAndDisburse(quarterId?: string, now = new Date()) {
   const transfers = [];
   const dryRun = !challengeStripe();
   let heldForVerification = 0;
+  let heldForTaxForm = 0;
   for (const payout of payouts ?? []) {
     const nomination = nomByHorse.get(payout.horse_id);
     const stallionSlotId = nomination?.sire_slot_id ?? null;
@@ -149,7 +151,7 @@ export async function lockAndDisburse(quarterId?: string, now = new Date()) {
         .select("id,status,stripe_transfer_id,amount,stakeholder,user_id,horse_id")
         .eq("idempotency_key", idempotencyKey)
         .maybeSingle();
-      if (already && already.status !== "pending_verification") {
+      if (already && already.status !== "pending_verification" && already.status !== "pending_tax_form") {
         transfers.push(already);
         continue;
       }
@@ -160,13 +162,20 @@ export async function lockAndDisburse(quarterId?: string, now = new Date()) {
         stallionSlotId,
       });
       const unassignedRole = (line.stakeholder === "trainer" || line.stakeholder === "jockey") && !line.userId;
-      let status: "dry_run" | "sent" | "skipped" | "pending_verification" = verified || unassignedRole
-        ? dryRun
-          ? "dry_run"
-          : "skipped"
-        : "pending_verification";
+      const w9Verified = unassignedRole ? true : await isW9Verified(line.userId);
+      let status: "dry_run" | "sent" | "skipped" | "pending_verification" | "pending_tax_form" = "pending_verification";
+      let holdReason: string | null = "Related-party ownership is not verified.";
+      if (verified || unassignedRole) {
+        if (!w9Verified) {
+          status = "pending_tax_form";
+          holdReason = "A verified W-9 is required before this related-party payout can be disbursed.";
+        } else {
+          status = dryRun ? "dry_run" : "skipped";
+          holdReason = null;
+        }
+      }
       let transferId: string | null = null;
-      if (verified && !dryRun && line.userId) {
+      if (verified && w9Verified && !dryRun && line.userId) {
         const { data: account } = await supabase
           .from("challenge_connect_accounts")
           .select("stripe_account_id,connect_status,w9_status")
@@ -181,10 +190,15 @@ export async function lockAndDisburse(quarterId?: string, now = new Date()) {
             stakeholder: line.stakeholder,
           });
           status = "sent";
+          holdReason = null;
         }
       }
       if (status === "pending_verification") {
         heldForVerification += 1;
+        payoutHeld = true;
+      }
+      if (status === "pending_tax_form") {
+        heldForTaxForm += 1;
         payoutHeld = true;
       }
       const row = {
@@ -195,14 +209,16 @@ export async function lockAndDisburse(quarterId?: string, now = new Date()) {
         user_id: line.userId,
         amount: line.amount,
         status,
+        hold_reason: holdReason,
         stripe_transfer_id: transferId,
         idempotency_key: idempotencyKey,
       };
-      if (already?.status === "pending_verification") {
+      if (already?.status === "pending_verification" || already?.status === "pending_tax_form") {
         const { data: saved, error } = await supabase
           .from("challenge_disbursements")
           .update({
             status,
+            hold_reason: holdReason,
             stripe_transfer_id: transferId,
             user_id: line.userId,
             amount: line.amount,
@@ -223,13 +239,13 @@ export async function lockAndDisburse(quarterId?: string, now = new Date()) {
     }
   }
 
-  if (heldForVerification === 0) {
+  if (heldForVerification === 0 && heldForTaxForm === 0) {
     await supabase
       .from("challenge_quarter_locks")
       .update({ status: "disbursed", disbursed_at: now.toISOString() })
       .eq("quarter_id", quarter);
-    return { quarter, phase: "disbursed", dryRun, transfers, heldForVerification };
+    return { quarter, phase: "disbursed", dryRun, transfers, heldForVerification, heldForTaxForm };
   }
 
-  return { quarter, phase: "locked", dryRun, transfers, heldForVerification };
+  return { quarter, phase: "locked", dryRun, transfers, heldForVerification, heldForTaxForm };
 }
