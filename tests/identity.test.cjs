@@ -234,22 +234,31 @@ test('signup saves only profile fields and requires a confirmation before any se
     global.fetch = originalFetch;
   }
 });
-test('signup fails closed if provider email confirmation is disabled', async () => {
-  const originalFetch = global.fetch;
-  global.fetch = (url, options) =>
-    String(url).endsWith('/auth/v1/settings')
-      ? Promise.resolve(
-          new Response(JSON.stringify({ mailer_autoconfirm: true }), {
-            status: 200,
-            headers: { 'Content-Type': 'application/json' },
-          }),
-        )
-      : originalFetch(url, options);
+test('signup with a live confirmed session starts cookies and skips the inbox wall', async () => {
+  const restore = mockClient({
+    signUp: async () => ({
+      data: {
+        user: { ...member, identities: [{ id: 'email' }] },
+        session,
+      },
+      error: null,
+    }),
+  });
   try {
     const r = await fetch(origin + '/api/auth/signup', post(signup));
-    assert.equal(r.status, 503);
+    assert.equal(r.status, 200);
+    const answer = await r.json();
+    assert.equal(answer.requiresVerification, false);
+    assert.equal(answer.user.emailVerified, true);
+    assert.equal(answer.user.role, 'member');
+    assert.equal(answer.token, undefined);
+    assert.equal(answer.session, undefined);
+    assert.equal(
+      r.headers.getSetCookie().filter((c) => /^stayblz_(access|refresh)=/.test(c)).length,
+      2,
+    );
   } finally {
-    global.fetch = originalFetch;
+    restore();
   }
 });
 test('profile writes are tied to the verified user and ignore permissions in the request', async () => {
