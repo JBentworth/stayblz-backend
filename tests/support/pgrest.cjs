@@ -478,6 +478,8 @@ const MIGRATIONS = [
   "202612300009_horse_verified_photos.sql",
   // Not applied to production. Reproduction, foaling, ultrasound media, and client share tokens.
   "202612310001_reproduction.sql",
+  // Not applied to production. Hybrid in-house/outsourced fields and ICSI session tracking.
+  "202612310006_reproduction_hybrid.sql",
   // Not applied to production. Updates feed helper, admin racing day counts, and the breeding-agent queue index.
   "202612310002_chunk4_read_speed.sql",
   // Not applied to production. Barn Office inventory, team chat, and Virtual Stayblz read indexes.
