@@ -345,10 +345,12 @@ function resultsStillOpen(url: string, body: unknown, now: number): boolean {
   if (!day) return false;
   const today = nyDay(now);
   const yesterday = shiftDay(today, -1);
+  const settleOldest = shiftDay(today, -3);
   const raceDayWindow = day === today || day === yesterday;
+  const settleWindow = day >= settleOldest && day <= today;
   const races = raceRows(url, body);
-  // A stored card with 0 races is not a finished day while that card can still fill in.
-  if (!races.length) return raceDayWindow;
+  // A stored card with 0 races is not a finished day while the 3-day settle window is still open.
+  if (!races.length) return settleWindow;
   const open = races.filter((race) => !raceFinished(race.status, race.abandoned));
   if (!open.length) return false;
   if (raceDayWindow) return true;
@@ -369,6 +371,7 @@ export function refreshWindowMs(url: string, body: unknown = {}, now = Date.now(
  * Past days keep the stored copy. Today and later meetings/cards refresh after a short window
  * so Stayblz Data does not stay on a days-old snapshot. Open `/results` and `/results/meeting`
  * cards on race day and the day after refresh every few minutes until every race is final.
+ * A stored card with 0 races keeps refreshing through the 3-day settle window.
  * A failed live read still serves the copy.
  */
 export function storedDecision(url: string, saved: { savedAt: string; body: unknown }, now = Date.now()): StoredDecision {

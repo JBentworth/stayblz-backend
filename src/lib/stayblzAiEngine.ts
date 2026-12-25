@@ -187,6 +187,21 @@ export function aiConfigured() {
   return aiConnection() != null;
 }
 
+function visionCapableModel(model: string) {
+  return /vision|grok-4|gpt-4o|gpt-4\.1|gpt-4-turbo|gpt-4-vision/i.test(model);
+}
+
+/** Vision-capable chat model for photo attachments. Does not log or return the API key. */
+export function visionModelFor(connection: AiConnection) {
+  const override = (process.env.STAYBLZ_AI_VISION_MODEL ?? "").trim();
+  if (override) return override;
+  if (visionCapableModel(connection.model)) return connection.model;
+  const host = hostOf(connection.baseUrl);
+  if (host === "api.x.ai" || connection.source === "xai") return "grok-2-vision-1212";
+  if (host === "api.openai.com" || connection.source === "openai") return "gpt-4o-mini";
+  return connection.model;
+}
+
 function denverOffsetMinutes(date: Date) {
   const parts = new Intl.DateTimeFormat("en-US", {
     timeZone: APP_ZONE,

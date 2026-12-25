@@ -8,7 +8,18 @@ import { schemaMissing, warnOnce } from "./schemaGap";
 import { forgetUserPrefix, rememberUser } from "./userCache";
 import { APP_ZONE } from "./appTime";
 import { BillingError } from "./billing/errors";
-import { aiConnection } from "./stayblzAiEngine";
+import { aiConnection, visionModelFor } from "./stayblzAiEngine";
+import {
+  cancelCustomerAction,
+  confirmCustomerAction,
+  customerActionPayload,
+  runCustomerActionTurn,
+} from "./globalAssistantActions";
+import {
+  multimodalUserContent,
+  parseAssistantAttachments,
+  type AssistantImageAttachment,
+} from "./globalAssistantVision";
 import { planAssistantTurn } from "./barnAssistantPlan";
 import { runAssistantTurn, confirmAssistantAction, cancelAssistantAction, type PendingCard } from "./barnAssistant";
 import { ownerAnnaTurn, clientsForOwner } from "./ownerAnna";
@@ -40,7 +51,11 @@ import {
   formatAssistantText,
   globalAssistantModelMessages,
   groundedAccountAnswer,
+  isSpokenAssistantTurn,
+  modelUserPayload,
   sanitizeAssistantReply,
+  spokenAssistantText,
+  type AssistantReplyMode,
 } from "./globalAssistantPrompt";
 import { normalizeAssistantSpeech } from "./globalAssistantVoice";
 import { expertAssistantAnswer } from "./globalAssistantKnowledge";
@@ -505,9 +520,9 @@ function unwrapModelText(raw: string) {
   return trimmed;
 }
 
-function modeledFromParsed(parsed: Record<string, unknown>, spoken: string, context: AssistantAccountContext) {
+function modeledFromParsed(parsed: Record<string, unknown>, spoken: string, context: AssistantAccountContext, mode: AssistantReplyMode = {}) {
   const replySource = typeof parsed.reply === "string" || typeof parsed.reply === "number" ? String(parsed.reply) : "";
-  const reply = sanitizeAssistantReply(formatAssistantText(replySource, 4000), spoken, context);
+  const reply = sanitizeAssistantReply(formatAssistantText(replySource, 8000), spoken, context, mode);
   if (!reply) return null;
   const chips = Array.isArray(parsed.chips)
     ? parsed.chips
@@ -532,18 +547,18 @@ function modeledFromParsed(parsed: Record<string, unknown>, spoken: string, cont
   };
 }
 
-export function modeledReply(raw: string, spoken: string, context: AssistantAccountContext) {
+export function modeledReply(raw: string, spoken: string, context: AssistantAccountContext, mode: AssistantReplyMode = {}) {
   const unwrapped = unwrapModelText(raw);
   if (!unwrapped) return null;
   try {
     const parsed = JSON.parse(unwrapped) as unknown;
     if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-      const reply = sanitizeAssistantReply(formatAssistantText(unwrapped, 4000), spoken, context);
+      const reply = sanitizeAssistantReply(formatAssistantText(unwrapped, 8000), spoken, context, mode);
       return reply ? { reply, navigateTo: null, highlight: null, chips: [], unanswered: false } : null;
     }
-    return modeledFromParsed(parsed as Record<string, unknown>, spoken, context);
+    return modeledFromParsed(parsed as Record<string, unknown>, spoken, context, mode);
   } catch {
-    const reply = sanitizeAssistantReply(formatAssistantText(unwrapped, 4000), spoken, context);
+    const reply = sanitizeAssistantReply(formatAssistantText(unwrapped, 8000), spoken, context, mode);
     if (!reply) return null;
     return {
       reply,
@@ -595,17 +610,39 @@ async function callGlobalModelOnce(input: {
   context: AssistantAccountContext;
   stream?: AssistantChatStream;
   connection: { apiKey: string; baseUrl: string; model: string };
+  attachments?: AssistantImageAttachment[];
+  liveVision?: boolean;
+  voiceMode?: boolean;
+  model?: string;
 }): Promise<{ reply: ReturnType<typeof modeledReply>; failure: ModelCallFailure | null; emitted: boolean }> {
   const streaming = !!input.stream?.onDelta;
+  const spokenTurn = isSpokenAssistantTurn(input);
+  const attachments = input.attachments ?? [];
+  const mode: AssistantReplyMode = { liveVision: input.liveVision, voiceMode: input.voiceMode, hasImages: attachments.length > 0 };
   const controller = new AbortController();
   let timedOut = false;
   const timer = setTimeout(() => {
     timedOut = true;
     controller.abort();
-  }, streaming ? 20_000 : 12_000);
+  }, streaming ? 32_000 : 25_000);
   const onParentAbort = () => controller.abort();
   input.stream?.signal?.addEventListener("abort", onParentAbort, { once: true });
   let emitted = false;
+  const payload = modelUserPayload({
+    message: input.message,
+    spoken: input.spoken,
+    route: input.route,
+    pageContext: input.pageContext,
+    history: input.history,
+    knowledge: input.knowledge,
+    context: input.context,
+    liveVision: input.liveVision,
+    voiceMode: input.voiceMode,
+    attachmentCount: attachments.length,
+  });
+  const userText = attachments.length
+    ? `${JSON.stringify(payload)}\nThe member attached ${attachments.length} photo${attachments.length === 1 ? "" : "s"}. Describe what you can see and answer the question.`
+    : JSON.stringify(payload);
   try {
     throwIfAborted(input.stream?.signal);
     const response = await fetch(`${input.connection.baseUrl}/chat/completions`, {
@@ -617,8 +654,9 @@ async function callGlobalModelOnce(input: {
         "User-Agent": "StayblzGlobalAssistant/1.0",
       },
       body: JSON.stringify({
-        model: input.connection.model,
-        temperature: 0.2,
+        model: input.model ?? input.connection.model,
+        temperature: spokenTurn ? 0.3 : 0.4,
+        max_tokens: spokenTurn ? 320 : 2800,
         response_format: { type: "json_object" },
         ...(streaming ? { stream: true } : {}),
         messages: globalAssistantModelMessages({
@@ -629,6 +667,10 @@ async function callGlobalModelOnce(input: {
           history: input.history,
           knowledge: input.knowledge,
           context: input.context,
+          liveVision: input.liveVision,
+          voiceMode: input.voiceMode,
+          attachmentCount: attachments.length,
+          userContent: multimodalUserContent(userText, attachments),
         }),
       }),
     });
@@ -667,7 +709,7 @@ async function callGlobalModelOnce(input: {
       return { reply: null, failure: { errorType: "json-parse", retryable: false }, emitted };
     }
     if (!raw) return { reply: null, failure: { errorType: "empty", retryable: false }, emitted };
-    const modeled = modeledReply(raw, input.spoken, input.context);
+    const modeled = modeledReply(raw, input.spoken, input.context, mode);
     if (!modeled) return { reply: null, failure: { errorType: "empty", retryable: false }, emitted };
     return { reply: modeled, failure: null, emitted };
   } catch (error) {
@@ -691,6 +733,9 @@ async function callGlobalModel(input: {
   knowledge: { title: string; body: string }[];
   context: AssistantAccountContext;
   stream?: AssistantChatStream;
+  attachments?: AssistantImageAttachment[];
+  liveVision?: boolean;
+  voiceMode?: boolean;
 }) {
   if (process.env.NODE_ENV === "test" && process.env.GLOBAL_ASSISTANT_AI_IN_TESTS !== "1") return null;
   const connection = aiConnection();
@@ -699,16 +744,25 @@ async function callGlobalModel(input: {
     return null;
   }
   const host = providerHostname(connection.baseUrl);
-  const first = await callGlobalModelOnce({ ...input, connection });
+  const attachments = input.attachments ?? [];
+  const visionModel = attachments.length ? visionModelFor(connection) : connection.model;
+  const first = await callGlobalModelOnce({ ...input, connection, model: visionModel });
   if (first.reply) return first.reply;
-  if (first.failure) logModelFailure("warn", first.failure, host, connection.model);
-  if (first.failure?.retryable && !first.emitted) {
-    const second = await callGlobalModelOnce({ ...input, connection });
-    if (second.reply) return second.reply;
-    if (second.failure) logModelFailure("error", second.failure, host, connection.model);
+  if (first.failure) logModelFailure("warn", first.failure, host, visionModel);
+  if (attachments.length && first.failure?.errorType === "non-2xx" && visionModel !== connection.model) {
+    console.warn(`[global-assistant] vision model rejected host=${host} model=${visionModel} status=${first.failure.status ?? "none"}`);
+    const fallback = await callGlobalModelOnce({ ...input, connection, model: connection.model });
+    if (fallback.reply) return fallback.reply;
+    if (fallback.failure) logModelFailure("error", fallback.failure, host, connection.model);
     return null;
   }
-  if (first.failure) logModelFailure("error", first.failure, host, connection.model);
+  if (first.failure?.retryable && !first.emitted) {
+    const second = await callGlobalModelOnce({ ...input, connection, model: visionModel });
+    if (second.reply) return second.reply;
+    if (second.failure) logModelFailure("error", second.failure, host, visionModel);
+    return null;
+  }
+  if (first.failure) logModelFailure("error", first.failure, host, visionModel);
   return null;
 }
 
@@ -817,8 +871,16 @@ export async function runGlobalChat(input: {
   pageContext?: unknown;
   stableId?: string | null;
   stream?: AssistantChatStream;
+  attachments?: unknown;
+  liveVision?: boolean;
+  voiceMode?: boolean;
 }): Promise<GlobalChatTurn> {
-  const message = text(input.message, 4000);
+  const attachments = parseAssistantAttachments(input.attachments);
+  const liveVision = input.liveVision === true;
+  const voiceMode = input.voiceMode === true;
+  const replyMode: AssistantReplyMode = { liveVision, voiceMode, hasImages: attachments.length > 0 };
+  let message = text(input.message, 4000);
+  if (!message && attachments.length) message = liveVision ? "What do you see?" : "What do you see in this photo?";
   if (!message) throw new BillingError(400, "message_required", "Type or say what you want Stayblz to do.");
   const spoken = normalizeAssistantSpeech(message);
   const route = normalizeRoute(input.route);
@@ -944,7 +1006,27 @@ export async function runGlobalChat(input: {
       highlight = entity.entityType === "general" ? page.highlight : entity.entityType;
       unanswered = false;
     }
-  } else if (!followUp && (billingIntent(spoken, route) || billingIntent(message, route))) {
+  } else if (!followUp && !attachments.length) {
+    const action = await runCustomerActionTurn({
+      user: input.user,
+      message,
+      spoken,
+      stableId: member?.stableId ?? input.stableId ?? null,
+    });
+    if (action) {
+      reply = action.reply;
+      navigateTo = action.navigateTo;
+      highlight = action.highlight;
+      chips = action.chips.length ? action.chips : chips;
+      pendingAction = action.pendingAction;
+      facts = action.facts;
+      reminder = action.reminder;
+      unanswered = action.unanswered;
+      if (action.migrationPending) migrationPending = true;
+    }
+  }
+
+  if (!reply && !followUp && (billingIntent(spoken, route) || billingIntent(message, route))) {
     stream?.onStatus?.({ phase: "searching", kind: "billing" });
     throwIfAborted(stream?.signal);
     const anna = await annaTurn({
@@ -965,7 +1047,7 @@ export async function runGlobalChat(input: {
     }
   }
 
-  if (!reply && !followUp) {
+  if (!reply && !followUp && !attachments.length && !liveVision) {
     const walk = walkthroughFor(route, spoken);
     if (walk) {
       reply = walk.reply;
@@ -975,7 +1057,7 @@ export async function runGlobalChat(input: {
     }
   }
 
-  if (!reply && !followUp) {
+  if (!reply && !followUp && !attachments.length && !liveVision) {
     const dest = destinationFromMessage(spoken);
     if (dest) {
       reply = `Opening ${dest.title}.`;
@@ -988,7 +1070,7 @@ export async function runGlobalChat(input: {
     stream?.onStatus?.({ phase: "searching", kind: "account" });
     throwIfAborted(stream?.signal);
     const context = await loadAssistantAccountContext(input.user, route, input.pageContext);
-    const grounded = followUp ? null : groundedAccountAnswer(spoken, context);
+    const grounded = followUp || attachments.length ? null : groundedAccountAnswer(spoken, context);
     if (grounded) {
       reply = grounded.reply;
       navigateTo = grounded.navigateTo;
@@ -999,7 +1081,7 @@ export async function runGlobalChat(input: {
         horses: context.horses.map((horse) => ({ name: horse.name, registrationNumber: horse.registrationNumber, registry: horse.registry })),
         stallions: context.stallions.map((stallion) => ({ name: stallion.name, registration: stallion.registration, registry: stallion.registry })),
       };
-    } else if (!followUp) {
+    } else if (!followUp && !attachments.length) {
       const expert = expertAssistantAnswer(spoken, route);
       if (expert) {
         reply = expert.reply;
@@ -1021,6 +1103,9 @@ export async function runGlobalChat(input: {
         history,
         knowledge,
         context,
+        attachments,
+        liveVision,
+        voiceMode,
         stream: stream
           ? {
               signal: stream.signal,
@@ -1037,7 +1122,7 @@ export async function runGlobalChat(input: {
       } else {
         const known = knowledge[0];
         if (known) {
-          reply = sanitizeAssistantReply(known.body, spoken, context);
+          reply = sanitizeAssistantReply(known.body, spoken, context, replyMode);
         } else {
           const fallback = fallbackAssistantReply(spoken, context);
           reply = fallback.reply;
@@ -1051,6 +1136,7 @@ export async function runGlobalChat(input: {
   }
 
   throwIfAborted(stream?.signal);
+  if (reply && isSpokenAssistantTurn(replyMode)) reply = spokenAssistantText(reply) || reply;
   if (reply && !emittedDelta) emitDelta(reply);
 
   const saved = await saveTurn({
@@ -1060,7 +1146,7 @@ export async function runGlobalChat(input: {
     route,
     userBody: message,
     reply,
-    payload: { navigateTo, highlight, chips, pendingAction, speaker },
+    payload: { navigateTo, highlight, chips, pendingAction, speaker, customerAction: customerActionPayload(facts) },
     unanswered,
   });
 
@@ -1175,6 +1261,25 @@ export async function reviewKnowledge(adminId: string, id: string, body: Record<
   }
   if (!saved.data) throw new BillingError(404, "not_found", "That knowledge entry wasn't found.");
   return { entry: saved.data, migrationPending: false };
+}
+
+export async function confirmGlobalAssistantAction(
+  user: User,
+  actionId: string,
+  stableId: string | null,
+  meta: { ip: string | null; userAgent: string | null },
+) {
+  const customer = await confirmCustomerAction(user, actionId);
+  if (customer) return customer;
+  if (!stableId) throw new BillingError(403, "stable_required", "Choose a stable you belong to.");
+  return confirmGlobalAnnaAction(user, stableId, actionId, meta);
+}
+
+export async function cancelGlobalAssistantAction(user: User, actionId: string, stableId: string | null) {
+  const customer = await cancelCustomerAction(user, actionId);
+  if (customer) return customer;
+  if (!stableId) throw new BillingError(403, "stable_required", "Choose a stable you belong to.");
+  return cancelGlobalAnnaAction(user, stableId, actionId);
 }
 
 export async function confirmGlobalAnnaAction(user: User, stableId: string, actionId: string, meta: { ip: string | null; userAgent: string | null }) {

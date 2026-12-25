@@ -64,6 +64,24 @@ test("storedDecision keeps a fully finalized card and does not close a 0-race ra
     NOW,
   );
   assert.equal(emptyYesterday.use, false, "0 races the day after still refreshes");
+  const emptyTwoDaysAgo = formFav.storedDecision(
+    meetingUrl("2026-12-19"),
+    { savedAt: "2026-12-19T12:00:00.000Z", body: { date: "2026-12-19", races: [] } },
+    NOW,
+  );
+  assert.equal(emptyTwoDaysAgo.use, false, "0 races two days ago still refreshes inside the settle window");
+  const emptyThreeDaysAgo = formFav.storedDecision(
+    meetingUrl("2026-12-18"),
+    { savedAt: "2026-12-18T12:00:00.000Z", body: { date: "2026-12-18", races: [] } },
+    NOW,
+  );
+  assert.equal(emptyThreeDaysAgo.use, false, "0 races three days ago still refreshes inside the settle window");
+  const emptySettled = formFav.storedDecision(
+    meetingUrl("2026-12-17"),
+    { savedAt: "2026-12-17T12:00:00.000Z", body: { date: "2026-12-17", races: [] } },
+    NOW,
+  );
+  assert.equal(emptySettled.use, true, "0 races older than the settle window can stay stored");
   const pastFinal = formFav.storedDecision(meetingUrl("2026-12-10"), { savedAt: "2026-12-10T22:00:00.000Z", body: finalCard("2026-12-10") }, NOW);
   assert.equal(pastFinal.use, true);
 });

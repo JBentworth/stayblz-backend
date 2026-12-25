@@ -45,7 +45,7 @@ function addDays(year: number, month: number, day: number, days: number) {
 }
 
 export function isReminderRequest(message: string) {
-  return /\bremind me\b/i.test(message);
+  return /\b(remind me|(?:set|create|add)\s+(?:a\s+)?reminder)\b/i.test(message);
 }
 
 const CLOCK_PHRASE =
@@ -135,7 +135,7 @@ export function formatReminderWhen(due: Date) {
 
 export function reminderTitle(message: string) {
   const stripped = message
-    .replace(/^\s*remind me\s+/i, "")
+    .replace(/^\s*(?:remind me|(?:set|create|add)\s+(?:a\s+)?reminder)\s+/i, "")
     .replace(new RegExp(CLOCK_PHRASE.source, "gi"), "")
     .replace(/\b(?:on\s+)?(?:next\s+)?(?:sunday|monday|tuesday|wednesday|thursday|friday|saturday)\b/gi, "")
     .replace(/\b(?:tomorrow|today|next week|in\s+\d+\s+days?|in\s+(?:\d+\s+)?hours?|in\s+an\s+hour)\b/gi, "")
