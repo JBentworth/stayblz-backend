@@ -8,7 +8,7 @@ Public client reports stay closed until staff creates a share. The token is the 
 
 | Method | Path | Body / query | Response |
 | --- | --- | --- | --- |
-| GET | `/overview` | | `{ activeMares, maresDueForCheckToday, openSyncedRecips, activeEmbryoTransfers, inFoalCount, foalWatchCount, upcomingReminders }` |
+| GET | `/overview` | | `{ activeMares, maresDueForCheckToday, openSyncedRecips, activeEmbryoTransfers, inFoalCount, foalWatchCount, frozenEmbryosInStorage, upcomingReminders }` |
 | GET | `/mares` | | `{ mares: Mare[] }` |
 | POST | `/mares` | `{ memberHorseId, role?, reproductiveStatus?, recipStatus?, recipSyncDate?, recipNotes?, notes? }` | `{ mare }` |
 | GET | `/mares/:horseId` | | `{ mare, cycles, checks, pregnancy }` |
@@ -20,6 +20,11 @@ Public client reports stay closed until staff creates a share. The token is the 
 | GET/PATCH/DELETE | `/cycles/:id` | | `{ cycle }` / `{ ok: true }` cancels |
 | GET/POST | `/embryo-transfers` | ET fields | `{ embryoTransfers }` / `{ embryoTransfer }` |
 | GET/PATCH/DELETE | `/embryo-transfers/:id` | | `{ embryoTransfer }` / `{ ok: true }` |
+| GET | `/frozen-embryos` | `?status=&ownership=&origin=` | `{ items: FrozenEmbryo[] }` |
+| POST | `/frozen-embryos` | frozen embryo fields | `201 { item: FrozenEmbryo }` |
+| PATCH | `/frozen-embryos/:id` | frozen embryo fields | `{ item: FrozenEmbryo }` |
+| DELETE | `/frozen-embryos/:id` | | `{ ok: true }` |
+| POST | `/frozen-embryos/:id/transfer` | `{ recipHorseId, transferDate, notes? }` | `{ item: FrozenEmbryo, transfer: EmbryoTransfer }` |
 | GET/POST | `/checks` | check fields | `{ checks }` / `{ check, recommendation }` |
 | POST | `/timing-recommendation` | `{ leftFollicleMm?, rightFollicleMm?, follicleMm?, uterineEdemaGrade?, breedingMethod, inductionPreference }` | `{ recommendation }` |
 | GET/PATCH/DELETE | `/checks/:id` | | `{ check, media? }` / `{ ok: true }` |

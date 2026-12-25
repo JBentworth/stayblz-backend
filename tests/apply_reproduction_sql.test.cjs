@@ -25,6 +25,7 @@ test("schema checks require the reproduction tables after apply and none after r
     "repro_embryo_transfers",
     "repro_foal_watch_logs",
     "repro_foaling_records",
+    "repro_frozen_embryos",
     "repro_mare_checks",
     "repro_mares",
     "repro_pregnancies",

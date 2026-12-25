@@ -282,6 +282,45 @@ create index if not exists repro_shares_stable
 create index if not exists repro_shares_horse
   on public.repro_client_shares (stable_id, member_horse_id, created_at desc);
 
+-- ---------- Frozen / ICSI embryo inventory ----------
+create table if not exists public.repro_frozen_embryos (
+  id uuid primary key default gen_random_uuid(),
+  stable_id uuid not null references public.member_stables(id) on delete cascade,
+  ownership text not null default 'stable' check (ownership in ('stable', 'client')),
+  billing_client_id uuid references public.billing_clients(id) on delete set null,
+  client_name text check (client_name is null or char_length(client_name) <= 120),
+  donor_horse_id uuid references public.member_horses(id) on delete set null,
+  donor_mare_name text not null check (char_length(btrim(donor_mare_name)) between 1 and 120),
+  stallion_id uuid references public.stallions(id) on delete set null,
+  stallion_name text not null check (char_length(btrim(stallion_name)) between 1 and 120),
+  origin text not null default 'icsi' check (origin in ('icsi', 'flushed_frozen', 'purchased')),
+  grade text check (grade is null or grade in ('1', '2', '3', '4')),
+  stage text check (stage is null or char_length(stage) <= 40),
+  sex text not null default 'unknown' check (sex in ('unknown', 'colt', 'filly')),
+  freeze_date date,
+  lab_name text check (lab_name is null or char_length(lab_name) <= 120),
+  storage_facility text check (storage_facility is null or char_length(storage_facility) <= 120),
+  tank_name text check (tank_name is null or char_length(tank_name) <= 80),
+  canister text check (canister is null or char_length(canister) <= 40),
+  cane_code text check (cane_code is null or char_length(cane_code) <= 40),
+  straw_id text check (straw_id is null or char_length(straw_id) <= 40),
+  status text not null default 'in_storage'
+    check (status in ('in_storage', 'shipped', 'thawed', 'transferred', 'sold', 'discarded')),
+  embryo_transfer_id uuid references public.repro_embryo_transfers(id) on delete set null,
+  acquisition_cost_cents integer check (acquisition_cost_cents is null or acquisition_cost_cents between 0 and 100000000),
+  notes text check (notes is null or char_length(notes) <= 4000),
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+create index if not exists repro_frozen_stable_status
+  on public.repro_frozen_embryos (stable_id, status, freeze_date desc);
+create index if not exists repro_frozen_donor
+  on public.repro_frozen_embryos (donor_horse_id)
+  where donor_horse_id is not null;
+create index if not exists repro_frozen_client
+  on public.repro_frozen_embryos (billing_client_id)
+  where billing_client_id is not null;
+
 -- ---------- Notifications ----------
 insert into public.notification_categories (key, label, description, sort, default_level, min_level, own_switches, audience)
 values (
@@ -308,7 +347,8 @@ do $$ declare t text; begin
   foreach t in array array[
     'repro_mares', 'repro_cycles', 'repro_embryo_transfers', 'repro_pregnancies',
     'repro_mare_checks', 'repro_ultrasound_media', 'repro_reminders',
-    'repro_foal_watch_logs', 'repro_foaling_records', 'repro_client_shares'
+    'repro_foal_watch_logs', 'repro_foaling_records', 'repro_client_shares',
+    'repro_frozen_embryos'
   ] loop
     execute format('alter table public.%I enable row level security', t);
     execute format('revoke all on public.%I from public, anon, authenticated', t);

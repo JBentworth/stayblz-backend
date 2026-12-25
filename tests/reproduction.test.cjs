@@ -230,3 +230,83 @@ test("client shares stay private until staff creates a token, then revoke closes
 test("an outsider cannot read another stable's reproduction records", async () => {
   assert.equal((await call("/api/workspace/reproduction/mares", { as: outsider, stable })).status, 403);
 });
+
+test("frozen embryo inventory can be created, filtered, updated, transferred, and deleted", async () => {
+  const recip = await call("/api/inventory", {
+    as: owner,
+    stable,
+    json: { breed: "Quarter Horse", horseName: "Recip Mae", ownership: "stable" },
+  });
+  assert.equal(recip.status, 201, JSON.stringify(recip.data));
+  const recipId = recip.data.item.id;
+  const enrolled = await call("/api/workspace/reproduction/mares", {
+    as: member,
+    stable,
+    json: { memberHorseId: recipId, role: "recip", recipStatus: "available" },
+  });
+  assert.equal(enrolled.status, 201, JSON.stringify(enrolled.data));
+
+  const created = await call("/api/workspace/reproduction/frozen-embryos", {
+    as: member,
+    stable,
+    json: {
+      ownership: "client",
+      clientName: "Dana Smith",
+      donorHorseId: horseId,
+      donorMareName: "Daisy",
+      stallionName: "Dash For Cash",
+      origin: "icsi",
+      grade: "1",
+      stage: "blastocyst",
+      sex: "filly",
+      freezeDate: "2026-05-01",
+      labName: "North Lab",
+      tankName: "Tank A",
+      caneCode: "C12",
+      strawId: "S4",
+    },
+  });
+  assert.equal(created.status, 201, JSON.stringify(created.data));
+  assert.equal(created.data.item.donorMareName, "Daisy");
+  assert.equal(created.data.item.status, "in_storage");
+  assert.equal(created.data.item.freezeDate, "2026-05-01");
+  const embryoId = created.data.item.id;
+
+  const listed = await call("/api/workspace/reproduction/frozen-embryos?status=in_storage&ownership=client&origin=icsi", { as: member, stable });
+  assert.equal(listed.status, 200);
+  assert.equal(listed.data.items.length, 1);
+  const overview = await call("/api/workspace/reproduction/overview", { as: owner, stable });
+  assert.equal(overview.data.frozenEmbryosInStorage, 1);
+
+  const patched = await call(`/api/workspace/reproduction/frozen-embryos/${embryoId}`, {
+    as: member,
+    stable,
+    method: "PATCH",
+    json: { tankName: "Tank B", notes: "Moved cane" },
+  });
+  assert.equal(patched.status, 200, JSON.stringify(patched.data));
+  assert.equal(patched.data.item.tankName, "Tank B");
+
+  const transferred = await call(`/api/workspace/reproduction/frozen-embryos/${embryoId}/transfer`, {
+    as: member,
+    stable,
+    json: { recipHorseId: recipId, transferDate: "2026-06-02", notes: "Thawed and transferred" },
+  });
+  assert.equal(transferred.status, 200, JSON.stringify(transferred.data));
+  assert.equal(transferred.data.item.status, "transferred");
+  assert.equal(transferred.data.transfer.transferType, "frozen");
+  assert.equal(transferred.data.transfer.recipHorseId, recipId);
+  assert.equal(transferred.data.item.embryoTransferId, transferred.data.transfer.id);
+  const recipMare = await call(`/api/workspace/reproduction/mares/${recipId}`, { as: member, stable });
+  assert.equal(recipMare.data.mare.recipStatus, "assigned");
+
+  const spare = await call("/api/workspace/reproduction/frozen-embryos", {
+    as: member,
+    stable,
+    json: { donorMareName: "Daisy", stallionName: "Dash For Cash", origin: "purchased" },
+  });
+  assert.equal(spare.status, 201, JSON.stringify(spare.data));
+  const removed = await call(`/api/workspace/reproduction/frozen-embryos/${spare.data.item.id}`, { as: member, stable, method: "DELETE" });
+  assert.equal(removed.status, 200);
+  assert.equal(removed.data.ok, true);
+});

@@ -3,6 +3,7 @@
  * behind requireAuth + requireStable. Public share reads mount at /api/reproduction/share.
  */
 import express, { Router, type Request, type Response } from "express";
+import { z } from "zod";
 import { asyncRoute } from "../middleware/asyncRoute";
 import { isUuid, type StableRequest } from "../middleware/stable";
 import { supabase } from "../lib/supabase";
@@ -33,6 +34,7 @@ import {
   ensurePregnancy,
   etOut,
   foalingOut,
+  frozenEmbryoOut,
   horseName,
   horseOwnership,
   insertMilestones,
@@ -113,15 +115,16 @@ staff.get(
     const today = new Date();
     const start = new Date(Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate())).toISOString();
     const end = new Date(Date.parse(start) + 86_400_000).toISOString();
-    const [mares, recips, ets, pregnancies, reminders, checks] = await Promise.all([
+    const [mares, recips, ets, pregnancies, reminders, checks, frozen] = await Promise.all([
       supabase.from("repro_mares").select("id,reproductive_status,role,recip_status").eq("stable_id", stableId),
       supabase.from("repro_mares").select("id").eq("stable_id", stableId).in("role", ["recip", "both"]).in("recip_status", ["available", "synced"]),
       supabase.from("repro_embryo_transfers").select("id").eq("stable_id", stableId).in("outcome", ["pending", "transferred"]),
       supabase.from("repro_pregnancies").select("id,status").eq("stable_id", stableId).in("status", ["in_foal", "foal_watch"]),
       supabase.from("repro_reminders").select("id,title,due_at,member_horse_id,reminder_type,status").eq("stable_id", stableId).eq("status", "pending").order("due_at").limit(20),
       supabase.from("repro_reminders").select("id").eq("stable_id", stableId).eq("status", "pending").eq("reminder_type", "mare_check").gte("due_at", start).lt("due_at", end),
+      supabase.from("repro_frozen_embryos").select("id").eq("stable_id", stableId).eq("status", "in_storage"),
     ]);
-    const firstError = [mares, recips, ets, pregnancies, reminders, checks].find((row) => row.error)?.error;
+    const firstError = [mares, recips, ets, pregnancies, reminders, checks, frozen].find((row) => row.error)?.error;
     if (firstError) {
       if (missingSchema(res, firstError)) return;
       return unavailable(res);
@@ -135,6 +138,7 @@ staff.get(
       activeEmbryoTransfers: (ets.data ?? []).length,
       inFoalCount: pregRows.filter((row) => row.status === "in_foal").length,
       foalWatchCount: pregRows.filter((row) => row.status === "foal_watch").length,
+      frozenEmbryosInStorage: (frozen.data ?? []).length,
       upcomingReminders: (reminders.data ?? []).map((row) => reminderOut(row as Record<string, unknown>)),
     });
   }),
@@ -440,6 +444,204 @@ staff.delete(
     const { error } = await supabase.from("repro_embryo_transfers").delete().eq("id", req.params.id).eq("stable_id", st(req).id);
     if (error) return missingSchema(res, error) ? undefined : unavailable(res);
     res.json({ ok: true });
+  }),
+);
+
+const frozenOwnership = z.enum(["stable", "client"]);
+const frozenOrigin = z.enum(["icsi", "flushed_frozen", "purchased"]);
+const frozenGrade = z.enum(["1", "2", "3", "4"]);
+const frozenSex = z.enum(["unknown", "colt", "filly"]);
+const frozenStatus = z.enum(["in_storage", "shipped", "thawed", "transferred", "sold", "discarded"]);
+const frozenDay = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+const frozenCreate = z.object({
+  ownership: frozenOwnership.optional(),
+  billingClientId: z.string().uuid().nullable().optional(),
+  clientName: z.string().max(120).nullable().optional(),
+  donorHorseId: z.string().uuid().nullable().optional(),
+  donorMareName: z.string().trim().min(1).max(120),
+  stallionId: z.string().uuid().nullable().optional(),
+  stallionName: z.string().trim().min(1).max(120),
+  origin: frozenOrigin.optional(),
+  grade: frozenGrade.nullable().optional(),
+  stage: z.string().max(40).nullable().optional(),
+  sex: frozenSex.optional(),
+  freezeDate: frozenDay.nullable().optional(),
+  labName: z.string().max(120).nullable().optional(),
+  storageFacility: z.string().max(120).nullable().optional(),
+  tankName: z.string().max(80).nullable().optional(),
+  canister: z.string().max(40).nullable().optional(),
+  caneCode: z.string().max(40).nullable().optional(),
+  strawId: z.string().max(40).nullable().optional(),
+  status: frozenStatus.optional(),
+  acquisitionCostCents: z.number().int().min(0).max(100_000_000).nullable().optional(),
+  notes: z.string().max(4000).nullable().optional(),
+});
+const frozenPatch = frozenCreate.partial();
+const frozenTransfer = z.object({
+  recipHorseId: z.string().uuid(),
+  transferDate: frozenDay,
+  notes: z.string().max(4000).optional(),
+});
+
+function frozenRow(input: z.infer<typeof frozenPatch>) {
+  const row: Record<string, unknown> = {};
+  if (input.ownership !== undefined) row.ownership = input.ownership;
+  if (input.billingClientId !== undefined) row.billing_client_id = input.billingClientId;
+  if (input.clientName !== undefined) row.client_name = input.clientName;
+  if (input.donorHorseId !== undefined) row.donor_horse_id = input.donorHorseId;
+  if (input.donorMareName !== undefined) row.donor_mare_name = input.donorMareName;
+  if (input.stallionId !== undefined) row.stallion_id = input.stallionId;
+  if (input.stallionName !== undefined) row.stallion_name = input.stallionName;
+  if (input.origin !== undefined) row.origin = input.origin;
+  if (input.grade !== undefined) row.grade = input.grade;
+  if (input.stage !== undefined) row.stage = input.stage;
+  if (input.sex !== undefined) row.sex = input.sex;
+  if (input.freezeDate !== undefined) row.freeze_date = input.freezeDate;
+  if (input.labName !== undefined) row.lab_name = input.labName;
+  if (input.storageFacility !== undefined) row.storage_facility = input.storageFacility;
+  if (input.tankName !== undefined) row.tank_name = input.tankName;
+  if (input.canister !== undefined) row.canister = input.canister;
+  if (input.caneCode !== undefined) row.cane_code = input.caneCode;
+  if (input.strawId !== undefined) row.straw_id = input.strawId;
+  if (input.status !== undefined) row.status = input.status;
+  if (input.acquisitionCostCents !== undefined) row.acquisition_cost_cents = input.acquisitionCostCents;
+  if (input.notes !== undefined) row.notes = input.notes;
+  return row;
+}
+
+staff.get(
+  "/frozen-embryos",
+  asyncRoute(async (req, res) => {
+    let q = supabase.from("repro_frozen_embryos").select("*").eq("stable_id", st(req).id);
+    const status = textParam(req.query.status);
+    const ownership = textParam(req.query.ownership);
+    const origin = textParam(req.query.origin);
+    if (status) {
+      if (!frozenStatus.safeParse(status).success) return bad(res, "Choose a frozen embryo status.");
+      q = q.eq("status", status);
+    }
+    if (ownership) {
+      if (!frozenOwnership.safeParse(ownership).success) return bad(res, "Choose stable or client ownership.");
+      q = q.eq("ownership", ownership);
+    }
+    if (origin) {
+      if (!frozenOrigin.safeParse(origin).success) return bad(res, "Choose an embryo origin.");
+      q = q.eq("origin", origin);
+    }
+    const { data, error } = await q.order("freeze_date", { ascending: false }).limit(500);
+    if (error) return missingSchema(res, error) ? undefined : unavailable(res);
+    res.json({ items: (data ?? []).map((row) => frozenEmbryoOut(row as Record<string, unknown>)) });
+  }),
+);
+
+staff.post(
+  "/frozen-embryos",
+  asyncRoute(async (req, res) => {
+    const parsed = frozenCreate.safeParse(bodyOf(req));
+    if (!parsed.success) return bad(res, "Check the frozen embryo details.");
+    if (parsed.data.donorHorseId && !(await requireHorse(req, res, parsed.data.donorHorseId))) return;
+    if (parsed.data.billingClientId) {
+      const client = await supabase.from("billing_clients").select("id").eq("id", parsed.data.billingClientId).eq("stable_id", st(req).id).maybeSingle();
+      if (client.error) return missingSchema(res, client.error) ? undefined : unavailable(res);
+      if (!client.data) return bad(res, "Choose one of this stable's clients.");
+    }
+    const { data, error } = await supabase
+      .from("repro_frozen_embryos")
+      .insert({
+        stable_id: st(req).id,
+        ownership: parsed.data.ownership ?? "stable",
+        origin: parsed.data.origin ?? "icsi",
+        sex: parsed.data.sex ?? "unknown",
+        status: parsed.data.status ?? "in_storage",
+        ...frozenRow(parsed.data),
+      })
+      .select("*")
+      .single();
+    if (error || !data) return missingSchema(res, error) ? undefined : unavailable(res);
+    res.status(201).json({ item: frozenEmbryoOut(data as Record<string, unknown>) });
+  }),
+);
+
+staff.patch(
+  "/frozen-embryos/:id",
+  asyncRoute(async (req, res) => {
+    if (!isUuid(req.params.id)) return notFound(res, "That frozen embryo");
+    const parsed = frozenPatch.safeParse(bodyOf(req));
+    if (!parsed.success) return bad(res, "Check the frozen embryo details.");
+    if (parsed.data.donorHorseId && !(await requireHorse(req, res, parsed.data.donorHorseId))) return;
+    const { data, error } = await supabase
+      .from("repro_frozen_embryos")
+      .update({ ...frozenRow(parsed.data), updated_at: new Date().toISOString() })
+      .eq("id", req.params.id)
+      .eq("stable_id", st(req).id)
+      .select("*")
+      .maybeSingle();
+    if (error) return missingSchema(res, error) ? undefined : unavailable(res);
+    if (!data) return notFound(res, "That frozen embryo");
+    res.json({ item: frozenEmbryoOut(data as Record<string, unknown>) });
+  }),
+);
+
+staff.delete(
+  "/frozen-embryos/:id",
+  asyncRoute(async (req, res) => {
+    if (!isUuid(req.params.id)) return notFound(res, "That frozen embryo");
+    const { data, error } = await supabase.from("repro_frozen_embryos").delete().eq("id", req.params.id).eq("stable_id", st(req).id).select("id").maybeSingle();
+    if (error) return missingSchema(res, error) ? undefined : unavailable(res);
+    if (!data) return notFound(res, "That frozen embryo");
+    res.json({ ok: true });
+  }),
+);
+
+staff.post(
+  "/frozen-embryos/:id/transfer",
+  asyncRoute(async (req, res) => {
+    if (!isUuid(req.params.id)) return notFound(res, "That frozen embryo");
+    const parsed = frozenTransfer.safeParse(bodyOf(req));
+    if (!parsed.success) return bad(res, "Choose a recipient mare and transfer date.");
+    const embryo = await supabase.from("repro_frozen_embryos").select("*").eq("id", req.params.id).eq("stable_id", st(req).id).maybeSingle();
+    if (embryo.error) return missingSchema(res, embryo.error) ? undefined : unavailable(res);
+    if (!embryo.data) return notFound(res, "That frozen embryo");
+    if (embryo.data.status === "transferred") return res.status(409).json({ error: "This embryo is already transferred.", code: "already_transferred" });
+    if (!embryo.data.donor_horse_id) return bad(res, "Link the donor mare before transferring this embryo.");
+    const recip = await requireHorse(req, res, parsed.data.recipHorseId);
+    if (!recip) return;
+    const grade = embryo.data.grade ? Number(embryo.data.grade) : null;
+    const transfer = await supabase
+      .from("repro_embryo_transfers")
+      .insert({
+        stable_id: st(req).id,
+        donor_horse_id: embryo.data.donor_horse_id,
+        embryo_count: 1,
+        embryo_grade: grade && grade >= 1 && grade <= 4 ? grade : null,
+        embryo_stage: typeof embryo.data.stage === "string" ? embryo.data.stage : "",
+        transfer_type: "frozen",
+        transfer_date: parsed.data.transferDate,
+        recip_horse_id: recip.id,
+        outcome: "transferred",
+        notes: clip(parsed.data.notes, 4000),
+        created_by: me(req).id,
+      })
+      .select("*")
+      .single();
+    if (transfer.error || !transfer.data) return missingSchema(res, transfer.error) ? undefined : unavailable(res);
+    const updated = await supabase
+      .from("repro_frozen_embryos")
+      .update({ status: "transferred", embryo_transfer_id: transfer.data.id, updated_at: new Date().toISOString() })
+      .eq("id", embryo.data.id)
+      .eq("stable_id", st(req).id)
+      .select("*")
+      .single();
+    if (updated.error || !updated.data) return unavailable(res);
+    await supabase
+      .from("repro_mares")
+      .update({ recip_status: "assigned", updated_at: new Date().toISOString() })
+      .eq("stable_id", st(req).id)
+      .eq("member_horse_id", recip.id);
+    res.json({
+      item: frozenEmbryoOut(updated.data as Record<string, unknown>),
+      transfer: etOut(transfer.data as Record<string, unknown>),
+    });
   }),
 );
 

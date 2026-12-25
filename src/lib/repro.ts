@@ -240,6 +240,36 @@ export function cycleOut(row: Record<string, unknown>) {
   };
 }
 
+export function frozenEmbryoOut(row: Record<string, unknown>) {
+  return {
+    id: row.id,
+    ownership: row.ownership,
+    billingClientId: row.billing_client_id,
+    clientName: row.client_name,
+    donorHorseId: row.donor_horse_id,
+    donorMareName: row.donor_mare_name,
+    stallionId: row.stallion_id,
+    stallionName: row.stallion_name,
+    origin: row.origin,
+    grade: row.grade,
+    stage: row.stage,
+    sex: row.sex,
+    freezeDate: dayOut(row.freeze_date),
+    labName: row.lab_name,
+    storageFacility: row.storage_facility,
+    tankName: row.tank_name,
+    canister: row.canister,
+    caneCode: row.cane_code,
+    strawId: row.straw_id,
+    status: row.status,
+    embryoTransferId: row.embryo_transfer_id,
+    acquisitionCostCents: row.acquisition_cost_cents == null ? null : Number(row.acquisition_cost_cents),
+    notes: row.notes,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
 export function etOut(row: Record<string, unknown>) {
   return {
     id: row.id,

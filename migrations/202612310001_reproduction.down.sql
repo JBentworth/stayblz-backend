@@ -3,6 +3,7 @@
 
 begin;
 
+drop table if exists public.repro_frozen_embryos;
 drop table if exists public.repro_client_shares;
 drop table if exists public.repro_foaling_records;
 drop table if exists public.repro_foal_watch_logs;
