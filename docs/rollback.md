@@ -2,6 +2,12 @@
 
 Staff routes at `/api/workspace/reproduction` and public share reads at `/api/reproduction/share/:token`. Migration `migrations/202612310001_reproduction.sql` is additive and is not applied by deploy. Pair: `migrations/202612310001_reproduction.down.sql`. `FEATURE_REPRODUCTION` unset means on. After a squash-merge, revert that squash commit. If the migration was applied, run Actions → "Apply reproduction migration" with `direction=rollback` after the code is reverted.
 
+# Own archive stats and saved-first meeting flags
+
+Pre-merge `main` is `f5b58d8b9196ba7b12aa4fdc9e060a12147f9b28`. Search, `/older`, jockey and trainer stats, runner career, and track bias count final starts from `results_archive_races` before FormFav. Saved-first meetings keep `stale: false` when Stayblz chose a stored copy and FormFav is healthy. No migration. pm2 stays fork mode with 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `f5b58d8b9196ba7b12aa4fdc9e060a12147f9b28`. Rollback SHA: `f5b58d8b9196ba7b12aa4fdc9e060a12147f9b28`.
+
 # 10-minute pre-race push notifications
 
 Pre-merge `main` is `014899a929311dfb48d19dc7c449e2886c190425`. Personal `pre_race_followed` alerts fire about 10 minutes before a followed or Virtual Stayblz horse races. Community `pre_race_community` alerts tell other members, at most 3 per person per day. Flags `ALERT_PRE_RACE` and `ALERT_PRE_RACE_BROADCAST` stay off until set to `on`. Migration `migrations/202612300008_pre_race_alerts.sql` is additive and is not applied by deploy. Pair: `migrations/202612300008_pre_race_alerts.down.sql`. Apply by hand with Actions → "Apply pre-race alerts migration". Toggle the flags by hand with Actions → "Toggle pre-race alerts". pm2 stays fork mode with 1 instance.
