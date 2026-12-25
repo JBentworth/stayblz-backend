@@ -7,7 +7,7 @@
 export type AssistantChatTurn = { role: "user" | "assistant"; content: string };
 
 export const ASSISTANT_MEMORY_MAX_MESSAGES = 12;
-export const ASSISTANT_MEMORY_MAX_CHARS = 1500;
+export const ASSISTANT_MEMORY_MAX_CHARS = 4000;
 export const ASSISTANT_MEMORY_TTL_MS = 2 * 60 * 60_000;
 export const ASSISTANT_MEMORY_MAX_CONVERSATIONS = 500;
 
@@ -22,7 +22,12 @@ function now() {
 
 function clip(value: unknown, max = ASSISTANT_MEMORY_MAX_CHARS) {
   if (typeof value !== "string" && typeof value !== "number") return "";
-  return String(value).replace(/\s+/g, " ").trim().slice(0, max);
+  return String(value)
+    .replace(/\r\n/g, "\n")
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim()
+    .slice(0, max);
 }
 
 export function assistantConversationId(raw: unknown) {

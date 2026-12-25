@@ -168,8 +168,11 @@ const taskBodyPath = /^\/api\/team-tasks(\/[0-9a-f-]{36})?$/;
 // in the call in a single request, so the small limit refused them once four people were in a call (and the
 // browser tried the same batch for ever: "Connecting…"). The route still caps the count and size of each signal.
 const callSignals = express.json({ limit: "256kb" });
+// Stayblz AI photo attachments are parsed on the signed-in chat routes, up to 3 images of 4 MB each.
+const assistantChatBodyPath = /^\/api\/ai\/assistant\/chat(?:\/stream)?$/;
 app.use((req, res, next) => {
   if (req.path === "/api/paddock/live/send" && req.method === "POST") return callSignals(req, res, next);
+  if (req.method === "POST" && assistantChatBodyPath.test(req.path)) return next();
   if (req.method === "POST" && (stallionImportPath.test(req.path) || nominationImportPath.test(req.path) || nominationDocPath.test(req.path) || valueReportPath.test(req.path) || valueGatherPath.test(req.path))) return next();
   // The processor's webhooks are checked against their raw body, so routes/billingWebhook.ts reads it itself.
   if (((largeBodyPath.test(req.path) || taskBodyPath.test(req.path)) && req.method !== "GET") || req.path.startsWith("/api/billing/webhook/"))
