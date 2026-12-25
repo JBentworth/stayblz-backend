@@ -1,3 +1,9 @@
+# Claim Game verified exact-horse photos
+
+Pre-merge `main` is `014899a929311dfb48d19dc7c449e2886c190425`. `GET /api/claim-game/picks` serializes a stored `photo` (`url`, `credit`, `sourceUrl`, `sourceType`, `verifiedMatch`) or `null`. Photos come from one bulk stored-photo read of `horse_verified_photos`, non-private `owner_horses` covers, and `auction_hip_index.page_image_url` only when registered name and sire/dam both match. `/picks` does not call America's Best Racing, Wikimedia, or any other external photo host. A background enricher may persist verified ABR or Commons matches after the board is built. Public horse profiles also read `horse_verified_photos`. Migration `migrations/202612300009_horse_verified_photos.sql` is additive and is not applied by deploy. Pair: `migrations/202612300009_horse_verified_photos.down.sql`. Until it is applied, picks still answer with `photo: null` unless an owner or catalog photo already matches. pm2 stays fork mode with 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `014899a929311dfb48d19dc7c449e2886c190425`. If the migration was applied, run `migrations/202612300009_horse_verified_photos.down.sql` after that code is no longer deployed. Rollback SHA: `014899a929311dfb48d19dc7c449e2886c190425`.
+
 # Stayblz AI Loop 2 polish
 
 Pre-merge `main` is `d43c73cb65e85bf8bc5ca00941727f9d3886bd14`. Standard `/api/ai/assistant/chat` and `/chat/stream` turns use a stronger Markdown prompt. Q&A replies omit unsolicited navigation chips. Multi-barn barn actions return `choices`. Confirm cards persist `confirmed` / `canceled` on the existing assistant message payload. No migration. pm2 stays fork mode with 1 instance.
