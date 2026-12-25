@@ -2375,6 +2375,12 @@ export function claimOverlayGeneration(userId: string) {
   return overlayGeneration.get(userId) ?? 0;
 }
 
+let dropClaimPicks: ((userId: string) => void) | null = null;
+
+export function onClaimPicksForget(drop: (userId: string) => void) {
+  dropClaimPicks = drop;
+}
+
 export function forgetClaimMemberOverlay(userId: string) {
   if (!userId) return;
   watchCache.delete(userId);
@@ -2382,6 +2388,7 @@ export function forgetClaimMemberOverlay(userId: string) {
   actionCache.delete(userId);
   actionInflight.delete(userId);
   overlayGeneration.set(userId, (overlayGeneration.get(userId) ?? 0) + 1);
+  dropClaimPicks?.(userId);
 }
 
 export function forgetClaimBriefs() {
@@ -2592,7 +2599,7 @@ export async function loadPicksBoard(userId: string) {
   const today = utahToday();
   const through = addDays(today, DEFAULT_DAYS);
   restoreClaimBoardSnapshot();
-  if (peekSharedBoard(today, through, null) && postedWindowReady(today, through)) void warmPostedResults(today, through);
+  if (peekSharedBoard(today, through, null)) void warmPostedResults(today, through);
   else await warmPostedResults(today, through);
   const filters: BoardFilters = {
     minPrice: null,

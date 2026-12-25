@@ -84,7 +84,14 @@ jobs:
             run git fetch origin main
             # The commit that was tested and built, even if main moved on meanwhile (that push deploys next).
             run git reset --hard ${{ github.sha }}
-            run npm ci
+            # npm ci on this small box used to starve the live API. Skip it when the lockfile is unchanged.
+            LOCK_HASH=$(sha256sum package-lock.json | awk '{print $1}')
+            if [ -d node_modules ] && [ -f .deploy-lock-hash ] && [ "$(cat .deploy-lock-hash)" = "$LOCK_HASH" ]; then
+              echo "== npm ci skipped; package-lock.json unchanged" >> "$LOG"
+            else
+              run nice -n 15 npm ci
+              echo "$LOCK_HASH" > .deploy-lock-hash
+            fi
             # ffmpeg-static is a production dependency. Its install script downloads the linux binary;
             # chmod again so a dropped execute bit cannot leave Los Alamitos unable to encode.
             run node -e 'const fs=require("fs"); const path=require("path"); const root=path.dirname(require.resolve("ffmpeg-static/package.json")); const bin=path.join(root, process.platform==="win32"?"ffmpeg.exe":"ffmpeg"); if(!fs.existsSync(bin)){console.error("ffmpeg-static binary missing after npm ci"); process.exit(1);} fs.chmodSync(bin, 0o755); fs.accessSync(bin, fs.constants.X_OK); console.log("ffmpeg-static: "+bin);'

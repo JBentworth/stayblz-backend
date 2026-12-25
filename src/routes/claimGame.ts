@@ -28,7 +28,7 @@ import {
   saveProfile,
 } from "../lib/claimGame";
 import { findValueEntryForMember, importValueReport, patchValueAction } from "../lib/claimGameValue";
-import { loadClaimPicks, picksLimit } from "../lib/claimPicks";
+import { forgetClaimPicks, loadClaimPicks, picksLimit } from "../lib/claimPicks";
 import { loadPreferences, rulesFromQuery, saveScoutRules } from "../lib/claimGameScoutRules";
 import { gatherClaimValues } from "../lib/claimValueGather";
 import { forgetUserPrefix, rememberUser } from "../lib/userCache";
@@ -106,6 +106,7 @@ router.put(
         res.status(400).json(saved);
         return;
       }
+      forgetClaimPicks(user.id);
       res.json({ rules: saved.rules, defaults: saved.defaults, saved: saved.saved });
     } catch (error) {
       if (fail(error, res)) return;
@@ -252,6 +253,7 @@ router.post(
         return;
       }
       forgetUserPrefix(user.id, "claim-watch");
+      forgetClaimPicks(user.id);
       res.status("updated" in saved || "deleted" in saved ? 200 : 201).json(saved);
     } catch (error) {
       if (fail(error, res)) return;
@@ -280,6 +282,7 @@ router.patch(
         return;
       }
       forgetUserPrefix(user.id, "claim-watch");
+      forgetClaimPicks(user.id);
       res.json(saved);
     } catch (error) {
       if (fail(error, res)) return;
@@ -300,6 +303,7 @@ router.delete(
         return;
       }
       forgetUserPrefix(user.id, "claim-watch");
+      forgetClaimPicks(user.id);
       res.json({ deleted: true });
     } catch (error) {
       if (fail(error, res)) return;

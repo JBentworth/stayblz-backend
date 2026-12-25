@@ -21,6 +21,8 @@ All under `/api/ai/assistant`, behind sign-in:
 
 Barn Office writes still come back as confirm cards. A second tap cannot send or bill twice.
 
+Race-run questions and reminders (`remind me when Kiss n rose runs`, `when does Kiss n rose run`) look up the stored horse and upcoming entry. The reply quotes a verified track, race date, race number, and post time in America/Denver. If no upcoming entry is listed, the assistant says so and does not invent tomorrow at 9:00 AM. Plain undated to-dos may use tomorrow at 9:00 AM only when that default is labeled as changeable. User-facing copy never mentions assistant tables or migrations.
+
 ## Learning
 
 A daily job in `src/index.ts` reads the past 24 hours of low-rated, unanswered, or corrected questions and writes `global_assistant_knowledge` rows with `status = 'draft'`. Approved rows are the only learned notes added to later prompts.

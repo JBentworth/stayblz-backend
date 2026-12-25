@@ -29,6 +29,7 @@ import { runHouseCatalogs } from './lib/auction/hipSync';
 import { pushConfig } from './lib/push';
 import { startCatalogWarm } from './lib/catalogWarm';
 import { startClaimBoardWarm } from './lib/claimGame';
+import { startMeetingsWarm } from './lib/formFav';
 import { startClaimPedigreeEnrich } from './lib/claimPedigreeEnrich';
 import { startRaceBriefingScoring } from './lib/stayblzAiOutcomes';
 import { startGlobalAssistantLearning } from './lib/globalAssistantLearn';
@@ -46,6 +47,7 @@ app.listen(port, '0.0.0.0', () => {
   console.log(`Stayblz API running on port ${port}`);
   logFfmpeg();
   if (startClaimBoardWarm()) console.log('Claim Game board warm-up on.');
+  if (startMeetingsWarm()) console.log('Stayblz Data meetings warm-up on.');
   // Phone/computer alerts while Stayblz is closed. Without the keys every push is silently skipped, so say it loudly
   // (production ran without them from 2026-11-27 after a host move, and nobody noticed for a week).
   if (pushConfig()) console.log('Web Push on (alerts reach phones and computers while Stayblz is closed).');
