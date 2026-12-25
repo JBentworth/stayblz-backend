@@ -1,8 +1,14 @@
 # Own archive stats and saved-first meeting flags
 
-Pre-merge `main` is `014899a929311dfb48d19dc7c449e2886c190425`. Search, `/older`, jockey and trainer stats, runner career, and track bias count final starts from `results_archive_races` before FormFav. Saved-first meetings keep `stale: false` when Stayblz chose a stored copy and FormFav is healthy. No migration. pm2 stays fork mode with 1 instance.
+Pre-merge `main` is `efffd640ef55add35f32a817877de6c960c63dd0`. Search, `/older`, jockey and trainer stats, runner career, and track bias count final starts from `results_archive_races` before FormFav. Saved-first meetings keep `stale: false` when Stayblz chose a stored copy and FormFav is healthy. No migration. pm2 stays fork mode with 1 instance.
 
-To roll this back, revert the squash-merge, or deploy `014899a929311dfb48d19dc7c449e2886c190425`. Rollback SHA: `014899a929311dfb48d19dc7c449e2886c190425`.
+To roll this back, revert the squash-merge, or deploy `efffd640ef55add35f32a817877de6c960c63dd0`. Rollback SHA: `efffd640ef55add35f32a817877de6c960c63dd0`.
+
+# 10-minute pre-race push notifications
+
+Pre-merge `main` is `014899a929311dfb48d19dc7c449e2886c190425`. Personal `pre_race_followed` alerts fire about 10 minutes before a followed or Virtual Stayblz horse races. Community `pre_race_community` alerts tell other members, at most 3 per person per day. Flags `ALERT_PRE_RACE` and `ALERT_PRE_RACE_BROADCAST` stay off until set to `on`. Migration `migrations/202612300008_pre_race_alerts.sql` is additive and is not applied by deploy. Pair: `migrations/202612300008_pre_race_alerts.down.sql`. Apply by hand with Actions → "Apply pre-race alerts migration". Toggle the flags by hand with Actions → "Toggle pre-race alerts". pm2 stays fork mode with 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `014899a929311dfb48d19dc7c449e2886c190425`. If the migration was applied, run that workflow with `direction=rollback` after the code is no longer deployed. Rollback SHA: `014899a929311dfb48d19dc7c449e2886c190425`.
 
 # Stayblz AI Loop 2 polish
 

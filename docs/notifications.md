@@ -86,6 +86,8 @@ Engagement rules, channel fallback, and the new pull-back types are in `docs/ale
 | Results ready | results posted for a track viewed or followed today | those members |
 | Come back / Your week | 7- and 14-day win-back, and Monday 8 AM user-time summary, real facts only | the member |
 | Turn on alerts | one nudge a week while push is off, after signup or the first follow | the member |
+| Horse races in 10 min | personal alert about 10 minutes before a followed or Virtual Stayblz horse races (`lib/preRaceAlerts.ts`). Off until `ALERT_PRE_RACE=on`. Skips the daily push cap | followers of that horse |
+| Followed horses racing soon | community note when a horse another member follows races in about 10 minutes. Off until `ALERT_PRE_RACE_BROADCAST=on`. At most 3 a day | other active members who do not follow that horse |
 
 ## Phones and iPhones
 
