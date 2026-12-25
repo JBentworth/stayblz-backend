@@ -28,7 +28,7 @@ export async function loadNominationCatalog(userId: string) {
   const config = await loadChallengeConfig();
   const { data: horses, error } = await supabase
     .from("owner_horses")
-    .select("id,name,sex,foaled_year,sire,dam,registration_number")
+    .select("id,name,sex,foaled_year,sire,dam,dam_sire,registration_number")
     .eq("owner_id", userId)
     .limit(500);
   throwIfMissing(error);
@@ -68,6 +68,7 @@ export async function loadNominationCatalog(userId: string) {
         registrationNumber,
         damName: horse.dam || null,
         sireName: horse.sire || null,
+        damSire: horse.dam_sire || null,
         ageCategory: ageCategoryFor(foalYear, config.activeQuarter),
         alreadyNominated,
         eligibleToNominate: !alreadyNominated,
@@ -90,8 +91,12 @@ export async function loadPublicFeeConfig() {
   let foundingClaimed = 0;
   let nextSlot = 1;
   try {
-    foundingClaimed = await claimedFoundingSlotCount(config.foundingWaveSlots);
-    nextSlot = await nextSlotNumber();
+    const [claimed, next] = await Promise.all([
+      claimedFoundingSlotCount(config.foundingWaveSlots),
+      nextSlotNumber(),
+    ]);
+    foundingClaimed = claimed;
+    nextSlot = next;
   } catch (error) {
     if (!(error instanceof ChallengeUnavailable)) throw error;
   }

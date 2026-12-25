@@ -17,7 +17,7 @@ export const FULL_LISTING_COLUMNS = `${BASE_LISTING_COLUMNS},${CATALOG_LISTING_C
 /** Browse cards never send the description or the heavy catalog JSON. */
 export const BASE_CARD_LISTING_COLUMNS =
   "id,seller_id,seller_name,name,price,breed,discipline,horse_type,gender,color,age,height_in,location,featured_until,created_at,updated_at";
-export const CATALOG_CARD_LISTING_COLUMNS = "sire,dam,foaled_year";
+export const CATALOG_CARD_LISTING_COLUMNS = "sire,dam,broodmare_sire,foaled_year";
 export const FULL_CARD_LISTING_COLUMNS = `${BASE_CARD_LISTING_COLUMNS},${CATALOG_CARD_LISTING_COLUMNS}`;
 
 export const BASE_FILE_COLUMNS =

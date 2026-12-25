@@ -482,6 +482,8 @@ const MIGRATIONS = [
   "202612310002_chunk4_read_speed.sql",
   // Not applied to production. Barn Office inventory, team chat, and Virtual Stayblz read indexes.
   "202612310003_barn_office_read_indexes.sql",
+  // Not applied to production. Challenge, Virtual Stayblz, and Team tasks read speed.
+  "202612310004_challenge_racing_tasks_speed.sql",
   // Not applied to production. Remaining route read indexes and faster leaders / stallion horse lookup.
   "202612310005_remaining_routes_speed.sql",
 ];
@@ -503,7 +505,7 @@ async function installDatabase(supabase) {
   supabase.from = (table) => new Query(table);
   supabase.rpc = async (name, args) => {
     try {
-      const values = Object.values(args).map(param);
+      const values = Object.values(args ?? {}).map(param);
       const { rows } = await db.query(
         `select * from public.${identifier(name)}(${values.map((_, i) => "$" + (i + 1))})`,
         values,

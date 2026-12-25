@@ -54,6 +54,9 @@ export type ClaimPick = {
   id: string;
   horseKey: string;
   horseName: string;
+  sire: string | null;
+  dam: string | null;
+  damSire: string | null;
   pedigree: string | null;
   sex: string | null;
   age: number | null;
@@ -463,6 +466,9 @@ export function buildClaimPick(entry: BoardEntry, briefs: Row[], rank: number): 
     id: entry.valueEntryId || entry.id || entry.horseKey,
     horseKey: entry.horseKey,
     horseName: entry.horseName,
+    sire: entry.sire || entry.value?.pedigree.sire || null,
+    dam: entry.dam || entry.value?.pedigree.dam || null,
+    damSire: entry.damSire || entry.value?.pedigree.damSire || null,
     pedigree: pedigreeLine(entry),
     sex: entry.sex || entry.value?.sex || null,
     age: entry.age ?? entry.value?.age ?? null,

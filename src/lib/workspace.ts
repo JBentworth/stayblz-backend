@@ -1,5 +1,6 @@
 import type { Request } from "express";
 import { presentTrainer } from "./inventoryTrainer";
+import { inventoryPedigree } from "./horsePedigree";
 import { barnTrainingStatus } from "./barnStatus";
 import { isUuid, type StableRequest } from "../middleware/stable";
 import { supabase } from "./supabase";
@@ -114,12 +115,16 @@ export function trackingInput(value: Record<string, unknown>) {
 function shownInventory(inventory: any) {
   const { photo, trainer, ...rest } = inventory ?? {};
   const details = presentTrainer(trainer);
+  const pedigree = inventoryPedigree(inventory);
   return {
     ...rest,
     ownership: rest.ownership === "client" ? "client" : "stable",
     clientName: rest.ownership === "client" && typeof rest.clientName === "string" ? rest.clientName : "",
     clientUserId: rest.ownership === "client" && isUuid(rest.clientUserId) ? rest.clientUserId : null,
     photoVersion: typeof photo?.version === "string" ? photo.version : null,
+    sire: pedigree.sire,
+    dam: pedigree.dam,
+    damSire: pedigree.damSire,
     ...(Object.keys(details).length ? { trainer: details } : {}),
   };
 }

@@ -41,6 +41,7 @@ import {
 } from "../lib/communityHorses";
 import { isEarningsSummary, presentPost } from "../lib/earningsRecord";
 import { preserveEnteredParentage } from "../lib/parentage";
+import { fillOwnerHorsePedigree, pedigreeOf } from "../lib/horsePedigree";
 import { horseAlert } from "../lib/horseAlerts";
 import { featureOn } from "../lib/features";
 import { rememberAuctionMatch } from "../lib/auction/match";
@@ -166,7 +167,7 @@ function postView(r: any) {
     editedAt: r.edited_at ?? null,
     mine: !!r.mine,
     author: r.author,
-    horse: r.horse ?? null,
+    horse: r.horse ? { ...r.horse, ...pedigreeOf(r.horse, r.horse.name) } : null,
     stallion: r.stallion ?? null,
     images: r.images ?? [],
     likes: num(r.likes),
@@ -226,6 +227,17 @@ function tellOwners(horse: { id: string; owner_id: string; name: string }, actor
 const clipName = (name: string) => (name.length > 60 ? name.slice(0, 59) + "…" : name);
 
 
+/** Feed SQL still returns id/name/breed. One owner_horses read fills sire, dam, and damSire. */
+async function fillFeedHorsePedigree<T extends { horse?: { id?: unknown } | null }>(posts: T[]): Promise<T[]> {
+  const filled = await fillOwnerHorsePedigree(posts.map((post) => post.horse).filter((horse): horse is { id?: unknown } => !!horse?.id));
+  const byId = new Map(filled.map((horse) => [String(horse.id), horse]));
+  return posts.map((post) => {
+    if (!post.horse?.id) return post;
+    const pedigree = byId.get(String(post.horse.id));
+    return pedigree ? { ...post, horse: { ...post.horse, sire: pedigree.sire, dam: pedigree.dam, damSire: pedigree.damSire } } : post;
+  });
+}
+
 /** One post as the viewer sees it (null when it doesn't exist or isn't visible to them). */
 async function visiblePost(viewer: string, postId: string) {
   const { data, error } = await supabase.rpc("community_feed", {
@@ -239,7 +251,9 @@ async function visiblePost(viewer: string, postId: string) {
   });
   if (error) throw error;
   const row = Array.isArray(data) ? data[0] : null;
-  return row ? postView(row) : null;
+  if (!row) return null;
+  const [post] = await fillFeedHorsePedigree([postView(row)]);
+  return post ?? null;
 }
 
 async function feedPage(viewer: string, scope: string, target: string | null, req: Request, limit = 20) {
@@ -254,7 +268,7 @@ async function feedPage(viewer: string, scope: string, target: string | null, re
     p_limit: limit + 1,
   });
   if (error) throw error;
-  const rows = (Array.isArray(data) ? data : []).map(postView);
+  const rows = await fillFeedHorsePedigree((Array.isArray(data) ? data : []).map(postView));
   const page = rows.slice(0, limit);
   const last = page[page.length - 1];
   return { posts: page, next: rows.length > limit && last ? `${last.createdAt}~${last.id}` : null };
@@ -2116,7 +2130,7 @@ router.get(
       supabase.rpc("community_people", { p_viewer: viewer, p_query: q, p_sort: "horses", p_limit: 6, p_offset: 0, p_only: null }),
       supabase
         .from("owner_horses")
-        .select("id,owner_id,name,breed,status,visibility,cover_image_id")
+        .select("id,owner_id,name,breed,status,visibility,cover_image_id,sire,dam,dam_sire")
         .ilike("name", `%${q}%`)
         // Other people's private horses never show, so they mustn't take up the 40 rows ahead of public ones.
         .or(`visibility.neq.private,owner_id.eq.${viewer}`)
@@ -2168,6 +2182,7 @@ router.get(
         breed: h.breed,
         status: h.status,
         coverImageId: h.cover_image_id,
+        ...pedigreeOf(h, h.name),
         owner: { id: h.owner_id, name: names.get(h.owner_id) ?? "Stayblz member" },
         mine: h.owner_id === viewer,
       })),

@@ -609,6 +609,10 @@ export async function ownRunner(id: number, window?: number) {
   const name = text(profile.horse_name, 120);
   const horseKey = text(profile.horse_key, 160);
   if (!name || !horseKey) return null;
+  const racing = await rows<Record<string, unknown>[]>("runner-racing-pedigree", async () =>
+    supabase.from("racing_horses").select("dam_sire").ilike("name", name).limit(2),
+  );
+  const damSire = racing?.length === 1 ? text(racing[0]?.dam_sire, 40) : null;
   const starts = merge([
     await entryStarts({ horseKey, code: text(profile.code, 20) ?? undefined }),
     await historyStarts("horse", name, text(profile.code, 20) ?? undefined),
@@ -625,6 +629,7 @@ export async function ownRunner(id: number, window?: number) {
       country: country,
       sire: text(profile.sire, 120),
       dam: text(profile.dam, 120),
+      damSire,
       sex: text(profile.sex, 40),
       lastRaceDate: last?.date ?? day(profile.last_date),
     },
@@ -659,6 +664,7 @@ export interface OwnHit {
   lastRaceDate: string | null;
   sire: string | null;
   dam: string | null;
+  damSire: string | null;
   ambiguous: boolean;
 }
 
@@ -673,7 +679,7 @@ export async function ownSearch(kind: "jockey" | "trainer" | "runner", q: string
       return query;
     });
     const horses = await rows<Record<string, unknown>[]>("search-racing-horses", async () =>
-      supabase.from("racing_horses").select("name,country,sire,dam").ilike("name", needle).limit(50),
+      supabase.from("racing_horses").select("name,country,sire,dam,dam_sire").ilike("name", needle).limit(50),
     );
     const hits = new Map<string, OwnHit>();
     for (const profile of profiles ?? []) {
@@ -688,12 +694,20 @@ export async function ownSearch(kind: "jockey" | "trainer" | "runner", q: string
         lastRaceDate: day(profile.last_date),
         sire: text(profile.sire, 120),
         dam: text(profile.dam, 120),
+        damSire: null,
         ambiguous: false,
       });
     }
     for (const horse of horses ?? []) {
       const name = text(horse.name, 40);
-      if (!name || hits.has(fold(name))) continue;
+      if (!name) continue;
+      const held = hits.get(fold(name));
+      if (held) {
+        if (!held.sire) held.sire = text(horse.sire, 40);
+        if (!held.dam) held.dam = text(horse.dam, 40);
+        if (!held.damSire) held.damSire = text(horse.dam_sire, 40);
+        continue;
+      }
       hits.set(fold(name), {
         id: null,
         name,
@@ -702,6 +716,7 @@ export async function ownSearch(kind: "jockey" | "trainer" | "runner", q: string
         lastRaceDate: null,
         sire: text(horse.sire, 40),
         dam: text(horse.dam, 40),
+        damSire: text(horse.dam_sire, 40),
         ambiguous: false,
       });
     }
@@ -724,6 +739,7 @@ export async function ownSearch(kind: "jockey" | "trainer" | "runner", q: string
         lastRaceDate: start.date,
         sire: start.sire,
         dam: null,
+        damSire: null,
         ambiguous: false,
       });
     }
@@ -774,6 +790,7 @@ export async function ownSearch(kind: "jockey" | "trainer" | "runner", q: string
     lastRaceDate: null,
     sire: null,
     dam: null,
+    damSire: null,
     ambiguous: false,
   }));
 }

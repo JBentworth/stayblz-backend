@@ -5,6 +5,7 @@ import { schemaMissing } from "./schemaGap";
 import { isUuid } from "../middleware/stable";
 import { IMAGE_TYPES } from "./communityStorage";
 import { milestoneReminders, pregnancyDates, type MilestoneKind } from "./reproTiming";
+import { inventoryPedigree } from "./horsePedigree";
 
 export const REPRO_IMAGE_TYPES = IMAGE_TYPES;
 export const MAX_ULTRASOUND_BYTES = 10 * 1024 * 1024;
@@ -204,6 +205,7 @@ export function mareOut(row: Record<string, unknown>, horse?: Record<string, unk
     id: row.id,
     memberHorseId: row.member_horse_id,
     horseName: horseName(inventory),
+    ...inventoryPedigree(inventory),
     ownership: own.ownership,
     clientName: own.clientName,
     ownerHorseId: horse?.owner_horse_id ?? null,

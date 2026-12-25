@@ -90,6 +90,7 @@ export type OpenHorse = {
     foaled_year: number | null;
     sire: string;
     dam: string;
+    dam_sire: string | null;
     state_bred: string | null;
     in_foal_to: string | null;
     cover_date: string | null;
@@ -100,7 +101,7 @@ export type OpenHorse = {
 };
 
 const HORSE_LIST =
-  "id,owner_id,name,breed,sex,foaled_year,sire,dam,state_bred,in_foal_to,cover_date,require_approval";
+  "id,owner_id,name,breed,sex,foaled_year,sire,dam,dam_sire,state_bred,in_foal_to,cover_date,require_approval";
 
 export async function openHorse(horseId: string, viewer: string): Promise<OpenHorse> {
   if (!isUuid(horseId)) throw notFound();
@@ -1409,6 +1410,7 @@ export async function horseBundle(viewer: string, horseId: string) {
       foaledYear: opened.horse.foaled_year,
       sire: opened.horse.sire,
       dam: opened.horse.dam,
+      damSire: opened.horse.dam_sire ?? "",
     },
     nominationSummary: {
       pointedCount: (nominations.data ?? []).filter((row) => POINTED.has(String(row.status))).length,
@@ -1611,7 +1613,7 @@ export async function suggestions(viewer: string, horseId: string) {
   const unclear = sort("unknown");
   const profileFixes = foalGaps(facts, href).map((gap) => ({ horseId, field: gap.field ?? "", label: gap.text }));
   return {
-    horse: { id: opened.horse.id, name: opened.horse.name, foaledYear: opened.horse.foaled_year },
+    horse: { id: opened.horse.id, name: opened.horse.name, foaledYear: opened.horse.foaled_year, sire: opened.horse.sire, dam: opened.horse.dam, damSire: opened.horse.dam_sire ?? "" },
     eligible,
     unclear,
     unknown: unclear,

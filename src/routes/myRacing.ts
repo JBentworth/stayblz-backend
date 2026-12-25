@@ -15,6 +15,7 @@ import { breedLabelFromRacing } from "../lib/formFavLink";
 import { foldPickerName, isPlaceholderHorseName } from "../lib/inventoryMares";
 import { runAsBackground } from "../lib/dbGate";
 import { forgetUserKey, peekUser, rememberUser, storeUser, userCacheOn } from "../lib/userCache";
+import { ownerPedigreeById, pedigreeOf, racingPedigreeById } from "../lib/horsePedigree";
 const router = Router();
 router.use(requireAuth);
 router.use((req, res, next) => {
@@ -254,8 +255,8 @@ router.get(
     }
     try {
       const loadWatch = async () => {
-      const VCOLS = "id,user_id,stable_id,source,name,formfav_name,formfav_code,formfav_key";
-      const OCOLS = "id,owner_id,name,breed,status,cover_image_id,formfav_name,formfav_code,formfav_key";
+      const VCOLS = "id,user_id,stable_id,source,name,sire,dam,community_horse_id,racing_horse_id,formfav_name,formfav_code,formfav_key";
+      const OCOLS = "id,owner_id,name,breed,sire,dam,dam_sire,status,cover_image_id,formfav_name,formfav_code,formfav_key";
       const [memberships, personal, mine, coOwned] = await Promise.all([
         supabase.from("stable_memberships").select("stable_id,member_stables(id,name)").eq("user_id", id),
         supabase.from("virtual_horses").select(VCOLS).eq("user_id", id).limit(WATCH_LIMIT),
@@ -288,6 +289,11 @@ router.get(
         raceData: { name: string; code: string } | null;
         coverImageId: string | null;
         breed: string;
+        sire: string;
+        dam: string;
+        damSire: string;
+        communityHorseId: string | null;
+        racingHorseId: string | null;
         lists: WatchList[];
       };
       const rows = new Map<string, Row>();
@@ -304,12 +310,21 @@ router.get(
               raceData: h.formfav_key ? { name: String(h.formfav_name), code: String(h.formfav_code) } : null,
               coverImageId: null,
               breed: breedLabelFromRacing(h.breed) || (typeof h.breed === "string" ? h.breed : ""),
+              ...pedigreeOf(h, String(h.name ?? "")),
+              communityHorseId: typeof h.community_horse_id === "string" ? h.community_horse_id : (list.kind === "owned" ? String(h.id) : null),
+              racingHorseId: typeof h.racing_horse_id === "string" ? h.racing_horse_id : null,
               lists: [],
             }),
           );
         if (extra.coverImageId && !row.coverImageId) row.coverImageId = extra.coverImageId;
         const breed = breedLabelFromRacing(h.breed) || (typeof h.breed === "string" ? h.breed : "");
         if (breed && (!row.breed || row.breed === "Thoroughbred")) row.breed = breed;
+        const pedigree = pedigreeOf(h, String(h.name ?? row.name));
+        if (!row.sire && pedigree.sire) row.sire = pedigree.sire;
+        if (!row.dam && pedigree.dam) row.dam = pedigree.dam;
+        if (!row.damSire && pedigree.damSire) row.damSire = pedigree.damSire;
+        if (!row.communityHorseId && typeof h.community_horse_id === "string") row.communityHorseId = h.community_horse_id;
+        if (!row.racingHorseId && typeof h.racing_horse_id === "string") row.racingHorseId = h.racing_horse_id;
         // Owned horses lead with their own name (the owner's spelling).
         if (list.kind === "owned") row.name = String(h.name ?? row.name);
         row.lists.push(list);
@@ -322,6 +337,20 @@ router.get(
         if (h.formfav_key) add(h, { kind: "stable", id: h.id, source: h.source, stableId: h.stable_id, stableName: stables.get(h.stable_id) ?? "Stable" });
 
       const order = { owned: 0, personal: 1, stable: 2 } as const;
+      const watchRows = [...rows.values()];
+      const [ownedPedigree, racingPedigree] = await Promise.all([
+        ownerPedigreeById(watchRows.map((row) => row.communityHorseId ?? "").filter(Boolean)),
+        racingPedigreeById(watchRows.map((row) => row.racingHorseId ?? "").filter(Boolean)),
+      ]);
+      for (const row of watchRows) {
+        const pedigree = (row.communityHorseId && ownedPedigree.get(row.communityHorseId))
+          || (row.racingHorseId && racingPedigree.get(row.racingHorseId))
+          || null;
+        if (!pedigree) continue;
+        if (!row.sire) row.sire = pedigree.sire;
+        if (!row.dam) row.dam = pedigree.dam;
+        if (!row.damSire) row.damSire = pedigree.damSire;
+      }
       const deadline = Date.now() + HISTORY_ENRICH_BUDGET_MS;
       const building = idx.indexStatus().building;
       const horses = await mapLimit([...rows.values()], HISTORY_CONCURRENCY, async (r) => {
@@ -330,8 +359,9 @@ router.get(
             ? { race: idx.raceStatus(r.raceData.name, r.raceData.code), timedOut: false }
             : await raceWithHistory(r.raceData.name, r.raceData.code, deadline - Date.now())
           : { race: null, timedOut: false };
+        const { communityHorseId: _communityHorseId, racingHorseId: _racingHorseId, ...shown } = r;
         return {
-          ...r,
+          ...shown,
           lists: r.lists.sort((a, b) => order[a.kind] - order[b.kind]),
           race: filled.race,
         };

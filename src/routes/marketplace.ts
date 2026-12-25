@@ -235,6 +235,8 @@ function view(row: any, viewer: string, media: Media = noMedia, full = false) {
     // Catalog header fields are useful on cards when they are stored. Missing columns stay null.
     sire: catalogFromRow(row).sire,
     dam: catalogFromRow(row).dam,
+    damSire: catalogFromRow(row).broodmareSire,
+    broodmareSire: catalogFromRow(row).broodmareSire,
     foaledYear: catalogFromRow(row).foaledYear,
     // The description, photos, documents, and full catalog are only sent for one listing.
     ...(full
