@@ -1,3 +1,9 @@
+# Horse race result alerts (SB-077)
+
+Pre-merge `main` is `020abe52c40574c50a6b707cce46b11d2b639255`. Stored FormFav `/results/meeting` copies refresh on race day while races are still open, finish alerts also fire from `results_archive_races`, race-day cards poll every 3 minutes, and the result window is 5 days. No migration. pm2 stays fork mode with 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `020abe52c40574c50a6b707cce46b11d2b639255`. Rollback SHA: `020abe52c40574c50a6b707cce46b11d2b639255`.
+
 # Morning speed check: cold public search and Claim Game board
 
 Pre-merge `main` is `b74f28620c793141c1d531cc40f011c82f321b08`. Cold public horse search overlaps racing and catalog reads, skips empty catalog-search scans, and stops near 3.5s. A warm signed-in Claim Game board reuses a 20s presented answer. No migration. pm2 stays fork mode with 1 instance.
