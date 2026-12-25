@@ -21,11 +21,18 @@ import {
   type AssistantChip,
 } from "./globalAssistantNav";
 import {
+  extractHorseNameFromRaceAsk,
+  formatReminderWhen,
+  isEventTiedReminder,
+  isRaceRunAsk,
   isReminderRequest,
   parseReminderDueAt,
+  reminderDueOnRaceDay,
   reminderEntity,
+  reminderTimeSpecified,
   reminderTitle,
 } from "./globalAssistantReminders";
+import { formatRaceDate, lookupHorseRace } from "./globalAssistantRacing";
 import type { User } from "../types";
 
 type Row = Record<string, unknown>;
@@ -514,7 +521,7 @@ async function annaTurn(input: {
       return {
         reply: article
           ? `${article.title}: ${article.body}`
-          : "Anna can help with Barn Office once this barn's assistant tables are ready. I can still walk you through Overview, Clients, Charges, and Invoices.",
+          : "Anna can help with Barn Office in a moment. I can still walk you through Overview, Clients, Charges, and Invoices.",
         speaker: "Anna",
         navigateTo: article?.path ?? page.path,
         highlight: article?.highlight ?? page.highlight,
@@ -586,25 +593,88 @@ export async function runGlobalChat(input: {
   let unanswered = false;
   let migrationPending = !ready;
 
-  if (isReminderRequest(message)) {
-    const due = parseReminderDueAt(message);
-    const entity = reminderEntity(message);
-    const created = await createReminderRow(input.user.id, {
-      title: reminderTitle(message),
-      body: message,
-      dueAt: due.toISOString(),
-      entityType: entity.entityType,
-      actionRoute: entity.actionRoute,
-    });
-    reminder = created.reminder;
-    migrationPending = created.migrationPending || migrationPending;
-    const when = due.toLocaleString("en-US", { timeZone: APP_ZONE, weekday: "long", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" });
-    reply = created.reminder
-      ? `I'll remind you ${when} to ${reminderTitle(message)}.`
-      : `I can keep that reminder after the assistant tables are applied. For now: ${reminderTitle(message)} (${when}).`;
-    navigateTo = entity.actionRoute;
-    highlight = entity.entityType === "general" ? page.highlight : entity.entityType;
+  if (isRaceRunAsk(message)) {
+    const asked = extractHorseNameFromRaceAsk(message) ?? "";
+    const found = await lookupHorseRace(asked);
+    const horse = found.horseName || asked;
+    const wantsReminder = isReminderRequest(message);
+    const horseChip = found.profilePath
+      ? { label: `Open ${horse}`, navigateTo: found.profilePath, highlight: "horse" }
+      : null;
+    const watchChip = { label: "Open Race Watch", navigateTo: "/my-racing", highlight: "race-watch" };
+    if (found.upcoming) {
+      const entry = found.upcoming;
+      const raceBits = [
+        entry.track,
+        formatRaceDate(entry.raceDate),
+        entry.raceNumber != null ? `race ${entry.raceNumber}` : null,
+        entry.postTimeLabel ? `post time ${entry.postTimeLabel}` : "post time isn't listed yet",
+      ].filter(Boolean);
+      const due = reminderDueOnRaceDay(entry.raceDate, entry.postTime);
+      if (wantsReminder) {
+        const created = await createReminderRow(input.user.id, {
+          title: `${horse} runs`,
+          body: `${horse} is entered at ${raceBits.join(", ")}.`,
+          dueAt: due.toISOString(),
+          entityType: "race",
+          entityId: found.horseKey,
+          actionRoute: entry.raceCardPath,
+        });
+        reminder = created.reminder;
+        migrationPending = created.migrationPending || migrationPending;
+        reply = created.reminder
+          ? `${horse} is entered at ${raceBits.join(", ")}. I'll remind you then.`
+          : `Reminders are almost ready on this account—in the meantime, ${horse} is entered at ${raceBits.join(", ")}.`;
+      } else {
+        reply = `${horse} is entered at ${raceBits.join(", ")}.`;
+      }
+      navigateTo = entry.raceCardPath;
+      highlight = "race";
+      chips = [
+        { label: "Open race card", navigateTo: entry.raceCardPath, highlight: "race-card" },
+        ...(horseChip ? [horseChip] : []),
+        watchChip,
+      ];
+      facts = { horse, upcoming: entry };
+    } else {
+      reply = `${horse} doesn't have an upcoming entry listed yet. I can open Race Watch or ${horse}'s page, and I can watch for an entry once she's listed.`;
+      navigateTo = found.profilePath ?? "/my-racing";
+      highlight = "horse";
+      chips = [...(horseChip ? [horseChip] : []), watchChip, { label: "Open Stayblz Data", navigateTo: "/stayblz-data", highlight: "stayblz-data" }];
+      facts = { horse, upcoming: null, found: found.found };
+    }
     unanswered = false;
+  } else if (isReminderRequest(message)) {
+    const title = reminderTitle(message);
+    const specified = reminderTimeSpecified(message);
+    if (!specified && isEventTiedReminder(message)) {
+      reply = `When should I remind you about ${title}? I don't have a date on file for that yet.`;
+      unanswered = false;
+    } else {
+      const due = parseReminderDueAt(message);
+      const entity = reminderEntity(message);
+      const created = await createReminderRow(input.user.id, {
+        title,
+        body: message,
+        dueAt: due.toISOString(),
+        entityType: entity.entityType,
+        actionRoute: entity.actionRoute,
+      });
+      reminder = created.reminder;
+      migrationPending = created.migrationPending || migrationPending;
+      const when = formatReminderWhen(due);
+      const labeled = specified ? when : "tomorrow at 9:00 AM (change anytime)";
+      reply = created.reminder
+        ? specified
+          ? `I'll remind you ${when} to ${title}.`
+          : `I'll remind you ${labeled} to ${title}.`
+        : specified
+          ? `Reminders are almost ready on this account—in the meantime, ${title} (${when}).`
+          : `Reminders are almost ready on this account—in the meantime, I can note ${title} for ${labeled}.`;
+      navigateTo = entity.actionRoute;
+      highlight = entity.entityType === "general" ? page.highlight : entity.entityType;
+      unanswered = false;
+    }
   } else if (billingIntent(message, route)) {
     const anna = await annaTurn({
       user: input.user,
