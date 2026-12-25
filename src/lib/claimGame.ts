@@ -35,6 +35,13 @@ import { canonicalTrack, shownTrackName } from "./trackNames";
 import { trackTimezone } from "./trackTimezone";
 import { listPostedResults, loadPostedResults } from "./resultsArchive";
 import { readClaimBoardSnapshot, writeClaimBoardSnapshot } from "./claimGameSnapshot";
+import {
+  attachStakesSiblings,
+  emptyStakesSiblingFacts,
+  forgetStakesSiblingCache,
+  type NotableSibling,
+} from "./claimGameSiblings";
+import { applyUpsideFacts, attachUpsideFacts, forgetUpsideCache, type UpsideStrategy } from "./claimGameUpside";
 
 /**
  * Stayblz Claim Game. $99/month is Stayblz's own price for this subscription.
@@ -187,6 +194,14 @@ export interface BoardEntry {
   breedingUpside?: boolean;
   hotScore?: number;
   matchReasons?: string[];
+  hasStakesSibling?: boolean;
+  notableSiblings?: NotableSibling[];
+  stakesSiblingSummary?: string | null;
+  raceUpsideScore?: number;
+  auctionUpsideScore?: number;
+  upsideStrategy?: UpsideStrategy;
+  upsideStrategyLabel?: string;
+  upsideSummary?: string;
   broodmareSire?: string | null;
   sireBookNotes: string | null;
   riskNotes: string | null;
@@ -1797,6 +1812,12 @@ function entryBase(input: {
     breedingUpside: false,
     hotScore: 0,
     matchReasons: [],
+    ...emptyStakesSiblingFacts(),
+    raceUpsideScore: 0,
+    auctionUpsideScore: 0,
+    upsideStrategy: "watch",
+    upsideStrategyLabel: "Value Watch",
+    upsideSummary: "Value watch: stored race and pedigree facts are still thin.",
     broodmareSire: null,
     sireBookNotes: null,
     riskNotes: null,
@@ -2046,6 +2067,7 @@ function signalMatches(entry: BoardEntry, signal: string) {
   if (key === "dam" || key === "damblacktype" || key === "firstdamblacktype") return entryHasDamBlack(entry);
   if (key === "drop" || key === "classdrop") return entry.classDrop === true || entryClassDrop(entry);
   if (key === "breeding" || key === "breedingupside") return entry.breedingUpside === true || entryBreedingUpside(entry);
+  if (key === "stakessibling" || key === "stakesibling") return entry.hasStakesSibling === true;
   return false;
 }
 
@@ -2067,6 +2089,8 @@ function searchMatches(entry: BoardEntry, search: string) {
     entry.ownBlackTypeText,
     entry.damBlackTypeText,
     entry.firstDamText,
+    entry.stakesSiblingSummary,
+    ...(entry.notableSiblings ?? []).map((sibling) => sibling.name),
     entry.value?.ownBlackType.text,
     entry.value?.firstDam?.damBlackTypeText,
     black ? "black type black-type" : "",
@@ -2118,6 +2142,7 @@ export function claimHotScore(entry: BoardEntry) {
   if (entryBreedingUpside(entry)) score += 5;
   if (entryFemaleValue(entry)) score += 8;
   if (entryPriceValue(entry)) score += 12;
+  if (entry.hasStakesSibling) score += 6;
   return score;
 }
 
@@ -2129,6 +2154,7 @@ function matchReasonsFor(entry: BoardEntry) {
   if (entryBreedingUpside(entry)) reasons.push("Breeding upside");
   if (entryFemaleValue(entry)) reasons.push("Mare/filly breeding value");
   if (entryPriceValue(entry)) reasons.push("Claiming price value");
+  if (entry.hasStakesSibling) reasons.push("Stakes sibling");
   return reasons;
 }
 
@@ -2200,6 +2226,14 @@ const REQUIREMENT_FIELDS = new Set([
   "isClaiming",
   "hotScore",
   "matchReasons",
+  "hasStakesSibling",
+  "notableSiblings",
+  "stakesSiblingSummary",
+  "raceUpsideScore",
+  "auctionUpsideScore",
+  "upsideStrategy",
+  "upsideStrategyLabel",
+  "upsideSummary",
   "sex",
   "sexLabel",
   "sexAgeLabel",
@@ -2217,12 +2251,30 @@ const REQUIREMENT_FIELDS = new Set([
   "purse",
 ]);
 
+function compactNotableSiblings(rows: NotableSibling[] | undefined) {
+  return (rows ?? []).slice(0, 3).map((row) => {
+    const next: Row = {
+      name: row.name,
+      relation: row.relation,
+      stakesWinner: row.stakesWinner === true,
+      gradedStakes: row.gradedStakes === true,
+      summary: row.summary,
+    };
+    if (row.stakesNote) next.stakesNote = row.stakesNote.slice(0, 80);
+    if (row.earningsUsd != null) next.earningsUsd = row.earningsUsd;
+    if (row.salePriceUsd != null) next.salePriceUsd = row.salePriceUsd;
+    if (row.saleLabel) next.saleLabel = row.saleLabel;
+    return next;
+  });
+}
+
 function leanBoardEntry(entry: BoardEntry, keepValue: boolean): BoardEntry {
   const next: Row = {};
   for (const [key, value] of Object.entries(entry)) {
     if (key === "value") continue;
     if (REQUIREMENT_FIELDS.has(key)) {
-      next[key] = value ?? (key === "matchReasons" ? [] : null);
+      if (key === "notableSiblings") next[key] = compactNotableSiblings(entry.notableSiblings);
+      else next[key] = value ?? (key === "matchReasons" ? [] : key === "hasStakesSibling" ? false : null);
       continue;
     }
     if (value == null || value === "") {
@@ -2410,6 +2462,8 @@ export function clearClaimBoardCache() {
   postedRaceMax.clear();
   overlayGeneration.clear();
   forgetStoredRunnerFacts();
+  forgetStakesSiblingCache();
+  forgetUpsideCache();
 }
 
 /** Keep the last good board on screen and rebuild in the background after entries change. */
@@ -2421,6 +2475,8 @@ export function refreshClaimBoardCache() {
   for (const slot of boardCache.values()) slot.at = 0;
   postedWarm = null;
   forgetStoredRunnerFacts();
+  forgetStakesSiblingCache();
+  forgetUpsideCache();
   briefCache.clear();
   void (async () => {
     const pending = [...boardInflight.values()];
@@ -3145,7 +3201,9 @@ async function buildSharedBoard(
   else await applyNationwideFacts(all);
   await syncStoredBlackType(all);
   await fillMissingBlackTypeText(all);
+  await attachStakesSiblings(all);
   settleBoardEntries(all);
+  await attachUpsideFacts(all);
   return { at: Date.now(), generation: valueCacheGeneration(), entries: all, reportOnly: imported.reportOnly };
 }
 
@@ -3370,6 +3428,7 @@ function attachRequirements(entry: BoardEntry) {
   entry.broodmareSire = entry.damSire;
   entry.classDrop = entryClassDrop(entry);
   entry.breedingUpside = entryBreedingUpside(entry);
+  if (entry.hasStakesSibling == null) Object.assign(entry, emptyStakesSiblingFacts());
   entry.hotScore = claimHotScore(entry);
   entry.matchReasons = matchReasonsFor(entry);
   if (!entry.ownBlackTypeText) entry.ownBlackTypeText = blackTypeCredential(entry.value?.ownBlackType.text);
@@ -3454,6 +3513,9 @@ function overlayEntry(
   }
   attachRequirements(next);
   settleBlackType(next);
+  applyUpsideFacts(next);
+  next.hotScore = claimHotScore(next);
+  next.matchReasons = matchReasonsFor(next);
   next.sex = stableHorseSex(next.sex, next.age);
   next.sexLabel = horseSexLabel(next.sex, next.age);
   next.sexAgeLabel = horseSexAgeLabel(next.sex, next.age);
