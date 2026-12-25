@@ -1,3 +1,15 @@
+# Challenge optional Equibase sire ID
+
+`POST /api/challenge/nominate` stallion-slot enrollment requires `stallionName`. `equibaseSireId` is optional. A blank ID is matched by name from Stayblz stallion or racing records, or stored as `pending:<slug>`. No migration. After a squash-merge, revert that squash commit.
+
+# Challenge QH and TB breeds
+
+`GET /api/challenge/leaderboard`, `GET /api/challenge/pool-summary`, and `GET /api/challenge/slots` accept optional `breed=QH` or `breed=TB`. Nominations and stallion slots store `breed` (`QH` or `TB`, default `QH`). Migration `migrations/202612300005_challenge_breeds.sql` is additive and is not applied by deploy. Pair: `migrations/202612300005_challenge_breeds.down.sql`. Until it is applied, reads treat every Challenge horse and stallion as `QH`. After a squash-merge, revert that squash commit. If the migration was applied, run Actions → "Apply Challenge migrations" with `direction=rollback` after the code is reverted.
+
+# Challenge horse profile optional miss
+
+`GET /api/challenge/horses/:horseId` still answers `404` when the horse is not nominated. Pass `optional=1` or `optional=true` and a miss is `200` `{ nominated: false, horseId, quarter }`. A nominated horse includes `nominated: true` on the existing profile. No migration. After a squash-merge, revert that squash commit.
+
 # Meetings, picks, and growth events after #367
 
 Pre-merge `main` is `9ed75881755980b414517f48b1eabe6141265f4f`. Cold `GET /api/stayblz-data/formfav/meetings` returns a stored catalog or archive copy without waiting on a live FormFav refresh. Sibling-race pre-warm yields to open HTTP requests. Claim Game picks keep a short per-person answer. A Getting Started view event does not drop the saved dashboard growth answer. No migration. pm2 stays fork mode with 1 instance.

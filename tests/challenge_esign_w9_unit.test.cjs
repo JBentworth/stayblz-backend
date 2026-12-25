@@ -12,11 +12,18 @@ const {
   isSignatureDocumentType,
 } = require("../dist/lib/challenge/signatures");
 
-test("stallion cap default is 50 and a stored 60 is clamped to 50", () => {
+test("founding wave default is 50 and stallion enrollment stays uncapped", () => {
   assert.equal(MAX_STALLION_SLOTS, 50);
   assert.equal(configFromRow({}).maxStallionSlots, 50);
-  assert.equal(configFromRow({ max_stallion_slots: 60 }).maxStallionSlots, 50);
-  assert.equal(configFromRow({ max_stallion_slots: 40 }).maxStallionSlots, 40);
+  assert.equal(configFromRow({}).foundingWaveSlots, 50);
+  assert.equal(configFromRow({}).uncappedStallions, true);
+  assert.equal(configFromRow({}).founding1Fee, 500);
+  assert.equal(configFromRow({}).founding2Fee, 1500);
+  assert.equal(configFromRow({}).founding3Fee, 2500);
+  assert.equal(configFromRow({}).growthWaveFee, 4000);
+  assert.equal(configFromRow({}).openWaveFee, 5000);
+  assert.equal(configFromRow({ max_stallion_slots: 60 }).maxStallionSlots, 60);
+  assert.equal(configFromRow({ founding_wave_slots: 40 }).foundingWaveSlots, 40);
 });
 
 test("native e-sign hashes the document with SHA-256 and bounds signature payloads", () => {

@@ -29,6 +29,20 @@ export type ChallengeConfig = {
   rules: ChallengeRules;
   excludedStates: string[];
   activeRulesVersion: string;
+  foundingWaveFee: number;
+  founding1Fee: number;
+  founding2Fee: number;
+  founding3Fee: number;
+  growthWaveFee: number;
+  openWaveFee: number;
+  smallBookMultiplier: number;
+  midBookMultiplier: number;
+  commercialBookMultiplier: number;
+  founding1End: number;
+  founding2End: number;
+  foundingWaveSlots: number;
+  growthWaveEnd: number;
+  uncappedStallions: true;
 };
 
 export const OWNERSHIP_ROLES = ["owner", "stallion_owner", "stallion_farm", "breeder", "trainer", "jockey"] as const;

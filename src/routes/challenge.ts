@@ -3,11 +3,16 @@ import { requireAuth, requireRole, type AuthenticatedRequest } from "../middlewa
 import { asyncRoute } from "../middleware/asyncRoute";
 import { ChallengeUnavailable } from "../lib/challenge/config";
 import { loadLeaderboard, loadPoolSummary } from "../lib/challenge/ranking";
+import { parseBreedFilter } from "../lib/challenge/breed";
 import { nominateChallenge, handleChallengeStripeEvent } from "../lib/challenge/payments";
-import { loadSlotScarcity } from "../lib/challenge/slots";
+import { loadSlotScarcity, loadStallionPricingQuote } from "../lib/challenge/slots";
+import { loadChallengeActivity } from "../lib/challenge/activity";
+import { swapStallionOnSlot, transferStallionSlot } from "../lib/challenge/slotOps";
+import { updateChallengeAdminConfig } from "../lib/challenge/adminConfig";
+import { parseMaresBred } from "../lib/challenge/waves";
 import { loadPayoutLedger } from "../lib/challenge/ledger";
 import { loadNominationCatalog, loadPublicFeeConfig } from "../lib/challenge/catalog";
-import { loadHorseChallengeProfile } from "../lib/challenge/profile";
+import { loadHorseChallengeProfile, resolveHorseChallengeQuarter } from "../lib/challenge/profile";
 import { loadMyBarn } from "../lib/challenge/barn";
 import { isUuid } from "../middleware/stable";
 import { syncChallengeNight } from "../lib/challenge/sync";
@@ -25,9 +30,19 @@ import { listAdminW9, loadMyW9, reviewChallengeW9, submitChallengeW9 } from "../
 const router = Router();
 const UNAVAILABLE = { error: "The Supreme Q Racing Challenge is unavailable.", code: "challenge_unavailable" };
 
+function queryFlag(value: unknown) {
+  if (typeof value !== "string") return false;
+  const flag = value.trim().toLowerCase();
+  return flag === "1" || flag === "true";
+}
+
 function fail(error: unknown, res: { status: (code: number) => { json: (body: unknown) => unknown } }) {
   if (error instanceof ChallengeUnavailable) return !!res.status(503).json(UNAVAILABLE);
   return false;
+}
+
+function breedFromQuery(value: unknown) {
+  return parseBreedFilter(typeof value === "string" ? value : value == null ? undefined : value);
 }
 
 router.get(
@@ -36,7 +51,12 @@ router.get(
     try {
       const quarter = typeof req.query.quarter === "string" ? req.query.quarter : undefined;
       const period = typeof req.query.period === "string" ? req.query.period : undefined;
-      res.json(await loadPoolSummary(quarter, period));
+      const breed = breedFromQuery(req.query.breed);
+      if (!breed) {
+        res.status(400).json({ error: "breed must be QH, TB, or ALL.", code: "invalid_breed" });
+        return;
+      }
+      res.json(await loadPoolSummary(quarter, period, breed));
     } catch (error) {
       if (fail(error, res)) return;
       res.status(503).json(UNAVAILABLE);
@@ -51,7 +71,12 @@ router.get(
       const quarter = typeof req.query.quarter === "string" ? req.query.quarter : undefined;
       const period = typeof req.query.period === "string" ? req.query.period : undefined;
       const division = typeof req.query.division === "string" ? req.query.division : undefined;
-      res.json(await loadLeaderboard(quarter, division, period));
+      const breed = breedFromQuery(req.query.breed);
+      if (!breed) {
+        res.status(400).json({ error: "breed must be QH, TB, or ALL.", code: "invalid_breed" });
+        return;
+      }
+      res.json(await loadLeaderboard(quarter, division, period, breed));
     } catch (error) {
       if (fail(error, res)) return;
       res.status(503).json(UNAVAILABLE);
@@ -110,8 +135,13 @@ router.get(
         return;
       }
       const quarter = typeof req.query.quarter === "string" ? req.query.quarter : typeof req.query.period === "string" ? req.query.period : undefined;
+      const optional = queryFlag(req.query.optional);
       const profile = await loadHorseChallengeProfile(horseId, quarter);
       if (!profile) {
+        if (optional) {
+          res.json({ nominated: false, horseId, quarter: await resolveHorseChallengeQuarter(quarter) });
+          return;
+        }
         res.status(404).json({ error: "That horse was not found.", code: "not_found" });
         return;
       }
@@ -125,10 +155,54 @@ router.get(
 
 router.get(
   "/slots",
-  asyncRoute(async (_req, res) => {
+  asyncRoute(async (req, res) => {
     try {
-      res.json(await loadSlotScarcity());
+      const breed = breedFromQuery(req.query.breed);
+      if (!breed) {
+        res.status(400).json({ error: "breed must be QH, TB, or ALL.", code: "invalid_breed" });
+        return;
+      }
+      res.json(await loadSlotScarcity(breed));
     } catch (error) {
+      if (fail(error, res)) return;
+      res.status(503).json(UNAVAILABLE);
+    }
+  }),
+);
+
+router.get(
+  "/pricing-quote",
+  asyncRoute(async (req, res) => {
+    try {
+      const role = typeof req.query.role === "string" ? req.query.role.trim().toLowerCase() : "";
+      if (role !== "stallion") {
+        res.status(400).json({ error: "role must be stallion.", code: "invalid_role" });
+        return;
+      }
+      const maresBred = parseMaresBred(req.query.maresBred ?? req.query.maresBredPerYear);
+      if (maresBred == null) {
+        res.status(400).json({ error: "maresBred must be a whole number of 1 or more.", code: "invalid_mares_bred" });
+        return;
+      }
+      res.json(await loadStallionPricingQuote(maresBred));
+    } catch (error) {
+      if (fail(error, res)) return;
+      res.status(503).json(UNAVAILABLE);
+    }
+  }),
+);
+
+router.get(
+  "/activity",
+  asyncRoute(async (req, res) => {
+    try {
+      res.json(await loadChallengeActivity(req.query.breed));
+    } catch (error) {
+      const err = error as { status?: number; code?: string; message?: string };
+      if (err.status === 400) {
+        res.status(400).json({ error: "breed must be QH, TB, or ALL.", code: err.code ?? "invalid_breed" });
+        return;
+      }
       if (fail(error, res)) return;
       res.status(503).json(UNAVAILABLE);
     }
@@ -316,6 +390,63 @@ router.post(
     try {
       const user = (req as AuthenticatedRequest).user;
       const result = await reviewChallengeW9(user.id, String(req.params.id ?? ""), (req.body ?? {}) as Record<string, unknown>);
+      if ("error" in result) {
+        res.status(Number(result.status)).json({ error: result.error, code: result.code });
+        return;
+      }
+      res.json(result);
+    } catch (error) {
+      if (fail(error, res)) return;
+      throw error;
+    }
+  }),
+);
+
+router.post(
+  "/slots/:slotId/swap-stallion",
+  requireAuth,
+  asyncRoute(async (req, res) => {
+    try {
+      const user = (req as AuthenticatedRequest).user;
+      const result = await swapStallionOnSlot(user.id, String(req.params.slotId ?? ""), (req.body ?? {}) as Record<string, unknown>);
+      if ("error" in result) {
+        res.status(Number(result.status)).json({ error: result.error, code: result.code });
+        return;
+      }
+      res.json(result);
+    } catch (error) {
+      if (fail(error, res)) return;
+      throw error;
+    }
+  }),
+);
+
+router.post(
+  "/slots/:slotId/transfer",
+  requireAuth,
+  asyncRoute(async (req, res) => {
+    try {
+      const user = (req as AuthenticatedRequest).user;
+      const result = await transferStallionSlot(user.id, String(req.params.slotId ?? ""), (req.body ?? {}) as Record<string, unknown>);
+      if ("error" in result) {
+        res.status(Number(result.status)).json({ error: result.error, code: result.code });
+        return;
+      }
+      res.json(result);
+    } catch (error) {
+      if (fail(error, res)) return;
+      throw error;
+    }
+  }),
+);
+
+router.patch(
+  "/admin/config",
+  requireAuth,
+  requireRole("admin"),
+  asyncRoute(async (req, res) => {
+    try {
+      const result = await updateChallengeAdminConfig((req.body ?? {}) as Record<string, unknown>);
       if ("error" in result) {
         res.status(Number(result.status)).json({ error: result.error, code: result.code });
         return;

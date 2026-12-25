@@ -2,8 +2,9 @@ import { supabase } from "../supabase";
 import { schemaMissing } from "../schemaGap";
 import { CHALLENGE_DIVISIONS, type ChallengeConfig, type ChallengeDivision, type ChallengeRules } from "./types";
 
-/** Locked-in Supreme Q stallion enrollment cap. */
+/** Founding-wave size. Total stallion program slots are uncapped. */
 export const MAX_STALLION_SLOTS = 50;
+export const FOUNDING_WAVE_SLOTS = 50;
 
 export class ChallengeUnavailable extends Error {
   code = "challenge_unavailable";
@@ -57,14 +58,14 @@ export function parseRules(raw: unknown): ChallengeRules {
 export function configFromRow(row: Record<string, unknown>): ChallengeConfig {
   return {
     id: num(row.id, 1),
-    maxStallionSlots: Math.min(Math.max(1, num(row.max_stallion_slots, MAX_STALLION_SLOTS)), MAX_STALLION_SLOTS),
+    maxStallionSlots: Math.max(1, num(row.founding_wave_slots, num(row.max_stallion_slots, MAX_STALLION_SLOTS))),
     stallionAnnualFee: num(row.stallion_annual_fee, 5000),
     weanlingFee: num(row.weanling_fee, 700),
     yearlingFee: num(row.yearling_fee, 700),
     twoYoEntryFee: num(row.two_yo_entry_fee, 1000),
     quarterlySustainingFee: num(row.quarterly_sustaining_fee, 500),
-    pursePoolSplit: num(row.purse_pool_split, 70),
-    adminReserveSplit: num(row.admin_reserve_split, 30),
+    pursePoolSplit: num(row.purse_pool_split, 80),
+    adminReserveSplit: num(row.admin_reserve_split, 20),
     ownerPayoutPct: num(row.owner_payout_pct, 80),
     breederPayoutPct: num(row.breeder_payout_pct, 10),
     stallionPayoutPct: num(row.stallion_payout_pct, 10),
@@ -74,6 +75,20 @@ export function configFromRow(row: Record<string, unknown>): ChallengeConfig {
     rules: parseRules(row.rules),
     excludedStates: parseExcludedStates(row.excluded_states),
     activeRulesVersion: String(row.active_rules_version ?? "2026-v1").trim() || "2026-v1",
+    foundingWaveFee: num(row.founding_1_fee, num(row.founding_wave_fee, 500)),
+    founding1Fee: num(row.founding_1_fee, num(row.founding_wave_fee, 500)),
+    founding2Fee: num(row.founding_2_fee, 1500),
+    founding3Fee: num(row.founding_3_fee, 2500),
+    growthWaveFee: num(row.growth_wave_fee, 4000),
+    openWaveFee: num(row.open_wave_fee, 5000),
+    smallBookMultiplier: num(row.small_book_multiplier, 0.6),
+    midBookMultiplier: num(row.mid_book_multiplier, 1),
+    commercialBookMultiplier: num(row.commercial_book_multiplier, 1.4),
+    founding1End: Math.max(1, num(row.founding_1_end, 10)),
+    founding2End: Math.max(2, num(row.founding_2_end, 25)),
+    foundingWaveSlots: Math.max(1, num(row.founding_wave_slots, FOUNDING_WAVE_SLOTS)),
+    growthWaveEnd: Math.max(2, num(row.growth_wave_end, 100)),
+    uncappedStallions: true,
   };
 }
 

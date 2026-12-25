@@ -1,5 +1,6 @@
 import { supabase } from "../supabase";
 import { loadChallengeConfig, nominationFeeFor } from "./config";
+import { stallionAnnualFee, waveTierForSlot } from "./waves";
 import { divisionForHorse } from "./divisions";
 import { computeRacePoints } from "./points";
 import { nudgeSustainingFee } from "./notify";
@@ -140,8 +141,21 @@ export async function seedChallenge(options?: { ownerIds?: string[] }) {
     status: index === 48 ? "grace_period" : index === 49 ? "inactive" : "active",
     enrollment_year: 2026,
     annual_fee_paid: index !== 49,
+    wave_tier: waveTierForSlot(index + 1, config),
+    is_founding_slot: true,
+    locked_renewal_fee: stallionAnnualFee(index + 1, 25, config),
+    mares_bred_per_year: 25,
+    swaps_used_this_season: 0,
+    transferable: true,
   }));
-  await insertRows("challenge_stallion_slots", slotRows);
+  try {
+    await insertRows("challenge_stallion_slots", slotRows);
+  } catch {
+    await insertRows(
+      "challenge_stallion_slots",
+      slotRows.map(({ wave_tier: _wave, is_founding_slot: _founding, locked_renewal_fee: _fee, mares_bred_per_year: _mares, swaps_used_this_season: _swaps, transferable: _transfer, ...row }) => row),
+    );
+  }
   const { data: slots, error: slotError } = await supabase
     .from("challenge_stallion_slots")
     .select("id,slot_number,stallion_name,annual_fee_paid")
@@ -248,7 +262,7 @@ export async function seedChallenge(options?: { ownerIds?: string[] }) {
     ledger.push({
       quarter_id: quarter,
       kind: "stallion_annual",
-      amount: config.stallionAnnualFee,
+      amount: stallionAnnualFee(slot.slot_number, 25, config),
       stallion_slot_id: slot.id,
       paid_on: "2026-12-01",
     });

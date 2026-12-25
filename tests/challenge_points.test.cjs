@@ -13,8 +13,8 @@ const { divisionForHorse } = require("../dist/lib/challenge/divisions");
 const rules = parseRules(null);
 const config = configFromRow({
   max_stallion_slots: 50,
-  purse_pool_split: 70,
-  admin_reserve_split: 30,
+  purse_pool_split: 80,
+  admin_reserve_split: 20,
   owner_payout_pct: 80,
   breeder_payout_pct: 10,
   stallion_payout_pct: 10,
@@ -87,30 +87,30 @@ test("eligibility guardrail stores 0 points when unpaid, ineligible, paid late, 
   assert.equal(dq.reason, "disqualified");
 });
 
-test("payout math uses the 70% pool, top-10 weights, and stakeholder splits from config", () => {
+test("payout math uses the 80% pool, top-10 weights, and stakeholder splits from config", () => {
   const { bonusPool, adminReserve } = poolFromInflows(100000, config);
-  assert.equal(bonusPool, 70000);
-  assert.equal(adminReserve, 30000);
+  assert.equal(bonusPool, 80000);
+  assert.equal(adminReserve, 20000);
 
-  const divisionPool = 17500; // 25% of 70,000
+  const divisionPool = 20000; // 25% of 80,000
   const first = awardForRank(divisionPool, 1, rules.payoutWeights);
   assert.equal(first.weightPct, 35);
-  assert.equal(first.totalAward, 6125);
+  assert.equal(first.totalAward, 7000);
 
   const tenth = awardForRank(divisionPool, 10, rules.payoutWeights);
   assert.equal(tenth.weightPct, 2.5);
-  assert.equal(tenth.totalAward, 437.5);
+  assert.equal(tenth.totalAward, 500);
 
-  const shares = splitAward(6125, config);
-  assert.equal(shares.ownerShare, 4900);
-  assert.equal(shares.breederShare, 612.5);
-  assert.equal(shares.stallionShare, 612.5);
+  const shares = splitAward(7000, config);
+  assert.equal(shares.ownerShare, 5600);
+  assert.equal(shares.breederShare, 700);
+  assert.equal(shares.stallionShare, 700);
   assert.equal(shares.trainerShare, 0);
   assert.equal(shares.jockeyShare, 0);
-  assert.equal(roundMoney(shares.ownerShare + shares.breederShare + shares.stallionShare + shares.trainerShare + shares.jockeyShare), 6125);
+  assert.equal(roundMoney(shares.ownerShare + shares.breederShare + shares.stallionShare + shares.trainerShare + shares.jockeyShare), 7000);
 
-  assert.equal(projectedPayoutForRank(70000, "2YO_CG", 1, config), 6125);
-  assert.equal(projectedPayoutForRank(70000, "2YO_CG", 11, config), 0);
+  assert.equal(projectedPayoutForRank(80000, "2YO_CG", 1, config), 7000);
+  assert.equal(projectedPayoutForRank(80000, "2YO_CG", 11, config), 0);
 });
 
 test("quarter helpers and divisions follow the racing year", () => {

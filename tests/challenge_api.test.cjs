@@ -70,12 +70,12 @@ test("seed loads 50 stallions, 48 horses, and race logs including unpaid cases",
   assert.ok(pendingSustainingNudges().length > 0);
 });
 
-test("GET /api/challenge/pool-summary returns inflows, 70/30 split, slots, and days remaining", async () => {
+test("GET /api/challenge/pool-summary returns inflows, 80/20 split, slots, and days remaining", async () => {
   const { status, body } = await get("/api/challenge/pool-summary");
   assert.equal(status, 200);
   assert.equal(body.quarter, "2027-Q1");
   assert.ok(body.grossInflows > 0);
-  assert.equal(body.bonusPool, Math.round(body.grossInflows * 0.7 * 100) / 100);
+  assert.equal(body.bonusPool, Math.round(body.grossInflows * 0.8 * 100) / 100);
   assert.equal(body.adminReserve, Math.round((body.grossInflows - body.bonusPool) * 100) / 100);
   assert.equal(body.maxStallionSlots, 50);
   assert.ok(body.activeStallionSlots >= 48);
@@ -136,17 +136,27 @@ test("POST /api/challenge/nominate is a payment and e-sign stub", async () => {
   assert.match(body.eSignUrl, /^https:\/\/stayblz-app.com\/challenge\/esign\/stub\//);
 });
 
-test("GET /api/challenge/config returns public fees, splits, and slot cap", async () => {
+test("GET /api/challenge/config returns public fees, splits, and wave schedule", async () => {
   const { status, body } = await get("/api/challenge/config");
   assert.equal(status, 200);
   assert.equal(body.maxStallionSlots, 50);
+  assert.equal(body.uncappedStallions, true);
+  assert.equal(body.founding1Fee, 500);
+  assert.equal(body.founding2Fee, 1500);
+  assert.equal(body.founding3Fee, 2500);
+  assert.equal(body.growthWaveFee, 4000);
+  assert.equal(body.openWaveFee, 5000);
+  assert.equal(body.waveLadder.length, 5);
   assert.equal(body.stallionAnnualFee, 5000);
   assert.equal(body.weanlingFee, 700);
   assert.equal(body.yearlingFee, 700);
   assert.equal(body.twoYoEntryFee, 1000);
   assert.equal(body.quarterlySustainingFee, 500);
-  assert.equal(body.pursePoolSplit, 70);
+  assert.equal(body.pursePoolSplit, 80);
+  assert.equal(body.adminReserveSplit, 20);
   assert.equal(body.ownerPayoutPct, 80);
+  assert.equal(typeof body.foundingSlotsRemaining, "number");
+  assert.ok(body.feeSchedule);
 });
 
 test("GET /api/challenge/nomination-catalog lists the signed-in user's horses and stallion slots", async () => {
@@ -187,6 +197,40 @@ test("GET /api/challenge/horses/:id returns the quarter race log and fee status"
     assert.ok(field in body, `missing ${field}`);
   }
   assert.equal(typeof body.earnedPayout, "number");
+  assert.equal(body.nominated, true);
+
+  const optional = await get(`/api/challenge/horses/${horse.horse_id}?quarter=2027-Q1&optional=1`);
+  assert.equal(optional.status, 200);
+  assert.equal(optional.body.nominated, true);
+  assert.equal(optional.body.horseId, horse.horse_id);
+  assert.ok(Array.isArray(optional.body.races));
+});
+
+test("GET /api/challenge/horses/:id keeps 404 for an un-nominated horse unless optional is set", async () => {
+  const inserted = await db.query(
+    "insert into owner_horses (owner_id, name, breed, sex, foaled_year) values ($1, 'Un-nominated Colt', 'Quarter Horse', 'colt', 2025) returning id",
+    [CHALLENGE_DEMO_OWNERS[0].id],
+  );
+  const horseId = inserted.rows[0].id;
+
+  const missing = await get(`/api/challenge/horses/${horseId}?quarter=2027-Q1`);
+  assert.equal(missing.status, 404);
+  assert.equal(missing.body.code, "not_found");
+
+  const optionalFalse = await get(`/api/challenge/horses/${horseId}?quarter=2027-Q1&optional=false`);
+  assert.equal(optionalFalse.status, 404);
+
+  const optional = await get(`/api/challenge/horses/${horseId}?quarter=2027-Q1&optional=1`);
+  assert.equal(optional.status, 200);
+  assert.deepEqual(optional.body, { nominated: false, horseId, quarter: "2027-Q1" });
+
+  const optionalTrue = await get(`/api/challenge/horses/${horseId}?quarter=2027-Q1&optional=true`);
+  assert.equal(optionalTrue.status, 200);
+  assert.deepEqual(optionalTrue.body, { nominated: false, horseId, quarter: "2027-Q1" });
+
+  const ytd = await get(`/api/challenge/horses/${horseId}?quarter=2027-YTD&optional=1`);
+  assert.equal(ytd.status, 200);
+  assert.deepEqual(ytd.body, { nominated: false, horseId, quarter: "2027-YTD" });
 });
 
 test("GET /api/challenge/my-barn returns the signed-in user's best horse per division", async () => {
