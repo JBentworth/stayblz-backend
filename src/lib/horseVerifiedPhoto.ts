@@ -409,12 +409,20 @@ export type AbrHorseProfile = {
 };
 
 function decodeHtml(value: string) {
-  return value
-    .replace(/&amp;/g, "&")
-    .replace(/&#039;/g, "'")
-    .replace(/&quot;/g, '"')
-    .replace(/&nbsp;/g, " ")
-    .replace(/&#(\d+);/g, (_, code) => String.fromCharCode(Number(code)));
+  return value.replace(/&(?:nbsp|amp|apos|quot|#0*39|#\d+);/gi, (entity) => {
+    const name = entity.toLowerCase();
+    if (name === "&nbsp;") return " ";
+    if (name === "&amp;") return "&";
+    if (name === "&apos;" || /^&#0*39;$/.test(name)) return "'";
+    if (name === "&quot;") return '"';
+    const code = Number(name.slice(2, -1));
+    return Number.isInteger(code) && code > 0 && code < 65536 ? String.fromCharCode(code) : entity;
+  });
+}
+
+function plainText(value: string) {
+  const cut = value.indexOf("<");
+  return (cut >= 0 ? value.slice(0, cut) : value).replace(/\s+/g, " ").trim();
 }
 
 function firstMatch(html: string, pattern: RegExp) {
@@ -430,8 +438,8 @@ export function parseAbrHorseProfile(html: string, sourceUrl: string): AbrHorseP
   const lineage = firstMatch(html, /<h4[^>]*class=["'][^"']*subtext[^"']*["'][^>]*>\s*([^<]+?)\s*<\/h4>/i)
     || firstMatch(html, /\bby\s+([^<]+?)\s+out of\s+([^<]+)/i);
   const byOut = (lineage || html).match(/\bby\s+(.+?)\s+out of\s+(.+?)(?:<|$)/i);
-  const sire = byOut?.[1]?.replace(/\s+/g, " ").trim() ?? "";
-  const dam = byOut?.[2]?.replace(/\s+/g, " ").replace(/<[^>]+>/g, "").trim() ?? "";
+  const sire = plainText(byOut?.[1] ?? "");
+  const dam = plainText(byOut?.[2] ?? "");
   const credit = firstMatch(html, /<div[^>]*class=["'][^"']*caption-credit[^"']*["'][^>]*>\s*([^<]+?)\s*<\/div>/i) || null;
   const gallery = firstMatch(
     html,

@@ -120,6 +120,13 @@ test("ABR profile HTML needs the exact horse name and sire/dam", () => {
     photos.abrProfileMatches(profile, { horseName: "Art Collector", sire: "Into Mischief", dam: "Distorted Legacy" }),
     false,
   );
+  const apostrophe = photos.parseAbrHorseProfile(
+    `<html><body><h1>Bolt D&#039;Oro Kid</h1><h4 class="subtext">Bay Colt / by Bolt D&#039;Oro out of Dam&#039;s Name</h4><div class="caption-credit">NYRA</div><meta property="og:image" content="https://static.americasbestracing.net/s3fs-public/horse/bolt.jpg" /></body></html>`,
+    "https://www.americasbestracing.net/horses/bolt-doro-kid",
+  );
+  assert.equal(apostrophe.name, "Bolt D'Oro Kid");
+  assert.equal(apostrophe.sire, "Bolt D'Oro");
+  assert.equal(apostrophe.dam, "Dam's Name");
 });
 
 test("generic, Getty, AP, wire, stock, and watermarked URLs are rejected", () => {
