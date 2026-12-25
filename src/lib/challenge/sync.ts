@@ -9,6 +9,7 @@ import { quarterForDate } from "./quarters";
 import { parseChallengePeriod, periodDateBounds, yearBounds, type ChallengePeriod } from "./period";
 import { loadStayblzStarts, type NominatedHorse, type StayblzRaceStart } from "./stayblz";
 import { utahToday } from "../appTime";
+import { dropChallengeReads } from "./readCache";
 
 export type ChallengeSyncSource = "stayblz" | "fixture" | "equibase";
 
@@ -269,6 +270,7 @@ export async function syncEquibaseNight(raceDate: string) {
     unmatched,
   });
 
+  dropChallengeReads();
   return { raceDate, source: (process.env.EQUIBASE_API_KEY ?? "").trim() ? "equibase" : "fixture", fetched: results.length, matched, upserted, unmatched };
 }
 
@@ -319,6 +321,7 @@ export async function syncStayblzResults(input: { raceDate?: string; period?: Ch
     unmatched,
   });
 
+  dropChallengeReads();
   return {
     raceDate: range.raceDate,
     from: range.from,

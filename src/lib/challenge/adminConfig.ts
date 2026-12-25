@@ -3,6 +3,7 @@ import { schemaMissing } from "../schemaGap";
 import { ChallengeUnavailable, loadChallengeConfig } from "./config";
 import { loadPublicFeeConfig } from "./catalog";
 import { waveColumnMissing } from "./waves";
+import { dropChallengeReads } from "./readCache";
 
 function throwIfMissing(error: { code?: string; message?: string } | null) {
   if (!error) return;
@@ -93,6 +94,7 @@ export async function updateChallengeAdminConfig(body: Record<string, unknown>) 
     }
   }
 
+  dropChallengeReads();
   await loadChallengeConfig();
   return loadPublicFeeConfig();
 }

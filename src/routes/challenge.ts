@@ -4,6 +4,7 @@ import { asyncRoute } from "../middleware/asyncRoute";
 import { ChallengeUnavailable } from "../lib/challenge/config";
 import { loadLeaderboard, loadPoolSummary } from "../lib/challenge/ranking";
 import { parseBreedFilter } from "../lib/challenge/breed";
+import { challengeReadKey, rememberChallengeRead } from "../lib/challenge/readCache";
 import { nominateChallenge, handleChallengeStripeEvent } from "../lib/challenge/payments";
 import { loadSlotScarcity, loadStallionPricingQuote } from "../lib/challenge/slots";
 import { loadChallengeActivity } from "../lib/challenge/activity";
@@ -56,7 +57,11 @@ router.get(
         res.status(400).json({ error: "breed must be QH, TB, or ALL.", code: "invalid_breed" });
         return;
       }
-      res.json(await loadPoolSummary(quarter, period, breed));
+      res.json(
+        await rememberChallengeRead(challengeReadKey("pool-summary", { quarter, period, breed }), () =>
+          loadPoolSummary(quarter, period, breed),
+        ),
+      );
     } catch (error) {
       if (fail(error, res)) return;
       res.status(503).json(UNAVAILABLE);
@@ -76,7 +81,11 @@ router.get(
         res.status(400).json({ error: "breed must be QH, TB, or ALL.", code: "invalid_breed" });
         return;
       }
-      res.json(await loadLeaderboard(quarter, division, period, breed));
+      res.json(
+        await rememberChallengeRead(challengeReadKey("leaderboard", { quarter, period, division, breed }), () =>
+          loadLeaderboard(quarter, division, period, breed),
+        ),
+      );
     } catch (error) {
       if (fail(error, res)) return;
       res.status(503).json(UNAVAILABLE);
@@ -88,7 +97,7 @@ router.get(
   "/config",
   asyncRoute(async (_req, res) => {
     try {
-      res.json(await loadPublicFeeConfig());
+      res.json(await rememberChallengeRead(challengeReadKey("config"), () => loadPublicFeeConfig()));
     } catch (error) {
       if (fail(error, res)) return;
       res.status(503).json(UNAVAILABLE);
@@ -196,7 +205,12 @@ router.get(
   "/activity",
   asyncRoute(async (req, res) => {
     try {
-      res.json(await loadChallengeActivity(req.query.breed));
+      const breed = breedFromQuery(req.query.breed);
+      if (!breed) {
+        res.status(400).json({ error: "breed must be QH, TB, or ALL.", code: "invalid_breed" });
+        return;
+      }
+      res.json(await rememberChallengeRead(challengeReadKey("activity", { breed }), () => loadChallengeActivity(breed)));
     } catch (error) {
       const err = error as { status?: number; code?: string; message?: string };
       if (err.status === 400) {

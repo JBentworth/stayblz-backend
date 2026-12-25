@@ -1,3 +1,7 @@
+# Challenge public read cache, 80/20 upgrade, and founding slot field
+
+`GET /api/challenge/config`, `GET /api/challenge/pool-summary`, `GET /api/challenge/leaderboard`, and `GET /api/challenge/activity` keep a 20s in-memory cache. Challenge writes drop that cache. `GET /api/challenge/config` includes `foundingStallionSlots: 50` and still returns numeric `maxStallionSlots: 50` with `uncappedStallions: true`. Migration `migrations/202612300006_challenge_waves_swaps_activity.sql` upgrades an original `70/30` `challenge_config` row to `80/20`. This change does not apply that migration. After a squash-merge, revert that squash commit.
+
 # Claim Game day windows and relative value
 
 `GET /api/claim-game/picks` accepts optional `window=today|tomorrow|week`. Omitting `window` keeps the current rolling week. The response adds window counts, evaluated racing dates, `nextActiveRacingDate`, and pool-relative `percentile` / `valueTier` fields on each pick. No migration. After a squash-merge, revert that squash commit.

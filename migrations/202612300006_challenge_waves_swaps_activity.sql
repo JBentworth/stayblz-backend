@@ -6,6 +6,10 @@
 -- Slots are transferable stallion program slots, not shares or investments.
 -- Default wave ladder: slots 1-10 $500, 11-25 $1,500, 26-50 $2,500, 51-100 $4,000, 101+ $5,000.
 -- Default pool split: 80% Bonus Pool / 20% Admin Reserve.
+-- Re-running 202612300001 does not rewrite an existing challenge_config row
+-- (`insert ... on conflict do nothing`). The original Stage 1 row used 70/30.
+-- This file changes the column defaults and upgrades that original 70/30 row
+-- to 80/20. A later admin split that is not 70/30 is left unchanged.
 
 begin;
 
