@@ -174,7 +174,19 @@ function newerSaved(archive: { body: unknown; savedAt: string } | null, snapshot
   return null;
 }
 
-/** The newest raw FormFav body saved for this exact request, or null. */
+async function readSavedOrThrow<T>(
+  read: () => Promise<{ data: T | null; error: { code?: string; message?: string } | null }>,
+): Promise<T | null> {
+  if (!savedReadsEnabled()) return null;
+  const { data, error } = await read();
+  if (error) {
+    if (schemaMissing(error)) return null;
+    throw error;
+  }
+  return data;
+}
+
+/** The newest raw FormFav body saved for this exact request, or null. Lookup failures throw. */
 export async function readSavedResponse(url: string): Promise<SavedBody | null> {
   const parsed = fromUrl(url);
   if (!parsed || !savedReadsEnabled()) return null;
@@ -183,7 +195,7 @@ export async function readSavedResponse(url: string): Promise<SavedBody | null> 
   const cached = cachedSaved(url);
   if (cached !== undefined) return cached;
   const [archive, snapshots] = await Promise.all([
-    quiet<Array<{ response: unknown; fetched_at: string }>>("archive", async () =>
+    readSavedOrThrow<Array<{ response: unknown; fetched_at: string }>>(async () =>
       supabase
         .from("formfav_archive")
         .select("response,fetched_at")
@@ -192,7 +204,7 @@ export async function readSavedResponse(url: string): Promise<SavedBody | null> 
         .order("fetched_at", { ascending: false })
         .limit(1),
     ),
-    quiet<Array<{ payload: unknown; last_seen_at: string }>>("snapshot", async () =>
+    readSavedOrThrow<Array<{ payload: unknown; last_seen_at: string }>>(async () =>
       supabase
         .from("formfav_snapshots")
         .select("payload,last_seen_at")
