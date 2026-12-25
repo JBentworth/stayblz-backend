@@ -76,6 +76,7 @@ export function setFormFavFetch(fn: Fetcher | null) {
   inflight.clear();
   fetchInflight.clear();
   fetchMarks.clear();
+  savedLookup = null;
   dayHold.clear();
   meetingsAnswer.clear();
   meetingsRefresh.clear();
@@ -206,6 +207,27 @@ function outageReason(status: number): FormFavFailureReason {
 
 const meetingsSavedHint = new AsyncLocalStorage<Map<string, SavedBody>>();
 
+type SavedLookup = (url: string) => Promise<SavedBody | null>;
+let savedLookup: SavedLookup | null = null;
+/** For tests: stand in for the stored FormFav copy lookup. */
+export function setFormFavSavedLookup(fn: SavedLookup | null) {
+  savedLookup = fn;
+}
+
+function safeLookupDetail(error: unknown) {
+  const raw =
+    error && typeof error === "object" && "message" in error
+      ? String((error as { message?: string }).message ?? "no detail")
+      : String(error ?? "no detail");
+  return raw.replace(/fk_[A-Za-z0-9_-]+/g, "[redacted]").replace(/Bearer\s+\S+/gi, "Bearer [redacted]").slice(0, 180);
+}
+
+class SavedLookupError extends Error {
+  constructor() {
+    super("saved_lookup_failed");
+  }
+}
+
 async function savedBody(url: string): Promise<SavedBody | null> {
   const hint = meetingsSavedHint.getStore();
   if (hint && url.includes("/form/meetings")) {
@@ -217,11 +239,17 @@ async function savedBody(url: string): Promise<SavedBody | null> {
       return null;
     }
   }
-  try {
-    return await readSavedResponse(url);
-  } catch {
-    return null;
+  const lookup = savedLookup ?? readSavedResponse;
+  let lastError: unknown;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      return await lookup(url);
+    } catch (error) {
+      lastError = error;
+      console.error(`[formfav] saved copy lookup failed${attempt === 0 ? ", retrying" : ""}: ${safeLookupDetail(error)}`);
+    }
   }
+  throw lastError instanceof SavedLookupError ? lastError : new SavedLookupError();
 }
 
 function sleep(ms: number) {
@@ -260,6 +288,8 @@ export interface StoredDecision {
 }
 
 const MEETINGS_REFRESH_MS = 15 * 60_000;
+const RESULTS_REFRESH_MS = 3 * 60_000;
+const RACE_TZ = "America/New_York";
 
 function requestDay(url: string): string {
   try {
@@ -269,8 +299,71 @@ function requestDay(url: string): string {
   }
 }
 
-function refreshWindowMs(url: string): number {
+function nyDay(now: number) {
+  return new Intl.DateTimeFormat("en-CA", { timeZone: RACE_TZ, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date(now));
+}
+
+function shiftDay(iso: string, n: number) {
+  return new Date(Date.parse(`${iso}T12:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
+}
+
+function isResultsUrl(url: string) {
+  try {
+    const path = new URL(url).pathname.replace(/^\/v1(?=\/)/, "");
+    return path === "/results/meeting" || path === "/results";
+  } catch {
+    return url.includes("/results/meeting") || /\/results(\?|$)/.test(url);
+  }
+}
+
+function raceFinished(status: string, abandoned: boolean) {
+  return abandoned || status === "final" || status === "abandoned";
+}
+
+function raceRows(url: string, body: unknown): Array<{ status: string; startTime: string | null; abandoned: boolean }> {
+  if (!body || typeof body !== "object") return [];
+  const root = body as Record<string, unknown>;
+  const rows = Array.isArray(root.races)
+    ? root.races
+    : isResultsUrl(url) && (root.resultStatus != null || root.status != null || Array.isArray(root.placings))
+      ? [root]
+      : [];
+  return rows.map((row) => {
+    const race = row && typeof row === "object" ? (row as Record<string, unknown>) : {};
+    return {
+      status: String(race.resultStatus ?? race.status ?? "").toLowerCase(),
+      startTime: typeof race.startTime === "string" ? race.startTime : typeof race.offTime === "string" ? race.offTime : null,
+      abandoned: race.abandoned === true,
+    };
+  });
+}
+
+/** True when a stored results card is still open and must not be treated as settled. */
+function resultsStillOpen(url: string, body: unknown, now: number): boolean {
+  if (!isResultsUrl(url)) return false;
+  const day = requestDay(url);
+  if (!day) return false;
+  const today = nyDay(now);
+  const yesterday = shiftDay(today, -1);
+  const settleOldest = shiftDay(today, -3);
+  const raceDayWindow = day === today || day === yesterday;
+  const settleWindow = day >= settleOldest && day <= today;
+  const races = raceRows(url, body);
+  // A stored card with 0 races is not a finished day while the 3-day settle window is still open.
+  if (!races.length) return settleWindow;
+  const open = races.filter((race) => !raceFinished(race.status, race.abandoned));
+  if (!open.length) return false;
+  if (raceDayWindow) return true;
+  return open.some((race) => {
+    if (race.status && race.status !== "pending" && race.status !== "interim") return true;
+    const post = race.startTime ? Date.parse(race.startTime) : NaN;
+    return Number.isNaN(post) || post <= now;
+  });
+}
+
+export function refreshWindowMs(url: string, body: unknown = {}, now = Date.now()): number {
   if (url.includes("/form/meetings")) return MEETINGS_REFRESH_MS;
+  if (resultsStillOpen(url, body, now)) return RESULTS_REFRESH_MS;
   return 0;
 }
 
@@ -283,7 +376,10 @@ function formFavOutage() {
 
 /**
  * Past days keep the stored copy. Today and later meetings/cards refresh after a short window
- * so Stayblz Data does not stay on a days-old snapshot. A failed live read still serves the copy.
+ * so Stayblz Data does not stay on a days-old snapshot. Open `/results` and `/results/meeting`
+ * cards on race day and the day after refresh every few minutes until every race is final.
+ * A stored card with 0 races keeps refreshing through the 3-day settle window.
+ * A failed live read still serves the copy.
  * Choosing a stored copy is not itself stale: `stale` is reserved for an outage or a 429 pause.
  */
 export function storedDecision(url: string, saved: { savedAt: string; body: unknown }, now = Date.now()): StoredDecision {
@@ -291,7 +387,11 @@ export function storedDecision(url: string, saved: { savedAt: string; body: unkn
   if (Number.isNaN(savedMs)) return { use: false, stale: true };
   const day = requestDay(url);
   const today = new Date(now - 86_400_000).toISOString().slice(0, 10);
-  const refreshMs = refreshWindowMs(url);
+  const refreshMs = refreshWindowMs(url, saved.body, now);
+  if (isResultsUrl(url)) {
+    if (refreshMs && now - savedMs > refreshMs) return { use: false, stale: formFavOutage() };
+    return { use: true, stale: formFavOutage() };
+  }
   if (refreshMs && day && day >= today && now - savedMs > refreshMs) return { use: false, stale: formFavOutage() };
   return { use: true, stale: formFavOutage() };
 }
@@ -311,11 +411,25 @@ function useSaved(url: string, saved: SavedBody, stale: boolean) {
   return saved.body;
 }
 
+async function savedOrLookupFailure(url: string): Promise<{ saved: SavedBody | null; cached?: unknown }> {
+  try {
+    return { saved: await savedBody(url) };
+  } catch (error) {
+    if (!(error instanceof SavedLookupError)) throw error;
+    const hit = cache.get(url);
+    if (hit) return { saved: null, cached: hit.value };
+    noteFailure("upstream", null);
+    throw new FormFavError(503, "upstream");
+  }
+}
+
 async function fetchUrlOnce(url: string): Promise<any> {
   const key = formFavKey();
   const paused = Date.now() < quotaUntil;
   if (!key || paused) {
-    const saved = await savedBody(url);
+    const looked = await savedOrLookupFailure(url);
+    if (looked.cached !== undefined) return looked.cached;
+    const saved = looked.saved;
     if (saved) return useSaved(url, saved, paused ? true : storedDecision(url, saved).stale);
     if (!key) {
       noteFailure("missing_key", null);
@@ -324,7 +438,9 @@ async function fetchUrlOnce(url: string): Promise<any> {
     noteFailure("quota", 429);
     throw new FormFavError(503, "quota");
   }
-  const saved = await savedBody(url);
+  const looked = await savedOrLookupFailure(url);
+  if (looked.cached !== undefined) return looked.cached;
+  const saved = looked.saved;
   if (saved) {
     const decision = storedDecision(url, saved);
     if (decision.use) return useSaved(url, saved, decision.stale);
