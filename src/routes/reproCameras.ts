@@ -420,7 +420,7 @@ cameras.post(
   asyncRoute(async (req, res) => {
     const camera = await loadCamera(req, res);
     if (!camera) return;
-    const raw = Buffer.isBuffer(req.body) ? req.body : null;
+    const raw = Buffer.isBuffer(req.body) ? Buffer.from(req.body) : null;
     const body = bodyOf(req);
     const result = await processUploadedOrLiveFrame(camera, {
       raw,

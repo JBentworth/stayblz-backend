@@ -50,14 +50,23 @@ export function assertSafeCameraUrl(raw: string): { ok: true; url: URL } | { ok:
   return { ok: true, url };
 }
 
-function sniffMime(bytes: Buffer): string | null {
+function asFrameBytes(value: unknown): Buffer | null {
+  if (!Buffer.isBuffer(value) || !value.length) return null;
+  return Buffer.from(value);
+}
+
+function sniffMime(value: unknown): string | null {
+  const bytes = asFrameBytes(value);
+  if (!bytes) return null;
   if (bytes.length > 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return "image/jpeg";
   if (bytes.length > 8 && bytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return "image/png";
   if (bytes.length > 12 && bytes.subarray(0, 4).toString("ascii") === "RIFF" && bytes.subarray(8, 12).toString("ascii") === "WEBP") return "image/webp";
   return null;
 }
 
-function firstJpeg(bytes: Buffer): Buffer | null {
+function firstJpeg(value: unknown): Buffer | null {
+  const bytes = asFrameBytes(value);
+  if (!bytes) return null;
   const start = bytes.indexOf(Buffer.from([0xff, 0xd8, 0xff]));
   if (start < 0) return null;
   const end = bytes.indexOf(Buffer.from([0xff, 0xd9]), start + 3);
@@ -82,8 +91,8 @@ async function fetchHttpFrame(raw: string, timeoutMs: number): Promise<FrameGrab
         troubleshooting: "Check the camera login, IP address, and that snapshot or RTSP is turned on.",
       };
     }
-    const bytes = Buffer.from(await response.arrayBuffer());
-    if (!bytes.length) return { ok: false, error: "The camera returned an empty frame.", troubleshooting: "Confirm the snapshot URL opens a JPEG in a browser on the barn network." };
+    const bytes = asFrameBytes(Buffer.from(await response.arrayBuffer()));
+    if (!bytes) return { ok: false, error: "The camera returned an empty frame.", troubleshooting: "Confirm the snapshot URL opens a JPEG in a browser on the barn network." };
     if (bytes.length > MAX_FRAME_BYTES) return { ok: false, error: "The camera frame is too large.", troubleshooting: "Use a snapshot or sub-stream instead of a full video download." };
     const jpeg = sniffMime(bytes) ? bytes : firstJpeg(bytes);
     const mime = jpeg ? sniffMime(jpeg) : null;
@@ -145,9 +154,9 @@ function captureWithFfmpeg(raw: string, timeoutMs: number): Promise<FrameGrab> {
       });
     });
     child.on("close", (code) => {
-      const bytes = Buffer.concat(chunks);
-      const mime = sniffMime(bytes);
-      if (code === 0 && mime) finish({ ok: true, bytes, mimeType: mime, source: "ffmpeg" });
+      const bytes = asFrameBytes(Buffer.concat(chunks));
+      const mime = bytes ? sniffMime(bytes) : null;
+      if (code === 0 && bytes && mime) finish({ ok: true, bytes, mimeType: mime, source: "ffmpeg" });
       else {
         finish({
           ok: false,
@@ -199,12 +208,13 @@ export async function grabCameraFrame(camera: FrameCamera): Promise<FrameGrab> {
   }
 }
 
-export function decodeUploadedFrame(input: { imageBase64?: unknown; mimeType?: unknown; raw?: Buffer | null; contentType?: string | null }): FrameGrab {
-  if (input.raw && Buffer.isBuffer(input.raw) && input.raw.length) {
-    const mime = sniffMime(input.raw);
+export function decodeUploadedFrame(input: { imageBase64?: unknown; mimeType?: unknown; raw?: unknown; contentType?: string | null }): FrameGrab {
+  const uploaded = asFrameBytes(input.raw);
+  if (uploaded) {
+    const mime = sniffMime(uploaded);
     if (!mime) return { ok: false, error: "Upload a JPG, PNG, or WebP stall frame.", troubleshooting: "Send a photo from the stall camera." };
-    if (input.raw.length > MAX_FRAME_BYTES) return { ok: false, error: "That frame is too large.", troubleshooting: "Send a smaller stall photo." };
-    return { ok: true, bytes: Buffer.from(input.raw), mimeType: mime, source: "upload" };
+    if (uploaded.length > MAX_FRAME_BYTES) return { ok: false, error: "That frame is too large.", troubleshooting: "Send a smaller stall photo." };
+    return { ok: true, bytes: uploaded, mimeType: mime, source: "upload" };
   }
   const raw = typeof input.imageBase64 === "string" ? input.imageBase64.replace(/^data:[^;]+;base64,/, "") : "";
   if (!raw) return { ok: false, error: "Send a stall frame.", troubleshooting: "Upload a photo or capture one from the camera." };
