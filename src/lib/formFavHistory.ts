@@ -15,6 +15,7 @@
  */
 import { supabase } from "./supabase";
 import * as idx from "./formFavIndex";
+import { queueChallengeRefresh } from "./challenge/sync";
 
 /** The first day saved to R2 (nothing earlier exists anywhere). */
 export const FIRST_SAVED_DAY = "2026-10-26";
@@ -150,6 +151,7 @@ export function archiveDays(): Promise<ArchiveResult> {
       result.failed += b.failed;
       backfillDone = b.failed === 0;
     }
+    if (result.saved || result.backfilled) queueChallengeRefresh();
     return result;
   })().finally(() => {
     running = null;
@@ -187,6 +189,8 @@ export function resetHistory() {
   backfillDone = false;
   running = null;
   unavailableUntil = 0;
+  historyHorseCache.clear();
+  historyHorseInflight.clear();
 }
 
 let stop: (() => void) | null = null;
@@ -240,8 +244,22 @@ export interface HistoryHorse {
 }
 const iso = (v: unknown) => (v ? String(v).slice(0, 10) : "");
 
-/** A horse's stored runs, newest first (only those before `before` when given), or null. */
-export async function historyHorse(key: string, before: string | null): Promise<HistoryHorse | null> {
+const HISTORY_HORSE_MS = 30_000;
+const HISTORY_HORSE_MAX = 400;
+const historyHorseCache = new Map<string, { at: number; value: HistoryHorse | null }>();
+const historyHorseInflight = new Map<string, Promise<HistoryHorse | null>>();
+
+function historyCacheOn() {
+  return process.env.NODE_ENV !== "test" || process.env.FRESH_CACHE === "on";
+}
+
+/** Tests. */
+export function clearHistoryHorseCache() {
+  historyHorseCache.clear();
+  historyHorseInflight.clear();
+}
+
+async function loadHistoryHorse(key: string, before: string | null): Promise<HistoryHorse | null> {
   const h = await read<any>("formfav_history_horse", { p_key: key, p_before: before });
   if (!h || typeof h.name !== "string") return null;
   return {
@@ -271,6 +289,25 @@ export async function historyHorse(key: string, before: string | null): Promise<
       claimingPriceMax: s.claimingPriceMax ?? null,
     })),
   };
+}
+
+/** A horse's stored runs, newest first (only those before `before` when given), or null. */
+export async function historyHorse(key: string, before: string | null): Promise<HistoryHorse | null> {
+  if (!historyCacheOn()) return loadHistoryHorse(key, before);
+  const slot = `${key}|${before ?? ""}`;
+  const hit = historyHorseCache.get(slot);
+  if (hit && Date.now() - hit.at < HISTORY_HORSE_MS) return hit.value;
+  const running = historyHorseInflight.get(slot);
+  if (running) return running;
+  const job = loadHistoryHorse(key, before).then((value) => {
+    historyHorseCache.set(slot, { at: Date.now(), value });
+    while (historyHorseCache.size > HISTORY_HORSE_MAX) historyHorseCache.delete(historyHorseCache.keys().next().value as string);
+    return value;
+  }).finally(() => {
+    if (historyHorseInflight.get(slot) === job) historyHorseInflight.delete(slot);
+  });
+  historyHorseInflight.set(slot, job);
+  return job;
 }
 
 export interface HistoryPerson {

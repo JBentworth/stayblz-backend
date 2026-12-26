@@ -103,7 +103,11 @@ async function invoice(cents = 50000, name = "Client " + key().slice(0, 6)) {
   assert.equal(sent.status, 200, JSON.stringify(sent.data));
   return sent.data.invoice;
 }
-const payLink = (inv, body) => call(null, `/api/pay/${inv.payToken}/pay`, { body: { key: key(), ...body } });
+const { withFeeAcceptance } = require("./support/feeAccept.cjs");
+const payLink = async (inv, body) => {
+  const quoted = await withFeeAcceptance((path, options) => call(null, path, options), `/api/pay/${inv.payToken}/quote`, { key: key(), ...body });
+  return call(null, `/api/pay/${inv.payToken}/pay`, { body: quoted });
+};
 const balance = async () => (await sb(ben, "/payouts")).data.balance;
 /** Sends a signed test webhook (the same pattern as a real processor: HMAC over "timestamp.body"). */
 function hook(event, { secret = WEBHOOK_SECRET, at, path = "/api/billing/webhook/test", signature } = {}) {
@@ -414,7 +418,8 @@ test("going live: the interlock, test money stops counting, test plans end, stab
     };
     provider.setPaymentProviderForTests(null);
     const testPaid = await invoice(7000);
-    assert.equal((await call(eve, `/api/pay/${testPaid.payToken}/pay`, { body: { key: key(), type: "card", token: "tok_visa" } })).status, 200);
+    const evePay = await withFeeAcceptance((path, options) => call(eve, path, options), `/api/pay/${testPaid.payToken}/quote`, { key: key(), type: "card", token: "tok_visa" });
+    assert.equal((await call(eve, `/api/pay/${testPaid.payToken}/pay`, { body: evePay })).status, 200);
     const cash = await invoice(6000);
     assert.equal((await sb(ben, `/invoices/${cash.id}/payments`, { body: { key: key(), channel: "offline", offlineKind: "cash", amountCents: 6000 } })).status, 200);
     for (const i of [testPaid, cash, inv]) assert.deepEqual(await marks(i), [true, true], "everything is a test while billing is in test mode");

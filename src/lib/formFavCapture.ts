@@ -61,12 +61,15 @@ export function captureCards(): Promise<CaptureResult> {
 async function heldCards(): Promise<Set<string> | null> {
   const { data, error } = await supabase
     .from("formfav_cards")
-    .select("code,race_date,slug,race_number")
+    .select("code,race_date,slug,race_number,condition")
     .gte("race_date", idx.windowStart())
     .limit(20000);
   if (error) return null;
-  return new Set((data ?? []).map((row: { code: string; race_date: string; slug: string; race_number: number }) =>
-    `${row.code}|${String(row.race_date).slice(0, 10)}|${row.slug}|${row.race_number}`));
+  // The A–Z index writes a results card, including purse, before capture asks for form.
+  return new Set((data ?? [])
+    .filter((row: { condition?: string | null }) => !!row.condition)
+    .map((row: { code: string; race_date: string; slug: string; race_number: number }) =>
+      `${row.code}|${String(row.race_date).slice(0, 10)}|${row.slug}|${row.race_number}`));
 }
 
 function meetingStored(held: Set<string>, code: string, date: string, slug: string) {

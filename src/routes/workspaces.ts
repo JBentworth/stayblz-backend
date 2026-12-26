@@ -13,6 +13,16 @@ import { chatStorage } from "../lib/chatStorage";
 import { communityStorage } from "../lib/communityStorage";
 import { bumpPeople } from "../lib/chatLive";
 import { stableAlerts } from "../lib/stableAlerts";
+import { forgetUserKey, rememberUser } from "../lib/userCache";
+import { remember, dropFreshPrefix } from "../lib/freshCache";
+import { forgetStableMembership } from "../middleware/stable";
+
+const WORKSPACE_READ = { ttlMs: 15_000, staleMs: 60_000, timeoutMs: 2_500 };
+function dropWorkspaceReads(stableId: string) {
+  dropFreshPrefix(`workspace-members:${stableId}`);
+  dropFreshPrefix(`workspace-invites:${stableId}`);
+  forgetStableMembership(stableId);
+}
 const router = Router();
 router.use(requireAuth);
 const failure = (res: any) =>
@@ -26,21 +36,27 @@ router.get(
   "/",
   asyncRoute(async (req, res) => {
     const user = (req as AuthenticatedRequest).user;
-    const { data, error } = await supabase
-      .from("stable_memberships")
-      .select("stable_id,role,member_stables(id,name)")
-      .eq("user_id", user.id)
-      .order("stable_id");
-    if (error) return failure(res);
-    res.json({
-      stables: (data ?? [])
-        .filter((r: any) => r.member_stables)
-        .map((r: any) => ({
-          id: r.stable_id,
-          name: r.member_stables.name,
-          role: r.role,
-        })),
-    });
+    try {
+      res.json(await rememberUser(user.id, "workspaces", async () => {
+        const { data, error } = await supabase
+          .from("stable_memberships")
+          .select("stable_id,role,member_stables(id,name)")
+          .eq("user_id", user.id)
+          .order("stable_id");
+        if (error) throw error;
+        return {
+          stables: (data ?? [])
+            .filter((r: any) => r.member_stables)
+            .map((r: any) => ({
+              id: r.stable_id,
+              name: r.member_stables.name,
+              role: r.role,
+            })),
+        };
+      }));
+    } catch {
+      return failure(res);
+    }
   }),
 );
 router.post(
@@ -74,6 +90,7 @@ router.post(
           .json({ error: "You can own up to ten stables." });
       return failure(res);
     }
+    forgetUserKey(user.id, "workspaces");
     res.status(201).json({ stable: { id: data, name, role: "owner" } });
   }),
 );
@@ -110,6 +127,8 @@ router.post(
           });
       return failure(res);
     }
+    if (typeof data === "string") dropWorkspaceReads(data);
+    forgetUserKey(user.id, "workspaces");
     res.json({ stableId: data });
     if (typeof data === "string") stableAlerts.joined(data, user.id, invite?.invited_by ?? null);
   }),
@@ -234,19 +253,27 @@ router.get(
   "/members",
   requireStable,
   asyncRoute(async (req, res) => {
-    const { data, error } = await supabase
-      .from("stable_memberships")
-      .select("user_id,display_name,role")
-      .eq("stable_id", scope(req).stable.id)
-      .order("display_name");
-    if (error) return failure(res);
-    res.json({
-      members: (data ?? []).map((r) => ({
-        id: r.user_id,
-        displayName: r.display_name,
-        role: r.role,
-      })),
-    });
+    const stableId = scope(req).stable.id;
+    try {
+      const body = await remember(`workspace-members:${stableId}`, WORKSPACE_READ, async () => {
+        const { data, error } = await supabase
+          .from("stable_memberships")
+          .select("user_id,display_name,role")
+          .eq("stable_id", stableId)
+          .order("display_name");
+        if (error) throw error;
+        return {
+          members: (data ?? []).map((r) => ({
+            id: r.user_id,
+            displayName: r.display_name,
+            role: r.role,
+          })),
+        };
+      });
+      res.json(body);
+    } catch {
+      return failure(res);
+    }
   }),
 );
 router.patch(
@@ -281,6 +308,7 @@ router.patch(
       .maybeSingle();
     if (error) return failure(res);
     if (!data) return res.status(404).json({ error: "Team member not found." });
+    dropWorkspaceReads(stable.id);
     res.json({ ok: true });
     stableAlerts.roleChanged(stable.id, req.params.id, user.id, role);
   }),
@@ -307,6 +335,7 @@ router.post(
       return res
         .status(404)
         .json({ error: "Member not found or role cannot be removed." });
+    dropWorkspaceReads(stable.id);
     res.json({ ok: true });
     stableAlerts.removed(stable.id, req.params.id, user.id);
   }),
@@ -316,15 +345,24 @@ router.get(
   requireStable,
   requireStableManager,
   asyncRoute(async (req, res) => {
-    const { data, error } = await supabase
-      .from("stable_invitations")
-      .select("id,email,role,expires_at")
-      .eq("stable_id", scope(req).stable.id)
-      .is("accepted_at", null)
-      .gt("expires_at", new Date().toISOString())
-      .order("created_at", { ascending: false });
-    if (error) return failure(res);
-    res.json({ invitations: data ?? [] });
+    const stableId = scope(req).stable.id;
+    try {
+      const body = await remember(`workspace-invites:${stableId}`, WORKSPACE_READ, async () => {
+        const { data, error } = await supabase
+          .from("stable_invitations")
+          .select("id,email,role,expires_at")
+          .eq("stable_id", stableId)
+          .is("accepted_at", null)
+          .gt("expires_at", new Date().toISOString())
+          .order("created_at", { ascending: false })
+          .limit(100);
+        if (error) throw error;
+        return { invitations: data ?? [] };
+      });
+      res.json(body);
+    } catch {
+      return failure(res);
+    }
   }),
 );
 router.post(
@@ -363,6 +401,7 @@ router.post(
       .select("id,email,role,expires_at")
       .single();
     if (error) return failure(res);
+    dropWorkspaceReads(stable.id);
     res.status(201).json({ invitation: data, token });
     stableAlerts.invited(stable.id, email, user.id, role, data.id);
   }),
@@ -384,6 +423,7 @@ router.post(
       query = query.eq("role", "member");
     const { error } = await query;
     if (error) return failure(res);
+    dropWorkspaceReads(scope(req).stable.id);
     res.json({ ok: true });
   }),
 );
@@ -506,6 +546,7 @@ router.post(
       .eq("invited_by", user.id)
       .is("accepted_at", null);
     if (invitations.error) console.warn("[stables] open invitations of someone who left were not removed");
+    forgetUserKey(user.id, "workspaces");
     res.json({ ok: true });
     bumpPeople([user.id]); // its team chats leave their list and badge now
     stableAlerts.left(stable.id, user.id);

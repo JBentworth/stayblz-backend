@@ -23,6 +23,7 @@ export const FEATURE_ENV = {
   catalogAnyHorse: "FEATURE_CATALOG_ANY_HORSE",
   qhCatalogs: "FEATURE_QH_CATALOGS",
   filingWizard: "FEATURE_FILING_WIZARD",
+  reproduction: "FEATURE_REPRODUCTION",
 } as const;
 
 export type FeatureName = keyof typeof FEATURE_ENV;
@@ -54,6 +55,7 @@ export function featureFlags() {
     catalogAnyHorse: catalogAnyHorseOn(),
     qhCatalogs: qhCatalogsOn(),
     filingWizard: featureOn("filingWizard"),
+    reproduction: featureOn("reproduction"),
     nominationsCalendar: nominationsOn(),
     nominationPay: nominationPayOn(),
     nominationChecks: nominationChecksOn(),
@@ -79,7 +81,19 @@ export function featureFlags() {
     searchUpcomingEntries1223: searchUpcomingEntries1223On(),
     communityHorseProfile1223: communityHorseProfile1223Flag(),
     guestAch: guestAchOn(),
+    barnAssistant: barnAssistantOn(),
+    quickbooksImport: quickbooksImportOn(),
   };
+}
+
+/** Off unless the value is exactly "on". QuickBooks import stays hidden otherwise. */
+export function quickbooksImportOn() {
+  return (process.env.FEATURE_QUICKBOOKS_IMPORT ?? "").trim() === "on";
+}
+
+/** Off unless the value is exactly "on". The Barn Office assistant stays hidden otherwise. */
+export function barnAssistantOn() {
+  return (process.env.FEATURE_BARN_ASSISTANT ?? "").trim() === "on";
 }
 
 /** Off unless the value is exactly "on". Guest bank pay on a pay link stays hidden otherwise. */

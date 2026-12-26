@@ -4,7 +4,7 @@ import { asyncRoute } from "../middleware/asyncRoute";
 import { supabase } from "../lib/supabase";
 import { BillingError, rpc, sendBillingError } from "../lib/billing/errors";
 import { liveProviderConfigured, paymentProvider } from "../lib/billing/provider";
-import { refundPayment } from "../lib/billing/engine";
+import { clearBillingSettingsCache, refundPayment } from "../lib/billing/engine";
 import { runBillingSweep } from "../lib/billing/schedule";
 import * as input from "../lib/billing/input";
 import { configuredHipAiFreeLookups, hipAiPrices, setConfiguredHipAiFreeLookups, setHipAiPrices } from "../lib/hipAiPaywall";
@@ -147,6 +147,7 @@ router.put(
     const switched = switching ? await rpc(supabase, "billing_set_mode", { p_mode: switching, p_provider: paymentProvider().name, p_actor: me(req).id }) : null;
     const { error } = await supabase.from("billing_settings").update(row).eq("id", true);
     if (error) throw error;
+    clearBillingSettingsCache();
     await audit(req, "settings.updated", { enforcePaywalls: row.enforce_paywalls, fees: row.fees });
     res.json({ ok: true, ...(switched ? { mode: switched } : {}) });
   }),

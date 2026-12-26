@@ -7,7 +7,7 @@ import { hasActivePaymentMethod, requirePaymentMethodOnFile } from "./billing/en
 /** The wording a person approved. A price change uses a new version, so the old row stays as the record. */
 export const PAID_FEATURE_TERMS_VERSION = "2026-12-17";
 
-export type PaidFeatureKey = "sms" | "bank_link" | "ai_collections" | "postgrid_mail" | "horse_web_lookup";
+export type PaidFeatureKey = "sms" | "bank_link" | "ai_collections" | "postgrid_mail" | "horse_web_lookup" | "barn_assistant";
 
 export interface PaidFeatureOffer {
   featureKey: PaidFeatureKey;
@@ -19,7 +19,7 @@ export interface PaidFeatureOffer {
   termsVersion: string;
 }
 
-const KEYS: PaidFeatureKey[] = ["sms", "bank_link", "ai_collections", "postgrid_mail", "horse_web_lookup"];
+const KEYS: PaidFeatureKey[] = ["sms", "bank_link", "ai_collections", "postgrid_mail", "horse_web_lookup", "barn_assistant"];
 
 function centsFrom(name: string, fallback: number) {
   const raw = (process.env[name] ?? "").trim();
@@ -40,6 +40,7 @@ export function paidFeatureCatalog(): PaidFeatureOffer[] {
   const collections = centsFrom("AI_COLLECTIONS_PRICE_CENTS_MONTHLY", 1900);
   const mail = centsFrom("POSTGRID_PRICE_CENTS_PER_ITEM", 250);
   const horseWeb = centsFrom("HORSE_WEB_LOOKUP_PRICE_CENTS", 10);
+  const assistant = centsFrom("BARN_ASSISTANT_PRICE_CENTS_MONTHLY", 4900);
   const termsVersion = PAID_FEATURE_TERMS_VERSION;
   return [
     {
@@ -87,7 +88,37 @@ export function paidFeatureCatalog(): PaidFeatureOffer[] {
       billingUnit: "per_lookup",
       termsVersion,
     },
+    {
+      featureKey: "barn_assistant",
+      title: "Anna, Stayblz Barn Assistant",
+      description: "Chat or talk with Anna. She helps with horse billing, reminders, nomination payments, and Barn Office setup. Stayblz bills the barn each month.",
+      priceSummary: `Anna, Stayblz Barn Assistant — ${usd(assistant)} per month per barn`,
+      priceCents: assistant,
+      billingUnit: "monthly",
+      termsVersion,
+    },
   ];
+}
+
+/** Anna prices Jason approved. Every figure still comes from env, with these defaults. */
+export function barnAssistantOffer() {
+  const monthly = centsFrom("BARN_ASSISTANT_PRICE_CENTS_MONTHLY", 4900);
+  const yearly = centsFrom("BARN_ASSISTANT_PRICE_CENTS_YEARLY", 49000);
+  const founding = centsFrom("BARN_ASSISTANT_FOUNDING_PRICE_CENTS_MONTHLY", 2900);
+  const foundingMonths = centsFrom("BARN_ASSISTANT_FOUNDING_MONTHS", 3);
+  const plus = centsFrom("BARN_ASSISTANT_PLUS_PRICE_CENTS_MONTHLY", 7900);
+  return {
+    monthlyCents: monthly,
+    yearlyCents: yearly,
+    foundingMonthlyCents: founding,
+    foundingMonths,
+    plusMonthlyCents: plus,
+    monthlySummary: `${usd(monthly)} per month per barn`,
+    yearlySummary: `${usd(yearly)} per year per barn`,
+    foundingSummary: `${usd(founding)} per month for ${foundingMonths} months`,
+    plusSummary: `${usd(plus)} per month per barn`,
+    approved: true,
+  };
 }
 
 export function paidFeature(key: string): PaidFeatureOffer | null {
@@ -230,7 +261,7 @@ export async function acceptPaidFeatureConsent(input: {
 /**
  * A paid write needs a card or bank on file (once paywalls are on), then a stored approval of the current price.
  * Staff skip both, matching the payment-method gate, so existing staff tests stay open.
- * A missing table does not block the feature and does not answer 500.
+ * A missing table fails closed with 503.
  * Barn text sends go through the same check. A missing approval there is a 402, and autopilot sends the reminder as email instead.
  */
 export async function requirePaidFeatureConsent(
@@ -250,7 +281,9 @@ export async function requirePaidFeatureConsent(
     throw error;
   }
   const rows = await rowsFor(stableId, stableId ? null : user.id);
-  if (rows === "missing") return;
+  if (rows === "missing") {
+    throw new BillingError(503, "consent_unavailable", "Paid feature records aren't ready yet.");
+  }
   const row = stableId
     ? rows.find((item) => item.feature_key === feature.featureKey)
     : rows.find((item) => item.feature_key === feature.featureKey && item.user_id === user.id);

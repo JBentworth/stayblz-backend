@@ -479,11 +479,11 @@ function stampCards(day: HrnDay, formfavSlug: string) {
   retry.unref?.();
 }
 
-async function loadReady(jobs: Array<Promise<unknown>>) {
+async function loadReady(jobs: Array<Promise<unknown>>, budgetMs = BUDGET_MS) {
   if (!jobs.length) return;
   await Promise.race([
     Promise.allSettled(jobs),
-    new Promise((resolve) => setTimeout(resolve, BUDGET_MS)),
+    new Promise((resolve) => setTimeout(resolve, budgetMs)),
   ]);
 }
 
@@ -601,10 +601,14 @@ interface RaceBody {
   claimingPriceMax?: number | null;
 }
 
+/** Race-card opens keep a short HRN budget so a slow purse fill cannot hold TTFB. */
+export const RACE_HRN_BUDGET_MS = 800;
+
 /** Fill one FormFav race (form and results) from the same HRN card. */
 export async function applyHrnRace<T extends { form: RaceBody; results: RaceBody | null }>(
   body: T,
   where: { date: string; track: string; race: number; raceCode: string; country: string },
+  budgetMs = BUDGET_MS,
 ): Promise<T> {
   if (!enabled()) return body;
   if (where.raceCode !== "gallops" || (where.country !== "us" && where.country !== "ca")) return body;
@@ -613,7 +617,7 @@ export async function applyHrnRace<T extends { form: RaceBody; results: RaceBody
   if (!formNeeds && !resultNeeds) return body;
   const slug = hrnSlug(body.form.track) ?? hrnSlug(where.track);
   if (!slug) return body;
-  await loadReady([loadDay(slug, where.date, where.country)]);
+  await loadReady([loadDay(slug, where.date, where.country)], budgetMs);
   const day = dayFromMemory(slug, where.date);
   const hrn = day?.races.find((race) => race.number === where.race);
   if (!hrn || !day) return body;

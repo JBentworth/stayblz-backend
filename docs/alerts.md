@@ -51,6 +51,8 @@ Set any of these to `off` and reload:
 | `ALERT_PUSH_NUDGE` | Turn on alerts |
 | `ALERT_RULES` | Quiet hours, cap, bundling, fallback |
 | `ALERT_SCHEDULER` | Time-based worker |
+| `ALERT_PRE_RACE` | 10-minute personal alert for a followed or tracked horse. Default off until set to `on`. |
+| `ALERT_PRE_RACE_BROADCAST` | Community discovery alert when a followed horse races in about 10 minutes. Default off until set to `on`. At most 3 per member per day. |
 
 ## Apply
 

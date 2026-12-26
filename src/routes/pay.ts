@@ -7,8 +7,8 @@ import { BillingError, rpc, sendBillingError } from "../lib/billing/errors";
 import { canPayOnline, checkPayment, payInvoice, savedMethod, startGuestBankPayment, type InvoiceJson } from "../lib/billing/engine";
 import { guestAchOn } from "../lib/features";
 import { paymentProvider } from "../lib/billing/provider";
-import { platformFeeConfig, quoteBarnPayment } from "../lib/billing/platformFee";
-import { cardSurchargeReady, passCardFeesFor } from "../lib/billing/engine";
+import { platformFeeConfig } from "../lib/billing/platformFee";
+import { feeRequestMeta, inspectQuoteMethod, quoteInvoiceFee, requireFeeAcceptance, storeFeeAcceptance } from "../lib/billing/feeAcceptance";
 import { stripeReadiness } from "../lib/billing/stripeReadiness";
 import * as input from "../lib/billing/input";
 
@@ -25,6 +25,25 @@ const router = Router();
 router.use(optionalAuth);
 
 const viewLimit = authLimit("billing-link-view", 120, 10 * 60_000);
+let processorAnswer: { at: number; body: { processor: unknown; readiness: unknown } } | null = null;
+const PROCESSOR_TTL_MS = 60_000;
+
+function processorBody() {
+  if (processorAnswer && Date.now() - processorAnswer.at < PROCESSOR_TTL_MS) return processorAnswer.body;
+  const body = { processor: paymentProvider().publicConfig(), readiness: stripeReadiness() };
+  processorAnswer = { at: Date.now(), body };
+  return body;
+}
+
+/** Public processor config. Mounted on the app before the pay router so this read skips optionalAuth. */
+export const payProcessor = [
+  viewLimit,
+  asyncRoute(async (_req: Request, res: Response) => {
+    res.setHeader("Cache-Control", "public, max-age=60, stale-while-revalidate=300");
+    res.json(processorBody());
+  }),
+] as const;
+
 // 12 tries per address per 10 minutes (BILLING_LINK_PAY_LIMIT changes it, e.g. for tests).
 const payLimitIp = authLimit("billing-link-pay", () => Number(process.env.BILLING_LINK_PAY_LIMIT ?? 12), 10 * 60_000);
 const payLimitLink = authLimit("billing-link-pay-token", 8, 10 * 60_000, (req) => (typeof req.params.token === "string" ? req.params.token.slice(0, 64) : null));
@@ -46,17 +65,6 @@ const handle =
       sendBillingError(res, error);
     }
   });
-
-// What the browser may know about the payment processor (which card fields to show, its publishable key).
-// Public on purpose: a pay link works without an account. Never a secret.
-router.get(
-  "/processor",
-  viewLimit,
-  asyncRoute(async (_req, res) => {
-    res.setHeader("Cache-Control", "no-store");
-    res.json({ processor: paymentProvider().publicConfig(), readiness: stripeReadiness() });
-  }),
-);
 
 router.get(
   "/:token",
@@ -91,34 +99,23 @@ router.post(
     const invoice = await rpc<InvoiceJson | null>(supabase, "billing_by_token", { p_token: token(req) });
     if (!invoice) throw new BillingError(404, "link_not_found", "This pay link isn't valid or is no longer active.");
     const b = req.body ?? {};
-    const provider = paymentProvider();
-    let funding: string | null = null;
-    let billingState: string | null = null;
-    let channel: "card" | "bank" = b.type === "bank" ? "bank" : "card";
-    if (typeof b.paymentMethod === "string" && b.paymentMethod.length <= 200) {
-      const details = provider.inspectMethod ? await provider.inspectMethod(b.paymentMethod) : await provider.describe({ token: b.paymentMethod, type: channel });
-      if (!details) throw new BillingError(400, "invalid_method", "This card or bank account can't be used. Check the details and try again.");
-      channel = details.type === "bank" ? "bank" : "card";
-      funding = details.funding ?? null;
-      billingState = details.billingState ?? null;
-    }
-    const ready = await cardSurchargeReady();
-    const quote = quoteBarnPayment({
-      invoiceCents: invoice.due,
-      channel,
-      funding,
-      billingState,
-      passCardFees: ready && (await passCardFeesFor(invoice.stableId)),
+    const user = signedIn(req);
+    const facts = await inspectQuoteMethod({
+      userId: user?.id ?? null,
+      methodId: b.methodId,
+      paymentMethod: b.paymentMethod,
+      token: b.token,
+      type: b.type,
     });
-    res.json({
-      label: "Card processing fee",
-      invoiceCents: quote.invoiceCents,
-      cardFeeCents: quote.cardFeeCents,
-      totalCents: quote.totalCents,
-      surchargeApplied: quote.surchargeApplied,
-      funding: quote.funding,
-      collecting: ready,
-    });
+    res.json(await quoteInvoiceFee({
+      invoiceId: invoice.id,
+      due: invoice.due,
+      stableId: invoice.stableId,
+      issuer: invoice.issuer,
+      channel: facts.channel,
+      funding: facts.funding,
+      billingState: facts.billingState,
+    }));
   }),
 );
 
@@ -145,7 +142,34 @@ router.post(
       channel = type;
       method = { kind: "token", token: b.token, type };
     }
+    const facts = await inspectQuoteMethod({
+      userId: user?.id ?? null,
+      methodId: b.methodId,
+      paymentMethod: b.token,
+      token: b.token,
+      type: channel,
+    });
+    const quote = await requireFeeAcceptance({
+      invoiceId: invoice.id,
+      due: invoice.due,
+      stableId: invoice.stableId,
+      issuer: invoice.issuer,
+      channel,
+      funding: facts.funding,
+      billingState: facts.billingState,
+      body: b,
+    });
     const result = await payInvoice({ invoiceId: invoice.id, payerId: user?.id ?? null, actorId: user?.id ?? null, channel, method, key: input.key(b.key) });
+    const meta = feeRequestMeta(req);
+    await storeFeeAcceptance({
+      paymentId: result.payment.id,
+      userId: user?.id ?? null,
+      stableId: invoice.stableId,
+      quote,
+      last4: facts.last4,
+      ip: meta.ip,
+      userAgent: meta.userAgent,
+    });
     // Signed in and paying it: the bill is now also listed in your own Billing page.
     if (user && result.payment.status !== "failed")
       await supabase.from("billing_invoices").update({ account_id: user.id }).eq("id", invoice.id).is("account_id", null);

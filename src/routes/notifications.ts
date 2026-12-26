@@ -41,12 +41,19 @@ async function categoriesFor(userId: string) {
 router.get(
   "/settings",
   asyncRoute(async (req, res) => {
-    const [settings, categories] = await Promise.all([
-      supabase.rpc("notification_settings_get", { p_user: me(req).id }),
-      categoriesFor(me(req).id),
-    ]);
-    if (settings.error) return unavailable(res);
-    res.json({ settings: settings.data, categories, push: pushInfo() });
+    const id = me(req).id;
+    try {
+      res.json(await rememberUser(id, "notification-settings", async () => {
+        const [settings, categories] = await Promise.all([
+          supabase.rpc("notification_settings_get", { p_user: id }),
+          categoriesFor(id),
+        ]);
+        if (settings.error) throw new Error("notification_settings_unavailable");
+        return { settings: settings.data, categories, push: pushInfo() };
+      }));
+    } catch {
+      unavailable(res);
+    }
   }),
 );
 

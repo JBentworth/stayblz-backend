@@ -5,8 +5,9 @@
  * final with finishing positions, upcoming ones pending with their entries.
  *
  * Cost: a full build is ≈ 66 meeting lists + ≈ 430 meeting results ≈ 500 FormFav calls; a refresh only re-reads days
- * that aren't final yet (at most the last 3 days) plus yesterday … +2 (≈ 60 calls). Refreshes run 30 s after boot and every 30 min while the
- * server is awake (Render's free plan sleeps). Finished days older than yesterday are saved once to R2
+ * that aren't final yet (at most the last 3 days) plus yesterday … +2 (≈ 60 calls). Full refreshes start as soon as
+ * the server is awake, then every 30 min. Today's and yesterday's still-open cards, plus any recent unfinished
+ * day, are re-read every 3 minutes so finish alerts are not stuck behind a stale `/results/meeting` copy. Finished days older than yesterday are saved once to R2
  * (stayblz/formfav/days/<code>/<date>.json, never overwritten) and read back on the next boot instead of calling
  * FormFav — only in production or with FORMFAV_INDEX_PERSIST=on, so local development doesn't write to the shared
  * bucket. FORMFAV_INDEX=off stops the automatic refreshes.
@@ -14,16 +15,19 @@
 import { FormFavError, bool, fetchJson, formFavFailure, formFavKey, formFavMark, list, num, str } from "./formFav";
 import { catalogIndexDay, savedReadsEnabled } from "./formFavSaved";
 import { moneyAmount, presentRaceMoney, purseFromFormFav, resolveClaiming } from "./raceMoney";
+import { sexRestrictionOf, type SexRestriction } from "./sexRestriction";
 import { personGroup, richerPersonName } from "./personName";
 import { r2Storage, StorageError } from "./r2Storage";
+import { runAsBackground } from "./dbGate";
 
 const TZ = "America/New_York";
 const BACK_DAYS = 29;
 const AHEAD_DAYS = 2;
 const SETTLE_DAYS = 3;
-const PARALLEL = 4;
+const PARALLEL = 2;
 const EVERY_MS = 30 * 60_000;
-const FIRST_RUN_MS = 30_000;
+export const RACE_DAY_POLL_MS = 3 * 60_000;
+const FIRST_RUN_MS = 0;
 export const INDEX_CODES = ["gallops", "harness"] as const;
 export type IndexCode = (typeof INDEX_CODES)[number];
 const COUNTRIES = new Set(["us", "ca"]);
@@ -64,6 +68,7 @@ export interface Race {
   claimingPrice?: number | null;
   claimingPriceMin?: number | null;
   claimingPriceMax?: number | null;
+  sexRestriction?: SexRestriction | null;
 }
 export interface Meeting {
   track: string | null;
@@ -150,6 +155,8 @@ export function resetIndex(now?: () => Date) {
 
 const nyDate = (d: Date) => new Intl.DateTimeFormat("en-CA", { timeZone: TZ, year: "numeric", month: "2-digit", day: "2-digit" }).format(d);
 const shift = (iso: string, n: number) => new Date(Date.parse(`${iso}T12:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
+/** Let dashboard reads run while a refresh parses cards or rebuilds the A–Z lists. */
+const yieldLoop = () => new Promise<void>((resolve) => setImmediate(resolve));
 function span() {
   const today = nyDate(clock());
   return { today, from: shift(today, -BACK_DAYS), to: shift(today, AHEAD_DAYS) };
@@ -246,6 +253,7 @@ function toRace(r: any, facts: ListingFacts, country: string): Race {
     startTime: str(r?.startTime),
     status: str(r?.resultStatus),
     abandoned: bool(r?.abandoned),
+    sexRestriction: sexRestrictionOf({ ...r, raceClass, name }),
     ...fields,
     runners: raw.map((p, index) => ({
       name: p.name,
@@ -312,15 +320,18 @@ async function readDay(date: string, code: IndexCode, count: () => void): Promis
     const meeting = toMeeting(m, body);
     if (!meeting.races.length || !meeting.races.every(raceDone)) complete = complete && bool(m.abandoned);
     meetings.push(meeting);
+    await yieldLoop();
   }
   // Today and later can still change even when every race shows final. Some races never show final in FormFav
   // (a race taken off the card, a result that never arrives): days older than SETTLE_DAYS count as finished anyway,
-  // so refreshes don't keep re-reading them.
+  // so refreshes don't keep re-reading them. A day with 0 races is not closed while that window is still open.
   const { today } = span();
   if (date >= today) complete = false;
+  const emptyOpen = meetings.some((meeting) => !meeting.races.length);
+  if (emptyOpen && date >= shift(today, -SETTLE_DAYS)) complete = false;
   const mark = formFavMark("/form/meetings", { date, race_code: code, timezone: TZ });
   const saved = mark?.savedAt ? { fromSaved: true, savedAt: mark.savedAt } : { fromSaved: false, savedAt: null };
-  if (date < shift(today, -SETTLE_DAYS)) return { v: 1, date, code, complete: true, money: true, meetings: meetings.map(settleMeeting), ...saved };
+  if (date < shift(today, -SETTLE_DAYS) && !emptyOpen) return { v: 1, date, code, complete: true, money: true, meetings: meetings.map(settleMeeting), ...saved };
   return { v: 1, date, code, complete, money: true, meetings, ...saved };
 }
 
@@ -354,6 +365,8 @@ export function parseSaved(body: string, date: string, code: IndexCode): Day | n
           claimingPrice: money ? moneyAmount(r?.claimingPrice) : null,
           claimingPriceMin: money ? moneyAmount(r?.claimingPriceMin) : null,
           claimingPriceMax: money ? moneyAmount(r?.claimingPriceMax) : null,
+          conditions: str(r?.conditions),
+          sexRestriction: sexRestrictionOf(r),
           runners: list(r?.runners, 40)
             .map((p) => ({
               name: str(p?.name) ?? "",
@@ -419,7 +432,7 @@ function mergeMoney(saved: Day, live: Day): Day {
 export function refreshIndex(): Promise<void> {
   if (running) return running;
   refreshStartedAt = clock().getTime();
-  running = (async () => {
+  running = runAsBackground(async () => {
     const run = { startedAt: clock().toISOString(), finishedAt: null as string | null, calls: 0, daysRead: 0, daysLoaded: 0, failed: 0 };
     lastRun = run;
     const all = windowDays();
@@ -429,6 +442,19 @@ export function refreshIndex(): Promise<void> {
     const jobs = all.flatMap((date) => INDEX_CODES.map((code) => ({ date, code })));
     const saved = store();
     let next = 0;
+    let sinceRebuild = 0;
+    let rebuildingLists = false;
+    const firstBuild = !everRefreshed;
+    const rebuildIfDue = async () => {
+      if (!firstBuild || rebuildingLists || sinceRebuild < 4) return;
+      sinceRebuild = 0;
+      rebuildingLists = true;
+      try {
+        await rebuild();
+      } finally {
+        rebuildingLists = false;
+      }
+    };
     await Promise.all(
       Array.from({ length: PARALLEL }, async () => {
         while (next < jobs.length) {
@@ -458,7 +484,9 @@ export function refreshIndex(): Promise<void> {
             if (day) {
               days.set(key, day);
               run.daysLoaded++;
-              rebuild();
+              sinceRebuild++;
+              await rebuildIfDue();
+              await yieldLoop();
               continue;
             }
           }
@@ -477,7 +505,9 @@ export function refreshIndex(): Promise<void> {
               }
             }
           }
-          rebuild();
+          sinceRebuild++;
+          await rebuildIfDue();
+          await yieldLoop();
         }
       }),
     );
@@ -485,7 +515,7 @@ export function refreshIndex(): Promise<void> {
     everRefreshed = true;
     updatedAt = clock().toISOString();
     run.finishedAt = updatedAt;
-    rebuild();
+    await rebuild();
     for (const fn of [...listeners]) {
       try {
         fn();
@@ -493,7 +523,72 @@ export function refreshIndex(): Promise<void> {
         // a listener's problem never fails the refresh
       }
     }
-  })().catch(() => {
+  }).catch(() => {
+    loadError = "Race data couldn't be loaded.";
+    everRefreshed = true;
+    updatedAt = clock().toISOString();
+    if (lastRun && !lastRun.finishedAt) lastRun.finishedAt = updatedAt;
+  }).finally(() => {
+    running = null;
+  });
+  return running;
+}
+
+/** Today, yesterday, and any still-open day in the settle window. Bounded so race-day polling stays cheap. */
+export function raceDayPollJobs(): Array<{ date: string; code: IndexCode }> {
+  const { today } = span();
+  const yesterday = shift(today, -1);
+  const oldest = shift(today, -SETTLE_DAYS);
+  const dates = new Set<string>([yesterday, today]);
+  for (const day of days.values()) {
+    if (day.date >= oldest && day.date <= today && !day.complete) dates.add(day.date);
+  }
+  return [...dates].sort().flatMap((date) => INDEX_CODES.map((code) => ({ date, code })));
+}
+
+/**
+ * Re-reads only active race-day and recent unfinished cards. Shares the full-refresh lock so the
+ * 3-minute poll never overlaps a 30-minute window rebuild.
+ */
+export function refreshRaceDay(): Promise<void> {
+  if (running) return running;
+  refreshStartedAt = clock().getTime();
+  running = runAsBackground(async () => {
+    const run = { startedAt: clock().toISOString(), finishedAt: null as string | null, calls: 0, daysRead: 0, daysLoaded: 0, failed: 0 };
+    lastRun = run;
+    const jobs = raceDayPollJobs();
+    const saved = store();
+    let next = 0;
+    await Promise.all(
+      Array.from({ length: PARALLEL }, async () => {
+        while (next < jobs.length) {
+          const { date, code } = jobs[next++];
+          const key = `${code}/${date}`;
+          try {
+            const day = await readDay(date, code, () => run.calls++);
+            days.set(key, day);
+            run.daysRead++;
+            const yesterday = shift(span().today, -1);
+            if (saved && day.complete && date < yesterday) await saved.put(key, JSON.stringify(day)).catch(() => undefined);
+          } catch {
+            run.failed++;
+          }
+          await yieldLoop();
+        }
+      }),
+    );
+    everRefreshed = true;
+    updatedAt = clock().toISOString();
+    run.finishedAt = updatedAt;
+    await rebuild();
+    for (const fn of [...listeners]) {
+      try {
+        fn();
+      } catch {
+        // a listener's problem never fails the refresh
+      }
+    }
+  }).catch(() => {
     loadError = "Race data couldn't be loaded.";
     everRefreshed = true;
     updatedAt = clock().toISOString();
@@ -525,9 +620,16 @@ export function startFormFavIndex(): boolean {
   if (process.env.FORMFAV_INDEX?.trim().toLowerCase() === "off") return false;
   if (!formFavKey() && !savedReadsEnabled()) return false;
   scheduleOn = true;
-  const tick = () => void refreshIndex().catch(() => undefined);
-  setTimeout(tick, FIRST_RUN_MS).unref();
+  const tick = () => {
+    void import("./bootQueue.js")
+      .then(({ enqueueWarmJob }) => enqueueWarmJob("formfav-index", () => refreshIndex().then(() => undefined)))
+      .catch(() => undefined);
+  };
+  const raceDayTick = () => void refreshRaceDay().catch(() => undefined);
+  if (FIRST_RUN_MS <= 0) tick();
+  else setTimeout(tick, FIRST_RUN_MS).unref();
   setInterval(tick, EVERY_MS).unref();
+  setInterval(raceDayTick, RACE_DAY_POLL_MS).unref();
   return true;
 }
 
@@ -624,7 +726,7 @@ export function placeholderPerson(name: string | null | undefined) {
 const isRide = (s: Start) => !s.scratched && s.status === "final";
 const isUpcoming = (s: Start, today: string) => !s.scratched && s.status !== "final" && s.status !== "abandoned" && s.date >= today;
 
-function rebuild() {
+async function rebuild() {
   const horseByKey = new Map<string, HorseEntry>();
   const people = new Map<string, PersonEntry>();
   const { today } = span();
@@ -652,7 +754,7 @@ function rebuild() {
       if (!b.last || s.date > b.last) b.last = s.date;
     } else if (isUpcoming(s, today)) b.upcoming++;
   };
-  for (const day of days.values())
+  for (const day of days.values()) {
     for (const m of day.meetings)
       for (const r of m.races) {
         const fieldSize = r.runners.filter((x) => !x.scratched).length || null;
@@ -691,12 +793,23 @@ function rebuild() {
           }
         }
       }
+    await yieldLoop();
+  }
   const byTime = (a: Start, b: Start) => (b.date + (b.startTime ?? "")).localeCompare(a.date + (a.startTime ?? ""));
-  for (const h of horseByKey.values()) h.starts.sort(byTime);
+  let sorted = 0;
+  for (const h of horseByKey.values()) {
+    h.starts.sort(byTime);
+    if (++sorted % 400 === 0) await yieldLoop();
+  }
+  await yieldLoop();
   const horses = [...horseByKey.values()].sort((a, b) => collator.compare(a.name, b.name) || a.code.localeCompare(b.code));
+  await yieldLoop();
   const sortPeople = (kind: "jockey" | "trainer") =>
     [...people.values()].filter((p) => p.kind === kind).sort((a, b) => collator.compare(a.sortKey, b.sortKey) || collator.compare(a.name, b.name));
-  derived = { horses, horseByKey, jockeys: sortPeople("jockey"), trainers: sortPeople("trainer") };
+  const jockeys = sortPeople("jockey");
+  await yieldLoop();
+  const trainers = sortPeople("trainer");
+  derived = { horses, horseByKey, jockeys, trainers };
 }
 
 // ── queries ──────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -937,6 +1050,7 @@ export interface OverviewRace {
   claimingPrice: number | null;
   claimingPriceMin: number | null;
   claimingPriceMax: number | null;
+  sexRestriction: SexRestriction | null;
 }
 export interface OverviewResult extends OverviewRace {
   placings: { position: number; name: string; jockey: string | null; trainer: string | null; claimingPrice: number | null }[];
@@ -1001,6 +1115,7 @@ export function overview(q: OverviewQuery) {
           claimingPrice: r.claimingPrice ?? null,
           claimingPriceMin: r.claimingPriceMin ?? null,
           claimingPriceMax: r.claimingPriceMax ?? null,
+          sexRestriction: r.sexRestriction ?? sexRestrictionOf(r),
         };
         if (ahead) {
           const at = r.startTime ? Date.parse(r.startTime) : NaN;

@@ -16,12 +16,15 @@
     "qh:index": "npm run build && node scripts/qh-catalog-index.cjs",
     "qh:spotcheck": "npm run build && node scripts/qh-catalog-spotcheck.cjs",
     "stallions:sync": "npm run build && node scripts/stallion-directory-sync.cjs",
+    "stallions:fees": "npm run build && node scripts/stallion-fee-reverify.cjs",
     "dev": "tsx watch src/index.ts",
     "build": "tsc",
+    "typecheck": "tsc --noEmit",
     "start": "node dist/index.js",
     "post-update": "npm run build && node scripts/post-update.cjs",
     "r2:check": "npm run build && node scripts/r2-check.cjs",
-    "push:keys": "node scripts/push-keys.cjs"
+    "push:keys": "node scripts/push-keys.cjs",
+    "challenge:seed": "node scripts/challenge-seed.cjs"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.12.0",
@@ -46,6 +49,7 @@
     "@types/express": "^4.17.25",
     "@types/node": "^22.20.5",
     "@types/web-push": "^3.6.4",
+    "js-yaml": "^5.6.1",
     "tsx": "^4.19.2",
     "typescript": "^5.7.2"
   }

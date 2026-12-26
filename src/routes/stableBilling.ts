@@ -8,13 +8,25 @@ import { BillingError, rpc, sendBillingError } from "../lib/billing/errors";
 import { paymentProvider } from "../lib/billing/provider";
 import { billingErrorFromStripeSetup, logStripeSetupFailure } from "../lib/billing/stripeSetupError";
 import { payInvoice, payout, refundPayment, withFeeFields, type InvoiceJson } from "../lib/billing/engine";
+import { MERCHANT_TERMS_VERSION, recordUserBillingConsent, revokeUserBillingConsent } from "../lib/billing/consents";
+import { feeRequestMeta, inspectQuoteMethod, quoteInvoiceFee, requireFeeAcceptance, storeFeeAcceptance } from "../lib/billing/feeAcceptance";
+import { consentRequestMeta } from "../lib/paidFeatures";
 import { siteOrigin } from "../lib/site";
 import { billingPushSaved } from "../lib/billing/alerts";
 import * as input from "../lib/billing/input";
 import collectionsRoutes from "./collections";
+import barnAssistantRoutes from "./barnAssistant";
+import quickbooksImportRoutes from "./quickbooksImport";
+import barnDayRateRoutes from "./barnDayRates";
+import barnPassThroughRoutes from "./barnPassThrough";
+import barnLateFeeRoutes from "./barnLateFees";
+import barnStatementRoutes from "./barnStatements";
 import smsBillingRoutes from "./smsBilling";
 import { createClientInvite, decorateClients, type InviteChannel } from "../lib/clientInvites";
 import { sanitizeStatementName, statementNameProblem } from "../lib/billing/statementName";
+import { merchantRefreshAnswer, merchantStatusFresh, refreshMerchantFromProcessor, refreshMerchantIfStale } from "../lib/billing/merchantRefresh";
+import { forgetUserKey, rememberUser } from "../lib/userCache";
+import { withDatabaseDeadline } from "../lib/dbGate";
 import { deliverInvoiceEmail } from "../lib/invoiceEmail";
 import { textInvoice, SmsError } from "../lib/smsDelivery";
 
@@ -48,6 +60,12 @@ router.use((req, res, next) => {
   next();
 });
 router.use("/collections", collectionsRoutes);
+router.use("/assistant", barnAssistantRoutes);
+router.use("/quickbooks", quickbooksImportRoutes);
+router.use("/day-rates", barnDayRateRoutes);
+router.use("/pass-through", barnPassThroughRoutes);
+router.use("/late-fees", barnLateFeeRoutes);
+router.use("/statements", barnStatementRoutes);
 router.use(smsBillingRoutes);
 const ownerOnly = (req: Request, res: Response, next: NextFunction) => {
   if (st(req).role !== "owner") {
@@ -94,19 +112,36 @@ async function stableName(stableId: string) {
 router.get(
   "/setup",
   handle(async (req, res) => {
-    const { data, error } = await supabase.from("billing_merchants").select("*").eq("stable_id", st(req).id).maybeSingle();
-    if (error) throw error;
-    const name = await stableName(st(req).id);
-    // The processor's ids stay on the server.
-    const merchant = data ? (({ payout_ref: _hidden, account_ref: _account, ...rest }) => rest)(data as Record<string, unknown>) : null;
-    const p = paymentProvider();
-    res.json({
-      merchant,
-      suggested: { legalName: name, statementName: sanitizeStatementName(name).slice(0, 22), invoicePrefix: input.prefixFrom(name) },
-      processor: p.publicConfig(),
-      // Set up with another processor or mode (e.g. before billing went live): it must be set up again.
-      needsNewSetup: !!data && (data.provider !== p.name || data.test !== !p.live),
-    });
+    const started = Date.now();
+    const stableId = st(req).id;
+    const body = await rememberUser(me(req).id, `billing-setup:${stableId}`, () =>
+      withDatabaseDeadline(2_500, async () => {
+        const [merchantRead, name] = await Promise.all([
+          supabase.from("billing_merchants").select("*").eq("stable_id", stableId).maybeSingle(),
+          stableName(stableId),
+        ]);
+        if (merchantRead.error) throw merchantRead.error;
+        const data = merchantRead.data;
+        refreshMerchantIfStale(data);
+        // The processor's ids stay on the server.
+        const merchant = data
+          ? (({ payout_ref: _hidden, account_ref: _account, ...rest }) => ({
+              ...rest,
+              passCardFees: typeof rest.pass_card_fees === "boolean" ? rest.pass_card_fees : true,
+            }))(data as Record<string, unknown>)
+          : null;
+        const p = paymentProvider();
+        return {
+          merchant,
+          suggested: { legalName: name, statementName: sanitizeStatementName(name).slice(0, 22), invoicePrefix: input.prefixFrom(name) },
+          processor: p.publicConfig(),
+          // Set up with another processor or mode (e.g. before billing went live): it must be set up again.
+          needsNewSetup: !!data && (data.provider !== p.name || data.test !== !p.live),
+        };
+      }),
+    );
+    res.set("Server-Timing", `billing-setup;dur=${Date.now() - started}`);
+    res.json(body);
   }),
 );
 
@@ -116,7 +151,10 @@ router.put(
   handle(async (req, res) => {
     const b = req.body ?? {};
     const provider = paymentProvider();
-    const { data: current } = await supabase.from("billing_merchants").select("stable_id,payout,payout_ref,account_ref,provider,test").eq("stable_id", st(req).id).maybeSingle();
+    const currentRead = await supabase.from("billing_merchants").select("stable_id,payout,payout_ref,account_ref,provider,test,pass_card_fees").eq("stable_id", st(req).id).maybeSingle();
+    const current = currentRead.error
+      ? (await supabase.from("billing_merchants").select("stable_id,payout,payout_ref,account_ref,provider,test").eq("stable_id", st(req).id).maybeSingle()).data
+      : currentRead.data;
     if (!current && b.acceptTerms !== true)
       throw new BillingError(400, "terms_required", "Agree to the Stayblz payments terms to start taking payments.");
     const businessType = b.businessType === "company" ? "company" : b.businessType === "individual" ? "individual" : null;
@@ -139,6 +177,9 @@ router.put(
     const acceptBank = input.bool(b.acceptBank, true);
     if (!acceptCard && !acceptBank) throw new BillingError(400, "invalid_input", "Accept cards, bank transfers, or both.");
     const now = new Date().toISOString();
+    const meta = consentRequestMeta(req);
+    const previousPass = typeof (current as unknown as { pass_card_fees?: boolean } | null)?.pass_card_fees === "boolean" ? (current as unknown as { pass_card_fees: boolean }).pass_card_fees : true;
+    const passCardFees = typeof b.passCardFees === "boolean" ? b.passCardFees : previousPass;
     const row = {
       stable_id: st(req).id,
       legal_name: input.text(b.legalName, 120, { required: true, label: "Business name" }),
@@ -151,6 +192,7 @@ router.put(
       default_memo: input.text(b.defaultMemo, 1000, { label: "Invoice note" }),
       accept_card: acceptCard,
       accept_bank: acceptBank,
+      pass_card_fees: passCardFees,
       payout,
       payout_ref: payoutRef,
       updated_at: now,
@@ -171,8 +213,75 @@ router.put(
     };
     const saved = current
       ? await supabase.from("billing_merchants").update(pending).eq("stable_id", st(req).id)
-      : await supabase.from("billing_merchants").insert({ ...pending, terms_accepted_at: now, terms_accepted_by: me(req).id });
-    if (saved.error) throw saved.error;
+      : await supabase.from("billing_merchants").insert({
+          ...pending,
+          terms_accepted_at: now,
+          terms_accepted_by: me(req).id,
+          terms_version: MERCHANT_TERMS_VERSION,
+          terms_accepted_ip: meta.ip && meta.ip !== "unknown" ? meta.ip.slice(0, 80) : null,
+          terms_accepted_user_agent: meta.userAgent,
+        });
+    if (saved.error) {
+      if (/pass_card_fees|terms_version|schema cache|does not exist/i.test(String(saved.error.message ?? ""))) {
+        const { pass_card_fees: _pass, ...withoutNew } = pending as Record<string, unknown>;
+        const retry = current
+          ? await supabase.from("billing_merchants").update(withoutNew).eq("stable_id", st(req).id)
+          : await supabase.from("billing_merchants").insert({ ...withoutNew, terms_accepted_at: now, terms_accepted_by: me(req).id });
+        if (retry.error) throw retry.error;
+      } else throw saved.error;
+    }
+    if (!current || b.acceptTerms === true) {
+      if (current) {
+        await supabase
+          .from("billing_merchants")
+          .update({
+            terms_accepted_at: now,
+            terms_accepted_by: me(req).id,
+            terms_version: MERCHANT_TERMS_VERSION,
+            terms_accepted_ip: meta.ip && meta.ip !== "unknown" ? meta.ip.slice(0, 80) : null,
+            terms_accepted_user_agent: meta.userAgent,
+          })
+          .eq("stable_id", st(req).id);
+      }
+      await recordUserBillingConsent({
+        userId: me(req).id,
+        stableId: st(req).id,
+        consentKind: "merchant_terms",
+        termsVersion: MERCHANT_TERMS_VERSION,
+        disclosureSummary: "Stayblz payments terms accepted for this barn.",
+        ip: meta.ip,
+        userAgent: meta.userAgent,
+      });
+    }
+    if (previousPass !== passCardFees) {
+      await rpc(supabase, "billing_event", {
+        p_actor: me(req).id,
+        p_account: null,
+        p_stable: st(req).id,
+        p_invoice: null,
+        p_payment: null,
+        p_event: "merchant.pass_card_fees",
+        p_detail: { passCardFees, previous: previousPass, actor: me(req).id, ip: meta.ip },
+      }).catch(() => undefined);
+      if (passCardFees) {
+        await recordUserBillingConsent({
+          userId: me(req).id,
+          stableId: st(req).id,
+          consentKind: "pass_card_fees",
+          termsVersion: MERCHANT_TERMS_VERSION,
+          disclosureSummary: "Pass credit-card processing fees to clients.",
+          ip: meta.ip,
+          userAgent: meta.userAgent,
+        });
+      } else {
+        await revokeUserBillingConsent({
+          userId: me(req).id,
+          consentKind: "pass_card_fees",
+          stableId: st(req).id,
+          revokedBy: me(req).id,
+        });
+      }
+    }
     // The stable's account at the processor: made once per processor and mode (again after billing goes live).
     let account: { account_ref: string; charges_enabled: boolean; payouts_enabled: boolean; requirements: string[]; status: string; provider: string; test: boolean } | null = null;
     if (!sameProcessor || !current?.account_ref) {
@@ -209,6 +318,7 @@ router.put(
       p_event: current ? "merchant.updated" : "merchant.created",
       p_detail: {},
     });
+    forgetUserKey(me(req).id, `billing-setup:${st(req).id}`);
     res.json({ ok: true });
   }),
 );
@@ -275,24 +385,37 @@ router.post(
   "/setup/refresh",
   takeLimit,
   handle(async (req, res) => {
-    const provider = paymentProvider();
-    const m = { account_ref: await merchantAccount(st(req).id, { create: false }) };
-    let state;
-    try {
-      state = await provider.merchantStatus(m.account_ref as string);
-    } catch (error) {
-      logStripeSetupFailure("merchantStatus", error);
-      throw billingErrorFromStripeSetup(error);
+    const started = Date.now();
+    const stableId = st(req).id;
+    const { data: row, error } = await supabase
+      .from("billing_merchants")
+      .select("stable_id,account_ref,provider,test,status,charges_enabled,payouts_enabled,status_checked_at")
+      .eq("stable_id", stableId)
+      .maybeSingle();
+    if (error) throw error;
+    const accountRef = await merchantAccount(stableId, { create: false });
+    // A recent processor check is already on the merchant row. Serve that instead of another live Stripe round trip.
+    if (row && merchantStatusFresh(row.status_checked_at) && row.account_ref === accountRef) {
+      res.set("Server-Timing", `billing-setup-refresh;dur=${Date.now() - started}`);
+      res.json(merchantRefreshAnswer(row));
+      return;
     }
-    const r = await rpc(supabase, "billing_merchant_status", {
-      p_provider: provider.name,
-      p_account_ref: m.account_ref,
-      p_charges: state.chargesEnabled,
-      p_payouts: state.payoutsEnabled,
-      p_requirements: state.requirements.slice(0, 20),
-      p_payout: state.payout,
-    });
-    res.json(r);
+    try {
+      const r = await refreshMerchantFromProcessor(accountRef);
+      forgetUserKey(me(req).id, `billing-setup:${stableId}`);
+      res.set("Server-Timing", `billing-setup-refresh;dur=${Date.now() - started}`);
+      res.json(r);
+    } catch (error) {
+      // A bounded timeout must not hide a barn that already has a saved Connect state.
+      const unavailable = error instanceof BillingError && error.code === "billing_unavailable";
+      if (row?.status && unavailable) {
+        logStripeSetupFailure("merchantStatus", error);
+        res.set("Server-Timing", `billing-setup-refresh;dur=${Date.now() - started}`);
+        res.json(merchantRefreshAnswer(row));
+        return;
+      }
+      throw error;
+    }
   }),
 );
 
@@ -329,9 +452,12 @@ router.get(
   handle(async (req, res) => {
     let q = supabase.from("billing_clients").select(CLIENT_COLUMNS).eq("stable_id", st(req).id);
     if (req.query.archived !== "1") q = q.eq("archived", false);
-    const { data, error } = await q.order("name").limit(1000);
+    // SB-079: the client rows and the open invoices they owe on do not depend on each other.
+    const [{ data, error }, { data: open }] = await Promise.all([
+      q.order("name").limit(1000),
+      supabase.from("billing_invoices").select("client_id,total_cents,amount_paid_cents,due_on").eq("stable_id", st(req).id).eq("status", "open"),
+    ]);
     if (error) throw error;
-    const { data: open } = await supabase.from("billing_invoices").select("client_id,total_cents,amount_paid_cents,due_on").eq("stable_id", st(req).id).eq("status", "open");
     const owed = new Map<string, { owed: number; overdue: number }>();
     const today = new Date().toISOString().slice(0, 10);
     for (const inv of open ?? []) {
@@ -361,16 +487,18 @@ router.get(
   handle(async (req, res) => {
     // The customer's page: who they are, their horses and shares, every invoice, totals, and charges waiting to be billed.
     const client = await ownClient(st(req).id, id(req));
-    const [{ data: shares }, invoices, { data: charges }] = await Promise.all([
+    // SB-079: the horse names and the Stayblz member/invite decoration used to run one after the other
+    // once the shares, invoices, and charges were back. Both now run beside those reads.
+    const [{ data: shares }, invoices, { data: charges }, horses, [shown]] = await Promise.all([
       supabase.from("billing_horse_owners").select("horse_id,share_bps").eq("client_id", client.id as string).eq("stable_id", st(req).id),
       rpc<InvoiceJson[]>(supabase, "billing_stable_invoices", { p_stable: st(req).id, p_status: null, p_client: client.id, p_limit: 200, p_before: null }),
       supabase.from("billing_charges").select(CHARGE_COLUMNS).eq("stable_id", st(req).id).eq("client_id", client.id as string).eq("status", "unbilled"),
+      horseNames(st(req).id),
+      decorateClients(st(req).id, [clientOut(client)]),
     ]);
-    const horses = await horseNames(st(req).id);
     const today = new Date().toISOString().slice(0, 10);
     const issued = invoices.filter((i) => i.status !== "draft" && i.status !== "void");
     const open = invoices.filter((i) => i.status === "open");
-    const [shown] = await decorateClients(st(req).id, [clientOut(client)]);
     res.json({
       client: shown,
       horses: (shares ?? []).map((s) => ({ horseId: s.horse_id, name: horses.get(s.horse_id) ?? "Horse", shareBps: s.share_bps })),
@@ -449,8 +577,10 @@ router.post(
 
 /* ---------- Horses and who pays for them ---------- */
 
-async function horseNames(stableId: string) {
-  const { data } = await supabase.from("member_horses").select("id,inventory").eq("stable_id", stableId).limit(2000);
+async function horseNames(stableId: string, onlyIds?: string[]) {
+  let q = supabase.from("member_horses").select("id,inventory").eq("stable_id", stableId);
+  if (onlyIds) q = q.in("id", onlyIds);
+  const { data } = await q.limit(2000);
   return new Map((data ?? []).map((h) => [h.id as string, String((h.inventory as { horseName?: string })?.horseName ?? "Horse")]));
 }
 
@@ -706,6 +836,30 @@ router.post(
   }),
 );
 
+router.post(
+  "/invoices/:id/quote",
+  takeLimit,
+  handle(async (req, res) => {
+    const invoice = await rpc<InvoiceJson | null>(supabase, "billing_stable_invoice", { p_stable: st(req).id, p_invoice: id(req) });
+    if (!invoice) throw new BillingError(404, "invoice_not_found", "That invoice wasn't found.");
+    const channel = req.body?.channel === "reader" ? "reader" : "keyed";
+    const facts = await inspectQuoteMethod({
+      paymentMethod: req.body?.paymentMethod,
+      token: req.body?.token,
+      type: req.body?.type ?? "card",
+    });
+    res.json(await quoteInvoiceFee({
+      invoiceId: invoice.id,
+      due: invoice.due,
+      stableId: invoice.stableId,
+      issuer: invoice.issuer,
+      channel,
+      funding: facts.funding,
+      billingState: facts.billingState,
+    }));
+  }),
+);
+
 // Take a payment for an invoice: a card typed in (phone), the card reader, or money received outside Stayblz.
 router.post(
   "/invoices/:id/payments",
@@ -725,7 +879,35 @@ router.post(
       if (typeof b.token !== "string") throw new BillingError(400, "invalid_method", "Enter the card.");
       method = { kind: "token" as const, token: b.token, type: "card" as const };
     }
+    let quote = { invoiceCents: invoice.due, cardFeeCents: 0, totalCents: invoice.due };
+    let last4: string | null = null;
+    if (channel !== "offline") {
+      const facts = await inspectQuoteMethod({ paymentMethod: b.token, token: b.token, type: "card" });
+      last4 = facts.last4;
+      quote = await requireFeeAcceptance({
+        invoiceId: invoice.id,
+        due: invoice.due,
+        stableId: invoice.stableId,
+        issuer: invoice.issuer,
+        channel,
+        funding: facts.funding,
+        billingState: facts.billingState,
+        body: b,
+      });
+    }
     const result = await payInvoice({ invoiceId: invoice.id, payerId: invoice.accountId, actorId: me(req).id, channel, method, key: input.key(b.key) });
+    if (channel !== "offline") {
+      const meta = feeRequestMeta(req);
+      await storeFeeAcceptance({
+        paymentId: result.payment.id,
+        userId: invoice.accountId,
+        stableId: invoice.stableId,
+        quote,
+        last4,
+        ip: meta.ip,
+        userAgent: meta.userAgent,
+      });
+    }
     if (result.payment.status === "failed")
       return res.status(402).json({ code: result.payment.failureCode, error: result.payment.failureMessage ?? "The payment didn't go through.", ...result });
     // Phone (keyed) and reader payments don't ask the card holder for a bank check; if a processor ever does, say so.
