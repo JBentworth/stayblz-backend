@@ -1,8 +1,14 @@
 # Foaling day-rate boarding and service billing
 
-Pre-merge `main` is `6e8e162`. Owners and managers can start Wyoming foaling board stays, bill unbilled days into Barn Office `billing_charges`, log one-off foaling services, and list those charges. Migration `migrations/202701010002_repro_boarding_stays.sql` is additive and is not applied by deploy. Pair: `migrations/202701010002_repro_boarding_stays.down.sql`. Until that file is applied, `/api/workspace/reproduction/foaling-billing` answers `503` `schema_pending`. pm2 stays fork mode, 1 instance.
+Pre-merge `main` is `50f1e4a`. Owners and managers can start Wyoming foaling board stays, bill unbilled days into Barn Office `billing_charges`, log one-off foaling services, and list those charges. Migration `migrations/202701010002_repro_boarding_stays.sql` is additive and is not applied by deploy. Pair: `migrations/202701010002_repro_boarding_stays.down.sql`. Until that file is applied, `/api/workspace/reproduction/foaling-billing` answers `503` `schema_pending`. pm2 stays fork mode, 1 instance.
 
-To roll this back, revert the squash-merge, or deploy `6e8e162`. If the migration was applied, run Actions → "Apply reproduction migration" with `direction=rollback` after the code is reverted, or run the boarding down file first. Rollback SHA: `6e8e162`.
+To roll this back, revert the squash-merge, or deploy `50f1e4a6bc04a5aeb6f62d79f1a4d6dc6f488e73`. If the migration was applied, run Actions → "Apply reproduction migration" with `direction=rollback` after the code is reverted, or run the boarding down file first. Rollback SHA: `50f1e4a6bc04a5aeb6f62d79f1a4d6dc6f488e73`.
+
+# Member profiles show Virtual Stable horses
+
+Pre-merge `main` is `6e8e16297e92ad25c17f269b1412be4d5584c8f6`. Unset horse privacy stays `members` (the signed-in public setting). Member profiles list personal `virtual_horses` with owned horses, deduped by link or normalized name, and the profile horse count matches that list. Explicit `private` still hides the list. No migration. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `6e8e16297e92ad25c17f269b1412be4d5584c8f6`. Rollback SHA: `6e8e16297e92ad25c17f269b1412be4d5584c8f6`.
 
 # Claim Game career comps after snapshot restore
 

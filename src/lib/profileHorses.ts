@@ -1,0 +1,259 @@
+/**
+ * Member-profile horses: owned horses plus personal Virtual Stable rows, shown when the
+ * member's inventory is visible. Virtual notes and other private fields stay off the card.
+ */
+import { horseNameKey } from "./claimValueProfile";
+import {
+  LIST_COLUMNS,
+  canSeeHorse,
+  canSeeMemberHorses,
+  horseView,
+  loadStats,
+  ownerContexts,
+  type OwnerContext,
+} from "./communityHorses";
+import { parentForDisplay } from "./parentage";
+import { supabase } from "./supabase";
+
+export const VIRTUAL_PROFILE_COLUMNS =
+  "id,user_id,source,community_horse_id,racing_horse_id,name,breed,sex,foaled_year,color,sire,dam,trainer,location,created_at,updated_at";
+
+type OwnerHorseRow = {
+  id: string;
+  owner_id: string;
+  name: string;
+  visibility: string;
+  created_at?: string;
+  [key: string]: unknown;
+};
+
+type VirtualHorseRow = {
+  id: string;
+  user_id: string;
+  source: string;
+  community_horse_id: string | null;
+  racing_horse_id: string | null;
+  name: string;
+  breed: string;
+  sex: string;
+  foaled_year: number | null;
+  color: string;
+  sire: string;
+  dam: string;
+  trainer: string;
+  location: string;
+  created_at: string;
+  updated_at: string;
+};
+
+const emptyStats = { starts: 0, wins: 0, places: 0, shows: 0, earnings_cents: 0, last_race: null };
+
+export function normalizedHorseName(name: unknown) {
+  return horseNameKey(String(name ?? ""));
+}
+
+function virtualCard(row: VirtualHorseRow, ownerId: string, mine: boolean, showEarnings: boolean) {
+  const name = String(row.name ?? "");
+  return {
+    id: row.id,
+    ownerId,
+    name,
+    breed: row.breed ?? "",
+    sex: row.sex ?? "",
+    foaledYear: row.foaled_year ?? null,
+    foaled_year: row.foaled_year ?? null,
+    color: row.color ?? "",
+    sire: parentForDisplay(name, row.sire),
+    dam: parentForDisplay(name, row.dam),
+    damSire: null,
+    status: "",
+    trainer: row.trainer ?? "",
+    location: row.location ?? "",
+    description: "",
+    coverImageId: null,
+    imageCount: 0,
+    stats: {
+      starts: 0,
+      wins: 0,
+      places: 0,
+      shows: 0,
+      earningsCents: showEarnings || mine ? 0 : null,
+      lastRace: null,
+    },
+    mine,
+    granted: false,
+    role: mine ? "lead" : null,
+    source: row.source || "virtual",
+    virtual: true,
+    virtualHorseId: row.id,
+    communityHorseId: row.community_horse_id,
+    racingHorseId: row.racing_horse_id,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function ownedKeys(horses: { id: string; name: string }[]) {
+  const ids = new Set(horses.map((horse) => horse.id));
+  const names = new Set(horses.map((horse) => normalizedHorseName(horse.name)).filter(Boolean));
+  return { ids, names };
+}
+
+function isDuplicate(row: VirtualHorseRow, keys: { ids: Set<string>; names: Set<string> }) {
+  if (row.community_horse_id && keys.ids.has(row.community_horse_id)) return true;
+  const name = normalizedHorseName(row.name);
+  return !!name && keys.names.has(name);
+}
+
+async function loadVirtualRows(ownerIds: string[]) {
+  if (!ownerIds.length) return [] as VirtualHorseRow[];
+  const { data, error } = await supabase
+    .from("virtual_horses")
+    .select(VIRTUAL_PROFILE_COLUMNS)
+    .in("user_id", ownerIds)
+    .limit(Math.min(3000, 400 * ownerIds.length));
+  if (error) throw error;
+  return (data ?? []) as VirtualHorseRow[];
+}
+
+async function loadOwnerHorseKeys(ownerIds: string[]) {
+  if (!ownerIds.length) return [] as { id: string; owner_id: string; name: string; visibility: string }[];
+  const { data, error } = await supabase
+    .from("owner_horses")
+    .select("id,owner_id,name,visibility")
+    .in("owner_id", ownerIds)
+    .limit(Math.min(5000, 500 * ownerIds.length));
+  if (error) throw error;
+  return (data ?? []) as { id: string; owner_id: string; name: string; visibility: string }[];
+}
+
+/**
+ * Extra profile cards from this member's personal Virtual Stable list.
+ * Dedupes against every owned horse (including private ones) so a hidden owned horse
+ * is not leaked through a matching Virtual Stable row.
+ */
+export async function extraVirtualProfileHorses(
+  viewer: string,
+  owner: string,
+  ctx: OwnerContext,
+  ownedHorses: { id: string; name: string }[],
+  visibleOwnedIds: Set<string>,
+) {
+  if (!canSeeMemberHorses(viewer, owner, ctx)) return [];
+  const virtual = (await loadVirtualRows([owner])).filter((row) => row.user_id === owner);
+  const keys = ownedKeys(ownedHorses);
+  const extras: VirtualHorseRow[] = [];
+  const seenNames = new Set(keys.names);
+  const seenIds = new Set([...keys.ids, ...visibleOwnedIds]);
+  for (const row of virtual) {
+    if (isDuplicate(row, { ids: seenIds, names: seenNames })) continue;
+    extras.push(row);
+    seenIds.add(row.id);
+    if (row.community_horse_id) seenIds.add(row.community_horse_id);
+    const name = normalizedHorseName(row.name);
+    if (name) seenNames.add(name);
+  }
+  if (!extras.length) return [];
+
+  const linkedIds = [...new Set(extras.map((row) => row.community_horse_id).filter((id): id is string => !!id))];
+  const linked = linkedIds.length
+    ? await supabase.from("owner_horses").select(LIST_COLUMNS).in("id", linkedIds)
+    : { data: [] as OwnerHorseRow[], error: null };
+  if (linked.error) throw linked.error;
+  const linkedById = new Map((linked.data ?? []).map((horse) => [horse.id as string, horse as OwnerHorseRow]));
+  const linkedOwners = [...new Set([...linkedById.values()].map((horse) => horse.owner_id))];
+  const [contexts, accounts, stats, images] = await Promise.all([
+    ownerContexts(viewer, linkedOwners),
+    linkedOwners.length
+      ? supabase.from("accounts").select("id,status").in("id", linkedOwners)
+      : Promise.resolve({ data: [] as { id: string; status: string }[], error: null }),
+    loadStats(linkedIds),
+    linkedIds.length
+      ? supabase.from("owner_horse_images").select("horse_id").in("horse_id", linkedIds)
+      : Promise.resolve({ data: [] as { horse_id: string }[], error: null }),
+  ]);
+  if (accounts.error || images.error) throw accounts.error ?? images.error;
+  const activeOwners = new Set((accounts.data ?? []).filter((row) => row.status === "active").map((row) => row.id));
+  const imageCounts = new Map<string, number>();
+  for (const image of images.data ?? []) imageCounts.set(image.horse_id, (imageCounts.get(image.horse_id) ?? 0) + 1);
+
+  const mine = viewer === owner;
+  return extras.map((row) => {
+    const linkedHorse = row.community_horse_id ? linkedById.get(row.community_horse_id) : undefined;
+    if (linkedHorse && activeOwners.has(linkedHorse.owner_id)) {
+      const linkedCtx = contexts.get(linkedHorse.owner_id) ?? ctx;
+      if (canSeeHorse(viewer, linkedHorse, linkedCtx, linkedHorse.owner_id === viewer)) {
+        return {
+          ...horseView(linkedHorse, stats.get(linkedHorse.id) ?? emptyStats, {
+            mine: linkedHorse.owner_id === viewer,
+            showEarnings: linkedCtx.showEarnings,
+            imageCount: imageCounts.get(linkedHorse.id) ?? 0,
+          }),
+          source: row.source || "virtual",
+          virtual: true,
+          virtualHorseId: row.id,
+          communityHorseId: linkedHorse.id,
+          racingHorseId: row.racing_horse_id,
+        };
+      }
+    }
+    return virtualCard(row, owner, mine, ctx.showEarnings);
+  });
+}
+
+/** Visible owned + Virtual Stable horses for profile headers and the Members directory. */
+export async function visibleProfileHorseCounts(viewer: string, ownerIds: string[]) {
+  const counts = new Map<string, number>();
+  const unique = [...new Set(ownerIds.filter(Boolean))];
+  for (const id of unique) counts.set(id, 0);
+  if (!unique.length) return counts;
+
+  const [contexts, owned, virtual] = await Promise.all([
+    ownerContexts(viewer, unique),
+    loadOwnerHorseKeys(unique),
+    loadVirtualRows(unique),
+  ]);
+  const ownedByOwner = new Map<string, typeof owned>();
+  for (const horse of owned) {
+    const list = ownedByOwner.get(horse.owner_id) ?? [];
+    list.push(horse);
+    ownedByOwner.set(horse.owner_id, list);
+  }
+  const virtualByOwner = new Map<string, VirtualHorseRow[]>();
+  for (const row of virtual) {
+    if (!row.user_id) continue;
+    const list = virtualByOwner.get(row.user_id) ?? [];
+    list.push(row);
+    virtualByOwner.set(row.user_id, list);
+  }
+
+  for (const owner of unique) {
+    const ctx = contexts.get(owner) ?? { level: "members" as const, showEarnings: true, follows: viewer === owner, headline: "" };
+    const horses = ownedByOwner.get(owner) ?? [];
+    const visibleOwned = horses.filter((horse) => canSeeHorse(viewer, horse, ctx));
+    let count = visibleOwned.length;
+    if (canSeeMemberHorses(viewer, owner, ctx)) {
+      const keys = ownedKeys(horses);
+      const seenNames = new Set(keys.names);
+      const seenIds = new Set(keys.ids);
+      for (const row of virtualByOwner.get(owner) ?? []) {
+        if (isDuplicate(row, { ids: seenIds, names: seenNames })) continue;
+        count += 1;
+        seenIds.add(row.id);
+        if (row.community_horse_id) seenIds.add(row.community_horse_id);
+        const name = normalizedHorseName(row.name);
+        if (name) seenNames.add(name);
+      }
+    }
+    counts.set(owner, count);
+  }
+  return counts;
+}
+
+export async function withProfileHorseCounts<T extends { id?: string; horses?: number }>(viewer: string, rows: T[]) {
+  const counts = await visibleProfileHorseCounts(
+    viewer,
+    rows.map((row) => String(row.id ?? "")),
+  );
+  return rows.map((row) => ({ ...row, horses: counts.get(String(row.id ?? "")) ?? row.horses ?? 0 }));
+}

@@ -161,6 +161,21 @@ export const imageView = (i: any) => ({
 
 export type OwnerContext = { level: "members" | "followers" | "private"; showEarnings: boolean; follows: boolean; headline: string };
 
+/** Signed-in members can see this inventory. The stored value is `members`; `public` is accepted as the same setting. */
+export const PUBLIC_INVENTORY_VISIBILITY = "members" as const;
+
+export function inventoryLevel(value: unknown): OwnerContext["level"] {
+  if (value === "public" || value === "members") return "members";
+  if (value === "followers" || value === "private") return value;
+  return PUBLIC_INVENTORY_VISIBILITY;
+}
+
+/** Whether this viewer may see the member's horse list at the inventory setting. */
+export function canSeeMemberHorses(viewer: string, owner: string, ctx: OwnerContext) {
+  if (viewer === owner) return true;
+  return ctx.level === "members" || (ctx.level === "followers" && ctx.follows);
+}
+
 export async function ownerContext(viewer: string, owner: string): Promise<OwnerContext> {
   const contexts = await ownerContexts(viewer, [owner]);
   return contexts.get(owner) ?? { level: "members", showEarnings: true, follows: viewer === owner, headline: "" };
@@ -184,7 +199,7 @@ export async function ownerContexts(viewer: string, owners: string[]): Promise<M
   for (const owner of unique) {
     const profile = profileByOwner.get(owner);
     map.set(owner, {
-      level: (profile?.inventory_visibility as OwnerContext["level"]) ?? "members",
+      level: inventoryLevel(profile?.inventory_visibility),
       showEarnings: profile?.show_earnings ?? true,
       follows: following.has(owner),
       headline: profile?.headline ?? "",
@@ -443,7 +458,7 @@ export async function loadCommunityHorse(viewer: string, id: string) {
   if (failed) throw failed;
   if (!account.data || account.data.status !== "active") return null;
   const ctx: OwnerContext = {
-    level: (profile.data?.inventory_visibility as OwnerContext["level"]) ?? "members",
+    level: inventoryLevel(profile.data?.inventory_visibility),
     showEarnings: profile.data?.show_earnings ?? true,
     follows: !!follow.data,
     headline: profile.data?.headline ?? "",
