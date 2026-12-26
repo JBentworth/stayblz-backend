@@ -1,6 +1,12 @@
 # Claim Game board scores, career-fact fallback, and $NNK sale parsing
 
-Pre-merge `main` is `de19344`. `/board` rows carry `stayblzScore`, `minScore` and Optional Claimers filter on the server, recent historical value-report career facts fill upcoming horses with no same-day row, and `$260K` parses as `260000`. No migration. pm2 stays fork mode, 1 instance.
+Pre-merge `main` is `ae9ff17`. `/board` rows carry `stayblzScore`, `minScore` and Optional Claimers filter on the server, recent historical value-report career facts fill upcoming horses with no same-day row, and `$260K` parses as `260000`. `#439`'s 40-horse yields and snapshot restore stay in place. No migration. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `ae9ff176e236b6b504d9805d0fece3e60c54fb0b`. Rollback SHA: `ae9ff176e236b6b504d9805d0fece3e60c54fb0b`.
+
+# Claim Game warm-up event-loop freeze and RSS spike
+
+Pre-merge `main` is `de1934475e969ec5dd1605221d0fe8f993306196`. After `#436`, Claim Game board warm-up still froze `/api/health` for about 41 seconds and lifted `stayblz-api` RSS by about 166 MiB on the 903 MB instance. Board rebuild, picks scoring, photo matching, and stored-runner matching now yield every 40 horses. Snapshot restore drops the extra parsed copy. Lightweight boot warm-ups run before the Claim Game rebuild. A throttled event-loop lag warning names the active boot job. `#434`'s comps fields and in-memory 1st-dam fill stay in place. No migration. pm2 stays fork mode, 1 instance.
 
 To roll this back, revert the squash-merge, or deploy `de1934475e969ec5dd1605221d0fe8f993306196`. Rollback SHA: `de1934475e969ec5dd1605221d0fe8f993306196`.
 

@@ -6,6 +6,7 @@
 import { statSync } from "node:fs";
 import { mkdir, readFile, rename, stat, writeFile } from "node:fs/promises";
 import { dirname } from "node:path";
+import { yieldLoop } from "./yieldLoop";
 
 export type ClaimBoardSnapshot = {
   version: 1;
@@ -81,7 +82,9 @@ export async function loadClaimBoardSnapshot(): Promise<ClaimBoardSnapshot | nul
         return parsed.snapshot;
       }
       diskReads += 1;
+      await yieldLoop();
       const next = JSON.parse(await readFile(path, "utf8")) as ClaimBoardSnapshot;
+      await yieldLoop();
       if (!validSnapshot(next)) {
         parsed = null;
         return null;
@@ -103,7 +106,9 @@ export async function writeClaimBoardSnapshot(snapshot: ClaimBoardSnapshot) {
     const path = claimBoardSnapshotPath();
     await mkdir(dirname(path), { recursive: true });
     const tmp = `${path}.${process.pid}.tmp`;
+    await yieldLoop();
     const body = JSON.stringify(snapshot);
+    await yieldLoop();
     await writeFile(tmp, body);
     await rename(tmp, path);
     try {

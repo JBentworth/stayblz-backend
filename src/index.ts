@@ -1,6 +1,7 @@
 // Must be first: fills process.env from .env (local) or Render's Secret File before the app loads.
 import './lib/loadEnv';
 import { app } from './app';
+import { startEventLoopLagMonitor } from './lib/eventLoopLag';
 
 const port = Number(process.env.PORT ?? 4000);
 if (!Number.isInteger(port) || port < 1 || port > 65535) {
@@ -194,6 +195,7 @@ const server = app.listen(port, '0.0.0.0', () => {
   server.headersTimeout = 125_000;
   server.timeout = 0;
   console.log(`Stayblz API running on port ${port}`);
+  startEventLoopLagMonitor();
   // Open the port first. Schedulers and warm-ups load after /api/health can answer.
   setImmediate(() => {
     void startLightSchedulers().catch((error) => {

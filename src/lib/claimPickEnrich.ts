@@ -7,6 +7,7 @@ import { supabase } from "./supabase";
 import { schemaMissing, warnOnce } from "./schemaGap";
 import { horseNameKey } from "./entriesEnrich";
 import { sireNameKey } from "./claimGamePolish";
+import { yieldEvery } from "./yieldLoop";
 import { bareHorseName, horseKey as formfavHorseKey } from "./formFavIndex";
 import {
   buildClaimPickCard,
@@ -120,10 +121,26 @@ export type StallionFeeRow = {
   status: string | null;
 };
 
+export function indexStudFees(rows: StallionFeeRow[]) {
+  const byKey = new Map<string, StallionFeeRow[]>();
+  for (const row of rows) {
+    const key = sireNameKey(row.name);
+    if (!key || (row.feeCents ?? 0) <= 0) continue;
+    const list = byKey.get(key) ?? [];
+    list.push(row);
+    byKey.set(key, list);
+  }
+  return byKey;
+}
+
 export function pickStudFee(rows: StallionFeeRow[], sireName: string, preferQh = false): StudFeeFact {
+  return pickStudFeeFromIndex(indexStudFees(rows), sireName, preferQh);
+}
+
+export function pickStudFeeFromIndex(byKey: Map<string, StallionFeeRow[]>, sireName: string, preferQh = false): StudFeeFact {
   const key = sireNameKey(sireName);
   if (!key) return emptyStudFee();
-  const matched = rows.filter((row) => sireNameKey(row.name) === key && (row.feeCents ?? 0) > 0);
+  const matched = byKey.get(key) ?? [];
   if (!matched.length) return emptyStudFee();
   const breedWanted = preferQh ? "quarter_horse" : "thoroughbred";
   const ranked = matched.slice().sort((left, right) => {
@@ -382,8 +399,10 @@ function applyCard(entry: EnrichableEntry, card: ClaimPickCard) {
 }
 
 /** Score from facts already on the entry. Used when a snapshot has no cached card yet. */
-export function attachLocalPickCards(entries: EnrichableEntry[]) {
+export async function attachLocalPickCards(entries: EnrichableEntry[]) {
+  let scored = 0;
   for (const entry of entries) {
+    await yieldEvery(++scored);
     if (cardIsCurrent(entry.pickCard) && cardHasUsableCommercial(entry, entry.pickCard as ClaimPickCard)) continue;
     applyCard(entry, buildClaimPickCard(scoreInputFor(entry)));
   }
@@ -393,8 +412,11 @@ export function attachLocalPickCards(entries: EnrichableEntry[]) {
 export async function enrichClaimPickCards(entries: EnrichableEntry[]) {
   if (!entries.length) return;
   const [fees, starts, workouts] = await Promise.all([loadStallionFees(), loadCareerStarts(entries), loadWorkouts(entries)]);
+  const feeIndex = indexStudFees(fees);
+  let scored = 0;
   for (const entry of entries) {
-    const studFee = entry.sire ? pickStudFee(fees, entry.sire, entry.formfavCode === "harness") : emptyStudFee();
+    await yieldEvery(++scored);
+    const studFee = entry.sire ? pickStudFeeFromIndex(feeIndex, entry.sire, entry.formfavCode === "harness") : emptyStudFee();
     const career = starts.get(nameKey(entry.horseName)) ?? [];
     const works = workouts.get(nameKey(entry.horseName)) ?? [];
     applyCard(entry, buildClaimPickCard(scoreInputFor(entry, { starts: career, studFee, workouts: works.length ? works : null })));
