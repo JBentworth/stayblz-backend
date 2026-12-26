@@ -78,7 +78,7 @@ Every customer-owned table (subscriptions, carts, orders, entitlements, saved ho
 - Per-IP rate limits: whole API 1200/min (`API_RATE_LIMIT_PER_MINUTE`), tighter on login, sign-up, email, 2-step.
 - Wrong passwords are also limited per account (10 per device / 15 min, 50 per account / hour) and 2-step codes
   per account (10 / 15 min), so guesses spread over many addresses don't help (2026-12-02, `security.md`).
-- Origin check on all writes (CSRF), JSON-only auth requests, 32 KB body limit, generic error messages.
+- Origin check on all writes (CSRF), JSON-only auth requests, 32 KB body limit, generic error messages. Challenge e-sign (`POST /api/challenge/signatures`, `POST /api/challenge/w9`) reads up to 2 MB after sign-in.
 - Headers: `nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, strict CSP for JSON, HSTS in production.
 - Mock/demo endpoints (`/api/betting`, `/api/dashboard`, mock `/api/racing/*`) and legacy admin routes were removed.
 

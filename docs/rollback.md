@@ -1,3 +1,9 @@
+# Challenge drawn-signature size
+
+Pre-merge `main` is `bd5c5c2`. `POST /api/challenge/signatures` and `POST /api/challenge/w9` read JSON up to 2 MB after sign-in, and a drawn signature may be a Retina PNG data URL up to 1 MB. Other routes keep the 32 KB body cap. Migration `migrations/202612310007_challenge_drawn_signature_size.sql` raises `challenge_signatures.signature_data` from 64 KB to 1.5 million characters. Deploy does not apply that file. Pair: `migrations/202612310007_challenge_drawn_signature_size.down.sql`. Until the migration is applied, a drawn signature longer than 64 KB still fails on insert. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `bd5c5c2`. If the migration was applied, run the down file after the code is no longer deployed. The down file fails if any stored signature is already longer than 64 KB. Rollback SHA: `bd5c5c2`.
+
 # Claim Game filtered board 503 guard
 
 Pre-merge `main` is `b63a998`. Black-type enrichment for Race Entries filters looks up stored stakes finishes in small batches and does not page the whole horse tables. A transient Claim Game status or watchlist read no longer answers 503 `claim_game_unavailable` for every Claim Game route. A missing Claim Game migration still does. No migration. pm2 stays fork mode, 1 instance.

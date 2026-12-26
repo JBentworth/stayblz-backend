@@ -488,6 +488,8 @@ const MIGRATIONS = [
   "202612310004_challenge_racing_tasks_speed.sql",
   // Not applied to production. Remaining route read indexes and faster leaders / stallion horse lookup.
   "202612310005_remaining_routes_speed.sql",
+  // Not applied to production. Challenge drawn signatures up to a 1 MB Retina PNG.
+  "202612310007_challenge_drawn_signature_size.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */

@@ -1,6 +1,7 @@
 const { test, before, after } = require("node:test");
 const assert = require("node:assert/strict");
 const { createHash } = require("node:crypto");
+const zlib = require("node:zlib");
 const { installDatabase } = require("./support/pgrest.cjs");
 process.env.SUPABASE_URL = "http://127.0.0.1:1";
 process.env.SUPABASE_SECRET_KEY = "test-only";
@@ -70,6 +71,54 @@ after(async () => {
 async function json(path, options = {}) {
   const res = await fetch(origin + path, options);
   return { status: res.status, body: await res.json() };
+}
+
+function crc32(buf) {
+  let c = ~0;
+  for (let i = 0; i < buf.length; i++) {
+    c ^= buf[i];
+    for (let k = 0; k < 8; k++) c = (c >>> 1) ^ (0xedb88320 & -(c & 1));
+  }
+  return ~c >>> 0;
+}
+
+function pngChunk(type, data) {
+  const body = Buffer.concat([Buffer.from(type), data]);
+  const out = Buffer.alloc(12 + data.length);
+  out.writeUInt32BE(data.length, 0);
+  body.copy(out, 4);
+  out.writeUInt32BE(crc32(body), 8 + data.length);
+  return out;
+}
+
+/** Uncompressed-looking RGB PNG in the 200–500 KB range of an iPhone Retina signature canvas. */
+function retinaSignaturePng() {
+  const width = 640;
+  const height = 220;
+  const raw = Buffer.alloc((width * 3 + 1) * height);
+  let seed = 1;
+  for (let y = 0; y < height; y++) {
+    const row = y * (width * 3 + 1);
+    raw[row] = 0;
+    for (let x = 0; x < width; x++) {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      const i = row + 1 + x * 3;
+      raw[i] = seed & 255;
+      raw[i + 1] = (seed >>> 8) & 255;
+      raw[i + 2] = (seed >>> 16) & 255;
+    }
+  }
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 2;
+  return Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    pngChunk("IHDR", ihdr),
+    pngChunk("IDAT", zlib.deflateSync(raw, { level: 0 })),
+    pngChunk("IEND", Buffer.alloc(0)),
+  ]);
 }
 
 test("pool-summary and stallion slots report founding-wave size and uncapped enrollment", async () => {
@@ -170,6 +219,80 @@ test("POST /api/challenge/signatures stores an ESIGN consent record and SHA-256 
     headers: { authorization: "Bearer " + otherToken },
   });
   assert.equal(other.body.signatures.some((row) => row.id === created.body.signature.id), false);
+});
+
+test("POST /api/challenge/signatures accepts a Retina drawn PNG and still rejects huge bodies", async () => {
+  const png = retinaSignaturePng();
+  assert.ok(png.length >= 200_000 && png.length <= 500_000);
+  assert.equal(png[0], 0x89);
+  assert.equal(png.toString("ascii", 1, 4), "PNG");
+  const signatureData = "data:image/png;base64," + png.toString("base64");
+  assert.ok(signatureData.length > 32_768);
+  assert.ok(signatureData.length >= 200_000 && signatureData.length <= 700_000);
+
+  const created = await json("/api/challenge/signatures", {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: "Bearer " + token },
+    body: JSON.stringify({
+      documentType: "stallion_agreement",
+      documentVersion: "2026-v1",
+      documentText: "Stayblz native stallion agreement 2026-v1 drawn",
+      signerName: "Riley Hart",
+      signatureMethod: "drawn",
+      signatureData,
+      consentAccepted: true,
+      referenceId: "slot-retina",
+    }),
+  });
+  assert.equal(created.status, 201);
+  assert.equal(created.body.ok, true);
+  assert.equal(created.body.signature.signatureMethod, "drawn");
+  assert.equal(created.body.signature.signatureData, signatureData);
+
+  const stored = (
+    await db.query("select char_length(signature_data) as n from challenge_signatures where id=$1", [created.body.signature.id])
+  ).rows[0];
+  assert.equal(Number(stored.n), signatureData.length);
+
+  const tooLong = await json("/api/challenge/signatures", {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: "Bearer " + token },
+    body: JSON.stringify({
+      documentType: "stallion_agreement",
+      documentText: "Stayblz native stallion agreement 2026-v1 drawn",
+      signerName: "Riley Hart",
+      signatureMethod: "drawn",
+      signatureData: "data:image/png;base64," + "A".repeat(1_500_000),
+      consentAccepted: true,
+    }),
+  });
+  assert.equal(tooLong.status, 400);
+  assert.equal(tooLong.body.code, "invalid_signature");
+
+  const huge = await fetch(origin + "/api/challenge/signatures", {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: "Bearer " + token },
+    body: JSON.stringify({
+      documentType: "stallion_agreement",
+      documentText: "Stayblz native stallion agreement 2026-v1 drawn",
+      signerName: "Riley Hart",
+      signatureMethod: "drawn",
+      signatureData: "data:image/png;base64," + "A".repeat(2_200_000),
+      consentAccepted: true,
+    }),
+  });
+  const hugeBody = await huge.json();
+  assert.equal(huge.status, 413);
+  assert.equal(hugeBody.code, "too_large");
+
+  const unrelated = await fetch(origin + "/api/challenge/nominate", {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: "Bearer " + token },
+    body: JSON.stringify({ kind: "stallion_slot", stallionName: "x".repeat(40_000) }),
+  });
+  const unrelatedBody = await unrelated.json();
+  assert.equal(unrelated.status, 413);
+  assert.equal(unrelatedBody.code, "too_large");
 });
 
 test("W-9 submission accepts an inline e-sign, stores last4 only, and admin can verify", async () => {
