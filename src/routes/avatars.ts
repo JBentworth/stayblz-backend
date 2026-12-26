@@ -3,15 +3,13 @@ import { randomUUID } from "node:crypto";
 import { requireAuth, type AuthenticatedRequest } from "../middleware/auth";
 import { rejectMissingSession } from "../middleware/fastAuth";
 import {
-  dropLookupCache,
   dropMediaCache,
   etagMatches,
   photoEtag,
-  readLookupCache,
   readMediaCache,
-  writeLookupCache,
   writeMediaCache,
 } from "../lib/chatMediaCache";
+import { dropAvatarLookupCache, lookupAvatars } from "../lib/avatarLookup";
 import { asyncRoute } from "../middleware/asyncRoute";
 import { authLimit } from "../middleware/authLimits";
 import { isUuid } from "../middleware/stable";
@@ -61,24 +59,12 @@ router.get(
     const ids = [...new Set(raw.map((id) => id.trim().toLowerCase()).filter(Boolean))];
     if (ids.length > LOOKUP_MAX || !ids.every(isUuid)) return res.status(400).json({ error: "Invalid request." });
     if (!ids.length) return res.json({ avatars: {} });
-    const cacheKey = ids.slice().sort().join(",");
-    const cached = readLookupCache(cacheKey);
-    if (cached) {
-      res.setHeader("Cache-Control", "private, max-age=60");
-      return res.json({ avatars: cached });
-    }
-    const [avatars, accounts] = await Promise.all([
-      supabase.from("account_avatars").select("account_id,path").in("account_id", ids),
-      supabase.from("accounts").select("id,status").in("id", ids),
-    ]);
-    if (avatars.error || accounts.error) return unavailable(res, avatars.error ?? accounts.error);
-    const active = new Set((accounts.data ?? []).filter((a: any) => a.status === "active").map((a: any) => a.id));
-    const out: Record<string, string> = {};
-    for (const row of avatars.data ?? []) if (active.has(row.account_id)) out[row.account_id] = versionOf(row.path);
-    writeLookupCache(cacheKey, out);
+    // Indexed IN reads, per-id memory, and a short timeout. A slow database returns the last
+    // known map (or {}) with 200 so a page of pictures cannot stall for seconds or 503.
+    const avatars = await lookupAvatars(ids);
     // Short private cache: a changed picture shows up within a minute everywhere.
     res.setHeader("Cache-Control", "private, max-age=60");
-    res.json({ avatars: out });
+    res.json({ avatars });
   }),
 );
 
@@ -148,7 +134,7 @@ router.post(
       return unavailable(res, error);
     }
     if (previous?.path && previous.path !== path) await communityStorage.remove([previous.path]).catch(() => undefined);
-    dropLookupCache();
+    dropAvatarLookupCache();
     dropMediaCache(`avatar:${user.id}:`);
     res.status(201).json({ avatar: versionOf(path) });
   }),
@@ -166,7 +152,7 @@ router.post(
       .maybeSingle();
     if (error) return unavailable(res, error);
     if (data?.path) await communityStorage.remove([data.path]).catch(() => undefined);
-    dropLookupCache();
+    dropAvatarLookupCache();
     dropMediaCache(`avatar:${me(req).id}:`);
     res.json({ avatar: null });
   }),
