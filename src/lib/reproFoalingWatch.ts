@@ -134,14 +134,24 @@ function extFor(type: string) {
   return type === "image/png" ? "png" : type === "image/webp" ? "webp" : "jpg";
 }
 
+function looksLikeImage(bytes: Buffer, type: string) {
+  if (type === "image/jpeg") return IMAGE_TYPES["image/jpeg"](bytes);
+  if (type === "image/png") return IMAGE_TYPES["image/png"](bytes);
+  if (type === "image/webp") return IMAGE_TYPES["image/webp"](bytes);
+  return false;
+}
+
 function typeForBytes(bytes: Buffer, hinted?: string | null) {
-  const hintedType = hinted && IMAGE_TYPES[hinted] ? hinted : null;
-  if (hintedType && IMAGE_TYPES[hintedType](bytes)) return hintedType;
-  for (const [type, looksRight] of Object.entries(IMAGE_TYPES)) {
-    if (type === "image/gif") continue;
-    if (looksRight(bytes)) return type;
-  }
+  if (hinted && looksLikeImage(bytes, hinted)) return hinted;
+  if (looksLikeImage(bytes, "image/jpeg")) return "image/jpeg";
+  if (looksLikeImage(bytes, "image/png")) return "image/png";
+  if (looksLikeImage(bytes, "image/webp")) return "image/webp";
   return null;
+}
+
+function asImageBuffer(value: unknown) {
+  if (!Buffer.isBuffer(value) || !value.length) return null;
+  return Buffer.from(value);
 }
 
 export function decodePhotoInput(value: unknown, mimeType?: unknown): { error: string } | { bytes: Buffer; type: string } | { url: string } | null {
@@ -169,18 +179,23 @@ export function decodePhotoInput(value: unknown, mimeType?: unknown): { error: s
   return { error: "Send a photo from this barn's Foaling Watch upload." };
 }
 
-export function decodePhotoBytes(bytes: Buffer, mimeType?: unknown): { error: string } | { bytes: Buffer; type: string } {
-  const type = typeForBytes(bytes, typeof mimeType === "string" ? mimeType.split(";")[0].trim().toLowerCase() : null);
+export function decodePhotoBytes(bytes: unknown, mimeType?: unknown): { error: string } | { bytes: Buffer; type: string } {
+  const copy = asImageBuffer(bytes);
+  if (!copy) return { error: "That photo couldn't be read." };
+  if (copy.length > MAX_FOALING_PHOTO_BYTES) return { error: "That photo is too large." };
+  const hinted = typeof mimeType === "string" ? mimeType.split(";")[0].trim().toLowerCase() : null;
+  const type = typeForBytes(copy, hinted);
   if (!type) return { error: "Upload a JPG, PNG, or WebP photo." };
-  if (!bytes.length || bytes.length > MAX_FOALING_PHOTO_BYTES) return { error: "That photo is too large." };
-  return { bytes, type };
+  return { bytes: copy, type };
 }
 
 export async function storeFoalingPhoto(stableId: string, bytes: Buffer, type: string) {
+  const copy = asImageBuffer(bytes);
+  if (!copy) throw new Error("invalid_photo");
   const fileName = `${randomUUID()}.${extFor(type)}`;
   const path = photoStoragePath(stableId, fileName);
-  await communityStorage.upload(path, bytes, type);
-  return { fileName, path, url: photoApiUrl(fileName), contentType: type, sizeBytes: bytes.length };
+  await communityStorage.upload(path, copy, type);
+  return { fileName, path, url: photoApiUrl(fileName), contentType: type, sizeBytes: copy.length };
 }
 
 export async function resolvePhotoField(
