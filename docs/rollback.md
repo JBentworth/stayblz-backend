@@ -1,3 +1,9 @@
+# Stallion stud-fee accuracy
+
+Pre-merge `main` is `64273ac`. Farm-page stud fees are taken only from that stallion's own fee field. A related-stallion carousel, purse, sale price, or first `$` amount is ignored; an unmatched fee stays `null`. `npm run stallions:fees` is dry-run only. Migration `migrations/202612310009_stallion_stud_fee_accuracy.sql` is not applied by deploy. Pair: `migrations/202612310009_stallion_stud_fee_accuracy.down.sql`. Until it is applied, live listings keep the old fees. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `64273ac`. If the migration was applied, run the down file after the code is no longer deployed. Rollback SHA: `64273ac`.
+
 # Claim Game free beta, watchlist alerts, and My Targets parity
 
 Pre-merge `main` is `4992131`. Claim Game stays free for signed-in members while bugs are being refined. Status copy no longer quotes `$99/month`. A transient consent read does not answer `402 CONSENT_REQUIRED`. Pre-race alerts read `claim_game_watchlist` rows with `alert_before_post = true`. My Targets returns the same live black-type, stakes, and comps fields as Top 20 Picks, and past races move to `pastTargets` unless `includePast=true`. 1st-dam black type matches normalized dam names. `/status` and board reads do not wait on a background rebuild. Set `CLAIM_GAME_FREE=off` to restore the paid gate. No migration. pm2 stays fork mode, 1 instance.

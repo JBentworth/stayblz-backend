@@ -318,6 +318,8 @@ Those two directories are not crawled. BloodHorse Terms of Use forbid using a ro
 
 `npm run stallions:sync -- --counts` reads only the public Stayblz directory. `--file roster.json` compares a local permissioned roster and reports rows that would be inserted, updated, or skipped because the listing is claimed. The script refuses `--yes` and refuses a file whose source URL is BloodHorse or Stallion e-Search. It does not write to the database. After a roster is approved, an admin posts it to `POST /api/stallions/import`. Re-posting the same file updates unclaimed horses. `source_updated_at` is the last sync time.
 
+Stud fees taken from a farm page must come from that stallion's own stud-fee field (`lib/stallionStudFee.ts`). A related-stallion carousel, purse, earnings figure, deposit, or the first `$` amount on the page is never a fee. If the fee cannot be matched to that horse, the listing stays private (`null`, contact farm). `npm run stallions:fees` re-reads source pages and reports keep / correct / null. It does not write. Apply `migrations/202612310009_stallion_stud_fee_accuracy.sql` by hand after review. Hermetic fixture tests live in `tests/stallion_stud_fee.test.cjs` and `tests/fixtures/stallion-fees/`. GitHub Actions runs them on every pull request in `checks.yml` and `stallion-stud-fee.yml`.
+
 ## Not done yet
 
 US/Canada offspring (needs US data), booking contracts/deposits through Billing, stallion season auctions,
