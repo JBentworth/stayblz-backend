@@ -181,7 +181,7 @@ test("a saved board from the previous day is served while the next window rebuil
   }));
   game.clearClaimBoardCache();
   snapshot.clearClaimBoardSnapshotMemory();
-  assert.equal(game.restoreClaimBoardSnapshot(), true);
+  assert.equal(await game.restoreClaimBoardSnapshot(), true);
 
   const restore = delayBoardReads(1500);
   try {

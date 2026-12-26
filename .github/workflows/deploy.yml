@@ -145,60 +145,7 @@ jobs:
               sleep 3
             done
             curl -fsS localhost:4000/api/health >/dev/null || { echo "The API did not answer /api/health within a minute after the reload"; exit 1; }
-            pm2 jlist | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{try{for(const p of JSON.parse(s)){const m=p.monit||{};console.log("PM2",p.name,"restarts",p.pm2_env&&p.pm2_env.restart_time,"mem",m.memory)}}catch(e){console.log("PM2 unread")}})' || true
-            # Clear stale empty catalog answers, then read Anonymity, Truge, and Panther Island once.
-            # Writes catalog cache and hip-index rows only. Does not touch user or horse records.
-            # A failed read is printed and does not fail the deploy.
-            node << 'JS' || true
-            require("./dist/lib/loadEnv");
-            const { supabase } = require("./dist/lib/supabase");
-            const { catalogGet } = require("./dist/lib/auction/http");
-            const { resolveOnline } = require("./dist/lib/auction/catalogResolve");
-            const { auctionNameKey } = require("./dist/lib/auction/facts");
-            const probes = [
-              "https://digital.fasigtipton.com/results/2026",
-              "https://digital.fasigtipton.com/events/catalog/67",
-              "https://digital.fasigtipton.com/sales/entry/9147/anonymity",
-              "https://www.fasigtipton.com/2020/Kentucky-October-Yearlings",
-              "https://www.fasigtipton.com/catalogs/2020/1026/98.pdf",
-            ];
-            const asks = [
-              { name: "Anonymity", sire: "Tapit", dam: "Stormy Sunday", year: 2014 },
-              { name: "Truge", sire: "Dialed In", dam: "Reggae Queen", year: 2014 },
-              { name: "Truge", sire: "Dialed In", dam: "Reggae Queen", year: null },
-              { name: "Panther Island", sire: "Speightstown", dam: "Holiday Blues", year: 2019 },
-            ];
-            const keyOf = (ask) => [auctionNameKey(ask.name), auctionNameKey(ask.sire), auctionNameKey(ask.dam), ask.year ?? ""].join("|");
-            (async () => {
-              const keys = asks.map(keyOf);
-              for (const url of probes) {
-                try {
-                  const res = await catalogGet(url, 20_000);
-                  const text = res.body.toString("utf8");
-                  console.log("CATALOG_PROBE", res.status, res.body.length, text.includes("Tapit") ? "tapit" : "no-tapit", text.includes("Holiday Blues") ? "holiday" : "no-holiday", url);
-                } catch (error) {
-                  console.log("CATALOG_PROBE ERROR", error instanceof Error ? error.message : "failed", url);
-                }
-              }
-              const existing = await supabase.from("catalog_resolve_cache").select("query_key,payload").in("query_key", keys);
-              const hitCount = (payload) => {
-                const body = typeof payload === "string" ? JSON.parse(payload) : payload;
-                return Array.isArray(body?.hits) ? body.hits.length : 0;
-              };
-              const empty = (existing.data ?? []).filter((row) => hitCount(row.payload) === 0).map((row) => row.query_key);
-              const removed = empty.length ? await supabase.from("catalog_resolve_cache").delete().in("query_key", empty) : { error: null };
-              console.log("CATALOG_CACHE_CLEARED", removed.error ? removed.error.message : empty.length);
-              for (const ask of asks) {
-                try {
-                  const hits = await resolveOnline(ask);
-                  const hit = hits[0];
-                  console.log("CATALOG_RESULT", ask.name, ask.year ?? "", hit ? hit.hip + " " + hit.identity + " " + hit.officialCatalogUrl : "(none)");
-                } catch (error) {
-                  console.log("CATALOG_RESULT", ask.name, ask.year ?? "", "ERROR", error instanceof Error ? error.message : "failed");
-                }
-              }
-            })().then(() => process.exit(0), () => process.exit(0));
-            JS
+            pm2 jlist | node -e 'let s="";process.stdin.on("data",d=>s+=d);process.stdin.on("end",()=>{try{const apps=JSON.parse(s);let api=null;for(const p of apps){const env=p.pm2_env||{};const m=p.monit||{};console.log("PM2",p.name,"status",env.status,"restarts",env.restart_time,"mem",m.memory,"mode",env.exec_mode,"instances",env.instances);if(p.name==="stayblz-api")api=p;}if(!api){console.log("PM2 stayblz-api missing");process.exit(1);}const env=api.pm2_env||{};if(env.exec_mode!=="fork_mode"&&env.exec_mode!=="fork"){console.log("PM2 stayblz-api is not fork mode");process.exit(1);}const instances=env.instances==null||env.instances===""?1:Number(env.instances);if(instances!==1){console.log("PM2 stayblz-api is not 1 instance");process.exit(1);}}catch(e){console.log("PM2 unread")}})'
 
       - name: Explain a failed deploy
         if: failure()

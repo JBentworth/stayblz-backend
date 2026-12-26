@@ -1,7 +1,8 @@
 /**
  * Gemini Google Search fill for the Add Horse form.
  * Used only on an explicit signed-in POST. Page views never call Gemini.
- * A field is kept when the horse identity matches. Grounding chunks are used
+ * A field is kept when the horse name matches. A close sire spelling is treated
+ * as the same sire and the published spelling is kept. Grounding chunks are used
  * only to build the sources list. Nothing is invented.
  *
  * Uses the same key and model as horse web search: GEMINI_API_KEY, then
@@ -219,6 +220,73 @@ export function horseNamesMatch(left: string | null | undefined, right: string |
   const a = foldHorseName(left);
   const b = foldHorseName(right);
   return !!a && a === b;
+}
+
+function horseNameEditDistance(left: string, right: string) {
+  if (left === right) return 0;
+  const prev = Array.from({ length: right.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= left.length; i += 1) {
+    let diagonal = prev[0];
+    prev[0] = i;
+    for (let j = 1; j <= right.length; j += 1) {
+      const next = prev[j];
+      prev[j] = left[i - 1] === right[j - 1] ? diagonal : Math.min(prev[j], prev[j - 1], diagonal) + 1;
+      diagonal = next;
+    }
+  }
+  return prev[right.length];
+}
+
+function collapseRepeatedLetters(value: string) {
+  return value.replace(/(.)\1+/g, "$1");
+}
+
+function compactHorseName(value: string) {
+  return value.replace(/\s+/g, "");
+}
+
+function sireEditBudget(left: string, right: string) {
+  return Math.max(compactHorseName(left).length, compactHorseName(right).length) <= 6 ? 1 : 2;
+}
+
+function sirePhoneticKey(folded: string) {
+  const compact = compactHorseName(folded);
+  if (!compact) return "";
+  return compact[0] + collapseRepeatedLetters(compact.slice(1).replace(/[aeiouy]/g, ""));
+}
+
+function sireTokensClose(left: string, right: string) {
+  const a = left.split(" ").filter(Boolean);
+  const b = right.split(" ").filter(Boolean);
+  if (a.length !== b.length || a.length < 2) return true;
+  return a.every((token, index) => {
+    const other = b[index];
+    if (!token[0] || token[0] !== other[0]) return false;
+    const budget = sireEditBudget(token, other);
+    if (horseNameEditDistance(token, other) <= budget) return true;
+    return horseNameEditDistance(collapseRepeatedLetters(token), collapseRepeatedLetters(other)) <= budget;
+  });
+}
+
+/** Close sire spellings match. Horse names stay on the strict matcher. */
+export function horseSireNamesMatch(left: string | null | undefined, right: string | null | undefined) {
+  if (!left || !right) return false;
+  if (horseNamesMatch(left, right)) return true;
+  const a = foldHorseName(left);
+  const b = foldHorseName(right);
+  if (!a || !b || a[0] !== b[0]) return false;
+  if (!sireTokensClose(a, b)) return false;
+  const compactA = compactHorseName(a);
+  const compactB = compactHorseName(b);
+  if (Math.abs(compactA.length - compactB.length) > 2) return false;
+  const budget = sireEditBudget(compactA, compactB);
+  if (horseNameEditDistance(compactA, compactB) <= budget) return true;
+  if (horseNameEditDistance(collapseRepeatedLetters(compactA), collapseRepeatedLetters(compactB)) <= budget) return true;
+  return sirePhoneticKey(a) === sirePhoneticKey(b) && horseNameEditDistance(compactA, compactB) <= budget + 1;
+}
+
+export function horseSireSpellingCorrected(published: string | null | undefined, typed: string | null | undefined) {
+  return !!published && !!typed && horseSireNamesMatch(published, typed) && !horseNamesMatch(published, typed);
 }
 
 function clip(value: unknown, max: number): string | null {
@@ -634,7 +702,7 @@ function parseRegisteredRecord(
   const returnedName = registeredNameOf(record);
   const returnedSire = registeredSireOf(record);
   if (returnedName && !horseNamesMatch(returnedName, input.name)) return { profile: null, reason: "name_mismatch" };
-  if (returnedSire && !horseNamesMatch(returnedSire, input.sire)) return { profile: null, reason: "sire_mismatch" };
+  if (returnedSire && !horseSireNamesMatch(returnedSire, input.sire)) return { profile: null, reason: "sire_mismatch" };
   const name = returnedName ?? (input.name || null);
   const sire = returnedSire ?? (input.sire || null);
   if (!name) return { profile: null, reason: "name_mismatch" };
@@ -696,7 +764,7 @@ function parseUnregisteredRecord(
   const returnedDam = nameOf(
     damRow.name ?? damRow.dam ?? firstField(record, ["damName", "dam_name"]) ?? (typeof record.dam === "string" ? record.dam : null),
   );
-  if (returnedSire && !horseNamesMatch(returnedSire, input.sire)) return { profile: null, reason: "sire_mismatch" };
+  if (returnedSire && !horseSireNamesMatch(returnedSire, input.sire)) return { profile: null, reason: "sire_mismatch" };
   if (returnedDam && !horseNamesMatch(returnedDam, input.dam)) return { profile: null, reason: "name_mismatch" };
   const sireName = returnedSire ?? (input.sire || null);
   const damName = returnedDam ?? (input.dam || null);
@@ -772,13 +840,15 @@ function promptFor(input: HorseAiFillRequest) {
       .join(" ");
   }
   return [
-    `Find the verified public profile of the registered racehorse named ${input.name} whose sire is ${input.sire}.`,
+    `Find the verified public profile of the registered horse named ${input.name} whose sire is ${input.sire}.`,
+    "This includes broodmares, stallions, and AQHA/Quarter Horses sired by Thoroughbreds, even when the horse has no public race record.",
     input.dam ? `Dam hint: ${input.dam}.` : "",
     input.breed ? `Breed hint: ${input.breed}.` : "",
     input.foaledYear ? `Foaled year hint: ${input.foaledYear}.` : "",
     "Use Google Search. Prefer Equibase, AQHA, Equibase Quarter Horse pages, Heritage Place, All Breed Pedigree, PedigreeQuery, BloodHorse, StallioneSearch, sale catalogs, and track charts.",
     "Cover Quarter Horse (AQHA, Equibase QH, Heritage Place, All Breed Pedigree), Thoroughbred, and Standardbred public records.",
     "When more than one horse shares this name, keep only the horse whose sire matches. A same-name horse of another breed with a different sire is the wrong horse.",
+    "Minor spelling variations or typos in the user-provided sire name still count as the same horse. Return the official published sire spelling.",
     "Use public pages only. Do not bypass a login, captcha, or robots restriction.",
     "Return JSON only with keys: name, breed, sex, foaledYear, color, sire, dam, damSire, status, trainer, location, stateBred, inFoalTo, coverDate, description.",
     "Write name, sire, dam, and damSire without speed ratings such as SI 103, without breed tags such as (QH) or (TB), and without state or country suffixes such as (CA) or (USA).",
@@ -786,14 +856,44 @@ function promptFor(input: HorseAiFillRequest) {
     "color may be a published name or an Equibase code such as SOR, BAY, CH, GR, BLK, BR, PAL, BUC, ROA, or DUN.",
     "status is racing, training, resting, injured, retired, for_sale, or breeding.",
     "stateBred is a 2-letter US state code when the foaling state is published. foaledYear is a 4-digit year. coverDate is YYYY-MM-DD.",
-    "description is a crisp, compelling 2 to 4 sentence racing and pedigree bio of this horse, up to 1,200 characters.",
-    "Highlight verified pedigree, stakes wins or placings, earnings, Speed Index or grade, and trainer or breeder when a public page published them.",
+    "description is a crisp, compelling 2 to 4 sentence pedigree and career bio of this horse, up to 1,200 characters.",
+    "Highlight verified pedigree, stakes wins or placings, earnings, Speed Index or grade, produce record, and trainer or breeder when a public page published them.",
     "Write complete sentences that end on a period. Do not cut a word. Do not stop mid-sentence.",
     "If you cannot verify enough facts for a bio, return description as null. Never invent a race, placing, earning, speed figure, trainer, or breeder.",
     "Copy a field only when a public page you actually found published it for this horse and this sire.",
     "Only return facts you are confident are accurate; use null for unknown fields.",
-    "Leave every unknown field null. If the name or sire does not match, return null for name and sire.",
+    "Leave every unknown field null. If the name does not match, or the sire is a different horse rather than a minor spelling variation, return null for name and sire.",
     "Do not invent a pedigree, a year, a color, a trainer, a location, or a URL. Never invent facts that were not found in the search results.",
+  ]
+    .filter(Boolean)
+    .join(" ");
+}
+
+function nameOnlyPrompt(input: HorseAiFillRequest) {
+  return [
+    `Find the verified public profile of the registered horse named ${input.name}.`,
+    "This includes broodmares, stallions, and AQHA/Quarter Horses sired by Thoroughbreds, even when the horse has no public race record.",
+    `The user typed the sire as ${input.sire}. Identify the official published sire from public pages.`,
+    "Minor spelling variations or typos in that typed sire still count as the same horse. Return the official published sire spelling.",
+    input.dam ? `Dam hint: ${input.dam}.` : "",
+    input.breed ? `Breed hint: ${input.breed}.` : "",
+    input.foaledYear ? `Foaled year hint: ${input.foaledYear}.` : "",
+    "Use Google Search. Prefer Equibase, AQHA, Equibase Quarter Horse pages, Heritage Place, All Breed Pedigree, PedigreeQuery, BloodHorse, StallioneSearch, sale catalogs, and track charts.",
+    "Cover Quarter Horse (AQHA, Equibase QH, Heritage Place, All Breed Pedigree), Thoroughbred, and Standardbred public records.",
+    "When more than one horse shares this name, keep only the horse whose published sire is the same horse as the typed sire. A same-name horse with a different sire is the wrong horse.",
+    "Use public pages only. Do not bypass a login, captcha, or robots restriction.",
+    "Return JSON only with keys: name, breed, sex, foaledYear, color, sire, dam, damSire, status, trainer, location, stateBred, inFoalTo, coverDate, description.",
+    "Write name, sire, dam, and damSire without speed ratings such as SI 103, without breed tags such as (QH) or (TB), and without state or country suffixes such as (CA) or (USA).",
+    "sex is colt, filly, mare, stallion, gelding, or ridgling. Equibase abbreviations M, F, C, G, H, and R mean mare, filly, colt, gelding, stallion, and ridgling.",
+    "color may be a published name or an Equibase code such as SOR, BAY, CH, GR, BLK, BR, PAL, BUC, ROA, or DUN.",
+    "status is racing, training, resting, injured, retired, for_sale, or breeding.",
+    "stateBred is a 2-letter US state code when the foaling state is published. foaledYear is a 4-digit year. coverDate is YYYY-MM-DD.",
+    "description is a crisp, compelling 2 to 4 sentence pedigree and career bio of this horse, up to 1,200 characters.",
+    "Copy a field only when a public page you actually found published it for this horse.",
+    "Only return facts you are confident are accurate; use null for unknown fields.",
+    "Leave every unknown field null. If the published sire is a different horse from the typed sire, return null for name and sire.",
+    "Do not invent a pedigree, a year, a color, a trainer, a location, or a URL. Never invent facts that were not found in the search results.",
+    "Return JSON only. Do not include markdown, commentary, or extra text.",
   ]
     .filter(Boolean)
     .join(" ");
@@ -969,18 +1069,47 @@ export async function lookupHorseAiFill(input: HorseAiFillRequest): Promise<{
   let tokens = readUsage(answer.body);
   let parsedAnswer = parseBody(answer.body);
   let body = answer.body;
+  const addUsage = (next: Record<string, unknown>) => {
+    const extra = readUsage(next);
+    tokens = {
+      inputTokens: tokens.inputTokens + extra.inputTokens,
+      outputTokens: tokens.outputTokens + extra.outputTokens,
+      groundingQueries: tokens.groundingQueries + extra.groundingQueries,
+    };
+  };
   if (!parsedAnswer.parsed.profile && parsedAnswer.parsed.reason === "json_parse_failed") {
     const retry = await run(answer.model, false, jsonOnlyPrompt(input));
     if (retry.body) {
-      const retryTokens = readUsage(retry.body);
-      tokens = {
-        inputTokens: tokens.inputTokens + retryTokens.inputTokens,
-        outputTokens: tokens.outputTokens + retryTokens.outputTokens,
-        groundingQueries: tokens.groundingQueries + retryTokens.groundingQueries,
-      };
+      addUsage(retry.body);
       answer = retry;
       body = retry.body;
       parsedAnswer = parseBody(retry.body);
+    }
+  }
+
+  const extraFields = (profile: HorseAiFillProfile | null) =>
+    profile ? filledAndMissing(profile, input).filledFields.length : 0;
+  const needsNameFallback =
+    input.mode === "registered" &&
+    !!input.name &&
+    !!input.sire &&
+    ((!parsedAnswer.parsed.profile && parsedAnswer.parsed.reason === "sire_mismatch") ||
+      (!!parsedAnswer.parsed.profile && extraFields(parsedAnswer.parsed.profile) === 0));
+  if (needsNameFallback) {
+    const fallback = await run(answer.model, false, nameOnlyPrompt(input));
+    if (fallback.body) {
+      addUsage(fallback.body);
+      const fallbackParsed = parseBody(fallback.body);
+      const fallbackProfile = fallbackParsed.parsed.profile;
+      const fallbackBetter =
+        !!fallbackProfile &&
+        extraFields(fallbackProfile) > extraFields(parsedAnswer.parsed.profile);
+      const fallbackRecovered = !parsedAnswer.parsed.profile && !!fallbackProfile;
+      if (fallbackBetter || fallbackRecovered) {
+        answer = fallback;
+        body = fallback.body;
+        parsedAnswer = fallbackParsed;
+      }
     }
   }
 
@@ -1113,12 +1242,16 @@ export async function fillHorseWithGemini(input: {
     });
   }
 
+  const sireNote = horseSireSpellingCorrected(lookup.profile.sire, input.request.sire)
+    ? `Sire spelling was corrected to ${lookup.profile.sire}.`
+    : null;
+  const emptyNote = filledFields.length ? null : "No extra verified horse details were found.";
   return resultOf({
     request: input.request,
     matched: true,
     profile: lookup.profile,
     sources: lookup.grounded,
-    note: filledFields.length ? null : "No extra verified horse details were found.",
+    note: [sireNote, emptyNote].filter(Boolean).join(" ") || null,
     billing: billingMeta({ cached: false, complimentary, priceCents, billed }),
   });
 }

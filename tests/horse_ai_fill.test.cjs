@@ -22,6 +22,7 @@ const {
   parseUnregisteredAiFill,
   parseHorseAiFillBody,
   horseNamesMatch,
+  horseSireNamesMatch,
   foldHorseName,
   clipHorseAiFillDescription,
   HORSE_AI_FILL_DESCRIPTION_MAX,
@@ -704,6 +705,7 @@ describe("horse AI Fill", { concurrency: 1 }, () => {
       description: null,
     };
     geminiGrounded = true;
+    geminiRetryPayload = null;
     resetHorseAiFillSpendForTests();
     const before = (await charges()).length;
     const fill = await post("/api/horses/ai-fill", payer, { name: "Perfect Practice", sire: "One Famous Eagle" });
@@ -712,6 +714,7 @@ describe("horse AI Fill", { concurrency: 1 }, () => {
     assert.deepEqual(fill.data.filledFields, []);
     assert.equal(fill.data.billing.billed, false);
     assert.equal((await charges()).length, before);
+    assert.equal(geminiCalls, 2);
     geminiPayload = registeredProfile;
   });
 
@@ -837,6 +840,7 @@ describe("horse AI Fill", { concurrency: 1 }, () => {
     assert.equal(fill.data.profile.breed, null);
     assert.equal(fill.data.billing.billed, false);
     assert.equal((await charges()).length, before);
+    assert.equal(geminiCalls, 2);
     geminiGrounded = true;
     geminiPayload = registeredProfile;
   });
@@ -950,10 +954,203 @@ describe("horse AI Fill", { concurrency: 1 }, () => {
     assert.equal(fill.data.profile.description, compellingPerfectPracticeAbout);
     assert.equal(fill.data.profile.description.length > 255, true);
     assert.equal(fill.data.filledFields.includes("description"), true);
-    assert.match(lastGeminiPrompt, /2 to 4 sentence racing and pedigree bio/);
+    assert.match(lastGeminiPrompt, /2 to 4 sentence pedigree and career bio/);
     assert.match(lastGeminiPrompt, /1,200 characters/);
     assert.match(lastGeminiPrompt, /Speed Index or grade/);
     assert.match(lastGeminiPrompt, /Do not cut a word/);
+    assert.match(lastGeminiPrompt, /registered horse named Perfect Practice/);
+    assert.match(lastGeminiPrompt, /broodmares, stallions, and AQHA\/Quarter Horses sired by Thoroughbreds/);
+    assert.match(lastGeminiPrompt, /Minor spelling variations or typos in the user-provided sire name still count as the same horse/);
     geminiPayload = registeredProfile;
+  });
+
+  test("close sire spellings match and keep genuinely different sires apart", () => {
+    assert.equal(horseSireNamesMatch("Hennessy", "Hennesey"), true);
+    assert.equal(horseSireNamesMatch("Hennessy", "Hennesy"), true);
+    assert.equal(horseSireNamesMatch("Hennessy", "Hennessey"), true);
+    assert.equal(horseSireNamesMatch("First Down Dash", "First Down Dash"), true);
+    assert.equal(horseSireNamesMatch("Hennessy", "First Down Dash"), false);
+    assert.equal(horseSireNamesMatch("Hennessy", "Corona Cartel"), false);
+    assert.equal(horseSireNamesMatch("First Down Dash", "First Down Cash"), false);
+    assert.equal(horseNamesMatch("Bundle Doe", "Bundle Doe"), true);
+    assert.equal(horseNamesMatch("Bundle Doe", "Bundle Day"), false);
+    const parsed = parseHorseAiFillBody({ name: "Bundle Doe", sire: "Hennesey" });
+    const kept = parseRegisteredAiFill(
+      {
+        name: "Bundle Doe",
+        breed: "Quarter Horse",
+        sex: "Mare",
+        foaledYear: 2004,
+        color: "Sorrel",
+        sire: "Hennessy",
+      },
+      parsed.value,
+      [],
+    );
+    assert.equal(kept.name, "Bundle Doe");
+    assert.equal(kept.sire, "Hennessy");
+    assert.equal(kept.breed, "Quarter Horse");
+    assert.equal(kept.sex, "mare");
+    assert.equal(kept.foaledYear, 2004);
+    assert.equal(kept.color, "Sorrel");
+    const missingLetter = parseRegisteredAiFill(
+      { name: "Bundle Doe", breed: "QH", sex: "M", foaledYear: 2004, color: "SOR", sire: "Hennessy" },
+      parseHorseAiFillBody({ name: "Bundle Doe", sire: "Hennesy" }).value,
+      [],
+    );
+    assert.equal(missingLetter.sire, "Hennessy");
+    const extraLetter = parseRegisteredAiFill(
+      { name: "Bundle Doe", sire: "Hennessy", breed: "Quarter Horse", sex: "mare", foaledYear: 2004, color: "Sorrel" },
+      parseHorseAiFillBody({ name: "Bundle Doe", sire: "Hennessey" }).value,
+      [],
+    );
+    assert.equal(extraLetter.sire, "Hennessy");
+    assert.equal(
+      parseRegisteredAiFill(
+        { name: "Bundle Doe", breed: "Quarter Horse", sex: "mare", foaledYear: 2004, color: "Sorrel", sire: "Hennessy" },
+        parseHorseAiFillBody({ name: "Bundle Doe", sire: "First Down Dash" }).value,
+        [],
+      ),
+      null,
+    );
+  });
+
+  test("Bundle Doe fills from a typed sire typo and returns the published Hennessy spelling", async () => {
+    process.env.FEATURE_HORSE_AI_FILL = "on";
+    process.env.STAYBLZ_AI_COMPLIMENTARY_EMAILS = "cam@example.test";
+    geminiCalls = 0;
+    geminiPayload = {
+      name: "Bundle Doe",
+      breed: "Quarter Horse",
+      sex: "Mare",
+      foaledYear: 2004,
+      color: "Sorrel",
+      sire: "Hennessy",
+    };
+    geminiGrounded = true;
+    geminiRetryPayload = null;
+    resetHorseAiFillSpendForTests();
+    const fill = await post("/api/horses/ai-fill", guest, { name: "Bundle Doe", sire: "Hennesey" });
+    assert.equal(fill.status, 200, JSON.stringify(fill.data));
+    assert.equal(fill.data.matched, true);
+    assert.equal(fill.data.profile.name, "Bundle Doe");
+    assert.equal(fill.data.profile.breed, "Quarter Horse");
+    assert.equal(fill.data.profile.sex, "mare");
+    assert.equal(fill.data.profile.foaledYear, 2004);
+    assert.equal(fill.data.profile.color, "Sorrel");
+    assert.equal(fill.data.profile.sire, "Hennessy");
+    assert.match(fill.data.note, /Sire spelling was corrected to Hennessy/);
+    assert.equal(geminiCalls, 1);
+    geminiPayload = registeredProfile;
+    delete process.env.STAYBLZ_AI_COMPLIMENTARY_EMAILS;
+  });
+
+  test("a genuinely different sire is still rejected after the name fallback", async () => {
+    process.env.FEATURE_HORSE_AI_FILL = "on";
+    process.env.STAYBLZ_AI_COMPLIMENTARY_EMAILS = "cam@example.test";
+    geminiCalls = 0;
+    geminiPayload = {
+      name: "Bundle Doe",
+      breed: "Quarter Horse",
+      sex: "Mare",
+      foaledYear: 2004,
+      color: "Sorrel",
+      sire: "Hennessy",
+    };
+    geminiRetryPayload = {
+      name: "Bundle Doe",
+      breed: "Quarter Horse",
+      sex: "Mare",
+      foaledYear: 2004,
+      color: "Sorrel",
+      sire: "Hennessy",
+    };
+    geminiGrounded = true;
+    resetHorseAiFillSpendForTests();
+    const before = (await charges()).length;
+    const fill = await post("/api/horses/ai-fill", guest, { name: "Bundle Doe", sire: "First Down Dash" });
+    assert.equal(fill.status, 200, JSON.stringify(fill.data));
+    assert.equal(fill.data.matched, false);
+    assert.equal(fill.data.profile.sire, null);
+    assert.equal(fill.data.billing.billed, false);
+    assert.equal((await charges()).length, before);
+    assert.equal(geminiCalls, 2);
+    geminiRetryPayload = null;
+    geminiPayload = registeredProfile;
+    delete process.env.STAYBLZ_AI_COMPLIMENTARY_EMAILS;
+  });
+
+  test("an empty first pass retries once by horse name and keeps a close sire match", async () => {
+    process.env.FEATURE_HORSE_AI_FILL = "on";
+    process.env.STAYBLZ_AI_COMPLIMENTARY_EMAILS = "cam@example.test";
+    geminiCalls = 0;
+    geminiPayload = {
+      name: null,
+      sire: null,
+      breed: null,
+      sex: null,
+      foaledYear: null,
+      color: null,
+      dam: null,
+    };
+    geminiRetryPayload = {
+      name: "Bundle Doe",
+      breed: "Quarter Horse",
+      sex: "Mare",
+      foaledYear: 2004,
+      color: "Sorrel",
+      sire: "Hennessy",
+    };
+    geminiGrounded = true;
+    resetHorseAiFillSpendForTests();
+    const fill = await post("/api/horses/ai-fill", guest, { name: "Bundle Doe", sire: "Hennesey" });
+    assert.equal(fill.status, 200, JSON.stringify(fill.data));
+    assert.equal(fill.data.matched, true);
+    assert.equal(fill.data.profile.name, "Bundle Doe");
+    assert.equal(fill.data.profile.breed, "Quarter Horse");
+    assert.equal(fill.data.profile.sex, "mare");
+    assert.equal(fill.data.profile.foaledYear, 2004);
+    assert.equal(fill.data.profile.color, "Sorrel");
+    assert.equal(fill.data.profile.sire, "Hennessy");
+    assert.match(fill.data.note, /Sire spelling was corrected to Hennessy/);
+    assert.equal(geminiCalls, 2);
+    assert.match(lastGeminiPrompt, /Find the verified public profile of the registered horse named Bundle Doe/);
+    assert.match(lastGeminiPrompt, /The user typed the sire as Hennesey/);
+    geminiRetryPayload = null;
+    geminiPayload = registeredProfile;
+    delete process.env.STAYBLZ_AI_COMPLIMENTARY_EMAILS;
+  });
+
+  test("a sire mismatch retries once by horse name and accepts only a close published sire", async () => {
+    process.env.FEATURE_HORSE_AI_FILL = "on";
+    process.env.STAYBLZ_AI_COMPLIMENTARY_EMAILS = "cam@example.test";
+    geminiCalls = 0;
+    geminiPayload = {
+      name: "Bundle Doe",
+      breed: "Quarter Horse",
+      sex: "Mare",
+      foaledYear: 2004,
+      color: "Sorrel",
+      sire: "Corona Cartel",
+    };
+    geminiRetryPayload = {
+      name: "Bundle Doe",
+      breed: "Quarter Horse",
+      sex: "Mare",
+      foaledYear: 2004,
+      color: "Sorrel",
+      sire: "Hennessy",
+    };
+    geminiGrounded = true;
+    resetHorseAiFillSpendForTests();
+    const fill = await post("/api/horses/ai-fill", guest, { name: "Bundle Doe", sire: "Hennesey" });
+    assert.equal(fill.status, 200, JSON.stringify(fill.data));
+    assert.equal(fill.data.matched, true);
+    assert.equal(fill.data.profile.sire, "Hennessy");
+    assert.equal(fill.data.profile.foaledYear, 2004);
+    assert.equal(geminiCalls, 2);
+    geminiRetryPayload = null;
+    geminiPayload = registeredProfile;
+    delete process.env.STAYBLZ_AI_COMPLIMENTARY_EMAILS;
   });
 });

@@ -16,6 +16,7 @@
     "qh:index": "npm run build && node scripts/qh-catalog-index.cjs",
     "qh:spotcheck": "npm run build && node scripts/qh-catalog-spotcheck.cjs",
     "stallions:sync": "npm run build && node scripts/stallion-directory-sync.cjs",
+    "stallions:fees": "npm run build && node scripts/stallion-fee-reverify.cjs",
     "dev": "tsx watch src/index.ts",
     "build": "tsc",
     "typecheck": "tsc --noEmit",
