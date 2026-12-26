@@ -52,6 +52,8 @@ Every customer-owned table (subscriptions, carts, orders, entitlements, saved ho
   "View as", closing the account) and when an admin suspends the account from the website. A change made straight in
   the SQL editor (`set_platform_role()`, a manual suspension) applies within the cache time, not on the next request.
   Only a hash of the token is kept; suspended or closed accounts are never remembered.
+  On a cache miss, `POST /api/auth/session` starts the indexed account read beside the provider check.
+  A failed account read is not treated as a missing row, so it does not start a second `ensure_account` trip.
 - Logging out ends only this device's session; "Sign out of all devices" (Account → Security) ends every session.
 - "Keep me signed in" off → browser-session cookies that end when the browser closes, also after renewals.
 - Sign-up requires accepting the current Terms version and confirming age 18+; both are stored on the account.

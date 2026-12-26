@@ -492,6 +492,8 @@ const MIGRATIONS = [
   "202612310007_challenge_drawn_signature_size.sql",
   // Not applied to production. Saved registry signature and filing email/papers columns.
   "202612310008_registry_account_signature.sql",
+  // Not applied to production. Catalog recent hip-index and catalog-search hip indexes.
+  "202701010001_session_avatar_catalog_reads.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */

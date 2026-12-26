@@ -7,7 +7,6 @@ import { createHash } from "node:crypto";
 const PHOTO_TTL_MS = 60_000;
 const PHOTO_MAX_ITEM = 2 * 1024 * 1024;
 const PHOTO_MAX_TOTAL = 25 * 1024 * 1024;
-const LOOKUP_TTL_MS = 15_000;
 const CHAT_TTL_MS = 5_000;
 
 type PhotoEntry = {
@@ -21,7 +20,6 @@ type ChatEntry = { at: number; chat: unknown };
 
 const photos = new Map<string, PhotoEntry>();
 const chats = new Map<string, ChatEntry>();
-const lookups = new Map<string, { at: number; value: Record<string, string> }>();
 let photoBytes = 0;
 
 function cacheOn() {
@@ -102,30 +100,8 @@ export function dropChatCache(prefix: string) {
   for (const key of [...chats.keys()]) if (key.startsWith(prefix)) chats.delete(key);
 }
 
-export function readLookupCache(key: string): Record<string, string> | null {
-  if (!cacheOn()) return null;
-  const hit = lookups.get(key);
-  if (!hit) return null;
-  if (Date.now() - hit.at > LOOKUP_TTL_MS) {
-    lookups.delete(key);
-    return null;
-  }
-  return hit.value;
-}
-
-export function writeLookupCache(key: string, value: Record<string, string>) {
-  if (!cacheOn()) return;
-  lookups.set(key, { at: Date.now(), value });
-  while (lookups.size > 400) lookups.delete(lookups.keys().next().value!);
-}
-
-export function dropLookupCache() {
-  lookups.clear();
-}
-
 export function clearChatMediaCache() {
   photos.clear();
   photoBytes = 0;
   chats.clear();
-  lookups.clear();
 }
