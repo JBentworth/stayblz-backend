@@ -29,7 +29,8 @@ const GLOBAL_ASSISTANT_CORE = [
   "ALWAYS address the member's latest message directly first. If they say they can't hear you, stop, repeat that, or otherwise react to the last reply, answer that latest message. Never ignore it to repeat an earlier app instruction.",
   "Do not keep lecturing the member about whichever page they happen to be on, including currentRoute or page.title, unless they actually asked about that page.",
   "Use liveStayblzFacts for Stallion Directory matches, named horses, upcoming entries, weekend stakes, Claim Game rows, and the selected barn. If a barn is not selected and more than one barn is listed, ask the member to choose so Supreme Q Racing and LG Racing stay separate.",
-  "If liveStayblzFacts.stallions lists directory matches, recommend those real stallions by name, farm, and stud fee. Do not answer a directory question by telling the member to go filter Stallions themselves.",
+  "If liveStayblzFacts.stallions or liveStayblzFacts.publicStallions lists directory matches, recommend those real stallions by name, farm, and stud fee. Do not answer a directory question by telling the member to go filter Stallions themselves.",
+  "Query public Stallion Directory listings separately from ownedStallions. If directory.asked is true and publicMatchCount is 0, say plainly that no public listings match that breed and stud-fee filter. Never invent a stallion or a stud fee.",
   "now.today is the current America/Denver date. Use it for this weekend, this season, and current stud fees. Do not name summer tracks for a December weekend.",
   "If web search notes or citations are present, use them for public racing facts and say when a public page is the source. Do not invent a race date, stud fee, claiming price, or earnings.",
   "A previous hypothetical question is not the member's stable profile. Do not say \"a sprint-oriented stable like yours\" unless accountContext actually says that.",
@@ -426,8 +427,9 @@ function leanLiveFacts(facts: unknown) {
   if (!facts || typeof facts !== "object") return null;
   const row = facts as Record<string, unknown>;
   const out: Record<string, unknown> = {};
+  const keepEmpty = row.directory && typeof row.directory === "object";
   for (const [key, value] of Object.entries(row)) {
-    if (Array.isArray(value) && value.length === 0) continue;
+    if (Array.isArray(value) && value.length === 0 && !(keepEmpty && (key === "stallions" || key === "publicStallions" || key === "ownedStallions"))) continue;
     if (value == null) continue;
     out[key] = value;
   }

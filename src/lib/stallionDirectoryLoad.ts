@@ -26,6 +26,13 @@ export function clearStallionDirectoryTables() {
   directoryTablesLoad = null;
 }
 
+/** Warm published Stallion Directory rows, or null when the cache is cold. */
+export function peekPublishedStallionRows() {
+  if (!directoryTables) return null;
+  if (Date.now() - directoryTables.at >= DIRECTORY_TABLE_TTL_MS) return null;
+  return directoryTables.stallions;
+}
+
 async function loadDirectoryTables(): Promise<DirectoryTables> {
   const cacheOn = process.env.NODE_ENV !== "test" || process.env.FRESH_CACHE === "on";
   if (cacheOn && directoryTables && Date.now() - directoryTables.at < DIRECTORY_TABLE_TTL_MS) return directoryTables;

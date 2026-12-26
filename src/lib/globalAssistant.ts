@@ -11,7 +11,9 @@ import { APP_ZONE } from "./appTime";
 import { BillingError } from "./billing/errors";
 import { aiConnection, assistantChatConfigured, assistantQuestionNeedsWebSearch, geminiAssistantConnection, visionModelFor } from "./stayblzAiEngine";
 import { callGeminiAssistant } from "./stayblzAiGeminiChat";
-import { assistantNowFacts, groundedDirectoryReply, groundedWeekendStakesReply, loadLiveStayblzFacts, parseStallionAsk, type LiveStayblzFacts } from "./globalAssistantGrounding";
+import { assistantNowFacts, emptyLiveStayblzFacts, groundedDirectoryReply, groundedWeekendStakesReply, loadLiveStayblzFacts, parseStallionAsk, type LiveStayblzFacts } from "./globalAssistantGrounding";
+import { assistantLookupMs, assistantModelTimeoutMs, boundLookup, raceAbort } from "./globalAssistantTimeouts";
+import { withDatabaseDeadline } from "./dbGate";
 import { searchPublicAssistantContext } from "./stayblzAiSearch";
 import {
   cancelCustomerAction,
@@ -675,7 +677,7 @@ async function callGlobalModelOnce(input: {
   const timer = setTimeout(() => {
     timedOut = true;
     controller.abort();
-  }, streaming ? 22_000 : 20_000);
+  }, assistantModelTimeoutMs());
   const onParentAbort = () => controller.abort();
   input.stream?.signal?.addEventListener("abort", onParentAbort, { once: true });
   let emitted = false;
@@ -845,7 +847,7 @@ async function callGlobalModel(input: {
     if (fallback.failure) logModelFailure("error", fallback.failure, host, connection.model);
     return null;
   }
-  if (first.failure?.retryable && !first.emitted && !input.stream) {
+  if (first.failure?.retryable && first.failure.errorType !== "timeout" && !first.emitted && !input.stream?.signal?.aborted) {
     const second = await callGlobalModelOnce({ ...input, connection, model: visionModel, gemini: !!gemini, search });
     if (second.reply) return second.reply;
     if (second.failure) logModelFailure("error", second.failure, host, visionModel);
@@ -875,10 +877,14 @@ function relevantAssistantChips(message: string, chips: AssistantChip[]) {
 
 function reinforceGroundedReply(reply: string, message: string, facts: LiveStayblzFacts, todayLabel: string) {
   let next = reply;
-  if (parseStallionAsk(message).directory && facts.stallions.length) {
+  if (parseStallionAsk(message).directory) {
     const named = facts.stallions.some((row) => next.toLowerCase().includes(String(row.name ?? "").toLowerCase()));
+    const ownedNamed = (facts.ownedStallions ?? []).some((row) => next.toLowerCase().includes(String(row.name ?? "").toLowerCase()));
+    const emptyReported = /no public Stayblz Stallion Directory/i.test(next);
     const extra = groundedDirectoryReply(facts);
-    if (!named && extra) next = `${next}\n\n${extra}`.trim();
+    if (extra && ((!facts.stallions.length && !emptyReported) || (facts.stallions.length && !named) || ((facts.ownedStallions?.length ?? 0) > 0 && !ownedNamed))) {
+      next = `${next}\n\n${extra}`.trim();
+    }
   }
   if (/\bstakes|weekend\b/i.test(message) && facts.weekendStakes.length) {
     const named = facts.weekendStakes.some((row) => next.toLowerCase().includes(String(row.raceName ?? "").toLowerCase()) && String(row.raceName ?? ""));
@@ -1009,14 +1015,15 @@ export async function runGlobalChat(input: {
   const stream = input.stream;
   throwIfAborted(stream?.signal);
   stream?.onStatus?.({ phase: "thinking" });
+  const lookupMs = assistantLookupMs();
   const [ready, member] = await Promise.all([
-    globalAssistantTablesReady(),
-    membership(input.user.id, input.stableId ?? null),
+    boundLookup(() => withDatabaseDeadline(lookupMs, () => globalAssistantTablesReady()), false, lookupMs),
+    boundLookup(() => withDatabaseDeadline(lookupMs, () => membership(input.user.id, input.stableId ?? null)), null, lookupMs),
   ]);
   throwIfAborted(stream?.signal);
   const clientConversationId = assistantConversationId(input.conversationId ?? input.threadId ?? null);
   const clientSentId = !!clientConversationId;
-  const dbHistory = ready ? await loadThreadTurns(input.user.id, input.threadId ?? null) : [];
+  const dbHistory = ready ? await boundLookup(() => withDatabaseDeadline(lookupMs, () => loadThreadTurns(input.user.id, input.threadId ?? null)), [] as AssistantChatTurn[], lookupMs) : [];
   const history = resolvePriorTurns({
     userId: input.user.id,
     dbHistory,
@@ -1051,7 +1058,11 @@ export async function runGlobalChat(input: {
     stream?.onStatus?.({ phase: "searching", kind: "race" });
     throwIfAborted(stream?.signal);
     const asked = extractHorseNameFromRaceAsk(spoken) ?? extractHorseNameFromRaceAsk(message) ?? "";
-    const found = await lookupHorseRace(asked);
+    const found = await boundLookup(
+      () => withDatabaseDeadline(lookupMs, () => lookupHorseRace(asked)),
+      { askedName: asked, horseName: asked, found: false, horseKey: null, code: null, profilePath: null, upcoming: null },
+      lookupMs,
+    );
     const horse = found.horseName || asked;
     const wantsReminder = isReminderRequest(spoken) || isReminderRequest(message);
     const horseChip = found.profilePath
@@ -1138,12 +1149,22 @@ export async function runGlobalChat(input: {
       unanswered = false;
     }
   } else if (!followUp && !attachments.length) {
-    const action = await runCustomerActionTurn({
-      user: input.user,
-      message,
-      spoken,
-      stableId: member?.stableId ?? input.stableId ?? null,
-    });
+    const action = await raceAbort(
+      stream?.signal,
+      boundLookup(
+        () =>
+          withDatabaseDeadline(lookupMs, () =>
+            runCustomerActionTurn({
+              user: input.user,
+              message,
+              spoken,
+              stableId: member?.stableId ?? input.stableId ?? null,
+            }),
+          ),
+        null,
+        lookupMs,
+      ),
+    );
     if (action) {
       reply = action.reply;
       navigateTo = action.navigateTo;
@@ -1201,7 +1222,10 @@ export async function runGlobalChat(input: {
   if (!reply) {
     stream?.onStatus?.({ phase: "searching", kind: "account" });
     throwIfAborted(stream?.signal);
-    const context = await loadAssistantAccountContext(input.user, route, input.pageContext, member?.stableId ?? input.stableId ?? null);
+    const context = await raceAbort(
+      stream?.signal,
+      loadAssistantAccountContext(input.user, route, input.pageContext, member?.stableId ?? input.stableId ?? null),
+    );
     const grounded = followUp || attachments.length ? null : groundedAccountAnswer(spoken, context);
     if (grounded) {
       reply = grounded.reply;
@@ -1227,25 +1251,31 @@ export async function runGlobalChat(input: {
       if (ready) stream?.onStatus?.({ phase: "searching", kind: "knowledge" });
       throwIfAborted(stream?.signal);
       const now = assistantNowFacts();
-      const prework = Promise.all([
-        ready ? loadApprovedKnowledge(route, spoken) : Promise.resolve([] as { title: string; body: string }[]),
-        loadLiveStayblzFacts({
-          userId: input.user.id,
-          message: spoken,
-          context,
-          stableId: member?.stableId ?? input.stableId ?? null,
-          route,
-        }),
-        searchPublicAssistantContext(spoken),
-      ]);
-      const emptyFacts = { horses: [], stallions: [], races: [], weekendStakes: [], claimGame: [], barn: null };
-      const [knowledge, liveStayblzFacts, webSearchNotes] = await Promise.race([
-        prework,
-        new Promise<[ { title: string; body: string }[], typeof emptyFacts, string | null]>((resolve) => {
-          setTimeout(() => resolve([[], emptyFacts, null]), 2500);
-        }),
-      ]);
-      const modeled = await callGlobalModel({
+      const directoryAsk = parseStallionAsk(spoken).directory;
+      const needsSearch = !directoryAsk && assistantQuestionNeedsWebSearch(spoken);
+      const settled = await raceAbort(
+        stream?.signal,
+        Promise.allSettled([
+          ready
+            ? boundLookup(() => withDatabaseDeadline(lookupMs, () => loadApprovedKnowledge(route, spoken)), [] as { title: string; body: string }[], lookupMs)
+            : Promise.resolve([] as { title: string; body: string }[]),
+          loadLiveStayblzFacts({
+            userId: input.user.id,
+            message: spoken,
+            context,
+            stableId: member?.stableId ?? input.stableId ?? null,
+            route,
+            signal: stream?.signal,
+          }),
+          needsSearch
+            ? boundLookup(() => searchPublicAssistantContext(spoken), null as string | null, Math.min(lookupMs, 2_500))
+            : Promise.resolve(null as string | null),
+        ]),
+      );
+      const knowledge = settled[0].status === "fulfilled" ? settled[0].value : [];
+      const liveStayblzFacts = settled[1].status === "fulfilled" ? settled[1].value : emptyLiveStayblzFacts();
+      const webSearchNotes = settled[2].status === "fulfilled" ? settled[2].value : null;
+      const modeled = await raceAbort(stream?.signal, callGlobalModel({
         message,
         spoken,
         route,
@@ -1262,10 +1292,10 @@ export async function runGlobalChat(input: {
         stream: stream
           ? {
               signal: stream.signal,
-              onDelta: emitDelta,
+              onDelta: stream.onDelta ? emitDelta : undefined,
             }
           : undefined,
-      });
+      }));
       if (modeled) {
         reply = modeled.reply;
         navigateTo = modeled.navigateTo;

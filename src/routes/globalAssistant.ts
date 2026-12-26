@@ -13,9 +13,11 @@ import {
   applyAssistantSseHeaders,
   endAssistantSse,
   isAssistantStreamAborted,
+  startAssistantSseKeepalive,
   watchAssistantClientClose,
   writeAssistantSse,
 } from "../lib/globalAssistantStream";
+import { assistantRequestDeadlineMs, assistantSseKeepaliveMs } from "../lib/globalAssistantTimeouts";
 import {
   cancelGlobalAssistantAction,
   confirmGlobalAssistantAction,
@@ -79,29 +81,61 @@ function streamErrorPayload(error: unknown) {
   return { error: "Stayblz assistant isn't ready yet.", code: "assistant_unavailable" };
 }
 
+const ASSISTANT_TIMEOUT_REPLY = "Stayblz AI took too long. Please tap Retry.";
+
+function isAbortLike(error: unknown) {
+  return isAssistantStreamAborted(error) || (error instanceof Error && (error.name === "AbortError" || error.name === "TimeoutError"));
+}
+
+async function runChatWithDeadline<T>(work: (signal: AbortSignal) => Promise<T>, abort: AbortController, deadlineMs: number) {
+  let timer: NodeJS.Timeout | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      abort.abort();
+      reject(Object.assign(new Error("assistant_timeout"), { name: "TimeoutError", code: "assistant_timeout" }));
+    }, deadlineMs);
+    timer.unref?.();
+  });
+  try {
+    return await Promise.race([work(abort.signal), timeout]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 router.post(
   "/chat",
   chatLimit,
   assistantChatJson,
   asyncRoute(async (req, res) => {
+    const abort = new AbortController();
     try {
       const input = chatRequest(req);
-      const turn = await runGlobalChat({
-        user: me(req),
-        message: input.message,
-        route: input.route,
-        threadId: input.threadId,
-        conversationId: input.conversationId,
-        history: input.history,
-        pageContext: input.pageContext,
-        stableId: input.stableId,
-        attachments: input.attachments,
-        liveVision: input.liveVision,
-        voiceMode: input.voiceMode,
-      });
+      const turn = await runChatWithDeadline(
+        (signal) =>
+          runGlobalChat({
+            user: me(req),
+            message: input.message,
+            route: input.route,
+            threadId: input.threadId,
+            conversationId: input.conversationId,
+            history: input.history,
+            pageContext: input.pageContext,
+            stableId: input.stableId,
+            attachments: input.attachments,
+            liveVision: input.liveVision,
+            voiceMode: input.voiceMode,
+            stream: { signal },
+          }),
+        abort,
+        assistantRequestDeadlineMs(),
+      );
       if (turn.reminder) forgetAssistantProactive(me(req).id);
       res.json(turn);
     } catch (error) {
+      if ((error instanceof Error && error.name === "TimeoutError") || abort.signal.aborted) {
+        return res.status(504).json({ error: ASSISTANT_TIMEOUT_REPLY, code: "assistant_timeout", unanswered: true });
+      }
       fail(res, error);
     }
   }),
@@ -114,49 +148,61 @@ router.post(
   asyncRoute(async (req, res) => {
     const abort = new AbortController();
     let timedOut = false;
+    const deadlineMs = assistantRequestDeadlineMs();
     const deadline = setTimeout(() => {
       timedOut = true;
       abort.abort();
-    }, 28_000);
+    }, deadlineMs);
     const stopWatching = watchAssistantClientClose(res, () => abort.abort());
     applyAssistantSseHeaders(res);
     writeAssistantSse(res, "status", { phase: "thinking" });
+    const stopKeepalive = startAssistantSseKeepalive(res, assistantSseKeepaliveMs());
+    const finishTimeout = (conversationId: string | null) => {
+      writeAssistantSse(res, "error", { error: ASSISTANT_TIMEOUT_REPLY, code: "assistant_timeout" });
+      writeAssistantSse(res, "done", {
+        reply: ASSISTANT_TIMEOUT_REPLY,
+        unanswered: true,
+        conversationId,
+      });
+    };
     try {
       const input = chatRequest(req);
-      const turn = await runGlobalChat({
-        user: me(req),
-        message: input.message,
-        route: input.route,
-        threadId: input.threadId,
-        conversationId: input.conversationId,
-        history: input.history,
-        pageContext: input.pageContext,
-        stableId: input.stableId,
-        attachments: input.attachments,
-        liveVision: input.liveVision,
-        voiceMode: input.voiceMode,
-        stream: {
-          signal: abort.signal,
-          onStatus: (status) => {
-            if (!abort.signal.aborted) writeAssistantSse(res, "status", status);
-          },
-          onDelta: (text) => {
-            if (!abort.signal.aborted) writeAssistantSse(res, "delta", { text });
-          },
-        },
-      });
+      const turn = await runChatWithDeadline(
+        (signal) =>
+          runGlobalChat({
+            user: me(req),
+            message: input.message,
+            route: input.route,
+            threadId: input.threadId,
+            conversationId: input.conversationId,
+            history: input.history,
+            pageContext: input.pageContext,
+            stableId: input.stableId,
+            attachments: input.attachments,
+            liveVision: input.liveVision,
+            voiceMode: input.voiceMode,
+            stream: {
+              signal,
+              onStatus: (status) => {
+                if (!abort.signal.aborted) writeAssistantSse(res, "status", status);
+              },
+              onDelta: (text) => {
+                if (!abort.signal.aborted) writeAssistantSse(res, "delta", { text });
+              },
+            },
+          }),
+        abort,
+        deadlineMs,
+      );
       if (timedOut) {
-        writeAssistantSse(res, "error", { error: "Stayblz AI took too long. Please tap Retry.", code: "assistant_timeout" });
-        writeAssistantSse(res, "done", {
-          reply: "Stayblz AI took too long. Please tap Retry.",
-          unanswered: true,
-          conversationId: input.conversationId,
-        });
+        stopKeepalive();
+        finishTimeout(input.conversationId);
         return;
       }
       if (abort.signal.aborted) return;
       if (turn.reminder) forgetAssistantProactive(me(req).id);
       const reply = turn.reply?.trim() ? turn.reply : "Stayblz AI couldn't finish that. Please tap Retry.";
+      stopKeepalive();
       if (!turn.reply?.trim()) writeAssistantSse(res, "error", { error: reply, code: "assistant_empty" });
       writeAssistantSse(res, "done", {
         ...turn,
@@ -164,16 +210,12 @@ router.post(
         conversationId: turn.threadId ?? input.conversationId,
       });
     } catch (error) {
-      if (timedOut) {
-        writeAssistantSse(res, "error", { error: "Stayblz AI took too long. Please tap Retry.", code: "assistant_timeout" });
-        writeAssistantSse(res, "done", {
-          reply: "Stayblz AI took too long. Please tap Retry.",
-          unanswered: true,
-          conversationId: null,
-        });
+      stopKeepalive();
+      if (timedOut || (error instanceof Error && error.name === "TimeoutError")) {
+        finishTimeout(null);
         return;
       }
-      if (isAssistantStreamAborted(error) || abort.signal.aborted) return;
+      if (isAbortLike(error) || abort.signal.aborted) return;
       writeAssistantSse(res, "error", streamErrorPayload(error));
       if (!(error instanceof BillingError)) {
         writeAssistantSse(res, "done", {
@@ -184,6 +226,7 @@ router.post(
       }
     } finally {
       clearTimeout(deadline);
+      stopKeepalive();
       stopWatching();
       endAssistantSse(res);
     }

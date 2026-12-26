@@ -891,6 +891,7 @@ function parseSse(text) {
   const events = [];
   for (const block of String(text).split(/\n\n/)) {
     if (!block.trim()) continue;
+    if (block.split(/\n/).every((line) => !line.trim() || line.startsWith(":"))) continue;
     let event = "message";
     const data = [];
     for (const line of block.split(/\n/)) {
