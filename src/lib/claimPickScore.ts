@@ -89,6 +89,8 @@ export type ClaimPickCard = StudFeeFact & StakesCredentials & {
   whatsGood: string[];
   whatsNotGood: string[];
   commercialValueEstimate: CommercialValueEstimate | null;
+  /** Set after a request-path score so a still-null estimate is not rebuilt on every board read. */
+  commercialResolved?: boolean;
   valueTier: ValueTier;
   valueTierLabel: (typeof VALUE_TIER_FROM_SCORE)[ValueTier];
   valueTierPhrase: string;
