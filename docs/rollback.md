@@ -4,6 +4,12 @@ Pre-merge `main` is `b7d0584f398f`. `/api/auth/session` and `/api/auth/refresh` 
 
 To roll this back, revert the squash-merge, or deploy `b7d0584f398f33c813451042dd8374b0fa988cf8`. Rollback SHA: `b7d0584f398f33c813451042dd8374b0fa988cf8`.
 
+# Claim Game Stayblz Score stored-profile wiring
+
+Pre-merge `main` is `3788b3e`. Claim Game cards fill missing record, earnings, and sales from a same-horse `formfav_horse_profiles` row, read stored `racing_workouts`, leave unchecked own black type `null`, and rebuild cached pick cards when `cardVersion` is stale. `#441`'s snapshot version 2 and career-fact restore stay in place. `#442`'s member-profile Virtual Stable horses, `#445`'s foaling boarding billing, and `#446`'s foaling alert recipients stay in place. No migration. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `3788b3e07a588dfbd3906da61be4dfce13ce69f3`. Rollback SHA: `3788b3e07a588dfbd3906da61be4dfce13ce69f3`.
+
 # Claim Game Top 20 picks and board speed
 
 Pre-merge `main` is `3788b3e07a588dfbd3906da61be4dfce13ce69f3`. Signed-in `/api/claim-game/picks` reuses a recent presented answer for filtered rule queries such as `allowedSexes`, and `/api/claim-game/board` serves the last presented page while a refresh runs. A completed rebuild still replaces that page. `#441`'s career comps and snapshot version 2 stay in place. Request paths do not rebuild the shared board. No migration. pm2 stays fork mode with 1 instance.
