@@ -2674,6 +2674,18 @@ async function readActions(userId: string) {
 type PresentedBoard = Awaited<ReturnType<typeof presentBoard>>;
 const presentedCache = new Map<string, { at: number; boardAt: number; overlay: number; body: PresentedBoard }>();
 const PRESENTED_TTL_MS = 20_000;
+const PRESENTED_STALE_MS = 60_000;
+const presentedRefresh = new Map<string, Promise<PresentedBoard>>();
+type PicksBoardCache = {
+  at: number;
+  boardAt: number;
+  today: string;
+  through: string;
+  entries: BoardEntry[];
+  generation: number;
+};
+const picksBoardCache = new Map<string, PicksBoardCache>();
+const PICKS_BOARD_MS = 20_000;
 
 function presentedCacheOn() {
   return process.env.NODE_ENV !== "test" || process.env.CLAIM_BOARD_CACHE === "on";
@@ -2683,14 +2695,19 @@ function presentedKey(userId: string, filters: BoardFilters) {
   return `${userId}|${JSON.stringify(filters)}`;
 }
 
+function stampPresentedBoard(body: PresentedBoard) {
+  const generatedAt = new Date().toISOString();
+  return { ...body, generatedAt, updatedAt: generatedAt };
+}
+
 function readPresentedBoard(userId: string, filters: BoardFilters, boardAt: number) {
   if (!presentedCacheOn()) return null;
   const hit = presentedCache.get(presentedKey(userId, filters));
   if (!hit) return null;
   if (hit.boardAt !== boardAt || hit.overlay !== claimOverlayGeneration(userId)) return null;
-  if (Date.now() - hit.at > PRESENTED_TTL_MS) return null;
-  const generatedAt = new Date().toISOString();
-  return { ...hit.body, generatedAt, updatedAt: generatedAt };
+  const age = Date.now() - hit.at;
+  if (age > PRESENTED_STALE_MS) return null;
+  return { body: stampPresentedBoard(hit.body), fresh: age <= PRESENTED_TTL_MS };
 }
 
 function keepPresentedBoard(userId: string, filters: BoardFilters, boardAt: number, body: PresentedBoard) {
@@ -2708,14 +2725,26 @@ function keepPresentedBoard(userId: string, filters: BoardFilters, boardAt: numb
   }
 }
 
+/** Tests: age presented board answers so expiry can be checked without waiting. */
+export function agePresentedBoardsForTest(ms: number) {
+  if (!(ms > 0)) return;
+  for (const slot of presentedCache.values()) slot.at -= ms;
+}
+
 function forgetPresentedBoards(userId?: string) {
   if (!userId) {
     presentedCache.clear();
+    presentedRefresh.clear();
+    picksBoardCache.clear();
     return;
   }
   for (const key of [...presentedCache.keys()]) {
     if (key.startsWith(`${userId}|`)) presentedCache.delete(key);
   }
+  for (const key of [...presentedRefresh.keys()]) {
+    if (key.startsWith(`${userId}|`)) presentedRefresh.delete(key);
+  }
+  picksBoardCache.delete(userId);
 }
 
 async function loadBoardOverlay(userId: string, today: string, through: string) {
@@ -3001,20 +3030,9 @@ async function loadPresentedEntries(userId: string, days: number) {
   return { today, through, entries, briefs: overlay.briefsResult.rows };
 }
 
-export async function loadBoard(userId: string, filters: BoardFilters) {
+async function presentLoadedBoard(userId: string, filters: BoardFilters) {
   const today = utahToday();
   const through = addDays(today, filters.days);
-  const peeked = await peekSharedBoard(today, through, filters.reportId);
-  if (peeked) {
-    ensureDamBlackTypeReady(peeked.entries);
-    const cached = readPresentedBoard(userId, filters, peeked.at);
-    if (cached) {
-      void warmPostedResults(today, through);
-      return cached;
-    }
-  }
-  // Posted-result refresh stays off the request. A just-posted race can remain until the next warm.
-  void warmPostedResults(today, through);
   const [shared, overlay] = await Promise.all([
     sharedBoard(userId, filters, today, through),
     loadBoardOverlay(userId, today, through),
@@ -3024,6 +3042,40 @@ export async function loadBoard(userId: string, filters: BoardFilters) {
   const body = await presentBoard(userId, filters, windowed, shared.reportOnly, overlay.briefsResult, overlay.watchResult, overlay.actions, today, through);
   keepPresentedBoard(userId, filters, shared.at, body);
   return body;
+}
+
+function refreshPresentedBoard(userId: string, filters: BoardFilters) {
+  const key = presentedKey(userId, filters);
+  const running = presentedRefresh.get(key);
+  if (running) return running;
+  const job = presentLoadedBoard(userId, filters).finally(() => {
+    if (presentedRefresh.get(key) === job) presentedRefresh.delete(key);
+  });
+  presentedRefresh.set(key, job);
+  void job.catch(() => undefined);
+  return job;
+}
+
+export async function loadBoard(userId: string, filters: BoardFilters) {
+  const today = utahToday();
+  const through = addDays(today, filters.days);
+  const peeked = await peekSharedBoard(today, through, filters.reportId);
+  if (peeked) {
+    const cached = readPresentedBoard(userId, filters, peeked.at);
+    if (cached?.fresh) {
+      void warmPostedResults(today, through);
+      return cached.body;
+    }
+    if (cached) {
+      void warmPostedResults(today, through);
+      refreshPresentedBoard(userId, filters);
+      return cached.body;
+    }
+    ensureDamBlackTypeReady(peeked.entries);
+  }
+  // Posted-result refresh stays off the request. A just-posted race can remain until the next warm.
+  void warmPostedResults(today, through);
+  return presentLoadedBoard(userId, filters);
 }
 
 /** The same presented board entries the Claim Game board already builds, for the weekly picks. */
@@ -3073,13 +3125,31 @@ export async function loadPicksBoard(userId: string) {
     sharedBoard(userId, filters, today, through),
     loadBoardOverlay(userId, today, through),
   ]);
-  const entries: BoardEntry[] = [];
-  let kept = 0;
-  for (const entry of shared.entries) {
-    await yieldEvery(++kept);
-    if (entry.raceDate <= through && startStillUpcoming(entry)) entries.push(entry);
+  const cached = picksBoardCache.get(userId);
+  let entries = cached
+    && cached.boardAt === shared.at
+    && cached.today === today
+    && cached.through === through
+    && Date.now() - cached.at <= PICKS_BOARD_MS
+    ? cached.entries
+    : null;
+  if (!entries) {
+    entries = [];
+    let kept = 0;
+    for (const entry of shared.entries) {
+      await yieldEvery(++kept);
+      if (entry.raceDate <= through && startStillUpcoming(entry)) entries.push(entry);
+    }
+    ensureDamBlackTypeReady(entries);
+    picksBoardCache.set(userId, {
+      at: Date.now(),
+      boardAt: shared.at,
+      today,
+      through,
+      entries,
+      generation: shared.generation,
+    });
   }
-  ensureDamBlackTypeReady(entries);
   return {
     today,
     through,

@@ -1,3 +1,9 @@
+# Claim Game Top 20 picks and board speed
+
+Pre-merge `main` is `33610a236766`. Signed-in `/api/claim-game/picks` reuses a recent presented answer for filtered rule queries such as `allowedSexes`, and `/api/claim-game/board` serves the last presented page while a refresh or rebuild runs. Request paths do not rebuild the shared board. No migration. pm2 stays fork mode with 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `33610a2367660f6846bafbcf92721452d9b26ca8`. Rollback SHA: `33610a2367660f6846bafbcf92721452d9b26ca8`.
+
 # Claim Game board scores, career-fact fallback, and $NNK sale parsing
 
 Pre-merge `main` is `f0147a6`. `/board` rows carry `stayblzScore`, `minScore` and Optional Claimers filter on the server, recent historical value-report career facts fill upcoming horses with no same-day row, and `$260K` parses as `260000`. `#439`'s 40-horse yields and snapshot restore stay in place. `#435`'s mare pregnancy fields stay in place. No migration. pm2 stays fork mode, 1 instance.

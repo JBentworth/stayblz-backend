@@ -369,18 +369,23 @@ function cardIsCurrent(card: ClaimPickCard | null | undefined) {
 
 function cardHasUsableCommercial(entry: EnrichableEntry, card: ClaimPickCard) {
   if (card.commercialValueEstimate) return true;
+  if (card.commercialResolved) return true;
   const sale = maxClaimSaleUsd({
     maxSalePriceUsd: entry.value?.salesHistory?.maxSalePriceUsd,
     salesPq: entry.value?.salesHistory?.salesPq,
     catalogSales: entry.value?.salesHistory?.catalogSales,
     whyValue: entry.value?.whyValue,
   });
+  const earnings = entry.value?.earningsUsd;
   const hasSignal = (sale ?? 0) > 0
     || entry.ownBlackType === true
     || entry.ownStakesWinner === true
     || entry.ownStakesPlaced === true
     || (card.sireStudFeeCents ?? 0) > 0;
-  const canEstimate = hasSignal && (entry.age ?? entry.value?.age) != null && !!(entry.sex || entry.value?.sex);
+  const canEstimate = hasSignal
+    && (entry.age ?? entry.value?.age) != null
+    && !!(entry.sex || entry.value?.sex)
+    && ((typeof earnings === "number" && earnings >= 0) || (sale ?? 0) > 0);
   return !canEstimate;
 }
 
@@ -392,7 +397,7 @@ export function cardFromEntry(entry: EnrichableEntry): ClaimPickCard {
 }
 
 function applyCard(entry: EnrichableEntry, card: ClaimPickCard) {
-  entry.pickCard = card;
+  entry.pickCard = { ...card, commercialResolved: true };
   if (card.ownStakesWinner === true) entry.ownStakesWinner = true;
   if (card.ownStakesPlaced === true) entry.ownStakesPlaced = true;
   if (card.ownStakesWinner === true || card.ownStakesPlaced === true) entry.ownBlackType = true;
