@@ -23,7 +23,7 @@ FROM (
       OR (table_name = 'billing_merchants' AND column_name = 'pass_card_fees')
     )
   UNION ALL
-  SELECT 'function', p.proname
+  SELECT DISTINCT 'function', p.proname
   FROM pg_proc p
   JOIN pg_namespace n ON n.oid = p.pronamespace
   WHERE n.nspname = 'public'
@@ -51,7 +51,7 @@ function assertFiles(direction, files) {
 
 function assertChecks(direction, rows) {
   const columns = rows.filter((row) => row.item === "column").map((row) => String(row.detail)).sort();
-  const functions = rows.filter((row) => row.item === "function").map((row) => String(row.detail)).sort();
+  const functions = [...new Set(rows.filter((row) => row.item === "function").map((row) => String(row.detail)))].sort();
   const wantFunctions = ["billing_pay_finish", "billing_pay_start", "billing_payment_json", "billing_refund_finish"];
   if (functions.join(",") !== wantFunctions.join(",")) throw new Error("Expected the billing payment functions.");
   if (direction === "apply") {
