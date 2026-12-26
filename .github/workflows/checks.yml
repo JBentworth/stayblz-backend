@@ -20,8 +20,12 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      - name: Typecheck
+        run: npm run typecheck
       - name: Known-vulnerable packages (production)
         run: npm audit --omit=dev --audit-level=high
+      # Full suite, including tests/race_entry_regression.test.cjs and the other
+      # hermetic unit/regression files under tests/*.test.cjs. A failure fails the PR.
       - name: Tests and security guards
         run: npm test
       - name: Claim Game regression tests
