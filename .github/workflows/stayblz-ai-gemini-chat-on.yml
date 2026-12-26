@@ -16,7 +16,7 @@ on:
       stayblz_ai_web_search:
         description: "STAYBLZ_AI_WEB_SEARCH. on lets timely questions use Google Search. off disables grounding."
         type: string
-        default: on
+        default: "on"
 
 concurrency:
   group: deploy-production
@@ -45,6 +45,11 @@ jobs:
             umask 077
             model="${IN_STAYBLZ_AI_MODEL:-gemini-3.8-flash}"
             search="${IN_STAYBLZ_AI_WEB_SEARCH:-on}"
+            search=$(printf '%s' "$search" | tr '[:upper:]' '[:lower:]')
+            case "$search" in
+              true|yes|1) search=on ;;
+              false|no|0) search=off ;;
+            esac
             case "$model" in
               gemini-*) ;;
               *) echo "STAYBLZ_AI_MODEL must start with gemini-"; exit 1 ;;

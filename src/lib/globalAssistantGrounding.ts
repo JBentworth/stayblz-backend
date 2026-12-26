@@ -10,7 +10,7 @@ import { lookupHorseRace } from "./globalAssistantRacing";
 import { hasIndexedDays, overview } from "./formFavIndex";
 import { peekPublishedStallionRows } from "./stallionDirectoryLoad";
 import { withDatabaseDeadline } from "./dbGate";
-import { assistantLookupMs, boundLookup } from "./globalAssistantTimeouts";
+import { assistantDirectoryLookupMs, assistantLookupMs, boundLookup } from "./globalAssistantTimeouts";
 import type { AssistantAccountContext } from "./globalAssistantContext";
 
 type Row = Record<string, unknown>;
@@ -37,6 +37,10 @@ export type LiveStayblzFacts = {
 
 const NAME_CAP = 4;
 const STALLION_COLS = "id,name,breed,farm,location,region,fee_cents,status,registration,registry,highlights,owner_id";
+const PUBLIC_STALLION_CACHE_MS = 30_000;
+const PUBLIC_STALLION_LIMIT = 80;
+let publicStallionCache: { at: number; rows: Row[] } | null = null;
+let publicStallionLoad: Promise<Row[]> | null = null;
 
 function text(value: unknown, max = 120) {
   if (typeof value !== "string" && typeof value !== "number") return "";
@@ -45,10 +49,6 @@ function text(value: unknown, max = 120) {
 
 function fold(value: string) {
   return value.trim().replace(/\s+/g, " ").toLowerCase();
-}
-
-function likeNeedle(name: string) {
-  return `%${name.replace(/[%_]/g, "").trim()}%`;
 }
 
 async function quiet<T>(
@@ -78,6 +78,17 @@ export function assistantNowFacts(now = new Date()) {
   };
 }
 
+/** Stayblz Stallion Directory, Stayblz stallion listings, or Stayblz breeding recommendations only. */
+export function wantsStayblzStallionDirectory(message: string) {
+  const text = message.toLowerCase();
+  if (/\bstayblz stallion directory\b/.test(text)) return true;
+  if (/\bstallion directory\b/.test(text)) return true;
+  if (/\bstayblz\b/.test(text) && /\bstallion listings?\b/.test(text)) return true;
+  if (/\bstayblz\b/.test(text) && /\b(recommend(?:ation|ed|s)?)\b/.test(text) && /\bstallions?\b/.test(text)) return true;
+  if (/\bstayblz\b/.test(text) && /\bstallions?\b/.test(text) && /\b(listed|listing|published|directory)\b/.test(text)) return true;
+  return false;
+}
+
 export function parseStallionAsk(message: string) {
   const fee = message.match(/\b(?:under|below|less than|up to|max(?:imum)?)\s*\$?\s*([\d,]+)\b/i) ?? message.match(/\$\s*([\d,]+)/);
   const feeMax = fee ? Number(String(fee[1]).replace(/,/g, "")) : null;
@@ -89,7 +100,7 @@ export function parseStallionAsk(message: string) {
   const sprint = /\bsprint/i.test(message);
   const speed = sprint || /\bspeed(?:-oriented)?\b/i.test(message);
   const route = /\broute|distance|stayer/i.test(message);
-  const directory = /\b(stallion directory|recommend|stud fee|stallions?)\b/i.test(message);
+  const directory = wantsStayblzStallionDirectory(message);
   return {
     directory,
     feeMax: feeMax && feeMax > 0 ? feeMax : null,
@@ -98,6 +109,15 @@ export function parseStallionAsk(message: string) {
     speed,
     route,
   };
+}
+
+export function clearAssistantPublishedStallionCache() {
+  publicStallionCache = null;
+  publicStallionLoad = null;
+}
+
+function publicStallionCacheOn() {
+  return process.env.NODE_ENV !== "test" || process.env.FRESH_CACHE === "on";
 }
 
 export function extractLookupNames(message: string, context: AssistantAccountContext) {
@@ -153,25 +173,60 @@ function rankDirectoryRows(rows: Record<string, unknown>[], speed: boolean) {
   return ranked.slice(0, 6);
 }
 
-async function loadPublishedStallions(names: string[], signal: AbortSignal) {
-  const settled = await Promise.allSettled(
-    names.map(async (name) => {
-      const rows = await quiet<Row[]>(() =>
+async function loadPublishedStallionRows(signal: AbortSignal) {
+  const hangMs = process.env.NODE_ENV === "test" ? Number(process.env.ASSISTANT_STALLION_LOOKUP_HANG_MS) : 0;
+  if (Number.isFinite(hangMs) && hangMs > 0) {
+    await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(resolve, hangMs);
+      const onAbort = () => {
+        clearTimeout(timer);
+        reject(Object.assign(new Error("aborted"), { name: "AbortError" }));
+      };
+      if (signal.aborted) {
+        onAbort();
+        return;
+      }
+      signal.addEventListener("abort", onAbort, { once: true });
+    });
+  }
+  const cacheOn = publicStallionCacheOn();
+  if (cacheOn && publicStallionCache && Date.now() - publicStallionCache.at < PUBLIC_STALLION_CACHE_MS) {
+    return publicStallionCache.rows;
+  }
+  const peeked = peekPublishedStallionRows();
+  if (peeked) return peeked;
+  if (publicStallionLoad) return publicStallionLoad;
+  const work = (async () => {
+    const rows =
+      ((await quiet<Row[]>(() =>
         supabase
           .from("stallions")
           .select(STALLION_COLS)
           .eq("status", "published")
-          .ilike("name", likeNeedle(name))
-          .limit(4)
+          .order("fee_cents", { ascending: true, nullsFirst: false })
+          .limit(PUBLIC_STALLION_LIMIT)
           .abortSignal(signal),
-      );
-      return (rows ?? []).map((row) => stallionFact(row, "Stayblz Stallion Directory")).filter((row): row is NonNullable<typeof row> => !!row);
-    }),
-  );
+      )) ?? []) as Row[];
+    if (cacheOn) publicStallionCache = { at: Date.now(), rows };
+    return rows;
+  })();
+  publicStallionLoad = work.finally(() => {
+    publicStallionLoad = null;
+  });
+  return publicStallionLoad;
+}
+
+async function loadPublishedStallions(names: string[], signal: AbortSignal) {
+  if (!names.length) return [] as Record<string, unknown>[];
+  const published = await loadPublishedStallionRows(signal);
   const found: Record<string, unknown>[] = [];
-  for (const item of settled) {
-    if (item.status !== "fulfilled") continue;
-    for (const row of item.value) found.push(row);
+  for (const name of names) {
+    const needle = fold(name);
+    for (const row of published) {
+      if (!fold(text(row.name, 80)).includes(needle) && !needle.includes(fold(text(row.name, 80)))) continue;
+      const fact = stallionFact(row, "Stayblz Stallion Directory");
+      if (fact && !found.some((item) => fold(String(item.name ?? "")) === fold(String(fact.name)))) found.push(fact);
+    }
   }
   return found.slice(0, 6);
 }
@@ -179,24 +234,8 @@ async function loadPublishedStallions(names: string[], signal: AbortSignal) {
 async function loadDirectoryMatches(message: string, signal: AbortSignal) {
   const ask = parseStallionAsk(message);
   if (!ask.directory) return [] as Record<string, unknown>[];
-  const cached = peekPublishedStallionRows();
-  if (cached) {
-    const rows = cached
-      .filter((row) => matchesDirectoryAsk(row, ask))
-      .map((row) => stallionFact(row, "Stayblz Stallion Directory"))
-      .filter((row): row is NonNullable<typeof row> => !!row);
-    return rankDirectoryRows(rows, ask.speed);
-  }
-  let query = supabase
-    .from("stallions")
-    .select(STALLION_COLS)
-    .eq("status", "published")
-    .order("fee_cents", { ascending: true, nullsFirst: false })
-    .limit(24)
-    .abortSignal(signal);
-  if (ask.breed) query = query.eq("breed", ask.breed);
-  if (ask.feeMax) query = query.lte("fee_cents", ask.feeMax * 100);
-  const rows = ((await quiet<Row[]>(() => query)) ?? [])
+  const published = await loadPublishedStallionRows(signal);
+  const rows = published
     .filter((row) => matchesDirectoryAsk(row, ask))
     .map((row) => stallionFact(row, "Stayblz Stallion Directory"))
     .filter((row): row is NonNullable<typeof row> => !!row);
@@ -384,18 +423,19 @@ export async function loadLiveStayblzFacts(input: {
       }));
     const directoryAsk = ask.directory;
     const namedAsk = names.length > 0;
+    const directoryMs = assistantDirectoryLookupMs();
     const raceAsk = wantsRaceLookup(input.message) && namedAsk && !directoryAsk;
     const claimAsk = /\bclaim/i.test(input.message);
     const barnAsk = wantsBarn(input.message, input.route ?? input.context.page.route);
     const settled = await Promise.allSettled([
-      namedAsk
-        ? boundLookup((signal) => loadPublishedStallions(names, input.signal ?? signal), [] as Record<string, unknown>[], lookupMs)
+      directoryAsk && namedAsk
+        ? boundLookup((signal) => loadPublishedStallions(names, input.signal ?? signal), [] as Record<string, unknown>[], directoryMs)
         : Promise.resolve([] as Record<string, unknown>[]),
       directoryAsk
-        ? boundLookup((signal) => loadDirectoryMatches(input.message, input.signal ?? signal), [] as Record<string, unknown>[], lookupMs)
+        ? boundLookup((signal) => loadDirectoryMatches(input.message, input.signal ?? signal), [] as Record<string, unknown>[], directoryMs)
         : Promise.resolve([] as Record<string, unknown>[]),
       directoryAsk
-        ? boundLookup((signal) => loadOwnedStallions(input.userId, input.signal ?? signal), [] as Record<string, unknown>[], lookupMs)
+        ? boundLookup((signal) => loadOwnedStallions(input.userId, input.signal ?? signal), [] as Record<string, unknown>[], directoryMs)
         : Promise.resolve([] as Record<string, unknown>[]),
       raceAsk
         ? boundLookup(
@@ -467,8 +507,7 @@ function stallionLine(row: Record<string, unknown>) {
 }
 
 export function groundedDirectoryReply(facts: LiveStayblzFacts) {
-  const asked = facts.directory?.asked === true || facts.stallions.length > 0 || (facts.ownedStallions?.length ?? 0) > 0;
-  if (!asked) return null;
+  if (facts.directory?.asked !== true) return null;
   const sections: string[] = [];
   if (facts.ownedStallions?.length) {
     sections.push(`Owned stallions on this account:\n\n${facts.ownedStallions.slice(0, 5).map(stallionLine).join("\n")}`);
