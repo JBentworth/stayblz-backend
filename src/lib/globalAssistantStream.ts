@@ -48,10 +48,16 @@ export function applyAssistantSseHeaders(res: Response) {
   if (typeof res.flushHeaders === "function") res.flushHeaders();
 }
 
+function flushAssistantSse(res: Response) {
+  const flush = (res as Response & { flush?: () => void }).flush;
+  if (typeof flush === "function") flush();
+}
+
 export function writeAssistantSse(res: Response, event: string, data: unknown) {
   if (res.writableEnded || res.destroyed) return false;
   res.write(`event: ${event}\n`);
   res.write(`data: ${JSON.stringify(data)}\n\n`);
+  flushAssistantSse(res);
   return true;
 }
 
@@ -59,6 +65,7 @@ export function writeAssistantSse(res: Response, event: string, data: unknown) {
 export function writeAssistantSseKeepalive(res: Response) {
   if (res.writableEnded || res.destroyed) return false;
   res.write(": keepalive\n\n");
+  flushAssistantSse(res);
   return true;
 }
 

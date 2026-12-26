@@ -21,6 +21,76 @@ export type GeminiChatMessage = {
   content: unknown;
 };
 
+export type GeminiGroundingSource = { title: string; url: string };
+
+function httpsUrl(value: unknown) {
+  if (typeof value !== "string") return null;
+  try {
+    const url = new URL(value.trim());
+    if (url.protocol !== "https:") return null;
+    return url.toString();
+  } catch {
+    return null;
+  }
+}
+
+function sourceTitle(value: unknown, url: string) {
+  const title = typeof value === "string" ? value.replace(/\s+/g, " ").trim().slice(0, 120) : "";
+  if (title) return title.replace(/[\[\]]/g, "");
+  try {
+    return new URL(url).hostname.replace(/^www\./, "");
+  } catch {
+    return "Source";
+  }
+}
+
+export function geminiGroundingSources(body: unknown): GeminiGroundingSource[] {
+  if (!body || typeof body !== "object") return [];
+  const candidates = Array.isArray((body as Row).candidates) ? ((body as Row).candidates as unknown[]) : [];
+  const sources: GeminiGroundingSource[] = [];
+  const seen = new Set<string>();
+  for (const candidate of candidates) {
+    if (!candidate || typeof candidate !== "object") continue;
+    const meta = (candidate as Row).groundingMetadata;
+    if (!meta || typeof meta !== "object") continue;
+    const chunks = (meta as Row).groundingChunks;
+    if (!Array.isArray(chunks)) continue;
+    for (const chunk of chunks) {
+      if (!chunk || typeof chunk !== "object") continue;
+      const record = chunk as Row;
+      const web = record.web && typeof record.web === "object" ? (record.web as Row) : record;
+      const url = httpsUrl(web.uri ?? web.url ?? record.uri ?? record.url);
+      if (!url || seen.has(url)) continue;
+      seen.add(url);
+      sources.push({ title: sourceTitle(web.title ?? record.title, url), url });
+    }
+  }
+  return sources;
+}
+
+export function mergeGeminiGroundingSources(current: GeminiGroundingSource[], next: GeminiGroundingSource[]) {
+  const merged = [...current];
+  const seen = new Set(current.map((row) => row.url));
+  for (const row of next) {
+    if (seen.has(row.url)) continue;
+    seen.add(row.url);
+    merged.push(row);
+  }
+  return merged;
+}
+
+export function formatGeminiSourcesLine(sources: GeminiGroundingSource[]) {
+  if (!sources.length) return "";
+  return `Sources: ${sources.map((row) => `[${row.title}](${row.url})`).join(", ")}`;
+}
+
+export function appendGeminiSources(reply: string, sources: GeminiGroundingSource[]) {
+  const missing = sources.filter((row) => row.url && !reply.includes(row.url));
+  if (!missing.length) return reply;
+  const line = formatGeminiSourcesLine(missing);
+  return line ? `${reply.trim()}\n\n${line}` : reply;
+}
+
 function geminiTexts(body: Row) {
   const candidates = Array.isArray(body.candidates) ? body.candidates : [];
   const texts: string[] = [];
@@ -125,17 +195,40 @@ export async function readGeminiGenerateStream(
   response: { body?: ReadableStream<Uint8Array> | null; json?: () => Promise<unknown> },
   onContent: (full: string) => void,
   signal?: AbortSignal,
+  onSources?: (sources: GeminiGroundingSource[]) => void,
 ) {
   const reader = response.body?.getReader?.();
+  let sources: GeminiGroundingSource[] = [];
+  const takeSources = (body: unknown) => {
+    sources = mergeGeminiGroundingSources(sources, geminiGroundingSources(body));
+    if (sources.length) onSources?.(sources);
+  };
   if (!reader) {
     const body = ((await response.json?.()) ?? {}) as Row;
+    takeSources(body);
     const raw = geminiTexts(body).join("");
     if (raw) onContent(raw);
-    return raw;
+    return { raw, sources };
   }
   const decoder = new TextDecoder();
   let pending = "";
   let content = "";
+  const takeLine = (line: string) => {
+    const trimmed = line.trim();
+    if (!trimmed.startsWith("data:")) return;
+    const data = trimmed.slice(5).trim();
+    if (!data || data === "[DONE]") return;
+    try {
+      const parsed = JSON.parse(data) as Row;
+      takeSources(parsed);
+      const piece = geminiTexts(parsed).join("");
+      if (!piece) return;
+      content += piece;
+      onContent(content);
+    } catch {
+      // A partial SSE line is ignored until the next chunk completes it.
+    }
+  };
   try {
     while (true) {
       if (signal?.aborted) throw Object.assign(new Error("aborted"), { name: "AbortError" });
@@ -144,33 +237,9 @@ export async function readGeminiGenerateStream(
       pending += decoder.decode(value, { stream: true });
       const lines = pending.split(/\r?\n/);
       pending = lines.pop() ?? "";
-      for (const line of lines) {
-        const trimmed = line.trim();
-        if (!trimmed.startsWith("data:")) continue;
-        const data = trimmed.slice(5).trim();
-        if (!data || data === "[DONE]") continue;
-        try {
-          const piece = geminiTexts(JSON.parse(data) as Row).join("");
-          if (!piece) continue;
-          content += piece;
-          onContent(content);
-        } catch {
-          // A partial SSE line is ignored until the next chunk completes it.
-        }
-      }
+      for (const line of lines) takeLine(line);
     }
-    const tail = pending.trim();
-    if (tail.startsWith("data:")) {
-      try {
-        const piece = geminiTexts(JSON.parse(tail.slice(5).trim()) as Row).join("");
-        if (piece) {
-          content += piece;
-          onContent(content);
-        }
-      } catch {
-        // The last incomplete event is dropped.
-      }
-    }
+    if (pending.trim()) takeLine(pending);
   } catch (error) {
     await reader.cancel().catch(() => undefined);
     throw error;
@@ -181,7 +250,7 @@ export async function readGeminiGenerateStream(
       // The reader is already released after cancel.
     }
   }
-  return content;
+  return { raw: content, sources };
 }
 
 async function postGemini(model: string, key: string, body: Row, stream: boolean, signal: AbortSignal) {
@@ -210,7 +279,7 @@ export async function callGeminiFlash(input: {
   message?: string;
   feature?: string;
   userId?: string;
-}): Promise<{ ok: true; raw: string; model: string; status: number; inputTokens: number; outputTokens: number; search: boolean; tier: number } | { ok: false; status?: number; retryable: boolean; model: string }> {
+}): Promise<{ ok: true; raw: string; model: string; status: number; inputTokens: number; outputTokens: number; search: boolean; tier: number; sources: GeminiGroundingSource[] } | { ok: false; status?: number; retryable: boolean; model: string }> {
   const connection = geminiFlashConnection();
   if (!connection) return { ok: false, retryable: false, model: "none" };
   const route = input.route ?? routeGeminiTier({
@@ -244,11 +313,15 @@ export async function callGeminiFlash(input: {
     let raw = "";
     let inputTokens = 0;
     let outputTokens = 0;
+    let sources: GeminiGroundingSource[] = [];
     if (input.stream) {
-      raw = await readGeminiGenerateStream(response, (full) => input.onDeltaContent?.(full), input.signal);
+      const streamed = await readGeminiGenerateStream(response, (full) => input.onDeltaContent?.(full), input.signal);
+      raw = streamed.raw;
+      sources = streamed.sources;
     } else {
       const payload = (await response.json()) as Row;
       raw = geminiTexts(payload).join("\n");
+      sources = geminiGroundingSources(payload);
       const usage = payload.usageMetadata && typeof payload.usageMetadata === "object" ? (payload.usageMetadata as Row) : {};
       inputTokens = Math.max(0, Number(usage.promptTokenCount ?? 0) || 0);
       outputTokens = Math.max(0, Number(usage.candidatesTokenCount ?? 0) || 0);
@@ -263,7 +336,7 @@ export async function callGeminiFlash(input: {
       search,
       tier: route.tier,
     });
-    return { ok: true, raw, model, status: response.status, inputTokens, outputTokens, search, tier: route.tier };
+    return { ok: true, raw, model, status: response.status, inputTokens, outputTokens, search, tier: route.tier, sources };
   }
   return { ok: false, status: 404, retryable: false, model: connection.model };
 }

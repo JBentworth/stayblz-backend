@@ -10,9 +10,9 @@ import { forgetUserPrefix, rememberUser } from "./userCache";
 import { APP_ZONE } from "./appTime";
 import { BillingError } from "./billing/errors";
 import { aiConnection, assistantChatConfigured, assistantQuestionNeedsWebSearch, geminiAssistantConnection, visionModelFor } from "./stayblzAiEngine";
-import { callGeminiAssistant } from "./stayblzAiGeminiChat";
+import { appendGeminiSources, callGeminiAssistant, type GeminiGroundingSource } from "./stayblzAiGeminiChat";
 import { assistantNowFacts, emptyLiveStayblzFacts, groundedDirectoryReply, groundedWeekendStakesReply, loadLiveStayblzFacts, parseStallionAsk, type LiveStayblzFacts } from "./globalAssistantGrounding";
-import { assistantLookupMs, assistantModelTimeoutMs, boundLookup, raceAbort } from "./globalAssistantTimeouts";
+import { assistantDirectoryLookupMs, assistantLookupMs, assistantModelTimeoutMs, boundLookup, raceAbort } from "./globalAssistantTimeouts";
 import { withDatabaseDeadline } from "./dbGate";
 import { searchPublicAssistantContext } from "./stayblzAiSearch";
 import {
@@ -667,7 +667,7 @@ async function callGlobalModelOnce(input: {
   now?: unknown;
   gemini?: boolean;
   search?: boolean;
-}): Promise<{ reply: ReturnType<typeof modeledReply>; failure: ModelCallFailure | null; emitted: boolean }> {
+}): Promise<{ reply: ReturnType<typeof modeledReply>; failure: ModelCallFailure | null; emitted: boolean; sources: GeminiGroundingSource[] }> {
   const streaming = !!input.stream?.onDelta;
   const spokenTurn = isSpokenAssistantTurn(input);
   const attachments = input.attachments ?? [];
@@ -737,11 +737,17 @@ async function callGlobalModelOnce(input: {
             retryable: gemini.retryable,
           },
           emitted,
+          sources: [],
         };
       }
       const modeled = modeledReply(gemini.raw, input.spoken, input.context, mode);
-      if (!modeled) return { reply: null, failure: { errorType: "empty", retryable: false }, emitted };
-      return { reply: modeled, failure: null, emitted };
+      if (!modeled) return { reply: null, failure: { errorType: "empty", retryable: false }, emitted, sources: gemini.sources ?? [] };
+      return {
+        reply: { ...modeled, reply: appendGeminiSources(modeled.reply, gemini.sources ?? []) },
+        failure: null,
+        emitted,
+        sources: gemini.sources ?? [],
+      };
     }
     const response = await fetch(`${input.connection.baseUrl}/chat/completions`, {
       method: "POST",
@@ -765,6 +771,7 @@ async function callGlobalModelOnce(input: {
         reply: null,
         failure: { errorType: "non-2xx", status: response.status, retryable: isRetryableStatus(response.status) },
         emitted,
+        sources: [],
       };
     }
     let raw = "";
@@ -790,20 +797,20 @@ async function callGlobalModelOnce(input: {
     } catch (error) {
       if (input.stream?.signal?.aborted || isAssistantStreamAborted(error)) throw error;
       if (timedOut || (error instanceof Error && error.name === "AbortError")) {
-        return { reply: null, failure: { errorType: "timeout", retryable: true }, emitted };
+        return { reply: null, failure: { errorType: "timeout", retryable: true }, emitted, sources: [] };
       }
-      return { reply: null, failure: { errorType: "json-parse", retryable: false }, emitted };
+      return { reply: null, failure: { errorType: "json-parse", retryable: false }, emitted, sources: [] };
     }
-    if (!raw) return { reply: null, failure: { errorType: "empty", retryable: false }, emitted };
+    if (!raw) return { reply: null, failure: { errorType: "empty", retryable: false }, emitted, sources: [] };
     const modeled = modeledReply(raw, input.spoken, input.context, mode);
-    if (!modeled) return { reply: null, failure: { errorType: "empty", retryable: false }, emitted };
-    return { reply: modeled, failure: null, emitted };
+    if (!modeled) return { reply: null, failure: { errorType: "empty", retryable: false }, emitted, sources: [] };
+    return { reply: modeled, failure: null, emitted, sources: [] };
   } catch (error) {
     if (input.stream?.signal?.aborted || isAssistantStreamAborted(error)) throw new AssistantStreamAborted();
     if (timedOut || (error instanceof Error && error.name === "AbortError")) {
-      return { reply: null, failure: { errorType: "timeout", retryable: true }, emitted };
+      return { reply: null, failure: { errorType: "timeout", retryable: true }, emitted, sources: [] };
     }
-    return { reply: null, failure: { errorType: "network", retryable: true }, emitted };
+    return { reply: null, failure: { errorType: "network", retryable: true }, emitted, sources: [] };
   } finally {
     clearTimeout(timer);
     input.stream?.signal?.removeEventListener("abort", onParentAbort);
@@ -1048,9 +1055,11 @@ export async function runGlobalChat(input: {
   let unanswered = false;
   let migrationPending = !ready;
   let emittedDelta = false;
+  let streamedReply = "";
   const emitDelta = (delta: string) => {
     if (!delta || !stream?.onDelta) return;
     emittedDelta = true;
+    streamedReply += delta;
     stream.onDelta(delta);
   };
 
@@ -1259,14 +1268,19 @@ export async function runGlobalChat(input: {
           ready
             ? boundLookup(() => withDatabaseDeadline(lookupMs, () => loadApprovedKnowledge(route, spoken)), [] as { title: string; body: string }[], lookupMs)
             : Promise.resolve([] as { title: string; body: string }[]),
-          loadLiveStayblzFacts({
-            userId: input.user.id,
-            message: spoken,
-            context,
-            stableId: member?.stableId ?? input.stableId ?? null,
-            route,
-            signal: stream?.signal,
-          }),
+          boundLookup(
+            () =>
+              loadLiveStayblzFacts({
+                userId: input.user.id,
+                message: spoken,
+                context,
+                stableId: member?.stableId ?? input.stableId ?? null,
+                route,
+                signal: stream?.signal,
+              }),
+            emptyLiveStayblzFacts(),
+            parseStallionAsk(spoken).directory ? assistantDirectoryLookupMs() : lookupMs,
+          ),
           needsSearch
             ? boundLookup(() => searchPublicAssistantContext(spoken), null as string | null, Math.min(lookupMs, 2_500))
             : Promise.resolve(null as string | null),
@@ -1343,7 +1357,9 @@ export async function runGlobalChat(input: {
     reply = fallback.reply;
     unanswered = true;
   }
-  if (reply && !emittedDelta) emitDelta(reply);
+  if (reply && streamedReply && reply.startsWith(streamedReply) && reply.length > streamedReply.length) {
+    emitDelta(reply.slice(streamedReply.length));
+  } else if (reply && !emittedDelta) emitDelta(reply);
 
   const threadId = await threadReady;
   const saved = await saveTurn({
