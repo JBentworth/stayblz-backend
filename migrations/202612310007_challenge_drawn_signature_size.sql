@@ -1,6 +1,6 @@
 -- Challenge drawn signatures from an iPhone Retina canvas exceed the original 64 KB cap.
 -- Additive. Deploy does not apply this file. Safe to re-run.
--- Rollback: migrations/202612310006_challenge_drawn_signature_size.down.sql
+-- Rollback: migrations/202612310007_challenge_drawn_signature_size.down.sql
 
 begin;
 

@@ -1,8 +1,20 @@
 # Challenge drawn-signature size
 
-Pre-merge `main` is `cebd8b8`. `POST /api/challenge/signatures` and `POST /api/challenge/w9` read JSON up to 2 MB after sign-in, and a drawn signature may be a Retina PNG data URL up to 1 MB. Other routes keep the 32 KB body cap. Migration `migrations/202612310006_challenge_drawn_signature_size.sql` raises `challenge_signatures.signature_data` from 64 KB to 1.5 million characters. Deploy does not apply that file. Pair: `migrations/202612310006_challenge_drawn_signature_size.down.sql`. Until the migration is applied, a drawn signature longer than 64 KB still fails on insert. pm2 stays fork mode, 1 instance.
+Pre-merge `main` is `e79a3e5`. `POST /api/challenge/signatures` and `POST /api/challenge/w9` read JSON up to 2 MB after sign-in, and a drawn signature may be a Retina PNG data URL up to 1 MB. Other routes keep the 32 KB body cap. Migration `migrations/202612310007_challenge_drawn_signature_size.sql` raises `challenge_signatures.signature_data` from 64 KB to 1.5 million characters. Deploy does not apply that file. Pair: `migrations/202612310007_challenge_drawn_signature_size.down.sql`. Until the migration is applied, a drawn signature longer than 64 KB still fails on insert. pm2 stays fork mode, 1 instance.
 
-To roll this back, revert the squash-merge, or deploy `cebd8b8`. If the migration was applied, run the down file after the code is no longer deployed. The down file fails if any stored signature is already longer than 64 KB. Rollback SHA: `cebd8b8`.
+To roll this back, revert the squash-merge, or deploy `e79a3e5`. If the migration was applied, run the down file after the code is no longer deployed. The down file fails if any stored signature is already longer than 64 KB. Rollback SHA: `e79a3e5`.
+
+# Race-list sex restriction on FormFav meetings
+
+Pre-merge `main` is `079c0f5`. When FormFav or the stored catalog already lists a track, `mergeEntriesAhead` copies Horse Racing Nation `conditions` onto races that lack them and recomputes `sexRestriction`. Meeting shaping keeps `conditions` from FormFav and stored catalog rows. `FEATURE_ENTRIES_AHEAD` stays off unless it is exactly `on`. No migration. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `079c0f5`. Rollback SHA: `079c0f5`.
+
+# Hybrid ranch and outsourced breeding
+
+Pre-merge `main` is `cebd8b8`. Reproduction mares, cycles, checks, and embryo transfers store in-house or outsourced clinic fields. ICSI sessions can freeze produced embryos into Frozen Embryos. `billingClientId` links Barn Office clients on mares, frozen embryos, ICSI sessions, and inventory horses. Migration `migrations/202612310006_reproduction_hybrid.sql` is additive and is not applied by deploy. Pair: `migrations/202612310006_reproduction_hybrid.down.sql`. Until that file is applied, existing reproduction routes keep working and ICSI routes answer `503` `schema_pending`. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `cebd8b8`. If the migration was applied, run the down file after the code is no longer deployed. Rollback SHA: `cebd8b8`.
 
 # Live API stall freeze
 

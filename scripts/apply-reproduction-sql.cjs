@@ -1,6 +1,6 @@
-// Applies the reproduction SQL migration with Node's pg driver.
-// apply: 202612310001_reproduction.sql
-// rollback: 202612310001_reproduction.down.sql
+// Applies the reproduction SQL migrations with Node's pg driver.
+// apply: 202612310001_reproduction.sql then 202612310006_reproduction_hybrid.sql
+// rollback: 202612310006_reproduction_hybrid.down.sql then 202612310001_reproduction.down.sql
 // The workflow copies this file, the SQL splitter, the SQL files, and a private node_modules/pg.
 // It does not install system packages and it does not print DATABASE_URL.
 "use strict";
@@ -9,8 +9,8 @@ const fs = require("fs");
 const path = require("path");
 const { connectionConfig, formatError, statementsOf } = require("./apply-claim-game-sql.cjs");
 
-const APPLY = ["202612310001_reproduction.sql"];
-const ROLLBACK = ["202612310001_reproduction.down.sql"];
+const APPLY = ["202612310001_reproduction.sql", "202612310006_reproduction_hybrid.sql"];
+const ROLLBACK = ["202612310006_reproduction_hybrid.down.sql", "202612310001_reproduction.down.sql"];
 const TABLES = [
   "repro_client_shares",
   "repro_cycles",
@@ -18,6 +18,7 @@ const TABLES = [
   "repro_foal_watch_logs",
   "repro_foaling_records",
   "repro_frozen_embryos",
+  "repro_icsi_sessions",
   "repro_mare_checks",
   "repro_mares",
   "repro_pregnancies",
@@ -36,6 +37,7 @@ WHERE table_schema = 'public'
     'repro_foal_watch_logs',
     'repro_foaling_records',
     'repro_frozen_embryos',
+    'repro_icsi_sessions',
     'repro_mare_checks',
     'repro_mares',
     'repro_pregnancies',

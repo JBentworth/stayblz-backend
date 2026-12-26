@@ -621,6 +621,7 @@ function raceHead(b: any) {
     timezone: str(b?.timezone),
     prizeMoney: str(b?.prizeMoney),
     numberOfRunners: num(b?.numberOfRunners),
+    conditions: raceConditionsOf(b),
     sexRestriction: sexRestrictionOf(b),
   };
 }
@@ -628,6 +629,10 @@ function raceHead(b: any) {
 export async function status() {
   // A key FormFav refuses is as good as none. The index keeps trying, so this turns back on by itself.
   return { enabled: !!formFavKey() && keyAnswer !== "refused" };
+}
+
+function raceConditionsOf(r: any): string | null {
+  return str(r?.conditions) ?? str(r?.raceConditions) ?? str(r?.race_conditions) ?? str(r?.conditionBook) ?? str(r?.restrictions);
 }
 
 function shapeMeetingsBody(b: any) {
@@ -639,23 +644,27 @@ function shapeMeetingsBody(b: any) {
       slug: str(m?.slug),
       country: str(m?.country),
       abandoned: bool(m?.abandoned),
-      races: list(m?.races, 30).map((r) => ({
-        number: num(r?.raceNumber),
-        name: str(r?.raceName),
-        distance: str(r?.distance),
-        raceClass: str(r?.raceClass),
-        abandoned: bool(r?.abandoned),
-        startTime: str(r?.startTime),
-        timezone: str(r?.timezone),
-        runners: num(r?.numberOfRunners),
-        ...raceMoneyFields({
-          prizeMoney: r?.prizeMoney,
-          country: str(m?.country),
-          raceClass: r?.raceClass,
-          name: r?.raceName,
-        }).fields,
-        sexRestriction: sexRestrictionOf(r),
-      })),
+      races: list(m?.races, 30).map((r) => {
+        const conditions = raceConditionsOf(r);
+        return {
+          number: num(r?.raceNumber),
+          name: str(r?.raceName),
+          distance: str(r?.distance),
+          raceClass: str(r?.raceClass),
+          conditions,
+          abandoned: bool(r?.abandoned),
+          startTime: str(r?.startTime),
+          timezone: str(r?.timezone),
+          runners: num(r?.numberOfRunners),
+          ...raceMoneyFields({
+            prizeMoney: r?.prizeMoney,
+            country: str(m?.country),
+            raceClass: r?.raceClass,
+            name: r?.raceName,
+          }).fields,
+          sexRestriction: sexRestrictionOf({ ...r, conditions: conditions ?? r?.conditions }),
+        };
+      }),
     })),
   };
 }
@@ -754,6 +763,7 @@ function heldMeetings(rows: HeldMeeting[]): HeldMeeting[] {
         claimingPrice: item.claimingPrice ?? null,
         claimingPriceMin: item.claimingPriceMin ?? null,
         claimingPriceMax: item.claimingPriceMax ?? null,
+        conditions: typeof item.conditions === "string" && item.conditions ? item.conditions : null,
         sexRestriction: sexRestrictionOf(item),
       };
     }),
