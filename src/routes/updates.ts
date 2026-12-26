@@ -7,7 +7,7 @@ import { UPDATE_KINDS, UPDATE_REACTIONS, UpdateError, updateStore, type UpdateKi
 import { dropFreshPrefix, remember } from "../lib/freshCache";
 import { runAsBackground } from "../lib/dbGate";
 
-const FEED_CACHE = { ttlMs: 15_000, staleMs: 30_000, timeoutMs: 8_000 };
+const FEED_CACHE = { ttlMs: 15_000, staleMs: 5 * 60_000, timeoutMs: 4_000 };
 
 export function dropUpdatesFeedCache() {
   dropFreshPrefix("updates:");
@@ -193,7 +193,7 @@ export function startUpdatesFeedWarm() {
       }),
     ).catch(() => undefined);
   };
-  const first = setTimeout(run, 1_500);
+  const first = setTimeout(run, 0);
   first.unref?.();
   const timer = setInterval(run, 20_000);
   timer.unref?.();

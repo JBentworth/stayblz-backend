@@ -8,6 +8,8 @@ import { loadCatalog } from "./nominations";
 import { auctionSalesPage, warmUpcomingHipPages } from "../routes/auction";
 import { racingDaysBody } from "../routes/publicRacing";
 import { stallionDirectory } from "../routes/stallionsPublic";
+import { yieldLoop } from "./yieldLoop";
+import { runAsBackground } from "./dbGate";
 
 const EVERY_MS = 4 * 60_000;
 let warmRunning = false;
@@ -17,12 +19,17 @@ async function warmOnce() {
   warmRunning = true;
   try {
     const today = new Date().toISOString().slice(0, 10);
-    await Promise.allSettled([
-      loadCatalog(false),
-      stallionDirectory("", searchInput({})),
-      auctionSalesPage(null, 0, 200).then(() => warmUpcomingHipPages()),
-      racingDaysBody(today),
-    ]);
+    // One warm-up at a time so catalog JSON parsing cannot hold the event loop beside live reads.
+    const jobs = [
+      () => loadCatalog(false),
+      () => stallionDirectory("", searchInput({})),
+      () => auctionSalesPage(null, 0, 200).then(() => warmUpcomingHipPages()),
+      () => racingDaysBody(today),
+    ];
+    for (const job of jobs) {
+      await job().catch(() => undefined);
+      await yieldLoop();
+    }
   } finally {
     warmRunning = false;
   }
@@ -31,7 +38,7 @@ async function warmOnce() {
 export function startCatalogWarm() {
   if (process.env.NODE_ENV === "test") return false;
   const run = () => {
-    void warmOnce().catch(() => undefined);
+    void runAsBackground(() => warmOnce()).catch(() => undefined);
   };
   run();
   const timer = setInterval(run, EVERY_MS);

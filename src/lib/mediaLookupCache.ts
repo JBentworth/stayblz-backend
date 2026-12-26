@@ -4,10 +4,11 @@
  * Tests skip this unless MEDIA_LOOKUP_CACHE=on.
  */
 
-const TTL_MS = 20_000;
+const TTL_MS = 30_000;
+const STALE_MS = 2 * 60_000;
 const MAX_SLOTS = 2_000;
 
-type Slot<T> = { at: number; value: T };
+type Slot<T> = { at: number; value: T; pending?: Promise<unknown> };
 
 const slots = new Map<string, Slot<unknown>>();
 const inflight = new Map<string, Promise<unknown>>();
@@ -27,8 +28,24 @@ function evict() {
 export async function rememberMediaLookup<T>(key: string, load: () => Promise<T>): Promise<T> {
   if (!cacheOn() || !key) return load();
   const hit = slots.get(key) as Slot<T> | undefined;
-  if (hit && Date.now() - hit.at < TTL_MS) return hit.value;
+  const age = hit ? Date.now() - hit.at : Infinity;
+  if (hit && age < TTL_MS) return hit.value;
   const running = inflight.get(key) as Promise<T> | undefined;
+  if (hit && age < STALE_MS) {
+    if (!running) {
+      const refresh = load().then((value) => {
+        if (value != null) {
+          slots.set(key, { at: Date.now(), value });
+          evict();
+        }
+        return value;
+      }).finally(() => {
+        if (inflight.get(key) === refresh) inflight.delete(key);
+      });
+      inflight.set(key, refresh);
+    }
+    return hit.value;
+  }
   if (running) return running;
   const work = load().then((value) => {
     if (value != null) {

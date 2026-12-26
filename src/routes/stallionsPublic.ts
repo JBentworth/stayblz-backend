@@ -3,7 +3,8 @@ import { optionalAuth, type AuthenticatedRequest } from "../middleware/auth";
 import { isUuid } from "../middleware/stable";
 import { asyncRoute } from "../middleware/asyncRoute";
 import { authLimit } from "../middleware/authLimits";
-import { remember } from "../lib/freshCache";
+import { dropFreshPrefix, remember } from "../lib/freshCache";
+import { clearStallionDirectoryTables } from "../lib/stallionDirectoryLoad";
 import { loadStallionDirectoryFast } from "../lib/stallionDirectoryLoad";
 import { supabase } from "../lib/supabase";
 import { roleRank } from "../lib/accounts";
@@ -56,6 +57,11 @@ async function rpc<T = any>(name: string, args: Record<string, unknown>): Promis
 
 export async function loadProfile(id: string, viewerId: string | null, isStaff: boolean) {
   return rpc<any>("stallion_profile", { p_id: id, p_viewer: viewerId, p_staff: isStaff });
+}
+
+export function dropStallionDirectoryCache() {
+  dropFreshPrefix("stallions:");
+  clearStallionDirectoryTables();
 }
 
 /** The public directory. The startup warm-up fills the same saved answer a guest gets. */

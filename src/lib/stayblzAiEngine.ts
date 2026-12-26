@@ -490,9 +490,12 @@ export function publicStatus(status: StayblzAiStatus) {
 export async function loadStatus(user: User): Promise<StayblzAiStatus> {
   const complimentary = isComplimentary(user);
   const pricing = stayblzAiPricing();
+  const period = billingPeriod();
   const [payment, usage, consents, settings] = await Promise.all([
     paymentOnFile(user.id),
-    periodRows(user.id),
+    readRows("stayblz_ai_usage_logs", () =>
+      supabase.from("stayblz_ai_usage_logs").select("credits_used,overage_cents").eq("user_id", user.id).gte("created_at", period.start).lt("created_at", period.end).limit(5000),
+    ),
     readRows("stayblz_ai_consents", () => supabase.from("stayblz_ai_consents").select("price_cents,included_credits,overage_cents").eq("user_id", user.id).order("created_at", { ascending: false }).limit(20)),
     billingSettings(),
   ]);

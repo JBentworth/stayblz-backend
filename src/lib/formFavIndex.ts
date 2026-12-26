@@ -799,9 +799,13 @@ async function rebuild() {
   }
   await yieldLoop();
   const horses = [...horseByKey.values()].sort((a, b) => collator.compare(a.name, b.name) || a.code.localeCompare(b.code));
+  await yieldLoop();
   const sortPeople = (kind: "jockey" | "trainer") =>
     [...people.values()].filter((p) => p.kind === kind).sort((a, b) => collator.compare(a.sortKey, b.sortKey) || collator.compare(a.name, b.name));
-  derived = { horses, horseByKey, jockeys: sortPeople("jockey"), trainers: sortPeople("trainer") };
+  const jockeys = sortPeople("jockey");
+  await yieldLoop();
+  const trainers = sortPeople("trainer");
+  derived = { horses, horseByKey, jockeys, trainers };
 }
 
 // ── queries ──────────────────────────────────────────────────────────────────────────────────────────────────────────
