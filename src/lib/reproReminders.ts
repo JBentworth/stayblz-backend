@@ -3,8 +3,9 @@
  * Missing tables skip quietly. REPRO_REMINDERS=off turns the job off.
  */
 import { supabase } from "./supabase";
-import { notify } from "./notify";
+import { notify, notifySettled } from "./notify";
 import { schemaMissing, warnOnce } from "./schemaGap";
+import { fanOutRecipientChannels, type DeliveryRecipient } from "./reproAlertDelivery";
 
 type ReminderRow = {
   id: string;
@@ -38,10 +39,30 @@ export async function runReproReminders(now = Date.now()): Promise<number> {
     .select("stable_id,user_id")
     .in("stable_id", stableIds);
   const byStable = new Map<string, string[]>();
-  for (const row of members ?? []) {
-    const list = byStable.get(row.stable_id as string) ?? [];
-    list.push(row.user_id as string);
-    byStable.set(row.stable_id as string, list);
+  const addPerson = (stableId: string, userId: string) => {
+    const list = byStable.get(stableId) ?? [];
+    if (!list.includes(userId)) list.push(userId);
+    byStable.set(stableId, list);
+  };
+  for (const row of members ?? []) addPerson(row.stable_id as string, row.user_id as string);
+  const { data: recipients, error: recipientError } = await supabase
+    .from("repro_alert_recipients")
+    .select("id,stable_id,user_id,push_reminders,email_backup,sms_backup,backup_email,backup_phone,enabled")
+    .in("stable_id", stableIds)
+    .eq("enabled", true);
+  const recipientRows = (recipients ?? []) as (DeliveryRecipient & { enabled?: boolean })[];
+  if (recipientError && schemaMissing(recipientError)) {
+    warnOnce("repro-alert-recipients", "[repro] alert recipient tables are not on this database yet.");
+  } else {
+    for (const row of recipientRows) {
+      if (row.push_reminders !== false) addPerson(row.stable_id, row.user_id);
+    }
+  }
+  const recipientsByStable = new Map<string, DeliveryRecipient[]>();
+  for (const row of recipientRows) {
+    const list = recipientsByStable.get(row.stable_id) ?? [];
+    list.push(row);
+    recipientsByStable.set(row.stable_id, list);
   }
   let sent = 0;
   for (const row of rows) {
@@ -53,15 +74,30 @@ export async function runReproReminders(now = Date.now()): Promise<number> {
       .select("id")
       .maybeSingle();
     if (claimed.error || !claimed.data) continue;
+    const title = row.title;
+    const body = row.notes || "A reproduction reminder is due.";
+    const link = `/reproduction?horse=${row.member_horse_id}`;
+    const ref = `repro-reminder:${row.id}`;
     notify({
       kind: "reproduction",
       to: byStable.get(row.stable_id) ?? [],
       actor: null,
-      title: row.title,
-      body: row.notes || "A reproduction reminder is due.",
-      link: `/reproduction?horse=${row.member_horse_id}`,
-      ref: `repro-reminder:${row.id}`,
+      title,
+      body,
+      link,
+      ref,
     });
+    await notifySettled();
+    const designated = recipientsByStable.get(row.stable_id) ?? [];
+    await Promise.allSettled(
+      designated.map((recipient) =>
+        fanOutRecipientChannels(
+          recipient,
+          { alertKind: "reminder", refId: ref, title, body, link },
+          { push: recipient.push_reminders !== false },
+        ),
+      ),
+    );
     sent++;
   }
   return sent;
