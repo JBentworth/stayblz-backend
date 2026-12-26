@@ -134,15 +134,34 @@ function extFor(type: string) {
   return type === "image/png" ? "png" : type === "image/webp" ? "webp" : "jpg";
 }
 
-function looksLikeImage(bytes: Buffer, type: string) {
-  if (type === "image/jpeg") return IMAGE_TYPES["image/jpeg"](bytes);
-  if (type === "image/png") return IMAGE_TYPES["image/png"](bytes);
-  if (type === "image/webp") return IMAGE_TYPES["image/webp"](bytes);
-  return false;
+const IMAGE_CHECKERS = new Map<string, (file: Buffer) => boolean>([
+  ["image/jpeg", IMAGE_TYPES["image/jpeg"]],
+  ["image/png", IMAGE_TYPES["image/png"]],
+  ["image/webp", IMAGE_TYPES["image/webp"]],
+]);
+
+function mimeTypeOf(value: unknown) {
+  if (typeof value !== "string") return null;
+  const type = value.split(";")[0].trim().toLowerCase();
+  return IMAGE_CHECKERS.has(type) ? type : null;
 }
 
-function typeForBytes(bytes: Buffer, hinted?: string | null) {
-  if (hinted && looksLikeImage(bytes, hinted)) return hinted;
+function looksLikeImage(bytes: Buffer, type: string) {
+  switch (type) {
+    case "image/jpeg":
+      return IMAGE_TYPES["image/jpeg"](bytes);
+    case "image/png":
+      return IMAGE_TYPES["image/png"](bytes);
+    case "image/webp":
+      return IMAGE_TYPES["image/webp"](bytes);
+    default:
+      return false;
+  }
+}
+
+function typeForBytes(bytes: Buffer, hinted?: unknown) {
+  const hintedType = mimeTypeOf(hinted);
+  if (hintedType && looksLikeImage(bytes, hintedType)) return hintedType;
   if (looksLikeImage(bytes, "image/jpeg")) return "image/jpeg";
   if (looksLikeImage(bytes, "image/png")) return "image/png";
   if (looksLikeImage(bytes, "image/webp")) return "image/webp";
@@ -171,7 +190,7 @@ export function decodePhotoInput(value: unknown, mimeType?: unknown): { error: s
   if (file) return { url: photoApiUrl(file) };
   if (/^[A-Za-z0-9+/=\s]+$/.test(text) && text.replace(/\s+/g, "").length > 80) {
     const bytes = Buffer.from(text.replace(/\s+/g, ""), "base64");
-    const type = typeForBytes(bytes, typeof mimeType === "string" ? mimeType : null);
+    const type = typeForBytes(bytes, mimeType);
     if (!type) return { error: "Upload a JPG, PNG, or WebP photo." };
     if (!bytes.length || bytes.length > MAX_FOALING_PHOTO_BYTES) return { error: "That photo is too large." };
     return { bytes, type };
@@ -183,8 +202,7 @@ export function decodePhotoBytes(bytes: unknown, mimeType?: unknown): { error: s
   const copy = asImageBuffer(bytes);
   if (!copy) return { error: "That photo couldn't be read." };
   if (copy.length > MAX_FOALING_PHOTO_BYTES) return { error: "That photo is too large." };
-  const hinted = typeof mimeType === "string" ? mimeType.split(";")[0].trim().toLowerCase() : null;
-  const type = typeForBytes(copy, hinted);
+  const type = typeForBytes(copy, mimeType);
   if (!type) return { error: "Upload a JPG, PNG, or WebP photo." };
   return { bytes: copy, type };
 }

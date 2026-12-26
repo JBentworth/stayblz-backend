@@ -1,8 +1,8 @@
 # Applies the reproduction SQL migration on the API server. Run by hand:
 # Actions → "Apply reproduction migration" → Run workflow.
 #
-# Default direction is apply: 202612310001 then 202612310006 then 202612310010.
-# direction=rollback runs 202612310010.down then 202612310006.down then 202612310001.down.
+# Default direction is apply: 202612310001, 202612310006, 202612310010, then 202701010002.
+# direction=rollback runs 202701010002.down, 202612310010.down, 202612310006.down, then 202612310001.down.
 # Both directions are safe to re-run. Apply uses IF NOT EXISTS.
 #
 # It reads DATABASE_URL and SUPABASE_URL from the server .env and does not print those values.
@@ -51,9 +51,11 @@ jobs:
           cp migrations/202612310006_reproduction_hybrid.down.sql "$stage/"
           cp migrations/202612310010_foaling_watch_checkins.sql "$stage/"
           cp migrations/202612310010_foaling_watch_checkins.down.sql "$stage/"
+          cp migrations/202701010002_repro_boarding_stays.sql "$stage/"
+          cp migrations/202701010002_repro_boarding_stays.down.sql "$stage/"
           npm install --prefix "$stage" --omit=dev --omit=optional --ignore-scripts --no-package-lock --no-fund --no-audit pg@8.23.1
           NODE_PATH="$stage/node_modules" node -e 'require("pg"); require("pg-connection-string")'
-          if node "$stage/apply-reproduction-sql.cjs" apply "$stage/202612310001_reproduction.sql" "$stage/202612310006_reproduction_hybrid.sql" "$stage/202612310010_foaling_watch_checkins.sql"; then
+          if node "$stage/apply-reproduction-sql.cjs" apply "$stage/202612310001_reproduction.sql" "$stage/202612310006_reproduction_hybrid.sql" "$stage/202612310010_foaling_watch_checkins.sql" "$stage/202701010002_repro_boarding_stays.sql"; then
             echo "The runner should refuse to start without DATABASE_URL."
             exit 1
           fi
@@ -145,9 +147,11 @@ jobs:
               node "$work/apply-reproduction-sql.cjs" apply \
                 "$work/202612310001_reproduction.sql" \
                 "$work/202612310006_reproduction_hybrid.sql" \
-                "$work/202612310010_foaling_watch_checkins.sql"
+                "$work/202612310010_foaling_watch_checkins.sql" \
+                "$work/202701010002_repro_boarding_stays.sql"
             else
               node "$work/apply-reproduction-sql.cjs" rollback \
+                "$work/202701010002_repro_boarding_stays.down.sql" \
                 "$work/202612310010_foaling_watch_checkins.down.sql" \
                 "$work/202612310006_reproduction_hybrid.down.sql" \
                 "$work/202612310001_reproduction.down.sql"
