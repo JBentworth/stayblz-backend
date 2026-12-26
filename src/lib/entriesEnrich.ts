@@ -5,6 +5,7 @@
  */
 import { htmlRows } from "./htmlScan";
 import { supabase } from "./supabase";
+import { yieldEvery } from "./yieldLoop";
 
 const ORIGIN = "https://turfarchive.com";
 const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
@@ -912,7 +913,18 @@ function factsCacheKey(
   raceDate?: string,
   options?: StoredRunnerFactsOptions,
 ) {
-  return `${raceDate ?? ""}|${options?.compact === true ? "c" : "f"}|${options?.skipRaceBlack === true ? "s" : "r"}|${runners.map((runner) => `${fold(runner.name)}:${fold(runner.sire ?? "")}:${fold(runner.dam ?? "")}`).sort().join(";")}`;
+  const parts = runners.map((runner) => `${fold(runner.name)}:${fold(runner.sire ?? "")}:${fold(runner.dam ?? "")}`);
+  parts.sort();
+  let hash = 2166136261;
+  for (const line of parts) {
+    for (let index = 0; index < line.length; index += 1) {
+      hash ^= line.charCodeAt(index);
+      hash = Math.imul(hash, 16777619);
+    }
+    hash ^= 124;
+    hash = Math.imul(hash, 16777619);
+  }
+  return `${raceDate ?? ""}|${options?.compact === true ? "c" : "f"}|${options?.skipRaceBlack === true ? "s" : "r"}|${runners.length}|${hash >>> 0}`;
 }
 
 export function forgetStoredRunnerFacts() {
@@ -1200,10 +1212,38 @@ async function loadStoredRunnerFacts(
     }
   }
 
+  const byFold = new Map<string, StoredCandidate[]>();
+  const byNameKey = new Map<string, StoredCandidate[]>();
+  let indexed = 0;
+  for (const row of candidates) {
+    await yieldEvery(++indexed);
+    const folded = fold(row.name);
+    const compact = nameKey(row.name);
+    if (folded) {
+      const list = byFold.get(folded) ?? [];
+      list.push(row);
+      byFold.set(folded, list);
+    }
+    if (compact) {
+      const list = byNameKey.get(compact) ?? [];
+      list.push(row);
+      byNameKey.set(compact, list);
+    }
+  }
+
+  let matchedCount = 0;
   for (const runner of runners) {
+    await yieldEvery(++matchedCount);
     const key = fold(runner.name);
     if (!key || found.has(key)) continue;
-    const matched = candidates.filter((row) => fold(row.name) === key || nameKey(row.name) === nameKey(runner.name));
+    const runnerKey = nameKey(runner.name);
+    const seen = new Set<StoredCandidate>();
+    const matched: StoredCandidate[] = [];
+    for (const row of [...(byFold.get(key) ?? []), ...(runnerKey ? byNameKey.get(runnerKey) ?? [] : [])]) {
+      if (seen.has(row)) continue;
+      seen.add(row);
+      matched.push(row);
+    }
     const chosen = pickCandidate(runner, matched);
     let facts = emptyFacts();
     if (chosen) {

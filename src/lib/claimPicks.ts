@@ -39,6 +39,7 @@ import { buildClaimPickCard, type ClaimPickCard, type CommercialValueEstimate, t
 import type { StakesCount, StakesGrade } from "./claimPickStakes";
 import { attachStoredHorsePhotos, storedPhotoAccepted, type ClaimPickPhoto } from "./horseVerifiedPhoto";
 import { queueClaimPickPhotoEnrichment } from "./claimPickPhotoEnrich";
+import { yieldEvery, yieldLoop } from "./yieldLoop";
 
 /**
  * Weekly Claim Game picks. The pool is the board already built for this member.
@@ -196,8 +197,22 @@ function httpsUrl(value: unknown) {
   return line && /^https:\/\//i.test(line) ? line : null;
 }
 
-function briefFor(entry: BoardEntry, briefs: Row[]) {
-  return briefs.find((row) => row.published !== false && row.review_status !== "dismissed" && (row.horse_key === entry.horseKey || String(row.id) === entry.scoutBriefId)) ?? null;
+function briefIndex(briefs: Row[]) {
+  const byKey = new Map<string, Row>();
+  const byId = new Map<string, Row>();
+  for (const row of briefs) {
+    if (row.published === false || row.review_status === "dismissed") continue;
+    const horseKey = String(row.horse_key ?? "");
+    if (horseKey && !byKey.has(horseKey)) byKey.set(horseKey, row);
+    const id = String(row.id ?? "");
+    if (id && !byId.has(id)) byId.set(id, row);
+  }
+  return { byKey, byId };
+}
+
+function briefFor(entry: BoardEntry, briefs: Row[], indexes?: ReturnType<typeof briefIndex>) {
+  const index = indexes ?? briefIndex(briefs);
+  return index.byKey.get(entry.horseKey) ?? (entry.scoutBriefId ? index.byId.get(entry.scoutBriefId) ?? null : null);
 }
 
 const FILLY_MARE_STAKES = /\b(fillies|filly|mares?|f\s*&\s*m|f\/m|oaks|lassie|distaff)\b/i;
@@ -301,9 +316,9 @@ function claimingLabelForPick(entry: BoardEntry, price: number | null) {
   return text(entry.claimingLabel);
 }
 
-function storedFacts(entry: BoardEntry, briefs: Row[]) {
+function storedFacts(entry: BoardEntry, briefs: Row[], indexes?: ReturnType<typeof briefIndex>) {
   const row = entry.valueEntryId ? cachedValueRow(entry.valueEntryId) : null;
-  const brief = briefFor(entry, briefs);
+  const brief = briefFor(entry, briefs, indexes);
   const dam = row?.first_dam && typeof row.first_dam === "object" ? row.first_dam as Row : null;
   const sales = row?.sales_history && typeof row.sales_history === "object" ? row.sales_history as Row : null;
   const damName = text(dam?.dam_name) ?? text(entry.dam) ?? text(entry.value?.firstDam?.damName) ?? text(entry.value?.pedigree.dam);
@@ -377,8 +392,8 @@ function longLayoff(entry: BoardEntry) {
   return entry.value?.layoff?.isLongLayoff === true || entry.value?.layoff?.isLongLayoffForEntry === true;
 }
 
-export function scoreClaimPick(entry: BoardEntry, briefs: Row[] = []) {
-  const facts = storedFacts(entry, briefs);
+export function scoreClaimPick(entry: BoardEntry, briefs: Row[] = [], indexes?: ReturnType<typeof briefIndex>) {
+  const facts = storedFacts(entry, briefs, indexes);
   const earningsPoints = facts.earningsToTag == null ? 0 : Math.min(facts.earningsToTag, 6) / 6 * 30;
   const salePoints = facts.saleToTag == null ? 0 : Math.min(facts.saleToTag, 5) / 5 * 15;
   const drop = classDrop(entry);
@@ -578,37 +593,58 @@ export function buildClaimPick(entry: BoardEntry, briefs: Row[], rank: number): 
 
 type ScoredRow = { entry: BoardEntry; scored: ReturnType<typeof scoreClaimPick> };
 
-function scoredPoolForWeek(entries: BoardEntry[], briefs: Row[], today: string, limit: number) {
+function scoredPoolForWeek(entries: BoardEntry[], briefs: Row[], today: string, limit: number, scoredRows?: ScoredRow[]) {
   const weekEnd = addDays(today, 6);
   const fallbackEnd = addDays(today, 13);
-  const scored = entries
+  const indexes = briefIndex(briefs);
+  const scored = scoredRows ?? entries
     .filter((entry) => eligible(entry, today, fallbackEnd))
-    .map((entry) => ({ entry, scored: scoreClaimPick(entry, briefs) }));
+    .map((entry) => ({ entry, scored: scoreClaimPick(entry, briefs, indexes) }));
   const week = scored.filter((row) => row.entry.raceDate <= weekEnd);
   const pool = week.length >= Math.min(limit, TARGET_PICKS) ? week : scored;
   const through = week.length >= Math.min(limit, TARGET_PICKS) ? weekEnd : fallbackEnd;
   return { pool, scored, through, weekEnd, fallbackEnd };
 }
 
+async function scoreEligiblePool(entries: BoardEntry[], briefs: Row[], today: string) {
+  const fallbackEnd = addDays(today, 13);
+  const indexes = briefIndex(briefs);
+  const scored: ScoredRow[] = [];
+  let count = 0;
+  for (const entry of entries) {
+    await yieldEvery(++count);
+    if (!eligible(entry, today, fallbackEnd)) continue;
+    scored.push({ entry, scored: scoreClaimPick(entry, briefs, indexes) });
+  }
+  return scored;
+}
+
 function slicePool(pool: ScoredRow[], start: string, end: string) {
   return pool.filter((row) => row.entry.raceDate >= start && row.entry.raceDate <= end);
 }
 
-function selectFromPool(pool: ScoredRow[], briefs: Row[], rules: ScoutRules, limit: number, rankingScores: number[], windowDays: number) {
-  const matchPool = pool.map((row) =>
-    evaluateScoutMatch(
-      row.entry,
-      {
-        ownConfirmed: row.scored.facts.ownConfirmed,
-        damConfirmed: row.scored.facts.damConfirmed,
-        record: row.scored.facts.record,
-        earningsToTag: row.scored.facts.earningsToTag,
-        score: row.scored.score,
-        signal: row.scored.signal,
-      },
-      rules,
-    ),
-  );
+function matchFacts(row: ScoredRow) {
+  return {
+    ownConfirmed: row.scored.facts.ownConfirmed,
+    damConfirmed: row.scored.facts.damConfirmed,
+    record: row.scored.facts.record,
+    earningsToTag: row.scored.facts.earningsToTag,
+    score: row.scored.score,
+    signal: row.scored.signal,
+  };
+}
+
+async function matchPoolAsync(pool: ScoredRow[], rules: ScoutRules) {
+  const matchPool = [];
+  let matched = 0;
+  for (const row of pool) {
+    await yieldEvery(++matched);
+    matchPool.push(evaluateScoutMatch(row.entry, matchFacts(row), rules));
+  }
+  return matchPool;
+}
+
+function selectFromPool(pool: ScoredRow[], briefs: Row[], rules: ScoutRules, limit: number, rankingScores: number[], windowDays: number, matchPool = pool.map((row) => evaluateScoutMatch(row.entry, matchFacts(row), rules))) {
   const filtered = filterPoolByRules(matchPool, rules, limit);
   const annotate = (row: (typeof filtered.exact)[number], index: number): AnnotatedPick => {
     const pick = buildClaimPick(row.entry, briefs, index + 1);
@@ -640,9 +676,10 @@ function windowSlice(
   end: string,
   rankingScores: number[],
   windowDays: number,
+  matchPool?: ReturnType<typeof evaluateScoutMatch>[],
 ): WindowSlice {
   const pool = slicePool(scored, start, end);
-  const selected = selectFromPool(pool, briefs, rules, limit, rankingScores, windowDays);
+  const selected = selectFromPool(pool, briefs, rules, limit, rankingScores, windowDays, matchPool);
   return {
     start,
     end,
@@ -652,16 +689,16 @@ function windowSlice(
   };
 }
 
-export function selectClaimPicks(
-  entries: BoardEntry[],
+function finishClaimPicks(
+  unique: BoardEntry[],
   briefs: Row[],
   today: string,
   limit: number,
-  rules: ScoutRules = DEFAULT_SCOUT_RULES,
-  window: PicksWindow = "week",
+  rules: ScoutRules,
+  window: PicksWindow,
+  scoredRows?: ScoredRow[],
 ) {
-  const unique = dedupeClaimEntries(entries);
-  const { pool, scored, through, fallbackEnd } = scoredPoolForWeek(unique, briefs, today, limit);
+  const { pool, scored, through, fallbackEnd } = scoredPoolForWeek(unique, briefs, today, limit, scoredRows);
   const rankingScores = pool.map((row) => row.scored.score);
   const windowDays = through === fallbackEnd ? 14 : 7;
   const bounds = windowBounds(today, window, through);
@@ -677,6 +714,72 @@ export function selectClaimPicks(
   };
   const evaluatedDates = datesInRange(selectedPool.map((row) => row.entry.raceDate), bounds.start, bounds.end);
   const racingDates = scored.map((row) => row.entry.raceDate);
+  const nextDate = nextActiveRacingDate(racingDates, today);
+  return {
+    window,
+    windowStart: bounds.start,
+    windowEnd: bounds.end,
+    weekStart: today,
+    weekEnd: through,
+    windowDays,
+    poolSize: pool.length,
+    windowPoolSize: selectedPool.length,
+    totalEvaluated: unique.filter((entry) => eligible(entry, today, through)).length,
+    evaluatedDates,
+    nextActiveRacingDate: windows.today.pickCount === 0 ? nextDate : null,
+    windows,
+    todayPickCount: windows.today.pickCount,
+    tomorrowPickCount: windows.tomorrow.pickCount,
+    weekPickCount: windows.week.pickCount,
+    picks: selected.picks,
+    nearMisses: selected.nearMisses,
+    exactMatchCount: selected.exactMatchCount,
+    rulesSummary: selected.rulesSummary,
+  };
+}
+
+export function selectClaimPicks(
+  entries: BoardEntry[],
+  briefs: Row[],
+  today: string,
+  limit: number,
+  rules: ScoutRules = DEFAULT_SCOUT_RULES,
+  window: PicksWindow = "week",
+) {
+  return finishClaimPicks(dedupeClaimEntries(entries), briefs, today, limit, rules, window);
+}
+
+/** Same picks as `selectClaimPicks`, yielding so a 4,000-horse pool cannot freeze `/api/health`. */
+export async function selectClaimPicksAsync(
+  entries: BoardEntry[],
+  briefs: Row[],
+  today: string,
+  limit: number,
+  rules: ScoutRules = DEFAULT_SCOUT_RULES,
+  window: PicksWindow = "week",
+) {
+  await yieldLoop();
+  const unique = dedupeClaimEntries(entries);
+  await yieldLoop();
+  const scored = await scoreEligiblePool(unique, briefs, today);
+  await yieldLoop();
+  const { pool, scored: allScored, through, fallbackEnd } = scoredPoolForWeek(unique, briefs, today, limit, scored);
+  const rankingScores = pool.map((row) => row.scored.score);
+  const windowDays = through === fallbackEnd ? 14 : 7;
+  const bounds = windowBounds(today, window, through);
+  const selectedPool = window === "week" ? pool : slicePool(allScored, bounds.start, bounds.end);
+  const selected = selectFromPool(selectedPool, briefs, rules, limit, rankingScores, windowDays, await matchPoolAsync(selectedPool, rules));
+  await yieldLoop();
+  const todayBounds = windowBounds(today, "today", through);
+  const tomorrowBounds = windowBounds(today, "tomorrow", through);
+  const weekBounds = windowBounds(today, "week", through);
+  const windows = {
+    today: windowSlice(allScored, briefs, rules, limit, todayBounds.start, todayBounds.end, rankingScores, windowDays, await matchPoolAsync(slicePool(allScored, todayBounds.start, todayBounds.end), rules)),
+    tomorrow: windowSlice(allScored, briefs, rules, limit, tomorrowBounds.start, tomorrowBounds.end, rankingScores, windowDays, await matchPoolAsync(slicePool(allScored, tomorrowBounds.start, tomorrowBounds.end), rules)),
+    week: windowSlice(pool, briefs, rules, limit, weekBounds.start, weekBounds.end, rankingScores, windowDays, await matchPoolAsync(slicePool(pool, weekBounds.start, weekBounds.end), rules)),
+  };
+  const evaluatedDates = datesInRange(selectedPool.map((row) => row.entry.raceDate), bounds.start, bounds.end);
+  const racingDates = allScored.map((row) => row.entry.raceDate);
   const nextDate = nextActiveRacingDate(racingDates, today);
   return {
     window,
@@ -835,8 +938,8 @@ export async function loadClaimPicks(userId: string, limit: number, rulesOverrid
     console.log(`[claim-game] picks cache=hit ${Date.now() - started}ms count=${cached.body.count}`);
     return cached.body;
   }
-  await new Promise<void>((resolve) => setImmediate(resolve));
-  const selected = selectClaimPicks(board.entries, board.briefs, board.today, limit, rules, window);
+  await yieldLoop();
+  const selected = await selectClaimPicksAsync(board.entries, board.briefs, board.today, limit, rules, window);
   const wantedKeys = new Set([...selected.picks, ...selected.nearMisses].map((pick) => pick.horseKey));
   const photoEntries = board.entries.filter((entry) => wantedKeys.has(entry.horseKey));
   if (photoEntries.some((entry) => entry.verifiedPhoto === undefined)) {

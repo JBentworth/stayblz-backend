@@ -9,6 +9,7 @@ import { horseNameKey } from "./entriesEnrich";
 import { auctionNameKey } from "./auction/facts";
 import { horseKey } from "./formFavIndex";
 import { siteOrigin } from "./site";
+import { yieldEvery } from "./yieldLoop";
 
 type Row = Record<string, unknown>;
 
@@ -246,9 +247,31 @@ async function loadOwnerPhotos(horses: PhotoLookupHorse[]) {
     }
 
     const photos = new Map<string, ClaimPickPhoto>();
+    const ownedByKey = new Map<string, Row[]>();
+    const ownedByName = new Map<string, Row[]>();
+    for (const row of owned) {
+      const formKey = text(row.formfav_key);
+      if (formKey) {
+        const list = ownedByKey.get(formKey) ?? [];
+        list.push(row);
+        ownedByKey.set(formKey, list);
+      }
+      const name = canonicalHorseName(text(row.name) ?? "");
+      if (name.length >= 2) {
+        const list = ownedByName.get(name) ?? [];
+        list.push(row);
+        ownedByName.set(name, list);
+      }
+    }
+    let checked = 0;
     for (const horse of horses) {
+      await yieldEvery(++checked);
       const key = formfavKeyFor(horse);
-      const match = owned.find((row) => {
+      const pool = [
+        ...(key ? ownedByKey.get(key) ?? [] : []),
+        ...(ownedByName.get(canonicalHorseName(horse.horseName)) ?? []),
+      ];
+      const match = pool.find((row) => {
         if (key && text(row.formfav_key) === key) return true;
         return namesEqual(text(row.name), horse.horseName) && pedigreeMatches(horse, text(row.sire), text(row.dam));
       });
@@ -298,8 +321,18 @@ async function loadAuctionPhotos(horses: PhotoLookupHorse[]) {
       return new Map<string, ClaimPickPhoto>();
     }
     const photos = new Map<string, ClaimPickPhoto>();
+    const hipsByName = new Map<string, Row[]>();
+    for (const row of page.rows) {
+      const name = canonicalHorseName(text(row.registered_name) ?? "");
+      if (name.length < 2) continue;
+      const list = hipsByName.get(name) ?? [];
+      list.push(row);
+      hipsByName.set(name, list);
+    }
+    let checked = 0;
     for (const horse of horses) {
-      const hit = page.rows.find((row) => catalogImageAccepted(row, horse));
+      await yieldEvery(++checked);
+      const hit = (hipsByName.get(canonicalHorseName(horse.horseName)) ?? []).find((row) => catalogImageAccepted(row, horse));
       if (!hit) continue;
       const url = httpsUrl(hit.page_image_url);
       if (!url) continue;
@@ -322,16 +355,30 @@ export async function bulkLoadStoredHorsePhotos(horses: PhotoLookupHorse[]) {
   const photos = new Map<string, ClaimPickPhoto>();
   if (!horses.length) return photos;
   const verified = await loadVerifiedRows(horses);
+  const verifiedByName = new Map<string, Row[]>();
+  for (const row of verified.rows) {
+    const names = [canonicalHorseName(text(row.horse_name) ?? ""), canonicalHorseName(String(row.canonical_name ?? ""))];
+    for (const name of names) {
+      if (name.length < 2) continue;
+      const list = verifiedByName.get(name) ?? [];
+      list.push(row);
+      verifiedByName.set(name, list);
+    }
+  }
+  let checked = 0;
   for (const horse of horses) {
+    await yieldEvery(++checked);
     const canonical = canonicalHorseName(horse.horseName);
-    const row = verified.rows.find((item) => verifiedRowMatches(item, horse));
+    const row = (verifiedByName.get(canonical) ?? []).find((item) => verifiedRowMatches(item, horse));
     const photo = row ? photoFromVerified(row) : null;
     if (photo) photos.set(canonical, photo);
   }
   const missing = horses.filter((horse) => !photos.has(canonicalHorseName(horse.horseName)));
   if (!missing.length) return photos;
   const [owners, auctions] = await Promise.all([loadOwnerPhotos(missing), loadAuctionPhotos(missing)]);
+  checked = 0;
   for (const horse of missing) {
+    await yieldEvery(++checked);
     const canonical = canonicalHorseName(horse.horseName);
     const photo = owners.get(canonical) ?? auctions.get(canonical) ?? null;
     if (photo && storedPhotoAccepted(photo)) photos.set(canonical, photo);
@@ -341,7 +388,9 @@ export async function bulkLoadStoredHorsePhotos(horses: PhotoLookupHorse[]) {
 
 export async function attachStoredHorsePhotos<T extends PhotoLookupHorse>(horses: T[]) {
   const photos = await bulkLoadStoredHorsePhotos(horses);
+  let attached = 0;
   for (const horse of horses) {
+    await yieldEvery(++attached);
     horse.verifiedPhoto = photos.get(canonicalHorseName(horse.horseName)) ?? horse.verifiedPhoto ?? null;
   }
   return photos;
