@@ -1,8 +1,14 @@
 # Foaling alert recipients and daily Stayblz Chat DM summaries
 
-Pre-merge `main` is `50f1e4a`. Owners and managers can configure foaling alert recipients. Due reproduction reminders also notify those recipients, and a daily job can send one Stayblz Chat DM summary per recipient during foaling season. Reminder and daily-summary alerts also send independent email and SMS backups. Migration `202612310010_repro_alert_recipients.sql` is additive, has a down file, and is not applied by deploy.
+Pre-merge `main` is `f58ae0a`. Owners and managers can configure foaling alert recipients. Due reproduction reminders also notify those recipients, and a daily job can send one Stayblz Chat DM summary per recipient during foaling season. Reminder and daily-summary alerts also send independent email and SMS backups. Migration `202612310010_repro_alert_recipients.sql` is additive, has a down file, and is not applied by deploy. `#445`'s boarding stays stay in place.
 
-To roll this back, revert the squash-merge, or deploy `50f1e4a6bc04a5aeb6f62d79f1a4d6dc6f488e73`. Leave the new tables in place unless a down migration is approved. Rollback SHA: `50f1e4a6bc04a5aeb6f62d79f1a4d6dc6f488e73`.
+To roll this back, revert the squash-merge, or deploy `f58ae0aaceeff3e1cedb4b2ea224040a78262b71`. Leave the new tables in place unless a down migration is approved. Rollback SHA: `f58ae0aaceeff3e1cedb4b2ea224040a78262b71`.
+
+# Foaling day-rate boarding and service billing
+
+Pre-merge `main` is `50f1e4a`. Owners and managers can start Wyoming foaling board stays, bill unbilled days into Barn Office `billing_charges`, log one-off foaling services, and list those charges. Migration `migrations/202701010002_repro_boarding_stays.sql` is additive and is not applied by deploy. Pair: `migrations/202701010002_repro_boarding_stays.down.sql`. Until that file is applied, `/api/workspace/reproduction/foaling-billing` answers `503` `schema_pending`. pm2 stays fork mode, 1 instance.
+
+To roll this back, revert the squash-merge, or deploy `50f1e4a6bc04a5aeb6f62d79f1a4d6dc6f488e73`. If the migration was applied, run Actions → "Apply reproduction migration" with `direction=rollback` after the code is reverted, or run the boarding down file first. Rollback SHA: `50f1e4a6bc04a5aeb6f62d79f1a4d6dc6f488e73`.
 
 # Member profiles show Virtual Stable horses
 

@@ -66,6 +66,26 @@ import {
 import { sendDailySummary, validTimeZone, type RecipientRow } from "../lib/reproDailySummary";
 import { channelResult } from "../lib/reproAlertDelivery";
 import { normalizePhoneE164 } from "../lib/sms";
+import {
+  FOALING_SERVICE_PRESETS,
+  billStayThrough,
+  billThroughBody,
+  boardingSchemaGap,
+  chargeOut,
+  collarNumber,
+  departBody,
+  horseLabel,
+  horsePhotoUrl,
+  loadStay,
+  openStayForHorse,
+  resolveFoalingClient,
+  rpcStayMissing,
+  serviceCreate,
+  stayCreate,
+  stayOut,
+  stayPatch,
+  todayUtc,
+} from "../lib/reproFoalingBilling";
 
 const staff = Router();
 const publicShare = Router();
@@ -134,6 +154,14 @@ function managerOnly(req: Request, res: Response) {
 function alertManagerOnly(req: Request, res: Response) {
   if (!["owner", "manager"].includes(st(req).role)) {
     res.status(403).json({ error: "Only this stable's owner and managers can change foaling alert recipients.", code: "repro_alert_staff_only" });
+    return false;
+  }
+  return true;
+}
+
+function foalingBillingOnly(req: Request, res: Response) {
+  if (!["owner", "manager"].includes(st(req).role)) {
+    res.status(403).json({ error: "Only this stable's owner and managers can log foaling board and services.", code: "billing_staff_only" });
     return false;
   }
   return true;
@@ -219,6 +247,16 @@ async function senderOk(senderId: string | null | undefined) {
   if (error) return { error };
   if (!data || data.status !== "active") return { missing: true as const };
   return { ok: true as const };
+}
+
+function boardingMissing(res: Response, error: { code?: string; message?: string } | null | undefined) {
+  if (!boardingSchemaGap(error) && !schemaMissing(error)) return false;
+  res.status(503).json({
+    error: "Foaling boarding stays are not on this database yet.",
+    code: "schema_pending",
+    migrationPending: true,
+  });
+  return true;
 }
 
 async function billingClientOk(stableId: string, clientId: string | null) {
@@ -1551,6 +1589,304 @@ staff.post(
     if (error) return missingSchema(res, error) ? undefined : unavailable(res);
     if (!data) return notFound(res, "That reminder");
     res.json({ reminder: reminderOut(data as Record<string, unknown>) });
+  }),
+);
+
+async function enrichStays(stableId: string, rows: Record<string, unknown>[]) {
+  const horseIds = [...new Set(rows.map((row) => String(row.member_horse_id)).filter(Boolean))];
+  const clientIds = [...new Set(rows.map((row) => row.billing_client_id).filter(Boolean))] as string[];
+  const horses = await horsesById(stableId, horseIds);
+  const clients = clientIds.length
+    ? await supabase.from("billing_clients").select("id,name").eq("stable_id", stableId).in("id", clientIds)
+    : { data: [] as { id: string; name: string }[], error: null };
+  const clientName = new Map((clients.data ?? []).map((row) => [String(row.id), String(row.name)]));
+  return {
+    error: clients.error,
+    stays: rows.map((row) => {
+      const horse = horses.get(String(row.member_horse_id));
+      const inventory = horse?.inventory;
+      return stayOut(row, {
+        horseName: horseLabel(inventory),
+        collarNumber: collarNumber(inventory),
+        photoUrl: horsePhotoUrl(String(row.member_horse_id), inventory),
+        clientName: row.billing_client_id ? clientName.get(String(row.billing_client_id)) ?? null : null,
+      });
+    }),
+  };
+}
+
+async function recentCharges(stableId: string, horseIds: string[], horseId?: string | null) {
+  let q = supabase
+    .from("billing_charges")
+    .select("id,horse_id,horse_name,client_id,category,description,quantity,unit_cents,amount_cents,service_on,status,boarding_stay_id,created_at")
+    .eq("stable_id", stableId)
+    .order("service_on", { ascending: false })
+    .limit(100);
+  if (horseId) q = q.eq("horse_id", horseId);
+  else if (horseIds.length) q = q.in("horse_id", horseIds);
+  return q;
+}
+
+staff.get(
+  "/foaling-billing/overview",
+  asyncRoute(async (req, res) => {
+    if (!foalingBillingOnly(req, res)) return;
+    const stays = await supabase
+      .from("repro_boarding_stays")
+      .select("*")
+      .eq("stable_id", st(req).id)
+      .order("arrived_on", { ascending: false })
+      .limit(500);
+    if (stays.error) return boardingMissing(res, stays.error) ? undefined : unavailable(res);
+    const rows = (stays.data ?? []) as Record<string, unknown>[];
+    const enriched = await enrichStays(st(req).id, rows);
+    if (enriched.error) return boardingMissing(res, enriched.error) ? undefined : unavailable(res);
+    const horseIds = [...new Set(rows.map((row) => String(row.member_horse_id)))];
+    const charges = horseIds.length ? await recentCharges(st(req).id, horseIds) : { data: [], error: null };
+    if (charges.error) return boardingMissing(res, charges.error) ? undefined : unavailable(res);
+    res.json({
+      stays: enriched.stays,
+      charges: ((charges.data ?? []) as Record<string, unknown>[]).map(chargeOut),
+      presets: FOALING_SERVICE_PRESETS,
+    });
+  }),
+);
+
+staff.post(
+  "/foaling-billing/stays",
+  asyncRoute(async (req, res) => {
+    if (!foalingBillingOnly(req, res)) return;
+    const parsed = stayCreate.safeParse(bodyOf(req));
+    if (!parsed.success) return bad(res, "Give the mare, day rate, and arrival details.");
+    const horse = await requireHorse(req, res, parsed.data.memberHorseId);
+    if (!horse) return;
+    if (parsed.data.billingClientId) {
+      const client = await billingClientOk(st(req).id, parsed.data.billingClientId);
+      if (client.error) return missingSchema(res, client.error) ? undefined : unavailable(res);
+      if (!client.ok) return bad(res, "Choose one of this stable's clients.");
+    }
+    const open = await openStayForHorse(st(req).id, horse.id as string);
+    if (open.error) return boardingMissing(res, open.error) ? undefined : unavailable(res);
+    if (open.data) return bad(res, "This mare already has an open boarding stay.", "stay_open");
+    let reproMareId = parsed.data.reproMareId ?? null;
+    let billingClientId = parsed.data.billingClientId ?? null;
+    if (reproMareId) {
+      const mare = await supabase.from("repro_mares").select("id,member_horse_id").eq("id", reproMareId).eq("stable_id", st(req).id).maybeSingle();
+      if (mare.error) return missingSchema(res, mare.error) ? undefined : unavailable(res);
+      if (!mare.data || mare.data.member_horse_id !== horse.id) return bad(res, "Choose this mare's reproduction record.");
+    } else {
+      const mare = await supabase.from("repro_mares").select("id,billing_client_id").eq("stable_id", st(req).id).eq("member_horse_id", horse.id).maybeSingle();
+      if (mare.error && !schemaMissing(mare.error)) return unavailable(res);
+      if (mare.data) {
+        reproMareId = mare.data.id as string;
+        if (!billingClientId && mare.data.billing_client_id) billingClientId = mare.data.billing_client_id as string;
+      }
+    }
+    const inserted = await supabase
+      .from("repro_boarding_stays")
+      .insert({
+        stable_id: st(req).id,
+        member_horse_id: horse.id,
+        repro_mare_id: reproMareId,
+        location_name: parsed.data.locationName ?? "Wyoming Ranch",
+        billing_client_id: billingClientId,
+        arrived_on: parsed.data.arrivedOn ?? todayUtc(),
+        day_rate_cents: parsed.data.dayRateCents,
+        notes: parsed.data.notes ?? null,
+        created_by: me(req).id,
+      })
+      .select("*")
+      .single();
+    if (inserted.error) {
+      if (String(inserted.error.code) === "23505" || /repro_boarding_stays_one_open|duplicate key/i.test(String(inserted.error.message ?? ""))) {
+        return bad(res, "This mare already has an open boarding stay.", "stay_open");
+      }
+      return boardingMissing(res, inserted.error) ? undefined : unavailable(res);
+    }
+    const enriched = await enrichStays(st(req).id, [inserted.data as Record<string, unknown>]);
+    res.status(201).json({ stay: enriched.stays[0] });
+  }),
+);
+
+staff.patch(
+  "/foaling-billing/stays/:id",
+  asyncRoute(async (req, res) => {
+    if (!foalingBillingOnly(req, res)) return;
+    if (!isUuid(req.params.id)) return notFound(res, "That boarding stay");
+    const parsed = stayPatch.safeParse(bodyOf(req));
+    if (!parsed.success) return bad(res, "Check the boarding stay details.");
+    const current = await loadStay(st(req).id, req.params.id);
+    if (current.error) return boardingMissing(res, current.error) ? undefined : unavailable(res);
+    if (!current.data) return notFound(res, "That boarding stay");
+    if (parsed.data.billingClientId) {
+      const client = await billingClientOk(st(req).id, parsed.data.billingClientId);
+      if (client.error) return missingSchema(res, client.error) ? undefined : unavailable(res);
+      if (!client.ok) return bad(res, "Choose one of this stable's clients.");
+    }
+    const arrived = parsed.data.arrivedOn ?? String(current.data.arrived_on).slice(0, 10);
+    const departed = current.data.departed_on ? String(current.data.departed_on).slice(0, 10) : null;
+    const billed = current.data.billed_through ? String(current.data.billed_through).slice(0, 10) : null;
+    if (departed && arrived > departed) return bad(res, "Arrival cannot be after departure.");
+    if (billed && arrived > billed) return bad(res, "Arrival cannot be after days already billed.");
+    const patch: Record<string, unknown> = { updated_at: new Date().toISOString() };
+    if (parsed.data.dayRateCents !== undefined) patch.day_rate_cents = parsed.data.dayRateCents;
+    if (parsed.data.billingClientId !== undefined) patch.billing_client_id = parsed.data.billingClientId;
+    if (parsed.data.locationName !== undefined) patch.location_name = parsed.data.locationName;
+    if (parsed.data.arrivedOn !== undefined) patch.arrived_on = parsed.data.arrivedOn;
+    if (parsed.data.notes !== undefined) patch.notes = parsed.data.notes;
+    const updated = await supabase.from("repro_boarding_stays").update(patch).eq("id", req.params.id).eq("stable_id", st(req).id).select("*").maybeSingle();
+    if (updated.error) return boardingMissing(res, updated.error) ? undefined : unavailable(res);
+    if (!updated.data) return notFound(res, "That boarding stay");
+    const enriched = await enrichStays(st(req).id, [updated.data as Record<string, unknown>]);
+    res.json({ stay: enriched.stays[0] });
+  }),
+);
+
+async function billStay(req: Request, res: Response, stayId: string, throughDate: string | null) {
+  const billed = await billStayThrough(st(req).id, stayId, throughDate, me(req).id);
+  if (billed.error) {
+    if (rpcStayMissing(billed.error)) {
+      notFound(res, "That boarding stay");
+      return null;
+    }
+    boardingMissing(res, billed.error) || unavailable(res);
+    return null;
+  }
+  const payload = (billed.data ?? {}) as Record<string, unknown>;
+  const stay = await loadStay(st(req).id, stayId);
+  if (stay.error) {
+    boardingMissing(res, stay.error) || unavailable(res);
+    return null;
+  }
+  const enriched = stay.data ? await enrichStays(st(req).id, [stay.data as Record<string, unknown>]) : { stays: [] };
+  const charge = payload.charge && typeof payload.charge === "object" ? chargeOut(payload.charge as Record<string, unknown>) : null;
+  return {
+    billed: payload.billed === true,
+    days: Number(payload.days ?? 0),
+    stay: enriched.stays[0] ?? null,
+    charge,
+  };
+}
+
+staff.post(
+  "/foaling-billing/stays/:id/bill-through",
+  asyncRoute(async (req, res) => {
+    if (!foalingBillingOnly(req, res)) return;
+    if (!isUuid(req.params.id)) return notFound(res, "That boarding stay");
+    const parsed = billThroughBody.safeParse(bodyOf(req));
+    if (!parsed.success) return bad(res, "Give a through date as YYYY-MM-DD.");
+    const current = await loadStay(st(req).id, req.params.id);
+    if (current.error) return boardingMissing(res, current.error) ? undefined : unavailable(res);
+    if (!current.data) return notFound(res, "That boarding stay");
+    const result = await billStay(req, res, req.params.id, parsed.data.throughDate ?? todayUtc());
+    if (!result) return;
+    res.json(result);
+  }),
+);
+
+staff.post(
+  "/foaling-billing/stays/:id/depart",
+  asyncRoute(async (req, res) => {
+    if (!foalingBillingOnly(req, res)) return;
+    if (!isUuid(req.params.id)) return notFound(res, "That boarding stay");
+    const parsed = departBody.safeParse(bodyOf(req));
+    if (!parsed.success) return bad(res, "Give a departure date as YYYY-MM-DD.");
+    const current = await loadStay(st(req).id, req.params.id);
+    if (current.error) return boardingMissing(res, current.error) ? undefined : unavailable(res);
+    if (!current.data) return notFound(res, "That boarding stay");
+    const departedOn = parsed.data.departedOn ?? todayUtc();
+    const arrived = String(current.data.arrived_on).slice(0, 10);
+    const billed = current.data.billed_through ? String(current.data.billed_through).slice(0, 10) : null;
+    if (departedOn < arrived) return bad(res, "Departure cannot be before arrival.");
+    if (billed && departedOn < billed) return bad(res, "Departure cannot be before days already billed.");
+    const updated = await supabase
+      .from("repro_boarding_stays")
+      .update({ departed_on: departedOn, updated_at: new Date().toISOString() })
+      .eq("id", req.params.id)
+      .eq("stable_id", st(req).id)
+      .select("*")
+      .maybeSingle();
+    if (updated.error) return boardingMissing(res, updated.error) ? undefined : unavailable(res);
+    if (!updated.data) return notFound(res, "That boarding stay");
+    const billRemaining = parsed.data.billRemaining !== false;
+    if (!billRemaining) {
+      const enriched = await enrichStays(st(req).id, [updated.data as Record<string, unknown>]);
+      res.json({ stay: enriched.stays[0], billed: false, days: 0, charge: null });
+      return;
+    }
+    const result = await billStay(req, res, req.params.id, departedOn);
+    if (!result) return;
+    res.json(result);
+  }),
+);
+
+staff.post(
+  "/foaling-billing/services",
+  asyncRoute(async (req, res) => {
+    if (!foalingBillingOnly(req, res)) return;
+    const parsed = serviceCreate.safeParse(bodyOf(req));
+    if (!parsed.success) return bad(res, "Give the mare, service, and amount.");
+    const horse = await requireHorse(req, res, parsed.data.memberHorseId);
+    if (!horse) return;
+    const preset = FOALING_SERVICE_PRESETS.find((item) => item.id === parsed.data.presetId);
+    if (parsed.data.presetId && !preset) return bad(res, "Choose one of the foaling service presets.");
+    const category = parsed.data.category ?? preset?.category;
+    const description = (parsed.data.description || parsed.data.label || preset?.description || "").trim();
+    const unitCents = parsed.data.unitCents ?? parsed.data.amountCents ?? preset?.unitCents ?? null;
+    const quantity = parsed.data.quantity ?? 1;
+    if (!category || !description || unitCents == null) return bad(res, "Give the service a category, label, and amount.");
+    const open = await openStayForHorse(st(req).id, horse.id as string);
+    if (open.error) return boardingMissing(res, open.error) ? undefined : unavailable(res);
+    let stayId = parsed.data.boardingStayId ?? (open.data?.id as string | undefined) ?? null;
+    if (parsed.data.boardingStayId) {
+      const stay = await loadStay(st(req).id, parsed.data.boardingStayId);
+      if (stay.error) return boardingMissing(res, stay.error) ? undefined : unavailable(res);
+      if (!stay.data || stay.data.member_horse_id !== horse.id) return bad(res, "Choose this mare's boarding stay.");
+      stayId = stay.data.id as string;
+    }
+    const requested = parsed.data.billingClientId ?? parsed.data.clientId ?? null;
+    if (requested) {
+      const client = await billingClientOk(st(req).id, requested);
+      if (client.error) return missingSchema(res, client.error) ? undefined : unavailable(res);
+      if (!client.ok) return bad(res, "Choose one of this stable's clients.");
+    }
+    const stayClient = (open.data?.billing_client_id as string | null) ?? null;
+    const client = await resolveFoalingClient(st(req).id, horse.id as string, requested, stayClient);
+    const amount = Math.round(quantity * unitCents);
+    const inserted = await supabase
+      .from("billing_charges")
+      .insert({
+        stable_id: st(req).id,
+        horse_id: horse.id,
+        horse_name: horseLabel(horse.inventory),
+        client_id: client?.id ?? null,
+        category,
+        description: description.slice(0, 200),
+        quantity,
+        unit_cents: unitCents,
+        amount_cents: amount,
+        service_on: parsed.data.serviceOn ?? todayUtc(),
+        status: "unbilled",
+        created_by: me(req).id,
+        boarding_stay_id: stayId,
+      })
+      .select("id,horse_id,horse_name,client_id,category,description,quantity,unit_cents,amount_cents,service_on,status,boarding_stay_id,created_at")
+      .single();
+    if (inserted.error) return boardingMissing(res, inserted.error) ? undefined : unavailable(res);
+    res.status(201).json({ charge: chargeOut(inserted.data as Record<string, unknown>) });
+  }),
+);
+
+staff.get(
+  "/foaling-billing/charges",
+  asyncRoute(async (req, res) => {
+    if (!foalingBillingOnly(req, res)) return;
+    const horseId = typeof req.query.memberHorseId === "string" && req.query.memberHorseId ? req.query.memberHorseId : null;
+    if (horseId && !isUuid(horseId)) return bad(res, "Choose a horse in this stable.");
+    if (horseId && !(await requireHorse(req, res, horseId))) return;
+    const charges = await recentCharges(st(req).id, [], horseId);
+    if (charges.error) return boardingMissing(res, charges.error) ? undefined : unavailable(res);
+    res.json({ charges: ((charges.data ?? []) as Record<string, unknown>[]).map(chargeOut) });
   }),
 );
 
