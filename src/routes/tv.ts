@@ -73,7 +73,7 @@ router.get(
         upcoming: yt.upcoming && { channelId: yt.upcoming.channelId, channelName: yt.upcoming.channelName, title: yt.upcoming.title, startsAt: yt.upcoming.startsAt },
         latest: yt.latest,
       };
-    });
+    }, 30_000);
     res.set("Server-Timing", `tv-status;dur=${Date.now() - started}`);
     res.json(body);
   }),

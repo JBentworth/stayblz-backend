@@ -7,6 +7,49 @@ import { stallionKey, type searchInput } from "./stallionInput";
 import { fetchAll, fetchInChunksAll, supabase } from "./pageQuery";
 import { yieldLoop } from "./yieldLoop";
 
+const STALLION_CARD_COLUMNS = "id,name,breed,foaled_year,color,height_in,country,pedigree,farm,farm_id,location,region,season_year,fee_cents,fee_currency,fee_terms,availability,methods,first_season,owner_name,owner_id,race_record,discipline,featured_until,claimed,status,source,source_url,source_updated_at,photo_url,photo_credit,photo_license_url,photo_page_url,photo_source,published_at,updated_at";
+
+type DirectoryTables = {
+  at: number;
+  stallions: Row[];
+  saves: Row[];
+  views: Row[];
+  files: Row[];
+  claims: Row[];
+};
+let directoryTables: DirectoryTables | null = null;
+let directoryTablesLoad: Promise<DirectoryTables> | null = null;
+const DIRECTORY_TABLE_TTL_MS = 30_000;
+
+export function clearStallionDirectoryTables() {
+  directoryTables = null;
+  directoryTablesLoad = null;
+}
+
+async function loadDirectoryTables(): Promise<DirectoryTables> {
+  const cacheOn = process.env.NODE_ENV !== "test" || process.env.FRESH_CACHE === "on";
+  if (cacheOn && directoryTables && Date.now() - directoryTables.at < DIRECTORY_TABLE_TTL_MS) return directoryTables;
+  if (cacheOn && directoryTablesLoad) return directoryTablesLoad;
+  const work = (async () => {
+    const [stallions, saves, views, files, claims] = await Promise.all([
+      fetchAll<Row>(() => supabase.from("stallions").select(STALLION_CARD_COLUMNS).eq("status", "published")),
+      fetchAll<Row>(() => supabase.from("stallion_saves").select("stallion_id,account_id")),
+      fetchAll<Row>(() => supabase.from("stallion_views").select("stallion_id,views,day").gte("day", new Date(Date.now() - 30 * 864e5).toISOString().slice(0, 10))),
+      fetchAll<Row>(() => supabase.from("stallion_files").select("id,stallion_id,kind,poster_key,position,created_at,owner_id")),
+      fetchAll<Row>(() => supabase.from("stallion_claims").select("stallion_id,farm_id,status,scope").eq("status", "pending")),
+    ]);
+    await yieldLoop();
+    const next = { at: Date.now(), stallions, saves, views, files, claims };
+    if (cacheOn) directoryTables = next;
+    return next;
+  })();
+  if (!cacheOn) return work;
+  directoryTablesLoad = work.finally(() => {
+    directoryTablesLoad = null;
+  });
+  return directoryTablesLoad;
+}
+
 type Row = Record<string, unknown>;
 type Query = ReturnType<typeof searchInput>;
 
@@ -192,13 +235,7 @@ function sortRows(rows: Array<Row & { saves_n: number; views_n: number; runners_
 
 export async function loadStallionDirectoryFast(who: string, q: Query) {
   const page = Math.max(0, Math.min(Number(q.page) || 0, 200));
-  const [stallions, saves, views, files, claims] = await Promise.all([
-    fetchAll<Row>(() => supabase.from("stallions").select("*").eq("status", "published")),
-    fetchAll<Row>(() => supabase.from("stallion_saves").select("stallion_id,account_id")),
-    fetchAll<Row>(() => supabase.from("stallion_views").select("stallion_id,views,day").gte("day", new Date(Date.now() - 30 * 864e5).toISOString().slice(0, 10))),
-    fetchAll<Row>(() => supabase.from("stallion_files").select("id,stallion_id,kind,poster_key,position,created_at,owner_id")),
-    fetchAll<Row>(() => supabase.from("stallion_claims").select("stallion_id,farm_id,status,scope").eq("status", "pending")),
-  ]);
+  const { stallions, saves, views, files, claims } = await loadDirectoryTables();
   const runnerCounts = await publicRunnerCounts();
   const savesBy = new Map<string, number>();
   const savedIds = new Set<string>();
@@ -332,4 +369,5 @@ function countBy(rows: Row[], keyOf: (row: Row) => string) {
 export function clearStallionRunnerCache() {
   runnerCache = null;
   runnerLoad = null;
+  clearStallionDirectoryTables();
 }

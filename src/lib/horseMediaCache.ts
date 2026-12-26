@@ -5,7 +5,7 @@
  */
 import { createHash } from "node:crypto";
 
-const TTL_MS = 60_000;
+const TTL_MS = 5 * 60_000;
 const MAX_ENTRIES = 80;
 const MAX_BYTES = 24 * 1024 * 1024;
 

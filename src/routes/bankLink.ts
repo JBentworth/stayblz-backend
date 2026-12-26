@@ -11,6 +11,8 @@ import { BANK_CATEGORIES, categorize, isCategory, matchInvoice, summarize, trans
 import { payInvoice } from "../lib/billing/engine";
 import { BillingError, billingErrorJson } from "../lib/billing/errors";
 import { requirePaidFeatureConsent } from "../lib/paidFeatures";
+import { dropFreshPrefix, remember } from "../lib/freshCache";
+import { withDatabaseDeadline } from "../lib/dbGate";
 
 const hidden = (res: Response) => res.status(404).json({ error: "Route not found.", code: "route_not_found" });
 
@@ -122,6 +124,7 @@ router.delete("/items/:id", asyncRoute(async (req, res) => {
 router.post("/sync", asyncRoute(async (req, res) => {
   try {
     const count = await syncStable(stableOf(req).id);
+    dropBankTxCache(stableOf(req).id);
     res.json({ ok: true, items: count });
   } catch (error) {
     console.error("[bank] sync failed", error instanceof PlaidError ? error.code : "error");
@@ -129,29 +132,49 @@ router.post("/sync", asyncRoute(async (req, res) => {
   }
 }));
 
+const BANK_TX_CACHE = { ttlMs: 10_000, staleMs: 60_000, timeoutMs: 2_500 };
+
+function dropBankTxCache(stableId: string) {
+  dropFreshPrefix(`bank-tx:${stableId}:`);
+}
+
 router.get("/transactions", asyncRoute(async (req, res) => {
   const stableId = stableOf(req).id;
-  const { data, error } = await supabase.from("bank_transactions").select("id,account_id,pending,removed,amount_cents,booked_on,name,merchant_name,category,horse_id,personal,excluded,splits,invoice_id").eq("stable_id", stableId).eq("removed", false).order("booked_on", { ascending: false }).limit(500);
-  if (error) return res.status(503).json({ error: "Transactions couldn't be loaded.", code: "unavailable" });
   const q = typeof req.query.q === "string" ? req.query.q.trim().toLowerCase() : "";
   const category = typeof req.query.category === "string" ? req.query.category : "";
   const from = day(req.query.from);
   const to = day(req.query.to);
   const horse = typeof req.query.horse === "string" ? req.query.horse : "";
-  const open = await openInvoices(stableId);
-  const rows = (data ?? []).filter((row) => {
-    if (q && !`${row.name} ${row.merchant_name}`.toLowerCase().includes(q)) return false;
-    if (category && row.category !== category) return false;
-    if (from && String(row.booked_on) < from) return false;
-    if (to && String(row.booked_on) > to) return false;
-    if (horse && row.horse_id !== horse) return false;
-    return true;
-  }).map((row) => ({
-    ...publicTxn(row),
-    suggestion: matchInvoice(asMatch(row), open),
-  }));
-  const rules = await supabase.from("bank_rules").select("id,match_text,category").eq("stable_id", stableId);
-  res.json({ transactions: rows, rules: rules.data ?? [] });
+  const started = Date.now();
+  try {
+    const body = await remember(`bank-tx:${stableId}:${q}:${category}:${from}:${to}:${horse}`, BANK_TX_CACHE, () =>
+      withDatabaseDeadline(2_500, async () => {
+        let query = supabase.from("bank_transactions").select("id,account_id,pending,removed,amount_cents,booked_on,name,merchant_name,category,horse_id,personal,excluded,splits,invoice_id").eq("stable_id", stableId).eq("removed", false).order("booked_on", { ascending: false }).limit(500);
+        if (from) query = query.gte("booked_on", from);
+        if (to) query = query.lte("booked_on", to);
+        if (horse) query = query.eq("horse_id", horse);
+        if (category) query = query.eq("category", category);
+        const [{ data, error }, open, rules] = await Promise.all([
+          query,
+          openInvoices(stableId),
+          supabase.from("bank_rules").select("id,match_text,category").eq("stable_id", stableId),
+        ]);
+        if (error) throw error;
+        const rows = (data ?? []).filter((row) => {
+          if (q && !`${row.name} ${row.merchant_name}`.toLowerCase().includes(q)) return false;
+          return true;
+        }).map((row) => ({
+          ...publicTxn(row),
+          suggestion: matchInvoice(asMatch(row), open),
+        }));
+        return { transactions: rows, rules: rules.data ?? [] };
+      }),
+    );
+    res.set("Server-Timing", `bank-tx;dur=${Date.now() - started}`);
+    res.json(body);
+  } catch {
+    res.status(503).json({ error: "Transactions couldn't be loaded.", code: "unavailable" });
+  }
 }));
 
 router.patch("/transactions/:id", asyncRoute(async (req, res) => {
@@ -176,6 +199,7 @@ router.patch("/transactions/:id", asyncRoute(async (req, res) => {
   const { data, error } = await supabase.from("bank_transactions").update(patch).eq("id", req.params.id).eq("stable_id", stableId).select("id").maybeSingle();
   if (error) return res.status(503).json({ error: "That transaction couldn't be saved.", code: "unavailable" });
   if (!data) return res.status(404).json({ error: "That transaction wasn't found.", code: "not_found" });
+  dropBankTxCache(stableId);
   res.json({ ok: true });
 }));
 
@@ -198,6 +222,7 @@ router.post("/transactions/:id/apply-invoice", asyncRoute(async (req, res) => {
     key: `bank-${txn.id}-${invoice.id}`,
   });
   await supabase.from("bank_transactions").update({ invoice_id: invoice.id, updated_at: new Date().toISOString() }).eq("id", txn.id).eq("stable_id", stableId);
+  dropBankTxCache(stableId);
   res.json({ ok: true, invoiceId: invoice.id });
 }));
 
@@ -207,12 +232,14 @@ router.post("/rules", asyncRoute(async (req, res) => {
   if (!match || !isCategory(category)) return res.status(400).json({ error: "Name what to match and where it belongs.", code: "invalid" });
   const { data, error } = await supabase.from("bank_rules").insert({ stable_id: stableOf(req).id, match_text: match, category }).select("id,match_text,category").single();
   if (error) return res.status(503).json({ error: "The rule couldn't be saved.", code: "unavailable" });
+  dropBankTxCache(stableOf(req).id);
   res.status(201).json({ rule: data });
 }));
 
 router.delete("/rules/:id", asyncRoute(async (req, res) => {
   const { error } = await supabase.from("bank_rules").delete().eq("id", req.params.id).eq("stable_id", stableOf(req).id);
   if (error) return res.status(503).json({ error: "The rule couldn't be removed.", code: "unavailable" });
+  dropBankTxCache(stableOf(req).id);
   res.json({ ok: true });
 }));
 
@@ -255,7 +282,10 @@ plaidWebhookRouter.post("/", express.raw({ type: () => true, limit: "256kb" }), 
       await supabase.from("bank_items").update({ status: "error", updated_at: new Date().toISOString() }).eq("plaid_item_id", itemId);
     } else if (code === "SYNC_UPDATES_AVAILABLE" || code === "DEFAULT_UPDATE" || code === "INITIAL_UPDATE" || code === "HISTORICAL_UPDATE") {
       const { data } = await supabase.from("bank_items").select("stable_id").eq("plaid_item_id", itemId).maybeSingle();
-      if (data?.stable_id) await syncStable(data.stable_id as string);
+      if (data?.stable_id) {
+        await syncStable(data.stable_id as string);
+        dropBankTxCache(data.stable_id as string);
+      }
     }
     res.json({ received: true });
   } catch {
@@ -402,7 +432,7 @@ function asMatch(row: Record<string, unknown>) {
 }
 
 async function openInvoices(stableId: string): Promise<OpenInvoice[]> {
-  const { data } = await supabase.from("billing_invoices").select("id,number,total_cents,amount_paid_cents,due_on,account_id,status").eq("stable_id", stableId).eq("status", "open");
+  const { data } = await supabase.from("billing_invoices").select("id,number,total_cents,amount_paid_cents,due_on,account_id,status").eq("stable_id", stableId).eq("status", "open").limit(200);
   return (data ?? []).map((row) => ({
     id: row.id as string,
     number: typeof row.number === "string" ? row.number : "",

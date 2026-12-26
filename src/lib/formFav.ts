@@ -920,10 +920,15 @@ function meetingsJobs(q: MeetingsQuery) {
 
 async function loadMeetings(q: MeetingsQuery, refresh: boolean) {
   const { jobs, ahead } = meetingsJobs(q);
-  const [own, catalogFirst, savedRange] = await Promise.all([
-    withBudget(ownMeetings(q).catch(() => null), MEETINGS_CATALOG_WAIT_MS, null),
-    withBudget(catalogMeetings(q).catch(() => null), MEETINGS_CATALOG_WAIT_MS, null),
-    withBudget(savedMeetingsRange(q.from, q.to).catch(() => new Map<string, SavedBody>()), MEETINGS_CATALOG_WAIT_MS, new Map<string, SavedBody>()),
+  const ownP = ownMeetings(q).catch(() => null);
+  const catalogP = catalogMeetings(q).catch(() => null);
+  const savedP = savedMeetingsRange(q.from, q.to).catch(() => new Map<string, SavedBody>());
+  const savedRange = await withBudget(savedP, MEETINGS_CATALOG_WAIT_MS, new Map<string, SavedBody>());
+  // A stored range is enough to answer. Do not let a slow catalog or published-card read hold the first hit.
+  const followWait = savedRange.size && !refresh ? 300 : MEETINGS_CATALOG_WAIT_MS;
+  const [own, catalogFirst] = await Promise.all([
+    withBudget(ownP, followWait, null),
+    withBudget(catalogP, followWait, null),
   ]);
   return meetingsSavedHint.run(savedRange, () => finishMeetings(q, jobs, own, catalogFirst, ahead, refresh));
 }
@@ -977,7 +982,7 @@ export function startMeetingsWarm() {
       countries: [...COUNTRIES],
     })).catch(() => undefined);
   };
-  const first = setTimeout(run, 1_500);
+  const first = setTimeout(run, 0);
   first.unref?.();
   const timer = setInterval(run, 10 * 60_000);
   timer.unref?.();

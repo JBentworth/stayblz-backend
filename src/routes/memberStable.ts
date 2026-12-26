@@ -40,6 +40,7 @@ import {
 
 const inventoryCache = new Map<string, { at: number; body: Record<string, unknown> }>();
 const INVENTORY_TTL_MS = 15_000;
+const INVENTORY_STALE_MS = 60_000;
 const inventoryCacheOn = () => process.env.NODE_ENV !== "test" || process.env.USER_CACHE === "on";
 function forgetInventory(stableId: string) {
   inventoryCache.delete(stableId);
@@ -208,10 +209,8 @@ memberInventory.get(
     const { stable } = scope(req);
     try {
       const cached = inventoryCacheOn() ? inventoryCache.get(stable.id) : undefined;
-      const body =
-        cached && Date.now() - cached.at < INVENTORY_TTL_MS
-          ? cached.body
-          : await withDatabaseDeadline(2_500, async () => {
+      const age = cached ? Date.now() - cached.at : Infinity;
+      const loadInventory = () => withDatabaseDeadline(2_500, async () => {
               const { data, error } = await supabase
                 .from("member_horses")
                 .select("id,inventory,owner_horse_id")
@@ -232,6 +231,12 @@ memberInventory.get(
               if (inventoryCacheOn()) inventoryCache.set(stable.id, { at: Date.now(), body: payload });
               return payload;
             });
+      const body =
+        cached && age < INVENTORY_TTL_MS
+          ? cached.body
+          : cached && age < INVENTORY_STALE_MS
+            ? (void loadInventory().catch(() => undefined), cached.body)
+            : await loadInventory();
       res.set("Server-Timing", `inventory;dur=${Date.now() - started}`);
       res.json(body);
     } catch {
