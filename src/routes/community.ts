@@ -23,6 +23,7 @@ import {
   IMAGE_COLUMNS,
   accountActive,
   canSeeHorse,
+  canSeeMemberHorses,
   coOwnedIds,
   coOwnerCounts,
   horseAccess,
@@ -39,6 +40,7 @@ import {
   type HorseRole,
   type OwnerContext,
 } from "../lib/communityHorses";
+import { extraVirtualProfileHorses, withProfileHorseCounts } from "../lib/profileHorses";
 import { isEarningsSummary, presentPost } from "../lib/earningsRecord";
 import { preserveEnteredParentage } from "../lib/parentage";
 import { fillOwnerHorsePedigree, pedigreeOf } from "../lib/horsePedigree";
@@ -354,6 +356,7 @@ router.get(
         ]);
         if (profile.error || people.error) throw profile.error || people.error;
         const row = Array.isArray(people.data) ? people.data[0] : null;
+        const counted = row ? (await withProfileHorseCounts(user.id, [row]))[0] : null;
         return {
           settings: {
             headline: profile.data?.headline ?? "",
@@ -361,7 +364,7 @@ router.get(
             showEarnings: profile.data?.show_earnings ?? true,
             listed: profile.data?.listed ?? true,
           },
-          person: row ? personView(row) : null,
+          person: counted ? personView(counted) : null,
         };
       }));
     } catch (error) {
@@ -437,8 +440,9 @@ router.get(
         if (rows.length < DIRECTORY_CHUNK) break;
       }
       const start = (page - 1) * DIRECTORY_PAGE;
+      const pageRows = await withProfileHorseCounts(me(req).id, kept.slice(start, start + DIRECTORY_PAGE));
       return res.json({
-        people: kept.slice(start, start + DIRECTORY_PAGE).map(personView),
+        people: pageRows.map(personView),
         page,
         hasNext: kept.length > start + DIRECTORY_PAGE,
       });
@@ -457,9 +461,10 @@ router.get(
     });
     if (error) return unavailable(res, error);
     const rows = Array.isArray(data) ? data : [];
+    const listed = await withProfileHorseCounts(me(req).id, rows.slice(0, PEOPLE_PAGE).filter(listedMember));
     res.json({
       // Paging still counts the raw rows, so hiding placeholders never skips anyone.
-      people: rows.slice(0, PEOPLE_PAGE).filter(listedMember).map(personView),
+      people: listed.map(personView),
       nextOffset: rows.length > PEOPLE_PAGE ? offset + PEOPLE_PAGE : null,
     });
   }),
@@ -479,7 +484,8 @@ router.get(
     if (error) return unavailable(res, error);
     const row = Array.isArray(data) ? data[0] : null;
     if (!row) return notFound(res, "That member");
-    res.json({ person: personView(row) });
+    const counted = (await withProfileHorseCounts(me(req).id, [row]))[0];
+    res.json({ person: personView(counted) });
   }),
 );
 
@@ -528,8 +534,9 @@ async function loadPeopleHorses(viewer: string, owner: string) {
     horses.push(...(shared.data ?? []).filter((h) => activeOwners.has(h.owner_id)));
     horses.sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
   }
+  const visibleOwnedCount = horses.length;
   const ids = horses.map((h) => h.id);
-  const [coCounts, stats, images, changes, breedEvidence] = await Promise.all([
+  const [coCounts, stats, images, changes, breedEvidence, virtualHorses] = await Promise.all([
     coOwnerCounts(ids),
     loadStats(ids),
     ids.length
@@ -539,6 +546,7 @@ async function loadPeopleHorses(viewer: string, owner: string) {
       ? supabase.from("owner_horse_changes").select("horse_id").in("horse_id", ids).eq("status", "pending")
       : Promise.resolve({ data: [] as { horse_id: string }[], error: null }),
     latestBreedEvidence(ids),
+    extraVirtualProfileHorses(viewer, owner, ctx, data ?? [], new Set(ids)),
   ]);
   if (images.error || changes.error) throw images.error ?? changes.error;
   const counts = new Map<string, number>();
@@ -546,23 +554,31 @@ async function loadPeopleHorses(viewer: string, owner: string) {
   const waiting = new Map<string, number>();
   for (const c of changes.data ?? []) waiting.set(c.horse_id, (waiting.get(c.horse_id) ?? 0) + 1);
   return {
-    horses: horses.map((h) => {
-      const role: HorseRole | null = h.owner_id === viewer ? "lead" : coOwned.has(h.id) ? "coowner" : null;
-      const mine = role !== null;
-      return {
-        ...horseView(h, stats.get(h.id), {
-          mine,
-          role,
-          coOwners: coCounts.get(h.id) ?? 0,
-          showEarnings: ctx.showEarnings,
-          imageCount: counts.get(h.id) ?? 0,
-          breedEvidence: mine ? breedEvidence.get(h.id) ?? null : null,
-        }),
-        pendingChanges: mine ? (waiting.get(h.id) ?? 0) : undefined,
-      };
-    }),
+    horses: [
+      ...horses.map((h) => {
+        const role: HorseRole | null = h.owner_id === viewer ? "lead" : coOwned.has(h.id) ? "coowner" : null;
+        const mine = role !== null;
+        return {
+          ...horseView(h, stats.get(h.id), {
+            mine,
+            role,
+            coOwners: coCounts.get(h.id) ?? 0,
+            showEarnings: ctx.showEarnings,
+            imageCount: counts.get(h.id) ?? 0,
+            breedEvidence: mine ? breedEvidence.get(h.id) ?? null : null,
+          }),
+          source: "owner",
+          pendingChanges: mine ? (waiting.get(h.id) ?? 0) : undefined,
+        };
+      }),
+      ...virtualHorses,
+    ],
     // Tells the page whether horses are missing because of privacy rather than because there are none.
-    restricted: !self && (data ?? []).length > horses.length,
+    restricted:
+      !self &&
+      ((data ?? []).length > visibleOwnedCount ||
+        (!canSeeMemberHorses(viewer, owner, ctx) &&
+          !!(await supabase.from("virtual_horses").select("id").eq("user_id", owner).limit(1)).data?.length)),
   };
 }
 
@@ -2175,7 +2191,7 @@ router.get(
       if (accounts.error || profiles.error || follows.error) return unavailable(res, accounts.error, profiles.error, follows.error);
       for (const a of accounts.data ?? [])
         if (a.status === "active") names.set(a.id, `${a.first_name ?? ""} ${a.last_name ?? ""}`.trim() || "Stayblz member");
-      const levels = new Map((profiles.data ?? []).map((p) => [p.user_id, p.inventory_visibility as OwnerContext["level"]]));
+      const levels = new Map((profiles.data ?? []).map((p) => [p.user_id, (p.inventory_visibility as OwnerContext["level"]) ?? "members"]));
       const followed = new Set((follows.data ?? []).map((f) => f.followee_id));
       visible = rows.filter(
         (h) =>
@@ -2191,7 +2207,7 @@ router.get(
     const catalog = featureOn("auctionArchive") && horseHits.length < 2 ? await searchCatalog(lower) : { q: lower, results: [], suggestions: [] as string[] };
     res.json({
       // Placeholder/test accounts stay out of the site search too, like the Members list (boss: hide test profiles).
-      people: (Array.isArray(people.data) ? people.data : []).filter(listedMember).map((r: any) => ({
+      people: (await withProfileHorseCounts(viewer, (Array.isArray(people.data) ? people.data : []).filter(listedMember))).map((r: any) => ({
         id: r.id,
         name: r.name || "Stayblz member",
         headline: r.headline ?? "",

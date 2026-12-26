@@ -70,7 +70,9 @@ export function virtualRouter(mode: Mode) {
       if (id) {
         forgetUserKey(id, "race-watch");
         forgetUserKey(id, "racing-summary");
+        forgetUserKey(id, "community-me");
         forgetUserPrefix(id, "virtual-list");
+        forgetUserPrefix(id, "people-horses:");
       }
     }
     next();
