@@ -136,7 +136,7 @@ test("duplicate runners and sire spellings collapse on the Claim Game board", as
   assert.equal(boardEntries(bySuffix.data).some((row) => polish.claimHorseToken(row.horseName) === "cafe la paix"), true);
 });
 
-test("flagged black-type cards get stored stakes text or lose a false flag", async () => {
+test("flagged black-type cards keep stored flags and fill stakes text when it is on file", async () => {
   game.clearClaimBoardCache();
   await card("penn", soon, 3, { track: "Penn National", raceClass: "Claiming $7,500", claiming: "$7,500" });
   await entry("penn", soon, 3, { name: "Kigali", sex: "gelding", age: 6, sire: "Black Sire", dam: "Kigali Dam" });
@@ -183,8 +183,8 @@ test("flagged black-type cards get stored stakes text or lose a false flag", asy
   assert.match(String(kigali.ownBlackTypeText), /Autumn Stakes/);
   assert.equal(knight.damBlackType, true);
   assert.match(String(knight.damBlackTypeText || knight.firstDamText), /Queen Stakes/);
-  assert.equal(flagged.ownBlackType, false);
-  assert.equal(flagged.damBlackType, false);
+  assert.equal(flagged.ownBlackType, true);
+  assert.equal(flagged.damBlackType, true);
   assert.equal(flagged.ownBlackTypeText, null);
 });
 
