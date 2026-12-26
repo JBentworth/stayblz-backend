@@ -34,3 +34,9 @@ test("a whiteboard list adds horse names during setup", async () => {
   assert.match(next.reply, /Golden Gate/);
   assert.equal(next.draft.horses.some((horse) => horse.name === "Golden Gate"), true);
 });
+
+test("parseHorseList ignores a billing status question", () => {
+  const parsed = setup.parseHorseList("What's our current billing setup status and invoice summary?");
+  assert.deepEqual(parsed, []);
+  assert.deepEqual(setup.parseHorseList("Tiny Tina\nJes Golden").map((horse) => horse.name), ["Tiny Tina", "Jes Golden"]);
+});

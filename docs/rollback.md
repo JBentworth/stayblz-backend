@@ -1,9 +1,3 @@
-# Claim Game picks and board hang after snapshot v2
-
-Pre-merge `main` is `36b7de45fd1380644c82ef46a9b83054649486c1`. `#441` ignored version 1 disk snapshots, so signed-in `/api/claim-game/picks` and `/api/claim-game/board` waited on a cold rebuild after deploy. Version 1 snapshots restore again, restore career attach is bounded, and a cold rebuild wait cannot hang the request. `#441` career comps, scores, and commercial estimates stay in place. `#449`'s client Foaling Tracker shares stay in place. No migration. pm2 stays fork mode, 1 instance.
-
-To roll this back, revert the squash-merge, or deploy `36b7de45fd1380644c82ef46a9b83054649486c1`. Rollback SHA: `36b7de45fd1380644c82ef46a9b83054649486c1`.
-
 # Client Foaling Tracker sharing
 
 Barn staff manage live read-only Foaling Tracker shares at `/api/workspace/reproduction/client-shares`. Signed-in clients read `/api/reproduction/shared-foaling-tracker`. A direct link uses `/api/reproduction/shared-foaling-tracker/token/:token`. `public.repro_client_shares` stays the one-horse report token table. Live multi-mare shares use `repro_client_foaling_shares` and `repro_client_foaling_share_mares`. Migration `migrations/202612310011_repro_client_foaling_shares.sql` is additive and is not applied by deploy. Pair: `migrations/202612310011_repro_client_foaling_shares.down.sql`. Optional photo check-in and camera tables are read when present. Client payloads never include camera stream URLs or credentials.
