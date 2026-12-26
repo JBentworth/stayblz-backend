@@ -28,6 +28,7 @@ const BOARD_COLUMNS = [
   "report_id",
   "entry_key",
   "horse_name",
+  "name_key",
   "tier",
   "standout",
   "standout_rank",
@@ -120,6 +121,10 @@ export function cachedValueRow(id: string) {
     if (row) return row;
   }
   for (const slot of reportEntryCache.values()) {
+    const row = slot.rows.find((item) => String(item.id) === id);
+    if (row) return row;
+  }
+  for (const slot of careerCache.values()) {
     const row = slot.rows.find((item) => String(item.id) === id);
     if (row) return row;
   }
@@ -983,12 +988,12 @@ export function valueFromRow(row: Row): ClaimValue {
     earningsUsd: money(row.earnings_usd),
     earningsToTag: ratioNumber(row.earnings_to_tag),
     salesHistory: {
-      salesPq: text(sales.sales_pq, 200),
-      catalogSales: text(sales.catalog_sales, 2000),
+      salesPq: text(sales.sales_pq ?? sales.salesPq, 200),
+      catalogSales: text(sales.catalog_sales ?? sales.catalogSales, 2000),
       maxSalePriceUsd: maxClaimSaleUsd({
-        maxSalePriceUsd: sales.max_sale_price_usd,
-        salesPq: sales.sales_pq,
-        catalogSales: sales.catalog_sales,
+        maxSalePriceUsd: sales.max_sale_price_usd ?? sales.maxSalePriceUsd,
+        salesPq: sales.sales_pq ?? sales.salesPq,
+        catalogSales: sales.catalog_sales ?? sales.catalogSales,
         whyValue: row.why_value,
       }),
       sources: strings(sales.sources, 8),
@@ -1121,7 +1126,11 @@ function careerLookupKeys(name: unknown) {
 function salesFactsPresent(value: unknown) {
   if (!value || typeof value !== "object") return false;
   const sales = value as Row;
-  return !!(text(sales.sales_pq, 200) || text(sales.catalog_sales, 2000) || money(sales.max_sale_price_usd) != null);
+  return !!(
+    text(sales.sales_pq ?? sales.salesPq, 200)
+    || text(sales.catalog_sales ?? sales.catalogSales, 2000)
+    || money(sales.max_sale_price_usd ?? sales.maxSalePriceUsd) != null
+  );
 }
 
 function hasCareerFacts(row: Row) {
@@ -1167,27 +1176,39 @@ async function loadCareerRows(today: string, reportOnly: boolean, reportId: stri
   const cacheKey = `career|${today}|${reportOnly && reportId ? reportId : ""}`;
   try {
     return await cachedOrLoad(careerCache, careerInflight, cacheKey, async () => {
-      const entries = await readPages((from, to) => {
-        let query = supabase
-          .from("claim_game_value_entries")
-          .select(BOARD_COLUMNS)
-          .gte("race_date", since)
-          .lt("race_date", today)
-          .order("race_date", { ascending: false })
-          .order("id")
-          .range(from, to);
-        if (reportOnly && reportId) query = query.eq("report_id", reportId);
-        return query;
-      });
-      if (entries.error) {
+      let lastError: { code?: string; message?: string } | null = null;
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        const entries = await readPages((from, to) => {
+          let query = supabase
+            .from("claim_game_value_entries")
+            .select(BOARD_COLUMNS)
+            .gte("race_date", since)
+            .lt("race_date", today)
+            .order("race_date", { ascending: false })
+            .order("id")
+            .range(from, to);
+          if (reportOnly && reportId) query = query.eq("report_id", reportId);
+          return query;
+        });
+        if (!entries.error) return entries.rows;
+        lastError = entries.error;
         if (schemaMissing(entries.error)) throw new ClaimGameUnavailable("missing");
-        throw new ClaimGameUnavailable("Claim Game isn't ready yet.");
       }
-      return entries.rows;
+      if (lastError && schemaMissing(lastError)) throw new ClaimGameUnavailable("missing");
+      throw new ClaimGameUnavailable("Claim Game isn't ready yet.");
     });
   } catch (error) {
     if (error instanceof ClaimGameUnavailable && error.message === "missing") return [] as Row[];
     throw error;
+  }
+}
+
+/** Historical value-report rows used to fill upcoming horses. A failed read returns [] so the board still builds. */
+export async function loadRecentCareerRows(today: string) {
+  try {
+    return await loadCareerRows(today, false, null);
+  } catch {
+    return [] as Row[];
   }
 }
 
@@ -1226,7 +1247,8 @@ export async function loadValueWindow(today: string, through: string, reportId: 
         return entries.rows;
       }),
       // Report-only boards list that report's upcoming rows, which already carry career facts.
-      reportOnly ? Promise.resolve([] as Row[]) : loadCareerRows(today, reportOnly, reportId),
+      // A career-row miss must not fail the upcoming board; restore and the next rebuild retry.
+      reportOnly ? Promise.resolve([] as Row[]) : loadRecentCareerRows(today),
     ]);
     rows = current;
     careerRows = career;
