@@ -1,4 +1,4 @@
--- Reverses 202612310007_registry_account_signature.sql. Does not drop filings or horse papers.
+-- Reverses 202612310008_registry_account_signature.sql. Does not drop filings or horse papers.
 begin;
 alter table public.registry_document_filings drop column if exists paper_id;
 alter table public.registry_document_filings drop column if exists papers_received_at;

@@ -1,4 +1,5 @@
 -- Saved registry signature, filing email/papers timestamps. Apply after 202612310006_reproduction_hybrid.sql.
+-- Named 202612310008 because 202612310007 is already used by the Challenge drawn-signature migration.
 -- Additive and safe to re-run. Deploy does not apply this file.
 -- The API keeps working if this file is not applied yet: signature routes answer schema_pending,
 -- and filings still save without the new columns.

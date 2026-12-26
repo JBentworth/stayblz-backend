@@ -105,7 +105,7 @@ A stored fillable PDF comes back as `application/pdf`. It is not flattened. Sign
 
 `DELETE /api/registry-documents/signature` → `{ "ok": true, "signature": null }`
 
-Until migration `202612310007_registry_account_signature.sql` is applied, these routes answer **503** `{ "code": "schema_pending" }`. Drawn PNGs may be up to 1.5 MB.
+Until migration `202612310008_registry_account_signature.sql` is applied, these routes answer **503** `{ "code": "schema_pending" }`. Drawn PNGs may be up to 1.5 MB.
 
 ## Email to AQHA
 

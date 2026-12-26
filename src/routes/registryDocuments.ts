@@ -445,9 +445,12 @@ export function mountRegistryDocuments(router: Router) {
     "/:id/registry-documents/:key/email-aqha",
     authLimit("registry-email-aqha", 10, 10 * 60_000, (req) => (req as Partial<AuthenticatedRequest>).user?.id ?? null),
     asyncRoute(async (req, res) => {
-      const opened = await openHorse(res, req.params.id, me(req).id, true);
+      const horseId = req.params.id;
+      const documentKey = req.params.key;
+      if (typeof horseId !== "string" || typeof documentKey !== "string") return notFound(res);
+      const opened = await openHorse(res, horseId, me(req).id, true);
       if (!opened) return;
-      const doc = catalogDocument(req.params.key);
+      const doc = catalogDocument(documentKey);
       const code = breedCode(opened.horse.breed);
       if (!doc || !code || (doc.breed === "Quarter Horse") !== (code === "quarter_horse")) return notFound(res);
       const email = submissionMethods(doc, opened.horse.name).find((method) => method.type === "email");
@@ -556,12 +559,17 @@ export function mountRegistryDocuments(router: Router) {
       });
     },
     asyncRoute(async (req, res) => {
-      const opened = await openHorse(res, req.params.id, me(req).id, true);
+      const horseId = req.params.id;
+      const documentKey = req.params.key;
+      if (typeof horseId !== "string" || typeof documentKey !== "string") return notFound(res);
+      const opened = await openHorse(res, horseId, me(req).id, true);
       if (!opened) return;
-      const doc = catalogDocument(req.params.key);
+      const doc = catalogDocument(documentKey);
       const code = breedCode(opened.horse.breed);
       if (!doc || !code || (doc.breed === "Quarter Horse") !== (code === "quarter_horse")) return notFound(res);
-      const type = String(req.headers["content-type"] ?? "").split(";")[0].trim().toLowerCase();
+      const contentType = req.headers["content-type"];
+      if (typeof contentType !== "string") return res.status(415).json({ error: "Upload a JPG, PNG, WebP, or PDF of the processed papers." });
+      const type = contentType.split(";")[0].trim().toLowerCase();
       if (!Buffer.isBuffer(req.body) || !req.body.length) return res.status(400).json({ error: "That file couldn't be read." });
       const uploaded = Buffer.from(req.body);
       const queryName = typeof req.query.name === "string" ? req.query.name : `registration.${type === "application/pdf" ? "pdf" : "jpg"}`;

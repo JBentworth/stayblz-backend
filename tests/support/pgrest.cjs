@@ -489,7 +489,7 @@ const MIGRATIONS = [
   // Not applied to production. Remaining route read indexes and faster leaders / stallion horse lookup.
   "202612310005_remaining_routes_speed.sql",
   // Not applied to production. Saved registry signature and filing email/papers columns.
-  "202612310007_registry_account_signature.sql",
+  "202612310008_registry_account_signature.sql",
 ];
 
 /** Creates a fresh database with every migration and points `supabase` at it. */

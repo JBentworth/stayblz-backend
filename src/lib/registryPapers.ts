@@ -19,23 +19,32 @@ export async function storeSubmittedCopy(input: {
   file: PaperFile;
   number?: string;
 }) {
+  const title = asString(input.title);
+  if (!title) throw new Error("bad_paper_type");
   return storeReturnedPaper({
     horseId: input.horseId,
     ownerId: input.ownerId,
     documentKey: input.documentKey,
     file: input.file,
-    label: `Submitted ${input.title}`.slice(0, 80),
+    label: `Submitted ${title}`.slice(0, 80),
     number: input.number,
     markAccepted: false,
   });
 }
 
+function asString(value: unknown) {
+  return typeof value === "string" ? value : null;
+}
+
 export function paperFileOf(body: Buffer, type: string, name: string): PaperFile | null {
+  const fileType = asString(type);
+  const fileName = asString(name);
+  if (!fileType || fileName === null) return null;
   if (!Buffer.isBuffer(body) || !body.length) return null;
   const bytes = Buffer.from(body);
-  const allowed = PAPER_FILE_TYPES[type];
+  const allowed = PAPER_FILE_TYPES[fileType];
   if (!allowed || !allowed.looksRight(bytes)) return null;
-  return { body: bytes, type, name: name.slice(0, 120) || `registration.${allowed.extension}` };
+  return { body: bytes, type: fileType, name: fileName.slice(0, 120) || `registration.${allowed.extension}` };
 }
 
 /** Store a processed registration paper on the horse and mark the filing accepted. */
@@ -48,31 +57,42 @@ export async function storeReturnedPaper(input: {
   number?: string;
   markAccepted?: boolean;
 }) {
-  const allowed = PAPER_FILE_TYPES[input.file.type];
+  const horseId = asString(input.horseId);
+  const ownerId = asString(input.ownerId);
+  const documentKey = asString(input.documentKey);
+  const fileType = asString(input.file.type);
+  const fileName = asString(input.file.name);
+  const label = input.label === undefined ? undefined : asString(input.label);
+  const number = input.number === undefined ? undefined : asString(input.number);
+  if (!horseId || !ownerId || !documentKey || !fileType || fileName === null) throw new Error("bad_paper_type");
+  if (input.label !== undefined && label === null) throw new Error("bad_paper_type");
+  if (input.number !== undefined && number === null) throw new Error("bad_paper_type");
+  const allowed = PAPER_FILE_TYPES[fileType];
   if (!allowed) throw new Error("bad_paper_type");
   if (!Buffer.isBuffer(input.file.body) || !input.file.body.length) throw new Error("bad_paper_type");
   const body = Buffer.from(input.file.body);
-  const { count } = await supabase.from("owner_horse_papers").select("id", { count: "exact", head: true }).eq("horse_id", input.horseId);
+  const { count } = await supabase.from("owner_horse_papers").select("id", { count: "exact", head: true }).eq("horse_id", horseId);
   if ((count ?? 0) >= MAX_PAPERS_PER_HORSE) {
     const error = new Error("too_many") as Error & { code: string };
     error.code = "too_many";
     throw error;
   }
-  const path = `papers/${input.horseId}/${randomUUID()}.${allowed.extension}`;
-  await communityStorage.upload(path, body, input.file.type);
+  const path = `papers/${horseId}/${randomUUID()}.${allowed.extension}`;
+  await communityStorage.upload(path, body, fileType);
+  const size = body.length;
   const { data: paper, error } = await supabase
     .from("owner_horse_papers")
     .insert({
-      horse_id: input.horseId,
-      added_by: input.ownerId,
+      horse_id: horseId,
+      added_by: ownerId,
       kind: "registration",
-      label: (input.label || "AQHA registration papers").slice(0, 80),
-      number: (input.number || "").slice(0, 40),
+      label: (label || "AQHA registration papers").slice(0, 80),
+      number: (number || "").slice(0, 40),
       notes: input.markAccepted === false ? "Signed copy emailed to AQHA" : "Processed papers returned for a registry filing",
       file_path: path,
-      file_name: input.file.name,
-      file_type: input.file.type,
-      file_size: body.length,
+      file_name: fileName,
+      file_type: fileType,
+      file_size: size,
     })
     .select("id,kind,label,number,file_name,file_type,file_size,created_at")
     .single();
@@ -83,20 +103,20 @@ export async function storeReturnedPaper(input: {
   if (input.markAccepted === false) return paper;
   const now = new Date().toISOString();
   const patch = {
-    horse_id: input.horseId,
-    document_key: input.documentKey,
+    horse_id: horseId,
+    document_key: documentKey,
     status: "accepted",
     papers_received_at: now,
     paper_id: paper.id,
-    updated_by: input.ownerId,
+    updated_by: ownerId,
     updated_at: now,
   };
-  const { data: existing } = await supabase.from("registry_document_filings").select("id").eq("horse_id", input.horseId).eq("document_key", input.documentKey).maybeSingle();
+  const { data: existing } = await supabase.from("registry_document_filings").select("id").eq("horse_id", horseId).eq("document_key", documentKey).maybeSingle();
   const saved = existing
     ? await supabase.from("registry_document_filings").update(patch).eq("id", existing.id).select("*").maybeSingle()
     : await supabase.from("registry_document_filings").insert(patch).select("*").maybeSingle();
   if (saved.error && missingColumn(saved.error)) {
-    const fallback = { horse_id: input.horseId, document_key: input.documentKey, status: "accepted", updated_by: input.ownerId, updated_at: now };
+    const fallback = { horse_id: horseId, document_key: documentKey, status: "accepted", updated_by: ownerId, updated_at: now };
     if (existing) await supabase.from("registry_document_filings").update(fallback).eq("id", existing.id);
     else await supabase.from("registry_document_filings").insert(fallback);
   }
@@ -106,9 +126,10 @@ export async function storeReturnedPaper(input: {
 export function decodeAttachment(raw: unknown): PaperFile | null {
   if (!raw || typeof raw !== "object") return null;
   const row = raw as { filename?: string; name?: string; content?: string; contentType?: string; content_type?: string; type?: string };
-  const type = String(row.contentType || row.content_type || row.type || "").split(";")[0].trim().toLowerCase();
-  const name = String(row.filename || row.name || "registration.pdf");
-  const content = typeof row.content === "string" ? row.content.replace(/^data:[^;]+;base64,/, "") : "";
+  const rawType = asString(row.contentType) ?? asString(row.content_type) ?? asString(row.type) ?? "";
+  const type = rawType.split(";")[0].trim().toLowerCase();
+  const name = asString(row.filename) ?? asString(row.name) ?? "registration.pdf";
+  const content = asString(row.content)?.replace(/^data:[^;]+;base64,/, "") ?? "";
   if (!content) return null;
   try {
     return paperFileOf(Buffer.from(content, "base64"), type || guessType(name), name);
