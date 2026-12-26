@@ -62,12 +62,87 @@ import {
   unavailable,
   watchOut,
   writeWithHybridFallback,
+  foalingWatchSchemaGap,
 } from "../lib/repro";
+import {
+  LOCATION_STATUSES,
+  UDDER_STAGES,
+  checkinOut,
+  clipCollar,
+  compareFoalingWatchItems,
+  computeAlertLevel,
+  computeUrgencyLevel,
+  daysUntilFoaling,
+  isUtcToday,
+  parseWindowDays,
+  photoFileName,
+  photoStoragePath,
+  resolvePhotoField,
+  storeFoalingPhoto,
+  utcToday,
+  addUtcDays,
+  decodePhotoInput,
+  decodePhotoBytes,
+} from "../lib/reproFoalingWatch";
 
 const staff = Router();
 const publicShare = Router();
 const rawImage = express.raw({ type: () => true, limit: MAX_ULTRASOUND_BYTES });
 const aiJson = express.json({ limit: "8mb" });
+const foalingJson = express.json({ limit: "32mb" });
+
+function foalingPhotoBody(req: Request, res: Response, next: () => void) {
+  const type = String(req.headers["content-type"] ?? "").split(";")[0].trim().toLowerCase();
+  if (type === "image/jpeg" || type === "image/png" || type === "image/webp") return rawImage(req, res, next);
+  return foalingJson(req, res, next);
+}
+
+async function foalingWatchOverview(stableId: string) {
+  const today = utcToday();
+  const until = addUtcDays(today, 14);
+  const [mares, pregnancies] = await Promise.all([
+    supabase.from("repro_mares").select("id,member_horse_id,reproductive_status,foaling_watch_active").eq("stable_id", stableId).neq("reproductive_status", "archived").limit(500),
+    supabase.from("repro_pregnancies").select("carrying_horse_id,expected_foaling_date,status").eq("stable_id", stableId).in("status", ["in_foal", "foal_watch"]).limit(500),
+  ]);
+  if (mares.error || pregnancies.error) return null;
+  const due = new Set(
+    ((pregnancies.data ?? []) as Record<string, unknown>[])
+      .filter((row) => String(row.expected_foaling_date ?? "").slice(0, 10) <= until)
+      .map((row) => String(row.carrying_horse_id)),
+  );
+  const watched = ((mares.data ?? []) as Record<string, unknown>[]).filter(
+    (row) => row.foaling_watch_active === true || due.has(String(row.member_horse_id)),
+  );
+  if (!watched.length) return { totalOnWatch: 0, checkedInToday: 0, missingToday: 0, urgentBringInside: 0 };
+  const ids = watched.map((row) => String(row.id));
+  const checkins = await supabase
+    .from("repro_foaling_checkins")
+    .select("repro_mare_id,checked_in_at,urgency_level")
+    .eq("stable_id", stableId)
+    .in("repro_mare_id", ids)
+    .order("checked_in_at", { ascending: false })
+    .limit(2000);
+  if (checkins.error) return null;
+  const latest = new Map<string, Record<string, unknown>>();
+  for (const row of (checkins.data ?? []) as Record<string, unknown>[]) {
+    const id = String(row.repro_mare_id);
+    if (!latest.has(id)) latest.set(id, row);
+  }
+  let checkedInToday = 0;
+  let urgentBringInside = 0;
+  for (const mare of watched) {
+    const row = latest.get(String(mare.id));
+    const todayCheck = Boolean(row && isUtcToday(row.checked_in_at, today));
+    if (todayCheck) checkedInToday += 1;
+    if (row?.urgency_level === "bring_inside") urgentBringInside += 1;
+  }
+  return {
+    totalOnWatch: watched.length,
+    checkedInToday,
+    missingToday: watched.length - checkedInToday,
+    urgentBringInside,
+  };
+}
 
 const st = (req: Request) => (req as StableRequest).stable;
 const me = (req: Request) => (req as StableRequest).user;
@@ -189,6 +264,7 @@ staff.get(
     }
     const mareRows = mares.data ?? [];
     const pregRows = pregnancies.data ?? [];
+    const watchSummary = await foalingWatchOverview(stableId);
     res.json({
       activeMares: mareRows.filter((row) => row.reproductive_status !== "archived").length,
       maresDueForCheckToday: (checks.data ?? []).length,
@@ -198,6 +274,7 @@ staff.get(
       foalWatchCount: pregRows.filter((row) => row.status === "foal_watch").length,
       frozenEmbryosInStorage: (frozen.data ?? []).length,
       upcomingReminders: (reminders.data ?? []).map((row) => reminderOut(row as Record<string, unknown>)),
+      foalingWatch: watchSummary,
     });
   }),
 );
@@ -252,6 +329,9 @@ staff.post(
       recip_sync_date: asDay(b.recipSyncDate),
       recip_notes: clip(b.recipNotes, 2000),
       notes: clip(b.notes, 4000),
+      collar_number: clipCollar(b.collarNumber ?? b.collar_number),
+      mare_photo_url: typeof (b.marePhotoUrl ?? b.mare_photo_url) === "string" ? clip(b.marePhotoUrl ?? b.mare_photo_url, 500) || null : null,
+      foaling_watch_active: b.foalingWatchActive === true || b.foaling_watch_active === true,
       created_by: me(req).id,
       ...hybrid,
       ...billing,
@@ -261,6 +341,12 @@ staff.post(
       row,
     );
     if (error || !data) return missingSchema(res, error) ? undefined : unavailable(res);
+    if (
+      (b.collarNumber !== undefined || b.collar_number !== undefined || b.marePhotoUrl !== undefined || b.mare_photo_url !== undefined || b.foalingWatchActive !== undefined || b.foaling_watch_active !== undefined) &&
+      (data as Record<string, unknown>).foaling_watch_active === undefined
+    ) {
+      return missingSchema(res, { code: "42703", message: "foaling_watch_active" }) ? undefined : unavailable(res);
+    }
     res.status(201).json({ mare: mareOut(data as Record<string, unknown>, horse) });
   }),
 );
@@ -323,6 +409,16 @@ staff.patch(
     if (b.recipSyncDate === null || asDay(b.recipSyncDate)) patch.recip_sync_date = b.recipSyncDate === null ? null : asDay(b.recipSyncDate);
     if (b.recipNotes !== undefined) patch.recip_notes = clip(b.recipNotes, 2000);
     if (b.notes !== undefined) patch.notes = clip(b.notes, 4000);
+    if (b.collarNumber !== undefined || b.collar_number !== undefined) patch.collar_number = clipCollar(b.collarNumber ?? b.collar_number);
+    if (b.marePhotoUrl !== undefined || b.mare_photo_url !== undefined) {
+      const photo = b.marePhotoUrl !== undefined ? b.marePhotoUrl : b.mare_photo_url;
+      patch.mare_photo_url = photo == null || photo === "" ? null : clip(photo, 500) || null;
+    }
+    if (b.foalingWatchActive !== undefined || b.foaling_watch_active !== undefined) {
+      const flag = b.foalingWatchActive !== undefined ? b.foalingWatchActive : b.foaling_watch_active;
+      if (typeof flag !== "boolean") return bad(res, "Say whether this mare is on Foaling Watch.");
+      patch.foaling_watch_active = flag;
+    }
     const hybrid = hybridFields(res, b, { partial: true });
     if (!hybrid) return;
     const billing = await mareBillingPatch(res, st(req).id, b, true);
@@ -334,6 +430,12 @@ staff.patch(
     );
     if (error) return missingSchema(res, error) ? undefined : unavailable(res);
     if (!data) return notFound(res, "That mare profile");
+    if (
+      (b.collarNumber !== undefined || b.collar_number !== undefined || b.marePhotoUrl !== undefined || b.mare_photo_url !== undefined || b.foalingWatchActive !== undefined || b.foaling_watch_active !== undefined) &&
+      (data as Record<string, unknown>).foaling_watch_active === undefined
+    ) {
+      return missingSchema(res, { code: "42703", message: "foaling_watch_active" }) ? undefined : unavailable(res);
+    }
     const resultingStatus = typeof data.reproductive_status === "string" ? data.reproductive_status : String(current.data.reproductive_status);
     const applied = await applyMareReproduction({
       stableId: st(req).id,
@@ -360,6 +462,379 @@ staff.delete(
     const { error } = await supabase.from("repro_mares").update({ reproductive_status: "archived", updated_at: new Date().toISOString() }).eq("stable_id", st(req).id).eq("member_horse_id", horse.id);
     if (error) return missingSchema(res, error) ? undefined : unavailable(res);
     res.json({ ok: true });
+  }),
+);
+
+async function loadMareByParam(req: Request, res: Response, id: unknown) {
+  const mareId = asUuid(id);
+  if (!mareId) {
+    notFound(res, "That mare profile");
+    return null;
+  }
+  const byHorse = await supabase.from("repro_mares").select("*").eq("stable_id", st(req).id).eq("member_horse_id", mareId).maybeSingle();
+  if (byHorse.error) {
+    missingSchema(res, byHorse.error) || unavailable(res);
+    return null;
+  }
+  let mare = byHorse.data as Record<string, unknown> | null;
+  if (!mare) {
+    const byId = await supabase.from("repro_mares").select("*").eq("stable_id", st(req).id).eq("id", mareId).maybeSingle();
+    if (byId.error) {
+      missingSchema(res, byId.error) || unavailable(res);
+      return null;
+    }
+    mare = (byId.data as Record<string, unknown> | null) ?? null;
+  }
+  if (!mare) {
+    notFound(res, "That mare profile");
+    return null;
+  }
+  const horse = await loadStableHorse(st(req).id, String(mare.member_horse_id));
+  if (horse.error) {
+    missingSchema(res, horse.error) || unavailable(res);
+    return null;
+  }
+  return { mare, horse: (horse.data as Record<string, unknown> | null) ?? null };
+}
+
+function missingFoalingWatch(res: Response, error: { code?: string; message?: string } | null | undefined) {
+  if (foalingWatchSchemaGap(error) || schemaMissing(error)) {
+    missingSchema(res, error ?? { code: "42P01", message: "repro_foaling_checkins" });
+    return true;
+  }
+  return false;
+}
+
+async function readUploadedPhoto(req: Request) {
+  if (Buffer.isBuffer(req.body) && req.body.length) {
+    const type = String(req.headers["content-type"] ?? "").split(";")[0].trim().toLowerCase();
+    return decodePhotoBytes(req.body, type);
+  }
+  const b = bodyOf(req);
+  return decodePhotoInput(b.imageBase64 ?? b.photoBase64 ?? b.photo ?? b.image, b.mimeType ?? b.contentType);
+}
+
+staff.post(
+  "/foaling-watch/upload-photo",
+  foalingPhotoBody,
+  asyncRoute(async (req, res) => {
+    const parsed = await readUploadedPhoto(req);
+    if (!parsed) return bad(res, "Send a mare or bag photo.");
+    if ("error" in parsed) return bad(res, parsed.error);
+    if ("url" in parsed) return bad(res, "Send the photo bytes or a camera data URL.");
+    try {
+      const stored = await storeFoalingPhoto(st(req).id, parsed.bytes, parsed.type);
+      res.status(201).json({
+        url: stored.url,
+        photoUrl: stored.url,
+        contentType: stored.contentType,
+        sizeBytes: stored.sizeBytes,
+      });
+    } catch {
+      return res.status(503).json({ error: "File storage is busy. Try again in a moment." });
+    }
+  }),
+);
+
+staff.get(
+  "/foaling-watch/photos/:file",
+  asyncRoute(async (req, res) => {
+    const file = photoFileName(req.params.file);
+    if (!file) return notFound(res, "That photo");
+    const path = photoStoragePath(st(req).id, file);
+    let body: Buffer;
+    try {
+      body = await communityStorage.download(path);
+    } catch {
+      return notFound(res, "That photo");
+    }
+    const type = file.endsWith(".png") ? "image/png" : file.endsWith(".webp") ? "image/webp" : "image/jpeg";
+    res.setHeader("Content-Type", type);
+    res.setHeader("Content-Length", String(body.length));
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Cache-Control", "private, no-store");
+    res.setHeader("Content-Disposition", contentDisposition("inline", file));
+    res.end(body);
+  }),
+);
+
+staff.post(
+  "/mares/:id/photo",
+  foalingPhotoBody,
+  asyncRoute(async (req, res) => {
+    const loaded = await loadMareByParam(req, res, req.params.id);
+    if (!loaded) return;
+    const b = bodyOf(req);
+    let photoUrl: string | null = null;
+    if (Buffer.isBuffer(req.body) && req.body.length) {
+      const parsed = await readUploadedPhoto(req);
+      if (!parsed || "error" in parsed) return bad(res, parsed && "error" in parsed ? parsed.error : "Upload a JPG, PNG, or WebP photo.");
+      if ("url" in parsed) photoUrl = parsed.url;
+      else {
+        try {
+          photoUrl = (await storeFoalingPhoto(st(req).id, parsed.bytes, parsed.type)).url;
+        } catch {
+          return res.status(503).json({ error: "File storage is busy. Try again in a moment." });
+        }
+      }
+    } else {
+      const resolved = await resolvePhotoField(st(req).id, b.imageBase64 ?? b.photoBase64 ?? b.marePhotoUrl ?? b.mare_photo_url ?? b.photo, b.mimeType ?? b.contentType);
+      if ("error" in resolved) {
+        if (resolved.error.includes("storage")) return res.status(503).json({ error: resolved.error });
+        return bad(res, resolved.error);
+      }
+      photoUrl = resolved.url;
+    }
+    if (!photoUrl) return bad(res, "Send a mare photo.");
+    const patch: Record<string, unknown> = { mare_photo_url: photoUrl, updated_at: new Date().toISOString() };
+    const collar = b.collarNumber ?? b.collar_number ?? req.query.collarNumber ?? req.query.collar_number;
+    if (collar !== undefined) patch.collar_number = clipCollar(collar);
+    const { data, error } = await writeWithHybridFallback(
+      (next) => supabase.from("repro_mares").update(next).eq("id", loaded.mare.id).eq("stable_id", st(req).id).select("*").maybeSingle(),
+      patch,
+    );
+    if (error) return missingFoalingWatch(res, error) ? undefined : unavailable(res);
+    if (!data) return notFound(res, "That mare profile");
+    if ((data as Record<string, unknown>).mare_photo_url == null) {
+      return missingSchema(res, { code: "42703", message: "mare_photo_url" }) ? undefined : unavailable(res);
+    }
+    res.json({ mare: mareOut(data as Record<string, unknown>, loaded.horse) });
+  }),
+);
+
+staff.get(
+  "/mares/:id/foaling-checkins",
+  asyncRoute(async (req, res) => {
+    const loaded = await loadMareByParam(req, res, req.params.id);
+    if (!loaded) return;
+    const { data, error } = await supabase
+      .from("repro_foaling_checkins")
+      .select("*")
+      .eq("stable_id", st(req).id)
+      .eq("repro_mare_id", loaded.mare.id)
+      .order("checked_in_at", { ascending: false })
+      .limit(200);
+    if (error) return missingFoalingWatch(res, error) ? undefined : unavailable(res);
+    res.json({ checkins: (data ?? []).map((row) => checkinOut(row as Record<string, unknown>)) });
+  }),
+);
+
+const checkinBody = z.object({
+  reproMareId: z.string().uuid().optional(),
+  repro_mare_id: z.string().uuid().optional(),
+  mareId: z.string().uuid().optional(),
+  memberHorseId: z.string().uuid().optional(),
+  member_horse_id: z.string().uuid().optional(),
+  horseId: z.string().uuid().optional(),
+  pregnancyId: z.string().uuid().nullable().optional(),
+  pregnancy_id: z.string().uuid().nullable().optional(),
+  bagPhotoUrl: z.string().max(12_000_000).nullable().optional(),
+  bag_photo_url: z.string().max(12_000_000).nullable().optional(),
+  bagPhotoBase64: z.string().max(12_000_000).nullable().optional(),
+  marePhotoUrl: z.string().max(12_000_000).nullable().optional(),
+  mare_photo_url: z.string().max(12_000_000).nullable().optional(),
+  marePhotoBase64: z.string().max(12_000_000).nullable().optional(),
+  mimeType: z.string().max(40).optional(),
+  udderStage: z.enum(UDDER_STAGES).optional(),
+  udder_stage: z.enum(UDDER_STAGES).optional(),
+  locationStatus: z.enum(LOCATION_STATUSES).optional(),
+  location_status: z.enum(LOCATION_STATUSES).optional(),
+  tailheadRelaxed: z.boolean().optional(),
+  tailhead_relaxed: z.boolean().optional(),
+  restlessOrSweating: z.boolean().optional(),
+  restless_or_sweating: z.boolean().optional(),
+  milkDripping: z.boolean().optional(),
+  milk_dripping: z.boolean().optional(),
+  notes: z.string().max(2000).nullable().optional(),
+  setAsProfilePhoto: z.boolean().optional(),
+  set_as_profile_photo: z.boolean().optional(),
+  collarNumber: z.string().max(40).nullable().optional(),
+  collar_number: z.string().max(40).nullable().optional(),
+});
+
+staff.get(
+  "/foaling-watch",
+  asyncRoute(async (req, res) => {
+    const windowDays = parseWindowDays(req.query.windowDays ?? req.query.window_days);
+    if (windowDays == null) return bad(res, "Give windowDays as a whole number from 1 to 60.");
+    const today = utcToday();
+    const until = addUtcDays(today, windowDays);
+    const stableId = st(req).id;
+    const [mares, pregnancies] = await Promise.all([
+      supabase.from("repro_mares").select("*").eq("stable_id", stableId).neq("reproductive_status", "archived").limit(500),
+      supabase.from("repro_pregnancies").select("*").eq("stable_id", stableId).in("status", ["in_foal", "foal_watch"]).limit(500),
+    ]);
+    const firstError = [mares, pregnancies].find((row) => row.error)?.error;
+    if (firstError) return missingFoalingWatch(res, firstError) ? undefined : unavailable(res);
+    const mareRows = (mares.data ?? []) as Record<string, unknown>[];
+    const pregRows = (pregnancies.data ?? []) as Record<string, unknown>[];
+    const pregByHorse = new Map<string, Record<string, unknown>>();
+    for (const row of pregRows) {
+      const horseId = String(row.carrying_horse_id);
+      if (!pregByHorse.has(horseId)) pregByHorse.set(horseId, row);
+    }
+    const watched = mareRows.filter((mare) => {
+      if (mare.foaling_watch_active === true) return true;
+      const preg = pregByHorse.get(String(mare.member_horse_id));
+      const due = preg ? String(preg.expected_foaling_date ?? "").slice(0, 10) : "";
+      return Boolean(due && due <= until);
+    });
+    const mareIds = watched.map((row) => String(row.id));
+    const checkins: Record<string, unknown>[] = [];
+    for (let i = 0; i < mareIds.length; i += 80) {
+      const chunk = mareIds.slice(i, i + 80);
+      const listed = await supabase
+        .from("repro_foaling_checkins")
+        .select("*")
+        .eq("stable_id", stableId)
+        .in("repro_mare_id", chunk)
+        .order("checked_in_at", { ascending: false })
+        .limit(2000);
+      if (listed.error) return missingFoalingWatch(res, listed.error) ? undefined : unavailable(res);
+      checkins.push(...((listed.data ?? []) as Record<string, unknown>[]));
+    }
+    const byMare = new Map<string, Record<string, unknown>[]>();
+    for (const row of checkins) {
+      const id = String(row.repro_mare_id);
+      const list = byMare.get(id) ?? [];
+      if (list.length < 10) list.push(row);
+      byMare.set(id, list);
+    }
+    const horses = await horsesById(stableId, watched.map((row) => String(row.member_horse_id)));
+    const items = watched.map((mare) => {
+      const horse = horses.get(String(mare.member_horse_id));
+      const preg = pregByHorse.get(String(mare.member_horse_id)) ?? null;
+      const recent = (byMare.get(String(mare.id)) ?? []).map((row) => checkinOut(row));
+      const latest = recent[0] ?? null;
+      const checkedInToday = Boolean(latest && isUtcToday(latest.checkedInAt, today));
+      const dueDays = preg ? daysUntilFoaling(preg.expected_foaling_date, today) : null;
+      const alertLevel = computeAlertLevel({
+        checkedInToday,
+        latestUrgency: typeof latest?.urgencyLevel === "string" ? latest.urgencyLevel : null,
+      });
+      return {
+        id: mare.id,
+        memberHorseId: mare.member_horse_id,
+        horseName: horseName(horse?.inventory),
+        collarNumber: mareOut(mare, horse).collarNumber,
+        marePhotoUrl: mareOut(mare, horse).marePhotoUrl,
+        foalingWatchActive: mare.foaling_watch_active === true,
+        notes: mare.notes,
+        pregnancy: preg
+          ? {
+              id: preg.id,
+              stallionName: preg.stallion_name,
+              conceptionDate: String(preg.conception_date ?? "").slice(0, 10) || null,
+              expectedFoalingDate: String(preg.expected_foaling_date ?? "").slice(0, 10) || null,
+              daysUntilFoaling: dueDays,
+            }
+          : null,
+        checkedInToday,
+        latestCheckin: latest,
+        recentCheckins: recent,
+        alertLevel,
+        daysUntilFoaling: dueDays,
+      };
+    });
+    items.sort(compareFoalingWatchItems);
+    res.json({
+      windowDays,
+      summary: {
+        totalOnWatch: items.length,
+        checkedInToday: items.filter((row) => row.checkedInToday).length,
+        missingToday: items.filter((row) => !row.checkedInToday).length,
+        urgentBringInside: items.filter((row) => row.alertLevel === "bring_inside").length,
+      },
+      mares: items,
+    });
+  }),
+);
+
+staff.post(
+  "/foaling-watch/checkins",
+  foalingJson,
+  asyncRoute(async (req, res) => {
+    const parsed = checkinBody.safeParse(bodyOf(req));
+    if (!parsed.success) return bad(res, "Check the Foaling Watch fields and try again.");
+    const b = parsed.data;
+    const mareKey = b.reproMareId ?? b.repro_mare_id ?? b.mareId ?? b.memberHorseId ?? b.member_horse_id ?? b.horseId;
+    if (!mareKey) return bad(res, "Choose a mare.");
+    const loaded = await loadMareByParam(req, res, mareKey);
+    if (!loaded) return;
+    const bag = await resolvePhotoField(st(req).id, b.bagPhotoBase64 ?? b.bagPhotoUrl ?? b.bag_photo_url, b.mimeType);
+    if ("error" in bag) {
+      if (bag.error.includes("storage")) return res.status(503).json({ error: bag.error });
+      return bad(res, bag.error);
+    }
+    const marePhoto = await resolvePhotoField(st(req).id, b.marePhotoBase64 ?? b.marePhotoUrl ?? b.mare_photo_url, b.mimeType);
+    if ("error" in marePhoto) {
+      if (marePhoto.error.includes("storage")) return res.status(503).json({ error: marePhoto.error });
+      return bad(res, marePhoto.error);
+    }
+    const pregnancyId = b.pregnancyId ?? b.pregnancy_id ?? null;
+    let pregnancy: Record<string, unknown> | null = null;
+    if (pregnancyId) {
+      const found = await supabase.from("repro_pregnancies").select("*").eq("id", pregnancyId).eq("stable_id", st(req).id).maybeSingle();
+      if (found.error) return missingSchema(res, found.error) ? undefined : unavailable(res);
+      if (!found.data) return bad(res, "Choose this mare's pregnancy.");
+      pregnancy = found.data as Record<string, unknown>;
+    } else {
+      const found = await supabase
+        .from("repro_pregnancies")
+        .select("*")
+        .eq("stable_id", st(req).id)
+        .eq("carrying_horse_id", loaded.mare.member_horse_id)
+        .in("status", ["in_foal", "foal_watch"])
+        .maybeSingle();
+      if (found.error) return missingSchema(res, found.error) ? undefined : unavailable(res);
+      pregnancy = (found.data as Record<string, unknown> | null) ?? null;
+    }
+    const udderStage = b.udderStage ?? b.udder_stage ?? "flat";
+    const locationStatus = b.locationStatus ?? b.location_status ?? "outside_pasture";
+    const tailheadRelaxed = b.tailheadRelaxed ?? b.tailhead_relaxed ?? false;
+    const restlessOrSweating = b.restlessOrSweating ?? b.restless_or_sweating ?? false;
+    const milkDripping = b.milkDripping ?? b.milk_dripping ?? false;
+    const dueDays = pregnancy ? daysUntilFoaling(pregnancy.expected_foaling_date) : null;
+    const urgencyLevel = computeUrgencyLevel({
+      udderStage,
+      milkDripping,
+      locationStatus,
+      daysUntilFoaling: dueDays,
+      tailheadRelaxed,
+      restlessOrSweating,
+    });
+    const { data, error } = await supabase
+      .from("repro_foaling_checkins")
+      .insert({
+        stable_id: st(req).id,
+        repro_mare_id: loaded.mare.id,
+        pregnancy_id: pregnancy?.id ?? null,
+        bag_photo_url: bag.url,
+        mare_photo_url: marePhoto.url,
+        udder_stage: udderStage,
+        location_status: locationStatus,
+        tailhead_relaxed: tailheadRelaxed,
+        restless_or_sweating: restlessOrSweating,
+        milk_dripping: milkDripping,
+        urgency_level: urgencyLevel,
+        notes: b.notes == null ? null : clip(b.notes, 2000) || null,
+        checked_in_by: me(req).id,
+        checked_in_by_name: clip(me(req).displayName, 120) || null,
+      })
+      .select("*")
+      .single();
+    if (error || !data) return missingFoalingWatch(res, error) ? undefined : unavailable(res);
+    const setProfile = b.setAsProfilePhoto === true || b.set_as_profile_photo === true;
+    const marePatch: Record<string, unknown> = { updated_at: new Date().toISOString() };
+    if (marePhoto.url && (setProfile || !loaded.mare.mare_photo_url)) marePatch.mare_photo_url = marePhoto.url;
+    if (b.collarNumber !== undefined || b.collar_number !== undefined) marePatch.collar_number = clipCollar(b.collarNumber ?? b.collar_number);
+    if (marePatch.mare_photo_url || marePatch.collar_number !== undefined) {
+      await writeWithHybridFallback(
+        (next) => supabase.from("repro_mares").update(next).eq("id", loaded.mare.id).eq("stable_id", st(req).id).select("id").maybeSingle(),
+        marePatch,
+      );
+    }
+    res.status(201).json({ checkin: checkinOut(data as Record<string, unknown>) });
   }),
 );
 
