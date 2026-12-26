@@ -260,6 +260,9 @@ To roll this back, revert the squash-merge, or deploy `b74f28620c793141c1d531cc4
 Pre-merge `main` is `7f564bdf08f2`. Cold `GET /api/my-racing/race-watch` waits at most about 700ms for `formfav_history_horse` fills, then answers with upcoming entries and already-known starts. Skipped history fills continue in the background. No migration. pm2 stays fork mode with 1 instance.
 
 To roll this back, revert the squash-merge, or deploy `7f564bdf08f2`. Rollback SHA: `7f564bdf08f2`.
+# Challenge QA: my-slots, pool-summary count, catalog horses (SB-069, SB-070, SB-072)
+
+`GET /api/challenge/my-slots` returns only the signed-in caller's stallion program slots. `GET /api/challenge/pool-summary` adds `activeNominatedHorses`. Nomination catalog horses drop placeholder names, dedupe case-insensitively, and sort A–Z. No migration. Stripe stays test-mode only. After a squash-merge, revert that squash commit.
 
 # Cold dashboard and Claim Game burst (SB-054)
 

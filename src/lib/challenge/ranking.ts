@@ -167,7 +167,7 @@ type LedgerRow = { amount: number | string; quarter_id: string };
 type PoolInputs = {
   ledger: LedgerRow[];
   slots: Array<{ id: string; status: string; breed: ChallengeBreed }>;
-  nominations: Array<{ id: string; status: string; breed: ChallengeBreed }>;
+  nominations: Array<{ id: string; horse_id: string; status: string; active_quarter: string | null; breed: ChallengeBreed }>;
 };
 
 async function loadPoolInputsUncached(period: ChallengePeriod): Promise<PoolInputs> {
@@ -181,10 +181,15 @@ async function loadPoolInputsUncached(period: ChallengePeriod): Promise<PoolInpu
       "id,status",
       (query) => query.in("status", ["active", "grace_period"]),
     ),
-    selectWithBreedFallback<{ id: string; status: string }>(
+    selectWithBreedFallback<{
+      id: string;
+      horse_id: string;
+      status: string;
+      active_quarter: string | null;
+    }>(
       "challenge_nominations",
-      "id,status,breed",
-      "id,status",
+      "id,horse_id,status,breed,active_quarter",
+      "id,horse_id,status,active_quarter",
       (query) => query,
     ),
   ]);
@@ -210,9 +215,14 @@ function poolSummaryFromBundle(
   const slots = bundle.slots;
   const breeds = emptyBreedCounts();
   for (const slot of slots) breeds[slot.breed].stallionSlots += 1;
+  const scopedHorseIds = new Set<string>();
   for (const nomination of bundle.nominations) {
     if (nomination.status === "lapsed") continue;
     breeds[nomination.breed].activeHorses += 1;
+    if (!breedMatches(nomination.breed, breedFilter)) continue;
+    const activeQuarter = String(nomination.active_quarter ?? "").trim();
+    if (activeQuarter && !period.quarters.includes(activeQuarter)) continue;
+    scopedHorseIds.add(nomination.horse_id || nomination.id);
   }
   const filteredSlots = slots.filter((slot) => breedMatches(slot.breed, breedFilter));
   const grossInflows = roundMoney(bundle.ledger.reduce((sum, row) => sum + asNumber(row.amount), 0));
@@ -230,6 +240,7 @@ function poolSummaryFromBundle(
     pursePoolSplit: config.pursePoolSplit,
     adminReserveSplit: config.adminReserveSplit,
     activeStallionSlots: breedFilter === "ALL" ? slots.length : filteredSlots.length,
+    activeNominatedHorses: scopedHorseIds.size,
     maxStallionSlots: config.maxStallionSlots,
     daysRemaining: period.kind === "ytd" ? Math.max(0, Math.round((Date.parse(`${bounds.end}T00:00:00Z`) - Date.parse(`${today}T00:00:00Z`)) / 86_400_000)) : daysRemaining(period.id, today),
     quarterStartsOn: bounds.start,
