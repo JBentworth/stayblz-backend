@@ -55,6 +55,23 @@ export function writeAssistantSse(res: Response, event: string, data: unknown) {
   return true;
 }
 
+/** SSE comment so proxies and ALBs do not drop an idle assistant stream. */
+export function writeAssistantSseKeepalive(res: Response) {
+  if (res.writableEnded || res.destroyed) return false;
+  res.write(": keepalive\n\n");
+  return true;
+}
+
+export function startAssistantSseKeepalive(res: Response, intervalMs: number) {
+  const timer = setInterval(() => {
+    writeAssistantSseKeepalive(res);
+  }, Math.max(50, intervalMs));
+  timer.unref?.();
+  return () => {
+    clearInterval(timer);
+  };
+}
+
 export function endAssistantSse(res: Response) {
   if (!res.writableEnded && !res.destroyed) res.end();
 }

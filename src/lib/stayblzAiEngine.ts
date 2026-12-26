@@ -256,6 +256,8 @@ export function assistantQuestionNeedsWebSearch(message: string) {
   const text = message.toLowerCase();
   if (/^(remind me|set a reminder|open |go to |take me to |navigate)\b/.test(text.trim())) return false;
   if (/\b(remind me|set a reminder)\b/.test(text) && !/\b(race|stakes|stud|entry|pedigree)\b/.test(text)) return false;
+  // Stayblz Stallion Directory filters are answered from live DB rows, not a web pre-pass.
+  if (/\bstallion directory\b/.test(text) && /\b(recommend|under|below|stud fee|budget)\b/.test(text)) return false;
   return /\b(race|racing|stakes|entry|entries|pedigree|sire|dam|stud fee|stud-fee|claim|claiming|results?|news|current|season|weekend|who won|workout|odds|purse|graded|thoroughbred|stallion|horse)\b/.test(text);
 }
 

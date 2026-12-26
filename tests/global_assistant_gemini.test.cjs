@@ -385,8 +385,8 @@ test("assistant stream returns a non-empty error payload when the model fails", 
 test("Gemini routing picks the cheapest tier that fits the question", () => {
   assert.equal(engine.routeGeminiTier({ message: "Remind me tomorrow at 9am to check on our farrier invoice" }).tier, 1);
   assert.equal(engine.routeGeminiTier({ message: "Remind me tomorrow at 9am to check on our farrier invoice" }).search, false);
-  assert.equal(engine.routeGeminiTier({ message: "Can you recommend a few stallions in the Stayblz Stallion Directory under a $15,000 stud fee for a sprint mare?" }).tier, 3);
-  assert.equal(engine.routeGeminiTier({ message: "Can you recommend a few stallions in the Stayblz Stallion Directory under a $15,000 stud fee for a sprint mare?" }).search, true);
+  assert.equal(engine.routeGeminiTier({ message: "Can you recommend a few stallions in the Stayblz Stallion Directory under a $15,000 stud fee for a sprint mare?" }).tier, 2);
+  assert.equal(engine.routeGeminiTier({ message: "Can you recommend a few stallions in the Stayblz Stallion Directory under a $15,000 stud fee for a sprint mare?" }).search, false);
   assert.equal(engine.routeGeminiTier({ message: "How far is it from California to New Mexico?" }).tier, 2);
   assert.equal(engine.routeGeminiTier({ message: "Give me a pros and cons table for claiming versus buying" }).tier, 4);
   const live = engine.routeGeminiTier({ message: "What are the biggest Thoroughbred stakes races coming up this weekend in the US?" });
@@ -398,7 +398,7 @@ test("Gemini routing picks the cheapest tier that fits the question", () => {
 });
 
 test("Google Search grounding stays off for Stayblz directory questions and on for weekend stakes", async () => {
-  assert.equal(engine.assistantQuestionNeedsWebSearch("Can you recommend a few stallions in the Stayblz Stallion Directory under a $15,000 stud fee for a sprint mare?"), true);
+  assert.equal(engine.assistantQuestionNeedsWebSearch("Can you recommend a few stallions in the Stayblz Stallion Directory under a $15,000 stud fee for a sprint mare?"), false);
   assert.equal(engine.assistantQuestionNeedsWebSearch("Remind me tomorrow at 9am to check on our farrier invoice"), false);
   assert.equal(engine.assistantQuestionNeedsWebSearch("What are the biggest Thoroughbred stakes races coming up this weekend in the US?"), true);
   assert.equal(engine.assistantQuestionNeedsWebSearch("What is Into Mischief's current stud fee?"), true);

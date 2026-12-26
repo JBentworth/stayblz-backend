@@ -8,21 +8,35 @@ import { supabase } from "./supabase";
 import { APP_ZONE, utahToday } from "./appTime";
 import { lookupHorseRace } from "./globalAssistantRacing";
 import { hasIndexedDays, overview } from "./formFavIndex";
+import { peekPublishedStallionRows } from "./stallionDirectoryLoad";
+import { withDatabaseDeadline } from "./dbGate";
+import { assistantLookupMs, boundLookup } from "./globalAssistantTimeouts";
 import type { AssistantAccountContext } from "./globalAssistantContext";
 
 type Row = Record<string, unknown>;
 
+export type DirectoryAskFacts = {
+  asked: boolean;
+  breed: string;
+  feeMax: number | null;
+  speed: boolean;
+  publicMatchCount: number;
+};
+
 export type LiveStayblzFacts = {
   horses: Record<string, unknown>[];
   stallions: Record<string, unknown>[];
+  publicStallions: Record<string, unknown>[];
+  ownedStallions: Record<string, unknown>[];
+  directory: DirectoryAskFacts | null;
   races: Record<string, unknown>[];
   weekendStakes: Record<string, unknown>[];
   claimGame: Record<string, unknown>[];
   barn: Record<string, unknown> | null;
 };
 
-const LOOKUP_MS = 900;
 const NAME_CAP = 4;
+const STALLION_COLS = "id,name,breed,farm,location,region,fee_cents,status,registration,registry,highlights,owner_id";
 
 function text(value: unknown, max = 120) {
   if (typeof value !== "string" && typeof value !== "number") return "";
@@ -37,22 +51,9 @@ function likeNeedle(name: string) {
   return `%${name.replace(/[%_]/g, "").trim()}%`;
 }
 
-async function bound<T>(work: Promise<T>, fallback: T): Promise<T> {
-  let timer: NodeJS.Timeout | undefined;
-  try {
-    return await Promise.race([
-      work.catch(() => fallback),
-      new Promise<T>((resolve) => {
-        timer = setTimeout(() => resolve(fallback), LOOKUP_MS);
-        timer.unref?.();
-      }),
-    ]);
-  } finally {
-    if (timer) clearTimeout(timer);
-  }
-}
-
-async function quiet<T>(read: () => PromiseLike<{ data: T | null; error: { code?: string; message?: string } | null }>) {
+async function quiet<T>(
+  read: () => PromiseLike<{ data: T | null; error: { code?: string; message?: string } | null }>,
+) {
   try {
     const result = await read();
     if (result.error) return null;
@@ -86,6 +87,7 @@ export function parseStallionAsk(message: string) {
       ? "quarter_horse"
       : "";
   const sprint = /\bsprint/i.test(message);
+  const speed = sprint || /\bspeed(?:-oriented)?\b/i.test(message);
   const route = /\broute|distance|stayer/i.test(message);
   const directory = /\b(stallion directory|recommend|stud fee|stallions?)\b/i.test(message);
   return {
@@ -93,6 +95,7 @@ export function parseStallionAsk(message: string) {
     feeMax: feeMax && feeMax > 0 ? feeMax : null,
     breed,
     sprint,
+    speed,
     route,
   };
 }
@@ -114,7 +117,7 @@ export function extractLookupNames(message: string, context: AssistantAccountCon
   return names.slice(0, NAME_CAP);
 }
 
-function stallionFact(row: Row) {
+function stallionFact(row: Row, source: string) {
   const stallionName = text(row.name, 80);
   if (!stallionName) return null;
   return {
@@ -128,51 +131,91 @@ function stallionFact(row: Row) {
     registration: text(row.registration, 40) || null,
     highlights: Array.isArray(row.highlights) ? row.highlights.map((item) => text(item, 80)).filter(Boolean).slice(0, 4) : [],
     path: `/stallions/${text(row.id, 80)}`,
-    source: "Stayblz Stallion Directory",
+    source,
+    owned: source === "Owned stallion",
   };
 }
 
 function sprintScore(row: Record<string, unknown>) {
-  const hay = `${row.highlights ?? ""} ${row.farm ?? ""} ${row.name ?? ""}`.toLowerCase();
+  const hay = `${Array.isArray(row.highlights) ? row.highlights.join(" ") : row.highlights ?? ""} ${row.farm ?? ""} ${row.name ?? ""}`.toLowerCase();
   return /\bsprint|speed|6f|5f|6\.5f/.test(hay) ? 1 : 0;
 }
 
-async function loadPublishedStallions(names: string[]) {
+function matchesDirectoryAsk(row: Row, ask: ReturnType<typeof parseStallionAsk>) {
+  if (text(row.status, 20) && text(row.status, 20) !== "published") return false;
+  if (ask.breed && fold(text(row.breed, 40)) !== ask.breed) return false;
+  if (ask.feeMax && (row.fee_cents == null || Number(row.fee_cents) > ask.feeMax * 100)) return false;
+  return true;
+}
+
+function rankDirectoryRows(rows: Record<string, unknown>[], speed: boolean) {
+  const ranked = speed ? [...rows].sort((a, b) => sprintScore(b) - sprintScore(a) || Number(a.studFee ?? 1e12) - Number(b.studFee ?? 1e12)) : rows;
+  return ranked.slice(0, 6);
+}
+
+async function loadPublishedStallions(names: string[], signal: AbortSignal) {
+  const settled = await Promise.allSettled(
+    names.map(async (name) => {
+      const rows = await quiet<Row[]>(() =>
+        supabase
+          .from("stallions")
+          .select(STALLION_COLS)
+          .eq("status", "published")
+          .ilike("name", likeNeedle(name))
+          .limit(4)
+          .abortSignal(signal),
+      );
+      return (rows ?? []).map((row) => stallionFact(row, "Stayblz Stallion Directory")).filter((row): row is NonNullable<typeof row> => !!row);
+    }),
+  );
   const found: Record<string, unknown>[] = [];
-  for (const name of names) {
-    const rows = await quiet<Row[]>(() =>
-      supabase
-        .from("stallions")
-        .select("id,name,breed,farm,location,region,fee_cents,status,registration,registry,highlights")
-        .eq("status", "published")
-        .ilike("name", likeNeedle(name))
-        .limit(4),
-    );
-    for (const row of rows ?? []) {
-      const fact = stallionFact(row);
-      if (fact) found.push(fact);
-    }
+  for (const item of settled) {
+    if (item.status !== "fulfilled") continue;
+    for (const row of item.value) found.push(row);
   }
   return found.slice(0, 6);
 }
 
-async function loadDirectoryMatches(message: string) {
+async function loadDirectoryMatches(message: string, signal: AbortSignal) {
   const ask = parseStallionAsk(message);
   if (!ask.directory) return [] as Record<string, unknown>[];
+  const cached = peekPublishedStallionRows();
+  if (cached) {
+    const rows = cached
+      .filter((row) => matchesDirectoryAsk(row, ask))
+      .map((row) => stallionFact(row, "Stayblz Stallion Directory"))
+      .filter((row): row is NonNullable<typeof row> => !!row);
+    return rankDirectoryRows(rows, ask.speed);
+  }
   let query = supabase
     .from("stallions")
-    .select("id,name,breed,farm,location,region,fee_cents,status,registration,registry,highlights")
+    .select(STALLION_COLS)
     .eq("status", "published")
     .order("fee_cents", { ascending: true, nullsFirst: false })
-    .limit(24);
+    .limit(24)
+    .abortSignal(signal);
   if (ask.breed) query = query.eq("breed", ask.breed);
   if (ask.feeMax) query = query.lte("fee_cents", ask.feeMax * 100);
   const rows = ((await quiet<Row[]>(() => query)) ?? [])
-    .filter((row) => !ask.feeMax || (row.fee_cents != null && Number(row.fee_cents) <= ask.feeMax * 100))
-    .map(stallionFact)
+    .filter((row) => matchesDirectoryAsk(row, ask))
+    .map((row) => stallionFact(row, "Stayblz Stallion Directory"))
     .filter((row): row is NonNullable<typeof row> => !!row);
-  const ranked = ask.sprint ? [...rows].sort((a, b) => sprintScore(b) - sprintScore(a) || Number(a.studFee ?? 1e12) - Number(b.studFee ?? 1e12)) : rows;
-  return ranked.slice(0, 6);
+  return rankDirectoryRows(rows, ask.speed);
+}
+
+async function loadOwnedStallions(userId: string, signal: AbortSignal) {
+  const rows = ((await quiet<Row[]>(() =>
+    supabase
+      .from("stallions")
+      .select(STALLION_COLS)
+      .eq("owner_id", userId)
+      .order("updated_at", { ascending: false })
+      .limit(12)
+      .abortSignal(signal),
+  )) ?? [])
+    .map((row) => stallionFact(row, "Owned stallion"))
+    .filter((row): row is NonNullable<typeof row> => !!row);
+  return rows;
 }
 
 function weekendDates(today: string) {
@@ -210,21 +253,27 @@ function loadWeekendStakes(message: string) {
   }
 }
 
-async function loadClaimGame(names: string[], message: string) {
+async function loadClaimGame(names: string[], message: string, signal: AbortSignal) {
   if (!/\bclaim/i.test(message)) return [] as Record<string, unknown>[];
   const found: Record<string, unknown>[] = [];
   const keys = names.map(fold).filter(Boolean);
   if (!keys.length) return found;
-  for (const key of keys) {
-    const rows = await quiet<Row[]>(() =>
-      supabase
-        .from("claim_game_value_entries")
-        .select("horse_name,sex,sire,dam,trainer,record_text,earnings_usd,race_date,track_name,name_key")
-        .eq("name_key", key)
-        .order("race_date", { ascending: false })
-        .limit(3),
-    );
-    for (const row of rows ?? []) {
+  const settled = await Promise.allSettled(
+    keys.map((key) =>
+      quiet<Row[]>(() =>
+        supabase
+          .from("claim_game_value_entries")
+          .select("horse_name,sex,sire,dam,trainer,record_text,earnings_usd,race_date,track_name,name_key")
+          .eq("name_key", key)
+          .order("race_date", { ascending: false })
+          .limit(3)
+          .abortSignal(signal),
+      ),
+    ),
+  );
+  for (const item of settled) {
+    if (item.status !== "fulfilled") continue;
+    for (const row of item.value ?? []) {
       found.push({
         horse: text(row.horse_name, 80),
         sire: text(row.sire, 80) || null,
@@ -241,7 +290,7 @@ async function loadClaimGame(names: string[], message: string) {
   return found.slice(0, 6);
 }
 
-async function loadBarnSnapshot(userId: string, stableId: string | null, context: AssistantAccountContext) {
+async function loadBarnSnapshot(userId: string, stableId: string | null, context: AssistantAccountContext, signal: AbortSignal) {
   const managed = context.stables.filter((row) => row.role === "owner" || row.role === "manager");
   if (!managed.length) return null;
   if (!stableId) {
@@ -257,13 +306,13 @@ async function loadBarnSnapshot(userId: string, stableId: string | null, context
   const barn = managed.find((row) => row.id === stableId) ?? context.stables.find((row) => row.id === stableId);
   if (!barn) return { selected: null, note: "That barn is not on this account." };
   const membership = await quiet<Row>(() =>
-    supabase.from("stable_memberships").select("role").eq("stable_id", barn.id).eq("user_id", userId).maybeSingle(),
+    supabase.from("stable_memberships").select("role").eq("stable_id", barn.id).eq("user_id", userId).abortSignal(signal).maybeSingle(),
   );
   if (!membership) return { selected: barn.name, note: "Barn Office reads need a membership on the selected barn." };
   const [clients, invoices, horses] = await Promise.all([
-    quiet<Row[]>(() => supabase.from("billing_clients").select("id,name").eq("stable_id", barn.id).eq("archived", false).limit(20)),
-    quiet<Row[]>(() => supabase.from("billing_invoices").select("id,number,status,due_on").eq("stable_id", barn.id).eq("issuer", "stable").eq("status", "open").limit(12)),
-    quiet<Row[]>(() => supabase.from("member_horses").select("id,inventory").eq("stable_id", barn.id).limit(20)),
+    quiet<Row[]>(() => supabase.from("billing_clients").select("id,name").eq("stable_id", barn.id).eq("archived", false).limit(20).abortSignal(signal)),
+    quiet<Row[]>(() => supabase.from("billing_invoices").select("id,number,status,due_on").eq("stable_id", barn.id).eq("issuer", "stable").eq("status", "open").limit(12).abortSignal(signal)),
+    quiet<Row[]>(() => supabase.from("member_horses").select("id,inventory").eq("stable_id", barn.id).limit(20).abortSignal(signal)),
   ]);
   return {
     selected: barn.name,
@@ -287,75 +336,151 @@ function wantsRaceLookup(message: string) {
   return /\b(runs?|running|race|entered|post time|stakes)\b/i.test(message);
 }
 
+function wantsWeekendStakes(message: string) {
+  return /\b(stakes|weekend|graded)\b/i.test(message);
+}
+
+function emptyFacts(): LiveStayblzFacts {
+  return {
+    horses: [],
+    stallions: [],
+    publicStallions: [],
+    ownedStallions: [],
+    directory: null,
+    races: [],
+    weekendStakes: [],
+    claimGame: [],
+    barn: null,
+  };
+}
+
+export function emptyLiveStayblzFacts() {
+  return emptyFacts();
+}
+
 export async function loadLiveStayblzFacts(input: {
   userId: string;
   message: string;
   context: AssistantAccountContext;
   stableId: string | null;
   route?: string;
+  signal?: AbortSignal;
 }): Promise<LiveStayblzFacts> {
-  const names = extractLookupNames(input.message, input.context);
-  const horseFacts = input.context.horses
-    .filter((horse) => names.some((name) => fold(name) === fold(horse.name)) || input.message.toLowerCase().includes(horse.name.toLowerCase()))
-    .slice(0, 6)
-    .map((horse) => ({
-      name: horse.name,
-      breed: horse.breed,
-      sire: horse.sire,
-      registry: horse.registry,
-      registrationNumber: horse.registrationNumber,
-      path: horse.path,
-      source: "My horses",
-    }));
-  const [namedStallions, directory, races, claimGame, barn] = await Promise.all([
-    names.length ? bound(loadPublishedStallions(names), [] as Record<string, unknown>[]) : Promise.resolve([] as Record<string, unknown>[]),
-    bound(loadDirectoryMatches(input.message), [] as Record<string, unknown>[]),
-    wantsRaceLookup(input.message)
-      ? bound(
-          Promise.all(
-            names.slice(0, 3).map(async (name) => {
-              const found = await lookupHorseRace(name);
-              return {
-                asked: name,
-                horse: found.horseName || name,
-                found: found.found,
-                upcoming: found.upcoming,
-                path: found.profilePath,
-                source: "Stayblz Race Watch",
-              };
-            }),
-          ),
-          [] as Record<string, unknown>[],
-        )
-      : Promise.resolve([] as Record<string, unknown>[]),
-    bound(loadClaimGame(names, input.message), [] as Record<string, unknown>[]),
-    wantsBarn(input.message, input.route ?? input.context.page.route)
-      ? bound(loadBarnSnapshot(input.userId, input.stableId, input.context), null)
-      : Promise.resolve(null),
-  ]);
-  const stallions = [...directory];
-  for (const row of namedStallions) {
-    if (!stallions.some((item) => fold(String(item.name ?? "")) === fold(String(row.name ?? "")))) stallions.push(row);
-  }
-  return {
-    horses: horseFacts,
-    stallions: stallions.slice(0, 8),
-    races,
-    weekendStakes: loadWeekendStakes(input.message),
-    claimGame,
-    barn,
-  };
+  const lookupMs = assistantLookupMs();
+  return withDatabaseDeadline(lookupMs, async () => {
+    const names = extractLookupNames(input.message, input.context);
+    const ask = parseStallionAsk(input.message);
+    const horseFacts = input.context.horses
+      .filter((horse) => names.some((name) => fold(name) === fold(horse.name)) || input.message.toLowerCase().includes(horse.name.toLowerCase()))
+      .slice(0, 6)
+      .map((horse) => ({
+        name: horse.name,
+        breed: horse.breed,
+        sire: horse.sire,
+        registry: horse.registry,
+        registrationNumber: horse.registrationNumber,
+        path: horse.path,
+        source: "My horses",
+      }));
+    const directoryAsk = ask.directory;
+    const namedAsk = names.length > 0;
+    const raceAsk = wantsRaceLookup(input.message) && namedAsk && !directoryAsk;
+    const claimAsk = /\bclaim/i.test(input.message);
+    const barnAsk = wantsBarn(input.message, input.route ?? input.context.page.route);
+    const settled = await Promise.allSettled([
+      namedAsk
+        ? boundLookup((signal) => loadPublishedStallions(names, input.signal ?? signal), [] as Record<string, unknown>[], lookupMs)
+        : Promise.resolve([] as Record<string, unknown>[]),
+      directoryAsk
+        ? boundLookup((signal) => loadDirectoryMatches(input.message, input.signal ?? signal), [] as Record<string, unknown>[], lookupMs)
+        : Promise.resolve([] as Record<string, unknown>[]),
+      directoryAsk
+        ? boundLookup((signal) => loadOwnedStallions(input.userId, input.signal ?? signal), [] as Record<string, unknown>[], lookupMs)
+        : Promise.resolve([] as Record<string, unknown>[]),
+      raceAsk
+        ? boundLookup(
+            async () =>
+              Promise.all(
+                names.slice(0, 3).map(async (name) => {
+                  const found = await lookupHorseRace(name);
+                  return {
+                    asked: name,
+                    horse: found.horseName || name,
+                    found: found.found,
+                    upcoming: found.upcoming,
+                    path: found.profilePath,
+                    source: "Stayblz Race Watch",
+                  };
+                }),
+              ),
+            [] as Record<string, unknown>[],
+            lookupMs,
+          )
+        : Promise.resolve([] as Record<string, unknown>[]),
+      claimAsk
+        ? boundLookup((signal) => loadClaimGame(names, input.message, input.signal ?? signal), [] as Record<string, unknown>[], lookupMs)
+        : Promise.resolve([] as Record<string, unknown>[]),
+      barnAsk
+        ? boundLookup((signal) => loadBarnSnapshot(input.userId, input.stableId, input.context, input.signal ?? signal), null, lookupMs)
+        : Promise.resolve(null),
+    ]);
+    const namedStallions = settled[0].status === "fulfilled" ? settled[0].value : [];
+    const directory = settled[1].status === "fulfilled" ? settled[1].value : [];
+    const ownedStallions = settled[2].status === "fulfilled" ? settled[2].value : [];
+    const races = settled[3].status === "fulfilled" ? settled[3].value : [];
+    const claimGame = settled[4].status === "fulfilled" ? settled[4].value : [];
+    const barn = settled[5].status === "fulfilled" ? settled[5].value : null;
+    const stallions = [...directory];
+    for (const row of namedStallions) {
+      if (!stallions.some((item) => fold(String(item.name ?? "")) === fold(String(row.name ?? "")))) stallions.push(row);
+    }
+    return {
+      horses: horseFacts,
+      stallions: stallions.slice(0, 8),
+      publicStallions: directory.slice(0, 8),
+      ownedStallions: ownedStallions.slice(0, 8),
+      directory: directoryAsk
+        ? {
+            asked: true,
+            breed: ask.breed,
+            feeMax: ask.feeMax,
+            speed: ask.speed,
+            publicMatchCount: directory.length,
+          }
+        : null,
+      races,
+      weekendStakes: wantsWeekendStakes(input.message) ? loadWeekendStakes(input.message) : [],
+      claimGame,
+      barn,
+    };
+  });
+}
+
+function feeLabel(row: Record<string, unknown>) {
+  return row.studFee == null ? "fee not listed" : `$${Number(row.studFee).toLocaleString("en-US")}`;
+}
+
+function stallionLine(row: Record<string, unknown>) {
+  const farm = row.farm ? `, ${row.farm}` : "";
+  const place = row.location ? ` (${row.location})` : "";
+  return `- ${row.name}: ${feeLabel(row)}${farm}${place}`;
 }
 
 export function groundedDirectoryReply(facts: LiveStayblzFacts) {
-  if (!facts.stallions.length) return null;
-  const lines = facts.stallions.slice(0, 5).map((row) => {
-    const fee = row.studFee == null ? "fee not listed" : `$${Number(row.studFee).toLocaleString("en-US")}`;
-    const farm = row.farm ? `, ${row.farm}` : "";
-    const place = row.location ? ` (${row.location})` : "";
-    return `- ${row.name}: ${fee}${farm}${place}`;
-  });
-  return `Here are Stallion Directory matches from Stayblz:\n\n${lines.join("\n")}`;
+  const asked = facts.directory?.asked === true || facts.stallions.length > 0 || (facts.ownedStallions?.length ?? 0) > 0;
+  if (!asked) return null;
+  const sections: string[] = [];
+  if (facts.ownedStallions?.length) {
+    sections.push(`Owned stallions on this account:\n\n${facts.ownedStallions.slice(0, 5).map(stallionLine).join("\n")}`);
+  }
+  if (facts.stallions.length) {
+    sections.push(`Public Stayblz Stallion Directory matches:\n\n${facts.stallions.slice(0, 5).map(stallionLine).join("\n")}`);
+  } else if (facts.directory?.asked) {
+    const breed = facts.directory.breed === "thoroughbred" ? "Thoroughbred" : facts.directory.breed === "quarter_horse" ? "Quarter Horse" : "stallion";
+    const budget = facts.directory.feeMax != null ? ` under $${facts.directory.feeMax.toLocaleString("en-US")}` : "";
+    sections.push(`No public Stayblz Stallion Directory ${breed} listings${budget} match that filter.`);
+  }
+  return sections.length ? sections.join("\n\n") : null;
 }
 
 export function groundedWeekendStakesReply(facts: LiveStayblzFacts, todayLabel: string) {
