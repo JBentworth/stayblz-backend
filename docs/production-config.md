@@ -93,12 +93,15 @@ dev dependency, and npm skips those when `NODE_ENV=production`); start `npm star
   Actions → "Update server env" (`.github/workflows/update-server-env.yml`) does that write and reload by hand.
   It reads `STRIPE_SECRET_KEY`, `TELNYX_API_KEY`, `TELNYX_PUBLIC_KEY`, `TELNYX_FROM_NUMBER`, and `RESEND_API_KEY`
   from Actions secrets, and takes `SMS_PROVIDER`, `EMAIL_PROVIDER`, `EMAIL_FROM`, and `FEATURE_SMS` as inputs.
-  Optional flag inputs can also set `FEATURE_BARN_ASSISTANT`, `FEATURE_QUICKBOOKS_IMPORT`, `FEATURE_AI_COLLECTIONS`,
+  Optional flags are set with one `feature_flags` input of comma- or space-separated `NAME=on` or `NAME=off` pairs:
+  `FEATURE_BARN_ASSISTANT`, `FEATURE_QUICKBOOKS_IMPORT`, `FEATURE_AI_COLLECTIONS`,
   `FEATURE_BANK_LINK`, `FEATURE_GUEST_ACH`, `FEATURE_CATALOG_PAYWALL`, `FEATURE_HIP_AI_PAYWALL`, `FEATURE_PAYWALL_WINBACK`,
   `NOMINATION_CHECKS`, `NOMINATIONS_BULK_VERIFY`, `NOMINATIONS_HUB_REFRESH`, `FEATURE_NOMINATION_MAIL`,
   `FEATURE_QH_CATALOGS`, `CATALOG_RESOLVE_ONLINE`, and `FEATURE_TRACK_PHOTO_UPLOAD`.
-  A blank secret or input leaves that name untouched. `FEATURE_SMS` turns texting on only when the input is exactly `on`.
-  Each other flag input accepts only `on` or `off`.
+  Example: `FEATURE_QH_CATALOGS=on,FEATURE_TRACK_PHOTO_UPLOAD=on`.
+  A blank secret or input leaves that name untouched. A blank `feature_flags` leaves every listed flag untouched.
+  `FEATURE_SMS` turns texting on only when the input is exactly `on`.
+  Each `feature_flags` value accepts only `on` or `off`. Unknown names are refused.
   The live API reads `~/stayblz-backend/.env` first, then `/etc/secrets/.env` if that file exists. pm2's saved environment
   still wins over both files, so the workflow exports the new values, reloads with `--update-env`, and saves pm2.
   It keeps fork mode and 1 instance. Before writing it copies each file it will change to `.env.bak-<UTC>` with mode 600

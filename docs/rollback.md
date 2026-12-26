@@ -1,3 +1,9 @@
+# Update server env workflow input limit
+
+Pre-merge `main` is `a06a52c`. Actions → "Update server env" stays `workflow_dispatch` only. The 15 on/off feature and nomination flags now share one `feature_flags` input so the workflow stays under GitHub's 25-input limit. Blank `feature_flags` leaves those flags untouched. Secrets upserts, `.env` backup/rollback, `pm2 reload`, and health checks stay the same. This change does not run the workflow.
+
+To roll this back, revert the squash-merge, or restore `.github/workflows/update-server-env.yml` from `a06a52c`. Rollback SHA: `a06a52c`.
+
 # Session and avatar tail latency
 
 Pre-merge `main` is `9c2aaf2`. `POST /api/auth/session` reads the account beside the provider check and does not start `ensure_account` after a failed account read. `GET /api/avatars/lookup` keeps a short per-id memory and answers 200 with a cached or empty map when the lookup is slow or fails. `/api/catalog/recent` waits at most 2.5 seconds on a cold read. Migration `migrations/202701010001_session_avatar_catalog_reads.sql` adds `auction_hip_index_recent` (if missing) and `auction_catalog_search_hip`. Deploy does not apply that file. Pair: `migrations/202701010001_session_avatar_catalog_reads.down.sql`. The routes work without the indexes. pm2 stays fork mode, 1 instance.
