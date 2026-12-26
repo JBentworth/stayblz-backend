@@ -269,6 +269,11 @@ To roll this back, revert the squash-merge, or deploy `7f564bdf08f2`. Rollback S
 Pre-merge `main` is `73e16c7`. A warm Claim Game board no longer re-parses the snapshot file on every picks read. A stale board rebuild runs as background PostgREST work. `GET /api/claim-game/preferences` uses the cached Claim Game status beside scout rules. Racing overview answers inside 6.5s and warms after boot. No migration. pm2 stays fork mode with 1 instance.
 
 To roll this back, revert the squash-merge, or deploy `73e16c7`.
+
+# Claim Game My Targets horse snapshot
+
+Pre-merge `main` is `b2f70ef`. `GET /api/claim-game/targets` and `GET /api/claim-game/watchlist` hydrate each saved target with the stored horse snapshot the My Targets card reads, including `stayblzProfileUrl`. `/watchlist` stays in place. No migration. After a squash-merge, revert that squash commit.
+
 # Public horse cold load
 
 Pre-merge `main` is `b2f70ef03c5f8e40f4ee248738ebd00c643de9bb`. Uncached `GET /api/public/horses/:id/share` and `GET /api/public/racing-horses/history` return stored starts, facts, and claim rows without waiting on Sporting Life, FormFav, profile fill, or posted-result warm-up. Background fill still sets `historyRefreshing` and `profileRefreshing`. No migration. pm2 stays fork mode with 1 instance.
