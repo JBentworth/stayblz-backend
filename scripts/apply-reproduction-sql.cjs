@@ -1,6 +1,6 @@
 // Applies the reproduction SQL migrations with Node's pg driver.
-// apply: 202612310001_reproduction.sql then 202612310006_reproduction_hybrid.sql
-// rollback: 202612310006_reproduction_hybrid.down.sql then 202612310001_reproduction.down.sql
+// apply: 202612310001_reproduction.sql, 202612310006_reproduction_hybrid.sql, then 202612310010_repro_alert_recipients.sql
+// rollback: the matching down files in reverse.
 // The workflow copies this file, the SQL splitter, the SQL files, and a private node_modules/pg.
 // It does not install system packages and it does not print DATABASE_URL.
 "use strict";
@@ -9,9 +9,11 @@ const fs = require("fs");
 const path = require("path");
 const { connectionConfig, formatError, statementsOf } = require("./apply-claim-game-sql.cjs");
 
-const APPLY = ["202612310001_reproduction.sql", "202612310006_reproduction_hybrid.sql"];
-const ROLLBACK = ["202612310006_reproduction_hybrid.down.sql", "202612310001_reproduction.down.sql"];
+const APPLY = ["202612310001_reproduction.sql", "202612310006_reproduction_hybrid.sql", "202612310010_repro_alert_recipients.sql"];
+const ROLLBACK = ["202612310010_repro_alert_recipients.down.sql", "202612310006_reproduction_hybrid.down.sql", "202612310001_reproduction.down.sql"];
 const TABLES = [
+  "repro_alert_deliveries",
+  "repro_alert_recipients",
   "repro_client_shares",
   "repro_cycles",
   "repro_embryo_transfers",
@@ -31,6 +33,8 @@ SELECT table_name
 FROM information_schema.tables
 WHERE table_schema = 'public'
   AND table_name IN (
+    'repro_alert_deliveries',
+    'repro_alert_recipients',
     'repro_client_shares',
     'repro_cycles',
     'repro_embryo_transfers',

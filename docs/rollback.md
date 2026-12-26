@@ -1,3 +1,9 @@
+# Foaling alert recipients and daily Stayblz Chat DM summaries
+
+Pre-merge `main` is `6e8e162`. Owners and managers can configure foaling alert recipients. Due reproduction reminders also notify those recipients, and a daily job can send one Stayblz Chat DM summary per recipient during foaling season. Migration `202612310010_repro_alert_recipients.sql` is additive, has a down file, and is not applied by deploy.
+
+To roll this back, revert the squash-merge, or deploy `6e8e16297e92ad25c17f269b1412be4d5584c8f6`. Leave the new table in place unless a down migration is approved. Rollback SHA: `6e8e16297e92ad25c17f269b1412be4d5584c8f6`.
+
 # Claim Game career comps after snapshot restore
 
 Pre-merge `main` is `33610a236766`. Disk snapshots are version 2, restore re-attaches recent `claim_game_value_entries` sales and earnings, and `/picks`, `/board`, and `/watchlist` return those comps. `#440`'s `$NNK` parsing and `#439`'s event-loop yields stay in place. No migration. pm2 stays fork mode, 1 instance.
