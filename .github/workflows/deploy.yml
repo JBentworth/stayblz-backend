@@ -116,9 +116,10 @@ jobs:
             # Hip analysis used to wait on one Gemini call past nginx's default 60s read timeout (502/504 on 2026-12-22).
             # The async path returns quickly; 90s is still the safety net for /api/ai.
             AI_TIMEOUT_CONF=/etc/nginx/conf.d/stayblz-ai-timeout.conf
+            AI_TIMEOUT_BODY=$'proxy_read_timeout 90s;\nproxy_send_timeout 90s;'
             if sudo -n true 2>/dev/null; then
-              if [ "$(cat "$AI_TIMEOUT_CONF" 2>/dev/null)" != "proxy_read_timeout 90s;" ]; then
-                echo "proxy_read_timeout 90s;" | sudo tee "$AI_TIMEOUT_CONF" >/dev/null || true
+              if [ "$(cat "$AI_TIMEOUT_CONF" 2>/dev/null)" != "$AI_TIMEOUT_BODY" ]; then
+                printf '%s\n' "$AI_TIMEOUT_BODY" | sudo tee "$AI_TIMEOUT_CONF" >/dev/null || true
                 if sudo nginx -t 2>/dev/null; then sudo systemctl reload nginx || true
                 else sudo rm -f "$AI_TIMEOUT_CONF"; echo "WARNING: nginx rejected the AI read timeout"; fi
               fi

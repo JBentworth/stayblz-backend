@@ -187,7 +187,12 @@ async function startHeavyWarmups() {
   });
 }
 
-app.listen(port, '0.0.0.0', () => {
+// Node's 5s keep-alive closes sockets nginx still wants to reuse, which drops SSE
+// and long-polls together (ERR_CONNECTION_CLOSED). Stay above the proxy idle window.
+const server = app.listen(port, '0.0.0.0', () => {
+  server.keepAliveTimeout = 120_000;
+  server.headersTimeout = 125_000;
+  server.timeout = 0;
   console.log(`Stayblz API running on port ${port}`);
   // Open the port first. Schedulers and warm-ups load after /api/health can answer.
   setImmediate(() => {
