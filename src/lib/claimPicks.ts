@@ -24,6 +24,7 @@ import {
   type RulesSummary,
   type ScoutRules,
 } from "./claimGameScoutRules";
+import { enrichPicksTrainerMeta } from "./claimGameTrainerCard";
 import {
   datesInRange,
   nextActiveRacingDate,
@@ -142,6 +143,28 @@ export type ClaimPick = {
   photo: ClaimPickPhoto | null;
   matchType?: "exact" | "closest";
   missedRules?: string[];
+  trainerTrackStats?: {
+    starts: number;
+    wins: number;
+    places: number;
+    winPct: number | null;
+    itmPct: number | null;
+    claimingStarts: number;
+    claimingWins: number;
+    classDropStarts: number;
+  } | null;
+  trainerStayblzMatched?: boolean;
+  trainerStayblz?: {
+    matched: boolean;
+    userId: string | null;
+    profileId: string | null;
+    displayName: string | null;
+    handle: null;
+    profilePath: string | null;
+    messagePath: string | null;
+    chatStartPath: string | null;
+    canMessage: boolean;
+  } | null;
 };
 
 export type AnnotatedPick = ClaimPick & Omit<RelativeValue, "valueTier" | "valueTierLabel" | "valueTierPhrase"> & {
@@ -1017,6 +1040,7 @@ async function computeClaimPicks(userId: string, limit: number, rulesOverride: S
       };
     }),
   );
+  const enriched = await enrichPicksTrainerMeta(presented);
   const generatedAt = new Date().toISOString();
   const body: PicksBody = {
     window: selected.window,
@@ -1029,7 +1053,7 @@ async function computeClaimPicks(userId: string, limit: number, rulesOverride: S
     windowPoolSize: selected.windowPoolSize,
     generatedAt,
     updatedAt: generatedAt,
-    count: presented.picks.length,
+    count: enriched.picks.length,
     exactMatchCount: selected.exactMatchCount,
     totalEvaluated: selected.totalEvaluated,
     evaluatedDates: selected.evaluatedDates,
@@ -1038,9 +1062,9 @@ async function computeClaimPicks(userId: string, limit: number, rulesOverride: S
     todayPickCount: selected.todayPickCount,
     tomorrowPickCount: selected.tomorrowPickCount,
     weekPickCount: selected.weekPickCount,
-    emptyReason: presented.picks.length || presented.nearMisses.length ? null : board.entries.length ? EMPTY_NO_PICKS : EMPTY_COMPILING,
-    picks: presented.picks,
-    nearMisses: presented.nearMisses,
+    emptyReason: enriched.picks.length || enriched.nearMisses.length ? null : board.entries.length ? EMPTY_NO_PICKS : EMPTY_COMPILING,
+    picks: enriched.picks,
+    nearMisses: enriched.nearMisses,
     rulesSummary: selected.rulesSummary,
   };
   if (claimPicksEpoch(userId) === epoch) {

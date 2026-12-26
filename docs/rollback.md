@@ -1,3 +1,9 @@
+# Claim Game trainer cards and ranked track-trainer lists (#377)
+
+Pre-merge `main` is `fe6fb35dabe8273358858dfe0e4a24198f360f84`. Adds signed-in `GET /api/claim-game/trainer-card?trainer=&track=`, adds trainer track stats and Stayblz match fields to picks and board, and ranks `GET /api/claim-game/track-trainers?track=` with Stayblz-active trainers first. `#380`'s My Targets hydration and `/targets` aliases stay. No migration.
+
+To roll this back, revert the squash-merge, or deploy `fe6fb35dabe8273358858dfe0e4a24198f360f84`. Rollback SHA: `fe6fb35dabe8273358858dfe0e4a24198f360f84`.
+
 # Member invite V1 preview
 
 Pre-merge `main` is `d487b24`. Adds read-only `GET /api/public/invite-preview?ref=<uuid>`. No migration.
@@ -269,6 +275,9 @@ To roll this back, revert the squash-merge, or deploy `7f564bdf08f2`. Rollback S
 Pre-merge `main` is `73e16c7`. A warm Claim Game board no longer re-parses the snapshot file on every picks read. A stale board rebuild runs as background PostgREST work. `GET /api/claim-game/preferences` uses the cached Claim Game status beside scout rules. Racing overview answers inside 6.5s and warms after boot. No migration. pm2 stays fork mode with 1 instance.
 
 To roll this back, revert the squash-merge, or deploy `73e16c7`.
+# Claim Game trainer cards and track-trainer ranking
+
+`GET /api/claim-game/trainer-card?trainer=&track=` returns a compact trainer card for Claim Game. `GET /api/claim-game/picks` and `GET /api/claim-game/board` add optional trainer track stats and Stayblz match fields. `GET /api/claim-game/track-trainers?track=` still returns `name`, `phone`, `email`, `website`, and `contactOnFile`, and now also returns `trackStats`, Stayblz match fields, `stayblzActiveCount`, with Stayblz-active trainers first and the rest ranked by stored claiming and track stats. No migration. After a squash-merge, revert that squash commit.
 
 # Claim Game My Targets horse snapshot
 

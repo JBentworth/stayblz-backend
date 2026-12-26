@@ -36,6 +36,7 @@ import { forgetUserPrefix, rememberUser } from "../lib/userCache";
 import { claimGameTrackTrainersOn } from "../lib/features";
 import { loadTrackTrainers } from "../lib/claimGameTrackTrainers";
 import { hydrateTargetsPage, persistTargetSnapshot } from "../lib/claimGameTargets";
+import { enrichBoardTrainerMeta, loadTrainerCard, withStayblzTrainerMatches } from "../lib/claimGameTrainerCard";
 
 const router = Router();
 router.use(requireAuth);
@@ -209,7 +210,7 @@ router.get(
           res.status(400).json({ error: "Name the track.", code: "track_required" });
           return;
         }
-        const loaded = await Promise.all(tracks.map((track) => loadTrackTrainers(track)));
+        const loaded = await Promise.all(tracks.map(async (track) => withStayblzTrainerMatches(await loadTrackTrainers(track))));
         res.set("Server-Timing", `claim-trainers;dur=${Date.now() - started}`);
         res.json({ tracks: loaded });
         return;
@@ -219,7 +220,7 @@ router.get(
         res.status(400).json({ error: "Name the track.", code: "track_required" });
         return;
       }
-      const body = await loadTrackTrainers(track);
+      const body = await withStayblzTrainerMatches(await loadTrackTrainers(track));
       res.set("Server-Timing", `claim-trainers;dur=${Date.now() - started}`);
       res.json(body);
     } catch (error) {
@@ -239,7 +240,7 @@ const sendBoard = asyncRoute(async (req, res) => {
     }
     const started = Date.now();
     assertUnlocked(await statusFor(user));
-    const body = await loadBoard(user.id, filters);
+    const body = await enrichBoardTrainerMeta(await loadBoard(user.id, filters));
     res.set("Server-Timing", `claim-board;dur=${Date.now() - started}`);
     res.json(body);
   } catch (error) {
@@ -247,6 +248,34 @@ const sendBoard = asyncRoute(async (req, res) => {
     throw error;
   }
 });
+
+router.get(
+  "/trainer-card",
+  asyncRoute(async (req, res) => {
+    try {
+      const user = me(req as AuthenticatedRequest);
+      assertUnlocked(await statusFor(user));
+      const trainer = String(req.query.trainer ?? "").replace(/\s+/g, " ").trim();
+      const track = String(req.query.track ?? "").replace(/\s+/g, " ").trim();
+      if (trainer.length < 2 || trainer.length > 160) {
+        res.status(400).json({ error: "Name the trainer.", code: "trainer_required" });
+        return;
+      }
+      if (track.length < 2 || track.length > 120) {
+        res.status(400).json({ error: "Name the track.", code: "track_required" });
+        return;
+      }
+      const started = Date.now();
+      const body = await loadTrainerCard(user.id, trainer, track);
+      res.set("Cache-Control", "private, no-store");
+      res.setHeader("Server-Timing", `claim-trainer-card;dur=${Date.now() - started}`);
+      res.json(body);
+    } catch (error) {
+      if (fail(error, res)) return;
+      throw error;
+    }
+  }),
+);
 
 router.get("/board", sendBoard);
 router.get("/entries", sendBoard);
